@@ -102,6 +102,11 @@ bool injectRequiredColumnsRecursively(
     };
 
     auto column_in_storage = storage_snapshot->tryGetColumn(options, column_name);
+
+    bool share_nested = true;
+    if (const auto * merge_tree = dynamic_cast<const MergeTreeData *>(&storage_snapshot->storage))
+        share_nested = (*merge_tree->getSettings())[MergeTreeSetting::share_nested_offsets];
+
     if (column_in_storage)
     {
         auto column_name_in_part = column_in_storage->getNameInStorage();
@@ -109,10 +114,6 @@ bool injectRequiredColumnsRecursively(
             column_name_in_part = alter_conversions->getColumnOldName(column_name_in_part);
 
         auto column_in_part = data_part_info_for_reader.getColumnsDescription().tryGetPhysical(column_name_in_part);
-
-        bool share_nested = true;
-        if (const auto * merge_tree = dynamic_cast<const MergeTreeData *>(&storage_snapshot->storage))
-            share_nested = (*merge_tree->getSettings())[MergeTreeSetting::share_nested_offsets];
 
         if (column_in_part
             /// If the column was dropped by a pending mutation that hasn't been applied yet,
@@ -144,15 +145,18 @@ bool injectRequiredColumnsRecursively(
             add_column(column_name);
             return true;
         }
-        else if (column_in_storage->isSubcolumn()
+        else if (const auto * missing = data_part_info_for_reader.getSerializationInfos().getMissingColumnInfo(column_name_in_part);
+            missing && !missing->type_name.empty()
             && !(alter_conversions
                  && (alter_conversions->isColumnDropped(column_name_in_part, share_nested)
-                     || alter_conversions->isColumnDropped(column_in_storage->getNameInStorage(), share_nested)))
-            && isSubcolumnMissingFromMarkerType(data_part_info_for_reader, column_name_in_part, column_in_storage->getSubcolumnName()))
+                     || alter_conversions->isColumnDropped(column_in_storage->getNameInStorage(), share_nested))))
         {
-            /// Filled from the marker, the parent is converted and the subcolumn extracted from it; a marker is not a physical column.
-            add_column(column_in_storage->getNameInStorage());
-            return false;
+            /// Filled by the reader from the marker, which is not a physical column; a subcolumn the marker type lacks is extracted from
+            /// the converted parent. A wide-part `Nested` leaf ignores the marker, so the inputs of its current default are still read.
+            if (isSubcolumnMissingFromMarkerType(data_part_info_for_reader, column_name_in_part, column_in_storage->getSubcolumnName()))
+                add_column(column_in_storage->getNameInStorage());
+            else
+                add_column(column_name);
         }
     }
 
@@ -168,7 +172,13 @@ bool injectRequiredColumnsRecursively(
 
     ASTPtr default_expression = column_default.has_value() ? column_default->expression : nullptr;
     if (!default_expression)
+    {
+        /// A `Nested` member the part lacks is read as arrays of the sizes its stored siblings share.
+        if (column_in_storage && !column_in_storage->isSubcolumn() && share_nested && isArray(column_in_storage->type)
+            && Nested::extractTableName(column_in_storage->name) != column_in_storage->name)
+            add_column(column_name);
         return false;
+    }
 
     /// collect identifiers required for evaluation
     IdentifierNameSet identifiers;

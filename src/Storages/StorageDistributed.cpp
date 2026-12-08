@@ -47,7 +47,6 @@
 #include <Common/typeid_cast.h>
 #include <Common/setThreadName.h>
 
-#include <Parsers/ASTAsterisk.h>
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
@@ -86,6 +85,7 @@
 #include <Interpreters/ExpressionAnalyzer.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/ExpressionContainsArrayJoin.h>
+#include <Planner/AnalyzeExpression.h>
 #include <Interpreters/InterpreterSelectQuery.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
 #include <Interpreters/InterpreterInsertQuery.h>
@@ -94,15 +94,15 @@
 #include <Interpreters/TreeRewriter.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
+#include <Interpreters/DatabaseAndTableWithAlias.h>
 #include <Interpreters/createBlockSelector.h>
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Interpreters/getClusterName.h>
+#include <Interpreters/getTableExpressions.h>
 #include <Interpreters/RequiredSourceColumnsVisitor.h>
 #include <Interpreters/getHeaderForProcessingStage.h>
 #include <Interpreters/PreparedSets.h>
 
-#include <TableFunctions/TableFunctionView.h>
-#include <TableFunctions/TableFunctionFactory.h>
 #include <Common/KnownObjectNames.h>
 #include <Core/QualifiedTableName.h>
 #include <Interpreters/FunctionSecretArgumentsFinder.h>
@@ -169,6 +169,7 @@ namespace DB
 {
 namespace Setting
 {
+    extern const SettingsBool allow_archive_path_syntax;
     extern const SettingsUInt64 max_expanded_ast_elements;
     extern const SettingsBool allow_nondeterministic_optimize_skip_unused_shards;
     extern const SettingsBool async_socket_for_remote;
@@ -414,6 +415,12 @@ std::string makeFormattedListOfShards(const ClusterPtr & cluster)
 
 ExpressionActionsPtr buildShardingKeyExpression(const ASTPtr & sharding_key, ContextPtr context, const NamesAndTypesList & columns, bool project)
 {
+    /// Sharding key expressions go through the legacy `TreeRewriter` + `ExpressionAnalyzer`
+    /// path because `buildShardingKeyExpression` is invoked from `StorageDistributed`'s
+    /// constructor (table initialization).  The Analyzer helper `analyzeExpressionToActions`
+    /// eagerly executes subquery sets via `buildSetInplace`, which would run subqueries
+    /// during table init / DDL analysis instead of staying lazy — breaking startup if the
+    /// subquery source is unavailable.
     ASTPtr query = sharding_key;
     auto syntax_result = TreeRewriter(context).analyze(query, columns);
     return ExpressionAnalyzer(query, syntax_result, context).getActions(project);
@@ -609,7 +616,7 @@ StorageDistributed::StorageDistributed(
         ///
         /// Only a definition the user supplies now is rejected. A definition that is replayed - a short
         /// `ATTACH TABLE t`, the tables of an `ATTACH DATABASE`, a `Replicated` database's
-        /// `SECONDARY_CREATE`, a `RESTORE`, server startup - is read back from metadata that already
+        /// `SECONDARY_CREATE`, server startup - is read back from metadata that already
         /// exists, and rejecting it there would make the table (or the whole database) unloadable
         /// instead of failing the one insert that is actually broken. The size mismatch in
         /// `DistributedSink` remains the backstop for such a table, and `ALTER TABLE ... MODIFY QUERY`
@@ -653,8 +660,8 @@ StorageDistributed::StorageDistributed(
                              "Only {} volume will be used to store data. Other will be ignored.", data_volume->getName());
     }
 
-    /// Sanity check. Skip check if the table is already created to allow the server to start.
-    if (mode <= LoadingStrictnessLevel::CREATE)
+    /// Sanity check. Skip check for a stored definition to allow the server to start.
+    if (isFreshDefinition(mode))
     {
         if (remote_database.empty() && !remote_table_function_ptr && !getCluster()->maybeCrossReplication())
             LOG_WARNING(log, "Name of remote database is empty. Default database will be used implicitly.");
@@ -1374,45 +1381,28 @@ std::optional<QueryPipeline> StorageDistributed::distributedWriteBetweenDistribu
     /// Set when the source below is named by the configured database and table, not by the user.
     bool source_table_name_is_generated = false;
 
+    const auto select_with_union_query = make_intrusive<ASTSelectWithUnionQuery>();
+    select_with_union_query->list_of_selects = make_intrusive<ASTExpressionList>();
+
+    auto * select = query.select->as<ASTSelectWithUnionQuery &>().list_of_selects->children.at(0)->as<ASTSelectQuery>();
+    auto new_select_query = boost::dynamic_pointer_cast<ASTSelectQuery>(select->clone());
+    select_with_union_query->list_of_selects->children.push_back(new_select_query);
+
     if (src_distributed.remote_table_function_ptr)
     {
-        const TableFunctionPtr src_table_function =
-            TableFunctionFactory::instance().get(src_distributed.remote_table_function_ptr, local_context);
-        if (const TableFunctionView * view_function = typeid_cast<const TableFunctionView *>(src_table_function.get()))
-        {
-            new_query->setOrReplace(new_query->select, view_function->getSelectQuery().clone());
-        }
-        else
-        {
-            const auto select_with_union_query = make_intrusive<ASTSelectWithUnionQuery>();
-            select_with_union_query->list_of_selects = make_intrusive<ASTExpressionList>();
-
-            const auto select = make_intrusive<ASTSelectQuery>();
-
-            auto expression_list = make_intrusive<ASTExpressionList>();
-            expression_list->children.push_back(make_intrusive<ASTAsterisk>());
-            select->setExpression(ASTSelectQuery::Expression::SELECT, expression_list->clone());
-            select->addTableFunction(src_distributed.remote_table_function_ptr);
-
-            select_with_union_query->list_of_selects->children.push_back(select->clone());
-
-            new_query->setOrReplace(new_query->select, select_with_union_query);
-        }
+        /// A table function has no name, so it takes the one the query refers to the source by.
+        auto table_function = src_distributed.remote_table_function_ptr->clone();
+        if (const auto * source = getTableExpression(*select, 0))
+            table_function->setAlias(DatabaseAndTableWithAlias(*source).table);
+        new_select_query->addTableFunction(table_function);
     }
     else
     {
-        const auto select_with_union_query = make_intrusive<ASTSelectWithUnionQuery>();
-        select_with_union_query->list_of_selects = make_intrusive<ASTExpressionList>();
-
-        auto * select = query.select->as<ASTSelectWithUnionQuery &>().list_of_selects->children.at(0)->as<ASTSelectQuery>();
-        auto new_select_query = boost::dynamic_pointer_cast<ASTSelectQuery>(select->clone());
-        select_with_union_query->list_of_selects->children.push_back(new_select_query);
-
         new_select_query->replaceDatabaseAndTable(src_distributed.getRemoteDatabaseName(), src_distributed.getRemoteTableName());
         source_table_name_is_generated = true;
-
-        new_query->setOrReplace(new_query->select, select_with_union_query);
     }
+
+    new_query->setOrReplace(new_query->select, select_with_union_query);
 
     const auto src_cluster = src_distributed.getCluster();
     const auto dst_cluster = getCluster();
@@ -1647,6 +1637,8 @@ std::optional<QueryPipeline> StorageDistributed::distributedWriteFromClusterStor
     QueryPipeline pipeline;
     ContextMutablePtr query_context = Context::createCopy(local_context);
     query_context->increaseDistributedDepth();
+    /// The replicas parse the path argument again, so they must read the archive syntax as the initiator did.
+    query_context->setSetting("allow_archive_path_syntax", settings[Setting::allow_archive_path_syntax].value);
 
     /// Strip the initiator-only settings (query-shaping/result-serialisation and the HTTP/path-only
     /// settings) so the per-shard query forwarded by `RemoteQueryExecutor` does not carry them; this
@@ -2065,7 +2057,9 @@ void StorageDistributed::initializeDirectoryQueuesForDisk(const DiskPtr & disk)
 
         if (std::filesystem::is_empty(dir_path))
         {
-            LOG_DEBUG(log, "Removing {} (used for async INSERT into Distributed)", dir_path.string());
+            /// An unrecognized name may hold a password, see `renameUnrecognizedDirectoryQueue`.
+            LOG_DEBUG(log, "Removing {} (used for async INSERT into Distributed)",
+                isDirectoryQueueName(dir_name) ? dir_path.string() : "an empty unrecognized subdirectory of " + dir_path.parent_path().string());
             /// Will be created by DistributedSink on demand.
             std::filesystem::remove(dir_path);
         }
@@ -2394,7 +2388,7 @@ size_t StorageDistributed::getRandomShardIndex(const Cluster::ShardsInfo & shard
         res = std::uniform_int_distribution<size_t>(0, total_weight - 1)(rng);
     }
 
-    for (auto i = 0ul, s = shards.size(); i < s; ++i)
+    for (size_t i = 0, s = shards.size(); i < s; ++i)
     {
         if (shards[i].weight > res)
             return i;
@@ -2711,7 +2705,7 @@ void registerStorageDistributed(StorageFactory & factory)
             args.relative_data_path,
             distributed_settings,
             args.mode,
-            isFreshTableDefinition(args.mode, args.query.attach_short_syntax));
+            isFreshDefinition(args.mode));
     },
     SecretArgumentsSpec{},
     {
@@ -3071,7 +3065,7 @@ void registerStorageRemote(StorageFactory & factory)
         /// same existing-metadata case: only an `ATTACH` query that carries a full definition
         /// introduces one that still needs validation.
         ///
-        /// A backup `RESTORE` is different: it reaches here with `args.mode == SECONDARY_CREATE` and
+        /// A backup `RESTORE` is different: it reaches here with `args.mode == RESTORE` and
         /// `args.is_restore_from_backup`, introducing the definition under a possibly different user, so it
         /// must be validated like a `CREATE`. Both the plain local-shard `SELECT`/`INSERT` check below and
         /// the table-function analysis run for it, otherwise a user who can restore could smuggle in
@@ -3168,7 +3162,7 @@ void registerStorageRemote(StorageFactory & factory)
             args.relative_data_path,
             distributed_settings,
             args.mode,
-            isFreshTableDefinition(args.mode, args.query.attach_short_syntax),
+            isFreshDefinition(args.mode),
             std::move(parsed.cluster),
             std::move(parsed.remote_table_function_ptr),
             /* is_remote_function_ = */ true);

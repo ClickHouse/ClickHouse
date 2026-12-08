@@ -1798,6 +1798,8 @@ Chunk ArrowIPC::buildChunk(
         /// Set only for a column taken whole from the batch. A column extracted out of a flattened Nested
         /// table below is a piece of another field, so it has no field of its own to read metadata from.
         const ArrowIPC::ArrowField * src_field = nullptr;
+        /// The name of the column in the file, the key of the GeoParquet metadata.
+        String name_in_file;
         const auto decoded_index = find_decoded(header_column.name);
         if (!decoded_index)
         {
@@ -1924,7 +1926,7 @@ Chunk ArrowIPC::buildChunk(
                 /// Convert the map values for this column before the key lookup (see `keyLookupSourceHint`).
                 /// The conversion is specific to this column, so the extractor is not cached.
                 const auto & source = decoded[*nested_index];
-                ColumnWithTypeAndName source_column(source.column, source.type, nested_table_name);
+                ColumnWithTypeAndName source_column(source.column, source.type, source.name);
                 reinterpretRawByteColumnsImpl(source_column, key_lookup_hint, /*field=*/nullptr, format_settings, /*repair_variants=*/true);
                 /// The values are converted, so the null maps kept only for that are not needed anymore.
                 if (auto visibility_only_it = visibility_only_structs.find(source.field); visibility_only_it != visibility_only_structs.end())
@@ -1932,7 +1934,7 @@ Chunk ArrowIPC::buildChunk(
                         source_column.column, source_column.type, /*position=*/{}, visibility_only_it->second);
                 const Block block({std::move(source_column)});
                 NestedColumnExtractHelper helper(block, case_insensitive);
-                if (auto nested_column = helper.extractColumn(header_column.name))
+                if (auto nested_column = helper.extractColumn(header_column.name, &name_in_file))
                 {
                     column = *nested_column;
                     if (case_insensitive)
@@ -1979,7 +1981,7 @@ Chunk ArrowIPC::buildChunk(
                                 src.column, src.type, /*position=*/{}, visibility_only_it->second, /*hidden=*/nullptr);
                             auto make_extractor = [&](const ColumnPtr & source_column, const DataTypePtr & source_type)
                             {
-                                auto block = std::make_shared<Block>(Block({ColumnWithTypeAndName(source_column, source_type, nested_table_name)}));
+                                auto block = std::make_shared<Block>(Block({ColumnWithTypeAndName(source_column, source_type, src.name)}));
                                 auto helper = std::make_shared<NestedColumnExtractHelper>(*block, case_insensitive);
                                 return NestedExtractor{std::move(block), std::move(helper)};
                             };
@@ -1991,7 +1993,7 @@ Chunk ArrowIPC::buildChunk(
                     if (const auto & own_nulls_helper = extractors_it->second.own_nulls.second)
                     {
                         resolved_without_visibility_only_nulls = true;
-                        if (auto own = own_nulls_helper->extractColumn(header_column.name))
+                        if (auto own = own_nulls_helper->extractColumn(header_column.name, &name_in_file))
                         {
                             column = *own;
                             read_from_nested = true;
@@ -2008,8 +2010,9 @@ Chunk ArrowIPC::buildChunk(
                                 /// `s.NULL` next to a field `s`). A field spelled exactly as that subcolumn
                                 /// (`s.null`) cannot be told from it, and cannot be converted.
                                 const std::string_view subcolumn = std::string_view(header_column.name).substr(nested_table_name.size() + 1);
-                                const String declared_name = nested_table_name + "." + declaredSubcolumnName(
-                                    extractors_it->second.own_nulls.first->getByPosition(0).type, subcolumn, case_insensitive);
+                                const auto & own_nulls_root = extractors_it->second.own_nulls.first->getByPosition(0);
+                                const String declared_name = own_nulls_root.name + "." + declaredSubcolumnName(
+                                    own_nulls_root.type, subcolumn, case_insensitive);
                                 auto with_hidden_rows = extractors_it->second.hidden_rows.second->extractColumn(declared_name);
                                 if (!with_hidden_rows || !typeWithoutNullability(with_hidden_rows->type)->equals(*typeWithoutNullability(own->type)))
                                     throw Exception(ErrorCodes::BAD_ARGUMENTS,
@@ -2044,7 +2047,7 @@ Chunk ArrowIPC::buildChunk(
                             auto [own_column, own_type] = dropUnrequestedStructNulls(src.column, src.type, /*to_type=*/nullptr, case_insensitive);
                             if (own_column.get() != src.column.get())
                             {
-                                auto block = std::make_shared<Block>(Block({ColumnWithTypeAndName(own_column, own_type, nested_table_name)}));
+                                auto block = std::make_shared<Block>(Block({ColumnWithTypeAndName(own_column, own_type, src.name)}));
                                 auto helper = std::make_shared<NestedColumnExtractHelper>(*block, case_insensitive);
                                 extractor = NestedExtractor{std::move(block), std::move(helper)};
                             }
@@ -2053,7 +2056,7 @@ Chunk ArrowIPC::buildChunk(
                         if (const auto & own_helper = extractor_it->second.second)
                         {
                             resolved_without_visibility_only_nulls = true;
-                            if (auto own = own_helper->extractColumn(header_column.name))
+                            if (auto own = own_helper->extractColumn(header_column.name, &name_in_file))
                             {
                                 column = *own;
                                 read_from_nested = true;
@@ -2063,12 +2066,13 @@ Chunk ArrowIPC::buildChunk(
                                 const bool converts = !typeConvertedByHint(own->type, header_column.type, case_insensitive, format_settings)->equals(*own->type);
                                 if (converts)
                                 {
-                                    const String declared_name = nested_table_name + "." + declaredSubcolumnName(
-                                        extractor_it->second.first->getByPosition(0).type, subcolumn, case_insensitive);
+                                    const auto & own_root = extractor_it->second.first->getByPosition(0);
+                                    const String declared_name = own_root.name + "." + declaredSubcolumnName(
+                                        own_root.type, subcolumn, case_insensitive);
                                     auto extractor_with_nulls_it = nested_extractors.find(*nested_index);
                                     if (extractor_with_nulls_it == nested_extractors.end())
                                     {
-                                        auto block = std::make_shared<Block>(Block({ColumnWithTypeAndName(src.column, src.type, nested_table_name)}));
+                                        auto block = std::make_shared<Block>(Block({ColumnWithTypeAndName(src.column, src.type, src.name)}));
                                         auto helper = std::make_shared<NestedColumnExtractHelper>(*block, case_insensitive);
                                         extractor_with_nulls_it = nested_extractors.emplace(*nested_index, std::make_pair(block, helper)).first;
                                     }
@@ -2093,7 +2097,7 @@ Chunk ArrowIPC::buildChunk(
                     auto extractor_it = nested_extractors.find(*nested_index);
                     if (extractor_it == nested_extractors.end())
                     {
-                        ColumnWithTypeAndName nested_column(src.column, src.type, nested_table_name);
+                        ColumnWithTypeAndName nested_column(src.column, src.type, src.name);
 
                         auto block = std::make_shared<Block>(Block({std::move(nested_column)}));
                         auto helper = std::make_shared<NestedColumnExtractHelper>(*block, case_insensitive);
@@ -2101,7 +2105,7 @@ Chunk ArrowIPC::buildChunk(
                     }
                     /// The requested spelling, not the lower-cased one: the helper matches names
                     /// case-insensitively itself, and an exact element name outranks a folded match.
-                    if (auto nested_column = extractor_it->second.second->extractColumn(header_column.name))
+                    if (auto nested_column = extractor_it->second.second->extractColumn(header_column.name, &name_in_file))
                     {
                         column = *nested_column;
                         if (case_insensitive)
@@ -2122,13 +2126,12 @@ Chunk ArrowIPC::buildChunk(
             auto & src = decoded[*decoded_index];
             column = ColumnWithTypeAndName(src.column, src.type, src.name);
             src_field = src.field;
+            name_in_file = src.name;
         }
 
         /// GeoParquet: parse the WKB/WKT binary column into the geo type (declared in the schema-level
         /// "geo" metadata, or implied by a `Geometry` header type hint).
-        /// The metadata is keyed by the name in the file, which differs from the requested one with
-        /// case-insensitive matching.
-        auto geo_it = geo_columns.find(src_field ? column.name : header_column.name);
+        auto geo_it = geo_columns.find(name_in_file);
         /// A native (GeoArrow) encoding is nested lists of `struct<x, y>` with the same layout as
         /// the geo type, so it is converted to the geo type by a cast (and then to the requested
         /// type, e.g. `Geometry`, below).
@@ -2444,7 +2447,7 @@ The table below shows the supported data types and how they correspond to ClickH
 | `MAP`                                   | [Map](/reference/data-types/map)                                                            | `MAP`                      |
 | `UINT32`                                | [IPv4](/reference/data-types/ipv4)                                                          | `UINT32`                   |
 | `FIXED_SIZE_BINARY`, `BINARY`           | [IPv6](/reference/data-types/ipv6)                                                          | `FIXED_SIZE_BINARY`        |
-| `FIXED_SIZE_BINARY`, `BINARY`           | [Int128/UInt128/Int256/UInt256](/reference/data-types/int-uint)                             | `FIXED_SIZE_BINARY`        |
+| `FIXED_SIZE_BINARY`, `BINARY`           | [Int128/UInt128/Int256/UInt256/Int512/UInt512](/reference/data-types/int-uint)              | `FIXED_SIZE_BINARY`        |
 | `DURATION`                              | [Interval](/reference/data-types/special-data-types/interval) (Nanosecond/Microsecond/Millisecond/Second) | `DURATION`    |
 | `INT64`                                 | [Interval](/reference/data-types/special-data-types/interval) (Minute/Hour/Day/Week/Month/Quarter/Year) | `INT64`         |
 | `INTERVAL`                              | [Interval](/reference/data-types/special-data-types/interval) (Month), or a [Tuple](/reference/data-types/tuple) of intervals for `DAY_TIME` and `MONTH_DAY_NANO` | `INT64`, `STRUCT` |
