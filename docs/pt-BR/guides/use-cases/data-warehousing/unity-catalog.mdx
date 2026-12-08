@@ -8,10 +8,6 @@ show_related_blogs: true
 doc_type: 'guide'
 ---
 
-import { BetaBadge } from "/snippets/pt-BR/components/BetaBadge/BetaBadge.jsx";
-
-<BetaBadge />
-
 O ClickHouse oferece suporte à integração com vários catálogos (Unity, Glue, Polaris etc.). Este guia mostrará as etapas para consultar os dados gerenciados pelo Databricks usando o ClickHouse e o [Unity Catalog](https://www.databricks.com/product/unity-catalog).
 
 O Databricks oferece suporte a vários formatos de dados para seu lakehouse. Com o ClickHouse, você pode consultar tabelas Delta e Iceberg do Unity Catalog que usam locais de armazenamento externos.
@@ -21,7 +17,7 @@ O Databricks oferece suporte a vários formatos de dados para seu lakehouse. Com
 </Note>
 
 <Note>
-  Este recurso está em Beta. Para habilitá-lo, use:
+  O Unity catalog vem habilitado por padrão a partir da versão 26.12. Em versões anteriores, ou quando a configuração `compatibility` estiver definida para uma versão anterior à 26.12, habilite-o com:
   `SET allow_database_unity_catalog = 1;`
 
   O exemplo [Ler Iceberg](#read-iceberg) usa `catalog_type = 'rest'`, que, por sua vez, requer `SET allow_database_iceberg = 1;`.
