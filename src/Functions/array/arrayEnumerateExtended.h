@@ -113,20 +113,20 @@ private:
     };
 
     template <typename Method>
-    void executeMethod(const ColumnArray::Offsets & offsets, const ColumnRawPtrs & columns, const Sizes & key_sizes,
+    void executeMethod(ColumnArray::OffsetsView offsets, const ColumnRawPtrs & columns, const Sizes & key_sizes,
                        const NullMap * null_map, ColumnUInt32::Container & res_values) const;
 
     template <typename Method, bool has_null_map>
-    void executeMethodImpl(const ColumnArray::Offsets & offsets, const ColumnRawPtrs & columns, const Sizes & key_sizes,
+    void executeMethodImpl(ColumnArray::OffsetsView offsets, const ColumnRawPtrs & columns, const Sizes & key_sizes,
                            const NullMap * null_map, ColumnUInt32::Container & res_values) const;
 
     template <typename T>
-    bool executeNumber(const ColumnArray::Offsets & offsets, const IColumn & data, const NullMap * null_map, ColumnUInt32::Container & res_values) const;
-    bool executeString(const ColumnArray::Offsets & offsets, const IColumn & data, const NullMap * null_map, ColumnUInt32::Container & res_values) const;
-    bool executeFixedString(const ColumnArray::Offsets & offsets, const IColumn & data, const NullMap * null_map, ColumnUInt32::Container & res_values) const;
-    bool execute128bit(const ColumnArray::Offsets & offsets, const ColumnRawPtrs & columns, ColumnUInt32::Container & res_values) const;
+    bool executeNumber(ColumnArray::OffsetsView offsets, const IColumn & data, const NullMap * null_map, ColumnUInt32::Container & res_values) const;
+    bool executeString(ColumnArray::OffsetsView offsets, const IColumn & data, const NullMap * null_map, ColumnUInt32::Container & res_values) const;
+    bool executeFixedString(ColumnArray::OffsetsView offsets, const IColumn & data, const NullMap * null_map, ColumnUInt32::Container & res_values) const;
+    bool execute128bit(ColumnArray::OffsetsView offsets, const ColumnRawPtrs & columns, ColumnUInt32::Container & res_values) const;
     void executeHashed(
-        const ColumnArray::Offsets & offsets,
+        ColumnArray::OffsetsView offsets,
         const ColumnRawPtrs & columns,
         const NullMap * null_map,
         ColumnUInt32::Container & res_values) const;
@@ -219,7 +219,7 @@ ColumnPtr FunctionArrayEnumerateExtended<Derived>::executeImpl(const ColumnsWith
 template <typename Derived>
 template <typename Method, bool has_null_map>
 void FunctionArrayEnumerateExtended<Derived>::executeMethodImpl(
-        const ColumnArray::Offsets & offsets,
+        ColumnArray::OffsetsView offsets,
         const ColumnRawPtrs & columns,
         const Sizes & key_sizes,
         [[maybe_unused]] const NullMap * null_map,
@@ -299,7 +299,7 @@ void FunctionArrayEnumerateExtended<Derived>::executeMethodImpl(
 template <typename Derived>
 template <typename Method>
 void FunctionArrayEnumerateExtended<Derived>::executeMethod(
-    const ColumnArray::Offsets & offsets,
+    ColumnArray::OffsetsView offsets,
     const ColumnRawPtrs & columns,
     const Sizes & key_sizes,
     const NullMap * null_map,
@@ -315,7 +315,7 @@ void FunctionArrayEnumerateExtended<Derived>::executeMethod(
 template <typename Derived>
 template <typename T>
 bool FunctionArrayEnumerateExtended<Derived>::executeNumber(
-    const ColumnArray::Offsets & offsets, const IColumn & data, const NullMap * null_map, ColumnUInt32::Container & res_values) const
+    ColumnArray::OffsetsView offsets, const IColumn & data, const NullMap * null_map, ColumnUInt32::Container & res_values) const
 {
     const auto * nested = checkAndGetColumn<ColumnVector<T>>(&data);
     if (!nested)
@@ -327,7 +327,7 @@ bool FunctionArrayEnumerateExtended<Derived>::executeNumber(
 
 template <typename Derived>
 bool FunctionArrayEnumerateExtended<Derived>::executeString(
-    const ColumnArray::Offsets & offsets, const IColumn & data, const NullMap * null_map, ColumnUInt32::Container & res_values) const
+    ColumnArray::OffsetsView offsets, const IColumn & data, const NullMap * null_map, ColumnUInt32::Container & res_values) const
 {
     const auto * nested = checkAndGetColumn<ColumnString>(&data);
     if (nested)
@@ -338,7 +338,7 @@ bool FunctionArrayEnumerateExtended<Derived>::executeString(
 
 template <typename Derived>
 bool FunctionArrayEnumerateExtended<Derived>::executeFixedString(
-        const ColumnArray::Offsets & offsets, const IColumn & data, const NullMap * null_map, ColumnUInt32::Container & res_values) const
+        ColumnArray::OffsetsView offsets, const IColumn & data, const NullMap * null_map, ColumnUInt32::Container & res_values) const
 {
     const auto * nested = checkAndGetColumn<ColumnFixedString>(&data);
     if (nested)
@@ -349,7 +349,7 @@ bool FunctionArrayEnumerateExtended<Derived>::executeFixedString(
 
 template <typename Derived>
 bool FunctionArrayEnumerateExtended<Derived>::execute128bit(
-    const ColumnArray::Offsets & offsets,
+    ColumnArray::OffsetsView offsets,
     const ColumnRawPtrs & columns,
     ColumnUInt32::Container & res_values) const
 {
@@ -374,7 +374,7 @@ bool FunctionArrayEnumerateExtended<Derived>::execute128bit(
 
 template <typename Derived>
 void FunctionArrayEnumerateExtended<Derived>::executeHashed(
-    const ColumnArray::Offsets & offsets,
+    ColumnArray::OffsetsView offsets,
     const ColumnRawPtrs & columns,
     const NullMap * null_map,
     ColumnUInt32::Container & res_values) const

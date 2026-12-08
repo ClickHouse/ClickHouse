@@ -51,12 +51,14 @@ bool isNumberColumn(const IColumn & column)
         ColumnVector<UInt64>,
         ColumnVector<UInt128>,
         ColumnVector<UInt256>,
+        ColumnVector<UInt512>,
         ColumnVector<Int8>,
         ColumnVector<Int16>,
         ColumnVector<Int32>,
         ColumnVector<Int64>,
         ColumnVector<Int128>,
         ColumnVector<Int256>,
+        ColumnVector<Int512>,
         ColumnVector<BFloat16>,
         ColumnVector<Float32>,
         ColumnVector<Float64>,
@@ -67,6 +69,7 @@ bool isNumberColumn(const IColumn & column)
         ColumnDecimal<Decimal64>,
         ColumnDecimal<Decimal128>,
         ColumnDecimal<Decimal256>,
+        ColumnDecimal<Decimal512>,
         ColumnDecimal<DateTime64>,
         ColumnDecimal<Time64>>(column);
 }
@@ -308,7 +311,7 @@ void Hash128ManyRows::markRepeatedRows(size_t begin, size_t end, UInt8 * skip) c
         {
             const UInt8 * __restrict nulls = part.null_map;
             for (size_t row = begin + 1; row < end; ++row)
-                same[row] &= ((nulls[row] != 0) == (nulls[row - 1] != 0)) & ((nulls[row] != 0) | compared[row]);
+                same[row] &= (nulls[row] == nulls[row - 1]) & (nulls[row] | compared[row]);
         }
     }
 
@@ -360,8 +363,7 @@ void Hash128ManyRows::buildRows(RowAt row_at, size_t num_rows, UInt128 * __restr
         {
             if (part.null_map)
             {
-                /// Any nonzero byte of the null map means NULL: write 1, as `ColumnNullable::updateHashWithValue` does.
-                *pos++ = part.null_map[row] != 0;
+                *pos++ = part.null_map[row];
                 if (part.null_map[row])
                     continue;
             }

@@ -102,7 +102,7 @@ struct LazyOutput
     [[nodiscard]] size_t buildOutput(
         size_t size_to_reserve,
         const Block & left_block,
-        const IColumn::Offsets & left_offsets,
+        IColumn::OffsetsView left_offsets,
         MutableColumns & columns,
         const UInt64 * row_refs_begin,
         const UInt64 * row_refs_end,
@@ -114,7 +114,7 @@ struct LazyOutput
 
     [[nodiscard]] size_t buildOutputFromBlocksLimitAndOffset(
         MutableColumns & columns, const UInt64 * row_refs_begin, const UInt64 * row_refs_end,
-        const PaddedPODArray<UInt64> & left_sizes, const IColumn::Offsets & left_offsets,
+        PaddedSpan<const UInt64> left_sizes, IColumn::OffsetsView left_offsets,
         size_t rows_offset, size_t rows_limit, size_t bytes_limit) const;
 };
 

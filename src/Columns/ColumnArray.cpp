@@ -47,7 +47,7 @@ namespace
     /// still needs them. The filtered column is written back to `nested`, which is never left moved-from:
     /// the temporary array is allocated (empty) before `nested` is consumed, the restoration guard exists
     /// before `IColumn::mutate` releases the slot, and handing the result over to the temporary cannot throw.
-    void filterNestedArrayElements(ColumnPtr & nested, const ColumnPtr & offsets, const IColumn::Filter & filt)
+    void filterNestedArrayElements(ColumnPtr & nested, const ColumnPtr & offsets, IColumn::FilterView filt)
     {
         auto temporary = ColumnArray::create(nested->cloneEmpty(), ColumnArray::ColumnOffsets::create());
         temporary->getOffsetsPtr() = IColumn::mutate(offsets);
@@ -78,7 +78,7 @@ namespace
 /// `source_row` is called with non-decreasing `i` in each of the passes over the rows, and every pass starts from 0.
 template <typename SourceRow>
 ColumnPtr gatherArrayRows(
-    const IColumn & data, const ColumnArray::Offsets & offsets, size_t limit, bool for_replication, SourceRow && source_row)
+    const IColumn & data, ColumnArray::OffsetsView offsets, size_t limit, bool for_replication, SourceRow && source_row)
 {
     if (limit == 0)
         return ColumnArray::create(data.cloneEmpty());
@@ -1034,7 +1034,7 @@ MutableColumnPtr ColumnArray::getDataInRange(size_t start, size_t length) const
 
 
 void ColumnArray::insertFromEither(
-    const IColumn & src_true_, bool src_true_is_const, const IColumn & src_false_, bool src_false_is_const, const IColumn::Filter & condition)
+    const IColumn & src_true_, bool src_true_is_const, const IColumn & src_false_, bool src_false_is_const, IColumn::FilterView condition)
 {
     /// Above this average number of bytes per row, the elements are copied with one `insertRangeFrom` per row:
     /// its virtual call is cheap compared with the copy, and the gather below would copy every element three times.
@@ -1123,7 +1123,7 @@ void ColumnArray::insertFromEither(
         getData().insertRangeFrom(*gathered, 0, elements);
 }
 
-ColumnPtr ColumnArray::filter(const Filter & filt, ssize_t result_size_hint) const
+ColumnPtr ColumnArray::filter(FilterView filt, ssize_t result_size_hint) const
 {
     if (typeid_cast<const ColumnUInt8 *>(data.get()))
         return filterNumber<UInt8>(filt, result_size_hint);
@@ -1137,6 +1137,8 @@ ColumnPtr ColumnArray::filter(const Filter & filt, ssize_t result_size_hint) con
         return filterNumber<UInt128>(filt, result_size_hint);
     if (typeid_cast<const ColumnUInt256 *>(data.get()))
         return filterNumber<UInt256>(filt, result_size_hint);
+    if (typeid_cast<const ColumnUInt512 *>(data.get()))
+        return filterNumber<UInt512>(filt, result_size_hint);
     if (typeid_cast<const ColumnInt8 *>(data.get()))
         return filterNumber<Int8>(filt, result_size_hint);
     if (typeid_cast<const ColumnInt16 *>(data.get()))
@@ -1149,6 +1151,8 @@ ColumnPtr ColumnArray::filter(const Filter & filt, ssize_t result_size_hint) con
         return filterNumber<Int128>(filt, result_size_hint);
     if (typeid_cast<const ColumnInt256 *>(data.get()))
         return filterNumber<Int256>(filt, result_size_hint);
+    if (typeid_cast<const ColumnInt512 *>(data.get()))
+        return filterNumber<Int512>(filt, result_size_hint);
     if (typeid_cast<const ColumnBFloat16 *>(data.get()))
         return filterNumber<BFloat16>(filt, result_size_hint);
     if (typeid_cast<const ColumnFloat32 *>(data.get()))
@@ -1163,6 +1167,8 @@ ColumnPtr ColumnArray::filter(const Filter & filt, ssize_t result_size_hint) con
         return filterNumber<Decimal128>(filt, result_size_hint);
     if (typeid_cast<const ColumnDecimal<Decimal256> *>(data.get()))
         return filterNumber<Decimal256>(filt, result_size_hint);
+    if (typeid_cast<const ColumnDecimal<Decimal512> *>(data.get()))
+        return filterNumber<Decimal512>(filt, result_size_hint);
     if (typeid_cast<const ColumnString *>(data.get()))
         return filterString(filt, result_size_hint);
     if (typeid_cast<const ColumnTuple *>(data.get()))
@@ -1172,7 +1178,7 @@ ColumnPtr ColumnArray::filter(const Filter & filt, ssize_t result_size_hint) con
     return filterGeneric(filt, result_size_hint);
 }
 
-void ColumnArray::filter(const Filter & filt)
+void ColumnArray::filter(FilterView filt)
 {
     /// `data.get()` from a non-const method goes through `WrappedPtr::operator->` ->
     /// `assumeMutableRef`, which `chassert(use_count() == 1)`. The typeid checks below
@@ -1293,7 +1299,7 @@ void ColumnArray::filter(const Filter & filt)
     filterGeneric(filt);
 }
 
-void ColumnArray::expand(const IColumn::Filter & mask, bool inverted)
+void ColumnArray::expand(IColumn::FilterView mask, bool inverted)
 {
     auto & offsets_data = getOffsets();
     if (mask.size() < offsets_data.size())
@@ -1323,7 +1329,7 @@ void ColumnArray::expand(const IColumn::Filter & mask, bool inverted)
 }
 
 template <typename T>
-ColumnPtr ColumnArray::filterNumber(const Filter & filt, ssize_t result_size_hint) const
+ColumnPtr ColumnArray::filterNumber(FilterView filt, ssize_t result_size_hint) const
 {
     using ColVecType = ColumnVectorOrDecimal<T>;
 
@@ -1339,7 +1345,7 @@ ColumnPtr ColumnArray::filterNumber(const Filter & filt, ssize_t result_size_hin
     return res;
 }
 
-ColumnPtr ColumnArray::filterString(const Filter & filt, ssize_t result_size_hint) const
+ColumnPtr ColumnArray::filterString(FilterView filt, ssize_t result_size_hint) const
 {
     size_t col_size = getOffsets().size();
     if (col_size != filt.size())
@@ -1407,7 +1413,7 @@ ColumnPtr ColumnArray::filterString(const Filter & filt, ssize_t result_size_hin
     return res;
 }
 
-ColumnPtr ColumnArray::filterGeneric(const Filter & filt, ssize_t result_size_hint) const
+ColumnPtr ColumnArray::filterGeneric(FilterView filt, ssize_t result_size_hint) const
 {
     size_t size = getOffsets().size();
     if (size != filt.size())
@@ -1452,7 +1458,7 @@ ColumnPtr ColumnArray::filterGeneric(const Filter & filt, ssize_t result_size_hi
     return ColumnArray::create(res_data, std::move(res_offsets_column));
 }
 
-ColumnPtr ColumnArray::filterNullable(const Filter & filt, ssize_t result_size_hint) const
+ColumnPtr ColumnArray::filterNullable(FilterView filt, ssize_t result_size_hint) const
 {
     if (getOffsets().empty())
         return ColumnArray::create(data);
@@ -1472,7 +1478,7 @@ ColumnPtr ColumnArray::filterNullable(const Filter & filt, ssize_t result_size_h
 
     auto res_null_map = ColumnUInt8::create();
 
-    filterArraysImplOnlyData(*null_map, getOffsets(), res_null_map->getData(), filt, result_size_hint);
+    filterArraysImplOnlyData<UInt8>(*null_map, getOffsets(), res_null_map->getData(), filt, result_size_hint);
 
     return ColumnArray::create(
         ColumnNullable::create(
@@ -1481,7 +1487,7 @@ ColumnPtr ColumnArray::filterNullable(const Filter & filt, ssize_t result_size_h
         filtered_offsets);
 }
 
-ColumnPtr ColumnArray::filterTuple(const Filter & filt, ssize_t result_size_hint) const
+ColumnPtr ColumnArray::filterTuple(FilterView filt, ssize_t result_size_hint) const
 {
     if (getOffsets().empty())
         return ColumnArray::create(data);
@@ -1517,7 +1523,7 @@ ColumnPtr ColumnArray::filterTuple(const Filter & filt, ssize_t result_size_hint
 }
 
 template <typename T>
-void ColumnArray::filterNumber(const Filter & filt)
+void ColumnArray::filterNumber(FilterView filt)
 {
     using ColVecType = ColumnVectorOrDecimal<T>;
 
@@ -1530,7 +1536,7 @@ void ColumnArray::filterNumber(const Filter & filt)
     filterArraysImplInPlace<T>(res_elems, res_offsets, filt);
 }
 
-void ColumnArray::filterString(const Filter & filt)
+void ColumnArray::filterString(FilterView filt)
 {
     size_t col_size = getOffsets().size();
     if (col_size != filt.size())
@@ -1588,7 +1594,7 @@ void ColumnArray::filterString(const Filter & filt)
     getOffsets().resize_assume_reserved(prev_res_array_offset);
 }
 
-void ColumnArray::filterTuple(const Filter & filt)
+void ColumnArray::filterTuple(FilterView filt)
 {
     if (getOffsets().empty())
         return;
@@ -1665,7 +1671,7 @@ void ColumnArray::filterTuple(const Filter & filt)
     res_offsets.resize_assume_reserved(offset_size);
 }
 
-void ColumnArray::filterNullable(const Filter & filt)
+void ColumnArray::filterNullable(FilterView filt)
 {
     if (getOffsets().empty())
         return;
@@ -1722,7 +1728,7 @@ void ColumnArray::filterNullable(const Filter & filt)
     }
 }
 
-void ColumnArray::filterGeneric(const Filter & filt)
+void ColumnArray::filterGeneric(FilterView filt)
 {
     size_t size = getOffsets().size();
     if (size != filt.size())
@@ -1760,7 +1766,7 @@ void ColumnArray::filterGeneric(const Filter & filt)
     res_offsets.resize_assume_reserved(offset_size);
 }
 
-ColumnPtr ColumnArray::permute(const Permutation & perm, size_t limit) const
+ColumnPtr ColumnArray::permute(PermutationView perm, size_t limit) const
 {
     return permuteImpl(*this, perm, limit);
 }
@@ -1771,7 +1777,7 @@ ColumnPtr ColumnArray::index(const IColumn & indexes, size_t limit) const
 }
 
 template <typename T>
-ColumnPtr ColumnArray::indexImpl(const PaddedPODArray<T> & indexes, size_t limit) const
+ColumnPtr ColumnArray::indexImpl(PaddedSpan<const T> indexes, size_t limit) const
 {
     chassert(limit <= indexes.size());
     return gatherArrayRows(*data, getOffsets(), limit, /*for_replication=*/ false, [&](size_t i) -> size_t { return indexes[i]; });
@@ -1879,7 +1885,7 @@ ColumnPtr ColumnArray::compress(bool force_compression) const
         std::move(parts));
 }
 
-ColumnPtr ColumnArray::replicate(const Offsets & replicate_offsets) const
+ColumnPtr ColumnArray::replicate(OffsetsView replicate_offsets) const
 {
     if (replicate_offsets.empty() || replicate_offsets.back() == 0)
         return cloneEmpty();
@@ -1901,6 +1907,8 @@ ColumnPtr ColumnArray::replicate(const Offsets & replicate_offsets) const
         return replicateNumber<UInt128>(replicate_offsets);
     if (typeid_cast<const ColumnUInt256 *>(data.get()))
         return replicateNumber<UInt256>(replicate_offsets);
+    if (typeid_cast<const ColumnUInt512 *>(data.get()))
+        return replicateNumber<UInt512>(replicate_offsets);
     if (typeid_cast<const ColumnInt8 *>(data.get()))
         return replicateNumber<Int8>(replicate_offsets);
     if (typeid_cast<const ColumnInt16 *>(data.get()))
@@ -1913,6 +1921,8 @@ ColumnPtr ColumnArray::replicate(const Offsets & replicate_offsets) const
         return replicateNumber<Int128>(replicate_offsets);
     if (typeid_cast<const ColumnInt256 *>(data.get()))
         return replicateNumber<Int256>(replicate_offsets);
+    if (typeid_cast<const ColumnInt512 *>(data.get()))
+        return replicateNumber<Int512>(replicate_offsets);
     if (typeid_cast<const ColumnBFloat16 *>(data.get()))
         return replicateNumber<BFloat16>(replicate_offsets);
     if (typeid_cast<const ColumnFloat32 *>(data.get()))
@@ -1927,6 +1937,8 @@ ColumnPtr ColumnArray::replicate(const Offsets & replicate_offsets) const
         return replicateNumber<Decimal128>(replicate_offsets);
     if (typeid_cast<const ColumnDecimal<Decimal256> *>(data.get()))
         return replicateNumber<Decimal256>(replicate_offsets);
+    if (typeid_cast<const ColumnDecimal<Decimal512> *>(data.get()))
+        return replicateNumber<Decimal512>(replicate_offsets);
     if (typeid_cast<const ColumnString *>(data.get()))
         return replicateString(replicate_offsets);
     if (typeid_cast<const ColumnNullable *>(data.get()))
@@ -1938,7 +1950,7 @@ ColumnPtr ColumnArray::replicate(const Offsets & replicate_offsets) const
 
 
 template <typename T>
-ColumnPtr ColumnArray::replicateNumber(const Offsets & replicate_offsets) const
+ColumnPtr ColumnArray::replicateNumber(OffsetsView replicate_offsets) const
 {
     using ColVecType = ColumnVectorOrDecimal<T>;
 
@@ -2003,7 +2015,7 @@ ColumnPtr ColumnArray::replicateNumber(const Offsets & replicate_offsets) const
 }
 
 
-ColumnPtr ColumnArray::replicateString(const Offsets & replicate_offsets) const
+ColumnPtr ColumnArray::replicateString(OffsetsView replicate_offsets) const
 {
     size_t col_size = size();
     if (col_size != replicate_offsets.size())
@@ -2081,7 +2093,7 @@ ColumnPtr ColumnArray::replicateString(const Offsets & replicate_offsets) const
 }
 
 
-ColumnPtr ColumnArray::replicateGeneric(const Offsets & replicate_offsets) const
+ColumnPtr ColumnArray::replicateGeneric(OffsetsView replicate_offsets) const
 {
     size_t col_size = size();
     if (col_size != replicate_offsets.size())
@@ -2107,7 +2119,7 @@ ColumnPtr ColumnArray::replicateGeneric(const Offsets & replicate_offsets) const
 }
 
 
-ColumnPtr ColumnArray::replicateNullable(const Offsets & replicate_offsets) const
+ColumnPtr ColumnArray::replicateNullable(OffsetsView replicate_offsets) const
 {
     const ColumnNullable & nullable = assert_cast<const ColumnNullable &>(*data);
 
@@ -2137,7 +2149,7 @@ ColumnPtr ColumnArray::replicateNullable(const Offsets & replicate_offsets) cons
 }
 
 
-ColumnPtr ColumnArray::replicateTuple(const Offsets & replicate_offsets) const
+ColumnPtr ColumnArray::replicateTuple(OffsetsView replicate_offsets) const
 {
     const ColumnTuple & tuple = assert_cast<const ColumnTuple &>(*data);
 

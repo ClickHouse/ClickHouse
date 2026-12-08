@@ -25,7 +25,6 @@
 #include <Processors/Executors/PullingPipelineExecutor.h>
 #include <Processors/Executors/PushingPipelineExecutor.h>
 #include <Processors/ISink.h>
-#include <Processors/Merges/GroupLimitSortedTransform.h>
 #include <Processors/Sources/SourceFromChunks.h>
 #include <Processors/Transforms/BufferingFileTransforms.h>
 #include <Processors/Transforms/DistinctLimitsCheckingTransform.h>
@@ -155,7 +154,7 @@ struct ConnectedDistinct
         const DataTypePtr & key_type = std::make_shared<DataTypeUInt64>())
         : header(std::make_shared<const Block>(Block{ColumnWithTypeAndName(key_type, "k")}))
         , transform(header, GroupLimitParams{.key_columns = Names{}, .limit_hint = limit_hint}, threshold,
-            std::move(tmp_data), /*min_free_disk_space_=*/ 0, /*max_block_size_rows_=*/ 2,
+            std::move(tmp_data), /*min_free_disk_space_=*/ 0, /*max_external_merge_fan_in_=*/ 2, /*max_block_size_rows_=*/ 2,
             /*preferred_block_bytes_=*/ DEFAULT_BLOCK_SIZE * 256, /*preserve_input_order_=*/ false,
             std::move(shared_set_bytes), key_limits, std::move(estimated_keys))
     {
@@ -188,26 +187,24 @@ struct ConnectedDistinct
         ASSERT_NO_THROW(transform.work());
     }
 
-    struct RunProcessors
-    {
-        BufferingToFileSink * sink = nullptr;
-        BufferingFromFileSource * source = nullptr;
-    };
-
-    RunProcessors attachRun()
+    BufferingToFileSink * attachRun()
     {
         IProcessor::PipelineUpdate update;
         transform.updatePipeline(update);
-        RunProcessors run;
-        for (const auto & processor : update.to_add)
-        {
-            if (auto * sink = typeid_cast<BufferingToFileSink *>(processor.get()))
-                run.sink = sink;
-            else if (auto * source = typeid_cast<BufferingFromFileSource *>(processor.get()))
-                run.source = source;
-        }
+        EXPECT_EQ(update.to_add.size(), 1);
+        auto * sink = typeid_cast<BufferingToFileSink *>(update.to_add.front().get());
         processors.splice(processors.end(), update.to_add);
-        return run;
+        return sink;
+    }
+
+    /// Hands the finished file of the attached run to the transform, which removes its sink.
+    void completeRun()
+    {
+        IProcessor::PipelineUpdate update;
+        transform.updatePipeline(update);
+        EXPECT_TRUE(update.to_add.empty());
+        for (const auto & processor : update.to_remove)
+            processors.remove(processor);
     }
 };
 
@@ -237,7 +234,10 @@ void readFirstSpillRun(ExternalDistinctTransform & transform, Blocks & blocks)
         else
             ASSERT_TRUE(status == IProcessor::Status::NeedData || status == IProcessor::Status::PortFull);
     }
-    auto reader = sink.getHolder().getReadStream();
+    /// The transform takes the finished file in its next pipeline update. Taking it here instead leaves
+    /// the run unregistered, so callers inspect the file and do not drive the transform further.
+    auto file = sink.releaseFile();
+    auto reader = file.getReadStream();
     for (auto block = reader->read(); !block.empty(); block = reader->read())
         blocks.push_back(std::move(block));
 }
@@ -290,11 +290,9 @@ TEST_F(ExternalDistinctTransformTest, SchedulerSpillsTailAfterEOF)
         auto * spillable = transform.getSpillables().front();
         ASSERT_NO_FATAL_FAILURE(connected.hashChunk({1, 2}));
 
-        /// Only an explicit scheduler request can enter external mode with the threshold disabled.
+        /// Only an explicit scheduler request can enter external mode with the threshold disabled. It writes the
+        /// seen runs synchronously, so their files need no pipeline update.
         ASSERT_GT(spillable->spill(1), 0);
-        ASSERT_EQ(transform.prepare(), IProcessor::Status::UpdatePipeline);
-        connected.attachRun();
-
         ASSERT_EQ(transform.prepare(), IProcessor::Status::NeedData);
         connected.upstream.push(makeChunk({2, 3, 4, 4}));
         ASSERT_EQ(transform.prepare(), IProcessor::Status::Ready);
@@ -308,8 +306,7 @@ TEST_F(ExternalDistinctTransformTest, SchedulerSpillsTailAfterEOF)
         EXPECT_EQ(spillable->getMemoryStats().spillable_memory_bytes, resident_bytes);
         ASSERT_GT(spillable->spill(resident_bytes), 0);
         EXPECT_EQ(spillable->getMemoryStats().spillable_memory_bytes, 0);
-        ASSERT_EQ(transform.prepare(), IProcessor::Status::UpdatePipeline);
-        connected.attachRun();
+        ASSERT_EQ(transform.prepare(), IProcessor::Status::Ready);
     });
 }
 
@@ -330,11 +327,9 @@ TEST_F(ExternalDistinctTransformTest, SpillCompletionIsIndependentOfResultBackpr
         SCOPE_EXIT(std::ignore = CurrentMemoryTracker::free(ConnectedDistinct::default_spill_threshold / 2));
         transform.work();
         ASSERT_EQ(transform.prepare(), IProcessor::Status::UpdatePipeline);
-        auto seen = connected.attachRun();
-        ASSERT_TRUE(seen.sink);
-        ASSERT_TRUE(seen.source);
-        auto & seen_sink = *seen.sink;
-        auto & seen_source = *seen.source;
+        auto * seen = connected.attachRun();
+        ASSERT_TRUE(seen);
+        auto & seen_sink = *seen;
         ASSERT_EQ(seen_sink.prepare(), IProcessor::Status::Ready);
         seen_sink.work();
         ASSERT_EQ(seen_sink.prepare(), IProcessor::Status::NeedData);
@@ -352,14 +347,14 @@ TEST_F(ExternalDistinctTransformTest, SpillCompletionIsIndependentOfResultBackpr
 
         ASSERT_EQ(transform.prepare(), IProcessor::Status::NeedData);
         ASSERT_EQ(seen_sink.prepare(), IProcessor::Status::Ready);
-        EXPECT_EQ(seen_source.prepare(), IProcessor::Status::NeedData);
         EXPECT_EQ(transform.prepare(), IProcessor::Status::NeedData);
 
         /// Finalizing the file releases the seen-run dependency, even with output still blocked.
         seen_sink.work();
         ASSERT_EQ(seen_sink.prepare(), IProcessor::Status::Finished);
+        ASSERT_EQ(transform.prepare(), IProcessor::Status::UpdatePipeline);
+        connected.completeRun();
         ASSERT_EQ(transform.prepare(), IProcessor::Status::Ready);
-        EXPECT_TRUE(seen_source.getCompletionPort().isFinished());
         transform.work();
         EXPECT_EQ(transform.prepare(), IProcessor::Status::PortFull);
 
@@ -372,7 +367,7 @@ TEST_F(ExternalDistinctTransformTest, SpillCompletionIsIndependentOfResultBackpr
     });
 }
 
-TEST_F(ExternalDistinctTransformTest, InputCollectionResumesBeforeFileCompletion)
+TEST_F(ExternalDistinctTransformTest, InputRunFinishesBeforeCollectionResumes)
 {
     withQueryThread([&]
     {
@@ -386,11 +381,9 @@ TEST_F(ExternalDistinctTransformTest, InputCollectionResumesBeforeFileCompletion
         ASSERT_EQ(transform.prepare(), IProcessor::Status::Ready);
         transform.work();
         ASSERT_EQ(transform.prepare(), IProcessor::Status::UpdatePipeline);
-        auto input = connected.attachRun();
-        ASSERT_TRUE(input.sink);
-        ASSERT_TRUE(input.source);
-        auto & input_sink = *input.sink;
-        auto & input_source = *input.source;
+        auto * input = connected.attachRun();
+        ASSERT_TRUE(input);
+        auto & input_sink = *input;
         ASSERT_EQ(input_sink.prepare(), IProcessor::Status::Ready);
         input_sink.work();
         ASSERT_EQ(input_sink.prepare(), IProcessor::Status::NeedData);
@@ -403,15 +396,16 @@ TEST_F(ExternalDistinctTransformTest, InputCollectionResumesBeforeFileCompletion
             ASSERT_EQ(input_sink.prepare(), IProcessor::Status::NeedData);
         }
 
-        /// Input collection resumes before its file finishes; only the reader waits for that sink.
+        /// Finalization releases the writer's buffers before the next run can accumulate input.
         EXPECT_EQ(transform.prepare(), IProcessor::Status::NeedData);
-        EXPECT_TRUE(connected.upstream.isNeeded());
-        EXPECT_FALSE(input_source.getCompletionPort().isFinished());
-        EXPECT_EQ(input_source.prepare(), IProcessor::Status::NeedData);
+        EXPECT_FALSE(connected.upstream.isNeeded());
         ASSERT_EQ(input_sink.prepare(), IProcessor::Status::Ready);
         input_sink.work();
         EXPECT_EQ(input_sink.prepare(), IProcessor::Status::Finished);
-        EXPECT_TRUE(input_source.getCompletionPort().isFinished());
+        ASSERT_EQ(transform.prepare(), IProcessor::Status::UpdatePipeline);
+        connected.completeRun();
+        EXPECT_EQ(transform.prepare(), IProcessor::Status::NeedData);
+        EXPECT_TRUE(connected.upstream.isNeeded());
     });
 }
 
@@ -461,15 +455,6 @@ TEST_F(ExternalDistinctTransformTest, DownstreamClosureTerminatesRunDependencies
                 EXPECT_TRUE(output.isFinished());
             for (const auto & input : transform.getInputs())
                 EXPECT_TRUE(input.isFinished());
-            if (connect_run)
-            {
-                auto merger = std::ranges::find_if(connected.processors, [](const auto & processor)
-                {
-                    return typeid_cast<GroupLimitSortedTransform *>(processor.get());
-                });
-                ASSERT_NE(merger, connected.processors.end());
-                EXPECT_EQ((*merger)->prepare(), IProcessor::Status::Finished);
-            }
         }
     });
 }
@@ -491,20 +476,20 @@ TEST_F(ExternalDistinctTransformTest, CompletionPortRejectsData)
         SCOPE_EXIT(std::ignore = CurrentMemoryTracker::free(ConnectedDistinct::default_spill_threshold));
         transform.work();
         ASSERT_EQ(transform.prepare(), IProcessor::Status::UpdatePipeline);
-        auto run = connected.attachRun();
-        ASSERT_TRUE(run.sink);
-        ASSERT_EQ(run.sink->prepare(), IProcessor::Status::Ready);
-        run.sink->work();
-        ASSERT_EQ(run.sink->prepare(), IProcessor::Status::NeedData);
+        auto * sink = connected.attachRun();
+        ASSERT_TRUE(sink);
+        ASSERT_EQ(sink->prepare(), IProcessor::Status::Ready);
+        sink->work();
+        ASSERT_EQ(sink->prepare(), IProcessor::Status::NeedData);
         ASSERT_EQ(transform.prepare(), IProcessor::Status::Ready);
         transform.work();
-        ASSERT_EQ(run.sink->prepare(), IProcessor::Status::Ready);
-        run.sink->work();
-        ASSERT_EQ(run.sink->prepare(), IProcessor::Status::NeedData);
+        ASSERT_EQ(sink->prepare(), IProcessor::Status::Ready);
+        sink->work();
+        ASSERT_EQ(sink->prepare(), IProcessor::Status::NeedData);
         ASSERT_EQ(transform.prepare(), IProcessor::Status::NeedData);
 
         /// Completion is signaled by closing the port, never by sending a chunk with an empty header.
-        run.sink->getCompletionPort().push(Chunk{});
+        sink->getCompletionPort().push(Chunk{});
         try
         {
             transform.prepare();
@@ -538,7 +523,7 @@ TEST_F(ExternalDistinctTransformTest, SpillsBeforeLowCardinalityBitmapAllocation
         ASSERT_GE(assert_cast<const ColumnLowCardinality &>(*input).getDictionary().size(), dictionary_size);
         const UInt64 threshold = query.get() + 128 * 1024;
         ExternalDistinctTransform transform(header, GroupLimitParams{.key_columns = Names{}},
-            threshold, tmp_data, /*min_free_disk_space_=*/ 0,
+            threshold, tmp_data, /*min_free_disk_space_=*/ 0, /*max_external_merge_fan_in_=*/ 2,
             /*max_block_size_rows_=*/ 3, /*preferred_block_bytes_=*/ DEFAULT_BLOCK_SIZE * 256,
             /*preserve_input_order_=*/ false);
         OutputPort upstream{header};
@@ -599,7 +584,7 @@ TEST_F(ExternalDistinctTransformTest, SpillsBeforeFilteringWithSpareTableCapacit
             /// The table needs no growth, but filtering would copy most of the wide payload.
             const UInt64 threshold = query.get() + materialization_bytes + filtering_bytes / 4 + 65536;
             ExternalDistinctTransform transform(header, GroupLimitParams{.key_columns = Names{"k"}},
-                threshold, tmp_data, /*min_free_disk_space_=*/ 0,
+                threshold, tmp_data, /*min_free_disk_space_=*/ 0, /*max_external_merge_fan_in_=*/ 2,
                 /*max_block_size_rows_=*/ 2, /*preferred_block_bytes_=*/ DEFAULT_BLOCK_SIZE * 256,
                 /*preserve_input_order_=*/ false);
             OutputPort upstream{header};
@@ -642,8 +627,7 @@ TEST_F(ExternalDistinctTransformTest, SpillingReleasesOnlyItsOwnSetMemory)
         ASSERT_EQ(first.transform.prepare(), IProcessor::Status::UpdatePipeline);
         /// Extracted seen-group columns own the keys, so only the other stream's set remains counted.
         EXPECT_EQ(shared_set_bytes->load(), second_bytes);
-        auto run = first.attachRun();
-        ASSERT_TRUE(run.sink);
+        ASSERT_TRUE(first.attachRun());
         first.downstream.close();
         EXPECT_EQ(first.transform.prepare(), IProcessor::Status::Finished);
     });
@@ -672,8 +656,9 @@ TEST_F(ExternalDistinctTransformTest, GlobalLimitsCombineHashingAndSpilledStream
                     /// One stream spills immediately, while the other emits its keys during hashing.
                     const auto threshold = stream == 0 ? 1 : ConnectedDistinct::default_spill_threshold;
                     pipe.addTransform(std::make_shared<ExternalDistinctTransform>(
-                        header, GroupLimitParams{.key_columns = Names{}}, threshold, tmp_data, 0, 2, DEFAULT_BLOCK_SIZE * 256, false,
-                        shared_set_bytes));
+                        header, GroupLimitParams{.key_columns = Names{}}, threshold, tmp_data, /*min_free_disk_space_=*/ 0,
+                        /*max_external_merge_fan_in_=*/ 0, /*max_block_size_rows_=*/ 2, DEFAULT_BLOCK_SIZE * 256,
+                        /*preserve_input_order_=*/ false, shared_set_bytes));
                     pipes.push_back(std::move(pipe));
                 }
                 auto pipe = Pipe::unitePipes(std::move(pipes));
@@ -737,8 +722,6 @@ TEST_F(ExternalDistinctTransformTest, EstimatedRowLimitCountsSeenKeysOnce)
             auto & transform = connected.transform;
             ASSERT_NO_FATAL_FAILURE(connected.hashChunk(key_case.make({1, 2, 3})));
             ASSERT_GT(transform.getSpillables().front()->spill(1), 0);
-            ASSERT_EQ(transform.prepare(), IProcessor::Status::UpdatePipeline);
-            connected.attachRun();
 
             /// The seen keys read again after the spill count once.
             for (size_t i = 0; i < 5; ++i)
@@ -767,8 +750,6 @@ TEST_F(ExternalDistinctTransformTest, EstimatedRowLimitCountsSeenKeysOnce)
             auto & transform = connected.transform;
             ASSERT_NO_FATAL_FAILURE(connected.hashChunk(makeFloatChunk({0., 1., 2.})));
             ASSERT_GT(transform.getSpillables().front()->spill(1), 0);
-            ASSERT_EQ(transform.prepare(), IProcessor::Status::UpdatePipeline);
-            connected.attachRun();
             ASSERT_NO_FATAL_FAILURE(connected.collectChunk(makeFloatChunk({-0., 1., 2.})));
             EXPECT_EQ(transform.prepare(), IProcessor::Status::NeedData);
             connected.upstream.push(makeFloatChunk({3.}));
@@ -790,14 +771,21 @@ TEST_F(ExternalDistinctTransformTest, EstimatedRowLimitCountsSeenKeysOnce)
             ASSERT_EQ(transform.prepare(), IProcessor::Status::Ready);
             transform.work();
             ASSERT_EQ(transform.prepare(), IProcessor::Status::UpdatePipeline);
-            auto run = connected.attachRun();
-            ASSERT_TRUE(run.sink);
+            auto * sink = connected.attachRun();
+            ASSERT_TRUE(sink);
             for (size_t i = 0; i < 16 && !connected.upstream.isFinished(); ++i)
             {
-                if (run.sink->prepare() == IProcessor::Status::Ready)
-                    run.sink->work();
-                if (transform.prepare() == IProcessor::Status::Ready)
+                if (sink && sink->prepare() == IProcessor::Status::Ready)
+                    sink->work();
+                const auto status = transform.prepare();
+                if (status == IProcessor::Status::Ready)
                     transform.work();
+                else if (status == IProcessor::Status::UpdatePipeline)
+                {
+                    /// The transform takes the finished file and removes its sink.
+                    connected.completeRun();
+                    sink = nullptr;
+                }
             }
             EXPECT_EQ(connected.upstream.isFinished(), limit == 1);
         }
@@ -847,7 +835,7 @@ TEST_F(ExternalDistinctTransformTest, ReservesSeenRunMemoryAlongsideFilteredOutp
             ColumnWithTypeAndName(std::make_shared<DataTypeString>(), "payload")});
         constexpr UInt64 threshold = 256 << 20;
         ExternalDistinctTransform transform(header, GroupLimitParams{.key_columns = Names{"k"}},
-            threshold, tmp_data, /*min_free_disk_space_=*/ 0,
+            threshold, tmp_data, /*min_free_disk_space_=*/ 0, /*max_external_merge_fan_in_=*/ 0,
             /*max_block_size_rows_=*/ 8, /*preferred_block_bytes_=*/ DEFAULT_BLOCK_SIZE * 256,
             /*preserve_input_order_=*/ false);
         OutputPort upstream{header};
@@ -920,7 +908,8 @@ TEST_F(ExternalDistinctTransformTest, CheckedInsertionSpillsUnprocessedSuffix)
             auto source = std::make_shared<SourceFromChunks>(header, std::move(chunks));
             constexpr UInt64 threshold = 256 << 20;
             auto transform = std::make_shared<ExternalDistinctTransform>(header, GroupLimitParams{.key_columns = Names{"k"}},
-                threshold, tmp_data, /*min_free_disk_space_=*/ 0, rows, DEFAULT_BLOCK_SIZE * 256, ordered);
+                threshold, tmp_data, /*min_free_disk_space_=*/ 0, /*max_external_merge_fan_in_=*/ 0,
+                rows, DEFAULT_BLOCK_SIZE * 256, ordered);
             connect(source->getPort(), transform->getInputs().front());
             auto * output_port = &transform->getOutputs().front();
             auto processors = std::make_shared<Processors>();
@@ -989,7 +978,8 @@ TEST_F(ExternalDistinctTransformTest, OrderRestorationLimitsRowsAfterHashingPref
         constexpr UInt64 threshold = 256 << 20;
         auto transform = std::make_shared<ExternalDistinctTransform>(header,
             GroupLimitParams{.key_columns = Names{"k"}, .limit_hint = limit_hint}, threshold, tmp_data,
-            /*min_free_disk_space_=*/ 0, rows, DEFAULT_BLOCK_SIZE * 256, /*preserve_input_order_=*/ true);
+            /*min_free_disk_space_=*/ 0, /*max_external_merge_fan_in_=*/ 0,
+            rows, DEFAULT_BLOCK_SIZE * 256, /*preserve_input_order_=*/ true);
         connect(source->getPort(), transform->getInputs().front());
         auto * output_port = &transform->getOutputs().front();
         auto processors = std::make_shared<Processors>();
@@ -1052,7 +1042,7 @@ TEST_F(ExternalDistinctTransformTest, SpillFilesUseByteSizedBlocks)
             Chunk input(std::move(columns), rows);
             constexpr size_t hashing_threshold = 128 << 20;
             ExternalDistinctTransform transform(header, GroupLimitParams{.key_columns = Names{"k"}},
-                seen ? hashing_threshold : 1, tmp_data, /*min_free_disk_space_=*/ 0,
+                seen ? hashing_threshold : 1, tmp_data, /*min_free_disk_space_=*/ 0, /*max_external_merge_fan_in_=*/ 0,
                 /*max_block_size_rows_=*/ rows, preferred_bytes, /*preserve_input_order_=*/ false);
             OutputPort upstream{header};
             InputPort downstream{header};
@@ -1131,7 +1121,8 @@ TEST_F(ExternalDistinctTransformTest, CoalescedInputKeepsFirstPayload)
             size_t metadata_merge_calls = 0;
             auto transform = std::make_shared<ExternalDistinctTransform>(
                 header, GroupLimitParams{.key_columns = Names{"k"}}, threshold,
-                tmp_data, /*min_free_disk_space_=*/ 0, input_rows, /*preferred_block_bytes_=*/ 65536, ordered);
+                tmp_data, /*min_free_disk_space_=*/ 0, /*max_external_merge_fan_in_=*/ 0,
+                input_rows, /*preferred_block_bytes_=*/ 65536, ordered);
             auto sink = std::make_shared<CollectingSink>(header);
             connect(transform->getOutputs().front(), sink->getPort());
             auto processors = std::make_shared<Processors>();
@@ -1214,7 +1205,7 @@ TEST_F(ExternalDistinctTransformTest, SeenRunSortingKeepsSortEquivalentKeys)
         Chunk input(Columns{std::move(keys)}, input_bits.size());
         constexpr size_t threshold = 64 << 20;
         ExternalDistinctTransform transform(header, GroupLimitParams{.key_columns = Names{}}, threshold,
-            tmp_data, /*min_free_disk_space_=*/ 0, /*max_block_size_rows_=*/ 1,
+            tmp_data, /*min_free_disk_space_=*/ 0, /*max_external_merge_fan_in_=*/ 0, /*max_block_size_rows_=*/ 1,
             /*preferred_block_bytes_=*/ 65536, /*preserve_input_order_=*/ false);
         OutputPort upstream{header};
         InputPort downstream{header};
@@ -1279,7 +1270,8 @@ TEST_F(ExternalDistinctTransformTest, TailBudgetPreservesFirstPayloadAndOrder)
             constexpr Int64 threshold = 128 << 20;
             auto transform = std::make_shared<ExternalDistinctTransform>(
                 header, GroupLimitParams{.key_columns = Names{"k"}}, threshold,
-                tmp_data, /*min_free_disk_space_=*/ 0, block_rows, /*preferred_block_bytes_=*/ 65536, ordered);
+                tmp_data, /*min_free_disk_space_=*/ 0, /*max_external_merge_fan_in_=*/ 0,
+                block_rows, /*preferred_block_bytes_=*/ 65536, ordered);
             auto sink = std::make_shared<CollectingSink>(header);
             connect(transform->getOutputs().front(), sink->getPort());
             auto processors = std::make_shared<Processors>();

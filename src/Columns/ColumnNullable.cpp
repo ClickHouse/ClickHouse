@@ -19,7 +19,9 @@
 #include <IO/Operators.h>
 #include <Common/ProfileEvents.h>
 
+#if !defined(OS_WASM) && !defined(OS_WINDOWS)
 #include <sys/mman.h>
+#endif
 
 #include <atomic>
 #include <limits>
@@ -104,10 +106,11 @@ namespace
 
 constexpr size_t zeros_pad_left = PADDING_FOR_SIMD;
 
-#if defined(OS_WASM)
+#if defined(OS_WASM) || defined(OS_WINDOWS)
 
 /// On WebAssembly, an anonymous mapping is allocated and zeroed in the linear memory, which is limited
 /// (see `MAXIMUM_MEMORY` in `cmake/target.cmake`), so a large virtual zero mapping is impossible.
+/// On Windows, there is no `mmap`, and a read-only committed allocation of `VirtualAlloc` is charged against the commit limit.
 /// Instead, allocate a zero buffer of the requested size, growing it geometrically. The previous buffers are never freed,
 /// because the readers may still hold pointers to them, so the total memory is bounded by twice the largest request.
 /// Padded on both sides like `PaddedPODArray`.
@@ -213,9 +216,8 @@ std::string_view ColumnNullable::getDataAt(size_t n) const
 
 void ColumnNullable::updateHashWithValue(size_t n, SipHash & hash) const
 {
-    /// Any nonzero byte of the null map means NULL: hash 1, so that equal values have equal hashes.
     const auto * arr = tryGetNullMapData();
-    const UInt8 is_null = arr && (*arr)[n] != 0;
+    const UInt8 is_null = arr ? (*arr)[n] : 0;
     hash.update(is_null);
     if (is_null == 0)
         nested_column->updateHashWithValue(n, hash);
@@ -379,9 +381,8 @@ void ColumnNullable::insertData(const char * pos, size_t length)
 
 std::string_view ColumnNullable::serializeValueIntoArena(size_t n, Arena & arena, char const *& begin, const IColumn::SerializationSettings * settings) const
 {
-    /// Any nonzero byte of the null map means NULL: write 1, so that equal values are serialized identically.
     const auto * arr = tryGetNullMapData();
-    const UInt8 is_null = arr && (*arr)[n] != 0;
+    const UInt8 is_null = arr ? (*arr)[n] : 0;
 
     /// First serialize the NULL map byte.
     auto * pos = arena.allocContinue(1, begin);
@@ -400,9 +401,8 @@ std::string_view ColumnNullable::serializeValueIntoArena(size_t n, Arena & arena
 
 char * ColumnNullable::serializeValueIntoMemory(size_t n, char * memory, const IColumn::SerializationSettings * settings) const
 {
-    /// Any nonzero byte of the null map means NULL: write 1, so that equal values are serialized identically.
     const auto * arr = tryGetNullMapData();
-    const UInt8 is_null = arr && (*arr)[n] != 0;
+    const UInt8 is_null = arr ? (*arr)[n] : 0;
 
     *memory = is_null;
     ++memory;
@@ -601,7 +601,7 @@ void ColumnNullable::rollback(const ColumnCheckpoint & checkpoint)
     nested_column->rollback(*assert_cast<const ColumnCheckpointWithNested &>(checkpoint).nested);
 }
 
-ColumnPtr ColumnNullable::filter(const Filter & filt, ssize_t result_size_hint) const
+ColumnPtr ColumnNullable::filter(FilterView filt, ssize_t result_size_hint) const
 {
     ColumnPtr filtered_data = nested_column->filter(filt, result_size_hint);
     const auto * map = tryGetNullMapColumn();
@@ -611,14 +611,14 @@ ColumnPtr ColumnNullable::filter(const Filter & filt, ssize_t result_size_hint) 
     return ColumnNullable::create(filtered_data, filtered_null_map);
 }
 
-void ColumnNullable::filter(const Filter & filt)
+void ColumnNullable::filter(FilterView filt)
 {
     nested_column->filter(filt);
     if (hasNullMap())
         getNullMapColumn().filter(filt);
 }
 
-void ColumnNullable::expand(const IColumn::Filter & mask, bool inverted)
+void ColumnNullable::expand(IColumn::FilterView mask, bool inverted)
 {
     materializeNullMap();
     nested_column->expand(mask, inverted);
@@ -626,7 +626,7 @@ void ColumnNullable::expand(const IColumn::Filter & mask, bool inverted)
     expandDataByMask<UInt8>(getNullMapData(), mask, inverted, 1);
 }
 
-ColumnPtr ColumnNullable::permute(const Permutation & perm, size_t limit) const
+ColumnPtr ColumnNullable::permute(PermutationView perm, size_t limit) const
 {
     ColumnPtr permuted_data = nested_column->permute(perm, limit);
     const auto * map = tryGetNullMapColumn();
@@ -1037,7 +1037,7 @@ void ColumnNullable::updatePermutationWithCollation(const Collator & collator, I
 }
 
 
-size_t ColumnNullable::estimateCardinalityInPermutedRange(const Permutation & permutation, const EqualRange & equal_range) const
+size_t ColumnNullable::estimateCardinalityInPermutedRange(PermutationView permutation, const EqualRange & equal_range) const
 {
     const size_t range_size = equal_range.size();
     if (range_size <= 1)
@@ -1169,7 +1169,7 @@ namespace
 /// The following function implements a slightly more general version
 /// of getExtremes() than the implementation from Not-Null IColumns.
 /// It takes into account the possible presence of nullable values.
-void getExtremesWithNulls(const IColumn & nested_column, const NullMap & null_array, Field & min, Field & max, size_t start, size_t end, bool null_last = false)
+void getExtremesWithNulls(const IColumn & nested_column, NullMapView null_array, Field & min, Field & max, size_t start, size_t end, bool null_last = false)
 {
     size_t number_of_nulls = 0;
     size_t n = end - start;
@@ -1225,7 +1225,7 @@ void ColumnNullable::getExtremesNullLast(Field & min, Field & max, size_t start,
 }
 
 
-ColumnPtr ColumnNullable::replicate(const Offsets & offsets) const
+ColumnPtr ColumnNullable::replicate(OffsetsView offsets) const
 {
     ColumnPtr replicated_data = nested_column->replicate(offsets);
     const auto * map = tryGetNullMapColumn();
@@ -1237,7 +1237,7 @@ ColumnPtr ColumnNullable::replicate(const Offsets & offsets) const
 
 
 template <bool negative>
-void ColumnNullable::applyNullMapImpl(const NullMap & map, size_t offset)
+void ColumnNullable::applyNullMapImpl(NullMapView map, size_t offset)
 {
     /// Applying a map without NULLs does not add NULLs.
     if (!negative && !hasNullMap() && offset + map.size() == size() && memoryIsZero(map.data(), 0, map.size()))
@@ -1257,7 +1257,7 @@ void ColumnNullable::applyNullMapImpl(const NullMap & map, size_t offset)
         arr[offset + i] |= negative ^ !!map[i];
 }
 
-void ColumnNullable::applyNullMap(const NullMap & map)
+void ColumnNullable::applyNullMap(NullMapView map)
 {
     applyNullMapImpl<false>(map);
 }
@@ -1267,7 +1267,7 @@ void ColumnNullable::applyNullMap(const ColumnUInt8 & map)
     applyNullMapImpl<false>(map.getData());
 }
 
-void ColumnNullable::applyNegatedNullMap(const NullMap & map, size_t offset)
+void ColumnNullable::applyNegatedNullMap(NullMapView map, size_t offset)
 {
     applyNullMapImpl<true>(map, offset);
 }
@@ -1303,7 +1303,7 @@ void ColumnNullable::checkConsistency() const
             nested_column->size());
 }
 
-ColumnPtr ColumnNullable::createWithOffsets(const IColumn::Offsets & offsets, const ColumnConst & column_with_default_value, size_t total_rows, size_t shift) const
+ColumnPtr ColumnNullable::createWithOffsets(IColumn::OffsetsView offsets, const ColumnConst & column_with_default_value, size_t total_rows, size_t shift) const
 {
     if (empty())
         return cloneEmpty();
