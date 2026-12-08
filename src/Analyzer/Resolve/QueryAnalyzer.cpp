@@ -4520,21 +4520,63 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
 namespace
 {
 
-/** Whether the expression consists only of constants and ordinary functions, as `1 = 1`.
+/** Whether the expression consists only of constants and functions, as `1 = 1`.
   * Such an expression does not depend on the GROUP BY keys and can be resolved before them.
+  * `try_get_called_lambda` returns the lambda that `resolveFunction` calls instead of the function with this name,
+  * or nothing if the name refers to a function. A call of a lambda is self-contained if the body of the lambda is,
+  * where the identifiers of the lambda arguments are allowed. `lambda_arguments` are the arguments visible at `node`.
   */
-bool isSelfContainedConstantExpression(const QueryTreeNodePtr & node, const IdentifierResolveScope & scope)
+bool isSelfContainedConstantExpression(
+    const QueryTreeNodePtr & node,
+    const std::function<QueryTreeNodePtr(const FunctionNode &)> & try_get_called_lambda,
+    const std::unordered_set<std::string> & lambda_arguments,
+    size_t depth = 0)
 {
+    /// Recursive lambdas are not self-contained.
+    static constexpr size_t max_depth = 32;
+    if (depth > max_depth)
+        return false;
+
     if (node->getNodeType() == QueryTreeNodeType::CONSTANT)
         return true;
 
+    if (const auto * identifier_node = node->as<IdentifierNode>())
+    {
+        const auto & identifier = identifier_node->getIdentifier();
+        return identifier.isShort() && lambda_arguments.contains(identifier.getFullName());
+    }
+
+    /// The body of an already resolved lambda refers to its arguments by columns with the lambda as the source.
+    if (const auto * column_node = node->as<ColumnNode>())
+    {
+        auto column_source = column_node->getColumnSourceOrNull();
+        return column_source && column_source->getNodeType() == QueryTreeNodeType::LAMBDA;
+    }
+
     const auto * function_node = node->as<FunctionNode>();
-    if (!function_node || function_node->isWindowCall() || scope.hasFunctionAlias(function_node->getFunctionName()))
+    if (!function_node || function_node->isWindowCall())
         return false;
 
-    auto is_self_contained = [&](const QueryTreeNodePtr & child) { return isSelfContainedConstantExpression(child, scope); };
-    return std::ranges::all_of(function_node->getParameters().getNodes(), is_self_contained)
-        && std::ranges::all_of(function_node->getArguments().getNodes(), is_self_contained);
+    auto is_self_contained = [&](const QueryTreeNodePtr & child)
+    {
+        return isSelfContainedConstantExpression(child, try_get_called_lambda, lambda_arguments, depth + 1);
+    };
+    if (!std::ranges::all_of(function_node->getParameters().getNodes(), is_self_contained)
+        || !std::ranges::all_of(function_node->getArguments().getNodes(), is_self_contained))
+        return false;
+
+    auto lambda = try_get_called_lambda(*function_node);
+    if (!lambda)
+        return true;
+
+    const auto * lambda_node = lambda->as<LambdaNode>();
+    if (!lambda_node)
+        return false;
+
+    /// The body of the lambda sees only its own arguments.
+    const auto & argument_names = lambda_node->getArguments().getNames();
+    std::unordered_set<std::string> body_arguments(argument_names.begin(), argument_names.end());
+    return isSelfContainedConstantExpression(lambda_node->getExpression(), try_get_called_lambda, body_arguments, depth + 1);
 }
 
 /** The order in which `resolveFunction` resolves the arguments of `if` or `multiIf` with constant conditions,
@@ -4701,7 +4743,13 @@ bool QueryAnalyzer::expandMatchersInsideProjectionExpression(QueryTreeNodePtr & 
             if (auto constant_condition = tryExtractConstantFromConditionNode(condition))
                 return constant_condition;
 
-            if (!isSelfContainedConstantExpression(condition, scope))
+            /// The name of a function is looked up as in `resolveFunction`, so a condition that calls a lambda alias,
+            /// as `1 = 1` with `(x, y) -> x AS equals`, is folded as well if the lambda is self-contained.
+            auto try_get_called_lambda = [&](const FunctionNode & condition_function) -> QueryTreeNodePtr
+            {
+                return tryResolveIdentifier({Identifier{condition_function.getFunctionName()}, IdentifierLookupContext::FUNCTION}, scope).resolved_identifier;
+            };
+            if (!isSelfContainedConstantExpression(condition, try_get_called_lambda, {}))
                 return {};
 
             auto condition_copy = condition->clone();
