@@ -104,8 +104,6 @@ enum class GPUCodec : int
 {
     LZ4 = 0,
     ZSTD = 1,
-    /// Expanded by chunks, each a call of nvcomp, see `CompressedHostColumn::append`.
-    GDEFLATE = 2,
 };
 
 enum class GPUColumnKind : int
@@ -126,8 +124,7 @@ struct DeviceFixedColumn
     const size_t rows = 0;
 };
 
-/// `offsets` holds `rows + 1` values, and may be null when `rows` is 0. `chars_bytes` is at least where the last row ends:
-/// the bytes may go on after it.
+/// `offsets` holds `rows + 1` values, and may be null when `rows` is 0.
 struct DeviceVariableColumn
 {
     const uint64_t * const offsets = nullptr;

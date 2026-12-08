@@ -43,6 +43,7 @@ namespace ErrorCodes
 
 namespace Setting
 {
+    extern const SettingsBool enable_adaptive_memory_spill_scheduler;
     extern const SettingsUInt64 max_bytes_to_transfer;
     extern const SettingsUInt64 max_rows_to_transfer;
     extern const SettingsOverflowMode transfer_overflow_mode;
@@ -91,7 +92,8 @@ void CreatingSetStep::transformPipeline(QueryPipelineBuilder & pipeline, const B
     SetSpillSettings spill_settings;
     const auto & query_status = build_settings.process_list_element;
     const bool scheduler_spilling = set_settings.allow_spilling && query_status && build_settings.temp_data_on_disk
-        && query_status->getMemoryReservation();
+        && (query_status->getMemoryReservation()
+            || query_status->getContext()->getSettingsRef()[Setting::enable_adaptive_memory_spill_scheduler]);
     if (max_bytes_before_external_set || scheduler_spilling)
     {
         if (!build_settings.temp_data_on_disk)

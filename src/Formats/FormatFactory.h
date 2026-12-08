@@ -8,14 +8,13 @@
 #include <Common/Allocator_fwd.h>
 #include <Common/Documentation.h>
 #include <Common/NamePrompter.h>
-#include <Common/SetWithMemoryTracking.h>
-#include <Common/UnorderedMapWithMemoryTracking.h>
-#include <Common/VectorWithMemoryTracking.h>
 
 #include <boost/noncopyable.hpp>
 
 #include <functional>
 #include <memory>
+#include <set>
+#include <unordered_map>
 
 
 namespace DB
@@ -228,8 +227,8 @@ private:
         Documentation documentation;
     };
 
-    using FormatsDictionary = UnorderedMapWithMemoryTracking<String, Creators>;
-    using FileExtensionFormats = UnorderedMapWithMemoryTracking<String, String>;
+    using FormatsDictionary = std::unordered_map<String, Creators>;
+    using FileExtensionFormats = std::unordered_map<String, String>;
 
     InputFormatPtr getInputImpl(
         const String & name,
@@ -378,7 +377,7 @@ public:
     /// `WithNames`/`WithNamesAndTypes` base format, in a deterministic order. The lowercased
     /// format name is always a part of the result, because format names are registered as
     /// extensions of the format itself.
-    [[nodiscard]] VectorWithMemoryTracking<String> getFileExtensionsForFormat(const String & format_name) const;
+    [[nodiscard]] std::vector<String> getFileExtensionsForFormat(const String & format_name) const;
     String getFormatFromFileName(String file_name);
     std::optional<String> tryGetFormatFromFileName(String file_name);
     String getFormatFromFileDescriptor(int fd);
@@ -416,12 +415,10 @@ public:
     [[nodiscard]] bool checkIfFormatIsRandomAccessInput(
         const String & name, const ContextPtr & context, const std::optional<FormatSettings> & format_settings_ = std::nullopt) const;
 
-    [[nodiscard]] bool checkParallelizeOutputAfterReading(
-        const String & name, const ContextPtr & context, const std::optional<FormatSettings> & format_settings_ = std::nullopt) const;
+    [[nodiscard]] bool checkParallelizeOutputAfterReading(const String & name, const ContextPtr & context) const;
     /// The same check for a read whose files can have any format, such as the data files of a data
     /// lake snapshot: it allows parallelizing only when every format would.
-    [[nodiscard]] bool checkParallelizeOutputAfterReadingForAnyFormat(
-        const ContextPtr & context, const std::optional<FormatSettings> & format_settings_ = std::nullopt) const;
+    [[nodiscard]] bool checkParallelizeOutputAfterReadingForAnyFormat(const ContextPtr & context) const;
 
     void registerAdditionalInfoForSchemaCacheGetter(const String & name, AdditionalInfoForSchemaCacheGetter additional_info_for_schema_cache_getter);
     String getAdditionalInfoForSchemaCache(const String & name, const ContextPtr & context, const std::optional<FormatSettings> & format_settings_ = std::nullopt);
@@ -431,7 +428,7 @@ public:
         return dict;
     }
 
-    [[nodiscard]] VectorWithMemoryTracking<String> getAllInputFormats() const;
+    [[nodiscard]] std::vector<String> getAllInputFormats() const;
 
     [[nodiscard]] bool isInputFormat(const String & name) const;
     [[nodiscard]] bool isOutputFormat(const String & name) const;
@@ -451,13 +448,13 @@ private:
     FileExtensionFormats file_extension_formats;
     /// Lowercased format name -> all extensions registered for it (including the ones with
     /// used_for_format_inference = false, which are absent from file_extension_formats).
-    UnorderedMapWithMemoryTracking<String, SetWithMemoryTracking<String>> format_file_extensions;
+    std::unordered_map<String, std::set<String>> format_file_extensions;
     /// Lowercased alias -> lowercased canonical format name, see registerFormatAlias.
-    UnorderedMapWithMemoryTracking<String, String> format_aliases;
+    std::unordered_map<String, String> format_aliases;
     /// The reverse of format_aliases: lowercased canonical format name -> all of its aliases.
     /// Every spelling of a format is a format of its own and carries its own name as a file
     /// extension, so the lookup has to walk the aliases in both directions.
-    UnorderedMapWithMemoryTracking<String, SetWithMemoryTracking<String>> format_alias_groups;
+    std::unordered_map<String, std::set<String>> format_alias_groups;
 
     [[nodiscard]] const Creators & getCreators(const String & name) const;
     Creators & getOrCreateCreators(const String & name);

@@ -45,7 +45,6 @@
 #include <Core/Defines.h>
 
 #include <AggregateFunctions/registerAggregateFunctions.h>
-#include <WindowFunctions/registerWindowFunctions.h>
 #include <Databases/registerDatabases.h>
 #include <Dictionaries/registerDictionaries.h>
 #include <Formats/FormatFactory.h>
@@ -421,7 +420,6 @@ try
     registerFormats();
     registerFunctions();
     registerAggregateFunctions();
-    registerWindowFunctions();
     /// Hiding the secrets of engine arguments needs the engines, which declare them.
     registerTableFunctions();
     registerDatabases();
@@ -1018,9 +1016,6 @@ void Client::connect()
     server_display_name = connection->getServerDisplayName(connection_parameters.timeouts);
     if (server_display_name.empty())
         server_display_name = config().getString("host", "localhost");
-
-    /// This is a new session, possibly on another server, so nothing learned about the previous one applies.
-    resetServerSessionCaches();
 
     if (is_interactive)
     {
