@@ -296,6 +296,8 @@ void DatabaseOnDisk::createTable(
     {
         /// Metadata already exists, table was detached
         chassert(db_disk->existsFileOrDirectory(getObjectMetadataPath(table_name)));
+        /// Allocated before the flag is removed, so that recording them on the failure path below cannot throw.
+        auto prepared_detached_dependencies = NamedCollectionFactory::instance().prepareDetachedDependenciesOf(table->getStorageID());
         removeDetachedPermanentlyFlag(local_context, table_name, table_metadata_path, true);
         try
         {
@@ -312,6 +314,7 @@ void DatabaseOnDisk::createTable(
             /// dependencies, and the ones registered by this query are removed when the query fails, so keep
             /// them as the dependencies of a detached table: otherwise `DROP NAMED COLLECTION` succeeds and
             /// the server cannot load the metadata at startup.
+            NamedCollectionFactory::instance().commitDetachedDependencies(prepared_detached_dependencies);
             NamedCollectionFactory::instance().markDependenciesDetached(table->getStorageID());
             throw;
         }
@@ -606,6 +609,12 @@ void DatabaseOnDisk::renameTable(
     if (const auto * dictionary_storage = typeid_cast<const StorageDictionary *>(table.get()))
         dictionary_storage->addNamedCollectionDependencies();
 
+    /// The source metadata survives a failure after the table is published in the destination (see below),
+    /// and the next server start attaches it, so the entries that protect it are allocated in advance,
+    /// while a failure still leaves the table attached: recording them on the failure paths below cannot
+    /// throw then.
+    auto prepared_detached_dependencies = NamedCollectionFactory::instance().prepareDetachedDependenciesOf(table->getStorageID());
+
     detachTable(local_context, table_name);
 
     UUID prev_uuid = UUIDHelpers::Nil;
@@ -659,6 +668,8 @@ void DatabaseOnDisk::renameTable(
         throw;
     }
 
+    const StorageID source_table_id(getDatabaseName(), table_name, prev_uuid);
+
     /// Now table data are moved to new database, so we must add metadata and attach table to new database
     try
     {
@@ -680,7 +691,7 @@ void DatabaseOnDisk::renameTable(
         /// If the destination did not publish the table (e.g. writing its metadata failed), the table is
         /// left detached and its source metadata survives, so it is attached from there at the next start:
         /// keep the collections it references protected like the ones of a detached table.
-        const StorageID source_table_id(getDatabaseName(), table_name, prev_uuid);
+        NamedCollectionFactory::instance().commitDetachedDependencies(prepared_detached_dependencies);
         if (to_database.tryGetTable(to_table_name, local_context) == table)
             NamedCollectionFactory::instance().rekeyDependencies(source_table_id, table->getStorageID(), /*keep_source_as_detached=*/ true);
         else
@@ -700,8 +711,8 @@ void DatabaseOnDisk::renameTable(
     {
         /// The table is published in the destination, but the source metadata survives as well: move the
         /// entries to the published table and keep the source metadata protected, like above.
-        NamedCollectionFactory::instance().rekeyDependencies(
-            StorageID(getDatabaseName(), table_name, prev_uuid), table->getStorageID(), /*keep_source_as_detached=*/ true);
+        NamedCollectionFactory::instance().commitDetachedDependencies(prepared_detached_dependencies);
+        NamedCollectionFactory::instance().rekeyDependencies(source_table_id, table->getStorageID(), /*keep_source_as_detached=*/ true);
         throw;
     }
 

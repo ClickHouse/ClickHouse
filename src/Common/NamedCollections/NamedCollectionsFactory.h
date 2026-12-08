@@ -214,6 +214,28 @@ public:
     /// collection does not exist), leaving that metadata behind. Returns whether the entry was not
     /// recorded yet.
     bool addDetachedDependency(const String & collection_name, const String & database_name, const String & table_name);
+    /// Entries of a detached table allocated in advance, so that recording them later does not allocate.
+    /// A query that is about to make a change which, if the query fails after it, leaves metadata behind
+    /// for the next server start to attach (moving the metadata of a dropped table back on `UNDROP TABLE`,
+    /// removing the permanent-detach flag on a short `ATTACH TABLE`, publishing a table moved by
+    /// `RENAME TABLE` while its source metadata still exists) prepares the entries before the change, and
+    /// records them with `commitDetachedDependencies` once the change is done or the query fails after it.
+    /// Otherwise an allocation failure while recording them on the failure path would leave the metadata
+    /// referencing a collection that `DROP NAMED COLLECTION` is allowed to drop.
+    class PreparedDetachedDependencies
+    {
+        friend class NamedCollectionFactory;
+        std::set<std::tuple<String, String, String>> by_collection;
+        std::set<std::tuple<String, String, String>> by_table;
+    };
+    /// The entries of the given collections for the table `database_name`.`table_name`.
+    PreparedDetachedDependencies prepareDetachedDependencies(
+        const std::vector<String> & collection_names, const String & database_name, const String & table_name);
+    /// The entries for the collections of the active dependencies of the table, found like
+    /// `markDependenciesDetached` finds them and recorded under the current name of the table.
+    PreparedDetachedDependencies prepareDetachedDependenciesOf(const StorageID & table_id);
+    /// Records the prepared entries. Does not allocate: the nodes of the prepared entries are moved in.
+    void commitDetachedDependencies(PreparedDetachedDependencies & prepared);
     /// Removes a single entry added by `addDetachedDependency`.
     void removeDetachedDependency(const String & collection_name, const String & database_name, const String & table_name);
     /// The detached tables that referenced the collection when they were detached.

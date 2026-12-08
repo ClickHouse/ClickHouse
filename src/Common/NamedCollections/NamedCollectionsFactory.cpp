@@ -66,6 +66,9 @@ void NamedCollectionFactory::shutdown()
     loaded_named_collections.clear();
     CurrentMetrics::set(CurrentMetrics::NamedCollection, 0);
     dependencies.clear();
+    /// The detached tables belong to the databases of the global context as well.
+    detached_dependencies.clear();
+    detached_dependencies_by_table.clear();
     loaded = false;
     shutdown_called = false;
 }
@@ -1005,6 +1008,59 @@ bool NamedCollectionFactory::addDetachedDependency(const String & collection_nam
     return insertDetachedDependency(collection_name, database_name, table_name);
 }
 
+NamedCollectionFactory::PreparedDetachedDependencies NamedCollectionFactory::prepareDetachedDependencies(
+    const std::vector<String> & collection_names, const String & database_name, const String & table_name)
+{
+    /// The allocations of the entries happen here, so the failpoint simulating their failure applies here too.
+    fiu_do_on(FailPoints::named_collection_detached_dependency_insert_fail,
+    {
+        throw Exception(ErrorCodes::FAULT_INJECTED, "Injected failure of recording a dependency of a detached table");
+    });
+
+    PreparedDetachedDependencies prepared;
+    for (const auto & collection_name : collection_names)
+    {
+        prepared.by_collection.emplace(collection_name, database_name, table_name);
+        prepared.by_table.emplace(database_name, table_name, collection_name);
+    }
+    return prepared;
+}
+
+NamedCollectionFactory::PreparedDetachedDependencies NamedCollectionFactory::prepareDetachedDependenciesOf(const StorageID & table_id)
+{
+    std::vector<String> collection_names;
+    {
+        std::lock_guard lock(mutex);
+        if (table_id.hasUUID())
+        {
+            auto & uuid_idx = dependencies.get<TableUUID>();
+            for (auto it : findEntriesByUUID(uuid_idx, table_id))
+                collection_names.push_back(it->collection_name);
+        }
+        else
+        {
+            /// Like in `markDependenciesDetached`.
+            const auto & name_idx = dependencies.get<TableName>();
+            auto range = name_idx.equal_range(std::make_tuple(table_id.database_name, table_id.table_name));
+            for (auto it = range.first; it != range.second; ++it)
+            {
+                if (it->table_id.uuid == UUIDHelpers::Nil)
+                    collection_names.push_back(it->collection_name);
+            }
+        }
+    }
+    return prepareDetachedDependencies(collection_names, table_id.database_name, table_id.table_name);
+}
+
+void NamedCollectionFactory::commitDetachedDependencies(PreparedDetachedDependencies & prepared)
+{
+    std::lock_guard lock(mutex);
+    /// `merge` moves the nodes without allocating and leaves the entries which are recorded already in
+    /// `prepared`. An entry is either in both sets or in neither, so both merges move the same entries.
+    detached_dependencies.merge(prepared.by_collection);
+    detached_dependencies_by_table.merge(prepared.by_table);
+}
+
 void NamedCollectionFactory::removeDetachedDependency(const String & collection_name, const String & database_name, const String & table_name)
 {
     std::lock_guard lock(mutex);
@@ -1061,6 +1117,10 @@ void NamedCollectionFactory::renameDatabaseDependencies(const String & from_data
 
 bool NamedCollectionFactory::insertDetachedDependency(const String & collection_name, const String & database_name, const String & table_name)
 {
+    /// An entry recorded already (e.g. by `commitDetachedDependencies`) needs no allocation.
+    if (detached_dependencies.contains(std::make_tuple(collection_name, database_name, table_name)))
+        return false;
+
     fiu_do_on(FailPoints::named_collection_detached_dependency_insert_fail,
     {
         throw Exception(ErrorCodes::FAULT_INJECTED, "Injected failure of recording a dependency of a detached table");

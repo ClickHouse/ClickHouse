@@ -1726,15 +1726,16 @@ void DatabaseCatalog::undropTable(StorageID table_id, std::function<void()> thro
         std::vector<String> referenced_collections;
         if (const auto * restored_create = restored_metadata ? restored_metadata->as<ASTCreateQuery>() : nullptr)
             referenced_collections = getNamedCollectionsReferencedByTableDefinition(*restored_create);
+        /// Allocated before the move as well, so that recording them after it cannot throw.
+        auto prepared_detached_dependencies = NamedCollectionFactory::instance().prepareDetachedDependencies(
+            referenced_collections, it_dropped_table->table_id.database_name, it_dropped_table->table_id.table_name);
 
         /// a table is successfully marked undropped,
         /// if and only if its metadata file was moved to a database.
         /// This maybe throw exception.
         db_disk->moveFile(latest_metadata_dropped_path, table_metadata_path);
 
-        for (const auto & collection_name : referenced_collections)
-            NamedCollectionFactory::instance().addDetachedDependency(
-                collection_name, it_dropped_table->table_id.database_name, it_dropped_table->table_id.table_name);
+        NamedCollectionFactory::instance().commitDetachedDependencies(prepared_detached_dependencies);
 
         if (first_async_drop_in_queue == it_dropped_table)
             ++first_async_drop_in_queue;
