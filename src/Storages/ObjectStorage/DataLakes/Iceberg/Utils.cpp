@@ -905,7 +905,7 @@ bool cachedLocationMatchesTableRoot(
     std::string scheme;
     std::string authority;
     std::string key_path;
-    if (cached_location.find("://") == std::string_view::npos)
+    if (!cached_location.contains("://"))
     {
         /// A location without a scheme is a filesystem-style path, not a URI: `Poco::URI` rejects
         /// the characters such a path may hold (a space, a `%` that is not an escape). It carries
