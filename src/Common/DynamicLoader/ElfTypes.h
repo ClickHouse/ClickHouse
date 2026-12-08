@@ -202,6 +202,12 @@ struct Symbol
     [[nodiscard]] bool isWeak() const { return binding() == STB_WEAK; }
     [[nodiscard]] bool isIndirectFunction() const { return type() == STT_GNU_IFUNC; }
     [[nodiscard]] bool isThreadLocal() const { return type() == STT_TLS; }
+    /// Whether a thread-local symbol (whose value is an offset) lies entirely inside a per-thread block of
+    /// `block_size` bytes. A zero-size symbol may sit exactly at the end of the block.
+    [[nodiscard]] bool fitsInThreadLocalBlock(uint64_t block_size) const
+    {
+        return value <= block_size && size <= block_size - value;
+    }
 
     /// st_other keeps the visibility in its two low bits, hence the ELF64_ST_VISIBILITY macro.
     /// STV_DEFAULT / STV_INTERNAL / STV_HIDDEN / STV_PROTECTED.

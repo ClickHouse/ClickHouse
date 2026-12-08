@@ -1016,10 +1016,20 @@ bool LoadedLibrary::applyOneRelocation(const RelocationWithAddend & relocation, 
             ResolvedSymbol resolved = resolveForRelocation(relocation.symbolIndex(), resolver);
             module = resolved.library;
             if (resolved.symbol)
+            {
+                /// The whole object the symbol describes must be inside the block, not only its first byte.
+                if (module != nullptr && !resolved.symbol->fitsInThreadLocalBlock(module->tls_memory_size))
+                    throw Exception(ErrorCodes::CANNOT_PARSE_ELF,
+                        "A thread-local symbol of {} bytes at offset {} referenced from '{}' does not fit into "
+                        "the thread-local block of {} bytes of '{}'",
+                        resolved.symbol->size, resolved.symbol->value, file_path, module->tls_memory_size, module->file_path);
                 offset += resolved.symbol->value;
+            }
         }
 
         /// The accessor returns the start of the block plus this offset, so it must not point past the block.
+        /// The offset may be equal to the size of the block: the addend can form a pointer one past the end of
+        /// the last object, which is valid as long as it is not dereferenced.
         /// An unresolved weak reference has no module: the accessor returns the null address for it.
         if (module != nullptr && offset > module->tls_memory_size)
             throw Exception(ErrorCodes::CANNOT_PARSE_ELF,
@@ -1126,17 +1136,25 @@ void LoadedLibrary::runInitializers()
     if (initializers_ran)
         return;
 
-    /// Pass the same arguments as glibc does: the arguments and the environment of the process.
-    ProcessArguments & arguments = processArguments();
-    int argc = arguments.argc();
-    char ** argv = arguments.argv.data();
+    bool has_initializers = init_function != nullptr
+        || std::ranges::any_of(init_array, [](Initializer function) { return function != nullptr; });
 
-    if (init_function != nullptr)
-        init_function(argc, argv, environ);
+    if (has_initializers)
+    {
+        /// Pass the same arguments as glibc does: the arguments and the environment of the process.
+        /// They are read from `/proc` only when there is an initializer to receive them, so that an object
+        /// without initializers can be loaded where `/proc` is not mounted.
+        ProcessArguments & arguments = processArguments();
+        int argc = arguments.argc();
+        char ** argv = arguments.argv.data();
 
-    for (Initializer function : init_array)
-        if (function != nullptr)
-            function(argc, argv, environ);
+        if (init_function != nullptr)
+            init_function(argc, argv, environ);
+
+        for (Initializer function : init_array)
+            if (function != nullptr)
+                function(argc, argv, environ);
+    }
 
     /// Set only now: an object whose initializers did not complete must not have its finalizers run.
     initializers_ran = true;

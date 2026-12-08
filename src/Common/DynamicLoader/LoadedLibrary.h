@@ -115,6 +115,7 @@ public:
     /// TLS accounting. A library with a PT_TLS segment registers itself and gets a module id in mapAndParse().
     [[nodiscard]] bool hasThreadLocalStorage() const { return tls_memory_size != 0; }
     [[nodiscard]] uint64_t threadLocalStorageModuleID() const { return tls_module_id; }
+    [[nodiscard]] uint64_t threadLocalStorageSize() const { return tls_memory_size; }
 
     /// Reference counting so a shared dependency is torn down only once its last user closes it.
     void incrementReferenceCount() { ++reference_count; }

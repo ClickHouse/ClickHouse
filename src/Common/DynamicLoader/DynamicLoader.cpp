@@ -77,23 +77,39 @@ namespace
         return result;
     }
 
-    /// Expand the "$ORIGIN" token (the directory of the loading object) inside a run path.
+    /// Expand the origin token (the directory of the loading object) inside a run path.
+    /// Both spellings the system dynamic linker accepts are supported: `$ORIGIN` and `${ORIGIN}`.
     std::string expandOrigin(const std::string & run_path, const std::string & object_directory)
     {
-        const std::string token = "$ORIGIN";
+        static constexpr std::string_view bare_token = "$ORIGIN";
+        static constexpr std::string_view braced_token = "${ORIGIN}";
         std::string result;
         size_t position = 0;
         while (true)
         {
-            size_t found = run_path.find(token, position);
+            size_t found = run_path.find('$', position);
             if (found == std::string::npos)
             {
                 result.append(run_path, position, std::string::npos);
                 break;
             }
             result.append(run_path, position, found - position);
-            result.append(object_directory);
-            position = found + token.size();
+            std::string_view rest = std::string_view(run_path).substr(found);
+            if (rest.starts_with(braced_token))
+            {
+                result.append(object_directory);
+                position = found + braced_token.size();
+            }
+            else if (rest.starts_with(bare_token))
+            {
+                result.append(object_directory);
+                position = found + bare_token.size();
+            }
+            else
+            {
+                result.push_back('$');
+                position = found + 1;
+            }
         }
         return result;
     }
@@ -407,9 +423,16 @@ void * DynamicLoader::getSymbol(LoadedLibrary * library, const std::string & nam
             /// The value of a thread-local symbol is an offset inside the module's per-thread block, not an
             /// address: return the instance that belongs to the calling thread, as `dlsym` does.
             if (resolved.symbol->isThreadLocal())
+            {
+                if (!resolved.symbol->fitsInThreadLocalBlock(resolved.library->threadLocalStorageSize()))
+                    throw Exception(ErrorCodes::CANNOT_DLSYM,
+                        "Thread-local symbol '{}' of {} bytes at offset {} does not fit into the thread-local block "
+                        "of {} bytes of '{}'", name, resolved.symbol->size, resolved.symbol->value,
+                        resolved.library->threadLocalStorageSize(), resolved.library->path());
                 return getThreadLocalAddress(ThreadLocalStorageIndex{
                     .module_id = resolved.library->threadLocalStorageModuleID(),
                     .offset = resolved.symbol->value});
+            }
             return resolved.finalAddress();
         }
 

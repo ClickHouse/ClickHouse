@@ -5,6 +5,7 @@
 
 #include <Common/DynamicLoader/DynamicLoader.h>
 #include <Common/Exception.h>
+#include <Common/ShellCommand.h>
 
 #include <cstdlib>
 #include <filesystem>
@@ -32,8 +33,10 @@ using DB::DynamicLinker::LoadedLibrary;
 /// Run a shell command, discarding its output, and tell whether it succeeded.
 bool runCommand(const std::string & command)
 {
-    /// The command is composed by the test itself, so going through the command processor is fine here.
-    return std::system((command + " > /dev/null 2>&1").c_str()) == 0; // NOLINT(bugprone-command-processor,cert-env33-c,concurrency-mt-unsafe)
+    /// The command is composed by the test itself, so going through the shell is fine here.
+    /// `system` is trapped in every build (see `base/harmful/harmful.c`), so use `ShellCommand`.
+    auto process = DB::ShellCommand::execute(command + " > /dev/null 2>&1 < /dev/null");
+    return process->tryWait() == 0;
 }
 
 std::string findCompiler()
@@ -337,8 +340,10 @@ TEST(DynamicLoader, SameNameDependenciesInDifferentDirectories)
             extern int codec_version(void);
             int plugin_codec_version(void) { return codec_version(); }
         )";
+        /// The second plugin spells the origin token as `${ORIGIN}`, which the system dynamic linker accepts too.
+        const std::string run_path = std::string(variant) == "1" ? "-Wl,-rpath,'$ORIGIN'" : "-Wl,-rpath,'${ORIGIN}'";
         if (!compileSharedObject(compiler, subdirectory, "plugin", plugin_source,
-                "-Wl,-rpath,'$ORIGIN'", (subdirectory / "libcodec.so").string()))
+                run_path, (subdirectory / "libcodec.so").string()))
             GTEST_SKIP() << "cannot link a freestanding shared object against a dependency";
     }
 
