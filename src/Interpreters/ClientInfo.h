@@ -7,6 +7,7 @@
 #include <vector>
 
 #include <base/types.h>
+#include <Core/UUID.h>
 #include <Common/HTTPFieldLess.h>
 #include <Common/OpenTelemetryTracingContext.h>
 #include <DataTypes/IDataType_fwd.h>
@@ -89,6 +90,7 @@ public:
 
     /// For IMPERSONATEd session, stores the original authenticated user
     String authenticated_user;
+    std::optional<UUID> authenticated_user_id;
 
     /// When query_kind == INITIAL_QUERY, these values are equal to current.
     String initial_user;

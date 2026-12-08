@@ -371,6 +371,8 @@ public:
                         local_context->getAuthenticationValidUntil());
 
                     job_context->setCurrentRoles(local_context->getCurrentRoles(), /*check_grants=*/ false);
+                    /// Only this job keeps the limits of the login credential, so only it acts as the logged-in account.
+                    job_context->setAuthenticatedUserID(local_context->getClientInfo().authenticated_user_id);
                     break;
                 }
 

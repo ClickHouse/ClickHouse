@@ -1,0 +1,9 @@
+-- the short-lived credential, directly
+ACCESS_DENIED
+2
+-- the short-lived credential, through a DEFINER job
+ExceptionBeforeStart	ACCESS_DENIED
+2
+-- the longest-lived credential, through an INVOKER job
+QueryFinish	OK
+3
