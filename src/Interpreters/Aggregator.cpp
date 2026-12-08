@@ -7365,7 +7365,7 @@ void Aggregator::mergeBlocks(BucketToChunks bucket_to_chunks, AggregatedDataVari
 
 Aggregator::AggregatedChunk Aggregator::mergeBlocks(
     AggregatedChunks & chunks, bool final, std::atomic<bool> & is_cancelled,
-    const RuntimeDataflowStatisticsCacheUpdaterPtr & dataflow_cache_updater)
+    const RuntimeDataflowStatisticsCacheUpdaterPtr & dataflow_cache_updater, bool record_table)
 {
     if (chunks.empty())
         return {};
@@ -7437,6 +7437,9 @@ Aggregator::AggregatedChunk Aggregator::mergeBlocks(
 
     if (dataflow_cache_updater)
         dataflow_cache_updater->recordAggregationStateSizes(result, bucket_num);
+
+    if (record_table)
+        recordFinishedTable(result);
 
     AggregatedChunk agg_chunk;
     if (result.type == AggregatedDataVariants::Type::without_key || is_overflows)
