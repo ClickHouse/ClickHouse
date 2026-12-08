@@ -10,6 +10,8 @@ SQL-managed clusters let you define cluster topologies with SQL instead of editi
 
 SQL-managed clusters share the same namespace as clusters defined in `<remote_servers>`. Both appear in [`system.clusters`](/reference/system-tables/clusters); SQL-managed clusters have `source = 'SQL'`. Cluster names must be unique across both sources: defining the same name twice fails with `CLUSTER_ALREADY_EXISTS`. The names of cluster discovery clusters and of `Replicated` databases (which act as clusters) are reserved in the same way: `CREATE CLUSTER` fails for such a name, and creating, attaching or renaming a `Replicated` database to the name of an existing SQL-managed cluster fails with `CLUSTER_ALREADY_EXISTS` as well.
 
+The name of a SQL-managed cluster must not contain `{`: `CREATE CLUSTER` fails with `BAD_ARGUMENTS` for such a name. [Macros](/reference/settings/server-settings/settings/other#macros) are expanded in the name of a cluster when it is looked up, so `cluster('{cluster}', ...)` finds the SQL-managed cluster whose name is the value of the macro, and a cluster created with a macro in its name could not be found.
+
 ## Syntax overview {#syntax-overview}
 
 ```sql

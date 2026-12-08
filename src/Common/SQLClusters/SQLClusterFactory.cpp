@@ -51,6 +51,14 @@ namespace
 
 using Properties = SettingsChanges;
 
+/// A cluster is looked up with macros expanded in its name (`Clusters::getCluster`), while a SQL cluster is stored,
+/// installed and removed under the name as it is written. `Macros::expand` either changes a string with `{`
+/// or throws, so a SQL cluster with such a name could not be found, and `DROP CLUSTER` would leave it installed.
+bool isSQLClusterNameChangedByMacros(const String & cluster_name)
+{
+    return cluster_name.contains('{');
+}
+
 const std::unordered_set<String> & clusterPropertyKeys()
 {
     static const std::unordered_set<String> keys = {"secret", "allow_distributed_ddl_queries"};
@@ -670,6 +678,14 @@ void SQLClusterFactory::reloadFromStorage()
 
     for (const auto & [cluster_name, create_query] : clusters)
     {
+        /// `CREATE CLUSTER` does not accept such a name. It is not retried: nothing can make it loadable.
+        if (isSQLClusterNameChangedByMacros(cluster_name))
+        {
+            LOG_ERROR(log, "Not loading SQL cluster `{}`: the name contains `{{`, and macros are expanded in the name "
+                "of a cluster when it is looked up", cluster_name);
+            continue;
+        }
+
         /// Apply the same namespace check as `CREATE CLUSTER`: a stored SQL cluster must not shadow a cluster
         /// from the server configuration, cluster discovery or a `Replicated` database that appeared later.
         if (auto existing = context->tryGetCluster(cluster_name); existing && existing->getSourceId() != Cluster::SourceId::SQL)
@@ -771,6 +787,11 @@ void SQLClusterFactory::reloadSkippedClusters()
 
 void SQLClusterFactory::createFromSQL(const ASTCreateSQLClusterQuery & query)
 {
+    if (isSQLClusterNameChangedByMacros(query.cluster_name))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "The name of SQL cluster `{}` must not contain `{{`: macros are expanded in the name of a cluster "
+            "when it is looked up, so a cluster with this name could not be found", query.cluster_name);
+
     std::lock_guard lock(mutex);
     loadIfNotImpl(lock);
 
