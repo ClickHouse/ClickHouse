@@ -62,7 +62,7 @@ static constexpr std::string_view unsigned_integers = "extension:io.substrait:un
 
 /// The extension functions and types of one plan, accumulated while the plan converts. Starts empty.
 /// Interning a function or type assigns its anchor, so call sites can embed the number.
-/// A converter may intern more than the plan ends up referencing. One instance per plan, shared by all converters.
+/// Whatever is interned is declared in the plan, so intern only what the plan uses. One instance per plan, shared by all converters.
 class SubstraitPlanExtensions
 {
 public:
@@ -72,8 +72,8 @@ public:
     /// `type_name` as declared in the extension YAML, for example "u64".
     UInt32 internType(std::string_view urn, std::string_view type_name);
 
-    /// Writes the header declarations of the functions, types that `plan` references and of their URNs.
-    void declareUsedIn(substrait::Plan & plan) const;
+    /// Declares the interned functions, types and their URNs in the header of `plan`.
+    void declareIn(substrait::Plan & plan) const;
 
 private:
     /// Keyed by (URN, name). Ordered so the same query always produces identical plan.

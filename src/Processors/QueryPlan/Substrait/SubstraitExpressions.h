@@ -62,8 +62,13 @@ private:
     SubstraitResult<ConvertedExpression> convertNodeImpl(const ActionsDAG::Node & node);
     SubstraitResult<ConvertedExpression> convertFunction(const ActionsDAG::Node & node);
 
-    /// Brings `arg` to the kind `desired`. A constant re-encodes as a literal of the target type when its value fits there.
-    /// A non-constant gets a Cast, allowed only when lossless (signed int or float widening).
+    /// Converts a function argument. A constant gets only its type here, its literal comes from `encodeConstantArgument`.
+    SubstraitResult<ConvertedExpression> convertArgument(const ActionsDAG::Node & node);
+
+    /// Writes the literal of a constant argument once, in the kind `desired` if given.
+    SubstraitResult<void> encodeConstantArgument(ConvertedExpression & arg, std::optional<SubstraitType::Kind> desired);
+
+    /// Casts a non-constant `arg` to the kind `desired`. Only lossless casts are allowed (signed int or float widening).
     SubstraitResult<void> coerceArgument(ConvertedExpression & arg, SubstraitType::Kind desired);
 
     /// Raises a signed result type to the widest argument as Substrait arithmetic is same-type (`Int64 % UInt8` is Int16 in ClickHouse).

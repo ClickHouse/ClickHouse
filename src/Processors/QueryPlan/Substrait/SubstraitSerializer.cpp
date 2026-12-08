@@ -413,7 +413,7 @@ std::expected<substrait::Plan, SubstraitBlockingSteps> SubstraitPlanSerializer::
     for (const auto & column : schema)
         root_rel->add_names(column.name);
 
-    extensions.declareUsedIn(plan);
+    extensions.declareIn(plan);
 
     return plan;
 }

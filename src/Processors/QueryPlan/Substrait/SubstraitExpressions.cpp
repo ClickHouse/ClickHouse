@@ -46,6 +46,12 @@ using Kind = SubstraitType::Kind;
 
 bool isConstantNode(const ActionsDAG::Node & node) { return node.column && isColumnConst(*node.column) && node.is_deterministic_constant; }
 
+/// A constant that converts to a literal.
+bool isLiteralNode(const ActionsDAG::Node & node)
+{
+    return isConstantNode(node) && (node.type == ActionsDAG::ActionType::COLUMN || node.type == ActionsDAG::ActionType::FUNCTION);
+}
+
 /// Rank of a signed integer kind (`i8` = 1 .. `i64` = 4), else 0.
 int signedIntRank(Kind kind)
 {
@@ -348,19 +354,44 @@ substrait::Expression makeScalarCall(
     return result;
 }
 
-/// Converts a constant into a Substrait literal. A `desired_kind` encodes the value in that kind instead when it fits exactly.
-/// For ClickHouse widening. `a + 1` over Int32 computes in Int64, so `1` re-encodes as i64.
-SubstraitResult<ConvertedLiteral> convertFieldToLiteral(
-    const Field & field, const DataTypePtr & ch_type, std::optional<Kind> desired_kind, SubstraitPlanExtensions & extensions)
+/// The type of the literal for a constant or why it has none.
+SubstraitResult<SubstraitType> convertLiteralType(const Field & field, const DataTypePtr & ch_type)
 {
-    auto natural_type = convertTypeToSubstrait(ch_type);
-    if (!natural_type)
-        return std::unexpected(std::move(natural_type.error()));
-    ConvertedLiteral out{.literal = {}, .type = std::move(*natural_type)};
+    auto type = convertTypeToSubstrait(ch_type);
+    if (!type)
+        return type;
 
     if (field.isNull())
     {
-        out.type.setNullable(true);
+        type->setNullable(true);
+        return type;
+    }
+
+    switch (type->getKind())
+    {
+        case Kind::String: {
+            const auto & value = field.safeGet<String>();
+            /// Protobuf string fields require valid UTF-8.
+            if (!UTF8::isValidUTF8(reinterpret_cast<const UInt8 *>(value.data()), value.size()))
+                return blocked("string constant is not valid UTF-8");
+            return type;
+        }
+        case Kind::UUID:
+        case Kind::FixedBinary:
+        case Kind::List: return blocked(fmt::format("constant of type {} is not representable as a Substrait literal", ch_type->getName()));
+        default: return type;
+    }
+}
+
+/// The literal of a constant in the kind `target`, when the value fits there exactly. `type` comes from `convertLiteralType`.
+/// `a + 1` over Int32 computes in Int64, so `1` is written as i64.
+SubstraitResult<ConvertedLiteral>
+encodeLiteral(const Field & field, const DataTypePtr & ch_type, SubstraitType type, Kind target, SubstraitPlanExtensions & extensions)
+{
+    ConvertedLiteral out{.literal = {}, .type = std::move(type)};
+
+    if (field.isNull())
+    {
         *out.literal.mutable_null() = out.type.toProto(extensions);
         return out;
     }
@@ -368,7 +399,6 @@ SubstraitResult<ConvertedLiteral> convertFieldToLiteral(
     const bool nullable = out.type.isNullable();
     /// For `1` in `a + 1` over Int32 the source is `u!u8` (ClickHouse types `1` as UInt8) and the target is `i64`.
     const Kind source = out.type.getKind();
-    const Kind target = desired_kind.value_or(source);
     const auto target_name = SubstraitType::signatureName(target);
 
     const auto unsupported_target
@@ -409,16 +439,11 @@ SubstraitResult<ConvertedLiteral> convertFieldToLiteral(
                 return unsupported_target();
             out = encodeFloatLiteral(field.safeGet<Float64>(), target, nullable);
             break;
-        case Kind::String: {
+        case Kind::String:
             if (target != source)
                 return unsupported_target();
-            const auto & value = field.safeGet<String>();
-            /// Protobuf string fields require valid UTF-8.
-            if (!UTF8::isValidUTF8(reinterpret_cast<const UInt8 *>(value.data()), value.size()))
-                return blocked("string constant is not valid UTF-8");
-            out.literal.set_string(value);
+            out.literal.set_string(field.safeGet<String>());
             break;
-        }
         case Kind::Date: {
             if (target != source)
                 return unsupported_target();
@@ -451,7 +476,8 @@ SubstraitResult<ConvertedLiteral> convertFieldToLiteral(
         }
         case Kind::UUID:
         case Kind::FixedBinary:
-        case Kind::List: return blocked(fmt::format("constant of type {} is not representable as a Substrait literal", ch_type->getName()));
+        case Kind::List:
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Constant of type {} must not pass `convertLiteralType`", ch_type->getName());
     }
 
     if (nullable && !out.literal.has_null())
@@ -602,7 +628,12 @@ SubstraitExpressionConverter::convertNodeImpl(const ActionsDAG::Node & node)
 {
     const auto constant_to_literal = [&]() -> SubstraitResult<ConvertedExpression>
     {
-        auto literal = convertFieldToLiteral((*node.column)[0], node.result_type, {}, extensions);
+        const auto field = (*node.column)[0];
+        auto type = convertLiteralType(field, node.result_type);
+        if (!type)
+            return std::unexpected(std::move(type.error()));
+        const Kind kind = type->getKind();
+        auto literal = encodeLiteral(field, node.result_type, std::move(*type), kind, extensions);
         if (!literal)
             return std::unexpected(std::move(literal.error()));
         ConvertedExpression out{.expression = {}, .type = std::move(literal->type), .node = &node};
@@ -630,6 +661,33 @@ SubstraitExpressionConverter::convertNodeImpl(const ActionsDAG::Node & node)
     }
 }
 
+SubstraitResult<SubstraitExpressionConverter::ConvertedExpression>
+SubstraitExpressionConverter::convertArgument(const ActionsDAG::Node & node)
+{
+    const auto & source = *node.getWithoutAlias();
+    if (!isLiteralNode(source))
+        return convert(node);
+
+    auto type = convertLiteralType((*source.column)[0], source.result_type);
+    if (!type)
+    {
+        type.error().expression = source.result_name;
+        return std::unexpected(std::move(type.error()));
+    }
+    return ConvertedExpression{.expression = {}, .type = std::move(*type), .node = &source};
+}
+
+SubstraitResult<void> SubstraitExpressionConverter::encodeConstantArgument(ConvertedExpression & arg, std::optional<Kind> desired)
+{
+    const Kind target = desired.value_or(arg.type.getKind());
+    auto literal = encodeLiteral((*arg.node->column)[0], arg.node->result_type, arg.type, target, extensions);
+    if (!literal)
+        return std::unexpected(std::move(literal.error()));
+    *arg.expression.mutable_literal() = std::move(literal->literal);
+    arg.type = std::move(literal->type);
+    return {};
+}
+
 SubstraitResult<void> SubstraitExpressionConverter::coerceArgument(ConvertedExpression & arg, Kind desired)
 {
     const Kind current = arg.type.getKind();
@@ -638,18 +696,7 @@ SubstraitResult<void> SubstraitExpressionConverter::coerceArgument(ConvertedExpr
 
     const bool nullable = arg.type.isNullable();
 
-    /// Fitting constants re-encode as literals of the target type.
-    /// TODO: An INPUT over a ColumnConst takes the cast path. Its value is on the node, so it could re-encode too.
-    if (isConstantNode(*arg.node) && arg.expression.has_literal())
-    {
-        auto literal = convertFieldToLiteral((*arg.node->column)[0], arg.node->result_type, desired, extensions);
-        if (!literal)
-            return std::unexpected(std::move(literal.error()));
-        *arg.expression.mutable_literal() = std::move(literal->literal);
-        arg.type = std::move(literal->type);
-        return {};
-    }
-
+    /// TODO: An INPUT over a ColumnConst takes the cast path. Its value is on the node, so it could be a literal.
     /// TODO: Emit the conversion function once the unsigned extension gets one (https://github.com/substrait-io/substrait/issues/1289).
     if (isUnsignedKind(desired))
         return blocked(
@@ -708,7 +755,7 @@ SubstraitExpressionConverter::convertFunction(const ActionsDAG::Node & node)
     args.reserve(node.children.size());
     for (const auto * child : node.children)
     {
-        auto arg = convert(*child);
+        auto arg = convertArgument(*child);
         if (!arg)
             return std::unexpected(std::move(arg.error()));
         args.push_back(std::move(*arg));
@@ -736,10 +783,17 @@ SubstraitExpressionConverter::convertFunction(const ActionsDAG::Node & node)
     }
     else if (mapping.coercion == Coercion::ToCommonType)
         coercion_target = pickCommonType(args);
-    if (coercion_target)
-        for (auto & arg : args)
-            if (auto coerced = coerceArgument(arg, *coercion_target); !coerced)
-                return std::unexpected(std::move(coerced.error()));
+
+    for (auto & arg : args)
+    {
+        SubstraitResult<void> ready;
+        if (isLiteralNode(*arg.node))
+            ready = encodeConstantArgument(arg, coercion_target);
+        else if (coercion_target)
+            ready = coerceArgument(arg, *coercion_target);
+        if (!ready)
+            return std::unexpected(std::move(ready.error()));
+    }
 
     /// The same kind is not yet the same type. `Decimal(9, 2)` and `Decimal(18, 4)` are both `dec`.
     const auto has_common_type = [&](const auto & arg) { return arg.type.equalsIgnoringNullability(args.front().type); };
