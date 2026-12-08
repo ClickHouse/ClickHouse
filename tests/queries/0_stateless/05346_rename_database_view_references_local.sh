@@ -30,6 +30,7 @@ rm -rf "${LOCAL_DIR}"
 
 echo "-- table function arguments that the rename cannot rewrite"
 # Each refusal names the first affected view, so dropping it shows the next one. Any other error is printed as is.
+# The selector views declare their columns, so creating them does not parse the PromQL selector (no ANTLR4 in the fast-test build).
 ${CLICKHOUSE_LOCAL} --path "${LOCAL_DIR}" --allow_experimental_time_series_table=1 --ignore-error -m -q "
     CREATE DATABASE f ENGINE = Atomic;
     CREATE DATABASE ext ENGINE = Atomic;
@@ -42,8 +43,8 @@ ${CLICKHOUSE_LOCAL} --path "${LOCAL_DIR}" --allow_experimental_time_series_table
     CREATE VIEW ext.qualified_loop_v AS SELECT * FROM loop(f.t) LIMIT 1;
     CREATE VIEW ext.remote_loop_v (x UInt64) AS SELECT x FROM remote('127.0.0.2', (SELECT 'ext' FROM loop('f', 't') LIMIT 1), 't');
     CREATE VIEW ext.ts_literal_v AS SELECT count() AS n FROM timeSeriesSamples('f.ts');
-    CREATE VIEW ext.ts_selector_qualified_v AS SELECT count() AS n FROM timeSeriesSelector(f.ts, 'm', 0, 1, 'samples');
-    CREATE VIEW ext.ts_selector_v AS SELECT count() AS n FROM timeSeriesSelector('f', 'ts', 'm', 0, 1, 'samples');
+    CREATE VIEW ext.ts_selector_qualified_v (n UInt64) AS SELECT count() AS n FROM timeSeriesSelector(f.ts, 'm', 0, 1, 'samples');
+    CREATE VIEW ext.ts_selector_v (n UInt64) AS SELECT count() AS n FROM timeSeriesSelector('f', 'ts', 'm', 0, 1, 'samples');
     CREATE VIEW ext.param_v AS SELECT * FROM f.p(n = 1);
     CREATE VIEW ext.file_v AS SELECT * FROM file('f', 'CSV', 'x UInt64');
     RENAME DATABASE f TO g;
