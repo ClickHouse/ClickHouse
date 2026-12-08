@@ -27,6 +27,8 @@ SELECT k, m, n, s, toTypeName(m) FROM t;
 SELECT count() FROM t WHERE m IN (40, 50);
 SELECT -1 IN (SELECT m FROM t), 40 IN (SELECT m FROM t);
 SELECT toInt64(40) IN (SELECT m FROM t) SETTINGS transform_null_in = 1;
+SELECT m IN (toUInt64(k), m), m NOT IN (toUInt64(k), m + 1), m IN toString(m) FROM t;
+WITH CAST(toUInt8(number), 'SimpleAggregateFunction(sumWithOverflow, Bool)') AS v SELECT v IN ('true', toString(v)), v IN (toString(v), toUInt8(number)) FROM numbers(3);
 SELECT (SELECT max(m) FROM t) AS x, toTypeName(x);
 SELECT (SELECT m FROM t WHERE 0) AS x, toTypeName(x);
 SELECT (SELECT max(i.m) FROM t AS i WHERE i.k = o.k) AS x, toTypeName(x) FROM t AS o;
