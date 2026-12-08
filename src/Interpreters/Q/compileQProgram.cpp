@@ -1349,7 +1349,8 @@ QValue QCompiler::compileList(const QNodePtr & node, QEnvironment & env, QScope 
     result.qtype = items.front().qtype;
     result.qtype_is_exact = std::all_of(items.begin(), items.end(),
         [&](const QValue & item) { return item.qtype_is_exact && item.qtype == items.front().qtype; });
-    (void)all_strings;
+    /// A list of strings, like `("abc";"de")`: its items are strings, so `count` of an item is its length.
+    result.is_string = all_strings;
     return result;
 }
 
@@ -1696,18 +1697,12 @@ QValue QCompiler::compileApply(const QNodePtr & node, QEnvironment & env, QScope
             auto truth = constant_truth(condition);
             if (!truth)
             {
-                std::map<String, QValue> names_before = env.names;
+                const size_t assignments_before = env.visibleAssignments();
                 QValues rest{std::move(condition)};
                 for (size_t i = next + 1; i <= count; ++i)
                     rest.push_back(compile(node->children[i], env, scope));
-                bool assigned = env.names.size() != names_before.size()
-                    || !std::equal(env.names.begin(), env.names.end(), names_before.begin(),
-                        [](const auto & a, const auto & b)
-                        {
-                            return a.first == b.first && a.second.kind == b.second.kind && a.second.ast == b.second.ast
-                                && a.second.table == b.second.table && a.second.function == b.second.function
-                                && a.second.dictionary == b.second.dictionary;
-                        });
+                /// Any assignment counts, also one of the value that the name had before, like `a:old`.
+                bool assigned = env.visibleAssignments() != assignments_before;
                 if (assigned)
                     throwQError(ErrorCodes::NOT_IMPLEMENTED, node->offset,
                         "Assigning a variable in a branch of a conditional whose condition is not a constant is not supported");
@@ -1860,9 +1855,15 @@ QValue QCompiler::compileNode(const QNodePtr & node, QEnvironment & env, QScope 
             /// `name::value` inside of a function assigns the global variable, unless the function has a local one
             /// of that name. Outside of a function, the environment is the global one.
             if (node->global && env.globals && !env.names.contains(node->name))
+            {
                 env.globals->names[node->name] = value;
+                ++env.globals->assignments;
+            }
             else
+            {
                 env.names[node->name] = value;
+                ++env.assignments;
+            }
             return value;
         }
         case QNodeKind::SQL:
@@ -1880,6 +1881,17 @@ QValue QCompiler::applyDerived(const QFunction & function, QValues args, QEnviro
     String glyph = operand->builtin;
 
     auto apply_operand = [&](QValues operand_args) { return apply(operand, std::move(operand_args), env, scope, offset); };
+    /// The function of an iterator is compiled once, but it is computed once for each item (and not at all for an empty
+    /// list), so it must not assign a variable that the rest of the program sees: `a:0; f:{[x] a::a+1}; f each 1 2 3`.
+    auto apply_operand_to_items = [&](QValues operand_args)
+    {
+        const size_t assignments_before = env.visibleAssignments();
+        QValue result = apply_operand(std::move(operand_args));
+        if (env.visibleAssignments() != assignments_before)
+            throwQError(ErrorCodes::NOT_IMPLEMENTED, offset,
+                fmt::format("Assigning a variable in the function modified by the adverb '{}' is not supported", adverb));
+        return result;
+    };
 
     /// A derived function has no arity of its own, so it can be applied to an empty list of arguments: `f:+/; f . ()`.
     if (args.empty())
@@ -1956,7 +1968,7 @@ QValue QCompiler::applyDerived(const QFunction & function, QValues args, QEnviro
                 row.aggregated = false;
                 row_args.push_back(std::move(row));
             }
-            QValue result = apply_operand(std::move(row_args));
+            QValue result = apply_operand_to_items(std::move(row_args));
             if (result.kind != QValueKind::Scalar || result.aggregated)
                 throwQError(ErrorCodes::NOT_IMPLEMENTED, offset, "The function applied to each row must return an atom or a list");
             result.kind = QValueKind::Column;
@@ -1991,7 +2003,7 @@ QValue QCompiler::applyDerived(const QFunction & function, QValues args, QEnviro
                 element_args.push_back(std::move(element));
             }
         }
-        QValue body = apply_operand(std::move(element_args));
+        QValue body = apply_operand_to_items(std::move(element_args));
         if (body.kind != QValueKind::Scalar)
             throwQError(ErrorCodes::NOT_IMPLEMENTED, offset, "The function applied to each item must return an atom or a list");
         auto call = makeASTFunction("arrayMap", makeLambda(params, body.ast));
@@ -2020,7 +2032,7 @@ QValue QCompiler::applyDerived(const QFunction & function, QValues args, QEnviro
             prior = callBuiltin("__qprior", {scalar(makeLiteral(Field(static_cast<UInt64>(glyph == "*"))), 0), args[0]}, env, scope, offset);
         else
             prior = callBuiltin("prev", args, env, scope, offset);
-        return apply_operand({args[0], prior});
+        return apply_operand_to_items({args[0], prior});
     }
 
     /// Over and scan.
@@ -2136,7 +2148,7 @@ QValue QCompiler::applyDerived(const QFunction & function, QValues args, QEnviro
         if (over)
         {
             acc.ast = makeIdentifier(accumulator);
-            QValue step = apply_operand({acc, element});
+            QValue step = apply_operand_to_items({acc, element});
             check_step(step);
             if (step.depth == 0)
                 step.ast = widened(step.ast);
@@ -2146,7 +2158,7 @@ QValue QCompiler::applyDerived(const QFunction & function, QValues args, QEnviro
         }
 
         acc.ast = makeASTFunction("arrayElement", makeIdentifier(accumulator), makeLiteral(Field(static_cast<Int64>(-1))));
-        QValue step = apply_operand({acc, element});
+        QValue step = apply_operand_to_items({acc, element});
         check_step(step);
         if (step.depth != seed_value.depth)
             throwQError(ErrorCodes::NOT_IMPLEMENTED, offset, "A scan with a function that changes the shape of the items is not supported");

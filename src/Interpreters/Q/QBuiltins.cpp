@@ -525,6 +525,16 @@ ASTPtr mapWithIndex(QCompiler & compiler, const ASTPtr & list, const std::functi
     return fn("arrayMap", makeLambda({item, index}, body(ident(item), ident(index))), list, fn("arrayEnumerate", list));
 }
 
+/// The distinct items of a list, in the order of their first occurrence, with a null kept as an item, as in q:
+/// `arrayDistinct` skips the nulls, but not the tuples that contain them.
+ASTPtr distinctKeepingNulls(QCompiler & compiler, const ASTPtr & list)
+{
+    String item = compiler.newLambdaParameter();
+    String wrapped = compiler.newLambdaParameter();
+    ASTPtr tuples = fn("arrayMap", makeLambda({item}, fn("tuple", ident(item))), list);
+    return fn("arrayMap", makeLambda({wrapped}, fn("tupleElement", ident(wrapped), one())), fn("arrayDistinct", std::move(tuples)));
+}
+
 /// The item before the one at `index`, and `first` for the first item, which has no predecessor.
 ASTPtr previousItem(const ASTPtr & list, const ASTPtr & index, ASTPtr first = lit(Field()))
 {
@@ -693,6 +703,7 @@ ASTPtr roundedInteger(ASTPtr number)
 /// A temporal value from a number: the number counts the units of the type in q, from its origin in q.
 /// A timestamp is nanoseconds since 2000.01.01, a datetime is days (with a fraction), a date is days, a month is months,
 /// a timespan is nanoseconds, a time is milliseconds, and a second and a minute are seconds and minutes.
+/// The conversion functions keep a null (`CAST` would throw with the default `cast_keep_nullable = 0`).
 ASTPtr numberToTemporal(ASTPtr number, QType type, const Call & call)
 {
     auto scale = [] { return lit(Field(static_cast<UInt64>(9))); };
@@ -708,15 +719,15 @@ ASTPtr numberToTemporal(ASTPtr number, QType type, const Call & call)
         case QType::Month:
             return fn("addMonths", epochDate(), roundedInteger(std::move(number)));
         case QType::Timespan:
-            return fn("CAST", fn("divide", fn("toDecimal128", fn("round", std::move(number)), scale()), lit(Field(static_cast<UInt64>(1'000'000'000)))),
-                lit(Field(String("Time64(9)"))));
+            return fn("toTime64", fn("divide", fn("toDecimal128", fn("round", std::move(number)), scale()), lit(Field(static_cast<UInt64>(1'000'000'000)))),
+                scale());
         case QType::Time:
-            return fn("CAST", fn("divide", fn("toDecimal128", fn("round", std::move(number)), scale()), lit(Field(static_cast<UInt64>(1000)))),
-                lit(Field(String("Time64(3)"))));
+            return fn("toTime64", fn("divide", fn("toDecimal128", fn("round", std::move(number)), scale()), lit(Field(static_cast<UInt64>(1000)))),
+                lit(Field(static_cast<UInt64>(3))));
         case QType::Second:
-            return fn("CAST", roundedInteger(std::move(number)), lit(Field(String("Time"))));
+            return fn("toTime", roundedInteger(std::move(number)));
         case QType::Minute:
-            return fn("CAST", fn("multiply", roundedInteger(std::move(number)), lit(Field(static_cast<UInt64>(60)))), lit(Field(String("Time"))));
+            return fn("toTime", fn("multiply", roundedInteger(std::move(number)), lit(Field(static_cast<UInt64>(60)))));
         default:
             call.unsupported("This cast to a temporal type");
     }
@@ -1626,7 +1637,16 @@ QValue castOrCond(Call & call)
         QValues values;
         for (size_t i = 0; i < call.args.size(); ++i)
             values.push_back(call.scalarArg(i));
-        return call.compiler.atomic(call.name, values, [](const ASTs & items) { return fn("multiIf", items); }, call.scope);
+        /// A condition is true when it is not zero, as in q: `$[1+0;a;b]` is `a`. A null is not zero.
+        return call.compiler.atomic(call.name, values,
+            [](const ASTs & items)
+            {
+                ASTs arguments = items;
+                for (size_t i = 0; i + 1 < arguments.size(); i += 2)
+                    arguments[i] = fn("ifNull", fn("notEquals", arguments[i], lit(Field(static_cast<UInt64>(0)))), one());
+                return fn("multiIf", arguments);
+            },
+            call.scope);
     }
 
     call.expectArgs(2);
@@ -1934,7 +1954,7 @@ std::optional<QValue> clockArithmetic(Call & call, const String & function)
             ASTPtr seconds = fn(function, exactSeconds(std::move(a), left), exactSeconds(std::move(b), right));
             if (whole_seconds)
                 seconds = fn("toInt64", std::move(seconds));
-            return fn("CAST", std::move(seconds), lit(Field(type)));
+            return castKeepingNulls(std::move(seconds), type);
         },
         result_type);
     return result;
@@ -2368,7 +2388,7 @@ const std::unordered_map<String, Handler> & handlers()
                 builder.distinct = true;
                 return tableValue(c.compiler, builder.build(), result.table->keys);
             }
-            result.ast = fn("arrayDistinct", result.ast);
+            result.ast = distinctKeepingNulls(c.compiler, result.ast);
             return result;
         };
 
@@ -2469,11 +2489,15 @@ const std::unordered_map<String, Handler> & handlers()
         h["wsum"] = [](Call & c)
         {
             c.expectArgs(2);
+            /// A floating point sum, as `wavg`: the products of integers would overflow.
             QValue product = c.compiler.atomic(c.name, {c.scalarArg(0), c.scalarArg(1)},
-                [](const ASTs & asts) { return fn("multiply", asts[0], asts[1]); }, c.scope);
+                [](const ASTs & asts) { return fn("multiply", fn("toFloat64", asts[0]), fn("toFloat64", asts[1])); }, c.scope);
+            product.qtype = QType::Float;
             QValues sum_args{product};
             Call sum_call{c.compiler, c.name, sum_args, c.env, c.scope, c.offset};
-            return simpleAggregate(sum_call, "sum");
+            QValue result = simpleAggregate(sum_call, "sum");
+            result.qtype = QType::Float;
+            return result;
         };
         auto pair_aggregate = [](const String & function)
         {
@@ -2521,7 +2545,7 @@ const std::unordered_map<String, Handler> & handlers()
                 builder.distinct = true;
                 return tableValue(c.compiler, builder.build());
             }
-            return listFunction(c, [](ASTPtr list) { return fn("arrayDistinct", list); });
+            return listFunction(c, [&](ASTPtr list) { return distinctKeepingNulls(c.compiler, list); });
         };
         /// A null of q is less than every other value, so the nulls are the first in the ascending order
         /// (and the last in the descending one, where `arrayReverseSort` puts them).
@@ -2726,12 +2750,30 @@ const std::unordered_map<String, Handler> & handlers()
         {
             c.expectArgs(1);
             auto zero = [] { return lit(Field(static_cast<UInt64>(0))); };
-            return uniform(c, [&](ASTPtr column) { return fn("minus", column, predecessor(c, column, zero())); },
+            /// `minus` of ClickHouse does not take two dates, and a month is a date there: the differences of dates and
+            /// of months are the differences of their counts of days and months, as for `-` of two of them.
+            std::optional<QType> qtype = c.scalarArg(0).qtype;
+            bool counts = qtype == QType::Date || qtype == QType::Month;
+            auto number = [&](ASTPtr value) { return counts ? temporalToNumber(std::move(value), *qtype, c) : value; };
+            QValue result = uniform(c,
+                [&](ASTPtr column)
+                {
+                    ASTPtr count = number(column);
+                    return fn("minus", count, predecessor(c, count, zero()));
+                },
                 [&](ASTPtr list)
                 {
+                    if (counts)
+                    {
+                        String item = c.compiler.newLambdaParameter();
+                        list = fn("arrayMap", makeLambda({item}, number(ident(item))), list);
+                    }
                     return mapWithIndex(c.compiler, list,
                         [&](ASTPtr item, ASTPtr index) { return fn("minus", item, previousItem(list, index, zero())); });
                 });
+            if (counts && (result.kind == QValueKind::Column || result.depth > 0))
+                result.qtype = QType::Int;
+            return result;
         };
         /// `__qprior[first; x]`: the predecessors of the items of `x`, with `first` (an atom) as the predecessor of the first
         /// item: the right argument of each-prior (`f':`) for an operator with a known identity, such as `+':` and `*':`.
@@ -3081,8 +3123,12 @@ const std::unordered_map<String, Handler> & handlers()
                     fn("arrayElement", range.ast, lit(Field(static_cast<UInt64>(2)))));
             else if (auto n = constantInt(range); n && *n < 0)
                 result.ast = fn("arraySlice", list.ast, lit(Field(*n)));
-            else
+            else if (n)
                 result.ast = fn("arraySlice", list.ast, one(), range.ast);
+            else
+                /// A count that is not a constant may be negative too: then it takes the items from the end.
+                result.ast = fn("if", fn("less", range.ast, lit(Field(static_cast<Int64>(0)))),
+                    fn("arraySlice", list.ast, range.ast), fn("arraySlice", list.ast, one(), range.ast));
             return result;
         };
         h[".ch.sql"] = [](Call & c) { return sqlTable(c); };

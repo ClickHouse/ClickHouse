@@ -109,6 +109,13 @@ struct QEnvironment
 {
     std::map<String, QValue> names;
     QEnvironment * globals = nullptr;
+    /// The count of the assignments to the names of this environment. Compiling an expression that may be computed
+    /// another number of times than once (a branch of a conditional, the function of an iterator) must not assign
+    /// a variable that the rest of the program sees: it compares these counts before and after.
+    size_t assignments = 0;
+
+    /// The count of the assignments to this environment and to the global one.
+    size_t visibleAssignments() const { return assignments + (globals ? globals->assignments : 0); }
 };
 
 /// The table of a q-sql template, in which expressions are compiled.
