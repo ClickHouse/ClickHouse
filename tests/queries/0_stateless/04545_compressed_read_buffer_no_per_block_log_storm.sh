@@ -22,8 +22,8 @@ $CLICKHOUSE_CLIENT -q "
 
 query_id="read_buffer_log_${CLICKHOUSE_DATABASE}_$$"
 
-# First read of the part -> the block-size predictor deserializes the whole column structure
-# prefix -> many tiny compressed blocks are decompressed. send_logs_level=test makes the
+# A read of the whole column decompresses the shared data of all buckets -> many tiny
+# compressed blocks are decompressed. send_logs_level=test makes the
 # server evaluate the `CompressedReadBufferFromFile` TEST logs (and hence the ProfileEvent
 # LogTest counter) regardless of the server's own log level.
 # use_uncompressed_cache=0: with the cache on, reads go through CachedCompressedReadBuffer
@@ -32,7 +32,7 @@ query_id="read_buffer_log_${CLICKHOUSE_DATABASE}_$$"
 # ProfileEvents never reach this query's query_log row.
 $CLICKHOUSE_CLIENT --send_logs_level=test --query_id="$query_id" -q "
     SET use_uncompressed_cache = 0, enable_parallel_replicas = 0;
-    SELECT json.a FROM t_read_buffer_log FORMAT Null;
+    SELECT json FROM t_read_buffer_log FORMAT Null;
 " 2>/dev/null
 
 $CLICKHOUSE_CLIENT -q "SYSTEM FLUSH LOGS query_log"
