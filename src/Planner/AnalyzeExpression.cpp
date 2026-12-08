@@ -619,16 +619,8 @@ static void sortNodesByAvailableColumnsOrder(
         });
 }
 
-/// The AST-style name of a constant: its literal spelling if a literal with this spelling has the
-/// type of the constant, e.g. `1` for `1_UInt8`. Otherwise the spelling alone would not identify
-/// the constant - `toUInt128(1)` is printed as `'1'`, a `String` - so name it as a `_CAST` of
-/// the spelling to its type, which keeps a typed key subexpression from matching a predicate over
-/// another type.
-static String getConstantASTName(const ColumnConst & constant, const DataTypePtr & type)
+String getConstantASTName(const String & spelling, const DataTypePtr & type)
 {
-    Field field = constant.getField();
-    String spelling = applyVisitor(FieldVisitorToString(), field);
-
     ParserExpression parser;
     const char * begin = spelling.data();
     String error_message;
@@ -677,7 +669,8 @@ static void applyASTNamingAndAppendSourceColumns(
             && (!node.result_type || node.result_type->getTypeId() != TypeIndex::Set))
         {
             const auto & constant = assert_cast<const ColumnConst &>(*node.column);
-            const_cast<ActionsDAG::Node &>(node).result_name = getConstantASTName(constant, node.result_type);
+            String spelling = applyVisitor(FieldVisitorToString(), constant.getField());
+            const_cast<ActionsDAG::Node &>(node).result_name = getConstantASTName(spelling, node.result_type);
         }
         else if (node.type == ActionsDAG::ActionType::FUNCTION && node.function_base)
         {

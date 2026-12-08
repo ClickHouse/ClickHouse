@@ -63,6 +63,7 @@
 #include <Interpreters/Set.h>
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTSelectQuery.h>
+#include <Planner/AnalyzeExpression.h>
 #include <Processors/QueryPlan/Optimizations/Utils.h>
 #include <IO/WriteBufferFromString.h>
 #include <IO/Operators.h>
@@ -1471,6 +1472,8 @@ static const ActionsDAG::Node & cloneDAGWithInversionPushDown(
                 /// DAG from the PK does not use it. This breaks matching by column name sometimes.
                 /// Ideally, we should not compare names, but DAG subtrees instead.
                 name = ASTLiteral(node.column->getField()).getColumnName();
+                if (node.result_type->getTypeId() != TypeIndex::Set)
+                    name = getConstantASTName(name, node.result_type);
             }
             else
                 name = node.result_name;
