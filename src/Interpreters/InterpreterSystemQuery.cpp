@@ -883,7 +883,6 @@ BlockIO InterpreterSystemQuery::execute()
                     size_t count = 0;
                     for (const auto & entry : fs::directory_iterator(format_schema_cached_dir))
                     {
-                        /// In-progress staging files of a publish are not cache entries yet.
                         if (entry.is_regular_file() && entry.path().extension() != FormatSchemaInfo::CACHE_STAGING_FILE_EXTENSION)
                         {
                             fs::remove(entry.path());
