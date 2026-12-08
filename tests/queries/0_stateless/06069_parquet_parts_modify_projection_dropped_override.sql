@@ -9,7 +9,7 @@ DROP TABLE IF EXISTS t_parquet_dropped_override;
 
 SET allow_experimental_parquet_parts = 1;
 CREATE TABLE t_parquet_dropped_override (k UInt64, v UInt64) ENGINE = MergeTree ORDER BY k
-SETTINGS min_rows_for_parquet_part = 1;
+SETTINGS min_rows_for_parquet_part = 1, min_bytes_for_wide_part = 1000000000, min_rows_for_wide_part = 1000000000;
 ALTER TABLE t_parquet_dropped_override ADD PROJECTION p (SELECT k, v ORDER BY v) WITH SETTINGS (min_rows_for_parquet_part = 0);
 
 SET allow_experimental_parquet_parts = 0;
