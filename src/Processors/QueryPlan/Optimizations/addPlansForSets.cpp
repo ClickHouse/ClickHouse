@@ -151,27 +151,26 @@ bool isAlwaysEmptyScopeCut(const QueryPlan::Node & node)
 
 /// Whether a source below `node` can be read: a source that is not below an always-false filter or a `LIMIT 0`.
 /// The inputs of every step are checked, so that a CTE read only from such scopes, e.g. from both sides of a `JOIN`
-/// or from the inputs of aggregations, is not calculated. The sets and the materialized CTEs of the steps below
-/// may read a CTE, so a step that has them counts as a source.
+/// or from the inputs of aggregations, is not calculated. The sets of a `DelayedCreatingSetsStep` and the CTEs
+/// of a `DelayedMaterializingCTEsStep` are used only below it, so they are not needed if no source below is read.
+/// A bare `ReadNothingStep` (e.g. of a table with no parts) counts as a source, see `cutAlwaysEmptyInput`.
 bool canReadSources(const QueryPlan::Node & node)
 {
     if (isAlwaysEmptyScopeCut(node))
         return false;
 
     if (node.children.empty())
-        return !typeid_cast<const ReadNothingStep *>(node.step.get());
+        return true;
 
-    if (const auto * delayed_sets = typeid_cast<const DelayedCreatingSetsStep *>(node.step.get()); delayed_sets && !delayed_sets->getSets().empty())
-        return true;
-    if (const auto * delayed_ctes = typeid_cast<const DelayedMaterializingCTEsStep *>(node.step.get()); delayed_ctes && delayed_ctes->hasCTEs())
-        return true;
+    /// The plans of the sets and the CTEs are already attached below these steps.
     if (typeid_cast<const CreatingSetsStep *>(node.step.get()) || typeid_cast<const MaterializingCTEsStep *>(node.step.get()))
         return true;
 
     return std::ranges::any_of(node.children, [](const QueryPlan::Node * child) { return canReadSources(*child); });
 }
 
-/// Replace the input of each always-false filter and `LIMIT 0` below `node` by `ReadNothingStep`.
+/// Replace the input of each always-false filter and `LIMIT 0` below `node` by `ReadNothingStep`,
+/// and drop the sets and the CTEs of the steps above them. Called only if no source below `node` is read.
 void cutAlwaysEmptyScopes(QueryPlan::Node & node, QueryPlan::Nodes & nodes)
 {
     if (isAlwaysEmptyScopeCut(node))
@@ -185,6 +184,11 @@ void cutAlwaysEmptyScopes(QueryPlan::Node & node, QueryPlan::Nodes & nodes)
         }
         return;
     }
+
+    if (auto * delayed_sets = typeid_cast<DelayedCreatingSetsStep *>(node.step.get()))
+        std::ignore = delayed_sets->detachSets();
+    else if (auto * delayed_ctes = typeid_cast<DelayedMaterializingCTEsStep *>(node.step.get()))
+        delayed_ctes->detachCTEs();
 
     for (auto * child : node.children)
         cutAlwaysEmptyScopes(*child, nodes);
@@ -210,21 +214,16 @@ void removeMaterializedCTEsOfAlwaysFalseScope(QueryPlan::Node & node, QueryPlan:
 
 void removeMaterializedCTEsOfAlwaysFalseScopes(QueryPlan::Node & root, QueryPlan::Nodes & nodes)
 {
-    /// Children first: a nested step that keeps its CTEs makes the scope of an enclosing step not empty.
     VectorWithMemoryTracking<QueryPlan::Node *> stack{&root};
-    VectorWithMemoryTracking<QueryPlan::Node *> nodes_to_process;
     while (!stack.empty())
     {
         auto * node = stack.back();
         stack.pop_back();
 
-        nodes_to_process.push_back(node);
+        removeMaterializedCTEsOfAlwaysFalseScope(*node, nodes);
         for (auto * child : node->children)
             stack.push_back(child);
     }
-
-    for (auto * node : nodes_to_process | std::views::reverse)
-        removeMaterializedCTEsOfAlwaysFalseScope(*node, nodes);
 }
 
 }
