@@ -29,6 +29,7 @@ SELECT '-- a state cannot be in a table';
 CREATE TABLE t (k UInt64, s AggregateFunction(${P}avg, Float64)) ENGINE = AggregatingMergeTree ORDER BY k; -- { serverError DATA_TYPE_CANNOT_BE_USED_IN_TABLES }
 CREATE TABLE t (k UInt64, s AggregateFunction(${P}avg, Float64)) ENGINE = Memory; -- { serverError DATA_TYPE_CANNOT_BE_USED_IN_TABLES }
 CREATE TABLE t (k UInt64, s Array(Tuple(UInt8, AggregateFunction(${P}avg, Float64)))) ENGINE = Memory; -- { serverError DATA_TYPE_CANNOT_BE_USED_IN_TABLES }
+CREATE TABLE t (k UInt64, s AggregateFunction(any, AggregateFunction(${P}avg, Float64))) ENGINE = Memory; -- { serverError DATA_TYPE_CANNOT_BE_USED_IN_TABLES }
 CREATE TABLE t ENGINE = Memory AS SELECT ${P}avgState(x) AS s FROM src; -- { serverError DATA_TYPE_CANNOT_BE_USED_IN_TABLES }
 CREATE TEMPORARY TABLE t AS SELECT ${P}avgState(x) AS s FROM src; -- { serverError DATA_TYPE_CANNOT_BE_USED_IN_TABLES }
 ALTER TABLE src ADD COLUMN s AggregateFunction(${P}avg, Float64); -- { serverError DATA_TYPE_CANNOT_BE_USED_IN_TABLES }

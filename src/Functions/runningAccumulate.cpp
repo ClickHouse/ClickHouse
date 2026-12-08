@@ -5,6 +5,7 @@
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionHelpers.h>
 #include <Functions/IFunction.h>
+#include <Functions/RunningAggregateFunctions.h>
 #include <Functions/checkAggregateStateCanBeFinalized.h>
 #include <Interpreters/Context.h>
 #include <Common/AlignedBuffer.h>
@@ -104,7 +105,6 @@ public:
                             "Argument for function {} must have type AggregateFunction - state "
                             "of aggregate function.", getName());
 
-        aggregate_function = type->getFunction();
         return type->getReturnType();
     }
 
@@ -126,6 +126,7 @@ public:
 
         AggregateFunctionPtr aggregate_function_ptr = column_with_states->getAggregateFunction();
         const IAggregateFunction & agg_func = *aggregate_function_ptr;
+        RunningAggregateFunctions::Scope scope(running_functions, aggregate_function_ptr);
 
         AlignedBuffer place(agg_func.sizeOfData(), agg_func.alignOfData());
 
@@ -186,15 +187,10 @@ public:
         return result_column_ptr;
     }
 
-    void cancelExecution() const override
-    {
-        if (aggregate_function)
-            aggregate_function->cancelExecution();
-    }
+    void cancelExecution() const override { running_functions.cancel(); }
 
 private:
-    /// The function of the argument type: it merges and finalizes the states of the argument column.
-    mutable AggregateFunctionPtr aggregate_function;
+    mutable RunningAggregateFunctions running_functions;
 };
 
 }

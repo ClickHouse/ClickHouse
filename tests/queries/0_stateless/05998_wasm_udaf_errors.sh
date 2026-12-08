@@ -87,6 +87,8 @@ CREATE AGGREGATE FUNCTION ${P}loop_no_fuel LANGUAGE WASM FROM '${MODULE}' :: 'lo
     ARGUMENTS (x Int64) STATE Int64 SETTINGS serialization_format = 'RowBinary', webassembly_udf_enable_fuel = false;
 CREATE AGGREGATE FUNCTION ${P}slowfin LANGUAGE WASM FROM '${MODULE}' :: 'slowfin'
     ARGUMENTS (x Int64) STATE Int64 RETURNS Int64 SETTINGS serialization_format = 'RowBinary', webassembly_udf_enable_fuel = false;
+CREATE AGGREGATE FUNCTION ${P}slowmerge LANGUAGE WASM FROM '${MODULE}' :: 'slowmerge'
+    ARGUMENTS (x Int64) STATE Int64 SETTINGS serialization_format = 'RowBinary', webassembly_udf_enable_fuel = false;
 EOF
 
 # The guest step of these functions runs for some minutes. A query that the timeout stops ends long before that.
@@ -111,9 +113,12 @@ check_stopped 'key' "SELECT number % 3 AS k, ${P}loop_no_fuel(number) FROM numbe
 check_stopped 'window' "SELECT ${P}loop_no_fuel(number) OVER (ORDER BY number) FROM numbers(10)"
 check_stopped 'arrayReduce' "SELECT arrayReduce('${P}loop_no_fuel', [number]) FROM numbers(10)"
 check_stopped 'finalize' "SELECT ${P}slowfin(number) FROM numbers(10)"
-check_stopped 'finalizeAggregation' "SELECT finalizeAggregation(${P}slowfinState(number)) FROM numbers(10)"
-# The state column of `initializeAggregation` has its own function object.
-check_stopped 'finalizeAggregation of initializeAggregation' "SELECT finalizeAggregation(initializeAggregation('${P}slowfinState', number)) FROM numbers(10)"
+# The state column keeps the function object of `initializeAggregation`. The identity `CAST` gives the type another object.
+STATE_WITH_CAST="CAST(initializeAggregation('${P}slowfinState', toInt64(number)) AS AggregateFunction(${P}slowfin, Int64))"
+check_stopped 'finalizeAggregation of CAST' "SELECT finalizeAggregation(${STATE_WITH_CAST}) FROM numbers(10)"
+check_stopped 'runningAccumulate of CAST' "SELECT runningAccumulate(${STATE_WITH_CAST}) FROM numbers(10) SETTINGS allow_deprecated_error_prone_window_functions = 1"
+# The addition merges two states with the function object of the left column.
+check_stopped 'addition of states' "SELECT finalizeAggregation(initializeAggregation('${P}slowmergeState', toInt64(number)) + initializeAggregation('${P}slowmergeState', toInt64(number + 1))) FROM numbers(10)"
 
 ${CLICKHOUSE_CLIENT} << EOF
 SELECT '-- drop';
@@ -124,6 +129,7 @@ SELECT count() FROM system.functions WHERE name = '${P}wsum';
 DROP FUNCTION ${P}loop;
 DROP FUNCTION ${P}loop_no_fuel;
 DROP FUNCTION ${P}slowfin;
+DROP FUNCTION ${P}slowmerge;
 DROP FUNCTION ${P}extrarow;
 DROP FUNCTION ${P}wsum_msgpack;
 DROP FUNCTION ${P}failmerge;

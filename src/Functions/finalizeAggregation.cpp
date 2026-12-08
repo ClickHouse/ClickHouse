@@ -1,8 +1,8 @@
 #include <Functions/IFunction.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionHelpers.h>
+#include <Functions/RunningAggregateFunctions.h>
 #include <Functions/checkAggregateStateCanBeFinalized.h>
-#include <AggregateFunctions/IAggregateFunction.h>
 #include <DataTypes/DataTypeAggregateFunction.h>
 #include <Columns/ColumnAggregateFunction.h>
 #include <Common/typeid_cast.h>
@@ -49,14 +49,6 @@ public:
         return "(T : AggregateFunction) -> aggregateFunctionReturnType(T)";
     }
 
-    [[nodiscard]] DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
-    {
-        auto result_type = IFunction::getReturnTypeImpl(arguments);
-        if (const auto * type = checkAndGetDataType<DataTypeAggregateFunction>(arguments.at(0).type.get()))
-            aggregate_function = type->getFunction();
-        return result_type;
-    }
-
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t /*input_rows_count*/) const override
     {
         auto column = arguments.at(0).column;
@@ -67,20 +59,17 @@ public:
 
         checkAggregateStateCanBeFinalized(*column_aggregate_function, result_type, getName());
 
+        RunningAggregateFunctions::Scope scope(running_functions, column_aggregate_function->getAggregateFunction());
+
         /// Column is copied here, because there is no guarantee that we own it.
         auto mut_column = IColumn::mutate(std::move(column));
         return ColumnAggregateFunction::convertToValues(std::move(mut_column));
     }
 
-    void cancelExecution() const override
-    {
-        if (aggregate_function)
-            aggregate_function->cancelExecution();
-    }
+    void cancelExecution() const override { running_functions.cancel(); }
 
 private:
-    /// The function of the argument type: it finalizes the states of the argument column.
-    mutable AggregateFunctionPtr aggregate_function;
+    mutable RunningAggregateFunctions running_functions;
 };
 
 }

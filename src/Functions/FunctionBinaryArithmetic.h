@@ -46,6 +46,7 @@
 #include <Functions/IFunction.h>
 #include <Functions/IFunctionAdaptors.h>
 #include <Functions/IsOperation.h>
+#include <Functions/RunningAggregateFunctions.h>
 #include <Functions/castTypeToEither.h>
 #include <Interpreters/Context_fwd.h>
 #include <Interpreters/castColumn.h>
@@ -1169,6 +1170,9 @@ class FunctionBinaryArithmetic : public IFunction, WithContext
 
     bool check_decimal_overflow = true;
 
+    /// The arithmetic on aggregate function states merges them with the function of the argument column.
+    mutable RunningAggregateFunctions running_aggregate_functions;
+
     /// Whether the operation is a division with a Nullable denominator (needs the division-by-zero
     /// protection in executeImpl2). Decided by the overload resolver from the original argument
     /// types. A runtime flag instead of a template parameter: making it a template parameter would
@@ -1589,6 +1593,7 @@ class FunctionBinaryArithmetic : public IFunction, WithContext
             agg_state_is_const ? assert_cast<const ColumnConst &>(agg_state_column).getDataColumn() : agg_state_column);
 
         AggregateFunctionPtr function = column.getAggregateFunction();
+        RunningAggregateFunctions::Scope scope(running_aggregate_functions, function);
 
         size_t size = agg_state_is_const ? 1 : input_rows_count;
 
@@ -1675,6 +1680,7 @@ class FunctionBinaryArithmetic : public IFunction, WithContext
             rhs_is_const ? assert_cast<const ColumnConst &>(rhs_column).getDataColumn() : rhs_column);
 
         AggregateFunctionPtr function = lhs.getAggregateFunction();
+        RunningAggregateFunctions::Scope scope(running_aggregate_functions, function);
 
         size_t size = (lhs_is_const && rhs_is_const) ? 1 : input_rows_count;
 
@@ -2616,6 +2622,8 @@ public:
     {
         return canThrowImpl(arguments, /* divisor_is_known_safe */ false);
     }
+
+    void cancelExecution() const override { running_aggregate_functions.cancel(); }
 
 protected:
     /// The value of a constant divisor is not used here, so `intDiv` and `modulo` are

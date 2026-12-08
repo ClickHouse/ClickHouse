@@ -320,7 +320,7 @@ Span * nomerge_accumulate(Span * input, uint32_t num_rows)
     return sum_states(input, num_rows);
 }
 
-/* `accumulate` and `finalize` that run for some minutes and then return a correct result.
+/* `accumulate`, `merge` and `finalize` that run for some minutes and then return a correct result.
  * A test of the cancellation checks that the query ends long before the step does.
  * The loops end, so a query that is not stopped does not block the server forever. */
 
@@ -340,6 +340,17 @@ Span * loop_accumulate(Span * input, uint32_t num_rows)
 
 Span * loop_merge(Span * input, uint32_t num_rows)
 {
+    return sum_states(input, num_rows);
+}
+
+Span * slowmerge_accumulate(Span * input, uint32_t num_rows)
+{
+    return sum_states(input, num_rows);
+}
+
+Span * slowmerge_merge(Span * input, uint32_t num_rows)
+{
+    run_for_long_time();
     return sum_states(input, num_rows);
 }
 
