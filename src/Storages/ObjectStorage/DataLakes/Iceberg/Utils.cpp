@@ -3,6 +3,7 @@
 #include <charconv>
 #include <memory>
 #include <string>
+#include <tuple>
 #include <unordered_set>
 #include <config.h>
 #include <Core/ColumnsWithTypeAndName.h>
@@ -75,7 +76,6 @@ namespace ProfileEvents
 
 #include <Databases/DataLake/Common.h>
 #include <Databases/DataLake/ICatalog.h>
-#include <Poco/URI.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/StorageID.h>
 #include <Storages/ObjectStorage/DataLakes/Common/Common.h>
@@ -887,6 +887,30 @@ std::string normalizeUuid(const std::string & uuid)
     return result;
 }
 
+namespace
+{
+/// Splits an Iceberg `location` into its scheme, authority and key path without `Poco::URI`, which
+/// rejects a location holding a space or a `%` that is not an escape. ClickHouse writes such
+/// locations verbatim, both for a schemeless path and for a `file:///...` one.
+std::tuple<std::string, std::string, std::string> splitIcebergLocation(std::string_view location)
+{
+    constexpr std::string_view scheme_separator = "://";
+    if (!location.contains(scheme_separator))
+        return {{}, {}, std::string(location)};
+
+    const auto scheme_end = location.find(scheme_separator);
+    std::string scheme{location.substr(0, scheme_end)};
+    const auto rest = location.substr(scheme_end + scheme_separator.size());
+
+    /// The authority runs to the first `/`; with none, it is the whole remainder. `substr` with a
+    /// `npos` count takes the rest, so one call covers both.
+    std::string authority{rest.substr(0, rest.find('/'))};
+    const std::string key_path = rest.contains('/') ? std::string(rest.substr(rest.find('/'))) : std::string{};
+    return {std::move(scheme), std::move(authority), key_path};
+}
+
+}
+
 bool cachedLocationMatchesTableRoot(
     std::string_view cached_location, std::string_view table_namespace, std::string_view table_root, std::string_view table_backend_type)
 {
@@ -897,29 +921,7 @@ bool cachedLocationMatchesTableRoot(
     if (table_namespace.empty() && table_root.empty())
         return true;
 
-    /// Split `cached_location` into an optional scheme, an optional authority (bucket/container,
-    /// possibly in the authority-bearing form used by Spark/Azure, e.g.
-    /// "container@account.blob.core.windows.net"), and the key path. A location with no scheme is
-    /// an absolute/relative filesystem-style path, as written natively by ClickHouse for
-    /// namespace-less backends (HDFS/Local).
-    std::string scheme;
-    std::string authority;
-    std::string key_path;
-    if (!cached_location.contains("://"))
-    {
-        /// A location without a scheme is a filesystem-style path, not a URI: `Poco::URI` rejects
-        /// the characters such a path may hold (a space, a `%` that is not an escape). It carries
-        /// neither scheme nor authority, and its whole text is the key path.
-        key_path = std::string(cached_location);
-    }
-    else
-    {
-        const Poco::URI uri{std::string(cached_location)};
-        scheme = uri.getScheme();
-        authority = uri.getAuthority();
-        key_path = uri.getPath();
-    }
-
+    auto [scheme, authority, key_path] = splitIcebergLocation(cached_location);
     std::string_view path = key_path;
 
     /// Reject cross-backend collisions outright: a stale `catalog_uuid_hint` must not accept
@@ -982,14 +984,11 @@ std::string deriveTableNamespaceForLocationCheck(std::string_view configuration_
     if (!configuration_namespace.empty())
         return std::string(configuration_namespace);
 
-    /// A raw URI without a scheme is a local path, not a URI: `Poco::URI` rejects the characters a
-    /// path may hold (a space, a `%` that is not an escape) outright. Such a backend has no
-    /// authority to validate against anyway.
-    if (!configuration_raw_uri.contains("://"))
-        return {};
-
-    const Poco::URI uri{std::string(configuration_raw_uri)};
-    return uri.getAuthority();
+    /// Split by hand rather than with `Poco::URI`: a raw URI may be a filesystem path with no
+    /// scheme, or carry characters a URI forbids (a space, a `%` that is not an escape) because
+    /// ClickHouse writes the path as it is. Neither may throw here -- this runs while opening a
+    /// table. A schemeless path has no authority to validate against, so it yields an empty one.
+    return std::get<1>(splitIcebergLocation(configuration_raw_uri));
 }
 
 String readMetadataJSONString(

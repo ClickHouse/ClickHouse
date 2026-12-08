@@ -285,6 +285,10 @@ TEST(IcebergMetadataCache, DeriveTableNamespaceIsEmptyForSchemelessRawUri)
     // a space, and reads a `%` as a percent-escape. Such a table used to fail to open at all.
     EXPECT_EQ(Iceberg::deriveTableNamespaceForLocationCheck("", "/warehouse/with space/table"), "");
     EXPECT_EQ(Iceberg::deriveTableNamespaceForLocationCheck("", "/warehouse/100%real/table"), "");
+
+    // The same holds for a scheme-bearing URI whose key holds such characters: the authority is
+    // still read out of it instead of the parse failing.
+    EXPECT_EQ(Iceberg::deriveTableNamespaceForLocationCheck("", "s3://bucket/with space/table"), "bucket");
 }
 
 TEST(IcebergMetadataCache, LocationMatchesSchemelessPathWithCharactersPocoRejects)
@@ -294,6 +298,19 @@ TEST(IcebergMetadataCache, LocationMatchesSchemelessPathWithCharactersPocoReject
     EXPECT_TRUE(Iceberg::cachedLocationMatchesTableRoot("warehouse/with space/table", "", "warehouse/with space/table", "local"));
     EXPECT_TRUE(Iceberg::cachedLocationMatchesTableRoot("warehouse/100%real/table", "", "warehouse/100%real/table", "local"));
     EXPECT_FALSE(Iceberg::cachedLocationMatchesTableRoot("warehouse/with space/other", "", "warehouse/with space/table", "local"));
+}
+
+TEST(IcebergMetadataCache, LocationMatchesFullPathURIWithCharactersPocoRejects)
+{
+    /// With `write_full_path_in_iceberg_metadata = 1` (or for a catalog) the `location` is a
+    /// `file:///...` URI built from the path verbatim, so it can hold a space or a literal `%`
+    /// even though a URI may not. Reading such a cached location must not throw.
+    EXPECT_TRUE(Iceberg::cachedLocationMatchesTableRoot(
+        "file:///warehouse/with space/table", "", "/warehouse/with space/table", "local"));
+    EXPECT_TRUE(Iceberg::cachedLocationMatchesTableRoot(
+        "file:///warehouse/100%real/table", "", "/warehouse/100%real/table", "local"));
+    EXPECT_FALSE(Iceberg::cachedLocationMatchesTableRoot(
+        "file:///warehouse/with space/other", "", "/warehouse/with space/table", "local"));
 }
 
 TEST(IcebergMetadataCache, LocationMatchesGcsBackendOnS3Storage)
