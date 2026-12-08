@@ -113,6 +113,10 @@ public:
     /// Whether the misses look the tails up.
     [[nodiscard]] bool isOpen() const { return gate.isOpen(); }
 
+    /// Whether the misses of the next block look the tails up: what `startBlock` will return (see
+    /// `AdaptiveTailsGate::isOpenForNextBlock`).
+    [[nodiscard]] bool isOpenForNextBlock() const { return gate.isOpenForNextBlock(); }
+
     /// Starts a block, and returns whether its misses look the tails up (see
     /// `AdaptiveTailsGate::startBlock`).
     bool startBlock() { return gate.startBlock(); }
