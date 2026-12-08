@@ -1423,10 +1423,12 @@ ColumnPtr HashTableBloomFilter::find(const ColumnWithTypeAndName & values, std::
         const char * chars = reinterpret_cast<const char *>(strings.getChars().data());
         std::array<UInt128, HASH_BATCH_SIZE> keys_of_batch;
         std::array<UInt64, HASH_BATCH_SIZE> hashes;
+        /// `buildRange` reads `skip[i]` for row `i`, so each batch is passed as the rows [0, count) of its own offsets.
+        const std::array<UInt8, HASH_BATCH_SIZE> no_skip{};
         for (size_t begin = 0; begin < rows; begin += HASH_BATCH_SIZE)
         {
             const size_t count = std::min(HASH_BATCH_SIZE, rows - begin);
-            PackedStringJoinKey::buildRange(chars, strings.getOffsets().data(), begin, begin + count, keys_of_batch.data(), nullptr);
+            PackedStringJoinKey::buildRange(chars, strings.getOffsets().data() + begin, 0, count, keys_of_batch.data(), no_skip.data());
             for (size_t i = 0; i < count; ++i)
                 hashes[i] = RuntimeBloomFilterHash::ofPackedString(keys_of_batch[i]);
             found_count += bloom_filter.findHashes(hashes.data(), count, mask + begin);
