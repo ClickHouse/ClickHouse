@@ -29,3 +29,5 @@
 -- strict mode also refuses a plan with no distributable source
 -- a plan whose only source is system.one now ships
 1
+-- a read of a temporary table falls back
+1000	499500

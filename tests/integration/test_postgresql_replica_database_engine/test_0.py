@@ -482,6 +482,24 @@ def test_many_concurrent_queries(started_cluster):
         print(count1, count2)
 
 
+def test_make_distributed_plan_read(started_cluster):
+    table = "test_make_distributed_plan"
+    pg_manager.create_and_fill_postgres_table(table)
+    pg_manager.create_materialized_db(
+        ip=started_cluster.postgres_ip, port=started_cluster.postgres_port
+    )
+    check_tables_are_synchronized(instance, table)
+
+    # The name of the nested table resolves to the MaterializedPostgreSQL table over it, so the read runs locally.
+    query = f"SELECT count(), sum(key) FROM test_database.{table}"
+    settings = "make_distributed_plan = 1, distributed_plan_execute_locally = 1, distributed_plan_default_reader_bucket_count = 2"
+    assert instance.query(f"{query} SETTINGS {settings}") == "50\t1225\n"
+    error = instance.query_and_get_error(
+        f"{query} SETTINGS {settings}, distributed_plan_fallback_to_local_execution = 0"
+    )
+    assert "its name does not resolve to the table being read" in error
+
+
 if __name__ == "__main__":
     cluster.start()
     input("Cluster created, press any key to destroy...")

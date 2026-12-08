@@ -76,3 +76,13 @@ SELECT 1 SETTINGS make_distributed_plan = 1, distributed_plan_execute_locally = 
 
 DROP TABLE t_fallback;
 DROP TABLE t_fallback_memory;
+
+SELECT '-- a read of a temporary table falls back';
+CREATE TEMPORARY TABLE t_fallback_temporary (v UInt64) ENGINE = MergeTree ORDER BY v;
+INSERT INTO t_fallback_temporary SELECT number FROM numbers(1000);
+SELECT count(), sum(v) FROM t_fallback_temporary
+SETTINGS make_distributed_plan = 1, distributed_plan_execute_locally = 1, max_rows_to_group_by = 0;
+SELECT count(), sum(v) FROM t_fallback_temporary
+SETTINGS make_distributed_plan = 1, distributed_plan_execute_locally = 1, max_rows_to_group_by = 0,
+    distributed_plan_fallback_to_local_execution = 0; -- { serverError SUPPORT_IS_DISABLED }
+DROP TEMPORARY TABLE t_fallback_temporary;

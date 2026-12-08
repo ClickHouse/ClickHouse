@@ -47,12 +47,15 @@
 #include <Processors/QueryPlan/UnionStep.h>
 #include <Processors/QueryPlan/WindowStep.h>
 #include <DataTypes/IDataType.h>
+#include <Interpreters/Context.h>
+#include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/DistributedPlanLocalObject.h>
 #include <Interpreters/JoinUtils.h>
 #include <Interpreters/inplaceBlockConversions.h>
 #include <Storages/ColumnsDescription.h>
 #include <Storages/SelectQueryInfo.h>
 #include <Storages/StorageInMemoryMetadata.h>
+#include <Storages/StorageProxy.h>
 #include <fmt/ranges.h>
 #include <Common/logger_useful.h>
 
@@ -286,6 +289,17 @@ std::optional<PreformattedMessage> getReasonReadCannotBeDistributed(const ReadFr
             return std::make_optional(
                 PreformattedMessage::create(
                     "make_distributed_plan does not support a distributed read exposing the {} virtual column", column));
+
+    /// A worker finds the table by name in a copy of its global context (`ReadFromMergeTree::deserialize`), so that lookup
+    /// must give this read's table. It does not for a nested table of a `MaterializedPostgreSQL` database, or a temporary table.
+    const auto & data = read->getMergeTreeData();
+    const auto table_id = data.getStorageID();
+    const auto table = DatabaseCatalog::instance().tryGetTable(
+        StorageID(table_id.getDatabaseName(), table_id.getTableName()), read->getContext()->getGlobalContext());
+    if (castStorage<MergeTreeData>(table, DeferredTable::Load).get() != &data)
+        return std::make_optional(PreformattedMessage::create(
+            "make_distributed_plan does not support a distributed read of table {}: its name does not resolve to the table being read",
+            table_id.getNameForLogs()));
 
     return std::nullopt;
 }
