@@ -453,8 +453,9 @@ struct WhichDataType
     [[nodiscard]] constexpr bool isUInt64() const { return idx == TypeIndex::UInt64; }
     [[nodiscard]] constexpr bool isUInt128() const { return idx == TypeIndex::UInt128; }
     [[nodiscard]] constexpr bool isUInt256() const { return idx == TypeIndex::UInt256; }
+    [[nodiscard]] constexpr bool isUInt512() const { return idx == TypeIndex::UInt512; }
     [[nodiscard]] constexpr bool isNativeUInt() const { return isUInt8() || isUInt16() || isUInt32() || isUInt64(); }
-    [[nodiscard]] constexpr bool isUInt() const { return isNativeUInt() || isUInt128() || isUInt256(); }
+    [[nodiscard]] constexpr bool isUInt() const { return isNativeUInt() || isUInt128() || isUInt256() || isUInt512(); }
 
     [[nodiscard]] constexpr bool isInt8() const { return idx == TypeIndex::Int8; }
     [[nodiscard]] constexpr bool isInt16() const { return idx == TypeIndex::Int16; }
@@ -462,8 +463,9 @@ struct WhichDataType
     [[nodiscard]] constexpr bool isInt64() const { return idx == TypeIndex::Int64; }
     [[nodiscard]] constexpr bool isInt128() const { return idx == TypeIndex::Int128; }
     [[nodiscard]] constexpr bool isInt256() const { return idx == TypeIndex::Int256; }
+    [[nodiscard]] constexpr bool isInt512() const { return idx == TypeIndex::Int512; }
     [[nodiscard]] constexpr bool isNativeInt() const { return isInt8() || isInt16() || isInt32() || isInt64(); }
-    [[nodiscard]] constexpr bool isInt() const { return isNativeInt() || isInt128() || isInt256(); }
+    [[nodiscard]] constexpr bool isInt() const { return isNativeInt() || isInt128() || isInt256() || isInt512(); }
 
     [[nodiscard]] constexpr bool isNativeInteger() const { return isNativeInt() || isNativeUInt(); }
     [[nodiscard]] constexpr bool isInteger() const { return isInt() || isUInt(); }
@@ -472,7 +474,8 @@ struct WhichDataType
     [[nodiscard]] constexpr bool isDecimal64() const { return idx == TypeIndex::Decimal64; }
     [[nodiscard]] constexpr bool isDecimal128() const { return idx == TypeIndex::Decimal128; }
     [[nodiscard]] constexpr bool isDecimal256() const { return idx == TypeIndex::Decimal256; }
-    [[nodiscard]] constexpr bool isDecimal() const { return isDecimal32() || isDecimal64() || isDecimal128() || isDecimal256(); }
+    [[nodiscard]] constexpr bool isDecimal512() const { return idx == TypeIndex::Decimal512; }
+    [[nodiscard]] constexpr bool isDecimal() const { return isDecimal32() || isDecimal64() || isDecimal128() || isDecimal256() || isDecimal512(); }
 
     [[nodiscard]] constexpr bool isBFloat16() const { return idx == TypeIndex::BFloat16; }
     [[nodiscard]] constexpr bool isFloat32() const { return idx == TypeIndex::Float32; }
@@ -542,6 +545,7 @@ bool isUInt32(TYPE data_type); \
 bool isUInt64(TYPE data_type);\
 bool isUInt128(TYPE data_type);\
 bool isUInt256(TYPE data_type); \
+bool isUInt512(TYPE data_type); \
 bool isNativeUInt(TYPE data_type); \
 bool isUInt(TYPE data_type); \
 \
@@ -551,6 +555,7 @@ bool isInt32(TYPE data_type); \
 bool isInt64(TYPE data_type); \
 bool isInt128(TYPE data_type); \
 bool isInt256(TYPE data_type); \
+bool isInt512(TYPE data_type); \
 bool isNativeInt(TYPE data_type); \
 bool isInt(TYPE data_type); \
 \
@@ -713,12 +718,14 @@ template <typename T> inline constexpr bool IsDataTypeEnum<DataTypeEnum<T>> = tr
     M(UInt64) \
     M(UInt128) \
     M(UInt256) \
+    M(UInt512) \
     M(Int8) \
     M(Int16) \
     M(Int32) \
     M(Int64) \
     M(Int128) \
     M(Int256) \
+    M(Int512) \
     M(BFloat16) \
     M(Float32) \
     M(Float64)
