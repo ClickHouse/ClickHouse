@@ -2049,6 +2049,9 @@ AccessRightsElements createQueryDestinationAccess(
     /// Settings that send the table's data elsewhere (e.g. the move destination of `S3Queue`/`AzureQueue`),
     /// of the outer engine and of the inner engines, need the grants of that place.
     required_access.append_range(StorageFactory::instance().getExportAccess(create));
+    /// The engine-specific grants of the table being created (e.g. `READ, WRITE ON REMOTE` for a `QueryRunner`
+    /// with a `cluster` setting), which `InterpreterCreateQuery::getRequiredAccess` checks next to the above.
+    required_access.append_range(StorageFactory::instance().getCreateAccess(create));
 
     return required_access;
 }
@@ -2814,6 +2817,27 @@ bool updateColumnsCanBeRejected(const StoragePtr & table, const NameSet & update
     }
 }
 
+/// Whether a lightweight update of `updated_columns` is rejected by `MergeTreeData::supportsLightweightUpdateOfColumns`:
+/// a lightweight update does not recalculate TTL, so `MergeTreeData::updateLightweightImpl` (and, for `ALTER`,
+/// `tryRewriteToLightweightUpdate`) refuses to update a column a TTL expression depends on before it analyzes the
+/// predicate and the assignments. Metadata that cannot be inspected answers `true`, as in `updateColumnsCanBeRejected`.
+bool lightweightUpdateOfColumnsCanBeRejected(const StoragePtr & table, const NameSet & updated_columns, const ContextPtr & context)
+{
+    if (updated_columns.empty())
+        return false;
+
+    try
+    {
+        const auto metadata_snapshot = table->getInMemoryMetadataPtr(context, false);
+        return !MergeTreeData::supportsLightweightUpdateOfColumns(*metadata_snapshot, updated_columns, context).has_value();
+    }
+    catch (const Exception &)
+    {
+        /// The outcome is unknown, so skip the randomization.
+        return true;
+    }
+}
+
 /// Whether a lightweight `UPDATE` statement stops on its own target before its interpreter reads the
 /// tables its predicate and assignments name, mirroring the fast-fail order of
 /// `InterpreterUpdateQuery::execute`.
@@ -2865,6 +2889,9 @@ bool updateQueryStopsBeforeSources(const ASTUpdateQuery & update_query, const Co
         return true;
 
     if (updateColumnsCanBeRejected(table, updated_columns, context))
+        return true;
+
+    if (lightweightUpdateOfColumnsCanBeRejected(table, updated_columns, context))
         return true;
 
     return false;
@@ -3025,7 +3052,12 @@ bool alterQueryStopsBeforeSources(const ASTAlterQuery & alter, const ContextPtr 
                     return true;
             }
 
-            return updateColumnsCanBeRejected(table, updated_columns, context);
+            /// `tryRewriteToLightweightUpdate` checks `supportsLightweightUpdateOfColumns` before it diverts the
+            /// statement: under FORCE a failure throws, otherwise the statement falls through to the heavy path.
+            if (!lightweightUpdateOfColumnsCanBeRejected(table, updated_columns, context))
+                return updateColumnsCanBeRejected(table, updated_columns, context);
+            if (force)
+                return true;
         }
         else if (force)
         {
