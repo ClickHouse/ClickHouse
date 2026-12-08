@@ -56,6 +56,7 @@ import datetime
 import hashlib
 import hmac
 import http.client
+import os
 import re
 import socket
 import sys
@@ -66,6 +67,14 @@ mixed_grants_user, mixed_expired_user, profile, reader_user = sys.argv[6], sys.a
 no_grants_user = sys.argv[10]
 host_header = f"{host}:{port}"
 EMPTY_SHA256 = hashlib.sha256(b"").hexdigest()
+# The clocks of the server are moved by this many seconds in the `clock offset` CI job (`MUSL_CLOCK_REALTIME_OFFSET`
+# of the bundled musl), but not the clock of Python, so the requests are signed by the clock of the server.
+CLOCK_OFFSET_SECONDS = int(os.environ.get("MUSL_CLOCK_REALTIME_OFFSET") or 0)
+
+
+def amz_now():
+    now = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(seconds=CLOCK_OFFSET_SECONDS)
+    return now.strftime("%Y%m%dT%H%M%SZ")
 
 
 def quote(s, safe=""):
@@ -153,7 +162,7 @@ def send_expect_continue(method, path, params=(), headers=None, body=b""):
 
 def signed_request(method, path, params=(), headers=None, body=b"", payload_hash=None, access_key=user, secret="secret",
                    sign_headers=None, amz_date=None, tamper_headers=None, transport=send, sign_payload_hash_header=True):
-    amz_date = amz_date or datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    amz_date = amz_date or amz_now()
     payload_hash = payload_hash or hashlib.sha256(body).hexdigest()
     headers = dict(headers or {})
     all_headers = {"host": host_header, "x-amz-date": amz_date, "x-amz-content-sha256": payload_hash}
@@ -175,7 +184,7 @@ def signed_request(method, path, params=(), headers=None, body=b"", payload_hash
 
 
 def presigned_params(method, path, params=(), expires=60, amz_date=None, secret="secret"):
-    amz_date = amz_date or datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    amz_date = amz_date or amz_now()
     all_params = list(params) + [
         ("X-Amz-Algorithm", "AWS4-HMAC-SHA256"),
         ("X-Amz-Credential", f"{user}/{amz_date[:8]}/us-east-1/s3/aws4_request"),
