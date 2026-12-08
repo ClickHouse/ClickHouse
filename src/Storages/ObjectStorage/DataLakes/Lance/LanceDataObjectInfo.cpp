@@ -103,6 +103,9 @@ ObjectMetadata LanceDatasetObjectInfo::createDatasetObjectMetadata()
 {
     ObjectMetadata metadata;
     metadata.is_size_known = false;
+    /// A dataset has no single modification time: without this, the default-constructed
+    /// `Poco::Timestamp` (the current time) would be emitted as `_time` on cluster workers.
+    metadata.is_last_modified_known = false;
     return metadata;
 }
 

@@ -114,7 +114,8 @@ def test_lance_s3_cluster_matches_single_node(started_cluster):
             count(),
             uniqExact(_path),
             uniqExact(_file),
-            countIf(position(_path, '/pack') > 0)
+            countIf(position(_path, '/pack') > 0),
+            countIf(isNull(_time))
         FROM lanceS3Cluster(
             'cluster_simple',
             nc_s3,
@@ -122,7 +123,8 @@ def test_lance_s3_cluster_matches_single_node(started_cluster):
         SETTINGS lance_max_fragment_packs = 8
         """
     )
-    assert virtuals == "64\t1\t1\t0\n"
+    # A dataset has no single modification time, so `_time` is `NULL` as with `lanceS3`.
+    assert virtuals == "64\t1\t1\t0\t64\n"
 
     # The worker's task iterator does not know the snapshot, so the version of
     # `_data_lake_snapshot_version` must come from the task, both with several packs and a single one.
