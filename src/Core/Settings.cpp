@@ -2326,7 +2326,7 @@ Possible values:
     DECLARE(Bool, optimize_use_materialized_columns_in_primary_key, false, R"(
 Analyze a primary key column that is a `MATERIALIZED` column as its expression, as if the expression were written in `ORDER BY`. A condition on the expression, or on the columns it reads, can then use the primary key. For example, `WHERE length(name) < 5` can use `name_len UInt64 MATERIALIZED length(name)` in `ORDER BY (name_len, name)`, and `WHERE ts >= ...` can use `d Date MATERIALIZED toDate(ts)` in `ORDER BY (d, uid)`.
 
-A key column is analyzed as its expression only if the expression reads only stored columns, calls only deterministic functions and returns exactly the column's type. The sampling key column is not replaced.
+A key column is analyzed as its expression only if the expression reads only stored columns (not their subcolumns), calls only deterministic functions and returns exactly the column's type. The sampling key column is not replaced.
 
 Merges change the columns that the expression reads in these cases, so the setting has no effect on them:
 
@@ -2337,6 +2337,7 @@ Merges change the columns that the expression reads in these cases, so the setti
 The setting assumes that each stored value equals its expression. A filter can skip rows incorrectly when this does not hold:
 
 - Rows inserted with explicit values (`insert_allow_materialized_columns`).
+- Rows inserted with settings that change the expression's value, for example `least_greatest_legacy_null_behavior`.
 - Rows written before `ALTER TABLE ... MODIFY COLUMN` changed the expression or the type of a column it reads.
 - Rows that a column `TTL` or a `TTL ... GROUP BY` changed before it was removed.
 - Partitions attached, replaced or moved from a table with a different expression, table engine or `TTL`.
