@@ -219,6 +219,16 @@ void DataTypeAggregateFunction::updateHashImpl(SipHash & hash) const
         hash.update(*version);
 }
 
+void DataTypeAggregateFunction::updateShapeHash(SipHash & hash) const
+{
+    /// The function without its parameters, which are literals, and the types of its arguments.
+    updateShapeHashWithName(getFamilyName(), hash);
+    updateShapeHashWithName(getFunctionName(), hash);
+    hash.update(argument_types.size());
+    for (const auto & arg_type : argument_types)
+        arg_type->updateShapeHash(hash);
+}
+
 bool DataTypeAggregateFunction::equals(const IDataType & rhs) const
 {
     if (typeid(rhs) != typeid(*this))

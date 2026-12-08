@@ -74,6 +74,7 @@ public:
 
     bool equals(const IDataType & rhs) const override;
     void updateHashImpl(SipHash & hash) const override;
+    void updateShapeHash(SipHash & hash) const override;
 
     bool isParametric() const override { return true; }
     bool haveSubtypes() const override { return false; }

@@ -186,6 +186,9 @@ public:
     /// Returns the name of the virtual column that replaces the function node of the query,
     /// or nothing if the query is not one of this condition or cannot be read directly.
     [[nodiscard]] std::optional<String> tryGetVirtualColumnName(const TextSearchQuery & query, const String & index_name) const;
+    /// The name of a virtual column made by `tryGetVirtualColumnName`, `__text_index_<index>_<function>_<hash>`,
+    /// without the hash of the query, which is derived from the searched terms. Any other name is returned as it is.
+    [[nodiscard]] static std::string_view stripSearchHash(std::string_view column_name);
 
     [[nodiscard]] TextIndexTokensCachePtr tokensCache() const { return tokens_cache; }
     [[nodiscard]] TextIndexHeaderCachePtr headerCache() const { return header_cache; }

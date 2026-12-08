@@ -38,6 +38,11 @@ extern const SettingsFloat log_query_plans_probability;
 extern const SettingsBool make_distributed_plan;
 }
 
+namespace ErrorCodes
+{
+extern const int LOGICAL_ERROR;
+}
+
 namespace
 {
 
@@ -191,8 +196,13 @@ void QueryPlanLogCapture::captureShapeHash(const QueryPlan & plan)
     /// Only over the child plans the steps already hold, so that hashing the plan does not change
     /// the work the query does. A walk that comes back empty leaves no plan to capture either.
     const PlanWalk walk = PlanWalk::of(plan, /*only_built_child_plans=*/ true);
-    if (!walk.steps.empty())
-        shape_hash = hashQueryPlanShape(walk);
+    if (walk.steps.empty())
+        return;
+
+    const auto context = query_context.lock();
+    if (!context)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "The plan of a query is captured after its context is destroyed");
+    shape_hash = hashQueryPlanShape(walk, *context);
 }
 
 void QueryPlanLogCapture::capturePlanStructure(const PlanWalk & walk, const PrettyNamesPerPlan & pretty_names, size_t max_description_length)

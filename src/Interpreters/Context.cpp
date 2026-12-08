@@ -10813,7 +10813,7 @@ const ServerSettings & Context::getServerSettings() const
 
 void Context::enablePlanLogCapture(const CollectedStatistics & collected)
 {
-    query_plan_log_capture = std::make_shared<QueryPlanLogCapture>(collected);
+    query_plan_log_capture = std::make_shared<QueryPlanLogCapture>(collected, weak_from_this());
     setJoinAnalyzeMode(collected.join_matches ? JoinAnalyzeMode::Exact : JoinAnalyzeMode::Derived);
 }
 

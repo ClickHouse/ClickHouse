@@ -541,6 +541,20 @@ std::optional<String> MergeTreeIndexConditionText::tryGetVirtualColumnName(const
     return fmt::format("{}{}_{}_{}", TEXT_INDEX_VIRTUAL_COLUMN_PREFIX, index_name, query.getFunctionName(), hash_str);
 }
 
+std::string_view MergeTreeIndexConditionText::stripSearchHash(std::string_view column_name)
+{
+    /// The prefix is not reserved, so a column of the table may have it too: only a name that ends in such a
+    /// hash, the 32 hexadecimal digits of `getSipHash128AsHexString`, is cut.
+    static constexpr size_t hash_length = 32;
+    if (!column_name.starts_with(TEXT_INDEX_VIRTUAL_COLUMN_PREFIX) || column_name.size() <= hash_length)
+        return column_name;
+    const size_t separator = column_name.size() - hash_length - 1;
+    const std::string_view hash = column_name.substr(separator + 1);
+    if (column_name[separator] != '_' || !std::ranges::all_of(hash, [](char c) { return isNumericASCII(c) || (c >= 'a' && c <= 'f'); }))
+        return column_name;
+    return column_name.substr(0, separator);
+}
+
 bool MergeTreeIndexConditionText::alwaysUnknownOrTrue() const
 {
     return rpnEvaluatesAlwaysUnknownOrTrue(

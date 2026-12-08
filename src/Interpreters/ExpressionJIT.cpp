@@ -318,13 +318,6 @@ private:
     std::shared_ptr<CompiledFunctionHolder> compiled_function_holder;
 };
 
-const CompileDAG * CompileDAG::tryGetFrom(const IFunctionBase & function)
-{
-    if (const auto * llvm_function = typeid_cast<const LLVMFunction *>(&function))
-        return &llvm_function->getCompileDAG();
-    return nullptr;
-}
-
 static FunctionBasePtr compile(
     const CompileDAG & dag,
     size_t min_count_to_compile_expression)
@@ -583,6 +576,46 @@ ActionsDAG::NodeRawConstPtrs ActionsDAG::getCompiledConjuncts(const Node & node)
     return conjuncts;
 }
 
+std::optional<UInt128> ActionsDAG::foldCompiledFunction(const Node & node, const CompiledFunctionFold & fold)
+{
+    const auto * llvm_function = node.function_base ? typeid_cast<const LLVMFunction *>(node.function_base.get()) : nullptr;
+    if (!llvm_function)
+        return std::nullopt;
+
+    /// The i-th INPUT of the compiled DAG is the i-th child of the node, see `compileFunctions`.
+    const auto & dag = llvm_function->getCompileDAG();
+    if (dag.getNodesCount() == 0 || dag.getInputNodesCount() != node.children.size())
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "A function compiled from {} nodes with {} inputs has {} children",
+            dag.getNodesCount(), dag.getInputNodesCount(), node.children.size());
+
+    VectorWithMemoryTracking<UInt128> folded;
+    folded.reserve(dag.getNodesCount());
+    size_t next_child = 0;
+    for (size_t i = 0; i < dag.getNodesCount(); ++i)
+    {
+        const auto & compiled = dag[i];
+        switch (compiled.type)
+        {
+            case CompileDAG::CompileType::INPUT:
+                folded.push_back(fold.input(*node.children[next_child++]));
+                break;
+            case CompileDAG::CompileType::CONSTANT:
+                folded.push_back(fold.constant());
+                break;
+            case CompileDAG::CompileType::FUNCTION:
+            {
+                VectorWithMemoryTracking<UInt128> arguments;
+                arguments.reserve(compiled.arguments.size());
+                for (size_t argument : compiled.arguments)
+                    arguments.push_back(folded.at(argument));
+                folded.push_back(fold.function(*compiled.function, compiled.result_type, arguments));
+                break;
+            }
+        }
+    }
+    return folded.back();
+}
+
 void ActionsDAG::compileFunctions(
     size_t min_count_to_compile_expression,
     const UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> & lazy_executed_nodes,
@@ -740,6 +773,8 @@ void ActionsDAG::compileFunctions(
             node->function_base = fn;
             node->function = std::move(executable_function);
             node->children.swap(new_children);
+            /// `foldCompiledFunction` and `getCompiledConjuncts` take the i-th INPUT of the DAG for the i-th child.
+            chassert(dag.getInputNodesCount() == node->children.size());
             node->is_function_compiled = true;
             node->column = nullptr;
         }

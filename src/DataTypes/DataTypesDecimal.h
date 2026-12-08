@@ -45,6 +45,7 @@ public:
     [[nodiscard]] const char * getFamilyName() const override { return family_name; }
 
     [[nodiscard]] std::string doGetName() const override;
+    void updateShapeHash(SipHash & hash) const override { this->updateShapeHashWithName(this->getFamilyName(), hash); }
     [[nodiscard]] TypeIndex getTypeId() const override { return TypeToTypeIndex<T>; }
     [[nodiscard]] bool canBePromoted() const override { return true; }
     [[nodiscard]] DataTypePtr promoteNumericType() const override;

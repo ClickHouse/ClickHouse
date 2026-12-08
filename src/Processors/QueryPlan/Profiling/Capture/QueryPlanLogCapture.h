@@ -16,8 +16,10 @@ using StepProfilerPtr = std::shared_ptr<StepProfiler>;
 class QueryPlanLogCapture
 {
 public:
-    explicit QueryPlanLogCapture(CollectedStatistics collected_)
+    /// `query_context_` is the context of the query whose plan this captures, which owns this.
+    QueryPlanLogCapture(CollectedStatistics collected_, ContextWeakPtr query_context_)
         : collected(collected_)
+        , query_context(std::move(query_context_))
     {
     }
 
@@ -63,6 +65,9 @@ public:
 
 private:
     const CollectedStatistics collected;
+
+    /// Weak, since the context owns this. The shape hash names the temporary tables by the names they have in it.
+    const ContextWeakPtr query_context;
 
     /// The plan, as values. Taken when the structure is captured and valid from then on, so the
     /// plan itself is not kept: it belongs to the interpreter and dies whenever that does.

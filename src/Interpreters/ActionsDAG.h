@@ -384,6 +384,20 @@ public:
     static const std::vector<FunctionBasePtr> * getCompiledFunctions(const IFunctionBase & function);
     /// For a node compiled from an `and` chain: its children that are conjuncts of that chain. Empty for any other node.
     static NodeRawConstPtrs getCompiledConjuncts(const Node & node);
+
+    /// How `foldCompiledFunction` combines the nodes a function was compiled from.
+    struct CompiledFunctionFold
+    {
+        /// An input of the compiled function, which is a child of the compiled node.
+        std::function<UInt128(const Node & child)> input;
+        /// A constant the function was compiled with.
+        std::function<UInt128()> constant;
+        /// A function, over what its arguments folded to.
+        std::function<UInt128(const IFunctionBase & function, const DataTypePtr & result_type, const VectorWithMemoryTracking<UInt128> & arguments)> function;
+    };
+    /// Folds the nodes that the function of `node` was compiled from by `compileExpressions`, from its inputs up to
+    /// its root, and returns what the root folded to. Nothing if the function of `node` is not a compiled one.
+    static std::optional<UInt128> foldCompiledFunction(const Node & node, const CompiledFunctionFold & fold);
 #endif
 
     using NodeMapping = UnorderedMapWithMemoryTracking<const Node *, const Node *>;

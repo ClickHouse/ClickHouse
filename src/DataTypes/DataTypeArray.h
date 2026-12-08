@@ -77,6 +77,7 @@ public:
     }
 
     void updateHashImpl(SipHash & hash) const override;
+    void updateShapeHash(SipHash & hash) const override;
 
     SerializationPtr doGetSerialization(const SerializationInfoSettings & settings) const override;
 

@@ -6,22 +6,12 @@
 #include <Columns/Collator.h>
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnFunction.h>
-#include <Common/CurrentThread.h>
 #include <Common/SipHash.h>
-#include <Common/StringUtils.h>
 #include <Common/StackWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Core/Block.h>
 #include <Core/SortDescription.h>
-#include <DataTypes/DataTypeAggregateFunction.h>
-#include <DataTypes/DataTypeArray.h>
-#include <DataTypes/DataTypeFunction.h>
-#include <DataTypes/DataTypeLowCardinality.h>
-#include <DataTypes/DataTypeMap.h>
-#include <DataTypes/DataTypeNullable.h>
-#include <DataTypes/DataTypeTuple.h>
-#include <DataTypes/DataTypeVariant.h>
 #include <Functions/FunctionsMiscellaneous.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/ActionsDAG.h>
@@ -58,6 +48,9 @@
 #include <Storages/SelectQueryInfo.h>
 #include <Dictionaries/IDictionary.h>
 #include <Interpreters/DirectJoinMergeTreeEntity.h>
+#include <Interpreters/MaterializedCTE.h>
+#include <Storages/MergeTree/IMergeTreeDataPart.h>
+#include <Storages/MergeTree/MergeTreeIndexConditionText.h>
 #include <Storages/StorageJoin.h>
 #include <Storages/StorageView.h>
 #include <Storages/StorageLog.h>
@@ -65,12 +58,13 @@
 
 #include <fmt/format.h>
 
-#if USE_EMBEDDED_COMPILER
-#include <Interpreters/JIT/CompileDAG.h>
-#endif
-
 namespace DB
 {
+
+namespace ErrorCodes
+{
+extern const int LOGICAL_ERROR;
+}
 
 namespace
 {
@@ -91,9 +85,24 @@ bool isTemporaryTableName(std::string_view table_name)
     return table_name.starts_with("_tmp_");
 }
 
-/// A table by its database and name, a temporary table by the name it was given: the query being
-/// planned, on this thread, knows the temporary tables of its session by their names.
-void hashStorageID(const StorageID & storage_id, SipHash & hash)
+/// A step, or anything it holds, that is null where the plan always has one.
+template <typename T>
+const T & checkedRef(const T * pointer, std::string_view what)
+{
+    if (!pointer)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "The {} of a step whose plan shape is hashed is null", what);
+    return *pointer;
+}
+
+template <typename T>
+const T & checkedRef(const std::shared_ptr<T> & pointer, std::string_view what)
+{
+    return checkedRef(pointer.get(), what);
+}
+
+/// A table by its database and name, a temporary table by the name it was given in `context`, the
+/// context of the query.
+void hashStorageID(const StorageID & storage_id, const Context & context, SipHash & hash)
 {
     hashString(storage_id.database_name, hash);
 
@@ -106,141 +115,34 @@ void hashStorageID(const StorageID & storage_id, SipHash & hash)
     /// A temporary table is named `_tmp_<UUID>` afresh each time it is created. One the session
     /// created is known by the name it was given; one the query creates for itself, such as the
     /// one a materialized CTE is written to, is hashed with the plan that fills it.
-    /// The global context has no session, and no temporary tables of one.
-    const auto context = CurrentThread::tryGetQueryContext();
-    if (context && !context->isGlobalContext())
+    if (context.hasSessionContext())
     {
-        /// A table of the session is known by the name the user gave it.
-        if (context->hasSessionContext())
-        {
-            for (const auto & [name, table] : context->getSessionContext()->getExternalTables())
-            {
-                if (table && table->getStorageID() == storage_id)
-                {
-                    hashString(name, hash);
-                    return;
-                }
-            }
-        }
-
-        for (const auto & [name, table] : context->getExternalTables())
+        for (const auto & [name, table] : context.getSessionContext()->getExternalTables())
         {
             if (table && table->getStorageID() == storage_id)
             {
-                /// A materialized CTE is registered with the query as `_materialized_cte_<name>_<random
-                /// number>` (see `MaterializedCTE`), so only the name of the CTE is kept.
-                std::string_view table_name = name;
-                if (table_name.starts_with("_materialized_cte_"))
-                    table_name = table_name.substr(0, table_name.rfind('_'));
-                hashString(table_name, hash);
+                hashString(name, hash);
                 return;
             }
         }
     }
-    hashString("_tmp_", hash);
-}
 
-/// The result type of a function, without the width of its numbers. A literal is typed by its value
-/// -- `5` is a `UInt8` and `500` a `UInt16` -- and the width carries over into the result of every
-/// function above it, so `a + 5` is a `UInt16` and `a + 500` a `UInt32`. Only whether a number is
-/// signed, unsigned or floating point is kept, which is enough to keep `CAST(x, 'Int32')` and
-/// `CAST(x, 'String')` apart once their constant argument is erased, though not `CAST(x, 'Int32')`
-/// and `CAST(x, 'Int64')`.
-void hashResultType(const IDataType & type, SipHash & hash)
-{
-    const WhichDataType which(type);
-    if (which.isUInt())
+    for (const auto & [name, table] : context.getExternalTables())
     {
-        hashString("UInt", hash);
-    }
-    else if (which.isInt())
-    {
-        hashString("Int", hash);
-    }
-    else if (which.isFloat())
-    {
-        hashString("Float", hash);
-    }
-    else if (const auto * nullable = typeid_cast<const DataTypeNullable *>(&type))
-    {
-        hashString("Nullable", hash);
-        hashResultType(*nullable->getNestedType(), hash);
-    }
-    else if (const auto * low_cardinality = typeid_cast<const DataTypeLowCardinality *>(&type))
-    {
-        hashString("LowCardinality", hash);
-        hashResultType(*low_cardinality->getDictionaryType(), hash);
-    }
-    else if (const auto * array = typeid_cast<const DataTypeArray *>(&type))
-    {
-        hashString("Array", hash);
-        hashResultType(*array->getNestedType(), hash);
-    }
-    else if (const auto * tuple = typeid_cast<const DataTypeTuple *>(&type))
-    {
-        hashString("Tuple", hash);
-        hash.update(tuple->getElements().size());
-        for (const auto & element : tuple->getElements())
-            hashResultType(*element, hash);
-    }
-    else if (const auto * variant = typeid_cast<const DataTypeVariant *>(&type))
-    {
-        /// The alternatives are ordered by their names, which carry the widths; hashed in an order
-        /// that does not depend on them.
-        hashString("Variant", hash);
-        VectorWithMemoryTracking<UInt128> alternatives;
-        for (const auto & alternative : variant->getVariants())
+        if (table && table->getStorageID() == storage_id)
         {
-            SipHash alternative_hash;
-            hashResultType(*alternative, alternative_hash);
-            alternatives.push_back(alternative_hash.get128());
+            /// The table of a materialized CTE has a name made unique by a random number.
+            if (const auto cte_name = MaterializedCTE::tryGetCTEName(name))
+            {
+                hashString("materialized CTE", hash);
+                hashString(*cte_name, hash);
+            }
+            else
+                hashString(name, hash);
+            return;
         }
-        std::ranges::sort(alternatives);
-        /// `UInt8` and `UInt64` are both an unsigned number once their widths are dropped.
-        alternatives.erase(std::unique(alternatives.begin(), alternatives.end()), alternatives.end());
-        hash.update(alternatives.size());
-        for (const auto & alternative : alternatives)
-            hash.update(alternative);
     }
-    else if (const auto * map = typeid_cast<const DataTypeMap *>(&type))
-    {
-        hashString("Map", hash);
-        hashResultType(*map->getKeyType(), hash);
-        hashResultType(*map->getValueType(), hash);
-    }
-    else if (const auto * function = typeid_cast<const DataTypeFunction *>(&type))
-    {
-        hashString("Function", hash);
-        hash.update(function->getArgumentTypes().size());
-        for (const auto & argument : function->getArgumentTypes())
-            hashResultType(*argument, hash);
-        if (function->getReturnType())
-            hashResultType(*function->getReturnType(), hash);
-    }
-    else if (const auto * aggregate_function = typeid_cast<const DataTypeAggregateFunction *>(&type))
-    {
-        /// The state of an aggregate function, as a remote shard sends it: the function without its
-        /// parameters, which are literals, and the types of its arguments.
-        hashString("AggregateFunction", hash);
-        hashString(aggregate_function->getFunction()->getName(), hash);
-        const auto arguments = aggregate_function->getArgumentsDataTypes();
-        hash.update(arguments.size());
-        for (const auto & argument : arguments)
-            hashResultType(*argument, hash);
-    }
-    else
-    {
-        hashString(type.getName(), hash);
-    }
-}
-
-bool isTextIndexColumnName(std::string_view name)
-{
-    if (!name.starts_with("__text_index_"))
-        return false;
-    const size_t separator = name.rfind('_');
-    const std::string_view suffix = name.substr(separator + 1);
-    return suffix.size() == 32 && std::ranges::all_of(suffix, [](char c) { return isNumericASCII(c) || (c >= 'a' && c <= 'f'); });
+    hashString("_tmp_", hash);
 }
 
 /// A column a step refers to by name. Within a plan the name is the result name of the expression
@@ -253,13 +155,9 @@ void hashColumn(const String & name, const Block * header, SipHash & hash)
 {
     if (!header)
     {
-        /// A text index read directly adds a virtual column for each search, named
-        /// `__text_index_<index>_<function>_<hash of the searched terms>` (see
-        /// `MergeTreeIndexConditionText`): the terms are literals, so only the index and the function
-        /// are kept.
-        /// The prefix is not reserved, so a column of the table may have it too: only a name that ends
-        /// in such a hash, 32 hexadecimal digits, is cut.
-        hashString(isTextIndexColumnName(name) ? std::string_view(name).substr(0, name.rfind('_')) : std::string_view(name), hash);
+        /// A text index read directly adds a virtual column for each search, named after a hash of
+        /// the searched terms, which are literals: only the index and the function are kept.
+        hashString(MergeTreeIndexConditionText::stripSearchHash(name), hash);
         return;
     }
 
@@ -298,11 +196,12 @@ void hashSortDescription(const SortDescription & description, const Block * head
 ///  - no `result_name` is hashed, because a constant's name is its value and is part of the name of
 ///    every node above it, and an `ALIAS` hashes as the node it names;
 ///  - an `INPUT` is identified by its position in `input_header`.
-/// The result types of functions are kept, without the width of their numbers, see `hashResultType`.
+/// The result types of functions are kept, without the parameters a literal decides, see
+/// `IDataType::updateShapeHash`.
 /// The body of a lambda is hashed as well.
 ///
 /// A part of the expression the JIT compiled into one function hashes as the nodes it was compiled
-/// from would, see `hashCompiledFunction`: an expression is compiled once it has been seen often
+/// from would, see `ActionsDAG::foldCompiledFunction`: an expression is compiled once it has been seen often
 /// enough, and the same query must not get another hash for that.
 void hashActionsDAG(const ActionsDAG & dag, const Block * input_header, SipHash & hash);
 
@@ -324,8 +223,8 @@ void hashLambda(const LambdaCapture & capture, const ActionsDAG & body, SipHash 
     hashString("lambda", hash);
     hash.update(capture.lambda_arguments.size());
     for (const auto & argument : capture.lambda_arguments)
-        hashResultType(*argument.type, hash);
-    hashResultType(*capture.return_type, hash);
+        argument.type->updateShapeHash(hash);
+    capture.return_type->updateShapeHash(hash);
 
     Block body_header;
     for (const auto * input : body.getInputs())
@@ -369,51 +268,12 @@ UInt128 functionHash(const IFunctionBase & function, const DataTypePtr & result_
     SipHash hash;
     hash.update(ActionsDAG::ActionType::FUNCTION);
     hashString(function.getName(), hash);
-    hashResultType(*result_type, hash);
+    result_type->updateShapeHash(hash);
     hash.update(children.size());
     for (const auto & child : children)
         hash.update(child);
     return hash.get128();
 }
-
-#if USE_EMBEDDED_COMPILER
-/// A function the JIT compiled from a part of the expression hashes as the nodes it replaced: its
-/// `INPUT`s are its children, in order, its `CONSTANT`s are constants, and its `FUNCTION`s are the
-/// functions of the nodes it was compiled from (see `getCompilableDAG`).
-std::optional<UInt128> hashCompiledFunction(const ActionsDAG::Node & node, const NodeHashes & hashes)
-{
-    const auto * compile_dag = CompileDAG::tryGetFrom(*node.function_base);
-    if (!compile_dag)
-        return std::nullopt;
-
-    VectorWithMemoryTracking<UInt128> compiled_hashes;
-    compiled_hashes.reserve(compile_dag->getNodesCount());
-    size_t next_input = 0;
-    for (size_t i = 0; i < compile_dag->getNodesCount(); ++i)
-    {
-        const auto & compiled = (*compile_dag)[i];
-        switch (compiled.type)
-        {
-            case CompileDAG::CompileType::INPUT:
-                compiled_hashes.push_back(hashes.at(node.children.at(next_input++)));
-                break;
-            case CompileDAG::CompileType::CONSTANT:
-                compiled_hashes.push_back(constantHash());
-                break;
-            case CompileDAG::CompileType::FUNCTION:
-            {
-                VectorWithMemoryTracking<UInt128> arguments;
-                arguments.reserve(compiled.arguments.size());
-                for (size_t argument : compiled.arguments)
-                    arguments.push_back(compiled_hashes.at(argument));
-                compiled_hashes.push_back(functionHash(*compiled.function, compiled.result_type, arguments));
-                break;
-            }
-        }
-    }
-    return compiled_hashes.back();
-}
-#endif
 
 UInt128 hashNodeOfDAG(const ActionsDAG::Node & node, const Block * input_header, const NodeHashes & hashes)
 {
@@ -447,7 +307,13 @@ UInt128 hashNodeOfDAG(const ActionsDAG::Node & node, const Block * input_header,
 #if USE_EMBEDDED_COMPILER
             if (node.is_function_compiled)
             {
-                if (auto compiled = hashCompiledFunction(node, hashes))
+                /// The nodes it was compiled from: its inputs are its children, its constants are constants.
+                const ActionsDAG::CompiledFunctionFold fold{
+                    .input = [&](const ActionsDAG::Node & child) { return hashes.at(&child); },
+                    .constant = [] { return constantHash(); },
+                    .function = functionHash,
+                };
+                if (auto compiled = ActionsDAG::foldCompiledFunction(node, fold))
                     return *compiled;
             }
 #endif
@@ -558,7 +424,7 @@ void hashAggregates(const AggregateDescriptions & aggregates, const Block * head
     {
         /// The name without the parameters, which are literals: `quantile(0.9)` and
         /// `quantile(0.5)` are the same choice.
-        hashString(aggregate.function->getName(), hash);
+        hashString(checkedRef(aggregate.function, "aggregate function").getName(), hash);
         hashColumns(aggregate.argument_names, header, hash);
     }
 }
@@ -616,7 +482,7 @@ void hashGroupingSets(const GroupingSetsParamsList & grouping_sets, const Block 
     }
 }
 
-void hashJoin(const IJoin & join, const Block * left_header, const Block * right_header, SipHash & hash)
+void hashJoin(const IJoin & join, const Block * left_header, const Block * right_header, const Context & context, SipHash & hash)
 {
     const auto & table_join = join.getTableJoin();
     hashString(join.getName(), hash);
@@ -658,11 +524,11 @@ void hashJoin(const IJoin & join, const Block * left_header, const Block * right
     {
         hash.update(1);
         if (const auto * storage = dynamic_cast<const IStorage *>(key_value.get()))
-            hashStorageID(storage->getStorageID(), hash);
+            hashStorageID(storage->getStorageID(), context, hash);
         else if (const auto * dictionary = dynamic_cast<const IDictionary *>(key_value.get()))
-            hashStorageID(dictionary->getDictionaryID(), hash);
+            hashStorageID(dictionary->getDictionaryID(), context, hash);
         else if (const auto * merge_tree = dynamic_cast<const DirectJoinMergeTreeEntity *>(key_value.get()))
-            hash.update(hashQueryPlanShape(PlanWalk::of(merge_tree->getLookupPlan(), /*only_built_child_plans=*/ true)));
+            hash.update(hashQueryPlanShape(PlanWalk::of(merge_tree->getLookupPlan(), /*only_built_child_plans=*/ true), context));
     }
     else
         hash.update(0);
@@ -689,10 +555,10 @@ void hashJoin(const IJoin & join, const Block * left_header, const Block * right
 
 /// What a source step reads and filters on while reading. The filters run over storage columns, so
 /// their inputs are hashed by name.
-void hashStep(const SourceStepWithFilter & source, SipHash & hash)
+void hashStep(const SourceStepWithFilter & source, const Context & context, SipHash & hash)
 {
     if (const auto & snapshot = source.getStorageSnapshot())
-        hashStorageID(snapshot->storage.getStorageID(), hash);
+        hashStorageID(snapshot->storage.getStorageID(), context, hash);
 
     /// The storage columns it reads. Above the source a column is known by its position only, so
     /// this is what tells `sum(a)` from `sum(b)` over two columns of the same type.
@@ -711,25 +577,21 @@ void hashStep(const SourceStepWithFilter & source, SipHash & hash)
         hash.update(0);
 }
 
-void hashStep(const ReadFromMergeTree & read, SipHash & hash)
+void hashStep(const ReadFromMergeTree & read, const Context & context, SipHash & hash)
 {
-    hashStep(static_cast<const SourceStepWithFilter &>(read), hash);
+    hashStep(static_cast<const SourceStepWithFilter &>(read), context, hash);
 
     hashColumns(read.getAllColumnNames(), nullptr, hash);
     hash.update(read.isQueryWithSampling());
 
-    /// A projection is read through the projection's own metadata, which is how the read tells which
-    /// projection was chosen.
-    const auto metadata = read.getStorageMetadata();
-    const auto table_metadata = read.getMergeTreeData().getInMemoryMetadataPtr(read.getContext(), /*bypass_metadata_cache=*/ false);
-    for (const auto & projection : table_metadata->projections)
-    {
-        if (projection.metadata == metadata)
-        {
-            hashString(projection.name, hash);
-            break;
-        }
-    }
+    /// The projection the read was given its parts of, if it reads one: a projection part is named after its
+    /// projection. A read of a projection is only built for the parts the projection selected, and none if it
+    /// selected no part (see `MergeTreeDataSelectExecutor::readFromParts`), so it has one at least.
+    const auto & analyzed_result = read.getAnalyzedResult();
+    const bool reads_projection = analyzed_result && analyzed_result->readFromProjection();
+    hash.update(reads_projection);
+    if (reads_projection)
+        hashString(analyzed_result->parts_with_ranges.front().data_part->name, hash);
 
     /// The projection indexes that filter the read of the table itself. The ranges they selected depend
     /// on the data and on the constants, like those of the other indexes below.
@@ -766,7 +628,7 @@ void hashStep(const ReadFromMergeTree & read, SipHash & hash)
         hash.update(indexes->use_skip_indexes);
         hash.update(indexes->skip_indexes.useful_indices.size());
         for (const auto & skip_index : indexes->skip_indexes.useful_indices)
-            hashString(skip_index.index->index.name, hash);
+            hashString(checkedRef(skip_index.index, "skip index").index.name, hash);
         if (indexes->skip_indexes.skip_index_for_top_k_filtering)
             hashString(indexes->skip_indexes.skip_index_for_top_k_filtering->index.name, hash);
     }
@@ -817,7 +679,7 @@ void hashOutputTypes(const IQueryPlanStep & step, SipHash & hash)
     if (output_header)
     {
         for (const auto & column : *output_header)
-            hashResultType(*column.type, hash);
+            column.type->updateShapeHash(hash);
     }
 }
 
@@ -977,11 +839,11 @@ void hashStep(const IntersectOrExceptStep & intersect_or_except, SipHash & hash)
     hash.update(intersect_or_except.getOperator());
 }
 
-void hashStep(const JoinStep & join, SipHash & hash)
+void hashStep(const JoinStep & join, const Context & context, SipHash & hash)
 {
     const auto & input_headers = join.getInputHeaders();
     const Block * right_header = input_headers.size() > 1 ? input_headers[1].get() : nullptr;
-    hashJoin(*join.getJoin(), firstInputHeader(join), right_header, hash);
+    hashJoin(checkedRef(join.getJoin(), "join"), firstInputHeader(join), right_header, context, hash);
     hash.update(join.swap_streams);
 }
 
@@ -999,7 +861,7 @@ void hashStep(const InequalityJoinStep & inequality_join, SipHash & hash)
     if (const auto & residual = inequality_join.getResidual())
     {
         hash.update(1);
-        hashExpressionOverBothSides(*residual->actions, residual->inputs, hash);
+        hashExpressionOverBothSides(checkedRef(residual->actions, "residual condition"), residual->inputs, hash);
     }
     else
         hash.update(0);
@@ -1010,62 +872,72 @@ void hashStep(const BlockNestedLoopJoinStep & nested_loop_join, SipHash & hash)
     hash.update(nested_loop_join.getKind());
     hash.update(nested_loop_join.getStrictness());
     const auto & predicate = nested_loop_join.getPredicate();
-    hashExpressionOverBothSides(*predicate.actions, predicate.inputs, hash);
+    hashExpressionOverBothSides(checkedRef(predicate.actions, "predicate"), predicate.inputs, hash);
 }
 
-void hashStep(const FilledJoinStep & filled_join, SipHash & hash)
+void hashStep(const FilledJoinStep & filled_join, const Context & context, SipHash & hash)
 {
     /// The right side is a table that is already filled, such as a `Join` engine table, and
     /// its keys are names of its columns.
-    hashJoin(*filled_join.getJoin(), firstInputHeader(filled_join), nullptr, hash);
+    const auto & join = checkedRef(filled_join.getJoin(), "join");
+    hashJoin(join, firstInputHeader(filled_join), nullptr, context, hash);
 
     /// The right side is no step of the plan, so its table is hashed here.
-    const auto storage_join = filled_join.getJoin()->getTableJoin().getStorageJoin();
+    const auto storage_join = join.getTableJoin().getStorageJoin();
     hash.update(storage_join != nullptr);
     if (storage_join)
-        hashStorageID(storage_join->getStorageID(), hash);
+        hashStorageID(storage_join->getStorageID(), context, hash);
 }
 
-void hashStep(const ReadFromStorageStep & read_from_storage, SipHash & hash)
+void hashStep(const ReadFromStorageStep & read_from_storage, const Context & context, SipHash & hash)
 {
     /// The columns it produces are columns of the table, which no literal names.
-    hashStorageID(read_from_storage.getStorage()->getStorageID(), hash);
+    hashStorageID(checkedRef(read_from_storage.getStorage(), "storage").getStorageID(), context, hash);
     hashOutputNames(read_from_storage, hash);
 }
 
-void hashStep(const ReadFromStorageLogStep & read_from_log, SipHash & hash)
+void hashStep(const ReadFromStorageLogStep & read_from_log, const Context & context, SipHash & hash)
 {
-    hashStorageID(read_from_log.getStorageSnapshot()->storage.getStorageID(), hash);
+    hashStorageID(checkedRef(read_from_log.getStorageSnapshot(), "storage snapshot").storage.getStorageID(), context, hash);
     hashOutputNames(read_from_log, hash);
 }
 
-void hashStep(const ReadFromRemote & read_from_remote, SipHash & hash)
+void hashStep(const ReadFromRemote & read_from_remote, const Context & context, SipHash & hash)
 {
     /// The plan is the initiator's: what the shards run is not part of it, so not of its hash
     /// either. A remote read is a leaf, hashed by the tables the shards read, how far they run
     /// the query, and the types of what they send, which are named after their expressions.
     hash.update(read_from_remote.getStage());
-    hashStorageID(read_from_remote.getMainTable(), hash);
+    hashStorageID(read_from_remote.getMainTable(), context, hash);
     hash.update(read_from_remote.getShards().size());
     for (const auto & shard : read_from_remote.getShards())
-        hashStorageID(shard.main_table, hash);
+        hashStorageID(shard.main_table, context, hash);
     hashOutputTypes(read_from_remote, hash);
 }
 
-void hashStep(const ReadFromPreparedSource & prepared_source, SipHash & hash)
+void hashStep(const ReadFromParallelRemoteReplicasStep & read_from_replicas, const Context & context, SipHash & hash)
+{
+    /// Like a remote read: the replicas read the table up to the stage, and send what they read, named
+    /// after the expressions they computed, so only its types are hashed.
+    hash.update(read_from_replicas.getStage());
+    hashStorageID(read_from_replicas.getStorageID(), context, hash);
+    hashOutputTypes(read_from_replicas, hash);
+}
+
+void hashStep(const ReadFromPreparedSource & prepared_source, const Context & context, SipHash & hash)
 {
     /// Such as the aggregates read from the statistics of the parts: the columns it produces are
     /// what tells `sum(a)` from `sum(b)`, and they are named after columns of the table.
     hashOutputNames(prepared_source, hash);
     hash.update(prepared_source.getSourceTable().has_value());
     if (const auto & source_table = prepared_source.getSourceTable())
-        hashStorageID(*source_table, hash);
+        hashStorageID(*source_table, context, hash);
 }
 
 /// A sealed view hides its plan, so it is a leaf hashed by the view and the columns it produces.
-void hashSealedView(const IQueryPlanStep & read, const StorageID & view_id, SipHash & hash)
+void hashSealedView(const IQueryPlanStep & read, const StorageID & view_id, const Context & context, SipHash & hash)
 {
-    hashStorageID(view_id, hash);
+    hashStorageID(view_id, context, hash);
     hashOutputNames(read, hash);
 }
 
@@ -1077,7 +949,7 @@ void hashOtherSource(const IQueryPlanStep & source, SipHash & hash)
 
 /// The choices made for one step, apart from its children: its name, and what `hashStep` of its
 /// type hashes. A step of a type without a `hashStep` hashes as its name only.
-void hashAnyStep(const IQueryPlanStep & step, SipHash & hash)
+void hashAnyStep(const IQueryPlanStep & step, const Context & context, SipHash & hash)
 {
     hashString(step.getName(), hash);
 
@@ -1110,34 +982,36 @@ void hashAnyStep(const IQueryPlanStep & step, SipHash & hash)
     else if (const auto * intersect_or_except = typeid_cast<const IntersectOrExceptStep *>(&step))
         hashStep(*intersect_or_except, hash);
     else if (const auto * join = typeid_cast<const JoinStep *>(&step))
-        hashStep(*join, hash);
+        hashStep(*join, context, hash);
     else if (const auto * inequality_join = typeid_cast<const InequalityJoinStep *>(&step))
         hashStep(*inequality_join, hash);
     else if (const auto * nested_loop_join = typeid_cast<const BlockNestedLoopJoinStep *>(&step))
         hashStep(*nested_loop_join, hash);
     else if (const auto * filled_join = typeid_cast<const FilledJoinStep *>(&step))
-        hashStep(*filled_join, hash);
+        hashStep(*filled_join, context, hash);
     else if (const auto * read_from_merge_tree = typeid_cast<const ReadFromMergeTree *>(&step))
-        hashStep(*read_from_merge_tree, hash);
+        hashStep(*read_from_merge_tree, context, hash);
     else if (const auto * source = dynamic_cast<const SourceStepWithFilter *>(&step))
-        hashStep(*source, hash);
+        hashStep(*source, context, hash);
     else if (const auto * read_from_storage = typeid_cast<const ReadFromStorageStep *>(&step))
-        hashStep(*read_from_storage, hash);
+        hashStep(*read_from_storage, context, hash);
     else if (const auto * read_from_log = typeid_cast<const ReadFromStorageLogStep *>(&step))
-        hashStep(*read_from_log, hash);
+        hashStep(*read_from_log, context, hash);
     else if (const auto * read_from_remote = typeid_cast<const ReadFromRemote *>(&step))
-        hashStep(*read_from_remote, hash);
+        hashStep(*read_from_remote, context, hash);
+    else if (const auto * read_from_replicas = typeid_cast<const ReadFromParallelRemoteReplicasStep *>(&step))
+        hashStep(*read_from_replicas, context, hash);
     else if (const auto * prepared_source = dynamic_cast<const ReadFromPreparedSource *>(&step))
-        hashStep(*prepared_source, hash);
+        hashStep(*prepared_source, context, hash);
     else if (const auto * sealed_view = StorageView::tryGetSealedViewID(step))
-        hashSealedView(step, *sealed_view, hash);
+        hashSealedView(step, *sealed_view, context, hash);
     else if (step.getInputHeaders().empty())
         hashOtherSource(step, hash);
 }
 
 }
 
-UInt64 hashQueryPlanShape(const PlanWalk & walk)
+UInt64 hashQueryPlanShape(const PlanWalk & walk, const Context & context)
 {
     if (walk.steps.empty())
         return 0;
@@ -1182,7 +1056,7 @@ UInt64 hashQueryPlanShape(const PlanWalk & walk)
             std::sort(child_hashes.begin() + 1, child_hashes.end());
 
         SipHash hash;
-        hashAnyStep(*frame.step->step, hash);
+        hashAnyStep(*frame.step->step, context, hash);
         hash.update(child_hashes.size());
         for (UInt64 child_hash : child_hashes)
             hash.update(child_hash);

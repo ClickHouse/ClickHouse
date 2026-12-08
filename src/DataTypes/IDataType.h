@@ -98,6 +98,17 @@ public:
     void updateHash(SipHash & hash) const;
     virtual void updateHashImpl(SipHash & hash) const = 0;
 
+    /// Hashes the type without the parameters a literal can decide. A literal is typed by its value -- `5` is a
+    /// `UInt8` and `500` a `UInt16` -- as are the results of functions such as `toDecimal32(x, 2)` or
+    /// `toDateTime(x, 'UTC')`, and the type carries over into the result of every function above it. So a number
+    /// keeps only whether it is signed, unsigned or floating point, a `Decimal` neither its precision nor its
+    /// scale, a `DateTime`, `DateTime64` or `Time64` neither its time zone nor its precision, a `FixedString` not
+    /// its size, and a composite type hashes its nested types the same way. Any other type hashes as its name.
+    ///
+    /// Used by the hash of the shape of a query plan (see `hashQueryPlanShape`), which has to keep apart the
+    /// results of `CAST(x, 'Int32')` and `CAST(x, 'String')` once their constant argument is erased.
+    virtual void updateShapeHash(SipHash & hash) const;
+
     bool hasSubcolumn(std::string_view subcolumn_name) const;
 
     DataTypePtr tryGetSubcolumnType(std::string_view subcolumn_name) const;
@@ -202,6 +213,9 @@ public:
     static SerializationPtr getSerialization(const NameAndTypePair & column);
 
 protected:
+    /// Hashes `name` with its length, so that consecutive names cannot run together.
+    static void updateShapeHashWithName(std::string_view name, SipHash & hash);
+
     virtual String doGetName() const { return getFamilyName(); }
     virtual DataTypePtr doCloneWithChildren(const DataTypes & new_children) const;
     virtual SerializationPtr doGetSerialization(const SerializationInfoSettings & settings) const = 0;

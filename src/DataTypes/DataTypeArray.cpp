@@ -56,6 +56,12 @@ void DataTypeArray::updateHashImpl(SipHash & hash) const
     nested->updateHash(hash);
 }
 
+void DataTypeArray::updateShapeHash(SipHash & hash) const
+{
+    updateShapeHashWithName(getFamilyName(), hash);
+    nested->updateShapeHash(hash);
+}
+
 SerializationPtr DataTypeArray::doGetSerialization(const SerializationInfoSettings & settings) const
 {
     if (settings.propagate_types_serialization_versions_to_nested_types)
