@@ -243,3 +243,24 @@ SELECT arraySort(groupArray(id)) FROM t_has_in_simple_bool WHERE CAST(b, 'Simple
 SELECT arraySort(groupArray(id)) FROM t_has_in_simple_bool WHERE CAST(b, 'SimpleAggregateFunction(any, Bool)') = true SETTINGS optimize_move_to_prewhere = 0, use_primary_key = 0;
 
 DROP TABLE t_has_in_simple_bool;
+
+-- The same holds for a raw `Bool` element of the array with a wrapped numeric needle: the set normalizes the element.
+SELECT '-- raw Bool elements';
+SELECT number,
+    has([reinterpret(unhex('02'), 'Bool')], toNullable(number)),
+    notHas([reinterpret(unhex('02'), 'Bool')], toNullable(number)),
+    has([reinterpret(unhex('02'), 'Bool')], toLowCardinality(number)),
+    notHas([reinterpret(unhex('02'), 'Bool')], toLowCardinality(number)),
+    has([reinterpret(unhex('02'), 'Bool')], toLowCardinality(toNullable(number))),
+    has([reinterpret(unhex('02'), 'SimpleAggregateFunction(any, Bool)')], toNullable(number))
+FROM numbers(1, 2);
+
+SELECT number,
+    has([reinterpret(unhex('02'), 'Bool')], toNullable(number)),
+    notHas([reinterpret(unhex('02'), 'Bool')], toNullable(number)),
+    has([reinterpret(unhex('02'), 'Bool')], toLowCardinality(number)),
+    notHas([reinterpret(unhex('02'), 'Bool')], toLowCardinality(number)),
+    has([reinterpret(unhex('02'), 'Bool')], toLowCardinality(toNullable(number))),
+    has([reinterpret(unhex('02'), 'SimpleAggregateFunction(any, Bool)')], toNullable(number))
+FROM numbers(1, 2)
+SETTINGS transform_null_in = 1;

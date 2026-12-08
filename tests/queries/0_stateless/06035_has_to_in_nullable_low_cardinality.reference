@@ -122,3 +122,8 @@ Granules: 6/50
 -- LowCardinality(SimpleAggregateFunction(any, Bool)) key
 [0,1]
 [0,1]
+-- raw Bool elements
+1	0	1	0	1	0	0
+2	1	0	1	0	1	1
+1	0	1	0	1	0	0
+2	1	0	1	0	1	1

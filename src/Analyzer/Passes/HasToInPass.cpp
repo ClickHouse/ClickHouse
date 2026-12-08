@@ -76,13 +76,6 @@ public:
         if (expr_data_type.isMap() || expr_data_type.isArray() || expr_data_type.isTuple() || expr_data_type.isObject() || expr_data_type.isDynamic() || expr_data_type.isVariant() || expr_data_type.isNothing())
             return;
 
-        /// A `Bool` may hold a raw byte other than 0 or 1 (e.g. from `reinterpret`), which `has` compares as is,
-        /// while the set and the cast that drops `LowCardinality` normalize it. Keep such wrapped needles as they are.
-        /// `SimpleAggregateFunction(f, Bool)` keeps `Bool` values under its own name and is normalized as well.
-        const bool is_bool_needle = isBool(unwrapped_second_arg_type) || isSimpleAggregateFunctionOfBool(*unwrapped_second_arg_type);
-        if (is_bool_needle && (second_arg_type->isNullable() || second_arg_type->lowCardinality()))
-            return;
-
         /// has() on a constant array compares raw Field values (FunctionArrayIndex::executeConst uses
         /// accurateEquals), while in() converts the right-hand side elements to the left-hand side
         /// type via convertFieldToType. The two diverge for types where the Field representation
@@ -100,6 +93,15 @@ public:
         ///   - Both are native integers (UInt*/Int*), since they all reduce to a single numeric
         ///     Field type and accurateEquals handles mixed widths and signs correctly.
         const auto unwrapped_element_type = removeLowCardinality(element_type);
+
+        /// A `Bool` may hold a raw byte other than 0 or 1 (e.g. from `reinterpret`), which `has` compares as is, while
+        /// the set (for an element or a needle) and the cast that drops `LowCardinality` normalize it. Keep wrapped
+        /// needles as they are if either side is such a type. `SimpleAggregateFunction(f, Bool)` is normalized as well.
+        auto is_bool = [](const DataTypePtr & type) { return isBool(type) || isSimpleAggregateFunctionOfBool(*type); };
+        const bool is_wrapped_needle = second_arg_type->isNullable() || second_arg_type->lowCardinality();
+        if (is_wrapped_needle && (is_bool(unwrapped_element_type) || is_bool(unwrapped_second_arg_type)))
+            return;
+
         /// `isFloat` covers `BFloat16` in addition to `Float32`/`Float64`; without it,
         /// `has([+0bf16], -0bf16)` would return 1 but the rewritten `in()` returns 0
         /// (the Set is keyed by raw 16-bit payload, so `+0`/`-0` and NaN bit patterns diverge).
