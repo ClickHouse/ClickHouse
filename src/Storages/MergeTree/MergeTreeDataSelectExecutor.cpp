@@ -379,13 +379,16 @@ size_t MergeTreeDataSelectExecutor::getApproximateTotalRowsToRead(
         const UInt32 part_version = part.data_part->getSortingKeyVersion();
         if (part_version != metadata_snapshot->getSortingKeyVersion())
         {
-            /// The positions of the columns of the partition key in the primary key are those of the key of the table.
+            /// The positions of the columns of the partition key in the primary key are those of the key of the table:
+            /// the part uses the positions in the primary key of its version, if the setting allows to use them.
             part_pk_to_minmax_slot = nullptr;
             auto it = key_conditions_for_previous_sorting_keys.find(part_version);
             if (it != key_conditions_for_previous_sorting_keys.end())
             {
                 metadata_for_primary_key = &it->second.metadata;
                 part_key_condition = &it->second.key_condition->generateUnsubstituted();
+                if (pk_to_minmax_slot_ptr)
+                    part_pk_to_minmax_slot = &it->second.pk_to_minmax_slot;
             }
         }
 
@@ -1558,7 +1561,8 @@ bool MergeTreeDataSelectExecutor::analyzeSinglePart(
     const auto * pk_to_minmax_slot = params.pk_to_minmax_slot;
     if (part.getSortingKeyVersion() != metadata_snapshot->getSortingKeyVersion())
     {
-        /// The positions of the columns of the partition key in the primary key are those of the key of the table.
+        /// The positions of the columns of the partition key in the primary key are those of the key of the table:
+        /// the part uses the positions in the primary key of its version, if the setting allows to use them.
         pk_to_minmax_slot = nullptr;
         if (params.key_conditions_for_previous_sorting_keys)
         {
@@ -1567,6 +1571,8 @@ bool MergeTreeDataSelectExecutor::analyzeSinglePart(
             {
                 key_condition_template = it->second.key_condition.get();
                 metadata_for_primary_key = it->second.metadata;
+                if (params.pk_to_minmax_slot)
+                    pk_to_minmax_slot = &it->second.pk_to_minmax_slot;
             }
         }
     }

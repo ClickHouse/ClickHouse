@@ -4145,7 +4145,8 @@ void ReadFromMergeTree::buildIndexes(
 
         indexes->key_conditions_for_previous_sorting_keys.emplace(version, Indexes::KeyConditionForSortingKeyVersion{
             .metadata = metadata_of_version,
-            .key_condition = buildPrimaryKeyCondition(filter, metadata_of_version, query_context)});
+            .key_condition = buildPrimaryKeyCondition(filter, metadata_of_version, query_context),
+            .pk_to_minmax_slot = MergeTreeDataSelectExecutor::buildPrimaryKeyToMinMaxSlotMapping(metadata_of_version, data.getSettings())});
     }
 
     /// In the exact mode of skip indexes with FINAL, the ranges that a skip index has left are extended by the ranges
