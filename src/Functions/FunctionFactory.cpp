@@ -183,10 +183,7 @@ FunctionOverloadResolverPtr FunctionFactory::tryGetImpl(
     }
 
     if (canonical_creator)
-    {
         res->setFactoryHandle(canonical_creator);
-        res->setFactoryContext(context);
-    }
 
     return res;
 }

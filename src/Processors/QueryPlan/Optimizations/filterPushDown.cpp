@@ -645,11 +645,6 @@ static std::optional<RewrittenNode> liftToNullableCastInFunction(
     if (!node.function || !node.function->isResultIndependentOfNullability(node.function_base->getArgumentTypes(), node.result_type))
         return {};
 
-    const auto * creator = node.function_base->getFactoryHandle();
-    auto context = node.function_base->tryGetFactoryContext();
-    if (!creator || !context)
-        return {};
-
     ActionsDAG::NodeRawConstPtrs arguments;
     bool has_argument_with_outer_cast = false;
     for (const auto * child : node.children)
@@ -661,7 +656,11 @@ static std::optional<RewrittenNode> liftToNullableCastInFunction(
     if (!has_argument_with_outer_cast)
         return {};
 
-    const auto & function = dag.addFunction((*creator)(context), std::move(arguments), {});
+    const auto resolver = node.function_base->recreateOverloadResolver();
+    if (!resolver)
+        return {};
+
+    const auto & function = dag.addFunction(resolver, std::move(arguments), {});
     if (areTypesIdentical(*function.result_type, *node.result_type))
         return RewrittenNode{&function, false};
     if (areTypesIdentical(*makeNullableOrLowCardinalityNullableSafe(function.result_type), *node.result_type))

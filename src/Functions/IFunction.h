@@ -470,13 +470,12 @@ public:
     const FunctionCreator * getFactoryHandle() const { return factory_handle; }
     void setFactoryHandle(const FunctionCreator * h) const { factory_handle = h; }
 
-    /// The context the factory created the function with, to build it again for other arguments with the same settings.
-    ContextPtr tryGetFactoryContext() const { return factory_context.lock(); }
-    void setFactoryContext(ContextWeakPtr context) const { factory_context = std::move(context); }
+    /// A new resolver that builds this function with the same settings for other argument types,
+    /// or nullptr if the function does not support it.
+    virtual FunctionOverloadResolverPtr recreateOverloadResolver() const { return nullptr; }
 
 private:
     mutable const FunctionCreator * factory_handle = nullptr;
-    mutable ContextWeakPtr factory_context;
 };
 
 using FunctionBasePtr = std::shared_ptr<const IFunctionBase>;
@@ -599,9 +598,6 @@ public:
     const FunctionCreator * getFactoryHandle() const { return factory_handle; }
     void setFactoryHandle(const FunctionCreator * h) const { factory_handle = h; }
 
-    ContextPtr tryGetFactoryContext() const { return factory_context.lock(); }
-    void setFactoryContext(ContextWeakPtr context) const { factory_context = std::move(context); }
-
 protected:
 
     virtual FunctionBasePtr buildImpl(const ColumnsWithTypeAndName & /* arguments */, const DataTypePtr & /* result_type */) const;
@@ -686,7 +682,6 @@ private:
 
     /// mutable beacuse it's set after construction by FunctionFactory, resolvers themselves are otherwise immutable
     mutable const FunctionCreator * factory_handle = nullptr;
-    mutable ContextWeakPtr factory_context;
 };
 
 /// Old function interface. Check documentation in IFunction.h.
@@ -738,6 +733,11 @@ public:
     {
         return useDefaultImplementationForNulls();
     }
+
+    /// A new resolver that builds this function with the same settings for other argument types, or nullptr if it does not
+    /// support it. For a function that its own resolver creates for the argument types; a function that the factory creates
+    /// for any argument types is reused as is.
+    [[nodiscard]] virtual FunctionOverloadResolverPtr recreateOverloadResolver() const { return nullptr; }
 
     /** Default implementation in presence of arguments with type Nothing is the following:
       *  If some of arguments have type Nothing then default implementation is to return constant column with type Nothing
