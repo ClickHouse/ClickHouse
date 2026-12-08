@@ -26,7 +26,7 @@ QUERY id: 0
             FUNCTION id: 4, function_name: arrayElement, function_type: ordinary, result_type: Dynamic(max_types=16)
               ARGUMENTS
                 LIST id: 5, nodes: 2
-                  COLUMN id: 6, column_name: json.a.:`Array(JSON)`.b, result_type: Array(Dynamic(max_types=16)), source_id: 7
+                  COLUMN id: 6, column_name: json.a.:`Array(JSON)`.@`b`, result_type: Array(Dynamic(max_types=16)), source_id: 7
                   CONSTANT id: 8, constant_value: UInt64_1, constant_value_type: UInt8
             CONSTANT id: 9, constant_value: \'Dynamic\', constant_value_type: String
   JOIN TREE
@@ -102,7 +102,7 @@ QUERY id: 0
             FUNCTION id: 4, function_name: arrayElement, function_type: ordinary, result_type: Dynamic(max_types=16)
               ARGUMENTS
                 LIST id: 5, nodes: 2
-                  COLUMN id: 6, column_name: json.a.:`Array(JSON)`.b, result_type: Array(Dynamic(max_types=16)), source_id: 7
+                  COLUMN id: 6, column_name: json.a.:`Array(JSON)`.@`b`, result_type: Array(Dynamic(max_types=16)), source_id: 7
                   CONSTANT id: 8, constant_value: UInt64_1, constant_value_type: UInt8
             CONSTANT id: 9, constant_value: \'Dynamic\', constant_value_type: String
   JOIN TREE
@@ -113,3 +113,7 @@ empty_array
 \N
 multi_json_cols
 1	100
+sub_object
+2
+{"c":1}
+{"c":{"d":3}}

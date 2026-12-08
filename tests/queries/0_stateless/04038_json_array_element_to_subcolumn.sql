@@ -117,6 +117,14 @@ INSERT INTO test_multi_json VALUES ('{"a": [{"b": 1}]}', '{"a": [{"b": 100}]}');
 
 SELECT j1.a[1].b, j2.a[1].b FROM test_multi_json;
 
+-- 18. Sub-object at the path
+SELECT 'sub_object';
+DROP TABLE IF EXISTS test_json_sub_object;
+CREATE TABLE test_json_sub_object (json JSON) ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO test_json_sub_object VALUES ('{"a": [{"b": {"c": 1}}]}'), ('{"a": [{"b": 2}]}'), ('{"a": [{"b": {"c": {"d": 3}}}]}');
+
+SELECT json.a[1].b FROM test_json_sub_object ORDER BY toString(json.a[1].b);
+
 -- Cleanup
 DROP TABLE test_json_arr;
 DROP TABLE test_json_arr2;
@@ -126,3 +134,4 @@ DROP TABLE test_json_dotted;
 DROP TABLE test_json_final;
 DROP TABLE test_json_empty;
 DROP TABLE test_multi_json;
+DROP TABLE test_json_sub_object;
