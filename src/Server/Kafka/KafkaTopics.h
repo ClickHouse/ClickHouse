@@ -39,7 +39,7 @@ class MergeTreeData;
   * returns the committed prefix of blocks of every partition, so the offsets never go backwards
   * even with concurrent inserts into a `ReplicatedMergeTree`.
   */
-namespace DB::Kafka
+namespace DB::KafkaBroker
 {
 
 struct BrokerSettings

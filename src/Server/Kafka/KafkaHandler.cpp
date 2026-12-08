@@ -53,7 +53,7 @@ namespace ServerSetting
     extern const ServerSettingsString default_session_user;
 }
 
-using namespace Kafka;
+using namespace KafkaBroker;
 
 namespace
 {
@@ -715,7 +715,7 @@ bool KafkaHandler::produce(const RequestHeader & header, Reader & request, Write
             try
             {
                 if (records)
-                    Kafka::produce(*resolution.topic, result.partition, *records, settings.max_decoded_batch_size, make_context);
+                    KafkaBroker::produce(*resolution.topic, result.partition, *records, settings.max_decoded_batch_size, make_context);
             }
             catch (...)
             {
@@ -857,7 +857,7 @@ void KafkaHandler::fetch(const RequestHeader & header, Reader & request, Writer 
 
             try
             {
-                topic.results = Kafka::fetch(*topic.resolution.topic, topic.partitions, remaining_bytes, make_context);
+                topic.results = KafkaBroker::fetch(*topic.resolution.topic, topic.partitions, remaining_bytes, make_context);
             }
             catch (...)
             {

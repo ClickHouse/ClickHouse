@@ -10,7 +10,7 @@
 
 /// Primitives of the Kafka wire protocol: https://kafka.apache.org/protocol
 /// The message layouts are described by the JSON schemas in `clients/src/main/resources/common/message` of the Kafka repository.
-namespace DB::Kafka
+namespace DB::KafkaBroker
 {
 
 enum class ApiKey : Int16

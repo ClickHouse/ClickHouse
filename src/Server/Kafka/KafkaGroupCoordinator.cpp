@@ -12,7 +12,7 @@
 #include <algorithm>
 
 
-namespace DB::Kafka
+namespace DB::KafkaBroker
 {
 
 namespace

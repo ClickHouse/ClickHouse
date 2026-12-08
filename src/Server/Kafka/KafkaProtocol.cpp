@@ -32,7 +32,7 @@ namespace ErrorCodes
     extern const int QUERY_WAS_CANCELLED;
 }
 
-namespace Kafka
+namespace KafkaBroker
 {
 
 namespace

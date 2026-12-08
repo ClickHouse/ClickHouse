@@ -80,7 +80,7 @@ namespace MergeTreeSetting
     extern const MergeTreeSettingsString kafka_format;
 }
 
-namespace Kafka
+namespace KafkaBroker
 {
 
 void BrokerSettings::load(const Poco::Util::AbstractConfiguration & config, const String & prefix)

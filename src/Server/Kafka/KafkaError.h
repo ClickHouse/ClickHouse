@@ -4,7 +4,7 @@
 #include <Common/Exception.h>
 
 
-namespace DB::Kafka
+namespace DB::KafkaBroker
 {
 
 /// An exception that carries the Kafka error code to report to the client.

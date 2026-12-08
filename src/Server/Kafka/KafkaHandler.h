@@ -37,7 +37,7 @@ public:
         const Poco::Net::StreamSocket & socket_,
         IServer & server_,
         TCPServer & tcp_server_,
-        const Kafka::BrokerSettings & settings_,
+        const KafkaBroker::BrokerSettings & settings_,
         bool secure_,
         UInt64 connection_id_,
         const ProfileEvents::Event & read_event_,
@@ -50,7 +50,7 @@ public:
 private:
     struct RequestHeader
     {
-        Kafka::ApiKey api_key{};
+        KafkaBroker::ApiKey api_key{};
         Int16 api_version = 0;
         Int32 correlation_id = 0;
         String client_id;
@@ -78,29 +78,29 @@ private:
     String advertisedHost();
     Int32 advertisedPort();
 
-    void apiVersions(const RequestHeader & header, Kafka::Reader & in, Kafka::Writer & out);
-    void metadata(const RequestHeader & header, Kafka::Reader & in, Kafka::Writer & out);
-    bool produce(const RequestHeader & header, Kafka::Reader & in, Kafka::Writer & out);
-    void fetch(const RequestHeader & header, Kafka::Reader & in, Kafka::Writer & out);
-    void listOffsets(const RequestHeader & header, Kafka::Reader & in, Kafka::Writer & out);
-    void findCoordinator(const RequestHeader & header, Kafka::Reader & in, Kafka::Writer & out);
-    void joinGroup(const RequestHeader & header, Kafka::Reader & in, Kafka::Writer & out);
-    void syncGroup(const RequestHeader & header, Kafka::Reader & in, Kafka::Writer & out);
-    void heartbeat(const RequestHeader & header, Kafka::Reader & in, Kafka::Writer & out);
-    void leaveGroup(const RequestHeader & header, Kafka::Reader & in, Kafka::Writer & out);
-    void offsetCommit(const RequestHeader & header, Kafka::Reader & in, Kafka::Writer & out);
-    void offsetFetch(const RequestHeader & header, Kafka::Reader & in, Kafka::Writer & out);
-    void listGroups(const RequestHeader & header, Kafka::Reader & in, Kafka::Writer & out);
-    void describeGroups(const RequestHeader & header, Kafka::Reader & in, Kafka::Writer & out);
-    void initProducerId(const RequestHeader & header, Kafka::Reader & in, Kafka::Writer & out);
-    void createTopics(const RequestHeader & header, Kafka::Reader & in, Kafka::Writer & out);
-    void deleteTopics(const RequestHeader & header, Kafka::Reader & in, Kafka::Writer & out);
-    void saslHandshake(const RequestHeader & header, Kafka::Reader & in, Kafka::Writer & out);
-    bool saslAuthenticate(const RequestHeader & header, Kafka::Reader & in, Kafka::Writer & out);
+    void apiVersions(const RequestHeader & header, KafkaBroker::Reader & in, KafkaBroker::Writer & out);
+    void metadata(const RequestHeader & header, KafkaBroker::Reader & in, KafkaBroker::Writer & out);
+    bool produce(const RequestHeader & header, KafkaBroker::Reader & in, KafkaBroker::Writer & out);
+    void fetch(const RequestHeader & header, KafkaBroker::Reader & in, KafkaBroker::Writer & out);
+    void listOffsets(const RequestHeader & header, KafkaBroker::Reader & in, KafkaBroker::Writer & out);
+    void findCoordinator(const RequestHeader & header, KafkaBroker::Reader & in, KafkaBroker::Writer & out);
+    void joinGroup(const RequestHeader & header, KafkaBroker::Reader & in, KafkaBroker::Writer & out);
+    void syncGroup(const RequestHeader & header, KafkaBroker::Reader & in, KafkaBroker::Writer & out);
+    void heartbeat(const RequestHeader & header, KafkaBroker::Reader & in, KafkaBroker::Writer & out);
+    void leaveGroup(const RequestHeader & header, KafkaBroker::Reader & in, KafkaBroker::Writer & out);
+    void offsetCommit(const RequestHeader & header, KafkaBroker::Reader & in, KafkaBroker::Writer & out);
+    void offsetFetch(const RequestHeader & header, KafkaBroker::Reader & in, KafkaBroker::Writer & out);
+    void listGroups(const RequestHeader & header, KafkaBroker::Reader & in, KafkaBroker::Writer & out);
+    void describeGroups(const RequestHeader & header, KafkaBroker::Reader & in, KafkaBroker::Writer & out);
+    void initProducerId(const RequestHeader & header, KafkaBroker::Reader & in, KafkaBroker::Writer & out);
+    void createTopics(const RequestHeader & header, KafkaBroker::Reader & in, KafkaBroker::Writer & out);
+    void deleteTopics(const RequestHeader & header, KafkaBroker::Reader & in, KafkaBroker::Writer & out);
+    void saslHandshake(const RequestHeader & header, KafkaBroker::Reader & in, KafkaBroker::Writer & out);
+    bool saslAuthenticate(const RequestHeader & header, KafkaBroker::Reader & in, KafkaBroker::Writer & out);
 
     IServer & server;
     TCPServer & tcp_server;
-    const Kafka::BrokerSettings settings;
+    const KafkaBroker::BrokerSettings settings;
     /// The connection is to `kafka_port_secure`, over TLS.
     const bool secure;
     const UInt64 connection_id;

@@ -5033,7 +5033,7 @@ void Server::createServers(
                 auto address = socketBindListen(server_settings, socket, listen_host, port, /* secure = */ false);
                 /// The receive timeout is set by the handler of a connection, see `KafkaHandler::run`.
                 socket.setSendTimeout(settings[Setting::send_timeout]);
-                Kafka::BrokerSettings kafka_settings;
+                KafkaBroker::BrokerSettings kafka_settings;
                 kafka_settings.load(config, "kafka_protocol");
                 return ProtocolServerAdapter(
                     listen_host,
@@ -5060,7 +5060,7 @@ void Server::createServers(
                 auto address = socketBindListen(server_settings, socket, listen_host, port, /* secure = */ true);
                 /// The receive timeout is set by the handler of a connection, see `KafkaHandler::run`.
                 socket.setSendTimeout(settings[Setting::send_timeout]);
-                Kafka::BrokerSettings kafka_settings;
+                KafkaBroker::BrokerSettings kafka_settings;
                 kafka_settings.load(config, "kafka_protocol");
                 return ProtocolServerAdapter(
                     listen_host,

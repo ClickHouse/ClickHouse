@@ -11,7 +11,7 @@
 #include <mutex>
 
 
-namespace DB::Kafka
+namespace DB::KafkaBroker
 {
 
 /** The coordinator of consumer groups of the classic protocol (JoinGroup, SyncGroup, Heartbeat, LeaveGroup).

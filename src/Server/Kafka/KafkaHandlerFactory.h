@@ -16,7 +16,7 @@ class KafkaHandlerFactory : public TCPServerConnectionFactory
 public:
     KafkaHandlerFactory(
         IServer & server_,
-        const Kafka::BrokerSettings & settings_,
+        const KafkaBroker::BrokerSettings & settings_,
         bool secure_,
         const ProfileEvents::Event & read_event_ = ProfileEvents::end(),
         const ProfileEvents::Event & write_event_ = ProfileEvents::end())
@@ -33,7 +33,7 @@ public:
 
 private:
     IServer & server;
-    const Kafka::BrokerSettings settings;
+    const KafkaBroker::BrokerSettings settings;
     const bool secure;
     ProfileEvents::Event read_event;
     ProfileEvents::Event write_event;
