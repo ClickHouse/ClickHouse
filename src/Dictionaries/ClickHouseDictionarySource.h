@@ -1,7 +1,9 @@
 #pragma once
 
 #include <memory>
+#include <optional>
 #include <Poco/Logger.h>
+#include <Access/Common/SQLSecurityDefs.h>
 #include <QueryPipeline/BlockIO.h>
 #include <Client/ConnectionPoolWithFailover.h>
 #include <Common/SecretString.h>
@@ -39,6 +41,11 @@ public:
         const UInt16 port;
         const bool is_local;
         const bool secure;
+        /// Set for a source that reads from this server and names no credentials, if the dictionary has SQL security
+        /// (see `getSQLSecurityOfSourceWithoutCredentials`). The queries are then not run by a user who authenticates
+        /// with `user` and `password`, but by `definer` (`DEFINER`) or without a user, with full access (`NONE`).
+        const std::optional<SQLSecurityType> sql_security_type = std::nullopt;
+        const std::optional<std::string> definer = std::nullopt;
     };
 
     ClickHouseDictionarySource(
@@ -89,6 +96,8 @@ private:
     mutable InvalidateQueryResponse invalidate_query_response;
     ExternalQueryBuilderPtr query_builder;
     Block sample_block;
+    /// The context of the user who authenticated for a local source with credentials. For a source with
+    /// SQL security it has only the settings of the dictionary, and the user is set anew for every query.
     ContextMutablePtr context;
     ConnectionPoolWithFailoverPtr pool;
     std::string load_all_query;
