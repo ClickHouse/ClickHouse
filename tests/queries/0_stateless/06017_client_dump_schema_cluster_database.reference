@@ -24,3 +24,12 @@ CREATE MATERIALIZED VIEW d_a.aaa
 dump rc=0
 replay rc=0
 re-dump equal
+CREATE DATABASE d_d
+CREATE DATABASE d_p1
+CREATE DATABASE d_p2
+CREATE TABLE d_d.base
+CREATE VIEW d_d.zzz_src
+CREATE MATERIALIZED VIEW d_d.aaa
+dump rc=0
+replay rc=0
+re-dump equal
