@@ -7,7 +7,7 @@
 #include <utility>
 
 #include <Common/Logger.h>
-#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/MapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Core/Defines.h>
 #include <Core/Names.h>
@@ -32,6 +32,8 @@ struct MutationCommandIdentifier
     UInt64 mutation_number = 0;
     /// The index of the command in the mutation.
     size_t command_index = 0;
+
+    auto operator<=>(const MutationCommandIdentifier &) const = default;
 };
 
 /// Represents set of actions which should be applied
@@ -218,18 +220,18 @@ public:
 
 using MutationCommandsConstPtr = std::shared_ptr<MutationCommands>;
 
-/// The number of rows affected by each command in a mutated part: the key is the number of the mutation,
-/// and the value is indexed by the index of the command in it.
-using AffectedRowsByMutationCommandsMap = UnorderedMapWithMemoryTracking<UInt64, VectorWithMemoryTracking<UInt64>>;
+/// The number of rows affected by each command in a mutated part.
+using AffectedRowsByMutationCommandsMap = MapWithMemoryTracking<MutationCommandIdentifier, UInt64>;
 
 /// Adds the given number to the rows affected by the command.
 void addAffectedRows(AffectedRowsByMutationCommandsMap & affected_rows, const MutationCommandIdentifier & command_identifier, UInt64 rows);
 
-/// Adds the rows affected by each command of the mutation in a part to the totals of the mutation.
-/// The part is already committed, so nothing is thrown: if the part has more commands than the mutation, a warning is logged.
+/// Adds the rows affected by a command of the mutation in a part to the totals of the mutation.
+/// The part is already committed, so nothing is thrown: if the mutation has no such command, a warning is logged.
 void addAffectedRowsToMutation(
     VectorWithMemoryTracking<UInt64> & total_rows_by_command,
-    const VectorWithMemoryTracking<UInt64> & part_rows_by_command,
+    size_t command_index,
+    UInt64 rows,
     const String & mutation_name,
     const LoggerPtr & log);
 

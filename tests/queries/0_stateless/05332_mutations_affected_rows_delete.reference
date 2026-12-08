@@ -87,10 +87,10 @@ empty part	1
 0
 -- lightweight one command
 (UPDATE _row_exists = 0 WHERE id < 5)	5
-(DELETE WHERE 1)	0
+(DELETE WHERE 1)	5
 (UPDATE _row_exists = 0 WHERE id < 3)	3
 (DELETE WHERE id >= 0)	7
-empty part	1
+empty part	2
 0
 -- condition throws
 (DELETE WHERE throwIf(id = 5))	1	0

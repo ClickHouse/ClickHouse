@@ -44,9 +44,6 @@ protected:
     void onFinish() override;
 
 private:
-    /// Counts the rows of a full index column, chosen for the type of the column.
-    void (*count_rows)(const IColumn & column, VectorWithMemoryTracking<UInt64> & rows_by_command_index) = nullptr;
-
     const size_t command_index_column_position;
     VectorWithMemoryTracking<UInt64> rows_by_command_index;
     AffectedRowsCounterPtr counter;

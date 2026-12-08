@@ -267,9 +267,8 @@ SELECT command, affected_rows FROM system.mutations WHERE database = currentData
 SELECT count() FROM t_first_literal;
 DROP TABLE t_first_literal;
 
--- 22. All rows of a part with a lightweight delete are deleted by one command. With a condition on a column, the part is replaced
--- by an empty one, and the rows deleted by the lightweight delete are not counted again. With a literal, the part is mutated, and
--- the pipeline stops before the part is read, so the command reports 0
+-- 22. All rows of a part with a lightweight delete are deleted by one command, a literal or not: the part is replaced by an empty
+-- one, and the rows deleted by the lightweight delete are not counted again
 SELECT '-- lightweight one command';
 DROP TABLE IF EXISTS t_lightweight_one_command;
 CREATE TABLE t_lightweight_one_command (id UInt64) ENGINE = MergeTree ORDER BY id;

@@ -2225,27 +2225,16 @@ void MutationsInterpreter::addStageIfNeeded(std::optional<UInt64> mutation_versi
 namespace
 {
 
-/// The index of a command in a stage needs values from 0 to the number of commands, use the smallest type that fits.
-DataTypePtr getCommandIndexType(size_t num_commands)
+/// The index of a command in a stage, from 0 to the number of commands.
+QueryTreeNodePtr makeCommandIndexNode(size_t command_index)
 {
-    if (num_commands <= std::numeric_limits<UInt8>::max())
-        return std::make_shared<DataTypeUInt8>();
-    if (num_commands <= std::numeric_limits<UInt16>::max())
-        return std::make_shared<DataTypeUInt16>();
-    if (num_commands <= std::numeric_limits<UInt32>::max())
-        return std::make_shared<DataTypeUInt32>();
-    return std::make_shared<DataTypeUInt64>();
-}
-
-QueryTreeNodePtr makeCommandIndexNode(size_t command_index, const DataTypePtr & command_index_type)
-{
-    return std::make_shared<ConstantNode>(Field(static_cast<UInt64>(command_index)), command_index_type);
+    return std::make_shared<ConstantNode>(Field(static_cast<UInt64>(command_index)), std::make_shared<DataTypeUInt32>());
 }
 
 /// Returns `multiIf(NOT filter_1, 1, NOT filter_2, 2, ..., 0)`: the 1-based index of the first filter that deletes the row,
 /// or 0 if the row is kept. `multiIf` may evaluate a filter only for the rows kept by the previous filters.
 QueryTreeNodePtr makeDeletingCommandIndexNode(
-    std::span<const QueryTreeNodePtr> filters, const DataTypePtr & command_index_type, const ContextPtr & context)
+    std::span<const QueryTreeNodePtr> filters, const ContextPtr & context)
 {
     /// A filter equal to an earlier one deletes no row first, so it gets no branch: its index is never returned,
     /// and its count stays 0. This keeps the number of distinct constants within the number of distinct filters,
@@ -2258,9 +2247,9 @@ QueryTreeNodePtr makeDeletingCommandIndexNode(
             continue;
 
         multi_if_arguments.push_back(createResolvedFunction(context, "not", {filters[i]}));
-        multi_if_arguments.push_back(makeCommandIndexNode(i + 1, command_index_type));
+        multi_if_arguments.push_back(makeCommandIndexNode(i + 1));
     }
-    multi_if_arguments.push_back(makeCommandIndexNode(0, command_index_type));
+    multi_if_arguments.push_back(makeCommandIndexNode(0));
     return createResolvedFunction(context, "multiIf", std::move(multi_if_arguments));
 }
 
@@ -2470,12 +2459,11 @@ void MutationsInterpreter::prepareMutationStages(std::vector<Stage> & prepared_s
                 /// Keep the rows with `deleting_command_index = 0`. The index is 1-based to reserve 0 for the kept rows:
                 /// the filter is a comparison with a constant, and the rows are counted into an array by the index
                 /// without a branch.
-                const auto command_index_type = getCommandIndexType(affected_rows_counting.command_identifiers.size());
-                const auto zero = makeCommandIndexNode(0, command_index_type);
+                const auto zero = makeCommandIndexNode(0);
                 const auto & expression_nodes = expression->getChildren();
 
                 deleting_command_index_node
-                    = makeDeletingCommandIndexNode({expression_nodes.data(), num_filters}, command_index_type, execution_context);
+                    = makeDeletingCommandIndexNode({expression_nodes.data(), num_filters}, execution_context);
                 filter_node = createResolvedFunction(execution_context, "equals", {deleting_command_index_node, zero});
 
                 /// The rows deleted by a lightweight delete of a previous stage are not counted as deleted again,
@@ -2599,15 +2587,13 @@ void MutationsInterpreter::prepareMutationStages(std::vector<Stage> & prepared_s
             {
                 /// To count the updated rows, calculate `updating_command_index = if(condition, index, 0)`,
                 /// where `index` is the 1-based index of the update command among the counted commands.
-                /// The index is a constant of the same type as `deleting_command_index`, see the comment there.
                 const size_t num_commands = stage.affected_rows_counting.command_identifiers.size();
-                const auto command_index_type = getCommandIndexType(num_commands);
                 const auto updating_command_index_node = createResolvedFunction(
                     execution_context,
                     "if",
                     {update_tree->getChildren().back(),
-                     makeCommandIndexNode(num_commands, command_index_type),
-                     makeCommandIndexNode(0, command_index_type)});
+                     makeCommandIndexNode(num_commands),
+                     makeCommandIndexNode(0)});
 
                 /// The visitor reuses the nodes already added for the condition.
                 auto [updating_command_index_nodes, updating_command_index_correlated_subtrees]

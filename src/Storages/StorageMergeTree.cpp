@@ -1424,11 +1424,12 @@ void StorageMergeTree::addAffectedRowsToMutationEntries(const AffectedRowsByMuta
         return;
 
     std::lock_guard lock(currently_processing_in_background_mutex);
-    for (const auto & [mutation_version, rows_by_command] : affected_rows)
+    for (const auto & [command_identifier, rows] : affected_rows)
     {
         /// The mutation is removed if it is killed while the part is mutated.
-        if (auto it = current_mutations_by_version.find(mutation_version); it != current_mutations_by_version.end())
-            addAffectedRowsToMutation(it->second.affected_rows_by_command, rows_by_command, it->second.file_name, log.load());
+        if (auto it = current_mutations_by_version.find(command_identifier.mutation_number); it != current_mutations_by_version.end())
+            addAffectedRowsToMutation(
+                it->second.affected_rows_by_command, command_identifier.command_index, rows, it->second.file_name, log.load());
     }
 }
 

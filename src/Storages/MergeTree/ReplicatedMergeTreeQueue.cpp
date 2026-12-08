@@ -2668,12 +2668,12 @@ void ReplicatedMergeTreeQueue::addAffectedRowsToMutations(const AffectedRowsByMu
         return;
 
     std::lock_guard lock(state_mutex);
-    for (const auto & [mutation_znode_number, rows_by_command] : affected_rows)
+    for (const auto & [command_identifier, rows] : affected_rows)
     {
         /// A mutation killed while the part was mutated is already removed from `mutations_by_znode`, its rows are skipped.
-        const String znode_name = zkutil::getSequentialNodeName("", mutation_znode_number);
+        const String znode_name = zkutil::getSequentialNodeName("", command_identifier.mutation_number);
         if (auto it = mutations_by_znode.find(znode_name); it != mutations_by_znode.end())
-            addAffectedRowsToMutation(it->second.affected_rows_by_command, rows_by_command, znode_name, log);
+            addAffectedRowsToMutation(it->second.affected_rows_by_command, command_identifier.command_index, rows, znode_name, log);
     }
 }
 
