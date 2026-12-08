@@ -231,12 +231,12 @@ VendedCredentials CredentialVendor::toVendedCredentials(const String & location,
     if (!sts_result.getSessionToken().empty())
         credentials.config["s3.session-token"] = String(std::string_view(sts_result.getSessionToken()));
     credentials.config["s3.session-token-expires-at-ms"]
-        = toString(std::chrono::duration_cast<std::chrono::milliseconds>(sts_result.getExpiration().time_since_epoch()).count());
+        = toString(static_cast<Int64>(std::chrono::duration_cast<std::chrono::milliseconds>(sts_result.getExpiration().time_since_epoch()).count()));
 
     const auto bucket = IcebergRESTCatalogS3Location::parse(location).bucket;
     /// Region is `AWS_GLOBAL` by default. Admin can set a real one in `<s3>` server config, but usually does not.
     auto region = warehouse_s3_client->getRegion();
-    if (region.empty() || region == AWS_GLOBAL_REGION)
+    if (region.empty() || region == S3::AWS_GLOBAL_REGION)
         region = warehouse_s3_client->getRegionForBucket(bucket, /* force_detect */ true);
     if (!region.empty())
         credentials.config["client.region"] = region;
