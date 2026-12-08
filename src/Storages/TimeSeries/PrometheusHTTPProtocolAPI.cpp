@@ -16,6 +16,7 @@
 #include <IO/WriteHelpers.h>
 #include <Server/PrometheusMetricsWriter.h>
 #include <Storages/StoragePrometheusQuery.h>
+#include <Storages/StorageProxy.h>
 #include <Storages/StorageTimeSeries.h>
 #include <Storages/StorageTimeSeriesSelector.h>
 #include <Storages/MergeTree/MergeTreeData.h>
@@ -215,7 +216,7 @@ bool limitsPartitionsToRead(const StorageTimeSeries & storage, const ContextPtr 
         return settings[Setting::max_partitions_to_read] > 0;
     for (auto kind : StorageTimeSeries::getTargetKinds())
         if (auto target = storage.tryGetTargetTable(kind, context))
-            if (const auto * merge_tree = dynamic_cast<const MergeTreeData *>(target.get()))
+            if (auto merge_tree = castStorage<MergeTreeData>(target, DeferredTable::Load))
                 if ((*merge_tree->getSettings())[MergeTreeSetting::max_partitions_to_read] > 0)
                     return true;
     return false;
