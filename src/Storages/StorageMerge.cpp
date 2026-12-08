@@ -581,7 +581,9 @@ std::vector<std::pair<String, String>> getMergeColumnAndSubcolumnPairs(const Str
 /// Whether the child resolves `column_name` to a subcolumn of another column than the `Merge` table does. Such a
 /// subcolumn of the child is not the one the query asks for: a child with a `JSON` column `a` but without the
 /// `Tuple` column `a.x` of the `Merge` table offers the path `x.y` of `a` under the name `a.x.y`, and a child with
-/// an `Array` column `a` offers its sizes under the name `a.size0`, which may be a column of the `Merge` table itself.
+/// an `Array` column `a` offers its sizes under the name `a.size0`, which may be a column of the `Merge` table next
+/// to its own column `a`. A physical column `a.b` of a `Merge` table without a column `a` is served by the subcolumn
+/// `a.b` of the child (a `Tuple` column `a`), as the child has nothing else to offer for it.
 bool childResolvesSubcolumnToAnotherColumn(
     const String & column_name, const ColumnsDescription & child_columns, const ColumnsDescription & merge_columns)
 {
@@ -593,7 +595,10 @@ bool childResolvesSubcolumnToAnotherColumn(
     if (!child_column || !child_column->isSubcolumn())
         return false;
 
-    return !merge_column->isSubcolumn() || child_column->getNameInStorage() != merge_column->getNameInStorage();
+    if (!merge_column->isSubcolumn())
+        return merge_columns.has(child_column->getNameInStorage());
+
+    return child_column->getNameInStorage() != merge_column->getNameInStorage();
 }
 
 /// The column a child table should be read through to serve `column_name`, a name the child cannot
