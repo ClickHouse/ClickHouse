@@ -1046,9 +1046,33 @@ private:
         return {child.dropped_positions, std::make_shared<const Block>(std::move(pruned_header))};
     }
 
+    /// The positions of the input header of the expression or the filter of `node` that `step_node` of its DAG is
+    /// computed from. Constants are folded as `removeUnusedActions` folds them, see `ExpressionStep::getUnneededColumns`.
+    static VectorWithMemoryTracking<size_t> findPositionsComputedFrom(const QueryPlan::Node & node, const ActionsDAG::Node & step_node)
+    {
+        const auto & step = *node.step;
+        const ActionsDAG * dag = nullptr;
+        if (const auto * expression = typeid_cast<const ExpressionStep *>(&step))
+            dag = &expression->getExpression();
+        else
+            dag = &typeid_cast<const FilterStep &>(step).getExpression();
+
+        const auto is_folded_constant = [](const ActionsDAG::Node * dag_node) { return dag_node->column && !dag_node->children.empty(); };
+        const auto reachable = findReachableNodes({&step_node}, is_folded_constant);
+        const auto & inputs = dag->getInputs();
+        const auto header_columns = mapHeaderColumnsToInputs(inputs, *step.getInputHeaders().front());
+
+        VectorWithMemoryTracking<size_t> positions;
+        for (size_t position = 0; position < header_columns.size(); ++position)
+            if (!header_columns.passesThrough(position) && reachable.contains(inputs[header_columns.read_by[position]]))
+                positions.push_back(position);
+        return positions;
+    }
+
     /// What each node between `chain_top` and the sources, `top_down_nodes`, need not output, top-down, as `assemble`
-    /// prunes them: what the step above does not need of it, less the columns values are carried from. The chain hands
-    /// over the sort keys and the copies of the values crossing the `LIMIT`; its header is the outputs of the merged DAG.
+    /// prunes them: what the step above does not need of it, less the columns values are carried from, or computed from
+    /// for a value its step does not output. The chain hands over the sort keys and the copies of the values crossing the
+    /// `LIMIT`; its header is the outputs of the merged DAG.
     [[nodiscard]] UnorderedMapWithMemoryTracking<const QueryPlan::Node *, VectorWithMemoryTracking<size_t>> findUnneededColumns() const
     {
         VectorWithMemoryTracking<size_t> chain_top_unneeded;
@@ -1075,6 +1099,15 @@ private:
                 continue;
 
             auto child_unneeded = node->step->getUnneededColumns(node_unneeded);
+
+            /// `apply` makes a step output a value carried from it that it computes without outputting it, so the child
+            /// keeps what the value is computed from.
+            if (const auto it = carried_from.find(node); it != carried_from.end())
+                for (size_t index : it->second)
+                    if (const auto * step_node = carried[index].step_node)
+                        for (size_t position : findPositionsComputedFrom(*node, *step_node))
+                            std::erase(child_unneeded.front(), position);
+
             for (size_t child = 0; child < node->children.size(); ++child)
                 unneeded_of[node->children[child]] = std::move(child_unneeded.at(child));
         }
