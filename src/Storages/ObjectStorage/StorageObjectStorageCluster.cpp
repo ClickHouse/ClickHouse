@@ -314,11 +314,12 @@ bool StorageObjectStorageCluster::optimize(
     const StorageMetadataPtr & metadata_snapshot,
     const ASTPtr & /*partition*/,
     bool /*final*/,
-    bool /*deduplicate*/,
+    bool deduplicate,
     const Names & /*deduplicate_by_columns*/,
-    bool /*cleanup*/,
+    bool cleanup,
     ContextPtr context)
 {
+    StorageObjectStorage::checkOptimizeModifiers(deduplicate, cleanup, getName());
     return configuration->optimize(object_storage, metadata_snapshot, context, format_settings, catalog);
 }
 

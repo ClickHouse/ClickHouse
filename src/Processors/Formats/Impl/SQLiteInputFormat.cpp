@@ -213,7 +213,7 @@ When ClickHouse writes data in the `SQLite` format, it creates a SQLite table wi
 
 | ClickHouse data type | SQLite declared type |
 |----------------------|----------------------|
-| `UInt64`, `Int128`, `UInt128`, `Int256`, `UInt256` | `TEXT` |
+| `UInt64`, `Int128`, `UInt128`, `Int256`, `UInt256`, `Int512`, `UInt512` | `TEXT` |
 | `Bool`, `Int8`, `Int16`, `Int32`, `Int64`, `UInt8`, `UInt16`, `UInt32` | `INTEGER` |
 | Floating-point types | `REAL` |
 | Other types | `TEXT` |
