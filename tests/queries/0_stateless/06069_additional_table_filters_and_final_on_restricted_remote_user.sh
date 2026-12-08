@@ -29,7 +29,7 @@ $CLICKHOUSE_CLIENT -q "SELECT v FROM remote('127.0.0.2', $db.r) SETTINGS seriali
 
 echo "-- a readonly remote user: the query fails instead of ignoring them"
 $CLICKHOUSE_CLIENT -q "SELECT k FROM remote('127.0.0.2', $db.t, '$ro', '') SETTINGS serialize_query_plan = 0, additional_table_filters = {'$db.t': 'k = 1'}" 2>&1 | grep -o -m1 "Cannot modify 'additional_table_filters' setting in readonly mode"
-for setting in "final = 1" "apply_deleted_mask = 0" "apply_mutations_on_fly = 1" "apply_patch_parts = 0"; do
+for setting in "final = 1" "apply_deleted_mask = 0" "apply_mutations_on_fly = 1" "apply_patch_parts = 0" "apply_prewhere_after_final = 1" "apply_row_policy_after_final = 0"; do
     $CLICKHOUSE_CLIENT -q "SELECT v FROM remote('127.0.0.2', $db.r, '$ro', '') SETTINGS serialize_query_plan = 0, $setting" 2>&1 | grep -o -m1 "Cannot modify '[a-z_]*' setting in readonly mode"
 done
 

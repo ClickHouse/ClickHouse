@@ -7,6 +7,8 @@ Cannot modify 'final' setting in readonly mode
 Cannot modify 'apply_deleted_mask' setting in readonly mode
 Cannot modify 'apply_mutations_on_fly' setting in readonly mode
 Cannot modify 'apply_patch_parts' setting in readonly mode
+Cannot modify 'apply_prewhere_after_final' setting in readonly mode
+Cannot modify 'apply_row_policy_after_final' setting in readonly mode
 -- the same through the Remote table engine
 Cannot modify 'additional_table_filters' setting in readonly mode
 -- a CONST constraint on the remote user: the same
