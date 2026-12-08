@@ -213,54 +213,77 @@ void MergeSortingTransform::tryEmitQueryResultPreview(UInt64 num_rows, UInt64 nu
     if (control.isDisabled())
         return;
 
-    Chunks merge_input;
-    UInt64 total_bytes = 0;
-    for (auto * participant : query_result_previews->participants)
+    /// The preview is best-effort: an error while building it (for example, `MEMORY_LIMIT_EXCEEDED`
+    /// while cloning the buffered chunks or merging them) must not fail the query, which would
+    /// succeed with previews disabled. The preview is dropped and the previews of this stage are
+    /// disabled (see `onQueryResultPreviewEvaluationError`).
+    auto build_preview = [&]() -> Chunk
     {
-        std::lock_guard participant_lock(control.participantMutex(participant->preview_participant_index));
-
-        /// Once a participant spilled to disk or handed its chunks to the final merge, a consistent
-        /// snapshot of the sorting state is not possible anymore.
-        if (participant->preview_state_moved)
+        Chunks merge_input;
+        UInt64 total_bytes = 0;
+        for (auto * participant : query_result_previews->participants)
         {
-            control.disable();
-            return;
+            std::lock_guard participant_lock(control.participantMutex(participant->preview_participant_index));
+
+            /// Once a participant spilled to disk or handed its chunks to the final merge, a consistent
+            /// snapshot of the sorting state is not possible anymore.
+            if (participant->preview_state_moved)
+            {
+                control.disable();
+                return {};
+            }
+
+            total_bytes += participant->sum_bytes_in_blocks;
+            if (control.settings.max_result_bytes && total_bytes > control.settings.max_result_bytes)
+            {
+                control.disable();
+                return {};
+            }
+
+            for (const auto & participant_chunk : participant->chunks)
+                merge_input.push_back(participant_chunk.clone());
         }
 
-        total_bytes += participant->sum_bytes_in_blocks;
-        if (control.settings.max_result_bytes && total_bytes > control.settings.max_result_bytes)
+        control.startNextRound();
+
+        if (merge_input.empty())
+            return {};
+
+        /// Merge the accumulated top-N candidates of all the streams and take the first `limit` rows
+        /// as one chunk (previews are gated on a small `limit`, see `SortingStep::mergeSorting`).
+        MergeSorter preview_sorter(
+            std::make_shared<const Block>(header_without_constants), std::move(merge_input), description, limit, limit);
+        Chunk preview = preview_sorter.read();
+        if (!preview || !preview.hasRows())
+            return {};
+
+        /// `MergeSorter::read` returns a single chunk verbatim, without cutting it to the limit.
+        if (limit && preview.getNumRows() > limit)
         {
-            control.disable();
-            return;
+            auto columns = preview.detachColumns();
+            for (auto & column : columns)
+                column = column->cut(0, limit);
+            preview.setColumns(std::move(columns), limit);
         }
 
-        for (const auto & participant_chunk : participant->chunks)
-            merge_input.push_back(participant_chunk.clone());
+        enrichChunkWithConstants(preview);
+        return preview;
+    };
+
+    Chunk preview;
+    try
+    {
+        preview = build_preview();
+    }
+    catch (const Exception & e)
+    {
+        onQueryResultPreviewEvaluationError(e, control, isCancelled());
+        return;
     }
 
-    control.startNextRound();
-
-    if (merge_input.empty())
-        return;
-
-    /// Merge the accumulated top-N candidates of all the streams and take the first `limit` rows
-    /// as one chunk (previews are gated on a small `limit`, see `SortingStep::mergeSorting`).
-    MergeSorter preview_sorter(
-        std::make_shared<const Block>(header_without_constants), std::move(merge_input), description, limit, limit);
-    Chunk preview = preview_sorter.read();
     if (!preview || !preview.hasRows())
         return;
 
-    /// `MergeSorter::read` returns a single chunk verbatim, without cutting it to the limit.
-    if (limit && preview.getNumRows() > limit)
-    {
-        auto columns = preview.detachColumns();
-        for (auto & column : columns)
-            column = column->cut(0, limit);
-        preview.setColumns(std::move(columns), limit);
-    }
-
-    enrichChunkWithConstants(preview);
     markAsQueryResultPreview(preview, std::shared_ptr<QueryResultPreviewsControl>(query_result_previews, &query_result_previews->control));
     generated_chunk = std::move(preview);
 }
