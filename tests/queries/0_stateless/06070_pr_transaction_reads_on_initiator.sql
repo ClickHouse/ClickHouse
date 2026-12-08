@@ -1,0 +1,38 @@
+-- Tags: no-ordinary-database, no-fasttest
+
+-- A query inside a transaction, implicit or explicit, does not use parallel replicas: only the initiator has the
+-- transaction, and the other replicas would read without its snapshot.
+
+DROP TABLE IF EXISTS t_06070;
+CREATE TABLE t_06070 (n UInt64) ENGINE = MergeTree ORDER BY n;
+INSERT INTO t_06070 VALUES (1);
+
+-- Without a local plan the initiator reads nothing itself, so a read with parallel replicas always reaches the replicas.
+-- The trivial count is off, because it answers `count()` from the metadata of the parts without reading them.
+SET enable_parallel_replicas = 1, max_parallel_replicas = 3, parallel_replicas_for_non_replicated_merge_tree = 1,
+    cluster_for_parallel_replicas = 'test_cluster_one_shard_three_replicas_localhost',
+    parallel_replicas_local_plan = 0, automatic_parallel_replicas_mode = 0, optimize_trivial_count_query = 0;
+
+SELECT count() FROM t_06070 SETTINGS implicit_transaction = 1, parallel_replicas_plan_based = 0, log_comment = '06070_implicit_0';
+SELECT count() FROM t_06070 SETTINGS implicit_transaction = 1, parallel_replicas_plan_based = 1, log_comment = '06070_implicit_1';
+
+-- The row inserted by the transaction is visible only in its snapshot.
+BEGIN TRANSACTION;
+INSERT INTO t_06070 VALUES (2);
+SELECT count() FROM t_06070 SETTINGS parallel_replicas_plan_based = 0, log_comment = '06070_explicit_0';
+SELECT count() FROM t_06070 SETTINGS parallel_replicas_plan_based = 1, log_comment = '06070_explicit_1';
+ROLLBACK;
+
+SYSTEM FLUSH LOGS query_log;
+
+-- No replica has received a query.
+SELECT count()
+FROM system.query_log
+WHERE event_date >= yesterday() AND NOT is_initial_query
+    AND initial_query_id IN (
+        SELECT query_id FROM system.query_log
+        WHERE event_date >= yesterday() AND current_database = currentDatabase() AND is_initial_query
+            AND startsWith(log_comment, '06070_'))
+SETTINGS enable_parallel_replicas = 0;
+
+DROP TABLE t_06070;

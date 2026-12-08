@@ -10726,8 +10726,10 @@ bool Context::canReplaceClusterEngineWithClusterVariant() const
 
 bool Context::canUseParallelReplicasOnInitiator() const
 {
+    /// Only this server has the transaction of the query: other replicas would read without its snapshot.
     return canUseTaskBasedParallelReplicas() && !getClientInfo().collaborate_with_initiator
-        && (!is_sql_security_overridden_body || getSettingsRef()[Setting::parallel_replicas_plan_based]);
+        && (!is_sql_security_overridden_body || getSettingsRef()[Setting::parallel_replicas_plan_based])
+        && !merge_tree_transaction;
 }
 
 bool Context::canUseParallelReplicasOnFollower() const
@@ -10751,7 +10753,7 @@ bool Context::canUseParallelReplicasCustomKey() const
 bool Context::canUseParallelReplicasCustomKeyForCluster(const Cluster & cluster) const
 {
     return canUseParallelReplicasCustomKey() && cluster.getShardCount() == 1 && cluster.getShardsInfo()[0].getAllNodeCount() > 1
-        && !is_sql_security_overridden_body;
+        && !is_sql_security_overridden_body && !merge_tree_transaction;
 }
 
 bool Context::canUseOffsetParallelReplicas() const
