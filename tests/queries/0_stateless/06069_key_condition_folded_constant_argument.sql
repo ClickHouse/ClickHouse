@@ -8,6 +8,7 @@ DROP TABLE IF EXISTS t_key_partition;
 DROP TABLE IF EXISTS t_key_bool;
 DROP TABLE IF EXISTS t_key_zero;
 DROP TABLE IF EXISTS t_key_tz;
+DROP TABLE IF EXISTS t_key_session_tz;
 
 CREATE TABLE t_key (a DateTime('UTC')) ENGINE = MergeTree ORDER BY toStartOfInterval(a, toIntervalSecond(12)) SETTINGS index_granularity = 64;
 INSERT INTO t_key SELECT toDateTime('2020-01-01 00:00:00', 'UTC') + number FROM numbers(20000);
@@ -41,16 +42,25 @@ SELECT count() FROM t_key_partition WHERE toStartOfInterval(a, toIntervalSecond(
 
 CREATE TABLE t_key_bool (a DateTime('UTC')) ENGINE = MergeTree ORDER BY toStartOfInterval(a, toIntervalSecond(12)) > toDateTime('2020-01-01 00:10:00', 'UTC') SETTINGS index_granularity = 64;
 INSERT INTO t_key_bool SELECT toDateTime('2020-01-01 00:00:00', 'UTC') + number FROM numbers(20000);
-SELECT count() FROM t_key_bool WHERE toStartOfInterval(a, toIntervalSecond(12)) > toDateTime('2020-01-01 00:10:00', 'UTC') SETTINGS force_primary_key = 1;
+SELECT count() FROM t_key_bool WHERE toStartOfInterval(a, toIntervalSecond(12)) > toDateTime('2020-01-01 00:10:00', 'UTC') SETTINGS force_primary_key = 1, max_rows_to_read = 19500;
 
 -- Constants that compare equal by value but differ in sign of zero or in time zone are other expressions.
 CREATE TABLE t_key_zero (a Float64) ENGINE = MergeTree ORDER BY a / 0. SETTINGS index_granularity = 1;
 INSERT INTO t_key_zero VALUES (-1), (1);
 SELECT count(), (SELECT countIf(a / -0. = inf) FROM t_key_zero) FROM t_key_zero WHERE a / -0. = inf;
+SELECT a FROM t_key_zero ORDER BY a / -0. LIMIT 1 SETTINGS optimize_read_in_order = 1;
 
 CREATE TABLE t_key_tz (a DateTime('UTC')) ENGINE = MergeTree ORDER BY dateDiff('day', toDateTime('2020-01-01 20:00:00', 'UTC'), a) SETTINGS index_granularity = 1;
 INSERT INTO t_key_tz SELECT toDateTime('2020-01-01 00:00:00', 'UTC') + number * 3600 FROM numbers(96);
 SELECT count(), (SELECT countIf(dateDiff('day', toDateTime('2020-01-02 05:00:00', 'Asia/Tokyo'), a) = 1) FROM t_key_tz) FROM t_key_tz WHERE dateDiff('day', toDateTime('2020-01-02 05:00:00', 'Asia/Tokyo'), a) = 1;
+
+-- A `DateTime` without a time zone takes the session one: the key constant has UTC, the filter constant Asia/Tokyo.
+SET session_timezone = 'UTC';
+CREATE TABLE t_key_session_tz (a DateTime('UTC')) ENGINE = MergeTree ORDER BY dateDiff('day', toDateTime('2020-01-01 20:00:00'), a) SETTINGS index_granularity = 1;
+INSERT INTO t_key_session_tz SELECT toDateTime('2020-01-01 00:00:00', 'UTC') + number * 3600 FROM numbers(96);
+SET session_timezone = 'Asia/Tokyo';
+SELECT count(), (SELECT countIf(dateDiff('day', toDateTime('2020-01-02 05:00:00'), a) = 1) FROM t_key_session_tz) FROM t_key_session_tz WHERE dateDiff('day', toDateTime('2020-01-02 05:00:00'), a) = 1;
+SET session_timezone = 'UTC';
 
 DROP TABLE t_key;
 DROP TABLE t_key_date;
@@ -60,3 +70,4 @@ DROP TABLE t_key_partition;
 DROP TABLE t_key_bool;
 DROP TABLE t_key_zero;
 DROP TABLE t_key_tz;
+DROP TABLE t_key_session_tz;
