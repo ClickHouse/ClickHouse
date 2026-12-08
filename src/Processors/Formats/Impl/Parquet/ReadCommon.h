@@ -104,8 +104,11 @@ public:
 private:
     std::mutex mutex;
     double latency = 0;
+    /// The minimal time to first byte of the reads that give a transfer rate.
+    double large_read_latency = 0;
     double bandwidth = 0;
     size_t latency_samples = 0;
+    size_t large_read_latency_samples = 0;
     size_t bandwidth_samples = 0;
     std::atomic<size_t> break_even_gap {0};
 };

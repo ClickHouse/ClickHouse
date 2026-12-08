@@ -186,6 +186,30 @@ TEST(ParquetRemoteReadCostModel, CostModel)
         feed(model, 1, MiB, 0.001, 128.0 * MiB);
         EXPECT_NEAR(static_cast<double>(model.breakEvenGap()), 0.001 * (0.25 * 128.0 + 0.75 * 256.0) * MiB, 1.0);
     }
+    {
+        /// The first byte of every 1 MiB read comes 2 ms after the 3 ms of small reads, and the read ends 4 ms later:
+        /// it is transferred in 6 ms, not 4 ms.
+        RemoteReadCostModel model;
+        feed(model, 4, 64 * KiB, 0.003, 256.0 * MiB);
+        for (size_t i = 0; i < 32; ++i)
+        {
+            feed(model, 1, 64 * KiB, 0.003, 256.0 * MiB);
+            model.addRead(MiB, 0.009, 0.005);
+        }
+        EXPECT_NEAR(static_cast<double>(model.breakEvenGap()), 0.003 * 1.002 / (0.006 - 0.003 * 0.002) * MiB, 0.001 * MiB);
+    }
+    {
+        /// A time to first byte that varies independently of the read size is not transfer time.
+        RemoteReadCostModel model;
+        for (size_t i = 0; i < 32; ++i)
+        {
+            feed(model, 1, 64 * KiB, 0.001, 256.0 * MiB);
+            feed(model, 1, MiB, 0.003, 256.0 * MiB);
+            feed(model, 1, 64 * KiB, 0.003, 256.0 * MiB);
+            feed(model, 1, MiB, 0.001, 256.0 * MiB);
+        }
+        EXPECT_NEAR(static_cast<double>(model.breakEvenGap()), 0.001 * 256.0 * MiB, 0.001 * 0.001 * 256.0 * MiB);
+    }
 }
 
 /// A gap that costs more to read than a request is not read through.

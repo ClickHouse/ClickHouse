@@ -23,12 +23,22 @@ void RemoteReadCostModel::addRead(size_t bytes, double total_seconds, double fir
     std::lock_guard lock(mutex);
     latency = latency_samples ? std::min(latency * latency_growth_per_read, first_byte_seconds) : first_byte_seconds;
     ++latency_samples;
-    const double transfer_seconds = total_seconds - first_byte_seconds;
-    if (bytes >= min_bytes_for_bandwidth_sample && transfer_seconds > min_transfer_seconds)
+    large_read_latency *= latency_growth_per_read;
+    if (bytes >= min_bytes_for_bandwidth_sample)
     {
-        const double rate = static_cast<double>(bytes) / transfer_seconds;
-        bandwidth = bandwidth_samples ? bandwidth_weight * rate + (1 - bandwidth_weight) * bandwidth : rate;
-        ++bandwidth_samples;
+        large_read_latency = large_read_latency_samples ? std::min(large_read_latency, first_byte_seconds) : first_byte_seconds;
+        ++large_read_latency_samples;
+        /// A store may read the start of a large range before it sends the first byte, so that the first byte of large reads
+        /// comes later than of small ones. That extra time is transfer time.
+        double transfer_seconds = total_seconds - first_byte_seconds;
+        if (large_read_latency_samples >= min_latency_samples)
+            transfer_seconds += large_read_latency - latency;
+        if (transfer_seconds > min_transfer_seconds)
+        {
+            const double rate = static_cast<double>(bytes) / transfer_seconds;
+            bandwidth = bandwidth_samples ? bandwidth_weight * rate + (1 - bandwidth_weight) * bandwidth : rate;
+            ++bandwidth_samples;
+        }
     }
     if (latency_samples >= min_latency_samples && bandwidth_samples >= min_bandwidth_samples)
         break_even_gap.store(static_cast<size_t>(std::min(latency * bandwidth, 1e15)), std::memory_order_relaxed);
