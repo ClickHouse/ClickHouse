@@ -52,7 +52,6 @@
 #include <Storages/ObjectStorage/S3/S3SecretArguments.h>
 #include <Storages/ConstraintsDescription.h>
 #include <Storages/StorageFactory.h>
-#include <Storages/StorageProxy.h>
 #include <Storages/StorageNull.h>
 #include <TableFunctions/ITableFunction.h>
 #include <Storages/ObjectStorage/DataLakes/DataLakeConfiguration.h>
@@ -256,6 +255,27 @@ NamesAndTypesList getTableSchema(
     for (const auto & column : schema)
         result.emplace_back(column.name, setTimezoneForTimestamptz(column.type, timezone));
     return result;
+}
+
+std::pair<DataLakeStorageSettingsPtr, String> getTableStorageSettings(
+    const DatabaseDataLakeSettings & settings, const DataLake::TableMetadata & table_metadata)
+{
+    auto storage_settings = std::make_shared<DataLakeStorageSettings>();
+    storage_settings->loadFromSettingsChanges(settings.allChanged());
+
+    String explicit_metadata_location;
+    if (auto table_specific_properties = table_metadata.getDataLakeSpecificProperties();
+        table_specific_properties.has_value())
+    {
+        auto metadata_location = table_specific_properties->iceberg_metadata_file_location;
+        if (!metadata_location.empty())
+        {
+            metadata_location = table_metadata.getMetadataLocation(metadata_location);
+            (*storage_settings)[DB::DataLakeStorageSetting::iceberg_metadata_file_path] = metadata_location;
+            explicit_metadata_location = metadata_location;
+        }
+    }
+    return {std::move(storage_settings), std::move(explicit_metadata_location)};
 }
 
 /// In refresh-token mode a single token, minted with `auth_scope`, serves both the OneLake
@@ -1457,8 +1477,96 @@ void DatabaseDataLake::finishStatefulTablesShutdown(size_t count) const
     stateful_tables_shut_down.notify_all();
 }
 
+DatabaseDataLake::PreparedTableConfiguration DatabaseDataLake::prepareTableConfiguration(
+    const StorageID & storage_id, const DataLake::TableMetadata & table_metadata,
+    const std::shared_ptr<DataLake::ICatalog> & catalog, const DatabaseDataLakeSettings & settings,
+    TableEngineArgs engine_args, DataLakeStorageSettingsPtr storage_settings, ContextPtr context_) const
+{
+    ASTs & args = engine_args.args;
+
+    /// A table on a `disk` is authorized for it by `DataLakeConfiguration::fromDisk`, but the configuration selection
+    /// and the conversion of the location below already read the disk, and the latter reports its bucket and key
+    /// prefix in an error. So do the same checks first, so that a caller who may not use the disk learns nothing of it.
+    if (const auto & disk_setting = (*storage_settings)[DataLakeStorageSetting::disk]; disk_setting.changed)
+    {
+        if (!Context::getGlobalContextInstance()->getAllowedDisksForTableEngines().contains(disk_setting.value))
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "Disk '{}' is not allowed for usage in storage engines. The list of allowed disks is defined by server setting "
+                "`allowed_disks_for_table_engines`", disk_setting.value);
+        DiskFromAST::ensureDiskIsAllowed(
+            context_->getDisk(disk_setting.value), context_, /* check_remote_hosts */ true);
+    }
+
+    const auto configuration = getConfiguration(engine_args.storage_type, storage_settings, catalog->getTableFormat(table_metadata));
+
+#if USE_AWS_S3 && USE_GOOGLE_CLOUD
+    /// The native GCS configuration is only selected for a `disk` (see `getConfiguration`). It takes the
+    /// endpoint and the credentials from the disk, so its only argument is the table path relative to the disk.
+    if (configuration->getType() == ObjectStorageType::GCS)
+    {
+        const auto table_endpoint = args[0]->as<ASTLiteral>()->value.safeGet<String>();
+        args = ASTs{make_intrusive<ASTLiteral>(
+            getGCSDiskRelativeTableLocation(table_endpoint, (*storage_settings)[DataLakeStorageSetting::disk].value))};
+    }
+#endif
+
+    /// Use catalog metadata without Hive partition inference or metadata filename restrictions.
+    ContextMutablePtr context_copy = Context::createCopy(context_);
+    Settings settings_copy = context_copy->getSettingsCopy();
+    settings_copy[Setting::use_hive_partitioning] = false;
+    settings_copy[Setting::iceberg_list_only_v_prefixed_metadata_files] = false;
+    context_copy->setSettings(settings_copy);
+
+    applyCatalogSpecificConfiguration(*configuration);
+
+    /// The database supplies columns separately from the table engine arguments.
+    StorageObjectStorageConfiguration::initialize(*configuration, args, context_copy, /* with_table_structure */false);
+
+#if USE_HDFS
+    if (auto * hdfs_configuration = dynamic_cast<StorageHDFSConfiguration *>(configuration.get()))
+    {
+        /// HDFS is read with the server's own identity, so require the same `READ ON HDFS` grant as `icebergHDFS`,
+        /// matched against the same URI: the HDFS authority, without the path.
+        context_->getAccess()->checkAccessWithFilter(
+            AccessType::READ,
+            toStringSource(AccessTypeObjects::Source::HDFS),
+            ITableFunction::normalizeURIForAccessCheck(String(hdfs_configuration->getRawURI())));
+        /// Writes reach HDFS through many entrypoints (`INSERT` and its cluster variant, `ALTER`, `OPTIMIZE`, `DROP`...) and
+        /// would use the server's own identity, so rather than authorizing each, catalog tables on HDFS are read-only.
+        hdfs_configuration->setReadOnly();
+    }
+#endif
+
+#if USE_AWS_S3
+    /// Amazon S3 Tables rejects user-defined object metadata (`x-amz-meta-*`) in its data buckets with
+    /// `S3TablesUnsupportedHeader`, so don't stamp the idempotency id on the objects written into its tables.
+    /// An explicit `s3_use_idempotency_id` in the query settings still takes precedence on write.
+    if (catalog->getCatalogType() == DatabaseDataLakeCatalogType::S3_TABLES)
+    {
+        if (auto * s3_configuration = dynamic_cast<StorageS3Configuration *>(configuration.get()))
+            s3_configuration->s3_settings->request_settings[S3RequestSetting::use_idempotency_id] = false;
+    }
+#endif
+
+    /// When we applied static credentials from database settings, they are authoritative:
+    /// do not let a catalog-vended refresh callback (e.g. Unity/REST `requestCredentials`)
+    /// silently re-fetch credentials and override them. The same holds when the user disabled
+    /// `vended_credentials` and no static credentials were applied (e.g. relying on default or
+    /// environment S3 auth): the object storage layer invokes the refresh callback after an
+    /// auth error, so a catalog-vended callback would silently fall back to vended credentials
+    /// and defeat the setting. Provider-chain refresh callbacks (e.g. Glue STS/role) are not
+    /// credential vending, so they remain active regardless of the `vended_credentials` setting
+    /// to keep refreshing temporary credentials on long reads.
+    DataLake::ICatalog::CredentialsRefreshCallback credentials_refresh_callback;
+    if (!engine_args.static_credentials_applied
+        && (settings[DatabaseDataLakeSetting::vended_credentials].value || catalogManagesProviderChain(*catalog)))
+        credentials_refresh_callback = catalog->getCredentialsConfigurationCallback(storage_id, table_metadata);
+
+    return {configuration, context_copy, std::move(credentials_refresh_callback)};
+}
+
 StoragePtr DatabaseDataLake::tryGetTableImpl(
-    const String & name, ContextPtr context_, bool lightweight, bool ignore_if_not_iceberg, bool use_stateful_tables, bool allow_cluster_storage) const
+    const String & name, ContextPtr context_, bool lightweight, bool ignore_if_not_iceberg, bool use_stateful_tables) const
 {
     auto parsed = DataLake::tryParseTableName(name);
     if (!parsed)
@@ -1505,54 +1613,20 @@ StoragePtr DatabaseDataLake::tryGetTableImpl(
     if (ignore_if_not_iceberg && !table_metadata.isDefaultReadableTable())
         return nullptr;
 
-    return createTableFromMetadata(
-        name, context_, table_metadata, catalog, settings_version, lightweight, ignore_if_not_iceberg, use_stateful_tables, allow_cluster_storage);
-}
-
-StoragePtr DatabaseDataLake::createTableFromMetadata(
-    const String & name, ContextPtr context_, const DataLake::TableMetadata & table_metadata,
-    const std::shared_ptr<DataLake::ICatalog> & catalog,
-    const MultiVersion<DatabaseDataLakeSettings>::Version & settings_version,
-    bool lightweight, bool ignore_if_not_iceberg, bool use_stateful_tables, bool allow_cluster_storage) const
-{
-    const DatabaseDataLakeSettings & settings = *settings_version;
-    const bool with_vended_credentials = settings[DatabaseDataLakeSetting::vended_credentials].value;
-
     if (!lightweight && !table_metadata.isDefaultReadableTable())
     {
         throw Exception::createRuntime(ErrorCodes::DATALAKE_DATABASE_ERROR, table_metadata.getReasonWhyTableIsUnreadable());
     }
 
     auto table_engine_args = buildTableEngineArgs(settings, *catalog, table_metadata, lightweight);
-    ASTs & args = table_engine_args.args;
     const auto storage_type = table_engine_args.storage_type;
-    const bool static_credentials_applied = table_engine_args.static_credentials_applied;
 
     const auto columns = ColumnsDescription(getTableSchema(*catalog, table_metadata, settings));
 
-    const bool catalog_manages_provider_chain = catalogManagesProviderChain(*catalog);
-
-    const auto table_endpoint = args[0]->as<ASTLiteral>()->value.safeGet<String>();
+    const auto table_endpoint = table_engine_args.args[0]->as<ASTLiteral>()->value.safeGet<String>();
     LOG_TEST(log, "Using table endpoint: {}", table_endpoint);
 
-    auto storage_settings = std::make_shared<DataLakeStorageSettings>();
-    storage_settings->loadFromSettingsChanges(settings.allChanged());
-    /// Temporary metadata access must not start fetching manifests in the background.
-    if (!allow_cluster_storage)
-        (*storage_settings)[DataLakeStorageSetting::iceberg_metadata_async_prefetch_period_ms] = 0;
-
-    String explicit_metadata_location;
-    if (auto table_specific_properties = table_metadata.getDataLakeSpecificProperties();
-        table_specific_properties.has_value())
-    {
-        auto metadata_location = table_specific_properties->iceberg_metadata_file_location;
-        if (!metadata_location.empty())
-        {
-            metadata_location = table_metadata.getMetadataLocation(metadata_location);
-            (*storage_settings)[DB::DataLakeStorageSetting::iceberg_metadata_file_path] = metadata_location;
-            explicit_metadata_location = metadata_location;
-        }
-    }
+    auto [storage_settings, explicit_metadata_location] = getTableStorageSettings(settings, table_metadata);
 
     const auto catalog_uuid = table_metadata.getTableUUID();
     const UUID table_uuid = catalog_uuid ? parseFromString<UUID>(*catalog_uuid) : UUIDHelpers::Nil;
@@ -1560,7 +1634,7 @@ StoragePtr DatabaseDataLake::createTableFromMetadata(
     const auto & query_settings = context_->getSettingsRef();
 
     const auto parallel_replicas_cluster_name = query_settings[Setting::cluster_for_parallel_replicas].toString();
-    const auto can_use_parallel_replicas = allow_cluster_storage && context_->canReplaceClusterEngineWithClusterVariant();
+    const auto can_use_parallel_replicas = context_->canReplaceClusterEngineWithClusterVariant();
 
     const auto is_secondary_query = context_->getClientInfo().query_kind == ClientInfo::QueryKind::SECONDARY_QUERY;
 
@@ -1591,87 +1665,12 @@ StoragePtr DatabaseDataLake::createTableFromMetadata(
         }
         evictStatefulTable(name);
     }
-    /// A table on a `disk` is authorized for it by `DataLakeConfiguration::fromDisk`, but the configuration selection
-    /// and the conversion of the location below already read the disk, and the latter reports its bucket and key
-    /// prefix in an error. So do the same checks first, so that a caller who may not use the disk learns nothing of it.
-    if (const auto & disk_setting = (*storage_settings)[DataLakeStorageSetting::disk]; disk_setting.changed)
-    {
-        if (!Context::getGlobalContextInstance()->getAllowedDisksForTableEngines().contains(disk_setting.value))
-            throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                "Disk '{}' is not allowed for usage in storage engines. The list of allowed disks is defined by server setting "
-                "`allowed_disks_for_table_engines`", disk_setting.value);
-        /// The context `fromDisk` gets: see `context_copy` below.
-        const ContextPtr disk_check_context = want_stateful ? Context::getGlobalContextInstance() : context_;
-        DiskFromAST::ensureDiskIsAllowed(
-            disk_check_context->getDisk(disk_setting.value), disk_check_context, /* check_remote_hosts */ true);
-    }
 
-    const auto configuration = getConfiguration(storage_type, storage_settings, catalog->getTableFormat(table_metadata));
-
-#if USE_AWS_S3 && USE_GOOGLE_CLOUD
-    /// The native GCS configuration is only selected for a `disk` (see `getConfiguration`). It takes the
-    /// endpoint and the credentials from the disk, so its only argument is the table path relative to the disk.
-    if (configuration->getType() == ObjectStorageType::GCS)
-        args = ASTs{make_intrusive<ASTLiteral>(
-            getGCSDiskRelativeTableLocation(table_endpoint, (*storage_settings)[DataLakeStorageSetting::disk].value))};
-#endif
-
-    /// HACK: Hacky-hack to enable lazy load
-    ContextMutablePtr context_copy = Context::createCopy(want_stateful ? Context::getGlobalContextInstance() : context_);
-    Settings settings_copy = context_copy->getSettingsCopy();
-    settings_copy[Setting::use_hive_partitioning] = false;
-    settings_copy[Setting::iceberg_list_only_v_prefixed_metadata_files] = false;
-    context_copy->setSettings(settings_copy);
-
-    applyCatalogSpecificConfiguration(*configuration);
-
-    /// with_table_structure = false: because there will be
-    /// no table structure in table definition AST.
-    StorageObjectStorageConfiguration::initialize(*configuration, args, context_copy, /* with_table_structure */false);
-
-#if USE_HDFS
-    if (auto * hdfs_configuration = dynamic_cast<StorageHDFSConfiguration *>(configuration.get()))
-    {
-        /// HDFS is read with the server's own identity, so require the same `READ ON HDFS` grant as `icebergHDFS`,
-        /// matched against the same URI: the HDFS authority, without the path.
-        context_->getAccess()->checkAccessWithFilter(
-            AccessType::READ,
-            toStringSource(AccessTypeObjects::Source::HDFS),
-            ITableFunction::normalizeURIForAccessCheck(String(hdfs_configuration->getRawURI())));
-        /// Writes reach HDFS through many entrypoints (`INSERT` and its cluster variant, `ALTER`, `OPTIMIZE`, `DROP`...) and
-        /// would use the server's own identity, so rather than authorizing each, catalog tables on HDFS are read-only.
-        hdfs_configuration->setReadOnly();
-    }
-#endif
-
-#if USE_AWS_S3
-    /// Amazon S3 Tables rejects user-defined object metadata (`x-amz-meta-*`) in its data buckets with
-    /// `S3TablesUnsupportedHeader`, so don't stamp the idempotency id on the objects written into its tables.
-    /// An explicit `s3_use_idempotency_id` in the query settings still takes precedence on write.
-    if (catalog->getCatalogType() == DatabaseDataLakeCatalogType::S3_TABLES)
-    {
-        if (auto * s3_configuration = dynamic_cast<StorageS3Configuration *>(configuration.get()))
-            s3_configuration->s3_settings->request_settings[S3RequestSetting::use_idempotency_id] = false;
-    }
-#endif
-
-    /// When we applied static credentials from database settings, they are authoritative:
-    /// do not let a catalog-vended refresh callback (e.g. Unity/REST `requestCredentials`)
-    /// silently re-fetch credentials and override them. The same holds when the user disabled
-    /// `vended_credentials` and no static credentials were applied (e.g. relying on default or
-    /// environment S3 auth): the object storage layer invokes the refresh callback after an
-    /// auth error, so a catalog-vended callback would silently fall back to vended credentials
-    /// and defeat the setting. Provider-chain refresh callbacks (e.g. Glue STS/role) are not
-    /// credential vending, so they remain active regardless of the `vended_credentials` setting
-    /// to keep refreshing temporary credentials on long reads.
-    auto get_credentials_refresh_callback = [&](const StorageID & storage_id) -> DataLake::ICatalog::CredentialsRefreshCallback
-    {
-        if (static_credentials_applied)
-            return std::nullopt;
-        if (!with_vended_credentials && !catalog_manages_provider_chain)
-            return std::nullopt;
-        return catalog->getCredentialsConfigurationCallback(storage_id, table_metadata);
-    };
+    auto prepared = prepareTableConfiguration(
+        StorageID(getDatabaseName(), name, table_uuid), table_metadata, catalog, settings,
+        std::move(table_engine_args), storage_settings, want_stateful ? Context::getGlobalContextInstance() : context_);
+    const auto & configuration = prepared.configuration;
+    const auto & context_copy = prepared.context;
 
     if (can_use_parallel_replicas && !is_secondary_query && !context_->isSQLSecurityOverriddenBody())
     {
@@ -1679,7 +1678,7 @@ StoragePtr DatabaseDataLake::createTableFromMetadata(
         auto storage_cluster = std::make_shared<StorageObjectStorageCluster>(
             parallel_replicas_cluster_name,
             configuration,
-            configuration->createObjectStorage(context_copy, /* is_readonly */ false, get_credentials_refresh_callback(storage_id)),
+            configuration->createObjectStorage(context_copy, /* is_readonly */ false, prepared.credentials_refresh_callback),
             storage_id,
             columns,
             ConstraintsDescription{},
@@ -1709,7 +1708,7 @@ StoragePtr DatabaseDataLake::createTableFromMetadata(
 
     auto result_storage = std::make_shared<StorageObjectStorage>(
         configuration,
-        configuration->createObjectStorage(context_copy, /* is_readonly */ false, get_credentials_refresh_callback(StorageID(getDatabaseName(), name, table_uuid))),
+        configuration->createObjectStorage(context_copy, /* is_readonly */ false, prepared.credentials_refresh_callback),
         context_copy,
         StorageID(getDatabaseName(), name, table_uuid),
         /* columns */columns,
@@ -2184,13 +2183,26 @@ void DatabaseDataLake::applySettingsChanges(const SettingsChanges & settings_cha
         shutdownStatefulTables();
 }
 
-std::shared_ptr<IcebergMetadata> DatabaseDataLake::getIcebergMetadata(const StoragePtr & table, ContextPtr context_) const
+std::shared_ptr<IcebergMetadata> DatabaseDataLake::getIcebergMetadata(
+    const String & name, ContextPtr context_, const DataLake::TableMetadata & table_metadata,
+    const std::shared_ptr<DataLake::ICatalog> & catalog, const DatabaseDataLakeSettings & settings) const
 {
-    const auto name = table->getStorageID().getFullTableName();
-    auto object_storage_table = castStorage<StorageObjectStorage>(table, DeferredTable::Skip);
-    if (!object_storage_table)
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "Expected object storage for table `{}`", name);
-    auto metadata = std::dynamic_pointer_cast<IcebergMetadata>(object_storage_table->getExternalMetadata(context_));
+    auto storage_settings = getTableStorageSettings(settings, table_metadata).first;
+    /// Reading a definition must not schedule background metadata prefetch.
+    (*storage_settings)[DataLakeStorageSetting::iceberg_metadata_async_prefetch_period_ms] = 0;
+    auto engine_args = buildTableEngineArgs(settings, *catalog, table_metadata, /* lightweight */ false);
+    const auto catalog_uuid = table_metadata.getTableUUID();
+    const UUID table_uuid = catalog_uuid ? parseFromString<UUID>(*catalog_uuid) : UUIDHelpers::Nil;
+    auto prepared = prepareTableConfiguration(
+        StorageID(getDatabaseName(), name, table_uuid), table_metadata, catalog, settings,
+        std::move(engine_args), std::move(storage_settings), context_);
+
+    prepared.configuration->check(prepared.context);
+    auto object_storage = prepared.configuration->createObjectStorage(
+        prepared.context, /* is_readonly */ true, prepared.credentials_refresh_callback);
+    /// Keep the configuration's storage refresh and local-path authorization checks.
+    prepared.configuration->update(object_storage, prepared.context);
+    auto metadata = std::dynamic_pointer_cast<IcebergMetadata>(prepared.configuration->getExternalMetadata());
     if (!metadata)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Expected Iceberg metadata for table `{}`", name);
     return metadata;
@@ -2273,10 +2285,7 @@ ASTPtr DatabaseDataLake::getCreateTableQueryImpl(
                 return IcebergMetadata::getCurrentTableDefinition(
                     properties->iceberg_metadata, context_, settings[DatabaseDataLakeSetting::iceberg_timezone_for_timestamptz]);
 
-            auto table = createTableFromMetadata(
-                name, context_, table_metadata, catalog, settings_version,
-                /* lightweight */ false, /* ignore_if_not_iceberg */ false, /* use_stateful_tables */ false, /* allow_cluster_storage */ false);
-            return getIcebergMetadata(table, context_)->getCurrentTableDefinition(context_);
+            return getIcebergMetadata(name, context_, table_metadata, catalog, settings)->getCurrentTableDefinition(context_);
         }();
         columns = std::move(definition.columns);
         if (definition.keys_representable)

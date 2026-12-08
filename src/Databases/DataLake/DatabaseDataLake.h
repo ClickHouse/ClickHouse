@@ -193,6 +193,19 @@ private:
         const DataLake::TableMetadata & table_metadata,
         bool lightweight) const;
 
+    struct PreparedTableConfiguration
+    {
+        StorageObjectStorageConfigurationPtr configuration;
+        ContextMutablePtr context;
+        DataLake::ICatalog::CredentialsRefreshCallback credentials_refresh_callback;
+    };
+
+    /// Common configuration and authorization for table reads and metadata access.
+    PreparedTableConfiguration prepareTableConfiguration(
+        const StorageID & storage_id, const DataLake::TableMetadata & table_metadata,
+        const std::shared_ptr<DataLake::ICatalog> & catalog, const DatabaseDataLakeSettings & settings,
+        TableEngineArgs engine_args, DataLakeStorageSettingsPtr storage_settings, ContextPtr context) const;
+
     std::optional<DataLake::TableMetadata> tryGetNewTableMetadata(
         const DatabaseDataLakeSettings & settings,
         const DataLake::ICatalog & catalog,
@@ -224,16 +237,12 @@ private:
     /// Can return nullptr in case of *expected* issues with response from catalog. Sometimes
     /// catalogs can produce completely unexpected responses. In such cases this function may throw.
     StoragePtr tryGetTableImpl(
-        const String & name, ContextPtr context, bool lightweight, bool ignore_if_not_iceberg, bool use_stateful_tables = true, bool allow_cluster_storage = true) const;
+        const String & name, ContextPtr context, bool lightweight, bool ignore_if_not_iceberg, bool use_stateful_tables = true) const;
 
-    /// Builds storage from an already resolved catalog response without looking up the table again.
-    StoragePtr createTableFromMetadata(
+    /// Opens metadata from an already resolved catalog response without constructing table storage.
+    std::shared_ptr<IcebergMetadata> getIcebergMetadata(
         const String & name, ContextPtr context, const DataLake::TableMetadata & table_metadata,
-        const std::shared_ptr<DataLake::ICatalog> & catalog,
-        const MultiVersion<DatabaseDataLakeSettings>::Version & settings_version,
-        bool lightweight, bool ignore_if_not_iceberg, bool use_stateful_tables, bool allow_cluster_storage) const;
-
-    std::shared_ptr<IcebergMetadata> getIcebergMetadata(const StoragePtr & table, ContextPtr context) const;
+        const std::shared_ptr<DataLake::ICatalog> & catalog, const DatabaseDataLakeSettings & settings) const;
 
     void evictStatefulTable(const String & name) const;
 
