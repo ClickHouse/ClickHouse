@@ -730,6 +730,8 @@ void registerStorageSQLite(StorageFactory & factory)
                 continue;
             engine_args[i] = evaluateConstantExpressionOrIdentifierAsLiteral(engine_args[i], args.getLocalContext());
         }
+        if (maybe_query && isNewTableDefinition(args))
+            storeQueryFunctionArgument(engine_args[1], *maybe_query);
 
         const auto database_path = checkAndGetLiteralArgument<String>(engine_args[0], "database_path");
         TableNameOrQuery table_or_query = maybe_query

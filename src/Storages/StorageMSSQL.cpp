@@ -28,6 +28,7 @@
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
+#include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTSubquery.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/SourceStepWithFilter.h>
@@ -1048,7 +1049,8 @@ MSSQL::ConnectionPoolPtr StorageMSSQL::createConnectionPool(const Configuration 
 }
 
 StorageMSSQL::Configuration StorageMSSQL::getConfiguration(
-    ASTs engine_args, ContextPtr context, MSSQLSettings & settings, const StorageID * table_id, const ASTSetQuery * settings_ast)
+    ASTs engine_args, ContextPtr context, MSSQLSettings & settings, const StorageID * table_id, const ASTSetQuery * settings_ast,
+    ASTs * definition_args)
 {
     Configuration configuration;
 
@@ -1107,7 +1109,11 @@ StorageMSSQL::Configuration StorageMSSQL::getConfiguration(
             if (i == 2 && query)
                 continue;
             engine_args[i] = evaluateConstantExpressionOrIdentifierAsLiteral(engine_args[i], context);
+            if (definition_args && !(*definition_args)[i]->as<ASTLiteral>() && !(*definition_args)[i]->as<ASTIdentifier>())
+                (*definition_args)[i] = engine_args[i];
         }
+        if (definition_args && query)
+            storeQueryFunctionArgument((*definition_args)[2], *query);
 
         const auto address = parseAddress(checkAndGetLiteralArgument<String>(engine_args[0], "host:port"), 1433);
         configuration.host = address.first;
@@ -1148,7 +1154,8 @@ void registerStorageMSSQL(StorageFactory & factory)
         /// The settings in the `SETTINGS` clause take precedence over those of a named collection.
         MSSQLSettings settings;
         auto configuration = StorageMSSQL::getConfiguration(
-            args.engine_args, args.getLocalContext(), settings, &args.table_id, args.storage_def->settings);
+            args.engine_args, args.getLocalContext(), settings, &args.table_id, args.storage_def->settings,
+            isNewTableDefinition(args) ? &args.engine_args : nullptr);
         settings.loadFromQuery(*args.storage_def);
 
         return std::make_shared<StorageMSSQL>(

@@ -14,7 +14,9 @@
 #include <Interpreters/InterpreterInsertQuery.h>
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Parsers/ASTCreateQuery.h>
+#include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTInsertQuery.h>
+#include <Parsers/ASTLiteral.h>
 #include <Processors/Executors/CompletedPipelineExecutor.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/ReadFromStreamLikeEngine.h>
@@ -1061,6 +1063,14 @@ void registerStorageFileLog(StorageFactory & factory)
 
         auto path = checkAndGetLiteralArgument<String>(path_ast, "path");
         auto format = checkAndGetLiteralArgument<String>(format_ast, "format");
+
+        if (isNewTableDefinition(args))
+        {
+            if (!engine_args[0]->as<ASTLiteral>() && !engine_args[0]->as<ASTIdentifier>())
+                engine_args[0] = path_ast;
+            if (!engine_args[1]->as<ASTLiteral>() && !engine_args[1]->as<ASTIdentifier>())
+                engine_args[1] = format_ast;
+        }
 
         return std::make_shared<StorageFileLog>(
             args.table_id,

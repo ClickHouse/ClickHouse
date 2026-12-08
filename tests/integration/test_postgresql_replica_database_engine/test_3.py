@@ -1395,6 +1395,80 @@ def test_single_table_engine_with_non_default_schema(started_cluster):
     instance.query(f"DROP TABLE {table} SYNC")
 
 
+def test_single_table_engine_stores_expression_arguments(started_cluster):
+    # A new table stores the value of an expression argument, because ATTACH and a restart load the stored definition.
+    table = "expression_arguments"
+    pg_manager.create_postgres_table(table)
+    instance.query(
+        f"INSERT INTO postgres_database.{table} SELECT number, number from numbers(0, 50)"
+    )
+
+    instance.query(f"DROP TABLE IF EXISTS {table} SYNC")
+    instance.query(
+        f"""
+        SET enable_materialized_postgresql_table=1;
+        CREATE TABLE {table} (key Int32, value Int32)
+        ENGINE=MaterializedPostgreSQL('{started_cluster.postgres_ip}:{started_cluster.postgres_port}', 'postgres_database', concat('', '{table}'), 'postgres', '{pg_pass}', sslmode = concat('dis', 'able'))
+        ORDER BY key
+        """
+    )
+    create_query = instance.query(f"SHOW CREATE TABLE {table} FORMAT TSVRaw")
+    assert f"'postgres_database', '{table}', 'postgres'" in create_query, create_query
+    assert "sslmode = 'disable'" in create_query, create_query
+    assert "concat(" not in create_query, create_query
+
+    check_tables_are_synchronized(
+        instance,
+        table,
+        postgres_database=pg_manager.get_default_database(),
+        materialized_database="default",
+    )
+    assert 50 == int(instance.query(f"SELECT count() FROM {table}"))
+
+    instance.query(f"DETACH TABLE {table}")
+    instance.query(f"ATTACH TABLE {table}")
+    instance.query(
+        f"INSERT INTO postgres_database.{table} SELECT number, number from numbers(50, 50)"
+    )
+    check_tables_are_synchronized(
+        instance,
+        table,
+        postgres_database=pg_manager.get_default_database(),
+        materialized_database="default",
+    )
+    assert 100 == int(instance.query(f"SELECT count() FROM {table}"))
+    instance.query(f"DROP TABLE {table} SYNC")
+
+    # The overrides of a named collection are stored as values too.
+    table = "expression_args_nc"
+    pg_manager.create_postgres_table(table)
+    instance.query(
+        f"INSERT INTO postgres_database.{table} SELECT number, number from numbers(0, 50)"
+    )
+
+    instance.query(f"DROP TABLE IF EXISTS {table} SYNC")
+    instance.query(
+        f"""
+        SET enable_materialized_postgresql_table=1;
+        CREATE TABLE {table} (key Int32, value Int32)
+        ENGINE=MaterializedPostgreSQL(postgres1, table = concat('', '{table}'))
+        ORDER BY key
+        """
+    )
+    create_query = instance.query(f"SHOW CREATE TABLE {table} FORMAT TSVRaw")
+    assert f"`table` = '{table}'" in create_query, create_query
+    assert "concat(" not in create_query, create_query
+
+    check_tables_are_synchronized(
+        instance,
+        table,
+        postgres_database=pg_manager.get_default_database(),
+        materialized_database="default",
+    )
+    assert 50 == int(instance.query(f"SELECT count() FROM {table}"))
+    instance.query(f"DROP TABLE {table} SYNC")
+
+
 def test_two_schemas_same_table_name_single_storage(started_cluster):
     # Regression for the publication/slot collision uncovered while fixing
     # https://github.com/ClickHouse/ClickHouse/issues/59950: two standalone

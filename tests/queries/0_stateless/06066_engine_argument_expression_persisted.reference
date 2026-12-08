@@ -1,0 +1,11 @@
+create	1
+attach	1
+t_filelog	FileLog(\'logs_a\', \'CSV\')
+t_mssql	MSSQL(\'127.0.0.1:1433\', \'d\', \'a\', \'u\', \'[HIDDEN]\')
+t_mssql_identifier	MSSQL(\'127.0.0.1:1433\', d, a, \'u\', \'[HIDDEN]\')
+t_mssql_query	MSSQL(\'127.0.0.1:1433\', \'d\', query(\'SELECT x FROM a\'), \'u\', \'[HIDDEN]\')
+t_sqlite_query	SQLite(\'<db>\', query(\'SELECT x FROM a\'))
+t_sqlite_subquery	SQLite(\'<db>\', (SELECT x FROM a))
+t_ytsaurus	YTsaurus(\'http://localhost:8000\', \'//tmp/a\', \'[HIDDEN]\')
+CREATE VIEW default.v_ytsaurus (`x` UInt8) AS SELECT * FROM ytsaurus(\'http://localhost:8000\', if(getSetting(\'use_hive_partitioning\'), \'//tmp/a\', \'//tmp/b\'), \'[HIDDEN]\', \'x UInt8\')
+secrets shown	0

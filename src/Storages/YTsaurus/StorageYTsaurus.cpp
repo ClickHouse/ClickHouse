@@ -6,6 +6,7 @@
 #include <DataTypes/DataTypeString.h>
 #include <Interpreters/Context.h>
 #include <Parsers/ASTIdentifier.h>
+#include <Parsers/ASTLiteral.h>
 #include <Storages/StorageFactory.h>
 #include <Storages/YTsaurus/StorageYTsaurus.h>
 #include <Storages/checkAndGetLiteralArgument.h>
@@ -136,7 +137,8 @@ YTsaurusStorageConfiguration StorageYTsaurus::processNamedCollectionResult(
     return configuration;
 }
 
-YTsaurusStorageConfiguration StorageYTsaurus::getConfiguration(ASTs engine_args, const YTsaurusSettings & settings, ContextPtr context, const StorageID * table_id)
+YTsaurusStorageConfiguration StorageYTsaurus::getConfiguration(
+    ASTs engine_args, const YTsaurusSettings & settings, ContextPtr context, const StorageID * table_id, ASTs * definition_args)
 {
     if (auto named_collection = tryGetNamedCollectionWithOverrides(engine_args, context, true, nullptr, table_id))
     {
@@ -145,9 +147,11 @@ YTsaurusStorageConfiguration StorageYTsaurus::getConfiguration(ASTs engine_args,
     YTsaurusStorageConfiguration configuration{.settings = settings};
     if (engine_args.size() == 3)
     {
-        for (auto & engine_arg : engine_args)
+        for (size_t i = 0; i < engine_args.size(); ++i)
         {
-            engine_arg = evaluateConstantExpressionOrIdentifierAsLiteral(engine_arg, context);
+            engine_args[i] = evaluateConstantExpressionOrIdentifierAsLiteral(engine_args[i], context);
+            if (definition_args && !(*definition_args)[i]->as<ASTLiteral>() && !(*definition_args)[i]->as<ASTIdentifier>())
+                (*definition_args)[i] = engine_args[i];
         }
         boost::split(configuration.http_proxy_urls, checkAndGetLiteralArgument<String>(engine_args[0], "http_proxy_urls"), [](char c) { return c == '|'; });
         configuration.cypress_path = checkAndGetLiteralArgument<String>(engine_args[1], "cypress_path");
@@ -169,7 +173,8 @@ void registerStorageYTsaurus(StorageFactory & factory)
             throw Exception(ErrorCodes::UNKNOWN_STORAGE, "Table engine YTsaurus is experimental. "
                 "Set `enable_ytsaurus_table_engine` setting to enable it");
         auto configuration = StorageYTsaurus::getConfiguration(
-            args.engine_args, YTsaurusSettings::createFromQuery(*args.storage_def), args.getLocalContext(), &args.table_id);
+            args.engine_args, YTsaurusSettings::createFromQuery(*args.storage_def), args.getLocalContext(), &args.table_id,
+            isNewTableDefinition(args) ? &args.engine_args : nullptr);
         /// Skipped for a stored definition so that a forbidden header does not block server startup;
         /// the client still checks it.
         if (!isReplayedTableDefinition(args.mode, args.query, args.getLocalContext()))

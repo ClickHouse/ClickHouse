@@ -63,8 +63,10 @@ public:
 
     /// Parses the arguments of the table engine or of the table function, either the positional ones or a named collection.
     /// The settings that a named collection has are put into `settings`.
+    /// `definition_args`: the arguments in the definition of a new table, where an expression is replaced by the literal it evaluated to.
     static Configuration getConfiguration(
-        ASTs engine_args, ContextPtr context, MSSQLSettings & settings, const StorageID * table_id = nullptr, const ASTSetQuery * settings_ast = nullptr);
+        ASTs engine_args, ContextPtr context, MSSQLSettings & settings, const StorageID * table_id = nullptr, const ASTSetQuery * settings_ast = nullptr,
+        ASTs * definition_args = nullptr);
 
     static MSSQL::ConnectionPoolPtr createConnectionPool(const Configuration & configuration, const MSSQLSettings & settings);
 

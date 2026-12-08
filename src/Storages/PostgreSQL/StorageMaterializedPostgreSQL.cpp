@@ -741,7 +741,8 @@ void registerStorageMaterializedPostgreSQL(StorageFactory & factory)
         /// so the `postgresql_*` pool settings are rejected instead of being silently ignored.
         auto configuration = StoragePostgreSQL::getConfiguration(
             args.engine_args, args.getContext(), /*storage_settings=*/ nullptr,
-            globCaller("Table engine 'MaterializedPostgreSQL'"));
+            globCaller("Table engine 'MaterializedPostgreSQL'"), &args.table_id, /*settings=*/ nullptr,
+            isNewTableDefinition(args) ? &args.engine_args : nullptr);
 
         /// A named collection may specify the endpoint as `addresses_expr`, which fills only
         /// `configuration.addresses` and leaves `host` / `port` empty, while the connection string
