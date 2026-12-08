@@ -48,3 +48,13 @@ SELECT s, isNull(s), `s.extra`, k FROM format(ProtobufSingle, 's Nullable(String
 SELECT s, isNull(s), `s.note`, k FROM format(ProtobufSingle, 's LowCardinality(Nullable(String)), `s.note` LowCardinality(String), k Int32', '\x0a\x00\x10\x01');
 SELECT s, isNull(s), `s.extra`, k FROM format(ProtobufSingle, 's LowCardinality(Nullable(String)), `s.extra` Int32, k Int32', '\x0a\x02\x10\x05\x10\x01');
 SELECT s, isNull(s), `s.foo.x`, k FROM format(ProtobufSingle, 's LowCardinality(Nullable(String)), `s.foo.x` Nullable(String), k Int32', '\x0a\x00\x10\x01');
+
+-- A parent message that occurs twice is merged, so a wrapper in its later occurrence is present.
+SET format_schema = 'syntax = "proto3"; package google.protobuf; message StringValue { string value = 1; } message Int32Value { int32 value = 1; } message N { StringValue s = 1; Int32Value i = 2; } message W3 { N n = 1; int32 k = 2; }';
+SET format_schema_message_name = 'W3';
+SELECT `n.s`, isNull(`n.s`), k FROM format(ProtobufSingle, '`n.s` LowCardinality(Nullable(String)), k Int32', '\x0a\x00\x0a\x02\x0a\x00\x10\x01');
+SELECT `n.i`, isNull(`n.i`), k FROM format(ProtobufSingle, '`n.i` LowCardinality(Nullable(Int32)), k Int32', '\x0a\x00\x0a\x02\x12\x00\x10\x01');
+SELECT `n.s`, isNull(`n.s`), k FROM format(ProtobufSingle, '`n.s` LowCardinality(Nullable(String)), k Int32', '\x0a\x05\x0a\x03\x0a\x01\x61\x0a\x02\x0a\x00\x10\x01');
+SELECT `n.s`, isNull(`n.s`), k FROM format(ProtobufSingle, '`n.s` LowCardinality(Nullable(String)), k Int32', '\x0a\x02\x0a\x00\x0a\x00\x10\x01');
+SELECT `n.s`, isNull(`n.s`), k FROM format(ProtobufSingle, '`n.s` LowCardinality(Nullable(String)), k Int32', '\x0a\x00\x0a\x00\x10\x01');
+SELECT `n.s`, isNull(`n.s`), k FROM format(Protobuf, '`n.s` LowCardinality(Nullable(String)), k Int32', '\x08\x0a\x00\x0a\x02\x0a\x00\x10\x01\x04\x0a\x00\x10\x02\x08\x0a\x00\x0a\x02\x0a\x00\x10\x03') ORDER BY k;

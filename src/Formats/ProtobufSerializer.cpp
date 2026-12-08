@@ -2549,7 +2549,12 @@ namespace
         {
             auto & column_lc = assert_cast<ColumnLowCardinality &>(borrowColumnRef(column));
             if (row_num < column_lc.size())
-                return;
+            {
+                /// NULL here means an earlier occurrence of the parent message did not have the wrapper.
+                if (row_num != column_lc.size() - 1 || !column_lc.isNullAt(row_num))
+                    return;
+                column_lc.popBack(1);
+            }
 
             if (!empty_wrapper_value_column)
             {
