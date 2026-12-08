@@ -1135,8 +1135,8 @@ void SchemaConverter::processSubtreeTuple(TraversalNode & node)
     /// levels nested below the innermost array count: a Nullable level at or before it is the
     /// optional wrapper of a LIST/MAP, whose nulls are normalized to empty collections by
     /// processRepDefLevelsForArray and never reach the inner tuple null-map.
-    ///  1. REQUIRED group: always defined, so the outer Nullable is always-non-null. Restored via
-    ///     outer_type_hint (needs_cast) as an all-non-null wrapper.
+    ///  1. REQUIRED or REPEATED group: always defined, so the outer Nullable is always-non-null.
+    ///     Restored via outer_type_hint (needs_cast) as an all-non-null wrapper.
     ///  2. OPTIONAL group with an all-REQUIRED, non-array subtree: physically nullable struct. No
     ///     descendant adds a definition level, so every leaf's def-level null map equals the group
     ///     null map. We mark the leaves and the output so the assembled ColumnTuple is wrapped in
@@ -1156,7 +1156,7 @@ void SchemaConverter::processSubtreeTuple(TraversalNode & node)
     bool nullable_group = false;
     if (node.type_hint && node.type_hint->isNullable() && !has_optional_ancestor)
     {
-        if (node.element->repetition_type == parq::FieldRepetitionType::REQUIRED)
+        if (!group_is_optional)
             node.type_hint = assert_cast<const DataTypeNullable &>(*node.type_hint).getNestedType();
         else if (group_is_optional && tupleSubtreeIsAllRequired(file_metadata.schema, schema_idx - 1))
         {
