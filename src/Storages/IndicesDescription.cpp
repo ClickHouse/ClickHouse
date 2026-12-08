@@ -581,11 +581,15 @@ void IndexDescription::initExpressionInfo(ASTPtr index_expression, const Columns
 
     expression_list_ast = expr_list->clone();
 
-    expression = analyzeExpressionToActions(
+    /// Analyse with the same `TreeRewriter` + `ExpressionAnalyzer` pipeline that the
+    /// partial-index `selected_rows_expression` (and the part writer) uses below, so the
+    /// index types and the analysed expression names stay consistent. User defined
+    /// functions are already expanded in the definition AST, and invalid expressions are
+    /// rejected via `validate_expressions` before this call.
+    auto syntax = TreeRewriter(context).analyze(
         expr_list,
-        columns.get(GetColumnsOptions(GetColumnsOptions::AllPhysical).withSubcolumns()),
-        context,
-        true);
+        columns.get(GetColumnsOptions(GetColumnsOptions::AllPhysical).withSubcolumns()));
+    expression = ExpressionAnalyzer(expr_list, syntax, context).getActions(true);
 
     sample_block = expression->getSampleBlock();
 }
