@@ -227,12 +227,16 @@ bool MergeTreeLeaderElection::isLeader() const
     /// — the remote lease is valid for that long, so commits issued by the callback are
     /// still backed by a legitimate lease. Beyond `session_timeout_ms`, another node may
     /// have legitimately taken over and commits must fail.
-    auto elapsed = std::chrono::steady_clock::now() - last_renewal_time.load(std::memory_order_acquire);
-    auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count();
-    UInt64 threshold_ms = in_takeover_sync.load(std::memory_order_acquire)
+    return std::chrono::steady_clock::now() < leaseValidUntil();
+}
+
+std::chrono::steady_clock::time_point MergeTreeLeaderElection::leaseValidUntil() const
+{
+    /// See `isLeader` for the two thresholds.
+    const UInt64 threshold_ms = in_takeover_sync.load(std::memory_order_acquire)
         ? session_timeout_ms
         : heartbeat_interval_ms * 2;
-    return static_cast<UInt64>(elapsed_ms) < threshold_ms;
+    return last_renewal_time.load(std::memory_order_acquire) + std::chrono::milliseconds(threshold_ms);
 }
 
 MergeTreeLeaderElection::TakeoverSyncScope::TakeoverSyncScope(MergeTreeLeaderElection & election_)
@@ -882,12 +886,19 @@ UInt64 MergeTreeLeaderElection::waitForMovedPartsGenerationInLease(UInt64 genera
     /// The heartbeat task writes the lease, and it notifies after every write and after every change of the state
     /// to `Follower` (`wakeWaitersForLeaseRecords`). A node that is still the leader writes the lease again
     /// within `heartbeat_interval`, or stops being the leader.
-    lease_record_written.wait(lock, [&]
+    auto must_stop_waiting = [&]
     {
         return moved_parts_generation_in_lease >= generation
             || stopped.load(std::memory_order_acquire)
-            || leadership_state.load(std::memory_order_acquire) == LeadershipState::Follower;
-    });
+            || !isLeader();
+    };
+
+    /// If the heartbeat task is stalled, nothing notifies, and the lease of this node stops being valid (`isLeader`)
+    /// while its state is still the state of a leader. The wait ends then, as in `waitForMutationVersionInLease`:
+    /// the caller keeps the previous copies of the moved parts, and they are let go later, by the cleanup thread
+    /// once the lease has recorded their removal, or by the loss of leadership.
+    while (!must_stop_waiting())
+        lease_record_written.wait_until(lock, leaseValidUntil());
 
     return moved_parts_generation_in_lease;
 }
@@ -946,10 +957,7 @@ bool MergeTreeLeaderElection::waitForMutationVersionInLease(UInt64 version, UInt
     /// intervals after its last write (`isLeader`), and the wait ends when it is not: the caller fails like any
     /// other write of a node with such a lease.
     while (!must_stop_waiting())
-    {
-        const auto valid_until = last_renewal_time.load(std::memory_order_acquire) + std::chrono::milliseconds(heartbeat_interval_ms * 2);
-        lease_record_written.wait_until(lock, valid_until);
-    }
+        lease_record_written.wait_until(lock, leaseValidUntil());
 
     return max_mutation_version_in_lease >= version;
 }
@@ -981,10 +989,7 @@ bool MergeTreeLeaderElection::waitForLeaseRenewalStartedAfterNow(UInt64 epoch)
     };
 
     while (!must_stop_waiting())
-    {
-        const auto valid_until = last_renewal_time.load(std::memory_order_acquire) + std::chrono::milliseconds(heartbeat_interval_ms * 2);
-        lease_record_written.wait_until(lock, valid_until);
-    }
+        lease_record_written.wait_until(lock, leaseValidUntil());
 
     /// A renewal in a later leadership epoch does not count: this node has lost the lease in between.
     return lease_renewal_requests_served >= request && leadership_epoch.load(std::memory_order_acquire) == epoch;

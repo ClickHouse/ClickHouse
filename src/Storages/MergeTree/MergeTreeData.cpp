@@ -17930,7 +17930,7 @@ MovePartsOutcome MergeTreeData::moveParts(const CurrentlyMovingPartsTaggerPtr & 
     }
 
     /// Under `leader_election` the previous copies of the moved parts are removed only after the lease has recorded it.
-    /// If an exception has skipped this, the cleanup thread does it.
+    /// If an exception has skipped this, or the lease has stopped being valid during the wait, the cleanup thread does it.
     releaseSourcesOfMovedParts(/* wait = */ true);
 
     return result;

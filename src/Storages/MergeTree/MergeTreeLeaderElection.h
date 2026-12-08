@@ -249,7 +249,8 @@ public:
     UInt64 getMovedPartsGenerationInLease() const;
 
     /// For the leader: waits until a write of the lease has recorded `generation`, or until this node stops
-    /// being the leader. Returns the number that the lease records.
+    /// being the leader, which includes a lease that is not valid anymore because the heartbeat is stalled
+    /// (`isLeader`). Returns the number that the lease records.
     UInt64 waitForMovedPartsGenerationInLease(UInt64 generation);
 
     /// For a node that is not the leader. What a write of the lease says about the removal of the previous
@@ -399,6 +400,10 @@ private:
     /// Monotonic time of the last successful lease renewal.
     /// Used to detect stalled heartbeat threads.
     std::atomic<std::chrono::steady_clock::time_point> last_renewal_time{std::chrono::steady_clock::time_point{}};
+
+    /// The time until which `isLeader` takes the lease of this node as valid, if nothing else ends its leadership
+    /// and the lease is not renewed. The waits for a write of the lease wake up at this time.
+    std::chrono::steady_clock::time_point leaseValidUntil() const;
 
     /// The ETag of the lease seen by the last successful read, and the steady time at which it was
     /// first seen. Lease expiry is judged by these, not by the persisted wall-clock `timestamp`.

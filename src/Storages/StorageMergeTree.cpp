@@ -7678,7 +7678,8 @@ void StorageMergeTree::releaseSourcesOfMovedParts(bool wait)
         return;
 
     /// A server that has stopped being the leader does not wait: the parts are dropped by the callback of the loss of
-    /// leadership, and their directories stay on the storage.
+    /// leadership, and their directories stay on the storage. Neither does a server whose lease is not valid anymore
+    /// because its heartbeat is stalled: the parts are kept here until the cleanup thread calls this again.
     const UInt64 generation_in_lease = wait
         ? leader_election_ptr->waitForMovedPartsGenerationInLease(max_generation)
         : leader_election_ptr->getMovedPartsGenerationInLease();
