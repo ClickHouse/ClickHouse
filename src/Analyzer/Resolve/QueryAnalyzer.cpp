@@ -50,6 +50,7 @@
 #include <Common/VectorWithMemoryTracking.h>
 
 #include <Core/Settings.h>
+#include <Core/Streaming/StreamColumns.h>
 
 #include <Parsers/ASTSelectQuery.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>
@@ -1094,6 +1095,14 @@ void QueryAnalyzer::convertLimitOffsetExpression(QueryTreeNodePtr & expression_n
     IdentifierResolveScope & scope)
 {
     const auto & columns = storage_snapshot->metadata->getColumns();
+
+    /// Table should not contain stream columns in schema.
+    for (const auto & table_column : columns)
+        if (isStreamColumnName(table_column.name))
+            throw Exception(ErrorCodes::ILLEGAL_STREAM,
+                "Table {} has a column '{}', which is the name of a stream column, so it cannot be read with WATERMARK",
+                storage_snapshot->storage.getStorageID().getFullNameNotQuoted(),
+                table_column.name);
 
     /// Watermark target column must exist in table.
     const auto column = columns.tryGetColumn(GetColumnsOptions::AllPhysical, watermark.time_attribute_column);
