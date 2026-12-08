@@ -2739,6 +2739,8 @@ std::optional<ASTPtr> getKeyASTFromFields(
         }
         if (sorting)
         {
+            /// NOTE: Omit Iceberg's NULL placement here; replaying this definition uses the ClickHouse defaults.
+            ///       Readers and writers preserve Iceberg's NULL placement separately in `SortDescription`.
             auto element = make_intrusive<ASTStorageOrderByElement>();
             element->direction = field->getValue<String>(f_direction) == "asc" ? 1 : -1;
             element->children.push_back(expression);
