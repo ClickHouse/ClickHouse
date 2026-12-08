@@ -370,6 +370,7 @@ namespace MergeTreeSetting
     extern const MergeTreeSettingsUInt64 max_file_name_length;
     extern const MergeTreeSettingsUInt64 max_parts_in_total;
     extern const MergeTreeSettingsUInt64 max_projections;
+    extern const MergeTreeSettingsUInt64 max_shared_typed_paths_to_store_separately_in_compact_parts;
     extern const MergeTreeSettingsUInt64 max_table_size_rows;
     extern const MergeTreeSettingsUInt64 max_table_size_bytes_compressed;
     extern const MergeTreeSettingsUInt64 max_table_size_bytes_uncompressed;
@@ -14488,7 +14489,8 @@ std::optional<StreamFileNameCollision> findStreamFileNameCollision(
     const NamesAndTypesList & columns_list,
     const MergeTreeSettings & settings,
     MergeTreeMapSerializationVersion map_serialization_version,
-    MergeTreeObjectSharedDataSerializationVersion object_shared_data_serialization_version)
+    MergeTreeObjectSharedDataSerializationVersion object_shared_data_serialization_version,
+    MergeTreeDataPartType data_part_type)
 {
     SerializationInfo::Settings serialization_settings
     {
@@ -14505,6 +14507,9 @@ std::optional<StreamFileNameCollision> findStreamFileNameCollision(
     ISerialization::EnumerateStreamsSettings enumerate_settings;
     enumerate_settings.object_serialization_version = settings[MergeTreeSetting::object_serialization_version];
     enumerate_settings.object_shared_data_serialization_version = object_shared_data_serialization_version;
+    enumerate_settings.max_shared_typed_paths_to_store_separately_in_compact_parts
+        = settings[MergeTreeSetting::max_shared_typed_paths_to_store_separately_in_compact_parts];
+    enumerate_settings.data_part_type = data_part_type;
     /// Dynamic streams stay enumerated (the default), so the typed paths and the typed shared data of JSON take part in
     /// the check.
 
@@ -14574,12 +14579,20 @@ void MergeTreeData::checkColumnFilenamesForCollision(const ColumnsDescription & 
         settings[MergeTreeSetting::object_shared_data_serialization_version],
         settings[MergeTreeSetting::object_shared_data_serialization_version_for_small_parts]};
 
+    /// Some types have different streams in Wide and Compact parts.
+    std::vector<MergeTreeDataPartType> part_types{MergeTreeDataPartType::Wide, MergeTreeDataPartType::Compact};
+
     std::optional<StreamFileNameCollision> collision;
     for (auto map_version : map_versions)
     {
         for (auto shared_data_version : shared_data_versions)
         {
-            collision = findStreamFileNameCollision(columns_list, settings, map_version, shared_data_version);
+            for (auto part_type : part_types)
+            {
+                collision = findStreamFileNameCollision(columns_list, settings, map_version, shared_data_version, part_type);
+                if (collision)
+                    break;
+            }
             if (collision)
                 break;
         }

@@ -226,7 +226,7 @@ void SerializationObject::enumerateStreams(EnumerateStreamsSettings & settings, 
     settings.path.push_back(Substream::ObjectData);
 
     /// First, iterate over typed paths in sorted order, we will always serialize them.
-    /// The shared typed paths have no streams of their own: they are in the typed shared data below.
+    /// The shared typed paths are enumerated by the typed shared data below.
     /// A typed path is a dynamic subcolumn of the type (DataTypeObject::getDynamicSubcolumnInfo), so callers that
     /// handle dynamic subcolumns separately skip its streams like those of a dynamic path.
     for (const auto & path : sorted_own_typed_paths)
@@ -313,7 +313,7 @@ void SerializationObject::enumerateStreams(EnumerateStreamsSettings & settings, 
         settings.path.pop_back();
     }
 
-    /// The streams of the typed shared data are fixed by the type.
+    /// The streams of the typed shared data depend on the type and the part's layout, not on the data.
     if (typed_shared_data_serialization)
     {
         settings.path.push_back(Substream::ObjectTypedSharedData);
