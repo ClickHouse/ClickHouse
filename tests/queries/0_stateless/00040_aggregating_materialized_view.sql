@@ -1,4 +1,5 @@
 -- Tags: stateful
+-- Random settings limits: aggregation_in_order_max_block_bytes=(1048576, None)
 DROP TABLE IF EXISTS basic_00040;
 
 set allow_deprecated_syntax_for_merge_tree=1;
