@@ -120,6 +120,15 @@ SELECT timeSeriesIntegralToGrid(1700000001, 1700000001, 0, 5)(
 SELECT '-- small values next to large ones';
 SELECT timeSeriesIntegralToGrid(60, 60, 0, 120)([0, 10, 20, 30, 40, 50, 60]::Array(UInt32), [0, 1, 1e100, 1, -1e100, 1, 0], 2);
 
+-- The same samples with a window of 24 buckets, which is kept in two stacks: the small values must survive there too.
+-- A plain sum gives 5 at every point.
+SELECT '-- small values next to large ones, long window';
+SELECT timeSeriesIntegralToGrid(60, 80, 5, 120)([0, 10, 20, 30, 40, 50, 60]::Array(UInt32), [0, 1, 1e100, 1, -1e100, 1, 0], 2);
+
+-- A sample before 1970 has a negative timestamp, and the interval to a sample after 1970 is still 2 seconds long.
+SELECT '-- samples on both sides of 1970';
+SELECT timeSeriesIntegralToGrid(1, 1, 0, 3)([-1, 1]::Array(DateTime64(0, 'UTC')), [1., 1.], 2);
+
 -- A sample every 5 seconds from 0 to 450, where 3 of every 9 samples are missing, so some buckets are empty.
 -- The window has 20 buckets, which is enough to keep it in two stacks, and it moves far enough to refill the stacks.
 CREATE TABLE ts_long(timestamp UInt32, value Float64) ENGINE = MergeTree() ORDER BY timestamp;

@@ -44,7 +44,8 @@ struct AggregateFunctionTimeseriesIntegralToGridTraits
 
     /// The areas of a part of the window, one per strategy, and the number of samples in it. All three areas are kept,
     /// because a summary is calculated once and then read by several grid points, which can ask for different strategies.
-    /// The compensation keeps the result from depending on how the two-stacks queue groups the buckets.
+    /// The compensation keeps the result from depending on how the two-stacks queue groups the buckets, as long as
+    /// no partial sum overflows (see `merge`).
     /// No `unmerge`: a floating-point subtraction does not undo an addition (1e18 + 2 + 3 + 5 - 1e18 gives 0).
     /// NOTE: Calculating only the strategies the grid asks for was measured: it saves a few percent of the query time and
     /// no memory, and needs the state when the aggregator is created, so all three are always calculated.
@@ -60,6 +61,9 @@ struct AggregateFunctionTimeseriesIntegralToGridTraits
         /// window give a result.
         UInt64 sample_count = 0;
 
+        /// Known limit: with values near the largest floating-point number the result can be infinite where the sum
+        /// in the order of time is finite, because the two-stacks queue adds the summaries in groups and a group can
+        /// overflow. `timeSeriesSumToGrid` has the same limit.
         void merge(const Summary & added)
         {
             left_point_area.add(added.left_point_area);
@@ -184,13 +188,15 @@ struct AggregateFunctionTimeseriesIntegralToGridTraits
         /// Adds the area of the interval between two samples to the summary, under each strategy: the height of the
         /// interval times the seconds between the samples. As in Prometheus, NaN counts as 0 and the rounding error
         /// of the average is kept, so a small value next to a large one is not lost.
+        NO_SANITIZE_UNSIGNED_OVERFLOW
         void addIntervalArea(Summary & summary, const Sample & left, const Sample & right) const
         {
             const Float64 left_value = std::isnan(left.value) ? 0 : left.value;
             const Float64 right_value = std::isnan(right.value) ? 0 : right.value;
 
             /// Subtracted as integers: a floating-point number cannot hold a nanosecond timestamp exactly. The samples
-            /// are in the order of time, so the unsigned difference is exact for any two timestamps.
+            /// are in the order of time, so the unsigned difference is exact for any two timestamps. It wraps around
+            /// on purpose when the left timestamp is negative, which is a time before 1970.
             chassert(left.timestamp <= right.timestamp);
             const Float64 ticks = static_cast<Float64>(
                 static_cast<UInt64>(static_cast<Int64>(right.timestamp)) - static_cast<UInt64>(static_cast<Int64>(left.timestamp)));
