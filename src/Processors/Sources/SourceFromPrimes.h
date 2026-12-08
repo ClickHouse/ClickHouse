@@ -1,6 +1,5 @@
 #pragma once
 
-#include <Common/VectorWithMemoryTracking.h>
 #include <Columns/ColumnsNumber.h>
 #include <Core/ColumnWithTypeAndName.h>
 #include <DataTypes/DataTypesNumber.h>
@@ -33,9 +32,6 @@ public:
     }
 
     String getName() const override { return "Primes"; }
-
-    /// Without a limit, the source generates the primes up to the end of the `UInt64` domain.
-    bool isUnboundedSource() const override { return !limit; }
 
     static SharedHeader createHeader(const std::string & column_name)
     {
@@ -119,7 +115,7 @@ class PrimesSimpleRangedSource final : public ISource
 {
 public:
     PrimesSimpleRangedSource(
-        UInt64 block_size_, VectorWithMemoryTracking<Interval> intervals_, std::optional<UInt64> limit_, const std::string & column_name)
+        UInt64 block_size_, std::vector<Interval> intervals_, std::optional<UInt64> limit_, const std::string & column_name)
         : ISource(PrimesSource::createHeader(column_name))
         , block_size(block_size_)
         , intervals(std::move(intervals_))
@@ -144,13 +140,6 @@ public:
     }
 
     String getName() const override { return "PrimesSimpleRange"; }
-
-    /// Without a limit, intervals that reach the end of the `UInt64` domain come from a filter without an
-    /// upper bound, so the source generates the primes up to that end.
-    bool isUnboundedSource() const override
-    {
-        return !limit && intervals.back().second == std::numeric_limits<UInt64>::max();
-    }
 
 protected:
     Chunk generate() override
@@ -209,7 +198,7 @@ protected:
 private:
     UInt64 block_size;
 
-    VectorWithMemoryTracking<Interval> intervals;
+    std::vector<Interval> intervals;
     size_t interval_idx = 0;
 
     std::optional<UInt64> limit;

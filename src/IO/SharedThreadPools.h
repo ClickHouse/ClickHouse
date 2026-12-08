@@ -24,7 +24,7 @@ public:
     ThreadPool & get();
 
     void initialize(size_t max_threads, size_t max_free_threads, size_t queue_size);
-    [[nodiscard]] bool isInitialized() const;
+    bool isInitialized() const;
     void reloadConfiguration(size_t max_threads, size_t max_free_threads, size_t queue_size);
 
     void shutdown();
@@ -62,17 +62,16 @@ private:
     M(BackupsIO, "BackupsIOThreadPool", BackupsIO) \
     M(FetchPartition, "MergeTreeFetchPartitionThreadPool", MergeTreeFetchPartition) \
     M(ActivePartsLoading, "MergeTreePartsLoaderThreadPool", MergeTreePartsLoader) \
-    M(SharedMergeTreeCacheHints, "SharedMergeTreeCacheHintsThreadPool", SharedMergeTreeCacheHints) \
     M(SnapshotCommit, "MergeTreeSnapshotCommitThreadPool", MergeTreeSnapshotCommit) \
     M(PartsCleaning, "MergeTreePartsCleanerThreadPool", MergeTreePartsCleaner) \
     M(OutdatedPartsLoading, "MergeTreeOutdatedPartsLoaderThreadPool", MergeTreeOutdatedPartsLoader) \
     M(UnexpectedPartsLoading, "MergeTreeUnexpectedPartsLoaderThreadPool", MergeTreeUnexpectedPartsLoader) \
     M(DatabaseReplicatedCreateTables, "CreateTablesThreadPool", DatabaseReplicatedCreateTables) \
     M(DatabaseCatalogDropTables, "DropTablesThreadPool", DatabaseCatalog) \
-    M(DatabaseCatalogShutdownTables, "ShutdownTablesThreadPool", DatabaseCatalog) \
     M(MergeTreePrefixesDeserialization, "MergeTreePrefixesDeserializationThreadPool", MergeTreeSubcolumnsReader) \
     M(DropDistributedCache, "DropDistributedCacheThreadPool", DropDistributedCache) \
     M(FormatParsing, "FormatParsingThreadPool", FormatParsing) \
+    M(IcebergManifestDecode, "IcebergManifestDecodeThreadPool", IcebergManifestDecode) \
     M(ParquetEncoder, "ParquetEncoderThreadPool", ParquetEncoder) \
     M(AIRequest, "AIRequestThreadPool", AIRequest)
 
