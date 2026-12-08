@@ -63,6 +63,14 @@ CREATE TABLE t_hive_key_string (id UInt32, s String, key String) AS file(current
 SELECT * FROM t_hive_key_string ORDER BY id;
 SELECT count() FROM t_hive_key_string WHERE key = '7';
 
+SELECT '--- the partition column of a file in a hive-style partition read as a subcolumn of a stored column';
+INSERT INTO FUNCTION file(currentDatabase() || '_05816_hive_subcolumn/nested.value=007/data.jsonl', 'JSONEachRow', '`nested.value` String, other String') VALUES ('hello', 'world');
+CREATE TABLE t_hive_tuple (nested Tuple(value String), renamed String) AS file(currentDatabase() || '_05816_hive_subcolumn/nested.value=007/data.jsonl', 'JSONEachRow');
+SELECT nested.value, toTypeName(nested.value) FROM t_hive_tuple;
+SELECT count() FROM t_hive_tuple WHERE nested.value = '007';
+CREATE TABLE t_hive_json (nested JSON, renamed String) AS file(currentDatabase() || '_05816_hive_subcolumn/nested.value=007/data.jsonl', 'JSONEachRow');
+SELECT nested.value, toTypeName(nested.value) FROM t_hive_json;
+
 SELECT '--- fewer given columns than a format detected from the data, which can read a subset of its columns, has';
 INSERT INTO FUNCTION file(currentDatabase() || '_05816_jsonl_without_extension', 'JSONEachRow', 'a UInt32, b String') VALUES (42, 'hello');
 CREATE TABLE t_detected (renamed String) AS file(currentDatabase() || '_05816_jsonl_without_extension');
@@ -96,6 +104,8 @@ DROP TABLE t_fewer_subset;
 DROP TABLE t_hive;
 DROP TABLE t_hive_key;
 DROP TABLE t_hive_key_string;
+DROP TABLE t_hive_tuple;
+DROP TABLE t_hive_json;
 DROP TABLE t_detected;
 DROP TABLE t_defaults;
 DROP TABLE t_default_alias;

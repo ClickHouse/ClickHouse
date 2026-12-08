@@ -139,11 +139,16 @@ StoragePtr ITableFunctionFileLike::executeImpl(const ASTPtr & /*ast_function*/, 
         };
 
         /// A partition column does not make the table read the inferred columns by name, as for `key` of
-        /// `(id UInt32, s String, key UInt32)` of `.../key=7/data.csv`, unless it is a `MATERIALIZED` stored column.
+        /// `(id UInt32, s String, key UInt32)` of `.../key=7/data.csv`, unless it is a `MATERIALIZED` stored column, or the table
+        /// reads it as a subcolumn of a stored column, as `nested.value` of `nested Tuple(value String)` or `nested JSON` of
+        /// `.../nested.value=007/data.jsonl`: the storage of the stored columns would parse it from the path with another type.
         bool has_inferred_column = false;
         for (const auto & inferred_column : metadata->columns.get(GetColumnsOptions(GetColumnsOptions::AllPhysical).withSubcolumns()))
         {
-            if (!is_partition_column(inferred_column.getNameInStorage()))
+            const bool partition = is_partition_column(inferred_column.getNameInStorage());
+            const bool partition_in_stored_subcolumn
+                = partition && !inferred_column.isSubcolumn() && !cached_columns.has(inferred_column.name);
+            if (!partition || partition_in_stored_subcolumn)
                 has_inferred_column = has_inferred_column || is_stored(inferred_column.name);
         }
 
