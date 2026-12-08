@@ -918,14 +918,14 @@ IvfTrainedCentroids readClusteringResult(const ColumnWithTypeAndName & result)
 /// centroid below the top level, and a level 1 in a tree with the coarse level.
 void checkTrainedCentroids(const IvfTrainedCentroids & centroids, UInt64 dimensions, UInt64 num_clusters, bool require_level_1)
 {
-    const auto & offsets = assert_cast<const ColumnArray &>(*centroids.vectors).getOffsets();
+    const auto & vectors = assert_cast<const ColumnArray &>(*centroids.vectors);
     UInt8 top = 0;
     size_t num_leaves = 0;
     SetWithMemoryTracking<std::pair<UInt8, UInt64>> keys;
     for (size_t i = 0; i < centroids.nodes.size(); ++i)
     {
         const auto & node = centroids.nodes[i];
-        const UInt64 size = offsets[i] - offsets[i - 1];
+        const UInt64 size = vectors.getSize(i);
         if (size != dimensions)
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
                 "The clustering function must return centroids with {} dimensions, got {} for centroid {} at level {}",
@@ -959,19 +959,20 @@ void normalizeTrainedCentroids(IvfTrainedCentroids & centroids)
 {
     auto vectors = IColumn::mutate(std::move(centroids.vectors));
     auto & array = assert_cast<ColumnArray &>(*vectors);
-    const auto & offsets = array.getOffsets();
     auto & values = assert_cast<ColumnFloat32 &>(array.getData()).getData();
-    for (size_t i = 0; i < offsets.size(); ++i)
+    for (size_t i = 0; i < array.size(); ++i)
     {
+        const size_t begin = array.getOffset(i);
+        const size_t end = begin + array.getSize(i);
         Float64 norm = 0;
-        for (size_t j = offsets[i - 1]; j < offsets[i]; ++j)
+        for (size_t j = begin; j < end; ++j)
             norm += static_cast<Float64>(values[j]) * static_cast<Float64>(values[j]);
         norm = std::sqrt(norm);
         if (norm == 0)
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
                 "The clustering function must not return a zero vector for cosine distance, got one for centroid {} at level {}",
                 centroids.nodes[i].id, static_cast<UInt32>(centroids.nodes[i].level));
-        for (size_t j = offsets[i - 1]; j < offsets[i]; ++j)
+        for (size_t j = begin; j < end; ++j)
             values[j] = static_cast<Float32>(static_cast<Float64>(values[j]) / norm);
     }
     centroids.vectors = std::move(vectors);
