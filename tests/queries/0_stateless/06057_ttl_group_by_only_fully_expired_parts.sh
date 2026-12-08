@@ -87,7 +87,7 @@ do
     echo "${name}"
     $CLICKHOUSE_CLIENT --query "
         SELECT count(), sum(v), groupArray(v) FROM (SELECT v FROM ${name} ORDER BY d);
-        SELECT 'merges', ${merges} FROM system.part_log
+        SELECT 'merges', ${merges}, groupUniqArray(merge_reason) FROM system.part_log
         WHERE database = currentDatabase() AND table = '${name}' AND event_type = 'MergeParts' AND error = 0;"
 done
 

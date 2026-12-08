@@ -72,9 +72,6 @@ struct MergeTreeDataPartTTLInfos
     /// Has any TTLs which are not calculated on completely expired parts.
     [[nodiscard]] bool hasAnyNonFinishedTTLs() const;
 
-    /// Has any row TTL (table, `WHERE` or `GROUP BY`) which is not calculated on a completely expired part.
-    [[nodiscard]] bool hasAnyNonFinishedRowTTLs() const;
-
     /// Has any column TTL which is not calculated on a completely expired part. A column TTL can only
     /// be honoured by rewriting the part, never by dropping it, so it is tracked separately.
     [[nodiscard]] bool hasAnyNonFinishedColumnTTLs() const;
@@ -82,8 +79,7 @@ struct MergeTreeDataPartTTLInfos
     /// The earliest time at which a column TTL becomes due. Zero if there is no unfinished column TTL.
     [[nodiscard]] time_t getMinimalNonFinishedColumnTTL() const;
 
-    /// Has any TTL deleting rows (table or `WHERE`) which is not calculated on a completely expired part:
-    /// the row TTLs without the `GROUP BY` ones.
+    /// Has any TTL deleting rows (table or `WHERE`) which is not calculated on a completely expired part.
     [[nodiscard]] bool hasAnyNonFinishedRowDeleteTTLs() const;
 
     /// The earliest time at which a row expires for an unfinished TTL deleting rows (table or `WHERE`). Zero if there is none.
@@ -91,6 +87,9 @@ struct MergeTreeDataPartTTLInfos
 
     /// Has any `GROUP BY` TTL which is not calculated on a completely expired part.
     [[nodiscard]] bool hasAnyNonFinishedGroupByTTLs() const;
+
+    /// The earliest time at which a row expires for an unfinished `GROUP BY` TTL. Zero if there is none.
+    [[nodiscard]] time_t getMinimalNonFinishedGroupByTTL() const;
 
     /// The earliest time at which all the rows of the part have expired for some unfinished `GROUP BY` TTL:
     /// the minimum of their `max` bounds. Zero if there is no unfinished `GROUP BY` TTL.

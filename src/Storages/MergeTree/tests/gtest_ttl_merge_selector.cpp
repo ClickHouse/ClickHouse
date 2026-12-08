@@ -28,15 +28,14 @@ PartProperties makeExpiredPart(const std::string & name)
         .rows = 10,
         .general_ttl_info = PartProperties::GeneralTTLInfo{
             .has_any_non_finished_ttls = true,
-            .has_any_non_finished_row_ttls = true,
-            .has_any_non_finished_column_ttls = false,
-            .part_min_ttl = now - 10,
-            .part_max_ttl = now - 10,
-            .column_min_ttl = 0,
             .has_any_non_finished_row_delete_ttls = true,
-            .row_delete_min_ttl = now - 10,
             .has_any_non_finished_group_by_ttls = false,
+            .has_any_non_finished_column_ttls = false,
+            .part_max_ttl = now - 10,
+            .row_delete_min_ttl = now - 10,
+            .group_by_min_ttl = 0,
             .group_by_min_of_max_ttl = 0,
+            .column_min_ttl = 0,
         },
         .recompression_ttl_info = PartProperties::RecompressTTLInfo{.will_change_codec = true, .next_recompress_ttl = now - 10},
     };
@@ -71,7 +70,7 @@ TEST(TTLMergeSelector, RowDeletePostponedByLastDeleteMerge)
     stats["1"].delete_ttl_applied_at = now - delete_timeout + 1;
     stats["2"].delete_ttl_applied_at = now - delete_timeout;
 
-    EXPECT_EQ(selectedPartitions(TTLRowDeleteMergeSelector(stats, delete_timeout, now, /*group_by_only_fully_expired_parts_=*/false)), Partitions{"2"});
+    EXPECT_EQ(selectedPartitions(TTLRowDeleteMergeSelector(stats, delete_timeout, now)), Partitions{"2"});
 }
 
 TEST(TTLMergeSelector, NoLastMergeIsNotPostponed)
@@ -80,7 +79,7 @@ TEST(TTLMergeSelector, NoLastMergeIsNotPostponed)
     stats["1"];
     stats["2"].recompression_ttl_applied_at = now;
 
-    EXPECT_EQ(selectedPartitions(TTLRowDeleteMergeSelector(stats, delete_timeout, now, /*group_by_only_fully_expired_parts_=*/false)), (Partitions{"1", "2"}));
+    EXPECT_EQ(selectedPartitions(TTLRowDeleteMergeSelector(stats, delete_timeout, now)), (Partitions{"1", "2"}));
 }
 
 TEST(TTLMergeSelector, RecompressPostponedOnlyByLastRecompressMerge)
@@ -108,7 +107,7 @@ TEST(TTLMergeSelector, TimeoutOverflowPostponesForever)
     stats["1"].delete_ttl_applied_at = now;
     stats["2"];
 
-    EXPECT_EQ(selectedPartitions(TTLRowDeleteMergeSelector(stats, std::numeric_limits<Int64>::max(), now, /*group_by_only_fully_expired_parts_=*/false)), Partitions{"2"});
+    EXPECT_EQ(selectedPartitions(TTLRowDeleteMergeSelector(stats, std::numeric_limits<Int64>::max(), now)), Partitions{"2"});
 }
 
 TEST(ApplyInMemoryTTLMergeTimes, UsesLatestOfStoredAndInMemoryTimes)

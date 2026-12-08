@@ -311,11 +311,6 @@ bool hasAnyNonFinishedTTLInMap(const TTLInfoMap & map)
 
 }
 
-bool MergeTreeDataPartTTLInfos::hasAnyNonFinishedRowTTLs() const
-{
-    return hasAnyNonFinishedRowDeleteTTLs() || hasAnyNonFinishedGroupByTTLs();
-}
-
 bool MergeTreeDataPartTTLInfos::hasAnyNonFinishedColumnTTLs() const
 {
     return hasAnyNonFinishedTTLInMap(columns_ttl);
@@ -361,6 +356,18 @@ time_t MergeTreeDataPartTTLInfos::getMinimalNonFinishedRowDeleteTTL() const
 bool MergeTreeDataPartTTLInfos::hasAnyNonFinishedGroupByTTLs() const
 {
     return hasAnyNonFinishedTTLInMap(group_by_ttl);
+}
+
+time_t MergeTreeDataPartTTLInfos::getMinimalNonFinishedGroupByTTL() const
+{
+    time_t min_ttl = 0;
+
+    for (const auto & [name, info] : group_by_ttl)
+        if (info.initialized() && !info.finished())
+            if (info.min && (!min_ttl || info.min < min_ttl))
+                min_ttl = info.min;
+
+    return min_ttl;
 }
 
 time_t MergeTreeDataPartTTLInfos::getMinimalNonFinishedGroupByMaxTTL() const

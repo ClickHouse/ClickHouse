@@ -200,6 +200,7 @@ void MergeTreeDataMergerMutator::updateTTLMergeTimes(const MergeSelectorChoices 
                 break;
             }
             case MergeType::TTLDelete:
+            case MergeType::TTLGroupBy:
             {
                 last_delete_ttl_merge_time_advance[partition_id]
                     = {.installed = current_time, .previous = getTTLMergeTime(delete_ttl_merge_times_by_partition, partition_id)};
@@ -250,6 +251,7 @@ void MergeTreeDataMergerMutator::rollbackTTLMergeTime(const String & partition_i
         case MergeType::TTLDrop:
             break;
         case MergeType::TTLDelete:
+        case MergeType::TTLGroupBy:
             restore(delete_ttl_merge_times_by_partition, last_delete_ttl_merge_time_advance);
             break;
         case MergeType::TTLRecompress:
