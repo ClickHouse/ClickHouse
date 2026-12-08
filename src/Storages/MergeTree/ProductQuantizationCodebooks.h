@@ -19,8 +19,7 @@ using StorageSnapshotPtr = std::shared_ptr<StorageSnapshot>;
 
 /// The codebooks of the `Quantized('product', ...)` columns of `columns` that a merge of `parts` writes: for each, the
 /// codebook of the largest source part holding the column if it has at least `getMaxTrainingVectors` rows, otherwise one
-/// trained on vectors read from granules spread evenly over all source parts holding it. The merge output is sorted, so
-/// its first block is no sample. Null if `columns` has no such column.
+/// trained on vectors read from granules spread evenly over all source parts holding it. Null if there is none.
 ProductQuantizationCodebooksPtr getProductQuantizationCodebooksForMerge(
     const MergeTreeData & data,
     const StorageSnapshotPtr & storage_snapshot,

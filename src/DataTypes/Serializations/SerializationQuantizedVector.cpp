@@ -302,8 +302,7 @@ void SerializationQuantizedVector::serializeBinaryBulkWithMultipleStreams(
     const float * codebook = nullptr;
     if (is_product_quantization)
     {
-        /// Train the codebook once, on rows spread over the rest of the part's first block (the whole part for an
-        /// INSERT), then reuse it for every subsequent block.
+        /// Train the codebook once, on rows spread over the part's first block (an INSERT's whole block), then reuse it.
         if (!state_pq->trained)
         {
             state_pq->codebook = trainCodebook(column, offset, column.size() - offset);

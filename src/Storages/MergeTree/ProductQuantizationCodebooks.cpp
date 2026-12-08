@@ -117,7 +117,6 @@ VectorWithMemoryTracking<float> trainOnSample(
         total_marks += live.part->index_granularity->getMarksCountWithoutFinal();
     }
 
-    /// The marks to read of each live part, in order.
     VectorWithMemoryTracking<VectorWithMemoryTracking<size_t>> marks(live_parts.size());
     if (total_rows <= max_rows_to_read)
     {
@@ -163,7 +162,6 @@ VectorWithMemoryTracking<float> trainOnSample(
         }
     }
 
-    /// Sample row `s` is the row `s * rows_to_read / sample_size` of the rows read.
     const size_t sample_size = std::min(serialization.getTrainingSampleSize(), rows_to_read);
     VectorWithMemoryTracking<float> vectors;
     vectors.reserve(sample_size * serialization.getDimensions());

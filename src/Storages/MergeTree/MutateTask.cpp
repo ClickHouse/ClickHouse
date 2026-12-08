@@ -3123,7 +3123,6 @@ struct MutationContext
     std::unique_ptr<PullingPipelineExecutor> mutating_executor;
     ProgressCallback progress_callback;
     Block updated_header;
-    /// For the columns the mutation writes.
     ProductQuantizationCodebooksPtr product_quantization_codebooks;
 
     std::unique_ptr<MutationsInterpreter> interpreter;

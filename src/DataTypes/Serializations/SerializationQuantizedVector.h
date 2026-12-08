@@ -74,14 +74,12 @@ public:
     /// The maximum number of training vectors (by count and by bytes).
     size_t getMaxTrainingVectors() const;
 
-    /// The number of vectors a codebook is trained on, unless fewer are available: `getMaxTrainingVectors` or fewer, by
-    /// the number of centroids.
+    /// The number of vectors a codebook is trained on, if available: at most `getMaxTrainingVectors`, by the number of centroids.
     size_t getTrainingSampleSize() const;
 
     /// Append the `dimensions` floats of the vector at `row` of `column`, converted as for encoding.
     void appendTrainingVector(const IColumn & column, size_t row, VectorWithMemoryTracking<float> & out) const;
 
-    /// Train a codebook on `n` vectors of `dimensions` floats each.
     VectorWithMemoryTracking<float> trainCodebook(const float * vectors, size_t n, const std::function<void()> & check_cancelled) const;
 
 private:
