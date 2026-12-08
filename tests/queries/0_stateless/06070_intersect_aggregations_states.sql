@@ -68,12 +68,11 @@ FROM intersect_uniq_states;
 DROP TABLE intersect_uniq_states;
 
 SELECT '-- the first argument is not modified';
--- With max_threads > 1 the states are two-level, and a merge into an empty state shares the set with the argument.
+-- After a merge into an empty state, the two-level set of `uniqExact` is shared with the argument.
 DROP TABLE IF EXISTS intersect_inputs;
 CREATE TABLE intersect_inputs ENGINE = Memory AS
 SELECT a, b, intersectAggregations(a, b) AS i
-FROM (SELECT uniqExactStateIf(number, number < 300000) AS a, uniqExactStateIf(number, number >= 200000) AS b FROM numbers(500000))
-SETTINGS max_threads = 2;
+FROM (SELECT uniqExactStateIf(number, number < 300000) AS a, uniqExactStateIf(number, number >= 200000) AS b FROM numbers(500000));
 SELECT finalizeAggregation(i), finalizeAggregation(a), finalizeAggregation(b) FROM intersect_inputs;
 DROP TABLE intersect_inputs;
 
