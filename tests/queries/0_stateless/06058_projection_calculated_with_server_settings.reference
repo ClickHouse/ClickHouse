@@ -1,6 +1,10 @@
-sum(v)	AggregateFunction(sum, Float32)
+0
+sum(v)	AggregateFunction(sum, UInt64)
 toStartOfInterval(dt, toIntervalSecond(300))	DateTime64(3, \'UTC\')
-1000	499500
-sum(v)	AggregateFunction(sum, Float32)
+2200-12-12 12:00:00.000	1
+2200-12-12 12:05:00.000	2
+2200-12-12 12:00:00.000	1
+2200-12-12 12:05:00.000	2
+sum(v)	AggregateFunction(sum, UInt64)
 toStartOfInterval(dt, toIntervalSecond(300))	DateTime64(3, \'UTC\')
 1000

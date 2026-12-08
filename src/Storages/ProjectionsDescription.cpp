@@ -15,7 +15,6 @@
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/IdentifierSemantic.h>
-#include <Interpreters/castColumn.h>
 #include <Interpreters/InterpreterSelectQuery.h>
 #include <Analyzer/AggregationUtils.h>
 #include <Analyzer/QueryNode.h>
@@ -60,6 +59,7 @@ namespace ErrorCodes
     extern const int NO_SUCH_PROJECTION_IN_TABLE;
     extern const int BAD_ARGUMENTS;
     extern const int SUPPORT_IS_DISABLED;
+    extern const int TYPE_MISMATCH;
 }
 
 namespace Setting
@@ -963,16 +963,22 @@ Block ProjectionDescription::calculateByQuery(
     /// definition does, while the projection is calculated with the settings of the inserting or merging query, which the
     /// projection may depend on. Those settings may change the result types of the stored query, e.g. `compatibility` turns
     /// off `to_start_of_interval_preserves_argument_type`, and `toStartOfInterval` of a `DateTime64` then returns `DateTime`
-    /// instead of the `DateTime64` of the metadata. The writer expects the types of the metadata, so the calculated columns
-    /// are converted to them. A conversion that is not possible (e.g. of an aggregate function state) throws.
+    /// instead of the `DateTime64` of the metadata. Such a setting changes the values as well, not only the type (the
+    /// `DateTime` result saturates out of its range, so different groups merge), and converting the calculated column to the
+    /// type of the metadata would store a projection that disagrees with the table. So the calculation is refused.
     for (const auto & column : sample_block)
     {
-        auto & calculated = projection_block.getByName(column.name);
+        const auto & calculated = projection_block.getByName(column.name);
         if (!calculated.type->equals(*column.type))
-        {
-            calculated.column = castColumn(calculated, column.type);
-            calculated.type = column.type;
-        }
+            throw Exception(
+                ErrorCodes::TYPE_MISMATCH,
+                "Projection {} calculated the column {} of type {} while its metadata describes it as {}. "
+                "A setting of the query changes the result type of the projection query, e.g. `compatibility` or "
+                "`to_start_of_interval_preserves_argument_type`; run the query with the default value of that setting",
+                name,
+                column.name,
+                calculated.type->getName(),
+                column.type->getName());
     }
 
     return projection_block;
