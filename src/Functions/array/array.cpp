@@ -285,7 +285,8 @@ private:
     template <typename T>
     static bool executeArrayNumber(const ColumnRawPtrs & columns, ColumnArray & out_array, size_t input_rows_count)
     {
-        using Container = ColumnVectorOrDecimal<T>::Container;
+        using ColVecType = ColumnVectorOrDecimal<T>;
+        using Container = ColVecType::Container;
         size_t result_size = 0;
         if (common::mulOverflow(columns.size(), input_rows_count, result_size))
             throw Exception(ErrorCodes::TOO_LARGE_ARRAY_SIZE, "Too many nested arrays to construct an array");
@@ -297,7 +298,7 @@ private:
             const auto * array = checkAndGetColumn<ColumnArray>(columns[i]);
             if (!array)
                 return false;
-            const auto * data = checkAndGetColumn<ColumnVectorOrDecimal<T>>(&array->getData());
+            const auto * data = checkAndGetColumn<ColVecType>(&array->getData());
             if (!data)
                 return false;
 
@@ -307,21 +308,24 @@ private:
                 throw Exception(ErrorCodes::TOO_LARGE_ARRAY_SIZE, "Too many nested elements to construct an array");
         }
 
-        auto & result = assert_cast<ColumnVectorOrDecimal<T> &>(out_array.getData()).getData();
+        chassert(out_array.empty());
+        auto & result = assert_cast<ColVecType &>(out_array.getData()).getData();
         auto & result_offsets = out_array.getOffsets();
         result.resize_exact(total_values);
         result_offsets.resize_exact(result_size);
         size_t position = 0;
+        const Container * const * values_data = values.data();
+        const IColumn::Offsets * const * offsets_data = offsets.data();
         for (size_t row = 0; row < input_rows_count; ++row)
         {
             for (size_t column = 0; column < columns.size(); ++column)
             {
-                const size_t start = (*offsets[column])[static_cast<ssize_t>(row) - 1];
-                const size_t length = (*offsets[column])[row] - start;
+                const size_t start = (*offsets_data[column])[static_cast<ssize_t>(row) - 1];
+                const size_t length = (*offsets_data[column])[row] - start;
                 if (length == 1)
-                    result[position] = (*values[column])[start];
+                    result[position] = (*values_data[column])[start];
                 else if (length)
-                    memcpy(result.data() + position, values[column]->data() + start, length * sizeof(T));
+                    memcpy(result.data() + position, values_data[column]->data() + start, length * sizeof(T));
                 position += length;
                 result_offsets[row * columns.size() + column] = position;
             }

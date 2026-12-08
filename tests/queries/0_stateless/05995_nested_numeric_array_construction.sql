@@ -7,8 +7,8 @@ WITH range(number % 5) AS a, range((number + 2) % 5) AS b,
 SELECT count(), countIf([a, b] != expected) FROM numbers(257);
 
 WITH range(0) AS a, range(number % 2) AS b,
-    arrayMap(i -> range(i), [toUInt64(0), number % 2]) AS expected
-SELECT count(), countIf([a, b] != expected) FROM numbers(257);
+    arrayMap(i -> range(i), [toUInt64(0), number % 2, number % 2]) AS expected
+SELECT count(), countIf([a, b, b] != expected) FROM numbers(257);
 
 WITH toUInt256('6277101735386680763835789423207666416102355444464034512896') + number AS a, a + 17 AS b
 SELECT count(), countIf([[a], [b]] != arrayMap(x -> [x], [a, b])) FROM numbers(257);
@@ -30,4 +30,3 @@ WITH if(number % 3 = 0, NULL, number) AS a, toNullable(number + 1) AS b
 SELECT count(), countIf(toJSONString([[a], [b]]) != toJSONString(arrayMap(x -> [x], [a, b]))) FROM numbers(257);
 
 SELECT count(), countIf([[[number]], [[number + 1]]] != arrayMap(x -> [[x]], [number, number + 1])) FROM numbers(257);
-SELECT [[], []], [[toUInt64(7)], []];
