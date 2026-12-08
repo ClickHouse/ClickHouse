@@ -131,6 +131,8 @@ SELECT '(?:xy){40}z', count(), sum(id) FROM t_regexp_bitstream_literals WHERE ma
 SELECT 'y(?:xy){39}x', count(), sum(id) FROM t_regexp_bitstream_literals WHERE match(s, 'y(?:xy){39}x');
 SELECT '-- a literal in 1% of the rows';
 SELECT 'yandex.*search', count(), sum(number) FROM numbers(3000) WHERE match(concat(if(number % 100 = 0, 'https://yandex.ru/search?q=', 'https://example.org/page?id='), toString(number)), 'yandex.*search');
+SELECT '-- nested repeated groups, whose fixpoints must not multiply';
+SELECT 'x(?:a(?:b...)*)*y', match(materialize('x' || repeat('ab', 40) || 'y'), concat('x', repeat('(?:a(?:b', 17), repeat(')*', 34), 'y')) SETTINGS max_execution_time = 10;
 SELECT '-- NOT match';
 SELECT 'NOT a.*b', count() FROM t_regexp_bitstream WHERE NOT match(s, 'a.*b');
 
@@ -217,6 +219,8 @@ SELECT '(?:xy){40}z', count(), sum(id) FROM t_regexp_bitstream_literals WHERE ma
 SELECT 'y(?:xy){39}x', count(), sum(id) FROM t_regexp_bitstream_literals WHERE match(s, 'y(?:xy){39}x');
 SELECT '-- a literal in 1% of the rows';
 SELECT 'yandex.*search', count(), sum(number) FROM numbers(3000) WHERE match(concat(if(number % 100 = 0, 'https://yandex.ru/search?q=', 'https://example.org/page?id='), toString(number)), 'yandex.*search');
+SELECT '-- nested repeated groups, whose fixpoints must not multiply';
+SELECT 'x(?:a(?:b...)*)*y', match(materialize('x' || repeat('ab', 40) || 'y'), concat('x', repeat('(?:a(?:b', 17), repeat(')*', 34), 'y')) SETTINGS max_execution_time = 10;
 SELECT '-- NOT match';
 SELECT 'NOT a.*b', count() FROM t_regexp_bitstream WHERE NOT match(s, 'a.*b');
 

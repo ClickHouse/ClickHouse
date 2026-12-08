@@ -78,6 +78,8 @@ cd$	213	300738
 y(?:xy){39}x	114	155022
 -- a literal in 1% of the rows
 yandex.*search	30	43500
+-- nested repeated groups, whose fixpoints must not multiply
+x(?:a(?:b...)*)*y	1
 -- NOT match
 NOT a.*b	1456
 bit streams
@@ -159,6 +161,8 @@ cd$	213	300738
 y(?:xy){39}x	114	155022
 -- a literal in 1% of the rows
 yandex.*search	30	43500
+-- nested repeated groups, whose fixpoints must not multiply
+x(?:a(?:b...)*)*y	1
 -- NOT match
 NOT a.*b	1456
 3000
