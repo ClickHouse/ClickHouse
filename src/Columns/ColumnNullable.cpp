@@ -382,27 +382,27 @@ void ColumnNullable::rollback(const ColumnCheckpoint & checkpoint)
     nested_column->rollback(*assert_cast<const ColumnCheckpointWithNested &>(checkpoint).nested);
 }
 
-ColumnPtr ColumnNullable::filter(const Filter & filt, ssize_t result_size_hint) const
+ColumnPtr ColumnNullable::filter(FilterView filt, ssize_t result_size_hint) const
 {
     ColumnPtr filtered_data = getNestedColumn().filter(filt, result_size_hint);
     ColumnPtr filtered_null_map = getNullMapColumn().filter(filt, result_size_hint);
     return ColumnNullable::create(filtered_data, filtered_null_map);
 }
 
-void ColumnNullable::filter(const Filter & filt)
+void ColumnNullable::filter(FilterView filt)
 {
     getNestedColumn().filter(filt);
     getNullMapColumn().filter(filt);
 }
 
-void ColumnNullable::expand(const IColumn::Filter & mask, bool inverted)
+void ColumnNullable::expand(IColumn::FilterView mask, bool inverted)
 {
     nested_column->expand(mask, inverted);
     /// Use 1 as default value so column will contain NULLs on rows where filter has 0.
     expandDataByMask<UInt8>(getNullMapData(), mask, inverted, 1);
 }
 
-ColumnPtr ColumnNullable::permute(const Permutation & perm, size_t limit) const
+ColumnPtr ColumnNullable::permute(PermutationView perm, size_t limit) const
 {
     ColumnPtr permuted_data = getNestedColumn().permute(perm, limit);
     ColumnPtr permuted_null_map = getNullMapColumn().permute(perm, limit);
@@ -783,7 +783,7 @@ void ColumnNullable::updatePermutationWithCollation(const Collator & collator, I
 }
 
 
-size_t ColumnNullable::estimateCardinalityInPermutedRange(const Permutation & permutation, const EqualRange & equal_range) const
+size_t ColumnNullable::estimateCardinalityInPermutedRange(PermutationView permutation, const EqualRange & equal_range) const
 {
     const size_t range_size = equal_range.size();
     if (range_size <= 1)
@@ -904,7 +904,7 @@ namespace
 /// The following function implements a slightly more general version
 /// of getExtremes() than the implementation from Not-Null IColumns.
 /// It takes into account the possible presence of nullable values.
-void getExtremesWithNulls(const IColumn & nested_column, const NullMap & null_array, Field & min, Field & max, size_t start, size_t end, bool null_last = false)
+void getExtremesWithNulls(const IColumn & nested_column, NullMapView null_array, Field & min, Field & max, size_t start, size_t end, bool null_last = false)
 {
     size_t number_of_nulls = 0;
     size_t n = end - start;
@@ -954,7 +954,7 @@ void ColumnNullable::getExtremesNullLast(Field & min, Field & max, size_t start,
 }
 
 
-ColumnPtr ColumnNullable::replicate(const Offsets & offsets) const
+ColumnPtr ColumnNullable::replicate(OffsetsView offsets) const
 {
     ColumnPtr replicated_data = getNestedColumn().replicate(offsets);
     ColumnPtr replicated_null_map = getNullMapColumn().replicate(offsets);
@@ -963,7 +963,7 @@ ColumnPtr ColumnNullable::replicate(const Offsets & offsets) const
 
 
 template <bool negative>
-void ColumnNullable::applyNullMapImpl(const NullMap & map, size_t offset)
+void ColumnNullable::applyNullMapImpl(NullMapView map, size_t offset)
 {
     NullMap & arr = getNullMapData();
 
@@ -979,7 +979,7 @@ void ColumnNullable::applyNullMapImpl(const NullMap & map, size_t offset)
         arr[offset + i] |= negative ^ !!map[i];
 }
 
-void ColumnNullable::applyNullMap(const NullMap & map)
+void ColumnNullable::applyNullMap(NullMapView map)
 {
     applyNullMapImpl<false>(map);
 }
@@ -989,7 +989,7 @@ void ColumnNullable::applyNullMap(const ColumnUInt8 & map)
     applyNullMapImpl<false>(map.getData());
 }
 
-void ColumnNullable::applyNegatedNullMap(const NullMap & map, size_t offset)
+void ColumnNullable::applyNegatedNullMap(NullMapView map, size_t offset)
 {
     applyNullMapImpl<true>(map, offset);
 }
@@ -1015,7 +1015,7 @@ void ColumnNullable::checkConsistency() const
             getNestedColumn().size());
 }
 
-ColumnPtr ColumnNullable::createWithOffsets(const IColumn::Offsets & offsets, const ColumnConst & column_with_default_value, size_t total_rows, size_t shift) const
+ColumnPtr ColumnNullable::createWithOffsets(IColumn::OffsetsView offsets, const ColumnConst & column_with_default_value, size_t total_rows, size_t shift) const
 {
     if (empty())
         return cloneEmpty();
