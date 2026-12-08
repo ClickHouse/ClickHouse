@@ -492,6 +492,9 @@ public:
 
     /// See `IFunctionBase::updateHash`; the `Dynamic` and `Variant` adaptors forward to this.
     virtual void updateHash(SipHash &) const {}
+    /// Checks the privileges that depend on the arguments, for example on the name of a dictionary. `build` calls it before it
+    /// validates the arguments and before it chooses an adaptor for `Dynamic`, which resolves the function only at execution.
+    virtual void checkArgumentsAccessOnBuild(const ColumnsWithTypeAndName & /*arguments*/) const {}
 
     void getLambdaArgumentTypes(DataTypes & arguments) const;
 
@@ -689,6 +692,9 @@ public:
 
     /// See the comment for the same method in `IFunctionOverloadResolver`.
     virtual void checkAccessOnBuild() const {}
+
+    /// See the comment for the same method in `IFunctionOverloadResolver`.
+    virtual void checkArgumentsAccessOnBuild(const ColumnsWithTypeAndName & /*arguments*/) const {}
 
     /// See the comment for the same method in `IFunctionBase`: the adaptor that wraps this interface
     /// into one forwards to this.
