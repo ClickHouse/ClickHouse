@@ -1,5 +1,7 @@
 #pragma once
 
+#include <unordered_set>
+
 #include <Analyzer/HashUtils.h>
 #include <Analyzer/IQueryTreeNode.h>
 
@@ -37,5 +39,11 @@ QueryTreeNodes getGroupByKeys(const QueryNode & query_node);
 /// Returns true if `node`, in an expression computed after `GROUP BY`, is a key, read from the aggregation result.
 /// Under `group_by_use_nulls` the analyzer replaces a key there with a copy converted to `Nullable`, not equal to the key.
 bool isGroupByKeyAfterAggregation(const QueryTreeNodePtr & node, const QueryTreeNodes & group_by_keys);
+
+/// The function nodes of `query_node`, outside of its subqueries, that are computed after aggregation and have a function
+/// `GROUP BY` key as an argument. Such a node reads the key from the aggregation result, so it must not be rewritten into an
+/// expression of the arguments of the key. The nodes inside `GROUP BY` are included, so a key stays equal to its copies.
+/// `JOIN`, `PREWHERE`, `WHERE` and aggregate functions are computed before aggregation and are not searched.
+std::unordered_set<QueryTreeNodePtr> collectFunctionsWithGroupByKeyArguments(const QueryNode & query_node);
 
 }

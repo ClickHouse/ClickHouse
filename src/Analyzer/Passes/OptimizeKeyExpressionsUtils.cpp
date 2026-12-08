@@ -206,4 +206,43 @@ bool isGroupByKeyAfterAggregation(const QueryTreeNodePtr & node, const QueryTree
     return std::ranges::any_of(group_by_keys, [&](const auto & key) { return compareGroupByKeys(node, key); });
 }
 
+std::unordered_set<QueryTreeNodePtr> collectFunctionsWithGroupByKeyArguments(const QueryNode & query_node)
+{
+    auto function_keys = getGroupByKeys(query_node);
+    std::erase_if(function_keys, [](const auto & key) { return key->getNodeType() != QueryTreeNodeType::FUNCTION; });
+
+    std::unordered_set<QueryTreeNodePtr> result;
+    if (function_keys.empty())
+        return result;
+
+    auto is_key = [&](const auto & argument) { return isGroupByKeyAfterAggregation(argument, function_keys); };
+
+    std::vector<const IQueryTreeNode *> nodes{&query_node};
+    while (!nodes.empty())
+    {
+        const auto * node = nodes.back();
+        nodes.pop_back();
+        for (const auto & child : node->getChildren())
+        {
+            if (!child || child->getNodeType() == QueryTreeNodeType::QUERY || child->getNodeType() == QueryTreeNodeType::UNION)
+                continue;
+
+            /// The clauses are told apart by their slots, because two clauses can share one node.
+            if (&child == &query_node.getJoinTreeNode() || &child == &query_node.getPrewhere() || &child == &query_node.getWhere())
+                continue;
+
+            if (const auto * function_node = child->as<FunctionNode>())
+            {
+                if (function_node->isAggregationCall())
+                    continue;
+                if (std::ranges::any_of(function_node->getArguments().getNodes(), is_key))
+                    result.insert(child);
+            }
+
+            nodes.push_back(child.get());
+        }
+    }
+    return result;
+}
+
 }
