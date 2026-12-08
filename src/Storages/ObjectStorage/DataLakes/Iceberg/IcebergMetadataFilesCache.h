@@ -1,6 +1,5 @@
 #pragma once
 #include <chrono>
-#include <filesystem>
 #include <functional>
 #include <mutex>
 #include <IO/CompressionMethod.h>
@@ -157,24 +156,9 @@ public:
     /// `data_source_description` is the canonical identity of the physical backend (e.g.
     /// `IObjectStorageConfiguration::getDataSourceDescription`). It must always be included so
     /// that two different backends sharing a bucket/container name and table path never collide.
-    /// The spelling a path is written in must not decide cache identity. Local storage and the
-    /// Iceberg path resolver accept `/table/` and `/table/./` as one directory, so a writer that
-    /// invalidates its own spelling would leave the other one's entry live over the same directory
-    /// for the whole staleness window. A path with no scheme is a filesystem path, so it is made
-    /// absolute and resolved through symlinks; `weakly_canonical` is used because the metadata file
-    /// need not exist yet. An object key under a `scheme://` location is not a filesystem path and
-    /// is left as it is.
-    static String canonicalizeCachePath(const String & path)
-    {
-        if (path.contains("://"))
-            return path;
-
-        return std::filesystem::weakly_canonical(std::filesystem::path(path)).string();
-    }
-
     static String getKey(const String & data_source_description, const String & table_uuid, const String & data_path)
     {
-        return data_source_description + '\0' + table_uuid + '\0' + canonicalizeCachePath(data_path);
+        return data_source_description + '\0' + table_uuid + '\0' + data_path;
     }
 
     /// Key for the latest-metadata-version cell (see `getOrSetLatestMetadataVersion`), which is
@@ -187,7 +171,7 @@ public:
     /// same reason as `getKey`.
     static String getLatestVersionKey(const String & data_source_description, const String & table_path)
     {
-        return data_source_description + '\0' + canonicalizeCachePath(table_path);
+        return data_source_description + '\0' + table_path;
     }
 
     /// Probe the cache without insert-on-miss and without counting anything. The caller must verify

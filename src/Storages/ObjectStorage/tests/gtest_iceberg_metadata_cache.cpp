@@ -37,27 +37,8 @@ String idOf(const Poco::JSON::Object::Ptr & object)
 
 TEST(IcebergMetadataCache, GetKeyComposesUuidAndPath)
 {
-    /// The path is canonicalized, so it enters the key absolute rather than as it was spelled.
     auto key = IcebergMetadataFilesCache::getKey("backend1", "uuid-123", "path/to/metadata.json");
-    auto canonical_path = IcebergMetadataFilesCache::canonicalizeCachePath("path/to/metadata.json");
-    EXPECT_NE(canonical_path, "path/to/metadata.json");
-    EXPECT_EQ(key, std::string{"backend1\0uuid-123\0", 18} + canonical_path);
-}
-
-TEST(IcebergMetadataCache, KeyIgnoresTheSpellingOfAPath)
-{
-    /// One directory spelled differently is one table: a writer invalidating its own spelling must
-    /// not leave another table's entry over the same directory live.
-    EXPECT_EQ(IcebergMetadataFilesCache::getLatestVersionKey("", "table/"), IcebergMetadataFilesCache::getLatestVersionKey("", "table/./"));
-    EXPECT_EQ(IcebergMetadataFilesCache::getLatestVersionKey("", "table/"), IcebergMetadataFilesCache::getLatestVersionKey("", "table"));
-    EXPECT_NE(IcebergMetadataFilesCache::getLatestVersionKey("", "table"), IcebergMetadataFilesCache::getLatestVersionKey("", "other"));
-
-    /// An object key is not a filesystem path: two spellings of it are two different keys, which is
-    /// what S3 itself does with them.
-    EXPECT_NE(IcebergMetadataFilesCache::getLatestVersionKey("", "s3://bucket/table/"),
-              IcebergMetadataFilesCache::getLatestVersionKey("", "s3://bucket/table/./"));
-    EXPECT_NE(IcebergMetadataFilesCache::getLatestVersionKey("", "s3://bucket/table/"),
-              IcebergMetadataFilesCache::getLatestVersionKey("", "s3://bucket/other/"));
+    EXPECT_EQ(key, (std::string{"backend1\0uuid-123\0path/to/metadata.json", 39}));
 }
 
 TEST(IcebergMetadataCache, GetKeyDifferentUuidsSamePathProduceDifferentKeys)
