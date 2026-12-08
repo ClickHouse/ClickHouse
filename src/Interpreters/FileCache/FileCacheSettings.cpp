@@ -278,6 +278,12 @@ void FileCacheSettings::validate()
     if (settings[FileCacheSetting::max_size].changed && settings[FileCacheSetting::max_size] == 0)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "`max_size` cannot be 0");
 
+    if (!(settings[FileCacheSetting::keep_free_space_size_ratio] >= 0 && settings[FileCacheSetting::keep_free_space_size_ratio] <= 1))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "`keep_free_space_size_ratio` must be in range [0, 1]");
+
+    if (!(settings[FileCacheSetting::keep_free_space_elements_ratio] >= 0 && settings[FileCacheSetting::keep_free_space_elements_ratio] <= 1))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "`keep_free_space_elements_ratio` must be in range [0, 1]");
+
     if (settings[FileCacheSetting::overcommit_eviction_evict_step] == 0)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "`overcommit_eviction_evict_step` cannot be zero");
 
