@@ -273,12 +273,6 @@ void FileCacheSettings::validate()
     if (!settings[FileCacheSetting::max_size].changed && !settings[FileCacheSetting::max_size_ratio_to_total_space].changed)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Either `max_size` or `max_size_ratio_to_total_space` must be defined in cache configuration");
 
-    if (!(settings[FileCacheSetting::keep_free_space_size_ratio] >= 0 && settings[FileCacheSetting::keep_free_space_size_ratio] <= 1))
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "`keep_free_space_size_ratio` must be in range [0, 1]");
-
-    if (!(settings[FileCacheSetting::keep_free_space_elements_ratio] >= 0 && settings[FileCacheSetting::keep_free_space_elements_ratio] <= 1))
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "`keep_free_space_elements_ratio` must be in range [0, 1]");
-
     if (settings[FileCacheSetting::max_size].changed && settings[FileCacheSetting::max_size_ratio_to_total_space].changed)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "`max_size` and `max_size_ratio_to_total_space` cannot be specified at the same time");
 
