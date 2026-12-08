@@ -96,7 +96,7 @@ public:
         }
 
         /// Of a string that is a stored integer outside the 64-bit range, as the parser of the text reads one: the integer.
-        [[nodiscard]] bool getBigInteger(bool & negative, UInt256 & magnitude) const;
+        [[nodiscard]] bool getBigInteger(bool & negative, UInt512 & magnitude) const;
 
         /// Of a string that is the text of a stored value (a date, a `UUID`, ...): the value.
         [[nodiscard]] bool getStoredValue(const IColumn *& column, size_t & row, const IDataType *& type) const;

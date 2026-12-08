@@ -82,12 +82,11 @@ bool equalsCaseInsensitive(std::string_view left, std::string_view right)
     return true;
 }
 
-using UInt512 = wide::integer<512, unsigned>;
-
-size_t bitWidth(UInt512 x)
+template <typename UInt>
+size_t bitWidth(UInt x)
 {
     size_t width = 0;
-    for (int step = 256; step != 0; step /= 2)
+    for (int step = static_cast<int>(sizeof(UInt) * 4); step != 0; step /= 2)
     {
         if (x >> step)
         {
@@ -101,14 +100,15 @@ size_t bitWidth(UInt512 x)
 /// The `double` nearest to `significand * 10^exponent`, with ties to even: what the precise parser
 /// reads from the text of this decimal number, computed without the text. The magnitudes of
 /// `Float32` and of decimals are far from the overflow and the subnormal numbers of `double`.
-double decimalToDouble(UInt256 significand, int exponent, bool negative)
+template <typename Significand>
+double decimalToDouble(const Significand & significand, int exponent, bool negative)
 {
     static constexpr double exact_powers_of_ten[] = {
         1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11,
         1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22};
 
     double result = 0;
-    if (significand < (UInt256(1) << 53) && exponent >= -22 && exponent <= 22)
+    if (significand < (Significand(1) << 53) && exponent >= -22 && exponent <= 22)
     {
         /// Both operands are exact, and one IEEE operation rounds correctly.
         auto value = static_cast<double>(static_cast<UInt64>(significand));
@@ -116,15 +116,18 @@ double decimalToDouble(UInt256 significand, int exponent, bool negative)
     }
     else
     {
-        if (exponent < -76 || exponent > 76)
+        constexpr int max_exponent = static_cast<int>(
+            std::is_same_v<Significand, UInt256> ? DecimalUtils::max_precision<Decimal256> : DecimalUtils::max_precision<Decimal512>);
+        if (exponent < -max_exponent || exponent > max_exponent)
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected decimal exponent {}", exponent);
 
-        UInt512 power_of_ten = 1;
+        using Wide = wide::integer<sizeof(Significand) * 16, unsigned>;
+        Wide power_of_ten = 1;
         for (int i = 0; i < std::abs(exponent); ++i)
             power_of_ten *= 10;
         /// `significand` is not zero: zero has 0 bits and takes the branch above.
-        UInt512 numerator = significand;
-        UInt512 denominator = 1;
+        Wide numerator = significand;
+        Wide denominator = 1;
         if (exponent < 0)
             denominator = power_of_ten;
         else
@@ -136,7 +139,7 @@ double decimalToDouble(UInt256 significand, int exponent, bool negative)
             numerator <<= shift;
         else
             denominator <<= -shift;
-        UInt512 quotient = numerator / denominator;
+        Wide quotient = numerator / denominator;
         bool inexact = quotient * denominator != numerator;
 
         int extra_bits = static_cast<int>(bitWidth(quotient)) - 53;
@@ -156,17 +159,18 @@ double numberToDouble(const T & value, UInt32 scale)
 {
     if constexpr (is_decimal<T>)
     {
+        using Significand = std::conditional_t<std::is_same_v<T, Decimal512>, UInt512, UInt256>;
         bool negative = value.value < 0;
-        auto significand = static_cast<UInt256>(value.value);
+        auto significand = static_cast<Significand>(value.value);
         if (negative)
-            significand = UInt256(0) - significand;
+            significand = Significand(0) - significand;
         return decimalToDouble(significand, -static_cast<int>(scale), negative);
     }
     else
     {
         /// The text is the shortest decimal of the `Float32`, see `writeFloatTextFastPath`.
         auto decimal = zmij::to_decimal(static_cast<Float32>(value));
-        return decimalToDouble(decimal.sig, decimal.exp, decimal.negative);
+        return decimalToDouble(UInt256(decimal.sig), decimal.exp, decimal.negative);
     }
 }
 
@@ -523,6 +527,9 @@ ObjectColumnJSONParser::Element ObjectColumnJSONParser::makeValue(const IColumn 
         case TypeIndex::UInt256:
             set_big_int(assert_cast<const ColumnUInt256 &>(column).getData()[row]);
             return result;
+        case TypeIndex::UInt512:
+            set_big_int(assert_cast<const ColumnUInt512 &>(column).getData()[row]);
+            return result;
         case TypeIndex::Int8:
             set_int(assert_cast<const ColumnInt8 &>(column).getData()[row]);
             return result;
@@ -540,6 +547,9 @@ ObjectColumnJSONParser::Element ObjectColumnJSONParser::makeValue(const IColumn 
             return result;
         case TypeIndex::Int256:
             set_big_int(assert_cast<const ColumnInt256 &>(column).getData()[row]);
+            return result;
+        case TypeIndex::Int512:
+            set_big_int(assert_cast<const ColumnInt512 &>(column).getData()[row]);
             return result;
         case TypeIndex::BFloat16:
             set_float(assert_cast<const ColumnBFloat16 &>(column).getData()[row]);
@@ -561,6 +571,9 @@ ObjectColumnJSONParser::Element ObjectColumnJSONParser::makeValue(const IColumn 
             return result;
         case TypeIndex::Decimal256:
             set_decimal(assert_cast<const ColumnDecimal<Decimal256> &>(column));
+            return result;
+        case TypeIndex::Decimal512:
+            set_decimal(assert_cast<const ColumnDecimal<Decimal512> &>(column));
             return result;
         case TypeIndex::Date:
         case TypeIndex::Date32:
@@ -689,6 +702,8 @@ double ObjectColumnJSONParser::toDouble(const Element & element)
             return numberToDouble(assert_cast<const ColumnDecimal<Decimal128> &>(*column).getData()[row], getDecimalScale(*type));
         case TypeIndex::Decimal256:
             return numberToDouble(assert_cast<const ColumnDecimal<Decimal256> &>(*column).getData()[row], getDecimalScale(*type));
+        case TypeIndex::Decimal512:
+            return numberToDouble(assert_cast<const ColumnDecimal<Decimal512> &>(*column).getData()[row], getDecimalScale(*type));
         default:
             throw Exception(ErrorCodes::INCORRECT_DATA, "A value of type {} is not a number", type->getName());
     }
@@ -864,7 +879,7 @@ std::string_view ObjectColumnJSONParser::Element::getStringSlow() const
     return parser->toString(*this);
 }
 
-bool ObjectColumnJSONParser::Element::getBigInteger(bool & negative, UInt256 & magnitude) const
+bool ObjectColumnJSONParser::Element::getBigInteger(bool & negative, UInt512 & magnitude) const
 {
     if (kind == Kind::Encoded)
         return resolve().getBigInteger(negative, magnitude);
@@ -877,9 +892,9 @@ bool ObjectColumnJSONParser::Element::getBigInteger(bool & negative, UInt256 & m
         negative = false;
         if constexpr (is_signed_v<T>)
             negative = integer < 0;
-        magnitude = static_cast<UInt256>(integer);
+        magnitude = static_cast<UInt512>(integer);
         if (negative)
-            magnitude = UInt256(0) - magnitude;
+            magnitude = UInt512(0) - magnitude;
         return true;
     };
     auto set_float = [&](auto stored)
@@ -898,10 +913,14 @@ bool ObjectColumnJSONParser::Element::getBigInteger(bool & negative, UInt256 & m
             return set(assert_cast<const ColumnUInt128 &>(*column).getData()[row]);
         case TypeIndex::UInt256:
             return set(assert_cast<const ColumnUInt256 &>(*column).getData()[row]);
+        case TypeIndex::UInt512:
+            return set(assert_cast<const ColumnUInt512 &>(*column).getData()[row]);
         case TypeIndex::Int128:
             return set(assert_cast<const ColumnInt128 &>(*column).getData()[row]);
         case TypeIndex::Int256:
             return set(assert_cast<const ColumnInt256 &>(*column).getData()[row]);
+        case TypeIndex::Int512:
+            return set(assert_cast<const ColumnInt512 &>(*column).getData()[row]);
         case TypeIndex::BFloat16:
             return set_float(static_cast<Float32>(assert_cast<const ColumnBFloat16 &>(*column).getData()[row]));
         case TypeIndex::Float32:
@@ -912,6 +931,8 @@ bool ObjectColumnJSONParser::Element::getBigInteger(bool & negative, UInt256 & m
             return set_decimal(assert_cast<const ColumnDecimal<Decimal128> &>(*column));
         case TypeIndex::Decimal256:
             return set_decimal(assert_cast<const ColumnDecimal<Decimal256> &>(*column));
+        case TypeIndex::Decimal512:
+            return set_decimal(assert_cast<const ColumnDecimal<Decimal512> &>(*column));
         default:
             return false;
     }

@@ -74,6 +74,17 @@ SELECT JSONExtractLeafValues(j) = JSONExtractLeafValues(j::String), JSONExtractL
 FROM (SELECT map('d64', reinterpret(toInt64(-9223372036854775808), 'Decimal64(2)')::Dynamic,
     'd128', [reinterpret(toInt128('-170141183460469231731687303715884105728'), 'Decimal128(2)')]::Dynamic)::JSON AS j);
 
+-- The 512-bit integers and decimals.
+SELECT JSONExtractLeafPathsAndValues(j, '', 'string') = JSONExtractLeafPathsAndValues(j::String, '', 'string'),
+    JSONExtractLeafValues(j) = JSONExtractLeafValues(j::String)
+FROM (SELECT '{"u": [18446744073709551616, 1], "i": [-9223372036854775809, -1], "d": [1.5, 18446744073709551616, -0.1,
+    31415926535897932384626433832795028841971693993751058.2097494459230781640628620899862803482534211706798214808651328230664709384460955058223172535940812848]}'::JSON(
+    u Array(UInt512), i Array(Int512), d Array(Decimal(153, 100))) AS j)
+UNION ALL
+SELECT JSONExtractLeafValues(j, '', 'string') = JSONExtractLeafValues(j::String, '', 'string'), JSONExtractLeafValues(j) = JSONExtractLeafValues(j::String)
+FROM (SELECT CAST(tuple([CAST(concat('-1.', repeat('9', 150)) AS Decimal(153, 150)), CAST(concat('0.', repeat('0', 140), '123456789') AS Decimal(153, 150))]),
+    'Tuple(f Array(Decimal(153, 150)))')::JSON(f Array(Decimal(153, 150))) AS j);
+
 SELECT 'values of different types in the shared variant of Dynamic';
 DROP TABLE IF EXISTS t_leaf_variant;
 CREATE TABLE t_leaf_variant (id UInt32, j JSON(max_dynamic_types = 1)) ENGINE = Memory;
