@@ -661,7 +661,7 @@ private:
     /// fails when the user-provided default genuinely evaluates to NULL on a row that needs it.
     static void clearMaskedNullsBeforeCast(
         IColumn & column,
-        const IColumn::Filter & mask,
+        IColumn::FilterView mask,
         const DataTypePtr & result_type)
     {
         if (result_type->isNullable())

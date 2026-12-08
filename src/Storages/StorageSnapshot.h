@@ -12,6 +12,7 @@ struct StorageID;
 using CompressionCodecPtr = std::shared_ptr<ICompressionCodec>;
 
 struct StorageInMemoryMetadata;
+struct SerializationSubstreamPath;
 using StorageMetadataPtr = std::shared_ptr<const StorageInMemoryMetadata>;
 
 /// Snapshot of storage that fixes set columns that can be read in query.
@@ -84,5 +85,19 @@ private:
 };
 
 using StorageSnapshotPtr = std::shared_ptr<StorageSnapshot>;
+
+/// true if the target subcolumn sits inside the source column, judged by substream paths
+bool subcolumnDescendsFromColumn(
+    const StorageSnapshotPtr & storage_snapshot,
+    const String & source_column_name,
+    const NameAndTypePair & target,
+    const SerializationSubstreamPath & target_path);
+
+/// path of the subcolumn the name resolves to, if it has the expected type and belongs to the source column
+std::optional<SerializationSubstreamPath> tryGetPathOfSubcolumnOfColumn(
+    const StorageSnapshotPtr & storage_snapshot,
+    const String & source_column_name,
+    const String & subcolumn_name,
+    const DataTypePtr & expected_type);
 
 }

@@ -197,10 +197,9 @@ StoragePtr createQueueStorage(const StorageFactory::Arguments & args)
         info.expand_special_macros_only = true;
 
         const auto database = DatabaseCatalog::instance().getDatabase(args.table_id.database_name);
-        const auto is_on_cluster = args.getLocalContext()->isDDLOrOnClusterInternal();
-        const auto is_replicated_database = is_on_cluster && database->getEngineName() == "Replicated";
 
-        if (is_replicated_database)
+        /// Decided by the database engine alone, because the `ATTACH` on server startup has no DDL context.
+        if (database->getEngineName() == "Replicated")
             info.replica = getReplicatedDatabaseReplicaName(database);
         else
             info.replica = Context::getGlobalContextInstance()->getMacros()->tryGetValue("replica");
