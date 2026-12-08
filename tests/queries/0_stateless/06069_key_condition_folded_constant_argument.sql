@@ -1,6 +1,7 @@
 -- A filter that spells a key expression with a constant-folded argument uses the key.
 
 DROP TABLE IF EXISTS t_key;
+DROP TABLE IF EXISTS t_key_implicit;
 DROP TABLE IF EXISTS t_key_date;
 DROP TABLE IF EXISTS t_key_hash;
 DROP TABLE IF EXISTS t_key_skip;
@@ -10,6 +11,7 @@ DROP TABLE IF EXISTS t_key_zero;
 DROP TABLE IF EXISTS t_key_tz;
 DROP TABLE IF EXISTS t_key_session_tz;
 DROP TABLE IF EXISTS t_key_attach;
+DROP TABLE IF EXISTS t_key_attach_string;
 
 CREATE TABLE t_key (a DateTime('UTC')) ENGINE = MergeTree ORDER BY toStartOfInterval(a, toIntervalSecond(12)) SETTINGS index_granularity = 64;
 INSERT INTO t_key SELECT toDateTime('2020-01-01 00:00:00', 'UTC') + number FROM numbers(20000);
@@ -22,6 +24,11 @@ SELECT count() FROM t_key WHERE toStartOfInterval(a, toIntervalSecond(12)) >= to
 -- Another interval unit spells its constant the same way, but it is another expression.
 SELECT count(), (SELECT countIf(toStartOfInterval(a, toIntervalMinute(12)) = toDateTime('2020-01-01 00:12:00', 'UTC')) FROM t_key) FROM t_key WHERE toStartOfInterval(a, toIntervalMinute(12)) = toDateTime('2020-01-01 00:12:00', 'UTC');
 SELECT count(), (SELECT countIf(toStartOfInterval(a, toIntervalMinute(12)) IN (toDateTime('2020-01-01 00:12:00', 'UTC'), toDateTime('2020-01-01 00:24:00', 'UTC'))) FROM t_key) FROM t_key WHERE toStartOfInterval(a, toIntervalMinute(12)) IN (toDateTime('2020-01-01 00:12:00', 'UTC'), toDateTime('2020-01-01 00:24:00', 'UTC'));
+
+-- The table of the issue: a column without a time zone.
+CREATE TABLE t_key_implicit (a DateTime) ENGINE = MergeTree ORDER BY toStartOfInterval(a, toIntervalSecond(12)) SETTINGS index_granularity = 64;
+INSERT INTO t_key_implicit SELECT toDateTime('2020-01-01 00:00:00') + number FROM numbers(20000);
+SELECT count() FROM t_key_implicit WHERE toStartOfInterval(a, toIntervalSecond(12)) = toDateTime('2020-01-01 00:10:00') SETTINGS force_primary_key = 1, max_rows_to_read = 1000;
 
 -- The key is a monotonic or a deterministic function of the expression.
 CREATE TABLE t_key_date (a DateTime('UTC')) ENGINE = MergeTree ORDER BY toDate(toStartOfInterval(a, toIntervalSecond(12))) SETTINGS index_granularity = 64;
@@ -64,17 +71,23 @@ SET session_timezone = 'Asia/Tokyo';
 SELECT count(), (SELECT countIf(dateDiff('day', toDateTime('2020-01-02 05:00:00'), a) = 1) FROM t_key_session_tz) FROM t_key_session_tz WHERE dateDiff('day', toDateTime('2020-01-02 05:00:00'), a) = 1;
 SET session_timezone = 'UTC';
 
--- The key constant is computed again in the time zone of the session that attaches the table; the part holds the UTC one.
+-- A key constant or conversion without a time zone is computed again in the time zone of the session that attaches the table; the parts hold the UTC values.
 SET session_timezone = 'UTC';
 CREATE TABLE t_key_attach (a DateTime('UTC')) ENGINE = MergeTree ORDER BY a - toDateTime('2020-01-01 05:00:00') SETTINGS index_granularity = 1;
 INSERT INTO t_key_attach SELECT toDateTime('2020-01-01 00:00:00', 'UTC') + number * 3600 FROM numbers(96);
+CREATE TABLE t_key_attach_string (s String) ENGINE = MergeTree ORDER BY toStartOfInterval(toDateTime(s), toIntervalSecond(12)) SETTINGS index_granularity = 1;
+INSERT INTO t_key_attach_string SELECT toString(toDateTime('2020-01-01 00:00:00', 'UTC') + number * 3600) FROM numbers(96);
 DETACH TABLE t_key_attach;
+DETACH TABLE t_key_attach_string;
 SET session_timezone = 'Asia/Tokyo';
 ATTACH TABLE t_key_attach;
+ATTACH TABLE t_key_attach_string;
 SELECT count(), (SELECT countIf(a - toDateTime('2020-01-01 05:00:00') = 3600 * 28) FROM t_key_attach) FROM t_key_attach WHERE a - toDateTime('2020-01-01 05:00:00') = 3600 * 28;
+SELECT count(), (SELECT countIf(toStartOfInterval(toDateTime(s), toIntervalSecond(12)) = toDateTime('2020-01-02 05:00:00')) FROM t_key_attach_string) FROM t_key_attach_string WHERE toStartOfInterval(toDateTime(s), toIntervalSecond(12)) = toDateTime('2020-01-02 05:00:00');
 SET session_timezone = 'UTC';
 
 DROP TABLE t_key;
+DROP TABLE t_key_implicit;
 DROP TABLE t_key_date;
 DROP TABLE t_key_hash;
 DROP TABLE t_key_skip;
@@ -84,3 +97,4 @@ DROP TABLE t_key_zero;
 DROP TABLE t_key_tz;
 DROP TABLE t_key_session_tz;
 DROP TABLE t_key_attach;
+DROP TABLE t_key_attach_string;
