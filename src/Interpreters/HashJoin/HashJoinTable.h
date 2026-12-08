@@ -386,8 +386,6 @@ public:
 
     size_t bufferBytes() const;
     size_t bufferSizeInCells() const;
-    /// `bufferSizeInCells` while other threads may insert, see `BuildSlots::bufferSizeInCells`.
-    size_t bufferSizeInCellsLocked() const;
     size_t cellSize() const;
 
     /// Replaces the map of a `key32` or `key64` table with a direct-addressed one if its keys span a small enough range. That
@@ -492,7 +490,8 @@ private:
         absl::FunctionRef<bool(size_t)> reserve_arena,
         const SavedKeys & saved_keys);
 
-    /// The most that `arena` grows by for allocations of `bytes` in total, each at most 1/32 of its smallest chunk or larger than a chunk.
+    /// The most that `arena` grows by for allocations of `bytes` in total, each at most 1/32 of its smallest chunk. Longer
+    /// allocations can leave larger unused chunk ends than it allows for.
     size_t arenaGrowthBound(const Arena & arena, size_t bytes) const;
 
     /// Whether each bucket of `slot` takes its new keys without growing: `bucket_rows[b]` of them in bucket `b`, or `slot_rows`
@@ -629,7 +628,7 @@ private:
         const size_t num_rows = selector.size();
         const size_t num_slots = slots.size();
 
-        PaddedPODArray<UInt32> row_to_slot(num_rows);
+        PODArray<UInt32> row_to_slot(num_rows);
         VectorWithMemoryTracking<size_t> counts(num_slots, 0);
         for (size_t i = 0; i < num_rows; ++i)
         {
@@ -787,8 +786,7 @@ private:
     static constexpr size_t max_arena_chunk_bytes = 4 * 1024 * 1024;
     size_t arena_chunk_bytes = 0;
     BuildSlots slots;
-    /// Whether the current round leaves the buckets unsized, see `leaveRoundUnsized`, and whether it refuses their growth, see
-    /// `setRoundSize`. Set while no insert runs.
+    /// Set by `setRoundSize` and `leaveRoundUnsized` while no insert runs.
     bool round_unsized = false;
     bool round_refuses_growth = false;
     /// When the buckets of the maps switch to the Robin Hood mode.

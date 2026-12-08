@@ -256,7 +256,8 @@ void MemoryReservation::releaseGrowth(const MemoryTracker * memory_tracker, Reso
     std::lock_guard growth_lock(growth_mutex);
     std::lock_guard lock(mutex);
     growth_bytes -= bytes;
-    /// The growth still held allocates at most `growth_bytes` more than the query holds now, and only an approval raises the floor.
+    /// The growth still held allocates at most `growth_bytes` more than the query holds now. A release only lowers the floor: the
+    /// allocation may not cover a higher one.
     growth_floor = growth_bytes ? std::min(growth_floor, memory_tracker->get() + growth_bytes) : 0;
 }
 
@@ -300,6 +301,8 @@ void MemoryReservation::syncAndSpillBeforeSeal(ISpillable * spillable, const Mem
     {
         std::promise<void> done;
         auto future = done.get_future();
+        /// Parks before the event is queued: `park` can throw, and the event writes to `done`.
+        CPULeaseParkGuard park_guard;
         queue.event_queue.enqueue(
             [q = &queue, &done]()
             {
@@ -323,7 +326,6 @@ void MemoryReservation::syncAndSpillBeforeSeal(ISpillable * spillable, const Mem
                     done.set_exception(std::current_exception());
                 }
             });
-        CPULeaseParkGuard park_guard;
         future.get();
     }
 

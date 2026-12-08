@@ -38,8 +38,8 @@ struct JoinOnKeyColumns
 
     JoinOnKeyColumns(
         const ScatteredBlock & block, const Names & key_names_, const String & cond_column_name, bool keep_lowcardinality = false);
-    /// Key columns prepared as the build prepares those of a right block, with the `NULL` map taken out of them. The caller
-    /// keeps the columns alive.
+    /// Borrows key columns prepared as the build prepares those of a right block, and the `NULL` map taken out of them. The
+    /// caller keeps both alive.
     JoinOnKeyColumns(const ColumnRawPtrs & key_columns_, ConstNullMapPtr null_map_, JoinCommon::JoinMask join_mask_column_);
 
     /// A row with a NULL key and a row filtered out by the ON-section mask have the same

@@ -485,8 +485,8 @@ TEST(SchedulerSpaceShared, ReleasedGrowthLowersTheFloor)
     MemoryTracker tracker;
     {
         MemoryReservation reservation(link, "growth", 1000, 1);
-        EXPECT_TRUE(reservation.tryReserveGrowth(&tracker, 4000));
-        EXPECT_TRUE(reservation.tryReserveGrowth(&tracker, 4000));
+        ASSERT_TRUE(reservation.tryReserveGrowth(&tracker, 4000));
+        ASSERT_TRUE(reservation.tryReserveGrowth(&tracker, 4000));
         tracker.adjustWithUntrackedMemory(2000);
         reservation.releaseGrowth(&tracker, 4000);
         /// The query holds 2000 and 4000 of growth: 4001 more is over the limit, 4000 is not.

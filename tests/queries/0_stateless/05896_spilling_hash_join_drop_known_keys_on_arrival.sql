@@ -20,13 +20,13 @@ SETTINGS log_comment = 'dka_semi_repeated';
 
 -- The keys repeat, then a million new ones come and wait for the last round.
 SELECT 'any left, new keys later', count(), sum(r.v)
-FROM (SELECT number AS k FROM numbers(2000000)) AS l
+FROM (SELECT number AS k FROM numbers(1000000) UNION ALL SELECT number AS k FROM numbers(2000000, 1000000)) AS l
 ANY LEFT JOIN (SELECT if(number < 2000000, number % 30000, number) AS k, k AS v FROM numbers(3000000)) AS r ON l.k = r.k
 SETTINGS max_threads = 1, log_comment = 'dka_any_new_keys';
 
 -- The same with a threshold that the new keys cross: the join moves to disk.
 SELECT 'any left, new keys spill', count(), sum(r.v)
-FROM (SELECT number AS k FROM numbers(2000000)) AS l
+FROM (SELECT number AS k FROM numbers(1000000) UNION ALL SELECT number AS k FROM numbers(2000000, 1000000)) AS l
 ANY LEFT JOIN (SELECT if(number < 2000000, number % 30000, number) AS k, k AS v FROM numbers(3000000)) AS r ON l.k = r.k
 SETTINGS max_threads = 1, max_bytes_before_external_join = '30Mi', log_comment = 'dka_any_spill';
 

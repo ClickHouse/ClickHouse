@@ -16,8 +16,8 @@ namespace DB
   * A bucket holds the keys whose hash falls into its range, and the hash spreads distinct keys evenly. A repeated key
   * takes one cell, so skewed data adds rows, not cells. The buckets therefore fill at about the same rate and overflow
   * at about the same time. So a bucket judges the growth of all the buckets that have not grown from its size yet.
-  * A yes is kept: every later bucket of the build also takes the smaller table. The buckets that already grew are not
-  * counted again: the query is already charged for their growth. The hash tables of a join with several
+  * A yes is kept: every later bucket of the build also takes the smaller table. The buckets told to grow are not counted
+  * again: the query is charged for their growth when they allocate it. The hash tables of a join with several
   * disjuncts grow at their own rates, so a hash table counts only once one of its buckets has reached that size. A hash
   * table that grows with this one has reached it when half full, and one whose keys stay few stays at the size it was
   * reserved at.
@@ -25,9 +25,6 @@ namespace DB
   * If the buckets fill unevenly after all, a bucket overestimates or underestimates the growth. An overestimate switches
   * the hash tables to the Robin Hood mode earlier than needed, which only slows down lookups. An underestimate lets the
   * join spill or fail as it would without the budget.
-  *
-  * The step is judged against the memory that the query can still allocate. `realloc` charges the new buffer before it
-  * releases the old one, and one bucket per build slot can be in it at once, so the check also covers that.
   */
 class JoinGrowthBudget
 {

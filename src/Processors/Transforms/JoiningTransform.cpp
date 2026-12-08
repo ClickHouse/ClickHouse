@@ -398,9 +398,9 @@ IProcessor::Status FillingRightJoinSideTransform::prepare()
 {
     auto & output = outputs.front();
 
-    if (post_build_phase)
+    if (completed_the_build)
     {
-        /// The post-build phase has been executed in work(): the join is ready to be probed.
+        /// `work` has finished the build: the join is ready to be probed.
         finishSealPort(/*emit=*/ true);
         output.finish();
         return Status::Finished;
@@ -475,17 +475,10 @@ IProcessor::Status FillingRightJoinSideTransform::prepare()
     if (finish_counter->isLast())
     {
         completed_the_build = true;
-        join->onBuildPhaseFinish();
-        if (join->hasPostBuildPhase())
-        {
-            post_build_phase = true;
-            return Status::Ready;
-        }
+        return Status::Ready;
     }
 
-    /// Either this transform completed the whole build (and the join is ready to be probed,
-    /// there is no post-build phase), or another one will: its seal port just finishes.
-    finishSealPort(/*emit=*/ true);
+    finishSealPort(/*emit=*/ false);
     output.finish();
     return Status::Finished;
 }
@@ -528,9 +521,12 @@ void FillingRightJoinSideTransform::work()
         return;
     }
 
-    if (post_build_phase)
+    if (completed_the_build)
     {
-        join->runPostBuildPhase();
+        /// Not in `prepare`: a hash join can build its tables in `onBuildPhaseFinish`.
+        join->onBuildPhaseFinish();
+        if (join->hasPostBuildPhase())
+            join->runPostBuildPhase();
         return;
     }
 
@@ -568,10 +564,9 @@ IProcessor::Status JoinBuildCoordinatorTransform::prepare()
     {
         if (output.isFinished())
         {
-            join->cancelBuildWaves();
-            for (auto & other : outputs)
-                other.finish();
-            return Status::Finished;
+            /// `cancelBuildWaves` waits for the streams that run a wave, so `work` calls it.
+            cancel_build_waves = true;
+            return Status::Ready;
         }
     }
 
@@ -595,6 +590,13 @@ IProcessor::Status JoinBuildCoordinatorTransform::prepare()
 
 void JoinBuildCoordinatorTransform::work()
 {
+    if (cancel_build_waves)
+    {
+        join->cancelBuildWaves();
+        all_waves_done = true;
+        return;
+    }
+
     if (!build_phase_finished)
     {
         build_phase_finished = true;

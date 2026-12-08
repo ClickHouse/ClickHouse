@@ -49,25 +49,6 @@ public:
         return res;
     }
 
-    /// The cells of the buffers of `map`. Reads the buckets of each slot under its lock, so inserts may run meanwhile.
-    template <typename Map>
-    [[nodiscard]] size_t bufferSizeInCells(const Map & map) const
-    {
-        if constexpr (is_partitioned_fixed_table<Map>)
-            return map.getBufferSizeInCells();
-        else
-        {
-            size_t res = 0;
-            for (size_t slot = 0; slot < slots.size(); ++slot)
-            {
-                std::lock_guard lock(slots[slot].mutex);
-                for (size_t bucket = slot; bucket < Map::NUM_BUCKETS; bucket += slots.size())
-                    res += map.impls[bucket].getBufferSizeInCells();
-            }
-            return res;
-        }
-    }
-
     /// Call under the lock of `slot`. At the first call for `slot`, reserves `min_keys_per_bucket` keys in each of its buckets.
     template <typename Map>
     void reserveOnFirstInsert(Map & map, size_t slot)
@@ -84,15 +65,17 @@ public:
 
     /// The buckets of the next round get at least `cells` cells, in the Robin Hood mode if `robin_hood`. They grow only if
     /// `may_grow`, once filled above `max_fill_percent`. Each slot applies the size under its lock at its first insert of the
-    /// round, so that the thread that inserts into the buckets also allocates and zeroes them. Call while no insert runs.
+    /// round, see `sizeForRound`. Call while no insert runs.
     void setRoundSize(size_t cells, size_t max_fill_percent, bool robin_hood, bool may_grow)
     {
         round_cells = cells;
         round_max_fill = max_fill_percent;
         round_robin_hood = robin_hood;
-        ++round;
         for (auto & slot : slots)
+        {
             slot.growth_stop.refuse = !may_grow;
+            slot.needs_round_size = true;
+        }
     }
 
     /// The buckets of the next round grow as the keys come. Call while no insert runs.
@@ -111,20 +94,21 @@ public:
     {
         if constexpr (!is_partitioned_fixed_table<Map>)
         {
-            if (slots[slot].sized_round == round)
+            if (!slots[slot].needs_round_size)
                 return;
             for (size_t bucket = slot; bucket < Map::NUM_BUCKETS; bucket += slots.size())
             {
+                /// Here and not in `setRoundSize`, so that the thread that inserts into the buckets also allocates and zeroes them.
                 map.impls[bucket].resizeWithMaxFill(round_cells, round_max_fill, round_robin_hood);
                 map.impls[bucket].getGrower().growth_stop = &slots[slot].growth_stop;
             }
-            slots[slot].sized_round = round;
+            slots[slot].needs_round_size = false;
         }
     }
 
-    /// Calls `f(slot)` under the lock of every slot that `per_slot` gives rows to. Slots are taken in whatever order they come
-    /// free.
-    void forEachLocked(std::span<const ScatteredBlock::Selector> per_slot, absl::FunctionRef<void(size_t)> f) const
+    /// Calls `insert_slot(slot)` under the lock of every slot that `per_slot` gives rows to, until it returns false. Slots are
+    /// taken in whatever order they come free.
+    void insert(std::span<const ScatteredBlock::Selector> per_slot, absl::FunctionRef<bool(size_t)> insert_slot)
     {
         const size_t num_slots = slots.size();
         std::vector<char> pending(num_slots);
@@ -153,7 +137,8 @@ public:
                     continue;
 
                 made_progress = true;
-                f(slot);
+                if (!insert_slot(slot))
+                    return;
                 pending[slot] = 0;
                 --slots_left;
                 wait_from = (slot + 1) % num_slots;
@@ -170,7 +155,8 @@ public:
                 slot = (slot + 1) % num_slots;
 
             std::lock_guard lock(slots[slot].mutex);
-            f(slot);
+            if (!insert_slot(slot))
+                return;
             pending[slot] = 0;
             --slots_left;
             wait_from = (slot + 1) % num_slots;
@@ -180,11 +166,11 @@ public:
 private:
     struct alignas(CH_CACHE_LINE_SIZE) Slot
     {
-        mutable std::mutex mutex;
+        std::mutex mutex;
         /// The growers of the buckets of the slot point to it once a round sized them.
         JoinGrowthStop growth_stop;
-        /// The last round that sized the buckets of the slot. Used under `mutex`.
-        size_t sized_round = 0;
+        /// Set by `setRoundSize`, and cleared under `mutex` once `sizeForRound` sized the buckets of the slot.
+        bool needs_round_size = false;
     };
 
     std::vector<Slot> slots;
@@ -195,7 +181,6 @@ private:
     size_t round_cells = 0;
     size_t round_max_fill = 0;
     bool round_robin_hood = false;
-    size_t round = 0;
 };
 
 }

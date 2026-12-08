@@ -23,7 +23,7 @@ FROM numbers(1000) AS l
 INNER JOIN (SELECT number, number AS v FROM numbers(289799)) AS r USING (number)
 SETTINGS log_comment = '06037_auto_built', join_algorithm = 'auto', max_block_size = 17047, max_bytes_in_join = 16000000;
 
--- The totals of the right side come before the end of the build, so a switch after it hands them to `MergeJoin`.
+-- The totals of the right side come before the end of the build, and a switch after it must keep them.
 SELECT 'auto, switched after the tables are built, with the totals of the right side';
 SELECT l.number, r.v
 FROM numbers(3) AS l
@@ -48,7 +48,7 @@ SETTINGS log_comment = '06037_grace_built', join_algorithm = 'grace_hash', hash_
     legacy_join_size_limits_trigger_spilling = 1, max_bytes_in_join = 16000000, grace_hash_join_initial_buckets = 1;
 
 SYSTEM FLUSH LOGS query_log;
--- `HashJoinRounds` counts the rounds that built tables: a switch before them runs none, and a bucket of `grace_hash` that is
+-- `HashJoinRounds` counts the rounds that started: a switch before them runs none, and a bucket of `grace_hash` that is
 -- split before its tables are built runs one.
 SELECT log_comment, used_join_algorithms, ProfileEvents['HashJoinRounds']
 FROM system.query_log

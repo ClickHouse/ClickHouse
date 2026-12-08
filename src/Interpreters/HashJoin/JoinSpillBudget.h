@@ -10,7 +10,8 @@
 namespace DB
 {
 
-/// Byte budget (`max_bytes_before_external_join`) shared by `SpillingHashJoin`, `HashJoin`, and `GraceHashJoin`.
+/// Byte budget of the spill threshold (`max_bytes_before_external_join` or `max_bytes_ratio_before_external_join`) shared by
+/// `SpillingHashJoin`, `HashJoin`, and `GraceHashJoin`.
 class JoinSpillBudget
 {
 public:
@@ -26,19 +27,19 @@ public:
     size_t getUsed() const { return used.load(std::memory_order_acquire); }
 
     /// Acquires `bytes` if `used + bytes + also_fits < limit`. `also_fits` is checked but not acquired, so that concurrent
-    /// blocks do not each count the tables of the next round.
+    /// blocks do not each count the tables of the next round. A refused request never shows in `used`, so a concurrent
+    /// `exhausted` does not see it.
     bool tryAcquire(size_t bytes, size_t also_fits = 0)
     {
-        if (add(bytes, also_fits) >= limit)
-            return false;
-
-        const size_t prev = used.fetch_add(bytes, std::memory_order_acq_rel);
-        if (add(add(prev, bytes), also_fits) >= limit)
+        const size_t needed = add(bytes, also_fits);
+        size_t current = used.load(std::memory_order_acquire);
+        while (add(current, needed) < limit)
         {
-            used.fetch_sub(bytes, std::memory_order_release);
-            return false;
+            /// No overflow: `current + bytes` is below `limit`.
+            if (used.compare_exchange_weak(current, current + bytes, std::memory_order_acq_rel))
+                return true;
         }
-        return true;
+        return false;
     }
 
     void acquireUnchecked(size_t bytes)

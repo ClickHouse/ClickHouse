@@ -1055,7 +1055,6 @@ static std::shared_ptr<IJoin> tryCreateJoin(
         ? HashJoinBuildLayout::twoLevel(context->getSettingsRef()[Setting::max_threads])
         : HashJoinBuildLayout::oneBucket(1);
 
-    /// `SpillingHashJoin` inserts the stored right blocks on all build streams, a `HashJoin` alone on one thread.
     const auto make_spilling_hash_join = [&]() -> std::shared_ptr<IJoin>
     {
         Block left_sample_block(left_sample_columns);

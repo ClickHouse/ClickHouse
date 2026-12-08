@@ -22,7 +22,9 @@ class GraceHashJoin;
 struct HashJoinBuildLayout;
 class MergeJoin;
 
-/// An IJoin wrapper that automatically switches to an external join to spill to disk when memory limits are exceeded.
+/// An `IJoin` wrapper of `HashJoin` that inserts the stored right blocks on all build streams, where a `HashJoin` alone inserts
+/// them on one thread, so it also wraps the hash joins that cannot spill. A join that can spill switches automatically to an
+/// external join to spill to disk when memory limits are exceeded.
 /// The external join is GraceHashJoin, or MergeJoin (partial merge) when the query plan requires
 /// the left stream's original row order (`keepLeftPipelineInOrder`): GraceHashJoin scatters left
 /// rows into buckets by hash and returns them per bucket, while MergeJoin spills only the sorted
@@ -31,12 +33,12 @@ class MergeJoin;
 /// Blocks are fed into a HashJoin, possibly from multiple threads concurrently.
 /// A SharedMutex protects the COLLECTING -> GRACE_HASH_JOIN / MERGE_JOIN transition: addBlockToJoin takes a shared lock, while
 /// the switch, spill and beginNextBuildWave take an exclusive lock.
-/// If the data exceeds max_bytes_before_external_join, the external join is created and the HashJoin build streams are converted via
-/// addBlockToJoin calls possibly from multiple threads. Inserts into a MergeJoin target are serialized
+/// If the data exceeds max_bytes_before_external_join, the external join is created and the HashJoin build streams are converted by
+/// addBlockToJoin calls and build waves, possibly from multiple threads. Inserts into a MergeJoin target are serialized
 /// by merge_join_insert_mutex, so its build stays single-threaded; GraceHashJoin inserts stay concurrent.
 /// If all blocks fit in memory, the HashJoin is promoted to chosen_join with zero rework.
 ///
-/// While not pinned, hasDelayedBlocks returns true so that the pipeline includes the
+/// While it can spill and is not pinned, hasDelayedBlocks returns true so that the pipeline includes the
 /// delayed-block transforms needed by GraceHashJoin. When HashJoin is used,
 /// isDelayedBlocksProcessingEnabled is false and the probe streams close those transforms after the build.
 /// The read-in-order-through-join optimisation in optimizeReadInOrder.cpp asks
@@ -79,7 +81,7 @@ public:
     bool isCloneSupported() const override;
     std::shared_ptr<IJoin> clone(
         const std::shared_ptr<TableJoin> & table_join_, SharedHeader left_sample_block_, SharedHeader right_sample_block_) const override;
-    bool canSpill() const { return can_spill; }
+    bool canSpill() const { return spill_budget != nullptr; }
     std::shared_ptr<IJoin> cloneForShard(
         const std::shared_ptr<TableJoin> & table_join_,
         SharedHeader left_sample_block_,
@@ -101,7 +103,7 @@ public:
 
     StepAnalysisReport getAnalysisReport() const override;
 
-    ISpillable * getSpillable() override { return can_spill ? &spillable : nullptr; }
+    ISpillable * getSpillable() override { return canSpill() ? &spillable : nullptr; }
     /// While collecting: the whole right side, spilled by switching to the external join.
     /// After the switch to GraceHashJoin: the grace join and the blocks of unconverted build streams.
     /// Nothing after the switch to MergeJoin, or once the build is sealed.
@@ -128,10 +130,11 @@ public:
     DelayedBlocksBuildPtr getDelayedBlocksBuild(size_t num_streams) override;
     /// Pinned to the left order, the spill fallback is MergeJoin, which needs no delayed-block
     /// transforms (and their outputs would be interleaved with the main ones, breaking the order).
-    bool hasDelayedBlocks() const override { return can_spill && !keep_left_block_order; }
+    bool hasDelayedBlocks() const override { return canSpill() && !keep_left_block_order; }
     bool isDelayedBlocksProcessingEnabled() const override;
 
-    bool preservesLeftBlockOrder() const override { return keep_left_block_order; }
+    /// A join that cannot spill stays a `HashJoin`, which keeps the left order.
+    bool preservesLeftBlockOrder() const override { return !canSpill() || keep_left_block_order; }
     bool canPreserveLeftBlockOrder() const override;
     void keepLeftPipelineInOrder() override;
 
@@ -158,7 +161,7 @@ private:
         GRACE_HASH_JOIN, // Spilled to disk and switched to GraceHashJoin, but the blocks of some build streams may still be unconverted.
         MERGE_JOIN, // Spilled to disk and switched to MergeJoin (pinned to the left order), but the blocks of some build streams may still be unconverted.
         IN_MEMORY_JOIN, // All blocks fit in memory, using HashJoin directly without switching.
-        FAILED // An insert, a build wave or a switch threw, so no join can take more blocks.
+        FAILED // An insert, a build wave, an early round or a switch threw, so no join can take more blocks.
     };
 
     enum class WaveStage : uint8_t
@@ -190,13 +193,12 @@ private:
     size_t max_num_buckets;
     bool any_take_last_row;
     size_t max_bytes_before_external_join;
-    /// False without a threshold, without a temporary disk, or for a join that `GraceHashJoin` cannot run. The join then stays
-    /// in memory, as `HashJoin` alone would.
-    bool can_spill;
 
     /// Lock hierarchy when both are taken: `wave_mutex` before `switch_mutex`.
     SharedMutex wave_mutex;
     SharedMutex switch_mutex;
+    /// Null without a threshold, without a temporary disk, or for a join that `GraceHashJoin` cannot run. The join then stays
+    /// in memory, as `HashJoin` alone would.
     JoinSpillBudgetPtr spill_budget;
     std::mutex convert_mutex;
     size_t next_build_stream_to_convert = 0;

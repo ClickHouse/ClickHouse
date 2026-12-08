@@ -1473,7 +1473,6 @@ protected:
 
         if (unlikely(grower.overflow(m_size)))
         {
-            /// A grower may keep the table as it is: the key stays in, see `JoinHashTableGrower`.
             if constexpr (requires { grower.refusesGrowth(); })
                 if (grower.refusesGrowth())
                     return;
@@ -1947,8 +1946,8 @@ public:
     Grower & getGrower() noexcept { return grower; }
     [[nodiscard]] const Grower & getGrower() const noexcept { return grower; }
 
-    /// Grows a buffer of fewer than `buf_size` cells, a power of two, to `buf_size` cells, and switches it to the Robin Hood mode
-    /// if `robin_hood`. Then lets the table fill up to `max_fill_percent` of its cells before an insert grows it. The calling
+    /// Grows the buffer to `buf_size` cells, a power of two, if it has fewer, and switches it to the Robin Hood mode if
+    /// `robin_hood`. Then lets the table fill up to `max_fill_percent` of its cells before an insert grows it. The calling
     /// thread zeroes the new cells.
     void resizeWithMaxFill(size_t buf_size, size_t max_fill_percent, bool robin_hood)
     {

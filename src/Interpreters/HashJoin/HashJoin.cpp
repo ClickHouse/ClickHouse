@@ -1034,6 +1034,13 @@ bool HashJoin::tryAddBlockToJoin(const Block & source_block, JoinBuildContext co
     if (Int64 unset = 0; !memory_usage_before_adding_blocks.load(std::memory_order_relaxed))
         memory_usage_before_adding_blocks.compare_exchange_strong(unset, JoinCommon::getCurrentQueryMemoryUsage(), std::memory_order_relaxed);
 
+    if (context.getNumStreams() > data->build_streams.size())
+        throw Exception(
+            ErrorCodes::LOGICAL_ERROR,
+            "Too many HashJoin build streams: {}, capacity {}",
+            context.getNumStreams(),
+            data->build_streams.size());
+
     const auto & right_key_names = table_join->getAllNames(JoinTableSide::Right);
     ColumnPtrMap all_key_columns(right_key_names.size());
     /// The key columns that a costly conversion made: the waiting block keeps their copies for the insert.
@@ -1113,13 +1120,6 @@ bool HashJoin::tryAddBlockToJoin(const Block & source_block, JoinBuildContext co
     const bool shrunk = (build_layout.num_slots > 1 && !useZeroCopyApproach(block)) || shrink_blocks.load(std::memory_order_relaxed);
     if (shrunk)
         block_to_save = block_to_save.shrinkToFit();
-
-    if (context.getNumStreams() > data->build_streams.size())
-        throw Exception(
-            ErrorCodes::LOGICAL_ERROR,
-            "Too many HashJoin build streams: {}, capacity {}",
-            context.getNumStreams(),
-            data->build_streams.size());
 
     {
         if (storage_join_lock)
@@ -1236,7 +1236,7 @@ HashJoin::ClauseInsertResult HashJoin::insertClause(
 
     /// If RIGHT or FULL save blocks with nulls for NotJoinedBlocks
     UInt8 save_nullmap = 0;
-    if (isRightOrFull(kind) && null_map)
+    if (!flag_per_row && isRightOrFull(kind) && null_map)
     {
         /// Only check rows belonging to this partition's selector
         for (size_t r : stored_block.selector)
@@ -1323,7 +1323,7 @@ HashJoin::ClauseInsertResult HashJoin::insertClause(
                 used_flags->reinit<kind_, strictness_, mapsKindOf<Maps>()>(stream, stored_block.block_no, stored_block.blockRows());
         });
 
-    if (!flag_per_row && save_nullmap && is_inserted)
+    if (save_nullmap && is_inserted)
     {
         auto & h = build_stream.nullmaps.emplace_back(&stored_block, null_map_holder);
         data->addBytes(data->nullmaps_allocated_size, h.allocatedBytes());
@@ -1332,20 +1332,18 @@ HashJoin::ClauseInsertResult HashJoin::insertClause(
             h.budget_bytes = h.allocatedBytes();
             spill_budget->acquireUnchecked(h.budget_bytes);
         }
-        res.referenced = true;
     }
 
     /// A round reserves this map in `spill_budget`, see `planRound`.
-    if (!flag_per_row && not_joined_map && has_right_not_joined)
+    if (has_right_not_joined)
     {
         auto & h = build_stream.nullmaps.emplace_back(&stored_block, std::move(not_joined_map));
         data->addBytes(data->nullmaps_allocated_size, h.allocatedBytes());
-        res.referenced = true;
     }
 
     /// Per-row used flags are keyed by the stored block, so they keep it alive - except on a set map, which is
     /// never `flagged` (see `MapGetter`), so there are no such flags to begin with.
-    res.referenced |= is_inserted || (flag_per_row && getMapsKind() != JoinMapsKind::Set);
+    res.referenced = is_inserted || has_right_not_joined || (flag_per_row && getMapsKind() != JoinMapsKind::Set);
     return res;
 }
 
@@ -2109,19 +2107,20 @@ HashJoin::TakenStoredBlock HashJoin::takeStoredBlock(size_t & next_stream)
             ++next_stream;
             continue;
         }
-        StoredBlocksList taken;
-        taken.splice(taken.end(), build_stream.columns, build_stream.columns.begin());
-        const size_t bytes = taken.front().allocatedBytes();
+        const size_t bytes = build_stream.columns.front().allocatedBytes();
+        /// Made first: the guard allocates, and if that throws, the block and its charge stay with the build stream.
+        TakenStoredBlock taken{.source = this, .node = {}, .budget_share = [budget = spill_budget, bytes] { budget->release(bytes); }};
+        taken.node.splice(taken.node.end(), build_stream.columns, build_stream.columns.begin());
         data->subBytes(data->allocated_size, bytes);
-        return {.source = this, .node = std::move(taken), .budget_share = [budget = spill_budget, bytes] { budget->release(bytes); }};
+        return taken;
     }
     return {};
 }
 
-Block HashJoin::materializeTakenBlock(StoredBlocksList && taken) const
+Block HashJoin::materializeTakenBlock(StoredBlocksList & taken) const
 {
     Columns columns = materializeStoredBlock(taken.front(), data->column_access_indexes);
-    taken.clear();
+    taken.pop_front();
     return data->sample_block.cloneWithColumns(columns);
 }
 

@@ -58,6 +58,7 @@ DEFAULT="enable_robin_hood_hash_for_joins = 0, enable_robin_hood_hash_under_memo
 check inner "SELECT count(), sum(r.v) FROM $LEFT AS l INNER JOIN $RIGHT AS r ON l.k = r.k" "" "$DEFAULT" \
     "enable_robin_hood_hash_for_joins = 1, enable_robin_hood_hash_under_memory_pressure = 1" \
     "enable_robin_hood_hash_for_joins = 0, enable_robin_hood_hash_under_memory_pressure = 0"
+$CLICKHOUSE_CLIENT --compatibility 26.11 --query "SELECT 'compatibility 26.11', getSetting('enable_robin_hood_hash_under_memory_pressure')"
 # `RIGHT` keeps a used flag per cell.
 check right "SELECT count(), sum(cityHash64(l.k, r.v)) FROM $LEFT AS l RIGHT JOIN $RIGHT AS r ON l.k = r.k" "" "$DEFAULT"
 STRING_QUERY="SELECT count(), sum(cityHash64(l.s, r.v)) FROM $LEFT AS l INNER JOIN $RIGHT AS r ON l.s = r.s"

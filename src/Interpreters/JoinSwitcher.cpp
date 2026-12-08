@@ -50,18 +50,14 @@ bool JoinSwitcher::addBlockToJoin(const Block & block, size_t num_rows, JoinBuil
     return true;
 }
 
-void JoinSwitcher::onBuildPhaseFinish()
-{
-    join->onBuildPhaseFinish();
-}
-
 void JoinSwitcher::runPostBuildPhase()
 {
+    join->onBuildPhaseFinish();
     {
         std::lock_guard lock(switch_mutex);
         if (!switched)
         {
-            /// The estimate that `addBlockToJoin` checks may miss the tables that the last round built.
+            /// The last round can build larger tables than `addBlockToJoin` estimated.
             if (!limits.softCheck(join->getTotalRowCount(), join->getTotalByteCount()))
                 switchJoin(JoinBuildContext::serial());
             else /// No switch comes after this check, so nothing takes the right blocks any more.
@@ -96,9 +92,6 @@ bool JoinSwitcher::switchJoin(JoinBuildContext context)
     auto merge_join = std::make_shared<MergeJoin>(table_join, std::make_shared<const Block>(right_sample_block));
     if (keep_left_block_order)
         merge_join->keepLeftPipelineInOrder();
-    /// After the build phase, the totals of the right side are already in the `HashJoin`.
-    if (const Block & totals = hash_join->getTotals(); !totals.empty())
-        merge_join->setTotals(totals);
     join = std::move(merge_join);
 
     bool success = true;

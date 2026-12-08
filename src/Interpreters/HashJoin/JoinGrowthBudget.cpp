@@ -63,6 +63,7 @@ bool JoinGrowthBudget::Table::preferSmallerTable(size_t growth_cells, size_t buc
     const size_t size_degree = std::bit_width(bucket_cells) - 1;
     raiseTo(largest_size_degree, size_degree);
     const size_t step_bytes = growth_cells * join.cell_size * join.bucketsToGrowFrom(size_degree);
+    /// `realloc` charges the new buffer before it releases the old one, and one bucket per build slot can be in it at once.
     const size_t transient_bytes = bucket_cells * join.cell_size * join.num_slots;
     if (join.crossesLimits(step_bytes, transient_bytes))
         return true;

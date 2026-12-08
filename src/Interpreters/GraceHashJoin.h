@@ -175,7 +175,6 @@ private:
 
     /// The scatter hash that all rows of `block` share, if they share one and `in_memory_hash` still needs it.
     std::optional<UInt32> scatterHashOf(const Block & block) const;
-    /// Records a block with `block_hash` that went into `hash_join`; `stored` says whether the join kept it.
     void addInMemoryHash(std::optional<UInt32> block_hash, bool stored);
     bool inMemoryRowsCanSplit() const;
 
@@ -212,8 +211,8 @@ private:
     /// Whether the spill budget has room for `block` and the next round of the bucket in memory. Caller holds `hash_join_mutex`.
     bool spillBudgetHasRoomFor(const Block & block) const;
 
-    /// Whether the bucket in memory must split: the spill budget is exhausted, or in legacy mode the size limits are crossed.
-    /// Caller holds `hash_join_mutex`, or `load_mutex` during a parallel load.
+    /// Whether the bucket in memory must split: a split can separate its rows, and the spill budget is exhausted or, in legacy
+    /// mode, the size limits are crossed. Caller holds `hash_join_mutex`, or `load_mutex` during a parallel load.
     bool hasMemoryOverflow(size_t total_rows, size_t total_bytes) const;
 
     /// Add bucket_count new buckets

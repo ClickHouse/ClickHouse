@@ -262,7 +262,7 @@ public:
 
     [[nodiscard]] virtual bool hasDelayedBlocks() const { return false; }
     /// Runtime counterpart of `hasDelayedBlocks`: whether the delayed blocks are processed at all.
-    /// Decided at latest in `onBuildPhaseFinish`, after that the returned value should not change.
+    /// Decided before the probe starts, after that the returned value should not change.
     [[nodiscard]] virtual bool isDelayedBlocksProcessingEnabled() const { return hasDelayedBlocks(); }
 
     [[nodiscard]] virtual IBlocksStreamPtr
@@ -272,7 +272,7 @@ public:
     /// This serves as a runtime check in JoiningTransform to decide whether to utilize the parallel processing of
     /// non-joined blocks. Only relevant for joins that support parallel processing of non-joined blocks.
     /// If the join supports parallel processing, it can still decide during build phase whether to utilize it or not.
-    /// The decision should be done at latest in onBuildPhaseFinish, after that the returned value should not change.
+    /// The decision should be done before the probe starts, after that the returned value should not change.
     /// This is important for SpillingHashJoin, which can change algorithms runtime, and parallel non-joined blocks
     /// processing depends on the algorithm used.
     [[nodiscard]] virtual bool isParallelNonJoinedProcessingEnabled() const { return supportParallelNonJoinedBlocksProcessing(); }
@@ -303,7 +303,7 @@ public:
     /// only when `canPreserveLeftBlockOrder` is true.
     virtual void keepLeftPipelineInOrder() {}
 
-    /// Called by `FillingRightJoinSideTransform` after all data is inserted in join.
+    /// Called after all build streams finish adding the right blocks.
     virtual void onBuildPhaseFinish() { }
 
     /// Called by `JoiningTransform` when every probe stream has consumed its whole left input.
@@ -318,7 +318,7 @@ public:
     virtual void runPostBuildPhase() { }
 
     /// With build waves and several build streams, `JoinBuildCoordinatorTransform` calls `onBuildPhaseFinish`, then
-    /// `beginNextBuildWave`. It returns how many streams call `runBuildWave` next, or 0 when the build is done.
+    /// `beginNextBuildWave`. `beginNextBuildWave` returns how many streams call `runBuildWave` next, or 0 when the build is done.
     virtual void onBuildStreamFinished(size_t /*stream*/) { }
     [[nodiscard]] virtual bool hasBuildWaves() const { return false; }
     [[nodiscard]] virtual size_t beginNextBuildWave() { return 0; }

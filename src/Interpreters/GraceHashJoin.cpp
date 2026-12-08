@@ -162,29 +162,25 @@ public:
     void addLeftBlock(const Block & block)
     {
         std::unique_lock<std::mutex> lock(left_file_mutex);
-        addBlockImpl(block, left_file, left_write_error, lock);
+        addBlockImpl<JoinTableSide::Left>(block, lock);
     }
 
     void addRightBlock(const Block & block)
     {
         std::unique_lock<std::mutex> lock(right_file_mutex);
-        addBlockImpl(block, right_file, right_write_error, lock);
-        addToRightPart(block);
+        addBlockImpl<JoinTableSide::Right>(block, lock);
     }
 
     bool tryAddLeftBlock(const Block & block)
     {
         std::unique_lock<std::mutex> lock(left_file_mutex, std::try_to_lock);
-        return addBlockImpl(block, left_file, left_write_error, lock);
+        return addBlockImpl<JoinTableSide::Left>(block, lock);
     }
 
     bool tryAddRightBlock(const Block & block)
     {
         std::unique_lock<std::mutex> lock(right_file_mutex, std::try_to_lock);
-        if (!addBlockImpl(block, right_file, right_write_error, lock))
-            return false;
-        addToRightPart(block);
-        return true;
+        return addBlockImpl<JoinTableSide::Right>(block, lock);
     }
 
     bool empty() const { return is_empty.load(); }
@@ -231,14 +227,16 @@ public:
     const size_t idx;
 
 private:
-    bool
-    addBlockImpl(const Block & block, TemporaryBlockStreamHolder & writer, ExecutionStatus & error, std::unique_lock<std::mutex> & lock)
+    template <JoinTableSide side>
+    bool addBlockImpl(const Block & block, std::unique_lock<std::mutex> & lock)
     {
         ensureState(State::WRITING_BLOCKS);
 
         if (!lock.owns_lock())
             return false;
 
+        auto & writer = side == JoinTableSide::Left ? left_file : right_file;
+        auto & error = side == JoinTableSide::Left ? left_write_error : right_write_error;
         /// A failed write cancels the file, and the query fails with that error, not with a write to the canceled file.
         if (error.code)
             throw Exception(error.code, "Bucket {} failed to write a block before: {}", idx, error.message);
@@ -249,6 +247,9 @@ private:
         try
         {
             writer->write(block);
+            /// A new part flushes the file, and the flush can fail as a write does.
+            if constexpr (side == JoinTableSide::Right)
+                addToRightPart(block);
         }
         catch (...)
         {
@@ -930,24 +931,23 @@ private:
 class GraceHashJoin::BucketWave final : public IDelayedBlocksBuild
 {
 public:
-    BucketWave(GraceHashJoin & join_, size_t num_workers, size_t num_streams)
+    BucketWave(GraceHashJoin & join_, size_t num_workers_)
         : join(join_)
-        , done(std::min(num_workers, num_streams), 0)
+        , num_workers(num_workers_)
     {
     }
 
     bool step(size_t stream_index) override
     {
-        if (stream_index >= done.size() || std::exchange(done[stream_index], 1))
-            return false;
-        join.runBucketWave(stream_index);
-        return true;
+        /// The share of a stream is its only step, so no step is left after it.
+        if (stream_index < num_workers)
+            join.runBucketWave(stream_index);
+        return false;
     }
 
 private:
     GraceHashJoin & join;
-    /// Only the stream itself reads and writes its entry.
-    VectorWithMemoryTracking<UInt8> done;
+    const size_t num_workers;
 };
 
 bool GraceHashJoin::startNextBucket(size_t num_streams)
@@ -1042,7 +1042,7 @@ DelayedBlocksBuildPtr GraceHashJoin::getDelayedBlocksBuild(size_t num_streams)
 
     checkBucketLoaded(*bucket_load);
     if (const size_t workers = beginNextBucketWave())
-        return std::make_shared<BucketWave>(*this, workers, num_streams);
+        return std::make_shared<BucketWave>(*this, workers);
     return nullptr;
 }
 
@@ -1223,11 +1223,7 @@ void GraceHashJoin::repartitionCurrentBucket(Block leftover, JoinBuildContext co
 
         scatter_share(std::move(leftover));
         while (!right_blocks.empty())
-        {
-            HashJoin::StoredBlocksList taken;
-            taken.splice(taken.end(), right_blocks, right_blocks.begin());
-            scatter_share(released_join->materializeTakenBlock(std::move(taken)));
-        }
+            scatter_share(released_join->materializeTakenBlock(right_blocks));
         /// A last share alone would keep its whole dictionary.
         if (group.size() == 1 && !kept_shares.empty())
         {

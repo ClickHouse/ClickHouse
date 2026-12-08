@@ -89,7 +89,6 @@ SELECT
 
 SELECT '-- A UInt8 key preallocates the fixed hash map: the empty build stays in memory';
 
--- A fixed map allocates its whole buffer up front, above the 1-byte threshold, with zero stored rows.
 DROP TABLE IF EXISTS er_flags;
 CREATE TABLE er_flags (id UInt8, payload String) ENGINE = MergeTree ORDER BY tuple();
 

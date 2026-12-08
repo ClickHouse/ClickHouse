@@ -1252,7 +1252,6 @@ static std::shared_ptr<IJoin> tryCreateJoin(
             return std::make_shared<MergeJoin>(table_join, right_table_expression_header);
     }
 
-    /// `SpillingHashJoin` inserts the stored right blocks on all build streams, a `HashJoin` alone on one thread.
     const auto make_spilling_hash_join = [&]
     {
         return std::make_shared<SpillingHashJoin>(

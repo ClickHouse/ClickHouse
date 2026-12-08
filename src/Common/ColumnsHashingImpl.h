@@ -308,8 +308,8 @@ public:
         return emplaceImpl<true>(key_holder, data, 0);
     }
 
-    /// Like `emplaceKey`, with `hash_value` = `data.hash` of the key of `row`, computed before. The caller guarantees what
-    /// `emplaceKeyHolder` asks for.
+    /// Like `emplaceKey`, with `hash_value` = `data.hash` of the key of `row`, computed before. As for `emplaceKeyHolder`, the
+    /// state must not override `emplaceKey`.
     template <typename Data>
     ALWAYS_INLINE EmplaceResult emplaceKeyWithHash(Data & data, size_t row, Arena & pool, size_t hash_value)
     {

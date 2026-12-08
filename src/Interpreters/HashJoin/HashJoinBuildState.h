@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <exception>
 #include <limits>
+#include <optional>
 
 namespace DB
 {
@@ -73,7 +74,6 @@ struct HashJoinBuildState
         size_t known_key_filter_off = 0;
         PaddedPODArray<UInt64> known_key_words;
 
-        /// Block `block_no` of the stream is the last it joins, with a `break` limit reached.
         void stopAt(size_t block_no)
         {
             stopped.store(true, std::memory_order_relaxed);
@@ -191,7 +191,7 @@ struct HashJoinBuildState
     /// number of the period since it came on, see `Stream::known_key_filter_off`.
     std::atomic<size_t> known_key_filter{0};
     size_t known_key_filter_periods = 0;
-    /// The rows dropped unstored, which the sketches did not take.
+    /// The rows dropped unstored, which `Stream::sketched_rows` does not count.
     std::atomic<size_t> rows_dropped_unstored{0};
     /// The estimated keys and the rows seen, the rows dropped unstored included, at the last decision of the refresh, and the
     /// keys of the tables and `rows_taken` at the end of the last round. Only the refresh and the rounds touch them.
@@ -200,8 +200,7 @@ struct HashJoinBuildState
         size_t keys = 0;
         size_t rows = 0;
     };
-    SeenKeys known_key_window;
-    bool known_key_window_started = false;
+    std::optional<SeenKeys> known_key_window;
     SeenKeys known_key_round;
 
     /// An early round that dropped no block turns the keys-stopped test off for the rest of the build.
@@ -262,13 +261,11 @@ struct HashJoinRound
     size_t helpers = 0;
     std::atomic<bool> stop{false};
     std::atomic<bool> full{false};
-    /// How many streams may insert: 1 when the limits are checked or the join has one slot.
     size_t max_workers = 1;
     /// Uninserted block + metadata bytes excluded from per-block `SizeLimits` checks.
     size_t not_inserted_bytes = 0;
     bool checks_limits = false;
     bool checked = false;
-    bool keys_stopped = false;
     bool last = false;
     bool closed = false;
     bool shrinks = false;

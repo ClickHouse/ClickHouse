@@ -54,9 +54,7 @@ namespace
 constexpr double round_target_fill = 0.53;
 /// The same for a bucket in the Robin Hood mode, which grows only above 0.9.
 constexpr double robin_hood_round_target_fill = 0.8;
-/// The largest tables that `HashJoin::sparserPlan` gives.
 constexpr size_t sparser_round_max_table_bytes = 4_MiB;
-/// A `RowRefList` node in the arena, which an `ALL` map allocates for a repeated key.
 constexpr size_t row_ref_list_node_bytes = sizeof(RowRefList::Batch);
 /// The keys-stopped test asks for an early round after two windows in a row in which fewer than 1 row in 16 brought a new key.
 /// One window can be quiet at the end of a build with many streams even on unique keys. The round also needs at least
@@ -78,7 +76,7 @@ size_t getQueryHardRoom()
 
 /// The most that the keys or hashes built for a whole block may take. They only save time, so they leave the query at least as
 /// much memory as they take, besides the `key_copy_bytes` that the inserts may copy into the arenas.
-size_t maxSavedKeyBytes(size_t key_copy_bytes = 0)
+size_t maxSavedKeyBytes(size_t key_copy_bytes)
 {
     const size_t room = getQueryHardRoom();
     return room > key_copy_bytes ? (room - key_copy_bytes) / 2 : 0;
@@ -122,7 +120,6 @@ size_t keyCopyBytes(const HashJoinBuildState & state, const ColumnRawPtrs & key_
 /// The key columns of a waiting block as its insert reads them, see `WaitingKeySource`.
 struct WaitingKeys
 {
-    /// The keys of clause `clause`, or of the only clause.
     WaitingKeys(const HashJoinWaitingBlock & waiting, size_t clause)
     {
         const size_t begin = clause ? waiting.clause_key_ends[clause - 1] : 0;
@@ -198,17 +195,18 @@ void runKeysStoppedTest(HashJoinBuildState & state, size_t keys, size_t sketched
 
 void HashJoinWaitingBlock::clearMetadata(HashJoin & join)
 {
+    saved_keys = {};
+    key_sources.clear();
+    clause_key_ends.clear();
+    clause_masks.clear();
+    join_mask = JoinCommon::JoinMask{};
+    null_map_holder.reset();
+    null_map = nullptr;
     if (const size_t prepared_bytes = std::exchange(bytes, 0))
     {
         join.data->subBytes(join.data->waiting_size, prepared_bytes);
         join.spill_budget->release(prepared_bytes);
     }
-    saved_keys = {};
-    key_sources.clear();
-    clause_key_ends.clear();
-    clause_masks.clear();
-    null_map_holder.reset();
-    null_map = nullptr;
 }
 
 void HashJoin::setSpillBudget(JoinSpillBudgetPtr budget, bool limit_stops_each_stream)
@@ -385,8 +383,7 @@ HashJoin::RoundPlan HashJoin::planRound(size_t keys, size_t bucket_cells_limit, 
 {
     RoundPlan plan;
     const HashJoinTable & table = *data->tables.front();
-    /// Inserts may resize the buckets meanwhile.
-    const size_t current_cells = table.bufferSizeInCellsLocked();
+    const size_t current_cells = table.bufferSizeInCells();
     const size_t current_bytes = JoinSpillBudget::mul(current_cells, table.cellSize());
     const size_t buckets = table.roundBuckets();
     size_t cells = current_cells;
@@ -598,18 +595,17 @@ void HashJoin::refreshKnownKeyFilter(size_t keys, size_t sketched_rows)
     const size_t rows = sketched_rows + state.rows_dropped_unstored.load(std::memory_order_relaxed);
     /// The first refresh after a round only starts the window: the estimate before the round may miss the keys of the blocks
     /// added while it waited for its lock.
-    if (!state.known_key_window_started)
+    if (!window)
     {
-        window = {.keys = keys, .rows = rows};
-        state.known_key_window_started = true;
+        window = HashJoinBuildState::SeenKeys{.keys = keys, .rows = rows};
         return;
     }
-    if (rows <= window.rows)
+    if (rows <= window->rows)
         return;
     const size_t table_keys = data->tables.front()->keys();
     const double table_share = keys ? std::min(1.0, static_cast<double>(table_keys) / static_cast<double>(keys)) : 0.0;
-    setKnownKeyFilter(rows - window.rows, keys > window.keys ? keys - window.keys : 0, table_share);
-    window = {.keys = keys, .rows = rows};
+    setKnownKeyFilter(rows - window->rows, keys > window->keys ? keys - window->keys : 0, table_share);
+    window = HashJoinBuildState::SeenKeys{.keys = keys, .rows = rows};
 }
 
 bool HashJoin::dropRowsOfKnownKeys(Block & block, const Columns & key_columns, size_t stream)
@@ -1194,7 +1190,6 @@ std::shared_ptr<HashJoin::Round> HashJoin::openRound(bool last, bool checked, Ro
     auto round = std::make_shared<Round>(*this);
     round->last = last;
     round->checked = checked;
-    round->keys_stopped = state.keys_stopped.fired;
     round->kept_before.assign(data->build_streams.size(), 0);
     auto & blocks = round->blocks;
     /// Before anything moves out of the streams, so that a throw leaves their blocks waiting.
@@ -1213,7 +1208,7 @@ std::shared_ptr<HashJoin::Round> HashJoin::openRound(bool last, bool checked, Ro
 
     const HashJoinTable & table = *data->tables.front();
     /// The refresh that fired the keys-stopped test has just estimated the keys, and few came since.
-    if (!round->keys_stopped)
+    if (!state.keys_stopped.fired)
         refreshEstimate();
     const size_t keys = state.estimated_keys.load(std::memory_order_relaxed);
     const size_t buckets = table.roundBuckets();
@@ -1221,9 +1216,7 @@ std::shared_ptr<HashJoin::Round> HashJoin::openRound(bool last, bool checked, Ro
     /// A round that could reach a limit checks the limits after each block, in the order the blocks came. Each row may bring a
     /// new key. The stored blocks shrink above half of `max_bytes_in_join`, and only such a round decides to shrink after each block.
     const auto & limits = table_join->sizeLimits();
-    size_t round_rows = 0;
-    for (const auto & waiting : blocks)
-        round_rows += waiting.block->selector.size();
+    const size_t round_rows = state.waiting_rows.load(std::memory_order_relaxed);
     const size_t round_keys_bound = getTotalRowCount() + round_rows;
     /// `break` stops at the limit itself.
     const bool rows_can_reach = limits.max_rows && round_keys_bound >= limits.max_rows;
@@ -1257,11 +1250,14 @@ std::shared_ptr<HashJoin::Round> HashJoin::openRound(bool last, bool checked, Ro
             const size_t bytes = candidate.bytes();
             if (!tryAcquireForSpill(*spill_budget, bytes, also_fits, JoinSpillBudget::add(bytes, also_fits)))
                 return false;
+            bool reserved = false;
+            SCOPE_EXIT({
+                if (!reserved)
+                    spill_budget->release(bytes);
+            });
             if (!reserveRoundGrowth(*round, bytes))
-            {
-                spill_budget->release(bytes);
                 return false;
-            }
+            reserved = true;
             spill_budget->release(candidate.transient_bytes);
             return true;
         };
@@ -1298,8 +1294,8 @@ std::shared_ptr<HashJoin::Round> HashJoin::openRound(bool last, bool checked, Ro
     }
     else
     {
-        /// Without a limit the round takes the smaller tables if only they fit in the memory limits, and the larger ones if
-        /// neither does: the inserts then fail at the memory limit.
+        /// Without a limit the round takes the smaller tables, if there are any, when its tables do not fit in the memory limits.
+        /// The inserts may still fail at the memory limit.
         if (state.unlimited && plan.bytes() > getQueryHardRoom())
             if (const auto smaller = smallerPlan(keys, plan))
                 plan = with_old_buffers(*smaller);
@@ -1372,7 +1368,6 @@ void HashJoin::insertRoundBlocks(Round & round, size_t stream)
             });
             auto & waiting = blocks[i];
             auto & stream_state = state.streams[waiting.stream];
-            /// A `break` limit stopped the stream at an earlier block, so it joins no later block.
             if (waiting.block->block_no > stream_state.joins_up_to)
                 continue;
             ClauseInsertResult inserted;
@@ -1543,7 +1538,7 @@ HashJoin::RoundResult HashJoin::closeRound(Round & round, bool stopped_externall
         auto & last = state.known_key_round;
         setKnownKeyFilter(rows - last.rows, table_keys > last.keys ? table_keys - last.keys : 0, /*table_share=*/1.0);
         last = {.keys = table_keys, .rows = rows};
-        state.known_key_window_started = false;
+        state.known_key_window.reset();
     }
     releaseUnconsumedReserves();
     return RoundResult::Done;

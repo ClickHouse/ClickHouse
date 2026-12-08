@@ -12,7 +12,7 @@ CREATE VIEW l AS SELECT number AS k FROM numbers(1000);
 CREATE VIEW r AS SELECT if(number < 2000, number + 2, number % 2) AS k, number AS v, concat(toString(number), repeat('x', 90)) AS s
 FROM numbers(202000);
 
--- Any max_bytes_in_join keeps a bucket load on one stream, and tests/config/users.d/limits.yaml sets it to 10G.
+-- Any `max_bytes_in_join` keeps a bucket load on one stream, and `tests/config/users.d/limits.yaml` sets it to 10G.
 SET max_threads = 8, max_block_size = 8192, join_use_nulls = 0, query_plan_join_swap_table = 0, max_bytes_in_join = 0,
     grace_hash_join_initial_buckets = 2, max_bytes_ratio_before_external_join = 0, max_bytes_before_external_join = 25000000;
 

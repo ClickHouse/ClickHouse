@@ -45,7 +45,7 @@ struct InsertKeysArgs
     /// The insert adds its count of new keys here, also when it throws: the keys added before the throw stay in the map.
     std::atomic<size_t> & num_keys;
     /// For a key getter that builds many keys at once (`PreparedJoinKeys`): the skip bytes of the block, and, if set, the
-    /// keys that the slot scatter or `HashJoinTable::saveKeys` built for every row of the block (`buildAllKeys`).
+    /// keys that the slot scatter or `HashJoinTable::saveKeys` built for the rows that the selector of the block lists (`buildAllKeys`).
     const UInt8 * skip = nullptr;
     const PaddedPODArray<UInt128> * prebuilt_keys = nullptr;
     /// With `with_hashes`: the map's hash of the key of each row, kept by `HashJoinTable::saveKeys`.
@@ -386,11 +386,9 @@ BuildResult HashJoinTable::insertTyped(
     const auto arena_bytes_of = [&](size_t num_rows)
     { return num_rows * node_bytes + static_cast<size_t>(std::ceil(static_cast<double>(num_rows) * key_bytes_per_row)); };
 
-    auto insert_slot = [&](size_t slot)
+    /// A full slot ends the round, the rest of the block stays out.
+    auto insert_slot = [&](size_t slot) -> bool
     {
-        /// A full slot ends the round, the rest of the block stays out.
-        if (result.full)
-            return;
         const ScatteredBlock::Selector & selector = per_slot[slot];
         const size_t bytes_before = slots.slotBytes(map, slot);
         /// Under the slot lock so a concurrent limit check cannot miss this slot. Also when an insert throws: the
@@ -417,7 +415,6 @@ BuildResult HashJoinTable::insertTyped(
                 return JoinBuild::insertKeys<Maps, row_list, keeps_map_hash>(map, key_getter, args);
             return JoinBuild::insertKeys<Maps, row_list, /*with_hashes=*/false>(map, key_getter, args);
         };
-        /// Inserts the rows `[begin, end)` of the slot.
         auto insert_part = [&](size_t begin, size_t end)
         {
             if (selector.isContinuousRange())
@@ -445,7 +442,7 @@ BuildResult HashJoinTable::insertTyped(
                     if (part_rows == 1)
                     {
                         result.full = true;
-                        return;
+                        return false;
                     }
                     const size_t fit_rows = arena.remainingSpaceInCurrentMemoryChunk() / arena_bytes_of(1);
                     part_rows = std::max<size_t>(1, std::min(part_rows / 2, fit_rows));
@@ -458,10 +455,11 @@ BuildResult HashJoinTable::insertTyped(
             result.all_values_unique &= part_result.all_values_unique;
             result.full |= part_result.full;
         }
+        return !result.full;
     };
 
     if (rows.selector.size())
-        slots.forEachLocked(per_slot, insert_slot);
+        slots.insert(per_slot, insert_slot);
 
     /// `emplaceWithPrefetch` takes a key getter that is not trivially copyable by reference, so these counts cover all slots.
     if constexpr (requires { key_getter.hashed_keys; })

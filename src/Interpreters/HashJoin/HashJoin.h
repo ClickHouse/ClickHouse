@@ -112,7 +112,7 @@ struct HashJoinBuildLayout
 };
 
 /// Whether the buckets of a build slot may grow, and whether an insert found one at its fill limit. Shared by the buckets of the
-/// slot and read and written only under the slot lock, see `BuildSlots`.
+/// slot. A round sets `refuse` while no insert runs; the inserts read it and write `refused` under the slot lock, see `BuildSlots`.
 struct JoinGrowthStop
 {
     bool refuse = false;
@@ -154,7 +154,11 @@ struct SavedKeys
     /// Prebuilt 128-bit keys for `hashed` and `key_packed_string` key getters.
     PaddedPODArray<UInt128> prebuilt_keys;
 
-    [[nodiscard]] size_t allocatedBytes() const { return hashes.allocated_bytes() + prebuilt_keys.allocated_bytes(); }
+    /// `allocated_bytes` counts the padding of an empty array too, which allocates nothing.
+    [[nodiscard]] size_t allocatedBytes() const
+    {
+        return (hashes.capacity() ? hashes.allocated_bytes() : 0) + (prebuilt_keys.capacity() ? prebuilt_keys.allocated_bytes() : 0);
+    }
 };
 
 /// Where the insert of a waiting block takes a key column from. The stored block keeps the original key
@@ -326,7 +330,7 @@ public:
         scope_guard budget_share;
 
         explicit operator bool() const { return !node.empty(); }
-        Block materialize() { return source->materializeTakenBlock(std::move(node)); }
+        Block materialize() { return source->materializeTakenBlock(node); }
     };
 
     /// Replaces the unlimited spill budget of the join, before its first block. With `limit_stops_each_stream`, a `break` limit
@@ -353,11 +357,12 @@ public:
 
     /// Takes one `StoredBlock` from the build streams (starting at `next_stream`), moving its budget share into `TakenStoredBlock`.
     TakenStoredBlock takeStoredBlock(size_t & next_stream);
-    Block materializeTakenBlock(StoredBlocksList && taken) const;
+    /// Materializes the first block of `taken` and removes it from the list.
+    Block materializeTakenBlock(StoredBlocksList & taken) const;
     StoredBlocksList takeStoredBlocks();
 
     bool hasWaitingBlocks() const;
-    /// `hasWaitingBlocks` while the streams may add blocks.
+    /// Like `hasWaitingBlocks`, but safe to call while the streams add blocks.
     bool hasWaitingRows() const;
     bool limitReached() const;
     /// Marks build stream `stream` stopped and returns whether it was stopped already.
@@ -955,7 +960,8 @@ private:
         Done,
         /// The budget has no room for the tables. Nothing was inserted.
         Refused,
-        /// The keys outgrew the tables, or the inserts outgrew the budget. The maps hold part of the blocks.
+        /// The round stopped early: the keys outgrew the tables, the inserts outgrew the budget, or the round failed or was
+        /// stopped. The maps hold part of the blocks.
         Full,
     };
     using Round = HashJoinRound;
@@ -1003,7 +1009,8 @@ private:
         size_t stream,
         const SavedKeys & saved_keys);
 
-    /// The spill check and the store of a block that `prepareWaitingBlock` prepared.
+    /// The spill check and the store of a block that `prepareWaitingBlock` prepared. Call under the shared
+    /// `HashJoinBuildState::round_mutex`. A refused block stays in `new_block`.
     void addWaitingBlock(
         StoredBlocksList & new_block,
         HashJoinPreparedBlock & prepared,
@@ -1013,10 +1020,9 @@ private:
         bool shrunk);
     /// The position of a right column in the columns of a stored block, if the block holds it as a column.
     std::optional<size_t> storedColumnPosition(const String & name) const;
-    /// Whether `null_map` is the null map of a `Nullable` column of `stored`.
     static bool isStoredNullMap(const StoredBlock & stored, const IColumn * null_map);
     /// The waiting block of `stored`: where its insert takes the key columns from, its null map, `ON` mask and saved keys,
-    /// and their bytes. It reads only the block and the sketch of `stream`, so it needs no round lock. `key_columns` are the
+    /// and their bytes. It reads only the block and updates only the sketch of `stream`, so it needs no round lock. `key_columns` are the
     /// prepared key columns, with `OR` those of all clauses one after another.
     HashJoinPreparedBlock prepareWaitingBlock(
         const StoredBlock & stored,

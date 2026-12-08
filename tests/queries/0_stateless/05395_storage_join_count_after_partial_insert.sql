@@ -1,5 +1,5 @@
--- An insert into a `Join` table that runs out of memory inserts no key of its block.
--- The row count that a trivial `count()` reads must still match a scan, also after a later insert.
+-- After an insert into a `Join` table runs out of memory, the row count that a trivial `count()` reads must still match
+-- a scan, also after a later insert.
 
 DROP TABLE IF EXISTS join_partial_insert;
 CREATE TABLE join_partial_insert (k UInt64) ENGINE = Join(ANY, LEFT, k);
