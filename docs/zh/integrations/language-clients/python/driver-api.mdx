@@ -311,15 +311,15 @@ with clickhouse_connect.get_client(
 
 ClickHouse Connect 客户端的 `query*` 和 `command` 方法都接受一个可选的 `parameters` 关键字参数，用于将 Python 表达式绑定到 ClickHouse 值表达式。提供两种绑定方式。
 
-#### 服务端绑定 {#server-side-binding}
+#### 服务器端绑定 {#server-side-binding}
 
-ClickHouse 支持对查询值使用[服务端绑定](/zh/concepts/features/interfaces/client#cli-queries-with-parameters)。绑定的值会作为 HTTP 参数与查询分开发送。ClickHouse Connect 在字符串、用引号括起的标识符、注释和 Here 文档 之外检测到形如 `{<name>:<datatype>}` 的表达式时，会使用此模式。请以 Python 字典形式传入这些值。
+ClickHouse 支持对查询值使用[服务器端绑定](/zh/concepts/features/interfaces/client#cli-queries-with-parameters)。绑定的值会作为 HTTP 参数与查询分开发送。ClickHouse Connect 在字符串、用引号括起的标识符、注释和 Here 文档 之外检测到形如 `{<name>:<datatype>}` 的表达式时，会使用此模式。请以 Python 字典形式传入这些值。
 
-参数名称必须是 ClickHouse ASCII BareWord 名称。只要服务器接受，驱动程序允许在名称开头、中间或末尾使用 `$`，例如 `{$tenant_id:String}`。以 `$` 开头和结尾，且值为 `bytes`、`bytearray` 或 `memoryview` 等缓冲区类型的字典键，保留给 ClickHouse Connect 的原始二进制参数约定。如果此类键用于非二进制服务端参数，请仅使用一个 `{name:Type}` 占位符。重复的 `$tag$` 名称可能会被 ClickHouse 解析为 Here 文档 标记。
+参数名称必须是 ClickHouse ASCII BareWord 名称。只要服务器接受，驱动程序允许在名称开头、中间或末尾使用 `$`，例如 `{$tenant_id:String}`。以 `$` 开头和结尾，且值为 `bytes`、`bytearray` 或 `memoryview` 等缓冲区类型的字典键，保留给 ClickHouse Connect 的原始二进制参数约定。如果此类键用于非二进制服务端参数，请仅使用一个 `{name:Type}` 占位符。重复的 `$tag$` 名称可能会被 ClickHouse 解析为 Here 文档 标记。驱动程序会将原始二进制值作为 Here 文档字符串，置于两个 `$name$` 标签之间发送，因此 `$` 符号之间只能使用 ASCII 字母、数字和下划线。如果值中包含其自身的标签，或以缺少末尾 `$` 的标签结尾 (例如 `$name`) ，会引发 `ProgrammingError`。请使用不会在值中出现的名称。位于注释、用引号括起的字符串或标识符、Here 文档中，或位于 `a$name$` 这类 bareword 中的标记会保持原样。驱动程序读取的是经过客户端 `%(name)s` 格式化之后的查询，因此紧跟在已格式化值 (例如 `NULL`) 之后的标记会被视为该 bareword 的一部分。请在标记前加一个空格或运算符。如果值中包含此前某个未闭合 Here 文档的标签，例如在 `SELECT 13 AS $tag$` 之后出现的 `$tag$`，同样会引发 `ProgrammingError`。
 
 对于可空值，请使用 Python `None`。`Array` 和 `Tuple` 参数中支持嵌套的 `None` 值；当 `dict_parameter_format` 设置为 `"map"` 时，`Map` 字面量中也支持嵌套的 `None` 值。
 
-* 使用 Python 字典、日期时间值和字符串值的服务端绑定
+* 使用 Python 字典、日期时间值和字符串值的服务器端绑定
 
 ```python
 import datetime
@@ -347,7 +347,7 @@ WHERE date >= '2022-10-01 15:20:05'
   AND string ILIKE 'a string with a single quote\''
 ```
 
-服务端绑定适用于 `SELECT` 查询和 `INSERT ... VALUES` 语句。如需批量插入大量普通数据，建议使用 `Client.insert`。
+服务器端绑定适用于 `SELECT` 查询和 `INSERT ... VALUES` 语句。如需批量插入大量普通数据，建议使用 `Client.insert`。
 
 命名 `Tuple` 参数接受一个字典，其键必须与声明的字段完全一致。客户端会按照类型声明对其中的值进行排序，因此字典中键的顺序无关紧要：
 
@@ -365,6 +365,8 @@ client.query(
 ClickHouse Connect 也支持客户端参数绑定，这样在生成模板化 SQL 查询时会更灵活。对于客户端绑定，`parameters` 参数应为字典或序列。客户端绑定使用 Python 的[&quot;printf&quot; 风格](https://docs.python.org/3/library/stdtypes.html#old-string-formatting)字符串格式化进行参数替换。
 
 请注意，与服务器端绑定不同，客户端绑定不适用于数据库标识符，例如 数据库、表或列名，因为 Python 风格的格式化无法区分不同类型的字符串，而这些字符串需要采用不同的格式化方式 (数据库标识符使用反引号或双引号，数据值使用单引号) 。
+
+对于未知的 Python 类型，客户端绑定会直接使用 `str()` 的输出，不做任何引号引用或转义。请将不受信任的值转换为 `str`、`int`、`float`、`date` 或 `datetime`，或者改用服务器端绑定，由其单独发送这些值。
 
 由于替换采用 printf 风格，只要传入了 `parameters`，查询中的字面量 `%` 就必须写成 `%%`。如果查询中仅有的 `{name:Type}` 文本位于字符串、用引号括起的标识符、注释或 Here 文档之中，该查询就会走客户端绑定这条路径，因此其中未转义的 `%` 会引发 `ValueError`。
 
@@ -729,18 +731,18 @@ ClickHouse Connect 提供了针对 NumPy、Pandas 和 Arrow 数据格式的专�
 
 对于向 ClickHouse 插入多条记录这一常见场景，可以使用 `Client.insert` 方法。它接受以下参数：
 
-| 参数                   | Type                       | 默认值             | 说明                                                                                                      |
-| -------------------- | -------------------------- | --------------- | ------------------------------------------------------------------------------------------------------- |
-| `table`              | str                        | Required        | 目标表。允许使用带数据库限定的名称。如果由 `context` 提供，则可省略。                                                                |
-| `data`               | Sequence of Sequences      | Required        | 按行组织或按列组织的数据矩阵。也可以稍后通过 `InsertContext` 提供。                                                              |
-| `column_names`       | str or Sequence[str]       | `"*"`           | 按顺序排列的列。`"*"` 会执行一次元数据查询，以发现所有可插入的列。                                                                    |
-| `database`           | str or None                | Client database | 当 `table` 未限定数据库时使用的目标数据库。                                                                              |
-| `column_types`       | Sequence[`ClickHouseType`] | `None`          | 显式指定的列类型。提供后可避免执行元数据查询。                                                                                 |
-| `column_type_names`  | Sequence[str]              | `None`          | 显式指定的 ClickHouse 类型名称。可替代 `column_types`。                                                               |
-| `column_oriented`    | bool                       | `False`         | 将 `data` 解释为列而不是行。                                                                                      |
-| `settings`           | dict                       | `None`          | 参见 [Settings argument](#settings-argument-1)。                                                           |
-| `context`            | `InsertContext`            | `None`          | 可复用的插入上下文。参见 [InsertContexts](/zh/integrations/language-clients/python/advanced-inserting#insertcontexts)。 |
-| `transport_settings` | dict                       | `None`          | 添加到此请求的 HTTP 请求头。                                                                                       |
+| 参数                   | Type                       | 默认值             | 说明                                                                                                                                                                                            |
+| -------------------- | -------------------------- | --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `table`              | str                        | Required        | 目标表。允许使用带数据库限定的名称，例如 `db.table`。每个部分都会用引号括起，已用反引号或双引号括起的部分则保持原样。允许在限定表名或用引号括起的表名前加上 `TABLE` 关键字。以 `FUNCTION` 或 `TABLE FUNCTION` 开头的表函数目标属于 SQL，会按原样发送，因此请勿在其中传入不受信任的文本。如果由 `context` 提供，则可省略。 |
+| `data`               | Sequence of Sequences      | Required        | 按行组织或按列组织的数据矩阵。也可以稍后通过 `InsertContext` 提供。                                                                                                                                                    |
+| `column_names`       | str or Sequence[str]       | `"*"`           | 按顺序排列的列。`"*"` 会执行一次元数据查询，以发现所有可插入的列。                                                                                                                                                          |
+| `database`           | str or None                | Client database | 当 `table` 未限定数据库时使用的目标数据库。                                                                                                                                                                    |
+| `column_types`       | Sequence[`ClickHouseType`] | `None`          | 显式指定的列类型。提供后可避免执行元数据查询。                                                                                                                                                                       |
+| `column_type_names`  | Sequence[str]              | `None`          | 显式指定的 ClickHouse 类型名称。可替代 `column_types`。                                                                                                                                                     |
+| `column_oriented`    | bool                       | `False`         | 将 `data` 解释为列而不是行。                                                                                                                                                                            |
+| `settings`           | dict                       | `None`          | 参见 [Settings argument](#settings-argument-1)。                                                                                                                                                 |
+| `context`            | `InsertContext`            | `None`          | 可复用的插入上下文。参见 [InsertContexts](/zh/integrations/language-clients/python/advanced-inserting#insertcontexts)。                                                                                       |
+| `transport_settings` | dict                       | `None`          | 添加到此请求的 HTTP 请求头。                                                                                                                                                                             |
 
 此方法返回 `QuerySummary`。其 `summary` 字典包含服务器报告的值。`written_rows` 是一个便捷属性，而 `written_bytes()` 和 `query_id()` 会返回对应的值。插入失败时会引发异常。
 

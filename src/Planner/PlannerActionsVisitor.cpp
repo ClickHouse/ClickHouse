@@ -11,6 +11,7 @@
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/SetUtils.h>
 #include <Analyzer/SortNode.h>
+#include <Analyzer/StreamColumnsUtils.h>
 #include <Analyzer/UnionNode.h>
 #include <Analyzer/Utils.h>
 #include <Analyzer/WindowNode.h>
@@ -62,6 +63,7 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
     extern const int BAD_ARGUMENTS;
     extern const int INCORRECT_QUERY;
+    extern const int ILLEGAL_STREAM;
 }
 
 namespace
@@ -392,6 +394,11 @@ private:
             case QueryTreeNodeType::FUNCTION:
             {
                 const auto & function_node = node->as<FunctionNode &>();
+                if (const auto stream_column = tryGetStreamColumnOfFunctionNode(node))
+                {
+                    result = getStreamColumnName(*stream_column);
+                    break;
+                }
                 if (function_node.getFunctionName() == "__actionName")
                 {
                     /// Perform sanity check, because user may call this function with unexpected arguments
@@ -1514,6 +1521,13 @@ PlannerActionsVisitorImpl::NodeNameAndNodeMinLevel PlannerActionsVisitorImpl::vi
     auto outer_function_node_name = actions_stack.size() > 1
         ? action_node_name_helper.calculateActionNodeNameOutsideLambdas(node)
         : function_node_name;
+
+    if (const auto stream_column = tryGetStreamColumnOfFunctionNode(node))
+        if (!actions_stack.front().containsInputOrConstantNode(outer_function_node_name))
+            throw Exception(ErrorCodes::ILLEGAL_STREAM,
+                "Function {} reads the column {} of a stream, and the rows have no such column at this point of the query.",
+                getStreamColumnAccessorName(*stream_column),
+                getStreamColumnName(*stream_column));
 
     /// Fast path for the no-lambda case: when there is a single actions scope, an expression that
     /// has already been built can be reused as-is instead of re-traversing it. With the analyzer,

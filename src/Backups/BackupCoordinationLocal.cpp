@@ -16,7 +16,10 @@ BackupCoordinationLocal::BackupCoordinationLocal(
           BackupCoordinationFileInfos::Config{
               !backup_settings_.deduplicate_files,
               backup_settings_.data_file_name_generator,
-              *backup_settings_.data_file_name_prefix_length})
+              *backup_settings_.data_file_name_prefix_length,
+              backup_settings_.backup_use_packed_format,
+              backup_settings_.backup_pack_size,
+              backup_settings_.backup_pack_min_size})
 {
 }
 
@@ -162,6 +165,18 @@ void BackupCoordinationLocal::forEachFileInfoForAllHosts(const std::function<voi
 {
     std::lock_guard lock{file_infos_mutex};
     file_infos.forEachFileInfoForAllHosts(callback);
+}
+
+size_t BackupCoordinationLocal::getNumEntries() const
+{
+    std::lock_guard lock{file_infos_mutex};
+    return file_infos.getNumEntries();
+}
+
+UInt64 BackupCoordinationLocal::getSizeOfEntries() const
+{
+    std::lock_guard lock{file_infos_mutex};
+    return file_infos.getSizeOfEntries();
 }
 
 bool BackupCoordinationLocal::startWritingFile(size_t data_file_index)
