@@ -61,9 +61,6 @@ TRUNCATE TABLE es_tgt;
 
 SELECT '-- The overflow mode break';
 CREATE MATERIALIZED VIEW es_mv REFRESH EVERY 10 YEAR APPEND INCREMENTAL TO es_tgt EMPTY
-    AS SELECT k FROM es_src
-    SETTINGS max_rows_to_read = 1, read_overflow_mode = 'break', max_block_size = 1, max_threads = 1; -- { serverError NOT_IMPLEMENTED }
-CREATE MATERIALIZED VIEW es_mv REFRESH EVERY 10 YEAR APPEND INCREMENTAL TO es_tgt EMPTY
     AS SELECT DISTINCT k FROM es_src
     SETTINGS max_rows_in_distinct = 1, distinct_overflow_mode = 'break', max_block_size = 1, max_threads = 1; -- { serverError NOT_IMPLEMENTED }
 CREATE MATERIALIZED VIEW es_mv REFRESH EVERY 10 YEAR APPEND INCREMENTAL TO es_tgt EMPTY
@@ -72,10 +69,10 @@ CREATE MATERIALIZED VIEW es_mv REFRESH EVERY 10 YEAR APPEND INCREMENTAL TO es_tg
 CREATE MATERIALIZED VIEW es_mv REFRESH EVERY 10 YEAR APPEND INCREMENTAL TO es_tgt EMPTY
     AS SELECT k FROM es_src
     SETTINGS max_execution_time = 1, timeout_overflow_mode = 'break'; -- { serverError NOT_IMPLEMENTED }
-SET read_overflow_mode = 'break';
+SET result_overflow_mode = 'break';
 CREATE MATERIALIZED VIEW es_mv REFRESH EVERY 10 YEAR APPEND INCREMENTAL TO es_tgt EMPTY
     AS SELECT k FROM es_src; -- { serverError NOT_IMPLEMENTED }
-SET read_overflow_mode = 'throw';
+SET result_overflow_mode = 'throw';
 
 SELECT '-- The overflow mode throw';
 -- The refresh fails and nothing is appended.

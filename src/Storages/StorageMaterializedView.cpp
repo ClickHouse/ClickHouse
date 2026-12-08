@@ -75,8 +75,6 @@ namespace Setting
     extern const SettingsOverflowMode distinct_overflow_mode;
     extern const SettingsOverflowModeGroupBy group_by_overflow_mode;
     extern const SettingsOverflowMode join_overflow_mode;
-    extern const SettingsOverflowMode read_overflow_mode;
-    extern const SettingsOverflowMode read_overflow_mode_leaf;
     extern const SettingsOverflowMode result_overflow_mode;
     extern const SettingsOverflowMode set_overflow_mode;
     extern const SettingsOverflowMode sort_overflow_mode;
@@ -392,6 +390,10 @@ namespace
         /// while the read reports the cursor after all the rows of the bounded stream: the rows that were not read
         /// (or not passed further) would never be appended. Only the mode `throw` is allowed: the refresh fails
         /// and the cursor stays in place.
+        /// The exception is `read_overflow_mode` and `read_overflow_mode_leaf`: a streaming read applies the limits
+        /// on the rows and bytes to read to whole source parts before it reads them (see `ReadBudget`), so with the
+        /// mode `break` it stops between read rounds, reports the cursor after the last read part, and the next
+        /// refresh continues from there.
         auto check_overflow_mode = [](const char * name, OverflowMode mode)
         {
             if (mode == OverflowMode::BREAK)
@@ -399,8 +401,6 @@ namespace
                     "The setting `{}` = 'break' is not supported in the query of an incremental refresh, "
                     "because a partial result would lose the rows of the source", name);
         };
-        check_overflow_mode("read_overflow_mode", query_settings[Setting::read_overflow_mode]);
-        check_overflow_mode("read_overflow_mode_leaf", query_settings[Setting::read_overflow_mode_leaf]);
         check_overflow_mode("group_by_overflow_mode", query_settings[Setting::group_by_overflow_mode]);
         check_overflow_mode("sort_overflow_mode", query_settings[Setting::sort_overflow_mode]);
         check_overflow_mode("result_overflow_mode", query_settings[Setting::result_overflow_mode]);
