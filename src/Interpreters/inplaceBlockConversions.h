@@ -52,6 +52,10 @@ std::optional<ActionsDAG> evaluateMissingDefaults(
 void performRequiredConversions(Block & block, const NamesAndTypesList & required_columns, ContextPtr context,
     const ColumnDefaults & column_defaults, bool forbid_default_defaults = false);
 
+/// Whether `ast` calls a function whose result its arguments do not determine. A function that is not known here, such
+/// as a user-defined one, is taken as one, and a subquery and an `IN` with a set read from a table as well.
+bool callsNonDeterministicFunction(const IAST & ast, const ContextPtr & context);
+
 /// Of `column_names`, the ones a read can fill from a `DEFAULT` that calls a non-deterministic function, such as `rand64`,
 /// itself or through the defaults of the columns it reads. Two reads of a part that lacks such a column fill it with
 /// different values. A subcolumn is filled together with its column. A read fills a column from its default only in some

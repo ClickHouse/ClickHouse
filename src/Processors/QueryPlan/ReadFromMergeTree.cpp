@@ -19,13 +19,13 @@
 #include <Core/ProtocolDefines.h>
 #include <Core/ServerSettings.h>
 #include <Core/Settings.h>
+#include <Databases/enableAllExperimentalSettings.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/IDataType.h>
 #include <DataTypes/NestedUtils.h>
 #include <DataTypes/TypeTree.h>
 #include <DataTypes/hasNullable.h>
 #include <Formats/FormatSettings.h>
-#include <Functions/FunctionFactory.h>
 #include <Functions/FunctionsMiscellaneous.h>
 #include <Functions/IFunction.h>
 #include <Functions/indexHint.h>
@@ -40,7 +40,6 @@
 #include <Interpreters/DatabaseCatalog.h>
 #include <Storages/StorageProxy.h>
 #include <Interpreters/ExpressionActions.h>
-#include <Interpreters/IdentifierSemantic.h>
 #include <Interpreters/extractStringValueFilters.h>
 #include <Interpreters/inplaceBlockConversions.h>
 #include <Interpreters/MaterializedColumnDependencies.h>
@@ -3703,19 +3702,9 @@ struct PrimaryKeyWithMaterializedExpressions
     KeyDescription key;
     /// The replaced columns. A condition on one of them needs the original key.
     NameSet columns;
+    /// `key`'s functions are made with it, and a function may keep its context.
+    ContextPtr context;
 };
-
-/// By name only, since analysis would touch the dictionary of `dictGet` and the like.
-bool hasOnlyDeterministicFunctions(const ASTPtr & ast, const ContextPtr & context)
-{
-    if (const auto * function = ast->as<ASTFunction>())
-    {
-        auto resolver = FunctionFactory::instance().tryGet(function->name, context);
-        if (!resolver || !resolver->isDeterministic() || resolver->isStateful())
-            return false;
-    }
-    return std::ranges::all_of(ast->children, [&](const ASTPtr & child) { return hasOnlyDeterministicFunctions(child, context); });
-}
 
 std::optional<PrimaryKeyWithMaterializedExpressions> substituteMaterializedColumnsInPrimaryKey(
     const StorageMetadataPtr & metadata_snapshot, const MergeTreeData & data, const ContextPtr & query_context)
@@ -3740,14 +3729,11 @@ std::optional<PrimaryKeyWithMaterializedExpressions> substituteMaterializedColum
         return {};
 
     /// A column TTL recomputes the non-key MATERIALIZED columns reading the expired column, but not the key columns.
-    std::optional<MaterializedColumnDependencies> dependencies;
     NameSet ttl_columns;
     for (const auto & [name, _] : metadata_snapshot->getColumnTTLs())
         ttl_columns.insert(name);
     for (const auto & [name, _] : table_metadata->getColumnTTLs())
         ttl_columns.insert(name);
-    if (!ttl_columns.empty())
-        dependencies.emplace(columns, query_context);
 
     /// SAMPLE adds its range to the key condition by the name of the sampling column.
     const Names * sampling_columns = metadata_snapshot->hasSamplingKey() ? &metadata_snapshot->getSamplingKey().column_names : nullptr;
@@ -3761,16 +3747,36 @@ std::optional<PrimaryKeyWithMaterializedExpressions> substituteMaterializedColum
             continue;
         if (sampling_columns && std::ranges::contains(*sampling_columns, column->name))
             continue;
-        const auto & expression = column->default_desc.expression;
-        if (!std::ranges::all_of(IdentifiersCollector::collect(expression),
-                [&](const ASTIdentifier * source) { return columns.tryGetPhysical(source->name()).has_value(); }))
-            continue;
-        if (!hasOnlyDeterministicFunctions(expression, query_context))
-            continue;
-        if (dependencies && !dependencies->findColumnsToRecalculate(column->name, ttl_columns).empty())
-            continue;
         positions.push_back(i);
     }
+
+    if (positions.empty())
+        return {};
+
+    /// As a read that fills a column from its default: the query may have the settings of the expression's functions off.
+    auto defaults_context = Context::createCopy(query_context);
+    enableAllExperimentalSettings(defaults_context);
+
+    std::optional<MaterializedColumnDependencies> dependencies;
+    if (!ttl_columns.empty())
+        dependencies.emplace(columns, defaults_context);
+
+    std::erase_if(positions, [&](size_t i)
+    {
+        const auto & column = columns.get(primary_key.expression_list_ast->children[i]->as<const ASTIdentifier &>().name());
+        const auto & expression = column.default_desc.expression;
+
+        RequiredSourceColumnsVisitor::Data sources;
+        auto expression_copy = expression->clone();
+        RequiredSourceColumnsVisitor(sources).visit(expression_copy);
+        if (!std::ranges::all_of(sources.requiredColumns(), [&](const String & source) { return columns.tryGetPhysical(source).has_value(); }))
+            return true;
+
+        if (callsNonDeterministicFunction(*expression, defaults_context))
+            return true;
+
+        return dependencies && !dependencies->findColumnsToRecalculate(column.name, ttl_columns).empty();
+    });
 
     /// Only an expression of exactly the column type computes the stored values.
     const auto all_columns = VirtualColumnUtils::getColumnsWithVirtualsForAnalysis(columns, VirtualColumnsDescription{});
@@ -3779,7 +3785,7 @@ std::optional<PrimaryKeyWithMaterializedExpressions> substituteMaterializedColum
         const auto & name = primary_key.expression_list_ast->children[i]->as<const ASTIdentifier &>().name();
         auto expression = make_intrusive<ASTExpressionList>();
         expression->children.push_back(columns.get(name).default_desc.expression->clone());
-        auto analyzed = analyzeExpressionToActionsAndSampleBlock(expression, all_columns, query_context);
+        auto analyzed = analyzeExpressionToActionsAndSampleBlock(expression, all_columns, defaults_context);
         return !analyzed.sample_block.getByPosition(0).type->equals(*primary_key.data_types[i]);
     });
 
@@ -3803,7 +3809,7 @@ std::optional<PrimaryKeyWithMaterializedExpressions> substituteMaterializedColum
     definition->name = "tuple";
     definition->arguments = expression_list;
     definition->children.push_back(definition->arguments);
-    auto key = KeyDescription::getKeyFromAST(definition, columns, VirtualColumnsDescription{}, query_context);
+    auto key = KeyDescription::getKeyFromAST(definition, columns, VirtualColumnsDescription{}, defaults_context);
 
     if (key.data_types.size() != primary_key.data_types.size())
         return {};
@@ -3817,7 +3823,7 @@ std::optional<PrimaryKeyWithMaterializedExpressions> substituteMaterializedColum
             return {};
 
     key.reverse_flags = primary_key.reverse_flags;
-    PrimaryKeyWithMaterializedExpressions result{std::move(key), {}};
+    PrimaryKeyWithMaterializedExpressions result{std::move(key), {}, defaults_context};
     for (size_t i : positions)
         result.columns.insert(primary_key.column_names[i]);
     return result;

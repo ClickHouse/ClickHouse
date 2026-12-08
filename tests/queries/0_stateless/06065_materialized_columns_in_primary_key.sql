@@ -123,6 +123,22 @@ INSERT INTO t_mat_pk_projection_ttl_group_by (k, x, d) VALUES (1, 6, '2000-01-01
 OPTIMIZE TABLE t_mat_pk_projection_ttl_group_by FINAL;
 SELECT count() FROM t_mat_pk_projection_ttl_group_by WHERE x >= 10 SETTINGS optimize_use_projections = 1, force_optimize_projection = 1;
 
+-- A function gated by a setting is made with the setting on, as when a read fills a column from its default.
+DROP TABLE IF EXISTS t_mat_pk_gated;
+SET allow_deprecated_error_prone_window_functions = 1;
+CREATE TABLE t_mat_pk_gated (x Int64, d Int64 MATERIALIZED runningDifference(x), name String, name_len UInt64 MATERIALIZED length(name)) ENGINE = MergeTree ORDER BY (name_len, d) SETTINGS index_granularity = 1;
+INSERT INTO t_mat_pk_gated (x, name) VALUES (1, 'John'), (2, 'Ksenia');
+SET allow_deprecated_error_prone_window_functions = 0;
+SELECT extract(explain, 'Condition: .*') FROM (EXPLAIN indexes = 1 SELECT name FROM t_mat_pk_gated WHERE length(name) < 5) WHERE explain LIKE '%Condition:%';
+SELECT name FROM t_mat_pk_gated WHERE length(name) < 5;
+
+-- A lambda parameter is not a column.
+DROP TABLE IF EXISTS t_mat_pk_lambda;
+CREATE TABLE t_mat_pk_lambda (arr Array(UInt64), m Array(UInt64) MATERIALIZED arrayMap(x -> x + 1, arr)) ENGINE = MergeTree ORDER BY m SETTINGS index_granularity = 1;
+INSERT INTO t_mat_pk_lambda (arr) VALUES ([1]), ([5]);
+SELECT extract(explain, 'Condition: .*') FROM (EXPLAIN indexes = 1 SELECT arr FROM t_mat_pk_lambda WHERE arrayMap(x -> x + 1, arr) = [2]) WHERE explain LIKE '%Condition:%';
+SELECT arr FROM t_mat_pk_lambda WHERE arrayMap(x -> x + 1, arr) = [2];
+
 -- Distributed index analysis sends the condition on the source column to the replicas.
 DROP TABLE IF EXISTS t_mat_pk_dia;
 CREATE TABLE t_mat_pk_dia (ts DateTime('UTC'), m DateTime('UTC') MATERIALIZED toStartOfMinute(ts), v UInt64) ENGINE = MergeTree ORDER BY m SETTINGS index_granularity = 1, distributed_index_analysis_min_parts_to_activate = 0, distributed_index_analysis_min_indexes_bytes_to_activate = 0, auto_statistics_types = '';
@@ -150,4 +166,6 @@ DROP TABLE t_mat_pk_ephemeral;
 DROP TABLE t_mat_pk_projection;
 DROP TABLE t_mat_pk_projection_column_ttl;
 DROP TABLE t_mat_pk_projection_ttl_group_by;
+DROP TABLE t_mat_pk_gated;
+DROP TABLE t_mat_pk_lambda;
 DROP TABLE t_mat_pk_dia;
