@@ -5,14 +5,11 @@
 #include <Common/ZooKeeper/KeeperClientCLI/Commands.h>
 #include <Common/ZooKeeper/ZooKeeper.h>
 #include <Core/Names.h>
-#include <filesystem>
 #include <future>
 #include <map>
 #include <unordered_map>
 #include <vector>
 
-
-namespace fs = std::filesystem;
 
 namespace DB
 {
@@ -53,7 +50,7 @@ public:
 
     explicit KeeperClientBase(std::ostream & cout_, std::ostream & cerr_);
 
-    fs::path getAbsolutePath(const String & relative) const;
+    String getAbsolutePath(const String & relative) const;
 
     void askConfirmation(const String & prompt, std::function<void()> && callback);
 
@@ -71,7 +68,7 @@ public:
     KeeperCompletionResult completeQueryPrefix(const String & prefix) const;
 
     zkutil::ZooKeeperPtr zookeeper;
-    std::filesystem::path cwd = "/";
+    String cwd = "/";
     std::function<void()> confirmation_callback;
     bool ask_confirmation = true;
 

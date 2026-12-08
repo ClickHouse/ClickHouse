@@ -6,6 +6,7 @@
 
 #include <GPU/GPUTypes.cuh>
 
+#include <GPU/QueryPlan/GPUGroupsStatistics.h>
 #include <Processors/QueryPlan/ITransformingStep.h>
 
 #include <optional>
@@ -18,9 +19,9 @@ namespace DB
   * result of each aggregate, in the header it is given. Without keys, the rows are one group, and with `result_over_no_rows`
   * it is one row also where no row came.
   *
-  * As `AggregatingStep` on the CPU, each of a few streams aggregates the rows of the chunks it takes into groups of its own,
-  * split into buckets by a hash of the keys, and once all are done, each bucket of the groups of all of them is merged on
-  * its own, as the buckets of a two-level aggregation are.
+  * As `AggregatingStep` on the CPU, a few streams add the rows of the chunks they take to the groups of the step, a
+  * `GPU::IGroupByStrategy`, and once all are done, its parts are finalized each on its own. `GPU::makeGroupByStrategy`
+  * chooses how.
   */
 class GPUAggregatingStep : public ITransformingStep
 {
@@ -39,7 +40,8 @@ public:
         SharedHeader output_header_,
         Names keys_,
         std::vector<Aggregate> aggregates_,
-        std::optional<Columns> result_over_no_rows_);
+        std::optional<Columns> result_over_no_rows_,
+        GPUGroupsStatistics statistics_ = {});
 
     String getName() const override { return "GPUAggregating"; }
 
@@ -48,7 +50,7 @@ public:
     void describeActions(FormatSettings & format_settings) const override;
     void describeActions(JSONBuilder::JSONMap & map) const override;
 
-    /// What `CudfGroupBy` groups: the element types of the keys, of each column an aggregate is of, once, and the
+    /// What the `GROUP BY` groups: the element types of the keys, of each column an aggregate is of, once, and the
     /// aggregates of them; and where in the input the keys and those columns are.
     struct Layout
     {
@@ -68,6 +70,8 @@ private:
     /// Of an aggregation without keys, the row it emits where no row is aggregated: none under
     /// `empty_result_for_aggregation_by_empty_set`.
     const std::optional<Columns> result_over_no_rows;
+    /// Of the aggregation this one replaces, by its key.
+    const GPUGroupsStatistics statistics;
     Layout layout;
 };
 
