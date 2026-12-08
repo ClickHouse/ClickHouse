@@ -84,6 +84,11 @@ private:
     /// The prompt shown while in AI-chat mode: the display name plus a magenta `:?`.
     [[nodiscard]] std::string aiModePrompt() const;
 
+    /// Complete the incomplete UTF-8 character held back in `pending_typed_input` from the terminal,
+    /// replaying it as keys. Shows the prompt before waiting for the continuation bytes; the prompt
+    /// stays on screen, so `readOneLine` passes an empty prompt to the line reader for this line.
+    void completePendingTypedInput(const String & display_prompt);
+
     /// Run a history-recall action (navigation, search, restore) while keeping AI-chat mode in
     /// sync with the entries. Entries for AI questions are stored with a `? ` prefix; the
     /// editable line shows the question without it. Before the action, the prefix is restored on
@@ -194,6 +199,11 @@ private:
     /// The keys whose actions read the terminal themselves (verbatim insert, the history picker, the editor):
     /// `addTypedInput` cannot replay them, because the keys typed after them were meant for those actions.
     std::unordered_set<char32_t> keys_reading_terminal{replxx::Replxx::KEY::control('V')};
+
+    /// The captured input that ends with an incomplete UTF-8 character whose continuation bytes are
+    /// still in the terminal: `addTypedInput` holds it back instead of decoding it into nothing, and
+    /// `readOneLine` completes it from the terminal before the line reader takes over.
+    String pending_typed_input;
 
     /// AI-chat mode state. Entered by typing a leading `?` on an empty line (which switches the
     /// prompt to `:?` instead of inserting the character) and left by pressing Backspace on the

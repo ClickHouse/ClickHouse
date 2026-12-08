@@ -29,6 +29,7 @@
 #include <unistd.h>
 #include <sys/file.h>
 #include <sys/wait.h>
+#include <termios.h>
 #endif
 #if defined(OS_DARWIN)
 #    include <dlfcn.h>
@@ -483,6 +484,31 @@ char32_t decodeKey(std::string_view input, size_t & pos, bool vim)
     if (!meta && (*code_point < 0x20 || (*code_point >= 0x7F && *code_point <= 0x9F)))
         return Key::control(*code_point < 27 ? *code_point + 0x40 : *code_point + 0x18);
     return meta | *code_point;
+}
+
+/// The length of the trailing bytes of `input` that form an incomplete UTF-8 character whose
+/// continuation bytes have not arrived - it must not be decoded until they do, or it would be
+/// decoded into nothing and lost.
+size_t incompleteTailLength(std::string_view input)
+{
+    if (input.empty())
+        return 0;
+    const UInt8 last = static_cast<UInt8>(input.back());
+    if (last < 0x80)
+        return 0; /// ASCII is a complete character.
+    /// A UTF-8 character: hold it while its continuation bytes have not all arrived.
+    size_t i = input.size();
+    size_t continuations = 0;
+    while (i > 0 && continuations < 3 && (static_cast<UInt8>(input[i - 1]) & 0xC0) == 0x80)
+    {
+        --i;
+        ++continuations;
+    }
+    if (i == 0)
+        return 0; /// Orphan continuation bytes: invalid input, not an incomplete sequence.
+    const UInt8 lead = static_cast<UInt8>(input[i - 1]);
+    const size_t length = lead >= 0xF0 ? 4 : (lead >= 0xE0 ? 3 : (lead >= 0xC2 ? 2 : 0));
+    return length && continuations + 1 < length ? continuations + 1 : 0;
 }
 
 }
@@ -1384,7 +1410,16 @@ LineReader::InputStatus ReplxxLineReader::readOneLine(const String & prompt)
     /// The `login` hint belongs to the line the AI-chat mode was entered on, which is read by now.
     ai_login_hint_active = false;
 
-    const char* cinput = rx.input(ai_mode ? aiModePrompt() : prompt);
+    const String display_prompt = ai_mode ? aiModePrompt() : prompt;
+    /// The keys typed while the previous query ran can end with an incomplete UTF-8 character whose
+    /// continuation bytes are still in the terminal: complete it before the line reader takes over,
+    /// or the reader drops those bytes as orphans and submits a statement with a hole in it (see
+    /// `addTypedInput`). Completing it shows the prompt first, so the line reader must not show it
+    /// again for this line.
+    const bool prompt_shown = !pending_typed_input.empty();
+    completePendingTypedInput(display_prompt);
+
+    const char* cinput = rx.input(prompt_shown ? String() : display_prompt);
     if (cinput == nullptr)
         return (errno != EAGAIN) ? ABORT : RESET_LINE;
     input = cinput;
@@ -1540,17 +1575,32 @@ void ReplxxLineReader::addTypedInput(const String & bytes)
     std::vector<char32_t> keys;
     /// Whether the keys edit the statement exactly as the typed input would in the line reader.
     bool exact = true;
-    for (size_t i = 0; i < bytes.size();)
+    /// The captured input can end with an incomplete UTF-8 character whose continuation bytes are
+    /// still in the terminal: continue it here, so the statement stays the one continuous input it is.
+    String input = std::move(pending_typed_input);
+    pending_typed_input.clear();
+    input += bytes;
+    for (size_t i = 0; i < input.size();)
     {
-        const char c = bytes[i];
+        const size_t tail = incompleteTailLength(std::string_view(input.data(), input.size()).substr(i));
+        if (tail)
+        {
+            /// Hold the incomplete character back: `readOneLine` completes it from the terminal, so
+            /// the continuation bytes arriving next complete it instead of it being decoded into
+            /// nothing here.
+            pending_typed_input = input.substr(input.size() - tail);
+            input.resize(input.size() - tail);
+            continue;
+        }
+        const char c = input[i];
         if ((c == '\n' || c == '\r')
-            && std::any_of(bytes.begin() + i + 1, bytes.end(), [](char next) { return next != '\n' && next != '\r'; }))
+            && std::any_of(input.begin() + i + 1, input.end(), [](char next) { return next != '\n' && next != '\r'; }))
         {
             /// More input follows the newline, so it is a line of a pasted (or typed ahead) multi-line statement, not
             /// the end of the input: keep it in the edit buffer, and commit at the last newline.
             keys.push_back(Key::meta('J'));
             /// A CRLF is one newline.
-            if (c == '\r' && bytes[i + 1] == '\n')
+            if (c == '\r' && input[i + 1] == '\n')
                 ++i;
             ++i;
             continue;
@@ -1558,7 +1608,7 @@ void ReplxxLineReader::addTypedInput(const String & bytes)
         /// The vim mode tells an ESC key from a sequence by its timing, which is lost (see `decodeKey`).
         if (vim && c == '\x1B')
             exact = false;
-        const char32_t key = decodeKey(bytes, i, vim);
+        const char32_t key = decodeKey(input, i, vim);
         if (!key || keys_reading_terminal.contains(key))
             exact = false;
         else
@@ -1570,6 +1620,72 @@ void ReplxxLineReader::addTypedInput(const String & bytes)
             keys.pop_back();
     for (const auto key : keys)
         rx.emulate_key_press(key);
+}
+
+void ReplxxLineReader::completePendingTypedInput(const String & display_prompt)
+{
+#if defined(OS_WINDOWS)
+    /// The Windows console delivers decoded key events, so the captured input cannot end inside a
+    /// UTF-8 character: there is nothing to complete.
+    pending_typed_input.clear();
+#else
+    if (pending_typed_input.empty())
+        return;
+    /// Show the prompt before reading: the continuation bytes of the held character can only arrive
+    /// once the user sees that the line is expected.
+    rx.print("%s", display_prompt.c_str());
+    termios saved{};
+    const bool termios_saved = tcgetattr(in_fd, &saved) == 0;
+    if (termios_saved)
+    {
+        termios raw = saved;
+        raw.c_lflag &= ~(ECHO | ICANON);
+        raw.c_cc[VMIN] = 1;
+        raw.c_cc[VTIME] = 0;
+        (void)tcsetattr(in_fd, TCSANOW, &raw);
+    }
+    bool completed = false;
+    while (!completed)
+    {
+        char ch = 0;
+        /// NOLINT(clang-analyzer-unix.BlockInCriticalSection)
+        const ssize_t n = read(in_fd, &ch, 1);
+        if (n < 0 && errno == EINTR)
+            continue;
+        if (n <= 0)
+            break; /// The terminal went away or the read failed: the line reader takes over.
+        const unsigned char u = static_cast<unsigned char>(ch);
+        if (u >= 0x80 && u <= 0xBF)
+        {
+            /// A continuation byte: append it, and the character is complete once no tail is left.
+            pending_typed_input += ch;
+            completed = incompleteTailLength(pending_typed_input) == 0;
+        }
+        else
+        {
+            /// The stream did not continue the held character, so it cannot be completed; this byte
+            /// is input of its own, hand it to the line reader as a key.
+            rx.emulate_key_press(static_cast<char32_t>(u));
+            break;
+        }
+    }
+    if (termios_saved)
+        (void)tcsetattr(in_fd, TCSANOW, &saved);
+    if (completed)
+    {
+        /// The character is whole again: replay the held input as the keys it decodes to.
+        size_t i = 0;
+        while (i < pending_typed_input.size())
+        {
+            const char32_t key = decodeKey(pending_typed_input, i, vim);
+            if (key)
+                rx.emulate_key_press(key);
+        }
+    }
+    pending_typed_input.clear();
+    /// The prompt stays on screen: `readOneLine` passes an empty prompt to the line reader, which
+    /// draws the input right after it.
+#endif
 }
 
 }
