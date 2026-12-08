@@ -18,11 +18,7 @@ def started_cluster():
         cluster = ClickHouseCluster(__file__)
         cluster.add_instance(
             "instance",
-            user_configs=[
-                "configs/users.xml",
-                "configs/insert_deduplication.xml",
-                "configs/strict_insert_block_limits.xml",
-            ],
+            user_configs=["configs/strict_insert_block_limits.xml"],
             with_minio=True,
             with_zookeeper=True,
             main_configs=[
@@ -49,7 +45,10 @@ def test_strict_insert_block_limits_without_mv_deduplication(started_cluster):
     keeper_path = f"/clickhouse/test_{table_name}"
     files_path = f"{table_name}_data"
     files_to_generate = 10
+    rows_per_file = 10
+    expected_rows = files_to_generate * rows_per_file
 
+    # Squashing with strict limits used to abort the server in `updateOriginalBlock`
     create_table(
         started_cluster,
         node,
@@ -59,7 +58,7 @@ def test_strict_insert_block_limits_without_mv_deduplication(started_cluster):
         additional_settings={"keeper_path": keeper_path},
     )
     generate_random_files(
-        started_cluster, files_path, files_to_generate, start_ind=0, row_num=10
+        started_cluster, files_path, files_to_generate, start_ind=0, row_num=rows_per_file
     )
     create_mv(node, table_name, dst_table_name)
 
@@ -67,7 +66,7 @@ def test_strict_insert_block_limits_without_mv_deduplication(started_cluster):
         return int(node.query(f"SELECT count() FROM {dst_table_name}"))
 
     for _ in range(60):
-        if get_count() == files_to_generate * 10:
+        if get_count() == expected_rows:
             break
         time.sleep(1)
-    assert get_count() == files_to_generate * 10
+    assert get_count() == expected_rows
