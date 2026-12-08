@@ -3,6 +3,7 @@
 #include <DataTypes/Serializations/SerializationWrapper.h>
 #include <Compression/CompressionCodecQuantized.h>
 #include <Core/NamesAndTypes.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {
@@ -78,10 +79,10 @@ public:
     size_t getTrainingSampleSize() const;
 
     /// Append the `dimensions` floats of the vector at `row` of `column`, converted as for encoding.
-    void appendTrainingVector(const IColumn & column, size_t row, std::vector<float> & out) const;
+    void appendTrainingVector(const IColumn & column, size_t row, VectorWithMemoryTracking<float> & out) const;
 
     /// Train a codebook on `n` vectors of `dimensions` floats each.
-    std::vector<float> trainCodebook(const float * vectors, size_t n) const;
+    std::vector<float> trainCodebook(const float * vectors, size_t n, const std::function<void()> & check_cancelled) const;
 
 private:
     QuantizedCodecParams params;

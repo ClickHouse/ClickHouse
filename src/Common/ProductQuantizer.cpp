@@ -186,7 +186,8 @@ std::string ProductQuantizer::validateParams(size_t dimensions, size_t m, size_t
     return {};
 }
 
-std::vector<float> ProductQuantizer::trainCodebook(const float * vectors, size_t n, size_t dimensions, size_t m, size_t nbits, UInt64 seed)
+std::vector<float> ProductQuantizer::trainCodebook(
+    const float * vectors, size_t n, size_t dimensions, size_t m, size_t nbits, UInt64 seed, const std::function<void()> & check_cancelled)
 {
     const size_t d_sub = dimensions / m;
     const size_t k = numCentroids(nbits);
@@ -218,7 +219,11 @@ std::vector<float> ProductQuantizer::trainCodebook(const float * vectors, size_t
         {
             /// Assignment step in scalar double (off the hot path; keeps the codebook bit-faithful to the original).
             for (size_t i = 0; i < n; ++i)
+            {
+                if (check_cancelled && (i & 1023) == 0)
+                    check_cancelled();
                 assign[i] = nearestCentroidScalar(centroids.data(), k, d_sub, vectors + i * dimensions + off);
+            }
 
             /// Update step: mean of assigned sub-vectors.
             std::fill(sums.begin(), sums.end(), 0.0);

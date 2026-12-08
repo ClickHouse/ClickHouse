@@ -7,6 +7,7 @@
 #include <Columns/ColumnFixedString.h>
 #include <Columns/ColumnsNumber.h>
 #include <IO/ReadBuffer.h>
+#include <Common/CurrentThread.h>
 #include <Common/ProductQuantizer.h>
 #include <Common/VectorQuantizer.h>
 #include <Common/Exception.h>
@@ -400,7 +401,7 @@ size_t SerializationQuantizedVector::getTrainingSampleSize() const
     return std::min(getMaxTrainingVectors(), PRODUCT_QUANTIZATION_TRAINING_VECTORS_PER_CENTROID * ProductQuantizer::numCentroids(params.bits));
 }
 
-void SerializationQuantizedVector::appendTrainingVector(const IColumn & column, size_t row, std::vector<float> & out) const
+void SerializationQuantizedVector::appendTrainingVector(const IColumn & column, size_t row, VectorWithMemoryTracking<float> & out) const
 {
     /// A constant vector expression (e.g. `INSERT INTO t SELECT [1., ...] FROM numbers(N)`) could reach the serializer as
     /// a `ColumnConst`: all its rows are the one value of its nested column.
@@ -425,19 +426,19 @@ void SerializationQuantizedVector::appendTrainingVector(const IColumn & column, 
     out.insert(out.end(), buf.begin(), buf.end());
 }
 
-std::vector<float> SerializationQuantizedVector::trainCodebook(const float * vectors, size_t n) const
+std::vector<float> SerializationQuantizedVector::trainCodebook(const float * vectors, size_t n, const std::function<void()> & check_cancelled) const
 {
-    return ProductQuantizer::trainCodebook(vectors, n, params.dimensions, params.m, params.bits);
+    return ProductQuantizer::trainCodebook(vectors, n, params.dimensions, params.m, params.bits, /*seed=*/ 0, check_cancelled);
 }
 
 std::vector<float> SerializationQuantizedVector::trainCodebook(const IColumn & column, size_t offset, size_t rows) const
 {
     const size_t n = std::min(rows, getTrainingSampleSize());
-    std::vector<float> flat;
+    VectorWithMemoryTracking<float> flat;
     flat.reserve(n * params.dimensions);
     for (size_t i = 0; i < n; ++i)
         appendTrainingVector(column, offset + i * rows / n, flat);
-    return trainCodebook(flat.data(), n);
+    return trainCodebook(flat.data(), n, [] { CurrentThread::checkIfNotCancelled(); });
 }
 
 ColumnPtr SerializationQuantizedVector::encodeCodes(const IColumn & column, size_t offset, size_t count, const float * codebook) const

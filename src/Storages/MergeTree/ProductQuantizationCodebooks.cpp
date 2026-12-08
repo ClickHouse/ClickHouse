@@ -15,6 +15,7 @@
 #include <Storages/MergeTree/MergeTreeSettings.h>
 #include <Storages/MergeTree/RangesInDataPart.h>
 #include <Common/Exception.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Common/typeid_cast.h>
 
 namespace DB
@@ -100,7 +101,7 @@ std::vector<float> readCodebook(const IMergeTreeDataPart & part, const String & 
 std::vector<float> trainOnSample(
     const MergeTreeData & data,
     const StorageSnapshotPtr & storage_snapshot,
-    const std::vector<LivePart> & live_parts,
+    const VectorWithMemoryTracking<LivePart> & live_parts,
     const std::vector<AlterConversionsPtr> & alter_conversions,
     const String & column_name,
     const SerializationQuantizedVector & serialization,
@@ -117,7 +118,7 @@ std::vector<float> trainOnSample(
     }
 
     /// The marks to read of each live part, in order.
-    std::vector<std::vector<size_t>> marks(live_parts.size());
+    VectorWithMemoryTracking<VectorWithMemoryTracking<size_t>> marks(live_parts.size());
     if (total_rows <= max_rows_to_read)
     {
         for (size_t i = 0; i < live_parts.size(); ++i)
@@ -148,7 +149,7 @@ std::vector<float> trainOnSample(
                 marks[j].push_back(live_parts[j].part->index_granularity->getMarkRangeForRowOffset(live_parts[j].part->rows_count / 2).begin);
     }
 
-    std::vector<MarkRanges> ranges(live_parts.size());
+    VectorWithMemoryTracking<MarkRanges> ranges(live_parts.size());
     size_t rows_to_read = 0;
     for (size_t i = 0; i < live_parts.size(); ++i)
     {
@@ -164,7 +165,7 @@ std::vector<float> trainOnSample(
 
     /// Sample row `s` is the row `s * rows_to_read / sample_size` of the rows read.
     const size_t sample_size = std::min(serialization.getTrainingSampleSize(), rows_to_read);
-    std::vector<float> vectors;
+    VectorWithMemoryTracking<float> vectors;
     vectors.reserve(sample_size * serialization.getDimensions());
     size_t rows_read = 0;
     size_t next_sample = 0;
@@ -207,7 +208,7 @@ std::vector<float> trainOnSample(
             rows_read, column_name, rows_to_read);
 
     check_cancelled();
-    return serialization.trainCodebook(vectors.data(), sample_size);
+    return serialization.trainCodebook(vectors.data(), sample_size, check_cancelled);
 }
 
 }
@@ -232,7 +233,7 @@ ProductQuantizationCodebooksPtr getProductQuantizationCodebooksForMerge(
             continue;
 
         /// As a reader of the part resolves the column (see `injectRequiredColumnsRecursively`).
-        std::vector<LivePart> live_parts;
+        VectorWithMemoryTracking<LivePart> live_parts;
         for (size_t i = 0; i < parts.size(); ++i)
         {
             const auto & conversions = alter_conversions[i];
