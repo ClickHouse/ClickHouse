@@ -231,7 +231,7 @@ jobs:
             fi
 
             pr_data=$(gh api "repos/$GH_REPO/pulls/$pr_number" \
-              --jq '{sha: .head.sha, updated: .updated_at}' 2>/dev/null || true)
+              --jq '{sha: .head.sha, updated: .updated_at, labels: [.labels[].name]}' 2>/dev/null || true)
             pr_sha=$(echo "$pr_data" | jq -r '.sha // empty')
             pr_updated=$(echo "$pr_data" | jq -r '.updated // empty')
 
@@ -240,6 +240,35 @@ jobs:
             # cannot unblock it however it is rerun.
             if [ -z "$pr_sha" ] || [ "$run_sha" != "$pr_sha" ]; then
               echo "  Run commit is not the head of PR #$pr_number, skipping."
+              continue
+            fi
+
+            # A head commit can have two `PR` runs: a draft pull request gets one when it is
+            # opened and another one from `ready_for_review`. Both are in one concurrency group
+            # of pull_request.yml (workflow, pull request, head commit) with `cancel-in-progress`,
+            # so a rerun of the older run cancels the newer one. Retry only the newest run of the
+            # commit, and not while another run of it is active.
+            if ! commit_runs=$(gh api "repos/$GH_REPO/actions/runs?head_sha=$run_sha&event=pull_request&per_page=100" \
+                | jq -c --argjson pr "$pr_number" --arg ref "$run_head_branch" --arg repo "$run_head_repo" '
+                  [.workflow_runs[] | select(.name == "PR") |
+                   select(.head_branch == $ref and .head_repository.full_name == $repo) |
+                   select((.pull_requests | length) == 0 or any(.pull_requests[]; .number == $pr)) |
+                   {id, status, created_at}]
+                '); then
+              # Failing closed, as for the PR lookup above: the next tick re-examines the run.
+              echo "::warning::Skipping run $run_id: the PR workflow runs of commit $run_sha could not be listed."
+              continue
+            fi
+            # `created_at` stays pinned to the first attempt of a run; the id breaks a tie.
+            other_run=$(echo "$commit_runs" | jq -r --argjson id "$run_id" '
+              (map(select(.id == $id)) | first // {} | .created_at // "") as $created |
+              [.[] | select(.id != $id) |
+               select(.status != "completed" or .created_at > $created
+                      or (.created_at == $created and .id > $id))] |
+              first // {} | .id // empty
+            ')
+            if [ -n "$other_run" ]; then
+              echo "  Skipping: PR workflow run $other_run of the same commit is newer or active, and a rerun of this run would cancel it."
               continue
             fi
 
@@ -383,6 +412,25 @@ jobs:
                 && [ "$failed_workflow_jobs" = "Finish Workflow" ]; then
                 should_rerun=false
                 echo "  Skipping: only Finish Workflow failed due to the unresolved-review-threads merge gate."
+              fi
+            fi
+
+            # `can_be_tested` in ci/jobs/scripts/workflow_hooks/trusted.py refuses a PR without the
+            # `can be tested` label (keep the text in sync); adding the label reruns the run itself,
+            # and a rerun here fails the same way and races with that rerun.
+            if [ "$should_rerun" = "true" ] && \
+               ! echo "$pr_data" | jq -e '.labels // [] | index("can be tested")' > /dev/null; then
+              config_job_id=$(echo "$jobs_raw" | jq -s -r '
+                [.[].jobs[] | select(.name == "Config Workflow" and .conclusion == "failure")] |
+                first // {} | .id // empty
+              ')
+              if [ -n "$config_job_id" ]; then
+                config_log=$(curl -sfL -H "Authorization: Bearer $GH_TOKEN" \
+                  "https://api.github.com/repos/$GH_REPO/actions/jobs/$config_job_id/logs" || true)
+                if grep -qF "'can be tested' label is required" <<< "$config_log"; then
+                  should_rerun=false
+                  echo "  Skipping: Config Workflow refused the PR for the missing 'can be tested' label, which reruns it once added."
+                fi
               fi
             fi
 
