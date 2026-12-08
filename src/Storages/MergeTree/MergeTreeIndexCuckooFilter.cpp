@@ -137,6 +137,33 @@ ColumnWithTypeAndName getPreparedSetInfo(const ConstSetPtr & prepared_set)
     return {ColumnTuple::create(set_elements), std::make_shared<DataTypeTuple>(prepared_set->getElementsTypes()), "dummy"};
 }
 
+/// The value that a missing map key or an absent JSON path produces. `arrayElement` and JSON subcolumns
+/// fill it with `IColumn::insertDefault`, which is not always the same as `IDataType::getDefault`:
+/// for `Date32` the former is `1970-01-01`, while the latter is `1900-01-01`.
+ColumnPtr createMissingValueColumn(const DataTypePtr & type)
+{
+    auto column = type->createColumn();
+    column->insertDefault();
+    return column;
+}
+
+Field getMissingValueField(const DataTypePtr & type)
+{
+    return (*createMissingValueColumn(type))[0];
+}
+
+/// Whether the value of a missing map key or an absent JSON path of type `type` may be in the set.
+/// A set over several key columns (`x IN ((1, 2))` where `x` is a tuple) is not probed with a single column,
+/// so it is conservatively treated as containing the value.
+bool setMayContainMissingValue(const ConstSetPtr & prepared_set, const DataTypePtr & type)
+{
+    if (prepared_set->getDataTypes().size() != 1)
+        return true;
+
+    auto result = prepared_set->execute({ColumnWithTypeAndName{createMissingValueColumn(type), type, ""}}, false /*negative*/);
+    return assert_cast<const ColumnUInt8 &>(*result).getData()[0];
+}
+
 /// SQL equality treats `0.0` and `-0.0` as the same value, but `BloomFilterHash` hashes the bit pattern of
 /// a float, so the two zeros hash apart. Probe the hash of the other zero as well, otherwise a granule that
 /// holds one zero is pruned for a predicate on the other one. This covers the hashes of both the stored and
@@ -696,12 +723,7 @@ bool MergeTreeIndexConditionCuckooFilter::traverseTreeIn(
         }
         else
         {
-            auto default_column_to_check = key_type->createColumnConstWithDefaultValue(1)->convertToFullColumnIfConst();
-            ColumnWithTypeAndName default_column_with_type_to_check{default_column_to_check, key_type, ""};
-            ColumnsWithTypeAndName default_columns_with_type_to_check = {default_column_with_type_to_check};
-            auto result = prepared_set->execute(default_columns_with_type_to_check, false);
-            const auto & result_data = assert_cast<const ColumnUInt8 &>(*result).getData();
-            if (result_data[0])
+            if (setMayContainMissingValue(prepared_set, key_type))
                 return false;
         }
 
@@ -759,13 +781,7 @@ bool MergeTreeIndexConditionCuckooFilter::traverseTreeIn(
             return false;
         const DataTypePtr & lookup_type = lookup_node->result_type;
 
-        auto default_column_to_check = lookup_type->createColumnConstWithDefaultValue(1)->convertToFullColumnIfConst();
-        ColumnWithTypeAndName default_column_with_type_to_check{default_column_to_check, lookup_type, ""};
-        ColumnsWithTypeAndName default_columns_with_type_to_check = {default_column_with_type_to_check};
-        auto set_contains_default_value_predicate_column = prepared_set->execute(default_columns_with_type_to_check, false /*negative*/);
-        const auto & set_contains_default_value_predicate_column_typed = assert_cast<const ColumnUInt8 &>(*set_contains_default_value_predicate_column);
-        bool set_contain_default_value = set_contains_default_value_predicate_column_typed.getData()[0];
-        if (set_contain_default_value)
+        if (setMayContainMissingValue(prepared_set, lookup_type))
             return false;
 
         /// Over `Enum` map values `arrayElement` returns the zero of the underlying integer for a missing key,
@@ -1257,7 +1273,7 @@ bool MergeTreeIndexConditionCuckooFilter::traverseTreeEquals(
               * We cannot skip keys that does not exist in map if comparison is with default type value because
               * that way we skip necessary granules where the map key does not exist.
               */
-            if (value_field == value_type->getDefault())
+            if (value_field == getMissingValueField(value_type))
                 return false;
 
             /// The comparison is between the result of the map lookup and the constant, so the constant has
@@ -1320,7 +1336,7 @@ bool MergeTreeIndexConditionCuckooFilter::traverseTreeEquals(
 
             /// For a missing key the lookup returns `NULL` over `Nullable` map values, which never satisfies
             /// `equals`, and the default value of the map value type otherwise.
-            if (!lookup_type->isNullable() && map_value_field == map_value_type->getDefault())
+            if (!lookup_type->isNullable() && map_value_field == getMissingValueField(map_value_type))
                 return false;
 
             size_t position = 0;
