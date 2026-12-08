@@ -499,8 +499,8 @@ DistributedSink::runWritingJob(JobReplica & job, const Block & current_block, si
                             throw Exception(ErrorCodes::LOGICAL_ERROR, "Got empty connection for replica{}", replica.readableString());
                     }
 
-                    if (throttler)
-                        job.connection_entry->setThrottler(throttler);
+                    /// Set it even when it is null: a pooled connection keeps the throttler of the query that used it last.
+                    job.connection_entry->setThrottler(throttler);
 
                     /// The RemoteSink constructor sends the query to the shard and reads its header,
                     /// so a missing table or any other "before processing" exception surfaces here.
