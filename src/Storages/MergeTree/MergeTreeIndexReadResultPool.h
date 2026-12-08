@@ -107,8 +107,8 @@ public:
         const NameSet & all_updated_columns,
         const NameSet & value_updated_columns);
 
-    /// Whether `read` prunes by JOIN runtime filters. It snapshots them once per part, fail-open,
-    /// so its result must not be built before the build side has published the filters.
+    /// Whether `read` prunes by JOIN runtime filters. It snapshots them once per part, fail-open, and the filters completed
+    /// later prune by the primary key only, so its result should not be built before the build side has published them.
     bool hasRuntimeFilters() const;
 
     /// Lets `canSkipMark` skip granules by the primary key against a top-K threshold that becomes known

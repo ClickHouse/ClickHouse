@@ -52,6 +52,8 @@ two keys	2
 wide strings	1
 float and integer keys	1
 float key	0
+dynamic key	0
+dynamic and string keys	1
 MergeTree on both sides	0
 residual condition	0
 left semi	0

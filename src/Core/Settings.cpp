@@ -12261,7 +12261,7 @@ If, at query planning time, the probe side of a JOIN is estimated to produce no 
     DECLARE(UInt64, join_runtime_filter_max_right_rows_for_full_sorting_merge, 10000, R"(
 With `full_sorting_merge`, a JOIN runtime filter is built when the left side is a MergeTree read and the right side is known at planning time to have at most this many rows, for example a `Values` list or a `Memory` table. Set to 0 to build no runtime filter for `full_sorting_merge`.
 )", 0, \
-        {"26.12", 0, 10000, "New setting. JOIN runtime filters are built for full_sorting_merge with a small right side."}) \
+        {"26.12", 0, 10000, "New setting. JOIN runtime filters are built for `full_sorting_merge` with a small right side."}) \
     DECLARE(Bool, join_runtime_filter_from_fixed_hash_table, true, R"(
 When the hash join build side was converted to a FixedHashMap (see `enable_join_fixed_hash_table_conversion`), use that hash map directly as the runtime filter.
 )", 0, \
