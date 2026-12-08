@@ -34,7 +34,6 @@ struct RuntimeBloomFilterHash
 
     static UInt64 cityHash(const char * data, size_t size) { return CityHash_v1_0_2::CityHash64WithSeed(data, size, seed); }
 
-    /// `PackedStringJoinKey` stores short strings inline and long strings as hashes.
     static UInt64 ofPackedString(UInt128 key)
     {
         return intHash64(key.items[0] ^ intHash64(key.items[1] ^ seed));

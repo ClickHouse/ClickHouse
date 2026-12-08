@@ -11,6 +11,7 @@
 #include <Common/Stopwatch.h>
 #include <Common/ThreadStatus.h>
 #include <Common/logger_useful.h>
+#include <Common/memory.h>
 #include <base/getL2CacheSize.h>
 
 #include <algorithm>
@@ -57,18 +58,16 @@ double unmatchedProbeNs(HashJoinTable::Type type)
         case two_level_key_packed_string:
             return 24;
         default:
-            /// The cost of `key64`, the lowest measured, also for the layouts that were not measured.
+            /// Use the lowest measured miss cost (`key64`) for unmeasured layouts.
             return 15;
     }
 }
 
 /// Includes hashing the key, checking the filter and filtering the probe block.
 constexpr double CHECK_NS_IN_L2 = 3.7;
-/// Above L2, the extra cost is quadratic in the number of size doublings.
 constexpr double CHECK_NS_LINEAR = 0.25;
 constexpr double CHECK_NS_QUADRATIC = 0.07;
 
-/// All columns share the table walk. Each column pays for hashing and insertion.
 constexpr double WALK_NS_PER_KEY = 5;
 constexpr double INSERT_NS_PER_KEY_COLUMN = 16;
 
@@ -78,7 +77,7 @@ constexpr size_t FIRST_DECISION_ROWS = 8192;
 /// A two-key lookup can miss every tuple even when both column filters pass every row.
 constexpr size_t MIN_PROBE_ROWS_PER_BUILD_KEY = 6;
 
-/// A join on more keys keeps the filters of the build streams: the cost model was measured only on one and two keys.
+/// The cost model was calibrated on joins with one or two keys.
 constexpr size_t MAX_KEYS = 2;
 constexpr size_t FILTER_BYTES_GRANULARITY = RuntimeBloomFiltersOfKeyColumns::PARTITIONS * sizeof(SplitBlockBloomFilter::Block);
 
@@ -100,19 +99,17 @@ double checkNs(size_t filter_bytes)
 
 size_t roundUpToFilterGranularity(size_t bytes)
 {
-    return std::max<size_t>(
-        FILTER_BYTES_GRANULARITY, (bytes + FILTER_BYTES_GRANULARITY - 1) / FILTER_BYTES_GRANULARITY * FILTER_BYTES_GRANULARITY);
+    return std::max(FILTER_BYTES_GRANULARITY, ::Memory::alignUp(bytes, FILTER_BYTES_GRANULARITY));
 }
 
-/// Zero when the join builds no filter at this limit. An empty build side gets the smallest filter.
+/// Size an empty build as one key so zero still signals an unusable fill limit.
 size_t filterBytesForKeys(size_t keys, Float64 max_ratio_of_set_bits)
 {
     const UInt64 bytes = joinBloomFilterBytesForKeys(std::max<size_t>(keys, 1), SplitBlockBloomFilter::BITS_PER_KEY, max_ratio_of_set_bits);
     return bytes ? roundUpToFilterGranularity(bytes) : 0;
 }
 
-/// False positives are left out: a filter of the size from `filterBytesForKeys` passes under 1% of the keys it does not hold.
-/// Credit only the first filter with dropping rows. Charge later filters for the rows the first one passes.
+/// At the target fill, fewer than 1% of absent keys are expected to pass. The model credits the first filter with all misses.
 bool paysOff(size_t keys, size_t bytes, size_t filters, double rows_left, double hit_rate, double unmatched_probe_ns)
 {
     if (!bytes)
@@ -134,8 +131,7 @@ VectorWithMemoryTracking<size_t> sortedKeyPositions(const Range & range)
     return positions;
 }
 
-/// The keys of a filter with `set_bits` of its bits set: each key sets one bit in each of the 8 words of 32 bits of one of
-/// `blocks` blocks, so a bit stays unset with probability `exp(-keys / (32 * blocks))`.
+/// Each key sets one bit per 32-bit word in one block. A bit stays clear with probability about `exp(-keys / (32 * blocks))`.
 double estimateKeys(size_t set_bits, size_t blocks)
 {
     const double bits = static_cast<double>(blocks) * 256;
@@ -161,7 +157,7 @@ VectorWithMemoryTracking<DeferredRuntimeBloomFilter> deferRuntimeBloomFilters(co
 
     for (const auto & descriptor : table_join.getSharedRuntimeFilterDescriptors())
     {
-        if (!descriptor.defer_bloom_filter_to_join)
+        if (!descriptor.stream_bloom_filter_bytes_if_deferred)
             continue;
         const auto key_name = std::ranges::find(key_names, descriptor.build_key_name);
         if (key_name == key_names.end())
@@ -295,7 +291,6 @@ LazyRuntimeBloomFilter::LazyRuntimeBloomFilter(
     , probe_rows_estimate(probe_rows_estimate_)
     , filters(std::move(lookup_), sortedKeyPositions(targets))
     , keys(table.keys())
-    , unmatched_probe_ns(unmatchedProbeNs(table.type()))
     , filter_bytes(filterBytesForKeys(keys, std::ranges::min(filters.maxRatiosOfSetBits(targets))))
     , next_decision_rows(FIRST_DECISION_ROWS)
 {
@@ -339,7 +334,7 @@ void LazyRuntimeBloomFilter::decide()
     const size_t window_rows = rows_so_far - rows_at_last_decision;
     const size_t window_found = found_so_far - found_keys_at_last_decision;
     const double hit_rate = std::min(1.0, static_cast<double>(window_found) / static_cast<double>(window_rows));
-    /// With no estimate, or once the probe outgrows it, assume that as many rows remain as have been seen.
+    /// With no usable estimate, assume the probe is halfway through.
     const size_t rows_left = probe_rows_estimate && *probe_rows_estimate >= rows_so_far ? *probe_rows_estimate - rows_so_far : rows_so_far;
 
     rows_at_last_decision = rows_so_far;
@@ -350,8 +345,8 @@ void LazyRuntimeBloomFilter::decide()
     const size_t columns = filters.keyPositions().size();
     const bool enough_probe_rows
         = table.keySizes().size() == 1 || rows_so_far + rows_left >= MIN_PROBE_ROWS_PER_BUILD_KEY * keys;
-    const bool build
-        = enough_probe_rows && paysOff(keys, filter_bytes, columns, static_cast<double>(rows_left), hit_rate, unmatched_probe_ns);
+    const bool build = enough_probe_rows
+        && paysOff(keys, filter_bytes, columns, static_cast<double>(rows_left), hit_rate, unmatchedProbeNs(table.type()));
     LOG_TRACE(
         getLogger("LazyRuntimeBloomFilter"),
         "{} {} Bloom filters of {} bytes for {} keys: {:.3f} of {} probed rows matched, {} rows left",
@@ -414,7 +409,7 @@ void LazyRuntimeBloomFilter::publish()
 {
     const auto key_hashing = HashJoinTable::isPackedStringType(table.type()) ? HashTableBloomFilter::KeyHashing::PackedString
                                                                              : HashTableBloomFilter::KeyHashing::Bytes;
-    /// The table holds distinct tuples: each column has at most as many distinct values.
+    /// The distinct tuple count bounds the number of distinct values in each column.
     const VectorWithMemoryTracking<size_t> keys_per_column(filters.keyPositions().size(), keys);
     filters.publish(targets, keys_per_column, key_hashing);
     state.store(State::Done, std::memory_order_release);
@@ -431,16 +426,14 @@ GraceRuntimeBloomFilter::GraceRuntimeBloomFilter(
     for (const auto & filter : deferred)
         key_names[filters.columnOf(filter.key_position)] = filter.descriptor.build_key_name;
 
-    /// The fill limit is known only after the build, so the estimated build rows get the size for half of the bits set.
-    /// Folding cannot grow a filter, so `publish` drops one that a lower limit finds too full. Each column gets an equal share
-    /// of the budget.
+    /// Size for half fill until the build streams supply their limits. Folding can only shrink the filter.
     const UInt64 max_bytes_per_column = max_bytes / key_names.size();
     size_t bytes = 0;
     for (const auto & filter : deferred)
     {
         const size_t bytes_for_estimated_rows = filterBytesForKeys(filter.descriptor.build_rows_estimate.value_or(0), 1);
         bytes = std::max<size_t>(
-            {bytes, filter.descriptor.stream_bloom_filter_bytes, std::min<size_t>(bytes_for_estimated_rows, max_bytes_per_column)});
+            {bytes, filter.descriptor.stream_bloom_filter_bytes_if_deferred, std::min<size_t>(bytes_for_estimated_rows, max_bytes_per_column)});
     }
     filter_bytes = roundUpToFilterGranularity(bytes);
 }
@@ -461,14 +454,12 @@ void GraceRuntimeBloomFilter::publish()
 {
     Stopwatch watch;
     auto targets = findDeferredFilterTargets(*lookup, deferred);
-    auto & bloom_filters = filters.getFilters();
     if (targets.empty())
-    {
-        bloom_filters.clear();
         return;
-    }
-    /// An empty build needs only the smallest filter.
-    std::call_once(allocated, [&] { filters.allocate(FILTER_BYTES_GRANULARITY); });
+
+    auto & bloom_filters = filters.getFilters();
+    if (bloom_filters.empty())
+        filters.allocate(FILTER_BYTES_GRANULARITY);
 
     const auto limits = filters.maxRatiosOfSetBits(targets);
     auto ratio_of_set_bits = [](const SplitBlockBloomFilter & filter, size_t set_bits)

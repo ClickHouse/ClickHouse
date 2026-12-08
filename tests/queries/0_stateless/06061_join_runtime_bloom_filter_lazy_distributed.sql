@@ -36,32 +36,33 @@ INSERT INTO lazy_dist_build
 SELECT m, k, k * 7 + 3, toUInt32(k), toFixedString(toString(k), 16), toString(k), toString(k), if(m % 10 = 0, NULL, k), number
 FROM (SELECT 198000 + number AS m, m * 1013 AS k, number FROM numbers(20000));
 
-
 SELECT '-- shuffle join';
-SELECT 'shuffle INNER k', count(), sum(cityHash64(p.m, b.v)) FROM lazy_dist_probe AS p INNER JOIN lazy_dist_build AS b ON p.k = b.k SETTINGS distributed_plan_max_rows_to_broadcast = 0, log_comment = 'lazy_dist_shuffle';
-SELECT 'shuffle RIGHT k', count(), sum(cityHash64(p.m, b.v)) FROM lazy_dist_probe AS p RIGHT JOIN lazy_dist_build AS b ON p.k = b.k SETTINGS distributed_plan_max_rows_to_broadcast = 0, log_comment = 'lazy_dist_shuffle';
-SELECT 'shuffle LEFT SEMI k', count(), sum(cityHash64(p.m)) FROM lazy_dist_probe AS p LEFT SEMI JOIN lazy_dist_build AS b ON p.k = b.k SETTINGS distributed_plan_max_rows_to_broadcast = 0, log_comment = 'lazy_dist_shuffle';
-SELECT 'shuffle RIGHT ANTI k', count(), sum(cityHash64(b.m, b.v)) FROM lazy_dist_probe AS p RIGHT ANTI JOIN lazy_dist_build AS b ON p.k = b.k SETTINGS distributed_plan_max_rows_to_broadcast = 0, log_comment = 'lazy_dist_shuffle';
-SELECT 'shuffle LEFT ANTI k', count(), sum(cityHash64(p.m)) FROM lazy_dist_probe AS p LEFT ANTI JOIN lazy_dist_build AS b ON p.k = b.k SETTINGS distributed_plan_max_rows_to_broadcast = 0, log_comment = 'lazy_dist_shuffle';
-SELECT 'shuffle INNER k32', count(), sum(cityHash64(p.m, b.v)) FROM lazy_dist_probe AS p INNER JOIN lazy_dist_build AS b ON p.k32 = b.k32 SETTINGS distributed_plan_max_rows_to_broadcast = 0, log_comment = 'lazy_dist_shuffle';
-SELECT 'shuffle INNER s', count(), sum(cityHash64(p.m, b.v)) FROM lazy_dist_probe AS p INNER JOIN lazy_dist_build AS b ON p.s = b.s SETTINGS distributed_plan_max_rows_to_broadcast = 0, log_comment = 'lazy_dist_shuffle';
-SELECT 'shuffle INNER fs16', count(), sum(cityHash64(p.m, b.v)) FROM lazy_dist_probe AS p INNER JOIN lazy_dist_build AS b ON p.fs16 = b.fs16 SETTINGS distributed_plan_max_rows_to_broadcast = 0, log_comment = 'lazy_dist_shuffle';
-SELECT 'shuffle INNER lcs', count(), sum(cityHash64(p.m, b.v)) FROM lazy_dist_probe AS p INNER JOIN lazy_dist_build AS b ON p.lcs = b.lcs SETTINGS distributed_plan_max_rows_to_broadcast = 0, log_comment = 'lazy_dist_shuffle';
-SELECT 'shuffle INNER nk', count(), sum(cityHash64(p.m, b.v)) FROM lazy_dist_probe AS p INNER JOIN lazy_dist_build AS b ON p.nk = b.nk SETTINGS distributed_plan_max_rows_to_broadcast = 0, log_comment = 'lazy_dist_shuffle';
-SELECT 'shuffle INNER k k2', count(), sum(cityHash64(p.m, b.v)) FROM lazy_dist_probe AS p INNER JOIN lazy_dist_build AS b ON p.k = b.k AND p.k2 = b.k2 SETTINGS distributed_plan_max_rows_to_broadcast = 0, log_comment = 'lazy_dist_shuffle';
+SET distributed_plan_max_rows_to_broadcast = 0;
+SELECT 'shuffle INNER k', count(), sum(cityHash64(p.m, b.v)) FROM lazy_dist_probe AS p INNER JOIN lazy_dist_build AS b ON p.k = b.k SETTINGS log_comment = 'lazy_dist_shuffle';
+SELECT 'shuffle RIGHT k', count(), sum(cityHash64(p.m, b.v)) FROM lazy_dist_probe AS p RIGHT JOIN lazy_dist_build AS b ON p.k = b.k SETTINGS log_comment = 'lazy_dist_shuffle';
+SELECT 'shuffle LEFT SEMI k', count(), sum(cityHash64(p.m)) FROM lazy_dist_probe AS p LEFT SEMI JOIN lazy_dist_build AS b ON p.k = b.k SETTINGS log_comment = 'lazy_dist_shuffle';
+SELECT 'shuffle RIGHT ANTI k', count(), sum(cityHash64(b.m, b.v)) FROM lazy_dist_probe AS p RIGHT ANTI JOIN lazy_dist_build AS b ON p.k = b.k SETTINGS log_comment = 'lazy_dist_shuffle';
+SELECT 'shuffle LEFT ANTI k', count(), sum(cityHash64(p.m)) FROM lazy_dist_probe AS p LEFT ANTI JOIN lazy_dist_build AS b ON p.k = b.k SETTINGS log_comment = 'lazy_dist_shuffle';
+SELECT 'shuffle INNER k32', count(), sum(cityHash64(p.m, b.v)) FROM lazy_dist_probe AS p INNER JOIN lazy_dist_build AS b ON p.k32 = b.k32 SETTINGS log_comment = 'lazy_dist_shuffle';
+SELECT 'shuffle INNER s', count(), sum(cityHash64(p.m, b.v)) FROM lazy_dist_probe AS p INNER JOIN lazy_dist_build AS b ON p.s = b.s SETTINGS log_comment = 'lazy_dist_shuffle';
+SELECT 'shuffle INNER fs16', count(), sum(cityHash64(p.m, b.v)) FROM lazy_dist_probe AS p INNER JOIN lazy_dist_build AS b ON p.fs16 = b.fs16 SETTINGS log_comment = 'lazy_dist_shuffle';
+SELECT 'shuffle INNER lcs', count(), sum(cityHash64(p.m, b.v)) FROM lazy_dist_probe AS p INNER JOIN lazy_dist_build AS b ON p.lcs = b.lcs SETTINGS log_comment = 'lazy_dist_shuffle';
+SELECT 'shuffle INNER nk', count(), sum(cityHash64(p.m, b.v)) FROM lazy_dist_probe AS p INNER JOIN lazy_dist_build AS b ON p.nk = b.nk SETTINGS log_comment = 'lazy_dist_shuffle';
+SELECT 'shuffle INNER k k2', count(), sum(cityHash64(p.m, b.v)) FROM lazy_dist_probe AS p INNER JOIN lazy_dist_build AS b ON p.k = b.k AND p.k2 = b.k2 SETTINGS log_comment = 'lazy_dist_shuffle';
 
 SELECT '-- broadcast join';
-SELECT 'broadcast INNER k', count(), sum(cityHash64(p.m, b.v)) FROM lazy_dist_probe AS p INNER JOIN lazy_dist_build AS b ON p.k = b.k SETTINGS distributed_plan_max_rows_to_broadcast = 1000000, log_comment = 'lazy_dist_broadcast';
-SELECT 'broadcast RIGHT k', count(), sum(cityHash64(p.m, b.v)) FROM lazy_dist_probe AS p RIGHT JOIN lazy_dist_build AS b ON p.k = b.k SETTINGS distributed_plan_max_rows_to_broadcast = 1000000, log_comment = 'lazy_dist_broadcast';
-SELECT 'broadcast LEFT SEMI k', count(), sum(cityHash64(p.m)) FROM lazy_dist_probe AS p LEFT SEMI JOIN lazy_dist_build AS b ON p.k = b.k SETTINGS distributed_plan_max_rows_to_broadcast = 1000000, log_comment = 'lazy_dist_broadcast';
-SELECT 'broadcast RIGHT ANTI k', count(), sum(cityHash64(b.m, b.v)) FROM lazy_dist_probe AS p RIGHT ANTI JOIN lazy_dist_build AS b ON p.k = b.k SETTINGS distributed_plan_max_rows_to_broadcast = 1000000, log_comment = 'lazy_dist_broadcast';
-SELECT 'broadcast LEFT ANTI k', count(), sum(cityHash64(p.m)) FROM lazy_dist_probe AS p LEFT ANTI JOIN lazy_dist_build AS b ON p.k = b.k SETTINGS distributed_plan_max_rows_to_broadcast = 1000000, log_comment = 'lazy_dist_broadcast';
-SELECT 'broadcast INNER k32', count(), sum(cityHash64(p.m, b.v)) FROM lazy_dist_probe AS p INNER JOIN lazy_dist_build AS b ON p.k32 = b.k32 SETTINGS distributed_plan_max_rows_to_broadcast = 1000000, log_comment = 'lazy_dist_broadcast';
-SELECT 'broadcast INNER s', count(), sum(cityHash64(p.m, b.v)) FROM lazy_dist_probe AS p INNER JOIN lazy_dist_build AS b ON p.s = b.s SETTINGS distributed_plan_max_rows_to_broadcast = 1000000, log_comment = 'lazy_dist_broadcast';
-SELECT 'broadcast INNER fs16', count(), sum(cityHash64(p.m, b.v)) FROM lazy_dist_probe AS p INNER JOIN lazy_dist_build AS b ON p.fs16 = b.fs16 SETTINGS distributed_plan_max_rows_to_broadcast = 1000000, log_comment = 'lazy_dist_broadcast';
-SELECT 'broadcast INNER lcs', count(), sum(cityHash64(p.m, b.v)) FROM lazy_dist_probe AS p INNER JOIN lazy_dist_build AS b ON p.lcs = b.lcs SETTINGS distributed_plan_max_rows_to_broadcast = 1000000, log_comment = 'lazy_dist_broadcast';
-SELECT 'broadcast INNER nk', count(), sum(cityHash64(p.m, b.v)) FROM lazy_dist_probe AS p INNER JOIN lazy_dist_build AS b ON p.nk = b.nk SETTINGS distributed_plan_max_rows_to_broadcast = 1000000, log_comment = 'lazy_dist_broadcast';
-SELECT 'broadcast INNER k k2', count(), sum(cityHash64(p.m, b.v)) FROM lazy_dist_probe AS p INNER JOIN lazy_dist_build AS b ON p.k = b.k AND p.k2 = b.k2 SETTINGS distributed_plan_max_rows_to_broadcast = 1000000, log_comment = 'lazy_dist_broadcast';
+SET distributed_plan_max_rows_to_broadcast = 1000000;
+SELECT 'broadcast INNER k', count(), sum(cityHash64(p.m, b.v)) FROM lazy_dist_probe AS p INNER JOIN lazy_dist_build AS b ON p.k = b.k SETTINGS log_comment = 'lazy_dist_broadcast';
+SELECT 'broadcast RIGHT k', count(), sum(cityHash64(p.m, b.v)) FROM lazy_dist_probe AS p RIGHT JOIN lazy_dist_build AS b ON p.k = b.k SETTINGS log_comment = 'lazy_dist_broadcast';
+SELECT 'broadcast LEFT SEMI k', count(), sum(cityHash64(p.m)) FROM lazy_dist_probe AS p LEFT SEMI JOIN lazy_dist_build AS b ON p.k = b.k SETTINGS log_comment = 'lazy_dist_broadcast';
+SELECT 'broadcast RIGHT ANTI k', count(), sum(cityHash64(b.m, b.v)) FROM lazy_dist_probe AS p RIGHT ANTI JOIN lazy_dist_build AS b ON p.k = b.k SETTINGS log_comment = 'lazy_dist_broadcast';
+SELECT 'broadcast LEFT ANTI k', count(), sum(cityHash64(p.m)) FROM lazy_dist_probe AS p LEFT ANTI JOIN lazy_dist_build AS b ON p.k = b.k SETTINGS log_comment = 'lazy_dist_broadcast';
+SELECT 'broadcast INNER k32', count(), sum(cityHash64(p.m, b.v)) FROM lazy_dist_probe AS p INNER JOIN lazy_dist_build AS b ON p.k32 = b.k32 SETTINGS log_comment = 'lazy_dist_broadcast';
+SELECT 'broadcast INNER s', count(), sum(cityHash64(p.m, b.v)) FROM lazy_dist_probe AS p INNER JOIN lazy_dist_build AS b ON p.s = b.s SETTINGS log_comment = 'lazy_dist_broadcast';
+SELECT 'broadcast INNER fs16', count(), sum(cityHash64(p.m, b.v)) FROM lazy_dist_probe AS p INNER JOIN lazy_dist_build AS b ON p.fs16 = b.fs16 SETTINGS log_comment = 'lazy_dist_broadcast';
+SELECT 'broadcast INNER lcs', count(), sum(cityHash64(p.m, b.v)) FROM lazy_dist_probe AS p INNER JOIN lazy_dist_build AS b ON p.lcs = b.lcs SETTINGS log_comment = 'lazy_dist_broadcast';
+SELECT 'broadcast INNER nk', count(), sum(cityHash64(p.m, b.v)) FROM lazy_dist_probe AS p INNER JOIN lazy_dist_build AS b ON p.nk = b.nk SETTINGS log_comment = 'lazy_dist_broadcast';
+SELECT 'broadcast INNER k k2', count(), sum(cityHash64(p.m, b.v)) FROM lazy_dist_probe AS p INNER JOIN lazy_dist_build AS b ON p.k = b.k AND p.k2 = b.k2 SETTINGS log_comment = 'lazy_dist_broadcast';
 
 SET make_distributed_plan = 0;
 

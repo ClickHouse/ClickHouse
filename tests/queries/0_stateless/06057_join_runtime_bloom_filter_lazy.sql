@@ -1,5 +1,4 @@
--- Single-key joins whose build keys overflow the filter of the build streams: the rows they return, and which of them
--- build their own Bloom filter.
+-- A single-key join must preserve every match when the build keys outgrow the stream filter.
 
 SET enable_analyzer = 1;
 SET enable_join_runtime_filters = 1, join_runtime_filter_min_probe_rows = 0;
@@ -22,33 +21,32 @@ DROP TABLE IF EXISTS lazy_bloom_build;
 -- About 1% of the shuffled probe keys match. Multiplying by 1013 keeps the build keys sparse.
 CREATE TABLE lazy_bloom_probe
 (
-    m UInt64, k UInt64, k32 UInt32, f Float64, s String, fs FixedString(16), fs3 FixedString(3), fs40 FixedString(40),
+    m UInt64, k UInt64, k32 UInt32, f Float64, fs FixedString(16), fs3 FixedString(3), fs40 FixedString(40),
     lcs LowCardinality(String), nk Nullable(UInt64)
 )
 ENGINE = MergeTree ORDER BY tuple() SETTINGS index_granularity = 8192;
 
 INSERT INTO lazy_bloom_probe
-SELECT m, k, toUInt32(k), toFloat64(k), toString(k), toFixedString(toString(k), 16),
+SELECT m, k, toUInt32(k), toFloat64(k), toFixedString(toString(k), 16),
     toFixedString(substring(reinterpretAsString(k), 1, 3), 3), toFixedString(toString(k), 40), toString(k),
     if(m % 10 = 0, NULL, k)
 FROM (SELECT (number * 7919) % 200000 AS m, m * 1013 AS k FROM numbers(200000));
 
 CREATE TABLE lazy_bloom_build
 (
-    m UInt64, k UInt64, k32 UInt32, f Float64, s String, fs FixedString(16), fs3 FixedString(3), fs40 FixedString(40),
+    m UInt64, k UInt64, k32 UInt32, f Float64, fs FixedString(16), fs3 FixedString(3), fs40 FixedString(40),
     lcs LowCardinality(String), nk Nullable(UInt64), v UInt64
 )
 ENGINE = MergeTree ORDER BY tuple();
 
 INSERT INTO lazy_bloom_build
-SELECT m, k, toUInt32(k), toFloat64(k), toString(k), toFixedString(toString(k), 16),
+SELECT m, k, toUInt32(k), toFloat64(k), toFixedString(toString(k), 16),
     toFixedString(substring(reinterpretAsString(k), 1, 3), 3), toFixedString(toString(k), 40), toString(k),
     if(m % 10 = 0, NULL, k), number
 FROM (SELECT 198000 + number AS m, m * 1013 AS k, number FROM numbers(20000));
 
 -- The build key `-0.` must match the probe key `0.`. The defaults for `k`, `k32` and `fs3` also match the row with `m = 0`.
 INSERT INTO lazy_bloom_build (m, f, v) VALUES (2000000, -0., 20000);
-
 
 SELECT '-- join kinds, UInt64 key';
 SELECT 'INNER k', count(), sum(cityHash64(p.m, b.v)) FROM lazy_bloom_probe AS p INNER JOIN lazy_bloom_build AS b ON p.k = b.k SETTINGS log_comment = 'lazy_bloom';

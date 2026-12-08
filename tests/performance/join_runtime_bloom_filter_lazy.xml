@@ -15,7 +15,6 @@
     <fill_query>INSERT INTO lazy_bloom_build_10m SELECT number * 2 FROM numbers(10000000)</fill_query>
     <fill_query>INSERT INTO lazy_bloom_build_13m SELECT number * 2 FROM numbers(13000000)</fill_query>
 
-    <!-- 1% and 10% of the probe rows match -->
     <query>SELECT count() FROM (SELECT (r % 10000000) * 2 + (n % 100 >= 1) AS k FROM lazy_bloom_fact) AS f INNER JOIN lazy_bloom_build_10m AS b ON f.k = b.k</query>
     <query>SELECT count() FROM (SELECT (r % 10000000) * 2 + (n % 100 >= 10) AS k FROM lazy_bloom_fact) AS f INNER JOIN lazy_bloom_build_10m AS b ON f.k = b.k</query>
     <query>SELECT count() FROM (SELECT (r % 13000000) * 2 + (n % 100 >= 1) AS k FROM lazy_bloom_fact) AS f INNER JOIN lazy_bloom_build_13m AS b ON f.k = b.k</query>

@@ -21,8 +21,8 @@ struct SharedRuntimeFilterDescriptor
     DataTypePtr common_type;
     /// The filter keeps its original type when the planner casts the join keys and updates `common_type`.
     DataTypePtr filter_type;
-    UInt64 stream_bloom_filter_bytes = 0;
-    bool defer_bloom_filter_to_join = false;
+    /// Zero keeps the stream filter. A deferred `grace_hash` filter uses this as its minimum initial allocation.
+    UInt64 stream_bloom_filter_bytes_if_deferred = 0;
     std::optional<UInt64> probe_rows_estimate;
     std::optional<UInt64> build_rows_estimate;
 };

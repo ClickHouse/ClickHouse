@@ -148,8 +148,8 @@ static const ActionsDAG::Node & createRuntimeFilterCondition(
 }
 
 /// Match the split-block sizing in `AdaptiveSetRuntimeFilter::switchToApproximateFilter`.
-static void setStreamBloomFilterSizing(
-    SharedRuntimeFilterDescriptor & descriptor, const RuntimeFilterGeometry & geometry, std::optional<UInt64> distinct_keys_hint)
+static UInt64 streamBloomFilterBytesIfDeferred(
+    const RuntimeFilterGeometry & geometry, std::optional<UInt64> distinct_keys_hint, std::optional<UInt64> build_rows_estimate)
 {
     const UInt64 bits_set_per_key = SplitBlockBloomFilter::BITS_PER_KEY;
     const Float64 max_ratio_of_set_bits = maxRatioOfSetBitsAtBitsPerKey(
@@ -158,13 +158,13 @@ static void setStreamBloomFilterSizing(
         ? growRuntimeBloomFilterBytesFromStats(*distinct_keys_hint, bits_set_per_key, geometry.bloom_filter_bytes, max_ratio_of_set_bits)
         : geometry.bloom_filter_bytes;
     /// A distinct tuple count bounds the number of distinct values in each key column.
-    const auto expected_keys = distinct_keys_hint ? distinct_keys_hint : descriptor.build_rows_estimate;
-    descriptor.stream_bloom_filter_bytes = bytes;
+    const auto expected_keys = distinct_keys_hint ? distinct_keys_hint : build_rows_estimate;
     /// A stream filter that fits is ready for the first probe block.
-    const bool fits = expected_keys
-        && estimateRuntimeBloomFilterSetBitsRatio(static_cast<Float64>(*expected_keys), {bytes, bits_set_per_key}) <= max_ratio_of_set_bits;
-    /// At a limit too low for any filter of the join, only the build streams can build one.
-    descriptor.defer_bloom_filter_to_join = !fits && joinBloomFilterBytesForKeys(1, bits_set_per_key, max_ratio_of_set_bits) > 0;
+    if (expected_keys
+        && estimateRuntimeBloomFilterSetBitsRatio(static_cast<Float64>(*expected_keys), {bytes, bits_set_per_key}) <= max_ratio_of_set_bits)
+        return 0;
+    /// One key is enough to check the join's bits-per-key limit.
+    return joinBloomFilterBytesForKeys(1, bits_set_per_key, max_ratio_of_set_bits) ? bytes : 0;
 }
 
 static const ActionsDAG::Node & addJoinKeyRuntimeFilter(
@@ -219,7 +219,7 @@ static const ActionsDAG::Node & addJoinKeyRuntimeFilter(
     /// `HashJoin::publishSharedRuntimeFilters` must find/replace it under the same key. Also
     /// carry `common_type`, because it is the type used both by the probe-side cast before
     /// `__applyFilter` and by `BuildRuntimeFilterStep`.
-    /// The join may also build a Bloom filter itself under the same key.
+    /// A deferred filter passes probe rows until the join replaces it under the same lookup key.
     const auto & join_settings = join_step.getJoinSettings();
     if ((join_settings.join_runtime_filter_from_fixed_hash_table || join_settings.defer_runtime_bloom_filters_to_join)
         && !check_left_does_not_contain)
@@ -233,7 +233,8 @@ static const ActionsDAG::Node & addJoinKeyRuntimeFilter(
         {
             descriptor.probe_rows_estimate = join_step.getInputRowsEstimation(JoinTableSide::Left);
             descriptor.build_rows_estimate = join_step.getInputRowsEstimation(JoinTableSide::Right);
-            setStreamBloomFilterSizing(descriptor, stream_geometry, distinct_keys_hint);
+            descriptor.stream_bloom_filter_bytes_if_deferred
+                = streamBloomFilterBytesIfDeferred(stream_geometry, distinct_keys_hint, descriptor.build_rows_estimate);
         }
         join_step.getJoinOperator().shared_runtime_filter_descriptors.push_back(std::move(descriptor));
     }

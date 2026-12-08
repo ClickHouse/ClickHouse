@@ -205,7 +205,7 @@ QueryPipelineBuilderPtr JoinStep::updatePipeline(QueryPipelineBuilders pipelines
                 left_pipeline_order != LeftPipelineOrder::None,
                 seal_gate,
                 &processors);
-            /// Not on the sharded path: there each shard's hash table holds only a part of the build side.
+            /// Each sharded hash table holds only part of the build side.
             join->deferRuntimeBloomFiltersToJoin();
         }
     }

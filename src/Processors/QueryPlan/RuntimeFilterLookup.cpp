@@ -1439,10 +1439,8 @@ ColumnPtr HashTableBloomFilter::find(const ColumnWithTypeAndName & values, std::
 
 void HashTableBloomFilter::appendHashesOfKeys(const IColumn & keys, PaddedPODArray<UInt64> & hashes)
 {
-    ColumnPtr column = keys.convertToFullIfWrapped()->convertToFullColumnIfLowCardinality();
     /// Hashing the nested default for `NULL` can only add false positives.
-    if (const auto * nullable = typeid_cast<const ColumnNullable *>(column.get()))
-        column = nullable->getNestedColumnPtr();
+    const ColumnPtr column = removeNullable(keys.convertToFullIfWrapped()->convertToFullColumnIfLowCardinality());
     forEachColumnHashBatch<SingleHashPolicy>(
         *column,
         BLOOM_FILTER_SEED,

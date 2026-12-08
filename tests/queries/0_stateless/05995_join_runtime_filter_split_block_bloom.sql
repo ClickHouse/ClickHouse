@@ -8,7 +8,7 @@ SET join_runtime_filter_from_fixed_hash_table = 0; -- keep the merged bloom filt
 SET enable_join_runtime_filters_index_analysis = 0;
 SET join_runtime_bloom_filter_max_ratio_of_set_bits = 1;
 SET query_plan_join_swap_table = 0;
--- The join order optimization gives the join its row estimates.
+-- The join order optimizer supplies the row estimate that keeps the filter in the build streams.
 SET query_plan_optimize_join_order_limit = 10;
 SET join_algorithm = 'hash';
 SET enable_parallel_replicas = 0;
@@ -22,14 +22,13 @@ DROP TABLE IF EXISTS halves;
 CREATE TABLE fact (k UInt64) ENGINE = MergeTree ORDER BY k;
 INSERT INTO fact SELECT number FROM numbers(60000);
 
--- Each half of the key set is a part of its own, read by its own build stream. The table has a row estimate, so the
--- build streams keep their filter rather than leave it to the join.
+-- Keep the halves in separate parts so two streams contribute to the merged filter.
 CREATE TABLE halves (k UInt64) ENGINE = MergeTree ORDER BY tuple();
 SYSTEM STOP MERGES halves;
 INSERT INTO halves SELECT number * 2 FROM numbers(50);
 INSERT INTO halves SELECT number * 2 + 100 FROM numbers(50);
 
--- The indentation of the line depends on the plan above it, which varies with the randomized settings, so it is trimmed.
+-- Randomized plans can indent the filter line differently.
 SELECT trimLeft(explain) FROM (EXPLAIN PIPELINE
     SELECT count() FROM fact
     INNER JOIN halves AS dim

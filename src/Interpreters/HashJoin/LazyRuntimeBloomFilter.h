@@ -42,8 +42,7 @@ public:
         size_t key_position;
     };
 
-    /// The high byte of the hash selects the mutex of `insert`. A `SplitBlockBloomFilter` picks a block from the high bits
-    /// of the hash, so with a block count divisible by `PARTITIONS`, the blocks of one mutex are a range of their own.
+    /// A block count divisible by `PARTITIONS` gives each mutex a disjoint range of blocks selected by the high byte of the hash.
     static constexpr size_t PARTITIONS = 256;
 
     RuntimeBloomFiltersOfKeyColumns(RuntimeFilterLookupPtr lookup_, VectorWithMemoryTracking<size_t> key_positions_);
@@ -72,7 +71,7 @@ private:
     std::array<std::mutex, PARTITIONS> partition_mutexes;
 };
 
-/// The filters of `deferred` that the build streams registered and still leave to the join. Call after the build.
+/// Call after the build to find the filters that the streams still leave to the join.
 VectorWithMemoryTracking<RuntimeBloomFiltersOfKeyColumns::Target>
 findDeferredFilterTargets(const IRuntimeFilterLookup & lookup, std::span<const DeferredRuntimeBloomFilter> deferred);
 
@@ -92,7 +91,7 @@ public:
 
     /// `found_keys` counts input rows whose key was present in the table.
     void onProbedBlock(size_t rows, size_t found_keys);
-    /// Whether the probe counts found keys. Probe threads call `onProbedBlock` after that too, to help build the filter.
+    /// Probe threads still call `onProbedBlock` during construction to help build the filter.
     [[nodiscard]] bool isDeciding() const { return state.load(std::memory_order_relaxed) == State::Deciding; }
 
 private:
@@ -100,7 +99,6 @@ private:
     {
         Deciding,
         Building,
-        /// The filter is published, or its build threw.
         Done,
     };
 
@@ -113,7 +111,6 @@ private:
     const std::optional<UInt64> probe_rows_estimate;
     RuntimeBloomFiltersOfKeyColumns filters;
     const size_t keys;
-    const double unmatched_probe_ns;
     const size_t filter_bytes;
 
     std::atomic<State> state = State::Deciding;

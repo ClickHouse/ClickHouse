@@ -605,7 +605,7 @@ void HashJoinTable::appendKeyHashesTyped(
                 for (const auto & column : layout.packed)
                 {
                     const char * value = bytes + column.offset;
-                    /// Inline the common widths of `RuntimeBloomFilterHash::ofBytes`.
+                    /// Common packed fields can skip the width switch in `RuntimeBloomFilterHash::ofBytes`.
                     UInt64 hash = 0;
                     if (column.width == sizeof(UInt64))
                         hash = RuntimeBloomFilterHash::ofInteger<UInt64>(value);
@@ -621,9 +621,6 @@ void HashJoinTable::appendKeyHashesTyped(
         {
             chassert(key_sizes.size() == 1 && key_positions.size() == 1 && key_positions[0] == 0);
             auto & column_hashes = hashes[0];
-            constexpr bool is_range_map = TYPE == Type::range8_key32 || TYPE == Type::range16_key32 || TYPE == Type::range17_key32
-                || TYPE == Type::range18_key32 || TYPE == Type::range8_key64 || TYPE == Type::range16_key64
-                || TYPE == Type::range17_key64 || TYPE == Type::range18_key64;
 
             walk([&](const auto & key) ALWAYS_INLINE NO_SANITIZE_UNSIGNED_OVERFLOW
             {
@@ -639,7 +636,7 @@ void HashJoinTable::appendKeyHashesTyped(
                 {
                     static_assert(std::is_integral_v<Key> && sizeof(Key) <= sizeof(UInt64));
                     Key value = key;
-                    if constexpr (is_range_map)
+                    if constexpr (ColumnsHashing::IsHashMethodInRange<KeyGetter>::value)
                         value += static_cast<Key>(key_range.min_key);
                     column_hashes.push_back(
                         RuntimeBloomFilterHash::ofInteger<std::make_unsigned_t<Key>>(reinterpret_cast<const char *>(&value)));

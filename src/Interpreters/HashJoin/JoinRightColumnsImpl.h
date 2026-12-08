@@ -445,12 +445,11 @@ public:
 private:
     static constexpr bool maps_all = std::is_same_v<typename Handling::Maps, HashJoin::MapsAll>;
 
-    /// The filter or the replication offsets show the rows with a match. A default row moves the offsets like a match.
+    /// A default row advances the replication offset just like a match.
     static constexpr bool output_shows_found_keys
         = (Handling::filters_always && (Handling::sets_filter_on_match || Handling::keeps_rows_without_match))
         || (Handling::need_replication && !Handling::add_missing);
-    /// `RIGHT ANTI` outputs nothing per row, so its pass counts every found row. A `LEFT` or `FULL` join has no lazy filter
-    /// and counts nothing.
+    /// A `RIGHT ANTI` join emits no probe rows, so it counts hits during lookup.
     static constexpr bool counts_all_found_keys_in_pass = Handling::filters_always && !output_shows_found_keys;
 
     [[nodiscard]] size_t countFoundKeys() const

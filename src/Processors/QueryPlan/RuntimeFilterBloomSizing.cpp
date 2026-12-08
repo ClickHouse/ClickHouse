@@ -85,7 +85,7 @@ UInt64 growRuntimeBloomFilterBytesFromStats(
 
 UInt64 joinBloomFilterBytesForKeys(UInt64 distinct_keys, UInt64 bits_set_per_key, Float64 max_ratio_of_set_bits)
 {
-    /// `maxRatioOfSetBitsAtBitsPerKey` turns a negative limit into NaN, which `std::min` in `idealBloomFilterBytes` ignores.
+    /// A negative setting can produce a NaN limit, which `std::min` in `idealBloomFilterBytes` would ignore.
     if (!(max_ratio_of_set_bits > 0))
         return 0;
     const double bytes = idealBloomFilterBytes(distinct_keys, bits_set_per_key, max_ratio_of_set_bits);

@@ -1,4 +1,4 @@
--- For 20,000 build keys, use a planner estimate that would allocate nearly 1 GiB without a cap.
+-- The build has 20,000 keys. Its billion-row estimate would allocate more than 1 GiB without a cap.
 
 SET enable_analyzer = 1;
 SET enable_join_runtime_filters = 1, join_runtime_filter_min_probe_rows = 0;
@@ -40,18 +40,13 @@ SELECT log_comment, count(), countIf(ProfileEvents['RuntimeFilterBloomFiltersDef
     sum(ProfileEvents['RuntimeFilterHashTableBloomFiltersNotBuilt'])
 FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND event_date >= yesterday() AND log_comment = 'lazy_grace_mem_join_1'
-GROUP BY log_comment
-ORDER BY log_comment;
+GROUP BY log_comment;
 
 SELECT '-- the filters add less than 16 MiB of peak memory';
-SELECT kind,
+SELECT extract(log_comment, '^lazy_grace_mem_([a-z]+)_') AS kind,
     maxIf(toInt64(memory_usage), log_comment LIKE '%_1') - maxIf(toInt64(memory_usage), log_comment LIKE '%_0') < 16 * 1024 * 1024
-FROM
-(
-    SELECT extract(log_comment, '^lazy_grace_mem_([a-z]+)_') AS kind, log_comment, memory_usage
-    FROM system.query_log
-    WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND event_date >= yesterday() AND log_comment LIKE 'lazy_grace_mem%'
-)
+FROM system.query_log
+WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND event_date >= yesterday() AND log_comment LIKE 'lazy_grace_mem%'
 GROUP BY kind
 ORDER BY kind;
 

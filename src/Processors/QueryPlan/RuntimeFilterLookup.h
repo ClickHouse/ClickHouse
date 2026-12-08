@@ -492,7 +492,7 @@ public:
 private:
     DataTypePtr filter_column_target_type;
     KeyHashing key_hashing;
-    /// Moving a prebuilt filter into `RuntimeFilter` must transfer its storage.
+    /// A `const` member would copy the blocks when `RuntimeFilter` takes ownership.
     SplitBlockBloomFilter bloom_filter;
     size_t keys;
     std::optional<Range> key_range;
@@ -617,7 +617,6 @@ struct IRuntimeFilterLookup : boost::noncopyable
     /// Used by `HashJoin` to install a runtime filter backed by
     /// `SharedFixedHashTableRuntimeFilter` that supersedes the `Set`/`BloomFilter`
     /// built by `BuildRuntimeFilterStep`, see `RuntimeFilter::supersede`.
-    /// The join also installs a `HashTableBloomFilter` this way.
     virtual void replace(const String & name, UniqueRuntimeFilterPtr runtime_filter) = 0;
 
     /// Return a registered filter, which may still be building. Check `isReady` before probing.

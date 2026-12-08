@@ -45,7 +45,6 @@ FROM (SELECT 198000 + number AS m, m * 1013 AS k, number FROM numbers(20000));
 INSERT INTO lazy_bloom2_build (m, k, k2, v)
 SELECT 3000000 + number, number * 1013, (number + 1) * 1013 * 7 + 3, 30000 + number FROM numbers(100);
 
-
 SELECT '-- join kinds, UInt64 and UInt64 keys';
 SELECT 'INNER k k2', count(), sum(cityHash64(p.m, b.v)) FROM lazy_bloom2_probe AS p INNER JOIN lazy_bloom2_build AS b ON p.k = b.k AND p.k2 = b.k2 SETTINGS log_comment = 'lazy_bloom2';
 SELECT 'INNER ANY k k2', count(), sum(cityHash64(p.m, b.v)) FROM lazy_bloom2_probe AS p INNER ANY JOIN lazy_bloom2_build AS b ON p.k = b.k AND p.k2 = b.k2 SETTINGS log_comment = 'lazy_bloom2';
@@ -76,7 +75,6 @@ SELECT '-- statistics that size the filters below the fill limit keep the filter
 SET join_runtime_filter_size_from_hash_table_stats = 1, collect_hash_table_stats_during_joins = 1;
 SELECT 'stats fit', count(), sum(cityHash64(p.m, b.v)) FROM lazy_bloom2_probe AS p INNER JOIN lazy_bloom2_build AS b ON p.k = b.k AND p.k2 = b.k2 SETTINGS log_comment = 'stats_warmup' FORMAT Null;
 SELECT 'stats fit', count(), sum(cityHash64(p.m, b.v)) FROM lazy_bloom2_probe AS p INNER JOIN lazy_bloom2_build AS b ON p.k = b.k AND p.k2 = b.k2 SETTINGS log_comment = 'lazy_bloom2_stats_fit';
-SET join_runtime_filter_size_from_hash_table_stats = 0;
 
 -- A filter declined at an earlier decision may still be built.
 SELECT '-- profile events: queries, deferred, built, never built';

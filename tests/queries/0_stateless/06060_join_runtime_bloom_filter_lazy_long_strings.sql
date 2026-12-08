@@ -34,8 +34,7 @@ SELECT 'INNER s', count(), sum(cityHash64(p.m, b.v)) FROM lazy_long_probe AS p I
 SELECT 'LEFT SEMI s', count(), sum(cityHash64(p.m)) FROM lazy_long_probe AS p LEFT SEMI JOIN lazy_long_build AS b ON p.s = b.s SETTINGS log_comment = 'lazy_long_left_semi_s';
 SELECT 'RIGHT ANTI s', count(), sum(cityHash64(b.m, b.v)) FROM lazy_long_probe AS p RIGHT ANTI JOIN lazy_long_build AS b ON p.s = b.s SETTINGS log_comment = 'lazy_long_right_anti_s';
 SELECT 'INNER lcs', count(), sum(cityHash64(p.m, b.v)) FROM lazy_long_probe AS p INNER JOIN lazy_long_build AS b ON p.lcs = b.lcs SETTINGS log_comment = 'lazy_long_inner_lcs';
-SELECT 'parallel layout INNER s', count(), sum(cityHash64(p.m, b.v)) FROM lazy_long_probe AS p INNER JOIN lazy_long_build AS b ON p.s = b.s SETTINGS hash_join_layout = 'parallel', log_comment = 'lazy_long_parallel_layout_inner_s';
-SELECT 'parallel_hash INNER s', count(), sum(cityHash64(p.m, b.v)) FROM lazy_long_probe AS p INNER JOIN lazy_long_build AS b ON p.s = b.s SETTINGS join_algorithm = 'parallel_hash', log_comment = 'lazy_long_parallel_hash_inner_s';
+SELECT 'parallel layout INNER s', count(), sum(cityHash64(p.m, b.v)) FROM lazy_long_probe AS p INNER JOIN lazy_long_build AS b ON p.s = b.s SETTINGS join_algorithm = 'parallel_hash', hash_join_layout = 'parallel', log_comment = 'lazy_long_parallel_layout_inner_s';
 SELECT 'grace_hash INNER s', count(), sum(cityHash64(p.m, b.v)) FROM lazy_long_probe AS p INNER JOIN lazy_long_build AS b ON p.s = b.s SETTINGS join_algorithm = 'grace_hash', grace_hash_join_initial_buckets = 2, log_comment = 'lazy_long_grace_hash_inner_s';
 
 SELECT '-- profile events: queries, deferred, built, not built';
