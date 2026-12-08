@@ -3,6 +3,10 @@
 #include <Access/Common/AccessFlags.h>
 #include <Access/ContextAccess.h>
 #include <Columns/ColumnConst.h>
+#include <Analyzer/ColumnNode.h>
+#include <Analyzer/FunctionNode.h>
+#include <Analyzer/QueryTreeBuilder.h>
+#include <Analyzer/Resolve/QueryAnalyzer.h>
 #include <Analyzer/TableNode.h>
 #include <Analyzer/Utils.h>
 #include <Interpreters/Context.h>
@@ -16,15 +20,11 @@
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Interpreters/getColumnFromBlock.h>
 #include <Interpreters/ExpressionActions.h>
-#include <Interpreters/IdentifierSemantic.h>
-#include <Interpreters/RequiredSourceColumnsVisitor.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTExpressionList.h>
-#include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTInsertQuery.h>
 #include <Parsers/ASTLiteral.h>
-#include <Parsers/ASTSubquery.h>
 #include <Planner/PlannerContext.h>
 #include <Planner/PlannerJoinTree.h>
 #include <Planner/Utils.h>
@@ -48,6 +48,7 @@
 #include <Storages/AlterCommands.h>
 #include <Storages/ColumnDefault.h>
 #include <Storages/StorageAlias.h>
+#include <Storages/StorageDummy.h>
 #include <Storages/StorageFactory.h>
 #include <Storages/StorageProxy.h>
 #include <Storages/StorageValues.h>
@@ -103,10 +104,8 @@ namespace DB
 {
 namespace Setting
 {
-    extern const SettingsBool analyzer_compatibility_allow_compound_identifiers_in_unflatten_nested;
     extern const SettingsBool insert_allow_materialized_columns;
     extern const SettingsSeconds lock_acquire_timeout;
-    extern const SettingsBool prefer_column_name_to_alias;
     extern const SettingsUInt64 readonly;
 }
 
@@ -325,26 +324,6 @@ bool StorageBuffer::readRequiresAnalyzedQuery() const
 namespace
 {
 
-/// The names a scope of an expression binds before the columns of the table: the arguments of a lambda, then its aliases.
-struct ExpressionScope
-{
-    NameSet arguments;
-    NameSet aliases;
-};
-
-/// The analyzer does not take the aliases of inner lambdas and subqueries into a scope. The alias of a lambda names a function.
-void collectScopeAliases(const ASTPtr & ast, NameSet & aliases)
-{
-    const auto * function = ast->as<ASTFunction>();
-    const bool is_lambda = function && function->name == "lambda";
-    if (auto alias = ast->tryGetAlias(); !alias.empty() && !is_lambda)
-        aliases.insert(std::move(alias));
-    if (ast->as<ASTSubquery>() || is_lambda)
-        return;
-    for (const auto & child : ast->children)
-        collectScopeAliases(child, aliases);
-}
-
 /// Collects every name an expression may resolve: the first part of each identifier and each alias.
 void collectExpressionNames(const ASTPtr & ast, NameSet & names)
 {
@@ -356,65 +335,40 @@ void collectExpressionNames(const ASTPtr & ast, NameSet & names)
         collectExpressionNames(child, names);
 }
 
-/// Collects the identifiers of `ast` the analyzer reads from the table. One whose first part is a lambda argument, or an alias
-/// of an expression that does not contain the identifier, is resolved through that argument or alias instead.
-void collectColumnIdentifiers(const ASTPtr & ast, std::vector<ExpressionScope> & scopes, Names & enclosing_aliases, NameSet & names)
+/// Collects the columns of `table` that `node` reads, and in `group_members` those it reads through the name of their `Nested` group.
+void collectTableColumns(const QueryTreeNodePtr & node, const IQueryTreeNode * table, NameSet & names, NameSet & group_members)
 {
-    if (ast->as<ASTSubquery>())
-        return;
+    checkStackSize();
+    if (const auto * column = node->as<ColumnNode>(); column && column->getColumnSourceOrNull().get() == table)
+        names.insert(column->getColumnName());
 
-    const String alias = ast->tryGetAlias();
-    if (!alias.empty())
-        enclosing_aliases.push_back(alias);
+    if (const auto * function = node->as<FunctionNode>(); function && function->getFunctionName() == "nested")
+        for (const auto & argument : function->getArguments().getNodes())
+            if (const auto * member = argument->as<ColumnNode>(); member && member->getColumnSourceOrNull().get() == table)
+                group_members.insert(member->getColumnName());
 
-    const auto * function = ast->as<ASTFunction>();
-    if (const auto * identifier = ast->as<ASTIdentifier>())
-    {
-        const String & first = identifier->name_parts.front();
-        auto binds = [&](const ExpressionScope & scope)
-        {
-            return scope.arguments.contains(first)
-                || (scope.aliases.contains(first) && std::ranges::find(enclosing_aliases, first) == enclosing_aliases.end());
-        };
-        if (IdentifierSemantic::getColumnName(*identifier) && std::ranges::none_of(scopes, binds))
-            names.insert(identifier->name());
-    }
-    else if (function && function->name == "lambda")
-    {
-        ExpressionScope scope;
-        for (auto & argument : RequiredSourceColumnsMatcher::extractNamesFromLambda(*function))
-            scope.arguments.insert(std::move(argument));
-        const auto & body = function->arguments->children[1];
-        collectScopeAliases(body, scope.aliases);
-        scopes.push_back(std::move(scope));
-        collectColumnIdentifiers(body, scopes, enclosing_aliases, names);
-        scopes.pop_back();
-    }
-    else
-    {
-        for (const auto & child : ast->children)
-            collectColumnIdentifiers(child, scopes, enclosing_aliases, names);
-    }
-    if (!alias.empty())
-        enclosing_aliases.pop_back();
+    for (const auto & child : node->getChildren())
+        if (child)
+            collectTableColumns(child, table, names, group_members);
 }
 
-/// Collects what the default of `column_name`, a column the destination lacks, reads: the inputs the destination has
-/// are read and converted (`read_columns`, `fill_inputs`), the physical ones it lacks are filled too (`fill_closure`).
+/// Collects what the default of `column_name`, a column the destination lacks, reads, as the analyzer resolves it over `table`,
+/// which has all the Buffer columns: the inputs the destination has are read and converted (`read_columns`, `fill_inputs`),
+/// the physical ones it lacks are filled too (`fill_closure`).
 /// A column a default must find in its input, one whose subcolumn it reads or a computed member of a `Nested` group it reads
 /// by name, is filled before that default with the columns it reads (`fill_dependencies`): `columns_to_fill_first`, in order.
 void collectDefaultInputs(
     const String & column_name,
     const StorageSnapshotPtr & our_snapshot,
     const StorageSnapshotPtr & destination_snapshot,
+    const std::shared_ptr<TableNode> & table,
+    const ContextPtr & context,
     Names & read_columns,
     NameSet & fill_inputs,
     Names & fill_closure,
     Names & columns_to_fill_first,
     std::unordered_map<String, Names> & fill_dependencies,
-    NameSet & visited,
-    bool allow_compound_nested_members,
-    bool prefer_column_name_to_alias)
+    NameSet & visited)
 {
     checkStackSize();
     if (!visited.insert(column_name).second)
@@ -427,14 +381,14 @@ void collectDefaultInputs(
     if (!column_default)
         return;
 
-    /// With `prefer_column_name_to_alias` the analyzer resolves a name through an alias of the table's scope only when no
-    /// column has it. A lambda has no table, so the aliases of its body still come first.
-    NameSet required_names;
-    std::vector<ExpressionScope> scopes(1);
-    if (!prefer_column_name_to_alias)
-        collectScopeAliases(column_default->expression, scopes.back().aliases);
-    Names enclosing_aliases;
-    collectColumnIdentifiers(column_default->expression, scopes, enclosing_aliases, required_names);
+    auto expression_list = make_intrusive<ASTExpressionList>();
+    expression_list->children.push_back(column_default->expression);
+    auto expression = buildQueryTree(expression_list, context);
+    QueryAnalyzer(/*only_analyze=*/ true).resolve(expression, table, context);
+
+    NameSet input_names;
+    NameSet group_members;
+    collectTableColumns(expression, table.get(), input_names, group_members);
 
     /// A dotted name can be a subcolumn in one table and a column in the other, so both must read the same column.
     auto is_physical_in_both = [&](const String & name)
@@ -444,31 +398,9 @@ void collectDefaultInputs(
         return ours && theirs && ours->getNameInStorage() == theirs->getNameInStorage();
     };
 
-    Names input_names;
-    NameSet group_members;
-    for (const auto & required_name : required_names)
-    {
-        if (required_name.contains('.') || our_snapshot->tryGetColumn(all_columns, required_name))
-        {
-            input_names.push_back(required_name);
-            continue;
-        }
-
-        /// The analyzer reads a one-part name that is not a column as the `Nested` group of the arrays named `<name>.<member>`,
-        /// where a compound `<member>` counts only with `analyzer_compatibility_allow_compound_identifiers_in_unflatten_nested`.
-        const String prefix = required_name + ".";
-        for (const auto & column : our_snapshot->metadata->getColumns().getAllPhysical())
-            if (column.name.starts_with(prefix) && isArray(column.type)
-                && (allow_compound_nested_members || column.name.find('.', prefix.size()) == String::npos))
-            {
-                input_names.push_back(column.name);
-                group_members.insert(column.name);
-            }
-    }
-
     for (const auto & input_name : input_names)
     {
-        /// Not a column, e.g. the dictionary name of `dictGet`.
+        /// Not a Buffer column: a virtual column of `table`.
         auto input = our_snapshot->tryGetColumn(all_columns, input_name);
         if (!input)
             continue;
@@ -489,8 +421,8 @@ void collectDefaultInputs(
             fill_closure.push_back(storage_name);
         fill_dependencies[column_name].push_back(storage_name);
         collectDefaultInputs(
-            storage_name, our_snapshot, destination_snapshot, read_columns, fill_inputs, fill_closure, columns_to_fill_first,
-            fill_dependencies, visited, allow_compound_nested_members, prefer_column_name_to_alias);
+            storage_name, our_snapshot, destination_snapshot, table, context, read_columns, fill_inputs, fill_closure,
+            columns_to_fill_first, fill_dependencies, visited);
         const bool computed_group_member
             = group_members.contains(input_name) && our_snapshot->metadata->getColumns().hasDefault(storage_name);
         if ((input->isSubcolumn() || computed_group_member)
@@ -653,18 +585,25 @@ void StorageBuffer::read(
             {
                 NameSet visited;
                 Names columns_to_fill;
-                const bool allow_compound_nested_members
-                    = local_context->getSettingsRef()[Setting::analyzer_compatibility_allow_compound_identifiers_in_unflatten_nested];
-                const bool prefer_column_name_to_alias = local_context->getSettingsRef()[Setting::prefer_column_name_to_alias];
+                ContextMutablePtr analysis_context;
+                std::shared_ptr<TableNode> all_columns_table;
                 for (const String & column_name : column_names)
                 {
                     if (get_destination_column(column_name))
                         continue;
+                    /// The defaults are resolved as the fill resolves them, but over a table with all the Buffer columns.
+                    if (!all_columns_table)
+                    {
+                        analysis_context = Context::createCopy(local_context);
+                        analysis_context->setAllowCompoundTableIdentifierQualification(false);
+                        auto all_columns_storage = std::make_shared<StorageDummy>(
+                            StorageID{"dummy", "dummy"}, ColumnsDescription(metadata_snapshot->getColumns().getAll()));
+                        all_columns_table = std::make_shared<TableNode>(std::move(all_columns_storage), analysis_context);
+                    }
                     auto column_to_fill = get_column_to_fill(column_name).name;
                     collectDefaultInputs(
-                        column_to_fill, storage_snapshot, destination_snapshot, columns_intersection, fill_inputs, fill_closure,
-                        columns_to_fill_first, fill_dependencies, visited, allow_compound_nested_members,
-                        prefer_column_name_to_alias);
+                        column_to_fill, storage_snapshot, destination_snapshot, all_columns_table, analysis_context, columns_intersection,
+                        fill_inputs, fill_closure, columns_to_fill_first, fill_dependencies, visited);
                     columns_to_fill.push_back(std::move(column_to_fill));
                 }
                 columns_to_fill.insert(columns_to_fill.end(), fill_closure.begin(), fill_closure.end());

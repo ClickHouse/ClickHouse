@@ -10,6 +10,7 @@ DROP TABLE IF EXISTS dst_m;
 DROP TABLE IF EXISTS buf_w;
 DROP TABLE IF EXISTS dst_w;
 DROP TABLE IF EXISTS buf_l;
+DROP TABLE IF EXISTS buf_o;
 DROP TABLE IF EXISTS dst_l;
 DROP TABLE IF EXISTS buf_n;
 DROP TABLE IF EXISTS dst_n;
@@ -23,6 +24,8 @@ DROP TABLE IF EXISTS buf_p;
 DROP TABLE IF EXISTS dst_p;
 DROP TABLE IF EXISTS buf_q;
 DROP TABLE IF EXISTS dst_q;
+DROP TABLE IF EXISTS buf_r;
+DROP TABLE IF EXISTS dst_r;
 
 CREATE TABLE dst_s (k UInt32, arr Array(UInt8), `n.a` Array(UInt8)) ENGINE = MergeTree ORDER BY k;
 CREATE TABLE buf_s
@@ -218,6 +221,10 @@ SELECT k, f FROM buf_l SETTINGS query_plan_enable_optimizations = 0;
 SELECT k, e, g FROM buf_l SETTINGS query_plan_enable_optimizations = 0;
 -- With `prefer_column_name_to_alias = 1` the alias `arr` in the lambda body still comes before the column `arr`.
 SELECT k, h FROM buf_l SETTINGS prefer_column_name_to_alias = 1, query_plan_enable_optimizations = 0;
+-- The alias `arr` of the lambda's result is in another scope than the alias `arr` in its body.
+CREATE TABLE buf_o (k UInt32, arr Array(UInt8), i UInt64 DEFAULT arraySum(arrayMap(v -> length(arr) + length([1, 2] AS arr), [1]) AS arr))
+ENGINE = Buffer(currentDatabase(), dst_l, 1, 100000, 100000, 1000000, 1000000, 1000000000, 1000000000);
+SELECT k, i FROM buf_o SETTINGS query_plan_enable_optimizations = 0;
 
 -- With `analyzer_compatibility_allow_compound_identifiers_in_unflatten_nested = 0` the `Nested` group `n` has no member
 -- `deep.a`, so the default does not read the column `n.deep.a`, which fails to convert.
@@ -237,6 +244,21 @@ SELECT k, a + (1 AS a) FROM dst_q SETTINGS prefer_column_name_to_alias = 1;
 SELECT k, x FROM buf_q SETTINGS prefer_column_name_to_alias = 1;
 SELECT k, x FROM buf_q;
 
+-- The aliases `n` and `t` are tuples without a field `a`, so `n.a` and `t.a` are the columns the defaults read.
+CREATE TABLE dst_r (k UInt32, `n.a` String, `t.a` String) ENGINE = MergeTree ORDER BY k;
+INSERT INTO dst_r VALUES (1, '[4, 5, 6]', 'abc');
+CREATE TABLE buf_r
+(
+    k UInt32,
+    `n.a` Array(UInt8),
+    `t.a` String,
+    x UInt64 DEFAULT length(n.a) + tupleElement(tuple(1) AS n, 1),
+    y UInt64 DEFAULT length(t.a) + tupleElement(tuple(1) AS t, 1)
+)
+ENGINE = Buffer(currentDatabase(), dst_r, 1, 100000, 100000, 1000000, 1000000, 1000000000, 1000000000);
+INSERT INTO buf_r (k, `n.a`, `t.a`) VALUES (2, [4, 5], 'de');
+SELECT k, x, y FROM buf_r ORDER BY k;
+
 DROP TABLE buf_s;
 DROP TABLE dst_s;
 DROP TABLE buf_m;
@@ -244,6 +266,7 @@ DROP TABLE dst_m;
 DROP TABLE buf_w;
 DROP TABLE dst_w;
 DROP TABLE buf_l;
+DROP TABLE buf_o;
 DROP TABLE dst_l;
 DROP TABLE buf_n;
 DROP TABLE dst_n;
@@ -257,3 +280,5 @@ DROP TABLE buf_p;
 DROP TABLE dst_p;
 DROP TABLE buf_q;
 DROP TABLE dst_q;
+DROP TABLE buf_r;
+DROP TABLE dst_r;

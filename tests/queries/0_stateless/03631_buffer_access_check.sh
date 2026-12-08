@@ -140,4 +140,14 @@ ${CLICKHOUSE_CLIENT} --user $user --send_logs_level=error --query "SELECT k, y F
 # With prefer_column_name_to_alias = 1 the alias `t` in the lambda body still comes before the column `t`.
 ${CLICKHOUSE_CLIENT} --user $user --send_logs_level=error --query "SELECT k, z FROM $db.test_buffer_10 SETTINGS prefer_column_name_to_alias = 1"
 
+${CLICKHOUSE_CLIENT} <<EOF
+CREATE TABLE $db.test_buffer_11 (k UInt32, t Tuple(a String),
+    w UInt64 DEFAULT arraySum(arrayMap(v -> length(t) + length([1, 2] AS t), [1]) AS t))
+    ENGINE = Buffer($db, test_table_10, 1, 100000, 100000, 1000000, 1000000, 1000000000, 1000000000);
+GRANT SELECT ON $db.test_buffer_11 TO $user;
+GRANT SELECT(k, w) ON $db.test_table_10 TO $user;
+EOF
+# The alias `t` of the lambda's result does not hide the alias `t` in its body.
+${CLICKHOUSE_CLIENT} --user $user --send_logs_level=error --query "SELECT k, w FROM $db.test_buffer_11 SETTINGS prefer_column_name_to_alias = 1"
+
 ${CLICKHOUSE_CLIENT} --query "DROP USER IF EXISTS $user"
