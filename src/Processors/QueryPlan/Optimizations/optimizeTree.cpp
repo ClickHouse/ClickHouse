@@ -657,8 +657,6 @@ void optimizeTreeSecondPass(
 
 #if USE_GPU
                 optimizeAggregationOnGPU(*frame.node, nodes, optimization_settings);
-                /// A read the aggregation above did not take.
-                optimizeReadFilteredOnGPU(*frame.node, nodes, optimization_settings);
 #endif
 
                 /// Exchanges do not preserve the order an in-order aggregation needs, so keep
