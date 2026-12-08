@@ -1466,8 +1466,8 @@ static bool decideAtBoundary(
             const size_t streams = std::max<size_t>(source_reading_step->getNumStreams(), 1);
             const size_t min_marks_per_task = std::max<size_t>(
                 source_reading_step->getMinMarksPerTaskForParallelReplicas(analysis->parts_with_ranges, streams, num_replicas), 1);
-            const size_t marks_in_tasks = source_reading_step->getMarksInTasksForParallelReplicas(analysis->parts_with_ranges, streams);
-            const size_t tasks = marks_in_tasks / min_marks_per_task;
+            const size_t tasks = source_reading_step->getTasksForParallelReplicas(
+                analysis->parts_with_ranges, streams, num_replicas, min_marks_per_task);
             const bool enough_tasks = optimization_settings.automatic_parallel_replicas_ignore_thresholds
                 || tasks >= num_replicas * streams;
             /// Dividing `output_bytes` by `num_replicas` assumes the replicas partition the output
@@ -1522,9 +1522,8 @@ static bool decideAtBoundary(
                 ProfileEvents::AutoParallelReplicasBytesPerReplica, stats->input_bytes / num_replicas);
             LOG_TRACE(
                 getLogger("AutoParallelReplicas"),
-                "The read has {} tasks ({} marks in tasks of at least {}) for {} streams on each of {} replicas{}",
+                "The read has {} tasks of at least {} marks for {} streams on each of {} replicas{}",
                 tasks,
-                marks_in_tasks,
                 min_marks_per_task,
                 streams,
                 num_replicas,

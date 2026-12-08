@@ -4,8 +4,8 @@
 -- A read in order is handed out part by part, so automatic parallel replicas count its tasks in the marks of the
 -- biggest part. For parts on a remote disk a pool makes its tasks as big as
 -- `merge_tree_min_bytes_per_task_for_remote_reading` allows, up to half of what a stream of a replica would read. The
--- parts must be counted in tasks of that size: counted in the smallest tasks, parts that are each smaller than a real
--- task pass, the read is distributed, and the first request takes all of it.
+-- parts must be counted in tasks of that size: counted in the smallest tasks, parts that last for fewer requests than
+-- there are replicas pass, the read is distributed, and the first two requests take all of it.
 
 DROP TABLE IF EXISTS t_ordered_remote_small_parts;
 DROP TABLE IF EXISTS t_ordered_remote_one_part;
@@ -28,8 +28,8 @@ SET max_threads = 1, optimize_move_to_prewhere = 0, optimize_aggregation_in_orde
 SET max_bytes_before_external_group_by = 0, max_bytes_ratio_before_external_group_by = 0;
 SET automatic_parallel_replicas_min_bytes_per_replica = 0, automatic_parallel_replicas_ignore_thresholds = 0;
 -- One thread on each of 3 replicas needs 3 tasks. A task is at least 8 marks, and with 2 MiB for a task the pool
--- makes it 42 marks (256 / 3 replicas / 2): the part of 256 marks has 6 of them, a part of 32 marks has none, though
--- it has 4 tasks of 8 marks.
+-- makes it 42 marks (256 / 3 replicas / 2): the part of 256 marks has 6 of them. The 8 parts of 32 marks share a
+-- request of 128 marks, 16 marks of each, and last for 2 requests, though for 4 requests of tasks of 8 marks.
 SET merge_tree_min_read_task_size = 8, merge_tree_min_bytes_per_task_for_remote_reading = '2Mi';
 SET merge_tree_min_rows_for_concurrent_read = 0, merge_tree_min_bytes_for_concurrent_read = 0;
 SET merge_tree_min_rows_for_concurrent_read_for_remote_filesystem = 0, merge_tree_min_bytes_for_concurrent_read_for_remote_filesystem = 0;

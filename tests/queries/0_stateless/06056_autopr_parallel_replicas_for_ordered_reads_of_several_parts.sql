@@ -1,4 +1,4 @@
--- With the local plan a read in order has a pool for every stream, and a request of a replica takes a task from every
+-- With the local plan a read in order has a pool for every stream, and a request of a replica takes marks of every
 -- part of that pool only. Automatic parallel replicas must count the tasks of every pool: a read of several big parts
 -- has enough of them for every stream of every replica although no single part has.
 
@@ -16,7 +16,7 @@ SET max_threads = 4, max_streams_to_max_threads_ratio = 1;
 SET max_bytes_before_external_group_by = 0, max_bytes_ratio_before_external_group_by = 0;
 SET automatic_parallel_replicas_min_bytes_per_replica = 0, automatic_parallel_replicas_ignore_thresholds = 0;
 -- 4 streams on each of 3 replicas need 12 tasks. A task is 16 marks on a local disk and at most 32 on a remote one.
--- Every stream reads 2 parts, so the 4 pools have 4 * 128 marks in tasks, at least 16 of them. One part has at most 8.
+-- Every stream reads 2 parts, 16 marks of each in a request, so the 4 pools have 4 * 8 tasks. One part has at most 8.
 SET merge_tree_min_read_task_size = 8;
 SET merge_tree_min_rows_for_concurrent_read = 1024, merge_tree_min_bytes_for_concurrent_read = 0;
 SET merge_tree_min_rows_for_concurrent_read_for_remote_filesystem = 1024, merge_tree_min_bytes_for_concurrent_read_for_remote_filesystem = 0;
