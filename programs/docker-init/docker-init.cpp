@@ -17,6 +17,7 @@
 #include <charconv>
 #include <csignal>
 #include <cstring>
+#include <ctime>
 #include <filesystem>
 #include <functional>
 #include <fstream>
@@ -1213,7 +1214,10 @@ bool initClickHouseDB(
         else
         {
             --tries;
-            sleep(1); // NOLINT(concurrency-mt-unsafe) -- Wait between health-check retries — not a race condition fix.
+            /// Wait between health-check retries (not a race condition fix). It is a single call, so that
+            /// a signal interrupts the wait and the loop notices `g_shutdown_requested` right away.
+            const timespec retry_interval{.tv_sec = 1, .tv_nsec = 0};
+            nanosleep(&retry_interval, nullptr);
         }
     }
 
@@ -1399,7 +1403,11 @@ int mainImpl(int argc, char ** argv)
             /// Default to the `clickhouse` system user if it exists, otherwise fall back to UID 101.
             uid_t default_uid = 101;
             gid_t default_gid = 101;
-            const passwd * pw = getpwnam("clickhouse"); // NOLINT(concurrency-mt-unsafe)
+            passwd pw_storage{};
+            char pw_buffer[4096];
+            passwd * pw = nullptr;
+            if (0 != getpwnam_r("clickhouse", &pw_storage, pw_buffer, sizeof(pw_buffer), &pw))
+                pw = nullptr;
             if (pw)
             {
                 default_uid = pw->pw_uid;
