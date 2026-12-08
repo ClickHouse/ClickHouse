@@ -36,6 +36,16 @@ inline size_t decodeBlocks(const uint8_t * in, size_t count, Delta mode, T * out
     return detail::bulkDecode<T>(in, count, mode, out, end, prev);
 }
 
+/// `decodeBlocks` in mode `d0` for values that strictly increase from `prev`: `prev < out[0] < out[1] < ...`, or
+/// `prev <= out[0] < ...` with `first_may_equal_prev`. Fail-closed: returns 0 on malformed input and on values out of
+/// this order, which a zero delta or a sum of deltas wrapping around T breaks. The order costs a vector minimum of the
+/// deltas and a comparison of the last value per block, unless the widths of a block allow its deltas to sum to 2^typeBits.
+template <typename T>
+inline size_t decodeStrictlyIncreasing(const uint8_t * in, size_t count, T * out, const uint8_t * end, T prev, bool first_may_equal_prev) noexcept
+{
+    return detail::bulkDecode<T, true>(in, count, Delta::d0, out, end, prev, first_may_equal_prev);
+}
+
 /// Header of a block of zeros.
 inline constexpr uint8_t ZERO_BLOCK = 0x80;
 

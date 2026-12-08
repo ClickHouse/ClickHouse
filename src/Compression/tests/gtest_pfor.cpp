@@ -408,3 +408,105 @@ TEST(PForVarint, RejectsOverlong)
     EXPECT_EQ(parse(small, v), small.data() + small.size());
     EXPECT_EQ(v, 5u);
 }
+
+namespace
+{
+
+/// Encodes `deltas` as the text index does (`Delta::none`), then decodes them from `prev` with the order check.
+/// Returns whether the decode accepted the stream, and checks that it consumed the whole stream if it did.
+bool decodeDeltasStrictlyIncreasing(const std::vector<uint32_t> & deltas, uint32_t prev, bool first_may_equal_prev, std::vector<uint32_t> & out)
+{
+    std::vector<uint8_t> encoded(PFor::maxCompressedBytes<uint32_t>(deltas.size()) + 64, 0);
+    const size_t size = PFor::encodeBlocks<uint32_t>(std::span<const uint32_t>(deltas), PFor::Delta::none, encoded.data());
+    out.assign(deltas.size() + 64, 0);
+    const size_t consumed = PFor::decodeStrictlyIncreasing<uint32_t>(
+        encoded.data(), deltas.size(), out.data(), encoded.data() + size, prev, first_may_equal_prev);
+    EXPECT_TRUE(consumed == 0 || consumed == size);
+    out.resize(deltas.size());
+    return consumed != 0;
+}
+
+}
+
+/// Valid streams decode to the prefix sums of the deltas through every block layout: constant, packed with and without
+/// exceptions, full and partial, and deltas so wide that the order of a block is compared value by value.
+TEST(PForStrictlyIncreasing, DecodesValidStreams)
+{
+    std::mt19937 rng(42);
+    for (const size_t n : {1, 7, 8, 50, 127, 128, 129, 300})
+    {
+        std::vector<std::vector<uint32_t>> cases;
+        cases.reserve(5);
+        cases.emplace_back(n, 1);
+        cases.emplace_back(n, 1000);
+        auto & dense = cases.emplace_back(n);
+        for (auto & d : dense)
+            d = static_cast<uint32_t>(1 + rng() % 2);
+        auto & outliers = cases.emplace_back(n);
+        for (auto & d : outliers)
+            d = static_cast<uint32_t>((rng() % 20 == 0) ? (1u << 20) + rng() % 1000 : 1 + rng() % 30);
+        auto & wide = cases.emplace_back(n);
+        for (auto & d : wide)
+            d = static_cast<uint32_t>(std::numeric_limits<uint32_t>::max() / (n + 1) - rng() % 1000);
+
+        for (auto deltas : cases)
+        {
+            for (const bool first_may_equal_prev : {false, true})
+            {
+                if (first_may_equal_prev)
+                    deltas[0] = 0;
+
+                std::vector<uint32_t> out;
+                ASSERT_TRUE(decodeDeltasStrictlyIncreasing(deltas, 1000, first_may_equal_prev, out)) << "n = " << n;
+                uint32_t expected = 1000;
+                for (size_t i = 0; i < n; ++i)
+                {
+                    expected += deltas[i];
+                    ASSERT_EQ(out[i], expected) << "at " << i << " of " << n;
+                }
+            }
+        }
+    }
+}
+
+/// A zero delta, and deltas whose sum wraps the values around UInt32, break the order. Only the first value of the stream
+/// may equal `prev`, and only with `first_may_equal_prev`.
+TEST(PForStrictlyIncreasing, RejectsValuesOutOfOrder)
+{
+    std::vector<uint32_t> out;
+    for (const size_t n : {1, 7, 50, 128, 300})
+    {
+        std::vector<size_t> zero_positions = {0, n / 2, n - 1};
+        if (n > 128)
+            zero_positions.push_back(128); /// The first value of the second block repeats the last value of the first one.
+
+        for (const size_t pos : zero_positions)
+        {
+            std::vector<uint32_t> deltas(n, 3);
+            deltas[pos] = 0;
+            for (const bool first_may_equal_prev : {false, true})
+                EXPECT_EQ(decodeDeltasStrictlyIncreasing(deltas, 1000, first_may_equal_prev, out), pos == 0 && first_may_equal_prev)
+                    << "n = " << n << ", zero delta at " << pos;
+        }
+
+        /// The values end exactly at the largest UInt32, or wrap around it at the last value.
+        const auto max = std::numeric_limits<uint32_t>::max();
+        for (const uint32_t delta : {1u, 3u})
+        {
+            const std::vector<uint32_t> deltas(n, delta);
+            const auto last_fits = static_cast<uint32_t>(max - delta * n);
+            EXPECT_TRUE(decodeDeltasStrictlyIncreasing(deltas, last_fits, false, out)) << "n = " << n;
+            EXPECT_FALSE(decodeDeltasStrictlyIncreasing(deltas, last_fits + 1, false, out)) << "n = " << n;
+
+            std::vector<uint32_t> irregular(n, delta);
+            irregular[0] = 2;
+            EXPECT_FALSE(decodeDeltasStrictlyIncreasing(irregular, static_cast<uint32_t>(max - delta * (n - 1)), false, out)) << "n = " << n;
+        }
+    }
+
+    /// Wide deltas wrap twice and end above `prev`: such blocks are compared value by value. They differ, so that the
+    /// block is not a constant one, whose sum is known exactly.
+    const std::vector<uint32_t> wraps_twice = {(1u << 31) + 1, (1u << 31) + 2, (1u << 31) + 3};
+    EXPECT_FALSE(decodeDeltasStrictlyIncreasing(wraps_twice, 0, false, out));
+    EXPECT_TRUE(decodeDeltasStrictlyIncreasing({(1u << 31) + 1, (1u << 30)}, 0, false, out));
+}
