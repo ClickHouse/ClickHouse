@@ -43,11 +43,11 @@ def start_cluster():
 
 def test_rewrite_rules_cannot_make_schema_inference_side_effecting():
     """Creating a prepared statement only validates syntax and infers the result schema; it must
-    not apply query rewrite rules. Otherwise a REWRITE rule could turn the parsed SELECT into a
-    side-effecting statement (here a DROP) and `executeQuery` would execute it during schema
-    inference, even though preparing a statement must have no side effects. `GetSchema` and
-    `GetFlightInfo` apply the rules, but must reject a rewrite into a statement without a result
-    before executing it."""
+    have no side effects. The query rewrite rules are applied to describe the query that will
+    run, but a REWRITE rule that turns the parsed SELECT into a side-effecting statement (here a
+    DROP) must be refused before `executeQuery` executes it during schema inference; the
+    statement is then prepared without a result schema. `GetSchema` and `GetFlightInfo` apply the
+    rules too, and must reject a rewrite into a statement without a result before executing it."""
     node.query("DROP RULE rr_prepare_positive", ignore_error=True)
     node.query("DROP RULE rr_prepare_drop", ignore_error=True)
     node.query("DROP TABLE IF EXISTS default.rr_prepare_victim SYNC")
@@ -76,12 +76,13 @@ def test_rewrite_rules_cannot_make_schema_inference_side_effecting():
     try:
         client.set_session_options({"query_rules": "rr_prepare_drop"})
 
-        # Creating the prepared statement must infer the schema of the SELECT only; it must not
-        # apply the rewrite rule and execute the DROP.
+        # Creating the prepared statement must not execute the DROP that the rule rewrites the
+        # SELECT into. The statement would not return rows, so no result schema is reported.
         stmt = client.prepare("SELECT 987654321")
+        assert stmt.dataset_schema is None
         stmt.close()
 
-        # The rule was not applied during schema inference, so the table still exists.
+        # The DROP was not executed during schema inference, so the table still exists.
         assert node.query("EXISTS TABLE default.rr_prepare_victim").strip() == "1"
 
         # `GetSchema` and `GetFlightInfo` do apply the rules to the SQL the client submitted, but
