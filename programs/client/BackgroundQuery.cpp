@@ -212,7 +212,7 @@ private:
 class SecureTemporaryFile
 {
 public:
-    explicit SecureTemporaryFile(std::string_view suffix)
+    explicit SecureTemporaryFile([[maybe_unused]] std::string_view suffix)
     {
 #if defined(OS_WINDOWS)
         /// The Windows CRT has neither `mkstemps` nor `fcntl`, see `ReplxxLineReader`.

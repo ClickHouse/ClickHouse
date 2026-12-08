@@ -523,6 +523,8 @@ bool Client::tryProcessInteractiveClientCommand(std::string_view input)
 
             if (pager_signals_changed)
             {
+#if !defined(OS_WINDOWS)
+                /// Neither signal exists on Windows, so neither was ignored on the way in.
                 auto restore_signal = [&](int signal_number, const char * signal_name)
                 {
                     try
@@ -537,8 +539,6 @@ bool Client::tryProcessInteractiveClientCommand(std::string_view input)
                             cleanup_error = std::current_exception();
                     }
                 };
-#if !defined(OS_WINDOWS)
-                /// Neither signal exists on Windows, so neither was ignored on the way in.
                 restore_signal(SIGPIPE, "SIGPIPE");
                 restore_signal(SIGQUIT, "SIGQUIT");
 #endif
