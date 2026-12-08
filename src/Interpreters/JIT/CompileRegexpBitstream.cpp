@@ -94,6 +94,12 @@ public:
         const size_t num_carries = program.initial_carries.size();
 
         b.SetInsertPoint(entry);
+        resume_slots.resize(program.loops.size());
+        for (const auto & loop : program.loops)
+            for (StreamId id : loop.body)
+                if (program.ops[id].kind == StreamOpKind::Loop)
+                    for (size_t i = 0; i < program.loops[program.ops[id].loop].vars.size(); ++i)
+                        resume_slots[program.ops[id].loop].push_back(b.CreateAlloca(i64));
         VectorWithMemoryTracking<llvm::Value *> initial_carries(num_carries);
         for (size_t i = 0; i < num_carries; ++i)
             initial_carries[i] = b.CreateLoad(i64, b.CreateConstInBoundsGEP1_64(i64, carries_arg, i));
@@ -110,6 +116,9 @@ public:
             carry_in[i] = carry_phis[i];
         }
 
+        for (const auto & slots : resume_slots)
+            for (auto * slot : slots)
+                b.CreateStore(b.getInt64(0), slot);
         block_begin = b.CreateGEP(b.getInt8Ty(), data_arg, b.CreateShl(index, 6));
         shifted_bytes.clear();
         last_byte = b.CreateLoad(i64, b.CreateInBoundsGEP(i64, last_bytes_arg, index));
@@ -169,6 +178,8 @@ private:
     VectorWithMemoryTracking<llvm::Value *> values;
     VectorWithMemoryTracking<llvm::Value *> carry_in;
     VectorWithMemoryTracking<llvm::Value *> carry_out;
+    /// Per loop, where a nested loop keeps its variables when it finishes, to resume from them: see `emitLoop`.
+    VectorWithMemoryTracking<VectorWithMemoryTracking<llvm::Value *>> resume_slots;
 
     llvm::BasicBlock * newBB(const char * name) { return llvm::BasicBlock::Create(context, name, function); }
 
@@ -328,7 +339,7 @@ private:
                 /// Defined by its `Loop`.
                 break;
             case StreamOpKind::Loop:
-                emitLoop(program.loops[op.loop]);
+                emitLoop(op.loop);
                 break;
         }
     }
@@ -369,8 +380,19 @@ private:
         }
     }
 
-    void emitLoop(const StreamLoop & loop)
+    /// A nested loop resumes from its last fixpoint in the block, where variables only grow: iterations add up instead of multiplying.
+    void emitLoop(uint32_t loop_index)
     {
+        const StreamLoop & loop = program.loops[loop_index];
+        const auto & slots = resume_slots[loop_index];
+        VectorWithMemoryTracking<llvm::Value *> starts(loop.vars.size());
+        for (size_t i = 0; i < loop.vars.size(); ++i)
+        {
+            starts[i] = value(loop.inits[i]);
+            if (!slots.empty())
+                starts[i] = b.CreateOr(starts[i], b.CreateLoad(b.getInt64Ty(), slots[i]));
+        }
+
         auto * pre = b.GetInsertBlock();
         auto * header = newBB("fixpoint");
         b.CreateBr(header);
@@ -380,7 +402,7 @@ private:
         for (size_t i = 0; i < loop.vars.size(); ++i)
         {
             phis[i] = b.CreatePHI(b.getInt64Ty(), 2);
-            phis[i]->addIncoming(value(loop.inits[i]), pre);
+            phis[i]->addIncoming(starts[i], pre);
             values[loop.vars[i]] = phis[i];
         }
 
@@ -397,6 +419,8 @@ private:
         auto * exit = newBB("fixpoint_done");
         b.CreateCondBr(changed, header, exit);
         b.SetInsertPoint(exit);
+        for (size_t i = 0; i < slots.size(); ++i)
+            b.CreateStore(phis[i], slots[i]);
     }
 };
 
