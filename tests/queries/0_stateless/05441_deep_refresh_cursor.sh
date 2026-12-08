@@ -39,6 +39,10 @@ with open(os.path.join(metadata_dir, versions[last])) as f:
 if kind == 'nested':
     # Binary `Field`: 100000 nested single-element arrays around `UInt64` 1.
     payload = (bytes([17]) + struct.pack('<Q', 1)) * 100000 + bytes([1, 1])
+elif kind == 'short':
+    # Binary `Field`: Map with one element, a Tuple that holds only the path 'all.block_number'.
+    path = b'all.block_number'
+    payload = bytes([26]) + struct.pack('<Q', 1) + bytes([18]) + struct.pack('<Q', 1) + bytes([16, len(path)]) + path
 else:
     # Binary `Field`: Map with one element ('a.a.a...', 1).
     path = ('a.' * 100000 + 'a').encode()
@@ -58,7 +62,7 @@ with open(os.path.join(metadata_dir, 'v%d.metadata.json' % (last + 1)), 'w') as 
 EOF
 }
 
-for kind in nested dotted
+for kind in nested dotted short
 do
     forge_cursor "$kind"
     ${CLICKHOUSE_CLIENT} --query "SYSTEM REFRESH VIEW mv; SYSTEM WAIT VIEW mv;" 2>&1 | grep -o -m1 -E 'TOO_DEEP_RECURSION|BAD_ARGUMENTS'
