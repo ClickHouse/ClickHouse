@@ -1,8 +1,10 @@
 json compact optimize	2	new
-json compact modify ttl	2	new
+json compact optimize	3	newer
+json compact modify ttl	3	newer
 json wide optimize	2	new
 alias tuple other column ttl	1	ww	zd
 materialized optimize	2	new
-mutations update ttl input	1	2000-01-02	old
-mutations materialize ttl	1	2000-01-02	old
+mutations update ttl input	1	1	old
+mutations update ttl input	2	1	new
+mutations materialize ttl	2	1	new
 replicated optimize	2	new
