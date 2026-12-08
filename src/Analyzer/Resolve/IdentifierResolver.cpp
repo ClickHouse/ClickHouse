@@ -33,6 +33,7 @@
 #include <Analyzer/TableFunctionNode.h>
 #include <Analyzer/InDepthQueryTreeVisitor.h>
 
+#include <Analyzer/Resolve/CaseInsensitiveResolution.h>
 #include <Analyzer/Resolve/IdentifierResolver.h>
 #include <Analyzer/Resolve/IdentifierResolveScope.h>
 #include <Analyzer/Resolve/ReplaceColumnsVisitor.h>
@@ -654,6 +655,20 @@ QueryTreeNodePtr IdentifierResolver::tryResolveIdentifierFromCompoundExpression(
     {
         if (can_be_not_found)
             return {};
+
+        if (scope.isCaseInsensitiveColumnsEnabled())
+        {
+            auto nested_paths = CaseInsensitiveResolution::collectSubcolumnCandidates(expression_type, nested_path.getFullName());
+            if (nested_paths.size() == 1)
+                return wrapExpressionNodeInSubcolumn(compound_expression, nested_paths.front(), scope.context);
+
+            if (nested_paths.size() > 1)
+            {
+                for (auto & path : nested_paths)
+                    path = compound_expression_identifier.getFullName() + "." + path;
+                CaseInsensitiveResolution::throwAmbiguousIdentifier(expression_identifier.getFullName(), std::move(nested_paths), scope);
+            }
+        }
 
         std::unordered_set<Identifier> valid_identifiers;
         TypoCorrection::collectCompoundExpressionValidIdentifiers(
