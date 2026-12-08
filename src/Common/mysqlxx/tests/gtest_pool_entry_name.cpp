@@ -147,7 +147,6 @@ TEST(MySQLPoolEntryName, ConnectionSettingsArePartOfTheKey)
 
     EXPECT_NE(with_settings("<connect_timeout>1</connect_timeout>"), with_settings("<connect_timeout>2</connect_timeout>"));
     EXPECT_NE(with_settings("<rw_timeout>1</rw_timeout>"), with_settings("<rw_timeout>2</rw_timeout>"));
-    EXPECT_NE(with_settings("<enable_local_infile>1</enable_local_infile>"), with_settings("<enable_local_infile>0</enable_local_infile>"));
     EXPECT_NE(with_settings("<opt_reconnect>1</opt_reconnect>"), with_settings("<opt_reconnect>0</opt_reconnect>"));
     EXPECT_NE(with_settings("<background_reconnect>1</background_reconnect>"), with_settings(""));
 

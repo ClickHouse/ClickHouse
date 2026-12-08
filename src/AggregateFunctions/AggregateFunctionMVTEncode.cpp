@@ -211,7 +211,7 @@ private:
             {
                 /// Opt-in fallback: render the value's text form (e.g. big integers, UUID, Decimal) as a string_value.
                 WriteBufferFromOwnString buf;
-                property.serialization->serializeText(column, row, buf, FormatSettings{});
+                property.serialization->serializeText(column, row, buf, getDefaultFormatSettings());
                 MVT::writeLengthDelimitedField(out, 1, buf.str());
                 return;
             }

@@ -1,14 +1,12 @@
 #include <Functions/array/arrayTopK.h>
 
 #include <Columns/ColumnArray.h>
-#include <Columns/ColumnDecimal.h>
 #include <Columns/ColumnFixedString.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnString.h>
-#include <Columns/ColumnsDateTime.h>
 #include <Columns/ColumnsNumber.h>
 #include <Functions/FunctionFactory.h>
-#include <Functions/castTypeToEither.h>
+#include <Functions/array/arraySortKeys.h>
 #include <base/sort.h>
 
 
@@ -63,6 +61,24 @@ struct GenericLess
     }
 };
 
+/// Compares rows by their keys, see `getSortKeys`. The keys are already in the order of the requested direction,
+/// so there is one comparator, and one copy of the sorting algorithms, per size of the values of numeric columns.
+template <typename Key>
+struct KeyLess
+{
+    const Key * keys;
+
+    bool operator()(size_t lhs, size_t rhs) const
+    {
+        const Key lhs_key = keys[lhs];
+        const Key rhs_key = keys[rhs];
+        if (lhs_key != rhs_key)
+            return lhs_key < rhs_key;
+        /// Make the result deterministic: equal elements keep their original order.
+        return lhs < rhs;
+    }
+};
+
 /// Reads K[row] from the K column and rejects negatives (signed columns).
 size_t readK(const IColumn & k_column, bool k_is_signed, size_t row, const char * function_name)
 {
@@ -86,16 +102,15 @@ ColumnPtr applyComparator(
     bool k_is_signed,
     const ColumnArray & source,
     const IColumn & mapped,
-    const char * function_name)
+    const char * function_name,
+    Comparator cmp)
 {
     const auto & offsets = source.getOffsets();
     const size_t size = offsets.size();
     const size_t nested_size = source.getData().size();
 
-    /// Peel `Nullable` from `mapped` so the specialized `Less<T>` matches the underlying type,
-    /// and cache the null maps for direct array access in the inner loop.
+    /// Cache the null maps for direct array access in the inner loop.
     const auto * mapped_nullable = checkAndGetColumn<ColumnNullable>(&mapped);
-    const IColumn & mapped_data = mapped_nullable ? mapped_nullable->getNestedColumn() : mapped;
     const NullMap * mapped_null_map = mapped_nullable ? &mapped_nullable->getNullMapData() : nullptr;
 
     /// Same peel for the source data column; the non-null nested column is what we use to build
@@ -109,7 +124,12 @@ ColumnPtr applyComparator(
 
     /// Smaller reserve when K is constant.
     if (isColumnConst(k_column))
-        indexes.reserve(std::min(readK(k_column, k_is_signed, 0, function_name) * size, nested_size));
+    {
+        /// `k * size` overflows for a huge K. The product is only a reserve hint and is clamped to
+        /// `nested_size` regardless, so saturate rather than wrap.
+        const size_t k = readK(k_column, k_is_signed, 0, function_name);
+        indexes.reserve(size != 0 && k > nested_size / size ? nested_size : std::min(k * size, nested_size));
+    }
     else
         indexes.reserve(nested_size);
 
@@ -120,7 +140,6 @@ ColumnPtr applyComparator(
     ColumnArray::Offset current_offset = 0;
     ColumnArray::Offset result_offset = 0;
 
-    Comparator cmp(mapped_data);
     for (size_t i = 0; i < size; ++i)
     {
         const auto next_offset = offsets[i];
@@ -162,7 +181,7 @@ ColumnPtr applyComparator(
     return ColumnArray::create(source_data.index(*indexes_column, 0), std::move(result_offsets_column));
 }
 
-/// Iterates the specialized-column type list, falling back to `GenericLess`.
+/// Chooses the comparator by the column that the elements are compared by.
 template <bool IsAscending>
 ColumnPtr dispatchByColumn(
     const IColumn & k_column,
@@ -175,44 +194,30 @@ ColumnPtr dispatchByColumn(
     /// Materialize it so the `Nullable` peel below and the null-map access in `applyComparator` work uniformly.
     auto mapped_full = mapped.convertToFullColumnIfConst();
 
-    /// To match a specialized `Less<T>` we look at the type underneath any `Nullable` wrapper.
+    /// The elements with NULLs are skipped, so the rows are compared by the column underneath any `Nullable` wrapper.
     const IColumn * mapped_data = mapped_full.get();
     if (const auto * mapped_nullable = checkAndGetColumn<ColumnNullable>(mapped_full.get()))
         mapped_data = &mapped_nullable->getNestedColumn();
 
-    /// Try using specialized comparator Less<>.
-    ColumnPtr result;
-    bool dispatched = castTypeToEither<
-        ColumnUInt8,
-        ColumnUInt16,
-        ColumnUInt32,
-        ColumnUInt64,
-        ColumnInt8,
-        ColumnInt16,
-        ColumnInt32,
-        ColumnInt64,
-        ColumnFloat32,
-        ColumnFloat64,
-        ColumnDateTime64,
-        ColumnDecimal<Decimal32>,
-        ColumnDecimal<Decimal64>,
-        ColumnDecimal<Decimal128>,
-        ColumnDecimal<Decimal256>,
-        ColumnString,
-        ColumnFixedString>(
-        mapped_data,
-        [&](const auto & column)
+    /// Columns of numbers are compared by keys.
+    if (const size_t key_size = getSortKeySize(*mapped_data))
+    {
+        return callWithSortKeyType(key_size, [&]<typename Key>() -> ColumnPtr
         {
-            using ColumnT = std::decay_t<decltype(column)>;
-            result = applyComparator<Less<IsAscending, ColumnT>>(k_column, k_is_signed, source, *mapped_full, function_name);
-            return true;
+            PaddedPODArray<Key> holder;
+            const Key * keys = getSortKeys<Key>(*mapped_data, IsAscending, holder);
+            return applyComparator(k_column, k_is_signed, source, *mapped_full, function_name, KeyLess<Key>{keys});
         });
+    }
 
-    if (dispatched)
-        return result;
+    if (checkAndGetColumn<ColumnString>(mapped_data))
+        return applyComparator(k_column, k_is_signed, source, *mapped_full, function_name, Less<IsAscending, ColumnString>(*mapped_data));
+
+    if (checkAndGetColumn<ColumnFixedString>(mapped_data))
+        return applyComparator(k_column, k_is_signed, source, *mapped_full, function_name, Less<IsAscending, ColumnFixedString>(*mapped_data));
 
     /// Fall back to GenericLess<>.
-    return applyComparator<GenericLess<IsAscending>>(k_column, k_is_signed, source, *mapped_full, function_name);
+    return applyComparator(k_column, k_is_signed, source, *mapped_full, function_name, GenericLess<IsAscending>(*mapped_data));
 }
 
 }

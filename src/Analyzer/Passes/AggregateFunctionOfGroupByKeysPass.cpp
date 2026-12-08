@@ -18,6 +18,7 @@ namespace DB
 {
 namespace Setting
 {
+    extern const SettingsBool empty_result_for_aggregation_by_constant_keys_on_empty_set;
     extern const SettingsBool group_by_use_nulls;
     extern const SettingsBool optimize_aggregators_of_group_by_keys;
 }
@@ -90,6 +91,12 @@ public:
         {
             /// With `group_by_use_nulls` the keys of grouping sets become `Nullable` in the aggregation's output,
             /// while the argument of the aggregate function keeps its type, so the replacement would not match it.
+            group_by_keys_stack.push_back({});
+        }
+        else if (!getSettings()[Setting::empty_result_for_aggregation_by_constant_keys_on_empty_set])
+        {
+            /// With constant keys the query returns a row for an empty input only while it has aggregate functions,
+            /// and later passes can make a key constant, so keep the aggregators.
             group_by_keys_stack.push_back({});
         }
         else
@@ -174,7 +181,7 @@ public:
                     node = foldConstantCast(createCastFunction(key_node, std::move(original_type), getContext()));
                 }
             }
-            else if (filter_root && function_node->isOrdinaryFunction())
+            else if (filter_root && function_node->isOrdinaryCall())
             {
                 reresolveIfArgumentsRetyped(node);
             }
@@ -254,7 +261,7 @@ private:
             return false;
 
         auto * function = node->as<FunctionNode>();
-        if (!function || !function->isAggregateFunction())
+        if (!function || !function->isAggregationCall())
             return false;
 
         /// Every aggregate here returns an actual element of its input column, so over a group where

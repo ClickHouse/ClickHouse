@@ -37,10 +37,19 @@ void dumpToMapColumn(const Counters::Snapshot & counters, DB::IColumn * column, 
 
 DB::Block getSampleBlock();
 
+/// Throws if `block` is not laid out exactly as `getSampleBlock`: the same names, types and kinds of columns
+/// in the same order. A `ProfileEvents` packet is produced by another server, and its consumers address the
+/// columns by position and cast them to the exact types, so it has to be checked before any of them gets it.
+void checkBlockStructure(const DB::Block & block);
+
 DB::Block getProfileEvents(
     const String & host_name,
     DB::InternalProfileEventsQueuePtr profile_queue,
     ThreadIdToCountersSnapshot & last_sent_snapshots);
+
+/// Decreases the increments of `event` in a `ProfileEvents` packet `block` by `amount` in total, never below zero,
+/// and decreases `amount` by what was subtracted, so that it can be spread over several packets.
+void subtractIncrements(DB::Block & block, Event event, UInt64 & amount);
 
 /// This is for ProfileEvents packets.
 enum Type : int8_t

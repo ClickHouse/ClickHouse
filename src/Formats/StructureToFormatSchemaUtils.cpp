@@ -1,5 +1,6 @@
 #include <Formats/StructureToFormatSchemaUtils.h>
 #include <IO/WriteHelpers.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 
 namespace DB
 {
@@ -83,7 +84,7 @@ NamesAndTypesList collectNested(const NamesAndTypesList & names_and_types, bool 
     /// For example if we have columns 'a.b UInt32, a.c UInt32, x_y String' we will
     /// change it to 'a Tuple(b UInt32, c UInt32), x Tuple(y String)'
     NamesAndTypesList result;
-    std::unordered_map<String, NamesAndTypesList> nested;
+    UnorderedMapWithMemoryTracking<String, NamesAndTypesList> nested;
     for (const auto & [name, type] : names_and_types)
     {
         auto [field_name, nested_name] = splitName(name, allow_split_by_underscore);

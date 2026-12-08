@@ -1,5 +1,6 @@
 import json
 import os
+import tempfile
 import traceback
 import urllib.parse
 from pathlib import Path
@@ -304,6 +305,43 @@ class Info:
 
     def get_added_files(self):
         return self.get_kv_data().get("added_files", None)
+
+    # Object with the run's change diff under the run's S3 prefix, see `store_change_diff`.
+    CHANGE_DIFF_FILE_NAME = "change_diff.json"
+
+    def _change_diff_s3_path(self):
+        return f"{Settings.S3_ARTIFACT_BUCKET}/{self.env.get_s3_prefix()}/{self.CHANGE_DIFF_FILE_NAME}"
+
+    def store_change_diff(self, change_diff):
+        """Publish the change diff of a run (see `GH.get_change_diff`) next to its
+        artifacts, for `get_change_diff` in the jobs of the run."""
+        from .s3 import S3
+
+        local_path = f"{Settings.TEMP_DIR}/{self.CHANGE_DIFF_FILE_NAME}"
+        with open(local_path, "w", encoding="utf8") as f:
+            json.dump(change_diff, f)
+        S3.copy_file_to_s3(
+            s3_path=self._change_diff_s3_path(),
+            local_path=local_path,
+            tags={"retention": "default"},
+        )
+
+    def get_change_diff(self):
+        """The change diff of the pull request under test, as the Config Workflow stored
+        it for a workflow with `ext={"enable_change_diff": True}`: the unified diff as
+        `diff`, and the commits it is between as `head_sha`, `base_sha` and
+        `merge_base_sha`. None if the run did not store it."""
+        from .s3 import S3
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            if not S3.copy_file_from_s3(
+                s3_path=self._change_diff_s3_path(), local_path=tmp_dir, no_strict=True
+            ):
+                return None
+            with open(
+                Path(tmp_dir) / self.CHANGE_DIFF_FILE_NAME, "r", encoding="utf8"
+            ) as f:
+                return json.load(f)
 
     def store_traceback(self):
         self.env.TRACEBACKS.append(traceback.format_exc())

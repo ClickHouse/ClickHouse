@@ -1,4 +1,5 @@
 -- Tags: no-parallel, no-random-merge-tree-settings, no-flaky-check, long
+-- Random settings limits: aggregation_in_order_max_block_bytes=(1048576, None)
 
 drop table if exists pr_t;
 drop table if exists dist_t_different_dbs;

@@ -55,8 +55,11 @@ void TableFunctionTimeSeriesTarget<target_kind>::parseArguments(const ASTPtr & a
 
         if (args.size() == 1)
         {
-            /// timeSeriesMetricFamilies( 'my_time_series_table' )
-            time_series_storage_id.table_name = checkAndGetLiteralArgument<String>(args[0], "table_name");
+            /// timeSeriesMetricFamilies( '[my_db.]my_time_series_table' )
+            auto table_name = checkAndGetLiteralArgument<String>(args[0], "table_name");
+            auto qualified_name = QualifiedTableName::tryParseFromString(table_name).value_or(QualifiedTableName{.database = {}, .table = table_name});
+            time_series_storage_id.database_name = qualified_name.database;
+            time_series_storage_id.table_name = qualified_name.table;
         }
         else
         {
@@ -70,6 +73,8 @@ void TableFunctionTimeSeriesTarget<target_kind>::parseArguments(const ASTPtr & a
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Couldn't get a table name from the arguments of the {} table function", name);
 
     time_series_storage_id = context->resolveStorageID(time_series_storage_id);
+    /// Finding the target table reads the definition of the TimeSeries table, as `DESCRIBE TABLE` of it does.
+    checkSourceTableAccess(context, time_series_storage_id, AccessType::SHOW_COLUMNS);
     target_table_type_name = getTargetTable(context)->getName();
 }
 
@@ -208,6 +213,9 @@ The function `timeSeriesMetricFamilies` has an alias `timeSeriesMetrics` which i
 
     factory.registerFunction<TableFunctionTimeSeriesSelector>(
         {.description = R"DOCS_MD(
+This function is used internally by ClickHouse to evaluate PromQL queries and is not part of the public interface.
+It should not be used directly and may change or be removed at any time.
+
 Reads time series from a TimeSeries table filtered by a selector and with timestamps in a specified interval.
 This function is similar to [range selectors](https://prometheus.io/docs/prometheus/latest/querying/basics/#range-vector-selectors) but it's used to implement [instant selectors](https://prometheus.io/docs/prometheus/latest/querying/basics/#instant-vector-selectors) too.
 
@@ -226,7 +234,7 @@ timeSeriesSelector('time_series_table', 'instant_query', min_time, max_time, ret
 - `instant_query` - An instant selector written in [PromQL syntax](https://prometheus.io/docs/prometheus/latest/querying/basics/#instant-vector-selectors), without `@` or `offset` modifiers.
 - `min_time` - Start timestamp, inclusive.
 - `max_time` - End timestamp, inclusive.
-- `return_columns` - The columns returning the samples: `'samples'` or `'timestamp_and_value'`, see below.
+- `return_columns` - The names of the columns returning the samples: `'samples'`, `'histograms'`, `'samples_and_histograms'` or `'timestamp_and_value'`, see below.
 
 `min_time` and `max_time` can have fractions of a second even if the timestamps in the table are whole seconds:
 the function selects the samples with `min_time <= timestamp <= max_time` exactly, without rounding the bounds to the type of the timestamps.
@@ -234,12 +242,26 @@ the function selects the samples with `min_time <= timestamp <= max_time` exactl
 ## Returned value {#returned-value}
 
 The function returns the column `id` with the identifiers of the time series matching the specified selector, and the samples
-in the columns chosen by the argument `return_columns`:
+in the columns named by the argument `return_columns`:
 
-- `'samples'` - the column `samples` with the samples of a time series as an array of tuples `(timestamp, value)` sorted by timestamp.
+- `'samples'` - the column `samples` with the float samples of a time series as an array of tuples `(timestamp, value)` sorted by timestamp.
   The samples of a time series can be returned in multiple rows, for example one row per time bucket of the samples table.
   Use the aggregate function `timeSeriesGroupArray` to merge the rows of a time series.
-- `'timestamp_and_value'` - the columns `timestamp` and `value` with one sample per row.
+- `'histograms'` - the column `histograms` with the native histogram samples of a time series, for a table of version 12 or later,
+  which stores them: an array of the tuples of the `histograms` column of the samples table
+  (see the [TimeSeries engine](/reference/engines/table-engines/integrations/time-series#samples-table)), sorted by timestamp and cut to
+  the time range, in rows like `samples`. Use the same aggregate function `timeSeriesGroupArray` to merge the rows of a time series.
+- `'samples_and_histograms'` - both columns `samples` and `histograms` of the same rows, for a table of version 12 or later. A row has
+  an empty `histograms` array when the series has no histogram samples in its bucket in the time range, and an empty `samples` array
+  when it has no float samples there.
+- `'timestamp_and_value'` - the columns `timestamp` and `value` with one float sample per row.
+
+A row is returned when it has samples in the time range. For a time range shorter than a time bucket (see the settings
+`samples_bucket_step_seconds` and `recent_samples_bucket_step_seconds` of the
+[TimeSeries engine](/reference/engines/table-engines/integrations/time-series#settings)), it must also have samples of a returned kind
+there; for a longer time range, `'samples'` or `'histograms'` can return a row with an empty array, for example a row with only
+histogram samples for `'samples'`. The columns named by `return_columns` are read whichever of them the query requests, so the rows
+returned don't depend on the requested columns.
 
 A `TimeSeries` table of version 11 or later stores buckets of samples as arrays, the tables of earlier versions store one sample per row.
 The samples are converted when the requested columns differ from the layout of the table, which costs some time; the PromQL functions
@@ -259,7 +281,15 @@ GROUP BY id
 SELECT id, timestamp, value
 FROM timeSeriesSelector(mytable, 'http_requests{job="prometheus"}', now() - INTERVAL 10 MINUTES, now(), 'timestamp_and_value')
 ```
-)DOCS_MD", .category = FunctionDocumentation::Category::TableFunction}, SecretArgumentsSpec{});
+
+The float samples and the native histogram samples of each time series of a table storing histograms:
+
+```sql
+SELECT id, timeSeriesGroupArray(samples) AS samples, timeSeriesGroupArray(histograms) AS histograms
+FROM timeSeriesSelector(mytable, 'http_request_duration_seconds{job="prometheus"}', now() - INTERVAL 10 MINUTES, now(), 'samples_and_histograms')
+GROUP BY id
+```
+)DOCS_MD", .category = FunctionDocumentation::Category::Internal}, SecretArgumentsSpec{});
 
     factory.registerFunction<TableFunctionPrometheusQuery</* range = */ false>>(
         {.description = R"DOCS_MD(
@@ -286,12 +316,12 @@ The function returns different columns depending on the result type of the query
 
 | Result Type | Result Columns | Example |
 |-------------|----------------|---------|
-| vector      | tags Array(Tuple(String, String)), timestamp DateTime64(S, TZ), value Float64 | prometheusQuery(mytable, 'up') |
-| matrix      | tags Array(Tuple(String, String)), samples Array(Tuple(DateTime64(S, TZ), Float64)) | prometheusQuery(mytable, 'up[1m]') |
+| vector      | tags Map(String, String), timestamp DateTime64(S, TZ), value Float64[, histogram] | prometheusQuery(mytable, 'up') |
+| matrix      | tags Map(String, String), samples Array(Tuple(DateTime64(S, TZ), Float64))[, histograms] | prometheusQuery(mytable, 'up[1m]') |
 | scalar      | timestamp DateTime64(S, TZ), value Float64 | prometheusQuery(mytable, '1h30m') |
 | string      | timestamp DateTime64(S, TZ), value String | prometheusQuery(mytable, '"abc"') |
 
-The values are always `Float64` regardless of the type of the values in the TimeSeries table. The scale `S` of the timestamps is the scale
+The values are always `Float64` regardless of the type of the values in the TimeSeries table. Over a table storing native histograms (version 12 or later) a vector also has the column `histogram` of type `Nullable(Tuple(is_float Bool, ..., custom_values Array(Float64)))`, the elements of the table's `histograms` column without `timestamp`, and its `value` is `Nullable(Float64)`: the sample of a row is either a float in `value` or a histogram in `histogram`, the other column is `NULL`. A matrix also has the column `histograms` of the type of the table's `histograms` column with the timestamps of the result. The functions evaluate the float samples only, so `histogram` is `NULL` and `histograms` is empty. The scale `S` of the timestamps is the scale
 of the timestamps in the table, but not less than 3 (milliseconds). The time zone `TZ` is the time zone of `evaluation_time` if it has
 type `DateTime` or `DateTime64` with a time zone, otherwise it is the time zone of the timestamps in the table.
 
@@ -307,20 +337,29 @@ Instant selectors, range selectors, label matchers (`=`, `!=`, `=~`, `!~`), offs
 
 | Category | Functions |
 |----------|-----------|
-| Range | `rate`, `irate`, `delta`, `idelta`, `increase`, `last_over_time`, `first_over_time`, `sum_over_time`, `avg_over_time`, `count_over_time`, `max_over_time`, `min_over_time`, `ts_of_max_over_time`, `ts_of_min_over_time`, `ts_of_last_over_time`, `ts_of_first_over_time`, `deriv`, `changes`, `resets`, `present_over_time`, `absent_over_time`, `quantile_over_time`, `stddev_over_time`, `stdvar_over_time`, `mad_over_time`, `predict_linear` |
+| Range | `rate`, `irate`, `delta`, `idelta`, `increase`, `last_over_time`, `first_over_time`, `sum_over_time`, `avg_over_time`, `count_over_time`, `max_over_time`, `min_over_time`, `ts_of_max_over_time`, `ts_of_min_over_time`, `ts_of_last_over_time`, `ts_of_first_over_time`, `deriv`, `changes`, `resets`, `present_over_time`, `absent_over_time`, `quantile_over_time`, `stddev_over_time`, `stdvar_over_time`, `mad_over_time`, `predict_linear`, `double_exponential_smoothing` |
 | Math | `abs`, `sgn`, `floor`, `ceil`, `sqrt`, `exp`, `ln`, `log2`, `log10`, `rad`, `deg`, `round`, `clamp`, `clamp_min`, `clamp_max`, `min_of`, `max_of` |
 | Trig | `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `sinh`, `cosh`, `tanh`, `asinh`, `acosh`, `atanh` |
 | DateTime | `day_of_week`, `day_of_month`, `days_in_month`, `day_of_year`, `minute`, `hour`, `month`, `year` |
 | Label | `label_replace`, `label_join` |
 | Type | `scalar`, `vector` |
 | Histogram | `histogram_quantile` |
-| Other | `time`, `step`, `range`, `pi`, `absent`, `timestamp` |
+| Sort | `sort`, `sort_desc`, `sort_by_label`, `sort_by_label_desc` |
+| Other | `time`, `step`, `range`, `start`, `end`, `pi`, `absent`, `timestamp` |
 
-**Note**: `histogram_quantile` uses linear interpolation on classic histogram buckets (identified by the `le` label). Native histograms are not supported. The `phi` (quantile level) argument must be a constant scalar. Expressions that vary per step, such as `histogram_quantile(time() / 1000, ...)`, are rejected with a `NOT_IMPLEMENTED` exception.
+**Note**: `histogram_quantile` uses linear interpolation on classic histogram buckets (identified by the `le` label). Native histograms are not supported: PromQL queries evaluate the float samples of the selected time series only and ignore their native histogram samples. The `phi` (quantile level) argument must be a constant scalar. Expressions that vary per step, such as `histogram_quantile(time() / 1000, ...)`, are rejected with a `NOT_IMPLEMENTED` exception.
+
+**Note**: In a range query, or inside a subquery, `quantile_over_time` and `double_exponential_smoothing` do not accept a calculated scalar argument (the quantile level, the smoothing factor or the trend factor, for example `time() / 1000`) together with a fixed `@` modifier on the range vector, even if its value is the same at every step. Only a literal can be used there. Such a query is rejected with a `NOT_IMPLEMENTED` exception.
 
 **Note**: `min_of(a, b)` and `max_of(a, b)` return the smaller or larger of two scalar values. Both arguments must be scalars.
 
-**Note**: `step`, `range`, `min_of`, `max_of`, `ts_of_min_over_time`, `ts_of_max_over_time`, `ts_of_last_over_time`, `first_over_time`, `ts_of_first_over_time` and `mad_over_time` are experimental functions in Prometheus (enabled there with `--enable-feature=promql-experimental-functions`); ClickHouse evaluates them without requiring that flag.
+**Note**: The sort functions order the result only when they are the outermost function of the query. Anywhere else a sort function has no effect, while Prometheus keeps the order of a nested sort function, as in `abs(sort_desc(x))`.
+- `sort` and `sort_desc` order the result by sample value, with `NaN` last. Series with equal values are ordered by their labels.
+- `sort_by_label` and `sort_by_label_desc` order the result by the values of the specified labels, compared in natural order (`host2` before `host10`). A series without a specified label is ordered as if the label were empty. Series with equal values of these labels are ordered by all their labels.
+
+This order differs from Prometheus in three cases: numbers that differ only in leading zeros (`7` and `007`) are equal, numbers of any length are compared as numbers (Prometheus compares a number above the `Int64` range as text), and a series without a specified label is always before the series that have it (in Prometheus its position depends on the order of the input).
+
+**Note**: `step`, `range`, `start`, `end`, `min_of`, `max_of`, `ts_of_min_over_time`, `ts_of_max_over_time`, `ts_of_last_over_time`, `ts_of_first_over_time`, `mad_over_time`, `sort_by_label` and `sort_by_label_desc` are experimental functions in Prometheus (enabled there with `--enable-feature=promql-experimental-functions`); ClickHouse evaluates them without requiring that flag.
 
 ### Operators {#operators}
 
@@ -367,12 +406,12 @@ The function returns different columns depending on the result type of the query
 
 | Result Type | Result Columns | Example |
 |-------------|----------------|---------|
-| vector      | tags Array(Tuple(String, String)), timestamp DateTime64(S, TZ), value Float64 | prometheusQuery(mytable, 'up') |
-| matrix      | tags Array(Tuple(String, String)), samples Array(Tuple(DateTime64(S, TZ), Float64)) | prometheusQuery(mytable, 'up[1m]') |
+| vector      | tags Map(String, String), timestamp DateTime64(S, TZ), value Float64[, histogram] | prometheusQuery(mytable, 'up') |
+| matrix      | tags Map(String, String), samples Array(Tuple(DateTime64(S, TZ), Float64))[, histograms] | prometheusQuery(mytable, 'up[1m]') |
 | scalar      | timestamp DateTime64(S, TZ), value Float64 | prometheusQuery(mytable, '1h30m') |
 | string      | timestamp DateTime64(S, TZ), value String | prometheusQuery(mytable, '"abc"') |
 
-The values are always `Float64` regardless of the type of the values in the TimeSeries table. The scale `S` of the timestamps is the scale
+The values are always `Float64` regardless of the type of the values in the TimeSeries table. Over a table storing native histograms (version 12 or later) a vector also has the column `histogram` of type `Nullable(Tuple(is_float Bool, ..., custom_values Array(Float64)))`, the elements of the table's `histograms` column without `timestamp`, and its `value` is `Nullable(Float64)`: the sample of a row is either a float in `value` or a histogram in `histogram`, the other column is `NULL`. A matrix also has the column `histograms` of the type of the table's `histograms` column with the timestamps of the result. The functions evaluate the float samples only, so `histogram` is `NULL` and `histograms` is empty. The scale `S` of the timestamps is the scale
 of the timestamps in the table, but not less than 3 (milliseconds). The time zone `TZ` is the time zone of `start_time` and `end_time`
 if they have type `DateTime` or `DateTime64` with the same time zone, otherwise it is the time zone of the timestamps in the table.
 
@@ -388,20 +427,25 @@ Instant selectors, range selectors, label matchers (`=`, `!=`, `=~`, `!~`), offs
 
 | Category | Functions |
 |----------|-----------|
-| Range | `rate`, `irate`, `delta`, `idelta`, `increase`, `last_over_time`, `first_over_time`, `sum_over_time`, `avg_over_time`, `count_over_time`, `max_over_time`, `min_over_time`, `ts_of_max_over_time`, `ts_of_min_over_time`, `ts_of_last_over_time`, `ts_of_first_over_time`, `deriv`, `changes`, `resets`, `present_over_time`, `absent_over_time`, `quantile_over_time`, `stddev_over_time`, `stdvar_over_time`, `mad_over_time`, `predict_linear` |
+| Range | `rate`, `irate`, `delta`, `idelta`, `increase`, `last_over_time`, `first_over_time`, `sum_over_time`, `avg_over_time`, `count_over_time`, `max_over_time`, `min_over_time`, `ts_of_max_over_time`, `ts_of_min_over_time`, `ts_of_last_over_time`, `ts_of_first_over_time`, `deriv`, `changes`, `resets`, `present_over_time`, `absent_over_time`, `quantile_over_time`, `stddev_over_time`, `stdvar_over_time`, `mad_over_time`, `predict_linear`, `double_exponential_smoothing` |
 | Math | `abs`, `sgn`, `floor`, `ceil`, `sqrt`, `exp`, `ln`, `log2`, `log10`, `rad`, `deg`, `round`, `clamp`, `clamp_min`, `clamp_max`, `min_of`, `max_of` |
 | Trig | `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `sinh`, `cosh`, `tanh`, `asinh`, `acosh`, `atanh` |
 | DateTime | `day_of_week`, `day_of_month`, `days_in_month`, `day_of_year`, `minute`, `hour`, `month`, `year` |
 | Label | `label_replace`, `label_join` |
 | Type | `scalar`, `vector` |
 | Histogram | `histogram_quantile` |
+| Sort | `sort`, `sort_desc`, `sort_by_label`, `sort_by_label_desc` |
 | Other | `time`, `step`, `range`, `pi`, `absent`, `timestamp` |
 
-**Note**: `histogram_quantile` uses linear interpolation on classic histogram buckets (identified by the `le` label). Native histograms are not supported. The `phi` (quantile level) argument must be a constant scalar. Expressions that vary per step, such as `histogram_quantile(time() / 1000, ...)`, are rejected with a `NOT_IMPLEMENTED` exception.
+**Note**: `histogram_quantile` uses linear interpolation on classic histogram buckets (identified by the `le` label). Native histograms are not supported: PromQL queries evaluate the float samples of the selected time series only and ignore their native histogram samples. The `phi` (quantile level) argument must be a constant scalar. Expressions that vary per step, such as `histogram_quantile(time() / 1000, ...)`, are rejected with a `NOT_IMPLEMENTED` exception.
+
+**Note**: In a range query, or inside a subquery, `quantile_over_time` and `double_exponential_smoothing` do not accept a calculated scalar argument (the quantile level, the smoothing factor or the trend factor, for example `time() / 1000`) together with a fixed `@` modifier on the range vector, even if its value is the same at every step. Only a literal can be used there. Such a query is rejected with a `NOT_IMPLEMENTED` exception.
 
 **Note**: `min_of(a, b)` and `max_of(a, b)` return the smaller or larger of two scalar values. Both arguments must be scalars.
 
-**Note**: `step`, `range`, `min_of`, `max_of`, `ts_of_min_over_time`, `ts_of_max_over_time`, `ts_of_last_over_time`, `first_over_time`, `ts_of_first_over_time` and `mad_over_time` are experimental functions in Prometheus (enabled there with `--enable-feature=promql-experimental-functions`); ClickHouse evaluates them without requiring that flag.
+**Note**: `sort`, `sort_desc`, `sort_by_label` and `sort_by_label_desc` have no effect in a range query: the result is always ordered by labels, as in Prometheus.
+
+**Note**: `step`, `range`, `min_of`, `max_of`, `ts_of_min_over_time`, `ts_of_max_over_time`, `ts_of_last_over_time`, `ts_of_first_over_time`, `mad_over_time`, `sort_by_label` and `sort_by_label_desc` are experimental functions in Prometheus (enabled there with `--enable-feature=promql-experimental-functions`); ClickHouse evaluates them without requiring that flag.
 
 ### Operators {#operators}
 

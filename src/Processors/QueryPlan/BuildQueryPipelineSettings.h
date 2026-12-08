@@ -46,8 +46,13 @@ struct BuildQueryPipelineSettings
     size_t min_outstreams_per_resize_after_split;
     size_t max_streams_for_union_step;
     double max_streams_for_union_step_to_max_threads_ratio;
+    size_t max_block_size;
 
     const ExpressionActionsSettings & getActionsSettings() const { return actions_settings; }
+
+    /// Whether a memory scheduler can ask the processors of the query to spill: the query runs under a workload
+    /// memory reservation, and it has temporary storage.
+    [[nodiscard]] bool isSchedulerSpillingEnabled() const;
 };
 
 }

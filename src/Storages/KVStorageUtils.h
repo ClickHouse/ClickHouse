@@ -1,9 +1,11 @@
 #pragma once
 
 #include <Core/Block.h>
+#include <Formats/FormatSettings.h>
 #include <Core/Field.h>
 #include <IO/ReadBufferFromString.h>
 #include <IO/ReadHelpers.h>
+#include <DataTypes/Serializations/ISerialization.h>
 #include <Interpreters/PreparedSets.h>
 #include <Storages/SelectQueryInfo.h>
 
@@ -45,7 +47,7 @@ void fillColumns(const S & slice, const std::vector<size_t> & pos, const Block &
     for (const auto col : pos)
     {
         const auto & serialization = header.getByPosition(col).type->getDefaultSerialization();
-        serialization->deserializeBinary(*columns[col], buffer, {});
+        serialization->deserializeBinary(*columns[col], buffer, getDefaultFormatSettings());
     }
 }
 

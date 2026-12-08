@@ -10,7 +10,13 @@ if (USE_BINARY_HASH)
     add_subdirectory (hash-binary)
 endif ()
 
-if (SYMBOL_SECTIONS STREQUAL "compact")
+if (OS_WINDOWS)
+    # Deliberately outside `ENABLE_UTILS`: the Windows cross-build turns that off, and this is
+    # the only executable coverage the port has. CI names the target explicitly.
+    add_subdirectory (windows-selftest)
+endif ()
+
+if (ADD_COMPACT_SYMBOLS_SECTION)
     add_subdirectory (compact-symbols)
 endif ()
 

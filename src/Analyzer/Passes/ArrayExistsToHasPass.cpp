@@ -65,6 +65,15 @@ bool stringFamilyPairIsNotEqualityEquivalent(const DataTypePtr & element_type, c
     return isStringOrFixedString(element) && isStringOrFixedString(needle) && !element->equals(*needle);
 }
 
+bool tupleHasNullElement(const Field & field)
+{
+    if (field.getType() != Field::Types::Tuple)
+        return false;
+
+    const auto & tuple = field.safeGet<Tuple>();
+    return std::ranges::any_of(tuple, [](const Field & element) { return element.isNull() || tupleHasNullElement(element); });
+}
+
 class RewriteArrayExistsToHasVisitor : public InDepthQueryTreeVisitorWithContext<RewriteArrayExistsToHasVisitor>
 {
 public:
@@ -155,12 +164,13 @@ public:
         /// arrayExists(x -> x = NULL, [NULL]) returns 0 because equals(NULL, NULL) is NULL,
         /// and arrayExists treats non-true values as false.
         /// But has([NULL], NULL) returns 1, so the rewrite would change semantics.
-        /// This also applies to typed NULLs like CAST(NULL AS Nullable(Int8)).
+        /// This also applies to typed NULLs like CAST(NULL AS Nullable(Int8)), and to a NULL
+        /// element of a tuple, since equals(tuple(NULL), tuple(NULL)) is NULL as well.
         if (isNothing(constant_type))
             return;
 
         const auto * constant_node = has_constant_element_argument->as<ConstantNode>();
-        if (constant_node && constant_node->getValue().isNull())
+        if (constant_node && (constant_node->getValue().isNull() || tupleHasNullElement(constant_node->getValue())))
             return;
 
         /// Such a pair has a supertype, so the check below admits it, but the two spellings

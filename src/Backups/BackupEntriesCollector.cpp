@@ -2,6 +2,7 @@
 #include <Common/CurrentThread.h>
 #include <Access/Common/AccessEntityType.h>
 #include <Backups/BackupCoordinationStage.h>
+#include <Backups/BackupPathUtils.h>
 #include <Backups/BackupEntriesCollector.h>
 #include <Backups/BackupEntryFromMemory.h>
 #include <Backups/BackupUtils.h>
@@ -28,13 +29,10 @@
 #include <Common/threadPoolCallbackRunner.h>
 
 #include <algorithm>
-#include <filesystem>
 
 #if CLICKHOUSE_CLOUD
 #include <Interpreters/SharedDatabaseCatalog.h>
 #endif
-
-namespace fs = std::filesystem;
 
 namespace ProfileEvents
 {
@@ -228,9 +226,10 @@ void BackupEntriesCollector::calculateRootPathInBackup()
     {
         auto [shard_num, replica_num]
             = BackupSettings::Util::findShardNumAndReplicaNum(backup_settings.cluster_host_ids, backup_settings.host_id);
-        root_path_in_backup = root_path_in_backup / fs::path{"shards"} / std::to_string(shard_num) / "replicas" / std::to_string(replica_num);
+        root_path_in_backup = joinBackupPath(
+            root_path_in_backup, "shards", std::to_string(shard_num), "replicas", std::to_string(replica_num));
     }
-    LOG_TRACE(log, "Will use path in backup: {}", doubleQuoteString(String{root_path_in_backup}));
+    LOG_TRACE(log, "Will use path in backup: {}", doubleQuoteString(root_path_in_backup));
 }
 
 /// Finds databases and tables which we will put to the backup.
@@ -385,7 +384,7 @@ void BackupEntriesCollector::gatherDatabasesMetadata()
                 gatherDatabaseMetadata(
                     element.database_name,
                     /* throw_if_database_not_found= */ true,
-                    /* backup_create_database_query= */ false,
+                    /* backup_create_database_query= */ backup_settings.backup_create_database_for_tables,
                     element.table_name,
                     /* throw_if_table_not_found= */ true,
                     element.partitions,
@@ -523,7 +522,8 @@ void BackupEntriesCollector::gatherDatabaseMetadata(
 
         database_info.create_database_query = create_database_query;
         String new_database_name = renaming_map.getNewDatabaseName(database_name);
-        database_info.metadata_path_in_backup = root_path_in_backup / "metadata" / (escapeForFileName(new_database_name) + ".sql");
+        database_info.metadata_path_in_backup
+            = joinBackupPath(root_path_in_backup, "metadata", escapeForFileName(new_database_name) + ".sql");
     }
 
     if (table_name)
@@ -595,20 +595,28 @@ void BackupEntriesCollector::gatherTablesMetadata()
             const auto & create = create_table_query->as<const ASTCreateQuery &>();
             String table_name = create.getTable();
 
-            fs::path metadata_path_in_backup;
-            fs::path data_path_in_backup;
+            String metadata_path_in_backup;
+            String data_path_in_backup;
             auto table_name_in_backup = renaming_map.getNewTableName({database_name, table_name});
             if (table_name_in_backup.database == DatabaseCatalog::TEMPORARY_DATABASE)
             {
-                metadata_path_in_backup = root_path_in_backup / "temporary_tables" / "metadata" / (escapeForFileName(table_name_in_backup.table) + ".sql");
-                data_path_in_backup = root_path_in_backup / "temporary_tables" / "data" / escapeForFileName(table_name_in_backup.table);
+                metadata_path_in_backup = joinBackupPath(
+                    root_path_in_backup, "temporary_tables", "metadata", escapeForFileName(table_name_in_backup.table) + ".sql");
+                data_path_in_backup = joinBackupPath(
+                    root_path_in_backup, "temporary_tables", "data", escapeForFileName(table_name_in_backup.table));
             }
             else
             {
-                metadata_path_in_backup
-                    = root_path_in_backup / "metadata" / escapeForFileName(table_name_in_backup.database) / (escapeForFileName(table_name_in_backup.table) + ".sql");
-                data_path_in_backup = root_path_in_backup / "data" / escapeForFileName(table_name_in_backup.database)
-                    / escapeForFileName(table_name_in_backup.table);
+                metadata_path_in_backup = joinBackupPath(
+                    root_path_in_backup,
+                    "metadata",
+                    escapeForFileName(table_name_in_backup.database),
+                    escapeForFileName(table_name_in_backup.table) + ".sql");
+                data_path_in_backup = joinBackupPath(
+                    root_path_in_backup,
+                    "data",
+                    escapeForFileName(table_name_in_backup.database),
+                    escapeForFileName(table_name_in_backup.table));
             }
 
             const auto qualified_name = QualifiedTableName{database_name, table_name};
@@ -903,14 +911,16 @@ void BackupEntriesCollector::makeBackupEntriesForTablesDefs()
 
 void BackupEntriesCollector::makeBackupEntriesForTablesData()
 {
-    if (backup_settings.structure_only)
-        return;
-
+    /// No early return for `structure_only` here: the export of the named collections through the
+    /// data of `system.named_collections` is kept even then (see `shouldBackupTableData`), so with
+    /// `structure_only` everything except that table has `should_backup_data = false`.
     ThreadPoolCallbackRunnerLocal<void> runner(threadpool, ThreadName::BACKUP_COLLECTOR);
     /// Using a lambda with references is fine, since it only uses `this` and `it.first` which is part of table_infos (`this`)
     /// So they will outlive runner even if an exception is thrown
     for (const auto & it : table_infos)
     {
+        if (!it.second.should_backup_data)
+            continue;
         runner.enqueueAndKeepTrack([&]()
         {
             makeBackupEntriesForTableData(it.first);
@@ -959,7 +969,11 @@ bool BackupEntriesCollector::shouldBackupTableData(
     const ASTPtr & create_table_query,
     const std::unordered_set<StorageID, StorageID::DatabaseAndTableNameHash, StorageID::DatabaseAndTableNameEqual> & rmv_replace_target_ids) const
 {
-    if (backup_settings.structure_only)
+    /// The "data" of `system.named_collections` is the collections' definitions, which objects
+    /// restored from a schema-only backup may resolve inside their CREATE, so `structure_only`
+    /// keeps it. The other export controls - `backup_named_collections` (see
+    /// `backupNamedCollections`) and `EXCEPT DATA FROM TABLE` below - still apply.
+    if (backup_settings.structure_only && !BackupUtils::isSystemNamedCollectionsTable(table_name))
         return false;
 
     if (!backup_settings.backup_data_from_refreshable_materialized_view_targets
@@ -1056,6 +1070,21 @@ bool BackupEntriesCollector::DatabaseInfo::isTableSelectedByAnyElement(const Str
     }
 
     return false;
+}
+
+bool BackupEntriesCollector::isTableDataExplicitlySelectedForBackup(const QualifiedTableName & table_name) const
+{
+    auto it = database_infos.find(table_name.database);
+    if (it == database_infos.end())
+        return false;
+
+    /// `DatabaseInfo::tables` holds only the tables named by TABLE elements; a DATABASE or ALL
+    /// element selecting the table records itself in `all_tables_elements` instead. An explicit
+    /// element excluding the table's data (`EXCEPT DATA FROM TABLE`) asks only for the table's
+    /// definition, so it does not make the data selection explicit; the data of such a table is
+    /// being backed up because a wildcard element asked for it.
+    auto table_it = it->second.tables.find(table_name.table);
+    return (table_it != it->second.tables.end()) && !table_it->second.isDataExcluded();
 }
 
 bool BackupEntriesCollector::isTableDataExcluded(const QualifiedTableName & table_name) const
