@@ -595,22 +595,20 @@ void HashJoinTable::appendKeyHashesTyped(size_t part, size_t key_position, Padde
             key_outputs[key_position] = 0;
             const detail::KeyLayout layout = makeKeyLayout<TYPE, Maps>(key_outputs);
 
+            const auto & column = layout.packed.front();
+
             walk([&](const auto & key) ALWAYS_INLINE
             {
-                const char * bytes = reinterpret_cast<const char *>(&key);
-                for (const auto & column : layout.packed)
-                {
-                    const char * value = bytes + column.offset;
-                    /// Common packed fields can skip the width switch in `RuntimeBloomFilterHash::ofBytes`.
-                    UInt64 hash = 0;
-                    if (column.width == sizeof(UInt64))
-                        hash = RuntimeBloomFilterHash::ofInteger<UInt64>(value);
-                    else if (column.width == sizeof(UInt32))
-                        hash = RuntimeBloomFilterHash::ofInteger<UInt32>(value);
-                    else
-                        hash = RuntimeBloomFilterHash::ofBytes(value, column.width);
-                    hashes.push_back(hash);
-                }
+                const char * value = reinterpret_cast<const char *>(&key) + column.offset;
+                /// Common packed fields can skip the width switch in `RuntimeBloomFilterHash::ofBytes`.
+                UInt64 hash = 0;
+                if (column.width == sizeof(UInt64))
+                    hash = RuntimeBloomFilterHash::ofInteger<UInt64>(value);
+                else if (column.width == sizeof(UInt32))
+                    hash = RuntimeBloomFilterHash::ofInteger<UInt32>(value);
+                else
+                    hash = RuntimeBloomFilterHash::ofBytes(value, column.width);
+                hashes.push_back(hash);
             });
         }
         else

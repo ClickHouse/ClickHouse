@@ -16,7 +16,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <ranges>
 
 
 namespace ProfileEvents
@@ -395,7 +394,6 @@ GraceRuntimeBloomFilter::GraceRuntimeBloomFilter(
     : lookup(std::move(lookup_))
     , deferred(keepKeyColumnToBuild(std::move(deferred_)))
     , key_column_filter(lookup)
-    , key_name(deferred.front().descriptor.build_key_name)
 {
     /// Size for half fill until the build streams supply their limits. Folding can only shrink the filter.
     size_t bytes = 0;
@@ -413,7 +411,7 @@ void GraceRuntimeBloomFilter::insert(const Block & block)
     Stopwatch watch;
     PaddedPODArray<UInt64> hashes;
     PaddedPODArray<UInt64> sorted;
-    HashTableBloomFilter::appendHashesOfKeys(*block.getByName(key_name).column, hashes);
+    HashTableBloomFilter::appendHashesOfKeys(*block.getByName(deferred.front().descriptor.build_key_name).column, hashes);
     std::call_once(allocated, [&] { key_column_filter.allocate(filter_bytes); });
     key_column_filter.insert(hashes, sorted, next_first_partition.fetch_add(1, std::memory_order_relaxed));
     ProfileEvents::increment(ProfileEvents::RuntimeFilterHashTableBloomFilterBuildMicroseconds, watch.elapsedMicroseconds());
@@ -456,7 +454,7 @@ void GraceRuntimeBloomFilter::publish()
     LOG_TRACE(
         getLogger("GraceRuntimeBloomFilter"),
         "Bloom filter of key column {}: about {} keys, {} bytes",
-        key_name,
+        deferred.front().descriptor.build_key_name,
         keys,
         bloom_filter.getFilterSizeBytes());
 

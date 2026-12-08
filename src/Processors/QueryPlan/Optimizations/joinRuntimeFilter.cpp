@@ -168,8 +168,7 @@ static UInt64 streamBloomFilterBytesIfDeferred(
     return joinBloomFilterBytesForKeys(1, bits_set_per_key, max_ratio_of_set_bits) ? bytes : 0;
 }
 
-/// When the probe column has `p` distinct values and the build column `b`, assume the smaller set of values is contained in
-/// the larger one. Then about `min(1, b / p)` of the probe rows find their value on the build side.
+/// Assume that the probe values are equally frequent and that the smaller set of distinct values is contained in the larger one.
 static VectorWithMemoryTracking<std::optional<Float64>> estimatePassRatios(
     QueryPlan::Node & probe_node,
     QueryPlan::Node & build_node,
@@ -714,7 +713,7 @@ bool tryAddJoinRuntimeFilter(QueryPlan::Node & node, QueryPlan::Nodes & nodes, c
     {
         /// Standard per-column runtime filters (for INNER, SEMI, RIGHT, and single-key ANTI joins)
         ActionsDAG::NodeRawConstPtrs all_filter_conditions;
-        /// A join on several keys builds the Bloom filter of the key column with the lowest estimated pass ratio, see `findDeferredFilterTargets`.
+        /// A join on several keys uses the ratios to choose the key column of its Bloom filter.
         const auto pass_ratios = join_settings.defer_runtime_bloom_filters_to_join && join_keys_build_side.size() > 1
             ? estimatePassRatios(*apply_filter_node, *build_filter_node, join_keys_probe_side, join_keys_build_side, optimization_settings)
             : VectorWithMemoryTracking<std::optional<Float64>>(join_keys_build_side.size());

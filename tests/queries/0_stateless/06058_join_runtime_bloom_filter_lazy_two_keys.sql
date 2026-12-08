@@ -10,6 +10,8 @@ SET query_plan_join_swap_table = 0, query_plan_optimize_join_order_randomize = 0
 SET query_plan_optimize_join_order_limit = 10;
 SET join_algorithm = 'hash', join_use_nulls = 0;
 SET enable_parallel_replicas = 0;
+-- The test runner may add column statistics to the tables, which would change the key column of the filter.
+SET use_statistics = 0;
 SET max_threads = 4;
 -- Small blocks, and granules no larger than them, let the join decide after a few probe rows, so most rows are left to filter.
 SET max_block_size = 8192;
@@ -76,10 +78,10 @@ SELECT 'stats fit', count(), sum(cityHash64(p.m, b.v)) FROM lazy_bloom2_probe AS
 SELECT 'stats fit', count(), sum(cityHash64(p.m, b.v)) FROM lazy_bloom2_probe AS p INNER JOIN lazy_bloom2_build AS b ON p.k = b.k AND p.k2 = b.k2 SETTINGS log_comment = 'lazy_bloom2_stats_fit';
 
 -- A filter declined at an earlier decision may still be built.
-SELECT '-- profile events: queries, deferred, built, never built';
+SELECT '-- profile events: queries, deferred, built one filter, never built';
 SYSTEM FLUSH LOGS query_log;
 SELECT log_comment, count(), countIf(ProfileEvents['RuntimeFilterBloomFiltersDeferredToHashTable'] > 0),
-    sum(ProfileEvents['RuntimeFilterHashTableBloomFiltersBuilt']),
+    countIf(ProfileEvents['RuntimeFilterHashTableBloomFiltersBuilt'] = 1),
     countIf(ProfileEvents['RuntimeFilterHashTableBloomFiltersNotBuilt'] > 0 AND ProfileEvents['RuntimeFilterHashTableBloomFiltersBuilt'] = 0)
 FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND event_date >= yesterday() AND log_comment LIKE 'lazy_bloom2%'

@@ -1,6 +1,5 @@
 #pragma once
 
-#include <Core/Names.h>
 #include <Interpreters/JoinOperator.h>
 #include <Interpreters/SplitBlockBloomFilter.h>
 #include <Processors/QueryPlan/RuntimeFilterLookup.h>
@@ -28,8 +27,7 @@ struct DeferredRuntimeBloomFilter
     size_t key_position = 0;
 };
 
-/// Mark eligible filters in the lookup before any build stream reads its first block. The join builds the filter of one
-/// of their key columns, see `findDeferredFilterTargets`.
+/// Mark eligible filters in the lookup before any build stream reads its first block.
 VectorWithMemoryTracking<DeferredRuntimeBloomFilter> deferRuntimeBloomFilters(const TableJoin & table_join, const Block & right_keys);
 
 /// The Bloom filter of one key column, which all its targets share until publication.
@@ -67,8 +65,7 @@ private:
 };
 
 /// Call after the build to find the filters that the streams still leave to the join. Returns those of the one key column
-/// whose filter the join builds: the one with the lowest estimated pass ratio when every such column has an estimate,
-/// otherwise the first one.
+/// whose filter the join builds.
 VectorWithMemoryTracking<RuntimeBloomFilterOfKeyColumn::Target>
 findDeferredFilterTargets(const IRuntimeFilterLookup & lookup, std::span<const DeferredRuntimeBloomFilter> deferred);
 
@@ -142,7 +139,6 @@ private:
     const RuntimeFilterLookupPtr lookup;
     const VectorWithMemoryTracking<DeferredRuntimeBloomFilter> deferred;
     RuntimeBloomFilterOfKeyColumn key_column_filter;
-    const String key_name;
     size_t filter_bytes = 0;
     std::once_flag allocated;
     std::atomic<size_t> next_first_partition = 0;

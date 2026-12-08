@@ -9,7 +9,7 @@ SET join_runtime_filter_exact_values_limit = 10000;
 SET join_runtime_bloom_filter_bytes = 4096;
 SET join_runtime_filter_size_from_hash_table_stats = 0, collect_hash_table_stats_during_joins = 0;
 SET query_plan_join_swap_table = 0, query_plan_optimize_join_order_randomize = 0;
-SET join_algorithm = 'hash', join_use_nulls = 0;
+SET join_algorithm = 'hash';
 SET enable_parallel_replicas = 0;
 SET max_threads = 4;
 -- Small blocks, and granules no larger than them, let the join decide after a few probe rows, so most rows are left to filter.
@@ -32,7 +32,7 @@ SELECT 'no distinct counts', count() FROM lazy_key_probe AS p INNER JOIN lazy_ke
 SELECT 'first key keeps its exact set', count() FROM lazy_key_probe AS p INNER JOIN lazy_key_build AS b ON p.d = b.d AND p.b = b.b SETTINGS log_comment = 'lazy_key_exact_first';
 
 SET param__internal_join_table_stat_hints = '{"lazy_key_probe": {"cardinality": 2000000, "distinct_keys": {"a": 20000, "b": 2000000, "c": 20000}}, "lazy_key_build": {"cardinality": 20000, "distinct_keys": {"a": 20000, "b": 20000, "c": 20000}}}';
-SELECT 'three keys', count() FROM lazy_key_probe AS p INNER JOIN lazy_key_build AS b ON p.a = b.a AND p.c = b.c AND p.b = b.b SETTINGS log_comment = 'lazy_key_three_keys';
+SELECT 'four keys, first keeps its exact set', count() FROM lazy_key_probe AS p INNER JOIN lazy_key_build AS b ON p.d = b.d AND p.a = b.a AND p.b = b.b AND p.c = b.c SETTINGS log_comment = 'lazy_key_four_keys';
 
 -- Without a count for `a`, the join takes `a`, although the counts of `b` alone point to `b`.
 SET param__internal_join_table_stat_hints = '{"lazy_key_probe": {"cardinality": 2000000, "distinct_keys": {"b": 2000000}}, "lazy_key_build": {"cardinality": 20000, "distinct_keys": {"a": 20000, "b": 20000}}}';
