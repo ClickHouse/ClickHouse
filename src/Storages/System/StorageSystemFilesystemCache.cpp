@@ -18,6 +18,7 @@
 #include <Processors/ISource.h>
 #include <Processors/QueryPlan/SourceStepWithFilter.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
+#include <Storages/VirtualColumnUtils.h>
 #include <Disks/IDisk.h>
 #if ENABLE_DISTRIBUTED_CACHE
 #include <DistributedCache/DistributedCacheCommon.h>
@@ -28,12 +29,36 @@ namespace DB
 {
 namespace
 {
+
+/// The caches whose names pass the part of the `WHERE` clause that refers to `cache_name`,
+/// so that the segments of the other caches are not listed at all.
+FileCacheFactory::CacheByName selectCachesByName(
+    const FileCacheFactory::CacheByName & caches_by_name, const ActionsDAG::Node * predicate, const ContextPtr & context)
+{
+    auto name_column = ColumnString::create();
+    for (const auto & [cache_name, _] : caches_by_name)
+        name_column->insert(cache_name);
+
+    Block block{ColumnWithTypeAndName(std::move(name_column), std::make_shared<DataTypeString>(), "cache_name")};
+    VirtualColumnUtils::filterBlockWithPredicate(predicate, block, context);
+
+    FileCacheFactory::CacheByName selected_caches;
+    const auto & selected_names = block.getByPosition(0).column;
+    for (size_t i = 0; i < selected_names->size(); ++i)
+    {
+        String cache_name{selected_names->getDataAt(i)};
+        selected_caches.emplace(cache_name, caches_by_name.at(cache_name));
+    }
+    return selected_caches;
+}
+
 class SystemFilesystemCacheSource final : public ISource, private WithContext
 {
 public:
     SystemFilesystemCacheSource(
         SharedHeader header_,
         UInt64 max_block_size_,
+        const FileCacheFactory::CacheByName & caches_by_name,
         ContextPtr context_)
         : ISource(header_)
         , WithContext(context_)
@@ -44,7 +69,6 @@ public:
         , origin(FileCache::getCommonOrigin())
 #endif
     {
-        auto caches_by_name = FileCacheFactory::instance().getAll();
         for (const auto & [cache_name, cache_data] : caches_by_name)
         {
             unique_caches.insert(cache_data);
@@ -209,6 +233,7 @@ public:
             context_)
         , storage_limits(query_info.storage_limits)
         , max_block_size(max_block_size_)
+        , caches_to_read(FileCacheFactory::instance().getAll())
     {
     }
 
@@ -216,17 +241,23 @@ public:
 
     void initializePipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &) override
     {
-        auto source = std::make_shared<SystemFilesystemCacheSource>(getOutputHeader(), max_block_size, context);
+        auto source = std::make_shared<SystemFilesystemCacheSource>(getOutputHeader(), max_block_size, caches_to_read, context);
         source->setStorageLimits(storage_limits);
         processors.emplace_back(source);
         pipeline.init(Pipe(std::move(source)));
     }
 
-    /// TODO: void applyFilters(ActionDAGNodes added_filter_nodes) can be implemented to filter out cache names
+    void applyFilters(ActionDAGNodes added_filter_nodes) override
+    {
+        SourceStepWithFilter::applyFilters(std::move(added_filter_nodes));
+        if (filter_actions_dag)
+            caches_to_read = selectCachesByName(caches_to_read, filter_actions_dag->getOutputs().at(0), context);
+    }
 
 private:
     std::shared_ptr<const StorageLimitsList> storage_limits;
     const UInt64 max_block_size;
+    FileCacheFactory::CacheByName caches_to_read;
 };
 
 }

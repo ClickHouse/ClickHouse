@@ -1,0 +1,10 @@
+Filter by cache_name returns the segments of that cache
+1
+1
+1
+1
+0
+Only the segments of the selected cache are read
+No segments are read when no cache is selected
+1
+0
