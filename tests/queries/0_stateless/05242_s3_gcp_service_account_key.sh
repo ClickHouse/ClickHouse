@@ -81,9 +81,7 @@ expect_denied "dynamic_disk_without_key" "
     SETTINGS disk = disk(name = '${DISK}_nocreds', type = s3, endpoint = 'http://localhost:11111/test/${DB}_disk_nocreds/',
         http_client = 'gcp_oauth')"
 
-# The key is masked in the logged query (named-collection override) and in the logged query of the explicit-url
-# engine form, which rejects the key. A stored definition with the key is checked in
-# tests/integration/test_backward_compatibility/test_s3_unknown_key_value_argument.py.
+# The key is masked in the logged query (named-collection override) and in SHOW CREATE (explicit-url engine form).
 # A value shaped like a real key file: the whole value is replaced by '[HIDDEN]', no field of it is kept.
 SA_KEY_JSON='{"type": "service_account", "client_email": "leak-check@project.iam.gserviceaccount.com", "private_key": "SA_KEY_LEAK_CHECK"}'
 
@@ -109,18 +107,9 @@ check_masked "query_log_masking" "$($CLICKHOUSE_CLIENT -m -q "
     WHERE query_id = '${mask_qid}' AND current_database = currentDatabase() AND query LIKE '%s3(%'
     ORDER BY event_time_microseconds LIMIT 1")"
 
-engine_qid="05242_engine_${DB}_${RANDOM}"
-engine_out="$($CLICKHOUSE_CLIENT --query_id "${engine_qid}" -q "
+$CLICKHOUSE_CLIENT -q "
     CREATE TABLE ${TABLE}_engine (x UInt8)
     ENGINE = S3('http://localhost:11111/test/${DB}_engine.tsv', 'ak', 'sak', google_service_account_key = '${SA_KEY_JSON}', format = 'TSV')
-" 2>&1)"
-if echo "${engine_out}" | grep -q "Unexpected key-value argument \`google_service_account_key\`.*(BAD_ARGUMENTS)"; then
-    echo "engine_form_rejected: pass"
-else
-    echo "engine_form_rejected: fail (${engine_out//$'\n'/ })"
-fi
-check_masked "engine_form_query_log_masking" "$($CLICKHOUSE_CLIENT -m -q "
-    SYSTEM FLUSH LOGS query_log;
-    SELECT query FROM system.query_log
-    WHERE query_id = '${engine_qid}' AND current_database = currentDatabase()
-    ORDER BY event_time_microseconds LIMIT 1")"
+" > /dev/null
+check_masked "show_create_masking" "$($CLICKHOUSE_CLIENT -q "
+    SHOW CREATE TABLE ${TABLE}_engine SETTINGS format_display_secrets_in_show_and_select = 0")"

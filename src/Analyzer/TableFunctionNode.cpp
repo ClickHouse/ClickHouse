@@ -63,11 +63,17 @@ void TableFunctionNode::resolve(TableFunctionPtr table_function_value, StoragePt
 
     const auto metadata_snapshot = storage->getInMemoryMetadataPtr(context, false);
     storage_snapshot = storage->getStorageSnapshot(metadata_snapshot, context);
+
+    if (table_expression_modifiers)
+        storage_snapshot = storage_snapshot->clone(extendMetadataWithModifiers(storage_snapshot->metadata, *table_expression_modifiers), storage_snapshot->data);
 }
 
 void TableFunctionNode::setTableExpressionModifiers(TableExpressionModifiers table_expression_modifiers_value)
 {
     table_expression_modifiers = std::move(table_expression_modifiers_value);
+
+    if (storage_snapshot)
+        storage_snapshot = storage_snapshot->clone(extendMetadataWithModifiers(storage_snapshot->metadata, *table_expression_modifiers), storage_snapshot->data);
 }
 
 const StorageID & TableFunctionNode::getStorageID() const

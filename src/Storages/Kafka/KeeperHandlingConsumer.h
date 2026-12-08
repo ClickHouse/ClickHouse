@@ -13,9 +13,10 @@ namespace DB
 /// Wrapper around KafkaConsumer2 that manages locks, committed offsets and intent sizes in Keeper.
 ///
 /// It assigns a specific list of topic partitions to KafkaConsumer2 without relying on the rebalance logic of Kafka.
-/// The general workflow to use this class:
+/// The general workflow how to use this class is quite error-prone, but a lot of this boils down to the quirks of
+/// librdkafka:
 ///   1. If `isInUse()` returns false, `startUsing` must be called before calling `prepareToPoll` or `poll`. This will
-/// create the Kafka client inside KafkaConsumer2 if necessary
+/// create the librdkafka consumer inside KafkaConsumer2 if necessary
 ///   2. If `needsKeeper()` returns true, then `setKeeper` must be called to set the new Keeper session.
 ///   3. If `prepareToPoll` returns an empty optional, then it is possible to call `poll` to start to consume some
 /// messages.
@@ -23,7 +24,7 @@ namespace DB
 /// `OffsetGuard`.
 ///
 /// From thread-safety perspective the functions of this class falls into three categories:
-///   a) Functions `startUsing` and `stopUsing`: they need exclusive access to the object, so they
+///   a) Functions `startUsing`, `stopUsing` and `moveConsumer`: they need exclusive access to the object, so they
 /// cannot be called simultaneously with other functions. No exceptions.
 ///   b) Function `getStat`: it can be called simultaneously with any other functions (including itself), except for
 /// the functions of category a).
@@ -47,12 +48,10 @@ public:
         [[nodiscard]] String currentTopic() const;
         [[nodiscard]] int32_t currentPartition() const;
         [[nodiscard]] int64_t currentOffset() const;
-        /// Views into the message, see `KafkaConsumer2::currentKey`.
-        [[nodiscard]] std::string_view currentKey() const;
-        [[nodiscard]] std::string_view currentPayload() const;
-        /// Milliseconds since epoch, nullopt when the broker sent no timestamp.
-        [[nodiscard]] std::optional<int64_t> currentTimestampMs() const;
-        [[nodiscard]] const VectorWithMemoryTracking<Kafka::RecordHeader> & currentHeaderList() const;
+        [[nodiscard]] String currentKey() const;
+        [[nodiscard]] String currentPayload() const;
+        [[nodiscard]] boost::optional<cppkafka::MessageTimestamp> currentTimestamp() const;
+        [[nodiscard]] const cppkafka::Message::HeaderListType & currentHeaderList() const;
 
     private:
         const KafkaConsumer2 & kafka_consumer;
@@ -82,8 +81,8 @@ public:
         bool replays_existing_intent;
     };
 
-    using MessageSinkFunction = std::function<bool(
-        ReadBufferPtr, const MessageInfo &, bool /*has_more_polled_messages*/, bool /*stalled*/, bool /*replaying_intent*/, bool /*retry*/)>;
+    using MessageSinkFunction
+        = std::function<bool(ReadBufferPtr, const MessageInfo &, bool /*has_more_polled_messages*/, bool /*stalled*/, bool /*replaying_intent*/)>;
 
     KeeperHandlingConsumer(
         const KafkaConsumer2Ptr & kafka_consumer_,
@@ -130,21 +129,17 @@ public:
     /// Returns an OffsetGuard that rollbacks the offsets unless it is committed or deactivated.
     std::optional<OffsetGuard> poll(MessageSinkFunction & message_sink);
 
-    /// Only from the message sink of `poll`: until a batch is sealed, batches of that partition read one message or the intent.
-    void markCurrentPartitionForRetry() noexcept;
-
-    using ConfigCreator = std::function<KafkaConsumer2::Configuration()>;
+    using ConfigCreator = std::function<cppkafka::Configuration(IKafkaExceptionInfoSinkPtr)>;
     /// Returns true if a new consumer was created
     bool startUsing(const ConfigCreator & config_creator);
     void stopUsing();
     bool isInUse() const { return in_use; }
     UInt64 getLastUsedUsec() const { return last_used_usec; }
     bool hasConsumer() const { return kafka_consumer->hasConsumer(); }
+    CppKafkaConsumerPtr moveConsumer() const;
 
     /// Can be called simultaneously with most of the functions, see the class comment for details.
     StorageKafkaUtils::ConsumerStatistics getStat() const;
-    /// The same. Makes a poll that waits for a broker look at the flag that stops the consumer.
-    void notifyStopped() const { kafka_consumer->notifyStopped(); }
     IKafkaExceptionInfoSinkPtr getExceptionInfoSink() const;
 private:
     using TopicPartition = KafkaConsumer2::TopicPartition;
@@ -189,7 +184,6 @@ private:
     // TODO: handle KafkaAssignedPartitions and KafkaConsumersWithAssignment metric when assigned_topic_partitions is modified
     TopicPartitions assigned_topic_partitions{};
     size_t poll_count = 0;
-    TopicPartitionSet partitions_to_retry;
 
     /// Protects access to the locks, because they are accessed simultaneously when statistics are collected
     mutable std::mutex topic_partition_locks_mutex;

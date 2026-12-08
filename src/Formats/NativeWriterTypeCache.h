@@ -5,8 +5,6 @@
 
 #include <unordered_map>
 #include <vector>
-#include <Common/UnorderedMapWithMemoryTracking.h>
-#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {
@@ -36,10 +34,10 @@ struct NativeWriterTypeCache
         DataTypePtr source;
         DataTypePtr type;
         String name;
-        VectorWithMemoryTracking<Serialization> serializations;
+        std::vector<Serialization> serializations;
     };
 
-    UnorderedMapWithMemoryTracking<const IDataType *, Entry> entries;
+    std::unordered_map<const IDataType *, Entry> entries;
 };
 
 }

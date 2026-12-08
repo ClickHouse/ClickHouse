@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Tags: no-fasttest
 
-# `ZlibInflatingReadBuffer` (src/IO/ZlibInflatingReadBuffer.cpp)
+# LibdeflateInflatingReadBuffer (src/IO/LibdeflateInflatingReadBuffer.cpp)
 # handles three optional gzip header extension fields defined by RFC 1952.
 # All three code paths were previously unexercised in CI because standard
 # compression tools (gzip, zstd, etc.) never emit these fields and no test
@@ -88,17 +88,17 @@ with open(f'{dst}/fhcrc.csv.gz', 'wb') as f:
     f.write(header + deflate_raw(data) + gzip_footer(data))
 PYEOF
 
-# --- Test 1: GZIP_FEXTRA path ---
+# --- Test 1: GZIP_FEXTRA path (LibdeflateInflatingReadBuffer.cpp:144-155) ---
 echo "fextra_value:"
 ${CLICKHOUSE_CLIENT} -q \
     "SELECT x FROM file('${SERVER_REL}/fextra.csv.gz', 'CSV', 'x UInt8')"
 
-# --- Test 2: GZIP_FCOMMENT path ---
+# --- Test 2: GZIP_FCOMMENT path (LibdeflateInflatingReadBuffer.cpp:168-179) ---
 echo "fcomment_value:"
 ${CLICKHOUSE_CLIENT} -q \
     "SELECT x FROM file('${SERVER_REL}/fcomment.csv.gz', 'CSV', 'x UInt8')"
 
-# --- Test 3: GZIP_FHCRC success path ---
+# --- Test 3: GZIP_FHCRC success path (LibdeflateInflatingReadBuffer.cpp:188) ---
 echo "fhcrc_value:"
 ${CLICKHOUSE_CLIENT} -q \
     "SELECT x FROM file('${SERVER_REL}/fhcrc.csv.gz', 'CSV', 'x UInt8')"

@@ -114,15 +114,12 @@ def test_native_wrong_cert():
     assert "AUTHENTICATION_FAILED" in str(err.value)
 
     # Wrong certificate: self-signed certificate.
-    # The server rejects it with the alert `unknown ca`. With TLS 1.3 the client
-    # considers the handshake complete before the server has verified the
-    # certificate, so it may get `Broken pipe` while writing the query instead,
-    # if the server has already closed the connection.
+    # In this case clickhouse-client itself will throw an error
     with pytest.raises(Exception) as err:
         execute_query_native(
             instance, "SELECT currentUser()", user="john", cert_name="wrong"
         )
-    assert "unknown ca" in str(err.value) or "Broken pipe" in str(err.value)
+    assert "unknown ca" in str(err.value)
 
 
 def test_native_fallback_to_password():
@@ -246,6 +243,7 @@ def test_https_cn_nul_byte_no_bypass():
 
 def test_https_non_ssl_auth():
     # Users with non-SSL authentication are allowed, in this case we can skip sending a client certificate at all (because "verificationMode" is set to "relaxed").
+    # assert execute_query_https("SELECT currentUser()", user="peter", enable_ssl_auth=False) == "peter\n"
     assert (
         execute_query_https(
             "SELECT currentUser()",

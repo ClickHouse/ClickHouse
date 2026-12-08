@@ -12,6 +12,7 @@
 #include <Analyzer/WindowFunctionsUtils.h>
 #include <Analyzer/traverseQueryTree.h>
 
+#include <Processors/QueryPlan/DistinctStep.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 
 #include <Interpreters/Context.h>
@@ -22,6 +23,7 @@
 #include <Core/Settings.h>
 
 #include <Common/Exception.h>
+#include <Common/typeid_cast.h>
 
 namespace DB
 {
@@ -101,19 +103,21 @@ void buildStreamingPlan(
     const auto & query_node = query_tree->as<QueryNode &>();
     auto & projection = expression_analysis_result.getProjection();
 
-    /// A streaming query has no joins, so none of its steps evaluates an `IN` with one.
     if (expression_analysis_result.hasWhere())
-        addFilterStep(planner_context, query_plan, expression_analysis_result.getWhere(), select_query_options, "WHERE", useful_sets, /*allow_in_to_join=*/ false);
+        addFilterStep(planner_context, query_plan, expression_analysis_result.getWhere(), select_query_options, "WHERE", useful_sets);
 
-    addExpressionStep(planner_context, query_plan, projection.projection_actions, projection.correlated_subtrees, select_query_options, "Projection", useful_sets, /*allow_in_to_join=*/ false);
+    addExpressionStep(planner_context, query_plan, projection.projection_actions, projection.correlated_subtrees, select_query_options, "Projection", useful_sets);
 
     if (query_node.isDistinct())
+    {
         addDistinctStep(query_plan, query_analysis_result, planner_context, projection.projection_column_names, query_node, false, false);
+        typeid_cast<DistinctStep &>(*query_plan.getRootNode()->step).disableExternalDistinct();
+    }
 
     if (expression_analysis_result.hasLimitBy())
     {
         auto & limit_by = expression_analysis_result.getLimitBy();
-        addExpressionStep(planner_context, query_plan, limit_by.before_limit_by_actions, {}, select_query_options, "Before LIMIT BY", useful_sets, /*allow_in_to_join=*/ false);
+        addExpressionStep(planner_context, query_plan, limit_by.before_limit_by_actions, {}, select_query_options, "Before LIMIT BY", useful_sets);
         addLimitByStep(query_plan, limit_by, query_analysis_result, planner_context, query_node, false);
     }
 
@@ -122,7 +126,7 @@ void buildStreamingPlan(
     else if (query_node.hasOffset())
         addOffsetStep(query_plan, query_analysis_result);
 
-    addExpressionStep(planner_context, query_plan, projection.project_names_actions, {}, select_query_options, "Project names", useful_sets, /*allow_in_to_join=*/ false);
+    addExpressionStep(planner_context, query_plan, projection.project_names_actions, {}, select_query_options, "Project names", useful_sets);
     addAdditionalFilterStepIfNeeded(query_plan, query_node, select_query_options, planner_context, useful_sets);
 
     if (!select_query_options.only_analyze)
