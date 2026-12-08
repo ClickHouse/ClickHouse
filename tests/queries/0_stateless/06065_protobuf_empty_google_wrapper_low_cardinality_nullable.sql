@@ -39,3 +39,12 @@ INSERT INTO FUNCTION file(currentDatabase() || '_06065.pb', Protobuf, 's LowCard
 SELECT * FROM values('s LowCardinality(Nullable(String)), k Int32', ('', 1), ('a', 2), (NULL, 3))
 SETTINGS engine_file_truncate_on_insert = 1;
 SELECT s, isNull(s), k FROM file(currentDatabase() || '_06065.pb', Protobuf, 's LowCardinality(Nullable(String)), k Int32') ORDER BY k;
+
+-- A wrapper message defined in the schema with fields besides `value`: only `value` reads as the default.
+SET format_schema = 'syntax = "proto3"; package google.protobuf; message StringValue { string value = 1; int32 extra = 2; string note = 3; Foo foo = 4; } message Foo { string x = 1; } message W2 { StringValue s = 1; int32 k = 2; }';
+SET format_schema_message_name = 'W2';
+SELECT s, isNull(s), `s.extra`, k FROM format(ProtobufSingle, 's LowCardinality(Nullable(String)), `s.extra` Int32, k Int32', '\x0a\x00\x10\x01');
+SELECT s, isNull(s), `s.extra`, k FROM format(ProtobufSingle, 's Nullable(String), `s.extra` Int32, k Int32', '\x0a\x00\x10\x01');
+SELECT s, isNull(s), `s.note`, k FROM format(ProtobufSingle, 's LowCardinality(Nullable(String)), `s.note` LowCardinality(String), k Int32', '\x0a\x00\x10\x01');
+SELECT s, isNull(s), `s.extra`, k FROM format(ProtobufSingle, 's LowCardinality(Nullable(String)), `s.extra` Int32, k Int32', '\x0a\x02\x10\x05\x10\x01');
+SELECT s, isNull(s), `s.foo.x`, k FROM format(ProtobufSingle, 's LowCardinality(Nullable(String)), `s.foo.x` Nullable(String), k Int32', '\x0a\x00\x10\x01');

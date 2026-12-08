@@ -2970,14 +2970,16 @@ namespace
                             info.field_read = false;
                         else
                         {
-                            if (google_wrappers_special_treatment && isNullableGoogleWrapper())
+                            if (google_wrappers_special_treatment && isNullableGoogleWrapper(info.column_indices))
                             {
                                 const bool is_string_wrapper = info.field_descriptor->type() == FieldTypeId::TYPE_STRING || info.field_descriptor->type() == FieldTypeId::TYPE_BYTES;
                                 const auto enum_default = is_string_wrapper ? EnumWrapperDefault::EmptyName : EnumWrapperDefault::Zero;
                                 if (auto * low_cardinality_ser = dynamic_cast<ProtobufSerializerLowCardinality *>(info.field_serializer.get()))
                                     low_cardinality_ser->insertNestedDefaults(row_num, enum_default);
+                                else if (auto * nullable_ser = dynamic_cast<ProtobufSerializerNullable *>(info.field_serializer.get()))
+                                    nullable_ser->insertNestedDefaults(row_num, enum_default);
                                 else
-                                    dynamic_cast<ProtobufSerializerNullable *>(info.field_serializer.get())->insertNestedDefaults(row_num, enum_default);
+                                    info.field_serializer->insertDefaults(row_num);
                             }
                             else
                             {
@@ -3113,9 +3115,10 @@ namespace
             return isGoogleWrapperField(parent_field_descriptor) && mutable_columns[0].get()->isNullAt(row_num);
         }
 
-        bool isNullableGoogleWrapper()
+        bool isNullableGoogleWrapper(const VectorWithMemoryTracking<size_t> & column_indices)
         {
-            return isGoogleWrapperField(parent_field_descriptor) && isColumnNullableOrLowCardinalityNullable(*mutable_columns[0]);
+            return isGoogleWrapperField(parent_field_descriptor) && column_indices.size() == 1
+                && isColumnNullableOrLowCardinalityNullable(*mutable_columns[column_indices[0]]);
         }
 
         struct FieldInfo
