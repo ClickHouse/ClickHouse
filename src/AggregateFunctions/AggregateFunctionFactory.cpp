@@ -619,10 +619,12 @@ AggregateFunctionPtr AggregateFunctionFactory::getImpl(
             return nullptr;
 
         /// The function object owns its WebAssembly instances and reads their limits from the settings of the query.
-        if (!query_context)
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "WebAssembly aggregate function {} is created outside of a query", name);
+        /// There is no query when a table loads a stored expression, such as a sorting key, at server startup.
+        const ContextPtr context = query_context ? query_context : Context::getGlobalContextInstance();
+        if (!context)
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Global context is not initialized");
         return createAggregateFunctionUserDefinedWasm(
-            name, std::move(user_defined_function), argument_types, parameters, query_context->getSettingsRef());
+            name, std::move(user_defined_function), argument_types, parameters, context->getSettingsRef());
     }
 
     /// Combinators of aggregate functions.
