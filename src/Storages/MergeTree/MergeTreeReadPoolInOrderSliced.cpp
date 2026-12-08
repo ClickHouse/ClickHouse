@@ -614,9 +614,10 @@ MergeTreeReadPoolInOrderSliced::schedule(const Demand & demand, const std::vecto
             ++it;
             continue;
         }
-        if (!demand.spans_lanes && !demand.lane_in_flight[lane] && !inFlightAfter(it, demand))
-            break;
+        /// The allowance is tested first: the other test may walk the whole queue.
         if (marks_cut + nextSliceMarks(lane) > demand.read_ahead_marks)
+            break;
+        if (!demand.spans_lanes && !demand.lane_in_flight[lane] && !inFlightAfter(it, demand))
             break;
         cut(lane);
         it = queue.begin();
