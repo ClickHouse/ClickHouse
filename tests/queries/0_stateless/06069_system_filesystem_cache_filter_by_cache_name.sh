@@ -15,15 +15,15 @@ $CLICKHOUSE_CLIENT -q "
 $CLICKHOUSE_CLIENT --enable_filesystem_cache_on_write_operations=1 -q "INSERT INTO test_cache_name_filter SELECT number FROM numbers(100)"
 
 cache_name=$($CLICKHOUSE_CLIENT -q "SELECT name FROM system.disks WHERE cache_path LIKE '%$cache_path'")
-segments=$($CLICKHOUSE_CLIENT -q "SELECT count() FROM system.filesystem_cache WHERE cache_name = '$cache_name'")
 
-# `read_rows` is the number of file segments listed: the filter on `cache_name` must leave out the other caches.
+# `read_rows` is the number of file segments listed: the filter on `cache_name` must leave out the other caches,
+# so every listed segment is also in the result.
 $CLICKHOUSE_CLIENT --query_id "${CLICKHOUSE_TEST_UNIQUE_NAME}_selected" -q "SELECT * FROM system.filesystem_cache WHERE cache_name = '$cache_name' FORMAT Null"
 $CLICKHOUSE_CLIENT --query_id "${CLICKHOUSE_TEST_UNIQUE_NAME}_none" -q "SELECT * FROM system.filesystem_cache WHERE cache_name = 'no_such_cache' FORMAT Null"
 
 $CLICKHOUSE_CLIENT -q "SYSTEM FLUSH LOGS query_log"
 $CLICKHOUSE_CLIENT -q "
-    SELECT $segments > 0, read_rows = $segments FROM system.query_log
+    SELECT read_rows > 0, read_rows = result_rows FROM system.query_log
     WHERE current_database = currentDatabase() AND query_id = '${CLICKHOUSE_TEST_UNIQUE_NAME}_selected' AND type = 'QueryFinish';
     SELECT read_rows FROM system.query_log
     WHERE current_database = currentDatabase() AND query_id = '${CLICKHOUSE_TEST_UNIQUE_NAME}_none' AND type = 'QueryFinish'"
