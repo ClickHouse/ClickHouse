@@ -37,6 +37,10 @@ SELECT JSONHas(explain, 1, 'fragments'), JSONExtractString(explain, 1, 'fallback
 FROM (EXPLAIN fragments = 1, json = 1 SELECT sum(test_function(number, 1)) FROM numbers(3) SETTINGS make_distributed_plan = 1);
 SELECT JSONHas(explain, 1, 'fragments'), replace(JSONExtractString(explain, 1, 'fallbackReason'), '${FUNC}', 'wasm_f')
 FROM (EXPLAIN fragments = 1, json = 1 SELECT sum(${FUNC}(toInt32(number), toInt32(1))) FROM numbers(3) SETTINGS make_distributed_plan = 1);
+SELECT JSONHas(explain, 1, 'fragments'), JSONExtractString(explain, 1, 'fallbackReason')
+FROM (EXPLAIN fragments = 1, json = 1 WITH x -> x + 1 AS test_function SELECT sum(arraySum(arrayMap(test_function, [number]))) FROM numbers(3) SETTINGS make_distributed_plan = 1);
+SELECT JSONHas(explain, 1, 'fragments'), JSONExtractString(explain, 1, 'fallbackReason')
+FROM (EXPLAIN fragments = 1, json = 1 SELECT sum(arraySum(arrayMap(test_function, [number], [toUInt64(1)]))) FROM numbers(3) SETTINGS make_distributed_plan = 1);
 SELECT sum(test_function(number, 1)) FROM numbers(3) SETTINGS make_distributed_plan = 1;
 SELECT sum(${FUNC}(toInt32(number), toInt32(1))) FROM numbers(3) SETTINGS make_distributed_plan = 1;
 
