@@ -47,6 +47,15 @@ WITH toUInt64(ignore(number)) AS z,
 SELECT b = same, b < same, b = shorter, b < shorter, b > shorter FROM numbers(2)
 SETTINGS ast_fuzzer_runs = 0;
 
+-- Elements of `Nothing` hold no data either.
+WITH toUInt64(ignore(number)) AS z,
+     arrayFlatten(replicate(arrayResize(CAST([] AS Array(Nothing)), 65537 + z), arrayWithConstant(65537 + z, tuple()))) AS a,
+     arrayFlatten(replicate(a, arrayWithConstant(641 + z, tuple()))) AS b,
+     arrayFlatten(replicate(a, arrayWithConstant(640 + 1 + z, tuple()))) AS same,
+     arrayFlatten(replicate(a, arrayWithConstant(640 + z, tuple()))) AS shorter
+SELECT min(length(b)), uniqExact(b), max(byteSize(b)), min(b = same), min(b > shorter) FROM numbers(2)
+SETTINGS ast_fuzzer_runs = 0;
+
 SELECT
     arrayResize(CAST([] AS Array(Nothing)), 5) = arrayResize(CAST([] AS Array(Nothing)), 5),
     arrayResize(CAST([] AS Array(Nothing)), 5) < arrayResize(CAST([] AS Array(Nothing)), 6),
