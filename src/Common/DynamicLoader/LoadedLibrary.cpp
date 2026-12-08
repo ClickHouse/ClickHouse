@@ -57,7 +57,11 @@ namespace
             int file_descriptor = ::open("/proc/self/cmdline", O_RDONLY | O_CLOEXEC);
             if (file_descriptor < 0)
                 throw ErrnoException(ErrorCodes::CANNOT_OPEN_FILE, "Cannot open /proc/self/cmdline");
-            SCOPE_EXIT({ ::close(file_descriptor); });
+            SCOPE_EXIT({
+                /// Opened read-only right above: a failing `close` can only mean a bug in this scope.
+                [[maybe_unused]] int err = ::close(file_descriptor);
+                chassert(!err);
+            });
 
             char buffer[4096];
             while (true)
@@ -82,7 +86,7 @@ namespace
             argv.push_back(nullptr);
         }
 
-        int argc() const { return static_cast<int>(argv.size() - 1); }
+        [[nodiscard]] int argc() const { return static_cast<int>(argv.size() - 1); }
     };
 
     ProcessArguments & processArguments()
