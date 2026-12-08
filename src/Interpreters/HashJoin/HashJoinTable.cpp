@@ -193,6 +193,16 @@ void HashJoinTable::freezeForProbing()
     std::visit([&](auto & maps_) { maps_.visit(key_type, finish_fill); }, maps);
 }
 
+void HashJoinTable::numberCells()
+{
+    auto number = []<typename Table>(const std::shared_ptr<Table> & table)
+    {
+        if (table)
+            table->computeBucketPrefix();
+    };
+    std::visit([&](auto & maps_) { maps_.visit(key_type, number); }, maps);
+}
+
 size_t HashJoinTable::bufferBytes() const
 {
     return std::visit([&](const auto & maps_) { return maps_.getTotalByteCountImpl(key_type); }, maps);

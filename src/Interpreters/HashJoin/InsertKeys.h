@@ -458,8 +458,6 @@ BuildResult HashJoinTable::insertTyped(
             result.all_values_unique &= part_result.all_values_unique;
             result.full |= part_result.full;
         }
-
-        result.max_fill_percent = std::max(result.max_fill_percent, slots.maxFillPercent(map, slot));
     };
 
     if (rows.selector.size())

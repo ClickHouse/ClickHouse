@@ -122,20 +122,8 @@ public:
         }
     }
 
-    /// Call under the lock of `slot`. The highest fill of the buckets of `slot`, in percent. A `PartitionedFixedHashTable` has
-    /// all its cells, so it reports 0.
-    template <typename Map>
-    [[nodiscard]] size_t maxFillPercent(const Map & map, size_t slot) const
-    {
-        size_t res = 0;
-        if constexpr (!is_partitioned_fixed_table<Map>)
-            for (size_t bucket = slot; bucket < Map::NUM_BUCKETS; bucket += slots.size())
-                res = std::max(res, map.impls[bucket].size() * 100 / map.impls[bucket].getBufferSizeInCells());
-        return res;
-    }
-
     /// Calls `f(slot)` under the lock of every slot that `per_slot` gives rows to. Slots are taken in whatever order they come
-    /// free. Inserts call it, and so do lookups that may run while other threads insert.
+    /// free.
     void forEachLocked(std::span<const ScatteredBlock::Selector> per_slot, absl::FunctionRef<void(size_t)> f) const
     {
         const size_t num_slots = slots.size();

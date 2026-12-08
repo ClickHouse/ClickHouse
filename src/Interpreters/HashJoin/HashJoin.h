@@ -144,8 +144,6 @@ struct BuildResult
     /// The insert stopped early: after the row whose new key filled its bucket to the limit, or before a row whose arena growth
     /// `reserve_arena` refused.
     bool full = false;
-    /// The highest fill of a bucket that the insert added to, in percent.
-    size_t max_fill_percent = 0;
 };
 
 /// What `addBlockToJoin` saves of the keys of a right block for its insert in a round, see `HashJoinTable::saveKeys`.
@@ -739,8 +737,8 @@ public:
         Initialized,
     };
 
-    /// The lists of one build stream. Its new blocks go to the end of `columns`, and the rounds erase the blocks they insert from it, see
-    /// `HashJoinBuildState::Stream::list_mutex`. `onBuildPhaseFinish` splices them into the lists of the first build stream.
+    /// The lists of one build stream. Its new blocks go to the end of `columns`, under shared `HashJoinBuildState::round_mutex`, and
+    /// the rounds erase the blocks they drop from it. `onBuildPhaseFinish` splices them into the lists of the first build stream.
     struct BuildStreamData
     {
         StoredBlocksList columns;
@@ -966,9 +964,9 @@ private:
     RoundResult closeRound(Round & round, bool stopped_externally = false);
     void endRound(Round & round);
 
-    /// A stream that does not wait for the end of a concurrent round only helps it, see `HashJoinRound::concurrent`.
-    bool runOrHelpEarlyRound(size_t stream, bool checked, bool wait_for_end);
-    void helpEarlyRound(size_t stream, bool wait_for_end);
+    /// Runs the early round that a block asked for, or helps the one that runs, and returns after its end.
+    bool runOrHelpEarlyRound(size_t stream, bool checked);
+    void helpEarlyRound(size_t stream);
     bool fitsWithoutRound(bool checked);
     void accountInsertedMapBytes(size_t bytes, bool buffers);
     void releaseUnconsumedReserves();
@@ -992,7 +990,6 @@ private:
         /// Whether anything that outlives the build phase points into the block.
         bool referenced = false;
         bool full = false;
-        size_t max_fill_percent = 0;
     };
     /// Inserts the rows of `stored_block` into the maps of clause `clause`. For a `RIGHT` or `FULL` join it keeps the null map and
     /// the not-joined map of the block in the lists of build stream `stream`, whose arena the insert allocates in.
@@ -1006,17 +1003,6 @@ private:
         size_t stream,
         const SavedKeys & saved_keys);
 
-    /// `prepared` is set if `prepareWaitingBlock` ran before the round lock, and is set here if needed.
-    void insertDirectlyOrWait(
-        StoredBlocksList & new_block,
-        const Block & block,
-        const Columns & key_columns,
-        const VectorWithMemoryTracking<WaitingKeySource> & key_sources,
-        std::optional<HashJoinPreparedBlock> & prepared,
-        JoinBuildContext context,
-        bool & refused,
-        bool checked,
-        bool shrunk);
     /// The spill check and the store of a block that `prepareWaitingBlock` prepared.
     void addWaitingBlock(
         StoredBlocksList & new_block,
@@ -1029,14 +1015,6 @@ private:
     std::optional<size_t> storedColumnPosition(const String & name) const;
     /// Whether `null_map` is the null map of a `Nullable` column of `stored`.
     static bool isStoredNullMap(const StoredBlock & stored, const IColumn * null_map);
-    /// Inserts a block without a round, for a join that drops blocks once its keys stopped, see `HashJoinBuildState::inserts_directly`.
-    void insertDirectly(
-        StoredBlocksList & new_block,
-        const Block & block,
-        const Columns & key_columns,
-        const VectorWithMemoryTracking<WaitingKeySource> & key_sources,
-        JoinBuildContext context,
-        bool & refused);
     /// The waiting block of `stored`: where its insert takes the key columns from, its null map, `ON` mask and saved keys,
     /// and their bytes. It reads only the block and the sketch of `stream`, so it needs no round lock. `key_columns` are the
     /// prepared key columns, with `OR` those of all clauses one after another.
@@ -1048,14 +1026,35 @@ private:
         size_t stream);
     /// Merges the sketches and publishes what the next round would reserve. Only one thread runs it at a time.
     void refreshEstimate();
+    /// Looks the keys of the rows of `selector`, a range, up in the tables with the key search of the probe, and returns how many
+    /// rows the insert would take with a key that the tables do not hold. Sets `(*new_key_rows)[row]` to whether `row` is such a
+    /// row, if given. `words` is a buffer for the match words. Only for a join that drops blocks, while no insert runs.
+    size_t findNewKeyRows(
+        const ColumnRawPtrs & key_columns,
+        ConstNullMapPtr null_map,
+        const JoinCommon::JoinMask & join_mask,
+        const ScatteredBlock::Selector & selector,
+        PaddedPODArray<UInt64> & words,
+        IColumn::Filter * new_key_rows) const;
     /// Drops a block whose keys are all in the table, unstored, as an insert would drop it, and returns whether it did. It never
     /// drops the block of a `RIGHT` or `FULL` join, whose insert keeps the rows with a `NULL` key or filtered out by `ON`.
     bool dropBlockWithoutNewKeys(
         const ColumnRawPtrs & key_columns,
         const ScatteredBlock::Selector & selector,
         ConstNullMapPtr null_map,
-        const JoinCommon::JoinMask & join_mask,
-        const SavedKeys & saved_keys);
+        const JoinCommon::JoinMask & join_mask);
+    /// Whether the join may run the known-key filter, see `HashJoinBuildState::known_key_filter`.
+    bool filtersKnownKeys() const;
+    /// Turns the known-key filter on or off for `rows` seen rows that brought `new_keys` new keys, while the tables hold
+    /// `table_share` of the keys seen.
+    void setKnownKeyFilter(size_t rows, size_t new_keys, double table_share);
+    /// The decision of the refresh, from the estimate `keys` of the sketches over `sketched_rows` rows.
+    void refreshKnownKeyFilter(size_t keys, size_t sketched_rows);
+    /// Drops the rows of `block` whose keys the tables hold, while the known-key filter is on for build stream `stream`.
+    /// `key_columns` are the prepared key columns of the block. Returns false if no row is left. Only for a join that drops
+    /// blocks, and not `RIGHT` or `FULL`.
+    bool dropRowsOfKnownKeys(Block & block, const Columns & key_columns, size_t stream);
+    void countRowsDroppedUnstored(size_t rows);
 
     /// The tables a round sizes for `keys` keys, and what it reserves.
     struct RoundPlan

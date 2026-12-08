@@ -1019,13 +1019,12 @@ bool HashJoin::tryAddBlockToJoin(const Block & source_block, JoinBuildContext co
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Join data was released");
     build_state->throwIfFailed();
 
-    const Block block = materializeColumnsFromRightBlock(source_block);
-    ScatteredBlock::Selector selector(block.rows());
+    Block block = materializeColumnsFromRightBlock(source_block);
 
     /// RowRef::row_no is UInt32 (not size_t) for hash table Cell memory efficiency.
     /// It's possible to split bigger blocks and insert them by parts here. But it would be a dead code.
-    if (unlikely(selector.size() > std::numeric_limits<decltype(RowRef::row_no)>::max()))
-        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Too many rows in right table block for HashJoin: {}", selector.size());
+    if (unlikely(block.rows() > std::numeric_limits<decltype(RowRef::row_no)>::max()))
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Too many rows in right table block for HashJoin: {}", block.rows());
 
     /** We do not allocate memory for stored blocks inside HashJoin, only for hash table.
       * In case when we have all the blocks allocated before the first `addBlockToJoin` call, will already be quite high.
@@ -1039,18 +1038,38 @@ bool HashJoin::tryAddBlockToJoin(const Block & source_block, JoinBuildContext co
     ColumnPtrMap all_key_columns(right_key_names.size());
     /// The key columns that a costly conversion made: the waiting block keeps their copies for the insert.
     NameSet converted_key_columns;
-    for (const auto & column_name : right_key_names)
+    auto prepare_key_columns = [&]
     {
-        const auto & column = block.getByName(column_name).column;
-        auto prepared_key_column = removeSpecialRepresentations(column->convertToFullColumnIfConst());
-        /// Keep the dictionary for the single-LowCardinality-column maps; their key getter needs it.
-        if (!isLowCardinalityType(keyType()))
-            prepared_key_column = prepared_key_column->convertToFullColumnIfLowCardinality();
-        if (prepared_key_column.get() != column.get())
-            converted_key_columns.insert(column_name);
-        /// Hash tables compare floating point keys bitwise, but `-0.` is equal to `0.`.
-        all_key_columns[column_name] = replaceNegativeZeros(prepared_key_column);
+        converted_key_columns.clear();
+        for (const auto & column_name : right_key_names)
+        {
+            const auto & column = block.getByName(column_name).column;
+            auto prepared_key_column = removeSpecialRepresentations(column->convertToFullColumnIfConst());
+            /// Keep the dictionary for the single-LowCardinality-column maps; their key getter needs it.
+            if (!isLowCardinalityType(keyType()))
+                prepared_key_column = prepared_key_column->convertToFullColumnIfLowCardinality();
+            if (prepared_key_column.get() != column.get())
+                converted_key_columns.insert(column_name);
+            /// Hash tables compare floating point keys bitwise, but `-0.` is equal to `0.`.
+            all_key_columns[column_name] = replaceNegativeZeros(prepared_key_column);
+        }
+    };
+    prepare_key_columns();
+
+    /// The next round would drop the rows whose keys the tables hold.
+    if (build_state->drops_blocks && !isRightOrFull(kind))
+    {
+        Columns key_columns;
+        for (const auto & name : table_join->getOnlyClause().key_names_right)
+            key_columns.push_back(all_key_columns.at(name));
+        const size_t rows = block.rows();
+        if (!dropRowsOfKnownKeys(block, key_columns, context.getStream()))
+            return true;
+        if (block.rows() != rows)
+            prepare_key_columns();
     }
+
+    ScatteredBlock::Selector selector(block.rows());
 
     if (strictness == JoinStrictness::Asof)
     {
@@ -1120,9 +1139,9 @@ bool HashJoin::tryAddBlockToJoin(const Block & source_block, JoinBuildContext co
             columns = block_to_save.getColumns();
 
         doDebugAsserts();
-        /// `addWaitingBlock` and `insertDirectly` register and count the block while this local list still owns it: `splice`
-        /// cannot throw, so the build stream's list, `data->allocated_size` and `data->rows_to_join` always describe the same
-        /// set of stored blocks. A list node keeps its address.
+        /// `addWaitingBlock` registers and counts the block while this local list still owns it: `splice` cannot throw, so the
+        /// build stream's list, `data->allocated_size` and `data->rows_to_join` always describe the same set of stored blocks. A
+        /// list node keeps its address.
         StoredBlocksList new_block;
         new_block.emplace_back(std::move(columns), std::move(selector), std::move(row_store));
 
@@ -1152,15 +1171,13 @@ bool HashJoin::tryAddBlockToJoin(const Block & source_block, JoinBuildContext co
         {
             chassert(!new_block.empty());
             if (state.early_round_busy.load(std::memory_order_acquire))
-                helpEarlyRound(stream, /*wait_for_end=*/false);
+                helpEarlyRound(stream);
 
             bool block_refused = false;
             bool need_round = false;
             uint64_t rounds_before = 0;
             /// Before the round lock, which a round that opens waits for.
-            std::optional<HashJoinPreparedBlock> prepared;
-            if (!state.inserts_directly.load(std::memory_order_relaxed))
-                prepared.emplace(prepareWaitingBlock(new_block.back(), block, key_columns, key_sources, stream));
+            HashJoinPreparedBlock prepared = prepareWaitingBlock(new_block.back(), block, key_columns, key_sources, stream);
             {
                 std::shared_lock round_lock(state.round_mutex);
                 state.throwIfFailed();
@@ -1170,14 +1187,14 @@ bool HashJoin::tryAddBlockToJoin(const Block & source_block, JoinBuildContext co
                     return true;
                 }
                 rounds_before = state.rounds_completed.load(std::memory_order_relaxed);
-                insertDirectlyOrWait(new_block, block, key_columns, key_sources, prepared, context, block_refused, checked, shrunk);
+                addWaitingBlock(new_block, prepared, context, block_refused, checked, shrunk);
                 need_round = state.round_wanted.load(std::memory_order_relaxed);
             }
 
             if (need_round || (block_refused && state.early_round_busy.load(std::memory_order_acquire)))
             {
                 /// A refused block comes again after the round.
-                const bool round_fit = runOrHelpEarlyRound(stream, checked, /*wait_for_end=*/block_refused);
+                const bool round_fit = runOrHelpEarlyRound(stream, checked);
                 if (block_refused && !round_fit)
                 {
                     refused = true;
@@ -1297,7 +1314,6 @@ HashJoin::ClauseInsertResult HashJoin::insertClause(
                 saved_keys);
             is_inserted = result.is_inserted;
             res.full = result.full;
-            res.max_fill_percent = result.max_fill_percent;
             if (!result.all_values_unique)
                 all_values_unique.store(false, std::memory_order_relaxed);
 
@@ -2054,7 +2070,6 @@ void HashJoin::releaseBuildState()
         stream.blocks.clear();
     }
     build_state->startWaiting();
-    build_state->inserts_directly.store(false, std::memory_order_relaxed);
     data->setBytes(data->waiting_size, 0);
     build_state->unconsumed_table_reserve.store(0, std::memory_order_relaxed);
     build_state->unconsumed_arena_reserve.store(0, std::memory_order_relaxed);

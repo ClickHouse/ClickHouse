@@ -4,6 +4,7 @@
 #include <Interpreters/HashJoin/JoinKeySketch.h>
 #include <Interpreters/JoinUtils.h>
 #include <Common/CacheLine.h>
+#include <Common/PODArray.h>
 #include <Common/SharedMutex.h>
 #include <Common/Stopwatch.h>
 
@@ -35,8 +36,6 @@ struct HashJoinWaitingBlock
     VectorWithMemoryTracking<size_t> clause_key_ends;
     VectorWithMemoryTracking<JoinCommon::JoinMask> clause_masks;
     SavedKeys saved_keys;
-    /// A direct insert stopped in this block at a full bucket. Keys in the tables point into it, so the round keeps it.
-    bool partly_inserted = false;
     /// The stored columns were copied to fit when the block was added, so a round that shrinks does not copy them again.
     bool shrunk = false;
     /// What all of the above allocates beyond the stored columns. It counts in `waiting_size` and `spill_budget`.
@@ -69,8 +68,10 @@ struct HashJoinBuildState
         /// its blocks after `joins_up_to`.
         std::atomic<bool> stopped{false};
         size_t joins_up_to = std::numeric_limits<size_t>::max();
-        /// Guards the list of the stream's stored blocks while a concurrent round erases from it, see `HashJoinRound::concurrent`.
-        std::mutex list_mutex;
+        /// The period of `known_key_filter` in which a block of this stream had more than half of its rows with new keys: the
+        /// stream stores its blocks whole until the next period. Only the stream touches it, and the match words of its lookups.
+        size_t known_key_filter_off = 0;
+        PaddedPODArray<UInt64> known_key_words;
 
         /// Block `block_no` of the stream is the last it joins, with a `break` limit reached.
         void stopAt(size_t block_no)
@@ -112,7 +113,7 @@ struct HashJoinBuildState
             std::rethrow_exception(failure);
     }
 
-    /// Shared while blocks are added. An early round holds it exclusively, a concurrent one only while it opens.
+    /// Shared while blocks are added, and held exclusively by an early round: only the rounds write the tables.
     SharedMutex round_mutex;
 
     /// Coordinates the build streams that help an active multi-worker early round.
@@ -120,8 +121,6 @@ struct HashJoinBuildState
     std::condition_variable early_cv;
     std::shared_ptr<HashJoinRound> active_early_round;
     std::atomic<bool> early_round_busy{false};
-    /// The busy round is concurrent: blocks are added while it ends, also after its blocks ran out. Guarded by `early_mutex`.
-    bool busy_round_concurrent = false;
     std::atomic<bool> early_round_overflowed{false};
     std::atomic<uint64_t> rounds_completed{0};
 
@@ -166,7 +165,7 @@ struct HashJoinBuildState
     /// `HashJoin::reserveArenaBytes`.
     std::atomic<size_t> unconsumed_arena_reserve{0};
     /// Whether the inserts reserve their arena growth before they make it: in a round that `checked` the spill budget. Set when
-    /// a round opens, and kept for the direct inserts after it.
+    /// a round opens.
     std::atomic<bool> arena_checked{false};
     /// Cell-indexed `used_flags` bytes already included in `maps_budget_bytes`.
     size_t cell_flags_reserved = 0;
@@ -183,18 +182,28 @@ struct HashJoinBuildState
     bool limit_stops_each_stream = false;
     /// Set by `addBlockToJoin` when an early round should insert the waiting blocks, and cleared by the round.
     std::atomic<bool> round_wanted{false};
-    /// The rows of the blocks that rounds and direct inserts took, kept or dropped, and of the blocks dropped unstored.
+    /// The rows of the blocks that rounds took, kept or dropped, and the rows dropped unstored.
     std::atomic<size_t> rows_taken{0};
 
-    /// After an early round that dropped at least 15 of every 16 of its rows, each block of a join that drops blocks goes
-    /// straight into the tables. A block that fills a bucket above `direct_insert_max_fill_percent` ends it: the blocks
-    /// after it wait again, and the next round sizes the tables again.
-    static constexpr size_t direct_insert_max_fill_percent = 60;
-    std::atomic<bool> inserts_directly{false};
-    /// The sketches do not count the keys that the direct inserts added. A round adds them up under the exclusive lock:
-    /// `direct_keys` are those added before the latest round, and the tables held `keys_after_round` after it.
-    size_t direct_keys = 0;
-    std::atomic<size_t> keys_after_round{0};
+    /// The known-key filter: while it is on, a build stream drops the rows of a block whose keys the tables hold before it stores
+    /// the block, as the next round would drop them. It is on while at least half of the arriving rows are expected to have
+    /// such keys. A round decides from the new keys it inserted, and each refresh from the sketch. 0 when it is off, else the
+    /// number of the period since it came on, see `Stream::known_key_filter_off`.
+    std::atomic<size_t> known_key_filter{0};
+    size_t known_key_filter_periods = 0;
+    /// The rows dropped unstored, which the sketches did not take.
+    std::atomic<size_t> rows_dropped_unstored{0};
+    /// The estimated keys and the rows seen, the rows dropped unstored included, at the last decision of the refresh, and the
+    /// keys of the tables and `rows_taken` at the end of the last round. Only the refresh and the rounds touch them.
+    struct SeenKeys
+    {
+        size_t keys = 0;
+        size_t rows = 0;
+    };
+    SeenKeys known_key_window;
+    bool known_key_window_started = false;
+    SeenKeys known_key_round;
+
     /// An early round that dropped no block turns the keys-stopped test off for the rest of the build.
     std::atomic<bool> keys_stopped_test_off{false};
     /// A round reached a `break` limit.
@@ -260,9 +269,6 @@ struct HashJoinRound
     bool checks_limits = false;
     bool checked = false;
     bool keys_stopped = false;
-    /// Opened by the keys-stopped test with the direct inserts on: its inserts and its close run under shared
-    /// `round_mutex`, while the streams go on.
-    bool concurrent = false;
     bool last = false;
     bool closed = false;
     bool shrinks = false;

@@ -198,8 +198,8 @@ struct LowCardinalityKeyGetterForJoin
 ///   `skip[i] != 0` may be left unset.
 /// `getKeyHolder` builds the key of a row, or reads keys built ahead:
 /// - after `buildAllKeys` or `usePrebuiltKeys`, the keys of the rows that the selector of a block lists. The slot scatter
-///   of a parallel build, `HashJoinTable::saveKeys` and `HashJoinTable::hasNewKeys` call `buildAllKeys`. The slot inserts
-///   pass the keys that the scatter or `saveKeys` built to `usePrebuiltKeys`;
+///   of a parallel build and `HashJoinTable::saveKeys` call `buildAllKeys`. The slot inserts pass the keys that the scatter
+///   or `saveKeys` built to `usePrebuiltKeys`;
 /// - after `prepareRange`, the keys of a continuous range of rows, built 256 rows at a time when a read goes past the
 ///   built ones. Each insert of the build and each key search of the probe prepares its rows before it creates its
 ///   prefetcher, so each key is built once for both the prefetch and the lookup: a range with `prepareRange`, a row list
