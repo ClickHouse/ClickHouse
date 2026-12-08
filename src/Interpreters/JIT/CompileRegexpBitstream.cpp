@@ -181,6 +181,15 @@ private:
 
     llvm::Value * splat(uint8_t c) { return b.CreateVectorSplat(BLOCK_BYTES, b.getInt8(c)); }
 
+    /// A mask of the bytes of a block as a stream, byte `i` at bit `i`, which a `bitcast` gives only on a little-endian target.
+    llvm::Value * maskBits(llvm::Value * mask)
+    {
+        llvm::Value * bits = b.CreateBitCast(mask, b.getInt64Ty());
+        if (module.getDataLayout().isBigEndian())
+            bits = b.CreateUnaryIntrinsic(llvm::Intrinsic::bitreverse, bits);
+        return bits;
+    }
+
     llvm::Value * bytesAt(uint8_t shift)
     {
         auto & loaded = shifted_bytes[shift];
@@ -200,7 +209,7 @@ private:
             return;
 
         auto * i64 = b.getInt64Ty();
-        llvm::Value * pending = b.CreateBitCast(b.CreateICmpSLT(bytesAt(0), splat(0)), i64);
+        llvm::Value * pending = maskBits(b.CreateICmpSLT(bytesAt(0), splat(0)));
         for (StreamId id : program.non_ascii)
             if (hasCarry(program.ops[id]))
                 pending = b.CreateOr(pending, carry_in[program.ops[id].carry_slot]);
@@ -264,7 +273,7 @@ private:
             mask = mask ? b.CreateOr(mask, in_range) : in_range;
         }
 
-        llvm::Value * bits = b.CreateBitCast(mask, b.getInt64Ty());
+        llvm::Value * bits = maskBits(mask);
         return use_complement ? b.CreateNot(bits) : bits;
     }
 
