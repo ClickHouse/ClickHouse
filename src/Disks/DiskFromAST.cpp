@@ -648,7 +648,7 @@ std::optional<AccessTypeObjects::Source> getSourceOfObjectStorage(ObjectStorageT
             return AccessTypeObjects::Source::S3;
         case ObjectStorageType::None:
         case ObjectStorageType::Local:
-        /// Node-local filesystem cache segments: no external source.
+        /// Keeps its data in a local filesystem cache, there is no remote source.
         case ObjectStorageType::BorrowFromCache:
         case ObjectStorageType::Max:
             break;
