@@ -16,8 +16,10 @@ endif()
 if (TARGET ch_contrib::hivemetastore)
     set(USE_HIVE 1)
 endif()
-if (TARGET ch_contrib::rdkafka)
-    set(USE_RDKAFKA 1)
+# The Kafka client is implemented in `src/Storages/Kafka/Clients` and does not need third-party libraries of its own.
+option(ENABLE_KAFKA "Enable the Kafka table engines" ${ENABLE_LIBRARIES})
+if (ENABLE_KAFKA)
+    set(USE_KAFKA 1)
 endif()
 # The Pulsar client is implemented in `src/Storages/Pulsar/Client` on top of protobuf and the compression libraries.
 if (TARGET ch_contrib::protobuf AND TARGET ch_contrib::snappy)
