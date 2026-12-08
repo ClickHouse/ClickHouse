@@ -68,9 +68,10 @@ Ok.
 
 ## Querying over HTTP/HTTPS {#querying}
 
-To query over HTTP/HTTPS there are three options:
+To query over HTTP/HTTPS there are four options:
 - send the request as a URL 'query' parameter
 - using the POST method.
+- using the `QUERY` method ([RFC 10008](https://www.rfc-editor.org/rfc/rfc10008)): like POST, but always readonly.
 - Send the beginning of the query in the 'query' parameter, and the rest using POST
 
 <Note>
@@ -80,7 +81,7 @@ The size of the URL is limited to 1 MiB by default, this can be changed with the
 If successful, you receive the 200 response code and the result in the response body.
 If an error occurs, you receive the 500 response code and an error description text in the response body.
 
-Requests using GET are 'readonly'. This means that for queries that modify data, you can only use the POST method. 
+Requests using GET or QUERY are 'readonly'. This means that for queries that modify data, you can only use the POST method. 
 You can send the query itself either in the POST body or in the URL parameter. Let's look at some examples.
 
 In the example below curl is used to send the query `SELECT 1`. Note the use of URL encoding for the space: `%20`.
@@ -148,6 +149,14 @@ $ echo 'ECT 1' | curl 'http://localhost:8123/?query=SEL' --data-binary @-
 Code: 59, e.displayText() = DB::Exception: Syntax error: failed at position 0: SEL
 ECT 1
 , expected One of: SHOW TABLES, SHOW DATABASES, SELECT, INSERT, CREATE, ATTACH, RENAME, DROP, DETACH, USE, SET, OPTIMIZE., e.what() = DB::Exception
+```
+
+The `QUERY` method sends the query in the request body, as POST does, but is always 'readonly', as GET is.
+As with GET, 'readonly' does not block session changes when `session_id` is used (`SET`, `USE`, temporary tables).
+As with POST, the request's `Content-Type` is not checked.
+
+```bash title="command"
+curl -X QUERY 'http://localhost:8123/' --data-binary 'SELECT 1'
 ```
 
 By default, data is returned in the [`TabSeparated`](/reference/formats/TabSeparated/TabSeparated) format.
