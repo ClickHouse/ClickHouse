@@ -203,12 +203,21 @@ def test_recompute_coalesced_on_watch_backlog(started_cluster):
         # Its watch event reaches node2 after the ones of the DROP, so seeing it there means they were all applied.
         node1.query("ALTER ROLE coalescing_marker SETTINGS max_threads = 7")
 
-    node2.query_with_retry(
+    marker = node2.query_with_retry(
         "SELECT value FROM system.settings_profile_elements "
         "WHERE role_name = 'coalescing_marker' AND setting_name = 'max_threads'",
         check_callback=lambda r: r.strip() == "7",
     )
-    # Its synchronous sendNotifications() also delivers what the watching thread applied but has not sent yet.
+    assert marker.strip() == "7", "node2 did not apply the watch events"
+    # Nothing else sends notifications on node2 here, so this re-mix shows that the watching thread sent the changes.
+    recalculations = node2.query_with_retry(
+        "SELECT value FROM system.events WHERE event = 'RowPolicyCacheRecalculations'",
+        check_callback=lambda r: int(r.strip() or 0) > baseline,
+    )
+    assert (
+        int(recalculations.strip() or 0) > baseline
+    ), "node2's watching thread sent no notifications"
+    # Waits for a send still in progress and delivers what is left unsent, so a second batch is counted too.
     node2.query("SYSTEM RELOAD USERS")
 
     delta = get_row_policy_recalculations(node2) - baseline
