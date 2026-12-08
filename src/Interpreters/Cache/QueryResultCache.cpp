@@ -684,8 +684,8 @@ std::optional<size_t> getPosition(const ASTLiteral & literal, size_t size)
 }
 
 /// Sorts the SELECT list of a top-level `SELECT` by element hashes and renumbers positional arguments to match. Returns the position
-/// in the query of each element of the sorted list, or an empty vector if the order is kept.
-VectorWithMemoryTracking<size_t> sortSelectList(ASTPtr & ast, const Settings & settings)
+/// in the query of each element of the sorted list (empty if it is the order of the query), or `std::nullopt` if the order is kept.
+std::optional<VectorWithMemoryTracking<size_t>> sortSelectList(ASTPtr & ast, const Settings & settings)
 {
     auto * select = ast->as<ASTSelectQuery>();
     if (const auto * select_with_union = ast->as<ASTSelectWithUnionQuery>();
@@ -758,7 +758,7 @@ VectorWithMemoryTracking<size_t> sortSelectList(ASTPtr & ast, const Settings & s
         literal->value = Field(static_cast<UInt64>(sorted_position[position] + 1));
 
     if (std::ranges::is_sorted(order))
-        return {};
+        return VectorWithMemoryTracking<size_t>{};
 
     ASTs sorted_elements;
     sorted_elements.reserve(size);
@@ -811,7 +811,9 @@ QueryResultCache::Key toEntryOrder(const QueryResultCache::Key & key)
 /// When `pre_cleaned` is true, the caller has already cloned the AST (and, for a subquery, stripped the planner table
 /// aliases with `removeTableAliases`). Skip both steps to avoid mutating the original AST or running
 /// `removeTableAliases` twice (which would over-strip chains like `__table1.__table2.x` -> `x`).
-IASTHash calculateASTHash(ASTPtr ast, const String & current_database, const Settings & settings, const bool is_subquery, const bool pre_cleaned = false)
+IASTHash calculateASTHash(
+    ASTPtr ast, const String & current_database, const Settings & settings, const bool is_subquery, const bool pre_cleaned = false,
+    const bool is_select_list_sorted = false)
 {
     if (!pre_cleaned)
     {
@@ -824,6 +826,11 @@ IASTHash calculateASTHash(ASTPtr ast, const String & current_database, const Set
     /// Hash the AST, we must consider aliases (issue #56258)
     SipHash hash;
     ast->updateTreeHash(hash, /*ignore_aliases=*/ false);
+
+    /// Whether the order of the SELECT list is kept can depend on the existing SQL user-defined functions, so a sorted list must not get
+    /// the key of an equal list whose order was kept.
+    if (is_select_list_sorted)
+        hash.update("sorted SELECT list");
 
     /// Also hash the database specified via SQL `USE db`, otherwise identifiers in same query (AST) may mean different columns in different
     /// tables (issue #64136)
@@ -887,8 +894,9 @@ std::tuple<IASTHash, String, VectorWithMemoryTracking<size_t>> calculateASTHashA
     }
     auto cleaned = ast->clone();
     auto result_column_order = sortSelectList(cleaned, settings);
-    auto hash = calculateASTHash(cleaned, current_database, settings, is_subquery, /*pre_cleaned=*/ true);
-    return {hash, queryStringFromAST(ast), std::move(result_column_order)};
+    auto hash = calculateASTHash(
+        cleaned, current_database, settings, is_subquery, /*pre_cleaned=*/ true, /*is_select_list_sorted=*/ result_column_order.has_value());
+    return {hash, queryStringFromAST(ast), std::move(result_column_order).value_or(VectorWithMemoryTracking<size_t>{})};
 }
 
 }
