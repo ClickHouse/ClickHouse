@@ -4,8 +4,6 @@
 #include <Formats/FormatFactory.h>
 #include <Formats/EscapingRuleUtils.h>
 #include <DataTypes/Serializations/SerializationNullable.h>
-#include <DataTypes/DataTypeLowCardinality.h>
-#include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeVariant.h>
 #include <DataTypes/transformTypesRecursively.h>
@@ -251,7 +249,7 @@ TSKVSchemaReader::TSKVSchemaReader(ReadBuffer & in_, const FormatSettings & form
 {
 }
 
-/// IP readers inside arrays, tuples, maps and variants do not decode escapes either, so nested IP types become String.
+/// Replaces IP types with String, including the ones nested in arrays, tuples, maps and variants.
 static DataTypePtr replaceIPTypesWithString(const DataTypePtr & type)
 {
     DataTypes types{type};
@@ -365,7 +363,7 @@ void TSKVSchemaReader::transformTypesIfNeeded(DataTypePtr & type, DataTypePtr & 
         new_type = std::move(types[1]);
     }
 
-    ISchemaReader::transformTypesIfNeeded(type, new_type);
+    transformInferredTypesByEscapingRuleIfNeeded(type, new_type, format_settings, FormatSettings::EscapingRule::Escaped);
 }
 
 NamesAndTypesList TSKVSchemaReader::readRowAndGetNamesAndDataTypes(bool & eof)
@@ -399,24 +397,13 @@ NamesAndTypesList TSKVSchemaReader::readRowAndGetNamesAndDataTypes(bool & eof)
         String name = String(name_ref);
         if (has_value)
         {
-            const size_t bytes_before = in.count();
-            readEscapedString(value, in);
-            /// This reader decodes escape sequences while the value path parses the original bytes, so a
-            /// field whose escapes were decoded must not infer a number or an IP address: their readers would
-            /// stop at the backslash. A decoded escape always changes the byte count, and the one escape branch
-            /// that does not keeps the backslash in the value, which never infers either.
-            const bool had_escape = (in.count() - bytes_before) != value.size();
+            /// The value path parses the original bytes, so inference must see the field undecoded.
+            readTSVField(value, in);
             if (format_settings.skip_duplicated_fields && !row_field_names.insert(name).second)
                 continue;
 
-            auto type = tryInferDataTypeByEscapingRule(value, format_settings, FormatSettings::EscapingRule::Escaped);
-            const auto inferred = type ? removeNullable(recursiveRemoveLowCardinality(type)) : nullptr;
-            if (had_escape && inferred && (isNumber(inferred) || isIPv4(inferred) || isIPv6(inferred)))
-                type = std::make_shared<DataTypeString>();
-            else if (had_escape && type)
-                type = replaceIPTypesWithString(type);
-
-            names_and_types.emplace_back(std::move(name), std::move(type));
+            names_and_types.emplace_back(
+                std::move(name), tryInferDataTypeByEscapingRule(value, format_settings, FormatSettings::EscapingRule::Escaped));
         }
         else
         {

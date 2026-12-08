@@ -1,24 +1,18 @@
 #include <Compression/CompressionCodecZXC.h>
+#include <Compression/CodecContextPools.h>
 #include <Compression/CompressionInfo.h>
 #include <Compression/CompressionFactory.h>
 #include <Compression/registerCompressionCodecs.h>
-#include <Common/CurrentMemoryTracker.h>
 #include <Common/LockMemoryExceptionInThread.h>
-#include <Common/MemoryTracker.h>
-#include <Common/MemoryTrackerBlockerInThread.h>
-#include <Common/PerCPU.h>
 #include <Common/ServerOwnedMemory.h>
-#include <Common/getNumberOfCPUCoresToUse.h>
 #include <Common/memory.h>
 #include <base/unit.h>
 #include <Parsers/IAST.h>
 #include <Parsers/ASTLiteral.h>
 
 #include <algorithm>
-#include <atomic>
 #include <bit>
 #include <memory>
-#include <mutex>
 #include <new>
 
 #include <zxc.h>
@@ -38,7 +32,7 @@ namespace
 {
 
 /// zxc contexts are carved in workspaces allocated here (static context API) instead of per call,
-/// and idle ones are pooled process-wide.
+/// and idle ones are pooled process-wide, see `CodecContextPools`.
 
 constexpr std::align_val_t workspace_alignment{64}; /// zxc requires a cache-line aligned workspace.
 
@@ -87,7 +81,15 @@ class Workspace
 {
 public:
     explicit Workspace(size_t size_) : size(size_), data(::operator new(size_, workspace_alignment)) {}
-    ~Workspace() { ::operator delete(data, size, workspace_alignment); }
+    ~Workspace()
+    {
+#if defined(__cpp_sized_deallocation)
+        ::operator delete(data, size, workspace_alignment);
+#else
+        /// Windows has no sized `operator delete`, see `AllocationInterceptors.cpp`.
+        ::operator delete(data, workspace_alignment);
+#endif
+    }
 
     Workspace(const Workspace &) = delete;
     Workspace & operator=(const Workspace &) = delete;
@@ -107,6 +109,7 @@ struct CompressionContext
     /// From `ZXC_LEVEL_DENSITY`, a level needs the optimal-parser scratch that lower levels do not carve,
     /// so the two tiers are pooled apart. Levels within a tier share the same workspace.
     static constexpr size_t num_pool_indices = num_pooled_block_sizes * 2;
+    static constexpr size_t max_pooled_size = max_pooled_workspace;
     static size_t poolIndexFor(size_t block_size, int level) { return blockSizeIndex(block_size) * 2 + (level >= ZXC_LEVEL_DENSITY); }
 
     CompressionContext(size_t block_size_, int level_)
@@ -122,6 +125,7 @@ struct CompressionContext
     }
 
     [[nodiscard]] size_t poolIndex() const { return poolIndexFor(block_size, carved_level); }
+    [[nodiscard]] bool canBePooled() const { return isPooledBlockSize(block_size) && workspace.bytes() <= max_pooled_size; }
     [[nodiscard]] Int64 trackedSize() const { return ::Memory::getActualAllocationSize(sizeof(*this)) + workspace.trackedSize(); }
 
     const size_t block_size;
@@ -137,6 +141,7 @@ struct CompressionContext
 struct DecompressionContext
 {
     static constexpr size_t num_pool_indices = num_pooled_block_sizes;
+    static constexpr size_t max_pooled_size = max_pooled_workspace;
     static size_t poolIndexFor(size_t block_size) { return blockSizeIndex(block_size); }
 
     explicit DecompressionContext(size_t block_size_)
@@ -149,6 +154,7 @@ struct DecompressionContext
     }
 
     [[nodiscard]] size_t poolIndex() const { return poolIndexFor(block_size); }
+    [[nodiscard]] bool canBePooled() const { return isPooledBlockSize(block_size) && workspace.bytes() <= max_pooled_size; }
     [[nodiscard]] Int64 trackedSize() const { return ::Memory::getActualAllocationSize(sizeof(*this)) + workspace.trackedSize(); }
 
     const size_t block_size;
@@ -158,141 +164,6 @@ struct DecompressionContext
     /// Next idle context in the same pool.
     DecompressionContext * next = nullptr;
 };
-
-/// Server-owned pools of idle contexts: one per CPU for each pool index. Idle contexts take at most two maximal pooled
-/// workspaces per usable core in all. Pools are intrusive lists, so that returning a context never allocates.
-template <typename Context>
-class ContextPools
-{
-public:
-    /// An idle context from the pool of the current CPU, or else of another CPU (threads roam over CPUs), or nullptr.
-    static std::unique_ptr<Context> take(size_t index)
-    {
-        auto & state = getState();
-        auto & of_index = state.of_index[index];
-        const size_t num_cpus = numCPUs();
-        const size_t current = currentCPU();
-        for (size_t i = 0; i < num_cpus && of_index.num_idle.load(std::memory_order_relaxed) > 0; ++i)
-        {
-            auto & pool = of_index.pools[(current + i) % num_cpus];
-            Context * context = nullptr;
-            {
-                std::lock_guard lock(pool.mutex);
-                context = pool.head;
-                if (context)
-                {
-                    pool.head = context->next;
-                    --of_index.num_idle;
-                }
-            }
-            if (context)
-            {
-                context->next = nullptr;
-                state.idle_bytes.fetch_sub(context->trackedSize(), std::memory_order_relaxed);
-                return std::unique_ptr<Context>(context);
-            }
-        }
-        return nullptr;
-    }
-
-    /// Moves `context` into the pool of the current CPU, unless it is too large or does not fit in the budget:
-    /// then it stays with the caller and false is returned.
-    static bool tryPut(std::unique_ptr<Context> & context)
-    {
-        if (!isPooledBlockSize(context->block_size) || context->workspace.bytes() > max_pooled_workspace)
-            return false;
-
-        auto & state = getState();
-        const size_t index = context->poolIndex();
-        auto & of_index = state.of_index[index];
-        const Int64 size = context->trackedSize();
-        while (!tryReserve(state, size))
-        {
-            /// The budget is held by contexts of other pool indices only: the workload has changed, so make room for this one.
-            if (of_index.num_idle.load(std::memory_order_relaxed) > 0 || !evictOther(index))
-                return false;
-        }
-
-        auto & pool = of_index.pools[currentCPU()];
-        std::lock_guard lock(pool.mutex);
-        context->next = pool.head;
-        pool.head = context.release();
-        ++of_index.num_idle;
-        return true;
-    }
-
-private:
-    struct Pool
-    {
-        std::mutex mutex;
-        Context * head = nullptr;
-    };
-
-    struct PoolsOfIndex
-    {
-        std::atomic<size_t> num_idle = 0;
-        std::unique_ptr<Pool[]> pools;
-    };
-
-    struct State
-    {
-        PoolsOfIndex of_index[Context::num_pool_indices];
-        std::atomic<Int64> idle_bytes = 0;
-    };
-
-    static size_t numCPUs()
-    {
-        static const size_t num_cpus = PerCPU::getNumPossibleCPUs();
-        return num_cpus;
-    }
-
-    static size_t currentCPU() { return static_cast<size_t>(PerCPU::getCurrentCPU()) % numCPUs(); }
-
-    static State & getState()
-    {
-        static State * state = []
-        {
-            ServerOwnedMemoryScope server_owned;
-            auto * res = new State;
-            for (auto & of_index : res->of_index)
-                of_index.pools = std::make_unique<Pool[]>(numCPUs());
-            return res;
-        }();
-        return *state;
-    }
-
-    static bool tryReserve(State & state, Int64 size)
-    {
-        const Int64 budget = 2 * static_cast<Int64>(getNumberOfCPUCoresToUse()) * static_cast<Int64>(max_pooled_workspace);
-        if (state.idle_bytes.fetch_add(size, std::memory_order_relaxed) + size <= budget)
-            return true;
-        state.idle_bytes.fetch_sub(size, std::memory_order_relaxed);
-        return false;
-    }
-
-    /// Frees an idle context of another pool index; false if there is none.
-    static bool evictOther(size_t index)
-    {
-        for (size_t i = 1; i < Context::num_pool_indices; ++i)
-        {
-            if (auto victim = take((index + i) % Context::num_pool_indices))
-            {
-                ServerOwnedMemoryScope server_owned;
-                victim.reset();
-                return true;
-            }
-        }
-        return false;
-    }
-};
-
-/// Moves the charge of a pooled context between the global tracker and the query.
-void chargeQuery(Int64 bytes)
-{
-    std::ignore = bytes > 0 ? CurrentMemoryTracker::allocNoThrow(bytes) : CurrentMemoryTracker::free(-bytes);
-    MemoryTrackerBlockerInThread blocker(VariableContext::Global);
-    total_memory_tracker.adjustWithUntrackedMemory(-bytes);
-}
 
 }
 
@@ -321,14 +192,14 @@ UInt32 CompressionCodecZXC::getAdditionalSizeAtTheEndOfBuffer() const
 
 UInt32 CompressionCodecZXC::doCompressData(const char * source, UInt32 source_size, char * dest) const
 {
-    using Pools = ContextPools<CompressionContext>;
+    using Pools = CodecContextPools<CompressionContext>;
     /// Returning a context to its pool must not throw `MEMORY_LIMIT_EXCEEDED`.
     LockMemoryExceptionInThread lock(VariableContext::Global);
 
     const size_t block_size = blockSizeFor(source_size);
     auto context = Pools::take(CompressionContext::poolIndexFor(block_size, level));
     if (context)
-        chargeQuery(context->trackedSize());
+        chargeQueryForPooledContext(context->trackedSize());
     else
         context = std::make_unique<CompressionContext>(block_size, level);
 
@@ -346,7 +217,7 @@ UInt32 CompressionCodecZXC::doCompressData(const char * source, UInt32 source_si
     /// Release the context before throwing. A pooled context is no longer charged to the query.
     const Int64 context_size = context->trackedSize();
     if (Pools::tryPut(context))
-        chargeQuery(-context_size);
+        chargeQueryForPooledContext(-context_size);
     else
         context.reset();
 
@@ -359,7 +230,7 @@ UInt32 CompressionCodecZXC::doCompressData(const char * source, UInt32 source_si
 
 UInt32 CompressionCodecZXC::doDecompressData(const char * source, UInt32 source_size, char * dest, UInt32 uncompressed_size) const
 {
-    using Pools = ContextPools<DecompressionContext>;
+    using Pools = CodecContextPools<DecompressionContext>;
     LockMemoryExceptionInThread lock(VariableContext::Global);
 
     /// A static context accepts only its own block size.

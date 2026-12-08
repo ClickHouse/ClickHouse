@@ -36,18 +36,21 @@ namespace DB::MinLZ::SIMDBlock
 namespace
 {
 
-/// A hash table of 2^`TABLE_BITS` positions, zeroed. The memory is allocated for one block.
+/// A hash table of 2^`TABLE_BITS` positions, zeroed. It is in the scratch memory of the encoder.
 template <typename Position, UInt32 TABLE_BITS>
 class PositionTable
 {
 public:
     static constexpr UInt32 BITS = TABLE_BITS;
+    /// The size of the memory of the table. A table that follows it in the same piece of memory is aligned.
+    static constexpr size_t BYTES = sizeof(Position) << BITS;
+    static_assert(BYTES % alignof(UInt64) == 0);
 
-    PositionTable()
-        : memory(size_t(1) << BITS)
-        , entries(memory.data())
+    /// `memory` is `BYTES` bytes that are aligned for a position.
+    explicit PositionTable(UInt8 * memory)
+        : entries(reinterpret_cast<Position *>(memory))
     {
-        memset(entries, 0, sizeof(Position) << BITS);
+        memset(memory, 0, BYTES);
     }
 
     /// How many steps ahead the level 7 asks for its entries (see `prefetchEntries`). Measured: 8 steps are
@@ -59,7 +62,6 @@ public:
     ALWAYS_INLINE void prefetch(size_t hash) const { __builtin_prefetch(entries + hash, 1); }
 
 private:
-    PODArray<Position> memory;
     Position * const entries;
 };
 
@@ -76,13 +78,18 @@ public:
     /// The entries that a small block sets stay in the cache, so a shorter distance measures better here.
     static constexpr size_t PREFETCH_DISTANCE = 8;
 
-    SparsePositionTable()
-        : memory(size_t(1) << BITS)
-        , is_set_memory(size_t(1) << (BITS - 6))
-        , entries(memory.data())
-        , is_set(is_set_memory.data())
+    /// The size of the memory of the table: the entries, then a bit for every entry.
+    static constexpr size_t ENTRIES_BYTES = sizeof(Position) << BITS;
+    static constexpr size_t IS_SET_BYTES = sizeof(UInt64) << (BITS - 6);
+    static constexpr size_t BYTES = ENTRIES_BYTES + IS_SET_BYTES;
+    static_assert(ENTRIES_BYTES % alignof(UInt64) == 0);
+
+    /// `memory` is `BYTES` bytes that are aligned for `UInt64`.
+    explicit SparsePositionTable(UInt8 * memory)
+        : entries(reinterpret_cast<Position *>(memory))
+        , is_set(reinterpret_cast<UInt64 *>(memory + ENTRIES_BYTES))
     {
-        memset(is_set, 0, sizeof(UInt64) << (BITS - 6));
+        memset(memory + ENTRIES_BYTES, 0, IS_SET_BYTES);
     }
 
     [[nodiscard]] ALWAYS_INLINE Position get(size_t hash) const
@@ -101,8 +108,6 @@ public:
     ALWAYS_INLINE void prefetch(size_t hash) const { __builtin_prefetch(entries + hash, 1); }
 
 private:
-    PODArray<Position> memory;
-    PODArray<UInt64> is_set_memory;
     Position * const entries;
     UInt64 * const is_set;
 };
@@ -383,7 +388,7 @@ ALWAYS_INLINE size_t searchFast(Operations & operations, Table & table)
 template <typename Table>
 NO_INLINE void parseFastWithTable(Encoder & encoder)
 {
-    Table table;
+    Table table(encoder.scratch.get(Scratch::TABLES, Table::BYTES));
     Operations operations(encoder);
     operations.finish(searchFast(operations, table));
 }
@@ -498,7 +503,7 @@ ALWAYS_INLINE size_t searchBlock(Operations & operations, Table & table)
 template <typename Table>
 NO_INLINE void parseBlockWithTable(Encoder & encoder)
 {
-    Table table;
+    Table table(encoder.scratch.get(Scratch::TABLES, Table::BYTES));
     Operations operations(encoder);
     operations.finish(searchBlock(operations, table));
 }
@@ -673,8 +678,10 @@ ALWAYS_INLINE size_t searchBetter(Operations & operations, LongTable & long_tabl
 template <typename LongTable, typename ShortTable>
 NO_INLINE void parseBetterWithTables(Encoder & encoder)
 {
-    LongTable long_table;
-    ShortTable short_table;
+    /// Both tables in one piece of the scratch memory.
+    UInt8 * const tables = encoder.scratch.get(Scratch::TABLES, LongTable::BYTES + ShortTable::BYTES);
+    LongTable long_table(tables);
+    ShortTable short_table(tables + LongTable::BYTES);
     Operations operations(encoder);
     operations.finish(searchBetter(operations, long_table, short_table));
 }
@@ -983,8 +990,10 @@ ALWAYS_INLINE void searchBest(Encoder & encoder, BestMatchFinder & finder, LongT
 template <typename LongTable, typename ShortTable>
 NO_INLINE void parseBestWithTables(Encoder & encoder)
 {
-    LongTable long_table;
-    ShortTable short_table;
+    /// Both tables in one piece of the scratch memory.
+    UInt8 * const tables = encoder.scratch.get(Scratch::TABLES, LongTable::BYTES + ShortTable::BYTES);
+    LongTable long_table(tables);
+    ShortTable short_table(tables + LongTable::BYTES);
     const UInt8 * const src = encoder.src;
     const size_t size = encoder.size;
 
