@@ -305,13 +305,7 @@ Recomendamos excluir a tabela do motor Kafka e recriá-la com as novas configura
   ##### Depuração de problemas {#debugging-issues}
 </div>
 
-Erros como falhas de autenticação não são reportados nas respostas aos comandos DDL do motor Kafka. Para diagnosticar esses problemas, recomendamos usar o principal arquivo de log do ClickHouse, clickhouse-server.err.log. Também é possível habilitar logs de rastreamento adicionais para a biblioteca cliente Kafka subjacente [librdkafka](https://github.com/edenhill/librdkafka) por meio da configuração.
-
-```xml
-<kafka>
-   <debug>all</debug>
-</kafka>
-```
+Erros como falhas de autenticação não são reportados nas respostas aos comandos DDL do motor Kafka. Para diagnosticar esses problemas, recomendamos usar o principal arquivo de log do ClickHouse, clickhouse-server.err.log. O cliente Kafka do ClickHouse registra os detalhes sobre as conexões, os grupos de consumidores e as requisições no log principal do servidor, nos níveis `debug` e `trace`, e os erros mais recentes de cada consumidor ficam disponíveis na coluna `exceptions` da tabela [`system.kafka_consumers`](/pt-BR/reference/system-tables/kafka_consumers).
 
 <div id="handling-malformed-messages">
   ##### Tratando mensagens malformadas {#handling-malformed-messages}
@@ -512,19 +506,17 @@ Considere os pontos a seguir ao buscar aumentar a vazão de tabelas com motor Ka
 * Aumentar o número de consumidores tem um custo. Cada consumidor mantém seus próprios buffers e threads, aumentando a sobrecarga no servidor. Fique atento à sobrecarga dos consumidores e, se possível, priorize escalar linearmente pelo seu cluster.
 * Se a vazão de mensagens do Kafka for variável e atrasos forem aceitáveis, considere aumentar stream&#95;flush&#95;interval&#95;ms para garantir que blocos maiores sejam gravados em cada flush.
 * [background&#95;message&#95;broker&#95;schedule&#95;pool&#95;size](/pt-BR/reference/settings/server-settings/settings/background#background_message_broker_schedule_pool_size) define o número de threads que executam tarefas em segundo plano. Essas threads são usadas para streaming do Kafka. Essa configuração é aplicada na inicialização do Servidor do ClickHouse e não pode ser alterada em uma sessão de usuário; seu valor default é 16. Se você observar timeouts nos logs, pode ser conveniente aumentá-la.
-* A comunicação com o Kafka é feita pela biblioteca librdkafka, que também cria threads. Por isso, um grande número de tabelas Kafka ou de consumidores pode gerar muitas trocas de contexto. Distribua essa carga pelo cluster, replicando apenas as tabelas de destino, se possível, ou considere usar um único motor de tabela para ler de vários tópicos — há suporte a uma lista de valores. Várias visões materializadas podem ler de uma única tabela, cada uma filtrando os dados de um tópico específico.
+* Cada tabela Kafka executa seu trabalho nas threads do pool de threads em segundo plano destinado aos brokers de mensagens. Um grande número de tabelas Kafka ou de consumidores disputa essas threads. Distribua essa carga pelo cluster, replicando apenas as tabelas de destino, se possível, ou considere usar um único motor de tabela para ler de vários tópicos — há suporte a uma lista de valores. Várias visões materializadas podem ler de uma única tabela, cada uma filtrando os dados de um tópico específico.
 
 Toda alteração de configurações deve ser testada. Recomendamos monitorar a defasagem do consumidor no Kafka para garantir que a escala esteja adequada.
 
-<div id="additional-settings">
-  #### Configurações adicionais {#additional-settings}
-</div>
+#### Configurações adicionais {#additional-settings}
 
 Além das configurações discutidas acima, as seguintes podem ser de interesse:
 
 * [kafka&#95;max&#95;wait&#95;ms](/pt-BR/reference/settings/session-settings/kafka#kafka_max_wait_ms) - O tempo de espera, em milissegundos, para ler mensagens do Kafka antes de tentar novamente. É definido no nível do perfil do usuário e o padrão é 5000.
 
-[Todas as configurações ](https://github.com/edenhill/librdkafka/blob/master/CONFIGURATION.md)da biblioteca librdkafka subjacente também podem ser colocadas nos arquivos de configuração do ClickHouse dentro de um elemento *kafka* - os nomes das configurações devem ser elementos XML com os pontos substituídos por sublinhados, por exemplo.
+As [propriedades do cliente Kafka](/pt-BR/reference/engines/table-engines/integrations/kafka#configuration) também podem ser colocadas nos arquivos de configuração do ClickHouse dentro de um elemento *kafka* - os nomes das configurações devem ser elementos XML com os pontos substituídos por sublinhados, por exemplo.
 
 ```xml
 <clickhouse>

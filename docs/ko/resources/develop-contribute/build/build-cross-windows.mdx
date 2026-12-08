@@ -78,7 +78,7 @@ cmake -S . -B build-windows -G Ninja \
 ninja -C build-windows clickhouse
 ```
 
-`ENABLE_LIBRARIES=OFF`는 Kafka, HDFS, 클라우드 스토리지 SDK 등 선택 사항인 타사 라이브러리를 빌드에서 제외하는 설정입니다. 이 라이브러리들은 모두
+`ENABLE_LIBRARIES=OFF`는 HDFS, 클라우드 스토리지 SDK 등 선택 사항인 타사 라이브러리를 빌드에서 제외하는 설정입니다. 이 라이브러리들은 모두
 Windows 환경에서 검토된 적이 없으며, 클라이언트 모드와 로컬 모드에서는 필요하지 않습니다.
 
 생성된 바이너리는 PE 포맷이므로 Linux에서 실행할 수 없습니다. Windows 머신 없이 테스트하려면
@@ -159,14 +159,17 @@ syslog, 아카이브 읽기(`libarchive`에는 직접 작성한 Windows용 `conf
 
 **컴파일에서 제외된 기능(모두 서버 측 또는 POSIX 전용):** 샘플링 쿼리 프로파일러와 시그널
 핸들러(Windows는 대신 SEH로 오류를 보고함), `ThreadFuzzer`, `fork` 기반
-워치독, `ShellCommand` 및 이를 기반으로 구축된 모든 기능, 의사 터미널 기능, 그리고
-`su`/`docker-init`/`install` 도구입니다. Windows에서 이 중 하나가 필요하다면 스텁을 만들 것이 아니라
+워치독, `ShellCommand` 및 이를 기반으로 구축된 모든 기능, 의사 터미널 기능,
+`su`/`docker-init`/`install` 도구, 그리고 `Kafka` 테이블 엔진과 해당 클라이언트
+(`src/Storages/Kafka/Clients`. 타사 라이브러리는 없지만 전송 계층이 소켓과 파이프를 함께
+`poll`로 대기하므로 `cmake/target.cmake`에서 `ENABLE_KAFKA`를 끕니다)입니다. Windows에서 이 중 하나가 필요하다면 스텁을 만들 것이 아니라
 먼저 Windows용 설계부터 해야 합니다.
 
-**`std::filesystem::path` 변환.** `base/base/pathToString.h`에 문제가 설명되어 있으며
-지금까지 필요한 모든 위치에서 이를 사용하고 있습니다. 그러나 코드베이스가 POSIX에만 존재하는 암시적
-`path`/`std::string` 변환에 계속 의존하고 있어, 새로 작성하는 코드에서 같은 오류가 다시 발생합니다. 해답은 UTF-8입니다.
-`path::string()`은 활성 코드 페이지를 거치므로 해답이 될 수 없습니다.
+**`std::filesystem::path` 변환.** `base/base/pathToString.h`에 이 문제가 설명되어 있으며
+지금까지 필요했던 모든 위치에서 사용되고 있습니다. 그러나 코드베이스는 여전히 POSIX에만 존재하는 암시적
+`path`/`std::string` 변환에 의존하고 있어, 새로 작성되는 코드에서 이 오류가 계속 다시 발생합니다.
+해결책은 UTF-8입니다. `path::string()`은 해결책이 아닙니다. 이 함수는 현재 활성 코드
+페이지를 거치기 때문입니다.
 
 **POSIX 호출과 이에 대응하는 Windows 호출이 같은 디스크립터를 허용하지 않을 수 있습니다.** 바이너리를
 단순히 링크하는 데 그치지 않고 처음으로 실행했을 때, 아무것도 출력하기 전에 예외가 발생했습니다.

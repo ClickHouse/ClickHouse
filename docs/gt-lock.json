@@ -7,42 +7,42 @@
       "versionId": "f0b3ff9fd6b89437c5b260aa6ec7c3dcd6697d75e52815d777eac1424383f0f8",
       "translations": {
         "pt-BR": {
-          "updatedAt": "2026-12-08T11:52:39.251Z",
+          "updatedAt": "2026-12-08T12:00:30.542Z",
           "fileName": "docs.json",
           "postProcessHash": "d4eb3f9ee08cf7f09f02db3302c9b0a0e6b5f38aa92ea90f0a2fb728469ddfcc"
         },
         "es": {
-          "updatedAt": "2026-12-08T11:52:38.992Z",
+          "updatedAt": "2026-12-08T12:00:30.345Z",
           "fileName": "docs.json",
           "postProcessHash": "d4eb3f9ee08cf7f09f02db3302c9b0a0e6b5f38aa92ea90f0a2fb728469ddfcc"
         },
         "zh": {
-          "updatedAt": "2026-12-08T11:52:39.402Z",
+          "updatedAt": "2026-12-08T12:00:30.655Z",
           "fileName": "docs.json",
           "postProcessHash": "d4eb3f9ee08cf7f09f02db3302c9b0a0e6b5f38aa92ea90f0a2fb728469ddfcc"
         },
         "fr": {
-          "updatedAt": "2026-12-08T11:52:39.551Z",
+          "updatedAt": "2026-12-08T12:00:30.770Z",
           "fileName": "docs.json",
           "postProcessHash": "d4eb3f9ee08cf7f09f02db3302c9b0a0e6b5f38aa92ea90f0a2fb728469ddfcc"
         },
         "ja": {
-          "updatedAt": "2026-12-08T11:52:39.099Z",
+          "updatedAt": "2026-12-08T12:00:30.424Z",
           "fileName": "docs.json",
           "postProcessHash": "d4eb3f9ee08cf7f09f02db3302c9b0a0e6b5f38aa92ea90f0a2fb728469ddfcc"
         },
         "ru": {
-          "updatedAt": "2026-12-08T11:52:39.325Z",
+          "updatedAt": "2026-12-08T12:00:30.599Z",
           "fileName": "docs.json",
           "postProcessHash": "d4eb3f9ee08cf7f09f02db3302c9b0a0e6b5f38aa92ea90f0a2fb728469ddfcc"
         },
         "ar": {
-          "updatedAt": "2026-12-08T11:52:39.476Z",
+          "updatedAt": "2026-12-08T12:00:30.712Z",
           "fileName": "docs.json",
           "postProcessHash": "d4eb3f9ee08cf7f09f02db3302c9b0a0e6b5f38aa92ea90f0a2fb728469ddfcc"
         },
         "ko": {
-          "updatedAt": "2026-12-08T11:52:39.176Z",
+          "updatedAt": "2026-12-08T12:00:30.484Z",
           "fileName": "docs.json",
           "postProcessHash": "d4eb3f9ee08cf7f09f02db3302c9b0a0e6b5f38aa92ea90f0a2fb728469ddfcc"
         }
@@ -71112,47 +71112,47 @@
     },
     {
       "fileId": "b2b1c68bfafb20ca3c165039bcc0f1089bcde8d1899933be7ff6000e416ed529",
-      "versionId": "ca03e4b2e84f22b1ecebabecfe1d65495db14f23a353a3636b1ba51f369be542",
+      "versionId": "89933b9cf2396e0c20e1585b26d45d6abe2b577bd64762b0af88e210bbece726",
       "translations": {
-        "es": {
-          "updatedAt": "2026-12-04T18:13:52.392Z",
-          "fileName": "es/concepts/features/configuration/server-config/named-collections.mdx",
-          "postProcessHash": "84a6f58f135f9aed4eeec7113f16f327acd0bfcf81611a037a2c4d3e5b4aec12"
-        },
         "zh": {
-          "updatedAt": "2026-12-04T18:13:52.398Z",
+          "updatedAt": "2026-12-08T12:00:34.738Z",
           "fileName": "zh/concepts/features/configuration/server-config/named-collections.mdx",
-          "postProcessHash": "5dfc9ecfa98fac5bc7c2e077736896ce5c57c4445d9217bd9e69a6ce94d7408d"
-        },
-        "ko": {
-          "updatedAt": "2026-12-04T18:13:52.418Z",
-          "fileName": "ko/concepts/features/configuration/server-config/named-collections.mdx",
-          "postProcessHash": "7a1ffe4f550009f05cf8ba6d67cb8bca148fa43cc9fcd4e8b282120ba1ad6b94"
-        },
-        "fr": {
-          "updatedAt": "2026-12-04T18:13:52.467Z",
-          "fileName": "fr/concepts/features/configuration/server-config/named-collections.mdx",
-          "postProcessHash": "5c88f438cd28bbdf9c3f918a9fda144447003a5a8f74dfe1412e7f873b5c46c4"
-        },
-        "pt-BR": {
-          "updatedAt": "2026-12-04T18:13:52.470Z",
-          "fileName": "pt-BR/concepts/features/configuration/server-config/named-collections.mdx",
-          "postProcessHash": "ab9b153b7287e6c3ee907179f32f8e68fd04c3a507aa2775233093e9acfc3d79"
-        },
-        "ja": {
-          "updatedAt": "2026-12-04T18:13:52.472Z",
-          "fileName": "ja/concepts/features/configuration/server-config/named-collections.mdx",
-          "postProcessHash": "bf68d446522c2dfc4d25d54b29848cb55fac0702b18a147540a4c1a74482199a"
-        },
-        "ru": {
-          "updatedAt": "2026-12-04T18:13:52.472Z",
-          "fileName": "ru/concepts/features/configuration/server-config/named-collections.mdx",
-          "postProcessHash": "e8ffa2ab7c4a8ebb6f250a130ac3b5a80d94be9441470e8326a2b03796962425"
+          "postProcessHash": "803787113053e95cc4723f03f4e8974d108e4d0d9f4430241688415b73c67e3c"
         },
         "ar": {
-          "updatedAt": "2026-12-04T18:13:52.474Z",
+          "updatedAt": "2026-12-08T12:00:34.739Z",
           "fileName": "ar/concepts/features/configuration/server-config/named-collections.mdx",
-          "postProcessHash": "13aad22b86d59420c150f608e35445255f7d22022732b8cc42a9ddb6350b023f"
+          "postProcessHash": "5f2188ee4572baa4be721b1d5fc04e958544c3bb1a5b50709dd05ac17e8ebac2"
+        },
+        "ru": {
+          "updatedAt": "2026-12-08T12:00:34.739Z",
+          "fileName": "ru/concepts/features/configuration/server-config/named-collections.mdx",
+          "postProcessHash": "f7c6cb803b3fe25e466f3f49f1c87f62ad4e93f5c4442f67fdd478753ca2db55"
+        },
+        "ja": {
+          "updatedAt": "2026-12-08T12:00:34.739Z",
+          "fileName": "ja/concepts/features/configuration/server-config/named-collections.mdx",
+          "postProcessHash": "f19f868af4ecaaecbe9350455eea073c3d844bae55682d14c84f3a95ebed8895"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-08T12:00:34.741Z",
+          "fileName": "pt-BR/concepts/features/configuration/server-config/named-collections.mdx",
+          "postProcessHash": "e0dd33adec7a53a794711092fa955f7475bea103b2097a23adfc455afe24b5b5"
+        },
+        "es": {
+          "updatedAt": "2026-12-08T12:00:34.742Z",
+          "fileName": "es/concepts/features/configuration/server-config/named-collections.mdx",
+          "postProcessHash": "54fa60073617409899dd716c25a28b5772e08dccae232b7e6d329bec51baad07"
+        },
+        "fr": {
+          "updatedAt": "2026-12-08T12:00:34.743Z",
+          "fileName": "fr/concepts/features/configuration/server-config/named-collections.mdx",
+          "postProcessHash": "8149b708677f246754e7d5f03af06049a9485da3d39da45b9c8d479e3b155edb"
+        },
+        "ko": {
+          "updatedAt": "2026-12-08T12:00:34.743Z",
+          "fileName": "ko/concepts/features/configuration/server-config/named-collections.mdx",
+          "postProcessHash": "6e8b9a189b9ea2a4676d7b09829bc80a6e949a28fa4e1c2fba9d3ac5c00b83df"
         }
       },
       "fileName": "concepts/features/configuration/server-config/named-collections.mdx"
@@ -79597,94 +79597,94 @@
     },
     {
       "fileId": "c9779c082855cd5f8be6dfa00895bd005ce341aed208625220137cf8b4c191cf",
-      "versionId": "a66c8e5d21fe2ecf409531c1715788bb9258f7bb3d56466040a4111a5e42c7fc",
+      "versionId": "4d5fd750fc09041593f12d8dfe8c4fb4aeb13cf22f7e796676a7bb53d7c23f6b",
       "translations": {
-        "es": {
-          "updatedAt": "2026-09-24T10:24:07.115Z",
-          "fileName": "es/integrations/connectors/data-ingestion/kafka/kafka-table-engine-named-collections.mdx",
-          "postProcessHash": "40b03afd1dd1c80fddb6dde4636dac844b3286a95c450209f0ea81ef9b550bc0"
-        },
-        "ja": {
-          "updatedAt": "2026-09-24T10:24:07.116Z",
-          "fileName": "ja/integrations/connectors/data-ingestion/kafka/kafka-table-engine-named-collections.mdx",
-          "postProcessHash": "21466506a933b974ea3e33a78ade4c8882d9b071bb97613f44e7e1cf8fe6ad73"
-        },
-        "ko": {
-          "updatedAt": "2026-09-24T10:24:07.116Z",
-          "fileName": "ko/integrations/connectors/data-ingestion/kafka/kafka-table-engine-named-collections.mdx",
-          "postProcessHash": "2bad982056efb48ee3eccf94b5c3bdbe0eed4d13793fdbe9d0f96333abe79461"
-        },
-        "pt-BR": {
-          "updatedAt": "2026-09-24T10:24:07.116Z",
-          "fileName": "pt-BR/integrations/connectors/data-ingestion/kafka/kafka-table-engine-named-collections.mdx",
-          "postProcessHash": "97231caa62b71bbb96f3147088fe836c0c8612753076c43f87633b13a0fa6235"
-        },
-        "ru": {
-          "updatedAt": "2026-09-24T10:24:07.117Z",
-          "fileName": "ru/integrations/connectors/data-ingestion/kafka/kafka-table-engine-named-collections.mdx",
-          "postProcessHash": "286da1c44abbef960761d40c0676e6c8b4b5924e97abae707e643d7b369950f4"
+        "fr": {
+          "updatedAt": "2026-12-08T12:00:34.736Z",
+          "fileName": "fr/integrations/connectors/data-ingestion/kafka/kafka-table-engine-named-collections.mdx",
+          "postProcessHash": "fe1949e344ddbc9114a44c4a2f6c4d4f8608c0c7533d5288e48d00bd010e19e9"
         },
         "zh": {
-          "updatedAt": "2026-09-24T10:24:07.117Z",
+          "updatedAt": "2026-12-08T12:00:34.736Z",
           "fileName": "zh/integrations/connectors/data-ingestion/kafka/kafka-table-engine-named-collections.mdx",
-          "postProcessHash": "eb271f74c010289c256d0a37f3895a7e24e636ee2334799ae7256d8afc283825"
+          "postProcessHash": "0df15149454b967d5ae4ccb26ceec983764eb25cf2460329c2a697682fe0f790"
+        },
+        "es": {
+          "updatedAt": "2026-12-08T12:00:34.737Z",
+          "fileName": "es/integrations/connectors/data-ingestion/kafka/kafka-table-engine-named-collections.mdx",
+          "postProcessHash": "5dff7ab88474165f134048991f4bb18468f13c9a050336fd103cfcd005776ab1"
+        },
+        "ja": {
+          "updatedAt": "2026-12-08T12:00:34.737Z",
+          "fileName": "ja/integrations/connectors/data-ingestion/kafka/kafka-table-engine-named-collections.mdx",
+          "postProcessHash": "8e08acb2f43348d664b72f33f1f68e5fd2fa25d6263701b7773ce39e4380a447"
+        },
+        "ko": {
+          "updatedAt": "2026-12-08T12:00:34.737Z",
+          "fileName": "ko/integrations/connectors/data-ingestion/kafka/kafka-table-engine-named-collections.mdx",
+          "postProcessHash": "2b1806c627fd853c3c92b587fe9d6f7a2f0f065ec754a51da7ae13ee54e6b525"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-08T12:00:34.738Z",
+          "fileName": "pt-BR/integrations/connectors/data-ingestion/kafka/kafka-table-engine-named-collections.mdx",
+          "postProcessHash": "847ab875aacd02b84bc118ffeed82cd741dda17bd6f9e01f738d8a15765344ce"
+        },
+        "ru": {
+          "updatedAt": "2026-12-08T12:00:34.738Z",
+          "fileName": "ru/integrations/connectors/data-ingestion/kafka/kafka-table-engine-named-collections.mdx",
+          "postProcessHash": "420ef99411bc46836301e3e0a879b5c6fc481dc49a6eefb9d815f328d4712cbe"
         },
         "ar": {
-          "updatedAt": "2026-09-24T10:24:07.118Z",
+          "updatedAt": "2026-12-08T12:00:34.739Z",
           "fileName": "ar/integrations/connectors/data-ingestion/kafka/kafka-table-engine-named-collections.mdx",
-          "postProcessHash": "1473cfebe8ad720ec45bcb736361cffa130ac5e102e3321b0c28a7473c67ad3b"
-        },
-        "fr": {
-          "updatedAt": "2026-09-24T10:24:07.118Z",
-          "fileName": "fr/integrations/connectors/data-ingestion/kafka/kafka-table-engine-named-collections.mdx",
-          "postProcessHash": "1845e91f67a5e200111e50e82cd070fb0ceac3ce69b1e131b88d2e8fcec718fd"
+          "postProcessHash": "d2995dff714073a34aefe04d14dd2d74f2ed7a3cd554791fbcd4cc5441aebde7"
         }
       },
       "fileName": "integrations/connectors/data-ingestion/kafka/kafka-table-engine-named-collections.mdx"
     },
     {
       "fileId": "35a3b630543ce51d6066acc94065d40910c4e93a41ab3d6dfd7223efb7cfe651",
-      "versionId": "f0fdfba04fc303b088a424d6f68b8fd23b21aff590bf3a0f4c5fceff24e532f9",
+      "versionId": "d58ae118897ced4f9a592ad6ebbba572aa40faec2891ac67048898c4c7d3e7f4",
       "translations": {
-        "es": {
-          "updatedAt": "2026-12-01T23:24:10.031Z",
-          "fileName": "es/integrations/connectors/data-ingestion/kafka/kafka-table-engine.mdx",
-          "postProcessHash": "56e765414dcb7f54155f1d6336abe435bc68223df6a22445fb68c18c6cedb483"
-        },
-        "ja": {
-          "updatedAt": "2026-12-01T23:24:10.032Z",
-          "fileName": "ja/integrations/connectors/data-ingestion/kafka/kafka-table-engine.mdx",
-          "postProcessHash": "a3ff468faabf8563bc0f8714971eaaab2990e3488642ad2910c8d45a5620735f"
-        },
-        "ko": {
-          "updatedAt": "2026-12-01T23:24:10.043Z",
-          "fileName": "ko/integrations/connectors/data-ingestion/kafka/kafka-table-engine.mdx",
-          "postProcessHash": "1c1151639608c2de964691603606f98d57c6367b98fa27f50d6be8749b07bc40"
+        "pt-BR": {
+          "updatedAt": "2026-12-08T12:00:34.740Z",
+          "fileName": "pt-BR/integrations/connectors/data-ingestion/kafka/kafka-table-engine.mdx",
+          "postProcessHash": "706147e7e71496cc5e757f91dd2447dde6286135c74024d0c9c8d1caf961c65f"
         },
         "ru": {
-          "updatedAt": "2026-12-01T23:24:10.081Z",
+          "updatedAt": "2026-12-08T12:00:34.740Z",
           "fileName": "ru/integrations/connectors/data-ingestion/kafka/kafka-table-engine.mdx",
-          "postProcessHash": "b7d60acd68dcc5bf97b27adade050c3c31c8d6919534f6ab23fe100bddf605c9"
+          "postProcessHash": "e4c9ecd4ab6cf94dca5ebeaf52a29e7b112e3729c25e2be13ec178a9d4038707"
         },
-        "ar": {
-          "updatedAt": "2026-12-01T23:24:10.084Z",
-          "fileName": "ar/integrations/connectors/data-ingestion/kafka/kafka-table-engine.mdx",
-          "postProcessHash": "48203fc5b12ebc1440f8e9356813955d3f8d0757a8e8b3346378c03758f659d7"
+        "ja": {
+          "updatedAt": "2026-12-08T12:00:34.741Z",
+          "fileName": "ja/integrations/connectors/data-ingestion/kafka/kafka-table-engine.mdx",
+          "postProcessHash": "787efe5a21d0c555d105a6f2949595a851b1b83b94b8a8c373efd20140b8baac"
+        },
+        "es": {
+          "updatedAt": "2026-12-08T12:00:34.741Z",
+          "fileName": "es/integrations/connectors/data-ingestion/kafka/kafka-table-engine.mdx",
+          "postProcessHash": "008e74de0c14d6d4e1eccbd3c22e2698254896b2ae0ddf79add67745761e657d"
         },
         "fr": {
-          "updatedAt": "2026-12-01T23:24:10.084Z",
+          "updatedAt": "2026-12-08T12:00:34.742Z",
           "fileName": "fr/integrations/connectors/data-ingestion/kafka/kafka-table-engine.mdx",
-          "postProcessHash": "cfc02ec21ea2d0703ca3e9d0090377e0d1ddfaae8a225970153b0effbcd9cbf0"
-        },
-        "pt-BR": {
-          "updatedAt": "2026-12-01T23:24:10.087Z",
-          "fileName": "pt-BR/integrations/connectors/data-ingestion/kafka/kafka-table-engine.mdx",
-          "postProcessHash": "3e302b8ddab5d46ff7fe81ac898d36ea39bcb271343a010350063cabc587bde6"
+          "postProcessHash": "e95cec43047f088d4d1b1e5a3b830b4fb24a7887eea1b0622dcb93b1a9b9edc9"
         },
         "zh": {
-          "updatedAt": "2026-12-01T23:24:10.089Z",
+          "updatedAt": "2026-12-08T12:00:34.742Z",
           "fileName": "zh/integrations/connectors/data-ingestion/kafka/kafka-table-engine.mdx",
-          "postProcessHash": "c8273d8c7057a04fbe4148e47f438bd5ac7ba89c566360a471dc7c54a5d3894d"
+          "postProcessHash": "e112e67a7365f3bedbfdfd477f850be3681cf846a8f40386d9f1ade4e5c76d76"
+        },
+        "ko": {
+          "updatedAt": "2026-12-08T12:00:34.743Z",
+          "fileName": "ko/integrations/connectors/data-ingestion/kafka/kafka-table-engine.mdx",
+          "postProcessHash": "b5acd84c788d2748e43f345078efc6c09dea825857d4f6cb765d43280530408d"
+        },
+        "ar": {
+          "updatedAt": "2026-12-08T12:00:34.744Z",
+          "fileName": "ar/integrations/connectors/data-ingestion/kafka/kafka-table-engine.mdx",
+          "postProcessHash": "c4f2544ef634ecf0432c3a5be53da84b36f63285f00d3ac8dd823ca989ce4676"
         }
       },
       "fileName": "integrations/connectors/data-ingestion/kafka/kafka-table-engine.mdx"
@@ -158652,47 +158652,47 @@
     },
     {
       "fileId": "8d575e946745f3bafb4ba04117944aacd22dfffb6567328a754bd3202f4e044f",
-      "versionId": "370785aac1497f2b1b8a12582b79971e1d845ea08c19744bf1e668af798d495e",
+      "versionId": "f421bb28c5133b01f609faaead2223d3583971fd6c69dbdc68135f7b63656443",
       "translations": {
-        "ru": {
-          "updatedAt": "2026-12-06T20:48:08.041Z",
-          "fileName": "ru/resources/develop-contribute/build/build-cross-windows.mdx",
-          "postProcessHash": "0efd92001390f02eae72378812e79a2805ac122c15c4ce2a5a48a24c617a4cc6"
+        "pt-BR": {
+          "updatedAt": "2026-12-08T12:00:34.740Z",
+          "fileName": "pt-BR/resources/develop-contribute/build/build-cross-windows.mdx",
+          "postProcessHash": "a8911ea8772577a3ee00f4b28fb4e9b1c3409a3adf11fcbaff8a86b1dec28c61"
         },
         "ko": {
-          "updatedAt": "2026-12-06T20:48:08.042Z",
+          "updatedAt": "2026-12-08T12:00:34.742Z",
           "fileName": "ko/resources/develop-contribute/build/build-cross-windows.mdx",
-          "postProcessHash": "f0552c07625970e46aa9fcc6461b4a8af7d5c650da4392fa91fc0914bfa27608"
+          "postProcessHash": "6dfc4cb7386b7e5b37a59a4ef31300277a6018b6387a372318f16cacf20b1366"
         },
         "zh": {
-          "updatedAt": "2026-12-06T20:48:08.042Z",
+          "updatedAt": "2026-12-08T12:00:34.743Z",
           "fileName": "zh/resources/develop-contribute/build/build-cross-windows.mdx",
-          "postProcessHash": "df1b97b6ee0e82eb07c5f11fe46d751331aa7751d34b73dfb7198b3e64ec9d58"
-        },
-        "pt-BR": {
-          "updatedAt": "2026-12-06T20:48:08.043Z",
-          "fileName": "pt-BR/resources/develop-contribute/build/build-cross-windows.mdx",
-          "postProcessHash": "1d2f734fcdd134dbb6cd4364cda77a268c384aadaee95a7f578ac3389bccd22a"
-        },
-        "fr": {
-          "updatedAt": "2026-12-06T20:48:08.043Z",
-          "fileName": "fr/resources/develop-contribute/build/build-cross-windows.mdx",
-          "postProcessHash": "66df425af02e75577085782e2c2628dae69d0bc78aeecaeb1bb67af5b667c7e3"
-        },
-        "ja": {
-          "updatedAt": "2026-12-06T20:48:08.043Z",
-          "fileName": "ja/resources/develop-contribute/build/build-cross-windows.mdx",
-          "postProcessHash": "baf5178f7b73412971c683dd2f601d59add80371150db8e02d0dcc24b054c169"
+          "postProcessHash": "ad2794d627f03fff2772f03deb96e987ca6ef66ac3f5195e3ff890d79d69e5a1"
         },
         "es": {
-          "updatedAt": "2026-12-06T20:48:08.044Z",
+          "updatedAt": "2026-12-08T12:00:34.743Z",
           "fileName": "es/resources/develop-contribute/build/build-cross-windows.mdx",
-          "postProcessHash": "d8d3aaaabeecd3b2bf0fc16d6ddd73d7db7a4d57eb571b69a75b2a48129090c8"
+          "postProcessHash": "44d0f08fa23a17f7ab5286db089beebbdca2b55fa48a5961e90a47a143857ce7"
+        },
+        "fr": {
+          "updatedAt": "2026-12-08T12:00:34.744Z",
+          "fileName": "fr/resources/develop-contribute/build/build-cross-windows.mdx",
+          "postProcessHash": "85f92fd20de2ea4b6cd4bb40617759e9ba3d96b869a82179a01cdbd4e307d4a4"
+        },
+        "ru": {
+          "updatedAt": "2026-12-08T12:00:34.744Z",
+          "fileName": "ru/resources/develop-contribute/build/build-cross-windows.mdx",
+          "postProcessHash": "888b723a8acf02dee52153ead8ba1d237cfcac2b3a8100b8f51e8e5b6a740661"
         },
         "ar": {
-          "updatedAt": "2026-12-06T20:48:08.044Z",
+          "updatedAt": "2026-12-08T12:00:34.744Z",
           "fileName": "ar/resources/develop-contribute/build/build-cross-windows.mdx",
-          "postProcessHash": "20b63eca2e2cc2e9bbd15c807de84b4b40b367f21cf26fa45f4e3219e3f4b90d"
+          "postProcessHash": "a3dd189a497376716dae25a6c42c0861a515715814fa81814568e033263da15e"
+        },
+        "ja": {
+          "updatedAt": "2026-12-08T12:00:34.744Z",
+          "fileName": "ja/resources/develop-contribute/build/build-cross-windows.mdx",
+          "postProcessHash": "c6757af6b544655e4ec24c467b4584dbc5434790e1034313a7eae38b23694ace"
         }
       },
       "fileName": "resources/develop-contribute/build/build-cross-windows.mdx"

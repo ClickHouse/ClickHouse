@@ -592,9 +592,9 @@ kafka_max_block_size = '1048576';
 
 ### TLS y certificados de cliente {#kafka-mtls-named-collection}
 
-Los certificados TLS, las claves privadas y `ssl.key.password` son [ajustes extendidos de librdkafka](/es/reference/engines/table-engines/integrations/kafka#kafka-tls-sasl-named-collections), no ajustes `kafka_*` del motor de table Kafka. En una colección con nombre, configúrelos con el prefijo `kafka.` en DDL (por ejemplo, `kafka.ssl_ca_pem`) o dentro de `<kafka>` en XML (por ejemplo, `<ssl_ca_location>`). Cuando `ENGINE = Kafka(collection)` utiliza la colección, la configuración global `<kafka>` del servidor no se fusiona con ella.
+Los certificados TLS, las claves privadas y `ssl.key.password` son [propiedades del cliente de Kafka](/es/reference/engines/table-engines/integrations/kafka#kafka-tls-sasl-named-collections), no ajustes `kafka_*` del motor de tabla Kafka. En una colección con nombre, configúrelos con el prefijo `kafka.` en DDL (por ejemplo, `kafka.ssl_ca_pem`) o dentro de `<kafka>` en XML (por ejemplo, `<ssl_ca_location>`). Cuando `ENGINE = Kafka(collection)` utiliza la colección, la configuración global `<kafka>` del servidor no se fusiona con ella.
 
-Una colección con nombre creada mediante SQL acepta todas las propiedades de `librdkafka`, salvo las que utilizan un recurso del servidor de ClickHouse, como las rutas de archivos. Para TLS, proporcione el contenido del certificado o de la clave en `ssl.ca.pem`, `ssl.certificate.pem` o `ssl.key.pem`. Para usar rutas de archivos u otras propiedades que no figuren en la lista de permitidos, defina la colección en el archivo de configuración del servidor. Consulte [TLS y SASL con colecciones con nombre](/es/reference/engines/table-engines/integrations/kafka#kafka-tls-sasl-named-collections).
+Una colección con nombre creada mediante SQL acepta todas las propiedades del cliente de Kafka, salvo las que utilizan un recurso del servidor de ClickHouse, como las rutas de archivos. Para TLS, proporcione el contenido del certificado o de la clave en `ssl.ca.pem`, `ssl.certificate.pem` o `ssl.key.pem`. Para usar rutas de archivos u otras propiedades que no figuren en la lista de permitidos, defina la colección en el archivo de configuración del servidor. Consulte [TLS y SASL con colecciones con nombre](/es/reference/engines/table-engines/integrations/kafka#kafka-tls-sasl-named-collections).
 
 Ejemplo con DDL:
 
@@ -637,7 +637,7 @@ Utilice `SETTINGS` de la table para configurar `kafka_broker_list`, `kafka_topic
 
 ### Autenticación OAUTHBEARER/OIDC {#oauthbearer-oidc-authentication}
 
-Las opciones de `OAUTHBEARER` son configuraciones extendidas de `librdkafka`, por lo que deben anidarse dentro de `<kafka>` en cada colección con nombre. Las claves `kafka_*` de nivel superior configuran el motor de tabla Kafka. ClickHouse convierte los guiones bajos de los nombres de los elementos XML anidados en puntos antes de pasarlos a `librdkafka`.
+Las opciones de `OAUTHBEARER` son propiedades del cliente de Kafka, por lo que deben anidarse dentro de `<kafka>` en cada colección con nombre. Las claves `kafka_*` de nivel superior configuran el motor de tabla Kafka. ClickHouse convierte los guiones bajos de los nombres de los elementos XML anidados en puntos.
 
 En el siguiente ejemplo se configuran credenciales de cliente OAuth para un espacio de nombres de Azure Event Hubs:
 
@@ -653,7 +653,7 @@ En el siguiente ejemplo se configuran credenciales de cliente OAuth para un espa
             <kafka_security_protocol>sasl_ssl</kafka_security_protocol>
             <kafka_sasl_mechanism>OAUTHBEARER</kafka_sasl_mechanism>
 
-            <!-- Extended librdkafka settings -->
+            <!-- Properties of the Kafka client -->
             <kafka>
                 <sasl_oauthbearer_method>oidc</sasl_oauthbearer_method>
                 <sasl_oauthbearer_client_id from_env="EVENTHUB_CLIENT_ID"/>

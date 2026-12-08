@@ -72,7 +72,7 @@ cmake -S . -B build-windows -G Ninja \
 ninja -C build-windows clickhouse
 ```
 
-`ENABLE_LIBRARIES=OFF` 的作用是将可选的第三方库 (Kafka、HDFS、云存储 SDK 等) 排除在构建版本之外。这些库均尚未针对
+`ENABLE_LIBRARIES=OFF` 的作用是将可选的第三方库 (HDFS、云存储 SDK 等) 排除在构建版本之外。这些库均尚未针对
 Windows 做过适配，而且客户端模式和本地模式也用不到它们。
 
 生成的二进制文件为 PE 格式，无法在 Linux 上运行。如果手头没有
@@ -160,13 +160,16 @@ syslog、归档读取 (`libarchive` 需要手写一个 Windows 版 `config.h`) �
 
 **已在编译时排除的部分，均为服务端或仅限 POSIX 的功能：** 采样查询分析器和信号
 处理程序 (Windows 改为通过 SEH 报告故障) 、`ThreadFuzzer`、基于 `fork` 的
-看门狗、`ShellCommand` 及所有基于它构建的功能、伪终端功能，以及
-`su`/`docker-init`/`install` 工具。在 Windows 上，凡是需要其中某项功能的部分，都必须先有
+看门狗、`ShellCommand` 及所有基于它构建的功能、伪终端功能、
+`su`/`docker-init`/`install` 工具，以及 `Kafka` 表引擎及其客户端
+(`src/Storages/Kafka/Clients`；它不依赖第三方库，但其传输层会使用
+`poll` 同时等待一个套接字和一个管道，因此 `cmake/target.cmake` 会关闭 `ENABLE_KAFKA`) 。在 Windows 上，凡是需要其中某项功能的部分，都必须先有
 Windows 下的设计方案，而不是简单地做个桩实现。
 
-**`std::filesystem::path` 转换。** `base/base/pathToString.h` 说明了这个问题，
-迄今为止所有需要的位置也都已使用了它，但代码库仍在依赖仅在 POSIX 上存在的隐式
-`path`/`std::string` 转换，因此新编写的代码会不断重新引入这些错误。正确做法是使用 UTF-8，而不是 `path::string()`，因为后者会经过活跃代码页转换。
+**`std::filesystem::path` 转换。** `base/base/pathToString.h` 对该问题做了说明，
+并且目前所有需要处理的地方都已使用它，但代码库仍在依赖隐式的
+`path`/`std::string` 转换，而这种转换只在 POSIX 上存在，因此新编写的代码会再次引入
+这些错误。正确做法是使用 UTF-8，而不是 `path::string()`，因为后者会经过当前活跃代码页。
 
 **POSIX 调用与其 Windows 对应调用接受的描述符可能并不相同。** 该二进制文件第一次真正被执行 (而不只是完成链接) 时，还没打印任何内容就抛出了异常：
 `getTerminalSize` 从标准输入读取控制台大小，因为 `ioctl(TIOCGWINSZ)`

@@ -592,9 +592,9 @@ kafka_max_block_size = '1048576';
 
 ### TLS и клиентские сертификаты {#kafka-mtls-named-collection}
 
-TLS-сертификаты, закрытые ключи и `ssl.key.password` относятся к [расширенным настройкам librdkafka](/ru/reference/engines/table-engines/integrations/kafka#kafka-tls-sasl-named-collections), а не к настройкам `kafka_*` движка таблицы Kafka. В именованной коллекции задавайте их с префиксом `kafka.` в DDL (например, `kafka.ssl_ca_pem`) или внутри `<kafka>` в XML (например, `<ssl_ca_location>`). Если `ENGINE = Kafka(collection)` использует коллекцию, глобальная конфигурация сервера `<kafka>` с ней не объединяется.
+TLS-сертификаты, закрытые ключи и `ssl.key.password` относятся к [свойствам клиента Kafka](/ru/reference/engines/table-engines/integrations/kafka#kafka-tls-sasl-named-collections), а не к настройкам `kafka_*` движка таблицы Kafka. В именованной коллекции задавайте их с префиксом `kafka.` в DDL (например, `kafka.ssl_ca_pem`) или внутри `<kafka>` в XML (например, `<ssl_ca_location>`). Если `ENGINE = Kafka(collection)` использует коллекцию, глобальная конфигурация сервера `<kafka>` с ней не объединяется.
 
-Именованная коллекция, созданная с помощью SQL, принимает все свойства `librdkafka`, кроме тех, которые используют ресурсы сервера ClickHouse, например пути к файлам. Для TLS передавайте содержимое сертификата или ключа в `ssl.ca.pem`, `ssl.certificate.pem` или `ssl.key.pem`. Чтобы использовать пути к файлам или другие свойства, не входящие в список разрешённых, определите коллекцию в файле конфигурации сервера. См. [TLS и SASL с именованными коллекциями](/ru/reference/engines/table-engines/integrations/kafka#kafka-tls-sasl-named-collections).
+Именованная коллекция, созданная с помощью SQL, принимает все свойства клиента Kafka, кроме тех, которые используют ресурсы сервера ClickHouse, например пути к файлам. Для TLS передавайте содержимое сертификата или ключа в `ssl.ca.pem`, `ssl.certificate.pem` или `ssl.key.pem`. Чтобы использовать пути к файлам или другие свойства, не входящие в список разрешённых, определите коллекцию в файле конфигурации сервера. См. [TLS и SASL с именованными коллекциями](/ru/reference/engines/table-engines/integrations/kafka#kafka-tls-sasl-named-collections).
 
 Пример с DDL:
 
@@ -637,7 +637,7 @@ CREATE NAMED COLLECTION kafka_mtls AS
 
 ### Аутентификация OAUTHBEARER/OIDC {#oauthbearer-oidc-authentication}
 
-Параметры `OAUTHBEARER` относятся к расширенным настройкам `librdkafka`, поэтому их необходимо размещать внутри `<kafka>` в каждой именованной коллекции. Ключи верхнего уровня `kafka_*` задают настройки движка таблицы Kafka. Перед передачей в `librdkafka` ClickHouse заменяет символы подчёркивания в именах вложенных XML-элементов на точки.
+Параметры `OAUTHBEARER` являются свойствами клиента Kafka, поэтому их необходимо размещать внутри `<kafka>` в каждой именованной коллекции. Ключи верхнего уровня `kafka_*` задают настройки движка таблицы Kafka. ClickHouse заменяет символы подчёркивания в именах вложенных XML-элементов на точки.
 
 В следующем примере настраиваются учётные данные клиента OAuth для пространства имен Azure Event Hubs:
 
@@ -653,7 +653,7 @@ CREATE NAMED COLLECTION kafka_mtls AS
             <kafka_security_protocol>sasl_ssl</kafka_security_protocol>
             <kafka_sasl_mechanism>OAUTHBEARER</kafka_sasl_mechanism>
 
-            <!-- Extended librdkafka settings -->
+            <!-- Properties of the Kafka client -->
             <kafka>
                 <sasl_oauthbearer_method>oidc</sasl_oauthbearer_method>
                 <sasl_oauthbearer_client_id from_env="EVENTHUB_CLIENT_ID"/>

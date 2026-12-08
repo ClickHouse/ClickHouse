@@ -584,9 +584,9 @@ kafka_max_block_size = '1048576';
 
 ### TLS とクライアント証明書 {#kafka-mtls-named-collection}
 
-TLS証明書、秘密鍵、および `ssl.key.password` は [librdkafka の拡張設定](/ja/reference/engines/table-engines/integrations/kafka#kafka-tls-sasl-named-collections) であり、Kafka テーブルエンジンの `kafka_*` 設定ではありません。名前付きコレクションでは、DDL の場合は `kafka.` プレフィックスを付けて (例: `kafka.ssl_ca_pem`)、XML の場合は `<kafka>` の下に (例: `<ssl_ca_location>`) 設定します。`ENGINE = Kafka(collection)` でコレクションを使用する場合、サーバー全体の `<kafka>` 設定はマージされません。
+TLS証明書、秘密鍵、および `ssl.key.password` は [Kafka クライアントのプロパティ](/ja/reference/engines/table-engines/integrations/kafka#kafka-tls-sasl-named-collections) であり、Kafka テーブルエンジンの `kafka_*` 設定ではありません。名前付きコレクションでは、DDL の場合は `kafka.` プレフィックスを付けて (例: `kafka.ssl_ca_pem`)、XML の場合は `<kafka>` の下に (例: `<ssl_ca_location>`) 設定します。`ENGINE = Kafka(collection)` でコレクションを使用する場合、サーバー全体の `<kafka>` 設定はマージされません。
 
-SQL で作成した名前付きコレクションでは、ファイルのパスなど ClickHouseサーバーのリソースを使用するプロパティを除き、すべての `librdkafka` プロパティを指定できます。TLS の場合は、証明書または秘密鍵の内容を `ssl.ca.pem`、`ssl.certificate.pem`、または `ssl.key.pem` に指定します。ファイルパスや、許可リストに含まれないその他のプロパティを使用するには、サーバー設定ファイルでコレクションを定義してください。詳しくは [名前付きコレクションによる TLS と SASL](/ja/reference/engines/table-engines/integrations/kafka#kafka-tls-sasl-named-collections) を参照してください。
+SQL で作成した名前付きコレクションでは、ファイルのパスなど ClickHouseサーバーのリソースを使用するプロパティを除き、Kafka クライアントのすべてのプロパティを指定できます。TLS の場合は、証明書または秘密鍵の内容を `ssl.ca.pem`、`ssl.certificate.pem`、または `ssl.key.pem` に指定します。ファイルパスや、許可リストに含まれないその他のプロパティを使用するには、サーバー設定ファイルでコレクションを定義してください。詳しくは [名前付きコレクションによる TLS と SASL](/ja/reference/engines/table-engines/integrations/kafka#kafka-tls-sasl-named-collections) を参照してください。
 
 DDL を使用した例:
 
@@ -629,7 +629,7 @@ CREATE NAMED COLLECTION kafka_mtls AS
 
 ### OAUTHBEARER/OIDC 認証 {#oauthbearer-oidc-authentication}
 
-`OAUTHBEARER` のオプションは `librdkafka` の拡張設定であるため、各名前付きコレクション内の `<kafka>` の下にネストして指定する必要があります。トップレベルの `kafka_*` キーは、Kafka テーブルエンジンの設定に使用されます。ClickHouse は、ネストされた XML 要素名に含まれるアンダースコアをピリオドに変換したうえで `librdkafka` に渡します。
+`OAUTHBEARER` のオプションは Kafka クライアントのプロパティであるため、各名前付きコレクション内の `<kafka>` の下にネストして指定する必要があります。トップレベルの `kafka_*` キーは、Kafka テーブルエンジンの設定に使用されます。ClickHouse は、ネストされた XML 要素名に含まれるアンダースコアをピリオドに変換します。
 
 次の例では、Azure Event Hubs のネームスペース向けに OAuth クライアント認証情報を設定します。
 
@@ -645,7 +645,7 @@ CREATE NAMED COLLECTION kafka_mtls AS
             <kafka_security_protocol>sasl_ssl</kafka_security_protocol>
             <kafka_sasl_mechanism>OAUTHBEARER</kafka_sasl_mechanism>
 
-            <!-- Extended librdkafka settings -->
+            <!-- Properties of the Kafka client -->
             <kafka>
                 <sasl_oauthbearer_method>oidc</sasl_oauthbearer_method>
                 <sasl_oauthbearer_client_id from_env="EVENTHUB_CLIENT_ID"/>

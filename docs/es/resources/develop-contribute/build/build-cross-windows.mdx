@@ -78,7 +78,7 @@ cmake -S . -B build-windows -G Ninja \
 ninja -C build-windows clickhouse
 ```
 
-`ENABLE_LIBRARIES=OFF` es lo que deja fuera del build las bibliotecas de terceros opcionales (Kafka, HDFS, los
+`ENABLE_LIBRARIES=OFF` es lo que deja fuera del build las bibliotecas de terceros opcionales (HDFS, los
 SDKS de almacenamiento en la nube, etc.). Ninguna de ellas se ha revisado para
 Windows, y los modos Client y local no las necesitan.
 
@@ -172,14 +172,16 @@ el sufijo `.exe`, sin distinguir entre mayúsculas y minúsculas.
 
 **Excluido de la compilación, todo ello del lado del servidor o exclusivo de POSIX:** el perfilador de consultas por muestreo y los manejadores
 de señales (Windows notifica los fallos mediante SEH), `ThreadFuzzer`, el watchdog basado en `fork`,
-`ShellCommand` y todo lo construido sobre él, las funciones de pseudoterminal y las
-herramientas `su`/`docker-init`/`install`. Cualquier cosa que necesite alguno de estos elementos en Windows requiere primero un
+`ShellCommand` y todo lo construido sobre él, las funciones de pseudoterminal, las
+herramientas `su`/`docker-init`/`install` y los motores de tablas `Kafka` con su Client
+(`src/Storages/Kafka/Clients`; no usa ninguna biblioteca de terceros, pero su transporte espera con
+`poll` sobre un socket junto con una pipe, por lo que `cmake/target.cmake` desactiva `ENABLE_KAFKA`). Cualquier cosa que necesite alguno de estos elementos en Windows requiere primero un
 diseño específico para Windows, no un stub.
 
 **Conversiones de `std::filesystem::path`.** `base/base/pathToString.h` explica el problema y
-se usa en todos los lugares que lo han necesitado hasta ahora, pero el código sigue dependiendo de la conversión
-implícita `path`/`std::string`, que solo existe en POSIX, por lo que el código nuevo vuelve a introducir
-los errores. La solución es UTF-8, no `path::string()`, que pasa por la página de códigos
+se usa en todos los puntos que lo han necesitado hasta ahora, pero la base de código sigue dependiendo de la conversión implícita
+`path`/`std::string`, que solo existe en POSIX, por lo que el código nuevo vuelve a introducir
+los errores. La solución es UTF-8; `path::string()` no lo es, ya que pasa por la página de códigos
 activa.
 
 **Una llamada POSIX y su equivalente en Windows pueden no aceptar los mismos descriptores.** La primera

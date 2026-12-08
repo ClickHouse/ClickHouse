@@ -592,9 +592,9 @@ kafka_max_block_size = '1048576';
 
 ### TLS وشهادات العميل {#kafka-mtls-named-collection}
 
-تُعدّ شهادات TLS والمفاتيح الخاصة و`ssl.key.password` من [إعدادات librdkafka الموسّعة](/ar/reference/engines/table-engines/integrations/kafka#kafka-tls-sasl-named-collections)، وليست من إعدادات `kafka_*` الخاصة بمحرك جدول Kafka. في المجموعة المسمّاة، عيّنها باستخدام البادئة `kafka.` في DDL (مثل `kafka.ssl_ca_pem`) أو ضمن `<kafka>` في XML (مثل `<ssl_ca_location>`). وعندما يستخدم `ENGINE = Kafka(collection)` المجموعة، لا تُدمج تهيئة `<kafka>` العامة على مستوى الخادم.
+تُعدّ شهادات TLS والمفاتيح الخاصة و`ssl.key.password` من [خصائص عميل Kafka](/ar/reference/engines/table-engines/integrations/kafka#kafka-tls-sasl-named-collections)، وليست من إعدادات `kafka_*` الخاصة بمحرك جدول Kafka. في المجموعة المسمّاة، عيّنها باستخدام البادئة `kafka.` في DDL (مثل `kafka.ssl_ca_pem`) أو ضمن `<kafka>` في XML (مثل `<ssl_ca_location>`). وعندما يستخدم `ENGINE = Kafka(collection)` المجموعة، لا تُدمج تهيئة `<kafka>` العامة على مستوى الخادم.
 
-تقبل المجموعة المسمّاة المُنشأة باستخدام SQL جميع خصائص `librdkafka` باستثناء تلك التي تستخدم موردًا من موارد خادم ClickHouse، مثل مسارات الملفات. أما بالنسبة إلى TLS، فمرّر محتوى الشهادة أو المفتاح في `ssl.ca.pem` أو `ssl.certificate.pem` أو `ssl.key.pem`. ولاستخدام مسارات الملفات أو خصائص أخرى غير مدرجة في قائمة السماح، عرّف المجموعة في ملف إعدادات الخادم. راجع [TLS وSASL مع المجموعات المسمّاة](/ar/reference/engines/table-engines/integrations/kafka#kafka-tls-sasl-named-collections).
+تقبل المجموعة المسمّاة المُنشأة باستخدام SQL جميع خصائص عميل Kafka باستثناء تلك التي تستخدم موردًا من موارد خادم ClickHouse، مثل مسارات الملفات. أما بالنسبة إلى TLS، فمرّر محتوى الشهادة أو المفتاح في `ssl.ca.pem` أو `ssl.certificate.pem` أو `ssl.key.pem`. ولاستخدام مسارات الملفات أو خصائص أخرى غير مدرجة في قائمة السماح، عرّف المجموعة في ملف إعدادات الخادم. راجع [TLS وSASL مع المجموعات المسمّاة](/ar/reference/engines/table-engines/integrations/kafka#kafka-tls-sasl-named-collections).
 
 مثال باستخدام DDL:
 
@@ -637,7 +637,7 @@ CREATE NAMED COLLECTION kafka_mtls AS
 
 ### مصادقة OAUTHBEARER/OIDC {#oauthbearer-oidc-authentication}
 
-تُعدّ خيارات `OAUTHBEARER` إعدادات موسّعة لـ `librdkafka`، لذا يجب تضمينها داخل `<kafka>` في كل مجموعة مسمّاة (named collection). أما مفاتيح `kafka_*` في المستوى الأعلى فتُستخدم لتهيئة محرك الجدول Kafka. يحوّل ClickHouse الشرطات السفلية (underscores) في أسماء عناصر XML المتداخلة إلى نقاط قبل تمريرها إلى `librdkafka`.
+تُعدّ خيارات `OAUTHBEARER` خصائص لعميل Kafka، لذا يجب تضمينها داخل `<kafka>` في كل مجموعة مسمّاة (named collection). أما مفاتيح `kafka_*` في المستوى الأعلى فتُستخدم لتهيئة محرك الجدول Kafka. يحوّل ClickHouse الشرطات السفلية (underscores) في أسماء عناصر XML المتداخلة إلى نقاط.
 
 يوضّح المثال التالي كيفية تهيئة بيانات اعتماد عميل OAuth لمساحة أسماء Azure Event Hubs:
 
@@ -653,7 +653,7 @@ CREATE NAMED COLLECTION kafka_mtls AS
             <kafka_security_protocol>sasl_ssl</kafka_security_protocol>
             <kafka_sasl_mechanism>OAUTHBEARER</kafka_sasl_mechanism>
 
-            <!-- Extended librdkafka settings -->
+            <!-- Properties of the Kafka client -->
             <kafka>
                 <sasl_oauthbearer_method>oidc</sasl_oauthbearer_method>
                 <sasl_oauthbearer_client_id from_env="EVENTHUB_CLIENT_ID"/>

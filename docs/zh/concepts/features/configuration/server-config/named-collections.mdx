@@ -592,9 +592,9 @@ kafka_max_block_size = '1048576';
 
 ### TLS 与客户端证书 {#kafka-mtls-named-collection}
 
-TLS 证书、私钥以及 `ssl.key.password` 属于[扩展 librdkafka 设置](/zh/reference/engines/table-engines/integrations/kafka#kafka-tls-sasl-named-collections)，而非 Kafka 表引擎的 `kafka_*` 设置。在命名集合中，可在 DDL 中通过 `kafka.` 前缀进行设置 (例如 `kafka.ssl_ca_pem`) ，或在 XML 的 `<kafka>` 节点下进行设置 (例如 `<ssl_ca_location>`) 。当 `ENGINE = Kafka(collection)` 使用该集合时，不会合并全局服务器 `<kafka>` 配置。
+TLS 证书、私钥以及 `ssl.key.password` 属于 [Kafka 客户端的属性](/zh/reference/engines/table-engines/integrations/kafka#kafka-tls-sasl-named-collections)，而非 Kafka 表引擎的 `kafka_*` 设置。在命名集合中，可在 DDL 中通过 `kafka.` 前缀进行设置 (例如 `kafka.ssl_ca_pem`) ，或在 XML 的 `<kafka>` 节点下进行设置 (例如 `<ssl_ca_location>`) 。当 `ENGINE = Kafka(collection)` 使用该集合时，不会合并全局服务器 `<kafka>` 配置。
 
-通过 SQL 创建的命名集合接受所有 `librdkafka` 属性，但会占用 ClickHouse 服务器资源的属性 (例如文件路径) 除外。对于 TLS，请通过 `ssl.ca.pem`、`ssl.certificate.pem` 或 `ssl.key.pem` 传入证书或私钥的内容。如需使用文件路径或允许列表之外的其他属性，请在服务器配置文件中定义该集合。参见[在命名集合中使用 TLS 和 SASL](/zh/reference/engines/table-engines/integrations/kafka#kafka-tls-sasl-named-collections)。
+通过 SQL 创建的命名集合接受 Kafka 客户端的所有属性，但会占用 ClickHouse 服务器资源的属性 (例如文件路径) 除外。对于 TLS，请通过 `ssl.ca.pem`、`ssl.certificate.pem` 或 `ssl.key.pem` 传入证书或私钥的内容。如需使用文件路径或允许列表之外的其他属性，请在服务器配置文件中定义该集合。参见[在命名集合中使用 TLS 和 SASL](/zh/reference/engines/table-engines/integrations/kafka#kafka-tls-sasl-named-collections)。
 
 DDL 示例：
 
@@ -637,7 +637,7 @@ CREATE NAMED COLLECTION kafka_mtls AS
 
 ### OAUTHBEARER/OIDC 身份验证 {#oauthbearer-oidc-authentication}
 
-`OAUTHBEARER` 选项属于扩展的 `librdkafka` 设置，因此必须嵌套在每个命名集合内的 `<kafka>` 元素下。顶层的 `kafka_*` 键则用于配置 Kafka 表引擎。ClickHouse 会先将嵌套 XML 元素名称中的下划线转换为点号，再将其传递给 `librdkafka`。
+`OAUTHBEARER` 选项属于 Kafka 客户端的属性，因此必须嵌套在每个命名集合内的 `<kafka>` 元素下。顶层的 `kafka_*` 键则用于配置 Kafka 表引擎。ClickHouse 会将嵌套 XML 元素名称中的下划线转换为点号。
 
 以下示例为 Azure Event Hubs 命名空间配置 OAuth 客户端凭证：
 
@@ -653,7 +653,7 @@ CREATE NAMED COLLECTION kafka_mtls AS
             <kafka_security_protocol>sasl_ssl</kafka_security_protocol>
             <kafka_sasl_mechanism>OAUTHBEARER</kafka_sasl_mechanism>
 
-            <!-- Extended librdkafka settings -->
+            <!-- Properties of the Kafka client -->
             <kafka>
                 <sasl_oauthbearer_method>oidc</sasl_oauthbearer_method>
                 <sasl_oauthbearer_client_id from_env="EVENTHUB_CLIENT_ID"/>
