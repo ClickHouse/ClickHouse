@@ -88,9 +88,6 @@ struct MergeTreeDataPartTTLInfos
     /// Has any `GROUP BY` TTL which is not calculated on a completely expired part.
     [[nodiscard]] bool hasAnyNonFinishedGroupByTTLs() const;
 
-    /// The earliest time at which a row expires for an unfinished `GROUP BY` TTL. Zero if there is none.
-    [[nodiscard]] time_t getMinimalNonFinishedGroupByTTL() const;
-
     /// The earliest time at which all the rows of the part have expired for some unfinished `GROUP BY` TTL:
     /// the minimum of their `max` bounds. Zero if there is no unfinished `GROUP BY` TTL.
     [[nodiscard]] time_t getMinimalNonFinishedGroupByMaxTTL() const;

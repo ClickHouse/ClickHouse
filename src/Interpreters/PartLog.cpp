@@ -125,7 +125,7 @@ ColumnsDescription PartLogElement::getColumnsDescription()
             "NotAMerge — The current event has the type other than MERGE_PARTS, "
             "RegularMerge — Some regular merge, "
             "TTLDeleteMerge, TTLDropMerge — Cleaning up expired data. "
-            "TTLGroupByMerge — Aggregating expired rows by a `GROUP BY` rule of the table TTL. "
+            "TTLGroupByMerge — Aggregating the rows of a part fully expired for a `GROUP BY` rule of the table TTL (with the MergeTree setting `ttl_group_by_only_fully_expired_parts`). "
             "TTLRecompressMerge — Recompressing data part with the. "},
         {"merge_algorithm", std::move(merge_algorithm_datatype), "Merge algorithm for the event with type MERGE_PARTS. Can have one of the following values: Undecided, Horizontal, Vertical"},
         {"event_date", std::make_shared<DataTypeDate>(), "Event date."},
