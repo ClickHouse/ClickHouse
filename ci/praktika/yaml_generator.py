@@ -34,9 +34,9 @@ name: {NAME}
 
 on:
   {EVENT}:
-    branches: [{BRANCHES}]
+    branches: [{BRANCHES}]{EVENT_TYPES}
 
-env:
+{CONCURRENCY}env:
   # Force the stdout and stderr streams to be unbuffered
   PYTHONUNBUFFERED: 1
 {ENV_CHECKOUT_REFERENCE}
@@ -45,6 +45,15 @@ env:
 
 jobs:
 {JOBS}\
+"""
+        # Two pull_request events can dispatch at one head commit onto state that
+        # praktika keys by (PR, sha) alone, so the newer run must supersede the
+        # older. The head sha is part of the group, so a push is never cancelled.
+        TEMPLATE_CONCURRENCY_PR = """\
+concurrency:
+  group: ${{{{ github.workflow }}}}-${{{{ github.event.pull_request.number }}}}-${{{{ github.event.pull_request.head.sha }}}}
+  cancel-in-progress: true
+
 """
         TEMPLATE_GH_TOKEN_PERMISSIONS = """\
 # Allow updating GH commit statuses and PR comments to post an actual job reports link
@@ -74,7 +83,7 @@ on:
   workflow_dispatch:{DISPATCH_INPUTS_BLOCK}
 
 concurrency:
-  group: ${{{{{{{{ github.workflow }}}}}}}}
+  group: {CONCURRENCY_GROUP}{CONCURRENCY_QUEUE}
 
 env:
   PYTHONUNBUFFERED: 1
@@ -94,7 +103,7 @@ jobs:
 
 name: {NAME}
 concurrency:
-  group: ${{{{{{{{ github.workflow }}}}}}}}
+  group: {CONCURRENCY_GROUP}{CONCURRENCY_QUEUE}
 on:
   workflow_dispatch:{DISPATCH_INPUTS_BLOCK}{WORKFLOW_CALL}
 
@@ -158,7 +167,7 @@ jobs:
         TEMPLATE_JOB_0 = """
   {JOB_NAME_NORMALIZED}:
     runs-on: [{RUNS_ON}]
-    needs: [{NEEDS}]{IF_EXPRESSION}
+    needs:{NEEDS}{IF_EXPRESSION}
     name: "{JOB_NAME_GH}"{TIMEOUT_MINUTES}
     outputs:
       data: ${{{{ steps.run.outputs.DATA }}}}
@@ -311,8 +320,14 @@ class PullRequestPushYamlGen:
         job_items = []
         for i, job in enumerate(self.workflow_config.jobs):
             job_name_normalized = Utils.normalize_string(job.name)
-            needs = ", ".join(
-                sorted(map(Utils.normalize_string, _all_needs(job.name)))
+            normalized_needs = sorted(
+                map(Utils.normalize_string, _all_needs(job.name))
+            )
+            # Keep an empty sequence compact, but render dependencies one per line.
+            needs = (
+                "\n" + "\n".join(f"    - {need}" for need in normalized_needs)
+                if normalized_needs
+                else " []"
             )
             job_name = job.name
             uploads_github = []
@@ -477,12 +492,29 @@ class PullRequestPushYamlGen:
                 ),
             }
             if self.workflow_config.event in (Workflow.Event.PULL_REQUEST,):
+                # The default types without `ready_for_review`: a draft runs only part
+                # of the CI (see `filter_job.py`), so marking it ready must start the
+                # workflow again.
+                format_kwargs["EVENT_TYPES"] = (
+                    "\n    types: [opened, synchronize, reopened, ready_for_review]"
+                )
                 ENV_CHECKOUT_REFERENCE = (
                     YamlGenerator.Templates.TEMPLATE_ENV_CHECKOUT_REF_PR
+                )
+                format_kwargs["CONCURRENCY"] = (
+                    YamlGenerator.Templates.TEMPLATE_CONCURRENCY_PR
                 )
             else:
                 ENV_CHECKOUT_REFERENCE = (
                     YamlGenerator.Templates.TEMPLATE_ENV_CHECKOUT_REF_DEFAULT
+                )
+                format_kwargs["EVENT_TYPES"] = ""
+                # A fixed group serializes overlapping push runs; cancel-in-progress is left at its default false, so a running apply is never interrupted mid-tofu.
+                format_kwargs["CONCURRENCY"] = (
+                    "concurrency:\n"
+                    f"  group: {self.parser.config.concurrency_group}\n\n"
+                    if self.parser.config.concurrency_group
+                    else ""
                 )
         elif self.workflow_config.event in (Workflow.Event.SCHEDULE,):
             base_template = YamlGenerator.Templates.TEMPLATE_SCHEDULE
@@ -493,6 +525,11 @@ class PullRequestPushYamlGen:
                 # generated YAML is unchanged for inputs-less schedules.
                 "DISPATCH_INPUTS_BLOCK": (
                     f"\n    inputs:{dispatch_inputs}" if dispatch_inputs else ""
+                ),
+                # Four braces survive the second .format() pass as `${{ github.workflow }}`.
+                "CONCURRENCY_GROUP": (
+                    self.parser.config.concurrency_group
+                    or "${{{{ github.workflow }}}}"
                 ),
             }
             ENV_CHECKOUT_REFERENCE = (
@@ -549,6 +586,11 @@ class PullRequestPushYamlGen:
                 "GH_TOKEN_PERMISSIONS": (
                     YamlGenerator.Templates.TEMPLATE_GH_TOKEN_PERMISSIONS
                 ),
+                # Four braces survive the second .format() pass as `${{ github.workflow }}`.
+                "CONCURRENCY_GROUP": (
+                    self.parser.config.concurrency_group
+                    or "${{{{ github.workflow }}}}"
+                ),
             }
             ENV_CHECKOUT_REFERENCE = (
                 YamlGenerator.Templates.TEMPLATE_ENV_CHECKOUT_REF_DEFAULT
@@ -579,11 +621,34 @@ class PullRequestPushYamlGen:
 
         template_1 = base_template.strip().format(
             NAME=self.workflow_config.name,
+            CONCURRENCY_QUEUE=(
+                "\n  queue: max"
+                if self.workflow_config.config.enable_concurrency_queue
+                else ""
+            ),
             JOBS="{}" * len(job_items),
             ENV_CHECKOUT_REFERENCE=ENV_CHECKOUT_REFERENCE,
             **format_kwargs,
         )
         res = template_1.format(*job_items)
+
+        # Only a `pull_request` event carries the context the group is keyed on, so
+        # exactly the `pull_request` workflows are the ones that reference it.
+        if self.workflow_config.event in (Workflow.Event.PULL_REQUEST,):
+            concurrency_block = (
+                "concurrency:\n"
+                "  group: ${{ github.workflow }}"
+                "-${{ github.event.pull_request.number }}"
+                "-${{ github.event.pull_request.head.sha }}\n"
+                "  cancel-in-progress: true"
+            )
+            assert (
+                concurrency_block in res
+            ), f"[{self.workflow_config.name}] misses the per-commit concurrency group"
+        else:
+            assert (
+                "github.event.pull_request" not in res
+            ), f"[{self.workflow_config.name}] must not reference github.event.pull_request"
 
         return res
 

@@ -134,29 +134,27 @@ class Validator:
                 f"Setting PROJECT_SLUG [{project_slug}] must be non-empty and contain only lowercase letters and digits (no '-', '_' or other separators)",
             )
 
-        # NOTE: disabled — this is deploy-time validation (infra project-name
-        # uniqueness) and requires ./ci/infrastructure/projects.py to exist.
-        # Pipeline/settings validation also runs on runners, whose checkout may
-        # not ship the infra config, so it wrongly failed with "Infrastructure
-        # config file does not exist". Re-enable behind a deploy-only guard.
-        # if Settings.CLOUD_INFRASTRUCTURE_CONFIG_PATH:
-        #     projects = _get_infra_projects()
-        #     normalized = {}
-        #     for project in projects:
-        #         normalized_name = re.sub(
-        #             r"_{2,}",
-        #             "_",
-        #             re.sub(r"[^a-z0-9]+", "_", project.name.lower()),
-        #         ).strip("_")
-        #         cls.evaluate_check_simple(
-        #             normalized_name,
-        #             f"Infrastructure project name [{project.name}] must normalize to a non-empty AWS-safe prefix",
-        #         )
-        #         cls.evaluate_check_simple(
-        #             normalized_name not in normalized,
-        #             f"Infrastructure project names [{normalized.get(normalized_name)}] and [{project.name}] normalize to the same prefix [{normalized_name}]",
-        #         )
-        #         normalized[normalized_name] = project.name
+        # Repo-snapshot settings coherence.
+        _snap = bool(getattr(Settings, "ENABLE_S3_REPO_SNAPSHOT", False))
+        _merge = bool(getattr(Settings, "ENABLE_PR_EPHEMERAL_MERGE_COMMIT", False))
+        _sticky = float(getattr(Settings, "STICKY_MERGE_BASE_HOURS", 0) or 0)
+        # The ephemeral merge is distributed to jobs only via the S3 repo snapshot;
+        # there is no per-job merge-replay path, so it would be a silent no-op.
+        cls.evaluate_check_simple(
+            not _merge or _snap,
+            "Setting ENABLE_PR_EPHEMERAL_MERGE_COMMIT=True requires "
+            "ENABLE_S3_REPO_SNAPSHOT=True (the snapshot distributes the merge to jobs)",
+        )
+        # Sticky base only affects how the PR merge base is chosen.
+        cls.evaluate_check_simple(
+            _sticky <= 0 or _merge,
+            "Setting STICKY_MERGE_BASE_HOURS applies only to the ephemeral merge; "
+            "set ENABLE_PR_EPHEMERAL_MERGE_COMMIT=True or STICKY_MERGE_BASE_HOURS=0",
+        )
+        cls.evaluate_check_simple(
+            _sticky >= 0,
+            f"Setting STICKY_MERGE_BASE_HOURS must be >= 0 (got {_sticky})",
+        )
 
         _VALID_ENGINES = (Workflow.Engine.PRAKTIKA, Workflow.Engine.GH_ACTIONS)
         files = []
@@ -175,16 +173,6 @@ class Validator:
                 f"Invalid engine [{workflow.engine}], must be one of {_VALID_ENGINES}",
                 workflow.name,
             )
-            # NOTE: disabled — like job.enable_commit_status, the workflow-level
-            # enable_commit_status_on_failure is harmless on the Praktika engine
-            # (the Checks API is used regardless), so don't fail validation when
-            # a workflow carries the flag.
-            # if workflow.engine == Workflow.Engine.PRAKTIKA:
-            #     cls.evaluate_check(
-            #         not workflow.enable_commit_status_on_failure,
-            #         ".enable_commit_status_on_failure is redundant for Praktika engine workflows: the GitHub Checks API is used and always publishes workflow/job check status",
-            #         workflow.name,
-            #     )
             if workflow.enable_report and not Settings.GH_AUTH_LAMBDA_NAME:
                 secret = workflow.get_secret(Settings.SECRET_GH_APP)
                 cls.evaluate_check(
@@ -219,16 +207,6 @@ class Validator:
                         f"label (excluding 'self-hosted'), got [{job.runs_on}] for [{job.name}]",
                         workflow.name,
                     )
-                # NOTE: disabled — `enable_commit_status` is harmless on the
-                # Praktika engine (it just uses the Checks API regardless), so
-                # don't fail validation when a job carries the flag.
-                # if workflow.engine == Workflow.Engine.PRAKTIKA:
-                #     cls.evaluate_check(
-                #         not job.enable_commit_status,
-                #         ".enable_commit_status is redundant for Praktika engine workflows: the GitHub Checks API is used and always publishes workflow/job check status",
-                #         workflow.name,
-                #         job.name,
-                #     )
                 cls.evaluate_check(
                     "PARAMETER" not in job.command,
                     f"Job parametrization config issue: job name [{job.name}], job command: [{job.command}]",

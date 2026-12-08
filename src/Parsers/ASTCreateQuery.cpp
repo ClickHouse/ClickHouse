@@ -1,4 +1,5 @@
 #include <Parsers/ASTCreateQuery.h>
+#include <Parsers/ASTCodecDeclaration.h>
 #include <Parsers/ASTColumnDeclaration.h>
 #include <Parsers/ASTConstraintDeclaration.h>
 #include <Parsers/ASTDictionaryAttributeDeclaration.h>
@@ -24,6 +25,7 @@
 #include <Parsers/ASTJSONHelpers.h>
 #include <Parsers/ASTJSONReadHelpers.h>
 #include <Core/UUID.h>
+#include <Parsers/Prometheus/CreateQueryTimeSeriesSettings.h>
 
 
 namespace DB
@@ -66,6 +68,7 @@ void ASTColumns::writeJSON(WriteBuffer & out) const
 {
     JSONObjectWriter w(out, "Columns definition");
     w.writeChild("columns", columns);
+    w.writeChild("codec_declarations", codec_declarations);
     w.writeChild("indices", indices);
     w.writeChild("constraints", constraints);
     w.writeChild("projections", projections);
@@ -112,6 +115,7 @@ void ASTColumns::readJSON(const Poco::JSON::Object & json)
                 throw Exception(ErrorCodes::BAD_ARGUMENTS,
                     "A column-level 'primary_key_specifier' is not allowed in `Columns` during AST JSON deserialization");
 
+    readDeclarationList.operator()<ASTCodecDeclaration>("codec_declarations", codec_declarations);
     readDeclarationList.operator()<ASTIndexDeclaration>("indices", indices);
     readDeclarationList.operator()<ASTConstraintDeclaration>("constraints", constraints);
     readDeclarationList.operator()<ASTProjectionDeclaration>("projections", projections);
@@ -146,19 +150,19 @@ void ASTStorage::readJSON(const Poco::JSON::Object & json)
     /// `engine` (`ASTFunction`) and `settings` (`ASTSetQuery`) are concrete typed members; a wrong node
     /// type from malformed `clickhouse_json` would otherwise reach `set` as a `LOGICAL_ERROR` cast
     /// failure instead of a user-facing `BAD_ARGUMENTS`. The remaining slots are arbitrary expressions.
-    auto child = r.readChildOfType<ASTFunction>("engine");
+    auto child = r.readFunctionChildWithExpressionArguments("engine");
     if (child)
         set(engine, child);
 
-    child = r.readChild("partition_by");
+    child = r.readExpressionChild("partition_by");
     if (child)
         set(partition_by, child);
 
-    child = r.readChild("primary_key");
+    child = r.readExpressionChild("primary_key");
     if (child)
         set(primary_key, child);
 
-    child = r.readChild("order_by");
+    child = r.readExpressionChild("order_by");
     if (child)
         set(order_by, child);
 
@@ -166,7 +170,7 @@ void ASTStorage::readJSON(const Poco::JSON::Object & json)
     if (child)
         set(unique_key, child);
 
-    child = r.readChild("sample_by");
+    child = r.readExpressionChild("sample_by");
     if (child)
         set(sample_by, child);
 
@@ -177,6 +181,11 @@ void ASTStorage::readJSON(const Poco::JSON::Object & json)
     child = r.readChildOfType<ASTExpressionList>("ttl_table");
     if (child)
     {
+        /// `ParserTTLExpressionList` reads at least one element, and an empty list formats as a bare
+        /// `TTL` clause that the metadata reparse rejects.
+        if (child->children.empty())
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "`ttl_table` must not be an empty list during AST JSON deserialization");
         for (const auto & ttl_element : child->children)
             if (!ttl_element || !ttl_element->as<ASTTTLElement>())
                 throw Exception(ErrorCodes::BAD_ARGUMENTS,
@@ -270,6 +279,11 @@ void ASTStorage::normalizeChildrenOrder()
 }
 
 
+bool ASTStorage::isEmpty() const
+{
+    return !engine && !partition_by && !primary_key && !order_by && !sample_by && !ttl_table && !unique_key && !settings;
+}
+
 bool ASTStorage::isExtendedStorageDefinition() const
 {
     return partition_by || primary_key || order_by || unique_key || sample_by || settings;
@@ -326,6 +340,8 @@ ASTPtr ASTColumns::clone() const
 
     if (columns)
         res->set(res->columns, columns->clone());
+    if (codec_declarations)
+        res->set(res->codec_declarations, codec_declarations->clone());
     if (indices)
         res->set(res->indices, indices->clone());
     if (constraints)
@@ -351,6 +367,16 @@ void ASTColumns::formatImpl(WriteBuffer & ostr, const FormatSettings & s, Format
             auto elem = make_intrusive<ASTColumnsElement>();
             elem->prefix = "";
             elem->set(elem->elem, column->clone());
+            list.children.push_back(elem);
+        }
+    }
+    if (codec_declarations)
+    {
+        for (const auto & declaration : codec_declarations->children)
+        {
+            auto elem = make_intrusive<ASTColumnsElement>();
+            elem->prefix = "CODEC";
+            elem->set(elem->elem, declaration->clone());
             list.children.push_back(elem);
         }
     }
@@ -411,6 +437,8 @@ ASTPtr ASTCreateQuery::clone() const
             res->set(res->dictionary_attributes_list, dictionary_attributes_list->clone());
         if (dictionary)
             res->set(res->dictionary, dictionary->clone());
+        if (sql_security)
+            res->set(res->sql_security, sql_security->clone());
         if (comment)
             res->set(res->comment, comment->clone());
     }
@@ -562,7 +590,16 @@ void ASTCreateQuery::writeJSON(WriteBuffer & out) const
     w.writeChild("storage", storage);
     w.writeChild("as_table_function", as_table_function);
     w.writeChild("select", select);
-    w.writeChild("targets", targets);
+
+    if (targets)
+    {
+        std::optional<UInt64> time_series_version;
+        if (is_time_series_table)
+            time_series_version = getTimeSeriesVersion(*this);
+        w.writeKey("targets");
+        targets->writeJSON(out, time_series_version);
+    }
+
     w.writeChild("comment", comment);
     w.writeChild("sql_security", sql_security);
     w.writeChild("table_overrides", table_overrides);
@@ -708,9 +745,12 @@ void ASTCreateQuery::readJSON(const Poco::JSON::Object & json)
 
     /// `as_table_function` is parser-produced as an `ASTFunction` (`AS table_function(...)`);
     /// `InterpreterCreateQuery::setEngine` does `as_table_function->as<ASTFunction>()->name`.
-    child = r.readChildOfType<ASTFunction>("as_table_function");
+    child = r.readScreenedChildOfType<ASTFunction>("as_table_function");
     if (child)
+    {
+        child->as<ASTFunction &>().setKind(ASTFunction::Kind::TABLE_FUNCTION);
         set(as_table_function, child);
+    }
 
     /// A table created from a table function has no storage definition of its own, so the grammar
     /// accepts only one of the two and formatting prints them in an order it cannot read back.
@@ -718,7 +758,7 @@ void ASTCreateQuery::readJSON(const Poco::JSON::Object & json)
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
             "`CreateQuery` declares both 'storage' and 'as_table_function' during AST JSON deserialization");
 
-    child = r.readChildOfType<ASTSelectWithUnionQuery>("select");
+    child = r.readScreenedChildOfType<ASTSelectWithUnionQuery>("select");
     if (child)
         set(select, child);
 
@@ -740,13 +780,14 @@ void ASTCreateQuery::readJSON(const Poco::JSON::Object & json)
     child = r.readChildOfType<ASTSQLSecurity>("sql_security");
     if (child)
     {
-        /// `formatImpl` emits `sql_security` only for view shapes (`supportSQLSecurity()`), but
-        /// `InterpreterCreateQuery::createTable` runs `processSQLSecurityOption` for any non-null
-        /// `sql_security`. Reject it on non-view shapes (e.g. a plain `CREATE TABLE`) so the formatted
-        /// SQL cannot hide a definer clause that execution still enforces.
-        if (!supportSQLSecurity())
+        /// Accepted where the SQL parser accepts it: views, table definitions without `AS table`
+        /// or `AS table_function`, and dictionaries. Whether the engine supports it is checked at execution, as for SQL text.
+        /// `ParserCreateDictionaryQuery` reads it together with the definition, so not for `ATTACH DICTIONARY`.
+        const bool is_table_definition = table && !is_dictionary && as_table.empty() && !as_table_function;
+        const bool is_dictionary_definition = is_dictionary && !attach;
+        if (!supportSQLSecurity() && !is_table_definition && !is_dictionary_definition)
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                "`sql_security` is only valid for VIEW / MATERIALIZED VIEW during AST JSON deserialization");
+                "`sql_security` is only valid for a view, a table definition without `AS` or a dictionary during AST JSON deserialization");
         set(sql_security, child);
     }
 
@@ -757,6 +798,10 @@ void ASTCreateQuery::readJSON(const Poco::JSON::Object & json)
     child = r.readChildOfType<ASTExpressionList>("dictionary_attributes_list");
     if (child)
     {
+        /// `ParserDictionaryAttributeDeclarationList` reads at least one attribute.
+        if (child->children.empty())
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "'dictionary_attributes_list' must be a non-empty list of dictionary attribute declarations during AST JSON deserialization");
         /// Dictionary configuration walks this list and downcasts each child to
         /// `ASTDictionaryAttributeDeclaration` (the only type `ParserDictionaryAttributeDeclarationList` produces).
         for (const auto & attribute : child->children)
@@ -769,6 +814,13 @@ void ASTCreateQuery::readJSON(const Poco::JSON::Object & json)
     child = r.readChildOfType<ASTDictionary>("dictionary");
     if (child)
         set(dictionary, child);
+
+    /// `ParserCreateDictionaryQuery` reads the attributes together with the definition, except for `ATTACH`; no other query has them.
+    const bool expect_definition = is_dictionary && !attach;
+    if ((dictionary_attributes_list != nullptr) != expect_definition || (dictionary != nullptr) != expect_definition)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "`CreateQuery` must have both 'dictionary_attributes_list' and 'dictionary' in a `CREATE DICTIONARY` and neither "
+            "in other queries during AST JSON deserialization");
 
     child = r.readChildOfType<ASTRefreshStrategy>("refresh_strategy");
     if (child)
@@ -799,7 +851,7 @@ void ASTCreateQuery::readJSON(const Poco::JSON::Object & json)
 
     /// The parser attaches each of these clause families only to specific `CREATE` variants:
     /// `refresh_strategy` only to materialized views; `targets` (`ASTViewTargets`) to materialized
-    /// views (`TO`/`TO INNER UUID`), `TimeSeries` tables (`DATA`/`TAGS`/`METRICS`) and plain tables
+    /// views (`TO`/`TO INNER UUID`), `TimeSeries` tables (`SAMPLES`/`TAGS`/`METRIC FAMILIES`) and plain tables
     /// with an explicit `TO INNER UUID` clause (`SharedSet`/`SharedJoin`). Malformed `clickhouse_json`
     /// could attach them to other variants; `formatQueryImpl` would then emit SQL the parser never
     /// accepts (e.g. `CREATE TABLE t REFRESH ...` or `CREATE TABLE t TO dst ...`) while execution
@@ -807,6 +859,10 @@ void ASTCreateQuery::readJSON(const Poco::JSON::Object & json)
     if (refresh_strategy && !is_materialized_view)
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
             "`CreateQuery` has 'refresh_strategy' set but is not a materialized view during AST JSON deserialization");
+    /// The parser sets `is_time_series_table` exactly for the `TimeSeries` engine, and the checks of such a table rely on it.
+    if (is_time_series_table != (storage && storage->engine && storage->engine->name == "TimeSeries"))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "`CreateQuery` has 'is_time_series_table' that does not match its engine during AST JSON deserialization");
     if (targets && !is_materialized_view && !is_time_series_table)
     {
         /// The only non-view / non-`TimeSeries` form that carries `targets` is a plain table with a
@@ -909,6 +965,33 @@ void ASTCreateQuery::readJSON(const Poco::JSON::Object & json)
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
             "`CreateQuery` declares 'is_populate' or 'is_create_empty' without a source to fill from "
             "during AST JSON deserialization");
+
+    /// `CLONE` is owned by `ParserCreateTableQuery` alone: it is set only there, and only after an
+    /// `AS` that must be followed by a source. `formatQueryImpl` prints ` CLONE` for every shape that
+    /// carries a source, so a `clickhouse_json` payload that puts the flag on a view / dictionary form,
+    /// or on a source-less table, would format into SQL that no SQL parser can read back. The
+    /// interpreter also branches on the flag (`InterpreterCreateQuery` attaches the source partitions),
+    /// so reject the impossible combinations at the JSON boundary.
+    ///
+    /// The parser sets at most one of `EMPTY` / `CLONE` (an `if`/`else if` over the two keywords, and it
+    /// bails out entirely once either is set).
+    if (is_clone_as && is_create_empty)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "`CreateQuery` sets both 'is_clone_as' and 'is_create_empty' during AST JSON deserialization, "
+            "but they are mutually exclusive");
+
+    /// Views and dictionaries have their own parsers, which never accept `CLONE`.
+    if (is_clone_as && (is_ordinary_view || is_materialized_view || is_dictionary))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "`CreateQuery` has 'is_clone_as' set on a view or a dictionary during AST JSON "
+            "deserialization, but the parser accepts `CLONE` only for tables");
+
+    /// `CLONE` requires an `AS` clause, so one of `AS SELECT` / `AS table` / `AS table function` is
+    /// always present. Without one, formatting emits a trailing ` CLONE` that cannot be reparsed.
+    if (is_clone_as && !select && !as_table_function && as_table.empty())
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "`CreateQuery` declares 'is_clone_as' without a source to clone from during AST JSON "
+            "deserialization");
 
     readOutputOptionsJSON(r);
 }
@@ -1141,11 +1224,14 @@ void ASTCreateQuery::formatQueryImpl(WriteBuffer & ostr, const FormatSettings & 
 
     if (targets)
     {
+        std::optional<UInt64> time_series_version;
+        if (is_time_series_table)
+            time_series_version = getTimeSeriesVersion(*this);
         for (const auto & target : targets->targets)
         {
             /// `To` and `Inner` are formatted separately above (for materialized views).
             if ((target.kind != ViewTarget::To) && (target.kind != ViewTarget::Inner))
-                ASTViewTargets::formatTarget(target, ostr, settings, state, frame);
+                ASTViewTargets::formatTarget(target, ostr, settings, state, frame, time_series_version);
         }
     }
 
@@ -1171,6 +1257,8 @@ void ASTCreateQuery::formatQueryImpl(WriteBuffer & ostr, const FormatSettings & 
 
     if (select)
     {
+        /// Emit CLONE for `CLONE AS SELECT`; the other CLONE shapes are handled in the branches above.
+        add_clone_if_needed();
         ostr << settings.nl_or_ws;
         ostr << "AS ";
 

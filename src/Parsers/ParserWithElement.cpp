@@ -7,8 +7,6 @@
 #include <Parsers/ExpressionListParsers.h>
 #include <Parsers/IAST_fwd.h>
 #include <Parsers/ParserWithElement.h>
-#include <Parsers/StatementFactory.h>
-#include <Parsers/registerStatements.h>
 
 
 namespace DB
@@ -18,6 +16,8 @@ bool ParserWithElement::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
     ParserIdentifier s_ident;
     ParserKeyword s_as(Keyword::AS);
     ParserKeyword s_materialized(Keyword::MATERIALIZED);
+    ParserKeyword s_using(Keyword::USING);
+    ParserKeyword s_key(Keyword::KEY);
     ParserSubquery s_subquery;
     ParserAliasesExpressionList exp_list_for_aliases;
     ParserToken open_bracket(TokenType::OpeningRoundBracket);
@@ -40,8 +40,8 @@ bool ParserWithElement::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
     }
     pos = old_pos;
 
-    // Trying to parse structure: identifier [(alias1, alias2, ...)] AS (subquery)
-    if (ASTPtr cte_name, aliases;
+    // Trying to parse structure: identifier [(alias1, alias2, ...)] [USING KEY (key1, key2, ...)] AS (subquery)
+    if (ASTPtr cte_name, aliases, key_columns;
         s_ident.parse(pos, cte_name, expected) &&
         (
             [&]() -> bool {
@@ -60,6 +60,25 @@ bool ParserWithElement::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
                 return true;
             }()
         ) &&
+        (
+            [&]() -> bool {
+                if (s_using.ignore(pos, expected))
+                {
+                    if (!s_key.ignore(pos, expected))
+                        return false;
+                    if (!open_bracket.ignore(pos, expected))
+                        return false;
+                    ParserList key_columns_list_parser(std::make_unique<ParserIdentifier>(), std::make_unique<ParserToken>(TokenType::Comma), false);
+                    if (ASTPtr key_columns_list; key_columns_list_parser.parse(pos, key_columns_list, expected))
+                    {
+                        key_columns = key_columns_list;
+                        return close_bracket.ignore(pos, expected);
+                    }
+                    return false;
+                }
+                return true;
+            }()
+        ) &&
         s_as.ignore(pos, expected))
     {
         bool has_materialized_keyword = s_materialized.ignore(pos, expected);
@@ -71,6 +90,7 @@ bool ParserWithElement::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
             tryGetIdentifierNameInto(cte_name, with_element->name);
             with_element->aliases = std::move(aliases);
             with_element->is_materialized = has_materialized_keyword;
+            with_element->key_columns = std::move(key_columns);
             with_element->subquery = std::move(subquery);
             with_element->children.push_back(with_element->subquery);
 
@@ -88,15 +108,11 @@ bool ParserWithElement::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
     return true;
 }
 
-
-}
-
-namespace DB
+std::map<String, Documentation> ParserWithElement::getDocumentation() const
 {
+    std::map<String, Documentation> documentation;
 
-void registerStatementWith(StatementFactory & factory)
-{
-    factory.registerStatement("WITH",
+    documentation["WITH"] =
     {
         .description = R"DOCS_MD(
 ClickHouse supports Common Table Expressions ([CTE](https://en.wikipedia.org/wiki/Hierarchical_and_recursive_queries_in_SQL)), Common Scalar Expressions and Recursive Queries.
@@ -146,7 +162,8 @@ This is especially useful when the same CTE is referenced multiple times in a qu
 
 <Note>
 Materialized CTEs are an **experimental** feature.
-They require the [analyzer](/guides/clickhouse/performance-and-monitoring/analyzer) and the setting `enable_materialized_cte` to be enabled.
+They require the setting `enable_materialized_cte` to be enabled.
+If the setting is disabled, the `MATERIALIZED` keyword is ignored: the CTE is inlined at each reference like an ordinary CTE, and a warning is logged.
 </Note>
 
 ### Syntax {#materialized-common-table-expressions-syntax}
@@ -167,7 +184,7 @@ Materializing ensures all references see the same data.
 - The CTE involves **expensive computations** (aggregations, joins, large scans) that should not be repeated.
 
 <Tip>
-If a materialized CTE is only referenced once, ClickHouse automatically inlines it back into a regular subquery to avoid unnecessary overhead.
+If a materialized CTE is only referenced once, ClickHouse automatically inlines it back into a regular subquery to avoid unnecessary overhead. The exception is a reference from a recursive member of a [recursive](#recursive-queries) CTE: the member is re-executed on every recursion step, so the materialized CTE is kept and evaluated once before the recursion starts.
 </Tip>
 
 ### Examples {#materialized-common-table-expressions-examples}
@@ -254,9 +271,8 @@ SELECT count() FROM b AS l LEFT SEMI JOIN b AS r ON l.uid = r.uid;
 
 ### Restrictions {#materialized-cte-restrictions}
 
-- **Experimental setting required**: The setting `enable_materialized_cte` must be enabled.
-- **Analyzer required**: Materialized CTEs only work with the [analyzer](/guides/clickhouse/performance-and-monitoring/analyzer) enabled (`enable_analyzer = 1`).
-- **Not supported with `RECURSIVE`**: Combining `MATERIALIZED` and `RECURSIVE` keywords is not allowed and results in an `UNSUPPORTED_METHOD` exception.
+- **Experimental setting required**: The setting `enable_materialized_cte` must be enabled. If it is disabled, the `MATERIALIZED` keyword is ignored: the CTE is inlined at each reference like an ordinary CTE, and a warning is logged.
+- **The recursive CTE itself cannot be materialized**: in a `WITH RECURSIVE` clause, `MATERIALIZED` is allowed only on helper CTEs that do not reference themselves. A helper referenced from a recursive member is materialized once before the recursion starts and every recursion step reads the same snapshot, so such a helper cannot read the recursive CTE. Marking the recursive CTE itself as `MATERIALIZED` results in an `UNSUPPORTED_METHOD` exception.
 - **Correlated CTEs are forbidden**: A materialized CTE cannot reference columns from outer query scopes.
 
 ## Common Scalar Expressions {#common-scalar-expressions}
@@ -267,7 +283,7 @@ Common scalar expressions can be referenced in any place in the query.
 <Note>
 If a common scalar expression references something other than a constant literal, the expression may lead to the presence of [free variables](https://en.wikipedia.org/wiki/Free_variables_and_bound_variables).
 ClickHouse resolves any identifier in the closest scope possible, meaning that free variables can reference unexpected entities in case of name clashes or may lead to a correlated subquery.
-It is recommended to define CSE as a [lambda function](/reference/functions/regular-functions/overview#arrow-operator-and-lambda) (possible only with the [analyzer](/guides/clickhouse/performance-and-monitoring/analyzer) enabled) binding all the used identifiers to achieve a more predictable behavior of expression identifiers resolution.
+It is recommended to define CSE as a [lambda function](/reference/functions/regular-functions/overview#arrow-operator-and-lambda) binding all the used identifiers to achieve a more predictable behavior of expression identifiers resolution.
 </Note>
 
 ### Syntax {#common-scalar-expressions-syntax}
@@ -409,8 +425,7 @@ SELECT sum(number) FROM test_table;
 ```
 
 <Note>
-Recursive CTEs rely on the [query analyzer](/guides/clickhouse/performance-and-monitoring/analyzer) introduced in version **`24.3`**. If you're using version **`24.3+`** and encounter a **`(UNKNOWN_TABLE)`** or **`(UNSUPPORTED_METHOD)`** exception, it suggests that the analyzer is disabled on your instance, role, or profile. To activate the analyzer, enable the setting **`allow_experimental_analyzer`** or update the **`compatibility`** setting to a more recent version.
-Starting from version `24.8` the analyzer has been fully promoted to production, and the setting `allow_experimental_analyzer` has been renamed to `enable_analyzer`.
+Recursive CTEs rely on the [query analyzer](/guides/clickhouse/performance-and-monitoring/analyzer) introduced in version **`24.3`**, which is the default since that version and mandatory since **`26.9`**. On an older version that still has the analyzer disabled on the instance, the role or the profile, a recursive CTE raises a **`(UNKNOWN_TABLE)`** or **`(UNSUPPORTED_METHOD)`** exception; enable the `enable_analyzer` setting there, or upgrade.
 </Note>
 
 The general form of a recursive `WITH` query is always a non-recursive term, then `UNION ALL`, then a recursive term, where only the recursive term can contain a reference to the query's own output. Recursive CTE query is executed as follows:
@@ -507,12 +522,12 @@ SELECT * FROM search_tree ORDER BY depth;
 ```
 
 ```text
-┌─id─┬─link─┬─data──────┬─path────┬─depth─┐
-│  0 │ ᴺᵁᴸᴸ │ ROOT      │ [0]     │     0 │
-│  1 │    0 │ Child_1   │ [0,1]   │     1 │
-│  2 │    0 │ Child_2   │ [0,2]   │     1 │
-│  3 │    1 │ Child_1_1 │ [0,1,3] │     2 │
-└────┴──────┴───────────┴─────────┴───────┘
+┌─id─┬─parent_id─┬─data──────┬─path────┬─depth─┐
+│  0 │      ᴺᵁᴸᴸ │ ROOT      │ [0]     │     0 │
+│  1 │         0 │ Child_1   │ [0,1]   │     1 │
+│  2 │         0 │ Child_2   │ [0,2]   │     1 │
+│  3 │         1 │ Child_1_1 │ [0,1,3] │     2 │
+└────┴───────────┴───────────┴─────────┴───────┘
 ```
 
 ### Cycle detection {#cycle-detection}
@@ -615,6 +630,84 @@ SELECT sum(number) FROM (SELECT number FROM test_table LIMIT 100);
 └─────────────┘
 ```
 
+### Keyed recursion {#keyed-recursion}
+
+By default a recursive `CTE` is evaluated naively: every step re-derives rows from the whole working table and the result is the concatenation of all steps, so a recursive query over cyclic data does not terminate on its own and has to be guarded explicitly (see [Cycle detection](#cycle-detection)).
+
+The optional `USING KEY (<key columns>)` modifier switches the `CTE` to keyed (semi-naive) evaluation. It is experimental and requires the setting `enable_keyed_recursive_cte` to be enabled:
+
+- The recursion accumulates one row per key. A produced row whose key is already accumulated replaces the accumulated row. If several rows with the same key are produced within one step, the last produced one is kept; which row is the last one is only well-defined when the recursive member orders its result with `ORDER BY`, otherwise rows from different recursive members or from parallel streams may be produced in any order.
+- Only rows that actually changed the accumulated state form the working table of the next step, so a row that is re-derived unchanged is not propagated. This is what makes the recursion terminate on cyclic data without a cycle guard.
+- The result of the `CTE` is the accumulated keyed table at convergence, not the concatenation of the steps.
+- The accumulated state is additionally exposed to the recursive members under the name `<cte_name>_settled`, so a recursive member can compare a candidate row against the currently accumulated one and refute rows that are not an improvement.
+
+The key columns must be a subset of the projection columns of the non-recursive term, and the `CTE` must actually be recursive; otherwise `BAD_ARGUMENTS` is raised. All columns of the `CTE` must have types whose values can be compared for equality, because a produced row is propagated only when it differs from the accumulated one: aggregate function states, also inside `Tuple`, `Array`, `Map` or `Variant`, are rejected with `ILLEGAL_TYPE_OF_ARGUMENT`, and so are `Dynamic` and `JSON`, whose value types are only known at run time; keep the result of `finalizeAggregation` instead.
+
+Two further points to keep in mind:
+
+- The name `<cte_name>_settled` is injected into the scope of the recursive members, so within them it shadows any table or `CTE` of that name.
+- Unlike the default evaluation, keyed evaluation produces no rows before it converges, so a `LIMIT` in the outer query cannot stop the recursion early.
+- A scalar subquery or `EXISTS` in a recursive member cannot read the working table or `<cte_name>_settled`, because it is evaluated once before the recursion starts; this raises `UNSUPPORTED_METHOD`. Use `IN` or a `JOIN` instead, which read the state of every step.
+
+**Example:** Reachability over a cyclic graph
+
+```sql
+SET enable_keyed_recursive_cte = 1;
+
+CREATE TABLE edges (u UInt64, v UInt64) ENGINE = Memory;
+INSERT INTO edges VALUES (1, 2), (2, 3), (3, 1), (3, 4);
+
+WITH RECURSIVE reach USING KEY (node) AS
+(
+    SELECT 1 :: UInt64 AS node
+    UNION ALL
+    SELECT e.v AS node FROM reach r INNER JOIN edges e ON e.u = r.node
+)
+SELECT node FROM reach ORDER BY node;
+```
+
+```text
+┌─node─┐
+│    1 │
+│    2 │
+│    3 │
+│    4 │
+└──────┘
+```
+
+**Example:** Shortest paths, refuting non-improving candidates with `<cte_name>_settled`
+
+The predicate compares a candidate against the state accumulated before the step, so several candidates for the same node may pass it within one step. `ORDER BY cost DESC` makes the cheapest of them the last produced one, so it is the one that is kept.
+
+```sql
+SET enable_keyed_recursive_cte = 1;
+
+CREATE TABLE w_edges (u UInt64, v UInt64, w Float64) ENGINE = Memory;
+INSERT INTO w_edges VALUES (1, 2, 1), (2, 3, 1), (1, 3, 5), (3, 4, 1), (1, 4, 10);
+
+WITH RECURSIVE sp USING KEY (node) AS
+(
+    SELECT 1 :: UInt64 AS node, 0 :: Float64 AS cost
+    UNION ALL
+    SELECT e.v AS node, s.cost + e.w AS cost
+    FROM sp s
+    INNER JOIN w_edges e ON e.u = s.node
+    LEFT JOIN sp_settled st ON st.node = e.v
+    WHERE s.cost + e.w < if(st.node = 0, 1e308, st.cost)
+    ORDER BY cost DESC
+)
+SELECT node, cost FROM sp ORDER BY node;
+```
+
+```text
+┌─node─┬─cost─┐
+│    1 │    0 │
+│    2 │    1 │
+│    3 │    2 │
+│    4 │    3 │
+└──────┴──────┘
+```
+
 ## Trailing Comma {#trailing-comma}
 
 A comma is allowed after the last element in the `WITH` clause:
@@ -630,10 +723,13 @@ SELECT total, doubled;
 WITH <expression> AS <identifier>
 WITH <identifier> AS [MATERIALIZED] <subquery expression>
 WITH RECURSIVE <identifier> AS <subquery expression>
+WITH RECURSIVE <identifier> USING KEY (<key columns>) AS <subquery expression>
 )",
         .parent = "SELECT",
         .related = {"SELECT", "FROM", "CREATE VIEW"},
-    });
+    };
+
+    return documentation;
 }
 
 }
