@@ -9,8 +9,6 @@
 #include <Functions/array/arraySortKeys.h>
 #include <base/sort.h>
 
-#include <optional>
-
 
 namespace DB
 {
@@ -112,18 +110,16 @@ ColumnPtr applyComparator(
     const size_t nested_size = source.getData().size();
 
     /// Cache the null maps for direct array access in the inner loop.
+    /// Raw pointers rather than `std::optional<NullMapView>`: the compiler keeps an `std::optional` in memory
+    /// and reloads its flag for every element.
     const auto * mapped_nullable = checkAndGetColumn<ColumnNullable>(&mapped);
-    std::optional<NullMapView> mapped_null_map;
-    if (mapped_nullable)
-        mapped_null_map = mapped_nullable->getNullMapData();
+    const UInt8 * mapped_null_map = mapped_nullable ? mapped_nullable->getNullMapData().data() : nullptr;
 
     /// Same peel for the source data column; the non-null nested column is what we use to build
     /// the result (matches the declared return type).
     const auto * source_nullable = checkAndGetColumn<ColumnNullable>(&source.getData());
     const IColumn & source_data = source_nullable ? source_nullable->getNestedColumn() : source.getData();
-    std::optional<NullMapView> source_null_map;
-    if (source_nullable)
-        source_null_map = source_nullable->getNullMapData();
+    const UInt8 * source_null_map = source_nullable ? source_nullable->getNullMapData().data() : nullptr;
 
     auto indexes_column = ColumnUInt64::create();
     auto & indexes = indexes_column->getData();
@@ -162,9 +158,9 @@ ColumnPtr applyComparator(
         row_indices.reserve(next_offset - current_offset);
         for (size_t j = current_offset; j < next_offset; ++j)
         {
-            if (mapped_null_map && (*mapped_null_map)[j])
+            if (mapped_null_map && mapped_null_map[j])
                 continue;
-            if (source_null_map && (*source_null_map)[j])
+            if (source_null_map && source_null_map[j])
                 continue;
             row_indices.push_back(j);
         }
