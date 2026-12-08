@@ -240,12 +240,12 @@ public:
     }
 
 private:
-    bool isColumnOfSubquery(const ColumnNode & column_node) const
+    [[nodiscard]] bool isColumnOfSubquery(const ColumnNode & column_node) const
     {
         return column_node.getColumnSourceOrNull().get() == subquery;
     }
 
-    bool hasColumnOfSubquery(const QueryTreeNodePtr & root) const
+    [[nodiscard]] bool hasColumnOfSubquery(const QueryTreeNodePtr & root) const
     {
         VectorWithMemoryTracking<const IQueryTreeNode *> nodes_to_visit{root.get()};
         UnorderedSetWithMemoryTracking<const IQueryTreeNode *> visited;
@@ -278,7 +278,7 @@ private:
     }
 
     /// Returns nullptr if the column cannot be replaced.
-    QueryTreeNodePtr createReplacement(const ColumnNode & column_node) const
+    [[nodiscard]] QueryTreeNodePtr createReplacement(const ColumnNode & column_node) const
     {
         auto it = projection_column_to_column_node.find(column_node.getColumnName());
         if (it == projection_column_to_column_node.end() || column_node.hasExpression())
