@@ -10,13 +10,16 @@ namespace DB
 /// Structure representing the columns used and updated by UPDATE queries
 struct UpdateAffectedColumns
 {
-    /// Columns update in SET clause.
-    NameSet used;
     /// Columns used in any expressions.
+    NameSet used;
+    /// Columns updated in SET clause.
     NameSet updated;
+    /// Metadata version the column names refer to. Not set for a plain `MergeTree` and by older servers.
+    std::optional<Int32> metadata_version;
 
     /// Conflict is only when one update uses column and antoher update updates column.
     /// Updates can concurrently update the same column and can concurrently use the same column.
+    /// Updates with different metadata versions always conflict: after `RENAME COLUMN` one column has two names.
     [[nodiscard]] bool hasConflict(const UpdateAffectedColumns & other) const;
 
     inline static const size_t VERSION = 0;
@@ -88,7 +91,7 @@ UpdateAffectedColumns getUpdateAffectedColumns(const MutationCommands & commands
 ///
 /// * auto - synchronize only updates that have conflicts between affected columns.
 /// Path "/lightweight_updates/in_progress/" contains ephemeral sequential nodes for
-/// currently running lightweight updates. Each node stores affected columns by update.
+/// currently running lightweight updates. Each node stores affected columns by update and their metadata version.
 ///
 /// The lock algorithm is the following:
 ///   - List "/lightweight_updates/in_progress/" and read columns affected by in-progress updates.
@@ -97,6 +100,7 @@ UpdateAffectedColumns getUpdateAffectedColumns(const MutationCommands & commands
 /// 3 RTT in optimistic case.
 zkutil::EphemeralNodeHolderPtr getLockForLightweightUpdateInKeeper(
     const MutationCommands & commands,
+    Int32 metadata_version,
     const ContextPtr & context,
     const zkutil::ZooKeeperPtr & zookeeper,
     const String & zookeeper_path);

@@ -137,6 +137,7 @@ zkutil::EphemeralNodeHolderPtr getLockForSyncMode(
 
 zkutil::EphemeralNodeHolderPtr getLockForAutoMode(
     const MutationCommands & commands,
+    Int32 metadata_version,
     const ContextPtr & context,
     const zkutil::ZooKeeperPtr & zookeeper,
     const String & zookeeper_path)
@@ -144,6 +145,7 @@ zkutil::EphemeralNodeHolderPtr getLockForAutoMode(
     ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::PatchesAcquireLockMicroseconds);
 
     auto affected_columns = getUpdateAffectedColumns(commands, context);
+    affected_columns.metadata_version = metadata_version;
     auto in_progress_path = zkutil::joinZooKeeperPath(zookeeper_path, "lightweight_updates", "in_progress");
     auto lock_acquire_timeout = context->getSettingsRef()[Setting::lock_acquire_timeout].totalMilliseconds();
     auto affected_columns_str = affected_columns.toString();
@@ -256,6 +258,9 @@ zkutil::EphemeralNodeHolderPtr getLockForAutoMode(
 
 bool UpdateAffectedColumns::hasConflict(const UpdateAffectedColumns & other) const
 {
+    if (metadata_version && other.metadata_version && *metadata_version != *other.metadata_version)
+        return true;
+
     for (const auto & column : updated)
     {
         if (other.used.contains(column))
@@ -290,6 +295,10 @@ String UpdateAffectedColumns::toString() const
     write_columns(used, "used columns:");
     write_columns(updated, "updated columns:");
 
+    /// Last, so older servers, which stop reading after the columns, can read the node.
+    if (metadata_version)
+        out << "metadata version: " << *metadata_version << "\n";
+
     return out.str();
 }
 
@@ -318,6 +327,14 @@ void UpdateAffectedColumns::fromString(const String & str)
 
     read_columns(used, "used columns:");
     read_columns(updated, "updated columns:");
+
+    /// Not written by older servers.
+    if (!in.eof())
+    {
+        Int32 version_of_metadata = 0;
+        in >> "metadata version: " >> version_of_metadata >> "\n";
+        metadata_version = version_of_metadata;
+    }
 }
 
 void UpdateAffectedColumnsWithCounters::add(const UpdateAffectedColumns & other)
@@ -468,6 +485,7 @@ void LightweightUpdateHolderInKeeper::reset()
 
 zkutil::EphemeralNodeHolderPtr getLockForLightweightUpdateInKeeper(
     const MutationCommands & commands,
+    Int32 metadata_version,
     const ContextPtr & context,
     const zkutil::ZooKeeperPtr & zookeeper,
     const String & zookeeper_path)
@@ -478,7 +496,7 @@ zkutil::EphemeralNodeHolderPtr getLockForLightweightUpdateInKeeper(
         return getLockForSyncMode(context, zookeeper, zookeeper_path);
 
     if (parallel_mode == UpdateParallelMode::AUTO)
-        return getLockForAutoMode(commands, context, zookeeper, zookeeper_path);
+        return getLockForAutoMode(commands, metadata_version, context, zookeeper, zookeeper_path);
 
     return {};
 }
