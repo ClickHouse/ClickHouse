@@ -17,13 +17,22 @@ CREATE TABLE t_postgresql_query (x UInt8) ENGINE = PostgreSQL('127.0.0.1:5432', 
 CREATE TABLE t_mysql_identifier (x UInt8) ENGINE = MySQL('127.0.0.1:3306', d, a, 'u', 'p');
 CREATE TABLE t_mysql_subquery (x UInt8) ENGINE = MySQL('127.0.0.1:3306', 'd', (SELECT x FROM a), 'u', 'p');
 
--- A table function keeps its arguments as written: it evaluates them each time it is used.
+-- The table function path is not changed: a table created AS mysql(...) keeps its arguments as written.
 CREATE TABLE t_table_function (x UInt8) AS mysql('127.0.0.1:3306', 'd', if(getSetting('use_hive_partitioning'), 'a', 'b'), 'u', 'p');
 
 SELECT name, create_table_query FROM system.tables WHERE database = currentDatabase() ORDER BY name;
 
 SELECT 'secrets shown', count() FROM system.tables
 WHERE database = currentDatabase() AND create_table_query LIKE '%' || 'SEC' || 'RET' || '%';
+
+-- The TLS arguments of MySQL are secrets that SHOW CREATE hides, so ATTACH checks them: it loads the stored
+-- definition again, and a passphrase without a client certificate or key is rejected.
+CREATE TABLE t_mysql_tls (x UInt8) ENGINE = MySQL('127.0.0.1:3306', 'd', 'a', 'u', 'p',
+    ssl_cert_pem = if(getSetting('use_hive_partitioning'), 'CERT', ''), ssl_key_passphrase = 'pass');
+DETACH TABLE t_mysql_tls;
+SET use_hive_partitioning = 0;
+ATTACH TABLE t_mysql_tls;
+SELECT 'attached', count() FROM system.tables WHERE database = currentDatabase() AND name = 't_mysql_tls';
 
 DROP TABLE t_mysql;
 DROP TABLE t_postgresql;
@@ -33,3 +42,4 @@ DROP TABLE t_postgresql_query;
 DROP TABLE t_mysql_identifier;
 DROP TABLE t_mysql_subquery;
 DROP TABLE t_table_function;
+DROP TABLE t_mysql_tls;
