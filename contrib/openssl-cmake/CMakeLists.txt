@@ -65,6 +65,11 @@ elseif(ARCH_AMD64)
     if(OS_DARWIN)
         set(PLATFORM_DIRECTORY darwin_x86_64)
         add_definitions(-DL_ENDIAN)
+    elseif(OS_WINDOWS)
+        # Built with 'no-asm', like the other non-Linux platforms: the checked-in .s files
+        # under asm/ are ELF and would need to be regenerated for COFF.
+        set(PLATFORM_DIRECTORY windows_x86_64)
+        add_definitions(-DL_ENDIAN)
     else()
         set(PLATFORM_DIRECTORY linux_x86_64)
         add_definitions(-DAES_ASM -DBSAES_ASM -DCMLL_ASM -DECP_NISTZ256_ASM -DGHASH_ASM -DKECCAK1600_ASM -DMD5_ASM -DOPENSSL_BN_ASM_GF2m -DOPENSSL_BN_ASM_MONT -DOPENSSL_BN_ASM_MONT5 -DOPENSSL_CPUID_OBJ -DOPENSSL_IA32_SSE2 -DPOLY1305_ASM -DRC4_ASM -DSHA1_ASM -DSHA256_ASM -DSHA512_ASM -DVPAES_ASM -DWHIRLPOOL_ASM -DX25519_ASM -DL_ENDIAN)
@@ -1126,7 +1131,7 @@ if(OPENSSL_NO_ASM)
         ${OPENSSL_SOURCE_DIR}/crypto/whrlpool/wp_block.c
     )
 elseif(ARCH_AMD64)
-    if (OS_DARWIN)
+    if (OS_DARWIN OR OS_WINDOWS)
         set(CRYPTO_SRC ${CRYPTO_SRC}
             ${OPENSSL_SOURCE_DIR}/crypto/aes/aes_cbc.c
             ${OPENSSL_SOURCE_DIR}/crypto/aes/aes_core.c
@@ -1471,10 +1476,11 @@ target_include_directories(ssl
 target_link_libraries(ssl crypto)
 
 # OpenSSL calls many functions through pointers whose types differ only in pointer types, e.g. `d2i_X509` through
-# `d2i_of_void` or `RSA_free` through `void (*)(void *)`, which strict CFI (`cfi-icall`) rejects. Upstream is fixing
-# them (stacks, sparse arrays and `decode_der2key` free callbacks in 4.0, the first two backported here), but not all
-# yet. Until then, OpenSSL's indirect calls are checked with all pointer types treated alike: return type, arity and
-# non-pointer arguments are still checked. TODO: backport or fix the rest and drop this.
+# `d2i_of_void`, `RSA_free` through `void (*)(void *)` and every provider function through `OSSL_DISPATCH`, which strict
+# CFI (`cfi-icall`) rejects. Upstream fixed stacks and sparse arrays (backported here) and the `decode_der2key` free
+# callbacks (4.1.0); as of 4.1.0 and master (2026-11), the provider dispatch tables and the `X509V3_EXT_METHOD`
+# callbacks still need it. So OpenSSL's indirect calls are checked with all pointer types treated alike: return type,
+# arity, the constness of pointees and non-pointer arguments are still checked. TODO: drop this once upstream fixes the rest.
 if (ENABLE_CFI)
     foreach (target crypto ssl)
         target_compile_options (${target} PRIVATE $<$<COMPILE_LANGUAGE:C>:-fsanitize-cfi-icall-generalize-pointers>)

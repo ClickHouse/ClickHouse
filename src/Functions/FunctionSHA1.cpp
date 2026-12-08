@@ -367,8 +367,8 @@ DECLARE_X86_64_MULTITARGET_CODE(
     /// Batch process ColumnString data using multi-buffer SHA-1.
     template <typename Ops>
     static void sha1BatchColumnString(
-        const ColumnString::Chars & data,
-        const ColumnString::Offsets & offsets,
+        ColumnString::CharsView data,
+        ColumnString::OffsetsView offsets,
         ColumnFixedString::Chars & chars_to,
         size_t input_rows_count)
     {
