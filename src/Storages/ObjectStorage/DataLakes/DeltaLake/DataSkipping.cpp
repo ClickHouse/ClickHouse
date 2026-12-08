@@ -519,25 +519,25 @@ bool DataSkipper::canSkip(std::string_view stats, const PartitionValues * partit
         {
             if (partition_values)
             {
-                /// A partition without a value, with NULL or with an empty string is the partition of NULL.
-                std::string_view serialized_value;
-                for (const auto & [name, value] : *partition_values)
+                /// A partition without a value or with NULL is the partition of NULL, and so is an empty string
+                /// for a column which is not a string (see `parsePartitionValue`).
+                DB::Field value;
+                for (const auto & [name, serialized_value] : *partition_values)
                 {
                     if (name == column.physical_path.front())
                     {
-                        serialized_value = value;
+                        value = parsePartitionValue(serialized_value, column.type);
                         break;
                     }
                 }
 
-                if (serialized_value.empty())
+                if (value.isNull())
                 {
                     is_known = column.is_nullable;
                     has_only_nulls = true;
                 }
                 else
                 {
-                    auto value = parsePartitionValue(serialized_value, column.type);
                     /// NaN is not a bound of a range.
                     const bool is_nan = value.getType() == DB::Field::Types::Float64 && std::isnan(value.safeGet<Float64>());
                     if (!is_nan)

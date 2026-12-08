@@ -392,8 +392,7 @@ private:
             {
                 if (name == column.physical_name)
                 {
-                    if (!serialized_value.empty())
-                        value = parsePartitionValue(serialized_value, column.type);
+                    value = parsePartitionValue(serialized_value, column.type);
                     break;
                 }
             }

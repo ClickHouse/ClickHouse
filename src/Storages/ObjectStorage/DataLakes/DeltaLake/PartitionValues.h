@@ -30,6 +30,9 @@ std::optional<Int64> tryParseTimestamp(std::string_view str);
 /// Parses the value of a partition column from its form in the `partitionValues` of an action of the log
 /// (https://github.com/delta-io/delta/blob/master/PROTOCOL.md#partition-value-serialization).
 /// `type` is the type of the column, without `Nullable`. Returns the value as the constant of that type takes it.
+/// An empty string is an empty string for a string or binary column and NULL (a `Field` of the type `Null`) for
+/// a column of any other type, the same as in `delta-kernel-rs` (the cast of Spark), see
+/// https://github.com/delta-io/delta-kernel-rs/pull/2859.
 DB::Field parsePartitionValue(std::string_view value, const DB::DataTypePtr & type);
 
 /// The constant columns of a data file: the values of its partition columns and, for the change data feed,

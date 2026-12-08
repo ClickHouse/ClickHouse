@@ -406,14 +406,14 @@ private:
             ConstantColumns constants;
             for (const auto & column : partition_columns)
             {
-                /// A partition without a value, with NULL or with an empty string is the partition of NULL.
+                /// A partition without a value or with NULL is the partition of NULL, and so is an empty string
+                /// for a column which is not a string (see `parsePartitionValue`).
                 DB::Field value;
                 for (const auto & [name, serialized_value] : file.partition_values)
                 {
                     if (name == column.physical_name)
                     {
-                        if (!serialized_value.empty())
-                            value = parsePartitionValue(serialized_value, column.type);
+                        value = parsePartitionValue(serialized_value, column.type);
                         break;
                     }
                 }

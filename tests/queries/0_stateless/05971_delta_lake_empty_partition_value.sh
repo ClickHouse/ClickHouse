@@ -3,10 +3,11 @@
 # no-fasttest: the Delta Lake kernel (Rust) is not built in the fast test
 # no-msan: the Delta Lake kernel (Rust) is not built with MSan
 
-# An empty string in `partitionValues` of a data file of a Delta Lake table is NULL for a partition column of any type,
-# including a string (https://github.com/delta-io/delta/blob/master/PROTOCOL.md#partition-value-serialization).
-# So are NULL and a partition column without a value. Both readers of the transaction log
-# (`allow_experimental_delta_lake_native_metadata_reader`) read the values and skip the data files this way.
+# An empty string in `partitionValues` of a data file of a Delta Lake table is an empty string for a string partition
+# column and NULL for a partition column of any other type, as with the cast of Spark
+# (https://github.com/delta-io/delta-kernel-rs/pull/2859). NULL and a partition column without a value are NULL.
+# Both readers of the transaction log (`allow_experimental_delta_lake_native_metadata_reader`) read the values
+# and skip the data files this way.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh

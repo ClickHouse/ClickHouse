@@ -176,6 +176,10 @@ DB::Field parsePartitionValue(std::string_view value, const DB::DataTypePtr & ty
     if (which.isString())
         return DB::Field(String(value));
 
+    /// An empty string is NULL for the types other than a string (or binary, which is a string here).
+    if (value.empty())
+        return {};
+
     if (DB::isBool(type))
     {
         if (boost::iequals(value, "true"))
