@@ -10,6 +10,7 @@
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/PartitionCommands.h>
 #include <Common/CurrentThread.h>
+#include <Common/FieldAccurateComparison.h>
 #include <Common/threadPoolCallbackRunner.h>
 
 #include <Access/AccessControl.h>
@@ -9274,6 +9275,60 @@ MergeTreeData::MutableDataPartPtr MergeTreeData::loadPartRestoredFromBackup(cons
     UNREACHABLE();
 }
 
+/// Whether every `Decimal` (also `DateTime64` or `Time64`) value in `value` keeps its value in `converted`, the
+/// result of its conversion to the type of a partition key column. Values that are not converted to a `Decimal`
+/// are not checked.
+static bool partitionDecimalFieldsKeepValue(const Field & value, const Field & converted);
+
+template <typename Container>
+static bool partitionDecimalElementsKeepValue(const Field & value, const Field & converted)
+{
+    if (converted.getType() != value.getType())
+        return true;
+    const auto & values = value.safeGet<Container>();
+    const auto & converted_values = converted.safeGet<Container>();
+    if (values.size() != converted_values.size())
+        return true;
+    for (size_t i = 0; i < values.size(); ++i)
+        if (!partitionDecimalFieldsKeepValue(values[i], converted_values[i]))
+            return false;
+    return true;
+}
+
+static bool partitionDecimalFieldsKeepValue(const Field & value, const Field & converted)
+{
+    switch (value.getType())
+    {
+        case Field::Types::Array:
+            return partitionDecimalElementsKeepValue<Array>(value, converted);
+        case Field::Types::Tuple:
+            return partitionDecimalElementsKeepValue<Tuple>(value, converted);
+        case Field::Types::Map:
+            return partitionDecimalElementsKeepValue<Map>(value, converted);
+        default:
+            if (!Field::isDecimal(value.getType()) || !Field::isDecimal(converted.getType()))
+                return true;
+            return accurateEquals(value, converted);
+    }
+}
+
+/// Converts one field of a partition value to the type of the partition key column.
+///
+/// A `Decimal`, `DateTime64` or `Time64` value is truncated to the scale of the key, so `.5009` of a
+/// `DateTime64(4)` value would name the `.500` partition of a `DateTime64(3)` key. The fields are checked,
+/// not the type, to also catch such a value in an `Array`, a `Tuple` or a `Dynamic`.
+static Field convertPartitionFieldToType(const Field & value, const DataTypePtr & value_type, const DataTypePtr & type)
+{
+    Field converted = convertFieldToTypeOrThrow(value, *type);
+
+    if (!partitionDecimalFieldsKeepValue(value, converted))
+        throw Exception(ErrorCodes::INVALID_PARTITION_VALUE,
+                        "Partition value {} of type {} is not a valid value of type {}: it is read as {}",
+                        value, value_type ? value_type->getName() : value.getTypeName(), type->getName(), converted);
+
+    return converted;
+}
+
 String MergeTreeData::getPartitionIDFromQuery(const ASTPtr & ast, ContextPtr local_context, const DataPartsLock * acquired_lock) const
 {
     const auto & partition_ast = ast->as<ASTPartition &>();
@@ -9306,6 +9361,12 @@ String MergeTreeData::getPartitionIDFromQuery(const ASTPtr & ast, ContextPtr loc
                             ErrorCodes::INVALID_PARTITION_VALUE, "Expected tuple for complex partition key, got {}", tuple_ast->name);
                     }
                     auto first_arg = tuple_ast->arguments->as<ASTExpressionList>()->children.at(0);
+                    const auto * inner_cast = first_arg->as<ASTFunction>();
+                    while (isFunctionCast(inner_cast) && inner_cast->arguments && !inner_cast->arguments->children.empty())
+                    {
+                        first_arg = inner_cast->arguments->children.at(0);
+                        inner_cast = first_arg->as<ASTFunction>();
+                    }
                     if (const auto * inner_tuple = first_arg->as<ASTFunction>(); inner_tuple && inner_tuple->name == "tuple")
                     {
                         const auto * arguments_ast = inner_tuple->arguments->as<ASTExpressionList>();
@@ -9415,7 +9476,7 @@ String MergeTreeData::getPartitionIDFromQuery(const ASTPtr & ast, ContextPtr loc
             }
         }
         /// Simple partition key, need to evaluate and cast
-        Field partition_key_value = evaluateConstantExpression(partition_value_ast, local_context).first;
+        auto [partition_key_value, partition_key_type] = evaluateConstantExpression(partition_value_ast, local_context);
 
         /// A cast of a one-element tuple (e.g. a substituted query parameter of type `Tuple(T)`)
         /// evaluates to a tuple; unwrap it, unless the partition key column itself is a tuple.
@@ -9426,14 +9487,16 @@ String MergeTreeData::getPartitionIDFromQuery(const ASTPtr & ast, ContextPtr loc
                 throw Exception(ErrorCodes::INVALID_PARTITION_VALUE,
                                 "Wrong number of fields in the partition expression: {}, must be: 1", tuple_value.size());
             partition_key_value = std::move(tuple_value[0]);
+            const auto * tuple_type = typeid_cast<const DataTypeTuple *>(partition_key_type.get());
+            partition_key_type = tuple_type ? tuple_type->getElement(0) : nullptr;
         }
 
-        partition_row[0] = convertFieldToTypeOrThrow(partition_key_value, *key_sample_block.getByPosition(0).type);
+        partition_row[0] = convertPartitionFieldToType(partition_key_value, partition_key_type, key_sample_block.getByPosition(0).type);
     }
     else
     {
         /// Complex key, need to evaluate, untuple and cast
-        Field partition_key_value = evaluateConstantExpression(partition_value_ast, local_context).first;
+        const auto [partition_key_value, partition_key_type] = evaluateConstantExpression(partition_value_ast, local_context);
         if (partition_key_value.getType() != Field::Types::Tuple)
             throw Exception(ErrorCodes::INVALID_PARTITION_VALUE,
                             "Expected tuple for complex partition key, got {}", partition_key_value.getTypeName());
@@ -9443,8 +9506,10 @@ String MergeTreeData::getPartitionIDFromQuery(const ASTPtr & ast, ContextPtr loc
             throw Exception(ErrorCodes::LOGICAL_ERROR,
                             "Wrong number of fields in the partition expression: {}, must be: {}", tuple.size(), fields_count);
 
+        const auto * tuple_type = typeid_cast<const DataTypeTuple *>(partition_key_type.get());
         for (size_t i = 0; i < fields_count; ++i)
-            partition_row[i] = convertFieldToTypeOrThrow(tuple[i], *key_sample_block.getByPosition(i).type);
+            partition_row[i] = convertPartitionFieldToType(
+                tuple[i], tuple_type ? tuple_type->getElement(i) : nullptr, key_sample_block.getByPosition(i).type);
     }
 
     MergeTreePartition partition(std::move(partition_row));
