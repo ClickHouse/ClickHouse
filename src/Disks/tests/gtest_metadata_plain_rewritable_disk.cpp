@@ -150,6 +150,20 @@ static size_t writeObject(const std::shared_ptr<IObjectStorage> & object_storage
     return written_bytes;
 }
 
+/// Writes the object the way another server does: as a new version of it. A write in place keeps the inode of the file
+/// in the local object storage, and when it keeps the size too and lands in the same tick of the coarse clock of the
+/// kernel as the version it replaces, the etag does not change, so a compare-and-swap of this server would not see it.
+/// An atomic write publishes a new file with a modification time past that of the version it replaces.
+static void writeObjectAsAnotherServer(const std::shared_ptr<IObjectStorage> & object_storage, const std::string & remote_path, const std::string & data)
+{
+    WriteSettings write_settings;
+    write_settings.object_storage_write_atomically = true;
+    StoredObject object(remote_path);
+    auto buffer = object_storage->writeObject(object, WriteMode::Rewrite, /*attributes=*/{}, DBMS_DEFAULT_BUFFER_SIZE, write_settings);
+    buffer->write(data.data(), data.size());
+    buffer->finalize();
+}
+
 static std::string readObject(const std::shared_ptr<IObjectStorage> & object_storage, const std::string & remote_path)
 {
     StoredObject object(remote_path);
@@ -5112,7 +5126,7 @@ TEST_F(MetadataPlainRewritableDiskTest, FailedDirectoryRenameIsFinishedUnderPath
     object_storage->after_read = [&]
     {
         if (++reads == 1)
-            writeObject(object_storage, object_1, "table/tmp_merge_1/");
+            writeObjectAsAnotherServer(object_storage, object_1, "table/tmp_merge_1/");
     };
     EXPECT_EQ(rename("table/tmp_merge_1", "table/part_1"), std::pair(0, false));
     EXPECT_EQ(reads, 2);
@@ -5129,7 +5143,7 @@ TEST_F(MetadataPlainRewritableDiskTest, FailedDirectoryRenameIsFinishedUnderPath
     object_storage->after_read = [&]
     {
         if (++reads == 1)
-            writeObject(object_storage, object_2, "table/part_2/");
+            writeObjectAsAnotherServer(object_storage, object_2, "table/part_2/");
     };
     EXPECT_EQ(rename("table/tmp_merge_2", "table/part_2"), std::pair(0, false));
     EXPECT_EQ(reads, 2);
@@ -5145,7 +5159,7 @@ TEST_F(MetadataPlainRewritableDiskTest, FailedDirectoryRenameIsFinishedUnderPath
     object_storage->after_read_of = object_3;
     object_storage->after_read = [&]
     {
-        writeObject(object_storage, object_3, "table/tmp_merge_3/");
+        writeObjectAsAnotherServer(object_storage, object_3, "table/tmp_merge_3/");
         if (++reads == 3)
             writer->is_writer = false;
     };
