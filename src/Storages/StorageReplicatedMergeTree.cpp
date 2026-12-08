@@ -386,6 +386,7 @@ bool isFetchSourceError()
     }
     catch (...)
     {
+        /// Ok: any other exception is not a failure of the source; the caller rethrows it.
         return false;
     }
 }
