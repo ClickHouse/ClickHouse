@@ -36,7 +36,7 @@ StoragePtr resolveSingleTableStorage(const ASTSelectQuery & select, const Contex
 
     try
     {
-        return DatabaseCatalog::instance().tryGetTable({database, tid->shortName()}, context);
+        return DatabaseCatalog::instance().tryGetTable({database, tid->getTableName()}, context);
     }
     catch (...)
     {
@@ -63,7 +63,7 @@ ResolveMatch referencesTableMatching(
         StoragePtr storage;
         try
         {
-            storage = DatabaseCatalog::instance().tryGetTable({database, tid->shortName()}, context);
+            storage = DatabaseCatalog::instance().tryGetTable({database, tid->getTableName()}, context);
         }
         catch (...)
         {

@@ -262,10 +262,6 @@ const std::unordered_set<String> & nonDeterministicFunctionsLower()
     return non_deterministic_functions_lower;
 }
 
-/// Aggregate-function combinator suffixes — shared with the fuzzer, see
-/// `aggregateCombinatorSuffixes` in `QueryFuzzer.h`.
-const Strings & combinator_suffixes = aggregateCombinatorSuffixes();
-
 /// Strip the LONGEST matching combinator suffix from `name`, returning false
 /// when nothing matched. Longest-match (rather than first-in-list) is what
 /// keeps overlapping combinators correct regardless of list order: e.g.
@@ -274,7 +270,7 @@ const Strings & combinator_suffixes = aggregateCombinatorSuffixes();
 bool stripLongestCombinatorSuffix(String & name)
 {
     const String * best = nullptr;
-    for (const auto & suffix : combinator_suffixes)
+    for (const auto & suffix : aggregateCombinatorSuffixes())
         if (name.size() > suffix.size() && name.ends_with(suffix)
             && (!best || suffix.size() > best->size()))
             best = &suffix;
@@ -314,12 +310,12 @@ String resolveAggregateAlias(const String & name)
 }
 
 /// True if `name`, after removing zero or more combinator suffixes, names an
-/// entry of `non_deterministic_functions` (matched case-insensitively).
+/// entry of `nonDeterministicFunctions` (matched case-insensitively).
 /// Membership must be tested at EVERY stripping stage, not only at the
 /// fixpoint: real aggregate names can themselves end in a combinator-looking
-/// word, e.g. `groupUniqArrayOrNull` strips to `groupUniqArray` (a set
-/// member), but one more iteration eats the literal `Array` and produces
-/// `groupUniq`, which the set does not contain.
+/// word, e.g. `retentionStateOrNull` strips to `retentionState` (a set
+/// member), but one more iteration eats the literal `State` and produces
+/// `retention`, which the set does not contain.
 bool namesUnsafeFunctionAfterStripping(String name)
 {
     while (true)
@@ -332,13 +328,10 @@ bool namesUnsafeFunctionAfterStripping(String name)
 }
 
 /// As above, but a name is also unsafe when the aggregate function it is an
-/// alias of is.
+/// alias of is, or when it names an aggregate registered as order-dependent.
 bool isOracleUnsafeFunctionName(String name)
 {
-    /// Aggregates the registration marks `is_order_dependent` (e.g. `groupArraySample`,
-    /// `groupFormat`, `flameGraph`, `hierarchicalKMeans`) diverge between direct evaluation and
-    /// the State/Merge rewrite. Read that from the registration instead of maintaining a partial
-    /// name list; window-function registrations are excluded (they are screened separately).
+    /// Window functions are registered as order-dependent too; their order comes from `OVER`.
     if (const auto properties = AggregateFunctionFactory::instance().tryGetProperties(name, NullsAction::EMPTY);
         properties && properties->is_order_dependent && !properties->is_window_function)
         return true;
@@ -365,9 +358,25 @@ bool isOracleUnsafeFunctionName(String name)
     }
 }
 
-/// Calls `f` on each sub-AST of `ast` until a call returns true, and returns whether one did.
-/// Besides `children`, these are the `lambda` and `parameters` of `ASTColumnsApplyTransformer`:
-/// its `clone` copies them by hand rather than through `cloneChildren`, so neither is a child.
+/// True if `name` resolves to a regular function that is not deterministic or that the backstop set lists,
+/// or to a user-defined function that is not deterministic.
+bool namesNonDeterministicRegularFunction(const String & name, const ContextPtr & context)
+{
+    if (const auto resolver = FunctionFactory::instance().tryGet(name, context))
+        if (!resolver->isDeterministic()
+            || nonDeterministicFunctionsLower().contains(Poco::toLower(name))
+            || nonDeterministicFunctionsLower().contains(Poco::toLower(resolver->getName())))
+            return true;
+    if (UserDefinedSQLFunctionFactory::instance().tryGet(name))
+        /// SQL UDF determinism is not introspectable — treat as non-deterministic.
+        return true;
+    if (const auto udf_exec = UserDefinedExecutableFunctionFactory::tryGet(name, context))
+        if (!udf_exec->isDeterministic())
+            return true;
+    return false;
+}
+
+/// Calls `f` on each child of `ast` until a call returns true, and returns whether one did.
 template <typename F>
 bool anyChild(const ASTPtr & ast, F && f)
 {
@@ -375,14 +384,6 @@ bool anyChild(const ASTPtr & ast, F && f)
     {
         if (f(child))
             return true;
-    }
-    if (const auto * apply = ast->as<ASTColumnsApplyTransformer>())
-    {
-        for (const auto & member : {apply->lambda, apply->parameters})
-        {
-            if (member && f(member))
-                return true;
-        }
     }
     return false;
 }
@@ -393,18 +394,38 @@ void forEachChild(const ASTPtr & ast, F && f)
     anyChild(ast, [&](const ASTPtr & child) { f(child); return false; });
 }
 
+/// A `{name:Identifier}` placeholder is an empty name part with an `ASTQueryParameter` child, substituted only
+/// when the query text is executed. Returns the name parts after substitution, or nothing if a value is missing.
+std::optional<Strings> substitutedNameParts(const ASTPtr & ast, const NameToNameMap & query_parameters)
+{
+    Strings parts = ast->as<ASTIdentifier &>().name_parts;
+    auto param = ast->children.begin();
+    for (auto & part : parts)
+    {
+        if (!part.empty())
+            continue;
+        if (param == ast->children.end())
+            return std::nullopt;
+        const auto it = query_parameters.find((*param++)->as<ASTQueryParameter &>().name);
+        if (it == query_parameters.end() || it->second.empty())
+            return std::nullopt;
+        part = it->second;
+    }
+    return parts;
+}
+
 /// Walk an AST tree and check whether any `ASTFunction` references something
 /// non-deterministic. The primary source of truth is `FunctionFactory` —
 /// every regular function exposes `isDeterministic`, so newly-added
 /// non-deterministic functions are caught automatically without needing to
-/// touch the local list. The static `non_deterministic_functions` set above
+/// touch the local list. The static `nonDeterministicFunctions` set above
 /// is the backstop for two cases `FunctionFactory` cannot reach:
 ///   1. Table functions (`file`, `url`, `s3`, `numbers`, ...) — registered in
 ///      `TableFunctionFactory`; would slip through as scalar calls otherwise.
 ///   2. Aggregate functions whose `State`/`Merge` rewrite legitimately
-///      diverges from direct evaluation (`any`, `topK`, `quantile*`, `sum` on
-///      floats, ...) — semantically deterministic but unsafe for our exact
-///      equality oracle.
+///      diverges from direct evaluation (`quantile*`, `sum` on floats, ...):
+///      semantically deterministic but unsafe for our exact equality oracle.
+///      Order-dependent aggregates are read from their registration instead.
 /// We strip aggregate combinator suffixes before lookup so e.g.
 /// `first_valueOrNull` resolves to `first_value` — the fuzzer routinely
 /// appends `*OrNull`/`*Distinct`/`*State` chains and neither
@@ -491,25 +512,38 @@ bool hasNonDeterministicFunctionsImpl(const ASTPtr & ast, const ContextPtr & con
             return true;
 
         for (const auto & name : {std::cref(func->name), std::cref(stripped)})
-        {
-            if (const auto resolver = FunctionFactory::instance().tryGet(name.get(), context))
-                if (!resolver->isDeterministic())
-                    return true;
-            if (UserDefinedSQLFunctionFactory::instance().tryGet(name.get()))
-                /// SQL UDF determinism is not introspectable — treat as non-deterministic.
+            if (namesNonDeterministicRegularFunction(name.get(), context))
                 return true;
-            if (const auto udf_exec = UserDefinedExecutableFunctionFactory::tryGet(name.get(), context))
-                if (!udf_exec->isDeterministic())
-                    return true;
-        }
     }
 
-    for (const auto & child : ast->children)
+    /// A higher-order function accepts a function by its bare name instead of a lambda, e.g.
+    /// `arrayMap(generateUUIDv7, arr)`: the name is an `ASTIdentifier`, not an `ASTFunction`.
+    /// A column with the same name as a non-deterministic function only skips one more query, which is safe.
+    /// The fuzzer may also turn that name into a `{fuzz_param_N:Identifier}` placeholder: an unknown parameter
+    /// skips the query.
+    if (const auto * identifier = ast->as<ASTIdentifier>(); identifier && !identifier->compound())
     {
-        if (hasNonDeterministicFunctionsImpl(child, context))
+        if (identifier->isParam())
+        {
+            const auto parts = substitutedNameParts(ast, context->getQueryParameters());
+            if (!parts || namesNonDeterministicRegularFunction(parts->front(), context))
+                return true;
+        }
+        else if (namesNonDeterministicRegularFunction(identifier->name(), context))
             return true;
     }
-    return false;
+
+    /// `* APPLY(f)` keeps the function name outside of `children`.
+    if (const auto * apply = ast->as<ASTColumnsApplyTransformer>(); apply && !apply->func_name.empty())
+    {
+        if (isOracleUnsafeFunctionName(apply->func_name))
+            return true;
+        for (const auto & name : {apply->func_name, stripAggregateCombinators(apply->func_name)})
+            if (namesNonDeterministicRegularFunction(name, context))
+                return true;
+    }
+
+    return anyChild(ast, [&](const ASTPtr & child) { return hasNonDeterministicFunctionsImpl(child, context); });
 }
 
 /// (`splitIntoRows` moved to QueryOracles/OracleExec.cpp along with the execution helpers.)
@@ -562,6 +596,7 @@ bool hasWindowFunctionWithoutOrderByAnywhere(const ASTSelectQuery & select)
 }
 
 /// True if the subtree contains at least one column identifier.
+/// Not `anyChild`: an `APPLY` lambda always holds its own parameter, which is not a column.
 bool containsIdentifier(const ASTPtr & ast)
 {
     if (!ast)
@@ -603,10 +638,7 @@ bool hasWindowFunctionWithoutOrderBy(const ASTPtr & ast)
             return true;
         }
     }
-    for (const auto & child : ast->children)
-        if (hasWindowFunctionWithoutOrderBy(child))
-            return true;
-    return false;
+    return anyChild(ast, [](const ASTPtr & child) { return hasWindowFunctionWithoutOrderBy(child); });
 }
 
 /// Collects every alias defined anywhere in the subtree (e.g. `1025 AS x`
@@ -625,20 +657,28 @@ void collectAliases(const ASTPtr & ast, std::unordered_set<String> & out)
         out.insert(alias);
     if (const auto * replacement = ast->as<ASTColumnsReplaceTransformer::Replacement>())
         out.insert(replacement->name);
-    for (const auto & child : ast->children)
-        collectAliases(child, out);
+    forEachChild(ast, [&](const ASTPtr & child) { collectAliases(child, out); });
 }
 
 /// True if the subtree references any of the given names, as an identifier or as a function:
-/// an alias of a lambda is callable.
-bool referencesAnyAlias(const ASTPtr & ast, const std::unordered_set<String> & aliases)
+/// an alias of a lambda is callable. A `{name:Identifier}` placeholder with an unknown value counts as a reference.
+bool referencesAnyAlias(const ASTPtr & ast, const std::unordered_set<String> & aliases, const NameToNameMap & query_parameters)
 {
     if (!ast)
         return false;
     if (const auto * ident = ast->as<ASTIdentifier>())
     {
-        if (aliases.contains(ident->name()) || aliases.contains(ident->shortName()))
-            return true;
+        if (!ident->isParam())
+        {
+            if (aliases.contains(ident->name()) || aliases.contains(ident->shortName()))
+                return true;
+        }
+        else
+        {
+            const auto parts = substitutedNameParts(ast, query_parameters);
+            if (!parts || aliases.contains(Poco::cat(String("."), parts->begin(), parts->end())) || aliases.contains(parts->back()))
+                return true;
+        }
     }
     else if (const auto * func = ast->as<ASTFunction>())
     {
@@ -650,10 +690,7 @@ bool referencesAnyAlias(const ASTPtr & ast, const std::unordered_set<String> & a
         if (aliases.contains(apply->func_name))
             return true;
     }
-    for (const auto & child : ast->children)
-        if (referencesAnyAlias(child, aliases))
-            return true;
-    return false;
+    return anyChild(ast, [&](const ASTPtr & child) { return referencesAnyAlias(child, aliases, query_parameters); });
 }
 
 /// Settings that cap how much a query reads/produces, plus their overflow
@@ -663,48 +700,52 @@ bool referencesAnyAlias(const ASTPtr & ast, const std::unordered_set<String> & a
 /// at `max_rows_to_read`. A query carrying any of these inline (top level or
 /// in a subquery) cannot be compared; session-level leakage from a seed's
 /// `SET` is neutralized in `makeOracleContext`.
-const std::unordered_set<String> truncating_settings = {
-    "max_rows_to_read", "max_bytes_to_read", "read_overflow_mode",
-    "max_rows_to_read_leaf", "max_bytes_to_read_leaf", "read_overflow_mode_leaf",
-    "max_rows_to_group_by", "group_by_overflow_mode",
-    "max_rows_to_sort", "max_bytes_to_sort", "sort_overflow_mode",
-    "max_result_rows", "max_result_bytes", "result_overflow_mode",
-    "max_rows_in_distinct", "max_bytes_in_distinct", "distinct_overflow_mode",
-    "max_rows_to_transfer", "max_bytes_to_transfer", "transfer_overflow_mode",
-    "max_rows_in_join", "max_bytes_in_join", "join_overflow_mode",
-    "max_rows_in_set", "max_bytes_in_set", "set_overflow_mode",
-    "max_execution_time", "max_execution_time_leaf", "timeout_overflow_mode", "timeout_overflow_mode_leaf",
-    "max_estimated_execution_time",
-    /// The `limit` / `offset` SETTINGS (distinct from LIMIT/OFFSET clauses)
-    /// apply a final LIMIT/OFFSET to every query result. That truncation is
-    /// not distributive over the oracle rewrites — the reference and the
-    /// partitioned UNION are limited/offset over differently-ordered results,
-    /// so they keep different row subsets (observed: `SET offset = 10` made a
-    /// single batch produce 174 TLP mismatches).
-    "limit", "offset",
-    /// Not truncation per se, but the same "results depend on which granules
-    /// the predicate prunes" effect: with exact mode off, skip indexes under
-    /// FINAL may keep stale row versions whose newer version lives in a
-    /// pruned granule — documented behaviour, not comparable across rewrites.
-    "use_skip_indexes_if_final", "use_skip_indexes_if_final_exact_mode",
-    /// Changes aggregate semantics asymmetrically across oracle rewrites:
-    /// `count()` over zero input rows becomes NULL while NoREC's `countIf`
-    /// aggregates every row and returns 0. Pinned off in `makeOracleContext`
-    /// for session leakage, but an inline `SETTINGS` clause survives in the
-    /// clones and overrides the pin, so gate it here too.
-    "aggregate_functions_null_for_empty",
-    /// Same asymmetry from the other direction: with this on, an aggregation
-    /// with no GROUP BY over an *empty* input returns ZERO rows instead of one
-    /// default row. NoREC's `count()` over an empty (always-false WHERE)
-    /// subquery then yields no row, while the `countIf` form over the
-    /// non-empty table yields one `0` row — a false mismatch. (This was the
-    /// cause of the long-unreproducible NoREC count()=NULL family, surfaced
-    /// once mismatch reproducers started carrying their active settings.)
-    "empty_result_for_aggregation_by_empty_set",
-    /// Appends an extremes block (blank separator + min/max rows) to every
-    /// result; the oracle's row collection would count those as data rows.
-    "extremes",
-};
+const std::unordered_set<String> & truncatingSettings()
+{
+    static const std::unordered_set<String> truncating_settings = {
+        "max_rows_to_read", "max_bytes_to_read", "read_overflow_mode",
+        "max_rows_to_read_leaf", "max_bytes_to_read_leaf", "read_overflow_mode_leaf",
+        "max_rows_to_group_by", "group_by_overflow_mode",
+        "max_rows_to_sort", "max_bytes_to_sort", "sort_overflow_mode",
+        "max_result_rows", "max_result_bytes", "result_overflow_mode",
+        "max_rows_in_distinct", "max_bytes_in_distinct", "distinct_overflow_mode",
+        "max_rows_to_transfer", "max_bytes_to_transfer", "transfer_overflow_mode",
+        "max_rows_in_join", "max_bytes_in_join", "join_overflow_mode",
+        "max_rows_in_set", "max_bytes_in_set", "set_overflow_mode",
+        "max_execution_time", "max_execution_time_leaf", "timeout_overflow_mode", "timeout_overflow_mode_leaf",
+        "max_estimated_execution_time",
+        /// The `limit` / `offset` SETTINGS (distinct from LIMIT/OFFSET clauses)
+        /// apply a final LIMIT/OFFSET to every query result. That truncation is
+        /// not distributive over the oracle rewrites — the reference and the
+        /// partitioned UNION are limited/offset over differently-ordered results,
+        /// so they keep different row subsets (observed: `SET offset = 10` made a
+        /// single batch produce 174 TLP mismatches).
+        "limit", "offset",
+        /// Not truncation per se, but the same "results depend on which granules
+        /// the predicate prunes" effect: with exact mode off, skip indexes under
+        /// FINAL may keep stale row versions whose newer version lives in a
+        /// pruned granule — documented behaviour, not comparable across rewrites.
+        "use_skip_indexes_if_final", "use_skip_indexes_if_final_exact_mode",
+        /// Changes aggregate semantics asymmetrically across oracle rewrites:
+        /// `count()` over zero input rows becomes NULL while NoREC's `countIf`
+        /// aggregates every row and returns 0. Pinned off in `makeOracleContext`
+        /// for session leakage, but an inline `SETTINGS` clause survives in the
+        /// clones and overrides the pin, so gate it here too.
+        "aggregate_functions_null_for_empty",
+        /// Same asymmetry from the other direction: with this on, an aggregation
+        /// with no GROUP BY over an *empty* input returns ZERO rows instead of one
+        /// default row. NoREC's `count()` over an empty (always-false WHERE)
+        /// subquery then yields no row, while the `countIf` form over the
+        /// non-empty table yields one `0` row — a false mismatch. (This was the
+        /// cause of the long-unreproducible NoREC count()=NULL family, surfaced
+        /// once mismatch reproducers started carrying their active settings.)
+        "empty_result_for_aggregation_by_empty_set",
+        /// Appends an extremes block (blank separator + min/max rows) to every
+        /// result; the oracle's row collection would count those as data rows.
+        "extremes",
+    };
+    return truncating_settings;
+}
 
 bool hasTruncatingInlineSettings(const ASTPtr & ast)
 {
@@ -712,12 +753,9 @@ bool hasTruncatingInlineSettings(const ASTPtr & ast)
         return false;
     if (const auto * set_query = ast->as<ASTSetQuery>())
         for (const auto & change : set_query->changes)
-            if (truncating_settings.contains(change.name))
+            if (truncatingSettings().contains(change.name))
                 return true;
-    for (const auto & child : ast->children)
-        if (hasTruncatingInlineSettings(child))
-            return true;
-    return false;
+    return anyChild(ast, [](const ASTPtr & child) { return hasTruncatingInlineSettings(child); });
 }
 
 /// Settings whose uniform removal from both sides of an oracle comparison
@@ -728,21 +766,25 @@ bool hasTruncatingInlineSettings(const ASTPtr & ast)
 /// significant setting (`join_use_nulls`, `apply_mutations_on_fly`,
 /// `optimize_*`, `final`, ...) would make the oracle validate a different
 /// query than the one that actually succeeded. Anything not explicitly listed
-/// here (and not already rejected by `truncating_settings`) causes the whole
+/// here (and not already rejected by `truncatingSettings`) causes the whole
 /// query to be skipped — fail closed, since new settings appear all the time.
-const std::unordered_set<String> strippable_resource_settings = {
-    "max_memory_usage", "max_memory_usage_for_user", "max_untracked_memory",
-    "max_bytes_before_external_group_by", "max_bytes_before_external_sort",
-    "max_bytes_ratio_before_external_group_by", "max_bytes_ratio_before_external_sort",
-    "max_threads", "max_insert_threads", "max_final_threads", "max_block_size",
-    "max_query_size", "max_ast_depth", "max_ast_elements", "max_expanded_ast_elements",
-    "max_parser_depth", "max_parser_backtracks", "max_execution_speed",
-    "log_comment", "log_queries", "log_query_threads", "log_processors_profiles",
-    "send_logs_level", "priority", "os_thread_priority",
-};
+const std::unordered_set<String> & strippableResourceSettings()
+{
+    static const std::unordered_set<String> strippable_resource_settings = {
+        "max_memory_usage", "max_memory_usage_for_user", "max_untracked_memory",
+        "max_bytes_before_external_group_by", "max_bytes_before_external_sort",
+        "max_bytes_ratio_before_external_group_by", "max_bytes_ratio_before_external_sort",
+        "max_threads", "max_insert_threads", "max_final_threads", "max_block_size",
+        "max_query_size", "max_ast_depth", "max_ast_elements", "max_expanded_ast_elements",
+        "max_parser_depth", "max_parser_backtracks", "max_execution_speed",
+        "log_comment", "log_queries", "log_query_threads", "log_processors_profiles",
+        "send_logs_level", "priority", "os_thread_priority",
+    };
+    return strippable_resource_settings;
+}
 
 /// True if any inline `SETTINGS` clause (top level or nested) carries a
-/// setting outside `strippable_resource_settings`. Checked recursively for
+/// setting outside `strippableResourceSettings`. Checked recursively for
 /// symmetry with `hasTruncatingInlineSettings`: nested clauses are never
 /// stripped, but proving a nested semantic setting harmless would require
 /// per-oracle reasoning, so skip conservatively.
@@ -752,12 +794,9 @@ bool hasNonStrippableInlineSettings(const ASTPtr & ast)
         return false;
     if (const auto * set_query = ast->as<ASTSetQuery>())
         for (const auto & change : set_query->changes)
-            if (!strippable_resource_settings.contains(change.name))
+            if (!strippableResourceSettings().contains(change.name))
                 return true;
-    for (const auto & child : ast->children)
-        if (hasNonStrippableInlineSettings(child))
-            return true;
-    return false;
+    return anyChild(ast, [](const ASTPtr & child) { return hasNonStrippableInlineSettings(child); });
 }
 
 /// Nested SETTINGS clauses are preserved in oracle clones. In particular, a
@@ -776,10 +815,20 @@ bool hasNestedThreadSettings(const ASTPtr & ast, const ASTPtr & top_level_settin
                 if (change.name == "max_threads" || change.name == "max_insert_threads" || change.name == "max_final_threads")
                     return true;
     }
+    return anyChild(ast, [&](const ASTPtr & child) { return hasNestedThreadSettings(child, top_level_settings); });
+}
+
+/// True if `ast` is built only from literals and function calls, so it means the same in any query.
+bool isScopeFreeExpression(const ASTPtr & ast)
+{
+    if (ast->as<ASTLiteral>())
+        return true;
+    if (!ast->as<ASTFunction>() && !ast->as<ASTExpressionList>())
+        return false;
     for (const auto & child : ast->children)
-        if (hasNestedThreadSettings(child, top_level_settings))
-            return true;
-    return false;
+        if (!isScopeFreeExpression(child))
+            return false;
+    return true;
 }
 
 /// True if `clause` defines an alias that is referenced anywhere else in the
@@ -788,7 +837,7 @@ bool hasNestedThreadSettings(const ASTPtr & ast, const ASTPtr & top_level_settin
 /// or HAVING entirely) silently rebinds those references — e.g. the fuzzer
 /// produces `SELECT (SELECT x) FROM t WHERE f(... AS x)`: with the WHERE
 /// present `x` is the alias, without it `x` is the table column.
-bool clauseDefinesAliasUsedElsewhere(const ASTSelectQuery & select, const ASTPtr & clause)
+bool clauseDefinesAliasUsedElsewhere(const ASTSelectQuery & select, const ASTPtr & clause, const NameToNameMap & query_parameters)
 {
     if (!clause)
         return false;
@@ -800,7 +849,7 @@ bool clauseDefinesAliasUsedElsewhere(const ASTSelectQuery & select, const ASTPtr
     {
         if (child == clause)
             continue;
-        if (referencesAnyAlias(child, aliases))
+        if (referencesAnyAlias(child, aliases, query_parameters))
             return true;
     }
     return false;
@@ -837,10 +886,7 @@ bool containsAsterisk(const ASTPtr & ast)
         return false;
     if (ast->as<ASTAsterisk>() || ast->as<ASTQualifiedAsterisk>())
         return true;
-    for (const auto & child : ast->children)
-        if (containsAsterisk(child))
-            return true;
-    return false;
+    return anyChild(ast, [](const ASTPtr & child) { return containsAsterisk(child); });
 }
 
 /// True if any ORDER BY element anywhere in the query uses `WITH FILL`.
@@ -856,21 +902,17 @@ bool hasWithFillAnywhere(const ASTPtr & ast)
     if (const auto * order_elem = ast->as<ASTOrderByElement>())
         if (order_elem->with_fill)
             return true;
-    for (const auto & child : ast->children)
-        if (hasWithFillAnywhere(child))
-            return true;
-    return false;
+    return anyChild(ast, [](const ASTPtr & child) { return hasWithFillAnywhere(child); });
 }
 
 /// True if any SELECT anywhere in the query uses `GROUP BY ... WITH TOTALS`
-/// (also `ROLLUP` / `CUBE` / `GROUPING SETS`). These synthesise a subtotal /
-/// grand-total row that is a global aggregate, not a per-input-row value, so it
-/// is not distributive over the WHERE/HAVING partition split the metamorphic
-/// oracles perform: re-scanning the source in each partition recomputes the
-/// totals over a subset (or drops them), so the totals row legitimately differs.
-/// The per-oracle guards already reject a TOP-LEVEL `group_by_with_totals`, but a
-/// modifier hidden in a CTE or subquery (whose outer query the oracle rewrites)
-/// slips past them, so gate it recursively at the top of `check`.
+/// (also `ROLLUP` / `CUBE` / `GROUPING SETS`). `WITH TOTALS` is not distributive over a WHERE:
+/// a filter pushed below the totals step recomputes the totals over the filtered rows, and
+/// `UNION ALL` keeps one branch's totals only. `ROLLUP` / `CUBE` / `GROUPING SETS` synthesise
+/// subtotal rows that are global aggregates, not per-input-row values, so re-scanning the source
+/// in each partition recomputes them over a subset. The per-oracle guards already reject a
+/// TOP-LEVEL modifier, but one hidden in a CTE or subquery (whose outer query the oracle
+/// rewrites) slips past them, so gate it recursively at the top of `check`.
 bool hasGroupByTotalsModifierAnywhere(const ASTPtr & ast)
 {
     if (!ast)
@@ -879,10 +921,7 @@ bool hasGroupByTotalsModifierAnywhere(const ASTPtr & ast)
         if (select->group_by_with_totals || select->group_by_with_rollup
             || select->group_by_with_cube || select->group_by_with_grouping_sets)
             return true;
-    for (const auto & child : ast->children)
-        if (hasGroupByTotalsModifierAnywhere(child))
-            return true;
-    return false;
+    return anyChild(ast, [](const ASTPtr & child) { return hasGroupByTotalsModifierAnywhere(child); });
 }
 
 /// True if any SELECT keeps a subset of its rows chosen by position.
@@ -918,24 +957,16 @@ bool usesFinalAnywhere(const ASTPtr & ast)
     if (const auto * table_expr = ast->as<ASTTableExpression>())
         if (table_expr->final)
             return true;
-    for (const auto & child : ast->children)
-        if (usesFinalAnywhere(child))
-            return true;
-    return false;
+    return anyChild(ast, [](const ASTPtr & child) { return usesFinalAnywhere(child); });
 }
 
 /// ASOF JOIN tie-breaking among equal asof-column values is
 /// implementation-defined, so which right-side row a left row pairs with can
 /// change between plans — observed as a `Subquery wrap` false mismatch.
+/// `ANY` pairs with an arbitrary match (`ANY INNER` keeps one row per key), so it is plan-dependent too.
+/// `SEMI` takes the other side's columns from an arbitrary match, like `ANY`.
+/// A join written without a strictness gets `join_default_strictness`, or `ALL` if it is `LATERAL`.
 /// Checked recursively: such a join in any subquery taints the whole query.
-/// Joins whose result is not stable across plan rewrites: `ASOF` picks the
-/// latest matching row (tie-breaking is plan-dependent); `ANY` / old `RightAny`
-/// pick an arbitrary matching row from the right table; and `SEMI` takes the
-/// other side's columns from an arbitrary match, like `ANY`. Which row survives
-/// can differ between the reference and the rewrite even at a fixed setting.
-/// A join written without an explicit strictness takes `join_default_strictness`
-/// (unless it is `LATERAL` or a cross/comma join, which are `ALL`), so a plain
-/// `LEFT JOIN` under `SET join_default_strictness = 'ANY'` must be screened too.
 bool hasNonDeterministicJoinAnywhere(const ASTPtr & ast, JoinStrictness default_strictness)
 {
     if (!ast)
@@ -943,17 +974,13 @@ bool hasNonDeterministicJoinAnywhere(const ASTPtr & ast, JoinStrictness default_
     if (const auto * join = ast->as<ASTTableJoin>())
     {
         auto strictness = join->strictness;
-        if (strictness == JoinStrictness::Unspecified && !join->lateral
-            && join->kind != JoinKind::Cross && join->kind != JoinKind::Comma)
+        if (strictness == JoinStrictness::Unspecified && !join->lateral && join->kind != JoinKind::Cross && join->kind != JoinKind::Comma)
             strictness = default_strictness;
-        if (strictness == JoinStrictness::Asof || strictness == JoinStrictness::Any
-            || strictness == JoinStrictness::RightAny || strictness == JoinStrictness::Semi)
+        if (strictness == JoinStrictness::Asof || strictness == JoinStrictness::Any || strictness == JoinStrictness::RightAny
+            || strictness == JoinStrictness::Semi)
             return true;
     }
-    for (const auto & child : ast->children)
-        if (hasNonDeterministicJoinAnywhere(child, default_strictness))
-            return true;
-    return false;
+    return anyChild(ast, [&](const ASTPtr & child) { return hasNonDeterministicJoinAnywhere(child, default_strictness); });
 }
 
 /// True if the FROM clause uses a subquery that itself contains UNION ALL /
@@ -973,10 +1000,7 @@ bool subtreeContainsSetOperation(const ASTPtr & ast)
             return true;
     if (ast->as<ASTSelectIntersectExceptQuery>())
         return true;
-    for (const auto & child : ast->children)
-        if (subtreeContainsSetOperation(child))
-            return true;
-    return false;
+    return anyChild(ast, [](const ASTPtr & child) { return subtreeContainsSetOperation(child); });
 }
 
 bool fromContainsUnionSubquery(const ASTSelectQuery & select)
@@ -1033,10 +1057,7 @@ bool referencesSystemDatabaseAnywhere(const ASTPtr & ast, const String & current
         if (db == "system" || db == "INFORMATION_SCHEMA" || db == "information_schema")
             return true;
     }
-    for (const auto & child : ast->children)
-        if (referencesSystemDatabaseAnywhere(child, current_database))
-            return true;
-    return false;
+    return anyChild(ast, [&](const ASTPtr & child) { return referencesSystemDatabaseAnywhere(child, current_database); });
 }
 
 /// `current_database` resolves unqualified table names, same as in
@@ -1104,7 +1125,7 @@ bool referencesNonDeterministicEngineAnywhere(const ASTPtr & ast, const ContextP
             database = context->getCurrentDatabase();
         try
         {
-            auto storage = DatabaseCatalog::instance().tryGetTable({database, table_id->shortName()}, context);
+            auto storage = DatabaseCatalog::instance().tryGetTable({database, table_id->getTableName()}, context);
             if (storage && non_deterministic_table_engines.contains(storage->getName()))
                 return true;
         }
@@ -1117,10 +1138,7 @@ bool referencesNonDeterministicEngineAnywhere(const ASTPtr & ast, const ContextP
             return true;
         }
     }
-    for (const auto & child : ast->children)
-        if (referencesNonDeterministicEngineAnywhere(child, context))
-            return true;
-    return false;
+    return anyChild(ast, [&](const ASTPtr & child) { return referencesNonDeterministicEngineAnywhere(child, context); });
 }
 
 constexpr size_t MAX_DEFINITION_SCREEN_DEPTH = 8;
@@ -1144,7 +1162,7 @@ bool referencesUnscreenedDefinitionAnywhere(const ASTPtr & ast, const ContextPtr
             /// Resolve the name as a read resolves it: a temporary view lives in the session
             /// namespace, not a database, and a `{name:Identifier}` placeholder has no name
             /// until substitution. A name that does not resolve cannot be proven safe.
-            const StorageID resolved = context->tryResolveStorageID(StorageID{table_id->getDatabaseName(), table_id->shortName()});
+            const StorageID resolved = context->tryResolveStorageID(StorageID{table_id->getDatabaseName(), table_id->getTableName()});
             if (!resolved)
                 return true;
 
@@ -1247,10 +1265,7 @@ bool referencesUnscreenedDefinitionAnywhere(const ASTPtr & ast, const ContextPtr
         }
     }
 
-    for (const auto & child : ast->children)
-        if (referencesUnscreenedDefinitionAnywhere(child, context, depth))
-            return true;
-    return false;
+    return anyChild(ast, [&](const ASTPtr & child) { return referencesUnscreenedDefinitionAnywhere(child, context, depth); });
 }
 
 void removeWithClauses(const ASTPtr & ast)
@@ -1309,7 +1324,7 @@ void collectReadParts(const ASTPtr & ast, const ContextPtr & context, Strings & 
     if (const auto * table_id = ast->as<ASTTableIdentifier>();
         table_id && (table_id->compound() || !from_aliases.contains(table_id->shortName())))
     {
-        const StorageID resolved = context->tryResolveStorageID(StorageID{table_id->getDatabaseName(), table_id->shortName()});
+        const StorageID resolved = context->tryResolveStorageID(StorageID{table_id->getDatabaseName(), table_id->getTableName()});
         if (auto storage = resolved ? DatabaseCatalog::instance().tryGetTable(resolved, context) : nullptr)
         {
             if (const auto merge_tree = castStorage<MergeTreeData>(storage, DeferredTable::Load))
@@ -1408,31 +1423,27 @@ void scanAggregatesSafe(const ASTPtr & ast, SafeAggregateScan & out)
 
     /// `SELECT * APPLY any` (or `APPLY x -> any(x)`) aggregates every expanded
     /// column, but the aggregate is not an `ASTFunction` in the AST: the
-    /// transformer keeps a bare function name (or a lambda that is not among its
-    /// children). Missing it routes an aggregating query into the non-aggregate
+    /// transformer keeps a bare function name (or a lambda, which is not a call
+    /// of an aggregate function). Missing it routes an aggregating query into the non-aggregate
     /// oracles, where a partition over an empty WHERE still yields the one row
     /// every aggregate returns on no input — a false mismatch. Record the
     /// transformer itself as an aggregate: `hasAggregates` then reports it, and
     /// `checkTLPAggregate` rejects it because it is not a rewritable function.
     if (const auto * apply = ast->as<ASTColumnsApplyTransformer>())
     {
-        if (apply->lambda)
-        {
-            SafeAggregateScan lambda_scan;
-            scanAggregatesSafe(apply->lambda, lambda_scan);
-            if (!lambda_scan.aggregates.empty())
-                out.aggregates.push_back(ast);
-            out.window_functions.insert(
-                out.window_functions.end(), lambda_scan.window_functions.begin(), lambda_scan.window_functions.end());
-        }
-        else if (!apply->func_name.empty() && AggregateFunctionFactory::instance().isAggregateFunctionName(apply->func_name))
+        SafeAggregateScan member_scan;
+        forEachChild(ast, [&](const ASTPtr & child) { scanAggregatesSafe(child, member_scan); });
+        if (!member_scan.aggregates.empty()
+            || (!apply->func_name.empty() && AggregateFunctionFactory::instance().isAggregateFunctionName(apply->func_name)))
         {
             out.aggregates.push_back(ast);
         }
+        out.window_functions.insert(
+            out.window_functions.end(), member_scan.window_functions.begin(), member_scan.window_functions.end());
+        return;
     }
 
-    for (const auto & child : ast->children)
-        scanAggregatesSafe(child, out);
+    forEachChild(ast, [&](const ASTPtr & child) { scanAggregatesSafe(child, out); });
 }
 
 }
@@ -1681,7 +1692,7 @@ bool QueryOracleChecker::checkTLPWhere(const ASTSelectQuery & select, const Cont
     if (hasNonDeterministicFunctions(select.clone(), context))
         return false;
 
-    if (clauseDefinesAliasUsedElsewhere(select, select.where()))
+    if (clauseDefinesAliasUsedElsewhere(select, select.where(), context->getQueryParameters()))
         return false;
 
     ASTPtr predicate = select.where()->clone();
@@ -1771,7 +1782,7 @@ bool QueryOracleChecker::checkNoREC(const ASTSelectQuery & select, const Context
     if (hasNonDeterministicFunctions(select.clone(), context))
         return false;
 
-    if (clauseDefinesAliasUsedElsewhere(select, select.where()))
+    if (clauseDefinesAliasUsedElsewhere(select, select.where(), context->getQueryParameters()))
         return false;
 
     /// The `countIf` rewrite drops the SELECT list. If the predicate
@@ -1782,7 +1793,7 @@ bool QueryOracleChecker::checkNoREC(const ASTSelectQuery & select, const Context
     {
         std::unordered_set<String> select_aliases;
         collectAliases(select.select(), select_aliases);
-        if (!select_aliases.empty() && referencesAnyAlias(select.where(), select_aliases))
+        if (!select_aliases.empty() && referencesAnyAlias(select.where(), select_aliases, context->getQueryParameters()))
             return false;
     }
 
@@ -1884,7 +1895,7 @@ bool QueryOracleChecker::checkTLPDistinct(const ASTSelectQuery & select, const C
     if (hasNonDeterministicFunctions(select.clone(), context))
         return false;
 
-    if (clauseDefinesAliasUsedElsewhere(select, select.where()))
+    if (clauseDefinesAliasUsedElsewhere(select, select.where(), context->getQueryParameters()))
         return false;
 
     ASTPtr predicate = select.where()->clone();
@@ -1945,7 +1956,7 @@ bool QueryOracleChecker::checkTLPGroupBy(const ASTSelectQuery & select, const Co
     if (hasNonDeterministicFunctions(select.clone(), context))
         return false;
 
-    if (clauseDefinesAliasUsedElsewhere(select, select.where()))
+    if (clauseDefinesAliasUsedElsewhere(select, select.where(), context->getQueryParameters()))
         return false;
 
     /// A non-injective projection (e.g. `SELECT g % 2 ... GROUP BY g`) can
@@ -2025,7 +2036,7 @@ bool QueryOracleChecker::checkTLPHaving(const ASTSelectQuery & select, const Con
     if (hasNonDeterministicFunctions(select.clone(), context))
         return false;
 
-    if (clauseDefinesAliasUsedElsewhere(select, select.having()))
+    if (clauseDefinesAliasUsedElsewhere(select, select.having(), context->getQueryParameters()))
         return false;
 
     ASTPtr having_pred = select.having()->clone();
@@ -2185,7 +2196,7 @@ bool QueryOracleChecker::checkTLPAggregate(const ASTSelectQuery & select, const 
     if (hasNonDeterministicFunctions(select.clone(), context))
         return false;
 
-    if (clauseDefinesAliasUsedElsewhere(select, select.where()))
+    if (clauseDefinesAliasUsedElsewhere(select, select.where(), context->getQueryParameters()))
         return false;
 
     /// Collect aggregate functions from the SELECT list.
@@ -2357,13 +2368,12 @@ bool QueryOracleChecker::checkTLPAggregate(const ASTSelectQuery & select, const 
                 const auto * agg_func = aggregate_ast->as<ASTFunction>();
                 String alias = agg_to_alias[agg_func];
                 auto merge_func = makeASTFunction(agg_func->name + "Merge", make_intrusive<ASTIdentifier>(alias));
-                /// A `-Merge` takes its parameters from its own call, not from the state. Without
-                /// the clone, `uniqUpTo(10)(x)` yields inner `uniqUpToState(10)(x)` but outer
-                /// `uniqUpToMerge(_s_0)` with the default threshold `5`: the state types differ, the
-                /// combinator throws, and the oracle silently skips — dropping parameterized-aggregate
-                /// TLP coverage. (Parameters are constants in the fuzzer's corpus, so no scope capture.)
+                /// A `-Merge` function takes its parameters from its own call, not from the state.
                 if (agg_func->parameters)
                 {
+                    /// The outer query reads other columns, where an identifier or an asterisk means something else.
+                    if (!isScopeFreeExpression(agg_func->parameters))
+                        return false;
                     merge_func->parameters = agg_func->parameters->clone();
                     merge_func->children.push_back(merge_func->parameters);
                 }
@@ -2925,7 +2935,7 @@ bool QueryOracleChecker::checkPrewhereEquivalence(const ASTSelectQuery & select,
         return false;
     /// A WHERE that defines an alias used elsewhere would move that alias definition into PREWHERE,
     /// changing scoping; skip such queries.
-    if (clauseDefinesAliasUsedElsewhere(select, select.where()))
+    if (clauseDefinesAliasUsedElsewhere(select, select.where(), context->getQueryParameters()))
         return false;
     /// `stripOrderAndLimit` below deletes the range-limit clauses from both sides, so a limited
     /// query would be validated as a different (unbounded) query than the one that ran; skip those.
@@ -3362,7 +3372,7 @@ bool QueryOracleChecker::check(const ASTPtr & query_ast, const ContextMutablePtr
 
     if (hasNonDeterministicJoinAnywhere(query_ast, context->getSettingsRef()[Setting::join_default_strictness]))
     {
-        LOG_TRACE(logger, "Oracle skip: ASOF / ANY / SEMI JOIN (picks an arbitrary/plan-dependent matching row)");
+        LOG_TRACE(logger, "Oracle skip: ASOF, ANY or SEMI JOIN (the matched row is plan-dependent)");
         return false;
     }
 
@@ -3385,18 +3395,18 @@ bool QueryOracleChecker::check(const ASTPtr & query_ast, const ContextMutablePtr
         return false;
     }
 
+    if (hasRowLimitInDistributedPlan(query_ast, context))
+    {
+        LOG_TRACE(logger, "Oracle skip: LIMIT/OFFSET in a query run as a distributed plan");
+        return false;
+    }
+
     /// Resolve each referenced table's engine (including tables hidden inside
     /// subqueries / CTEs) and skip when any of them reads non-deterministically
     /// across the oracle's repeated reads — see `non_deterministic_table_engines`.
     if (referencesNonDeterministicEngineAnywhere(query_ast, context))
     {
         LOG_TRACE(logger, "Oracle skip: query reads from a Distributed or Buffer table");
-        return false;
-    }
-
-    if (hasRowLimitInDistributedPlan(query_ast, context))
-    {
-        LOG_TRACE(logger, "Oracle skip: LIMIT/OFFSET in a query run as a distributed plan");
         return false;
     }
 
