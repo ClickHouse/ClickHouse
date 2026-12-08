@@ -538,7 +538,18 @@ RecordBatch readRecordBatch(Reader & reader, size_t max_decoded_size)
             auto header_value = readVarBytes(record_reader, limit);
             record.headers.emplace_back(std::move(*header_key), std::move(header_value));
         }
+
+        /// As in Kafka, the declared length of a record must match its content.
+        if (!record_reader.eof())
+            throw Error(ErrorCode::INVALID_RECORD, ErrorCodes::INCORRECT_DATA,
+                "A Kafka record has {} bytes after its last header", record_reader.remaining());
     }
+
+    /// As in Kafka, the declared number of records must match the content of the batch.
+    /// Otherwise the records after the declared count would be acknowledged without being inserted.
+    if (!records_reader.eof())
+        throw Error(ErrorCode::INVALID_RECORD, ErrorCodes::INCORRECT_DATA,
+            "A Kafka record batch has {} bytes after its {} declared records", records_reader.remaining(), num_records);
 
     return batch;
 }

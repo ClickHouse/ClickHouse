@@ -1,0 +1,8 @@
+more records than declared: True
+nothing written: []
+valid batch: 0
+written: [b'c']
+at the old end offset: 0 1 []
+in the next block: 0
+after the next block: True
+from the start: [b'a']

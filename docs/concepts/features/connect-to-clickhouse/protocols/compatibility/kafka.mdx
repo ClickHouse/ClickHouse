@@ -70,7 +70,7 @@ The interface is configured in the `kafka_protocol` section:
         <offsets_table>__consumer_offsets</offsets_table>
         <!-- The format of the messages of the tables without the setting kafka_format and without a column value. -->
         <format>JSONEachRow</format>
-        <!-- The table engine of the topics created by clients. -->
+        <!-- The table engine of the topics created by clients, of the MergeTree family. -->
         <topic_engine>MergeTree</topic_engine>
         <!-- Whether a metadata request of a client creates the missing topics, as auto.create.topics.enable of Kafka. -->
         <auto_create_topics>false</auto_create_topics>

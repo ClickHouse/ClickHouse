@@ -778,7 +778,15 @@ std::vector<FetchPartitionResult> fetch(
         result.log_start_offset = state.log_start_offset;
         result.safe_block_number = state.safe_block_number;
 
-        if (request.offset < 0 || request.offset > state.high_watermark)
+        /// The end offset of a block is computed from its surviving rows, so it moves backwards when the rows at the end of
+        /// the last block are deleted (by a mutation or a TTL), e.g. after a restart, which drops the cached end offset.
+        /// A consumer may have already committed the old end offset: up to the start of the next block it is at the end
+        /// of the partition and gets no records, instead of `OFFSET_OUT_OF_RANGE`, which would reset its position.
+        Int64 max_offset = state.high_watermark;
+        if (state.safe_block_number >= 0)
+            max_offset = std::max(max_offset, static_cast<Int64>(static_cast<UInt64>(state.safe_block_number + 1) << BLOCK_OFFSET_BITS));
+
+        if (request.offset < 0 || request.offset > max_offset)
         {
             result.error = ErrorCode::OFFSET_OUT_OF_RANGE;
             continue;
@@ -1148,19 +1156,24 @@ void createTopic(
         "part_minmax_index_columns = 'with_block_number_offset'",
         table_id.getFullTableName(), num_partitions, settings.topic_engine, ttl);
 
+    /// A topic is a table of the `MergeTree` family: with another engine of `kafka_protocol.topic_engine` the query fails
+    /// (it has the settings of `MergeTree`) or creates a table that is not a topic. It is checked before the query,
+    /// so that a request with `validate_only` fails in the same way as the real creation.
+    ParserCreateQuery parser;
+    auto ast = parseQuery(parser, query, 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS);
+    const auto & create = ast->as<const ASTCreateQuery &>();
+    const String & engine = create.storage->engine->name;
+    if (!StorageFactory::instance().getAllStorages().contains(engine) || !engine.ends_with("MergeTree"))
+        throw Error(ErrorCode::INVALID_CONFIG, ErrorCodes::BAD_ARGUMENTS,
+            "The table engine {} of `kafka_protocol.topic_engine` is not an engine of the `MergeTree` family", engine);
+
     auto context = make_context();
 
     if (validate_only)
     {
-        /// The checks of the real creation that do not create anything: the grants, the database, the query and the engine.
+        /// The other checks of the real creation that do not create anything: the grants and the database.
         context->checkAccess(AccessType::CREATE_TABLE, table_id.database_name, table_id.table_name);
         DatabaseCatalog::instance().assertDatabaseExists(table_id.database_name);
-        ParserCreateQuery parser;
-        auto ast = parseQuery(parser, query, 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS);
-        const auto & create = ast->as<const ASTCreateQuery &>();
-        const String & engine = create.storage->engine->name;
-        if (!StorageFactory::instance().getAllStorages().contains(engine))
-            throw Error(ErrorCode::INVALID_CONFIG, ErrorCodes::BAD_ARGUMENTS, "Unknown table engine {} for topics", engine);
         return;
     }
 
