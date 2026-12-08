@@ -128,6 +128,7 @@ CHECK TABLE table_name [PARTITION partition_expression | PART part_name] [FORMAT
 - `SETTINGS`: (Optional) Allows additional settings.
   - (Optional): [check_query_single_value_result](/reference/settings/session-settings/check#check_query_single_value_result): This setting controls if the output is detailed (`0`) or summarized (`1`).
   - (Optional): [check_query_verify_projection_deleted_rows](/reference/settings/session-settings/check#check_query_verify_projection_deleted_rows): Verifies the projections of the parts with a lightweight delete mask against the rows of the part, see [Projections Holding Lightweight-Deleted Rows](#projections-holding-lightweight-deleted-rows).
+  - (Optional): [check_query_verify_projection_max_aggregate_groups](/reference/settings/session-settings/check#check_query_verify_projection_max_aggregate_groups): The maximum number of groups of an aggregate projection part which `check_query_verify_projection_deleted_rows` verifies.
   - Other settings can be applied as well. If you don't require a deterministic order for the results, you can set max_threads to a value greater than one to speed up the query.
 
 The query response depends on the value of the `check_query_single_value_result` setting.

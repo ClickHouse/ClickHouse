@@ -35,7 +35,8 @@ ProjectionContentsCheckResult checkProjectionContents(const MergeTreeData::DataP
 
 /// Runs `checkProjectionContents` for `CHECK TABLE` and adds its outcome to `result`, the outcome of the other checks of the part.
 /// It runs even if the other checks failed, because they fail for the projection parts they find broken, and the part can have
-/// other projection parts with lightweight-deleted rows.
+/// other projection parts with lightweight-deleted rows. The projections which could not be verified are added to the message
+/// whether the part passed or failed.
 CheckResult addProjectionContentsCheck(const MergeTreeData::DataPartPtr & part, const ContextPtr & context, CheckResult result);
 
 }

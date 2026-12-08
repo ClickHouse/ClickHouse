@@ -7,6 +7,7 @@
 #include <Common/ThreadGroupSwitcher.h>
 #include <Common/ThreadStatus.h>
 #include <Core/Block.h>
+#include <Core/Settings.h>
 #include <Functions/FunctionFactory.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/misc.h>
@@ -29,6 +30,11 @@
 
 namespace DB
 {
+
+namespace Setting
+{
+    extern const SettingsUInt64 check_query_verify_projection_max_aggregate_groups;
+}
 
 namespace ErrorCodes
 {
@@ -72,6 +78,9 @@ public:
         pending_rows += block.rows();
         pending.push_back(std::move(block));
         /// Merge the pending blocks once they outgrow the merged groups, so the memory stays proportional to the groups.
+        /// A merge sorts the merged groups and the pending rows, at most twice the pending rows, so every pending row costs
+        /// O(log) amortized. If the number of groups keeps growing (unique keys), the threshold doubles with every merge;
+        /// if it stops growing, the threshold stays, so the pending partial states do not grow with the input.
         if (pending_rows >= std::max<size_t>(merge_threshold, merged.rows()))
             mergePending();
     }
@@ -329,6 +338,19 @@ ProjectionContentsCheckResult checkProjectionContents(const MergeTreeData::DataP
             continue;
         }
 
+        /// The check keeps every group of an aggregate projection in memory. The rows of an aggregate projection part are its
+        /// groups, because the part is merged by its key.
+        const UInt64 max_aggregate_groups = context->getSettingsRef()[Setting::check_query_verify_projection_max_aggregate_groups];
+        if (projection.type == ProjectionDescription::Type::Aggregate && max_aggregate_groups != 0
+            && it->second->rows_count > max_aggregate_groups)
+        {
+            appendLine(result.note, fmt::format(
+                "Projection {} of part {} could not be verified: its projection part has {} groups, more than "
+                "`check_query_verify_projection_max_aggregate_groups` ({})",
+                projection.name, part->name, it->second->rows_count, max_aggregate_groups));
+            continue;
+        }
+
         auto columns_to_compare = getColumnsToCompare(projection, *part, *it->second);
         if (!columns_to_compare)
         {
@@ -412,6 +434,11 @@ ProjectionContentsCheckResult checkProjectionContents(const MergeTreeData::DataP
             projection.projection_part->setBrokenReason(reason, ErrorCodes::BROKEN_PROJECTION);
             appendLine(result.error, reason);
         }
+        /// A projection part which holds lightweight-deleted rows matches the calculation from all rows and is marked broken above,
+        /// whether or not `IMergeTreeDataPart::getProjectionPartDeletedRowsReason` found it when the part was loaded: the ones it
+        /// found are broken already, so they are skipped above and reported by `checkDataPart`. A normal projection part which
+        /// matches neither calculation differs for an unknown reason, so it fails the check, but it is not marked broken: only
+        /// lightweight-deleted rows are a certain cause.
         else if (description.type == ProjectionDescription::Type::Normal)
         {
             appendLine(result.error, fmt::format(
@@ -452,10 +479,9 @@ CheckResult addProjectionContentsCheck(const MergeTreeData::DataPartPtr & part, 
         result.success = false;
         appendLine(result.failure_message, projections.error);
     }
-    else if (result.success)
-    {
-        appendLine(result.failure_message, projections.note);
-    }
+
+    /// The projections which could not be verified are reported whether the part passed or failed the check.
+    appendLine(result.failure_message, projections.note);
     return result;
 }
 

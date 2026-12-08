@@ -113,6 +113,35 @@ CHECK TABLE t_check_proj_messages SETTINGS check_query_verify_projection_deleted
 
 DROP TABLE t_check_proj_messages;
 
+-- Aggregate projection parts with more groups than `check_query_verify_projection_max_aggregate_groups` are not verified. They are
+-- reported in the message of the part, also when the part fails the check for its other projections.
+SELECT 'limit of groups';
+
+DROP TABLE IF EXISTS t_check_proj_groups;
+
+CREATE TABLE t_check_proj_groups
+(
+    k UInt64,
+    g UInt32,
+    v UInt64,
+    PROJECTION p_where (SELECT k, g, v WHERE g = 2 ORDER BY v),
+    PROJECTION p_count (SELECT g, sum(v), count() GROUP BY g),
+    PROJECTION p_no_count (SELECT g, max(v), uniqExact(k) GROUP BY g),
+    PROJECTION p_keyless (SELECT count(), sum(v))
+)
+ENGINE = MergeTree ORDER BY k
+SETTINGS min_bytes_for_wide_part = 0, lightweight_mutation_projection_mode = 'rebuild', index_granularity = 128;
+
+INSERT INTO t_check_proj_groups SELECT number, number % 4, number FROM numbers(1000);
+SYSTEM ENABLE FAILPOINT projection_calculation_ignore_lightweight_delete_mask;
+DELETE FROM t_check_proj_groups WHERE k % 3 = 0;
+SYSTEM DISABLE FAILPOINT projection_calculation_ignore_lightweight_delete_mask;
+
+CHECK TABLE t_check_proj_groups SETTINGS check_query_verify_projection_deleted_rows = 1, check_query_verify_projection_max_aggregate_groups = 1;
+SELECT name, is_broken FROM system.projection_parts WHERE database = currentDatabase() AND table = 't_check_proj_groups' AND active ORDER BY name;
+
+DROP TABLE t_check_proj_groups;
+
 -- A column with a nondeterministic default which the parts do not store is not compared, because every read calculates its
 -- default again: in the projection parts written before the column was added, and in the ones written after it. Whether the
 -- mutation which materializes a projection writes the column into the part depends on the randomized settings, so only the
