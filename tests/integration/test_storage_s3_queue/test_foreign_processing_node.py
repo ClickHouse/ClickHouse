@@ -1556,8 +1556,8 @@ RECHECK_BATCH_EXTRACTION_FAILPOINT = "object_storage_queue_fail_recheck_batch_ex
 def test_pending_rechecks_survive_a_failed_batch_extraction(started_cluster):
     """A failure to extract a batch of due rechecks must leave the pending rechecks intact.
 
-    Two files are held by a foreign processor, so two rechecks become due at the same batch
-    boundary. The extraction of that batch throws (as on a memory limit). The file iterator
+    Two files are held by a foreign processor, so their rechecks are pending. The extraction
+    of a batch of due rechecks throws (as on a memory limit). The file iterator
     is retained after the exception in `unordered` mode, and it consults the pending rechecks
     again: both entries must still be there with their objects, and both files must be
     ingested after the foreign processor releases them without a commit.
@@ -1604,7 +1604,10 @@ def test_pending_rechecks_survive_a_failed_batch_extraction(started_cluster):
         node.query(f"SYSTEM ENABLE FAILPOINT {RECHECK_BATCH_EXTRACTION_FAILPOINT}")
         run_with_retry(
             lambda x: x,
-            lambda: node.contains_in_log("Failpoint-triggered failure to extract a batch of 2 rechecks"),
+            # The observations are recorded with a one-second granularity, and every recheck
+            # observes its file again, so the deadlines of the two files can drift apart and the
+            # failed batch may hold only one of them: the other one is pending either way.
+            lambda: node.contains_in_log("Failpoint-triggered failure to extract a batch of"),
         )
 
         # The foreign processor released the files without committing them.
