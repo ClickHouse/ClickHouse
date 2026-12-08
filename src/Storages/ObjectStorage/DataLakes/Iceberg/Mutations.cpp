@@ -1761,6 +1761,21 @@ void alter(
 
         auto metadata = deepCopy(getMetadataJSONObject(metadata_path, object_storage, effective_cache, context, log, compression_method, persistent_table_components.table_uuid, persistent_table_components.table_identity));
 
+        /// `ignore` comes from ClickHouse's copy of the schema, which may lag other writers, so the latest one must agree.
+        const auto & command = params[0];
+        if (command.ignore)
+        {
+            const auto fields = getCurrentSchema(metadata)->getArray(Iceberg::f_fields);
+            bool column_exists = false;
+            for (UInt32 field_index = 0; field_index < fields->size() && !column_exists; ++field_index)
+                column_exists = fields->getObject(field_index)->getValue<String>(Iceberg::f_name) == command.column_name;
+            if (command.if_not_exists ? column_exists : !column_exists)
+                return;
+        }
+        if (command.type == AlterCommand::Type::ADD_COLUMN && !command.data_type)
+            throw Exception(
+                ErrorCodes::BAD_ARGUMENTS, "Data type have to be specified for column {} to add", backQuote(command.column_name));
+
         const auto previous_schema_id = metadata->getValue<Int32>(Iceberg::f_current_schema_id);
 
         auto metadata_json_generator = MetadataGenerator(metadata, context->getSettingsRef()[Setting::iceberg_metadata_previous_versions_max]);
