@@ -24,6 +24,7 @@
 using Poco::Mutex;
 using Poco::NotFoundException;
 using Poco::SyntaxException;
+using Poco::CircularReferenceException;
 using Poco::NumberParser;
 using Poco::NumberFormatter;
 using Poco::icompare;
@@ -33,7 +34,8 @@ namespace Poco {
 namespace Util {
 
 
-AbstractConfiguration::AbstractConfiguration():
+AbstractConfiguration::AbstractConfiguration(): 
+	_depth(0),
 	_eventsEnabled(true)
 {
 }
@@ -71,7 +73,7 @@ std::string AbstractConfiguration::getString(const std::string& key) const
 
 	std::string value;
 	if (getRaw(key, value))
-		return value;
+		return internalExpand(value);
 	else
 		throw NotFoundException(key);
 }
@@ -83,19 +85,44 @@ std::string AbstractConfiguration::getString(const std::string& key, const std::
 
 	std::string value;
 	if (getRaw(key, value))
-		return value;
+		return internalExpand(value);
 	else
 		return defaultValue;
 }
 
 
+std::string AbstractConfiguration::getRawString(const std::string& key) const
+{
+	Mutex::ScopedLock lock(_mutex);
+
+	std::string value;
+	if (getRaw(key, value))
+		return value;
+	else
+		throw NotFoundException(key);
+}
+
+	
+std::string AbstractConfiguration::getRawString(const std::string& key, const std::string& defaultValue) const
+{
+	
+	Mutex::ScopedLock lock(_mutex);
+
+	std::string value;
+	if (getRaw(key, value))
+		return value;
+	else
+		return defaultValue;
+}
+
+	
 int AbstractConfiguration::getInt(const std::string& key) const
 {
 	Mutex::ScopedLock lock(_mutex);
 
 	std::string value;
 	if (getRaw(key, value))
-		return parseInt(value);
+		return parseInt(internalExpand(value));
 	else
 		throw NotFoundException(key);
 }
@@ -107,7 +134,7 @@ int AbstractConfiguration::getInt(const std::string& key, int defaultValue) cons
 
 	std::string value;
 	if (getRaw(key, value))
-		return parseInt(value);
+		return parseInt(internalExpand(value));
 	else
 		return defaultValue;
 }
@@ -119,7 +146,7 @@ unsigned AbstractConfiguration::getUInt(const std::string& key) const
 
 	std::string value;
 	if (getRaw(key, value))
-		return parseUInt(value);
+		return parseUInt(internalExpand(value));
 	else
 		throw NotFoundException(key);
 }
@@ -131,7 +158,7 @@ unsigned AbstractConfiguration::getUInt(const std::string& key, unsigned default
 
 	std::string value;
 	if (getRaw(key, value))
-		return parseUInt(value);
+		return parseUInt(internalExpand(value));
 	else
 		return defaultValue;
 }
@@ -145,7 +172,7 @@ Int64 AbstractConfiguration::getInt64(const std::string& key) const
 
 	std::string value;
 	if (getRaw(key, value))
-		return parseInt64(value);
+		return parseInt64(internalExpand(value));
 	else
 		throw NotFoundException(key);
 }
@@ -157,7 +184,7 @@ Int64 AbstractConfiguration::getInt64(const std::string& key, Int64 defaultValue
 
 	std::string value;
 	if (getRaw(key, value))
-		return parseInt64(value);
+		return parseInt64(internalExpand(value));
 	else
 		return defaultValue;
 }
@@ -169,7 +196,7 @@ UInt64 AbstractConfiguration::getUInt64(const std::string& key) const
 
 	std::string value;
 	if (getRaw(key, value))
-		return parseUInt64(value);
+		return parseUInt64(internalExpand(value));
 	else
 		throw NotFoundException(key);
 }
@@ -181,7 +208,7 @@ UInt64 AbstractConfiguration::getUInt64(const std::string& key, UInt64 defaultVa
 
 	std::string value;
 	if (getRaw(key, value))
-		return parseUInt64(value);
+		return parseUInt64(internalExpand(value));
 	else
 		return defaultValue;
 }
@@ -195,7 +222,7 @@ double AbstractConfiguration::getDouble(const std::string& key) const
 
 	std::string value;
 	if (getRaw(key, value))
-		return NumberParser::parseFloat(value);
+		return NumberParser::parseFloat(internalExpand(value));
 	else
 		throw NotFoundException(key);
 }
@@ -207,7 +234,7 @@ double AbstractConfiguration::getDouble(const std::string& key, double defaultVa
 
 	std::string value;
 	if (getRaw(key, value))
-		return NumberParser::parseFloat(value);
+		return NumberParser::parseFloat(internalExpand(value));
 	else
 		return defaultValue;
 }
@@ -219,7 +246,7 @@ bool AbstractConfiguration::getBool(const std::string& key) const
 
 	std::string value;
 	if (getRaw(key, value))
-		return parseBool(value);
+		return parseBool(internalExpand(value));
 	else
 		throw NotFoundException(key);
 }
@@ -231,7 +258,7 @@ bool AbstractConfiguration::getBool(const std::string& key, bool defaultValue) c
 
 	std::string value;
 	if (getRaw(key, value))
-		return parseBool(value);
+		return parseBool(internalExpand(value));
 	else
 		return defaultValue;
 }
@@ -244,8 +271,9 @@ std::string AbstractConfiguration::getHost(const std::string& key) const
 	std::string value;
 	if (getRaw(key, value))
 	{
-		checkHostValidity(value);
-		return value;
+		std::string expandedValue = internalExpand(value);
+		checkHostValidity(expandedValue);
+		return expandedValue;
 	}
 	else
 		throw NotFoundException(key);
@@ -259,8 +287,9 @@ std::string AbstractConfiguration::getHost(const std::string& key, const std::st
 	std::string value;
 	if (getRaw(key, value))
 	{
-		checkHostValidity(value);
-		return value;
+		std::string expandedValue = internalExpand(value);
+		checkHostValidity(expandedValue);
+		return expandedValue;
 	}
 	else
 	{
@@ -351,6 +380,35 @@ AbstractConfiguration* AbstractConfiguration::createView(const std::string& pref
 }
 
 
+namespace
+{
+	class AutoCounter
+	{
+	public:
+		AutoCounter(int& count): _count(count)
+		{
+			++_count;
+		}
+		
+		~AutoCounter()
+		{
+			--_count;
+		}
+		
+	private:
+		int& _count;
+	};
+}
+
+
+std::string AbstractConfiguration::expand(const std::string& value) const
+{
+	Mutex::ScopedLock lock(_mutex);
+
+	return internalExpand(value);
+}
+
+
 void AbstractConfiguration::remove(const std::string& key)
 {
 	if (_eventsEnabled)
@@ -384,6 +442,50 @@ bool AbstractConfiguration::eventsEnabled() const
 void AbstractConfiguration::removeRaw(const std::string& key)
 {
 	throw Poco::NotImplementedException("removeRaw()");
+}
+
+
+std::string AbstractConfiguration::internalExpand(const std::string& value) const
+{
+	AutoCounter counter(_depth);
+	if (_depth > 10) throw CircularReferenceException("Too many property references encountered");
+	return uncheckedExpand(value);
+}
+
+
+std::string AbstractConfiguration::uncheckedExpand(const std::string& value) const
+{
+	std::string result;
+	std::string::const_iterator it  = value.begin();
+	std::string::const_iterator end = value.end();
+	while (it != end)
+	{
+		if (*it == '$')
+		{
+			++it;
+			if (it != end && *it == '{')
+			{
+				++it;
+				std::string prop;
+				while (it != end && *it != '}') prop += *it++;
+				if (it != end) ++it;
+				std::string value;
+				if (getRaw(prop, value))
+				{
+					result.append(internalExpand(value));
+				}
+				else
+				{
+					result.append("${");
+					result.append(prop);
+					result.append("}");
+				}
+			}
+			else result += '$';
+		}
+		else result += *it++;
+	}
+	return result;
 }
 
 

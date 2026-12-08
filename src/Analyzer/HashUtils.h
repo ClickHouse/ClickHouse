@@ -17,61 +17,42 @@ using QueryTreeNodePtr = std::shared_ptr<IQueryTreeNode>;
   *
   * Example of usage:
   * std::unordered_map<QueryTreeNodeConstRawPtrWithHash, std::string> map;
-  *
-  * If `local` is set, the nodes are compared with `isEqualLocal` and hashed with `getTreeHashLocal`:
-  * the column sources are compared by identity. All the nodes must be parts of the same query tree.
   */
-template <typename QueryTreeNodePtrType, bool compare_aliases = true, bool local = false>
+template <typename QueryTreeNodePtrType, bool compare_aliases = true, bool compare_types = true>
 struct QueryTreeNodeWithHash
 {
     QueryTreeNodeWithHash(QueryTreeNodePtrType node_) /// NOLINT
         : node(std::move(node_))
-        , hash(local ? node->getTreeHashLocal({.compare_aliases = compare_aliases}) : node->getTreeHash({.compare_aliases = compare_aliases}))
+        , hash(node->getTreeHash({.compare_aliases = compare_aliases, .compare_types = compare_types}))
     {}
 
     QueryTreeNodePtrType node = nullptr;
     CityHash_v1_0_2::uint128 hash;
 };
 
-template <typename T, bool compare_aliases, bool local>
-inline bool operator==(const QueryTreeNodeWithHash<T, compare_aliases, local> & lhs, const QueryTreeNodeWithHash<T, compare_aliases, local> & rhs)
+template <typename T, bool compare_aliases, bool compare_types>
+inline bool operator==(const QueryTreeNodeWithHash<T, compare_aliases, compare_types> & lhs, const QueryTreeNodeWithHash<T, compare_aliases, compare_types> & rhs)
 {
-    if (lhs.hash != rhs.hash)
-        return false;
-
-    if (local)
-        return lhs.node->isEqualLocal(*rhs.node, {.compare_aliases = compare_aliases});
-
-    return lhs.node->isEqual(*rhs.node, {.compare_aliases = compare_aliases});
+    return lhs.hash == rhs.hash && lhs.node->isEqual(*rhs.node, {.compare_aliases = compare_aliases, .compare_types = compare_types});
 }
 
-template <typename T, bool compare_aliases, bool local>
-inline bool operator!=(const QueryTreeNodeWithHash<T, compare_aliases, local> & lhs, const QueryTreeNodeWithHash<T, compare_aliases, local> & rhs)
+template <typename T, bool compare_aliases, bool compare_types>
+inline bool operator!=(const QueryTreeNodeWithHash<T, compare_aliases, compare_types> & lhs, const QueryTreeNodeWithHash<T, compare_aliases, compare_types> & rhs)
 {
     return !(lhs == rhs);
 }
 
 using QueryTreeNodePtrWithHash = QueryTreeNodeWithHash<QueryTreeNodePtr>;
-using QueryTreeNodePtrWithHashIgnoreAliases = QueryTreeNodeWithHash<QueryTreeNodePtr, /*compare_aliases*/ false>;
+using QueryTreeNodePtrWithHashIgnoreTypes = QueryTreeNodeWithHash<QueryTreeNodePtr, /*compare_aliases*/ false, /*compare_types*/ false>;
 using QueryTreeNodeRawPtrWithHash = QueryTreeNodeWithHash<IQueryTreeNode *>;
 using QueryTreeNodeConstRawPtrWithHash = QueryTreeNodeWithHash<const IQueryTreeNode *>;
 
 using QueryTreeNodePtrWithHashSet = std::unordered_set<QueryTreeNodePtrWithHash>;
-using QueryTreeNodePtrWithHashIgnoreAliasesSet = std::unordered_set<QueryTreeNodePtrWithHashIgnoreAliases>;
+using QueryTreeNodePtrWithHashIgnoreTypesSet = std::unordered_set<QueryTreeNodePtrWithHashIgnoreTypes>;
 using QueryTreeNodeConstRawPtrWithHashSet = std::unordered_set<QueryTreeNodeConstRawPtrWithHash>;
 
 template <typename Value>
 using QueryTreeNodePtrWithHashMap = std::unordered_map<QueryTreeNodePtrWithHash, Value>;
-
-template <typename Value>
-using QueryTreeNodePtrWithHashIgnoreAliasesMap = std::unordered_map<QueryTreeNodePtrWithHashIgnoreAliases, Value>;
-
-/// The variants that compare the column sources by identity, see `IQueryTreeNode::isEqualLocal`.
-using QueryTreeNodePtrWithLocalHashIgnoreAliases = QueryTreeNodeWithHash<QueryTreeNodePtr, /*compare_aliases*/ false, /*local*/ true>;
-using QueryTreeNodePtrWithLocalHashIgnoreAliasesSet = std::unordered_set<QueryTreeNodePtrWithLocalHashIgnoreAliases>;
-
-template <typename Value>
-using QueryTreeNodePtrWithLocalHashIgnoreAliasesMap = std::unordered_map<QueryTreeNodePtrWithLocalHashIgnoreAliases, Value>;
 
 class ColumnNode;
 using ColumnNodePtr = std::shared_ptr<ColumnNode>;
@@ -80,10 +61,10 @@ using ColumnNodePtrWithHashSet = std::unordered_set<ColumnNodePtrWithHash>;
 
 }
 
-template <typename T, bool compare_aliases, bool local>
-struct std::hash<DB::QueryTreeNodeWithHash<T, compare_aliases, local>>
+template <typename T, bool compare_aliases, bool compare_types>
+struct std::hash<DB::QueryTreeNodeWithHash<T, compare_aliases, compare_types>>
 {
-    size_t operator()(const DB::QueryTreeNodeWithHash<T, compare_aliases, local> & node_with_hash) const
+    size_t operator()(const DB::QueryTreeNodeWithHash<T, compare_aliases, compare_types> & node_with_hash) const
     {
         return node_with_hash.hash.low64;
     }

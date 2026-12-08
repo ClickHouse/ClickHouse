@@ -1,4 +1,3 @@
-#include <base/pathToString.h>
 #include <Storages/Freeze.h>
 
 #include <Disks/DiskObjectStorage/MetadataStorages/IMetadataStorage.h>
@@ -85,10 +84,10 @@ bool FreezeMetaData::load(DiskPtr data_disk, const String & path)
     if (version == 1)
     {
         /// is_replicated and is_remote are not used
-        bool is_replicated = false;
+        bool is_replicated;
         readBoolText(is_replicated, buffer);
         DB::assertChar('\n', buffer);
-        bool is_remote = false;
+        bool is_remote;
         readBoolText(is_remote, buffer);
         DB::assertChar('\n', buffer);
     }
@@ -117,7 +116,7 @@ void FreezeMetaData::clean(DiskPtr data_disk, const String & path)
 
 String FreezeMetaData::getFileName(const String & path)
 {
-    return pathToGenericString(fs::path(path) / "frozen_metadata.txt");
+    return fs::path(path) / "frozen_metadata.txt";
 }
 
 Unfreezer::Unfreezer(ContextPtr context) : local_context(context)
@@ -148,18 +147,18 @@ BlockIO Unfreezer::systemUnfreeze(const String & backup_name)
     auto disks_map = local_context->getDisksMap();
     for (auto & [_, disk] : disks_map)
     {
-        if (disk->isBroken() || disk->isReadOnly() || disk->isWriteOnce())
+        if (disk->isReadOnly() || disk->isWriteOnce())
             continue;
 
         for (const auto & store_path : store_paths)
         {
-            if (!disk->existsDirectory(pathToGenericString(store_path)))
+            if (!disk->existsDirectory(store_path))
                 continue;
 
-            for (auto prefix_it = disk->iterateDirectory(pathToGenericString(store_path)); prefix_it->isValid(); prefix_it->next())
+            for (auto prefix_it = disk->iterateDirectory(store_path); prefix_it->isValid(); prefix_it->next())
             {
                 auto prefix_directory = store_path / prefix_it->name();
-                for (auto table_it = disk->iterateDirectory(pathToGenericString(prefix_directory)); table_it->isValid(); table_it->next())
+                for (auto table_it = disk->iterateDirectory(prefix_directory); table_it->isValid(); table_it->next())
                 {
                     auto table_directory = prefix_directory / table_it->name();
                     auto current_result_info = unfreezePartitionsFromTableDirectory(
@@ -174,10 +173,10 @@ BlockIO Unfreezer::systemUnfreeze(const String & backup_name)
             }
         }
 
-        if (disk->existsDirectory(pathToGenericString(backup_path)))
+        if (disk->existsDirectory(backup_path))
         {
             /// After unfreezing we need to clear revision.txt file and empty directories
-            disk->removeRecursive(pathToGenericString(backup_path));
+            disk->removeRecursive(backup_path);
         }
     }
 
@@ -212,10 +211,10 @@ PartitionCommandsResultInfo Unfreezer::unfreezePartitionsFromTableDirectory(Merg
 
     for (const auto & disk : disks)
     {
-        if (disk->isBroken() || !disk->existsDirectory(pathToGenericString(table_directory)))
+        if (!disk->existsDirectory(table_directory))
             continue;
 
-        for (auto it = disk->iterateDirectory(pathToGenericString(table_directory)); it->isValid(); it->next())
+        for (auto it = disk->iterateDirectory(table_directory); it->isValid(); it->next())
         {
             const auto & partition_directory = it->name();
 

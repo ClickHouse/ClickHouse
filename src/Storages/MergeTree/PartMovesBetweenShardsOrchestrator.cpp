@@ -35,7 +35,7 @@ PartMovesBetweenShardsOrchestrator::PartMovesBetweenShardsOrchestrator(StorageRe
     , entries_znode_path(zookeeper_path + "/part_moves_shard")
 {
     /// Schedule pool is not designed for long-running tasks. TODO replace with a separate thread?
-    task = storage.getContext()->getSchedulePool()->createTask(storage.getStorageID(), logger_name, [this]{ run(); });
+    task = storage.getContext()->getSchedulePool().createTask(storage.getStorageID(), logger_name, [this]{ run(); });
 }
 
 void PartMovesBetweenShardsOrchestrator::run()
@@ -94,10 +94,7 @@ void PartMovesBetweenShardsOrchestrator::syncStateFromZK()
 
     auto zk = storage.getZooKeeper();
 
-    /// A replicated table whose Keeper tree is absent stays attached in read-only mode instead of
-    /// failing to attach, so it can have no task node at all, and then it has no moves to report.
-    Strings task_names;
-    zk->tryGetChildren(entries_znode_path, task_names);
+    Strings task_names = zk->getChildren(entries_znode_path);
     for (auto const & task_name : task_names)
     {
         PartMovesBetweenShardsOrchestrator::Entry e;
@@ -229,7 +226,7 @@ PartMovesBetweenShardsOrchestrator::Entry PartMovesBetweenShardsOrchestrator::st
 
             ReplicatedMergeTreeLogEntryData sync_source_log_entry;
 
-            String sync_source_log_entry_barrier_path = zkutil::joinZooKeeperPath(entry.znode_path, ("log_" + entry.state.toString()));
+            String sync_source_log_entry_barrier_path = fs::path(entry.znode_path) / ("log_" + entry.state.toString());
             Coordination::Stat sync_source_log_entry_stat;
             String sync_source_log_entry_str;
             if (zk->tryGet(sync_source_log_entry_barrier_path, sync_source_log_entry_str, &sync_source_log_entry_stat))
@@ -285,7 +282,7 @@ PartMovesBetweenShardsOrchestrator::Entry PartMovesBetweenShardsOrchestrator::st
 
             ReplicatedMergeTreeLogEntryData sync_destination_log_entry;
 
-            String sync_destination_log_entry_barrier_path = zkutil::joinZooKeeperPath(entry.znode_path, ("log_" + entry.state.toString()));
+            String sync_destination_log_entry_barrier_path = fs::path(entry.znode_path) / ("log_" + entry.state.toString());
             Coordination::Stat sync_destination_log_entry_stat;
             String sync_destination_log_entry_str;
             if (zk->tryGet(sync_destination_log_entry_barrier_path, sync_destination_log_entry_str, &sync_destination_log_entry_stat))
@@ -349,7 +346,7 @@ PartMovesBetweenShardsOrchestrator::Entry PartMovesBetweenShardsOrchestrator::st
 
             ReplicatedMergeTreeLogEntryData fetch_log_entry;
 
-            String fetch_log_entry_barrier_path = zkutil::joinZooKeeperPath(entry.znode_path, ("log_" + entry.state.toString()));
+            String fetch_log_entry_barrier_path = fs::path(entry.znode_path) / ("log_" + entry.state.toString());
             Coordination::Stat fetch_log_entry_stat;
             String fetch_log_entry_str;
             if (zk->tryGet(fetch_log_entry_barrier_path, fetch_log_entry_str, &fetch_log_entry_stat))
@@ -395,7 +392,7 @@ PartMovesBetweenShardsOrchestrator::Entry PartMovesBetweenShardsOrchestrator::st
 
         case EntryState::DESTINATION_ATTACH:
         {
-            String attach_log_entry_barrier_path = zkutil::joinZooKeeperPath(entry.znode_path, ("log_" + entry.state.toString()));
+            String attach_log_entry_barrier_path = fs::path(entry.znode_path) / ("log_" + entry.state.toString());
 
             if (entry.rollback)
             {
@@ -416,7 +413,7 @@ PartMovesBetweenShardsOrchestrator::Entry PartMovesBetweenShardsOrchestrator::st
                 ReplicatedMergeTreeLogEntryData attach_rollback_log_entry;
 
                 String attach_rollback_log_entry_barrier_path
-                    = zkutil::joinZooKeeperPath(entry.znode_path, ("log_" + entry.state.toString() + "_rollback"));
+                    = fs::path(entry.znode_path) / ("log_" + entry.state.toString() + "_rollback");
                 Coordination::Stat attach_rollback_log_entry_stat;
                 String attach_rollback_log_entry_str;
                 if (zk->tryGet(attach_rollback_log_entry_barrier_path, attach_rollback_log_entry_str, &attach_rollback_log_entry_stat))
@@ -576,7 +573,7 @@ PartMovesBetweenShardsOrchestrator::Entry PartMovesBetweenShardsOrchestrator::st
 
             ReplicatedMergeTreeLogEntryData source_drop_log_entry;
 
-            String source_drop_log_entry_barrier_path = zkutil::joinZooKeeperPath(entry.znode_path, ("log_" + entry.state.toString()));
+            String source_drop_log_entry_barrier_path = fs::path(entry.znode_path) / ("log_" + entry.state.toString());
             Coordination::Stat source_drop_log_entry_stat;
             String source_drop_log_entry_str;
             if (zk->tryGet(source_drop_log_entry_barrier_path, source_drop_log_entry_str, &source_drop_log_entry_stat))
