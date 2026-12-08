@@ -1882,11 +1882,19 @@ bool AlterCommands::hasTextIndex(const StorageInMemoryMetadata & metadata)
     return false;
 }
 
-bool AlterCommands::hasBloomSlicedIndex(const StorageInMemoryMetadata & metadata)
+bool AlterCommands::addsBloomSlicedIndex(const StorageInMemoryMetadata & old_metadata, const StorageInMemoryMetadata & new_metadata)
 {
-    for (const auto & index : metadata.secondary_indices)
+    for (const auto & index : new_metadata.secondary_indices)
     {
-        if (index.type == BLOOM_SLICED_INDEX_NAME)
+        if (index.type != BLOOM_SLICED_INDEX_NAME)
+            continue;
+
+        const auto it = std::ranges::find_if(
+            old_metadata.secondary_indices,
+            [&](const IndexDescription & old_index) { return old_index.name == index.name; });
+        if (it == old_metadata.secondary_indices.end() || it->type != BLOOM_SLICED_INDEX_NAME
+            || !it->definition_ast || !index.definition_ast
+            || it->definition_ast->formatWithSecretsOneLine() != index.definition_ast->formatWithSecretsOneLine())
             return true;
     }
     return false;
@@ -1995,8 +2003,37 @@ void AlterCommands::apply(
     /// in the global context, not in the session that happens to issue the `ALTER`.
     const ContextPtr index_context = context->getGlobalContext();
     const bool is_secondary_ddl_replay = isSecondaryDDLReplay(context);
+    /// Indices declared by this `ALTER`, as opposed to the ones already stored in the table.
+    const NameSet declared_indices = getAddedIndexNames(metadata.secondary_indices);
+
+    /// Whether this `ALTER` adds, removes or redefines an `ALIAS` column.
+    const bool alias_columns_changed = [&]
+    {
+        auto has_changed_alias = [](const ColumnsDescription & lhs, const ColumnsDescription & rhs)
+        {
+            for (const auto & column : lhs)
+            {
+                if (column.default_desc.kind != ColumnDefaultKind::Alias)
+                    continue;
+                const auto * other = rhs.tryGet(column.name);
+                if (!other || !(other->default_desc == column.default_desc))
+                    return true;
+            }
+            return false;
+        };
+        return has_changed_alias(metadata.columns, metadata_copy.columns) || has_changed_alias(metadata_copy.columns, metadata.columns);
+    }();
     for (auto & index : metadata_copy.secondary_indices)
     {
+        /// The `preprocessor` of a `bloom_sliced` index is stored with its `ALIAS` columns expanded, and the
+        /// expanded transform decides both the tokens and the on-disk layout of the existing parts (the tombstone
+        /// section of a lossy preprocessor). Its columns are not dependencies of the index expression, so
+        /// changing such an `ALIAS` would not rebuild the parts, and they would be read with another transform.
+        const String old_transform_arguments = alias_columns_changed && index.type == BLOOM_SLICED_INDEX_NAME && index.arguments
+                && !declared_indices.contains(index.name)
+            ? index.arguments->formatWithSecretsOneLine()
+            : String{};
+
         try
         {
             /// Existing indices are rebuilt because the column layout changed, not because the user
@@ -2020,12 +2057,17 @@ void AlterCommands::apply(
         {
             throw Exception(exception.code(), "Cannot apply ALTER because it breaks skip index {}: {}", index.name, exception.message());
         }
+
+        if (!old_transform_arguments.empty()
+            && (!index.arguments || index.arguments->formatWithSecretsOneLine() != old_transform_arguments))
+            throw Exception(ErrorCodes::ALTER_OF_COLUMN_IS_FORBIDDEN,
+                "Cannot apply ALTER because it changes the arguments of the {} index {} (an ALIAS column used in its "
+                "preprocessor was modified). Drop the index, apply the ALTER, then add and materialize the index again",
+                BLOOM_SLICED_INDEX_NAME, backQuoteIfNeed(index.name));
     }
 
     /// Only the declared ones, and only now: the rebuild above resolves them against the schema every
     /// command produced, which is what gets stored. Existing indices stay unauthorised on purpose.
-    const NameSet declared_indices = getAddedIndexNames(metadata.secondary_indices);
-
     for (const auto & index : metadata_copy.secondary_indices)
     {
         if (declared_indices.contains(index.name))
