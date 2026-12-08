@@ -187,6 +187,20 @@ void validateTableMetadata(const Poco::JSON::Object & metadata, const String & m
 
 Poco::JSON::Object::Ptr deepCopy(const Poco::JSON::Object::Ptr & object);
 
+/// A named snapshot reference resolved from table metadata.
+struct ResolvedSnapshotRef
+{
+    Int64 snapshot_id{};
+    /// Tags are read with the schema recorded on the snapshot.
+    /// Branches, including `main`, are read with the table's current schema.
+    bool is_tag = false;
+};
+
+/// Resolve an Iceberg snapshot reference (branch or tag) from table metadata.
+/// `main` falls back to a nonnegative `current-snapshot-id` when `refs` has no `main` entry.
+/// An empty table (no `main` ref and no current snapshot) is handled by the reader, not here.
+ResolvedSnapshotRef resolveSnapshotIdFromRef(const Poco::JSON::Object::Ptr & metadata, const String & ref_name);
+
 
 std::pair<Poco::Dynamic::Var, bool> getIcebergType(DataTypePtr type, Int32 & iter);
 bool isIcebergVariantType(const DataTypePtr & type);
