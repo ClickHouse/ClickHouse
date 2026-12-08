@@ -37,7 +37,7 @@ FileDictionarySource::FileDictionarySource(
     , sample_block{sample_block_}
     , context(context_)
 {
-    if (created_from_ddl)
+    if (created_from_ddl && context->getApplicationType() != Context::ApplicationType::LOCAL)
         checkDictionarySourcePathIsInsideUserFiles(filepath, context->getUserFilesPath());
 }
 

@@ -363,7 +363,7 @@ YAMLRegExpTreeDictionarySource::YAMLRegExpTreeDictionarySource(
 {
     key_name = (*structure.key)[0].name;
 
-    if (created_from_ddl)
+    if (created_from_ddl && context->getApplicationType() != Context::ApplicationType::LOCAL)
         checkDictionarySourcePathIsInsideUserFiles(filepath_, context->getUserFilesPath());
 }
 
