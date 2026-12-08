@@ -223,6 +223,7 @@ namespace DB
     PAUSEABLE(smt_create_table_pause_before_replicas_check) \
     PAUSEABLE(dummy_pausable_failpoint) \
     PAUSEABLE(sql_cluster_create_pause_after_namespace_check) \
+    PAUSEABLE(sql_cluster_create_pause_before_database_guard) \
     PAUSEABLE_ONCE(distributed_async_insert_batch_pause_after_first_file) \
     PAUSEABLE_ONCE(distributed_async_insert_queue_pause_after_version_snapshot) \
     PAUSEABLE_ONCE(distributed_async_insert_queue_pause_in_create_pool) \

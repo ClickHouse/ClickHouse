@@ -6,8 +6,10 @@
 #include <Interpreters/Context_fwd.h>
 #include <Parsers/ASTSQLClusterQuery.h>
 #include <Common/logger_useful.h>
+#include <base/defines.h>
 
 #include <atomic>
+#include <memory>
 #include <mutex>
 #include <unordered_set>
 
@@ -28,8 +30,9 @@ public:
 
     /// Whether replicated (Keeper) metadata stores a cluster with this name. The local cluster map lags behind it
     /// until the background watcher reloads, so name-ownership checks read the authoritative metadata.
-    /// Always false for local metadata storage and before loading or after shutdown.
-    bool existsInReplicatedStorage(const String & cluster_name);
+    /// Always false for local metadata storage, before the metadata storage is created and after shutdown.
+    /// It does not take `mutex`, so it can be called under the DDL guard of a database (see the definition).
+    bool existsInReplicatedStorage(const String & cluster_name) const;
 
     void createFromSQL(const ASTCreateSQLClusterQuery & query);
     void alterFromSQL(const ASTAlterSQLClusterQuery & query);
@@ -57,8 +60,15 @@ private:
     /// to Keeper. With the local metadata storage a name is skipped only on startup, and the next startup retries.
     void reloadSkippedClusters();
 
+    /// Lock order: `mutex`, then the DDL guard of a database (`createFromSQL`, `alterFromSQL`, `reloadFromStorage`),
+    /// then `Context`'s mutex of clusters. Code that holds a database DDL guard must not take `mutex`.
     mutable std::mutex mutex;
-    std::unique_ptr<SQLClusterMetadataStorage> metadata_storage;
+    std::shared_ptr<SQLClusterMetadataStorage> metadata_storage;
+    /// The same object as `metadata_storage` if it is replicated (Keeper), otherwise empty.
+    /// `existsInReplicatedStorage` reads it under its own mutex instead of `mutex`.
+    /// Nothing else is locked and no request is made while this mutex is held.
+    mutable std::mutex replicated_metadata_storage_mutex;
+    std::shared_ptr<SQLClusterMetadataStorage> replicated_metadata_storage TSA_GUARDED_BY(replicated_metadata_storage_mutex);
     /// Names of SQL clusters currently applied to `Context`, used only to drop removed clusters from it.
     std::unordered_set<String> stored_cluster_names;
     /// Names of stored SQL clusters that the last reload did not load, because another source owns the name.

@@ -8735,8 +8735,9 @@ void Context::checkReplicatedDatabaseNameIsNotSQLCluster(const String & database
 
     /// With Keeper-backed metadata, a cluster created on another replica reaches the local map only when
     /// the background watcher reloads. Check the shared metadata too, so a lagging replica does not let a
-    /// `Replicated` database take the name. Called without `clusters_mutex`: the factory takes its own mutex
-    /// first and then `clusters_mutex` when it publishes clusters.
+    /// `Replicated` database take the name. Called without `clusters_mutex`, because it makes a request to Keeper.
+    /// The callers hold the DDL guard of the database, so this must not wait for the mutex of the factory
+    /// (see `SQLClusterFactory::existsInReplicatedStorage`).
     auto & factory = SQLClusterFactory::instance();
     for (const auto & name : names)
     {

@@ -34,6 +34,7 @@ namespace Setting
 namespace FailPoints
 {
     extern const char sql_cluster_create_pause_after_namespace_check[];
+    extern const char sql_cluster_create_pause_before_database_guard[];
 }
 
 namespace ErrorCodes
@@ -575,6 +576,10 @@ void SQLClusterFactory::shutdown()
     shutdown_called = true;
     if (update_task)
         update_task->deactivate();
+    {
+        std::lock_guard storage_lock(replicated_metadata_storage_mutex);
+        replicated_metadata_storage.reset();
+    }
     std::lock_guard lock(mutex);
     metadata_storage.reset();
 }
@@ -592,12 +597,19 @@ bool SQLClusterFactory::usesReplicatedStorage()
     return metadata_storage->isReplicated();
 }
 
-bool SQLClusterFactory::existsInReplicatedStorage(const String & cluster_name)
+bool SQLClusterFactory::existsInReplicatedStorage(const String & cluster_name) const
 {
-    std::lock_guard lock(mutex);
-    if (!loaded || !metadata_storage || !metadata_storage->isReplicated())
-        return false;
-    return metadata_storage->exists(cluster_name);
+    /// The callers (`CREATE DATABASE`, `RENAME DATABASE`) hold the DDL guard of a database, and `createFromSQL`,
+    /// `alterFromSQL` and `reloadFromStorage` take that guard while they hold `mutex`. Taking `mutex` here would
+    /// be the opposite order, and the two queries would wait for each other forever. `mutex` is not needed:
+    /// the DDL guard is what serializes the caller with those functions for this name, and the answer is read
+    /// from Keeper, not from the state that `mutex` protects.
+    std::shared_ptr<SQLClusterMetadataStorage> storage;
+    {
+        std::lock_guard storage_lock(replicated_metadata_storage_mutex);
+        storage = replicated_metadata_storage;
+    }
+    return storage && storage->exists(cluster_name);
 }
 
 void SQLClusterFactory::loadIfNotImpl(std::lock_guard<std::mutex> &)
@@ -607,6 +619,12 @@ void SQLClusterFactory::loadIfNotImpl(std::lock_guard<std::mutex> &)
 
     auto context = Context::getGlobalContextInstance()->getGlobalContext();
     metadata_storage = SQLClusterMetadataStorage::create(context);
+    {
+        /// Published before the first reload: the reload takes database DDL guards, and a `CREATE DATABASE`
+        /// that holds one must already see the clusters stored in Keeper.
+        std::lock_guard storage_lock(replicated_metadata_storage_mutex);
+        replicated_metadata_storage = metadata_storage->isReplicated() ? metadata_storage : nullptr;
+    }
 
     reloadFromStorage();
 
@@ -774,6 +792,8 @@ void SQLClusterFactory::createFromSQL(const ASTCreateSQLClusterQuery & query)
 
         throw Exception(ErrorCodes::CLUSTER_ALREADY_EXISTS, "Cluster `{}` already exists (cluster discovery)", query.cluster_name);
     }
+
+    FailPointInjection::pauseFailPoint(FailPoints::sql_cluster_create_pause_before_database_guard);
 
     /// A `Replicated` database owns its name even if it cannot build its cluster at the moment, so `tryGetCluster`
     /// above returns nothing. `RENAME DATABASE` and `CREATE DATABASE` take this guard, so the check is not racy.
