@@ -34,6 +34,7 @@
 
 #include <AggregateFunctions/AggregateFunctionFactory.h>
 
+#include <Disks/DiskFromAST.h>
 #include <Disks/DiskType.h>
 #include <Disks/IDisk.h>
 #include <Disks/StoragePolicy.h>
@@ -978,8 +979,11 @@ static StoragePtr create(const StorageFactory::Arguments & args)
         /// After the constraints, so a forbidden `storage_policy` is reported as such and not as an unknown policy.
         if ((*storage_settings)[MergeTreeSetting::storage_policy].changed)
             (void)args.getStoragePolicy((*storage_settings)[MergeTreeSetting::storage_policy]);
-        if ((*storage_settings)[MergeTreeSetting::disk].changed)
-            (void)args.getDisk((*storage_settings)[MergeTreeSetting::disk]);
+        /// The disk itself was checked when the `disk` setting was resolved, with the exemptions of the `system` database.
+        if ((*storage_settings)[MergeTreeSetting::disk].changed && !isLoadingFromExistingMetadata(args.mode)
+            && !args.query.attach_short_syntax)
+            DiskFromAST::checkDiskSourceAccess(
+                args.getContext()->getDisk((*storage_settings)[MergeTreeSetting::disk]), args.getLocalContext());
 
         /// Updates the default storage_settings with settings specified via SETTINGS arg in a query
         if (args.storage_def->settings)
