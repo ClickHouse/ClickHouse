@@ -1,5 +1,7 @@
 #include "config.h"
 
+#include <base/pathToString.h>
+
 #include <algorithm>
 #include <memory>
 #include <optional>
@@ -473,7 +475,9 @@ static constexpr size_t MAX_LIST_OBJECT_PARALLELISM = 1000;
 /// feeds the buffered-key cap (`page_size * parallelism * 2`) and the a-priori page byte bound, so an absurd
 /// value (e.g. set by a fuzzer) would overflow them. Listing services never return pages this large
 /// (`ListObjectsV2` returns at most 1000 keys, and the request narrows `MaxKeys` to `int`), so clamping
-/// both the requested page size and the derived caps loses nothing.
+/// both the requested page size and the derived caps loses nothing. The requests that the parallel listing
+/// shares with the serial one (the pages it starts with) are not clamped: they are sent as the serial
+/// listing sends them, so that they are allowed wherever the serial listing is.
 static constexpr size_t MAX_LIST_OBJECT_KEYS_SIZE = 10000;
 
 static void logIcebergFileStats(const ObjectInfoPtr & object_info, const LoggerPtr & log)
@@ -792,6 +796,7 @@ StorageObjectStorageSource::StorageObjectStorageSource(
     FormatParserSharedResourcesPtr parser_shared_resources_,
     FormatFilterInfoPtr format_filter_info_,
     bool need_only_count_,
+    bool count_in_one_chunk_,
     LazyObjectStorageFileRegistryPtr lazy_row_index_registry_,
     ObjectStorageTopKQueryConditionCacheKeyPtr top_k_query_condition_cache_key_,
     std::shared_ptr<ThreadPool> shared_create_reader_pool_)
@@ -805,6 +810,7 @@ StorageObjectStorageSource::StorageObjectStorageSource(
     , format_settings(format_settings_)
     , max_block_size(max_block_size_)
     , need_only_count(need_only_count_)
+    , count_in_one_chunk(count_in_one_chunk_)
     , parser_shared_resources(std::move(parser_shared_resources_))
     , format_filter_info(std::move(format_filter_info_))
     , top_k_query_condition_cache_key(std::move(top_k_query_condition_cache_key_))
@@ -1623,7 +1629,8 @@ Chunk StorageObjectStorageSource::generate()
             /// from different files in DeltaLake) are squashed together during INSERT, the squashing code
             /// doesn't properly handle merging Const columns with different constant values.
             /// By converting to full columns here, we ensure the values are preserved correctly.
-            if (chunk.hasColumns())
+            /// Not for the one chunk of a cached row count (no input format): nothing reads its columns.
+            if (chunk.hasColumns() && !(count_in_one_chunk && !reader.getInputFormat()))
             {
                 size_t chunk_num_rows = chunk.getNumRows();
                 auto columns = chunk.detachColumns();
@@ -1823,6 +1830,7 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
         parser_shared_resources,
         format_filter_info,
         need_only_count,
+        count_in_one_chunk,
         top_k_query_condition_cache_key,
         prefetch_input_format);
 }
@@ -1843,6 +1851,7 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
     FormatParserSharedResourcesPtr parser_shared_resources,
     FormatFilterInfoPtr format_filter_info,
     bool need_only_count,
+    bool count_in_one_chunk,
     ObjectStorageTopKQueryConditionCacheKeyPtr top_k_query_condition_cache_key,
     bool prefetch_input_format)
 {
@@ -1902,6 +1911,7 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
 
     std::shared_ptr<NamesAndTypesList> initial_schema;
     bool reads_file_under_own_names = false;
+    bool object_read_authorized = false;
 
     while (true)
     {
@@ -1909,6 +1919,7 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
 
         if (!object_info || object_info->getPath().empty())
             return {};
+        object_read_authorized = false;
         if (!object_info->getObjectMetadata())
         {
             bool with_tags = read_from_format_info.requested_virtual_columns.contains("_tags");
@@ -1934,16 +1945,29 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
                     continue;
 
                 object_info->setObjectMetadata(metadata.value());
+                object_read_authorized = true;
             }
             else
             {
                 object_info->setObjectMetadata(getObjectMetadataForRead(*object_storage, metadata_object, with_tags));
+                object_read_authorized = true;
             }
         }
 
         if (query_settings.skip_empty_files && object_info->getObjectMetadata()->size_bytes == 0
             && object_info->getObjectMetadata()->is_size_known)
             continue;
+
+        /// Before the shortcuts below that answer from a cache without reading the object (the query condition cache,
+        /// the row-count cache), see `authorizeObjectRead`.
+        if (!object_read_authorized && object_storage->getType() == ObjectStorageType::GCS)
+        {
+            auto metadata_object = object_info->relative_path_with_metadata;
+            metadata_object.relative_path = object_info->isArchive() ? object_info->getPathToArchive() : object_info->getPath();
+            if (!authorizeObjectRead(*object_storage, metadata_object, /* must_exist */ !query_settings.ignore_non_existent_file))
+                continue;
+            object_read_authorized = true;
+        }
 
         /// A file the iterator has split into buckets is read in parts, and an entry describes a whole file.
         /// The key is final once the iterator has returned an object (see `ObjectStorageTopKQueryConditionCacheKey`).
@@ -2117,13 +2141,14 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
         /// (it can cause memory problems even with default values in columns or when virtual columns are requested).
         /// Instead, we use special ConstChunkGenerator that will generate chunks
         /// with max_block_size rows until total number of rows is reached.
+        /// One chunk is fine when nothing reads the columns, see `readsOnlyRowCount`.
 
         auto names_and_types = read_from_format_info.columns_description.getAllPhysical();
         ColumnsWithTypeAndName columns;
         for (const auto & [name, type] : names_and_types)
             columns.emplace_back(type->createColumn(), type, name);
         builder.init(Pipe(std::make_shared<ConstChunkGenerator>(
-                              std::make_shared<const Block>(columns), *num_rows_from_cache, max_block_size)));
+            std::make_shared<const Block>(columns), *num_rows_from_cache, count_in_one_chunk ? *num_rows_from_cache : max_block_size)));
     }
     else
     {
@@ -2156,7 +2181,7 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
                 = FormatFactory::instance().checkIfFormatIsRandomAccessInput(format_name, context_, format_settings);
             read_buf = createReadBuffer(
                 object_info->relative_path_with_metadata, object_storage, context_, log,
-                read_settings, !headers_requested);
+                read_settings, !headers_requested, object_read_authorized);
         }
 
         Block initial_header = read_from_format_info.format_header;
@@ -2882,13 +2907,26 @@ std::optional<ObjectMetadata> tryGetObjectMetadataForRead(
     return object_storage.tryGetObjectMetadata(object, with_tags);
 }
 
+bool authorizeObjectRead(const IObjectStorage & object_storage, const RelativePathWithMetadata & object, bool must_exist)
+{
+    if (object_storage.getType() != ObjectStorageType::GCS)
+        return true;
+    if (must_exist)
+    {
+        (void)getObjectMetadataForRead(object_storage, object, /*with_tags=*/ false);
+        return true;
+    }
+    return tryGetObjectMetadataForRead(object_storage, object, /*with_tags=*/ false).has_value();
+}
+
 std::unique_ptr<ReadBufferFromFileBase> createReadBuffer(
     RelativePathWithMetadata & object_info,
     const ObjectStoragePtr & object_storage,
     const ContextPtr & context_,
     const LoggerPtr & log,
     const std::optional<ReadSettings> & read_settings,
-    bool allow_page_cache)
+    bool allow_page_cache,
+    bool read_is_authorized)
 {
     const auto & settings = context_->getSettingsRef();
     const auto & effective_read_settings = read_settings.has_value() ? read_settings.value() : context_->getReadSettings();
@@ -2920,11 +2958,14 @@ std::unique_ptr<ReadBufferFromFileBase> createReadBuffer(
     if (!use_distributed_cache)
     {
         filesystem_cache_name = settings[Setting::filesystem_cache_name].value;
+        /// The cache key is `hash(path, etag)`, so any backend with a strong etag can be cached.
+        /// The native GCS one is the object generation, which changes on every overwrite.
         use_filesystem_cache = !reads_explicit_object_version
             && effective_read_settings.enable_filesystem_cache
             && !filesystem_cache_name.empty()
             && (object_storage->getType() == ObjectStorageType::Azure
-                || object_storage->getType() == ObjectStorageType::S3);
+                || object_storage->getType() == ObjectStorageType::S3
+                || object_storage->getType() == ObjectStorageType::GCS);
     }
 
     /// The page cache goes on top of the distributed cache as for `MergeTree` (with `use_page_cache_with_distributed_cache`),
@@ -2947,9 +2988,11 @@ std::unique_ptr<ReadBufferFromFileBase> createReadBuffer(
     /// 4. object etag to detect a concurrent in-place overwrite during the read
     /// Whether the read is pinned to the generation of the object seen at listing time. Each backend
     /// that supports it has its own setting, because they are documented per backend and a user may
-    /// want to opt out of the check for one store but not the other.
+    /// want to opt out of the check for one store but not the other. The native GCS backend shares
+    /// `s3_validate_etag_on_read` with S3: its etag is the object generation, and `GCSObjectStorage`
+    /// pins every read request to it with `IfGenerationMatch`.
     bool validate_etag_on_read = false;
-    if (object_storage->getType() == ObjectStorageType::S3)
+    if (object_storage->getType() == ObjectStorageType::S3 || object_storage->getType() == ObjectStorageType::GCS)
         validate_etag_on_read = settings[Setting::s3_validate_etag_on_read];
     else if (object_storage->getType() == ObjectStorageType::Azure)
         validate_etag_on_read = settings[Setting::azure_validate_etag_on_read];
@@ -2991,15 +3034,19 @@ std::unique_ptr<ReadBufferFromFileBase> createReadBuffer(
         {
             page_cache_credentials_identity = std::move(*credentials_identity);
         }
-        else if (!metadata_is_fetched_by_this_read)
+        else if (!metadata_is_fetched_by_this_read && !read_is_authorized)
         {
-            /// This `HEAD` only authorizes the read. Keep the tags of the previous metadata: they are read for the
-            /// `_tags` virtual column, and a `HEAD` without tags would replace them with an empty map.
-            ObjectAttributes tags = std::move(object_info.metadata->tags);
-            object_info.metadata = getObjectMetadataForRead(*object_storage, object_info, /*with_tags=*/ false);
-            object_info.metadata->tags = std::move(tags);
+            /// This `HEAD` only authorizes the read, so its result is discarded: the read stays pinned to the generation in
+            /// the metadata it already has (the deferred pass of lazy materialization must read the generation the main
+            /// pass has read), and the page cache key uses that generation too.
+            (void)getObjectMetadataForRead(*object_storage, object_info, /*with_tags=*/ false);
         }
     }
+
+    /// Whatever serves the data: the filesystem cache and the caches of the input formats (such as the Parquet footer and
+    /// columns caches) can answer without a request of this reader. See `authorizeObjectRead`.
+    if (!read_is_authorized && !metadata_is_fetched_by_this_read)
+        authorizeObjectRead(*object_storage, object_info, /* must_exist */ true);
 
     if (use_page_cache && !object_info.metadata->getContentCacheToken())
     {
@@ -3017,7 +3064,9 @@ std::unique_ptr<ReadBufferFromFileBase> createReadBuffer(
         {
             pin_read_to_etag_for_page_cache = true;
         }
-        else if ((object_storage->getType() == ObjectStorageType::S3 || object_storage->getType() == ObjectStorageType::Azure)
+        else if ((object_storage->getType() == ObjectStorageType::S3
+                || object_storage->getType() == ObjectStorageType::Azure
+                || object_storage->getType() == ObjectStorageType::GCS)
             && !validate_etag_on_read)
         {
             LOG_DEBUG(log, "Cannot use page cache, the read is not validated against the etag "
@@ -3102,8 +3151,9 @@ std::unique_ptr<ReadBufferFromFileBase> createReadBuffer(
     StoredObject stored_object(object_info.getPath(), object_info.getPath(), stored_object_size, object_info.read_source_index);
 
     /// Pin the read to the object generation seen here (etag from the LIST/HEAD): a GET with a
-    /// different ETag means an in-place overwrite, reported as S3_OBJECT_CHANGED_DURING_READ or
-    /// AZURE_OBJECT_CHANGED_DURING_READ instead of torn cross-generation data.
+    /// different ETag (or, for native GCS, a failed `IfGenerationMatch`) means an in-place overwrite,
+    /// reported as S3_OBJECT_CHANGED_DURING_READ or AZURE_OBJECT_CHANGED_DURING_READ instead of torn
+    /// cross-generation data.
     if ((validate_etag_on_read || pin_read_to_etag_for_page_cache) && object_info.metadata.has_value())
         stored_object.etag = object_info.metadata->etag;
     /// The distributed cache keys on the content cache token whether or not this read validates the etag. The cache
@@ -3337,20 +3387,69 @@ StorageObjectStorageSource::GlobIterator::GlobIterator(
                 if (auto bound = leastKeyAfterPrefixRegion(key_prefix))
                     root_range_end = std::move(*bound);
 
+            /// The serial listing requests only the fixed prefix of the glob, without a delimiter, and passes
+            /// the page size to the storage as it is set (zero stands for the default of the storage), while
+            /// `page_size`, which the budgets of the walk are derived from, is capped.
+            const size_t serial_max_keys = list_object_keys_size;
+            const size_t serial_page_size = list_object_keys_size ? list_object_keys_size : object_storage->getListObjectsDefaultPageSize();
+
+            /// A failure of a request that the serial listing would not send (e.g. under a bucket policy that
+            /// allows listing only that exact prefix, only without a delimiter, or only with a certain
+            /// `max-keys`) is specific to the parallel listing. The error is not worked around, but it says so.
+            auto add_note_about_serial_listing = [fixed_prefix = key_prefix, serial_page_size, parallelism]
+                (Exception & e, const std::string & prefix, const std::string & delimiter, size_t max_keys)
+            {
+                if (prefix == fixed_prefix && delimiter.empty() && max_keys == serial_page_size)
+                    return;
+                e.addMessage(
+                    "(the parallel listing requests the prefix '{}' {}, {} keys per page, "
+                    "while the serial listing requests only the prefix '{}' without a delimiter, {} keys per page: "
+                    "to use the serial listing, set s3_list_object_parallelism = 1 instead of {})",
+                    prefix,
+                    delimiter.empty() ? "without a delimiter" : fmt::format("with the delimiter '{}'", delimiter),
+                    max_keys,
+                    fixed_prefix,
+                    serial_page_size,
+                    parallelism);
+            };
+
             /// Capture the object storage by shared_ptr so it outlives the iterator's worker threads.
-            auto list_level = [storage = object_storage, page_size, with_tags]
+            auto list_level = [storage = object_storage, page_size, serial_max_keys, serial_page_size, with_tags,
+                               fixed_prefix = key_prefix, add_note_about_serial_listing]
                 (const std::string & prefix, const std::string & delimiter, const std::string & start_after, const std::string & continuation_token)
             {
-                return storage->listObjectsSingleLevel(prefix, delimiter, page_size, with_tags, start_after, continuation_token);
+                /// A recursive page of the fixed prefix that does not start after a key is a request of the
+                /// serial listing: one of the pages that the listing starts with, or one that goes on from
+                /// them by a continuation token. It is sent exactly as the serial listing sends it, with the
+                /// page size as it is set, so that it is allowed wherever the serial listing is.
+                const bool is_serial_request = prefix == fixed_prefix && delimiter.empty() && start_after.empty();
+                try
+                {
+                    return storage->listObjectsSingleLevel(
+                        prefix, delimiter, is_serial_request ? serial_max_keys : page_size, with_tags, start_after, continuation_token);
+                }
+                catch (Exception & e)
+                {
+                    add_note_about_serial_listing(e, prefix, delimiter, is_serial_request ? serial_page_size : page_size);
+                    throw;
+                }
             };
 
             /// The flat keyspace-split probe only checks whether any key exists past a boundary, so it lists a
             /// single key and never fetches tags: without this, enabling `s3_list_object_parallelism` on a
             /// `_tags` scan would eagerly `GetObjectTagging` for every object of a probe page it then discards.
-            auto probe_level = [storage = object_storage]
+            auto probe_level = [storage = object_storage, add_note_about_serial_listing]
                 (const std::string & prefix, const std::string & delimiter, const std::string & start_after, const std::string & continuation_token)
             {
-                return storage->listObjectsSingleLevel(prefix, delimiter, /* max_keys */ 1, /* with_tags */ false, start_after, continuation_token);
+                try
+                {
+                    return storage->listObjectsSingleLevel(prefix, delimiter, /* max_keys */ 1, /* with_tags */ false, start_after, continuation_token);
+                }
+                catch (Exception & e)
+                {
+                    add_note_about_serial_listing(e, prefix, delimiter, /* max_keys */ 1);
+                    throw;
+                }
             };
 
             /// Make the parallel listing observe query cancellation: it waits on its own condition
@@ -3369,6 +3468,7 @@ StorageObjectStorageSource::GlobIterator::GlobIterator(
             /// more tags) cannot overshoot it once per concurrent listing.
             const size_t max_page_bytes_bound = ObjectStorageParallelListingIterator::pageBytesUpperBound(
                 page_size, object_storage->getListedObjectPayloadBytesUpperBound(with_tags));
+            const bool walk_starts_from_fixed_prefix = *listing_start_prefix == key_prefix;
             object_storage_iterator = std::make_shared<ObjectStorageParallelListingIterator>(
                 *listing_start_prefix,
                 parallelism,
@@ -3393,7 +3493,15 @@ StorageObjectStorageSource::GlobIterator::GlobIterator(
                 /// A range of sparse, unpruned sub-"directories" is listed recursively rather than with one
                 /// request per sub-"directory". Not for a `_tags` scan: it fetches the tags of every listed
                 /// object, including those under sub-"directories" the glob does not match.
-                /* allow_recursive_listing */ !with_tags);
+                /* allow_recursive_listing */ !with_tags,
+                /// Start as the serial listing does, with the first pages of the glob's fixed prefix. A
+                /// listing that ends within them is then the same as the serial one: the same requests, no
+                /// request with a delimiter or for a sub-"directory" (which a bucket policy can refuse while
+                /// allowing the serial listing), and the keys in the order the storage returns them.
+                /// Otherwise these pages are the beginning of the listing, and the walk lists only the keys
+                /// after them. Not for a walk that starts from a prefix wider than the fixed one: the serial
+                /// listing does not list that prefix.
+                /* start_as_serial_listing */ walk_starts_from_fixed_prefix);
         }
         else
         {
@@ -3748,6 +3856,15 @@ StorageObjectStorageSource::ReadTaskIterator::ReadTaskIterator(
     }
 }
 
+/// Whether the metadata of an archive must be fetched before opening it: it is absent, or it is the placeholder that
+/// `KeysIterator` returns with `skip_object_metadata` (e.g. for `s3Cluster` with `{a,b}`), whose size of 0 is not the
+/// real size of the archive.
+static bool needsArchiveMetadata(const ObjectInfoPtr & object_info)
+{
+    const auto & metadata = object_info->getObjectMetadata();
+    return !metadata || !metadata->is_fetched;
+}
+
 static size_t getKnownArchiveSize(const ObjectInfoPtr & object_info)
 {
     const auto object_metadata = object_info->getObjectMetadata();
@@ -3943,7 +4060,7 @@ ObjectInfoPtr StorageObjectStorageSource::ArchiveIterator::next(size_t processor
                     return {};
                 }
 
-                if (!archive_object->getObjectMetadata())
+                if (needsArchiveMetadata(archive_object))
                     archive_object->setObjectMetadata(getObjectMetadataForRead(*object_storage, archive_object->relative_path_with_metadata, /*with_tags=*/ false));
 
                 archive_reader = createArchiveReader(archive_object);
@@ -3971,7 +4088,7 @@ ObjectInfoPtr StorageObjectStorageSource::ArchiveIterator::next(size_t processor
             if (!archive_object)
                 return {};
 
-            if (!archive_object->getObjectMetadata())
+            if (needsArchiveMetadata(archive_object))
                 archive_object->setObjectMetadata(getObjectMetadataForRead(*object_storage, archive_object->relative_path_with_metadata, /*with_tags=*/ false));
 
             archive_reader = createArchiveReader(archive_object);

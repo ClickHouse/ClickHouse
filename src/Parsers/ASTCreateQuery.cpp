@@ -437,6 +437,8 @@ ASTPtr ASTCreateQuery::clone() const
             res->set(res->dictionary_attributes_list, dictionary_attributes_list->clone());
         if (dictionary)
             res->set(res->dictionary, dictionary->clone());
+        if (sql_security)
+            res->set(res->sql_security, sql_security->clone());
         if (comment)
             res->set(res->comment, comment->clone());
     }
@@ -778,13 +780,14 @@ void ASTCreateQuery::readJSON(const Poco::JSON::Object & json)
     child = r.readChildOfType<ASTSQLSecurity>("sql_security");
     if (child)
     {
-        /// `formatImpl` emits `sql_security` only for view shapes (`supportSQLSecurity()`), but
-        /// `InterpreterCreateQuery::createTable` runs `processSQLSecurityOption` for any non-null
-        /// `sql_security`. Reject it on non-view shapes (e.g. a plain `CREATE TABLE`) so the formatted
-        /// SQL cannot hide a definer clause that execution still enforces.
-        if (!supportSQLSecurity())
+        /// Accepted where the SQL parser accepts it: views, table definitions without `AS table`
+        /// or `AS table_function`, and dictionaries. Whether the engine supports it is checked at execution, as for SQL text.
+        /// `ParserCreateDictionaryQuery` reads it together with the definition, so not for `ATTACH DICTIONARY`.
+        const bool is_table_definition = table && !is_dictionary && as_table.empty() && !as_table_function;
+        const bool is_dictionary_definition = is_dictionary && !attach;
+        if (!supportSQLSecurity() && !is_table_definition && !is_dictionary_definition)
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                "`sql_security` is only valid for VIEW / MATERIALIZED VIEW during AST JSON deserialization");
+                "`sql_security` is only valid for a view, a table definition without `AS` or a dictionary during AST JSON deserialization");
         set(sql_security, child);
     }
 
@@ -856,6 +859,10 @@ void ASTCreateQuery::readJSON(const Poco::JSON::Object & json)
     if (refresh_strategy && !is_materialized_view)
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
             "`CreateQuery` has 'refresh_strategy' set but is not a materialized view during AST JSON deserialization");
+    /// The parser sets `is_time_series_table` exactly for the `TimeSeries` engine, and the checks of such a table rely on it.
+    if (is_time_series_table != (storage && storage->engine && storage->engine->name == "TimeSeries"))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "`CreateQuery` has 'is_time_series_table' that does not match its engine during AST JSON deserialization");
     if (targets && !is_materialized_view && !is_time_series_table)
     {
         /// The only non-view / non-`TimeSeries` form that carries `targets` is a plain table with a
