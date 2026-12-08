@@ -1974,7 +1974,7 @@ void StorageReplicatedMergeTree::setTableStructure(const StorageID & table_id, c
         LOG_ERROR(log, "Failed to set table structure, reverting changes");
         /// Hints too, otherwise the revert pairs old column types with the new-typed hints the
         /// publish above built. Safe here because this function never calls `changeSettings`.
-        setPropertiesAndResetSerializationHints(old_metadata, new_metadata);
+        setPropertiesAndResetSerializationHints(old_metadata, new_metadata, /*attach=*/false, /*local_context=*/nullptr, /*restores_published_metadata=*/true);
         throw;
     }
 }

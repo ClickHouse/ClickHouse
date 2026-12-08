@@ -2184,11 +2184,15 @@ protected:
         const StorageInMemoryMetadata & old_metadata,
         ContextPtr local_context) const;
 
+    /// `restores_published_metadata` is true when `new_metadata` is the metadata the table had before a failed
+    /// `ALTER` and is being restored: its implicit indices were already checked when it was published, and the
+    /// files they find in the parts are their own, so `removeForeignImplicitIndices` is skipped.
     void setProperties(
         const StorageInMemoryMetadata & new_metadata,
         const StorageInMemoryMetadata & old_metadata,
         bool is_stored_definition = false,
-        ContextPtr local_context = nullptr);
+        ContextPtr local_context = nullptr,
+        bool restores_published_metadata = false);
 
     /// A copy of `new_metadata` without the implicit indices that would reuse the files of an earlier index with
     /// the same name in the active parts, or `std::nullopt` if there are none. `setProperties` and
@@ -2208,7 +2212,8 @@ protected:
         const StorageInMemoryMetadata & new_metadata,
         const StorageInMemoryMetadata & old_metadata,
         bool attach = false,
-        ContextPtr local_context = nullptr);
+        ContextPtr local_context = nullptr,
+        bool restores_published_metadata = false);
 
     void checkMinMaxIndexForJSON(const IndexDescription & index) const;
 

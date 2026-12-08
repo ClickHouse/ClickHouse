@@ -999,7 +999,7 @@ void StorageMergeTree::alter(
                     /// durable rollback, so hints rebuilt now would come from settings about to be undone.
                     try
                     {
-                        setProperties(old_metadata, new_metadata, false, local_context);
+                        setProperties(old_metadata, new_metadata, false, local_context, /*restores_published_metadata=*/true);
                     }
                     catch (...)
                     {

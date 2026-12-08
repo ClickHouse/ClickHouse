@@ -2228,7 +2228,8 @@ void MergeTreeData::setProperties(
     const StorageInMemoryMetadata & new_metadata_,
     const StorageInMemoryMetadata & old_metadata,
     bool is_stored_definition,
-    ContextPtr local_context)
+    ContextPtr local_context,
+    bool restores_published_metadata)
 {
     /// Route the table-level metadata clones produced here (the new `StorageInMemoryMetadata`
     /// stored in `metadata.set(...)`, the cloned `ColumnsDescription`, `VirtualColumnsDescription`,
@@ -2236,7 +2237,9 @@ void MergeTreeData::setProperties(
     /// dedicated MergeTree arena. This state lives as long as the table object itself.
     ScopedJemallocThreadArena mergetree_arena_scope(JemallocMergeTreeArena::getArenaIndex());
 
-    const auto metadata_without_foreign_implicit_indices = removeForeignImplicitIndices(new_metadata_, old_metadata);
+    std::optional<StorageInMemoryMetadata> metadata_without_foreign_implicit_indices;
+    if (!restores_published_metadata)
+        metadata_without_foreign_implicit_indices = removeForeignImplicitIndices(new_metadata_, old_metadata);
     const StorageInMemoryMetadata & new_metadata = metadata_without_foreign_implicit_indices ? *metadata_without_foreign_implicit_indices : new_metadata_;
 
     checkProperties(
@@ -16654,11 +16657,14 @@ void MergeTreeData::setPropertiesAndResetSerializationHints(
     const StorageInMemoryMetadata & new_metadata_,
     const StorageInMemoryMetadata & old_metadata,
     bool attach,
-    ContextPtr local_context)
+    ContextPtr local_context,
+    bool restores_published_metadata)
 {
     ScopedJemallocThreadArena mergetree_arena_scope(JemallocMergeTreeArena::getArenaIndex());
 
-    const auto metadata_without_foreign_implicit_indices = removeForeignImplicitIndices(new_metadata_, old_metadata);
+    std::optional<StorageInMemoryMetadata> metadata_without_foreign_implicit_indices;
+    if (!restores_published_metadata)
+        metadata_without_foreign_implicit_indices = removeForeignImplicitIndices(new_metadata_, old_metadata);
     const StorageInMemoryMetadata & new_metadata = metadata_without_foreign_implicit_indices ? *metadata_without_foreign_implicit_indices : new_metadata_;
 
     checkProperties(new_metadata, old_metadata, attach, /*allow_empty_sorting_key=*/false, allow_nullable_key, local_context);
