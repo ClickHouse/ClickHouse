@@ -152,8 +152,8 @@ struct HashJoinBuildState
     /// The keys that the tables would hold after the next round.
     std::atomic<size_t> estimated_keys{0};
 
-    /// The union of the sketches. Only the thread that claimed `refreshing`, or `HashJoin::openRound` while no block is added,
-    /// touches it.
+    /// The union of the sketches. Only the thread that claimed `refreshing`, or `HashJoin::openRound` and
+    /// `HashJoin::insertStorageBlock` while no block is added, touches it.
     JoinKeySketch::Union sketches;
     std::atomic<double> repeated_share{0};
 

@@ -1146,6 +1146,7 @@ void HashJoin::insertWaitingBlocks()
 void HashJoin::insertStorageBlock(const Block & block)
 {
     auto & state = *build_state;
+    chassert(state.streams.size() == 1);
     auto & stream = state.streams.front();
     /// `StorageJoin` takes every block and ignores the `break` result.
     if (state.limit_reached.load(std::memory_order_relaxed))
@@ -1155,8 +1156,8 @@ void HashJoin::insertStorageBlock(const Block & block)
         stream.joins_up_to = std::numeric_limits<size_t>::max();
     }
 
-    /// If the insert fails, the sketch goes back to the keys the tables had before it, so that the next insert is not sized for
-    /// the keys of the failed block.
+    /// If the insert fails, the sketch goes back to the keys sketched before it, so that the next insert is not sized for the
+    /// keys of the failed block.
     auto sketch_before = stream.sketch ? std::make_unique<JoinKeySketch>(*stream.sketch) : nullptr;
     const size_t sketched_rows_before = stream.sketched_rows.load(std::memory_order_relaxed);
     try
@@ -1185,6 +1186,7 @@ void HashJoin::insertStorageBlock(const Block & block)
         stream.sketched_rows.store(sketched_rows_before, std::memory_order_release);
         /// Rebuilt from the restored sketch at the next refresh: a `StorageJoin` has one stream.
         state.sketches = {};
+        state.known_key_window.reset();
 
         std::lock_guard lock(state.failure_mutex);
         state.failure = nullptr;
