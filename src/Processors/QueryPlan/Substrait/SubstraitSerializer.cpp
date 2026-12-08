@@ -254,7 +254,7 @@ SubstraitResult<ResolvedAggregate> mapAggregateFunction(
         return blocked(
             fmt::format(
                 "aggregate function {} returns a default value over empty input in ClickHouse "
-                "but NULL in Substrait, so it cannot be offloaded without grouping keys",
+                "but NULL in Substrait, so it is not supported without grouping keys",
                 name));
     const AggregateEmission & emission = empty_input_agrees ? overload.keyed : *overload.keyless;
 
