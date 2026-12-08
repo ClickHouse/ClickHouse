@@ -705,6 +705,33 @@ def test_add_files_checks_collection_element_types(started_cluster_iceberg_with_
 
 
 @pytest.mark.parametrize("storage_type", ["local"])
+def test_add_files_required_struct_column(started_cluster_iceberg_with_spark, storage_type):
+    """A required struct whose fields are all optional must still be present, and required, in the file."""
+    env = AddFilesTestEnv(
+        started_cluster_iceberg_with_spark, storage_type, "test_add_required_struct",
+        schema="(id Int32, s Tuple(a Nullable(Int32)))",
+    )
+    env.write_parquet("data/import", "id_only.parquet", "SELECT toInt32(1) AS id")
+    error = env.add_files_error(env.table_path("data/import", "id_only.parquet"), allow_missing_columns=1)
+    assert "lacks column 's', which is required" in error, f"got {error}"
+
+    nullable_struct = pa.schema([
+        pa.field("id", pa.int32(), nullable=False),
+        pa.field("s", pa.struct([pa.field("a", pa.int32())]), nullable=True),
+    ])
+    env.write_parquet_arrow(
+        "data/import", "nullable_struct.parquet",
+        pa.table({"id": pa.array([2], type=pa.int32()), "s": pa.array([None], type=nullable_struct.field("s").type)},
+                 schema=nullable_struct))
+    error = env.add_files_error(env.table_path("data/import", "nullable_struct.parquet"))
+    assert "is optional in the file, but required" in error, f"got {error}"
+
+    env.write_parquet("data/import", "good.parquet", "SELECT toInt32(3) AS id, tuple(toNullable(toInt32(4)))::Tuple(a Nullable(Int32)) AS s")
+    assert env.add_files(env.table_path("data/import", "good.parquet"))["files_registered"] == 1
+    assert env.query(f"SELECT id, s.a FROM {env.table_name}") == "3\t4\n"
+
+
+@pytest.mark.parametrize("storage_type", ["local"])
 def test_add_files_rejects_conflicting_field_ids(started_cluster_iceberg_with_spark, storage_type):
     """A reader resolves the columns of a file with field ids by id, so ids that disagree with the table are rejected."""
     env = AddFilesTestEnv(started_cluster_iceberg_with_spark, storage_type, "test_add_field_ids", schema="(a Int32, b Int32)")

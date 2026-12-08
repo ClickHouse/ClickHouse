@@ -588,23 +588,6 @@ ParquetSchemaInfo inspectParquetSchema(const Parquet::parq::FileMetaData & metad
     return info;
 }
 
-bool icebergTypeHasCollection(const Poco::Dynamic::Var & type_var)
-{
-    if (type_var.isString())
-        return false;
-    const auto & type_obj = type_var.extract<Poco::JSON::Object::Ptr>();
-    const String kind = type_obj->getValue<String>(Iceberg::f_type);
-    if (kind == "list" || kind == "map")
-        return true;
-    if (kind == "struct")
-    {
-        for (const auto & nested : *type_obj->getArray(Iceberg::f_fields))
-            if (icebergTypeHasCollection(nested.extract<Poco::JSON::Object::Ptr>()->get(Iceberg::f_type)))
-                return true;
-    }
-    return false;
-}
-
 /// Adds a count read from a parquet footer, which is untrusted, so it must be non-negative and must not overflow.
 void addFooterCount(Int64 & accumulator, Int64 value, const char * what, const String & registration_path)
 {
@@ -693,9 +676,10 @@ void checkNestedParquetType(
             path, check.registration_path, *node.field_id, field_id);
     if (!node.field_id)
         check.lacks_field_ids = true;
-    /// Inside a list or a map, the null counts of the leaves do not tell a null element from a null ancestor, so a required
-    /// field there must be required in the file.
-    if (inside_collection && required && node.optional)
+    /// The null counts of the leaves do not tell a null struct, list or map from a null descendant, nor, inside a list or a
+    /// map, a null element from a null ancestor. So a required group anywhere, and a required field inside a list or a map,
+    /// must be required in the file. A required primitive outside of lists and maps is checked by its null counts instead.
+    if (required && node.optional && (inside_collection || !type_var.isString()))
         throw Exception(ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
             "add_files: column '{}' of file {} is optional in the file, but required in the table schema",
             path, check.registration_path);
@@ -730,13 +714,12 @@ void checkNestedParquetType(
             const String nested_path = path + "." + nested_name;
             const auto nested_type = nested->get(Iceberg::f_type);
             const bool nested_required = nested->has(Iceberg::f_required) && nested->getValue<bool>(Iceberg::f_required);
+            /// Outside of lists and maps, a primitive struct field has a column path and is checked with the other columns.
+            if (!inside_collection && nested_type.isString())
+                continue;
             const auto * child = node.findChild(nested_name);
             if (!child)
             {
-                /// Outside of lists and maps, a missing struct field that is not a list or a map has a column path
-                /// and is checked with the other columns.
-                if (!inside_collection && !icebergTypeHasCollection(nested_type))
-                    continue;
                 if (nested_required)
                     throw Exception(ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
                         "add_files: file {} lacks column '{}', which is required in the table schema",
@@ -748,9 +731,6 @@ void checkNestedParquetType(
                         check.registration_path, nested_path);
                 continue;
             }
-            /// Outside of lists and maps, a struct without lists or maps is checked by column path.
-            if (!inside_collection && !icebergTypeHasCollection(nested_type))
-                continue;
             checkNestedParquetType(
                 nested_type, nested->getValue<Int64>(Iceberg::f_id), nested_required, *child, nested_path, inside_collection, check);
         }
@@ -935,23 +915,28 @@ AnalyzedFile analyzeFile(
             result.non_nullable_field_ids.insert(static_cast<Int32>(field_it->second));
     }
 
-    /// The leaves of lists and maps are not found by column path above, so check every column that contains one as a tree.
-    /// A missing top-level column is checked with the others.
+    /// Check every struct, list and map column as a tree: the leaves of lists and maps are not found by column path above,
+    /// and the requiredness of a group is not seen by the checks of its leaves. A missing optional top-level column is
+    /// checked with the others.
     NestedTypeCheckContext nested_check{leaf_columns, registration_path, allow_missing_columns};
     for (const auto & field_var : *schema_fields)
     {
         const auto & field = field_var.extract<Poco::JSON::Object::Ptr>();
         const auto type_var = field->get(Iceberg::f_type);
-        if (!icebergTypeHasCollection(type_var))
+        if (type_var.isString())
             continue;
         const String name = field->getValue<String>(Iceberg::f_name);
+        const bool required = field->has(Iceberg::f_required) && field->getValue<bool>(Iceberg::f_required);
         const auto * node = schema_info.root.findChild(name);
         if (!node)
+        {
+            if (required)
+                throw Exception(ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
+                    "add_files: file {} lacks column '{}', which is required in the table schema", registration_path, name);
             continue;
+        }
         checkNestedParquetType(
-            type_var, field->getValue<Int64>(Iceberg::f_id),
-            field->has(Iceberg::f_required) && field->getValue<bool>(Iceberg::f_required),
-            *node, name, /* inside_collection */ false, nested_check);
+            type_var, field->getValue<Int64>(Iceberg::f_id), required, *node, name, /* inside_collection */ false, nested_check);
     }
     if (nested_check.lacks_field_ids)
         result.lacks_field_ids = true;
