@@ -16,3 +16,6 @@ Condition: and((toDate(ts) in (-Inf, 19727]), (toDate(ts) in [19727, +Inf)))
 1
 Condition: (h in (-Inf, 2147483647])
 1
+Condition: (length(name) in (-Inf, 4])
+John
+1

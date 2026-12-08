@@ -81,6 +81,24 @@ INSERT INTO t_mat_pk_qcc (name, name_len) SETTINGS insert_allow_materialized_col
 SELECT count() FROM t_mat_pk_qcc WHERE name = 'Ksenia' FORMAT Null SETTINGS use_query_condition_cache = 1, optimize_use_materialized_columns_in_primary_key = 1;
 SELECT count() FROM t_mat_pk_qcc WHERE name = 'Ksenia' SETTINGS use_query_condition_cache = 1, optimize_use_materialized_columns_in_primary_key = 0;
 
+-- A key column whose expression has another type is not replaced, and does not stop the others from being replaced.
+DROP TABLE IF EXISTS t_mat_pk_dynamic;
+CREATE TABLE t_mat_pk_dynamic (name String, v Dynamic, name_len UInt64 MATERIALIZED length(name), m UInt64 MATERIALIZED v) ENGINE = MergeTree ORDER BY (name_len, m) SETTINGS index_granularity = 1;
+INSERT INTO t_mat_pk_dynamic (name, v) VALUES ('John', 1), ('Ksenia', 2);
+SELECT extract(explain, 'Condition: .*') FROM (EXPLAIN indexes = 1 SELECT name FROM t_mat_pk_dynamic WHERE length(name) < 5) WHERE explain LIKE '%Condition:%';
+SELECT name FROM t_mat_pk_dynamic WHERE length(name) < 5;
+
+-- Distributed index analysis sends the condition on the source column to the replicas.
+DROP TABLE IF EXISTS t_mat_pk_dia;
+CREATE TABLE t_mat_pk_dia (ts DateTime('UTC'), m DateTime('UTC') MATERIALIZED toStartOfMinute(ts), v UInt64) ENGINE = MergeTree ORDER BY m SETTINGS index_granularity = 1, distributed_index_analysis_min_parts_to_activate = 0, distributed_index_analysis_min_indexes_bytes_to_activate = 0, auto_statistics_types = '';
+SYSTEM STOP MERGES t_mat_pk_dia;
+INSERT INTO t_mat_pk_dia (ts, v) SELECT toDateTime('2024-01-01 00:00:00', 'UTC') + number * 60, number FROM numbers(20) SETTINGS max_block_size = 1, min_insert_block_size_rows = 1, max_insert_threads = 1;
+-- Ignore `Cannot connect to {}. It will not participate in distributed index analysis`.
+SET send_logs_level = 'error';
+SELECT
+    (SELECT groupArray(trimBoth(explain)) FROM (EXPLAIN indexes = 1 SELECT * FROM t_mat_pk_dia WHERE ts = toDateTime('2024-01-01 00:05:00', 'UTC') SETTINGS distributed_index_analysis = 0) WHERE match(explain, '(Parts|Granules): \\d+/\\d+'))
+    = (SELECT groupArray(trimBoth(explain)) FROM (EXPLAIN indexes = 1 SELECT * FROM t_mat_pk_dia WHERE ts = toDateTime('2024-01-01 00:05:00', 'UTC') SETTINGS distributed_index_analysis = 1, cluster_for_parallel_replicas = 'parallel_replicas', max_parallel_replicas = 11) WHERE match(explain, '(Parts|Granules): \\d+/\\d+'));
+
 DROP TABLE t_mat_pk;
 DROP TABLE t_mat_pk_narrow;
 DROP TABLE t_mat_pk_rand;
@@ -91,3 +109,5 @@ DROP TABLE t_mat_pk_column_ttl;
 DROP TABLE t_mat_pk_column_ttl_chain;
 DROP TABLE t_mat_pk_sample;
 DROP TABLE t_mat_pk_qcc;
+DROP TABLE t_mat_pk_dynamic;
+DROP TABLE t_mat_pk_dia;

@@ -340,6 +340,8 @@ public:
         bool use_skip_indexes_on_data_read;
         /// `key_condition` may analyze MATERIALIZED primary key columns as their expressions.
         bool primary_key_uses_materialized_expressions = false;
+        /// The columns that the primary key analyzed with MATERIALIZED expressions reads.
+        Names primary_key_materialized_expressions_required_columns;
         std::optional<std::unordered_set<String>> part_values; // STYLE_CHECK_ALLOW_STD_CONTAINERS -- returned by `MergeTreeDataSelectExecutor::filterPartsByVirtualColumns`
     };
 
@@ -660,7 +662,8 @@ public:
         const StorageMetadataPtr & metadata_snapshot,
         const MergeTreeData & data,
         const ContextPtr & query_context,
-        bool & uses_materialized_expressions);
+        bool & uses_materialized_expressions,
+        Names & materialized_expressions_required_columns);
 
     void setTopKColumn(const TopKFilterInfo & top_k_filter_info_);
     bool isSkipIndexAvailableForTopK(const String & sort_column) const;

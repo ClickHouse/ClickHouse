@@ -2326,13 +2326,20 @@ Possible values:
     DECLARE(Bool, optimize_use_materialized_columns_in_primary_key, false, R"(
 Analyze a primary key column that is a `MATERIALIZED` column as its expression, as if the expression were written in `ORDER BY`. A condition on the expression, or on the columns it reads, can then use the primary key. For example, `WHERE length(name) < 5` can use `name_len UInt64 MATERIALIZED length(name)` in `ORDER BY (name_len, name)`, and `WHERE ts >= ...` can use `d Date MATERIALIZED toDate(ts)` in `ORDER BY (d, uid)`.
 
-A key column is analyzed as its expression only if the expression is deterministic, reads only stored columns and returns exactly the column's type. The sampling key column is not replaced. The setting has no effect on `SummingMergeTree`, `AggregatingMergeTree`, `CoalescingMergeTree` and `GraphiteMergeTree` tables, on tables with `TTL ... GROUP BY`, and on columns whose expression reads a column with a `TTL`, directly or through other `MATERIALIZED` columns, because their merges change the columns that the expression reads.
+A key column is analyzed as its expression only if the expression returns exactly the column's type. The sampling key column is not replaced. No key column is analyzed as its expression if the expression of one of them is not deterministic or reads a column that is not stored.
+
+Merges change the columns that the expression reads in these cases, so the setting has no effect on them:
+
+- `SummingMergeTree`, `AggregatingMergeTree`, `CoalescingMergeTree` and `GraphiteMergeTree` tables.
+- Tables with `TTL ... GROUP BY`.
+- Columns whose expression reads a column with a `TTL`, directly or through other `MATERIALIZED` columns.
 
 The setting assumes that each stored value equals the expression computed with the settings of the query. A filter can skip rows incorrectly when this does not hold:
 
 - Rows inserted with explicit values (`insert_allow_materialized_columns`).
 - Rows written before `ALTER TABLE ... MODIFY COLUMN` changed the expression or the type of a column it reads.
-- Partitions attached, replaced or moved from a table with a different expression.
+- Rows that a column `TTL` or a `TTL ... GROUP BY` changed before it was removed.
+- Partitions attached, replaced or moved from a table with a different expression, table engine or `TTL`.
 )", 0, \
         {"26.12", false, false, "New setting to analyze `MATERIALIZED` primary key columns as their expressions."}) \
     DECLARE(Bool, optimize_mutations_with_partition_pruning, true, R"(

@@ -50,6 +50,7 @@
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
+#include <Planner/AnalyzeExpression.h>
 #include <Planner/Utils.h>
 #include <Interpreters/parseIdentifiersOrStringLiteralsWithSettings.h>
 #include <Processors/ConcatProcessor.h>
@@ -3748,55 +3749,55 @@ std::optional<PrimaryKeyWithMaterializedExpressions> substituteMaterializedColum
         positions.push_back(i);
     }
 
-    /// Two rounds at most: the second one is without the expressions whose type differs from the column type.
-    while (!positions.empty())
+    /// Only an expression of exactly the column type computes the stored values.
+    const auto all_columns = VirtualColumnUtils::getColumnsWithVirtualsForAnalysis(columns, VirtualColumnsDescription{});
+    std::erase_if(positions, [&](size_t i)
     {
-        auto expression_list = primary_key.expression_list_ast->clone();
-        for (size_t i : positions)
-        {
-            const auto & name = expression_list->children[i]->as<const ASTIdentifier &>().name();
-            expression_list->children[i] = columns.get(name).default_desc.expression->clone();
-        }
+        const auto & name = primary_key.expression_list_ast->children[i]->as<const ASTIdentifier &>().name();
+        auto expression = make_intrusive<ASTExpressionList>();
+        expression->children.push_back(columns.get(name).default_desc.expression->clone());
+        auto analyzed = analyzeExpressionToActionsAndSampleBlock(expression, all_columns, query_context);
+        return !analyzed.sample_block.getByPosition(0).type->equals(*primary_key.data_types[i]);
+    });
 
-        KeyDescription key;
-        try
-        {
-            auto definition = make_intrusive<ASTFunction>();
-            definition->name = "tuple";
-            definition->arguments = expression_list;
-            definition->children.push_back(definition->arguments);
-            key = KeyDescription::getKeyFromAST(definition, columns, VirtualColumnsDescription{}, query_context);
-        }
-        catch (const Exception & e)
-        {
-            if (isQueryOuterGuardError(e.code()))
-                throw;
-            /// The expressions cannot form a key in this context, so the original key is used.
-            return {};
-        }
+    if (positions.empty())
+        return {};
 
-        if (key.data_types.size() != primary_key.data_types.size())
-            return {};
-
-        if (std::erase_if(positions, [&](size_t i) { return !key.data_types[i]->equals(*primary_key.data_types[i]); }))
-            continue; /// Build the key again without the expressions of another type.
-
-        const auto & dag = key.expression->getActionsDAG();
-        if (dag.hasArrayJoin() || dag.hasStatefulFunctions() || dag.hasNonDeterministic())
-            return {};
-
-        for (const auto & name : key.expression->getRequiredColumns())
-            if (!columns.tryGetPhysical(name))
-                return {};
-
-        key.reverse_flags = primary_key.reverse_flags;
-        PrimaryKeyWithMaterializedExpressions result{std::move(key), {}};
-        for (size_t i : positions)
-            result.columns.insert(primary_key.column_names[i]);
-        return result;
+    auto expression_list = primary_key.expression_list_ast->clone();
+    for (size_t i : positions)
+    {
+        const auto & name = expression_list->children[i]->as<const ASTIdentifier &>().name();
+        expression_list->children[i] = columns.get(name).default_desc.expression->clone();
     }
 
-    return {};
+    /// Key columns with equal names would become one column of the key.
+    NameSet key_column_names;
+    for (const auto & child : expression_list->children)
+        if (!key_column_names.insert(child->getColumnName()).second)
+            return {};
+
+    auto definition = make_intrusive<ASTFunction>();
+    definition->name = "tuple";
+    definition->arguments = expression_list;
+    definition->children.push_back(definition->arguments);
+    auto key = KeyDescription::getKeyFromAST(definition, columns, VirtualColumnsDescription{}, query_context);
+
+    if (key.data_types.size() != primary_key.data_types.size())
+        return {};
+
+    const auto & dag = key.expression->getActionsDAG();
+    if (dag.hasArrayJoin() || dag.hasStatefulFunctions() || dag.hasNonDeterministic())
+        return {};
+
+    for (const auto & name : key.expression->getRequiredColumns())
+        if (!columns.tryGetPhysical(name))
+            return {};
+
+    key.reverse_flags = primary_key.reverse_flags;
+    PrimaryKeyWithMaterializedExpressions result{std::move(key), {}};
+    for (size_t i : positions)
+        result.columns.insert(primary_key.column_names[i]);
+    return result;
 }
 
 }
@@ -3806,13 +3807,16 @@ ConditionTemplate<KeyCondition>::Ptr ReadFromMergeTree::buildPrimaryKeyCondition
     const StorageMetadataPtr & metadata_snapshot,
     const MergeTreeData & data,
     const ContextPtr & query_context,
-    bool & uses_materialized_expressions)
+    bool & uses_materialized_expressions,
+    Names & materialized_expressions_required_columns)
 {
     std::shared_ptr<const PrimaryKeyWithMaterializedExpressions> substituted;
     if (query_context->getSettingsRef()[Setting::optimize_use_materialized_columns_in_primary_key])
         if (auto key = substituteMaterializedColumnsInPrimaryKey(metadata_snapshot, data, query_context))
             substituted = std::make_shared<const PrimaryKeyWithMaterializedExpressions>(std::move(*key));
     uses_materialized_expressions = substituted != nullptr;
+    if (substituted)
+        materialized_expressions_required_columns = substituted->key.expression->getRequiredColumns();
 
     auto key_condition_factory = [query_context, metadata_snapshot, substituted](const ActionsDAG *, const ActionsDAG::Node * predicate)
     {
@@ -3836,8 +3840,11 @@ void ReadFromMergeTree::buildKeyConditions(
     const ContextPtr & query_context)
 {
     bool uses_materialized_expressions = false;
-    indexes.emplace(buildPrimaryKeyCondition(filter, metadata_snapshot, data, query_context, uses_materialized_expressions));
+    Names materialized_expressions_required_columns;
+    indexes.emplace(buildPrimaryKeyCondition(
+        filter, metadata_snapshot, data, query_context, uses_materialized_expressions, materialized_expressions_required_columns));
     indexes->primary_key_uses_materialized_expressions = uses_materialized_expressions;
+    indexes->primary_key_materialized_expressions_required_columns = std::move(materialized_expressions_required_columns);
 
     {
         auto key_condition_factory = [query_context](const ActionsDAG *, const ActionsDAG::Node * predicate)
@@ -4394,6 +4401,9 @@ ReadFromMergeTree::AnalysisResultPtr ReadFromMergeTree::selectRangesToRead(
     /// We need not only PK columns, but source columns for this PK calculation as well
     if (auto required_columns = primary_key.expression->getRequiredColumns(); !required_columns.empty())
         indexes_column_names.insert(required_columns.begin(), required_columns.end());
+    indexes_column_names.insert(
+        indexes->primary_key_materialized_expressions_required_columns.begin(),
+        indexes->primary_key_materialized_expressions_required_columns.end());
     for (const auto & skip_index : indexes->skip_indexes.useful_indices)
     {
         const auto & skip_index_required_columns = skip_index.index->getColumnsRequiredForIndexCalc();
