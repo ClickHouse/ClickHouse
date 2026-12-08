@@ -876,6 +876,7 @@ BlockIO InterpreterSystemQuery::execute()
 #endif
             if (caches_to_drop.contains("Files"))
             {
+                FormatSchemaInfo::invalidatePendingCachePublishes();
                 fs::path format_schema_cached_dir = fs::path(system_context->getFormatSchemaPath()) / FormatSchemaInfo::CACHE_DIR_NAME;
                 if (fs::exists(format_schema_cached_dir))
                 {

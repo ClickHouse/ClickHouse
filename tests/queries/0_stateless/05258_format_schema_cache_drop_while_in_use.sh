@@ -7,7 +7,8 @@
 # Protobuf and CapnProto importers from memory. `SYSTEM CLEAR FORMAT SCHEMA CACHE` between the lookup
 # and the import must not fail the query, must still remove every cache entry, and the next lookup of a
 # 'query' schema must use the new result of the schema query. A staging file of a publish in progress
-# is not a cache entry, so the clear keeps it.
+# is not a cache entry, so the clear keeps it. A publish that started before a clear does not land after
+# it.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -126,3 +127,27 @@ ${CLICKHOUSE_CLIENT} --query "SYSTEM CLEAR FORMAT SCHEMA CACHE"
 echo "staging: staged files kept while publishing: $(count_temp)"
 resume "$FAILPOINT_PUBLISH"
 echo "staging: publish succeeded: $ok"
+
+# 'query': a query that looked up the old result and is still publishing it when the cache is cleared must not
+# bring the old result back for later lookups.
+MESSAGE_R="Mr_${CLICKHOUSE_DATABASE}"
+${CLICKHOUSE_CLIENT} --query "CREATE TABLE schema_r_05258 (s String) ENGINE = Memory"
+${CLICKHOUSE_CLIENT} --query "INSERT INTO schema_r_05258 VALUES ('syntax = \"proto3\"; message ${MESSAGE_R} { uint64 a = 1; }')"
+for column in a b; do
+    ${CLICKHOUSE_CLIENT} --query "
+    CREATE TABLE dest_r_${column} (${column} UInt64) ENGINE = File(Protobuf)
+    SETTINGS format_schema_source = 'query',
+             format_schema = 'SELECT s FROM ${CLICKHOUSE_DATABASE}.schema_r_05258',
+             format_schema_message_name = '${MESSAGE_R}'"
+done
+
+${CLICKHOUSE_CLIENT} --query "SYSTEM CLEAR FORMAT SCHEMA CACHE"
+pause_at "$FAILPOINT_PUBLISH" "INSERT INTO dest_r_a SETTINGS async_insert = 0 VALUES (1)"
+${CLICKHOUSE_CLIENT} --query "TRUNCATE TABLE schema_r_05258"
+${CLICKHOUSE_CLIENT} --query "INSERT INTO schema_r_05258 VALUES ('syntax = \"proto3\"; message ${MESSAGE_R} { uint64 b = 1; }')"
+${CLICKHOUSE_CLIENT} --query "SYSTEM CLEAR FORMAT SCHEMA CACHE"
+resume "$FAILPOINT_PUBLISH"
+echo "query publish: query that looked up the old schema succeeded: $ok"
+echo "query publish: cached files after it finished: $(count_cached)"
+if ${CLICKHOUSE_CLIENT} --query "INSERT INTO dest_r_b SETTINGS async_insert = 0 VALUES (2)" 2> "$ERR"; then ok=1; else ok=0; fi
+echo "query publish: query after the clear uses the new schema: $ok"

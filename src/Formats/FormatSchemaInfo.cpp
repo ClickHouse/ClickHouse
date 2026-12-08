@@ -1,5 +1,7 @@
 #include <base/pathToString.h>
+#include <atomic>
 #include <filesystem>
+#include <mutex>
 #include <Formats/FormatSchemaInfo.h>
 
 #include <fcntl.h>
@@ -74,6 +76,16 @@ namespace
             throw;
         }
     }
+
+    /// Bumped by every clear of the cache files; a publish whose lookup started under an older value is dropped.
+    std::mutex cache_publish_mutex;
+    std::atomic<UInt64> cache_generation = 0;
+}
+
+void FormatSchemaInfo::invalidatePendingCachePublishes()
+{
+    std::lock_guard lock(cache_publish_mutex);
+    ++cache_generation;
 }
 
 
@@ -211,6 +223,7 @@ void FormatSchemaInfo::verifySchemaFileName(const String & format_schema, bool r
 
 void FormatSchemaInfo::handleSchemaContent(const String & content, const String & format, bool is_server, const String & format_schema_path)
 {
+    const UInt64 generation = cache_generation.load();
     String default_file_extension = getFormatSchemaDefaultFileExtension(format);
     auto file_name = generateSchemaFileName(content, default_file_extension);
     auto cached_file_path = pathFromString(CACHE_DIR_NAME) / pathFromString(file_name);
@@ -221,7 +234,7 @@ void FormatSchemaInfo::handleSchemaContent(const String & content, const String 
     }
     else
     {
-        storeSchemaOnDisk(/*file_path=*/file_path, /*content=*/content);
+        storeSchemaOnDisk(/*file_path=*/file_path, /*content=*/content, /*cache_generation=*/generation);
     }
     schema_content = content;
     FailPointInjection::pauseFailPoint(FailPoints::format_schema_cache_pause_after_lookup);
@@ -263,6 +276,7 @@ void FormatSchemaInfo::handleSchemaSourceQuery(
     auto file_name = generateSchemaFileName(format_schema, default_file_extension, toString(*user_id));
     auto cached_file_path = pathFromString(CACHE_DIR_NAME) / pathFromString(file_name);
     auto file_path = pathFromString(format_schema_path) / cached_file_path;
+    const UInt64 generation = cache_generation.load();
     schema_content = tryReadSchemaFile(file_path);
     if (schema_content)
     {
@@ -271,7 +285,7 @@ void FormatSchemaInfo::handleSchemaSourceQuery(
     else
     {
         schema_content = querySchema(format_schema, query_context);
-        storeSchemaOnDisk(/*file_path=*/file_path, /*content=*/*schema_content);
+        storeSchemaOnDisk(/*file_path=*/file_path, /*content=*/*schema_content, /*cache_generation=*/generation);
     }
     FailPointInjection::pauseFailPoint(FailPoints::format_schema_cache_pause_after_lookup);
     processCachedSchemaFile(file_name, is_server, format_schema_path);
@@ -327,7 +341,7 @@ String FormatSchemaInfo::querySchema(const String & query, const ContextPtr & cu
     return *result;
 }
 
-void FormatSchemaInfo::storeSchemaOnDisk(const fs::path & file_path, const String & content)
+void FormatSchemaInfo::storeSchemaOnDisk(const fs::path & file_path, const String & content, UInt64 generation)
 {
     if (!file_path.has_filename() || file_path.filename().empty())
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Invalid file path {}", file_path.string());
@@ -359,6 +373,15 @@ void FormatSchemaInfo::storeSchemaOnDisk(const fs::path & file_path, const Strin
         out.close();
 
         FailPointInjection::pauseFailPoint(FailPoints::format_schema_cache_pause_before_publish);
+
+        std::lock_guard lock(cache_publish_mutex);
+        if (cache_generation.load() != generation)
+        {
+            /// The cache was cleared after the lookup, so this content may be older than what a new lookup gets.
+            LOG_DEBUG(log, "Format schema cache was cleared while storing {}, not publishing it", file_path.string());
+            fs::remove(temp_path);
+            return;
+        }
 
         /// `rename` replaces the target atomically, so a concurrent writer of the same schema cannot make it fail.
         fs::rename(temp_path, file_path);

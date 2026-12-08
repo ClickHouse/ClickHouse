@@ -36,6 +36,9 @@ public:
     inline static const String CACHE_DIR_NAME = "__cache__";
     /// A file being written into the cache directory, not a cache entry yet.
     inline static const String CACHE_STAGING_FILE_EXTENSION = ".tmp";
+    /// Called by `SYSTEM CLEAR FORMAT SCHEMA CACHE` before it deletes the cache files, so that a schema looked up
+    /// before the clear is not published after it.
+    static void invalidatePendingCachePublishes();
 
     /// Returns path to the schema file.
     [[nodiscard]] const String & schemaPath() const { return schema_path; }
@@ -61,7 +64,7 @@ private:
     void handleSchemaSourceQuery(
         const String & format_schema, const String & format, bool is_server, const String & format_schema_path, const ContextPtr & definer_context);
     String querySchema(const String & query, const ContextPtr & query_context);
-    void storeSchemaOnDisk(const fs::path & file_path, const String & content);
+    void storeSchemaOnDisk(const fs::path & file_path, const String & content, UInt64 cache_generation);
     void processSchemaFile(fs::path path, const String & default_file_extension, bool is_server, const String & format_schema_path);
     void processCachedSchemaFile(const String & file_name, bool is_server, const String & format_schema_path);
 
