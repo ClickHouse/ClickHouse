@@ -1046,8 +1046,7 @@ private:
         return {child.dropped_positions, std::make_shared<const Block>(std::move(pruned_header))};
     }
 
-    /// The positions of the input header of the expression or the filter of `node` that `step_node` of its DAG is
-    /// computed from. Constants are folded as `removeUnusedActions` folds them, see `ExpressionStep::getUnneededColumns`.
+    /// Input header positions `step_node` is computed from, folding constants as `ExpressionStep::getUnneededColumns` does.
     static VectorWithMemoryTracking<size_t> findPositionsComputedFrom(const QueryPlan::Node & node, const ActionsDAG::Node & step_node)
     {
         const auto & step = *node.step;
@@ -1100,8 +1099,7 @@ private:
 
             auto child_unneeded = node->step->getUnneededColumns(node_unneeded);
 
-            /// `apply` makes a step output a value carried from it that it computes without outputting it, so the child
-            /// keeps what the value is computed from.
+            /// `apply` makes the step output a carried value it computes but does not output, so the child keeps its inputs.
             if (const auto it = carried_from.find(node); it != carried_from.end())
                 for (size_t index : it->second)
                     if (const auto * step_node = carried[index].step_node)
