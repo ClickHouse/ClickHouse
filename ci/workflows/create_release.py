@@ -39,7 +39,8 @@ workflow = Workflow.Config(
     enable_concurrency_queue=True,
     enable_slack_feed=True,
     # Uploads the job's `Result.files` (the reprepro, createrepo_c and geesefs logs) to S3
-    enable_report=os.getenv("GITHUB_REPOSITORY") == "ClickHouse/ClickHouse",
+    enable_report=os.getenv("GITHUB_REPOSITORY", "ClickHouse/ClickHouse")
+    == "ClickHouse/ClickHouse",
     inputs=[
         Workflow.Config.InputConfig(
             name="ref",
