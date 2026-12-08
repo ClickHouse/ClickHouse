@@ -12,7 +12,6 @@
 #include <IO/ReadHelpers.h>
 #include <IO/WriteBufferFromString.h>
 #include <IO/WriteHelpers.h>
-#include <base/range.h>
 
 #include <boost/algorithm/string.hpp>
 
@@ -144,39 +143,6 @@ namespace
             return res;
         }
     };
-
-    /// Names of the ZooKeeper nodes keeping the directories of each type: part of the ZooKeeper layout shared by all hosts.
-    String getZooKeeperNodeName(UserDefinedSQLObjectType object_type)
-    {
-        switch (object_type)
-        {
-            case UserDefinedSQLObjectType::Function: return "functions";
-        }
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "Unknown user-defined SQL object type: {}", static_cast<size_t>(object_type));
-    }
-
-    String getZooKeeperNodeName(WorkloadEntityType entity_type)
-    {
-        switch (entity_type)
-        {
-            case WorkloadEntityType::Workload: return "workloads";
-            case WorkloadEntityType::Resource: return "resources";
-            case WorkloadEntityType::MAX: break;
-        }
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "Unknown workload entity type: {}", static_cast<size_t>(entity_type));
-    }
-
-    /// Reads the directories the hosts have added under `path`: each child is named after a host and keeps its directory.
-    template <typename Key>
-    void readDirectoriesOfHosts(
-        const Coordination::ZooKeeperWithFaultInjection::Ptr & zk,
-        const String & path,
-        const Key & key,
-        std::vector<typename BackupCoordinationReplicatedDirectories<Key>::DirectoryPath> & directories)
-    {
-        for (const String & host_id : zk->getChildren(path))
-            directories.push_back({key, host_id, zk->get(path + "/" + host_id)});
-    }
 }
 
 Strings BackupCoordinationOnCluster::excludeInitiator(const Strings & all_hosts)
@@ -222,7 +188,7 @@ BackupCoordinationOnCluster::BackupCoordinationOnCluster(
     , log(getLogger("BackupCoordinationOnCluster"))
     , with_retries(log, get_zookeeper_, keeper_settings, process_list_element_, [root_zookeeper_path_](Coordination::ZooKeeperWithFaultInjection::Ptr zk) { zk->sync(root_zookeeper_path_); })
     , cleaner(/* is_restore = */ false, zookeeper_path, with_retries, log)
-    , stage_sync(/* is_restore = */ false, zkutil::joinZooKeeperPath(zookeeper_path, "stage"), current_host, all_hosts, allow_concurrent_backup_, concurrency_counters_, with_retries, schedule_, process_list_element_, log)
+    , stage_sync(/* is_restore = */ false, fs::path{zookeeper_path} / "stage", current_host, all_hosts, allow_concurrent_backup_, concurrency_counters_, with_retries, schedule_, process_list_element_, log)
 {
     /// If the current host isn't the initiator then there are other hosts working on this backup (at least the initiator itself).
     if (current_host != kInitiator)
@@ -254,7 +220,6 @@ void BackupCoordinationOnCluster::createRootNodes()
         zk->createIfNotExists(zookeeper_path + "/repl_access", "");
         zk->createIfNotExists(zookeeper_path + "/repl_sql_objects", "");
         zk->createIfNotExists(zookeeper_path + "/repl_workload_entities", "");
-        zk->createIfNotExists(zookeeper_path + "/repl_named_collections", "");
         zk->createIfNotExists(zookeeper_path + "/keeper_map_tables", "");
         zk->createIfNotExists(zookeeper_path + "/rocksdb_tables", "");
         zk->createIfNotExists(zookeeper_path + "/file_infos", "");
@@ -393,25 +358,6 @@ String BackupCoordinationOnCluster::deserializeFromMultipleZooKeeperNodes(const 
         res += part;
     }
     return res;
-}
-
-void BackupCoordinationOnCluster::createNodeOfCurrentHost(
-    const String & parent_path, std::initializer_list<String> key_segments, const String & value, const String & logging_name)
-{
-    auto holder = with_retries.createRetriesControlHolder(logging_name);
-    holder.retries_ctl.retryLoop(
-        [&, &zk = holder.faulty_zookeeper]()
-    {
-        with_retries.renewZooKeeper(zk);
-        String path = parent_path;
-        for (const String & key_segment : key_segments)
-        {
-            path += "/" + key_segment;
-            zk->createIfNotExists(path, "");
-        }
-        path += "/" + current_host;
-        zk->createIfNotExists(path, value);
-    });
 }
 
 
@@ -604,11 +550,18 @@ void BackupCoordinationOnCluster::addReplicatedAccessFilePath(const String & acc
     }
 
     auto component_guard = Coordination::setCurrentComponent("BackupCoordinationOnCluster::addReplicatedAccessFilePath");
-    createNodeOfCurrentHost(
-        zookeeper_path + "/repl_access",
-        {escapeForFileName(access_zk_path), AccessEntityTypeInfo::get(access_entity_type).name},
-        file_path,
-        "addReplicatedAccessFilePath");
+    auto holder = with_retries.createRetriesControlHolder("addReplicatedAccessFilePath");
+    holder.retries_ctl.retryLoop(
+        [&, &zk = holder.faulty_zookeeper]()
+    {
+        with_retries.renewZooKeeper(zk);
+        String path = zookeeper_path + "/repl_access/" + escapeForFileName(access_zk_path);
+        zk->createIfNotExists(path, "");
+        path += "/" + AccessEntityTypeInfo::get(access_entity_type).name;
+        zk->createIfNotExists(path, "");
+        path += "/" + current_host;
+        zk->createIfNotExists(path, file_path);
+    });
 }
 
 Strings BackupCoordinationOnCluster::getReplicatedAccessFilePaths(const String & access_zk_path, AccessEntityType access_entity_type) const
@@ -664,11 +617,26 @@ void BackupCoordinationOnCluster::addReplicatedSQLObjectsDir(const String & load
     }
 
     auto component_guard = Coordination::setCurrentComponent("BackupCoordinationOnCluster::addReplicatedSQLObjectsDir");
-    createNodeOfCurrentHost(
-        zookeeper_path + "/repl_sql_objects",
-        {escapeForFileName(loader_zk_path), getZooKeeperNodeName(object_type)},
-        dir_path,
-        "addReplicatedSQLObjectsDir");
+    auto holder = with_retries.createRetriesControlHolder("addReplicatedSQLObjectsDir");
+    holder.retries_ctl.retryLoop(
+        [&, &zk = holder.faulty_zookeeper]()
+    {
+        with_retries.renewZooKeeper(zk);
+        String path = zookeeper_path + "/repl_sql_objects/" + escapeForFileName(loader_zk_path);
+        zk->createIfNotExists(path, "");
+
+        path += "/";
+        switch (object_type)
+        {
+            case UserDefinedSQLObjectType::Function:
+                path += "functions";
+                break;
+        }
+
+        zk->createIfNotExists(path, "");
+        path += "/" + current_host;
+        zk->createIfNotExists(path, dir_path);
+    });
 }
 
 Strings BackupCoordinationOnCluster::getReplicatedSQLObjectsDirs(const String & loader_zk_path, UserDefinedSQLObjectType object_type) const
@@ -676,7 +644,7 @@ Strings BackupCoordinationOnCluster::getReplicatedSQLObjectsDirs(const String & 
     auto component_guard = Coordination::setCurrentComponent("BackupCoordinationOnCluster::getReplicatedSQLObjectsDirs");
     std::lock_guard lock{replicated_sql_objects_mutex};
     prepareReplicatedSQLObjects();
-    return replicated_sql_objects->getDirectories({loader_zk_path, object_type}, current_host);
+    return replicated_sql_objects->getDirectories(loader_zk_path, object_type, current_host);
 }
 
 void BackupCoordinationOnCluster::prepareReplicatedSQLObjects() const
@@ -684,7 +652,7 @@ void BackupCoordinationOnCluster::prepareReplicatedSQLObjects() const
     if (replicated_sql_objects)
         return;
 
-    std::vector<BackupCoordinationReplicatedDirectories<std::pair<String, UserDefinedSQLObjectType>>::DirectoryPath> directories_for_sql_objects;
+    std::vector<BackupCoordinationReplicatedSQLObjects::DirectoryPathForSQLObject> directories_for_sql_objects;
     auto holder = with_retries.createRetriesControlHolder("prepareReplicatedSQLObjects");
     holder.retries_ctl.retryLoop(
         [&, &zk = holder.faulty_zookeeper]()
@@ -698,9 +666,15 @@ void BackupCoordinationOnCluster::prepareReplicatedSQLObjects() const
             String loader_zk_path = unescapeForFileName(escaped_loader_zk_path);
             String objects_path = path + "/" + escaped_loader_zk_path;
 
-            UserDefinedSQLObjectType object_type = UserDefinedSQLObjectType::Function;
-            if (String functions_path = objects_path + "/" + getZooKeeperNodeName(object_type); zk->exists(functions_path))
-                readDirectoriesOfHosts(zk, functions_path, std::pair{loader_zk_path, object_type}, directories_for_sql_objects);
+            if (String functions_path = objects_path + "/functions"; zk->exists(functions_path))
+            {
+                UserDefinedSQLObjectType object_type = UserDefinedSQLObjectType::Function;
+                for (const String & host_id : zk->getChildren(functions_path))
+                {
+                    String dir = zk->get(functions_path + "/" + host_id);
+                    directories_for_sql_objects.push_back({loader_zk_path, object_type, host_id, dir});
+                }
+            }
         }
     });
 
@@ -718,11 +692,31 @@ void BackupCoordinationOnCluster::addReplicatedWorkloadEntitiesDir(const String 
     }
 
     auto component_guard = Coordination::setCurrentComponent("BackupCoordinationOnCluster::addReplicatedWorkloadEntitiesDir");
-    createNodeOfCurrentHost(
-        zookeeper_path + "/repl_workload_entities",
-        {escapeForFileName(loader_zk_path), getZooKeeperNodeName(entity_type)},
-        dir_path,
-        "addReplicatedWorkloadEntitiesDir");
+    auto holder = with_retries.createRetriesControlHolder("addReplicatedWorkloadEntitiesDir");
+    holder.retries_ctl.retryLoop(
+        [&, &zk = holder.faulty_zookeeper]()
+    {
+        with_retries.renewZooKeeper(zk);
+        String path = zookeeper_path + "/repl_workload_entities/" + escapeForFileName(loader_zk_path);
+        zk->createIfNotExists(path, "");
+
+        path += "/";
+        switch (entity_type)
+        {
+            case WorkloadEntityType::Workload:
+                path += "workloads";
+                break;
+            case WorkloadEntityType::Resource:
+                path += "resources";
+                break;
+            case WorkloadEntityType::MAX:
+                break;
+        }
+
+        zk->createIfNotExists(path, "");
+        path += "/" + current_host;
+        zk->createIfNotExists(path, dir_path);
+    });
 }
 
 Strings BackupCoordinationOnCluster::getReplicatedWorkloadEntitiesDirs(const String & loader_zk_path, WorkloadEntityType entity_type) const
@@ -730,7 +724,7 @@ Strings BackupCoordinationOnCluster::getReplicatedWorkloadEntitiesDirs(const Str
     auto component_guard = Coordination::setCurrentComponent("BackupCoordinationOnCluster::getReplicatedWorkloadEntitiesDirs");
     std::lock_guard lock{replicated_workload_entities_mutex};
     prepareReplicatedWorkloadEntities();
-    return replicated_workload_entities->getDirectories({loader_zk_path, entity_type}, current_host);
+    return replicated_workload_entities->getDirectories(loader_zk_path, entity_type, current_host);
 }
 
 void BackupCoordinationOnCluster::prepareReplicatedWorkloadEntities() const
@@ -738,7 +732,7 @@ void BackupCoordinationOnCluster::prepareReplicatedWorkloadEntities() const
     if (replicated_workload_entities)
         return;
 
-    std::vector<BackupCoordinationReplicatedDirectories<std::pair<String, WorkloadEntityType>>::DirectoryPath> directories_for_workload_entities;
+    std::vector<BackupCoordinationReplicatedWorkloadEntities::DirectoryPathForWorkloadEntity> directories_for_workload_entities;
     auto holder = with_retries.createRetriesControlHolder("prepareReplicatedWorkloadEntities");
     holder.retries_ctl.retryLoop(
         [&, &zk = holder.faulty_zookeeper]()
@@ -752,10 +746,24 @@ void BackupCoordinationOnCluster::prepareReplicatedWorkloadEntities() const
             String loader_zk_path = unescapeForFileName(escaped_loader_zk_path);
             String entities_path = path + "/" + escaped_loader_zk_path;
 
-            for (auto entity_type : collections::range(WorkloadEntityType::MAX))
+            if (String workloads_path = entities_path + "/workloads"; zk->exists(workloads_path))
             {
-                if (String type_path = entities_path + "/" + getZooKeeperNodeName(entity_type); zk->exists(type_path))
-                    readDirectoriesOfHosts(zk, type_path, std::pair{loader_zk_path, entity_type}, directories_for_workload_entities);
+                WorkloadEntityType entity_type = WorkloadEntityType::Workload;
+                for (const String & host_id : zk->getChildren(workloads_path))
+                {
+                    String dir = zk->get(workloads_path + "/" + host_id);
+                    directories_for_workload_entities.push_back({loader_zk_path, entity_type, host_id, dir});
+                }
+            }
+
+            if (String resources_path = entities_path + "/resources"; zk->exists(resources_path))
+            {
+                WorkloadEntityType entity_type = WorkloadEntityType::Resource;
+                for (const String & host_id : zk->getChildren(resources_path))
+                {
+                    String dir = zk->get(resources_path + "/" + host_id);
+                    directories_for_workload_entities.push_back({loader_zk_path, entity_type, host_id, dir});
+                }
             }
         }
     });
@@ -763,62 +771,6 @@ void BackupCoordinationOnCluster::prepareReplicatedWorkloadEntities() const
     replicated_workload_entities.emplace();
     for (auto & directory : directories_for_workload_entities)
         replicated_workload_entities->addDirectory(std::move(directory));
-}
-
-void BackupCoordinationOnCluster::addReplicatedNamedCollectionsDir(const String & replication_id, const String & dir_path)
-{
-    {
-        std::lock_guard lock{replicated_named_collections_mutex};
-        if (replicated_named_collections)
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "addReplicatedNamedCollectionsDir() must not be called after preparing");
-    }
-
-    auto component_guard = Coordination::setCurrentComponent("BackupCoordinationOnCluster::addReplicatedNamedCollectionsDir");
-    createNodeOfCurrentHost(
-        zookeeper_path + "/repl_named_collections",
-        {escapeForFileName(replication_id)},
-        dir_path,
-        "addReplicatedNamedCollectionsDir");
-}
-
-Strings BackupCoordinationOnCluster::getReplicatedNamedCollectionsDirs(const String & replication_id) const
-{
-    auto component_guard = Coordination::setCurrentComponent("BackupCoordinationOnCluster::getReplicatedNamedCollectionsDirs");
-    std::lock_guard lock{replicated_named_collections_mutex};
-    prepareReplicatedNamedCollections();
-    return replicated_named_collections->getDirectories(replication_id, current_host);
-}
-
-bool BackupCoordinationOnCluster::doesInitiatorTakeNamedCollectionsExportDecision() const
-{
-    return stage_sync.doesInitiatorTakeNamedCollectionsAccessDecisions();
-}
-
-void BackupCoordinationOnCluster::prepareReplicatedNamedCollections() const
-{
-    if (replicated_named_collections)
-        return;
-
-    std::vector<BackupCoordinationReplicatedDirectories<String>::DirectoryPath> directories_for_named_collections;
-    auto holder = with_retries.createRetriesControlHolder("prepareReplicatedNamedCollections");
-    holder.retries_ctl.retryLoop(
-        [&, &zk = holder.faulty_zookeeper]()
-    {
-        directories_for_named_collections.clear();
-        with_retries.renewZooKeeper(zk);
-
-        String path = zookeeper_path + "/repl_named_collections";
-        for (const String & escaped_replication_id : zk->getChildren(path))
-        {
-            String replication_id = unescapeForFileName(escaped_replication_id);
-            String collections_path = path + "/" + escaped_replication_id;
-            readDirectoriesOfHosts(zk, collections_path, replication_id, directories_for_named_collections);
-        }
-    });
-
-    replicated_named_collections.emplace();
-    for (auto & directory : directories_for_named_collections)
-        replicated_named_collections->addDirectory(std::move(directory));
 }
 
 void BackupCoordinationOnCluster::addKeeperMapTable(const String & table_zookeeper_root_path, const String & table_id, const String & data_path_in_backup)
@@ -856,13 +808,13 @@ void BackupCoordinationOnCluster::prepareKeeperMapTables() const
 
         with_retries.renewZooKeeper(zk);
 
-        const String tables_path = zkutil::joinZooKeeperPath(zookeeper_path, "keeper_map_tables");
+        fs::path tables_path = fs::path(zookeeper_path) / "keeper_map_tables";
 
         auto tables = zk->getChildren(tables_path);
         keeper_map_table_infos.reserve(tables.size());
 
         for (auto & table : tables)
-            table = zkutil::joinZooKeeperPath(tables_path, table);
+            table = tables_path / table;
 
         auto tables_info = zk->get(tables);
         for (size_t i = 0; i < tables_info.size(); ++i)
@@ -877,7 +829,7 @@ void BackupCoordinationOnCluster::prepareKeeperMapTables() const
             keeper_map_table_infos.emplace_back(
                 std::move(data[0]),
                 BackupCoordinationKeeperMapTables::KeeperMapTableInfo{
-                    .table_id = zkutil::zooKeeperNodeName(tables[i]), .data_path_in_backup = std::move(data[1])});
+                    .table_id = fs::path(tables[i]).filename(), .data_path_in_backup = std::move(data[1])});
         }
     });
 
@@ -939,7 +891,7 @@ void BackupCoordinationOnCluster::prepareRocksDBTables() const
 
         with_retries.renewZooKeeper(zk);
 
-        const String tables_path = zkutil::joinZooKeeperPath(zookeeper_path, "rocksdb_tables");
+        fs::path tables_path = fs::path(zookeeper_path) / "rocksdb_tables";
 
         /// Two-level tree: rocksdb_tables/<escaped host-qualified dir>/<escaped election_id>, payload =
         /// data_path_in_backup. The dir node groups all tables sharing one host-local directory; the
@@ -947,13 +899,13 @@ void BackupCoordinationOnCluster::prepareRocksDBTables() const
         for (const auto & escaped_dir_key : zk->getChildren(tables_path))
         {
             auto qualified_dir = unescapeForFileName(escaped_dir_key);
-            const String dir_path = zkutil::joinZooKeeperPath(tables_path, escaped_dir_key);
+            fs::path dir_path = tables_path / escaped_dir_key;
 
             auto election_children = zk->getChildren(dir_path);
             std::vector<std::string> election_paths;
             election_paths.reserve(election_children.size());
             for (const auto & child : election_children)
-                election_paths.push_back(zkutil::joinZooKeeperPath(dir_path, child));
+                election_paths.push_back(dir_path / child);
 
             auto election_info = zk->get(election_paths);
             for (size_t i = 0; i < election_info.size(); ++i)
@@ -964,7 +916,7 @@ void BackupCoordinationOnCluster::prepareRocksDBTables() const
                 rocksdb_table_infos.emplace_back(
                     qualified_dir,
                     BackupCoordinationKeeperMapTables::KeeperMapTableInfo{
-                        .table_id = unescapeForFileName(zkutil::zooKeeperNodeName(election_paths[i])),
+                        .table_id = unescapeForFileName(fs::path(election_paths[i]).filename()),
                         .data_path_in_backup = election_info[i].data});
             }
         }
@@ -1023,22 +975,6 @@ void BackupCoordinationOnCluster::forEachFileInfoForAllHosts(const std::function
     std::lock_guard lock{file_infos_mutex};
     prepareFileInfos();
     file_infos->forEachFileInfoForAllHosts(callback);
-}
-
-size_t BackupCoordinationOnCluster::getNumEntries() const
-{
-    auto component_guard = Coordination::setCurrentComponent("BackupCoordinationOnCluster::getNumEntries");
-    std::lock_guard lock{file_infos_mutex};
-    prepareFileInfos();
-    return file_infos->getNumEntries();
-}
-
-UInt64 BackupCoordinationOnCluster::getSizeOfEntries() const
-{
-    auto component_guard = Coordination::setCurrentComponent("BackupCoordinationOnCluster::getSizeOfEntries");
-    std::lock_guard lock{file_infos_mutex};
-    prepareFileInfos();
-    return file_infos->getSizeOfEntries();
 }
 
 void BackupCoordinationOnCluster::prepareFileInfos() const

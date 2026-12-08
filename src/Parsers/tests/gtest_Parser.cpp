@@ -6,8 +6,6 @@
 #include <Parsers/ASTRenameQuery.h>
 #include <Parsers/Access/ASTCreateUserQuery.h>
 #include <Parsers/Access/ParserCreateUserQuery.h>
-#include <Parsers/Access/ASTCreateMaskingPolicyQuery.h>
-#include <Parsers/Access/ASTRolesOrUsersSet.h>
 #include <Parsers/Access/ParserCreateMaskingPolicyQuery.h>
 #include <Parsers/Access/ASTAuthenticationData.h>
 #include <Parsers/ParserAlterQuery.h>
@@ -24,14 +22,12 @@
 #include <Parsers/Lexer.h>
 #include <Parsers/parseQuery.h>
 #include <Parsers/PRQL/ParserPRQLQuery.h>
-#include "config.h"
 #include <Common/re2.h>
 #include <span>
 #include <string_view>
 #include <unordered_set>
 #include <gtest/gtest.h>
 #include <Parsers/tests/gtest_common.h>
-#include <Interpreters/ReplaceQueryParameterVisitor.h>
 #include <boost/algorithm/string/replace.hpp>
 
 
@@ -333,83 +329,6 @@ TEST(ParserShowFunctionsQuery, PreserveEmptyLike)
         ASTPtr ast = parseQuery(parser, query, "", 0, 0, 0);
         ASSERT_NE(nullptr, ast) << "query: " << query;
         EXPECT_EQ(query, ast->formatWithSecretsOneLine()) << "query: " << query;
-    }
-}
-
-/// A query built without a roles set (the parser never makes one for `CREATE` and `ATTACH`) applies to
-/// nobody, and a missing `TO` is read back as `ALL`, so it has to be formatted as `TO NONE`.
-/// A role or user named like a keyword of a roles list must stay quoted when its name comes from a query parameter
-/// too: `executeDDLQueryOnCluster` sends the formatted query to the other hosts, which would read a bare `NONE` as
-/// the keyword and grant to nobody.
-TEST(ParserRolesOrUsersSet, SubstitutedKeywordNameStaysQuoted)
-{
-    const std::string query = "GRANT USAGE ON *.* TO {target:Identifier}";
-
-    ParserQuery parser(query.data() + query.size());
-    ASTPtr ast = parseQuery(parser, query, "", 0, 0, 0);
-    ASSERT_NE(nullptr, ast);
-    EXPECT_EQ("GRANT USAGE ON *.* TO {target:Identifier}", ast->formatWithSecretsOneLine());
-
-    for (const auto & [name, expected] : std::vector<std::pair<String, String>>{
-             {"NONE", "GRANT USAGE ON *.* TO `NONE`"},
-             {"all", "GRANT USAGE ON *.* TO `all`"},
-             {"Except", "GRANT USAGE ON *.* TO `Except`"},
-             {"r1", "GRANT USAGE ON *.* TO r1"}})
-    {
-        ASTPtr substituted = ast->clone();
-        ReplaceQueryParameterVisitor(NameToNameMap{{"target", name}}).visit(substituted);
-        EXPECT_EQ(expected, substituted->formatWithSecretsOneLine()) << "name: " << name;
-    }
-
-    /// With a host, the user name is checked without it, and the whole name is quoted: a bare `NONE` would end the list before `@`.
-    const std::string query_with_host = "GRANT USAGE ON *.* TO {target:Identifier}@localhost";
-    ParserQuery parser_with_host(query_with_host.data() + query_with_host.size());
-    ASTPtr ast_with_host = parseQuery(parser_with_host, query_with_host, "", 0, 0, 0);
-    ASSERT_NE(nullptr, ast_with_host);
-
-    for (const auto & [name, expected] : std::vector<std::pair<String, String>>{
-             {"NONE", "GRANT USAGE ON *.* TO `NONE@localhost`"},
-             {"r1", "GRANT USAGE ON *.* TO r1@'localhost'"}})
-    {
-        ASTPtr substituted = ast_with_host->clone();
-        ReplaceQueryParameterVisitor(NameToNameMap{{"target", name}}).visit(substituted);
-        EXPECT_EQ(expected, substituted->formatWithSecretsOneLine()) << "name: " << name;
-    }
-}
-
-TEST(ParserCreateMaskingPolicyQuery, FormatWithoutRolesKeepsToNone)
-{
-    struct Case
-    {
-        String query;
-        bool attach_mode;
-        String expected;
-    };
-
-    const std::vector<Case> cases = {
-        {"CREATE MASKING POLICY p ON db.t UPDATE email = '***' TO ALL", false, "CREATE MASKING POLICY p ON db.t UPDATE email = '***' TO NONE"},
-        {"ATTACH MASKING POLICY p ON db.t TO ALL", true, "ATTACH MASKING POLICY p ON db.t TO NONE"},
-        {"ALTER MASKING POLICY p ON db.t UPDATE email = '***' TO ALL", false, "ALTER MASKING POLICY p ON db.t UPDATE email = '***'"},
-    };
-
-    for (const auto & test_case : cases)
-    {
-        ParserCreateMaskingPolicy parser;
-        if (test_case.attach_mode)
-            parser.useAttachMode();
-
-        ASTPtr ast = parseQuery(parser, test_case.query, "", 0, 0, 0);
-        ASSERT_NE(nullptr, ast) << "query: " << test_case.query;
-        ast->as<ASTCreateMaskingPolicyQuery &>().roles = nullptr;
-
-        const String formatted = ast->formatWithSecretsOneLine();
-        EXPECT_EQ(test_case.expected, formatted) << "query: " << test_case.query;
-
-        ASTPtr parsed_back = parseQuery(parser, formatted, "", 0, 0, 0);
-        ASSERT_NE(nullptr, parsed_back) << "query: " << formatted;
-        const auto & roles = parsed_back->as<ASTCreateMaskingPolicyQuery &>().roles;
-        if (roles)
-            EXPECT_TRUE(roles->empty()) << "query: " << formatted;
     }
 }
 
@@ -935,11 +854,6 @@ INSTANTIATE_TEST_SUITE_P(ParserAttachMaskingPolicyQuery, ParserTest,
         {
             "ATTACH MASKING POLICY p ON db.t TO ALL",
             "ATTACH MASKING POLICY p ON db.t TO ALL"
-        },
-        {
-            /// A missing `TO` means `ALL`, so an empty set must keep `TO NONE`.
-            "ATTACH MASKING POLICY p ON db.t TO NONE",
-            "ATTACH MASKING POLICY p ON db.t TO NONE"
         }
 })));
 
@@ -953,41 +867,12 @@ INSTANTIATE_TEST_SUITE_P(ParserCreateMaskingPolicyQuery, ParserTest,
             "CREATE MASKING POLICY p ON db.t UPDATE email = '***' TO ALL"
         },
         {
-            "CREATE MASKING POLICY p ON db.t UPDATE email = '***' TO NONE",
-            "CREATE MASKING POLICY p ON db.t UPDATE email = '***' TO NONE"
-        },
-        {
-            "CREATE MASKING POLICY p ON db.t UPDATE email = '***'",
-            "CREATE MASKING POLICY p ON db.t UPDATE email = '***' TO ALL"
-        },
-        {
             "CREATE MASKING POLICY p ON db.t TO ALL",
             nullptr  // missing UPDATE clause
         },
         {
             "ATTACH MASKING POLICY p ON db.t UPDATE email = '***' TO ALL",
             nullptr  // only the loader of the access entities parses ATTACH
-        },
-        {
-            "CREATE MASKING POLICY p ON db.t UPDATE email = '***' TO ALL PRIORITY 5",
-            "CREATE MASKING POLICY p ON db.t UPDATE email = '***' TO ALL PRIORITY 5"
-        },
-        {
-            "CREATE MASKING POLICY p ON db.t UPDATE email = '***' TO ALL PRIORITY 0",
-            "CREATE MASKING POLICY p ON db.t UPDATE email = '***' TO ALL PRIORITY 0"
-        },
-        {
-            /// An explicit `PRIORITY 0` must be kept, so it can be told apart from omitting the clause.
-            "ALTER MASKING POLICY p ON db.t PRIORITY 0",
-            "ALTER MASKING POLICY p ON db.t PRIORITY 0"
-        },
-        {
-            "ALTER MASKING POLICY p ON db.t PRIORITY 5",
-            "ALTER MASKING POLICY p ON db.t PRIORITY 5"
-        },
-        {
-            "ALTER MASKING POLICY p ON db.t",
-            "ALTER MASKING POLICY p ON db.t"
         }
 })));
 
@@ -1045,7 +930,6 @@ TEST(ParserRenameQueryDeathTest, FormatNullToDatabaseAborts)
 }
 #endif
 
-#if USE_PRQL
 static constexpr size_t kDummyMaxQuerySize = 256 * 1024;
 static constexpr size_t kDummyMaxParserDepth = 256;
 static constexpr size_t kDummyMaxParserBacktracks = 1000000;
@@ -1065,7 +949,6 @@ INSTANTIATE_TEST_SUITE_P(
                 "WITH\n    table_0 AS\n    (\n        SELECT\n            country,\n            city,\n            AVG(c + some_derived_value) AS _expr_0,\n            MAX(c + some_derived_value) AS aggr\n        FROM matches\n        WHERE (start_date > toDate('2023-05-30')) AND ((c + some_derived_value) > 0)\n        GROUP BY\n            country,\n            city\n    )\nSELECT\n    country,\n    city,\n    _expr_0,\n    aggr,\n    CONCAT(city, ' in ', country) AS place,\n    LEFT(country, 2) AS country_code\nFROM table_0\nORDER BY\n    aggr ASC,\n    country DESC\nLIMIT 20",
             },
         })));
-#endif
 
 namespace
 {
@@ -1332,7 +1215,7 @@ TEST(RemoveSettingsFromQuery, StripsRepeatedOverrides)
 /// Not every SETTINGS carrier the fuzzer can use lives where a plain `children` walk reaches it, and
 /// some carriers were stripped but never pruned. Two carriers that InterpreterSetQuery::
 /// applySettingsFromQuery reads back onto the query context were missed:
-///   - `ASTBackupQuery::settings` was held outside `children` (and it is not `settings_ast`), so a
+///   - `ASTBackupQuery::settings` is held outside `children` (and outside `settings_ast`), so a
 ///     `BACKUP ... SETTINGS max_execution_time = 0` survived the strip and re-applied the override
 ///     (a strip miss, only reachable with `ast_fuzzer_any_query = 1`).
 ///   - `ASTStorage::settings` is in `children` and was stripped, but had no prune branch, so a
@@ -1352,7 +1235,7 @@ TEST(RemoveSettingsFromQuery, StripsSettingsCarriersOutsideChildrenWalk)
         "max_result_bytes",
     };
 
-    /// BACKUP carrier (strip miss): the cap lives in ASTBackupQuery::settings, not in `settings_ast`.
+    /// BACKUP carrier (strip miss): the cap lives in ASTBackupQuery::settings, outside `children`.
     {
         const String query = "BACKUP TABLE t TO Null SETTINGS max_execution_time = 0";
         ParserQuery parser(query.data() + query.size());
