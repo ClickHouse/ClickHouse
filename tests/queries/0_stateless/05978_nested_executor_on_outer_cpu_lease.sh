@@ -18,6 +18,7 @@ cleanup()
 {
     $CLICKHOUSE_CLIENT -q "KILL QUERY WHERE query_id LIKE '${CLICKHOUSE_DATABASE}_nested_%' FORMAT Null" 2>/dev/null
     $CLICKHOUSE_CLIENT -q "DROP DICTIONARY IF EXISTS d" 2>/dev/null
+    $CLICKHOUSE_CLIENT -q "DROP DICTIONARY IF EXISTS d_distributed" 2>/dev/null
     $CLICKHOUSE_CLIENT -q "DROP WORKLOAD IF EXISTS ${WORKLOAD}" 2>/dev/null
     $CLICKHOUSE_CLIENT -q "DROP RESOURCE IF EXISTS ${RESOURCE}" 2>/dev/null
     $CLICKHOUSE_CLIENT -q "DROP RESOURCE IF EXISTS ${RESOURCE}_worker" 2>/dev/null
@@ -31,6 +32,11 @@ $CLICKHOUSE_CLIENT -m -q "
     CREATE VIEW v AS SELECT number % 10 AS k, sum(cityHash64(number)) AS v FROM numbers(10000000) GROUP BY k;
     CREATE DICTIONARY d (k UInt64, v UInt64) PRIMARY KEY k
         SOURCE(CLICKHOUSE(TABLE 'v' DB '${CLICKHOUSE_DATABASE}')) LAYOUT(DIRECT());
+    -- The same dictionary, its query a distributed plan run by the stateless workers of the test config.
+    -- The GROUP BY limit of the CI profile would keep the plan local.
+    CREATE DICTIONARY d_distributed (k UInt64, v UInt64) PRIMARY KEY k
+        SOURCE(CLICKHOUSE(TABLE 'v' DB '${CLICKHOUSE_DATABASE}')) LAYOUT(DIRECT())
+        SETTINGS(make_distributed_plan = 1, max_rows_to_group_by = 0);
 
     DROP RESOURCE IF EXISTS ${RESOURCE}_worker;
     CREATE OR REPLACE RESOURCE ${RESOURCE} (MASTER THREAD, WORKER THREAD);
@@ -60,6 +66,9 @@ queries()
 
     echo "dictGet on a direct dictionary"
     run "dict_$1" "SELECT countIf(dictGet('d', 'v', number) != 0) FROM numbers(10)" 1
+
+    echo "dictGet on a direct dictionary with a distributed plan"
+    run "dict_distributed_$1" "SELECT countIf(dictGet('d_distributed', 'v', number) != 0) FROM numbers(10)" 1
 }
 
 echo "A lease that can be parked"
