@@ -77,7 +77,6 @@ check subquery 'max_over_time(rate(req{job="api"}[20s])[30s:10s]) / on(job, inst
 check scalar '100 * rate(req{job="api"}[30s]) / on(job, instance) rate(lim[30s])' "$(b '100 * rate(req{job="api"}[30s])') / on(job, instance) $(b 'rate(lim[30s])')"
 check quantile_over_time 'quantile_over_time(0.5, req{job="api"}[30s]) / on(job, instance) quantile_over_time(0.5, lim[30s])' "$(b 'quantile_over_time(0.5, req{job="api"}[30s])') / on(job, instance) $(b 'quantile_over_time(0.5, lim[30s])')"
 check predict_linear 'predict_linear(req{job="api"}[30s], 10) / on(job, instance) predict_linear(lim[30s], 10)' "$(b 'predict_linear(req{job="api"}[30s], 10)') / on(job, instance) $(b 'predict_linear(lim[30s], 10)')"
-check double_exponential_smoothing 'double_exponential_smoothing(req{job="api"}[30s], 0.5, 0.5) / on(job, instance) double_exponential_smoothing(lim[30s], 0.5, 0.5)' "$(b 'double_exponential_smoothing(req{job="api"}[30s], 0.5, 0.5)') / on(job, instance) $(b 'double_exponential_smoothing(lim[30s], 0.5, 0.5)')"
 check integral 'integral(req{job="api"}[30s]) / on(job, instance) integral(lim[30s])' "$(b 'integral(req{job="api"}[30s])') / on(job, instance) $(b 'integral(lim[30s])')"
 check comparison 'req{job="api"} > bool on(job, instance) lim' "$(b 'req{job="api"}') > bool on(job, instance) $(b 'lim')"
 check comparison_several_metrics '({__name__=~"req|opt"} > 0) and on(job, instance) lim{job="api"}' "$(b '{__name__=~"req|opt"} > 0') and on(job, instance) $(b 'lim{job="api"}')"
@@ -124,7 +123,6 @@ echo "-- the selectors read"
 selectors 'rate(lim[30s]) / on(instance) rate(req{instance="i1"}[30s])'
 selectors 'rate(req{instance="i1"}[30s]) / on(instance) rate(lim[30s])'
 selectors 'integral(lim[30s]) / on(instance) integral(req{instance="i1"}[30s])'
-selectors 'double_exponential_smoothing(lim[30s], 0.5, 0.5) / on(instance) double_exponential_smoothing(req{instance="i1"}[30s], 0.5, 0.5)'
 selectors 'req{job="api"} / on(job, instance) lim{instance="i2"}'
 selectors 'req{job="api"} / ignoring(team) lim{team="t1"}'
 selectors 'sum by (job) (rate(req{job="api"}[30s])) / on(job) sum by (job) (rate(lim[30s]))'

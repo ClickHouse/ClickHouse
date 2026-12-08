@@ -24,7 +24,6 @@ subquery	1	2
 scalar	1	2
 quantile_over_time	1	2
 predict_linear	1	2
-double_exponential_smoothing	1	2
 integral	1	2
 comparison	1	2
 comparison_several_metrics	1	3
@@ -56,9 +55,6 @@ rate(req{instance="i1"}[30s]) / on(instance) rate(lim[30s])
 lim
 req i1
 integral(lim[30s]) / on(instance) integral(req{instance="i1"}[30s])
-lim i1
-req i1
-double_exponential_smoothing(lim[30s], 0.5, 0.5) / on(instance) double_exponential_smoothing(req{instance="i1"}[30s], 0.5, 0.5)
 lim i1
 req i1
 req{job="api"} / on(job, instance) lim{instance="i2"}

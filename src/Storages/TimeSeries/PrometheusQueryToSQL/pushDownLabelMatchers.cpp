@@ -7,7 +7,6 @@
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyBinaryOperatorOr.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyBinaryOperatorUnless.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyComparisonOperator.h>
-#include <Storages/TimeSeries/PrometheusQueryToSQL/applyFunctionDoubleExponentialSmoothing.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyFunctionIntegral.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyFunctionOverRange.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyFunctionPredictLinear.h>
@@ -81,10 +80,12 @@ namespace
     }
 
     /// Whether the function gives one result series, with the same labels, for each series of its range vector.
+    /// TODO: `double_exponential_smoothing` is left out: it fails on a wrong factor only when it gets samples, so a matcher
+    /// that filters its series away would hide that error.
     bool isLabelPreservingRangeFunction(std::string_view function_name)
     {
         return isFunctionOverRange(function_name) || isFunctionQuantileOverTime(function_name) || isFunctionPredictLinear(function_name)
-            || isFunctionDoubleExponentialSmoothing(function_name) || isFunctionIntegral(function_name);
+            || isFunctionIntegral(function_name);
     }
 
     /// Returns the argument whose series become the node's result series with the same labels, or nullptr.
