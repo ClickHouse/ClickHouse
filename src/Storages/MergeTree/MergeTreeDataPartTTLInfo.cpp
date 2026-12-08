@@ -24,7 +24,8 @@ void MergeTreeDataPartTTLInfo::update(time_t time)
     if (time && (!min || time < min))
         min = time;
 
-    max = std::max(time, max);
+    if (time && (!max || time > max))
+        max = time;
 }
 
 void MergeTreeDataPartTTLInfo::update(const MergeTreeDataPartTTLInfo & other_info)
@@ -32,7 +33,9 @@ void MergeTreeDataPartTTLInfo::update(const MergeTreeDataPartTTLInfo & other_inf
     if (other_info.min && (!min || other_info.min < min))
         min = other_info.min;
 
-    max = std::max(other_info.max, max);
+    if (other_info.max && (!max || other_info.max > max))
+        max = other_info.max;
+
     if (ttl_finished.has_value())
         ttl_finished = ttl_finished.value() && other_info.finished();
     else
