@@ -123,3 +123,5 @@ read packed by row	40	-0	3
 read packed by row	50	-1.5	4
 read left by row	10	0
 read left by row	20	-0
+read mixed	34	66	100
+read mixed by 7	34	66	100

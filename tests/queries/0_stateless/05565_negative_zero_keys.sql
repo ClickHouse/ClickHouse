@@ -50,7 +50,8 @@ DROP TABLE t_negative_zero_keys;
 -- the table or joining with it must return the stored keys.
 SELECT 'Join engine';
 DROP TABLE IF EXISTS t_nzk_je_l, t_nzk_je_inner, t_nzk_je_left, t_nzk_je_right, t_nzk_je_full, t_nzk_je_any, t_nzk_je_semi, t_nzk_je_anti,
-    t_nzk_je_rsemi, t_nzk_je_f32, t_nzk_je_nullable, t_nzk_je_nulls, t_nzk_je_two, t_nzk_je_nl, t_nzk_je_nfull, t_nzk_je_packed;
+    t_nzk_je_rsemi, t_nzk_je_f32, t_nzk_je_nullable, t_nzk_je_nulls, t_nzk_je_two, t_nzk_je_nl, t_nzk_je_nfull, t_nzk_je_packed,
+    t_nzk_je_mixed;
 
 CREATE TABLE t_nzk_je_l (id UInt8, x Float64) ENGINE = Memory;
 INSERT INTO t_nzk_je_l VALUES (1, -0.), (2, 0.), (3, 7.);
@@ -125,5 +126,11 @@ SELECT 'read packed keys only', toString(y), z FROM t_nzk_je_packed ORDER BY toS
 SELECT 'read packed by row', id, toString(y), z FROM t_nzk_je_packed ORDER BY id SETTINGS max_block_size = 1;
 SELECT 'read left by row', id, toString(y) FROM t_nzk_je_left ORDER BY id SETTINGS max_block_size = 1;
 
+CREATE TABLE t_nzk_je_mixed (y Float64, z UInt32) ENGINE = Join(ALL, LEFT, y, z);
+INSERT INTO t_nzk_je_mixed SELECT if(number % 3 = 0, -0., number), number FROM numbers(100);
+SELECT 'read mixed', countIf(toString(y) = '-0' AND z % 3 = 0), countIf(toString(y) = toString(z)), count() FROM t_nzk_je_mixed;
+SELECT 'read mixed by 7', countIf(toString(y) = '-0' AND z % 3 = 0), countIf(toString(y) = toString(z)), count() FROM t_nzk_je_mixed SETTINGS max_block_size = 7;
+
 DROP TABLE t_nzk_je_l, t_nzk_je_inner, t_nzk_je_left, t_nzk_je_right, t_nzk_je_full, t_nzk_je_any, t_nzk_je_semi, t_nzk_je_anti,
-    t_nzk_je_rsemi, t_nzk_je_f32, t_nzk_je_nullable, t_nzk_je_nulls, t_nzk_je_two, t_nzk_je_nl, t_nzk_je_nfull, t_nzk_je_packed;
+    t_nzk_je_rsemi, t_nzk_je_f32, t_nzk_je_nullable, t_nzk_je_nulls, t_nzk_je_two, t_nzk_je_nl, t_nzk_je_nfull, t_nzk_je_packed,
+    t_nzk_je_mixed;

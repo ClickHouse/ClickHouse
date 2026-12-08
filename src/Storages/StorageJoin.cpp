@@ -17,6 +17,7 @@
 #include <Interpreters/TableJoin.h>
 #include <Interpreters/castColumn.h>
 #include <Common/ServerOwnedMemory.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Common/MemoryTrackerUtils.h>
 #include <Common/CurrentThread.h>
 #include <Common/quoteString.h>
@@ -866,7 +867,7 @@ private:
     /// Indexed by output column position, so the fill loops test a column in constant time.
     std::vector<bool> is_key_column;
     /// (output position, stored position) of each selected float key that the rows also store.
-    std::vector<std::pair<size_t, size_t>> stored_float_keys;
+    VectorWithMemoryTracking<std::pair<size_t, size_t>> stored_float_keys;
     /// The ref word of each output row of the chunk being filled, kept only when `stored_float_keys` is not empty.
     PaddedPODArray<UInt64> row_refs;
 
@@ -908,11 +909,19 @@ private:
     size_t fillColumns(MutableColumns & columns)
     {
         const StoredBlock * const * stored_columns = join->getJoinedData()->stored_columns_index->blocksData();
+        if (stored_float_keys.empty())
+            return readRows<KIND, STRICTNESS, Maps, false>(columns, stored_columns);
 
         row_refs.clear();
-        PaddedPODArray<UInt64> * refs = stored_float_keys.empty() ? nullptr : &row_refs;
+        const size_t rows = readRows<KIND, STRICTNESS, Maps, true>(columns, stored_columns);
+        restoreZeroKeys(columns, stored_columns);
+        return rows;
+    }
 
-        const size_t rows = join->data->tables.front()->readCells<Maps>(
+    template <JoinKind KIND, JoinStrictness STRICTNESS, typename Maps, bool record_refs>
+    size_t readRows(MutableColumns & columns, const StoredBlock * const * stored_columns)
+    {
+        return join->data->tables.front()->readCells<Maps>(
             position,
             max_block_size,
             key_outputs,
@@ -923,35 +932,50 @@ private:
                     throw Exception(ErrorCodes::NOT_IMPLEMENTED, "This JOIN is not implemented yet");
                 /// RIGHT ANTI has a map with one row per key only for `EXCEPT DISTINCT`, never in a `Join` table.
                 else if constexpr (readsAllRowsOfKey(KIND, STRICTNESS) && std::is_same_v<std::decay_t<decltype(mapped)>, RowRefList>)
-                    return fillAll(columns, column_indices, is_key_column, mapped, stored_columns, refs);
+                    return fillAll<record_refs>(columns, column_indices, is_key_column, mapped, stored_columns, row_refs);
                 else
-                    return fillOne(columns, column_indices, is_key_column, mapped, stored_columns, refs);
+                    return fillOne<record_refs>(columns, column_indices, is_key_column, mapped, stored_columns, row_refs);
             });
+    }
 
-        /// Only a zero can differ from the stored value, so a chunk without one keeps the keys of the map.
+    void restoreZeroKeys(MutableColumns & columns, const StoredBlock * const * stored_columns)
+    {
+        /// Only a zero can differ from the stored value, so the zero rows are taken from the stored rows and the rest from the map.
         for (const auto & [output_position, stored_position] : stored_float_keys)
         {
-            if (!hasZero(*columns[output_position]))
+            const IColumn & from_map = *columns[output_position];
+            const auto values = removeNullable(from_map.convertToFullColumnIfLowCardinality());
+            if (values->getNumberOfDefaultRows() == 0)
                 continue;
 
-            auto column = columns[output_position]->cloneEmpty();
-            column->reserve(row_refs.size());
-            for (UInt64 ref_word : row_refs)
-                column->insertFrom(*stored_columns[refWordBlockNo(ref_word)]->columns[stored_position], refWordRowNo(ref_word));
+            const size_t num_rows = from_map.size();
+            chassert(row_refs.size() == num_rows);
+            IColumn::Offsets non_zero_rows;
+            values->getIndicesOfNonDefaultRows(non_zero_rows, 0, num_rows);
+
+            auto column = from_map.cloneEmpty();
+            column->reserve(num_rows);
+            size_t row = 0;
+            size_t next_non_zero = 0;
+            while (row < num_rows)
+            {
+                const size_t run_start = row;
+                for (; next_non_zero < non_zero_rows.size() && non_zero_rows[next_non_zero] == row; ++next_non_zero)
+                    ++row;
+                if (row > run_start)
+                    column->insertRangeFrom(from_map, run_start, row - run_start);
+
+                const size_t zeros_end = next_non_zero < non_zero_rows.size() ? non_zero_rows[next_non_zero] : num_rows;
+                for (; row < zeros_end; ++row)
+                    column->insertFrom(*stored_columns[refWordBlockNo(row_refs[row])]->columns[stored_position], refWordRowNo(row_refs[row]));
+            }
             columns[output_position] = std::move(column);
         }
-
-        return rows;
     }
 
-    static bool hasZero(const IColumn & column)
-    {
-        return removeNullable(column.convertToFullColumnIfLowCardinality())->getNumberOfDefaultRows() != 0;
-    }
-
-    template <typename Mapped>
+    template <bool record_refs, typename Mapped>
     static size_t fillOne(MutableColumns & columns, const ColumnNumbers & column_indices, const std::vector<bool> & is_key_column,
-                          const Mapped & mapped, const StoredBlock * const * stored_columns, PaddedPODArray<UInt64> * row_refs)
+                          const Mapped & mapped, const StoredBlock * const * stored_columns, PaddedPODArray<UInt64> & row_refs)
     {
         /// The mapped value of MapsOne is a single encoded ref; the mapped value of MapsAll
         /// (RightAny under preferUseMapsAll) is a tagged ref list whose first element is taken.
@@ -960,14 +984,14 @@ private:
         for (size_t j = 0; j < columns.size(); ++j)
             if (!is_key_column[j])
                 columns[j]->insertFrom(*block->columns[column_indices[j]], refWordRowNo(ref_word));
-        if (row_refs)
-            row_refs->push_back(ref_word);
+        if constexpr (record_refs)
+            row_refs.push_back(ref_word);
         return 1;
     }
 
-    template <typename Mapped>
+    template <bool record_refs, typename Mapped>
     static size_t fillAll(MutableColumns & columns, const ColumnNumbers & column_indices, const std::vector<bool> & is_key_column,
-                          const Mapped & mapped, const StoredBlock * const * stored_columns, PaddedPODArray<UInt64> * row_refs)
+                          const Mapped & mapped, const StoredBlock * const * stored_columns, PaddedPODArray<UInt64> & row_refs)
     {
         size_t rows_added = 0;
         for (auto ref_it = mapped.begin(); ref_it.ok(); ++ref_it)
@@ -977,8 +1001,8 @@ private:
             for (size_t j = 0; j < columns.size(); ++j)
                 if (!is_key_column[j])
                     columns[j]->insertFrom(*block->columns[column_indices[j]], refWordRowNo(ref_word));
-            if (row_refs)
-                row_refs->push_back(ref_word);
+            if constexpr (record_refs)
+                row_refs.push_back(ref_word);
             ++rows_added;
         }
         return rows_added;
