@@ -32,7 +32,7 @@ SYSTEM FLUSH LOGS query_log;
 
 SELECT log_comment, ProfileEvents['SelectedMarks']
 FROM system.query_log
-WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment LIKE '06057_%'
+WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment IN ('06057_no_seek', '06057_seek')
 ORDER BY log_comment;
 
 DROP TABLE t_skip_index_inexact_ranges_gap;
