@@ -1,9 +1,16 @@
 #include <algorithm>
 #include <array>
+#include <chrono>
+#include <iterator>
+#include <map>
+#include <optional>
 #include <ranges>
 #include <utility>
+#if !defined(CLICKHOUSE_PARSER_MINIMAL_BUILD)
+#include <Common/CurrentThread.h>
+#endif
 #include <Common/ErrorCodes.h>
-#include <Common/ErrorCodesList.h>
+#include <Common/Exception.h>
 
 /** Previously, these constants were located in one enum.
   * But in this case there is a problem: when you add a new constant, you need to recompile
@@ -22,9 +29,6 @@
   * belong to several components duplicated under different names, and makes one block overflow into another.
   * A new error code should simply take the next free value.
   */
-
-/// Compiled without LTO in ThinLTO builds (see src/CMakeLists.txt): keep this file to the list of error codes and its
-/// data; the code is in ErrorCodesRegistry.cpp.
 
 #define APPLY_FOR_BUILTIN_ERROR_CODES(M) \
     M(0, OK) \
@@ -676,9 +680,6 @@
     M(783, SSH_AGENT_ERROR) \
     M(784, OBJECT_STORAGE_QUEUE_POST_PROCESSING_FAILED) \
     M(785, NOTHING_TO_KILL) \
-    M(786, BAD_FUNCTION_SIGNATURE) \
-    M(787, UNKNOWN_DISTRIBUTED_ASYNC_INSERT_FORMAT_VERSION) \
-    M(788, CANNOT_CONNECT_PULSAR) \
 \
     M(900, DISTRIBUTED_CACHE_ERROR) \
     M(901, CANNOT_USE_DISTRIBUTED_CACHE) \
@@ -688,7 +689,6 @@
     M(905, DISTRIBUTED_CACHE_SERVER_IN_BACKOFF) \
     M(906, AST_FUZZER_ORACLE_MISMATCH) \
     M(907, DISTRIBUTED_CACHE_UNEXPECTED_SERVER_CERTIFICATE) \
-    M(908, DISTRIBUTED_CACHE_SERVER_SLOW_DOWN) \
 \
     M(999, KEEPER_EXCEPTION) \
     M(1000, POCO_EXCEPTION) \
@@ -716,11 +716,6 @@
     M(1022, SEMI_ANTI_JOIN_COLUMN_ACCESS_DENIED) \
     M(1023, XGBOOST_ERROR) \
     M(1024, BUZZHOUSE_ORACLE) \
-    M(1025, GPU_ERROR) \
-    M(1026, ICEBERG_CATALOG_CONCURRENT_UPDATE) \
-    M(1027, AMBER_ERROR) \
-    M(1028, ICEBERG_COMMIT_REJECTED) \
-    M(1029, ICEBERG_COMMIT_STATE_UNKNOWN) \
     /* Error codes do not have to be contiguous, they only have to be unique - this is checked by a `static_assert` below. */
 
 #ifdef APPLY_FOR_EXTERNAL_ERROR_CODES
@@ -738,6 +733,8 @@ namespace ErrorCodes
 APPLY_FOR_ERROR_CODES(M)
 #undef M
 
+ErrorValues values;
+
 namespace
 {
 
@@ -751,27 +748,27 @@ constexpr size_t COUNT = []
 }();
 
 /// Error codes in the order of their declaration.
-constexpr std::array<ErrorCode, COUNT> declared_codes{
+constexpr std::array<ErrorCode, COUNT> codes{
 #define M(VALUE, NAME) VALUE,
     APPLY_FOR_ERROR_CODES(M)
 #undef M
 };
 
-/** The name of every declared error code, `declared_names[i]` being the name of `declared_codes[i]`.
+/** The name of every declared error code, `names[i]` being the name of `codes[i]`.
   * Unlike the error counters, the names are also needed by a standalone build of the parser.
   */
-constexpr std::array<std::string_view, COUNT> declared_names{
+constexpr std::array<std::string_view, COUNT> names{
 #define M(VALUE, NAME) std::string_view{#NAME},
     APPLY_FOR_ERROR_CODES(M)
 #undef M
 };
 
-/// Pairs of (error code, its position in `declared_codes` and `declared_names`), sorted by the error code, to look codes up.
+/// Pairs of (error code, its position in `codes` and `names`), sorted by the error code, to look codes up.
 constexpr auto sorted_codes = []
 {
     std::array<std::pair<ErrorCode, size_t>, COUNT> result{};
     for (size_t i = 0; i < COUNT; ++i)
-        result[i] = {declared_codes[i], i};
+        result[i] = {codes[i], i};
     std::ranges::sort(result);
     return result;
 }();
@@ -780,28 +777,171 @@ static_assert(
     std::ranges::adjacent_find(sorted_codes, {}, &std::pair<ErrorCode, size_t>::first) == sorted_codes.end(), "Error codes must be unique");
 static_assert(sorted_codes.front().first >= 0, "Error codes must be non-negative");
 
-}
+/// The largest declared error code. Everything outside of [0, LAST] is accounted under it.
+constexpr ErrorCode LAST = sorted_codes.back().first;
 
-namespace List
+/// The position of `error_code` in `codes` and `names`, if it is declared.
+std::optional<size_t> findIndex(ErrorCode error_code)
 {
+    const auto it = std::ranges::lower_bound(sorted_codes, error_code, {}, &std::pair<ErrorCode, size_t>::first);
+    if (it == sorted_codes.end() || it->first != error_code)
+        return {};
+    return it->second;
+}
 
-std::span<const ErrorCode> codes()
+/** The counters of all error codes.
+  *
+  * The declared error codes are not dense - there are large gaps between them - so a counter is kept only for a code
+  * that actually exists, instead of an `ErrorPairHolder` per every value in the range. Custom error codes (see the
+  * setting `allow_custom_error_code_in_throwif`) have no name and are not declared; they used to occupy a slot in the
+  * dense array and are still counted separately, but their counters are allocated lazily, on the first occurrence.
+  */
+class ErrorRegistry
 {
-    return declared_codes;
+public:
+    static ErrorRegistry & get()
+    {
+        /// Intentionally leaked: an error can be reported at any point of the shutdown, after the destructors
+        /// of the objects with static storage duration have run.
+        static ErrorRegistry & registry = *new ErrorRegistry;
+        return registry;
+    }
+
+    ErrorPairHolder & operator[]([[maybe_unused]] ErrorCode error_code)
+    {
+#if defined(CLICKHOUSE_PARSER_MINIMAL_BUILD)
+        /** A standalone build of the parser needs the names of error codes only, and never counts errors,
+          * so it does not pay for the counters of the whole table.
+          */
+        static ErrorPairHolder stub;
+        return stub;
+#else
+        if (const auto index = findIndex(error_code))
+            return holders[*index];
+
+        if (error_code >= 0 && error_code < LAST)
+            return custom(error_code);
+
+        /// For everything outside of the range of declared error codes, use the last one.
+        return holders[sorted_codes.back().second];
+#endif
+    }
+
+    /// All error codes that have a counter: the declared ones plus the custom ones seen so far, in ascending order.
+    std::vector<ErrorCode> getCodes() const
+    {
+        std::vector<ErrorCode> result;
+        result.reserve(COUNT);
+        for (const auto & [error_code, _] : sorted_codes)
+            result.push_back(error_code);
+
+#if !defined(CLICKHOUSE_PARSER_MINIMAL_BUILD)
+        {
+            std::lock_guard lock(custom_mutex);
+            for (const auto & [error_code, _] : custom_holders)
+                result.push_back(error_code);
+        }
+        std::ranges::sort(result);
+#endif
+
+        return result;
+    }
+
+private:
+#if !defined(CLICKHOUSE_PARSER_MINIMAL_BUILD)
+    /// The counter of a custom error code, created on the first occurrence of that code.
+    ErrorPairHolder & custom(ErrorCode error_code)
+    {
+        std::lock_guard lock(custom_mutex);
+        /// Entries are never removed and `std::map` keeps them in place, so the reference stays valid.
+        return custom_holders.try_emplace(error_code).first->second;
+    }
+
+    /** One `ErrorPairHolder` per declared error code, each holding two `Error` structs - the last message,
+      * format string, query id and captured stack trace, local and remote - plus a mutex.
+      */
+    std::array<ErrorPairHolder, COUNT> holders{};
+
+    std::map<ErrorCode, ErrorPairHolder> custom_holders TSA_GUARDED_BY(custom_mutex);
+    mutable std::mutex custom_mutex;
+#endif
+};
+
 }
 
-std::span<const std::string_view> names()
+ErrorPairHolder & ErrorValues::operator[](ErrorCode error_code)
 {
-    return declared_names;
+    return ErrorRegistry::get()[error_code];
 }
 
-std::span<const std::pair<ErrorCode, size_t>> sortedCodes()
+std::string_view getName(ErrorCode error_code)
 {
-    return sorted_codes;
+    if (const auto index = findIndex(error_code))
+        return names[*index];
+    return {};
 }
 
+ErrorCode getErrorCodeByName(std::string_view error_name)
+{
+    const auto it = std::ranges::find(names, error_name);
+    if (it == names.end())
+        throw Exception(NO_SUCH_ERROR_CODE, "No error code with name: '{}'", error_name);
+    return codes[static_cast<size_t>(std::distance(names.begin(), it))];
 }
 
+std::vector<ErrorCode> getCodes()
+{
+    return ErrorRegistry::get().getCodes();
+}
+
+size_t
+increment(ErrorCode error_code, bool remote, const std::string & message, const std::string & format_string, const FramePointers & trace)
+{
+    return values[error_code].increment(remote, message, format_string, trace);
+}
+
+void extendedMessage(ErrorCode error_code, bool remote, size_t error_index, const std::string & message)
+{
+    values[error_code].extendedMessage(remote, error_index, message);
+}
+
+size_t ErrorPairHolder::increment(bool remote, const std::string & message, const std::string & format_string, const FramePointers & trace)
+{
+    size_t error_index = 0;
+#if !defined(CLICKHOUSE_PARSER_MINIMAL_BUILD)
+    const auto now = std::chrono::system_clock::now();
+
+    std::lock_guard lock(mutex);
+    auto & error = remote ? value.remote : value.local;
+
+    error_index = error.count++;
+    error.message = message;
+    error.format_string = format_string;
+    error.trace = trace;
+    error.error_time_ms = std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count();
+    error.query_id = CurrentThread::getQueryId();
+#endif
+
+    return error_index;
+}
+
+void ErrorPairHolder::extendedMessage(bool remote, size_t error_index, const std::string & new_message)
+{
+#if !defined(CLICKHOUSE_PARSER_MINIMAL_BUILD)
+    std::lock_guard lock(mutex);
+    auto & error = remote ? value.remote : value.local;
+
+    /// This function is supposed to extend the current message.
+    if ((error.count == error_index + 1) && new_message.starts_with(error.message))
+        error.message = new_message;
+#endif
+}
+
+ErrorPair ErrorPairHolder::get()
+{
+    std::lock_guard lock(mutex);
+    return value;
+}
 }
 
 }
