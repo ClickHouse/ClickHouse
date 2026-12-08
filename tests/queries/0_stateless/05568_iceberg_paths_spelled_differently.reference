@@ -7,8 +7,9 @@ file:/ location
 2
 3
 relative location, manifest list outside the table directory
-Cannot open file /b/warehouse/db/t/metadata/
-FILE_DOESNT_EXIST
+1
+2
+3
 a path in another storage
 error
 position deletes of one data file in the default file system

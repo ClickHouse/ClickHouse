@@ -373,6 +373,15 @@ def _rewrite_paths_to_local_uri(started_cluster, table_name, authority, deletes_
 
     assert relocated, f"Nothing to relocate for {table_name}"
 
+    # The table is read from S3, so its `location` names it there; a local `location` would make the local paths its own.
+    for metadata_json in find_files(metadata_dir, ".metadata.json"):
+        with open(metadata_json) as f:
+            metadata = json.load(f)
+        metadata["location"] = get_absolute_path("s3", started_cluster, base_path)
+        with open(metadata_json, "w") as f:
+            json.dump(metadata, f)
+        started_cluster.default_s3_uploader.upload_file(metadata_json, f"{base_path}/{os.path.relpath(metadata_json, host_path)}")
+
     if target_dir:
         started_cluster.instances["node1"].exec_in_container(["mkdir", "-p", target_dir])
 

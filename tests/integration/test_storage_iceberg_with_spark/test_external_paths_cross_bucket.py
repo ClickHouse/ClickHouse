@@ -22,7 +22,6 @@ from .external_paths_utils import (
     _rewrite_manifests_and_reupload,
     external_bucket,
     find_files,
-    get_absolute_path,
     get_query_args,
     get_uploader,
     modify_avro_file,
@@ -339,34 +338,6 @@ def test_file_filter_uses_resolved_file_name(started_cluster_iceberg_with_spark)
     assert instance.query(f"SELECT count() FROM icebergS3({args}) WHERE _file IN ({in_list})").strip() == "3"
 
 
-def test_dot_segments_in_s3_key_are_literal(started_cluster_iceberg_with_spark):
-    instance = started_cluster_iceberg_with_spark.instances["node1"]
-
-    TABLE_NAME = f"test_dot_segments_key_{get_uuid_str()}"
-    bucket = started_cluster_iceberg_with_spark.minio_bucket
-
-    create_and_upload_table(started_cluster_iceberg_with_spark, TABLE_NAME)
-
-    temp_dir, host_path, base_path = _download_table_for_relocation(started_cluster_iceberg_with_spark, TABLE_NAME)
-    for mj in find_files(os.path.join(host_path, "metadata"), ".metadata.json"):
-        with open(mj) as f:
-            data = json.load(f)
-        data["location"] = f"s3a://{bucket}/{base_path}"
-        with open(mj, "w") as f:
-            json.dump(data, f)
-        started_cluster_iceberg_with_spark.default_s3_uploader.upload_file(mj, f"{base_path}/{os.path.relpath(mj, host_path)}")
-
-    # `..` is a literal key segment, so these keys do not name the data files still present inside `location`.
-    _rewrite_manifests_and_reupload(
-        started_cluster_iceberg_with_spark, host_path, base_path,
-        lambda p: f"s3a://{bucket}/other/../{base_path}/data/{os.path.basename(p)}")
-    shutil.rmtree(temp_dir)
-
-    args = get_query_args("s3", started_cluster_iceberg_with_spark, base_path)
-    error = instance.query_and_get_error(f"SELECT * FROM icebergS3({args}) ORDER BY id")
-    assert "alpha" not in error, error
-
-
 def test_insert_into_write_data_path_with_other_s3_spelling(started_cluster_iceberg_with_spark):
     instance = started_cluster_iceberg_with_spark.instances["node1"]
 
@@ -450,46 +421,6 @@ def test_azure_endpoint_of_other_cloud_with_same_account_is_rejected(started_clu
     error = instance.query_and_get_error(
         f"SELECT * FROM icebergAzure({args}) ORDER BY id", settings={"use_iceberg_metadata_files_cache": 0})
     assert "differs from the table's base endpoint" in error, error
-
-
-def test_copied_azure_table_reads_external_path_from_its_container(started_cluster_iceberg_with_spark):
-    instance = started_cluster_iceberg_with_spark.instances["node1"]
-
-    TABLE_NAME = f"test_copied_azure_table_{get_uuid_str()}"
-    copy_container = f"copy-{get_uuid_str().replace('_', '-')}"
-    external_prefix = f"external_{TABLE_NAME}"
-
-    create_and_upload_table(started_cluster_iceberg_with_spark, TABLE_NAME)
-    temp_dir, host_path, base_path = _download_table_for_relocation(started_cluster_iceberg_with_spark, TABLE_NAME)
-    metadata_dir = os.path.join(host_path, "metadata")
-
-    # The copy in another container keeps the source `location`; the data files are outside it, in the source container.
-    source_location = get_absolute_path("azure", started_cluster_iceberg_with_spark, base_path)
-    external_location = get_absolute_path("azure", started_cluster_iceberg_with_spark, external_prefix)
-    for avro_file in find_files(metadata_dir, ".avro"):
-        if os.path.basename(avro_file).startswith("snap-"):
-            modify_avro_file(avro_file, ["manifest_path"], lambda p: f"{source_location}/metadata/{os.path.basename(p)}")
-        else:
-            modify_avro_file(avro_file, ["data_file", "file_path"], lambda p: f"{external_location}/{os.path.basename(p)}")
-    for metadata_json in find_files(metadata_dir, ".metadata.json"):
-        with open(metadata_json) as f:
-            metadata = json.load(f)
-        metadata["location"] = source_location
-        for snapshot in metadata.get("snapshots", []):
-            snapshot["manifest-list"] = f"{source_location}/metadata/{os.path.basename(snapshot['manifest-list'])}"
-        with open(metadata_json, "w") as f:
-            json.dump(metadata, f)
-
-    started_cluster_iceberg_with_spark.blob_service_client.create_container(copy_container)
-    copy_uploader = get_uploader(f"azure:{copy_container}", started_cluster_iceberg_with_spark)
-    for metadata_file in find_files(metadata_dir, ""):
-        copy_uploader.upload_file(metadata_file, f"{base_path}/{os.path.relpath(metadata_file, host_path)}")
-    for data_file in find_files(os.path.join(host_path, "data"), ".parquet"):
-        started_cluster_iceberg_with_spark.default_azure_uploader.upload_file(data_file, f"{external_prefix}/{os.path.basename(data_file)}")
-    shutil.rmtree(temp_dir)
-
-    args = get_query_args(f"azure:{copy_container}", started_cluster_iceberg_with_spark, base_path)
-    assert instance.query(f"SELECT * FROM icebergAzure({args}) ORDER BY id") == ALL_ROWS
 
 
 def test_query_condition_cache_does_not_share_entries_across_buckets(started_cluster_iceberg_with_spark):

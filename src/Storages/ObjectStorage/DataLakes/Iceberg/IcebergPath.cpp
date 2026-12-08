@@ -68,7 +68,8 @@ std::string_view componentOf(std::string_view path, std::pair<size_t, size_t> co
     return path.substr(component.first, component.second - component.first);
 }
 
-IcebergPathResolver::ParsedPath parsePath(std::string_view path, bool is_filesystem)
+/// The storage space of `path` and where its components start, without splitting them.
+IcebergPathResolver::ParsedPath parseSpace(std::string_view path)
 {
     IcebergPathResolver::ParsedPath parsed;
     size_t pos = 0;
@@ -79,7 +80,13 @@ IcebergPathResolver::ParsedPath parsePath(std::string_view path, bool is_filesys
         pos = scheme_length + 1;
         if (scheme == "file")
         {
-            /// `file:/x`, `file://x` and `file:///x` all name `/x`.
+            /// `file:/x`, `file://x`, `file:///x` and `file://localhost/x` all name `/x`.
+            if (path.substr(pos).starts_with("//"))
+            {
+                size_t authority_end = std::min(path.find('/', pos + 2), path.size());
+                if (Poco::toLower(String(path.substr(pos + 2, authority_end - pos - 2))) == "localhost")
+                    pos = authority_end;
+            }
             while (pos < path.size() && path[pos] == '/')
                 ++pos;
         }
@@ -103,7 +110,13 @@ IcebergPathResolver::ParsedPath parsePath(std::string_view path, bool is_filesys
         pos = 1;
     }
     parsed.path_begin = pos;
-    parsed.components = splitComponents(path, pos, is_filesystem);
+    return parsed;
+}
+
+IcebergPathResolver::ParsedPath parsePath(std::string_view path, bool is_filesystem)
+{
+    auto parsed = parseSpace(path);
+    parsed.components = splitComponents(path, parsed.path_begin, is_filesystem);
     return parsed;
 }
 
@@ -223,6 +236,19 @@ String IcebergPathResolver::parseNamespace(std::string_view path)
     if (auto qualified = trySplitFullyQualifiedObjectPath(path))
         return String(qualified->object_namespace);
     return {};
+}
+
+bool IcebergPathResolver::mapsIntoStorage(std::string_view table_location, std::string_view path)
+{
+    if (!hasIcebergURIScheme(path))
+        return true;
+    const auto location = parseSpace(table_location);
+    const auto parsed_path = parseSpace(path);
+    if (isSameSpace(location, parsed_path))
+        return true;
+    /// A `location` without a scheme is in the default file system of its writer: a local one, which `isSameSpace` covers, or HDFS.
+    /// Object storages and other schemes are always spelled with their scheme.
+    return !location.has_scheme && parsed_path.family == magic_enum::enum_name(DataLake::StorageType::HDFS);
 }
 
 bool IcebergPathResolver::isInForeignNamespace(const String & raw_path) const

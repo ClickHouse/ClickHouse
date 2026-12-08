@@ -546,7 +546,68 @@ static std::optional<std::pair<DB::ObjectStoragePtr, std::string>> tryResolveObj
         return boost::replace_all_copy(uri, "%", "%25");
     };
 
-    /// The base storage resolves a scheme-less path, which may name a key outside the table directory.
+    SchemeAuthorityKey table_location_decomposed{table_location};
+    SchemeAuthorityKey target_decomposed{path};
+
+    const std::string base_scheme_normalized = normalizeScheme(table_location_decomposed.scheme);
+    const std::string target_scheme_normalized = normalizeScheme(target_decomposed.scheme);
+
+    /// Runs before any diagnostic that names the external path, host or object version.
+    auto check_access = [&]
+    {
+        if (!check_not_background())
+            return;
+
+        const auto source = sourceForScheme(target_scheme_normalized);
+        if (!source)
+        {
+            if (access_check)
+                return;
+            throw DB::Exception(
+                DB::ErrorCodes::BAD_ARGUMENTS, "Unsupported storage scheme '{}' in path '{}'", target_scheme_normalized, path);
+        }
+
+        if (target_scheme_normalized == "file")
+            check_grant(*source, local_path_for_grant_check(target_decomposed.key));
+        else
+            check_grant(*source, object_uri_for_grant_check(path, target_decomposed.key));
+    };
+
+    /// Whether `path` names the object `key` of the base storage, so that the grant is checked on the path as it is spelled.
+    auto path_names_base_object = [&]([[maybe_unused]] const std::string & key)
+    {
+        const auto base_type = base_storage->getType();
+#if USE_AWS_S3
+        if (base_type == ObjectStorageType::S3
+            && (target_scheme_normalized == "s3" || target_scheme_normalized == "https" || target_scheme_normalized == "http"))
+        {
+            const auto s3_uri = parseMetadataS3URI(path, target_decomposed);
+            return s3_uri.bucket == base_storage->getObjectsNamespace() && s3_uri.key == key;
+        }
+#endif
+#if USE_AZURE_BLOB_STORAGE
+        if (base_type == ObjectStorageType::Azure && target_scheme_normalized == "abfs")
+        {
+            auto azure_storage = std::dynamic_pointer_cast<AzureObjectStorage>(base_storage);
+            const auto [container_name, account_name] = splitAbfsAuthority(target_decomposed.authority);
+            return azure_storage && container_name == base_storage->getObjectsNamespace()
+                && Poco::toLower(account_name) == azureAccountFromServiceUrl(azure_storage->getConnectionParameters().getConnectionURL())
+                && target_decomposed.key == key;
+        }
+#endif
+        /// `HDFSObjectStorage` resolves a relative key against the user's home directory, so only an absolute key names the path.
+        if (base_type == ObjectStorageType::HDFS && target_scheme_normalized == "hdfs")
+        {
+            const std::string base_url = base_storage->getDescription();
+            std::string base_endpoint = base_url;
+            if (auto pos = base_url.find('/', base_url.find("//") + 2); pos != std::string::npos)
+                base_endpoint = base_url.substr(0, pos);
+            return base_endpoint == "hdfs://" + target_decomposed.authority && key == "/" + target_decomposed.key;
+        }
+        return false;
+    };
+
+    /// The base storage may resolve a path to a key outside the table directory.
     auto check_base_storage_access = [&](const std::string & key)
     {
         if (for_storage_identity)
@@ -558,6 +619,12 @@ static std::optional<std::pair<DB::ObjectStoragePtr, std::string>> tryResolveObj
         if (is_in_table_directory || !check_not_background())
             return;
 
+        if (path_names_base_object(key))
+        {
+            check_access();
+            return;
+        }
+
         switch (base_storage->getType())
         {
             case ObjectStorageType::S3:
@@ -567,10 +634,13 @@ static std::optional<std::pair<DB::ObjectStoragePtr, std::string>> tryResolveObj
                 return;
             /// A relative key is opened below the key prefix, not the working directory.
             case ObjectStorageType::Local:
-                check_grant(
-                    AccessTypeObjects::Source::FILE,
-                    local_path_for_grant_check((std::filesystem::path(base_storage->getCommonKeyPrefix()) / key).string()));
+            {
+                const auto local_path = (std::filesystem::path(base_storage->getCommonKeyPrefix()) / key).string();
+                check_grant(AccessTypeObjects::Source::FILE, local_path_for_grant_check(local_path));
+                if (!access_check)
+                    check_local_path_inside_user_files(local_path);
                 return;
+            }
             /// These keys have no URI spelling that grants are written for, so only an unfiltered grant allows them.
             case ObjectStorageType::Azure:
                 check_grant(AccessTypeObjects::Source::AZURE, "");
@@ -600,23 +670,8 @@ static std::optional<std::pair<DB::ObjectStoragePtr, std::string>> tryResolveObj
             base_storage->getName());
     };
 
-    /// The path resolver resolves a path spelled under `location` literally, or a scheme-less path, in the base storage.
-    auto resolve_in_base_storage = [&]() -> std::optional<std::pair<DB::ObjectStoragePtr, std::string>>
-    {
-        if (for_storage_identity)
-        {
-            auto key = path_resolver->tryResolve(Iceberg::IcebergPathFromMetadata::deserialize(path));
-            if (!key)
-                return std::nullopt;
-            return std::make_pair(base_storage, std::move(*key));
-        }
-        if (path_resolver)
-            check_base_storage_access(path_resolver->resolve(Iceberg::IcebergPathFromMetadata::deserialize(path)));
-        return std::nullopt;
-    };
-
-    /// A path inside `location` is re-rooted at the queried table directory by its part below `location`,
-    /// which was found in the parsed path, as the path may spell `location` differently.
+    /// A path inside `location` that the path resolver does not find in the parsed path, because it spells `location`
+    /// otherwise, is re-rooted at the queried table directory by its part below `location`.
     auto re_root_in_base_storage = [&](const std::string & suffix) -> std::optional<std::pair<DB::ObjectStoragePtr, std::string>>
     {
         if (!path_resolver)
@@ -630,73 +685,6 @@ static std::optional<std::pair<DB::ObjectStoragePtr, std::string>> tryResolveObj
         return std::make_pair(base_storage, std::move(key));
     };
 
-    /// A local path spelled literally below a local `location` is re-rooted as the parsing below would re-root it,
-    /// without parsing either, which is costly per file. Both are required to be spelled without `.`, `..` or empty segments,
-    /// so that they are lexically normal and the parsing would find the same suffix; other spellings are parsed.
-    if (base_storage->getType() == ObjectStorageType::Local)
-    {
-        std::string_view location_key = table_location;
-        if (location_key.starts_with("file:///"))
-            location_key.remove_prefix(7);
-        else if (location_key.starts_with("file:/") && !location_key.starts_with("file://"))
-            location_key.remove_prefix(5);
-
-        if (location_key.starts_with('/') && !keyHasDotOrEmptySegments(location_key.substr(1)))
-        {
-            if (auto suffix = keySuffixBelow(table_location, path); suffix && !suffix->empty() && !keyHasDotOrEmptySegments(*suffix))
-                return re_root_in_base_storage(*suffix);
-        }
-    }
-
-    SchemeAuthorityKey table_location_decomposed{table_location};
-    SchemeAuthorityKey target_decomposed{path};
-
-    /// A scheme-less absolute `location` of a local table names the same directory as `file:` spells it.
-    if (table_location_decomposed.scheme.empty() && table_location_decomposed.key.starts_with('/')
-        && base_storage->getType() == ObjectStorageType::Local)
-        table_location_decomposed.scheme = "file";
-
-    if (target_decomposed.scheme.empty())
-    {
-        const bool base_is_local = base_storage->getType() == ObjectStorageType::Local;
-
-        if (!target_decomposed.key.starts_with('/') || !base_is_local)
-            return resolve_in_base_storage();
-
-        if (auto suffix = keySuffixInsidePrefix(table_location_decomposed.key, target_decomposed.key, /*is_filesystem_path*/ true))
-            return re_root_in_base_storage(*suffix);
-
-        target_decomposed.scheme = "file";
-    }
-
-    const std::string base_scheme_normalized = normalizeScheme(table_location_decomposed.scheme);
-    const std::string target_scheme_normalized = normalizeScheme(target_decomposed.scheme);
-
-    /// RFC 8089 treats `localhost` as an empty authority.
-    if (base_scheme_normalized == "file" && Poco::toLower(table_location_decomposed.authority) == "localhost")
-        table_location_decomposed.authority.clear();
-
-    /// Runs before any diagnostic that names the external path, host or object version.
-    auto check_access = [&]
-    {
-        if (!check_not_background())
-            return;
-
-        const auto source = sourceForScheme(target_scheme_normalized);
-        if (!source)
-        {
-            if (access_check)
-                return;
-            throw DB::Exception(
-                DB::ErrorCodes::BAD_ARGUMENTS, "Unsupported storage scheme '{}' in path '{}'", target_scheme_normalized, path);
-        }
-
-        if (target_scheme_normalized == "file")
-            check_grant(*source, local_path_for_grant_check(target_decomposed.key));
-        else
-            check_grant(*source, object_uri_for_grant_check(path, target_decomposed.key));
-    };
-
     if (target_scheme_normalized == "file")
     {
         std::string remote_authority;
@@ -704,11 +692,13 @@ static std::optional<std::pair<DB::ObjectStoragePtr, std::string>> tryResolveObj
             remote_authority = target_decomposed.authority;
         target_decomposed.authority.clear();
 
-        if (!remote_authority.empty() && !access_check)
+        if (!remote_authority.empty())
         {
             if (for_storage_identity)
                 return std::nullopt;
             check_access();
+            if (access_check != nullptr)
+                return std::nullopt;
             throw DB::Exception(
                 DB::ErrorCodes::BAD_ARGUMENTS,
                 "File URI '{}' refers to host '{}', but `file://` paths are always read from the local "
@@ -716,15 +706,49 @@ static std::optional<std::pair<DB::ObjectStoragePtr, std::string>> tryResolveObj
                 maskCredentialsInURI(path),
                 remote_authority);
         }
+    }
 
-        /// Re-rooted at the queried table directory, where the base storage validates the translated path.
-        /// A `..` segment or a symlink may leave the queried directory after re-rooting, so access is checked on the re-rooted key.
-        if (base_scheme_normalized == "file" && table_location_decomposed.authority == target_decomposed.authority)
+#if USE_AWS_S3
+    /// Storages are shared per bucket and read the latest object version, so a pinned version cannot be honored.
+    /// A version is given in the query of a URI, so a path without `?` is not parsed, which is costly per file.
+    if ((target_scheme_normalized == "s3" || target_scheme_normalized == "https" || target_scheme_normalized == "http")
+        && path.contains('?') && !access_check)
+    {
+        if (!parseMetadataS3URI(path, target_decomposed).version_id.empty())
         {
-            if (auto suffix = keySuffixInsidePrefix(table_location_decomposed.key, target_decomposed.key, /*is_filesystem_path*/ true))
-                return re_root_in_base_storage(*suffix);
+            if (for_storage_identity)
+                return std::nullopt;
+            check_access();
+            throw DB::Exception(
+                DB::ErrorCodes::NOT_IMPLEMENTED,
+                "Iceberg metadata references a specific version of S3 object '{}', reading S3 object versions is not supported",
+                maskCredentialsInURI(path));
+        }
+    }
+#endif
+
+    /// A path in the space of `location` names the file of the base storage at the same place relative to the table directory,
+    /// see `IcebergPathResolver::resolve`. This keeps the files of a table copied without rewriting its metadata in the copy.
+    if (Iceberg::IcebergPathResolver::mapsIntoStorage(table_location, path))
+    {
+        /// The caller resolves such a path in the base storage.
+        if (!path_resolver)
+            return std::nullopt;
+
+        const auto metadata_path = Iceberg::IcebergPathFromMetadata::deserialize(path);
+        if (for_storage_identity)
+        {
+            auto key = path_resolver->tryResolve(metadata_path);
+            if (!key)
+                return std::nullopt;
+            return std::make_pair(base_storage, std::move(*key));
         }
 
+        auto key = path_resolver->resolve(metadata_path);
+        check_base_storage_access(key);
+        if (access_check != nullptr)
+            return std::nullopt;
+        return std::make_pair(base_storage, std::move(key));
     }
 
     auto check_remote_host = [&](const std::string & url)
@@ -737,28 +761,7 @@ static std::optional<std::pair<DB::ObjectStoragePtr, std::string>> tryResolveObj
     #if USE_AWS_S3
     if (target_scheme_normalized == "s3" || target_scheme_normalized == "https" || target_scheme_normalized == "http")
     {
-        /// A path spelled under `location` is re-rooted below. Checked before parsing, which is costly per file.
-        /// A query may pin an object version, which is rejected below.
-        if (path.size() > table_location.size() && path.starts_with(table_location)
-            && (table_location.ends_with('/') || path[table_location.size()] == '/')
-            && path.find_first_of("?#", table_location.size()) == std::string::npos)
-        {
-            return resolve_in_base_storage();
-        }
-
         auto s3_uri = parseMetadataS3URI(path, target_decomposed);
-
-        /// Storages are shared per bucket and read the latest object version, so a pinned version cannot be honored.
-        if (!s3_uri.version_id.empty() && !access_check)
-        {
-            if (for_storage_identity)
-                return std::nullopt;
-            check_access();
-            throw DB::Exception(
-                DB::ErrorCodes::NOT_IMPLEMENTED,
-                "Iceberg metadata references a specific version of S3 object '{}', reading S3 object versions is not supported",
-                maskCredentialsInURI(path));
-        }
 
         std::string key_to_use = s3_uri.key;
 
@@ -782,12 +785,7 @@ static std::optional<std::pair<DB::ObjectStoragePtr, std::string>> tryResolveObj
             if (s3URIMatches(s3_uri, base_s3_uri.bucket, base_s3_uri.endpoint, target_scheme_normalized, location_families_compatible))
             {
                 if (auto suffix = keySuffixInsidePrefix(base_s3_uri.key, key_to_use, /*is_filesystem_path*/ false))
-                {
-                    /// The parsed key drops a `#` and what follows it, which a path spelled under `location` keeps.
-                    if (path.starts_with(table_location))
-                        return resolve_in_base_storage();
                     return re_root_in_base_storage(*suffix);
-                }
             }
         }
 
@@ -1026,17 +1024,8 @@ static std::optional<std::pair<DB::ObjectStoragePtr, std::string>> tryResolveObj
 
                 std::string target_endpoint = target_scheme_normalized + "://" + target_decomposed.authority;
 
-                const auto inside_table_prefix
-                    = keySuffixInsidePrefix(table_location_decomposed.key, target_decomposed.key, /*is_filesystem_path*/ true);
-
-                /// A table copied without rewriting metadata still uses its old `location`; re-root paths inside it.
-                if (base_scheme_normalized == "hdfs" && inside_table_prefix
-                    && table_location_decomposed.authority == target_decomposed.authority)
-                {
-                    return re_root_in_base_storage(*inside_table_prefix);
-                }
-
-                if (base_endpoint == target_endpoint && inside_table_prefix)
+                if (base_endpoint == target_endpoint
+                    && keyIsInsidePrefix(table_location_decomposed.key, target_decomposed.key, /*is_filesystem_path*/ true))
                     use_base_storage = true;
             }
         }
@@ -1051,8 +1040,8 @@ static std::optional<std::pair<DB::ObjectStoragePtr, std::string>> tryResolveObj
     }
     #endif
 
-    /// Paths inside `location` are re-rooted at the queried table directory. A path outside it gets the storage of its own
-    /// backend below: the base storage may be another backend than `location` names, e.g. for a copied table.
+    /// A path inside `location` that spells its scheme otherwise, e.g. `wasb` for `abfss`, is re-rooted at the queried table directory.
+    /// A path outside it gets the storage of its own backend below.
     if (base_scheme_normalized == target_scheme_normalized && table_location_decomposed.authority == target_decomposed.authority)
     {
         if (auto suffix = keySuffixInsidePrefix(

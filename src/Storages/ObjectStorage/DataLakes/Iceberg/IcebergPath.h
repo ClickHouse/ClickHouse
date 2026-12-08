@@ -172,6 +172,11 @@ public:
 
     static String parseNamespace(std::string_view path);
 
+    /// Whether `path` names a file of the table's own storage, which `resolve` finds by its place relative to `table_location`:
+    /// the path has no scheme, is in the storage space of `table_location`, or `table_location` has no scheme and the path is
+    /// a local or `hdfs` one.
+    static bool mapsIntoStorage(std::string_view table_location, std::string_view path);
+
     [[nodiscard]] IcebergPathFromMetadata reverseResolve(const String & storage_path) const
     {
         if (storage_path.size() > table_root.size()
