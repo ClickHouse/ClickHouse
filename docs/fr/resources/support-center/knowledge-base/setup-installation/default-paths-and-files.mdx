@@ -1,0 +1,111 @@
+---
+title: "Chemins et fichiers par défaut d'une installation du serveur ClickHouse"
+sidebarTitle: 'Chemins et fichiers par défaut'
+slug: /resources/support-center/knowledge-base/setup-installation/default-paths-and-files
+description: "Emplacements où un serveur ClickHouse installé à partir des paquets deb ou rpm stocke sa configuration, ses logs, ses données, ses binaires et ses fichiers de service, et comment vérifier les chemins sur votre serveur."
+doc_type: 'reference'
+date: 2026-12-01
+tags: ['Server Admin', 'Settings', 'Deployments and Scaling']
+keywords: ['default paths', 'config.xml', 'users.xml', '/var/lib/clickhouse', '/etc/clickhouse-server', '/var/log/clickhouse-server', 'data directory']
+---
+
+Les tableaux ci-dessous répertorient les fichiers et répertoires d&#39;un serveur ClickHouse autogéré installé à partir des paquets officiels `deb` ou `rpm` et exécuté avec la configuration par défaut. Tous les emplacements utilisés par le serveur peuvent être modifiés dans la configuration, et les autres méthodes d&#39;installation de ClickHouse (l&#39;image Docker, un binaire autonome) peuvent utiliser des emplacements différents : consultez donc la section [comment vérifier les chemins sur votre serveur](#check-the-paths-on-your-server).
+
+## Configuration {#configuration}
+
+| Chemin                                      | Description                                                                                                                                                                                                       |
+| ------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `/etc/clickhouse-server/config.xml`         | Fichier de configuration principal du serveur.                                                                                                                                                                    |
+| `/etc/clickhouse-server/config.d/`          | Fichiers fusionnés dans `config.xml`. Placez-y vos propres paramètres du serveur, car une mise à niveau du paquet peut remplacer `config.xml`.                                                                    |
+| `/etc/clickhouse-server/users.xml`          | Utilisateurs, settings profile et quotas définis dans la configuration.                                                                                                                                           |
+| `/etc/clickhouse-server/users.d/`           | Fichiers fusionnés dans `users.xml`. Si vous définissez un mot de passe pour l’utilisateur `default` lors de l’installation, le programme d’installation enregistre son hachage ici, dans `default-password.xml`. |
+| `/var/lib/clickhouse/preprocessed_configs/` | Fichiers `config.xml` et `users.xml` résultant de toutes les fusions et substitutions, écrits par le serveur à titre de référence. Ne modifiez pas ces fichiers.                                                  |
+| `/etc/clickhouse-client/config.xml`         | Configuration de `clickhouse-client` à l’échelle du système. Chaque utilisateur peut la surcharger dans `~/.clickhouse-client/config.xml`.                                                                        |
+| `/etc/clickhouse-keeper/keeper_config.xml`  | Configuration de ClickHouse Keeper lorsqu’il s’exécute en tant que service `clickhouse-keeper` distinct.                                                                                                          |
+
+Consultez [Fichiers de configuration](/fr/concepts/features/configuration/server-config/configuration-files) pour connaître les règles de fusion.
+
+## Logs {#logs}
+
+| Chemin                                                                          | Description                                                                                             |
+| ------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| `/var/log/clickhouse-server/clickhouse-server.log`                              | Log du serveur contenant tous les messages jusqu&#39;au niveau configuré (`trace` par défaut).      |
+| `/var/log/clickhouse-server/clickhouse-server.err.log`                          | Uniquement les messages de niveau `notice` ou plus graves : avertissements, erreurs et erreurs fatales. |
+| `/var/log/clickhouse-keeper/clickhouse-keeper.log`, `clickhouse-keeper.err.log` | Les deux mêmes logs, pour un service `clickhouse-keeper` distinct.                                  |
+
+Les fichiers font l&#39;objet d&#39;une rotation ; la configuration par défaut conserve dix fichiers de 1000 MB maximum chacun. Les chemins et la rotation sont définis dans la section [`logger`](/fr/reference/settings/server-settings/settings/other#logger).
+
+## Données {#data}
+
+Le serveur stocke ses données dans un seul répertoire, défini par le paramètre [`path`](/fr/reference/settings/server-settings/settings/other#path).
+
+| Chemin                                  | Description                                                                                                                                                                                              |
+| --------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `/var/lib/clickhouse/`                  | Répertoire de données du serveur (`path`).                                                                                                                                                               |
+| `/var/lib/clickhouse/metadata/`         | Définitions des bases de données et des tables sous forme de fichiers `.sql`.                                                                                                                            |
+| `/var/lib/clickhouse/store/`            | Données et métadonnées des tables des bases de données `Atomic` (le moteur de base de données par défaut), dans des répertoires nommés d&#39;après l&#39;UUID de la table.                               |
+| `/var/lib/clickhouse/data/`             | Un répertoire par base de données, avec un lien symbolique par table pointant vers `store/`.                                                                                                             |
+| `/var/lib/clickhouse/metadata_dropped/` | Définitions des tables supprimées dont les données n&#39;ont pas encore été effacées.                                                                                                                    |
+| `/var/lib/clickhouse/tmp/`              | Données temporaires des requêtes qui débordent sur le disque ([`tmp_path`](/fr/reference/settings/server-settings/settings/tmp#tmp_path)).                                                                  |
+| `/var/lib/clickhouse/user_files/`       | Fichiers lisibles par la fonction de table [`file`](/fr/reference/functions/table-functions/file) ([`user_files_path`](/fr/reference/settings/server-settings/settings/user#user_files_path)).                 |
+| `/var/lib/clickhouse/access/`           | Utilisateurs, rôles et autres entités d’accès créés au moyen d&#39;instructions SQL telles que `CREATE USER` ([`user_directories`](/fr/reference/settings/server-settings/settings/user#user_directories)). |
+| `/var/lib/clickhouse/format_schemas/`   | Fichiers de schéma pour des formats tels que `CapnProto` et `Protobuf` ([`format_schema_path`](/fr/reference/settings/server-settings/settings/format#format_schema_path)).                                 |
+| `/var/lib/clickhouse/user_scripts/`     | Scripts des fonctions exécutables définies par l&#39;utilisateur ([`user_scripts_path`](/fr/reference/settings/server-settings/settings/user#user_scripts_path)).                                           |
+| `/var/lib/clickhouse/flags/`            | Fichiers témoins qui déclenchent une action ponctuelle au prochain démarrage, par exemple `force_restore_data`.                                                                                          |
+| `/var/lib/clickhouse/coordination/`     | Logs et snapshots d&#39;un service `clickhouse-keeper` distinct (`logs/` et `snapshots/`).                                                                                                           |
+
+Les données d&#39;une table `MergeTree` se trouvent dans son répertoire sous `store/`, avec un sous-répertoire par part, ainsi qu&#39;un sous-répertoire `detached/` pour les parties détachées.
+
+## Binaires et services {#binaries-and-services}
+
+| Chemin                                                                                                                          | Description                                                                                                   |
+| ------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| `/usr/bin/clickhouse`                                                                                                           | Le binaire ClickHouse. Il contient le serveur, le client et l’ensemble des outils.                            |
+| `/usr/bin/clickhouse-server`, `/usr/bin/clickhouse-client`, `/usr/bin/clickhouse-local`, `/usr/bin/clickhouse-keeper` et autres | Liens symboliques vers `/usr/bin/clickhouse`.                                                                 |
+| `/lib/systemd/system/clickhouse-server.service`                                                                                 | Unité systemd du serveur. Elle lance `/usr/bin/clickhouse-server --config=/etc/clickhouse-server/config.xml`. |
+| `/etc/init.d/clickhouse-server`                                                                                                 | Script d’initialisation pour les systèmes sans systemd.                                                       |
+| `/lib/systemd/system/clickhouse-keeper.service`                                                                                 | Unité systemd d’un ClickHouse Keeper autonome.                                                                |
+| `/run/clickhouse-server/clickhouse-server.pid`                                                                                  | Fichier PID du serveur lorsqu’il est démarré par systemd.                                                     |
+| `/etc/default/clickhouse-server`, `/etc/default/clickhouse`                                                                     | Fichiers facultatifs contenant les variables d’environnement de l’unité systemd.                              |
+
+Le serveur s’exécute sous l’utilisateur et le groupe `clickhouse`, propriétaires des répertoires de données et de journaux.
+
+## Vérifier les chemins sur votre serveur {#check-the-paths-on-your-server}
+
+Le répertoire de données réellement utilisé par le serveur correspond au chemin du disque `default` :
+
+```sql
+SELECT
+    name,
+    path
+FROM system.disks
+WHERE name = 'default';
+```
+
+Les paramètres de path de la configuration du serveur sont répertoriés dans [`system.server_settings`](/fr/reference/system-tables/server_settings) :
+
+```sql
+SELECT
+    name,
+    value,
+    changed
+FROM system.server_settings
+WHERE name IN ('path', 'tmp_path', 'user_files_path', 'format_schema_path', 'user_scripts_path')
+ORDER BY name;
+```
+
+Pour un paramètre qui n&#39;est pas défini dans la configuration (`changed = 0`), la table affiche la valeur par défaut intégrée, située sous `/var/lib/clickhouse/`, alors que le serveur crée le répertoire sous le `path` configuré.
+
+Chaque table indique où sont stockées ses données et sa définition :
+
+```sql
+SELECT
+    data_paths,
+    metadata_path
+FROM system.tables
+WHERE database = 'default' AND name = 'my_table';
+```
+
+## Chemins absents du système de fichiers {#paths-that-are-not-on-the-file-system}
+
+Certains paramètres de `config.xml` ressemblent à des chemins de fichiers, mais désignent en réalité des nœuds dans ClickHouse Keeper. C’est le cas de `/clickhouse/task_queue/ddl`, la file d’attente des requêtes `ON CLUSTER` définie dans la section [`distributed_ddl`](/fr/reference/settings/server-settings/settings/distributed-ddl#distributed_ddl).
