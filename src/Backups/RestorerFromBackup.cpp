@@ -23,6 +23,7 @@
 #include <Databases/DatabaseFactory.h>
 #include <Databases/DatabasesCommon.h>
 #include <Databases/IDatabase.h>
+#include <Disks/DiskFromAST.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DDLTask.h>
 #include <Interpreters/DatabaseCatalog.h>
@@ -49,7 +50,6 @@
 #include <boost/range/adaptor/map.hpp>
 #include <Poco/String.h>
 
-#include <filesystem>
 #include <future>
 #include <ranges>
 
@@ -431,6 +431,9 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
                     if (!skipped && create.storage && create.storage->engine)
                         required_access.emplace_back(AccessType::TABLE_ENGINE, create.storage->engine->name);
                 }
+                /// The hosts of `RESTORE ... ON CLUSTER` build the disks without the user, as for `CREATE ... ON CLUSTER`.
+                if (mode == Mode::CHECK_ACCESS_ONLY && DiskFromAST::usesCustomDisk(database_info.create_database_query, context))
+                    required_access.emplace_back(AccessType::READ | AccessType::WRITE);
             }
 
             if (!flags)
@@ -613,6 +616,9 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
                                      LoadingStrictnessLevel::RESTORE))
                             required_access.push_back(std::move(*access));
                     }
+
+                    if (DiskFromAST::usesCustomDisk(table_info.create_table_query, context))
+                        required_access.emplace_back(AccessType::READ | AccessType::WRITE);
                 }
             }
 
@@ -1355,7 +1361,7 @@ void RestorerFromBackup::checkTable(const QualifiedTableName & table_name)
             !context->getSettingsRef()[Setting::restore_replicated_merge_tree_to_shared_merge_tree])
         {
             ASTPtr existing_table_def = database->getCreateTableQuery(resolved_id.table_name, context);
-            if (!BackupUtils::compareRestoredTableDef(*existing_table_def, *table_def_from_backup, context->getGlobalContext()))
+            if (!BackupUtils::compareRestoredTableDef(*existing_table_def, *table_def_from_backup, context->getGlobalContext(), context->getUserName()))
             {
                 throw Exception(
                     ErrorCodes::CANNOT_RESTORE_TABLE,

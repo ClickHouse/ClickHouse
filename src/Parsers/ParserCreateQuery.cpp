@@ -1894,6 +1894,7 @@ bool ParserCreateDictionaryQuery::parseImpl(IParser::Pos & pos, ASTPtr & node, E
     ASTPtr name;
     ASTPtr attributes;
     ASTPtr dictionary;
+    ASTPtr sql_security;
     String cluster_str;
 
     bool attach = false;
@@ -1945,6 +1946,9 @@ bool ParserCreateDictionaryQuery::parseImpl(IParser::Pos & pos, ASTPtr & node, E
 
         if (!dictionary_p.parse(pos, dictionary, expected))
             return false;
+
+        /// [DEFINER = user] [SQL SECURITY DEFINER | NONE]: who reads the source when it is this server and has no credentials.
+        ParserSQLSecurity().parse(pos, sql_security, expected);
     }
 
     auto comment = parseComment(pos, expected);
@@ -1973,6 +1977,9 @@ bool ParserCreateDictionaryQuery::parseImpl(IParser::Pos & pos, ASTPtr & node, E
     query->set(query->dictionary_attributes_list, attributes);
     query->set(query->dictionary, dictionary);
     query->cluster = cluster_str;
+
+    if (sql_security)
+        query->set(query->sql_security, sql_security);
 
     if (comment)
         query->set(query->comment, comment);
@@ -2442,6 +2449,8 @@ CREATE TABLE [IF NOT EXISTS] [db.]table_name [ON CLUSTER cluster]
 ```
 
 `boolean_expr_1` could by any boolean expression. If constraints are defined for the table, each of them will be checked for every row in `INSERT` query. If any constraint is not satisfied — server will raise an exception with constraint name and checking expression.
+
+Subqueries and table names are not allowed in a `CHECK` constraint expression, with two exceptions on the right-hand side of an `IN` operator: a direct subquery, e.g. `CONSTRAINT c CHECK x IN (SELECT ...)`, and the name of a `Set` table, e.g. `CONSTRAINT c CHECK x IN set_table`, whose set is already built. The name of a table of any other engine on that side, such as `CONSTRAINT c CHECK x IN other_table`, is not allowed. Any bare identifier on that side is a table name, even when a column of the table has the same name: the constraint is stored with the identifier qualified by the current database, so `CONSTRAINT c CHECK x IN arr` is a table-backed set and is rejected as well (unless a `Set` table with that name exists). Use `CONSTRAINT c CHECK has(arr, x)` to test membership in an array column. Any other subquery (including a scalar subquery such as `x = (SELECT 1)`, a subquery nested deeper inside the `IN` operand, or a subquery hidden inside the body of a SQL user-defined function) is rejected with a `BAD_ARGUMENTS` exception at `CREATE TABLE`, full-definition `ATTACH TABLE t (...) ENGINE = ...` and `ALTER TABLE ... ADD|MODIFY CONSTRAINT` time. Tables whose metadata already contains such a constraint keep loading, but the same exception is raised when the constraint is compiled on `INSERT`.
 
 Adding large amount of constraints can negatively affect performance of big `INSERT` queries.
 
@@ -3161,6 +3170,16 @@ This codec is experimental and requires `SET enable_sz3_codec = 1` to use.
 
 `T64` — Compression approach that crops unused high bits of values in integer data types (including `Enum`, `Date` and `DateTime`). At each step of its algorithm, codec takes a block of 64 values, puts them into 64x64 bit matrix, transposes it, crops the unused bits of values and returns the rest as a sequence. Unused bits are the bits, that do not differ between maximum and minimum values in the whole data part for which the compression is used.
 
+The codec accepts an optional variant argument:
+
+- `T64` or `T64('byte')` (default) — The bit matrix is transposed by bytes, and only the last, partially used byte of the values is transposed by bits.
+- `T64('bit')` — The bit matrix is transposed by bits in full. It is slower, and usually compresses better when followed by `ZSTD`, but worse when followed by `LZ4`.
+- `T64('byte_mask')` and `T64('bit_mask')` — The same two ways to transpose, but the codec crops every bit that is the same in all values of the compressed block, wherever in the value it is, and not only the high bits. For signed types, such bits are found separately for the negative and for the non-negative values. This saves space when low or middle bits of the values are constant, for example when the values are multiples of a power of two. These variants never store more bits per value than `T64('byte')` and `T64('bit')` do, and they store the same number of bits when only the high bits are constant.
+
+<Note>
+The `byte_mask` and `bit_mask` variants are experimental and require `SET enable_t64_codec_mask_variants = 1` to use.
+</Note>
+
 `DoubleDelta` and `Gorilla` codecs are used in Gorilla TSDB as the components of its compressing algorithm. Gorilla approach is effective in scenarios when there is a sequence of slowly changing values with their timestamps. Timestamps are effectively compressed by the `DoubleDelta` codec, and values are effectively compressed by the `Gorilla` codec. For example, to get an effectively stored table, you can create it in the following configuration:
 
 ```sql
@@ -3292,9 +3311,7 @@ When the data type is not known, as for marks, the first alternative that is app
 
 ## Adaptive Codec Selection {#adaptive-codec-selection}
 
-<BetaBadge/>
-
-The specialized codecs above can shrink the right data dramatically, but choosing them takes expertise, and no single choice fits a column whose data changes over time. With the MergeTree setting [`enable_adaptive_codec_selection`](/reference/settings/merge-tree-settings/enable#enable_adaptive_codec_selection) enabled, ClickHouse chooses for you. For columns that use the default codec (`CODEC(Default)` or no `CODEC` at all), the codec that compresses a block smallest is chosen among the table's default codec, `NONE`, and specialized codecs suited to the column type, each on its own and, when the default codec is a general-purpose compression such as `LZ4` or `ZSTD`, followed by it. The choice is made on one block in every [`adaptive_codec_selection_period`](/reference/settings/merge-tree-settings/other#adaptive_codec_selection_period) blocks and reused for the blocks in between.
+The specialized codecs above can shrink the right data dramatically, but choosing them takes expertise, and no single choice fits a column whose data changes over time. With the MergeTree setting [`enable_adaptive_codec_selection`](/reference/settings/merge-tree-settings/enable#enable_adaptive_codec_selection), which is enabled by default, ClickHouse chooses for you. For columns that use the default codec (`CODEC(Default)` or no `CODEC` at all), the codec that compresses a block smallest is chosen among the table's default codec, `NONE`, and specialized codecs suited to the column type, each on its own and, when the default codec is a general-purpose compression such as `LZ4` or `ZSTD`, followed by it. The choice is made on one block in every [`adaptive_codec_selection_period`](/reference/settings/merge-tree-settings/other#adaptive_codec_selection_period) blocks and reused for the blocks in between.
 
 <Note>
 Specialized codecs are currently chosen for integers up to 64 bits, enums, dates and times, `Decimal32`/`Decimal64`, `IPv4`, and `Float32`/`Float64`. Other columns select between the default codec and `NONE` for their values.
@@ -3309,8 +3326,7 @@ CREATE TABLE adaptive
     user_id UInt64
 )
 ENGINE = MergeTree
-ORDER BY time
-SETTINGS enable_adaptive_codec_selection = 1;
+ORDER BY time;
 
 INSERT INTO adaptive SELECT toDateTime('2026-01-01') + number, cityHash64(number) FROM numbers(1000000);
 OPTIMIZE TABLE adaptive FINAL;
@@ -3958,6 +3974,7 @@ SOURCE(SOURCE_NAME([param1 value1 ... paramN valueN]))
 LAYOUT(LAYOUT_NAME([param_name param_value]))
 LIFETIME({MIN min_val MAX max_val | max_val})
 SETTINGS(setting_name = setting_value, setting_name = setting_value, ...)
+[DEFINER = { user | CURRENT_USER }] [SQL SECURITY { DEFINER | NONE }]
 COMMENT 'Comment'
 ```
 
@@ -3970,6 +3987,7 @@ COMMENT 'Comment'
 | [`LIFETIME`](/reference/statements/create/dictionary/lifetime) | Sets the refresh interval for the dictionary. |
 | [`ON CLUSTER`](/reference/statements/distributed-ddl) | Creates the dictionary on a cluster. Optional. |
 | `SETTINGS` | Additional dictionary settings. Optional. |
+| `DEFINER`, `SQL SECURITY` | Sets the user whose privileges are used to read the source, for a [ClickHouse source](/reference/statements/create/dictionary/sources/clickhouse#sql-security) on the same server without `user` and `password`. Optional. |
 | `COMMENT` | Adds a text comment to the dictionary. Optional. |
 
 ## Creating a dictionary with a configuration file {#creating-a-dictionary-with-a-configuration-file}
