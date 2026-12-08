@@ -300,6 +300,9 @@ namespace CurrentMetrics
     extern const Metric IcebergCatalogThreads;
     extern const Metric IcebergCatalogThreadsActive;
     extern const Metric IcebergCatalogThreadsScheduled;
+    extern const Metric CacheDictionaryThreads;
+    extern const Metric CacheDictionaryThreadsActive;
+    extern const Metric CacheDictionaryThreadsScheduled;
     extern const Metric IndexMarkCacheBytes;
     extern const Metric IndexMarkCacheFiles;
     extern const Metric MarkCacheBytes;
@@ -494,6 +497,7 @@ namespace ServerSetting
     extern const ServerSettingsUInt64 threadpool_writer_queue_size;
     extern const ServerSettingsUInt64 iceberg_catalog_threadpool_pool_size;
     extern const ServerSettingsUInt64 iceberg_catalog_threadpool_queue_size;
+    extern const ServerSettingsNonZeroUInt64 max_cache_dictionary_update_thread_pool_size;
     extern const ServerSettingsBool dictionaries_lazy_load;
     extern const ServerSettingsInt32 os_threads_nice_value_zookeeper_client_send_receive;
     extern const ServerSettingsBool enforce_keeper_component_tracking;
@@ -790,6 +794,8 @@ struct ContextSharedPart : boost::noncopyable
     mutable OnceFlag iceberg_catalog_threadpool_initialized;
     mutable OnceFlag build_vector_similarity_index_threadpool_initialized;
     mutable std::unique_ptr<ThreadPool> build_vector_similarity_index_threadpool; /// Threadpool for vector-similarity index creation.
+    mutable OnceFlag cache_dictionary_update_threadpool_initialized;
+    mutable std::unique_ptr<ThreadPool> cache_dictionary_update_threadpool; /// Threadpool for the updates of all cache dictionaries.
     mutable ColumnsCachePtr columns_cache TSA_GUARDED_BY(mutex);                      /// Cache of deserialized columns for MergeTree tables.
     mutable UncompressedCachePtr index_uncompressed_cache TSA_GUARDED_BY(mutex);      /// The cache of decompressed blocks for MergeTree indices.
     mutable bool index_uncompressed_cache_enabled TSA_GUARDED_BY(mutex) = false;      /// Whether index_uncompressed_cache should be used.
@@ -1740,6 +1746,7 @@ ContextData::ContextData(const ContextData &o) :
     skip_forced_projection_check(o.skip_forced_projection_check),
     is_view_inner_query(o.is_view_inner_query),
     allow_compound_table_identifier_qualification(o.allow_compound_table_identifier_qualification),
+    check_aggregate_functions_against_settings(o.check_aggregate_functions_against_settings),
     is_sql_security_overridden_body(o.is_sql_security_overridden_body),
     join_analyze_mode(o.join_analyze_mode),
     is_automatic_parallel_replicas_probe(o.is_automatic_parallel_replicas_probe),
@@ -5918,6 +5925,26 @@ ThreadPool & Context::getIcebergCatalogThreadpool() const
     return *shared->iceberg_catalog_threadpool;
 }
 
+ThreadPool & Context::getCacheDictionaryUpdateThreadPool() const
+{
+    callOnce(shared->cache_dictionary_update_threadpool_initialized, [&]
+    {
+        size_t pool_size = shared->server_settings[ServerSetting::max_cache_dictionary_update_thread_pool_size];
+
+        /// The queue size equals the pool size: a job gets a thread at once or is refused, it never waits for a thread.
+        shared->cache_dictionary_update_threadpool = std::make_unique<ThreadPool>(
+            CurrentMetrics::CacheDictionaryThreads,
+            CurrentMetrics::CacheDictionaryThreadsActive,
+            CurrentMetrics::CacheDictionaryThreadsScheduled,
+            pool_size,
+            /*max_free_threads_=*/ 0,
+            /*queue_size_=*/ pool_size,
+            /*shutdown_on_exception_=*/ false);
+    });
+
+    return *shared->cache_dictionary_update_threadpool;
+}
+
 void Context::setPrimaryIndexCache(const String & cache_policy, size_t max_cache_size_in_bytes, double size_ratio)
 {
     std::lock_guard lock(shared->mutex);
@@ -6674,10 +6701,6 @@ void Context::clearCaches() const
 
     if (shared->query_condition_cache)
         shared->query_condition_cache->clear();
-
-    /// Path-keyed like the delete-bitmap cache below; clear it here too (see the note there).
-    if (shared->encryption_header_cache)
-        shared->encryption_header_cache->clear();
 
     /// UNIQUE KEY delete-bitmap cache is optional (zero size disables it),
     /// so the null check stays non-fatal. Without clearing, a renamed /
