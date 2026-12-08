@@ -238,6 +238,9 @@ void doExecuteTask(const DistributedQueryTaskDescription & task, ObjectStoragePt
 /// Returns object storage and path for temporary files
 std::pair<ObjectStoragePtr, String> getObjectStorageForTemporaryFiles(const String & unique_temp_file_path, ContextPtr context);
 
+/// Makes the next `getObjectStorageForTemporaryFiles` create the object storage from the current config.
+void resetObjectStorageForTemporaryFiles();
+
 struct ITemporaryFileLookup;
 using TemporaryFileLookupPtr = std::shared_ptr<ITemporaryFileLookup>;
 

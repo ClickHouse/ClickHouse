@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+# The temporary files of a distributed query with persisted exchanges are removed after the query finishes. The removal
+# can run in a background thread, so the test waits for the log message of the removal.
+
+CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=../shell_config.sh
+. "$CURDIR"/../shell_config.sh
+
+$CLICKHOUSE_CLIENT -q "
+    CREATE TABLE t (k UInt64, v UInt64) ENGINE = MergeTree ORDER BY tuple();
+    INSERT INTO t SELECT number % 10, number FROM numbers(1000);
+"
+
+query_id="${CLICKHOUSE_DATABASE}_temporary_files_removed"
+$CLICKHOUSE_CLIENT --query_id "$query_id" -q "
+    SELECT k, sum(v) FROM t GROUP BY k ORDER BY k
+    SETTINGS enable_analyzer = 1, make_distributed_plan = 1, distributed_plan_force_exchange_kind = 'Persisted',
+        distributed_plan_execute_locally = 0, max_rows_to_group_by = 0, enable_parallel_replicas = 0
+"
+
+# Each task of the query has the id `<unique query id>::<task id>`, and the temporary files are at a path with the
+# unique query id.
+$CLICKHOUSE_CLIENT -q "SYSTEM FLUSH LOGS query_log"
+unique_query_id=$($CLICKHOUSE_CLIENT -q "
+    SELECT any(splitByString('::', query_id)[1]) FROM system.query_log
+    WHERE event_date >= yesterday() AND initial_query_id = '$query_id' AND query_id LIKE '%::%'
+")
+if [ -z "$unique_query_id" ]; then
+    echo "No tasks of the distributed query"
+fi
+
+removed=0
+for _ in {1..60}; do
+    $CLICKHOUSE_CLIENT -q "SYSTEM FLUSH LOGS text_log"
+    removed=$($CLICKHOUSE_CLIENT -q "
+        SELECT count() > 0 FROM system.text_log
+        WHERE event_date >= yesterday() AND logger_name = 'DistributedQueryTemporaryFilesRemover'
+            AND message LIKE 'Removed % temporary files at paths %$unique_query_id%'
+    ")
+    [ "$removed" = 1 ] && break
+    sleep 0.5
+done
+echo "Temporary files removed: $removed"
+
+$CLICKHOUSE_CLIENT -q "DROP TABLE t"
