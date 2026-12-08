@@ -1,0 +1,195 @@
+---
+slug: /clickstack/observability/features/apps/overview
+title: 'Observability Apps'
+sidebarTitle: 'Overview'
+description: 'Build interactive apps on your observability data with an AI builder, then share, version, and manage them with Terraform in ClickHouse Observability.'
+doc_type: 'guide'
+keywords: ['ClickStack', 'observability', 'apps', 'AI builder', 'React', 'TSX', 'Terraform', 'clickhouse_clickstack_app', 'RBAC', 'versions']
+---
+
+import { BetaBadge } from "/snippets/components/BetaBadge/BetaBadge.jsx";
+
+<BetaBadge/>
+
+An app is a custom, interactive page built on your observability data. Apps are built using an in-product AI assistant or via your own agent through the [ClickStack MCP server](/clickstack/observability/mcp).
+
+Each app is a single React (TSX) file that runs in a sandbox in the browser. The code is always visible through **View code**, and you can write or edit it yourself, for example in Terraform. See [App SDK and runtime](/clickstack/observability/features/apps/sdk) for the interface that app code uses.
+
+## When to use an app {#when-to-use-an-app}
+
+[Dashboards](/clickstack/observability/features/dashboards/overview) are made of standard chart tiles, with dashboard filters and alerts. Apps are better when you need something a grid of charts can't do: a custom layout, a service map, a multi-step workflow, or complex interactions between views. Apps don't support alerts, and an app can't be turned into a dashboard.
+
+## Prerequisites {#prerequisites}
+
+- Generative AI enabled for the service, to build or change apps with the builder. See [Enabling Generative AI](/clickstack/observability/notebooks#enabling-generative-ai). Viewing an app doesn't use AI.
+- A role with the right [App permissions](#access-control). The built-in **Admin** and **Member** roles can create, edit, and delete apps.
+
+## Create an app {#create-an-app}
+
+<Steps>
+<Step title="Open Apps" id="open-apps">
+
+Select **Apps** in the left navigation.
+
+</Step>
+<Step title="Describe the app" id="describe-the-app">
+
+Describe the app you want, for example "an interactive system overview". Be specific about the questions the app should answer and who will use it. To start from an example, select one of the starter prompts: **Apps guide & ideas**, **System overview**, or **Service and infrastructure map**.
+
+Press Enter, or select **Build app**, to start the app building agent.
+
+<div className="ch-image-lg">
+
+<Frame>
+
+![The Apps page with the "What should we build?" prompt filled in with the Apps guide & ideas starter prompt, and the three starter prompts below it](/images/clickstack/apps/create-app-prompt.webp)
+
+</Frame>
+
+</div>
+
+<Warning>
+Never ask the builder to embed personally identifiable information (PII) or other sensitive data in an app. The app's code and chat are stored with the app and are visible to everyone it's shared with.
+</Warning>
+
+</Step>
+<Step title="Wait for the build" id="wait-for-the-build">
+
+ClickStack creates the app as **Untitled app** and opens it. A build usually takes a few minutes. The builder panel shows progress while it runs. When the build finishes, the builder names the app and summarizes what it built.
+
+</Step>
+</Steps>
+
+A new app is private: only you can see it until you [share it](#share-an-app).
+
+## Use an app {#use-an-app}
+
+In addition to the custom behavior provided by each app, the app toolbar provides the following for every app:
+
+- **Time picker**: sets the time range for queries in the app. The default is **Past 1h**. Apps can change or override the range.
+- **Refresh app**: updates the time range and runs the queries again.
+- **About this app**: shows information about the app, including its queries. **Download source** saves the app's code and metadata as a JSON file.
+- **Versions**: lists and restores [earlier versions](#versions).
+- **View code**: shows the app's source code, read-only.
+- **Export to Terraform**: see [Export an existing app](#export-an-existing-app).
+- **Sharing** and **Copy link**: see [Share an app](#share-an-app). By default, an app is private to the creator, and only the creator can update the sharing settings.
+- **Edit with AI**: opens the agentic chat interface. Requires [**Manage** access](#access-control) to apps.
+
+<div className="ch-image-lg">
+
+<Frame>
+
+![An app open in ClickStack, with the app toolbar highlighted in the top right and the AI builder panel open on the right side of the page](/images/clickstack/apps/app-toolbar-and-builder.webp)
+
+</Frame>
+
+</div>
+
+## Edit an app {#edit-an-app}
+
+Select **Edit with AI** to open the builder panel, then describe a change, for example "add a p99 line and split by region". Select **Update app** to start a build. The app updates a few minutes later, when the build finishes. Select **Stop** to cancel a build that's running. Only one build can run at a time for each app.
+
+To rename an app, select its name in the breadcrumb and edit it.
+
+<div className="ch-image-lg">
+
+<Frame>
+
+![An app with the builder panel open, highlighting the app name, which can be selected to rename the app, and the builder's prompt box with the Update app button](/images/clickstack/apps/edit-app.webp)
+
+</Frame>
+
+</div>
+
+## Versions {#versions}
+
+Each request to the builder that changes the app saves one new version. Saves made through [Terraform](#manage-apps-with-terraform), the [API](/clickstack/observability/api-reference), or MCP also save versions. There are no drafts: the new version is live for everyone who can see the app as soon as it's saved.
+
+To restore a version, open **Versions** and select it. Each entry shows a summary of the change, when it was made, and who made it. You can't restore a version while a build is running. The menu shows the 50 most recent versions.
+
+## Share an app {#share-an-app}
+
+Apps are private when created in the UI. To share one with your team, select the sharing button (lock icon) and confirm with **Share**. Everyone on the team can then view or edit the app, if their [role](#access-control) allows it.
+
+Queries in a shared app run with each viewer's own data access, so two people viewing the same app can see different results.
+
+To stop sharing, select the sharing button and then **Make private**. Other people lose access, and any build they started stops. Only the app's creator can share it or make it private.
+
+**Copy link** copies a link to the app with its current time range and state.
+
+<Warning>
+The app's code and chat may include data the builder saw with your access, which some team members can't otherwise see. Review the app before you share it.
+</Warning>
+
+<div className="ch-image-lg">
+
+<Frame>
+
+![The app toolbar with the sharing button (lock icon) and the Copy link button highlighted](/images/clickstack/apps/share-app.webp)
+
+</Frame>
+
+</div>
+
+## Access control {#access-control}
+
+**Apps** is a resource type in [role-based access control](/clickstack/observability/managing/rbac). A role grants one of these access levels:
+
+| Access level | Allows |
+|---|---|
+| **No Access** | Nothing. **Apps** is hidden from the navigation. |
+| **Read** | Listing and opening apps, and viewing their versions, code, and About page. |
+| **Manage** | Everything in **Read**, plus creating apps, changing them with the builder, renaming, sharing (creator only), restoring versions, and deleting. |
+
+The built-in **Admin** and **Member** roles can manage apps. **ReadOnly** can only read them. In a custom role, [fine-grained access rules](/clickstack/observability/managing/rbac#fine-grained-access-rules) can limit access to specific apps by **Name** or **ID**.
+
+Roles apply on top of [sharing](#share-an-app): a role grants access only to apps the user can already see, which are their own apps and apps shared with the team.
+
+These permissions control what someone can do with the app itself, not what data it shows. App queries always run with the viewer's own data access.
+
+## Delete an app {#delete-an-app}
+
+In the **Apps** list, open the **…** menu on the app and select **Delete**. This deletes the app along with its versions and chat, and can't be undone.
+
+## Manage apps with Terraform {#manage-apps-with-terraform}
+
+The ClickHouse Terraform provider manages apps with the beta `clickhouse_clickstack_app` resource, available in provider version 3.45.0 and later. See the [resource documentation](https://registry.terraform.io/providers/ClickHouse/clickhouse/latest/docs/resources/clickstack_app) for provider setup, arguments, and an example. For the interface available to the app's `code`, see [App SDK and runtime](/clickstack/observability/features/apps/sdk).
+
+### How Terraform changes appear in the app {#terraform-behavior}
+
+- `terraform plan` compiles and validates the code on the server, so compile errors and invalid imports fail the plan.
+- Each apply that changes `code` or `purpose` saves a new version in the app's [version history](#versions). Renaming the app or changing `is_shared` doesn't.
+- Changes made in the builder show up as drift, and the next `terraform apply` overwrites them. The builder's versions stay in the version history.
+- Deleting the resource deletes the app and its version history.
+- Apps created through Terraform are owned by the API key, and only the owner can change sharing. On ClickHouse Cloud, an app with `is_shared = false` is visible to no one in the UI, so keep the default of `true`.
+
+### Export an existing app {#export-an-existing-app}
+
+To bring an app built in the UI under Terraform, open it and select **Export to Terraform** in the toolbar. This is available once the app is shared and has a saved version. The export gives you an `import` block and the provider setup.
+
+<div className="ch-image-md">
+
+<Frame>
+
+![The Export to Terraform popover, showing an import block for the app with a Copy button, and a Show provider setup link](/images/clickstack/apps/export-to-terraform.webp)
+
+</Frame>
+
+</div>
+
+Add them to your configuration, then generate the resource configuration with Terraform 1.5 or later:
+
+```bash
+terraform plan -generate-config-out=generated.tf
+```
+
+You can also import an app by its ID:
+
+```bash
+terraform import clickhouse_clickstack_app.checkout_errors <app_id>
+```
+
+After importing, consider moving the generated `code` into its own `App.tsx` file and reading it with `file`, as in the [resource example](https://registry.terraform.io/providers/ClickHouse/clickhouse/latest/docs/resources/clickstack_app#example-usage).
+
+Apps can also be managed directly with the [ClickHouse Observability API](/clickstack/observability/api-reference).
+
