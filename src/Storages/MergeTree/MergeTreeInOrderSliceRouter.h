@@ -1,5 +1,8 @@
 #pragma once
 
+#include <Common/SetWithMemoryTracking.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Processors/IProcessor.h>
 #include <Storages/MergeTree/MergeTreeReadPoolInOrderSliced.h>
 
@@ -43,6 +46,9 @@ public:
 
     String getName() const override { return "MergeTreeInOrderSliceRouter"; }
     Status prepare() override;
+    /// Works only on the ports that changed. It is called for every chunk, so a pass over all lanes in
+    /// each call would be quadratic in the number of parts.
+    Status prepare(const UpdatedInputPorts & updated_inputs, const UpdatedOutputPorts & updated_outputs) override;
 
 private:
     /// A slice from the cut until the merge consumed it.
@@ -68,10 +74,22 @@ private:
         size_t taken_marks = 0;
         /// The primary key announced to the merge last; empty before the first announcement.
         Block announced_key;
+        /// The mark whose key was compared with `announced_key` last.
+        std::optional<size_t> announced_mark;
         /// The merge waits for this lane right now and nothing is ready for it.
         bool blocked = false;
+        bool finished = false;
+        /// Queued in `lanes_to_serve`.
+        bool to_serve = false;
     };
 
+    /// Takes what the source sent: a chunk of a slice, or the marker of an ended slice or of an idle source.
+    void pullSource(size_t source);
+    /// Gives the merge what the lane has for it: a chunk, an announcement or the end of the lane.
+    void serveLane(size_t lane);
+    void serveLater(size_t lane);
+    void setBlocked(size_t lane, bool blocked);
+    void setInputNeeded(size_t source, bool needed);
     /// The slice leaves the lane and the read-ahead, and counts as evidence.
     void dropSlice(size_t lane, Slices::iterator slice);
     void finishLane(size_t lane);
@@ -86,9 +104,26 @@ private:
 
     std::vector<InputPort *> source_inputs;
     std::vector<OutputPort *> lane_outputs;
+    UnorderedMapWithMemoryTracking<const Port *, size_t> source_of_port;
+    UnorderedMapWithMemoryTracking<const Port *, size_t> lane_of_port;
     /// Whether each input is set needed; InputPort does not tell.
     std::vector<bool> input_needed;
+    size_t num_needed_inputs = 0;
+    /// The sources that are not needed, rebuilt for every call of the pool.
+    std::vector<size_t> parked_sources;
     std::vector<Lane> lanes;
+    /// Lanes whose output or slices changed since they were served.
+    VectorWithMemoryTracking<size_t> lanes_to_serve;
+    /// Blocked lanes with no slice in flight, in lane order: each gets a slice whatever the read-ahead.
+    SetWithMemoryTracking<size_t> waiting_lanes;
+    size_t num_blocked_lanes = 0;
+    size_t num_finished_lanes = 0;
+    /// What the pool is told to cut; `lane_in_flight` is kept up to date between the calls.
+    MergeTreeReadPoolInOrderSliced::Demand demand;
+    /// In this call the merge asked for a lane it was not already waiting for.
+    bool merge_asked = false;
+    /// A source ended its stream, which it does on its own only when reading was cancelled.
+    bool source_ended = false;
     /// Marks of the slices cut and not yet consumed by the merge in full.
     size_t marks_in_flight = 0;
     /// Marks of the slices the merge went through and asked past, and of the slices that came back
