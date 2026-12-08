@@ -130,6 +130,10 @@ SELECT '-- the alias of a subquery in FROM';
 SELECT s.a AS a, s.c AS c FROM (SELECT a, c FROM t) AS s ORDER BY a SETTINGS log_comment = 'qc_64' FORMAT TSVWithNames;
 SELECT s.c AS c, s.a AS a FROM (SELECT a, c FROM t) AS s ORDER BY a SETTINGS log_comment = 'qc_65' FORMAT TSVWithNames;
 
+SELECT '-- the order matters: a positional argument with an alias';
+SELECT 10 AS a, 20 AS b GROUP BY (1 AS k) HAVING k = 1 SETTINGS log_comment = 'qc_66' FORMAT TSVWithNames;
+SELECT 20 AS b, 10 AS a GROUP BY (2 AS k) HAVING k = 1 SETTINGS log_comment = 'qc_67' FORMAT TSVWithNames;
+
 SET use_query_cache = 0;
 SYSTEM FLUSH LOGS query_log;
 SELECT log_comment, query_cache_usage, ProfileEvents['QueryCacheOnDiskHits']

@@ -110,6 +110,7 @@ taken into account. The order still matters for:
 - queries with aliases that refer to each other in a cycle (e.g. `SELECT a + 1 AS b, b + 1 AS a FROM t`),
 - `UNION`, `INTERSECT` and `EXCEPT` queries,
 - queries with `ORDER BY ALL` or `GROUP BY ALL WITH ROLLUP`,
+- queries with a positional argument with an alias (e.g. `GROUP BY (1 AS k)`),
 - subquery caching.
 
 If the query was aborted due to an exception or user cancellation, no entry is written into the query cache.

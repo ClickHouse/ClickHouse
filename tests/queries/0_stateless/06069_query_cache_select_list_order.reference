@@ -297,6 +297,10 @@ c	a
 1.5	2
 2.5	3
 3.5	4
+-- the order matters: a positional argument with an alias
+a	b
+10	20
+b	a
 qc_01	Write	0
 qc_02	Read	0
 qc_03	Write	0
@@ -364,3 +368,5 @@ qc_62	Write	0
 qc_63	Read	1
 qc_64	Write	0
 qc_65	Read	1
+qc_66	Write	0
+qc_67	Write	0

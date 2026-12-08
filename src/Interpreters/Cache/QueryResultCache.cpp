@@ -712,8 +712,9 @@ VectorWithMemoryTracking<size_t> sortSelectList(ASTPtr & ast, const Settings & s
             {
                 if (auto * literal = tryGetPositionalArgument(element))
                 {
+                    /// The alias of a positional argument has the value of the literal, which renumbering would change.
                     auto position = getPosition(*literal, size);
-                    if (!position)
+                    if (!position || !literal->tryGetAlias().empty())
                         return false;
                     positional_arguments.emplace_back(literal, *position);
                 }
