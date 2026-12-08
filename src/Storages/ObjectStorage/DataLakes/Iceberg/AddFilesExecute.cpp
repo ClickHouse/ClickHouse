@@ -515,9 +515,9 @@ struct ParquetSchemaNode
     /// For a leaf, its index in `FooterMetadata::columns`.
     size_t leaf_index = 0;
 
-    bool isGroup() const { return !children.empty(); }
+    [[nodiscard]] bool isGroup() const { return !children.empty(); }
 
-    const ParquetSchemaNode * findChild(const String & child_name) const
+    [[nodiscard]] const ParquetSchemaNode * findChild(const String & child_name) const
     {
         for (const auto & child : children)
             if (child.name == child_name)
@@ -627,8 +627,14 @@ void checkParquetColumnType(
     else if (iceberg_type == "date")
         matches = physical_type == Type::INT32 && logical_type == "Date";
     else if (iceberg_type == "timestamp" || iceberg_type == "timestamptz")
-        matches = physical_type == Type::INT64 && logical_type.starts_with("Timestamp(")
+    {
+        /// Iceberg `timestamp` is written with `isAdjustedToUTC=false` and `timestamptz` with `isAdjustedToUTC=true`.
+        /// A file of the other kind has the same microsecond payload but different semantics, so it is rejected.
+        const String adjusted_to_utc = iceberg_type == "timestamptz" ? "true" : "false";
+        matches = physical_type == Type::INT64
+            && logical_type.starts_with(fmt::format("Timestamp(isAdjustedToUTC={}, ", adjusted_to_utc))
             && logical_type.contains("timeUnit=microseconds,");
+    }
     else if (iceberg_type == "boolean")
         matches = physical_type == Type::BOOLEAN;
     else if (iceberg_type == "float")
@@ -653,7 +659,7 @@ struct NestedTypeCheckContext
 {
     const VectorWithMemoryTracking<Parquet::FooterMetadata::Column> & leaf_columns;
     const String & registration_path;
-    bool allow_missing_columns;
+    bool allow_missing_columns = false;
     bool lacks_field_ids = false;
 };
 
