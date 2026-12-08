@@ -341,6 +341,16 @@ private:
     }
     llvm::Value * ptrDiff(llvm::Value * hi, llvm::Value * lo) { return b.CreatePtrDiff(b.getInt8Ty(), hi, lo); }
 
+    /// A vector of `i1` as an integer with element `i` at bit `i`, which a `bitcast` gives only on a little-endian target.
+    llvm::Value * maskBits(llvm::Value * mask)
+    {
+        const auto num_elements = llvm::cast<llvm::FixedVectorType>(mask->getType())->getNumElements();
+        llvm::Value * bits = b.CreateBitCast(mask, b.getIntNTy(num_elements));
+        if (module.getDataLayout().isBigEndian())
+            bits = b.CreateUnaryIntrinsic(llvm::Intrinsic::bitreverse, bits);
+        return bits;
+    }
+
     void storeCapture(llvm::Value * array_arg, int index, llvm::Value * value)
     {
         auto * elem = b.CreateInBoundsGEP(bytePtrTy(), array_arg, b.getInt32(index));
@@ -513,7 +523,7 @@ private:
                 auto * eq = b.CreateICmpEQ(vec, splat);
                 match_vec = match_vec ? b.CreateOr(match_vec, eq) : eq;
             }
-            auto * match_mask = b.CreateBitCast(match_vec, b.getInt16Ty());
+            auto * match_mask = maskBits(match_vec);
             auto * stop_mask = stop_when_member ? match_mask : b.CreateNot(match_mask);
             auto * any_stop = b.CreateICmpNE(stop_mask, b.getInt16(0));
             b.CreateCondBr(any_stop, simd_hit, advance16);
@@ -601,7 +611,7 @@ private:
         auto * remaining = ptrDiff(scan_limit, p);
         b.CreateCondBr(b.CreateICmpUGE(remaining, b.getInt64(16)), full, tail_check);
 
-        auto to_mask = [&](llvm::Value * bytes) { return b.CreateZExt(b.CreateBitCast(bytes, b.getInt16Ty()), i32); };
+        auto to_mask = [&](llvm::Value * bytes) { return b.CreateZExt(maskBits(bytes), i32); };
         auto stop_bytes = [&](llvm::Value * vec)
         {
             llvm::Value * stop_vec = nullptr;
@@ -713,7 +723,7 @@ private:
             auto * next_block = newBB("cp_next_block");
 
             auto splat = [&](uint8_t byte) { return b.CreateVectorSplat(16, b.getInt8(byte)); };
-            auto to_mask = [&](llvm::Value * bytes) { return b.CreateZExt(b.CreateBitCast(bytes, b.getInt16Ty()), i32); };
+            auto to_mask = [&](llvm::Value * bytes) { return b.CreateZExt(maskBits(bytes), i32); };
             /// The ASCII bytes that stop the run: none for `.` with `dot_all`.
             auto stop_bytes = [&](llvm::Value * vec) -> llvm::Value *
             {
