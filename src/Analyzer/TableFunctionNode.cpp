@@ -197,6 +197,8 @@ ASTPtr TableFunctionNode::toASTImpl(const ConvertToASTOptions & options) const
 {
     auto table_function_ast = make_intrusive<ASTFunction>();
 
+    /// A parameterized view whose name or database name has a dot is sent unqualified: one function name cannot be `db`.`v.x`.
+    /// Another server resolves it again (`v.x` as `v`.`x` first, then in its default database): the query fails or reads another view.
     table_function_ast->name = isSentQualified(*this) ? storage_id.getFullNameNotQuoted() : table_function_name;
     /// A parameterized view's name is compound when the analyzer split it as `db.view`, not when it is the view's whole name (`v.x`).
     if (isParameterizedView())
