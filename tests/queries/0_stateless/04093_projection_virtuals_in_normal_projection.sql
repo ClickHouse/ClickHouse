@@ -8,17 +8,18 @@ CREATE TABLE test_proj_virtuals
 (
     a UInt32,
     b UInt32,
-    PROJECTION p (SELECT a, b ORDER BY b) WITH SETTINGS (add_minmax_index_for_numeric_columns = 0)
+    PROJECTION p (SELECT a, b ORDER BY b)
 )
 ENGINE = MergeTree
 PARTITION BY a % 3
 ORDER BY a
-SETTINGS index_granularity = 1, storage_policy = 'default', add_minmax_index_for_numeric_columns = 0;
+SETTINGS index_granularity = 1, storage_policy = 'default';
 
 INSERT INTO test_proj_virtuals SELECT number, number FROM numbers(100);
 
 SET force_optimize_projection = 1;
 SET optimize_use_projections = 1;
+SET enable_analyzer = 1;
 
 EXPLAIN indexes = 1, projections = 1
 SELECT

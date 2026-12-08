@@ -1,6 +1,0 @@
-original: OK
-version_2: OK
-changed_authentication_code: The authentication code of the encrypted data does not match
-changed_ciphertext: The authentication code of the encrypted data does not match
-version_2_changed_authentication_code: The authentication code of the encrypted data does not match
-version_2_changed_ciphertext: The authentication code of the encrypted data does not match

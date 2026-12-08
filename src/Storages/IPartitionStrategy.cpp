@@ -3,8 +3,8 @@
 #include <IO/CompressionMethod.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTLiteral.h>
-#include <Interpreters/ActionsDAG.h>
-#include <Planner/AnalyzeExpression.h>
+#include <Interpreters/TreeRewriter.h>
+#include <Interpreters/ExpressionAnalyzer.h>
 #include <Storages/PartitionedSink.h>
 #include <Functions/generateSnowflakeID.h>
 #include <Interpreters/Context.h>
@@ -236,7 +236,8 @@ const KeyDescription & IPartitionStrategy::getPartitionKeyDescription() const
 IPartitionStrategy::PartitionExpressionActionsAndColumnName
 IPartitionStrategy::getPartitionExpressionActions(ASTPtr & expression_ast) const
 {
-    auto actions_dag = analyzeExpressionToActionsDAG(expression_ast, sample_block.getNamesAndTypesList(), context);
+    auto syntax_result = TreeRewriter(context).analyze(expression_ast, sample_block.getNamesAndTypesList());
+    auto actions_dag = ExpressionAnalyzer(expression_ast, syntax_result, context).getActionsDAG(false);
 
     PartitionExpressionActionsAndColumnName result;
     result.actions = std::make_shared<ExpressionActions>(
@@ -244,16 +245,6 @@ IPartitionStrategy::getPartitionExpressionActions(ASTPtr & expression_ast) const
     result.column_name = expression_ast->getColumnName();
 
     return result;
-}
-
-ColumnPtr IPartitionStrategy::computePartitionKey(
-    const Chunk & chunk, const PartitionExpressionActionsAndColumnName & partition_key_actions) const
-{
-    Block block_with_partition_by_expr = sample_block.cloneWithoutColumns();
-    block_with_partition_by_expr.setColumns(chunk.getColumns());
-    partition_key_actions.actions->execute(block_with_partition_by_expr);
-
-    return block_with_partition_by_expr.getByName(partition_key_actions.column_name).column;
 }
 
 std::shared_ptr<IPartitionStrategy> PartitionStrategyFactory::get(StrategyType strategy,
@@ -315,12 +306,18 @@ WildcardPartitionStrategy::WildcardPartitionStrategy(KeyDescription partition_ke
     cacheDeterministicActions(cached_result, actions_with_column);
 }
 
-IPartitionStrategy::PartitionExpressionActionsAndColumnName WildcardPartitionStrategy::getPartitionKeyActions() const
+ColumnPtr WildcardPartitionStrategy::computePartitionKey(const Chunk & chunk) const
 {
-    return getCachedOrBuildActions(
+    auto actions_with_column = getCachedOrBuildActions(
         cached_result,
         *this,
         [&] { return buildToStringPartitionAST(partition_key_description.definition_ast); });
+
+    Block block_with_partition_by_expr = sample_block.cloneWithoutColumns();
+    block_with_partition_by_expr.setColumns(chunk.getColumns());
+    actions_with_column.actions->execute(block_with_partition_by_expr);
+
+    return block_with_partition_by_expr.getByName(actions_with_column.column_name).column;
 }
 
 std::string WildcardPartitionStrategy::getPathForRead(
@@ -386,7 +383,7 @@ std::string HiveStylePartitionStrategy::getPathForRead(const std::string & prefi
     ///  - `none`: the files carry no compression layer, so a suffix after the format extension is
     ///    not a compression spelling to accept but foreign data (`.parquet.crc` sidecars and the
     ///    like), and only the bare extensions match.
-    VectorWithMemoryTracking<String> alternatives = extensions;
+    Strings alternatives = extensions;
 
     std::string compression_hint = compression_method;
     boost::algorithm::to_lower(compression_hint);
@@ -449,12 +446,18 @@ std::string HiveStylePartitionStrategy::getPathForWrite(
     return path;
 }
 
-IPartitionStrategy::PartitionExpressionActionsAndColumnName HiveStylePartitionStrategy::getPartitionKeyActions() const
+ColumnPtr HiveStylePartitionStrategy::computePartitionKey(const Chunk & chunk) const
 {
-    return getCachedOrBuildActions(
+    auto actions_with_column = getCachedOrBuildActions(
         cached_result,
         *this,
         [&] { return buildHivePartitionAST(partition_key_description.definition_ast, getPartitionColumns()); });
+
+    Block block_with_partition_by_expr = sample_block.cloneWithoutColumns();
+    block_with_partition_by_expr.setColumns(chunk.getColumns());
+    actions_with_column.actions->execute(block_with_partition_by_expr);
+
+    return block_with_partition_by_expr.getByName(actions_with_column.column_name).column;
 }
 
 ColumnRawPtrs HiveStylePartitionStrategy::getFormatChunkColumns(const Chunk & chunk)

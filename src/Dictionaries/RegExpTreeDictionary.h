@@ -95,10 +95,6 @@ public:
 
     Pipe read(const Names & columns, size_t max_block_size, size_t num_streams) const override;
 
-    /// `read` returns the tree nodes.
-    Block getReadHeader(Block requested_header) const override;
-    bool supportsReverseLookup() const override { return false; }
-
     ColumnPtr getColumn(
         const std::string & attribute_name,
         const DataTypePtr & attribute_type,
@@ -185,8 +181,8 @@ private:
     using RefDefaultMap = std::reference_wrapper<const UnorderedMapWithMemoryTracking<String, ColumnPtr>>;
     using DefaultMapOrFilter = std::variant<RefDefaultMap, RefFilter>;
     UnorderedMapWithMemoryTracking<String, ColumnPtr> match(
-        ColumnString::CharsView keys_data,
-        ColumnString::OffsetsView keys_offsets,
+        const ColumnString::Chars & keys_data,
+        const ColumnString::Offsets & keys_offsets,
         const UnorderedMapWithMemoryTracking<String, const DictionaryAttribute &> & attributes,
         DefaultMapOrFilter default_or_filter,
         std::optional<size_t> collect_values_limit) const;

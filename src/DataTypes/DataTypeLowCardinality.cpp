@@ -143,7 +143,7 @@ Field DataTypeLowCardinality::getDefault() const
 
 bool DataTypeLowCardinality::equals(const IDataType & rhs) const
 {
-    if (!typeidEquals(typeid(rhs), typeid(*this)))
+    if (typeid(rhs) != typeid(*this))
         return false;
 
     const auto & low_cardinality_rhs= static_cast<const DataTypeLowCardinality &>(rhs);
@@ -231,7 +231,7 @@ Functions:
 
 - Blog: [Optimizing ClickHouse with Schemas and Codecs](https://clickhouse.com/blog/optimize-clickhouse-codecs-compression-schema)
 - Blog: [Working with time series data in ClickHouse](https://clickhouse.com/blog/working-with-time-series-data-and-functions-ClickHouse)
-- [String Optimization (video presentation in Russian)](https://youtu.be/rqf-ILRgBdY?list=PL0Z2YDlm0b3iwXCpEFiOOYmwXzVmjJfEt). [Slides in English](https://github.com/ClickHouse/clickhouse-presentations/raw/master/2018-meetup19/string_optimization.pdf)
+- [String Optimization (video presentation in Russian)](https://youtu.be/rqf-ILRgBdY?list=PL0Z2YDlm0b3iwXCpEFiOOYmwXzVmjJfEt). [Slides in English](https://github.com/ClickHouse/clickhouse-presentations/raw/master/meetup19/string_optimization.pdf)
 )DOCS_MD",
             .syntax = "LowCardinality(T)",
             .examples = {},
