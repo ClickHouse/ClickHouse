@@ -467,6 +467,9 @@ void optimizeTreeSecondPass(
                     trySplitFilter(&frame_node, nodes, extra_settings);
             });
 
+        if (join_runtime_filters_were_added)
+            traverseQueryPlan(stack, root, [&](auto & frame_node) { markRuntimeFiltersCheckingProbedRows(frame_node); });
+
         /// After the __applyFilter conjuncts settled, register them on the reading steps
         /// (both the read-time index analysis and seal-gated reading consume them).
         if (join_runtime_filters_were_added

@@ -155,7 +155,8 @@ double estimateKeys(size_t set_bits, size_t blocks)
 
 }
 
-VectorWithMemoryTracking<DeferredRuntimeBloomFilter> deferRuntimeBloomFilters(const TableJoin & table_join, const Block & right_keys)
+VectorWithMemoryTracking<DeferredRuntimeBloomFilter>
+deferRuntimeBloomFilters(const TableJoin & table_join, const Block & right_keys, bool decides_from_probed_rows)
 {
     VectorWithMemoryTracking<DeferredRuntimeBloomFilter> deferred;
     if (table_join.getSharedRuntimeFilterDescriptors().empty() || !table_join.oneDisjunct()
@@ -173,7 +174,7 @@ VectorWithMemoryTracking<DeferredRuntimeBloomFilter> deferRuntimeBloomFilters(co
 
     for (const auto & descriptor : table_join.getSharedRuntimeFilterDescriptors())
     {
-        if (!descriptor.stream_bloom_filter_bytes_if_deferred)
+        if (!descriptor.stream_bloom_filter_bytes_if_deferred || (decides_from_probed_rows && !descriptor.checks_probed_rows))
             continue;
         const auto key_name = std::ranges::find(key_names, descriptor.build_key_name);
         if (key_name == key_names.end())

@@ -27,8 +27,10 @@ struct DeferredRuntimeBloomFilter
     size_t key_position = 0;
 };
 
-/// Mark eligible filters in the lookup before any build stream reads its first block.
-VectorWithMemoryTracking<DeferredRuntimeBloomFilter> deferRuntimeBloomFilters(const TableJoin & table_join, const Block & right_keys);
+/// Mark eligible filters in the lookup before any build stream reads its first block. A join that decides from the match rate
+/// of its own probe rows defers only the filters that check those rows.
+VectorWithMemoryTracking<DeferredRuntimeBloomFilter>
+deferRuntimeBloomFilters(const TableJoin & table_join, const Block & right_keys, bool decides_from_probed_rows);
 
 /// The Bloom filter of one key column, which all its targets share until publication.
 class RuntimeBloomFilterOfKeyColumn

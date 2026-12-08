@@ -2515,7 +2515,7 @@ void HashJoin::deferRuntimeBloomFiltersToJoin()
     const Type key_type = keyType();
     if (key_type == Type::hashed || key_type == Type::two_level_hashed)
         return;
-    deferred_runtime_bloom_filters = deferRuntimeBloomFilters(*table_join, right_table_keys);
+    deferred_runtime_bloom_filters = deferRuntimeBloomFilters(*table_join, right_table_keys, /*decides_from_probed_rows=*/true);
 }
 
 VectorWithMemoryTracking<DeferredRuntimeBloomFilter> HashJoin::takeDeferredRuntimeBloomFilters()

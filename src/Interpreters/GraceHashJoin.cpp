@@ -1343,7 +1343,7 @@ void GraceHashJoin::onBuildPhaseFinish()
 
 void GraceHashJoin::deferRuntimeBloomFiltersToJoin()
 {
-    buildDeferredRuntimeBloomFilters(deferRuntimeBloomFilters(*table_join, *right_sample_block));
+    buildDeferredRuntimeBloomFilters(deferRuntimeBloomFilters(*table_join, *right_sample_block, /*decides_from_probed_rows=*/false));
 }
 
 void GraceHashJoin::buildDeferredRuntimeBloomFilters(VectorWithMemoryTracking<DeferredRuntimeBloomFilter> deferred)

@@ -22,6 +22,7 @@
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
 #include <Processors/QueryPlan/ReadFromObjectStorageStep.h>
 #include <Processors/QueryPlan/RuntimeFilterBloomSizing.h>
+#include <Processors/QueryPlan/UnionStep.h>
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
 #include <Processors/QueryPlan/Optimizations/RelationStatisticsEstimator.h>
 #include <Processors/QueryPlan/Optimizations/Utils.h>
@@ -858,6 +859,46 @@ void collectDeliveredJoinRuntimeFilters(QueryPlan::Node & root, const NameSet & 
 {
     Stack stack;
     traverseQueryPlan(stack, root, [&](auto &) { collectAppliedJoinRuntimeFiltersImpl(stack, &delivered_filter_ids); });
+}
+
+void markRuntimeFiltersCheckingProbedRows(QueryPlan::Node & node)
+{
+    auto * join_step = typeid_cast<JoinStepLogical *>(node.step.get());
+    if (!join_step || join_step->getJoinOperator().shared_runtime_filter_descriptors.empty())
+        return;
+
+    /// A filter checks the probed rows when only expression, filter and union steps lie between it and the join.
+    NameSet keys_at_join_input;
+    NameSet keys_below;
+    VectorWithMemoryTracking<std::pair<const QueryPlan::Node *, bool>> pending{{node.children.front(), true}};
+    while (!pending.empty())
+    {
+        const auto [current, at_join_input] = pending.back();
+        pending.pop_back();
+
+        const auto * step = current->step.get();
+        const ActionsDAG * dag = nullptr;
+        if (const auto * filter_step = typeid_cast<const FilterStep *>(step))
+            dag = &filter_step->getExpression();
+        else if (const auto * expression_step = typeid_cast<const ExpressionStep *>(step))
+            dag = &expression_step->getExpression();
+        const bool passes_rows_on = dag ? !dag->hasArrayJoin() : typeid_cast<const UnionStep *>(step) != nullptr;
+
+        if (dag)
+        {
+            auto & keys = at_join_input ? keys_at_join_input : keys_below;
+            for (const auto & dag_node : dag->getNodes())
+                if (dag_node.type == ActionsDAG::ActionType::FUNCTION && dag_node.function_base
+                    && dag_node.function_base->getName() == "__applyFilter" && dag_node.children.front()->column)
+                    keys.emplace(dag_node.children.front()->column->getDataAt(0));
+        }
+
+        for (const auto * child : current->children)
+            pending.emplace_back(child, at_join_input && passes_rows_on);
+    }
+
+    for (auto & descriptor : join_step->getJoinOperator().shared_runtime_filter_descriptors)
+        descriptor.checks_probed_rows = keys_at_join_input.contains(descriptor.filter_key) && !keys_below.contains(descriptor.filter_key);
 }
 
 }

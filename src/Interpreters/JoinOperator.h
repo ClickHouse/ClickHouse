@@ -27,6 +27,8 @@ struct SharedRuntimeFilterDescriptor
     std::optional<UInt64> build_rows_estimate;
     /// The share of probe rows whose value of this key column is on the build side.
     std::optional<Float64> estimated_pass_ratio;
+    /// The filter checks the rows that the join probes, so the match rate that the join measures is the filter's.
+    bool checks_probed_rows = false;
 };
 
 struct JoinOperator
