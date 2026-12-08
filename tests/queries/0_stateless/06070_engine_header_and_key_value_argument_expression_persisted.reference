@@ -7,5 +7,6 @@ secrets shown	0
 t_url: headers('X-ClickHouse-Database' = 'default'))
 t_url_nc: headers('X-ClickHouse-Database' = 'default'))
 t_s3: headers('X-A' = 'a'))
+t_url_query: headers('X-A' = 't'))
 t_s3queue: headers('X-A' = 'a'))
 t_url_literal: headers('X-ClickHouse-Database' = 'default'))

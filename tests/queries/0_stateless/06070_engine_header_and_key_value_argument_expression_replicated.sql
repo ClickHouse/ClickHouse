@@ -1,10 +1,9 @@
 -- Tags: zookeeper, no-fasttest
 -- Tag no-fasttest: needs the S3, Elasticsearch and BigQuery table engines
 
--- In a Replicated database Keeper keeps the definition of the initiator, which a new replica starts from, while every other
--- replica runs the CREATE itself. An expression with a function that has a value of its own on each server, such as `getMacro`
--- or `hostName()`, stays as written in a `headers(...)` value or a `key = value` argument, so that each server evaluates it.
--- Another expression is stored as the value it had.
+-- In a Replicated database every replica runs the CREATE in its own context (its database name, clock and server), and Keeper
+-- keeps the definition of the initiator, which a new replica starts from. So a `headers(...)` value or a `key = value` argument
+-- stays as written there.
 
 DROP DATABASE IF EXISTS {CLICKHOUSE_DATABASE_1:Identifier} SYNC;
 DROP DATABASE IF EXISTS {CLICKHOUSE_DATABASE_2:Identifier} SYNC;
@@ -18,11 +17,11 @@ CREATE TABLE {CLICKHOUSE_DATABASE_1:Identifier}.t_url (x UInt8)
 CREATE TABLE {CLICKHOUSE_DATABASE_1:Identifier}.t_s3 (x UInt8)
     ENGINE = S3('http://localhost:11111/test/06070.csv', 'NOSIGN', 'CSV', headers('X-A' = hostName()));
 CREATE TABLE {CLICKHOUSE_DATABASE_1:Identifier}.t_es (d JSON)
-    ENGINE = Elasticsearch(url = 'http://127.0.0.1:1', index = concat('i_', getMacro('replica')));
+    ENGINE = Elasticsearch(url = 'http://127.0.0.1:1', index = concat('i_', currentDatabase()));
 CREATE TABLE {CLICKHOUSE_DATABASE_1:Identifier}.t_bigquery (x Int64)
-    ENGINE = BigQuery(project = 'p', dataset = 'd', table = concat('t_', hostName()), access_token = 'tok');
-CREATE TABLE {CLICKHOUSE_DATABASE_1:Identifier}.t_server_setting (x UInt8)
-    ENGINE = URL('http://127.0.0.1:1/a.csv', 'CSV', headers('X-A' = toString(getServerSetting('max_connections'))));
+    ENGINE = BigQuery(project = 'p', dataset = 'd', table = concat('t_', toString(randConstant())), access_token = 'tok');
+CREATE TABLE {CLICKHOUSE_DATABASE_1:Identifier}.t_now (x UInt8)
+    ENGINE = URL('http://127.0.0.1:1/a.csv', 'CSV', headers('X-A' = toString(now64())));
 CREATE TABLE {CLICKHOUSE_DATABASE_1:Identifier}.t_setting (x UInt8)
     ENGINE = URL('http://127.0.0.1:1/a.csv', 'CSV', headers('X-A' = if(getSetting('use_hive_partitioning'), 'a', 'b')));
 
