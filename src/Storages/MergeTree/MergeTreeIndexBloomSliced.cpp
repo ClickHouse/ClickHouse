@@ -38,6 +38,7 @@
 #include <Common/UTF8Helpers.h>
 #include <Common/isValidUTF8.h>
 #include <Common/quoteString.h>
+#include <base/sanitizer_defs.h>
 
 namespace DB
 {
@@ -510,6 +511,8 @@ std::vector<char> compressRawBitsetZstd(const std::vector<char> & raw)
     return compressed;
 }
 
+/// `ZSTD_CONTENTSIZE_ERROR` is defined as `(0ULL - 2)`, which wraps around on purpose.
+NO_SANITIZE_UNSIGNED_OVERFLOW
 std::vector<char> decompressRawBitsetZstd(const std::vector<char> & compressed, size_t raw_size)
 {
     const UInt64 frame_content_size = ZSTD_getFrameContentSize(compressed.data(), compressed.size());
