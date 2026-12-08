@@ -2665,7 +2665,7 @@ size_t StorageURL::evalArgsAndCollectHeaders(
                 if (arg_value.getType() != Field::Types::Which::String)
                     throw Exception(ErrorCodes::BAD_ARGUMENTS, "Expected string as header value");
 
-                if (store_values && !header_args[1]->as<ASTLiteral>() && !header_args[1]->as<ASTIdentifier>())
+                if (store_values && shouldStoreEvaluatedArgument(header_args[1], context))
                     header_args[1] = ast_literal;
 
                 header_entries.emplace_back(arg_name, arg_value.safeGet<String>());

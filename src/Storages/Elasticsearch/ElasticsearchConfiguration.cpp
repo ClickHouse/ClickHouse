@@ -231,7 +231,7 @@ ElasticsearchConfiguration::fromArguments(ASTs & args, ContextPtr context, const
                 if (store_values)
                 {
                     auto & value_ast = arg->as<ASTFunction &>().arguments->children[1];
-                    if (!value_ast->as<ASTLiteral>() && !value_ast->as<ASTIdentifier>())
+                    if (shouldStoreEvaluatedArgument(value_ast, context))
                         value_ast = make_intrusive<ASTLiteral>(value);
                 }
                 setField(configuration, it->second, value.safeGet<String>());
