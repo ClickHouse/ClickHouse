@@ -4035,12 +4035,29 @@ The maximum number of rows that can be read from a table when running a query.
 The restriction is checked for each processed chunk of data, applied only to the
 deepest table expression and when reading from a remote server, checked only on
 the remote server.
+
+For a `STREAM` query over `MergeTree` the limit counts whole source parts before they are read,
+and it is one limit for the whole query, as for a normal query: all its threads and all its reads share it.
+What happens when the limit is reached depends on `read_overflow_mode`:
+
+- `throw`: the query fails before it reads the part that passes the limit.
+- `break`: the query reads whole parts until the limit is reached. The part that reaches or passes the limit
+  is the last one, so at least one part is read. An unbounded stream stops reading then and ends.
+  A refresh of an incremental refreshable materialized view is such a query: it reads up to the limit,
+  and the next refresh continues from where it stopped.
+
+The limit bounds the rows the query returns, not the rows it scans. The read skips the parts outside of its range only
+if the table has the MergeTree setting `part_minmax_index_columns = 'with_block_number_offset'`; otherwise it scans
+the whole partition and filters the rows.
 )", 0) \
     DECLARE(UInt64, max_bytes_to_read, 0, R"(
 The maximum number of bytes (of uncompressed data) that can be read from a table when running a query.
 The restriction is checked for each processed chunk of data, applied only to the
 deepest table expression and when reading from a remote server, checked only on
 the remote server.
+
+For a `STREAM` query over `MergeTree` the limit counts whole source parts before they are read,
+like `max_rows_to_read`; it is estimated from the uncompressed size of the source parts.
 )", 0) \
     DECLARE(OverflowMode, read_overflow_mode, OverflowMode::THROW, R"(
 What to do when the limit is exceeded.
@@ -12113,6 +12130,17 @@ Possible values:
 - Integer from 1 to 22. Higher levels compress better and slower.
 )", EXPERIMENTAL, \
         {"26.11", 1, 1, "New setting for the level of ZSTD compression of the streaming exchange of a distributed query plan."}) \
+    DECLARE(UInt64, distributed_plan_exchange_max_held_state_packet_bytes, 65536, R"(
+The streaming exchange of a distributed query plan keeps the small packets of the buckets of aggregation states and sends them together, so one write to the socket can send many packets. A stream sends its kept packets when they reach this many bytes or when its input ends; the packet that reaches the limit is included. A packet that alone has this many bytes is not kept: the stream sends it on its own, after the kept packets.
+
+Only a stream with a column of aggregation states keeps packets, and only the packets of the chunks that have a bucket number. A partial aggregation gives such chunks one after another after it has read all its input, so a kept packet has no time limit. The receiver gets a kept packet later, so a merge that gives its result bucket by bucket (see `distributed_aggregation_memory_efficient`) gives its first rows later. A final result that itself has a column of states (an aggregate function with the `-State` combinator) is kept in the same way: when it comes bucket by bucket, a kept packet waits for the next buckets.
+
+Possible values:
+
+- 0 - each packet is sent at once.
+- Positive integer - the number of bytes of kept packets at which one stream sends them.
+)", EXPERIMENTAL, \
+        {"26.12", 0, 65536, "New setting: the streaming exchange of a distributed query plan sends the small packets of aggregation states together. Earlier versions sent each packet at once."}) \
     DECLARE(UInt64, distributed_plan_max_rows_to_broadcast, 20000, R"(
 Maximum rows to use broadcast join instead of shuffle join in distributed query plan.
 A heuristic for the rule-based distributed planner. When the cost-based optimizer is enabled, the broadcast-vs-shuffle choice is made by estimated cost and this setting has no effect.
@@ -12145,6 +12173,10 @@ When `send_logs_level` forwards stateless-worker task logs to the coordinator, e
         {"26.10", 100000, 100000, "New setting bounding how many log lines a stateless-worker task buffers for forwarding to the coordinator between status polls; excess lines are dropped and counted. New feature, so the previous value equals the default."}) \
     DECLARE(Bool, enable_mssql, false, R"(
 Enable the `MSSQL` table engine and the `mssql` table function for integration with Microsoft SQL Server.
+)", EXPERIMENTAL, \
+        {"26.12", false, false, "New setting."}) \
+    DECLARE(Bool, enable_oracle, false, R"(
+Enable the `Oracle` table engine and the `oracle` table function for integration with Oracle Database.
 )", EXPERIMENTAL, \
         {"26.12", false, false, "New setting."}) \
     DECLARE_WITH_ALIAS(Bool, enable_ytsaurus_table_engine, false, R"(
