@@ -1,3 +1,4 @@
+-- Random settings limits: force_primary_key_reverse_order=(0, 0)
 -- A comparison with a `Dynamic` or `Variant` constant runs on the constant's active member, so the primary key,
 -- a minmax skip index and statistics part pruning must analyze that member, not the wrapper type.
 -- `DateTime('Europe/Moscow') = Date32` compares both sides as `DateTime64(0)` in the session time zone.
