@@ -171,9 +171,9 @@ void partitionSortingForLimitBy(QueryPlan::Node & node, QueryPlan::Nodes & nodes
     /// partition holds whole groups in the order of the sorting, so its `LIMIT BY` keeps the same rows as a
     /// `LIMIT BY` of the merged stream, and the merge only sees the rows that `LIMIT BY` keeps.
     ///
-    /// Example: `ORDER BY ts DESC LIMIT 1 BY user` over 100 rows of 10 users. Every partition sorts the rows
-    /// of its users by `ts`, keeps the newest row of each user, and the merge orders the 10 kept rows by
-    /// `ts`.
+    /// Example: `ORDER BY ts DESC LIMIT 1 BY user` over 100 rows of 10 users. Every input stream sorts its
+    /// rows by `ts`, every partition merges the sorted rows of its users and keeps the newest row of each
+    /// user, and the merge orders the 10 kept rows by `ts`.
     SortDescription partition_by_description;
     partition_by_description.reserve(limit_by_columns.size());
     for (const auto & column : limit_by_columns)

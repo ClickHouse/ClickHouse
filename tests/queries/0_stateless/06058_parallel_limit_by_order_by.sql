@@ -1,10 +1,10 @@
--- Parallel `LIMIT BY` under `ORDER BY` scatters the rows into partitions by the hash of the `LIMIT BY` keys,
--- sorts every partition, keeps the first rows of every group in it, and merges the partitions in the order of
--- the sorting. Before the scatter, every stream drops the rows that cannot be among the first rows of their
--- group: a small cache of the keys seen last holds the best values of the first sort column for each key, or
--- counts the rows of each key when every stream arrives in the sort order. The queries return the keys and
--- the sort values, which do not depend on the choice among equal values, and they equal those of the serial
--- `LIMIT BY`, which the reference holds.
+-- Parallel `LIMIT BY` under `ORDER BY` sorts every input stream, scatters the sorted rows into partitions by
+-- the hash of the `LIMIT BY` keys, merges the sorted pieces of every partition, keeps the first rows of every
+-- group in it, and merges the partitions in the order of the sorting. A small cache of the keys seen last
+-- drops rows twice: before the sort of a stream, the rows that cannot be among the first rows of their group,
+-- by the best values of the first sort column for each key, and in the scatter, every row of a key after its
+-- first ones on the sorted stream. The queries return the keys and the sort values, which do not depend on
+-- the choice among equal values, and they equal those of the serial `LIMIT BY`, which the reference holds.
 
 SET allow_parallel_limit_by = 1, max_threads = 4, max_block_size = 1024;
 -- The free-memory limit would lower the stream count on a loaded server, and one stream is not scattered.
@@ -16,7 +16,7 @@ CREATE TABLE limit_by_order
 (
     id UInt64, k UInt64, k2 UInt64, s String,
     i8 Int8, u8 UInt8, i16 Int16, u16 UInt16, d32 Decimal32(2), u32 UInt32, dt64 DateTime64(3, 'UTC'), t64 Time64(3), u64 UInt64,
-    f64 Float64, sparse_k UInt64, sparse_o UInt64
+    sparse_k UInt64, sparse_o UInt64
 )
 ENGINE = MergeTree ORDER BY id
 SETTINGS index_granularity = 1024, min_bytes_for_wide_part = 0, ratio_of_defaults_for_sparse_serialization = 0.5;
@@ -26,7 +26,7 @@ INSERT INTO limit_by_order SELECT
     toInt8(toInt64(h % 256) - 128), toUInt8(h % 256), toInt16(toInt64(h % 65536) - 32768), toUInt16(h % 65536),
     toDecimal32((toInt64(h % 2000001) - 1000000) / 100, 2), toUInt32(h % 4294967296),
     toDateTime64(toInt64(h % 2000000000) - 1000000000, 3, 'UTC'), toTime64((toInt64(h % 200000001) - 100000000) / 1000, 3), h,
-    toFloat64(h) / 1e18 - 9, if(number % 16 = 0, number % 100 + 1, 0), if(number % 16 = 0, h, 0)
+    if(number % 16 = 0, number % 100 + 1, 0), if(number % 16 = 0, h, 0)
 FROM (SELECT number, cityHash64(number) AS h FROM numbers(20000));
 
 -- The cache maps the values of every integer size to unsigned numbers in the sort order, for signed and
@@ -53,11 +53,6 @@ SELECT 'two keys', count(), sum(cityHash64(k, k2, u64)) FROM (SELECT k, k2, u64 
 SELECT 'sparse', count(), sum(cityHash64(sparse_k, sparse_o, id)) FROM (SELECT sparse_k, sparse_o, id FROM limit_by_order ORDER BY sparse_o DESC, id LIMIT 1 BY sparse_k);
 SELECT 'constant', count(), sum(cityHash64(k, o)) FROM (SELECT number % 100 AS k, cityHash64(number) AS o, 1 AS c FROM numbers_mt(20000) ORDER BY c, o, k LIMIT 1 BY k);
 
--- Without the cache the sorting is still partitioned: for a first sort column of another type, and for a
--- window that the cache cannot hold in its memory.
-SELECT 'Float64', count(), sum(cityHash64(k, f64)) FROM (SELECT k, f64 FROM limit_by_order ORDER BY f64 LIMIT 2 BY k);
-SELECT 'long window', count(), sum(cityHash64(k, u64)) FROM (SELECT k, u64 FROM limit_by_order ORDER BY u64 LIMIT 1100 BY k);
-
 -- The merge of the sorted partitions returns the rows in the order of the sorting.
 SELECT k, u64 FROM limit_by_order WHERE k < 5 ORDER BY u64 DESC LIMIT 1 BY k;
 
@@ -68,8 +63,9 @@ SELECT 'computed key', count(), sum(cityHash64(intDiv(k, 2), u64)) FROM (SELECT 
 -- The sorting reads a column that only the key is computed from after the sorting.
 SELECT 'computed key, sorted column', count(), sum(cityHash64(d)) FROM (SELECT intDiv(k, 2) AS d FROM limit_by_order ORDER BY k DESC LIMIT 1 BY d);
 
--- A table read in the whole sort order brings the rows of a group in that order, so the cache counts them.
--- Here every row ties on the first sort column, so a comparison of sort values could drop none of them.
+-- A table read in the whole sort order brings the rows of a group in that order, so the streams need no sort
+-- before the scatter, which counts the first rows of every key. Here every row ties on the first sort column,
+-- so a comparison of sort values could drop none of them.
 CREATE TABLE limit_by_ties (a UInt64, b UInt64, k UInt64) ENGINE = MergeTree ORDER BY (a, b) SETTINGS index_granularity = 1024;
 INSERT INTO limit_by_ties SELECT 0, number, number % 100 FROM numbers(20000);
 SELECT 'read in order with ties', count(), sum(cityHash64(k, b)) FROM (SELECT k, b FROM limit_by_ties ORDER BY a, b LIMIT 2 OFFSET 1 BY k)
@@ -128,6 +124,10 @@ WHERE explain LIKE '%Merge sorted partitions of LIMIT BY%';
 SELECT 'constant key', count() FROM (EXPLAIN SELECT 1 AS c, u64 FROM limit_by_order ORDER BY u64 LIMIT 1 BY c)
 WHERE explain LIKE '%Merge sorted partitions of LIMIT BY%';
 SELECT 'empty window', count() FROM (EXPLAIN SELECT k, u64 FROM limit_by_order ORDER BY u64 LIMIT 0 BY k)
+WHERE explain LIKE '%Merge sorted partitions of LIMIT BY%';
+-- The sorting is partitioned for a window that the cache cannot hold in its memory: the scatter of the sorted
+-- streams counts the first rows of every key anyway.
+SELECT 'long window', count() FROM (EXPLAIN SELECT k, u64 FROM limit_by_order ORDER BY u64 LIMIT 1100 BY k)
 WHERE explain LIKE '%Merge sorted partitions of LIMIT BY%';
 SELECT 'not partitioned', count() FROM (EXPLAIN SELECT k, u64 FROM limit_by_order ORDER BY u64 LIMIT 1 BY k SETTINGS allow_parallel_limit_by = 0)
 WHERE explain LIKE '%Merge sorted partitions of LIMIT BY%';

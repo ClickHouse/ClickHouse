@@ -19,6 +19,7 @@
 #include <Processors/Transforms/LimitsCheckingTransform.h>
 #include <Processors/Transforms/MergeSortingTransform.h>
 #include <Processors/Transforms/PartialSortingTransform.h>
+#include <Processors/Transforms/RecentKeysFilterTransform.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
 #include <QueryPipeline/scatterByPartition.h>
 #include <Common/JSONBuilder.h>
@@ -364,6 +365,25 @@ static SortDescription orderInsideGroups(const SortDescription & sort_descriptio
     return order;
 }
 
+void SortingStep::addRecentKeysFilterBeforeSort(QueryPipelineBuilder & pipeline) const
+{
+    /// The rows of a key come in any order, so the filter compares them by the order inside the groups.
+    const RecentKeysFilter::Window window{
+        .rows = limit_by_group_limit_end, .order = orderInsideGroups(result_description, partition_by_description)};
+    const auto header = pipeline.getSharedHeader();
+    const ColumnNumbers key_columns = partitionKeyPositions(*header);
+    if (!RecentKeysFilter::supports(*header, key_columns, window))
+        return;
+
+    pipeline.addSimpleTransform(
+        [&](const SharedHeader & stream_header, QueryPipelineBuilder::StreamType stream_type) -> ProcessorPtr
+        {
+            if (stream_type != QueryPipelineBuilder::StreamType::Main)
+                return nullptr;
+            return std::make_shared<RecentKeysFilterTransform>(stream_header, key_columns, window, sort_settings.max_block_size);
+        });
+}
+
 void SortingStep::convertToFinishSorting(SortDescription prefix_description_, bool use_buffering_, bool apply_virtual_row_conversions_)
 {
     type = Type::FinishSorting;
@@ -392,55 +412,56 @@ Names SortingStep::getPartitionByColumnNames() const
     return names;
 }
 
-void SortingStep::scatterByPartitionIfNeeded(QueryPipelineBuilder& pipeline)
+ColumnNumbers SortingStep::partitionKeyPositions(const Block & header) const
+{
+    ColumnNumbers positions;
+    positions.reserve(partition_by_description.size());
+    for (const auto & column : partition_by_description)
+        positions.push_back(header.getPositionByName(column.column_name));
+    return positions;
+}
+
+size_t SortingStep::numScatterPartitions(const QueryPipelineBuilder & pipeline) const
 {
     /// The input streams already carry disjoint sets of the partition key values (each stream holds whole
     /// partitions), so reshuffling rows across streams is redundant: sorting every stream independently
     /// already keeps each partition contiguous and sorted.
-    if (skip_scatter_by_partition)
-        return;
+    if (skip_scatter_by_partition || partition_by_description.empty())
+        return 0;
 
     /// For a hash-sharded merge join the partition count is fixed (see `convertToScatteredFullSort`), so
     /// both sides of the join scatter into the same number of shards even if they read a different number
     /// of streams; otherwise fall back to the pipeline's thread count (window-frame partitioned sort).
-    size_t threads = scatter_partitions > 0 ? scatter_partitions : pipeline.getNumThreads();
+    const size_t partitions = scatter_partitions > 0 ? scatter_partitions : pipeline.getNumThreads();
+    return partitions > 1 ? partitions : 0;
+}
+
+void SortingStep::scatterByPartitionIfNeeded(QueryPipelineBuilder& pipeline)
+{
+    size_t threads = numScatterPartitions(pipeline);
     size_t streams = pipeline.getNumStreams();
 
-    if (!partition_by_description.empty() && threads > 1)
+    if (threads)
     {
         /// We are going to shuffle the data from streams to threads. This will create (threads * streams) connections in the pipeline.
         /// Let's limit this by some sane value to avoid explosion.
         checkScatterConnectionLimit(threads, streams);
 
         auto stream_header = pipeline.getSharedHeader();
+        const ColumnNumbers key_columns = partitionKeyPositions(*stream_header);
 
-        ColumnNumbers key_columns;
-        key_columns.reserve(partition_by_description.size());
-        for (auto & col : partition_by_description)
-        {
-            key_columns.push_back(stream_header->getPositionByName(col.column_name));
-        }
-
-        /// Under a `LIMIT BY`, a recent-keys filter drops the rows that cannot be among the first rows of
-        /// their key in the order inside the groups before the scatter. When every input stream arrives in
-        /// the whole sort order, the first rows of a key on a stream are its best rows on that stream, so the
-        /// filter only counts them. Comparing the first sort column instead would let pass the rows that tie
-        /// on it with the kept rows. Example: for `ORDER BY CounterID, EventDate LIMIT 2 BY RegionID` over a
-        /// read in that order, the later rows of a region often have the same `CounterID` as its first 2
-        /// rows: a comparison lets them pass, and counting drops them. The sort waits for its whole input
-        /// anyway, so coalescing the kept rows into larger blocks before the scatter delays nothing, and
-        /// gives every partition fewer and longer sorted runs to merge. Every partition sorts its rows, which
-        /// costs more than the scatter, so there is a partition per thread, as for a window, and not the cap
-        /// of the scatter of an unordered `LIMIT BY`.
+        /// Under a `LIMIT BY`, every stream reaches the scatter in the sort order (see `fullSort`), so the
+        /// first rows of a key on a stream are its best rows on that stream, and a recent-keys filter counts
+        /// them and drops the rest, whatever the order of arrival, ties, types and window. The kept rows are
+        /// coalesced into larger blocks, which stay sorted, so every partition merges fewer and longer sorted
+        /// runs. Every partition merges its rows, which costs more than the scatter, so there is a partition
+        /// per thread, as for a window, and not the cap of the scatter of an unordered `LIMIT BY`.
         if (isPartitionedForLimitBy())
-            scatterByPartitionForGroupLimit(
-                pipeline,
-                threads,
-                key_columns,
-                RecentKeysFilter::Window{
-                    .rows = limit_by_group_limit_end,
-                    .order = limit_by_input_sorted ? SortDescription{} : orderInsideGroups(result_description, partition_by_description)},
-                sort_settings.max_block_size);
+        {
+            const RecentKeysFilter::Window window{.rows = limit_by_group_limit_end};
+            chassert(RecentKeysFilter::supports(*stream_header, key_columns, window));
+            scatterByPartitionForGroupLimit(pipeline, threads, key_columns, window, sort_settings.max_block_size);
+        }
         else
             scatterByPartition(pipeline, threads, key_columns);
     }
@@ -676,21 +697,38 @@ void SortingStep::fullSort(QueryPipelineBuilder & pipeline, const SortDescriptio
 {
     /// `max_rows_to_sort` and `max_bytes_to_sort` count the rows of every sorting stream. A sorting
     /// partitioned for a `LIMIT BY` keeps the meaning that they have in the plan without the partitions: they
-    /// are checked on the input streams before the scatter, where the recent-keys filter has not dropped any
-    /// row yet, and not again on the partitions. So a query exceeds them with and without the partitions
-    /// alike, and `sort_overflow_mode = 'break'` stops the same input rows. A window keeps its partitions in
-    /// every plan, so its partitions are checked.
-    Settings partitions_sort_settings = sort_settings;
+    /// are checked on the input streams before any recent-keys filter drops a row, and not again on the sorts
+    /// of the streams or the partitions. So a query exceeds them with and without the partitions alike, and
+    /// `sort_overflow_mode = 'break'` stops the same input rows. A window keeps its partitions in every plan,
+    /// so its partitions are checked.
+    Settings streams_sort_settings = sort_settings;
     if (isPartitionedForLimitBy() && sort_settings.size_limits.hasLimits())
     {
         addSizeLimitsChecking(pipeline, sort_settings.size_limits, QueryPipelineBuilder::StreamType::Main);
-        partitions_sort_settings.size_limits = {};
+        streams_sort_settings.size_limits = {};
+    }
+
+    /// A sorting partitioned for a `LIMIT BY` sorts every input stream before the scatter, unless the streams
+    /// come sorted, so that the scatter can count the first rows of every key (see
+    /// `scatterByPartitionIfNeeded`). A filter that compares the rows by the order inside the groups drops
+    /// rows before the sort of a stream, when it supports their types. Every partition then only merges the
+    /// sorted pieces that it receives. Scattering before the sort would leave the rows that such a filter
+    /// lets pass to the partitions of their keys, and a few heavy keys would leave a few partitions to sort
+    /// most rows, for example when the rows arrive in the reverse of the sort order.
+    const bool scatters_sorted_streams = isPartitionedForLimitBy() && numScatterPartitions(pipeline) > 0;
+    if (scatters_sorted_streams && !limit_by_input_sorted)
+    {
+        addRecentKeysFilterBeforeSort(pipeline);
+        fullSortStreams(
+            pipeline, streams_sort_settings, result_sort_desc, /*limit_=*/ 0, /*skip_partial_sort=*/ false, /*threshold_tracker=*/ nullptr);
+        sort_before_scatter_stage = collector.detachProcessors(static_cast<size_t>(SortingStage::SortBeforeScatter));
     }
 
     scatterByPartitionIfNeeded(pipeline);
     scatter_stage = collector.detachProcessors(static_cast<size_t>(SortingStage::Scatter));
 
-    fullSortStreams(pipeline, partitions_sort_settings, result_sort_desc, limit_, skip_partial_sort, threshold_tracker);
+    fullSortStreams(
+        pipeline, streams_sort_settings, result_sort_desc, limit_, skip_partial_sort || scatters_sorted_streams, threshold_tracker);
 
     addPerStreamLimitByIfNeeded(pipeline, result_sort_desc);
 
@@ -1054,7 +1092,8 @@ VectorWithMemoryTracking<size_t> SortingStep::getStepGroups() const
     return { static_cast<size_t>(SortingStage::Scatter),
         static_cast<size_t>(SortingStage::Sort),
         static_cast<size_t>(SortingStage::MergeStreams),
-        static_cast<size_t>(SortingStage::FinishSort)
+        static_cast<size_t>(SortingStage::FinishSort),
+        static_cast<size_t>(SortingStage::SortBeforeScatter)
     };
 }
 
@@ -1066,6 +1105,7 @@ String SortingStep::getStepGroupName(size_t group) const
         case SortingStage::Sort: return "sorting";
         case SortingStage::MergeStreams: return "merge sorted streams";
         case SortingStage::FinishSort: return "finish sort";
+        case SortingStage::SortBeforeScatter: return "sorting before scatter";
     }
     throw Exception(ErrorCodes::LOGICAL_ERROR, "Unknown SortingStage group {}", group);
 }
@@ -1078,6 +1118,7 @@ void SortingStep::describePipeline(FormatSettings & settings) const
         IQueryPlanStep::describePipeline(merge_streams, settings);
         IQueryPlanStep::describePipeline(sorting_stage, settings);
         IQueryPlanStep::describePipeline(scatter_stage, settings);
+        IQueryPlanStep::describePipeline(sort_before_scatter_stage, settings);
     }
     else if (type == Type::MergingSorted)
     {

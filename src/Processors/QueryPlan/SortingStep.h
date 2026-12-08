@@ -2,6 +2,7 @@
 #include <Processors/QueryPlan/ITransformingStep.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Processors/TopKThresholdTracker.h>
+#include <Core/ColumnNumbers.h>
 #include <Core/SortDescription.h>
 #include <QueryPipeline/SizeLimits.h>
 #include <Interpreters/TemporaryDataOnDisk.h>
@@ -22,6 +23,8 @@ public:
         Sort = 1,
         MergeStreams = 2,
         FinishSort = 3,
+        /// The sort of every input stream before the scatter of a sorting partitioned for a `LIMIT BY`.
+        SortBeforeScatter = 4,
     };
 
     enum class Type : uint8_t
@@ -136,19 +139,19 @@ public:
     [[nodiscard]] bool isPartialTopN() const { return is_partial_top_n; }
     void setPartialTopN() { is_partial_top_n = true; }
 
-    /// Switch a sort below an ordered `LIMIT BY` to scatter its input by the hash of the `LIMIT BY` columns
-    /// `partition_by_description_` and sort every partition separately, producing one sorted stream per
-    /// partition without a final merge. The `LIMIT BY` above limits every partition on its own, and a
-    /// `MergingSorted` step merges the partitions afterwards (see `partitionSortingForLimitBy`).
-    /// `group_limit_end` is the number of first rows of every group that the `LIMIT BY` reads, its offset
-    /// plus its limit.
+    /// Switch a sort below an ordered `LIMIT BY` to sort every input stream, scatter the sorted rows by the
+    /// hash of the `LIMIT BY` columns `partition_by_description_`, and merge every partition separately,
+    /// producing one sorted stream per partition without a final merge (see `fullSort`). The `LIMIT BY` above
+    /// limits every partition on its own, and a `MergingSorted` step merges the partitions afterwards (see
+    /// `partitionSortingForLimitBy`). `group_limit_end` is the number of first rows of every group that the
+    /// `LIMIT BY` reads, its offset plus its limit.
     ///
-    /// A sort that finishes the order of an input read in order becomes a full sort. Merging the pieces of
-    /// its sorted streams in every partition instead would need a merge that pulls from its inputs
-    /// selectively, which deadlocks against a scatter that must push to all its outputs (see
-    /// `transformPipeline`). Sorting a partition costs little when its pieces come sorted. The conversion
-    /// drops the per-stream `LIMIT BY` hint (see `pushLimitByIntoSort`), because the `LIMIT BY` above limits
-    /// every partition exactly. The caller guarantees a full sort or a sort that finishes the order, without
+    /// A sort that finishes the order of an input read in order becomes a full sort, whose streams need no
+    /// sort before the scatter. Every partition merges its sorted pieces with the merge of a full sort, which
+    /// consumes all of its input: a merge that pulls from its inputs selectively would deadlock against a
+    /// scatter that must push to all its outputs (see `transformPipeline`). The conversion drops the
+    /// per-stream `LIMIT BY` hint (see `pushLimitByIntoSort`), because the `LIMIT BY` above limits every
+    /// partition exactly. The caller guarantees a full sort or a sort that finishes the order, without
     /// partitions and without a limit, a reading below that adds no virtual rows, and a nonzero
     /// `group_limit_end`.
     void convertToPartitionedSortForLimitBy(SortDescription partition_by_description_, UInt64 group_limit_end);
@@ -237,8 +240,18 @@ public:
     void describePipeline(FormatSettings & settings) const override;
 
 private:
+    /// The number of partitions that `scatterByPartitionIfNeeded` scatters the input streams into, or 0 when
+    /// it does not scatter them.
+    size_t numScatterPartitions(const QueryPipelineBuilder & pipeline) const;
     void scatterByPartitionIfNeeded(QueryPipelineBuilder& pipeline);
     void updateOutputHeader() override;
+
+    /// The positions of the partition keys in `header`.
+    ColumnNumbers partitionKeyPositions(const Block & header) const;
+
+    /// Adds a recent-keys filter in front of the sort of every input stream of a sorting partitioned for a
+    /// `LIMIT BY`, which compares the rows of a key by the order inside the groups, when it supports them.
+    void addRecentKeysFilterBeforeSort(QueryPipelineBuilder & pipeline) const;
 
     /// Adds a per-stream `LimitByTransform` before sorted streams are merged into one.
     /// This reduces rows processed by the final merge and later pipeline steps.
@@ -291,9 +304,8 @@ private:
     /// a distributed plan is built, so it is not serialized.
     UInt64 limit_by_group_limit_end = 0;
     /// Whether every input stream arrives in the whole sort order, when the sorting is partitioned for the
-    /// `LIMIT BY` above: the sorting only merged the streams of a read in order. Then the scatter counts the
-    /// rows of every group instead of comparing their sort values (see `scatterByPartitionIfNeeded`). Not
-    /// serialized, as `limit_by_group_limit_end`.
+    /// `LIMIT BY` above: the sorting only merged the streams of a read in order. Then the input streams need
+    /// no sort before the scatter (see `fullSort`). Not serialized, as `limit_by_group_limit_end`.
     bool limit_by_input_sorted = false;
 
     /// A distributed plan can split a top-N sort in two stages: each node keeps its local
@@ -318,6 +330,7 @@ private:
     UInt64 limit_by_outer_limit = 0;
     bool limit_by_always_read_till_end = false;
 
+    Processors sort_before_scatter_stage;
     Processors scatter_stage;
     Processors sorting_stage;
     Processors merge_streams;
