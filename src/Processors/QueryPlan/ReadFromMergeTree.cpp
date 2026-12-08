@@ -6652,7 +6652,7 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[ma
 
     /// Use a callback to isolate MergeTreeReader from JoinRuntimeFilter. The global row index descriptors get a predicate
     /// of their own (see `MergeTreeSkipIndexReader::read`).
-    MergeTreeSkipIndexReader::DynamicPredicateBuilder dynamic_predicate_builder;
+    MergeTreeSkipIndexReader::DynamicKeyPredicateBuilder dynamic_predicate_builder;
     MergeTreeSkipIndexReader::DynamicPredicateBuilder global_row_index_predicate_builder;
     MergeTreeSkipIndexReader::DynamicSkipIndexFilter dynamic_skip_index_filter;
     if (runtime_filter_lookup && !runtime_filters_for_data_read.empty())
@@ -6668,9 +6668,12 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[ma
         if (!key_descriptors.empty())
             dynamic_predicate_builder =
                 [lookup = runtime_filter_lookup, descriptors = key_descriptors, ctx = context]
-                (ActionsDAG & dag) -> const ActionsDAG::Node *
+                (ActionsDAG & dag, const Names & key_columns) -> const ActionsDAG::Node *
                 {
-                    return buildRuntimeRangePredicate(*lookup, descriptors, dag, ctx);
+                    auto filters = descriptors
+                        | std::views::filter([&](const auto & descriptor) { return descriptor.readsAnyOf(key_columns); })
+                        | std::ranges::to<VectorWithMemoryTracking<RuntimeFilterIndexAnalysisDescriptor>>();
+                    return buildRuntimeRangePredicate(*lookup, filters, dag, ctx);
                 };
 
         if (!global_row_index_descriptors.empty())
@@ -6767,7 +6770,7 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[ma
             context->getIndexUncompressedCache(),
             context->getVectorSimilarityIndexCache(),
             reader_settings,
-            MergeTreeSkipIndexReader::DynamicPredicateBuilder{},
+            MergeTreeSkipIndexReader::DynamicKeyPredicateBuilder{},
             /*prune_primary_key=*/false,
             MergeTreeIndices{},
             MergeTreeSkipIndexReader::DynamicSkipIndexFilter{},

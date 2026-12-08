@@ -82,6 +82,15 @@ SELECT count(), sum(k) FROM t_rf_aj_named ARRAY JOIN ids AS x JOIN t_rf_aj_looku
 SELECT count(), sum(k) FROM t_rf_aj_named ARRAY JOIN ids AS x JOIN t_rf_aj_lookup AS l ON x = l.v AND k = l.n SETTINGS log_comment = 'rf_aj_18_named_key_column';
 DROP TABLE t_rf_aj_named;
 
+SELECT '-- the text index of a key column with that name does not get the filter on the element';
+DROP TABLE IF EXISTS t_rf_aj_named_text;
+CREATE TABLE t_rf_aj_named_text (ids Array(String), `arrayJoin(ids)` String, k UInt32, INDEX idx_ids ids TYPE bloom_filter(0.001) GRANULARITY 1, INDEX idx_named `arrayJoin(ids)` TYPE text(tokenizer = 'array'))
+ENGINE = MergeTree ORDER BY k SETTINGS index_granularity = 1;
+INSERT INTO t_rf_aj_named_text SELECT [toString(number)], 'other' || toString(number), number FROM numbers(200);
+SELECT count(), sum(k) FROM t_rf_aj_named_text ARRAY JOIN ids AS x JOIN t_rf_aj_lookup AS l ON x = l.v AND `arrayJoin(ids)` = 'other' || l.v SETTINGS enable_join_runtime_filters = 0;
+SELECT count(), sum(k) FROM t_rf_aj_named_text ARRAY JOIN ids AS x JOIN t_rf_aj_lookup AS l ON x = l.v AND `arrayJoin(ids)` = 'other' || l.v SETTINGS log_comment = 'rf_aj_22_named_text_index';
+DROP TABLE t_rf_aj_named_text;
+
 SELECT '-- not used: the array is the sorting key and has a minmax index';
 DROP TABLE IF EXISTS t_rf_aj_key;
 CREATE TABLE t_rf_aj_key (ids Array(String), k UInt32, INDEX idx_mm ids TYPE minmax GRANULARITY 1)

@@ -49,6 +49,8 @@ class MergeTreeSkipIndexReader
 public:
     /// Builds a predicate into the DAG to prune granules at read time, or nullptr for none.
     using DynamicPredicateBuilder = std::function<const ActionsDAG::Node *(ActionsDAG &)>;
+    /// The same for the primary key or a skip index: a predicate on the keys that read any of `key_columns`.
+    using DynamicKeyPredicateBuilder = std::function<const ActionsDAG::Node *(ActionsDAG &, const Names & key_columns)>;
 
     /// Whether a dynamic skip index should be applied at read time.
     using DynamicSkipIndexFilter = std::function<bool(const IMergeTreeIndex &)>;
@@ -62,7 +64,7 @@ public:
         UncompressedCachePtr uncompressed_cache_,
         VectorSimilarityIndexCachePtr vector_similarity_index_cache_,
         MergeTreeReaderSettings reader_settings_,
-        DynamicPredicateBuilder dynamic_predicate_builder_,
+        DynamicKeyPredicateBuilder dynamic_predicate_builder_,
         bool prune_primary_key_,
         MergeTreeIndices dynamic_skip_indexes_,
         DynamicSkipIndexFilter dynamic_skip_index_filter_,
@@ -100,7 +102,7 @@ private:
     VectorSimilarityIndexCachePtr vector_similarity_index_cache;
     MergeTreeReaderSettings reader_settings;
 
-    DynamicPredicateBuilder dynamic_predicate_builder;
+    DynamicKeyPredicateBuilder dynamic_predicate_builder;
     bool prune_primary_key = false;
     /// Builds the predicate on `_part_starting_offset + _part_offset`, the global row index of the read: a granule is
     /// dropped if the range of global row indexes of its rows does not satisfy it. Unset if not pruned this way.

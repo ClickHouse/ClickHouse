@@ -24,6 +24,9 @@
 -- a key column with the name of the element expression is not taken for the element
 5	10
 5	10
+-- the text index of a key column with that name does not get the filter on the element
+5	10
+5	10
 -- not used: the array is the sorting key and has a minmax index
 5	10
 5	10
@@ -55,3 +58,4 @@ rf_aj_18_named_key_column	1	1
 rf_aj_19_sorting_key_and_minmax	0	0
 rf_aj_20_text_column	1	1
 rf_aj_21_sorting_key_and_bloom	1	1
+rf_aj_22_named_text_index	1	1

@@ -57,7 +57,7 @@ MergeTreeSkipIndexReader::MergeTreeSkipIndexReader(
     UncompressedCachePtr uncompressed_cache_,
     VectorSimilarityIndexCachePtr vector_similarity_index_cache_,
     MergeTreeReaderSettings reader_settings_,
-    DynamicPredicateBuilder dynamic_predicate_builder_,
+    DynamicKeyPredicateBuilder dynamic_predicate_builder_,
     bool prune_primary_key_,
     MergeTreeIndices dynamic_skip_indexes_,
     DynamicSkipIndexFilter dynamic_skip_index_filter_,
@@ -208,9 +208,9 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
         total_granules = ranges.getNumberOfMarks();
     }
 
-    /// Prune with a predicate known only at read time (e.g. a JOIN's collected keys). The primary key and skip indexes
-    /// get a predicate on their keys only, and the global row index a predicate on it only: the conditions recognize their
-    /// keys by name, so with one predicate a column named like the global row index expression would be taken for it.
+    /// Prune with a predicate known only at read time (e.g. a JOIN's collected keys). The primary key, each skip index
+    /// and the global row index get a predicate on their own keys only: the conditions recognize their keys by name,
+    /// so with one predicate an expression named like a column of another key would be taken for that column.
     /// Pruning by the global row index relies on the rows of a granule having consecutive indexes, starting at
     /// `part_starting_offset_in_query` plus the granule's first row. In a projection part `_part_offset` is not the position
     /// of the row in that part (it may be the offset in the parent part stored by the projection), so the projection part
@@ -225,25 +225,26 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
                 "Read-time dynamic predicate pruning is not supported for part {}, which has no concrete data part",
                 part_info->getPartName());
 
+        const auto & primary_key = metadata_snapshot->getPrimaryKey();
         ActionsDAG predicate_dag;
-        const ActionsDAG::Node * predicate = dynamic_predicate_builder ? dynamic_predicate_builder(predicate_dag) : nullptr;
+        const ActionsDAG::Node * predicate = dynamic_predicate_builder && prune_primary_key
+            ? dynamic_predicate_builder(predicate_dag, primary_key.column_names) : nullptr;
         ActionsDAG global_row_index_predicate_dag;
         const ActionsDAG::Node * global_row_index_predicate
             = use_global_row_index ? global_row_index_predicate_builder(global_row_index_predicate_dag) : nullptr;
 
-        if (predicate || global_row_index_predicate)
+        if (dynamic_predicate_builder || global_row_index_predicate)
         {
             const size_t granules_before = ranges.getNumberOfMarks();
+            bool has_predicate = predicate || global_row_index_predicate;
             ActionsDAGWithInversionPushDown filter_dag(predicate, context, /*boolean_context=*/true);
             ActionsDAGWithInversionPushDown global_row_index_filter_dag(global_row_index_predicate, context, /*boolean_context=*/true);
 
-            if ((prune_primary_key && predicate) || global_row_index_predicate)
+            if (has_predicate)
             {
                 /// Both conditions are checked in one pass over the ranges. Without its own predicate, the primary key
                 /// condition is always unknown and keeps every granule.
-                const ActionsDAGWithInversionPushDown no_predicate(nullptr, context, /*boolean_context=*/true);
-                const auto & primary_key = metadata_snapshot->getPrimaryKey();
-                KeyCondition dynamic_key_condition(prune_primary_key ? filter_dag : no_predicate, context, primary_key);
+                KeyCondition dynamic_key_condition(filter_dag, context, primary_key);
 
                 /// The condition has a single key: the global row index (see `setGlobalRowIndexPruning`). It is passed as
                 /// the total offset condition: `markRangesFromPKRange` checks it against the range of global row indexes
@@ -274,14 +275,22 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
             MergeTreeDataSelectExecutor::PartialDisjunctionResult no_disjunctions;
             for (const auto & index_helper : dynamic_skip_indexes)
             {
-                if (!predicate || ranges.empty())
+                if (!dynamic_predicate_builder || ranges.empty())
                     break;
+
+                ActionsDAG index_predicate_dag;
+                const auto * index_predicate = dynamic_predicate_builder(index_predicate_dag, index_helper->index.column_names);
+                if (!index_predicate)
+                    continue;
+                has_predicate = true;
+
                 if (dynamic_skip_index_filter && !dynamic_skip_index_filter(*index_helper))
                     continue;
                 if (auto can_use = MergeTreeDataSelectExecutor::canUseIndex(index_helper, metadata_snapshot, all_updated_columns, value_updated_columns, context, &part_info->getSecondaryIndexColumnTypes()); !can_use)
                     continue;
 
-                auto condition = index_helper->createIndexCondition(filter_dag.predicate, context);
+                const ActionsDAGWithInversionPushDown index_filter_dag(index_predicate, context, /*boolean_context=*/true);
+                auto condition = index_helper->createIndexCondition(index_filter_dag.predicate, context);
                 if (!condition || condition->alwaysUnknownOrTrue())
                     continue;
 
@@ -307,11 +316,14 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
                 total_granules = ranges.getNumberOfMarks();
             }
 
-            const size_t granules_after = ranges.getNumberOfMarks();
-            ProfileEvents::increment(ProfileEvents::RuntimeFilterGranulesConsidered, granules_before);
-            ProfileEvents::increment(ProfileEvents::RuntimeFilterGranulesDropped, granules_before - granules_after);
-            LOG_DEBUG(log, "Dynamic read-time predicate dropped {}/{} granules in part {}",
-                granules_before - granules_after, granules_before, part_info->getPartName());
+            if (has_predicate)
+            {
+                const size_t granules_after = ranges.getNumberOfMarks();
+                ProfileEvents::increment(ProfileEvents::RuntimeFilterGranulesConsidered, granules_before);
+                ProfileEvents::increment(ProfileEvents::RuntimeFilterGranulesDropped, granules_before - granules_after);
+                LOG_DEBUG(log, "Dynamic read-time predicate dropped {}/{} granules in part {}",
+                    granules_before - granules_after, granules_before, part_info->getPartName());
+            }
         }
     }
 
