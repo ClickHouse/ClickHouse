@@ -70,7 +70,7 @@ void checkArgumentTypeForID(std::string_view function_name, const ColumnsWithTyp
 /// Converts a vector of groups to a column.
 ColumnPtr makeColumnForGroup(const VectorWithMemoryTracking<Group> & groups);
 
-/// Convert a vector of tags to a column.
+/// Converts a vector of tags to a column of type Map(String, String).
 ColumnPtr makeColumnForTagNamesAndValues(const VectorWithMemoryTracking<TagNamesAndValuesPtr> & tags_vector);
 
 }

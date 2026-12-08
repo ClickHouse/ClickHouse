@@ -98,6 +98,8 @@ function configure
         --top_level_domains_path "$perf_wd/top_level_domains"
         --keeper_server.storage_path coordination0
         --tcp_port $LEFT_SERVER_PORT
+        # match_reference_debug_info may strip the reference, which changes the bytes its executable checksum covers.
+        --skip_binary_checksum_checks 1
     )
     left/clickhouse-server "${setup_left_server_opts[@]}" &> setup-server-log.log &
     left_pid=$!
@@ -324,7 +326,10 @@ function restart # [static TLS surplus in bytes, for both servers]
         no_aslr_prefix="setarch $(uname -m) -R"
         if [ -n "${1:-}" ]
         then
-            tls_prefix="env GLIBC_TUNABLES=${GLIBC_TUNABLES:+$GLIBC_TUNABLES:}glibc.rtld.optional_static_tls=$1"
+            # A glibc binary moves the thread stacks by the static TLS surplus above its default of 512 bytes. A static
+            # musl binary (the release build) has no tunables: the ClickHouse fork of musl leaves a gap of the same size
+            # at the top of each new thread stack instead. Each library ignores the variable of the other.
+            tls_prefix="env GLIBC_TUNABLES=${GLIBC_TUNABLES:+$GLIBC_TUNABLES:}glibc.rtld.optional_static_tls=$1 MUSL_THREAD_STACK_GAP=$(( $1 - 512 ))"
         fi
     fi
 
@@ -349,6 +354,8 @@ function restart # [static TLS surplus in bytes, for both servers]
         --zookeeper.node.port $LEFT_SERVER_KEEPER_PORT
         --interserver_http_port $LEFT_SERVER_INTERSERVER_PORT
         --jemalloc_profiler_sampling_rate $JEMALLOC_PROFILER_SAMPLING_RATE
+        # match_reference_debug_info may strip the reference, which changes the bytes its executable checksum covers.
+        --skip_binary_checksum_checks 1
     )
     $pinning_prefix $no_aslr_prefix $tls_prefix left/clickhouse-server "${left_server_opts[@]}" &>> left-server-log.log &
     left_pid=$!
@@ -483,20 +490,10 @@ function run_tests
         fi
     fi
 
-    # For PRs w/o changes in test definitions, test only a subset of queries,
-    # and run them less times. If the corresponding environment variables are
-    # already set, keep those values.
+    # The same limit applies to PRs and to the master branch. If CHPC_MAX_QUERIES
+    # is already set, keep its value.
     #
     # NOTE: too high CHPC_RUNS/CHPC_MAX_QUERIES may hit internal CI timeout.
-    # NOTE: Currently we disabled complete run even for master branch
-    #if [ "$PR_TO_TEST" -ne 0 ] && [ "$(wc -l < changed-test-definitions.txt)" -eq 0 ]
-    #then
-    #    CHPC_RUNS=${CHPC_RUNS:-7}
-    #    CHPC_MAX_QUERIES=${CHPC_MAX_QUERIES:-10}
-    #else
-    #    CHPC_RUNS=${CHPC_RUNS:-13}
-    #    CHPC_MAX_QUERIES=${CHPC_MAX_QUERIES:-0}
-    #fi
 
     # CHPC_RUNS has no default any more: it is forwarded to perf.py --runs
     # ("at least N runs per query") only when the caller set it; otherwise the
@@ -544,14 +541,6 @@ function run_tests
         profile_seconds=$(awk "BEGIN { print ($profile_seconds_left > 0 ? 10 : 0) }")
 
         max_queries=0
-# TODO: remove?
-#        if rg --quiet "$(basename $test)" changed-test-definitions.txt
-#        then
-#          # Run all queries from changed test files to ensure that all new queries will be tested.
-#          max_queries=0
-#        else
-#          max_queries=$CHPC_MAX_QUERIES
-#        fi
 
         (
             set +x
@@ -630,21 +619,19 @@ function get_profiles
     # smaller.
     local query_log_columns="type, event_time, query_id, query_duration_ms, memory_usage, read_rows, read_bytes, written_rows, written_bytes, result_rows, result_bytes, query, exception_code, exception, ProfileEvents, Settings"
 
-    # The only consumer of the trace_log dump is the 'stacks' table below, which
-    # reads exactly these four columns. The dropped ones include the per-frame
-    # 'symbols' and 'lines' arrays - by far the largest fields, and unused because
-    # symbols are resolved through *-addresses.tsv instead. A full dump reaches
-    # tens of GBs and can exhaust the runner disk.
-    local trace_log_columns="query_id, trace, trace_type, size"
+    # The only consumer is the 'stacks' table below, which sums the samples of
+    # each stack, so dump them already summed. Deallocation samples are dropped:
+    # their stack is the free site, not the allocation site.
+    local trace_log_query="select query_id, trace, trace_type, count() samples, sum(size) bytes from system.trace_log where size >= 0 group by query_id, trace_type, trace"
 
     clickhouse-client --port $LEFT_SERVER_PORT --query "select $query_log_columns from system.query_log where type in ('QueryFinish', 'ExceptionWhileProcessing') format TSVWithNamesAndTypes" > left-query-log.tsv ||: &
-    clickhouse-client --port $LEFT_SERVER_PORT --query "select $trace_log_columns from system.trace_log format TSVWithNamesAndTypes" > left-trace-log.tsv ||: &
+    clickhouse-client --port $LEFT_SERVER_PORT --query "$trace_log_query format TSVWithNamesAndTypes" > left-trace-log.tsv ||: &
     clickhouse-client --port $LEFT_SERVER_PORT --query "select arrayJoin(trace) addr, concat(splitByChar('/', addressToLine(addr))[-1], '#', demangle(addressToSymbol(addr)) ) name from system.trace_log group by addr format TSVWithNamesAndTypes" > left-addresses.tsv ||: &
     clickhouse-client --port $LEFT_SERVER_PORT --query "select * from system.metric_log format TSVWithNamesAndTypes" > left-metric-log.tsv ||: &
     clickhouse-client --port $LEFT_SERVER_PORT --query "select * from system.asynchronous_metric_log format TSVWithNamesAndTypes" > left-async-metric-log.tsv ||: &
 
     clickhouse-client --port $RIGHT_SERVER_PORT --query "select $query_log_columns from system.query_log where type in ('QueryFinish', 'ExceptionWhileProcessing') format TSVWithNamesAndTypes" > right-query-log.tsv ||: &
-    clickhouse-client --port $RIGHT_SERVER_PORT --query "select $trace_log_columns from system.trace_log format TSVWithNamesAndTypes" > right-trace-log.tsv ||: &
+    clickhouse-client --port $RIGHT_SERVER_PORT --query "$trace_log_query format TSVWithNamesAndTypes" > right-trace-log.tsv ||: &
     clickhouse-client --port $RIGHT_SERVER_PORT --query "select arrayJoin(trace) addr, concat(splitByChar('/', addressToLine(addr))[-1], '#', demangle(addressToSymbol(addr)) ) name from system.trace_log group by addr format TSVWithNamesAndTypes" > right-addresses.tsv ||: &
     clickhouse-client --port $RIGHT_SERVER_PORT --query "select * from system.metric_log format TSVWithNamesAndTypes" > right-metric-log.tsv ||: &
     clickhouse-client --port $RIGHT_SERVER_PORT --query "select * from system.asynchronous_metric_log format TSVWithNamesAndTypes" > right-async-metric-log.tsv ||: &
@@ -1032,6 +1019,8 @@ local confirm_test confirm_test_file confirm_indexes confirm_time_left
 # stack placements and confirm a change only if it reproduces at two (step 4).
 # glibc puts the static TLS block, with its surplus (default 512), at the top of
 # every thread stack: the other two move the stacks 1/3 and 2/3 of a page lower.
+# For a static musl binary `restart` moves them by the same amounts with
+# `MUSL_THREAD_STACK_GAP`.
 local tls_surplus=("" $(( 512 + 21 * 64 )) $(( 512 + 43 * 64 )))
 local placement placements_done=0
 for placement in 0 1 2
@@ -1198,8 +1187,9 @@ parallel -v -j "$(nproc --all)" --joblog ${confirm_dir}/parallel-log.txt --null 
     || echo "confirm_changes: some rerun stats failed to compute, those queries keep their original verdict"
 
 # Give step 5 (and the dashboard check, which applies the same rule) one row per
-# query, copied from one placement: with all three measured, a row on the side
-# of the two-of-three majority of step 5's rule, the farthest from its
+# query, copied from one placement: with all three measured, a placement where
+# the change vanished (clearing neither threshold of step 5's rule), else a row
+# on the side of the two-of-three majority of that rule, the farthest from its
 # thresholds; otherwise placement 0's row. No row keeps the original verdict.
 for placement in $(seq 0 $(( placements_done - 1 )))
 do
@@ -1224,6 +1214,9 @@ create view placement_verdicts as
         sign(diff_rerun) = sign(diff)
             and abs(diff_rerun) > changed_threshold
             and abs(diff_rerun) >= stat_threshold_rerun reproduced,
+        not (sign(diff_rerun) = sign(diff)
+            and (abs(diff_rerun) > changed_threshold
+                or abs(diff_rerun) >= stat_threshold_rerun)) vanished,
         if(sign(diff_rerun) = sign(diff),
             least(abs(diff_rerun) - changed_threshold, abs(diff_rerun) - stat_threshold_rerun),
             -inf) margin
@@ -1235,6 +1228,7 @@ create view selected_placements as
     select test, query_index,
         arraySort(groupArray((placement, diff_rerun, stat_threshold_rerun, reproduced))) placements,
         multiIf(count() < 3, 0,
+            countIf(vanished) > 0, argMinIf(placement, margin, vanished),
             countIf(reproduced) >= 2, argMaxIf(placement, margin, reproduced),
             argMinIf(placement, margin, not reproduced)) selected_placement
     from placement_verdicts
@@ -1879,12 +1873,9 @@ create table stacks engine File(TSV, 'report/stacks.$version.tsv') as
             ';'
         ) readable_trace,
         -- Allocation samples are weighted by bytes; CPU/Real samples by count.
-        multiIf(trace_type in ('MemorySample', 'JemallocSample'), toUInt64(sum(size)), count()) c
+        multiIf(trace_type in ('MemorySample', 'JemallocSample'), toUInt64(sum(bytes)), sum(samples)) c
     from trace_log
     join unstable_query_runs using query_id
-    -- Drop deallocation samples: their stack is the free site, not the
-    -- allocation site, so they cannot be folded with the matching allocation.
-    where size >= 0
     group by test, query_index, trace_type, trace
     order by test, query_index, trace_type, trace
     ;
