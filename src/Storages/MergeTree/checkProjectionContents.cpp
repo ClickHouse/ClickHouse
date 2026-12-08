@@ -175,6 +175,9 @@ private:
     Block merged;
 };
 
+/// Reads the columns of a part as they are stored, which is what the projection parts of the part were calculated from. So no
+/// patch parts and no mutations are applied on the fly: they are in neither the part nor its projection parts. The columns which
+/// projections use cannot be renamed, see `MergeTreeData::checkAlterIsPossible`.
 QueryPipeline readPart(
     const MergeTreeData & storage, const StorageMetadataPtr & metadata, const MergeTreeData::DataPartPtr & part, Names columns)
 {
@@ -284,10 +287,13 @@ ProjectionContentsCheckResult checkProjectionContents(const MergeTreeData::DataP
 
     /// The projection parts of a part with a lightweight delete mask are calculated by mutations and merges, which use the context
     /// of background operations. The settings of the session which runs the check can change the result of a projection query,
-    /// so the projections are calculated as a mutation calculates them: with its context, which the functions get, and in its
-    /// thread group, whose query context gives the settings read from the thread, for example `session_timezone` by `DateLUT`.
+    /// so the projections are calculated with the context of a mutation: the functions get it, and the threads of the calculation
+    /// have it as their query context, from which some settings are read, for example `session_timezone` by `DateLUT`. The memory,
+    /// the counters and the cancellation of the calculation stay with the query which runs the check.
     auto calculation_context = Context::createCopy(storage.getContext()->getBackgroundContext());
     calculation_context->makeQueryContextForMutate(*storage.getSettings());
+    calculation_context->setCurrentQueryId(context->getCurrentQueryId());
+    calculation_context->setProcessListElement(context->getProcessListElement());
 
     struct ProjectionToCheck
     {
@@ -347,10 +353,10 @@ ProjectionContentsCheckResult checkProjectionContents(const MergeTreeData::DataP
 
     /// Calculate every projection from the rows of the parent part, with and without its lightweight delete mask.
     {
-        ThreadGroupSwitcher switcher(
-            ThreadGroup::createForMergeMutate(calculation_context, CurrentThread::getGroup()),
-            ThreadName::UNKNOWN,
-            /*allow_existing_group=*/ true);
+        ThreadGroupPtr calculation_thread_group;
+        if (auto query_thread_group = CurrentThread::getGroup())
+            calculation_thread_group = ThreadGroup::createWithQueryContext(calculation_context, std::move(query_thread_group));
+        ThreadGroupSwitcher switcher(std::move(calculation_thread_group), ThreadName::UNKNOWN, /*allow_existing_group=*/ true);
 
         auto pipeline = readPart(storage, metadata_snapshot, part, Names(columns_to_read.begin(), columns_to_read.end()));
         PullingPipelineExecutor executor(pipeline);
