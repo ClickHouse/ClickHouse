@@ -2651,7 +2651,20 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
                             }
                         }
 
-                        if (dist_table_node && column_checks_passed)
+                        /// A `STREAM` read of the `Distributed` table is planned by `StorageDistributed::read` from the
+                        /// modifiers of its own table expression: it translates the cursor keyed by the shard number to
+                        /// the cursor of every shard and marks the remote read as unbounded. The pushdown reads with the
+                        /// modifiers of the view instead, so fall back to `StorageView::readImpl` for a streaming read.
+                        const auto has_stream_modifier = [](const QueryTreeNodePtr & node)
+                        {
+                            const auto * stream_table_node = node ? node->as<TableNode>() : nullptr;
+                            return stream_table_node && stream_table_node->hasTableExpressionModifiers()
+                                && stream_table_node->getTableExpressionModifiers()->hasStream();
+                        };
+                        const bool is_stream = has_stream_modifier(dist_table_node)
+                            || has_stream_modifier(table_expression_query_info.table_expression);
+
+                        if (dist_table_node && column_checks_passed && !is_stream)
                         {
                             /// Column-aware access check for the underlying distributed table, gated on
                             /// the same security modes readImpl would check under (INVOKER and legacy
