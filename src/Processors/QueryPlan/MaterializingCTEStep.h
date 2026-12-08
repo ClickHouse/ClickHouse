@@ -118,9 +118,7 @@ public:
     bool eraseCTEs(const MaterializedCTESet & ctes_to_erase);
 
     [[nodiscard]] bool hasCTEs() const { return !ctes.empty(); }
-
-    /// Drop all CTEs of this step, when nothing below it reads them.
-    void detachCTEs() { ctes.clear(); }
+    [[nodiscard]] const VectorWithMemoryTracking<MaterializedCTEPtr> & getCTEs() const { return ctes; }
 
 private:
     void updateOutputHeader() override { output_header = getInputHeaders().front(); }

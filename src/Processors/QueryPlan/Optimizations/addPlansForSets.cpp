@@ -13,6 +13,17 @@
 #include <Processors/QueryPlan/MaterializingCTEStep.h>
 #include <Processors/QueryPlan/ReadNothingStep.h>
 #include <Processors/QueryPlan/UnionStep.h>
+#include <Processors/QueryPlan/DistinctStep.h>
+#include <Processors/QueryPlan/JoinStep.h>
+#include <Processors/QueryPlan/JoinStepLogical.h>
+#include <Processors/QueryPlan/LimitByStep.h>
+#include <Processors/QueryPlan/OffsetStep.h>
+#include <Processors/QueryPlan/ReadFromMemoryStorageStep.h>
+#include <Processors/QueryPlan/ReadFromMergeTree.h>
+#include <Processors/QueryPlan/ReadFromSystemNumbersStep.h>
+#include <Processors/QueryPlan/SortingStep.h>
+#include <Storages/StorageMemory.h>
+#include <Storages/System/StorageSystemOne.h>
 #include <Common/typeid_cast.h>
 #include <Common/VectorWithMemoryTracking.h>
 
@@ -149,28 +160,155 @@ bool isAlwaysEmptyScopeCut(const QueryPlan::Node & node)
     return false;
 }
 
-/// Whether a source below `node` can be read: a source that is not below an always-false filter or a `LIMIT 0`.
-/// The inputs of every step are checked, so that a CTE read only from such scopes, e.g. from both sides of a `JOIN`
-/// or from the inputs of aggregations, is not calculated. The sets of a `DelayedCreatingSetsStep` and the CTEs
-/// of a `DelayedMaterializingCTEsStep` are used only below it, so they are not needed if no source below is read.
-/// A bare `ReadNothingStep` (e.g. of a table with no parts) counts as a source, see `cutAlwaysEmptyInput`.
-bool canReadSources(const QueryPlan::Node & node)
+/// Whether a step outputs no rows when its inputs have no rows. Other steps can make rows from nothing, e.g. an
+/// aggregation without keys or `RIGHT JOIN` with a table of `Join` engine, so the steps above them get rows.
+bool isEmptyForEmptyInputs(const QueryPlan::Node & node)
+{
+    const auto * step = node.step.get();
+    if (typeid_cast<const JoinStep *>(step) || typeid_cast<const JoinStepLogical *>(step))
+        return node.children.size() == 2;
+
+    return typeid_cast<const ExpressionStep *>(step)
+        || typeid_cast<const FilterStep *>(step)
+        || typeid_cast<const LimitStep *>(step)
+        || typeid_cast<const OffsetStep *>(step)
+        || typeid_cast<const LimitByStep *>(step)
+        || typeid_cast<const SortingStep *>(step)
+        || typeid_cast<const DistinctStep *>(step)
+        || typeid_cast<const UnionStep *>(step)
+        || typeid_cast<const DelayedCreatingSetsStep *>(step)
+        || typeid_cast<const DelayedMaterializingCTEsStep *>(step)
+        || typeid_cast<const ExtremesStep *>(step)
+        || typeid_cast<const BlocksMarshallingStep *>(step);
+}
+
+/// Whether `node` can output rows, considering that no row of the input of an always-false filter or a `LIMIT 0`
+/// is read. If it cannot, no row reaches the steps that use the sets of a `DelayedCreatingSetsStep` above it.
+bool canProduceRows(const QueryPlan::Node & node)
 {
     if (isAlwaysEmptyScopeCut(node))
         return false;
 
+    if (node.children.empty() || !isEmptyForEmptyInputs(node))
+        return true;
+
+    return std::ranges::any_of(node.children, [](const QueryPlan::Node * child) { return canProduceRows(*child); });
+}
+
+/// Whether the sets of a `DelayedCreatingSetsStep` can be used: some row can reach the steps below it that use them.
+bool hasUsedSets(const QueryPlan::Node & node)
+{
+    const auto * delayed_sets = typeid_cast<const DelayedCreatingSetsStep *>(node.step.get());
+    return delayed_sets && !delayed_sets->getSets().empty() && node.children.size() == 1 && canProduceRows(*node.children.front());
+}
+
+/// The materialized CTEs read below a `DelayedMaterializingCTEsStep`.
+struct ReadsOfMaterializedCTEs
+{
+    /// Read outside the scopes cut off by an always-false filter or a `LIMIT 0`.
+    MaterializedCTESet live;
+    /// Read in the scopes that are cut off, or by the sets that are not used.
+    MaterializedCTESet cut_off;
+    /// A source outside the cut off scopes can read a materialized CTE in a way that is not seen here,
+    /// e.g. a remote table, which sends the temporary table of a CTE to the shards.
+    bool has_unknown_reads = false;
+};
+
+/// The CTE that the step reads, if it reads the temporary table of a materialized CTE.
+MaterializedCTEPtr getReadMaterializedCTE(const IQueryPlanStep & step)
+{
+    const auto * read_from_memory = typeid_cast<const ReadFromMemoryStorageStep *>(&step);
+    if (!read_from_memory)
+        return nullptr;
+
+    const auto * memory = typeid_cast<const StorageMemory *>(read_from_memory->getStorage().get());
+    return memory ? memory->getMaterializedCTE() : nullptr;
+}
+
+/// Collect the materialized CTEs read below `node`, including by the plans of sets and of other materialized CTEs.
+/// Not necessarily all of them: they are used only to find the CTEs that are read in the cut off scopes.
+void collectCutOffReads(const QueryPlan::Node & node, ReadsOfMaterializedCTEs & reads)
+{
+    if (auto cte = getReadMaterializedCTE(*node.step))
+        reads.cut_off.insert(std::move(cte));
+
+    if (const auto * delayed_sets = typeid_cast<const DelayedCreatingSetsStep *>(node.step.get()))
+    {
+        for (const auto & set : delayed_sets->getSets())
+            if (const auto * plan = set->getQueryPlan(); plan && plan->isInitialized())
+                collectCutOffReads(*plan->getRootNode(), reads);
+    }
+
+    for (const auto * child : node.children)
+        collectCutOffReads(*child, reads);
+}
+
+void collectLiveReads(const QueryPlan::Node & node, bool in_nested_plan, ReadsOfMaterializedCTEs & reads);
+
+void addLiveRead(const MaterializedCTEPtr & cte, ReadsOfMaterializedCTEs & reads)
+{
+    /// The plan of a CTE that is read can read other CTEs.
+    if (reads.live.insert(cte).second && cte->plan && cte->plan->isInitialized())
+        collectLiveReads(*cte->plan->getRootNode(), /*in_nested_plan=*/ true, reads);
+}
+
+/// Collect the materialized CTEs that can be read below `node`, outside the scopes cut off by an always-false
+/// filter or a `LIMIT 0`: by the sources, the plans of the sets that are used, and the plans of these CTEs.
+/// Only the scopes of the main plan are cut off (see `cutAlwaysEmptyScopes`), so in the plans of the sets and the CTEs
+/// (`in_nested_plan`) every read counts.
+void collectLiveReads(const QueryPlan::Node & node, bool in_nested_plan, ReadsOfMaterializedCTEs & reads)
+{
+    if (reads.has_unknown_reads)
+        return;
+
+    if (!in_nested_plan && isAlwaysEmptyScopeCut(node))
+    {
+        collectCutOffReads(*node.children.front(), reads);
+        return;
+    }
+
+    const auto * step = node.step.get();
     if (node.children.empty())
-        return true;
+    {
+        if (auto cte = getReadMaterializedCTE(*step))
+            addLiveRead(cte, reads);
+        else if (!typeid_cast<const ReadFromMemoryStorageStep *>(step)
+            && !typeid_cast<const ReadFromMergeTree *>(step)
+            && !typeid_cast<const ReadFromSystemNumbersStep *>(step)
+            && !typeid_cast<const ReadFromSystemOneStep *>(step)
+            && !typeid_cast<const ReadNothingStep *>(step))
+            reads.has_unknown_reads = true;
+        return;
+    }
 
-    /// The plans of the sets and the CTEs are already attached below these steps.
-    if (typeid_cast<const CreatingSetsStep *>(node.step.get()) || typeid_cast<const MaterializingCTEsStep *>(node.step.get()))
-        return true;
+    if (const auto * delayed_sets = typeid_cast<const DelayedCreatingSetsStep *>(step))
+    {
+        /// The sets that are not used are dropped, see `cutAlwaysEmptyScopes`.
+        const bool sets_are_used = in_nested_plan || hasUsedSets(node);
+        for (const auto & set : delayed_sets->getSets())
+        {
+            if (const auto * plan = set->getQueryPlan(); plan && plan->isInitialized())
+            {
+                if (sets_are_used)
+                    collectLiveReads(*plan->getRootNode(), /*in_nested_plan=*/ true, reads);
+                else
+                    collectCutOffReads(*plan->getRootNode(), reads);
+            }
+        }
+    }
+    else if (typeid_cast<const CreatingSetsStep *>(step) || typeid_cast<const MaterializingCTEsStep *>(step))
+    {
+        /// The plans of the sets and the CTEs are already attached below these steps.
+        reads.has_unknown_reads = true;
+        return;
+    }
 
-    return std::ranges::any_of(node.children, [](const QueryPlan::Node * child) { return canReadSources(*child); });
+    for (const auto * child : node.children)
+        collectLiveReads(*child, in_nested_plan, reads);
 }
 
 /// Replace the input of each always-false filter and `LIMIT 0` below `node` by `ReadNothingStep`,
-/// and drop the sets and the CTEs of the steps above them. Called only if no source below `node` is read.
+/// and drop the sets of the `DelayedCreatingSetsStep` that no row reaches.
 void cutAlwaysEmptyScopes(QueryPlan::Node & node, QueryPlan::Nodes & nodes)
 {
     if (isAlwaysEmptyScopeCut(node))
@@ -185,31 +323,52 @@ void cutAlwaysEmptyScopes(QueryPlan::Node & node, QueryPlan::Nodes & nodes)
         return;
     }
 
-    if (auto * delayed_sets = typeid_cast<DelayedCreatingSetsStep *>(node.step.get()))
+    if (auto * delayed_sets = typeid_cast<DelayedCreatingSetsStep *>(node.step.get());
+        delayed_sets && !delayed_sets->getSets().empty() && !hasUsedSets(node))
         std::ignore = delayed_sets->detachSets();
-    else if (auto * delayed_ctes = typeid_cast<DelayedMaterializingCTEsStep *>(node.step.get()))
-        delayed_ctes->detachCTEs();
 
     for (auto * child : node.children)
         cutAlwaysEmptyScopes(*child, nodes);
 }
 
+/// Remove `ctes` from the `DelayedMaterializingCTEsStep` of `node` and of the steps below it, which are read only there.
+void eraseMaterializedCTEs(QueryPlan::Node & node, const MaterializedCTESet & ctes)
+{
+    if (auto * delayed = typeid_cast<DelayedMaterializingCTEsStep *>(node.step.get()))
+        std::ignore = delayed->eraseCTEs(ctes);
+
+    for (auto * child : node.children)
+        eraseMaterializedCTEs(*child, ctes);
+}
+
 }
 
 /// The same for the materialized CTEs of a `DelayedMaterializingCTEsStep`: they are read only below it, so a CTE
-/// is not calculated when the query discards all of its rows (e.g. `LIMIT 0`), as when the CTE is inlined.
+/// is not calculated when the query discards all rows it reads from the CTE (e.g. `LIMIT 0`), as when it is inlined.
 void removeMaterializedCTEsOfAlwaysFalseScope(QueryPlan::Node & node, QueryPlan::Nodes & nodes)
 {
     auto * delayed = typeid_cast<DelayedMaterializingCTEsStep *>(node.step.get());
     if (!delayed || !delayed->hasCTEs() || node.children.size() != 1)
         return;
 
-    if (canReadSources(*node.children.front()))
+    ReadsOfMaterializedCTEs reads;
+    collectLiveReads(*node.children.front(), /*in_nested_plan=*/ false, reads);
+    if (reads.has_unknown_reads)
         return;
 
-    /// The reads of the CTEs are below the cuts, they must not be executed without the CTEs.
+    /// A CTE that is not seen to be read at all is kept: it may be read in a way that is not seen here.
+    MaterializedCTESet ctes_to_remove;
+    for (const auto & cte : delayed->getCTEs())
+        if (reads.cut_off.contains(cte) && !reads.live.contains(cte))
+            ctes_to_remove.insert(cte);
+
+    if (ctes_to_remove.empty())
+        return;
+
+    /// The reads of the removed CTEs are in the cut off scopes and the unused sets, they must not be executed
+    /// without the CTEs.
     cutAlwaysEmptyScopes(*node.children.front(), nodes);
-    delayed->detachCTEs();
+    eraseMaterializedCTEs(node, ctes_to_remove);
 }
 
 void removeMaterializedCTEsOfAlwaysFalseScopes(QueryPlan::Node & root, QueryPlan::Nodes & nodes)
