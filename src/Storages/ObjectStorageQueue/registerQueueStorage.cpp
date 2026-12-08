@@ -601,7 +601,7 @@ In case of non-graceful server termination, it is possible that we can have not 
 
 Default value: `21600` (6 hours).
 
-### `lock_owner_timeout_seconds` {#lock_owner_timeout_seconds}
+### `server_lock_owner_timeout_seconds` {#server_lock_owner_timeout_seconds}
 
 A server which processes files holds locks in keeper: a processing node for each file it reads, and a bucket lock in `Ordered` mode with buckets. Each lock stores the id of its owner, which is the server process that took it. The owner keeps a node `owners/<id>` in keeper and updates it several times during this timeout, for as long as the table exists on the server.
 

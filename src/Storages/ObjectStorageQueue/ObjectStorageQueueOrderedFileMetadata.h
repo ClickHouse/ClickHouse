@@ -37,7 +37,7 @@ public:
         size_t max_loading_retries_,
         std::atomic<size_t> & metadata_ref_count_,
         bool use_persistent_processing_nodes_,
-        const ObjectStorageQueueLockOwner & lock_owner_,
+        const ObjectStorageQueueServerLockOwner & lock_owner_,
         const std::atomic<size_t> & processing_state_cache_ttl_seconds_,
         const std::string & zookeeper_name_,
         ObjectStorageQueueBucketingMode bucketing_mode_,
@@ -56,7 +56,7 @@ public:
     static BucketHolderPtr tryAcquireBucket(
         const std::string & zk_path,
         const Bucket & bucket,
-        const ObjectStorageQueueLockOwner & bucket_lock_owner,
+        const ObjectStorageQueueServerLockOwner & bucket_lock_owner,
         bool use_persistent_processing_nodes_,
         const std::atomic<size_t> & persistent_processing_node_ttl_seconds_,
         const std::string & zookeeper_name_,
@@ -173,7 +173,7 @@ struct ObjectStorageQueueOrderedFileMetadata::BucketHolder : private boost::nonc
         const Bucket & bucket_,
         const std::string & bucket_lock_path_,
         const std::string & processor_info_,
-        const ObjectStorageQueueLockOwner & lock_owner_,
+        const ObjectStorageQueueServerLockOwner & lock_owner_,
         const std::atomic<size_t> & persistent_processing_node_ttl_seconds_,
         LoggerPtr log_,
         const std::string & zookeeper_name_);
@@ -203,7 +203,7 @@ private:
     BucketInfoPtr bucket_info;
     /// The owner of this lock, empty if lock owners are not used.
     /// The lock is removed only together with a check that the owner still exists.
-    const ObjectStorageQueueLockOwner lock_owner;
+    const ObjectStorageQueueServerLockOwner lock_owner;
     Stopwatch age_watch;
     int32_t bucket_lock_version = 0;
     /// A reference, not a snapshot: the setting is changeable at runtime,

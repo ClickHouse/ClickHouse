@@ -128,7 +128,7 @@ ObjectStorageQueueSource::FileIterator::FileIterator(
     , buckets_num(use_buckets_for_processing ? metadata->getBucketsNum() : 0)
     , shutdown_called(shutdown_called_)
     , log(logger_)
-    , lock_owner(metadata->getLockOwner())
+    , lock_owner(metadata->getServerLockOwner())
 {
     if (configuration->isNamespaceWithGlobs())
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Expression can not have wildcards inside namespace name");
@@ -179,7 +179,7 @@ ObjectStorageQueueSource::FileIterator::FileIterator(
 
 bool ObjectStorageQueueSource::FileIterator::isInvalidated() const
 {
-    return iterator_invalidated || metadata->getLockOwnerGeneration() != lock_owner.generation;
+    return iterator_invalidated || metadata->getServerLockOwnerGeneration() != lock_owner.getGeneration();
 }
 
 bool ObjectStorageQueueSource::FileIterator::isFinished()
@@ -329,7 +329,7 @@ ObjectStorageQueueSource::FileIterator::next()
 
                 /// One check for the whole batch: an owner which was considered dead must not take new locks.
                 if (num_successful_objects)
-                    lock_owner.addCheckRequest(requests);
+                    lock_owner.addOwnerCheckRequest(requests);
 
                 Coordination::Responses responses;
                 Coordination::Error code = {};

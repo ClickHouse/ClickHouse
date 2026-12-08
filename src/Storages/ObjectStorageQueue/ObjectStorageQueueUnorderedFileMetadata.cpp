@@ -20,7 +20,7 @@ ObjectStorageQueueUnorderedFileMetadata::ObjectStorageQueueUnorderedFileMetadata
     size_t max_loading_retries_,
     std::atomic<size_t> & metadata_ref_count_,
     bool use_persistent_processing_nodes_,
-    const ObjectStorageQueueLockOwner & lock_owner_,
+    const ObjectStorageQueueServerLockOwner & lock_owner_,
     const std::atomic<size_t> & processing_state_cache_ttl_seconds_,
     const std::string & zookeeper_name_,
     LoggerPtr log_)
@@ -50,7 +50,7 @@ ObjectStorageQueueUnorderedFileMetadata::prepareProcessingRequestsImpl(
     const std::string & processing_id)
 {
     auto zk_client = ObjectStorageQueueMetadata::getZooKeeper(log, zookeeper_name);
-    processor_info = getProcessorInfo(processing_id, lock_owner.id);
+    processor_info = getProcessorInfo(processing_id, lock_owner.getID());
 
     SetProcessingResponseIndexes result;
 
@@ -77,7 +77,7 @@ std::pair<bool, ObjectStorageQueueIFileMetadata::FileStatus::State> ObjectStorag
 {
     Coordination::Requests requests;
     auto result = prepareProcessingRequestsImpl(requests, generateProcessingID());
-    lock_owner.addCheckRequest(requests);
+    lock_owner.addOwnerCheckRequest(requests);
 
     Coordination::Responses responses;
     Coordination::Error code = {};
@@ -121,7 +121,7 @@ std::pair<bool, ObjectStorageQueueIFileMetadata::FileStatus::State> ObjectStorag
     if (has_request_failed(result.create_processing_node_idx))
         return {false, FileStatus::State::Processing};
 
-    if (lock_owner.isCheckFailed(requests, responses))
+    if (lock_owner.isOwnerCheckFailed(code, requests, responses))
         throwLockOwnerIsDead();
 
     throw Exception(

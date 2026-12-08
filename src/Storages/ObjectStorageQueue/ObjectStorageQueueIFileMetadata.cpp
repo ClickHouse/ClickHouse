@@ -167,7 +167,7 @@ ObjectStorageQueueIFileMetadata::ObjectStorageQueueIFileMetadata(
     size_t max_loading_retries_,
     std::atomic<size_t> & metadata_ref_count_,
     bool use_persistent_processing_nodes_,
-    const ObjectStorageQueueLockOwner & lock_owner_,
+    const ObjectStorageQueueServerLockOwner & lock_owner_,
     const std::atomic<size_t> & processing_state_cache_ttl_seconds_,
     LoggerPtr log_)
     : path(path_)
@@ -261,12 +261,12 @@ ObjectStorageQueueIFileMetadata::~ObjectStorageQueueIFileMetadata()
                 return;
             }
 
-            if (lock_owner.isCheckFailed(requests, responses))
+            if (lock_owner.isOwnerCheckFailed(code, requests, responses))
             {
                 ProfileEvents::increment(ProfileEvents::ObjectStorageQueueProcessingNodeLostOwnership);
                 LOG_WARNING(
                     log, "Will not remove processing node {}: its lock owner {} was considered dead, "
-                    "the node is released by cleanup", processing_node_path, lock_owner.id);
+                    "the node is released by cleanup", processing_node_path, lock_owner.getID());
                 return;
             }
 
@@ -353,34 +353,9 @@ bool ObjectStorageQueueIFileMetadata::checkProcessingOwnership(std::shared_ptr<Z
     return data == processor_info;
 }
 
-void ObjectStorageQueueLockOwner::addCheckRequest(Coordination::Requests & requests) const
-{
-    if (!path.empty())
-        requests.push_back(zkutil::makeCheckRequest(path, -1));
-}
-
-bool ObjectStorageQueueLockOwner::isCheckFailed(const Coordination::Requests & requests, const Coordination::Responses & responses) const
-{
-    if (path.empty())
-        return false;
-
-    /// Only the request which failed has its own error in the response.
-    for (size_t i = 0; i < std::min(requests.size(), responses.size()); ++i)
-    {
-        if (responses[i]->error == Coordination::Error::ZNONODE && requests[i]->getPath() == path)
-            return true;
-    }
-    return false;
-}
-
-bool ObjectStorageQueueLockOwner::existsInKeeper(std::shared_ptr<ZooKeeperWithFaultInjection> zk_client) const
-{
-    return path.empty() || zk_client->exists(path);
-}
-
 void ObjectStorageQueueIFileMetadata::addProcessingNodeRemovalRequest(Coordination::Requests & requests) const
 {
-    lock_owner.addCheckRequest(requests);
+    lock_owner.addOwnerCheckRequest(requests);
     requests.push_back(zkutil::makeRemoveRequest(processing_node_path, -1));
 }
 
@@ -391,7 +366,7 @@ void ObjectStorageQueueIFileMetadata::throwLockOwnerIsDead() const
     throw Exception(
         ErrorCodes::ABORTED,
         "Cannot set file {} as processing: lock owner {} was considered dead",
-        path, lock_owner.id);
+        path, lock_owner.getID());
 }
 
 bool ObjectStorageQueueIFileMetadata::hasNonProcessableState() const
@@ -556,12 +531,12 @@ void ObjectStorageQueueIFileMetadata::resetProcessing()
         return;
     }
 
-    if (lock_owner.isCheckFailed(requests, responses))
+    if (lock_owner.isOwnerCheckFailed(code, requests, responses))
     {
         ProfileEvents::increment(ProfileEvents::ObjectStorageQueueProcessingNodeLostOwnership);
         LOG_WARNING(
             log, "Will not remove processing node {}: its lock owner {} was considered dead, "
-            "the node is released by cleanup", processing_node_path, lock_owner.id);
+            "the node is released by cleanup", processing_node_path, lock_owner.getID());
         return;
     }
 

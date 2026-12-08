@@ -2,7 +2,6 @@
 #include <IO/Operators.h>
 #include <IO/ReadBufferFromString.h>
 #include <Common/SipHash.h>
-#include <Common/Stopwatch.h>
 #include <Core/BackgroundSchedulePool.h>
 #include <Core/Settings.h>
 #include <IO/ReadHelpers.h>
@@ -139,12 +138,6 @@ namespace
         return json ? json->optValue<std::string>("owner_id", "") : "";
     }
 
-    /// Zero if the owner did not declare a timeout.
-    UInt64 getTimeoutSecondsFromLockOwner(const std::string & owner_data)
-    {
-        auto json = tryParseNodeData(owner_data);
-        return json ? json->optValue<UInt64>("timeout_seconds", 0) : 0;
-    }
 }
 
 ObjectStorageQueueMetadata::ObjectStorageQueueMetadata(
@@ -156,7 +149,7 @@ ObjectStorageQueueMetadata::ObjectStorageQueueMetadata(
     size_t cleanup_interval_max_ms_,
     bool use_persistent_processing_nodes_,
     size_t persistent_processing_nodes_ttl_seconds_,
-    size_t lock_owner_timeout_seconds_,
+    size_t server_lock_owner_timeout_seconds_,
     size_t processing_state_cache_ttl_seconds_,
     size_t keeper_multiread_batch_size_,
     size_t metadata_cache_size_bytes_,
@@ -169,14 +162,12 @@ ObjectStorageQueueMetadata::ObjectStorageQueueMetadata(
     , zookeeper_name(zookeeper_name_)
     , zookeeper_path(zookeeper_path_)
     , keeper_multiread_batch_size(keeper_multiread_batch_size_)
-    /// Exclusive mode does not store locks in keeper.
-    , lock_owner_timeout_seconds(isExclusive(mode) || !use_persistent_processing_nodes_ ? 0 : lock_owner_timeout_seconds_)
     , cleanup_processed_files(isUnordered(mode) && table_metadata.hasTrackedFilesLimit())
     , cleanup_failed_files(!isExclusive(mode) && table_metadata.hasTrackedFilesLimit())
     , cleanup_processing_files(
         !isExclusive(mode)
         && use_persistent_processing_nodes_
-        && (persistent_processing_nodes_ttl_seconds_ || lock_owner_timeout_seconds_))
+        && (persistent_processing_nodes_ttl_seconds_ || server_lock_owner_timeout_seconds_))
     , cleanup_interval_min_ms(cleanup_interval_min_ms_)
     , cleanup_interval_max_ms(cleanup_interval_max_ms_)
     , use_persistent_processing_nodes(use_persistent_processing_nodes_)
@@ -187,6 +178,14 @@ ObjectStorageQueueMetadata::ObjectStorageQueueMetadata(
         "StorageObjectStorageQueue({}{})",
         zookeeper_name_ == zkutil::DEFAULT_ZOOKEEPER_NAME ? "" : zookeeper_name_ + ":",
         zookeeper_path_)))
+    , server_lock_owner(
+        zookeeper_name,
+        zookeeper_path,
+        /// Exclusive mode does not store locks in keeper.
+        isExclusive(mode) || !use_persistent_processing_nodes_ ? 0 : server_lock_owner_timeout_seconds_,
+        keeper_multiread_batch_size,
+        [this] { onServerLockOwnerLost(); },
+        log)
     , local_file_statuses(
         CurrentMetrics::ObjectStorageQueueMetadataCacheSizeBytes,
         CurrentMetrics::ObjectStorageQueueMetadataCacheSizeElements,
@@ -248,7 +247,7 @@ ZooKeeperWithFaultInjection::Ptr ObjectStorageQueueMetadata::addFaultInjection(c
     return std::make_shared<ZooKeeperWithFaultInjection>(session);
 }
 
-ZooKeeperWithFaultInjection::Ptr ObjectStorageQueueMetadata::getCleanupZooKeeper(const zkutil::ZooKeeper::Ptr & cleanup_session) const
+ZooKeeperWithFaultInjection::Ptr ObjectStorageQueueMetadata::getCleanupZooKeeper(const zkutil::ZooKeeper::Ptr & cleanup_session, LoggerPtr log)
 {
     /// Not a keeper error, so that it is not retried: a new session does not hold the cleanup lock.
     if (cleanup_session->expired())
@@ -287,15 +286,7 @@ void ObjectStorageQueueMetadata::startup()
             generateRescheduleInterval(
                 cleanup_interval_min_ms, cleanup_interval_max_ms));
     }
-    if (!lock_owner_heartbeat_task && lock_owner_timeout_seconds)
-    {
-        lock_owner_heartbeat_task = Context::getGlobalContextInstance()->getSchedulePool()->createTask(
-            StorageID::createEmpty(), "ObjectStorageQueueLockOwnerHeartbeat",
-            [this] { lockOwnerHeartbeatFunc(); });
-
-        lock_owner_heartbeat_task->activate();
-        lock_owner_heartbeat_task->scheduleAfter(getLockOwnerHeartbeatIntervalMS());
-    }
+    server_lock_owner.startup();
     /// Only `unordered` mode uses the active-server hash ring.
     if (mode == ObjectStorageQueueMode::UNORDERED && !update_registry_thread)
         update_registry_thread = std::make_unique<ThreadFromGlobalPool>([this](){ updateRegistryFunc(); });
@@ -306,216 +297,27 @@ void ObjectStorageQueueMetadata::shutdown()
     shutdown_called = true;
     if (cleanup_task)
         cleanup_task->deactivate();
-    if (lock_owner_heartbeat_task)
-        lock_owner_heartbeat_task->deactivate();
     if (update_registry_thread && update_registry_thread->joinable())
         update_registry_thread->join();
+    server_lock_owner.shutdown();
+}
 
-    /// By this time the tables released the locks they held, so the owner is not needed.
-    /// If the node stays because of an error, cleanup removes it after the timeout.
-    std::string owner_id;
+void ObjectStorageQueueMetadata::onServerLockOwnerLost()
+{
+    /// Keep only the `Processed` statuses, they are final. Every other status can belong to
+    /// a lost lock or to a file which is being taken right now, so a new owner must not share it.
+    using FileStatus = ObjectStorageQueueIFileMetadata::FileStatus;
+    std::function<bool(const UInt128 &, const std::shared_ptr<FileStatus> &)> is_not_final = [](const auto &, const auto & status)
     {
-        std::lock_guard lock(lock_owner_mutex);
-        owner_id = std::exchange(lock_owner_id, {});
-    }
-    if (!owner_id.empty())
-    {
-        try
-        {
-            getZooKeeper()->tryRemove(getLockOwnerPath(owner_id));
-        }
-        catch (...)
-        {
-            tryLogCurrentException(log);
-        }
-    }
-}
-
-std::string ObjectStorageQueueMetadata::getLockOwnerPath(const std::string & lock_owner_id_) const
-{
-    if (lock_owner_id_.empty())
-        return {};
-    return zkutil::joinZooKeeperPath(zookeeper_path, "owners", lock_owner_id_);
-}
-
-size_t ObjectStorageQueueMetadata::getLockOwnerHeartbeatIntervalMS() const
-{
-    return std::max<size_t>(1, lock_owner_timeout_seconds / 4) * 1000;
-}
-
-size_t ObjectStorageQueueMetadata::getLockOwnerHeartbeatMaxGapMS() const
-{
-    /// Two intervals: leaves time for keeper retries and for a late start of the task.
-    return 2 * getLockOwnerHeartbeatIntervalMS();
-}
-
-void ObjectStorageQueueMetadata::onLockOwnerHeartbeat(bool success)
-{
-    std::lock_guard lock(lock_owner_heartbeat_mutex);
-    if (!success)
-    {
-        lock_owner_heartbeat_ok_since_ms = 0;
-        return;
-    }
-
-    const UInt64 now_ms = clock_gettime_ns(CLOCK_MONOTONIC) / 1'000'000;
-    /// A long gap could hide a keeper outage, so start to count again.
-    if (!lock_owner_heartbeat_ok_since_ms || now_ms - lock_owner_heartbeat_ok_last_ms > getLockOwnerHeartbeatMaxGapMS())
-        lock_owner_heartbeat_ok_since_ms = now_ms;
-    lock_owner_heartbeat_ok_last_ms = now_ms;
-}
-
-bool ObjectStorageQueueMetadata::canRemoveSilentLockOwner(size_t owner_timeout_seconds) const
-{
-    /// The heartbeats of this server are too rare to judge an owner with a smaller timeout.
-    if (!lock_owner_timeout_seconds || lock_owner_timeout_seconds > owner_timeout_seconds)
-        return false;
-
-    std::lock_guard lock(lock_owner_heartbeat_mutex);
-    if (!lock_owner_heartbeat_ok_since_ms)
-        return false;
-
-    const UInt64 now_ms = clock_gettime_ns(CLOCK_MONOTONIC) / 1'000'000;
-    return now_ms - lock_owner_heartbeat_ok_last_ms <= getLockOwnerHeartbeatMaxGapMS()
-        && now_ms - lock_owner_heartbeat_ok_since_ms >= owner_timeout_seconds * 1000;
-}
-
-std::string ObjectStorageQueueMetadata::getLockOwnerData() const
-{
-    /// The timeout is stored in the node, so that cleanup on any server uses
-    /// the timeout of the owner and not its own setting.
-    Poco::JSON::Object json;
-    json.set("hostname", DNSResolver::instance().getHostName());
-    json.set("server_uuid", toString(ServerUUID::get()));
-    json.set("timeout_seconds", static_cast<UInt64>(lock_owner_timeout_seconds));
-
-    std::ostringstream oss; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-    oss.exceptions(std::ios::failbit);
-    Poco::JSON::Stringifier::stringify(json, oss);
-    return oss.str();
-}
-
-ObjectStorageQueueLockOwner ObjectStorageQueueMetadata::getLockOwner()
-{
-    if (!lock_owner_timeout_seconds)
-        return {};
-
-    std::lock_guard lock(lock_owner_mutex);
-    if (lock_owner_id.empty())
-        registerLockOwner();
-    return {.id = lock_owner_id, .path = getLockOwnerPath(lock_owner_id), .generation = lock_owner_generation};
-}
-
-void ObjectStorageQueueMetadata::registerLockOwner()
-{
-    const auto owners_path = zkutil::joinZooKeeperPath(zookeeper_path, "owners");
-    /// The id is never used again, so a removed owner can never come back.
-    const auto owner_id = toString(UUIDHelpers::generateV4());
-    const auto owner_path = zkutil::joinZooKeeperPath(owners_path, owner_id);
-    const auto owner_data = getLockOwnerData();
-
-    Coordination::Error code = {};
-    getKeeperRetriesControl(log).retryLoop([&]
-    {
-        auto zk_client = getZooKeeper();
-        /// Ancestors are not created on purpose: the queue path does not exist
-        /// if the table was dropped, and it must not appear again.
-        code = zk_client->tryCreate(owners_path, "", zkutil::CreateMode::Persistent);
-        if (code != Coordination::Error::ZOK && code != Coordination::Error::ZNODEEXISTS)
-            return;
-        code = zk_client->tryCreate(owner_path, owner_data, zkutil::CreateMode::Persistent);
-    });
-
-    /// ZNODEEXISTS: a retry after the node was created, but the response was lost.
-    if (code != Coordination::Error::ZOK && code != Coordination::Error::ZNODEEXISTS)
-        throw zkutil::KeeperException::fromPath(code, owner_path);
-
-    lock_owner_id = owner_id;
-    LOG_INFO(log, "Registered lock owner {} with timeout {} seconds", owner_id, lock_owner_timeout_seconds);
-}
-
-bool ObjectStorageQueueMetadata::updateLockOwner()
-{
-    std::string owner_id;
-    {
-        std::lock_guard lock(lock_owner_mutex);
-        owner_id = lock_owner_id;
-    }
-    if (owner_id.empty())
-        return false;
-
-    const auto owner_path = getLockOwnerPath(owner_id);
-    const auto owner_data = getLockOwnerData();
-
-    Coordination::Error code = {};
-    getKeeperRetriesControl(log).retryLoop([&]
-    {
-        code = getZooKeeper()->trySet(owner_path, owner_data);
-    });
-
-    if (code == Coordination::Error::ZOK)
-        return true;
-
-    if (code != Coordination::Error::ZNONODE)
-        throw zkutil::KeeperException::fromPath(code, owner_path);
-
-    /// Cleanup removed the node, because it was not updated in time. Cleanup also
-    /// releases all the locks which point to it, so everything which this process
-    /// holds is lost. The next lock is taken under a new owner.
-    {
-        std::lock_guard lock(lock_owner_mutex);
-        if (lock_owner_id != owner_id)
-            return false;
-        lock_owner_id.clear();
-        /// Keep only the `Processed` statuses, they are final. Every other status can belong to
-        /// a lost lock or to a file which is being taken right now, so a new owner must not share it.
-        using FileStatus = ObjectStorageQueueIFileMetadata::FileStatus;
-        std::function<bool(const UInt128 &, const std::shared_ptr<FileStatus> &)> is_not_final = [](const auto &, const auto & status)
-        {
-            return status->state.load() != FileStatus::State::Processed;
-        };
-        local_file_statuses.remove(is_not_final);
-        /// Under the mutex, so that a new owner is always seen together with the new generation.
-        ++lock_owner_generation;
-    }
-
-    LOG_WARNING(
-        log, "Lock owner {} was removed as dead, because it was not updated for more than {} seconds. "
-        "All the locks held by this server are lost and will be taken again",
-        owner_id, lock_owner_timeout_seconds);
-    return false;
-}
-
-void ObjectStorageQueueMetadata::lockOwnerHeartbeatFunc()
-{
-    if (shutdown_called)
-        return;
-
-    auto component_guard = Coordination::setCurrentComponent("ObjectStorageQueueMetadata::lockOwnerHeartbeatFunc");
-    try
-    {
-        /// Without an owner node there is nothing to update, but cleanup
-        /// still has to know that this server can reach keeper.
-        if (!updateLockOwner())
-            getKeeperRetriesControl(log).retryLoop([&] { getZooKeeper()->exists(zookeeper_path); });
-        onLockOwnerHeartbeat(/* success */true);
-    }
-    catch (...)
-    {
-        onLockOwnerHeartbeat(/* success */false);
-        LOG_ERROR(log, "Failed to update lock owner in keeper: {}", getCurrentExceptionMessage(true));
-    }
-
-    if (shutdown_called)
-        return;
-
-    lock_owner_heartbeat_task->scheduleAfter(getLockOwnerHeartbeatIntervalMS());
+        return status->state.load() != FileStatus::State::Processed;
+    };
+    local_file_statuses.remove(is_not_final);
 }
 
 ObjectStorageQueueMetadata::FileMetadataPtr ObjectStorageQueueMetadata::getFileMetadata(
     const std::string & path,
     ObjectStorageQueueOrderedFileMetadata::BucketInfoPtr bucket_info,
-    const ObjectStorageQueueLockOwner & lock_owner)
+    const ObjectStorageQueueServerLockOwner & lock_owner)
 {
     chassert(metadata_ref_count);
     auto [file_status, _] = local_file_statuses.getOrSet(
@@ -523,6 +325,10 @@ ObjectStorageQueueMetadata::FileMetadataPtr ObjectStorageQueueMetadata::getFileM
         {
             return std::make_shared<ObjectStorageQueueIFileMetadata::FileStatus>(path);
         });
+    /// The owner was lost and the cache was cleaned for a new owner. Checked after the cache
+    /// is read: work of the lost owner must not share a status with the new owner.
+    if (lock_owner.isEnabled() && lock_owner.getGeneration() != server_lock_owner.getGeneration())
+        file_status = std::make_shared<ObjectStorageQueueIFileMetadata::FileStatus>(path);
     switch (mode)
     {
         case ObjectStorageQueueMode::ORDERED:
@@ -635,7 +441,7 @@ std::optional<std::string> ObjectStorageQueueMetadata::getStartAfterForListing()
 }
 
 ObjectStorageQueueOrderedFileMetadata::BucketHolderPtr
-ObjectStorageQueueMetadata::tryAcquireBucket(const Bucket & bucket, const ObjectStorageQueueLockOwner & lock_owner)
+ObjectStorageQueueMetadata::tryAcquireBucket(const Bucket & bucket, const ObjectStorageQueueServerLockOwner & lock_owner)
 {
     return ObjectStorageQueueOrderedFileMetadata::tryAcquireBucket(
         zookeeper_path, bucket, lock_owner, use_persistent_processing_nodes, persistent_processing_node_ttl_seconds, zookeeper_name, log);
@@ -1876,95 +1682,6 @@ void ObjectStorageQueueMetadata::updateSettings(const SettingsChanges & changes)
     }
 }
 
-NameSet ObjectStorageQueueMetadata::cleanupLockOwners(Int64 keeper_time_ms, const zkutil::ZooKeeper::Ptr & cleanup_session)
-{
-    auto zk_retries = getKeeperRetriesControl(log);
-    const auto owners_path = zkutil::joinZooKeeperPath(zookeeper_path, "owners");
-
-    Strings owner_ids;
-    Coordination::Error code = {};
-    zk_retries.retryLoop([&]
-    {
-        code = getCleanupZooKeeper(cleanup_session)->tryGetChildren(owners_path, owner_ids);
-    });
-    if (code == Coordination::Error::ZNONODE)
-        return {};
-    if (code != Coordination::Error::ZOK)
-        throw zkutil::KeeperException::fromPath(code, owners_path);
-
-    /// Zero means that batching is disabled.
-    const size_t batch_size = keeper_multiread_batch_size ? keeper_multiread_batch_size : owner_ids.size();
-
-    NameSet alive_owners;
-    for (size_t batch_begin = 0; batch_begin < owner_ids.size(); batch_begin += batch_size)
-    {
-        const size_t batch_end = std::min(owner_ids.size(), batch_begin + batch_size);
-        Strings owner_paths;
-        for (size_t i = batch_begin; i < batch_end; ++i)
-            owner_paths.push_back(zkutil::joinZooKeeperPath(owners_path, owner_ids[i]));
-
-        zkutil::ZooKeeper::MultiTryGetResponse responses;
-        zk_retries.resetFailures();
-        zk_retries.retryLoop([&]
-        {
-            responses = getCleanupZooKeeper(cleanup_session)->tryGet(owner_paths);
-        });
-
-        for (size_t i = 0; i < responses.size(); ++i)
-        {
-            const auto & owner_id = owner_ids[batch_begin + i];
-            const auto & owner_path = owner_paths[i];
-            const auto & response = responses[i];
-
-            if (response.error == Coordination::Error::ZNONODE)
-                continue;
-            if (response.error != Coordination::Error::ZOK)
-                throw zkutil::KeeperException::fromPath(response.error, owner_path);
-
-            /// An owner is judged by the timeout which it declared itself,
-            /// so that servers with different settings agree.
-            const auto timeout_seconds = getTimeoutSecondsFromLockOwner(response.data);
-            const bool is_silent = timeout_seconds
-                && response.stat.mtime + static_cast<Int64>(timeout_seconds) * 1000 < keeper_time_ms;
-            if (!is_silent)
-            {
-                alive_owners.insert(owner_id);
-                continue;
-            }
-
-            if (!canRemoveSilentLockOwner(timeout_seconds))
-            {
-                LOG_TRACE(
-                    log, "Keeping silent lock owner {}: this server did not reach keeper for its whole timeout yet ({} seconds)",
-                    owner_id, timeout_seconds);
-                alive_owners.insert(owner_id);
-                continue;
-            }
-
-            /// The version check keeps an owner which updated its node after it was read.
-            zk_retries.resetFailures();
-            zk_retries.retryLoop([&]
-            {
-                code = getCleanupZooKeeper(cleanup_session)->tryRemove(owner_path, response.stat.version);
-            });
-
-            if (code == Coordination::Error::ZBADVERSION)
-            {
-                alive_owners.insert(owner_id);
-            }
-            else if (code == Coordination::Error::ZOK || code == Coordination::Error::ZNONODE)
-            {
-                LOG_INFO(
-                    log, "Removed lock owner {} as dead: it was not updated for {} seconds (timeout: {} seconds, owner: {})",
-                    owner_id, (keeper_time_ms - response.stat.mtime) / 1000, timeout_seconds, response.data);
-            }
-            else
-                throw zkutil::KeeperException::fromPath(code, owner_path);
-        }
-    }
-    return alive_owners;
-}
-
 void ObjectStorageQueueMetadata::cleanupPersistentProcessingNodes(
     const std::string & cleanup_lock_path,
     const zkutil::ZooKeeper::Ptr & cleanup_session)
@@ -1985,10 +1702,10 @@ void ObjectStorageQueueMetadata::cleanupPersistentProcessingNodes(
         bool cleanup_lock_exists = false;
         zk_retries.retryLoop([&]
         {
-            cleanup_lock_exists = getCleanupZooKeeper(cleanup_session)->exists(cleanup_lock_path, &cleanup_lock_stat);
+            cleanup_lock_exists = getCleanupZooKeeper(cleanup_session, log)->exists(cleanup_lock_path, &cleanup_lock_stat);
         });
         if (cleanup_lock_exists)
-            alive_lock_owners = cleanupLockOwners(cleanup_lock_stat.ctime, cleanup_session);
+            alive_lock_owners = server_lock_owner.removeDeadOwners(cleanup_lock_stat.ctime, cleanup_session);
     }
 
     Strings persistent_processing_nodes;
@@ -1997,7 +1714,7 @@ void ObjectStorageQueueMetadata::cleanupPersistentProcessingNodes(
     zk_retries.resetFailures();
     zk_retries.retryLoop([&]
     {
-        code = getCleanupZooKeeper(cleanup_session)->tryGetChildren(zookeeper_persistent_processing_path, persistent_processing_nodes);
+        code = getCleanupZooKeeper(cleanup_session, log)->tryGetChildren(zookeeper_persistent_processing_path, persistent_processing_nodes);
     });
     if (code != Coordination::Error::ZOK)
     {
@@ -2036,7 +1753,7 @@ void ObjectStorageQueueMetadata::cleanupPersistentProcessingNodes(
         zk_retries.resetFailures();
         zk_retries.retryLoop([&]
         {
-            response = getCleanupZooKeeper(cleanup_session)->tryGet(get_batch);
+            response = getCleanupZooKeeper(cleanup_session, log)->tryGet(get_batch);
         });
 
         for (size_t i = 0; i < response.size(); ++i)
@@ -2113,7 +1830,7 @@ void ObjectStorageQueueMetadata::cleanupPersistentProcessingNodes(
             /// The owner could register after the owners were listed and before
             /// the lock was read, so make sure that it does not exist.
             Coordination::Requests requests;
-            zkutil::addCheckNotExistsRequest(requests, *removal_client, getLockOwnerPath(node_to_remove.dead_lock_owner_id));
+            server_lock_owner.addOwnerNotExistsCheckRequest(requests, *removal_client, node_to_remove.dead_lock_owner_id);
             requests.push_back(zkutil::makeRemoveRequest(node, node_to_remove.version));
             Coordination::Responses responses;
             code = removal_client->tryMulti(requests, responses);

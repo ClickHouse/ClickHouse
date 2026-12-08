@@ -1,5 +1,6 @@
 #pragma once
 #include <Core/Types.h>
+#include <Storages/ObjectStorageQueue/ObjectStorageQueueServerLockOwner.h>
 #include <Common/logger_useful.h>
 #include <Common/ZooKeeper/ZooKeeper.h>
 
@@ -12,26 +13,6 @@ namespace ErrorCodes
 }
 
 class ZooKeeperWithFaultInjection;
-
-/// The owner of a persistent lock (a bucket lock or a processing node),
-/// see `ObjectStorageQueueMetadata::getLockOwner`.
-struct ObjectStorageQueueLockOwner
-{
-    /// Empty if lock owners are not used.
-    std::string id;
-    /// Path of the owner node in keeper.
-    std::string path;
-    /// See `ObjectStorageQueueMetadata::getLockOwnerGeneration`.
-    size_t generation = 0;
-
-    /// Add a check that the owner node exists: an owner which was considered dead
-    /// must not take, refresh or remove a lock. Does nothing if lock owners are not used.
-    void addCheckRequest(Coordination::Requests & requests) const;
-    /// Whether a multi request failed on the check from `addCheckRequest`. Does not ask keeper.
-    [[nodiscard]] bool isCheckFailed(const Coordination::Requests & requests, const Coordination::Responses & responses) const;
-    /// Ask keeper if the owner node exists. True if lock owners are not used.
-    [[nodiscard]] bool existsInKeeper(std::shared_ptr<ZooKeeperWithFaultInjection> zk_client) const;
-};
 
 /// A base class to work with single file metadata in keeper.
 /// Metadata can have type Ordered or Unordered.
@@ -133,7 +114,7 @@ public:
         size_t max_loading_retries_,
         std::atomic<size_t> & metadata_ref_count_,
         bool use_persistent_processing_nodes_,
-        const ObjectStorageQueueLockOwner & lock_owner_,
+        const ObjectStorageQueueServerLockOwner & lock_owner_,
         const std::atomic<size_t> & processing_state_cache_ttl_seconds_,
         LoggerPtr log_);
 
@@ -272,7 +253,7 @@ protected:
     const std::atomic<size_t> & metadata_ref_count;
     const bool use_persistent_processing_nodes;
     /// The owner of the processing node which this object creates.
-    const ObjectStorageQueueLockOwner lock_owner;
+    const ObjectStorageQueueServerLockOwner lock_owner;
     const std::atomic<size_t> & processing_state_cache_ttl_seconds;
     const std::string processing_node_path;
     const std::string processed_node_path;

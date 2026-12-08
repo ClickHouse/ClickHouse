@@ -462,7 +462,7 @@ def test_locks_of_killed_server_are_released_after_lock_owner_timeout(started_cl
             "processing_threads_num": 1,
             # The long TTL must not be what releases the locks.
             "persistent_processing_node_ttl_seconds": 21600,
-            "lock_owner_timeout_seconds": 5,
+            "server_lock_owner_timeout_seconds": 5,
             "cleanup_interval_min_ms": 100,
             "cleanup_interval_max_ms": 100,
             "s3queue_loading_retries": 10,
@@ -516,7 +516,7 @@ def test_insert_longer_than_lock_owner_timeout_keeps_locks(started_cluster):
         sleep_per_row=12,
         settings={
             "processing_threads_num": 1,
-            "lock_owner_timeout_seconds": 4,
+            "server_lock_owner_timeout_seconds": 4,
             "cleanup_interval_min_ms": 100,
             "cleanup_interval_max_ms": 100,
         },
@@ -561,7 +561,7 @@ def test_lock_owner_considered_dead_cannot_commit(started_cluster):
         settings={
             "processing_threads_num": 1,
             # The cleanup must not remove the owner by itself.
-            "lock_owner_timeout_seconds": 3600,
+            "server_lock_owner_timeout_seconds": 3600,
             "cleanup_interval_min_ms": 100,
             "cleanup_interval_max_ms": 100,
             "s3queue_loading_retries": 10,
@@ -624,7 +624,7 @@ def test_lock_owner_considered_dead_cannot_take_locks(started_cluster):
         settings={
             "processing_threads_num": 1,
             # Neither the cleanup nor the heartbeat may find out about the owner here.
-            "lock_owner_timeout_seconds": 3600,
+            "server_lock_owner_timeout_seconds": 3600,
             # A table without new files must keep polling often.
             "polling_max_timeout_ms": 1000,
             "polling_backoff_ms": 100,

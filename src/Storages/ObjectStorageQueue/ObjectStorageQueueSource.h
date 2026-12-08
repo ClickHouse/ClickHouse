@@ -145,7 +145,7 @@ public:
         /// The owner of every lock which the iterator takes, taken once together with its generation.
         /// The iterator is also invalid once this owner was considered dead: cleanup releases
         /// all the locks which the iterator holds.
-        const ObjectStorageQueueLockOwner lock_owner;
+        const ObjectStorageQueueServerLockOwner lock_owner;
         bool isInvalidated() const;
 
         bool is_path_with_hive_partitioning = false;
