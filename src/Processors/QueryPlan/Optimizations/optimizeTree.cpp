@@ -656,7 +656,7 @@ void optimizeTreeSecondPass(
                     optimizeTrivialCountFromTextIndex(*frame.node, nodes, optimization_settings);
 
 #if USE_GPU
-                optimizeAggregationFromGPUCompressedColumns(*frame.node, nodes, optimization_settings);
+                optimizeAggregationOnGPU(*frame.node, nodes, optimization_settings);
                 /// A read the aggregation above did not take.
                 optimizeReadFilteredOnGPU(*frame.node, nodes, optimization_settings);
 #endif
