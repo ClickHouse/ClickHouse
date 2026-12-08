@@ -3,6 +3,8 @@
 #include <sched.h>
 #include <sys/resource.h>
 #include <base/scope_guard.h>
+#include <base/sanitizer_options.h>
+
 #include <Common/EnvironmentChecks.h>
 
 #include <Common/Exception.h>

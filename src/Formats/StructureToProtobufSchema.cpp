@@ -7,7 +7,6 @@
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeEnum.h>
-#include <IO/WriteHelpers.h>
 #include <Common/Exception.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 

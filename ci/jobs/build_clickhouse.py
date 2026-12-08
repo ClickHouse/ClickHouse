@@ -818,6 +818,7 @@ def main():
                             build_dir_normalized
                         ),
                         shard=shard,
+                        repo_dir=repo_path_normalized,
                     ),
                 )
             )

@@ -8,7 +8,6 @@
 
 #include <IO/WriteHelpers.h>
 #include <Common/StringUtils.h>
-#include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Common/logger_useful.h>
 #include <Interpreters/Context.h>
 

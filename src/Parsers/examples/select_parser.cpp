@@ -1,5 +1,6 @@
 #include <iostream>
 
+#include <Parsers/IAST.h>
 #include <Parsers/ParserQueryWithOutput.h>
 #include <Parsers/parseQuery.h>
 #include <IO/WriteBufferFromOStream.h>

@@ -3,7 +3,6 @@
 #include "config.h"
 
 #include <memory>
-#include "config.h"
 #include <mutex>
 #include <optional>
 #include <unordered_map>

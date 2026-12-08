@@ -1,7 +1,6 @@
 #pragma once
 
 #include <Core/TypeId.h>
-#include <string>
 #include <string> // IWYU pragma: keep
 #include <cstdint>
 #include <vector>

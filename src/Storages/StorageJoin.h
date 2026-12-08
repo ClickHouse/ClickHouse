@@ -7,7 +7,6 @@
 #include <Storages/StorageSet.h>
 #include <Storages/TableLockHolder.h>
 #include <Interpreters/JoinUtils.h>
-#include <QueryPipeline/SizeLimits.h>
 
 
 namespace DB

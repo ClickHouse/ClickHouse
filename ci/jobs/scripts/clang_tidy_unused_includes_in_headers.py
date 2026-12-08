@@ -120,6 +120,11 @@ def donor_source_file(header, repo_dir, compile_commands):
         below = sorted(path for path in compile_commands if path.startswith(prefix))
         if below:
             return os.path.relpath(below[0], repo_dir)
+        if not directory:
+            raise RuntimeError(
+                f"No source file of {repo_dir} has a compile command in the build directory. "
+                "The repository path must be the one the build was configured with."
+            )
         directory = os.path.dirname(directory)
 
 

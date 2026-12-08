@@ -5,7 +5,6 @@
 
 #include <QueryPipeline/StreamLocalLimits.h>
 #include <Storages/IStorage.h>
-#include <QueryPipeline/StreamLocalLimits.h>
 
 namespace DB
 {

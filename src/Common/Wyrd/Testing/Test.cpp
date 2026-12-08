@@ -4,6 +4,8 @@
 
 #include <Common/ThreadPool.h>
 
+#include <base/sanitizer_options.h>
+
 #include <fmt/format.h>
 
 #include <string>

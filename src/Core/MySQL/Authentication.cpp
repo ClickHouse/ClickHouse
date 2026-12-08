@@ -7,7 +7,6 @@
 #include <Core/MySQL/PacketsConnection.h>
 #include <Interpreters/Session.h>
 
-#include <Common/OpenSSLHelpers.h>
 #include <Common/logger_useful.h>
 #include <Common/VectorWithMemoryTracking.h>
 

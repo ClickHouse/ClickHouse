@@ -1,5 +1,7 @@
 #include <gtest/gtest.h>
 
+#include <base/sanitizer_options.h>
+
 #include <Common/ThreadPool.h>
 #include <Common/scope_guard_safe.h>
 #include <IO/SharedThreadPools.h>

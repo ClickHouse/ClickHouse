@@ -64,7 +64,6 @@ AIOContext & AIOContext::operator=(AIOContext && rhs) noexcept
 #elif defined(OS_FREEBSD)
 
 #    include <Common/Exception.h>
-#    include <Common/Exception.h>
 
 
 /** Small wrappers for asynchronous I/O.
