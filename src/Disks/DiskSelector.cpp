@@ -13,11 +13,12 @@
 #include <Interpreters/Context.h>
 
 #include <algorithm>
-#include <unordered_set>
 
 
 namespace DB
 {
+
+bool isDiskObjectStorageType(std::string_view type);
 
 namespace ErrorCodes
 {
@@ -68,11 +69,8 @@ std::vector<String> DiskSelector::findPlainRewritableDisksOverlappingNewDisk(
         return result;
 
     /// The disk types registered in `registerDiskObjectStorage`, and the rule it uses to choose `plain_rewritable` metadata.
-    static const std::unordered_set<std::string_view> object_storage_disk_types
-        = {"object_storage", "s3", "s3_plain", "s3_with_keeper", "s3_plain_rewritable", "hdfs", "azure_blob_storage", "local_blob_storage", "web"};
-
     const auto disk_type = config.getString(config_prefix + ".type", "local");
-    if (!object_storage_disk_types.contains(disk_type))
+    if (!isDiskObjectStorageType(disk_type))
         return result;
 
     if (config.has(config_prefix + ".metadata_type"))
