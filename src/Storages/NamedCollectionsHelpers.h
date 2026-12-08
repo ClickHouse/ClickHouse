@@ -51,14 +51,14 @@ void checkNamedCollectionOverridesInDictionarySource(
     const Poco::Util::AbstractConfiguration & config, const std::string & config_prefix, ContextPtr context);
 
 /// Whether the definition of a new table stores the literal that `argument` evaluated to instead of `argument`: not for a literal or an
-/// identifier, nor for an expression that calls a function with a value of its own on each server (`isServerConstant`, e.g. `getMacro`).
+/// identifier, nor in a `Replicated` database, where each replica evaluates the CREATE in its own context and Keeper keeps the initiator's definition.
 bool shouldStoreEvaluatedArgument(const ASTPtr & argument, const ContextPtr & context);
 
 /// Helper function to get named collection for table engine.
 /// Table engines have collection name as first argument of ast and other arguments are key-value overrides.
 /// If `dependent_table_id` is provided, `asts` is the definition of that table: registers the table as a dependency of the
 /// named collection, and replaces in `asts` an override value that is an expression with a string literal of the value it
-/// evaluated to (see `shouldStoreEvaluatedArgument`), so that loading the table again does not evaluate it again.
+/// evaluated to, so that loading the table again does not evaluate it again.
 /// Checks overrides in `SETTINGS` before the engine applies them.
 MutableNamedCollectionPtr tryGetNamedCollectionWithOverrides(
     ASTs asts,

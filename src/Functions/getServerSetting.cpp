@@ -48,8 +48,6 @@ public:
 
     [[nodiscard]] bool isDeterministic() const override { return false; }
 
-    [[nodiscard]] bool isServerConstant() const override { return true; }
-
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
 
     [[nodiscard]] size_t getNumberOfArguments() const override { return 1 ; }

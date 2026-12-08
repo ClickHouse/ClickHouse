@@ -8,3 +8,5 @@ t_postgresql_query	CREATE TABLE default.t_postgresql_query (`x` UInt8) ENGINE = 
 t_table_function	CREATE TABLE default.t_table_function (`x` UInt8) AS mysql(\'127.0.0.1:3306\', \'d\', if(getSetting(\'use_hive_partitioning\'), \'a\', \'b\'), \'u\', \'[HIDDEN]\')
 secrets shown	0
 attached	1
+server and query values stored	1
+attached	1
