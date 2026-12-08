@@ -39,3 +39,20 @@ heads "$WORK/remote.sql"
 round_trip "$dbs"
 drop "${D}_a" "${D}_p" "${D}_z"
 run "DROP NAMED COLLECTION ${D}_nc"
+
+# `merge` over a `Remote` database reads the tables of its source database.
+run "
+CREATE DATABASE ${D}_z;
+CREATE TABLE ${D}_z.base (id UInt64) ENGINE = Memory;
+CREATE VIEW ${D}_z.zzz_src AS SELECT id FROM ${D}_z.base;
+CREATE DATABASE ${D}_m ENGINE = Remote('127.0.0.1:${CLICKHOUSE_PORT_TCP}', '${D}_z');
+CREATE DATABASE ${D}_a;
+CREATE TABLE ${D}_a.base (id UInt64) ENGINE = Memory;
+CREATE MATERIALIZED VIEW ${D}_a.aaa ENGINE = Memory AS
+SELECT b.id AS id FROM ${D}_a.base AS b INNER JOIN merge('${D}_m', '^zzz_src\$') AS m ON b.id = m.id;
+"
+dbs="${D}_a,${D}_m,${D}_z"
+$CLICKHOUSE_CLIENT --dump-schema="$dbs" > "$WORK/merge.sql" 2>/dev/null
+heads "$WORK/merge.sql"
+round_trip "$dbs"
+drop "${D}_a" "${D}_m" "${D}_z"
