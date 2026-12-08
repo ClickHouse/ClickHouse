@@ -162,7 +162,7 @@ SET allow_introspection_functions = 0;
 SELECT extract(explain, 'Condition: .*') FROM (EXPLAIN indexes = 1 SELECT name FROM t_mat_pk_demangle WHERE length(name) < 5) WHERE explain LIKE '%Condition:%';
 SELECT name FROM t_mat_pk_demangle WHERE length(name) < 5;
 
--- A key column whose expression reads no column is not replaced, so its functions, disabled in the server's default profile, are not made.
+-- A key column whose expression reads no column is not replaced, so its functions, disabled by default, are not made.
 DROP TABLE IF EXISTS t_mat_pk_no_source;
 SET allow_get_client_http_header = 1;
 CREATE TABLE t_mat_pk_no_source (h String MATERIALIZED getClientHTTPHeader('X'), name String, name_len UInt64 MATERIALIZED length(name)) ENGINE = MergeTree ORDER BY (name_len, h) SETTINGS index_granularity = 1;

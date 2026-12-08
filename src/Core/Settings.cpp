@@ -2328,7 +2328,7 @@ Analyze a primary key column that is a `MATERIALIZED` column as its expression, 
 
 A key column is analyzed as its expression only if the expression reads stored columns and only them (not their subcolumns), calls only deterministic functions and returns exactly the column's type. The sampling key column is not replaced.
 
-The expressions are analyzed as when a read fills a column from its default: with the settings of the server's default profile and experimental features enabled. A read with this setting fails if these settings disable a function that such an expression calls, for example `getClientHTTPHeader` with the default `allow_get_client_http_header = 0`.
+The expressions are analyzed as when a read fills a column from its default: with the settings of the server's `system_profile` (by default the `default_profile`) and experimental features enabled. A read with this setting fails if these settings disable a function that such an expression calls, for example `getClientHTTPHeader` with the default `allow_get_client_http_header = 0`.
 
 Merges change the columns that the expression reads in these cases, so the setting has no effect on them:
 
