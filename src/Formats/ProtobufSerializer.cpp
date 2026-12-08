@@ -2390,7 +2390,11 @@ namespace
             if (row_num < column_nullable.size())
                 return;
             auto & nested_column = borrowColumnRef(column_nullable.getNestedColumnPtr());
-            insertDefaultBorrowed(nested_column, nested_type.get(), enum_default);
+            /// A `String` gets the text of the wrapper's default value, as without `Nullable`: formatting it cannot fail.
+            if (isString(nested_type))
+                nested_serializer->insertDefaults(row_num);
+            else
+                insertDefaultBorrowed(nested_column, nested_type.get(), enum_default);
             /// Same rollback contract as in `insertDefaults` above.
             try
             {
