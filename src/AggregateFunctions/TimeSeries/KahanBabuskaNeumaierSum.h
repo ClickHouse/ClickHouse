@@ -8,7 +8,7 @@
 namespace DB
 {
 
-/// A `Float64` sum with Kahan-Babuska-Neumaier compensation, for the time series functions: the rounding errors
+/// A floating-point sum with Kahan-Babuska-Neumaier compensation, for the time series functions: the rounding errors
 /// of the additions are summed apart and added back at the end, so small values next to a large one are not lost.
 struct KahanBabuskaNeumaierSum
 {
@@ -34,6 +34,13 @@ struct KahanBabuskaNeumaierSum
     {
         add(added.sum);
         compensation = std::isfinite(sum) ? compensation + added.compensation : 0;
+    }
+
+    /// Multiplies the sum and the rounding errors it has collected by a factor.
+    void scale(Float64 factor)
+    {
+        sum *= factor;
+        compensation *= factor;
     }
 
     /// The result: the sum corrected by the collected rounding errors.

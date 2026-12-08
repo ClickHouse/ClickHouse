@@ -34,7 +34,7 @@ struct AggregateFunctionTimeseriesIntegralToGridTraits
         return String{name};
     }
 
-    /// Which height an interval between two samples gets.
+    /// Which height an interval between two samples gets. The values are the ones of PromQL.
     enum class Strategy : UInt8
     {
         LeftPoint = 0,   /// The value of the left sample.
@@ -45,8 +45,9 @@ struct AggregateFunctionTimeseriesIntegralToGridTraits
     /// The areas of a part of the window, one per strategy, and the number of samples in it. All three areas are kept,
     /// because a summary is calculated once and then read by several grid points, which can ask for different strategies.
     /// The compensation keeps the result from depending on how the two-stacks queue groups the buckets.
-    /// No `unmerge`: `Float64` subtraction does not undo an addition (1e18 + 2 + 3 + 5 - 1e18 gives 0).
-    /// TODO: Measure the cost of three areas against one; if it shows, calculate only the strategies the grid asks for.
+    /// No `unmerge`: a floating-point subtraction does not undo an addition (1e18 + 2 + 3 + 5 - 1e18 gives 0).
+    /// NOTE: Calculating only the strategies the grid asks for was measured: it saves a few percent of the query time and
+    /// no memory, and needs the state when the aggregator is created, so all three are always calculated.
     struct Summary
     {
         /// The sum of the areas of the intervals by left point strategy.
@@ -55,7 +56,8 @@ struct AggregateFunctionTimeseriesIntegralToGridTraits
         KahanBabuskaNeumaierSum right_point_area;
         /// The sum of the areas of the intervals by trapezoidal strategy.
         KahanBabuskaNeumaierSum trapezoidal_area;
-        /// A bridge has no samples of its own, so it never makes an empty window give a result.
+        /// The number of samples. The entry for the interval between two buckets has none, so it never makes an empty
+        /// window give a result.
         UInt64 sample_count = 0;
 
         void merge(const Summary & added)
@@ -91,7 +93,6 @@ struct AggregateFunctionTimeseriesIntegralToGridTraits
         /// The last sample of the newest bucket in the window, kept for the bridge to the next bucket.
         struct RememberedSample
         {
-            /// Timeseries sample point.
             Sample sample;
             /// The end of the bucket of the sample, on the scale of the grid. It differs from the time of the sample:
             /// the bridge and the remembered sample leave the window when this bucket does.
@@ -101,7 +102,6 @@ struct AggregateFunctionTimeseriesIntegralToGridTraits
         /// The entries of the buckets and bridges that are in the window.
         AggregateFunctionTimeseriesSlidingSum<Summary> sliding_sum;
 
-        /// The summary has no `unmerge`.
         static_assert(!decltype(sliding_sum)::is_invertible);
 
         /// Empty before the first bucket and after the remembered bucket has left the window.
@@ -189,8 +189,11 @@ struct AggregateFunctionTimeseriesIntegralToGridTraits
             const Float64 left_value = std::isnan(left.value) ? 0 : left.value;
             const Float64 right_value = std::isnan(right.value) ? 0 : right.value;
 
-            /// Subtracted as integers: a `Float64` cannot hold a nanosecond timestamp exactly.
-            const Float64 ticks = static_cast<Float64>(static_cast<Int128>(right.timestamp) - static_cast<Int128>(left.timestamp));
+            /// Subtracted as integers: a floating-point number cannot hold a nanosecond timestamp exactly. The samples
+            /// are in the order of time, so the unsigned difference is exact for any two timestamps.
+            chassert(left.timestamp <= right.timestamp);
+            const Float64 ticks = static_cast<Float64>(
+                static_cast<UInt64>(static_cast<Int64>(right.timestamp)) - static_cast<UInt64>(static_cast<Int64>(left.timestamp)));
             const Float64 seconds = ticks / static_cast<Float64>(column_ticks_per_second);
 
             summary.left_point_area.add(left_value * seconds);
@@ -201,8 +204,8 @@ struct AggregateFunctionTimeseriesIntegralToGridTraits
             average.add(left_value);
             average.add(right_value);
 
-            /// Two finite values near the `Float64` limit overflow when added, so their halves are added instead.
-            if (std::isinf(average.sum) && std::isfinite(left_value) && std::isfinite(right_value))
+            /// Two finite values near the floating-point limit overflow when added, so their halves are added instead.
+            if (std::isinf(average.get()) && std::isfinite(left_value) && std::isfinite(right_value))
             {
                 average = {};
                 average.add(left_value / 2);
@@ -210,20 +213,20 @@ struct AggregateFunctionTimeseriesIntegralToGridTraits
             }
             else
             {
-                average.sum /= 2;
-                average.compensation /= 2;
+                average.scale(0.5);
             }
 
-            summary.trapezoidal_area.add({average.sum * seconds, average.compensation * seconds});
+            average.scale(seconds);
+            summary.trapezoidal_area.add(average);
         }
 
         /// Like in Prometheus, a value that is not 0, 1 or 2 is not an error: it means the trapezoidal strategy,
         /// the default of PromQL.
         static Strategy toStrategy(Float64 value)
         {
-            if (value == 0)
+            if (value == static_cast<Float64>(Strategy::LeftPoint))
                 return Strategy::LeftPoint;
-            if (value == 1)
+            if (value == static_cast<Float64>(Strategy::RightPoint))
                 return Strategy::RightPoint;
             return Strategy::Trapezoidal;
         }
@@ -233,9 +236,12 @@ struct AggregateFunctionTimeseriesIntegralToGridTraits
 
     static constexpr UInt16 FORMAT_VERSION = 1;
 
-    /// Two-stacks thresholds, taken from `timeSeriesSumToGrid`. They are not measured for this function.
+    /// When the window is kept in a two-stacks queue instead of being added up again at every grid point.
+    /// The queue starts to win at 6 buckets per window on average, and from 16 buckets per window it is twice
+    /// as fast, so it is then used whatever the average is. Measured with the benchmark in
+    /// `src/AggregateFunctions/examples/timeseries_to_grid_two_stack_vs_recompute.cpp`.
     static constexpr size_t AVG_POPULATED_BPW_TO_ENABLE_TWO_STACKS = 6;
-    static constexpr size_t BPW_TO_FORCE_TWO_STACKS = 18;
+    static constexpr size_t BPW_TO_FORCE_TWO_STACKS = 16;
 };
 
 
@@ -257,7 +263,7 @@ public:
     static constexpr size_t num_extra_arguments = 1;
     struct State : Base::State
     {
-        /// Which height the intervals get at each grid point: 0, 1 or 2, see `Strategy`.
+        /// The strategy of each grid point, as the query gives it: any number.
         AggregateFunctionTimeseriesConstantArgument strategy;
     };
 

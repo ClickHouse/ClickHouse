@@ -81,7 +81,6 @@ namespace
     }
 
     /// Whether the function gives one result series, with the same labels, for each series of its range vector.
-    /// Every new function over a range vector that keeps the labels belongs here.
     bool isLabelPreservingRangeFunction(std::string_view function_name)
     {
         return isFunctionOverRange(function_name) || isFunctionQuantileOverTime(function_name) || isFunctionPredictLinear(function_name)

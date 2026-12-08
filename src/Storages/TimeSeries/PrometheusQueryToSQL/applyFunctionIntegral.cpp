@@ -3,7 +3,6 @@
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
-#include <Parsers/Prometheus/stepsInTimeSeriesRange.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/ConverterContext.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/NodeEvaluationRange.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/SelectQueryBuilder.h>
@@ -19,7 +18,7 @@ namespace DB::PrometheusQueryToSQL
 
 namespace
 {
-    /// The strategy of a query that gives none: the trapezoidal one, see `Strategy` of `timeSeriesIntegralToGrid`.
+    /// The strategy of a query that gives none: 2, the trapezoidal one.
     constexpr Float64 DEFAULT_STRATEGY = 2;
 }
 
@@ -31,7 +30,7 @@ SQLQueryPiece applyFunctionIntegral(
     if (arguments.size() == 2)
         checkArgumentType(function_node, arguments, 1, ResultType::SCALAR, context);
 
-    auto node_range = context.node_range_getter.get(function_node);
+    auto node_range = context.node_range_getter.getEvaluationRange(function_node);
     if (node_range.empty())
         return SQLQueryPiece{function_node, ResultType::INSTANT_VECTOR, StoreMethod::EMPTY};
 
@@ -85,12 +84,6 @@ SQLQueryPiece applyFunctionIntegral(
         timeSeriesTimestampToAST(aggregation_range.end_time, context.result_timestamp_type),
         timeSeriesDurationToAST(aggregation_range.step, context.result_timestamp_type),
         timeSeriesDurationToAST(node_range.window, context.result_timestamp_type));
-
-    /// With a constant strategy, a fixed @ on the range vector makes the whole call step-invariant in PromQL, so it is evaluated once.
-    const auto * const fixed_at_node = getFixedAtModifier(range_argument);
-    if (fixed_at_node)
-        result_values = repeatFixedAtResultOverGrid(
-            std::move(result_values), aggregation_range, stepsInTimeSeriesRange(node_range.start_time, node_range.end_time, node_range.step));
 
     builder.select_list.push_back(std::move(result_values));
     builder.select_list.back()->setAlias(ColumnNames::Values);

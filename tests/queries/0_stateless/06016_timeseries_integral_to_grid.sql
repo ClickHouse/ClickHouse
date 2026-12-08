@@ -108,7 +108,15 @@ SELECT
     timeSeriesIntegralToGrid(1, 1, 0, 10)([0, 1, 2]::Array(UInt32), [1.5e308, 1.5e308, -1.5e308], 2),
     timeSeriesIntegralToGrid(2, 2, 0, 10)([0, 1, 2]::Array(UInt32), [1.5e308, 1.5e308, -1.5e308], 2);
 
--- The large values cancel out and the small ones remain. The data is `metricbignum` from the tests of Prometheus.
+-- Timestamps of today in nanoseconds are too large for a floating-point number: the samples are 3 and 6 nanoseconds
+-- apart, and the areas are 1.5 * 3e-9 and 3 * 6e-9.
+SELECT '-- nanosecond timestamps';
+SELECT timeSeriesIntegralToGrid(1700000001, 1700000001, 0, 5)(
+    ['2023-11-14 22:13:20.000000001', '2023-11-14 22:13:20.000000004', '2023-11-14 22:13:20.000000010']::Array(DateTime64(9, 'UTC')),
+    [1., 2., 4.], 2);
+
+-- The large values cancel out and the small ones remain. The data is `metricbignum 0 1 1e100 1 -1e100 1 0`,
+-- loaded every 10 seconds, from the Prometheus test file `promqltest/testdata/functions.test`.
 SELECT '-- small values next to large ones';
 SELECT timeSeriesIntegralToGrid(60, 60, 0, 120)([0, 10, 20, 30, 40, 50, 60]::Array(UInt32), [0, 1, 1e100, 1, -1e100, 1, 0], 2);
 
@@ -223,7 +231,7 @@ FROM ts_raw_data; -- { serverError NUMBER_OF_ARGUMENTS_DOESNT_MATCH }
 SELECT timeSeriesIntegralToGrid(30, 35, 5, 20)(timestamp, value, '2')
 FROM ts_raw_data; -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
 
--- The strategy is a `Decimal`, which is not a native number.
+-- The strategy is a decimal, which is not a native number.
 SELECT timeSeriesIntegralToGrid(30, 35, 5, 20)(timestamp, value, 2::Decimal(9, 2))
 FROM ts_raw_data; -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
 
