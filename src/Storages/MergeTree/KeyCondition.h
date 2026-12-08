@@ -1003,6 +1003,8 @@ private:
     /// `key_columns` may contain all columns of the key tuple or only the columns used in the
     /// KeyCondition. Either way, num_key_columns is the length of the whole key tuple.
     size_t num_key_columns = 0;
+    /// Key columns hidden from the predicate analysis; `addCondition` bounds their stored values all the same.
+    ColumnIndices session_dependent_key_columns;
 
     /// Space-filling curves in the key
     enum class SpaceFillingCurveType

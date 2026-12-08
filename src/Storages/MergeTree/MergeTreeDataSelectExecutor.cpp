@@ -31,6 +31,7 @@
 #include <Parsers/IAST.h>
 #include <Parsers/IASTHash.h>
 #include <Interpreters/parseIdentifiersOrStringLiteralsWithSettings.h>
+#include <Storages/KeyDescription.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Planner/AnalyzeExpression.h>
 #include <Interpreters/InterpreterSelectQuery.h>
@@ -770,7 +771,13 @@ MergeTreeDataSelectSamplingData MergeTreeDataSelectExecutor::getSampling(
                 sampling.filter_function->children.push_back(sampling.filter_function->arguments);
             }
 
-            sampling.filter_expression = std::make_shared<const ActionsDAG>(analyzeExpressionToActionsDAG(sampling.filter_function, available_real_columns, context));
+            /// The sampling key is a part of the primary key, and its type (the size of the universe above)
+            /// is the one the key was built with under the server baseline. Analyze the filter the same way:
+            /// under a session setting that changes the type of the sampling expression (e.g.
+            /// `cast_keep_nullable = 1` makes `toUInt32OrDefault(x)` nullable) the filter would be NULL for
+            /// some rows, and they would fall out of every sample.
+            auto key_context = createKeyExpressionContext(context);
+            sampling.filter_expression = std::make_shared<const ActionsDAG>(analyzeExpressionToActionsDAG(sampling.filter_function, available_real_columns, key_context));
         }
     }
 

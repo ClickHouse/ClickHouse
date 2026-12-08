@@ -17,6 +17,7 @@
 #include <Parsers/ParserCreateQuery.h>
 #include <Parsers/parseQuery.h>
 #include <Storages/extractKeyExpressionList.h>
+#include <Storages/KeyDescription.h>
 
 #include <Storages/ReplaceAliasByExpressionVisitor.h>
 
@@ -367,10 +368,14 @@ void IndexDescription::initExpressionInfo(ASTPtr index_expression, const Columns
 
     expression_list_ast = expr_list->clone();
 
+    /// sample_block and data_types below fix the skip-index column types in the metadata. The columns fed to
+    /// the index serializers are produced under the storage (global) context, so analyze under its baseline.
+    auto index_context = createKeyExpressionContext(context);
+
     expression = analyzeExpressionToActions(
         expr_list,
         columns.get(GetColumnsOptions(GetColumnsOptions::AllPhysical).withSubcolumns()),
-        context,
+        index_context,
         true);
 
     sample_block = expression->getSampleBlock();
@@ -484,6 +489,7 @@ ExpressionActionsPtr IndicesDescription::getSingleExpressionForIndices(const Col
         for (const auto & index_expr : index.expression_list_ast->children)
             combined_expr_list->children.push_back(index_expr->clone());
 
+    /// `context` is the storage (global) context, so the index types match IndexDescription::data_types.
     return analyzeExpressionToActions(combined_expr_list, columns.get(GetColumnsOptions(GetColumnsOptions::AllPhysical).withSubcolumns()), context);
 }
 
