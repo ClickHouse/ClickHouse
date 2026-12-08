@@ -117,8 +117,6 @@ public:
         read_options.map_columns_read_by_values = by_values;
     }
 
-    void setBytesPerRowAddedAfterReading(size_t bytes) override { read_options.bytes_per_row_added_after_reading = bytes; }
-
 private:
     Chunk read() override;
 
@@ -166,8 +164,6 @@ private:
     /// Only a cell found in the cache keeps statistics: counting them moves the cell, which only a hit may do.
     ParquetMetadataCache::MappedPtr metadata_cache_cell;
     std::optional<ParquetMetadataCacheKey> metadata_cache_key;
-    /// The cell found in the cache (under `footer_cache_key`) that keeps the offset indexes the reader reads, see `read`.
-    ParquetMetadataCache::MappedPtr offset_indexes_cache_cell;
 };
 
 /// Skips a file version, without opening it, if the kept statistics show that the reader would prune every row group.

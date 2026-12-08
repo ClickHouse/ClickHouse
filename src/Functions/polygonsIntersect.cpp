@@ -1,7 +1,8 @@
 #include <Functions/FunctionFactory.h>
 #include <Functions/geometryConverters.h>
 
-#include <Common/Geometry/Relate.h>
+#include <boost/geometry.hpp>
+#include <boost/geometry/geometries/point_xy.hpp>
 
 
 #include <Columns/ColumnConst.h>
@@ -14,10 +15,15 @@
 namespace DB
 {
 
+namespace ErrorCodes
+{
+extern const int ILLEGAL_TYPE_OF_ARGUMENT;
+}
+
 namespace
 {
 
-template <typename CoordinateSystem>
+template <typename Point>
 class FunctionpolygonsIntersect final : public IFunction
 {
 public:
@@ -41,7 +47,7 @@ public:
     [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override { return std::make_shared<DataTypeUInt8>(); }
 
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
-    [[nodiscard]] bool isSpatialPredicate() const override { return std::is_same_v<CoordinateSystem, Geo::Cartesian>; }
+    [[nodiscard]] bool isSpatialPredicate() const override { return std::is_same_v<Point, CartesianPoint>; }
 
     [[nodiscard]] ColumnPtr
     executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & /*result_type*/, size_t input_rows_count) const override
@@ -50,16 +56,46 @@ public:
         auto & res_data = res_column->getData();
         res_data.reserve(input_rows_count);
 
-        const GeometryKind left_kind = getGeometryKind(arguments[0].type);
-        const GeometryKind right_kind = getGeometryKind(arguments[1].type);
-        checkGeometryArgumentsAreAreal(left_kind, right_kind, getName());
+        callOnTwoGeometryDataTypes<Point>(
+            arguments[0].type,
+            arguments[1].type,
+            [&](const auto & left_type, const auto & right_type)
+            {
+                using LeftConverterType = std::decay_t<decltype(left_type)>;
+                using RightConverterType = std::decay_t<decltype(right_type)>;
 
-        const RingCorrection correction = ringCorrectionFor<CoordinateSystem>();
-        ColumnGeometries first(arguments[0].column, left_kind, correction, input_rows_count);
-        ColumnGeometries second(arguments[1].column, right_kind, correction, input_rows_count);
+                using LeftConverter = typename LeftConverterType::Type;
+                using RightConverter = typename RightConverterType::Type;
 
-        for (size_t i = 0; i < input_rows_count; ++i)
-            res_data.push_back(Geo::intersects<CoordinateSystem>(first.get(i), second.get(i)));
+                if constexpr (
+                    std::is_same_v<ColumnToPointsConverter<Point>, LeftConverter>
+                    || std::is_same_v<ColumnToPointsConverter<Point>, RightConverter>)
+                    throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Any argument of function {} must not be Point", getName());
+                else if constexpr (
+                    std::is_same_v<ColumnToLineStringsConverter<Point>, LeftConverter>
+                    || std::is_same_v<ColumnToLineStringsConverter<Point>, RightConverter>)
+                    throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Any argument of function {} must not be LineString", getName());
+                else if constexpr (
+                    std::is_same_v<ColumnToMultiLineStringsConverter<Point>, LeftConverter>
+                    || std::is_same_v<ColumnToMultiLineStringsConverter<Point>, RightConverter>)
+                    throw Exception(
+                        ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Any argument of function {} must not be MultiLineString", getName());
+                else if constexpr (
+                    std::is_same_v<ColumnToMultiPointsConverter<Point>, LeftConverter>
+                    || std::is_same_v<ColumnToMultiPointsConverter<Point>, RightConverter>)
+                    throw Exception(
+                        ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Any argument of function {} must not be MultiPoint", getName());
+                else
+                {
+                    CorrectedGeometries<LeftConverter> first(arguments[0].column);
+                    CorrectedGeometries<RightConverter> second(arguments[1].column);
+
+                    for (size_t i = 0; i < input_rows_count; ++i)
+                    {
+                        res_data.emplace_back(boost::geometry::intersects(first.get(i), second.get(i)));
+                    }
+                }
+            });
 
         return res_column;
     }
@@ -69,16 +105,16 @@ public:
 
 
 template <>
-const char * FunctionpolygonsIntersect<Geo::Cartesian>::name = "polygonsIntersectCartesian";
+const char * FunctionpolygonsIntersect<CartesianPoint>::name = "polygonsIntersectCartesian";
 
 template <>
-const char * FunctionpolygonsIntersect<Geo::Spherical>::name = "polygonsIntersectSpherical";
+const char * FunctionpolygonsIntersect<SphericalPoint>::name = "polygonsIntersectSpherical";
 
 }
 
 REGISTER_FUNCTION(polygonsIntersect)
 {
-    factory.registerFunction<FunctionpolygonsIntersect<Geo::Cartesian>>(FunctionDocumentation{
+    factory.registerFunction<FunctionpolygonsIntersect<CartesianPoint>>(FunctionDocumentation{
         .description = R"(
         Returns true if the two [`Polygon`](/reference/data-types/geo#polygon) or [`MultiPolygon`](/reference/data-types/geo#multipolygon) intersect (share any common area or boundary).
     )",
@@ -105,7 +141,7 @@ REGISTER_FUNCTION(polygonsIntersect)
         .introduced_in = {25, 7},
         .category = FunctionDocumentation::Category::Geo});
 
-    factory.registerFunction<FunctionpolygonsIntersect<Geo::Spherical>>(FunctionDocumentation{
+    factory.registerFunction<FunctionpolygonsIntersect<SphericalPoint>>(FunctionDocumentation{
         .description = R"(
         Returns true if the two [`Polygon`](/reference/data-types/geo#polygon) or [`MultiPolygon`](/reference/data-types/geo#multipolygon) intersect (share any common area or boundary).
     )",

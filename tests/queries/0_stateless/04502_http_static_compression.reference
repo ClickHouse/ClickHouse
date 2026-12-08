@@ -16,13 +16,13 @@ Content-Encoding: zstd
 clickhouse.com
 --- test 9: gzip response is valid and decompressable ---
 clickhouse.com
---- test 10: ClickStack is not compressed without Accept-Encoding ---
-no Content-Encoding (expected)
+--- test 10: ClickStack still pre-gzipped ---
+Content-Encoding: gzip
 --- test 11: Vary: Accept-Encoding advertised on negotiated response ---
 Vary: Accept-Encoding
 --- test 12: Vary: Accept-Encoding advertised even without Accept-Encoding ---
 Vary: Accept-Encoding
---- test 13: Vary: Accept-Encoding advertised for ClickStack ---
-Vary: Accept-Encoding
+--- test 13: pre-encoded response does not advertise Vary: Accept-Encoding ---
+no Vary (expected)
 --- test 14: Accept-Encoding: zstd on / with Mozilla UA ---
 Content-Encoding: zstd

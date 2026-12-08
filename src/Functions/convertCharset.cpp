@@ -88,7 +88,7 @@ private:
     }
 
     static void convert(const String & from_charset, const String & to_charset,
-        ColumnString::CharsView from_chars, ColumnString::OffsetsView from_offsets,
+        const ColumnString::Chars & from_chars, const ColumnString::Offsets & from_offsets,
         ColumnString::Chars & to_chars, ColumnString::Offsets & to_offsets,
         size_t input_rows_count)
     {

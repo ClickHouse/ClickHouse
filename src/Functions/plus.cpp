@@ -19,24 +19,12 @@ FormatSettingsEnums::DateTimeOverflowBehavior getDateTimeOverflowBehavior(Contex
     return default_date_time_overflow_behavior;
 }
 
-#if USE_EMBEDDED_COMPILER
-/// The code of the JIT of `PlusImpl`. It is not in the method of the struct, which is a function for every pair of types
-/// of the arguments: the code does not depend on them, and the linker does not fold the copies of such a function.
-static NO_INLINE llvm::Value * compilePlus(llvm::IRBuilder<> & b, llvm::Value * left, llvm::Value * right, bool /*is_signed*/)
-{
-    return left->getType()->isIntegerTy() ? b.CreateAdd(left, right) : b.CreateFAdd(left, right);
-}
-#endif
-
 template <typename A, typename B>
 struct PlusImpl
 {
     using ResultType = typename NumberTraits::ResultOfAdditionMultiplication<A, B>::Type;
     static const constexpr bool allow_fixed_string = false;
     static const constexpr bool allow_string_integer = false;
-    /// A constant argument is frequent, so there are loops for it: see `NumericKernels`.
-    static constexpr bool has_left_constant_loop = true;
-    static constexpr bool has_right_constant_loop = true;
     static const constexpr bool is_commutative = true;
     /// Addition and subtraction of 256-bit integers are a carry chain over four 64-bit limbs
     /// (`wide::integer::add_sub`), which compiles to `adds`/`adcs` on AArch64 and `add`/`adc` on x86-64. clang 23
@@ -76,9 +64,9 @@ struct PlusImpl
 #if USE_EMBEDDED_COMPILER
     static constexpr bool compilable = true;
 
-    static llvm::Value * compile(llvm::IRBuilder<> & b, llvm::Value * left, llvm::Value * right, bool is_signed)
+    static llvm::Value * compile(llvm::IRBuilder<> & b, llvm::Value * left, llvm::Value * right, bool)
     {
-        return compilePlus(b, left, right, is_signed);
+        return left->getType()->isIntegerTy() ? b.CreateAdd(left, right) : b.CreateFAdd(left, right);
     }
 #endif
 };

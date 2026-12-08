@@ -123,42 +123,6 @@ bool checkValidSchemaEvolution(Poco::Dynamic::Var old_type, Poco::Dynamic::Var n
 
 }
 
-void appendToMetadataLog(Poco::JSON::Object::Ptr metadata_object, const String & metadata_file, Int64 timestamp, std::optional<UInt64> max_entries)
-{
-    if (!metadata_object->has(Iceberg::f_metadata_log))
-        metadata_object->set(Iceberg::f_metadata_log, Poco::JSON::Array::Ptr(new Poco::JSON::Array));
-    auto metadata_log = metadata_object->getArray(Iceberg::f_metadata_log);
-
-    Poco::JSON::Object::Ptr new_metadata_item = new Poco::JSON::Object;
-    new_metadata_item->set(Iceberg::f_metadata_file, metadata_file);
-    new_metadata_item->set(Iceberg::f_timestamp_ms, timestamp);
-    metadata_log->add(new_metadata_item);
-
-    /// Like the Java implementation, the table property counts the previous versions and keeps at least one.
-    /// The log also holds the entry of the metadata file being written, so the property allows one entry more.
-    if (metadata_object->has(Iceberg::f_properties))
-    {
-        auto properties = metadata_object->getObject(Iceberg::f_properties);
-        if (properties && properties->has(Iceberg::f_metadata_previous_versions_max))
-            max_entries = static_cast<UInt64>(std::max<Int64>(1, parse<Int64>(properties->getValue<String>(Iceberg::f_metadata_previous_versions_max)))) + 1;
-    }
-
-    if (!max_entries || metadata_log->size() <= *max_entries)
-        return;
-
-    const size_t excess = metadata_log->size() - *max_entries;
-    if (excess == 1)
-    {
-        metadata_log->remove(0);
-        return;
-    }
-
-    Poco::JSON::Array::Ptr trimmed_metadata_log = new Poco::JSON::Array;
-    for (auto it = metadata_log->begin() + excess; it != metadata_log->end(); ++it)
-        trimmed_metadata_log->add(*it);
-    metadata_object->set(Iceberg::f_metadata_log, trimmed_metadata_log);
-}
-
 /// `last-column-id` written by some writers does not count nested field ids, so the ids of all schemas are taken into account too.
 Int32 getLastAssignedFieldId(const Poco::JSON::Object::Ptr & metadata_object)
 {
@@ -169,9 +133,8 @@ Int32 getLastAssignedFieldId(const Poco::JSON::Object::Ptr & metadata_object)
     return static_cast<Int32>(result);
 }
 
-MetadataGenerator::MetadataGenerator(Poco::JSON::Object::Ptr metadata_object_, std::optional<UInt64> metadata_previous_versions_max_)
+MetadataGenerator::MetadataGenerator(Poco::JSON::Object::Ptr metadata_object_)
     : metadata_object(metadata_object_)
-    , metadata_previous_versions_max(metadata_previous_versions_max_)
     , gen(randomSeed())
     , dis(1, std::numeric_limits<Int64>::max())
 {
@@ -272,13 +235,10 @@ MetadataGenerator::NextMetadataResult MetadataGenerator::generateNextMetadata(
     auto parent_snapshot = getParentSnapshot(parent_snapshot_id);
     Poco::JSON::Object::Ptr summary = new Poco::JSON::Object;
     /// A merge-on-read DELETE writes position-delete files (num_deleted_rows != 0): per the Iceberg
-    /// spec that snapshot is an `overwrite`, not an `append`. Compaction passes `Replace` explicitly,
-    /// and TRUNCATE passes `Delete`.
+    /// spec that snapshot is an `overwrite`, not an `append`. Compaction passes `Replace` explicitly.
     const char * operation_name = Iceberg::f_append;
     if (operation == SnapshotOperation::Replace)
         operation_name = Iceberg::f_replace;
-    else if (operation == SnapshotOperation::Delete)
-        operation_name = Iceberg::f_delete;
     else if (num_deleted_rows != 0)
         operation_name = Iceberg::f_overwrite;
     summary->set(Iceberg::f_operation, operation_name);
@@ -298,9 +258,8 @@ MetadataGenerator::NextMetadataResult MetadataGenerator::generateNextMetadata(
     {
         summary->set(Iceberg::f_deleted_data_files, std::to_string(removals.data_files));
         summary->set(Iceberg::f_deleted_records, std::to_string(removals.records));
-    }
-    if (removals.files_size != 0)
         summary->set(Iceberg::f_removed_files_size, std::to_string(removals.files_size));
+    }
     if (removals.position_delete_files != 0)
     {
         summary->set(Iceberg::f_removed_delete_files, std::to_string(removals.position_delete_files));
@@ -308,36 +267,15 @@ MetadataGenerator::NextMetadataResult MetadataGenerator::generateNextMetadata(
         summary->set(Iceberg::f_removed_position_deletes, std::to_string(removals.position_deletes));
     }
 
-    if (operation == SnapshotOperation::Delete)
-    {
-        /// TRUNCATE drops every row the parent held, so report what was removed and reset all
-        /// table-wide totals to 0. `readParentTotal` already yields nullopt when there is no parent
-        /// or the parent omits the counter, and 0 is the correct answer in both cases.
-        const auto deleted_records = readParentTotal(parent_snapshot, Iceberg::f_total_records).value_or(0);
-        const auto deleted_data_files = readParentTotal(parent_snapshot, Iceberg::f_total_data_files).value_or(0);
-        summary->set(Iceberg::f_deleted_records, std::to_string(deleted_records));
-        summary->set(Iceberg::f_deleted_data_files, std::to_string(deleted_data_files));
-        for (const auto * field : {
-                 Iceberg::f_total_records,
-                 Iceberg::f_total_files_size,
-                 Iceberg::f_total_data_files,
-                 Iceberg::f_total_delete_files,
-                 Iceberg::f_total_position_deletes,
-                 Iceberg::f_total_equality_deletes})
-            summary->set(field, std::to_string(0));
-    }
-    else
-    {
-        setSnapshotTotals(
-            summary,
-            parent_snapshot,
-            /*added_records=*/added_records - removals.records,
-            /*added_files_size=*/added_files_size - removals.files_size,
-            /*added_data_files=*/added_files - removals.data_files,
-            /*added_delete_files=*/added_delete_files - removals.position_delete_files,
-            /*added_position_deletes=*/num_deleted_rows - removals.position_deletes,
-            /*added_equality_deletes=*/0);
-    }
+    setSnapshotTotals(
+        summary,
+        parent_snapshot,
+        /*added_records=*/added_records - removals.records,
+        /*added_files_size=*/added_files_size - removals.files_size,
+        /*added_data_files=*/added_files - removals.data_files,
+        /*added_delete_files=*/added_delete_files - removals.position_delete_files,
+        /*added_position_deletes=*/num_deleted_rows - removals.position_deletes,
+        /*added_equality_deletes=*/0);
     new_snapshot->set(Iceberg::f_summary, summary);
 
     new_snapshot->set(Iceberg::f_schema_id, metadata_object->getValue<Int32>(Iceberg::f_current_schema_id));
@@ -348,7 +286,7 @@ MetadataGenerator::NextMetadataResult MetadataGenerator::generateNextMetadata(
         Int64 next_row_id = metadata_object->has(Iceberg::f_next_row_id) && !metadata_object->isNull(Iceberg::f_next_row_id)
             ? metadata_object->getValue<Int64>(Iceberg::f_next_row_id)
             : 0;
-        /// `added-rows` and the table's `next-row-id` are set by `Snapshot::writeManifestList`, which assigns the row ids.
+        /// `added-rows` and the table's `next-row-id` are set by `generateManifestList`, which assigns the row ids.
         new_snapshot->set(Iceberg::f_first_row_id, next_row_id);
     }
 
@@ -369,7 +307,12 @@ MetadataGenerator::NextMetadataResult MetadataGenerator::generateNextMetadata(
     else
         metadata_object->getObject(Iceberg::f_refs)->getObject(Iceberg::f_main)->set(Iceberg::f_metadata_snapshot_id, snapshot_id);
 
-    appendToMetadataLog(metadata_object, metadata_file_path.serialize(), timestamp, metadata_previous_versions_max);
+    {
+        Poco::JSON::Object::Ptr new_metadata_item = new Poco::JSON::Object;
+        new_metadata_item->set(Iceberg::f_metadata_file, metadata_file_path.serialize());
+        new_metadata_item->set(Iceberg::f_timestamp_ms, timestamp);
+        metadata_object->getArray(Iceberg::f_metadata_log)->add(new_metadata_item);
+    }
     {
         Poco::JSON::Object::Ptr new_snapshot_item = new Poco::JSON::Object;
         new_snapshot_item->set(Iceberg::f_metadata_snapshot_id, snapshot_id);
@@ -481,7 +424,12 @@ MetadataGenerator::NextMetadataResult MetadataGenerator::generateManifestOnlySna
         metadata_object->getObject(Iceberg::f_refs)->getObject(Iceberg::f_main)->set(Iceberg::f_metadata_snapshot_id, snapshot_id);
     }
 
-    appendToMetadataLog(metadata_object, metadata_file_path.serialize(), timestamp, metadata_previous_versions_max);
+    {
+        Poco::JSON::Object::Ptr new_metadata_item = new Poco::JSON::Object;
+        new_metadata_item->set(Iceberg::f_metadata_file, metadata_file_path.serialize());
+        new_metadata_item->set(Iceberg::f_timestamp_ms, timestamp);
+        metadata_object->getArray(Iceberg::f_metadata_log)->add(new_metadata_item);
+    }
     {
         Poco::JSON::Object::Ptr new_snapshot_item = new Poco::JSON::Object;
         new_snapshot_item->set(Iceberg::f_metadata_snapshot_id, snapshot_id);

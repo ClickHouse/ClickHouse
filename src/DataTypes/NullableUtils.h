@@ -57,7 +57,7 @@ DataTypePtr makeExtractedSubcolumnsNullableOrLowCardinalityNullableSafe(const Da
   */
 void applyParentNullMapToExtractedSubcolumn(
     IColumn & column,
-    NullMapView parent_null_map,
+    const NullMap & parent_null_map,
     size_t column_offset,
     size_t parent_null_map_offset);
 
@@ -69,7 +69,7 @@ struct NullableSubcolumnCreator : public ISerialization::ISubcolumnCreator
 
     [[nodiscard]] DataTypePtr create(const DataTypePtr & prev) const override;
     [[nodiscard]] SerializationPtr create(const SerializationPtr & prev_serialization, const DataTypePtr & prev_type) const override;
-    [[nodiscard]] ColumnPtr create(const ColumnPtr & prev, const DataTypePtr &) const override;
+    [[nodiscard]] ColumnPtr create(const ColumnPtr & prev) const override;
 };
 
 }
