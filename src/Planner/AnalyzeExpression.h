@@ -2,6 +2,7 @@
 
 #include <Core/Block.h>
 #include <Core/NamesAndTypes.h>
+#include <Functions/FunctionStability.h>
 #include <Interpreters/Context_fwd.h>
 #include <Interpreters/ExpressionActionsSettings.h>
 #include <Parsers/IAST_fwd.h>
@@ -83,5 +84,14 @@ AnalyzedExpressionWithSampleBlock analyzeExpressionToActionsAndSampleBlock(
     const ContextPtr & context,
     CompileExpressions compile_expressions = CompileExpressions::no,
     const std::optional<Names> & identifier_typo_hint_columns = {});
+
+/// The functions that are not `Stable` (see `FunctionStability`) among those that the analysis of a standalone expression
+/// folds into constants. The actions of the expression keep only the results of such functions, so
+/// `collectUnstableFunctions` does not see them, but the stored definition of the expression evaluates them again
+/// when it is loaded, possibly with another configuration. Subquery sets are not built.
+UnstableFunctions collectUnstableFunctionsInFoldedConstants(
+    const ASTPtr & expression_ast,
+    const NamesAndTypesList & available_columns,
+    const ContextPtr & context);
 
 }

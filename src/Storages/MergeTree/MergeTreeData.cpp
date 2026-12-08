@@ -2524,8 +2524,9 @@ void MergeTreeData::checkKeyExpressionNamesForCollision(const StorageInMemoryMet
 }
 
 void MergeTreeData::checkStabilityOfKeyExpressions(
-    const StorageInMemoryMetadata & new_metadata, const StorageInMemoryMetadata * old_metadata, const Settings & settings)
+    const StorageInMemoryMetadata & new_metadata, const StorageInMemoryMetadata * old_metadata, const ContextPtr & local_context)
 {
+    const Settings & settings = local_context->getSettingsRef();
     const bool allow_unstable = settings[Setting::allow_unstable_functions_in_keys];
     const bool allow_time_zone_dependent = settings[Setting::allow_time_zone_dependent_functions_in_keys];
     if (allow_unstable && allow_time_zone_dependent)
@@ -2535,22 +2536,44 @@ void MergeTreeData::checkStabilityOfKeyExpressions(
     auto get_violations = [&](const StorageInMemoryMetadata & metadata)
     {
         Violations violations;
-        auto add = [&](const String & owner, const ExpressionActionsPtr & expression)
+        auto add_function = [&](const String & owner, UnstableFunction function)
+        {
+            if (isTimeZoneDependent(function.stability) ? allow_time_zone_dependent : allow_unstable)
+                return;
+            auto violation = std::make_pair(owner, std::move(function));
+            if (!std::ranges::contains(violations, violation))
+                violations.push_back(std::move(violation));
+        };
+
+        auto add = [&](const String & owner, const ExpressionActionsPtr & expression, const ASTPtr & expression_list_ast)
         {
             if (!expression)
                 return;
-            for (auto & function : collectUnstableFunctions(expression->getActionsDAG()))
-                if (!(isTimeZoneDependent(function.stability) ? allow_time_zone_dependent : allow_unstable))
-                    violations.emplace_back(owner, std::move(function));
+
+            const auto & actions_dag = expression->getActionsDAG();
+            for (auto & function : collectUnstableFunctions(actions_dag))
+                add_function(owner, std::move(function));
+
+            /// The analysis folds the calls with constant arguments into constants, and the actions keep only their results,
+            /// but the stored definition calls the functions again when the table is loaded. Analyze the expression
+            /// once more to see them, if the actions have a constant at all.
+            const bool has_constants = std::ranges::any_of(
+                actions_dag.getNodes(), [](const ActionsDAG::Node & node) { return node.type == ActionsDAG::ActionType::COLUMN; });
+            if (!has_constants || !expression_list_ast)
+                return;
+
+            for (auto & function : collectUnstableFunctionsInFoldedConstants(
+                     expression_list_ast, expression->getRequiredColumnsWithTypes(), local_context))
+                add_function(owner, std::move(function));
         };
 
-        add("partition key", metadata.partition_key.expression);
+        add("partition key", metadata.partition_key.expression, metadata.partition_key.expression_list_ast);
         /// The primary key is a prefix of the sorting key, and the sampling key is one of its elements.
-        add("sorting key", metadata.sorting_key.expression);
-        add("unique key", metadata.unique_key.expression);
+        add("sorting key", metadata.sorting_key.expression, metadata.sorting_key.expression_list_ast);
+        add("unique key", metadata.unique_key.expression, metadata.unique_key.expression_list_ast);
         for (const auto & index : metadata.secondary_indices)
             if (!index.isImplicitlyCreated())
-                add("skip index " + backQuoteIfNeed(index.name), index.expression);
+                add("skip index " + backQuoteIfNeed(index.name), index.expression, index.expression_list_ast);
         return violations;
     };
 
@@ -7861,7 +7884,7 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
     if (!is_secondary_replay && !settings[Setting::allow_suspicious_indexes])
         checkKeyExpressionNamesForCollision(new_metadata, &old_metadata);
     if (!is_secondary_replay)
-        checkStabilityOfKeyExpressions(new_metadata, &old_metadata, settings);
+        checkStabilityOfKeyExpressions(new_metadata, &old_metadata, local_context);
 
     /// The TTL is analyzed while the table is loaded, when the table itself cannot be read yet.
     const bool modifies_ttl = std::ranges::any_of(commands, [](const AlterCommand & command) { return command.type == AlterCommand::MODIFY_TTL; });

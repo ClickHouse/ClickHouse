@@ -105,7 +105,20 @@ DROP TABLE t_tz;
 CREATE TABLE t_tz (d Dynamic) ENGINE = MergeTree ORDER BY (CAST(toStartOfDay(d, 'UTC') AS Nullable(Int64)), CAST(toYYYYMM(d, 'UTC') AS Nullable(UInt32))) SETTINGS allow_nullable_key = 1;
 DROP TABLE t_tz;
 CREATE TABLE t_tz (d Dynamic) ENGINE = MergeTree ORDER BY CAST(toStartOfDay(d, 'Europe/Amsterdam') AS Nullable(DateTime('UTC'))) SETTINGS allow_nullable_key = 1; -- { serverError BAD_ARGUMENTS }
+-- The functions with an overload resolver of their own: the stability is taken from the function built for an alternative.
+CREATE TABLE t_tz (v Variant(DateTime, DateTime('UTC'))) ENGINE = MergeTree ORDER BY CAST(dateTrunc('day', v) AS Nullable(Int64)) SETTINGS allow_nullable_key = 1; -- { serverError BAD_ARGUMENTS }
+CREATE TABLE t_tz (v Variant(DateTime, DateTime('UTC'))) ENGINE = MergeTree ORDER BY CAST(toStartOfInterval(v, INTERVAL 1 DAY) AS Nullable(Int64)) SETTINGS allow_nullable_key = 1; -- { serverError BAD_ARGUMENTS }
+CREATE TABLE t_tz (d Dynamic) ENGINE = MergeTree ORDER BY CAST(dateTrunc('day', d) AS Nullable(Int64)) SETTINGS allow_nullable_key = 1; -- { serverError BAD_ARGUMENTS }
+CREATE TABLE t_tz (d Dynamic) ENGINE = MergeTree ORDER BY CAST(toStartOfInterval(d, INTERVAL 1 DAY) AS Nullable(Int64)) SETTINGS allow_nullable_key = 1; -- { serverError BAD_ARGUMENTS }
+CREATE TABLE t_tz (v Variant(DateTime('UTC'), Date)) ENGINE = MergeTree ORDER BY (CAST(dateTrunc('month', v) AS Nullable(Int64)), CAST(toStartOfInterval(v, INTERVAL 1 MONTH) AS Nullable(Int64))) SETTINGS allow_nullable_key = 1;
+DROP TABLE t_tz;
 SET allow_suspicious_variant_types = 0;
+
+SELECT 'constant arguments';
+-- The calls with constant arguments are folded into constants, but the stored definition calls them again when the table is loaded.
+CREATE TABLE t_tz (n UInt64) ENGINE = MergeTree ORDER BY n % toHour(toDateTime(1700000000)); -- { serverError BAD_ARGUMENTS }
+CREATE TABLE t_tz (n UInt64) ENGINE = MergeTree ORDER BY n % toHour(toDateTime(1700000000, 'UTC'));
+DROP TABLE t_tz;
 
 SELECT 'a constant NULL time zone';
 CREATE TABLE t_tz (t DateTime) ENGINE = MergeTree ORDER BY toString(t, CAST(NULL AS Nullable(String))) SETTINGS allow_nullable_key = 1;

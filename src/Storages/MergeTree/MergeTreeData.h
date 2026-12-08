@@ -1269,7 +1269,7 @@ public:
     /// Only for a definition written now: an existing table with such a function must still load and replicate.
     /// With `old_metadata`, only a function that the same key or index of it does not use already is refused.
     static void checkStabilityOfKeyExpressions(
-        const StorageInMemoryMetadata & new_metadata, const StorageInMemoryMetadata * old_metadata, const Settings & settings);
+        const StorageInMemoryMetadata & new_metadata, const StorageInMemoryMetadata * old_metadata, const ContextPtr & local_context);
 
     /// The expressions stored in the metadata (keys, TTL, skip indices, projections) are built with the global context,
     /// which has full access, and are executed in the background. Builds them again with a copy of the query context,

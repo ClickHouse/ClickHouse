@@ -19,6 +19,9 @@ CREATE TABLE t_unstable (url String) ENGINE = MergeTree PARTITION BY cityHash64(
 CREATE TABLE t_unstable (url String) ENGINE = MergeTree ORDER BY cityHash64(removeGarbageParametersFromURL(url)) SAMPLE BY cityHash64(removeGarbageParametersFromURL(url)); -- { serverError BAD_ARGUMENTS }
 CREATE TABLE t_unstable (url String, INDEX idx removeGarbageParametersFromURL(url) TYPE bloom_filter) ENGINE = MergeTree ORDER BY url; -- { serverError BAD_ARGUMENTS }
 CREATE TABLE t_unstable (url String) ENGINE = ReplacingMergeTree ORDER BY removeGarbageParametersFromURL(url); -- { serverError BAD_ARGUMENTS }
+-- A call with constant arguments is folded into a constant, but the stored definition calls it again when the table is loaded.
+CREATE TABLE t_unstable (url String) ENGINE = MergeTree ORDER BY concat(url, removeGarbageParametersFromURL('https://example.com/?sid=d41d8cd98f00b204e9800998ecf8427e')); -- { serverError BAD_ARGUMENTS }
+CREATE TABLE t_unstable (url String, INDEX idx concat(url, removeGarbageParametersFromURL('https://example.com/')) TYPE bloom_filter) ENGINE = MergeTree ORDER BY url; -- { serverError BAD_ARGUMENTS }
 
 SELECT 'rejected inside a lambda';
 CREATE TABLE t_unstable (urls Array(String)) ENGINE = MergeTree ORDER BY arrayMap(x -> removeGarbageParametersFromURL(x), urls); -- { serverError BAD_ARGUMENTS }
