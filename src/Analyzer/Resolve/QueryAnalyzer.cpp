@@ -7407,11 +7407,14 @@ void QueryAnalyzer::resolveJoin(QueryTreeNodePtr & join_node, IdentifierResolveS
         /** While resolving JOIN USING identifier, try to resolve identifier from parent subquery projection.
           * Example: SELECT a + 1 AS b FROM (SELECT 1 AS a) t1 JOIN (SELECT 2 AS b) USING b
           * In this case `b` is not in the left table expression, but it is in the parent subquery projection.
+          * Returns nullptr when the aliased expression cannot be a key of the left side; the identifier is then
+          * resolved from the left table expression, as without the alias.
           */
         auto try_resolve_identifier_from_query_projection = [this, &find_aliased_node_in_query](
                                                                    const String & identifier_full_name_,
                                                                    const TableExpressionNodePtr & left_table_expression,
-                                                                   const IdentifierResolveScope & scope_) -> QueryTreeNodePtr
+                                                                   const TableExpressionNodePtr & right_table_expression,
+                                                                   IdentifierResolveScope & scope_) -> QueryTreeNodePtr
         {
             const QueryNode * query_node = scope_.scope_node ? scope_.scope_node->as<QueryNode>() : nullptr;
             if (!query_node)
@@ -7476,7 +7479,66 @@ void QueryAnalyzer::resolveJoin(QueryTreeNodePtr & join_node, IdentifierResolveS
             auto & projection_node = left_subquery->getProjection().getNodes().front();
             QueryExpressionsAliasVisitor alias_visitor(left_subquery_scope.aliases, left_subquery_scope.context);
             alias_visitor.visit(projection_node);
+
+            /// Collects the identifiers that the resolution below must resolve from the left side.
+            /// A lambda and a subquery bind names by their own rules, so the identifiers inside them are skipped.
+            /// A condition of `if` or `multiIf` without identifiers can be a constant, and then an unused branch
+            /// is allowed to hold an unknown name, so such a function is skipped too.
+            auto collect_identifiers = [](this const auto & self, const QueryTreeNodePtr & node, QueryTreeNodes & identifiers) -> void
+            {
+                auto node_type = node->getNodeType();
+                if (node_type == QueryTreeNodeType::IDENTIFIER)
+                {
+                    identifiers.push_back(node);
+                    return;
+                }
+
+                if (node_type == QueryTreeNodeType::LAMBDA || node_type == QueryTreeNodeType::QUERY || node_type == QueryTreeNodeType::UNION)
+                    return;
+
+                if (const auto * function_node = node->as<FunctionNode>();
+                    function_node && (function_node->getFunctionName() == "if" || function_node->getFunctionName() == "multiIf"))
+                {
+                    QueryTreeNodes condition_identifiers;
+                    if (!function_node->getArguments().getNodes().empty())
+                        self(function_node->getArguments().getNodes().front(), condition_identifiers);
+                    if (condition_identifiers.empty())
+                        return;
+                }
+
+                for (const auto & child : node->getChildren())
+                {
+                    if (child)
+                        self(child, identifiers);
+                }
+            };
+
+            QueryTreeNodes identifiers;
+            collect_identifiers(projection_node, identifiers);
+
+            /// An expression that reads a column of the right side is not a key of the left side.
+            for (const auto & identifier_node : identifiers)
+            {
+                /// An ambiguous name is reported by the resolution below, not by this check.
+                IdentifierLookup identifier_lookup{identifier_node->as<IdentifierNode &>().getIdentifier(), IdentifierLookupContext::EXPRESSION};
+                identifier_lookup.allow_ambiguous_join_tree_identifier = true;
+
+                if (left_subquery_scope.aliases.find(identifier_lookup, ScopeAliases::FindOption::FIRST_NAME))
+                    continue;
+
+                auto left_result = identifier_resolver.tryResolveIdentifierFromJoinTree(identifier_lookup, left_subquery_scope);
+                if (left_result.resolved_identifier || left_result.ambiguous_in_join_tree)
+                    continue;
+
+                if (identifier_resolver.tryResolveIdentifierFromJoinTreeNode(identifier_lookup, right_table_expression, scope_).resolved_identifier)
+                    return nullptr;
+            }
+
             resolveExpressionNode(projection_node, left_subquery_scope, false /*allow_lambda_expression*/, false /*allow_table_expression*/);
+
+            /// An aggregate function and a window function are calculated after the JOIN.
+            if (hasAggregateFunctionNodes(projection_node) || hasWindowFunctionNodes(projection_node))
+                return nullptr;
 
             /// A matcher resolves into a list of columns.
             if (projection_node->getNodeType() != QueryTreeNodeType::LIST)
@@ -7556,12 +7618,13 @@ void QueryAnalyzer::resolveJoin(QueryTreeNodePtr & join_node, IdentifierResolveS
 
             QueryTreeNodePtr result_left_table_expression = nullptr;
             /** With `analyzer_compatibility_join_using_top_level_identifier` alias in projection has higher priority than column from left table.
-              * But if aliased expression cannot be resolved from left table, we get UNKNOW_IDENTIFIER error,
-              * despite the fact that column from USING could be resolved from left table.
-              * It's compatible with a default behavior for old analyzer, which also never used an alias for an inner JOIN.
+              * An alias that cannot be a key of the left side (it reads the right side, or it has an aggregate or a window function)
+              * is skipped, so the setting does not break a query that works without it. The old analyzer threw an exception for such an alias.
+              * The old analyzer also never used an alias for an inner JOIN.
               */
             if (settings[Setting::analyzer_compatibility_join_using_top_level_identifier] && is_outermost_join())
-                result_left_table_expression = try_resolve_identifier_from_query_projection(identifier_full_name, join_node_typed.getLeftTableExpressionNodeTyped(), scope);
+                result_left_table_expression = try_resolve_identifier_from_query_projection(
+                    identifier_full_name, join_node_typed.getLeftTableExpressionNodeTyped(), join_node_typed.getRightTableExpressionNodeTyped(), scope);
 
             /// Such a USING key cannot ship to a remote server (a remote server re-resolves the key only from a top-level
             /// projection alias), so disable parallel replicas for such a query.
@@ -7616,13 +7679,20 @@ void QueryAnalyzer::resolveJoin(QueryTreeNodePtr & join_node, IdentifierResolveS
             {
                 String extra_message;
                 const QueryNode * query_node = scope.scope_node ? scope.scope_node->as<QueryNode>() : nullptr;
-                if (!settings[Setting::analyzer_compatibility_join_using_top_level_identifier] && query_node && is_outermost_join())
+                if (query_node && is_outermost_join())
                 {
                     if (auto matched_node = find_aliased_node_in_query(query_node, identifier_full_name))
-                        extra_message = fmt::format(
-                            ", but alias '{}' is defined in the query."
-                            " You may try to SET analyzer_compatibility_join_using_top_level_identifier = 1, to allow to use it in USING clause",
-                            matched_node->formatASTForErrorMessage());
+                    {
+                        if (settings[Setting::analyzer_compatibility_join_using_top_level_identifier])
+                            extra_message = fmt::format(
+                                ", and alias '{}' cannot be a key of the left table expression",
+                                matched_node->formatASTForErrorMessage());
+                        else
+                            extra_message = fmt::format(
+                                ", but alias '{}' is defined in the query."
+                                " You may try to SET analyzer_compatibility_join_using_top_level_identifier = 1, to allow to use it in USING clause",
+                                matched_node->formatASTForErrorMessage());
+                    }
                 }
 
                 throw Exception(ErrorCodes::UNKNOWN_IDENTIFIER,
