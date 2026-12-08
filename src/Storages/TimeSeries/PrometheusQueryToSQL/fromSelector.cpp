@@ -10,6 +10,7 @@
 #include <Storages/TimeSeries/PrometheusQueryToSQL/SelectQueryBuilder.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyFunctionOverRange.h>
 #include <Storages/TimeSeries/timeSeriesTypesToAST.h>
+#include <base/arithmeticOverflow.h>
 
 
 namespace DB::PrometheusQueryToSQL
@@ -94,9 +95,16 @@ namespace
         TimestampType max_time = node_range.end_time;
 
         /// The exact rate also measures from the last sample before the window, not older than `window` before the window's start,
-        /// so the range is [start_time - 2 * window, end_time].
+        /// so the range is [start_time - 2 * window, end_time]. The extra window can pass the earliest timestamp, so it saturates.
         if (needsSamplesBeforeWindow(node, context))
-            min_time = node_range.start_time - node_range.window - node_range.window;
+        {
+            auto minus_window = [&](Int64 time)
+            {
+                Int64 result;
+                return common::subOverflow(time, node_range.window.value, result) ? std::numeric_limits<Int64>::min() : result;
+            };
+            min_time = TimestampType{minus_window(minus_window(node_range.start_time.value))};
+        }
 
         builder.from_table_function = makeASTFunction(
             "timeSeriesSelector",

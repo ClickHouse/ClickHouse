@@ -42,6 +42,13 @@ SELECT '--- range query, promql_exact_rate = 0 ---';
 SET promql_exact_rate = 0;
 SELECT arrayMap(x -> (toUnixTimestamp64Second(x.1), x.2), samples) FROM prometheusQueryRange(ts, 'increase(up[40s])', 1699999960, 1700000000, 20);
 
+SELECT '--- promql_exact_rate = 1: the extra window before an early window saturates at the earliest timestamp ---';
+CREATE TABLE ts_early (samples Array(Tuple(DateTime64(9), Float64))) ENGINE = TimeSeries;
+INSERT INTO ts_early (metric_name, tags, samples) VALUES
+    ('counter', map('job', 'test'), [(fromUnixTimestamp64Nano(-8500000010000000000), 10.), (fromUnixTimestamp64Nano(-8500000000000000000), 20.)]);
+SELECT value FROM prometheusQuery(ts_early, 'increase(counter[500000000s])', -8500000000) SETTINGS promql_exact_rate = 1;
+DROP TABLE ts_early;
+
 SELECT '--- promql dialect ---';
 SET promql_table = 'ts', promql_evaluation_time = 1700000000, session_timezone = 'UTC';
 SET dialect = 'promql';
