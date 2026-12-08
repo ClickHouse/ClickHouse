@@ -281,14 +281,13 @@ void MergeTreeReadPoolInOrderSliced::dequeueLane(size_t lane)
     }
 }
 
-std::optional<size_t> MergeTreeReadPoolInOrderSliced::nextLaneBefore(size_t lane) const
+std::optional<size_t> MergeTreeReadPoolInOrderSliced::nextLaneBefore(const Block & key, size_t except_lane) const
 {
-    const auto & position = queue_position[lane];
-    if (!position || queue.empty())
+    if (queue.empty() || key.columns() == 0)
         return std::nullopt;
 
     const auto & head = *queue.begin();
-    if (head.lane == lane || compareKeys(head.key, (*position)->key) >= 0)
+    if (head.lane == except_lane || compareKeys(head.key, key) >= 0)
         return std::nullopt;
     return head.lane;
 }
@@ -567,7 +566,10 @@ MergeTreeReadPoolInOrderSliced::schedule(const Demand & demand, const std::vecto
 
         /// Lanes whose next key lies within the slice just cut are consumed before that slice is done:
         /// reading them now costs no more rows than waiting for the merge to ask for each of them in turn.
-        while (auto before = nextLaneBefore(lane))
+        /// The slice ends at the key of the mark after it; for the last slice of a lane that is the end of the part.
+        const auto & slice_ranges = fifo.back().ranges;
+        const Block slice_end_key = keyAtMark(lane, reverse ? slice_ranges.front().begin : slice_ranges.back().end);
+        while (auto before = nextLaneBefore(slice_end_key, lane))
         {
             if (!can_cut() || !canShare(*before, demand))
                 break;

@@ -209,7 +209,8 @@ private:
     bool canShare(size_t lane, const Demand & demand) const TSA_REQUIRES(mutex);
     void enqueueLane(size_t lane) TSA_REQUIRES(mutex);
     void dequeueLane(size_t lane) TSA_REQUIRES(mutex);
-    std::optional<size_t> nextLaneBefore(size_t lane) const TSA_REQUIRES(mutex);
+    /// The lane at the head of the queue, if its next rows come before the key in reading order.
+    std::optional<size_t> nextLaneBefore(const Block & key, size_t except_lane) const TSA_REQUIRES(mutex);
     /// A lane with slices in flight lies after the position in key order.
     bool inFlightAfter(LaneQueue::const_iterator position, const Demand & demand) const TSA_REQUIRES(mutex);
     Cut cutSlice(size_t lane) TSA_REQUIRES(mutex);
