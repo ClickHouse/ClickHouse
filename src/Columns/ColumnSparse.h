@@ -32,15 +32,7 @@ public:
     using Base = COWHelper<IColumnHelper<ColumnSparse>, ColumnSparse>;
     static Ptr create(const ColumnPtr & values_, const ColumnPtr & offsets_, size_t size_)
     {
-        /// The underlying columns may be shared with other owners (e.g. the original
-        /// sparse column that supplied `offsets_` via `getOffsetsPtr`). `assumeMutable`
-        /// here would `chassert(use_count() == 1)` and abort. Bypass via `const_cast`
-        /// + `getPtr` — the result is returned as `Ptr` (immutable) and any mutation
-        /// must go through `IColumn::mutate`, which deep-clones shared sub-columns.
-        return Base::create(
-            const_cast<IColumn *>(values_.get())->getPtr(),
-            const_cast<IColumn *>(offsets_.get())->getPtr(),
-            size_);
+        return Base::create(values_->assumeMutable(), offsets_->assumeMutable(), size_);
     }
 
     template <typename TColumnPtr>
@@ -52,9 +44,7 @@ public:
 
     static Ptr create(const ColumnPtr & values_)
     {
-        /// The one-argument constructor appends a default value, so unlike the other immutable
-        /// overloads it must not borrow a potentially shared input column.
-        return Base::create(IColumn::mutate(values_));
+        return Base::create(values_->assumeMutable());
     }
 
     template <typename TColumnPtr>
@@ -86,7 +76,6 @@ public:
     Int64 getInt(size_t n) const override;
     UInt64 get64(size_t n) const override;
     std::string_view getDataAt(size_t n) const override;
-    bool supportsGetDataAt() const override { return values->supportsGetDataAt(); }
 
     ColumnPtr convertToFullColumnIfSparse() const override;
 
@@ -111,15 +100,15 @@ public:
     void insertManyDefaults(size_t length) override;
 
     void popBack(size_t n) override;
-    ColumnPtr filter(FilterView filt, ssize_t) const override;
-    void filter(FilterView filt) override;
-    void expand(FilterView mask, bool inverted) override;
-    ColumnPtr permute(PermutationView perm, size_t limit) const override;
+    ColumnPtr filter(const Filter & filt, ssize_t) const override;
+    void filter(const Filter & filt) override;
+    void expand(const Filter & mask, bool inverted) override;
+    ColumnPtr permute(const Permutation & perm, size_t limit) const override;
 
     ColumnPtr index(const IColumn & indexes, size_t limit) const override;
 
     template <typename Type>
-    ColumnPtr indexImpl(PaddedSpan<const Type> indexes, size_t limit) const;
+    ColumnPtr indexImpl(const PaddedPODArray<Type> & indexes, size_t limit) const;
 
 #if !defined(DEBUG_OR_SANITIZER_BUILD)
     int compareAt(size_t n, size_t m, const IColumn & rhs_, int null_direction_hint) const override;
@@ -152,7 +141,7 @@ public:
     size_t byteSizeAt(size_t n) const override;
     size_t allocatedBytes() const override;
     void protect() override;
-    ColumnPtr replicate(OffsetsView replicate_offsets) const override;
+    ColumnPtr replicate(const Offsets & replicate_offsets) const override;
     void updateHashWithValue(size_t n, SipHash & hash) const override;
     void computeHashInto(size_t row_begin, size_t row_end, UInt32 * hash_out, bool initial) const override;
     void updateHashFast(SipHash & hash) const override;
@@ -222,10 +211,10 @@ public:
         {
         }
 
-        [[nodiscard]] bool ALWAYS_INLINE isDefault() const { return current_offset == offsets_size || current_row != offsets[current_offset]; }
-        [[nodiscard]] size_t ALWAYS_INLINE getValueIndex() const { return isDefault() ? 0 : current_offset + 1; }
-        [[nodiscard]] size_t ALWAYS_INLINE getCurrentRow() const { return current_row; }
-        [[nodiscard]] size_t ALWAYS_INLINE getCurrentOffset() const { return current_offset; }
+        bool ALWAYS_INLINE isDefault() const { return current_offset == offsets_size || current_row != offsets[current_offset]; }
+        size_t ALWAYS_INLINE getValueIndex() const { return isDefault() ? 0 : current_offset + 1; }
+        size_t ALWAYS_INLINE getCurrentRow() const { return current_row; }
+        size_t ALWAYS_INLINE getCurrentOffset() const { return current_offset; }
         size_t ALWAYS_INLINE increaseCurrentRow() { return ++current_row; }
         size_t ALWAYS_INLINE increaseCurrentOffset() { return ++current_offset; }
 

@@ -13,9 +13,6 @@ if (ENABLE_GPU)
     # gnu_get_libc_version, none of which musl has. And libcuda.so.1 is NVIDIA's closed
     # binary linked against glibc, so a musl process could not load it either way. A musl
     # build wanting GPU work has to put it behind a separate glibc process.
-    #
-    # The Linux toolchain files default USE_MUSL to OFF when ENABLE_GPU is set, so this only
-    # fires for an explicit -DUSE_MUSL=ON, or for a build directory configured for musl first.
     if (USE_MUSL)
         message (FATAL_ERROR "ENABLE_GPU is incompatible with USE_MUSL. See cmake/cuda.cmake.")
     endif ()
@@ -37,17 +34,8 @@ if (ENABLE_GPU)
         set (CMAKE_CUDA_COMPILER "${GPU_NVCC}" CACHE FILEPATH "nvcc to compile .cu with")
     endif ()
 
-    # `-real` emits machine code for that architecture alone, with no PTX for the driver to
-    # compile for another one, and machine code only runs on the GPUs of the same major
-    # architecture. So the default serves Turing (a Tesla T4) and nothing newer: on an Ampere,
-    # Ada or Blackwell GPU every kernel launch fails with "no kernel image is available for
-    # execution on the device". Build for such a GPU with its own compute capability, which
-    # differs between GPUs of one generation: for Blackwell it is 10.0 for a B200
-    # (-DCMAKE_CUDA_ARCHITECTURES=100-real) and 12.0 for a GeForce RTX 50 series
-    # (-DCMAKE_CUDA_ARCHITECTURES=120-real). A list of them, such as "100-real;120-real",
-    # serves several.
     if (NOT DEFINED CMAKE_CUDA_ARCHITECTURES)
-        set (CMAKE_CUDA_ARCHITECTURES "75-real" CACHE STRING "CUDA architectures to generate code for")
+        set (CMAKE_CUDA_ARCHITECTURES "75" CACHE STRING "CUDA architectures to generate code for")
     endif ()
 
     if (NOT DEFINED CMAKE_CUDA_HOST_COMPILER)
@@ -66,10 +54,7 @@ if (ENABLE_GPU)
         message (FATAL_ERROR "The GPU engine expects nvcc, got ${CMAKE_CUDA_COMPILER_ID}.")
     endif ()
 
-    # 13.0 does not work: its `nv/target` lacks `NV_HAS_FEATURE_SM_100f`, which the bundled CCCL
-    # uses, so cuDF does not compile, and its runtime lacks `cudaStreamGetDevResource`, which
-    # the nvcomp that cuDF pins calls, so the binary does not link.
-    set (GPU_CUDA_MINIMUM_VERSION 13.1)
+    set (GPU_CUDA_MINIMUM_VERSION 13.0)
     if (CMAKE_CUDA_COMPILER_VERSION VERSION_LESS ${GPU_CUDA_MINIMUM_VERSION})
         message (FATAL_ERROR
             "CUDA ${CMAKE_CUDA_COMPILER_VERSION} is unsupported, the minimum required version is "
@@ -122,15 +107,9 @@ if (ENABLE_GPU)
     # pthread_*, dl* and clock_gettime. Threads::Threads arrives with
     # cmake/linux/default_libs.cmake, later than this file - fine, it is resolved at
     # generate time.
-    #
-    # The include dir too: rmm's public headers include <cuda_runtime_api.h>, so an ordinary
-    # C++ consumer of ch_contrib::rmm needs it, not only the island's own CUDA sources.
     add_library (ch_gpu::cudart INTERFACE IMPORTED GLOBAL)
-    set_target_properties (ch_gpu::cudart PROPERTIES
-        INTERFACE_LINK_LIBRARIES
-            "${GPU_CUDART_LIBRARY};${GPU_CULIBOS_LIBRARY};Threads::Threads;${CMAKE_DL_LIBS};rt"
-        INTERFACE_INCLUDE_DIRECTORIES "${GPU_CUDA_ROOT}/include"
-        INTERFACE_SYSTEM_INCLUDE_DIRECTORIES "${GPU_CUDA_ROOT}/include")
+    set_target_properties (ch_gpu::cudart PROPERTIES INTERFACE_LINK_LIBRARIES
+        "${GPU_CUDART_LIBRARY};${GPU_CULIBOS_LIBRARY};Threads::Threads;${CMAKE_DL_LIBS};rt")
 
     set (CMAKE_CUDA_RUNTIME_LIBRARY None)
 
@@ -145,18 +124,10 @@ if (ENABLE_GPU)
     # It has to reach gcc through -Xcompiler. nvcc rejects `-std=gnu++20` for itself
     # ("Value 'gnu++20' is not defined for option 'std'"), and CMAKE_CUDA_EXTENSIONS is a
     # no-op here - CMake emits -std=c++20 for nvcc either way.
-    string (APPEND CMAKE_CUDA_FLAGS " --expt-relaxed-constexpr -Xcompiler -fPIE -Xcompiler -std=gnu++20")
-
-    option (ENABLE_GPU_KERNEL_LINEINFO "Emit CUDA line info, for profiling kernels in Nsight Compute" OFF)
-
-    if (ENABLE_GPU_KERNEL_LINEINFO)
-        set (GPU_LINEINFO_FLAG " -lineinfo")
-    else ()
-        set (GPU_LINEINFO_FLAG "")
-    endif ()
+    string (APPEND CMAKE_CUDA_FLAGS " --expt-relaxed-constexpr -Xcompiler -fPIC -Xcompiler -std=gnu++20")
 
     set (CMAKE_CUDA_FLAGS_DEBUG          "-G -g")
-    set (CMAKE_CUDA_FLAGS_RELWITHDEBINFO "-O3${GPU_LINEINFO_FLAG}")
+    set (CMAKE_CUDA_FLAGS_RELWITHDEBINFO "-O3 -lineinfo")
     set (CMAKE_CUDA_FLAGS_RELEASE        "-O3")
 
     # Puts a target on the cuDF island: one libstdc++ shared with the device code, and none
@@ -181,6 +152,7 @@ if (ENABLE_GPU)
             COMPILE_OPTIONS ""
             COMPILE_DEFINITIONS ""
             INCLUDE_DIRECTORIES ""
+            POSITION_INDEPENDENT_CODE ON
         )
 
         get_target_property (_gpu_island_srcs ${target} SOURCES)
@@ -193,36 +165,12 @@ if (ENABLE_GPU)
         endforeach ()
     endfunction ()
 
-    # An island executable links through the host compiler with its own defaults: ClickHouse's
-    # linker flags and its libc++ and glibc-compatibility are wrong for code built against
-    # libstdc++. Link a ClickHouse archive into such a tool by file, not by target.
-    set (CMAKE_CUDA_LINK_EXECUTABLE "<CMAKE_CUDA_HOST_LINK_LAUNCHER> <OBJECTS> -o <TARGET> <LINK_LIBRARIES>")
-
-    function (gpu_island_executable target)
-        gpu_island_target (${target})
-        set_target_properties (${target} PROPERTIES LINKER_LANGUAGE CUDA LINK_OPTIONS "")
-        target_link_libraries (${target} PRIVATE ch_gpu::cudart)
-    endfunction ()
-
-    # The island's host code is built against gcc's libstdc++, so a binary carrying it needs that
-    # library as well - shared, and appended last; cmake/linux/default_libs.cmake has the order.
-    # Its newer glibc symbols come from base/glibc-compatibility.
-    execute_process (
-        COMMAND "${CMAKE_CUDA_HOST_COMPILER}" -print-file-name=libstdc++.so
-        OUTPUT_VARIABLE GPU_LIBSTDCXX_LIBRARY
-        OUTPUT_STRIP_TRAILING_WHITESPACE
-        COMMAND_ERROR_IS_FATAL ANY)
-    if (NOT IS_ABSOLUTE "${GPU_LIBSTDCXX_LIBRARY}" OR NOT EXISTS "${GPU_LIBSTDCXX_LIBRARY}")
-        message (FATAL_ERROR "${CMAKE_CUDA_HOST_COMPILER} has no libstdc++.so (got '${GPU_LIBSTDCXX_LIBRARY}').")
-    endif ()
-
     message (STATUS "GPU engine: ENABLED")
     message (STATUS "  CUDA:          ${CMAKE_CUDA_COMPILER_VERSION} at ${GPU_CUDA_ROOT}")
     message (STATUS "  nvcc:          ${CMAKE_CUDA_COMPILER}")
     message (STATUS "  host compiler: ${CMAKE_CUDA_HOST_COMPILER}")
     message (STATUS "  architectures: ${CMAKE_CUDA_ARCHITECTURES}")
     message (STATUS "  cudart:        ${GPU_CUDART_LIBRARY}")
-    message (STATUS "  libstdc++:     ${GPU_LIBSTDCXX_LIBRARY}")
 else ()
     message (STATUS "GPU engine: disabled (use -DENABLE_GPU=1)")
 endif ()

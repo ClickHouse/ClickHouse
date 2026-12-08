@@ -11,10 +11,9 @@
 
 #include <Common/Exception.h>
 #include <Common/StringUtils.h>
-#include <Common/checkStackSize.h>
 
 #include <base/arithmeticOverflow.h>
-#include <Common/Hex.h>
+#include <base/hex.h>
 
 #include <Poco/String.h>
 
@@ -90,8 +89,6 @@ std::optional<Field> tryFoldConstant(const ASTPtr & node)
     if (const auto * literal = node->as<ASTLiteral>())
         return literal->value;
 
-    checkStackSize();
-
     const auto * function = node->as<ASTFunction>();
     if (!function || !isLiteralWrapper(function->name) || function->arguments->children.empty())
         return {};
@@ -137,8 +134,6 @@ bool isLiteralExpression(const ASTPtr & node)
 {
     if (node->as<ASTLiteral>())
         return true;
-
-    checkStackSize();
 
     const auto * function = node->as<ASTFunction>();
     if (!function)
@@ -245,11 +240,8 @@ const std::map<String, String> & kqlTypeToClickHouseType()
 KQLParser::DepthGuard::DepthGuard(KQLParser & parser_, const char * what)
     : parser(parser_)
 {
-    /// `max_parser_depth` can be raised or set to 0 (unlimited), so the stack is checked as well.
-    checkStackSize();
-
     ++parser.depth;
-    if (parser.max_depth && parser.depth > parser.max_depth)
+    if (parser.depth > parser.max_depth)
     {
         --parser.depth;
         throw Exception(
@@ -473,7 +465,7 @@ void KQLParser::parseFunctionDefinition(const String & name)
                         expect(KQLTokenType::Colon);
                         const KQLToken & column_type_token = current();
                         const String column_type = Poco::toLower(String(expectIdentifierName()));
-                        (void)resolveScalarType(column_type_token, column_type);
+                        resolveScalarType(column_type_token, column_type);
 
                         for (const TabularColumn & declared : parameter.tabular_columns)
                             if (declared.name == column)
@@ -494,7 +486,7 @@ void KQLParser::parseFunctionDefinition(const String & name)
             {
                 const KQLToken & type_token = current();
                 const String type = Poco::toLower(String(expectIdentifierName()));
-                (void)resolveScalarType(type_token, type);
+                resolveScalarType(type_token, type);
                 parameter.type = type;
                 seen_scalar = true;
 
@@ -1070,9 +1062,6 @@ KQLSourcePtr KQLParser::parseSource()
 
     if (atKeyword("union"))
     {
-        /// An operand without parentheses is a source itself, so this branch calls `parseSource` directly.
-        DepthGuard guard(*this, "tabular expression");
-
         ++index;
         auto source = std::make_shared<KQLSource>();
         source->kind = KQLSourceKind::Union;
@@ -1770,9 +1759,6 @@ ASTPtr KQLParser::parseMultiplicative()
 
 ASTPtr KQLParser::parseUnary()
 {
-    /// Covers `parsePrimary` too, which is only reached from here or as a leaf of a typed literal.
-    DepthGuard guard(*this, "expression");
-
     if (at(KQLTokenType::Minus))
     {
         ++index;
@@ -1836,6 +1822,8 @@ ASTPtr KQLParser::parseParenthesizedOrInList()
 
 ASTPtr KQLParser::parsePrimary()
 {
+    DepthGuard guard(*this, "expression");
+
     const KQLToken & token = current();
 
     switch (token.type)

@@ -1,7 +1,6 @@
 #include <Parsers/parseFieldFromCastedLiteral.h>
 
 #include <Common/FieldVisitorToString.h>
-#include <Common/checkStackSize.h>
 #include <Core/DecimalFunctions.h>
 #include <DataTypes/Serializations/SerializationDecimal.h>
 #include <IO/ReadBufferFromString.h>
@@ -88,8 +87,6 @@ Field parseLiteralCastedTo(const Field & literal_value, std::string_view type_na
         return convertFieldTo<Decimal128>(literal_value, scale);
     if (tryParseDecimalTypeName(type_name, "Decimal256", scale))
         return convertFieldTo<Decimal256>(literal_value, scale);
-    if (tryParseDecimalTypeName(type_name, "Decimal512", scale))
-        return convertFieldTo<Decimal512>(literal_value, scale);
 
     if (type_name == "Bool")
         return convertFieldTo<bool>(literal_value);
@@ -110,10 +107,6 @@ Field parseLiteralCastedTo(const Field & literal_value, std::string_view type_na
         return convertFieldTo<Int256>(literal_value);
     if (type_name == "UInt256")
         return convertFieldTo<UInt256>(literal_value);
-    if (type_name == "Int512")
-        return convertFieldTo<Int512>(literal_value);
-    if (type_name == "UInt512")
-        return convertFieldTo<UInt512>(literal_value);
 
     if (type_name == "UUID")
         return convertFieldTo<UUID>(literal_value);
@@ -133,37 +126,17 @@ Field parseFieldFromCastedLiteral(const ASTPtr & ast)
     if (const auto * literal = ast->as<ASTLiteral>())
         return literal->value;
 
-    if (const auto * func = ast->as<ASTFunction>())
+    if (const auto * cast_func = ast->as<ASTFunction>();
+        isFunctionCast(cast_func) && cast_func->arguments && cast_func->arguments->children.size() == 2)
     {
-        if (isFunctionCast(func) && func->arguments && func->arguments->children.size() == 2)
-        {
-            const auto * value_lit = func->arguments->children[0]->as<ASTLiteral>();
-            const auto * type_lit  = func->arguments->children[1]->as<ASTLiteral>();
-            if (value_lit && type_lit && type_lit->value.getType() == Field::Types::String)
-                return parseLiteralCastedTo(value_lit->value, type_lit->value.safeGet<String>());
-        }
-
-        if (func->name == "array" || func->name == "tuple")
-        {
-            checkStackSize();
-
-            Array elements;
-            if (func->arguments)
-            {
-                elements.reserve(func->arguments->children.size());
-                for (const auto & child : func->arguments->children)
-                    elements.push_back(parseFieldFromCastedLiteral(child));
-            }
-
-            if (func->name == "array")
-                return elements;
-            return Tuple(elements.begin(), elements.end());
-        }
+        const auto * value_lit = cast_func->arguments->children[0]->as<ASTLiteral>();
+        const auto * type_lit  = cast_func->arguments->children[1]->as<ASTLiteral>();
+        if (value_lit && type_lit && type_lit->value.getType() == Field::Types::String)
+            return parseLiteralCastedTo(value_lit->value, type_lit->value.safeGet<String>());
     }
 
     throw Exception(ErrorCodes::BAD_ARGUMENTS,
-        "Expected a literal, a CAST of a literal, or an array or tuple of those, got '{}'",
-        ast->formatForErrorMessage());
+        "Expected a literal or a CAST of a literal, got '{}'", ast->formatForErrorMessage());
 }
 
 }

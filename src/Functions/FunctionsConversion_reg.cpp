@@ -1054,7 +1054,6 @@ type_c: Decimal(76, 3)
     FunctionDocumentation::Description description_toDate = R"(
 Converts an input value to type [`Date`](/reference/data-types/date).
 Supports conversion from String, FixedString, DateTime, or numeric types.
-Numeric values outside of the range of the type follow the [`date_time_overflow_behavior`](/reference/settings/formats/date-time#date_time_overflow_behavior) setting: in the default `ignore` mode and in `saturate` mode they are saturated to the range boundaries, and in `throw` mode an exception is thrown.
     )";
     FunctionDocumentation::Syntax syntax_toDate = "toDate(x)";
     FunctionDocumentation::Arguments arguments_toDate = {
@@ -1119,7 +1118,6 @@ Converts the argument to the Date data type. This is a MySQL compatibility alias
 Converts the argument to the [Date32](/reference/data-types/date32) data type.
 If the value is outside the `[0000-01-01, 9999-12-31]` range, `toDate32` returns the border values supported by [Date32](/reference/data-types/date32).
 If the argument is of type [`Date`](/reference/data-types/date), it's bounds are taken into account.
-Numeric values outside of the range of the type follow the [`date_time_overflow_behavior`](/reference/settings/formats/date-time#date_time_overflow_behavior) setting: in the default `ignore` mode and in `saturate` mode they are saturated to the range boundaries, and in `throw` mode an exception is thrown.
     )";
     FunctionDocumentation::Syntax syntax_toDate32 = "toDate32(expr)";
     FunctionDocumentation::Arguments arguments_toDate32 = {
@@ -1163,9 +1161,8 @@ toTypeName(value): Date32
     /// toTime documentation
     FunctionDocumentation::Description description_toTime = R"(
 Converts an input value to type [Time](/reference/data-types/time).
-Supports conversion from String, FixedString, DateTime, DateTime64, Time64, or numeric types representing seconds since midnight.
-Numeric values outside of the range of the type (`-999:59:59` to `999:59:59`, that is `-3599999` to `3599999` seconds) follow the [`date_time_overflow_behavior`](/reference/settings/formats/date-time#date_time_overflow_behavior) setting: in the default `ignore` mode and in `saturate` mode they are saturated to the range boundaries, and in `throw` mode an exception is thrown. Non-finite floating-point values (`NaN`, `inf`, `-inf`) cannot be converted and result in an exception.
-`Time64` values are floored towards negative infinity to whole seconds and saturated to the same range.
+Supports conversion from String, FixedString, DateTime, DateTime64, or numeric types representing seconds since midnight.
+Numeric values outside of the range of the type (`-999:59:59` to `999:59:59`, that is `-3599999` to `3599999` seconds) are saturated to the range boundaries, and non-finite floating-point values (`NaN`, `inf`, `-inf`) cannot be converted and result in an exception.
 
 <Note title="Legacy `toTime`">
 Before v25.5, `toTime` was a different function, which converted a date with time to a fixed date (`1970-01-02`) while preserving the
@@ -1179,7 +1176,7 @@ The setting defaults to `0` since v26.7, but defaulted to `1` from v25.6 to v26.
     )";
     FunctionDocumentation::Syntax syntax_toTime = "toTime(x)";
     FunctionDocumentation::Arguments arguments_toTime = {
-        {"x", "Input value to convert.", {"String", "FixedString", "DateTime", "DateTime64", "Time64", "(U)Int*", "BFloat16", "Float*"}}
+        {"x", "Input value to convert.", {"String", "FixedString", "DateTime", "DateTime64", "(U)Int*", "BFloat16", "Float*"}}
     };
     FunctionDocumentation::ReturnedValue returned_value_toTime = {"Returns the converted value.", {"Time"}};
     FunctionDocumentation::Examples examples_toTime = {
@@ -1227,7 +1224,6 @@ SELECT toTime(toDateTime(52225, 'UTC'))
 Converts an input value to type [Time64](/reference/data-types/time64).
 Supports conversion from String, FixedString, DateTime64, or numeric types representing seconds since midnight.
 Provides sub-second precision for time values, up to `scale` fractional digits.
-Numeric values outside of the range of the type (`-999:59:59.999999999` to `999:59:59.999999999`) follow the [`date_time_overflow_behavior`](/reference/settings/formats/date-time#date_time_overflow_behavior) setting: in the default `ignore` mode and in `saturate` mode they are saturated to the range boundaries, and in `throw` mode an exception is thrown.
     )";
     FunctionDocumentation::Syntax syntax_toTime64 = "toTime64(x, scale)";
     FunctionDocumentation::Arguments arguments_toTime64 = {
@@ -1282,13 +1278,10 @@ If `expr` is a number, it is interpreted as the number of seconds since the begi
 If `expr` is a [String](/reference/data-types/string), it may be interpreted as a Unix timestamp or as a string representation of date / date with time.
 Thus, parsing of short numbers' string representations (up to 4 digits) is explicitly disabled due to ambiguity, e.g. a string `'1999'` may be both a year (an incomplete string representation of Date / DateTime) or a unix timestamp. Longer numeric strings are allowed.
 </Note>
-Numeric values outside of the range of the type (`1970-01-01 00:00:00` to `2106-02-07 06:28:15`) follow the [`date_time_overflow_behavior`](/reference/settings/formats/date-time#date_time_overflow_behavior) setting: in the default `ignore` mode and in `saturate` mode they are saturated to the range boundaries, and in `throw` mode an exception is thrown.
-
-If `expr` is a [Time](/reference/data-types/time) or [Time64](/reference/data-types/time64) value, it is interpreted as the number of seconds since the beginning of the Unix Epoch: the fractional part of a `Time64` is floored towards negative infinity, and values outside of the `DateTime` range follow the `date_time_overflow_behavior` setting.
     )";
     FunctionDocumentation::Syntax syntax_toDateTime = "toDateTime(expr[, time_zone])";
     FunctionDocumentation::Arguments arguments_toDateTime = {
-        {"expr", "The value.", {"String", "Int", "Date", "Date32", "Time", "Time64", "DateTime", "DateTime64"}},
+        {"expr", "The value.", {"String", "Int", "Date", "DateTime"}},
         {"time_zone", "Time zone.", {"String"}}
     };
     FunctionDocumentation::ReturnedValue returned_value_toDateTime = {"Returns a date time.", {"DateTime"}};
@@ -1316,14 +1309,14 @@ toDateTime(1735689600, 'UTC'):     2025-01-01 00:00:00
     /// toDateTime32 documentation
     FunctionDocumentation::Description description_toDateTime32 = R"(
 Converts an input value to type `DateTime`.
-Supports conversion from `String`, `FixedString`, `Date`, `Date32`, `Time`, `Time64`, `DateTime`, `DateTime64`, or numeric types (`(U)Int8`, `(U)Int16`, `(U)Int32`, `(U)Int64`, `(U)Int128`, `(U)Int256`, `BFloat16`, `Float32`, `Float64`). `Decimal` values are not supported and result in an exception.
+Supports conversion from `String`, `FixedString`, `Date`, `Date32`, `Time`, `DateTime`, `DateTime64`, or numeric types (`(U)Int8`, `(U)Int16`, `(U)Int32`, `(U)Int64`, `(U)Int128`, `(U)Int256`, `BFloat16`, `Float32`, `Float64`). `Decimal` and `Time64` values are not supported and result in an exception; a value of the `Time` type wraps around instead of saturating.
 `DateTime32` is an alias of `DateTime` and supports dates from `1970-01-01 00:00:00` to `2106-02-07 06:28:15`.
-When converting from a string, values outside of this range are saturated to the range boundaries.
-Conversions from the numeric types listed above and from other date and time types such as `Date32`, `DateTime64`, `Time`, or `Time64` follow the [`date_time_overflow_behavior`](/reference/settings/formats/date-time#date_time_overflow_behavior) setting: the default `ignore` mode saturates numeric values but may produce wrapped-around values for date and time sources, `saturate` clamps to the range boundaries, and `throw` throws an exception. `Time64` values are floored towards negative infinity to whole seconds first. Non-finite floating-point values (`NaN`, `inf`, `-inf`) cannot be converted and result in an exception.
+When converting from a string or from one of the saturating numeric types listed above, values outside of this range are saturated to the range boundaries. Non-finite floating-point values (`NaN`, `inf`, `-inf`) cannot be converted and result in an exception.
+Conversions from other date and time types such as `Date32` or `DateTime64` follow the `date_time_overflow_behavior` setting: the default `ignore` mode may produce wrapped-around values, `saturate` clamps them to the range boundaries, and `throw` throws an exception.
     )";
     FunctionDocumentation::Syntax syntax_toDateTime32 = "toDateTime32(x[, timezone])";
     FunctionDocumentation::Arguments arguments_toDateTime32 = {
-        {"x", "Input value to convert.", {"String", "FixedString", "(U)Int*", "Float*", "BFloat16", "Date", "Date32", "Time", "Time64", "DateTime", "DateTime64"}},
+        {"x", "Input value to convert.", {"String", "FixedString", "(U)Int*", "Float*", "BFloat16", "Date", "Date32", "Time", "DateTime", "DateTime64"}},
         {"timezone", "Optional. Timezone for the returned `DateTime` value.", {"String"}}
     };
     FunctionDocumentation::ReturnedValue returned_value_toDateTime32 = {"Returns the converted input value.", {"DateTime"}};
@@ -1371,7 +1364,6 @@ SELECT toDateTime32('2025-01-01 00:00:00', 'Asia/Istanbul') AS value, toTypeName
     /// toDateTime64 documentation
     FunctionDocumentation::Description description_toDateTime64 = R"(
 Converts an input value to a value of type [`DateTime64`](/reference/data-types/datetime64).
-Numeric values outside of the range of the type follow the [`date_time_overflow_behavior`](/reference/settings/formats/date-time#date_time_overflow_behavior) setting: in the default `ignore` mode and in `saturate` mode they are saturated to the range boundaries (the last representable tick of the requested `scale`), and in `throw` mode an exception is thrown.
     )";
     FunctionDocumentation::Syntax syntax_toDateTime64 = "toDateTime64(expr, scale[, timezone])";
     FunctionDocumentation::Arguments arguments_toDateTime64 = {
@@ -1511,7 +1503,7 @@ SELECT toIPv4(2130706433);
 
     /// toIPv6 documentation
     FunctionDocumentation::Description description_toIPv6 = R"(
-Converts a string or a `UInt128` form of IPv6 address to [`IPv6`](/reference/data-types/ipv6) type.
+onverts a string or a `UInt128` form of IPv6 address to [`IPv6`](/reference/data-types/ipv6) type.
 For strings, if the IPv6 address has an invalid format, returns an empty value.
 Similar to [`IPv6StringToNum`](/reference/functions/regular-functions/ip-address-functions#IPv6StringToNum) and [`IPv6NumToString`](/reference/functions/regular-functions/ip-address-functions#IPv6NumToString) functions, which convert IPv6 address to and from binary format (i.e. `FixedString(16)`).
 
@@ -3445,7 +3437,7 @@ See also:
     {
         {"x", "A String representation of a number.", {"String"}}
     };
-    FunctionDocumentation::ReturnedValue toBFloat16OrNull_returned_value = {"Returns a 16-bit brain-float value, otherwise `NULL`.", {"BFloat16", "NULL"}};
+    FunctionDocumentation::ReturnedValue toBFloat16OrNull_returned_value = {"Reurns a 16-bit brain-float value, otherwise `NULL`.", {"BFloat16", "NULL"}};
     FunctionDocumentation::Examples toBFloat16OrNull_examples = {
     {
         "Usage example",
@@ -4995,450 +4987,6 @@ SELECT date + interval_to_year AS result
     factory.registerFunction<detail::FunctionConvert<DataTypeInterval, detail::NameToIntervalMonth, detail::PositiveMonotonicity>>(documentation_toIntervalMonth);
     factory.registerFunction<detail::FunctionConvert<DataTypeInterval, detail::NameToIntervalQuarter, detail::PositiveMonotonicity>>(documentation_toIntervalQuarter);
     factory.registerFunction<detail::FunctionConvert<DataTypeInterval, detail::NameToIntervalYear, detail::PositiveMonotonicity>>(documentation_toIntervalYear);
-}
-
-/// The functions of the 512-bit types are registered by a function of their own: `registerFunctionConversion`
-/// is at the limit of the size of a stack frame already.
-REGISTER_FUNCTION(ConversionOf512BitTypes)
-{
-    FunctionDocumentation::Description toUInt512_description = R"(
-Converts an input value to a value of type UInt512.
-Throws an exception in case of an error.
-The function uses rounding towards zero, meaning it truncates fractional digits of numbers.
-
-Supported arguments:
-- Values or string representations of type (U)Int*.
-- Values of type Float*.
-
-Unsupported arguments:
-- String representations of Float* values, including `NaN` and `Inf`.
-- String representations of binary and hexadecimal values, e.g. `SELECT toUInt512('0xc0fe');`.
-
-<Note>
-If the input value cannot be represented within the bounds of UInt512, the result over or under flows.
-This is not considered an error.
-</Note>
-
-See also:
-- [`toUInt512OrZero`](#toUInt512OrZero).
-- [`toUInt512OrNull`](#toUInt512OrNull).
-- [`toUInt512OrDefault`](#toUInt512OrDefault).
-    )";
-    FunctionDocumentation::Syntax toUInt512_syntax = "toUInt512(expr)";
-    FunctionDocumentation::Arguments toUInt512_arguments = {
-        {"expr", "Expression returning a number or a string representation of a number.", {"Expression"}}
-    };
-    FunctionDocumentation::ReturnedValue toUInt512_returned_value = {"Returns a 512-bit unsigned integer value.", {"UInt512"}};
-    FunctionDocumentation::Examples toUInt512_examples = {
-    {
-        "Usage example",
-        R"(
-SELECT
-    toUInt512(512),
-    toUInt512(512.512),
-    toUInt512('512')
-FORMAT Vertical
-         )",
-         R"(
-Row 1:
-──────
-toUInt512(512):     512
-toUInt512(512.512): 512
-toUInt512('512'):   512
-        )"
-    }
-    };
-    FunctionDocumentation::IntroducedIn toUInt512_introduced_in = {26, 12};
-    FunctionDocumentation::Category toUInt512_category = FunctionDocumentation::Category::TypeConversion;
-    FunctionDocumentation toUInt512_documentation = {toUInt512_description, toUInt512_syntax, toUInt512_arguments, {}, toUInt512_returned_value, toUInt512_examples, toUInt512_introduced_in, toUInt512_category};
-
-    factory.registerFunction<detail::FunctionToUInt512>(toUInt512_documentation);
-
-    FunctionDocumentation::Description toInt512_description = R"(
-Converts an input value to a value of type [Int512](/reference/data-types/int-uint).
-Throws an exception in case of an error.
-The function uses rounding towards zero, meaning it truncates fractional digits of numbers.
-
-Supported arguments:
-- Values or string representations of type (U)Int*.
-- Values of type Float*.
-
-Unsupported arguments:
-- String representations of Float* values, including `NaN` and `Inf`.
-- String representations of binary and hexadecimal values, e.g. `SELECT toInt512('0xc0fe');`.
-
-<Note>
-If the input value cannot be represented within the bounds of Int512, the result over or under flows.
-This is not considered an error.
-</Note>
-
-See also:
-- [`toInt512OrZero`](#toInt512OrZero).
-- [`toInt512OrNull`](#toInt512OrNull).
-- [`toInt512OrDefault`](#toInt512OrDefault).
-    )";
-    FunctionDocumentation::Syntax toInt512_syntax = "toInt512(expr)";
-    FunctionDocumentation::Arguments toInt512_arguments = {
-        {"expr", "Expression returning a number or a string representation of a number.", {"Expression"}}
-    };
-    FunctionDocumentation::ReturnedValue toInt512_returned_value = {"Returns a 512-bit integer value.", {"Int512"}};
-    FunctionDocumentation::Examples toInt512_examples = {
-    {
-        "Usage example",
-        R"(
-SELECT
-    toInt512(-512),
-    toInt512(-512.512),
-    toInt512('-512')
-FORMAT Vertical
-        )",
-        R"(
-Row 1:
-──────
-toInt512(-512):     -512
-toInt512(-512.512): -512
-toInt512('-512'):   -512
-        )"
-    }
-    };
-    FunctionDocumentation::IntroducedIn toInt512_introduced_in = {26, 12};
-    FunctionDocumentation::Category toInt512_category = FunctionDocumentation::Category::TypeConversion;
-    FunctionDocumentation toInt512_documentation = {toInt512_description, toInt512_syntax, toInt512_arguments, {}, toInt512_returned_value, toInt512_examples, toInt512_introduced_in, toInt512_category};
-
-    factory.registerFunction<detail::FunctionToInt512>(toInt512_documentation);
-
-    FunctionDocumentation::Description description_toDecimal512 = R"(
-Converts an input value to a value of type [`Decimal(153, S)`](/reference/data-types/decimal) with scale of `S`. Throws an exception in case of an error.
-
-Supported arguments:
-- Values or string representations of type (U)Int*.
-- Values or string representations of type Float*.
-
-Unsupported arguments:
-- Values or string representations of Float* values `NaN` and `Inf` (case-insensitive).
-- String representations of binary and hexadecimal values, e.g. `SELECT toDecimal512('0xc0fe', 1);`.
-
-<Note>
-An overflow can occur if the value of `expr` exceeds the bounds of `Decimal512`:`(-1*10^(153 - S), 1*10^(153 - S))`.
-Excessive digits in a fraction are discarded (not rounded).
-Excessive digits in the integer part will lead to an exception.
-</Note>
-
-<Warning>
-Conversions drop extra digits and could operate in an unexpected way when working with Float32/Float64 inputs as the operations are performed using floating point instructions.
-For example: `toDecimal512(1.15, 2)` is equal to `1.14` because 1.15 * 100 in floating point is 114.99.
-You can use a String input so the operations use the underlying integer type: `toDecimal512('1.15', 2) = 1.15`
-</Warning>
-    )";
-    FunctionDocumentation::Syntax syntax_toDecimal512 = "toDecimal512(expr, S)";
-    FunctionDocumentation::Arguments arguments_toDecimal512 = {
-        {"expr", "Expression returning a number or a string representation of a number.", {"Expression"}},
-        {"S", "Scale parameter between 0 and 153, specifying how many digits the fractional part of a number can have.", {"UInt8"}}
-    };
-    FunctionDocumentation::ReturnedValue returned_value_toDecimal512 = {"Returns a value of type `Decimal(153, S)`.", {"Decimal512(S)"}};
-    FunctionDocumentation::Examples examples_toDecimal512 = {
-    {
-        "Usage example",
-        R"(
-SELECT
-    toDecimal512(99, 1) AS a, toTypeName(a) AS type_a,
-    toDecimal512(99.67, 2) AS b, toTypeName(b) AS type_b,
-    toDecimal512('99.67', 3) AS c, toTypeName(c) AS type_c
-FORMAT Vertical
-        )",
-        R"(
-Row 1:
-──────
-a:      99
-type_a: Decimal(153, 1)
-b:      99.67
-type_b: Decimal(153, 2)
-c:      99.67
-type_c: Decimal(153, 3)
-        )"
-    }
-    };
-    FunctionDocumentation::IntroducedIn introduced_in_toDecimal512 = {26, 12};
-    FunctionDocumentation::Category category_toDecimal512 = FunctionDocumentation::Category::TypeConversion;
-    FunctionDocumentation documentation_toDecimal512 = {description_toDecimal512, syntax_toDecimal512, arguments_toDecimal512, {}, returned_value_toDecimal512, examples_toDecimal512, introduced_in_toDecimal512, category_toDecimal512};
-
-    factory.registerFunction<detail::FunctionToDecimal512>(documentation_toDecimal512);
-
-    FunctionDocumentation::Description description_toUInt512OrZero = R"(
-Like [`toUInt512`](#toUInt512), this function converts an input value to a value of type [`UInt512`](/reference/data-types/int-uint) but returns `0` in case of an error.
-
-Supported arguments:
-- String representations of (U)Int*.
-
-Unsupported arguments (return `0`):
-- String representations of Float* values, including `NaN` and `Inf`.
-- String representations of binary and hexadecimal values, e.g. `SELECT toUInt512OrZero('0xc0fe');`.
-
-<Note>
-If the input value cannot be represented within the bounds of [`UInt512`](/reference/data-types/int-uint), overflow or underflow of the result occurs.
-This is not considered an error.
-</Note>
-
-See also:
-- [`toUInt512`](#toUInt512).
-- [`toUInt512OrNull`](#toUInt512OrNull).
-- [`toUInt512OrDefault`](#toUInt512OrDefault).
-    )";
-    FunctionDocumentation::Syntax syntax_toUInt512OrZero = "toUInt512OrZero(x)";
-    FunctionDocumentation::Arguments arguments_toUInt512OrZero = {
-        {"x", "A String representation of a number.", {"String"}}
-    };
-    FunctionDocumentation::ReturnedValue returned_value_toUInt512OrZero = {"Returns a value of type UInt512, otherwise `0` if the conversion is unsuccessful.", {"UInt512"}};
-    FunctionDocumentation::Examples examples_toUInt512OrZero = {
-    {
-        "Usage example",
-        R"(
-SELECT
-    toUInt512OrZero('512'),
-    toUInt512OrZero('abc')
-FORMAT Vertical
-        )",
-        R"(
-Row 1:
-──────
-toUInt512OrZero('512'): 512
-toUInt512OrZero('abc'): 0
-        )"
-    }
-    };
-    FunctionDocumentation::IntroducedIn introduced_in_toUInt512OrZero = {26, 12};
-    FunctionDocumentation::Category category_toUInt512OrZero = FunctionDocumentation::Category::TypeConversion;
-    FunctionDocumentation documentation_toUInt512OrZero = {description_toUInt512OrZero, syntax_toUInt512OrZero, arguments_toUInt512OrZero, {}, returned_value_toUInt512OrZero, examples_toUInt512OrZero, introduced_in_toUInt512OrZero, category_toUInt512OrZero};
-
-    factory.registerFunction<detail::FunctionToUInt512OrZero>(documentation_toUInt512OrZero);
-
-    FunctionDocumentation::Description description_toInt512OrZero = R"(
-Converts an input value to type [Int512](/reference/data-types/int-uint) but returns `0` in case of an error.
-Like [`toInt512`](#toInt512) but returns `0` instead of throwing an exception.
-
-See also:
-- [`toInt512`](#toInt512).
-- [`toInt512OrNull`](#toInt512OrNull).
-- [`toInt512OrDefault`](#toInt512OrDefault).
-    )";
-    FunctionDocumentation::Syntax syntax_toInt512OrZero = "toInt512OrZero(x)";
-    FunctionDocumentation::Arguments arguments_toInt512OrZero = {
-        {"x", "A String representation of a number.", {"String"}}
-    };
-    FunctionDocumentation::ReturnedValue returned_value_toInt512OrZero = {"Returns the converted input value, otherwise `0` if conversion fails.", {"Int512"}};
-    FunctionDocumentation::Examples examples_toInt512OrZero = {
-    {
-        "Usage example",
-        R"(
-SELECT toInt512OrZero('123')
-        )",
-        R"(
-123
-        )"
-    },
-    {
-        "Failed conversion returns zero",
-        R"(
-SELECT toInt512OrZero('abc')
-        )",
-        R"(
-0
-        )"
-    }
-    };
-    FunctionDocumentation::IntroducedIn introduced_in_toInt512OrZero = {26, 12};
-    FunctionDocumentation::Category category_toInt512OrZero = FunctionDocumentation::Category::TypeConversion;
-    FunctionDocumentation documentation_toInt512OrZero = {description_toInt512OrZero, syntax_toInt512OrZero, arguments_toInt512OrZero, {}, returned_value_toInt512OrZero, examples_toInt512OrZero, introduced_in_toInt512OrZero, category_toInt512OrZero};
-
-    factory.registerFunction<detail::FunctionToInt512OrZero>(documentation_toInt512OrZero);
-
-    FunctionDocumentation::Description description_toDecimal512OrZero = R"(
-Converts an input value to a value of type [Decimal(153, S)](/reference/data-types/decimal) but returns `0` in case of an error.
-Like [`toDecimal512`](#toDecimal512) but returns `0` instead of throwing an exception on conversion errors.
-
-Supported arguments:
-- String representations of type (U)Int*.
-- String representations of type Float*.
-
-Unsupported arguments (return `0`):
-- String representations of Float* values `NaN` and `Inf` (case-insensitive).
-- String representations of binary and hexadecimal values.
-
-<Note>
-If the input value exceeds the bounds of `Decimal512`:`(-1*10^(153 - S), 1*10^(153 - S))`, the function returns `0`.
-</Note>
-
-See also:
-- [`toDecimal512`](#toDecimal512).
-- [`toDecimal512OrNull`](#toDecimal512OrNull).
-- [`toDecimal512OrDefault`](#toDecimal512OrDefault).
-    )";
-    FunctionDocumentation::Syntax syntax_toDecimal512OrZero = "toDecimal512OrZero(expr, S)";
-    FunctionDocumentation::Arguments arguments_toDecimal512OrZero = {
-        {"expr", "A String representation of a number.", {"String"}},
-        {"S", "Scale parameter between 0 and 153, specifying how many digits the fractional part of a number can have.", {"UInt8"}}
-    };
-    FunctionDocumentation::ReturnedValue returned_value_toDecimal512OrZero = {"Returns a Decimal(153, S) value if successful, otherwise `0`.", {"Decimal512(S)"}};
-    FunctionDocumentation::Examples examples_toDecimal512OrZero = {
-    {
-        "Usage example",
-        R"(
-SELECT toDecimal512OrZero('42.7', 2), toDecimal512OrZero('invalid', 2)
-        )",
-        R"(
-┌─toDecimal512OrZero('42.7', 2)─┬─toDecimal512OrZero('invalid', 2)─┐
-│                          42.7 │                                0 │
-└───────────────────────────────┴──────────────────────────────────┘
-        )"
-    }
-    };
-    FunctionDocumentation::IntroducedIn introduced_in_toDecimal512OrZero = {26, 12};
-    FunctionDocumentation::Category category_toDecimal512OrZero = FunctionDocumentation::Category::TypeConversion;
-    FunctionDocumentation documentation_toDecimal512OrZero = {description_toDecimal512OrZero, syntax_toDecimal512OrZero, arguments_toDecimal512OrZero, {}, returned_value_toDecimal512OrZero, examples_toDecimal512OrZero, introduced_in_toDecimal512OrZero, category_toDecimal512OrZero};
-
-    factory.registerFunction<detail::FunctionToDecimal512OrZero>(documentation_toDecimal512OrZero);
-
-    FunctionDocumentation::Description description_toUInt512OrNull = R"(
-Like [`toUInt512`](#toUInt512), this function converts an input value to a value of type [`UInt512`](/reference/data-types/int-uint) but returns `NULL` in case of an error.
-
-Supported arguments:
-- String representations of (U)Int*.
-
-Unsupported arguments (return `NULL`):
-- String representations of Float* values, including `NaN` and `Inf`.
-- String representations of binary and hexadecimal values, e.g. `SELECT toUInt512OrNull('0xc0fe');`.
-
-<Note>
-If the input value cannot be represented within the bounds of [`UInt512`](/reference/data-types/int-uint), overflow or underflow of the result occurs.
-This is not considered an error.
-</Note>
-
-See also:
-- [`toUInt512`](#toUInt512).
-- [`toUInt512OrZero`](#toUInt512OrZero).
-- [`toUInt512OrDefault`](#toUInt512OrDefault).
-    )";
-    FunctionDocumentation::Syntax syntax_toUInt512OrNull = "toUInt512OrNull(x)";
-    FunctionDocumentation::Arguments arguments_toUInt512OrNull =
-    {
-        {"x", "A String representation of a number.", {"String"}}
-    };
-    FunctionDocumentation::ReturnedValue returned_value_toUInt512OrNull = {"Returns a value of type UInt512, otherwise `NULL` if the conversion is unsuccessful.", {"UInt512", "NULL"}};
-    FunctionDocumentation::Examples examples_toUInt512OrNull = {
-    {
-        "Usage example",
-        R"(
-SELECT
-    toUInt512OrNull('512'),
-    toUInt512OrNull('abc')
-FORMAT Vertical
-        )",
-        R"(
-Row 1:
-──────
-toUInt512OrNull('512'): 512
-toUInt512OrNull('abc'): ᴺᵁᴸᴸ
-        )"
-    }
-    };
-    FunctionDocumentation::IntroducedIn introduced_in_toUInt512OrNull = {26, 12};
-    FunctionDocumentation::Category category_toUInt512OrNull = FunctionDocumentation::Category::TypeConversion;
-    FunctionDocumentation documentation_toUInt512OrNull = {description_toUInt512OrNull, syntax_toUInt512OrNull, arguments_toUInt512OrNull, {}, returned_value_toUInt512OrNull, examples_toUInt512OrNull, introduced_in_toUInt512OrNull, category_toUInt512OrNull};
-
-    factory.registerFunction<detail::FunctionToUInt512OrNull>(documentation_toUInt512OrNull);
-
-    FunctionDocumentation::Description description_toInt512OrNull = R"(
-Like [`toInt512`](#toInt512), this function converts an input value to a value of type [Int512](/reference/data-types/int-uint) but returns `NULL` in case of an error.
-
-Supported arguments:
-- String representations of (U)Int*.
-
-Unsupported arguments (return `NULL`):
-- String representations of Float* values, including `NaN` and `Inf`.
-- String representations of binary and hexadecimal values, e.g. `SELECT toInt512OrNull('0xc0fe');`.
-
-<Note>
-If the input value cannot be represented within the bounds of [Int512](/reference/data-types/int-uint), overflow or underflow of the result occurs.
-This is not considered an error.
-</Note>
-
-See also:
-- [`toInt512`](#toInt512).
-- [`toInt512OrZero`](#toInt512OrZero).
-- [`toInt512OrDefault`](#toInt512OrDefault).
-    )";
-    FunctionDocumentation::Syntax syntax_toInt512OrNull = "toInt512OrNull(x)";
-    FunctionDocumentation::Arguments arguments_toInt512OrNull =
-    {
-        {"x", "A String representation of a number.", {"String"}}
-    };
-    FunctionDocumentation::ReturnedValue returned_value_toInt512OrNull = {"Returns a value of type Int512, otherwise `NULL` if the conversion is unsuccessful.", {"Int512", "NULL"}};
-    FunctionDocumentation::Examples examples_toInt512OrNull = {
-    {
-        "Usage example",
-        R"(
-SELECT
-    toInt512OrNull('-512'),
-    toInt512OrNull('abc')
-FORMAT Vertical
-        )",
-        R"(
-Row 1:
-──────
-toInt512OrNull('-512'): -512
-toInt512OrNull('abc'):  ᴺᵁᴸᴸ
-        )"
-    }
-    };
-    FunctionDocumentation::IntroducedIn introduced_in_toInt512OrNull = {26, 12};
-    FunctionDocumentation::Category category_toInt512OrNull = FunctionDocumentation::Category::TypeConversion;
-    FunctionDocumentation documentation_toInt512OrNull = {description_toInt512OrNull, syntax_toInt512OrNull, arguments_toInt512OrNull, {}, returned_value_toInt512OrNull, examples_toInt512OrNull, introduced_in_toInt512OrNull, category_toInt512OrNull};
-
-    factory.registerFunction<detail::FunctionToInt512OrNull>(documentation_toInt512OrNull);
-
-    FunctionDocumentation::Description description_toDecimal512OrNull = R"(
-Converts an input value to a value of type [`Decimal(153, S)`](/reference/data-types/decimal) but returns `NULL` in case of an error.
-Like [`toDecimal512`](#toDecimal512) but returns `NULL` instead of throwing an exception on conversion errors.
-
-Supported arguments:
-- String representations of type (U)Int*.
-- String representations of type Float*.
-
-Unsupported arguments (return `NULL`):
-- String representations of Float* values `NaN` and `Inf` (case-insensitive).
-- String representations of binary and hexadecimal values.
-- Values that exceed the bounds of `Decimal512`: `(-1 * 10^(153 - S), 1 * 10^(153 - S))`.
-
-See also:
-- [`toDecimal512`](#toDecimal512).
-- [`toDecimal512OrZero`](#toDecimal512OrZero).
-- [`toDecimal512OrDefault`](#toDecimal512OrDefault).
-    )";
-    FunctionDocumentation::Syntax syntax_toDecimal512OrNull = "toDecimal512OrNull(expr, S)";
-    FunctionDocumentation::Arguments arguments_toDecimal512OrNull =
-    {
-        {"expr", "A String representation of a number.", {"String"}},
-        {"S", "Scale parameter between 0 and 153, specifying how many digits the fractional part of a number can have.", {"UInt8"}}
-    };
-    FunctionDocumentation::ReturnedValue returned_value_toDecimal512OrNull = {"Returns a Decimal(153, S) value if successful, otherwise `NULL`.", {"Decimal512(S)", "NULL"}};
-    FunctionDocumentation::Examples examples_toDecimal512OrNull = {
-    {
-        "Usage example",
-        R"(
-SELECT toDecimal512OrNull('42.7', 2), toDecimal512OrNull('invalid', 2)
-        )",
-        R"(
-┌─toDecimal512OrNull('42.7', 2)─┬─toDecimal512OrNull('invalid', 2)─┐
-│                          42.7 │                             ᴺᵁᴸᴸ │
-└───────────────────────────────┴──────────────────────────────────┘
-        )"
-    }
-    };
-    FunctionDocumentation::IntroducedIn introduced_in_toDecimal512OrNull = {26, 12};
-    FunctionDocumentation::Category category_toDecimal512OrNull = FunctionDocumentation::Category::TypeConversion;
-    FunctionDocumentation documentation_toDecimal512OrNull = {description_toDecimal512OrNull, syntax_toDecimal512OrNull, arguments_toDecimal512OrNull, {}, returned_value_toDecimal512OrNull, examples_toDecimal512OrNull, introduced_in_toDecimal512OrNull, category_toDecimal512OrNull};
-
-    factory.registerFunction<detail::FunctionToDecimal512OrNull>(documentation_toDecimal512OrNull);
 }
 
 }

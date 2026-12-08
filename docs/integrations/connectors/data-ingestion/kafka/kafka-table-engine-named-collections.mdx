@@ -91,7 +91,7 @@ Add the following section to your ClickHouse `config.xml` file:
 
 1. Adjust Kafka addresses and related configurations to match your Kafka cluster setup.
 2. The section before `<kafka>` contains ClickHouse Kafka engine parameters. For a full list of parameters, refer to the [Kafka engine parameters ](/reference/engines/table-engines/integrations/kafka).
-3. The section within `<kafka>` contains extended Kafka configuration options. For more options, refer to the [configuration of the Kafka client](/reference/engines/table-engines/integrations/kafka#configuration).
+3. The section within `<kafka>` contains extended Kafka configuration options. For more options, refer to the [librdkafka configuration](https://github.com/confluentinc/librdkafka/blob/master/CONFIGURATION.md).
 4. This example uses the `SASL_SSL` security protocol and `PLAIN` mechanism. Adjust these settings based on your Kafka cluster configuration.
 
 ## Creating tables and databases {#creating-tables-and-databases}

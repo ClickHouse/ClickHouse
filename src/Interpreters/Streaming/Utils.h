@@ -1,11 +1,11 @@
 #pragma once
 
+#include <Core/Names.h>
+#include <Core/Streaming/Settings.h>
+
 #include <Interpreters/Context_fwd.h>
 
 #include <Parsers/IAST_fwd.h>
-
-#include <Core/Names.h>
-#include <Core/Streaming/Settings.h>
 
 namespace DB
 {
