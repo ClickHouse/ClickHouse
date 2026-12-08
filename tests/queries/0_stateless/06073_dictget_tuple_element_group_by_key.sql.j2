@@ -1,0 +1,36 @@
+-- Tags: no-replicated-database, no-parallel-replicas
+-- no-replicated-database, no-parallel-replicas: the dictionary is not created there.
+
+-- An element of a `dictGet` tuple that is a `GROUP BY` key reads the key after aggregation, not the argument of `dictGet`.
+
+DROP DICTIONARY IF EXISTS dict;
+CREATE DICTIONARY dict (id UInt64, a String, b UInt64) PRIMARY KEY id
+SOURCE(CLICKHOUSE(QUERY 'SELECT number AS id, [''zero'', ''one'', ''two''][number + 1] AS a, 100 + number AS b FROM numbers(3)'))
+LAYOUT(FLAT()) LIFETIME(0);
+
+{% for rewrite in [0, 1] -%}
+SET optimize_dictget_tuple_element = {{ rewrite }};
+SELECT 'optimize_dictget_tuple_element = {{ rewrite }}';
+
+SELECT 'HAVING';
+SELECT dictGet(dict, ('a', 'b'), number) AS k, count() FROM numbers(3) GROUP BY k WITH ROLLUP HAVING k.1 = 'one';
+
+SELECT 'SELECT, ORDER BY';
+SELECT dictGet(dict, ('a', 'b'), number) AS k, k.1, count() FROM numbers(3) GROUP BY k WITH ROLLUP ORDER BY k.2, k;
+
+SELECT 'the argument is a key too';
+SELECT number, dictGet(dict, ('a', 'b'), number) AS k, k.2, count() FROM numbers(3) GROUP BY number, k WITH ROLLUP ORDER BY ALL;
+
+{% endfor -%}
+
+-- Before aggregation the element is still read with a `dictGet` of one attribute.
+SET optimize_dictget_tuple_element = 1;
+SELECT 'WHERE';
+SELECT count() FROM
+(
+    EXPLAIN QUERY TREE run_passes = 1
+    SELECT dictGet(dict, ('a', 'b'), number) AS k, count() FROM numbers(3) WHERE k.1 = 'one' GROUP BY k WITH ROLLUP HAVING k.1 = 'one'
+)
+WHERE explain LIKE '%function_name: tupleElement,%';
+
+DROP DICTIONARY dict;

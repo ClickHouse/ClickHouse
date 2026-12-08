@@ -1,0 +1,34 @@
+optimize_dictget_tuple_element = 0
+HAVING
+('one',101)	1
+SELECT, ORDER BY
+('',0)		3
+('zero',100)	zero	1
+('one',101)	one	1
+('two',102)	two	1
+the argument is a key too
+0	('',0)	0	1
+0	('',0)	0	3
+0	('zero',100)	100	1
+1	('',0)	0	1
+1	('one',101)	101	1
+2	('',0)	0	1
+2	('two',102)	102	1
+optimize_dictget_tuple_element = 1
+HAVING
+('one',101)	1
+SELECT, ORDER BY
+('',0)		3
+('zero',100)	zero	1
+('one',101)	one	1
+('two',102)	two	1
+the argument is a key too
+0	('',0)	0	1
+0	('',0)	0	3
+0	('zero',100)	100	1
+1	('',0)	0	1
+1	('one',101)	101	1
+2	('',0)	0	1
+2	('two',102)	102	1
+WHERE
+1

@@ -134,6 +134,10 @@ public:
         if (dict_get_args.size() < 3)
             return;
 
+        /// `tupleElement` reads `dictGet` as a `GROUP BY` key from the aggregation result, which does not have the dictionary key.
+        if (readsGroupByKey(node))
+            return;
+
         /// Extract attribute names from the second argument
         Strings attribute_names = extractAttributeNames(dict_get_args[1]);
         if (attribute_names.size() < 2)
