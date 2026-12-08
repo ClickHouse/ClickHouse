@@ -24,6 +24,7 @@
 namespace DB
 {
 class IBackupCoordination;
+struct BaseBackupChain;
 class Context;
 using ContextPtr = std::shared_ptr<const Context>;
 
@@ -38,6 +39,8 @@ public:
         OpenMode open_mode = OpenMode::WRITE;
         BackupInfo backup_info;
         std::optional<BackupInfo> base_backup_info;
+        /// Shared by the backups of a chain of base backups being read, see `BackupImpl::getBaseBackupUnlocked`.
+        std::shared_ptr<BaseBackupChain> base_backup_chain;
         String compression_method;
         int compression_level = -1;
         String password;
@@ -46,7 +49,6 @@ public:
         bool is_internal_backup = false;
         bool is_lightweight_snapshot = false;
         BackupDataFileNameGeneratorType data_file_name_generator = BackupDataFileNameGeneratorType::FirstFileName;
-        size_t data_file_name_prefix_length = 3;
         std::shared_ptr<IBackupCoordination> backup_coordination;
         std::optional<UUID> backup_uuid;
         String backup_id;
