@@ -89,15 +89,11 @@ private:
     [[nodiscard]] time_t getTTLAppliedAt(const PartitionStatistics & partition_stats) const override;
 };
 
-/// Select parts that have some expired row ttls.
-///
-/// With `group_by_only_fully_expired_parts_` only the TTLs deleting rows (table and `WHERE`) are considered:
-/// the `GROUP BY` TTLs are left to `TTLGroupByMergeSelector`.
+/// Select parts that have some rows expired for a ttl deleting rows (table or `WHERE`).
 class TTLRowDeleteMergeSelector : public ITTLMergeSelector
 {
 public:
-    TTLRowDeleteMergeSelector(
-        const PartitionsStatistics & partitions_stats_, Int64 merge_timeout_, time_t current_time_, bool group_by_only_fully_expired_parts_);
+    TTLRowDeleteMergeSelector(const PartitionsStatistics & partitions_stats_, Int64 merge_timeout_, time_t current_time_);
 
 private:
     [[nodiscard]] time_t getTTLForPart(const PartProperties & part) const override;
@@ -107,20 +103,29 @@ private:
     [[nodiscard]] bool canConsiderPart(const PartProperties & part) const override;
 
     [[nodiscard]] time_t getTTLAppliedAt(const PartitionStatistics & partition_stats) const override;
+};
 
-    const bool group_by_only_fully_expired_parts;
+/// Select parts that have some rows expired for a `GROUP BY` ttl.
+class TTLGroupByRowsMergeSelector : public ITTLMergeSelector
+{
+public:
+    TTLGroupByRowsMergeSelector(const PartitionsStatistics & partitions_stats_, Int64 merge_timeout_, time_t current_time_);
+
+private:
+    [[nodiscard]] time_t getTTLForPart(const PartProperties & part) const override;
+
+    [[nodiscard]] bool canConsiderPart(const PartProperties & part) const override;
+
+    /// Shares the timeout and the time with `TTLRowDeleteMergeSelector`.
+    [[nodiscard]] time_t getTTLAppliedAt(const PartitionStatistics & partition_stats) const override;
 };
 
 /// Select parts whose rows have all expired for some `GROUP BY` ttl, so that a part is rewritten once per rule.
-/// Used with `ttl_group_by_only_fully_expired_parts` instead of `TTLRowDeleteMergeSelector`, which takes a part
-/// as soon as one row has expired.
-///
-/// A `GROUP BY` TTL can only be honoured by rewriting the part, so, like `TTLColumnDeleteMergeSelector`,
-/// this selector runs regardless of `ttl_only_drop_parts`.
-class TTLGroupByMergeSelector : public ITTLMergeSelector
+/// Used with `ttl_group_by_only_fully_expired_parts` instead of `TTLGroupByRowsMergeSelector`.
+class TTLGroupByPartsMergeSelector : public ITTLMergeSelector
 {
 public:
-    TTLGroupByMergeSelector(const PartitionsStatistics & partitions_stats_, Int64 merge_timeout_, time_t current_time_);
+    TTLGroupByPartsMergeSelector(const PartitionsStatistics & partitions_stats_, Int64 merge_timeout_, time_t current_time_);
 
 private:
     /// Returns the earliest time at which all the rows of the part have expired for an unfinished `GROUP BY` TTL.
@@ -128,7 +133,7 @@ private:
 
     [[nodiscard]] bool canConsiderPart(const PartProperties & part) const override;
 
-    /// Shares the timeout and the time with `TTLRowDeleteMergeSelector`: both assign `TTLDelete` merges.
+    /// Shares the timeout and the time with `TTLRowDeleteMergeSelector`.
     [[nodiscard]] time_t getTTLAppliedAt(const PartitionStatistics & partition_stats) const override;
 };
 
