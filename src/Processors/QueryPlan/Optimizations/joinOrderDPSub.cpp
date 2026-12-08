@@ -260,9 +260,7 @@ private:
         struct EquivMember
         {
             TUInt relation_bit = 0;
-            std::optional<UInt64> ndv;
-            UInt64 ndv_upper_bound = 0;
-            bool is_unique_key = false;
+            ColumnDistinctValues values;
         };
         VectorWithMemoryTracking<VectorWithMemoryTracking<EquivMember>> equiv_classes; /// members of each distinct equivalence class
         VectorWithMemoryTracking<VectorWithMemoryTracking<TUInt>> rel_to_classes; /// relation id -> indices into equiv_classes
@@ -481,8 +479,7 @@ void DPSubJoinOrderOptimizer::initDPsubScratch()
                 auto relation = sources.getSingleBit();
                 if (!relation || *relation >= num_relations)
                     continue;
-                auto ndv = getColumnStats(query_graph, dp_table, sources, equiv_member.getColumnName());
-                members.push_back({static_cast<UInt32>(1) << *relation, ndv.ndv, ndv.upper_bound, ndv.is_unique_key});
+                members.push_back({static_cast<UInt32>(1) << *relation, getKeyColumnStats(query_graph, dp_table, equiv_member)});
                 relations |= members.back().relation_bit;
                 columns.push_back(equiv_member);
             }
@@ -929,7 +926,7 @@ bool DPSubJoinOrderOptimizer::hasConstantShardKey(UInt32 relation_mask, UInt64 k
         const auto & members = dpsub_data.equiv_classes[prefix[used]];
         const bool constant = std::ranges::any_of(members, [&](const auto & member)
         {
-            return (member.relation_bit & relation_mask) && member.ndv && *member.ndv <= 1;
+            return (member.relation_bit & relation_mask) && member.values.ndv && *member.values.ndv <= 1;
         });
         if (!constant)
             return false;
@@ -969,8 +966,8 @@ double DPSubJoinOrderOptimizer::distinctValues(UInt32 relations, Int32 order_cla
 {
     UInt64 ndv = 0;
     for (const auto & member : dpsub_data.equiv_classes[order_class])
-        if ((member.relation_bit & relations) && member.ndv)
-            ndv = std::max(ndv, *member.ndv);
+        if ((member.relation_bit & relations) && member.values.ndv)
+            ndv = std::max(ndv, *member.values.ndv);
     return static_cast<double>(std::clamp<UInt64>(ndv, 1, std::max<UInt64>(rows, 1)));
 }
 
@@ -1122,15 +1119,17 @@ SelectivityEstimate DPSubJoinOrderOptimizer::computeSelectivityMask(
     const VectorWithMemoryTracking<JoinActionRef *> & edges, UInt32 left_mask, UInt32 right_mask,
     std::optional<UInt64> left_rows, std::optional<UInt64> right_rows)
 {
-    /// The rows of the input that has all relations of `mask`, if one of the two has.
-    auto input_rows = [&](UInt32 mask) -> std::optional<UInt64>
+    const std::array<std::optional<UInt64>, 2> input_rows{left_rows, right_rows};
+
+    /// The side of the join that has all relations of `mask`: 0 for the left input, 1 for the right one.
+    auto side_of = [&](UInt32 mask) -> std::optional<size_t>
     {
         if (!mask)
             return {};
         if (!(mask & ~left_mask))
-            return left_rows;
+            return 0;
         if (!(mask & ~right_mask))
-            return right_rows;
+            return 1;
         return {};
     };
 
@@ -1140,10 +1139,22 @@ SelectivityEstimate DPSubJoinOrderOptimizer::computeSelectivityMask(
         const auto & keys = dpsub_data.equi_edges[edge - query_graph.edges.data()];
         if (!keys.is_equality)
             continue;
-        const auto lhs = distinctValuesInJoinInput(keys.lhs, input_rows(keys.lhs_mask));
-        const auto rhs = distinctValuesInJoinInput(keys.rhs, input_rows(keys.rhs_mask));
-        applyEquiKeyDistinctValues(
-            estimate, std::max(lhs.ndv.value_or(0), rhs.ndv.value_or(0)), std::max(lhs.upper_bound, rhs.upper_bound));
+
+        const auto lhs_side = side_of(keys.lhs_mask);
+        const auto rhs_side = side_of(keys.rhs_mask);
+        if (!lhs_side || !rhs_side || *lhs_side == *rhs_side)
+        {
+            applyEquiKeyDistinctValues(
+                estimate,
+                std::max(keys.lhs.ndv.value_or(0), keys.rhs.ndv.value_or(0)),
+                std::max(keys.lhs.upper_bound, keys.rhs.upper_bound));
+            continue;
+        }
+        applyEquiKeyColumns(estimate, input_rows, [&](auto && add)
+        {
+            add(*lhs_side, keys.lhs);
+            add(*rhs_side, keys.rhs);
+        });
     }
 
     /// Account for transitively-equivalent columns spanning both sides, visiting only the classes
@@ -1161,32 +1172,16 @@ SelectivityEstimate DPSubJoinOrderOptimizer::computeSelectivityMask(
                 continue;
             dpsub_data.class_visited[class_idx] = generation;
 
-            UInt64 max_ndv = 0;
-            UInt64 max_ndv_upper_bound = 0;
-            bool has_left = false;
-            bool has_right = false;
-            for (const auto & equiv_member : dpsub_data.equiv_classes[class_idx])
+            applyEquiKeyColumns(estimate, input_rows, [&](auto && add)
             {
-                std::optional<UInt64> rows;
-                if (left_mask & equiv_member.relation_bit)
+                for (const auto & equiv_member : dpsub_data.equiv_classes[class_idx])
                 {
-                    has_left = true;
-                    rows = left_rows;
+                    if (left_mask & equiv_member.relation_bit)
+                        add(0, equiv_member.values);
+                    else if (right_mask & equiv_member.relation_bit)
+                        add(1, equiv_member.values);
                 }
-                else if (right_mask & equiv_member.relation_bit)
-                {
-                    has_right = true;
-                    rows = right_rows;
-                }
-                else
-                    continue;
-                const auto values = distinctValuesInJoinInput(
-                    {equiv_member.ndv, equiv_member.ndv_upper_bound, equiv_member.is_unique_key}, rows);
-                max_ndv = std::max(max_ndv, values.ndv.value_or(0));
-                max_ndv_upper_bound = std::max(max_ndv_upper_bound, values.upper_bound);
-            }
-            if (has_left && has_right)
-                applyEquiKeyDistinctValues(estimate, max_ndv, max_ndv_upper_bound);
+            });
         }
     }
 
