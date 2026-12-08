@@ -23,3 +23,6 @@ info({__name__=~"metric|job_only"}) from 0 to 600 step 300
 {'__name__':'metric','instance':'a','job':'1'}	[(0,0),(600000,2)]
 label values with special characters are matched literally
 {'__name__':'metric','data':'x','instance':'a.b','job':'j"1'}
+a statically empty argument, and a subquery whose inner range has no steps
+0
+0

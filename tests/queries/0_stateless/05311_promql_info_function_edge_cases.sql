@@ -64,3 +64,9 @@ INSERT INTO ts_s (metric_name, tags, samples) VALUES
 SELECT tags FROM prometheusQuery(ts_s, 'info(metric)', 0);
 DROP TABLE ts_s;
 
+SELECT 'a statically empty argument, and a subquery whose inner range has no steps';
+CREATE TABLE ts_e ENGINE = TimeSeries;
+INSERT INTO ts_e (metric_name, tags, samples) VALUES ('m', map('job', '1'), [(toDateTime64(100, 3), 1)]);
+SELECT count() FROM prometheusQuery(ts_e, 'info(absent(vector(1)))', 110);
+SELECT count() FROM prometheusQuery(ts_e, 'info(m)[1s:15s]', 110);
+DROP TABLE ts_e;

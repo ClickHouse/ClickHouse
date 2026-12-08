@@ -307,9 +307,10 @@ SQLQueryPiece applyFunctionInfo(
     /// timeSeriesSelector() needs a matcher not matching "", and every series has a name.
     if (std::ranges::all_of(info_selector.matchers, matchesEmptyString))
         info_selector.matchers.push_back(Matcher{kMetricName, ".+", MatcherType::RE});
-    auto base = toVectorGrid(std::move(arguments[0]), context);
-    if (base.store_method == StoreMethod::EMPTY || context.node_range_getter.getEvaluationRange(function_node).empty())
+    /// An empty argument has no time grid for the conversion below, and the result is empty for it anyway.
+    if (arguments[0].store_method == StoreMethod::EMPTY || context.node_range_getter.getEvaluationRange(function_node).empty())
         return SQLQueryPiece{function_node, ResultType::INSTANT_VECTOR, StoreMethod::EMPTY};
+    auto base = toVectorGrid(std::move(arguments[0]), context);
 
     /// Step 1: one row for each sample of `v`, with its identifying labels and its step number.
     String samples;
