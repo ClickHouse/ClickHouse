@@ -562,9 +562,8 @@ ASTPtr removeTableAliases(ASTPtr ast)
     return ast;
 }
 
-/// Does the element of a SELECT list produce one result column whose name, type and values do not depend on its position? `*`, `t.*`,
-/// `COLUMNS(...)` and `untuple(...)` produce any number of columns. The name of an expression without an alias can depend on its
-/// position (`_subquery_1`, the suffix of a repeated name, the id of a hidden secret), the name of a column or an alias does not.
+/// Does the element produce one result column whose name, type and values do not depend on its position? `*`, `COLUMNS(...)` and
+/// `untuple(...)` produce any number of columns; an expression without an alias can get a positional name, e.g. `_subquery_1`.
 bool isMovableSelectListElement(const ASTPtr & element)
 {
     if (element->as<ASTIdentifier>())
@@ -573,10 +572,8 @@ bool isMovableSelectListElement(const ASTPtr & element)
     return (element->as<ASTLiteral>() || (function && function->name != "untuple")) && !element->tryGetAlias().empty();
 }
 
-/// Does the result of the query depend on the order of its SELECT list in more than the order of its columns? `untuple` can resolve
-/// to any number of columns, possibly none, and so can a SQL user-defined function or a lambda called by its alias, whose body can be
-/// anything; a SELECT list element can refer to such an expression through an alias defined anywhere in the query. The rows of two
-/// `arrayJoin`s (also called `unnest`) are their Cartesian product in the order of the SELECT list.
+/// `untuple` can resolve to any number of columns, and a SQL user-defined function or an aliased lambda to any expression, also when
+/// reached through an alias. The rows of several `arrayJoin`s (`unnest`) are their Cartesian product in the order of the SELECT list.
 bool dependsOnSelectListOrder(const IAST & ast)
 {
     if (const auto * function = ast.as<ASTFunction>())
@@ -592,8 +589,7 @@ bool dependsOnSelectListOrder(const IAST & ast)
 
 using AliasReferences = UnorderedMapWithMemoryTracking<String, UnorderedSetWithMemoryTracking<String>>;
 
-/// Adds every alias of an expression in `ast` to `references`, with the names of the identifiers inside the expression. The alias of a
-/// table, a table function or a subquery in FROM or JOIN is not the alias of an expression.
+/// Maps every alias of an expression in `ast` to the identifiers inside it; a table or subquery alias in FROM or JOIN is not one.
 void collectAliasReferences(
     const IAST & ast, bool is_table_expression, VectorWithMemoryTracking<String> & enclosing_aliases, AliasReferences & references)
 {
@@ -623,16 +619,15 @@ void collectAliasReferences(
         enclosing_aliases.pop_back();
 }
 
-/// Do aliases of the query refer to each other in a cycle, e.g. `SELECT a + 1 AS b, b + 1 AS a`? While the analyzer resolves the
-/// expression of an alias, an identifier with that name is a column, so the values depend on the element of the cycle that the
-/// SELECT list reaches first. An alias that refers only to itself (`SELECT a + 1 AS a`) is resolved the same way from everywhere.
+/// While the analyzer resolves an alias, an identifier of that name is a column, so in a cycle like `SELECT a + 1 AS b, b + 1 AS a` the
+/// values depend on which alias the SELECT list reaches first. An alias that refers only to itself is resolved the same everywhere.
 bool hasAliasCycle(const IAST & ast)
 {
     AliasReferences references;
     VectorWithMemoryTracking<String> enclosing_aliases;
     collectAliasReferences(ast, /*is_table_expression=*/ false, enclosing_aliases, references);
 
-    /// Kahn's algorithm: remove the aliases that no remaining alias refers to; a cycle is what cannot be removed.
+    /// Kahn's algorithm: the aliases that cannot be removed form a cycle.
     UnorderedMapWithMemoryTracking<String, size_t> num_referring;
     for (const auto & [alias, names] : references)
     {
@@ -660,8 +655,7 @@ bool hasAliasCycle(const IAST & ast)
     return num_removed != references.size();
 }
 
-/// An integer literal in GROUP BY, ORDER BY or LIMIT BY, which is a position in the SELECT list if `enable_positional_arguments` is on
-/// (the same check as in `QueryAnalyzer::replaceNodesWithPositionalArguments`).
+/// A positional argument of GROUP BY, ORDER BY or LIMIT BY, detected as in `QueryAnalyzer::replaceNodesWithPositionalArguments`.
 ASTLiteral * tryGetPositionalArgument(const ASTPtr & element)
 {
     const ASTPtr & expression = element->as<ASTOrderByElement>() ? element->children.at(0) : element;
@@ -689,9 +683,8 @@ std::optional<size_t> getPosition(const ASTLiteral & literal, size_t size)
     return std::nullopt;
 }
 
-/// Sorts the SELECT list of a top-level `SELECT` by the hashes of its elements, so that queries which differ only in its order get the
-/// same key, and makes the positional arguments refer to the same elements of the sorted list. Returns, for each element of the sorted
-/// list, its position in the SELECT list of the query; an empty vector if the order is kept.
+/// Sorts the SELECT list of a top-level `SELECT` by element hashes and renumbers positional arguments to match. Returns the position
+/// in the query of each element of the sorted list, or an empty vector if the order is kept.
 VectorWithMemoryTracking<size_t> sortSelectList(ASTPtr & ast, const Settings & settings)
 {
     auto * select = ast->as<ASTSelectQuery>();
