@@ -129,6 +129,8 @@ SELECT '^cd', count(), sum(id) FROM t_regexp_bitstream_literals WHERE match(s, '
 SELECT 'cd$', count(), sum(id) FROM t_regexp_bitstream_literals WHERE match(s, 'cd$');
 SELECT '(?:xy){40}z', count(), sum(id) FROM t_regexp_bitstream_literals WHERE match(s, '(?:xy){40}z');
 SELECT 'y(?:xy){39}x', count(), sum(id) FROM t_regexp_bitstream_literals WHERE match(s, 'y(?:xy){39}x');
+SELECT '-- a literal in 1% of the rows';
+SELECT 'yandex.*search', count(), sum(number) FROM numbers(3000) WHERE match(concat(if(number % 100 = 0, 'https://yandex.ru/search?q=', 'https://example.org/page?id='), toString(number)), 'yandex.*search');
 SELECT '-- NOT match';
 SELECT 'NOT a.*b', count() FROM t_regexp_bitstream WHERE NOT match(s, 'a.*b');
 
@@ -213,6 +215,8 @@ SELECT '^cd', count(), sum(id) FROM t_regexp_bitstream_literals WHERE match(s, '
 SELECT 'cd$', count(), sum(id) FROM t_regexp_bitstream_literals WHERE match(s, 'cd$');
 SELECT '(?:xy){40}z', count(), sum(id) FROM t_regexp_bitstream_literals WHERE match(s, '(?:xy){40}z');
 SELECT 'y(?:xy){39}x', count(), sum(id) FROM t_regexp_bitstream_literals WHERE match(s, 'y(?:xy){39}x');
+SELECT '-- a literal in 1% of the rows';
+SELECT 'yandex.*search', count(), sum(number) FROM numbers(3000) WHERE match(concat(if(number % 100 = 0, 'https://yandex.ru/search?q=', 'https://example.org/page?id='), toString(number)), 'yandex.*search');
 SELECT '-- NOT match';
 SELECT 'NOT a.*b', count() FROM t_regexp_bitstream WHERE NOT match(s, 'a.*b');
 
@@ -223,11 +227,12 @@ FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND Settings['compile_regular_expressions_to_bitstreams'] = '1'
     AND query LIKE 'SELECT \'(?:a|b)*c\'%';
 
--- But it left to RE2 the rows of a pattern with a literal that no row has.
+-- But it left to RE2 the rows of patterns with a literal that no row has, or that 1% of the rows have.
 SELECT ProfileEvents['RegexpBitstreamRows']
 FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND Settings['compile_regular_expressions_to_bitstreams'] = '1'
-    AND query LIKE 'SELECT \'xyz(?:a|b)\'%';
+    AND (query LIKE 'SELECT \'xyz(?:a|b)\'%' OR query LIKE 'SELECT \'yandex.*search\'%')
+ORDER BY query;
 
 DROP TABLE t_regexp_bitstream;
 DROP TABLE t_regexp_bitstream_invalid_utf8;

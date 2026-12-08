@@ -76,6 +76,8 @@ ab|cd	1135	1655245
 cd$	213	300738
 (?:xy){40}z	34	44048
 y(?:xy){39}x	114	155022
+-- a literal in 1% of the rows
+yandex.*search	30	43500
 -- NOT match
 NOT a.*b	1456
 bit streams
@@ -155,7 +157,10 @@ ab|cd	1135	1655245
 cd$	213	300738
 (?:xy){40}z	34	44048
 y(?:xy){39}x	114	155022
+-- a literal in 1% of the rows
+yandex.*search	30	43500
 -- NOT match
 NOT a.*b	1456
 3000
+0
 0
