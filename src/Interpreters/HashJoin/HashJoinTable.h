@@ -579,35 +579,56 @@ private:
         static constexpr size_t chunk_rows = 256;
         UInt64 sketch_hashes[chunk_rows];
         Arena scratch_pool;
-        for (size_t begin = 0; begin < num_rows; begin += chunk_rows)
+        const auto sketch_hash_of_row = [&](size_t row) ALWAYS_INLINE -> UInt64
         {
-            const size_t end = std::min(num_rows, begin + chunk_rows);
-            size_t taken = 0;
-            for (size_t i = begin; i < end; ++i)
+            auto key_holder = key_getter.getKeyHolder(row, scratch_pool);
+            const auto & key = keyHolderGetKey(key_holder);
+            if constexpr (keeps_hash)
             {
-                const size_t row = selector[i];
-                if (skip && skip[row])
-                    continue;
-                auto key_holder = key_getter.getKeyHolder(row, scratch_pool);
-                const auto & key = keyHolderGetKey(key_holder);
-                if constexpr (keeps_hash)
-                {
-                    const UInt64 hash = map.hash(key);
-                    if (map_hashes)
-                        map_hashes[row] = hash;
-                    sketch_hashes[taken++] = joinKeySketchHash(hash);
-                }
-                /// A packed `String` of 16 bytes or more is its SipHash, which needs no other hash.
-                else if constexpr (TYPE == Type::key_packed_string || TYPE == Type::two_level_key_packed_string)
-                    sketch_hashes[taken++] = joinKeySketchHash(
-                        (key.items[1] & PackedStringJoinKey::hashed_flag) ? key.items[0] : static_cast<UInt64>(map.hash(key)));
-                else if constexpr (std::unsigned_integral<std::decay_t<decltype(key)>>)
-                    sketch_hashes[taken++] = joinKeySketchHash(key);
-                else
-                    sketch_hashes[taken++] = joinKeySketchHash(map.hash(key));
+                const UInt64 hash = map.hash(key);
+                if (map_hashes)
+                    map_hashes[row] = hash;
+                return joinKeySketchHash(hash);
             }
-            for (size_t k = 0; k < taken; ++k)
-                sketch.insert(sketch_hashes[k]);
+            /// A packed `String` of 16 bytes or more is its SipHash, which needs no other hash.
+            else if constexpr (TYPE == Type::key_packed_string || TYPE == Type::two_level_key_packed_string)
+                return joinKeySketchHash(
+                    (key.items[1] & PackedStringJoinKey::hashed_flag) ? key.items[0] : static_cast<UInt64>(map.hash(key)));
+            else if constexpr (std::unsigned_integral<std::decay_t<decltype(key)>>)
+                return joinKeySketchHash(key);
+            else
+                return joinKeySketchHash(map.hash(key));
+        };
+
+        /// A range of rows with none skipped needs no selector lookup and no skip check per row.
+        if (selector.isContinuousRange() && !skip)
+        {
+            const auto [first, last] = selector.getRange();
+            for (size_t begin = first; begin < last; begin += chunk_rows)
+            {
+                const size_t count = std::min(last - begin, chunk_rows);
+                for (size_t k = 0; k < count; ++k)
+                    sketch_hashes[k] = sketch_hash_of_row(begin + k);
+                for (size_t k = 0; k < count; ++k)
+                    sketch.insert(sketch_hashes[k]);
+            }
+        }
+        else
+        {
+            for (size_t begin = 0; begin < num_rows; begin += chunk_rows)
+            {
+                const size_t end = std::min(num_rows, begin + chunk_rows);
+                size_t taken = 0;
+                for (size_t i = begin; i < end; ++i)
+                {
+                    const size_t row = selector[i];
+                    if (skip && skip[row])
+                        continue;
+                    sketch_hashes[taken++] = sketch_hash_of_row(row);
+                }
+                for (size_t k = 0; k < taken; ++k)
+                    sketch.insert(sketch_hashes[k]);
+            }
         }
         sketch.markChanged();
     }

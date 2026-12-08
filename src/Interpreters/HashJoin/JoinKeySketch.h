@@ -22,10 +22,11 @@ namespace DB
 /// largest (rank, fingerprint) pair wins, a larger pair sets the flag and an equal one clears it. The flagged share of the
 /// non-empty words estimates the share of keys seen once.
 ///
-/// One build stream writes a sketch while a refresh on another thread merges it. When the stream raises a register, it
-/// copies the 8-byte word that holds the register to `published` with one relaxed store; raises are rare after the first
-/// rows. The refresh loads `published` one word at a time, so it sees each register at an older or the current value,
-/// never a torn one: it can only read a lower rank.
+/// One build stream writes a sketch while a refresh on another thread merges it. When the stream raises a register from
+/// 1,024 on, it copies the 8-byte word of `ranks` that holds the register to `published` with one relaxed store; raises are
+/// rare after the first rows. The refresh loads `published` one word at a time, so it sees each register at an older or the
+/// current value, never a torn one: it can only read a lower rank. The refresh takes the rank of an annotated register from
+/// its word, with one relaxed 16-bit load. The pair of a word only grows, so that rank is never torn or too high either.
 class JoinKeySketch
 {
     static constexpr size_t precision = 14;
@@ -39,27 +40,9 @@ public:
     ALWAYS_INLINE void insert(UInt64 hash)
     {
         const size_t index = hash >> (64 - precision);
-        const auto rank = static_cast<UInt8>(std::countl_zero((hash << precision) | (1ULL << (precision - 1))) + 1);
-
-        if (rank > ranks[index])
-        {
-            ranks[index] = rank;
-            const size_t word_index = index / sizeof(UInt64);
-            UInt64 word = 0;
-            std::memcpy(&word, &ranks[word_index * sizeof(UInt64)], sizeof(word));
-            std::atomic_ref<UInt64>(published[word_index]).store(word, std::memory_order_relaxed);
-        }
-
-        if (index < num_annotated) [[unlikely]]
-        {
-            std::atomic_ref<UInt16> word_ref(words[index]);
-            const UInt16 word = word_ref.load(std::memory_order_relaxed);
-            const auto pair = static_cast<UInt16>((rank << 4) | (hash & 15));
-            if (pair > (word >> 1))
-                word_ref.store(static_cast<UInt16>((pair << 1) | 1), std::memory_order_relaxed);
-            else if (pair == (word >> 1) && (word & 1))
-                word_ref.store(word & ~UInt16(1), std::memory_order_relaxed);
-        }
+        const auto zeros = static_cast<UInt8>(std::countl_zero((hash << precision) | (1ULL << (precision - 1))));
+        if (zeros >= ranks[index]) [[unlikely]]
+            raise(index, static_cast<UInt8>(zeros + 1), hash);
     }
 
     /// Call after a batch of inserts, so that the next `Union::merge` merges the ranks of this sketch.
@@ -87,8 +70,35 @@ public:
     };
 
 private:
-    /// Only the stream that writes the sketch reads `ranks`.
+    ALWAYS_INLINE void raise(size_t index, UInt8 rank, UInt64 hash)
+    {
+        if (index < num_annotated)
+        {
+            std::atomic_ref<UInt16> word_ref(words[index]);
+            const UInt16 word = word_ref.load(std::memory_order_relaxed);
+            const auto pair = static_cast<UInt16>((rank << 4) | (hash & 15));
+            if (pair > (word >> 1))
+            {
+                word_ref.store(static_cast<UInt16>((pair << 1) | 1), std::memory_order_relaxed);
+                ranks[index] = static_cast<UInt8>(rank - 1);
+            }
+            else if (pair == (word >> 1) && (word & 1))
+                word_ref.store(word & ~UInt16(1), std::memory_order_relaxed);
+            return;
+        }
+
+        ranks[index] = rank;
+        const size_t word_index = index / sizeof(UInt64);
+        UInt64 word = 0;
+        std::memcpy(&word, &ranks[word_index * sizeof(UInt64)], sizeof(word));
+        std::atomic_ref<UInt64>(published[word_index]).store(word, std::memory_order_relaxed);
+    }
+
+    /// Only the stream that writes the sketch reads `ranks`. From register 1,024 on, a byte holds the rank of its register.
+    /// An annotated register holds the rank of its word minus one, or 0 while the word is empty, so the one compare in
+    /// `insert` passes every row that can change the word.
     alignas(64) std::array<UInt8, num_registers> ranks{};
+    /// Words 0 to 127 stay unused: they would hold the annotated registers, whose ranks `Union::merge` reads from `words`.
     alignas(64) std::array<UInt64, num_rank_words> published{};
     std::array<UInt16, num_annotated> words{};
     std::atomic<bool> changed{false};
