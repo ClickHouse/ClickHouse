@@ -87,9 +87,11 @@ public:
 
     /// `caller` names the surface the user invoked (`Table function 'mysql'`, `Table engine 'MySQL'`,
     /// `Database engine 'MySQL'`, ...); it is only used in the error messages of the address parser.
+    /// `definition_args`: the arguments in the definition of a new table, where an expression is replaced by the literal it evaluated to.
     static Configuration getConfiguration(
         ASTs engine_args, ContextPtr context_, MySQLSettings & storage_settings,
-        const RemoteDescriptionCaller & caller, const StorageID * table_id = nullptr, const ASTSetQuery * settings = nullptr);
+        const RemoteDescriptionCaller & caller, const StorageID * table_id = nullptr, const ASTSetQuery * settings = nullptr,
+        ASTs * definition_args = nullptr);
 
     static Configuration processNamedCollectionResult(
         const NamedCollection & named_collection, MySQLSettings & storage_settings,
@@ -109,7 +111,8 @@ public:
     /// arguments it knows about.
     /// A path (`ssl_ca`, `ssl_cert`, `ssl_key`) is rejected here: it is only accepted from a named
     /// collection defined in the server configuration file, see `getSSLParams`.
-    static mysqlxx::SSLParams extractSSLParamsFromArguments(ASTs & arguments, ContextPtr context_);
+    /// If `store_values`, an expression in a peeled argument is replaced by the literal it evaluated to.
+    static mysqlxx::SSLParams extractSSLParamsFromArguments(ASTs & arguments, ContextPtr context_, bool store_values = false);
 
     static ColumnsDescription getTableStructureFromData(
         mysqlxx::PoolWithFailover & pool_,

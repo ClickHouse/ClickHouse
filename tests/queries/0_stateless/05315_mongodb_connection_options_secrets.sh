@@ -78,8 +78,8 @@ probe "CREATE DICTIONARY u05 (_id String, v String) PRIMARY KEY _id SOURCE(MONGO
 $CLICKHOUSE_CLIENT --send_logs_level=warning -q "SYSTEM RELOAD DICTIONARY d01" 2>&1 | grep -o '<Warning> MongoDB: .*'
 
 $CLICKHOUSE_CLIENT --send_logs_level=error -m -q "
--- Controls, shown as written: options without a secret, a computed oid_columns, a collection name, and a
--- named oid_columns after five positionals.
+-- Controls, shown unmasked: options without a secret, a computed oid_columns (stored as its value), a collection
+-- name, and a named oid_columns after five positionals.
 CREATE TABLE c01 (x String) ENGINE = MongoDB('mongodb://127.0.0.1:27017/db?tls=true&appName=keep', 'c');
 CREATE DICTIONARY c02 (_id String, v String) PRIMARY KEY _id SOURCE(MONGODB(HOST '127.0.0.1' PORT 27017 DB 'db' COLLECTION 'c' OPTIONS 'tls=true&appName=keep')) LAYOUT(COMPLEX_KEY_DIRECT());
 CREATE TABLE c03 (x String) ENGINE = MongoDB('127.0.0.1:27017', 'db', 'c', 'usr', 'pw', 'tls=true', concat('_', 'id'));

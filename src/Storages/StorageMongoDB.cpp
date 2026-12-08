@@ -31,6 +31,7 @@
 #include <Interpreters/convertFieldToType.h>
 #include <Interpreters/Context.h>
 #include <Parsers/ASTIdentifier.h>
+#include <Parsers/ASTLiteral.h>
 #include <Processors/Sources/MongoDBSource.h>
 #include <QueryPipeline/Pipe.h>
 #include <Storages/NamedCollectionsHelpers.h>
@@ -240,15 +241,21 @@ MongoDBConfiguration StorageMongoDB::getConfigurationFromCollection(MutableNamed
     return configuration;
 }
 
-static MongoDBConfiguration getConfigurationImpl(const StorageID * table_id, ASTs engine_args, ContextPtr context, bool allow_excessive_path_in_host)
+/// `definition_args`: the arguments in the definition of a new table, where an expression is replaced by the literal it evaluated to.
+static MongoDBConfiguration getConfigurationImpl(
+    const StorageID * table_id, ASTs engine_args, ContextPtr context, bool allow_excessive_path_in_host, ASTs * definition_args = nullptr)
 {
     if (auto named_collection = tryGetNamedCollectionWithOverrides(engine_args, context, /* throw_unknown_collection */ true, /* complex_args */ nullptr, table_id))
         return StorageMongoDB::getConfigurationFromCollection(named_collection, context);
 
     MongoDBConfiguration configuration;
 
-    for (auto & engine_arg : engine_args)
-        engine_arg = evaluateConstantExpressionOrIdentifierAsLiteral(engine_arg, context);
+    for (size_t i = 0; i < engine_args.size(); ++i)
+    {
+        engine_args[i] = evaluateConstantExpressionOrIdentifierAsLiteral(engine_args[i], context);
+        if (definition_args && !(*definition_args)[i]->as<ASTLiteral>() && !(*definition_args)[i]->as<ASTIdentifier>())
+            (*definition_args)[i] = engine_args[i];
+    }
 
     if (engine_args.size() >= 5 && engine_args.size() <= 7)
     {
@@ -1033,7 +1040,9 @@ void registerStorageMongoDB(StorageFactory & factory)
         bool allow_excessive_path_in_host = !isFreshDefinition(args.mode);
         return std::make_shared<StorageMongoDB>(
             args.table_id,
-            getConfigurationImpl(&args.table_id, args.engine_args, args.getLocalContext(), allow_excessive_path_in_host),
+            getConfigurationImpl(
+                &args.table_id, args.engine_args, args.getLocalContext(), allow_excessive_path_in_host,
+                isNewTableDefinition(args) ? &args.engine_args : nullptr),
             args.columns,
             args.constraints,
             args.comment);

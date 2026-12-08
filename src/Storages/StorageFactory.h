@@ -223,6 +223,10 @@ void checkStorageSettingNames(const StorageFactory::Arguments & args);
 /// rather than written by the user now. Refusing a replayed definition would block loading or retry forever.
 bool isReplayedTableDefinition(LoadingStrictnessLevel mode, const ASTCreateQuery & query, const ContextPtr & local_context);
 
+/// Whether the definition is a `CREATE` or a full `ATTACH`, here or replayed on another replica of a `Replicated` database.
+/// A definition that is loaded again, recovered or restored stays as stored: `RESTORE` rejects one that differs from the backup.
+bool isNewTableDefinition(const StorageFactory::Arguments & args);
+
 /// Rejects columns that conflict with the virtual columns of the storage. Engines that know their virtual columns
 /// from the definition call it before construction, so that a rejected definition leaves no state behind.
 void validateColumnsAgainstVirtuals(

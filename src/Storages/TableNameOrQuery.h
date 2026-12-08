@@ -71,6 +71,9 @@ std::optional<String> tryGetExternalDatabaseQuery(
 /// Returns the evaluated string argument of a `query('...')` call, or std::nullopt if the argument is not such a call.
 std::optional<String> tryGetQueryFunctionArgument(const ASTPtr & argument, const ContextPtr & context);
 
+/// If `argument` is `query(<expression>)`, replaces it by `query('<query>')`, the text the expression evaluated to.
+void storeQueryFunctionArgument(ASTPtr & argument, const String & query);
+
 /** Build `SELECT <columns> FROM (<query>) AS __subquery`, projecting the requested columns from the result
   * of a user-provided query. Identifiers are quoted according to the given style of the external database.
   */

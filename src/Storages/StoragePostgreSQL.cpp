@@ -37,6 +37,7 @@
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTIdentifier.h>
+#include <Parsers/ASTLiteral.h>
 
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/SourceStepWithFilter.h>
@@ -705,7 +706,7 @@ postgres::ConnectionSSLParams StoragePostgreSQL::getSSLParams(const NamedCollect
     return ssl_params;
 }
 
-postgres::ConnectionSSLParams StoragePostgreSQL::extractSSLParamsFromArguments(ASTs & arguments, ContextPtr context_)
+postgres::ConnectionSSLParams StoragePostgreSQL::extractSSLParamsFromArguments(ASTs & arguments, ContextPtr context_, bool store_values)
 {
     /// The TLS/SSL parameters may follow the positional arguments as `key = value` pairs. Only
     /// `sslmode` and the contents forms are accepted there: a certificate or key path is taken from
@@ -718,7 +719,7 @@ postgres::ConnectionSSLParams StoragePostgreSQL::extractSSLParamsFromArguments(A
     size_t num_positional_arguments = arguments.size();
     while (num_positional_arguments > 0)
     {
-        const auto * function = arguments[num_positional_arguments - 1]->as<ASTFunction>();
+        auto * function = arguments[num_positional_arguments - 1]->as<ASTFunction>();
         if (!function || function->name != "equals" || !function->arguments || function->arguments->children.size() != 2)
             break;
 
@@ -744,9 +745,12 @@ postgres::ConnectionSSLParams StoragePostgreSQL::extractSSLParamsFromArguments(A
         if (!is_accepted_key)
             break;
 
-        auto value = evaluateConstantExpressionOrIdentifierAsLiteral(function->arguments->children[1], context_);
+        auto & value_ast = function->arguments->children[1];
+        auto value = evaluateConstantExpressionOrIdentifierAsLiteral(value_ast, context_);
         if (!values.emplace(key, checkAndGetLiteralArgument<String>(value, key)).second)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Argument `{}` is specified more than once", key);
+        if (store_values && !value_ast->as<ASTLiteral>() && !value_ast->as<ASTIdentifier>())
+            value_ast = value;
 
         --num_positional_arguments;
     }
@@ -828,7 +832,8 @@ StoragePostgreSQL::Configuration StoragePostgreSQL::processNamedCollectionResult
 
 StoragePostgreSQL::Configuration StoragePostgreSQL::getConfiguration(
     ASTs engine_args, ContextPtr context, PostgreSQLSettings * storage_settings,
-    const RemoteDescriptionCaller & caller, const StorageID * table_id, const ASTSetQuery * settings)
+    const RemoteDescriptionCaller & caller, const StorageID * table_id, const ASTSetQuery * settings,
+    ASTs * definition_args)
 {
     StoragePostgreSQL::Configuration configuration;
     if (auto named_collection = tryGetNamedCollectionWithOverrides(
@@ -842,7 +847,7 @@ StoragePostgreSQL::Configuration StoragePostgreSQL::getConfiguration(
         /// `engine_args` is a copy of the stored argument list, so removing the extracted trailing
         /// `key = value` arguments here keeps them in the stored query, where they are masked when
         /// it is formatted.
-        configuration.ssl = extractSSLParamsFromArguments(engine_args, context);
+        configuration.ssl = extractSSLParamsFromArguments(engine_args, context, /*store_values=*/ definition_args != nullptr);
 
         if (engine_args.size() < 5 || engine_args.size() > 7)
         {
@@ -870,7 +875,11 @@ StoragePostgreSQL::Configuration StoragePostgreSQL::getConfiguration(
             if (i == 2 && maybe_query)
                 continue;
             engine_args[i] = evaluateConstantExpressionOrIdentifierAsLiteral(engine_args[i], context);
+            if (definition_args && !(*definition_args)[i]->as<ASTLiteral>() && !(*definition_args)[i]->as<ASTIdentifier>())
+                (*definition_args)[i] = engine_args[i];
         }
+        if (definition_args && maybe_query)
+            storeQueryFunctionArgument((*definition_args)[2], *maybe_query);
 
         configuration.addresses_expr = checkAndGetLiteralArgument<String>(engine_args[0], "host:port");
         size_t max_addresses = context->getSettingsRef()[Setting::glob_expansion_max_elements];
@@ -910,17 +919,15 @@ void registerStoragePostgreSQL(StorageFactory & factory)
         /// Precedence: the SETTINGS clause, the named collection, the session; a new table stores the values from the session
         /// that differ from the server's.
         PostgreSQLSettings postgresql_settings;
+        bool is_new_definition = isNewTableDefinition(args);
 
         auto configuration = StoragePostgreSQL::getConfiguration(
             args.engine_args, args.getLocalContext(), &postgresql_settings,
-            globCaller("Table engine 'PostgreSQL'"), &args.table_id, args.storage_def->settings);
+            globCaller("Table engine 'PostgreSQL'"), &args.table_id, args.storage_def->settings,
+            is_new_definition ? &args.engine_args : nullptr);
 
         postgresql_settings.loadFromQuery(*args.storage_def);
 
-        /// Unlike `isFreshDefinition`, also on the other replicas of a `Replicated` database, which run the original query
-        /// with the initiator's settings. Not on `RESTORE`, which rejects a definition that differs from the backup.
-        bool is_new_definition = !isLoadingFromExistingMetadata(args.mode) && !args.query.attach_short_syntax
-            && !args.getLocalContext()->isRecoveryFromStoredMetadata() && !args.is_restore_from_backup;
         postgresql_settings.loadFromQueryContext(
             *args.getLocalContext(), args.storage_def->settings, is_new_definition ? args.storage_def : nullptr);
 

@@ -84,9 +84,11 @@ public:
     /// `caller` names the surface the user invoked (`Table function 'postgresql'`,
     /// `Table engine 'PostgreSQL'`, `Database engine 'MaterializedPostgreSQL'`, ...); it is only used
     /// in the error messages of the address parser.
+    /// `definition_args`: the arguments in the definition of a new table, where an expression is replaced by the literal it evaluated to.
     static Configuration getConfiguration(
         ASTs engine_args, ContextPtr context, PostgreSQLSettings * storage_settings,
-        const RemoteDescriptionCaller & caller, const StorageID * table_id = nullptr, const ASTSetQuery * settings = nullptr);
+        const RemoteDescriptionCaller & caller, const StorageID * table_id = nullptr, const ASTSetQuery * settings = nullptr,
+        ASTs * definition_args = nullptr);
 
     static Configuration processNamedCollectionResult(
         const NamedCollection & named_collection, PostgreSQLSettings * storage_settings, ContextPtr context_,
@@ -103,8 +105,9 @@ public:
     /// positional argument list, e.g. `postgresql('host:port', 'db', 'table', 'user', 'password',
     /// sslmode = 'verify-full', sslrootcert_pem = '...')`. A certificate or key path there is
     /// rejected: it is only accepted from the server configuration file. The extracted arguments
-    /// are removed from `arguments`.
-    static postgres::ConnectionSSLParams extractSSLParamsFromArguments(ASTs & arguments, ContextPtr context_);
+    /// are removed from `arguments`. If `store_values`, an expression in an extracted argument is replaced by the literal it
+    /// evaluated to.
+    static postgres::ConnectionSSLParams extractSSLParamsFromArguments(ASTs & arguments, ContextPtr context_, bool store_values = false);
 
     static ColumnsDescription getTableStructureFromData(
         const postgres::PoolWithFailoverPtr & pool_,

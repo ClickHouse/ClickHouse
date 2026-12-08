@@ -7,6 +7,7 @@
 #include <IO/Operators.h>
 #include <IO/WriteBufferFromString.h>
 #include <Parsers/ASTFunction.h>
+#include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTSubquery.h>
 #include <Parsers/IAST.h>
@@ -99,6 +100,19 @@ std::optional<String> tryGetQueryFunctionArgument(const ASTPtr & argument, const
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Function 'query' expects a string literal argument");
 
     return literal->value.safeGet<String>();
+}
+
+void storeQueryFunctionArgument(ASTPtr & argument, const String & query)
+{
+    const auto * function = argument->as<ASTFunction>();
+    if (!function || function->name != "query" || !function->arguments || function->arguments->children.size() != 1)
+        return;
+
+    const auto & value = function->arguments->children[0];
+    if (value->as<ASTLiteral>() || value->as<ASTIdentifier>())
+        return;
+
+    argument = makeASTFunction("query", make_intrusive<ASTLiteral>(query));
 }
 
 static String quoteExternalIdentifier(const String & name, IdentifierQuotingStyle identifier_quoting_style)

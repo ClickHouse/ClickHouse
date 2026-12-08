@@ -437,7 +437,7 @@ mysqlxx::SSLParams StorageMySQL::getSSLParams(const NamedCollection & named_coll
     return ssl_params;
 }
 
-mysqlxx::SSLParams StorageMySQL::extractSSLParamsFromArguments(ASTs & arguments, ContextPtr context_)
+mysqlxx::SSLParams StorageMySQL::extractSSLParamsFromArguments(ASTs & arguments, ContextPtr context_, bool store_values)
 {
     /// The TLS credentials may follow the positional arguments as `key = value` pairs. Only the
     /// contents are accepted there: a path is taken from the server configuration file alone, for the
@@ -450,7 +450,7 @@ mysqlxx::SSLParams StorageMySQL::extractSSLParamsFromArguments(ASTs & arguments,
     size_t num_positional_arguments = arguments.size();
     while (num_positional_arguments > 0)
     {
-        const auto * function = arguments[num_positional_arguments - 1]->as<ASTFunction>();
+        auto * function = arguments[num_positional_arguments - 1]->as<ASTFunction>();
         if (!function || function->name != "equals" || !function->arguments || function->arguments->children.size() != 2)
             break;
 
@@ -476,9 +476,12 @@ mysqlxx::SSLParams StorageMySQL::extractSSLParamsFromArguments(ASTs & arguments,
         if (!is_sql_key)
             break;
 
-        auto value = evaluateConstantExpressionOrIdentifierAsLiteral(function->arguments->children[1], context_);
+        auto & value_ast = function->arguments->children[1];
+        auto value = evaluateConstantExpressionOrIdentifierAsLiteral(value_ast, context_);
         if (!values.emplace(key, checkAndGetLiteralArgument<String>(value, key)).second)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Argument `{}` is specified more than once", key);
+        if (store_values && !value_ast->as<ASTLiteral>() && !value_ast->as<ASTIdentifier>())
+            value_ast = value;
 
         --num_positional_arguments;
     }
@@ -564,7 +567,8 @@ StorageMySQL::Configuration StorageMySQL::processNamedCollectionResult(
 
 StorageMySQL::Configuration StorageMySQL::getConfiguration(
     ASTs engine_args, ContextPtr context_, MySQLSettings & storage_settings,
-    const RemoteDescriptionCaller & caller, const StorageID * table_id, const ASTSetQuery * settings)
+    const RemoteDescriptionCaller & caller, const StorageID * table_id, const ASTSetQuery * settings,
+    ASTs * definition_args)
 {
     StorageMySQL::Configuration configuration;
     if (auto named_collection = tryGetNamedCollectionWithOverrides(
@@ -574,7 +578,7 @@ StorageMySQL::Configuration StorageMySQL::getConfiguration(
     }
     else
     {
-        configuration.ssl_params = extractSSLParamsFromArguments(engine_args, context_);
+        configuration.ssl_params = extractSSLParamsFromArguments(engine_args, context_, /*store_values=*/ definition_args != nullptr);
 
         if (engine_args.size() < 5 || engine_args.size() > 7)
             throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH, "Storage MySQL requires 5-7 parameters: "
@@ -591,7 +595,11 @@ StorageMySQL::Configuration StorageMySQL::getConfiguration(
             if (i == 2 && maybe_query)
                 continue;
             engine_args[i] = evaluateConstantExpressionOrIdentifierAsLiteral(engine_args[i], context_);
+            if (definition_args && !(*definition_args)[i]->as<ASTLiteral>() && !(*definition_args)[i]->as<ASTIdentifier>())
+                (*definition_args)[i] = engine_args[i];
         }
+        if (definition_args && maybe_query)
+            storeQueryFunctionArgument((*definition_args)[2], *maybe_query);
 
         configuration.addresses_expr = checkAndGetLiteralArgument<String>(engine_args[0], "host:port");
         size_t max_addresses = context_->getSettingsRef()[Setting::glob_expansion_max_elements];
@@ -648,7 +656,7 @@ void registerStorageMySQL(StorageFactory & factory)
         MySQLSettings mysql_settings; /// TODO: move some arguments from the arguments to the SETTINGS.
         auto configuration = StorageMySQL::getConfiguration(
             args.engine_args, args.getLocalContext(), mysql_settings, globCaller("Table engine 'MySQL'"),
-            &args.table_id, args.storage_def->settings);
+            &args.table_id, args.storage_def->settings, isNewTableDefinition(args) ? &args.engine_args : nullptr);
 
         /// Bridge the query-context value of `mysql_datatypes_support_level` into the engine settings
         /// (and freeze it into the table definition) so that it is honored during schema inference,

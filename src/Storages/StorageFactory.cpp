@@ -70,6 +70,13 @@ bool isReplayedTableDefinition(
 }
 
 
+bool isNewTableDefinition(const StorageFactory::Arguments & args)
+{
+    return !isLoadingFromExistingMetadata(args.mode) && !args.query.attach_short_syntax
+        && !args.getLocalContext()->isRecoveryFromStoredMetadata() && !args.is_restore_from_backup;
+}
+
+
 void validateColumnsAgainstVirtuals(
     const ColumnsDescription & columns, const VirtualColumnsDescription & virtuals, bool reject_reserved_names, const String & engine_name)
 {
