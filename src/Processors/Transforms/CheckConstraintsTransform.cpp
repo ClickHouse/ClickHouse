@@ -12,6 +12,7 @@
 #include <Storages/VirtualColumnUtils.h>
 #include <Storages/ConstraintsDescription.h>
 #include <Functions/IFunction.h>
+#include <Interpreters/Context.h>
 #include <Interpreters/ExpressionActions.h>
 
 
@@ -24,6 +25,19 @@ namespace ErrorCodes
     extern const int UNSUPPORTED_METHOD;
 }
 
+namespace
+{
+
+/// `rewrite_in_to_join` would turn `IN (SELECT ...)` into a correlated subquery, which the actions cannot execute.
+ContextMutablePtr makeConstraintsContext(const ContextPtr & context)
+{
+    auto copy = Context::createCopy(context);
+    copy->setSetting("rewrite_in_to_join", false);
+    return copy;
+}
+
+}
+
 CheckConstraintsTransform::CheckConstraintsTransform(
     const StorageID & table_id_,
     SharedHeader header,
@@ -32,8 +46,9 @@ CheckConstraintsTransform::CheckConstraintsTransform(
     : ExceptionKeepingTransform(header, header)
     , table_id(table_id_)
     , constraints_to_check(constraints_.filterConstraints(ConstraintsDescription::ConstraintType::CHECK))
-    , context(context_)
-    , expressions(constraints_.getExpressions(context_, header->getNamesAndTypesList(), table_id_))
+    /// The functions of the actions may refer to the context, so the copy lives as long as the actions.
+    , context(makeConstraintsContext(context_))
+    , expressions(constraints_.getExpressions(context, header->getNamesAndTypesList(), table_id_))
 {
 }
 
