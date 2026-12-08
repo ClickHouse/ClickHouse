@@ -1,3 +1,4 @@
+#include <base/pathToString.h>
 #include <Common/Scheduler/Workload/createWorkloadEntityStorage.h>
 #include <Common/Scheduler/Workload/WorkloadEntityDiskStorage.h>
 #include <Common/Scheduler/Workload/WorkloadEntityKeeperStorage.h>
@@ -43,7 +44,7 @@ std::unique_ptr<IWorkloadEntityStorage> createPersistedWorkloadEntityStorage(con
     }
     else
     {
-        String default_path = std::filesystem::path{global_context->getPath()} / "workload" / "";
+        String default_path = pathToGenericString(pathFromString(global_context->getPath()) / "workload" / "");
         String path = config.getString(disk_path_key, default_path);
         return std::make_unique<WorkloadEntityDiskStorage>(global_context, path, std::move(config_storage));
     }
