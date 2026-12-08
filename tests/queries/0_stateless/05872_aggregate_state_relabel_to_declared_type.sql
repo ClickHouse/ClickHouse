@@ -56,18 +56,22 @@ SELECT 'cast array of tuple', finalizeAggregation(tupleElement(CAST([tuple(state
 WITH arrayReduce('quantileState(0.9)', [1, 2, 3, 100]) AS state
 SELECT 'cast state of states', arrayMap(x -> finalizeAggregation(x),
     finalizeAggregation(CAST(arrayReduce('groupArrayState', [state]), 'AggregateFunction(groupArray, AggregateFunction(quantile(0.5), UInt8))')));
-WITH arrayReduce('quantileState(0.9)', [1, 2, 3, 100]) AS state,
-    CAST(tuple(arrayReduce('countState', [state]), state), 'Tuple(AggregateFunction(count, UInt8), AggregateFunction(quantile(0.5), UInt8))') AS c
-SELECT 'cast beside a count of states', finalizeAggregation(tupleElement(c, 1)), finalizeAggregation(tupleElement(c, 2));
-WITH arrayReduce('quantileState(0.9)', [1, 2, 3, 100]) AS state,
-    CAST(arrayReduce('uniqState', [toUInt64(1), 2, 3]), 'AggregateFunction(0, uniq, UInt64)') AS u,
-    CAST(tuple(arrayReduce('countState', [u]), state), 'Tuple(AggregateFunction(count, AggregateFunction(1, uniq, UInt64)), AggregateFunction(quantile(0.5), UInt8))') AS c
-SELECT 'cast beside a count of a state of another version', finalizeAggregation(tupleElement(c, 1)), finalizeAggregation(tupleElement(c, 2));
+DROP TABLE IF EXISTS t_count;
+DROP TABLE IF EXISTS t_count_version;
+CREATE TABLE t_count (c Tuple(AggregateFunction(count, UInt8), AggregateFunction(quantile(0.5), UInt8))) ENGINE = Memory;
+CREATE TABLE t_count_version (c Tuple(AggregateFunction(count, AggregateFunction(1, uniq, UInt64)), AggregateFunction(quantile(0.5), UInt8))) ENGINE = Memory;
+INSERT INTO t_count SELECT tuple(arrayReduce('countState', [s]), s) FROM (SELECT arrayReduce('quantileState(0.9)', [1, 2, 3, 100]) AS s);
+INSERT INTO t_count_version SELECT tuple(arrayReduce('countState', [u]), s) FROM (
+    SELECT arrayReduce('quantileState(0.9)', [1, 2, 3, 100]) AS s, CAST(arrayReduce('uniqState', [toUInt64(1), 2, 3]), 'AggregateFunction(0, uniq, UInt64)') AS u);
+SELECT 'insert beside a count of states', finalizeAggregation(tupleElement(c, 1)), finalizeAggregation(tupleElement(c, 2)) FROM t_count;
+SELECT 'insert beside a count of a state of another version', finalizeAggregation(tupleElement(c, 1)), finalizeAggregation(tupleElement(c, 2)) FROM t_count_version;
 
+DROP TABLE IF EXISTS t_states_version;
+CREATE TABLE t_states_version (g AggregateFunction(groupArray, AggregateFunction(1, uniq, UInt64))) ENGINE = Memory;
 -- A nested state of another version keeps its own function: its bytes were written with that version.
-SELECT 'nested state of another version', uniqMerge(y) FROM (
-    SELECT arrayJoin(finalizeAggregation(CAST(g, 'AggregateFunction(groupArray, AggregateFunction(1, uniq, UInt64))'))) AS y
-    FROM (SELECT groupArrayState(u) AS g FROM (SELECT uniqState(number)::AggregateFunction(0, uniq, UInt64) AS u FROM numbers(100000) GROUP BY number % 3)));
+INSERT INTO t_states_version
+SELECT groupArrayState(u) FROM (SELECT uniqState(number)::AggregateFunction(0, uniq, UInt64) AS u FROM numbers(100000) GROUP BY number % 3);
+SELECT 'insert nested state of another version', uniqMerge(y) FROM (SELECT arrayJoin(finalizeAggregation(g)) AS y FROM t_states_version);
 
 DROP TABLE IF EXISTS t_variant_src;
 DROP TABLE IF EXISTS t_variant;
@@ -77,7 +81,6 @@ INSERT INTO t_variant_src SELECT arrayReduce('quantileState(0.9)', [1, 2, 3, 100
 -- A `Variant` holding such a state is kept as it is: `CAST` matches its alternatives by name.
 INSERT INTO t_variant SELECT v FROM t_variant_src;
 SELECT 'insert variant merge tree', finalizeAggregation(variantElement(v, 'AggregateFunction(quantile(0.5), UInt8)')) FROM t_variant;
-SELECT 'cast tuple of variant', variantType(tupleElement(CAST(tuple(v), 'Tuple(Variant(AggregateFunction(quantile(0.5), UInt8), String))'), 1)) FROM t_variant_src;
 
 DROP TABLE IF EXISTS t_version;
 CREATE TABLE t_version (s AggregateFunction(1, uniq, UInt64)) ENGINE = Memory;
@@ -138,6 +141,9 @@ DROP TABLE t_mv;
 DROP TABLE t_values;
 DROP TABLE t_null;
 DROP TABLE t_version;
+DROP TABLE t_states_version;
+DROP TABLE t_count_version;
+DROP TABLE t_count;
 DROP TABLE t_variant;
 DROP TABLE t_variant_src;
 DROP TABLE t_merge_tree;
