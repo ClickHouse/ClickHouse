@@ -298,8 +298,10 @@ IProcessor::Status MergeTreeInOrderSliceRouter::prepare(const UpdatedInputPorts 
     /// Read-ahead only on the merge's demand, a lane asked for anew or waited for: a merge that stops
     /// after the chunk it just took (a LIMIT) must not trigger reads it never needs.
     const bool read_ahead = merge_asked || num_blocked_lanes > 0;
-    const size_t budget = std::min(max_marks_in_flight, 4 * consumed_marks + 16 * empty_marks);
+    const size_t evidence_marks = 4 * consumed_marks + 16 * empty_marks;
+    const size_t budget = std::min(max_marks_in_flight, evidence_marks);
     demand.read_ahead_marks = read_ahead && budget > marks_in_flight ? budget - marks_in_flight : 0;
+    demand.read_ahead_at_limit = evidence_marks >= max_marks_in_flight;
     demand.spans_lanes = spans_lanes;
 
     parked_sources.clear();

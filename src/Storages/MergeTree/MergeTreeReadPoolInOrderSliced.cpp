@@ -11,6 +11,7 @@ namespace DB
 
 namespace Setting
 {
+    extern const SettingsUInt64 min_compress_block_size;
     extern const SettingsUInt64 read_in_order_max_bytes_to_prefetch;
 }
 
@@ -180,6 +181,7 @@ MergeTreeReadPoolInOrderSliced::MergeTreeReadPoolInOrderSliced(
     , num_lanes(parts_ranges.size())
     , max_slice_marks_per_lane(calculateMaxSliceMarks(context_->getSettingsRef()[Setting::read_in_order_max_bytes_to_prefetch]))
     , max_slice_marks(max_slice_marks_per_lane.empty() ? 1 : *std::ranges::max_element(max_slice_marks_per_lane))
+    , min_slice_bytes_to_share(context_->getSettingsRef()[Setting::min_compress_block_size])
     , primary_key_header(primary_key_header_)
     , sorting_key_reverse_flags(std::move(sorting_key_reverse_flags_))
     , reverse(read_in_reverse_order_)
@@ -243,22 +245,42 @@ Block MergeTreeReadPoolInOrderSliced::keyAtMark(size_t lane, size_t mark) const
 size_t MergeTreeReadPoolInOrderSliced::nextSliceMarks(size_t lane) const
 {
     const auto & lane_state = lanes[lane];
+    const size_t max_marks = max_slice_marks_per_lane[lane];
+    size_t marks = max_marks;
     /// The ramp protects a query that is answered by the first granules of a lane. When the merge has gone
     /// through a whole lane and asked for more, a lane that starts now is read in full slices: a ramp for
     /// every lane would turn each small part into several tasks.
-    const bool full_slices = lane_state.full_slices || (lane_state.slices_cut == 0 && spans_lanes);
-    const size_t ramp = full_slices ? max_slice_marks_per_lane[lane] : size_t(1) << std::min<size_t>(lane_state.slices_cut, 16);
-    return std::min({max_slice_marks_per_lane[lane], ramp, lane_state.unread.getNumberOfMarks()});
+    if (!lane_state.full_slices && !(lane_state.slices_cut == 0 && spans_lanes))
+    {
+        const size_t step = size_t(1) << std::min<size_t>(lane_state.slices_cut, 16);
+        if (!is_part_on_remote_disk[lane])
+        {
+            marks = std::min(max_marks, step);
+        }
+        else if (lane_state.ramp_marks < max_marks)
+        {
+            /// On a remote disk the ramp ends where the first full slice ends, so that the requests opened
+            /// for that slice cover the whole ramp (see getTask). The last step takes what is left.
+            const size_t rest = max_marks - lane_state.ramp_marks;
+            marks = rest < step + step / 2 ? rest : step;
+        }
+    }
+    return std::min(marks, lane_state.unread.getNumberOfMarks());
 }
 
 bool MergeTreeReadPoolInOrderSliced::canShare(size_t lane, const Demand & demand) const
 {
     if (!demand.lane_in_flight[lane] || !is_part_on_remote_disk[lane])
         return true;
-    /// On remote storage a slice read by another source is a request per column. The slices of the ramp
-    /// are read one after another on one request (see getTask), so a query answered within the ramp costs
-    /// the requests of a read in one stream. A full slice, or the rest of the lane, is worth a request.
-    return nextSliceMarks(lane) >= std::min(max_slice_marks_per_lane[lane], lanes[lane].unread.getNumberOfMarks());
+    /// On remote storage a slice read by another source is a request per column.
+    /// While the read-ahead budget is below its limit, the query may be answered by the first rows of the
+    /// lane. One source reads the ramp, in a forward read on the requests opened for it (see getTask), so
+    /// such a query costs the requests of a read in one stream.
+    if (lanes[lane].in_ramp && !demand.read_ahead_at_limit)
+        return false;
+    /// A lane whose full slices read less than a compressed block is not worth a request per slice: the
+    /// source reading the lane gets the next slice for nothing from the block it has already fetched.
+    return read_marks == 0 || read_bytes / read_marks * max_slice_marks_per_lane[lane] >= min_slice_bytes_to_share;
 }
 
 void MergeTreeReadPoolInOrderSliced::enqueueLane(size_t lane)
@@ -308,8 +330,13 @@ MergeTreeReadPoolInOrderSliced::Cut MergeTreeReadPoolInOrderSliced::cutSlice(siz
     if (lane_state.unread.empty())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Lane {} has no marks left", lane);
 
+    const size_t marks = nextSliceMarks(lane);
+    lane_state.in_ramp = marks < std::min(max_slice_marks_per_lane[lane], lane_state.unread.getNumberOfMarks());
+    if (lane_state.in_ramp)
+        lane_state.ramp_marks += marks;
+
     dequeueLane(lane);
-    MarkRanges ranges = cutMarks(lane_state.unread, nextSliceMarks(lane), reverse);
+    MarkRanges ranges = cutMarks(lane_state.unread, marks, reverse);
     enqueueLane(lane);
 
     Cut cut{
@@ -400,6 +427,20 @@ MergeTreeReadTaskPtr MergeTreeReadPoolInOrderSliced::getTask(size_t task_idx, Me
     MergeTreeReadTaskInfoPtr info;
     MarkRanges ranges;
     MergeTreeSliceTag slice;
+
+    {
+        std::lock_guard lock(mutex);
+        auto & source = sources[task_idx];
+
+        /// The task comes back read: what it cost is the evidence for canShare. A source that found
+        /// nothing hands the same task back again when it is woken up.
+        if (previous_task && source.reading && previous_task->getSlice() == source.reading)
+        {
+            source.reading.reset();
+            read_bytes += previous_task->getNumReadBytes();
+            read_marks += source.reading_marks;
+        }
+    }
 
     while (true)
     {
@@ -531,6 +572,8 @@ MergeTreeReadTaskPtr MergeTreeReadPoolInOrderSliced::getTask(size_t task_idx, Me
         }
 
         source.lane = slice.lane;
+        source.reading = slice;
+        source.reading_marks = ranges.getNumberOfMarks();
         source.readers_end_mark = reader_ranges.back().end;
     }
 

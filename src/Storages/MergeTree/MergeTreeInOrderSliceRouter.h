@@ -32,7 +32,9 @@ using ExpressionActionsPtr = std::shared_ptr<ExpressionActions>;
 /// - a read-ahead allowance in marks: budget minus marks in flight, where
 ///   budget = min(sources x full slice, 4 x consumed + 16 x empty),
 ///   consumed = marks of slices the merge took in full and then asked past,
-///   empty = marks of slices that came back without rows.
+///   empty = marks of slices that came back without rows;
+/// - whether the budget is at its limit: then the query is a long scan, and the pool stops reading the
+///   ramp of a remote lane with one source.
 /// The allowance is zero in a round where no lane asked anew or waits, so a LIMIT met by the last
 /// chunk triggers no reads.
 ///

@@ -18,10 +18,11 @@ namespace DB
 /// Every part is a lane. Slices are cut from the front of the lane's unread marks (the back in reverse
 /// order), and a slice is one MergeTreeReadTask. Lanes with unread marks are queued by the primary key at
 /// their next unread mark, so the head of the queue is the slice the merge needs next, whichever part it
-/// belongs to. The slices of a lane start with one granule and double up to `min_marks_for_concurrent_read`:
-/// the first rows of a part arrive after one granule, and a lane the merge stays on is read in large
-/// slices. A part on a remote disk pays a request per column for every slice, so its slices grow further,
-/// to the task size the other pools read such a part with (see `calculateMaxSliceMarks`).
+/// belongs to. The slices of a lane start with one granule and double up to `min_marks_for_concurrent_read`
+/// (the ramp): the first rows of a part arrive after one granule, and a lane the merge stays on is read
+/// in large slices. A part on a remote disk pays a request per column for every slice, so its slices
+/// grow further, to the task size the other pools read such a part with (see `calculateMaxSliceMarks`),
+/// and its ramp ends where the first full slice ends.
 ///
 /// The pool knows marks and keys, not rows. What the merge does with the rows is the business of
 /// MergeTreeInOrderSliceRouter, which sees the merge's demand and tells the pool what to cut (`Demand`):
@@ -29,16 +30,19 @@ namespace DB
 /// into a FIFO in the order the merge is going to need them, returns them to the router, which puts the
 /// slices of a lane back in mark order when their rows come, and names the parked sources to wake for
 /// them. Sources take the slices in `getTask`, read them, and tag every chunk with the slice
-/// (MergeTreeSliceInfo).
+/// (MergeTreeSliceInfo). A source hands the task it read back with its next `getTask`: that is how the
+/// pool learns that a slice is read and what it cost.
 ///
 /// Several sources read one lane at a time: that is the parallelism within a part the pool exists for.
-/// A part on a remote disk is the exception while its slices are still small. There a slice read by
-/// another source is a request per column, so one source reads the slices of the ramp, slice after
-/// slice, on requests opened for a full slice (see `getTask`): a query answered within the ramp costs the
-/// requests of a read in one stream. For that, readers follow the lane, not the source: `getTask` prefers
-/// a queued slice of the lane the source read last, and `schedule` wakes the parked source that holds a
-/// lane's readers. Readers are created for the marks of one slice, like the readers of the other pools
-/// are created for one task, so their buffers are sized by the slice.
+/// On a remote disk a slice read by another source is a request per column, so there are two exceptions
+/// (see `canShare`). One source reads the ramp of a lane, on requests opened for the whole ramp, while
+/// the read-ahead budget is below its limit: a query answered within the ramp costs the requests of a
+/// read in one stream. And one source reads a lane whose slices read less than a compressed block: a
+/// filter may drop every row at its first, cheap column and never read the rest. For that, readers
+/// follow the lane, not the source: `getTask` prefers a queued slice of the lane the source read last,
+/// and `schedule` wakes the parked source that holds a lane's readers. Readers are created for the marks
+/// of one slice, like the readers of the other pools are created for one task, so their buffers are
+/// sized by the slice.
 class MergeTreeReadPoolInOrderSliced : public MergeTreeReadPoolBase
 {
 public:
@@ -90,6 +94,8 @@ public:
         std::vector<bool> lane_in_flight;
         /// Marks to cut beyond that, in the order the merge is going to need them.
         size_t read_ahead_marks = 0;
+        /// The read-ahead budget is at its limit: the evidence says that the query is a long scan.
+        bool read_ahead_at_limit = false;
         /// The merge went through a lane to its end, so the query is not answered within the lanes it
         /// started on: lanes it has not started are read ahead too.
         bool spans_lanes = false;
@@ -159,6 +165,9 @@ private:
         size_t slices_cut = 0;
         /// The lane was started after the query was known to span lanes, so its slices are full from the first one.
         bool full_slices = false;
+        /// The ramp made the last slice cut smaller than a full slice, and the marks it cut so far.
+        bool in_ramp = false;
+        size_t ramp_marks = 0;
         /// The ranges refiner was applied to the whole lane, or a source is applying it right now: its slices
         /// in the FIFO wait for the result, so that every mark is refined once.
         bool refined = false;
@@ -195,6 +204,10 @@ private:
     {
         /// The lane of the last task the source got, i.e. the lane its current readers belong to.
         std::optional<size_t> lane;
+        /// The slice the source is reading, until it hands the task back with its next getTask, and its
+        /// marks as read: what a slice costs, for canShare.
+        std::optional<MergeTreeSliceTag> reading;
+        size_t reading_marks = 0;
         /// The mark the requests of the source's readers are opened up to.
         size_t readers_end_mark = 0;
     };
@@ -227,6 +240,8 @@ private:
     const size_t num_lanes;
     const VectorWithMemoryTracking<size_t> max_slice_marks_per_lane;
     const size_t max_slice_marks;
+    /// Bytes a full slice reads below which the slices of a lane are not worth a request each.
+    const size_t min_slice_bytes_to_share;
     const Block primary_key_header;
     /// Per column of the primary key: whether the sorting key orders it in descending order.
     const std::vector<bool> sorting_key_reverse_flags;
@@ -243,6 +258,9 @@ private:
     std::deque<QueuedSlice> fifo TSA_GUARDED_BY(mutex);
     std::vector<SliceRefinement> refined_slices TSA_GUARDED_BY(mutex);
     std::vector<Source> sources TSA_GUARDED_BY(mutex);
+    /// Bytes the slices read so far cost and their marks: what a mark costs to read in this query, see canShare.
+    size_t read_bytes TSA_GUARDED_BY(mutex) = 0;
+    size_t read_marks TSA_GUARDED_BY(mutex) = 0;
     bool finished TSA_GUARDED_BY(mutex) = false;
     /// The last Demand::spans_lanes.
     bool spans_lanes TSA_GUARDED_BY(mutex) = false;
