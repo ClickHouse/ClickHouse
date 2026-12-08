@@ -59,7 +59,7 @@ struct FuseCandidate
     size_t segment_length = 0;
     size_t segment_count = 0;
     size_t array_size = 0;
-    std::vector<UInt8> bytes;
+    VectorWithMemoryTracking<UInt8> bytes;
     bool ok = false;
 };
 
@@ -221,7 +221,7 @@ bool BinaryFuseFilter::buildFromHashesImpl(const HashSet<UInt64> & hashes)
         return true;
     }
 
-    std::vector<UInt64> keys;
+    VectorWithMemoryTracking<UInt64> keys;
     keys.reserve(hashes.size());
     for (const auto & cell : hashes)
         keys.push_back(cell.getKey());
@@ -491,7 +491,7 @@ size_t BinaryFuseFilter::memoryUsageBytes() const
     return sizeof(BinaryFuseFilter) + small_hashes.capacity() * sizeof(UInt64) + packed_fingerprints.capacity();
 }
 
-bool BinaryFuseFilter::tryBuildFuse3(const std::vector<UInt64> & keys, UInt64 seed_candidate)
+bool BinaryFuseFilter::tryBuildFuse3(const VectorWithMemoryTracking<UInt64> & keys, UInt64 seed_candidate)
 {
     seed = seed_candidate;
     arity = 3;
@@ -515,11 +515,11 @@ bool BinaryFuseFilter::tryBuildFuse3(const std::vector<UInt64> & keys, UInt64 se
         return false;
     packed_fingerprints.assign(payload_bytes, 0);
 
-    std::vector<UInt32> count(array_size, 0);
-    std::vector<UInt64> xormask(array_size, 0);
-    std::vector<size_t> queue;
+    VectorWithMemoryTracking<UInt32> count(array_size, 0);
+    VectorWithMemoryTracking<UInt64> xormask(array_size, 0);
+    VectorWithMemoryTracking<size_t> queue;
     queue.reserve(array_size);
-    std::vector<PeelEntry> stack;
+    VectorWithMemoryTracking<PeelEntry> stack;
     stack.reserve(keys.size());
 
     for (UInt64 key : keys)
@@ -574,7 +574,7 @@ bool BinaryFuseFilter::tryBuildFuse3(const std::vector<UInt64> & keys, UInt64 se
     return true;
 }
 
-bool BinaryFuseFilter::tryBuildFuse4(const std::vector<UInt64> & keys, UInt64 seed_candidate)
+bool BinaryFuseFilter::tryBuildFuse4(const VectorWithMemoryTracking<UInt64> & keys, UInt64 seed_candidate)
 {
     seed = seed_candidate;
     arity = 4;
@@ -598,11 +598,11 @@ bool BinaryFuseFilter::tryBuildFuse4(const std::vector<UInt64> & keys, UInt64 se
         return false;
     packed_fingerprints.assign(payload_bytes, 0);
 
-    std::vector<UInt32> count(array_size, 0);
-    std::vector<UInt64> xormask(array_size, 0);
-    std::vector<size_t> queue;
+    VectorWithMemoryTracking<UInt32> count(array_size, 0);
+    VectorWithMemoryTracking<UInt64> xormask(array_size, 0);
+    VectorWithMemoryTracking<size_t> queue;
     queue.reserve(array_size);
-    std::vector<PeelEntry> stack;
+    VectorWithMemoryTracking<PeelEntry> stack;
     stack.reserve(keys.size());
 
     for (UInt64 key : keys)

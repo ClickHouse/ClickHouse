@@ -2,9 +2,9 @@
 
 #include <base/types.h>
 #include <Common/HashTable/HashSet.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 #include <memory>
-#include <vector>
 
 
 namespace DB
@@ -45,7 +45,7 @@ public:
     [[nodiscard]] size_t memoryUsageBytes() const;
 
 private:
-    CuckooFilter(size_t fingerprint_bits_, UInt64 seed_, size_t num_buckets_, std::vector<uint8_t> slot_data_);
+    CuckooFilter(size_t fingerprint_bits_, UInt64 seed_, size_t num_buckets_, VectorWithMemoryTracking<uint8_t> slot_data_);
 
     static size_t bucketCountForDistinctKeys(size_t distinct_keys, double load_factor);
 
@@ -71,7 +71,7 @@ private:
     size_t num_buckets = 0;
     size_t bucket_mask = 0;
     /// Bitpacked slots, each slot occupies exactly `f_bits` bits. 0 = empty slot.
-    std::vector<uint8_t> slot_data;
+    VectorWithMemoryTracking<uint8_t> slot_data;
 };
 
 using CuckooFilterPtr = std::shared_ptr<CuckooFilter>;

@@ -76,7 +76,7 @@ size_t CuckooFilter::bucketCountForDistinctKeys(size_t distinct_keys, double loa
     return std::max<size_t>(power, 1);
 }
 
-CuckooFilter::CuckooFilter(size_t fingerprint_bits_, UInt64 seed_, size_t num_buckets_, std::vector<uint8_t> slot_data_)
+CuckooFilter::CuckooFilter(size_t fingerprint_bits_, UInt64 seed_, size_t num_buckets_, VectorWithMemoryTracking<uint8_t> slot_data_)
     : f_bits(fingerprint_bits_)
     , seed(seed_)
     , num_buckets(num_buckets_)

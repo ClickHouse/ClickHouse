@@ -2,9 +2,9 @@
 
 #include <base/types.h>
 #include <Common/HashTable/HashSet.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 #include <memory>
-#include <vector>
 
 
 namespace DB
@@ -52,8 +52,8 @@ private:
     BinaryFuseFilter(size_t fingerprint_bits_, UInt64 seed_);
 
     bool buildFromHashesImpl(const HashSet<UInt64> & hashes);
-    bool tryBuildFuse3(const std::vector<UInt64> & keys, UInt64 seed_candidate);
-    bool tryBuildFuse4(const std::vector<UInt64> & keys, UInt64 seed_candidate);
+    bool tryBuildFuse3(const VectorWithMemoryTracking<UInt64> & keys, UInt64 seed_candidate);
+    bool tryBuildFuse4(const VectorWithMemoryTracking<UInt64> & keys, UInt64 seed_candidate);
     [[nodiscard]] UInt64 mixKey(UInt64 item_hash) const;
     [[nodiscard]] UInt32 fingerprintFromKey(UInt64 item_hash) const;
     [[nodiscard]] size_t bytesPerFingerprint() const;
@@ -70,12 +70,12 @@ private:
     UInt8 arity = 3;
 
     UInt64 single_hash = 0;
-    std::vector<UInt64> small_hashes;
+    VectorWithMemoryTracking<UInt64> small_hashes;
 
     size_t segment_length = 0;
     size_t segment_count = 0;
     size_t array_size = 0;
-    std::vector<UInt8> packed_fingerprints;
+    VectorWithMemoryTracking<UInt8> packed_fingerprints;
 };
 
 using BinaryFuseFilterPtr = std::shared_ptr<BinaryFuseFilter>;
