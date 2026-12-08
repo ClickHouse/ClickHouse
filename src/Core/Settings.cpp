@@ -2326,7 +2326,9 @@ Possible values:
     DECLARE(Bool, optimize_use_materialized_columns_in_primary_key, false, R"(
 Analyze a primary key column that is a `MATERIALIZED` column as its expression, as if the expression were written in `ORDER BY`. A condition on the expression, or on the columns it reads, can then use the primary key. For example, `WHERE length(name) < 5` can use `name_len UInt64 MATERIALIZED length(name)` in `ORDER BY (name_len, name)`, and `WHERE ts >= ...` can use `d Date MATERIALIZED toDate(ts)` in `ORDER BY (d, uid)`.
 
-A key column is analyzed as its expression only if the expression reads only stored columns (not their subcolumns), calls only deterministic functions and returns exactly the column's type. The sampling key column is not replaced.
+A key column is analyzed as its expression only if the expression reads stored columns and only them (not their subcolumns), calls only deterministic functions and returns exactly the column's type. The sampling key column is not replaced.
+
+The expressions are analyzed as when a read fills a column from its default: with the settings of the server's default profile and experimental features enabled. A read with this setting fails if these settings disable a function that such an expression calls, for example `allow_ai_functions = 0`.
 
 Merges change the columns that the expression reads in these cases, so the setting has no effect on them:
 

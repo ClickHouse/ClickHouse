@@ -3705,7 +3705,7 @@ struct PrimaryKeyWithMaterializedExpressions
     NameSet columns;
 };
 
-std::optional<PrimaryKeyWithMaterializedExpressions> substituteMaterializedColumnsInPrimaryKey(
+std::shared_ptr<const PrimaryKeyWithMaterializedExpressions> substituteMaterializedColumnsInPrimaryKey(
     const StorageMetadataPtr & metadata_snapshot, const MergeTreeData & data, const ContextPtr & query_context)
 {
     const auto & primary_key = metadata_snapshot->getPrimaryKey();
@@ -3768,7 +3768,9 @@ std::optional<PrimaryKeyWithMaterializedExpressions> substituteMaterializedColum
         RequiredSourceColumnsVisitor::Data sources;
         auto expression_copy = expression->clone();
         RequiredSourceColumnsVisitor(sources).visit(expression_copy);
-        if (!std::ranges::all_of(sources.requiredColumns(), [&](const String & source) { return columns.tryGetPhysical(source).has_value(); }))
+        /// An expression that reads no column cannot serve a condition.
+        if (sources.requiredColumns().empty()
+            || !std::ranges::all_of(sources.requiredColumns(), [&](const String & source) { return columns.tryGetPhysical(source).has_value(); }))
             return true;
 
         if (callsNonDeterministicFunction(*expression, defaults_context))
@@ -3822,10 +3824,11 @@ std::optional<PrimaryKeyWithMaterializedExpressions> substituteMaterializedColum
             return {};
 
     key.reverse_flags = primary_key.reverse_flags;
-    PrimaryKeyWithMaterializedExpressions result{defaults_context, key, {}};
+    NameSet replaced;
     for (size_t i : positions)
-        result.columns.insert(primary_key.column_names[i]);
-    return result;
+        replaced.insert(primary_key.column_names[i]);
+    /// Made from copies, so that `defaults_context` outlives `key` if copying `key` throws.
+    return std::make_shared<const PrimaryKeyWithMaterializedExpressions>(defaults_context, key, std::move(replaced));
 }
 
 }
@@ -3840,8 +3843,7 @@ ConditionTemplate<KeyCondition>::Ptr ReadFromMergeTree::buildPrimaryKeyCondition
 {
     std::shared_ptr<const PrimaryKeyWithMaterializedExpressions> substituted;
     if (filter.dag && filter.dag->dag && query_context->getSettingsRef()[Setting::optimize_use_materialized_columns_in_primary_key])
-        if (auto key = substituteMaterializedColumnsInPrimaryKey(metadata_snapshot, data, query_context))
-            substituted = std::make_shared<const PrimaryKeyWithMaterializedExpressions>(*key);
+        substituted = substituteMaterializedColumnsInPrimaryKey(metadata_snapshot, data, query_context);
     uses_materialized_expressions = substituted != nullptr;
     if (substituted)
         materialized_expressions_required_columns = substituted->key.expression->getRequiredColumns();

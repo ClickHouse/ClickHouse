@@ -162,6 +162,15 @@ SET allow_introspection_functions = 0;
 SELECT extract(explain, 'Condition: .*') FROM (EXPLAIN indexes = 1 SELECT name FROM t_mat_pk_demangle WHERE length(name) < 5) WHERE explain LIKE '%Condition:%';
 SELECT name FROM t_mat_pk_demangle WHERE length(name) < 5;
 
+-- A key column whose expression reads no column is not replaced, so its functions, disabled in the server's default profile, are not made.
+DROP TABLE IF EXISTS t_mat_pk_no_source;
+SET allow_get_client_http_header = 1;
+CREATE TABLE t_mat_pk_no_source (h String MATERIALIZED getClientHTTPHeader('X'), name String, name_len UInt64 MATERIALIZED length(name)) ENGINE = MergeTree ORDER BY (name_len, h) SETTINGS index_granularity = 1;
+INSERT INTO t_mat_pk_no_source (name) VALUES ('John'), ('Ksenia');
+SET allow_get_client_http_header = 0;
+SELECT extract(explain, 'Condition: .*') FROM (EXPLAIN indexes = 1 SELECT name FROM t_mat_pk_no_source WHERE length(name) < 5) WHERE explain LIKE '%Condition:%';
+SELECT name FROM t_mat_pk_no_source WHERE length(name) < 5;
+
 -- Distributed index analysis sends the condition on the source column to the replicas.
 DROP TABLE IF EXISTS t_mat_pk_dia;
 CREATE TABLE t_mat_pk_dia (ts DateTime('UTC'), m DateTime('UTC') MATERIALIZED toStartOfMinute(ts), v UInt64) ENGINE = MergeTree ORDER BY m SETTINGS index_granularity = 1, distributed_index_analysis_min_parts_to_activate = 0, distributed_index_analysis_min_indexes_bytes_to_activate = 0, auto_statistics_types = '';
@@ -202,4 +211,5 @@ DROP TABLE t_mat_pk_gated;
 DROP TABLE t_mat_pk_lambda;
 DROP TABLE t_mat_pk_ai;
 DROP TABLE t_mat_pk_demangle;
+DROP TABLE t_mat_pk_no_source;
 DROP TABLE t_mat_pk_dia;
