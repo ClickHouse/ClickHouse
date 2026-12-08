@@ -1411,7 +1411,15 @@ void HashJoin::shrinkStoredBlock(StoredBlock & stored_block)
     try
     {
         for (auto & column : stored_block.columns)
-            column = column->cloneResized(column->size());
+        {
+            /// The null map is kept: a `RIGHT` or `FULL` join may hold it for its rows with a `NULL` key, and the spill budget
+            /// counts such a map only in the block, see `isStoredNullMap`. A copy would leave the old map outside the budget.
+            if (const auto * nullable = typeid_cast<const ColumnNullable *>(column.get()))
+                column = ColumnNullable::create(
+                    ColumnPtr(nullable->getNestedColumn().cloneResized(column->size())), nullable->getNullMapColumnPtr());
+            else
+                column = column->cloneResized(column->size());
+        }
 
         /// `cloneResized` replaces each column with a new object.
         /// The raw pointers in `replicated_columns` pointed at the old objects and are now dangling.
