@@ -542,6 +542,24 @@ Names IMergeTreeReader::getColumnsReadByMissingDefaults() const
     return result;
 }
 
+bool IMergeTreeReader::isReadByMissingSortingKeyDefault(const String & name) const
+{
+    const auto & graph = getDefaultExpressionsGraph();
+    if (graph.sorting_key_columns.empty())
+        return false;
+
+    auto name_in_storage = graph.getNameInStorage(name);
+    for (const auto & missing : graph.missing_in_part)
+    {
+        auto missing_in_storage = graph.getNameInStorage(missing);
+        if (graph.sorting_key_columns.contains(missing_in_storage)
+            && getDefaultInputsInStorage(graph, missing_in_storage).contains(name_in_storage))
+            return true;
+    }
+
+    return false;
+}
+
 bool IMergeTreeReader::isSortingKeyColumn(const String & name) const
 {
     const auto & graph = getDefaultExpressionsGraph();

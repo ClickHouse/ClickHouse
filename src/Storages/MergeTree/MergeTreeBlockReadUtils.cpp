@@ -163,9 +163,9 @@ bool injectRequiredColumnsRecursively(
         /// to it, instead of substituting its own default into the expression of the column that reads it.
         /// The column is not physical in this part, so this does not count as a column to read the row
         /// count from.
-        /// A column without a `DEFAULT` of its own is read too: it is patched only after the first evaluation of the
-        /// `DEFAULT` columns reading it (see `MergeTreeReadersChain::executeActionsBeforePrewhere`), so that a sort-key
-        /// column keeps the value its `DEFAULT` gave, and the other ones are evaluated again from the patched value.
+        /// A column without a `DEFAULT` of its own is read too: it is patched before the `DEFAULT` columns reading it
+        /// are evaluated, or, if a missing sort-key column reads it, after their first evaluation, so that the sort-key
+        /// column keeps the value its `DEFAULT` gave (see `MergeTreeReadersChain::executeActionsBeforePrewhere`).
         if (alter_conversions && alter_conversions->getColumnsUpdatedInPatches().contains(column_in_storage->getNameInStorage()))
             add_column(column_name);
 

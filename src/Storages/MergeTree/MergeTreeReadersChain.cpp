@@ -607,11 +607,13 @@ void MergeTreeReadersChain::executeActionsBeforePrewhere(
     const auto & result_header = range_reader.getReadSampleBlock();
 
     /// A column the part does not store and that has no `DEFAULT` of its own is filled with the default of its type by
-    /// `fillMissingColumns` above (or already in `executeSortingKeyExpressions`), but it is missing all the same: like
-    /// the columns the `DEFAULT` pass below produces, it is patched only after that pass, and the `DEFAULT` columns
-    /// reading it are evaluated again from the patched value. Patched before, it would be read by the first evaluation of
-    /// a missing sort-key column, which must keep the value its `DEFAULT` gave (see `IMergeTreeReader::getDefaultsDependingOn`).
-    /// This does not depend on whether the column is requested or only read for a `DEFAULT` expression.
+    /// `fillMissingColumns` above (or already in `executeSortingKeyExpressions`). Usually it is patched before the `DEFAULT`
+    /// pass below, like a column read from the part, so the `DEFAULT` columns reading it are evaluated once, from the patched
+    /// value. Evaluating them from the default of its type first could throw, e.g. `z DEFAULT intDiv(100, a)` with `a` updated to 5.
+    /// But if the `DEFAULT` of a missing sort-key column reads it, that column must keep the value its `DEFAULT` gave before
+    /// the patches (see `IMergeTreeReader::getDefaultsDependingOn`). Then, like the columns the `DEFAULT` pass produces,
+    /// it is patched only after that pass, and the other `DEFAULT` columns reading it are evaluated again from the patched value.
+    /// Neither depends on whether the column is requested or only read for a `DEFAULT` expression.
     NameSet columns_filled_with_type_defaults;
     std::vector<size_t> positions_filled_with_type_defaults;
     if (!patch_readers.empty())
@@ -619,7 +621,8 @@ void MergeTreeReadersChain::executeActionsBeforePrewhere(
         for (size_t pos = 0; pos < read_columns.size(); ++pos)
         {
             const auto & name = result_header.getByPosition(pos).name;
-            if (read_columns[pos] && merge_tree_reader->isMissingWithoutDefault(name))
+            if (read_columns[pos] && merge_tree_reader->isMissingWithoutDefault(name)
+                && merge_tree_reader->isReadByMissingSortingKeyDefault(name))
             {
                 columns_filled_with_type_defaults.insert(name);
                 positions_filled_with_type_defaults.push_back(pos);

@@ -111,6 +111,11 @@ public:
     /// expression of its own. Such a column is filled with the default of its type on read, by `fillMissingColumns`.
     bool isMissingWithoutDefault(const String & name) const;
 
+    /// Whether the `DEFAULT` expression of a sort-key column the part does not store reads `name`, directly or through
+    /// another `DEFAULT` column the part does not store. Such a sort-key column keeps the value its `DEFAULT` gave before
+    /// the patches, see `getDefaultsDependingOn`.
+    bool isReadByMissingSortingKeyDefault(const String & name) const;
+
     /// Whether `name`, or the column `name` is a subcolumn of, is read by the sorting key. Such a column keeps
     /// the value its `DEFAULT` gave, see `getDefaultsDependingOn`.
     bool isSortingKeyColumn(const String & name) const;
