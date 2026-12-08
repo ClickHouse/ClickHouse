@@ -384,6 +384,18 @@ ASTPtr makeCanonicalDynamicNumber(const ASTPtr & value)
     return makeASTFunction("if", std::move(is_number), std::move(number), std::move(dynamic));
 }
 
+/** `value` with its number in the form of `makeCanonicalDynamicNumber` when it is a `Dynamic`, and
+  * as it is otherwise. The type stays the same.
+  */
+ASTPtr makeValueWithCanonicalNumber(const ASTPtr & value)
+{
+    return withValue(value, [](const ASTPtr & bound)
+    {
+        auto canonical = makeASTFunction("CAST", makeCanonicalDynamicNumber(bound), makeASTFunction("toTypeName", bound->clone()));
+        return makeASTFunction("if", makeIsDynamic(bound), std::move(canonical), bound->clone());
+    });
+}
+
 /// Whether `value` is an array of `Dynamic` elements, which a wire insert infers for an array that
 /// starts with a `null`. A constant.
 ASTPtr makeIsArrayOfDynamic(const ASTPtr & value)
@@ -684,10 +696,26 @@ ASTPtr makeToDecimal(ASTPtr argument)
   */
 ASTPtr makeComparison(std::string_view name, ASTPtr left, ASTPtr right)
 {
-    if (name == "$eq")
-        return makeASTFunction("isNotDistinctFrom", std::move(left), std::move(right));
-    if (name == "$ne")
-        return makeASTFunction("isDistinctFrom", std::move(left), std::move(right));
+    if (name == "$eq" || name == "$ne")
+    {
+        /** A `Dynamic` compares values of different types by the names of the types, so the
+          * `Int64` `7` a wire insert stores in a field that starts with `null` would differ from the
+          * `UInt8` `7` of a literal. When either operand is a `Dynamic`, both are compared with
+          * their numbers in one form, see `makeCanonicalDynamicNumber`, as `$in` does.
+          */
+        const char * function = name == "$eq" ? "isNotDistinctFrom" : "isDistinctFrom";
+        return withValue(std::move(left), [&](const ASTPtr & lhs)
+        {
+            return withValue(right, [&](const ASTPtr & rhs)
+            {
+                return makeASTFunction(
+                    "if",
+                    makeASTFunction("or", makeIsDynamic(lhs), makeIsDynamic(rhs)),
+                    makeASTFunction(function, makeCanonicalDynamicNumber(lhs), makeCanonicalDynamicNumber(rhs)),
+                    makeASTFunction(function, lhs->clone(), rhs->clone()));
+            });
+        });
+    }
 
     /// The comparison, and which operand decides the result when one of them is null and whether
     /// that result is that the operand is null or is not.
@@ -2649,7 +2677,12 @@ ASTPtr parseMongoAccumulator(const rapidjson::Value & value, const MongoGroupOrd
     if (auto it = null_preserving_accumulators.find(name); it != null_preserving_accumulators.end())
     {
         const auto & [function, returns_array] = it->second;
-        auto aggregated = makeASTFunction(function, wrapIntoTuple(parseMongoAggregateExpression(member.value)));
+        auto input = parseMongoAggregateExpression(member.value);
+        /// The values of a set are distinct by value as Mongo compares numbers, also when they are
+        /// held by a `Dynamic`, see `makeCanonicalDynamicNumber`.
+        if (name == "$addToSet")
+            input = makeValueWithCanonicalNumber(input);
+        auto aggregated = makeASTFunction(function, wrapIntoTuple(std::move(input)));
         return returns_array ? unwrapArrayFromTuples(std::move(aggregated)) : unwrapFromTuple(std::move(aggregated));
     }
 

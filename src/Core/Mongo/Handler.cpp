@@ -420,7 +420,9 @@ void appendTypedValue(BSON::DocumentBuilder & document, const String & key, cons
     {
         /// An integer out of the range of a 64-bit one, see `parseQueryResult`: a float written
         /// without an exponent, such as `100000000000000000000`, or the value of a wide integer.
-        if (which.isFloat())
+        if (which.isFloat32())
+            document.addDouble(key, static_cast<double>(parseFromString<Float32>(*wide_integer)));
+        else if (which.isFloat())
             document.addDouble(key, parseFromString<Float64>(*wide_integer));
         else
             appendWideInteger(document, key, *wide_integer);
@@ -452,7 +454,13 @@ void appendTypedValue(BSON::DocumentBuilder & document, const String & key, cons
         /// A finite float arrives as the shortest JSON number that reads back as the same double,
         /// which may have no fraction, e.g. `1` or `1000000000000000100`. It stays a BSON double:
         /// it must neither turn into an integer nor be rounded to the digits of that text.
-        document.addDouble(key, value.GetDouble());
+        /// The text of a `Float32` is the shortest one that reads back as the same `Float32`, which
+        /// as a double is another number: `0.1` rather than `0.10000000149011612`. Every `Float32`
+        /// is a double exactly, so the value is read back as a `Float32` first.
+        double number = value.GetDouble();
+        if (which.isFloat32())
+            number = static_cast<double>(static_cast<Float32>(number));
+        document.addDouble(key, number);
         return;
     }
     if (which.isDecimal() && value.IsString())

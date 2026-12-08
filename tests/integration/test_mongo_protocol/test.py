@@ -1356,7 +1356,7 @@ def test_float_denormals_round_trip(started_cluster):
         password="123",
     )
     node.query(
-        "INSERT INTO db.denormals VALUES (1, nan, nan), (2, inf, inf), (3, -inf, -inf), (4, 1.5, 2.5)",
+        "INSERT INTO db.denormals VALUES (1, nan, nan), (2, inf, inf), (3, -inf, -inf), (4, 1.5, 2.5), (5, 0.1, 0.1), (6, 1e20, 1e20)",
         password="123",
     )
 
@@ -1364,11 +1364,21 @@ def test_float_denormals_round_trip(started_cluster):
     collection = client["db"]["denormals"]
 
     found = sorted((doc for doc in collection.find({})), key=lambda x: x["id"])
-    assert len(found) == 4
+    assert len(found) == 6
     assert math.isnan(found[0]["f32"]) and math.isnan(found[0]["f64"])
     assert found[1]["f32"] == math.inf and found[1]["f64"] == math.inf
     assert found[2]["f32"] == -math.inf and found[2]["f64"] == -math.inf
     assert found[3]["f32"] == 1.5 and found[3]["f64"] == 2.5
+
+    # A `Float32` reads back as its exact value, not as the double of its shortest text, so
+    # filtering by the returned value finds the document.
+    def as_float32(value):
+        return struct.unpack("f", struct.pack("f", value))[0]
+
+    assert found[4]["f32"] == as_float32(0.1) and found[4]["f64"] == 0.1
+    assert found[5]["f32"] == as_float32(1e20) and found[5]["f64"] == 1e20
+    for doc in found[4:]:
+        assert [d["id"] for d in collection.find({"f32": doc["f32"]})] == [doc["id"]]
 
     node.query("DROP TABLE db.denormals", password="123")
 

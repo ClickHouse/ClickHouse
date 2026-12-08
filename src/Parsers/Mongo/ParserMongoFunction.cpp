@@ -334,15 +334,33 @@ ASTPtr parseFieldOperator(
           * at all, nor does a boolean. A value out of the range of `Int64` - a float, a `UInt64` -
           * becomes `NULL`, which does not match either. The type is a constant (see `toTypeName`).
           */
+        const String number_type = R"(^(Nullable\(|LowCardinality\()*(U?Int\d+|B?Float\d+|Decimal\d*\(.*\))\)*$)";
         auto is_number = makeASTFunction(
-            "match",
-            makeASTFunction("toTypeName", identifier()),
-            make_intrusive<ASTLiteral>(Field(String(R"(^(Nullable\(|LowCardinality\()*(U?Int\d+|B?Float\d+|Decimal\d*\(.*\))\)*$)"))));
-        auto value = makeASTFunction(
+            "match", makeASTFunction("toTypeName", identifier()), make_intrusive<ASTLiteral>(Field(number_type)));
+        auto static_value = makeASTFunction(
             "if",
             std::move(is_number),
             makeASTFunction("accurateCastOrNull", makeASTFunction("trunc", identifier()), make_intrusive<ASTLiteral>(Field(String("Int64")))),
             make_intrusive<ASTLiteral>(Field()));
+        /** The type of a `Dynamic` - a field whose first value was `null` - is the constant
+          * `Dynamic`, while each of its values has a type of its own, so whether it is a number is
+          * known in each row (see `dynamicType`). The other values are replaced with `NULL` before
+          * `trunc`, which does not accept them. The cast to `Dynamic` is a no-op for a `Dynamic`, and
+          * makes this branch analyze for the other types too, which the condition then drops.
+          */
+        auto dynamic = [&] { return makeASTFunction("CAST", identifier(), make_intrusive<ASTLiteral>(Field(String("Dynamic")))); };
+        auto dynamic_number = makeASTFunction(
+            "if",
+            makeASTFunction("match", makeASTFunction("dynamicType", dynamic()), make_intrusive<ASTLiteral>(Field(number_type))),
+            dynamic(),
+            make_intrusive<ASTLiteral>(Field()));
+        auto dynamic_value = makeASTFunction(
+            "accurateCastOrNull", makeASTFunction("trunc", std::move(dynamic_number)), make_intrusive<ASTLiteral>(Field(String("Int64"))));
+        auto value = makeASTFunction(
+            "if",
+            makeASTFunction("startsWith", makeASTFunction("toTypeName", identifier()), make_intrusive<ASTLiteral>(Field(String("Dynamic")))),
+            std::move(dynamic_value),
+            std::move(static_value));
         /// `Int64` divided by -1 is the one quotient that does not fit, and every remainder by -1 is zero.
         if (divisor == -1)
             divisor = 1;
