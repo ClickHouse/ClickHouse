@@ -3708,13 +3708,12 @@ def main():
         )
         res = results[-1].is_ok()
 
-    # A PR run builds `amd_release` without ThinLTO, PGO and BOLT when it skips the AMD
-    # performance comparison (`configure_amd_release_thinlto` in `filter_job.py`).
-    # CI does not run this job on such a build, but a local run (`praktika run ... --pr N
-    # --sha SHA`) downloads the variant that the run at that commit built. Comparing a
-    # non-ThinLTO binary with the ThinLTO reference would report bogus changes, so
-    # refuse it, unless the run compares with its own `--reference-path` binary or opts
-    # out explicitly. This does not depend on the stages: a run resumed at any stage
+    # The AMD performance comparison must measure a ThinLTO (PGO/BOLT) `amd_release` binary.
+    # A local run (`praktika run ... --pr N --sha SHA`) can download or be pointed at a
+    # differently optimized binary. Comparing a non-ThinLTO binary with the ThinLTO
+    # reference would report bogus changes, so refuse it, unless the run compares with its
+    # own `--reference-path` binary or opts out with `--allow-non-thinlto`. This does not
+    # depend on the stages: a run resumed at any stage
     # (`--param restart`) can measure the binary that was downloaded for it. Even the
     # `report` and `check_results` stages run the changed queries again to confirm them
     # (`confirm_changes` in `compare.sh`).

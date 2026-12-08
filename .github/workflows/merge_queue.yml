@@ -153,14 +153,14 @@ jobs:
           . ./ci/tmp/praktika_setup_env.sh
           PYTHONUNBUFFERED=1 python3 -m praktika run 'Style check' --workflow "MergeQueueCI" --ci --timestamp
 
-  fast_test:
+  build_amd_release:
     runs-on: [self-hosted, arm-large]
     needs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'RmFzdCB0ZXN0') }}
-    name: "Fast test"
+    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'QnVpbGQgKGFtZF9yZWxlYXNlKQ==') }}
+    name: "Build (amd_release)"
     outputs:
       data: ${{ steps.run.outputs.DATA }}
       pipeline_status: ${{ steps.run.outputs.pipeline_status || 'undefined' }}
@@ -188,16 +188,17 @@ jobs:
         id: run
         run: |
           . ./ci/tmp/praktika_setup_env.sh
-          PYTHONUNBUFFERED=1 python3 -m praktika run 'Fast test' --workflow "MergeQueueCI" --ci --timestamp
+          PYTHONUNBUFFERED=1 python3 -m praktika run 'Build (amd_release)' --workflow "MergeQueueCI" --ci --timestamp
 
-  build_amd_binary:
-    runs-on: [self-hosted, arm-medium-cpu]
+  stateless_tests_amd_release_parallel:
+    runs-on: [self-hosted, amd-medium-cpu]
     needs:
+    - build_amd_release
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'QnVpbGQgKGFtZF9iaW5hcnkp') }}
-    name: "Build (amd_binary)"
+    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'U3RhdGVsZXNzIHRlc3RzIChhbWRfcmVsZWFzZSwgcGFyYWxsZWwp') }}
+    name: "Stateless tests (amd_release, parallel)"
     outputs:
       data: ${{ steps.run.outputs.DATA }}
       pipeline_status: ${{ steps.run.outputs.pipeline_status || 'undefined' }}
@@ -225,17 +226,93 @@ jobs:
         id: run
         run: |
           . ./ci/tmp/praktika_setup_env.sh
-          PYTHONUNBUFFERED=1 python3 -m praktika run 'Build (amd_binary)' --workflow "MergeQueueCI" --ci --timestamp
+          PYTHONUNBUFFERED=1 python3 -m praktika run 'Stateless tests (amd_release, parallel)' --workflow "MergeQueueCI" --ci --timestamp
 
-  stateless_tests_amd_binary_targeted:
+  stateless_tests_amd_release_sequential_1_2:
+    runs-on: [self-hosted, amd-small]
+    needs:
+    - build_amd_release
+    - config_workflow
+    - dockers_build_amd
+    - dockers_build_arm
+    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'U3RhdGVsZXNzIHRlc3RzIChhbWRfcmVsZWFzZSwgc2VxdWVudGlhbCwgMS8yKQ==') }}
+    name: "Stateless tests (amd_release, sequential, 1/2)"
+    outputs:
+      data: ${{ steps.run.outputs.DATA }}
+      pipeline_status: ${{ steps.run.outputs.pipeline_status || 'undefined' }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ env.CHECKOUT_REF }}
+      - name: Prepare env script
+        run: |
+          rm -rf ./ci/tmp
+          mkdir -p ./ci/tmp
+          cat > ./ci/tmp/praktika_setup_env.sh << 'ENV_SETUP_SCRIPT_EOF'
+          export PYTHONPATH=.:./ci
+
+          cat > ./ci/tmp/workflow_job.json << 'EOF'
+          ${{ toJson(job) }}
+          EOF
+          cat > ./ci/tmp/workflow_status.json << 'EOF'
+          ${{ toJson(needs) }}
+          EOF
+          ENV_SETUP_SCRIPT_EOF
+
+      - name: Run
+        id: run
+        run: |
+          . ./ci/tmp/praktika_setup_env.sh
+          PYTHONUNBUFFERED=1 python3 -m praktika run 'Stateless tests (amd_release, sequential, 1/2)' --workflow "MergeQueueCI" --ci --timestamp
+
+  stateless_tests_amd_release_sequential_2_2:
+    runs-on: [self-hosted, amd-small]
+    needs:
+    - build_amd_release
+    - config_workflow
+    - dockers_build_amd
+    - dockers_build_arm
+    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'U3RhdGVsZXNzIHRlc3RzIChhbWRfcmVsZWFzZSwgc2VxdWVudGlhbCwgMi8yKQ==') }}
+    name: "Stateless tests (amd_release, sequential, 2/2)"
+    outputs:
+      data: ${{ steps.run.outputs.DATA }}
+      pipeline_status: ${{ steps.run.outputs.pipeline_status || 'undefined' }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ env.CHECKOUT_REF }}
+      - name: Prepare env script
+        run: |
+          rm -rf ./ci/tmp
+          mkdir -p ./ci/tmp
+          cat > ./ci/tmp/praktika_setup_env.sh << 'ENV_SETUP_SCRIPT_EOF'
+          export PYTHONPATH=.:./ci
+
+          cat > ./ci/tmp/workflow_job.json << 'EOF'
+          ${{ toJson(job) }}
+          EOF
+          cat > ./ci/tmp/workflow_status.json << 'EOF'
+          ${{ toJson(needs) }}
+          EOF
+          ENV_SETUP_SCRIPT_EOF
+
+      - name: Run
+        id: run
+        run: |
+          . ./ci/tmp/praktika_setup_env.sh
+          PYTHONUNBUFFERED=1 python3 -m praktika run 'Stateless tests (amd_release, sequential, 2/2)' --workflow "MergeQueueCI" --ci --timestamp
+
+  stateless_tests_amd_release_targeted:
     runs-on: [self-hosted, amd-medium]
     needs:
-    - build_amd_binary
+    - build_amd_release
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'U3RhdGVsZXNzIHRlc3RzIChhbWRfYmluYXJ5LCB0YXJnZXRlZCk=') }}
-    name: "Stateless tests (amd_binary, targeted)"
+    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'U3RhdGVsZXNzIHRlc3RzIChhbWRfcmVsZWFzZSwgdGFyZ2V0ZWQp') }}
+    name: "Stateless tests (amd_release, targeted)"
     outputs:
       data: ${{ steps.run.outputs.DATA }}
       pipeline_status: ${{ steps.run.outputs.pipeline_status || 'undefined' }}
@@ -263,17 +340,17 @@ jobs:
         id: run
         run: |
           . ./ci/tmp/praktika_setup_env.sh
-          PYTHONUNBUFFERED=1 python3 -m praktika run 'Stateless tests (amd_binary, targeted)' --workflow "MergeQueueCI" --ci --timestamp
+          PYTHONUNBUFFERED=1 python3 -m praktika run 'Stateless tests (amd_release, targeted)' --workflow "MergeQueueCI" --ci --timestamp
 
-  integration_tests_amd_binary_targeted:
+  integration_tests_amd_release_targeted:
     runs-on: [self-hosted, amd-medium]
     needs:
-    - build_amd_binary
+    - build_amd_release
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'SW50ZWdyYXRpb24gdGVzdHMgKGFtZF9iaW5hcnksIHRhcmdldGVkKQ==') }}
-    name: "Integration tests (amd_binary, targeted)"
+    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'SW50ZWdyYXRpb24gdGVzdHMgKGFtZF9yZWxlYXNlLCB0YXJnZXRlZCk=') }}
+    name: "Integration tests (amd_release, targeted)"
     outputs:
       data: ${{ steps.run.outputs.DATA }}
       pipeline_status: ${{ steps.run.outputs.pipeline_status || 'undefined' }}
@@ -301,12 +378,12 @@ jobs:
         id: run
         run: |
           . ./ci/tmp/praktika_setup_env.sh
-          PYTHONUNBUFFERED=1 python3 -m praktika run 'Integration tests (amd_binary, targeted)' --workflow "MergeQueueCI" --ci --timestamp
+          PYTHONUNBUFFERED=1 python3 -m praktika run 'Integration tests (amd_release, targeted)' --workflow "MergeQueueCI" --ci --timestamp
 
   docs_examples:
     runs-on: [self-hosted, amd-medium]
     needs:
-    - build_amd_binary
+    - build_amd_release
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
@@ -714,11 +791,11 @@ jobs:
   finish_workflow:
     runs-on: [self-hosted, arm-tiny]
     needs:
-    - build_amd_binary
     - build_amd_compat
     - build_amd_darwin
     - build_amd_freebsd
     - build_amd_illumos
+    - build_amd_release
     - build_arm_v80compat
     - build_loongarch64
     - build_ppc64le
@@ -729,9 +806,11 @@ jobs:
     - dockers_build_amd
     - dockers_build_arm
     - docs_examples
-    - fast_test
-    - integration_tests_amd_binary_targeted
-    - stateless_tests_amd_binary_targeted
+    - integration_tests_amd_release_targeted
+    - stateless_tests_amd_release_parallel
+    - stateless_tests_amd_release_sequential_1_2
+    - stateless_tests_amd_release_sequential_2_2
+    - stateless_tests_amd_release_targeted
     - style_check
     if: ${{ always() }}
     name: "Finish Workflow"
