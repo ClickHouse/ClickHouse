@@ -3,31 +3,45 @@
          by the hash of the keys, so every partition holds whole groups and applies the limit on its own
          thread. Before the scatter, every stream drops the rows of the groups that already passed the
          `OFFSET` plus the `LIMIT` rows on it. One query per key type with many groups, where the hash table
-         of a single thread was the bottleneck: a numeric key, a string key and two keys. Then few groups,
-         where most rows are dropped before the scatter. With `ORDER BY`, the input is scattered before the
-         sorting, so every partition sorts and limits its own groups, and the merge of the sorted partitions
-         only sees the rows that `LIMIT BY` keeps. Before the sorting, every stream also drops the rows that
-         come after the `OFFSET` plus the `LIMIT` rows of the same group in the sort order: a numeric key and
-         a string key with many groups, then groups of very different sizes, numeric (`RegionID`) and string
-         (`SearchPhrase`, mostly empty), whose largest ones would otherwise leave one partition to sort most
-         rows. Keys and sort columns that this dropping does not support (`Nullable`, `String` sort columns)
-         still have the rows of consecutive blocks merged before the scatter, so every partition receives
-         fewer, larger blocks. The input of the sorting is scattered as well when the table is read in the
-         order of the `ORDER BY`, where one thread merged and limited every row before, when a `LIMIT BY` key
-         is an expression (here the domain of a URL), and when the `ORDER BY` starts with the `LIMIT BY` keys
-         (here few groups, whose late rows are dropped before the scatter). When the table is read in the
-         order of the `LIMIT BY` keys, every stream keeps the first rows of each group on its own, and only
-         these rows are scattered: many groups, where the final limit on one thread was the bottleneck. -->
+         of a single thread was the bottleneck: a number, a string, two columns, a `Nullable` number and a
+         `LowCardinality(String)`, which is read through its dictionary. Then few groups, where most rows are
+         dropped before the scatter. With `ORDER BY`, every input stream is sorted and then scattered, and
+         every partition merges the sorted pieces of its groups and limits them, so the merge of the
+         partitions only sees the rows that `LIMIT BY` keeps. Before its sort, a stream drops the rows that
+         cannot be among the first rows of their key in the sort order, and after it all rows of a key after
+         its first ones, so a few heavy keys never leave one partition to sort most rows: a number and a
+         string with many groups; groups of very different sizes, numeric (`RegionID`) and string
+         (`SearchPhrase`, mostly empty); `Nullable`, `LowCardinality(String)` and two-column keys; sort
+         columns of the types `String` (with shared prefixes, and with two keys), `Float64`, `Decimal128`,
+         `Nullable` and `LowCardinality(String)`; a first sort column on which every row ties; and rows that
+         arrive in the reverse of the sort order. The streams need no sort when the table is read in the order
+         of the `ORDER BY`, where one thread merged and limited every row before. The sorting is also
+         scattered when a `LIMIT BY` key is an expression (here the domain of a URL), and when the `ORDER BY`
+         starts with the `LIMIT BY` keys (here few groups). When the table is read in the order of the
+         `LIMIT BY` keys without `ORDER BY`, every stream keeps the first rows of each group on its own, and
+         only these rows are scattered: many groups, where the final limit on one thread was the bottleneck.
+         -->
     <query>SELECT count(), sum(length(URL)) FROM (SELECT UserID, URL FROM hits_10m_single LIMIT 2 OFFSET 1 BY UserID) FORMAT Null</query>
     <query>SELECT count(), sum(UserID) FROM (SELECT URL, UserID FROM hits_10m_single LIMIT 2 OFFSET 1 BY URL) FORMAT Null</query>
     <query>SELECT count(), sum(length(URL)) FROM (SELECT CounterID, UserID, URL FROM hits_10m_single LIMIT 2 OFFSET 1 BY CounterID, UserID) FORMAT Null</query>
+    <query>SELECT count(), sum(length(URL)) FROM (SELECT toNullable(UserID) AS u, URL FROM hits_10m_single LIMIT 2 OFFSET 1 BY u) FORMAT Null</query>
+    <query>SELECT count(), sum(length(URL)) FROM (SELECT toLowCardinality(SearchPhrase) AS p, URL FROM hits_10m_single LIMIT 2 OFFSET 1 BY p) FORMAT Null</query>
     <query>SELECT count(), sum(length(URL)) FROM (SELECT RegionID, URL FROM hits_100m_single LIMIT 2 OFFSET 1 BY RegionID) FORMAT Null</query>
     <query>SELECT count(), sum(length(URL)) FROM (SELECT UserID, URL FROM hits_10m_single ORDER BY EventTime DESC LIMIT 2 OFFSET 1 BY UserID) FORMAT Null</query>
     <query>SELECT count(), sum(UserID) FROM (SELECT URL, UserID FROM hits_10m_single ORDER BY EventTime DESC LIMIT 2 OFFSET 1 BY URL) FORMAT Null</query>
     <query>SELECT count(), sum(length(URL)) FROM (SELECT RegionID, URL FROM hits_10m_single ORDER BY EventTime DESC LIMIT 2 OFFSET 1 BY RegionID) FORMAT Null</query>
     <query>SELECT count(), sum(length(URL)) FROM (SELECT SearchPhrase, URL FROM hits_10m_single ORDER BY EventTime DESC LIMIT 2 OFFSET 1 BY SearchPhrase) FORMAT Null</query>
-    <query>SELECT count(), sum(length(URL)) FROM (SELECT UserID, URL FROM hits_10m_single ORDER BY Title LIMIT 2 OFFSET 1 BY UserID) FORMAT Null</query>
-    <query>SELECT count(), sum(length(URL)) FROM (SELECT toNullable(UserID) AS u, URL FROM hits_10m_single LIMIT 2 OFFSET 1 BY u) FORMAT Null</query>
+    <query>SELECT count(), sum(length(URL)) FROM (SELECT toNullable(RegionID) AS r, URL FROM hits_10m_single ORDER BY EventTime DESC LIMIT 2 OFFSET 1 BY r) FORMAT Null</query>
+    <query>SELECT count(), sum(length(URL)) FROM (SELECT toLowCardinality(SearchPhrase) AS p, URL FROM hits_10m_single ORDER BY EventTime DESC LIMIT 2 OFFSET 1 BY p) FORMAT Null</query>
+    <query>SELECT count(), sum(length(URL)) FROM (SELECT RegionID, SearchPhrase, URL FROM hits_10m_single ORDER BY EventTime DESC LIMIT 2 OFFSET 1 BY RegionID, SearchPhrase) FORMAT Null</query>
+    <query>SELECT count(), sum(length(URL)) FROM (SELECT RegionID, URL FROM hits_10m_single ORDER BY URL DESC LIMIT 2 OFFSET 1 BY RegionID) FORMAT Null</query>
+    <query>SELECT count(), sum(number) FROM (SELECT number, number % 2 AS k FROM numbers_mt(8000000) ORDER BY toString(cityHash64(number)), number LIMIT 2 OFFSET 1 BY k) FORMAT Null</query>
+    <query>SELECT count(), sum(length(URL)) FROM (SELECT RegionID, URL, toFloat64(EventTime) AS t FROM hits_10m_single ORDER BY t DESC LIMIT 2 OFFSET 1 BY RegionID) FORMAT Null</query>
+    <query>SELECT count(), sum(length(URL)) FROM (SELECT RegionID, URL, toDecimal128(toUInt32(EventTime), 20) AS t FROM hits_10m_single ORDER BY t DESC LIMIT 2 OFFSET 1 BY RegionID) FORMAT Null</query>
+    <query>SELECT count(), sum(length(URL)) FROM (SELECT RegionID, URL, toNullable(EventTime) AS t FROM hits_10m_single ORDER BY t DESC LIMIT 2 OFFSET 1 BY RegionID) FORMAT Null</query>
+    <query>SELECT count(), sum(length(URL)) FROM (SELECT RegionID, URL, toLowCardinality(SearchPhrase) AS p FROM hits_10m_single ORDER BY p LIMIT 2 OFFSET 1 BY RegionID) FORMAT Null</query>
+    <query>SELECT count(), sum(k) FROM (SELECT number % 2 AS k FROM numbers_mt(8000000) ORDER BY intDiv(number, 100000000), cityHash64(number) LIMIT 2 OFFSET 1 BY k) FORMAT Null</query>
+    <query>SELECT count(), sum(ts) FROM (SELECT number % 2 AS k, number AS ts FROM numbers_mt(100000000) ORDER BY ts DESC LIMIT 2 OFFSET 1 BY k) FORMAT Null</query>
     <query>SELECT count(), sum(length(URL)) FROM (SELECT RegionID, URL FROM hits_10m_single ORDER BY CounterID, EventDate LIMIT 2 OFFSET 1 BY RegionID) FORMAT Null</query>
     <query>SELECT count() FROM (SELECT URL, EventTime FROM hits_10m_single ORDER BY EventTime DESC LIMIT 2 OFFSET 1 BY domain(URL)) FORMAT Null</query>
     <query>SELECT count(), sum(length(URL)) FROM (SELECT RegionID, URL, EventTime FROM hits_10m_single ORDER BY RegionID, EventTime DESC LIMIT 2 OFFSET 1 BY RegionID) FORMAT Null</query>
