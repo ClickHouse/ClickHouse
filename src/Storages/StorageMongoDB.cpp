@@ -241,7 +241,6 @@ MongoDBConfiguration StorageMongoDB::getConfigurationFromCollection(MutableNamed
     return configuration;
 }
 
-/// `definition_args`: the arguments in the definition of a new table, where an expression is replaced by the literal it evaluated to.
 static MongoDBConfiguration getConfigurationImpl(
     const StorageID * table_id, ASTs engine_args, ContextPtr context, bool allow_excessive_path_in_host, ASTs * definition_args = nullptr)
 {
