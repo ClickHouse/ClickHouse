@@ -205,7 +205,7 @@ public:
         setStepDescription("Predicates for the newest rows");
     }
 
-    String getName() const override { return "LazyFinalFilter"; }
+    [[nodiscard]] String getName() const override { return "LazyFinalFilter"; }
 
     void transformPipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings & settings) override
     {
