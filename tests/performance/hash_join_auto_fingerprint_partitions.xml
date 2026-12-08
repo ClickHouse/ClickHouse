@@ -35,6 +35,10 @@
         SELECT hot, if(bitCount(bitAnd(hot, 0xb1c37961)) % 2, hot, dispersed[1 + number % length(dispersed)]), cycle[1], if(number % 2 = 0, toNullable(toUInt64(1048593)), NULL), cycle[1 + number % 2]
         FROM numbers(16777216)
     </fill_query>
+    <create_query>CREATE TABLE fp_partition_short_probe (k UInt64) ENGINE = Memory</create_query>
+    <fill_query>INSERT INTO fp_partition_short_probe SELECT k FROM fp_partition_keys ORDER BY k</fill_query>
+    <fill_query>INSERT INTO fp_partition_short_probe SELECT toUInt64(1048593) FROM numbers(16777216) SETTINGS max_block_size = 4095, min_insert_block_size_rows = 0, min_insert_block_size_bytes = 0, max_insert_threads = 1</fill_query>
+    <drop_query>DROP TABLE IF EXISTS fp_partition_short_probe</drop_query>
     <!-- one_bucket visits one retired bucket while fifteen prepared buckets remain active. -->
     <drop_query>DROP TABLE IF EXISTS fp_partition_probe</drop_query>
     <drop_query>DROP TABLE IF EXISTS fp_partition_keys</drop_query>
@@ -45,4 +49,6 @@
     <query>SELECT count(), sum(b.v) FROM fp_partition_probe AS p ALL INNER JOIN fp_partition_build AS b ON p.nullable_bucket = b.k</query>
     <!-- The suffix alternates between two retired buckets while fourteen prepared buckets stay idle. -->
     <query>SELECT count(), sum(b.v) FROM fp_partition_probe AS p ALL INNER JOIN fp_partition_build AS b ON p.two_buckets = b.k</query>
+    <!-- Short input blocks keep visiting one retired bucket while the other indexes remain active. -->
+    <query>SELECT count(), sum(b.v) FROM fp_partition_short_probe AS p ALL INNER JOIN fp_partition_build AS b USING (k) SETTINGS min_joined_block_size_rows = 0, min_joined_block_size_bytes = 0</query>
 </test>

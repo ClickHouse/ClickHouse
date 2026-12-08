@@ -2239,8 +2239,9 @@ bool HashJoin::monitorPartitionedFingerprints(const ScatteredBlock & block, std:
         }
         inactive_bucket_rows += values.size();
     });
-    /// A sample containing only skipped rows needs no tag lookup. Mixed short blocks still use per-bucket routing.
-    return !eligible || (positions.empty() && inactive_bucket_rows == eligible);
+    /// If no sampled key uses an active index, probe the original cells for this block.
+    /// Both paths check every eligible key, including keys in unsampled active buckets.
+    return inactive_bucket_rows == eligible;
 }
 
 bool HashJoin::monitorAutoFingerprints(const ScatteredBlock & block, FingerprintProbeHistory * stream)
