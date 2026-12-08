@@ -2975,7 +2975,7 @@ namespace
                             info.field_read = false;
                         else
                         {
-                            if (google_wrappers_special_treatment && isNullableGoogleWrapper(info.column_indices))
+                            if (google_wrappers_special_treatment && isNullableGoogleWrapper(*info.field_descriptor, info.column_indices))
                             {
                                 const bool is_string_wrapper = info.field_descriptor->type() == FieldTypeId::TYPE_STRING || info.field_descriptor->type() == FieldTypeId::TYPE_BYTES;
                                 const auto enum_default = is_string_wrapper ? EnumWrapperDefault::EmptyName : EnumWrapperDefault::Zero;
@@ -3120,10 +3120,10 @@ namespace
             return isGoogleWrapperField(parent_field_descriptor) && mutable_columns[0].get()->isNullAt(row_num);
         }
 
-        bool isNullableGoogleWrapper(const VectorWithMemoryTracking<size_t> & column_indices)
+        bool isNullableGoogleWrapper(const FieldDescriptor & field_descriptor, const VectorWithMemoryTracking<size_t> & column_indices)
         {
-            return isGoogleWrapperField(parent_field_descriptor) && column_indices.size() == 1
-                && isColumnNullableOrLowCardinalityNullable(*mutable_columns[column_indices[0]]);
+            return isGoogleWrapperField(parent_field_descriptor) && &field_descriptor == parent_field_descriptor->message_type()->field(0)
+                && column_indices.size() == 1 && isColumnNullableOrLowCardinalityNullable(*mutable_columns[column_indices[0]]);
         }
 
         struct FieldInfo
