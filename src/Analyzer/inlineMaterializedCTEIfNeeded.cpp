@@ -1,5 +1,6 @@
 #include <Analyzer/inlineMaterializedCTEIfNeeded.h>
 
+#include <algorithm>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -15,8 +16,11 @@
 #include <Analyzer/Utils.h>
 
 #include <Common/SipHash.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Common/typeid_cast.h>
 #include <Functions/FunctionFactory.h>
+#include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/MaterializedCTE.h>
@@ -85,7 +89,21 @@ bool isMatchingStorageReadThroughImpl(
 
     const auto * view = typeid_cast<const StorageView *>(&storage);
     if (!view)
-        return false;
+    {
+        /// Other storages reading other tables, e.g. `Alias`: follow the tables they read. If they are not known
+        /// (e.g. `Buffer` or `Distributed`), what is read cannot be inspected, so it counts as a match.
+        if (!storage.readsFromOtherTables())
+            return false;
+
+        auto underlying_storages = storage.getUnderlyingStorages();
+        if (underlying_storages.empty())
+            return true;
+
+        return std::ranges::any_of(underlying_storages, [&](const StoragePtr & table)
+        {
+            return isMatchingStorageReadThroughImpl(*table, context, storage_predicate, ast_predicate, depth + 1);
+        });
+    }
 
     const auto metadata_snapshot = view->getInMemoryMetadataPtr(context, false);
     const auto inner_query = metadata_snapshot->getSelectQuery().inner_query;
@@ -94,6 +112,9 @@ bool isMatchingStorageReadThroughImpl(
 
     const auto & table_function_factory = TableFunctionFactory::instance();
     std::vector<const IAST *> asts_to_visit{inner_query.get()};
+    UnorderedSetWithMemoryTracking<String> visited_udfs;
+    /// Keeps the bodies alive while they are visited, if the functions are dropped concurrently.
+    VectorWithMemoryTracking<ASTPtr> udf_bodies;
     while (!asts_to_visit.empty())
     {
         const auto * ast = asts_to_visit.back();
@@ -101,6 +122,16 @@ bool isMatchingStorageReadThroughImpl(
 
         if (ast_predicate(*ast))
             return true;
+
+        /// The body of a SQL user-defined function is substituted into the query of the view when it is analyzed.
+        /// Each body is visited at most once, so that a cycle among them cannot make this loop forever.
+        if (const auto * function = ast->as<ASTFunction>())
+            if (auto udf_body = UserDefinedSQLFunctionFactory::instance().tryGet(function->name);
+                udf_body && visited_udfs.insert(function->name).second)
+            {
+                asts_to_visit.push_back(udf_body.get());
+                udf_bodies.push_back(std::move(udf_body));
+            }
 
         if (const auto * table_identifier = ast->as<ASTTableIdentifier>())
         {
