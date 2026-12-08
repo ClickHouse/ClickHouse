@@ -78,7 +78,7 @@ cmake -S . -B build-windows -G Ninja \
 ninja -C build-windows clickhouse
 ```
 
-`ENABLE_LIBRARIES=OFF` is what keeps the optional third-party libraries - Kafka, HDFS, the
+`ENABLE_LIBRARIES=OFF` is what keeps the optional third-party libraries - HDFS, the
 cloud storage SDKs and so on - out of the build. None of them has been looked at for
 Windows, and the client and local modes do not need them.
 
@@ -172,8 +172,10 @@ the case-insensitive `.exe` suffix stripped.
 
 **Compiled out, all server-side or POSIX-only:** the sampling query profiler and the signal
 handlers (Windows reports faults through SEH instead), `ThreadFuzzer`, the `fork`-based
-watchdog, `ShellCommand` and everything built on it, the pseudo-terminal features, and the
-`su`/`docker-init`/`install` tools. Anything that needs one of these on Windows needs a
+watchdog, `ShellCommand` and everything built on it, the pseudo-terminal features, the
+`su`/`docker-init`/`install` tools, and the `Kafka` table engines with their client
+(`src/Storages/Kafka/Clients`; it has no third-party library, but its transport waits with
+`poll` on a socket together with a pipe, so `cmake/target.cmake` switches `ENABLE_KAFKA` off). Anything that needs one of these on Windows needs a
 Windows design first, not a stub.
 
 **`std::filesystem::path` conversions.** `base/base/pathToString.h` explains the problem and
