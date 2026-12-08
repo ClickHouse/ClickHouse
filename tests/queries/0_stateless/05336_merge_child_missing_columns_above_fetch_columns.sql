@@ -81,6 +81,12 @@ SELECT 'guard', if(a = 0, 1, intDiv(id, a)) FROM merge(currentDatabase(), '^t_(d
 SELECT 'guard', sum(if(a = 0, 1, intDiv(id, a))) FROM merge(currentDatabase(), '^t_(a|dist_b)$');
 SELECT 'guard', sum(if(a = 0, 1, intDiv(id, a))) FROM merge(currentDatabase(), '^t_(dist_a|b)$');
 
+-- `arrayJoin` over each of two missing columns expands on its own.
+SELECT 'arrayjoin', count(arrayJoin([a, a + 1])), count(arrayJoin([b, b + 1])) FROM merge(currentDatabase(), '^t_(a|dist_b)$');
+SELECT 'arrayjoin', count(arrayJoin([a, a + 1])), count(arrayJoin([b, b + 1])) FROM merge(currentDatabase(), '^t_(dist_a|b)$');
+SELECT 'arrayjoin', count() FROM merge(currentDatabase(), '^t_(a|dist_b)$') WHERE arrayJoin([a, a + 1]) >= 0 AND arrayJoin([b, b + 1]) >= 0;
+SELECT 'arrayjoin', count() FROM merge(currentDatabase(), '^t_(dist_a|b)$') WHERE arrayJoin([a, a + 1]) >= 0 AND arrayJoin([b, b + 1]) >= 0;
+
 -- Grouping and `LIMIT BY` keys over missing columns.
 SELECT 'group', a + 1 AS y, count() FROM merge(currentDatabase(), '^t_(a|dist_b)$') GROUP BY y ORDER BY y;
 SELECT 'group', a + 1 AS y, count() FROM merge(currentDatabase(), '^t_(dist_a|b)$') GROUP BY y ORDER BY y;

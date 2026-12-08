@@ -1900,9 +1900,9 @@ private:
     TableExpressionNodePtr replacement_table_expression;
 };
 
-/// Outside of filters the default is wrapped into `identity(materialize(...))`: not foldable, not injective and not a
-/// constant, so the child's own analysis keeps every expression over it, names it as this query does, and evaluates it
-/// as it would evaluate a column it has.
+/// A default is a one-element tuple. Outside of filters it is read as `tupleElement(materialize(...), 1)`: not foldable,
+/// not injective and not a constant, so the child's own analysis keeps every expression over it, names it as this query
+/// does, and evaluates it as it would evaluate a column it has.
 void replaceMissingColumnsWithDefaults(
     QueryTreeNodePtr & node,
     const QueryTreeNodePtr & table_expression,
@@ -1916,15 +1916,8 @@ void replaceMissingColumnsWithDefaults(
         {
             node = it->second->clone();
             if (wrap)
-            {
-                for (const auto * function_name : {"materialize", "identity"})
-                {
-                    auto function_node = std::make_shared<FunctionNode>(function_name);
-                    function_node->getArguments().getNodes().push_back(std::move(node));
-                    function_node->resolveAsFunction(FunctionFactory::instance().get(function_name, context));
-                    node = std::move(function_node);
-                }
-            }
+                node = createResolvedFunction(context, "materialize", {std::move(node)});
+            node = createTupleElementFunction(context, std::move(node), 1);
             return;
         }
     }
@@ -2231,11 +2224,19 @@ SelectQueryInfo ReadFromMerge::getModifiedQueryInfo(const ContextMutablePtr & mo
                 default_value = (*subcolumn)[0];
             }
 
+            if (common_processed_stage > QueryProcessingStage::FetchColumns)
+            {
+                /// The column name in the tuple type keeps two missing columns apart: an `arrayJoin` over each expands on its own.
+                auto tuple_type = DataTypeTuple::hasValidElementNames({column_name})
+                    ? std::make_shared<DataTypeTuple>(DataTypes{merge_column->type}, Strings{column_name})
+                    : std::make_shared<DataTypeTuple>(DataTypes{merge_column->type});
+                missing_column_defaults.emplace(column_name, foldConstantCast(createCastFunction(
+                    std::make_shared<ConstantNode>(Tuple{default_value}, tuple_type), tuple_type, modified_context)));
+            }
+
             /// The child re-analyzes the printed query, so the default must print as `_CAST` to keep its type and name.
             auto default_node = foldConstantCast(createCastFunction(
                 std::make_shared<ConstantNode>(std::move(default_value), merge_column->type), merge_column->type, modified_context));
-            if (common_processed_stage > QueryProcessingStage::FetchColumns)
-                missing_column_defaults.emplace(column_name, default_node);
             column_name_to_node.emplace(column_name, std::move(default_node));
         }
 
