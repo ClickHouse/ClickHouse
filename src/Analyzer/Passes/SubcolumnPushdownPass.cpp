@@ -290,14 +290,23 @@ bool memoryStoresColumnUnderMetadataType(const StorageSnapshotPtr & storage_snap
 /// value. The columns updated by patch parts are rejected as well, because the snapshot reports them together.
 /// A `MATERIALIZED` column is recalculated by the reader when a column its expression depends on (directly or
 /// through other `MATERIALIZED` columns) is changed on the fly, so such a column is rejected too.
+/// A table with an enabled masking policy (Cloud only) is rejected for the same reason.
 /// Other storages that can read a `MergeTree` behind them (`Distributed`, `Merge`, `Buffer`, ...) are not accepted
 /// when mutations are applied on the fly.
 bool storageMayChangeColumnOnFly(const StorageSnapshotPtr & storage_snapshot, const NameAndTypePair & column_in_table, const ContextPtr & context)
 {
     const auto & storage = storage_snapshot->storage;
     /// NOLINT(storage-cast): a lazily loaded table is a proxy whose snapshot carries no mutations, so it must fail this cast.
-    if (!dynamic_cast<const MergeTreeData *>(&storage))
+    const auto * merge_tree_data = dynamic_cast<const MergeTreeData *>(&storage);
+    if (!merge_tree_data)
         return context->getSettingsRef()[Setting::apply_mutations_on_fly];
+
+    /// A masking policy rewrites the columns at read time in the same way as a pending `ALTER UPDATE`, but its
+    /// commands are appended by `MergeTreeData::getAlterConversionsForPart` and are not reported by
+    /// `getColumnsChangedOnFly`. A subcolumn read directly would expose the unmasked value, so nothing is pushed into
+    /// a table with an enabled masking policy (as in `ReadFromMergeTree::canReadColumnsAhead`).
+    if (merge_tree_data->hasEnabledMaskingPolicies(context))
+        return true;
 
     const auto * snapshot_data = dynamic_cast<const MergeTreeData::SnapshotData *>(storage_snapshot->data.get());
     if (!snapshot_data || !snapshot_data->mutations_snapshot)
