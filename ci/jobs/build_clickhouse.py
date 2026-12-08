@@ -551,7 +551,7 @@ def main():
     if build_type == BuildTypes.ARM_FUZZERS:
         provides = (info.job_config or {}).get("provides")
         strip = isinstance(provides, list) and ArtifactNames.ARM_FUZZERS not in provides
-        cmake_cmd += f" -DSTRIP_FUZZERS_DEBUG_INFO={int(strip)}"
+        cmake_cmd += f" -DSTRIP_DEBUG_SYMBOLS_AT_LINK={int(strip)}"
 
     # PGO/BOLT profile integration for release builds.
     pgo_profile = PGO_PROFILE

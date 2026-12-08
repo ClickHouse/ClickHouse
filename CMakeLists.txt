@@ -84,7 +84,6 @@ list(REVERSE CMAKE_FIND_LIBRARY_SUFFIXES)
 option (ENABLE_FUZZING "Fuzzy testing using libfuzzer" OFF)
 option (ENABLE_BUZZHOUSE "Enable BuzzHouse fuzzer on the client" OFF)
 option (ENABLE_FUZZER_TEST "Build testing fuzzers in order to test libFuzzer functionality" OFF)
-option (STRIP_FUZZERS_DEBUG_INFO "Link the fuzzers without debug sections (for builds that only check that they link)" OFF)
 
 if (ENABLE_FUZZING)
     message (STATUS "Fuzzing instrumentation enabled")
@@ -1201,9 +1200,7 @@ if (FUZZER)
                 # `Dwarf` reader skips them, which only costs line numbers in ClickHouse's own traces.
                 # Unlike the compiler, a linker built without zlib does not ignore the option, it fails:
                 # configure the fuzzers with -DCOMPRESS_DEBUG_SECTIONS=OFF for such a toolchain.
-                if (STRIP_FUZZERS_DEBUG_INFO)
-                    target_link_options(${target} PRIVATE "-Wl,--strip-debug")
-                elseif (LINKER_IS_LLD AND COMPRESS_DEBUG_SECTIONS)
+                if (LINKER_IS_LLD AND COMPRESS_DEBUG_SECTIONS AND NOT STRIP_DEBUG_SYMBOLS_AT_LINK)
                     target_link_options(${target} PRIVATE "-Wl,--compress-debug-sections=zlib")
                 endif ()
                 # Add to fuzzers bundle
