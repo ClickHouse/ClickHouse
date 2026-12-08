@@ -2147,9 +2147,8 @@ MergeTreeDataSelectExecutor::RowLimits MergeTreeDataSelectExecutor::getRowLimits
 UInt64 MergeTreeDataSelectExecutor::getSkipIndexProfiledConditionHash(
     UInt64 condition_hash, const ReadFromMergeTree::Indexes & indexes, bool distributed_index_analysis)
 {
-    /// Without an effective skip index or a primary key analyzed with MATERIALIZED expressions no exclusion
-    /// depends on the index profile, so the bare key is sound. Not under distributed_index_analysis: replicas
-    /// may prune with skip indexes this set lacks.
+    /// Without an effective skip index or a key analyzed with MATERIALIZED expressions no exclusion depends on the index
+    /// profile, so the bare key is sound. Not under distributed_index_analysis: replicas may prune with skip indexes this set lacks.
     if (indexes.skip_indexes.empty() && !distributed_index_analysis && !indexes.primary_key_uses_materialized_expressions)
         return condition_hash;
 

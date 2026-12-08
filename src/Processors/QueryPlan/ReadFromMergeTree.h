@@ -338,9 +338,7 @@ public:
         bool use_skip_indexes_for_disjunctions;
         bool use_skip_indexes_if_final_exact_mode;
         bool use_skip_indexes_on_data_read;
-        /// `key_condition` may analyze MATERIALIZED primary key columns as their expressions.
         bool primary_key_uses_materialized_expressions = false;
-        /// The columns that the primary key analyzed with MATERIALIZED expressions reads.
         Names primary_key_materialized_expressions_required_columns;
         std::optional<std::unordered_set<String>> part_values; // STYLE_CHECK_ALLOW_STD_CONTAINERS -- returned by `MergeTreeDataSelectExecutor::filterPartsByVirtualColumns`
     };

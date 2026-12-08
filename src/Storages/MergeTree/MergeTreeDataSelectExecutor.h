@@ -455,7 +455,7 @@ public:
     /// disjunction mode) never consults a verdict produced by an index it did not run.
     /// Both the write side (ReadFromMergeTree) and the read side (filterPartsByQueryConditionCache)
     /// pass the same Indexes and the same distributed_index_analysis value, so the salt is identical
-    /// on both. Also salted with whether the primary key analysis used MATERIALIZED column expressions.
+    /// on both.
     static UInt64 getSkipIndexProfiledConditionHash(
         UInt64 condition_hash, const ReadFromMergeTree::Indexes & indexes, bool distributed_index_analysis);
 

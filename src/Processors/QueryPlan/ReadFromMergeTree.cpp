@@ -3695,8 +3695,7 @@ ReadFromMergeTree::IndexAnalysisFilter ReadFromMergeTree::prepareIndexAnalysisFi
 namespace
 {
 
-/// The primary key with its MATERIALIZED columns replaced by their expressions. Correct only while every
-/// stored value equals its expression (see the setting `optimize_use_materialized_columns_in_primary_key`).
+/// The primary key with MATERIALIZED columns replaced by their expressions: correct only while stored values equal them.
 struct PrimaryKeyWithMaterializedExpressions
 {
     /// `key`'s functions are made with it, and a function may keep its context.
@@ -3753,7 +3752,7 @@ std::optional<PrimaryKeyWithMaterializedExpressions> substituteMaterializedColum
     if (positions.empty())
         return {};
 
-    /// As a read that fills a column from its default: with the table's context, since the query may have the settings or the privileges of the expression's functions off.
+    /// Analyzed as a read fills defaults: with the table's context, as the query may lack the settings or grants of the functions.
     auto defaults_context = Context::createCopy(data.getContext());
     enableAllExperimentalSettings(defaults_context);
 
