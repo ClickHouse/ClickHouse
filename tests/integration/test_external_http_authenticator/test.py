@@ -10,6 +10,7 @@ from helpers.test_tools import wait_condition
 
 from .http_auth_server import (
     EARLY_HINTS_USER,
+    EMPTY_PASSWORD_USER,
     GOOD_PASSWORD,
     RETRY_USER,
     USER_RESPONSES,
@@ -119,6 +120,40 @@ def test_header_failed(started_cluster: ClickHouseCluster):
             nothrow=True,
         )
         assert ping_response == "4\n"
+
+
+def test_empty_password(started_cluster: ClickHouseCluster):
+    instance.query(
+        f"CREATE USER {EMPTY_PASSWORD_USER} IDENTIFIED WITH HTTP SERVER 'basic_server' SCHEME 'BASIC'"
+    )
+
+    # The authentication server would accept the empty password, but without a forwarded header it is not asked,
+    # so that the user does not become a login without credentials.
+    assert (
+        f"{EMPTY_PASSWORD_USER}: Authentication failed"
+        in instance.query_and_get_error(
+            "SELECT currentUser()", user=EMPTY_PASSWORD_USER, password=""
+        )
+    )
+
+    # A forwarded header can carry the secret instead of the password.
+    response = instance.exec_in_container(
+        [
+            "curl",
+            "-s",
+            "-u",
+            f"{EMPTY_PASSWORD_USER}:",
+            "-H",
+            "Custom-Header: ok",
+            "--data",
+            "SELECT currentUser()",
+            "http://localhost:8123",
+        ],
+        nothrow=True,
+    )
+    assert response == f"{EMPTY_PASSWORD_USER}\n"
+
+    instance.query(f"DROP USER {EMPTY_PASSWORD_USER}")
 
 
 def test_session_settings_from_auth_response(started_cluster: ClickHouseCluster):

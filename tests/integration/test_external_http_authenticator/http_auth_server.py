@@ -14,6 +14,8 @@ USER_RESPONSES = {
 EARLY_HINTS_USER = "early_hints_user"
 # The client rejects the first response to each user with this prefix.
 RETRY_USER = "retry_user"
+# The server accepts this user with an empty password.
+EMPTY_PASSWORD_USER = "empty_password_user"
 # One more than the client accepts before the final response.
 TOO_MANY_INTERIM_RESPONSES = 101
 
@@ -88,7 +90,9 @@ class RequestHandler(http.server.BaseHTTPRequestHandler):
                 )
                 self.wfile.flush()
 
-            if password == GOOD_PASSWORD:
+            if password == GOOD_PASSWORD or (
+                user_name == EMPTY_PASSWORD_USER and password == ""
+            ):
                 self.do_ACCESS_GRANTED(user_name)
             elif self.headers.get("Custom-Header") == "ok" and not self.headers.get(
                 "User-Agent"

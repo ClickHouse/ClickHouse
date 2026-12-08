@@ -65,7 +65,9 @@ struct Authentication
 
     /// Whether this authentication method accepts an empty password, judged by its password hash or by the absence of a password,
     /// with the same checks as a login. Ignores `VALID UNTIL`. Methods verified by an external system (LDAP, HTTP, Kerberos, JWT)
-    /// and key- or certificate-based methods do not count, nor do methods with a one-time password, which is a secret on its own.
+    /// and key- or certificate-based methods do not count: LDAP rejects an empty password without asking the external system,
+    /// and so does HTTP unless the request has a header forwarded to it. Nor do methods with a one-time password, which is
+    /// a secret on its own.
     /// With `probe_slow_hashes = false` the hashes that are slow to compute on purpose (`bcrypt_password`, `scram_sha256_password`)
     /// are not computed and count as not accepting the empty password: for the callers that check every user.
     static bool acceptsEmptyPassword(const AuthenticationData & authentication_method, bool probe_slow_hashes = true);
