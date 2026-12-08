@@ -11,6 +11,8 @@
 -- Nullable is covered by `06067_empty_string_read_in_order`.
 -- Local tables live in the shared `shard_0` and `shard_1` databases, so the table name
 -- is the per-run database name. Parallel reruns then keep separate tables.
+-- The distributed tables list their columns. `CREATE TABLE ... AS shard_0.{name:Identifier}`
+-- does not parse: the `AS` name parser does not accept a query parameter after the database dot.
 
 SET enable_analyzer = 1;
 SET optimize_empty_string_comparisons = 1;
@@ -34,19 +36,19 @@ CREATE TABLE shard_0.{CLICKHOUSE_DATABASE:Identifier} (id UInt8, s String) ENGIN
 CREATE TABLE shard_1.{CLICKHOUSE_DATABASE:Identifier} (id UInt8, s String) ENGINE = MergeTree ORDER BY id;
 INSERT INTO shard_0.{CLICKHOUSE_DATABASE:Identifier} VALUES (10, ''), (11, 'a');
 INSERT INTO shard_1.{CLICKHOUSE_DATABASE:Identifier} VALUES (20, ''), (21, 'a');
-CREATE TABLE t_128595_str_dist AS shard_0.{CLICKHOUSE_DATABASE:Identifier} ENGINE = Distributed(test_cluster_two_shards_different_databases, '', {CLICKHOUSE_DATABASE:Identifier}, cityHash64(s));
+CREATE TABLE t_128595_str_dist (id UInt8, s String) ENGINE = Distributed(test_cluster_two_shards_different_databases, '', {CLICKHOUSE_DATABASE:Identifier}, cityHash64(s));
 
 CREATE TABLE shard_0.{CLICKHOUSE_DATABASE_1:Identifier} (id UInt8, s LowCardinality(String)) ENGINE = MergeTree ORDER BY id;
 CREATE TABLE shard_1.{CLICKHOUSE_DATABASE_1:Identifier} (id UInt8, s LowCardinality(String)) ENGINE = MergeTree ORDER BY id;
 INSERT INTO shard_0.{CLICKHOUSE_DATABASE_1:Identifier} VALUES (10, ''), (11, 'a');
 INSERT INTO shard_1.{CLICKHOUSE_DATABASE_1:Identifier} VALUES (20, ''), (21, 'a');
-CREATE TABLE t_128595_lc_dist AS shard_0.{CLICKHOUSE_DATABASE_1:Identifier} ENGINE = Distributed(test_cluster_two_shards_different_databases, '', {CLICKHOUSE_DATABASE_1:Identifier}, cityHash64(s));
+CREATE TABLE t_128595_lc_dist (id UInt8, s LowCardinality(String)) ENGINE = Distributed(test_cluster_two_shards_different_databases, '', {CLICKHOUSE_DATABASE_1:Identifier}, cityHash64(s));
 
 CREATE TABLE shard_0.{CLICKHOUSE_DATABASE_2:Identifier} (id UInt8, s FixedString(2)) ENGINE = MergeTree ORDER BY id;
 CREATE TABLE shard_1.{CLICKHOUSE_DATABASE_2:Identifier} (id UInt8, s FixedString(2)) ENGINE = MergeTree ORDER BY id;
 INSERT INTO shard_0.{CLICKHOUSE_DATABASE_2:Identifier} VALUES (10, ''), (11, 'a');
 INSERT INTO shard_1.{CLICKHOUSE_DATABASE_2:Identifier} VALUES (20, ''), (21, 'a');
-CREATE TABLE t_128595_fs_dist AS shard_0.{CLICKHOUSE_DATABASE_2:Identifier} ENGINE = Distributed(test_cluster_two_shards_different_databases, '', {CLICKHOUSE_DATABASE_2:Identifier}, cityHash64(s));
+CREATE TABLE t_128595_fs_dist (id UInt8, s FixedString(2)) ENGINE = Distributed(test_cluster_two_shards_different_databases, '', {CLICKHOUSE_DATABASE_2:Identifier}, cityHash64(s));
 
 SELECT 'string =';
 SELECT id FROM t_128595_str_dist WHERE s = '' ORDER BY id;
