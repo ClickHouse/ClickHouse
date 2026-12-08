@@ -55,6 +55,7 @@
 #include <Columns/ColumnSet.h>
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnDecimal.h>
+#include <Columns/ColumnFixedString.h>
 #include <Columns/ColumnTuple.h>
 #include <Columns/ColumnVector.h>
 #include <Core/Settings.h>
@@ -62,6 +63,7 @@
 #include <Interpreters/Set.h>
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTSelectQuery.h>
+#include <Processors/QueryPlan/Optimizations/Utils.h>
 #include <IO/WriteBufferFromString.h>
 #include <IO/Operators.h>
 #include <base/itoa.h>
@@ -3249,9 +3251,25 @@ static bool castColumnWithoutNulls(
 }
 
 
+/// Whether `column` holds a NULL, at the top level or inside a `Tuple`, `Array` or `Map`.
+static bool columnHoldsNull(const IColumn & column, const IDataType & type)
+{
+    if (!anyInTypeTree(type, [](const IDataType & node) { return canContainNull(node); }))
+        return false;
+
+    /// A `Null` field also carries the `-inf`/`+inf` stand-ins of a key range, so ask for a real NULL.
+    auto is_null = [](const Field & field) { return field.isNull() && !field.isPositiveInfinity() && !field.isNegativeInfinity(); };
+    for (size_t i = 0; i < column.size(); ++i)
+        if (anyFieldSatisfies(column[i], is_null))
+            return true;
+    return false;
+}
+
+
 /// Converts `in_column` to the type the transform DAG consumes and writes it to `out_column`/`out_type`,
 /// so the value the transform will see is observable before the transform runs.
-/// Returns false when the conversion cannot be applied accurately to every value in `in_column`.
+/// Returns false when the conversion cannot be applied accurately to every value in `in_column`, or when
+/// `in_column` holds a NULL and the transform reads the value stored under a NULL.
 static bool convertColumnForDeterministicDag(
     const ColumnPtr & in_column,
     const DataTypePtr & in_type,
@@ -3261,6 +3279,12 @@ static bool convertColumnForDeterministicDag(
     bool & out_cast_is_exact)
 {
     out_cast_is_exact = true;
+
+    /// A NULL stands for every NULL row, while a key expression such as `assumeNotNull` gives each such row the
+    /// value stored under its own NULL.
+    if (QueryPlanOptimizations::dagReadsUnspecifiedValueUnderNull(dag.actions->getActionsDAG())
+        && columnHoldsNull(*in_column, *in_type))
+        return false;
 
     ColumnPtr input_column = in_column->convertToFullIfWrapped()->convertToFullColumnIfLowCardinality();
     DataTypePtr input_type = removeLowCardinality(in_type);
@@ -3843,6 +3867,32 @@ static bool isTextOfElementValues(const std::vector<FunctionBasePtr> & chain, co
         && source_date_time->getTimeZone().hasFixedOffset();
 }
 
+/// `IN` casts a `String` key into the `FixedString` element type, padding a shorter value with zero bytes and refusing a
+/// longer one, so an element that does not end in a zero byte is matched by exactly its own bytes.
+static bool fixedStringElementsMatchOneString(const ColumnPtr & set_column)
+{
+    const ColumnPtr full_column = set_column->convertToFullIfWrapped()->convertToFullColumnIfLowCardinality();
+    const IColumn * column = full_column.get();
+    const NullMap * null_map = nullptr;
+    if (const auto * nullable_column = typeid_cast<const ColumnNullable *>(column))
+    {
+        null_map = &nullable_column->getNullMapData();
+        column = &nullable_column->getNestedColumn();
+    }
+
+    const auto * fixed_string_column = typeid_cast<const ColumnFixedString *>(column);
+    if (!fixed_string_column || fixed_string_column->getN() == 0)
+        return false;
+
+    const size_t n = fixed_string_column->getN();
+    const auto & chars = fixed_string_column->getChars();
+    for (size_t i = 0; i < fixed_string_column->size(); ++i)
+        if ((!null_map || !(*null_map)[i]) && chars[i * n + n - 1] == 0)
+            return false;
+
+    return true;
+}
+
 bool KeyCondition::tryPrepareSetColumnsForIndex(
     Columns & set_columns,
     DataTypes & set_types,
@@ -3930,7 +3980,12 @@ bool KeyCondition::tryPrepareSetColumnsForIndex(
         /// `JSON` accepts only objects, a `Variant` infers an alternative from the spelling (`CAST('42',
         /// 'Variant(Date)')` throws), and a `Dynamic` does so under `cast_string_to_dynamic_use_inference` -
         /// so the full scan may match another spelling or raise a conversion error that pruning would hide.
-        if (membership_compares_carriers)
+        const bool fixed_string_set_matches_string_key = membership_compares_carriers && !mapping.set_transform
+            && mapping.index_mapping.functions.empty()
+            && isString(removeLowCardinalityAndNullable(key_column_type))
+            && isFixedString(removeLowCardinalityAndNullable(set_element_type))
+            && fixedStringElementsMatchOneString(set_column);
+        if (membership_compares_carriers && !fixed_string_set_matches_string_key)
         {
             const DataTypePtr predicate_column_type
                 = removeLowCardinalityAndNullable(mapping.set_transform ? mapping.set_transform->input_type : key_column_type);

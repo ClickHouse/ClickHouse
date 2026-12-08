@@ -1,4 +1,6 @@
 #include <Common/SipHash.h>
+#include <Core/Settings.h>
+#include <Interpreters/Context.h>
 #include <Functions/IFunction.h>
 #include <Functions/IFunctionAdaptors.h>
 #include <Functions/FunctionFactory.h>
@@ -494,7 +496,11 @@ private:
 
         AggregateFunctionProperties properties;
         auto action = NullsAction::EMPTY;
-        return AggregateFunctionFactory::instance().get(aggregate_function_name, action, argument_types, params_row, properties);
+        auto aggregate_function = AggregateFunctionFactory::instance().get(aggregate_function_name, action, argument_types, params_row, properties);
+        /// Not for stored definitions, see `Context::shouldCheckAggregateFunctionsAgainstSettings`.
+        if (getContext()->shouldCheckAggregateFunctionsAgainstSettings())
+            aggregate_function->checkAllowedBySettings(getContext()->getSettingsRef());
+        return aggregate_function;
     }
 };
 
