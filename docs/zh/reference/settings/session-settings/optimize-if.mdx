@@ -21,12 +21,12 @@ import { VersionHistory } from "/snippets/zh/components/VersionHistory/VersionHi
 
 ## optimize_if_transform_const_strings_to_lowcardinality {#optimize_if_transform_const_strings_to_lowcardinality}
 
-<SettingsInfoBlock type="Bool" default_value="0" />
+<SettingsInfoBlock type="Bool" default_value="1" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "0"},{"label": "新增设置，允许将 `if`\/`multiIf`\/`transform` 中常量分支的结果优化为 `LowCardinality`。默认禁用。"}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "默认启用：结果以指向常量值字典的索引形式构建，比生成 `String` 列更快。"}]}, {"id": "row-2","items": [{"label": "26.11"},{"label": "0"},{"label": "新增设置，允许将 `if`\/`multiIf`\/`transform` 中常量分支的结果优化为 `LowCardinality`。默认禁用。"}]}]} />
 
 启用后，若 `if`、`multiIf` 和 `transform` 函数的结果分支 (以及默认值) 均为常量字符串，则这些函数将返回 `LowCardinality(String)`，而非 `String`。
-此设置默认禁用，原因是当下游不复用该字典时，为每个块构建 `LowCardinality` 字典可能比直接返回普通 `String` 结果更慢。
+结果以指向常量值字典的索引形式构建，比生成 `String` 列更快，还能加速 `GROUP BY` 等后续操作。
 当整个表达式为常量 (即条件或输入也为常量) 时，不会应用此优化：常量无法从 `LowCardinality` 中获益，同时也能确保要求传入常量 `String` 参数的函数 (例如 `arrayReduce`、`joinGet`、`tupleElement`) 继续正常工作。
 
 所有结果分支都必须是常量，因此像 `if(cond1, 'a', if(cond2, 'b', 'c'))` 这样的嵌套 `if` 链仍返回普通 `String`：外层 `if` 的 else 分支是另一个 `if`，而非常量。若要得到 `LowCardinality(String)`，请改写为 `multiIf(cond1, 'a', cond2, 'b', 'c')`。
