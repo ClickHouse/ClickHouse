@@ -16,8 +16,10 @@ The verdict is `placement` only when all of these hold, and `not placement` or `
    of the front end: a change of the data layout stalls the back end instead.
 3. The same code. The functions where the CPU profiler finds the query have the same machine code in both
    executables, apart from the fields that depend on addresses, whose targets are checked to be the same (see
-   `elf_code_compare.py`), and the extra samples are in such functions. The extra samples are counted for the
-   same number of runs of the query on both servers. A function is paired with the function of the same name
+   `elf_code_compare.py`), and so do those where the samples are that the right server has more than the left
+   one, for the same number of runs of the query. Such a function takes the time on both servers: the samples
+   that one server has in it far beyond those of the other one (see `ONE_SIDED_RATIO`) are of a query that
+   runs other code, and count as samples outside. A function is paired with the function of the same name
    in the other executable; if several functions have the name (functions that are local to their files), with
    the one that the same direct call of a caller with identical code leads to, which the stacks of the samples
    show, and without such a call it does not count as identical.
@@ -44,6 +46,7 @@ import argparse
 import csv
 import glob
 import json
+import math
 import os
 import re
 import statistics
@@ -73,9 +76,17 @@ CYCLES_SHARE_OF_SLOWDOWN = 0.5
 # The share of the stalls of the front end in the extra cycles, where the machine counts them.
 FRONT_END_SHARE_OF_EXTRA_CYCLES = 0.5
 # Samples outside of functions with identical code (changed, absent in the other executable, or not in the
-# executable at all) may be this share of all samples of either server, and this share of the extra samples.
+# executable at all) may be this share of all samples of either server, and this share of the extra samples:
+# of what the right server has more than the left one in all, for the same number of runs of the query.
 CHANGED_SHARE_LIMIT = 0.02
 CHANGED_EXTRA_LIMIT = 0.10
+# A function with identical code can take several times more cycles at another address (3.5 times was seen in
+# small functions), not an order of magnitude more. What a function has on one server beyond this many times
+# its samples on the other one, and beyond this many standard deviations of the noise of counting, is time that
+# only one of the servers spends there: the query runs other code, though both executables have it. These
+# samples count as samples outside of functions with identical code.
+ONE_SIDED_RATIO = 5
+ONE_SIDED_SIGMAS = 3
 # With fewer samples on a server, or fewer counter runs, there is no verdict.
 MIN_SAMPLES = 1000
 MIN_COUNTER_RUNS = 3
@@ -281,8 +292,11 @@ class Executables:
             else:
                 (other_start, _), identical, _, notes = match
                 key = keyed(other_start)
+                # The status is of the code of these two functions. The pair is not remembered for the function
+                # of the other executable: that one is matched on its own when it has samples, because it can
+                # have more names (the linker folds functions), and then it is identical only if it is identical
+                # to every function that has one of them.
                 self.pairs.setdefault(key, {"status": "identical" if identical else "changed", "notes": notes})
-                self.pair[other].setdefault(other_start, key)
             self.pair[side][start] = key
         return self.pair[side][start]
 
@@ -357,21 +371,51 @@ def judge(executables, left_seconds, right_seconds, runs, samples):
             record = records.setdefault(executables.pair_of(side, function, above), {"self": [0, 0], "under": [0, 0], "function": function})
             record["self"][index] += own
             record["under"][index] += under
+    # The extra samples: what the right server has more than the left one in all. (Not the sum of what every
+    # function has more: the noise of counting alone moves samples between the functions, and that sum grows
+    # with it.)
+    extra = more(total["left"], total["right"])
     # The samples that are not in a function of the executable (a shared library, generated code) are one
     # more place where the right server can have extra samples, and never one with identical code.
     outside_extra = more(outside["left"], outside["right"])
-    extra = outside_extra + sum(more(*r["self"]) for r in records.values())
+    # status -> [functions, left samples, right samples, the difference of them, the extra samples of the functions]
     by_status = {}
     for key, record in records.items():
         if record["self"][0] or record["self"][1]:
-            status = by_status.setdefault(executables.pairs[key]["status"], [0, 0, 0, 0])
+            status = by_status.setdefault(executables.pairs[key]["status"], [0, 0, 0, 0, 0])
             status[0] += 1
             status[1] += record["self"][0]
             status[2] += record["self"][1]
-            status[3] += more(*record["self"])
-    other_left = outside["left"] + sum(s[1] for name, s in by_status.items() if name != "identical")
-    other_right = outside["right"] + sum(s[2] for name, s in by_status.items() if name != "identical")
-    other_extra = outside_extra + sum(s[3] for name, s in by_status.items() if name != "identical")
+            status[3] += record["self"][1] * weight[1] - record["self"][0] * weight[0]
+            status[4] += more(*record["self"])
+    # The time that only one of the servers spends in a function with identical code (see `ONE_SIDED_RATIO`).
+    # The pairs that share a function are counted together: the linker folds functions with identical code,
+    # so one function of an executable can be in several pairs.
+    parent = {}
+
+    def group(node):
+        while parent.setdefault(node, node) != node:
+            parent[node] = parent[parent[node]]
+            node = parent[node]
+        return node
+
+    identical_pairs = [(key, record["self"]) for key, record in records.items() if executables.pairs[key]["status"] == "identical"]
+    for key, _ in identical_pairs:
+        parent[group(("left", key[0]))] = group(("right", key[1]))
+    groups = {}
+    for key, (left, right) in identical_pairs:
+        both = groups.setdefault(group(("left", key[0])), [0, 0])
+        both[0] += left * weight[0]
+        both[1] += right * weight[1]
+    one_sided = [0, 0]  # in samples of each server
+    if all(profiled):
+        for left, right in groups.values():
+            noise = ONE_SIDED_SIGMAS * math.sqrt(left * weight[0] + right * weight[1])
+            one_sided[0] += max(0, left - ONE_SIDED_RATIO * right - noise) / weight[0]
+            one_sided[1] += max(0, right - ONE_SIDED_RATIO * left - noise) / weight[1]
+    other_left = outside["left"] + one_sided[0] + sum(s[1] for name, s in by_status.items() if name != "identical")
+    other_right = outside["right"] + one_sided[1] + sum(s[2] for name, s in by_status.items() if name != "identical")
+    other_extra = outside_extra + one_sided[1] * weight[1] + sum(s[4] for name, s in by_status.items() if name != "identical")
 
     # 3. The verdict. `no` holds what speaks against the placement, `unknown` what is missing to tell.
     no, unknown = [], []
@@ -393,20 +437,23 @@ def judge(executables, left_seconds, right_seconds, runs, samples):
             no.append(f"the extra cycles are not stalls of the front end ({front_end:.0%} front end, {back_end:.0%} back end)")
     if min(total.values()) < MIN_SAMPLES:
         unknown.append(f"too few CPU samples ({total['left']} / {total['right']})")
-    elif (
-        other_left > CHANGED_SHARE_LIMIT * total["left"]
-        or other_right > CHANGED_SHARE_LIMIT * total["right"]
-        or (all(profiled) and other_extra > CHANGED_EXTRA_LIMIT * extra)
-    ):
-        no.append(
-            f"the code differs where the time is: {other_left / total['left']:.1%} / {other_right / total['right']:.1%} of the CPU samples"
-            f" and {other_extra / extra if extra else 0:.0%} of the extra samples are not in functions with identical machine code"
-        )
-    elif not all(profiled):
-        unknown.append("the number of runs with the CPU profiler is not known, so the extra samples are not either")
+    else:
+        shares = f"{other_left / total['left']:.1%} / {other_right / total['right']:.1%} of the CPU samples"
+        where = "are not in functions with identical machine code that take the time on both servers"
+        if other_left > CHANGED_SHARE_LIMIT * total["left"] or other_right > CHANGED_SHARE_LIMIT * total["right"]:
+            no.append(f"the code differs where the time is: {shares} {where}")
+        elif not all(profiled):
+            unknown.append("the number of runs with the CPU profiler is not known, so the extra samples are not either")
+        elif not extra:
+            unknown.append(
+                f"the CPU samples do not show the slowdown: {total['left']} / {total['right']} of them"
+                f" in {profiled[0]} / {profiled[1]} runs of the query"
+            )
+        elif other_extra > CHANGED_EXTRA_LIMIT * extra:
+            no.append(f"the code differs where the time is: {shares} and {other_extra / extra:.0%} of the extra samples {where}")
     verdict = "not placement" if no else "undetermined" if unknown else "placement"
     if verdict == "placement":
-        identical = by_status.get("identical", [0, 0, 0, 0])
+        identical = by_status.get("identical", [0, 0, 0])
         summary = (
             f"the same work (instructions x{instructions:.4f}, branches x{branches:.4f}) takes more cycles"
             f" (x{cycles:.3f}, {extra_cpu_seconds * 1000:+.1f} ms of CPU time for {extra_seconds * 1000:+.1f} ms of client time)"
@@ -436,10 +483,20 @@ def judge(executables, left_seconds, right_seconds, runs, samples):
         f"CPU samples: {total['left']} / {total['right']} in {profiled[0]} / {profiled[1]} runs of the query,"
         f" not in a function of the executable: {outside['left']} / {outside['right']}"
     )
-    lines.append(f"{'functions with samples':24} {'count':>6} {'left':>8} {'right':>8} {'extra':>8}")
-    for status, (count, left, right, more) in sorted(by_status.items()):
+    if all(profiled):
         lines.append(
-            f"{status:24} {count:6} {left / max(total['left'], 1):8.2%} {right / max(total['right'], 1):8.2%} {more / extra if extra else 0:8.1%}"
+            f"extra samples of the right server, for the same number of runs of the query: {extra:.0f};"
+            f" of them outside of functions with identical code that take the time on both servers: {other_extra:.0f}"
+        )
+        lines.append(
+            f"samples of functions with identical code beyond {ONE_SIDED_RATIO} times those of the other server"
+            f" (and the noise of counting): {one_sided[0]:.0f} / {one_sided[1]:.0f}"
+        )
+    lines.append(f"{'functions with samples':24} {'count':>6} {'left':>8} {'right':>8} {'extra':>8}")
+    for status, (count, left, right, difference, _) in sorted(by_status.items()):
+        lines.append(
+            f"{status:24} {count:6} {left / max(total['left'], 1):8.2%} {right / max(total['right'], 1):8.2%}"
+            f" {difference / extra if extra else 0:+8.1%}"
         )
     lines.append("")
     top = sorted(records.items(), key=lambda item: -max(item[1]["self"]))[:25]
