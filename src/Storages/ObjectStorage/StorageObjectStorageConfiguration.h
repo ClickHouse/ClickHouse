@@ -448,6 +448,10 @@ public:
     /// the inferred `format` or `structure` stored over a `NOT OVERRIDABLE` `'auto'` of the named collection is then accepted.
     bool is_replayed_definition = false;
 
+    /// Set by the table function when its arguments come from a stored definition: unknown S3 key-value arguments
+    /// are then accepted. Unlike `is_replayed_definition`, it exempts no other check.
+    bool arguments_from_stored_definition = false;
+
     /// Set for a new table definition (`isNewTableDefinition`): evaluated values are written back to the engine arguments.
     bool is_new_table_definition = false;
 
