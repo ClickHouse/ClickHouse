@@ -119,7 +119,6 @@ namespace DB
 {
 namespace Setting
 {
-    extern const SettingsBool analyzer_compatibility_prefer_alias_over_subcolumn;
     extern const SettingsBool distributed_aggregation_memory_efficient;
     extern const SettingsSeconds lock_acquire_timeout;
     extern const SettingsFloat max_streams_multiplier_for_merge_tables;
@@ -230,16 +229,13 @@ bool isSubcolumnOfAliasColumn(const ColumnsDescription & storage_columns, const 
     return tryGetSubcolumnOfAliasColumn(storage_columns, name).has_value();
 }
 
-/// A child's column name is resolved in the scope of its table expression, where it must not be qualified
-/// by the table alias: `__table1.x` is the subcolumn `x` of the column `__table1` of a table aliased `__table1`.
-ContextPtr getColumnNameResolutionContext(const ContextPtr & context)
+/// A child's column name must not be qualified by the table alias, so it is resolved in a table expression without one:
+/// `__table1.x` is the subcolumn `x` of the column `__table1` even in a table aliased `__table1`.
+TableExpressionNodePtr cloneWithoutAlias(const TableExpressionNodePtr & table_expression)
 {
-    if (!context->getSettingsRef()[Setting::analyzer_compatibility_prefer_alias_over_subcolumn])
-        return context;
-
-    auto resolution_context = Context::createCopy(context);
-    resolution_context->setSetting("analyzer_compatibility_prefer_alias_over_subcolumn", false);
-    return resolution_context;
+    auto table_expression_without_alias = std::static_pointer_cast<ITableExpressionNode>(table_expression->clone());
+    table_expression_without_alias->removeAlias();
+    return table_expression_without_alias;
 }
 
 }
@@ -1672,7 +1668,6 @@ std::vector<ReadFromMerge::ChildPlan> ReadFromMerge::createChildrenPlans(SelectQ
             }
 
             SelectQueryInfo modified_query_info;
-            ContextPtr column_name_resolution_context = modified_context;
 
             /// Try to reuse cached modified_query_info for tables with the same column structure.
             /// Skip caching for:
@@ -1739,10 +1734,8 @@ std::vector<ReadFromMerge::ChildPlan> ReadFromMerge::createChildrenPlans(SelectQ
             }
             else
             {
-                column_name_resolution_context = getColumnNameResolutionContext(modified_context);
-                modified_query_info = getModifiedQueryInfo(
-                    modified_context, column_name_resolution_context, table, nested_storage_snapshot, real_column_names,
-                    column_names_as_aliases, is_smallest_column_requested, aliases, cast_drifted_columns);
+                modified_query_info
+                    = getModifiedQueryInfo(modified_context, table, nested_storage_snapshot, real_column_names, column_names_as_aliases, is_smallest_column_requested, aliases, cast_drifted_columns);
 
                 if (can_cache)
                 {
@@ -1818,8 +1811,6 @@ std::vector<ReadFromMerge::ChildPlan> ReadFromMerge::createChildrenPlans(SelectQ
                 current_streams);
 
             child.plan.addInterpreterContext(modified_context);
-            if (column_name_resolution_context != modified_context)
-                child.plan.addInterpreterContext(column_name_resolution_context);
 
             /// Bucket numbers depend on the aggregation key types, and the merging step merges the children's buckets as they are.
             if (child.plan.isInitialized() && common_processed_stage == QueryProcessingStage::WithMergeableState && query_info.need_aggregate)
@@ -2067,7 +2058,6 @@ QueryTreeNodePtr replaceTableExpressionAndRemoveJoin(
 }
 
 SelectQueryInfo ReadFromMerge::getModifiedQueryInfo(const ContextMutablePtr & modified_context,
-    const ContextPtr & column_name_resolution_context,
     const StorageWithLockAndName & storage_with_lock_and_name,
     const StorageSnapshotPtr & storage_snapshot_,
     Names required_column_names,
@@ -2236,8 +2226,8 @@ SelectQueryInfo ReadFromMerge::getModifiedQueryInfo(const ContextMutablePtr & mo
             QueryTreeNodePtr resolved_aliases = std::move(alias_identifiers);
             if (num_alias_identifiers > 0)
             {
-                QueryAnalysisPass query_analysis_pass(modified_query_info.table_expression);
-                query_analysis_pass.run(resolved_aliases, column_name_resolution_context);
+                QueryAnalysisPass query_analysis_pass(cloneWithoutAlias(modified_query_info.table_expression));
+                query_analysis_pass.run(resolved_aliases, modified_context);
 
                 size_t num_resolved = resolved_aliases->as<ListNode &>().getNodes().size();
                 if (num_resolved != num_alias_identifiers)
@@ -3151,11 +3141,8 @@ void ReadFromMerge::convertAndFilterSourceStream(
 
         /// One pass and one step for all aliases: one per alias is quadratic in their number.
         QueryTreeNodePtr resolved_aliases = std::move(alias_identifiers);
-        auto column_name_resolution_context = getColumnNameResolutionContext(local_context);
-        if (column_name_resolution_context != local_context)
-            child.plan.addInterpreterContext(column_name_resolution_context);
-        QueryAnalysisPass query_analysis_pass(modified_query_info.table_expression);
-        query_analysis_pass.run(resolved_aliases, column_name_resolution_context);
+        QueryAnalysisPass query_analysis_pass(cloneWithoutAlias(modified_query_info.table_expression));
+        query_analysis_pass.run(resolved_aliases, local_context);
 
         auto & resolved_nodes = resolved_aliases->as<ListNode &>().getNodes();
         if (resolved_nodes.size() != aliases.size())
