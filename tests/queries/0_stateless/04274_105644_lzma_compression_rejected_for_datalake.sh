@@ -177,11 +177,15 @@ ${CLICKHOUSE_CLIENT} --query "
 #         client is constructed, so the URL only needs to be syntactically
 #         well-formed (no network access happens).
 #
+#         The `S3` parser rejects `compression` as an unknown key-value argument
+#         by default, so cases 12, 14 and 14b set `throw_on_unknown_storage_setting = 0`
+#         to reach the data lake check, and match its message.
+#
 # 12: alias form `compression = ...`.
-${CLICKHOUSE_CLIENT} --query "
+${CLICKHOUSE_CLIENT} --throw_on_unknown_storage_setting=0 --query "
     CREATE TABLE ${TABLE_PREFIX}_kv_compression (c0 Int)
     ENGINE = IcebergS3('http://localhost:11111/test/${TABLE_PREFIX}_kv_compression', compression = 'lzma')
-" 2>&1 | grep -o -m1 "BAD_ARGUMENTS"
+" 2>&1 | grep -o -m1 "not supported by data lake engines"
 
 # 13: canonical form `compression_method = ...` (regression coverage so the
 #     alias addition cannot silently shadow the canonical key).
@@ -194,15 +198,15 @@ ${CLICKHOUSE_CLIENT} --query "
 #     then key-value `compression = ...`). The S3 parser must still find the
 #     alias even when the canonical lookup also has a positional fallback
 #     available.
-${CLICKHOUSE_CLIENT} --query "
+${CLICKHOUSE_CLIENT} --throw_on_unknown_storage_setting=0 --query "
     CREATE TABLE ${TABLE_PREFIX}_kv_compression_named (c0 Int)
     ENGINE = IcebergS3('http://localhost:11111/test/${TABLE_PREFIX}_kv_compression_named', 'Parquet', compression = 'lzma')
-" 2>&1 | grep -o -m1 "BAD_ARGUMENTS"
+" 2>&1 | grep -o -m1 "not supported by data lake engines"
 
 # 14b: an accepted `compression_method = 'auto'` next to the alias must not hide it.
 #      The message is matched, because the accepted statement would go on to fail
 #      against the empty bucket with `BAD_ARGUMENTS` as well.
-${CLICKHOUSE_CLIENT} --query "
+${CLICKHOUSE_CLIENT} --throw_on_unknown_storage_setting=0 --query "
     CREATE TABLE ${TABLE_PREFIX}_kv_compression_both (c0 Int)
     ENGINE = IcebergS3('http://localhost:11111/test/${TABLE_PREFIX}_kv_compression_both', compression_method = 'auto', compression = 'lzma')
 " 2>&1 | grep -o -m1 "not supported by data lake engines"
@@ -286,7 +290,8 @@ ${CLICKHOUSE_CLIENT} --query "
 # 21. The key-value `compression` argument (cases 12 and 14) is rejected only for a fresh
 #     definition and never selects a codec. Releases before the rejection accepted and
 #     ignored it, so a stored definition carrying it must still read its rows when it is
-#     replayed: a full-definition `ATTACH` replays it the way server startup does.
+#     replayed: a full-definition `ATTACH` replays it the way server startup does. Unlike
+#     server startup, it needs `throw_on_unknown_storage_setting = 0` to pass the `S3` parser.
 KV_REPLAY_URL="http://localhost:11111/test/${CLICKHOUSE_TEST_UNIQUE_NAME}_kv_replay/"
 ${CLICKHOUSE_CLIENT} --query "
     CREATE TABLE ${TABLE_PREFIX}_kv_replay_src (c0 Int)
@@ -294,14 +299,15 @@ ${CLICKHOUSE_CLIENT} --query "
 "
 ${CLICKHOUSE_CLIENT} --allow_insert_into_iceberg=1 --query "INSERT INTO ${TABLE_PREFIX}_kv_replay_src VALUES (1), (2), (3)"
 KV_REPLAY_UUID=$(${CLICKHOUSE_CLIENT} --query "SELECT generateUUIDv4()")
-${CLICKHOUSE_CLIENT} --send_logs_level=error --query "
+${CLICKHOUSE_CLIENT} --send_logs_level=error --throw_on_unknown_storage_setting=0 --query "
     ATTACH TABLE ${TABLE_PREFIX}_kv_replay UUID '${KV_REPLAY_UUID}' (c0 Int)
     ENGINE = IcebergS3('${KV_REPLAY_URL}', 'clickhouse', 'clickhouse', 'Parquet', compression = 'lzma')
 "
 ${CLICKHOUSE_CLIENT} --query "SELECT count(), sum(c0) FROM ${TABLE_PREFIX}_kv_replay"
 
-# 22. The same argument is ignored by the plain `s3` engines, which have no data lake check.
-${CLICKHOUSE_CLIENT} --query "
+# 22. With the same setting, the same argument is ignored by the plain `s3` engines, which have
+#     no data lake check.
+${CLICKHOUSE_CLIENT} --send_logs_level=error --throw_on_unknown_storage_setting=0 --query "
     SELECT count(), sum(c0) FROM s3('${KV_REPLAY_URL}data/*.parquet', 'clickhouse', 'clickhouse', 'Parquet', compression = 'gzip')
 "
 
