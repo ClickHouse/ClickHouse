@@ -99,6 +99,29 @@ namespace ErrorCodes
     extern const int FAULT_INJECTED;
 }
 
+namespace
+{
+
+/// Adds a value to the entry of `domain` in a per-domain map, the readers of which rely on every
+/// entry being nonempty (e.g. they dereference `begin` of a set). A new entry is filled before it
+/// is published, so if an allocation throws, the map is left unchanged instead of holding an
+/// empty entry which another thread could observe after the lock is released by the unwinding.
+template <typename Map, typename Insert>
+void insertIntoDomainEntry(Map & map, const typename Map::key_type & domain, Insert && insert)
+{
+    if (const auto it = map.find(domain); it != map.end())
+    {
+        insert(it->second);
+        return;
+    }
+
+    typename Map::mapped_type entry;
+    insert(entry);
+    map.emplace(domain, std::move(entry));
+}
+
+}
+
 ObjectStorageQueueSource::ObjectStorageQueueObjectInfo::ObjectStorageQueueObjectInfo(
     const ObjectInfo & object_info, ObjectStorageQueueMetadata::FileMetadataPtr file_metadata_)
     : ObjectInfo(RelativePathWithMetadata{object_info.getPath(), object_info.getObjectMetadata()})
@@ -1208,7 +1231,7 @@ void ObjectStorageQueueSource::FileIterator::recordForeignHeldFile(const std::st
     if (!reserveOrderingBarrier())
         return;
 
-    foreign_held_files_per_domain[domain].insert(path);
+    insertIntoDomainEntry(foreign_held_files_per_domain, domain, [&](auto & paths) { paths.insert(path); });
     ++foreign_held_files_count;
 }
 
@@ -1349,7 +1372,7 @@ void ObjectStorageQueueSource::FileIterator::rememberBlockedFile(ObjectInfoPtr o
         return;
     }
 
-    blocked_files_per_domain[domain].push_back(std::move(object));
+    insertIntoDomainEntry(blocked_files_per_domain, domain, [&](auto & objects) { objects.push_back(std::move(object)); });
     ++blocked_files_count;
 }
 
@@ -1460,9 +1483,21 @@ bool ObjectStorageQueueSource::FileIterator::isBlockedByForeignHeldFile(const st
 
 void ObjectStorageQueueSource::FileIterator::queueReplay(ObjectInfoPtr object, time_t due_time)
 {
-    pending_replays_per_domain[getOrderingDomain(object->getPath())].insert(object->getPath());
-    ++pending_replays_count;
+    /// Either both the queue entry and the pending replay of the domain are added, or neither:
+    /// a pending replay without its queue entry would block the later files of its domain.
+    const auto domain = getOrderingDomain(object->getPath());
+    const auto path = object->getPath();
     foreign_processing_files_to_recheck.push_back({std::move(object), /* observed_time */ 0, due_time, /* is_replay */ true});
+    try
+    {
+        insertIntoDomainEntry(pending_replays_per_domain, domain, [&](auto & paths) { paths.insert(path); });
+    }
+    catch (...)
+    {
+        foreign_processing_files_to_recheck.pop_back();
+        throw;
+    }
+    ++pending_replays_count;
 }
 
 void ObjectStorageQueueSource::FileIterator::clearPendingReplays()
@@ -1563,7 +1598,7 @@ void ObjectStorageQueueSource::FileIterator::registerUnresolvedSetProcessing(con
 
     std::lock_guard lock(next_mutex);
     forgetInFlightReplay(path);
-    unresolved_set_processing_per_domain[getOrderingDomain(path)].insert(path);
+    insertIntoDomainEntry(unresolved_set_processing_per_domain, getOrderingDomain(path), [&](auto & paths) { paths.insert(path); });
 }
 
 void ObjectStorageQueueSource::FileIterator::onSetProcessingException(const ObjectInfoPtr & object)
