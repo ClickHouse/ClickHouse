@@ -1979,6 +1979,24 @@ def test_register_and_unregister_table(started_cluster):
     assert committed["metadata"]["current-snapshot-id"] == 300
     assert committed["metadata"]["metadata-log"][0]["metadata-file"] == foreign_location
 
+    # Some catalogs name the metadata file with a uuid only. A commit on top of it starts at version 0.
+    unregister_table(ns, "foreign")
+    uuid_location = f"{metadata['location']}/metadata/{uuid.uuid4()}.metadata.json"
+    cluster.minio_client.put_object(BUCKET, metadata_key(uuid_location), io.BytesIO(data), len(data))
+    register_table(ns, "foreign", uuid_location)
+    committed = commit_table(ns, "foreign", assert_main_at(None), append_updates(fake_snapshot(400, 1))).json()
+    assert committed["metadata-location"].startswith(f"{metadata['location']}/metadata/v0-")
+
+    # Old tables have the gzip suffix after `.metadata.json`.
+    unregister_table(ns, "foreign")
+    gzip_data = gzip.compress(data)
+    gzip_location = f"{metadata['location']}/metadata/00000-{uuid.uuid4()}.metadata.json.gz"
+    cluster.minio_client.put_object(BUCKET, metadata_key(gzip_location), io.BytesIO(gzip_data), len(gzip_data))
+    registered = register_table(ns, "foreign", gzip_location).json()
+    assert registered["metadata"]["table-uuid"] == metadata["table-uuid"]
+    committed = commit_table(ns, "foreign", assert_main_at(None), append_updates(fake_snapshot(500, 1))).json()
+    assert committed["metadata"]["current-snapshot-id"] == 500
+
     response = unregister_table(ns, "missing", expected_code=404)
     assert_error_shape(response, "NoSuchTableException")
 

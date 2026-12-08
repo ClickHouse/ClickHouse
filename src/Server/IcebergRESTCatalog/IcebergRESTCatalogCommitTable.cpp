@@ -552,7 +552,9 @@ String tableLocationFromMetadataLocation(const String & metadata_location)
 String nextMetadataLocation(const String & current_metadata_location, const String & compression_suffix)
 {
 #if USE_AVRO
-    const auto version = getMetadataFileAndVersion(current_metadata_location).version;
+    /// A registered file can have any name. A name without version counts as -1, as in Iceberg Java.
+    const auto file_name = current_metadata_location.substr(current_metadata_location.rfind('/') + 1);
+    const auto version = tryGetMetadataFileVersion(file_name).value_or(-1);
     return fmt::format(
         "{}/metadata/v{}-{}{}.metadata.json",
         tableLocationFromMetadataLocation(current_metadata_location),
