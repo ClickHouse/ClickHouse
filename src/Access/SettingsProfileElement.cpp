@@ -87,20 +87,8 @@ void SettingsProfileElement::init(const ASTSettingsProfileElement & ast, const A
             min_value = Settings::castValueUtil(setting_name, *min_value);
         if (max_value)
             max_value = Settings::castValueUtil(setting_name, *max_value);
-        for (auto & disallowed_value : disallowed_values)
-            disallowed_value = Settings::castValueUtil(setting_name, disallowed_value);
-
-        /// `allow_experimental_analyzer` (`enable_analyzer`) is obsolete and frozen at `1`. A value that would
-        /// disable it is accepted for backward compatibility and stored as `1`, so that the access entity does not
-        /// keep the disabling value (e.g. in `SHOW CREATE` or `system.settings_profile_elements`).
-        if (Settings::resolveName(setting_name) == "allow_experimental_analyzer")
-        {
-            for (auto * bound : {&value, &min_value, &max_value})
-            {
-                if (*bound && !SettingFieldBool{**bound}.value)
-                    **bound = Field(true);
-            }
-        }
+        for (auto & allowed_value : disallowed_values)
+            value = Settings::castValueUtil(setting_name, allowed_value);
     }
 }
 
