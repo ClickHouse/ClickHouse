@@ -1,6 +1,7 @@
--- A projection is analyzed with the server settings, so it must be calculated with them too, whatever the settings
--- of the inserting session are. `to_start_of_interval_preserves_argument_type = 0` (which `compatibility` sets for old
--- versions) makes `toStartOfInterval` of a `DateTime64` return `DateTime` instead of `DateTime64`.
+-- A projection is analyzed with the server settings, while it is calculated with the settings of the inserting session,
+-- so its calculated columns are converted to the types of the projection metadata, whatever the settings of the session are.
+-- `to_start_of_interval_preserves_argument_type = 0` (which `compatibility` sets for old versions) makes
+-- `toStartOfInterval` of a `DateTime64` return `DateTime` instead of `DateTime64`.
 
 SET to_start_of_interval_preserves_argument_type = 0;
 

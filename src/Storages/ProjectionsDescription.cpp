@@ -15,6 +15,7 @@
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/IdentifierSemantic.h>
+#include <Interpreters/castColumn.h>
 #include <Interpreters/InterpreterSelectQuery.h>
 #include <Analyzer/AggregationUtils.h>
 #include <Analyzer/QueryNode.h>
@@ -909,16 +910,8 @@ Block ProjectionDescription::calculateByQuery(
         return projection_block;
     }
 
-    /// The projection metadata (`sample_block`) is analyzed with the settings of the server, as a reload of the stored
-    /// definition does, not with the settings of the session that created the projection. So the projection is calculated
-    /// with the same settings: the settings of the inserting session may change the result types of the stored query,
-    /// e.g. `compatibility` turns off `to_start_of_interval_preserves_argument_type`, and `toStartOfInterval` of
-    /// a `DateTime64` then returns `DateTime` instead of the `DateTime64` of the metadata.
-    auto calculation_context = Context::createCopy(context);
-    calculation_context->setSettings(context->getGlobalContext()->getSettingsCopy());
-
     /// `_part_offset` is added above, so it is an ordinary column of the source block.
-    ProjectionPlanner planner(query_ast, ColumnsDescription(source_block.getNamesAndTypesList()), calculation_context);
+    ProjectionPlanner planner(query_ast, ColumnsDescription(source_block.getNamesAndTypesList()), context);
     auto plan = type == ProjectionDescription::Type::Aggregate
         ? planner.buildPlanForAggregateProjection(std::move(source_block))
         : planner.buildPlanForNormalProjection(std::move(source_block));
@@ -965,6 +958,22 @@ Block ProjectionDescription::calculateByQuery(
 
     for (auto & col : projection_block)
         col.column = col.column->convertToFullColumnIfConst();
+
+    /// The projection metadata (`sample_block`) is analyzed with the settings of the server, as a reload of the stored
+    /// definition does, while the projection is calculated with the settings of the inserting or merging query, which the
+    /// projection may depend on. Those settings may change the result types of the stored query, e.g. `compatibility` turns
+    /// off `to_start_of_interval_preserves_argument_type`, and `toStartOfInterval` of a `DateTime64` then returns `DateTime`
+    /// instead of the `DateTime64` of the metadata. The writer expects the types of the metadata, so the calculated columns
+    /// are converted to them. A conversion that is not possible (e.g. of an aggregate function state) throws.
+    for (const auto & column : sample_block)
+    {
+        auto & calculated = projection_block.getByName(column.name);
+        if (!calculated.type->equals(*column.type))
+        {
+            calculated.column = castColumn(calculated, column.type);
+            calculated.type = column.type;
+        }
+    }
 
     return projection_block;
 }
