@@ -61,6 +61,7 @@
     M(TemporaryFilesForLimitBy, "Number of temporary files created for external LIMIT BY") \
     M(TemporaryFilesForMerge, "Number of temporary files for vertical merge") \
     M(TemporaryFilesForPackedParts, "Number of temporary files with the buffered data of packed data parts being written") \
+    M(TemporaryFilesForBackupPacks, "Number of temporary files with the pack objects of a packed backup downloaded by RESTORE") \
     M(PackedPartsBufferedBytes, "Amount of memory (bytes) allocated for the buffered data of packed data parts being written. The data moved to temporary files is not included.") \
     M(TemporaryFilesUnknown, "Number of temporary files created without known purpose") \
     M(Read, "Number of read (read, pread, io_getevents, etc.) syscalls in fly") \
@@ -370,7 +371,6 @@
     M(KafkaConsumers, "Number of active Kafka consumers") \
     M(KafkaConsumersWithAssignment, "Number of active Kafka consumers which have some partitions assigned.") \
     M(KafkaProducers, "Number of active Kafka producer created") \
-    M(KafkaLibrdkafkaThreads, "Number of active librdkafka threads") \
     M(KafkaBackgroundReads, "Number of background reads currently working (populating materialized views from Kafka)") \
     M(KafkaConsumersInUse, "Number of consumers which are currently used by direct or background reads") \
     M(KafkaWrites, "Number of currently running inserts to Kafka") \
