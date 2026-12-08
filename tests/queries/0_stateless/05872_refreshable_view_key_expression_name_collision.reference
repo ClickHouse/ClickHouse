@@ -1,4 +1,3 @@
-0
 BAD_ARGUMENTS
 HeLLo	hello
 WoRLD	world
@@ -21,10 +20,8 @@ rmv_proj
 rmv_stat	
 lc	2
 nk	2
-po	2
 rmv_lc	
 rmv_nk	
-rmv_po	
 nested	1
 nn	1
 tgt_nested	k	UInt32

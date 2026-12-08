@@ -585,9 +585,7 @@ static StoragePtr create(const StorageFactory::Arguments & args)
         /// In new syntax argument can be literal or identifier or array/tuple of identifiers.
         evaluateEngineArgs(engine_args, args.getLocalContext());
     }
-    /// Not for a stored definition (e.g. the target that a refreshable view recreates), which an earlier version accepted.
-    else if (isFreshDefinition(args.mode) && !local_settings[Setting::allow_deprecated_syntax_for_merge_tree]
-             && !args.getLocalContext()->isRecoveryFromStoredMetadata())
+    else if (isFreshDefinition(args.mode) && !local_settings[Setting::allow_deprecated_syntax_for_merge_tree])
     {
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "This syntax for *MergeTree engine is deprecated. "
                                                    "Use extended storage definition syntax with ORDER BY/PRIMARY KEY clause. "
@@ -710,21 +708,16 @@ static StoragePtr create(const StorageFactory::Arguments & args)
     metadata.setColumns(columns);
     metadata.setComment(args.comment);
 
-    /// A definition re-derived from metadata stored in Keeper, or the target that a refreshable view recreates,
-    /// arrives as a plain `CREATE` with no metadata transaction, so neither `mode` nor `is_ddl_replay` can tell
-    /// it apart from user input.
+    const bool is_fresh_definition = isFreshDefinition(args.mode);
+
+    /// A definition re-derived from metadata stored in Keeper arrives as a plain `CREATE` with no
+    /// metadata transaction, so neither `mode` nor `is_ddl_replay` can tell it apart from user input.
     const bool is_stored_definition = args.getLocalContext()->isRecoveryFromStoredMetadata();
-    const bool is_fresh_definition = isFreshDefinition(args.mode) && !is_stored_definition;
-    /// The storage runs the sanity checks of a fresh definition (`allow_nullable_key`, the projections in `checkProperties`)
-    /// for a `CREATE`. A stored definition is created at `SECONDARY_CREATE` instead, like a replay: it skips those checks
-    /// and otherwise creates the table as a `CREATE` does.
-    const LoadingStrictnessLevel storage_mode
-        = (is_stored_definition && args.mode == LoadingStrictnessLevel::CREATE) ? LoadingStrictnessLevel::SECONDARY_CREATE : args.mode;
 
     /// Statistics of a column that is not physically stored can never be built: the column is absent
     /// from every written block. Columns inferred from ZooKeeper describe an already existing table,
     /// so a new replica of a table predating this check still starts.
-    if (is_fresh_definition && !is_ddl_replay && !args.columns.empty())
+    if (is_fresh_definition && !is_ddl_replay && !is_stored_definition && !args.columns.empty())
     {
         for (const auto & column : columns)
         {
@@ -1108,7 +1101,7 @@ static StoragePtr create(const StorageFactory::Arguments & args)
                 try
                 {
                     auto projection = ProjectionDescription::getProjectionFromAST(
-                        projection_ast, columns, &metadata.partition_key, context, storage_mode);
+                        projection_ast, columns, &metadata.partition_key, context, args.mode);
                     metadata.projections.add(std::move(projection));
                 }
                 catch (...)
@@ -1218,7 +1211,7 @@ static StoragePtr create(const StorageFactory::Arguments & args)
     }
 
     /// Only a fresh definition, so that a table stored by an earlier version keeps loading.
-    if (is_fresh_definition && !is_ddl_replay && !args.columns.empty())
+    if (is_fresh_definition && !is_ddl_replay && !is_stored_definition && !args.columns.empty())
         MergeTreeData::checkColumnTTLsForKeyColumns(metadata, metadata);
 
     /// Not for a `RESTORE`, so that a backup of a table with such an expression stays restorable.
@@ -1293,7 +1286,7 @@ static StoragePtr create(const StorageFactory::Arguments & args)
           * of a definition an older initiator committed. `ALTER TABLE ... RESET SETTING table_readonly`
           * is the way out of that state.
           */
-        if (is_fresh_definition && !is_ddl_replay
+        if (is_fresh_definition && !is_ddl_replay && !is_stored_definition
             && (*storage_settings)[MergeTreeSetting::table_readonly])
             throw Exception(ErrorCodes::NOT_IMPLEMENTED, "The `table_readonly` setting is not supported for ReplicatedMergeTree");
 
@@ -1309,7 +1302,7 @@ static StoragePtr create(const StorageFactory::Arguments & args)
 
         return std::make_shared<StorageReplicatedMergeTree>(
             zookeeper_info,
-            storage_mode,
+            args.mode,
             args.table_id,
             args.relative_data_path,
             metadata,
@@ -1325,7 +1318,7 @@ static StoragePtr create(const StorageFactory::Arguments & args)
         args.table_id,
         args.relative_data_path,
         metadata,
-        storage_mode,
+        args.mode,
         context,
         date_column_name,
         merging_params,

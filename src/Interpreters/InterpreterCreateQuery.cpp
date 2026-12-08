@@ -694,7 +694,7 @@ namespace
 /// The gate guards only new declarations; tables that have them load, are altered and are refreshed without it.
 void checkSubcolumnCodecsAreEnabled(const ContextPtr & context, LoadingStrictnessLevel mode)
 {
-    if (isFreshDefinition(mode) && !context->getParentTable() && !context->isRecoveryFromStoredMetadata()
+    if (isFreshDefinition(mode) && !context->getParentTable()
         && !context->getSettingsRef()[Setting::enable_subcolumn_codecs])
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "Subcolumn codecs are experimental. Set enable_subcolumn_codecs = 1 to use them");
 }
@@ -715,8 +715,7 @@ void applyCodecDeclarations(
     const ContextPtr & context,
     LoadingStrictnessLevel mode)
 {
-    /// A stored definition re-run as a `CREATE` (see `Context::isRecoveryFromStoredMetadata`) is trusted as a replay is.
-    const bool skip_checks = !isFreshDefinition(mode) || context->isRecoveryFromStoredMetadata();
+    const bool skip_checks = !isFreshDefinition(mode);
     const CodecValidationSettings codec_validation_settings
         = skip_checks ? CodecValidationSettings::trusted() : CodecValidationSettings(context->getSettingsRef());
 
@@ -789,9 +788,8 @@ ColumnsDescription InterpreterCreateQuery::getColumnsDescription(
     default_expr_info.expr_list = make_intrusive<ASTExpressionList>();
     NamesAndTypesList column_names_and_types;
 
-    /// On a DDL worker (ON CLUSTER / Replicated database) the query was already normalized on the initiator. A stored
-    /// definition (e.g. the target that a refreshable view recreates) was normalized when it was created, so it is replayed as is.
-    const bool already_normalized_on_initiator = context_->isDDLOrOnClusterInternal() || context_->isRecoveryFromStoredMetadata();
+    /// On a DDL worker (ON CLUSTER / Replicated database) the query was already normalized on the initiator.
+    const bool already_normalized_on_initiator = context_->isDDLOrOnClusterInternal();
 
     bool make_columns_nullable = mode == LoadingStrictnessLevel::CREATE
         && !already_normalized_on_initiator
@@ -839,9 +837,7 @@ ColumnsDescription InterpreterCreateQuery::getColumnsDescription(
         defaults_sample_block = validateColumnsDefaultsAndGetSampleBlock(default_expr_info.expr_list, column_names_and_types, context_, insert_time_default_columns);
     }
 
-    /// A stored definition re-run as a `CREATE` (see `Context::isRecoveryFromStoredMetadata`) is trusted as a replay is:
-    /// its codecs and statistics were accepted when it was created.
-    bool skip_checks = !isFreshDefinition(mode) || context_->isRecoveryFromStoredMetadata();
+    bool skip_checks = !isFreshDefinition(mode);
     CodecValidationSettings codec_validation_settings = skip_checks ? CodecValidationSettings::trusted() : CodecValidationSettings(context_->getSettingsRef());
 
     ColumnsDescription res;
@@ -1246,8 +1242,7 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
     /// Only a fresh definition, so that a stored table with a text index keeps loading.
     auto check_text_index_allowed = [&](const IndexDescription & index_desc)
     {
-        if (isFreshDefinition(mode) && !getContext()->isRecoveryFromStoredMetadata() && index_desc.type == TEXT_INDEX_NAME
-            && !getContext()->getSettingsRef()[Setting::enable_full_text_index])
+        if (isFreshDefinition(mode) && index_desc.type == TEXT_INDEX_NAME && !getContext()->getSettingsRef()[Setting::enable_full_text_index])
             throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "The text index feature is disabled. Enable the setting 'enable_full_text_index' to use it");
     };
 
@@ -1738,9 +1733,7 @@ void InterpreterCreateQuery::validateTableStructure(const ASTCreateQuery & creat
     /// A view stores no data of its own, so the gates on types chosen for storage do not apply to it;
     /// a materialized view's inner table is created by its own statement and validated there.
     /// `RESTORE` and replica replays load types that were accepted when the table was created.
-    /// A stored definition re-run as a `CREATE` (see `Context::isRecoveryFromStoredMetadata`) keeps the types it was
-    /// created with as well.
-    if (isFreshDefinition(mode) && !create.isView() && !getContext()->isRecoveryFromStoredMetadata())
+    if (isFreshDefinition(mode) && !create.isView())
     {
         DataTypeValidationSettings validation_settings(settings);
         for (const auto & name_and_type_pair : properties.columns.getAllPhysical())
@@ -2791,12 +2784,7 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
         UserDefinedSQLFunctionVisitor::visit(query_ptr, getContext());
 
     /// Set and retrieve list of columns, indices and constraints. Set table engine if needed. Rewrite query in canonical way.
-    /// A stored definition re-run as a `CREATE` (see `Context::isRecoveryFromStoredMetadata`) is validated like a replay of
-    /// one: its column defaults, codecs and projections were accepted when it was created. `mode` itself stays `CREATE`
-    /// for the storage, which creates the table.
-    const LoadingStrictnessLevel properties_mode
-        = (getContext()->isRecoveryFromStoredMetadata() && mode == LoadingStrictnessLevel::CREATE) ? LoadingStrictnessLevel::SECONDARY_CREATE : mode;
-    TableProperties properties = getTablePropertiesAndNormalizeCreateQuery(create, properties_mode);
+    TableProperties properties = getTablePropertiesAndNormalizeCreateQuery(create, mode);
 
     /// Only here is an engine inherited through `AS` known, and nothing is enqueued or created yet.
     /// A replay of a stored definition was checked when it was created.
