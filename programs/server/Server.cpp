@@ -2332,7 +2332,7 @@ try
                 "`stateless_worker_server.max_queries` must be at least 1");
         stateless_worker_endpoint_ptr = std::make_shared<StatelessWorkerEndpoint>(
             stateless_worker_max_queries,
-            /// TODO AI made this decision: a query not renewed for 120 s is cancelled and dropped; 0 turns it off, so a query whose
+            /// A query not renewed for 120 s is cancelled and dropped; 0 turns it off, so a query whose
             /// coordinator is gone stays, with its `max_queries` slot, until the worker restarts.
             config().getUInt64("stateless_worker_server.query_lease_seconds", 120) * 1000);
         stateless_worker_endpoint_name = stateless_worker_endpoint_ptr->getId(stateless_worker_endpoint);

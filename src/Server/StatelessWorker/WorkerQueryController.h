@@ -30,6 +30,7 @@ public:
 
     [[nodiscard]] const String & getUniqueQueryId() const { return unique_query_id; }
     [[nodiscard]] UInt64 getLeaseMs() const { return lease_ms; }
+    [[nodiscard]] std::chrono::steady_clock::time_point getExpiresAt() const { return expires_at; }
 
     /// False when the task was started under this token before, also when it was forgotten since.
     bool addTask(const String & unique_task_id) { return task_ids.insert(unique_task_id).second; }

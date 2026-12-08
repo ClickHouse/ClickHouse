@@ -2,10 +2,10 @@
 -- end, cleaned up or dropped after its expiry (worker_gone = worker_entries). open_reply_lost: the first open's reply is
 -- lost after the worker made its entry, so the retry makes a second entry (worker_entries = opens + 1) and the query runs
 -- under the second token; the unused entry expires (worker_expired = 1). The results equal local.
-┌─case────────────┬─opens─┬─cleanups─┬─renewed─┬─worker_entries─┬─worker_expired─┬─worker_gone─┬─result_same─┐
-│ open_reply_lost │     2 │        2 │       0 │              3 │              1 │           3 │           1 │
-│ plain           │     2 │        2 │       0 │              2 │              0 │           2 │           1 │
-└─────────────────┴───────┴──────────┴─────────┴────────────────┴────────────────┴─────────────┴─────────────┘
+┌─case────────────┬─opens─┬─cleanups─┬─worker_entries─┬─worker_expired─┬─worker_gone─┬─result_same─┐
+│ open_reply_lost │     2 │        2 │              3 │              1 │           3 │           1 │
+│ plain           │     2 │        2 │              2 │              0 │           2 │           1 │
+└─────────────────┴───────┴──────────┴────────────────┴────────────────┴─────────────┴─────────────┘
 -- renewed_while_waiting: with a lease of 3 s the query is renewed (renewed = 1) and nothing expires. expired_while_running:
 -- the leases end while the readers run, so the workers cancel the tasks (worker_expired = opens) and the query fails
 -- (result_same = 0).

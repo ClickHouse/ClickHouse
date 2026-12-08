@@ -418,8 +418,8 @@ void StatelessWorkerEndpoint::processQuery(const HTMLForm & params, ReadBufferPt
         body.reset();
 
         std::vector<DistributedQueryTaskStatusEntry> entries(task_ids.size());
-        /// A poll that names its query renews it, and learns when the worker lost it.
-        if (params.has("token") && !task_runner->renewQuery(params.get("query_id"), params.get("token")))
+        /// The poll renews its query, and learns when the worker lost it.
+        if (!task_runner->renewQuery(params.get("query_id"), params.get("token")))
         {
             for (size_t i = 0; i < task_ids.size(); ++i)
             {
@@ -463,7 +463,6 @@ void StatelessWorkerEndpoint::processQuery(const HTMLForm & params, ReadBufferPt
         /// Holds a start that is on the wire, so a cancel can overtake it.
         FailPointInjection::pauseFailPoint(FailPoints::stateless_worker_pause_before_start_task);
 
-        /// TODO AI made this decision: a start under an unknown or closed token is answered with 409.
         if (task_runner->startTasks(unique_query_id, token, std::move(batch), unique_temp_file_path, collectors)
             == StatelessTaskExecutor::StartResult::QueryNotOpen)
         {

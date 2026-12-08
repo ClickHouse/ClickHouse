@@ -7,8 +7,9 @@
 # A distributed query opens itself on each of its workers before its first stage (`open_query`, which returns a new token and
 # the lease on every call), keeps it open by its status polls and, on a worker that gets none, by `renew_query`, and its
 # teardown cleans it up on every worker it was opened on (`cleanup_query`), which also cancels the tasks still running there.
-# A query not renewed within its lease is cancelled and dropped by the worker. The tables show the requests of the
-# coordinator next to what the workers logged.
+# A query not renewed within its lease is cancelled and dropped by the worker, which looks for expired queries at the earliest
+# lease deadline, so the cases that expire one run with a lease of 3 s. The tables show the requests of the coordinator next
+# to what the workers logged.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -43,17 +44,22 @@ function run_token_case()
     CASES+=("('$name', '$id', '$(unique_id_of "$id")', $([[ $actual == "$expected" ]] && echo 1 || echo 0))")
 }
 
-# Prints the cases whose names are `$@`, a row each.
+# Prints the cases whose names are `$@`, a row each; with `renewed` as `$1`, also whether the coordinator sent `renew_query`.
 function print_token_cases()
 {
-    local names
+    local names renewed_column=""
+    if [[ $1 == renewed ]]
+    then
+        renewed_column="run.events['DistributedPlanQueryRenewRequests'] > 0 AS renewed,"
+        shift
+    fi
     names=$(printf "'%s'," "$@")
     $CLICKHOUSE_CLIENT --query "SYSTEM FLUSH LOGS query_log, text_log"
     $CLICKHOUSE_CLIENT --query "
         SELECT cases.name AS case,
             run.events['DistributedPlanQueryOpenRequests'] AS opens,
             run.events['DistributedPlanQueryCleanupRequests'] AS cleanups,
-            run.events['DistributedPlanQueryRenewRequests'] > 0 AS renewed,
+            $renewed_column
             worker.entries AS worker_entries,
             worker.expired AS worker_expired,
             worker.cleaned_up + worker.dropped AS worker_gone,
@@ -75,14 +81,13 @@ function print_token_cases()
 
 run_token_case "plain" "$AGGREGATION" "$COMMON"
 
+# A lease of 3 s, so the entry the lost reply left behind expires soon.
 $CLICKHOUSE_CLIENT --query "SYSTEM ENABLE FAILPOINT stateless_worker_open_query_reply_lost"
+$CLICKHOUSE_CLIENT --query "SYSTEM ENABLE FAILPOINT stateless_worker_short_query_lease"
 run_token_case "open_reply_lost" "$AGGREGATION" "$COMMON"
+$CLICKHOUSE_CLIENT --query "SYSTEM DISABLE FAILPOINT stateless_worker_short_query_lease"
 UNUSED_ID=$(unique_id_of "${CASE_RUN}_1")
-
-# Expires every query open on the server: only the entry the lost reply left behind is still there.
-$CLICKHOUSE_CLIENT --query "SYSTEM ENABLE FAILPOINT stateless_worker_expire_queries"
 wait_for "SELECT count() > 0 FROM $TEXT_LOG AND message LIKE 'Dropped expired query $UNUSED_ID under token %'" > /dev/null
-$CLICKHOUSE_CLIENT --query "SYSTEM DISABLE FAILPOINT stateless_worker_expire_queries"
 
 echo "-- Every worker the query was opened on gets cleanup_query (cleanups = opens), and every entry a worker made is gone in the"
 echo "-- end, cleaned up or dropped after its expiry (worker_gone = worker_entries). open_reply_lost: the first open's reply is"
@@ -98,12 +103,15 @@ run_token_case "renewed_while_waiting" "SELECT count(), sum(v) FROM t_query_toke
     "SELECT count(), sum(v) FROM t_query_tokens"
 $CLICKHOUSE_CLIENT --query "SYSTEM DISABLE FAILPOINT stateless_worker_short_query_lease"
 
-# The query expires on the workers while its slow readers run: they are cancelled and the query fails.
+# The query expires on the workers while its slow readers run: they are cancelled and the query fails. With a lease of 3 s the
+# workers look at it every few seconds, and the failpoint makes it expire at the next look.
 EXPIRED_ID="${CASE_RUN}_expired"
+$CLICKHOUSE_CLIENT --query "SYSTEM ENABLE FAILPOINT stateless_worker_short_query_lease"
 $CLICKHOUSE_CLIENT --query_id "$EXPIRED_ID" --query "SELECT count() FROM t_query_tokens WHERE sleepEachRow(0.001) = 0
     SETTINGS $DISTRIBUTED_PLAN_SETTINGS, $SLOW_READER_SETTINGS, distributed_plan_default_reader_bucket_count = 4" > /dev/null 2>&1 &
 CLIENT_PID=$!
 wait_for_running_tasks "$EXPIRED_ID" > /dev/null
+$CLICKHOUSE_CLIENT --query "SYSTEM DISABLE FAILPOINT stateless_worker_short_query_lease"
 $CLICKHOUSE_CLIENT --query "SYSTEM ENABLE FAILPOINT stateless_worker_expire_queries"
 wait $CLIENT_PID
 QUERY_FAILED=$?
@@ -113,7 +121,7 @@ CASES+=("('expired_while_running', '$EXPIRED_ID', '$(unique_id_of "$EXPIRED_ID")
 echo "-- renewed_while_waiting: with a lease of 3 s the query is renewed (renewed = 1) and nothing expires. expired_while_running:"
 echo "-- the leases end while the readers run, so the workers cancel the tasks (worker_expired = opens) and the query fails"
 echo "-- (result_same = 0)."
-print_token_cases renewed_while_waiting expired_while_running
+print_token_cases renewed renewed_while_waiting expired_while_running
 
 # The teardown's `cancel_query` requests are lost, so the slow readers still run when `cleanup_query` arrives.
 LOST_ID="${CASE_RUN}_cancel_lost"

@@ -210,8 +210,13 @@ private:
     /// Drops the released controller of `token` once none of its tasks is left.
     void dropQueryIfDoneLocked(const String & token) TSA_REQUIRES(tasks_mutex);
 
-    /// Cancels the queries whose lease expired and releases the expired ones that are closed.
-    void expireQueries();
+    /// Cancels the queries whose lease expired and releases the expired ones that are closed. Returns when to look again, at
+    /// least 500 ms later: at the earliest lease deadline, sooner while an expired query waits for its release; nothing when no
+    /// query can expire.
+    std::optional<std::chrono::steady_clock::time_point> expireQueries();
+
+    /// Moves the next run of `expireQueries` to `at` if that is earlier, and wakes the expiry thread.
+    void scheduleExpiryCheck(std::chrono::steady_clock::time_point at);
     void forgetTaskLocked(const String & task_id) TSA_REQUIRES(tasks_mutex);
     /// Removes the task if it was forgotten while running; called by its thread after its promise is set.
     void onTaskEnded(const String & unique_task_id) noexcept;
@@ -236,7 +241,9 @@ private:
     std::condition_variable expiry_wakeup;
     /// Guarded by `expiry_mutex`.
     bool expiry_stopped = false;
-    /// Runs `expireQueries` every half second; joined by `shutdown` and the destructor.
+    /// When `expireQueries` runs next; nothing while no query can expire. Guarded by `expiry_mutex`.
+    std::optional<std::chrono::steady_clock::time_point> next_expiry_check;
+    /// Runs `expireQueries` when `next_expiry_check` is due; joined by `shutdown` and the destructor.
     std::optional<ThreadFromGlobalPool> expiry_thread;
 };
 

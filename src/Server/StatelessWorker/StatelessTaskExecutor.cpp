@@ -65,6 +65,9 @@ std::pair<ObjectStoragePtr, String> getObjectStorageForTemporaryFiles(const Stri
 namespace
 {
 
+/// The shortest wait between two runs of `expireQueries`.
+constexpr auto MIN_EXPIRY_CHECK_INTERVAL = std::chrono::milliseconds(500);
+
 /// The in-flight exception as the initiator reports it. Not `what()`: for a Poco exception that is
 /// only the exception's name.
 StatelessTaskExecutor::TaskFailure currentTaskFailure()
@@ -141,23 +144,38 @@ StatelessTaskExecutor::StatelessTaskExecutor(size_t max_queries_, UInt64 query_l
         CurrentMetrics::StatelessWorkerThreadsScheduled,
         GlobalThreadPool::instance().getMaxThreads(), /*max_free_threads=*/ 0, /*queue_size=*/ 0)
 {
-    /// TODO AI made this decision: the expired queries are looked for every 500 ms.
     expiry_thread.emplace([this]
     {
         setThreadName(ThreadName::STATELESS_WORKER_QUERY_EXPIRY);
         std::unique_lock lock(expiry_mutex);
-        while (!expiry_wakeup.wait_for(lock, std::chrono::milliseconds(500), [this] { return expiry_stopped; }))
+        while (!expiry_stopped)
         {
+            if (!next_expiry_check)
+            {
+                expiry_wakeup.wait(lock);
+                continue;
+            }
+            if (const auto due = *next_expiry_check; std::chrono::steady_clock::now() < due)
+            {
+                expiry_wakeup.wait_until(lock, due);
+                continue;
+            }
+            /// Reset before the run, so a check `scheduleExpiryCheck` asks for meanwhile is kept below.
+            next_expiry_check.reset();
             lock.unlock();
+            std::optional<std::chrono::steady_clock::time_point> next;
             try
             {
-                expireQueries();
+                next = expireQueries();
             }
             catch (...)
             {
                 tryLogCurrentException(getLogger("StatelessTaskExecutor"), "Expiring queries");
+                next = std::chrono::steady_clock::now() + MIN_EXPIRY_CHECK_INTERVAL;
             }
             lock.lock();
+            if (next && (!next_expiry_check || *next < *next_expiry_check))
+                next_expiry_check = next;
         }
     });
 }
@@ -239,6 +257,7 @@ std::optional<StatelessTaskExecutor::OpenedQuery> StatelessTaskExecutor::openQue
 {
     OpenedQuery opened{.token = toString(UUIDHelpers::generateV4()), .lease_ms = query_lease_ms};
     fiu_do_on(FailPoints::stateless_worker_short_query_lease, { opened.lease_ms = 3000; });
+    std::chrono::steady_clock::time_point expires_at;
     {
         std::lock_guard lock(tasks_mutex);
         /// A refused query has no controller here, so refusing it leaves nothing behind.
@@ -247,9 +266,12 @@ std::optional<StatelessTaskExecutor::OpenedQuery> StatelessTaskExecutor::openQue
             LOG_INFO(getLogger("StatelessTaskExecutor"), "Refusing to open query {}: {} queries are open already", unique_query_id, max_queries);
             return std::nullopt;
         }
-        query_controllers.emplace(opened.token, std::make_shared<WorkerQueryController>(unique_query_id, opened.lease_ms));
+        expires_at = query_controllers.emplace(opened.token, std::make_shared<WorkerQueryController>(unique_query_id, opened.lease_ms))
+            .first->second->getExpiresAt();
     }
     LOG_DEBUG(getLogger("StatelessTaskExecutor"), "Opened query {} under token {}", unique_query_id, opened.token);
+    if (opened.lease_ms != 0)
+        scheduleExpiryCheck(expires_at);
     return opened;
 }
 
@@ -596,7 +618,6 @@ void StatelessTaskExecutor::dropQueryIfDoneLocked(const String & token)
     query_controllers.erase(it);
 }
 
-/// TODO AI made this decision: the cleanup also cancels, so the tasks stop when the coordinator's `cancel_query` did not arrive.
 void StatelessTaskExecutor::cleanupQuery(const String & unique_query_id, const String & token)
 {
     std::vector<std::shared_ptr<TaskCancellation>> cancellations;
@@ -623,19 +644,34 @@ void StatelessTaskExecutor::cleanupQuery(const String & unique_query_id, const S
         cancellation->cancel();
 }
 
-void StatelessTaskExecutor::expireQueries()
+std::optional<std::chrono::steady_clock::time_point> StatelessTaskExecutor::expireQueries()
 {
     const auto now = std::chrono::steady_clock::now();
     bool expire_all = false;
     fiu_do_on(FailPoints::stateless_worker_expire_queries, { expire_all = true; });
+
+    std::optional<std::chrono::steady_clock::time_point> next_check;
+    auto check_at = [&](std::chrono::steady_clock::time_point at)
+    {
+        at = std::max(at, now + MIN_EXPIRY_CHECK_INTERVAL);
+        if (!next_check || at < *next_check)
+            next_check = at;
+    };
 
     std::vector<std::shared_ptr<TaskCancellation>> cancellations;
     {
         std::lock_guard lock(tasks_mutex);
         std::vector<String> tokens;
         for (const auto & [token, query] : query_controllers)
-            if (!query->isReleased() && (expire_all || query->expired(now)))
+        {
+            /// A released controller is dropped by the end of its last task.
+            if (query->isReleased())
+                continue;
+            if (expire_all || query->expired(now))
                 tokens.push_back(token);
+            else if (query->getLeaseMs() != 0)
+                check_at(query->getExpiresAt());
+        }
         for (const auto & token : tokens)
         {
             auto & query = *query_controllers.at(token);
@@ -645,6 +681,7 @@ void StatelessTaskExecutor::expireQueries()
                 LOG_WARNING(getLogger("StatelessTaskExecutor"), "Query {} under token {} expired: it was not renewed for {} ms, {} tasks cancelled",
                     query.getUniqueQueryId(), token, query.getLeaseMs(), cancelled.size());
                 cancellations.insert(cancellations.end(), cancelled.begin(), cancelled.end());
+                check_at(now);
                 continue;
             }
             /// Closed by an earlier round, or by `cancel_query`, which comes with most of the lease left, as the coordinator renews
@@ -657,6 +694,16 @@ void StatelessTaskExecutor::expireQueries()
     /// Outside the lock, as in `cancelQuery`.
     for (const auto & cancellation : cancellations)
         cancellation->cancel();
+    return next_check;
+}
+
+void StatelessTaskExecutor::scheduleExpiryCheck(std::chrono::steady_clock::time_point at)
+{
+    std::lock_guard lock(expiry_mutex);
+    if (next_expiry_check && *next_expiry_check <= at)
+        return;
+    next_expiry_check = at;
+    expiry_wakeup.notify_all();
 }
 
 void StatelessTaskExecutor::forgetTaskLocked(const String & task_id)
