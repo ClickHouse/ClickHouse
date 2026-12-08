@@ -217,3 +217,10 @@ for setting in "--input_format_try_infer_ipv4=0 --input_format_try_infer_ipv6=0"
     # shellcheck disable=SC2086
     $CLICKHOUSE_CLIENT $setting -q "SELECT x, toTypeName(x) FROM format(TSKV, 'x=[9007199254740993]\\nx=[0.5]\\n')"
 done
+
+# 25. A missing TSKV value next to IP addresses keeps the IP type
+echo '25. TSKV missing values next to IP addresses'
+$CLICKHOUSE_CLIENT --input_format_try_infer_ipv4=1 -q "SELECT DISTINCT toTypeName(ip) FROM format(TSKV, 'ip=\\\\N\\nip=192.168.1.1\\n')"
+$CLICKHOUSE_CLIENT --input_format_try_infer_ipv4=1 -q "SELECT DISTINCT toTypeName(ip) FROM format(TSKV, 'ip=192.168.1.1\\nip=\\\\N\\n')"
+$CLICKHOUSE_CLIENT --input_format_try_infer_ipv6=1 -q "SELECT DISTINCT toTypeName(ip) FROM format(TSKV, 'ip=\\\\N\\nip=2001:db8::1\\n')"
+$CLICKHOUSE_CLIENT --input_format_try_infer_ipv4=1 -q "SELECT DISTINCT toTypeName(ip) FROM format(TSKV, 'ip=[]\\nip=[\\'192.168.1.1\\']\\n')"

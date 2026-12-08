@@ -331,7 +331,9 @@ static void transformIPTypes(DataTypes & data_types, TypeIndexesSet & type_index
     if (!have_ipv4 && !have_ipv6)
         return;
 
-    bool all_ip = (type_indexes.size() == (static_cast<size_t>(have_ipv4) + static_cast<size_t>(have_ipv6)));
+    /// A missing value (`\N`, `[]`) is `Nothing`, which the common inference turns into the other type.
+    const size_t num_types = type_indexes.size() - type_indexes.contains(TypeIndex::Nothing);
+    bool all_ip = (num_types == (static_cast<size_t>(have_ipv4) + static_cast<size_t>(have_ipv6)));
     if (!all_ip || (have_ipv4 && have_ipv6))
     {
         for (auto & type : data_types)

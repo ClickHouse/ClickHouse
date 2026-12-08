@@ -156,3 +156,8 @@ ip	Nullable(String)
 0.5	Nullable(Float64)
 [9007199254740992]	Array(Nullable(Float64))
 [0.5]	Array(Nullable(Float64))
+25. TSKV missing values next to IP addresses
+Nullable(IPv4)
+Nullable(IPv4)
+Nullable(IPv6)
+Array(Nullable(IPv4))
