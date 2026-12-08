@@ -541,19 +541,16 @@ void HashJoinTable::releaseMaps()
     std::visit([](auto & maps_) { maps_ = std::decay_t<decltype(maps_)>(); }, maps);
 }
 
-void HashJoinTable::appendKeyHashes(
-    size_t part, std::span<const size_t> key_positions, std::span<PaddedPODArray<UInt64>> hashes) const
+void HashJoinTable::appendKeyHashes(size_t part, size_t key_position, PaddedPODArray<UInt64> & hashes) const
 {
-    chassert(key_positions.size() == hashes.size());
     std::visit(
         [&]<typename Maps>(const Maps &)
-        { dispatchType([&]<Type TYPE>() { appendKeyHashesTyped<TYPE, Maps>(part, key_positions, hashes); }); },
+        { dispatchType([&]<Type TYPE>() { appendKeyHashesTyped<TYPE, Maps>(part, key_position, hashes); }); },
         maps);
 }
 
 template <HashJoinTable::Type TYPE, typename Maps>
-void HashJoinTable::appendKeyHashesTyped(
-    size_t part, std::span<const size_t> key_positions, std::span<PaddedPODArray<UInt64>> hashes) const
+void HashJoinTable::appendKeyHashesTyped(size_t part, size_t key_position, PaddedPODArray<UInt64> & hashes) const
 {
     if constexpr (TYPE == Type::hashed || TYPE == Type::two_level_hashed)
         throwKeysNotRecoverable(TYPE);
@@ -595,8 +592,7 @@ void HashJoinTable::appendKeyHashesTyped(
         if constexpr (detail::PacksKeysIntoBlob<KeyGetter>)
         {
             VectorWithMemoryTracking<std::optional<size_t>> key_outputs(key_sizes.size());
-            for (size_t i = 0; i < key_positions.size(); ++i)
-                key_outputs[key_positions[i]] = i;
+            key_outputs[key_position] = 0;
             const detail::KeyLayout layout = makeKeyLayout<TYPE, Maps>(key_outputs);
 
             walk([&](const auto & key) ALWAYS_INLINE
@@ -613,24 +609,23 @@ void HashJoinTable::appendKeyHashesTyped(
                         hash = RuntimeBloomFilterHash::ofInteger<UInt32>(value);
                     else
                         hash = RuntimeBloomFilterHash::ofBytes(value, column.width);
-                    hashes[column.output_pos].push_back(hash);
+                    hashes.push_back(hash);
                 }
             });
         }
         else
         {
-            chassert(key_sizes.size() == 1 && key_positions.size() == 1 && key_positions[0] == 0);
-            auto & column_hashes = hashes[0];
+            chassert(key_sizes.size() == 1 && key_position == 0);
 
             walk([&](const auto & key) ALWAYS_INLINE NO_SANITIZE_UNSIGNED_OVERFLOW
             {
                 using Key = std::remove_cvref_t<decltype(key)>;
                 if constexpr (isPackedStringType(TYPE))
-                    column_hashes.push_back(RuntimeBloomFilterHash::ofPackedString(key));
+                    hashes.push_back(RuntimeBloomFilterHash::ofPackedString(key));
                 else if constexpr (std::is_same_v<Key, std::string_view>)
                 {
                     const std::string_view bytes = detail::keyBytes(key);
-                    column_hashes.push_back(RuntimeBloomFilterHash::ofBytes(bytes.data(), bytes.size()));
+                    hashes.push_back(RuntimeBloomFilterHash::ofBytes(bytes.data(), bytes.size()));
                 }
                 else
                 {
@@ -638,7 +633,7 @@ void HashJoinTable::appendKeyHashesTyped(
                     Key value = key;
                     if constexpr (ColumnsHashing::IsHashMethodInRange<KeyGetter>::value)
                         value += static_cast<Key>(key_range.min_key);
-                    column_hashes.push_back(
+                    hashes.push_back(
                         RuntimeBloomFilterHash::ofInteger<std::make_unsigned_t<Key>>(reinterpret_cast<const char *>(&value)));
                 }
             });

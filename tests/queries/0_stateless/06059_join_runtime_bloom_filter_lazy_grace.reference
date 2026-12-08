@@ -13,7 +13,7 @@ INNER fs16	2000	16128444389862288873
 INNER lcs	2000	16128444389862288873
 INNER k nk	1800	1085363032767967755
 INNER nk	1800	1085363032767967755
--- two keys
+-- several keys
 INNER k k2	2000	16128444389862288873
 INNER s k	2000	16128444389862288873
 LEFT SEMI lcs k32	2000	15588767924352775697
@@ -34,15 +34,15 @@ lazy_grace_inner_fs16	1	1	1	0
 lazy_grace_inner_k	1	1	1	0
 lazy_grace_inner_k32	1	1	1	0
 lazy_grace_inner_k_4_buckets	1	1	1	0
-lazy_grace_inner_k_k2	1	1	2	0
-lazy_grace_inner_k_k2_4_buckets	1	1	2	0
+lazy_grace_inner_k_k2	1	1	1	0
+lazy_grace_inner_k_k2_4_buckets	1	1	1	0
 lazy_grace_inner_k_nk	1	0	0	0
 lazy_grace_inner_lcs	1	1	1	0
 lazy_grace_inner_s	1	1	1	0
-lazy_grace_inner_s_k	1	1	2	0
-lazy_grace_inner_three_keys	1	0	0	0
+lazy_grace_inner_s_k	1	1	1	0
+lazy_grace_inner_three_keys	1	1	1	0
 lazy_grace_left_semi_k	1	1	1	0
-lazy_grace_left_semi_lcs_k32	1	1	2	0
+lazy_grace_left_semi_lcs_k32	1	1	1	0
 lazy_grace_max_ratio	1	1	0	1
 lazy_grace_nullable	1	0	0	0
 lazy_grace_rehash	1	1	1	0
@@ -50,7 +50,7 @@ lazy_grace_right_anti_k	1	1	1	0
 lazy_grace_right_k	1	1	1	0
 lazy_grace_right_semi_k	1	1	1	0
 lazy_grace_spill_k	1	1	1	0
-lazy_grace_spill_k_k2	1	1	2	0
+lazy_grace_spill_k_k2	1	1	1	0
 -- the spilling joins switched to the grace hash join
 lazy_grace_spill_k	1
 lazy_grace_spill_k_k2	1

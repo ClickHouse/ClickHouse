@@ -23,6 +23,7 @@
 #include <Processors/QueryPlan/ReadFromObjectStorageStep.h>
 #include <Processors/QueryPlan/RuntimeFilterBloomSizing.h>
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
+#include <Processors/QueryPlan/Optimizations/RelationStatisticsEstimator.h>
 #include <Processors/QueryPlan/Optimizations/Utils.h>
 #include <Processors/QueryPlan/Optimizations/actionsDAGUtils.h>
 #include <Processors/QueryPlan/Optimizations/optimizePrewhere.h>
@@ -167,6 +168,41 @@ static UInt64 streamBloomFilterBytesIfDeferred(
     return joinBloomFilterBytesForKeys(1, bits_set_per_key, max_ratio_of_set_bits) ? bytes : 0;
 }
 
+/// When the probe column has `p` distinct values and the build column `b`, assume the smaller set of values is contained in
+/// the larger one. Then about `min(1, b / p)` of the probe rows find their value on the build side.
+static VectorWithMemoryTracking<std::optional<Float64>> estimatePassRatios(
+    QueryPlan::Node & probe_node,
+    QueryPlan::Node & build_node,
+    const ColumnsWithTypeAndName & probe_keys,
+    const ColumnsWithTypeAndName & build_keys,
+    const QueryPlanOptimizationSettings & optimization_settings)
+{
+    const RelationStatsOptions options{.find_single_node_read = &optimization_settings.find_single_node_read};
+    const auto probe_stats = estimateReadRowsCount(probe_node, options).column_stats;
+    const auto build_stats = estimateReadRowsCount(build_node, options).column_stats;
+    /// As an estimate, the ratio may use a distinct count lowered to the estimated rows of a filtered side, but not a guessed count.
+    auto distinct_values = [](const auto & stats, const String & name) -> std::optional<UInt64>
+    {
+        const auto it = stats.find(name);
+        if (it == stats.end())
+            return {};
+        const auto origin = it->second.ndv_provenance.origin;
+        if (origin != ColumnStatsOrigin::MeasuredStatistics && origin != ColumnStatsOrigin::SyntheticOverride)
+            return {};
+        return it->second.num_distinct_values;
+    };
+
+    VectorWithMemoryTracking<std::optional<Float64>> ratios(build_keys.size());
+    for (size_t i = 0; i < build_keys.size(); ++i)
+    {
+        const auto probe = distinct_values(probe_stats, probe_keys[i].name);
+        const auto build = distinct_values(build_stats, build_keys[i].name);
+        if (probe && build && *probe)
+            ratios[i] = std::min(1.0, static_cast<Float64>(*build) / static_cast<Float64>(*probe));
+    }
+    return ratios;
+}
+
 static const ActionsDAG::Node & addJoinKeyRuntimeFilter(
     ActionsDAG & filter_dag,
     QueryPlan::Node *& build_filter_node,
@@ -180,7 +216,8 @@ static const ActionsDAG::Node & addJoinKeyRuntimeFilter(
     const RuntimeFilterGeometry & filter_geometry,
     bool check_left_does_not_contain,
     std::optional<UInt64> distinct_keys_hint,
-    bool distinct_keys_hint_matches_filter_key)
+    bool distinct_keys_hint_matches_filter_key,
+    std::optional<Float64> estimated_pass_ratio)
 {
     LOG_TRACE(
         getLogger("joinRuntimeFilter"),
@@ -235,6 +272,7 @@ static const ActionsDAG::Node & addJoinKeyRuntimeFilter(
             descriptor.build_rows_estimate = join_step.getInputRowsEstimation(JoinTableSide::Right);
             descriptor.stream_bloom_filter_bytes_if_deferred
                 = streamBloomFilterBytesIfDeferred(stream_geometry, distinct_keys_hint, descriptor.build_rows_estimate);
+            descriptor.estimated_pass_ratio = estimated_pass_ratio;
         }
         join_step.getJoinOperator().shared_runtime_filter_descriptors.push_back(std::move(descriptor));
     }
@@ -676,6 +714,10 @@ bool tryAddJoinRuntimeFilter(QueryPlan::Node & node, QueryPlan::Nodes & nodes, c
     {
         /// Standard per-column runtime filters (for INNER, SEMI, RIGHT, and single-key ANTI joins)
         ActionsDAG::NodeRawConstPtrs all_filter_conditions;
+        /// A join on several keys builds the Bloom filter of the key column with the lowest estimated pass ratio, see `findDeferredFilterTargets`.
+        const auto pass_ratios = join_settings.defer_runtime_bloom_filters_to_join && join_keys_build_side.size() > 1
+            ? estimatePassRatios(*apply_filter_node, *build_filter_node, join_keys_probe_side, join_keys_build_side, optimization_settings)
+            : VectorWithMemoryTracking<std::optional<Float64>>(join_keys_build_side.size());
         for (size_t i = 0; i < join_keys_build_side.size(); ++i)
         {
             auto id = make_id(i);
@@ -697,7 +739,8 @@ bool tryAddJoinRuntimeFilter(QueryPlan::Node & node, QueryPlan::Nodes & nodes, c
                 filter_geometry,
                 check_left_does_not_contain,
                 distinct_keys_hint,
-                /*distinct_keys_hint_matches_filter_key=*/hash_table_keys_count == 1);
+                /*distinct_keys_hint_matches_filter_key=*/hash_table_keys_count == 1,
+                pass_ratios[i]);
             all_filter_conditions.push_back(
                 check_left_does_not_contain ? addNullBypassForAntiJoin(filter_dag, &filter_condition, {join_key_probe_side})
                                             : &filter_condition);

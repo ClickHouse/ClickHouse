@@ -334,9 +334,9 @@ public:
         return type == Type::key_packed_string || type == Type::two_level_key_packed_string;
     }
 
-    /// Append hashes for `ON` column `key_positions[i]` to `hashes[i]`. Direct-addressed maps put every key in part 0.
+    /// Append the hashes of `ON` column `key_position` to `hashes`. Direct-addressed maps put every key in part 0.
     /// Hash-only maps throw `UNSUPPORTED_JOIN_KEYS` because the original keys cannot be recovered.
-    void appendKeyHashes(size_t part, std::span<const size_t> key_positions, std::span<PaddedPODArray<UInt64>> hashes) const;
+    void appendKeyHashes(size_t part, size_t key_position, PaddedPODArray<UInt64> & hashes) const;
 
     /// The map of the key type `TYPE`, which must be `type()`.
     template <Type TYPE, typename Maps>
@@ -470,7 +470,7 @@ private:
     }
 
     template <Type TYPE, typename Maps>
-    void appendKeyHashesTyped(size_t part, std::span<const size_t> key_positions, std::span<PaddedPODArray<UInt64>> hashes) const;
+    void appendKeyHashesTyped(size_t part, size_t key_position, PaddedPODArray<UInt64> & hashes) const;
 
     template <Type TYPE, typename Maps>
     detail::KeyLayout makeKeyLayout(std::span<const std::optional<size_t>> key_outputs) const

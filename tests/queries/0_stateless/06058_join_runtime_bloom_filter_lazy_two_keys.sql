@@ -1,4 +1,4 @@
--- Both key columns can supply Bloom filters when the hash table stores their packed values.
+-- A join on several keys builds a Bloom filter for one key column when the hash table stores the packed key values.
 
 SET enable_analyzer = 1;
 SET enable_join_runtime_filters = 1, join_runtime_filter_min_probe_rows = 0;
@@ -65,7 +65,6 @@ SELECT 'INNER nk k', count(), sum(cityHash64(p.m, b.v)) FROM lazy_bloom2_probe A
 -- The table stores only hashes for this pair, so the streams keep their filters.
 SELECT 'INNER s k', count(), sum(cityHash64(p.m, b.v)) FROM lazy_bloom2_probe AS p INNER JOIN lazy_bloom2_build AS b ON p.s = b.s AND p.k = b.k SETTINGS log_comment = 'lazy_bloom2_hashed';
 SELECT 'INNER lcs k', count(), sum(cityHash64(p.m, b.v)) FROM lazy_bloom2_probe AS p INNER JOIN lazy_bloom2_build AS b ON p.lcs = b.lcs AND p.k = b.k SETTINGS log_comment = 'lazy_bloom2_hashed';
--- A join on three keys keeps the filters of the build streams.
 SELECT 'INNER k k2 k32', count(), sum(cityHash64(p.m, b.v)) FROM lazy_bloom2_probe AS p INNER JOIN lazy_bloom2_build AS b ON p.k = b.k AND p.k2 = b.k2 AND p.k32 = b.k32 SETTINGS log_comment = 'lazy_bloom2_three_keys';
 
 SELECT '-- a hash table split into parts';

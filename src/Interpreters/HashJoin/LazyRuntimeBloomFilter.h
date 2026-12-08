@@ -28,11 +28,12 @@ struct DeferredRuntimeBloomFilter
     size_t key_position = 0;
 };
 
-/// Mark eligible filters in the lookup before any build stream reads its first block.
+/// Mark eligible filters in the lookup before any build stream reads its first block. The join builds the filter of one
+/// of their key columns, see `findDeferredFilterTargets`.
 VectorWithMemoryTracking<DeferredRuntimeBloomFilter> deferRuntimeBloomFilters(const TableJoin & table_join, const Block & right_keys);
 
-/// Targets for the same build key share a filter until publication.
-class RuntimeBloomFiltersOfKeyColumns
+/// The Bloom filter of one key column, which all its targets share until publication.
+class RuntimeBloomFilterOfKeyColumn
 {
 public:
     struct Target
@@ -45,42 +46,38 @@ public:
     /// A block count divisible by `PARTITIONS` gives each mutex a disjoint range of blocks selected by the high byte of the hash.
     static constexpr size_t PARTITIONS = 256;
 
-    RuntimeBloomFiltersOfKeyColumns(RuntimeFilterLookupPtr lookup_, VectorWithMemoryTracking<size_t> key_positions_);
+    explicit RuntimeBloomFilterOfKeyColumn(RuntimeFilterLookupPtr lookup_) : lookup(std::move(lookup_)) { }
 
-    [[nodiscard]] const VectorWithMemoryTracking<size_t> & keyPositions() const { return key_positions; }
-    /// Map a key's position in the `ON` clause to its index in `filters`.
-    [[nodiscard]] size_t columnOf(size_t key_position) const;
-    VectorWithMemoryTracking<SplitBlockBloomFilter> & getFilters() { return filters; }
-    /// A shared filter must satisfy the strictest fill limit among its targets.
-    [[nodiscard]] VectorWithMemoryTracking<Float64> maxRatiosOfSetBits(std::span<const Target> targets) const;
+    /// Call after `allocate`.
+    SplitBlockBloomFilter & getFilter() { return *filter; }
 
-    /// Allocate `bytes` per column, a multiple of `PARTITIONS` blocks. A failed allocation leaves the existing filters intact.
-    void allocate(size_t bytes);
+    /// Allocate `bytes`, a multiple of `PARTITIONS` blocks.
+    void allocate(size_t bytes) { filter.emplace(bytes); }
 
     /// Each caller supplies its own `sorted` scratch space and can start at a different partition to reduce lock contention.
-    void insert(std::span<const PaddedPODArray<UInt64>> hashes, std::span<PaddedPODArray<UInt64>> sorted, size_t first_partition);
+    void insert(const PaddedPODArray<UInt64> & hashes, PaddedPODArray<UInt64> & sorted, size_t first_partition);
 
-    /// Replace the registered targets and release the build filters. `keys` gives the reported key count per column.
-    void publish(std::span<const Target> targets, std::span<const size_t> keys, HashTableBloomFilter::KeyHashing key_hashing);
+    /// Replace the registered targets and release the build filter. `keys` is the reported key count.
+    void publish(std::span<const Target> targets, size_t keys, HashTableBloomFilter::KeyHashing key_hashing);
 
 private:
     const RuntimeFilterLookupPtr lookup;
-    /// Sorted `ON` clause positions, in filter order.
-    const VectorWithMemoryTracking<size_t> key_positions;
-    VectorWithMemoryTracking<SplitBlockBloomFilter> filters;
+    std::optional<SplitBlockBloomFilter> filter;
     std::array<std::mutex, PARTITIONS> partition_mutexes;
 };
 
-/// Call after the build to find the filters that the streams still leave to the join.
-VectorWithMemoryTracking<RuntimeBloomFiltersOfKeyColumns::Target>
+/// Call after the build to find the filters that the streams still leave to the join. Returns those of the one key column
+/// whose filter the join builds: the one with the lowest estimated pass ratio when every such column has an estimate,
+/// otherwise the first one.
+VectorWithMemoryTracking<RuntimeBloomFilterOfKeyColumn::Target>
 findDeferredFilterTargets(const IRuntimeFilterLookup & lookup, std::span<const DeferredRuntimeBloomFilter> deferred);
 
-/// Probe threads use the observed hit rate to decide whether to build filters from the finished hash table.
+/// Probe threads use the observed hit rate to decide whether to build the filter from the finished hash table.
 /// Once a build starts, they share the table walk and wait for publication or a build exception.
 class LazyRuntimeBloomFilter
 {
 public:
-    using Target = RuntimeBloomFiltersOfKeyColumns::Target;
+    using Target = RuntimeBloomFilterOfKeyColumn::Target;
 
     /// `table` must outlive the object and stay unchanged.
     LazyRuntimeBloomFilter(
@@ -109,7 +106,7 @@ private:
     const VectorWithMemoryTracking<Target> targets;
     const HashJoinTable & table;
     const std::optional<UInt64> probe_rows_estimate;
-    RuntimeBloomFiltersOfKeyColumns filters;
+    RuntimeBloomFilterOfKeyColumn key_column_filter;
     const size_t keys;
     const size_t filter_bytes;
 
@@ -127,8 +124,8 @@ private:
     std::atomic<size_t> parts_done = 0;
 };
 
-/// Collect keys before `GraceHashJoin` splits each right block into buckets. The first block allocates the filters.
-/// After the build, fold each filter to a size chosen from its observed occupancy.
+/// Collect keys before `GraceHashJoin` splits each right block into buckets. The first block allocates the filter.
+/// After the build, fold the filter to a size chosen from its observed occupancy.
 class GraceRuntimeBloomFilter
 {
 public:
@@ -144,8 +141,8 @@ public:
 private:
     const RuntimeFilterLookupPtr lookup;
     const VectorWithMemoryTracking<DeferredRuntimeBloomFilter> deferred;
-    RuntimeBloomFiltersOfKeyColumns filters;
-    Names key_names;
+    RuntimeBloomFilterOfKeyColumn key_column_filter;
+    const String key_name;
     size_t filter_bytes = 0;
     std::once_flag allocated;
     std::atomic<size_t> next_first_partition = 0;

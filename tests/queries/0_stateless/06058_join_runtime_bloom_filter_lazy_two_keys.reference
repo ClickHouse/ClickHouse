@@ -19,10 +19,10 @@ parallel INNER k k2	2000	16128444389862288873
 -- statistics that size the filters below the fill limit keep the filters of the build streams
 stats fit	2000	16128444389862288873
 -- profile events: queries, deferred, built, never built
-lazy_bloom2	9	9	18	0
+lazy_bloom2	9	9	9	0
 lazy_bloom2_anti	1	0	0	0
 lazy_bloom2_asof	1	0	0	0
 lazy_bloom2_hashed	2	0	0	0
 lazy_bloom2_nullable	1	1	1	0
 lazy_bloom2_stats_fit	1	0	0	0
-lazy_bloom2_three_keys	1	0	0	0
+lazy_bloom2_three_keys	1	1	1	0

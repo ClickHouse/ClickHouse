@@ -1,4 +1,4 @@
--- A `grace_hash` join's filters must include keys from every build bucket.
+-- The Bloom filter of a `grace_hash` join must include keys from every build bucket.
 
 SET enable_analyzer = 1;
 SET enable_join_runtime_filters = 1, join_runtime_filter_min_probe_rows = 0;
@@ -60,11 +60,10 @@ SELECT 'INNER lcs', count(), sum(cityHash64(p.m, b.v)) FROM lazy_grace_probe AS 
 SELECT 'INNER k nk', count(), sum(cityHash64(p.m, b.v)) FROM lazy_grace_probe AS p INNER JOIN lazy_grace_build AS b ON p.k = b.nk SETTINGS log_comment = 'lazy_grace_inner_k_nk';
 SELECT 'INNER nk', count(), sum(cityHash64(p.m, b.v)) FROM lazy_grace_probe AS p INNER JOIN lazy_grace_build AS b ON p.nk = b.nk SETTINGS log_comment = 'lazy_grace_nullable';
 
-SELECT '-- two keys';
+SELECT '-- several keys';
 SELECT 'INNER k k2', count(), sum(cityHash64(p.m, b.v)) FROM lazy_grace_probe AS p INNER JOIN lazy_grace_build AS b ON p.k = b.k AND p.k2 = b.k2 SETTINGS log_comment = 'lazy_grace_inner_k_k2';
 SELECT 'INNER s k', count(), sum(cityHash64(p.m, b.v)) FROM lazy_grace_probe AS p INNER JOIN lazy_grace_build AS b ON p.s = b.s AND p.k = b.k SETTINGS log_comment = 'lazy_grace_inner_s_k';
 SELECT 'LEFT SEMI lcs k32', count(), sum(cityHash64(p.m)) FROM lazy_grace_probe AS p LEFT SEMI JOIN lazy_grace_build AS b ON p.lcs = b.lcs AND p.k32 = b.k32 SETTINGS log_comment = 'lazy_grace_left_semi_lcs_k32';
--- A join on three keys keeps the filters of the build streams.
 SELECT 'INNER k k2 k32', count(), sum(cityHash64(p.m, b.v)) FROM lazy_grace_probe AS p INNER JOIN lazy_grace_build AS b ON p.k = b.k AND p.k2 = b.k2 AND p.k32 = b.k32 SETTINGS log_comment = 'lazy_grace_inner_three_keys';
 
 SELECT '-- 4 buckets, and buckets that split while the build runs';

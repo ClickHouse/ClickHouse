@@ -25,6 +25,8 @@ struct SharedRuntimeFilterDescriptor
     UInt64 stream_bloom_filter_bytes_if_deferred = 0;
     std::optional<UInt64> probe_rows_estimate;
     std::optional<UInt64> build_rows_estimate;
+    /// The share of probe rows whose value of this key column is on the build side.
+    std::optional<Float64> estimated_pass_ratio;
 };
 
 struct JoinOperator

@@ -69,21 +69,16 @@ constexpr double CHECK_NS_LINEAR = 0.25;
 constexpr double CHECK_NS_QUADRATIC = 0.07;
 
 constexpr double WALK_NS_PER_KEY = 5;
-constexpr double INSERT_NS_PER_KEY_COLUMN = 16;
+constexpr double INSERT_NS_PER_KEY = 16;
 
 /// A typical first block reaches the threshold, so later blocks can use the filter.
 constexpr size_t FIRST_DECISION_ROWS = 8192;
 
-/// A two-key lookup can miss every tuple even when both column filters pass every row.
-constexpr size_t MIN_PROBE_ROWS_PER_BUILD_KEY = 6;
-
-/// The cost model was calibrated on joins with one or two keys.
-constexpr size_t MAX_KEYS = 2;
-constexpr size_t FILTER_BYTES_GRANULARITY = RuntimeBloomFiltersOfKeyColumns::PARTITIONS * sizeof(SplitBlockBloomFilter::Block);
+constexpr size_t FILTER_BYTES_GRANULARITY = RuntimeBloomFilterOfKeyColumn::PARTITIONS * sizeof(SplitBlockBloomFilter::Block);
 
 size_t partitionOfHash(UInt64 hash)
 {
-    static_assert(RuntimeBloomFiltersOfKeyColumns::PARTITIONS == 256);
+    static_assert(RuntimeBloomFilterOfKeyColumn::PARTITIONS == 256);
     return hash >> 56;
 }
 
@@ -109,26 +104,47 @@ size_t filterBytesForKeys(size_t keys, Float64 max_ratio_of_set_bits)
     return bytes ? roundUpToFilterGranularity(bytes) : 0;
 }
 
-/// At the target fill, fewer than 1% of absent keys are expected to pass. The model credits the first filter with all misses.
-bool paysOff(size_t keys, size_t bytes, size_t filters, double rows_left, double hit_rate, double unmatched_probe_ns)
+/// At the target fill, fewer than 1% of absent keys are expected to pass. On several keys the model credits the filter with
+/// every probe row whose key tuple is absent. The filter drops only the rows whose value in its key column is absent.
+bool paysOff(size_t keys, size_t bytes, double rows_left, double hit_rate, double unmatched_probe_ns)
 {
     if (!bytes)
         return false;
-    const auto count = static_cast<double>(filters);
-    const double saved_ns_per_row = (1 - hit_rate) * unmatched_probe_ns - (1 + (count - 1) * hit_rate) * checkNs(bytes);
-    const double build_ns = static_cast<double>(keys) * (WALK_NS_PER_KEY + count * INSERT_NS_PER_KEY_COLUMN);
+    const double saved_ns_per_row = (1 - hit_rate) * unmatched_probe_ns - checkNs(bytes);
+    const double build_ns = static_cast<double>(keys) * (WALK_NS_PER_KEY + INSERT_NS_PER_KEY);
     return rows_left * saved_ns_per_row >= build_ns;
 }
 
-template <typename Range>
-VectorWithMemoryTracking<size_t> sortedKeyPositions(const Range & range)
+/// Of the key columns of `deferred`, the one with the lowest estimated pass ratio, or the first one when a column has no
+/// estimate.
+size_t keyPositionToBuild(std::span<const DeferredRuntimeBloomFilter> deferred)
 {
-    VectorWithMemoryTracking<size_t> positions;
-    for (const auto & element : range)
-        positions.push_back(element.key_position);
-    std::ranges::sort(positions);
-    positions.erase(std::ranges::unique(positions).begin(), positions.end());
-    return positions;
+    const bool all_estimated
+        = std::ranges::all_of(deferred, [](const auto & filter) { return filter.descriptor.estimated_pass_ratio.has_value(); });
+    return std::ranges::min_element(
+               deferred,
+               {},
+               [all_estimated](const auto & filter)
+               { return std::pair(all_estimated ? *filter.descriptor.estimated_pass_ratio : 0.0, filter.key_position); })
+        ->key_position;
+}
+
+/// A `grace_hash` join inserts the keys while it builds, before the streams know which exact sets overflow. So it takes
+/// its key column among all eligible ones.
+VectorWithMemoryTracking<DeferredRuntimeBloomFilter> keepKeyColumnToBuild(VectorWithMemoryTracking<DeferredRuntimeBloomFilter> deferred)
+{
+    std::erase_if(
+        deferred, [key_position = keyPositionToBuild(deferred)](const auto & filter) { return filter.key_position != key_position; });
+    return deferred;
+}
+
+/// A shared filter must satisfy the strictest fill limit among its targets.
+Float64 maxRatioOfSetBits(std::span<const RuntimeBloomFilterOfKeyColumn::Target> targets)
+{
+    Float64 limit = 1;
+    for (const auto & target : targets)
+        limit = std::min(limit, target.deferred_filter->maxRatioOfSetBitsInBloomFilter());
+    return limit;
 }
 
 /// Each key sets one bit per 32-bit word in one block. A bit stays clear with probability about `exp(-keys / (32 * blocks))`.
@@ -151,9 +167,10 @@ VectorWithMemoryTracking<DeferredRuntimeBloomFilter> deferRuntimeBloomFilters(co
     if (!query_context)
         return deferred;
     auto lookup = query_context->getRuntimeFilterLookup();
-    const auto & key_names = table_join.getOnlyClause().key_names_right;
-    if (!lookup || key_names.size() > MAX_KEYS)
+    if (!lookup)
         return deferred;
+
+    const auto & key_names = table_join.getOnlyClause().key_names_right;
 
     for (const auto & descriptor : table_join.getSharedRuntimeFilterDescriptors())
     {
@@ -176,82 +193,37 @@ VectorWithMemoryTracking<DeferredRuntimeBloomFilter> deferRuntimeBloomFilters(co
     return deferred;
 }
 
-RuntimeBloomFiltersOfKeyColumns::RuntimeBloomFiltersOfKeyColumns(
-    RuntimeFilterLookupPtr lookup_, VectorWithMemoryTracking<size_t> key_positions_)
-    : lookup(std::move(lookup_))
-    , key_positions(std::move(key_positions_))
+void RuntimeBloomFilterOfKeyColumn::insert(const PaddedPODArray<UInt64> & hashes, PaddedPODArray<UInt64> & sorted, size_t first_partition)
 {
-}
+    std::array<size_t, PARTITIONS + 1> starts{};
+    for (UInt64 hash : hashes)
+        ++starts[partitionOfHash(hash) + 1];
+    for (size_t partition = 0; partition < PARTITIONS; ++partition)
+        starts[partition + 1] += starts[partition];
 
-size_t RuntimeBloomFiltersOfKeyColumns::columnOf(size_t key_position) const
-{
-    return std::ranges::lower_bound(key_positions, key_position) - key_positions.begin();
-}
-
-VectorWithMemoryTracking<Float64> RuntimeBloomFiltersOfKeyColumns::maxRatiosOfSetBits(std::span<const Target> targets) const
-{
-    VectorWithMemoryTracking<Float64> limits(key_positions.size(), 1);
-    for (const Target & target : targets)
-    {
-        auto & limit = limits[columnOf(target.key_position)];
-        limit = std::min(limit, target.deferred_filter->maxRatioOfSetBitsInBloomFilter());
-    }
-    return limits;
-}
-
-void RuntimeBloomFiltersOfKeyColumns::allocate(size_t bytes)
-{
-    VectorWithMemoryTracking<SplitBlockBloomFilter> new_filters;
-    new_filters.reserve(key_positions.size());
-    for (size_t i = 0; i < key_positions.size(); ++i)
-        new_filters.emplace_back(bytes);
-    filters = std::move(new_filters);
-}
-
-void RuntimeBloomFiltersOfKeyColumns::insert(
-    std::span<const PaddedPODArray<UInt64>> hashes, std::span<PaddedPODArray<UInt64>> sorted, size_t first_partition)
-{
-    VectorWithMemoryTracking<std::array<size_t, PARTITIONS + 1>> starts(filters.size());
-    for (size_t column = 0; column < filters.size(); ++column)
-    {
-        auto & column_starts = starts[column];
-        column_starts.fill(0);
-        for (UInt64 hash : hashes[column])
-            ++column_starts[partitionOfHash(hash) + 1];
-        for (size_t partition = 0; partition < PARTITIONS; ++partition)
-            column_starts[partition + 1] += column_starts[partition];
-
-        sorted[column].resize(hashes[column].size());
-        std::array<size_t, PARTITIONS> positions{};
-        std::copy_n(column_starts.begin(), PARTITIONS, positions.begin());
-        for (UInt64 hash : hashes[column])
-            sorted[column][positions[partitionOfHash(hash)]++] = hash;
-    }
+    sorted.resize(hashes.size());
+    std::array<size_t, PARTITIONS> positions{};
+    std::copy_n(starts.begin(), PARTITIONS, positions.begin());
+    for (UInt64 hash : hashes)
+        sorted[positions[partitionOfHash(hash)]++] = hash;
 
     for (size_t i = 0; i < PARTITIONS; ++i)
     {
         const size_t partition = (first_partition + i) % PARTITIONS;
-        auto count = [&](size_t column) { return starts[column][partition + 1] - starts[column][partition]; };
-        if (std::ranges::none_of(std::views::iota(size_t{0}, filters.size()), count))
+        const size_t count = starts[partition + 1] - starts[partition];
+        if (!count)
             continue;
         std::lock_guard lock(partition_mutexes[partition]);
-        for (size_t column = 0; column < filters.size(); ++column)
-            filters[column].insertHashes(sorted[column].data() + starts[column][partition], count(column));
+        filter->insertHashes(sorted.data() + starts[partition], count);
     }
 }
 
-void RuntimeBloomFiltersOfKeyColumns::publish(
-    std::span<const Target> targets, std::span<const size_t> keys, HashTableBloomFilter::KeyHashing key_hashing)
+void RuntimeBloomFilterOfKeyColumn::publish(std::span<const Target> targets, size_t keys, HashTableBloomFilter::KeyHashing key_hashing)
 {
-    /// Move each column's filter into its last target to avoid a full copy.
-    VectorWithMemoryTracking<size_t> targets_left(filters.size());
-    for (const Target & target : targets)
-        ++targets_left[columnOf(target.key_position)];
-
     for (const Target & target : targets)
     {
-        const size_t column = columnOf(target.key_position);
-        SplitBlockBloomFilter bloom_filter = --targets_left[column] ? filters[column] : std::move(filters[column]);
+        /// Move the filter into the last target to avoid a full copy.
+        SplitBlockBloomFilter bloom_filter = &target != &targets.back() ? *filter : std::move(*filter);
         auto runtime_filter = std::make_unique<RuntimeFilter>(
             /*filters_to_merge_=*/0,
             target.deferred_filter->getConfig(),
@@ -259,25 +231,35 @@ void RuntimeBloomFiltersOfKeyColumns::publish(
                 target.deferred_filter->getFilterColumnTargetType(),
                 key_hashing,
                 std::move(bloom_filter),
-                keys[column],
+                keys,
                 target.deferred_filter->getRecordedKeyRanges()));
         lookup->replace(target.filter_key, std::move(runtime_filter));
     }
-    filters.clear();
+    filter.reset();
     ProfileEvents::increment(ProfileEvents::RuntimeFilterHashTableBloomFiltersBuilt, targets.size());
 }
 
-VectorWithMemoryTracking<RuntimeBloomFiltersOfKeyColumns::Target>
+VectorWithMemoryTracking<RuntimeBloomFilterOfKeyColumn::Target>
 findDeferredFilterTargets(const IRuntimeFilterLookup & lookup, std::span<const DeferredRuntimeBloomFilter> deferred)
 {
-    VectorWithMemoryTracking<RuntimeBloomFiltersOfKeyColumns::Target> targets;
+    VectorWithMemoryTracking<DeferredRuntimeBloomFilter> still_deferred;
+    VectorWithMemoryTracking<RuntimeBloomFilterOfKeyColumn::Target> targets;
     for (const auto & filter : deferred)
     {
         auto existing = lookup.find(filter.descriptor.filter_key);
         if (existing && existing->isDeferredToJoin())
+        {
+            still_deferred.push_back(filter);
             targets.push_back(
                 {.filter_key = filter.descriptor.filter_key, .deferred_filter = std::move(existing), .key_position = filter.key_position});
+        }
     }
+    if (targets.empty())
+        return targets;
+
+    /// A key column whose exact set did not overflow needs no Bloom filter, so the choice ignores it.
+    std::erase_if(
+        targets, [key_position = keyPositionToBuild(still_deferred)](const auto & target) { return target.key_position != key_position; });
     return targets;
 }
 
@@ -289,9 +271,9 @@ LazyRuntimeBloomFilter::LazyRuntimeBloomFilter(
     : targets(std::move(targets_))
     , table(table_)
     , probe_rows_estimate(probe_rows_estimate_)
-    , filters(std::move(lookup_), sortedKeyPositions(targets))
+    , key_column_filter(std::move(lookup_))
     , keys(table.keys())
-    , filter_bytes(filterBytesForKeys(keys, std::ranges::min(filters.maxRatiosOfSetBits(targets))))
+    , filter_bytes(filterBytesForKeys(keys, maxRatioOfSetBits(targets)))
     , next_decision_rows(FIRST_DECISION_ROWS)
 {
 }
@@ -342,16 +324,11 @@ void LazyRuntimeBloomFilter::decide()
     /// A sorted probe side may match at first and not later, so decide again each time the probed rows double.
     next_decision_rows.store(rows_so_far * 2, std::memory_order_relaxed);
 
-    const size_t columns = filters.keyPositions().size();
-    const bool enough_probe_rows
-        = table.keySizes().size() == 1 || rows_so_far + rows_left >= MIN_PROBE_ROWS_PER_BUILD_KEY * keys;
-    const bool build = enough_probe_rows
-        && paysOff(keys, filter_bytes, columns, static_cast<double>(rows_left), hit_rate, unmatchedProbeNs(table.type()));
+    const bool build = paysOff(keys, filter_bytes, static_cast<double>(rows_left), hit_rate, unmatchedProbeNs(table.type()));
     LOG_TRACE(
         getLogger("LazyRuntimeBloomFilter"),
-        "{} {} Bloom filters of {} bytes for {} keys: {:.3f} of {} probed rows matched, {} rows left",
+        "{} a Bloom filter of {} bytes for {} keys: {:.3f} of {} probed rows matched, {} rows left",
         build ? "Building" : "Not building",
-        columns,
         filter_bytes,
         keys,
         hit_rate,
@@ -366,7 +343,7 @@ void LazyRuntimeBloomFilter::decide()
         return;
     }
 
-    filters.allocate(filter_bytes);
+    key_column_filter.allocate(filter_bytes);
     state.store(State::Building, std::memory_order_release);
 }
 
@@ -377,15 +354,13 @@ void LazyRuntimeBloomFilter::buildParts()
     try
     {
         /// Release the hash buffers before waiting for the other builders.
-        const auto & key_positions = filters.keyPositions();
-        VectorWithMemoryTracking<PaddedPODArray<UInt64>> hashes(key_positions.size());
-        VectorWithMemoryTracking<PaddedPODArray<UInt64>> sorted(key_positions.size());
+        PaddedPODArray<UInt64> hashes;
+        PaddedPODArray<UInt64> sorted;
         for (size_t part = next_part.fetch_add(1); part < NUM_HASH_TABLE_BUCKETS; part = next_part.fetch_add(1))
         {
-            for (auto & column_hashes : hashes)
-                column_hashes.clear();
-            table.appendKeyHashes(part, key_positions, hashes);
-            filters.insert(hashes, sorted, part);
+            hashes.clear();
+            table.appendKeyHashes(part, targets.front().key_position, hashes);
+            key_column_filter.insert(hashes, sorted, part);
             built_any = true;
             if (parts_done.fetch_add(1) + 1 == NUM_HASH_TABLE_BUCKETS)
                 publish();
@@ -409,9 +384,8 @@ void LazyRuntimeBloomFilter::publish()
 {
     const auto key_hashing = HashJoinTable::isPackedStringType(table.type()) ? HashTableBloomFilter::KeyHashing::PackedString
                                                                              : HashTableBloomFilter::KeyHashing::Bytes;
-    /// The distinct tuple count bounds the number of distinct values in each column.
-    const VectorWithMemoryTracking<size_t> keys_per_column(filters.keyPositions().size(), keys);
-    filters.publish(targets, keys_per_column, key_hashing);
+    /// The distinct tuple count bounds the number of distinct values in the key column.
+    key_column_filter.publish(targets, keys, key_hashing);
     state.store(State::Done, std::memory_order_release);
     state.notify_all();
 }
@@ -419,21 +393,17 @@ void LazyRuntimeBloomFilter::publish()
 GraceRuntimeBloomFilter::GraceRuntimeBloomFilter(
     RuntimeFilterLookupPtr lookup_, VectorWithMemoryTracking<DeferredRuntimeBloomFilter> deferred_, size_t max_bytes)
     : lookup(std::move(lookup_))
-    , deferred(std::move(deferred_))
-    , filters(lookup, sortedKeyPositions(deferred))
-    , key_names(filters.keyPositions().size())
+    , deferred(keepKeyColumnToBuild(std::move(deferred_)))
+    , key_column_filter(lookup)
+    , key_name(deferred.front().descriptor.build_key_name)
 {
-    for (const auto & filter : deferred)
-        key_names[filters.columnOf(filter.key_position)] = filter.descriptor.build_key_name;
-
     /// Size for half fill until the build streams supply their limits. Folding can only shrink the filter.
-    const UInt64 max_bytes_per_column = max_bytes / key_names.size();
     size_t bytes = 0;
     for (const auto & filter : deferred)
     {
         const size_t bytes_for_estimated_rows = filterBytesForKeys(filter.descriptor.build_rows_estimate.value_or(0), 1);
         bytes = std::max<size_t>(
-            {bytes, filter.descriptor.stream_bloom_filter_bytes_if_deferred, std::min<size_t>(bytes_for_estimated_rows, max_bytes_per_column)});
+            {bytes, filter.descriptor.stream_bloom_filter_bytes_if_deferred, std::min<size_t>(bytes_for_estimated_rows, max_bytes)});
     }
     filter_bytes = roundUpToFilterGranularity(bytes);
 }
@@ -441,67 +411,56 @@ GraceRuntimeBloomFilter::GraceRuntimeBloomFilter(
 void GraceRuntimeBloomFilter::insert(const Block & block)
 {
     Stopwatch watch;
-    VectorWithMemoryTracking<PaddedPODArray<UInt64>> hashes(key_names.size());
-    VectorWithMemoryTracking<PaddedPODArray<UInt64>> sorted(key_names.size());
-    for (size_t column = 0; column < key_names.size(); ++column)
-        HashTableBloomFilter::appendHashesOfKeys(*block.getByName(key_names[column]).column, hashes[column]);
-    std::call_once(allocated, [&] { filters.allocate(filter_bytes); });
-    filters.insert(hashes, sorted, next_first_partition.fetch_add(1, std::memory_order_relaxed));
+    PaddedPODArray<UInt64> hashes;
+    PaddedPODArray<UInt64> sorted;
+    HashTableBloomFilter::appendHashesOfKeys(*block.getByName(key_name).column, hashes);
+    std::call_once(allocated, [&] { key_column_filter.allocate(filter_bytes); });
+    key_column_filter.insert(hashes, sorted, next_first_partition.fetch_add(1, std::memory_order_relaxed));
     ProfileEvents::increment(ProfileEvents::RuntimeFilterHashTableBloomFilterBuildMicroseconds, watch.elapsedMicroseconds());
 }
 
 void GraceRuntimeBloomFilter::publish()
 {
     Stopwatch watch;
-    auto targets = findDeferredFilterTargets(*lookup, deferred);
+    const auto targets = findDeferredFilterTargets(*lookup, deferred);
     if (targets.empty())
         return;
 
-    auto & bloom_filters = filters.getFilters();
-    if (bloom_filters.empty())
-        filters.allocate(FILTER_BYTES_GRANULARITY);
-
-    const auto limits = filters.maxRatiosOfSetBits(targets);
+    /// A build without rows publishes the smallest filter.
+    std::call_once(allocated, [&] { key_column_filter.allocate(FILTER_BYTES_GRANULARITY); });
+    auto & bloom_filter = key_column_filter.getFilter();
+    const Float64 limit = maxRatioOfSetBits(targets);
     auto ratio_of_set_bits = [](const SplitBlockBloomFilter & filter, size_t set_bits)
     { return static_cast<double>(set_bits) / static_cast<double>(filter.getFilterSizeBytes() * 8); };
 
-    VectorWithMemoryTracking<size_t> keys(bloom_filters.size());
-    VectorWithMemoryTracking<UInt8> over_limit(bloom_filters.size());
-    for (size_t column = 0; column < bloom_filters.size(); ++column)
+    const size_t set_bits = bloom_filter.countSetBits();
+    const double ratio = ratio_of_set_bits(bloom_filter, set_bits);
+    /// With every bit set, the occupancy estimate is infinite.
+    if (ratio > limit || ratio >= 1)
     {
-        auto & bloom_filter = bloom_filters[column];
-        const size_t set_bits = bloom_filter.countSetBits();
-        const double ratio = ratio_of_set_bits(bloom_filter, set_bits);
-        /// With every bit set, the occupancy estimate is infinite.
-        if (ratio > limits[column] || ratio >= 1)
-        {
-            over_limit[column] = true;
-            continue;
-        }
-        keys[column] = static_cast<size_t>(std::llround(estimateKeys(set_bits, bloom_filter.getBlocks().size())));
+        ProfileEvents::increment(ProfileEvents::RuntimeFilterHashTableBloomFiltersNotBuilt, targets.size());
+        ProfileEvents::increment(ProfileEvents::RuntimeFilterHashTableBloomFilterBuildMicroseconds, watch.elapsedMicroseconds());
+        return;
+    }
+    const auto keys = static_cast<size_t>(std::llround(estimateKeys(set_bits, bloom_filter.getBlocks().size())));
 
-        const size_t wanted_bytes = filterBytesForKeys(keys[column], limits[column]);
-        while (wanted_bytes && bloom_filter.getBlocks().size() % 2 == 0 && bloom_filter.getFilterSizeBytes() / 2 >= wanted_bytes)
-        {
-            auto half = bloom_filter.halved();
-            if (ratio_of_set_bits(half, half.countSetBits()) > limits[column])
-                break;
-            bloom_filter = std::move(half);
-        }
-
-        LOG_TRACE(
-            getLogger("GraceRuntimeBloomFilter"),
-            "Bloom filter of key column {}: about {} keys, {} bytes",
-            key_names[column],
-            keys[column],
-            bloom_filter.getFilterSizeBytes());
+    const size_t wanted_bytes = filterBytesForKeys(keys, limit);
+    while (wanted_bytes && bloom_filter.getBlocks().size() % 2 == 0 && bloom_filter.getFilterSizeBytes() / 2 >= wanted_bytes)
+    {
+        auto half = bloom_filter.halved();
+        if (ratio_of_set_bits(half, half.countSetBits()) > limit)
+            break;
+        bloom_filter = std::move(half);
     }
 
-    const size_t not_built
-        = std::erase_if(targets, [&](const auto & target) { return over_limit[filters.columnOf(target.key_position)] != 0; });
-    if (not_built)
-        ProfileEvents::increment(ProfileEvents::RuntimeFilterHashTableBloomFiltersNotBuilt, not_built);
-    filters.publish(targets, keys, HashTableBloomFilter::KeyHashing::Bytes);
+    LOG_TRACE(
+        getLogger("GraceRuntimeBloomFilter"),
+        "Bloom filter of key column {}: about {} keys, {} bytes",
+        key_name,
+        keys,
+        bloom_filter.getFilterSizeBytes());
+
+    key_column_filter.publish(targets, keys, HashTableBloomFilter::KeyHashing::Bytes);
     ProfileEvents::increment(ProfileEvents::RuntimeFilterHashTableBloomFilterBuildMicroseconds, watch.elapsedMicroseconds());
 }
 
