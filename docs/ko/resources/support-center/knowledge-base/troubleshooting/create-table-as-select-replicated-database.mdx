@@ -1,0 +1,124 @@
+---
+title: '"CREATE AS SELECT is not supported with Replicated databases" 오류 우회 방법'
+sidebarTitle: '복제된 데이터베이스(Replicated databases)에서의 CREATE AS SELECT'
+slug: /resources/support-center/knowledge-base/troubleshooting/create-table-as-select-replicated-database
+description: 'Replicated 데이터베이스에서는 복제된 테이블 엔진을 사용하는 CREATE TABLE ... AS SELECT가 거부됩니다. 대신 EMPTY AS SELECT로 테이블을 생성한 후 INSERT ... SELECT로 데이터를 채우십시오.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Errors and Exceptions', 'Troubleshooting']
+keywords: ['CREATE TABLE AS SELECT', 'CTAS', 'Replicated database', 'SUPPORT_IS_DISABLED', 'EMPTY AS SELECT', 'database_replicated_allow_heavy_create']
+---
+
+[`Replicated`](/ko/reference/engines/database-engines/replicated) 엔진을 사용하는 데이터베이스에서 새 테이블에 `ReplicatedMergeTree`와 같은 복제된 테이블 엔진을 사용하면 `CREATE TABLE ... AS SELECT`가 `SUPPORT_IS_DISABLED` 오류와 함께 실패합니다. 이 경우 SQL 문을 두 단계로 나누어 실행하십시오. 먼저 `CREATE TABLE ... EMPTY AS SELECT`로 빈 테이블을 생성합니다. 이때 컬럼 이름(Column Names)과 타입은 쿼리에서 가져옵니다. 그런 다음 `INSERT ... SELECT`로 데이터를 적재하십시오.
+
+## 오류 {#the-error}
+
+예시에서는 `Replicated` 데이터베이스에 있는 다음 테이블을 사용합니다.
+
+```sql
+CREATE TABLE events
+(
+    event_time DateTime,
+    user_id UInt32,
+    amount Decimal(10, 2)
+)
+ENGINE = ReplicatedMergeTree
+ORDER BY (user_id, event_time);
+
+INSERT INTO events VALUES
+    ('2026-11-01 10:00:00', 1, 10.50),
+    ('2026-11-01 11:30:00', 2, 4.25),
+    ('2026-11-02 09:15:00', 1, 7.00),
+    ('2026-11-02 18:45:00', 3, 12.75),
+    ('2026-11-03 08:05:00', 2, 3.50);
+```
+
+쿼리 결과로 두 번째 복제된 테이블(replicated table)을 생성하려고 하면 거부됩니다:
+
+```sql
+CREATE TABLE daily_totals
+ENGINE = ReplicatedMergeTree
+ORDER BY day
+AS SELECT
+    toDate(event_time) AS day,
+    count() AS events,
+    sum(amount) AS total
+FROM events
+GROUP BY day;
+```
+
+```text
+Code: 344. DB::Exception: CREATE AS SELECT is not supported with Replicated databases. Consider using separate CREATE and INSERT queries.. (SUPPORT_IS_DISABLED)
+```
+
+## 빈 테이블을 먼저 생성한 후 데이터 삽입하기 {#create-the-table-empty-then-insert}
+
+`AS SELECT` 앞에 `EMPTY` 키워드를 추가하십시오. 테이블 구조는 쿼리를 기반으로 생성되며, 데이터는 로드되지 않습니다.
+
+```sql
+CREATE TABLE daily_totals
+ENGINE = ReplicatedMergeTree
+ORDER BY day
+EMPTY AS SELECT
+    toDate(event_time) AS day,
+    count() AS events,
+    sum(amount) AS total
+FROM events
+GROUP BY day;
+
+SELECT name, type
+FROM system.columns
+WHERE database = currentDatabase() AND table = 'daily_totals';
+```
+
+```text
+   ┌─name───┬─type───────────┐
+1. │ day    │ Date           │
+2. │ events │ UInt64         │
+3. │ total  │ Decimal(38, 2) │
+   └────────┴────────────────┘
+```
+
+그런 다음 동일한 쿼리를 `INSERT ... SELECT` 형태로 실행하십시오.
+
+```sql
+INSERT INTO daily_totals
+SELECT
+    toDate(event_time) AS day,
+    count() AS events,
+    sum(amount) AS total
+FROM events
+GROUP BY day;
+
+SELECT *
+FROM daily_totals
+ORDER BY day;
+```
+
+```text
+   ┌────────day─┬─events─┬─total─┐
+1. │ 2026-11-01 │      2 │ 14.75 │
+2. │ 2026-11-02 │      2 │ 19.75 │
+3. │ 2026-11-03 │      1 │   3.5 │
+   └────────────┴────────┴───────┘
+```
+
+두 SQL 문은 원자적으로 실행되지 않습니다. `INSERT`가 실패하면 테이블이 비어 있거나 일부만 채워진 상태로 남으므로, 재시도하기 전에 테이블을 비우거나(truncate) 삭제해야 합니다.
+
+`CREATE TABLE ... EMPTY AS SELECT`는 ClickHouse 22.7부터 사용할 수 있습니다. 일반 `CREATE TABLE`에 열 목록(column list)을 직접 작성한 후 `INSERT ... SELECT`를 실행하는 방법도 있습니다.
+
+## 영향을 받는 대상과 받지 않는 대상 {#what-is-and-is-not-affected}
+
+`Replicated` 데이터베이스는 모든 DDL 문을 ClickHouse Keeper의 로그에 기록하며, 데이터베이스의 각 레플리카가 이를 실행합니다. `CREATE TABLE ... AS SELECT`는 데이터 적재가 끝날 때까지 계속 실행되므로, 이러한 장기 실행 SQL 문은 데이터베이스의 DDL 큐를 지연시킵니다. 따라서 ClickHouse는 이러한 데이터베이스에서 복제된 테이블(replicated table)에 대한 해당 SQL 문을 허용하지 않습니다.
+
+* 이 검사는 엔진이 `Replicated`인 데이터베이스에 적용됩니다. 엔진을 확인하려면 `SELECT name, engine FROM system.databases`를 실행하십시오.
+* `MergeTree`나 `Memory`와 같은 non-replicated 엔진을 사용하는 테이블은 `Replicated` 데이터베이스에서도 `AS SELECT`로 생성할 수 있습니다. 데이터베이스는 테이블 정의(table definition)만 복제하므로, 이러한 테이블의 데이터는 복제되지 않습니다.
+* `POPULATE`를 사용하지 않는 `CREATE VIEW` 및 `CREATE MATERIALIZED VIEW`는 영향을 받지 않습니다.
+* [`database_replicated_allow_heavy_create`](/ko/reference/settings/session-settings/database-replicated#database_replicated_allow_heavy_create) 설정으로는 이 제한을 해제할 수 없습니다. 이 설정은 복제된 엔진에서 `CREATE MATERIALIZED VIEW ... POPULATE`만 허용합니다.
+* ClickHouse Cloud의 데이터베이스는 `CREATE TABLE ... AS SELECT`를 지원하는 `Shared` 엔진을 사용합니다. 자세한 내용은 [Shared Catalog 및 공유 데이터베이스 엔진](/ko/products/cloud/features/infrastructure/shared-catalog#shared-database-engine)을 참고하십시오.
+
+## 관련 페이지 {#related-pages}
+
+* [`Replicated` 데이터베이스 엔진](/ko/reference/engines/database-engines/replicated)
+* [`SELECT` 쿼리로 테이블 생성하기](/ko/reference/statements/create/table#from-select-query)
+* [`INSERT INTO ... SELECT`](/ko/reference/statements/insert-into#inserting-the-results-of-select)
