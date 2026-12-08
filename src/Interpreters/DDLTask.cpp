@@ -132,7 +132,7 @@ void DDLLogEntry::setSettingsIfRequired(ContextPtr context)
     if (parent_table_uuid.has_value())
         version = std::max(version, PARENT_TABLE_UUID_VERSION);
 
-    settings.emplace(context->getSettingsRef().changes());
+    settings.emplace(context->getSettingsRef().changesPreservingAutoValues());
 
     /// These settings are interpreted only at the initiator: they shape the final query
     /// (`select`, `order`, `sort`, `filter`, `limit`, `offset`, `page`, `additional_result_filter`),

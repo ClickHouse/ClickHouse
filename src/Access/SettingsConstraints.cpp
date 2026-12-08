@@ -756,9 +756,12 @@ bool SettingsConstraints::checkImpl(const Settings & current_settings,
         /// Compare in the type of the setting, as above. Casting cannot fail here: a value the setting
         /// cannot take is refused when it is written, both in the users configuration file and by
         /// `CREATE SETTINGS PROFILE`.
+        /// A `MaxThreads` change between `auto` and the same fixed number keeps the number but not the mode, so it is
+        /// a change and must pass the constraints, e.g. `max_threads READONLY`.
         Field current_value;
         if (getCurrentValueOfSetting(current_settings, change.name, current_value)
-            && new_value == castValueOfSetting<Settings>(change.name, current_value))
+            && new_value == castValueOfSetting<Settings>(change.name, current_value)
+            && (!isMaxThreadsSetting(current_settings, change.name) || sameMaxThreadsText(current_settings, change)))
             return true;
     }
 

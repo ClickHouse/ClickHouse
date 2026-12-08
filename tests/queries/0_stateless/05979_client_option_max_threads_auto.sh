@@ -41,3 +41,10 @@ $CLICKHOUSE_CLIENT --max_threads=auto --readonly=1 -q "
     SET max_threads = DEFAULT;
     SELECT 'readonly reset', startsWith(value, 'auto(') FROM system.settings WHERE name = 'max_threads';
 "
+
+# A user whose `max_threads` is read-only cannot switch it from `auto` to the same fixed number, and can still pass `auto`.
+USER_NAME="user_05979_${CLICKHOUSE_DATABASE}"
+$CLICKHOUSE_CLIENT -q "DROP USER IF EXISTS $USER_NAME; CREATE USER $USER_NAME SETTINGS max_threads READONLY; GRANT SELECT ON system.settings TO $USER_NAME"
+$CLICKHOUSE_CLIENT --user "$USER_NAME" "--max_threads=$threads" -q "SELECT value FROM system.settings WHERE name = 'max_threads'" 2>&1 | grep -o -m1 'SETTING_CONSTRAINT_VIOLATION'
+$CLICKHOUSE_CLIENT --user "$USER_NAME" --max_threads=auto -q "SELECT 'readonly constraint, auto', startsWith(value, 'auto(') FROM system.settings WHERE name = 'max_threads'"
+$CLICKHOUSE_CLIENT -q "DROP USER $USER_NAME"
