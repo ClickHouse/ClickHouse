@@ -811,6 +811,7 @@ void registerDatabaseMySQL(DatabaseFactory & factory)
         StorageMySQL::Configuration configuration;
         ASTs & arguments = engine->arguments->children;
         auto mysql_settings = std::make_unique<MySQLSettings>();
+        const bool store_values = args.is_new_definition;
 
         if (auto named_collection = tryGetNamedCollectionWithOverrides(
                 arguments,
@@ -818,7 +819,9 @@ void registerDatabaseMySQL(DatabaseFactory & factory)
                 /*throw_unknown_collection=*/ true,
                 /*complex_args=*/ nullptr,
                 /*dependent_table_id=*/ nullptr,
-                engine_define->settings))
+                engine_define->settings,
+                /*is_replayed_definition=*/ false,
+                store_values))
         {
             configuration = StorageMySQL::processNamedCollectionResult(
                 *named_collection, *mysql_settings, args.context,
@@ -829,7 +832,7 @@ void registerDatabaseMySQL(DatabaseFactory & factory)
             /// The TLS credentials are trailing `key = value` arguments; the copy keeps them in the
             /// stored `CREATE DATABASE` query, where they are masked when it is formatted.
             ASTs positional_arguments = arguments;
-            configuration.ssl_params = StorageMySQL::extractSSLParamsFromArguments(positional_arguments, args.context);
+            configuration.ssl_params = StorageMySQL::extractSSLParamsFromArguments(positional_arguments, args.context, store_values);
 
             if (positional_arguments.size() != 4)
                 throw Exception(

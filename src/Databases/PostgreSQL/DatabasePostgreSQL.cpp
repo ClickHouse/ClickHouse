@@ -729,7 +729,10 @@ void registerDatabasePostgreSQL(DatabaseFactory & factory)
         PostgreSQLSettings postgresql_settings;
         postgresql_settings.loadFromQueryContext(*args.context);
 
-        if (auto named_collection = tryGetNamedCollectionWithOverrides(engine_args, args.context))
+        const bool store_values = args.is_new_definition;
+        if (auto named_collection = tryGetNamedCollectionWithOverrides(
+                engine_args, args.context, /*throw_unknown_collection=*/ true, /*complex_args=*/ nullptr,
+                /*dependent_table_id=*/ nullptr, /*settings=*/ nullptr, /*is_replayed_definition=*/ false, store_values))
         {
             configuration = StoragePostgreSQL::processNamedCollectionResult(
                 *named_collection, &postgresql_settings, args.context,
@@ -741,7 +744,7 @@ void registerDatabasePostgreSQL(DatabaseFactory & factory)
             /// The TLS/SSL parameters are trailing `key = value` arguments; the copy keeps them in
             /// the stored `CREATE DATABASE` query, where they are masked when it is formatted.
             ASTs positional_arguments = engine_args;
-            configuration.ssl = StoragePostgreSQL::extractSSLParamsFromArguments(positional_arguments, args.context);
+            configuration.ssl = StoragePostgreSQL::extractSSLParamsFromArguments(positional_arguments, args.context, store_values);
 
             if (positional_arguments.size() < 4 || positional_arguments.size() > 6)
                 throw Exception(ErrorCodes::BAD_ARGUMENTS,
@@ -750,8 +753,12 @@ void registerDatabasePostgreSQL(DatabaseFactory & factory)
                                 "(optionally followed by sslmode = '...', sslrootcert_pem = '...', "
                                 "sslcert_pem = '...', sslkey_pem = '...')");
 
-            for (auto & positional_argument : positional_arguments)
-                positional_argument = evaluateConstantExpressionOrIdentifierAsLiteral(positional_argument, args.context);
+            for (size_t i = 0; i < positional_arguments.size(); ++i)
+            {
+                positional_arguments[i] = evaluateConstantExpressionOrIdentifierAsLiteral(positional_arguments[i], args.context);
+                if (store_values && !engine_args[i]->as<ASTLiteral>() && !engine_args[i]->as<ASTIdentifier>())
+                    engine_args[i] = positional_arguments[i];
+            }
 
             const auto & host_port = safeGetLiteralValue<String>(positional_arguments[0], engine_name);
             size_t max_addresses = args.context->getSettingsRef()[Setting::glob_expansion_max_elements];

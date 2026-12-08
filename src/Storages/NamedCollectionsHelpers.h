@@ -55,6 +55,7 @@ void checkNamedCollectionOverridesInDictionarySource(
 /// If `dependent_table_id` is provided, `asts` is the definition of that table: registers the table as a dependency of the
 /// named collection, and replaces in `asts` an override value that is an expression with a string literal of the value it
 /// evaluated to, so that loading the table again does not evaluate it again.
+/// `store_values` does this replacement in the definition of a new database, also for an expression key, and registers no dependency.
 /// Checks overrides in `SETTINGS` before the engine applies them.
 MutableNamedCollectionPtr tryGetNamedCollectionWithOverrides(
     ASTs asts,
@@ -63,7 +64,8 @@ MutableNamedCollectionPtr tryGetNamedCollectionWithOverrides(
     VectorWithMemoryTracking<std::pair<std::string, ASTPtr>> * complex_args = nullptr,
     const StorageID * dependent_table_id = nullptr,
     const ASTSetQuery * settings = nullptr,
-    bool is_replayed_definition = false);
+    bool is_replayed_definition = false,
+    bool store_values = false);
 
 /// Helper function to get named collection for dictionary source.
 /// Dictionaries have the collection name as the `name` argument of their configuration.

@@ -291,7 +291,8 @@ MutableNamedCollectionPtr tryGetNamedCollectionWithOverrides(
     VectorWithMemoryTracking<std::pair<std::string, ASTPtr>> * complex_args,
     const StorageID * dependent_table_id,
     const ASTSetQuery * settings,
-    bool is_replayed_definition)
+    bool is_replayed_definition,
+    bool store_values)
 {
     if (asts.empty())
         return nullptr;
@@ -356,12 +357,15 @@ MutableNamedCollectionPtr tryGetNamedCollectionWithOverrides(
         collection_copy->markQueryOverridden(key);
         collection_copy->setOrUpdate<String>(key, value_string, {});
 
-        /// The definition of a table keeps the value an expression had when the table was created.
-        if (dependent_table_id)
+        /// A new definition keeps the value an expression had when it was created. A table passes `dependent_table_id`
+        /// on every load, so only a new database also keeps the key.
+        if (dependent_table_id || store_values)
         {
-            auto & value_ast = (*it)->as<ASTFunction &>().arguments->children[1];
-            if (!value_ast->as<ASTLiteral>() && !value_ast->as<ASTIdentifier>())
-                value_ast = make_intrusive<ASTLiteral>(value_string);
+            auto & key_and_value = (*it)->as<ASTFunction &>().arguments->children;
+            if (store_values && !key_and_value[0]->as<ASTLiteral>() && !key_and_value[0]->as<ASTIdentifier>())
+                key_and_value[0] = make_intrusive<ASTIdentifier>(key);
+            if (!key_and_value[1]->as<ASTLiteral>() && !key_and_value[1]->as<ASTIdentifier>())
+                key_and_value[1] = make_intrusive<ASTLiteral>(value_string);
         }
     }
 

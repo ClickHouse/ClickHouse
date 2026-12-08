@@ -70,6 +70,7 @@
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTFunction.h>
+#include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTDataType.h>
 #include <Parsers/ASTSetQuery.h>
 #include <Common/FailPoint.h>
@@ -2373,8 +2374,13 @@ void registerDatabaseDataLake(DatabaseFactory & factory)
                 "Engine `Iceberg` must use `rest`, `s3tables`, `biglake`, or `onelake` catalog type only");
         }
 
-        for (auto & engine_arg : engine_args)
-            engine_arg = evaluateConstantExpressionOrIdentifierAsLiteral(engine_arg, args.context);
+        const bool store_values = args.is_new_definition;
+        for (size_t i = 0; i < engine_args.size(); ++i)
+        {
+            engine_args[i] = evaluateConstantExpressionOrIdentifierAsLiteral(engine_args[i], args.context);
+            if (store_values && !args.engine_args[i]->as<ASTLiteral>() && !args.engine_args[i]->as<ASTIdentifier>())
+                args.engine_args[i] = engine_args[i];
+        }
 
         std::string url;
         if (!engine_args.empty())

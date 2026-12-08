@@ -61,7 +61,8 @@ public:
     std::vector<std::pair<ASTPtr, StoragePtr>> getTablesForBackup(const FilterByNameFunction &, const ContextPtr &) const override;
     DatabaseTablesIteratorPtr getTablesIterator(ContextPtr, const FilterByNameFunction &, bool) const override;
 
-    static Configuration parseArguments(ASTs engine_args, ContextPtr context);
+    /// definition_args: the arguments in the definition of a new database, where an expression is replaced by the literal it evaluated to.
+    static Configuration parseArguments(ASTs engine_args, ContextPtr context, ASTs * definition_args = nullptr);
 
 protected:
     ASTPtr getCreateDatabaseQueryImpl() const override TSA_REQUIRES(mutex);

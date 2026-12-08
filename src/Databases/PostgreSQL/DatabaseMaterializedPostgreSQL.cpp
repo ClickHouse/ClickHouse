@@ -34,6 +34,7 @@
 #include <Parsers/ASTAlterQuery.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTFunction.h>
+#include <Parsers/ASTIdentifier.h>
 #include <Parsers/parseQuery.h>
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Interpreters/InterpreterAlterQuery.h>
@@ -796,7 +797,10 @@ void registerDatabaseMaterializedPostgreSQL(DatabaseFactory & factory)
         if (!engine->arguments)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Engine `{}` must have arguments", engine_name);
 
-        if (auto named_collection = tryGetNamedCollectionWithOverrides(engine_args, args.context))
+        const bool store_values = args.is_new_definition;
+        if (auto named_collection = tryGetNamedCollectionWithOverrides(
+                engine_args, args.context, /*throw_unknown_collection=*/ true, /*complex_args=*/ nullptr,
+                /*dependent_table_id=*/ nullptr, /*settings=*/ nullptr, /*is_replayed_definition=*/ false, store_values))
         {
             /// The `PostgreSQLSettings` are not passed: this engine does not use a connection pool,
             /// so the `postgresql_*` pool settings are rejected instead of being silently ignored.
@@ -809,7 +813,7 @@ void registerDatabaseMaterializedPostgreSQL(DatabaseFactory & factory)
             /// The TLS/SSL parameters are trailing `key = value` arguments; the copy keeps them in
             /// the stored `CREATE DATABASE` query, where they are masked when it is formatted.
             ASTs positional_arguments = engine_args;
-            configuration.ssl = StoragePostgreSQL::extractSSLParamsFromArguments(positional_arguments, args.context);
+            configuration.ssl = StoragePostgreSQL::extractSSLParamsFromArguments(positional_arguments, args.context, store_values);
 
             if (positional_arguments.size() != 4)
                 throw Exception(ErrorCodes::BAD_ARGUMENTS,
@@ -817,8 +821,12 @@ void registerDatabaseMaterializedPostgreSQL(DatabaseFactory & factory)
                                 "(optionally followed by sslmode = '...', sslrootcert_pem = '...', "
                                 "sslcert_pem = '...', sslkey_pem = '...').");
 
-            for (auto & positional_argument : positional_arguments)
-                positional_argument = evaluateConstantExpressionOrIdentifierAsLiteral(positional_argument, args.context);
+            for (size_t i = 0; i < positional_arguments.size(); ++i)
+            {
+                positional_arguments[i] = evaluateConstantExpressionOrIdentifierAsLiteral(positional_arguments[i], args.context);
+                if (store_values && !engine_args[i]->as<ASTLiteral>() && !engine_args[i]->as<ASTIdentifier>())
+                    engine_args[i] = positional_arguments[i];
+            }
 
             auto parsed_host_port = parseAddress(safeGetLiteralValue<String>(positional_arguments[0], engine_name), 5432);
 

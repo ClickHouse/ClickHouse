@@ -1218,7 +1218,9 @@ void registerDatabaseRemote(DatabaseFactory & factory)
         String username = "default";
         SecretString password;
 
-        if (auto named_collection = tryGetNamedCollectionWithOverrides(engine_args, args.context))
+        if (auto named_collection = tryGetNamedCollectionWithOverrides(
+                engine_args, args.context, /*throw_unknown_collection=*/ true, /*complex_args=*/ nullptr,
+                /*dependent_table_id=*/ nullptr, /*settings=*/ nullptr, /*is_replayed_definition=*/ false, args.is_new_definition))
         {
             validateNamedCollection<ValidateKeysMultiset<ExternalDatabaseEqualKeysSet>>(
                 *named_collection,

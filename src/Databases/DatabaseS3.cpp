@@ -207,11 +207,13 @@ void DatabaseS3::shutdown()
 {
 }
 
-DatabaseS3::Configuration DatabaseS3::parseArguments(ASTs engine_args, ContextPtr context_)
+DatabaseS3::Configuration DatabaseS3::parseArguments(ASTs engine_args, ContextPtr context_, ASTs * definition_args)
 {
     Configuration result;
 
-    if (auto named_collection = tryGetNamedCollectionWithOverrides(engine_args, context_))
+    if (auto named_collection = tryGetNamedCollectionWithOverrides(
+            engine_args, context_, /*throw_unknown_collection=*/ true, /*complex_args=*/ nullptr, /*dependent_table_id=*/ nullptr,
+            /*settings=*/ nullptr, /*is_replayed_definition=*/ false, /*store_values=*/ definition_args != nullptr))
     {
         auto & collection = *named_collection;
 
@@ -266,12 +268,17 @@ DatabaseS3::Configuration DatabaseS3::parseArguments(ASTs engine_args, ContextPt
             result.use_environment_credentials = value->value.safeGet<UInt64>() != 0;
             return true;
         };
+        for (size_t i = 0; i < engine_args.size(); ++i)
+        {
+            if (is_use_environment_credentials_kv(engine_args[i]))
+                continue;
+            engine_args[i] = evaluateConstantExpressionOrIdentifierAsLiteral(engine_args[i], context_);
+            if (definition_args && !(*definition_args)[i]->as<ASTLiteral>() && !(*definition_args)[i]->as<ASTIdentifier>())
+                (*definition_args)[i] = engine_args[i];
+        }
         engine_args.erase(
             std::remove_if(engine_args.begin(), engine_args.end(), is_use_environment_credentials_kv),
             engine_args.end());
-
-        for (auto & arg : engine_args)
-            arg = evaluateConstantExpressionOrIdentifierAsLiteral(arg, context_);
 
         if (engine_args.size() > 3)
             throw Exception::createRuntime(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH, error_message.c_str());
@@ -339,7 +346,7 @@ void registerDatabaseS3(DatabaseFactory & factory)
         if (engine->arguments && !engine->arguments->children.empty())
         {
             ASTs & engine_args = engine->arguments->children;
-            config = DatabaseS3::parseArguments(engine_args, args.context);
+            config = DatabaseS3::parseArguments(engine_args, args.context, args.is_new_definition ? &engine_args : nullptr);
         }
 
         return std::make_shared<DatabaseS3>(args.database_name, config, args.context);

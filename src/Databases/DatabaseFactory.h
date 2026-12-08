@@ -60,6 +60,9 @@ public:
         /// True when the definition comes from a backup being restored. Weaker than `is_metadata_replay`:
         /// a backup may be crafted by the user, so it must not skip safety checks.
         bool is_restore_from_backup = false;
+        /// The definition is written to the metadata from this query, which is neither a `RESTORE` (it rejects a changed
+        /// definition) nor a recovery: an engine may replace an argument expression in it by the value it evaluated to.
+        bool is_new_definition = false;
 
         /// The server replays a definition it stored itself: startup metadata loading (`is_metadata_replay`,
         /// which runs with mode `ATTACH`), `FORCE_ATTACH` or `FORCE_RESTORE`. Not a user `ATTACH DATABASE`.
@@ -95,7 +98,7 @@ public:
         SecretArgumentsSpec secret_arguments;
     };
 
-    DatabasePtr get(const ASTCreateQuery & create, const String & metadata_path, ContextPtr context, LoadingStrictnessLevel mode = LoadingStrictnessLevel::CREATE, bool internal = false, bool is_metadata_replay = false, bool is_restore_from_backup = false);
+    DatabasePtr get(const ASTCreateQuery & create, const String & metadata_path, ContextPtr context, LoadingStrictnessLevel mode = LoadingStrictnessLevel::CREATE, bool internal = false, bool is_metadata_replay = false, bool is_restore_from_backup = false, bool is_new_definition = false);
 
     using DatabaseEngines = std::unordered_map<std::string, Creator>;
 
@@ -129,7 +132,7 @@ public:
 private:
     DatabaseEngines database_engines;
 
-    DatabasePtr getImpl(const ASTCreateQuery & create, const String & metadata_path, ContextPtr context, LoadingStrictnessLevel mode, bool internal, bool is_metadata_replay, bool is_restore_from_backup);
+    DatabasePtr getImpl(const ASTCreateQuery & create, const String & metadata_path, ContextPtr context, LoadingStrictnessLevel mode, bool internal, bool is_metadata_replay, bool is_restore_from_backup, bool is_new_definition);
 
     /// validate validates the database engine that's specified in the create query for
     /// engine arguments, settings and table overrides.
