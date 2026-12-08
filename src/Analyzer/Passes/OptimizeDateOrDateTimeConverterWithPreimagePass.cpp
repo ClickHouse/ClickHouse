@@ -6,6 +6,8 @@
 #include <Analyzer/ColumnNode.h>
 #include <Analyzer/ConstantNode.h>
 #include <Analyzer/FunctionNode.h>
+#include <Analyzer/Passes/OptimizeKeyExpressionsUtils.h>
+#include <Analyzer/QueryNode.h>
 #include <Analyzer/Utils.h>
 #include <Analyzer/InDepthQueryTreeVisitor.h>
 #include <Common/DateLUT.h>
@@ -33,7 +35,10 @@ class OptimizeDateOrDateTimeConverterWithPreimageVisitor
 public:
     using Base = InDepthQueryTreeVisitorWithContext<OptimizeDateOrDateTimeConverterWithPreimageVisitor>;
 
-    explicit OptimizeDateOrDateTimeConverterWithPreimageVisitor(ContextPtr context) : Base(std::move(context)) { }
+    explicit OptimizeDateOrDateTimeConverterWithPreimageVisitor(ContextPtr context) : Base(std::move(context))
+    {
+        functions_with_group_by_key_arguments_stack.emplace_back();
+    }
 
     static bool needChildVisit(QueryTreeNodePtr & node, QueryTreeNodePtr & /*child*/)
     {
@@ -52,8 +57,17 @@ public:
         return true;
     }
 
-    void enterImpl(QueryTreeNodePtr & node) const
+    void enterImpl(QueryTreeNodePtr & node)
     {
+        if (const auto * query_node = node->as<QueryNode>())
+        {
+            functions_with_group_by_key_arguments_stack.push_back(
+                getSettings()[Setting::optimize_time_filter_with_preimage]
+                    ? collectFunctionsWithGroupByKeyArguments(*query_node)
+                    : std::unordered_set<QueryTreeNodePtr>{});
+            return;
+        }
+
         const static std::unordered_map<String, String> swap_relations = {
             {"equals", "equals"},
             {"notEquals", "notEquals"},
@@ -72,6 +86,10 @@ public:
             return;
 
         if (function->getArguments().getNodes().size() != 2)
+            return;
+
+        /// This comparison reads a `GROUP BY` key from the aggregation result, not the column that the key is computed from.
+        if (functions_with_group_by_key_arguments_stack.back().contains(node))
             return;
 
         size_t func_id = function->getArguments().getNodes().size();
@@ -137,6 +155,12 @@ public:
             return;
 
         node = new_node;
+    }
+
+    void leaveImpl(QueryTreeNodePtr & node)
+    {
+        if (node->getNodeType() == QueryTreeNodeType::QUERY)
+            functions_with_group_by_key_arguments_stack.pop_back();
     }
 
 private:
@@ -209,6 +233,9 @@ private:
 
         return function_node;
     }
+
+    /// `collectFunctionsWithGroupByKeyArguments` of each enclosing query; the first set is for an expression outside of any query.
+    std::vector<std::unordered_set<QueryTreeNodePtr>> functions_with_group_by_key_arguments_stack;
 };
 
 }
