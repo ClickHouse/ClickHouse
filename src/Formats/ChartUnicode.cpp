@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <limits>
 #include <string_view>
 
 
@@ -34,6 +35,9 @@ constexpr char32_t BRAILLE_PATTERN_BLANK = U'⠀';
 
 /// The dots of a Braille pattern, by the row and the column of the dot.
 constexpr UInt8 BRAILLE_DOTS[4][2] = {{0x01, 0x08}, {0x02, 0x10}, {0x04, 0x20}, {0x40, 0x80}};
+
+/// The row of the dots, out of four, of the line of a horizontal axis made of Braille patterns. The ticks go down from it.
+constexpr Int64 AXIS_DOT_ROW = 1;
 
 /// The positions are compared with the edges of the cells, and are not exact.
 constexpr Float64 EPSILON = 1e-6;
@@ -220,6 +224,36 @@ public:
         }
     }
 
+    /// The horizontal axis under a plot of Braille patterns: a dotted line with ticks, made of Braille patterns as well.
+    /// So the axis is as wide as the plot, and its ticks are under the dots of the data, with any font: see `write`.
+    /// A dot per cell rather than two makes the axis lighter than the lines of the data.
+    void dottedAxis(const ChartScene::Axis & axis)
+    {
+        auto begin = static_cast<Int64>(std::round(axis.begin));
+        auto end = static_cast<Int64>(std::round(axis.end));
+        Int64 row = toIndex(axis.position, height);
+
+        for (Int64 column = begin; column < end; ++column)
+            setDot(column * 2, row * 4 + AXIS_DOT_ROW, 0);
+
+        for (Float64 tick : axis.ticks)
+        {
+            /// The same column of dots as of a point of the data with this position.
+            Int64 dot_column = toIndex(tick * 2, width * 2);
+            if (dot_column >= begin * 2 && dot_column < end * 2)
+                for (Int64 dot_row = AXIS_DOT_ROW; dot_row < 4; ++dot_row)
+                    setDot(dot_column, row * 4 + dot_row, 0);
+        }
+    }
+
+    /// The cells to the right of `left` and below `top`, inclusive, are the plot of Braille patterns
+    /// with its horizontal axis and the labels under it. See `write`.
+    void setBrailleArea(Int64 left, Int64 top)
+    {
+        braille_area_left = left;
+        braille_area_top = top;
+    }
+
     void text(const ChartScene::Text & text)
     {
         const auto * data = reinterpret_cast<const UInt8 *>(text.text.data());
@@ -293,17 +327,11 @@ public:
 
             UInt8 current_color = 0;
             bool current_bold = false;
-            Int64 next_filled = 0; /// The first cell that is not empty, starting from the current one.
             for (Int64 column = 0; column < line_width; ++column)
             {
                 const auto & cell = line[column];
                 if (cell.continuation)
                     continue;
-
-                /// The last cell of the line is not empty, so the search ends inside the line.
-                next_filled = std::max(next_filled, column);
-                while (line[next_filled].empty())
-                    ++next_filled;
 
                 if (use_color && (cell.color != current_color || cell.bold != current_bold))
                 {
@@ -329,13 +357,14 @@ public:
                 }
                 else if (cell.dots)
                     writeCodePoint(static_cast<char32_t>(static_cast<UInt32>(BRAILLE_PATTERN_BLANK) + static_cast<UInt32>(cell.dots)), out);
-                else if (line[next_filled].dots)
+                else if (column >= braille_area_left && row >= braille_area_top)
                 {
-                    /// An empty cell before a Braille pattern is a blank Braille pattern rather than a space.
-                    /// Where the text is shown with a font that has no Braille patterns (a web page, a chat),
-                    /// they are taken from another font, and their width differs from the width of a space.
-                    /// If the gaps were spaces, the lines with more patterns would be shifted against
-                    /// the lines with fewer of them, and the chart would be distorted.
+                    /// An empty cell of a plot of Braille patterns, and of the lines under it, is a blank Braille pattern
+                    /// rather than a space. Where the text is shown with a font that has no Braille patterns
+                    /// (a web page, a chat), they are taken from another font, and their width differs from the width
+                    /// of a space. If the gaps were spaces, the lines with more patterns would be shifted against
+                    /// the lines with fewer of them: the chart would be distorted, and it would not match its axis.
+                    /// So every cell of this area has the width of a Braille pattern, except the characters of the labels.
                     writeCodePoint(BRAILLE_PATTERN_BLANK, out);
                 }
                 else
@@ -353,6 +382,10 @@ private:
     Int64 height;
     VectorWithMemoryTracking<Cell> cells;
     VectorWithMemoryTracking<String> combining_characters;
+
+    /// No such area by default.
+    Int64 braille_area_left = std::numeric_limits<Int64>::max();
+    Int64 braille_area_top = std::numeric_limits<Int64>::max();
 
     /// Puts a character at the position `along` the direction (horizontal or vertical) and `across` it.
     void putAlong(bool horizontal, Int64 along, Int64 across, char32_t character, UInt8 color = 0)
@@ -385,11 +418,20 @@ void renderChartUnicode(const ChartScene & scene, bool color, WriteBuffer & out)
         std::max(static_cast<Int64>(std::ceil(scene.width - EPSILON)), Int64(1)),
         std::max(static_cast<Int64>(std::ceil(scene.height - EPSILON)), Int64(1)));
 
+    /// Lines and points are drawn with Braille patterns, and bars are drawn with block elements.
+    bool braille_plot = !scene.polylines.empty() || scene.num_visible_dots != 0;
+    if (braille_plot)
+        canvas.setBrailleArea(
+            static_cast<Int64>(std::floor(scene.plot_left + EPSILON)), static_cast<Int64>(std::floor(scene.plot_top + EPSILON)));
+
     const ChartScene::Axis * vertical_axis = nullptr;
     const ChartScene::Axis * horizontal_axis = nullptr;
     for (const auto & axis : scene.axes)
     {
-        canvas.axis(axis);
+        if (braille_plot && !axis.vertical)
+            canvas.dottedAxis(axis);
+        else
+            canvas.axis(axis);
         (axis.vertical ? vertical_axis : horizontal_axis) = &axis;
     }
 
