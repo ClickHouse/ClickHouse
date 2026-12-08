@@ -2241,12 +2241,35 @@ NamesAndTypesList IcebergMetadata::getTableSchema(
 
 std::optional<ASTPtr> IcebergMetadata::getPartitionKeyAST(const Poco::JSON::Object::Ptr & metadata_object)
 {
-    return getPartitionKeyASTFromMetadata(metadata_object);
+    if (auto specs = metadata_object->getArray(f_partition_specs))
+    {
+        const auto default_spec_id = metadata_object->getValue<Int32>(f_default_spec_id);
+        for (UInt32 i = 0; i < specs->size(); ++i)
+        {
+            auto spec = specs->getObject(i);
+            if (spec->getValue<Int32>(f_spec_id) == default_spec_id)
+                return getKeyASTFromFields(metadata_object, spec->getArray(f_fields), false);
+        }
+        throw Exception(ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION, "No partition spec with id {}", default_spec_id);
+    }
+    return getKeyASTFromFields(metadata_object, metadata_object->getArray(f_partition_spec), false);
 }
 
 std::optional<ASTPtr> IcebergMetadata::getSortingKeyAST(const Poco::JSON::Object::Ptr & metadata_object)
 {
-    return getSortingKeyASTFromMetadata(metadata_object);
+    /// Version 1 metadata may omit sorting entirely.
+    if (!metadata_object->has(f_default_sort_order_id))
+    {
+        if (metadata_object->getValue<Int32>(f_format_version) == 1)
+            return ASTPtr{};
+        throw Exception(ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION, "Default sort order id is missing from metadata");
+    }
+    if (!metadata_object->getArray(f_sort_orders))
+        throw Exception(ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION, "Sort orders are missing from metadata");
+    auto fields = getDefaultSortOrderFields(metadata_object);
+    if (!fields)
+        throw Exception(ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION, "Default sort order is missing from metadata");
+    return getKeyASTFromFields(metadata_object, fields, true);
 }
 
 std::optional<DataLakeTableStateSnapshot> IcebergMetadata::getTableStateSnapshot(ContextPtr local_context) const
