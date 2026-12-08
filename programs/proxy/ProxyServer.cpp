@@ -161,7 +161,14 @@ void spawnConnection(int fd, const FrontendContext * ctx, ConnectionRegistry * c
     /// From now on the future is owned by `onHandlerFinished`.
     auto * handler = future.release();
     if (!handler->subscribe(onHandlerFinished))
-        onHandlerFinished(handler);    /// The handler already finished; clean up now.
+    {
+        /// The handler already finished; clean up now. `subscribe` reads the state of the future with a relaxed load,
+        /// so it does not synchronize with the scheduler thread that set the future, which may still be in `set`.
+        /// `wait` reads it with an acquire load (and returns at once), so the future is deleted only after `set` is done
+        /// with it. Without it, TSan reports a data race between the deletion and `FiberFuture::extractWaitingFiber`.
+        [[maybe_unused]] int err = handler->wait();
+        onHandlerFinished(handler);
+    }
 }
 
 /// Errors that persist until some resource is released. Retrying them without a pause busy-spins a scheduler thread.

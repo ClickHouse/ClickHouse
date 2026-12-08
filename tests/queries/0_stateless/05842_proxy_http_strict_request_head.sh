@@ -192,3 +192,9 @@ deep = b"WITH " + b"(" * 30000 + b"1" + b")" * 30000 + b" AS x SELECT 1"
 status(post(b"/", deep))
 status(post(b"/", b"WITH 1 AS x SELECT x"))
 EOF
+
+# The proxy must have served the whole test. If it exited, show its log: its output goes only there.
+if ! kill -0 "$PROXY_PID" 2>/dev/null; then
+    echo "proxy exited during the test" >&2
+    cat "$LOG" >&2
+fi
