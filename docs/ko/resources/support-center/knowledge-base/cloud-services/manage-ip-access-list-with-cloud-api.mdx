@@ -1,0 +1,100 @@
+---
+title: 'API로 ClickHouse Cloud 서비스의 IP 액세스 목록 엔트리를 추가하거나 제거하는 방법'
+sidebarTitle: 'API로 IP 액세스 목록 관리'
+slug: /resources/support-center/knowledge-base/cloud-services/manage-ip-access-list-with-cloud-api
+description: 'ClickHouse Cloud API를 사용하여 한 번의 PATCH 요청으로 서비스의 IP 액세스 목록에 주소를 추가하거나 제거하고, 변경된 목록을 확인합니다.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Managing Cloud', 'Security and Authentication', 'Tools and Utilities']
+keywords: ['IP access list', 'IP filter', 'allow list', 'Cloud API', 'ipAccessList', 'curl']
+---
+
+콘솔을 사용하지 않고 ClickHouse Cloud 서비스의 [IP 액세스 목록](/ko/products/cloud/guides/security/connectivity/setting-ip-filters)을 변경하려면 `ipAccessList` 객체를 포함한 `PATCH` 요청을 해당 서비스에 대해 [ClickHouse Cloud API](/ko/products/cloud/features/admin-features/api/api-overview)로 전송하십시오. 이 객체의 `add` 및 `remove` 배열에 추가할 엔트리와 제거할 엔트리를 지정하므로 전체 목록을 보낼 필요가 없습니다.
+
+## 시작하기 전에 {#before-you-start}
+
+다음 항목이 필요합니다.
+
+* 서비스를 조회하고 변경할 수 있는 [API Key](/ko/products/cloud/features/admin-features/api/openapi). API 참조에 따르면 서비스에 대한 `GET` 요청(&quot;Get service details&quot;)에는 `control-plane:service:view` 권한이 필요하고, `PATCH` 요청(&quot;Update service basic details&quot;)에는 `control-plane:service:manage` 권한이 필요합니다. 관리자 역할이 부여된 키에는 모든 읽기 및 쓰기 권한이 있습니다. 읽기 전용 권한만 있는 키로는 `PATCH` 요청을 수행할 수 없습니다. [콘솔 권한](/ko/products/cloud/reference/security/console-roles#console-permissions) 목록에는 IP 액세스 목록 전용인 `control-plane:service:manage-ip-access-list` 권한도 별도로 있습니다. 권한 범위가 더 좁은 키로 보낸 `PATCH` 요청이 거부되면 해당 키에 이 권한이 있는지 확인하십시오.
+* 조직 ID와 서비스 ID
+* `curl`, 그리고 응답의 일부를 출력하려면 `jq`(선택 사항)
+
+키와 ID를 환경 변수에 설정하십시오.
+
+```bash
+export KEY_ID='<key-id>'
+export KEY_SECRET='<key-secret>'
+export ORG_ID='<organization-id>'
+export SERVICE_ID='<service-id>'
+```
+
+ID를 모르는 경우 API로 조회하십시오. 첫 번째 요청은 해당 키가 속한 조직을 반환하고, 두 번째 요청은 그 조직의 서비스 목록을 반환합니다.
+
+```bash
+curl --silent --user "$KEY_ID:$KEY_SECRET" \
+    https://api.clickhouse.cloud/v1/organizations | jq '.result[] | {id, name}'
+
+curl --silent --user "$KEY_ID:$KEY_SECRET" \
+    "https://api.clickhouse.cloud/v1/organizations/$ORG_ID/services" | jq '.result[] | {id, name}'
+```
+
+## 현재 목록 확인 {#see-the-current-list}
+
+서비스 정보를 조회하여 `ipAccessList`를 출력하십시오:
+
+```bash
+curl --silent --user "$KEY_ID:$KEY_SECRET" \
+    "https://api.clickhouse.cloud/v1/organizations/$ORG_ID/services/$SERVICE_ID" | jq '.result.ipAccessList'
+```
+
+각 엔트리에는 IPv4 주소 또는 CIDR 표기법으로 나타낸 IPv4 범위를 지정하는 `source`가 있으며, 선택적으로 `description`을 포함할 수 있습니다.
+
+## 엔트리 추가 및 제거 {#add-and-remove-entries}
+
+변경 사항을 파일에 작성하십시오. 이 예시에서는 주소 1개와 범위 1개를 추가하고 주소 1개를 제거합니다:
+
+```bash
+cat > ip-access-list.json <<'EOF'
+{
+  "ipAccessList": {
+    "add": [
+      { "source": "203.0.113.10", "description": "Office" },
+      { "source": "198.51.100.0/24", "description": "Application servers" }
+    ],
+    "remove": [
+      { "source": "203.0.113.77", "description": "Old office" }
+    ]
+  }
+}
+EOF
+```
+
+`PATCH` 요청을 사용하여 서비스로 전송하십시오:
+
+```bash
+curl --silent --request PATCH \
+    --user "$KEY_ID:$KEY_SECRET" \
+    --header 'Content-Type: application/json' \
+    --data @ip-access-list.json \
+    "https://api.clickhouse.cloud/v1/organizations/$ORG_ID/services/$SERVICE_ID" | jq '.result.ipAccessList'
+```
+
+요청이 성공하면 응답에 `"status": 200`이 포함되고 `result`에 서비스가 반환되므로, 명령은 해당 서비스의 IP 액세스 목록을 출력합니다. 요청이 거부되면 응답에 `result`가 없으므로 명령은 `null`을 출력합니다. 이 경우 `jq` 부분을 빼고 명령을 실행하여 응답의 `error` 필드를 확인하십시오. 변경 사항을 확인하려면 이전 섹션의 명령을 다시 실행하십시오.
+
+두 배열 모두 선택 사항입니다. 엔트리를 추가할 때는 `add`만, 제거할 때는 `remove`만 보내면 됩니다.
+
+## 알아 두어야 할 사항 {#things-to-know}
+
+* API는 `add`보다 `remove`를 먼저 처리합니다. 엔트리의 설명을 변경하려면 같은 요청에서 기존 엔트리는 `remove`에, 새 버전은 `add`에 넣으십시오.
+* `remove`에는 현재 목록의 엔트리를 그대로 복사하십시오.
+* 모든 위치에서의 액세스를 허용하는 서비스에는 소스가 `0.0.0.0/0`인 엔트리가 있습니다. 이 엔트리가 목록에 남아 있으면 특정 주소를 추가해도 액세스가 전혀 제한되지 않으므로, 같은 요청에서 이 엔트리를 제거하십시오. 제거하기 전에 애플리케이션이 연결하는 모든 주소가 `add`에 포함되어 있는지 확인하십시오.
+* IP 액세스 목록은 IPv4만 지원합니다.
+* API Key에는 별도의 IP 액세스 목록이 있습니다. 키가 특정 위치로 제한되어 있다면 요청은 해당 위치 중 하나에서 전송되어야 합니다.
+* 이 목록은 공용 인터넷을 통한 연결에만 적용되며, PrivateLink를 통한 연결에는 적용되지 않습니다. 자세한 내용은 [IP 필터 설정](/ko/products/cloud/guides/security/connectivity/setting-ip-filters#create-or-modify-an-ip-access-list)을 참조하십시오.
+
+## 관련 페이지 {#related-pages}
+
+* [IP 필터 설정](/ko/products/cloud/guides/security/connectivity/setting-ip-filters)
+* [API 키 관리](/ko/products/cloud/features/admin-features/api/openapi)
+* [ClickHouse Cloud API](/ko/products/cloud/features/admin-features/api/api-overview)
+* [API와 cURL로 ClickHouse Cloud 서비스 관리하기](/ko/resources/support-center/knowledge-base/cloud-services/clickhouse-cloud-api-usage)

@@ -9,6 +9,7 @@ keywords: ['ClickHouse Cloud', 'resiliência de dados', 'recuperação de desast
 
 Esta página apresenta as recomendações de recuperação de desastres para o ClickHouse Cloud, além de orientações para que os clientes se recuperem de uma indisponibilidade.
 No momento, o ClickHouse Cloud não oferece suporte a failover automático nem à sincronização automática entre várias regiões geográficas.
+A [replicação cross-region](/pt-BR/products/cloud/features/infrastructure/cross-region-replication), que replica de forma síncrona os dados de um serviço para uma segunda região e oferece suporte a failover manual, está em prévia privada na AWS.
 
 <Tip>
   Os clientes devem realizar testes periódicos de restauração de backups para entender o RTO específico do tamanho e da configuração do seu serviço.
