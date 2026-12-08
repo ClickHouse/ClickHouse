@@ -234,10 +234,12 @@ find $ROOT_PATH/tests/queries -iname '*.sql' -or -iname '*.sh' -or -iname '*.py'
 #   parseQueryToJSON/formatQueryFromJSON for AST round-trip and validation testing; nothing is executed.
 # - 05316, 05321: every SYSTEM DROP runs in a separate clickhouse-local process with its own configuration and
 #   filesystem cache directory, so it does not touch the shared server.
+# - 06069: drops only the schema cache of the `sftp` table function and the `SFTP` engine, which no other
+#   test populates, because the CI has no SFTP server.
 tests_with_system_drop=( $(
     find $ROOT_PATH/tests/queries -iname '*.sql' -or -iname '*.sh' -or -iname '*.py' -or -iname '*.j2' |
         xargs grep -liP 'system\s+drop' |
-        grep -vP '04307_ast_json_roundtrip_lossless|04339_ast_json_review_followup_hardening|04350_ast_json_parser_impossible_field_combinations|05316_query_cache_on_disk_drop|05321_query_cache_on_disk_drop_keeps_other_data' |
+        grep -vP '04307_ast_json_roundtrip_lossless|04339_ast_json_review_followup_hardening|04350_ast_json_parser_impossible_field_combinations|05316_query_cache_on_disk_drop|05321_query_cache_on_disk_drop_keeps_other_data|06069_sftp_drop_schema_cache' |
         sort -u
 ) )
 for test_case in "${tests_with_system_drop[@]}"; do
