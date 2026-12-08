@@ -112,6 +112,7 @@
 #include <Planner/PlannerCorrelatedSubqueries.h>
 #include <Planner/PlannerJoins.h>
 #include <Planner/PlannerJoinsLogical.h>
+#include <Planner/PlannerUncorrelatedSubqueries.h>
 #include <Planner/PlannerActionsVisitor.h>
 #include <Planner/Utils.h>
 #include <Planner/CollectSets.h>
@@ -1971,10 +1972,12 @@ void disableParallelReplicasForMultipleTablesQueryIfNeeded(const QueryTreeNodePt
             return node_type == QueryTreeNodeType::JOIN || node_type == QueryTreeNodeType::CROSS_JOIN;
         });
 
-    if (!joins_multiple_tables)
+    /// An `IN` subquery may become a join, which is decided only once the steps are planned.
+    if (!joins_multiple_tables && !mayEvaluateInWithJoin(query_node_typed))
         return;
 
-    LOG_DEBUG(getLogger("Planner"), "Disabling parallel replicas because parallel_replicas_for_queries_with_multiple_tables is disabled and the query joins multiple tables");
+    LOG_DEBUG(getLogger("Planner"), "Disabling parallel replicas because parallel_replicas_for_queries_with_multiple_tables is disabled and {}",
+        joins_multiple_tables ? "the query joins multiple tables" : "an IN subquery may be evaluated with a join (rewrite_in_to_join)");
     planner_context->getMutableQueryContext()->setSetting("enable_parallel_replicas", Field{0});
 
     /// Every subquery of this query is planned by an independent `Planner` built from the
