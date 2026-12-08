@@ -21,6 +21,8 @@
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Storages/checkAndGetLiteralArgument.h>
 #include <IO/ReadBuffer.h>
+#include <IO/ConcatReadBuffer.h>
+#include <IO/ReadBufferFromString.h>
 #include <Poco/UUIDGenerator.h>
 #include <Common/ObjectStorageKey.h>
 #include <base/pathToString.h>
@@ -159,7 +161,7 @@ void validateSupportedColumns(
 CompressionMethod chooseCompressionMethodForRead(
     RelativePathWithMetadata & object,
     const IObjectStorage & object_storage,
-    ReadBuffer & read_buf,
+    std::unique_ptr<ReadBuffer> & read_buf,
     const std::string & file_name,
     const std::string & compression_hint)
 {
@@ -185,12 +187,18 @@ CompressionMethod chooseCompressionMethodForRead(
     /// itself (stored as `gzip(gzip(data))`), and nothing in the headers says so, so look at the served bytes:
     /// only a stream that starts with the gzip magic number is decompressed again.
     /// https://cloud.google.com/storage/docs/transcoding#using_gzip_on_compressed_objects
-    if (!read_buf.eof() && read_buf.available() >= 2
-        && static_cast<unsigned char>(read_buf.position()[0]) == 0x1f
-        && static_cast<unsigned char>(read_buf.position()[1]) == 0x8b)
-        return CompressionMethod::Gzip;
+    if (read_buf->eof() || static_cast<unsigned char>(*read_buf->position()) != 0x1f)
+        return CompressionMethod::None;
 
-    return CompressionMethod::None;
+    if (read_buf->available() >= 2)
+        return static_cast<unsigned char>(read_buf->position()[1]) == 0x8b ? CompressionMethod::Gzip : CompressionMethod::None;
+
+    /// `eof` guarantees only one byte in the buffer, so the second byte of the magic number may be in the next one.
+    /// Consume the first byte to load it, and put the consumed byte back in front of the rest of the stream.
+    read_buf->ignore();
+    const bool is_gzip = !read_buf->eof() && static_cast<unsigned char>(*read_buf->position()) == 0x8b;
+    read_buf = std::make_unique<ConcatReadBuffer>(std::make_unique<ReadBufferFromOwnString>(std::string_view("\x1f", 1)), std::move(read_buf));
+    return is_gzip ? CompressionMethod::Gzip : CompressionMethod::None;
 }
 
 void validateLakeSchemaColumnNames(const NamesAndTypesList & schema, std::string_view lake_name)

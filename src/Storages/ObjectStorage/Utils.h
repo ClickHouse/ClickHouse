@@ -72,13 +72,14 @@ DiskPtr getDiskForDataLake(const String & disk_name, const ContextPtr & context,
 /// `compression_hint`. If the server removes the `gzip` content encoding of the object while serving it (GCS
 /// decompressive transcoding), `gzip` inferred from the file name is applied only if the served bytes start with the
 /// gzip magic number (the file under the content encoding is gzip-compressed too), otherwise `CompressionMethod::None`
-/// is returned. The transcoding is known only from a `HEAD` response, so call it after `createReadBuffer`, which may
-/// fetch the metadata. If the object still has only the `skip_object_metadata` placeholder (cluster functions), its
-/// metadata is fetched here. Metadata from a bucket listing does not have this information.
+/// is returned. To look at the served bytes, `read_buf` may be replaced with a buffer reading the same stream. The
+/// transcoding is known only from a `HEAD` response, so call it after `createReadBuffer`, which may fetch the metadata.
+/// If the object still has only the `skip_object_metadata` placeholder (cluster functions), its metadata is fetched
+/// here. Metadata from a bucket listing does not have this information.
 CompressionMethod chooseCompressionMethodForRead(
     RelativePathWithMetadata & object,
     const IObjectStorage & object_storage,
-    ReadBuffer & read_buf,
+    std::unique_ptr<ReadBuffer> & read_buf,
     const std::string & file_name,
     const std::string & compression_hint);
 

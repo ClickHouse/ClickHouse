@@ -4218,6 +4218,14 @@ def test_gcs_decompressive_transcoding_of_gzip_file(started_cluster):
     )
     assert result.strip() == '{"id":1}\n{"id":2}\n{"id":3}'
 
+    # The two bytes of the gzip magic number are in different buffers.
+    result = instance.query(
+        "SELECT * FROM s3("
+        "'http://resolver:8084/bucket/data_double.log.gz', NOSIGN, 'LineAsString', 'line String') "
+        "SETTINGS max_read_buffer_size_remote_fs = 1, max_read_buffer_size = 1"
+    )
+    assert result.strip() == '{"id":1}\n{"id":2}\n{"id":3}'
+
     result = instance.query(
         "SELECT id FROM s3("
         "'http://resolver:8084/bucket/data_infer.json.gz', NOSIGN, 'JSONEachRow') ORDER BY id"

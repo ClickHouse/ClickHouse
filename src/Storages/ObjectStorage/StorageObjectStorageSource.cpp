@@ -2177,7 +2177,7 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
                 read_settings, !headers_requested, object_read_authorized);
             /// After `createReadBuffer`, which may fetch the metadata of the object.
             compression_method = chooseCompressionMethodForRead(
-                object_info->relative_path_with_metadata, *object_storage, *read_buf, object_info->getFileName(),
+                object_info->relative_path_with_metadata, *object_storage, read_buf, object_info->getFileName(),
                 configuration->compression_method);
         }
 
