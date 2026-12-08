@@ -114,8 +114,9 @@ def test_split_query_matches_unsplit(query, start, end, step, num_chunks):
     assert_executed_queries(query_id, num_chunks)
 
 
-def test_start_modifier_is_not_split():
-    query = "node_load1 @ start()"
+# `@ start()` and `step()` depend on the whole evaluation range: a chunk would see its own.
+@pytest.mark.parametrize("query", ["node_load1 @ start()", "step()"])
+def test_whole_range_query_is_not_split(query):
     expected = query_range(query, H, H + 6 * 3600, 60)
 
     query_id = f"range-split-{uuid.uuid4()}"

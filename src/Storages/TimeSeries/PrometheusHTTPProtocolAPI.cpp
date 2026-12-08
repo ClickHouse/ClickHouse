@@ -186,7 +186,7 @@ bool usesWholeEvaluationRange(const PrometheusQueryTree::Node & node)
     else if (node.node_type == PrometheusQueryTree::NodeType::Function)
     {
         const auto & function_name = static_cast<const PrometheusQueryTree::Function &>(node).function_name;
-        if (function_name == "start" || function_name == "end" || function_name == "range")
+        if (function_name == "start" || function_name == "end" || function_name == "range" || function_name == "step")
             return true;
     }
 
