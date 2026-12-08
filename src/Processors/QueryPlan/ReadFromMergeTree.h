@@ -350,7 +350,7 @@ public:
             ConditionTemplate<KeyCondition>::Ptr key_condition;
             /// The positions of the columns of the partition key in the primary key of that version,
             /// see `MergeTreeDataSelectExecutor::buildPrimaryKeyToMinMaxSlotMapping`.
-            std::vector<std::optional<size_t>> pk_to_minmax_slot;
+            std::vector<std::optional<size_t>> pk_to_minmax_slot; // STYLE_CHECK_ALLOW_STD_CONTAINERS -- the type that `buildPrimaryKeyToMinMaxSlotMapping` returns and the index analysis takes
         };
 
         /// By the version of the sorting key, for the versions of the parts to read except the version of the table.
