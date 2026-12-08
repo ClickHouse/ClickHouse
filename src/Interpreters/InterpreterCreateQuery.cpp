@@ -1284,13 +1284,13 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
                 check_text_index_allowed(index_desc);
 
                 if (mode == LoadingStrictnessLevel::CREATE && !create.attach && !is_restore_from_backup
-                    && index_desc.type == "cuckoo_filter" && !settings[Setting::allow_experimental_cuckoo_filter_index])
+                    && index_desc.type == "cuckoo_filter" && !getContext()->getSettingsRef()[Setting::allow_experimental_cuckoo_filter_index])
                     throw Exception(
                         ErrorCodes::SUPPORT_IS_DISABLED,
                         "Skip index type 'cuckoo_filter' is experimental. Enable setting 'allow_experimental_cuckoo_filter_index' to use it");
 
                 if (mode == LoadingStrictnessLevel::CREATE && !create.attach && !is_restore_from_backup
-                    && index_desc.type == "binary_fuse_filter" && !settings[Setting::allow_experimental_binary_fuse_filter_index])
+                    && index_desc.type == "binary_fuse_filter" && !getContext()->getSettingsRef()[Setting::allow_experimental_binary_fuse_filter_index])
                     throw Exception(
                         ErrorCodes::SUPPORT_IS_DISABLED,
                         "Skip index type 'binary_fuse_filter' is experimental. Enable setting 'allow_experimental_binary_fuse_filter_index' to use it");
