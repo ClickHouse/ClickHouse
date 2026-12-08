@@ -2339,7 +2339,7 @@ Merges change the columns that the expression reads in these cases, so the setti
 The setting assumes that each stored value equals its expression. If a value differs, a query can return wrong results: a filter can skip matching rows, and `count()` can count rows that do not match. A value can differ for:
 
 - Rows inserted with explicit values (`insert_allow_materialized_columns`).
-- Rows inserted with settings that change the expression's value, for example `least_greatest_legacy_null_behavior`.
+- Rows inserted with settings that change the expression's value, for example `least_greatest_legacy_null_behavior`, or read by a query with such settings.
 - Rows written before `ALTER TABLE ... MODIFY COLUMN` changed the expression or the type of a column it reads.
 - Rows that a column `TTL` or a `TTL ... GROUP BY` changed before it was removed.
 - Partitions attached, replaced or moved from a table with a different expression, table engine or `TTL`.
