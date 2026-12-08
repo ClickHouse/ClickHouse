@@ -38,7 +38,12 @@ SSHBind & SSHBind::operator=(SSHBind && other) noexcept = default;
 void SSHBind::setHostKey(const std::string & key_path)
 {
     if (ssh_bind_options_set(bind.get(), SSH_BIND_OPTIONS_HOSTKEY, key_path.c_str()) != SSH_OK)
-        throw DB::Exception(DB::ErrorCodes::SSH_EXCEPTION, "Failed setting host key in sshbind due to {}", getError());
+    {
+        String error = getError();
+        if (error.empty())
+            throw DB::Exception(DB::ErrorCodes::SSH_EXCEPTION, "Failed setting host key {} in sshbind", key_path);
+        throw DB::Exception(DB::ErrorCodes::SSH_EXCEPTION, "Failed setting host key {} in sshbind due to {}", key_path, error);
+    }
 }
 
 void SSHBind::setBanner(const std::string & banner)
