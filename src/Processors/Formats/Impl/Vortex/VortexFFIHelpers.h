@@ -97,6 +97,19 @@ std::exception_ptr makeVortexException(const String & message, const std::except
 
 [[noreturn]] void throwVortexError(char * error, const std::exception_ptr & callback_exception);
 
+/// Calls an expression builder of the library, appending the `error` argument to `args`. Null
+/// without an error is input the builder cannot use, and the caller does not push that condition
+/// down. An error is a failure in the library, a panic included, and it is thrown.
+template <typename Builder, typename... Args>
+VortexExpressionPtr buildVortexExpression(Builder builder, Args... args)
+{
+    char * error = nullptr;
+    VortexExpressionPtr expression(builder(args..., &error));
+    if (error)
+        throwVortexError(error, {});
+    return expression;
+}
+
 FFI_VortexReader * openVortexReader(
     const FFI_VortexRuntime * runtime,
     ReadBuffer & in,
