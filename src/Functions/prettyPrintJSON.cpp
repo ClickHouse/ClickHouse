@@ -9,8 +9,8 @@
 
 #if USE_RAPIDJSON
 
-/// Prevent stack overflow:
-#define RAPIDJSON_PARSE_DEFAULT_FLAGS (kParseIterativeFlag)
+/// Prevent stack overflow; parse numbers to the nearest double, as simdjson does:
+#define RAPIDJSON_PARSE_DEFAULT_FLAGS (kParseIterativeFlag | kParseFullPrecisionFlag)
 
 #include <rapidjson/reader.h>
 #include <rapidjson/memorystream.h>
