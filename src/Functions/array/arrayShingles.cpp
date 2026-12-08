@@ -55,13 +55,13 @@ public:
                 if constexpr (is_integer<T>)
                 {
                     if (accurate::lessOp(length, 1))
-                        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Shingle length must be a positive integer");
+                        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Shingle length of function {} must be a positive integer", getName());
                     if (accurate::greaterOp(length, array_length))
-                        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Shingle length must not exceed the array length");
+                        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Shingle length of function {} must not exceed the array length", getName());
                     return static_cast<size_t>(length);
                 }
                 else
-                    throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Expected an integer column for the shingle length");
+                    throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Expected an integer column for the shingle length of function {}", getName());
             }, (*col_length)[row]);
 
             for (size_t i = 0; i < array_length - shingle_length + 1; ++i)
