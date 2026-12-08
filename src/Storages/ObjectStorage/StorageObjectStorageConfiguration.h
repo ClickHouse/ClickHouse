@@ -454,6 +454,10 @@ public:
     /// that happens to make it (see `StorageSFTPConfiguration::createObjectStorage`).
     bool belongs_to_table = false;
 
+    /// Set by the table function when its arguments come from a stored definition: unknown S3 key-value arguments
+    /// are then accepted. Unlike `is_replayed_definition`, it exempts no other check.
+    bool arguments_from_stored_definition = false;
+
     /// Set by `initialize` when the arguments come from a named collection.
     bool initialized_from_named_collection = false;
 
