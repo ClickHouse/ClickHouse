@@ -20,7 +20,7 @@ public:
     void add(std::string_view path);
 
     /// The `max_paths` most frequent paths with their counts, ties broken by the path name.
-    ColumnObject::Statistics::SharedDataPathsStatistics getMostFrequentPaths() const;
+    [[nodiscard]] ColumnObject::Statistics::SharedDataPathsStatistics getMostFrequentPaths() const;
 
 private:
     /// A capacity above the number of kept paths makes their counts precise, as in `topK`.
