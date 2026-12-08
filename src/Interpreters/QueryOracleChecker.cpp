@@ -3174,6 +3174,9 @@ bool QueryOracleChecker::checkSettingFlipSweep(const ASTSelectQuery & select, co
         flips.push_back("query_plan_merge_filters");
     if (hasJoinOrSubquerySource(select))
         flips.push_back("query_plan_remove_unused_columns");
+    /// The flip is applied as an overlay on top of the oracle context's pins, so flipping a pinned
+    /// setting would silently undo a neutralization on both sides; never sweep one.
+    std::erase_if(flips, [](std::string_view name) { return isPinnedByOracleContext(name); });
     if (flips.empty())
         return false;
 
