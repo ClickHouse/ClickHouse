@@ -84,6 +84,12 @@ private:
         /// The same storage, recorded when the lock was taken, to notify it on removal without
         /// resolving the forwarding storage again (its target may be remote and unavailable).
         std::weak_ptr<IStorage> owner_storage;
+        /// The storage the caller was authorized on when the lock was taken: the requested storage itself, or
+        /// the storage a chain of aliases resolved to. It differs from `owner` for a materialized view, whose
+        /// inner table is blocked with the grant on the view, so the grant on the view releases it as well.
+        /// Only compared, never dereferenced.
+        StorageRawPtr source = nullptr;
+        std::weak_ptr<IStorage> source_storage;
     };
 
     /// The locks of one storage by action type. Each lock keeps its own owner: the target of a forwarding
@@ -97,7 +103,8 @@ private:
     bool hasImpl(StorageRawPtr table, std::optional<StorageActionBlockType> action_type) const;
     /// The owner of the lock of this type recorded for `table`: `std::nullopt` without such a lock,
     /// null when `table` owns the lock itself or the owner no longer exists.
-    std::optional<StoragePtr> tryGetRecordedOwner(StorageRawPtr table, StorageActionBlockType action_type) const;
+    /// `source` is set to the recorded source of the lock, null when it no longer exists.
+    std::optional<StoragePtr> tryGetRecordedOwner(StorageRawPtr table, StorageActionBlockType action_type, StoragePtr * source = nullptr) const;
     void unlinkOwner(StorageRawPtr storage, StorageRawPtr owner) noexcept;
     void eraseLock(StorageLocks::iterator it, Locks::iterator it_lock) noexcept;
     void removeOwnedLocks(StorageRawPtr owner, StorageActionBlockType action_type);

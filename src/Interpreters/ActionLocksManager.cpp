@@ -170,6 +170,7 @@ void ActionLocksManager::add(
     /// Taking the lock has loaded a lazily loaded table, so the keys address the loaded storages.
     const auto table = lockKey(requested_table);
     owner = lockKey(owner);
+    const auto source = lockKey(lock_source);
 
     std::lock_guard lock(mutex);
 
@@ -189,6 +190,8 @@ void ActionLocksManager::add(
     it_lock->second.lock = std::move(action_lock);
     it_lock->second.owner = owner.get();
     it_lock->second.owner_storage = owner;
+    it_lock->second.source = source.get();
+    it_lock->second.source_storage = source;
 }
 
 void ActionLocksManager::remove(const StorageID & table_id, StorageActionBlockType action_type)
@@ -211,7 +214,8 @@ void ActionLocksManager::remove(
     /// unavailable. Only a forwarding storage without a lock of this type is resolved, and only on request:
     /// `SYSTEM STOP MERGES t` followed by `SYSTEM START MERGES alias_to_t` has to release the lock on `t`.
     StoragePtr owner;
-    if (auto recorded_owner = tryGetRecordedOwner(table.get(), action_type))
+    StoragePtr source;
+    if (auto recorded_owner = tryGetRecordedOwner(table.get(), action_type, &source))
         owner = std::move(*recorded_owner);
     else if (resolve_forwarding_target_context)
         owner = lockKey(resolveActionLockOwner(table, action_type, may_release_owner, resolve_forwarding_target_context));
@@ -225,7 +229,15 @@ void ActionLocksManager::remove(
     if (owner && may_release_owner && !may_release_owner(owner->getStorageID()))
         owner.reset();
 
+    /// The lock kept for this table can also be released with the access that was enough to take it: the
+    /// access to the storage it was taken through. For a materialized view, that is the view rather than its
+    /// inner table, so a user granted `SYSTEM MERGES` on the view can resume the merges it stopped.
+    if (source && source != table && may_release_owner && !may_release_owner(source->getStorageID()))
+        source.reset();
+
     bool owner_released = false;
+    /// The owner of the lock released through its source, notified below.
+    StoragePtr owner_to_notify;
 
     {
         std::lock_guard lock(mutex);
@@ -240,10 +252,16 @@ void ActionLocksManager::remove(
                 /// it releases the owner. Do that only when the owner is this storage itself, when the caller
                 /// is allowed to release the owner (the check above), or when the owner no longer exists.
                 /// Otherwise a user granted only the alias could resume merges on its target.
+                const bool release_through_source = source && it_lock->second.source == source.get();
                 if (recorded_owner_ptr == table.get()
                     || (owner && recorded_owner_ptr == owner.get())
+                    || release_through_source
                     || it_lock->second.owner_storage.expired())
+                {
+                    if (release_through_source && recorded_owner_ptr != table.get())
+                        owner_to_notify = it_lock->second.owner_storage.lock();
                     eraseLock(it, it_lock);
+                }
             }
         }
 
@@ -267,6 +285,8 @@ void ActionLocksManager::remove(
     /// notify it as well, so that it resumes the released action.
     if (owner_released)
         owner->onActionLockRemove(action_type);
+    else if (owner_to_notify)
+        owner_to_notify->onActionLockRemove(action_type);
 }
 
 bool ActionLocksManager::has(const StorageID & table_id, StorageActionBlockType action_type) const
@@ -321,7 +341,7 @@ bool ActionLocksManager::hasImpl(StorageRawPtr table, std::optional<StorageActio
     return false;
 }
 
-std::optional<StoragePtr> ActionLocksManager::tryGetRecordedOwner(StorageRawPtr table, StorageActionBlockType action_type) const
+std::optional<StoragePtr> ActionLocksManager::tryGetRecordedOwner(StorageRawPtr table, StorageActionBlockType action_type, StoragePtr * source) const
 {
     std::lock_guard lock(mutex);
     auto it = storage_locks.find(table);
@@ -330,6 +350,8 @@ std::optional<StoragePtr> ActionLocksManager::tryGetRecordedOwner(StorageRawPtr 
     auto it_lock = it->second.find(action_type);
     if (it_lock == it->second.end())
         return std::nullopt;
+    if (source)
+        *source = it_lock->second.source_storage.lock();
     if (it_lock->second.owner == table)
         return StoragePtr{};
     /// Null when the owner no longer exists, so its locks are left to `cleanExpired`.
