@@ -413,7 +413,7 @@ private:
 
 }
 
-ColumnPtr ColumnSparse::filter(const Filter & filt, ssize_t) const
+ColumnPtr ColumnSparse::filter(FilterView filt, ssize_t) const
 {
     if (_size != filt.size())
         throw Exception(ErrorCodes::SIZES_OF_COLUMNS_DOESNT_MATCH, "Size of filter ({}) doesn't match size of column ({})", filt.size(), _size);
@@ -458,7 +458,7 @@ ColumnPtr ColumnSparse::filter(const Filter & filt, ssize_t) const
     return create(res_values, std::move(res_offsets), res_offset);
 }
 
-void ColumnSparse::filter(const Filter & filt)
+void ColumnSparse::filter(FilterView filt)
 {
     if (_size != filt.size())
         throw Exception(ErrorCodes::SIZES_OF_COLUMNS_DOESNT_MATCH, "Size of filter ({}) doesn't match size of column ({})", filt.size(), _size);
@@ -500,7 +500,7 @@ void ColumnSparse::filter(const Filter & filt)
     _size = res_offset;
 }
 
-void ColumnSparse::expand(const Filter & mask, bool inverted)
+void ColumnSparse::expand(FilterView mask, bool inverted)
 {
     if (mask.size() < _size)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Mask size should be no less than data size.");
@@ -532,7 +532,7 @@ void ColumnSparse::expand(const Filter & mask, bool inverted)
     _size = mask.size();
 }
 
-ColumnPtr ColumnSparse::permute(const Permutation & perm, size_t limit) const
+ColumnPtr ColumnSparse::permute(PermutationView perm, size_t limit) const
 {
     return permuteImpl(*this, perm, limit);
 }
@@ -543,7 +543,7 @@ ColumnPtr ColumnSparse::index(const IColumn & indexes, size_t limit) const
 }
 
 template <typename Type>
-ColumnPtr ColumnSparse::indexImpl(const PaddedPODArray<Type> & indexes, size_t limit) const
+ColumnPtr ColumnSparse::indexImpl(PaddedSpan<const Type> indexes, size_t limit) const
 {
     chassert(limit <= indexes.size());
     if (limit == 0)
@@ -873,7 +873,7 @@ void ColumnSparse::protect()
     offsets->protect();
 }
 
-ColumnPtr ColumnSparse::replicate(const Offsets & replicate_offsets) const
+ColumnPtr ColumnSparse::replicate(OffsetsView replicate_offsets) const
 {
     /// TODO: implement specializations.
     if (_size != replicate_offsets.size())
