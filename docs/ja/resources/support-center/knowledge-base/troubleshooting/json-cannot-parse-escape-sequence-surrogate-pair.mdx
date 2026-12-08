@@ -1,0 +1,141 @@
+---
+title: 'JSON の挿入時に発生する "Cannot parse escape sequence: missing second part of surrogate pair" の解決方法'
+sidebarTitle: 'JSON: サロゲートペアの後半の欠損'
+slug: /resources/support-center/knowledge-base/troubleshooting/json-cannot-parse-escape-sequence-surrogate-pair
+description: '対になっていないサロゲートや不正な Unicode エスケープが原因で JSON の挿入が CANNOT_PARSE_ESCAPE_SEQUENCE (code 25) で失敗する理由と、該当する行をスキップする方法、またはそのまま保存する方法を説明します。'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Errors and Exceptions', 'Data Formats', 'Troubleshooting']
+keywords: ['CANNOT_PARSE_ESCAPE_SEQUENCE', 'surrogate pair', 'unicode escape', 'JSONEachRow', 'input_format_json_throw_on_bad_escape_sequence']
+---
+
+JSON 入力内の文字列にデコードできない `\u` エスケープが含まれていると、ClickHouse は `CANNOT_PARSE_ESCAPE_SEQUENCE` (code 25) を送出します。最も多いのは、対になっていない UTF-16 サロゲートが含まれているケースです。たとえば、`\ud834` の直後に続くはずの 2 つ目のエスケープがない場合がこれに該当します。入力自体が不正な形式であるため、根本的に解決するには、その入力を生成しているアプリケーション側を修正する必要があります。ClickHouse 側では、該当する行をスキップするか、`input_format_json_throw_on_bad_escape_sequence = 0` を設定して不正なシーケンスをリテラルテキストとして保存できます。
+
+## エラーを再現する {#reproduce-the-error}
+
+JSON では、基本多言語面 (Basic Multilingual Plane) の範囲外にある文字は、UTF-16 のサロゲートペアを構成する 2 つの `\u` エスケープで表記されます。具体的には、`\ud800` ～ `\udbff` の範囲の上位サロゲートの後に、`\udc00` ～ `\udfff` の範囲の下位サロゲートが続きます。例えば、音楽記号のト音記号 (U+1D11E) は `\ud834\udd1e` と表記されます。
+
+```sql
+CREATE TABLE messages
+(
+    id UInt32,
+    body String
+)
+ENGINE = MergeTree
+ORDER BY id;
+
+INSERT INTO messages FORMAT JSONEachRow {"id":1,"body":"G clef: \ud834\udd1e"}
+```
+
+この挿入は成功します。ペアの後半が欠けていると、挿入は失敗します。
+
+```sql
+INSERT INTO messages FORMAT JSONEachRow {"id":2,"body":"G clef: \ud834"}
+```
+
+```text
+Code: 25. DB::Exception: Cannot parse escape sequence: missing second part of surrogate pair. In JSON input formats you can disable setting input_format_json_throw_on_bad_escape_sequence to save bad escape sequences as is: (while reading the value of key body): (at row 1)
+: While executing ParallelParsingBlockInputFormat. (CANNOT_PARSE_ESCAPE_SEQUENCE)
+```
+
+このメッセージには、パースが停止した箇所のキー (`while reading the value of key body`) と入力の行 (`at row 1`) が示されるため、問題のあるレコードを特定する手がかりになります。
+
+## メッセージのバリエーション {#variants-of-the-message}
+
+同じエラーコードでも、エスケープの壊れ方に応じて、次の4種類のメッセージが報告されます。
+
+| 入力内の文字列値                                       | メッセージ                                                                                          |
+| ---------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| `"\ud834"`: 後に `\u` が続かない上位サロゲート               | `Cannot parse escape sequence: missing second part of surrogate pair`                          |
+| `"\ud834\u0041"`: 後に下位サロゲートではないエスケープが続く上位サロゲート | `Incorrect surrogate pair of unicode escape sequences in JSON`                                 |
+| `\u` の後に残っている入力が4バイト未満の場合の `"\u"`              | `Cannot parse escape sequence: less than four bytes after \u`                                  |
+| 2番目の `\u` の後に残っている入力が4バイト未満の場合の `"\ud834\u"`   | `Cannot parse escape sequence: less than four bytes after \u of second part of surrogate pair` |
+
+16 進数が4桁に満たないエスケープが入力の末尾以外にある場合は、別のエラーとして現れることもあります。パーサーは `\u` に続く4バイトをそのまま読み取るため、桁数の足りないエスケープは文字列の閉じ引用符まで消費してしまい、挿入は `Cannot parse JSON string: expected closing quote` (`CANNOT_PARSE_QUOTED_STRING`) などのエラーで失敗します。
+
+```sql
+INSERT INTO messages FORMAT JSONEachRow {"id":2,"body":"G clef: \ud8"}
+```
+
+```text
+Code: 26. DB::Exception: Cannot parse JSON string: expected closing quote: (while reading the value of key body): (at row 1)
+: While executing ParallelParsingBlockInputFormat. (CANNOT_PARSE_QUOTED_STRING)
+```
+
+## 不正なデータの発生源 {#where-the-bad-data-comes-from}
+
+単独の上位サロゲートが現れるのは、通常、プロデューサーが文字の途中で文字列を切り詰めたことが原因です。文字列を UTF-16 コード単位の並びとして扱う言語 (JavaScript、Java、C#) では、絵文字をはじめとする基本多言語面 (Basic Multilingual Plane) 外の文字は 2 単位を占めます。そのため、文字列を固定の単位数で切り詰めると、サロゲートペアの前半だけが残り、後半が失われることがあります。ペアを分割しないよう、プロデューサー側の切り詰め処理を修正してください。以下のオプションで決まるのは、すでに壊れているレコードを ClickHouse がどう扱うかだけです。
+
+## 破損した行をスキップする {#skip-the-broken-rows}
+
+有効な行だけを読み込み、破損した行を破棄するには、[`input_format_allow_errors_num`](/ja/reference/settings/formats/input-format#input_format_allow_errors_num) または [`input_format_allow_errors_ratio`](/ja/reference/settings/formats/input-format#input_format_allow_errors_ratio) を使用して、一定数または一定割合までの構文解析エラーを許容します。
+
+```sql
+INSERT INTO messages SETTINGS input_format_allow_errors_num = 10 FORMAT JSONEachRow
+{"id":2,"body":"G clef: \ud834"}
+{"id":3,"body":"no escapes here"}
+```
+
+```sql
+SELECT
+    id,
+    body,
+    length(body) AS bytes
+FROM messages
+ORDER BY id;
+```
+
+```text
+   ┌─id─┬─body────────────┬─bytes─┐
+1. │  1 │ G clef: 𝄞       │    12 │
+2. │  3 │ no escapes here │    15 │
+   └────┴─────────────────┴───────┘
+```
+
+エラーが発生すると、`JSONEachRow` は次の行からパースを再開します。そのため、この方法は各行がそれぞれ独立した 1 行に記述されている場合に有効です。
+
+## 不正なシーケンスをそのまま保存する {#store-the-bad-sequence-as-is}
+
+行を保持するには、[`input_format_json_throw_on_bad_escape_sequence`](/ja/reference/settings/formats/input-format#input_format_json_throw_on_bad_escape_sequence) を無効化します。この設定はデフォルトで有効になっており、バージョン 24.4 以降で利用できます。この設定が無効の場合、デコードできないエスケープは、入力に含まれていた文字のまま値にコピーされます：
+
+```sql
+INSERT INTO messages SETTINGS input_format_json_throw_on_bad_escape_sequence = 0 FORMAT JSONEachRow {"id":2,"body":"G clef: \ud834"}
+```
+
+```sql
+SELECT
+    id,
+    body,
+    length(body) AS bytes
+FROM messages
+ORDER BY id;
+```
+
+```text
+   ┌─id─┬─body────────────┬─bytes─┐
+1. │  1 │ G clef: 𝄞       │    12 │
+2. │  2 │ G clef: \ud834  │    14 │
+3. │  3 │ no escapes here │    15 │
+   └────┴─────────────────┴───────┘
+```
+
+何も修復されません。行 2 には、1 文字ではなく、バックスラッシュ、文字 `u`、4 桁の 16 進数からなる 6 バイトがそのまま格納されます。この値を JSON として書き戻すとバックスラッシュがエスケープされる (`"G clef: \\ud834"`) ため、データのコンシューマーにも同じ 6 文字がそのまま渡ります。このような行は、後から正規表現で検出できます。
+
+```sql
+SELECT id, body
+FROM messages
+WHERE match(body, '\\\\u[dD][89abAB][0-9a-fA-F]{2}');
+```
+
+```text
+   ┌─id─┬─body───────────┐
+1. │  2 │ G clef: \ud834 │
+   └────┴────────────────┘
+```
+
+この設定は、JSON入力形式で読み取られる `String` の値に適用されます。[`JSON`](/ja/reference/data-types/newjson) 型のカラムはオブジェクトを別の方法でパースします。そのため、オブジェクト内に対になっていないサロゲートが含まれている場合は、設定の値にかかわらず `Cannot parse JSON object here` (`INCORRECT_DATA`) で拒否されます。
+
+## 関連ページ {#related-pages}
+
+* [JSON のフォーマット設定](/ja/reference/formats/JSON/format-settings)
+* [`JSONEachRow` フォーマット](/ja/reference/formats/JSON/JSONEachRow)
