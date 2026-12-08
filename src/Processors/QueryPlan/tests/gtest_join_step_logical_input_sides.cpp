@@ -24,6 +24,7 @@ void registerJoinStep(QueryPlanStepRegistry & registry);
 namespace ErrorCodes
 {
     extern const int SUPPORT_IS_DISABLED;
+    extern const int INCORRECT_DATA;
 }
 }
 
@@ -142,5 +143,22 @@ TEST_F(JoinStepLogicalInputSides, SharedNameIsRefusedBelowVersion)
     catch (const Exception & e)
     {
         EXPECT_EQ(e.code(), ErrorCodes::SUPPORT_IS_DISABLED);
+    }
+}
+
+TEST_F(JoinStepLogicalInputSides, SideThatContradictsTheHeaderIsRefused)
+{
+    const auto step = makeStep("l", "r");
+    const auto bytes = serializeStep(*step, current_version);
+    /// The written sides read against swapped headers name the side that does not have the input.
+    const SharedHeaders swapped_headers{step->getInputHeaders().back(), step->getInputHeaders().front()};
+    try
+    {
+        (void)deserializeStep(bytes, swapped_headers, *step, current_version);
+        FAIL() << "a join input was read with a side that does not have it";
+    }
+    catch (const Exception & e)
+    {
+        EXPECT_EQ(e.code(), ErrorCodes::INCORRECT_DATA);
     }
 }

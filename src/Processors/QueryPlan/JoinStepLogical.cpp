@@ -3305,14 +3305,18 @@ QueryPlanStepPtr JoinStepLogical::deserialize(Deserialization & ctx)
     JoinExpressionActions expression_actions;
     if (ctx.step_version >= 2)
     {
-        VectorWithMemoryTracking<JoinTableSide> input_sides(actions_dag.getInputs().size());
-        for (auto & side : input_sides)
+        const auto & inputs = actions_dag.getInputs();
+        VectorWithMemoryTracking<JoinTableSide> input_sides(inputs.size());
+        for (size_t i = 0; i < inputs.size(); ++i)
         {
             UInt8 value = 0;
             readIntBinary(value, ctx.in);
             if (value > 1)
                 throw Exception(ErrorCodes::INCORRECT_DATA, "Invalid side {} of a join input", UInt32(value));
-            side = value == 0 ? JoinTableSide::Left : JoinTableSide::Right;
+            input_sides[i] = value == 0 ? JoinTableSide::Left : JoinTableSide::Right;
+            if (!(value == 0 ? *left_header : *right_header).has(inputs[i]->result_name))
+                throw Exception(ErrorCodes::INCORRECT_DATA, "Input {} of a join is not in the header of the {} side",
+                                inputs[i]->result_name, toString(input_sides[i]));
         }
         expression_actions = JoinExpressionActions(*left_header, *right_header, std::move(actions_dag), input_sides);
     }
