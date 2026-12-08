@@ -283,6 +283,7 @@ public:
     }
 
     [[nodiscard]] virtual bool supportsDelete() const { return false; }
+    [[nodiscard]] virtual bool supportsTruncate() const { return false; }
     virtual void mutate(const MutationCommands & /*commands*/,
         ContextPtr /*context*/,
         StoragePtr /*storage_ptr*/,
@@ -446,6 +447,10 @@ public:
     /// Set by the storage when the table definition is replayed from stored metadata (see `isReplayedTableDefinition`):
     /// the inferred `format` or `structure` stored over a `NOT OVERRIDABLE` `'auto'` of the named collection is then accepted.
     bool is_replayed_definition = false;
+
+    /// Set by the table function when its arguments come from a stored definition: unknown S3 key-value arguments
+    /// are then accepted. Unlike `is_replayed_definition`, it exempts no other check.
+    bool arguments_from_stored_definition = false;
 
     /// Set by `initialize` when the arguments come from a named collection.
     bool initialized_from_named_collection = false;
