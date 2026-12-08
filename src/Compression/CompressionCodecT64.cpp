@@ -457,6 +457,9 @@ ALWAYS_INLINE void reverseTranspose(const char * src, char * dst, UInt32 num_bit
     }
 #endif
     {
+#if defined(__aarch64__)
+        [[clang::always_inline]]
+#endif
         reverseTransposeImpl<T, full>(src, dst, num_bits, common_negative, common_positive, sign_bit, tail);
     }
 }
