@@ -37,7 +37,7 @@ struct SSHKeyAuthMessage
     String host;
 
     /// The bytes to sign. Every field is length-prefixed, so the boundaries between the fields cannot be confused.
-    String serialize() const;
+    [[nodiscard]] String serialize() const;
 
     /// The form of a host name that the client signs and the server compares: ASCII lowercase,
     /// without the square brackets around an IPv6 address and without a trailing dot.
@@ -66,8 +66,8 @@ public:
     explicit SSHKeyAuthServerConfig(const Poco::Util::AbstractConfiguration & config);
     ~SSHKeyAuthServerConfig();
 
-    bool allowsLegacyClients() const { return allow_legacy_clients; }
-    bool acceptsHost(std::string_view host) const;
+    [[nodiscard]] bool allowsLegacyClients() const { return allow_legacy_clients; }
+    [[nodiscard]] bool acceptsHost(std::string_view host) const;
 
 private:
     bool allow_legacy_clients = true;

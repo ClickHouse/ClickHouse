@@ -2485,7 +2485,7 @@ void TCPHandler::receiveHello()
                 "(`ssh_key_auth.allow_legacy_clients`). Upgrade the client",
                 backQuote(user), client_tcp_protocol_version);
             session->onAuthenticationFailure(user, getClientAddress(client_info), e);
-            throw e;
+            throw e; /// NOLINT
         }
 
         String challenge = create_challenge();
@@ -2523,7 +2523,7 @@ void TCPHandler::receiveHello()
                     "which is not one of the names this server accepts (`ssh_key_auth.accepted_hosts`)",
                     backQuote(user), host);
                 session->onAuthenticationFailure(user, getClientAddress(client_info), e);
-                throw e;
+                throw e; /// NOLINT
             }
 
             to_verify = SSHKeyAuthMessage{
