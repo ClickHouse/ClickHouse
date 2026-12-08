@@ -9,6 +9,8 @@ DROP TABLE IF EXISTS t_key_partition;
 DROP TABLE IF EXISTS t_key_bool;
 DROP TABLE IF EXISTS t_key_zero;
 DROP TABLE IF EXISTS t_key_tz;
+DROP TABLE IF EXISTS t_key_format;
+DROP TABLE IF EXISTS t_key_format_skip;
 DROP TABLE IF EXISTS t_key_session_tz;
 DROP TABLE IF EXISTS t_key_attach;
 DROP TABLE IF EXISTS t_key_attach_string;
@@ -64,6 +66,16 @@ INSERT INTO t_key_tz SELECT toDateTime('2020-01-01 00:00:00', 'UTC') + number * 
 SELECT count(), (SELECT countIf(dateDiff('day', toDateTime('2020-01-02 05:00:00', 'Asia/Tokyo'), a) = 1) FROM t_key_tz) FROM t_key_tz WHERE dateDiff('day', toDateTime('2020-01-02 05:00:00', 'Asia/Tokyo'), a) = 1;
 SELECT count() FROM t_key_tz WHERE dateDiff('day', toDateTime('2020-01-01 20:00:00', 'UTC'), a) = 1 SETTINGS force_primary_key = 1, max_rows_to_read = 48;
 
+-- `formatRowNoNewline` writes the names of its arguments into its result, so it is another expression for another argument name.
+-- Parallel replicas compute it without the alias.
+CREATE TABLE t_key_format (x UInt64) ENGINE = MergeTree ORDER BY formatRowNoNewline('JSONEachRow', x + toUInt64(2)) SETTINGS index_granularity = 1;
+INSERT INTO t_key_format SELECT number FROM numbers(10);
+SELECT count(), (SELECT countIf(formatRowNoNewline('JSONEachRow', (x + toUInt64(2)) AS y) = '{"y":2}') FROM t_key_format) FROM t_key_format WHERE formatRowNoNewline('JSONEachRow', (x + toUInt64(2)) AS y) = '{"y":2}' SETTINGS enable_parallel_replicas = 0;
+
+CREATE TABLE t_key_format_skip (k UInt64, x UInt64, INDEX i formatRowNoNewline('JSONEachRow', x + toUInt64(2)) TYPE minmax GRANULARITY 1) ENGINE = MergeTree ORDER BY k SETTINGS index_granularity = 1;
+INSERT INTO t_key_format_skip SELECT number, number FROM numbers(10);
+SELECT count(), (SELECT countIf(formatRowNoNewline('JSONEachRow', (x + toUInt64(2)) AS y) = '{"y":2}') FROM t_key_format_skip) FROM t_key_format_skip WHERE formatRowNoNewline('JSONEachRow', (x + toUInt64(2)) AS y) = '{"y":2}' SETTINGS enable_parallel_replicas = 0;
+
 -- A `DateTime` without a time zone takes the session one: the key constant has UTC, the filter constant Asia/Tokyo.
 SET session_timezone = 'UTC';
 CREATE TABLE t_key_session_tz (a DateTime('UTC')) ENGINE = MergeTree ORDER BY dateDiff('day', toDateTime('2020-01-01 20:00:00'), a) SETTINGS index_granularity = 1;
@@ -101,6 +113,8 @@ DROP TABLE t_key_partition;
 DROP TABLE t_key_bool;
 DROP TABLE t_key_zero;
 DROP TABLE t_key_tz;
+DROP TABLE t_key_format;
+DROP TABLE t_key_format_skip;
 DROP TABLE t_key_session_tz;
 DROP TABLE t_key_attach;
 DROP TABLE t_key_attach_string;

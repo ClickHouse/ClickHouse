@@ -50,23 +50,23 @@ static MatchedTrees::Matches matchTreesImpl(
 static bool constantsMatch(
     const IColumn & inner, const IDataType & inner_type, const IColumn & outer, const IDataType & outer_type, size_t max_set_size);
 
-/// `formatRow` and `formatRowNoNewline` write the names of their arguments into the result.
 static bool readsArgumentNames(const ActionsDAG & lambda_dag)
 {
-    for (const auto & node : lambda_dag.getNodes())
-    {
-        if (node.type != ActionsDAG::ActionType::FUNCTION)
-            continue;
+    return std::ranges::any_of(lambda_dag.getNodes(), [](const ActionsDAG::Node & node) { return readsArgumentNames(node); });
+}
 
-        const auto name = node.function_base->getName();
-        if (name == "formatRow" || name == "formatRowNoNewline")
-            return true;
+/// `formatRow` and `formatRowNoNewline` write the names of their arguments into the result.
+bool readsArgumentNames(const ActionsDAG::Node & node)
+{
+    if (node.type != ActionsDAG::ActionType::FUNCTION)
+        return false;
 
-        const auto * capture = typeid_cast<const FunctionCapture *>(node.function_base.get());
-        if (capture && readsArgumentNames(capture->getActionsDAGForSemanticAnalysis()))
-            return true;
-    }
-    return false;
+    const auto name = node.function_base->getName();
+    if (name == "formatRow" || name == "formatRowNoNewline")
+        return true;
+
+    const auto * capture = typeid_cast<const FunctionCapture *>(node.function_base.get());
+    return capture && readsArgumentNames(capture->getActionsDAGForSemanticAnalysis());
 }
 
 /// A lambda's name is only its signature; its body is in its own DAG.
