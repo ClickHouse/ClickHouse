@@ -1138,15 +1138,16 @@ bool GraceHashJoin::inMemoryRowsCanSplit() const
     return in_memory_hash.load(std::memory_order_relaxed) == mixed_in_memory_hashes;
 }
 
+bool GraceHashJoin::bucketChecksLimits() const
+{
+    return current_bucket->idx == 0 && table_join->sizeLimits().hasLimits() && !table_join->legacyJoinSizeLimitsTriggerSpilling();
+}
+
 bool GraceHashJoin::addToInMemoryJoin(const Block & block, JoinBuildContext context, bool checked, bool & refused)
 {
     const size_t raw_before = hash_join->getRawByteCount();
     const size_t rows_before = hash_join->getTotalRowCount();
-    /// Bucket 0 checks the limits in its rounds, before they can be crossed. A bucket loaded after the probe is kept whole, and
-    /// `beginNextBucketWave` checks the limits when it seals the bucket. In legacy mode the limits spill instead.
-    const bool bucket_checks_limits
-        = current_bucket->idx == 0 && table_join->sizeLimits().hasLimits() && !table_join->legacyJoinSizeLimitsTriggerSpilling();
-    const JoinBuildContext join_context = bucket_checks_limits ? context : context.callerChecksLimits();
+    const JoinBuildContext join_context = bucketChecksLimits() ? context : context.callerChecksLimits();
     hash_join->tryAddBlockToJoin(block, join_context, refused, checked);
     if (hash_join->limitReached())
         stop_after_current_bucket = true;
@@ -1187,23 +1188,34 @@ void GraceHashJoin::repartitionCurrentBucket(Block leftover, JoinBuildContext co
         stats.peak_in_memory_bytes = std::max(stats.peak_in_memory_bytes, hash_join->getPeakBuildBytes());
         /// Detached first: a throw must not leave `hash_join` pointing at a join whose maps are gone.
         auto released_join = std::move(hash_join);
+        /// The stored rows go back as the bucket took them: unchecked by the limits if every block came unchecked.
+        const JoinBuildContext stored_context = released_join->checksLimits()
+            ? JoinBuildContext::forStream(context.getStream(), context.getNumStreams())
+            : context.callerChecksLimits();
         auto right_blocks = released_join->takeStoredBlocks();
         const size_t parallel_streams = released_join->supportParallelJoin() ? released_join->getMaxBuildThreads() : 0;
 
         /// The shares are concatenated until they reach the rows of the largest block split: a scattered `LowCardinality` column
         /// keeps the whole dictionary of its block, and a concatenated one only the values it holds.
-        Blocks kept_shares;
+        struct KeptShare
+        {
+            Block block;
+            bool has_leftover = false;
+        };
+        std::vector<KeptShare> kept_shares;
         Blocks group;
         size_t group_rows = 0;
+        bool group_has_leftover = false;
         size_t max_block_rows = 0;
         auto flush_group = [&]
         {
             if (!group.empty())
-                kept_shares.emplace_back(concatenateBlocks(group));
+                kept_shares.push_back({concatenateBlocks(group), group_has_leftover});
             group.clear();
             group_rows = 0;
+            group_has_leftover = false;
         };
-        auto scatter_share = [&](Block && block)
+        auto scatter_share = [&](Block && block, bool is_leftover)
         {
             if (!block.rows())
                 return;
@@ -1214,19 +1226,30 @@ void GraceHashJoin::repartitionCurrentBucket(Block leftover, JoinBuildContext co
                 return;
             group_rows += blocks[bucket_index].rows();
             group.emplace_back(std::move(blocks[bucket_index]));
+            group_has_leftover |= is_leftover;
             if (group_rows >= max_block_rows)
                 flush_group();
         };
 
-        scatter_share(std::move(leftover));
-        while (!right_blocks.empty())
-            scatter_share(released_join->materializeTakenBlock(right_blocks));
+        /// A `break` limit must cut the newest rows, as in a join that does not split.
+        const bool leftover_last = bucketChecksLimits() && table_join->sizeLimits().overflow_mode == OverflowMode::BREAK;
+        auto scatter_stored = [&]
+        {
+            while (!right_blocks.empty())
+                scatter_share(released_join->materializeTakenBlock(right_blocks), /*is_leftover=*/false);
+        };
+        if (leftover_last)
+            scatter_stored();
+        scatter_share(std::move(leftover), /*is_leftover=*/true);
+        if (!leftover_last)
+            scatter_stored();
         /// Freed before `startInMemoryJoin` makes the tables of the new join.
         released_join.reset();
         /// A last share alone would keep its whole dictionary.
         if (group.size() == 1 && !kept_shares.empty())
         {
-            group.insert(group.begin(), std::move(kept_shares.back()));
+            group.insert(group.begin(), std::move(kept_shares.back().block));
+            group_has_leftover |= kept_shares.back().has_leftover;
             kept_shares.pop_back();
         }
         flush_group();
@@ -1235,9 +1258,10 @@ void GraceHashJoin::repartitionCurrentBucket(Block leftover, JoinBuildContext co
         for (const auto & kept : kept_shares)
         {
             /// After its one split a block goes in whatever its size.
-            const auto block_hash = scatterHashOf(kept);
+            const auto block_hash = scatterHashOf(kept.block);
+            const JoinBuildContext kept_context = kept.has_leftover && context.joinChecksLimits() ? context : stored_context;
             bool refused = false;
-            addInMemoryHash(block_hash, addToInMemoryJoin(kept, context, /*checked=*/false, refused));
+            addInMemoryHash(block_hash, addToInMemoryJoin(kept.block, kept_context, /*checked=*/false, refused));
         }
     }
     catch (...)

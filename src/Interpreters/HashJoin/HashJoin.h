@@ -368,6 +368,8 @@ public:
     /// Whether the waiting blocks hold any row. Unlike `hasWaitingBlocks`, safe to call while the streams add blocks.
     bool hasWaitingRows() const;
     bool limitReached() const;
+    /// Whether a block came with the limits of the join to check.
+    bool checksLimits() const;
     /// Marks build stream `stream` stopped and returns whether it was stopped already.
     bool stopStream(size_t stream);
     size_t getKeyCountEstimate() const;

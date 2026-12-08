@@ -328,6 +328,8 @@ bool HashJoin::earlyRoundMayFree() const
 
 bool HashJoin::limitReached() const { return build_state->limit_reached.load(std::memory_order_relaxed); }
 
+bool HashJoin::checksLimits() const { return build_state->checks_limits.load(std::memory_order_relaxed); }
+
 bool HashJoin::stopStream(size_t stream)
 {
     return build_state->streams[stream].stopped.exchange(true, std::memory_order_relaxed);

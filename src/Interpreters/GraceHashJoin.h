@@ -170,6 +170,9 @@ private:
         HashJoin::TakenStoredBlock * taken_block = nullptr,
         RightBlockSource source = RightBlockSource::Input);
 
+    /// Bucket 0 checks the limits in its rounds, before they can be crossed. A bucket loaded after the probe is kept whole, and
+    /// `beginNextBucketWave` checks the limits when it seals the bucket. In legacy mode the limits spill instead.
+    bool bucketChecksLimits() const;
     /// Inserts `block` into `hash_join`. Returns whether the join stored it. Caller holds `hash_join_mutex`.
     bool addToInMemoryJoin(const Block & block, JoinBuildContext context, bool checked, bool & refused);
 
