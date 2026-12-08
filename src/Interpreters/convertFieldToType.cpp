@@ -655,13 +655,31 @@ DataTypePtr widenIntegerElements(const DataTypePtr & type, WideIntegerCarrier ca
 /// `[toDate('2020-01-01')] IN ([toDateTime('2020-01-01 12:00:00')])` true, while the comparison with `=` is false.
 /// A scalar constant keeps the truncation: the set of `IN` built from a plain `DateTime` constant truncates it, and
 /// the same constant wrapped in `Dynamic` must agree with it.
+///
+/// A `Variant` member target is converted to one of its alternatives, and a `Date` / `Date32` alternative would
+/// truncate the value even under `strict`. Unless the source type is an alternative itself (then the value is kept
+/// as is), such a member is not representable if any alternative is a `Date` / `Date32` it cannot be equal to.
 bool isDateTimeElementWithTimeOfDay(const Field & src, const IDataType & to_type, const IDataType * from_type_hint)
 {
-    const WhichDataType which_to(removeLowCardinalityAndNullable(to_type.getPtr()));
+    const IDataType * hint = unwrapTypeHint(from_type_hint);
+    const DataTypePtr to_unwrapped = removeLowCardinalityAndNullable(to_type.getPtr());
+
+    if (const auto * type_variant = typeid_cast<const DataTypeVariant *>(to_unwrapped.get()))
+    {
+        if (src.isNull() || !hint
+            || type_variant->tryGetVariantDiscriminator(hint->getName())
+            || (from_type_hint && type_variant->tryGetVariantDiscriminator(from_type_hint->getName())))
+            return false;
+        for (const auto & variant : type_variant->getVariants())
+            if (isDateTimeElementWithTimeOfDay(src, *variant, hint))
+                return true;
+        return false;
+    }
+
+    const WhichDataType which_to(to_unwrapped);
     if (!which_to.isDate() && !which_to.isDate32())
         return false;
 
-    const IDataType * hint = unwrapTypeHint(from_type_hint);
     const auto is_midnight = [](const DateLUTImpl & time_zone, Int64 seconds)
     {
         return time_zone.fromDayNum(time_zone.toDayNum(seconds)) == seconds;

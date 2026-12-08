@@ -92,7 +92,8 @@ Field convertFieldToType(
 
 /// Under `strict`, whether `src`, a `DateTime` / `DateTime64` value of type `from_type_hint`, has a time of day
 /// (or a fractional second) and so cannot be represented as `to_type` when that is a `Date` / `Date32` member
-/// of an `Array`, `Tuple` or `Map`. Scalars keep truncation, so the callers apply it to members only.
+/// of an `Array`, `Tuple` or `Map`, or a `Variant` member with a `Date` / `Date32` alternative that is not the source
+/// type itself. Scalars keep truncation, so the callers apply it to members only.
 bool isDateTimeElementWithTimeOfDay(const Field & src, const IDataType & to_type, const IDataType * from_type_hint);
 
 /// Same as convertFieldToType but returns empty Field in case of an exception.
