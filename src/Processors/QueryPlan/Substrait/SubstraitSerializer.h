@@ -4,79 +4,22 @@
 
 #if USE_SUBSTRAIT
 
-#include <expected>
-#include <Processors/QueryPlan/QueryPlan.h>
-#include <Processors/QueryPlan/Substrait/SubstraitCommon.h>
-#include <substrait/plan.pb.h>
+#include <Interpreters/Context_fwd.h>
+#include <base/types.h>
 
 /// Top layer and public face of the Substrait serializer. Converts QueryPlan to substrait::Plan.
 
 namespace DB
 {
 
+class QueryPlan;
 struct QueryPlanOptimizationSettings;
-class ActionsDAG;
-class AggregatingStep;
-class Block;
-class DistinctStep;
-class JoinStepLogical;
-class LimitStep;
-class OffsetStep;
-class ReadFromMergeTree;
-class SortingStep;
 
 void disableSubstraitIncompatiblePlanning(const ContextMutablePtr & context);
 QueryPlanOptimizationSettings makeSubstraitCompatibleOptimizationSettings(const ContextPtr & context);
-substrait::Plan serializeQueryPlanToSubstrait(const QueryPlan & plan);
+
+/// Throws NOT_IMPLEMENTED with the steps that have no Substrait representation.
 String serializeQueryPlanToSubstraitJSON(const QueryPlan & plan);
-
-/// Serializes QueryPlan subtrees to Substrait, bottom-up with per-node memoization.
-/// A subtree is eligible when this serializer converts it. Converters return a blocking reason instead of throwing.
-/// "... has no Substrait representation" is an expected answer, not an error.
-/// A step is attempted only after all its children converted, and a successful conversion moves the child relation into the parent.
-class SubstraitPlanSerializer
-{
-public:
-    struct Verdict
-    {
-        bool subtree_eligible = false;
-        std::optional<SubstraitBlockingReason> blocking_reason;
-    };
-
-    /// Converts the subtree bottom-up. Returns the root's verdict.
-    const Verdict & visit(const QueryPlan::Node & root);
-
-    /// Nodes that do not convert while every child subtree does, with reasons. Empty when the whole visited subtree is eligible.
-    [[nodiscard]] VectorWithMemoryTracking<std::pair<const QueryPlan::Node *, SubstraitBlockingReason>>
-    blockingSteps(const QueryPlan::Node & root) const;
-
-    /// Builds the final plan for a node with subtree_eligible = true, consuming the subtree's converted relations.
-    substrait::Plan takePlan(const QueryPlan::Node & root);
-
-private:
-    struct NodeState
-    {
-        Verdict verdict;
-        substrait::Rel rel;
-        SubstraitSchema schema;
-        bool sort_reaches_output = false; /// Some ClickHouse steps preserve input order while the Substrait equivalents may not.
-    };
-
-    SubstraitResult<NodeState> convertStep(const QueryPlan::Node & node, VectorWithMemoryTracking<NodeState *> children);
-    SubstraitResult<NodeState> convertReadFromMergeTree(const ReadFromMergeTree & read);
-    SubstraitResult<NodeState> convertFilterOrExpression(
-        const ActionsDAG & dag, const Block & output_header, const std::optional<String> & filter_column_name, NodeState & child);
-    SubstraitResult<NodeState> convertAggregation(const AggregatingStep & aggregating, NodeState & child);
-    SubstraitResult<NodeState> convertSorting(const SortingStep & sorting, NodeState & child);
-    SubstraitResult<NodeState> convertLimit(const LimitStep & limit, NodeState & child);
-    SubstraitResult<NodeState> convertOffset(const OffsetStep & offset, NodeState & child);
-    SubstraitResult<NodeState> convertUnion(const VectorWithMemoryTracking<NodeState *> & children);
-    SubstraitResult<NodeState> convertDistinct(const DistinctStep & distinct, NodeState & child);
-    SubstraitResult<NodeState> convertJoin(const JoinStepLogical & join, NodeState & left, NodeState & right);
-
-    UnorderedMapWithMemoryTracking<const QueryPlan::Node *, NodeState> states;
-    SubstraitPlanExtensions extensions;
-};
 
 }
 
