@@ -98,7 +98,7 @@ private:
     template <typename T>
     bool executeNumber(
         const IColumn & arr_data,
-        const ColumnArray::Offsets & arr_offsets,
+        ColumnArray::OffsetsView arr_offsets,
         Float64 min_percentile,
         Float64 max_percentile,
         Float64 k,

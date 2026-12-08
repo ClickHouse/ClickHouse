@@ -1,4 +1,5 @@
 #include <IO/Operators.h>
+#include <Common/SetWithMemoryTracking.h>
 #include <IO/WriteBufferFromString.h>
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
 #include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
@@ -210,7 +211,7 @@ bool guardsHold(const ReadFromMergeTree & reading)
 
         if (max_partitions_to_read > 0)
         {
-            std::set<String> partitions;
+            SetWithMemoryTracking<String> partitions;
             for (const auto & part_with_ranges : reading.getParts())
             {
                 partitions.insert(part_with_ranges.data_part->info.getPartitionId());
@@ -290,8 +291,8 @@ std::optional<ResolvedQuery> recoverSearchQuery(const ReadFromMergeTree & readin
         if (query->getDirectReadMode() != TextIndexDirectReadMode::Exact)
             return {};
 
-        /// Phrase needs positions; pattern/LIKE needs a posting scan.
-        if (query->getSearchMode() == TextSearchMode::Phrase || !query->getPatterns().empty())
+        /// Pattern/LIKE needs a posting scan. An exact phrase is matched from the positions in the index.
+        if (!query->getPatterns().empty())
             return {};
 
         if (query->getTokens().empty())
@@ -303,22 +304,24 @@ std::optional<ResolvedQuery> recoverSearchQuery(const ReadFromMergeTree & readin
     return {};
 }
 
-/// E.g. "Trivial count from text index (idx, token = "alpha")" or "... (idx, tokens = ["alpha", "zeta"])".
+/// E.g. "Trivial count from text index (idx, token = "alpha")" or "... (idx, tokens = ["alpha", "zeta"])"
+/// or "... (idx, phrase = ["alpha", "zeta"])".
 String makeStepDescription(const ResolvedQuery & resolved)
 {
-    const auto & query_tokens = resolved.query->getTokens();
+    const bool is_phrase = resolved.query->getSearchMode() == TextSearchMode::Phrase;
+    const auto & query_tokens = is_phrase ? resolved.query->getPhraseTokens() : resolved.query->getTokens();
     const auto & tokenizer = *resolved.condition->getTokenizer();
 
     WriteBufferFromOwnString description;
     description << "Trivial count from text index (" << resolved.index.index->index.name << ", ";
 
-    if (query_tokens.size() == 1)
+    if (!is_phrase && query_tokens.size() == 1)
     {
         description << "token = " << tokenizer.formatTokenForLogs(query_tokens.front());
     }
     else
     {
-        description << "tokens = [";
+        description << (is_phrase ? "phrase = [" : "tokens = [");
         for (size_t i = 0; i < query_tokens.size(); ++i)
             description << (i == 0 ? "" : ", ") << tokenizer.formatTokenForLogs(query_tokens[i]);
         description << "]";

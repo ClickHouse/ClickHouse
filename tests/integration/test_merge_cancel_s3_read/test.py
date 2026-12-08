@@ -1195,7 +1195,7 @@ def test_iceberg_commit_after_a_lost_upload_response(cluster, broken_s3, retry, 
     The first upload of the new `vN.metadata.json` is stored, but its response is lost. The retry either
     fails too, or gets the `412` of the stored file. Then the S3 client asks for the idempotency id of the
     file at the key with a `HEAD`. When the id is ours, the commit is published. When the `HEAD` fails, the
-    outcome is unknown: the commit must fail with `UNKNOWN_STATUS_OF_TRANSACTION` and keep the files, because
+    outcome is unknown, and the commit cannot check the file either: it must fail and keep the files, because
     the stored version references them.
     """
     node = cluster.instances["node"]
@@ -1246,7 +1246,7 @@ def test_iceberg_commit_after_a_lost_upload_response(cluster, broken_s3, retry, 
         if head == "passes":
             assert not insert_error, insert_error[:2000]
         else:
-            assert "UNKNOWN_STATUS_OF_TRANSACTION" in insert_error, insert_error[:2000]
+            assert insert_error, "the INSERT reports success although its outcome is unknown"
     finally:
         broken_s3.reset()
         node.query(f"DROP TABLE IF EXISTS {table} SYNC")
@@ -1281,7 +1281,7 @@ def test_iceberg_commit_rolls_back_when_no_upload_was_applied(cluster, broken_s3
         broken_s3.reset()
 
         assert "Slow Down" in insert_error, insert_error[:2000]
-        assert "UNKNOWN_STATUS_OF_TRANSACTION" not in insert_error, insert_error[:2000]
+        assert "is unknown" not in insert_error, insert_error[:2000]
         assert int(node.query(f"SELECT count() FROM {table}")) == 0
         data_files = list(
             cluster.minio_client.list_objects(

@@ -10,6 +10,8 @@
 
 #include <silk/fibers/event.h>
 
+#include <Poco/Message.h>
+
 #include <atomic>
 
 /// Silk runtime only supports a single initialize/destroy per process lifetime,
@@ -26,7 +28,7 @@ inline void initializeFiberSchedulerForTests()
     if (silk_scheduler_initialized_for_tests)
         return;
 
-    Silk::initializeFiberScheduler(Silk::DEFAULT_FIBER_STACK_SIZE);
+    Silk::initialize(Silk::DEFAULT_FIBER_STACK_SIZE, Poco::Message::PRIO_INFORMATION);
     silk_scheduler_initialized_for_tests = true;
 }
 

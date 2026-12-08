@@ -37,7 +37,7 @@ namespace DB::ErrorCodes
     extern const int CANNOT_OPEN_FILE;
     extern const int FILE_ALREADY_EXISTS;
     extern const int READONLY;
-    extern const int UNKNOWN_STATUS_OF_TRANSACTION;
+    extern const int ICEBERG_COMMIT_STATE_UNKNOWN;
     extern const int S3_ERROR;
 }
 
@@ -78,7 +78,7 @@ private:
 /// a lost compare-and-swap and retries after removing the files of the attempt. A write the storage refused (it cannot
 /// express the condition, or it denies the write) fails the same way on every retry, so it has to propagate instead of
 /// being reported as a lost race. A write that was sent and failed without proof either way may have published the
-/// new version, so it throws `UNKNOWN_STATUS_OF_TRANSACTION`, and the caller keeps the files. This stub makes these
+/// new version, so it throws `ICEBERG_COMMIT_STATE_UNKNOWN`, and the caller keeps the files. This stub makes these
 /// outcomes observable without an object storage: `exists` answers what the test supplies (absent by default, so the
 /// function proceeds to the write), and `writeObject` throws the error the test supplies. Everything else throws, so
 /// an unexpected call is loud rather than silently absorbed.
@@ -246,21 +246,36 @@ private:
 };
 
 /// Drives the real commit against `object_storage`.
-bool commitTo(ObjectStoragePtr object_storage)
+Iceberg::IcebergPathResolver makeResolver()
 {
-    Iceberg::IcebergPathResolver resolver(
+    return Iceberg::IcebergPathResolver(
         "/table",
         "/table",
-        Iceberg::BlobStorageDescription{.type_name = "local", .namespace_name = "", .allow_foreign_namespaces = false});
-    GeneratedMetadataFileWithInfo metadata_file_info{
+        Iceberg::BlobStorageDescription{
+            .type_name = "local", .namespace_name = "", .allow_foreign_namespaces = false, .reject_foreign_namespaces = false});
+}
+
+GeneratedMetadataFileWithInfo makeMetadataFileInfo()
+{
+    return GeneratedMetadataFileWithInfo{
         .path = Iceberg::IcebergPathFromMetadata::deserialize("/table/metadata/v2.metadata.json"),
         .version = 2,
         .compression_method = CompressionMethod::None,
     };
+}
 
+/// Writes the metadata file as `commitMetadataFile` does: an unknown outcome sets `outcome_unknown` instead of throwing.
+bool writeMetadataFileTo(ObjectStoragePtr object_storage, bool & outcome_unknown)
+{
+    return Iceberg::writeMetadataFile(
+        makeResolver(), makeMetadataFileInfo(), "{}", object_storage, getContext().context, &outcome_unknown);
+}
+
+bool commitTo(ObjectStoragePtr object_storage)
+{
     return Iceberg::writeMetadataFileAndVersionHint(
-        resolver,
-        metadata_file_info,
+        makeResolver(),
+        makeMetadataFileInfo(),
         "{}",
         Iceberg::IcebergPathFromMetadata::deserialize("/table/metadata/version-hint.text"),
         object_storage,
@@ -295,7 +310,7 @@ void expectUnknownOutcome(
     }
     catch (const Exception & e)
     {
-        EXPECT_EQ(e.code(), ErrorCodes::UNKNOWN_STATUS_OF_TRANSACTION) << e.message();
+        EXPECT_EQ(e.code(), ErrorCodes::ICEBERG_COMMIT_STATE_UNKNOWN) << e.message();
     }
 }
 
@@ -382,9 +397,33 @@ TEST(IcebergCommitPropagation, WriteWithoutAnOutcomeIsUnknown)
     }
     catch (const Exception & e)
     {
-        EXPECT_EQ(e.code(), ErrorCodes::UNKNOWN_STATUS_OF_TRANSACTION) << e.message();
+        EXPECT_EQ(e.code(), ErrorCodes::ICEBERG_COMMIT_STATE_UNKNOWN) << e.message();
         EXPECT_TRUE(e.message().contains("the storage reports no outcome of the write")) << e.message();
     }
+}
+
+TEST(IcebergCommitPropagation, UnknownOutcomeGoesToTheCheckOfTheCommit)
+{
+    /// `commitMetadataFile` checks an unknown outcome by reading the file, so it gets `false` and the flag instead of an
+    /// exception, which would come before it marks the files of the attempt as kept.
+    const ObjectStoragePtr storages[] = {
+        std::make_shared<ThrowingObjectStorage>(throwStorageError, [](size_t) { return false; }, WriteOutcome::Unknown),
+        /// The storage reports no outcome.
+        std::make_shared<WrappingObjectStorage>(std::nullopt, [](std::unique_ptr<WriteBufferFromFileBase> buffer) { return buffer; }),
+    };
+    for (const auto & storage : storages)
+    {
+        bool outcome_unknown = false;
+        EXPECT_FALSE(writeMetadataFileTo(storage, outcome_unknown));
+        EXPECT_TRUE(outcome_unknown);
+    }
+
+    /// A proven lost race needs no check.
+    bool outcome_unknown = false;
+    EXPECT_FALSE(writeMetadataFileTo(
+        std::make_shared<ThrowingObjectStorage>(throwStorageError, [](size_t) { return false; }, WriteOutcome::ConditionFailed),
+        outcome_unknown));
+    EXPECT_FALSE(outcome_unknown);
 }
 
 TEST(IcebergCommitPropagation, MemoryLimitInTheDiagnosticsKeepsTheOutcome)
@@ -422,7 +461,7 @@ TEST(IcebergCommitPropagation, MemoryLimitInTheDiagnosticsKeepsTheOutcome)
         }
         else
         {
-            EXPECT_EQ(error_code, ErrorCodes::UNKNOWN_STATUS_OF_TRANSACTION) << "error code " << error_code.value_or(0);
+            EXPECT_EQ(error_code, ErrorCodes::ICEBERG_COMMIT_STATE_UNKNOWN) << "error code " << error_code.value_or(0);
         }
     }
 }
