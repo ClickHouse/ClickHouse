@@ -10,7 +10,6 @@
 #include <Interpreters/TableJoin.h>
 #include <Interpreters/joinDispatch.h>
 #include <base/scope_guard.h>
-#include <base/unit.h>
 #include <Common/CurrentThread.h>
 #include <Common/FailPoint.h>
 #include <Common/MemoryTracker.h>
@@ -54,7 +53,6 @@ namespace
 constexpr double round_target_fill = 0.53;
 /// The same for a bucket in the Robin Hood mode, which grows only above 0.9.
 constexpr double robin_hood_round_target_fill = 0.8;
-constexpr size_t sparser_round_max_table_bytes = 4_MiB;
 constexpr size_t row_ref_list_node_bytes = sizeof(RowRefList::Batch);
 /// The keys-stopped test asks for an early round after two windows in a row in which fewer than 1 row in 16 brought a new key.
 /// One window can be quiet at the end of a build with many streams even on unique keys. The round also needs at least
@@ -366,15 +364,18 @@ std::optional<HashJoin::RoundPlan> HashJoin::smallerPlan(size_t keys, const Roun
 std::optional<HashJoin::RoundPlan> HashJoin::sparserPlan(size_t keys, const RoundPlan & plan) const
 {
     const HashJoinTable & table = *data->tables.front();
-    const size_t cells = 2 * plan.bucket_cells;
     const size_t buckets = table.roundBuckets();
     /// A map of one bucket gets slower lookups once it leaves the L2 cache, whatever its fill.
-    if (buckets <= 1 || !plan.bucket_cells || plan.robin_hood || table.robinHoodBucket(cells))
+    if (buckets <= 1 || !plan.bucket_cells || plan.robin_hood)
         return {};
-    /// Not below the fill of a bucket that grew by 4 times, 1/8.
-    if (static_cast<double>(keys) / static_cast<double>(buckets) <= static_cast<double>(plan.bucket_cells) / 4)
+    /// `shouldUseJoinPrefetch` treats a table up to this size as cache resident. The lookups in such a table do not wait for
+    /// memory, so the longer probe chains of a higher fill make them slower. The lookups in a larger table wait for memory,
+    /// and there the smaller tables of `plan` are faster.
+    if (JoinSpillBudget::mul(JoinSpillBudget::mul(plan.bucket_cells, buckets), table.cellSize()) > getMinBytesForPrefetchInJoin())
         return {};
-    if (JoinSpillBudget::mul(JoinSpillBudget::mul(cells, buckets), table.cellSize()) > sparser_round_max_table_bytes)
+    /// Master's grower sizes each bucket by its own keys, so its typical bucket has the share of the keys.
+    const size_t cells = table.grownBucketCells((keys + buckets - 1) / buckets);
+    if (cells <= plan.bucket_cells)
         return {};
     return planRound(keys, /*bucket_cells_limit=*/0, /*grown=*/false, /*min_bucket_cells=*/cells);
 }

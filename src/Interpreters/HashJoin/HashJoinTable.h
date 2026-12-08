@@ -332,6 +332,19 @@ public:
                                                     : round_max_fill_percent;
     }
 
+    /// The cells that a bucket grows to while `keys` keys come, from the reserve at its first insert, see
+    /// `BuildSlots::reserveOnFirstInsert`. 0 if it ends in the Robin Hood mode.
+    size_t grownBucketCells(size_t keys) const
+    {
+        HashJoin::JoinTwoLevelHashTableGrower grower;
+        /// The Robin Hood mode on memory pressure is for the plans that do not fit, see `HashJoin::smallerPlan`.
+        grower.setRobinHoodMode(robin_hood_buckets == RobinHoodMode::Always ? RobinHoodMode::Always : RobinHoodMode::Never, nullptr);
+        grower.set(BuildSlots::min_keys_per_bucket);
+        while (grower.overflow(keys))
+            grower.increaseSize();
+        return grower.isRobinHood() ? 0 : grower.bufSize();
+    }
+
     /// Scans for the non-joined rows of a join with a used flag per cell. Walks the buckets `b` with `b % num_shares == share`
     /// from `cursor`. Appends to `words` the refs of the cells whose flag is unset, and stops once `max_rows` rows are appended.
     /// Skips the walk when every key of these buckets is used. Returns the rows appended.
