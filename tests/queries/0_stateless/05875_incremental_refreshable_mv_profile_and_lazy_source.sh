@@ -45,7 +45,7 @@ ${CLICKHOUSE_CLIENT} --query "
 ${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}" -d "
     CREATE MATERIALIZED VIEW mv REFRESH EVERY 10 YEAR APPEND INCREMENTAL TO tgt EMPTY
         AS SELECT k FROM src
-        SETTINGS profile = '${PROFILE}', read_overflow_mode = DEFAULT"
+        SETTINGS profile = '${PROFILE}', result_overflow_mode = DEFAULT"
 ${CLICKHOUSE_CLIENT} --query "
     SYSTEM REFRESH VIEW mv;
     SYSTEM WAIT VIEW mv;
