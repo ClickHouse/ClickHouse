@@ -1,4 +1,6 @@
 #include <Core/Settings.h>
+#include <AggregateFunctions/IAggregateFunction.h>
+#include <DataTypes/DataTypeAggregateFunction.h>
 #include <DataTypes/DataTypeFixedString.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
@@ -181,6 +183,27 @@ void validateDataType(const DataTypePtr & type_to_check, const DataTypeValidatio
         validate_callback(*type_to_check);
 }
 
+void validateAggregateFunctionTypes(const DataTypePtr & type, const Settings & settings)
+{
+    forEachInTypeTree(*type, [&](const IDataType & data_type)
+    {
+        if (const auto * aggregate_function_type = typeid_cast<const DataTypeAggregateFunction *>(&data_type))
+            aggregate_function_type->getFunction()->checkAllowedBySettings(settings);
+    });
+}
+
+void markContextForStoredDefinition(const ContextMutablePtr & context)
+{
+    context->setCheckAggregateFunctionsAgainstSettings(false);
+}
+
+ContextMutablePtr createContextForStoredDefinition(const ContextPtr & context)
+{
+    auto stored_context = Context::createCopy(context);
+    markContextForStoredDefinition(stored_context);
+    return stored_context;
+}
+
 ColumnsDescription parseColumnsListFromString(const std::string & structure, const ContextPtr & context)
 {
     ParserColumnDeclarationList parser(true, true);
@@ -204,7 +227,12 @@ ColumnsDescription parseColumnsListFromString(const std::string & structure, con
     /// The structure of a table function is a query-time schema, not a table column: `FixedArray` is allowed in queries.
     validation_settings.allow_experimental_fixed_array_type = true;
     for (const auto & [name, type] : columns.getAll())
+    {
         validateDataType(type, validation_settings);
+        /// Persistent table functions reparse their structure without a query context or as a stored definition, it was validated on creation.
+        if (context->shouldCheckAggregateFunctionsAgainstSettings())
+            validateAggregateFunctionTypes(type, context->getSettingsRef());
+    }
     return columns;
 }
 
@@ -245,7 +273,11 @@ bool tryParseColumnsListFromString(const std::string & structure, ColumnsDescrip
         /// The structure of a table function is a query-time schema, not a table column: `FixedArray` is allowed in queries.
         validation_settings.allow_experimental_fixed_array_type = true;
         for (const auto & [name, type] : columns.getAll())
+        {
             validateDataType(type, validation_settings);
+            if (context->shouldCheckAggregateFunctionsAgainstSettings())
+                validateAggregateFunctionTypes(type, context->getSettingsRef());
+        }
         return true;
     }
     catch (...)
