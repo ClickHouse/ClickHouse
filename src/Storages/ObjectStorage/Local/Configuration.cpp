@@ -73,12 +73,14 @@ ObjectStoragePtr StorageLocalConfiguration::createObjectStorage(
 
 String StorageLocalConfiguration::getCanonicalTablePath(const String & table_path, const ContextPtr & context) const
 {
-    /// `operator/` keeps the right-hand path when it is absolute, so this is the same resolution
-    /// `createObjectStorage` performs. Canonicalizing the joined path is what unifies the spellings
-    /// of one directory: `table/./`, a repeated separator, and a symlink all name the same place.
-    /// The argument is absolute by then -- canonicalizing a relative path would resolve it against
-    /// the process working directory, which is not where the reads look.
-    return std::filesystem::weakly_canonical(std::filesystem::path{getReadPathPrefix(context)} / table_path).string();
+    /// Resolve the way the reads resolve, and only then canonicalize. Joining the prefix by hand would
+    /// be wrong for a table spelled `user_files/<table>`: the reads keep it as it is, because it
+    /// already lands inside the prefix, so the hand-joined identity would name
+    /// `<user_files>/user_files/<table>` -- not the directory that is read, and the directory of a
+    /// different table that happens to carry that name. Canonicalizing what was resolved is what
+    /// unifies the spellings of one directory: `table/./`, a repeated separator and a symlink all
+    /// name the same place, while two different directories stay two different keys.
+    return std::filesystem::weakly_canonical(resolvePathRelativelyToBase(table_path, getReadPathPrefix(context))).string();
 }
 
 void LocalStorageParsedArguments::fromAST(ASTs & args, ContextPtr context, bool with_structure)
