@@ -18,10 +18,17 @@ restricted_node = cluster.add_instance(
 )
 # Gets a service account key in its server `<s3>` endpoint config at test time.
 server_key_node = cluster.add_instance("server_key_node")
+# The only instance that may ask a Google metadata service for a token: the one that the mock imitates on `node`.
+metadata_node = cluster.add_instance(
+    "metadata_node", main_configs=["configs/biglake_metadata_service_hosts.xml"]
+)
 
 MOCK_PORT = 8939
+# The port of the Google metadata service is not configurable.
+METADATA_PORT = 80
 SA_CLIENT_EMAIL = "tester@example-project.iam.gserviceaccount.com"
 SA_TOKEN = "test-sa-token"
+METADATA_TOKEN = "test-metadata-token"
 PROJECT = "test-project"
 CLOUD_PLATFORM_SCOPE = "https://www.googleapis.com/auth/cloud-platform"
 
@@ -41,7 +48,7 @@ def started_cluster():
         start_mock_servers(
             cluster,
             os.path.dirname(__file__),
-            [("biglake_mock_server.py", "node", MOCK_PORT)],
+            [("biglake_mock_server.py", "node", MOCK_PORT, [str(METADATA_PORT)])],
         )
         yield cluster
     finally:
@@ -172,6 +179,51 @@ def test_service_account_token_renewal():
         assert request["authorization"] == f"Bearer {SA_TOKEN}"
 
     node.query("DROP DATABASE biglake_sa_renewal")
+    mock_ctl("/__reset__")
+
+
+def test_metadata_service_auth():
+    """Without a key and without an ADC triple, the token comes from the Google metadata service, that is, the
+    identity of the server: the creator of the database opts in, and the server config allows the host."""
+    mock_ctl("/__reset__")
+    metadata_node.query("DROP DATABASE IF EXISTS biglake_metadata")
+    metadata_node.query(
+        f"""
+        CREATE DATABASE biglake_metadata
+        ENGINE = DataLakeCatalog('http://node:{MOCK_PORT}/iceberg')
+        SETTINGS catalog_type = 'biglake', warehouse = 'gs://bucket', google_project_id = '{PROJECT}',
+            google_metadata_service = 'node', google_service_account = 'default'
+        """,
+        settings={
+            "allow_database_iceberg": 1,
+            "s3_allow_server_credentials_in_user_queries": 1,
+        },
+    )
+    assert metadata_node.query("SHOW TABLES FROM biglake_metadata") == ""
+
+    stats = json.loads(mock_ctl("/__stats__"))
+
+    # The metadata service got requests only for the token of the service account, with the header that it requires.
+    assert stats["metadata_requests"]
+    for request in stats["metadata_requests"]:
+        assert request == {
+            "path": "/computeMetadata/v1/instance/service-accounts/default/token",
+            "flavor": "Google",
+        }
+    # No token came from the OAuth 2.0 token endpoint.
+    assert stats["assertions"] == []
+
+    # Every catalog request carried the token of the metadata service and the project.
+    requests = stats["catalog_requests"]
+    assert {r["path"] for r in requests} >= {
+        "/iceberg/v1/config",
+        "/iceberg/v1/namespaces",
+    }
+    for request in requests:
+        assert request["authorization"] == f"Bearer {METADATA_TOKEN}"
+        assert request["user_project"] == PROJECT
+
+    metadata_node.query("DROP DATABASE biglake_metadata")
     mock_ctl("/__reset__")
 
 
