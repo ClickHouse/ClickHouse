@@ -4,8 +4,8 @@ String	300000	12390892322053431530
 long String	100	556808571067898789
 Nullable	2000	11251509125014382908
 outer LIMIT	10
-partitioned	1
-not partitioned	0
+scattered	1
+not scattered	0
 400000
 100
 500000
@@ -13,7 +13,7 @@ unique keys pause the cache	1
 repeated keys drop rows	1
 the cache retries	1
 by partitions	2000	11251509125014382908
-by partitions: partitioned by hash	0
+by partitions: scattered by hash	0
 too many partitions	2000	11251509125014382908
-too many partitions: partitioned by hash	1
-forced: partitioned by hash	0
+too many partitions: scattered by hash	1
+forced: scattered by hash	0

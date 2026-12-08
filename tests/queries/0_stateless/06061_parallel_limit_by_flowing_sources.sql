@@ -1,9 +1,10 @@
--- Parallel `LIMIT BY` holds back the rows that it keeps before it splits them when its input comes straight from
--- a source that keeps producing rows until it ends: here `Memory` and `Log` tables, read in several streams. The
--- queries return the keys only, and they equal those of the serial `LIMIT BY`, which the reference holds.
+-- Parallel `LIMIT BY` holds back the rows that it keeps before it scatters them when its input comes straight
+-- from a source that keeps producing rows until it ends: here `Memory` and `Log` tables, read in several
+-- streams. The queries return the keys only, and they equal those of the serial `LIMIT BY`, which the
+-- reference holds.
 
 SET allow_parallel_limit_by = 1, max_threads = 4, max_block_size = 1024;
--- The free-memory limit would lower the number of streams on a loaded server, and one stream is not split.
+-- The free-memory limit would lower the stream count on a loaded server, and one stream is not scattered.
 SET max_threads_min_free_memory_per_thread = 0;
 
 -- Small blocks, so that the tables are read in several streams.

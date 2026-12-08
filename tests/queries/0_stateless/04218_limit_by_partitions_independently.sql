@@ -4,9 +4,9 @@
 
 SET explain_query_plan_default='legacy';
 SET max_threads = 16;
--- A parallel `LIMIT BY` weighs the reading by partitions against partitioning the streams by hash, with a cost rule
--- on the partition sizes. This test checks which queries can read their partitions independently, so it turns the
--- parallel `LIMIT BY` off.
+-- A parallel `LIMIT BY` weighs the reading by partitions against scattering the streams by hash, with a cost
+-- rule on the partition sizes. This test checks which queries can read their partitions independently, so it
+-- turns the parallel `LIMIT BY` off.
 SET allow_parallel_limit_by = 0;
 
 -- { echo }

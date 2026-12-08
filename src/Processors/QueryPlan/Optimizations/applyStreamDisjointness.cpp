@@ -86,14 +86,14 @@ static PartitionReuse partitionReuseOf(const QueryPlanOptimizationSettings & set
 
 /// Whether an operation that keeps whole groups of `keys` together processes the table partitions of
 /// `property` one per stream. Reusing table partitions is always better than merging into a single stream.
-/// Against the operation's own split by hash (`has_own_split`), it can cap processing at a smaller stream
+/// Against the operation's own scatter by hash (`has_own_scatter`), it can cap processing at a smaller stream
 /// count or retain the partition skew, so it must pass the cost heuristic of the operation, even when another
 /// step requested per-partition reading.
 static bool reusesTablePartitions(
-    const std::optional<StreamDisjointnessProperty> & property, const Names & keys, bool has_own_split, const PartitionReuse & reuse)
+    const std::optional<StreamDisjointnessProperty> & property, const Names & keys, bool has_own_scatter, const PartitionReuse & reuse)
 {
     return property && reuse.allowed && partitionDeterminedByKeys(*property, keys)
-        && (!has_own_split || !property->reading || reuse.forced
+        && (!has_own_scatter || !property->reading || reuse.forced
             || property->reading->isPartitionIndependentProcessingProfitable(reuse.kind));
 }
 
@@ -248,12 +248,12 @@ static std::optional<StreamDisjointnessProperty> applyStreamDisjointness(
         /// that it would satisfy after scattering, so size limits prevent this reuse.
         ///
         /// The scatter of a window, or of an ordered `LIMIT BY` (see `partitionSortingForLimitBy`), is the
-        /// operation's own split by hash. Hash scatters choose their stream counts independently of the table
-        /// partitions and do not need the reading-specific check.
+        /// operation's own scatter by hash. Hash scatters choose their stream counts independently of the
+        /// table partitions and do not need the reading-specific check.
         const auto processor_kind = sorting->isPartitionedForLimitBy() ? ReadFromMergeTree::ProcessorKind::LimitBy
                                                                        : ReadFromMergeTree::ProcessorKind::Window;
         if (!sorting->getSettings().size_limits.hasLimits()
-            && reusesTablePartitions(property, partition_by_names, /*has_own_split=*/ true, partitionReuseOf(settings, processor_kind)))
+            && reusesTablePartitions(property, partition_by_names, /*has_own_scatter=*/ true, partitionReuseOf(settings, processor_kind)))
         {
             sorting->skipScatterByPartition();
             return property;

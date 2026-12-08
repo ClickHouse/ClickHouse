@@ -1,11 +1,11 @@
--- Parallel `LIMIT BY` without `ORDER BY` partitions the streams by the hash of the keys, so every partition
--- holds whole groups. Before the partitioning, every stream drops the rows of the keys that already passed
--- the window on it, with a small cache of the keys seen last. Without `ORDER BY` any rows of a key that fit
--- the window are valid, so the queries return the keys only: their number and checksum do not depend on the
--- chosen rows, and they equal those of the serial `LIMIT BY`, which the reference holds.
+-- Parallel `LIMIT BY` without `ORDER BY` scatters the streams into partitions by the hash of the keys, so
+-- every partition holds whole groups. Before the scatter, every stream drops the rows of the keys that
+-- already passed the window on it, with a small cache of the keys seen last. Without `ORDER BY` any rows of a
+-- key that fit the window are valid, so the queries return the keys only: their number and checksum do not
+-- depend on the chosen rows, and they equal those of the serial `LIMIT BY`, which the reference holds.
 
 SET allow_parallel_limit_by = 1, max_threads = 4, max_block_size = 1024;
--- The free-memory limit would lower the number of streams on a loaded server, and one stream is not split.
+-- The free-memory limit would lower the stream count on a loaded server, and one stream is not scattered.
 SET max_threads_min_free_memory_per_thread = 0;
 
 -- The key layouts of the cache: one number, two numbers that take 16 bytes, and a string. The string keys
@@ -16,18 +16,18 @@ SELECT 'two keys', count(), sum(cityHash64(a, b)) FROM (SELECT toUInt64(number %
 SELECT 'String', count(), sum(cityHash64(k)) FROM (SELECT concat(repeat('x', 100), toString(intDiv(number, 2))) AS k FROM numbers_mt(600000) LIMIT 1 BY k);
 SELECT 'long String', count(), sum(cityHash64(k)) FROM (SELECT repeat(toString(number % 100), 300) AS k FROM numbers_mt(100000) LIMIT 1 BY k);
 
--- A `Nullable` key has no cache, so its rows are partitioned as they come, from at most 16 streams.
+-- A `Nullable` key has no cache, so its rows are scattered as they come, from at most 16 streams.
 SELECT 'Nullable', count(), sum(cityHash64(k)) FROM (SELECT toNullable(number % 1000) AS k FROM numbers_mt(100000) LIMIT 2 BY k)
 SETTINGS max_threads = 32;
 
--- An outer `LIMIT` needs the first rows as they come, so the partitioning passes them on without merging them
+-- An outer `LIMIT` needs the first rows as they come, so the scatter passes them on without merging them
 -- into larger blocks.
 SELECT 'outer LIMIT', count() FROM (SELECT number % 1000 AS k FROM numbers_mt(100000) LIMIT 1 BY k LIMIT 10);
 
--- The partitioning shows in the pipeline, and the setting turns it off.
-SELECT 'partitioned', count() > 0 FROM (EXPLAIN PIPELINE SELECT number % 1000 AS k FROM numbers_mt(100000) LIMIT 1 BY k)
+-- The scatter shows in the pipeline, and the setting turns it off.
+SELECT 'scattered', count() > 0 FROM (EXPLAIN PIPELINE SELECT number % 1000 AS k FROM numbers_mt(100000) LIMIT 1 BY k)
 WHERE explain LIKE '%ScatterByPartitionTransform%';
-SELECT 'not partitioned', count() FROM (EXPLAIN PIPELINE SELECT number % 1000 AS k FROM numbers_mt(100000) LIMIT 1 BY k SETTINGS allow_parallel_limit_by = 0)
+SELECT 'not scattered', count() FROM (EXPLAIN PIPELINE SELECT number % 1000 AS k FROM numbers_mt(100000) LIMIT 1 BY k SETTINGS allow_parallel_limit_by = 0)
 WHERE explain LIKE '%ScatterByPartitionTransform%';
 
 -- The cache stops looking up keys that do not repeat, and keeps looking them up while they do. While it is
@@ -51,7 +51,7 @@ FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = '06057_parallel_limit_by/retry' AND event_date >= yesterday();
 
 -- A table partitioned by a function of the key can be read one partition per stream instead, which needs no
--- partitioning by hash. A cost rule, the one that `DISTINCT` uses, decides between the two: eight even
+-- scatter by hash. A cost rule, the one that `DISTINCT` uses, decides between the two: eight even
 -- partitions are read one per stream, unless there are more of them than
 -- `max_number_of_partitions_for_independent_limit_by`, or unless `force_limit_by_partitions_independently`
 -- forces the reading anyway. Parallel replicas do not read the partitions one per stream, so the plans are
@@ -59,13 +59,13 @@ WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comm
 CREATE TABLE limit_by_partitions (k UInt64) ENGINE = MergeTree ORDER BY tuple() PARTITION BY k % 8;
 INSERT INTO limit_by_partitions SELECT number % 1000 FROM numbers(100000);
 SELECT 'by partitions', count(), sum(cityHash64(k)) FROM (SELECT k FROM limit_by_partitions LIMIT 2 BY k);
-SELECT 'by partitions: partitioned by hash', count() FROM (EXPLAIN PIPELINE SELECT k FROM limit_by_partitions LIMIT 2 BY k
+SELECT 'by partitions: scattered by hash', count() FROM (EXPLAIN PIPELINE SELECT k FROM limit_by_partitions LIMIT 2 BY k
 SETTINGS enable_parallel_replicas = 0) WHERE explain LIKE '%ScatterByPartitionTransform%';
 SELECT 'too many partitions', count(), sum(cityHash64(k)) FROM (SELECT k FROM limit_by_partitions LIMIT 2 BY k)
 SETTINGS max_number_of_partitions_for_independent_limit_by = 4;
-SELECT 'too many partitions: partitioned by hash', count() > 0 FROM (EXPLAIN PIPELINE SELECT k FROM limit_by_partitions LIMIT 2 BY k
+SELECT 'too many partitions: scattered by hash', count() > 0 FROM (EXPLAIN PIPELINE SELECT k FROM limit_by_partitions LIMIT 2 BY k
 SETTINGS max_number_of_partitions_for_independent_limit_by = 4) WHERE explain LIKE '%ScatterByPartitionTransform%';
-SELECT 'forced: partitioned by hash', count() FROM (EXPLAIN PIPELINE SELECT k FROM limit_by_partitions LIMIT 2 BY k
+SELECT 'forced: scattered by hash', count() FROM (EXPLAIN PIPELINE SELECT k FROM limit_by_partitions LIMIT 2 BY k
 SETTINGS max_number_of_partitions_for_independent_limit_by = 4, force_limit_by_partitions_independently = 1, enable_parallel_replicas = 0)
 WHERE explain LIKE '%ScatterByPartitionTransform%';
 DROP TABLE limit_by_partitions;

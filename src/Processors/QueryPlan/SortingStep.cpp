@@ -676,7 +676,7 @@ void SortingStep::fullSort(QueryPipelineBuilder & pipeline, const SortDescriptio
 {
     /// `max_rows_to_sort` and `max_bytes_to_sort` count the rows of every sorting stream. A sorting
     /// partitioned for a `LIMIT BY` keeps the meaning that they have in the plan without the partitions: they
-    /// are checked on the input streams before the split, where the recent-keys filter has not dropped any
+    /// are checked on the input streams before the scatter, where the recent-keys filter has not dropped any
     /// row yet, and not again on the partitions. So a query exceeds them with and without the partitions
     /// alike, and `sort_overflow_mode = 'break'` stops the same input rows. A window keeps its partitions in
     /// every plan, so its partitions are checked.

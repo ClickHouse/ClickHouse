@@ -105,8 +105,7 @@ void computeKeysBelowSorting(
 void partitionSortingForLimitBy(QueryPlan::Node & node, QueryPlan::Nodes & nodes)
 {
     /// A `LIMIT` above needs only the first rows of the merged order. The ordinary sorting merges its sorted
-    /// streams lazily then, so most of the merge never runs, while the partitioning would still move every
-    /// row.
+    /// streams lazily then, so most of the merge never runs, while the scatter would still move every row.
     auto * limit_by = typeid_cast<LimitByStep *>(node.step.get());
     if (!limit_by || node.children.size() != 1 || !limit_by->preservesInputOrder() || limit_by->getGroupLength() == 0
         || limit_by->getLimitHint())

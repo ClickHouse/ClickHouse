@@ -110,7 +110,7 @@ SELECT 'computed key', count() FROM (EXPLAIN SELECT k, u64 FROM limit_by_order O
 WHERE explain LIKE '%Merge sorted partitions of LIMIT BY%';
 SELECT 'read in order', count() FROM (EXPLAIN SELECT k, u64 FROM limit_by_order ORDER BY id LIMIT 1 BY k
 SETTINGS optimize_read_in_order = 1, optimize_sorting_by_input_stream_properties = 1) WHERE explain LIKE '%Merge sorted partitions of LIMIT BY%';
--- `max_rows_to_sort` and `max_bytes_to_sort` count the rows of every input stream before the split, as
+-- `max_rows_to_sort` and `max_bytes_to_sort` count the rows of every input stream before the scatter, as
 -- without the partitions. The sorting is still partitioned, the same query exceeds the limit with and without
 -- the partitions, and `sort_overflow_mode = 'break'` stops reading instead of failing.
 SELECT 'size limits', count() FROM (EXPLAIN SELECT k, u64 FROM limit_by_order ORDER BY u64 LIMIT 1 BY k SETTINGS max_rows_to_sort = 100)

@@ -3,4 +3,4 @@ outer LIMIT	10
 LimitByTransform
 ScatterByPartitionTransform
 LimitBySortedStreamTransform
-not split	0
+not scattered	0
