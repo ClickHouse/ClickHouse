@@ -1857,7 +1857,12 @@ QValue QCompiler::compileNode(const QNodePtr & node, QEnvironment & env, QScope 
             QValue value = compile(node->children[0], env, scope);
             if (value.kind == QValueKind::Column)
                 throwQError(ErrorCodes::NOT_IMPLEMENTED, node->offset, "Assigning a column to a variable is not supported");
-            env.names[node->name] = value;
+            /// `name::value` inside of a function assigns the global variable, unless the function has a local one
+            /// of that name. Outside of a function, the environment is the global one.
+            if (node->global && env.globals && !env.names.contains(node->name))
+                env.globals->names[node->name] = value;
+            else
+                env.names[node->name] = value;
             return value;
         }
         case QNodeKind::SQL:
@@ -1929,10 +1934,26 @@ QValue QCompiler::applyDerived(const QFunction & function, QValues args, QEnviro
                     list.is_string = arg.is_string;
                     arg = std::move(list);
                 }
+                bool mapped_list = mapped[i] && arg.kind == QValueKind::Scalar && arg.depth > 0;
                 QValue row = arg.kind == QValueKind::Scalar && arg.aggregated ? broadcast(arg, scope) : arg;
+                if (mapped_list)
+                {
+                    /// A list that is mapped along with a column conforms to it: each row takes the item at its position,
+                    /// and a list of another length is an error, as in q.
+                    if (!scope)
+                        throwQError(ErrorCodes::NOT_IMPLEMENTED, offset, "Each of a column is supported only in q-sql templates");
+                    ASTPtr position = makeWindowFunction("count", {}, scope, std::nullopt, 0);
+                    ASTPtr rows = windowize(makeASTFunction("count"), scope->partition, scope);
+                    ASTPtr check = makeASTFunction("throwIf", makeASTFunction("notEquals", makeASTFunction("length", row.ast), rows),
+                        makeLiteral(Field(String("The list of each has another length than the column in the q dialect ('length)"))));
+                    row.ast = makeASTFunction("arrayElement", row.ast, makeASTFunction("plus", position, check));
+                    row.depth -= 1;
+                    row.windowed = true;
+                }
                 windowed |= row.windowed;
                 row.kind = QValueKind::Scalar;
                 row.windowed = false;
+                row.aggregated = false;
                 row_args.push_back(std::move(row));
             }
             QValue result = apply_operand(std::move(row_args));
@@ -1992,7 +2013,13 @@ QValue QCompiler::applyDerived(const QFunction & function, QValues args, QEnviro
             return callBuiltin("deltas", std::move(args), env, scope, offset);
         if (glyph == "%")
             return callBuiltin("ratios", std::move(args), env, scope, offset);
-        QValue prior = callBuiltin("prev", args, env, scope, offset);
+        /// The predecessor of the first item is the identity of an operator that has one (`0` for `+`, `1` for `*`),
+        /// and a null for the others.
+        QValue prior;
+        if (glyph == "+" || glyph == "*")
+            prior = callBuiltin("__qprior", {scalar(makeLiteral(Field(static_cast<UInt64>(glyph == "*"))), 0), args[0]}, env, scope, offset);
+        else
+            prior = callBuiltin("prev", args, env, scope, offset);
         return apply_operand({args[0], prior});
     }
 
@@ -2034,9 +2061,22 @@ QValue QCompiler::applyDerived(const QFunction & function, QValues args, QEnviro
         ASTPtr initial;
         ASTPtr items;
         QValue seed_value;
+        /// A column as the seed, like `{x+y}/[x;1 2]` in a q-sql template, makes a fold for each row: the result is
+        /// a column. An aggregate list is then the same for the rows of its group.
+        bool column_seed = false;
+        bool windowed = false;
         if (args.size() == 2)
         {
             seed_value = toScalar(args[0], offset);
+            column_seed = seed_value.kind == QValueKind::Column;
+            if (column_seed && list.aggregated)
+            {
+                QValue broadcast_list = broadcast(list, scope);
+                list.ast = broadcast_list.ast;
+                list.aggregated = false;
+                windowed = true;
+            }
+            windowed |= column_seed && seed_value.windowed;
             initial = seed_value.ast;
             items = list.ast;
         }
@@ -2077,7 +2117,22 @@ QValue QCompiler::applyDerived(const QFunction & function, QValues args, QEnviro
         const bool aggregated = list.aggregated || seed_value.aggregated;
 
         QValue acc = seed_value;
+        acc.kind = QValueKind::Scalar;
         acc.aggregated = false;
+        acc.windowed = false;
+        /// The result of the fold for a column seed is a column, and an atom or a list otherwise.
+        auto finish = [&](QValue result)
+        {
+            if (column_seed)
+            {
+                result.kind = QValueKind::Column;
+                result.windowed = windowed;
+                result.aggregated = false;
+            }
+            else
+                result.aggregated = aggregated;
+            return result;
+        };
         if (over)
         {
             acc.ast = makeIdentifier(accumulator);
@@ -2086,9 +2141,8 @@ QValue QCompiler::applyDerived(const QFunction & function, QValues args, QEnviro
             if (step.depth == 0)
                 step.ast = widened(step.ast);
             QValue result = scalar(makeASTFunction("arrayFold", makeLambda({accumulator, item}, step.ast), items, initial), step.depth);
-            result.aggregated = aggregated;
             result.qtype = step.qtype;
-            return result;
+            return finish(std::move(result));
         }
 
         acc.ast = makeASTFunction("arrayElement", makeIdentifier(accumulator), makeLiteral(Field(static_cast<Int64>(-1))));
@@ -2105,9 +2159,8 @@ QValue QCompiler::applyDerived(const QFunction & function, QValues args, QEnviro
             /// has as many items as the list.
             result_ast = makeASTFunction("arraySlice", result_ast, makeLiteral(Field(static_cast<UInt64>(1))), makeASTFunction("length", list.ast));
         QValue result = scalar(result_ast, step.depth + 1);
-        result.aggregated = aggregated;
         result.qtype = step.qtype;
-        return result;
+        return finish(std::move(result));
     }
 
     throwQError(ErrorCodes::NOT_IMPLEMENTED, offset, fmt::format("The adverb '{}' is not supported", adverb));
@@ -2151,6 +2204,52 @@ ASTPtr buildSource(const QTable & source, const QScope & scope, const std::vecto
         table_expression = makeSubqueryTableExpression(pre.build());
     }
     return table_expression;
+}
+
+/// Whether an expression of a q-sql template refers to the virtual column `i`. A nested template has its own `i`,
+/// and a lambda with a parameter `i` hides it. A lambda in a variable is not seen here.
+bool usesRowIndex(const QNodePtr & node)
+{
+    checkStackSize();
+    if (!node)
+        return false;
+    switch (node->kind)
+    {
+        case QNodeKind::Name:
+            return node->name == "i";
+        case QNodeKind::SQL:
+            return false;
+        case QNodeKind::Lambda:
+            if (std::find(node->params.begin(), node->params.end(), "i") != node->params.end())
+                return false;
+            break;
+        default:
+            break;
+    }
+    for (const auto & child : node->children)
+        if (usesRowIndex(child))
+            return true;
+    for (const auto & column : node->key_columns)
+        if (usesRowIndex(column.expression))
+            return true;
+    for (const auto & column : node->columns)
+        if (usesRowIndex(column.expression))
+            return true;
+    return false;
+}
+
+bool usesRowIndex(const QSQLTemplate & sql)
+{
+    for (const auto & constraint : sql.where)
+        if (usesRowIndex(constraint))
+            return true;
+    for (const auto & phrase : sql.by)
+        if (usesRowIndex(phrase.expression))
+            return true;
+    for (const auto & phrase : sql.columns)
+        if (usesRowIndex(phrase.expression))
+            return true;
+    return false;
 }
 
 bool hasWindow(const ASTPtr & ast)
@@ -2317,8 +2416,33 @@ QValue QCompiler::compileExec(const QSQLTemplate & sql, const QTable & source, Q
     return result;
 }
 
-QValue QCompiler::compileSelect(const QSQLTemplate & sql, const QTable & source, QEnvironment & env, bool * single_atom)
+QValue QCompiler::compileSelect(const QSQLTemplate & sql, const QTable & table, QEnvironment & env, bool * single_atom)
 {
+    /// The virtual column `i` is the index of the row in the table being queried, not among the rows that the where
+    /// phrase (or `select[n; >c]`) leaves. So the rows are numbered before that, by a column `i` that is not shown in
+    /// the result. Without a filter, the number of the row (`__qrow`) is the same.
+    QTable source = table;
+    bool row_index_added = false;
+    if ((!sql.where.empty() || sql.limit || !sql.order_column.empty()) && !table.columns.contains("i") && usesRowIndex(sql))
+    {
+        QSelectBuilder numbered;
+        numbered.from = table.table_expression;
+        for (const auto & column : table.columns)
+            numbered.select.push_back(makeIdentifier(column.name));
+        /// A window function, not `rowNumberInAllBlocks`: a filter is not moved below it, and the rows are numbered
+        /// before the where phrase removes any of them.
+        auto number = makeASTFunction("row_number");
+        auto definition = make_intrusive<ASTWindowDefinition>();
+        number->setIsWindowFunction(true);
+        number->window_definition = definition;
+        number->children.push_back(definition);
+        numbered.select.push_back(withAlias(makeASTFunction("toUInt64", makeASTFunction("minus", number, makeLiteral(Field(static_cast<UInt64>(1))))), "i"));
+        QTypes qtypes = table.qtypes;
+        qtypes["i"] = QType::Long;
+        source = *makeTable(numbered.build(), table.keys, qtypes).table;
+        row_index_added = true;
+    }
+
     QTable filtered = applyWhere(source, sql.where, env);
 
     /// `select[n; >c]`: the order and the limit apply to the rows that the where phrase leaves, before the by and select
@@ -2388,6 +2512,8 @@ QValue QCompiler::compileSelect(const QSQLTemplate & sql, const QTable & source,
         for (const auto & column : filtered.columns)
         {
             if (grouped && keys_set.contains(column.name))
+                continue;
+            if (row_index_added && column.name == "i")
                 continue;
             names.push_back(column.name);
             QValue value = columnValue(column, filtered.qtypes);

@@ -763,9 +763,11 @@ private:
             if (token.type == QTokenType::Name && (peek(1).type == QTokenType::Colon || peek(1).type == QTokenType::DoubleColon)
                 && !isSQLKeyword(token.text))
             {
+                bool global = peek(1).type == QTokenType::DoubleColon;
                 pos += 2;
                 auto node = makeNode(QNodeKind::Assign, token.offset);
                 node->name = String(token.text);
+                node->global = global;
                 QNodePtr value = parseExpression(stop);
                 if (!value)
                     throw Exception(ErrorCodes::SYNTAX_ERROR, "Missing the value of the assignment to '{}' in the q program", token.text);

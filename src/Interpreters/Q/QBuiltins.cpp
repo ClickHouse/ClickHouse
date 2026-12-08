@@ -37,6 +37,7 @@ namespace Setting
 
 namespace ErrorCodes
 {
+    extern const int LOGICAL_ERROR;
     extern const int NOT_IMPLEMENTED;
     extern const int BAD_ARGUMENTS;
     extern const int TYPE_MISMATCH;
@@ -394,16 +395,21 @@ ASTPtr extremumIdentity(const QValue & value, bool minimum)
     }
 }
 
-/// `min` and `max`: the nulls are skipped, and nothing but nulls gives the identity of the function.
+/// `min` and `max`: the nulls are skipped, and nothing (an empty list, or nothing but nulls) gives the identity of the
+/// function. ClickHouse `min` of nothing is the default of the type (zero) for a type that is not nullable, so the
+/// `OrNull` combinator makes it a `NULL` that is replaced with the identity.
 QValue extremum(Call & call, bool minimum)
 {
     call.expectArgs(1);
     const QValue & arg = call.arg(0);
     bool folded = arg.kind == QValueKind::Column || (arg.kind == QValueKind::Scalar && arg.depth > 0);
-    QValue result = simpleAggregate(call, minimum ? "min" : "max");
-    if (folded && result.depth == 0)
-        if (ASTPtr identity = extremumIdentity(arg, minimum))
-            result.ast = fn("ifNull", result.ast, std::move(identity));
+    String function = minimum ? "min" : "max";
+    ASTPtr identity = folded ? extremumIdentity(arg, minimum) : nullptr;
+    if (!identity)
+        return simpleAggregate(call, function);
+    QValue result = simpleAggregate(call, function + "OrNull");
+    if (result.depth == 0)
+        result.ast = fn("ifNull", result.ast, std::move(identity));
     return result;
 }
 
@@ -748,6 +754,27 @@ ASTPtr temporalToNumber(ASTPtr value, QType type, const Call & call)
     }
 }
 
+/// A conversion of a value to a type (one of `castTypeName`), with the nulls kept: a null of q is a null of every type,
+/// and `CAST` would throw `CANNOT_INSERT_NULL_IN_ORDINARY_COLUMN` with the default `cast_keep_nullable = 0`. The
+/// conversion functions (`toInt32`) convert as `CAST` does, and keep a nullable type nullable.
+ASTPtr castKeepingNulls(ASTPtr value, const String & target)
+{
+    auto scaled = [&](const char * function, UInt64 scale) { return fn(function, std::move(value), lit(Field(scale))); };
+    if (target == "DateTime64(9)")
+        return scaled("toDateTime64", 9);
+    if (target == "DateTime64(3)")
+        return scaled("toDateTime64", 3);
+    if (target == "Time64(9)")
+        return scaled("toTime64", 9);
+    if (target == "Time64(3)")
+        return scaled("toTime64", 3);
+    static const std::unordered_set<String> plain = {
+        "Bool", "UUID", "UInt8", "Int16", "Int32", "Int64", "Float32", "Float64", "String", "Date32", "Time"};
+    if (!plain.contains(target))
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected type {} of a cast in the q dialect", target);
+    return fn("to" + target, std::move(value));
+}
+
 QValue castValue(Call & call, const String & type_name, QValue value)
 {
     /// The name of a temporal type (`` `date$x ``) is an accessor of a temporal value (the date of a timestamp), and it is
@@ -824,7 +851,7 @@ QValue castValue(Call & call, const String & type_name, QValue value)
 
     std::function<ASTPtr(ASTPtr)> convert;
     if (from_number && to_integer)
-        convert = [&](ASTPtr x) { return fn("CAST", fn("round", std::move(x)), lit(Field(target))); };
+        convert = [&](ASTPtr x) { return castKeepingNulls(fn("round", std::move(x)), target); };
     else if (from_number && to_temporal)
         convert = [&](ASTPtr x) { return numberToTemporal(std::move(x), *target_type, call); };
     else if (from_temporal && to_number)
@@ -833,10 +860,10 @@ QValue castValue(Call & call, const String & type_name, QValue value)
             ASTPtr count = temporalToNumber(std::move(x), *source_type, call);
             if (to_integer)
                 count = fn("round", std::move(count));
-            return fn("CAST", std::move(count), lit(Field(target)));
+            return castKeepingNulls(std::move(count), target);
         };
     else
-        convert = [&](ASTPtr x) { return fn("CAST", std::move(x), lit(Field(target))); };
+        convert = [&](ASTPtr x) { return castKeepingNulls(std::move(x), target); };
 
     QValue result = call.compiler.atomic(call.name, {value}, [&](const ASTs & asts) { return convert(asts[0]); }, call.scope);
     result.is_string = false;
@@ -1010,8 +1037,9 @@ QValue unionJoin(Call & call, const QTable & left, const QTable & right, bool fi
     second.from = right.table_expression;
     for (const auto & name : names)
     {
-        first.select.push_back(hasColumn(left, name) ? ident(name) : withAlias(lit(Field()), name));
-        second.select.push_back(hasColumn(right, name) ? ident(name) : withAlias(lit(Field()), name));
+        /// The null of an absent column is the null of its type in the other table: `''` for a symbol column.
+        first.select.push_back(hasColumn(left, name) ? ident(name) : withAlias(nullOfColumn(right, name), name));
+        second.select.push_back(hasColumn(right, name) ? ident(name) : withAlias(nullOfColumn(left, name), name));
     }
     QSelectBuilder outer;
     outer.from = makeSubqueryTableExpression(unionAll({first.build(), second.build()}));
@@ -2422,9 +2450,11 @@ const std::unordered_map<String, Handler> & handlers()
             QValue values = c.scalarArg(1);
             /// A null in either argument excludes the whole pair. The product of such a pair is a null, and the sum skips it.
             /// The sum of the weights has to skip the same pairs, so a weight is replaced with a null where the value is one.
-            QValue product = c.compiler.atomic(c.name, {weights, values}, [](const ASTs & asts) { return fn("multiply", asts[0], asts[1]); }, c.scope);
+            /// The result is a float, and so are the products and the sums: the products of integers can overflow.
+            QValue product = c.compiler.atomic(c.name, {weights, values},
+                [](const ASTs & asts) { return fn("multiply", fn("toFloat64", asts[0]), fn("toFloat64", asts[1])); }, c.scope);
             QValue paired_weights = c.compiler.atomic(c.name, {weights, values},
-                [](const ASTs & asts) { return fn("if", fn("isNull", asts[1]), lit(Field()), asts[0]); }, c.scope);
+                [](const ASTs & asts) { return fn("if", fn("isNull", asts[1]), lit(Field()), fn("toFloat64", asts[0])); }, c.scope);
             QValues numerator_args{product};
             Call numerator_call{c.compiler, c.name, numerator_args, c.env, c.scope, c.offset};
             QValue numerator = simpleAggregate(numerator_call, "sum");
@@ -2701,6 +2731,19 @@ const std::unordered_map<String, Handler> & handlers()
                 {
                     return mapWithIndex(c.compiler, list,
                         [&](ASTPtr item, ASTPtr index) { return fn("minus", item, previousItem(list, index, zero())); });
+                });
+        };
+        /// `__qprior[first; x]`: the predecessors of the items of `x`, with `first` (an atom) as the predecessor of the first
+        /// item: the right argument of each-prior (`f':`) for an operator with a known identity, such as `+':` and `*':`.
+        /// Not a name of q.
+        h["__qprior"] = [predecessor](Call & c)
+        {
+            c.expectArgs(2);
+            ASTPtr first = c.scalarArg(0).ast;
+            return uniform(c, [&](ASTPtr column) { return predecessor(c, column, first); },
+                [&](ASTPtr list)
+                {
+                    return mapWithIndex(c.compiler, list, [&](ASTPtr, ASTPtr index) { return previousItem(list, index, first); });
                 });
         };
         h["ratios"] = [predecessor](Call & c)

@@ -145,6 +145,8 @@ struct QNode
     bool infix = false;
     /// Apply: whether the application is written by juxtaposition, as `f x`.
     bool juxtaposition = false;
+    /// Assign: whether it is `name::value`, which assigns a global variable inside of a function.
+    bool global = false;
 
     /// Lambda: the parameters, and the source text.
     std::vector<String> params;

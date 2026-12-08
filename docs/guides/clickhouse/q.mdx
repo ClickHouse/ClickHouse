@@ -94,7 +94,7 @@ A cast with `$` converts like q: a number is rounded when it becomes an integer 
 a number that becomes a temporal value counts the units of the type since 2000.01.01: `"p"$42` is 42
 nanoseconds after 2000.01.01, `"d"$42` is 42 days, `"t"$42` is 42 milliseconds, `"u"$42` is 42 minutes.
 The cast of a temporal value to a number is the reverse, and the name of a type (`` `date$42 ``) casts a number like
-its letter does. The arithmetic of a temporal value and a number counts the same units: `2024.01m+1` is the next
+its letter does. A null stays a null: `` `int$1 0N 2 `` is `1 0N 2` with any value of the setting `cast_keep_nullable`. The arithmetic of a temporal value and a number counts the same units: `2024.01m+1` is the next
 month, and a timestamp plus one is the next nanosecond.
 
 A month and a minute have no types of their own in ClickHouse: a month is the `Date32` of its first day, and a minute
@@ -107,7 +107,9 @@ digits it is a timestamp.
 
 - A ClickHouse table has no intrinsic row order: uniform functions (`sums`, `prev`, ...), `first`, `last`, and the
   virtual column `i` use the order in which the rows are read. Sort explicitly (`` `time xasc t ``) or use a
-  single thread to make it deterministic for `MergeTree` tables.
+  single thread to make it deterministic for `MergeTree` tables. As in q, `i` is the index of the row in the table
+  being queried, so the rows that the where phrase removes still count: `select i from t where x>10` returns
+  the indices of the matching rows in `t`.
 - Strings are atoms of type `String`, not lists of chars. `count`, `reverse`, `first`, `#`, `_`, and `,` work on them as on
   strings, but atomic functions (`=`, `<`) compare whole strings.
 - `n#x` repeats the items of a list or a string when it takes more of them than there are, as in q (`-5#1 2` is
