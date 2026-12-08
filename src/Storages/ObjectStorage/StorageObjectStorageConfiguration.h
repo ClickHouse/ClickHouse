@@ -448,8 +448,7 @@ public:
     /// the inferred `format` or `structure` stored over a `NOT OVERRIDABLE` `'auto'` of the named collection is then accepted.
     bool is_replayed_definition = false;
 
-    /// Set by the storage for a new table definition (see `isNewTableDefinition`): the values evaluated from the engine arguments
-    /// are stored in them.
+    /// Set for a new table definition (`isNewTableDefinition`): evaluated values are written back to the engine arguments.
     bool is_new_table_definition = false;
 
     /// Set by `initialize` when the arguments come from a named collection.
