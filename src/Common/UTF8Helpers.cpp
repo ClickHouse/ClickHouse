@@ -193,7 +193,6 @@ size_t computeWidthImpl(const UInt8 * data, size_t size, size_t prefix, size_t l
 {
     UTF8Decoder decoder;
     CodePointWidthCache width_cache;
-    bool is_escape_sequence = false;
     size_t width = 0;
     size_t rollback = 0;
     for (size_t i = 0; i < size; ++i)
@@ -203,7 +202,7 @@ size_t computeWidthImpl(const UInt8 * data, size_t size, size_t prefix, size_t l
         {
             /// At a byte that is not printable ASCII, e.g. every byte of a multi-byte character, the blocks
             /// cannot skip anything, and the mask is expensive to build on ARM, which has no `movemask`.
-            if (!is_escape_sequence && isPrintableASCII(data[i]))
+            if (isPrintableASCII(data[i]))
             {
                 /// Advance by whole blocks until one has a byte to stop at, so that the next load does not
                 /// wait for the position of that byte.
@@ -233,20 +232,7 @@ size_t computeWidthImpl(const UInt8 * data, size_t size, size_t prefix, size_t l
 
         while (i < size && isPrintableASCII(data[i]))
         {
-            bool ignore_width = is_escape_sequence && (isCSIParameterByte(data[i]) || isCSIIntermediateByte(data[i]));
-
-            if (ignore_width || (data[i] == '[' && is_escape_sequence))
-            {
-                /// don't count the width
-            }
-            else if (is_escape_sequence && isCSIFinalByte(data[i]))
-            {
-                is_escape_sequence = false;
-            }
-            else
-            {
-                ++width;
-            }
+            ++width;
             ++i;
         }
 
@@ -273,10 +259,11 @@ size_t computeWidthImpl(const UInt8 * data, size_t size, size_t prefix, size_t l
                 {
                     // TODO: multiline support for '\n'
 
-                    // special treatment for '\t' and for ESC
+                    // special treatment for '\t' and for an SGR sequence
                     size_t next_width = width;
-                    if (decoder.codepoint == '\x1b')
-                        is_escape_sequence = true;
+                    size_t sgr_size = 0;
+                    if (decoder.codepoint == '\x1b' && matchSGRSequence(data + i, size - i, sgr_size) == SGRSequence::Complete)
+                        i += sgr_size - 1;
                     else if (decoder.codepoint == '\t')
                         next_width += 8 - (prefix + width) % 8;
                     else
@@ -300,6 +287,29 @@ size_t computeWidthImpl(const UInt8 * data, size_t size, size_t prefix, size_t l
     return (mode == BytesBeforeLimit) ? size : width;
 }
 
+}
+
+SGRSequence matchSGRSequence(const UInt8 * data, size_t size, size_t & sequence_size) noexcept
+{
+    if (size == 0 || data[0] != '\x1b')
+        return SGRSequence::None;
+    if (size == 1)
+        return SGRSequence::Incomplete;
+    if (data[1] != '[')
+        return SGRSequence::None;
+
+    const size_t checked_size = std::min(size, max_sgr_sequence_size);
+    for (size_t i = 2; i < checked_size; ++i)
+    {
+        if (data[i] == 'm')
+        {
+            sequence_size = i + 1;
+            return SGRSequence::Complete;
+        }
+        if (!isNumericASCII(data[i]) && data[i] != ';' && data[i] != ':')
+            return SGRSequence::None;
+    }
+    return size < max_sgr_sequence_size ? SGRSequence::Incomplete : SGRSequence::None;
 }
 
 size_t computeWidth(const UInt8 * data, size_t size, size_t prefix) noexcept

@@ -2,6 +2,7 @@
 
 #include <IO/WriteHelpers.h>
 #include <IO/WriteBufferFromString.h>
+#include <IO/WriteBufferSanitizingTerminalOutput.h>
 #include <Processors/Formats/Impl/VerticalRowOutputFormat.h>
 #include <Formats/FormatFactory.h>
 #include <Formats/PrettyFormatHelpers.h>
@@ -121,7 +122,15 @@ void VerticalRowOutputFormat::writeValue(const IColumn & column, const ISerializ
     else if (is_json[field_number])
     {
         constexpr size_t indent = 0;
-        serialization.serializeTextJSONPretty(column, row_num, out, format_settings, indent);
+        if (format_settings.pretty.display_control_characters)
+        {
+            /// JSON escapes the C0 controls, but not the C1 controls and the bytes that are not UTF-8.
+            WriteBufferSanitizingTerminalOutput buf(out, /*keep_sgr=*/ true, /*flush_out=*/ false);
+            serialization.serializeTextJSONPretty(column, row_num, buf, format_settings, indent);
+            buf.finalize();
+        }
+        else
+            serialization.serializeTextJSONPretty(column, row_num, out, format_settings, indent);
     }
     /// Highlighting inspects the whole serialized value, so it has to be materialized first.
     /// This only happens in interactive (color) mode, where values are display-sized.
@@ -160,7 +169,7 @@ void VerticalRowOutputFormat::writeValue(const IColumn & column, const ISerializ
     {
         /// Make non-printable control characters visible instead of being silently swallowed.
         /// Stream through a decorator so large values are not fully buffered in memory.
-        WriteBufferReplacingControlCharacters buf(out);
+        WriteBufferSanitizingTerminalOutput buf(out, /*keep_sgr=*/ true, /*flush_out=*/ false);
         serialization.serializeText(column, row_num, buf, format_settings);
         buf.finalize();
     }
@@ -320,7 +329,12 @@ x: 1
 y: ᴺᵁᴸᴸ
 ```
 
-By default, non-printable control characters (C0 controls `0x00`–`0x1F` and `DEL` `0x7F`) in values and in column names are displayed as the corresponding Unicode "Control Pictures" (`U+2400`–`U+2421`), so they stay visible instead of being silently swallowed by the terminal. For example, a NUL is shown as `␀`:
+By default, the control characters in values and in column names are shown as visible symbols, so that the terminal neither swallows them nor interprets them:
+
+- The C0 controls `0x00`-`0x1F` and `DEL` `0x7F` are shown as the corresponding Unicode "Control Pictures" (`U+2400`-`U+2421`).
+- The C1 controls (`U+0080`-`U+009F`) and the bytes that are not valid UTF-8 are shown as `U+FFFD` (`�`).
+
+For example, a NUL is shown as `␀`:
 
 ```sql
 SELECT 'string with a NUL \0 character' AS test FORMAT Vertical
@@ -332,7 +346,13 @@ Row 1:
 test: string with a NUL ␀ character
 ```
 
-`TAB`, the line feed and `ESC` are exceptions: they are always printed as is, because a terminal interprets them rather than swallowing them - a tab advances to the next tab stop, a line feed breaks the line, and an ANSI escape sequence is what lets the data carry a visualization. A column name is the exception to that exception: it is rendered on a single line, so a line feed in a name is replaced like any other control character.
+There are three exceptions:
+
+- `TAB` is printed as is. It advances to the next tab stop.
+- A line feed in a value is printed as is and breaks the line. A line feed in a column name is replaced, because a name is rendered on a single line.
+- A complete SGR sequence (`ESC [`, then digits, `;` or `:`, then `m`) is printed as is. It only sets the colors and the style of the text, which is what lets the data carry a visualization. Any other `ESC` is shown as `␛`, and the bytes after it are printed as text.
+
+Since version 26.12, `ESC` (except in an SGR sequence), the C1 controls and the bytes that are not valid UTF-8 are replaced as well. Before, they were printed as is.
 
 To print control characters verbatim instead, disable [`output_format_pretty_display_control_characters`](/reference/settings/formats#output_format_pretty_display_control_characters):
 
