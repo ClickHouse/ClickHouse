@@ -833,23 +833,19 @@ std::shared_ptr<CompiledRegexpBitstreamHolder> compileBitstreamMatcher(const Bit
     auto jit = getRegexpJITInstancePtr();
     auto compiled_module = jit->compileModule([&](llvm::Module & module) { emitRegexpBitstreamFunction(module, program); });
 
-    auto it = compiled_module.function_name_to_symbol.find("regexp_bitstream");
-    if (it == compiled_module.function_name_to_symbol.end())
-    {
-        jit->deleteCompiledModule(compiled_module);
-        throw Exception(ErrorCodes::CANNOT_COMPILE_CODE, "Compiled regexp module has no `regexp_bitstream` symbol");
-    }
-
-    auto func = reinterpret_cast<JITRegexpBitstreamFunc>(it->second);
-    /// See `compileMatcher`.
-    CHJIT * jit_ptr = jit.get();
+    /// Until the holder owns the module, delete it on an exception. `jit` is copied, not moved: the instance can be reset meanwhile.
     try
     {
-        return std::make_shared<CompiledRegexpBitstreamHolder>(compiled_module, std::move(jit), func, program, std::move(required_substring));
+        auto it = compiled_module.function_name_to_symbol.find("regexp_bitstream");
+        if (it == compiled_module.function_name_to_symbol.end())
+            throw Exception(ErrorCodes::CANNOT_COMPILE_CODE, "Compiled regexp module has no `regexp_bitstream` symbol");
+
+        auto func = reinterpret_cast<JITRegexpBitstreamFunc>(it->second);
+        return std::make_shared<CompiledRegexpBitstreamHolder>(compiled_module, jit, func, program, std::move(required_substring));
     }
     catch (...)
     {
-        jit_ptr->deleteCompiledModule(compiled_module);
+        jit->deleteCompiledModule(compiled_module);
         throw;
     }
 }
