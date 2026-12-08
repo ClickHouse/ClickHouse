@@ -51,7 +51,7 @@ using NumericElementTypes = TypesOf<
     UInt8, UInt16, UInt32, UInt64, UInt128, UInt256,
     Int8, Int16, Int32, Int64, Int128, Int256,
     Float32, Float64,
-    Decimal32, Decimal64, Decimal128, Decimal256, DateTime64>;
+    Decimal32, Decimal64, Decimal128, Decimal256, Decimal512, DateTime64>;
 
 /// Every type that `getReturnTypeImpl` accepts for the weights.
 using WeightTypes = TypesOf<
@@ -528,6 +528,14 @@ public:
                 throw Exception(
                     ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
                     "Argument {} of function {} must be a numeric array. Found {} instead.",
+                    toString(index + 1),
+                    getName(),
+                    nested_type->getName());
+            /// There is no kernel for the weights of 512 bits, see `WeightTypes`.
+            if (WhichDataType(nested_type).isInt512() || WhichDataType(nested_type).isUInt512())
+                throw Exception(
+                    ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
+                    "Argument {} of function {} must not be an array of 512-bit integers. Found {}.",
                     toString(index + 1),
                     getName(),
                     nested_type->getName());
