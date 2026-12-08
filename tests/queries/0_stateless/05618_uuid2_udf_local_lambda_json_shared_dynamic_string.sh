@@ -36,13 +36,13 @@ DROP FUNCTION $g;
 
 $CLICKHOUSE_CLIENT "
 SELECT toJSONString(j), dynamicType(j.u)
-FROM format(RowBinary, 'j JSON(max_dynamic_paths=0)', unhex('0101753800000000000000000000000000000001'));
+FROM format(RowBinary, 'j JSON(max_dynamic_paths=0)', unhex('0101753B00000000000000000000000000000001'));
 
 SELECT toJSONString(groupArrayInsertAt(j, toUInt64(0)))
-FROM format(RowBinary, 'j JSON(max_dynamic_paths=0)', unhex('0101753800000000000000000000000000000001'));
+FROM format(RowBinary, 'j JSON(max_dynamic_paths=0)', unhex('0101753B00000000000000000000000000000001'));
 
 SELECT toJSONString(groupArrayInsertAt(j::Dynamic, toUInt64(0)))
-FROM format(RowBinary, 'j JSON(max_dynamic_paths=0)', unhex('0101753800000000000000000000000000000001'));
+FROM format(RowBinary, 'j JSON(max_dynamic_paths=0)', unhex('0101753B00000000000000000000000000000001'));
 "
 
 $CLICKHOUSE_CLIENT "
