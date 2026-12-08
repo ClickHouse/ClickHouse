@@ -5,44 +5,54 @@
 #include <DataTypes/DataTypesNumber.h>
 #include <Functions/GatherUtils/Sources.h>
 #include <Functions/GatherUtils/Sinks.h>
-#include <Interpreters/CancellationBudget.h>
 
 namespace DB
 {
 
 namespace ErrorCodes
 {
+    extern const int ILLEGAL_TYPE_OF_ARGUMENT;
     extern const int ILLEGAL_COLUMN;
 }
 
 using namespace GatherUtils;
 
 template <typename Name, typename Impl>
-class HasSubsequenceImpl final : public IFunction
+class HasSubsequenceImpl : public IFunction
 {
 public:
     static constexpr auto name = Name::name;
 
     static FunctionPtr create(ContextPtr) { return std::make_shared<HasSubsequenceImpl>(); }
 
-    [[nodiscard]] String getName() const override { return name; }
+    String getName() const override { return name; }
 
-    [[nodiscard]] bool isVariadic() const override { return false; }
+    bool isVariadic() const override { return false; }
 
-    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
+    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
-    [[nodiscard]] size_t getNumberOfArguments() const override { return 2; }
+    size_t getNumberOfArguments() const override { return 2; }
 
-    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return false; }
+    bool useDefaultImplementationForConstants() const override { return false; }
 
-    [[nodiscard]] ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return {};}
+    ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return {};}
 
-    [[nodiscard]] String getSignatureString() const override
+    DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
     {
-        return "(String, String) -> UInt8";
+        if (!isString(arguments[0]))
+            throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
+                "Illegal type {} of argument of function {}",
+                arguments[0]->getName(), getName());
+
+        if (!isString(arguments[1]))
+            throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
+                "Illegal type {} of argument of function {}",
+                arguments[1]->getName(), getName());
+
+        return std::make_shared<DataTypeNumber<UInt8>>();
     }
 
-    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & /*result_type*/, size_t input_rows_count) const override
+    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & /*result_type*/, size_t input_rows_count) const override
     {
         const ColumnPtr & column_haystack = arguments[0].column;
         const ColumnPtr & column_needle = arguments[1].column;
@@ -83,39 +93,32 @@ private:
         SourceNeedle && needles,
         PaddedPODArray<UInt8> & res_data) const
     {
-        const std::function<void()> check_cancellation = makeCancellationCheck(name);
-        CancellationBudget budget(check_cancellation);
-
         while (!haystacks.isEnd())
         {
             auto haystack_slice = haystacks.getWhole();
             auto needle_slice = needles.getWhole();
             size_t row_num = haystacks.rowNum();
 
-            size_t scanned = 0;
             if constexpr (!Impl::is_utf8)
-                res_data[row_num] = hasSubsequence(haystack_slice.data, haystack_slice.size, needle_slice.data, needle_slice.size, scanned);
+                res_data[row_num] = hasSubsequence(haystack_slice.data, haystack_slice.size, needle_slice.data, needle_slice.size);
             else
-                res_data[row_num] = hasSubsequenceUTF8(haystack_slice.data, haystack_slice.size, needle_slice.data, needle_slice.size, scanned);
-            budget.charge(scanned);
+                res_data[row_num] = hasSubsequenceUTF8(haystack_slice.data, haystack_slice.size, needle_slice.data, needle_slice.size);
 
             haystacks.next();
             needles.next();
         }
     }
 
-    static UInt8 hasSubsequence(const UInt8 * haystack, size_t haystack_size, const UInt8 * needle, size_t needle_size, size_t & scanned)
+    static UInt8 hasSubsequence(const UInt8 * haystack, size_t haystack_size, const UInt8 * needle, size_t needle_size)
     {
-        size_t i = 0;
         size_t j = 0;
-        for (; (i < haystack_size) && (j < needle_size); i++)
+        for (size_t i = 0; (i < haystack_size) && (j < needle_size); i++)
             if (Impl::toLowerIfNeed(needle[j]) == Impl::toLowerIfNeed(haystack[i]))
                 ++j;
-        scanned = i;
         return j == needle_size;
     }
 
-    static UInt8 hasSubsequenceUTF8(const UInt8 * haystack, size_t haystack_size, const UInt8 * needle, size_t needle_size, size_t & scanned)
+    static UInt8 hasSubsequenceUTF8(const UInt8 * haystack, size_t haystack_size, const UInt8 * needle, size_t needle_size)
     {
         const auto * haystack_pos = haystack;
         const auto * needle_pos = needle;
@@ -146,7 +149,6 @@ private:
                 break;
             haystack_code_point = UTF8::convertUTF8ToCodePoint(reinterpret_cast<const char *>(haystack_pos), haystack_end - haystack_pos);
         }
-        scanned = static_cast<size_t>(haystack_pos - haystack);
         return needle_pos == needle_end;
     }
 };

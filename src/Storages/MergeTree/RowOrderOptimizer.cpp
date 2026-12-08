@@ -81,7 +81,7 @@ std::vector<size_t> getOtherColumnIndexes(const Block & block, const SortDescrip
 ///          --------
 ///          2      1     a     3
 ///          ----------------------
-EqualRanges getEqualRanges(const Block & block, const SortDescription & sort_description, IColumn::PermutationView permutation)
+EqualRanges getEqualRanges(const Block & block, const SortDescription & sort_description, const IColumn::Permutation & permutation)
 {
     EqualRanges ranges;
     const size_t rows = block.rows();
@@ -106,7 +106,7 @@ EqualRanges getEqualRanges(const Block & block, const SortDescription & sort_des
 std::vector<size_t> getCardinalitiesInPermutedRange(
     const Block & block,
     const std::vector<size_t> & other_column_indexes,
-    IColumn::PermutationView permutation,
+    const IColumn::Permutation & permutation,
     const EqualRange & equal_range)
 {
     std::vector<size_t> cardinalities(other_column_indexes.size());
@@ -134,7 +134,7 @@ void updatePermutationInEqualRange(
     auto cmp = [&](size_t lhs, size_t rhs) -> bool { return cardinalities[lhs] < cardinalities[rhs]; };
     stable_sort(column_order.begin(), column_order.end(), cmp);
 
-    EqualRanges ranges = {equal_range};
+    std::vector<EqualRange> ranges = {equal_range};
     LOG_TEST(log, "equal_range: .from: {}, .to: {}", equal_range.from, equal_range.to);
     for (size_t i : column_order)
     {

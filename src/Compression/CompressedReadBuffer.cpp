@@ -5,8 +5,8 @@ namespace DB
 
 bool CompressedReadBuffer::nextImpl()
 {
-    size_t size_decompressed = 0;
-    size_t size_compressed_without_checksum = 0;
+    size_t size_decompressed;
+    size_t size_compressed_without_checksum;
     size_compressed = readCompressedData(size_decompressed, size_compressed_without_checksum, false);
     if (!size_compressed)
         return false;
@@ -14,10 +14,10 @@ bool CompressedReadBuffer::nextImpl()
     auto additional_size_at_the_end_of_buffer = codec->getAdditionalSizeAtTheEndOfBuffer();
 
     /// This is for clang static analyzer.
-    chassert(size_decompressed + additional_size_at_the_end_of_buffer > 0);
+    assert(size_decompressed + additional_size_at_the_end_of_buffer > 0);
 
     memory.resize(size_decompressed + additional_size_at_the_end_of_buffer);
-    working_buffer = WorkingBuffer::fromPaddedStorage(memory, 0, size_decompressed);
+    working_buffer = Buffer(memory.data(), &memory[size_decompressed]);
 
     decompress(working_buffer, size_decompressed, size_compressed_without_checksum);
 
@@ -35,20 +35,11 @@ size_t CompressedReadBuffer::readBig(char * to, size_t n)
     /// If you need to read more - we will, if possible, uncompress at once to `to`.
     while (bytes_read < n)
     {
-        size_t size_decompressed = 0;
-        size_t size_compressed_without_checksum = 0;
+        size_t size_decompressed;
+        size_t size_compressed_without_checksum;
 
-        bool read_to_destination = false;
-        if (!readCompressedData(
-                size_decompressed, size_compressed_without_checksum, false, to + bytes_read, n - bytes_read, &read_to_destination))
+        if (!readCompressedData(size_decompressed, size_compressed_without_checksum, false))
             return bytes_read;
-
-        if (read_to_destination)
-        {
-            bytes_read += size_decompressed;
-            bytes += size_decompressed;
-            continue;
-        }
 
         auto additional_size_at_the_end_of_buffer = codec->getAdditionalSizeAtTheEndOfBuffer();
 
@@ -64,10 +55,10 @@ size_t CompressedReadBuffer::readBig(char * to, size_t n)
             bytes += offset();
 
             /// This is for clang static analyzer.
-            chassert(size_decompressed + additional_size_at_the_end_of_buffer > 0);
+            assert(size_decompressed + additional_size_at_the_end_of_buffer > 0);
 
             memory.resize(size_decompressed + additional_size_at_the_end_of_buffer);
-            working_buffer = WorkingBuffer::fromPaddedStorage(memory, 0, size_decompressed);
+            working_buffer = Buffer(memory.data(), &memory[size_decompressed]);
 
             decompress(working_buffer, size_decompressed, size_compressed_without_checksum);
             pos = working_buffer.begin();
