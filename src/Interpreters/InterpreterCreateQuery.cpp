@@ -1748,8 +1748,8 @@ void InterpreterCreateQuery::validateTableStructure(const ASTCreateQuery & creat
     if (isFreshDefinition(mode) && !create.isView())
     {
         DataTypeValidationSettings validation_settings(settings);
-        /// A DDL worker pins version 0 on unversioned state type names.
-        if (getContext()->isDDLOrOnClusterInternal())
+        /// `ATTACH` and a DDL worker pin version 0 on unversioned state type names.
+        if (create.attach || getContext()->isDDLOrOnClusterInternal())
             validation_settings.allow_suspicious_aggregate_function_version_0 = true;
         for (const auto & name_and_type_pair : properties.columns.getAllPhysical())
         {

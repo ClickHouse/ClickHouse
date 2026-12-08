@@ -54,6 +54,7 @@ DETACH TABLE tr;
 ATTACH TABLE tr;
 -- A full `ATTACH` needs a `UUID` in an `Atomic` database, but not in a `Memory` one.
 CREATE DATABASE {CLICKHOUSE_DATABASE_1:Identifier} ENGINE = Memory;
+ATTACH TABLE {CLICKHOUSE_DATABASE_1:Identifier}.t_full (s AggregateFunction(sumMap, Array(UInt8), Array(UInt8))) ENGINE = Memory;
 ATTACH TABLE {CLICKHOUSE_DATABASE_1:Identifier}.tr_full (k UInt8, s AggregateFunction(0, sumMap, Array(UInt8), Array(UInt8))) AS redis('127.0.0.1:1', 'k', 'k UInt8, s AggregateFunction(0, sumMap, Array(UInt8), Array(UInt8))');
 DROP DATABASE {CLICKHOUSE_DATABASE_1:Identifier};
 RESTORE TABLE t_v0 AS t_v0_restored FROM Memory('b_05628') FORMAT Null;
