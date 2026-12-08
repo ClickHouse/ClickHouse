@@ -50,12 +50,16 @@ f	10014	0
 g	10014	0
 -- integers beyond 64 bits
 strings	10233	0
-precise_float_parsing = 1	443880	0
-precise_float_parsing = 0	443880	0
+precise_float_parsing = 1	554850	0
+precise_float_parsing = 0	554850	0
 date_time_input_format = basic	258930	0
 date_time_input_format = best_effort	258930	0
 date_time_input_format = best_effort_us	258930	0
 as UUID, IP address and Enum: calls, UUIDs, Enum names, mismatches	184950	106	10	0
+-- 512-bit numbers
+precise_float_parsing = 1	253980	0
+precise_float_parsing = 0	253980	0
+nested and root	9877	0
 -- stored values as their own type
 basic, saturate	33672	0
 best_effort, throw	33672	0

@@ -180,7 +180,7 @@ namespace
 
 /// A string of the `JSON` input that is a stored integer, see `ObjectColumnJSONParser::Element::getBigInteger`.
 template <typename JSONParser>
-bool getBigInteger(const typename JSONParser::Element & element, bool & negative, UInt256 & magnitude)
+bool getBigInteger(const typename JSONParser::Element & element, bool & negative, UInt512 & magnitude)
 {
     if constexpr (std::is_same_v<JSONParser, ObjectColumnJSONParser>)
         return element.getBigInteger(negative, magnitude);
@@ -222,7 +222,7 @@ template <typename JSONParser>
 bool rejectBigInteger(const typename JSONParser::Element & element, std::string_view type_name, String & error)
 {
     bool negative = false;
-    UInt256 magnitude = 0;
+    UInt512 magnitude = 0;
     if (!getBigInteger<JSONParser>(element, negative, magnitude))
         return false;
     error = fmt::format("cannot read {} value from an integer beyond 64 bits", type_name);
@@ -230,11 +230,11 @@ bool rejectBigInteger(const typename JSONParser::Element & element, std::string_
 }
 
 /// The digits of an integer are a `UUID` text only when there are 32 of them, which are its hexadecimal digits.
-bool bigIntegerToUUID(bool negative, const UInt256 & magnitude, UUID & uuid)
+bool bigIntegerToUUID(bool negative, const UInt512 & magnitude, UUID & uuid)
 {
     static constexpr UInt64 ten_to_16 = 10'000'000'000'000'000ULL;
-    static const UInt256 ten_to_31 = UInt256(ten_to_16) * (ten_to_16 / 10);
-    static const UInt256 ten_to_32 = UInt256(ten_to_16) * ten_to_16;
+    static const UInt512 ten_to_31 = UInt512(ten_to_16) * (ten_to_16 / 10);
+    static const UInt512 ten_to_32 = UInt512(ten_to_16) * ten_to_16;
     if (negative || magnitude < ten_to_31 || magnitude >= ten_to_32)
         return false;
 
@@ -253,7 +253,7 @@ bool bigIntegerToUUID(bool negative, const UInt256 & magnitude, UUID & uuid)
 }
 
 /// The integer whose text, as an integer is written (no `+`, no leading zeros), is `text`.
-bool parseIntegerText(std::string_view text, bool & negative, UInt256 & magnitude)
+bool parseIntegerText(std::string_view text, bool & negative, UInt512 & magnitude)
 {
     negative = text.starts_with('-');
     if (negative)
@@ -264,8 +264,8 @@ bool parseIntegerText(std::string_view text, bool & negative, UInt256 & magnitud
     magnitude = 0;
     for (char c : text)
     {
-        UInt256 digit = c - '0';
-        if (magnitude > (std::numeric_limits<UInt256>::max() - digit) / 10)
+        UInt512 digit = c - '0';
+        if (magnitude > (std::numeric_limits<UInt512>::max() - digit) / 10)
             return false;
         magnitude = magnitude * 10 + digit;
     }
@@ -275,7 +275,7 @@ bool parseIntegerText(std::string_view text, bool & negative, UInt256 & magnitud
 /// What the parser of floats reads from the digits of `±magnitude`: the nearest float, or with `precise_float_parsing = 0` the
 /// value of its first 19 digits scaled by `shift10`, as `readFloatTextFastImpl` computes it.
 template <typename Float>
-Float integerToFloat(bool negative, const UInt256 & magnitude, bool precise_float_parsing)
+Float integerToFloat(bool negative, const UInt512 & magnitude, bool precise_float_parsing)
 {
     static constexpr UInt64 ten_to_19 = 10'000'000'000'000'000'000ULL;
     Float result;
@@ -286,9 +286,9 @@ Float integerToFloat(bool negative, const UInt256 & magnitude, bool precise_floa
     else if (precise_float_parsing)
     {
         /// The highest 64 bits, with the lowest of them set if any bit below them is, round to the same float.
-        UInt256 rest = magnitude;
+        UInt512 rest = magnitude;
         int width = 0;
-        for (int step = 128; step != 0; step /= 2)
+        for (int step = 256; step != 0; step /= 2)
         {
             if (rest >> step)
             {
@@ -297,7 +297,7 @@ Float integerToFloat(bool negative, const UInt256 & magnitude, bool precise_floa
             }
         }
         int shift = width + 1 - 64;
-        UInt256 high = magnitude >> shift;
+        UInt512 high = magnitude >> shift;
         auto bits = static_cast<UInt64>(high);
         if ((high << shift) != magnitude)
             bits |= 1;
@@ -306,9 +306,9 @@ Float integerToFloat(bool negative, const UInt256 & magnitude, bool precise_floa
     else
     {
         /// `magnitude` has `19 + exponent` digits, and `divisor` is `10^exponent`.
-        UInt256 tenth = magnitude / 10;
-        UInt256 power = ten_to_19;
-        UInt256 divisor = 10;
+        UInt512 tenth = magnitude / 10;
+        UInt512 power = ten_to_19;
+        UInt512 divisor = 10;
         int exponent = 1;
         while (tenth >= power)
         {
@@ -323,7 +323,7 @@ Float integerToFloat(bool negative, const UInt256 & magnitude, bool precise_floa
 
 /// What `tryGetNumericValueFromJSONElement` reads from the string of the digits of `±magnitude`, see its `STRING` case.
 template <typename NumberType>
-bool bigIntegerToNumber(NumberType & value, bool negative, const UInt256 & magnitude, bool precise_float_parsing, String & error)
+bool bigIntegerToNumber(NumberType & value, bool negative, const UInt512 & magnitude, bool precise_float_parsing, String & error)
 {
     if constexpr (is_floating_point<NumberType>)
     {
@@ -335,7 +335,7 @@ bool bigIntegerToNumber(NumberType & value, bool negative, const UInt256 & magni
         using UnsignedType = make_unsigned_t<NumberType>;
         if (is_signed_v<NumberType> || !negative)
         {
-            if (magnitude <= static_cast<UInt256>(std::numeric_limits<NumberType>::max()) + (negative ? 1 : 0))
+            if (magnitude <= static_cast<UInt512>(std::numeric_limits<NumberType>::max()) + (negative ? 1 : 0))
             {
                 auto unsigned_value = static_cast<UnsignedType>(magnitude);
                 value = static_cast<NumberType>(negative ? UnsignedType(0) - unsigned_value : unsigned_value);
@@ -421,7 +421,7 @@ bool tryGetNumericValueFromJSONElement(
                 return false;
 
             bool negative = false;
-            UInt256 magnitude = 0;
+            UInt512 magnitude = 0;
             if (getBigInteger<JSONParser>(element, negative, magnitude))
                 return bigIntegerToNumber(value, negative, magnitude, precise_float_parsing, error);
 
@@ -589,9 +589,9 @@ bool shortestDecimalToScaledInteger(double x, UInt32 scale, UInt32 precision, T 
 /// What the decimal parser reads from the digits of `±magnitude` with `precision` digits and `scale`: `±magnitude * 10^scale`, or
 /// false where it has more than `precision - scale` digits.
 template <typename T>
-bool bigIntegerToScaledInteger(bool negative, const UInt256 & magnitude, UInt32 scale, UInt32 precision, T & result)
+bool bigIntegerToScaledInteger(bool negative, const UInt512 & magnitude, UInt32 scale, UInt32 precision, T & result)
 {
-    if (magnitude >= static_cast<UInt256>(intExp10OfSize<Int256>(static_cast<int>(precision - scale))))
+    if (magnitude >= static_cast<UInt512>(intExp10OfSize<Int512>(static_cast<int>(precision - scale))))
         return false;
     result = static_cast<T>(magnitude) * intExp10OfSize<T>(static_cast<int>(scale));
     if (negative)
@@ -987,7 +987,7 @@ public:
         }
 
         bool negative = false;
-        UInt256 magnitude = 0;
+        UInt512 magnitude = 0;
         if (getBigInteger<JSONParser>(element, negative, magnitude))
         {
             if (bigIntegerToUUID(negative, magnitude, uuid))
@@ -1446,7 +1446,7 @@ public:
             case ElementType::STRING:
             {
                 bool negative = false;
-                UInt256 magnitude = 0;
+                UInt512 magnitude = 0;
                 if (getBigInteger<JSONParser>(element, negative, magnitude))
                 {
                     if (!bigIntegerToScaledInteger(negative, magnitude, scale, DecimalUtils::max_precision<DecimalType>, value.value))
@@ -1823,7 +1823,7 @@ public:
         if (element.isString())
         {
             bool negative = false;
-            UInt256 magnitude = 0;
+            UInt512 magnitude = 0;
             if (getBigInteger<JSONParser>(element, negative, magnitude))
             {
                 for (const auto & integer_name : integer_names)
@@ -1857,7 +1857,7 @@ private:
     struct IntegerName
     {
         bool negative = false;
-        UInt256 magnitude = 0;
+        UInt512 magnitude = 0;
         Type value;
     };
 

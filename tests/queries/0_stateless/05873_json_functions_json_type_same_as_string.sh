@@ -510,7 +510,8 @@ EOF
 # first 19 digits with `precise_float_parsing = 0`), an integer or a decimal as those digits do: random magnitudes, the ties of
 # float rounding and their neighbours, powers of ten and their neighbours, the extremes of the types. Per setting: calls, mismatches.
 CMP=" + countIf(JSONExtractFloat(j, p) != JSONExtractFloat(o, p)) + countIf(JSONExtractUInt(js, p) != JSONExtractUInt(os, p))"
-for ty in Float32 Float64 Int64 UInt64 Int128 UInt128 Int256 UInt256 "Decimal(38, 0)" "Decimal(76, 10)" "Nullable(Decimal(18, 2))"; do
+for ty in Float32 Float64 Int64 UInt64 Int128 UInt128 Int256 UInt256 Int512 UInt512 "Decimal(38, 0)" "Decimal(76, 10)" "Decimal(153, 0)" \
+    "Nullable(Decimal(18, 2))"; do
     CMP+=" + countIf(toString(JSONExtract(j, p, '$ty')) != toString(JSONExtract(o, p, '$ty')))"
     CMP+=" + countIf(toString(JSONExtract(js, p, '$ty')) != toString(JSONExtract(os, p, '$ty')))"
 done
@@ -548,8 +549,8 @@ CREATE TABLE tbig (j JSON(u UInt256, i Int256, i128 Int128, f Float64, e Decimal
 INSERT INTO tbig SELECT j, j, j::String, j::JSON(max_dynamic_paths = 0)::String FROM (SELECT CAST(tuple(u, i, i128, f, e),
     'Tuple(u UInt256, i Int256, i128 Int128, f Float64, e Decimal(76, 0))')::JSON(u UInt256, i Int256, i128 Int128, f Float64, e Decimal(76, 0)) AS j FROM tbig_0);
 SELECT 'strings', countIf(JSONType(o, p) = 'String'), countIf(JSONType(js, p) != JSONType(os, p)) FROM tbig ARRAY JOIN ['u', 'i', 'i128', 'f', 'e'] AS p;
-SELECT 'precise_float_parsing = 1', count() * 24, 0 $CMP FROM tbig ARRAY JOIN ['u', 'i', 'i128', 'f', 'e'] AS p SETTINGS precise_float_parsing = 1;
-SELECT 'precise_float_parsing = 0', count() * 24, 0 $CMP FROM tbig ARRAY JOIN ['u', 'i', 'i128', 'f', 'e'] AS p SETTINGS precise_float_parsing = 0;
+SELECT 'precise_float_parsing = 1', count() * 30, 0 $CMP FROM tbig ARRAY JOIN ['u', 'i', 'i128', 'f', 'e'] AS p SETTINGS precise_float_parsing = 1;
+SELECT 'precise_float_parsing = 0', count() * 30, 0 $CMP FROM tbig ARRAY JOIN ['u', 'i', 'i128', 'f', 'e'] AS p SETTINGS precise_float_parsing = 0;
 SELECT 'date_time_input_format = basic', count() * 14, 0 $DT FROM tbig ARRAY JOIN ['u', 'i', 'i128', 'f', 'e'] AS p SETTINGS date_time_input_format = 'basic';
 SELECT 'date_time_input_format = best_effort', count() * 14, 0 $DT FROM tbig ARRAY JOIN ['u', 'i', 'i128', 'f', 'e'] AS p
 SETTINGS date_time_input_format = 'best_effort', date_time_overflow_behavior = 'throw';
@@ -557,6 +558,52 @@ SELECT 'date_time_input_format = best_effort_us', count() * 14, 0 $DT FROM tbig 
 SETTINGS date_time_input_format = 'best_effort_us', date_time_overflow_behavior = 'saturate';
 SELECT 'as UUID, IP address and Enum: calls, UUIDs, Enum names, mismatches', count() * 10, countIf(JSONExtract(j, p, 'UUID') != toUUIDOrZero('')),
     countIf(JSONExtract(j, p, 'Enum8(\'x\' = 1, \'100000000000000000000000000000001\' = 3)') = 3), 0 $ID FROM tbig ARRAY JOIN ['u', 'i', 'i128', 'f', 'e'] AS p;
+EOF
+
+# Stored 512-bit integers and decimals of up to 153 digits, also inside `Array`, `Tuple`, `Nullable` and `Variant`: random magnitudes,
+# the ties of float rounding, powers of ten and their neighbours, the extremes of the types. Per setting: calls, mismatches.
+S="u UInt512, i Int512, e Decimal(153, 0), d Decimal(153, 50), s Decimal(100, 99), f Decimal(153, 150), a Array(Int512),
+    n Nullable(UInt512), v Variant(Int512, String), t Tuple(x UInt512, y Decimal(153, 3))"
+CMP=""
+for ty in Float32 Float64 Int64 Int256 Int512 UInt512 "Decimal(76, 10)" "Decimal(153, 0)" "Decimal(153, 20)" "Nullable(Decimal(18, 2))" String Dynamic; do
+    CMP+=" + countIf(toString(JSONExtract(j, p, '$ty')) != toString(JSONExtract(o, p, '$ty')))"
+done
+for f in JSONType JSONExtractRaw JSONExtractString JSONExtractFloat JSONExtractInt JSONExtractUInt; do
+    CMP+=" + countIf(toString($f(j, p)) != toString($f(o, p)))"
+done
+$CLICKHOUSE_CLIENT <<EOF
+SELECT '-- 512-bit numbers';
+CREATE TABLE t512_0 (u UInt512, i Int512, e Decimal(153, 0), d Decimal(153, 50), s Decimal(100, 99), f Decimal(153, 150)) ENGINE = Memory;
+INSERT INTO t512_0 WITH reinterpretAsUInt512(concat(sipHash128(number, 1), sipHash128(number, 2), sipHash128(number, 3), sipHash128(number, 4))) AS r,
+    bitShiftRight(reinterpretAsInt512(reinterpretAsString(r)), number % 449) AS x
+SELECT bitShiftRight(r, number % 449), x, CAST(toString(x % toInt512('1' || repeat('0', 153))) AS Decimal(153, 0)),
+    CAST(concat(toString(x % toInt512('1' || repeat('0', 103 - number % 103))), '.',
+        leftPad(toString(bitShiftRight(r, 200 + number % 300) % toUInt512('1' || repeat('0', 50))), 50, '0')) AS Decimal(153, 50)),
+    CAST(concat(if(number % 2 = 0, '-', ''), toString(number % 10), '.',
+        leftPad(toString(bitShiftRight(r, number % 300) % toUInt512('1' || repeat('0', 99))), 99, '0')) AS Decimal(100, 99)),
+    CAST(concat(toString(x % 1000), '.', leftPad(toString(r % toUInt512('1' || repeat('0', 150))), 150, '0')) AS Decimal(153, 150))
+FROM numbers(500);
+INSERT INTO t512_0 (u, i) SELECT v, -toInt512(bitShiftRight(v, 1))
+FROM (SELECT arrayJoin([base - 1, base, base + 1]) AS v
+    FROM (SELECT bitShiftLeft(toUInt512(if(number % 2 = 0, 9007199254740993, 16777217)), 1 + number * 3) AS base FROM numbers(150)));
+INSERT INTO t512_0 (u, i, e) SELECT x, -toInt512(x), if(k < 153, CAST(toString(x) AS Decimal(153, 0)), 0)
+FROM (SELECT k, arrayJoin([p - 1, p, p + 1]) AS x FROM (SELECT 1 + number AS k, toUInt512('1' || repeat('0', k)) AS p FROM numbers(153)));
+INSERT INTO t512_0 (u, i, d, s) VALUES
+    ('13407807929942597099574024998205846127479365820592393377723561443721764030073546976801874298166903427690031858186486050853753882811946569946433649006084095',
+     '-6703903964971298549787012499102923063739682910296196688861780721860882015036773488400937149083451713845015929093243025426876941405973284973216824503042048', 1.5, 0.1),
+    (0, '6703903964971298549787012499102923063739682910296196688861780721860882015036773488400937149083451713845015929093243025426876941405973284973216824503042047',
+     0.000000001, -0.000000000000000000000000000000000000001);
+CREATE TABLE t512 (j JSON($S), o String) ENGINE = Memory;
+INSERT INTO t512 SELECT j, j::String FROM (SELECT CAST(tuple(u, i, e, d, s, f, [i, -i, toInt512(u % 1000)], if(rowNumberInAllBlocks() % 3 = 0, NULL, u),
+    if(rowNumberInAllBlocks() % 2 = 0, i::Variant(Int512, String), toString(u)::Variant(Int512, String)), tuple(u, CAST(d AS Decimal(153, 3)))),
+    'Tuple($S)')::JSON($S) AS j FROM t512_0);
+SELECT 'precise_float_parsing = 1', count() * 18, 0 $CMP FROM t512 ARRAY JOIN ['u', 'i', 'e', 'd', 's', 'f', 'a', 'n', 'v', 't'] AS p SETTINGS precise_float_parsing = 1;
+SELECT 'precise_float_parsing = 0', count() * 18, 0 $CMP FROM t512 ARRAY JOIN ['u', 'i', 'e', 'd', 's', 'f', 'a', 'n', 'v', 't'] AS p SETTINGS precise_float_parsing = 0;
+SELECT 'nested and root', count() * 7, countIf(toString(JSONExtract(j, 'a', -1, 'Int512')) != toString(JSONExtract(o, 'a', -1, 'Int512')))
+    + countIf(JSONExtractRaw(j, 'a', 1) != JSONExtractRaw(o, 'a', 1)) + countIf(JSONExtractFloat(j, 't', 'y') != JSONExtractFloat(o, 't', 'y'))
+    + countIf(toString(JSONExtract(j, 't', 'x', 'Decimal(153, 0)')) != toString(JSONExtract(o, 't', 'x', 'Decimal(153, 0)')))
+    + countIf(JSONExtractRaw(j) != JSONExtractRaw(o)) + countIf(toString(JSONExtract(j, 'Map(String, Float64)')) != toString(JSONExtract(o, 'Map(String, Float64)')))
+    + countIf(JSONExtractKeysAndValuesRaw(j) != JSONExtractKeysAndValuesRaw(o)) FROM t512;
 EOF
 
 # A stored date, time, `UUID`, IP address or `Enum` read as its own type is its value as its text reads, also in another time zone:

@@ -2379,8 +2379,10 @@ private:
             }
             case TypeIndex::UInt128: return write_big_integer(assert_cast<const ColumnUInt128 &>(column));
             case TypeIndex::UInt256: return write_big_integer(assert_cast<const ColumnUInt256 &>(column));
+            case TypeIndex::UInt512: return write_big_integer(assert_cast<const ColumnUInt512 &>(column));
             case TypeIndex::Int128: return write_big_integer(assert_cast<const ColumnInt128 &>(column));
             case TypeIndex::Int256: return write_big_integer(assert_cast<const ColumnInt256 &>(column));
+            case TypeIndex::Int512: return write_big_integer(assert_cast<const ColumnInt512 &>(column));
             case TypeIndex::BFloat16: return writeFloat(static_cast<Float32>(assert_cast<const ColumnBFloat16 &>(column).getData()[row]), buf, as_json);
             case TypeIndex::Float32: return writeFloat(assert_cast<const ColumnFloat32 &>(column).getData()[row], buf, as_json);
             case TypeIndex::Float64: return writeFloat(assert_cast<const ColumnFloat64 &>(column).getData()[row], buf, as_json);
@@ -2388,6 +2390,7 @@ private:
             case TypeIndex::Decimal64: return write_decimal(assert_cast<const ColumnDecimal<Decimal64> &>(column));
             case TypeIndex::Decimal128: return write_decimal(assert_cast<const ColumnDecimal<Decimal128> &>(column));
             case TypeIndex::Decimal256: return write_decimal(assert_cast<const ColumnDecimal<Decimal256> &>(column));
+            case TypeIndex::Decimal512: return write_decimal(assert_cast<const ColumnDecimal<Decimal512> &>(column));
             default:
             {
                 /// The text form is a string in quotes: dates, `UUID`, `Enum`, IP addresses and so on.
@@ -2477,8 +2480,8 @@ private:
             return static_cast<Float64>(value) / exact_powers_of_ten[scale];
 
         /// Otherwise the quotient is computed with 55 or 56 significant bits and rounded to 53 bits, half to even.
-        using WideUInt512 = wide::integer<512, unsigned>;
-        auto bit_length = [](WideUInt512 x)
+        using Wide = wide::integer<std::max(sizeof(T), sizeof(Int256)) * 16, unsigned>;
+        auto bit_length = [](Wide x)
         {
             size_t bits = 0;
             for (; x >> 64; x >>= 64)
@@ -2488,8 +2491,9 @@ private:
 
         using UnsignedT = make_unsigned_t<T>;
         UnsignedT magnitude = value < 0 ? UnsignedT(0) - static_cast<UnsignedT>(value) : static_cast<UnsignedT>(value);
-        WideUInt512 numerator = static_cast<UInt256>(magnitude);
-        WideUInt512 denominator = static_cast<UInt256>(DecimalUtils::scaleMultiplier<Int256>(scale));
+        using Multiplier = std::conditional_t<std::is_same_v<T, Int512>, Int512, Int256>;
+        Wide numerator = magnitude;
+        Wide denominator = static_cast<make_unsigned_t<Multiplier>>(DecimalUtils::scaleMultiplier<Multiplier>(scale));
         int shift = 55 - (static_cast<int>(bit_length(numerator)) - static_cast<int>(bit_length(denominator)));
         if (shift > 0)
             numerator <<= shift;
