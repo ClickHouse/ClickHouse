@@ -13,6 +13,7 @@
 #include <Interpreters/HashJoin/MatchedRowsStats.h>
 
 #include <Columns/ColumnsNumber.h>
+#include <base/find_symbols.h>
 
 #include <algorithm>
 #include <cstring>
@@ -863,6 +864,8 @@ struct ProbePeriodCandidate
     size_t width = 0;
     size_t anchor = 0;
     size_t next_candidate = 0;
+    size_t eligible_begin = 0;
+    size_t eligible_end = 0;
 
     static constexpr size_t sample_rows = 128;
 
@@ -892,9 +895,8 @@ struct ProbePeriodCandidate
     }
 
     template <typename Key>
-    size_t extendMisses(size_t processed, size_t total_rows)
+    size_t extendMisses(const Key * keys, size_t processed, size_t total_rows)
     {
-        const auto * keys = reinterpret_cast<const Key *>(first);
         if (!next_candidate)
         {
             anchor = chooseAnchor(keys, std::min(processed, sample_rows));
@@ -939,13 +941,36 @@ struct ProbePeriodCandidate
         return processed;
     }
 
-    size_t extendMisses(size_t processed, size_t total_rows)
+    size_t extendMisses(size_t processed, size_t total_rows, const char * skip)
     {
         if (!first || total_rows - processed < sample_rows)
             return processed;
+
+        size_t begin = 0;
+        size_t end = total_rows;
+        if (skip)
+        {
+            if (skip[processed])
+                return processed;
+            if (processed >= eligible_end)
+            {
+                /// A NULL or ON-filtered row did not look up its underlying key. A repeat can only
+                /// reuse misses from the same uninterrupted run of eligible rows.
+                const char * last_skipped = find_last_not_symbols_or_null<0>(skip, skip + processed);
+                eligible_begin = last_skipped ? static_cast<size_t>(last_skipped + 1 - skip) : 0;
+                eligible_end = static_cast<size_t>(find_first_not_symbols<0>(skip + processed, skip + total_rows) - skip);
+                anchor = 0;
+                next_candidate = 0;
+            }
+            begin = eligible_begin;
+            end = eligible_end;
+            if (processed == begin || end - processed < sample_rows)
+                return processed;
+        }
+
         if (width == sizeof(UInt64))
-            return extendMisses<UInt64>(processed, total_rows);
-        return extendMisses<UInt32>(processed, total_rows);
+            return begin + extendMisses(reinterpret_cast<const UInt64 *>(first) + begin, processed - begin, end - begin);
+        return begin + extendMisses(reinterpret_cast<const UInt32 *>(first) + begin, processed - begin, end - begin);
     }
 };
 
@@ -983,20 +1008,40 @@ NO_INLINE size_t findKeysAndAddMatches(JoinRightColumnsData & data)
     using Maps = typename Handling::Maps;
     static_assert(Lookup::retires_rows_in_order, "`MatchAdder` adds rows in row order");
     MatchAdder<Handling> adder(data);
-    constexpr bool check_period = fast_path && std::is_same_v<Lookup, FingerprintLookup>;
+    constexpr bool check_period = std::is_same_v<Lookup, FingerprintLookup>;
+    constexpr bool skip_runs = !fast_path
+        && (check_period || std::is_same_v<Lookup, InactiveSerialLookup> || std::is_same_v<Lookup, InactivePartitionedLookup>);
     ProbePeriodCandidate period;
     if constexpr (check_period)
         period = nominateProbePeriod(data);
+    FindKeysArgs args{
+        .table = *data.tables[0],
+        .disjunct = data.left_block_state.disjuncts[0],
+        .rows = {},
+        .enable_prefetch = data.added_columns.enable_prefetch};
+    const char * skip = nullptr;
+    if constexpr (skip_runs)
+    {
+        if (const auto * block_skip = skipBytesOf(args))
+            skip = reinterpret_cast<const char *>(block_skip) + data.batch_first_row;
+    }
     bool found [[maybe_unused]] = false;
     for (size_t begin = 0; begin < data.batch_rows;)
     {
+        if constexpr (skip_runs)
+        {
+            if (skip && skip[begin])
+            {
+                const size_t end = static_cast<size_t>(find_first_symbols<0>(skip + begin, skip + data.batch_rows) - skip);
+                for (; begin < end; ++begin)
+                    adder.addMiss(begin);
+                continue;
+            }
+        }
         const size_t size = std::min(data.search_batch_rows, data.batch_rows - begin);
-        const size_t first = data.batch_first_row + begin;
+        args.rows = {.first = data.batch_first_row + begin, .rows = nullptr, .size = size};
         Lookup::template run<TYPE, Maps, fast_path, /*row_list=*/false>(
-            {.table = *data.tables[0],
-             .disjunct = data.left_block_state.disjuncts[0],
-             .rows = {.first = first, .rows = nullptr, .size = size},
-             .enable_prefetch = data.added_columns.enable_prefetch},
+            args,
             [&](size_t i, size_t, const auto & result) ALWAYS_INLINE
             {
                 if (!result.isFound())
@@ -1013,7 +1058,7 @@ NO_INLINE size_t findKeysAndAddMatches(JoinRightColumnsData & data)
         {
             if (!found)
             {
-                const size_t end = period.extendMisses(begin, data.batch_rows);
+                const size_t end = period.extendMisses(begin, data.batch_rows, skip);
                 for (; begin < end; ++begin)
                     adder.addMiss(begin);
             }
