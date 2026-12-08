@@ -194,6 +194,21 @@ CHECK TABLE t_check_proj_rand SETTINGS check_query_verify_projection_deleted_row
 
 DROP TABLE t_check_proj_rand;
 
+-- A function can be nondeterministic depending on its arguments: here `arrayReduce` calls `groupArraySample`.
+DROP TABLE IF EXISTS t_check_proj_array_reduce;
+CREATE TABLE t_check_proj_array_reduce
+(
+    k UInt64,
+    v UInt64,
+    PROJECTION p (SELECT k, v WHERE arrayReduce('groupArraySample(1)', [k, k + 1])[1] % 2 = 0 ORDER BY v)
+)
+ENGINE = MergeTree ORDER BY k
+SETTINGS min_bytes_for_wide_part = 0, lightweight_mutation_projection_mode = 'rebuild';
+INSERT INTO t_check_proj_array_reduce SELECT number, number FROM numbers(1000);
+DELETE FROM t_check_proj_array_reduce WHERE k = 0;
+CHECK TABLE t_check_proj_array_reduce SETTINGS check_query_verify_projection_deleted_rows = 1;
+DROP TABLE t_check_proj_array_reduce;
+
 -- A projection which reads another table is not verified either, because the table can change after the projection is built.
 SELECT 'projection which reads another table';
 

@@ -2,6 +2,7 @@
 
 #include <AggregateFunctions/AggregateFunctionFactory.h>
 #include <Columns/ColumnAggregateFunction.h>
+#include <Columns/ColumnsNumber.h>
 #include <Common/CurrentThread.h>
 #include <Common/SipHash.h>
 #include <Common/ThreadGroupSwitcher.h>
@@ -13,6 +14,7 @@
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeTuple.h>
+#include <DataTypes/DataTypesNumber.h>
 #include <Functions/FunctionFactory.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ProcessList.h>
@@ -22,7 +24,11 @@
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>
 #include <Parsers/ASTSubquery.h>
+#include <Planner/PlannerProjection.h>
 #include <Processors/Executors/PullingPipelineExecutor.h>
+#include <Processors/QueryPlan/ExpressionStep.h>
+#include <Processors/QueryPlan/FilterStep.h>
+#include <Processors/QueryPlan/QueryPlan.h>
 #include <QueryPipeline/Pipe.h>
 #include <QueryPipeline/QueryPipeline.h>
 #include <Storages/MergeTree/AlterConversions.h>
@@ -335,6 +341,57 @@ std::optional<String> findNonRepeatableExpression(const IAST & ast, const Contex
     return {};
 }
 
+/// Returns the first function in the calculation of a projection which can return different results for the same arguments, as
+/// the calculation resolves it. The query alone does not tell it, because a function can take the property from its arguments:
+/// for example, `arrayReduce` from the aggregate function it calls, which can sample its input (`groupArraySample`).
+std::optional<String> findNondeterministicFunctionInCalculation(
+    const ProjectionDescription & projection, const Block & parent_header, const ContextPtr & context)
+{
+    /// A normal projection without `WHERE` copies the columns of its parent part, see `ProjectionDescription::calculateByQuery`.
+    if (projection.type == ProjectionDescription::Type::Normal && !projection.where_clause_ast)
+        return {};
+
+    /// The same plan as `ProjectionDescription::calculateByQuery` builds, for the same structure of the source.
+    Block source;
+    for (const auto & name : projection.required_columns)
+        source.insert(parent_header.getByName(name).cloneEmpty());
+    if (projection.with_parent_part_offset)
+        source.insert({ColumnUInt64::create(), std::make_shared<DataTypeUInt64>(), "_part_offset"});
+
+    ProjectionPlanner planner(projection.query_ast, ColumnsDescription(source.getNamesAndTypesList()), context);
+    auto plan = projection.type == ProjectionDescription::Type::Aggregate
+        ? planner.buildPlanForAggregateProjection(std::move(source))
+        : planner.buildPlanForNormalProjection(std::move(source));
+
+    std::vector<const QueryPlan::Node *> nodes{plan.getRootNode()};
+    while (!nodes.empty())
+    {
+        const auto * node = nodes.back();
+        nodes.pop_back();
+
+        const ActionsDAG * dag = nullptr;
+        if (const auto * expression = typeid_cast<const ExpressionStep *>(node->step.get()))
+            dag = &expression->getExpression();
+        else if (const auto * filter = typeid_cast<const FilterStep *>(node->step.get()))
+            dag = &filter->getExpression();
+
+        if (dag)
+        {
+            for (const auto & dag_node : dag->getNodes())
+            {
+                if (dag_node.type == ActionsDAG::ActionType::ARRAY_JOIN)
+                    return "arrayJoin";
+                if (dag_node.type == ActionsDAG::ActionType::FUNCTION && dag_node.function_base && !dag_node.function_base->isDeterministic())
+                    return dag_node.function_base->getName();
+            }
+        }
+
+        for (const auto * child : node->children)
+            nodes.push_back(child);
+    }
+    return {};
+}
+
 /// The columns of the projection which are compared: the ones that the projection part stores, calculated from the columns
 /// that the parent part stores. A column which a part does not store is filled by its default expression on every read,
 /// which can give different values (for example, `rand`). An empty optional means that the projection cannot be verified:
@@ -405,6 +462,8 @@ ProjectionContentsCheckResult checkProjectionContents(const MergeTreeData::DataP
         Names columns_to_compare;
         ProjectionDigest with_existing_rows;
         ProjectionDigest with_all_rows;
+        /// The calculation of the projection is not repeatable, so it is not verified.
+        bool not_repeatable = false;
     };
 
     std::vector<ProjectionToCheck> projections;
@@ -475,6 +534,20 @@ ProjectionContentsCheckResult checkProjectionContents(const MergeTreeData::DataP
         ThreadGroupSwitcher switcher(std::move(calculation_thread_group), ThreadName::UNKNOWN, /*allow_existing_group=*/ true);
 
         auto pipeline = readPart(storage, metadata_snapshot, part, Names(columns_to_read.begin(), columns_to_read.end()), context);
+
+        for (auto & projection : projections)
+        {
+            if (auto function = findNondeterministicFunctionInCalculation(*projection.description, pipeline.getHeader(), calculation_context))
+            {
+                appendLine(result.note, fmt::format(
+                    "Projection {} of part {} could not be verified: its query uses the nondeterministic function {}",
+                    projection.description->name, part->name, *function));
+                projection.not_repeatable = true;
+            }
+        }
+        if (std::ranges::all_of(projections, [](const ProjectionToCheck & projection) { return projection.not_repeatable; }))
+            return result;
+
         PullingPipelineExecutor executor(pipeline);
         Block block;
         UInt64 starting_offset = 0;
@@ -489,6 +562,8 @@ ProjectionContentsCheckResult checkProjectionContents(const MergeTreeData::DataP
 
             for (auto & projection : projections)
             {
+                if (projection.not_repeatable)
+                    continue;
                 projection.with_existing_rows.add(projection.description->calculateByQuery(block, starting_offset, calculation_context));
                 projection.with_all_rows.add(projection.description->calculateByQuery(block_with_all_rows, starting_offset, calculation_context));
             }
@@ -498,6 +573,9 @@ ProjectionContentsCheckResult checkProjectionContents(const MergeTreeData::DataP
 
     for (auto & projection : projections)
     {
+        if (projection.not_repeatable)
+            continue;
+
         const auto & description = *projection.description;
 
         ProjectionDigest stored(description, projection.columns_to_compare);
