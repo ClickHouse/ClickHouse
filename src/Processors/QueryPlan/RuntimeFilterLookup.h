@@ -5,7 +5,6 @@
 #include <Core/Range.h>
 #include <Functions/IFunction.h>
 #include <Interpreters/ActionsDAG.h>
-#include <Interpreters/BloomFilter.h>
 #include <Interpreters/Context_fwd.h>
 #include <Interpreters/Set.h>
 #include <Interpreters/SplitBlockBloomFilter.h>
@@ -256,23 +255,16 @@ private:
 extern template class ExactSetRuntimeFilter<false>;
 extern template class ExactSetRuntimeFilter<true>;
 
-/// Bloom-backed runtime filter for approximate set membership checks.
+/// Runtime filter for approximate set membership checks, backed by a `SplitBlockBloomFilter`.
 class ApproximateSetRuntimeFilter
 {
 public:
     static constexpr bool is_prebuilt = false;
 
-    /// `Classic` is the layout of `BloomFilter`, the only one in the serialized state.
-    enum class Layout : UInt8
-    {
-        SplitBlock,
-        Classic,
-    };
-
     static bool isDataTypeSupported(const DataTypePtr & data_type);
 
-    /// `SplitBlock` ignores `bloom_filter_hash_functions_`: it sets `SplitBlockBloomFilter::BITS_PER_KEY` bits per key.
-    ApproximateSetRuntimeFilter(UInt64 bytes_limit_, UInt64 bloom_filter_hash_functions_, Layout layout = Layout::SplitBlock);
+    /// The filter takes `bytes_limit_` rounded down to whole 32-byte blocks, at least one.
+    explicit ApproximateSetRuntimeFilter(UInt64 bytes_limit_);
 
     void insert(ColumnPtr values, size_t first_row = 0);
     /// Sets `rows_passed` to the number of rows that passed the filter: the bloom probe counts the
@@ -282,7 +274,7 @@ public:
     [[nodiscard]] bool isWorthUsing(Float64 max_ratio_of_set_bits_in_bloom_filter) const;
     [[nodiscard]] RuntimeFilterDescription describe() const;
 
-    /// Writes the bloom filter parameters followed by its raw bits.
+    /// Writes the bloom filter size and hash seed followed by its raw blocks.
     void serialize(WriteBuffer & out) const;
 
     /// Reads the state written by `serialize`. The parameters found in the data are validated
@@ -290,9 +282,7 @@ public:
     static ApproximateSetRuntimeFilter deserialize(ReadBuffer & in, const RuntimeFilterGeometry & geometry);
 
 private:
-    void insertIntoBloomFilter(const ColumnPtr & values, size_t first_row);
-
-    std::variant<SplitBlockBloomFilter, BloomFilter> bloom_filter;
+    SplitBlockBloomFilter bloom_filter;
 };
 
 /// Exact runtime filter for (U)Int8 and (U)Int16 keys: one bit per value of the key type.
@@ -347,8 +337,7 @@ public:
     void enableKeyRangeTracking() { key_range.enable(); }
 
     /// Makes a transported partial bound its exact set by the bytes of the stored keys, and switch to an
-    /// approximate set of the `Classic` layout instead of a dense bitset or a split block bloom filter, which the
-    /// serialized state cannot carry. Transport raises
+    /// approximate set instead of a dense bitset, which the serialized state cannot carry. Transport raises
     /// `exact_bytes_limit` to the estimated keys times the key width, and the hash table buffer would
     /// reach that bound long before the keys do. A local filter keeps the buffer bound. Call before inserts.
     void boundExactSetByKeyBytes();
@@ -391,7 +380,7 @@ private:
     void checkApproximateFilterWorthiness(
         RuntimeFilterEvaluationState & evaluation_state, const ApproximateSetRuntimeFilter & approximate_filter) const;
 
-    [[nodiscard]] UInt64 bitsSetPerKey() const;
+    /// The ratio of set bits above which the bloom filter is dropped.
     [[nodiscard]] Float64 maxRatioOfSetBits() const;
 
     const DataTypePtr filter_column_target_type;
@@ -411,7 +400,6 @@ private:
     /// missing from the transported partial.
     bool state_serialized = false;
     bool dense_bitset_allowed = true;
-    bool split_block_bloom_allowed = true;
 };
 
 /// Runtime filter that delegates probe to a function captured at publication time.

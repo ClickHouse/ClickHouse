@@ -31,6 +31,7 @@ public:
 
     [[nodiscard]] size_t getFilterSizeBytes() const { return blocks.size() * sizeof(Block); }
     [[nodiscard]] const VectorWithMemoryTracking<Block> & getBlocks() const { return blocks; }
+    [[nodiscard]] VectorWithMemoryTracking<Block> & getBlocks() { return blocks; }
 
 private:
     VectorWithMemoryTracking<Block> blocks;
