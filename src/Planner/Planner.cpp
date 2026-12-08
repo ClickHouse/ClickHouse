@@ -54,7 +54,7 @@
 #include <Processors/QueryPlan/WindowStep.h>
 #include <Processors/QueryPlan/ReadFromRecursiveCTEStep.h>
 #include <Processors/QueryPlan/ReadFromQueryResultCacheStep.h>
-#include <Processors/QueryPlan/Streaming/hasUnboundedSource.h>
+#include <Processors/QueryPlan/Streaming/hasUnboundedStream.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
 
 #include <Interpreters/ClusterProxy/executeQuery.h>
@@ -108,6 +108,7 @@
 #include <Planner/PlannerSorting.h>
 #include <Planner/PlannerSteps.h>
 #include <Planner/PlannerStreaming.h>
+#include <Planner/PlannerUncorrelatedSubqueries.h>
 #include <Planner/PlannerWindowFunctions.h>
 #include <Planner/QueryAnalysisResult.h>
 #include <Planner/Utils.h>
@@ -853,7 +854,7 @@ void Planner::buildPlanForUnionNode()
         select_query_options.ignore_limits |= branch_select_query_options.ignore_limits;
     }
 
-    bool has_unbounded_arm = std::ranges::any_of(query_plans, [](const auto & plan) { return hasUnboundedSource(*plan); });
+    bool has_unbounded_arm = std::ranges::any_of(query_plans, [](const auto & plan) { return hasUnboundedStream(*plan); });
     if (has_unbounded_arm && union_mode != SelectUnionMode::UNION_ALL && union_mode != SelectUnionMode::UNION_DISTINCT)
         throw Exception(ErrorCodes::ILLEGAL_STREAM, "INTERSECT and EXCEPT are not supported over an unbounded STREAM");
     if (has_unbounded_arm && settings[Setting::use_query_cache])
@@ -931,8 +932,6 @@ void Planner::buildPlanForUnionNode()
             false /*pre distinct*/);
         if (add_pre_distinct)
             distinct_step->setStepDescription("DISTINCT");
-        if (has_unbounded_arm)
-            distinct_step->disableExternalDistinct();
 
         /// INNER ANY emits each key once whichever side is built, so `INTERSECT DISTINCT` needs only the limit on rows.
         if (join_set_operation != JoinSetOperation::None)
@@ -1238,7 +1237,7 @@ void Planner::buildPlanForQueryNode()
         query_processing_info,
         join_tree_query_plan.source_constants);
 
-    if (hasUnboundedSource(query_plan))
+    if (hasUnboundedStream(query_plan))
     {
         buildStreamingPlan(
             query_plan,
@@ -1277,7 +1276,7 @@ void Planner::buildPlanForQueryNode()
     if (query_processing_info.isFirstStage())
     {
         if (expression_analysis_result.hasWhere())
-            addFilterStep(planner_context, query_plan, expression_analysis_result.getWhere(), select_query_options, "WHERE", useful_sets);
+            addFilterStep(planner_context, query_plan, expression_analysis_result.getWhere(), select_query_options, "WHERE", useful_sets, /*allow_in_to_join=*/ true);
 
         if (expression_analysis_result.hasAggregation())
         {
@@ -1290,7 +1289,7 @@ void Planner::buildPlanForQueryNode()
                     /*correlated_subtrees=*/{},
                     select_query_options,
                     "Before GROUP BY",
-                    useful_sets);
+                    useful_sets, /*allow_in_to_join=*/ true);
 
             /// For the trivial `GROUP BY ... LIMIT` shape, cap the aggregation at `LIMIT + OFFSET`
             /// keys. The cap goes only into the parameters of this aggregation. It is not set with
@@ -1367,7 +1366,7 @@ void Planner::buildPlanForQueryNode()
                         /*correlated_subtrees=*/{},
                         select_query_options,
                         "Before WINDOW",
-                        useful_sets);
+                        useful_sets, /*allow_in_to_join=*/ true);
             }
             else
             {
@@ -1383,7 +1382,7 @@ void Planner::buildPlanForQueryNode()
                     projection_analysis_result.correlated_subtrees,
                     select_query_options,
                     "Projection",
-                    useful_sets);
+                    useful_sets, /*allow_in_to_join=*/ true);
 
                 if (query_node.isDistinct())
                 {
@@ -1406,7 +1405,7 @@ void Planner::buildPlanForQueryNode()
                         /*correlated_subtrees=*/{},
                         select_query_options,
                         "Before ORDER BY",
-                        useful_sets);
+                        useful_sets, /*allow_in_to_join=*/ true);
                 }
             }
         }
@@ -1448,7 +1447,7 @@ void Planner::buildPlanForQueryNode()
             addCubeOrRollupStepIfNeeded(query_plan, aggregation_analysis_result, query_analysis_result, planner_context, query_node);
 
             if (!having_executed && expression_analysis_result.hasHaving())
-                addFilterStep(planner_context, query_plan, expression_analysis_result.getHaving(), select_query_options, "HAVING", useful_sets);
+                addFilterStep(planner_context, query_plan, expression_analysis_result.getHaving(), select_query_options, "HAVING", useful_sets, /*allow_in_to_join=*/ true);
         }
 
         if (query_processing_info.isFromAggregationState())
@@ -1470,13 +1469,13 @@ void Planner::buildPlanForQueryNode()
                         /*correlated_subtrees=*/{},
                         select_query_options,
                         "Before window functions",
-                        useful_sets);
+                        useful_sets, /*allow_in_to_join=*/ true);
 
                 addWindowSteps(query_plan, planner_context, window_analysis_result, select_query_options.max_step_description_length);
             }
 
             if (expression_analysis_result.hasQualify())
-                addFilterStep(planner_context, query_plan, expression_analysis_result.getQualify(), select_query_options, "QUALIFY", useful_sets);
+                addFilterStep(planner_context, query_plan, expression_analysis_result.getQualify(), select_query_options, "QUALIFY", useful_sets, /*allow_in_to_join=*/ true);
 
             auto & projection_analysis_result = expression_analysis_result.getProjection();
             addExpressionStep(
@@ -1486,7 +1485,7 @@ void Planner::buildPlanForQueryNode()
                 projection_analysis_result.correlated_subtrees,
                 select_query_options,
                 "Projection",
-                useful_sets);
+                useful_sets, /*allow_in_to_join=*/ true);
 
             if (query_node.isDistinct())
             {
@@ -1509,7 +1508,7 @@ void Planner::buildPlanForQueryNode()
                     /*correlated_subtrees=*/{},
                     select_query_options,
                     "Before ORDER BY",
-                    useful_sets);
+                    useful_sets, /*allow_in_to_join=*/ true);
             }
         }
         else
@@ -1590,7 +1589,7 @@ void Planner::buildPlanForQueryNode()
                 /*correlated_subtrees=*/{},
                 select_query_options,
                 "Before LIMIT BY",
-                useful_sets);
+                useful_sets, /*allow_in_to_join=*/ limitByAllowsInToJoin(query_node));
             addLimitByStep(
                 query_plan,
                 limit_by_analysis_result,
@@ -1640,7 +1639,7 @@ void Planner::buildPlanForQueryNode()
                     /*correlated_subtrees=*/{},
                     select_query_options,
                     "Before LIMIT range (AFTER/UNTIL)",
-                    useful_sets);
+                    useful_sets, /*allow_in_to_join=*/ false);
 
             addLimitRangeStep(
                 query_plan,
@@ -1666,7 +1665,7 @@ void Planner::buildPlanForQueryNode()
                 /*correlated_subtrees=*/{},
                 select_query_options,
                 "Project names",
-                useful_sets);
+                useful_sets, /*allow_in_to_join=*/ false);
         }
 
         // For additional_result_filter setting

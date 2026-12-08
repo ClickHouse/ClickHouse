@@ -105,7 +105,7 @@ void lookupWithCounting(
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Too many rows in left table block for HashJoin: {}", num_rows);
 
     if constexpr (PreparedKeyGetter<KeyGetter>)
-        key_getter.prepareRows(selector, key_getter.skipOrAllSelected(nullptr));
+        key_getter.prepareRange(selector, key_getter.skipOrAllSelected(nullptr));
 
     Arena pool;
 

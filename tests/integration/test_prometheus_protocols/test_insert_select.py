@@ -53,8 +53,8 @@ def test_insert_basic():
 
     # Check prometheusQuery() can use the inserted data.
     assert node.query(
-        "SELECT * FROM prometheusQuery(prometheus, 'cpu_usage', 2000)"
-    ) == TSV([["[('__name__','cpu_usage'),('instance','localhost:9090'),('job','test')]", "1970-01-01 00:33:20.000", "0.7"]])
+        "SELECT * EXCEPT (histogram) FROM prometheusQuery(prometheus, 'cpu_usage', 2000)"
+    ) == TSV([["{'__name__':'cpu_usage','instance':'localhost:9090','job':'test'}", "1970-01-01 00:33:20.000", "0.7"]])
 
 
 def test_insert_with_metrics_metadata():
