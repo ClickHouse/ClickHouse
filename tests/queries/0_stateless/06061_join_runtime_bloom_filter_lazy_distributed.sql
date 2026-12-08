@@ -73,14 +73,15 @@ SELECT 'shards INNER k', count(), sum(cityHash64(p.m, b.v)) FROM lazy_dist_probe
 
 SYSTEM FLUSH LOGS query_log;
 
--- Each task logs its own counters under the initial query ID.
-SELECT '-- profile events: queries, deferred, built, states sent';
+-- Each task logs its own counters under the initial query ID. The last column counts the filters that tasks create.
+-- Counting the states they send would depend on the row estimates of the probe scans.
+SELECT '-- profile events: queries, deferred, built, filters created';
 SELECT
     roots.log_comment AS comment,
     uniqExact(roots.query_id),
     sum(tasks.ProfileEvents['RuntimeFilterBloomFiltersDeferredToHashTable']),
     sum(tasks.ProfileEvents['RuntimeFilterHashTableBloomFiltersBuilt']),
-    sum(tasks.ProfileEvents['RuntimeFilterStatesSent']) > 0
+    sum(tasks.ProfileEvents['RuntimeFiltersCreated']) > 0
 FROM system.query_log AS tasks
 INNER JOIN
 (

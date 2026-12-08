@@ -24,7 +24,7 @@ broadcast INNER nk	1800	1085363032767967755
 broadcast INNER k k2	2000	16128444389862288873
 -- serialized plan sent to two shards
 shards INNER k	4000	13810144706015026130
--- profile events: queries, deferred, built, states sent
+-- profile events: queries, deferred, built, filters created
 lazy_dist_broadcast	11	0	0	1
-lazy_dist_shards	1	0	0	0
+lazy_dist_shards	1	0	0	1
 lazy_dist_shuffle	11	0	0	1
