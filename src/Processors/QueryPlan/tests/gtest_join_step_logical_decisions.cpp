@@ -139,6 +139,31 @@ TEST(JoinStepLogicalDecisions, SmallProbeDecisionRoundTripsAtCurrentVersion)
     EXPECT_EQ(undecided_bytes, serializeStep(*restored_undecided, current_version));
 }
 
+TEST(JoinStepLogicalDecisions, SmallRightSideForFullSortingMergeRoundTripsAtCurrentVersion)
+{
+    auto decided = makeStep();
+    decided->setSmallRightSideForFullSortingMergeRuntimeFilter();
+    auto undecided = makeStep();
+
+    const String decided_bytes = serializeStep(*decided, current_version);
+    const String undecided_bytes = serializeStep(*undecided, current_version);
+
+    EXPECT_NE(decided_bytes, undecided_bytes);
+
+    auto restored_decided = deserializeStep(decided_bytes, current_version);
+    EXPECT_TRUE(restored_decided->hasSmallRightSideForFullSortingMergeRuntimeFilter());
+    EXPECT_FALSE(restored_decided->isRuntimeFilterDeclinedForSmallProbe());
+    EXPECT_EQ(decided_bytes, serializeStep(*restored_decided, current_version));
+
+    auto restored_undecided = deserializeStep(undecided_bytes, current_version);
+    EXPECT_FALSE(restored_undecided->hasSmallRightSideForFullSortingMergeRuntimeFilter());
+
+    auto cloned = decided->clone();
+    auto * cloned_join = typeid_cast<JoinStepLogical *>(cloned.get());
+    ASSERT_TRUE(cloned_join);
+    EXPECT_TRUE(cloned_join->hasSmallRightSideForFullSortingMergeRuntimeFilter());
+}
+
 /// The two decisions share one byte, so a serializer that conflated them would still pass the two
 /// tests above. Each of the four combinations has to survive on its own.
 TEST(JoinStepLogicalDecisions, DecisionsAreIndependentlyObservable)

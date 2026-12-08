@@ -1,12 +1,13 @@
 -- JOIN runtime filters for `full_sorting_merge` with a MergeTree left side and a right side known to have at most
--- `join_runtime_filter_exact_values_limit` rows: the filter prunes the granules of the left side that are not read
--- yet when it completes.
+-- `join_runtime_filter_max_right_rows_for_full_sorting_merge` rows: the filter prunes the granules of the left side
+-- that are not read yet when it completes.
 
 SET enable_join_runtime_filters = 1;
 SET enable_join_runtime_filters_index_analysis = 1;
 SET use_skip_indexes_on_data_read = 1;
 SET join_runtime_filter_min_probe_rows = 0;
 SET join_runtime_filter_exact_values_limit = 10000;
+SET join_runtime_filter_max_right_rows_for_full_sorting_merge = 10000;
 SET join_runtime_bloom_filter_bytes = 524288;
 SET optimize_read_in_order = 1;
 SET query_plan_join_swap_table = 'false';
@@ -90,7 +91,7 @@ SELECT 'float', count() FROM cf INNER JOIN (SELECT f2 FROM Values('f2 Float64', 
 SELECT 'residual condition', count(), sum(cityHash64(c.id, c.v, r.t)) FROM c INNER JOIN (SELECT k, t FROM Values('k UInt64, t UInt64', (3, 1), (5, 6), (1024, 3), (77777, 4))) AS r ON c.id = r.k AND c.v > r.t SETTINGS join_algorithm = 'full_sorting_merge';
 SELECT 'residual condition', count(), sum(cityHash64(c.id, c.v, r.t)) FROM c INNER JOIN (SELECT k, t FROM Values('k UInt64, t UInt64', (3, 1), (5, 6), (1024, 3), (77777, 4))) AS r ON c.id = r.k AND c.v > r.t SETTINGS join_algorithm = 'full_sorting_merge', enable_join_runtime_filters = 0;
 
--- More rows than `join_runtime_filter_exact_values_limit`: no filter.
+-- More rows than `join_runtime_filter_max_right_rows_for_full_sorting_merge`: no filter.
 SELECT 'more rows than the limit', count(), sum(cityHash64(c.id, c.v, c.s)) FROM c INNER JOIN r20k AS r ON c.id = r.k SETTINGS join_algorithm = 'full_sorting_merge';
 SELECT 'more rows than the limit', count(), sum(cityHash64(c.id, c.v, c.s)) FROM c INNER JOIN r20k AS r ON c.id = r.k SETTINGS join_algorithm = 'full_sorting_merge', enable_join_runtime_filters = 0;
 
@@ -136,20 +137,28 @@ SELECT 'right anti', count() FROM (EXPLAIN actions = 1 SELECT count() FROM c RIG
 SELECT 'left anti', count() FROM (EXPLAIN actions = 1 SELECT count() FROM c LEFT ANTI JOIN (SELECT k FROM Values('k UInt64', (3))) AS r ON c.id = r.k SETTINGS join_algorithm = 'full_sorting_merge,prefer_partial_merge') WHERE explain ILIKE '%BuildRuntimeFilter%';
 SELECT 'partial_merge first', count() FROM (EXPLAIN actions = 1 SELECT count() FROM c INNER JOIN (SELECT k FROM Values('k UInt64', (3))) AS r ON c.id = r.k SETTINGS join_algorithm = 'partial_merge,full_sorting_merge') WHERE explain ILIKE '%BuildRuntimeFilter%';
 SELECT 'hash after full_sorting_merge', count() FROM (EXPLAIN actions = 1 SELECT count() FROM c INNER JOIN (SELECT k FROM Values('k UInt64', (3))) AS r ON c.id = r.k SETTINGS join_algorithm = 'full_sorting_merge,hash') WHERE explain ILIKE '%BuildRuntimeFilter%';
-SELECT 'hash after full_sorting_merge', trim(explain) FROM (EXPLAIN actions = 1 SELECT count() FROM c INNER JOIN (SELECT k FROM Values('k UInt64', (3))) AS r ON c.id = r.k SETTINGS join_algorithm = 'full_sorting_merge,hash') WHERE explain ILIKE '%Algorithm:%';
+SELECT 'hash after full_sorting_merge', count() FROM (EXPLAIN actions = 1 SELECT count() FROM c INNER JOIN (SELECT k FROM Values('k UInt64', (3))) AS r ON c.id = r.k SETTINGS join_algorithm = 'full_sorting_merge,hash') WHERE explain ILIKE '%Algorithm:%HashJoin%';
 SELECT 'memory right side', count() FROM (EXPLAIN actions = 1 SELECT count() FROM c INNER JOIN r300 AS r ON c.id = r.k SETTINGS join_algorithm = 'full_sorting_merge') WHERE explain ILIKE '%BuildRuntimeFilter%';
 SELECT 'direct first', count() FROM (EXPLAIN actions = 1 SELECT count() FROM c INNER JOIN (SELECT k FROM Values('k UInt64', (3), (1024))) AS r ON c.id = r.k SETTINGS join_algorithm = 'direct,full_sorting_merge') WHERE explain ILIKE '%BuildRuntimeFilter%';
+SELECT 'inequality first', count() FROM (EXPLAIN actions = 1 SELECT count() FROM c INNER JOIN (SELECT k FROM Values('k UInt64', (3), (1024))) AS r ON c.id = r.k SETTINGS join_algorithm = 'inequality,full_sorting_merge') WHERE explain ILIKE '%BuildRuntimeFilter%';
+-- Without a spill threshold `grace_hash` is passed over.
+SELECT 'grace_hash first', count() FROM (EXPLAIN actions = 1 SELECT count() FROM c INNER JOIN (SELECT k FROM Values('k UInt64', (3), (1024))) AS r ON c.id = r.k SETTINGS join_algorithm = 'grace_hash,full_sorting_merge', max_bytes_before_external_join = 0, max_bytes_ratio_before_external_join = 0, legacy_join_size_limits_trigger_spilling = 0) WHERE explain ILIKE '%BuildRuntimeFilter%';
+SELECT 'grace_hash first', trim(explain) FROM (EXPLAIN actions = 1 SELECT count() FROM c INNER JOIN (SELECT k FROM Values('k UInt64', (3), (1024))) AS r ON c.id = r.k SETTINGS join_algorithm = 'grace_hash,full_sorting_merge', max_bytes_before_external_join = 0, max_bytes_ratio_before_external_join = 0, legacy_join_size_limits_trigger_spilling = 0) WHERE explain ILIKE '%Algorithm:%';
 SELECT 'memory left side', count() FROM (EXPLAIN actions = 1 SELECT count() FROM r300 AS m INNER JOIN (SELECT k FROM Values('k UInt64', (3), (1024))) AS r ON m.k = r.k SETTINGS join_algorithm = 'full_sorting_merge') WHERE explain ILIKE '%BuildRuntimeFilter%';
 SELECT 'no row count', count() FROM (EXPLAIN actions = 1 SELECT count() FROM c INNER JOIN (SELECT number AS k FROM numbers(2)) AS r ON c.id = r.k SETTINGS join_algorithm = 'full_sorting_merge') WHERE explain ILIKE '%BuildRuntimeFilter%';
 SELECT 'more rows than the limit', count() FROM (EXPLAIN actions = 1 SELECT count() FROM c INNER JOIN r20k AS r ON c.id = r.k SETTINGS join_algorithm = 'full_sorting_merge') WHERE explain ILIKE '%BuildRuntimeFilter%';
-SELECT 'at the limit', count() FROM (EXPLAIN actions = 1 SELECT count() FROM c INNER JOIN (SELECT k FROM Values('k UInt64', (3), (1024))) AS r ON c.id = r.k SETTINGS join_algorithm = 'full_sorting_merge', join_runtime_filter_exact_values_limit = 2) WHERE explain ILIKE '%BuildRuntimeFilter%';
-SELECT 'over the limit', count() FROM (EXPLAIN actions = 1 SELECT count() FROM c INNER JOIN (SELECT k FROM Values('k UInt64', (3), (1024))) AS r ON c.id = r.k SETTINGS join_algorithm = 'full_sorting_merge', join_runtime_filter_exact_values_limit = 1) WHERE explain ILIKE '%BuildRuntimeFilter%';
+SELECT 'at the limit', count() FROM (EXPLAIN actions = 1 SELECT count() FROM c INNER JOIN (SELECT k FROM Values('k UInt64', (3), (1024))) AS r ON c.id = r.k SETTINGS join_algorithm = 'full_sorting_merge', join_runtime_filter_max_right_rows_for_full_sorting_merge = 2) WHERE explain ILIKE '%BuildRuntimeFilter%';
+SELECT 'over the limit', count() FROM (EXPLAIN actions = 1 SELECT count() FROM c INNER JOIN (SELECT k FROM Values('k UInt64', (3), (1024))) AS r ON c.id = r.k SETTINGS join_algorithm = 'full_sorting_merge', join_runtime_filter_max_right_rows_for_full_sorting_merge = 1) WHERE explain ILIKE '%BuildRuntimeFilter%';
+SELECT 'limit 0', count() FROM (EXPLAIN actions = 1 SELECT count() FROM c INNER JOIN (SELECT k FROM Values('k UInt64', (3), (1024))) AS r ON c.id = r.k SETTINGS join_algorithm = 'full_sorting_merge', join_runtime_filter_max_right_rows_for_full_sorting_merge = 0) WHERE explain ILIKE '%BuildRuntimeFilter%';
+SELECT 'exact values limit below the row count', count() FROM (EXPLAIN actions = 1 SELECT count() FROM c INNER JOIN (SELECT k FROM Values('k UInt64', (3), (1024))) AS r ON c.id = r.k SETTINGS join_algorithm = 'full_sorting_merge', join_runtime_filter_exact_values_limit = 1) WHERE explain ILIKE '%BuildRuntimeFilter%';
 SELECT 'array join right side', count() FROM (EXPLAIN actions = 1 SELECT count() FROM c INNER JOIN (SELECT arrayJoin([3, 1024]) AS k) AS r ON c.id = r.k SETTINGS join_algorithm = 'full_sorting_merge') WHERE explain ILIKE '%BuildRuntimeFilter%';
 SELECT 'limit with ties', count() FROM (EXPLAIN actions = 1 SELECT count() FROM c INNER JOIN (SELECT k FROM r300 ORDER BY k LIMIT 2 WITH TIES) AS r ON c.id = r.k SETTINGS join_algorithm = 'full_sorting_merge') WHERE explain ILIKE '%BuildRuntimeFilter%';
 SELECT 'limit', count() FROM (EXPLAIN actions = 1 SELECT count() FROM c INNER JOIN (SELECT k FROM r20k LIMIT 2) AS r ON c.id = r.k SETTINGS join_algorithm = 'full_sorting_merge') WHERE explain ILIKE '%BuildRuntimeFilter%';
 SELECT 'filtered right side', count() FROM (EXPLAIN actions = 1 SELECT count() FROM c INNER JOIN (SELECT k FROM r300 WHERE k > 1000) AS r ON c.id = r.k SETTINGS join_algorithm = 'full_sorting_merge') WHERE explain ILIKE '%BuildRuntimeFilter%';
 -- The table of a materialized CTE (referenced twice, so not inlined) is filled during the query.
 SELECT 'materialized cte', count() FROM (EXPLAIN actions = 1 WITH r AS MATERIALIZED (SELECT k FROM Values('k UInt64', (3), (1024))) SELECT count() FROM c INNER JOIN r ON c.id = r.k WHERE c.v IN (SELECT k FROM r) SETTINGS join_algorithm = 'full_sorting_merge', enable_materialized_cte = 1) WHERE explain ILIKE '%BuildRuntimeFilter%';
+-- A declined filter leaves the plan as it is: the join does not read the column of the key expression.
+SELECT 'declined float key expression', countIf(match(explain, 'Input \\(left\\):(.*, )?s(,|$)')), countIf(explain ILIKE '%BuildRuntimeFilter%') FROM (EXPLAIN actions = 1 SELECT count() FROM c INNER JOIN (SELECT f2 FROM Values('f2 Float64', (1.), (2.))) AS r ON toFloat64OrZero(c.s) = r.f2 SETTINGS join_algorithm = 'full_sorting_merge', query_plan_remove_unused_columns = 1);
 SELECT 'wide strings kind', replaceRegexpAll(replaceRegexpOne(explain, '^[│└├─ ]+', ''), ', (size|set bits) [^,)]+', '') FROM (EXPLAIN ANALYZE SELECT count() FROM cws INNER JOIN rws AS r ON cws.s = r.s SETTINGS join_algorithm = 'full_sorting_merge', max_threads = 1) WHERE explain LIKE '%Runtime filter (%';
 
 SELECT '-- pruned';
@@ -166,7 +175,9 @@ SELECT count() FROM l INNER JOIN (SELECT k FROM Values('k UInt64', (1), (222223)
 SELECT count() FROM l INNER JOIN (SELECT k + 0 * sleepEachRow(0.1) AS k FROM Values('k UInt64', (1), (999999), (1999999))) AS r ON l.id = r.k SETTINGS join_algorithm = 'full_sorting_merge', max_threads = 2, read_in_order_use_virtual_row = 1, prefer_external_sort_block_bytes = 1, max_block_size = 8192, log_comment = '05898_deferred';
 
 SYSTEM FLUSH LOGS query_log;
-SELECT log_comment, ProfileEvents['RuntimeFilterGranulesDropped'] > 0, read_rows < 1000000
+-- A granule is counted as dropped only if it was not read: `l` has 245 granules.
+SELECT log_comment, ProfileEvents['RuntimeFilterGranulesDropped'] > 0, read_rows < 1000000,
+    ProfileEvents['RuntimeFilterGranulesDropped'] + intDiv(read_rows, 8192) <= 245
 FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment IN ('05898_deferred', '05898_spread')
 ORDER BY log_comment;

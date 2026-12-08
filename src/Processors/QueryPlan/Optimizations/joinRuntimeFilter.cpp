@@ -218,27 +218,22 @@ static bool supportsRuntimeFilter(JoinAlgorithm join_algorithm, bool can_run_gra
         (join_algorithm == JoinAlgorithm::GRACE_HASH && can_run_grace_hash && join_strictness != JoinStrictness::Asof);
 }
 
-static bool isPlainMergeTreeRead(const QueryPlan::Node * node)
+/// Recorded on the step, see `isRuntimeFilterDeclinedForSmallProbe`.
+static bool hasSmallRightSideForFullSortingMerge(
+    JoinStepLogical & join_step, QueryPlan::Node & right_side, const QueryPlanOptimizationSettings & optimization_settings)
 {
-    while (node)
-    {
-        const auto * step = node->step.get();
-        if (typeid_cast<const ReadFromMergeTree *>(step))
-            return true;
-        if (!typeid_cast<const ExpressionStep *>(step) && !typeid_cast<const FilterStep *>(step))
-            return false;
-        if (node->children.size() != 1)
-            return false;
-        node = node->children.front();
-    }
-    return false;
-}
+    const UInt64 max_rows = optimization_settings.join_runtime_filter_max_right_rows_for_full_sorting_merge;
+    if (max_rows == 0)
+        return false;
+    if (join_step.hasSmallRightSideForFullSortingMergeRuntimeFilter())
+        return true;
 
-static bool fitsExactKeySet(QueryPlan::Node & build_side, const QueryPlanOptimizationSettings & optimization_settings)
-{
     const auto rows = estimateReadRowsCount(
-        build_side, RelationStatsOptions{.find_single_node_read = &optimization_settings.find_single_node_read}).exactRows();
-    return rows && *rows <= optimization_settings.join_runtime_filter_exact_values_limit;
+        right_side, RelationStatsOptions{.find_single_node_read = &optimization_settings.find_single_node_read}).exactRows();
+    if (!rows || *rows > max_rows)
+        return false;
+    join_step.setSmallRightSideForFullSortingMergeRuntimeFilter();
+    return true;
 }
 
 /// Deterministic structural fingerprint of this join's runtime filters. Unlike a random name, it is
@@ -367,9 +362,9 @@ bool tryAddJoinRuntimeFilter(QueryPlan::Node & node, QueryPlan::Nodes & nodes, c
         !use_hash_join_runtime_filter &&
         join_step->getPlannedAlgorithm() != JoinAlgorithm::FULL_SORTING_MERGE &&
         join_settings.runsFullSortingMerge(join_operator) &&
-        isPlainMergeTreeRead(node.children[0]) &&
-        !isPlainMergeTreeRead(node.children[1]) &&
-        fitsExactKeySet(*node.children[1], optimization_settings);
+        findMergeTreeReadBelowExpressionsAndFilters(node.children[0]) &&
+        !findMergeTreeReadBelowExpressionsAndFilters(node.children[1]) &&
+        hasSmallRightSideForFullSortingMerge(*join_step, *node.children[1], optimization_settings);
 
     if (!use_hash_join_runtime_filter && !use_full_sorting_merge_runtime_filter)
         return false;
@@ -513,6 +508,59 @@ bool tryAddJoinRuntimeFilter(QueryPlan::Node & node, QueryPlan::Nodes & nodes, c
     /// Save original number of expression before extracting key DAGs
     const auto total_join_on_predicates_count = join_operator.expression.size();
 
+    /// Decided before `preCalculateKeys`, which moves the key expressions below the join: after it, giving up on the
+    /// filter would leave the columns they read in the join's inputs.
+    /// Compute common types for each key pair, in the order `preCalculateKeys` extracts the keys.
+    DataTypes common_types;
+    for (const auto & condition : join_operator.expression)
+    {
+        auto [predicate_op, lhs, rhs] = condition.asBinaryPredicate();
+        if (predicate_op != JoinConditionOperator::Equals)
+            continue;
+
+        const bool left_operand_is_probe = lhs.fromLeft() && rhs.fromRight();
+        if (!left_operand_is_probe && !(lhs.fromRight() && rhs.fromLeft()))
+            continue;
+        const DataTypePtr probe_type = left_operand_is_probe ? lhs.getType() : rhs.getType();
+        const DataTypePtr build_type = left_operand_is_probe ? rhs.getType() : lhs.getType();
+
+        DataTypePtr common_type = build_type;
+        if (!build_type->equals(*probe_type))
+        {
+            common_type = tryGetLeastSupertype(DataTypes{build_type, probe_type});
+            if (!common_type)
+            {
+                /// The keys still can be joined by the values that they have in common, see
+                /// `JoinCommon::tryGetCommonSubtypeForJoinKeys`, but a runtime filter cannot be built this way:
+                /// the values that are out of the common range become NULL, and for `NOT IN` that would
+                /// filter out the rows that have to be preserved. Give up on the filter, it is only an optimization.
+                /// If the JOIN itself cannot be performed, it will report this type mismatch on its own.
+                ///
+                /// The types compared here are always the ORIGINAL key types: the subtype fallback rewrites the
+                /// keys to `accurateCastOrNull` in `JoinStepLogical::predicateOperandsToCommonType`, which runs
+                /// from `addJoinPredicatesToTableJoin` while the logical step is converted to a physical one,
+                /// that is, after every query plan optimization pass, including this one. So the rewrite can
+                /// never hide the mismatch from this check, and a fallback JOIN never keeps a runtime filter
+                /// (`04669_join_key_no_supertype` asserts this for `LEFT ANTI`, where it would change results).
+                return false;
+            }
+        }
+        common_types.push_back(JoinCommon::compareBoolKeysAsUInt8(std::move(common_type), build_type, probe_type));
+    }
+
+    if (common_types.empty())
+        return false;
+
+    /// `full_sorting_merge` matches keys with `compareAt` (`-0.0` equals `0.0`, NaNs are equal), the exact set of the filter is bitwise.
+    VectorWithMemoryTracking<bool> skip_key(common_types.size(), false);
+    if (use_full_sorting_merge_runtime_filter)
+    {
+        for (size_t i = 0; i < common_types.size(); ++i)
+            skip_key[i] = hasTypeThatCanContainFloat(common_types[i]) || hasRuntimeTypedType(common_types[i]);
+        if (std::ranges::all_of(skip_key, [](bool skip) { return skip; }))
+            return false;
+    }
+
     {
         /// Extract expressions for calculating join on keys
         auto key_dags = join_step->preCalculateKeys(apply_filter_node->step->getOutputHeader(), build_filter_node->step->getOutputHeader());
@@ -533,6 +581,7 @@ bool tryAddJoinRuntimeFilter(QueryPlan::Node & node, QueryPlan::Nodes & nodes, c
     {
         return false;
     }
+    chassert(join_keys_build_side.size() == common_types.size());
 
     /// When negation will be use for the set of rows in filter, double check that all original predicates were transformed into equality predicates
     /// between left and right side
@@ -566,48 +615,6 @@ bool tryAddJoinRuntimeFilter(QueryPlan::Node & node, QueryPlan::Nodes & nodes, c
         .max_ratio_of_set_bits_in_bloom_filter = optimization_settings.join_runtime_bloom_filter_max_ratio_of_set_bits,
     };
 
-    /// Compute common types for each key pair
-    DataTypes common_types;
-    common_types.reserve(join_keys_build_side.size());
-    for (size_t i = 0; i < join_keys_build_side.size(); ++i)
-    {
-        const auto & join_key_build_side = join_keys_build_side[i];
-        const auto & join_key_probe_side = join_keys_probe_side[i];
-
-        DataTypePtr common_type = join_key_build_side.type;
-        if (!join_key_build_side.type->equals(*join_key_probe_side.type))
-        {
-            common_type = tryGetLeastSupertype(DataTypes{join_key_build_side.type, join_key_probe_side.type});
-            if (!common_type)
-            {
-                /// The keys still can be joined by the values that they have in common, see
-                /// `JoinCommon::tryGetCommonSubtypeForJoinKeys`, but a runtime filter cannot be built this way:
-                /// the values that are out of the common range become NULL, and for `NOT IN` that would
-                /// filter out the rows that have to be preserved. Give up on the filter, it is only an optimization.
-                /// If the JOIN itself cannot be performed, it will report this type mismatch on its own.
-                ///
-                /// The types compared here are always the ORIGINAL key types: the subtype fallback rewrites the
-                /// keys to `accurateCastOrNull` in `JoinStepLogical::predicateOperandsToCommonType`, which runs
-                /// from `addJoinPredicatesToTableJoin` while the logical step is converted to a physical one —
-                /// that is, after every query plan optimization pass, including this one. So the rewrite can
-                /// never hide the mismatch from this check, and a fallback JOIN never keeps a runtime filter
-                /// (`04669_join_key_no_supertype` asserts this for `LEFT ANTI`, where it would change results).
-                return false;
-            }
-        }
-        common_types.push_back(JoinCommon::compareBoolKeysAsUInt8(std::move(common_type), join_key_build_side.type, join_key_probe_side.type));
-    }
-
-    /// `full_sorting_merge` matches keys with `compareAt` (`-0.0` equals `0.0`, NaNs are equal), the exact set of the filter is bitwise.
-    VectorWithMemoryTracking<bool> skip_key(common_types.size(), false);
-    if (use_full_sorting_merge_runtime_filter)
-    {
-        for (size_t i = 0; i < common_types.size(); ++i)
-            skip_key[i] = hasTypeThatCanContainFloat(common_types[i]) || hasRuntimeTypedType(common_types[i]);
-        if (std::ranges::all_of(skip_key, [](bool skip) { return skip; }))
-            return false;
-    }
-
     const auto distinct_keys_hint = getBuildSideDistinctKeys(*join_step, optimization_settings);
     const size_t hash_table_keys_count = countHashTableKeys(*join_step);
 
@@ -616,6 +623,8 @@ bool tryAddJoinRuntimeFilter(QueryPlan::Node & node, QueryPlan::Nodes & nodes, c
     /// but the full tuple has no match in the right table.
     /// Instead, wrap all keys into a single Tuple and build one NOT IN filter on the tuple for exact tuple membership check.
     const bool use_tuple_filter = check_left_does_not_contain && join_keys_build_side.size() > 1;
+    /// `skip_key` is honoured only by the per-column filters.
+    chassert(!use_full_sorting_merge_runtime_filter || !use_tuple_filter);
 
     /// Filter that will be applied on the probe side
     ActionsDAG filter_dag(apply_filter_node->step->getOutputHeader()->getColumnsWithTypeAndName(), false);

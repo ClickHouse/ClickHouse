@@ -155,6 +155,10 @@ public:
     void setRuntimeFilterDeclinedForSmallProbe() { runtime_filter_declined_small_probe = true; }
     void setRuntimeFilterKeepsMatchingRows() { runtime_filter_keeps_matching_rows = true; }
 
+    /// The same for the proven right-side row count that a `full_sorting_merge` runtime filter needs.
+    [[nodiscard]] bool hasSmallRightSideForFullSortingMergeRuntimeFilter() const { return small_right_side_for_full_sorting_merge_runtime_filter; }
+    void setSmallRightSideForFullSortingMergeRuntimeFilter() { small_right_side_for_full_sorting_merge_runtime_filter = true; }
+
     /// Whether the runtime filter pass installed `BuildRuntimeFilterStep` / `__applyFilter` for this join.
     /// The physical `JoinStep` inherits it and refuses `clone` because of it, see `JoinStep::clone`.
     [[nodiscard]] bool hasRuntimeFilters() const { return has_runtime_filters; }
@@ -321,6 +325,10 @@ protected:
     /// (`join_runtime_filter_min_probe_rows`). Travels with the step for the same reason `optimized`
     /// does: the comparison behind it reads a row estimate, which no copy taken over the wire has.
     bool runtime_filter_declined_small_probe = false;
+
+    /// Whether the runtime filter pass proved that the right side has at most
+    /// `join_runtime_filter_max_right_rows_for_full_sorting_merge` rows. Travels with the step for the same reason.
+    bool small_right_side_for_full_sorting_merge_runtime_filter = false;
 
     /// The runtime filter pass of this host added a filter that passes mostly the rows which match.
     /// Not serialized: a host adds its own.

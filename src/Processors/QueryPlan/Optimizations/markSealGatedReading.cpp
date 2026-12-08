@@ -7,6 +7,7 @@
 #include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/JoinStep.h>
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
+#include <Processors/QueryPlan/Optimizations/Utils.h>
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
 #include <Common/VectorWithMemoryTracking.h>
 
@@ -22,24 +23,6 @@ namespace
 bool isTransparentForSealGating(IQueryPlanStep * step)
 {
     return typeid_cast<ExpressionStep *>(step) || typeid_cast<FilterStep *>(step);
-}
-
-/// The reading step of the join's probe input, if the input is a plain read (possibly
-/// behind expressions and filters). The applied runtime filters are already registered on
-/// it by collectAppliedJoinRuntimeFilters, with the key names resolved to physical columns.
-ReadFromMergeTree * findProbeSideReading(QueryPlan::Node * node)
-{
-    while (node)
-    {
-        if (auto * reading = typeid_cast<ReadFromMergeTree *>(node->step.get()))
-            return reading;
-
-        if (!isTransparentForSealGating(node->step.get()) || node->children.size() != 1)
-            return nullptr;
-
-        node = node->children.front();
-    }
-    return nullptr;
 }
 
 /// Find the build-side runtime filter step with the given rendezvous key. A multi-key join
@@ -83,7 +66,9 @@ void tryMarkJoin(QueryPlan::Node & node)
 
     const size_t probe_idx = join_step->swap_streams ? 1 : 0;
 
-    auto * reading = findProbeSideReading(node.children[probe_idx]);
+    /// The applied runtime filters are already registered on the read by collectAppliedJoinRuntimeFilters,
+    /// with the key names resolved to physical columns.
+    auto * reading = findMergeTreeReadBelowExpressionsAndFilters(node.children[probe_idx]);
     if (!reading)
         return;
 

@@ -14,6 +14,7 @@
 #include <Storages/MergeTree/ConditionTemplate.h>
 
 #include <Common/logger_useful.h>
+#include <Common/Stopwatch.h>
 #include <Common/FailPoint.h>
 #include <base/sleep.h>
 
@@ -46,6 +47,32 @@ namespace ErrorCodes
 namespace FailPoints
 {
     extern const char slowdown_skip_index_read_result_build[];
+}
+
+/// The ranges of `ranges` that the primary key condition built from `filter_dag`, and `total_offset_condition` if set, keep.
+static MarkRanges selectRangesByDynamicPredicate(
+    const DataPartPtr & data_part,
+    const MarkRanges & ranges,
+    size_t part_starting_offset,
+    const StorageMetadataPtr & metadata_snapshot,
+    const ActionsDAGWithInversionPushDown & filter_dag,
+    const KeyCondition * total_offset_condition,
+    const ContextPtr & context,
+    const LoggerPtr & log)
+{
+    KeyCondition key_condition(filter_dag, context, metadata_snapshot->getPrimaryKey());
+    return MergeTreeDataSelectExecutor::markRangesFromPKRange(
+        data_part,
+        ranges,
+        part_starting_offset,
+        metadata_snapshot,
+        key_condition,
+        /*part_offset_condition=*/nullptr,
+        total_offset_condition,
+        /*exact_ranges=*/nullptr,
+        /*pk_to_minmax_slot=*/nullptr,
+        context->getSettingsRef(),
+        log);
 }
 
 MergeTreeSkipIndexReader::MergeTreeSkipIndexReader(
@@ -96,7 +123,11 @@ bool DeferredRuntimeFilterPruning::isGranulePruned(size_t mark) const
 {
     if (!resolved.load(std::memory_order_acquire))
     {
-        if (!is_ready())
+        const UInt64 now = clock_gettime_ns(CLOCK_MONOTONIC_COARSE);
+        UInt64 next_poll = next_readiness_poll_ns.load(std::memory_order_relaxed);
+        if (now < next_poll
+            || !next_readiness_poll_ns.compare_exchange_strong(next_poll, now + readiness_poll_interval_ns, std::memory_order_relaxed)
+            || !is_ready())
             return false;
 
         std::lock_guard lock(mutex);
@@ -107,7 +138,10 @@ bool DeferredRuntimeFilterPruning::isGranulePruned(size_t mark) const
         }
     }
 
-    return mark < granules_selected.size() && !granules_selected[mark];
+    if (mark >= granules_selected.size() || granules_selected[mark])
+        return false;
+    ProfileEvents::increment(ProfileEvents::RuntimeFilterGranulesDropped);
+    return true;
 }
 
 void MergeTreeSkipIndexReader::setDeferredRuntimeFilterPruning(DeferredRuntimeFilterPruning::IsReady is_ready)
@@ -274,8 +308,6 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
                 /// Both conditions are checked in one pass over the ranges. Without its own predicate, the primary key
                 /// condition is always unknown and keeps every granule.
                 const ActionsDAGWithInversionPushDown no_predicate(nullptr, context, /*boolean_context=*/true);
-                const auto & primary_key = metadata_snapshot->getPrimaryKey();
-                KeyCondition dynamic_key_condition(prune_primary_key ? filter_dag : no_predicate, context, primary_key);
 
                 /// The condition has a single key: the global row index (see `setGlobalRowIndexPruning`). It is passed as
                 /// the total offset condition: `markRangesFromPKRange` checks it against the range of global row indexes
@@ -288,17 +320,14 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
                         Names{String(runtime_filter_global_row_index_node_name)},
                         global_row_index_key_expression);
 
-                ranges = MergeTreeDataSelectExecutor::markRangesFromPKRange(
+                ranges = selectRangesByDynamicPredicate(
                     data_part,
                     ranges,
                     input.part_starting_offset_in_query,
                     metadata_snapshot,
-                    dynamic_key_condition,
-                    /*part_offset_condition=*/nullptr,
+                    prune_primary_key ? filter_dag : no_predicate,
                     total_offset_condition ? &*total_offset_condition : nullptr,
-                    /*exact_ranges=*/nullptr,
-                    /*pk_to_minmax_slot=*/nullptr,
-                    context->getSettingsRef(),
+                    context,
                     log);
                 total_granules = ranges.getNumberOfMarks();
             }
@@ -359,27 +388,16 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
                     if (!deferred_predicate)
                         return {};
 
-                    ActionsDAGWithInversionPushDown deferred_filter_dag(deferred_predicate, deferred_context, /*boolean_context=*/true);
-                    KeyCondition key_condition(deferred_filter_dag, deferred_context, metadata_snapshot->getPrimaryKey());
-                    const auto selected_ranges = MergeTreeDataSelectExecutor::markRangesFromPKRange(
-                        data_part,
-                        ranges,
-                        part_starting_offset,
-                        metadata_snapshot,
-                        key_condition,
-                        /*part_offset_condition=*/nullptr,
-                        /*total_offset_condition=*/nullptr,
-                        /*exact_ranges=*/nullptr,
-                        /*pk_to_minmax_slot=*/nullptr,
-                        deferred_context->getSettingsRef(),
-                        deferred_log);
+                    const ActionsDAGWithInversionPushDown deferred_filter_dag(deferred_predicate, deferred_context, /*boolean_context=*/true);
+                    const auto selected_ranges = selectRangesByDynamicPredicate(
+                        data_part, ranges, part_starting_offset, metadata_snapshot, deferred_filter_dag,
+                        /*total_offset_condition=*/nullptr, deferred_context, deferred_log);
 
+                    /// The dropped granules are counted when they are skipped: some of them may be read already.
                     const size_t granules_before = ranges.getNumberOfMarks();
-                    const size_t granules_after = selected_ranges.getNumberOfMarks();
                     ProfileEvents::increment(ProfileEvents::RuntimeFilterGranulesConsidered, granules_before);
-                    ProfileEvents::increment(ProfileEvents::RuntimeFilterGranulesDropped, granules_before - granules_after);
-                    LOG_DEBUG(deferred_log, "Dynamic read-time predicate dropped {}/{} granules in part {} after its read started",
-                        granules_before - granules_after, granules_before, data_part->name);
+                    LOG_DEBUG(deferred_log, "Dynamic read-time predicate selected {}/{} granules in part {} after its read started",
+                        selected_ranges.getNumberOfMarks(), granules_before, data_part->name);
 
                     std::vector<bool> selected(marks_count, false);
                     for (const auto & range : selected_ranges)

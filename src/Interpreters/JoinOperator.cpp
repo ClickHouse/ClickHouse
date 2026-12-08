@@ -484,7 +484,10 @@ bool JoinSettings::runsFullSortingMerge(const JoinOperator & join_operator) cons
 {
     for (auto algorithm : join_algorithms)
     {
-        if (algorithm == JoinAlgorithm::DIRECT)
+        /// Passed over for a plan step: `direct` needs a key-value right side, `inequality` an inequality `ON` condition
+        /// and `grace_hash` a spill threshold, see `JoinCommon::canBeExecutedByEnabledAlgorithm`.
+        if (algorithm == JoinAlgorithm::DIRECT || algorithm == JoinAlgorithm::INEQUALITY
+            || (algorithm == JoinAlgorithm::GRACE_HASH && !canRunGraceHash()))
             continue;
         return (algorithm == JoinAlgorithm::FULL_SORTING_MERGE || algorithm == JoinAlgorithm::PARALLEL_FULL_SORTING_MERGE)
             && producesJoinForStep(algorithm, join_operator);

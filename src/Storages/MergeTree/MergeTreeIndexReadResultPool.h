@@ -21,8 +21,9 @@ using DataPartPtr = std::shared_ptr<const IMergeTreeDataPart>;
 
 struct SkipIndexReadInput;
 
-/// Primary key pruning of a part by JOIN runtime filters that were not complete when its index read result was built
-/// (`full_sorting_merge` reads both sides at once). Decided at the first check of a granule after they complete.
+/// Primary key pruning of a part by JOIN runtime filters that were not complete when its index read result was built, as with
+/// `full_sorting_merge`, which reads both sides at once. Decided at the first check of a granule after they complete; the dynamic
+/// skip indexes and the global row index do not prune here.
 class DeferredRuntimeFilterPruning
 {
 public:
@@ -32,13 +33,18 @@ public:
 
     DeferredRuntimeFilterPruning(IsReady is_ready_, Compute compute_);
 
+    /// Each granule is skipped once, so this counts it in `RuntimeFilterGranulesDropped`.
     [[nodiscard]] bool isGranulePruned(size_t mark) const;
 
 private:
+    /// `IsReady` takes locks, so it is called at most once per interval by all the threads that read the part.
+    static constexpr UInt64 readiness_poll_interval_ns = 1'000'000;
+
     const IsReady is_ready;
     const Compute compute;
     mutable std::mutex mutex;
     mutable std::atomic_bool resolved = false;
+    mutable std::atomic<UInt64> next_readiness_poll_ns = 0;
     mutable std::vector<bool> granules_selected;
 };
 
