@@ -225,6 +225,9 @@ Maximum number of idle standby threads to keep in the thread pool for requests t
     DECLARE(UInt64, ai_function_thread_pool_queue_size, 10'000, R"(
 The maximum number of jobs that can be scheduled on the thread pool for requests to AI providers.
 )", 0) \
+    DECLARE(NonZeroUInt64, max_cache_dictionary_update_thread_pool_size, 1000, R"(
+Maximum total number of threads that update the dictionaries of the `cache` layouts (`cache`, `complex_key_cache`, `ssd_cache`, `complex_key_ssd_cache`). All such dictionaries share these threads. A dictionary uses a thread only while it requests keys from its source, and its own limit is the `max_threads_for_updates` parameter of the layout.
+)", 0) \
     DECLARE(UInt64, max_format_parsing_thread_pool_free_size, 0, R"(
 Maximum number of idle standby threads to keep in the thread pool for parsing input.
 )", 0) \
