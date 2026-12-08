@@ -358,6 +358,18 @@ bool MergeTreeDataPartTTLInfos::hasAnyNonFinishedGroupByTTLs() const
     return hasAnyNonFinishedTTLInMap(group_by_ttl);
 }
 
+time_t MergeTreeDataPartTTLInfos::getMinimalNonFinishedGroupByTTL() const
+{
+    time_t min_ttl = 0;
+
+    for (const auto & [name, info] : group_by_ttl)
+        if (info.initialized() && !info.finished())
+            if (info.min && (!min_ttl || info.min < min_ttl))
+                min_ttl = info.min;
+
+    return min_ttl;
+}
+
 time_t MergeTreeDataPartTTLInfos::getMinimalNonFinishedGroupByMaxTTL() const
 {
     time_t min_of_max_ttl = 0;
