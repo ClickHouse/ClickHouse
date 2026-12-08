@@ -100,8 +100,9 @@ INSERT INTO test_in_through_limit_by SELECT number % 64, number FROM numbers_mt(
 INSERT INTO test_in_through_limit_by SELECT number % 64, number FROM numbers_mt(400);
 SELECT replaceRegexpOne(explain, '^[ ]*(.*)', '\\1') FROM (EXPLAIN actions = 1 SELECT count() FROM numbers(100) WHERE number IN (SELECT a FROM test_in_through_limit_by LIMIT 2 BY a) SETTINGS allow_creating_set_partitions_independently = 1, allow_limit_by_partitions_independently = 1) WHERE explain LIKE '%Pre-distinct%' OR explain LIKE '%Skip stream merging%' OR explain LIKE '%Read each partition through separate port%';
 SELECT (SELECT count() FROM numbers(100) WHERE number IN (SELECT a FROM test_in_through_limit_by LIMIT 2 BY a) SETTINGS allow_creating_set_partitions_independently = 0, allow_limit_by_partitions_independently = 0) = (SELECT count() FROM numbers(100) WHERE number IN (SELECT a FROM test_in_through_limit_by LIMIT 2 BY a) SETTINGS allow_creating_set_partitions_independently = 1, allow_limit_by_partitions_independently = 1);
--- NEGATIVE: without per-partition LIMIT BY the property never reaches the set build
-SELECT replaceRegexpOne(explain, '^[ ]*(.*)', '\\1') FROM (EXPLAIN actions = 1 SELECT count() FROM numbers(100) WHERE number IN (SELECT a FROM test_in_through_limit_by LIMIT 2 BY a) SETTINGS allow_creating_set_partitions_independently = 1, allow_limit_by_partitions_independently = 0) WHERE explain LIKE '%Pre-distinct%' OR explain LIKE '%Skip stream merging%' OR explain LIKE '%Read each partition through separate port%';
+-- NEGATIVE: without per-partition LIMIT BY the property never reaches the set build. Parallel LIMIT BY would
+-- also give the set build streams that hold whole groups, so it is disabled.
+SELECT replaceRegexpOne(explain, '^[ ]*(.*)', '\\1') FROM (EXPLAIN actions = 1 SELECT count() FROM numbers(100) WHERE number IN (SELECT a FROM test_in_through_limit_by LIMIT 2 BY a) SETTINGS allow_creating_set_partitions_independently = 1, allow_limit_by_partitions_independently = 0, allow_parallel_limit_by = 0) WHERE explain LIKE '%Pre-distinct%' OR explain LIKE '%Skip stream merging%' OR explain LIKE '%Read each partition through separate port%';
 DROP TABLE test_in_through_limit_by;
 
 -- disjointness propagation: a DISTINCT that skips stream merging passes the property up to the set build

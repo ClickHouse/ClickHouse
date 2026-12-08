@@ -248,14 +248,15 @@ SELECT extract(explain, 'Per-stream LIMIT BY.*') FROM (EXPLAIN actions = 1 SELEC
 SELECT extract(explain, 'Per-stream LIMIT BY.*') FROM (EXPLAIN actions = 1 SELECT * FROM (SELECT a, b, c, z FROM test_outer_limit ORDER BY a DESC, b DESC, c DESC LIMIT 1 BY (a, b, c)) LIMIT 10) WHERE explain LIKE '%Per-stream LIMIT BY%';
 SELECT extract(explain, 'Per-stream LIMIT BY.*') FROM (EXPLAIN actions = 1 SELECT a, b, c, z FROM test_outer_limit ORDER BY a DESC, b DESC, c DESC LIMIT 2 OFFSET 1 BY (a) LIMIT 10) WHERE explain LIKE '%Per-stream LIMIT BY%';
 
--- The outer limit does not apply; the LIMIT BY is still pushed into the sort.
+-- The outer limit does not apply; the LIMIT BY is still pushed into the sort. Parallel LIMIT BY would
+-- partition these sorts instead, so it is disabled.
 -- No LIMIT, or one that can need more rows.
-SELECT extract(explain, 'Per-stream LIMIT BY.*') FROM (EXPLAIN actions = 1 SELECT a, b, c, z FROM test_outer_limit ORDER BY a DESC, b DESC, c DESC LIMIT 1 BY (a, b, c)) WHERE explain LIKE '%Per-stream LIMIT BY%';
-SELECT extract(explain, 'Per-stream LIMIT BY.*') FROM (EXPLAIN actions = 1 SELECT a, b, c, z FROM test_outer_limit ORDER BY a DESC, b DESC, c DESC LIMIT 1 BY (a, b, c) LIMIT 10 WITH TIES) WHERE explain LIKE '%Per-stream LIMIT BY%';
+SELECT extract(explain, 'Per-stream LIMIT BY.*') FROM (EXPLAIN actions = 1 SELECT a, b, c, z FROM test_outer_limit ORDER BY a DESC, b DESC, c DESC LIMIT 1 BY (a, b, c) SETTINGS allow_parallel_limit_by = 0) WHERE explain LIKE '%Per-stream LIMIT BY%';
+SELECT extract(explain, 'Per-stream LIMIT BY.*') FROM (EXPLAIN actions = 1 SELECT a, b, c, z FROM test_outer_limit ORDER BY a DESC, b DESC, c DESC LIMIT 1 BY (a, b, c) LIMIT 10 WITH TIES SETTINGS allow_parallel_limit_by = 0) WHERE explain LIKE '%Per-stream LIMIT BY%';
 -- The input must be read to the end.
-SELECT extract(explain, 'Per-stream LIMIT BY.*') FROM (EXPLAIN actions = 1 SELECT a, b, c, z FROM test_outer_limit ORDER BY a DESC, b DESC, c DESC LIMIT 1 BY (a, b, c) LIMIT 10 SETTINGS exact_rows_before_limit = 1) WHERE explain LIKE '%Per-stream LIMIT BY%';
-SELECT extract(explain, 'Per-stream LIMIT BY.*') FROM (EXPLAIN actions = 1 SELECT a, count() AS n FROM test_outer_limit GROUP BY a WITH TOTALS ORDER BY a DESC LIMIT 1 BY (a) LIMIT 10) WHERE explain LIKE '%Per-stream LIMIT BY%';
-SELECT extract(explain, 'Per-stream LIMIT BY.*') FROM (EXPLAIN actions = 1 SELECT a, n FROM (SELECT a, count() AS n FROM test_outer_limit GROUP BY a WITH TOTALS) ORDER BY a DESC LIMIT 1 BY (a) LIMIT 10) WHERE explain LIKE '%Per-stream LIMIT BY%';
+SELECT extract(explain, 'Per-stream LIMIT BY.*') FROM (EXPLAIN actions = 1 SELECT a, b, c, z FROM test_outer_limit ORDER BY a DESC, b DESC, c DESC LIMIT 1 BY (a, b, c) LIMIT 10 SETTINGS exact_rows_before_limit = 1, allow_parallel_limit_by = 0) WHERE explain LIKE '%Per-stream LIMIT BY%';
+SELECT extract(explain, 'Per-stream LIMIT BY.*') FROM (EXPLAIN actions = 1 SELECT a, count() AS n FROM test_outer_limit GROUP BY a WITH TOTALS ORDER BY a DESC LIMIT 1 BY (a) LIMIT 10 SETTINGS allow_parallel_limit_by = 0) WHERE explain LIKE '%Per-stream LIMIT BY%';
+SELECT extract(explain, 'Per-stream LIMIT BY.*') FROM (EXPLAIN actions = 1 SELECT a, n FROM (SELECT a, count() AS n FROM test_outer_limit GROUP BY a WITH TOTALS) ORDER BY a DESC LIMIT 1 BY (a) LIMIT 10 SETTINGS allow_parallel_limit_by = 0) WHERE explain LIKE '%Per-stream LIMIT BY%';
 -- Disabled by the setting.
 SELECT extract(explain, 'Per-stream LIMIT BY.*') FROM (EXPLAIN actions = 1 SELECT a, b, c, z FROM test_outer_limit ORDER BY a DESC, b DESC, c DESC LIMIT 1 BY (a, b, c) LIMIT 10 SETTINGS query_plan_push_down_limit_below_limit_by = 0) WHERE explain LIKE '%Per-stream LIMIT BY%';
 DROP TABLE test_outer_limit;
