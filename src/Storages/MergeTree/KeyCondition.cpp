@@ -17,6 +17,7 @@
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeNothing.h>
 #include <DataTypes/FieldToDataType.h>
+#include <DataTypes/TimezoneMixin.h>
 #include <DataTypes/TypeTree.h>
 #include <DataTypes/getLeastSupertype.h>
 #include <DataTypes/Utils.h>
@@ -1772,6 +1773,34 @@ static NameSet getColumnsNamedLikeKeyExpressions(const ActionsDAGWithInversionPu
     return result;
 }
 
+/// A `DateTime` constant without its own time zone takes the one of the session that loads the table,
+/// while the parts may hold key values computed in another one.
+static bool hasConstantWithImplicitTimeZone(const ActionsDAG::Node & root)
+{
+    std::unordered_set<const ActionsDAG::Node *> visited;
+    std::vector<const ActionsDAG::Node *> stack{&root};
+    while (!stack.empty())
+    {
+        const auto * node = stack.back();
+        stack.pop_back();
+        if (!visited.insert(node).second)
+            continue;
+
+        if (node->column && node->result_type
+            && anyInTypeTree(*node->result_type, [](const IDataType & type)
+                {
+                    const auto * time_zone = dynamic_cast<const TimezoneMixin *>(&type);
+                    return time_zone && !time_zone->hasExplicitTimeZone();
+                }))
+            return true;
+
+        for (const auto * child : node->children)
+            stack.push_back(child);
+    }
+
+    return false;
+}
+
 using KeyNodesComputedByFilterNodes = UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, const ActionsDAG::Node *>;
 
 /// A filter names a folded constant by its value, a key by the expression it was folded from.
@@ -1786,7 +1815,7 @@ static KeyNodesComputedByFilterNodes getKeyNodesComputedByFilterNodes(
         return result;
 
     for (const auto & [filter_node, match] : matchTrees(key_dag.getOutputs(), *filter_dag.dag, /*check_monotonicity=*/ false))
-        if (match.node && filter_node->type == ActionsDAG::ActionType::FUNCTION)
+        if (match.node && filter_node->type == ActionsDAG::ActionType::FUNCTION && !hasConstantWithImplicitTimeZone(*match.node))
             result.emplace(filter_node, match.node);
 
     return result;

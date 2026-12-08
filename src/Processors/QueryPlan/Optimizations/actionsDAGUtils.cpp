@@ -17,7 +17,6 @@
 #include <Core/SortDescription.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/IDataType.h>
-#include <DataTypes/TimezoneMixin.h>
 #include <Interpreters/PreparedSets.h>
 #include <Interpreters/Set.h>
 
@@ -163,32 +162,10 @@ static bool foldedLambdasMatch(const IColumn & inner, const IColumn & outer, siz
         max_set_size);
 }
 
-/// A `DateTime` without an explicit time zone reads the session one it was created with, which is not in its name.
-static bool haveSameTimeZones(const IDataType & lhs, const IDataType & rhs)
-{
-    const auto * lhs_time_zone = dynamic_cast<const TimezoneMixin *>(&lhs);
-    const auto * rhs_time_zone = dynamic_cast<const TimezoneMixin *>(&rhs);
-    if (!lhs_time_zone != !rhs_time_zone)
-        return false;
-    if (lhs_time_zone && lhs_time_zone->getTimeZone().getTimeZone() != rhs_time_zone->getTimeZone().getTimeZone())
-        return false;
-
-    const size_t num_children = lhs.getNumberOfChildren();
-    if (num_children != rhs.getNumberOfChildren())
-        return false;
-    for (size_t i = 0; i < num_children; ++i)
-        if (!haveSameTimeZones(*lhs.getChild(i), *rhs.getChild(i)))
-            return false;
-    return true;
-}
-
 static bool constantsMatch(
     const IColumn & inner, const IDataType & inner_type, const IColumn & outer, const IDataType & outer_type, size_t max_set_size)
 {
     if (!inner_type.equals(outer_type) || inner_type.getName() != outer_type.getName())
-        return false;
-
-    if (!haveSameTimeZones(inner_type, outer_type))
         return false;
 
     if (const auto * inner_set = typeid_cast<const ColumnSet *>(&inner))

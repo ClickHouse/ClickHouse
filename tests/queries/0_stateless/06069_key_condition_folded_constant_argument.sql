@@ -9,6 +9,7 @@ DROP TABLE IF EXISTS t_key_bool;
 DROP TABLE IF EXISTS t_key_zero;
 DROP TABLE IF EXISTS t_key_tz;
 DROP TABLE IF EXISTS t_key_session_tz;
+DROP TABLE IF EXISTS t_key_attach;
 
 CREATE TABLE t_key (a DateTime('UTC')) ENGINE = MergeTree ORDER BY toStartOfInterval(a, toIntervalSecond(12)) SETTINGS index_granularity = 64;
 INSERT INTO t_key SELECT toDateTime('2020-01-01 00:00:00', 'UTC') + number FROM numbers(20000);
@@ -53,6 +54,7 @@ SELECT a FROM t_key_zero ORDER BY a / -0. LIMIT 1 SETTINGS optimize_read_in_orde
 CREATE TABLE t_key_tz (a DateTime('UTC')) ENGINE = MergeTree ORDER BY dateDiff('day', toDateTime('2020-01-01 20:00:00', 'UTC'), a) SETTINGS index_granularity = 1;
 INSERT INTO t_key_tz SELECT toDateTime('2020-01-01 00:00:00', 'UTC') + number * 3600 FROM numbers(96);
 SELECT count(), (SELECT countIf(dateDiff('day', toDateTime('2020-01-02 05:00:00', 'Asia/Tokyo'), a) = 1) FROM t_key_tz) FROM t_key_tz WHERE dateDiff('day', toDateTime('2020-01-02 05:00:00', 'Asia/Tokyo'), a) = 1;
+SELECT count() FROM t_key_tz WHERE dateDiff('day', toDateTime('2020-01-01 20:00:00', 'UTC'), a) = 1 SETTINGS force_primary_key = 1, max_rows_to_read = 48;
 
 -- A `DateTime` without a time zone takes the session one: the key constant has UTC, the filter constant Asia/Tokyo.
 SET session_timezone = 'UTC';
@@ -60,6 +62,16 @@ CREATE TABLE t_key_session_tz (a DateTime('UTC')) ENGINE = MergeTree ORDER BY da
 INSERT INTO t_key_session_tz SELECT toDateTime('2020-01-01 00:00:00', 'UTC') + number * 3600 FROM numbers(96);
 SET session_timezone = 'Asia/Tokyo';
 SELECT count(), (SELECT countIf(dateDiff('day', toDateTime('2020-01-02 05:00:00'), a) = 1) FROM t_key_session_tz) FROM t_key_session_tz WHERE dateDiff('day', toDateTime('2020-01-02 05:00:00'), a) = 1;
+SET session_timezone = 'UTC';
+
+-- The key constant is computed again in the time zone of the session that attaches the table; the part holds the UTC one.
+SET session_timezone = 'UTC';
+CREATE TABLE t_key_attach (a DateTime('UTC')) ENGINE = MergeTree ORDER BY a - toDateTime('2020-01-01 05:00:00') SETTINGS index_granularity = 1;
+INSERT INTO t_key_attach SELECT toDateTime('2020-01-01 00:00:00', 'UTC') + number * 3600 FROM numbers(96);
+DETACH TABLE t_key_attach;
+SET session_timezone = 'Asia/Tokyo';
+ATTACH TABLE t_key_attach;
+SELECT count(), (SELECT countIf(a - toDateTime('2020-01-01 05:00:00') = 3600 * 28) FROM t_key_attach) FROM t_key_attach WHERE a - toDateTime('2020-01-01 05:00:00') = 3600 * 28;
 SET session_timezone = 'UTC';
 
 DROP TABLE t_key;
@@ -71,3 +83,4 @@ DROP TABLE t_key_bool;
 DROP TABLE t_key_zero;
 DROP TABLE t_key_tz;
 DROP TABLE t_key_session_tz;
+DROP TABLE t_key_attach;
