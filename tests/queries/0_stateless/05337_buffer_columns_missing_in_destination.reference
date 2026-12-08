@@ -78,6 +78,12 @@ SELECT h FROM buf_p;
 2
 SELECT k, h, u.p FROM buf_p;
 row	2	2
+SELECT r FROM buf_p;
+2
+SELECT v.p FROM buf_p;
+2
+SELECT k, r, v.p FROM buf_p;
+row	2	2
 after flush	2	1	1	1	1	1	1
 -- { echoOn }
 SELECT count() FROM buf_s;
@@ -157,6 +163,12 @@ row	5	7
 SELECT h FROM buf_p;
 2
 SELECT k, h, u.p FROM buf_p;
+row	2	2
+SELECT r FROM buf_p;
+2
+SELECT v.p FROM buf_p;
+2
+SELECT k, r, v.p FROM buf_p;
 row	2	2
 1	5
 1	5

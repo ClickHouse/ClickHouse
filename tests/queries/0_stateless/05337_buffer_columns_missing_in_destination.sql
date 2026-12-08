@@ -78,10 +78,13 @@ CREATE TABLE buf_p
     `n.a` Array(UInt8),
     `n.b` Array(UInt8),
     u Tuple(p UInt64) DEFAULT tuple(length(`n.b`)),
-    h UInt64 DEFAULT u.p
+    h UInt64 DEFAULT u.p,
+    `q.a` Array(UInt8) DEFAULT `n.a`,
+    r UInt64 DEFAULT length(q),
+    v Tuple(p UInt64) DEFAULT tuple(length(q))
 )
 ENGINE = Buffer(currentDatabase(), dst_p, 1, 100000, 100000, 1000000, 1000000, 1000000000, 1000000000);
-INSERT INTO buf_p (k, b, t, `n.a`) VALUES ('row', [], tuple(7), [4, 5]);
+INSERT INTO buf_p (k, b, t, `n.a`, `q.a`) VALUES ('row', [], tuple(7), [4, 5], [4, 5]);
 
 SELECT 'before flush';
 
@@ -121,6 +124,9 @@ SELECT f FROM buf_p;
 SELECT k, e, f FROM buf_p;
 SELECT h FROM buf_p;
 SELECT k, h, u.p FROM buf_p;
+SELECT r FROM buf_p;
+SELECT v.p FROM buf_p;
+SELECT k, r, v.p FROM buf_p;
 -- { echoOff }
 
 OPTIMIZE TABLE buf_s;
@@ -169,6 +175,9 @@ SELECT f FROM buf_p;
 SELECT k, e, f FROM buf_p;
 SELECT h FROM buf_p;
 SELECT k, h, u.p FROM buf_p;
+SELECT r FROM buf_p;
+SELECT v.p FROM buf_p;
+SELECT k, r, v.p FROM buf_p;
 -- { echoOff }
 
 -- The lambda parameters `arr` and `t` and the field `t.a` of `t` are not columns the defaults read. Without the plan

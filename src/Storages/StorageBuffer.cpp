@@ -323,8 +323,8 @@ namespace
 
 /// Collects what the default of `column_name`, a column the destination lacks, reads: the inputs the destination has
 /// are read and converted (`read_columns`, `fill_inputs`), the physical ones it lacks are filled too (`fill_closure`).
-/// A column whose subcolumn is read is filled, with the columns it reads (`fill_dependencies`), before the default that reads
-/// that subcolumn (`subcolumn_parents`, in that order).
+/// A column a default must find in its input, one whose subcolumn it reads or a computed member of a `Nested` group it reads
+/// by name, is filled before that default with the columns it reads (`fill_dependencies`): `columns_to_fill_first`, in order.
 void collectDefaultInputs(
     const String & column_name,
     const StorageSnapshotPtr & our_snapshot,
@@ -332,7 +332,7 @@ void collectDefaultInputs(
     Names & read_columns,
     NameSet & fill_inputs,
     Names & fill_closure,
-    Names & subcolumn_parents,
+    Names & columns_to_fill_first,
     std::unordered_map<String, Names> & fill_dependencies,
     NameSet & visited,
     bool allow_compound_nested_members)
@@ -361,6 +361,7 @@ void collectDefaultInputs(
     };
 
     Names input_names;
+    NameSet group_members;
     for (const auto & required_name : required.requiredColumns())
     {
         if (required_name.contains('.') || our_snapshot->tryGetColumn(all_columns, required_name))
@@ -375,7 +376,10 @@ void collectDefaultInputs(
         for (const auto & column : our_snapshot->metadata->getColumns().getAllPhysical())
             if (column.name.starts_with(prefix) && isArray(column.type)
                 && (allow_compound_nested_members || column.name.find('.', prefix.size()) == String::npos))
+            {
                 input_names.push_back(column.name);
+                group_members.insert(column.name);
+            }
     }
 
     for (const auto & input_name : input_names)
@@ -401,10 +405,13 @@ void collectDefaultInputs(
             fill_closure.push_back(storage_name);
         fill_dependencies[column_name].push_back(storage_name);
         collectDefaultInputs(
-            storage_name, our_snapshot, destination_snapshot, read_columns, fill_inputs, fill_closure, subcolumn_parents,
+            storage_name, our_snapshot, destination_snapshot, read_columns, fill_inputs, fill_closure, columns_to_fill_first,
             fill_dependencies, visited, allow_compound_nested_members);
-        if (input->isSubcolumn() && std::ranges::find(subcolumn_parents, storage_name) == subcolumn_parents.end())
-            subcolumn_parents.push_back(storage_name);
+        const bool computed_group_member
+            = group_members.contains(input_name) && our_snapshot->metadata->getColumns().hasDefault(storage_name);
+        if ((input->isSubcolumn() || computed_group_member)
+            && std::ranges::find(columns_to_fill_first, storage_name) == columns_to_fill_first.end())
+            columns_to_fill_first.push_back(storage_name);
     }
 }
 
@@ -555,7 +562,7 @@ void StorageBuffer::read(
             NameSet fill_inputs;
             NameSet fill_support;
             Names fill_closure;
-            Names subcolumn_parents;
+            Names columns_to_fill_first;
             std::unordered_map<String, Names> fill_dependencies;
             String row_count_column;
             if (processed_stage <= QueryProcessingStage::FetchColumns && !destination->isRemote())
@@ -571,7 +578,7 @@ void StorageBuffer::read(
                     auto column_to_fill = get_column_to_fill(column_name).name;
                     collectDefaultInputs(
                         column_to_fill, storage_snapshot, destination_snapshot, columns_intersection, fill_inputs, fill_closure,
-                        subcolumn_parents, fill_dependencies, visited, allow_compound_nested_members);
+                        columns_to_fill_first, fill_dependencies, visited, allow_compound_nested_members);
                     columns_to_fill.push_back(std::move(column_to_fill));
                 }
                 columns_to_fill.insert(columns_to_fill.end(), fill_closure.begin(), fill_closure.end());
@@ -871,9 +878,9 @@ void StorageBuffer::read(
                         fill_header = step.updateHeader(fill_header);
                         actions = ActionsDAG::merge(std::move(actions), std::move(step));
                     };
-                    for (const String & name : subcolumn_parents)
+                    for (const String & name : columns_to_fill_first)
                     {
-                        /// The missing physical columns the parent reads are filled with it, e.g. a `Nested` member with its sizes.
+                        /// The missing physical columns it reads are filled with it, e.g. a `Nested` member with its sizes.
                         NamesAndTypesList step_columns{storage_snapshot->getColumn(GetColumnsOptions::All, name)};
                         Names reached{name};
                         for (size_t i = 0; i < reached.size(); ++i)
