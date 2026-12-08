@@ -136,6 +136,24 @@ public:
     [[nodiscard]] bool isPartialTopN() const { return is_partial_top_n; }
     void setPartialTopN() { is_partial_top_n = true; }
 
+    /// Switch a sort below an ordered `LIMIT BY` to scatter its input by the hash of the `LIMIT BY` columns
+    /// `partition_by_description_` and sort every partition separately, producing one sorted stream per
+    /// partition without a final merge. The `LIMIT BY` above limits every partition on its own, and a
+    /// `MergingSorted` step merges the partitions afterwards (see `partitionSortingForLimitBy`).
+    /// `group_limit_end` is the number of first rows of every group that the `LIMIT BY` reads, its offset
+    /// plus its limit.
+    ///
+    /// A sort that finishes the order of an input read in order becomes a full sort. Merging the pieces of
+    /// its sorted streams in every partition instead would need a merge that pulls from its inputs
+    /// selectively, which deadlocks against a scatter that must push to all its outputs (see
+    /// `transformPipeline`). Sorting a partition costs little when its pieces come sorted. The caller
+    /// guarantees a full sort or a sort that finishes the order, without partitions and without a limit, a
+    /// reading below that adds no virtual rows, and a nonzero `group_limit_end`.
+    void convertToPartitionedSortForLimitBy(SortDescription partition_by_description_, UInt64 group_limit_end);
+
+    /// The sorting below an ordered `LIMIT BY`, scattered by the `LIMIT BY` columns.
+    [[nodiscard]] bool isPartitionedForLimitBy() const { return limit_by_group_limit_end != 0; }
+
     [[nodiscard]] bool hasLimitByHint() const { return !limit_by_columns.empty(); }
 
     void convertToFinishSorting(SortDescription prefix_description, bool use_buffering_, bool apply_virtual_row_conversions_);
@@ -265,6 +283,11 @@ private:
     /// See `isWindowSorting`. It only tells the optimizer what the sort is for, but it is serialized: a worker
     /// optimizes its deserialized fragment again and must restrict reading in order the same way.
     bool is_window_sorting = false;
+
+    /// The rows of every group that the `LIMIT BY` above reads, when the sorting is partitioned for it, and 0
+    /// otherwise (see `convertToPartitionedSortForLimitBy`). The optimization that sets it does not run while
+    /// a distributed plan is built, so it is not serialized.
+    UInt64 limit_by_group_limit_end = 0;
 
     /// A distributed plan can split a top-N sort in two stages: each node keeps its local
     /// top `limit` rows, and a limit above keeps the global top `limit` of the merged result.

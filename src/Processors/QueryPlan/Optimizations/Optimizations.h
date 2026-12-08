@@ -405,6 +405,12 @@ void optimizeLimitForAggregationInOrder(QueryPlan::Node & root);
 void useShuffleForOrderByRand(QueryPlan::Node & node);
 void optimizeLimitByInOrder(QueryPlan::Node & node, QueryPlan::Nodes &, const QueryPlanOptimizationSettings &);
 void pushLimitByIntoSort(const Stack & stack, bool push_down_limit);
+
+/// Scatter the full sorting below an ordered `LIMIT BY` by the hash of the `LIMIT BY` columns, so that every
+/// partition is sorted and limited on its own thread, and merge the sorted partitions above the `LIMIT BY`
+/// (see `allow_parallel_limit_by`). It inserts a `MergingSorted` step, which cannot be serialized, so it must
+/// not run while a distributed plan is built.
+void partitionSortingForLimitBy(QueryPlan::Node & node, QueryPlan::Nodes & nodes);
 /// Descends from `node` through order-preserving steps to the reading step below it and marks that
 /// read as preferring multiple streams, so `PrefetchingConcatProcessor` does not collapse the
 /// per-stream pipeline into a single stream and serialize per-stream work above the read.

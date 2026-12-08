@@ -1057,6 +1057,12 @@ void optimizeTreeSecondPass(
     if (optimization_settings.read_in_order && !make_distributed_plan)
         optimizeWindowByLayers(root);
 
+    /// After every pass that can still change the sorting below a `LIMIT BY` (such as reading in order), and
+    /// before `applyOrder` and `applyStreamDisjointness`, which read the order and the partitioning that it
+    /// sets up.
+    if (optimization_settings.parallel_limit_by && !make_distributed_plan)
+        traverseQueryPlan(stack, root, NoOp{}, [&](QueryPlan::Node & node) { partitionSortingForLimitBy(node, nodes); });
+
     /// Trying to reuse sorting property for other steps.
     applyOrder(optimization_settings, root);
 

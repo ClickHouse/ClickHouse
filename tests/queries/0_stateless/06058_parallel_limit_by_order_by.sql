@@ -1,0 +1,121 @@
+-- Parallel `LIMIT BY` under `ORDER BY` sorts the rows in partitions by the hash of the `LIMIT BY` keys, keeps
+-- the first rows of every group in each sorted partition, and merges the partitions in the order of the
+-- sorting. Before the partitioning, every stream drops the rows that cannot be among the first rows of their
+-- group: a small cache of the keys seen last holds the best values of the first sort column for each key. The
+-- queries return the keys and the sort values, which do not depend on the choice among equal values, and they
+-- equal those of the serial `LIMIT BY`, which the reference holds.
+
+SET allow_parallel_limit_by = 1, max_threads = 4, max_block_size = 1024;
+-- The free-memory limit would lower the number of streams on a loaded server, and one stream is not split.
+SET max_threads_min_free_memory_per_thread = 0;
+-- The small table is read in several streams.
+SET merge_tree_min_rows_for_concurrent_read = 1, merge_tree_min_bytes_for_concurrent_read = 1;
+
+CREATE TABLE limit_by_order
+(
+    id UInt64, k UInt64, k2 UInt64, s String,
+    i8 Int8, u8 UInt8, i16 Int16, u16 UInt16, d32 Decimal32(2), u32 UInt32, dt64 DateTime64(3, 'UTC'), t64 Time64(3), u64 UInt64,
+    f64 Float64, sparse_k UInt64, sparse_o UInt64
+)
+ENGINE = MergeTree ORDER BY id
+SETTINGS index_granularity = 1024, min_bytes_for_wide_part = 0, ratio_of_defaults_for_sparse_serialization = 0.5;
+
+INSERT INTO limit_by_order SELECT
+    number, number % 100, number % 7, toString(number % 100),
+    toInt8(toInt64(h % 256) - 128), toUInt8(h % 256), toInt16(toInt64(h % 65536) - 32768), toUInt16(h % 65536),
+    toDecimal32((toInt64(h % 2000001) - 1000000) / 100, 2), toUInt32(h % 4294967296),
+    toDateTime64(toInt64(h % 2000000000) - 1000000000, 3, 'UTC'), toTime64((toInt64(h % 200000001) - 100000000) / 1000, 3), h,
+    toFloat64(h) / 1e18 - 9, if(number % 16 = 0, number % 100 + 1, 0), if(number % 16 = 0, h, 0)
+FROM (SELECT number, cityHash64(number) AS h FROM numbers(20000));
+
+-- The cache maps the values of every integer size to unsigned numbers in the sort order, for signed and
+-- unsigned types, ascending and descending. A window of one row keeps the best value in place, a longer
+-- window keeps a heap.
+SELECT 'Int8', count(), sum(cityHash64(k, i8)) FROM (SELECT k, i8 FROM limit_by_order ORDER BY i8 LIMIT 1 BY k);
+SELECT 'UInt8 DESC', count(), sum(cityHash64(k, u8)) FROM (SELECT k, u8 FROM limit_by_order ORDER BY u8 DESC LIMIT 1 BY k);
+SELECT 'Int16 DESC', count(), sum(cityHash64(k, i16)) FROM (SELECT k, i16 FROM limit_by_order ORDER BY i16 DESC LIMIT 3 OFFSET 1 BY k);
+SELECT 'UInt16', count(), sum(cityHash64(k, u16)) FROM (SELECT k, u16 FROM limit_by_order ORDER BY u16 LIMIT 3 OFFSET 1 BY k);
+SELECT 'Decimal32', count(), sum(cityHash64(k, d32)) FROM (SELECT k, d32 FROM limit_by_order ORDER BY d32 LIMIT 2 BY k);
+SELECT 'UInt32', count(), sum(cityHash64(k, u32)) FROM (SELECT k, u32 FROM limit_by_order ORDER BY u32 LIMIT 2 BY k);
+SELECT 'DateTime64 DESC', count(), sum(cityHash64(k, dt64)) FROM (SELECT k, dt64 FROM limit_by_order ORDER BY dt64 DESC LIMIT 2 BY k);
+SELECT 'Time64', count(), sum(cityHash64(k, t64)) FROM (SELECT k, t64 FROM limit_by_order ORDER BY t64 LIMIT 2 BY k);
+SELECT 'UInt64', count(), sum(cityHash64(k, u64)) FROM (SELECT k, u64 FROM limit_by_order ORDER BY u64 LIMIT 2 BY k);
+
+-- A row that ties with the worst kept value passes when more sort columns follow, which can put it first.
+SELECT 'ties', count(), sum(cityHash64(k, i8, id)) FROM (SELECT k, i8, id FROM limit_by_order ORDER BY i8, id LIMIT 2 BY k);
+
+-- The key layouts of the cache: a string, and two numbers that take 16 bytes.
+SELECT 'String key', count(), sum(cityHash64(s, u64)) FROM (SELECT s, u64 FROM limit_by_order ORDER BY u64 LIMIT 2 BY s);
+SELECT 'two keys', count(), sum(cityHash64(k, k2, u64)) FROM (SELECT k, k2, u64 FROM limit_by_order ORDER BY u64 LIMIT 1 BY k, k2);
+
+-- Sparse and constant columns are expanded before the lookups.
+SELECT 'sparse', count(), sum(cityHash64(sparse_k, sparse_o, id)) FROM (SELECT sparse_k, sparse_o, id FROM limit_by_order ORDER BY sparse_o DESC, id LIMIT 1 BY sparse_k);
+SELECT 'constant', count(), sum(cityHash64(k, o)) FROM (SELECT number % 100 AS k, cityHash64(number) AS o, 1 AS c FROM numbers_mt(20000) ORDER BY c, o, k LIMIT 1 BY k);
+
+-- Without the cache the sorting is still partitioned: for a first sort column of another type, and for a
+-- window that the cache cannot hold in its memory.
+SELECT 'Float64', count(), sum(cityHash64(k, f64)) FROM (SELECT k, f64 FROM limit_by_order ORDER BY f64 LIMIT 2 BY k);
+SELECT 'long window', count(), sum(cityHash64(k, u64)) FROM (SELECT k, u64 FROM limit_by_order ORDER BY u64 LIMIT 1100 BY k);
+
+-- The merge of the sorted partitions returns the rows in the order of the sorting.
+SELECT k, u64 FROM limit_by_order WHERE k < 5 ORDER BY u64 DESC LIMIT 1 BY k;
+
+-- The sorting is also partitioned when the order starts with the keys, when a key is computed from the sorted
+-- columns, which happens before the sorting then, and when the table is read in the order of the sorting.
+SELECT 'keys lead', count(), sum(cityHash64(k, u64)) FROM (SELECT k, u64 FROM limit_by_order ORDER BY k, u64 DESC LIMIT 2 BY k);
+SELECT 'computed key', count(), sum(cityHash64(intDiv(k, 2), u64)) FROM (SELECT k, u64 FROM limit_by_order ORDER BY u64 LIMIT 1 BY intDiv(k, 2));
+-- The sorting reads a column that only the key is computed from after the sorting.
+SELECT 'computed key, sorted column', count(), sum(cityHash64(d)) FROM (SELECT intDiv(k, 2) AS d FROM limit_by_order ORDER BY k DESC LIMIT 1 BY d);
+SELECT 'read in order', count(), sum(cityHash64(k, id)) FROM (SELECT k, id FROM limit_by_order ORDER BY id DESC LIMIT 2 BY k)
+SETTINGS optimize_read_in_order = 1;
+
+-- When the order starts with the keys, the cache compares the rows of a key by the first sort column after the
+-- keys, and drops the rows that come too late.
+SELECT count() FROM (SELECT k, u64 FROM limit_by_order ORDER BY k, u64 DESC LIMIT 1 BY k) SETTINGS log_comment = '06058_parallel_limit_by_order_by/keys_lead';
+
+-- The cache pauses on unique keys and resumes when its sample of keys repeats.
+SELECT count() FROM (SELECT if(number < 200000, number, number % 1000) AS k, number % 7 AS o FROM numbers_mt(600000) ORDER BY o, k LIMIT 1 BY k)
+SETTINGS max_block_size = 8192, log_comment = '06058_parallel_limit_by_order_by/resume';
+SYSTEM FLUSH LOGS query_log;
+SELECT 'the cache pauses and resumes', ProfileEvents['RecentKeysFilterPaused'] > 0, ProfileEvents['RecentKeysFilterDroppedRows'] > 0
+FROM system.query_log
+WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = '06058_parallel_limit_by_order_by/resume' AND event_date >= yesterday();
+SELECT 'the cache drops rows when the keys lead the order', ProfileEvents['RecentKeysFilterDroppedRows'] > 0
+FROM system.query_log
+WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = '06058_parallel_limit_by_order_by/keys_lead' AND event_date >= yesterday();
+
+-- The sorting is partitioned when the `LIMIT BY` keys are columns of the sorted rows, possibly renamed, or
+-- expressions of them, also when they lead the order, and when the table is read in the order of the sorting.
+SELECT 'partitioned', count() FROM (EXPLAIN SELECT k, u64 FROM limit_by_order ORDER BY u64 LIMIT 1 BY k)
+WHERE explain LIKE '%Merge sorted partitions of LIMIT BY%';
+SELECT 'renamed key', count() FROM (EXPLAIN SELECT k AS key, u64 FROM limit_by_order ORDER BY u64 LIMIT 1 BY key)
+WHERE explain LIKE '%Merge sorted partitions of LIMIT BY%';
+SELECT 'keys lead the order', count() FROM (EXPLAIN SELECT k, u64 FROM limit_by_order ORDER BY k, u64 LIMIT 1 BY k)
+WHERE explain LIKE '%Merge sorted partitions of LIMIT BY%';
+SELECT 'computed key', count() FROM (EXPLAIN SELECT k, u64 FROM limit_by_order ORDER BY u64 LIMIT 1 BY k + 1)
+WHERE explain LIKE '%Merge sorted partitions of LIMIT BY%';
+SELECT 'read in order', count() FROM (EXPLAIN SELECT k, u64 FROM limit_by_order ORDER BY id LIMIT 1 BY k
+SETTINGS optimize_read_in_order = 1, optimize_sorting_by_input_stream_properties = 1) WHERE explain LIKE '%Merge sorted partitions of LIMIT BY%';
+-- `max_rows_to_sort` and `max_bytes_to_sort` count the rows of every input stream before the split, as
+-- without the partitions. The sorting is still partitioned, the same query exceeds the limit with and without
+-- the partitions, and `sort_overflow_mode = 'break'` stops reading instead of failing.
+SELECT 'size limits', count() FROM (EXPLAIN SELECT k, u64 FROM limit_by_order ORDER BY u64 LIMIT 1 BY k SETTINGS max_rows_to_sort = 100)
+WHERE explain LIKE '%Merge sorted partitions of LIMIT BY%';
+SELECT k, u64 FROM limit_by_order ORDER BY u64 LIMIT 1 BY k SETTINGS max_rows_to_sort = 100; -- { serverError TOO_MANY_ROWS_OR_BYTES }
+SELECT k, u64 FROM limit_by_order ORDER BY u64 LIMIT 1 BY k SETTINGS max_rows_to_sort = 100, allow_parallel_limit_by = 0; -- { serverError TOO_MANY_ROWS_OR_BYTES }
+SELECT 'break', count() FROM (SELECT k, u64 FROM limit_by_order ORDER BY u64 LIMIT 1 BY k SETTINGS max_rows_to_sort = 100, sort_overflow_mode = 'break');
+-- An outer `LIMIT` reads only the first rows of the merge.
+SELECT 'outer LIMIT', count() FROM (EXPLAIN SELECT k, u64 FROM limit_by_order ORDER BY u64 LIMIT 1 BY k LIMIT 10)
+WHERE explain LIKE '%Merge sorted partitions of LIMIT BY%';
+-- A stateful function would see fewer rows after the `LIMIT BY`.
+SELECT 'stateful function', count() FROM (EXPLAIN SELECT k, u64, rowNumberInAllBlocks() FROM limit_by_order ORDER BY u64 LIMIT 1 BY k)
+WHERE explain LIKE '%Merge sorted partitions of LIMIT BY%';
+-- A constant key forms one group, and an empty window returns no rows.
+SELECT 'constant key', count() FROM (EXPLAIN SELECT 1 AS c, u64 FROM limit_by_order ORDER BY u64 LIMIT 1 BY c)
+WHERE explain LIKE '%Merge sorted partitions of LIMIT BY%';
+SELECT 'empty window', count() FROM (EXPLAIN SELECT k, u64 FROM limit_by_order ORDER BY u64 LIMIT 0 BY k)
+WHERE explain LIKE '%Merge sorted partitions of LIMIT BY%';
+SELECT 'not partitioned', count() FROM (EXPLAIN SELECT k, u64 FROM limit_by_order ORDER BY u64 LIMIT 1 BY k SETTINGS allow_parallel_limit_by = 0)
+WHERE explain LIKE '%Merge sorted partitions of LIMIT BY%';
+
+DROP TABLE limit_by_order;

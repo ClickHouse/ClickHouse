@@ -7,6 +7,8 @@ SET explain_query_plan_default = 'legacy';
 SET query_plan_join_shard_by_pk_ranges = 0;
 -- The pipeline width must stay `max_threads`; the free-memory limiter lowers it under load.
 SET max_threads_min_free_memory_per_thread = 0;
+-- The parallel `LIMIT BY` would partition these sortings by the `LIMIT BY` keys instead.
+SET allow_parallel_limit_by = 0;
 
 -- { echo }
 

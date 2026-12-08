@@ -316,7 +316,8 @@ void SortingStep::addPerStreamLimitByIfNeeded(QueryPipelineBuilder & pipeline, c
                 sort_prefix,
                 limit_by_always_read_till_end,
                 limit_by_outer_limit,
-                limit_by_group_offset);
+                limit_by_group_offset,
+                /*coalesce_rows_=*/ 0);
         });
 }
 
@@ -329,6 +330,35 @@ void SortingStep::updateLimit(size_t limit_)
     }
     if (limit)
         use_buffering = false;
+}
+
+void SortingStep::convertToPartitionedSortForLimitBy(SortDescription partition_by_description_, UInt64 group_limit_end)
+{
+    chassert(group_limit_end > 0);
+    chassert(type == Type::Full || type == Type::FinishSorting);
+    type = Type::Full;
+    prefix_description.clear();
+    apply_virtual_row_conversions = false;
+    partition_by_description = std::move(partition_by_description_);
+    limit_by_group_limit_end = group_limit_end;
+}
+
+/// The order of the rows inside a group of the `LIMIT BY` above: the sort description without its leading
+/// `LIMIT BY` columns, which are equal in all rows of a group. Example:
+/// `ORDER BY user, ts DESC LIMIT 1 BY user` orders every group by `ts DESC`. Without other columns, the rows
+/// of a group tie, and any of them is first.
+static SortDescription orderInsideGroups(const SortDescription & sort_description, const SortDescription & group_by_description)
+{
+    NameSet group_columns;
+    for (const auto & column : group_by_description)
+        group_columns.insert(column.column_name);
+
+    size_t prefix_size = 0;
+    while (prefix_size < sort_description.size() && group_columns.contains(sort_description[prefix_size].column_name))
+        ++prefix_size;
+    SortDescription order;
+    order.assign(sort_description.begin() + prefix_size, sort_description.end());
+    return order;
 }
 
 void SortingStep::convertToFinishSorting(SortDescription prefix_description_, bool use_buffering_, bool apply_virtual_row_conversions_)
@@ -388,7 +418,22 @@ void SortingStep::scatterByPartitionIfNeeded(QueryPipelineBuilder& pipeline)
             key_columns.push_back(stream_header->getPositionByName(col.column_name));
         }
 
-        scatterByPartition(pipeline, threads, key_columns);
+        /// Under a `LIMIT BY`, a recent-keys filter drops the rows that cannot be among the first rows of
+        /// their key in the order inside the groups before the split. The sort waits for its whole input
+        /// anyway, so coalescing the kept rows into larger blocks before the split delays nothing, and gives
+        /// every partition fewer and longer sorted runs to merge. Every partition sorts its rows, which costs
+        /// more than the split, so there is a partition per thread, as for a window, and not the cap of the
+        /// split of an unordered `LIMIT BY`.
+        if (isPartitionedForLimitBy())
+            scatterByPartitionForGroupLimit(
+                pipeline,
+                threads,
+                key_columns,
+                RecentKeysFilter::Window{
+                    .rows = limit_by_group_limit_end, .order = orderInsideGroups(result_description, partition_by_description)},
+                sort_settings.max_block_size);
+        else
+            scatterByPartition(pipeline, threads, key_columns);
     }
 }
 
@@ -556,6 +601,24 @@ void SortingStep::mergeSorting(
         });
 }
 
+/// Checks `size_limits` on every stream of `stream_type`, each stream counting only its own rows and bytes.
+static void addSizeLimitsChecking(
+    QueryPipelineBuilder & pipeline, const SizeLimits & size_limits, QueryPipelineBuilder::StreamType stream_type)
+{
+    StreamLocalLimits limits;
+    limits.mode = LimitsMode::LIMITS_CURRENT;
+    limits.size_limits = size_limits;
+
+    pipeline.addSimpleTransform(
+        [&](const SharedHeader & header, QueryPipelineBuilder::StreamType type) -> ProcessorPtr
+        {
+            if (type != stream_type)
+                return nullptr;
+
+            return std::make_shared<LimitsCheckingTransform>(header, limits);
+        });
+}
+
 void SortingStep::fullSortStreams(
     QueryPipelineBuilder & pipeline,
     const Settings & sort_settings,
@@ -580,18 +643,7 @@ void SortingStep::fullSortStreams(
                 return std::make_shared<PartialSortingTransform>(header, result_sort_desc, limit_, threshold_tracker, threshold_collector);
             });
 
-        StreamLocalLimits limits;
-        limits.mode = LimitsMode::LIMITS_CURRENT;
-        limits.size_limits = sort_settings.size_limits;
-
-        pipeline.addSimpleTransform(
-            [&](const SharedHeader & header, QueryPipelineBuilder::StreamType stream_type) -> ProcessorPtr
-            {
-                if (stream_type != sorted_stream_type)
-                    return nullptr;
-
-                return std::make_shared<LimitsCheckingTransform>(header, limits);
-            });
+        addSizeLimitsChecking(pipeline, sort_settings.size_limits, sorted_stream_type);
     }
 
     mergeSorting(pipeline, sort_settings, result_sort_desc, limit_, threshold_tracker, sort_totals);
@@ -613,10 +665,23 @@ static bool allConstantMergeCanStall(const QueryPipelineBuilder & pipeline, cons
 
 void SortingStep::fullSort(QueryPipelineBuilder & pipeline, const SortDescription & result_sort_desc, const UInt64 limit_, QueryPipelineProcessorsCollector & collector, const bool skip_partial_sort)
 {
+    /// `max_rows_to_sort` and `max_bytes_to_sort` count the rows of every sorting stream. A sorting
+    /// partitioned for a `LIMIT BY` keeps the meaning that they have in the plan without the partitions: they
+    /// are checked on the input streams before the split, where the recent-keys filter has not dropped any
+    /// row yet, and not again on the partitions. So a query exceeds them with and without the partitions
+    /// alike, and `sort_overflow_mode = 'break'` stops the same input rows. A window keeps its partitions in
+    /// every plan, so its partitions are checked.
+    Settings partitions_sort_settings = sort_settings;
+    if (isPartitionedForLimitBy() && sort_settings.size_limits.hasLimits())
+    {
+        addSizeLimitsChecking(pipeline, sort_settings.size_limits, QueryPipelineBuilder::StreamType::Main);
+        partitions_sort_settings.size_limits = {};
+    }
+
     scatterByPartitionIfNeeded(pipeline);
     scatter_stage = collector.detachProcessors(static_cast<size_t>(SortingStage::Scatter));
 
-    fullSortStreams(pipeline, sort_settings, result_sort_desc, limit_, skip_partial_sort, threshold_tracker);
+    fullSortStreams(pipeline, partitions_sort_settings, result_sort_desc, limit_, skip_partial_sort, threshold_tracker);
 
     addPerStreamLimitByIfNeeded(pipeline, result_sort_desc);
 
@@ -962,6 +1027,7 @@ QueryPlanStepPtr SortingStep::clone() const
     cloned->always_read_till_end = always_read_till_end;
     cloned->is_partial_top_n = is_partial_top_n;
     cloned->is_window_sorting = is_window_sorting;
+    cloned->limit_by_group_limit_end = limit_by_group_limit_end;
     cloned->use_buffering = use_buffering;
     cloned->apply_virtual_row_conversions = apply_virtual_row_conversions;
     cloned->threshold_tracker = threshold_tracker;
