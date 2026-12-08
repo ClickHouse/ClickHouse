@@ -1519,6 +1519,21 @@ void logExceptionBeforeStart(
             attachQueryPlan(context, elem);
             query_log->add([&](QueryLogElement & e) { e = elem; });
             logSQLSecurityOverriddenBodies(*query_log, elem, *context->getQueryAccessInfoPtr(), settings[Setting::log_queries_cut_to_length]);
+
+            /// The aggregations of the pipelines that ran before the failure, as the ones of scalar subqueries
+            /// evaluated during the analysis of the query.
+            if (auto aggregation_log_collector = context->getAggregationLogCollector())
+            {
+                try
+                {
+                    AggregationLog::addElements(
+                        context, aggregation_log_collector->take({}), normalized_query_hash, elem.exception_code, query_end_time);
+                }
+                catch (...)
+                {
+                    tryLogCurrentException(getLogger("executeQuery"), "while writing aggregation_log");
+                }
+            }
         }
         else if (!settings[Setting::log_queries])
         {
