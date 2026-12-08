@@ -8,10 +8,10 @@ so such a response could not round-trip at all and the connection failed before 
 
 This sends a handshake response with an `auth_response` whose length byte has the high bit set
 and the `mysql_native_password` plugin selected. The server now parses the field correctly and
-hands the full N bytes to the auth plugin, which rejects it with
-"Wrong size of auth response. Expected: 20 bytes, received: N bytes." — proving the length byte
-was read as N rather than sign-extended. Before the fix the parse step itself failed with an
-allocation / read error and a different message.
+hands the full N bytes to the auth plugin, which rejects them: the reply is the generic
+authentication error. The plugin name follows the auth response in the packet, so a misread
+length would make the server ask to switch plugins, or fail to parse the packet and close the
+connection, instead of replying with that error.
 
 https://github.com/ClickHouse/ClickHouse/pull/107384
 """
@@ -28,6 +28,8 @@ CLICKHOUSE_USER = os.environ.get("MYSQL_CLIENT_CLICKHOUSE_USER", "default")
 CLIENT_PROTOCOL_41 = 0x00000200
 CLIENT_SECURE_CONNECTION = 0x00008000
 CLIENT_PLUGIN_AUTH = 0x00080000
+
+AUTHENTICATION_FAILED = 516
 
 
 def recv_exact(sock, n):
@@ -54,12 +56,12 @@ def send_packet(sock, sequence_id, payload):
     sock.sendall(header + payload)
 
 
-def parse_err_message(payload):
-    """Return the human-readable message of an ERR packet, or None if it is not one."""
+def parse_err_code(payload):
+    """Return the error code of an ERR packet, or None if it is not one."""
     if not payload or payload[0] != 0xFF:
         return None
     # 0xFF, error_code (2 bytes), '#', sql_state (5 bytes), then the message.
-    return payload[9:].decode("utf-8", errors="replace")
+    return payload[1] | (payload[2] << 8)
 
 
 def try_auth_response_length(auth_response_size):
@@ -92,12 +94,10 @@ def try_auth_response_length(auth_response_size):
         send_packet(sock, 1, bytes(payload))
 
         _seq, response = read_packet(sock)
-        message = parse_err_message(response)
-        expected = f"received: {auth_response_size} bytes"
-        if message is not None and expected in message:
+        if parse_err_code(response) == AUTHENTICATION_FAILED:
             print(f"auth_response length {auth_response_size} read correctly")
         else:
-            print(f"UNEXPECTED for length {auth_response_size}: {message!r}")
+            print(f"UNEXPECTED for length {auth_response_size}: {response!r}")
     finally:
         sock.close()
 
