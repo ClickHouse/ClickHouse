@@ -4,6 +4,8 @@
 
 #if USE_SUBSTRAIT
 
+#include <algorithm>
+#include <array>
 #include <memory>
 #include <optional>
 #include <string_view>
@@ -46,6 +48,10 @@ public:
         List,
     };
 
+    static constexpr std::array signed_integer_kinds{Kind::I8, Kind::I16, Kind::I32, Kind::I64};
+    static constexpr std::array unsigned_integer_kinds{Kind::U8, Kind::U16, Kind::U32, Kind::U64};
+    static constexpr std::array float_kinds{Kind::Fp32, Kind::Fp64};
+
     /// A type of a kind without parameters.
     SubstraitType(Kind kind_, bool nullable_);
 
@@ -54,7 +60,7 @@ public:
     static SubstraitType list(SubstraitType element, bool nullable);
 
     [[nodiscard]] Kind getKind() const { return kind; }
-    [[nodiscard]] bool isFloat() const { return kind == Kind::Fp32 || kind == Kind::Fp64; }
+    [[nodiscard]] bool isFloat() const { return std::ranges::contains(float_kinds, kind); }
 
     [[nodiscard]] bool isNullable() const { return nullable; }
     void setNullable(bool nullable_) { nullable = nullable_; }

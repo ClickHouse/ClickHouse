@@ -59,7 +59,8 @@ int signedIntRank(Kind kind)
     }
 }
 
-bool isUnsignedKind(Kind kind) { return kind == Kind::U8 || kind == Kind::U16 || kind == Kind::U32 || kind == Kind::U64; }
+bool isUnsignedKind(Kind kind) { return std::ranges::contains(SubstraitType::unsigned_integer_kinds, kind); }
+bool isFloatKind(Kind kind) { return std::ranges::contains(SubstraitType::float_kinds, kind); }
 
 bool isWideningCast(Kind from, Kind to)
 {
@@ -108,11 +109,11 @@ VectorWithMemoryTracking<FunctionOverload> sameTypeArithmeticOverloads()
 {
     using namespace SubstraitExtensionURN;
     VectorWithMemoryTracking<FunctionOverload> overloads;
-    for (const auto t : {Kind::I8, Kind::I16, Kind::I32, Kind::I64})
+    for (const auto t : SubstraitType::signed_integer_kinds)
         overloads.push_back({{t, t}, t, arithmetic, intArithOptions()});
-    for (const auto t : {Kind::Fp32, Kind::Fp64})
+    for (const auto t : SubstraitType::float_kinds)
         overloads.push_back({{t, t}, t, arithmetic, fpArithOptions()});
-    for (const auto t : {Kind::U8, Kind::U16, Kind::U32, Kind::U64})
+    for (const auto t : SubstraitType::unsigned_integer_kinds)
         overloads.push_back({{t, t}, t, unsigned_integers, intArithOptions()});
     return overloads;
 }
@@ -152,15 +153,15 @@ UnorderedMapWithMemoryTracking<std::string_view, MappedFunction> buildFunctionTa
 
     const FunctionOptions modulus_options = {{"division_type", "TRUNCATE"}, {"overflow", "SILENT"}, {"on_domain_error", "ERROR"}};
     VectorWithMemoryTracking<FunctionOverload> modulus_overloads;
-    for (const auto ty : {Kind::I8, Kind::I16, Kind::I32, Kind::I64})
+    for (const auto ty : SubstraitType::signed_integer_kinds)
         modulus_overloads.push_back({{ty, ty}, ty, arithmetic, modulus_options});
 
     add_function("modulo", "modulus", std::move(modulus_overloads), Coercion::ToResultType).safe_constant_divisor_only = true;
 
     VectorWithMemoryTracking<FunctionOverload> negate_overloads;
-    for (const auto ty : {Kind::I8, Kind::I16, Kind::I32, Kind::I64})
+    for (const auto ty : SubstraitType::signed_integer_kinds)
         negate_overloads.push_back({{ty}, ty, arithmetic, intArithOptions()});
-    for (const auto ty : {Kind::Fp32, Kind::Fp64})
+    for (const auto ty : SubstraitType::float_kinds)
         negate_overloads.push_back({{ty}, ty, arithmetic});
     add_function("negate", "negate", std::move(negate_overloads));
 
@@ -393,7 +394,7 @@ SubstraitResult<ConvertedLiteral> convertFieldToLiteral(
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "Constant of integer type {} holds a non-integer field", ch_type->getName());
             if (!integerFits(*value, target))
                 return blocked(fmt::format("constant {} is not exactly representable as {}", toString(*value), target_name));
-            if (target == Kind::Fp32 || target == Kind::Fp64)
+            if (isFloatKind(target))
             {
                 out = encodeFloatLiteral(static_cast<Float64>(*value), target, nullable);
                 break;

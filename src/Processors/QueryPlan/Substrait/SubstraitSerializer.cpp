@@ -155,14 +155,14 @@ UnorderedMapWithMemoryTracking<std::string_view, MappedAggregate> buildAggregate
         = {.invocation = substrait::AggregateFunction::AGGREGATION_INVOCATION_DISTINCT, .overloads = {count_overload({any})}};
 
     MappedAggregate sum{.invocation = substrait::AggregateFunction::AGGREGATION_INVOCATION_ALL, .overloads = {}};
-    for (const auto t : {Kind::I8, Kind::I16, Kind::I32, Kind::I64})
+    for (const auto t : SubstraitType::signed_integer_kinds)
         sum.overloads.push_back(
             {.arg_types = {t},
              .urn = SubstraitExtensionURN::arithmetic,
              .keyed = {.name = "sum", .return_type = Kind::I64, .return_nullable = true},
              .keyless = AggregateEmission{.name = "sum0", .return_type = Kind::I64, .return_nullable = false},
              .options = overflow_silent});
-    for (const auto t : {Kind::Fp32, Kind::Fp64})
+    for (const auto t : SubstraitType::float_kinds)
         sum.overloads.push_back(
             {.arg_types = {t},
              .urn = SubstraitExtensionURN::arithmetic,
@@ -170,7 +170,7 @@ UnorderedMapWithMemoryTracking<std::string_view, MappedAggregate> buildAggregate
              .keyless = AggregateEmission{.name = "sum0", .return_type = Kind::Fp64, .return_nullable = false},
              .options = overflow_silent});
     /// The unsigned extension declares no sum0.
-    for (const auto t : {Kind::U8, Kind::U16, Kind::U32, Kind::U64})
+    for (const auto t : SubstraitType::unsigned_integer_kinds)
         sum.overloads.push_back(
             {.arg_types = {t},
              .urn = SubstraitExtensionURN::unsigned_integers,
@@ -189,7 +189,7 @@ UnorderedMapWithMemoryTracking<std::string_view, MappedAggregate> buildAggregate
                  .keyed = {.name = name, .return_type = t, .return_nullable = true},
                  .keyless = std::nullopt,
                  .options = {}});
-        for (const auto t : {Kind::U8, Kind::U16, Kind::U32, Kind::U64})
+        for (const auto t : SubstraitType::unsigned_integer_kinds)
             entry.overloads.push_back(
                 {.arg_types = {t},
                  .urn = SubstraitExtensionURN::unsigned_integers,
