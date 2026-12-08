@@ -588,7 +588,7 @@ Terminal failed files are files that exhausted all retry attempts and cannot be 
 Files in retriable failed state are preserved regardless of this TTL.
 After the specified number of seconds, old terminal failed file entries are automatically removed from ZooKeeper and the in-memory cache by the periodic cleanup task.
 
-:::note
+<Note>
 This setting controls **time-based** expiry of the failed set, and only for **unordered mode** tables.
 For ordered mode tables it is ignored.
 
@@ -598,9 +598,9 @@ With the default `tracked_files_limit = 1000` the oldest failed entries are drop
 many, whatever `failed_files_ttl_sec` is set to, and those files are processed again. Set `tracked_files_limit = 0`
 if the failed set must not be trimmed by count.
 
-[`tracked_file_ttl_sec`](#tracked_file_ttl_sec) is the retention of the *processed* set and does not expire failed
-files; `failed_files_ttl_sec` is the only time-based control over the failed set.
-:::
+In unordered mode, [`tracked_file_ttl_sec`](#tracked_file_ttl_sec) is the retention of the *processed* set and does not
+expire failed files. In ordered mode, it also expires failed files.
+</Note>
 
 Possible values:
 

@@ -812,6 +812,7 @@ def test_ordered_mode_non_max_processed_file_clears_stale_retriable_marker(start
         additional_settings={
             "keeper_path": keeper_path,
             "buckets": 1,
+            "processing_threads_num": 1,
             "s3queue_loading_retries": 5,
             "polling_min_timeout_ms": 1000,
             "polling_max_timeout_ms": 1000,
