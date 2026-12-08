@@ -295,6 +295,34 @@ SELECT name, is_broken FROM system.projection_parts WHERE database = currentData
 DROP TABLE t_check_proj_float_healthy;
 DROP TABLE t_check_proj_float_stale;
 
+-- The results which depend on the order of the rows are compared together with their keys: here the stale projection part and
+-- the calculation from the existing rows have the same keys and the same averages, but in other groups.
+SELECT 'results stay with their keys';
+
+DROP TABLE IF EXISTS t_check_proj_swapped;
+CREATE TABLE t_check_proj_swapped (k UInt8, g UInt8, v UInt8, PROJECTION p (SELECT g, avg(v) GROUP BY g))
+ENGINE = MergeTree ORDER BY k
+SETTINGS min_bytes_for_wide_part = 0, lightweight_mutation_projection_mode = 'rebuild';
+INSERT INTO t_check_proj_swapped VALUES (0, 0, 1), (1, 0, 3), (2, 1, 2), (3, 1, 0);
+SYSTEM ENABLE FAILPOINT projection_calculation_ignore_lightweight_delete_mask;
+DELETE FROM t_check_proj_swapped WHERE k IN (1, 3);
+SYSTEM DISABLE FAILPOINT projection_calculation_ignore_lightweight_delete_mask;
+CHECK TABLE t_check_proj_swapped SETTINGS check_query_verify_projection_deleted_rows = 1;
+DROP TABLE t_check_proj_swapped;
+
+-- The states of aggregate functions depend on the order of the rows too, so a healthy projection of states is not marked broken.
+SELECT 'aggregate states';
+
+DROP TABLE IF EXISTS t_check_proj_state;
+CREATE TABLE t_check_proj_state (k UInt64, v Float64, PROJECTION p (SELECT sumState(v)))
+ENGINE = MergeTree ORDER BY k
+SETTINGS index_granularity = 2, min_bytes_for_wide_part = 0, lightweight_mutation_projection_mode = 'rebuild';
+INSERT INTO t_check_proj_state VALUES (0, 0), (1, 0), (2, 1), (3, 1), (4, 1), (5, 1e16);
+DELETE FROM t_check_proj_state WHERE k = 2;
+CHECK TABLE t_check_proj_state SETTINGS check_query_single_value_result = 1, check_query_verify_projection_deleted_rows = 1;
+SELECT name, is_broken FROM system.projection_parts WHERE database = currentDatabase() AND table = 't_check_proj_state' AND active;
+DROP TABLE t_check_proj_state;
+
 -- The names of the parts of a `ReplicatedMergeTree` table depend on the block numbers it allocates, so they are not shown.
 SELECT 'replicated';
 

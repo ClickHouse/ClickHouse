@@ -22,6 +22,7 @@
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>
 #include <Parsers/ASTSubquery.h>
+#include <Parsers/NullsAction.h>
 #include <Processors/Executors/PullingPipelineExecutor.h>
 #include <QueryPipeline/Pipe.h>
 #include <QueryPipeline/QueryPipeline.h>
@@ -55,35 +56,47 @@ struct RowsDigest
 {
     size_t rows = 0;
     UInt128 sum = 0;
-    /// The digest of the results of the aggregate functions which can hold floating-point numbers, see `ProjectionDigest`.
-    UInt128 inexact_sum = 0;
+    /// The digest of whole rows, with the results which depend on the order of the rows, see `ProjectionDigest`.
+    UInt128 full_sum = 0;
 
-    /// Whether the exact values are equal: the rows, the keys and the other results.
+    /// Whether the values which do not depend on the order of the rows are equal: the rows, the keys and the exact results.
     bool operator==(const RowsDigest & other) const { return rows == other.rows && sum == other.sum; }
 };
 
-/// Whether the values of a type can hold floating-point numbers.
-bool hasFloatingPoint(const DataTypePtr & type)
+/// Whether a value of the type can differ when the same rows are aggregated in another order: a floating-point number, which
+/// is rounded differently, or the state of an aggregate function, whose representation can depend on the order of the rows.
+bool dependsOnOrderOfRows(const DataTypePtr & type)
 {
     const auto nested = removeLowCardinalityAndNullable(type);
-    if (isFloat(nested))
+    if (isFloat(nested) || typeid_cast<const DataTypeAggregateFunction *>(nested.get()))
         return true;
     if (const auto * array = typeid_cast<const DataTypeArray *>(nested.get()))
-        return hasFloatingPoint(array->getNestedType());
+        return dependsOnOrderOfRows(array->getNestedType());
     if (const auto * tuple = typeid_cast<const DataTypeTuple *>(nested.get()))
-        return std::ranges::any_of(tuple->getElements(), [](const DataTypePtr & element) { return hasFloatingPoint(element); });
+        return std::ranges::any_of(tuple->getElements(), [](const DataTypePtr & element) { return dependsOnOrderOfRows(element); });
     if (const auto * map = typeid_cast<const DataTypeMap *>(nested.get()))
-        return hasFloatingPoint(map->getNestedType());
+        return dependsOnOrderOfRows(map->getNestedType());
     /// The types of the values of these types are not known in advance.
     const WhichDataType which(nested);
     return which.isVariant() || which.isDynamic() || which.isObject();
 }
 
+/// Whether the finalized result of the aggregate function with these states is the same for the same rows in any order.
+bool isExactResult(const DataTypeAggregateFunction & state_type)
+{
+    const auto properties = AggregateFunctionFactory::instance().tryGetProperties(
+        state_type.getFunctionName(), NullsAction::EMPTY, state_type.getArgumentsDataTypes());
+    if (!properties || properties->is_order_dependent)
+        return false;
+    return !dependsOnOrderOfRows(state_type.getReturnType());
+}
+
 /// The digest of the rows of one projection, calculated from blocks of the projection part or of its calculation.
 /// The blocks of an aggregate projection can hold several rows for one key, so they are merged by the key, as the
-/// writer of a projection part merges them, and the states are finalized before the rows are hashed. The results of the
-/// aggregate functions which can hold floating-point numbers depend on the order in which the rows are added up, which
-/// differs between the projection part and the calculation, so they are hashed separately, into `RowsDigest::inexact_sum`.
+/// writer of a projection part merges them, and the states are finalized before the rows are hashed. Some results depend on
+/// the order in which the rows are aggregated, which differs between the projection part and the calculation: floating-point
+/// numbers, the results of order-dependent aggregate functions, and aggregate states. `RowsDigest::sum` leaves them out, and
+/// `RowsDigest::full_sum` hashes whole rows, so that a result stays with its key.
 class ProjectionDigest
 {
 public:
@@ -121,24 +134,21 @@ public:
             if (merged.rows() != 0)
             {
                 Names exact_columns;
-                Names inexact_columns;
                 for (const auto & name : column_names)
                 {
                     auto & column = merged.getByName(name);
-                    if (typeid_cast<const ColumnAggregateFunction *>(column.column.get()))
+                    if (const auto * state_type = typeid_cast<const DataTypeAggregateFunction *>(column.type.get()))
                     {
+                        const bool exact = isExactResult(*state_type);
                         column.column = ColumnAggregateFunction::convertToValues(IColumn::mutate(std::move(column.column)));
-                        column.type = assert_cast<const DataTypeAggregateFunction &>(*column.type).getReturnType();
-                        if (hasFloatingPoint(column.type))
-                        {
-                            inexact_columns.push_back(name);
+                        column.type = state_type->getReturnType();
+                        if (!exact)
                             continue;
-                        }
                     }
                     exact_columns.push_back(name);
                 }
                 addRows(merged, exact_columns);
-                digest.inexact_sum = hashRows(merged, inexact_columns);
+                digest.full_sum = hashRows(merged, column_names);
                 merged = {};
             }
         }
@@ -493,20 +503,21 @@ ProjectionContentsCheckResult checkProjectionContents(const MergeTreeData::DataP
 
         if (stored_digest == with_existing_rows)
         {
-            if (stored_digest.inexact_sum == with_existing_rows.inexact_sum)
+            if (stored_digest.full_sum == with_existing_rows.full_sum)
                 continue;
 
-            /// Lightweight-deleted rows can explain the difference, but so can the rounding of floating-point numbers added up in
-            /// another order, so it is not decided. Marking a projection broken requires a certain cause, see below.
+            /// Lightweight-deleted rows can explain the difference, but so can another order of the rows, so it is not decided.
+            /// Marking a projection broken requires a certain cause, see below.
             appendLine(result.note, fmt::format(
-                "Projection {} of part {} could not be verified: its floating-point aggregate results differ from the calculation "
-                "from the existing rows of the part, which rounding can explain, while its keys and its other results match it",
+                "Projection {} of part {} could not be verified: its aggregate results which depend on the order of the rows "
+                "(floating-point numbers, order-dependent aggregate functions, aggregate states) differ from the calculation from "
+                "the existing rows of the part, while its keys and its other results match it",
                 description.name, part->name));
             continue;
         }
 
-        /// The digests do not include floating-point aggregate results, so a projection part is found to hold lightweight-deleted
-        /// rows only by exact values, which rounding cannot change: keys, counts, and so on.
+        /// The digests do not include the results which depend on the order of the rows, so a projection part is found to hold
+        /// lightweight-deleted rows only by values which another order cannot change: keys, counts, and so on.
 
         if (stored_digest == with_all_rows)
         {
