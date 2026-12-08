@@ -257,20 +257,21 @@ SELECT name, rows, is_broken FROM system.projection_parts WHERE database = curre
 DROP TABLE t_check_proj_session;
 
 -- Floating-point aggregate results depend on the order in which the rows are added up, which differs between the projection part
--- and the check, so they are compared with a tolerance and never prove lightweight-deleted rows by themselves.
+-- and the check, so they never prove lightweight-deleted rows: a projection which differs only in them is not verified.
 SELECT 'floating-point aggregates';
 
 DROP TABLE IF EXISTS t_check_proj_float_healthy;
 DROP TABLE IF EXISTS t_check_proj_float_stale;
 
 -- A healthy projection whose sum rounds differently in the check: the sum of all rows rounds to the sum the projection part
--- stores, the sum of the existing rows does not.
+-- stores, the sum of the existing rows does not. It is not verified, and not marked broken. Whether the sums round differently
+-- depends on the randomized block sizes, so only the result of the check is shown.
 CREATE TABLE t_check_proj_float_healthy (k UInt64, v Float64, PROJECTION p (SELECT sum(v)))
 ENGINE = MergeTree ORDER BY k
 SETTINGS index_granularity = 2, min_bytes_for_wide_part = 0, lightweight_mutation_projection_mode = 'rebuild';
 INSERT INTO t_check_proj_float_healthy VALUES (0, 0), (1, 0), (2, 1), (3, 1), (4, 1), (5, 1e16);
 DELETE FROM t_check_proj_float_healthy WHERE k = 2;
-CHECK TABLE t_check_proj_float_healthy SETTINGS check_query_verify_projection_deleted_rows = 1;
+CHECK TABLE t_check_proj_float_healthy SETTINGS check_query_single_value_result = 1, check_query_verify_projection_deleted_rows = 1;
 SELECT name, is_broken FROM system.projection_parts WHERE database = currentDatabase() AND table = 't_check_proj_float_healthy' AND active;
 
 -- Stale projections: with `count` the lightweight-deleted rows are certain, with only a floating-point sum they are not.

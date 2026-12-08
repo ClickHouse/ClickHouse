@@ -12,7 +12,6 @@
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeMap.h>
-#include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <Functions/FunctionFactory.h>
 #include <Interpreters/Context.h>
@@ -56,7 +55,10 @@ struct RowsDigest
 {
     size_t rows = 0;
     UInt128 sum = 0;
+    /// The digest of the results of the aggregate functions which can hold floating-point numbers, see `ProjectionDigest`.
+    UInt128 inexact_sum = 0;
 
+    /// Whether the exact values are equal: the rows, the keys and the other results.
     bool operator==(const RowsDigest & other) const { return rows == other.rows && sum == other.sum; }
 };
 
@@ -80,9 +82,8 @@ bool hasFloatingPoint(const DataTypePtr & type)
 /// The digest of the rows of one projection, calculated from blocks of the projection part or of its calculation.
 /// The blocks of an aggregate projection can hold several rows for one key, so they are merged by the key, as the
 /// writer of a projection part merges them, and the states are finalized before the rows are hashed. The results of the
-/// aggregate functions which can hold floating-point numbers depend on the order of the rows, which differs between the
-/// projection part and the calculation, so they are not hashed: they are kept, sorted by the key, to be compared with a
-/// tolerance, see `equalUpToRounding`.
+/// aggregate functions which can hold floating-point numbers depend on the order in which the rows are added up, which
+/// differs between the projection part and the calculation, so they are hashed separately, into `RowsDigest::inexact_sum`.
 class ProjectionDigest
 {
 public:
@@ -120,6 +121,7 @@ public:
             if (merged.rows() != 0)
             {
                 Names exact_columns;
+                Names inexact_columns;
                 for (const auto & name : column_names)
                 {
                     auto & column = merged.getByName(name);
@@ -136,31 +138,38 @@ public:
                     exact_columns.push_back(name);
                 }
                 addRows(merged, exact_columns);
+                digest.inexact_sum = hashRows(merged, inexact_columns);
+                merged = {};
             }
         }
         return digest;
     }
 
-    /// The finalized groups of an aggregate projection, sorted by the key. Empty for a normal projection.
-    [[nodiscard]] const Block & getFinalized() const { return merged; }
-    /// The results of the aggregate functions which are not in the digest, see `finish`.
-    [[nodiscard]] const Names & getInexactColumns() const { return inexact_columns; }
-
 private:
-    void addRows(const Block & block, const Names & names)
+    static UInt128 hashRows(const Block & block, const Names & names)
     {
+        if (names.empty())
+            return 0;
+
         std::vector<ColumnPtr> columns;
         columns.reserve(names.size());
         for (const auto & name : names)
             columns.push_back(block.getByName(name).column->convertToFullIfWrapped()->convertToFullColumnIfLowCardinality());
 
+        UInt128 sum = 0;
         for (size_t row = 0; row < block.rows(); ++row)
         {
             SipHash hash;
             for (const auto & column : columns)
                 column->updateHashWithValue(row, hash);
-            digest.sum += hash.get128();
+            sum += hash.get128();
         }
+        return sum;
+    }
+
+    void addRows(const Block & block, const Names & names)
+    {
+        digest.sum += hashRows(block, names);
         digest.rows += block.rows();
     }
 
@@ -223,58 +232,11 @@ private:
     const ProjectionDescription & projection;
     Names column_names;
     RowsDigest digest;
-    Names inexact_columns;
 
     Blocks pending;
     size_t pending_rows = 0;
     Block merged;
 };
-
-/// Whether the results of the aggregate functions which can hold floating-point numbers are equal up to rounding, in two
-/// finalized aggregate projections whose keys and other results are equal, so their groups are in the same order.
-bool equalUpToRounding(const Block & left, const Block & right, const Names & columns)
-{
-    if (left.rows() != right.rows())
-        return false;
-
-    for (const auto & name : columns)
-    {
-        const auto & left_column = left.getByName(name);
-        const auto & right_column = *right.getByName(name).column;
-        const auto type = removeNullable(left_column.type);
-
-        if (!isFloat(type))
-        {
-            /// A composite value with floating-point numbers inside, which are compared as they are.
-            for (size_t row = 0; row < left.rows(); ++row)
-                if (left_column.column->compareAt(row, row, right_column, 1) != 0)
-                    return false;
-            continue;
-        }
-
-        /// The relative difference which rounding can explain: a sum over the values in another order differs in the last bits.
-        const double tolerance = type->getSizeOfValueInMemory() < sizeof(Float64) ? 1e-3 : 1e-9;
-        for (size_t row = 0; row < left.rows(); ++row)
-        {
-            const bool left_null = left_column.column->isNullAt(row);
-            const bool right_null = right_column.isNullAt(row);
-            if (left_null || right_null)
-            {
-                if (left_null != right_null)
-                    return false;
-                continue;
-            }
-
-            const Float64 left_value = left_column.column->getFloat64(row);
-            const Float64 right_value = right_column.getFloat64(row);
-            if (left_value == right_value || (std::isnan(left_value) && std::isnan(right_value)))
-                continue;
-            if (!(std::abs(left_value - right_value) <= tolerance * std::max(std::abs(left_value), std::abs(right_value))))
-                return false;
-        }
-    }
-    return true;
-}
 
 void throwIfQueryKilled(const ContextPtr & context)
 {
@@ -531,14 +493,14 @@ ProjectionContentsCheckResult checkProjectionContents(const MergeTreeData::DataP
 
         if (stored_digest == with_existing_rows)
         {
-            if (equalUpToRounding(stored.getFinalized(), projection.with_existing_rows.getFinalized(), stored.getInexactColumns()))
+            if (stored_digest.inexact_sum == with_existing_rows.inexact_sum)
                 continue;
 
-            /// Lightweight-deleted rows can explain the difference, but only in floating-point results, which can also differ by
-            /// rounding: marking a projection broken requires a certain cause, see below.
+            /// Lightweight-deleted rows can explain the difference, but so can the rounding of floating-point numbers added up in
+            /// another order, so it is not decided. Marking a projection broken requires a certain cause, see below.
             appendLine(result.note, fmt::format(
                 "Projection {} of part {} could not be verified: its floating-point aggregate results differ from the calculation "
-                "from the existing rows of the part by more than rounding explains, while its keys and its other results match it",
+                "from the existing rows of the part, which rounding can explain, while its keys and its other results match it",
                 description.name, part->name));
             continue;
         }

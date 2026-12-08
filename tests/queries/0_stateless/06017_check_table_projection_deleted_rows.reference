@@ -84,9 +84,9 @@ all_1_1_0_2	114	1
 1
 p	1	0
 floating-point aggregates
-all_1_1_0_2	1	
+1
 p	0
-all_1_1_0_2	0	Projection p_float_count of part all_1_1_0_2 holds lightweight-deleted rows: it matches the projection calculated from all 1000 rows of the part instead of its existing rows\nProjection p_float of part all_1_1_0_2 could not be verified: its floating-point aggregate results differ from the calculation from the existing rows of the part by more than rounding explains, while its keys and its other results match it
+all_1_1_0_2	0	Projection p_float_count of part all_1_1_0_2 holds lightweight-deleted rows: it matches the projection calculated from all 1000 rows of the part instead of its existing rows\nProjection p_float of part all_1_1_0_2 could not be verified: its floating-point aggregate results differ from the calculation from the existing rows of the part, which rounding can explain, while its keys and its other results match it
 p_float	0
 p_float_count	1
 replicated
