@@ -125,7 +125,8 @@ public:
         const QueryTreeNodes & group_by_keys_nodes_,
         const QueryTreeNodes & original_group_by_keys_nodes_,
         const QueryTreeNodePtr & query_node_)
-        : group_by_keys(group_by_keys_nodes_.begin(), group_by_keys_nodes_.end())
+        : group_by_keys_nodes(group_by_keys_nodes_)
+        , group_by_keys(group_by_keys_nodes_.begin(), group_by_keys_nodes_.end())
         , original_group_by_keys_nodes(original_group_by_keys_nodes_)
         , original_group_by_keys(original_group_by_keys_nodes_.begin(), original_group_by_keys_nodes_.end())
         , query_node(query_node_)
@@ -173,6 +174,9 @@ public:
         if (column_node_source->getNodeType() == QueryTreeNodeType::INTERPOLATE)
             return;
 
+        if (isUnderGroupByKeyByComparison(node))
+            return;
+
         throw Exception(ErrorCodes::NOT_AN_AGGREGATE,
             "Column '{}' is not under aggregate function and not in GROUP BY keys. In query {}",
             column_node->formatConvertedASTForErrorMessage(),
@@ -197,10 +201,39 @@ public:
             return false;
 
         auto child_node_type = child_node->getNodeType();
-        return !(child_node_type == QueryTreeNodeType::QUERY || child_node_type == QueryTreeNodeType::UNION);
+        if (child_node_type == QueryTreeNodeType::QUERY || child_node_type == QueryTreeNodeType::UNION)
+            return false;
+
+        parent_nodes[child_node.get()] = parent_node;
+        return true;
+    }
+
+    void validate(const QueryTreeNodePtr & node)
+    {
+        /// Only the parents within this expression lead up from its columns.
+        parent_nodes.clear();
+        visit(node);
     }
 
 private:
+    /// The lookup misses a key whose equal constants hash differently, so this column and the expressions above it
+    /// are compared with every key before the column is rejected.
+    bool isUnderGroupByKeyByComparison(QueryTreeNodePtr node)
+    {
+        while (node)
+        {
+            bool & in_group_by_keys = node_is_aggregate_function_or_in_group_by_keys[node.get()];
+            if (!in_group_by_keys)
+                in_group_by_keys = std::ranges::any_of(group_by_keys_nodes, [&](const auto & key) { return compareGroupByKeys(node, key); });
+            if (in_group_by_keys)
+                return true;
+
+            auto it = parent_nodes.find(node.get());
+            node = it == parent_nodes.end() ? nullptr : it->second;
+        }
+
+        return false;
+    }
 
     [[nodiscard]] bool nodeIsAggregateFunctionOrInGroupByKeys(const QueryTreeNodePtr & node)
     {
@@ -216,11 +249,13 @@ private:
         return result;
     }
 
+    const QueryTreeNodes & group_by_keys_nodes;
     UnorderedSetWithMemoryTracking<QueryTreeNodePtrWithLocalHashIgnoreAliases> group_by_keys;
     const QueryTreeNodes & original_group_by_keys_nodes;
     UnorderedSetWithMemoryTracking<QueryTreeNodePtrWithLocalHashIgnoreAliases> original_group_by_keys;
     const QueryTreeNodePtr & query_node;
     UnorderedMapWithMemoryTracking<const IQueryTreeNode *, bool> node_is_aggregate_function_or_in_group_by_keys;
+    UnorderedMapWithMemoryTracking<const IQueryTreeNode *, QueryTreeNodePtr> parent_nodes;
 };
 
 }
@@ -338,7 +373,7 @@ void validateAggregates(const QueryTreeNodePtr & query_node, AggregatesValidatio
 
         if (query_node_typed.hasHaving())
         {
-            validate_group_by_columns_visitor.visit(query_node_typed.getHaving());
+            validate_group_by_columns_visitor.validate(query_node_typed.getHaving());
 
             /// the query computes the totals together with this filter, so the filter cannot multiply rows
             /// a key can appear in both forms, `Nullable` with `group_by_use_nulls` and original inside `grouping`
@@ -351,24 +386,24 @@ void validateAggregates(const QueryTreeNodePtr & query_node, AggregatesValidatio
         }
 
         if (query_node_typed.hasQualify())
-            validate_group_by_columns_visitor.visit(query_node_typed.getQualify());
+            validate_group_by_columns_visitor.validate(query_node_typed.getQualify());
 
         if (query_node_typed.hasOrderBy())
-            validate_group_by_columns_visitor.visit(query_node_typed.getOrderByNode());
+            validate_group_by_columns_visitor.validate(query_node_typed.getOrderByNode());
 
         if (query_node_typed.hasInterpolate())
-            validate_group_by_columns_visitor.visit(query_node_typed.getInterpolate());
+            validate_group_by_columns_visitor.validate(query_node_typed.getInterpolate());
 
         if (query_node_typed.hasLimitBy())
-            validate_group_by_columns_visitor.visit(query_node_typed.getLimitByNode());
+            validate_group_by_columns_visitor.validate(query_node_typed.getLimitByNode());
 
         if (query_node_typed.hasLimitAfter())
-            validate_group_by_columns_visitor.visit(query_node_typed.getLimitAfter());
+            validate_group_by_columns_visitor.validate(query_node_typed.getLimitAfter());
 
         if (query_node_typed.hasLimitUntil())
-            validate_group_by_columns_visitor.visit(query_node_typed.getLimitUntil());
+            validate_group_by_columns_visitor.validate(query_node_typed.getLimitUntil());
 
-        validate_group_by_columns_visitor.visit(query_node_typed.getProjectionNode());
+        validate_group_by_columns_visitor.validate(query_node_typed.getProjectionNode());
     }
 
     bool aggregation_with_rollup_or_cube_or_grouping_sets = query_node_typed.isGroupByWithRollup() ||
