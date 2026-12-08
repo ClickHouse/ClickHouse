@@ -5,6 +5,7 @@
 #include <Core/Settings.h>
 #include <Formats/FormatSettings.h>
 #include <IO/ReadBufferFromFileBase.h>
+#include <IO/WithFileSize.h>
 #include <Interpreters/Context.h>
 #include <Processors/Formats/Impl/Parquet/Prefetcher.h>
 #include <Processors/Formats/Impl/Parquet/Reader.h>
@@ -365,7 +366,7 @@ UInt64 estimateDistinctValuesFromSample(UInt64 sample_rows, UInt64 sample_distin
     return std::clamp<UInt64>(static_cast<UInt64>(std::llround(high)), sample_distinct_values, max_distinct_values);
 }
 
-ParquetFileSummary summarizeParquetFile(
+std::optional<ParquetFileSummary> summarizeParquetFile(
     ReadBufferFromFileBase & buf,
     const RelativePathWithMetadata & object,
     const FormatSettings & format_settings,
@@ -375,7 +376,9 @@ ParquetFileSummary summarizeParquetFile(
 {
     Parquet::ReadOptions read_options;
     read_options.format = format_settings;
-    read_options.format.seekable_read = true;
+    /// As the reader decides it, so that this does not read a file by ranges that the read itself reads sequentially.
+    if (!Parquet::Prefetcher::supportsRandomAccess(buf, read_options) || !tryGetFileSizeFromReadBuffer(buf))
+        return std::nullopt;
 
     Parquet::Prefetcher prefetcher;
     prefetcher.init(&buf, read_options, /*parser_shared_resources_=*/ nullptr);

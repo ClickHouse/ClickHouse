@@ -99,8 +99,10 @@ std::optional<UInt64> estimateDistinctValuesFromDictionaries(ParquetValueOrder o
 /// Reads the footer of the Parquet file in `buf` (through `ParquetMetadataCache` when enabled, keyed as the reader
 /// keys it, so the read reuses it) and summarizes the columns `column_names`. Reads the headers of the dictionary
 /// pages of at most `max_dictionary_pages_to_read` fully dictionary-encoded column chunks per column, spread over the
-/// file, one small read each.
-ParquetFileSummary summarizeParquetFile(
+/// file, one small read each. Nullopt if the file cannot be read by ranges: `input_format_allow_seeks` is disabled,
+/// or the source is not seekable or has no known size (e.g. an HTTP response without `Content-Length`); the read
+/// itself then reads the whole file sequentially, and doing that at planning only for an estimate is not worth it.
+std::optional<ParquetFileSummary> summarizeParquetFile(
     ReadBufferFromFileBase & buf,
     const RelativePathWithMetadata & object,
     const FormatSettings & format_settings,

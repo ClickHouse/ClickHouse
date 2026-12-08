@@ -280,8 +280,14 @@ std::optional<DataLakeReadEstimate> ReadFromObjectStorageStep::estimatePlainParq
         }
         if (query_settings.skip_empty_files && object.metadata->size_bytes == 0 && object.metadata->is_size_known)
             continue;
+        /// The footer is at the end of the file, so a file of an unknown size would be read whole.
+        if (!object.metadata->is_size_known)
+            return std::nullopt;
         auto buf = createReadBuffer(object, object_storage, context, log, read_settings, /*allow_page_cache=*/ true);
-        const auto summary = summarizeParquetFile(*buf, object, read_format_settings, context, target_names, max_dictionary_pages_per_column_and_file);
+        const auto file_summary = summarizeParquetFile(*buf, object, read_format_settings, context, target_names, max_dictionary_pages_per_column_and_file);
+        if (!file_summary)
+            return std::nullopt;
+        const auto & summary = *file_summary;
         total_rows += summary.rows;
 
         for (auto & target : targets)
