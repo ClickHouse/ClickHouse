@@ -114,7 +114,7 @@ The rerun checks for this when at most 10 queries are flagged. After the measure
 
 * The same work: the retired instructions and the retired branches of the query differ by at most 1% between the servers.
 * The slowdown is CPU cycles: the extra cycles are at least half of the extra time, and where the machine counts stalled cycles (aarch64), at least half of the extra cycles are stalls of the front end. A change of the data layout stalls the back end instead.
-* The same code: at most 2% of the CPU samples of either server, and at most 10% of the extra samples, are outside of functions whose machine code is the same in both executables. Fields that depend on addresses (branch targets, addresses of data, offsets of thread-local variables) may differ if they lead to the same thing in both.
+* The same code: at most 2% of the CPU samples of either server, and at most 10% of the extra samples, are outside of functions whose machine code is the same in both executables. Fields that depend on addresses (branch targets, addresses of data, offsets of thread-local variables) have to lead to the same thing in both, whether their bytes differ or not; nothing else may differ.
 
 Otherwise the verdict is `not placement` or `undetermined` (too few samples or runs, no counters), and the slowdown keeps blocking, as it does when anything in the check fails. The verdict and its reason are in the row of the query in the report; the counters, the shares of the samples and the hottest functions with the distance each one moved by are in `analyze-dashboard-confirm/code-placement-details.txt` of the job's `logs.tar.zst`.
 

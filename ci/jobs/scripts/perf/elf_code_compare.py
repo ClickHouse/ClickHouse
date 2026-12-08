@@ -3,18 +3,42 @@ machine code in both, apart from what legitimately depends on where the code and
 Used by `code_placement.py`.
 
 No disassembler and no external tools: the symbol table gives the functions, and every address-dependent field
-is checked by resolving its target on both sides to the same symbol and offset. A target that no symbol covers
-is never taken on trust: code has to be at the same distance after a function of the same name, writable data
-at the same distance after a symbol of the same name, and read-only data has to hold the same bytes.
+is checked by resolving its target on both sides to the same symbol and offset, also where the bytes of the
+field are the same on both sides (the same bytes at another address, or with other data around, can lead to
+another thing). A target that no symbol covers is never taken on trust: code has to be at the same distance
+after a function of the same name, writable data at the same distance after a symbol of the same name, and
+read-only data has to hold the same bytes (as many as the instruction reads, `UNNAMED_DATA_WINDOW` of them
+when that is not known; every entry of a table of offsets into the function).
 
-- aarch64: every instruction word is decoded as far as needed: `b`/`bl`, `adr`, `adrp` followed by the `add` or
-  the load/store that consumes the page address.
+- aarch64: every instruction word is decoded as far as needed: the branches (`b`, `bl`, the conditional ones),
+  `adr`, the loads of a literal, and `adrp` with the `add` or the load/store that completes the page address,
+  wherever in the function it is; the offsets from the thread pointer.
 - x86-64: the layout of every instruction is decoded (prefixes, opcode, ModRM, displacement, immediate; no
   operands or mnemonics). Bytes may differ only inside the 32-bit displacement of a `call`/`jmp`/`jcc` or of an
   operand relative to the instruction pointer, when the target is the same symbol and offset on both sides, or
-  inside a 32-bit offset from the thread pointer that leads to the same thread-local variable. Equal bytes need
-  no check: a displacement that stayed the same after the function moved while its target is another function
-  at exactly the same distance is not a realistic case.
+  inside a 32-bit offset from the thread pointer that leads to the same thread-local variable.
+
+Where an address is made of parts in different instructions (a page and its low bits, the thread pointer and an
+offset from it), a field that differs is accepted only when the register is known to hold the other part on
+every path that leads to the instruction. The paths are the direct branches of the function, the calls that
+return, the handlers of exceptions with the calls that lead to them, which the unwind tables
+(`.eh_frame_hdr`, `.eh_frame`, `.gcc_except_table`) tell, and the indirect jumps; see `follow_registers`.
+
+The limits of that:
+- The executables are taken to be position-independent: an absolute address in the code is not looked for.
+- A part of an address is taken to be completed by the instructions above only: a page or the thread pointer
+  that a function stores, passes on or adds to another register is not followed there. On x86-64 the thread
+  pointer is known only where `mov %fs:0, %reg` loads it, and an offset from it only as a displacement, as the
+  immediate of an `add`, or as a number that `mov $imm32, %reg` loads; in another form it is a number like any
+  other, which has to be the same.
+- A function is taken to be entered at its start, at the other symbols inside of it, at the places whose
+  address it takes, by the unwinder at its handlers, and by its own indirect jumps where a straight run of
+  instructions starts. A jump through a table to the middle of such a run is not seen (to take every
+  instruction for a target of every indirect jump would reject 3% of the functions of a real executable); in
+  code that a compiler made, a register holds the same part on every path to an instruction that uses it.
+- What a field leads to is told by the symbol and the offset. The contents are compared only of read-only data:
+  all of a symbol (of up to 1 MiB), and of data without a symbol what is said above, so a longer constant
+  without a symbol that differs further is not told apart.
 """
 
 import bisect
@@ -74,6 +98,14 @@ class Elf:
         # (address, size, name offset) of functions; (address, size, name offset) of every sized symbol.
         functions, objects = [], []
         tls = []  # (offset in the TLS segment, size, name offset)
+        labels = set()  # addresses of the labels in code
+
+        def mapping(st_name):
+            """Whether the name is of a mapping symbol of aarch64 (`$x`, `$d`, also with a suffix after a dot):
+            it marks where code or data starts, and names nothing."""
+            name = d[symtab[2] + st_name : symtab[2] + st_name + 3]
+            return name[:2] in (b"$x", b"$d") and name[2:] in (b"\0", b".")
+
         for st_name, st_info, _, st_shndx, st_value, st_size in struct.iter_unpack(
             "<IBBHQQ", d[symtab[0] : symtab[0] + symtab[1]]
         ):
@@ -86,11 +118,15 @@ class Elf:
             elif kind == STT_OBJECT:
                 objects.append((st_value, st_size, st_name))
             elif kind == STT_TLS:
-                tls.append((st_value, st_size, st_name))
+                if not mapping(st_name):
+                    tls.append((st_value, st_size, st_name))
+            elif kind == 0 and st_shndx < shnum and raw[st_shndx][2] & SHF_EXECINSTR and not mapping(st_name):
+                labels.add(st_value)
         functions.sort()
         objects.sort()
         self.functions = functions
         self.function_addrs = [f[0] for f in functions]
+        self.labels = sorted(labels)
         self.objects = objects
         self.object_addrs = [o[0] for o in objects]
         tls.sort()
@@ -98,6 +134,11 @@ class Elf:
         self.tls_offsets = [t[0] for t in tls]
         self._by_name = None
         self._relocated = None
+        self._unwind = None
+        self._unwind_formats = {}
+        self._thunks = {}
+        self._symbols = {}
+        self.no_return = {}  # see `never_returns`
 
     def name(self, offset):
         start = self.strtab + offset
@@ -154,10 +195,13 @@ class Elf:
                 break
             start, size, _ = self.objects[i - back]
             if vaddr < start + max(size, 1):
-                j = bisect.bisect_left(self.object_addrs, start)
-                k = bisect.bisect_right(self.object_addrs, start)
-                names = frozenset(self.name(o[2]) for o in self.objects[j:k])
-                return ("sym", names, vaddr - start, start, max(o[1] for o in self.objects[j:k]))
+                known = self._symbols.get(start)
+                if known is None:
+                    j = bisect.bisect_left(self.object_addrs, start)
+                    k = bisect.bisect_right(self.object_addrs, start)
+                    known = frozenset(self.name(o[2]) for o in self.objects[j:k]), max(o[1] for o in self.objects[j:k])
+                    self._symbols[start] = known
+                return ("sym", known[0], vaddr - start, start, known[1])
         name, flags = self.section(vaddr)
         return ("sec", name, flags)
 
@@ -188,6 +232,12 @@ class Elf:
         """The destination of an aarch64 range-extension thunk that starts at `vaddr`; `vaddr` itself otherwise."""
         if self.machine != EM_AARCH64:
             return vaddr
+        known = self._thunks.get(vaddr)
+        if known is None:
+            known = self._thunks[vaddr] = self._through_thunk(vaddr)
+        return known
+
+    def _through_thunk(self, vaddr):
         for _ in range(3):
             i = bisect.bisect_left(self.function_addrs, vaddr)
             names = []
@@ -216,6 +266,121 @@ class Elf:
             else:
                 return vaddr
         return vaddr
+
+    def _offset(self, vaddr):
+        for p_vaddr, _, p_offset, p_filesz in self.loads:
+            if p_vaddr <= vaddr < p_vaddr + p_filesz:
+                return p_offset + vaddr - p_vaddr
+        raise ValueError("not in the file")
+
+    def _unwind_format(self, vaddr):
+        """(encoding of the addresses, encoding of the pointer to the table of handlers) of the entries of
+        `.eh_frame` that refer to the common entry at `vaddr`."""
+        if vaddr not in self._unwind_formats:
+            d = self.data
+            p = self._offset(vaddr)
+            length, zero, version = struct.unpack_from("<IIB", d, p)
+            end = d.find(b"\0", p + 9)
+            augmentation = d[p + 9 : end].decode()
+            if length == 0xFFFFFFFF or zero or version not in (1, 3) or not augmentation.startswith("z"):
+                raise ValueError("an entry of .eh_frame in a form that is not known")
+            p = end + 1
+            _, p = _uleb(d, p)
+            _, p = _uleb(d, p)  # (signed, but only its length matters)
+            p = p + 1 if version == 1 else _uleb(d, p)[1]
+            _, p = _uleb(d, p)
+            pointer = handlers = 0xFF
+            for letter in augmentation[1:]:
+                if letter == "R":
+                    pointer = d[p]
+                    p += 1
+                elif letter == "L":
+                    handlers = d[p]
+                    p += 1
+                elif letter == "P":
+                    _, p = _unwind_value(d, p + 1, d[p], 0)
+                elif letter not in "SBG":
+                    raise ValueError("an entry of .eh_frame in a form that is not known")
+            self._unwind_formats[vaddr] = pointer, handlers
+        return self._unwind_formats[vaddr]
+
+    def landing_pads(self, start, size):
+        """Where the unwinder enters the function of `size` bytes that starts at `start`: {offset of a handler
+        of exceptions in the function: [(first offset, end) of the code whose calls lead to it]}, from the
+        unwind tables. None when that is not known: the function has no entry in them (`.eh_frame_hdr`), or
+        the tables are in a form that is not read here."""
+        d = self.data
+        if self._unwind is None:
+            self._unwind = [], []
+            for addr, _, name, _, offset, _ in self.sections:
+                # Version 1; the table is sorted pairs of 32-bit offsets from the section.
+                if name == ".eh_frame_hdr" and d[offset : offset + 4] == b"\x01\x1b\x03\x3b":
+                    count = struct.unpack_from("<I", d, offset + 8)[0]
+                    table = struct.unpack_from(f"<{count * 2}i", d, offset + 12)
+                    self._unwind = [addr + x for x in table[0::2]], [addr + x for x in table[1::2]]
+        starts, entries = self._unwind
+        i = bisect.bisect_left(starts, start)
+        if i == len(starts) or starts[i] != start:
+            return None
+        pads = {}
+        try:
+            # A function can have several entries, one after another.
+            while i < len(starts) and starts[i] < start + size:
+                found = self._handlers(starts[i], entries[i])
+                if found is None:
+                    return None
+                for pad, ranges in found.items():
+                    pads.setdefault(pad - start, []).extend((first - start, end - start) for first, end in ranges)
+                i += 1
+        except (ValueError, KeyError, IndexError, struct.error):
+            # A table in a form that is not read here: the handlers are not known, which accepts less.
+            return None
+        return pads
+
+    def _handlers(self, begin, entry):
+        """{address of a handler: [(first address, end) of the code whose calls lead to it]} of the entry of
+        `.eh_frame` at `entry`, which has to be of the code that starts at `begin`; None when it is not."""
+        d = self.data
+        p = self._offset(entry)
+        delta = entry - p
+        length, common = struct.unpack_from("<II", d, p)
+        if length == 0xFFFFFFFF or not common:
+            return None
+        pointer, handlers = self._unwind_format(entry + 4 - common)
+        p += 8
+        code, p = _unwind_value(d, p, pointer, p + delta)
+        _, p = _unwind_value(d, p, pointer & 0x0F, 0)
+        _, p = _uleb(d, p)
+        if code != begin:
+            return None
+        if handlers == 0xFF or not _unwind_value(d, p, handlers & 0x0F, 0)[0]:
+            return {}
+        table, _ = _unwind_value(d, p, handlers, p + delta)
+        p = self._offset(table)
+        delta = table - p
+        base = begin
+        if d[p] != 0xFF:
+            base, p = _unwind_value(d, p + 1, d[p], p + 1 + delta)
+        else:
+            p += 1
+        if d[p] != 0xFF:
+            _, p = _uleb(d, p + 1)
+        else:
+            p += 1
+        encoding = d[p]
+        if encoding & 0xF0:
+            return None
+        size, p = _uleb(d, p + 1)
+        end = p + size
+        pads = {}
+        while p < end:
+            first, p = _unwind_value(d, p, encoding, 0)
+            length, p = _unwind_value(d, p, encoding, 0)
+            pad, p = _unwind_value(d, p, encoding, 0)
+            _, p = _uleb(d, p)
+            if pad:
+                pads.setdefault(base + pad, []).append((begin + first, begin + first + length))
+        return pads
 
     def tls_target(self, offset):
         """(frozenset of names, offset in the variable) of the thread-local variable at an offset of the TLS segment."""
@@ -268,6 +433,35 @@ def sign_extend(value, bits):
     return value - (1 << bits) if value & (1 << (bits - 1)) else value
 
 
+def _uleb(d, p):
+    """An unsigned number of variable length at `d[p]` -> (the number, the offset after it)."""
+    value = shift = 0
+    while True:
+        byte = d[p]
+        p += 1
+        value |= (byte & 0x7F) << shift
+        shift += 7
+        if not byte & 0x80:
+            return value, p
+
+
+_UNWIND_FORMATS = {0x00: "<Q", 0x02: "<H", 0x03: "<I", 0x04: "<Q", 0x0A: "<h", 0x0B: "<i", 0x0C: "<q"}
+
+
+def _unwind_value(d, p, encoding, vaddr):
+    """A value of the unwind tables at `d[p]`, whose address is `vaddr` -> (the value, the offset after it)."""
+    if encoding & 0x0F == 0x01:
+        value, q = _uleb(d, p)
+    else:
+        form = _UNWIND_FORMATS[encoding & 0x0F]
+        value, q = struct.unpack_from(form, d, p)[0], p + struct.calcsize(form)
+    if encoding & 0x70 == 0x10:
+        value += vaddr  # relative to itself
+    elif encoding & 0xF0:
+        raise ValueError("an encoding of the unwind tables that is not known")
+    return value, q
+
+
 _same_callee = {}
 
 
@@ -276,7 +470,7 @@ def same_tls(a, offset_a, b, offset_b):
     ta, tb = a.tls_target(offset_a), b.tls_target(offset_b)
     if ta is None or tb is None:
         return "an unnamed place of the TLS segment"
-    return None if ta[1] == tb[1] and ta[0] & tb[0] else f"thread-local {sorted(ta[0])[0]}+{ta[1]:#x} / {sorted(tb[0])[0]}+{tb[1]:#x}"
+    return None if ta[1] == tb[1] and same_names(ta[0], tb[0]) else f"thread-local {sorted(ta[0])[0]}+{ta[1]:#x} / {sorted(tb[0])[0]}+{tb[1]:#x}"
 
 
 def same_names(names_a, names_b):
@@ -358,6 +552,11 @@ def same_target(a, va, b, vb, function_a=None, function_b=None, depth=0, strict=
         ca, cb = a.function_at(va), b.function_at(vb)
         if ca is not None and cb is not None and va - ca[0] == vb - cb[0] and same_names(ca[2], cb[2]):
             return None
+        if ca is None and cb is None:
+            # Further in code without symbols: the same distance after a function of the same name.
+            sa, sb = a.preceding_symbol(va), b.preceding_symbol(vb)
+            if sa is not None and sb is not None and sa[1] == sb[1] and same_names(sa[0], sb[0]):
+                return None
         return f"code without a name in {ta[1]}"
     if ta[2] & SHF_WRITE:
         # Writable data without a symbol has no contents to compare by (they change at run time, and
@@ -366,190 +565,596 @@ def same_target(a, va, b, vb, function_a=None, function_b=None, depth=0, strict=
         if sa is not None and sb is not None and sa[1] == sb[1] and same_names(sa[0], sb[0]):
             return None
         return f"data without a name in {ta[1]}"
-    # Read-only data without a symbol (constants, strings): the same bytes, as many as are read, or a
-    # window of them when that is not known. Or a table of offsets relative to itself that leads to the
-    # same places of the function (a switch on x86-64).
-    count = UNNAMED_DATA_WINDOW if width is None else width
-    da, db = a.read(va, count), b.read(vb, count)
-    if da is not None and da == db:
-        return None
+    # Read-only data without a symbol. A table of offsets relative to itself that lead into the function (a
+    # `switch`): every entry has to lead to the same place. Else (constants, strings): the same bytes, as
+    # many as are read, or a window of them when that is not known.
     if function_a is not None:
         sa, size = function_a
         sb, _ = function_b
         entries = 0
-        for i in range(0, 4096, 4):
+        for i in range(0, 1 << 16, 4):
             ea, eb = a.read(va + i, 4), b.read(vb + i, 4)
             if ea is None or eb is None:
                 break
             pa = va + struct.unpack("<i", ea)[0]
             pb = vb + struct.unpack("<i", eb)[0]
-            if not (sa <= pa < sa + size):
+            if not sa <= pa < sa + size and not sb <= pb < sb + size:
                 break
             if pa - sa != pb - sb:
                 return "a table of offsets with other targets"
             entries += 1
         if entries:
             return None
+    count = UNNAMED_DATA_WINDOW if width is None else width
+    da, db = a.read(va, count), b.read(vb, count)
+    if da is not None and da == db:
+        return None
     return f"other bytes of data without a name in {ta[1]}"
 
 
-def written_registers(w):
-    """General registers that an aarch64 instruction writes, as far as it matters for following an `adrp`."""
+# What a register may hold where an instruction uses it. The parts of an address can be in different
+# instructions (the page of `adrp` and the low bits of the `add` or the load that completes it; the thread
+# pointer and an offset from it), so the registers that hold such a part are followed along the paths of the
+# function (see `follow_registers`). A value is the set of what the register may hold, one for every path that
+# leads to the instruction:
+# - a part: ("page", index of the `adrp`), ("tp", 0) for the thread pointer, ("upper", index of the `add` that
+#   added the upper part of an offset to the thread pointer), ("offset", offset of the instruction that loaded a
+#   number);
+# - None for anything else.
+# A state is a dictionary of register -> value. A register that it does not have holds anything else.
+_UNKNOWN = frozenset({None})
+_THREAD_POINTER = frozenset({("tp", 0)})
+
+
+def join_states(states):
+    """What the registers may hold where the paths that end with these states meet."""
+    if len(states) == 1:
+        return states[0]
+    merged = {}
+    for register in set().union(*states):
+        values = frozenset().union(*(state.get(register, _UNKNOWN) for state in states))
+        if values != _UNKNOWN:
+            merged[register] = values
+    return merged
+
+
+_DIRECT, _CALL, _INDIRECT = range(3)
+
+
+def follow_registers(count, branch, idle, step, pads, entries=(), anywhere=False):
+    """The states of the registers at the start of every straight run of the `count` instructions of a function.
+
+    `branch(index)` tells where an instruction leads: None when only to the next one, else (the indexes of its
+    targets inside the function, whether it leads to the next one as well, its kind: `_DIRECT` for a direct
+    branch or a return, `_CALL`, `_INDIRECT` for an indirect jump).
+    `idle(index)` tells whether an instruction does nothing (`nop`).
+    `step(index, state)` applies an instruction to a state. It has to be monotonic: more values before give not
+    less values after.
+    `pads` is {index of the first instruction of a handler of exceptions: [(first index, end) of the
+    instructions whose calls lead to it]}, None when that is not known.
+    `entries` are the indexes of the instructions where the function is entered as well as at its start;
+    `anywhere` tells that it may be entered at the start of every run.
+    Returns (the first instructions of the runs in order, {first instruction of a run: the state before it}).
+
+    A run starts at the function, at every target of a direct branch, at every handler, and after every branch
+    and every call. The registers of a run hold what the runs that lead to it leave:
+    - by a direct branch, or by running into it. A call that is seen never to return (see `never_returns`)
+      does not lead to the next instruction, unless nothing else does: then it is taken to return, which is
+      one more path, and more paths never accept more;
+    - a handler is entered by the unwinder from the calls of its ranges, with what the registers hold after
+      the call (the unwinder restores what a function has to preserve);
+    - an indirect jump may lead to every run (where it leads is in a register; a jump out of the function,
+      as a call in the place of a return, is not told from one into it);
+    - a run that none of these lead to, when the handlers are not known, may be a handler: then every call
+      is taken to lead to it, and it may hold anything else besides. But such a run of only `nop` is padding
+      in front of an aligned target of a branch: nothing is taken to enter the function there, so it does
+      not lead to the run after it.
+    Where the function is entered, the registers may hold anything else besides. It is taken to be entered at
+    its start and at `entries` (the other symbols inside of it, and the places whose address it takes), by the
+    unwinder, and by its own indirect jumps only, which are taken to lead to where a run starts."""
+    exits = {}
+    leaders = {0}
+    for index in range(count):
+        leads = branch(index)
+        if leads is not None:
+            exits[index] = leads
+            leaders.update(leads[0])
+            leaders.add(index + 1)
+    if pads:
+        leaders.update(pad for pad in pads if 0 <= pad < count)
+    leaders.update(entry for entry in entries if 0 < entry < count)
+    leaders.discard(count)
+    order = sorted(leaders)
+    ends = dict(zip(order, order[1:] + [count]))
+    sources = {start: [] for start in order}
+    calls = []  # (index of a call, the run that it ends)
+    silent = {}  # the run after a call that never returns -> the run of the call
+    jumps = []  # the runs that end with an indirect jump
+    for start in order:
+        end = ends[start]
+        targets, falls, kind = exits.get(end - 1, ((), True, _DIRECT))
+        for target in set(targets):
+            sources[target].append(start)
+        if falls and end < count and end not in targets:
+            sources[end].append(start)
+        if kind == _CALL:
+            calls.append((end - 1, start))
+            if not falls and end < count:
+                silent[end] = start
+        elif kind == _INDIRECT:
+            jumps.append(start)
+    for pad, ranges in (pads or {}).items():
+        if pad in sources:
+            sources[pad] += [start for index, start in calls if any(first <= index < end for first, end in ranges)]
+    unknown = set(order) if anywhere else {0}.union(entry for entry in entries if 0 < entry < count)
+    padding = set()
+    for start in order[1:]:
+        if sources[start] or start in unknown or (pads and start in pads):
+            continue  # (the unwinder does not enter a handler that no call leads to)
+        if all(idle(index) for index in range(start, ends[start])):
+            padding.add(start)
+            if ends[start] < count:
+                sources[ends[start]].remove(start)
+        elif pads is None:
+            unknown.add(start)
+            sources[start] = [run for _, run in calls]
+        elif start in silent:
+            sources[start] = [silent[start]]
+    if jumps:
+        for start in order:
+            if start not in padding:
+                sources[start] = sources[start] + [run for run in jumps if run not in sources[start]]
+    successors = {start: [] for start in order}
+    for start in order:
+        for source in sources[start]:
+            successors[source].append(start)
+    before = {start: {} for start in unknown}
+    after = {}
+    queue = sorted(before, reverse=True)
+    queued = set(queue)
+    while queue:
+        start = queue.pop()
+        queued.discard(start)
+        state = dict(before[start])
+        for index in range(start, ends[start]):
+            step(index, state)
+        if after.get(start) == state:
+            continue
+        after[start] = state
+        for target in successors[start]:
+            # (The states only grow, so what the other runs left is in the state of the target already.)
+            merged = join_states([before[target], state]) if target in before else state
+            if before.get(target) != merged:
+                before[target] = merged
+                if target not in queued:
+                    queue.append(target)
+                    queued.add(target)
+    return order, before
+
+
+def same_landing_pads(a, sa, b, sb, size):
+    """`Elf.landing_pads` of a function, when it is the same on both sides; None otherwise."""
+    pads = a.landing_pads(sa, size)
+    return pads if pads == b.landing_pads(sb, size) else None
+
+
+def entry_points(elf, start, size):
+    """Where a function is entered other than at its start, as far as the symbols tell -> (the offsets of the
+    other functions and of the labels inside of it (code in assembly has them), whether it may be entered at
+    the start of every run as well). The latter is so for code without a symbol, which may be several
+    functions: each of them starts after the end of the one before, where a run starts.
+    None for a part that the compiler split off another function (`.cold`, `.__part.`): the function jumps
+    into it at places that are not seen here, so the registers of such a part are not followed."""
+    function = elf.function_at(start)
+    if function is None or function[0] != start or any(".cold" in name or ".__part." in name for name in function[2]):
+        return None
+    entries = set()
+    for addresses in (elf.function_addrs, elf.labels):
+        i = bisect.bisect_right(addresses, start)
+        j = bisect.bisect_left(addresses, start + size)
+        entries.update(address - start for address in addresses[i:j])
+    return entries, any(name.startswith(UNNAMED_AFTER) for name in function[2])
+
+
+def never_returns(elf, vaddr, depth=0):
+    """Whether the function that starts at `vaddr` is seen never to return to what called it (as `abort`, and
+    as what throws an exception): its code has no return and no indirect jump, does not run past its end, and
+    every jump out of it leads to such a function. Or it is `__stack_chk_fail`, which the compiler calls only
+    where nothing follows (in musl it writes to the address 0 and has a return after that). False when that is
+    not seen."""
+    vaddr = elf.through_thunk(vaddr)
+    known = elf.no_return.get(vaddr)
+    if known is not None:
+        return known
+    if depth > 8:
+        return False
+    elf.no_return[vaddr] = False  # while it is looked at: a circle of jumps is not followed
+    function = elf.function_at(vaddr)
+    code = elf.read(vaddr, function[1]) if function is not None and function[0] == vaddr and function[1] else None
+    result = function is not None and function[0] == vaddr and "__stack_chk_fail" in function[2]
+    if code and not result:
+        result = (_aarch64_never_returns if elf.machine == EM_AARCH64 else _x86_never_returns)(elf, vaddr, code, depth)
+    elf.no_return[vaddr] = result
+    return result
+
+
+def _aarch64_never_returns(elf, start, code, depth):
+    count = len(code) // 4
+    if not count:
+        return False
+    at = code.find(b"\xc0\x03\x5f\xd6")  # `ret`: most functions have one
+    while at >= 0:
+        if at % 4 == 0:
+            return False
+        at = code.find(b"\xc0\x03\x5f\xd6", at + 1)
+    words = struct.unpack(f"<{count}I", code[: count * 4])
+    for index, w in enumerate(words):
+        if w & 0x1C000000 != 0x14000000:
+            continue
+        if w & 0xFE000000 == 0xD6000000:  # br, blr, ret
+            if (w >> 21) & 3 != 1:
+                return False
+            continue
+        if w & 0xFC000000 == 0x14000000:  # b
+            target = index + sign_extend(w & 0x3FFFFFF, 26)
+        elif w & 0xFF000000 == 0x54000000 or w & 0x7E000000 == 0x34000000:  # b.cond, cbz, cbnz
+            target = index + sign_extend((w >> 5) & 0x7FFFF, 19)
+        elif w & 0x7E000000 == 0x36000000:  # tbz, tbnz
+            target = index + sign_extend((w >> 5) & 0x3FFF, 14)
+        elif w & 0xFC000000 == 0x94000000 or w & 0xFE000000 == 0xD4000000:
+            continue  # bl; exceptions and system instructions
+        else:
+            return False  # a branch that is not known here
+        if not 0 <= target < count and not never_returns(elf, start + target * 4, depth + 1):
+            return False
+    w = words[-1]
+    if w & 0xFC000000 == 0x14000000 or w & 0xFFE0001F == 0xD4200000 or w >> 16 == 0:  # b, brk, udf
+        return True
+    return w >> 26 == 0b100101 and never_returns(elf, start + (count - 1 + sign_extend(w & 0x3FFFFFF, 26)) * 4, depth + 1)
+
+
+def _x86_never_returns(elf, start, code, depth):
+    size = len(code)
+    p = 0
+    while p < size:
+        layout = x86_instruction(code, p)
+        if layout is None:
+            return False
+        length, key, modrm = layout[:3]
+        if key in (0xC2, 0xC3, 0xCA, 0xCB, 0xCF) or (key == 0xFF and modrm >> 3 & 7 in (4, 5)):
+            return False  # ret, iret, an indirect jump
+        target = None
+        if 0x70 <= key <= 0x7F or 0xE0 <= key <= 0xE3 or key == 0xEB:
+            target = p + length + sign_extend(code[p + length - 1], 8)
+        elif key == 0xE9 or 0x180 <= key <= 0x18F:
+            target = p + length + struct.unpack_from("<i", code, p + length - 4)[0]
+        if target is not None and not 0 <= target < size and not never_returns(elf, start + target, depth + 1):
+            return False
+        last = p
+        p += length
+    length, key = x86_instruction(code, last)[:2]
+    if key in (0xEB, 0xE9, 0x10B, 0xF4):  # jmp, ud2, hlt
+        return True
+    return key == 0xE8 and never_returns(elf, start + last + length + struct.unpack_from("<i", code, last + length - 4)[0], depth + 1)
+
+
+_AARCH64_ALL = tuple(range(31))
+_AARCH64_CALL = tuple(range(19)) + (30,)  # what a function may change
+
+
+def aarch64_written(w):
+    """The general registers that an aarch64 instruction may change: never less than it does change, and all
+    of them for an instruction that is not known here."""
     group = (w >> 25) & 0xF
-    if w >> 26 == 0b100101 or w & 0xFFFFFC1F == 0xD63F0000:  # bl, blr: the callee may change these
-        return list(range(19)) + [30]
-    if group in (0b1000, 0b1001, 0b0101, 0b1101):  # data processing
-        return [w & 31]
+    if group & 0b1110 == 0b1000:  # data processing with an immediate
+        return (w & 31,)
+    if group & 0b0111 == 0b0101:  # data processing with registers
+        return () if w & 0x1FE00000 == 0x1A400000 else (w & 31,)  # (a conditional comparison has flags there)
     if group & 0b0101 == 0b0100:  # loads and stores
-        if w & (1 << 26):
-            return []  # SIMD and floating-point registers
-        if w & 0x3B000000 == 0x18000000:  # load of a literal
-            return [w & 31]
-        written = []
-        if w & 0x3A000000 == 0x28000000:  # pair
-            if w & (1 << 22):
-                written += [w & 31, (w >> 10) & 31]
-            if w & (1 << 23) or not w & (1 << 24):
-                written.append((w >> 5) & 31)  # writeback of the base
-        elif w & 0x3A000000 == 0x38000000:
-            if (w >> 22) & 3:
-                written.append(w & 31)
-            if not w & (1 << 24) and w & (1 << 10):
-                written.append((w >> 5) & 31)  # writeback of the base
-        return written
-    return []
+        rt, rn, rt2, rs = w & 31, (w >> 5) & 31, (w >> 10) & 31, (w >> 16) & 31
+        vector = w & (1 << 26)
+        if w & 0x30000000 == 0x30000000:  # one register
+            written = []
+            if not vector and (w >> 22) & 3 and w & 0xC0C00000 != 0xC0800000:  # a load, not `prfm`
+                written.append(rt)
+            if not w & (1 << 24):
+                if not w & (1 << 21):
+                    if w & (1 << 10):
+                        written.append(rn)  # the base is written back
+                elif not w & 0xC00:
+                    if w & 0x8000 and w & 0x3000:
+                        return _AARCH64_ALL  # (loads and stores of 64 bytes)
+                    written += [rt, rs]  # atomic operations in memory, `ldapr`
+                elif w & 0x400:
+                    written += [rt, rn]  # loads with pointer authentication
+            return written
+        if w & 0x30000000 == 0x20000000:  # a pair
+            written = []
+            if not vector and w & (1 << 22):
+                written += [rt, rt2]
+            if w & (1 << 23):
+                written.append(rn)  # the base is written back
+            return written
+        if w & 0x31000000 == 0x10000000:  # a load of a literal
+            return () if vector or w >> 30 == 3 else (rt,)
+        if w & 0x30000000 == 0:
+            if vector:
+                return (rn,) if w & (1 << 23) else ()  # structures of vectors: the base is written back
+            if not w & (1 << 24):
+                # Exclusive access, compare and swap: a load goes to rt (and rt2), the status or the old value
+                # to rs. `casp` works on pairs of registers.
+                if w & 0x80A00000 == 0x00200000:
+                    return (rs, (rs + 1) & 31, rt, (rt + 1) & 31)
+                return (rt, rt2, rs)
+        return _AARCH64_ALL
+    if group & 0b0111 == 0b0111:  # vectors and floating point
+        # Conversions to an integer and moves to a general register (`fmov`, `smov`, `umov`); not the other
+        # way (`scvtf`, `ucvtf`, `fmov` to a vector register).
+        if w & 0x5F200000 == 0x1E000000 or w & 0x5F20FC00 == 0x1E200000:
+            return () if (w >> 16) & 7 in (2, 3, 7) else (w & 31,)
+        if w & 0xBFE0EC00 == 0x0E002C00:
+            return (w & 31,)
+        return ()
+    if group == 0b0010:  # SVE: what writes a general register (`cntb`, `incb`, `rdvl`, `lasta`, ...) has it there
+        return (w & 31,)
+    if group & 0b1110 == 0b1010:  # branches, exceptions, the system
+        if w & 0x7C000000 == 0x14000000:  # b, bl
+            return _AARCH64_CALL if w >> 31 else ()
+        if w & 0xFF000000 == 0x54000000 or w & 0x7E000000 in (0x34000000, 0x36000000):  # b.cond, cbz, tbz
+            return ()
+        if w & 0xFE000000 == 0xD6000000:  # br, blr, ret
+            return _AARCH64_CALL if (w >> 21) & 3 == 1 else ()
+        if w & 0xFFC00000 == 0xD5000000:  # the system
+            if w & (1 << 21):
+                return (w & 31,)  # mrs
+            if w & 0xFFFFF01F == 0xD503201F and w != 0xD503201F and w & 0xFFFFFF3F != 0xD503241F:
+                return (16, 17, 30)  # a hint other than `nop` and `bti`: pointer authentication
+            return ()
+    return _AARCH64_ALL
 
 
 def compare_aarch64(a, sa, b, sb, size, depth=0):
-    wa = struct.unpack(f"<{size // 4}I", a.read(sa, size & ~3))
-    wb = struct.unpack(f"<{size // 4}I", b.read(sb, size & ~3))
+    """Every instruction has to be the same word on both sides, but for a field that depends on addresses and
+    leads to the same thing on both sides:
+    - the target of `b`, `bl`, the conditional branches (`b.cond`, `cbz`, `tbz` and the like) and `adr`;
+    - the literal that a load relative to the instruction reads (the same bytes);
+    - the page of `adrp`, with the low 12 bits of every `add` and load or store that completes it;
+    - the offset from the thread pointer (`mrs ..., tpidr_el0`) that an `add` (in two parts for a large
+      offset), a load or a store adds to it.
+    Where the parts are in different instructions, the registers are followed along the paths of the function
+    (see `follow_registers`), and nothing is accepted because it could be an address:
+    - a field that differs is accepted only where the register holds a page or the thread pointer on every
+      path that leads to the instruction, and the field leads to the same place with each of them;
+    - an `add`, a load or a store whose bytes are the same on both sides has to lead to the same place as
+      well, with every page and with the thread pointer that its register may hold;
+    - an `adrp` that no instruction completes to the same place is a difference, and so is a changed upper
+      part of an offset from the thread pointer.
+    A call leads to the next instruction, unless what it calls is seen never to return on both sides (see
+    `never_returns`). A page and the low bits that complete it are taken to belong to one symbol, as compilers
+    emit them. The registers of a part that the compiler split off a function are not followed (see
+    `entry_points`), nor those of a function with a branch that is not known here (it may lead anywhere):
+    there, every `adrp` and every offset from the thread pointer in two parts is a difference."""
+    count = size // 4
+    da, db = a.read(sa, count * 4), b.read(sb, count * 4)
     stats = Counter()
     notes = []
-    fa, fb = (sa, size), (sb, size)
-    # register -> (kind, value in a, value in b): "mem" is an address of the image (after `adrp`, and after the
-    # `add` that completes it), "tls" is an offset in the TLS segment (after `mrs ..., tpidr_el0`).
-    known = {}
-    pending = {}  # register -> index of an `add` of the upper part of a TLS offset that differs and is not checked yet
-    # The thread pointer is followed by a control block of 16 bytes, then the segment at its alignment.
-    tcb_a = (16 + a.tls_align - 1) & ~(a.tls_align - 1)
-    tcb_b = (16 + b.tls_align - 1) & ~(b.tls_align - 1)
 
     def differ(index, reason):
         stats["different"] += 1
         if len(notes) < 8:
             notes.append(f"+{index * 4:#x}: {reason}")
 
-    # The pages of all `adrp` of the function, for the uses that are not followed.
-    all_pages = set()
+    if da is None or db is None:
+        differ(0, "the code is not in the file")
+        return stats, notes
+    wa = struct.unpack(f"<{count}I", da)
+    wb = struct.unpack(f"<{count}I", db)
+    fa, fb = (sa, size), (sb, size)
+    # The thread pointer is followed by a control block of 16 bytes, then the segment at its alignment.
+    tcb_a = (16 + a.tls_align - 1) & ~(a.tls_align - 1)
+    tcb_b = (16 + b.tls_align - 1) & ~(b.tls_align - 1)
+
+    pages = {}  # index of an `adrp` -> (the page in a, in b)
+    uppers = set()  # indexes of the `add` of an immediate shifted by 12 that differs
+    follow = False
     for index, (x, y) in enumerate(zip(wa, wb)):
         if x & 0x9F000000 == 0x90000000 and (x ^ y) & 0x9F00001F == 0:
             imm_x = sign_extend(((x >> 5) & 0x7FFFF) << 2 | (x >> 29) & 3, 21)
             imm_y = sign_extend(((y >> 5) & 0x7FFFF) << 2 | (y >> 29) & 3, 21)
-            all_pages.add((((sa + index * 4) & ~0xFFF) + (imm_x << 12), ((sb + index * 4) & ~0xFFF) + (imm_y << 12)))
+            pages[index] = (((sa + index * 4) & ~0xFFF) + (imm_x << 12), ((sb + index * 4) & ~0xFFF) + (imm_y << 12))
+        elif x != y and x & 0xFFC00000 == 0x91400000 and (x ^ y) & ~(0xFFF << 10) == 0:
+            uppers.add(index)
+        elif x & 0xFFFFFFE0 == 0xD53BD040:
+            follow = True
+    verified = set()
+    odd = []  # the branches that are not known here
 
-    def check(kind, va, vb, width=None):
-        return same_tls(a, va, b, vb) if kind == "tls" else same_target(a, va, b, vb, fa, fb, depth, width=width)
+    def taken(words, start, side):
+        """The instructions of the function whose address it takes (`adr`, or `adrp` and `add`): it may be
+        entered there, by its own indirect jumps or by what the address is passed to."""
+        places = set()
+        own = [page[side] - start for page in pages.values() if start - 0x1000 < page[side] < start + size]
+        for index, w in enumerate(words):
+            if w & 0x9F000000 == 0x10000000:  # adr
+                places.add(index * 4 + sign_extend(((w >> 5) & 0x7FFFF) << 2 | (w >> 29) & 3, 21))
+            elif own and w & 0xFFC00000 == 0x91000000:  # add of an immediate: it may complete any of the pages
+                places.update(page + ((w >> 10) & 0xFFF) for page in own)
+        return {place // 4 for place in places if 0 < place < size and place % 4 == 0}
 
-    def forget(register):
-        known.pop(register, None)
-        if register in pending:
-            differ(pending.pop(register), "an offset from the thread pointer that leads nowhere known")
+    def branch(index):
+        w = wa[index]
+        if w >> 16 == 0 or w & 0xFFE0001F == 0xD4200000:  # udf, brk: nothing runs after a trap
+            return (), False, _DIRECT
+        if w & 0x1C000000 != 0x14000000:
+            return None
+        if w & 0x7C000000 == 0x14000000:  # b, bl
+            target, falls = index + sign_extend(w & 0x3FFFFFF, 26), False
+            if w >> 31:
+                if 0 <= target < count:
+                    return (target,), True, _CALL  # a call of a place of the function leads there as well
+                other = wb[index]
+                if other >> 26 == 0b100101 and never_returns(a, sa + target * 4):
+                    if never_returns(b, sb + (index + sign_extend(other & 0x3FFFFFF, 26)) * 4):
+                        return (), False, _CALL
+                return (), True, _CALL
+        elif w & 0xFF000000 == 0x54000000 or w & 0x7E000000 == 0x34000000:  # b.cond, cbz, cbnz
+            target, falls = index + sign_extend((w >> 5) & 0x7FFFF, 19), True
+        elif w & 0x7E000000 == 0x36000000:  # tbz, tbnz
+            target, falls = index + sign_extend((w >> 5) & 0x3FFF, 14), True
+        elif w & 0xFE000000 == 0xD6000000:  # br, blr, ret
+            if (w >> 21) & 3 == 1:
+                return (), True, _CALL
+            return (), False, _DIRECT if (w >> 21) & 3 == 2 else _INDIRECT
+        elif w & 0xFE000000 == 0xD4000000:
+            return None  # exceptions and system instructions lead to the next instruction
+        else:
+            odd.append(index)  # a branch that is not known here may lead anywhere
+            return None
+        return ((target,) if 0 <= target < count else ()), falls, _DIRECT
 
-    for index, (x, y) in enumerate(zip(wa, wb)):
-        pa, pb = sa + index * 4, sb + index * 4
-        top = x >> 26
-        keep = None  # a register that this instruction sets to a known value
-        if top in (0b000101, 0b100101) and y >> 26 == top:  # b, bl
-            reason = same_target(a, pa + sign_extend(x & 0x3FFFFFF, 26) * 4, b, pb + sign_extend(y & 0x3FFFFFF, 26) * 4, fa, fb, depth)
-            if reason:
-                differ(index, f"branch to {reason}")
-            elif x != y:
-                stats["moved branch target"] += 1
-        elif x & 0x1F000000 == 0x10000000 and (x ^ y) & 0x9F00001F == 0:  # adr, adrp with the same register
-            imm_x = sign_extend(((x >> 5) & 0x7FFFF) << 2 | (x >> 29) & 3, 21)
-            imm_y = sign_extend(((y >> 5) & 0x7FFFF) << 2 | (y >> 29) & 3, 21)
-            if x >> 31:
-                forget(x & 31)
-                known[x & 31] = ("mem", (pa & ~0xFFF) + (imm_x << 12), (pb & ~0xFFF) + (imm_y << 12))
-                keep = x & 31
-                stats["adrp"] += 1
+    def idle(index):
+        return wa[index] == 0xD503201F  # nop
+
+    def leave(index, offset_a, offset_b):
+        """A branch relative to itself: its target has to be the same, also where its bytes are the same."""
+        reason = same_target(a, sa + (index + offset_a) * 4, b, sb + (index + offset_b) * 4, fa, fb, depth)
+        if reason:
+            differ(index, f"branch to {reason}")
+        elif wa[index] != wb[index]:
+            stats["moved branch target"] += 1
+
+    def literal(index):
+        """A load of a literal: it has to read the same bytes on both sides."""
+        x, y = wa[index], wb[index]
+        if x & (1 << 26):
+            width = 4 << (x >> 30) if x >> 30 < 3 else 0  # a register of a vector
+        else:
+            width = (4, 8, 4, 0)[x >> 30]  # (the last one is `prfm`, which reads nothing)
+        if not width:
+            if x != y:
+                differ(index, f"{x:08x} / {y:08x}")
+            return
+        la = a.read(sa + (index + sign_extend((x >> 5) & 0x7FFFF, 19)) * 4, width)
+        lb = b.read(sb + (index + sign_extend((y >> 5) & 0x7FFFF, 19)) * 4, width)
+        if la is None or la != lb:
+            differ(index, "a load of another literal")
+        elif x != y:
+            stats["moved literal"] += 1
+
+    def complete(index, values):
+        """An `add` of an immediate or a load or store with an unsigned offset, whose base may hold `values`."""
+        x, y = wa[index], wb[index]
+        parts = values - _UNKNOWN
+        if x != y and (not parts or None in values):
+            differ(index, f"{x:08x} / {y:08x}")
+            return
+        scale = 0
+        width = None
+        if x & 0x3B000000 == 0x39000000:
+            scale = x >> 30
+            if x & (1 << 26) and x & (1 << 23):  # a vector register of 128 bits
+                scale = 4
+            width = 1 << scale
+        low_a, low_b = ((x >> 10) & 0xFFF) << scale, ((y >> 10) & 0xFFF) << scale
+        for value in parts:
+            kind, origin = value
+            if kind == "page":
+                page_a, page_b = pages[origin]
+                reason = same_target(a, page_a + low_a, b, page_b + low_b, fa, fb, depth, width=width)
+                what = "address"
             else:
+                upper_a = upper_b = 0
+                if kind == "upper":
+                    upper_a, upper_b = ((wa[origin] >> 10) & 0xFFF) << 12, ((wb[origin] >> 10) & 0xFFF) << 12
+                reason = same_tls(a, upper_a + low_a - tcb_a, b, upper_b + low_b - tcb_b)
+                what = "thread-local"
+            if reason is None:
+                verified.add(value)
+                stats[what] += 1
+            else:
+                differ(index, f"{what} of {reason}")
+
+    def step(index, state, final=False):
+        """Applies the instruction to the state of the registers; with `final`, checks it as well."""
+        x, y = wa[index], wb[index]
+        top = x >> 26
+        result = None  # what this instruction leaves in its destination, if that is followed
+        if top in (0b000101, 0b100101) and y >> 26 == top:  # b, bl
+            if final:
+                leave(index, sign_extend(x & 0x3FFFFFF, 26), sign_extend(y & 0x3FFFFFF, 26))
+        elif (x & 0xFF000000 == 0x54000000 or x & 0x7E000000 == 0x34000000) and (x ^ y) & ~(0x7FFFF << 5) == 0:
+            if final:  # b.cond, cbz, cbnz
+                leave(index, sign_extend((x >> 5) & 0x7FFFF, 19), sign_extend((y >> 5) & 0x7FFFF, 19))
+        elif x & 0x7E000000 == 0x36000000 and (x ^ y) & ~(0x3FFF << 5) == 0:
+            if final:  # tbz, tbnz
+                leave(index, sign_extend((x >> 5) & 0x3FFF, 14), sign_extend((y >> 5) & 0x3FFF, 14))
+        elif x & 0x3B000000 == 0x18000000 and (x ^ y) & ~(0x7FFFF << 5) == 0:
+            if final:
+                literal(index)
+        elif x & 0x1F000000 == 0x10000000 and (x ^ y) & 0x9F00001F == 0:  # adr, adrp with the same register
+            if x >> 31:
+                result = frozenset({("page", index)})
+            elif final:
+                pa, pb = sa + index * 4, sb + index * 4
+                imm_x = sign_extend(((x >> 5) & 0x7FFFF) << 2 | (x >> 29) & 3, 21)
+                imm_y = sign_extend(((y >> 5) & 0x7FFFF) << 2 | (y >> 29) & 3, 21)
                 reason = same_target(a, pa + imm_x, b, pb + imm_y, fa, fb, depth)
                 if reason:
                     differ(index, f"adr of {reason}")
-                else:
-                    forget(x & 31)
-                    known[x & 31] = ("mem", pa + imm_x, pb + imm_y)
-                    keep = x & 31
-                    if x != y:
-                        stats["moved address"] += 1
-        elif x & 0xFFFFFFE0 == 0xD53BD040 and x == y:  # mrs ..., tpidr_el0
-            forget(x & 31)
-            known[x & 31] = ("tls", -tcb_a, -tcb_b)
-            keep = x & 31
-        else:
-            base = (x >> 5) & 31
-            is_add = x & 0x7F800000 == 0x11000000  # add with a 12-bit immediate, possibly shifted by 12
-            is_mem = x & 0x3B000000 == 0x39000000  # load/store with an unsigned scaled 12-bit offset
-            if (is_add or is_mem) and base in known and (x ^ y) & ~(0xFFF << 10) == 0:
-                scale = 0
-                if is_mem:
-                    scale = x >> 30
-                    if x & (1 << 26) and x & (1 << 23):  # 128-bit SIMD register
-                        scale = 4
-                elif x & (1 << 22):
-                    scale = 12
-                kind, base_a, base_b = known[base]
-                va, vb = base_a + (((x >> 10) & 0xFFF) << scale), base_b + (((y >> 10) & 0xFFF) << scale)
-                upper = is_add and scale == 12  # the lower part follows
-                reason = None if upper else check(kind, va, vb, (1 << scale) if is_mem else None)
-                if reason is None:
-                    if not upper:
-                        stats["thread-local" if kind == "tls" else "address"] += 1
-                        pending.pop(base, None)
-                    if is_add:
-                        destination = x & 31
-                        if upper and x != y:
-                            pending[destination] = pending.pop(base, index) if destination == base else index
-                        elif destination != base:
-                            forget(destination)
-                        known[destination] = (kind, va, vb)
-                        keep = destination
                 elif x != y:
-                    # The register may hold another page here than the one seen last in address order.
-                    la, lb = ((x >> 10) & 0xFFF) << scale, ((y >> 10) & 0xFFF) << scale
-                    if not upper and any(same_target(a, page_a + la, b, page_b + lb, fa, fb, depth, strict=True) is None for page_a, page_b in all_pages):
-                        stats["address"] += 1
-                    else:
-                        differ(index, f"{'thread-local' if kind == 'tls' else 'address'} of {reason}")
-                # An unchanged instruction that does not lead to the same place is not a use of the known
-                # register: the instructions are followed in address order, not in the order of execution.
-            elif x == y and x & 0xFFE0FFE0 == 0xAA0003E0 and (x >> 16) & 31 in known:  # mov of a known register
-                forget(x & 31)
-                known[x & 31] = known[(x >> 16) & 31]
-                keep = x & 31
-            elif x != y and (is_add or is_mem) and (x ^ y) & ~(0xFFF << 10) == 0 and not (is_add and x & (1 << 22)):
-                # The low 12 bits of an address whose page came here in a way that was not followed (through
-                # the stack, or from another path): accept them when they complete a page of this function
-                # to the same place of a symbol on both sides. A place without a name is not enough here:
-                # the field can as well be a number that the change altered.
-                scale = 0
-                if is_mem:
-                    scale = x >> 30
-                    if x & (1 << 26) and x & (1 << 23):
-                        scale = 4
-                la, lb = ((x >> 10) & 0xFFF) << scale, ((y >> 10) & 0xFFF) << scale
-                if any(same_target(a, page_a + la, b, page_b + lb, fa, fb, depth, strict=True) is None for page_a, page_b in all_pages):
-                    stats["address"] += 1
-                else:
-                    differ(index, f"{x:08x} / {y:08x}")
-            elif x != y:
+                    stats["moved address"] += 1
+        elif x == y and x & 0xFFFFFFE0 == 0xD53BD040:  # mrs ..., tpidr_el0
+            result = _THREAD_POINTER
+        elif x == y and x & 0xFFE0FFE0 == 0xAA0003E0:  # mov of a register
+            result = state.get((x >> 16) & 31)
+        else:
+            is_add = x & 0xFF800000 == 0x91000000  # add of a 12-bit immediate, possibly shifted by 12, to 64 bits
+            is_mem = x & 0x3B000000 == 0x39000000  # load/store with an unsigned scaled 12-bit offset
+            if (is_add or is_mem) and (x ^ y) & ~(0xFFF << 10) == 0:
+                values = state.get((x >> 5) & 31, _UNKNOWN)
+                if is_add and x & (1 << 22):
+                    # The upper part of an offset from the thread pointer; the lower part follows. Added to
+                    # anything else, it is a number.
+                    if ("tp", 0) in values:
+                        result = frozenset({("upper", index)}) if values == _THREAD_POINTER else frozenset({("upper", index), None})
+                    if final and x != y and values != _THREAD_POINTER:
+                        differ(index, f"{x:08x} / {y:08x}")
+                elif final:
+                    # What an `add` leaves is a whole address: what is added to it further is a number.
+                    complete(index, values)
+            elif final and x != y:
                 differ(index, f"{x:08x} / {y:08x}")
-        for register in written_registers(x):
-            if register != keep:
-                forget(register)
-    for index in pending.values():
-        differ(index, "an offset from the thread pointer that leads nowhere known")
+        for register in aarch64_written(x):
+            state.pop(register, None)
+        if result is not None and result != _UNKNOWN and x & 31 != 31:
+            state[x & 31] = result
+
+    if pages or follow:
+        points_a, points_b = entry_points(a, sa, size), entry_points(b, sb, size)
+        if points_a is None or points_b is None:
+            order, before = list(range(count)), {}  # not followed: nothing is known anywhere
+        else:
+            pads = same_landing_pads(a, sa, b, sb, size)
+            if pads is not None:
+                pads = {pad // 4: [(first // 4, (end + 3) // 4) for first, end in ranges] for pad, ranges in pads.items()}
+            entries = {entry // 4 for entry in points_a[0] | points_b[0]} | taken(wa, sa, 0) | taken(wb, sb, 1)
+            order, before = follow_registers(count, branch, idle, step, pads, entries, points_a[1] or points_b[1])
+            if odd:
+                order, before = list(range(count)), {}  # not followed either
+    else:
+        order, before = [0], {}
+    for start, end in zip(order, order[1:] + [count]):
+        state = dict(before.get(start, {}))
+        for index in range(start, end):
+            step(index, state, True)
+    for index in pages:
+        if ("page", index) in verified:
+            stats["adrp"] += 1
+        else:
+            differ(index, "a page that nothing completes to the same place")
+    for index in uppers:
+        if ("upper", index) not in verified:
+            differ(index, "an offset from the thread pointer that leads nowhere known")
     return stats, notes
 
 
@@ -781,78 +1386,353 @@ def x86_instruction(d, p):
         return None
 
 
-def x86_thread_registers(d):
-    """The registers that the function with the bytes `d` may use for the thread pointer, as its instructions
-    tell in any order (not along the paths of the execution). Returns two sets of register numbers:
-    - those that hold the thread pointer or a sum with it: loaded with `mov %fs:0, %reg`, and what such a
-      register is moved to (`mov %reg, %reg`) or added to (`add %reg, %reg`, `lea (%reg,%reg), %reg`). The offset
-      of a thread-local variable is the displacement of an operand over such a register, or is added to it;
-    - those that hold an offset from the thread pointer: `%fs:0` is added to them (`add %fs:0, %reg`), or they
-      are the base or the unscaled index of an operand with the `fs` segment that names no variable itself.
-      The offset of a thread-local variable is loaded into such a register."""
-    holders, offsets = set(), set()
-    moves = []  # (from, to) of the 64-bit instructions that carry the value of a register on into another one
+_X86_ALL = tuple(range(16))
+_X86_CALL = (0, 1, 2, 4, 6, 7, 8, 9, 10, 11)  # what a function may change, and the stack pointer
+
+
+def x86_written(d, p, layout):
+    """The general registers (by number) that the x86-64 instruction at `d[p]` with this layout may change:
+    never less than it does change, and all of them for an instruction that is not known here."""
+    _, key, modrm, _, _, _, _, _, bits = layout
+    register = rm = None
+    operation = -1
+    if modrm >= 0:
+        register = modrm >> 3 & 7 | (bits & 4) << 1
+        operation = modrm >> 3 & 7
+        if modrm >= 0xC0:
+            rm = modrm & 7 | (bits & 1) << 3
+    embedded = key & 7 | (bits & 1) << 3  # the register in the opcode of `pop`, `mov $imm`, `bswap`, ...
+
+    def full(n):
+        return () if n is None else (n,)
+
+    def low(n):  # a register of 8 bits: without REX, 4 to 7 are the second bytes of the registers 0 to 3
+        if n is None:
+            return ()
+        if not 4 <= n < 8 or bits & 15:
+            return (n,)
+        q = p
+        while _X86_PREFIX[d[q]]:
+            q += 1
+        return (n,) if d[q] & 0xF0 == 0x40 else (n - 4,)
+
+    if key & 0x3000:  # VEX and EVEX
+        opcode = key & 0xFFF
+        if opcode < 0x200:
+            if opcode in (0x12C, 0x12D, 0x150, 0x1C5, 0x1D7, 0x193) or 0x178 <= opcode <= 0x17B:
+                return (register,)  # conversions to an integer, masks of vectors, `pextrw`, `kmov`
+            return full(rm) if opcode == 0x17E else ()
+        if opcode < 0x2F0:
+            return (register,) if opcode >= 0x2E0 else ()  # cmpccxadd
+        if opcode < 0x300:
+            if key & 0x2000:
+                return _X86_ALL
+            if opcode in (0x2F2, 0x2F5, 0x2F7):
+                return (register,)  # andn, bzhi, pdep, pext, bextr, shlx, sarx, shrx
+            if opcode in (0x2F3, 0x2F6):
+                # `blsr`, `blsmsk`, `blsi` write the register of the VEX prefix; `mulx` writes it as well.
+                while _X86_PREFIX[d[p]]:
+                    p += 1
+                named = ~d[p + (1 if d[p] == 0xC5 else 2)] >> 3 & 15
+                return (named,) if opcode == 0x2F3 else (register, named)
+            return _X86_ALL
+        if opcode < 0x400:
+            opcode &= 0xFF
+            return full(rm) if 0x14 <= opcode <= 0x17 else (1,) if 0x60 <= opcode <= 0x63 else (register,) if opcode == 0xF0 else ()
+        return _X86_ALL
+    if key < 0x40:  # add, or, adc, sbb, and, sub, xor, cmp
+        form = key & 7
+        if key >= 0x38:
+            return ()
+        return (low(rm), full(rm), low(register), (register,), (0,), (0,))[form]
+    if key < 0x100:
+        if 0x50 <= key <= 0x57 or key in (0x68, 0x6A):
+            return (4,)  # push
+        if 0x58 <= key <= 0x5F:
+            return (embedded, 4)  # pop
+        if 0x70 <= key <= 0x7F or key in (0x84, 0x85, 0xA8, 0xA9, 0xE3, 0xE9, 0xEB, 0xF4, 0xF5, 0xCC) or 0xF8 <= key <= 0xFD:
+            return ()  # branches, test, flags
+        if 0xB8 <= key <= 0xBF:
+            return (embedded,)
+        if 0xB0 <= key <= 0xB7:
+            return low(embedded)
+        if key in (0x63, 0x69, 0x6B, 0x8B, 0x8D):
+            return (register,)
+        if key in (0x81, 0x83):
+            return () if operation == 7 else full(rm)
+        if key == 0x80:
+            return () if operation == 7 else low(rm)
+        if key == 0x86:
+            return low(register) + low(rm)
+        if key == 0x87:
+            return (register,) + full(rm)
+        if key in (0x88, 0xC0, 0xD0, 0xD2, 0xFE):
+            return low(rm)
+        if key in (0x89, 0x8C, 0xC1, 0xD1, 0xD3):
+            return full(rm)
+        if key == 0x8F:
+            return full(rm) + (4,)
+        if key == 0x8A:
+            return low(register)
+        if key == 0x90:
+            return (0, 8) if bits & 1 else ()
+        if 0x91 <= key <= 0x97:
+            return (0, embedded)
+        if key in (0x98, 0x9F, 0xA0, 0xA1) or 0xD8 <= key <= 0xDF:
+            return (0,)  # cdqe, lahf, mov from an absolute address, `fnstsw %ax`
+        if key == 0x99:
+            return (2,)
+        if key in (0x9C, 0x9D):
+            return (4,)  # pushf, popf
+        if key in (0x9E, 0xA2, 0xA3):
+            return ()
+        if 0xA4 <= key <= 0xAF:
+            return (0, 1, 6, 7)  # the string instructions
+        if key in (0xC2, 0xC3):
+            return (4,)
+        if key == 0xC6:
+            return low(rm) + ((0,) if modrm == 0xF8 else ())
+        if key == 0xC7:
+            return full(rm) + ((0,) if modrm == 0xF8 else ())
+        if key in (0xC8, 0xC9):
+            return (4, 5)  # enter, leave
+        if 0xE0 <= key <= 0xE2:
+            return (1,)  # loop
+        if key == 0xE8:
+            return _X86_CALL
+        if key == 0xF6:
+            return () if operation < 2 else low(rm) if operation < 4 else (0,)
+        if key == 0xF7:
+            return () if operation < 2 else full(rm) if operation < 4 else (0, 2)
+        if key == 0xFF:
+            return full(rm) if operation < 2 else _X86_CALL if operation < 4 else () if operation < 6 else (4,)
+        return _X86_ALL
+    if key < 0x200:
+        opcode = key & 0xFF
+        if opcode == 0x1E and operation == 1:
+            return full(rm)  # rdssp
+        if opcode in (0x0B, 0x0D, 0x77, 0xA3, 0xC3) or 0x18 <= opcode <= 0x1F or 0x80 <= opcode <= 0x8F:
+            return ()  # ud2, prefetch, emms, bt, movnti, nop, jcc
+        if 0x40 <= opcode <= 0x4F or opcode in (0x2C, 0x2D, 0x50, 0xAF, 0xB6, 0xB7, 0xB8, 0xBC, 0xBD, 0xBE, 0xBF, 0xC5, 0xD7):
+            return (register,)  # cmov, conversions to an integer, masks of vectors, imul, movzx, movsx, bit counts
+        if 0x90 <= opcode <= 0x9F:
+            return low(rm)  # setcc
+        if opcode in (0x7E, 0xA4, 0xA5, 0xAB, 0xAC, 0xAD, 0xB3, 0xBB):
+            return full(rm)  # movd to a register, shld, shrd, bts, btr, btc
+        if opcode == 0xBA:
+            return () if operation == 4 else full(rm)
+        if opcode == 0xAE:
+            return () if rm is None or operation >= 5 else _X86_ALL  # (`wrfsbase` changes the thread pointer)
+        if opcode == 0xB0:
+            return (0,) + low(rm)  # cmpxchg
+        if opcode == 0xB1:
+            return (0,) + full(rm)
+        if opcode == 0xC0:
+            return low(register) + low(rm)  # xadd
+        if opcode == 0xC1:
+            return (register,) + full(rm)
+        if 0xC8 <= opcode <= 0xCF:
+            return (embedded,)  # bswap
+        if opcode == 0x31:
+            return (0, 2)  # rdtsc
+        if opcode == 0xA2:
+            return (0, 1, 2, 3)  # cpuid
+        if opcode in (0xA0, 0xA8):
+            return (4,)  # push of a segment register
+        # The rest of what works on vectors: nothing but the registers of vectors, or memory.
+        if 0x10 <= opcode <= 0x17 or 0x28 <= opcode <= 0x2B or opcode in (0x2E, 0x2F) or 0x51 <= opcode <= 0x77 or 0x7C <= opcode <= 0x7F:
+            return ()
+        if opcode in (0xC2, 0xC4, 0xC6) or 0xD0 <= opcode <= 0xFE:
+            return ()
+        return _X86_ALL
+    if key < 0x300:
+        if key == 0x28A:
+            return low(register)  # movrs
+        return (register,) if key >= 0x2F0 or key == 0x28B else ()  # movbe, crc32, adcx, adox; the rest works on vectors
+    opcode = key & 0xFF
+    return full(rm) if 0x14 <= opcode <= 0x17 else (1,) if 0x60 <= opcode <= 0x63 else ()  # pextr, pcmp?str?
+
+
+def x86_thread_registers(d, wanted, quiet, pads, entries, anywhere):
+    """Follows, through the function with the bytes `d`, the registers that take part in the address of a
+    thread-local variable (see `follow_registers`):
+    - the thread pointer: loaded with `mov %fs:0, %reg`, moved (`mov %reg, %reg`), or added to something else
+      (`add %reg, %reg`, `lea (%reg,%reg), %reg`). The offset of a thread-local variable is the displacement of
+      an operand over such a register, or is added to it; what that gives is an address, not followed further;
+    - a number loaded with `mov $imm32, %reg` (64 bits). It is the offset of a thread-local variable if the
+      register is then used for one: `%fs:0` is added to it (`add %fs:0, %reg`), it is added to the thread
+      pointer, or it is the base or the index without a scale of an operand with the `fs` segment that names
+      no variable itself.
+    `quiet(offset, length)` tells whether the `call` there is of a function that never returns; `pads` is what
+    `Elf.landing_pads` gives for the function, `entries` are the offsets where it may be entered and `anywhere`
+    tells that it may be at the start of every run (see `follow_registers`).
+    Returns ({offset of an instruction: the state before it} for the offsets in `wanted`, the offsets of the
+    `mov $imm32, %reg` whose number is used as the offset of a thread-local variable), or None when the function
+    cannot be followed: an instruction is not decoded, or a branch leads into the middle of an instruction."""
+    instructions = []
+    starts = {}
     p = 0
     while p < len(d):
         layout = x86_instruction(d, p)
         if layout is None:
-            break
-        length, key, modrm, sib, displacement, kind, _, _, bits = layout
+            return None
+        starts[p] = len(instructions)
+        instructions.append((p, layout))
+        p += layout[0]
+    broken = []
+    states = {}
+    used = set()
+
+    def branch(index):
+        p, layout = instructions[index]
+        length, key, modrm = layout[:3]
+        if 0x70 <= key <= 0x7F or 0xE0 <= key <= 0xE3 or key == 0xEB:
+            target, falls = p + length + sign_extend(d[p + length - 1], 8), key != 0xEB
+        elif key == 0xE9 or 0x180 <= key <= 0x18F:
+            target, falls = p + length + struct.unpack_from("<i", d, p + length - 4)[0], key != 0xE9
+        elif key in (0xC2, 0xC3, 0xCA, 0xCB, 0xCF, 0x10B):  # ret, iret, ud2
+            return (), False, _DIRECT
+        elif key == 0xFF and modrm >> 3 & 7 in (4, 5):  # an indirect jump
+            return (), False, _INDIRECT
+        elif key == 0xE8:
+            target = p + length + struct.unpack_from("<i", d, p + length - 4)[0]
+            if 0 <= target < len(d):  # a call of a place of the function leads there as well
+                if target not in starts:
+                    broken.append(p)
+                    return (), True, _CALL
+                return (starts[target],), True, _CALL
+            return (), not quiet(p, length), _CALL
+        elif key == 0xFF and modrm >> 3 & 7 in (2, 3):  # an indirect call
+            return (), True, _CALL
+        elif key in (0xC6, 0xC7) and modrm == 0xF8:  # `xabort`, `xbegin`: where a transaction aborts to
+            broken.append(p)
+            return None
+        else:
+            return None
+        if not 0 <= target < len(d):
+            return (), falls, _DIRECT
+        if target not in starts:
+            broken.append(p)
+            return (), falls, _DIRECT
+        return (starts[target],), falls, _DIRECT
+
+    def idle(index):
+        layout = instructions[index][1]
+        return layout[1] == 0x11F or (layout[1] == 0x90 and not layout[8] & 1)  # nop
+
+    def offsets_used(values):
+        used.update(value[1] for value in values if value is not None and value[0] == "offset")
+
+    def added(left, right, final):
+        """What the sum of two registers may hold: the thread pointer plus something else is still used as the
+        thread pointer; plus the offset of a thread-local variable it is an address."""
+        values = set()
+        for u in left:
+            for v in right:
+                kinds = {None if w is None else w[0] for w in (u, v)}
+                if kinds == {"tp", None}:
+                    values.add(("tp", 0))
+                else:
+                    values.add(None)
+                    if final and kinds == {"tp", "offset"}:
+                        offsets_used((u, v))
+        return frozenset(values)
+
+    def step(index, state, final=False):
+        p, layout = instructions[index]
+        _, key, modrm, sib, displacement, kind, _, _, bits = layout
+        if final and p in wanted:
+            states[p] = dict(state)
+        result = None  # (register, what this instruction leaves in it), if that is followed
         if modrm >= 0 and not bits & _X86_ADDRESS_SIZE:
             register = modrm >> 3 & 7 | (bits & 4) << 1
             if modrm >= 0xC0:
-                if bits & 8 and key in (0x89, 0x01):  # mov %register, %rm; add %register, %rm
-                    moves.append((register, modrm & 7 | (bits & 1) << 3))
-                elif bits & 8 and key in (0x8B, 0x03):  # mov %rm, %register; add %rm, %register
-                    moves.append((modrm & 7 | (bits & 1) << 3, register))
+                rm = modrm & 7 | (bits & 1) << 3
+                if bits & 8:
+                    if key == 0x89:  # mov %register, %rm
+                        result = (rm, state.get(register, _UNKNOWN))
+                    elif key == 0x8B:  # mov %rm, %register
+                        result = (register, state.get(rm, _UNKNOWN))
+                    elif key == 0x01:  # add %register, %rm
+                        result = (rm, added(state.get(register, _UNKNOWN), state.get(rm, _UNKNOWN), final))
+                    elif key == 0x03:  # add %rm, %register
+                        result = (register, added(state.get(rm, _UNKNOWN), state.get(register, _UNKNOWN), final))
+                    elif key == 0xC7 and modrm & 0x38 == 0:  # mov $imm32, %rm
+                        result = (rm, frozenset({("offset", p)}))
             elif kind != _X86_RIP:
-                added = []  # the base and the index without a scale: the registers that the operand adds up
+                parts = []  # the base and the index without a scale: the registers that the operand adds up
                 if kind != _X86_NO_BASE:
-                    added.append((modrm if sib < 0 else sib) & 7 | (bits & 1) << 3)
+                    parts.append((modrm if sib < 0 else sib) & 7 | (bits & 1) << 3)
                 if 0 <= sib < 0x40 and sib >> 3 & 7 | (bits & 2) << 2 != 4:
-                    added.append(sib >> 3 & 7 | (bits & 2) << 2)
-                if not bits & _X86_FS:
-                    if key == 0x8D and bits & 8:  # lea
-                        moves += [(source, register) for source in added]
-                elif not kind or struct.unpack_from("<i", d, p + displacement)[0] >= 0:
+                    parts.append(sib >> 3 & 7 | (bits & 2) << 2)
+                if final and len(parts) == 2 and not bits & _X86_FS:
+                    added(state.get(parts[0], _UNKNOWN), state.get(parts[1], _UNKNOWN), True)  # (tells the offsets that are used)
+                if bits & _X86_FS:
                     # (With a negative displacement the operand names a thread-local variable itself, and its
                     # registers count within the variable.)
-                    offsets.update(added)
-                    if kind == _X86_NO_BASE and sib & 0x3F == 0x25 and not bits & 2 and bits & 8:
-                        if d[p + displacement : p + displacement + 4] == b"\0\0\0\0":
-                            if key == 0x8B:  # mov %fs:0, %reg
-                                holders.add(register)
-                            elif key == 0x03:  # add %fs:0, %reg
-                                offsets.add(register)
-        p += length
-    grown = True
-    while grown:
-        grown = False
-        for source, target in moves:
-            if source in holders and target not in holders:
-                holders.add(target)
-                grown = True
-    return holders, offsets
+                    if not kind or struct.unpack_from("<i", d, p + displacement)[0] >= 0:
+                        if final:
+                            for part in parts:
+                                offsets_used(state.get(part, _UNKNOWN))
+                        if kind == _X86_NO_BASE and sib & 0x3F == 0x25 and not bits & 2 and bits & 8:
+                            if d[p + displacement : p + displacement + 4] == b"\0\0\0\0":
+                                if key == 0x8B:  # mov %fs:0, %register
+                                    result = (register, _THREAD_POINTER)
+                                elif key == 0x03 and final:  # add %fs:0, %register
+                                    offsets_used(state.get(register, _UNKNOWN))
+                elif key == 0x8D and bits & 8 and not kind and modrm < 0x40 and parts:  # lea without a displacement
+                    values = state.get(parts[0], _UNKNOWN)
+                    if len(parts) == 2:
+                        values = added(values, state.get(parts[1], _UNKNOWN), final)
+                    result = (register, values)
+        for written in x86_written(d, p, layout):
+            state.pop(written, None)
+        if result is not None and result[1] != _UNKNOWN:
+            state[result[0]] = result[1]
+
+    if pads is not None:
+        # In instructions: a call belongs to a range by its last byte (the unwinder looks before where it returns).
+        if any(pad not in starts for pad in pads):
+            return None
+        lasts = [p + layout[0] - 1 for p, layout in instructions]
+        pads = {
+            starts[pad]: [(bisect.bisect_left(lasts, first), bisect.bisect_left(lasts, end)) for first, end in ranges]
+            for pad, ranges in pads.items()
+        }
+    if any(entry not in starts for entry in entries):
+        return None
+    order, before = follow_registers(len(instructions), branch, idle, step, pads, {starts[entry] for entry in entries}, anywhere)
+    if broken:
+        return None
+    for start, end in zip(order, order[1:] + [len(instructions)]):
+        state = dict(before.get(start, {}))
+        for index in range(start, end):
+            step(index, state, True)
+    return states, used
 
 
 def compare_x86_64(a, sa, b, sb, size, depth=0, fields=None):
     """The instructions of the function are decoded (their layout only) to know where they start and where
-    their fields are. Where the bytes differ, every byte that differs must be in one of these fields of an
-    instruction, and the field must lead to the same thing on both sides:
-    - the 32-bit displacement of `call`, `jmp`, `jcc`, or of a memory operand relative to the instruction
-      pointer: the same target, counted from the end of the instruction (the address 0 on both sides is an
-      undefined weak symbol);
+    their fields are. These fields of an instruction depend on addresses, and have to lead to the same thing
+    on both sides, also where their bytes are the same:
+    - the displacement of `call`, `jmp`, `jcc`, or the 32-bit displacement of a memory operand relative to the
+      instruction pointer: the same target, counted from the end of the instruction (the address 0 on both
+      sides is an undefined weak symbol);
     - a 32-bit offset from the thread pointer (negative: the TLS segment ends at the thread pointer) that leads
       to the same thread-local variable:
       - the displacement of a memory operand with the `fs` segment, other than `%fs:(%rip)`;
-      - the displacement over a register that holds the thread pointer or a sum with it (as the base, or as
-        the index without a scale), or the immediate of `add $imm32, %reg` to such a register;
-      - the immediate of `mov $imm32, %reg` to a 64-bit register that holds an offset from the thread pointer.
+      - the displacement over a register that may hold the thread pointer or a sum with it (as the base, or
+        as the index without a scale), or the immediate of `add $imm32, %reg` to such a register;
+      - the immediate of `mov $imm32, %reg` to a 64-bit register that is then used as an offset from the
+        thread pointer.
       The last two are what the compiler and the linker make of the TLS models other than local-exec, and of
-      the address of a thread-local variable; see `x86_thread_registers` for the registers.
-    An instruction other than a branch that has the address-size prefix, or a segment prefix other than `fs`,
-    has no such field. Anything else that differs is a difference, and so is everything from an instruction
-    that is not decoded on, if the bytes differ there.
+      the address of a thread-local variable; see `x86_thread_registers` for how the registers are followed.
+    Where the bytes of an instruction differ, every byte that differs must be in one such field of 32 bits,
+    and nothing is accepted because it could be an address: over a register, the field is one only if the
+    register holds the thread pointer on every path that leads to the instruction. An instruction other than
+    a branch that has the address-size prefix, or a segment prefix other than `fs`, has no such field.
+    Anything else that differs is a difference, and so is a function with what is not decoded as an
+    instruction, or one that uses the thread pointer in a register and whose registers cannot be followed.
 
     `fields`, if given, receives (offset of the instruction, offset of the field, its kind, target or TLS
     offset in `a`, in `b`) of every difference that was accepted: it is for the tests."""
@@ -868,78 +1748,119 @@ def compare_x86_64(a, sa, b, sb, size, depth=0, fields=None):
     if da is None or db is None:
         differ(0, "the code is not in the file")
         return stats, notes
-    if da == db:
-        return stats, notes
     fa, fb = (sa, size), (sb, size)
-    stop = size  # the end of the last difference
-    while da[stop - 1] == db[stop - 1]:
-        stop -= 1
-    changed = []  # (offset, layout) of the instructions with other bytes
+
+    def quiet(offset, length):
+        """Whether the `call` there is of a function that is seen never to return, on both sides."""
+        ta = sa + offset + length + struct.unpack_from("<i", da, offset + length - 4)[0]
+        tb = sb + offset + length + struct.unpack_from("<i", db, offset + length - 4)[0]
+        return never_returns(a, ta) and never_returns(b, tb)
+
+    instructions = []  # (offset, layout)
+    forms = set()  # the offsets of the instructions that may add the offset of a thread-local variable to a register
+    follow = False  # whether the registers have to be followed for them
+    # The places of the function whose address it takes: it may be entered there, by its own indirect jumps or
+    # by what the address is passed to.
+    taken = set()
     p = 0
-    while p < stop:
+    while p < size:
         layout = x86_instruction(da, p)
-        if layout is None:
-            differ(p, f"other bytes in or after what is not decoded as an instruction: {da[p : p + 15].hex()}")
-            break
-        q = p + layout[0]
-        if da[p:q] != db[p:q]:
-            changed.append((p, layout))
-        p = q
-    thread = None  # the registers for the thread pointer, once they are needed
-    for p, layout in changed:
+        if layout is None or p + layout[0] > size:
+            differ(p, f"what is not decoded as an instruction: {da[p : p + 15].hex()}")
+            return stats, notes
+        instructions.append((p, layout))
+        length, key, modrm, sib, displacement, kind, immediate, immediate_size, bits = layout
+        if kind == _X86_RIP:
+            for code in (da, db):
+                taken.add(p + length + struct.unpack_from("<i", code, p + displacement)[0])
+        elif key in (0xE8, 0xE9) or 0x180 <= key <= 0x18F or bits & (_X86_ADDRESS_SIZE | _X86_SEGMENT):
+            pass
+        elif bits & _X86_FS:
+            # `%fs:0`, or registers in an operand with the `fs` segment that names no variable itself: the
+            # thread pointer gets into a register, or a register is used as an offset from it.
+            # (`%fs:0x28`, where the stack protector keeps its value, is neither.)
+            value = struct.unpack_from("<i", da, p + displacement)[0] if kind else 0
+            registers = kind == _X86_BASE or (0 <= sib < 0x40 and sib >> 3 & 7 | (bits & 2) << 2 != 4)
+            follow = follow or value == 0 or (value > 0 and registers)
+        elif kind == _X86_BASE or (immediate_size == 4 and bits & 8 and (key == 0x05 or key in (0xC7, 0x81) and modrm & 0xF8 == 0xC0)):
+            forms.add(p)
+            follow = follow or da[p : p + length] != db[p : p + length]
+        p += length
+    thread = ()  # what `x86_thread_registers` tells
+    if forms and follow:
+        points_a, points_b = entry_points(a, sa, size), entry_points(b, sb, size)
+        if points_a is not None and points_b is not None:  # (else the registers are not followed)
+            pads = same_landing_pads(a, sa, b, sb, size)
+            entries = points_a[0] | points_b[0] | (taken & {offset for offset, _ in instructions})
+            thread = x86_thread_registers(da, forms, quiet, pads, entries, points_a[1] or points_b[1]) or ()
+        if not thread:
+            differ(0, "the registers that may hold the thread pointer cannot be followed")
+            return stats, notes
+
+    for p, layout in instructions:
         length, key, modrm, sib, displacement, kind, immediate, immediate_size, bits = layout
         q = p + length
-        first = next(k for k in range(length) if da[p + k] != db[p + k])
-        last = next(k for k in range(length - 1, -1, -1) if da[p + k] != db[p + k])
-        in_displacement = kind and displacement <= first and last < displacement + 4
-        in_immediate = immediate_size == 4 and immediate <= first
+        changed = da[p:q] != db[p:q]
         field = what = None
+        exact = True  # whether a register that the field is added to holds the thread pointer on every path
         if key in (0xE8, 0xE9) or 0x180 <= key <= 0x18F:
-            if in_immediate:
-                field, what = immediate, "branch"
-        elif bits & (_X86_ADDRESS_SIZE | _X86_SEGMENT):
-            pass  # addresses of 32 bits, and segments other than `fs`: not what a compiler makes for 64-bit code
+            field, what = immediate, "branch"
+        elif 0x70 <= key <= 0x7F or 0xE0 <= key <= 0xE3 or key == 0xEB:
+            if not changed:
+                target = q + sign_extend(da[q - 1], 8)
+                reason = same_target(a, sa + target, b, sb + target, fa, fb, depth)
+                if reason:
+                    differ(p, f"branch to {reason}")
+                continue
+        elif bits & (_X86_ADDRESS_SIZE | _X86_SEGMENT) or (kind == _X86_RIP and bits & _X86_FS):
+            # Addresses of 32 bits, and segments other than `fs`: not what a compiler makes for 64-bit code.
+            if kind == _X86_RIP and not changed:
+                differ(p, f"an address in a form that is not known: {da[p:q].hex()}")
+                continue
         elif kind == _X86_RIP:
-            if in_displacement and not bits & _X86_FS:
-                field, what = displacement, "address"
-        elif in_displacement and bits & _X86_FS:
-            field, what = displacement, "thread-local, fs"
+            field, what = displacement, "address"
         elif bits & _X86_FS:
-            pass  # with the `fs` segment, only the displacement of the operand is such a field
-        elif in_displacement and kind == _X86_BASE or (
-            in_immediate and bits & 8 and (key == 0x05 or key in (0xC7, 0x81) and modrm & 0xF8 == 0xC0)
-        ):
-            if thread is None:
-                thread = x86_thread_registers(da)
-            holders, offsets = thread
-            if key == 0x05:  # add $imm32, %rax
-                if 0 in holders:
-                    field, what = immediate, "thread-local, add"
-            elif in_immediate:
-                register = modrm & 7 | (bits & 1) << 3
-                if key == 0xC7 and register in offsets:
-                    field, what = immediate, "thread-local, mov"
-                elif key == 0x81 and register in holders:
-                    field, what = immediate, "thread-local, add"
-            else:
+            if kind:  # with the `fs` segment, only the displacement of the operand is such a field
+                field, what = displacement, "thread-local, fs"
+        elif p in forms and thread:
+            state = thread[0][p]
+            if kind == _X86_BASE:
                 base = (modrm if sib < 0 else sib) & 7 | (bits & 1) << 3
                 index = sib >> 3 & 7 | (bits & 2) << 2 if 0 <= sib < 0x40 else 4
-                if base in holders or (index != 4 and index in holders):
-                    field, what = displacement, "thread-local, base"
-        if field is None or x86_instruction(db, p) != layout:
-            differ(p + first, f"{da[p:q].hex()} / {db[p:q].hex()}")
+                held = [state.get(base, _UNKNOWN)] + ([state.get(index, _UNKNOWN)] if index != 4 else [])
+                if any(("tp", 0) in values for values in held):
+                    field, what, exact = displacement, "thread-local, base", _THREAD_POINTER in held
+            elif key == 0xC7:
+                if p in thread[1]:
+                    field, what = immediate, "thread-local, mov"
+            else:  # add $imm32, %reg
+                values = state.get(0 if key == 0x05 else modrm & 7 | (bits & 1) << 3, _UNKNOWN)
+                if ("tp", 0) in values:
+                    field, what, exact = immediate, "thread-local, add", values == _THREAD_POINTER
+        at = p
+        if changed:
+            first = next(k for k in range(length) if da[p + k] != db[p + k])
+            last = next(k for k in range(length - 1, -1, -1) if da[p + k] != db[p + k])
+            at = p + first
+            if field is None or not exact or not field <= first or not last < field + 4 or x86_instruction(db, p) != layout:
+                differ(at, f"{da[p:q].hex()} / {db[p:q].hex()}")
+                continue
+        elif field is None:
             continue
         va, vb = struct.unpack_from("<i", da, p + field)[0], struct.unpack_from("<i", db, p + field)[0]
         if what.startswith("thread-local"):
+            if not changed and va >= 0:
+                continue  # the same place after the thread pointer, which is not of a thread-local variable
             # Thread-local variables are addressed by their offset from the end of the TLS segment.
             if not (-a.tls_size <= va < 0 and -b.tls_size <= vb < 0):
-                differ(p + first, f"{da[p:q].hex()} / {db[p:q].hex()}")
+                differ(at, f"{da[p:q].hex()} / {db[p:q].hex()}")
                 continue
             reason = same_tls(a, a.tls_size + va, b, b.tls_size + vb)
             if reason:
-                differ(p + first, reason)
+                differ(at, reason)
                 continue
-            stats["thread-local"] += 1
+            if changed:
+                stats["thread-local"] += 1
         else:
             va += sa + q
             vb += sb + q
@@ -952,10 +1873,11 @@ def compare_x86_64(a, sa, b, sb, size, depth=0, fields=None):
                     width = 64
             reason = same_target(a, va, b, vb, fa, fb, depth, width=width)
             if reason:
-                differ(p + first, f"{what} {'to' if what == 'branch' else 'of'} {reason}")
+                differ(at, f"{what} {'to' if what == 'branch' else 'of'} {reason}")
                 continue
-            stats["moved branch target" if what == "branch" else "moved address"] += 1
-        if fields is not None:
+            if changed:
+                stats["moved branch target" if what == "branch" else "moved address"] += 1
+        if changed and fields is not None:
             fields.append((p, p + field, what, va, vb))
     return stats, notes
 
