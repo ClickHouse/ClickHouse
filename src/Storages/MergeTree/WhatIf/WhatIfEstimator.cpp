@@ -15,6 +15,7 @@
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
+#include <Processors/QueryPlan/ReadFromRecursiveCTEStep.h>
 #include <Storages/MergeTree/KeyCondition.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/StorageProxy.h>
@@ -44,6 +45,7 @@ namespace Setting
     extern const SettingsBool use_skip_indexes_for_disjunctions;
     extern const SettingsString ignore_data_skipping_indexes;
     extern const SettingsString force_data_skipping_indexes;
+    extern const SettingsBool rewrite_in_to_join;
 }
 
 namespace ErrorCodes
@@ -56,12 +58,13 @@ namespace ErrorCodes
 namespace
 {
 
-void collectReadSteps(const QueryPlan::Node * node, std::vector<ReadFromMergeTree *> & steps, bool skip_sets)
+template <typename Step>
+void collectReadSteps(const QueryPlan::Node * node, std::vector<Step *> & steps, bool skip_sets)
 {
     if (!node || (skip_sets && typeid_cast<const CreatingSetStep *>(node->step.get())))
         return;
 
-    if (auto * read_step = dynamic_cast<ReadFromMergeTree *>(node->step.get()))
+    if (auto * read_step = dynamic_cast<Step *>(node->step.get()))
         steps.push_back(read_step);
 
     /// before optimization, the plans of the sets are inside `DelayedCreatingSetsStep`
@@ -386,6 +389,13 @@ WhatIfResult estimateHypotheticalObjects(
 
     if (read_steps.empty())
     {
+        /// a recursive CTE plans its reads at execution, so a plan with no read step does not show that the query reads no parts
+        std::vector<ReadFromRecursiveCTEStep *> recursive_cte_steps;
+        collectReadSteps(plan.getRootNode(), recursive_cte_steps, /* skip_sets */ false);
+        if (!recursive_cte_steps.empty())
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                "EXPLAIN WHATIF does not support a recursive CTE in a query whose plan reads no MergeTree family table");
+
         const auto & store = local_context->getHypotheticalObjectStore();
         if (const auto mt = tryResolveSingleMergeTree(analyzed_query))
         {
@@ -426,8 +436,12 @@ WhatIfResult estimateHypotheticalObjects(
 
     if (read_steps.size() > 1)
         throw Exception(ErrorCodes::NOT_IMPLEMENTED,
-            "EXPLAIN WHATIF currently supports only single-table queries (found {} read steps)",
-            read_steps.size());
+            "EXPLAIN WHATIF currently supports only single-table queries (found {} read steps){}",
+            read_steps.size(),
+            plan_context->getSettingsRef()[Setting::rewrite_in_to_join]
+                ? ". With `rewrite_in_to_join`, an `IN (subquery)` reads its subquery under a join; "
+                  "set `rewrite_in_to_join = 0` to estimate the query with sets"
+                : "");
 
     auto * read_step = read_steps[0];
     const auto & data = read_step->getMergeTreeData();
