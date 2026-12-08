@@ -67,10 +67,21 @@ CREATE TABLE buf_a (k String, a UInt8 ALIAS 9, x UInt8 DEFAULT a, `__buffer_row_
 ENGINE = Buffer(currentDatabase(), dst_a, 1, 100000, 100000, 1000000, 1000000, 1000000000, 1000000000);
 INSERT INTO buf_a (k) VALUES ('row');
 
-CREATE TABLE dst_p (k String) ENGINE = MergeTree ORDER BY tuple();
-CREATE TABLE buf_p (k String, b Array(UInt8), e UInt64 DEFAULT b.size0 + 5, t Tuple(p UInt8) EPHEMERAL tuple(7), f UInt8 DEFAULT t.p)
+CREATE TABLE dst_p (k String, `n.a` Array(UInt8)) ENGINE = MergeTree ORDER BY tuple();
+CREATE TABLE buf_p
+(
+    k String,
+    b Array(UInt8),
+    e UInt64 DEFAULT b.size0 + 5,
+    t Tuple(p UInt8) EPHEMERAL tuple(7),
+    f UInt8 DEFAULT t.p,
+    `n.a` Array(UInt8),
+    `n.b` Array(UInt8),
+    u Tuple(p UInt64) DEFAULT tuple(length(`n.b`)),
+    h UInt64 DEFAULT u.p
+)
 ENGINE = Buffer(currentDatabase(), dst_p, 1, 100000, 100000, 1000000, 1000000, 1000000000, 1000000000);
-INSERT INTO buf_p (k, b, t) VALUES ('row', [], tuple(7));
+INSERT INTO buf_p (k, b, t, `n.a`) VALUES ('row', [], tuple(7), [4, 5]);
 
 SELECT 'before flush';
 
@@ -108,6 +119,8 @@ SELECT g FROM buf_a;
 SELECT e FROM buf_p;
 SELECT f FROM buf_p;
 SELECT k, e, f FROM buf_p;
+SELECT h FROM buf_p;
+SELECT k, h, u.p FROM buf_p;
 -- { echoOff }
 
 OPTIMIZE TABLE buf_s;
@@ -154,6 +167,8 @@ SELECT g FROM buf_a;
 SELECT e FROM buf_p;
 SELECT f FROM buf_p;
 SELECT k, e, f FROM buf_p;
+SELECT h FROM buf_p;
+SELECT k, h, u.p FROM buf_p;
 -- { echoOff }
 
 -- The lambda parameters `arr` and `t` and the field `t.a` of `t` are not columns the defaults read. Without the plan

@@ -74,6 +74,10 @@ SELECT f FROM buf_p;
 7
 SELECT k, e, f FROM buf_p;
 row	5	7
+SELECT h FROM buf_p;
+2
+SELECT k, h, u.p FROM buf_p;
+row	2	2
 after flush	2	1	1	1	1	1	1
 -- { echoOn }
 SELECT count() FROM buf_s;
@@ -150,6 +154,10 @@ SELECT f FROM buf_p;
 7
 SELECT k, e, f FROM buf_p;
 row	5	7
+SELECT h FROM buf_p;
+2
+SELECT k, h, u.p FROM buf_p;
+row	2	2
 1	5
 1	5
 1	2

@@ -323,7 +323,8 @@ namespace
 
 /// Collects what the default of `column_name`, a column the destination lacks, reads: the inputs the destination has
 /// are read and converted (`read_columns`, `fill_inputs`), the physical ones it lacks are filled too (`fill_closure`).
-/// A column whose subcolumn is read is filled before the default that reads it (`subcolumn_parents`, in that order).
+/// A column whose subcolumn is read is filled, with the columns it reads (`fill_dependencies`), before the default that reads
+/// that subcolumn (`subcolumn_parents`, in that order).
 void collectDefaultInputs(
     const String & column_name,
     const StorageSnapshotPtr & our_snapshot,
@@ -332,6 +333,7 @@ void collectDefaultInputs(
     NameSet & fill_inputs,
     Names & fill_closure,
     Names & subcolumn_parents,
+    std::unordered_map<String, Names> & fill_dependencies,
     NameSet & visited,
     bool allow_compound_nested_members)
 {
@@ -397,9 +399,10 @@ void collectDefaultInputs(
         /// An `ALIAS` or `EPHEMERAL` input is computed by the default expressions themselves.
         if (!visited.contains(storage_name) && our_snapshot->tryGetColumn(GetColumnsOptions::AllPhysical, storage_name))
             fill_closure.push_back(storage_name);
+        fill_dependencies[column_name].push_back(storage_name);
         collectDefaultInputs(
-            storage_name, our_snapshot, destination_snapshot, read_columns, fill_inputs, fill_closure, subcolumn_parents, visited,
-            allow_compound_nested_members);
+            storage_name, our_snapshot, destination_snapshot, read_columns, fill_inputs, fill_closure, subcolumn_parents,
+            fill_dependencies, visited, allow_compound_nested_members);
         if (input->isSubcolumn() && std::ranges::find(subcolumn_parents, storage_name) == subcolumn_parents.end())
             subcolumn_parents.push_back(storage_name);
     }
@@ -553,6 +556,7 @@ void StorageBuffer::read(
             NameSet fill_support;
             Names fill_closure;
             Names subcolumn_parents;
+            std::unordered_map<String, Names> fill_dependencies;
             String row_count_column;
             if (processed_stage <= QueryProcessingStage::FetchColumns && !destination->isRemote())
             {
@@ -567,7 +571,7 @@ void StorageBuffer::read(
                     auto column_to_fill = get_column_to_fill(column_name).name;
                     collectDefaultInputs(
                         column_to_fill, storage_snapshot, destination_snapshot, columns_intersection, fill_inputs, fill_closure,
-                        subcolumn_parents, visited, allow_compound_nested_members);
+                        subcolumn_parents, fill_dependencies, visited, allow_compound_nested_members);
                     columns_to_fill.push_back(std::move(column_to_fill));
                 }
                 columns_to_fill.insert(columns_to_fill.end(), fill_closure.begin(), fill_closure.end());
@@ -868,7 +872,26 @@ void StorageBuffer::read(
                         actions = ActionsDAG::merge(std::move(actions), std::move(step));
                     };
                     for (const String & name : subcolumn_parents)
-                        add_missing_columns({storage_snapshot->getColumn(GetColumnsOptions::All, name)});
+                    {
+                        /// The missing physical columns the parent reads are filled with it, e.g. a `Nested` member with its sizes.
+                        NamesAndTypesList step_columns{storage_snapshot->getColumn(GetColumnsOptions::All, name)};
+                        Names reached{name};
+                        for (size_t i = 0; i < reached.size(); ++i)
+                        {
+                            auto it = fill_dependencies.find(reached[i]);
+                            if (it == fill_dependencies.end())
+                                continue;
+                            for (const String & dependency : it->second)
+                            {
+                                if (std::ranges::find(reached, dependency) != reached.end())
+                                    continue;
+                                reached.push_back(dependency);
+                                if (auto column = storage_snapshot->tryGetColumn(GetColumnsOptions::AllPhysical, dependency))
+                                    step_columns.push_back(*column);
+                            }
+                        }
+                        add_missing_columns(step_columns);
+                    }
                     add_missing_columns(columns_to_fill);
 
                     auto outputs_extraction = createSubcolumnsExtractionActions(Block(actions.getResultColumns()), column_names, local_context);
