@@ -8383,17 +8383,21 @@ std::shared_ptr<Cluster> Context::getCluster(const std::string & cluster_name, b
         if (sql_cluster && sql_cluster->getSourceId() != Cluster::SourceId::SQL)
             return sql_cluster;
 
+        /// See `tryGetCluster`: once a SQL-managed cluster is found, the other sources are asked for its name.
         if (shared->cluster_discovery)
         {
-            if (auto res = shared->cluster_discovery->getCluster(cluster_name))
+            if (auto res = shared->cluster_discovery->getCluster(sql_cluster ? sql_cluster->getName() : cluster_name))
                 return res;
         }
     }
 
-    /// A SQL-managed cluster never shadows a discovered or a `Replicated` database cluster with the same name.
-    if (auto res = tryGetReplicatedDatabaseCluster(cluster_name))
-        return res;
+    if (!sql_cluster)
+    {
+        if (auto res = tryGetReplicatedDatabaseCluster(cluster_name))
+            return res;
+    }
 
+    /// A SQL-managed cluster never shadows a discovered or a `Replicated` database cluster with the same name.
     if (auto res = resolveSQLClusterAgainstReplicatedDatabase(std::move(sql_cluster)))
         return res;
 
@@ -8414,11 +8418,16 @@ std::shared_ptr<Cluster> Context::tryGetCluster(const std::string & cluster_name
         if (res && res->getSourceId() == Cluster::SourceId::SQL)
             std::swap(res, sql_cluster);
 
+        /// The lookup above expands macros in `cluster_name`, and the lookups below do not. Once a SQL-managed
+        /// cluster is found, the other sources are asked for its name and not for the spelling in the query.
+        /// Otherwise an object whose literal name is the spelling with a macro, such as a `Replicated` database
+        /// named `c_{replica}`, would replace the topology of SQL cluster `c_r1` for the queries that spell it
+        /// that way, and the creator of the database needs no `SQL CLUSTER ADMIN` privilege.
         if (res == nullptr && shared->cluster_discovery)
-            res = shared->cluster_discovery->getCluster(cluster_name);
+            res = shared->cluster_discovery->getCluster(sql_cluster ? sql_cluster->getName() : cluster_name);
     }
 
-    if (res == nullptr)
+    if (res == nullptr && !sql_cluster)
         res = tryGetReplicatedDatabaseCluster(cluster_name);
 
     if (res == nullptr)
