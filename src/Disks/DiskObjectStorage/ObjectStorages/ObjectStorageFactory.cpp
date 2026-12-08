@@ -17,6 +17,11 @@
 #include <Disks/getDiskConfigurationFromAST.h>
 #endif
 
+#if USE_GOOGLE_CLOUD
+#include <Disks/DiskObjectStorage/ObjectStorages/GCS/GCSObjectStorage.h>
+#include <Disks/DiskObjectStorage/ObjectStorages/GCS/gcsSettings.h>
+#endif
+
 #include <Disks/DiskObjectStorage/ObjectStorages/Web/WebObjectStorage.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/Local/LocalObjectStorage.h>
 #include <Disks/loadLocalDiskConfig.h>
@@ -25,7 +30,6 @@
 #include <Interpreters/Context.h>
 #include <Common/LoggingFormatStringHelpers.h>
 #include <Common/RemoteHostFilter.h>
-#include <Common/StringUtils.h>
 #include <Common/logger_useful.h>
 
 #include <Common/Macros.h>
@@ -321,17 +325,12 @@ static void registerAzureObjectStorage(ObjectStorageFactory & factory)
                 "loading instead.",
                 name);
 
-        /// As for the `AzureBlobStorage` table engine, a connection string is described by its blob service URL.
-        String description = std::holds_alternative<AzureBlobStorage::ConnectionString>(params.auth_method)
-            ? params.getConnectionURLWithoutQuery()
-            : String(stripQueryAndFragment(params.endpoint.getServiceEndpoint()));
-
+        auto location = AzureObjectStorage::getObjectsLocation(params);
         return std::make_shared<AzureObjectStorage>(
             name,
             /// A client without credentials must not probe or create the container: the denied request would fail the load.
             AzureBlobStorage::getContainerClient(params, /*readonly=*/ drop_credentials), std::move(azure_settings),
-            params, params.endpoint.prefix.empty() ? params.endpoint.container_name : params.endpoint.container_name + "/" + params.endpoint.prefix,
-            description, common_key_prefix);
+            params, location.objects_namespace, location.description, common_key_prefix);
     };
 
     factory.registerObjectStorageType("azure_blob_storage", creator);
@@ -369,6 +368,31 @@ static void registerWebObjectStorage(ObjectStorageFactory & factory)
         return std::make_shared<WebObjectStorage>(uri, "", context);
     });
 }
+
+#if USE_GOOGLE_CLOUD
+static void registerGCSObjectStorage(ObjectStorageFactory & factory)
+{
+    auto creator = [](
+        const std::string & name,
+        const Poco::Util::AbstractConfiguration & config,
+        const std::string & config_prefix,
+        const ContextPtr & context,
+        bool /* run_access_check */,
+        bool /* run_local_paths_check */,
+        RemoteHostFilterCheck /* remote_host_filter_check */) -> ObjectStoragePtr
+    {
+        /// `getGCSClient` checks the endpoint against `remote_url_allow_hosts` for every disk.
+        auto settings = GCSObjectStorageSettings::loadFromConfig(config, config_prefix, context);
+        auto endpoint = context->getMacros()->expand(config.getString(config_prefix + ".endpoint"));
+        auto client = getGCSClient(settings, context);
+        auto key_generator = getGCSKeyGenerator(settings.key_prefix, config, config_prefix);
+
+        return std::make_shared<GCSObjectStorage>(std::move(client), std::move(settings), endpoint, key_generator, name);
+    };
+
+    factory.registerObjectStorageType("gcs", creator);
+}
+#endif
 
 static void registerLocalObjectStorage(ObjectStorageFactory & factory)
 {
@@ -419,6 +443,10 @@ void registerObjectStorages()
 
 #if USE_AZURE_BLOB_STORAGE
     registerAzureObjectStorage(factory);
+#endif
+
+#if USE_GOOGLE_CLOUD
+    registerGCSObjectStorage(factory);
 #endif
 
     registerWebObjectStorage(factory);

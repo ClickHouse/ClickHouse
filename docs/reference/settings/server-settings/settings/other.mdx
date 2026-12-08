@@ -556,7 +556,7 @@ Defines a directory containing proto files for Protobuf types.
 
 ## hdfs.libhdfs3_conf {#hdfs.libhdfs3_conf}
 
-<SettingsInfoBlock type="String" default_value="" changeable_without_restart="No" />Points libhdfs3 to the right location for its config.
+<SettingsInfoBlock type="String" default_value="" changeable_without_restart="No" />The path to the configuration file of the HDFS client in the format of `hdfs-site.xml`, for example, with the namenode HA. The name is kept from libhdfs3, the HDFS client library that was used before.
 
 ## hsts_max_age {#hsts_max_age}
 
@@ -972,7 +972,7 @@ For more information, see the section [Creating replicated tables](/reference/en
 
 ## message_queue_disable_insertion {#message_queue_disable_insertion}
 
-<SettingsInfoBlock type="Bool" default_value="0" changeable_without_restart="No" />Disable insertion from message queue engines (Kafka, RabbitMQ, NATS) into attached materialized views
+<SettingsInfoBlock type="Bool" default_value="0" changeable_without_restart="No" />Disable insertion from message queue engines (Kafka, RabbitMQ, NATS, Pulsar) into attached materialized views
 
 ## metric_log {#metric_log}
 
@@ -1363,8 +1363,10 @@ If true, ClickHouse creates all configured `system.*_log` tables before the star
 ## process_query_plan_packet {#process_query_plan_packet}
 
 <SettingsInfoBlock type="Bool" default_value="0" changeable_without_restart="No" />
-This setting allows reading QueryPlan packet. This packet is sent for distributed queries when serialize_query_plan is enabled.
+This setting allows reading QueryPlan packet from a client. This packet is sent for distributed queries when serialize_query_plan is enabled.
 Disabled by default to avoid possible security issues which can be caused by bugs in query plan binary deserialization.
+
+A QueryPlan packet from another server of a cluster with a `secret` is accepted regardless of this setting.
 
 **Example**
 
@@ -1886,13 +1888,7 @@ Example:
 
 ## validate_tcp_client_information {#validate_tcp_client_information}
 
-<SettingsInfoBlock type="Bool" default_value="0" changeable_without_restart="No" />Determines whether validation of client information is enabled when a query packet is received.
-
-By default, it is `false`:
-
-```xml
-<validate_tcp_client_information>false</validate_tcp_client_information>
-```
+<SettingsInfoBlock type="Bool" default_value="0" changeable_without_restart="No" />Enabled validation of the client information in a query packet against the one from the connection handshake. The setting is deprecated and has no effect: the validation was removed, because it did not apply to secondary queries, and the query kind is reported by the client.
 
 ## wait_dictionaries_load_at_startup {#wait_dictionaries_load_at_startup}
 
