@@ -257,6 +257,9 @@ The representation is set by `chart_output`:
   The series differ by color, which is done with ANSI escape sequences under the control of the setting
   [`output_format_pretty_color`](/reference/settings/formats/output-format#output_format_pretty_color):
   by default, they are used only if the output is a terminal.
+  The empty places before Braille patterns are blank Braille patterns (U+2800) rather than spaces.
+  So the chart keeps its shape where the text is shown with a font whose Braille patterns
+  are not as wide as its spaces, for example, on a web page.
 - `svg`: a standalone SVG document without scripts and external resources. It has a light and a dark theme,
   chosen by the preferences of the viewer, and shows the values under the mouse pointer.
 - `auto` (the default): `unicode` if the output is a terminal, and `svg` otherwise.
@@ -290,14 +293,14 @@ SETTINGS chart_output = 'unicode', chart_width = 60, chart_height = 14
 ```text
 y
 1000 ┤
-     │⠢⡀                                                  ⣀⠔
-     │ ⠈⠱⡀                                              ⢀⠜
-     │   ⠈⠢⣀                                          ⡠⠔⠁
- 500 ┤      ⠣⢄⡀                                    ⢀⠤⠒⠁
-     │        ⠈⠢⢄                               ⢀⡠⠒⠁
-     │           ⠉⠒⠤⣀                        ⡠⠔⠊⠁
-     │               ⠑⠢⠤⢄⣀             ⢀⣀⡠⠤⠒⠉
-   0 ┤                    ⠉⠉⠒⠒⠒⠒⠢⠔⠒⠒⠒⠊⠉⠁
+     │⠢⡀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⣀⠔
+     │⠀⠈⠱⡀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⢀⠜
+     │⠀⠀⠀⠈⠢⣀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⡠⠔⠁
+ 500 ┤⠀⠀⠀⠀⠀⠀⠣⢄⡀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⢀⠤⠒⠁
+     │⠀⠀⠀⠀⠀⠀⠀⠀⠈⠢⢄⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⢀⡠⠒⠁
+     │⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠉⠒⠤⣀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⡠⠔⠊⠁
+     │⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠑⠢⠤⢄⣀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⢀⣀⡠⠤⠒⠉
+   0 ┤⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠉⠉⠒⠒⠒⠒⠢⠔⠒⠒⠒⠊⠉⠁
      └┬─────────────────┬────────────────┬─────────────────┬
       0                20                40               60
                                  x

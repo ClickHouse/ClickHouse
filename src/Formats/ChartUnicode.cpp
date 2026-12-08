@@ -40,7 +40,7 @@ constexpr Float64 EPSILON = 1e-6;
 
 struct Cell
 {
-    char32_t character = 0; /// Zero: a space, or a Braille pattern if there are dots.
+    char32_t character = 0; /// Zero: an empty cell, or a Braille pattern if there are dots.
     UInt32 combining = 0;   /// If not zero, the index (plus one) of the combining characters that follow the character.
     UInt8 dots = 0;
     UInt8 color = 0;        /// Zero: the default color; otherwise the number of the series plus one.
@@ -293,11 +293,17 @@ public:
 
             UInt8 current_color = 0;
             bool current_bold = false;
+            Int64 next_filled = 0; /// The first cell that is not empty, starting from the current one.
             for (Int64 column = 0; column < line_width; ++column)
             {
                 const auto & cell = line[column];
                 if (cell.continuation)
                     continue;
+
+                /// The last cell of the line is not empty, so the search ends inside the line.
+                next_filled = std::max(next_filled, column);
+                while (line[next_filled].empty())
+                    ++next_filled;
 
                 if (use_color && (cell.color != current_color || cell.bold != current_bold))
                 {
@@ -323,6 +329,15 @@ public:
                 }
                 else if (cell.dots)
                     writeCodePoint(static_cast<char32_t>(static_cast<UInt32>(BRAILLE_PATTERN_BLANK) + static_cast<UInt32>(cell.dots)), out);
+                else if (line[next_filled].dots)
+                {
+                    /// An empty cell before a Braille pattern is a blank Braille pattern rather than a space.
+                    /// Where the text is shown with a font that has no Braille patterns (a web page, a chat),
+                    /// they are taken from another font, and their width differs from the width of a space.
+                    /// If the gaps were spaces, the lines with more patterns would be shifted against
+                    /// the lines with fewer of them, and the chart would be distorted.
+                    writeCodePoint(BRAILLE_PATTERN_BLANK, out);
+                }
                 else
                     writeChar(' ', out);
             }
