@@ -61,6 +61,8 @@ namespace Setting
     extern const SettingsBool azure_validate_etag_on_read;
     extern const SettingsBool use_query_condition_cache;
     extern const SettingsBool use_query_condition_cache_for_top_k;
+    extern const SettingsInt64 delta_lake_snapshot_start_version;
+    extern const SettingsInt64 delta_lake_snapshot_end_version;
     extern const SettingsUInt64 read_in_order_two_level_merge_threshold;
     extern const SettingsBool compile_sort_description;
     extern const SettingsUInt64 min_count_to_compile_sort_description;
@@ -217,6 +219,7 @@ Pipe ReadFromObjectStorageStep::buildInOrderPipe(
             parser_shared_resources,
             format_filter_info,
             need_only_count,
+            /*count_in_one_chunk_=*/ false,
             /*lazy_row_index_registry_=*/ nullptr,
             top_k_query_condition_cache_key,
             shared_reader_pool));
@@ -385,6 +388,8 @@ void ReadFromObjectStorageStep::initializePipeline(QueryPipelineBuilder & pipeli
         return;
     }
 
+    const bool count_in_one_chunk = need_only_count && readsOnlyRowCount(query_info, info);
+
     for (size_t i = 0; i < num_streams; ++i)
     {
         auto source = std::make_shared<StorageObjectStorageSource>(
@@ -401,6 +406,7 @@ void ReadFromObjectStorageStep::initializePipeline(QueryPipelineBuilder & pipeli
             parser_shared_resources,
             format_filter_info,
             need_only_count,
+            count_in_one_chunk,
             lazy_row_index_registry,
             top_k_query_condition_cache_key);
 
@@ -410,7 +416,6 @@ void ReadFromObjectStorageStep::initializePipeline(QueryPipelineBuilder & pipeli
     if (pipe.empty())
         pipe = Pipe(std::make_shared<NullSource>(std::make_shared<const Block>(info.source_header)));
 
-    size_t output_ports = pipe.numOutputPorts();
     const bool parallelize_output = context->getSettingsRef()[Setting::parallelize_output_from_storages];
     /// `max_num_streams` is a read-parallelism request, not a thread budget.
     const size_t resize_to = std::min(max_num_streams, build_settings.max_threads);
@@ -420,8 +425,13 @@ void ReadFromObjectStorageStep::initializePipeline(QueryPipelineBuilder & pipeli
     const bool format_allows_parallelize = configuration->isDataLakeConfiguration()
         ? FormatFactory::instance().checkParallelizeOutputAfterReadingForAnyFormat(context)
         : FormatFactory::instance().checkParallelizeOutputAfterReading(configuration->format, context);
-    if (parallelize_output && format_allows_parallelize && output_ports > 0 && output_ports < resize_to)
-        pipe.resize(resize_to);
+    /// A table with a sorting key may be read in order, which needs each stream kept.
+    if (parallelize_output && parallelize_output_after_reading && format_allows_parallelize)
+        resizeOutputAfterReading(
+            pipe,
+            resize_to,
+            /* keep_streams = */ need_only_count || storage_snapshot->metadata->hasSortingKey(),
+            build_settings.min_outstreams_per_resize_after_split);
 
     for (const auto & processor : pipe.getProcessors())
         processors.emplace_back(processor);
@@ -466,7 +476,8 @@ void ReadFromObjectStorageStep::createIterator()
 
                 RuntimeFilterIndexAnalysisDescriptors format_descriptors;
                 for (const auto & descriptor : join_runtime_filters_for_file_pruning)
-                    if (info.formatReturnsColumnUnchanged(descriptor.key_column_name, descriptor.key_column_type))
+                    if (const auto * key_column = descriptor.tryGetKeyColumn();
+                        key_column && info.formatReturnsColumnUnchanged(key_column->result_name, key_column->result_type))
                         format_descriptors.push_back(descriptor);
                 if (format_descriptors.size() == join_runtime_filters_for_file_pruning.size())
                     format_join_runtime_filter_predicate = join_runtime_filter_predicate;
@@ -540,6 +551,11 @@ std::shared_ptr<ObjectStorageTopKQueryConditionCacheKey> ReadFromObjectStorageSt
     /// from the name of the table, while the entries are keyed by its UUID, which a `RENAME TABLE` keeps.
     if (info.requested_virtual_columns.contains("_tags") || info.requested_virtual_columns.contains("_time")
         || info.requested_virtual_columns.contains("_table"))
+        return {};
+
+    /// The change data feed of a Delta Lake table reads the data files of a range of versions, not of the
+    /// pinned snapshot, so the snapshot does not identify them.
+    if (settings[Setting::delta_lake_snapshot_start_version] != -1 || settings[Setting::delta_lake_snapshot_end_version] != -1)
         return {};
 
     /// The rows the reader drops besides those of the TopN filter must be dropped by a condition the
@@ -661,8 +677,10 @@ bool ReadFromObjectStorageStep::isReadPinnedToListedGeneration() const
     /// `StoredObject::etag`, so a concurrent in-place overwrite after the object was listed goes
     /// unnoticed. A read is pinned to the listed generation when the backend issues it with the
     /// captured `ETag` and rejects a response whose `ETag` drifted from it, which is atomic with respect
-    /// to an overwrite: S3 with `s3_validate_etag_on_read` (see `ReadBufferFromS3`), and Azure with
-    /// `azure_validate_etag_on_read` (see `ReadBufferFromAzureBlobStorage`). The pin only takes effect
+    /// to an overwrite: S3 with `s3_validate_etag_on_read` (see `ReadBufferFromS3`), Azure with
+    /// `azure_validate_etag_on_read` (see `ReadBufferFromAzureBlobStorage`), and the native GCS
+    /// backend with `s3_validate_etag_on_read`, which sends every read request with
+    /// `IfGenerationMatch` on the captured object generation (see `ReadBufferFromGCS`). The pin only takes effect
     /// when the captured metadata actually carries a non-empty `ETag` (see `createReadBuffer`), and
     /// `GCS` accessed through the S3 API is documented to legitimately return objects without one -
     /// so a `GCS`-provider client is not considered pinned even with the setting on.
@@ -680,6 +698,8 @@ bool ReadFromObjectStorageStep::isReadPinnedToListedGeneration() const
         return s3_client && s3_client->getProviderType() != S3::ProviderType::GCS;
     }
 #endif
+    if (object_storage->getType() == ObjectStorageType::GCS)
+        return getContext()->getSettingsRef()[Setting::s3_validate_etag_on_read];
     return object_storage->getType() == ObjectStorageType::Azure
         && getContext()->getSettingsRef()[Setting::azure_validate_etag_on_read];
 }

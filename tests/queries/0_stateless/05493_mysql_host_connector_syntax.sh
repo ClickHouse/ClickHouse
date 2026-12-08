@@ -1,22 +1,23 @@
 #!/usr/bin/env bash
 # Tags: no-fasttest
-# no-fasttest: the MySQL client library is not built in the fast test
+# no-fasttest: the MySQL client is not built in the fast test
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
-# The MySQL client library reinterprets some host strings: a connection string (which can set a socket, a plugin
-# directory, TLS files), a connection plugin URL, a list of hosts, or a host cut at a NUL. They must be rejected
-# before any connection attempt.
+# The host of a MySQL server is resolved as it is. Nothing in it is interpreted: neither a connection string
+# (which could set a socket or TLS files in other MySQL clients), nor a list of hosts. Such a host is just a name
+# which cannot be resolved. A host with a NUL byte is rejected before any connection attempt, because the resolver
+# would end it there.
 
 # Prints how the host was rejected, or "connection failed" for an ordinary connection failure.
 function check()
 {
     local output
     output=$($CLICKHOUSE_CLIENT --send_logs_level=fatal -q "$1" 2>&1 | tr -d '\000')
-    if grep -q -F "which the MySQL client library would read as" <<< "$output"; then
-        grep -o -m1 "which the MySQL client library would read as [a-zA-Z ]*" <<< "$output"
+    if grep -q -F "contains a NUL byte" <<< "$output"; then
+        echo "rejected: NUL byte"
     elif grep -q -F "ALL_CONNECTION_TRIES_FAILED" <<< "$output"; then
         echo "connection failed"
     else
@@ -24,16 +25,14 @@ function check()
     fi
 }
 
-check "SELECT * FROM mysql('socket=/nonexistent/mysqld.sock', 'db', 't', 'u', 'p')"
 check "SELECT * FROM mysql('host=localhost;socket=/nonexistent/mysqld.sock', 'db', 't', 'u', 'p')"
 check "SELECT * FROM mysql('127.0.0.1,localhost:1', 'db', 't', 'u', 'p')"
-check "SELECT * FROM mysql('[replication://127.0.0.1]:1', 'db', 't', 'u', 'p')"
 check "SELECT * FROM mysql('127.0.0.1\\0.example.com:1', 'db', 't', 'u', 'p')"
 
 # A plain host is passed through and fails to connect as usual.
 check "SELECT * FROM mysql('127.0.0.1:1', 'db', 't', 'u', 'p')"
 
-# Port 0 would be replaced by the client library's default port.
+# Port 0 cannot be connected to.
 $CLICKHOUSE_CLIENT --send_logs_level=fatal -q "SELECT * FROM mysql('127.0.0.1:0', 'db', 't', 'u', 'p')" 2>&1 \
     | grep -q -F "MySQL port 0" && echo "port 0: rejected" || echo "port 0: connection failed"
 
@@ -57,10 +56,10 @@ function check_dictionary()
 }
 check_dictionary "127.0.0.1" "/nonexistent/mysqld.sock"
 check_dictionary "localhost" "/nonexistent/mysqld.sock"
-# The client library would read a socket starting with NUL as no socket and connect over TCP.
+# A path of a socket cannot contain a NUL byte.
 check_dictionary "localhost" "\\0"
 
-# `localhost` uses TCP to the given port, not the client library's default Unix socket.
+# `localhost` uses TCP to the given port: a Unix socket is used only when it is specified.
 output=$($CLICKHOUSE_CLIENT --send_logs_level=fatal -q "SELECT * FROM mysql('localhost:1', 'db', 't', 'u', 'p')" 2>&1)
 if grep -q -F "Can't connect to server on 'localhost'" <<< "$output"; then
     echo "localhost: tcp"
@@ -71,7 +70,7 @@ else
 fi
 
 # The `MySQL` database engine and table engine use the same connection pool.
-check "CREATE DATABASE ${CLICKHOUSE_DATABASE}_mysql ENGINE = MySQL('socket=/nonexistent/mysqld.sock', 'db', 'u', 'p')"
-check "CREATE TABLE ${CLICKHOUSE_DATABASE}.t_mysql (x UInt32) ENGINE = MySQL('socket=/nonexistent/mysqld.sock', 'db', 't', 'u', 'p'); SELECT * FROM ${CLICKHOUSE_DATABASE}.t_mysql"
+check "CREATE DATABASE ${CLICKHOUSE_DATABASE}_mysql ENGINE = MySQL('127.0.0.1\\0.example.com:1', 'db', 'u', 'p')"
+check "CREATE TABLE ${CLICKHOUSE_DATABASE}.t_mysql (x UInt32) ENGINE = MySQL('127.0.0.1\\0.example.com:1', 'db', 't', 'u', 'p'); SELECT * FROM ${CLICKHOUSE_DATABASE}.t_mysql"
 
 $CLICKHOUSE_CLIENT -q "DROP DATABASE IF EXISTS ${CLICKHOUSE_DATABASE}_mysql; DROP TABLE IF EXISTS ${CLICKHOUSE_DATABASE}.t_mysql; DROP DICTIONARY IF EXISTS ${CLICKHOUSE_DATABASE}.d_mysql"
