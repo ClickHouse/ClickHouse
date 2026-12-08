@@ -66,6 +66,7 @@
 #include <Analyzer/TableNode.h>
 #include <Analyzer/TableFunctionNode.h>
 #include <Analyzer/QueryNode.h>
+#include <Analyzer/InterpolateNode.h>
 #include <Analyzer/JoinNode.h>
 #include <Analyzer/QueryTreeBuilder.h>
 #include <Analyzer/Passes/QueryAnalysisPass.h>
@@ -1184,13 +1185,31 @@ Names useProjectionNamesBeforeOverride(const QueryTreeNodePtr & query_tree)
     for (size_t i = 0; i < projection_columns.size(); ++i)
         used_names.insert(query_node->getProjectionNameBeforeOverride(i));
 
+    const IQueryTreeNode::CompareOptions compare_options{.compare_aliases = false};
+
+    /// An INTERPOLATE target is named first, so it keeps the name the shard resolves the target by.
+    std::vector<size_t> positions(projection_columns.size());
+    std::iota(positions.begin(), positions.end(), 0);
+    if (query_node->hasInterpolate())
+    {
+        const auto & interpolate_nodes = query_node->getInterpolate()->as<const ListNode &>().getNodes();
+        std::ranges::stable_partition(positions, [&](size_t i)
+        {
+            return std::ranges::any_of(interpolate_nodes, [&](const QueryTreeNodePtr & node)
+            {
+                const auto & interpolate_node = node->as<const InterpolateNode &>();
+                return interpolate_node.getExpressionName() == query_node->getProjectionNameBeforeOverride(i)
+                    && interpolate_node.getExpression()->isEqual(*projection_nodes[i], compare_options);
+            });
+        });
+    }
+
     std::unordered_map<String, size_t> name_to_first_position;
-    for (size_t i = 0; i < projection_columns.size(); ++i)
+    for (size_t i : positions)
     {
         String name = query_node->getProjectionNameBeforeOverride(i);
         auto [it, inserted] = name_to_first_position.emplace(name, i);
-        if (!inserted
-            && !projection_nodes[it->second]->isEqual(*projection_nodes[i], IQueryTreeNode::CompareOptions{.compare_aliases = false}))
+        if (!inserted && !projection_nodes[it->second]->isEqual(*projection_nodes[i], compare_options))
         {
             const String base_name = name;
             size_t suffix = 1;
