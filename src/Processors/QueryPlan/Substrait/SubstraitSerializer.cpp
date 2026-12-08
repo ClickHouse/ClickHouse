@@ -651,10 +651,13 @@ SubstraitResult<ConvertedRelation> SubstraitPlanSerializer::convertSorting(const
         if (!position)
             return blocked(fmt::format("sort column {} is not present in the child schema", column.column_name));
 
+        const auto & key_type = child.schema[*position].type;
+        if (!key_type.hasPortableOrder())
+            return blocked(fmt::format("the order of sort column {} is not the same in every engine", column.column_name));
+
         const bool nulls_last = column.nulls_direction == column.direction;
 
         /// Substrait leaves NaN placement to the consumer. A leading `is_nan` key puts it between the values and NULL, as in ClickHouse.
-        const auto & key_type = child.schema[*position].type;
         if (key_type.isFloat())
         {
             auto * nan_field = sort->add_sorts();

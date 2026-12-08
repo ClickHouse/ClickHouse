@@ -103,6 +103,7 @@ struct MappedFunction
     bool never_null = false;
     bool negate_result = false; /// For negated ClickHouse functions with no negated Substrait form, as in notLike -> not(like(...)).
     bool safe_constant_divisor_only = false; /// We throw for the smallest integer modulo -1, which Substrait `modulus` cannot express.
+    bool compares_order = false; /// The argument type must order the same in every engine.
     VectorWithMemoryTracking<FunctionOverload> overloads;
 };
 
@@ -178,10 +179,10 @@ UnorderedMapWithMemoryTracking<std::string_view, MappedFunction> buildFunctionTa
     const VectorWithMemoryTracking<FunctionOverload> compare_overload = {{{any, any}, Kind::Bool, comparison}};
     add_function("equals", "equal", compare_overload, Coercion::ToCommonType);
     add_function("notEquals", "not_equal", compare_overload, Coercion::ToCommonType);
-    add_function("less", "lt", compare_overload, Coercion::ToCommonType);
-    add_function("greater", "gt", compare_overload, Coercion::ToCommonType);
-    add_function("lessOrEquals", "lte", compare_overload, Coercion::ToCommonType);
-    add_function("greaterOrEquals", "gte", compare_overload, Coercion::ToCommonType);
+    add_function("less", "lt", compare_overload, Coercion::ToCommonType).compares_order = true;
+    add_function("greater", "gt", compare_overload, Coercion::ToCommonType).compares_order = true;
+    add_function("lessOrEquals", "lte", compare_overload, Coercion::ToCommonType).compares_order = true;
+    add_function("greaterOrEquals", "gte", compare_overload, Coercion::ToCommonType).compares_order = true;
     add_function("isNull", "is_null", {{{any}, Kind::Bool, comparison}}).never_null = true;
     add_function("isNotNull", "is_not_null", {{{any}, Kind::Bool, comparison}}).never_null = true;
 
@@ -802,6 +803,9 @@ SubstraitExpressionConverter::convertFunction(const ActionsDAG::Node & node)
         const auto type_names = args | std::views::transform([](const auto & arg) { return arg.node->result_type->getName(); });
         return blocked(fmt::format("arguments of {} have different types ({})", name, fmt::join(type_names, ", ")));
     }
+
+    if (mapping.compares_order && !std::ranges::all_of(args, [](const auto & arg) { return arg.type.hasPortableOrder(); }))
+        return blocked(fmt::format("function {} compares a type whose order is not the same in every engine", name));
 
     const auto matches = [&](const FunctionOverload & candidate)
     {

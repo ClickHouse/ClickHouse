@@ -82,6 +82,32 @@ std::string_view SubstraitType::signatureName(Kind kind)
     }
 }
 
+bool SubstraitType::hasPortableOrder() const
+{
+    switch (kind)
+    {
+        case Kind::Bool:
+        case Kind::I8:
+        case Kind::I16:
+        case Kind::I32:
+        case Kind::I64:
+        case Kind::U8:
+        case Kind::U16:
+        case Kind::U32:
+        case Kind::U64:
+        case Kind::Fp32:
+        case Kind::Fp64:
+        case Kind::String:
+        case Kind::Date:
+        case Kind::FixedBinary:
+        case Kind::Decimal: return true;
+        /// ClickHouse compares the second half first.
+        case Kind::UUID:
+        /// A NULL or a NaN can hide inside.
+        case Kind::List: return false;
+    }
+}
+
 bool SubstraitType::operator==(const SubstraitType & other) const { return nullable == other.nullable && equalsIgnoringNullability(other); }
 
 bool SubstraitType::equalsIgnoringNullability(const SubstraitType & other) const
