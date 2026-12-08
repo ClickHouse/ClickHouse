@@ -286,6 +286,12 @@ Array elementAsArray(
             case TypeIndex::UInt256:
                 arr.emplace_back(elementAsNumber<UInt256>(value, name));
                 break;
+            case TypeIndex::Int512:
+                arr.emplace_back(elementAsNumber<Int512>(value, name));
+                break;
+            case TypeIndex::UInt512:
+                arr.emplace_back(elementAsNumber<UInt512>(value, name));
+                break;
             case TypeIndex::Float32:
                 arr.emplace_back(elementAsNumber<Float32>(value, name));
                 break;
