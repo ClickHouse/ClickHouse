@@ -473,6 +473,14 @@ const ClientInfo & Session::getClientInfo() const
     return session_context ? session_context->getClientInfo() : *prepared_client_info;
 }
 
+std::optional<String> Session::tryGetSessionUserName() const
+{
+    if (const auto session_user_id = session_context ? session_context->getUserID() : std::nullopt;
+        session_user_id && session_user_id != user_id)
+        return global_context->getAccessControl().tryReadName(*session_user_id);
+    return getClientInfo().current_user;
+}
+
 void Session::setClientInfo(const ClientInfo & client_info)
 {
     if (session_context)
@@ -660,7 +668,13 @@ ContextMutablePtr Session::makeSessionContext(const String & session_name_, std:
     /// A reused context keeps its own user, which `EXECUTE AS` may have switched.
     if (!access->tryGetUser())
     {
-        new_session_context->setUser(new_session_context->getUserID().value_or(*user_id), external_roles, getAuthenticationGrants(), getAuthenticationValidUntil());
+        const UUID session_user_id = new_session_context->getUserID().value_or(*user_id);
+        /// External roles belong to the credential, so the user switched to by `EXECUTE AS` does not get them.
+        new_session_context->setUser(
+            session_user_id,
+            session_user_id == *user_id ? external_roles : std::vector<UUID>{},
+            getAuthenticationGrants(),
+            getAuthenticationValidUntil());
         max_sessions_for_user = new_session_context->getSettingsRef()[Setting::max_sessions_for_user];
     }
     else
@@ -809,7 +823,12 @@ ContextMutablePtr Session::makeQueryContextImpl(const ClientInfo * client_info_t
     if (user_id && !query_context->getAccess()->tryGetUser())
     {
         const UUID context_user_id = session_context ? session_context->getUserID().value_or(*user_id) : *user_id;
-        query_context->setUser(context_user_id, effective_external_roles, getAuthenticationGrants(), getAuthenticationValidUntil());
+        /// External roles belong to the credential, so the user switched to by `EXECUTE AS` does not get them.
+        query_context->setUser(
+            context_user_id,
+            context_user_id == *user_id ? effective_external_roles : std::vector<UUID>{},
+            getAuthenticationGrants(),
+            getAuthenticationValidUntil());
     }
 
     if (apply_initiator_roles && user_id)
