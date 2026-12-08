@@ -403,7 +403,7 @@ public:
 
             const UInt8 * const in_begin = reinterpret_cast<const UInt8 *>(pending.data());
             const UInt8 * in_pos = in_begin;
-            UInt8 * const out_begin = reinterpret_cast<UInt8 *>(output.tail());
+            UInt8 * const out_begin = output.tail();
             UInt8 * out_pos = out_begin;
 
             /// Concatenated streams end only at `Action::Finish`, which says that no input follows the piece.
