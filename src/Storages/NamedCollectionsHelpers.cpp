@@ -357,8 +357,7 @@ MutableNamedCollectionPtr tryGetNamedCollectionWithOverrides(
         collection_copy->markQueryOverridden(key);
         collection_copy->setOrUpdate<String>(key, value_string, {});
 
-        /// A new definition keeps the value an expression had when it was created. A table passes `dependent_table_id`
-        /// on every load, so only a new database also keeps the key; an empty key stays as written (an identifier cannot be empty).
+        /// A new definition keeps the evaluated override; an empty key stays as written (an identifier cannot be empty).
         if (dependent_table_id || store_values)
         {
             auto & key_and_value = (*it)->as<ASTFunction &>().arguments->children;

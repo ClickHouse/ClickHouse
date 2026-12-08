@@ -61,7 +61,7 @@ public:
     std::vector<std::pair<ASTPtr, StoragePtr>> getTablesForBackup(const FilterByNameFunction &, const ContextPtr &) const override;
     DatabaseTablesIteratorPtr getTablesIterator(ContextPtr, const FilterByNameFunction &, bool) const override;
 
-    /// definition_args: the arguments in the definition of a new database, where an expression is replaced by the literal it evaluated to.
+    /// If set, an argument expression in `definition_args` is replaced by the literal it evaluated to.
     static Configuration parseArguments(ASTs engine_args, ContextPtr context, ASTs * definition_args = nullptr);
 
 protected:

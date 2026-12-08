@@ -60,8 +60,7 @@ public:
         /// True when the definition comes from a backup being restored. Weaker than `is_metadata_replay`:
         /// a backup may be crafted by the user, so it must not skip safety checks.
         bool is_restore_from_backup = false;
-        /// The definition is written to the metadata from this query, which is neither a `RESTORE` (it rejects a changed
-        /// definition) nor a recovery: an engine may replace an argument expression in it by the value it evaluated to.
+        /// This query writes the definition (not a `RESTORE` or a recovery): an engine may store evaluated arguments in it.
         bool is_new_definition = false;
 
         /// The server replays a definition it stored itself: startup metadata loading (`is_metadata_replay`,
