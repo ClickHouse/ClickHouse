@@ -386,6 +386,30 @@ public:
         const TupleOperand left_tuple = split_tuple(left);
         const TupleOperand right_tuple = split_tuple(right);
 
+        auto apply_nulls = [&]
+        {
+            for (size_t i = 0; i < input_rows_count; ++i)
+            {
+                const bool left_is_null = left_tuple.null_map && (*left_tuple.null_map)[left_tuple.is_const ? 0 : i];
+                const bool right_is_null = right_tuple.null_map && (*right_tuple.null_map)[right_tuple.is_const ? 0 : i];
+                if (left_is_null || right_is_null)
+                    res_data[i] = left_is_null && right_is_null;
+            }
+        };
+
+        /// A `NULL` tuple constant decides every row by the NULLs alone. Its elements are only the defaults of their types,
+        /// which are not values of the SQL operand, so they are not compared: the comparison could reject them, e.g. the
+        /// empty name of a `FixedString` element compared with an `Enum` element with `validate_enum_literals_in_operators`.
+        auto is_null_constant = [](const TupleOperand & operand)
+        {
+            return operand.is_const && operand.null_map && (*operand.null_map)[0];
+        };
+        if (is_null_constant(left_tuple) || is_null_constant(right_tuple))
+        {
+            apply_nulls();
+            return res;
+        }
+
         std::fill(res_data.begin(), res_data.end(), 1);
         for (size_t element = 0; element < left_tuple.tuple->tupleSize(); ++element)
         {
@@ -398,13 +422,7 @@ public:
                 res_data[i] &= element_data[i];
         }
 
-        for (size_t i = 0; i < input_rows_count; ++i)
-        {
-            const bool left_is_null = left_tuple.null_map && (*left_tuple.null_map)[left_tuple.is_const ? 0 : i];
-            const bool right_is_null = right_tuple.null_map && (*right_tuple.null_map)[right_tuple.is_const ? 0 : i];
-            if (left_is_null || right_is_null)
-                res_data[i] = left_is_null && right_is_null;
-        }
+        apply_nulls();
         return res;
     }
 
