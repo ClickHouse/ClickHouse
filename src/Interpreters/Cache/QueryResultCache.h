@@ -2,6 +2,7 @@
 
 #include <Common/CacheBase.h>
 #include <Common/logger_useful.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Core/ResultColumnOrigin.h>
 #include <Interpreters/Cache/QueryResultCacheUsage.h>
 #include <Interpreters/Context_fwd.h>
@@ -79,6 +80,10 @@ public:
         /// The table columns the result columns come from, see `QueryResultDetails::result_column_origins`. Stored so that a cache hit
         /// can report them without analyzing the query again, which would evaluate scalar subqueries against the current data.
         ResultColumnOrigins result_column_origins = {};
+
+        /// The key of a top-level query is built from its AST with a sorted SELECT list (see `sortSelectList`), and the entry stores the
+        /// result columns in that order. For each of them: its position among the result columns of the query. Empty if they coincide.
+        VectorWithMemoryTracking<size_t> result_column_order = {};
 
         /// The id and current roles of the user who executed the query.
         /// These members are necessary to ensure that a (non-shared, see below) entry can only be written and read by the same user with
@@ -265,6 +270,7 @@ private:
     std::mutex mutex;
     Cache & cache;
     const QueryResultCache::Key key;
+    const VectorWithMemoryTracking<size_t> result_column_order; /// of the query that writes; `key` holds the header in the order of the entry
     const size_t max_entry_size_in_bytes;
     const size_t max_entry_size_in_rows;
     const std::chrono::time_point<std::chrono::system_clock> query_start_time = std::chrono::system_clock::now(); /// Writer construction and finalizeWrite() coincide with query start/end
@@ -348,9 +354,16 @@ private:
         std::chrono::time_point<std::chrono::system_clock> created_at_,
         std::chrono::time_point<std::chrono::system_clock> expires_at_,
         bool ignore_quota_,
-        size_t on_disk_read_bytes_);
+        size_t on_disk_read_bytes_,
+        const VectorWithMemoryTracking<size_t> & result_column_order_);
 
-    void buildSourceFromChunks(SharedHeader header, Chunks && chunks, const std::optional<Chunk> & totals, const std::optional<Chunk> & extremes);
+    void buildSourceFromChunks(
+        SharedHeader header,
+        Chunks && chunks,
+        const std::optional<Chunk> & totals,
+        const std::optional<Chunk> & extremes,
+        ResultColumnOrigins origins,
+        const VectorWithMemoryTracking<size_t> & order);
 
     Source source = Source::Memory;
 

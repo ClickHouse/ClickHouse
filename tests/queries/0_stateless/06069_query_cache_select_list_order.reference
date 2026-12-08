@@ -1,0 +1,366 @@
+-- permutation
+a	b	c
+1	z	0.5
+2	y	1.5
+3	x	2.5
+4	x	3.5
+c	a	b
+0.5	1	z
+1.5	2	y
+2.5	3	x
+3.5	4	x
+-- positional GROUP BY, totals, extremes
+k	s
+0	5
+1	3
+
+0	8
+
+0	3
+1	5
+s	k
+5	0
+3	1
+
+8	0
+
+3	0
+5	1
+-- on-disk cache
+a	c
+1	0.5
+2	1.5
+3	2.5
+4	3.5
+c	a
+0.5	1
+1.5	2
+2.5	3
+3.5	4
+-- positional ORDER BY
+a	b
+3	x
+4	x
+2	y
+1	z
+b	a
+x	3
+x	4
+y	2
+z	1
+b	a
+z	1
+y	2
+x	3
+x	4
+a	b
+3	x
+4	x
+2	y
+1	z
+-- positional LIMIT BY
+b	a
+z	1
+y	2
+x	3
+a	b
+1	z
+2	y
+3	x
+-- repeated column
+a	b	a
+1	z	1
+2	y	2
+3	x	3
+4	x	4
+a	a	b
+1	1	z
+2	2	y
+3	3	x
+4	4	x
+-- an alias used by another element
+x	d
+2	4
+3	6
+4	8
+5	10
+d	x
+4	2
+6	3
+8	4
+10	5
+-- the order matters: ORDER BY ALL
+b	a
+x	3
+x	4
+y	2
+z	1
+a	b
+1	z
+2	y
+3	x
+4	x
+-- the order matters: GROUP BY ALL WITH ROLLUP
+b	k	n
+	0	4
+x	0	1
+x	0	2
+x	1	1
+y	0	1
+y	0	1
+z	0	1
+z	1	1
+k	b	n
+0		2
+0		4
+1		2
+0	x	1
+1	x	1
+0	y	1
+1	z	1
+-- the order matters: names of unaliased scalar subqueries
+_subquery_1	_subquery_2
+1	2
+_subquery_1	_subquery_2
+2	1
+-- the order matters: asterisk
+a	b	c	x
+1	z	0.5	2
+2	y	1.5	3
+3	x	2.5	4
+4	x	3.5	5
+a	b	c	x
+1	z	0.5	2
+2	y	1.5	3
+3	x	2.5	4
+4	x	3.5	5
+x	a	b	c
+2	1	z	0.5
+3	2	y	1.5
+4	3	x	2.5
+5	4	x	3.5
+x	a	b	c
+2	1	z	0.5
+3	2	y	1.5
+4	3	x	2.5
+5	4	x	3.5
+-- the order matters: names by position of repeated aliases
+(x)	(x)_1
+(1)	(2)
+(x)	(x)_1
+(2)	(1)
+-- the order matters: an expression without an alias
+a	count()
+1	1
+2	1
+3	1
+4	1
+count()	a
+1	1
+1	2
+1	3
+1	4
+-- the order matters: untuple
+y.1	y.2
+1	2
+y.1	y.2
+1	2
+-- positional GROUPING SETS
+k	b	c	n
+0		0	2
+0	x	2.5	1
+0	x	3.5	1
+0	y	1.5	1
+0	z	0.5	1
+1		0	2
+c	b	n	k
+0		2	0
+2.5	x	1	0
+3.5	x	1	0
+1.5	y	1	0
+0.5	z	1	0
+0		2	1
+b	k	c	n
+	0	1.5	1
+	0	3.5	1
+x	0	0	2
+y	0	0	1
+z	0	0	1
+	1	0.5	1
+	1	2.5	1
+-- the order matters: UNION, EXCEPT
+a	b
+1	z
+b	a
+z	1
+a	b
+1	z
+b	a
+z	1
+-- the order matters: COLUMNS
+a	b	c
+1	z	0.5
+2	y	1.5
+3	x	2.5
+4	x	3.5
+a	b	c
+1	z	0.5
+2	y	1.5
+3	x	2.5
+4	x	3.5
+c	a	b
+0.5	1	z
+1.5	2	y
+2.5	3	x
+3.5	4	x
+c	a	b
+0.5	1	z
+1.5	2	y
+2.5	3	x
+3.5	4	x
+-- the order matters: a lambda called by its alias
+p	b
+2	z
+3	y
+4	x
+5	x
+b	p
+z	2
+y	3
+x	4
+x	5
+-- the order matters: an aliased scalar subquery
+x	y
+1	2
+y	x
+2	1
+-- the order matters: INTERSECT
+a	b
+4	x
+b	a
+x	4
+-- the order matters: UNION whose first SELECT is permuted
+a	c
+2	1.5
+c	a
+2	1.5
+-- the order matters: two different elements with the same name
+x	x
+2	2
+3	3
+4	4
+5	5
+x	x
+2	2
+3	3
+4	4
+5	5
+-- the order matters: arrayJoin
+x	y
+1	3
+1	4
+y	x
+3	1
+3	2
+x	y
+1	3
+1	4
+y	x
+3	1
+3	2
+-- the order matters: aliases that refer to each other in a cycle
+a	b	c
+1	1	1
+b	c	a
+10	10	10
+b	a	x
+12	3	11000
+x	b	a
+3000	4	3
+a	c
+1	1
+c	a
+100	100
+-- an alias that refers to itself
+a	x
+2	20
+x	a
+20	2
+-- the alias of a subquery in FROM
+a	c
+1	0.5
+2	1.5
+3	2.5
+4	3.5
+c	a
+0.5	1
+1.5	2
+2.5	3
+3.5	4
+qc_01	Write	0
+qc_02	Read	0
+qc_03	Write	0
+qc_04	Read	1
+qc_05	Write	0
+qc_06	Read	1
+qc_07	Write	0
+qc_08	Read	0
+qc_09	Write	0
+qc_10	Read	1
+qc_11	Write	0
+qc_12	Read	1
+qc_13	Write	0
+qc_14	Write	0
+qc_15	Write	0
+qc_16	Write	0
+qc_17	Write	0
+qc_18	Write	0
+qc_21	Write	0
+qc_21r	Read	1
+qc_22	Write	0
+qc_22r	Read	1
+qc_23	Write	0
+qc_24	Read	1
+qc_25	Write	0
+qc_26	Read	1
+qc_27	Write	0
+qc_28	Write	0
+qc_29	Write	0
+qc_30	Write	0
+qc_31	Write	0
+qc_32	Write	0
+qc_33	Write	0
+qc_34	Read	1
+qc_35	Write	0
+qc_36	Write	0
+qc_37	Write	0
+qc_38	Write	0
+qc_39	Write	0
+qc_40	Write	0
+qc_40r	Read	1
+qc_41	Write	0
+qc_41r	Read	1
+qc_42	Write	0
+qc_43	Write	0
+qc_44	Write	0
+qc_45	Write	0
+qc_46	Write	0
+qc_47	Write	0
+qc_48	Write	0
+qc_49	Write	0
+qc_50	Write	0
+qc_51	Write	0
+qc_52	Write	0
+qc_53	Write	0
+qc_54	Write	0
+qc_55	Write	0
+qc_56	Write	0
+qc_57	Write	0
+qc_58	Write	0
+qc_59	Write	0
+qc_60	Write	0
+qc_61	Write	0
+qc_62	Write	0
+qc_63	Read	1
+qc_64	Write	0
+qc_65	Read	1

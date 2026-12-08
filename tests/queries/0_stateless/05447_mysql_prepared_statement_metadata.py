@@ -339,6 +339,16 @@ def main():
         query(sock, "DROP TABLE c")
         query_metadata(sock, cached)
 
+        # A permutation of the SELECT list of a cached query is a cache hit (the table is gone), with the origins in its own order.
+        # The entry is not compressed, which takes the other branch of the in-memory reader.
+        query(sock, "DROP TABLE IF EXISTS perm")
+        query(sock, "CREATE TABLE perm (id UInt64, s String) ENGINE = MergeTree ORDER BY id")
+        query(sock, "INSERT INTO perm VALUES (1, 'a')")
+        query_metadata(sock, "SELECT id, s, id + 1 AS expr FROM perm SETTINGS use_query_cache = 1, query_cache_ttl = 600, query_cache_compress_entries = 0")
+        query(sock, "DROP TABLE perm")
+        query_metadata(sock, "SELECT s, id + 1 AS expr, id FROM perm SETTINGS use_query_cache = 1, query_cache_ttl = 600")
+        query_metadata(sock, "SELECT id + 1 AS expr, id, s FROM perm SETTINGS use_query_cache = 1, query_cache_ttl = 600")
+
         # Preparation checks the access rights as the execution does, also inside subqueries.
         user = f"user_{CLICKHOUSE_DATABASE}"
         query(sock, f"DROP USER IF EXISTS {user}")

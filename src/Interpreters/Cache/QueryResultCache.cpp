@@ -9,9 +9,11 @@
 #include <Interpreters/InDepthNodeVisitor.h>
 #include <Parsers/ASTColumnsTransformers.h>
 #include <Parsers/ASTCreateFunctionWithDriverQuery.h>
+#include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
+#include <Parsers/ASTOrderByElement.h>
 #include <Parsers/ASTSelectQuery.h>
 #include <Parsers/ASTSelectIntersectExceptQuery.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>
@@ -29,11 +31,15 @@
 #include <Common/CurrentMetrics.h>
 #include <Common/SipHash.h>
 #include <Common/TTLCachePolicy.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Common/formatReadable.h>
 #include <Common/quoteString.h>
 #include <Core/Settings.h>
 #include <base/defines.h> /// chassert
 
+#include <numeric>
 
 namespace ProfileEvents
 {
@@ -59,6 +65,7 @@ namespace DB
 {
 namespace Setting
 {
+    extern const SettingsBool enable_positional_arguments;
     extern const SettingsBool enable_writes_to_query_cache;
     extern const SettingsBool extremes;
     extern const SettingsString obfuscate_seed;
@@ -555,8 +562,260 @@ ASTPtr removeTableAliases(ASTPtr ast)
     return ast;
 }
 
-/// When `pre_cleaned` is true, the caller has already cloned the AST and stripped planner table
-/// aliases (`removeTableAliases`). Skip both steps to avoid mutating the original AST or running
+/// Does the element of a SELECT list produce one result column whose name, type and values do not depend on its position? `*`, `t.*`,
+/// `COLUMNS(...)` and `untuple(...)` produce any number of columns. The name of an expression without an alias can depend on its
+/// position (`_subquery_1`, the suffix of a repeated name, the id of a hidden secret), the name of a column or an alias does not.
+bool isMovableSelectListElement(const ASTPtr & element)
+{
+    if (element->as<ASTIdentifier>())
+        return true;
+    const auto * function = element->as<ASTFunction>();
+    return (element->as<ASTLiteral>() || (function && function->name != "untuple")) && !element->tryGetAlias().empty();
+}
+
+/// Does the result of the query depend on the order of its SELECT list in more than the order of its columns? `untuple` can resolve
+/// to any number of columns, possibly none, and so can a SQL user-defined function or a lambda called by its alias, whose body can be
+/// anything; a SELECT list element can refer to such an expression through an alias defined anywhere in the query. The rows of two
+/// `arrayJoin`s (also called `unnest`) are their Cartesian product in the order of the SELECT list.
+bool dependsOnSelectListOrder(const IAST & ast)
+{
+    if (const auto * function = ast.as<ASTFunction>())
+    {
+        if (function->name == "untuple"
+            || ((function->isLambdaFunction() || function->name == "lambda") && !function->tryGetAlias().empty())
+            || UserDefinedSQLFunctionFactory::instance().tryGet(function->name)
+            || FunctionFactory::instance().getAliasToOrName(function->name) == "arrayJoin")
+            return true;
+    }
+    return std::ranges::any_of(ast.children, [](const ASTPtr & child) { return dependsOnSelectListOrder(*child); });
+}
+
+using AliasReferences = UnorderedMapWithMemoryTracking<String, UnorderedSetWithMemoryTracking<String>>;
+
+/// Adds every alias of an expression in `ast` to `references`, with the names of the identifiers inside the expression. The alias of a
+/// table, a table function or a subquery in FROM or JOIN is not the alias of an expression.
+void collectAliasReferences(
+    const IAST & ast, bool is_table_expression, VectorWithMemoryTracking<String> & enclosing_aliases, AliasReferences & references)
+{
+    const String alias = is_table_expression ? String() : ast.tryGetAlias();
+    if (!alias.empty())
+    {
+        references.try_emplace(alias);
+        enclosing_aliases.push_back(alias);
+    }
+
+    if (const auto * identifier = ast.as<ASTIdentifier>())
+    {
+        for (const auto & enclosing_alias : enclosing_aliases)
+        {
+            auto & names = references[enclosing_alias];
+            names.insert(identifier->name());
+            if (identifier->compound())
+                names.insert(identifier->name_parts.front());
+        }
+    }
+
+    const bool children_are_table_expressions = ast.as<ASTTableExpression>() != nullptr;
+    for (const auto & child : ast.children)
+        collectAliasReferences(*child, children_are_table_expressions, enclosing_aliases, references);
+
+    if (!alias.empty())
+        enclosing_aliases.pop_back();
+}
+
+/// Do aliases of the query refer to each other in a cycle, e.g. `SELECT a + 1 AS b, b + 1 AS a`? While the analyzer resolves the
+/// expression of an alias, an identifier with that name is a column, so the values depend on the element of the cycle that the
+/// SELECT list reaches first. An alias that refers only to itself (`SELECT a + 1 AS a`) is resolved the same way from everywhere.
+bool hasAliasCycle(const IAST & ast)
+{
+    AliasReferences references;
+    VectorWithMemoryTracking<String> enclosing_aliases;
+    collectAliasReferences(ast, /*is_table_expression=*/ false, enclosing_aliases, references);
+
+    /// Kahn's algorithm: remove the aliases that no remaining alias refers to; a cycle is what cannot be removed.
+    UnorderedMapWithMemoryTracking<String, size_t> num_referring;
+    for (const auto & [alias, names] : references)
+    {
+        num_referring.try_emplace(alias, 0);
+        for (const auto & name : names)
+            if (name != alias && references.contains(name))
+                ++num_referring[name];
+    }
+
+    VectorWithMemoryTracking<String> removable;
+    for (const auto & [alias, num] : num_referring)
+        if (num == 0)
+            removable.push_back(alias);
+
+    size_t num_removed = 0;
+    while (!removable.empty())
+    {
+        const String alias = std::move(removable.back());
+        removable.pop_back();
+        ++num_removed;
+        for (const auto & name : references.at(alias))
+            if (name != alias && references.contains(name) && --num_referring[name] == 0)
+                removable.push_back(name);
+    }
+    return num_removed != references.size();
+}
+
+/// An integer literal in GROUP BY, ORDER BY or LIMIT BY, which is a position in the SELECT list if `enable_positional_arguments` is on
+/// (the same check as in `QueryAnalyzer::replaceNodesWithPositionalArguments`).
+ASTLiteral * tryGetPositionalArgument(const ASTPtr & element)
+{
+    const ASTPtr & expression = element->as<ASTOrderByElement>() ? element->children.at(0) : element;
+    auto * literal = expression->as<ASTLiteral>();
+    if (literal && (literal->value.getType() == Field::Types::UInt64 || literal->value.getType() == Field::Types::Int64))
+        return literal;
+    return nullptr;
+}
+
+/// The 0-based position a positional argument refers to in a SELECT list with `size` elements: 1-based, negative ones count from the end.
+std::optional<size_t> getPosition(const ASTLiteral & literal, size_t size)
+{
+    if (literal.value.getType() == Field::Types::UInt64)
+    {
+        const UInt64 position = literal.value.safeGet<UInt64>();
+        if (position >= 1 && position <= size)
+            return position - 1;
+        return std::nullopt;
+    }
+    const Int64 position = literal.value.safeGet<Int64>();
+    if (position >= 1 && static_cast<UInt64>(position) <= size)
+        return position - 1;
+    if (position < 0 && position >= -static_cast<Int64>(size))
+        return static_cast<size_t>(static_cast<Int64>(size) + position);
+    return std::nullopt;
+}
+
+/// Sorts the SELECT list of a top-level `SELECT` by the hashes of its elements, so that queries which differ only in its order get the
+/// same key, and makes the positional arguments refer to the same elements of the sorted list. Returns, for each element of the sorted
+/// list, its position in the SELECT list of the query; an empty vector if the order is kept.
+VectorWithMemoryTracking<size_t> sortSelectList(ASTPtr & ast, const Settings & settings)
+{
+    auto * select = ast->as<ASTSelectQuery>();
+    if (const auto * select_with_union = ast->as<ASTSelectWithUnionQuery>();
+        select_with_union && select_with_union->list_of_selects && select_with_union->list_of_selects->children.size() == 1)
+        select = select_with_union->list_of_selects->children.front()->as<ASTSelectQuery>();
+
+    /// `ORDER BY ALL` and the keys of `GROUP BY ALL WITH ROLLUP` follow the SELECT list.
+    if (!select || !select->select() || select->order_by_all || (select->group_by_all && select->group_by_with_rollup))
+        return {};
+
+    ASTs & elements = select->refSelect()->children;
+    const size_t size = elements.size();
+    if (size < 2 || !std::ranges::all_of(elements, isMovableSelectListElement) || dependsOnSelectListOrder(*ast) || hasAliasCycle(*ast))
+        return {};
+
+    VectorWithMemoryTracking<std::pair<ASTLiteral *, size_t>> positional_arguments;
+    if (settings[Setting::enable_positional_arguments])
+    {
+        auto collect = [&](const ASTPtr & list)
+        {
+            if (!list)
+                return true;
+            for (const auto & element : list->children)
+            {
+                if (auto * literal = tryGetPositionalArgument(element))
+                {
+                    auto position = getPosition(*literal, size);
+                    if (!position)
+                        return false;
+                    positional_arguments.emplace_back(literal, *position);
+                }
+            }
+            return true;
+        };
+
+        bool valid = collect(select->orderBy()) && collect(select->limitBy());
+        if (select->group_by_with_grouping_sets && select->groupBy())
+        {
+            for (const auto & grouping_set : select->groupBy()->children)
+                valid = valid && grouping_set->as<ASTExpressionList>() && collect(grouping_set);
+        }
+        else
+        {
+            valid = valid && collect(select->groupBy());
+        }
+        if (!valid)
+            return {};
+    }
+
+    VectorWithMemoryTracking<IASTHash> hashes;
+    hashes.reserve(size);
+    for (const auto & element : elements)
+        hashes.push_back(element->getTreeHash(/*ignore_aliases=*/ false));
+
+    /// Columns of the same name are told apart by position.
+    UnorderedMapWithMemoryTracking<String, IASTHash> hash_by_name;
+    for (size_t i = 0; i < size; ++i)
+        if (auto [it, inserted] = hash_by_name.emplace(elements[i]->getAliasOrColumnName(), hashes[i]); !inserted && it->second != hashes[i])
+            return {};
+
+    VectorWithMemoryTracking<size_t> order(size);
+    std::iota(order.begin(), order.end(), 0);
+    std::ranges::stable_sort(order, [&](size_t lhs, size_t rhs) { return hashes[lhs] < hashes[rhs]; });
+
+    VectorWithMemoryTracking<size_t> sorted_position(size);
+    for (size_t i = 0; i < size; ++i)
+        sorted_position[order[i]] = i;
+    for (auto & [literal, position] : positional_arguments)
+        literal->value = Field(static_cast<UInt64>(sorted_position[position] + 1));
+
+    if (std::ranges::is_sorted(order))
+        return {};
+
+    ASTs sorted_elements;
+    sorted_elements.reserve(size);
+    for (size_t position : order)
+        sorted_elements.push_back(elements[position]);
+    elements = std::move(sorted_elements);
+    return order;
+}
+
+/// Moves values per result column from the order of the query into the order of the entry or back, see `Key::result_column_order`.
+template <typename Values>
+Values reorder(Values values, const VectorWithMemoryTracking<size_t> & order, bool to_entry)
+{
+    Values res(values.size());
+    for (size_t i = 0; i < order.size(); ++i)
+    {
+        if (to_entry)
+            res[i] = std::move(values[order[i]]);
+        else
+            res[order[i]] = std::move(values[i]);
+    }
+    return res;
+}
+
+void reorderColumns(Chunk & chunk, const VectorWithMemoryTracking<size_t> & order, bool to_entry)
+{
+    const size_t num_rows = chunk.getNumRows();
+    chunk.setColumns(reorder(chunk.detachColumns(), order, to_entry), num_rows);
+}
+
+SharedHeader reorderColumns(const Block & header, const VectorWithMemoryTracking<size_t> & order, bool to_entry)
+{
+    return std::make_shared<const Block>(reorder(header.getColumnsWithTypeAndName(), order, to_entry));
+}
+
+/// The key under which the writer stores the entry: header and result column origins in the order of the entry.
+QueryResultCache::Key toEntryOrder(const QueryResultCache::Key & key)
+{
+    QueryResultCache::Key res = key;
+    if (!key.result_column_order.empty() && key.result_column_order.size() == key.header->columns())
+    {
+        res.header = reorderColumns(*key.header, key.result_column_order, /*to_entry=*/ true);
+        if (!res.result_column_origins.empty())
+            res.result_column_origins = reorder(std::move(res.result_column_origins), key.result_column_order, /*to_entry=*/ true);
+        res.result_column_order.clear();
+    }
+    return res;
+}
+
+/// When `pre_cleaned` is true, the caller has already cloned the AST (and, for a subquery, stripped the planner table
+/// aliases with `removeTableAliases`). Skip both steps to avoid mutating the original AST or running
 /// `removeTableAliases` twice (which would over-strip chains like `__table1.__table2.x` -> `x`).
 IASTHash calculateASTHash(ASTPtr ast, const String & current_database, const Settings & settings, const bool is_subquery, const bool pre_cleaned = false)
 {
@@ -619,9 +878,9 @@ String queryStringFromAST(ASTPtr ast)
     return ast->formatForLogging();
 }
 
-/// For subqueries, clones the AST once, strips aliases, and returns both hash and query string from the cleaned AST.
-/// For non-subqueries, computes hash (which clones internally) and query string from the original AST.
-std::pair<IASTHash, String> calculateASTHashAndQueryString(
+/// For subqueries, clones the AST once, strips aliases, and returns the hash and the query string from the cleaned AST.
+/// For top-level queries, sorts the SELECT list of a clone for the hash (see `sortSelectList`) and returns the query string of the original.
+std::tuple<IASTHash, String, VectorWithMemoryTracking<size_t>> calculateASTHashAndQueryString(
     ASTPtr ast, const String & current_database, const Settings & settings, bool is_subquery)
 {
     if (is_subquery)
@@ -630,11 +889,12 @@ std::pair<IASTHash, String> calculateASTHashAndQueryString(
         /// Get the query string before `calculateASTHash` mutates the AST (it strips cache-related SETTINGS).
         auto qs = queryStringFromAST(cleaned);
         auto hash = calculateASTHash(cleaned, current_database, settings, is_subquery, /*pre_cleaned=*/ true);
-        return {hash, std::move(qs)};
+        return {hash, std::move(qs), {}};
     }
-    auto hash = calculateASTHash(ast, current_database, settings, is_subquery);
-    auto qs = queryStringFromAST(ast);
-    return {hash, std::move(qs)};
+    auto cleaned = ast->clone();
+    auto result_column_order = sortSelectList(cleaned, settings);
+    auto hash = calculateASTHash(cleaned, current_database, settings, is_subquery, /*pre_cleaned=*/ true);
+    return {hash, queryStringFromAST(ast), std::move(result_column_order)};
 }
 
 }
@@ -665,9 +925,10 @@ QueryResultCache::Key::Key(
 {
     /// For subqueries, both hashing and display need a cloned AST with table aliases stripped.
     /// Compute both from a single clone via `calculateASTHashAndQueryString`.
-    auto [hash, qs] = calculateASTHashAndQueryString(ast_, current_database, settings, is_subquery_);
+    auto [hash, qs, order] = calculateASTHashAndQueryString(ast_, current_database, settings, is_subquery_);
     ast_hash = hash;
     query_string = std::move(qs);
+    result_column_order = std::move(order);
 }
 
 QueryResultCache::Key::Key(
@@ -734,7 +995,8 @@ QueryResultCacheWriter::QueryResultCacheWriter(
     bool write_to_memory_cache_,
     QueryResultCacheOnDiskPtr on_disk_cache_)
     : cache(cache_)
-    , key(key_)
+    , key(toEntryOrder(key_))
+    , result_column_order(key_.result_column_order)
     , max_entry_size_in_bytes(max_entry_size_in_bytes_)
     , max_entry_size_in_rows(max_entry_size_in_rows_)
     , min_query_runtime(min_query_runtime_)
@@ -743,6 +1005,15 @@ QueryResultCacheWriter::QueryResultCacheWriter(
     , write_to_memory_cache(write_to_memory_cache_)
     , on_disk_cache(on_disk_cache_)
 {
+    if (!result_column_order.empty() && result_column_order.size() != key_.header->columns())
+    {
+        LOG_TRACE(logger, "Skipped insert because the result columns do not match the SELECT list, query: {}", doubleQuoteString(key.query_string));
+        skip_memory_insert = true;
+        skip_disk_insert = true;
+        skip_insert = true;
+        return;
+    }
+
     if (!write_to_memory_cache)
         skip_memory_insert = true;
     else if (auto entry = cache.getWithKey(key); entry.has_value() && !QueryResultCache::IsStale()(entry->key))
@@ -761,6 +1032,7 @@ QueryResultCacheWriter::QueryResultCacheWriter(
 QueryResultCacheWriter::QueryResultCacheWriter(const QueryResultCacheWriter & other)
     : cache(other.cache)
     , key(other.key)
+    , result_column_order(other.result_column_order)
     , max_entry_size_in_bytes(other.max_entry_size_in_bytes)
     , max_entry_size_in_rows(other.max_entry_size_in_rows)
     /// The copy keeps the original's notion of when the query started, so `min_query_runtime` is still
@@ -799,6 +1071,9 @@ void QueryResultCacheWriter::buffer(Chunk && chunk, ChunkType chunk_type)
     /// query result cache now rejects empty chunks and thereby avoids this scenario.
     if (chunk.empty())
         return;
+
+    if (!result_column_order.empty())
+        reorderColumns(chunk, result_column_order, /*to_entry=*/ true);
 
     ProfileEvents::increment(ProfileEvents::QueryCacheWrittenRows, chunk.getNumRows());
     ProfileEvents::increment(ProfileEvents::QueryCacheWrittenBytes, chunk.bytes());
@@ -1001,8 +1276,29 @@ void QueryResultCacheWriter::finalizeWrite()
 }
 
 /// Creates a source processor which serves result chunks stored in the query result cache, and separate sources for optional totals/extremes.
-void QueryResultCacheReader::buildSourceFromChunks(SharedHeader header, Chunks && chunks, const std::optional<Chunk> & totals, const std::optional<Chunk> & extremes)
+void QueryResultCacheReader::buildSourceFromChunks(
+    SharedHeader header,
+    Chunks && chunks,
+    const std::optional<Chunk> & totals,
+    const std::optional<Chunk> & extremes,
+    ResultColumnOrigins origins,
+    const VectorWithMemoryTracking<size_t> & order)
 {
+    if (!order.empty())
+    {
+        if (order.size() != header->columns())
+        {
+            LOG_TRACE(logger, "The result columns of the cached query result do not match the SELECT list");
+            return; /// no source -> `hasCacheEntryForKey` is false, a miss
+        }
+        header = reorderColumns(*header, order, /*to_entry=*/ false);
+        for (auto & chunk : chunks)
+            reorderColumns(chunk, order, /*to_entry=*/ false);
+        if (!origins.empty())
+            origins = reorder(std::move(origins), order, /*to_entry=*/ false);
+    }
+    result_column_origins = std::move(origins);
+
     /// Some bookkeeping for profile events
     size_t total_rows = 0;
     size_t total_bytes = 0;
@@ -1022,6 +1318,8 @@ void QueryResultCacheReader::buildSourceFromChunks(SharedHeader header, Chunks &
     {
         Chunks chunks_totals;
         chunks_totals.emplace_back(totals->clone());
+        if (!order.empty())
+            reorderColumns(chunks_totals.back(), order, /*to_entry=*/ false);
         source_from_chunks_totals = std::make_unique<SourceFromChunks>(header, std::move(chunks_totals));
     }
 
@@ -1029,6 +1327,8 @@ void QueryResultCacheReader::buildSourceFromChunks(SharedHeader header, Chunks &
     {
         Chunks chunks_extremes;
         chunks_extremes.emplace_back(extremes->clone());
+        if (!order.empty())
+            reorderColumns(chunks_extremes.back(), order, /*to_entry=*/ false);
         source_from_chunks_extremes = std::make_unique<SourceFromChunks>(header, std::move(chunks_extremes));
     }
 }
@@ -1046,16 +1346,16 @@ QueryResultCacheReader::QueryResultCacheReader(
     std::chrono::time_point<std::chrono::system_clock> created_at_,
     std::chrono::time_point<std::chrono::system_clock> expires_at_,
     bool ignore_quota_,
-    size_t on_disk_read_bytes_)
+    size_t on_disk_read_bytes_,
+    const VectorWithMemoryTracking<size_t> & result_column_order_)
     : source(source_)
     , on_disk_read_bytes(on_disk_read_bytes_)
 {
-    buildSourceFromChunks(header, std::move(entry.chunks), entry.totals, entry.extremes);
+    buildSourceFromChunks(header, std::move(entry.chunks), entry.totals, entry.extremes, std::move(result_column_origins_), result_column_order_);
 
     created_at = created_at_;
     expires_at = expires_at_;
     ignore_quota = ignore_quota_;
-    result_column_origins = std::move(result_column_origins_);
 }
 
 QueryResultCacheReader::QueryResultCacheReader(Cache & cache_, const Cache::Key & key, const std::lock_guard<std::mutex> &)
@@ -1097,7 +1397,9 @@ QueryResultCacheReader::QueryResultCacheReader(Cache & cache_, const Cache::Key 
         for (const auto & chunk : entry_mapped->chunks)
             cloned_chunks.push_back(chunk.clone());
 
-        buildSourceFromChunks(entry_key.header, std::move(cloned_chunks), entry_mapped->totals, entry_mapped->extremes);
+        buildSourceFromChunks(
+            entry_key.header, std::move(cloned_chunks), entry_mapped->totals, entry_mapped->extremes, entry_key.result_column_origins,
+            key.result_column_order);
     }
     else
     {
@@ -1116,13 +1418,14 @@ QueryResultCacheReader::QueryResultCacheReader(Cache & cache_, const Cache::Key 
             decompressed_chunks.push_back(std::move(decompressed_chunk));
         }
 
-        buildSourceFromChunks(entry_key.header, std::move(decompressed_chunks), entry_mapped->totals, entry_mapped->extremes);
+        buildSourceFromChunks(
+            entry_key.header, std::move(decompressed_chunks), entry_mapped->totals, entry_mapped->extremes, entry_key.result_column_origins,
+            key.result_column_order);
     }
 
     created_at = entry_key.created_at;
     expires_at = entry_key.expires_at;
     ignore_quota = entry_key.ignore_quota;
-    result_column_origins = entry_key.result_column_origins;
 
     LOG_TRACE(logger, "Query result found for query {}", doubleQuoteString(key.query_string));
 }

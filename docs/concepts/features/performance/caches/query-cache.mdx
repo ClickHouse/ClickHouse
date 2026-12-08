@@ -99,6 +99,19 @@ their query. This means that caching is agnostic to upper/lowercase, for example
 make the matching more natural, all query-level settings related to the query cache and [output formatting](/reference/settings/formats))
 are removed from the AST.
 
+Since version 26.12, the order of the columns in the `SELECT` list does not matter either, if each of them is a column name or an
+expression with an alias. For example, `SELECT a, sum(b) AS s FROM t GROUP BY a` and `SELECT sum(b) AS s, a FROM t GROUP BY a` share
+one cache entry, and each query gets the columns in its own order. Positional arguments in `GROUP BY`, `ORDER BY` and `LIMIT BY` are
+taken into account. The order still matters for:
+
+- a `SELECT` list with an expression without an alias (e.g. `count()` instead of `count() AS c`), a subquery (also with an alias),
+  `*`, `COLUMNS(...)` or two differently written columns with the same name (e.g. `SELECT x, a + 1 AS x`),
+- queries that use `untuple`, `arrayJoin`, a SQL user-defined function or a lambda called by its alias,
+- queries with aliases that refer to each other in a cycle (e.g. `SELECT a + 1 AS b, b + 1 AS a FROM t`),
+- `UNION`, `INTERSECT` and `EXCEPT` queries,
+- queries with `ORDER BY ALL` or `GROUP BY ALL WITH ROLLUP`,
+- subquery caching.
+
 If the query was aborted due to an exception or user cancellation, no entry is written into the query cache.
 
 The size of the query cache in bytes, the maximum number of cache entries and the maximum size of individual cache entries (in bytes and in

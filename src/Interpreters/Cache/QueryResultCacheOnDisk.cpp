@@ -810,7 +810,8 @@ std::optional<QueryResultCacheReader> QueryResultCacheOnDisk::tryCreateReader(co
             std::chrono::system_clock::from_time_t(fixed_header->created_at),
             std::chrono::system_clock::from_time_t(fixed_header->expires_at),
             access.ignore_quota,
-            /* on_disk_read_bytes_ = */ fixed_header->total_size);
+            /* on_disk_read_bytes_ = */ fixed_header->total_size,
+            key.result_column_order);
     }
     catch (...)
     {
