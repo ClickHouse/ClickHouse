@@ -1026,6 +1026,45 @@ def test_insert(started_cluster):
     assert node.query(f"SELECT * FROM {CATALOG_NAME}.`{root_namespace}.{table_name}` ORDER BY ALL") == "\\N\tAAPL\t193.24\t193.31\t('bot')\n\\N\tPavel Ivanov (pudge1000-7) pereezhai v amsterdam\t193.24\t193.31\t('bot')\n"
 
 
+def test_insert_snapshot_interval(started_cluster):
+    node = started_cluster.instances["node1"]
+
+    test_ref = f"test_insert_snapshot_interval_{uuid.uuid4()}"
+    table_name = f"{test_ref}_table"
+    root_namespace = f"{test_ref}_namespace"
+    table_ref = f"{CATALOG_NAME}.`{root_namespace}.{table_name}`"
+    write_settings = {
+        "allow_insert_into_iceberg": 1,
+        "write_full_path_in_iceberg_metadata": 1,
+        "max_insert_threads": 1,
+        "max_threads": 1,
+        "max_block_size": 100,
+        "min_insert_block_size_rows": 100,
+        "min_insert_block_size_bytes": 0,
+    }
+
+    create_clickhouse_iceberg_database(started_cluster, node, CATALOG_NAME)
+    create_clickhouse_iceberg_table(started_cluster, node, root_namespace, table_name, "(x Int64)")
+
+    node.query(f"INSERT INTO {table_ref} SELECT number FROM numbers(1000)", settings=write_settings)
+    node.query(
+        f"INSERT INTO {table_ref} SELECT number + 1000 FROM numbers(1000)",
+        settings={**write_settings, "iceberg_insert_snapshot_interval_minutes": 0.0000002},
+    )
+
+    catalog = load_catalog_impl(started_cluster)
+    table = catalog.load_table(f"{root_namespace}.{table_name}")
+    snapshots = table.metadata.snapshots
+    assert len(snapshots) == 11
+    for parent, child in zip(snapshots, snapshots[1:]):
+        assert child.parent_snapshot_id == parent.snapshot_id
+    assert [int(s.summary["added-records"]) for s in snapshots] == [1000] + [100] * 10
+    assert table.metadata.current_snapshot_id == snapshots[-1].snapshot_id
+    assert len(table.scan().to_arrow()) == 2000
+
+    assert node.query(f"SELECT count(), sum(x) FROM {table_ref}") == f"2000\t{sum(range(2000))}\n"
+
+
 def test_plain_optimize_rejected_with_catalog(started_cluster):
     node = started_cluster.instances["node1"]
 
@@ -1120,6 +1159,122 @@ def test_optimize_manifest_with_catalog(started_cluster):
     # The metadata-only rewrite must not change the data.
     rows_after = node.query(f"SELECT symbol, bid, ask FROM {table_ref} ORDER BY ALL")
     assert rows_after == rows_before
+
+
+MERGE_MANIFESTS_SCHEMA = Schema(
+    NestedField(field_id=1, name="p", field_type=LongType(), required=False),
+    NestedField(field_id=2, name="v", field_type=LongType(), required=False),
+)
+MERGE_MANIFESTS_PARTITION_SPEC = PartitionSpec(
+    PartitionField(source_id=1, field_id=1000, transform=IdentityTransform(), name="p")
+)
+MERGE_MANIFESTS_SETTINGS = {
+    "allow_insert_into_iceberg": 1,
+    "write_full_path_in_iceberg_metadata": 1,
+    "iceberg_insert_merge_manifests": 1,
+    "iceberg_insert_manifest_min_count_to_merge": 3,
+}
+
+
+def create_merge_manifests_table(started_cluster, node, test_ref):
+    table_name = f"{test_ref}_table"
+    root_namespace = f"{test_ref}_namespace"
+    catalog = load_catalog_impl(started_cluster)
+    catalog.create_namespace(root_namespace)
+    catalog.create_table(
+        identifier=f"{root_namespace}.{table_name}",
+        schema=MERGE_MANIFESTS_SCHEMA,
+        location=f"s3://warehouse-rest/{table_name}",
+        partition_spec=MERGE_MANIFESTS_PARTITION_SPEC,
+    )
+    create_clickhouse_iceberg_database(started_cluster, node, CATALOG_NAME)
+    return catalog, f"{root_namespace}.{table_name}", f"{CATALOG_NAME}.`{root_namespace}.{table_name}`"
+
+
+def read_s3_avro(minio_client, path):
+    assert path.startswith("s3://"), path
+    bucket, key = path[len("s3://") :].split("/", 1)
+    return list(DataFileReader(io.BytesIO(_get_s3_object_bytes(minio_client, bucket, key)), DatumReader()))
+
+
+def catalog_current_manifest_list(started_cluster, catalog, identifier):
+    """The current snapshot id the catalog points to and the entries of its manifest list."""
+    table = catalog.load_table(identifier)
+    snapshot = table.current_snapshot()
+    return snapshot.snapshot_id, read_s3_avro(started_cluster.minio_client, snapshot.manifest_list)
+
+
+def test_insert_merge_manifests_with_catalog(started_cluster):
+    node = started_cluster.instances["node1"]
+    catalog, identifier, table_ref = create_merge_manifests_table(
+        started_cluster, node, f"test_insert_merge_manifests_{uuid.uuid4()}"
+    )
+
+    node.query(f"INSERT INTO {table_ref} VALUES (1, 1)", settings=MERGE_MANIFESTS_SETTINGS)
+    node.query(f"INSERT INTO {table_ref} VALUES (1, 2)", settings=MERGE_MANIFESTS_SETTINGS)
+    snapshot_before_merge, manifest_list = catalog_current_manifest_list(started_cluster, catalog, identifier)
+    assert len(manifest_list) == 2
+
+    # The third insert merges the two manifests of the partition into its own one and commits it through the catalog.
+    node.query(f"INSERT INTO {table_ref} VALUES (1, 3)", settings=MERGE_MANIFESTS_SETTINGS)
+    snapshot_after_merge, manifest_list = catalog_current_manifest_list(started_cluster, catalog, identifier)
+    assert snapshot_after_merge != snapshot_before_merge
+    assert len(manifest_list) == 1
+    merged = manifest_list[0]
+    assert (merged["added_files_count"], merged["existing_files_count"]) == (1, 2)
+
+    # The merged manifest is written with full paths, so other engines find the data files through the catalog.
+    entries = read_s3_avro(started_cluster.minio_client, merged["manifest_path"])
+    assert sorted(e["status"] for e in entries) == [0, 0, 1]
+    assert all(e["data_file"]["file_path"].startswith("s3://warehouse-rest/") for e in entries)
+
+    assert node.query(f"SELECT v FROM {table_ref} ORDER BY v") == "1\n2\n3\n"
+    # The snapshot before the merge still reads its own manifests.
+    assert (
+        node.query(
+            f"SELECT v FROM {table_ref} ORDER BY v",
+            settings={"iceberg_snapshot_id": snapshot_before_merge},
+        )
+        == "1\n2\n"
+    )
+
+
+def test_insert_merge_manifests_catalog_commit_conflict(started_cluster):
+    # An insert that merged the manifests of a stale parent is refused by the catalog and plans the merge again.
+    node = started_cluster.instances["node1"]
+    catalog, identifier, table_ref = create_merge_manifests_table(
+        started_cluster, node, f"test_merge_manifests_conflict_{uuid.uuid4()}"
+    )
+
+    node.query(f"INSERT INTO {table_ref} VALUES (1, 1)", settings=MERGE_MANIFESTS_SETTINGS)
+    node.query(f"INSERT INTO {table_ref} VALUES (1, 2)", settings=MERGE_MANIFESTS_SETTINGS)
+
+    failpoint = "iceberg_writes_pause_before_commit"
+    node.query(f"SYSTEM ENABLE FAILPOINT {failpoint}")
+    executor = ThreadPoolExecutor(max_workers=1)
+    try:
+        paused_insert = executor.submit(
+            node.query, f"INSERT INTO {table_ref} VALUES (1, 3)", settings=MERGE_MANIFESTS_SETTINGS, timeout=120
+        )
+        node.query(f"SYSTEM WAIT FAILPOINT {failpoint} PAUSE", timeout=60)
+        node.query(
+            f"INSERT INTO {table_ref} VALUES (1, 4)",
+            settings={"allow_insert_into_iceberg": 1, "write_full_path_in_iceberg_metadata": 1},
+        )
+        node.query(f"SYSTEM DISABLE FAILPOINT {failpoint}")
+        paused_insert.result(timeout=120)
+    finally:
+        node.query(f"SYSTEM DISABLE FAILPOINT {failpoint}")
+        executor.shutdown(wait=True)
+
+    # The retry merged the manifest of the winning insert too, and every manifest it references exists.
+    _, manifest_list = catalog_current_manifest_list(started_cluster, catalog, identifier)
+    assert len(manifest_list) == 1
+    assert (manifest_list[0]["added_files_count"], manifest_list[0]["existing_files_count"]) == (1, 3)
+    assert len(read_s3_avro(started_cluster.minio_client, manifest_list[0]["manifest_path"])) == 4
+
+    node.query("SYSTEM DROP ICEBERG METADATA CACHE")
+    assert node.query(f"SELECT v FROM {table_ref} ORDER BY v") == "1\n2\n3\n4\n"
 
 
 def test_remove_orphan_files_with_catalog(started_cluster):
@@ -2166,6 +2321,45 @@ def test_cluster_mutations(started_cluster):
             )
             == "d\nz\n"
         )
+
+
+def test_cluster_truncate(started_cluster):
+    node1 = started_cluster.instances["node1"]
+    node2 = started_cluster.instances["node2"]
+
+    test_ref = f"test_cluster_truncate_{uuid.uuid4()}"
+    table_name = f"{test_ref}_table"
+    root_namespace = f"{test_ref}_namespace"
+    table_ref = f"{CATALOG_NAME}.`{root_namespace}.{table_name}`"
+
+    create_clickhouse_iceberg_database(started_cluster, node1, CATALOG_NAME)
+    create_clickhouse_iceberg_database(started_cluster, node2, CATALOG_NAME)
+    create_clickhouse_iceberg_table(
+        started_cluster, node1, root_namespace, table_name, "(x String)"
+    )
+
+    parallel_replicas_settings = {
+        "parallel_replicas_for_cluster_engines": 1,
+        "enable_parallel_replicas": 2,
+        "cluster_for_parallel_replicas": "cluster_simple",
+    }
+    settings = {
+        "allow_insert_into_iceberg": 1,
+        **parallel_replicas_settings,
+    }
+
+    node1.query(f"INSERT INTO {table_ref} VALUES ('a'), ('b')", settings=settings)
+    node1.query(f"TRUNCATE TABLE {table_ref}", settings=settings)
+
+    for replica in [node1, node2]:
+        for read_settings in [None, parallel_replicas_settings]:
+            assert (
+                replica.query(f"SELECT count() FROM {table_ref}", settings=read_settings)
+                == "0\n"
+            )
+
+    node1.query(f"INSERT INTO {table_ref} VALUES ('c')", settings=settings)
+    assert node2.query(f"SELECT x FROM {table_ref}") == "c\n"
 
 
 def test_used_storages_in_query_log(started_cluster):
@@ -4123,7 +4317,8 @@ def test_alter_database_settings_not_supported(started_cluster):
         f"""
         ATTACH DATABASE {glue_db_name} ENGINE = DataLakeCatalog('http://fake-glue:1')
         SETTINGS catalog_type = 'glue', region = 'us-east-1', storage_endpoint = 'http://fake-glue:1/x'
-        """
+        """,
+        settings={"allow_database_glue_catalog": 1},
     )
     error = node.query_and_get_error(
         f"ALTER DATABASE {glue_db_name} MODIFY SETTING region = 'eu-west-1'"
@@ -4143,7 +4338,8 @@ def test_alter_database_settings_rest_auth_header(started_cluster):
         f"""
         ATTACH DATABASE {db_name} ENGINE = DataLakeCatalog('http://fake-rest:1/api')
         SETTINGS catalog_type = 'rest', warehouse = 'wh', auth_header = '{old_header}'
-        """
+        """,
+        settings={"allow_database_iceberg": 1},
     )
 
     node.query(
@@ -4182,7 +4378,8 @@ def test_alter_database_settings_onelake_persistence(started_cluster):
         f"""
         ATTACH DATABASE {db_name} ENGINE = DataLakeCatalog('http://fake-onelake:1/api')
         SETTINGS catalog_type = 'onelake', warehouse = 'wh', onelake_tenant_id = 'tenant-0', onelake_tenant_id = 'tenant-1', onelake_bearer_token = '{old_token}'
-        """
+        """,
+        settings={"allow_database_iceberg": 1},
     )
 
     node.query(
@@ -4287,7 +4484,8 @@ def test_alter_database_settings_onelake_refresh_token(started_cluster):
         f"""
         ATTACH DATABASE {db_name} ENGINE = DataLakeCatalog('http://fake-onelake:1/api')
         SETTINGS catalog_type = 'onelake', warehouse = 'wh', onelake_tenant_id = 'tenant-1', onelake_client_id = 'client-1', onelake_refresh_token = '{old_token}'
-        """
+        """,
+        settings={"allow_database_iceberg": 1},
     )
 
     node.query(
