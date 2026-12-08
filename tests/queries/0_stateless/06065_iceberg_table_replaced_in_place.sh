@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest
+# Tags: no-fasttest, no-parallel
 # Tag no-fasttest: Iceberg needs Avro for its metadata
+# Tag no-parallel: `SYSTEM DROP ICEBERG METADATA CACHE` clears a server-wide cache
 
 # An external writer drops an Iceberg table and recreates it at the same storage root. The new table has a new
 # `table-uuid` and restarts the numbering of its metadata files, so a reused `IcebergMetadata` object must not keep
