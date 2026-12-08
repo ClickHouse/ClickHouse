@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Columns/ColumnsCommon.h>
 #include <Columns/IColumn.h>
 #include <Interpreters/HashJoin/AddedColumns.h>
 #include <Interpreters/HashJoin/BuildSlots.h>
@@ -571,6 +572,13 @@ private:
         if constexpr (PreparedKeyGetter<KeyGetter>)
             if (saved_keys.prebuilt_keys.empty())
                 key_getter.prepareSelectedRows(selector, skip);
+        /// A `Nullable` key or an `ON` filter gives skip bytes even when they skip no row.
+        if (skip && selector.isContinuousRange())
+        {
+            const auto [first, last] = selector.getRange();
+            if (memoryIsZero(skip, first, last))
+                skip = nullptr;
+        }
 
         /// The hashes of a chunk of rows go into the sketch after the chunk, so that the register updates do not each wait
         /// for a hash and can overlap.
