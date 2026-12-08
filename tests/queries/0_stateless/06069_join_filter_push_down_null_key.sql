@@ -1,0 +1,66 @@
+-- A WHERE conjunct on a JOIN key is also pushed down to the other table with that table's key in its place, where it
+-- also runs on rows that cannot match, such as a NULL key. Every result below is the one with query_plan_filter_push_down = 0.
+
+DROP TABLE IF EXISTS t_lhs;
+DROP TABLE IF EXISTS t_rhs;
+DROP TABLE IF EXISTS t_lhs1;
+DROP TABLE IF EXISTS t_rhs1;
+DROP TABLE IF EXISTS t1_138816;
+DROP TABLE IF EXISTS t2_138816;
+
+CREATE TABLE t_lhs (k Nullable(UInt64)) ENGINE = MergeTree ORDER BY tuple();
+CREATE TABLE t_rhs (k Nullable(UInt64)) ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO t_lhs VALUES (1), (6), (7);
+INSERT INTO t_rhs VALUES (1), (6), (NULL);
+
+SELECT count() FROM t_lhs AS a INNER JOIN t_rhs AS b ON a.k = b.k WHERE CAST(a.k, 'UInt64') > 5;
+SELECT count() FROM t_lhs AS a LEFT JOIN t_rhs AS b ON a.k = b.k WHERE CAST(a.k, 'UInt64') > 5;
+SELECT count() FROM t_lhs AS a INNER JOIN t_rhs AS b ON a.k <=> b.k WHERE CAST(a.k, 'UInt64') > 5;
+SELECT count() FROM t_lhs AS a INNER JOIN t_rhs AS b ON a.k = b.k WHERE accurateCast(toString(a.k), 'UInt64') > 5;
+
+-- A function that cannot throw turns the NULL key into 0, and the division over it would throw.
+CREATE TABLE t_lhs1 (k Nullable(UInt64)) ENGINE = MergeTree ORDER BY tuple();
+CREATE TABLE t_rhs1 (k Nullable(UInt64)) ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO t_lhs1 VALUES (1);
+INSERT INTO t_rhs1 VALUES (1), (NULL);
+
+SELECT count() FROM t_lhs1 AS a INNER JOIN t_rhs1 AS b ON a.k = b.k WHERE intDiv(1, a.k <=> toNullable(toUInt64(1))) > 0;
+-- `if` has a Nullable result type but maps the NULL key to 0.
+SELECT count() FROM t_lhs1 AS a INNER JOIN t_rhs1 AS b ON a.k = b.k WHERE intDiv(1, if(a.k > 0, toNullable(1), toNullable(0))) > 0;
+
+-- `IN` passes the NULL through, so it is still pushed down to both tables.
+SELECT countIf(explain ILIKE '%filter column: k IN (1, 2, 3)%') FROM (EXPLAIN actions = 1
+    SELECT count() FROM t_lhs1 AS a INNER JOIN t_rhs1 AS b ON a.k = b.k WHERE a.k IN (1, 2, 3)
+    SETTINGS query_plan_join_swap_table = 'false', enable_join_runtime_filters = 0);
+-- A comparison is NULL on a NULL key, so it is still pushed down to both tables.
+SELECT countIf(explain ILIKE '%filter column: k > 5%') FROM (EXPLAIN actions = 1
+    SELECT count() FROM t_lhs AS a INNER JOIN t_rhs AS b ON a.k = b.k WHERE a.k > 5
+    SETTINGS query_plan_join_swap_table = 'false', enable_join_runtime_filters = 0);
+-- The CAST stays on its own table only.
+SELECT countIf(explain ILIKE '%filter column: CAST(k AS UInt64) > 5%') FROM (EXPLAIN actions = 1
+    SELECT count() FROM t_lhs AS a INNER JOIN t_rhs AS b ON a.k = b.k WHERE CAST(a.k, 'UInt64') > 5
+    SETTINGS query_plan_join_swap_table = 'false', enable_join_runtime_filters = 0);
+
+-- The reproducer from #138816.
+CREATE TABLE t1_138816 (c1 Nullable(UUID), c2 Nullable(Date32)) ENGINE = MergeTree ORDER BY tuple();
+CREATE TABLE t2_138816 (c1 Nullable(UUID), c2 Nullable(UUID), c4 Nullable(Date32)) ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO t1_138816 SELECT toUUID(concat('00000000-0000-0000-0001-', leftPad(toString(number % 20), 12, '0'))), toDate32('2010-01-01') + number FROM numbers(100);
+INSERT INTO t2_138816 SELECT toUUID(concat('00000000-0000-0000-0002-', leftPad(toString(number % 30), 12, '0'))), if(number % 3 = 0, NULL, toUUID(concat('00000000-0000-0000-0001-', leftPad(toString(number % 20), 12, '0')))), if(number % 2 = 0, NULL, toDate32('2010-01-01') + number) FROM numbers(100);
+
+SELECT a1, count()
+FROM
+(
+    SELECT CAST(t1.c1, 'UUID') AS a1, t2.c1 AS a2
+    FROM t1_138816 AS t1
+    LEFT JOIN t2_138816 AS t2 ON (t2.c2 = t1.c1) AND ((t2.c4 IS NULL) OR (t1.c2 <= t2.c4))
+)
+WHERE a2 IS NOT NULL AND a1 != toUUID('00000000-0000-0000-0000-000000000001')
+GROUP BY a1
+ORDER BY a1;
+
+DROP TABLE t_lhs;
+DROP TABLE t_rhs;
+DROP TABLE t_lhs1;
+DROP TABLE t_rhs1;
+DROP TABLE t1_138816;
+DROP TABLE t2_138816;

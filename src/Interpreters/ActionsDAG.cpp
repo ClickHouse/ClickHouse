@@ -4248,6 +4248,64 @@ ActionsDAG::ActionsForJOINFilterPushDown ActionsDAG::splitActionsForJOINFilterPu
         both_streams_push_down_conjunctions.allowed = std::move(both_streams_value_only_conjunctions);
     }
 
+    auto is_runtime_filter = [](const Node * conjunct)
+    { return anyReachableNode({conjunct}, [](const Node * node) { return node->is_runtime_filter_id; }); };
+
+    /// A copy also runs on the other side's rows that cannot match, among them the rows with a NULL key, so it is
+    /// not copied if a function in it that is executed on a value computed from such a NULL can throw.
+    enum class OnNullKey : uint8_t { None, Null, Other };
+    auto may_throw_on_null_key = [&](const Node * conjunct)
+    {
+        if (is_runtime_filter(conjunct))
+            return false;
+
+        std::unordered_map<const Node *, OnNullKey> values;
+        for (const auto * leaf : both_streams_allowed_nodes)
+        {
+            if (isNullableOrLowCardinalityNullable(leaf->result_type))
+                values.emplace(leaf, OnNullKey::Null);
+            else
+                values.emplace(leaf, canContainNull(*leaf->result_type) ? OnNullKey::Other : OnNullKey::None);
+        }
+
+        bool may_throw = false;
+        computeForNodes<OnNullKey>({conjunct}, values, [&](const Node * node)
+        {
+            if (node->type == ActionType::ALIAS)
+                return values.at(node->children.front());
+            if (node->type != ActionType::FUNCTION || node->column)
+                return OnNullKey::None;
+
+            bool reads_null = false;
+            bool reads_other = false;
+            DataTypesWithConstInfo arguments;
+            arguments.reserve(node->children.size());
+            for (const auto * child : node->children)
+            {
+                arguments.push_back({child->result_type, child->column != nullptr, child->column.get()});
+                reads_null |= values.at(child) == OnNullKey::Null;
+                reads_other |= values.at(child) == OnNullKey::Other;
+            }
+            if (!reads_null && !reads_other)
+                return OnNullKey::None;
+            if (!reads_other && node->function && node->function->isNullPropagating(node->result_type))
+                return OnNullKey::Null;
+            may_throw |= node->function_base->canThrow(arguments);
+            return OnNullKey::Other;
+        });
+        return may_throw;
+    };
+
+    NodeRawConstPtrs both_streams_null_safe_conjunctions;
+    for (const auto * conjunct : both_streams_push_down_conjunctions.allowed)
+    {
+        if (may_throw_on_null_key(conjunct))
+            both_streams_push_down_conjunctions.rejected.push_back(conjunct);
+        else
+            both_streams_null_safe_conjunctions.push_back(conjunct);
+    }
+    both_streams_push_down_conjunctions.allowed = std::move(both_streams_null_safe_conjunctions);
+
     /// getConjunctionNodes() classifies a conjunct as pushable to a side when all of its inputs are
     /// allowed inputs of that side. A conjunct with no inputs (a pure constant such as a literal `1`
     /// or a folded `NULL`) satisfies this trivially, so it is classified as pushable to EVERY side,
@@ -4294,9 +4352,6 @@ ActionsDAG::ActionsForJOINFilterPushDown ActionsDAG::splitActionsForJOINFilterPu
 
     /// Two copies of a runtime filter may pass different rows, and a match removed from the side an OUTER or ANTI
     /// join only matches against makes that join emit a row it would not, so no equivalent copy is pushed there.
-    auto is_runtime_filter = [](const Node * conjunct)
-    { return anyReachableNode({conjunct}, [](const Node * node) { return node->is_runtime_filter_id; }); };
-
     auto collect_side_conjunctions_in_written_order = [&](const NodeRawConstPtrs & side_allowed_conjunctions, bool keep_runtime_filters_out)
     {
         std::unordered_set<const Node *> remaining(side_allowed_conjunctions.begin(), side_allowed_conjunctions.end());
