@@ -160,6 +160,13 @@ struct ProjectionDescription
     /// Only the query AST is used to compute the output block.
     Block calculateByQuery(const Block & block, UInt64 starting_offset, ContextPtr context, const IColumnPermutation * perm_ptr = nullptr) const;
 
+    /// Inserts into `to` the column `name` that a projection requires, taken from `block` of columns of the table
+    /// described by `columns`. A subcolumn (`j.a`) is taken from the storage column that `columns` resolves it to,
+    /// when the block has it: a block of a mutation can also hold a `j.a` read from the source part with the old
+    /// value, and a lookup by name alone can pick another column (the `JSON` path `b.x` of `a` for `a.b.x` of `a.b`).
+    /// Otherwise the column is taken by its exact name, if the block has it.
+    static void insertRequiredColumn(Block & to, const Block & block, const String & name, const ColumnsDescription & columns);
+
     [[nodiscard]] String getDirectoryName() const { return name + ".proj"; }
 };
 
