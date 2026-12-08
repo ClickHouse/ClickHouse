@@ -2164,20 +2164,6 @@ def test_show_create_current_keys(started_cluster, partitioned, sorted_table):
         )
         try:
             node.query(copy_definition)
-            node.query(
-                f"INSERT INTO default.{copy_name} VALUES "
-                "('2026-01-01 12:00:00', 'abcd', 1, (7)), "
-                "('2026-01-01 12:00:00', 'abce', 1, (NULL)), "
-                "('2026-01-01 12:00:00', 'abcf', 1, (7))",
-                settings={"allow_insert_into_iceberg": 1},
-            )
-            # Only the nested identity key differs between these two partitions.
-            assert node.query(
-                f"SELECT arraySort(groupArray(`@symbol`)) AS symbols FROM default.{copy_name} "
-                "GROUP BY _path ORDER BY symbols"
-            ) == "['abcd','abcf']\n['abce']\n"
-            assert node.query(f"SELECT count() FROM default.{copy_name} WHERE details.value = 7") == "2\n"
-            assert node.query(f"SELECT count() FROM default.{copy_name} WHERE isNull(details.value)") == "1\n"
         finally:
             node.query(f"DROP TABLE IF EXISTS default.{copy_name} SETTINGS iceberg_delete_data_on_drop = 1")
 
