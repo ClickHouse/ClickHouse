@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Columns/ColumnArray.h>
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnVector.h>
@@ -16,6 +17,8 @@
 #include <Functions/castTypeToEither.h>
 #include <Functions/IFunction.h>
 #include <Functions/FunctionFactory.h>
+
+#include <span>
 
 namespace DB
 {
@@ -70,14 +73,14 @@ private:
         bool is_const = false;
     };
 
-    String getName() const override { return name; }
-    size_t getNumberOfArguments() const override { return 0; }
-    bool isVariadic() const override { return true; }
-    bool useDefaultImplementationForConstants() const override { return true; }
-    bool useDefaultImplementationForNulls() const override { return legacy_null_behavior; }
-    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
+    [[nodiscard]] String getName() const override { return name; }
+    [[nodiscard]] size_t getNumberOfArguments() const override { return 0; }
+    [[nodiscard]] bool isVariadic() const override { return true; }
+    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
+    [[nodiscard]] bool useDefaultImplementationForNulls() const override { return legacy_null_behavior; }
+    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
 
-    DataTypePtr getReturnTypeImpl(const DataTypes & types) const override
+    [[nodiscard]] DataTypePtr getReturnTypeImpl(const DataTypes & types) const override
     {
         if (types.empty())
             throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH, "Function {} cannot be called without arguments", getName());
@@ -85,7 +88,7 @@ private:
         return getLeastSupertype(types);
     }
 
-    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
     {
         if (arguments.size() == 1)
             return arguments[0].column;
@@ -120,6 +123,9 @@ private:
         }
 
         if (ColumnPtr res = executeNumeric(converted_columns, result_type, input_rows_count))
+            return res;
+
+        if (ColumnPtr res = executeWithOneNonConstColumn(converted_columns, result_type, input_rows_count))
             return res;
 
         auto result_column = result_type->createColumn();
@@ -186,6 +192,121 @@ private:
             result_column->insertFrom(*converted_columns[best_arg].column, best_row);
         }
 
+        return result_column;
+    }
+
+    /// One non-constant argument and constant ones. Does the same comparisons as the per-row loop, without a virtual call
+    /// per row: the column is compared with a constant only in the rows where it is still the best argument, and two
+    /// constants are compared once instead of in each row.
+    static ColumnPtr executeWithOneNonConstColumn(
+        const VectorWithMemoryTracking<ConvertedColumn> & columns, const DataTypePtr & result_type, size_t input_rows_count)
+    {
+        static constexpr int direction = kind == LeastGreatest::Least ? 1 : -1;
+
+        std::optional<size_t> non_const_arg;
+        VectorWithMemoryTracking<size_t> const_args;
+        for (size_t arg = 0; arg < columns.size(); ++arg)
+        {
+            if (columns[arg].is_const)
+                const_args.push_back(arg);
+            else if (non_const_arg)
+                return nullptr;
+            else
+                non_const_arg = arg;
+        }
+
+        if (!non_const_arg)
+            return nullptr;
+
+        const ColumnPtr & column = columns[*non_const_arg].column;
+
+        /// Returns the first of the best constants among `args`.
+        auto best_const_of = [&](std::span<const size_t> args)
+        {
+            size_t best = args.front();
+            for (size_t arg : args.subspan(1))
+            {
+                if (columns[arg].column->compareAt(0, 0, *columns[best].column, direction) * direction < 0)
+                    best = arg;
+            }
+            return best;
+        };
+
+        /// The constants the column is compared with, in order: the best of those before it, then those after it.
+        const size_t num_consts_before = std::ranges::count_if(const_args, [&](size_t arg) { return arg < *non_const_arg; });
+        if (num_consts_before > 1)
+        {
+            const_args[num_consts_before - 1] = best_const_of(std::span(const_args).first(num_consts_before));
+            const_args.erase(const_args.begin(), const_args.begin() + num_consts_before - 1);
+        }
+
+        /// The rows where the column is the best of the arguments compared so far.
+        IColumn::Filter take_column(input_rows_count, 1);
+        PaddedPODArray<Int8> compare_results(input_rows_count);
+        PaddedPODArray<UInt64> rows_to_compare;
+
+        /// The position in `const_args` of the first constant that is better than the column in some row.
+        std::optional<size_t> first_better;
+
+        /// The rows are compared with all constants chunk by chunk, so that they stay in the cache, as in the per-row loop.
+        static constexpr size_t rows_per_chunk = 256;
+        for (size_t chunk_begin = 0; chunk_begin < input_rows_count; chunk_begin += rows_per_chunk)
+        {
+            const size_t chunk_end = std::min(input_rows_count, chunk_begin + rows_per_chunk);
+            for (size_t i = 0; i < const_args.size(); ++i)
+            {
+                /// One more element, because each row is written before it is known whether it is kept.
+                rows_to_compare.resize(chunk_end - chunk_begin + 1);
+                size_t num_rows_to_compare = 0;
+                for (size_t row = chunk_begin; row < chunk_end; ++row)
+                {
+                    rows_to_compare[num_rows_to_compare] = row;
+                    num_rows_to_compare += take_column[row];
+                }
+                if (num_rows_to_compare == 0)
+                    break;
+                rows_to_compare.resize(num_rows_to_compare);
+                column->compareColumn(*columns[const_args[i]].column, 0, &rows_to_compare, compare_results, direction, direction);
+
+                /// The column stays the best if it is better, or equal and before the constant.
+                const Int8 max_result_to_keep = *non_const_arg < const_args[i] ? 0 : -1;
+                UInt8 column_lost = 0;
+                for (size_t row = chunk_begin; row < chunk_end; ++row)
+                {
+                    const UInt8 keep = take_column[row] & (compare_results[row] <= max_result_to_keep);
+                    column_lost |= take_column[row] & !keep;
+                    take_column[row] = keep;
+                }
+                if (column_lost && (!first_better || i < *first_better))
+                    first_better = i;
+            }
+        }
+
+        auto result_column = result_type->createColumn();
+
+        /// `Dynamic` and `JSON` choose the types and paths to keep from all rows of a source, including the rows not taken,
+        /// and `ColumnArray::insertFromEither` gathers the elements one by one. Such results are built row by row.
+        const bool has_dynamic_structure = result_column->hasDynamicStructure();
+        if (!first_better && !has_dynamic_structure)
+            return column;
+
+        /// Where the column is worse than a constant, the constants before that one are worse than the column.
+        const IColumn * best_const = first_better ? columns[best_const_of(std::span(const_args).subspan(*first_better))].column.get() : nullptr;
+
+        result_column->reserve(input_rows_count);
+        if (!has_dynamic_structure && !typeid_cast<const ColumnArray *>(result_column.get()))
+        {
+            result_column->insertFromEither(*column, false, *best_const, true, take_column);
+            return result_column;
+        }
+
+        for (size_t row = 0; row < input_rows_count; ++row)
+        {
+            if (take_column[row])
+                result_column->insertFrom(*column, row);
+            else
+                result_column->insertFrom(*best_const, 0);
+        }
         return result_column;
     }
 

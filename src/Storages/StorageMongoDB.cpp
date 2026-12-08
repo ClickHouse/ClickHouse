@@ -10,7 +10,6 @@
 #include <Analyzer/SortNode.h>
 #include <Analyzer/TableFunctionNode.h>
 #include <Analyzer/TableNode.h>
-#include <Common/BSONCXXHelper.h>
 #include <Common/ErrorCodes.h>
 #include <Common/Exception.h>
 #include <Common/logger_useful.h>
@@ -41,72 +40,22 @@
 #include <Storages/StorageMongoDB.h>
 #include <Storages/checkAndGetLiteralArgument.h>
 
-#include <bsoncxx/json.hpp>
-#include <mongocxx/exception/logic_error.hpp>
-
 #include <boost/algorithm/string/classification.hpp>
 #include <boost/algorithm/string/split.hpp>
+
+#include <base/arithmeticOverflow.h>
+#include <base/unaligned.h>
 
 #include <algorithm>
 #include <cmath>
 #include <limits>
 #include <map>
 #include <memory>
-
-using bsoncxx::builder::basic::document;
-using bsoncxx::builder::basic::make_document;
-using bsoncxx::builder::basic::make_array;
-using bsoncxx::builder::basic::kvp;
-using bsoncxx::to_json;
+#include <type_traits>
+#include <variant>
 
 namespace DB
 {
-
-MongoDBInstanceHolder & MongoDBInstanceHolder::instance()
-{
-    static MongoDBInstanceHolder instance;
-    return instance;
-}
-
-namespace
-{
-
-std::pair<LogsLevel, Poco::Message::Priority> toServerLogLevel(mongocxx::log_level level)
-{
-    switch (level)
-    {
-        case mongocxx::log_level::k_error:
-        case mongocxx::log_level::k_critical:
-            return {LogsLevel::error, Poco::Message::PRIO_ERROR};
-        case mongocxx::log_level::k_warning:
-            return {LogsLevel::warning, Poco::Message::PRIO_WARNING};
-        case mongocxx::log_level::k_message:
-        case mongocxx::log_level::k_info:
-            return {LogsLevel::information, Poco::Message::PRIO_INFORMATION};
-        case mongocxx::log_level::k_debug:
-            return {LogsLevel::debug, Poco::Message::PRIO_DEBUG};
-        case mongocxx::log_level::k_trace:
-            return {LogsLevel::trace, Poco::Message::PRIO_TRACE};
-    }
-}
-
-}
-
-void MongoDBLogger::operator()(
-    mongocxx::log_level level, bsoncxx::v1::stdx::string_view domain, bsoncxx::v1::stdx::string_view message) noexcept
-{
-    try
-    {
-        const auto [logs_level, priority] = toServerLogLevel(level);
-        LOG_IMPL(
-            log, logs_level, priority, "{}: {}",
-            std::string_view(domain.data(), domain.size()), std::string_view(message.data(), message.size()));
-    }
-    catch (...)
-    {
-        tryLogCurrentException(log);
-    }
-}
 
 namespace ErrorCodes
 {
@@ -114,6 +63,7 @@ namespace ErrorCodes
     extern const int BAD_ARGUMENTS;
     extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
     extern const int NOT_IMPLEMENTED;
+    extern const int TYPE_MISMATCH;
 }
 
 namespace Setting
@@ -125,16 +75,22 @@ static constexpr const char * MONGODB_RESERVED_CHARS = "!?#/'\",;:$&()[]*+=@";
 
 void MongoDBConfiguration::checkHosts(const ContextPtr & context) const
 {
-    // Because domain records will be resolved inside the driver, we can't check resolved IPs for our restrictions.
-    for (const auto & host : uri->hosts())
-        context->getRemoteHostFilter().checkHostAndPort(host.name, toString(host.port));
+    /// The members of a replica set that are discovered later are checked by the client before it connects to them.
+    for (const auto & host : uri->hosts)
+    {
+        /// A host name with '@' is the rest of a password with unescaped characters. The client refuses
+        /// to use such a connection string before it resolves or contacts anything (see `MongoDB::Client::connect`),
+        /// so there is nothing to allow here, and the filter must not get the name: it puts it into its message.
+        if (host.host.contains('@'))
+            continue;
+
+        context->getRemoteHostFilter().checkHostAndPort(host.host, toString(host.port));
+    }
 }
 
 void MongoDBConfiguration::checkCollection() const
 {
-    /// The C driver builds the namespace as "<db>.<collection>" and asserts that the collection part is non-empty.
-    /// It treats the name as a NUL-terminated C string, so any embedded NUL truncates it and can produce an
-    /// effectively empty collection name, which aborts the process inside the driver.
+    /// The name is sent to the server as a zero-terminated string.
     if (collection.empty() || collection.contains('\0'))
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "MongoDB collection name must be non-empty and must not contain NUL characters");
 }
@@ -142,15 +98,16 @@ void MongoDBConfiguration::checkCollection() const
 namespace
 {
 
-void throwIfServerCredentials(const mongocxx::uri & uri, std::string_view remedy)
+void throwIfServerCredentials(const MongoDB::URI & uri, std::string_view remedy)
 {
     /// Only these take the credentials from the connection string; `MONGODB-OIDC`, `MONGODB-AWS`, `GSSAPI` and
-    /// `MONGODB-X509` use the server's. Without a mechanism the driver uses SCRAM or no authentication. Names are case-insensitive.
+    /// `MONGODB-X509` use the server's. Without a mechanism the client uses SCRAM or no authentication.
+    /// The connection string keeps the name of the mechanism in its canonical form.
     static constexpr std::string_view allowed_mechanisms[] = {"SCRAM-SHA-1", "SCRAM-SHA-256", "PLAIN"};
 
-    const String mechanism = uri.auth_mechanism();
+    const String & mechanism = uri.auth_mechanism;
     const bool is_allowed_mechanism = mechanism.empty()
-        || std::ranges::any_of(allowed_mechanisms, [&](std::string_view allowed) { return equalsCaseInsensitive(mechanism, allowed); });
+        || std::ranges::any_of(allowed_mechanisms, [&](std::string_view allowed) { return mechanism == allowed; });
 
     if (!is_allowed_mechanism)
         throw Exception(
@@ -160,8 +117,8 @@ void throwIfServerCredentials(const mongocxx::uri & uri, std::string_view remedy
             "in the connection string{}.",
             mechanism, remedy);
 
-    /// The driver stores the deprecated `sslClientCertificateKeyFile` under the canonical name, so this covers both.
-    if (uri.tls_certificate_key_file())
+    /// The deprecated `sslClientCertificateKeyFile` is kept under the canonical name, so this covers both.
+    if (!uri.tls_certificate_key_file.empty())
         throw Exception(
             ErrorCodes::ACCESS_DENIED,
             "MongoDB connection option `tlsCertificateKeyFile` is not allowed, because it makes the server present a "
@@ -238,11 +195,13 @@ Pipe StorageMongoDB::read(
         sample_block.insert({ column_data.type, column_data.name });
     }
 
-    auto options = mongocxx::options::find{};
+    MongoDB::FindOptions options;
+    BSON::Document mongo_query = buildMongoDBQuery(context, options, query_info, sample_block);
 
-    bsoncxx::document::view_or_value mongo_query = buildMongoDBQuery(context, options, query_info, sample_block);
-    return Pipe(std::make_shared<MongoDBSource>(*configuration.uri, configuration.collection, mongo_query,
-        std::move(options), std::make_shared<const Block>(std::move(sample_block)), max_block_size));
+    /// The remote host filter lives as long as the server, so the source can keep a pointer to it.
+    return Pipe(std::make_shared<MongoDBSource>(
+        configuration.uri, configuration.collection, std::move(mongo_query), std::move(options),
+        std::make_shared<const Block>(std::move(sample_block)), max_block_size, &context->getRemoteHostFilter()));
 }
 
 static String encodeString(const String & str)
@@ -258,7 +217,7 @@ MongoDBConfiguration StorageMongoDB::getConfigurationFromCollection(MutableNamed
     if (named_collection->has("uri"))
     {
         validateNamedCollection(*named_collection, {"uri", "collection"}, {"oid_columns"});
-        configuration.uri = std::make_unique<mongocxx::uri>(named_collection->get<String>("uri"));
+        configuration.uri = std::make_shared<MongoDB::URI>(named_collection->get<String>("uri"));
     }
     else
     {
@@ -272,10 +231,10 @@ MongoDBConfiguration StorageMongoDB::getConfigurationFromCollection(MutableNamed
             String escaped_password = encodeString(named_collection->get<String>("password"));
             auth_string = fmt::format("{}:{}@", escaped_user, escaped_password);
         }
-        configuration.uri = std::make_unique<mongocxx::uri>(fmt::format("mongodb://{}{}:{}/{}?{}",
+        configuration.uri = std::make_shared<MongoDB::URI>(fmt::format("mongodb://{}{}:{}/{}?{}",
                                                       auth_string,
                                                       named_collection->get<String>("host"),
-                                                      named_collection->get<String>("port"),
+                                                      named_collection->get<UInt64>("port"),
                                                       named_collection->get<String>("database"),
                                                       named_collection->getOrDefault<String>("options", "")));
     }
@@ -320,21 +279,21 @@ static MongoDBConfiguration getConfigurationImpl(const StorageID * table_id, AST
         auto parsed_host_port = parseAddress(host_port, 27017);
         try
         {
-            configuration.uri = std::make_unique<mongocxx::uri>(
+            configuration.uri = std::make_shared<MongoDB::URI>(
                 fmt::format("mongodb://{}{}:{}/{}?{}", auth_string, parsed_host_port.first, parsed_host_port.second, database_name, options));
         }
-        catch (const mongocxx::logic_error & e)
+        catch (const Exception & e)
         {
             auto pos = host_port.find('/');
-            if (!allow_excessive_path_in_host || pos == String::npos)
+            if (e.code() != ErrorCodes::BAD_ARGUMENTS || !allow_excessive_path_in_host || pos == String::npos)
                 throw;
 
-            LOG_WARNING(getLogger("StorageMongoDB"), "Failed to parse MongoDB connection string: '{}', trying to remove everything after slash from the hostname", e.what());
+            LOG_WARNING(getLogger("StorageMongoDB"), "Failed to parse MongoDB connection string: '{}', trying to remove everything after slash from the hostname", e.message());
 
             host_port = host_port.substr(0, pos);
             parsed_host_port = parseAddress(host_port, 27017);
 
-            configuration.uri = std::make_unique<mongocxx::uri>(
+            configuration.uri = std::make_shared<MongoDB::URI>(
                 fmt::format("mongodb://{}{}:{}/{}?{}", auth_string, parsed_host_port.first, parsed_host_port.second, database_name, options));
 
             context->addOrUpdateWarningMessage(
@@ -354,7 +313,7 @@ static MongoDBConfiguration getConfigurationImpl(const StorageID * table_id, AST
     else if (engine_args.size() == 2 || engine_args.size() == 3)
     {
         configuration.collection = checkAndGetLiteralArgument<String>(engine_args[1], "database");
-        configuration.uri =  std::make_unique<mongocxx::uri>(checkAndGetLiteralArgument<String>(engine_args[0], "host"));
+        configuration.uri = std::make_shared<MongoDB::URI>(checkAndGetLiteralArgument<String>(engine_args[0], "host"));
         if (engine_args.size() == 3)
             boost::split(configuration.oid_fields,
                 checkAndGetLiteralArgument<String>(engine_args[2], "oid_columns"), boost::is_any_of(","));
@@ -538,16 +497,16 @@ static std::optional<bool> boolMatches(bool value, const std::string & func_name
 
 /// The BSON bools that cannot satisfy a comparison of a `Bool` column. The reader takes any other BSON value too, and
 /// converts it in ways that a MongoDB comparison cannot express, so the filter keeps every other document.
-static bsoncxx::array::value unsatisfiableBools(const std::string & func_name, const Field & const_value, const DataTypePtr & const_type)
+static BSON::Document unsatisfiableBools(const std::string & func_name, const Field & const_value, const DataTypePtr & const_type)
 {
-    auto bools = bsoncxx::builder::basic::array{};
+    BSON::ArrayBuilder bools;
     for (bool value : {false, true})
     {
         auto matches = boolMatches(value, func_name, const_value, const_type);
         if (matches.has_value() && !*matches)
-            bools.append(value);
+            bools.addBool(value);
     }
-    return bools.extract();
+    return bools.build();
 }
 
 static bool isNumberColumn(const DataTypePtr & type)
@@ -557,45 +516,59 @@ static bool isNumberColumn(const DataTypePtr & type)
     return (which.isInteger() || which.isFloat32() || which.isFloat64()) && !isBool(nested_type);
 }
 
+using BSONNumber = std::variant<Int64, Float64>;
+
+template <typename Builder, typename... Name>
+static void appendNumberAsBSON(Builder & builder, const BSONNumber & number, Name &&... name)
+{
+    std::visit([&](auto value)
+    {
+        if constexpr (std::is_same_v<decltype(value), Int64>)
+            builder.addInt64(name..., value);
+        else
+            builder.addDouble(name..., value);
+    }, number);
+}
+
 /// `2^exponent` or `-2^exponent` as a BSON number. A power of two is an exact `Double`.
-static bsoncxx::types::bson_value::value powerOfTwo(int exponent, bool negative)
+static BSONNumber powerOfTwo(int exponent, bool negative)
 {
     if (exponent < 63)
     {
         Int64 value = Int64{1} << exponent;
-        return bsoncxx::types::b_int64{negative ? -value : value};
+        return negative ? -value : value;
     }
-    return bsoncxx::types::b_double{std::ldexp(negative ? -1.0 : 1.0, exponent)};
+    return std::ldexp(negative ? -1.0 : 1.0, exponent);
 }
 
 /// An integer as a BSON bound: an `Int64` if it holds it, otherwise a `Double` moved away from the bounded values.
-static bsoncxx::types::bson_value::value integerBound(Int128 value, bool is_upper)
+static BSONNumber integerBound(Int128 value, bool is_upper)
 {
     if (value >= std::numeric_limits<Int64>::min() && value <= std::numeric_limits<Int64>::max())
-        return bsoncxx::types::b_int64{static_cast<Int64>(value)};
+        return static_cast<Int64>(value);
     const auto rounded = static_cast<Float64>(value);
-    return bsoncxx::types::b_double{std::nextafter(rounded, is_upper ? std::numeric_limits<Float64>::infinity() : -std::numeric_limits<Float64>::infinity())};
+    return std::nextafter(rounded, is_upper ? std::numeric_limits<Float64>::infinity() : -std::numeric_limits<Float64>::infinity());
 }
 
 /// A number as an exact BSON number, or nothing if neither `Int64` nor `Double` holds it.
-static std::optional<bsoncxx::types::bson_value::value> exactNumber(const Field & value)
+static std::optional<BSONNumber> exactNumber(const Field & value)
 {
     switch (value.getType())
     {
         case Field::Types::Int64:
-            return bsoncxx::types::b_int64{value.safeGet<Int64>()};
+            return value.safeGet<Int64>();
         case Field::Types::UInt64:
         {
             const auto number = value.safeGet<UInt64>();
             if (number <= static_cast<UInt64>(std::numeric_limits<Int64>::max()))
-                return bsoncxx::types::b_int64{static_cast<Int64>(number)};
+                return static_cast<Int64>(number);
             const auto rounded = static_cast<Float64>(number);
             if (rounded < 0x1p64 && static_cast<UInt64>(rounded) == number)
-                return bsoncxx::types::b_double{rounded};
+                return rounded;
             return {};
         }
         case Field::Types::Float64:
-            return bsoncxx::types::b_double{value.safeGet<Float64>()};
+            return value.safeGet<Float64>();
         default:
             return {};
     }
@@ -607,11 +580,11 @@ static std::optional<bsoncxx::types::bson_value::value> exactNumber(const Field 
 struct NumberNeighbours
 {
     /// The greatest value of the type that is at most `c`, and the greatest one below `c`.
-    std::optional<bsoncxx::types::bson_value::value> at_most;
-    std::optional<bsoncxx::types::bson_value::value> below;
+    std::optional<BSONNumber> at_most;
+    std::optional<BSONNumber> below;
     /// The least value of the type that is at least `c`, and the least one above `c`.
-    std::optional<bsoncxx::types::bson_value::value> at_least;
-    std::optional<bsoncxx::types::bson_value::value> above;
+    std::optional<BSONNumber> at_least;
+    std::optional<BSONNumber> above;
 };
 
 template <typename FloatType>
@@ -635,8 +608,10 @@ static NumberNeighbours floatNeighbours(const Field & bound)
         nearest = static_cast<FloatType>(value);
     auto is_below = [&](FloatType number) { return accurateLess(Field(static_cast<Float64>(number)), bound); };
     auto is_above = [&](FloatType number) { return accurateLess(bound, Field(static_cast<Float64>(number))); };
-    auto as_bound = [](FloatType number) -> std::optional<bsoncxx::types::bson_value::value>
-    { return bsoncxx::types::b_double{static_cast<Float64>(number)}; };
+    auto as_bound = [](FloatType number) -> std::optional<BSONNumber>
+    {
+        return static_cast<Float64>(number);
+    };
 
     NumberNeighbours neighbours;
     const FloatType at_least = is_below(nearest) ? std::nextafter(nearest, infinity) : nearest;
@@ -674,10 +649,10 @@ static std::optional<NumberNeighbours> numberNeighbours(const Field & bound, con
         const Float64 ceil = std::ceil(value);
         constexpr auto infinity = std::numeric_limits<Float64>::infinity();
         const bool is_exact = std::abs(value) < 0x1p53;
-        neighbours.at_most = bsoncxx::types::b_double{floor};
-        neighbours.below = bsoncxx::types::b_double{is_exact ? ceil - 1 : std::nextafter(ceil, -infinity)};
-        neighbours.at_least = bsoncxx::types::b_double{ceil};
-        neighbours.above = bsoncxx::types::b_double{is_exact ? floor + 1 : std::nextafter(floor, infinity)};
+        neighbours.at_most = floor;
+        neighbours.below = is_exact ? ceil - 1 : std::nextafter(ceil, -infinity);
+        neighbours.at_least = ceil;
+        neighbours.above = is_exact ? floor + 1 : std::nextafter(floor, infinity);
         return neighbours;
     }
 
@@ -689,35 +664,35 @@ static std::optional<NumberNeighbours> numberNeighbours(const Field & bound, con
     return neighbours;
 }
 
-static bsoncxx::document::value numberRange(
+static BSON::Document numberRange(
     const std::string & column_name,
-    const std::optional<bsoncxx::types::bson_value::value> & greater_than,
-    const std::optional<bsoncxx::types::bson_value::value> & less_than)
+    const std::optional<BSONNumber> & greater_than,
+    const std::optional<BSONNumber> & less_than)
 {
-    auto condition = bsoncxx::builder::basic::document{};
+    BSON::DocumentBuilder condition;
     if (greater_than)
-        condition.append(kvp("$gt", greater_than->view()));
+        appendNumberAsBSON(condition, *greater_than, "$gt");
     if (less_than)
-        condition.append(kvp("$lt", less_than->view()));
+        appendNumberAsBSON(condition, *less_than, "$lt");
     if (!greater_than && !less_than)
-        condition.append(kvp("$type", "number"));
-    return make_document(kvp(column_name, condition.extract()));
+        condition.addString("$type", "number");
+    return BSON::DocumentBuilder().addDocument(column_name, condition.build()).build();
 }
 
 /// A filter on a numeric column. The reader casts a BSON number to the column's type, wrapping a number out of its range
 /// and truncating a `Double` for an integer type, reads a bool as 0 or 1, parses a string, and reads a missing field or a
 /// `null` as the default (`BSONElementAsNumber`). A MongoDB comparison sees the stored value, so the filter takes every
 /// document that the reader may convert to a matching value, and the `WHERE` decides them.
-static std::optional<bsoncxx::document::value> numberColumnFilter(
+static std::optional<BSON::Document> numberColumnFilter(
     const std::string & column_name, const std::string & func_name, const Field & const_value, const DataTypePtr & column_type)
 {
     const auto type = removeNullable(column_type);
-    auto filters = bsoncxx::builder::basic::array{};
+    BSON::ArrayBuilder filters;
 
     if (func_name == "$ne" || func_name == "$nin")
     {
         /// A number equal to an excluded value of the type is read as that value, and `$nin` keeps every other document.
-        auto excluded = bsoncxx::builder::basic::array{};
+        BSON::ArrayBuilder excluded;
         for (const auto & member : listMembers(const_value))
         {
             /// `NaN` differs from itself.
@@ -726,9 +701,11 @@ static std::optional<bsoncxx::document::value> numberColumnFilter(
             if (tryConvertFieldToTypeExact(member, *type, nullptr).isNull())
                 continue;
             if (auto value = exactNumber(member))
-                excluded.append(value->view());
+                appendNumberAsBSON(excluded, *value);
         }
-        return make_document(kvp(column_name, make_document(kvp("$nin", excluded.extract()))));
+        return BSON::DocumentBuilder()
+            .addDocument(column_name, BSON::DocumentBuilder().addArray("$nin", excluded.build()).build())
+            .build();
     }
 
     for (const auto & member : (func_name == "$in" ? listMembers(const_value) : Array{const_value}))
@@ -737,15 +714,15 @@ static std::optional<bsoncxx::document::value> numberColumnFilter(
         if (!neighbours)
             return {};
         if (func_name == "$eq" || func_name == "$in")
-            filters.append(numberRange(column_name, neighbours->below, neighbours->above));
+            filters.addDocument(numberRange(column_name, neighbours->below, neighbours->above));
         else if (func_name == "$lt")
-            filters.append(numberRange(column_name, {}, neighbours->at_least));
+            filters.addDocument(numberRange(column_name, {}, neighbours->at_least));
         else if (func_name == "$lte")
-            filters.append(numberRange(column_name, {}, neighbours->above));
+            filters.addDocument(numberRange(column_name, {}, neighbours->above));
         else if (func_name == "$gt")
-            filters.append(numberRange(column_name, neighbours->at_most, {}));
+            filters.addDocument(numberRange(column_name, neighbours->at_most, {}));
         else if (func_name == "$gte")
-            filters.append(numberRange(column_name, neighbours->below, {}));
+            filters.addDocument(numberRange(column_name, neighbours->below, {}));
         else
             return {};
     }
@@ -755,14 +732,18 @@ static std::optional<bsoncxx::document::value> numberColumnFilter(
         /// A number out of the type's range, or `NaN`, is not cast to a value that the comparison bounds.
         const int bits = static_cast<int>(type->getSizeOfValueInMemory() * 8);
         const bool is_signed = WhichDataType(type).isInt();
-        const auto min = is_signed ? powerOfTwo(bits - 1, /*negative=*/ true) : bsoncxx::types::bson_value::value{bsoncxx::types::b_int64{0}};
+        const auto min = is_signed ? powerOfTwo(bits - 1, /*negative=*/ true) : BSONNumber{Int64{0}};
         const auto max_after = powerOfTwo(is_signed ? bits - 1 : bits, /*negative=*/ false);
-        filters.append(make_document(kvp(column_name, make_document(kvp("$lt", min.view())))));
-        filters.append(make_document(kvp(column_name, make_document(kvp("$gte", max_after.view())))));
-        filters.append(make_document(kvp(column_name, bsoncxx::types::b_double{std::numeric_limits<Float64>::quiet_NaN()})));
+        BSON::DocumentBuilder below_min;
+        appendNumberAsBSON(below_min, min, "$lt");
+        filters.addDocument(BSON::DocumentBuilder().addDocument(column_name, below_min.build()).build());
+        BSON::DocumentBuilder above_max;
+        appendNumberAsBSON(above_max, max_after, "$gte");
+        filters.addDocument(BSON::DocumentBuilder().addDocument(column_name, above_max.build()).build());
+        filters.addDocument(BSON::DocumentBuilder().addDouble(column_name, std::numeric_limits<Float64>::quiet_NaN()).build());
     }
 
-    auto bools = bsoncxx::builder::basic::array{};
+    BSON::ArrayBuilder bools;
     bool default_matches = false;
     for (bool value : {false, true})
     {
@@ -770,21 +751,25 @@ static std::optional<bsoncxx::document::value> numberColumnFilter(
         auto matches = boolMatches(value, func_name, const_value, nullptr);
         if (matches.has_value() && !*matches)
             continue;
-        bools.append(value);
+        bools.addBool(value);
         /// A missing field or a `null` is read as 0, like `false`, unless the column is `Nullable`.
         default_matches |= !value && !column_type->isNullable();
     }
-    if (!bools.view().empty())
-        filters.append(make_document(kvp(column_name, make_document(kvp("$in", bools.extract())))));
+    if (!bools.empty())
+        filters.addDocument(BSON::DocumentBuilder()
+            .addDocument(column_name, BSON::DocumentBuilder().addArray("$in", bools.build()).build()).build());
     /// A string may be parsed to any value.
-    filters.append(make_document(kvp(column_name, make_document(kvp("$type", "string")))));
+    filters.addDocument(BSON::DocumentBuilder()
+        .addDocument(column_name, BSON::DocumentBuilder().addString("$type", "string").build()).build());
     if (default_matches)
     {
-        filters.append(make_document(kvp(column_name, make_document(kvp("$exists", false)))));
-        filters.append(make_document(kvp(column_name, make_document(kvp("$type", "null")))));
+        filters.addDocument(BSON::DocumentBuilder()
+            .addDocument(column_name, BSON::DocumentBuilder().addBool("$exists", false).build()).build());
+        filters.addDocument(BSON::DocumentBuilder()
+            .addDocument(column_name, BSON::DocumentBuilder().addString("$type", "null").build()).build());
     }
 
-    return make_document(kvp("$or", filters.extract()));
+    return BSON::DocumentBuilder().addArray("$or", filters.build()).build();
 }
 
 /// A filter on a `String` column. The reader writes every BSON value as text: a number, a bool, an `ObjectId`, a binary,
@@ -792,22 +777,19 @@ static std::optional<bsoncxx::document::value> numberColumnFilter(
 /// comparison with a string takes only strings and the arrays with a matching element, so the filter takes every document
 /// that the reader may write as a text matching all `comparisons`, and the `WHERE` decides them.
 /// Several comparisons are only the two bounds of a range, which stay in one member, so that MongoDB bounds an index scan by both.
-static bsoncxx::document::value stringColumnFilter(
+static BSON::Document stringColumnFilter(
     const std::string & column_name,
-    const std::vector<std::pair<std::string, bsoncxx::types::bson_value::value>> & comparisons,
+    const BSON::DocumentView & comparisons,
     const DataTypePtr & column_type)
 {
-    auto filters = bsoncxx::builder::basic::array{};
-    auto comparison = bsoncxx::builder::basic::document{};
-    for (const auto & [func_name, func_value] : comparisons)
-        comparison.append(kvp(func_name, func_value));
-    filters.append(make_document(kvp(column_name, comparison.extract())));
+    BSON::ArrayBuilder filters;
+    filters.addDocument(BSON::DocumentBuilder().addDocument(column_name, comparisons).build());
     /// Arrays are written as JSON starting with `[`. Avoid an unbounded index scan when that text cannot match.
-    auto array_may_match = [](const std::string & func_name, const bsoncxx::types::bson_value::view & value)
+    auto array_may_match = [](std::string_view func_name, const BSON::Element & value)
     {
-        if (value.type() != bsoncxx::type::k_string)
+        if (value.type() != BSONType::STRING)
             return false;
-        const auto bound = value.get_string().value;
+        const auto bound = value.getString();
         if (func_name == "$lt" || func_name == "$lte")
             return !bound.empty() && static_cast<unsigned char>(bound.front()) >= '[';
         if (func_name == "$gt" || func_name == "$gte")
@@ -816,8 +798,9 @@ static bsoncxx::document::value stringColumnFilter(
     };
     bool include_arrays = true;
     bool is_negative = false;
-    for (const auto & [func_name, func_value] : comparisons)
+    for (const auto & func_value : comparisons)
     {
+        const auto func_name = func_value.name();
         if (func_name == "$ne" || func_name == "$nin")
         {
             is_negative = true;
@@ -826,25 +809,139 @@ static bsoncxx::document::value stringColumnFilter(
         bool may_match = false;
         if (func_name == "$in")
         {
-            for (const auto & element : func_value.view().get_array().value)
-                may_match |= array_may_match(func_name, element.get_value());
+            for (const auto & element : func_value.getArray())
+                may_match |= array_may_match(func_name, element);
         }
         else
-            may_match = array_may_match(func_name, func_value.view());
+            may_match = array_may_match(func_name, func_value);
         include_arrays &= may_match;
     }
     if (include_arrays)
-        filters.append(make_document(kvp(column_name, make_document(kvp("$type", "array")))));
+        filters.addDocument(BSON::DocumentBuilder()
+            .addDocument(column_name, BSON::DocumentBuilder().addString("$type", "array").build()).build());
     if (!is_negative)
     {
-        filters.append(make_document(kvp(column_name, make_document(kvp("$type", make_array(
-            "objectId", "binData", "bool", "int", "long", "double", "decimal", "date", "timestamp", "object", "regex", "dbPointer",
-            "undefined"))))));
+        BSON::ArrayBuilder other_types;
+        for (const auto * type : {"objectId", "binData", "bool", "int", "long", "double", "decimal", "date", "timestamp",
+            "object", "regex", "dbPointer", "undefined"})
+            other_types.addString(type);
+        filters.addDocument(BSON::DocumentBuilder()
+            .addDocument(column_name, BSON::DocumentBuilder().addArray("$type", other_types.build()).build()).build());
         /// `null` also matches a missing field.
         if (!column_type->isNullable())
-            filters.append(make_document(kvp(column_name, bsoncxx::types::b_null{})));
+            filters.addDocument(BSON::DocumentBuilder().addNull(column_name).build());
     }
-    return make_document(kvp("$or", filters.extract()));
+    return BSON::DocumentBuilder().addArray("$or", filters.build()).build();
+}
+
+/// Appends a constant of the query as an element of a document (with the name) or of an array (without it).
+template <typename Builder, typename... Name>
+static void appendFieldAsBSON(Builder & builder, const Field & field, const DataTypePtr & nullable_type, bool is_oid, Name &&... name)
+{
+    if (field.isNull())
+    {
+        builder.addNull(name...);
+        return;
+    }
+
+    const auto type = removeNullable(nullable_type);
+    switch (type->getTypeId())
+    {
+        case TypeIndex::Nothing:
+            builder.addNull(name...);
+            break;
+        case TypeIndex::String:
+            if (is_oid)
+                builder.addObjectId(name..., BSON::ObjectId::parse(field.safeGet<String>()));
+            else
+                builder.addString(name..., field.safeGet<String>());
+            break;
+        case TypeIndex::UInt8:
+            if (isBool(type))
+                builder.addBool(name..., field.safeGet<UInt8>() != 0);
+            else
+                builder.addInt32(name..., static_cast<Int32>(field.safeGet<UInt8>()));
+            break;
+        case TypeIndex::UInt16:
+            builder.addInt32(name..., static_cast<Int32>(field.safeGet<UInt16>()));
+            break;
+        case TypeIndex::UInt32:
+            builder.addInt64(name..., static_cast<Int64>(field.safeGet<UInt32>()));
+            break;
+        case TypeIndex::UInt64:
+            builder.addDouble(name..., static_cast<Float64>(field.safeGet<UInt64>()));
+            break;
+        case TypeIndex::Int8:
+            builder.addInt32(name..., static_cast<Int32>(field.safeGet<Int8>()));
+            break;
+        case TypeIndex::Int16:
+            builder.addInt32(name..., static_cast<Int32>(field.safeGet<Int16>()));
+            break;
+        case TypeIndex::Int32:
+            builder.addInt32(name..., static_cast<Int32>(field.safeGet<Int32>()));
+            break;
+        case TypeIndex::Int64:
+            builder.addInt64(name..., field.safeGet<Int64>());
+            break;
+        case TypeIndex::Float32:
+            builder.addDouble(name..., field.safeGet<Float32>());
+            break;
+        case TypeIndex::Float64:
+            builder.addDouble(name..., field.safeGet<Float64>());
+            break;
+        /// MongoDB keeps dates as milliseconds since the epoch.
+        case TypeIndex::Date:
+            builder.addDateTime(name..., static_cast<Int64>(field.safeGet<UInt16>()) * 86400 * 1000);
+            break;
+        case TypeIndex::Date32:
+            builder.addDateTime(name..., static_cast<Int64>(field.safeGet<Int32>()) * 86400 * 1000);
+            break;
+        case TypeIndex::DateTime:
+            builder.addDateTime(name..., static_cast<Int64>(field.safeGet<UInt32>()) * 1000);
+            break;
+        case TypeIndex::UUID:
+        {
+            /// The bytes in the order of the text representation.
+            const auto & uuid = field.safeGet<UUID>().toUnderType();
+            char bytes[16];
+            unalignedStoreBigEndian<UInt64>(bytes, uuid.items[0]);
+            unalignedStoreBigEndian<UInt64>(bytes + 8, uuid.items[1]);
+            builder.addBinary(name..., std::string_view(bytes, sizeof(bytes)), static_cast<UInt8>(BSONBinarySubtype::UUID));
+            break;
+        }
+        case TypeIndex::Tuple:
+        {
+            const auto * tuple_type = typeid_cast<const DataTypeTuple *>(type.get());
+            if (!tuple_type)
+                throw Exception(ErrorCodes::TYPE_MISMATCH, "Expected Tuple type, got {}.", type->getPrettyName());
+
+            const auto & elem_types = tuple_type->getElements();
+            const auto & tuple_value = field.safeGet<Tuple>();
+            if (elem_types.size() != tuple_value.size())
+                throw Exception(ErrorCodes::TYPE_MISMATCH, "Tuple size mismatch, expected {} elements, got {} in field.", elem_types.size(), tuple_value.size());
+
+            BSON::ArrayBuilder array;
+            for (size_t i = 0; i < elem_types.size(); ++i)
+                appendFieldAsBSON(array, tuple_value[i], elem_types[i], is_oid);
+            builder.addArray(name..., array.build());
+            break;
+        }
+        case TypeIndex::Array:
+        {
+            const auto * array_type = typeid_cast<const DataTypeArray *>(type.get());
+            if (!array_type)
+                throw Exception(ErrorCodes::TYPE_MISMATCH, "Expected Array type, got {}.", type->getPrettyName());
+
+            const auto & elem_type = array_type->getNestedType();
+            BSON::ArrayBuilder array;
+            for (const auto & elem : field.safeGet<Array>())
+                appendFieldAsBSON(array, elem, elem_type, is_oid);
+            builder.addArray(name..., array.build());
+            break;
+        }
+        default:
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Fields with type '{}' is not supported.", type->getPrettyName());
+    }
 }
 
 static const ColumnNode * getColumnNode(const QueryTreeNodePtr & node, const JoinNode * join_node, const StorageID & storage_id)
@@ -870,7 +967,7 @@ static const ColumnNode * getColumnNode(const QueryTreeNodePtr & node, const Joi
     return column;
 }
 
-std::optional<bsoncxx::document::value> StorageMongoDB::visitWhereConstant(
+std::optional<BSON::Document> StorageMongoDB::visitWhereConstant(
     const ContextPtr & context,
     const ConstantNode * const_node,
     const JoinNode * join_node,
@@ -884,7 +981,7 @@ std::optional<bsoncxx::document::value> StorageMongoDB::visitWhereConstant(
     return {};
 }
 
-std::optional<bsoncxx::document::value> StorageMongoDB::visitWhereFunctionArguments(
+std::optional<BSON::Document> StorageMongoDB::visitWhereFunctionArguments(
     const ColumnNode * column_node,
     const ConstantNode * const_node,
     const FunctionNode * func,
@@ -940,7 +1037,10 @@ std::optional<bsoncxx::document::value> StorageMongoDB::visitWhereFunctionArgume
     if (isBool(removeNullable(column_type)))
     {
         is_superset = true;
-        return make_document(kvp(column_node->getColumnName(), make_document(kvp("$nin", unsatisfiableBools(func_name, const_value, const_type)))));
+        return BSON::DocumentBuilder()
+            .addDocument(column_node->getColumnName(), BSON::DocumentBuilder()
+                .addArray("$nin", unsatisfiableBools(func_name, const_value, const_type)).build())
+            .build();
     }
 
     bool is_const_number = WhichDataType(const_type).isNumber() && !isBool(const_type);
@@ -1051,25 +1151,28 @@ std::optional<bsoncxx::document::value> StorageMongoDB::visitWhereFunctionArgume
         return filter;
     }
 
-    const bool is_oid = configuration.isOidColumn(column_node->getColumnName());
-    auto func_value = BSONCXXHelper::fieldAsBSONValue(const_value, const_type, is_oid);
-
-    if (func_name == "$in" && func_value.view().type() != bsoncxx::v_noabi::type::k_array)
+    /// A list that turned into a single value is compared with it.
+    const auto value_type_id = removeNullable(const_type)->getTypeId();
+    const bool is_array_value = !const_value.isNull() && (value_type_id == TypeIndex::Array || value_type_id == TypeIndex::Tuple);
+    if (func_name == "$in" && !is_array_value)
         func_name = "$eq";
-    if (func_name == "$nin" && func_value.view().type() != bsoncxx::v_noabi::type::k_array)
+    if (func_name == "$nin" && !is_array_value)
         func_name = "$ne";
 
+    BSON::DocumentBuilder condition;
+    appendFieldAsBSON(condition, const_value, const_type, configuration.isOidColumn(column_node->getColumnName()), func_name);
+    auto comparison = condition.build();
     /// An `ObjectId` column is compared as an `ObjectId`.
-    if (isString(removeNullable(column_node->getResultType())) && !is_oid)
+    if (isString(removeNullable(column_node->getResultType())) && !configuration.isOidColumn(column_node->getColumnName()))
     {
         is_superset = true;
-        return stringColumnFilter(column_node->getColumnName(), {{func_name, std::move(func_value)}}, column_node->getResultType());
+        return stringColumnFilter(column_node->getColumnName(), comparison, column_node->getResultType());
     }
 
-    return make_document(kvp(column_node->getColumnName(), make_document(kvp(func_name, std::move(func_value)))));
+    return BSON::DocumentBuilder().addDocument(column_node->getColumnName(), comparison).build();
 }
 
-std::optional<bsoncxx::document::value> StorageMongoDB::visitWhereFunction(
+std::optional<BSON::Document> StorageMongoDB::visitWhereFunction(
     const ContextPtr & context,
     const FunctionNode * func,
     const JoinNode * join_node,
@@ -1089,8 +1192,11 @@ std::optional<bsoncxx::document::value> StorageMongoDB::visitWhereFunction(
         const auto & function_name = func->getFunctionName();
         if (function_name != "isNull" && function_name != "isNotNull" && function_name != "empty" && function_name != "notEmpty")
             return {};
-
-        const auto & column_name = column->getColumnName();
+        /// `{column: {operator: operand}}`
+        auto make_condition = [&](const BSON::Document & condition)
+        {
+            return BSON::DocumentBuilder().addDocument(column->getColumnName(), condition).build();
+        };
         const auto column_type = removeNullable(column->getResultType());
         if (function_name == "empty" || function_name == "notEmpty")
         {
@@ -1100,21 +1206,22 @@ std::optional<bsoncxx::document::value> StorageMongoDB::visitWhereFunction(
                 {
                     /// A missing field and a `null` are read as `[]`. `$eq: null` alone would also match `[null]`, which is
                     /// not empty.
-                    return make_document(kvp("$or", make_array(
-                        make_document(kvp(column_name, make_document(
-                            kvp("$eq", bsoncxx::types::b_null{}), kvp("$not", make_document(kvp("$type", "array")))))),
-                        make_document(kvp(column_name, make_document(kvp("$size", 0)))))));
+                    return BSON::DocumentBuilder().addArray("$or", BSON::ArrayBuilder()
+                        .addDocument(make_condition(BSON::DocumentBuilder()
+                            .addNull("$eq")
+                            .addDocument("$not", BSON::DocumentBuilder().addString("$type", "array").build()).build()))
+                        .addDocument(make_condition(BSON::DocumentBuilder().addInt32("$size", 0).build()))
+                        .build()).build();
                 }
-                return make_document(kvp(column_name, make_document(
-                    kvp("$type", "array"), kvp("$not", make_document(kvp("$size", 0))))));
+                return make_condition(BSON::DocumentBuilder().addString("$type", "array")
+                    .addDocument("$not", BSON::DocumentBuilder().addInt32("$size", 0).build()).build());
             }
             if (!isString(column_type))
                 return {};
         }
 
         if (!isString(column_type))
-            return make_document(kvp(column_name, make_document(
-                kvp(function_name == "isNull" ? "$eq" : "$ne", bsoncxx::types::b_null{}))));
+            return make_condition(BSON::DocumentBuilder().addNull(function_name == "isNull" ? "$eq" : "$ne").build());
 
         /// The reader reads any BSON value into a `String`: `null`, a missing field, `""` and an empty binary as an empty string
         /// (or `NULL`), the others as non-empty strings.
@@ -1122,16 +1229,23 @@ std::optional<bsoncxx::document::value> StorageMongoDB::visitWhereFunction(
         /// strings, so the filters below keep them, and the `WHERE` decides the documents they match.
         is_superset = true;
         if (function_name == "isNull")
-            return make_document(kvp(column_name, make_document(kvp("$eq", bsoncxx::types::b_null{}))));
+            return make_condition(BSON::DocumentBuilder().addNull("$eq").build());
         if (function_name == "empty")
-            return make_document(kvp("$or", make_array(
-                make_document(kvp(column_name, make_document(kvp("$in", make_array(bsoncxx::types::b_null{}, ""))))),
-                make_document(kvp(column_name, make_document(kvp("$type", "binData")))))));
+            return BSON::DocumentBuilder().addArray("$or", BSON::ArrayBuilder()
+                .addDocument(make_condition(BSON::DocumentBuilder()
+                    .addArray("$in", BSON::ArrayBuilder().addNull().addString("").build()).build()))
+                .addDocument(make_condition(BSON::DocumentBuilder().addString("$type", "binData").build()))
+                .build()).build();
 
-        auto excluded = function_name == "isNotNull" ? make_array(bsoncxx::types::b_null{}) : make_array(bsoncxx::types::b_null{}, "");
-        return make_document(kvp("$or", make_array(
-            make_document(kvp(column_name, make_document(kvp("$nin", std::move(excluded))))),
-            make_document(kvp(column_name, make_document(kvp("$type", make_array("array", "undefined"))))))));
+        BSON::ArrayBuilder excluded;
+        excluded.addNull();
+        if (function_name != "isNotNull")
+            excluded.addString("");
+        return BSON::DocumentBuilder().addArray("$or", BSON::ArrayBuilder()
+            .addDocument(make_condition(BSON::DocumentBuilder().addArray("$nin", excluded.build()).build()))
+            .addDocument(make_condition(BSON::DocumentBuilder()
+                .addArray("$type", BSON::ArrayBuilder().addString("array").addString("undefined").build()).build()))
+            .build()).build();
     }
 
     if (argumnet_nodes.size() == 2)
@@ -1157,7 +1271,7 @@ std::optional<bsoncxx::document::value> StorageMongoDB::visitWhereFunction(
     if (func_name.empty())
         return {};
 
-    auto arr = bsoncxx::builder::basic::array{};
+    BSON::ArrayBuilder arr;
 
     /// The two bounds of a `String` range stay in one member, so that MongoDB bounds an index scan by both.
     std::vector<bool> is_merged(argumnet_nodes.size());
@@ -1205,14 +1319,14 @@ std::optional<bsoncxx::document::value> StorageMongoDB::visitWhereFunction(
             if (bounds.size() != 2 || is_lower(bounds[0]) == is_lower(bounds[1]))
                 continue;
 
-            std::vector<std::pair<std::string, bsoncxx::types::bson_value::value>> comparisons;
+            BSON::DocumentBuilder comparisons;
             for (const auto & bound : bounds)
             {
-                comparisons.emplace_back(bound.func_name, bsoncxx::types::b_string{bound.value});
+                comparisons.addString(bound.func_name, bound.value);
                 is_merged[bound.argument] = true;
             }
             is_superset = true;
-            arr.append(stringColumnFilter(column_name, comparisons, bounds.front().column_type));
+            arr.addDocument(stringColumnFilter(column_name, comparisons.build(), bounds.front().column_type));
         }
     }
 
@@ -1225,13 +1339,13 @@ std::optional<bsoncxx::document::value> StorageMongoDB::visitWhereFunction(
         if (!res_value)
             return {};
 
-        arr.append(*res_value);
+        arr.addDocument(*res_value);
     }
 
-    return make_document(kvp(func_name, arr));
+    return BSON::DocumentBuilder().addArray(func_name, arr.build()).build();
 }
 
-std::optional<bsoncxx::document::value> StorageMongoDB::visitWhereNode(
+std::optional<BSON::Document> StorageMongoDB::visitWhereNode(
     const ContextPtr & context,
     const QueryTreeNodePtr & where_node,
     const JoinNode * join_node,
@@ -1246,16 +1360,23 @@ std::optional<bsoncxx::document::value> StorageMongoDB::visitWhereNode(
     return {};
 }
 
-bsoncxx::document::value StorageMongoDB::buildMongoDBQuery(const ContextPtr & context, mongocxx::options::find & options, const SelectQueryInfo & query, const Block & sample_block)
+BSON::Document StorageMongoDB::buildMongoDBQuery(const ContextPtr & context, MongoDB::FindOptions & options, const SelectQueryInfo & query, const Block & sample_block)
 {
-    document projection{};
+    BSON::DocumentBuilder projection;
     for (const auto & column : sample_block)
-        projection.append(kvp(column.name, 1));
+        projection.addInt32(column.name, 1);
 
-    LOG_DEBUG(log, "MongoDB projection has built: '{}'", bsoncxx::to_json(projection));
-    options.projection(projection.extract());
+    options.projection = projection.build();
+    LOG_DEBUG(log, "MongoDB projection has built: '{}'", options.projection.toJSON());
 
     bool throw_on_error = context->getSettingsRef()[Setting::mongodb_throw_on_unsupported_query];
+
+    if (!query.query_tree)
+    {
+        if (throw_on_error)
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED, "MongoDB storage requires the query tree, which is not available for this query. You can disable this error with 'SET mongodb_throw_on_unsupported_query=0', but this may cause poor performance, and is highly not recommended");
+        return {};
+    }
 
     const auto & query_tree = query.query_tree->as<QueryNode &>();
 
@@ -1276,7 +1397,7 @@ bsoncxx::document::value StorageMongoDB::buildMongoDBQuery(const ContextPtr & co
     auto on_error = [&] (const auto * node)
     {
         /// Reset limit, because if we omit ORDER BY, it should not be applied
-        options.limit(0);
+        options.limit = 0;
 
         if (throw_on_error)
             throw Exception(ErrorCodes::NOT_IMPLEMENTED,
@@ -1316,13 +1437,17 @@ bsoncxx::document::value StorageMongoDB::buildMongoDBQuery(const ContextPtr & co
             auto limit_value = limit ? limit->getValue().safeGet<UInt64>() : 0;
             auto offset_value = offset ? offset->getValue().safeGet<UInt64>() : 0;
 
-            options.limit(limit_value + offset_value);
+            /// A sum that does not fit means no limit.
+            UInt64 limit_with_offset = 0;
+            if (!common::addOverflow(limit_value, offset_value, limit_with_offset)
+                && limit_with_offset <= static_cast<UInt64>(std::numeric_limits<Int64>::max()))
+                options.limit = static_cast<Int64>(limit_with_offset);
         }
     }
 
     if (query_tree.hasOrderBy())
     {
-        document sort{};
+        BSON::DocumentBuilder sort;
         for (const auto & child : query_tree.getOrderByNode()->getChildren())
         {
             if (const auto * sort_node = child->as<SortNode>())
@@ -1336,8 +1461,8 @@ bsoncxx::document::value StorageMongoDB::buildMongoDBQuery(const ContextPtr & co
                     /// collation, while the reader converts every value to the declared type (a number or a bool to a number or
                     /// to text, a `null` to `NULL` or the default). Keep all rows for the local sort instead of truncating by
                     /// the BSON order.
-                    options.limit(0);
-                    sort.append(kvp(column->getColumnName(), sort_node->getSortDirection() == SortDirection::ASCENDING ? 1 : -1));
+                    options.limit = 0;
+                    sort.addInt32(column->getColumnName(), sort_node->getSortDirection() == SortDirection::ASCENDING ? 1 : -1);
                 }
                 else
                     on_error(sort_node);
@@ -1346,10 +1471,10 @@ bsoncxx::document::value StorageMongoDB::buildMongoDBQuery(const ContextPtr & co
                 on_error(sort_node);
         }
 
-        if (!sort.view().empty())
+        if (!sort.empty())
         {
-            LOG_DEBUG(log, "MongoDB sort has built: '{}'", bsoncxx::to_json(sort));
-            options.sort(sort.extract());
+            options.sort = sort.build();
+            LOG_DEBUG(log, "MongoDB sort has built: '{}'", options.sort.toJSON());
         }
     }
 
@@ -1372,7 +1497,7 @@ bsoncxx::document::value StorageMongoDB::buildMongoDBQuery(const ContextPtr & co
         if (!allow_where)
         {
             on_error(join_node);
-            return make_document();
+            return {};
         }
 
         const auto & where_node = query_tree.getWhere();
@@ -1382,18 +1507,18 @@ bsoncxx::document::value StorageMongoDB::buildMongoDBQuery(const ContextPtr & co
         if (!filter)
         {
             on_error(where_node.get());
-            return make_document();
+            return {};
         }
 
         /// The limit must not discard rows before the `WHERE` drops the extra ones.
         if (is_superset)
-            options.limit(0);
+            options.limit = 0;
 
-        LOG_DEBUG(log, "MongoDB query has built: '{}'.", bsoncxx::to_json(*filter));
+        LOG_DEBUG(log, "MongoDB query has built: '{}'.", filter->toJSON());
         return std::move(*filter);
     }
 
-    return make_document();
+    return {};
 }
 
 
@@ -1558,7 +1683,7 @@ void registerStorageMongoDB(StorageFactory & factory)
         /// Allow loading tables with excessive path in host parameter created on older ClickHouse versions
         /// (that used the previous Poco-based MongoDB implementation which allowed it).
         /// TODO: we can remove it after ClickHouse 27.5, it should be enough time for users to migrate.
-        bool allow_excessive_path_in_host = args.mode > LoadingStrictnessLevel::CREATE;
+        bool allow_excessive_path_in_host = !isFreshDefinition(args.mode);
         return std::make_shared<StorageMongoDB>(
             args.table_id,
             getConfigurationImpl(&args.table_id, args.engine_args, args.getLocalContext(), allow_excessive_path_in_host),
@@ -1794,7 +1919,9 @@ LIMIT 3;
 ## Troubleshooting {#troubleshooting}
 You can see the generated MongoDB query in DEBUG level logs.
 
-Implementation details can be found in [mongocxx](https://github.com/mongodb/mongo-cxx-driver) and [mongoc](https://github.com/mongodb/mongo-c-driver) documentations.
+The connection string options are described in the [MongoDB documentation](https://www.mongodb.com/docs/manual/reference/connection-string-options/).
+ClickHouse reads from the server that the connection string and its read preference select: a standalone server, a member of a replica set, or a router of a sharded cluster.
+Options that are meaningful only for connection pools, monitoring or writes are accepted and ignored.
 )DOCS_MD",
         .syntax = "ENGINE = MongoDB('host:port', 'database', 'collection', 'user', 'password'[, 'options'])",
         .related = {"MySQL", "PostgreSQL"}});
