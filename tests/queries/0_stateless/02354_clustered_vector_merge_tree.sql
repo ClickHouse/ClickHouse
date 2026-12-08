@@ -138,10 +138,10 @@ SELECT count(), uniqExact(cid) FROM tab;
 SELECT cid, count() FROM tab WHERE cid IN (3, 9) GROUP BY cid ORDER BY cid;
 SELECT * FROM tab ORDER BY id, vec LIMIT 1;
 
-SELECT 'The vector and cluster id columns can not be dropped, renamed or changed to unsupported types';
+SELECT 'The vector and cluster id columns can not be dropped, renamed or change their type';
 ALTER TABLE tab DROP COLUMN vec; -- { serverError ILLEGAL_COLUMN }
 ALTER TABLE tab RENAME COLUMN vec TO vec2; -- { serverError NO_SUCH_COLUMN_IN_TABLE }
-ALTER TABLE tab MODIFY COLUMN vec Array(String); -- { serverError ILLEGAL_COLUMN }
+ALTER TABLE tab MODIFY COLUMN vec Array(Float32); -- { serverError NOT_IMPLEMENTED }
 ALTER TABLE tab DROP COLUMN cid; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
 ALTER TABLE tab ADD COLUMN extra String;
 SELECT replaceRegexpAll(replaceRegexpAll(create_table_query, '_ivf_centroids_dict_[0-9a-f-]+', '<centroids dictionary>'), ' SETTINGS .*$', '') FROM system.tables WHERE database = currentDatabase() AND name = 'tab';
@@ -159,9 +159,9 @@ ALTER TABLE tab MODIFY COLUMN cid MATERIALIZED __ivfAssign(vec, 'tab');
 SELECT count() FROM tab;
 
 SELECT 'The vector column is not rewritten without its cluster id';
-ALTER TABLE tab MODIFY COLUMN vec Array(Float32) MATERIALIZED [100, 100]; -- { serverError NOT_IMPLEMENTED }
-ALTER TABLE tab MODIFY COLUMN vec Array(Float32) DEFAULT [100, 100]; -- { serverError NOT_IMPLEMENTED }
-ALTER TABLE tab MODIFY COLUMN vec Array(Float32) TTL toDateTime(id) + INTERVAL 1 DAY; -- { serverError NOT_IMPLEMENTED }
+ALTER TABLE tab MODIFY COLUMN vec Array(BFloat16) MATERIALIZED [100, 100]; -- { serverError NOT_IMPLEMENTED }
+ALTER TABLE tab MODIFY COLUMN vec Array(BFloat16) DEFAULT [100, 100]; -- { serverError NOT_IMPLEMENTED }
+ALTER TABLE tab MODIFY COLUMN vec Array(BFloat16) TTL toDateTime(id) + INTERVAL 1 DAY; -- { serverError NOT_IMPLEMENTED }
 ALTER TABLE tab MODIFY TTL toDateTime(id) + INTERVAL 1 DAY GROUP BY cid SET vec = any(vec); -- { serverError NOT_IMPLEMENTED }
 ALTER TABLE tab CLEAR COLUMN vec; -- { serverError NOT_IMPLEMENTED }
 ALTER TABLE tab CLEAR COLUMN vec IN PARTITION tuple(); -- { serverError NOT_IMPLEMENTED }

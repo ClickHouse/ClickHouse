@@ -6759,6 +6759,19 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
 
     bool share_nested_offsets = (*getSettings())[MergeTreeSetting::share_nested_offsets];
 
+    /// The cluster id of a row of a ClusteredVectorMergeTree table is computed from its vector when the row is inserted: converting
+    /// the vectors to another type would change them (e.g. by rounding) without their cluster ids.
+    if (old_metadata.hasIvfOrganization())
+    {
+        const String vector_column = parseIvfOrganization(old_metadata.ivf_organization).vector_column;
+        for (const AlterCommand & command : commands)
+            if (command.type == AlterCommand::MODIFY_COLUMN && command.column_name == vector_column && command.data_type
+                && !command.data_type->equals(*old_metadata.getColumns().get(vector_column).type))
+                throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                    "Changing the type of the vector column {} is not supported for ClusteredVectorMergeTree tables",
+                    backQuoteIfNeed(vector_column));
+    }
+
     /// `ALTER CLEAR COLUMN` is a `DROP_COLUMN` with `clear` set, and it keeps the column in the metadata,
     /// so it could also be checked in the per-command loop below. It is rejected by the same rule, so both
     /// are handled here to keep the check in a single place.
