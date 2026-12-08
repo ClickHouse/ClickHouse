@@ -854,6 +854,16 @@ void MetadataStorageFromPlainObjectStorageRemoveDirectoryOperation::execute()
     else if (normalizePath(pathToGenericString(path)).empty())
         return;
 
+    if (removal_under_shared_path)
+    {
+        LOG_TRACE(getLogger("MetadataStorageFromPlainObjectStorageRemoveDirectoryOperation"),
+            "Removing directory '{}' if the object storage has it as this server knows it", path);
+
+        removal_under_shared_path->execute();
+        ProfileEvents::increment(metrics->directory_removed);
+        return;
+    }
+
     info = fs_tree->getDirectoryRemoteInfo(pathToGenericString(path)).value();
 
     LOG_TRACE(getLogger("MetadataStorageFromPlainObjectStorageRemoveDirectoryOperation"), "Removing directory '{}'", path);
@@ -870,6 +880,13 @@ void MetadataStorageFromPlainObjectStorageRemoveDirectoryOperation::execute()
 
 void MetadataStorageFromPlainObjectStorageRemoveDirectoryOperation::undo()
 {
+    if (removal_under_shared_path)
+    {
+        /// It does nothing if `execute` has not started the removal.
+        removal_under_shared_path->undo();
+        return;
+    }
+
     if (!remove_attempted)
         return;
 
@@ -890,6 +907,14 @@ void MetadataStorageFromPlainObjectStorageRemoveDirectoryOperation::undo()
         writeString(serializePrefixPath(pathToGenericString(path), info), *buf);
         buf->finalize();
     });
+}
+
+void MetadataStorageFromPlainObjectStorageRemoveDirectoryOperation::finalize()
+{
+    /// The object of the directory is deleted here, when the transaction is committed. It does nothing if `execute`
+    /// has not started the removal.
+    if (removal_under_shared_path)
+        removal_under_shared_path->finalize();
 }
 
 MetadataStorageFromPlainObjectStorageWriteFileOperation::MetadataStorageFromPlainObjectStorageWriteFileOperation(

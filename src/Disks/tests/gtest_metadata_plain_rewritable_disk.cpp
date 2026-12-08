@@ -51,6 +51,7 @@ namespace DB::ErrorCodes
     extern const int DIRECTORY_ALREADY_EXISTS;
     extern const int ABORTED;
     extern const int STALE_VERSION;
+    extern const int CANNOT_RMDIR;
 }
 
 namespace ProfileEvents
@@ -5244,6 +5245,97 @@ TEST_F(MetadataPlainRewritableDiskTest, DirectoryRemovalUnderPathSharedWithOther
     EXPECT_EQ(remove("table/tmp_restore_3"), std::pair(static_cast<int>(ErrorCodes::STALE_VERSION), true));
     EXPECT_EQ(readObject(object_storage, object_3), "table/part_3/");
     EXPECT_TRUE(object_storage->exists(StoredObject(blobs[2])));
+    EXPECT_EQ(writer->abandoned_epoch, 1);
+}
+
+/// The same for a directory that is removed when it is empty (the directory of a data part, after its files are
+/// removed one by one). Without a path shared with other servers it is one request that deletes the `prefix.path`
+/// object by its key, and such a request has no condition. Under such a path the object is taken under the reserved
+/// name with a compare-and-swap first, as in a removal of a subtree.
+TEST_F(MetadataPlainRewritableDiskTest, EmptyDirectoryRemovalUnderPathSharedWithOtherServers)
+{
+    thread_local_rng.seed(42);
+
+    const std::string key_prefix = "EmptyDirectoryRemovalUnderPathSharedWithOtherServers";
+    fs::remove_all("./" + key_prefix);
+    SCOPE_EXIT(fs::remove_all("./" + key_prefix));
+
+    auto object_storage = std::make_shared<LocalObjectStorageWithHookAfterRead>(
+        LocalObjectStorageSettings("test", "./" + key_prefix, /*read_only_=*/false));
+    std::shared_ptr<IMetadataStorage> metadata
+        = std::make_shared<MetadataStorageFromPlainRewritableObjectStorage>(object_storage, "", /*hard_links_enabled_=*/ false);
+    SCOPE_EXIT(object_storage->shutdown());
+    SCOPE_EXIT(metadata->shutdown());
+
+    auto writer = std::make_shared<SharedPathWriterForTest>();
+    metadata->registerPathSharedWithOtherServers("table/", writer);
+
+    /// Three empty directories and one with a file.
+    std::string blob;
+    {
+        auto tx = metadata->createTransaction();
+        for (const char * name : {"table/part_1", "table/part_2", "table/part_3", "table/part_4"})
+            tx->createDirectoryRecursive(name);
+        blob = tx->generateObjectKeyForPath("table/part_4/f").serialize();
+        const size_t size = writeObject(object_storage, blob, "f");
+        tx->createMetadataFile("table/part_4/f", {StoredObject("f", "f", size)});
+        tx->commit(DB::NoCommitOptions{});
+    }
+
+    /// Returns the code of the exception of the commit (zero if there was none) and whether the transaction was left
+    /// as it is.
+    auto remove = [&](const std::string & directory)
+    {
+        auto tx = metadata->createTransaction();
+        tx->removeDirectory(directory);
+        int code = 0;
+        try
+        {
+            tx->commit(DB::NoCommitOptions{});
+        }
+        catch (const Exception & e)
+        {
+            code = e.code();
+        }
+        return std::pair(code, tx->hasAbandonedRollback());
+    };
+
+    /// Nobody else has written under the path: the directory is removed, and nothing of the removal is left.
+    const auto object_1 = createMetadataObjectPath(metadata, "table/part_1");
+    EXPECT_EQ(remove("table/part_1"), std::pair(0, false));
+    EXPECT_FALSE(object_storage->exists(StoredObject(object_1)));
+    EXPECT_FALSE(metadata->existsDirectory("table/part_1"));
+    EXPECT_FALSE(writer->abandoned_epoch);
+
+    /// A directory with a file is not removed, as without a path shared with other servers.
+    const auto object_4 = createMetadataObjectPath(metadata, "table/part_4");
+    EXPECT_EQ(remove("table/part_4"), std::pair(static_cast<int>(ErrorCodes::CANNOT_RMDIR), false));
+    EXPECT_EQ(readObject(object_storage, object_4), "table/part_4/");
+    EXPECT_TRUE(object_storage->exists(StoredObject(blob)));
+    EXPECT_TRUE(metadata->existsDirectory("table/part_4"));
+    EXPECT_FALSE(writer->abandoned_epoch);
+
+    /// The directory has another name in the object storage. This server finds it before it sends anything: it
+    /// changes nothing, and it is told that it does not know what is stored under the path.
+    const auto object_2 = createMetadataObjectPath(metadata, "table/part_2");
+    writeObject(object_storage, object_2, "table/attached_2/");
+    EXPECT_EQ(remove("table/part_2"), std::pair(static_cast<int>(ErrorCodes::ABORTED), true));
+    EXPECT_EQ(readObject(object_storage, object_2), "table/attached_2/");
+    EXPECT_EQ(writer->abandoned_epoch, 1);
+
+    /// The directory gets another name after this server has read the object: the object storage refuses the write.
+    writer = std::make_shared<SharedPathWriterForTest>();
+    metadata->registerPathSharedWithOtherServers("table/", writer);
+    const auto object_3 = createMetadataObjectPath(metadata, "table/part_3");
+    object_storage->after_read_of = object_3;
+    object_storage->after_read = [&]
+    {
+        /// Once: the object is read again when the failed transaction is about to be reversed.
+        object_storage->after_read_of.clear();
+        writeObject(object_storage, object_3, "table/attached_3/");
+    };
+    EXPECT_EQ(remove("table/part_3"), std::pair(static_cast<int>(ErrorCodes::STALE_VERSION), true));
+    EXPECT_EQ(readObject(object_storage, object_3), "table/attached_3/");
     EXPECT_EQ(writer->abandoned_epoch, 1);
 }
 

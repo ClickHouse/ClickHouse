@@ -2364,12 +2364,29 @@ void MetadataStorageFromPlainRewritableObjectStorageTransaction::removeDirectory
     if (!normalizePath(path).empty())
         uncommitted_state.removeDirectory(path);
 
-    operations.addOperation(std::make_unique<MetadataStorageFromPlainObjectStorageRemoveDirectoryOperation>(
+    auto operation = std::make_unique<MetadataStorageFromPlainObjectStorageRemoveDirectoryOperation>(
         normalizeDirectoryPath(pathFromString(path)),
         commit_snapshot,
         metadata_storage.object_storage,
         metadata_storage.layout,
-        metadata_storage.metrics));
+        metadata_storage.metrics);
+
+    /// The object of the directory is not deleted by its key under a path shared with other servers, see the method.
+    if (metadata_storage.getPathSharedWithOtherServers(normalizePath(path)))
+    {
+        auto removal = std::make_unique<MetadataStorageFromPlainObjectStorageRemoveRecursiveOperation>(
+            pathFromString(path),
+            commit_snapshot,
+            metadata_storage.object_storage,
+            metadata_storage.layout,
+            metadata_storage.metrics,
+            metadata_storage.getTombstoneOwner(normalizePath(path)),
+            removed_objects);
+        removal->setConditionalOnStoredState(undo_fence);
+        operation->setRemovalUnderPathSharedWithOtherServers(std::move(removal));
+    }
+
+    operations.addOperation(std::move(operation));
 }
 
 void MetadataStorageFromPlainRewritableObjectStorageTransaction::removeRecursive(const std::string & path, const ShouldRemoveObjectsPredicate & /*should_remove_objects*/)

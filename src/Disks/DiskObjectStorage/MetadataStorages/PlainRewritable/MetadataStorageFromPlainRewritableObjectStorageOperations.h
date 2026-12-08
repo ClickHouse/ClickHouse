@@ -199,6 +199,9 @@ private:
     /// Set once `info` is captured and before the removal; see `source_copy_attempted` of the move operation.
     bool remove_attempted = false;
 
+    /// See `setRemovalUnderPathSharedWithOtherServers`.
+    std::unique_ptr<IMetadataOperation> removal_under_shared_path;
+
 public:
     MetadataStorageFromPlainObjectStorageRemoveDirectoryOperation(
         std::filesystem::path path_,
@@ -207,8 +210,21 @@ public:
         std::shared_ptr<PlainRewritableLayout> layout_,
         std::shared_ptr<PlainRewritableMetrics> metrics_);
 
+    /// For a directory under a path that this server shares with other servers. A request that deletes the
+    /// `prefix.path` object by its key has no condition: when it reaches the object storage late, from a server that
+    /// is not the writer anymore, it deletes the object of a directory that the new writer has renamed or has written
+    /// files to, and the blobs of these files cannot be found anymore. So the directory, once this operation has
+    /// checked that it is empty, is removed by `removal`: the removal of the subtree of this one directory with
+    /// `MetadataStorageFromPlainObjectStorageRemoveRecursiveOperation::setConditionalOnStoredState`. It takes the
+    /// object under a reserved name with a compare-and-swap, and deletes it only after that.
+    void setRemovalUnderPathSharedWithOtherServers(std::unique_ptr<IMetadataOperation> removal)
+    {
+        removal_under_shared_path = std::move(removal);
+    }
+
     void execute() override;
     void undo() override;
+    void finalize() override;
 };
 
 /// Records a file whose blob has already been written.
