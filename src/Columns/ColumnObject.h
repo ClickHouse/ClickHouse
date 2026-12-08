@@ -430,7 +430,7 @@ private:
     /// Pop back the rows inserted into the existing sub-columns after the column had prev_size rows.
     /// Only for a failed default insert: it does not remove new dynamic paths or shared data entries.
     void restoreSizesAfterDefaultInsert(size_t prev_size);
-    void expandSource(const Filter & mask, bool inverted);
+    void expandSource(FilterView mask, bool inverted);
     /// Copy the source column and fill rows after the end of the original column with default values.
     MutableColumnPtr cloneResizedSource(size_t new_size) const;
     void serializePathAndValueIntoArena(Arena & arena, const char *& begin, std::string_view path, std::string_view value, std::string_view & res) const;

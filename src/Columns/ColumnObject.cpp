@@ -1188,7 +1188,7 @@ void ColumnObject::materializeSourceForLastRow()
 
     /// The source of this row is not written yet, so it cannot be used during serialization.
     /// The text is parsed back by conversions, so it must be lossless.
-    FormatSettings format_settings = getJSONRoundTripFormatSettings(getFormatSettings());
+    FormatSettings format_settings = getJSONRoundTripFormatSettings(getDefaultFormatSettings());
     format_settings.json.json_type_use_source = false;
 
     auto & source_column = getSourceColumn();
@@ -1233,7 +1233,7 @@ String ColumnObject::createDefaultSourceText() const
     /// without such an element), so its text cannot always be created.
     object_type->insertDefaultInto(*default_row);
 
-    FormatSettings format_settings = getJSONRoundTripFormatSettings(getFormatSettings());
+    FormatSettings format_settings = getJSONRoundTripFormatSettings(getDefaultFormatSettings());
     format_settings.json.json_type_use_source = false;
     WriteBufferFromOwnString buf;
     if (object_serialization)
@@ -1820,7 +1820,7 @@ void ColumnObject::expand(FilterView mask, bool inverted)
         expandSource(mask, inverted);
 }
 
-void ColumnObject::expandSource(const Filter & mask, bool inverted)
+void ColumnObject::expandSource(FilterView mask, bool inverted)
 {
     /// Cannot use ColumnString::expand here: it fills the gaps with empty strings, but rows added
     /// by expand are default objects and their source is the JSON text of a default object.
