@@ -43,10 +43,9 @@ struct KolmogorovSmirnov : public StatisticalSample<Float64, Float64>
         ::sort(x.begin(), x.end());
         ::sort(y.begin(), y.end());
 
-        /// F1 - F2 is 0 below the smallest and above the largest value, so both extrema start at 0.
-        Float64 max_s = 0;
-        Float64 min_s = 0;
-        Float64 now_s = 0;
+        /// F1 - F2 scaled by n1 * n2, so it is exact. It is 0 outside the samples, so both extrema start at 0.
+        Int128 max_s = 0;
+        Int128 min_s = 0;
         UInt64 pos_x = 0;
         UInt64 pos_y = 0;
         UInt64 pos_tmp = 0;
@@ -81,23 +80,24 @@ struct KolmogorovSmirnov : public StatisticalSample<Float64, Float64>
                     pos_tmp++;
                 pos_y = pos_tmp;
             }
-            /// From the counts, so equal proportions cancel exactly.
-            now_s = static_cast<Float64>(pos_x) / static_cast<Float64>(n1) - static_cast<Float64>(pos_y) / static_cast<Float64>(n2);
+            Int128 now_s = static_cast<Int128>(pos_x) * n2 - static_cast<Int128>(pos_y) * n1;
             max_s = std::max(max_s, now_s);
             min_s = std::min(min_s, now_s);
         }
 
-        Float64 d = 0;
+        Int128 d_scaled = 0;
         if (alternative == Alternative::TwoSided)
-            d = std::max(std::abs(max_s), std::abs(min_s));
+            d_scaled = std::max(max_s, -min_s);
         else if (alternative == Alternative::Less)
-            d = -min_s;
+            d_scaled = -min_s;
         else if (alternative == Alternative::Greater)
-            d = max_s;
+            d_scaled = max_s;
 
         /// The asymptotic series is undefined at 0, and P(D >= 0) = 1.
-        if (d == 0)
+        if (d_scaled == 0)
             return {0, 1};
+
+        Float64 d = static_cast<Float64>(d_scaled) / (static_cast<Float64>(n1) * static_cast<Float64>(n2));
 
         UInt64 g = std::gcd(n1, n2);
         UInt64 nx_g = n1 / g;
