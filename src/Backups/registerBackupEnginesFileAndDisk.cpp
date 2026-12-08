@@ -1,10 +1,11 @@
+#include <base/pathToString.h>
 #include <filesystem>
 #include <Backups/BackupFactory.h>
 #include <Backups/BackupIO_Disk.h>
 #include <Backups/BackupIO_File.h>
 #include <Backups/BackupImpl.h>
+#include <Backups/BackupLocatorArchive.h>
 #include <Backups/BackupSourceAccess.h>
-#include <Core/Settings.h>
 #include <Disks/IDisk.h>
 #include <IO/Archives/ArchiveUtils.h>
 #include <IO/Archives/hasRegisteredArchiveFileExtension.h>
@@ -21,12 +22,6 @@ namespace ErrorCodes
     extern const int INVALID_CONFIG_PARAMETER;
     extern const int LOGICAL_ERROR;
     extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
-    extern const int SUPPORT_IS_DISABLED;
-}
-
-namespace Setting
-{
-extern const SettingsUInt64 archive_adaptive_buffer_max_size_bytes;
 }
 
 
@@ -66,14 +61,17 @@ namespace
     /// Checks that a path specified as parameters of Disk() is valid.
     void checkPath(const String & disk_name, const DiskPtr & disk, fs::path & path)
     {
+        /// `has_root_path` rather than `is_absolute`/`is_relative`: on Windows `/x` (root directory,
+        /// no drive) and `D:x` (drive, no root directory) are not absolute, yet either of them
+        /// replaces the root of the disk path it is appended to. On POSIX the checks are the same.
         path = path.lexically_normal();
-        if (!path.is_relative() && (disk->getDataSourceDescription().type == DataSourceType::Local))
-            path = path.lexically_proximate(disk->getPath());
+        if (path.has_root_path() && (disk->getDataSourceDescription().type == DataSourceType::Local))
+            path = path.lexically_proximate(pathFromString(disk->getPath()));
 
-        bool path_ok = path.empty() || (path.is_relative() && (*path.begin() != ".."));
+        bool path_ok = path.empty() || (!path.has_root_path() && (*path.begin() != ".."));
         if (!path_ok)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Path '{}' to backup must be inside the specified disk '{}'",
-                            quoteString(path.c_str()), quoteString(disk_name));
+                            quoteString(pathToGenericString(path)), quoteString(disk_name));
     }
 
     /// Checks that a path specified as parameters of File() is valid, and returns the
@@ -92,11 +90,11 @@ namespace
 
         if (path.is_relative())
         {
-            auto first_allowed_path = fs::path(config.getString(key));
+            auto first_allowed_path = pathFromString(config.getString(key));
             if (first_allowed_path.is_relative())
                 first_allowed_path = data_dir / first_allowed_path;
 
-            path = first_allowed_path / path;
+            path = (first_allowed_path / path).lexically_normal();
         }
 
         /// With overlapping entries, return the deepest one containing the path, so the durability
@@ -105,14 +103,17 @@ namespace
         size_t deepest_depth = 0;
         for (size_t counter = 0; config.has(key); key = "backups.allowed_path[" + std::to_string(++counter) + "]")
         {
-            auto allowed_path = fs::path(config.getString(key));
+            auto allowed_path = pathFromString(config.getString(key));
             if (allowed_path.is_relative())
                 allowed_path = data_dir / allowed_path;
             allowed_path = allowed_path.lexically_normal();
             if (!allowed_path.has_filename())
                 allowed_path = allowed_path.parent_path();
+            /// `lexically_proximate` returns the path unchanged when it cannot relate it to `allowed_path`,
+            /// which on Windows (a different drive, e.g. `D:x` against `C:/allowed`) is still relative,
+            /// so require the result to have no root at all rather than just to be relative.
             auto rel = path.lexically_proximate(allowed_path);
-            bool path_ok = rel.empty() || (rel.is_relative() && (*rel.begin() != ".."));
+            bool path_ok = rel.empty() || (!rel.has_root_path() && (*rel.begin() != ".."));
             if (!path_ok)
                 continue;
             size_t depth = std::distance(allowed_path.begin(), allowed_path.end());
@@ -126,7 +127,7 @@ namespace
         if (!deepest_allowed_path)
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
                             "Path {} is not allowed for backups, see the 'backups.allowed_path' configuration parameter",
-                            quoteString(path.c_str()));
+                            quoteString(pathToGenericString(path)));
         return *deepest_allowed_path;
     }
 
@@ -143,8 +144,8 @@ namespace
             if (args.size() != 1)
                 throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH, "Backup engine 'File' requires 1 argument (path)");
 
-            location.path = args[0].safeGet<String>();
-            location.allowed_path = checkPath(location.path, context->getConfigRef(), context->getPath());
+            location.path = pathFromString(args[0].safeGet<String>());
+            location.allowed_path = checkPath(location.path, context->getConfigRef(), fs::absolute(pathFromString(context->getPath())));
         }
         else if (engine_name == "Disk")
         {
@@ -155,16 +156,16 @@ namespace
 
             location.disk_name = args[0].safeGet<String>();
             checkDiskName(location.disk_name, context->getConfigRef());
-            location.path = args[1].safeGet<String>();
+            location.path = pathFromString(args[1].safeGet<String>());
             location.disk = context->getDisk(location.disk_name);
             checkPath(location.disk_name, location.disk, location.path);
         }
         else
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected backup engine '{}'", engine_name);
 
-        if (hasRegisteredArchiveFileExtension(location.path))
+        if (hasRegisteredArchiveFileExtension(pathToGenericString(location.path)))
         {
-            location.archive_name = location.path.filename();
+            location.archive_name = pathToGenericString(location.path.filename());
             location.path = location.path.parent_path();
         }
         return location;
@@ -175,7 +176,7 @@ namespace
         if (path == ".")
             return {};
 
-        String str = path.string();
+        String str = pathToGenericString(path);
         while (str.size() > 1 && str.back() == '/')
             str.pop_back();
         return str;
@@ -203,37 +204,21 @@ void registerBackupEnginesFileAndDisk(BackupFactory & factory)
         const String & engine_name = params.backup_info.backup_engine_name;
         auto location = resolveLocalBackupLocation(params.backup_info, params.context);
 
-        BackupImpl::ArchiveParams archive_params;
-        if (!location.archive_name.empty())
+        /// A `Disk` destination can be backed by object storage (e.g. an `s3`-typed disk). In that case a zip
+        /// archive is just as problematic as a direct `S3(...)`/`AzureBlobStorage(...)` destination, because zip
+        /// requires seeking to read its central directory and every seek turns into a separate HTTP request.
+        /// Reject it here too, so the seek-heavy path is not reachable through `BackupReaderDisk`/`BackupWriterDisk`.
+        if (location.disk && hasSupportedZipExtension(location.archive_name))
         {
-            /// A `Disk` destination can be backed by object storage (e.g. an `s3`-typed disk). In that case a zip
-            /// archive is just as problematic as a direct `S3(...)`/`AzureBlobStorage(...)` destination, because zip
-            /// requires seeking to read its central directory and every seek turns into a separate HTTP request.
-            /// Reject it here too, so the seek-heavy path is not reachable through `BackupReaderDisk`/`BackupWriterDisk`.
-            if (location.disk && hasSupportedZipExtension(location.archive_name))
-            {
-                const auto object_storage_type = location.disk->getDataSourceDescription().object_storage_type;
-                if ((object_storage_type == ObjectStorageType::S3) || (object_storage_type == ObjectStorageType::Azure))
-                    throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                        "Zip archive format is not supported for backups on disk '{}' because it is backed by object storage, "
-                        "which does not support seeking efficiently (zip requires seeking). "
-                        "Use tar.gz or other tar-based formats instead", location.disk->getName());
-            }
-
-            if (params.is_internal_backup)
-                throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "Using archives with backups on clusters is disabled");
-
-            archive_params.archive_name = location.archive_name;
-            archive_params.compression_method = params.compression_method;
-            archive_params.compression_level = params.compression_level;
-            archive_params.password = params.password;
-            archive_params.adaptive_buffer_max_size = params.context->getSettingsRef()[Setting::archive_adaptive_buffer_max_size_bytes];
+            const auto object_storage_type = location.disk->getDataSourceDescription().object_storage_type;
+            if ((object_storage_type == ObjectStorageType::S3) || (object_storage_type == ObjectStorageType::Azure))
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                    "Zip archive format is not supported for backups on disk '{}' because it is backed by object storage, "
+                    "which does not support seeking efficiently (zip requires seeking). "
+                    "Use tar.gz or other tar-based formats instead", location.disk->getName());
         }
-        else
-        {
-            if (!params.password.empty())
-                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Password is not applicable, backup cannot be encrypted");
-        }
+
+        auto archive_params = makeBackupArchiveParams(params, location.archive_name);
 
         if (params.open_mode == IBackup::OpenMode::READ)
         {
@@ -241,7 +226,7 @@ void registerBackupEnginesFileAndDisk(BackupFactory & factory)
             if (engine_name == "File")
                 reader = std::make_shared<BackupReaderFile>(location.path, params.read_settings, params.write_settings);
             else
-                reader = std::make_shared<BackupReaderDisk>(location.disk, location.path, params.read_settings, params.write_settings);
+                reader = std::make_shared<BackupReaderDisk>(location.disk, pathToGenericString(location.path), params.read_settings, params.write_settings);
             return std::make_unique<BackupImpl>(params, archive_params, reader);
         }
 
@@ -250,7 +235,7 @@ void registerBackupEnginesFileAndDisk(BackupFactory & factory)
             writer = std::make_shared<BackupWriterFile>(
                 location.path, location.allowed_path, params.read_settings, params.write_settings);
         else
-            writer = std::make_shared<BackupWriterDisk>(location.disk, location.path, params.read_settings, params.write_settings);
+            writer = std::make_shared<BackupWriterDisk>(location.disk, pathToGenericString(location.path), params.read_settings, params.write_settings);
         return std::make_unique<BackupImpl>(params, archive_params, writer);
     };
 

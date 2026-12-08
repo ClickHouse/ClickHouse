@@ -2,7 +2,6 @@
 
 SET parallel_replicas_local_plan = 1;
 SET optimize_rewrite_has_to_in = 1;
-SET enable_analyzer = 1;
 
 DROP TABLE IF EXISTS tab;
 
@@ -16,7 +15,11 @@ CREATE TABLE tab
     a Array(UInt32)
 )
 Engine = MergeTree
-ORDER BY id;
+ORDER BY id
+-- The granule-pruning assertion below counts `Granules: 0` lines in `EXPLAIN indexes=1`
+-- and expects exactly one (the primary key). The default-on minmax index would add a
+-- second pruning index, so opt out here to keep the test focused on the primary key.
+SETTINGS add_minmax_index_for_numeric_columns = 0;
 
 INSERT INTO tab SELECT number, concat('Number', toString(number)), [number, number + 1, number + 2] from numbers(10000);
 
@@ -129,10 +132,10 @@ SELECT COUNT(*) FROM (
     EXPLAIN actions=1,header=1 SELECT has([toDateTime('2026-01-10 12:34:56')], materialize(toDate('2026-01-10')))
     ) t WHERE explain like '%FUNCTION in%';
 
--- Enum vs String: has() returns 0 (Field-level Enum integer vs String), in() would return 1.
-SELECT has(['a', 'b'], CAST('a' AS Enum8('a' = 1, 'b' = 2)));
+-- Enum vs String: has() compares the label, so it returns 0 for '1', while in() converts '1' to the code 1 and would return 1.
+SELECT has(['1', '2'], CAST('a' AS Enum8('a' = 1, 'b' = 2)));
 SELECT COUNT(*) FROM (
-    EXPLAIN actions=1,header=1 SELECT has(['a', 'b'], materialize(CAST('a' AS Enum8('a' = 1, 'b' = 2))))
+    EXPLAIN actions=1,header=1 SELECT has(['1', '2'], materialize(CAST('a' AS Enum8('a' = 1, 'b' = 2))))
     ) t WHERE explain like '%FUNCTION in%';
 
 -- IPv4 vs UInt32: in() throws on type mismatch, has() works. Rewrite would change behavior.

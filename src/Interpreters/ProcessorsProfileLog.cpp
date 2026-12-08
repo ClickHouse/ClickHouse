@@ -13,6 +13,7 @@
 #include <Interpreters/Context.h>
 #include <Processors/Port.h>
 #include <Processors/IProcessor.h>
+#include <QueryPipeline/QueryPipeline.h>
 #include <QueryPipeline/printPipeline.h>
 #include <base/getFQDNOrHostName.h>
 #include <Common/config_version.h>
@@ -39,9 +40,9 @@ ColumnsDescription ProcessorProfileLogElement::getColumnsDescription()
         {"event_time", std::make_shared<DataTypeDateTime>(), "The date and time when the event happened."},
         {"event_time_microseconds", std::make_shared<DataTypeDateTime64>(6), "The date and time with microseconds precision when the event happened."},
 
-        {"id", std::make_shared<DataTypeUInt64>(), "ID of processor."},
+        {"id", std::make_shared<DataTypeUInt64>(), "ID of processor, unique within the query. It is the number in `processor_uniq_id`."},
         {"parent_ids", std::make_shared<DataTypeArray>(std::make_shared<DataTypeUInt64>()), "Parent processors IDs."},
-        {"plan_step", std::make_shared<DataTypeUInt64>(), "ID of the query plan step which created this processor. The value is zero if the processor was not added from any step."},
+        {"plan_step", std::make_shared<DataTypeUInt64>(), "ID of the query plan step which created this processor, unique within the query. It is one plus the number in `step_uniq_id`. The value is zero if the processor was not added from any step."},
         {"plan_step_name", std::make_shared<DataTypeString>(), "Name of the query plan step which created this processor. The value is empty if the processor was not added from any step."},
         {"plan_step_description", std::make_shared<DataTypeString>(), "Description of the query plan step which created this processor. The value is empty if the processor was not added from any step."},
         {"plan_group", std::make_shared<DataTypeUInt64>(), "Group of the processor if it was created by query plan step. A group is a logical partitioning of processors added from the same query plan step. Group is used only for beautifying the result of EXPLAIN PIPELINE result."},
@@ -103,23 +104,24 @@ void ProcessorProfileLogElement::appendToBlock(MutableColumns & columns) const
     columns[i++]->insertData(exception.data(), exception.size());
 }
 
-VectorWithMemoryTracking<ProcessorsProfileLogInfo> getProcessorsProfileLogInfo(const Processors & processors)
+void logProcessorsPipeline(const ContextPtr & context, const Processors & processors)
 {
-    VectorWithMemoryTracking<ProcessorsProfileLogInfo> infos;
-    infos.reserve(processors.size());
+    if (!context->getSettingsRef()[Setting::log_processors_profiles])
+        return;
 
-    for (const auto & processor : processors)
+    auto dump_pipeline = [&]
     {
-        infos.push_back(processor->getProcessorsProfileLogInfo());
-    }
-
-    return infos;
+        WriteBufferFromOwnString out;
+        printPipeline(processors, out, true);
+        return out.str();
+    };
+    auto logger = ::getLogger("ProcessorProfileLog");
+    LOG_TEST(logger, "Processors profile log:\n{}", dump_pipeline());
 }
 
 void logProcessorProfile(
     ContextPtr context,
     const VectorWithMemoryTracking<ProcessorsProfileLogInfo> & profile_infos,
-    String pipeline_dump,
     Int32 exception_code,
     const String & exception)
 {
@@ -143,7 +145,8 @@ void logProcessorProfile(
                 processor_elem.id = info.id;
                 processor_elem.parent_ids = info.parent_ids;
 
-                processor_elem.plan_step = info.plan_step;
+                /// One plus the step index, so that 0 means no step.
+                processor_elem.plan_step = info.plan_step_index == PlanStepIndex::NONE ? 0 : info.plan_step_index + 1;
                 processor_elem.plan_step_name = info.plan_step_name;
                 processor_elem.plan_step_description = info.plan_step_description;
                 processor_elem.plan_group = info.plan_group;
@@ -152,9 +155,9 @@ void logProcessorProfile(
 
                 processor_elem.processor_name = info.processor_name;
 
-                processor_elem.elapsed_us = info.elapsed_us;
-                processor_elem.input_wait_elapsed_us = info.input_wait_elapsed_us;
-                processor_elem.output_wait_elapsed_us = info.output_wait_elapsed_us;
+                processor_elem.elapsed_us = info.elapsed_ns / 1000;
+                processor_elem.input_wait_elapsed_us = info.input_wait_elapsed_ns / 1000;
+                processor_elem.output_wait_elapsed_us = info.output_wait_elapsed_ns / 1000;
 
                 processor_elem.input_rows = info.input_rows;
                 processor_elem.input_bytes = info.input_bytes;
@@ -164,20 +167,12 @@ void logProcessorProfile(
                 processors_profile_log->add([&](ProcessorProfileLogElement & element) { element = processor_elem; });
             }
         }
-        auto logger = ::getLogger("ProcessorProfileLog");
-        LOG_TEST(logger, "Processors profile log:\n{}", pipeline_dump);
     }
 }
 
-void logProcessorProfile(ContextPtr context, const Processors & processors, Int32 exception_code, const String & exception)
+void logProcessorProfile(ContextPtr context, const QueryPipeline & pipeline, Int32 exception_code, const String & exception)
 {
-    String pipeline_dump;
-    {
-        WriteBufferFromString out(pipeline_dump);
-        printPipeline(processors, out, true);
-    }
-
-    auto profile_infos = getProcessorsProfileLogInfo(processors);
-    logProcessorProfile(context, profile_infos, pipeline_dump, exception_code, exception);
+    logProcessorProfile(context, pipeline.getProcessorsProfileLogInfo(), exception_code, exception);
+    logProcessorsPipeline(context, pipeline.getProcessors());
 }
 }
