@@ -211,11 +211,11 @@ public:
     {
     }
 
-    kj::StringPtr getDisplayName() const override { return display_name; }
+    [[nodiscard]] kj::StringPtr getDisplayName() const override { return display_name; }
 
-    kj::Array<const char> readContent() const override { return kj::heapArray<char>(content.data(), content.size()); }
+    [[nodiscard]] kj::Array<const char> readContent() const override { return kj::heapArray<char>(content.data(), content.size()); }
 
-    kj::Maybe<kj::Own<capnp::SchemaFile>> import(kj::StringPtr target) const override
+    [[nodiscard]] kj::Maybe<kj::Own<capnp::SchemaFile>> import(kj::StringPtr target) const override
     {
         if (target.startsWith("/"))
         {
@@ -234,7 +234,7 @@ public:
 
     bool operator==(const capnp::SchemaFile & other) const override { return this == &other; }
     bool operator!=(const capnp::SchemaFile & other) const override { return !operator==(other); }
-    size_t hashCode() const override { return reinterpret_cast<uintptr_t>(this); }
+    [[nodiscard]] size_t hashCode() const override { return reinterpret_cast<uintptr_t>(this); }
 
     void reportError(SourcePos start, SourcePos /*end*/, kj::StringPtr message) const override
     {
