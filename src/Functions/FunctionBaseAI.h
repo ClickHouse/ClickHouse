@@ -52,7 +52,11 @@ using AIParamValues = std::map<String, Field, std::less<>>; // STYLE_CHECK_ALLOW
 class FunctionBaseAI : public IFunction
 {
 public:
-    explicit FunctionBaseAI(ContextPtr context_) : context(context_) { throwIfNotAllowed(context); }
+    explicit FunctionBaseAI(ContextPtr context_, std::string_view function_name)
+        : context(context_)
+    {
+        throwIfNotAllowed(context, function_name);
+    }
 
     [[nodiscard]] bool isStateful() const override { return true; }
     [[nodiscard]] bool isDeterministic() const override { return false; }
@@ -145,7 +149,8 @@ public:
 
     /// Throws if `allow_ai_functions` is disabled, or if the context analyzes expressions that are executed in the
     /// background (mutations, expressions stored in a table definition), where `checkHasUser` throws.
-    static void throwIfNotAllowed(const ContextPtr & context);
+    /// Otherwise records the function as a `DistributedPlanLocalObject`, because a worker task of `make_distributed_plan` has no user.
+    static void throwIfNotAllowed(const ContextPtr & context, std::string_view function_name);
 
     /// Result of `embedTexts`. `embeddings` is aligned 1:1 with the `inputs` argument of `embedTexts`. An
     /// entry is empty when that input was not embedded (quota exceeded, or a failed request with

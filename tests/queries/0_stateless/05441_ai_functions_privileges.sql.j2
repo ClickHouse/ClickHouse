@@ -16,15 +16,15 @@
     ('aiTranslate', "x, 'fr', " ~ text_params),
 ] %}
 
-{% macro check(denied, invoker_denied) %}
+{% macro check(denied, invoker_denied, settings='') %}
 {% for f, args in fns %}
-EXECUTE AS u_05441 SELECT {{ f }}({{ args }}) FROM (SELECT '' AS x WHERE 0);{% if f in denied %} -- { serverError ACCESS_DENIED }{% endif %}
+EXECUTE AS u_05441 SELECT {{ f }}({{ args }}) FROM (SELECT '' AS x WHERE 0){{ settings }};{% if f in denied %} -- { serverError ACCESS_DENIED }{% endif %}
 
 {% endfor %}
-EXECUTE AS u_05441 SELECT * FROM v_definer;
-EXECUTE AS u_05441 SELECT * FROM v_invoker;{% if invoker_denied %} -- { serverError ACCESS_DENIED }{% endif %}
+EXECUTE AS u_05441 SELECT * FROM v_definer{{ settings }};
+EXECUTE AS u_05441 SELECT * FROM v_invoker{{ settings }};{% if invoker_denied %} -- { serverError ACCESS_DENIED }{% endif %}
 
-EXECUTE AS u_05441 SELECT udf_05441(x) FROM (SELECT '' AS x WHERE 0);{% if invoker_denied %} -- { serverError ACCESS_DENIED }{% endif %}
+EXECUTE AS u_05441 SELECT udf_05441(x) FROM (SELECT '' AS x WHERE 0){{ settings }};{% if invoker_denied %} -- { serverError ACCESS_DENIED }{% endif %}
 
 {% endmacro %}
 
@@ -63,8 +63,35 @@ SELECT '--- REVOKE aiClassify';
 REVOKE aiClassify ON *.* FROM u_05441;
 {{ check(['aiClassify'], false) }}
 
+SELECT '--- make_distributed_plan';
+-- A worker task has no user, so a plan with an AI function runs on the initiator.
+{{ check(['aiClassify'], false, ' SETTINGS make_distributed_plan = 1') }}
+-- The body of a view read by its definer is a part of the outer plan.
+GRANT SELECT ON v_definer TO definer_05441;
+EXECUTE AS definer_05441 SELECT * FROM v_definer SETTINGS make_distributed_plan = 1;
+
+-- Without an AI function the same query is distributed.
+SELECT JSONHas(explain, 1, 'fragments'), JSONExtractString(explain, 1, 'fallbackReason')
+FROM (EXPLAIN fragments = 1, json = 1 SELECT x FROM (SELECT '' AS x WHERE 0) SETTINGS make_distributed_plan = 1);
+{% for f, args in fns %}
+SELECT JSONHas(explain, 1, 'fragments'), JSONExtractString(explain, 1, 'fallbackReason')
+FROM (EXPLAIN fragments = 1, json = 1 SELECT {{ f }}({{ args }}) FROM (SELECT '' AS x WHERE 0) SETTINGS make_distributed_plan = 1);
+{% endfor %}
+
+-- A worker computes a column default for the parts that lack the column, also under a view of another definer.
+CREATE TABLE t_05441 (x String, d String DEFAULT aiGenerate(x, map('credentials', 'nc_05441', 'model', 'm'))) ENGINE = MergeTree ORDER BY x;
+INSERT INTO t_05441 (x, d) VALUES ('a', 'b');
+GRANT SELECT ON t_05441 TO definer_05441;
+CREATE VIEW v_table DEFINER = definer_05441 SQL SECURITY DEFINER AS SELECT * FROM t_05441;
+SELECT JSONHas(explain, 1, 'fragments'), replace(JSONExtractString(explain, 1, 'fallbackReason'), currentDatabase(), 'db')
+FROM (EXPLAIN fragments = 1, json = 1 SELECT d FROM t_05441 SETTINGS make_distributed_plan = 1);
+SELECT JSONHas(explain, 1, 'fragments'), replace(JSONExtractString(explain, 1, 'fallbackReason'), currentDatabase(), 'db')
+FROM (EXPLAIN fragments = 1, json = 1 SELECT d FROM v_table SETTINGS make_distributed_plan = 1);
+
 DROP VIEW v_definer;
 DROP VIEW v_invoker;
+DROP VIEW v_table;
+DROP TABLE t_05441;
 DROP FUNCTION udf_05441;
 DROP USER u_05441, definer_05441;
 DROP NAMED COLLECTION nc_05441;

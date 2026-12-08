@@ -25,7 +25,7 @@ class FunctionAiExtract final : public FunctionBaseAI
 public:
     static constexpr auto name = "aiExtract";
 
-    explicit FunctionAiExtract(ContextPtr context_) : FunctionBaseAI(context_) {}
+    explicit FunctionAiExtract(ContextPtr context_) : FunctionBaseAI(context_, name) {}
 
     static FunctionPtr create(ContextPtr context_)
     {

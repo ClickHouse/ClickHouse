@@ -3618,6 +3618,12 @@ std::shared_ptr<const DistributedPlanLocalObject> Context::getDistributedPlanLoc
     return distributed_plan_local_object;
 }
 
+void Context::shareDistributedPlanLocalObject(const Context & from)
+{
+    if (from.distributed_plan_local_object)
+        distributed_plan_local_object = from.distributed_plan_local_object;
+}
+
 void Context::addQueryFactoriesInfo(QueryLogFactories factory_type, const String & created_object) const
 {
     if (suppress_query_factories_info)

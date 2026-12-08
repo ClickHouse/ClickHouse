@@ -37,7 +37,7 @@ class FunctionAiClassify final : public FunctionBaseAI
 public:
     static constexpr auto name = "aiClassify";
 
-    explicit FunctionAiClassify(ContextPtr context_) : FunctionBaseAI(context_) {}
+    explicit FunctionAiClassify(ContextPtr context_) : FunctionBaseAI(context_, name) {}
 
     static FunctionPtr create(ContextPtr context_)
     {

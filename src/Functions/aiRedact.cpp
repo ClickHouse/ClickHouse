@@ -35,7 +35,7 @@ class FunctionAiRedact final : public FunctionBaseAI
 public:
     static constexpr auto name = "aiRedact";
 
-    explicit FunctionAiRedact(ContextPtr context_) : FunctionBaseAI(context_) {}
+    explicit FunctionAiRedact(ContextPtr context_) : FunctionBaseAI(context_, name) {}
 
     static FunctionPtr create(ContextPtr context_)
     {

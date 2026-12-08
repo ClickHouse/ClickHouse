@@ -2,3 +2,15 @@
 --- GRANT aiGenerate
 --- GRANT AI FUNCTIONS
 --- REVOKE aiClassify
+--- make_distributed_plan
+1	
+0	make_distributed_plan does not support AI function aiClassify: it is an object of the initiator
+0	make_distributed_plan does not support AI function aiEmbed: it is an object of the initiator
+0	make_distributed_plan does not support AI function aiExtract: it is an object of the initiator
+0	make_distributed_plan does not support AI function aiFilter: it is an object of the initiator
+0	make_distributed_plan does not support AI function aiGenerate: it is an object of the initiator
+0	make_distributed_plan does not support AI function aiRedact: it is an object of the initiator
+0	make_distributed_plan does not support AI function aiSimilarity: it is an object of the initiator
+0	make_distributed_plan does not support AI function aiTranslate: it is an object of the initiator
+0	make_distributed_plan does not support AI function aiGenerate: it is an object of the initiator, used by a column default of table db.t_05441
+0	make_distributed_plan does not support AI function aiGenerate: it is an object of the initiator, used by a column default of table db.t_05441

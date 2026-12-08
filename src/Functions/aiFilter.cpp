@@ -28,7 +28,7 @@ class FunctionAiFilter final : public FunctionBaseAI
 public:
     static constexpr auto name = "aiFilter";
 
-    explicit FunctionAiFilter(ContextPtr context_) : FunctionBaseAI(context_) {}
+    explicit FunctionAiFilter(ContextPtr context_) : FunctionBaseAI(context_, name) {}
 
     static FunctionPtr create(ContextPtr context_)
     {
