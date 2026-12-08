@@ -1081,7 +1081,8 @@
                  be used as current user for the query.
 
                  Plan-based parallel replicas (parallel_replicas_plan_based) need it for the cluster
-                 in cluster_for_parallel_replicas: the replicas accept the plan fragments of the
+                 in cluster_for_parallel_replicas, or for the cluster of a Distributed table or of the
+                 cluster table function that they read: the replicas accept the plan fragments of the
                  initiator only over a connection authenticated with the secret (or with the server
                  setting process_query_plan_packet). Use a value of your own: whoever knows it can
                  run queries as any user.

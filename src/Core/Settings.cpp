@@ -10357,7 +10357,7 @@ Replace external dictionary sources to Null on restore. Useful for testing purpo
     DECLARE_WITH_ALIAS(UInt64, allow_experimental_parallel_reading_from_replicas, 0, R"(
 Use up to `max_parallel_replicas` the number of replicas from each shard for SELECT query execution. Reading is parallelized and coordinated dynamically. 0 - disabled, 1 - enabled, silently disable them in case of failure, 2 - enabled, throw an exception in case of failure
 
-With [parallel_replicas_plan_based](#parallel_replicas_plan_based), the replicas accept the plan fragments of the initiator only if the cluster in [cluster_for_parallel_replicas](#cluster_for_parallel_replicas) has a `secret`, the same on all its servers, or if the replicas enable the server setting `process_query_plan_packet`. Otherwise a query that uses parallel replicas fails.
+With [parallel_replicas_plan_based](#parallel_replicas_plan_based), the replicas accept the plan fragments of the initiator only if the cluster in [cluster_for_parallel_replicas](#cluster_for_parallel_replicas) has a `secret`, the same on all its servers, or if the replicas enable the server setting `process_query_plan_packet`. Otherwise a query that uses parallel replicas fails. For a `Distributed` table or the `cluster` and `remote` table functions over a named cluster, the replicas are those of that cluster, and it is that cluster that needs the `secret`.
 )", 0, enable_parallel_replicas, \
         {"24.10", false, false, "Parallel replicas with read tasks became the Beta tier feature. The setting is also known by its alias `enable_parallel_replicas`."}) \
     DECLARE(UInt64, automatic_parallel_replicas_mode, 0, R"(
@@ -10495,7 +10495,7 @@ Note: This setting will not cause any additional data to be filtered during quer
     DECLARE(String, cluster_for_parallel_replicas, "", R"(
 Cluster for a shard in which current server is located
 
-With [parallel_replicas_plan_based](#parallel_replicas_plan_based), the cluster needs a `secret`, the same on all its servers: the replicas accept the plan fragments of the initiator only over a connection authenticated with it, unless they enable the server setting `process_query_plan_packet`.
+With [parallel_replicas_plan_based](#parallel_replicas_plan_based), the cluster needs a `secret`, the same on all its servers: the replicas accept the plan fragments of the initiator only over a connection authenticated with it, unless they enable the server setting `process_query_plan_packet`. For a `Distributed` table or the `cluster` and `remote` table functions over a named cluster, parallel replicas use the replicas of that cluster instead, and it is that cluster that needs the `secret`.
 
 Cloud default value: `default`.
 )", 0) \
@@ -10531,7 +10531,7 @@ The automatic decision on whether to use parallel replicas (see `automatic_paral
     DECLARE(Bool, parallel_replicas_plan_based, false, R"(
 Decide whether and where to use parallel replicas by analyzing the query plan, as opposed to the query-tree-based analysis. As a result, a plan fragment is sent to the remote replicas instead of a SQL query. Experimental.
 
-The replicas accept a plan fragment from another server only if the cluster in [cluster_for_parallel_replicas](#cluster_for_parallel_replicas) has a `secret`, the same on all its servers, or if they enable the server setting `process_query_plan_packet`. Otherwise a query that uses parallel replicas fails with `SUPPORT_IS_DISABLED`.
+The replicas accept a plan fragment from another server only if the cluster in [cluster_for_parallel_replicas](#cluster_for_parallel_replicas) has a `secret`, the same on all its servers, or if they enable the server setting `process_query_plan_packet`. Otherwise a query that uses parallel replicas fails with `SUPPORT_IS_DISABLED`. For a `Distributed` table or the `cluster` and `remote` table functions over a named cluster, it is that cluster that needs the `secret`.
 
 Has no effect on a distributed `INSERT SELECT` ([parallel_distributed_insert_select](#parallel_distributed_insert_select) = 2), which ships the whole `INSERT` as a query to every replica: a replica executing that query reads with the query-tree-based implementation, so the initiator, taking part as one more replica, uses it too.
 )", EXPERIMENTAL, \
