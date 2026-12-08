@@ -24,7 +24,7 @@ INSERT INTO t_lc SELECT s FROM t_str;
 CREATE TABLE t_null (s Nullable(String)) ENGINE = MergeTree ORDER BY s SETTINGS index_granularity = 1, allow_nullable_key = 1;
 INSERT INTO t_null SELECT if(s = 'c', NULL, s) FROM t_str;
 
-CREATE TABLE t_pair (s String, k UInt8) ENGINE = MergeTree ORDER BY (s, k) SETTINGS index_granularity = 1;
+CREATE TABLE t_pair (s String, k UInt8) ENGINE = MergeTree ORDER BY (s, k) SETTINGS index_granularity = 1, add_minmax_index_for_numeric_columns = 0;
 INSERT INTO t_pair SELECT s, k FROM t_str, (SELECT arrayJoin([1, 2]) AS k);
 
 SELECT 'an element without a trailing zero byte';
