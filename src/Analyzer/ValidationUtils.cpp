@@ -14,6 +14,7 @@
 #include <Analyzer/Utils.h>
 #include <Analyzer/WindowFunctionsUtils.h>
 #include <Analyzer/traverseQueryTree.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Storages/IStorage.h>
@@ -123,8 +124,8 @@ public:
         const QueryTreeNodes & group_by_keys_nodes_,
         const QueryTreeNodes & original_group_by_keys_nodes_,
         const QueryTreeNodePtr & query_node_)
-        : group_by_keys_nodes(group_by_keys_nodes_)
-        , original_group_by_keys_nodes(original_group_by_keys_nodes_)
+        : group_by_keys(group_by_keys_nodes_.begin(), group_by_keys_nodes_.end())
+        , original_group_by_keys(original_group_by_keys_nodes_.begin(), original_group_by_keys_nodes_.end())
         , query_node(query_node_)
     {}
 
@@ -145,21 +146,10 @@ public:
             auto & grouping_function_arguments_nodes = function_node->getArguments().getNodes();
             for (auto & grouping_function_arguments_node : grouping_function_arguments_nodes)
             {
-                bool found_argument_in_group_by_keys = false;
-
                 /// Arguments of the `grouping` function only identify GROUP BY keys, so they are
                 /// not converted to Nullable when `group_by_use_nulls` is enabled and must be
                 /// compared with the keys in their original form.
-                for (const auto & group_by_key_node : original_group_by_keys_nodes)
-                {
-                    if (compareGroupByKeys(grouping_function_arguments_node, group_by_key_node))
-                    {
-                        found_argument_in_group_by_keys = true;
-                        break;
-                    }
-                }
-
-                if (!found_argument_in_group_by_keys)
+                if (!original_group_by_keys.contains(grouping_function_arguments_node))
                     throw Exception(ErrorCodes::BAD_ARGUMENTS,
                         "GROUPING function argument {} is not in GROUP BY keys. In query {}",
                         grouping_function_arguments_node->formatASTForErrorMessage(),
@@ -208,24 +198,23 @@ public:
 
 private:
 
-    [[nodiscard]] bool nodeIsAggregateFunctionOrInGroupByKeys(const QueryTreeNodePtr & node) const
+    [[nodiscard]] bool nodeIsAggregateFunctionOrInGroupByKeys(const QueryTreeNodePtr & node)
     {
-        if (auto * function_node = node->as<FunctionNode>())
-            if (function_node->isAggregationCall())
-                return true;
+        /// needChildVisit asks this for the parent of every child.
+        auto it = node_is_aggregate_function_or_in_group_by_keys.find(node.get());
+        if (it != node_is_aggregate_function_or_in_group_by_keys.end())
+            return it->second;
 
-        for (const auto & group_by_key_node : group_by_keys_nodes)
-        {
-            if (compareGroupByKeys(node, group_by_key_node))
-                return true;
-        }
-
-        return false;
+        const auto * function_node = node->as<FunctionNode>();
+        bool result = (function_node && function_node->isAggregationCall()) || group_by_keys.contains(node);
+        node_is_aggregate_function_or_in_group_by_keys.emplace(node.get(), result);
+        return result;
     }
 
-    const QueryTreeNodes & group_by_keys_nodes;
-    const QueryTreeNodes & original_group_by_keys_nodes;
+    QueryTreeNodePtrWithLocalHashIgnoreAliasesSet group_by_keys;
+    QueryTreeNodePtrWithLocalHashIgnoreAliasesSet original_group_by_keys;
     const QueryTreeNodePtr & query_node;
+    UnorderedMapWithMemoryTracking<const IQueryTreeNode *, bool> node_is_aggregate_function_or_in_group_by_keys;
 };
 
 }
