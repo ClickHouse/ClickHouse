@@ -6,6 +6,7 @@
 #include <Columns/replaceNegativeZeros.h>
 #include <Core/Block.h>
 #include <DataTypes/TypeTree.h>
+#include <Interpreters/Aggregator.h>
 #include <Processors/IProcessor.h>
 #include <base/PackedStringRef.h>
 #include <base/arithmeticOverflow.h>
@@ -254,11 +255,14 @@ template <typename Method>
 class GroupExtractorImpl final : public SeenGroupExtractor
 {
 public:
+    /// With `counts_in_cells_`, the cells hold the counts of their groups, and `group_counts_` is empty;
+    /// otherwise they hold indices into `group_counts_`.
     GroupExtractorImpl(
-        Method & method_, std::unique_ptr<AggregatedDataVariants> data_, VectorWithMemoryTracking<UInt64> group_counts_,
-        DataTypes key_types_, Sizes key_sizes_)
+        Method & method_, std::unique_ptr<AggregatedDataVariants> data_, bool counts_in_cells_,
+        VectorWithMemoryTracking<UInt64> group_counts_, DataTypes key_types_, Sizes key_sizes_)
         : method(method_)
         , data(std::move(data_))
+        , counts_in_cells(counts_in_cells_)
         , group_counts(std::move(group_counts_))
         , key_types(std::move(key_types_))
         , key_sizes(std::move(key_sizes_))
@@ -313,7 +317,7 @@ public:
         auto add_group = [&](const auto & key, AggregateDataPtr mapped)
         {
             method.insertKeyIntoColumns(key, raw_columns, sizes, &serialization_settings);
-            counts.push_back(group_counts[groupIndexFromMapped(mapped)]);
+            counts.push_back(countOf(mapped));
             return has_room();
         };
 
@@ -327,7 +331,7 @@ public:
                 if (method.data.hasNullKeyData())
                 {
                     raw_columns[0]->insertDefault();
-                    counts.push_back(group_counts[groupIndexFromMapped(method.data.getNullKeyData())]);
+                    counts.push_back(countOf(method.data.getNullKeyData()));
                 }
             }
         }
@@ -355,8 +359,14 @@ public:
     }
 
 private:
+    UInt64 countOf(AggregateDataPtr & mapped) const
+    {
+        return counts_in_cells ? getInlineCountState(mapped) : group_counts[groupIndexFromMapped(mapped)];
+    }
+
     Method & method;
     std::unique_ptr<AggregatedDataVariants> data;
+    const bool counts_in_cells;
     /// Released with `data` after the last group.
     VectorWithMemoryTracking<UInt64> group_counts;
     const DataTypes key_types;
@@ -440,9 +450,16 @@ LimitByGroupFilter::LimitByGroupFilter(
     data->init(type);
     retains_fingerprints = keep_fingerprints_
         && !std::ranges::all_of(key_types, [](const DataTypePtr & key_type) { return hasReliableOrder(*key_type); });
+    /// Keys with a `LowCardinality` column count by group index: their hash methods answer the repeated
+    /// dictionary entries from a cache of cell values, which is faster than a lookup per row, and whose
+    /// copies of a cell stay valid only while the cell holds an index.
+    counts_in_cells = type != AggregatedDataVariants::Type::without_key && !retains_fingerprints
+        && std::ranges::none_of(key_types, [](const DataTypePtr & key_type) { return key_type->lowCardinality(); });
 
     ColumnsHashing::HashMethodContextSettings ctx_settings;
     ctx_settings.max_threads = 1;
+    /// The hash methods must not hand out copies of a cell that holds a count.
+    ctx_settings.simple_count = counts_in_cells;
     hash_method_context = AggregatedDataVariants::createCache(type, ctx_settings);
 }
 
@@ -453,7 +470,7 @@ void LimitByGroupFilter::processRunInsideWindow(
     const UInt64 group_rows_seen_after_run = group_rows_seen_before_run + run_row_count;
 
     /// Growing `output_slices` is a call, and a function that makes a call saves the callee-saved
-    /// registers it uses. The row loop of `consumeImpl` keeps its state in those registers, and the
+    /// registers it uses. The row loop of `consumeCountsByIndex` keeps its state in those registers, and the
     /// saving `stp` pairs and restoring `ldp` pairs make a register that waits for the hash-table
     /// lookup of this row delay the one it is paired with, which can be the address of the next key.
     /// So the growth goes to a separate function called as a tail call, and this one saves nothing.
@@ -513,6 +530,8 @@ ColumnRawPtrs LimitByGroupFilter::getKeyColumns(const Columns & columns) const
 
 size_t LimitByGroupFilter::estimateGroupStateGrowth(size_t new_groups) const
 {
+    if (counts_in_cells)
+        return 0;
     size_t growth = estimateVectorGrowth(group_counts, new_groups);
     if (retains_fingerprints)
         growth += estimateVectorGrowth(group_fingerprints, new_groups);
@@ -600,105 +619,202 @@ bool LimitByGroupFilter::consumeImpl(
 {
     if constexpr (SetAggregationMethod<Method>)
     {
-        /// LimitBy keeps a group index in the cell's mapped slot, so it cannot use a set method. `chooseMethod`
-        /// never returns one here; this branch exists only because the dispatch macro is generated over every
-        /// `AggregatedDataVariants::Type`, including the set ones that `GROUP BY` without aggregates uses.
+        /// LimitBy keeps a count or a group index in the cell's mapped slot, so it cannot use a set method.
+        /// `chooseMethod` never returns one here; this branch exists only because the dispatch macro is
+        /// generated over every `AggregatedDataVariants::Type`, including the set ones that `GROUP BY`
+        /// without aggregates uses.
         throw Exception(ErrorCodes::LOGICAL_ERROR, "LIMIT BY does not support void-mapped aggregation methods");
     }
+    else if (counts_in_cells)
+        return consumeCountsInCells<checked_insertion>(hash_method, grouping_key_columns, row_count, can_insert, processed_rows);
     else
+        return consumeCountsByIndex<checked_insertion>(hash_method, grouping_key_columns, row_count, can_insert, processed_rows);
+}
+
+template <bool checked_insertion, typename Method>
+bool LimitByGroupFilter::consumeCountsInCells(
+    Method & hash_method, const ColumnRawPtrs & grouping_key_columns, UInt64 row_count,
+    const InsertionCheck * can_insert, UInt64 & processed_rows)
+{
+    /// A cached hit of the consecutive-keys cache returns a copy of the cell's value, which would count
+    /// the rows of a run in the copy, so the lookups go without the cache.
+    typename Method::StateNoCache state(grouping_key_columns, data->key_sizes, hash_method_context);
+    /// The loop reads these through locals: its stores into the table may alias the members, so the
+    /// members would be reloaded for every row.
+    Arena & pool = *data->aggregates_pool;
+    const IProcessor & processor = owner;
+    const UInt64 offset = group_offset;
+    const UInt64 limit_end = group_limit_end;
+
+    /// Consecutive kept rows form a slice. Every row can start one, so the slices have room for all rows (see
+    /// `estimateFilteringMemory`). The current slice starts empty at row 0, which a kept row 0 extends.
+    output_slices.reserve(row_count);
+    UInt64 slice_start = 0;
+    UInt64 slice_length = 0;
+    auto end_slice = [&]() ALWAYS_INLINE
     {
-        typename Method::State state(grouping_key_columns, data->key_sizes, hash_method_context);
-        /// The loop reads these through locals: its stores into the table may alias the members, so the
-        /// members would be reloaded for every row.
-        Arena & pool = *data->aggregates_pool;
-        const IProcessor & processor = owner;
+        if (!slice_length)
+            return;
+        output_slices.resize_assume_reserved(output_slices.size() + 1);
+        output_slices.back() = {slice_start, slice_length};
+        slice_length = 0;
+    };
 
-        UInt64 current_run_start_row = 0;
-        size_t current_run_group_idx = 0;
+    FailPointInjection::pauseFailPoint(FailPoints::limit_by_transform_pause);
 
-        auto insert_group = [&](auto & emplace_result, size_t row) ALWAYS_INLINE
+    /// Cancellation is checked once per batch of rows, as in `consumeCountsByIndex`.
+    for (UInt64 batch_start_row = 0; batch_start_row < row_count; batch_start_row += cancellation_check_batch_rows)
+    {
+        if (processor.isCancelled())
+            return false;
+
+        const UInt64 batch_end_row = std::min(batch_start_row + cancellation_check_batch_rows, row_count);
+        for (UInt64 row = batch_start_row; row < batch_end_row; ++row)
         {
-            /// Assign a stable index into `group_counts` to the grouping key just inserted.
-            const size_t group_idx = group_counts.size();
-            group_counts.push_back(0);
-            if (retains_fingerprints)
-                addGroupFingerprint(row, grouping_key_columns);
-            emplace_result.setMapped(mappedFromGroupIndex(group_idx));
-            return group_idx;
-        };
+            if (row == 5)
+                FailPointInjection::pauseFailPoint(FailPoints::limit_by_transform_mid_loop_pause);
 
-        FailPointInjection::pauseFailPoint(FailPoints::limit_by_transform_pause);
-
-        /// Checking for cancellation on every row costs an atomic load per row and, with clang-23, the registers
-        /// the row loop needs for its hash lookup; a batch of rows is processed in microseconds, so checking once
-        /// per batch loses nothing noticeable. The check sits in an outer loop rather than behind a mask test on
-        /// the row index: on AArch64 clang-23 keeps even that test and its branch in the row loop, which costs 20%.
-        for (UInt64 batch_start_row = 0; batch_start_row < row_count; batch_start_row += cancellation_check_batch_rows)
-        {
-            if (processor.isCancelled())
-                return false;
-
-            const UInt64 batch_end_row = std::min(batch_start_row + cancellation_check_batch_rows, row_count);
-            for (UInt64 row_idx = batch_start_row; row_idx < batch_end_row; ++row_idx)
+            /// An inserted cell holds a null value, which is the count 0 of a new group.
+            AggregateDataPtr * cell = nullptr;
+            if constexpr (checked_insertion)
             {
-                if (row_idx == 5)
-                    FailPointInjection::pauseFailPoint(FailPoints::limit_by_transform_mid_loop_pause);
-
-                size_t row_group_idx = 0;
-                if constexpr (checked_insertion)
+                auto find_result = state.findKey(hash_method.data, row, pool);
+                if (find_result.isFound())
+                    cell = &find_result.getMapped();
+                else if ((*can_insert)(estimateGrowthMemoryImpl(hash_method, grouping_key_columns, row, 1)))
+                    cell = &state.emplaceKey(hash_method.data, row, pool).getMapped();
+                else
                 {
-                    auto find_result = state.findKey(hash_method.data, row_idx, pool);
-                    if (find_result.isFound())
-                        row_group_idx = groupIndexFromMapped(find_result.getMapped());
-                    else if ((*can_insert)(estimateGrowthMemoryImpl(hash_method, grouping_key_columns, row_idx, 1)))
-                    {
-                        auto key_emplace_result = state.emplaceKey(hash_method.data, row_idx, pool);
-                        chassert(key_emplace_result.isInserted());
-                        row_group_idx = insert_group(key_emplace_result, row_idx);
-                    }
+                    /// The rejected row is not counted; the rows before it are.
+                    end_slice();
+                    processed_rows = row;
+                    return true;
+                }
+            }
+            else
+                cell = &state.emplaceKey(hash_method.data, row, pool).getMapped();
+
+            /// A group stops counting once its window is full.
+            UInt64 & group_rows_seen = getInlineCountState(*cell);
+            if (group_rows_seen < limit_end)
+            {
+                if (group_rows_seen >= offset)
+                {
+                    if (slice_start + slice_length == row)
+                        ++slice_length;
                     else
                     {
-                        /// The rejected row is not counted; the runs before it are complete.
-                        if (row_idx > 0)
-                            processRun(current_run_start_row, row_idx - current_run_start_row, current_run_group_idx);
-                        processed_rows = row_idx;
-                        return true;
+                        end_slice();
+                        slice_start = row;
+                        slice_length = 1;
                     }
+                }
+                ++group_rows_seen;
+            }
+        }
+    }
+
+    end_slice();
+    processed_rows = row_count;
+    return true;
+}
+
+template <bool checked_insertion, typename Method>
+bool LimitByGroupFilter::consumeCountsByIndex(
+    Method & hash_method, const ColumnRawPtrs & grouping_key_columns, UInt64 row_count,
+    const InsertionCheck * can_insert, UInt64 & processed_rows)
+{
+    typename Method::State state(grouping_key_columns, data->key_sizes, hash_method_context);
+    /// The loop reads these through locals: its stores into the table may alias the members, so the
+    /// members would be reloaded for every row.
+    Arena & pool = *data->aggregates_pool;
+    const IProcessor & processor = owner;
+
+    UInt64 current_run_start_row = 0;
+    size_t current_run_group_idx = 0;
+
+    auto insert_group = [&](auto & emplace_result, size_t row) ALWAYS_INLINE
+    {
+        /// Assign a stable index into `group_counts` to the grouping key just inserted.
+        const size_t group_idx = group_counts.size();
+        group_counts.push_back(0);
+        if (retains_fingerprints)
+            addGroupFingerprint(row, grouping_key_columns);
+        emplace_result.setMapped(mappedFromGroupIndex(group_idx));
+        return group_idx;
+    };
+
+    FailPointInjection::pauseFailPoint(FailPoints::limit_by_transform_pause);
+
+    /// Checking for cancellation on every row costs an atomic load per row and, with clang-23, the registers
+    /// the row loop needs for its hash lookup; a batch of rows is processed in microseconds, so checking once
+    /// per batch loses nothing noticeable. The check sits in an outer loop rather than behind a mask test on
+    /// the row index: on AArch64 clang-23 keeps even that test and its branch in the row loop, which costs 20%.
+    for (UInt64 batch_start_row = 0; batch_start_row < row_count; batch_start_row += cancellation_check_batch_rows)
+    {
+        if (processor.isCancelled())
+            return false;
+
+        const UInt64 batch_end_row = std::min(batch_start_row + cancellation_check_batch_rows, row_count);
+        for (UInt64 row_idx = batch_start_row; row_idx < batch_end_row; ++row_idx)
+        {
+            if (row_idx == 5)
+                FailPointInjection::pauseFailPoint(FailPoints::limit_by_transform_mid_loop_pause);
+
+            size_t row_group_idx = 0;
+            if constexpr (checked_insertion)
+            {
+                auto find_result = state.findKey(hash_method.data, row_idx, pool);
+                if (find_result.isFound())
+                    row_group_idx = groupIndexFromMapped(find_result.getMapped());
+                else if ((*can_insert)(estimateGrowthMemoryImpl(hash_method, grouping_key_columns, row_idx, 1)))
+                {
+                    auto key_emplace_result = state.emplaceKey(hash_method.data, row_idx, pool);
+                    chassert(key_emplace_result.isInserted());
+                    row_group_idx = insert_group(key_emplace_result, row_idx);
                 }
                 else
                 {
-                    auto key_emplace_result = state.emplaceKey(hash_method.data, row_idx, pool);
-                    /// A key is given its group index only after `push_back` succeeds. If it throws, the key stays in
-                    /// the hash table with a null mapped value, and since `ISimpleTransform::work` may pass later chunks
-                    /// to `LimitByTransform`, the key gets its group the next time it is seen.
-                    if (key_emplace_result.isInserted())
-                        key_emplace_result.setMapped(nullptr);
-
-                    if (!key_emplace_result.getMapped()) /// New grouping key
-                        row_group_idx = insert_group(key_emplace_result, row_idx);
-                    else /// Existing grouping key
-                    {
-                        row_group_idx = groupIndexFromMapped(key_emplace_result.getMapped());
-                        chassert(row_group_idx < group_counts.size());
-                    }
-                }
-
-                if (row_idx == 0)
-                    current_run_group_idx = row_group_idx;
-                else if (row_group_idx != current_run_group_idx) /// Local run ended
-                {
-                    processRun(current_run_start_row, row_idx - current_run_start_row, current_run_group_idx);
-                    current_run_group_idx = row_group_idx;
-                    current_run_start_row = row_idx;
+                    /// The rejected row is not counted; the runs before it are complete.
+                    if (row_idx > 0)
+                        processRun(current_run_start_row, row_idx - current_run_start_row, current_run_group_idx);
+                    processed_rows = row_idx;
+                    return true;
                 }
             }
-        }
+            else
+            {
+                auto key_emplace_result = state.emplaceKey(hash_method.data, row_idx, pool);
+                /// A key is given its group index only after `push_back` succeeds. If it throws, the key stays in
+                /// the hash table with a null mapped value, and since `ISimpleTransform::work` may pass later chunks
+                /// to `LimitByTransform`, the key gets its group the next time it is seen.
+                if (key_emplace_result.isInserted())
+                    key_emplace_result.setMapped(nullptr);
 
-        /// Flush the final run, which extends to the end of the chunk.
-        processRun(current_run_start_row, row_count - current_run_start_row, current_run_group_idx);
-        processed_rows = row_count;
-        return true;
+                if (!key_emplace_result.getMapped()) /// New grouping key
+                    row_group_idx = insert_group(key_emplace_result, row_idx);
+                else /// Existing grouping key
+                {
+                    row_group_idx = groupIndexFromMapped(key_emplace_result.getMapped());
+                    chassert(row_group_idx < group_counts.size());
+                }
+            }
+
+            if (row_idx == 0)
+                current_run_group_idx = row_group_idx;
+            else if (row_group_idx != current_run_group_idx) /// Local run ended
+            {
+                processRun(current_run_start_row, row_idx - current_run_start_row, current_run_group_idx);
+                current_run_group_idx = row_group_idx;
+                current_run_start_row = row_idx;
+            }
+        }
     }
+
+    /// Flush the final run, which extends to the end of the chunk.
+    processRun(current_run_start_row, row_count - current_run_start_row, current_run_group_idx);
+    processed_rows = row_count;
+    return true;
 }
 
 Chunk LimitByGroupFilter::filterImpl(Chunk chunk, const InsertionCheck * can_insert, UInt64 & processed_rows)
@@ -737,7 +853,7 @@ Chunk LimitByGroupFilter::filterImpl(Chunk chunk, const InsertionCheck * can_ins
         /// Hash tables compare floating point keys bitwise, but `-0.` is equal to `0.`.
         replaceNegativeZeros(grouping_key_columns, normalized_grouping_key_columns);
 
-        /// `consumeImpl` maps rows to groups and splits the chunk into runs. The table is of the method that
+        /// `consumeImpl` maps rows to groups and counts them. The table is of the method that
         /// `chooseMethod` returned and stays of it: single-level and not of `Aggregator::mergeBlocks`, so the row
         /// loops are not compiled for the other variants.
         bool completed = true;
@@ -793,7 +909,7 @@ std::unique_ptr<SeenGroupExtractor> LimitByGroupFilter::createGroupExtractor(Met
     {
         auto key_sizes = data->key_sizes;
         return std::make_unique<GroupExtractorImpl<Method>>(
-            method, std::move(data), std::move(group_counts), std::move(key_types), std::move(key_sizes));
+            method, std::move(data), counts_in_cells, std::move(group_counts), std::move(key_types), std::move(key_sizes));
     }
 }
 

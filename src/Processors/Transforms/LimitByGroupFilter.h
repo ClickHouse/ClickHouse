@@ -35,9 +35,14 @@ ChunkRowRange shrinkRunToLimitWindow(
 
 /// Hash-based state of `LIMIT n OFFSET m BY keys`: counts the input rows of each group and keeps the rows
 /// whose rank within their group falls into `[group_offset, group_limit_end)`. Groups are identified by the
-/// exact keys of a `GROUP BY` hash method. A cell maps to a stable index into the group counts, which keeps
-/// the consecutive-keys cache of the method valid. Rows of one group that follow each other in a chunk form a
-/// run, handled at once. `LimitByTransform` uses the filter for streaming execution;
+/// exact keys of a `GROUP BY` hash method. The cell of a group holds its count, as the cell of a lone `count`
+/// of `GROUP BY` does (see `getInlineCountState`), so every row counts its group with the one lookup of its
+/// key. These lookups skip the caches that hand out copies of a cell's value, such as the consecutive-keys
+/// cache (see `HashMethodContextSettings::simple_count`). Two kinds of filters map each cell to a stable
+/// index into the group counts instead, which stays valid in such copies: a filter with a `LowCardinality`
+/// key column, whose caches answer repeated dictionary entries without a lookup, and a filter that keeps
+/// fingerprints, which needs an index for them. Such a filter handles the rows of one group that follow each
+/// other in a chunk as one run. `LimitByTransform` uses the filter for streaming execution;
 /// `ExternalLimitByTransform` also extracts the groups with their counts when it spills.
 ///
 /// Spill runs sort the groups by their key columns, which the extraction restores from the keys of the
@@ -72,7 +77,7 @@ public:
     }
 
     /// The number of groups seen so far.
-    [[nodiscard]] size_t getTotalRowCount() const { return group_counts.size(); }
+    [[nodiscard]] size_t getTotalRowCount() const { return counts_in_cells ? data->size() : group_counts.size(); }
 
     /// The memory of the hash table, its key arena, the group counts, and the fingerprints.
     [[nodiscard]] size_t getTotalByteCount() const;
@@ -114,18 +119,19 @@ public:
     FilterResult filterWithInsertionCheck(Chunk chunk, const InsertionCheck & can_insert);
 
     /// Moves the groups into an extractor that returns their keys in the representation of
-    /// `getKeyRepresentation`, with the count of each group (see `group_counts`). Typed keys follow
+    /// `getKeyRepresentation`, with the count of each group. Typed keys follow
     /// `getKeyColumnsPositions`; the hash table stays alive until the last group is materialized or the
     /// extractor is destroyed early. Fingerprints are returned in insertion order, and the hash table is
     /// released at once. Requires at least one group and one key column.
     std::unique_ptr<SeenGroupExtractor> extractSeenGroups() &&;
 
 private:
-    /// Once a group has filled its window every later run for it is a no-op, so keep that test at the
-    /// call site: the call costs more than the work. It must be inlined into the row loop of `consumeImpl`:
-    /// as an out-of-line call, clang 23 on AArch64 pairs the callee-saved register that holds the
-    /// loop-invariant hash-table pointer with the one that holds the group index just loaded from the table
-    /// in a single `stp`, which makes the next row's bucket address depend on the previous row's lookup.
+    /// Once a group has filled its window every later run for it is a no-op, so keep that test at the call
+    /// site: the call costs more than the work. It must be inlined into the row loop of
+    /// `consumeCountsByIndex`: as an out-of-line call, clang 23 on AArch64 pairs the callee-saved register
+    /// that holds the loop-invariant hash-table pointer with the one that holds the group index just loaded
+    /// from the table in a single `stp`, which makes the next row's bucket address depend on the previous
+    /// row's lookup.
     ALWAYS_INLINE void processRun(UInt64 run_start_row, UInt64 run_row_count, size_t group_idx)
     {
         chassert(group_idx < group_counts.size());
@@ -143,15 +149,30 @@ private:
     /// of a type without an order keeps fingerprints, so the call stays out of the row loop.
     NO_INLINE void addGroupFingerprint(size_t row, const ColumnRawPtrs & key_columns);
 
-    /// Splits the rows into runs and counts them; returns false when cancellation stopped the loop. With
-    /// `checked_insertion`, looks keys up first and stops before the first new group that `can_insert`
-    /// rejects. Stores the number of processed rows in `processed_rows`.
+    /// Counts the rows of their groups and collects the kept ones into `output_slices`; returns false when
+    /// cancellation stopped the loop. With `checked_insertion`, looks keys up first and stops before the
+    /// first new group that `can_insert` rejects. Stores the number of processed rows in `processed_rows`.
+    /// Runs `consumeCountsInCells` or `consumeCountsByIndex`, as `counts_in_cells` says.
     template <bool checked_insertion, typename Method>
     bool consumeImpl(
         Method & hash_method, const ColumnRawPtrs & grouping_key_columns, UInt64 row_count,
         const InsertionCheck * can_insert, UInt64 & processed_rows);
 
-    /// Moves the state into an extractor for a single-level method that maps keys to group indices.
+    /// `consumeImpl` for cells that hold the counts of their groups: looks up and counts every row.
+    template <bool checked_insertion, typename Method>
+    bool consumeCountsInCells(
+        Method & hash_method, const ColumnRawPtrs & grouping_key_columns, UInt64 row_count,
+        const InsertionCheck * can_insert, UInt64 & processed_rows);
+
+    /// `consumeImpl` for cells that hold indices into `group_counts`: splits the rows into runs and counts
+    /// them there.
+    template <bool checked_insertion, typename Method>
+    bool consumeCountsByIndex(
+        Method & hash_method, const ColumnRawPtrs & grouping_key_columns, UInt64 row_count,
+        const InsertionCheck * can_insert, UInt64 & processed_rows);
+
+    /// Moves the state into an extractor for a single-level method whose cells hold the counts of their
+    /// groups or indices into `group_counts`.
     template <bool is_two_level, typename Method>
     std::unique_ptr<SeenGroupExtractor> createGroupExtractor(Method & method);
 
@@ -177,9 +198,14 @@ private:
     std::unique_ptr<AggregatedDataVariants> data;
     ColumnsHashing::HashMethodContextPtr hash_method_context;
 
-    /// The number of input rows counted for each group, which decides whether the next row of that group is
-    /// returned. A group stops counting once its window is full, so its count is exact below the window end
-    /// and at least the window end otherwise.
+    /// Whether the cells of the hash table hold the counts of their groups: with key columns, without
+    /// fingerprints and without a `LowCardinality` key column.
+    bool counts_in_cells = false;
+
+    /// When the cells do not hold the counts: the number of input rows counted for each group, which decides
+    /// whether the next row of that group is returned. A group stops counting once its window is full, so its
+    /// count is exact below the window end and at least the window end otherwise. A count in a cell behaves
+    /// the same.
     VectorWithMemoryTracking<UInt64> group_counts;
 
     /// Whether every group keeps the fingerprint of its key columns: set for a filter that keeps fingerprints
