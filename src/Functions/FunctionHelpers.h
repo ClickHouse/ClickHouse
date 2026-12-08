@@ -113,6 +113,13 @@ ColumnWithTypeAndName columnGetNested(const ColumnWithTypeAndName & col);
 /// column if it is nullable.
 ColumnsWithTypeAndName createBlockWithNestedColumns(const ColumnsWithTypeAndName & columns);
 
+/// The column validator of a constant argument, for `FunctionArgumentDescriptor`. It wraps `isColumnConst` so that the address
+/// of `isColumnConst` is not taken: with Clang CFI, a function whose address is taken is not inlined into other modules.
+[[nodiscard]] inline bool isConstArgumentColumn(const IColumn & column)
+{
+    return isColumnConst(column);
+}
+
 /// Expected arguments for a function. Can be used in conjunction with validateFunctionArguments() to check that the user-provided
 /// arguments match the expected arguments.
 struct FunctionArgumentDescriptor

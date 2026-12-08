@@ -76,7 +76,7 @@ public:
             {"json", nullptr, nullptr, "Any"}
         };
         FunctionArgumentDescriptors optional_args{
-            {"indent", &isNativeUInt, isColumnConst, "const UInt*"}
+            {"indent", &isNativeUInt, &isConstArgumentColumn, "const UInt*"}
         };
         validateFunctionArguments(*this, arguments, mandatory_args, optional_args);
 
