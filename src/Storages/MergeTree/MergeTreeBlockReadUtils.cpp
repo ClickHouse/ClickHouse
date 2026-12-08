@@ -173,9 +173,9 @@ bool injectRequiredColumnsRecursively(
     ASTPtr default_expression = column_default.has_value() ? column_default->expression : nullptr;
     if (!default_expression)
     {
-        /// A `Nested` member the part lacks is read as arrays of the sizes its stored siblings share.
-        if (column_in_storage && !column_in_storage->isSubcolumn() && share_nested && isArray(column_in_storage->type)
-            && Nested::extractTableName(column_in_storage->name) != column_in_storage->name)
+        /// A `Nested` member the part lacks, or its subcolumn, is read with the array sizes its stored siblings share.
+        if (column_in_storage && share_nested && isArray(column_in_storage->getTypeInStorage())
+            && Nested::extractTableName(column_in_storage->getNameInStorage()) != column_in_storage->getNameInStorage())
             add_column(column_name);
         return false;
     }
