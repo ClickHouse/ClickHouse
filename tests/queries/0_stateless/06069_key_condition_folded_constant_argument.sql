@@ -12,6 +12,7 @@ DROP TABLE IF EXISTS t_key_tz;
 DROP TABLE IF EXISTS t_key_session_tz;
 DROP TABLE IF EXISTS t_key_attach;
 DROP TABLE IF EXISTS t_key_attach_string;
+DROP TABLE IF EXISTS t_key_attach_text;
 
 CREATE TABLE t_key (a DateTime('UTC')) ENGINE = MergeTree ORDER BY toStartOfInterval(a, toIntervalSecond(12)) SETTINGS index_granularity = 64;
 INSERT INTO t_key SELECT toDateTime('2020-01-01 00:00:00', 'UTC') + number FROM numbers(20000);
@@ -71,19 +72,24 @@ SET session_timezone = 'Asia/Tokyo';
 SELECT count(), (SELECT countIf(dateDiff('day', toDateTime('2020-01-02 05:00:00'), a) = 1) FROM t_key_session_tz) FROM t_key_session_tz WHERE dateDiff('day', toDateTime('2020-01-02 05:00:00'), a) = 1;
 SET session_timezone = 'UTC';
 
--- A key constant or conversion without a time zone is computed again in the time zone of the session that attaches the table; the parts hold the UTC values.
+-- A key constant or conversion without a time zone, or a function of a text column, is computed again in the time zone of the session that attaches the table; the parts hold the UTC values.
 SET session_timezone = 'UTC';
 CREATE TABLE t_key_attach (a DateTime('UTC')) ENGINE = MergeTree ORDER BY a - toDateTime('2020-01-01 05:00:00') SETTINGS index_granularity = 1;
 INSERT INTO t_key_attach SELECT toDateTime('2020-01-01 00:00:00', 'UTC') + number * 3600 FROM numbers(96);
 CREATE TABLE t_key_attach_string (s String) ENGINE = MergeTree ORDER BY toStartOfInterval(toDateTime(s), toIntervalSecond(12)) SETTINGS index_granularity = 1;
 INSERT INTO t_key_attach_string SELECT toString(toDateTime('2020-01-01 00:00:00', 'UTC') + number * 3600) FROM numbers(96);
+CREATE TABLE t_key_attach_text (s String) ENGINE = MergeTree ORDER BY intDiv(toUnixTimestamp(s), toUInt32(toIntervalSecond(12))) SETTINGS index_granularity = 1;
+INSERT INTO t_key_attach_text SELECT toString(toDateTime('2020-01-01 00:00:00', 'UTC') + number * 3600) FROM numbers(96);
 DETACH TABLE t_key_attach;
 DETACH TABLE t_key_attach_string;
+DETACH TABLE t_key_attach_text;
 SET session_timezone = 'Asia/Tokyo';
 ATTACH TABLE t_key_attach;
 ATTACH TABLE t_key_attach_string;
+ATTACH TABLE t_key_attach_text;
 SELECT count(), (SELECT countIf(a - toDateTime('2020-01-01 05:00:00') = 3600 * 28) FROM t_key_attach) FROM t_key_attach WHERE a - toDateTime('2020-01-01 05:00:00') = 3600 * 28;
 SELECT count(), (SELECT countIf(toStartOfInterval(toDateTime(s), toIntervalSecond(12)) = toDateTime('2020-01-02 05:00:00')) FROM t_key_attach_string) FROM t_key_attach_string WHERE toStartOfInterval(toDateTime(s), toIntervalSecond(12)) = toDateTime('2020-01-02 05:00:00');
+SELECT count(), (SELECT countIf(intDiv(toUnixTimestamp(s), toUInt32(toIntervalSecond(12))) = intDiv(toUnixTimestamp('2020-01-02 05:00:00'), toUInt32(toIntervalSecond(12)))) FROM t_key_attach_text) FROM t_key_attach_text WHERE intDiv(toUnixTimestamp(s), toUInt32(toIntervalSecond(12))) = intDiv(toUnixTimestamp('2020-01-02 05:00:00'), toUInt32(toIntervalSecond(12)));
 SET session_timezone = 'UTC';
 
 DROP TABLE t_key;
@@ -98,3 +104,4 @@ DROP TABLE t_key_tz;
 DROP TABLE t_key_session_tz;
 DROP TABLE t_key_attach;
 DROP TABLE t_key_attach_string;
+DROP TABLE t_key_attach_text;

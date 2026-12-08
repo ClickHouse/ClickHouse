@@ -1782,9 +1782,14 @@ static bool hasImplicitTimeZone(const DataTypePtr & type)
         });
 }
 
-/// A `DateTime` constant or conversion without its own time zone takes the one of the session that loads the table,
-/// while the parts may hold key values computed in another one.
-static bool takesSessionTimeZone(const ActionsDAG::Node & root)
+static bool hasText(const DataTypePtr & type)
+{
+    return type && anyInTypeTree(*type, [](const IDataType & nested) { return isStringOrFixedString(nested); });
+}
+
+/// Computed again by the session that loads the table, while the parts may hold key values computed by another one:
+/// a `DateTime` constant or conversion without its own time zone, and a function of a text column.
+static bool dependsOnSessionSettings(const ActionsDAG::Node & root)
 {
     std::unordered_set<const ActionsDAG::Node *> visited;
     std::vector<const ActionsDAG::Node *> stack{&root};
@@ -1797,6 +1802,9 @@ static bool takesSessionTimeZone(const ActionsDAG::Node & root)
 
         if (node->type != ActionsDAG::ActionType::INPUT && hasImplicitTimeZone(node->result_type)
             && std::ranges::none_of(node->children, [](const ActionsDAG::Node * child) { return hasImplicitTimeZone(child->result_type); }))
+            return true;
+        if (node->type == ActionsDAG::ActionType::FUNCTION
+            && std::ranges::any_of(node->children, [](const ActionsDAG::Node * child) { return !child->column && hasText(child->result_type); }))
             return true;
 
         for (const auto * child : node->children)
@@ -1820,7 +1828,7 @@ static KeyNodesComputedByFilterNodes getKeyNodesComputedByFilterNodes(
         return result;
 
     for (const auto & [filter_node, match] : matchTrees(key_dag.getOutputs(), *filter_dag.dag, /*check_monotonicity=*/ false))
-        if (match.node && filter_node->type == ActionsDAG::ActionType::FUNCTION && !takesSessionTimeZone(*match.node))
+        if (match.node && filter_node->type == ActionsDAG::ActionType::FUNCTION && !dependsOnSessionSettings(*match.node))
             result.emplace(filter_node, match.node);
 
     return result;
