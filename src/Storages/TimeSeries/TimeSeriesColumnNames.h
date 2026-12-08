@@ -25,7 +25,6 @@ struct TimeSeriesColumnNames
     /// The "tags" table contains identifiers for each combination of a metric name with corresponding tags (labels):
 
     /// The default expression specified for the "id" column contains an expression for calculating an identifier of a time series by a metric name and tags.
-    //static constexpr const char * kID = "id";
     static constexpr const char * MetricName = "metric_name";
 
     /// Contains all tags, including the "__name__" tag with the name of a metric and the tags
@@ -50,6 +49,17 @@ struct TimeSeriesColumnNames
     /// It's named `time_series` in tables of versions before 3, see `getOuterSamples`.
     static constexpr const char * Samples = "samples";
     static constexpr const char * TimeSeries = "time_series";
+
+    /// The column of the "samples" table of a table of version MIN_WITH_NATIVE_HISTOGRAMS or later with the native histogram
+    /// samples of one time series within one time bucket, sorted by timestamp, in the same row as the float samples (see class
+    /// TimeSeriesHistogramsColumns for its elements), also the outer column of the TimeSeries table with the histogram samples and the
+    /// column of `timeSeriesSelector` with them. Tables of earlier versions have neither.
+    static constexpr const char * Histograms = "histograms";
+
+    /// The column of an instant vector returned by `prometheusQuery` over a table of version MIN_WITH_NATIVE_HISTOGRAMS or later with
+    /// the sample of the row if it's a histogram, otherwise NULL (see TimeSeriesHistogramsColumns::getPayloadTupleType). A range vector
+    /// has the column `histograms` instead.
+    static constexpr const char * Histogram = "histogram";
 
     /// Internal columns used by steps of prometheus query evaluation.
     /// The function prometheusQuery() doesn't output them.

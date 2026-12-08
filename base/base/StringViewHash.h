@@ -136,6 +136,14 @@ inline bool memequalWide(const char * p1, const char * p2, size_t size)
         return true;
     }
 
+    if (size <= 32)
+    {
+        /// Chunks of 17..32 bytes: two overlapping 16-byte chunks, tested together.
+        const bool head_equal = compare16(p1, p2);
+        const bool tail_equal = compare16(p1 + size - 16, p2 + size - 16);
+        return head_equal & tail_equal;
+    }
+
     while (size >= 64)
     {
         if (compare64(p1, p2))
