@@ -18,6 +18,7 @@ from helpers.client import QueryRuntimeException
 
 cluster = ClickHouseCluster(__file__)
 
+# The dead proxy would also catch the S3 requests of a remote database disk.
 node1 = cluster.add_instance(
     "node1",
     main_configs=[
@@ -25,6 +26,7 @@ node1 = cluster.add_instance(
         "configs/config.d/proxy.xml",
     ],
     stay_alive=True,
+    with_remote_database_disk=False,
 )
 node2 = cluster.add_instance(
     "node2",
@@ -33,6 +35,7 @@ node2 = cluster.add_instance(
         "configs/config.d/proxy.xml",
     ],
     stay_alive=True,
+    with_remote_database_disk=False,
 )
 
 
