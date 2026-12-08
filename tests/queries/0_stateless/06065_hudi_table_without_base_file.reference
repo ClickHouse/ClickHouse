@@ -30,7 +30,20 @@ color	String
 digest	FixedString(16)
 price	Decimal(20, 3)
 same_color	Nullable(String)
+A reference is looked for in the enclosing namespace, then in the null namespace
+amount	Decimal(10, 2)
+same_amount	Decimal(10, 2)
+status	String
+same_status	String
+A name is bound once, even when a type of the same name is defined later
+a	FixedString(4)
+b	Tuple(x FixedString(4), y FixedString(8))
+c	Tuple(x FixedString(4), y FixedString(8))
+A union with null is the same type whether null is a name or an object
+as_name	Nullable(Int64)
+as_object	Nullable(Int64)
 A schema that cannot be written to a Parquet file is refused
+NOT_IMPLEMENTED
 NOT_IMPLEMENTED
 NOT_IMPLEMENTED
 NOT_IMPLEMENTED

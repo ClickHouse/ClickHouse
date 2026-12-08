@@ -122,6 +122,27 @@ SAME_COLOR='{"name":"same_color","type":["null","color"]}'
 created named_types "hoodie.table.create.schema=$(schema "$COLOR" "$DIGEST" "$PRICE" "$SAME_COLOR")\n"
 describe named_types
 
+echo "A reference is looked for in the enclosing namespace, then in the null namespace"
+# A name alone is a reference even when it is `fixed`, the name that the Spark writer of Hudi 1.2.0 gives to the type of a
+# decimal column. The Java library of Avro refers to a type of the null namespace by its name alone.
+AMOUNT='{"name":"amount","type":{"type":"fixed","name":"fixed","size":5,"logicalType":"decimal","precision":10,"scale":2}}'
+STATUS='{"name":"status","type":{"type":"enum","name":"status","namespace":"","symbols":["OPEN","PAID"]}}'
+ORDER='{"type":"record","name":"order","namespace":"shop","fields":['"$AMOUNT"',{"name":"same_amount","type":"fixed"},'"$STATUS"',{"name":"same_status","type":"status"}]}'
+created references "hoodie.table.create.schema=${ORDER}\n"
+describe references
+
+echo "A name is bound once, even when a type of the same name is defined later"
+# `x` refers to the `foo` of the null namespace, as `shop.foo` is defined after it. The second use of `inner` has the same `x`.
+FOO='{"name":"a","type":{"type":"fixed","name":"foo","namespace":"","size":4}}'
+INNER='{"name":"b","type":{"type":"record","name":"inner","fields":[{"name":"x","type":"foo"},{"name":"y","type":{"type":"fixed","name":"foo","size":8}}]}}'
+OUTER='{"type":"record","name":"outer","namespace":"shop","fields":['"$FOO"','"$INNER"',{"name":"c","type":"inner"}]}'
+created bound_once "hoodie.table.create.schema=${OUTER}\n"
+describe bound_once
+
+echo "A union with null is the same type whether null is a name or an object"
+created null_forms "hoodie.table.create.schema=$(schema '{"name":"as_name","type":["null","long"]}' '{"name":"as_object","type":[{"type":"null"},"long"]}')\n"
+describe null_forms
+
 echo "A schema that cannot be written to a Parquet file is refused"
 created union "hoodie.table.create.schema=$(schema '{"name":"either","type":["int","string"]}')\n"
 describe union 2>&1 | grep -o "NOT_IMPLEMENTED" | head -1
@@ -129,6 +150,9 @@ created recursive 'hoodie.table.create.schema={"type":"record","name":"node","fi
 describe recursive 2>&1 | grep -o "NOT_IMPLEMENTED" | head -1
 created nanos "hoodie.table.create.schema=$(schema '{"name":"at","type":{"type":"long","logicalType":"timestamp-nanos"}}')\n"
 describe nanos 2>&1 | grep -o "NOT_IMPLEMENTED" | head -1
+# `null` alone is the primitive type, even when a type is named `null`.
+created null_alone 'hoodie.table.create.schema={"type":"record","name":"t","namespace":"shop","fields":[{"name":"a","type":{"type":"fixed","name":"null","size":4}},{"name":"b","type":"null"}]}\n'
+describe null_alone 2>&1 | grep -o "NOT_IMPLEMENTED" | head -1
 created malformed 'hoodie.table.create.schema=not a schema\n'
 describe malformed 2>&1 | grep -o "INCORRECT_DATA" | head -1
 

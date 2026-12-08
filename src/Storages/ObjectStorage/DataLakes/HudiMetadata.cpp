@@ -467,9 +467,9 @@ struct ParquetSchemaOfAvro
 {
     const String & table_path;
     std::vector<parq::SchemaElement> elements;
-    /// The records, enums and fixed types defined so far, by full name.
-    std::unordered_map<String, Poco::JSON::Object::Ptr> named_types;
-    std::unordered_set<String> expanded_references;
+    /// The elements of the records, enums and fixed types defined so far, by full name. A reference copies them, so a name
+    /// is bound once, where its type is defined. A record has no element while its fields are read.
+    std::unordered_map<String, std::vector<parq::SchemaElement>> named_types;
 };
 
 Exception unsupportedAvroType(const ParquetSchemaOfAvro & schema, const String & description)
@@ -535,7 +535,8 @@ parq::LogicalType timestampAnnotation(const parq::TimeUnit & unit, bool is_adjus
 }
 
 /// The annotation that parquet-avro writes for an Avro type and its logical type. Nothing if it writes none.
-std::optional<parq::LogicalType> annotationOfAvroType(const String & type, const Poco::JSON::Object::Ptr & definition)
+std::optional<parq::LogicalType>
+annotationOfAvroType(const ParquetSchemaOfAvro & schema, const String & type, const Poco::JSON::Object::Ptr & definition)
 {
     struct Timestamp
     {
@@ -585,6 +586,10 @@ std::optional<parq::LogicalType> annotationOfAvroType(const String & type, const
     for (const auto & timestamp : timestamps)
         if (logical_type == timestamp.logical_type && type == "long")
             return timestampAnnotation(timestamp.unit(), timestamp.is_adjusted_to_utc);
+    /// The Avro writer of Hudi 1.2.0 writes no such column, so nothing tells which annotation a base file would have.
+    if ((logical_type == "timestamp-nanos" || logical_type == "local-timestamp-nanos") && type == "long")
+        throw unsupportedAvroType(schema, fmt::format("the logical type '{}'", logical_type));
+    /// Avro ignores a logical type that it does not know and reads the type under it.
     return std::nullopt;
 }
 
@@ -603,11 +608,12 @@ void addAvroRecord(
     const String & enclosing_namespace)
 {
     const auto full_name = fullNameOfAvroType(definition, enclosing_namespace);
-    schema.named_types[full_name] = definition;
     const auto fields = definition->getArray("fields");
     if (!fields)
         throw unsupportedAvroType(schema, "a record without fields");
 
+    const auto first_element = std::ssize(schema.elements);
+    schema.named_types[full_name].clear();
     addElement(schema, name, repetition).__set_num_children(static_cast<Int32>(fields->size()));
     for (const auto & field : *fields)
     {
@@ -619,6 +625,7 @@ void addAvroRecord(
             parq::FieldRepetitionType::REQUIRED,
             namespaceOfAvroType(full_name));
     }
+    schema.named_types[full_name].assign(schema.elements.begin() + first_element, schema.elements.end());
 }
 
 void addAvroArray(
@@ -654,6 +661,17 @@ void addAvroMap(
     addAvroType(schema, definition->get("values"), "value", parq::FieldRepetitionType::REQUIRED, enclosing_namespace);
 }
 
+/// `null` is written as a name or as an object.
+bool isAvroNull(const Poco::Dynamic::Var & type)
+{
+    if (type.isString())
+        return type.extract<String>() == "null";
+    if (type.type() != typeid(Poco::JSON::Object::Ptr))
+        return false;
+    const auto inner_type = type.extract<Poco::JSON::Object::Ptr>()->get("type");
+    return inner_type.isString() && inner_type.extract<String>() == "null";
+}
+
 /// A union of one type and `null` is this type, optional.
 void addAvroUnion(
     ParquetSchemaOfAvro & schema,
@@ -664,7 +682,7 @@ void addAvroUnion(
 {
     std::vector<Poco::Dynamic::Var> types;
     for (const auto & branch : *branches)
-        if (!branch.isString() || branch.extract<String>() != "null")
+        if (!isAvroNull(branch))
             types.push_back(branch);
     if (types.size() != 1)
         throw unsupportedAvroType(schema, fmt::format("a union of {} types", types.size()));
@@ -680,29 +698,38 @@ void addAvroPrimitive(
     const String & name,
     parq::FieldRepetitionType::type repetition)
 {
-    /// The Avro writer of Hudi 1.2.0 writes no such column, so nothing tells which annotation a base file would have.
-    const auto logical_type = definition ? definition->optValue<String>("logicalType", "") : String();
-    if (logical_type == "timestamp-nanos" || logical_type == "local-timestamp-nanos")
-        throw unsupportedAvroType(schema, fmt::format("the logical type '{}'", logical_type));
-
     auto & element = addElement(schema, name, repetition);
     element.__set_type(physical_type);
     if (type == "fixed")
         element.__set_type_length(definition->getValue<Int32>("size"));
-    if (auto annotation = annotationOfAvroType(type, definition))
+    if (auto annotation = annotationOfAvroType(schema, type, definition))
         element.__set_logicalType(*annotation);
 }
 
-/// `type` names a primitive type, a type that `definition` describes, or a type defined earlier.
-void addNamedAvroType(
+void addAvroEnum(
     ParquetSchemaOfAvro & schema,
-    const String & type,
     const Poco::JSON::Object::Ptr & definition,
     const String & name,
     parq::FieldRepetitionType::type repetition,
     const String & enclosing_namespace)
 {
-    static const std::unordered_set<std::string_view> types_with_a_definition = {"record", "array", "map", "enum", "fixed"};
+    addAvroPrimitive(schema, "enum", parq::Type::BYTE_ARRAY, definition, name, repetition);
+    schema.named_types[fullNameOfAvroType(definition, enclosing_namespace)] = {schema.elements.back()};
+}
+
+void addAvroFixed(
+    ParquetSchemaOfAvro & schema,
+    const Poco::JSON::Object::Ptr & definition,
+    const String & name,
+    parq::FieldRepetitionType::type repetition,
+    const String & enclosing_namespace)
+{
+    addAvroPrimitive(schema, "fixed", parq::Type::FIXED_LEN_BYTE_ARRAY, definition, name, repetition);
+    schema.named_types[fullNameOfAvroType(definition, enclosing_namespace)] = {schema.elements.back()};
+}
+
+std::optional<parq::Type::type> physicalTypeOfAvroPrimitive(const String & type)
+{
     static const std::unordered_map<std::string_view, parq::Type::type> physical_types = {
         {"boolean", parq::Type::BOOLEAN},
         {"int", parq::Type::INT32},
@@ -711,33 +738,70 @@ void addNamedAvroType(
         {"double", parq::Type::DOUBLE},
         {"bytes", parq::Type::BYTE_ARRAY},
         {"string", parq::Type::BYTE_ARRAY},
-        {"enum", parq::Type::BYTE_ARRAY},
-        {"fixed", parq::Type::FIXED_LEN_BYTE_ARRAY},
     };
 
-    if (!definition && types_with_a_definition.contains(type))
-        throw unsupportedAvroType(schema, fmt::format("the type '{}' without its definition", type));
-    if (type == "record")
-        return addAvroRecord(schema, definition, name, repetition, enclosing_namespace);
-    if (type == "array")
-        return addAvroArray(schema, definition, name, repetition, enclosing_namespace);
-    if (type == "map")
-        return addAvroMap(schema, definition, name, repetition, enclosing_namespace);
-    if (type == "enum" || type == "fixed")
-        schema.named_types[fullNameOfAvroType(definition, enclosing_namespace)] = definition;
-    if (const auto physical_type = physical_types.find(type); physical_type != physical_types.end())
-        return addAvroPrimitive(schema, type, physical_type->second, definition, name, repetition);
+    const auto physical_type = physical_types.find(type);
+    if (physical_type == physical_types.end())
+        return std::nullopt;
+    return physical_type->second;
+}
+
+/// A name alone is a primitive type or a reference to a record, an enum or a fixed type defined earlier. `map` alone
+/// refers to a type named `map`. The Java library of Avro writes the schemas of Hudi, and it looks for a reference in the
+/// enclosing namespace, then in the null namespace.
+void addAvroTypeByName(
+    ParquetSchemaOfAvro & schema,
+    const String & type,
+    const String & name,
+    parq::FieldRepetitionType::type repetition,
+    const String & enclosing_namespace)
+{
+    if (const auto physical_type = physicalTypeOfAvroPrimitive(type))
+        return addAvroPrimitive(schema, type, *physical_type, nullptr, name, repetition);
+    /// `null` is a primitive type too, so it never refers to a type named `null`. It is not supported outside a union.
+    if (type == "null")
+        throw unsupportedAvroType(schema, "the type 'null'");
 
     auto referenced = schema.named_types.find(type.contains('.') || enclosing_namespace.empty() ? type : enclosing_namespace + "." + type);
     if (referenced == schema.named_types.end())
         referenced = schema.named_types.find(type);
     if (referenced == schema.named_types.end())
         throw unsupportedAvroType(schema, fmt::format("the type '{}'", type));
-    const String full_name = referenced->first;
-    if (!schema.expanded_references.insert(full_name).second)
+    if (referenced->second.empty())
         throw unsupportedAvroType(schema, fmt::format("the recursive type '{}'", type));
-    addAvroType(schema, Poco::Dynamic::Var(referenced->second), name, repetition, namespaceOfAvroType(full_name));
-    schema.expanded_references.erase(full_name);
+
+    auto elements = referenced->second;
+    elements.front().__set_name(name);
+    elements.front().__set_repetition_type(repetition);
+    schema.elements.insert(schema.elements.end(), elements.begin(), elements.end());
+}
+
+void addAvroTypeByDefinition(
+    ParquetSchemaOfAvro & schema,
+    const Poco::JSON::Object::Ptr & definition,
+    const String & name,
+    parq::FieldRepetitionType::type repetition,
+    const String & enclosing_namespace)
+{
+    const auto inner_type = definition->get("type");
+    if (!inner_type.isString())
+        return addAvroType(schema, inner_type, name, repetition, enclosing_namespace);
+
+    const auto & type = inner_type.extract<String>();
+    if (type == "record")
+        return addAvroRecord(schema, definition, name, repetition, enclosing_namespace);
+    if (type == "array")
+        return addAvroArray(schema, definition, name, repetition, enclosing_namespace);
+    if (type == "map")
+        return addAvroMap(schema, definition, name, repetition, enclosing_namespace);
+    if (type == "enum")
+        return addAvroEnum(schema, definition, name, repetition, enclosing_namespace);
+    if (type == "fixed")
+        return addAvroFixed(schema, definition, name, repetition, enclosing_namespace);
+    if (const auto physical_type = physicalTypeOfAvroPrimitive(type))
+        return addAvroPrimitive(schema, type, *physical_type, definition, name, repetition);
+    /// The Java library of Avro also reads an object whose `type` is the name of a type defined earlier.
+    addAvroTypeByName(schema, type, name, repetition, enclosing_namespace);
 }
 
 void addAvroType(
@@ -751,15 +815,10 @@ void addAvroType(
     if (type.type() == typeid(Poco::JSON::Array::Ptr))
         return addAvroUnion(schema, type.extract<Poco::JSON::Array::Ptr>(), name, repetition, enclosing_namespace);
     if (type.isString())
-        return addNamedAvroType(schema, type.extract<String>(), nullptr, name, repetition, enclosing_namespace);
+        return addAvroTypeByName(schema, type.extract<String>(), name, repetition, enclosing_namespace);
     if (type.type() != typeid(Poco::JSON::Object::Ptr))
         throw unsupportedAvroType(schema, "a type that is neither a name, an object nor a union");
-
-    const auto & definition = type.extract<Poco::JSON::Object::Ptr>();
-    const auto inner_type = definition->get("type");
-    if (!inner_type.isString())
-        return addAvroType(schema, inner_type, name, repetition, enclosing_namespace);
-    addNamedAvroType(schema, inner_type.extract<String>(), definition, name, repetition, enclosing_namespace);
+    addAvroTypeByDefinition(schema, type.extract<Poco::JSON::Object::Ptr>(), name, repetition, enclosing_namespace);
 }
 
 /// The columns of the Avro schema `avro_schema` of a Hudi table, with the types that the Parquet reader infers from a
@@ -767,7 +826,7 @@ void addAvroType(
 NamesAndTypesList getColumnsOfAvroSchema(
     const String & avro_schema, const String & table_path, const std::optional<FormatSettings> & format_settings, const ContextPtr & context)
 {
-    ParquetSchemaOfAvro schema{.table_path = table_path, .elements = {}, .named_types = {}, .expanded_references = {}};
+    ParquetSchemaOfAvro schema{.table_path = table_path, .elements = {}, .named_types = {}};
     try
     {
         const auto root = Poco::JSON::Parser().parse(avro_schema);
