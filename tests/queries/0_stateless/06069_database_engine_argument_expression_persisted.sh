@@ -56,4 +56,7 @@ SELECT 'restart', name, engine_full FROM system.databases WHERE name LIKE 'db\_%
 SELECT 'secrets shown', count() FROM system.databases WHERE engine_full LIKE '%' || 'SEC' || 'RET' || '%';
 "
 
+# An override key that evaluates to an empty string is rejected by the engine, as with a literal key.
+${CLICKHOUSE_LOCAL} --path "$DATA" -q "CREATE DATABASE db_empty_key ENGINE = PostgreSQL(nc_pg, database = 'd', password = 'p', concat('', '') = 'x')" 2>&1 | grep -o -m1 '(BAD_ARGUMENTS)'
+
 rm -rf "$DATA"

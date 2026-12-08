@@ -29,3 +29,4 @@ restart	db_remote_nc	Remote(nc_remote, database = \'da\')
 restart	db_s3	S3(\'http://127.0.0.1:1/a/\')
 restart	db_s3_nc	S3(\'http://127.0.0.1:1/a/\', \'NOSIGN\')
 secrets shown	0
+(BAD_ARGUMENTS)
