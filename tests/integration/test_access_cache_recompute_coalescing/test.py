@@ -192,6 +192,8 @@ def test_recompute_coalesced_on_watch_backlog(started_cluster):
 
     # Subscribes RowPolicyCache on node2.
     node2.query("SELECT 1", user="v")
+    # Sends the setup's changes that node2 applied but has not sent yet, so they are not counted below.
+    node2.query("SYSTEM RELOAD USERS")
 
     session = get_zookeeper_session(node2)
     baseline = get_row_policy_recalculations(node2)
@@ -221,7 +223,7 @@ def test_recompute_coalesced_on_watch_backlog(started_cluster):
 
     # With a new session node2 would reread everything in one pass, which is one batch even without the fix.
     assert session_after == session, "node2 lost its ZooKeeper session while paused"
-    assert 1 <= delta <= 2, (
+    assert delta == 1, (
         f"row policy cache recomputed {delta} times for a DROP USER updating {NUM_POLICIES} policies; "
-        f"expected 1 or 2 (queued watch events applied together); one per event would be {NUM_POLICIES}"
+        f"expected 1 (queued watch events applied together); one per event would be {NUM_POLICIES}"
     )
