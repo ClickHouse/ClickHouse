@@ -20,7 +20,7 @@ ${CLICKHOUSE_CLIENT} --query "
     INSERT INTO src SELECT number FROM numbers(10);
 
     DROP SETTINGS PROFILE IF EXISTS ${PROFILE};
-    CREATE SETTINGS PROFILE ${PROFILE} SETTINGS read_overflow_mode = 'break';
+    CREATE SETTINGS PROFILE ${PROFILE} SETTINGS result_overflow_mode = 'break';
 "
 
 echo '-- The overflow mode break from a profile'
@@ -28,12 +28,12 @@ echo '-- The overflow mode break from a profile'
 ${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}" -d "
     CREATE MATERIALIZED VIEW mv REFRESH EVERY 10 YEAR APPEND INCREMENTAL TO tgt EMPTY
         AS SELECT k FROM src
-        SETTINGS max_rows_to_read = 1, read_overflow_mode = 'throw', profile = '${PROFILE}'" | grep -o -F -m1 "'break' is not supported in the query of an incremental refresh"
+        SETTINGS max_result_rows = 1, result_overflow_mode = 'throw', profile = '${PROFILE}'" | grep -o -F -m1 "'break' is not supported in the query of an incremental refresh"
 # The settings are applied in the order of the clause: the mode is `throw` again after the profile.
 ${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}" -d "
     CREATE MATERIALIZED VIEW mv REFRESH EVERY 10 YEAR APPEND INCREMENTAL TO tgt EMPTY
         AS SELECT k FROM src
-        SETTINGS profile = '${PROFILE}', read_overflow_mode = 'throw'"
+        SETTINGS profile = '${PROFILE}', result_overflow_mode = 'throw'"
 ${CLICKHOUSE_CLIENT} --query "
     SYSTEM REFRESH VIEW mv;
     SYSTEM WAIT VIEW mv;
