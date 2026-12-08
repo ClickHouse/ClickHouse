@@ -636,20 +636,11 @@ Field castValueOfSetting(const String & name, const Field & value)
         return SettingsT::castValueUtil(name, value);
 }
 
-/// Whether `change` gives a `MaxThreads` setting the text it has now: `auto(8)` and `8` differ. A value that the setting
-/// cannot take compares as the same here, and the cast of `getNewValueToCheck` throws or drops it as for any setting.
+/// Whether `change` gives a `MaxThreads` setting the text it has now: `auto(8)` and `8` differ.
+/// Call it only for a value that the setting can take, that is after its cast succeeded.
 static bool sameMaxThreadsText(const Settings & current_settings, const SettingChange & change)
 {
-    String new_text;
-    try
-    {
-        new_text = Settings::valueToStringUtil(change.name, change.value);
-    }
-    catch (const Exception &)
-    {
-        return true;
-    }
-    return new_text == current_settings.getValueString(change.name);
+    return Settings::valueToStringUtil(change.name, change.value) == current_settings.getValueString(change.name);
 }
 
 /// Casts `change.value` to the setting's declared type and returns the result. Returns Null if we should skip the setting: either because
@@ -661,15 +652,13 @@ Field getNewValueToCheck(const SettingsT & current_settings, const SettingChange
     bool has_current_value = getCurrentValueOfSetting(current_settings, change.name, current_value);
 
     /// A `MaxThreads` setting gives its number of threads as its value, which is the same for `auto` and for that number
-    /// written explicitly. A change between the two keeps the number but not the setting, so compare the text as well.
+    /// written explicitly. A change between the two keeps the number but not the setting, so its text is compared as well,
+    /// below, once the value is known to be valid.
+    bool is_max_threads = false;
     if constexpr (std::is_same_v<SettingsT, Settings>)
-    {
-        if (!ignore_unchanged_settings && has_current_value && isMaxThreadsSetting(current_settings, change.name)
-            && !sameMaxThreadsText(current_settings, change))
-            has_current_value = false;
-    }
+        is_max_threads = isMaxThreadsSetting(current_settings, change.name);
 
-    if (!ignore_unchanged_settings && has_current_value && change.value == current_value)
+    if (!ignore_unchanged_settings && has_current_value && !is_max_threads && change.value == current_value)
         return {};
 
     /// Put the value into the type of the setting. This throws when the value does not fit, as
@@ -704,7 +693,15 @@ Field getNewValueToCheck(const SettingsT & current_settings, const SettingChange
         /// make a change that keeps the value look like a real one.
         Field cast_current_value;
         if (cast_value(current_value, cast_current_value) && new_value == cast_current_value)
-            return {};
+        {
+            if constexpr (std::is_same_v<SettingsT, Settings>)
+            {
+                if (!is_max_threads || sameMaxThreadsText(current_settings, change))
+                    return {};
+            }
+            else
+                return {};
+        }
     }
 
     return new_value;
