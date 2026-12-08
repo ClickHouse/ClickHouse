@@ -216,7 +216,7 @@ namespace
             if (!filter.empty())
             {
                 ASTPtr expr = parseRowPolicyFilter(policy.getName(), type, filter);
-                query->filters.emplace_back(type, std::move(expr));
+                query->addFilter(type, std::move(expr));
             }
         }
 

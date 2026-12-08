@@ -144,7 +144,7 @@ SerializationPtr DataTypeMap::doGetSerialization(const SerializationInfoSettings
 
 bool DataTypeMap::equals(const IDataType & rhs) const
 {
-    if (typeid(rhs) != typeid(*this))
+    if (!typeidEquals(typeid(rhs), typeid(*this)))
         return false;
 
     const DataTypeMap & rhs_map = static_cast<const DataTypeMap &>(rhs);
