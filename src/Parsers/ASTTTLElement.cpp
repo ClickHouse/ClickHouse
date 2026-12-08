@@ -27,7 +27,6 @@ namespace ErrorCodes
 namespace
 {
 
-/// Whether `text` starts with a bare word that `ParserAlterCommand` does not accept right after `MODIFY TTL`.
 bool startsWithKeywordRejectedAfterModifyTTL(std::string_view text)
 {
     size_t word_size = 0;
