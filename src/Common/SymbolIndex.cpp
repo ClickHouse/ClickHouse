@@ -5,9 +5,10 @@
 #include <base/sort.h>
 #if defined(__ELF__)
 #include <Common/CompactSymbols.h>
-#include <Common/MemoryTrackerBlockerInThread.h>
 #endif
 #include <Common/Exception.h>
+#include <Common/MemoryTrackerBlockerInThread.h>
+#include <Common/ServerOwnedMemory.h>
 #include <Common/MemoryTrackerUntrackedAllocationsBlockerInThread.h>
 #include <Common/SymbolIndex.h>
 
@@ -24,7 +25,7 @@
 
 #include <filesystem>
 
-#include <lzma.h>
+#include <IO/LZMA/LZMA.h>
 
 #if defined(OS_DARWIN)
 #include <Common/MachO.h>
@@ -451,6 +452,27 @@ bool containsThisCode(DynamicLinkingProgramHeaderInfo * info)
 }
 #endif
 
+/// The end of the address range occupied by the loadable segments of the object, relative to its load address.
+/// It is taken from the program headers of the loaded object rather than from the size of its file,
+/// because the file we read symbols from may be a separate debug file, which can be smaller than the code
+/// (e.g. when its debug sections are compressed).
+uintptr_t getLoadedSegmentsEnd(DynamicLinkingProgramHeaderInfo * info)
+{
+    __msan_unpoison(&info->phnum, sizeof(info->phnum));
+    __msan_unpoison(&info->phdr, sizeof(info->phdr));
+    uintptr_t end = 0;
+    for (size_t header_index = 0; header_index < info->phnum; ++header_index)
+    {
+        const ElfProgramHeader & phdr = info->phdr[header_index];
+        __msan_unpoison(&phdr, sizeof(phdr));
+        if (phdr.type != ProgramHeaderType::LOAD)
+            continue;
+
+        end = std::max<uintptr_t>(end, phdr.vaddr + phdr.memsz);
+    }
+    return end;
+}
+
 
 void collectSymbolsFromELFSymbolTable(
     const Elf & elf,
@@ -561,47 +583,12 @@ bool searchAndCollectCompactSymbols(const Elf & elf, SymbolIndex::Data & data)
 
 bool decompressGNUDebugData(const Elf::Section & section, std::vector<char> & decompressed)
 {
-    if (section.size() < 2 * LZMA_STREAM_HEADER_SIZE)
-        return false;
-
-    const auto * compressed = reinterpret_cast<const uint8_t *>(section.begin());
-    const size_t footer_offset = section.size() - LZMA_STREAM_HEADER_SIZE;
+    const auto * compressed = reinterpret_cast<const UInt8 *>(section.begin());
 
     /// The xz footer locates the Index, which records the uncompressed size
     /// across all blocks in this single stream.
-    lzma_stream_flags footer_flags{};
-    if (lzma_stream_footer_decode(&footer_flags, compressed + footer_offset) != LZMA_OK
-        || footer_flags.version != 0
-        || footer_flags.backward_size < LZMA_BACKWARD_SIZE_MIN
-        || !std::in_range<size_t>(footer_flags.backward_size))
-        return false;
-
-    const size_t index_size = static_cast<size_t>(footer_flags.backward_size);
-    if (index_size > footer_offset - LZMA_STREAM_HEADER_SIZE)
-        return false;
-
-    constexpr uint64_t memory_limit = 500ULL << 20;
-    uint64_t index_memory_limit = memory_limit;
-    lzma_index * index = nullptr;
-    size_t index_position = 0;
-    const lzma_ret index_result = lzma_index_buffer_decode(
-        &index,
-        &index_memory_limit,
-        nullptr,
-        compressed + footer_offset - index_size,
-        &index_position,
-        index_size);
-
-    if (index_result != LZMA_OK)
-        return false;
-
-    const lzma_vli uncompressed_size = lzma_index_uncompressed_size(index);
-    const bool valid_index = index_position == index_size
-        && lzma_index_size(index) == footer_flags.backward_size
-        && std::in_range<size_t>(uncompressed_size);
-    lzma_index_end(index, nullptr);
-
-    if (!valid_index)
+    UInt64 uncompressed_size = 0;
+    if (!LZMA::getStreamUncompressedSize(compressed, section.size(), uncompressed_size) || !std::in_range<size_t>(uncompressed_size))
         return false;
 
     constexpr size_t max_expansion_ratio = 1024;
@@ -615,26 +602,26 @@ bool decompressGNUDebugData(const Elf::Section & section, std::vector<char> & de
 
     decompressed.resize(decompressed_size);
 
-    uint64_t decoder_memory_limit = memory_limit;
-    size_t input_position = 0;
-    size_t output_position = 0;
-    const lzma_ret result = lzma_stream_buffer_decode(
-        &decoder_memory_limit,
-        LZMA_CONCATENATED,
-        nullptr,
-        compressed,
-        &input_position,
-        section.size(),
-        reinterpret_cast<uint8_t *>(decompressed.data()),
-        &output_position,
-        decompressed.size());
-
-    if (result != LZMA_OK || input_position != section.size())
+    constexpr UInt64 memory_limit = 500ULL << 20;
+    LZMA::Status status = LZMA::Status::Ok;
+    LZMA::CoderPtr decoder = LZMA::createStreamDecoder(memory_limit, LZMA::DECODER_CONCATENATED, status);
+    if (!decoder)
         return false;
 
-    if (output_position < decompressed.size())
+    /// Everything is in memory, so the whole section is decompressed with one call.
+    const UInt8 * input_pos = compressed;
+    const UInt8 * const input_end = compressed + section.size();
+    UInt8 * const output_begin = reinterpret_cast<UInt8 *>(decompressed.data());
+    UInt8 * output_pos = output_begin;
+    status = decoder->code(input_pos, input_end, output_pos, output_begin + decompressed.size(), LZMA::Action::Finish);
+
+    if (status != LZMA::Status::StreamEnd || input_pos != input_end)
+        return false;
+
+    const size_t output_size = static_cast<size_t>(output_pos - output_begin);
+    if (output_size < decompressed.size())
     {
-        decompressed.resize(output_position);
+        decompressed.resize(output_size);
         decompressed.shrink_to_fit();
     }
 
@@ -791,7 +778,7 @@ bool collectSymbolsFromELF(
     }
 
     object.address_begin = reinterpret_cast<const void *>(info->addr);
-    object.address_end = reinterpret_cast<const void *>(info->addr + object.elf->size());
+    object.address_end = reinterpret_cast<const void *>(info->addr + getLoadedSegmentsEnd(info));
     object.name = object_name;
     data.objects.push_back(std::move(object));
 
@@ -856,7 +843,60 @@ int collectSymbols(DynamicLinkingProgramHeaderInfo * info, size_t, void * contex
     return 0;
 }
 
+#if !defined(USE_MUSL)
+struct SelfBuildIDContext
+{
+    bool found = false;
+    String build_id;
+    std::exception_ptr exception;
+};
+
+/// Finds the build id of the main executable, the same way as `collectSymbolsFromELF` does for
+/// `SymbolIndex::Data::self_build_id`. As in `collectSymbols`, an exception must not unwind through the
+/// frames of `dl_iterate_phdr`: it is rethrown after the iteration, and so is the file read there if needed.
+int findSelfBuildID(DynamicLinkingProgramHeaderInfo * info, size_t, void * context_ptr)
+{
+    SelfBuildIDContext & context = *reinterpret_cast<SelfBuildIDContext *>(context_ptr);
+
+    /// MSan does not know that the program segments in memory are initialized.
+    __msan_unpoison(info, sizeof(*info));
+    __msan_unpoison_string(info->name);
+
+    /// The main executable is the one with an empty name.
+    if (info->name && info->name[0])
+        return 0;
+
+    context.found = true;
+    try
+    {
+        context.build_id = getBuildIDFromProgramHeaders(info);
+    }
+    catch (...)
+    {
+        context.exception = std::current_exception();
+    }
+    return 1;
+}
+#endif
+
 #elif defined(OS_DARWIN)
+
+/// The build id equivalent of a Mach-O image: its LC_UUID, or an empty string.
+String getMachOUUID(const struct mach_header_64 * header)
+{
+    const uint8_t * cmd_ptr = reinterpret_cast<const uint8_t *>(header + 1);
+    for (uint32_t i = 0; i < header->ncmds; ++i)
+    {
+        const struct load_command * cmd = reinterpret_cast<const struct load_command *>(cmd_ptr);
+        if (cmd->cmd == LC_UUID)
+        {
+            const struct uuid_command * uuid_cmd = reinterpret_cast<const struct uuid_command *>(cmd);
+            return String(reinterpret_cast<const char *>(uuid_cmd->uuid), sizeof(uuid_cmd->uuid));
+        }
+        cmd_ptr += cmd->cmdsize;
+    }
+    return {};
+}
 
 /// Collect symbols from a single Mach-O image loaded in the current process.
 /// Uses the in-memory __LINKEDIT segment to access the symbol table (LC_SYMTAB)
@@ -869,6 +909,10 @@ void collectSymbolsFromMachOImage(
         = reinterpret_cast<const struct mach_header_64 *>(_dyld_get_image_header(image_index));
     if (!header || header->magic != MH_MAGIC_64)
         return;
+
+    /// The build id of the main executable (image 0).
+    if (image_index == 0 && data.self_build_id.empty())
+        data.self_build_id = getMachOUUID(header);
 
     intptr_t slide = _dyld_get_image_vmaddr_slide(image_index);
     const char * image_name = _dyld_get_image_name(image_index);
@@ -907,16 +951,6 @@ void collectSymbolsFromMachOImage(
         else if (cmd->cmd == LC_SYMTAB)
         {
             symtab_cmd = reinterpret_cast<const struct symtab_command *>(cmd);
-        }
-        else if (cmd->cmd == LC_UUID)
-        {
-            /// Extract build ID (LC_UUID) for the main executable (image_index == 0)
-            if (image_index == 0 && data.self_build_id.empty())
-            {
-                /// uuid_command layout: { uint32_t cmd, uint32_t cmdsize, uint8_t uuid[16] }
-                const uint8_t * uuid_bytes = cmd_ptr + 8;
-                data.self_build_id.assign(reinterpret_cast<const char *>(uuid_bytes), 16);
-            }
         }
 
         cmd_ptr += cmd->cmdsize;
@@ -1362,19 +1396,64 @@ const SymbolIndex::Object * SymbolIndex::thisObject() const
     return findObject(reinterpret_cast<const void *>(+[]{}));
 }
 
-String SymbolIndex::getBuildIDHex() const
+namespace
+{
+
+String buildIDToHex(const String & build_id)
 {
     String build_id_hex;
-    build_id_hex.resize(data.self_build_id.size() * 2);
+    build_id_hex.resize(build_id.size() * 2);
 
     char * pos = build_id_hex.data();
-    for (auto c : data.self_build_id)
+    for (auto c : build_id)
     {
         writeHexByteUppercase(c, pos);
         pos += 2;
     }
 
     return build_id_hex;
+}
+
+}
+
+String SymbolIndex::getBuildIDHex() const
+{
+    return buildIDToHex(data.self_build_id);
+}
+
+String SymbolIndex::getSelfBuildIDHex()
+{
+    if (const SymbolIndex * index = instanceIfInitialized())
+        return index->getBuildIDHex();
+
+#if defined(__ELF__)
+    static const String build_id_hex = []
+    {
+#    if defined(USE_MUSL)
+        return buildIDToHex(Elf("/proc/self/exe").getBuildID());
+#    else
+        SelfBuildIDContext context;
+        dl_iterate_phdr(findSelfBuildID, &context);
+        if (context.exception)
+            std::rethrow_exception(context.exception);
+        if (context.found && context.build_id.empty())
+            context.build_id = Elf("/proc/self/exe").getBuildID();
+        return buildIDToHex(context.build_id);
+#    endif
+    }();
+    return build_id_hex;
+#elif defined(OS_DARWIN)
+    static const String build_id_hex = []
+    {
+        const auto * header = reinterpret_cast<const struct mach_header_64 *>(_dyld_get_image_header(0));
+        if (!header || header->magic != MH_MAGIC_64)
+            return String{};
+        return buildIDToHex(getMachOUUID(header));
+    }();
+    return build_id_hex;
+#else
+    return instance().getBuildIDHex();
+#endif
 }
 
 namespace
@@ -1399,7 +1478,14 @@ const SymbolIndex & SymbolIndex::instance()
     ///   __cxa_guard_acquire detected recursive initialization: do you have a function-local static variable whose initialization depends on that function
     ///
     [[maybe_unused]] MemoryTrackerUntrackedAllocationsBlockerInThread blocker;
-    static SymbolIndex instance;
+    /// Intentionally leaked: an exception can be logged with its stack trace at any point of the shutdown,
+    /// after the destructors of the objects with static storage duration have run.
+    static const SymbolIndex & instance = []() -> const SymbolIndex &
+    {
+        /// Lives as long as the process, not the query that first needs it.
+        ServerOwnedMemoryScope not_charged_to_the_query;
+        return *new SymbolIndex;
+    }();
     /// Published only after the constructor has finished, which is what lets `instanceIfInitialized`
     /// hand out the object without touching the static's guard.
     initialized_instance.store(&instance, std::memory_order_release);

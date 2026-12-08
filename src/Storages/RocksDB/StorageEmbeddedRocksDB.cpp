@@ -298,7 +298,7 @@ StorageEmbeddedRocksDB::StorageEmbeddedRocksDB(
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Path must be inside user-files path: {}", user_files_path.string());
     }
 
-    if (mode < LoadingStrictnessLevel::ATTACH)
+    if (!expectsExistingState(mode))
     {
         fs::create_directories(rocksdb_dir);
     }
@@ -499,7 +499,7 @@ void StorageEmbeddedRocksDB::mutate(const MutationCommands & commands, ContextPt
 
                 for (size_t j = 0; j < columns.size(); ++j)
                 {
-                    types[j]->getDefaultSerialization()->serializeBinary(*columns[j], i, wb_key, {});
+                    types[j]->getDefaultSerialization()->serializeBinary(*columns[j], i, wb_key, getDefaultFormatSettings());
                 }
                 auto status = batch.Delete(wb_key.str());
                 if (!status.ok())
@@ -1206,7 +1206,7 @@ void StorageEmbeddedRocksDB::initDB()
 class ReadFromEmbeddedRocksDB : public SourceStepWithFilter
 {
 public:
-    std::string getName() const override { return "ReadFromEmbeddedRocksDB"; }
+    [[nodiscard]] std::string getName() const override { return "ReadFromEmbeddedRocksDB"; }
     void initializePipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &) override;
     void applyFilters(ActionDAGNodes added_filter_nodes) override;
     void describeActions(FormatSettings & format_settings) const override;
@@ -1436,7 +1436,7 @@ static StoragePtr create(const StorageFactory::Arguments & args)
     auto settings = std::make_unique<RocksDBSettings>();
     settings->loadFromQuery(*args.storage_def);
     if (args.storage_def->settings)
-        metadata.settings_changes = args.storage_def->settings->ptr();
+        metadata.setSettingsChanges(args.storage_def->settings->ptr());
     else
     {
         /// A workaround because embedded rocksdb doesn't have default immutable settings
@@ -1445,7 +1445,7 @@ static StoragePtr create(const StorageFactory::Arguments & args)
         auto settings_changes = make_intrusive<ASTSetQuery>();
         settings_changes->is_standalone = false;
         settings_changes->changes.insertSetting("optimize_for_bulk_insert", (*settings)[RocksDBSetting::optimize_for_bulk_insert].value);
-        metadata.settings_changes = settings_changes;
+        metadata.setSettingsChanges(settings_changes);
     }
     return std::make_shared<StorageEmbeddedRocksDB>(
         args.table_id,
@@ -1523,7 +1523,7 @@ Chunk StorageEmbeddedRocksDB::getByKeys(
                 null_map[i] = 0;
                 break;
             }
-            primary_key_types[pk_idx]->getDefaultSerialization()->serializeBinary(field, wb, {});
+            primary_key_types[pk_idx]->getDefaultSerialization()->serializeBinary(field, wb, getDefaultFormatSettings());
         }
         wb.finalize();
     }
@@ -1624,9 +1624,10 @@ void StorageEmbeddedRocksDB::alter(const AlterCommands & params, ContextPtr quer
 {
     IStorage::alter(params, query_context, holder, ddl_guard);
     auto new_metadata = getInMemoryMetadataPtr(query_context, false);
-    if (new_metadata->settings_changes)
+    if (new_metadata->hasSettingsChanges())
     {
-        const auto & settings_changes = new_metadata->settings_changes->as<const ASTSetQuery &>();
+        const auto settings_changes_ast = new_metadata->getSettingsChanges();
+        const auto & settings_changes = settings_changes_ast->as<const ASTSetQuery &>();
         auto new_settings = std::make_unique<RocksDBSettings>();
         new_settings->applyChanges(settings_changes.changes);
         setSettings(std::move(new_settings));
@@ -1647,8 +1648,6 @@ void registerStorageEmbeddedRocksDB(StorageFactory & factory)
 
     factory.registerStorage("EmbeddedRocksDB", create, SecretArgumentsSpec{}, features, Documentation{
         .description = R"DOCS_MD(
-import CloudNotSupportedBadge from '@theme/badges/CloudNotSupportedBadge';
-
 # EmbeddedRocksDB table engine
 
 <CloudNotSupportedBadge />

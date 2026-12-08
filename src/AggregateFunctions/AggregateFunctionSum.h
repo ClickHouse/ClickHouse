@@ -121,8 +121,9 @@ struct AggregateFunctionSumData
 
     /// A row counts when `bool(condition)` differs from `add_if_zero`, as in the generic loop. Null maps may hold any
     /// nonzero byte for a NULL, so the byte must be converted to `bool` before the comparison.
+    /// The unsigned partial sums and the total wrap around on purpose.
     template <typename Value, bool conditional, bool add_if_zero>
-    static ALWAYS_INLINE NativeType<T> sumNarrowDecimals(const Value * __restrict ptr, const UInt8 * __restrict condition_map, size_t count)
+    static ALWAYS_INLINE_NO_SANITIZE_UNSIGNED_OVERFLOW NativeType<T> sumNarrowDecimals(const Value * __restrict ptr, const UInt8 * __restrict condition_map, size_t count)
     {
         using Native = NativeType<Value>;
         /// Unsigned arithmetic wraps modulo 2^N without undefined behaviour.
@@ -304,7 +305,7 @@ struct AggregateFunctionSumData
             AccumulateResult local_sum{};
             for (size_t i = 0; i < count; ++i)
             {
-                uint8_t flag = (condition_map[i] != add_if_zero);
+                uint8_t flag = (static_cast<bool>(condition_map[i]) != add_if_zero);
 
                 AccumulateResult mask{};
                 std::memset(&mask, static_cast<int>(masks[flag]), sizeof(AccumulateResult));
@@ -402,7 +403,7 @@ struct AggregateFunctionSumData
         readBinaryLittleEndian(sum, buf);
     }
 
-    T get() const
+    [[nodiscard]] T get() const
     {
 #if defined(__x86_64__)
         if constexpr (std::is_same_v<AccumulateResult, wide::BitInt256> || std::is_same_v<AccumulateResult, wide::BitUInt256>)
@@ -552,7 +553,7 @@ struct AggregateFunctionSumKahanData
         readBinary(compensation, buf);
     }
 
-    T get() const
+    [[nodiscard]] T get() const
     {
         return sum;
     }
@@ -567,7 +568,7 @@ enum AggregateFunctionSumType
 };
 /// Counts the sum of the numbers.
 template <typename T, typename TResult, typename Data, AggregateFunctionSumType Type>
-class AggregateFunctionSum final : public IAggregateFunctionDataHelper<Data, AggregateFunctionSum<T, TResult, Data, Type>>
+class AggregateFunctionSum final : public IAggregateFunctionDataHelperWithLookupTable8<Data, AggregateFunctionSum<T, TResult, Data, Type>>
 {
 public:
     static constexpr bool DateTime64Supported = false;
@@ -575,7 +576,7 @@ public:
     using ColVecType = ColumnVectorOrDecimal<T>;
     using ResultType = TResult;
 
-    String getName() const override
+    [[nodiscard]] String getName() const override
     {
         if constexpr (Type == AggregateFunctionTypeSum)
             return "sum";
@@ -586,17 +587,17 @@ public:
     }
 
     explicit AggregateFunctionSum(const DataTypes & argument_types_)
-        : IAggregateFunctionDataHelper<Data, AggregateFunctionSum<T, TResult, Data, Type>>(argument_types_, {}, createResultType(0))
+        : IAggregateFunctionDataHelperWithLookupTable8<Data, AggregateFunctionSum<T, TResult, Data, Type>>(argument_types_, {}, createResultType(0))
     {}
 
     AggregateFunctionSum(const IDataType & data_type, const DataTypes & argument_types_)
-        : IAggregateFunctionDataHelper<Data, AggregateFunctionSum<T, TResult, Data, Type>>(argument_types_, {}, createResultType(getDecimalScale(data_type)))
+        : IAggregateFunctionDataHelperWithLookupTable8<Data, AggregateFunctionSum<T, TResult, Data, Type>>(argument_types_, {}, createResultType(getDecimalScale(data_type)))
     {}
 
     /// For result types that are backed by `TResult` but are not `TResult` itself, such as the
     /// `Interval` data types, which are backed by `Int64`.
     AggregateFunctionSum(const DataTypes & argument_types_, const DataTypePtr & result_type_)
-        : IAggregateFunctionDataHelper<Data, AggregateFunctionSum<T, TResult, Data, Type>>(argument_types_, {}, result_type_)
+        : IAggregateFunctionDataHelperWithLookupTable8<Data, AggregateFunctionSum<T, TResult, Data, Type>>(argument_types_, {}, result_type_)
     {}
 
     static DataTypePtr createResultType(UInt32 scale_)
@@ -610,14 +611,14 @@ public:
         }
     }
 
-    bool allocatesMemoryInArena() const override { return false; }
+    [[nodiscard]] bool allocatesMemoryInArena() const override { return false; }
 
     /// The sum of unsigned integers qualifies for the `Subadditive` bound: the merged value is
     /// the modular sum of the partial values, which never exceeds their saturating sum - even
     /// when the accumulator wraps around. Signed and floating-point sums do not qualify
     /// (negative addends break the bound), and neither do the decimal and wide-integer results
     /// (the bound's arithmetic works on `UInt64` values).
-    MergedValueBound getMergedValueBound() const override
+    [[nodiscard]] MergedValueBound getMergedValueBound() const override
     {
         if constexpr (is_unsigned_v<T> && std::is_same_v<TResult, UInt64>)
             return MergedValueBound::Subadditive;
@@ -716,7 +717,7 @@ public:
         this->data(place).write(buf);
     }
 
-    std::optional<size_t> getSerializedSizeBound(std::optional<size_t> /* version */) const override
+    [[nodiscard]] std::optional<size_t> getSerializedSizeBound(std::optional<size_t> /* version */) const override
     {
         return Data::serialized_size_bound;
     }
@@ -747,7 +748,7 @@ public:
 
 #if USE_EMBEDDED_COMPILER
 
-    bool isCompilable() const override
+    [[nodiscard]] bool isCompilable() const override
     {
         if constexpr (Type == AggregateFunctionTypeSumKahan)
             return false;

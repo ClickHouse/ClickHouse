@@ -1,4 +1,5 @@
 #include <Core/BaseSettings.h>
+#include <Formats/ParseError.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
 #include <Common/FieldVisitorToString.h>
@@ -110,12 +111,15 @@ void BaseSettingsHelpers::throwValuelessSettingHasValue(std::string_view name)
 
 String BaseSettingsHelpers::formatValueForErrorMessage(const Field & value)
 {
+    /// Masked before quoting: a quoted URL does not start with its scheme.
+    if (value.getType() == Field::Types::String)
+        return applyVisitor(FieldVisitorToString(), Field(formatValueForErrorMessage(value.safeGet<String>())));
     return formatValueForErrorMessage(applyVisitor(FieldVisitorToString(), value));
 }
 
 String BaseSettingsHelpers::formatValueForErrorMessage(String str)
 {
-    maskURIPassword(&str);
+    maskURICredentials(str);
     return str;
 }
 
@@ -144,6 +148,15 @@ void BaseSettingsHelpers::warningSettingNotFound(std::string_view name)
 
         unknown_settings_warning_logged = true;
     }
+}
+
+bool BaseSettingsHelpers::skipInvalidSettingValue(std::string_view name, const Exception & e)
+{
+    if (e.code() != ErrorCodes::BAD_ARGUMENTS && !isParseError(e.code()))
+        return false;
+
+    LOG_WARNING(getLogger("Settings"), "Cannot parse the value of setting `{}`, skipping it: {}", name, e.message());
+    return true;
 }
 
 void BaseSettingsHelpers::flushWarnings()
