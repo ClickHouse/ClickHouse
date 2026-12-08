@@ -43,6 +43,14 @@ import { ExperimentalBadge } from "/snippets/ru/components/ExperimentalBadge/Exp
   Это может быть полезно, если вы хотите оценить влияние изменения [`max_partitions_per_insert_block`](/ru/reference/settings/session-settings/max-partitions#max_partitions_per_insert_block) на пользователей.
 </Tip>
 
+## throw_on_unknown_storage_setting {#throw_on_unknown_storage_setting}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "Новая настройка, позволяющая восстановить поведение, действовавшее до версии 26.10, с помощью настройки `compatibility`."}]}, {"id": "row-2","items": [{"label": "26.10"},{"label": "1"},{"label": "Отклонять в секции `SETTINGS` таблиц `File`, `URL`, `S3` и таблиц семейства `Log` имена, которые вообще не являются настройками"}]}]} />
+
+Генерировать исключение, если секция `SETTINGS` запроса `CREATE TABLE` для движков `File`, `URL`, `S3`, `AzureBlobStorage`, `HDFS` и движков семейства `Log` содержит имя, которое не является ни настройкой движка таблицы, ни настройкой запроса, например опечатку или настройку `MergeTree`. Если настройка отключена, такое имя игнорируется, а в журнал сервера записывается предупреждение, как и до версии 26.10. Проверка применяется только к новым определениям таблиц: таблицы, в которых уже есть такое имя, загружаются независимо от значения этой настройки.
+
 ## throw_on_unsupported_query_inside_transaction {#throw_on_unsupported_query_inside_transaction}
 
 <ExperimentalBadge />
