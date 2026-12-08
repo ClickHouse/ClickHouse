@@ -142,6 +142,8 @@ AggregateFunctionPtr createAggregateFunctionQuantile(
     if (which.idx == TypeIndex::UInt128) return Function<UInt128, true>::create(argument_types, params);
     if (which.idx == TypeIndex::Int256) return Function<Int256, true>::create(argument_types, params);
     if (which.idx == TypeIndex::UInt256) return Function<UInt256, true>::create(argument_types, params);
+    if (which.idx == TypeIndex::Int512) return Function<Int512, true>::create(argument_types, params);
+    if (which.idx == TypeIndex::UInt512) return Function<UInt512, true>::create(argument_types, params);
 
     throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Illegal type {} of argument for aggregate function {}",
                     argument_type->getName(), name);
