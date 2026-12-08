@@ -1897,6 +1897,17 @@ void AggregatingTransform::tryEmitQueryResultPreview(UInt64 num_rows, UInt64 num
     /// An aggregate function may throw on an intermediate state when merging or finalizing it (for
     /// example, a statistical test whose second sample is still empty), while the final result is
     /// valid. Such an error must not fail the query: the preview is dropped.
+    /// Once the shared kept-keys cutoff froze (see `ManyAggregatedData::SharedKeptKeys`), the streams
+    /// that have not applied it yet still hold keys that the final result drops, so a snapshot of
+    /// them would show groups that never appear in the result. Previews are off for the rest of the
+    /// query (the cutoff never unfreezes). It is checked under every participant lock, so a freeze
+    /// that happens during the walk is noticed too.
+    const auto shared_kept_keys_frozen = [&]
+    {
+        const auto & shared_kept_keys = many_data->shared_kept_keys;
+        return shared_kept_keys && shared_kept_keys->frozen.load(std::memory_order_acquire);
+    };
+
     auto build_preview = [&]() -> Chunk
     {
         AggregatedDataVariants snapshot;
@@ -1904,6 +1915,12 @@ void AggregatingTransform::tryEmitQueryResultPreview(UInt64 num_rows, UInt64 num
         for (size_t i = 0; i < many_data->variants.size(); ++i)
         {
             std::lock_guard participant_lock(control.participantMutex(i));
+
+            if (shared_kept_keys_frozen())
+            {
+                control.disable();
+                return {};
+            }
 
             /// Once the aggregation spilled to disk, the in-memory state is incomplete. A spill happens
             /// under the owner's participant lock, so a spill of this participant is visible here.
@@ -1944,6 +1961,12 @@ void AggregatingTransform::tryEmitQueryResultPreview(UInt64 num_rows, UInt64 num
                 control.disable();
                 return {};
             }
+        }
+
+        if (shared_kept_keys_frozen())
+        {
+            control.disable();
+            return {};
         }
 
         control.startNextRound();
