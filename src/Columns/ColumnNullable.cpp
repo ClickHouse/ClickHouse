@@ -19,7 +19,9 @@
 #include <IO/Operators.h>
 #include <Common/ProfileEvents.h>
 
+#if !defined(OS_WASM) && !defined(OS_WINDOWS)
 #include <sys/mman.h>
+#endif
 
 #include <atomic>
 #include <limits>
@@ -104,10 +106,11 @@ namespace
 
 constexpr size_t zeros_pad_left = PADDING_FOR_SIMD;
 
-#if defined(OS_WASM)
+#if defined(OS_WASM) || defined(OS_WINDOWS)
 
 /// On WebAssembly, an anonymous mapping is allocated and zeroed in the linear memory, which is limited
 /// (see `MAXIMUM_MEMORY` in `cmake/target.cmake`), so a large virtual zero mapping is impossible.
+/// On Windows, there is no `mmap`, and a read-only committed allocation of `VirtualAlloc` is charged against the commit limit.
 /// Instead, allocate a zero buffer of the requested size, growing it geometrically. The previous buffers are never freed,
 /// because the readers may still hold pointers to them, so the total memory is bounded by twice the largest request.
 /// Padded on both sides like `PaddedPODArray`.
