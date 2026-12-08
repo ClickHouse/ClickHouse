@@ -205,6 +205,20 @@ void collectAliases(const ASTPtr & node, std::unordered_set<String> & aliases)
 
 /// The parameters a lambda binds, which name its element rather than a field: `$map` and `$filter`
 /// bind one, and so does the array a `$push` after a `$sort` is collected into.
+/** Whether a name is one the query binds itself rather than a field. A lambda binds a variable
+  * `$$<name>`, and `$$<name>.<field>` reads a field of the element bound to it, not a path of the
+  * stored document.
+  */
+bool isBound(const String & name, const std::unordered_set<String> & bound)
+{
+    if (bound.contains(name))
+        return true;
+    if (!name.starts_with("$$"))
+        return false;
+    const size_t dot = name.find('.');
+    return dot != String::npos && bound.contains(name.substr(0, dot));
+}
+
 void collectLambdaParameters(const ASTFunction & lambda, std::unordered_set<String> & bound)
 {
     if (!lambda.arguments || lambda.arguments->children.empty())
@@ -269,7 +283,7 @@ ASTPtr rewriteFieldNullCheck(const ASTFunction & function, const std::unordered_
     if ((function.name != "isNull" && function.name != "isNotNull") || !function.arguments || function.arguments->children.size() != 1)
         return nullptr;
     const auto * field = function.arguments->children.front()->as<ASTIdentifier>();
-    if (!field || bound.contains(field->name()) || field->name() == OBJECT_ID_COLUMN || !field->tryGetAlias().empty())
+    if (!field || isBound(field->name(), bound) || field->name() == OBJECT_ID_COLUMN || !field->tryGetAlias().empty())
         return nullptr;
 
     auto path = makeDocumentPath(*field, input_table);
@@ -440,7 +454,7 @@ void rewriteField(
     if (auto field = fieldOfSubtreeMatcher(*node))
     {
         /// A name the query binds itself is a column of the result of the select below, not a field.
-        if (bound.contains(*field))
+        if (isBound(*field, bound))
             return;
 
         if (*field == OBJECT_ID_COLUMN)
@@ -461,7 +475,7 @@ void rewriteField(
     {
         /// The object id is a column of the table, and a name the query binds itself - an alias of
         /// the select list, the element of a lambda - is not a field of a document.
-        if (bound.contains(identifier->name()))
+        if (isBound(identifier->name(), bound))
             return;
         if (identifier->name() == OBJECT_ID_COLUMN)
         {

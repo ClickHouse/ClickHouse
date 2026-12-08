@@ -3857,3 +3857,17 @@ def test_a_map_key_with_a_zero_byte_is_refused(started_cluster):
         list(make_client()["db"]["nul_keys"].find({}, {"_id": 0}))
 
     node.query("DROP TABLE db.nul_keys", password="123")
+
+
+def test_a_field_of_a_variable_in_a_document_collection(started_cluster):
+    """`$$<variable>.<field>` reads a field of the element a `$map` or a `$filter` binds, not a
+    path of the stored document, in a collection created by the endpoint as well."""
+    collection = make_client()["db"]["variable_fields"]
+    collection.drop()
+    collection.insert_one({"_id": "x", "a": 5})
+
+    assert list(
+        collection.aggregate(
+            [{"$project": {"_id": 0, "v": {"$map": {"input": [{"$literal": {"a": 1}}], "as": "x", "in": "$$x.a"}}}}]
+        )
+    ) == [{"v": [1]}]
