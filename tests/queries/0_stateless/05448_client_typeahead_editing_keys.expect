@@ -2,8 +2,8 @@
 
 # Keys typed while a query runs are replayed at the next prompt with the edits they make in the line reader: the
 # Enter after Delete must not run the statement as it was before the Delete. A key the line reader does not decode
-# leaves the statement in the prompt, so it runs only on the next Enter. The results start with `z`, which a query id,
-# printed in hex, cannot contain.
+# leaves the statement in the prompt, so it runs only on the next Enter. A key or a character split by the handoff to
+# the prompt is completed there. The results start with `z`, which a query id, printed in hex, cannot contain.
 
 set basedir [file dirname $argv0]
 set basename [file tail $argv0]
@@ -40,6 +40,8 @@ spawn bash -c {
     source "$1/../shell_config.sh"
     ${CLICKHOUSE_CLIENT_BINARY} ${CLICKHOUSE_CLIENT_EXPECT_OPT} --history_file="$2"
 } bash $basedir $history_file
+# Raw bytes are sent below: an incomplete UTF-8 character.
+fconfigure $spawn_id -encoding binary
 expect ":) "
 
 # Left, Left, Left and Delete (`ESC [ 3 ~`) turn `1000 + 12` into `1000 + 1`.
@@ -63,6 +65,27 @@ expect {
 }
 send -- "\r"
 expect -ex "z2034"
+expect ":) "
+
+# Delete split by the handoff right after its ESC: the ESC waits at the prompt for the rest of the key.
+run_slow_query
+send -- "SELECT 'z' || toString(3000 + 56);\033\[D\033\[D\033\[D\033"
+expect ":) "
+send -- "\[3~\r"
+expect {
+    -ex "z3056" { exit 1 }
+    -ex "z3005" { }
+}
+expect ":) "
+
+# Ctrl+C while the prompt waits for the rest of a UTF-8 character aborts the line, and the client stays.
+run_slow_query
+send -- "SELECT 'z' || '\xc3"
+expect ":) "
+send -- "\003"
+expect ":) "
+submit {SELECT 'z' || 'alive'}
+expect -ex "zalive"
 expect ":) "
 
 send -- "\4"

@@ -513,10 +513,11 @@ size_t incompleteTailLength(std::string_view input)
 
 /// True when `input` starts with an escape sequence whose final byte has not arrived yet: an ESC
 /// (possibly repeated as the meta modifier) followed by `[` and only CSI parameter bytes so far, or
-/// by `O` with no final byte. Such a sequence must be held back like an incomplete UTF-8 character:
-/// if it were decoded now, the final byte arriving after the query-to-prompt handoff would be
-/// inserted by the line reader as ordinary text into the statement (see `addTypedInput`).
-bool isIncompleteEscapeSequence(std::string_view input)
+/// by `O` with no final byte, or by nothing yet if `lone_escape_is_incomplete`. Such a sequence must
+/// be held back like an incomplete UTF-8 character: if it were decoded now, the bytes arriving after
+/// the query-to-prompt handoff would be inserted by the line reader as ordinary text into the
+/// statement (see `addTypedInput`).
+bool isIncompleteEscapeSequence(std::string_view input, bool lone_escape_is_incomplete)
 {
     if (input.empty() || input[0] != '\x1B')
         return false;
@@ -524,7 +525,7 @@ bool isIncompleteEscapeSequence(std::string_view input)
     while (pos < input.size() && input[pos] == '\x1B')
         ++pos;
     if (pos == input.size())
-        return false; /// A lone trailing ESC is the ESC key, not the start of a sequence.
+        return lone_escape_is_incomplete;
     if (input[pos] == '[')
     {
         ++pos;
@@ -1632,7 +1633,9 @@ void ReplxxLineReader::addTypedInput(const String & bytes)
         /// Hold an incomplete escape sequence at the end of the input back: its final byte is still
         /// in the terminal, and `completePendingTypedInput` completes it there after the handoff, so
         /// the final byte is replayed as part of the key instead of being typed into the statement.
-        if (isIncompleteEscapeSequence(std::string_view(input.data(), input.size()).substr(i)))
+        /// A lone ESC too, as the line reader would wait for the key it modifies, except in the vim
+        /// mode, where it is the key that leaves the insert mode.
+        if (isIncompleteEscapeSequence(std::string_view(input.data(), input.size()).substr(i), /* lone_escape_is_incomplete = */ !vim))
         {
             pending_typed_input = input.substr(i);
             input.resize(i);
@@ -1673,18 +1676,22 @@ void ReplxxLineReader::completePendingTypedInput(const String & display_prompt)
     if (termios_saved)
     {
         termios raw = saved;
-        raw.c_lflag &= ~(ECHO | ICANON);
+        /// Without `ISIG`, Ctrl+C is read as a key below and aborts the line like at the prompt, instead
+        /// of reaching the interrupt handler, which exits the client when no query runs.
+        raw.c_lflag &= ~(ECHO | ICANON | ISIG);
         raw.c_cc[VMIN] = 1;
         raw.c_cc[VTIME] = 0;
         (void)tcsetattr(in_fd, TCSANOW, &raw);
     }
     bool completed = false;
+    bool interrupted = false;
+    constexpr char ctrl_c = '\x03';
     if (pending_typed_input[0] == '\x1B')
     {
         /// An incomplete escape sequence: read the bytes that complete it. The first byte outside
         /// the CSI parameter range is its final byte; the sequence is then whole and is replayed
         /// as the key it decodes to, instead of that byte being typed into the statement.
-        while (isIncompleteEscapeSequence(pending_typed_input))
+        while (isIncompleteEscapeSequence(pending_typed_input, /* lone_escape_is_incomplete = */ true))
         {
             char ch = 0;
             /// NOLINT(clang-analyzer-unix.BlockInCriticalSection)
@@ -1693,9 +1700,14 @@ void ReplxxLineReader::completePendingTypedInput(const String & display_prompt)
                 continue;
             if (n <= 0)
                 break; /// The terminal went away or the read failed: the line reader takes over.
+            if (ch == ctrl_c)
+            {
+                interrupted = true;
+                break;
+            }
             pending_typed_input += ch;
         }
-        completed = !isIncompleteEscapeSequence(pending_typed_input);
+        completed = !interrupted && !isIncompleteEscapeSequence(pending_typed_input, /* lone_escape_is_incomplete = */ true);
     }
     else
     {
@@ -1709,6 +1721,11 @@ void ReplxxLineReader::completePendingTypedInput(const String & display_prompt)
                 continue;
             if (n <= 0)
                 break; /// The terminal went away or the read failed: the line reader takes over.
+            if (ch == ctrl_c)
+            {
+                interrupted = true;
+                break;
+            }
             const unsigned char u = static_cast<unsigned char>(ch);
             if (u >= 0x80 && u <= 0xBF)
             {
@@ -1727,6 +1744,9 @@ void ReplxxLineReader::completePendingTypedInput(const String & display_prompt)
     }
     if (termios_saved)
         (void)tcsetattr(in_fd, TCSANOW, &saved);
+    /// Ctrl+C drops the held input, and the line reader aborts the line typed so far.
+    if (interrupted)
+        rx.emulate_key_press(replxx::Replxx::KEY::control('C'));
     if (completed)
     {
         /// The character is whole again: replay the held input as the keys it decodes to.
