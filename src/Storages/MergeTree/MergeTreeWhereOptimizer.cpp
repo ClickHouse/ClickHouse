@@ -29,6 +29,7 @@
 #include <Storages/MergeTree/MergeTreeSplitPrewhereIntoReadSteps.h>
 #include <Storages/MergeTree/MergeTreeWhereOptimizer.h>
 #include <Storages/Statistics/ConditionSelectivityEstimator.h>
+#include <Storages/VirtualColumnUtils.h>
 #include <Common/typeid_cast.h>
 #include <base/defines.h>
 
@@ -1229,7 +1230,7 @@ bool MergeTreeWhereOptimizer::isDeterministicExpressionOverSortingKey(const RPNB
                 continue;
             }
 
-            if (sorting_key_names.contains(argument_column_name))
+            if (sorting_key_names.contains(argument_column_name) && VirtualColumnUtils::isDeterministicInScopeOfQuery(argument.getDAGNode()))
                 continue;
 
             if (!isDeterministicExpressionOverSortingKey(argument, context))
