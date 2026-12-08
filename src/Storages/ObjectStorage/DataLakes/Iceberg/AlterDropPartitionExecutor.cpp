@@ -195,8 +195,10 @@ Row parsePartitionTuple(const IAST & value_ast, const DataTypes & partition_type
                 element->as<ASTFunction &>().name = std::move(name);
             }
         }
-        Field value = evaluateConstantExpression(element, context).first;
-        out[i] = convertFieldToTypeOrThrow(value, *partition_types[i]);
+        /// Pass the source type: a `UUID2` value and a `UUID` value with the same bits name different UUIDs,
+        /// so converting without it would target a different partition.
+        const auto [value, value_type] = evaluateConstantExpression(element, context);
+        out[i] = convertFieldToTypeOrThrow(value, *partition_types[i], value_type.get());
     }
     return out;
 }
