@@ -18,6 +18,9 @@ SELECT `n.w`, isNull(`n.w`), k FROM format(ProtobufSingle, '`n.w` Nullable(Int32
 -- The wrapper only in the later occurrence: n {}, n { s {} } and n {}, n { w {} }.
 SELECT `n.s`, isNull(`n.s`), k FROM format(ProtobufSingle, '`n.s` Nullable(String), k Int32', '\x0a\x00\x0a\x02\x12\x00\x10\x01');
 SELECT `n.w`, isNull(`n.w`), k FROM format(ProtobufSingle, '`n.w` Nullable(Int32), k Int32', '\x0a\x00\x0a\x02\x0a\x00\x10\x01');
+SELECT `n.w`, isNull(`n.w`), k FROM format(ProtobufSingle, '`n.w` Nullable(String), k Int32', '\x0a\x00\x0a\x02\x0a\x00\x10\x01');
+
+-- A later wrapper with a value: n {}, n { w { value: 0 } }.
 SELECT `n.w`, isNull(`n.w`), k FROM format(ProtobufSingle, '`n.w` Nullable(String), k Int32', '\x0a\x00\x0a\x04\x0a\x02\x08\x00\x10\x01');
 
 -- An earlier wrapper is kept: n { s { value: "a" } }, n { s {} } and n { s {} }, n {}.
