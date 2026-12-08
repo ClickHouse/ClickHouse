@@ -10,8 +10,9 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
-# The `kafka.*` keys of a named collection are forwarded to librdkafka. Some librdkafka properties refer to
-# the filesystem of the server: librdkafka reads, creates, loads or runs the file with the privileges of the server.
+# The `kafka.*` keys of a named collection are the properties of librdkafka, which the Kafka engine maps onto
+# the options of its client. Some of these properties refer to the filesystem of the server: the Kafka client reads
+# the file with the privileges of the server, and librdkafka could also create, load or run it.
 # `CREATE NAMED COLLECTION` does not require the privileges to access the files of the server, thus these
 # properties are accepted only from a named collection that is defined in the server configuration file.
 # No broker is needed: `CREATE TABLE` does not connect, and the configuration of a consumer or a producer
@@ -111,8 +112,8 @@ create_table 'kafka.kafka_topic.offset_store_path' '/etc/passwd'
 create_table 'kafka.kafka_topic.ssl_ca_location' ''
 
 echo '--- A null character in the name of a property'
-# librdkafka gets the name as a C string, thus it uses only the part before the null character:
-# without the check, the first key sets `ssl.key.location`.
+# With librdkafka, the name was passed as a C string, thus only the part before the null character was used:
+# without the check, the first key set `ssl.key.location`. Such a name is still refused.
 create_table 'kafka.ssl_key_location\0suffix' '/etc/passwd'
 create_table 'kafka.consumer.ssl_key_location\0' '/etc/passwd'
 create_table 'kafka.client_rack\0suffix' 'rack'

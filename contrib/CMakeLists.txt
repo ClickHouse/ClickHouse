@@ -204,13 +204,10 @@ add_contrib (liburing-cmake liburing)
 add_contrib (azure-cmake azure)
 add_contrib (fmtlib-cmake fmtlib)
 add_contrib (krb5-cmake krb5)
-add_contrib (cyrus-sasl-cmake cyrus-sasl) # for krb5
-add_contrib (librdkafka-cmake librdkafka)
 # The HDFS client is implemented in `src/Storages/ObjectStorage/HDFS/Client` and does not need third-party libraries
 # besides `krb5` for Kerberos.
 option(ENABLE_HDFS "Enable HDFS" ${ENABLE_LIBRARIES})
 add_contrib (hive-metastore-cmake hive-metastore) # requires: thrift, avro, arrow, HDFS
-add_contrib (cppkafka-cmake cppkafka)
 
 option(ENABLE_LIBPQXX "Enable PostgreSQL" ${ENABLE_LIBRARIES})
 if (ENABLE_LIBPQXX)
