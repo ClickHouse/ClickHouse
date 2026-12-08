@@ -119,18 +119,21 @@ void ReadManager::init(
         stages[i].schedulable_row_groups.resize(num_row_groups);
         stages[i].row_group_tasks_to_schedule.resize(num_row_groups);
     }
-    /// Read-ahead starts nothing for row groups that are not processed, have an offset-index column or have all columns in
-    /// the columns cache, so it is off if every row group is such or no column is read. It is also off for page cache
-    /// reads: the cells they read are not counted by the read-ahead bound.
+    /// Read-ahead starts nothing for row groups that are not processed, have an offset-index column or read the data of
+    /// no column (all columns are in the columns cache or skipped with PREWHERE), so it is off if every row group is such
+    /// or no column is read. It is also off for page cache reads: the cells they read are not counted by the read-ahead bound.
     column_data_read_ahead = reader.options.is_remote_fs && reader.prefetcher.readsInBackground()
         && !reader.prefetcher.readsThroughPageCache() && !reader.primitive_columns.empty()
-        && std::any_of(reader.row_groups.begin(), reader.row_groups.end(), [](const RowGroup & row_group)
+        && std::any_of(reader.row_groups.begin(), reader.row_groups.end(), [&](const RowGroup & row_group)
             {
-                return row_group.need_to_process
-                    && std::none_of(row_group.columns.begin(), row_group.columns.end(),
-                        [](const ColumnChunk & column) { return column.offset_index_prefetch || !column.offset_index.page_locations.empty(); })
-                    && std::any_of(row_group.columns.begin(), row_group.columns.end(),
-                        [](const ColumnChunk & column) { return !column.served_from_cache; });
+                if (!row_group.need_to_process
+                    || std::any_of(row_group.columns.begin(), row_group.columns.end(),
+                        [](const ColumnChunk & column) { return column.offset_index_prefetch || !column.offset_index.page_locations.empty(); }))
+                    return false;
+                for (size_t i = 0; i < row_group.columns.size(); ++i)
+                    if (!row_group.columns[i].served_from_cache && !reader.isSkippedWithFilter(row_group, i))
+                        return true;
+                return false;
             });
     column_data_read_ahead_row_groups.resize(num_row_groups);
     column_data_read_ahead_run_slots.assign(num_row_groups, 0);
@@ -518,6 +521,9 @@ void ReadManager::addTasksToReadColumns(size_t row_group_idx, size_t row_subgrou
             /// Formed from the columns cache instead, see `Reader::getOrFormOutputColumn`.
             if (c.served_from_cache)
                 continue;
+            /// Its step is not run in this row group, see `RowGroup::filter_passes_all_rows`.
+            if (reader.isSkippedWithFilter(row_group, i))
+                continue;
             if (is_offset_index)
             {
                 if ((c.offset_index_prefetch || c.locate_pages_from_headers) && c.offset_index.page_locations.empty())
@@ -604,7 +610,7 @@ void ReadManager::finishRowSubgroupStage(size_t row_group_idx, size_t row_subgro
     {
         case ReadStage::NotStarted:
         {
-            reader.chooseStepPlan(row_subgroup);
+            reader.chooseStepPlan(row_subgroup, row_group);
             const auto & steps = row_subgroup.step_plan->steps;
             /// 1 if there are prewhere steps, 0 otherwise
             size_t first_step = steps.empty() ? 0 : 1;
@@ -706,7 +712,7 @@ void ReadManager::finishRowSubgroupStage(size_t row_group_idx, size_t row_subgro
 
         if (next_subgroup.filter.rows_pass > 0)
         {
-            reader.chooseStepPlan(next_subgroup);
+            reader.chooseStepPlan(next_subgroup, row_group);
             size_t first_step = next_subgroup.step_plan->steps.empty() ? 0 : 1;
             addTasksToReadColumns(row_group_idx, main_ptr, ReadStage::OffsetIndex, first_step, diff);
             break;
@@ -1402,7 +1408,8 @@ void ReadManager::runTask(Task task, bool last_in_batch, MemoryUsageDiff & diff)
                 RowSubgroup & row_subgroup = row_group.subgroups.at(task.row_subgroup_idx);
                 if (row_subgroup.filter.rows_pass == 0)
                     break;
-                const bool measured = task.step_idx != 0 && row_subgroup.step_plan->steps.at(task.step_idx - 1).measured;
+                const bool measured = task.step_idx != 0 && !row_group.filter_passes_all_rows
+                    && row_subgroup.step_plan->steps.at(task.step_idx - 1).measured;
                 const UInt64 decode_started = measured ? clock_gettime_ns() : 0;
                 if (!column.dictionary.isInitialized() && column.dictionary_page_prefetch)
                 {

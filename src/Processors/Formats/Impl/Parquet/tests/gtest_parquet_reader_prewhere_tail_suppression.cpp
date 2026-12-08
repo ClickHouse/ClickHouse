@@ -180,12 +180,13 @@ TEST(ParquetReaderPrewhere, FileWithItsOwnPrewhereChoosesItsOrderPerRowSubgroup)
     const auto & planned = f.reader.planned_step_plan;
     ASSERT_EQ(planned.steps.size(), 2u);
     ASSERT_TRUE(planned.steps[0].measured && planned.steps[1].measured);
+    const Reader::RowGroup row_group;
     Reader::RowSubgroup row_subgroup;
     row_subgroup.filter.rows_total = 8192;
     row_subgroup.filter.rows_pass = 8192;
     auto choose = [&]
     {
-        f.reader.chooseStepPlan(row_subgroup);
+        f.reader.chooseStepPlan(row_subgroup, row_group);
         return row_subgroup.step_plan;
     };
     EXPECT_EQ(choose(), &planned);
@@ -213,7 +214,7 @@ TEST(ParquetReaderPrewhere, FileWithItsOwnPrewhereChoosesItsOrderPerRowSubgroup)
     EXPECT_FALSE(other_planned.steps[0].measured || other_planned.steps[1].measured);
     Reader::RowSubgroup other_row_subgroup;
     other_row_subgroup.filter.rows_total = other_row_subgroup.filter.rows_pass = 8192;
-    other.reader.chooseStepPlan(other_row_subgroup);
+    other.reader.chooseStepPlan(other_row_subgroup, row_group);
     EXPECT_EQ(other_row_subgroup.step_plan, &other_planned);
 }
 
@@ -244,7 +245,7 @@ TEST(ParquetReaderPrewhere, RowSubgroupWithoutACallOfTheSegmentLeavesTheTrialAsI
         row_subgroup.filter.rows_total = row_subgroup.filter.rows_pass = 8192;
         row_subgroup.output = VectorWithMemoryTracking<Reader::OutputColumnState>(4);
         row_subgroup.output[0].column = row_subgroup.output[1].column = ColumnUInt64::create(8192, 0);
-        f.reader.chooseStepPlan(row_subgroup);
+        f.reader.chooseStepPlan(row_subgroup, row_group);
         for (size_t step = 1; step <= 2 && row_subgroup.filter.rows_pass != 0; ++step)
             f.reader.applyPrewhereAndMeasure(row_subgroup, row_group, step);
         return row_subgroup.step_plan == &planned;
