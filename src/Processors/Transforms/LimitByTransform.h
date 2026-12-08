@@ -3,15 +3,21 @@
 #include <Columns/IColumn.h>
 #include <Core/Names.h>
 #include <Core/SortDescription.h>
+#include <Interpreters/AggregatedDataVariants.h>
 #include <Processors/ISimpleTransform.h>
 #include <Processors/RowsBeforeStepCounter.h>
-#include <Processors/Transforms/ChunkRowRange.h>
-#include <Processors/Transforms/LimitByGroupFilter.h>
-#include <Common/PODArray.h>
 
 
 namespace DB
 {
+
+/// Chunk-local half-open range of rows `[start, start + length)`.
+struct ChunkRowRange
+{
+    UInt64 start = 0;
+    UInt64 length = 0;
+};
+
 
 /// General `LIMIT BY` transform for input where equal grouping keys are not
 /// guaranteed to be contiguous.
@@ -26,18 +32,13 @@ namespace DB
 /// group across chunks with help of a HashTable. Within one chunk, equal-group rows
 /// are handled as contiguous runs. For each run, the current count for that group tells
 /// which rows are still skipped by `OFFSET` and which following rows can still be
-/// emitted by `LIMIT`. `LimitByGroupFilter` holds this state.
+/// emitted by `LIMIT`.
 ///
 /// Extra memory: O(number of distinct groups seen so far).
 class LimitByTransform final : public ISimpleTransform
 {
 public:
-    LimitByTransform(
-        SharedHeader header,
-        UInt64 group_length_,
-        UInt64 group_offset_,
-        const Names & column_names,
-        bool always_read_till_end_ = false);
+    LimitByTransform(SharedHeader header, UInt64 group_length_, UInt64 group_offset_, const Names & column_names);
 
     String getName() const override { return "LimitByTransform"; }
 
@@ -47,8 +48,35 @@ protected:
     void transform(Chunk & chunk) override;
 
 private:
-    LimitByGroupFilter filter;
-    const bool always_read_till_end;
+    void processRun(UInt64 run_start_row, UInt64 run_row_count, size_t group_idx);
+
+    template <typename Method>
+    requires MapAggregationMethod<Method>
+    void consumeImpl(Method & hash_method, const ColumnRawPtrs & grouping_key_columns, UInt64 row_count);
+
+    /// LimitBy keeps a group index in the cell's mapped slot, so it cannot use a set method. This overload
+    /// exists only because the dispatch macro is generated over every `AggregatedDataVariants::Type`,
+    /// including the set ones that `GROUP BY` without aggregate functions uses.
+    template <typename Method>
+    requires SetAggregationMethod<Method>
+    void consumeImpl(Method & hash_method, const ColumnRawPtrs & grouping_key_columns, UInt64 row_count);
+
+    /// Positions of the non-constant grouping key columns in the chunk header.
+    std::vector<size_t> grouping_key_positions;
+
+    /// Kept per-group interval is `[group_offset, group_limit_end)`.
+    const UInt64 group_offset;
+    const UInt64 group_limit_end;
+
+    AggregatedDataVariants data;
+    ColumnsHashing::HashMethodContextPtr hash_method_context;
+
+    /// The total number of input rows already seen for that group. This is useful to
+    /// determine if the next row for that group should be outputted or not.
+    std::vector<UInt64> group_counts;
+
+    /// Slices from the current chunk that will be emitted to output.
+    std::vector<ChunkRowRange> output_slices;
 
     RowsBeforeStepCounterPtr rows_before_limit_at_least;
 };
@@ -74,14 +102,7 @@ private:
 class LimitBySortedStreamTransform final : public ISimpleTransform
 {
 public:
-    LimitBySortedStreamTransform(
-        SharedHeader header,
-        UInt64 group_length_,
-        UInt64 group_offset_,
-        const SortDescription & sorted_columns_descr,
-        bool always_read_till_end_ = false,
-        UInt64 outer_limit_ = 0,
-        UInt64 final_limit_by_offset_ = 0);
+    LimitBySortedStreamTransform(SharedHeader header, UInt64 group_length_, UInt64 group_offset_, const SortDescription & sorted_columns_descr);
 
     String getName() const override { return "LimitBySortedStreamTransform"; }
 
@@ -99,34 +120,21 @@ private:
 
     void processRun(UInt64 run_start_row, UInt64 run_row_count);
 
-    void finishGroup();
-
-    /// The rows that the final `LIMIT BY` returns from a group of which this stream has `group_rows` rows.
-    UInt64 rowsReturnedByFinalLimitBy(UInt64 group_rows) const;
-
     /// Positions of the non-constant grouping key columns in the chunk header, in physical sort order so
     /// that every column probed by `getEqualRangeEndAssumeSorted` is contiguous within the range.
-    ColumnNumbers grouping_key_positions;
+    std::vector<size_t> grouping_key_positions;
 
     /// Kept per-group interval is `[group_offset, group_limit_end)`.
     const UInt64 group_offset;
     const UInt64 group_limit_end;
-    const bool always_read_till_end;
-
-    /// Stop once the final `LIMIT BY`, whose offset is `final_limit_by_offset`, returns `outer_limit` rows of this stream. 0 disables it.
-    const UInt64 outer_limit;
-    const UInt64 final_limit_by_offset;
 
     MutableColumns previous_chunk_last_grouping_key_columns;
 
     /// Number of rows already seen for the current logical group.
     UInt64 current_group_rows_seen = 0;
 
-    /// `rowsReturnedByFinalLimitBy` summed over the groups whose last row has already been seen.
-    UInt64 finished_groups_rows_returned = 0;
-
     /// Slices from the current chunk that will be emitted to output.
-    PODArray<ChunkRowRange> output_slices;
+    std::vector<ChunkRowRange> output_slices;
 
     RowsBeforeStepCounterPtr rows_before_limit_at_least;
 };

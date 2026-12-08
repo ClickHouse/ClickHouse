@@ -1,4 +1,3 @@
-#include <base/pathToString.h>
 #include <memory>
 #include <optional>
 #include <DataTypes/DataTypesNumber.h>
@@ -60,7 +59,6 @@
 #include <Common/ZooKeeper/ZooKeeperRetries.h>
 #include <Common/JSONBuilder.h>
 
-#include <Backups/BackupPathUtils.h>
 #include <Backups/BackupEntriesCollector.h>
 #include <Backups/IBackupCoordination.h>
 #include <Backups/IBackupEntriesLazyBatch.h>
@@ -93,7 +91,7 @@ namespace Setting
     extern const SettingsUInt64 keeper_max_retries;
     extern const SettingsUInt64 keeper_retry_initial_backoff_ms;
     extern const SettingsUInt64 keeper_retry_max_backoff_ms;
-    extern const SettingsNonZeroUInt64 temporary_files_buffer_size;
+    extern const SettingsUInt64 max_compress_block_size;
 }
 
 namespace FailPoints
@@ -116,7 +114,6 @@ namespace ErrorCodes
     extern const int TABLE_WAS_NOT_DROPPED;
     extern const int MEMORY_LIMIT_EXCEEDED;
     extern const int CANNOT_ALLOCATE_MEMORY;
-    extern const int ILLEGAL_COLUMN;
 }
 
 namespace
@@ -255,7 +252,7 @@ public:
                     continue;
                 }
 
-                elem.type->getDefaultSerialization()->serializeBinary(*elem.column, i, idx == primary_key_pos ? wb_key : wb_value, getDefaultFormatSettings());
+                elem.type->getDefaultSerialization()->serializeBinary(*elem.column, i, idx == primary_key_pos ? wb_key : wb_value, {});
                 ++idx;
             }
 
@@ -302,17 +299,10 @@ public:
                 current_keys_num = data_stat.numChildren;
             }
 
-            /// Kept alongside the paths rather than recovered from them afterwards: a Keeper path is
-            /// not a filesystem path, so there is no portable `filename()` to take of it.
-            std::vector<std::string> keys;
             std::vector<std::string> key_paths;
-            keys.reserve(new_values.size());
             key_paths.reserve(new_values.size());
             for (const auto & [key, _] : new_values)
-            {
-                keys.push_back(key);
                 key_paths.push_back(storage.fullPathForKey(key));
-            }
 
             zkutil::ZooKeeper::MultiExistsResponse results;
 
@@ -326,7 +316,7 @@ public:
             requests.reserve(key_paths.size());
             for (size_t i = 0; i < key_paths.size(); ++i)
             {
-                const auto & key = keys[i];
+                auto key = fs::path(key_paths[i]).filename();
 
                 if constexpr (for_update)
                 {
@@ -440,7 +430,6 @@ StorageKeeperMap::StorageKeeperMap(
     const StorageID & table_id,
     const StorageInMemoryMetadata & metadata,
     bool attach,
-    bool fresh_definition,
     std::string_view primary_key_,
     const std::string & zk_root_path_,
     UInt64 keys_limit_,
@@ -494,22 +483,14 @@ StorageKeeperMap::StorageKeeperMap(
     zk_tables_path = zk_metadata_path + "/tables";
 
     table_unique_id = toString(table_id.uuid) + toString(ServerUUID::get());
-    zk_table_path = zkutil::joinZooKeeperPath(zk_tables_path, table_unique_id);
+    zk_table_path = fs::path(zk_tables_path) / table_unique_id;
 
     zk_dropped_path = zk_metadata_path + "/dropped";
-    zk_dropped_lock_path = zk_dropped_path + "/lock";
+    zk_dropped_lock_path = fs::path(zk_dropped_path) / "lock";
     zk_dropped_lock_version_path = zk_metadata_path + "/drop_lock_version";
 
     if (attach)
     {
-        /// A definition supplied by the user must match the stored one, as on `CREATE`. An unknown status means Keeper did not
-        /// answer, and the definition is not accepted unverified: the read below throws if Keeper is still unavailable.
-        if (fresh_definition)
-        {
-            const auto status = getTableStatus(context_);
-            if (status == TableStatus::INVALID_METADATA || status == TableStatus::UNKNOWN)
-                isMetadataStringCompatible(getClient()->get(zk_metadata_path), metadata_string, /*throw_on_error=*/ true);
-        }
         checkTable<false>(context_);
         return;
     }
@@ -701,7 +682,7 @@ StorageKeeperMap::StorageKeeperMap(
 class ReadFromKeeperMap : public SourceStepWithFilter
 {
 public:
-    [[nodiscard]] std::string getName() const override { return "ReadFromKeeperMap"; }
+    std::string getName() const override { return "ReadFromKeeperMap"; }
     void initializePipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &) override;
     void applyFilters(ActionDAGNodes added_filter_nodes) override;
     void describeActions(FormatSettings & format_settings) const override;
@@ -738,7 +719,7 @@ private:
     template<typename KeyContainerPtr>
     void initializePipelineImpl(QueryPipelineBuilder & pipeline, KeyContainerPtr key_container);
 
-    [[nodiscard]] Strings getAllKeys() const;
+    Strings getAllKeys() const;
 };
 
 VirtualColumnsDescription StorageKeeperMap::createVirtuals()
@@ -1033,7 +1014,7 @@ void StorageKeeperMap::dropTableFromZooKeeper(zkutil::ZooKeeperPtr zookeeper, St
     String zk_tables_path_to_remove = zk_metadata_path_to_remove + "/tables";
 
     String zk_dropped_path_to_remove = zk_metadata_path_to_remove + "/dropped";
-    String zk_dropped_lock_path_to_remove = zk_dropped_path_to_remove + "/lock";
+    String zk_dropped_lock_path_to_remove = fs::path(zk_dropped_path_to_remove) / "lock";
     String zk_dropped_lock_version_path = zk_metadata_path_to_remove + "/drop_lock_version";
 
     LOG_INFO(logger, "Removing table data in ZooKeeper at {}", zk_root_path_);
@@ -1053,7 +1034,7 @@ void StorageKeeperMap::dropTableFromZooKeeper(zkutil::ZooKeeperPtr zookeeper, St
         if (table.starts_with(uuid))
         {
             LOG_INFO(logger, "Removing table {} in /tables", table);
-            auto code = zookeeper->tryRemove(zkutil::joinZooKeeperPath(zk_tables_path_to_remove, table));
+            auto code = zookeeper->tryRemove(fs::path(zk_tables_path_to_remove) / table);
             if (code == Coordination::Error::ZNONODE)
                 throw Exception(ErrorCodes::TABLE_WAS_NOT_DROPPED, "Table at {} is already started to be removed by another replica right now", zk_root_path_);
         }
@@ -1108,37 +1089,19 @@ bool StorageKeeperMap::dropTableData(
     {
         throw zkutil::KeeperException(Coordination::Error::ZOPERATIONTIMEOUT, "Manually triggered operation timeout");
     });
-    bool remove_data_recursively = zookeeper->isFeatureEnabled(DB::KeeperFeatureFlag::REMOVE_RECURSIVE);
-    if (!remove_data_recursively)
-        zookeeper->tryRemoveChildrenRecursive(zk_data_path_, /*probably_flat=*/ true);
+    zookeeper->removeChildrenRecursive(zk_data_path_);
 
     bool completely_removed = false;
     Coordination::Requests ops;
-    Coordination::Responses responses;
-    auto remove_metadata = [&]
-    {
-        ops.clear();
-        responses.clear();
-        ops.emplace_back(zkutil::makeRemoveRequest(metadata_drop_lock->getPath(), -1));
-        ops.emplace_back(zkutil::makeRemoveRequest(zk_dropped_path_, -1));
-        if (remove_data_recursively)
-            ops.emplace_back(zkutil::makeRemoveRecursiveRequest(*zookeeper, zk_data_path_, /*remove_nodes_limit=*/ 1000));
-        else
-            ops.emplace_back(zkutil::makeRemoveRequest(zk_data_path_, -1));
-        ops.emplace_back(zkutil::makeRemoveRequest(zk_dropped_lock_version_path_, -1));
-        ops.emplace_back(zkutil::makeRemoveRequest(zk_metadata_path_, -1));
-        ops.emplace_back(zkutil::makeRemoveRequest(zk_root_path_, -1));
-        return zookeeper->tryMulti(ops, responses);
-    };
+    ops.emplace_back(zkutil::makeRemoveRequest(metadata_drop_lock->getPath(), -1));
+    ops.emplace_back(zkutil::makeRemoveRequest(zk_dropped_path_, -1));
+    ops.emplace_back(zkutil::makeRemoveRequest(zk_data_path_, -1));
+    ops.emplace_back(zkutil::makeRemoveRequest(zk_dropped_lock_version_path_, -1));
+    ops.emplace_back(zkutil::makeRemoveRequest(zk_metadata_path_, -1));
+    ops.emplace_back(zkutil::makeRemoveRequest(zk_root_path_, -1));
 
-    auto code = remove_metadata();
-    /// RemoveRecursive returns ZNOTEMPTY above its node limit.
-    if (code == Coordination::Error::ZNOTEMPTY && remove_data_recursively)
-    {
-        remove_data_recursively = false;
-        zookeeper->tryRemoveChildrenRecursive(zk_data_path_, /*probably_flat=*/ true);
-        code = remove_metadata();
-    }
+    Coordination::Responses responses;
+    auto code = zookeeper->tryMulti(ops, responses);
     using enum Coordination::Error;
     switch (code)
     {
@@ -1255,7 +1218,7 @@ public:
         , tmp_data(tmp_data_)
         , with_retries(std::move(with_retries_))
     {
-        file_path = joinBackupPath(data_path_in_backup, backup_data_filename);
+        file_path = fs::path(data_path_in_backup) / backup_data_filename;
     }
 
 private:
@@ -1275,11 +1238,15 @@ private:
         auto component_guard = Coordination::setCurrentComponent("KeeperMapBackup::generate");
         auto data_out = std::make_unique<TemporaryDataBuffer>(tmp_data);
         std::vector<std::string> data_children;
-        with_retries->retryLoop("getKeeperMapDataKeys",
-        [&](const WithRetries::FaultyKeeper & zk)
         {
-            data_children = zk->getChildren(data_zookeeper_path);
-        });
+            auto holder = with_retries->createRetriesControlHolder("getKeeperMapDataKeys");
+            holder.retries_ctl.retryLoop(
+            [&, &zk = holder.faulty_zookeeper]()
+            {
+                with_retries->renewZooKeeper(zk);
+                data_children = zk->getChildren(data_zookeeper_path);
+            });
+        }
 
         const auto write_rows = [&](std::span<std::string> keys)
         {
@@ -1287,12 +1254,14 @@ private:
             keys_full_path.reserve(keys.size());
 
             for (const auto & key : keys)
-                keys_full_path.push_back(zkutil::joinZooKeeperPath(data_zookeeper_path, key));
+                keys_full_path.push_back(data_zookeeper_path / key);
 
             zkutil::ZooKeeper::MultiTryGetResponse data;
-            with_retries->retryLoop("getKeeperMapDataKeys",
-            [&](const WithRetries::FaultyKeeper & zk)
+            auto holder = with_retries->createRetriesControlHolder("getKeeperMapDataKeys");
+            holder.retries_ctl.retryLoop(
+            [&, &zk = holder.faulty_zookeeper]
             {
+                with_retries->renewZooKeeper(zk);
                 data = zk->tryGet(keys_full_path);
                 data.waitForResponses();
             });
@@ -1322,7 +1291,7 @@ private:
         return {{file_path, std::make_shared<BackupEntryFromAppendOnlyFile>(std::move(data_out))}};
     }
 
-    String data_zookeeper_path;
+    fs::path data_zookeeper_path;
     TemporaryDataOnDiskScopePtr tmp_data;
     String file_path;
     std::shared_ptr<WithRetries> with_retries;
@@ -1343,14 +1312,15 @@ void StorageKeeperMap::backupData(BackupEntriesCollector & backup_entries_collec
         auto path_with_data = coordination->getKeeperMapDataPath(zk_root_path);
         if (path_with_data != my_data_path_in_backup)
         {
-            std::string source_path = joinBackupPath(my_data_path_in_backup, backup_data_filename);
-            std::string target_path = joinBackupPath(path_with_data, backup_data_filename);
+            std::string source_path = fs::path(my_data_path_in_backup) / backup_data_filename;
+            std::string target_path = fs::path(path_with_data) / backup_data_filename;
             backup_entries_collector.addBackupEntries({{source_path, std::make_shared<BackupEntryReference>(std::move(target_path))}});
             return;
         }
 
         TemporaryDataOnDiskSettings tmp_data_settings;
-        tmp_data_settings.buffer_size = backup_entries_collector.getContext()->getSettingsRef()[Setting::temporary_files_buffer_size];
+        auto max_compress_block_size = backup_entries_collector.getContext()->getSettingsRef()[Setting::max_compress_block_size];
+        tmp_data_settings.buffer_size = max_compress_block_size ? max_compress_block_size : DBMS_DEFAULT_BUFFER_SIZE;
 
         auto tmp_data = std::make_shared<TemporaryDataOnDiskScope>(backup_entries_collector.getContext()->getTempDataOnDisk(), tmp_data_settings);
 
@@ -1399,9 +1369,11 @@ void StorageKeeperMap::restoreDataFromBackup(RestorerFromBackup & restorer, cons
     {
         Coordination::Stat data_stats;
 
-        with_retries->retryLoop("checkKeeperMapData",
-        [&](const WithRetries::FaultyKeeper & zk)
+        auto holder = with_retries->createRetriesControlHolder("checkKeeperMapData");
+        holder.retries_ctl.retryLoop(
+        [&, &zk = holder.faulty_zookeeper]()
         {
+            with_retries->renewZooKeeper(zk);
             zk->get(zk_data_path, &data_stats);
         });
 
@@ -1427,7 +1399,9 @@ void StorageKeeperMap::restoreDataImpl(
     auto component_guard = Coordination::setCurrentComponent("StorageKeeperMap::restoreDataImpl");
     const auto & table_id = toString(getStorageID().uuid);
 
-    String data_file = joinBackupPath(data_path_in_backup, backup_data_filename);
+    fs::path data_path_in_backup_fs = data_path_in_backup;
+
+    String data_file = data_path_in_backup_fs /  backup_data_filename;
 
     if (!backup->fileExists(data_file))
         throw Exception(ErrorCodes::CANNOT_RESTORE_TABLE, "File {} in backup is required to restore table", data_file);
@@ -1439,9 +1413,11 @@ void StorageKeeperMap::restoreDataImpl(
     Coordination::Requests create_requests;
     const auto flush_create_requests = [&]
     {
-        with_retries->retryLoop("addKeeperMapData",
-        [&](const WithRetries::FaultyKeeper & zk)
+        auto holder = with_retries->createRetriesControlHolder("addKeeperMapData");
+        holder.retries_ctl.retryLoop(
+        [&, &zk = holder.faulty_zookeeper]()
         {
+            with_retries->renewZooKeeper(zk);
             Coordination::Responses create_responses;
             if (auto res = zk->tryMulti(create_requests, create_responses);
                 res != Coordination::Error::ZOK && res != Coordination::Error::ZNODEEXISTS)
@@ -1462,9 +1438,11 @@ void StorageKeeperMap::restoreDataImpl(
         /// if a table can be non empty we can have conflicting keys so we need to do single create for each row
         if (allow_non_empty_tables)
         {
-            with_retries->retryLoop("addKeeperMapData",
-            [&](const WithRetries::FaultyKeeper & zk)
+            auto holder = with_retries->createRetriesControlHolder("addKeeperMapData");
+            holder.retries_ctl.retryLoop(
+            [&, &zk = holder.faulty_zookeeper]()
             {
+                with_retries->renewZooKeeper(zk);
                 if (auto res = zk->tryCreate(key_path, value, zkutil::CreateMode::Persistent);
                     res != Coordination::Error::ZOK && res != Coordination::Error::ZNODEEXISTS)
                     throw zkutil::KeeperException::fromPath(res, key_path);
@@ -1512,7 +1490,7 @@ const std::string & StorageKeeperMap::dataPath() const
 
 std::string StorageKeeperMap::fullPathForKey(const std::string_view key) const
 {
-    return zkutil::joinZooKeeperPath(zk_data_path, key);
+    return fs::path(zk_data_path) / key;
 }
 
 UInt64 StorageKeeperMap::keysLimit() const
@@ -1829,7 +1807,7 @@ void StorageKeeperMap::mutate(const MutationCommands & commands, ContextPtr loca
 
                 wb_key.restart();
 
-                column_type_name.type->getDefaultSerialization()->serializeBinary(*column, i, wb_key, getDefaultFormatSettings());
+                column_type_name.type->getDefaultSerialization()->serializeBinary(*column, i, wb_key, {});
                 delete_requests.emplace_back(zkutil::makeRemoveRequest(fullPathForKey(base64Encode(wb_key.str(), true)), version));
             }
 
@@ -1955,11 +1933,6 @@ StoragePtr create(const StorageFactory::Arguments & args)
     if (engine_args.size() > 1)
         keys_limit = checkAndGetLiteralArgument<UInt64>(engine_args[1], "keys_limit");
 
-    if (!isReplayedTableDefinition(args.mode, args.query, args.getLocalContext()) && args.columns.hasNotAlias(String(version_column_name)))
-        throw Exception(ErrorCodes::ILLEGAL_COLUMN,
-            "Cannot create table with column '{}' for KeeperMap engine because it is reserved for a virtual column. Use another name",
-            version_column_name);
-
     StorageInMemoryMetadata metadata;
     metadata.setColumns(args.columns);
     metadata.setConstraints(args.constraints);
@@ -1982,7 +1955,7 @@ StoragePtr create(const StorageFactory::Arguments & args)
 #endif
 
     return std::make_shared<StorageKeeperMap>(
-        args.getContext(), args.table_id, metadata, args.query.attach, isFreshDefinition(args.mode), primary_key_names[0], zk_root_path, keys_limit, override_metadata); // STYLE_CHECK_ALLOW_ATTACH_FLAG
+        args.getContext(), args.table_id, metadata, args.query.attach, primary_key_names[0], zk_root_path, keys_limit, override_metadata);
 }
 
 }
@@ -1993,9 +1966,9 @@ void registerStorageKeeperMap(StorageFactory & factory)
     factory.registerStorage(
         "KeeperMap",
         create,
-        SecretArgumentsSpec{},
         {
             .supports_sort_order = true,
+            .supports_parallel_insert = true,
         },
         Documentation{
             .description = R"DOCS_MD(

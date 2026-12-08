@@ -1,7 +1,6 @@
 #include <Interpreters/SessionLog.h>
 
 #include <base/getFQDNOrHostName.h>
-#include <Common/config_version.h>
 #include <Access/ContextAccess.h>
 #include <Access/User.h>
 #include <Access/EnabledRolesInfo.h>
@@ -42,6 +41,7 @@ auto eventTime()
 }
 
 using AuthType = AuthenticationType;
+using Interface = ClientInfo::Interface;
 
 void fillColumnArray(const Strings & data, IColumn & column)
 {
@@ -106,6 +106,22 @@ ColumnsDescription SessionLogElement::getColumnsDescription()
 #undef AUTH_TYPE_NAME_AND_VALUE
     static_assert(static_cast<int>(AuthenticationType::MAX) == 13);
 
+    auto interface_type_column = std::make_shared<DataTypeEnum8>(
+        DataTypeEnum8::Values
+        {
+            {"TCP",                    static_cast<Int8>(Interface::TCP)},
+            {"HTTP",                   static_cast<Int8>(Interface::HTTP)},
+            {"gRPC",                   static_cast<Int8>(Interface::GRPC)},
+            {"MySQL",                  static_cast<Int8>(Interface::MYSQL)},
+            {"PostgreSQL",             static_cast<Int8>(Interface::POSTGRESQL)},
+            {"Local",                  static_cast<Int8>(Interface::LOCAL)},
+            {"TCP_Interserver",        static_cast<Int8>(Interface::TCP_INTERSERVER)},
+            {"Prometheus",             static_cast<Int8>(Interface::PROMETHEUS)},
+            {"Background",             static_cast<Int8>(Interface::BACKGROUND)},
+            {"ArrowFlight",            static_cast<Int8>(Interface::ARROW_FLIGHT)},
+        });
+    static_assert(magic_enum::enum_count<Interface>() == 10, "Please update the array above to match the enum.");
+
     auto lc_string_datatype = std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>());
 
     auto settings_type_column = std::make_shared<DataTypeArray>(
@@ -120,8 +136,6 @@ ColumnsDescription SessionLogElement::getColumnsDescription()
     return ColumnsDescription
     {
         {"hostname", lc_string_datatype, "Hostname of the server executing the query."},
-        {"clickhouse_version", lc_string_datatype, "Version of the ClickHouse server that produced the row."},
-        {"system_processor", lc_string_datatype, "CPU architecture of the ClickHouse server that produced the row."},
         {"type", std::move(event_type), "Login/logout result. Possible values: "
             "LoginFailure — Login error. "
             "LoginSuccess — Successful login. "
@@ -141,7 +155,7 @@ ColumnsDescription SessionLogElement::getColumnsDescription()
 
         {"client_address", DataTypeFactory::instance().get("IPv6"), "The IP address that was used to log in/out."},
         {"client_port", std::make_shared<DataTypeUInt16>(), "The client port that was used to log in/out."},
-        {"interface", getClientInterfaceEnum(), "The interface from which the login was initiated."},
+        {"interface", std::move(interface_type_column), "The interface from which the login was initiated."},
 
         {"client_hostname", std::make_shared<DataTypeString>(), "The hostname of the client machine where the clickhouse-client or another TCP client is run."},
         {"client_name", std::make_shared<DataTypeString>(), "The clickhouse-client or another TCP client name."},
@@ -162,13 +176,6 @@ ColumnsDescription SessionLogElement::getColumnsDescription()
             "Time from which the TLS client certificate is valid. NULL if no certificate was presented."},
         {"certificate_not_after", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeDateTime64>(0, "UTC")),
             "Time after which the TLS client certificate expires. NULL if no certificate was presented."},
-
-        {"tls_sni", lc_string_datatype,
-            "The server name that the client asked for in the Server Name Indication (SNI) extension of the TLS handshake. "
-            "It shows which host name the client used to address the server. Empty if the connection was not secure or the client sent no SNI."},
-        {"http_host", lc_string_datatype,
-            "HTTP header `Host` of the HTTP request that logged in. It shows which host name (and, possibly, port) the client used to address the server. "
-            "Empty if the login was not over HTTP."},
     };
 }
 
@@ -182,8 +189,6 @@ void SessionLogElement::appendToBlock(MutableColumns & columns) const
     size_t i = 0;
 
     columns[i++]->insert(getFQDNOrHostName());
-    columns[i++]->insert(VERSION_STRING);
-    columns[i++]->insert(SYSTEM_PROCESSOR);
     columns[i++]->insert(type);
     columns[i++]->insert(auth_id);
     columns[i++]->insert(session_id);
@@ -243,9 +248,6 @@ void SessionLogElement::appendToBlock(MutableColumns & columns) const
         columns[i++]->insertDefault();
         columns[i++]->insertDefault();
     }
-
-    columns[i++]->insertData(client_info.tls_sni.data(), client_info.tls_sni.length());
-    columns[i++]->insertData(client_info.http_host.data(), client_info.http_host.length());
 }
 
 void SessionLog::addLoginSuccess(const UUID & auth_id,

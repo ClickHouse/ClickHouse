@@ -48,7 +48,6 @@ as_user "CREATE TABLE c (id UInt64, v UInt8 DEFAULT dictIsIn('d', id, toUInt64(1
 as_user "ALTER TABLE t UPDATE s = dictGetString('d', 'value', id) WHERE 1 SETTINGS mutations_sync = 2"
 as_user "SELECT dictHas('d', number) FROM numbers(0)"
 as_user "DESCRIBE (SELECT dictGetString('d', 'value', number) FROM numbers(1))"
-as_user "DESCRIBE (SELECT assignCentroid([1.]::Array(Float32), 'd'))"
 
 # A `Dynamic` argument resolves the function only at execution, and so does a name taken from a column.
 echo "--- no grants, deferred resolution"
@@ -57,7 +56,6 @@ as_user "CREATE TABLE c (id UInt64, v UInt8 DEFAULT dictHas('d', id::Dynamic)) E
 as_user "CREATE TABLE c (id UInt64, v Array(UInt64) DEFAULT dictGetHierarchy('d', id::Dynamic)) ENGINE = MergeTree ORDER BY id"
 as_user "CREATE TABLE c (id UInt64, v Array(UInt64) DEFAULT dictGetChildren('d', id::Dynamic)) ENGINE = MergeTree ORDER BY id"
 as_user "DESCRIBE (SELECT dictGetString(s, 'value', id::Dynamic) FROM t)"
-as_user "DESCRIBE (SELECT assignCentroid([1.]::Array(Float32), s) FROM t)"
 as_user "SELECT * FROM t"
 
 echo "--- dictGet"

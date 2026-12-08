@@ -13,8 +13,6 @@ SELECT dictHas('d', number) FROM numbers(0)
 ACCESS_DENIED
 DESCRIBE (SELECT dictGetString('d', 'value', number) FROM numbers(1))
 ACCESS_DENIED
-DESCRIBE (SELECT assignCentroid([1.]::Array(Float32), 'd'))
-ACCESS_DENIED
 --- no grants, deferred resolution
 CREATE TABLE c (id UInt64, v String DEFAULT dictGetString('d', 'value', id::Dynamic)) ENGINE = MergeTree ORDER BY id
 ACCESS_DENIED
@@ -25,8 +23,6 @@ ACCESS_DENIED
 CREATE TABLE c (id UInt64, v Array(UInt64) DEFAULT dictGetChildren('d', id::Dynamic)) ENGINE = MergeTree ORDER BY id
 ACCESS_DENIED
 DESCRIBE (SELECT dictGetString(s, 'value', id::Dynamic) FROM t)
-ILLEGAL_COLUMN
-DESCRIBE (SELECT assignCentroid([1.]::Array(Float32), s) FROM t)
 ILLEGAL_COLUMN
 SELECT * FROM t
 1	visible
