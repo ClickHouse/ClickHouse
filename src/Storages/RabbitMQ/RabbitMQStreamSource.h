@@ -61,6 +61,10 @@ public:
     Chunk generate() override;
     std::optional<Chunk> tryGenerate() override;
 
+    /// An unbounded stream never ends by itself, so the pipeline must not rely on its end
+    /// (e.g. spill `DISTINCT` to disk and wait for the end of data to emit the rest).
+    bool isUnboundedSource() const override { return stream_settings.subscribe_for_updates; }
+
 private:
     struct Message
     {
