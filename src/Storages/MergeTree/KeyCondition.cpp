@@ -1464,13 +1464,16 @@ static const ActionsDAG::Node & cloneDAGWithInversionPushDown(
         case ActionsDAG::ActionType::COLUMN:
         {
             String name;
-            if (node.column && node.column->getDataType() != TypeIndex::Function)
+            /// A set or a lambda has no value to spell: keep its name. A set is found by its column, not by its name.
+            if (node.column && node.column->getDataType() != TypeIndex::Function && node.column->getDataType() != TypeIndex::Set)
             {
                 /// Re-generate column name for constant.
                 /// DAG from the query (with enabled analyzer) uses suffixes for constants, like 1_UInt8.
                 /// DAG from the PK does not use it. This breaks matching by column name sometimes.
                 /// Ideally, we should not compare names, but DAG subtrees instead.
-                name = ASTLiteral(node.column->getField()).getColumnName();
+                /// The name keeps the type of the constant when the spelling alone does not identify it, the same as
+                /// for the key subexpressions, otherwise e.g. `cityHash64(x, toUInt128(1))` matches the key `cityHash64(x, '1')`.
+                name = getConstantNameForIndexAnalysis(*node.column, node.result_type);
             }
             else
                 name = node.result_name;

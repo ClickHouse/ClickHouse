@@ -5,8 +5,20 @@
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeNothing.h>
+#include <DataTypes/DataTypeTuple.h>
+#include <DataTypes/FieldToDataType.h>
+#include <DataTypes/getLeastSupertype.h>
 
+#include <Common/quoteString.h>
+
+#include <Common/SipHash.h>
+
+#include <Columns/ColumnArray.h>
 #include <Columns/ColumnConst.h>
+#include <Columns/ColumnLowCardinality.h>
+#include <Columns/ColumnNullable.h>
+#include <Columns/ColumnTuple.h>
 #include <Columns/ColumnSet.h>
 
 #include <Functions/indexHint.h>
@@ -28,6 +40,136 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int LOGICAL_ERROR;
+}
+
+/// The type of a literal spelled like the value in `row` of `column` (@sa `FieldToDataType`), or nullptr if no literal is
+/// spelled like it. A literal is `NULL`, a number of the smallest native integer type that holds it (unsigned unless it is
+/// negative), a `Float64` (always spelled with a decimal point), a `String`, or an array or tuple of literals. Other types
+/// are spelled like one of these with another type: `toUInt128(1)` like `'1'`, `toDate('2020-01-01')` like `18262`.
+static DataTypePtr getTypeOfLiteral(const IColumn & column, size_t row, const DataTypePtr & type)
+{
+    WhichDataType which(type);
+
+    if (which.isNullable())
+    {
+        if (column.isNullAt(row))
+            return std::make_shared<DataTypeNullable>(std::make_shared<DataTypeNothing>());
+        return getTypeOfLiteral(
+            assert_cast<const ColumnNullable &>(column).getNestedColumn(), row, assert_cast<const DataTypeNullable &>(*type).getNestedType());
+    }
+
+    /// `true` is spelled `1`.
+    if (isBool(type))
+        return nullptr;
+
+    if (which.isNativeUInt())
+        return FieldToDataType()(column.getUInt(row));
+
+    if (which.isNativeInt())
+    {
+        Int64 value = column.getInt(row);
+        /// A literal without a minus is unsigned.
+        if (value >= 0)
+            return FieldToDataType()(static_cast<UInt64>(value));
+        return FieldToDataType()(value);
+    }
+
+    if (which.isFloat64() || which.isString())
+        return type;
+
+    if (which.isArray())
+    {
+        const auto & column_array = assert_cast<const ColumnArray &>(column);
+        const auto & nested_type = assert_cast<const DataTypeArray &>(*type).getNestedType();
+        const auto & offsets = column_array.getOffsets();
+        size_t offset = offsets[static_cast<ssize_t>(row) - 1];
+        size_t size = offsets[row] - offset;
+
+        DataTypes element_types;
+        element_types.reserve(size);
+        for (size_t i = 0; i < size; ++i)
+        {
+            auto element_type = getTypeOfLiteral(column_array.getData(), offset + i, nested_type);
+            if (!element_type)
+                return nullptr;
+            element_types.push_back(std::move(element_type));
+        }
+
+        auto element_supertype = tryGetLeastSupertype(element_types);
+        if (!element_supertype)
+            return nullptr;
+        return std::make_shared<DataTypeArray>(std::move(element_supertype));
+    }
+
+    if (which.isTuple())
+    {
+        const auto & column_tuple = assert_cast<const ColumnTuple &>(column);
+        const auto & tuple_type = assert_cast<const DataTypeTuple &>(*type);
+        /// A tuple literal has no element names.
+        if (tuple_type.hasExplicitNames())
+            return nullptr;
+
+        const auto & element_types = tuple_type.getElements();
+        DataTypes literal_element_types;
+        literal_element_types.reserve(element_types.size());
+        for (size_t i = 0; i < element_types.size(); ++i)
+        {
+            auto element_type = getTypeOfLiteral(column_tuple.getColumn(i), row, element_types[i]);
+            if (!element_type)
+                return nullptr;
+            literal_element_types.push_back(std::move(element_type));
+        }
+        return std::make_shared<DataTypeTuple>(std::move(literal_element_types));
+    }
+
+    return nullptr;
+}
+
+String getConstantNameForIndexAnalysis(const IColumn & constant_column, const DataTypePtr & constant_type)
+{
+    /// Name a constant by its value, as `RPNBuilderTreeNode::tryGetConstant` reads it: `LowCardinality` is only an
+    /// encoding, and a value that is not NULL is the same with or without `Nullable` (e.g. `t % toNullable(19)`
+    /// matches the index `t % 19`, and the index condition reconciles the `Nullable`).
+    ColumnPtr value = constant_column.getPtr();
+    DataTypePtr type = constant_type;
+    if (const auto * column_const = typeid_cast<const ColumnConst *>(value.get()))
+        value = column_const->getDataColumnPtr();
+    if (const auto * column_low_cardinality = typeid_cast<const ColumnLowCardinality *>(value.get()))
+    {
+        value = column_low_cardinality->convertToFullColumn();
+        type = removeLowCardinality(type);
+    }
+    if (const auto * column_nullable = typeid_cast<const ColumnNullable *>(value.get()); column_nullable && !column_nullable->isNullAt(0))
+    {
+        value = column_nullable->getNestedColumnPtr();
+        type = removeNullable(type);
+    }
+    const IColumn & constant = *value;
+
+    WhichDataType which(type);
+
+    /// `ColumnNothing` cannot spell its value, and all values of `Nothing` are the same.
+    if (which.isNothing())
+        return "_CAST(NULL, 'Nothing')";
+
+    /// Like `ASTLiteral`, name an array or a tuple with more than 100 elements by its hash: spelling it is expensive. A map is
+    /// spelled like an array of tuples, so it is never spelled like a literal, and only the uniqueness of its name matters.
+    static constexpr size_t max_spelled_elements = 100;
+    if ((which.isArray() && assert_cast<const ColumnArray &>(constant).getOffsets()[0] > max_spelled_elements)
+        || (which.isTuple() && assert_cast<const DataTypeTuple &>(*type).getElements().size() > max_spelled_elements)
+        || which.isMap())
+    {
+        SipHash hash;
+        constant.updateHashWithValue(0, hash);
+        auto [high, low] = getSipHash128AsPair(hash);
+        return fmt::format("_CAST(__hash_{}_{}, {})", high, low, quoteString(type->getName()));
+    }
+
+    String spelling = constant.getValueName(0, {});
+    if (auto literal_type = getTypeOfLiteral(constant, 0, type); literal_type && literal_type->equals(*type))
+        return spelling;
+
+    return fmt::format("_CAST({}, {})", spelling, quoteString(type->getName()));
 }
 
 namespace
