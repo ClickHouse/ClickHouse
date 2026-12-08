@@ -940,7 +940,7 @@ private:
 
     void restoreZeroKeys(MutableColumns & columns, const StoredBlock * const * stored_columns)
     {
-        /// Only a zero can differ from the stored value, so the zero rows are taken from the stored rows and the rest from the map.
+        /// Only a zero key can differ from its stored value.
         for (const auto & [output_position, stored_position] : stored_float_keys)
         {
             const IColumn & from_map = *columns[output_position];
