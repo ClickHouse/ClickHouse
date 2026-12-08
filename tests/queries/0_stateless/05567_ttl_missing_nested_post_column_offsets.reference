@@ -1,29 +1,29 @@
-full wide base	0
-full wide projection	0
-0	0	0
-1	0	0
+full wide base	3
+full wide projection	3
+0	2	2
+1	1	1
 full wide stored	0
-full wide source	0
-full compact base	0
-full compact projection	0
-0	0	0
-1	0	0
+full wide source	1
+full compact base	3
+full compact projection	3
+0	2	2
+1	1	1
 full compact stored	0
-partial wide base	1
-partial wide projection	1
-0	0	0
+partial wide base	3
+partial wide projection	3
+0	2	2
 1	1	1
 partial wide stored	0
 partial wide source	1
-partial compact base	1
-partial compact projection	1
-0	0	0
+partial compact base	3
+partial compact projection	3
+0	2	2
 1	1	1
 partial compact stored	0
-recomputed base	0
-recomputed projection	0
-0	0	0
-1	0	0
+recomputed base	3
+recomputed projection	3
+0	2	2
+1	1	1
 recomputed stored	0
 rollup wide base	4
 rollup wide projection	4

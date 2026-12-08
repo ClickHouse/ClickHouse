@@ -3,6 +3,8 @@ SET materialize_ttl_after_modify = 0;
 
 -- The tables stay on horizontal merges, which these TTL rules take. A background TTL merge can drop `n.a`
 -- before `OPTIMIZE`, which then has no TTL left to apply and with randomized settings could merge vertically.
+-- With shared offsets, a column TTL leaves Nested siblings at their reader-filled sizes,
+-- including the missing siblings used by materialized columns and projections.
 
 DROP TABLE IF EXISTS ttl_nested_full_wide;
 CREATE TABLE ttl_nested_full_wide (id UInt64, ts DateTime, n Nested(a UInt64))
