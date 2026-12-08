@@ -208,12 +208,6 @@ static void fillLiteralInfo(DataTypes & nested_types, LiteralInfo & info)
         {
             field_type = Field::Types::Map;
         }
-        else if (type_info.isUInt8())
-        {
-            /// Could be Bool - treat as UInt64 for templating
-            nested_type = std::make_shared<DataTypeUInt64>();
-            field_type = Field::Types::UInt64;
-        }
         else
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected literal type inside Array: {}. It's a bug",
                             nested_type->getName());
