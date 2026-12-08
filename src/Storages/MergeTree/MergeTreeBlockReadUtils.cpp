@@ -154,7 +154,9 @@ bool injectRequiredColumnsRecursively(
         {
             /// Filled by the reader from the marker, which is not a physical column; a subcolumn the marker type lacks is extracted from
             /// the converted parent. A wide-part `Nested` leaf ignores the marker, so the inputs of its current default are still read.
-            if (isSubcolumnMissingFromMarkerType(data_part_info_for_reader, column_name_in_part, column_in_storage->getSubcolumnName()))
+            /// A subcolumn with no frozen type is evaluated from the DEFAULT, see `tryGetFrozenColumnType`.
+            if (isSubcolumnMissingFromMarkerType(data_part_info_for_reader, column_name_in_part, column_in_storage->getSubcolumnName())
+                && tryGetFrozenColumnType(data_part_info_for_reader, storage_snapshot, *column_in_storage, column_name_in_part))
                 add_column(column_in_storage->getNameInStorage());
             else
                 add_column(column_name);

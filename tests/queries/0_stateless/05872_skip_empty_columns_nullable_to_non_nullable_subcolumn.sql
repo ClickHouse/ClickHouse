@@ -9,6 +9,8 @@ DROP TABLE IF EXISTS t_wide;
 DROP TABLE IF EXISTS t_lc;
 DROP TABLE IF EXISTS t_default_reads_column;
 DROP TABLE IF EXISTS t_default_reads_omitted;
+DROP TABLE IF EXISTS t_default_reads_subcolumn;
+DROP TABLE IF EXISTS t_new_element;
 DROP TABLE IF EXISTS t_remove_default;
 DROP TABLE IF EXISTS t_mutation;
 DROP TABLE IF EXISTS t_patch_v2;
@@ -110,6 +112,36 @@ SELECT c0, y, x.a, x.b, z FROM t_default_reads_omitted ORDER BY c0;
 SELECT c0 FROM t_default_reads_omitted WHERE x.a = 7 ORDER BY c0;
 SELECT c0 FROM t_default_reads_omitted WHERE z = 7 ORDER BY c0;
 
+-- A DEFAULT that reads such a subcolumn of another omitted column, whether that subcolumn is selected or not.
+
+CREATE TABLE t_default_reads_subcolumn (c0 UInt64, y Nullable(Tuple(a UInt64, b UInt64))) ENGINE = MergeTree ORDER BY c0
+SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, skip_empty_columns_on_insert = 1, serialization_info_version = 'with_missing_columns',
+    enable_block_number_column = 0, enable_block_offset_column = 0;
+SYSTEM STOP MERGES t_default_reads_subcolumn;
+INSERT INTO t_default_reads_subcolumn VALUES (1, NULL), (2, NULL);
+ALTER TABLE t_default_reads_subcolumn MODIFY COLUMN y Tuple(a UInt64, b UInt64) DEFAULT tuple(5, 6)
+SETTINGS mutations_sync = 0, alter_sync = 0;
+ALTER TABLE t_default_reads_subcolumn ADD COLUMN z UInt64 DEFAULT y.a + 1;
+
+SELECT 'default reads a subcolumn';
+SELECT c0, z FROM t_default_reads_subcolumn ORDER BY c0;
+SELECT c0, y.a, z FROM t_default_reads_subcolumn ORDER BY c0;
+SELECT c0 FROM t_default_reads_subcolumn WHERE z = 6 ORDER BY c0;
+
+-- A subcolumn the write-time type lacks, with a DEFAULT that reads another column.
+
+CREATE TABLE t_new_element (c0 UInt64, x Nullable(Tuple(a UInt64))) ENGINE = MergeTree ORDER BY c0
+SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, skip_empty_columns_on_insert = 1, serialization_info_version = 'with_missing_columns',
+    enable_block_number_column = 0, enable_block_offset_column = 0;
+SYSTEM STOP MERGES t_new_element;
+INSERT INTO t_new_element VALUES (1, NULL), (2, NULL);
+ALTER TABLE t_new_element MODIFY COLUMN x Tuple(a UInt64, b UInt64) DEFAULT tuple(c0 + 6, c0 + 7)
+SETTINGS mutations_sync = 0, alter_sync = 0;
+
+SELECT 'new element';
+SELECT x.a, x.b FROM t_new_element ORDER BY x.a;
+SELECT c0, x.b FROM t_new_element ORDER BY c0;
+
 -- Without a DEFAULT the rows read as the type default.
 
 CREATE TABLE t_remove_default (c0 UInt64, x Nullable(Tuple(a UInt64, b UInt64))) ENGINE = MergeTree ORDER BY c0
@@ -173,6 +205,8 @@ DROP TABLE t_wide;
 DROP TABLE t_lc;
 DROP TABLE t_default_reads_column;
 DROP TABLE t_default_reads_omitted;
+DROP TABLE t_default_reads_subcolumn;
+DROP TABLE t_new_element;
 DROP TABLE t_remove_default;
 DROP TABLE t_mutation;
 DROP TABLE t_patch_v2;
