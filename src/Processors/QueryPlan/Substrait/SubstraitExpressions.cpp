@@ -6,6 +6,7 @@
 #include <Columns/ColumnConst.h>
 #include <Core/AccurateComparison.h>
 #include <Core/Block.h>
+#include <Core/DecimalFunctions.h>
 #include <Core/Field.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
@@ -466,6 +467,10 @@ encodeLiteral(const Field & field, const DataTypePtr & ch_type, SubstraitType ty
                 default:
                     throw Exception(ErrorCodes::LOGICAL_ERROR, "Constant of decimal type {} holds a non-decimal field", ch_type->getName());
             }
+            /// ClickHouse arithmetic can leave more digits in a value than its type declares.
+            const Int128 limit = DecimalUtils::scaleMultiplier<Int128>(static_cast<UInt32>(out.type.getDecimalPrecision()));
+            if (unscaled <= -limit || unscaled >= limit)
+                return blocked(fmt::format("constant of type {} holds more digits than the type declares", ch_type->getName()));
             auto * decimal = out.literal.mutable_decimal();
             /// Protobuf has no 128-bit integer, so Literal.Decimal stores the unscaled value in the byte layout of Int128.
             String bytes(sizeof(Int128), '\0');
