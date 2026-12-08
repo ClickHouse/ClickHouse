@@ -7149,12 +7149,18 @@ bool StorageReplicatedMergeTree::executeMetadataAlter(const StorageReplicatedMer
 /// If the block number can be the one of a lightweight update, tells what the operation is. An operation that does not
 /// tell its kind can be anything: a replica with an older version does not write the kind, neither do the operations
 /// on partitions like `DROP PARTITION` and `REPLACE PARTITION`. See also `haveCommittingOps`.
-static std::optional<String> describeIfCanBeLightweightUpdate(const CommittingBlock & block)
+///
+/// `getCommittingBlocks` reports a block number as `Op::Unknown` also if its node is removed between the listing of the
+/// block numbers and the reading of their data, for example, when a mutation that is being created in the meantime gets
+/// and releases its block numbers. Such an operation has already finished, so the node is checked again.
+static std::optional<String> describeIfCanBeLightweightUpdate(
+    const CommittingBlock & block, const zkutil::ZooKeeperPtr & zookeeper, const String & zookeeper_path, const String & partition_id)
 {
     if (block.op == CommittingBlock::Op::Update)
         return "a lightweight update";
 
-    if (block.op == CommittingBlock::Op::Unknown)
+    if (block.op == CommittingBlock::Op::Unknown
+        && zookeeper->exists(zkutil::joinZooKeeperPath(zookeeper_path, "block_numbers", partition_id, fmt::format("block-{:010}", block.number))))
         return "an operation that does not tell its kind, which can be a lightweight update of a replica with an older version,";
 
     return {};
@@ -7647,7 +7653,7 @@ void StorageReplicatedMergeTree::alter(
                         if (block.number >= static_cast<Int64>(barrier_it->second))
                             break;
 
-                        if (const auto operation = describeIfCanBeLightweightUpdate(block))
+                        if (const auto operation = describeIfCanBeLightweightUpdate(block, zookeeper, zookeeper_path, partition_id))
                             throw Exception(ErrorCodes::CANNOT_ASSIGN_ALTER,
                                 "Cannot execute command \"MODIFY ORDER BY or MODIFY PRIMARY KEY\" because {} is in progress. "
                                 "Try again later", *operation);
@@ -9880,9 +9886,9 @@ std::optional<String> StorageReplicatedMergeTree::getLightweightUpdateInProgress
     std::optional<PartitionIdsHint> partition_ids_hint;
     const auto committing_blocks = getCommittingBlocks(zookeeper, zookeeper_path, partition_ids_hint, /*with_data=*/ true);
 
-    for (const auto & [_, blocks] : committing_blocks)
+    for (const auto & [partition_id, blocks] : committing_blocks)
         for (const auto & block : blocks)
-            if (auto operation = describeIfCanBeLightweightUpdate(block))
+            if (auto operation = describeIfCanBeLightweightUpdate(block, zookeeper, zookeeper_path, partition_id))
                 return operation;
 
     return {};
