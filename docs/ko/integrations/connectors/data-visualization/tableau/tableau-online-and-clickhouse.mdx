@@ -61,6 +61,16 @@ ClickHouse 설정 과정에서 확인한 연결 정보를 입력합니다.
 
 Tableau Online은 데이터베이스를 분석하여 사용 가능한 테이블 목록을 표시합니다. 원하는 테이블을 오른쪽 캔버스로 끌어다 놓습니다. 또한 &quot;Update Now&quot;를 클릭해 데이터를 미리 보고, 자동으로 인식된 필드 타입이나 이름을 세부 조정할 수도 있습니다.
 
+<Note>
+  Tableau는 사용 가능한 테이블을 탐색할 때 `INFORMATION_SCHEMA`를 사용합니다. ClickHouse에서 `information_schema`와 `INFORMATION_SCHEMA`는 별도의 데이터베이스입니다. 최소 권한(least-privilege) MySQL 사용자에게는 해당 사용자가 쿼리해야 하는 테이블 외에도 두 데이터베이스와 `system.parts`에 대한 `SELECT` 권한을 부여하십시오.
+
+  ```sql
+  GRANT SELECT ON information_schema.* TO mysql4<subdomain>_tableau;
+  GRANT SELECT ON INFORMATION_SCHEMA.* TO mysql4<subdomain>_tableau;
+  GRANT SELECT ON system.parts TO mysql4<subdomain>_tableau;
+  ```
+</Note>
+
 <div className="ch-image-md">
   <Frame>
     ![왼쪽에 데이터베이스 테이블이, 오른쪽에 드래그 앤 드롭 기능이 있는 캔버스가 표시된 Tableau Online 데이터 소스 페이지](/images/integrations/data-visualization/tableau_online_04.webp)
