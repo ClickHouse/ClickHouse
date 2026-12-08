@@ -658,7 +658,9 @@ DataTypePtr widenIntegerElements(const DataTypePtr & type, WideIntegerCarrier ca
 ///
 /// A `Variant` member target is converted to one of its alternatives, and a `Date` / `Date32` alternative would
 /// truncate the value even under `strict`. Unless the source type is an alternative itself (then the value is kept
-/// as is), such a member is not representable if any alternative is a `Date` / `Date32` it cannot be equal to.
+/// as is), such a member is not representable if an alternative is a `Date` / `Date32` it cannot be equal to and
+/// no `DateTime` / `DateTime64` alternative holds it exactly. A strict conversion to the `Variant` prefers such an
+/// alternative (`DateTime64(3)` in `Variant(Date, DateTime64(3))`) over the truncating one, see `convertFieldToTypeImpl`.
 bool isDateTimeElementWithTimeOfDay(const Field & src, const IDataType & to_type, const IDataType * from_type_hint)
 {
     const IDataType * hint = unwrapTypeHint(from_type_hint);
@@ -670,10 +672,23 @@ bool isDateTimeElementWithTimeOfDay(const Field & src, const IDataType & to_type
             || type_variant->tryGetVariantDiscriminator(hint->getName())
             || (from_type_hint && type_variant->tryGetVariantDiscriminator(from_type_hint->getName())))
             return false;
+
+        bool has_truncating_alternative = false;
         for (const auto & variant : type_variant->getVariants())
             if (isDateTimeElementWithTimeOfDay(src, *variant, hint))
-                return true;
-        return false;
+                has_truncating_alternative = true;
+        if (!has_truncating_alternative)
+            return false;
+
+        for (const auto & variant : type_variant->getVariants())
+        {
+            if (!isDateTimeOrDateTime64(variant))
+                continue;
+            Field res = tryConvertFieldToType(src, *variant, from_type_hint, {}, /*strict=*/true);
+            if (!res.isNull() && variant->createColumn()->tryInsert(res))
+                return false;
+        }
+        return true;
     }
 
     const WhichDataType which_to(to_unwrapped);
@@ -1653,6 +1668,22 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
                 return res;
             return {};
         };
+
+        /// A strict conversion (the `IN` operator) of a `DateTime` / `DateTime64` with a time of day that a `Date` /
+        /// `Date32` alternative would truncate first tries the `DateTime` / `DateTime64` alternatives, so that one which
+        /// holds it exactly (`DateTime64(3)` in `Variant(Date, DateTime64(3))`) is chosen and the set agrees with `=`.
+        if (strict && std::ranges::any_of(type_variant->getVariants(),
+                [&](const DataTypePtr & variant) { return isDateTimeElementWithTimeOfDay(src, *variant, from_type_hint); }))
+        {
+            for (const auto & variant : type_variant->getVariants())
+            {
+                if (!isDateTimeOrDateTime64(variant))
+                    continue;
+                auto res = convert_to_alternative(*variant, /*strict_pass=*/true);
+                if (!res.isNull())
+                    return res;
+            }
+        }
 
         for (const auto & variant : type_variant->getVariants())
         {
