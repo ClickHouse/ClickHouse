@@ -469,6 +469,37 @@ static IQueryPlanStep * findReadingStep(QueryPlan::Node & node, StepStack & back
     return nullptr;
 }
 
+/// The split needs the chain merged, as the first pass merges it: the lazy half of a step reads the main branch above all
+/// the steps, whose main halves may have consumed its inputs. Returns a merged copy, so the plan is unchanged if not split.
+static QueryPlan::Node * mergedChainCopy(QueryPlan::Node & chain_top, QueryPlan::Nodes & copies, const Optimization::ExtraSettings & extra_settings)
+{
+    bool has_expression_below = false;
+    for (const auto * node = &chain_top; !node->children.empty(); node = node->children.front())
+        has_expression_below = has_expression_below || typeid_cast<const ExpressionStep *>(node->children.front()->step.get());
+
+    if (!has_expression_below)
+        return &chain_top;
+
+    QueryPlan::Node * top = nullptr;
+    QueryPlan::Node * parent = nullptr;
+    for (const auto * node = &chain_top; !node->children.empty(); node = node->children.front())
+    {
+        auto & copy = copies.emplace_back(QueryPlan::Node{.step = node->step->clone(), .children = node->children});
+        if (parent)
+            parent->children = {&copy};
+        else
+            top = &copy;
+        parent = &copy;
+    }
+
+    for (auto * node = top; !node->children.empty(); node = node->children.front())
+        while (tryMergeExpressions(node, copies, extra_settings))
+        {
+        }
+
+    return top;
+}
+
 /// A computed node can carry the same name as one of the DAG's inputs, e.g. a storage-level
 static bool allExpressionsSuitableForLazyMaterialization(const QueryPlan::Node * node)
 {
@@ -495,7 +526,7 @@ static bool allExpressionsSuitableForLazyMaterialization(const QueryPlan::Node *
     return true;
 }
 
-bool optimizeLazyMaterialization2(QueryPlan::Node & root, QueryPlan & query_plan, QueryPlan::Nodes & nodes, const QueryPlanOptimizationSettings & settings, size_t max_limit_for_lazy_materialization)
+bool optimizeLazyMaterialization2(QueryPlan::Node & root, QueryPlan & query_plan, QueryPlan::Nodes & nodes, const QueryPlanOptimizationSettings & settings, const Optimization::ExtraSettings & extra_settings, size_t max_limit_for_lazy_materialization)
 {
     if (root.children.size() != 1)
         return false;
@@ -562,6 +593,9 @@ bool optimizeLazyMaterialization2(QueryPlan::Node & root, QueryPlan & query_plan
 
     if (memory_reading_step && !memory_reading_step->canUseLazyMaterialization())
         return false;
+
+    QueryPlan::Nodes chain_copies;
+    chain_top_node = mergedChainCopy(*chain_top_node, chain_copies, extra_settings);
 
     if (!allExpressionsSuitableForLazyMaterialization(chain_top_node))
         return false;
