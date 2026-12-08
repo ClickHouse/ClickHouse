@@ -144,6 +144,7 @@ struct RequestCounters
     std::atomic<size_t> root_listing{0};
     /// Load-table requests for `namespace.snapshots_table`, by their `snapshots` query parameter.
     std::atomic<size_t> load_table_refs{0};
+    std::atomic<size_t> load_table_all{0};
     std::atomic<size_t> load_table_without_snapshots_param{0};
     /// Bodies of the commit requests for `namespace.commit_table`, in arrival order.
     std::mutex commit_bodies_mutex;
@@ -463,6 +464,8 @@ public:
                     ++counters->load_table_without_snapshots_param;
                 else if (snapshots_param->second == "refs")
                     ++counters->load_table_refs;
+                else if (snapshots_param->second == "all")
+                    ++counters->load_table_all;
             }
             writeJSON(
                 response,
@@ -667,7 +670,8 @@ bool loadTableRequestsReferencedSnapshots(CatalogShape shape, DB::DatabaseDataLa
 
     auto metadata = TableMetadata().withLocation();
     EXPECT_TRUE(catalog->tryGetTableMetadata("namespace", "snapshots_table", metadata));
-    EXPECT_EQ(counters.load_table_refs.load() + counters.load_table_without_snapshots_param.load(), 1u);
+    EXPECT_EQ(counters.load_table_refs.load() + counters.load_table_all.load(), 1u);
+    EXPECT_EQ(counters.load_table_without_snapshots_param.load(), 0u);
     return counters.load_table_refs.load() == 1;
 }
 
@@ -923,7 +927,7 @@ TEST(RestCatalog, TryGetTableMetadataAuthErrorPropagates)
     EXPECT_THROW(catalog.existsTable("namespace", "expired_token_table"), DB::HTTPException);
 }
 
-TEST(RestCatalog, LoadTableSendsNoSnapshotsParameterByDefault)
+TEST(RestCatalog, LoadTableRequestsAllSnapshotsByDefault)
 {
     RequestCounters counters;
     RestCatalogTestServer server(CatalogShape::TopLevelTable, /* token_expires_in_seconds */ DEFAULT_TOKEN_EXPIRES_IN_SECONDS, &counters);
@@ -934,8 +938,26 @@ TEST(RestCatalog, LoadTableSendsNoSnapshotsParameterByDefault)
     auto metadata = TableMetadata().withLocation();
     EXPECT_TRUE(catalog->tryGetTableMetadata("namespace", "snapshots_table", metadata));
     EXPECT_EQ(metadata.getLocation(), "s3://bucket/snapshots_table");
-    EXPECT_EQ(counters.load_table_without_snapshots_param.load(), 1u);
+    EXPECT_EQ(counters.load_table_all.load(), 1u);
+    EXPECT_EQ(counters.load_table_without_snapshots_param.load(), 0u);
     EXPECT_EQ(counters.load_table_refs.load(), 0u);
+
+    /// The table metadata of the response is kept only when asked for.
+    auto with_table_metadata = TableMetadata().withLocation().withDataLakeSpecificProperties().withIcebergTableMetadata();
+    EXPECT_TRUE(catalog->tryGetTableMetadata("namespace", "snapshots_table", with_table_metadata));
+    const auto properties = with_table_metadata.getDataLakeSpecificProperties();
+    ASSERT_TRUE(properties.has_value());
+    ASSERT_TRUE(properties->iceberg_table_metadata);
+    EXPECT_EQ(properties->iceberg_table_metadata->getValue<std::string>("table-uuid"), "22222222-3333-4444-5555-666666666666");
+    EXPECT_GT(properties->iceberg_table_metadata_size, 0u);
+
+    auto without_table_metadata = TableMetadata().withLocation().withDataLakeSpecificProperties();
+    EXPECT_TRUE(catalog->tryGetTableMetadata("namespace", "snapshots_table", without_table_metadata));
+    const auto properties_without_table_metadata = without_table_metadata.getDataLakeSpecificProperties();
+    ASSERT_TRUE(properties_without_table_metadata.has_value());
+    EXPECT_EQ(properties_without_table_metadata->iceberg_metadata_file_location, "s3://bucket/snapshots_table/metadata/v1.metadata.json");
+    EXPECT_FALSE(properties_without_table_metadata->iceberg_table_metadata);
+    EXPECT_EQ(counters.load_table_all.load(), 3u);
 }
 
 TEST(RestCatalog, LoadTableRequestsReferencedSnapshotsWhenConfigured)
@@ -946,12 +968,14 @@ TEST(RestCatalog, LoadTableRequestsReferencedSnapshotsWhenConfigured)
     context->makeQueryContext();
     auto catalog = makeRestCatalog(server, context, DB::DatabaseDataLakeSnapshotLoadingMode::REFS);
 
-    auto metadata = TableMetadata().withLocation().withDataLakeSpecificProperties();
+    /// A `refs` response may lack snapshots, so its table metadata is not kept even when asked for.
+    auto metadata = TableMetadata().withLocation().withDataLakeSpecificProperties().withIcebergTableMetadata();
     EXPECT_TRUE(catalog->tryGetTableMetadata("namespace", "snapshots_table", metadata));
     EXPECT_EQ(metadata.getLocation(), "s3://bucket/snapshots_table");
     const auto properties = metadata.getDataLakeSpecificProperties();
     ASSERT_TRUE(properties.has_value());
     EXPECT_EQ(properties->iceberg_metadata_file_location, "s3://bucket/snapshots_table/metadata/v1.metadata.json");
+    EXPECT_FALSE(properties->iceberg_table_metadata);
     EXPECT_EQ(counters.load_table_refs.load(), 1u);
 
     /// The vended-credentials refresh loads the table too. The response has no `config`, so it yields no credentials.

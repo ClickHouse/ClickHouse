@@ -1483,7 +1483,8 @@ Poco::URI::QueryParameters RestCatalog::getLoadTableParams(const Config & config
 
     if (mode == "refs")
         return {{"snapshots", "refs"}};
-    return {};
+    /// Explicit, as in Iceberg Java: the `metadata` of the response may replace the metadata file, so it must hold all snapshots.
+    return {{"snapshots", "all"}};
 }
 
 bool RestCatalog::hasFlatNamespaces() const
@@ -1885,7 +1886,8 @@ bool RestCatalog::getTableMetadataImpl(
 
     const auto state_snapshot = state.get();
     const std::string endpoint = std::filesystem::path(NAMESPACES_ENDPOINT) / encodeNamespaceForURI(namespace_name) / "tables" / table_name;
-    auto buf = createReadBuffer(*state_snapshot, state_snapshot->config.prefix / endpoint, getLoadTableParams(state_snapshot->config), headers, /* auth_headers */ std::nullopt);
+    const auto load_table_params = getLoadTableParams(state_snapshot->config);
+    auto buf = createReadBuffer(*state_snapshot, state_snapshot->config.prefix / endpoint, load_table_params, headers, /* auth_headers */ std::nullopt);
 
     if (buf->eof())
     {
@@ -1953,7 +1955,14 @@ bool RestCatalog::getTableMetadataImpl(
         if (object->has("metadata-location") && !object->get("metadata-location").isEmpty())
         {
             auto metadata_location = object->get("metadata-location").extract<String>();
-            result.setDataLakeSpecificProperties(DataLakeSpecificProperties{ .iceberg_metadata_file_location = metadata_location });
+            DataLakeSpecificProperties properties{ .iceberg_metadata_file_location = metadata_location };
+            /// With `snapshots=all`, `metadata` is the content of the metadata file at `metadata-location`.
+            if (result.requiresIcebergTableMetadata() && load_table_params == Poco::URI::QueryParameters{{"snapshots", "all"}})
+            {
+                properties.iceberg_table_metadata = metadata_object;
+                properties.iceberg_table_metadata_size = json_str.size();
+            }
+            result.setDataLakeSpecificProperties(std::move(properties));
         }
     }
 

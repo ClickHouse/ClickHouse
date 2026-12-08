@@ -1425,7 +1425,7 @@ bool DatabaseDataLake::isTableExist(const String & name, ContextPtr /* context_ 
 
 StoragePtr DatabaseDataLake::tryGetTable(const String & name, ContextPtr context_)  const
 {
-    return tryGetTableImpl(name, context_, false, false);
+    return tryGetTableImpl(name, context_, false, false, /* use_stateful_tables */ true, /* use_catalog_table_metadata */ true);
 }
 
 void DatabaseDataLake::evictStatefulTable(const String & name) const
@@ -1454,7 +1454,8 @@ void DatabaseDataLake::finishStatefulTablesShutdown(size_t count) const
 }
 
 StoragePtr DatabaseDataLake::tryGetTableImpl(
-    const String & name, ContextPtr context_, bool lightweight, bool ignore_if_not_iceberg, bool use_stateful_tables) const
+    const String & name, ContextPtr context_, bool lightweight, bool ignore_if_not_iceberg, bool use_stateful_tables,
+    bool use_catalog_table_metadata) const
 {
     auto parsed = DataLake::tryParseTableName(name);
     if (!parsed)
@@ -1469,6 +1470,8 @@ StoragePtr DatabaseDataLake::tryGetTableImpl(
     auto table_metadata = DataLake::TableMetadata().withSchema().withLocation().withDataLakeSpecificProperties();
     if (settings[DatabaseDataLakeSetting::force_add_bucket])
         table_metadata.withForceAddBucket();
+    if (use_catalog_table_metadata && !lightweight)
+        table_metadata.withIcebergTableMetadata();
 
     /// This is added to test that lightweight queries like 'SHOW TABLES' dont end up fetching the table
     fiu_do_on(FailPoints::lightweight_show_tables,
@@ -1522,6 +1525,7 @@ StoragePtr DatabaseDataLake::tryGetTableImpl(
     storage_settings->loadFromSettingsChanges(settings.allChanged());
 
     String explicit_metadata_location;
+    StorageObjectStorageConfiguration::CatalogTableMetadata catalog_table_metadata;
     if (auto table_specific_properties = table_metadata.getDataLakeSpecificProperties();
         table_specific_properties.has_value())
     {
@@ -1533,6 +1537,16 @@ StoragePtr DatabaseDataLake::tryGetTableImpl(
 
         (*storage_settings)[DB::DataLakeStorageSetting::iceberg_metadata_file_path] = metadata_location;
         explicit_metadata_location = metadata_location;
+
+        /// Only the configuration below keeps the parsed table metadata: callbacks of the storage may copy `table_metadata`.
+        if (table_specific_properties->iceberg_table_metadata && !metadata_location.empty())
+        {
+            catalog_table_metadata = {
+                .metadata_file_path = metadata_location,
+                .metadata = std::exchange(table_specific_properties->iceberg_table_metadata, {}),
+                .size = table_specific_properties->iceberg_table_metadata_size};
+            table_metadata.setDataLakeSpecificProperties(std::move(table_specific_properties));
+        }
     }
 
     const auto catalog_uuid = table_metadata.getTableUUID();
@@ -1588,6 +1602,10 @@ StoragePtr DatabaseDataLake::tryGetTableImpl(
     }
 
     const auto configuration = getConfiguration(storage_type, storage_settings, catalog->getTableFormat(table_metadata));
+
+    /// A stateful table outlives this metadata, so it reads the metadata file as before.
+    if (!want_stateful && catalog_table_metadata.metadata)
+        configuration->setCatalogTableMetadata(std::move(catalog_table_metadata));
 
 #if USE_AWS_S3 && USE_GOOGLE_CLOUD
     /// The native GCS configuration is only selected for a `disk` (see `getConfiguration`). It takes the
@@ -1747,7 +1765,7 @@ StoragePtr DatabaseDataLake::tryGetTableImpl(
         }
         /// Our storage was not started in both of these cases, so it needs no shutdown.
         if (settings_changed)
-            return tryGetTableImpl(name, context_, lightweight, ignore_if_not_iceberg, use_stateful_tables);
+            return tryGetTableImpl(name, context_, lightweight, ignore_if_not_iceberg, use_stateful_tables, use_catalog_table_metadata);
         if (cached_storage)
         {
             /// Lost a race to another query; keep the already-cached storage and drop ours.
@@ -2656,7 +2674,7 @@ The following settings are supported:
 | `dlf_access_key_id`     | Access key ID for DLF access                                                            |
 | `dlf_access_key_secret` | Access key Secret for DLF access                                                        |
 | `force_add_bucket`      | When constructing object-storage URLs from the catalog-provided table location and `storage_endpoint`, prepend the bucket/container name even if the endpoint already contains it. Default: `false`. Set to `true` for catalogs that hand back paths without the bucket and require it to be added at the URL-construction step (Polaris-style paths). |
-| `snapshot_loading_mode` | For Iceberg REST based catalogs: the `snapshots` query parameter of the load-table request. `all` loads every snapshot of the table, `refs` loads only the snapshots referenced by branches and tags. `auto` (the default) uses the `snapshot-loading-mode` that the catalog advertises in its configuration, or `all` if it advertises none. A `snapshot-loading-mode` in the catalog's `overrides` is used even when the setting is set. ClickHouse reads snapshots from the table's metadata file, so `refs` only makes the catalog response smaller, which matters for tables with a long snapshot history. Requires catalog support: some catalogs reject `refs` for tables with statistics files, or omit `metadata-location` from the response. |
+| `snapshot_loading_mode` | For Iceberg REST based catalogs: the `snapshots` query parameter of the load-table request. `all` loads every snapshot of the table, `refs` loads only the snapshots referenced by branches and tags. `auto` (the default) uses the `snapshot-loading-mode` that the catalog advertises in its configuration, or `all` if it advertises none. A `snapshot-loading-mode` in the catalog's `overrides` is used even when the setting is set. Since version 26.12, with `all`, a query on a table uses the table metadata of this response instead of reading the table's metadata file again. With `refs`, ClickHouse reads the snapshots from the table's metadata file, so `refs` only makes the catalog response smaller, which matters for tables with a long snapshot history. Requires catalog support: some catalogs reject `refs` for tables with statistics files, or omit `metadata-location` from the response. |
 
 ## Table settings {#table-settings}
 

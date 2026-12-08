@@ -63,6 +63,9 @@ enum class DataLakeTableFormat : uint8_t
 struct DataLakeSpecificProperties
 {
     std::string iceberg_metadata_file_location;
+    /// The parsed content of `iceberg_metadata_file_location` and the size of its JSON (see `withIcebergTableMetadata`).
+    Poco::JSON::Object::Ptr iceberg_table_metadata{};
+    size_t iceberg_table_metadata_size = 0;
 };
 
 /// A class representing table metadata,
@@ -77,6 +80,8 @@ public:
     TableMetadata & withStorageCredentials() { with_storage_credentials = true; return *this; }
     TableMetadata & withDataLakeSpecificProperties() { with_datalake_specific_metadata = true; return *this; }
     TableMetadata & withForceAddBucket() { force_add_bucket = true; return *this; }
+    /// Keep the table metadata of the catalog response, if it holds all snapshots.
+    TableMetadata & withIcebergTableMetadata() { with_iceberg_table_metadata = true; return *this; }
 
     [[nodiscard]] bool hasLocation() const;
     [[nodiscard]] bool hasSchema() const;
@@ -109,6 +114,7 @@ public:
     [[nodiscard]] bool requiresSchema() const { return with_schema; }
     [[nodiscard]] bool requiresCredentials() const { return with_storage_credentials; }
     [[nodiscard]] bool requiresDataLakeSpecificProperties() const { return with_datalake_specific_metadata; }
+    [[nodiscard]] bool requiresIcebergTableMetadata() const { return with_iceberg_table_metadata; }
 
     [[nodiscard]] StorageType getStorageType() const;
     [[nodiscard]] bool isS3Location() const;
@@ -164,6 +170,7 @@ private:
     bool with_schema = false;
     bool with_storage_credentials = false;
     bool with_datalake_specific_metadata = false;
+    bool with_iceberg_table_metadata = false;
 
     [[nodiscard]] std::string constructLocation(const std::string & endpoint_, DB::S3UriStyle uri_style) const;
 };

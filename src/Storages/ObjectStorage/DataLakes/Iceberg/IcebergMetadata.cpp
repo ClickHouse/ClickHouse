@@ -269,9 +269,26 @@ std::pair<Iceberg::PersistentTableComponents, Iceberg::MetadataFileWithInfo> Ice
         = getLatestOrExplicitMetadataFileAndVersion(object_storage, configuration->getPathForRead().path, *configuration->getDataLakeSettings(), cache_ptr, context_, log.get(), std::nullopt, CompressionMethod::None, /* force_fetch_latest_metadata */ false);
     const auto & [metadata_version, metadata_file_path, compression_method, _] = latest_metadata;
     LOG_DEBUG(log, "Latest metadata file path is {}, version {}", metadata_file_path, metadata_version);
-    auto metadata_json_str = readMetadataJSONString(metadata_file_path, object_storage, cache_ptr != nullptr, context_, log, compression_method);
-    auto metadata_object = parseMetadataJSONString(metadata_json_str, metadata_file_path);
-    validateTableMetadata(*metadata_object, metadata_file_path);
+
+    Poco::JSON::Object::Ptr metadata_object;
+    size_t metadata_json_size = 0;
+    /// The catalog response may already hold the content of this metadata file.
+    const auto lookup_settings = configuration->getDataLakeSettings();
+    const auto & explicit_metadata_path = (*lookup_settings)[DataLakeStorageSetting::iceberg_metadata_file_path];
+    if (auto catalog_metadata = configuration->takeCatalogTableMetadata(explicit_metadata_path.changed ? explicit_metadata_path.value : String{}))
+    {
+        validateTableMetadata(
+            *catalog_metadata->metadata, fmt::format("{} (table metadata of the catalog response)", metadata_file_path));
+        metadata_object = catalog_metadata->metadata;
+        metadata_json_size = catalog_metadata->size;
+    }
+    else
+    {
+        auto metadata_json_str = readMetadataJSONString(metadata_file_path, object_storage, cache_ptr != nullptr, context_, log, compression_method);
+        metadata_object = parseMetadataJSONString(metadata_json_str, metadata_file_path);
+        validateTableMetadata(*metadata_object, metadata_file_path);
+        metadata_json_size = metadata_json_str.size();
+    }
     Int32 format_version = metadata_object->getValue<Int32>(f_format_version);
     String table_location = metadata_object->getValue<String>(f_location);
     std::optional<String> table_uuid = std::nullopt;
@@ -282,7 +299,7 @@ std::pair<Iceberg::PersistentTableComponents, Iceberg::MetadataFileWithInfo> Ice
             IcebergMetadataFilesCache::getKey(*table_uuid, metadata_file_path),
             [&]()
             {
-                auto cell = std::make_shared<IcebergMetadataFilesCacheCell>(metadata_object, metadata_json_str.size());
+                auto cell = std::make_shared<IcebergMetadataFilesCacheCell>(metadata_object, metadata_json_size);
                 /// The checks of getMetadataJSONObject; validateTableMetadata ran above.
                 std::call_once(cell->table_metadata_validated, [&] { IcebergSchemaProcessor::checkTableSchemas(*metadata_object); });
                 return cell;

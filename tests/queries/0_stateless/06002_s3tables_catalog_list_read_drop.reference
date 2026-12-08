@@ -1,5 +1,6 @@
 -- listed tables
 ns1.t_iam
+ns1.t_partial
 ns1.t_vended
 ns2.t_drop
 ns2.t_gone
@@ -18,6 +19,11 @@ ENGINE = Iceberg('https://s3.us-east-1.amazonaws.com/t-iam--table-s3/')
 -- read
 0
 0
+ICEBERG_SPECIFICATION_VIOLATION
+storage requests: 0
+-- read with snapshot_loading_mode = 'refs', which reads the metadata file
+0
+0
 storage request: /t-iam--table-s3/metadata/v1.metadata.json, access key catalog_key, session token none
 storage request: /t-vended--table-s3/metadata/v1.metadata.json, access key vended_key, session token vended_token
 -- a drop that keeps the data is refused
@@ -27,6 +33,7 @@ t_drop: dropped
 t_gone: dropped
 t_locked: Failed to drop table
 ns1.t_iam
+ns1.t_partial
 ns1.t_vended
 ns2.t_locked
 drop request: ns2.t_drop?purgeRequested=true -> 204
