@@ -65,6 +65,7 @@ public:
     ~KafkaStreamSource() override;
 
     String getName() const override { return "KafkaStreamSource"; }
+    bool isUnboundedSource() const override { return stream_settings.subscribe_for_updates; }
 
     Status prepare() override;
     void work() override;

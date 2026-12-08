@@ -4858,12 +4858,25 @@ def test_kafka_stream_cursor(kafka_cluster, create_query_generator):
         # An unbounded stream waits for new messages.
         produce(0, [3])
         produce(1, [12])
+        unbounded = f"SELECT key FROM test.{kafka_table} STREAM CURSOR {{'{cursor_topic}': {{'0': 2, '1': 1}}}}"
+        assert sorted(query(f"{unbounded} LIMIT 2").split()) == ["12", "3"]
+
+        # An unbounded stream is planned as a stream: `DISTINCT` does not spill to wait for the end of the
+        # input, which never comes, and a construct that needs the whole input is rejected.
         assert (
-            query(
-                f"SELECT key FROM (SELECT key FROM test.{kafka_table} STREAM CURSOR {{'{cursor_topic}': {{'0': 2, '1': 1}}}} LIMIT 2) ORDER BY ALL"
+            instance.query(
+                f"SELECT DISTINCT key FROM test.{kafka_table} STREAM CURSOR {{'{cursor_topic}': {{'0': 2, '1': 2}}}} LIMIT 1",
+                settings={
+                    "enable_streaming_queries": 1,
+                    "max_bytes_before_external_distinct": 1,
+                    "max_bytes_ratio_before_external_distinct": 0,
+                    "max_execution_time": 60,
+                },
             )
-            == "3\n12\n"
+            == "3\n"
         )
+        for rejected in [f"{unbounded} ORDER BY key LIMIT 2", f"SELECT count() FROM ({unbounded} LIMIT 2)"]:
+            assert "ILLEGAL_STREAM" in instance.query_and_get_error(rejected, settings={"enable_streaming_queries": 1})
 
         # An unbounded stream finds the partitions added while it runs.
         query_id = f"stream_new_partition_{suffix}"

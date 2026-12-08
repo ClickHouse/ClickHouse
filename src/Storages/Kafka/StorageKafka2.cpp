@@ -591,7 +591,9 @@ void StorageKafka2::readStream(
     if (auto streaming_cursor = modified_context->getStreamingCursor())
         pipe.addSimpleTransform([&](const SharedHeader & header) { return std::make_shared<ReadToEndTransform>(header, streaming_cursor); });
 
-    auto step = std::make_unique<ReadFromPreparedSource>(std::move(pipe));
+    /// `ReadFromStorageStep` keeps `query_info`, so `hasUnboundedStream` sees the `STREAM` modifier
+    /// and the planner builds the plan for an unbounded stream.
+    auto step = std::make_unique<ReadFromStorageStep>(std::move(pipe), shared_from_this(), modified_context, query_info);
     step->setStepDescription("Read from Kafka STREAM");
     query_plan.addStep(std::move(step));
 }
