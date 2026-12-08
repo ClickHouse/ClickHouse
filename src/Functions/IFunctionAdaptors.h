@@ -121,6 +121,7 @@ public:
     bool isInjective(const ColumnsWithTypeAndName & columns) const override { return function->isInjective(columns); }
 
     String getName() const override { return function->getName(); }
+    void checkArgumentsAccessOnBuild(const ColumnsWithTypeAndName & arguments) const override { function->checkArgumentsAccessOnBuild(arguments); }
     bool isStateful() const override { return function->isStateful(); }
     bool isVariadic() const override { return function->isVariadic(); }
     bool isServerConstant() const override { return function->isServerConstant(); }

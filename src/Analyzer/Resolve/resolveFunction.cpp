@@ -1552,6 +1552,11 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
             auto & cached_function = *function_base_cache;
             if (!cached_function)
                 cached_function = function->build(argument_columns);
+            else
+            {
+                /// `build` checks the privileges that depend on the arguments, so check them also when the cached function is reused.
+                function->checkArgumentsAccessOnBuild(argument_columns);
+            }
 
             function_base = cached_function;
         }
