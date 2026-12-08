@@ -23,6 +23,7 @@
 #include <Interpreters/SelectQueryOptions.h>
 #include <Interpreters/TreeRewriter.h>
 #include <Interpreters/addTypeConversionToAST.h>
+#include <Interpreters/misc.h>
 #include <Interpreters/replaceAliasColumnsInQuery.h>
 #include <Interpreters/replaceForPositionalArguments.h>
 #include <Analyzer/AggregationUtils.h>
@@ -35,6 +36,7 @@
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTSelectQuery.h>
+#include <Parsers/ASTSelectWithUnionQuery.h>
 #include <Parsers/ASTWithAlias.h>
 #include <Parsers/ASTProjectionDeclaration.h>
 #include <Parsers/ASTProjectionSelectQuery.h>
@@ -303,6 +305,20 @@ void replaceGlobalInOverValues(ASTPtr & ast)
         function->name = "notNullIn";
 }
 
+/// Whether the expression has `IN`. The key of a projection with `IN` is not a constant, even if the set is a list of
+/// values and the left argument is a constant: the stored parts of such a projection have it as a column, because
+/// the analysis of the keys has never built the sets.
+bool hasInOperator(const ASTPtr & ast)
+{
+    if (ast->as<ASTSelectQuery>() || ast->as<ASTSelectWithUnionQuery>())
+        return false;
+
+    if (const auto * function = ast->as<ASTFunction>(); function && functionIsInOrGlobalInOperator(function->name))
+        return true;
+
+    return std::ranges::any_of(ast->children, [](const ASTPtr & child) { return hasInOperator(child); });
+}
+
 /// The order in which the syntax analysis first meets each expression: the columns of the table in their
 /// own order, then the expressions of `WHERE` and of `SELECT`, the arguments of a function before the function.
 void collectExpressionPositions(const ASTPtr & ast, std::unordered_map<String, size_t> & positions)
@@ -400,7 +416,7 @@ ProjectionQueryAnalysis analyzeProjectionQuery(
                 throw Exception(ErrorCodes::UNKNOWN_IDENTIFIER, "Unknown identifier (in GROUP BY): {}", column_name);
 
             /// A constant expression has a column.
-            if (remove_constant_keys && node->column)
+            if (remove_constant_keys && node->column && !hasInOperator(key_asts[i]))
             {
                 select_query.group_by_with_constant_keys = true;
 
