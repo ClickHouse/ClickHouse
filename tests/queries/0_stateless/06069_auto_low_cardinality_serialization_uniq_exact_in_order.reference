@@ -1,0 +1,6 @@
+kinds	['LowCardinality','LowCardinality','Default','Default']
+plan	1
+uniqExact	8
+uniqExact where	7
+uniqExact layers	8
+uniqExact layers where	7
