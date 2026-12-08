@@ -123,6 +123,8 @@ public:
 
     static ASTPtr fromSnapshotQuery(const ASTSnapshotQuery & query);
 
+    /// The partitions of the elements, `settings` and `cluster_host_ids` are among `children` as well,
+    /// so they are changed with `setElements`, `setSettings` and `setClusterHostIDs`.
     Elements elements;
 
     ASTFunction * backup_name = nullptr;
@@ -139,6 +141,11 @@ public:
     /// List of cluster's hosts' IDs if this is a BACKUP/RESTORE ON CLUSTER command.
     ASTPtr cluster_host_ids;
 
+    void setElements(Elements elements_);
+    /// `nullptr` removes the clause.
+    void setSettings(ASTPtr settings_);
+    void setClusterHostIDs(ASTPtr cluster_host_ids_);
+
     String getID(char) const override;
     ASTPtr clone() const override;
     void formatQueryImpl(WriteBuffer & ostr, const FormatSettings & fs, FormatState &, FormatStateStacked) const override;
@@ -147,7 +154,7 @@ public:
     ASTPtr getRewrittenASTWithoutOnCluster(const WithoutOnClusterASTRewriteParams &) const override;
     QueryKind getQueryKind() const override;
 
-    /// The partitions of the elements, `settings` and `cluster_host_ids` are not in `children`, so they are checked here.
+    /// `ASTSetQuery` does not know the settings of the command itself, so the secret ones are checked here.
     bool hasSecretParts() const override;
 
     void forEachPointerToChild(std::function<void(IAST **, boost::intrusive_ptr<IAST> *)> f) override
@@ -155,7 +162,20 @@ public:
         f(reinterpret_cast<IAST **>(&backup_name), nullptr);
         f(reinterpret_cast<IAST **>(&base_backup_name), nullptr);
         f(reinterpret_cast<IAST **>(&base_snapshot_name), nullptr);
+        f(nullptr, &settings);
+        f(nullptr, &cluster_host_ids);
+        for (auto & element : elements)
+        {
+            if (!element.partitions)
+                continue;
+            for (auto & partition : *element.partitions)
+                f(nullptr, &partition);
+        }
     }
+
+private:
+    void addPartitionsToChildren();
+    void removePartitionsFromChildren();
 };
 
 }
