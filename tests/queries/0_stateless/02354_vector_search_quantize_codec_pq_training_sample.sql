@@ -57,8 +57,29 @@ OPTIMIZE TABLE pq_inherit FINAL;
 SELECT 'merge_inherit', count(), uniqExact(_part), hex(any(vec.product_quantization_codebook)) = (SELECT cb FROM pq_inherit_codebook)
 FROM pq_inherit;
 
--- Two parts of fewer rows than 100000, merged horizontally: the codebook is trained on both, not on the first granule of
--- the merged part (cluster 1 only).
+-- A part of 10000 rows, fewer than the training sample: a merge with a smaller part trains a new codebook.
+DROP TABLE IF EXISTS pq_below_sample;
+CREATE TABLE pq_below_sample (c UInt8, id UInt32, vec Array(Float32) CODEC(Quantized('product', 16, 4, 4)))
+ENGINE = MergeTree ORDER BY (c, id) SETTINGS index_granularity = 256, index_granularity_bytes = 0, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+
+INSERT INTO pq_below_sample
+SELECT c, id, arrayMap(j -> toFloat32([-101., 0., 100.][c + 1] + (sipHash64(id, j) % 1000) / 1000.), range(16))
+FROM (SELECT 1 + intDiv(number, 5000) AS c, number AS id FROM numbers(10000));
+
+DROP TABLE IF EXISTS pq_below_sample_codebook;
+CREATE TABLE pq_below_sample_codebook ENGINE = Memory AS SELECT hex(any(vec.product_quantization_codebook)) AS cb FROM pq_below_sample;
+
+INSERT INTO pq_below_sample
+SELECT c, id, arrayMap(j -> toFloat32([-101., 0., 100., 200.][c + 1] + (sipHash64(id, j) % 1000) / 1000.), range(16))
+FROM (SELECT 3 * intDiv(number, 256) AS c, 1000000 + number AS id FROM numbers(512));
+
+OPTIMIZE TABLE pq_below_sample FINAL;
+
+SELECT 'merge_below_sample', count(), uniqExact(_part), hex(any(vec.product_quantization_codebook)) = (SELECT cb FROM pq_below_sample_codebook)
+FROM pq_below_sample;
+
+-- Two parts of fewer rows than the training sample, merged horizontally: the codebook is trained on both, not on the
+-- first granule of the merged part (cluster 1 only).
 DROP TABLE IF EXISTS pq_merge_horizontal;
 CREATE TABLE pq_merge_horizontal (c UInt8, id UInt32, vec Array(Float32) CODEC(Quantized('product', 16, 4, 4)))
 ENGINE = MergeTree ORDER BY (c, id)
@@ -151,6 +172,8 @@ FROM pq_mutate_rename;
 DROP TABLE pq_insert;
 DROP TABLE pq_inherit;
 DROP TABLE pq_inherit_codebook;
+DROP TABLE pq_below_sample;
+DROP TABLE pq_below_sample_codebook;
 DROP TABLE pq_merge_horizontal;
 DROP TABLE pq_merge_vertical;
 DROP TABLE pq_mutate;

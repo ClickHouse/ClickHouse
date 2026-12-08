@@ -105,6 +105,7 @@ VectorWithMemoryTracking<float> trainOnSample(
     const std::vector<AlterConversionsPtr> & alter_conversions,
     const String & column_name,
     const SerializationQuantizedVector & serialization,
+    MergeTreeSequentialSourceType source_type,
     const std::function<void()> & check_cancelled)
 {
     const size_t max_rows_to_read = serialization.getMaxTrainingVectors();
@@ -170,7 +171,7 @@ VectorWithMemoryTracking<float> trainOnSample(
     for (size_t i = 0; i < live_parts.size(); ++i)
     {
         auto pipe = createMergeTreeSequentialSource(
-            MergeTreeSequentialSourceType::Merge,
+            source_type,
             data,
             storage_snapshot,
             RangesInDataPart(live_parts[i].part, nullptr, live_parts[i].index),
@@ -262,7 +263,9 @@ ProductQuantizationCodebooksPtr getProductQuantizationCodebooksForMerge(
 
         auto codebook = codebook_stream
             ? readCodebook(*largest->part, *codebook_stream, *serialization)
-            : trainOnSample(data, storage_snapshot, live_parts, alter_conversions, column.name, *serialization, check_cancelled);
+            : trainOnSample(
+                data, storage_snapshot, live_parts, alter_conversions, column.name, *serialization,
+                MergeTreeSequentialSourceType::Merge, check_cancelled);
 
         if (!codebooks)
             codebooks = std::make_shared<ProductQuantizationCodebooks>();
@@ -300,7 +303,8 @@ ProductQuantizationCodebooksPtr getProductQuantizationCodebooksForMutation(
             codebook = readCodebook(*part, *codebook_stream, *serialization);
         else
             codebook = trainOnSample(
-                data, storage_snapshot, {LivePart{part, 0, source->second}}, {alter_conversions}, column.name, *serialization, check_cancelled);
+                data, storage_snapshot, {LivePart{part, 0, source->second}}, {alter_conversions}, column.name, *serialization,
+                MergeTreeSequentialSourceType::Mutation, check_cancelled);
 
         if (!codebooks)
             codebooks = std::make_shared<ProductQuantizationCodebooks>();
