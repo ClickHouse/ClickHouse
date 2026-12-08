@@ -42,8 +42,16 @@ $CLICKHOUSE_CLIENT -q "EXISTS TABLE t_url"
 
 $CLICKHOUSE_CLIENT -q "GRANT NAMED COLLECTION ON $collection TO $user"
 
-$CLICKHOUSE_CLIENT --user "$user" -q "SELECT 1 FORMAT Null SETTINGS reattach_tables_before_query_execution_probability = 1"
-echo "user with NAMED COLLECTION, reattached: $(was_reattached)"
+# The check whether the table is in use is a short probe of its locks, which can fail under load
+# (e.g. a background task holds the table lock), and then the table is skipped. Retry until it is reattached.
+reattached=0
+for _ in {1..100}
+do
+    $CLICKHOUSE_CLIENT --user "$user" -q "SELECT 1 FORMAT Null SETTINGS reattach_tables_before_query_execution_probability = 1"
+    reattached=$(was_reattached)
+    [[ "$reattached" == 1 ]] && break
+done
+echo "user with NAMED COLLECTION, reattached: $reattached"
 $CLICKHOUSE_CLIENT -q "SELECT * FROM t_url"
 
 $CLICKHOUSE_CLIENT -q "
