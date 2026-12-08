@@ -151,6 +151,8 @@ private:
         MarkRanges unread;
         /// Slices cut so far: the number of the next one, and the ramp.
         size_t slices_cut = 0;
+        /// The lane was started after the query was known to span lanes, so its slices are full from the first one.
+        bool full_slices = false;
         /// The ranges refiner was applied to the whole lane, or a source is applying it right now: its slices
         /// in the FIFO wait for the result, so that every mark is refined once.
         bool refined = false;
@@ -243,6 +245,8 @@ private:
     size_t read_bytes TSA_GUARDED_BY(mutex) = 0;
     size_t read_marks TSA_GUARDED_BY(mutex) = 0;
     bool finished TSA_GUARDED_BY(mutex) = false;
+    /// The last Demand::spans_lanes.
+    bool spans_lanes TSA_GUARDED_BY(mutex) = false;
 };
 
 }

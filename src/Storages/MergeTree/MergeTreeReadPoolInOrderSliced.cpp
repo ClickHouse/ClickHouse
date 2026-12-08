@@ -245,7 +245,11 @@ Block MergeTreeReadPoolInOrderSliced::keyAtMark(size_t lane, size_t mark) const
 size_t MergeTreeReadPoolInOrderSliced::nextSliceMarks(size_t lane) const
 {
     const auto & lane_state = lanes[lane];
-    const size_t ramp = size_t(1) << std::min<size_t>(lane_state.slices_cut, 16);
+    /// The ramp protects a query that is answered by the first granules of a lane. When the merge has gone
+    /// through a whole lane and asked for more, a lane that starts now is read in full slices: a ramp for
+    /// every lane would turn each small part into several tasks.
+    const bool full_slices = lane_state.full_slices || (lane_state.slices_cut == 0 && spans_lanes);
+    const size_t ramp = full_slices ? max_slice_marks_per_lane[lane] : size_t(1) << std::min<size_t>(lane_state.slices_cut, 16);
     return std::min({max_slice_marks_per_lane[lane], ramp, lane_state.unread.getNumberOfMarks()});
 }
 
@@ -314,6 +318,8 @@ MergeTreeReadPoolInOrderSliced::Cut MergeTreeReadPoolInOrderSliced::cutSlice(siz
         .slice = MergeTreeSliceTag{.lane = lane, .seq = lane_state.slices_cut},
         .marks = ranges.getNumberOfMarks(),
         .boundary_mark = reverse ? ranges.back().end : ranges.front().begin};
+    if (lane_state.slices_cut == 0 && spans_lanes)
+        lane_state.full_slices = true;
     ++lane_state.slices_cut;
     fifo.push_back(QueuedSlice{.slice = cut.slice, .ranges = std::move(ranges)});
     return cut;
@@ -527,6 +533,14 @@ MergeTreeReadTaskPtr MergeTreeReadPoolInOrderSliced::getTask(size_t task_idx, Me
     else
         readers = MergeTreeReadTask::createReaders(info, extras, ranges, patches_ranges);
 
+    /// On a remote disk the columns of the slice would be requested one after another as they are read.
+    /// Start the requests of the reader that is read first together; the others depend on the filter.
+    if (is_part_on_remote_disk[slice.lane])
+    {
+        auto & first_reader = readers.prewhere.empty() ? readers.main : readers.prewhere.front();
+        first_reader->prefetchBeginOfRange(Priority{});
+    }
+
     auto task = createTask(info, std::move(readers), std::move(ranges), std::move(patches_ranges), updater);
     task->setSlice(slice);
     return task;
@@ -542,6 +556,7 @@ MergeTreeReadPoolInOrderSliced::Scheduled
 MergeTreeReadPoolInOrderSliced::schedule(const Demand & demand, const std::vector<size_t> & parked_sources)
 {
     std::lock_guard lock(mutex);
+    spans_lanes = demand.spans_lanes;
 
     Scheduled result;
     size_t marks_cut = 0;
