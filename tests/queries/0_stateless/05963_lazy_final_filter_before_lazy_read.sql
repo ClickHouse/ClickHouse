@@ -66,21 +66,37 @@ SELECT count() FROM (EXPLAIN SELECT key, payload FROM t_lazy_final_filter FINAL 
 WHERE explain LIKE '%Newest rows that pass the predicates%';
 SELECT count(), sum(key), sum(length(payload)) FROM t_lazy_final_filter FINAL WHERE tag = 5 AND rand() >= 0 SETTINGS query_plan_optimize_lazy_final = 1;
 
--- The read applies `PREWHERE` before `WHERE`, so `WHERE` is not calculated for the old row with `x = 0`.
--- Without short-circuit evaluation, one conjunction of the two predicates would calculate it and throw an exception.
+-- The read applies `PREWHERE` before `WHERE`: for a row that `PREWHERE` drops, `WHERE` is not calculated,
+-- and a column that only `WHERE` uses is not read. One conjunction of the two predicates for all rows does not keep this.
+-- So with more than one predicate (row policy, `PREWHERE`, `WHERE`) the rows are dropped only after the lazy read.
 SELECT 'PREWHERE and WHERE that can throw';
 DROP TABLE IF EXISTS t_lazy_final_filter_stages;
-CREATE TABLE t_lazy_final_filter_stages (k UInt8, ver UInt8, keep UInt8, x UInt8) ENGINE = ReplacingMergeTree(ver) ORDER BY k;
+CREATE TABLE t_lazy_final_filter_stages (k UInt8, ver UInt8, keep UInt8, nkeep Nullable(UInt8), x UInt8, denom UInt8)
+ENGINE = ReplacingMergeTree(ver) ORDER BY k;
 SYSTEM STOP MERGES t_lazy_final_filter_stages;
-INSERT INTO t_lazy_final_filter_stages VALUES (1, 1, 0, 0);
-INSERT INTO t_lazy_final_filter_stages VALUES (1, 2, 1, 1);
+INSERT INTO t_lazy_final_filter_stages VALUES (1, 1, 0, NULL, 0, 0);
+INSERT INTO t_lazy_final_filter_stages VALUES (1, 2, 1, 1, 1, 1);
+-- The two parts do not have this column: the read calculates the `DEFAULT` expression.
+ALTER TABLE t_lazy_final_filter_stages ADD COLUMN d UInt8 DEFAULT intDiv(1, denom);
 SELECT count() FROM t_lazy_final_filter_stages FINAL PREWHERE keep = 1 WHERE intDiv(1, x) = 1 SETTINGS query_plan_optimize_lazy_final = 1, short_circuit_function_evaluation = 'disable';
 SELECT count() FROM t_lazy_final_filter_stages FINAL PREWHERE keep = 1 WHERE intDiv(1, x) = 1 SETTINGS query_plan_optimize_lazy_final = 1, short_circuit_function_evaluation = 'enable';
-SELECT count() FROM (EXPLAIN SELECT k FROM t_lazy_final_filter_stages FINAL PREWHERE keep = 1 WHERE intDiv(1, x) = 1 SETTINGS query_plan_optimize_lazy_final = 1, short_circuit_function_evaluation = 'disable')
-WHERE explain LIKE '%Newest rows that pass the predicates%';
-SELECT count() FROM (EXPLAIN SELECT k FROM t_lazy_final_filter_stages FINAL PREWHERE keep = 1 WHERE intDiv(1, x) = 1 SETTINGS query_plan_optimize_lazy_final = 1, short_circuit_function_evaluation = 'enable')
+-- `and` does not stop on NULL, but `PREWHERE` drops the row.
+SELECT count() FROM t_lazy_final_filter_stages FINAL PREWHERE nkeep WHERE intDiv(1, x) = 1 SETTINGS query_plan_optimize_lazy_final = 1, short_circuit_function_evaluation = 'enable';
+SELECT count() FROM t_lazy_final_filter_stages FINAL PREWHERE keep WHERE d = 1 SETTINGS query_plan_optimize_lazy_final = 1, short_circuit_function_evaluation = 'force_enable';
+SELECT count() FROM (EXPLAIN SELECT k FROM t_lazy_final_filter_stages FINAL PREWHERE keep = 1 WHERE x = 1 SETTINGS query_plan_optimize_lazy_final = 1)
+WHERE explain LIKE '%LazyReadReplacingFinal%';
+SELECT count() FROM (EXPLAIN SELECT k FROM t_lazy_final_filter_stages FINAL PREWHERE keep = 1 WHERE x = 1 SETTINGS query_plan_optimize_lazy_final = 1)
 WHERE explain LIKE '%Newest rows that pass the predicates%';
 DROP TABLE t_lazy_final_filter_stages;
+
+-- The read that builds the set of keys can calculate the parts of `WHERE` in separate steps of `PREWHERE`.
+-- Without short-circuit evaluation, `and` does not keep this.
+SELECT 'One predicate without short-circuit evaluation';
+SELECT count() FROM (EXPLAIN SELECT key, payload FROM t_lazy_final_filter FINAL WHERE tag = 5 SETTINGS query_plan_optimize_lazy_final = 1, short_circuit_function_evaluation = 'disable')
+WHERE explain LIKE '%LazyReadReplacingFinal%';
+SELECT count() FROM (EXPLAIN SELECT key, payload FROM t_lazy_final_filter FINAL WHERE tag = 5 SETTINGS query_plan_optimize_lazy_final = 1, short_circuit_function_evaluation = 'disable')
+WHERE explain LIKE '%Newest rows that pass the predicates%';
+SELECT count(), sum(key), sum(length(payload)) FROM t_lazy_final_filter FINAL WHERE tag = 5 SETTINGS query_plan_optimize_lazy_final = 1, short_circuit_function_evaluation = 'disable';
 
 DROP TABLE t_lazy_final_filter;
 DROP TABLE t_lazy_final_filter_no_version;

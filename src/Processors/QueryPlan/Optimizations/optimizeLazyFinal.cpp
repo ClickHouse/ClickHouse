@@ -446,71 +446,60 @@ static SplitResult trySplitNonIntersectingParts(
     return {.non_intersecting_plan = std::make_unique<QueryPlan>(std::move(*plan))};
 }
 
-/// Build the conjunction of the row policy, `PREWHERE` and `WHERE` predicates as one DAG from storage columns
+/// Build the DAG of the predicate of the query (the row policy, `PREWHERE` or `WHERE`) from storage columns
 /// to the `UInt8` column `LazyFinalSharedState::filter_column_name`, see `LazyFinalSharedState::filter_dag`.
-/// The predicates stay in the plan as well: this DAG only lets the lazy FINAL plan drop rows earlier.
-/// Returns null if there is a predicate that cannot be calculated for every row before FINAL is applied.
+/// The predicate stays in the plan as well: this DAG only lets the lazy FINAL plan drop rows earlier.
+/// Returns null if the predicate cannot be calculated for every row before FINAL is applied.
+///
+/// The DAG is calculated for all the rows of the ranges that the set of keys selects. The read that builds
+/// the set calculates a predicate for the same rows only if this predicate is the first stage of the read.
+/// A later stage, e.g. `WHERE` after `PREWHERE`, gets only the rows that the earlier stages keep: for the other
+/// rows its columns are not read (a `DEFAULT` expression of a column is not calculated) and its functions
+/// are not called, so they cannot throw an exception. One conjunction of the stages does not keep this:
+/// a NULL from an earlier stage does not stop `and`, and all columns are read for all rows. So the DAG is built
+/// only if the query has one stage. `and` inside this stage has the same problem without short-circuit evaluation,
+/// because the read that builds the set can move the parts of `WHERE` to separate steps of `PREWHERE`.
 static std::shared_ptr<const ActionsDAG> buildFilterForNewestRows(
     const ReadFromMergeTree & reading_step,
     const FilterStep * filter_step,
-    const NameSet & filter_derived_inputs,
     const std::function<bool(const String &)> & is_storage_column,
     bool short_circuit_function_evaluation_disabled,
     const ContextPtr & context)
 {
-    /// In the order in which the read applies them: a later predicate can use a column that an earlier one calculates.
-    std::optional<ActionsDAG> dag;
-    Names filter_column_names;
-    auto add_predicate = [&](ActionsDAG predicate, const String & column_name)
-    {
-        dag = dag ? ActionsDAG::merge(std::move(*dag), std::move(predicate)) : std::move(predicate);
-        filter_column_names.push_back(column_name);
-    };
+    if (short_circuit_function_evaluation_disabled)
+        return nullptr;
 
     const auto & query_info = reading_step.getQueryInfo();
+    const size_t num_stages = (query_info.row_level_filter ? 1 : 0) + (query_info.prewhere_info ? 1 : 0) + (filter_step ? 1 : 0);
+    if (num_stages != 1)
+        return nullptr;
+
+    std::optional<ActionsDAG> dag;
+    String filter_column_name;
     if (const auto & row_level_filter = query_info.row_level_filter)
     {
-        auto predicate = cloneFilterSubDAG(row_level_filter->actions, row_level_filter->column_name);
-        exposeNodesAsDAGOutputs(predicate, filter_derived_inputs);
-        add_predicate(std::move(predicate), row_level_filter->column_name);
+        dag = cloneFilterSubDAG(row_level_filter->actions, row_level_filter->column_name);
+        filter_column_name = row_level_filter->column_name;
     }
-    if (const auto & prewhere_info = query_info.prewhere_info)
+    else if (const auto & prewhere_info = query_info.prewhere_info)
     {
-        auto predicate = cloneFilterSubDAG(prewhere_info->prewhere_actions, prewhere_info->prewhere_column_name);
-        exposeNodesAsDAGOutputs(predicate, filter_derived_inputs);
-        add_predicate(std::move(predicate), prewhere_info->prewhere_column_name);
+        dag = cloneFilterSubDAG(prewhere_info->prewhere_actions, prewhere_info->prewhere_column_name);
+        filter_column_name = prewhere_info->prewhere_column_name;
     }
-    if (filter_step)
-        add_predicate(cloneFilterSubDAG(filter_step->getExpression(), filter_step->getFilterColumnName()), filter_step->getFilterColumnName());
+    else
+    {
+        dag = cloneFilterSubDAG(filter_step->getExpression(), filter_step->getFilterColumnName());
+        filter_column_name = filter_step->getFilterColumnName();
+    }
 
-    if (!dag)
+    const auto * result = dag->tryFindInOutputs(filter_column_name);
+    if (!result)
         return nullptr;
 
-    ActionsDAG::NodeRawConstPtrs predicates;
-    bool has_nullable = false;
-    for (const auto & name : filter_column_names)
-    {
-        const auto * node = dag->tryFindInOutputs(name);
-        if (!node)
-            return nullptr;
-
-        const auto type = removeLowCardinalityAndNullable(node->result_type);
-        if (!WhichDataType(type).isUInt8())
-            return nullptr;
-
-        has_nullable |= isNullableOrLowCardinalityNullable(node->result_type);
-        predicates.push_back(node);
-    }
-
-    /// The read applies the predicates in stages: a later predicate is not calculated for a row that an earlier
-    /// one dropped, e.g. a row that the row policy hides, and so it cannot throw an exception for such a row.
-    /// The conjunction keeps this only with short-circuit evaluation of `and`.
-    if (predicates.size() > 1 && short_circuit_function_evaluation_disabled)
+    if (!WhichDataType(removeLowCardinalityAndNullable(result->result_type)).isUInt8())
         return nullptr;
 
-    const auto * result = predicates.front();
-    if (predicates.size() > 1)
-        result = &dag->addFunction(FunctionFactory::instance().get("and", context), std::move(predicates), {});
+    const bool has_nullable = isNullableOrLowCardinalityNullable(result->result_type);
 
     auto zero_type = std::make_shared<DataTypeUInt8>();
     const auto * zero = &dag->addColumn(zero_type->createColumnConst(0, Field(UInt8(0))), zero_type, "__lazy_final_filter_zero");
@@ -929,7 +918,7 @@ void optimizeLazyFinal(const Stack & stack, QueryPlan & query_plan, QueryPlan::N
     /// Shared state between LazyFinalKeyAnalysisTransform and LazyReadReplacingFinalSource.
     auto shared_state = std::make_shared<LazyFinalSharedState>();
     shared_state->filter_dag = buildFilterForNewestRows(
-        *reading_step, filter_step, filter_derived_inputs, is_storage_column,
+        *reading_step, filter_step, is_storage_column,
         optimization_settings.short_circuit_function_evaluation_disabled, context);
 
     /// Builds the ReadFromMergeTree step with IN-set filter, runs index analysis,
