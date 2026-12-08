@@ -1,5 +1,6 @@
 #include <Interpreters/addMissingDefaults.h>
 
+#include <Common/assert_cast.h>
 #include <Common/typeid_cast.h>
 #include <DataTypes/NestedUtils.h>
 #include <DataTypes/DataTypeArray.h>
@@ -117,7 +118,7 @@ ActionsDAG addMissingDefaults(
 
         for (const auto & column : missing_columns)
         {
-            const auto & nested_type = typeid_cast<const DataTypeArray &>(*column.type).getNestedType();
+            const auto & nested_type = assert_cast<const DataTypeArray &>(*column.type).getNestedType();
             auto nested_column = nested_type->createColumnConstWithDefaultValue(0);
             const auto & constant = actions.addColumn(std::move(nested_column), nested_type, column.name);
             const auto & replicated = actions.addFunction(func_builder_replicate, {&constant, sizes_source}, constant.result_name);

@@ -1,3 +1,6 @@
+-- https://github.com/ClickHouse/ClickHouse/issues/138754
+-- Omitted Nested members get arrays of the same size as a sibling computed from its DEFAULT.
+
 DROP TABLE IF EXISTS t_nested_default;
 
 CREATE TABLE t_nested_default
