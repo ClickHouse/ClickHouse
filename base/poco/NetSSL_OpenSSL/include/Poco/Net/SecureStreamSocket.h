@@ -162,11 +162,6 @@ namespace Net
         const std::string & getPeerHostName() const;
         /// Returns the peer's host name used for certificate validation.
 
-        std::string getServerNameIndication() const;
-        /// Returns the host name of the Server Name Indication (SNI) extension of this connection:
-        /// on a server-side socket, the name that the client asked for, or an empty string if it
-        /// sent none or the SSL handshake has not been performed yet.
-
         static SecureStreamSocket attach(const StreamSocket & streamSocket);
         /// Creates a SecureStreamSocket over an existing socket
         /// connection. The given StreamSocket must be connected.
