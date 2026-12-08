@@ -65,7 +65,9 @@ send -- "SELECT 'third"
 expect "third"
 escape
 send -- "A'"
-expect "third'"
+# The quote is either drawn with the whole line, or, at the end of a line that is not highlighted, written by itself
+# after the sequences that place the cursor, if the previous redraw was long enough ago.
+expect -re {third(\x1b\[[0-9;?]*[A-Za-z])*'}
 abort "third"
 
 # A text of two lines, with the cursor in the first one. Enter inserts a new line in the vim mode.
