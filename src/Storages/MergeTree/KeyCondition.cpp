@@ -55,6 +55,7 @@
 #include <Columns/ColumnSet.h>
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnDecimal.h>
+#include <Columns/ColumnFixedString.h>
 #include <Columns/ColumnTuple.h>
 #include <Columns/ColumnVector.h>
 #include <Core/Settings.h>
@@ -3024,10 +3025,13 @@ static bool fieldsHoldTheSameValue(const Field & left, const Field & right)
             case Field::Types::Int128:
             case Field::Types::UInt256:
             case Field::Types::Int256:
+            case Field::Types::UInt512:
+            case Field::Types::Int512:
             case Field::Types::Decimal32:
             case Field::Types::Decimal64:
             case Field::Types::Decimal128:
             case Field::Types::Decimal256:
+            case Field::Types::Decimal512:
             case Field::Types::Bool:
                 return true;
             default:
@@ -3756,6 +3760,32 @@ static bool isTextOfElementValues(const std::vector<FunctionBasePtr> & chain, co
         && source_date_time->getTimeZone().hasFixedOffset();
 }
 
+/// `IN` casts a `String` key into the `FixedString` element type, padding a shorter value with zero bytes and refusing a
+/// longer one, so an element that does not end in a zero byte is matched by exactly its own bytes.
+static bool fixedStringElementsMatchOneString(const ColumnPtr & set_column)
+{
+    const ColumnPtr full_column = set_column->convertToFullIfWrapped()->convertToFullColumnIfLowCardinality();
+    const IColumn * column = full_column.get();
+    const NullMap * null_map = nullptr;
+    if (const auto * nullable_column = typeid_cast<const ColumnNullable *>(column))
+    {
+        null_map = &nullable_column->getNullMapData();
+        column = &nullable_column->getNestedColumn();
+    }
+
+    const auto * fixed_string_column = typeid_cast<const ColumnFixedString *>(column);
+    if (!fixed_string_column || fixed_string_column->getN() == 0)
+        return false;
+
+    const size_t n = fixed_string_column->getN();
+    const auto & chars = fixed_string_column->getChars();
+    for (size_t i = 0; i < fixed_string_column->size(); ++i)
+        if ((!null_map || !(*null_map)[i]) && chars[i * n + n - 1] == 0)
+            return false;
+
+    return true;
+}
+
 bool KeyCondition::tryPrepareSetColumnsForIndex(
     Columns & set_columns,
     DataTypes & set_types,
@@ -3843,7 +3873,12 @@ bool KeyCondition::tryPrepareSetColumnsForIndex(
         /// `JSON` accepts only objects, a `Variant` infers an alternative from the spelling (`CAST('42',
         /// 'Variant(Date)')` throws), and a `Dynamic` does so under `cast_string_to_dynamic_use_inference` -
         /// so the full scan may match another spelling or raise a conversion error that pruning would hide.
-        if (membership_compares_carriers)
+        const bool fixed_string_set_matches_string_key = membership_compares_carriers && !mapping.set_transform
+            && mapping.index_mapping.functions.empty()
+            && isString(removeLowCardinalityAndNullable(key_column_type))
+            && isFixedString(removeLowCardinalityAndNullable(set_element_type))
+            && fixedStringElementsMatchOneString(set_column);
+        if (membership_compares_carriers && !fixed_string_set_matches_string_key)
         {
             const DataTypePtr predicate_column_type
                 = removeLowCardinalityAndNullable(mapping.set_transform ? mapping.set_transform->input_type : key_column_type);
@@ -7756,6 +7791,9 @@ std::optional<Range> KeyCondition::applyMonotonicFunctionsChainToRange(
 
             if (!integer_cast)
             {
+                ColumnsWithTypeAndName * left_input_columns = nullptr;
+                size_t left_input_column_idx = 0;
+
                 /// If we apply function to open interval, we can get empty intervals in result.
                 /// E.g. for ('2020-01-03', '2020-01-20') after applying 'toYYYYMM' we will get ('202001', '202001').
                 /// To avoid this we make range left and right included.
@@ -7763,6 +7801,8 @@ std::optional<Range> KeyCondition::applyMonotonicFunctionsChainToRange(
                 /// argument leaves a bound with no position in the `Range` order, so the range cannot be analyzed.
                 if (!key_range.left.isNull())
                 {
+                    left_input_columns = key_range.left.columns;
+                    left_input_column_idx = key_range.left.column_idx;
                     auto transformed = applyFunction(func, function_number, *current_type, key_range.left);
                     if (!transformed || transformed->isNull())
                     {
@@ -7775,7 +7815,13 @@ std::optional<Range> KeyCondition::applyMonotonicFunctionsChainToRange(
 
                 if (!key_range.right.isNull())
                 {
-                    auto transformed = applyFunction(func, function_number, *current_type, key_range.right);
+                    /// A bound in the same index column as the left one has its result in the column just found for the left one.
+                    std::optional<FieldRef> transformed;
+                    if (left_input_columns && key_range.right.columns == left_input_columns
+                        && key_range.right.column_idx == left_input_column_idx)
+                        transformed.emplace(key_range.left.columns, key_range.right.row_idx, key_range.left.column_idx);
+                    else
+                        transformed = applyFunction(func, function_number, *current_type, key_range.right);
                     if (!transformed || transformed->isNull())
                     {
                         ++num_unevaluable_chain_applications;
