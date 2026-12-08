@@ -112,20 +112,15 @@ def main():
         run_query(f"CREATE USER {PASSWORD_USER} IDENTIFIED WITH double_sha1_password BY 'password'")
         run_query(f"CREATE USER {SHA256_USER} IDENTIFIED WITH sha256_password BY 'password'")
 
-        errors = set()
         for user in (PASSWORD_USER, SHA256_USER, UNKNOWN_USER):
             code, message = login(user)
             assert code == AUTHENTICATION_FAILED, f"{user}: error {code}: {message}"
             expected = f"{user}: Authentication failed: password is incorrect, or there is no user with such name"
             assert message == expected, f"{user}: unexpected error: {message}"
-            # The name is the one thing the caller already knows, so it may differ - nothing else.
-            errors.add(message.replace(user, "USER"))
     finally:
         run_query(f"DROP USER IF EXISTS {PASSWORD_USER}, {SHA256_USER}")
 
     print("every user got the generic authentication error")
-    assert len(errors) == 1, f"the errors differ: {errors}"
-    print("the errors are identical apart from the user name")
 
 
 if __name__ == "__main__":
