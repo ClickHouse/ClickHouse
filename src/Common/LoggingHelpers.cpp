@@ -1,5 +1,6 @@
 #include <Common/DateLUT.h>
 #include <Common/DateLUTImpl.h>
+#include <Common/IO.h>
 #include <Common/LoggingHelpers.h>
 #include <Common/SipHash.h>
 #include <Common/logger_useful.h>
@@ -184,8 +185,8 @@ namespace
 /// The logger itself has failed, so the only place left to report it is stderr.
 void writeToStderr(const char * message_for_exception, std::string_view exception_message) noexcept
 {
-    (void)::write(STDERR_FILENO, static_cast<const void *>(message_for_exception), strlen(message_for_exception));
-    (void)::write(STDERR_FILENO, static_cast<const void *>(exception_message.data()), exception_message.size());
+    (void)writeRetry(STDERR_FILENO, message_for_exception, strlen(message_for_exception));
+    (void)writeRetry(STDERR_FILENO, exception_message.data(), exception_message.size());
 }
 
 }
