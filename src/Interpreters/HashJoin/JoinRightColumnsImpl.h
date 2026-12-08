@@ -111,7 +111,7 @@ template <typename AddedColumns>
 static ColumnPtr buildAdditionalFilter(
     size_t first_row,
     const PODArray<UInt64> & selected_rows,
-    const IColumn::Offsets & row_replicate_offset,
+    IColumn::OffsetsView row_replicate_offset,
     const AddedColumns & added_columns)
 {
     ColumnPtr result_column;
