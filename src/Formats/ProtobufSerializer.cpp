@@ -2393,6 +2393,17 @@ namespace
                 if (row_num != column_nullable.size() - 1 || !column_nullable.isNullAt(row_num))
                     return;
                 popBackBorrowed(column_nullable, 1);
+                try
+                {
+                    insertNestedDefaults(row_num, enum_default);
+                }
+                catch (...)
+                {
+                    /// Put the NULL row back: the rollbacks of the enclosing messages expect it.
+                    insertDefaults(row_num);
+                    throw;
+                }
+                return;
             }
             auto & nested_column = borrowColumnRef(column_nullable.getNestedColumnPtr());
             /// A `String` gets the text of the wrapper's default value, as without `Nullable`: formatting it cannot fail.
