@@ -24,6 +24,8 @@ F="f_${CLICKHOUSE_DATABASE}"
         echo "CREATE FUNCTION ${F}_alias_${i} AS x -> (${F}_alias_$((i - 1))(x) AS a) + a;"
     done
     echo "CREATE FUNCTION ${F}_twice AS x -> x + x;"
+    # The aliased expression has about 100 elements, and the alias is used 200 times.
+    echo "CREATE FUNCTION ${F}_alias_many AS x -> least(greatest(x$(printf ', %d' {1..100})) AS a$(printf ', a%.0s' {1..200}));"
 } | $CLICKHOUSE_CLIENT
 
 nested_twice=1
@@ -56,6 +58,7 @@ $CLICKHOUSE_CLIENT --query "
     SELECT 'the aliased expression is copied';
     SET skip_redundant_aliases_in_udf = 1;
     CREATE VIEW v AS SELECT ${F}_alias_12(1) AS y; -- { serverError TOO_BIG_AST }
+    CREATE VIEW v AS SELECT ${F}_alias_many(1) AS y; -- { serverError TOO_BIG_AST }
     CREATE VIEW v_alias AS SELECT ${F}_alias_4(1) AS y;
     SELECT * FROM v_alias;
     SET skip_redundant_aliases_in_udf = 0;
@@ -84,4 +87,5 @@ $CLICKHOUSE_CLIENT --query "
     done
     echo "DROP FUNCTION ${F}_ignore;"
     echo "DROP FUNCTION ${F}_twice;"
+    echo "DROP FUNCTION ${F}_alias_many;"
 } | $CLICKHOUSE_CLIENT
