@@ -225,12 +225,13 @@ AI関数は、そのスループットがローカルの CPU や I/O ではな�
 
 ## サポートされているプロバイダー {#supported-providers}
 
-| プロバイダー                            | `provider` の値 | チャット関数 | 注記                                                                            |
-| --------------------------------- | ------------- | ------ | ----------------------------------------------------------------------------- |
-| OpenAI                            | `'openai'`    | はい     | デフォルトのプロバイダーです。                                                               |
-| Anthropic                         | `'anthropic'` | はい     | `/v1/messages` エンドポイント を使用します。                                               |
-| HuggingFace TEI                   | `'openai'`    | いいえ    | `aiEmbed` および `aiSimilarity` 用の OpenAI-compatible な埋め込みサーバーです。トークン使用量は報告しません。 |
-| vLLM, Ollama, LiteLLM, OpenRouter | `'openai'`    | はい     | OpenAI-compatible なサーバーです。                                                    |
+| プロバイダー                | `provider` の値 | チャット関数 | 注記                                                                                                                                                                        |
+| --------------------- | ------------- | ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| OpenAI                | `'openai'`    | はい     | デフォルトのプロバイダーです。                                                                                                                                                           |
+| Anthropic             | `'anthropic'` | はい     | `/v1/messages` エンドポイント を使用します。                                                                                                                                            |
+| HuggingFace TEI       | `'openai'`    | いいえ    | `aiEmbed` および `aiSimilarity` 用の OpenAI-compatible な埋め込みサーバーです。トークン使用量は報告しません。                                                                                             |
+| OpenRouter            | `'openai'`    | はい     | OpenAI-compatible です。テキスト関数には `https://openrouter.ai/api/v1/chat/completions` を、埋め込み関数には `https://openrouter.ai/api/v1/embeddings` を使用します。モデル名は `<vendor>/<model>` の形式です。 |
+| vLLM, Ollama, LiteLLM | `'openai'`    | はい     | OpenAI-compatible なサーバーです。                                                                                                                                                |
 
 ## オブザーバビリティ {#observability}
 
