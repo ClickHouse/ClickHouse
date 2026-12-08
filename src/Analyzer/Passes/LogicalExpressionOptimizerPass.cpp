@@ -2122,7 +2122,8 @@ public:
         if (mode == Mode::JOIN_ON_AND_COMPARE_CHAIN)
         {
             auto * function_node = node->as<FunctionNode>();
-            if (function_node && function_node->getFunctionName() == "and" && getSettings()[Setting::optimize_and_compare_chain])
+            if (function_node && function_node->getFunctionName() == "and" && getSettings()[Setting::optimize_and_compare_chain]
+                && !readsGroupByKey(node))
                 tryOptimizeAndCompareChain(node);
         }
     }
@@ -2134,13 +2135,20 @@ public:
         if (!function_node)
             return;
 
-        if (function_node->getFunctionName() == "or")
+        const bool is_or = function_node->getFunctionName() == "or";
+        const bool is_and = function_node->getFunctionName() == "and";
+
+        /// `and` or `or` reads a comparison as a `GROUP BY` key from the aggregation result, which does not have the compared column.
+        if ((is_or || is_and) && readsGroupByKey(node))
+            return;
+
+        if (is_or)
         {
             tryReplaceOrEqualsChainWithIn(node);
             return;
         }
 
-        if (function_node->getFunctionName() == "and")
+        if (is_and)
         {
             tryOptimizeAndCompareNotEqualsChain(node);
             return;

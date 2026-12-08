@@ -1,0 +1,71 @@
+rewrites = 0
+a comparison with a constant
+1	6
+two comparisons of one column
+1	1	3
+a nested AND
+1	1	3
+a comparison that is always true
+1	10
+notEquals chain
+1	1	1	2
+equals chain
+0	0	1	1
+0	1	0	1
+1	0	0	1
+equals chain, SELECT
+0	0	0	0	2
+0	0	1	1	1
+0	1	0	1	1
+1	0	0	1	1
+equals chain, CUBE
+0	1	2
+1	1	2
+2	0	2
+2	0	2
+3	0	2
+3	0	2
+compare chain
+1	1	1
+rewrites = 1
+a comparison with a constant
+1	6
+two comparisons of one column
+1	1	3
+a nested AND
+1	1	3
+a comparison that is always true
+1	10
+notEquals chain
+1	1	1	2
+equals chain
+0	0	1	1
+0	1	0	1
+1	0	0	1
+equals chain, SELECT
+0	0	0	0	2
+0	0	1	1	1
+0	1	0	1	1
+1	0	0	1	1
+equals chain, CUBE
+0	1	2
+1	1	2
+2	0	2
+2	0	2
+3	0	2
+3	0	2
+compare chain
+1	1	1
+WHERE
+SELECT
+    equals(__table1.number, 1) AS k1,
+    equals(__table1.number, 2) AS k2,
+    equals(__table1.number, 3) AS k3,
+    count() AS `count()`
+FROM numbers(5) AS __table1
+WHERE in(__table1.number, (1, 2, 3))
+GROUP BY
+    equals(__table1.number, 1),
+    equals(__table1.number, 2),
+    equals(__table1.number, 3)
+HAVING or(equals(__table1.number, 1), equals(__table1.number, 2), equals(__table1.number, 3))
