@@ -1,6 +1,5 @@
 #include <base/arithmeticOverflow.h>
 #include <algorithm>
-#include <cerrno>
 #include <filesystem>
 #include <memory>
 #include <DataTypes/DataTypeArray.h>
@@ -167,7 +166,7 @@ protected:
         chassert(segment_holder->size() == 1);
         if (auto ec = segment_holder->front().getKeyMetadata()->createBaseDirectory(); ec)
         {
-            const bool is_no_space = ec.category() == std::generic_category() && (ec.value() == ENOSPC || ec.value() == EDQUOT);
+            const bool is_no_space = ec.category() == std::generic_category() && isNoSpaceLeftOnDevice(ec.value());
             if (!allow_no_space_left_on_device || !is_no_space)
                 throw std::filesystem::filesystem_error(fmt::format("createBaseDirectory failed for {}", key), ec);
             no_space_for_directory = PreformattedMessage::create(
