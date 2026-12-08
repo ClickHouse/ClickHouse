@@ -882,7 +882,7 @@ std::tuple<IASTHash, String, VectorWithMemoryTracking<size_t>> calculateASTHashA
         /// Get the query string before `calculateASTHash` mutates the AST (it strips cache-related SETTINGS).
         auto qs = queryStringFromAST(cleaned);
         auto hash = calculateASTHash(cleaned, current_database, settings, is_subquery, /*pre_cleaned=*/ true);
-        return {hash, std::move(qs), {}};
+        return {hash, std::move(qs), VectorWithMemoryTracking<size_t>{}};
     }
     auto cleaned = ast->clone();
     auto result_column_order = sortSelectList(cleaned, settings);
