@@ -390,6 +390,8 @@ std::pair<std::string, UInt16> DNSResolver::splitHostAndPort(const std::string &
 Poco::Net::SocketAddress DNSResolver::resolveAddress(const std::string & host_and_port)
 {
     auto [host, port] = splitHostAndPort(host_and_port);
+    if (port)
+        return resolveAddress(host, port);
     NameResolutionFilter::check(host);
 
     if (impl->disable_cache)
@@ -401,7 +403,10 @@ Poco::Net::SocketAddress DNSResolver::resolveAddress(const std::string & host_an
 
 Poco::Net::SocketAddress DNSResolver::resolveAddress(const std::string & host, UInt16 port)
 {
-    NameResolutionFilter::check(host);
+    /// With the port, which is applied as in the HTTP connection pool, and which lets the internal endpoints
+    /// through. The host-only checks inside are passed by then, hence the scope.
+    NameResolutionFilter::check(host, port);
+    NameResolutionFilter::InternalScope internal_scope;
 
     if (impl->disable_cache)
         return Poco::Net::SocketAddress(pickAddress(getResolvedIPAddressesWithFiltering(host)), port);
@@ -412,6 +417,10 @@ Poco::Net::SocketAddress DNSResolver::resolveAddress(const std::string & host, U
 
 std::vector<Poco::Net::SocketAddress> DNSResolver::resolveAddressList(const std::string & host, UInt16 port)
 {
+    /// See `resolveAddress`.
+    NameResolutionFilter::check(host, port);
+    NameResolutionFilter::InternalScope internal_scope;
+
     auto ip_addresses = resolveHostAllInOriginOrder(host);
     std::vector<Poco::Net::SocketAddress> socket_addresses;
     socket_addresses.reserve(ip_addresses.size());

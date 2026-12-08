@@ -25,7 +25,7 @@ namespace DB
 ///
 /// A library usually passes the port to `getaddrinfo` together with the host (`librdkafka`, `libpq`), and the
 /// port of an entry of the list is applied then, as in `RemoteHostFilter::checkHostAndPortOrBucketEndpoint`.
-/// A resolution that does not name a port (`DNSResolver`, a library that passes no service or the name of one)
+/// A resolution that does not name a port (`DNSResolver::resolveHost`, a library that passes no service or the name of one)
 /// is checked by the host alone: see `RemoteHostFilter::checkHostName`. Literal IP addresses are checked as
 /// host names, as in `RemoteHostFilter`.
 ///
@@ -40,7 +40,12 @@ namespace DB
 ///   consult them;
 /// - endpoints registered with `addInternalEndpoint` are exempt in `getaddrinfo` as well, but only together with
 ///   their port. This is for the hosts that a library resolves in a thread which no `InternalScope` reaches:
-///   the raft peers, resolved by a thread of `asio` inside NuRaft.
+///   the raft peers, resolved by a thread of `asio` inside NuRaft;
+/// - endpoints registered with `addInternalEndpointWithoutHost` are exempt only together with their port,
+///   in the resolver of the server as well: the name node of an HDFS disk, whose data nodes may share its host.
+///
+/// The resolver of the server applies the port when it knows it (`DNSResolver::resolveAddress` with a port,
+/// `DNSResolver::resolveAddressList`, the HTTP connection pool), as in `check(host, port)`.
 class NameResolutionFilter : private boost::noncopyable
 {
 public:
@@ -60,6 +65,12 @@ public:
 
     /// The same for an endpoint written as `host:port` or `[ipv6]:port`.
     static void addInternalEndpoint(std::string_view host_and_port);
+
+    /// Allows resolving `host` together with `port` regardless of `remote_url_allow_hosts`, but not `host` alone:
+    /// a resolution of `host` that does not name `port` stays subject to `remote_url_allow_hosts`. For an endpoint
+    /// that the server connects to by itself while the peers that it discovers through it, possibly on the same
+    /// host, are checked: the name node of an HDFS disk and its data nodes.
+    static void addInternalEndpointWithoutHost(std::string_view host, UInt16 port);
 
     /// Whether a library may resolve `host` for the port or service name `service`. Logs a rejection.
     /// With a port, the port of a `<host>` entry is applied; with a service name or without a service,

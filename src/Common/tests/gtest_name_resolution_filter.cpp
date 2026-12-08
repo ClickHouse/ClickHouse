@@ -230,3 +230,22 @@ TEST_F(NameResolutionFilterTest, InternalEndpoint)
     EXPECT_EQ(resolveWithCLibrary("127.0.0.4"), 0);
 #endif
 }
+
+/// An endpoint registered without its host, such as the name node of an HDFS disk, is exempt only together with
+/// its port, in the resolver of the server too: a data node on the same host stays subject to the filter.
+TEST_F(NameResolutionFilterTest, InternalEndpointWithoutHost)
+{
+    configure(true);
+    DB::NameResolutionFilter::addInternalEndpointWithoutHost("127.0.0.8", 8020);
+
+    EXPECT_NO_THROW(DB::NameResolutionFilter::check("127.0.0.8", 8020));
+    EXPECT_NO_THROW(DB::DNSResolver::instance().resolveAddress("127.0.0.8", 8020));
+    EXPECT_NO_THROW(DB::DNSResolver::instance().resolveAddress("127.0.0.8:8020"));
+    EXPECT_NO_THROW(DB::DNSResolver::instance().resolveAddressList("127.0.0.8", 8020));
+
+    EXPECT_THROW(DB::NameResolutionFilter::check("127.0.0.8"), DB::Exception);
+    EXPECT_THROW(DB::NameResolutionFilter::check("127.0.0.8", 50010), DB::Exception);
+    EXPECT_THROW(DB::DNSResolver::instance().resolveAddress("127.0.0.8", 50010), DB::Exception);
+    EXPECT_THROW(DB::DNSResolver::instance().resolveAddressList("127.0.0.8", 50010), DB::Exception);
+    EXPECT_THROW(DB::DNSResolver::instance().resolveHost("127.0.0.8"), DB::Exception);
+}

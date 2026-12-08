@@ -159,6 +159,8 @@ bool isAllowedImpl(std::string_view host, std::string_view service, Caller calle
             return true;
         if (!service.empty() && s.internal_endpoints.contains(endpointKey(normalized, service)))
             return true;
+        if (caller == Caller::Server && port && s.internal_endpoints.contains(endpointKey(normalized, std::to_string(*port))))
+            return true;
     }
 
     /// A library asks for the port together with the host, as the `service` of `getaddrinfo`, so the port of
@@ -244,6 +246,13 @@ void NameResolutionFilter::addInternalEndpoint(std::string_view host, UInt16 por
         return;
 
     addInternalHost(host);
+    addInternalEndpointWithoutHost(host, port);
+}
+
+void NameResolutionFilter::addInternalEndpointWithoutHost(std::string_view host, UInt16 port)
+{
+    if (host.empty())
+        return;
 
     auto key = endpointKey(normalizeHost(host), std::to_string(port));
     auto & s = state();
