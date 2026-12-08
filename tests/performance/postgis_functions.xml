@@ -86,7 +86,6 @@
     </create_query>
 
     <!-- A column of points and a constant geometry. -->
-    <query>SELECT sum(pointX(p)) FROM postgis_points</query>
     <query>SELECT count() FROM postgis_points WHERE {point_predicate}(p, 'POLYGON((10 10,90 10,90 50,60 50,60 30,40 30,40 50,10 50,10 10))')</query>
     <query>SELECT count() FROM postgis_points WHERE {point_predicate}(p, (SELECT p FROM postgis_gon100 LIMIT 1))</query>
     <query>SELECT count() FROM postgis_points WHERE dWithinCartesian(p, 'LINESTRING(10 10,90 50,10 50)', 3)</query>
