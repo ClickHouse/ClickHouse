@@ -1118,11 +1118,70 @@ cp /var/log/clickhouse-server/clickhouse-server.upgrade.log /test_output/clickho
 # `StorageFileLog::StorageFileLog` + `neither a regular file, nor a directory` (a file path) or
 #       `The directory ... of the path ... does not exist` or `Globs are supported only in the file name of the path`
 #       (a glob path; the second when the directory name has glob characters) is a `FileLog` table left behind without its
-#       files by an interrupted test. Scoped to the tests that do this, so a missing path of any other table still fails.
+#       files by a test whose `DROP TABLE` did not run. Scoped to the tests that do this, so a missing path of any other table still fails.
 # `PartMovesBetweenShardsOrchestrator` + `NO_SUCH_DATA_PART` on the shard of `05565_part_move_to_shard_source_part_removed`
-#       is that test's move, whose part it removes on purpose: the stress phase can stop the file before its
-#       `KILL PART_MOVE_TO_SHARD`, and the upgraded server retries the move every 3 seconds. Requires the orchestrator, the
-#       fixture's destination shard and the code together, so a failed move of any other table still fails this job.
+#       or of `05842_part_move_to_shard_source_part_mutated` is the move of these tests, whose part they remove or replace
+#       by a mutation on purpose: the stress phase can stop the file before its `KILL PART_MOVE_TO_SHARD`, and the upgraded
+#       server retries the move every 3 seconds. Requires the orchestrator, the fixture's destination shard and the code
+#       together, so a failed move of any other table still fails this job.
+# `processQueueEntry` + `Received error from remote server` + `NO_SUCH_DATA_PART` for the `dst` table of
+#       `05842_part_move_to_shard_source_part_mutated`, which asks the `src` replica of the fixture for a part, is the same
+#       fixture with a statement lost: the test stops the fetches of `dst` to choose when the part is cloned, and a client
+#       stopped by the fault injection of the stress worker skips its `SYSTEM START FETCHES dst`. The file goes on, replaces
+#       the source part by a mutation and cancels the move, but the cancel waits for the destination, and its rollback
+#       leaves the `CLONE_PART_FROM_SHARD` entry in the queue of the destination
+#       (https://github.com/ClickHouse/ClickHouse/issues/138269). The restart lifts the stop of the fetches, so the upgraded
+#       server keeps asking for a part that is not there anymore. Requires the fixture's destination table, the replica path
+#       of its source and the code together, so a failed fetch of any other table still fails this job.
+#       The server side of the same request, `InterserverIOHTTPHandler` + `No part ... in table`, has nothing of the
+#       fixture in it, so it is ignored only for the parts that the lines of the fixture name (see
+#       `part_move_fixture_missing_parts.txt` below): the same error about any other part still fails this job, and the
+#       one about the same part of another table does too, by the line of the table that asks, which is in this server.
+# `Cannot quickly remove directory ... delete_tmp_... by removing files; fallback to recursive removal` + `CANNOT_RMDIR`
+#       (`Directory not empty`) for a table of the `skip_index_stale_type` tests, and the `MetadataOperationsHolder::commit`
+#       line logged for the same directory just before it: these tests fully expire a column by its TTL in a mutation, and
+#       the previous release leaves the files of that column in the new part on an object storage disk without listing
+#       them in `checksums.txt` (https://github.com/ClickHouse/ClickHouse/issues/134206). The upgraded server loads such
+#       a part as outdated and removes it: removing the listed files leaves the directory non-empty, and the part is then
+#       removed recursively. It is fixed in https://github.com/ClickHouse/ClickHouse/pull/134298, so the parts written by
+#       the upgraded server do not have it; remove both entries when the previous release has the fix. The first entry
+#       requires the tables of these tests (including the `t_absent_` ones of `04869` and `05031`), so the same error for
+#       any other table still fails this job. It accepts both variants of the reason: `strerror: Directory not empty` on
+#       an encrypted disk, where the error comes from the metadata transaction, and `the directory is not empty` on a
+#       plain object storage disk, which checks it before starting the transaction. The second one cannot name a table,
+#       because `MetadataOperationsHolder::commit` logs only the path, so it requires the removal of a `delete_tmp_`
+#       directory of a part on the `s3` disks with `Directory not empty`; such a line is always followed by the
+#       table-scoped one. The table name has no ` (uuid)` suffix when the test database is `Ordinary`.
+# `ReplicatedMergeTreeAttachThread` + `TOO_MANY_UNEXPECTED_DATA_PARTS` on `t_replace_cover_rep` is the fixture of
+#       `05259_replace_partition_covers_outdated_parts_replicated`: it stops cleanup and drops a part, leaving two parts
+#       on disk that are no longer in ZooKeeper until its `REPLACE PARTITION` writes a part that covers them. An injected
+#       `Code: 241` can stop the file between the two, and then every restart, of the previous release too, refuses to
+#       attach the table. Requires the attach thread, the fixture table and the code together, so the same refusal of
+#       any other table still fails this job.
+# `MutatePlainMergeTreeTask` / `MergeTreeBackgroundExecutor` + `FUNCTION_THROW_IF_VALUE_IS_NON_ZERO` for the task
+#       `1_1_1_0_3` is the mutation of `05331_replace_partition_covers_outdated_mutated_parts`, which fails on purpose
+#       (`k = 2 OR throwIf(k = 1)`). When an injected `Code: 241` fails the commit of the empty covering part of its
+#       `REPLACE PARTITION`, the previous release rolls back only that part and leaves `1_1_1_0` outdated in memory
+#       only, so the mutation has no part to do, is not listed as unfinished and is not killed before the upgrade; the
+#       upgraded server loads `1_1_1_0` as active again and keeps retrying the mutation. The fix is in
+#       https://github.com/ClickHouse/ClickHouse/pull/133703; remove the entry when the previous release has it. The
+#       lines carry the UUID of the table instead of its name, so the entry requires the task of that part and mutation
+#       version, the code and the predicate of the fixture together, and any other failed mutation still fails this job.
+# `ReplicatedMergeTreeAttachThread` + `DUPLICATE_INTERSERVER_IO_ENDPOINT` on `already_exists_1` / `already_exists_2` is the
+#       fixture of `03167_attach_as_replicated_errors`: its `ATTACH TABLE already_exists_1 AS REPLICATED` fails on purpose on
+#       the replica path of `already_exists_2` but rewrites the stored definition first, and the last statement of the file
+#       converts it back. A client stopped by the fault injection of the stress worker skips that statement, and then every
+#       restart, of the previous release too, loads both tables on one replica and one of them stays readonly
+#       (https://github.com/ClickHouse/ClickHouse/issues/137252; remove the entry when the previous release has the fix).
+#       Requires the fixture tables, the code and the fixture's replica path together, so a duplicate endpoint of any other
+#       table still fails this job.
+# The parts that the `dst` table of `05842_part_move_to_shard_source_part_mutated` asks its source for and does not get,
+# as patterns for the lines of the server side of these requests. Without such requests the file is empty, and an empty
+# file of patterns matches nothing.
+grep -ao -e "<Error> test_[a-z0-9_]*\.dst\( ([0-9a-f-]*)\)\?: .*StorageReplicatedMergeTree::processQueueEntry.*Code: 86\. DB::HTTPException: Received error from remote server [^ ]*%2Fclickhouse%2F05842_part_move_to_shard_source_part_mutated_[^%]*%2Fsrc%2Freplicas%2Fr1&part=[A-Za-z0-9_-]*&" /test_output/clickhouse-server.upgrade.log \
+    | sed -e 's/.*&part=\([A-Za-z0-9_-]*\)&$/<Error> InterserverIOHTTPHandler: Code: 232\\. DB::Exception: No part \1 in table\\. (NO_SUCH_DATA_PART)/' \
+    | sort -u > /tmp/part_move_fixture_missing_parts.txt
+
 echo "Check for Error messages in server log:"
 rg -Fav -e "Code: 236. DB::Exception: Cancelled merging parts" \
            -e "Code: 236. DB::Exception: Cancelled mutating parts" \
@@ -1218,10 +1277,17 @@ rg -Fav -e "Code: 236. DB::Exception: Cancelled merging parts" \
     | grep -av -e "backup_database.*Detaching broken part.*backward incompatibility" \
     | grep -av -e "03277_database_backup_database_file_engine.*_restore.*Detaching broken part.*backward incompatibility" \
     | grep -av -e "StorageFileLog (.*): The absolute data path should be inside" \
-    | grep -av -e "StorageFileLog::StorageFileLog(.*): Code: 36\. DB::Exception: The path .*/user_files/\(02889_file_log_save_errors\|05316_file_log_copytruncate\|05316_file_log_error_does_not_lock_table\|05316_file_log_relative_path\|05317_file_log_partial_last_line\|05318_file_log_one_bad_file\|05319_file_log_rename_in_reused_inode\|05394_file_log_modify_after_rename_recreate\|05394_filelog_engine_file_source_grant\|05395_filelog_drop_idle_while_other_busy\)_.* neither a regular file, nor a directory" \
+    | grep -av -e "StorageFileLog::StorageFileLog(.*): Code: 36\. DB::Exception: The path .*/user_files/\(02889_file_log_save_errors\|05316_file_log_copytruncate\|05316_file_log_error_does_not_lock_table\|05316_file_log_relative_path\|05317_file_log_partial_last_line\|05318_file_log_one_bad_file\|05319_file_log_rename_in_reused_inode\|05394_file_log_modify_after_rename_recreate\|05394_filelog_engine_file_source_grant\|05395_filelog_drop_idle_while_other_busy\|06017_values_format_no_expressions_filelog\)_.* neither a regular file, nor a directory" \
     | grep -av -e "StorageFileLog::StorageFileLog(.*): Code: 36\. DB::Exception: Globs are supported only in the file name of the path .*/user_files/05316_file_log_globs_" \
     | grep -av -e "StorageFileLog::StorageFileLog(.*): Code: 36\. DB::Exception: The directory .*/user_files/05316_file_log_globs_.* of the path .* does not exist" \
-    | grep -av -e "(PartMovesBetweenShardsOrchestrator): .*Code: 232\. DB::Exception: Part [^ ]* is not active on replica [^ ]*, it cannot be attached on shard /clickhouse/05565_part_move_to_shard_source_part_removed_[^/]*/dst\. (NO_SUCH_DATA_PART)" \
+    | grep -av -e "(PartMovesBetweenShardsOrchestrator): .*Code: 232\. DB::Exception: Part [^ ]* is not active on replica [^ ]*, it cannot be attached on shard /clickhouse/\(05565_part_move_to_shard_source_part_removed\|05842_part_move_to_shard_source_part_mutated\)_[^/]*/dst\. (NO_SUCH_DATA_PART)" \
+    | grep -av -e "<Error> test_[a-z0-9_]*\.dst\( ([0-9a-f-]*)\)\?: .*StorageReplicatedMergeTree::processQueueEntry.*Code: 86\. DB::HTTPException: Received error from remote server [^ ]*%2Fclickhouse%2F05842_part_move_to_shard_source_part_mutated_[^%]*%2Fsrc%2Freplicas%2Fr1&part=[A-Za-z0-9_-]*&.*Code: 232\. DB::Exception: No part [^ ]* in table\. (NO_SUCH_DATA_PART)" \
+    | grep -av -f /tmp/part_move_fixture_missing_parts.txt \
+    | grep -av -e "<Error> test_[a-z0-9_]*\.t_\(sibling\|two_indices\|rematerialize\|absent\)_[a-z_]*\( ([0-9a-f-]*)\)\?: Cannot quickly remove directory [^ ]*/delete_tmp_[^/ ]* by removing files; fallback to recursive removal\. Reason: Code: 566\. .*\(strerror: Directory not empty\|Unable to remove directory [^ ]*/delete_tmp_[^/ ]*, the directory is not empty\).*(CANNOT_RMDIR)" \
+    | grep -av -e "<Error> void DB::MetadataOperationsHolder::commit(): Code: 566\. DB::ErrnoException: Cannot remove directory /var/lib/clickhouse/disks/s3/[^ ]*/delete_tmp_[^/ ]*: , errno: 39, strerror: Directory not empty: While committing metadata operation" \
+    | grep -av -e "<Error> test_[a-z0-9_]*\.t_replace_cover_rep (ReplicatedMergeTreeAttachThread): Initialization failed, table will remain readonly\. Error: Code: 231\. DB::Exception: The local set of parts of table test_[a-z0-9_]*\.t_replace_cover_rep .*(TOO_MANY_UNEXPECTED_DATA_PARTS)" \
+    | grep -av -e "\({[0-9a-f-]*::1_1_1_0_3} <Error> MutatePlainMergeTreeTask\|{[0-9a-f-]*::1_1_1_0_3} <Error> virtual bool DB::MutatePlainMergeTreeTask::executeStep()\|<Error> MergeTreeBackgroundExecutor: Exception while executing background task {[0-9a-f-]*::1_1_1_0_3}\): Code: 395\. DB::Exception: Value passed to 'throwIf' function is non-zero: while executing 'FUNCTION or(equals(__table1\.k, 2_UInt8) :: 3, throwIf(equals(__table1\.k, 1_UInt8)) :: 2) -> .*(FUNCTION_THROW_IF_VALUE_IS_NON_ZERO)" \
+    | grep -av -e "<Error> test_[a-z0-9_]*\.already_exists_[12] (ReplicatedMergeTreeAttachThread): Initialization failed, table will remain readonly\. Error: Code: 220\. DB::Exception: Duplicate interserver IO endpoint: DataPartsExchange:default:/clickhouse/tables/[0-9a-f-]*/s1/replicas/r1\. (DUPLICATE_INTERSERVER_IO_ENDPOINT)" \
     | grep -Fa "<Error>" > /test_output/upgrade_error_messages.txt || true
 
 if [ -s /test_output/upgrade_error_messages.txt ]; then
