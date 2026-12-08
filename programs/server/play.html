@@ -5602,6 +5602,10 @@ class QueryResultElement extends HTMLElement
         table.style.display = 'table';
 
         this._row_idx = 0;
+        /// A new header starts a new table: the truncation of the table it replaces (a preview that
+        /// hit `_max_rows` or `_max_cells`) does not carry over to it, in particular not to a real
+        /// result with no rows.
+        this._incomplete_result = false;
     }
 
     /// Real-time preview of the query result (the `preview` packets of framing formats, see the
@@ -5642,6 +5646,7 @@ class QueryResultElement extends HTMLElement
         this._dataTable.classList.remove('preview');
         this._header = {};
         this._row_idx = 0;
+        this._incomplete_result = false;
     }
 
     appendRow(row, fragment)
