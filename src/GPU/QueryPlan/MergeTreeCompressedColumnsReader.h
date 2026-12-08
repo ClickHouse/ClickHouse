@@ -77,7 +77,14 @@ public:
         const MarkRanges & ranges,
         const ISerialization::SubstreamPath & substream_path = {});
 
+    /// The one stream of `data.bin` of a compact part, which every column of it reads, read by its `ranges`.
+    static std::shared_ptr<MergeTreeReaderStream> openCompactStream(
+        const IMergeTreeDataPart & part, const MergeTreeReaderSettings & settings, const MarkRanges & ranges);
+
     static ISerialization::SubstreamPath stringSizesPath();
+
+    /// The column of the marks of `column` in `part`: 0 of a wide part.
+    static size_t markColumnOf(const IMergeTreeDataPart & part, const NameAndTypePair & column);
 
     /// The decompressed bytes of the stream of `column` at `substream_path` in `part`.
     static size_t streamBytesOf(const IMergeTreeDataPart & part, const NameAndTypePair & column, const ISerialization::SubstreamPath & substream_path);
@@ -95,6 +102,8 @@ private:
     const IMergeTreeDataPart & part;
     const MarkRanges ranges;
     const bool prefetches;
+    /// Of a compact part, whose columns are read by one stream of `data.bin`.
+    const bool compact;
     /// Of each column, its sizes, if it has, and its values.
     std::vector<std::unique_ptr<ColumnStream>> streams;
 
