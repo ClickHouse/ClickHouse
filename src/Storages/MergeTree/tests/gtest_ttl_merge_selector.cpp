@@ -31,11 +31,11 @@ PartProperties makeExpiredPart(const std::string & name)
             .has_any_non_finished_row_delete_ttls = true,
             .has_any_non_finished_group_by_ttls = false,
             .has_any_non_finished_column_ttls = false,
-            .part_min_ttl = now - 10,
             .part_max_ttl = now - 10,
-            .column_min_ttl = 0,
             .row_delete_min_ttl = now - 10,
+            .group_by_min_ttl = 0,
             .group_by_min_of_max_ttl = 0,
+            .column_min_ttl = 0,
         },
         .recompression_ttl_info = PartProperties::RecompressTTLInfo{.will_change_codec = true, .next_recompress_ttl = now - 10},
     };

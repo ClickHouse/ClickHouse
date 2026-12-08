@@ -47,15 +47,15 @@ struct PartProperties
         const bool has_any_non_finished_group_by_ttls;
         const bool has_any_non_finished_column_ttls;
 
-        const time_t part_min_ttl;
         const time_t part_max_ttl;
-        /// The earliest due time among the unfinished column TTLs, as opposed to `part_min_ttl`,
-        /// which is the minimum across the row TTLs as well.
-        const time_t column_min_ttl;
         /// The earliest time at which a row expires for an unfinished TTL deleting rows.
         const time_t row_delete_min_ttl;
+        /// The earliest time at which a row expires for an unfinished `GROUP BY` TTL.
+        const time_t group_by_min_ttl;
         /// The earliest time at which all rows have expired for an unfinished `GROUP BY` TTL (the minimum of their `max`).
         const time_t group_by_min_of_max_ttl;
+        /// The earliest due time among the unfinished column TTLs.
+        const time_t column_min_ttl;
     };
     const std::optional<GeneralTTLInfo> general_ttl_info = std::nullopt;
 

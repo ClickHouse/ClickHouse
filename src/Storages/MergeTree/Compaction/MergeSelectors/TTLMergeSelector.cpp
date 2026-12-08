@@ -257,33 +257,6 @@ time_t TTLPartDropMergeSelector::getTTLAppliedAt(const PartitionStatistics &) co
     return 0;
 }
 
-TTLRowDeleteOrGroupByMergeSelector::TTLRowDeleteOrGroupByMergeSelector(
-    const PartitionsStatistics & partitions_stats_, Int64 merge_timeout_, time_t current_time_)
-    : ITTLMergeSelector(partitions_stats_, merge_timeout_, current_time_)
-{
-}
-
-time_t TTLRowDeleteOrGroupByMergeSelector::getTTLForPart(const PartProperties & part) const
-{
-    return part.general_ttl_info->part_min_ttl;
-}
-
-bool TTLRowDeleteOrGroupByMergeSelector::canConsiderPart(const PartProperties & part) const
-{
-    if (part.is_in_volume_where_merges_avoid)
-        return false;
-
-    if (!part.general_ttl_info.has_value())
-        return false;
-
-    return part.general_ttl_info->has_any_non_finished_row_delete_ttls || part.general_ttl_info->has_any_non_finished_group_by_ttls;
-}
-
-time_t TTLRowDeleteOrGroupByMergeSelector::getTTLAppliedAt(const PartitionStatistics & partition_stats) const
-{
-    return partition_stats.delete_ttl_applied_at;
-}
-
 TTLRowDeleteMergeSelector::TTLRowDeleteMergeSelector(const PartitionsStatistics & partitions_stats_, Int64 merge_timeout_, time_t current_time_)
     : ITTLMergeSelector(partitions_stats_, merge_timeout_, current_time_)
 {
@@ -306,6 +279,32 @@ bool TTLRowDeleteMergeSelector::canConsiderPart(const PartProperties & part) con
 }
 
 time_t TTLRowDeleteMergeSelector::getTTLAppliedAt(const PartitionStatistics & partition_stats) const
+{
+    return partition_stats.delete_ttl_applied_at;
+}
+
+TTLGroupByRowsMergeSelector::TTLGroupByRowsMergeSelector(const PartitionsStatistics & partitions_stats_, Int64 merge_timeout_, time_t current_time_)
+    : ITTLMergeSelector(partitions_stats_, merge_timeout_, current_time_)
+{
+}
+
+time_t TTLGroupByRowsMergeSelector::getTTLForPart(const PartProperties & part) const
+{
+    return part.general_ttl_info->group_by_min_ttl;
+}
+
+bool TTLGroupByRowsMergeSelector::canConsiderPart(const PartProperties & part) const
+{
+    if (part.is_in_volume_where_merges_avoid)
+        return false;
+
+    if (!part.general_ttl_info.has_value())
+        return false;
+
+    return part.general_ttl_info->has_any_non_finished_group_by_ttls;
+}
+
+time_t TTLGroupByRowsMergeSelector::getTTLAppliedAt(const PartitionStatistics & partition_stats) const
 {
     return partition_stats.delete_ttl_applied_at;
 }
