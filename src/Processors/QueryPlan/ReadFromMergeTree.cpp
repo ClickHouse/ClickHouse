@@ -25,6 +25,7 @@
 #include <DataTypes/TypeTree.h>
 #include <DataTypes/hasNullable.h>
 #include <Formats/FormatSettings.h>
+#include <Functions/FunctionFactory.h>
 #include <Functions/FunctionsMiscellaneous.h>
 #include <Functions/IFunction.h>
 #include <Functions/indexHint.h>
@@ -39,6 +40,7 @@
 #include <Interpreters/DatabaseCatalog.h>
 #include <Storages/StorageProxy.h>
 #include <Interpreters/ExpressionActions.h>
+#include <Interpreters/IdentifierSemantic.h>
 #include <Interpreters/extractStringValueFilters.h>
 #include <Interpreters/inplaceBlockConversions.h>
 #include <Interpreters/MaterializedColumnDependencies.h>
@@ -3703,6 +3705,18 @@ struct PrimaryKeyWithMaterializedExpressions
     NameSet columns;
 };
 
+/// By name only, since analysis would touch the dictionary of `dictGet` and the like.
+bool hasOnlyDeterministicFunctions(const ASTPtr & ast, const ContextPtr & context)
+{
+    if (const auto * function = ast->as<ASTFunction>())
+    {
+        auto resolver = FunctionFactory::instance().tryGet(function->name, context);
+        if (!resolver || !resolver->isDeterministic() || resolver->isStateful())
+            return false;
+    }
+    return std::ranges::all_of(ast->children, [&](const ASTPtr & child) { return hasOnlyDeterministicFunctions(child, context); });
+}
+
 std::optional<PrimaryKeyWithMaterializedExpressions> substituteMaterializedColumnsInPrimaryKey(
     const StorageMetadataPtr & metadata_snapshot, const MergeTreeData & data, const ContextPtr & query_context)
 {
@@ -3711,11 +3725,14 @@ std::optional<PrimaryKeyWithMaterializedExpressions> substituteMaterializedColum
     if (!primary_key.expression_list_ast)
         return {};
 
+    /// A projection has no TTL of its own, but merges rebuild it from parts the table's TTL changed.
+    const auto table_metadata = data.getInMemoryMetadataPtr(query_context, false);
+
     /// Merges of the other engines and `TTL ... GROUP BY` rewrite the columns that the expressions read.
     using Mode = MergeTreeData::MergingParams::Mode;
     const auto mode = data.merging_params.mode;
     if ((mode != Mode::Ordinary && mode != Mode::Replacing && mode != Mode::Collapsing && mode != Mode::VersionedCollapsing)
-        || metadata_snapshot->hasAnyGroupByTTL())
+        || metadata_snapshot->hasAnyGroupByTTL() || table_metadata->hasAnyGroupByTTL())
         return {};
 
     /// Masking policies recompute MATERIALIZED columns at read time, while the index holds the stored values.
@@ -3725,12 +3742,12 @@ std::optional<PrimaryKeyWithMaterializedExpressions> substituteMaterializedColum
     /// A column TTL recomputes the non-key MATERIALIZED columns reading the expired column, but not the key columns.
     std::optional<MaterializedColumnDependencies> dependencies;
     NameSet ttl_columns;
-    if (const auto & column_ttls = metadata_snapshot->getColumnTTLs(); !column_ttls.empty())
-    {
-        for (const auto & [name, _] : column_ttls)
-            ttl_columns.insert(name);
+    for (const auto & [name, _] : metadata_snapshot->getColumnTTLs())
+        ttl_columns.insert(name);
+    for (const auto & [name, _] : table_metadata->getColumnTTLs())
+        ttl_columns.insert(name);
+    if (!ttl_columns.empty())
         dependencies.emplace(columns, query_context);
-    }
 
     /// SAMPLE adds its range to the key condition by the name of the sampling column.
     const Names * sampling_columns = metadata_snapshot->hasSamplingKey() ? &metadata_snapshot->getSamplingKey().column_names : nullptr;
@@ -3742,9 +3759,15 @@ std::optional<PrimaryKeyWithMaterializedExpressions> substituteMaterializedColum
         const auto * column = identifier ? columns.tryGet(identifier->name()) : nullptr;
         if (!column || column->default_desc.kind != ColumnDefaultKind::Materialized || !column->default_desc.expression)
             continue;
-        if (dependencies && !dependencies->findColumnsToRecalculate(column->name, ttl_columns).empty())
-            continue;
         if (sampling_columns && std::ranges::contains(*sampling_columns, column->name))
+            continue;
+        const auto & expression = column->default_desc.expression;
+        if (!std::ranges::all_of(IdentifiersCollector::collect(expression),
+                [&](const ASTIdentifier * source) { return columns.tryGetPhysical(source->name()).has_value(); }))
+            continue;
+        if (!hasOnlyDeterministicFunctions(expression, query_context))
+            continue;
+        if (dependencies && !dependencies->findColumnsToRecalculate(column->name, ttl_columns).empty())
             continue;
         positions.push_back(i);
     }
@@ -3811,7 +3834,7 @@ ConditionTemplate<KeyCondition>::Ptr ReadFromMergeTree::buildPrimaryKeyCondition
     Names & materialized_expressions_required_columns)
 {
     std::shared_ptr<const PrimaryKeyWithMaterializedExpressions> substituted;
-    if (query_context->getSettingsRef()[Setting::optimize_use_materialized_columns_in_primary_key])
+    if (filter.dag && filter.dag->dag && query_context->getSettingsRef()[Setting::optimize_use_materialized_columns_in_primary_key])
         if (auto key = substituteMaterializedColumnsInPrimaryKey(metadata_snapshot, data, query_context))
             substituted = std::make_shared<const PrimaryKeyWithMaterializedExpressions>(std::move(*key));
     uses_materialized_expressions = substituted != nullptr;

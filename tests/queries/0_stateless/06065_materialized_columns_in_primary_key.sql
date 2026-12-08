@@ -24,11 +24,19 @@ CREATE TABLE t_mat_pk_narrow (name String, name_len UInt8 MATERIALIZED length(na
 INSERT INTO t_mat_pk_narrow (name) VALUES ('John');
 SELECT extract(explain, 'Condition: .*') FROM (EXPLAIN indexes = 1 SELECT name FROM t_mat_pk_narrow WHERE length(name) < 5) WHERE explain LIKE '%Condition:%';
 
--- A non-deterministic expression: not used.
-DROP TABLE IF EXISTS t_mat_pk_rand;
-CREATE TABLE t_mat_pk_rand (x UInt64, r UInt64 MATERIALIZED rand()) ENGINE = MergeTree ORDER BY r;
-INSERT INTO t_mat_pk_rand (x) VALUES (1);
-SELECT extract(explain, 'Condition: .*') FROM (EXPLAIN indexes = 1 SELECT x FROM t_mat_pk_rand WHERE rand() > 0) WHERE explain LIKE '%Condition:%';
+-- A non-deterministic expression (dictGet) is not replaced, and the read does not touch the dictionary.
+DROP TABLE IF EXISTS t_mat_pk_dict_get;
+DROP DICTIONARY IF EXISTS t_mat_pk_dict;
+DROP TABLE IF EXISTS t_mat_pk_dict_src;
+CREATE TABLE t_mat_pk_dict_src (id UInt64, v String) ENGINE = MergeTree ORDER BY id;
+INSERT INTO t_mat_pk_dict_src VALUES (1, 'a'), (2, 'b');
+CREATE DICTIONARY t_mat_pk_dict (id UInt64, v String) PRIMARY KEY id SOURCE(CLICKHOUSE(TABLE 't_mat_pk_dict_src')) LIFETIME(0) LAYOUT(FLAT());
+CREATE TABLE t_mat_pk_dict_get (id UInt64, name String, v String MATERIALIZED dictGet('t_mat_pk_dict', 'v', id), name_len UInt64 MATERIALIZED length(name)) ENGINE = MergeTree ORDER BY (name_len, v) SETTINGS index_granularity = 1;
+INSERT INTO t_mat_pk_dict_get (id, name) VALUES (1, 'John'), (2, 'Ksenia');
+SET check_table_dependencies = 0;
+DROP DICTIONARY t_mat_pk_dict;
+SELECT extract(explain, 'Condition: .*') FROM (EXPLAIN indexes = 1 SELECT name FROM t_mat_pk_dict_get WHERE length(name) < 5) WHERE explain LIKE '%Condition:%';
+SELECT name FROM t_mat_pk_dict_get WHERE length(name) < 5;
 
 -- A range on the source column, through the monotonic expression.
 DROP TABLE IF EXISTS t_mat_pk_date;
@@ -88,6 +96,33 @@ INSERT INTO t_mat_pk_dynamic (name, v) VALUES ('John', 1), ('Ksenia', 2);
 SELECT extract(explain, 'Condition: .*') FROM (EXPLAIN indexes = 1 SELECT name FROM t_mat_pk_dynamic WHERE length(name) < 5) WHERE explain LIKE '%Condition:%';
 SELECT name FROM t_mat_pk_dynamic WHERE length(name) < 5;
 
+-- A key column whose expression reads a column that is not stored is not replaced, and the read does not fail.
+DROP TABLE IF EXISTS t_mat_pk_ephemeral;
+CREATE TABLE t_mat_pk_ephemeral (raw String EPHEMERAL, h UInt64 MATERIALIZED cityHash64(raw), name String, name_len UInt64 MATERIALIZED length(name)) ENGINE = MergeTree ORDER BY (name_len, h) SETTINGS index_granularity = 1;
+INSERT INTO t_mat_pk_ephemeral (raw, name) VALUES ('a', 'John'), ('b', 'Ksenia');
+SELECT extract(explain, 'Condition: .*') FROM (EXPLAIN indexes = 1 SELECT name FROM t_mat_pk_ephemeral WHERE length(name) < 5) WHERE explain LIKE '%Condition:%';
+SELECT name FROM t_mat_pk_ephemeral WHERE length(name) < 5;
+
+-- A projection with the MATERIALIZED column but without its source.
+DROP TABLE IF EXISTS t_mat_pk_projection;
+CREATE TABLE t_mat_pk_projection (x String, m UInt64 MATERIALIZED length(x), PROJECTION p (SELECT m ORDER BY m)) ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO t_mat_pk_projection (x) VALUES ('a'), ('bb');
+SELECT m FROM t_mat_pk_projection WHERE m = 2;
+
+-- A projection has no TTL of its own, but merges rebuild it from parts that the table's TTL changed.
+DROP TABLE IF EXISTS t_mat_pk_projection_column_ttl;
+CREATE TABLE t_mat_pk_projection_column_ttl (k UInt64, d DateTime, x UInt64 TTL d + INTERVAL 1 DAY, m UInt64 MATERIALIZED intDiv(x, 10), PROJECTION p (SELECT k, x, m ORDER BY m)) ENGINE = MergeTree ORDER BY (m, k) SETTINGS index_granularity = 1;
+INSERT INTO t_mat_pk_projection_column_ttl (k, d, x) VALUES (1, '2000-01-01 00:00:00', 25);
+INSERT INTO t_mat_pk_projection_column_ttl (k, d, x) VALUES (2, '2000-01-01 00:00:00', 35);
+OPTIMIZE TABLE t_mat_pk_projection_column_ttl FINAL;
+SELECT count() FROM t_mat_pk_projection_column_ttl WHERE x < 10 SETTINGS optimize_use_projections = 1, force_optimize_projection = 1;
+
+DROP TABLE IF EXISTS t_mat_pk_projection_ttl_group_by;
+CREATE TABLE t_mat_pk_projection_ttl_group_by (k UInt64, x UInt64, m UInt64 MATERIALIZED intDiv(x, 10), d DateTime, PROJECTION p (SELECT k, x, m, d ORDER BY (m, d))) ENGINE = MergeTree ORDER BY (k, m, d) TTL d + INTERVAL 1 DAY GROUP BY k SET x = sum(x) SETTINGS index_granularity = 1;
+INSERT INTO t_mat_pk_projection_ttl_group_by (k, x, d) VALUES (1, 6, '2000-01-01 00:00:00'), (1, 7, '2000-01-01 00:00:00'), (1, 5, '2100-01-01 00:00:00'), (2, 25, '2000-01-01 00:00:00');
+OPTIMIZE TABLE t_mat_pk_projection_ttl_group_by FINAL;
+SELECT count() FROM t_mat_pk_projection_ttl_group_by WHERE x >= 10 SETTINGS optimize_use_projections = 1, force_optimize_projection = 1;
+
 -- Distributed index analysis sends the condition on the source column to the replicas.
 DROP TABLE IF EXISTS t_mat_pk_dia;
 CREATE TABLE t_mat_pk_dia (ts DateTime('UTC'), m DateTime('UTC') MATERIALIZED toStartOfMinute(ts), v UInt64) ENGINE = MergeTree ORDER BY m SETTINGS index_granularity = 1, distributed_index_analysis_min_parts_to_activate = 0, distributed_index_analysis_min_indexes_bytes_to_activate = 0, auto_statistics_types = '';
@@ -101,7 +136,6 @@ SELECT
 
 DROP TABLE t_mat_pk;
 DROP TABLE t_mat_pk_narrow;
-DROP TABLE t_mat_pk_rand;
 DROP TABLE t_mat_pk_date;
 DROP TABLE t_mat_pk_sum;
 DROP TABLE t_mat_pk_ttl_group_by;
@@ -110,4 +144,10 @@ DROP TABLE t_mat_pk_column_ttl_chain;
 DROP TABLE t_mat_pk_sample;
 DROP TABLE t_mat_pk_qcc;
 DROP TABLE t_mat_pk_dynamic;
+DROP TABLE t_mat_pk_dict_get;
+DROP TABLE t_mat_pk_dict_src;
+DROP TABLE t_mat_pk_ephemeral;
+DROP TABLE t_mat_pk_projection;
+DROP TABLE t_mat_pk_projection_column_ttl;
+DROP TABLE t_mat_pk_projection_ttl_group_by;
 DROP TABLE t_mat_pk_dia;
