@@ -8,6 +8,7 @@
 SET use_statistics = 1;
 SET materialize_statistics_on_insert = 1;
 -- The statistics are loaded to reorder the PREWHERE conditions.
+-- The constant has the type of the column, so the estimate of the condition on `t` reads its statistics.
 SET optimize_move_to_prewhere = 1, query_plan_optimize_prewhere = 1, allow_reorder_prewhere_conditions = 1;
 SET automatic_parallel_replicas_mode = 0;
 SET min_marks_per_part_to_load_statistics = 0;
@@ -24,7 +25,7 @@ INSERT INTO t_05406 SELECT number, tuple('') FROM numbers(10) SETTINGS max_block
 
 SYSTEM DROP STATISTICS CACHE;
 
-SELECT count() FROM t_05406 WHERE t = tuple('a') AND id < 5 FORMAT Null;
+SELECT count() FROM t_05406 WHERE t = tuple(toFixedString('a', 65536)) AND id < 5 FORMAT Null;
 
 WITH (SELECT value FROM system.metrics WHERE metric = 'StatisticsCacheCells') AS cells
 SELECT

@@ -452,9 +452,12 @@ bool ConditionSelectivityEstimator::extractAtomFromTree(const StorageMetadataPtr
             {
                 if (looked_up_columns)
                 {
-                    /// An `IN` reads at most the statistics of its left-hand column, so the set is not touched.
+                    /// An `IN` reads at most the statistics of its left-hand column, and only if its set is built.
+                    /// The set is not materialized here.
+                    const auto & rhs = func.getArgumentAt(1);
+                    const auto future_set = rhs.isConstant() ? rhs.tryGetPreparedSet() : nullptr;
                     const auto lhs_name = func.getArgumentAt(0).getColumnName();
-                    if (!metadata || metadata->getColumns().tryGet(lhs_name))
+                    if (future_set && future_set->get() && (!metadata || metadata->getColumns().tryGet(lhs_name)))
                         looked_up_columns->insert(lhs_name);
                     return false;
                 }

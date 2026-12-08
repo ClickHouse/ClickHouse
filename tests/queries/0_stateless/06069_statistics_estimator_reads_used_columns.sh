@@ -46,6 +46,8 @@ run q4_null_map "SELECT * FROM t WHERE n.null AND a > 0"
 run q5_nothing_to_read "SELECT * FROM t WHERE lower(d) = 'x' AND toString(c) LIKE '%5%'"
 run q6_in_exact "SELECT * FROM t WHERE a IN (1, 2, 3) AND d != 'x'"
 run q7_no_reorder "SELECT * FROM t WHERE a = 1 AND coalesce(b, c) > 0 SETTINGS allow_reorder_prewhere_conditions = 0"
+# The set of a subquery is not built when the conditions are ordered, so the estimate of the `IN` reads no statistics.
+$CLICKHOUSE_CLIENT --log_comment="q8_in_subquery_${RUN}" --query "SELECT * FROM t WHERE a IN (SELECT number FROM numbers(3)) AND d != 'x' FORMAT Null"
 
 echo "--- PREWHERE of q5 is the same as without statistics"
 $CLICKHOUSE_CLIENT --query "
@@ -67,6 +69,50 @@ SELECT
     if(loaded, ProfileEvents['SelectivityEstimatorInSetNotBuilt'] * parts / ProfileEvents['LoadedStatistics'], 0) AS in_set_not_built
 FROM system.query_log
 WHERE type = 'QueryFinish' AND is_initial_query AND current_database = currentDatabase() AND log_comment LIKE '%_${RUN}'
+    AND NOT startsWith(log_comment, 'q8_')
 ORDER BY name"
 
+echo "--- q8: the column of the IN is merged only if its set is built"
+# Every estimator build merges `d`, and `a` only if the set is built. A second plan may see the set built.
+$CLICKHOUSE_CLIENT --query "
+WITH (SELECT count() FROM system.parts WHERE database = currentDatabase() AND table = 't' AND active) AS parts
+SELECT
+    ProfileEvents['LoadedStatistics'] > 0
+    AND ProfileEvents['SelectivityEstimatorMergedStatistics']
+        = 2 * ProfileEvents['LoadedStatistics'] - ProfileEvents['SelectivityEstimatorInSetNotBuilt'] * parts
+FROM system.query_log
+WHERE type = 'QueryFinish' AND is_initial_query AND current_database = currentDatabase() AND log_comment = 'q8_in_subquery_${RUN}'"
+
 $CLICKHOUSE_CLIENT --query "DROP TABLE t"
+
+# A small read: the statistics of `a` are in memory, those of `c` are not. Ordering the conditions reads only `a`,
+# so pruning the parts by `a` and `c` must not load the statistics of `c`.
+$CLICKHOUSE_CLIENT -m --query "
+DROP TABLE IF EXISTS t2;
+CREATE TABLE t2 (a UInt32, c UInt32) ENGINE = MergeTree ORDER BY tuple()
+SETTINGS auto_statistics_types = 'basic, uniq_v2', prewarm_statistics_cache = 0,
+    max_bytes_to_merge_at_max_space_in_pool = 1, max_bytes_to_merge_at_min_space_in_pool = 1;
+"
+
+for i in 0 1 2 3; do
+    $CLICKHOUSE_CLIENT --materialize_statistics_on_insert 1 --max_insert_threads 1 --query "
+    INSERT INTO t2 SELECT number % 100, number FROM numbers($((i * 1000)), 1000)"
+done
+
+# Reattaching removes the statistics of the parts from memory.
+$CLICKHOUSE_CLIENT -m --query "
+DETACH TABLE t2;
+ATTACH TABLE t2;
+"
+$CLICKHOUSE_CLIENT --log_comment="q9_warm_${RUN}" --query "SELECT a FROM t2 WHERE a = 1 AND toString(a) != 'x' SETTINGS use_statistics_for_part_pruning = 0 FORMAT Null"
+$CLICKHOUSE_CLIENT --log_comment="q9_small_${RUN}" --query "SELECT count() FROM t2 WHERE a = 1 AND c + 1 > 5 SETTINGS use_statistics_for_part_pruning = 1, min_marks_per_part_to_load_statistics = 1000000 FORMAT Null"
+
+$CLICKHOUSE_CLIENT --query "SYSTEM FLUSH LOGS query_log"
+
+echo "--- q9: no statistics loaded from disk"
+$CLICKHOUSE_CLIENT --query "
+SELECT ProfileEvents['LoadedStatisticsMicroseconds'] = 0
+FROM system.query_log
+WHERE type = 'QueryFinish' AND is_initial_query AND current_database = currentDatabase() AND log_comment = 'q9_small_${RUN}'"
+
+$CLICKHOUSE_CLIENT --query "DROP TABLE t2"
