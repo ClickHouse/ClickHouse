@@ -4,9 +4,10 @@
 #include <Interpreters/StorageID.h>
 #include <Storages/IStorage_fwd.h>
 #include <Common/ActionLock.h>
-#include <Common/SetWithMemoryTracking.h>
+#include <Common/MapWithMemoryTracking.h>
 #include <base/types.h>
 
+#include <memory>
 #include <mutex>
 #include <utility>
 #include <unordered_map>
@@ -30,12 +31,15 @@ public:
     void remove(const StorageID & table_id, StorageActionBlockType action_type);
     void remove(const StoragePtr & table, StorageActionBlockType action_type);
 
-    /// Removes all locks of non-existing tables
+    /// Removes the locks of tables that do not exist anymore, and the locks held under the key of a table that
+    /// was dropped or destroyed, e.g. the locks that an `Alias` took on its target. Otherwise nothing could
+    /// release the latter, because `SYSTEM START` does not find the dropped table.
     void cleanExpired();
 
     /// The actions that a `SYSTEM STOP` stopped before a lazily loaded table was loaded, each with the key to hold its
     /// lock under: the materialized view or `Alias` that forwards the lock to the table, or nullptr for the table itself.
-    using PendingActionLocks = SetWithMemoryTracking<std::pair<StorageActionBlockType, const IStorage *>>;
+    /// The value is that wrapper, so that its lock is not taken if it has been dropped in the meantime.
+    using PendingActionLocks = MapWithMemoryTracking<std::pair<StorageActionBlockType, const IStorage *>, std::weak_ptr<IStorage>>;
 
     /// Takes the `pending` locks on `table`, the storage a `StorageTableProxy` has just built and not started yet,
     /// in the manager of the global context.
@@ -44,7 +48,16 @@ public:
 private:
     using StorageRawPtr = const IStorage *;
     using Locks = std::unordered_map<size_t, ActionLock>;
-    using StorageLocks = std::unordered_map<StorageRawPtr, Locks>;
+    /// The locks held under the key of `owner`: the table that `SYSTEM STOP` was applied to.
+    struct OwnerLocks
+    {
+        std::weak_ptr<IStorage> owner;
+        Locks locks;
+    };
+    using StorageLocks = std::unordered_map<StorageRawPtr, OwnerLocks>;
+
+    /// Requires `mutex` to be locked.
+    void addLockUnlocked(const StoragePtr & owner, StorageActionBlockType action_type, ActionLock action_lock);
 
     mutable std::mutex mutex;
     StorageLocks storage_locks;

@@ -43,12 +43,24 @@ namespace
 /// database replaces it with the loaded storage, so `SYSTEM STOP ...` and `SYSTEM START ...` may see
 /// different objects for the same table. Both address the loaded storage. A proxy that has not been
 /// loaded holds no lock here: it keeps the stopped actions itself and takes the locks when it is loaded.
-const IStorage * lockKey(const StoragePtr & table)
+StoragePtr lockOwner(const StoragePtr & table)
 {
     if (const auto * proxy = dynamic_cast<const StorageTableProxy *>(table.get()))
         if (auto loaded = proxy->getLoadedTable())
-            return loaded.get();
-    return table.get();
+            return loaded;
+    return table;
+}
+
+const IStorage * lockKey(const StoragePtr & table)
+{
+    return lockOwner(table).get();
+}
+
+/// Whether the locks held under the key of `owner` are to be released: the table was dropped or destroyed.
+bool isGone(const std::weak_ptr<IStorage> & owner)
+{
+    auto table = owner.lock();
+    return !table || table->is_dropped;
 }
 
 /// The table that `getActionLock` of `table` takes the lock from, if it is a lazily loaded table that has not been
@@ -96,7 +108,7 @@ void ActionLocksManager::add(const StoragePtr & table, StorageActionBlockType ac
     /// of the wrapper, so that `SYSTEM START` of the wrapper releases it.
     if (auto provider = findUnloadedActionLockProvider(table))
     {
-        const IStorage * owner = provider == table ? nullptr : lockKey(table);
+        StoragePtr owner = provider == table ? nullptr : lockOwner(table);
         if (provider->addPendingActionLock(action_type, owner) && !owner)
             return;
     }
@@ -106,10 +118,20 @@ void ActionLocksManager::add(const StoragePtr & table, StorageActionBlockType ac
 
     if (!action_lock.expired())
     {
-        const auto * key = lockKey(table);
+        auto owner = lockOwner(table);
         std::lock_guard lock(mutex);
-        storage_locks[key][action_type] = std::move(action_lock);
+        addLockUnlocked(owner, action_type, std::move(action_lock));
     }
+}
+
+void ActionLocksManager::addLockUnlocked(const StoragePtr & owner, StorageActionBlockType action_type, ActionLock action_lock)
+{
+    auto & owner_locks = storage_locks[owner.get()];
+    /// The key is the address of the table, which may be reused by another table after the previous one was destroyed.
+    /// The locks of the previous one are not to be released by `SYSTEM START` of the new one.
+    if (owner_locks.owner.lock() != owner)
+        owner_locks = OwnerLocks{.owner = owner, .locks = {}};
+    owner_locks.locks[action_type] = std::move(action_lock);
 }
 
 void ActionLocksManager::remove(const StorageID & table_id, StorageActionBlockType action_type)
@@ -129,19 +151,29 @@ void ActionLocksManager::remove(const StoragePtr & table, StorageActionBlockType
     std::lock_guard lock(mutex);
 
     if (auto it = storage_locks.find(key); it != storage_locks.end())
-        it->second.erase(action_type);
+        it->second.locks.erase(action_type);
 }
 
 void ActionLocksManager::takeLocksOfLoadedLazyTable(const StoragePtr & table, const PendingActionLocks & pending)
 {
     auto manager = Context::getGlobalContextInstance()->getActionLocksManager();
-    for (const auto & [action_type, owner] : pending)
+    for (const auto & [key, weak_owner] : pending)
     {
+        const auto & [action_type, owner_key] = key;
+        StoragePtr owner = table;
+        if (owner_key)
+        {
+            /// A wrapper that was dropped after `SYSTEM STOP` cannot be named in `SYSTEM START` anymore.
+            owner = weak_owner.lock();
+            if (!owner || owner->is_dropped)
+                continue;
+        }
+
         ActionLock action_lock = table->getActionLock(action_type);
         if (action_lock.expired())
             continue;
         std::lock_guard lock(manager->mutex);
-        manager->storage_locks[owner ? owner : table.get()][action_type] = std::move(action_lock);
+        manager->addLockUnlocked(owner, action_type, std::move(action_lock));
     }
 }
 
@@ -151,7 +183,9 @@ void ActionLocksManager::cleanExpired()
 
     for (auto it_storage = storage_locks.begin(); it_storage != storage_locks.end();)
     {
-        auto & locks = it_storage->second;
+        auto & locks = it_storage->second.locks;
+        if (isGone(it_storage->second.owner))
+            locks.clear();
         for (auto it_lock = locks.begin(); it_lock != locks.end();)
         {
             if (it_lock->second.expired())

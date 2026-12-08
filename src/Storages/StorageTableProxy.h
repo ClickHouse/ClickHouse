@@ -180,12 +180,12 @@ public:
     /// load every table it stops. `owner` is the key the lock is to be held under in `ActionLocksManager`: the
     /// materialized view or `Alias` that forwards the lock to this table and was stopped, or nullptr for this table
     /// itself. Returns false if the table is already loaded: the lock is to be taken from it.
-    bool addPendingActionLock(StorageActionBlockType action_type, const IStorage * owner)
+    bool addPendingActionLock(StorageActionBlockType action_type, const StoragePtr & owner)
     {
         std::lock_guard lock{nested_mutex};
         if (nested)
             return false;
-        pending_action_locks.emplace(action_type, owner);
+        pending_action_locks.insert_or_assign(std::pair{action_type, static_cast<const IStorage *>(owner.get())}, owner);
         return true;
     }
 
