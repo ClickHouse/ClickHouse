@@ -195,6 +195,8 @@ public:
         UInt64 preferred_block_size_bytes = 1000000;
         UInt64 preferred_max_column_in_block_size_bytes = 0;
         double min_filtration_ratio = 0.00001;
+        /// See the setting `merge_tree_read_at_least_one_granule`.
+        bool read_at_least_one_granule = false;
     };
 
     /// The result of reading from task.
