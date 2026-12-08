@@ -56,7 +56,7 @@ UInt64 calculateHashFromStep(const ReadFromParallelRemoteReplicasStep & source)
     return hash.get64();
 }
 
-/// The servers a remote read queries, and the queries it sends them: its tables, filters and columns.
+/// The servers a remote read queries with their default databases, and the queries it sends them: its tables, filters and columns.
 UInt64 calculateHashFromStep(const ReadFromRemote & source)
 {
     SipHash hash;
@@ -69,6 +69,8 @@ UInt64 calculateHashFromStep(const ReadFromRemote & source)
             hash.update(pool->getHost().size());
             hash.update(pool->getHost());
             hash.update(pool->getPort());
+            hash.update(pool->getDefaultDatabase().size());
+            hash.update(pool->getDefaultDatabase());
         }
         if (shard.query)
             shard.query->updateTreeHash(hash, /*ignore_aliases=*/true);

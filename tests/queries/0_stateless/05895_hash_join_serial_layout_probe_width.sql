@@ -160,6 +160,12 @@ FROM (EXPLAIN PIPELINE graph = 1, compact = 0 SELECT count() FROM (SELECT number
 SELECT count() FROM (SELECT number FROM numbers(500000) UNION ALL SELECT number FROM numbers(500000)) AS l JOIN t_probe_width_dim AS r ON l.number = r.k FORMAT Null;
 SELECT 'two-stream probe, next run', countIf(explain LIKE '%"JoiningTransform%'), countIf(explain LIKE '%"FillingRightJoinSide%')
 FROM (EXPLAIN PIPELINE graph = 1, compact = 0 SELECT count() FROM (SELECT number FROM numbers(500000) UNION ALL SELECT number FROM numbers(500000)) AS l JOIN t_probe_width_dim AS r ON l.number = r.k);
+-- A subquery that disables the statistics of its join does not use the record either.
+SELECT * FROM (SELECT count() FROM (SELECT number FROM numbers(500000) UNION ALL SELECT number FROM numbers(500000)) AS l JOIN t_probe_width_dim AS r ON l.number = r.k) FORMAT Null;
+SELECT 'two-stream probe in a subquery, next run', countIf(explain LIKE '%"JoiningTransform%'), countIf(explain LIKE '%"FillingRightJoinSide%')
+FROM (EXPLAIN PIPELINE graph = 1, compact = 0 SELECT * FROM (SELECT count() FROM (SELECT number FROM numbers(500000) UNION ALL SELECT number FROM numbers(500000)) AS l JOIN t_probe_width_dim AS r ON l.number = r.k));
+SELECT 'two-stream probe in a subquery without statistics', countIf(explain LIKE '%"JoiningTransform%'), countIf(explain LIKE '%"FillingRightJoinSide%')
+FROM (EXPLAIN PIPELINE graph = 1, compact = 0 SELECT * FROM (SELECT count() FROM (SELECT number FROM numbers(500000) UNION ALL SELECT number FROM numbers(500000)) AS l JOIN t_probe_width_dim AS r ON l.number = r.k SETTINGS collect_hash_table_stats_during_joins = 0));
 
 SELECT 'small probe, first run', countIf(explain LIKE '%"JoiningTransform%'), countIf(explain LIKE '%"FillingRightJoinSide%')
 FROM (EXPLAIN PIPELINE graph = 1, compact = 0 SELECT count() FROM numbers(1000) AS l JOIN t_probe_width_dim AS r ON l.number = r.k);
@@ -255,6 +261,7 @@ INSERT INTO t_probe_width_spill_dim SELECT number, number, number, number FROM n
 CREATE TABLE t_probe_width_spill_probe (k UInt64) ENGINE = Memory;
 INSERT INTO t_probe_width_spill_probe SELECT number % 10000 FROM numbers(100000) SETTINGS max_block_size = 1000000, max_insert_block_size = 1000000, min_insert_block_size_rows = 0, min_insert_block_size_bytes = 0;
 SELECT sum(r.v1), sum(r.v2), sum(r.v3) FROM t_probe_width_spill_probe AS l JOIN t_probe_width_spill_dim AS r ON l.k = r.k FORMAT Null;
+SELECT * FROM (SELECT sum(r.v1), sum(r.v2), sum(r.v3) FROM t_probe_width_spill_probe AS l JOIN t_probe_width_spill_dim AS r ON l.k = r.k) FORMAT Null;
 SELECT 'spilled probe, before its run', countIf(explain LIKE '%"JoiningTransform%'), countIf(explain LIKE '%"FillingRightJoinSide%')
 FROM (EXPLAIN PIPELINE graph = 1, compact = 0 SELECT sum(r.v1), sum(r.v2), sum(r.v3) FROM t_probe_width_spill_probe AS l JOIN t_probe_width_spill_dim AS r ON l.k = r.k);
 TRUNCATE TABLE t_probe_width_spill_probe;
@@ -270,11 +277,15 @@ SELECT sum(r.v1), sum(r.v2), sum(r.v3) FROM t_probe_width_spill_probe AS l JOIN 
 SETTINGS min_rows_ratio_for_hash_join_row_store = 8, use_statistics = 0, log_comment = '05895_known_matches';
 SELECT sum(r.v1), sum(r.v2), sum(r.v3) FROM t_probe_width_spill_probe AS l JOIN t_probe_width_spill_dim AS r ON l.k = r.k FORMAT Null
 SETTINGS min_rows_ratio_for_hash_join_row_store = 8, use_statistics = 0, collect_hash_table_stats_during_joins = 0, log_comment = '05895_estimated_matches';
+SELECT * FROM (SELECT sum(r.v1), sum(r.v2), sum(r.v3) FROM t_probe_width_spill_probe AS l JOIN t_probe_width_spill_dim AS r ON l.k = r.k) FORMAT Null
+SETTINGS min_rows_ratio_for_hash_join_row_store = 8, use_statistics = 0, log_comment = '05895_known_matches_in_subquery';
+SELECT * FROM (SELECT sum(r.v1), sum(r.v2), sum(r.v3) FROM t_probe_width_spill_probe AS l JOIN t_probe_width_spill_dim AS r ON l.k = r.k SETTINGS collect_hash_table_stats_during_joins = 0) FORMAT Null
+SETTINGS min_rows_ratio_for_hash_join_row_store = 8, use_statistics = 0, log_comment = '05895_estimated_matches_in_subquery';
 SYSTEM FLUSH LOGS query_log;
 SELECT log_comment, ProfileEvents['JoinSpillingHashJoinSwitchedToGraceJoin'], ProfileEvents['JoinBuildRowStoreMicroseconds'] > 0
 FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND event_date >= yesterday()
-  AND log_comment IN ('05895_spilled_probe', '05895_known_matches', '05895_estimated_matches')
+  AND log_comment IN ('05895_spilled_probe', '05895_known_matches', '05895_estimated_matches', '05895_known_matches_in_subquery', '05895_estimated_matches_in_subquery')
 ORDER BY log_comment DESC;
 SET collect_hash_table_stats_during_joins = 0, use_hash_table_stats_for_join_reordering = 0;
 

@@ -27,6 +27,8 @@ cached size of a grown probe, cache hit	1
 cached size of a grown probe	4	1
 two-stream probe, first run	2	1
 two-stream probe, next run	4	1
+two-stream probe in a subquery, next run	4	1
+two-stream probe in a subquery without statistics	2	1
 small probe, first run	4	1
 small probe, next run	1	1
 one-block probe, first run	4	1
@@ -55,7 +57,9 @@ spilled probe, before its run	4	1
 spilled probe, after its run	1	1
 spilled probe, after its run, smaller blocks	4	1
 05895_spilled_probe	1	1
+05895_known_matches_in_subquery	0	1
 05895_known_matches	0	1
+05895_estimated_matches_in_subquery	0	0
 05895_estimated_matches	0	0
 1000	6879937819667658287
 1000	6879937819667658287

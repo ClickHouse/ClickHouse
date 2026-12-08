@@ -2800,8 +2800,11 @@ void JoinStepLogical::buildPhysicalJoin(
         join_settings.join_algorithms.insert(join_settings.join_algorithms.begin(), *planned);
     }
 
-    UInt64 hash_table_key_hash = optimization_settings.collect_hash_table_stats_during_joins ? join_step->getRightHashTableCacheKey() : 0;
-    UInt64 join_output_key_hash = optimization_settings.collect_hash_table_stats_during_joins ? join_step->getJoinOutputCacheKey() : 0;
+    /// A subquery can disable the statistics of its joins: the setting of the query is not enough.
+    const bool collect_hash_table_stats
+        = optimization_settings.collect_hash_table_stats_during_joins && join_settings.collect_hash_table_stats_during_joins;
+    UInt64 hash_table_key_hash = collect_hash_table_stats ? join_step->getRightHashTableCacheKey() : 0;
+    UInt64 join_output_key_hash = collect_hash_table_stats ? join_step->getJoinOutputCacheKey() : 0;
 
     if (!join_step->join_algorithm_params)
     {

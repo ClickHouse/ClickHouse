@@ -1587,12 +1587,22 @@ void HashJoin::countProbeBlock(size_t rows)
 
 void HashJoin::onProbePhaseFinish(std::optional<size_t> matched_right_rows)
 {
-    if (stats_collecting_params.match.isCollectionAndUseEnabled())
+    if (!stats_collecting_params.match.isCollectionAndUseEnabled())
+        return;
+
+    /// A hint for the next run must not fail this one.
+    try
+    {
         getHashTablesStatistics<HashJoinMatchEntry>().update(
             {.matches = matched_right_rows,
              .probe_rows = probe_rows.load(std::memory_order_relaxed),
              .probe_blocks = probe_blocks.load(std::memory_order_relaxed)},
             stats_collecting_params.match);
+    }
+    catch (...)
+    {
+        tryLogCurrentException(__PRETTY_FUNCTION__);
+    }
 }
 
 HashJoin::~HashJoin()
