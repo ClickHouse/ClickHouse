@@ -469,8 +469,8 @@ static IQueryPlanStep * findReadingStep(QueryPlan::Node & node, StepStack & back
     return nullptr;
 }
 
-/// The split needs the chain merged, as the first pass merges it: the lazy half of a step reads the main branch above all
-/// the steps, whose main halves may have consumed its inputs. Returns a merged copy, so the plan is unchanged if not split.
+/// The lazy half of a step reads the main branch above the whole chain, whose main halves may have consumed its inputs,
+/// so the chain is split merged. Returns a merged copy, so the plan is unchanged if not split.
 static QueryPlan::Node * mergedChainCopy(QueryPlan::Node & chain_top, QueryPlan::Nodes & copies, const Optimization::ExtraSettings & extra_settings)
 {
     bool has_expression_below = false;
