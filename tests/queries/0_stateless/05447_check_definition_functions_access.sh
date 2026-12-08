@@ -33,7 +33,7 @@ function run()
 {
     echo "$1"
     local output
-    if output=$($CLICKHOUSE_CLIENT --user "$user" --allow_introspection_functions 1 -q "$2" 2>&1)
+    if output=$($CLICKHOUSE_CLIENT --user "$user" --allow_introspection_functions 1 --enable_xgboost 1 -q "$2" 2>&1)
     then
         echo 'OK'
     elif grep -q -E 'necessary to have the grant (demangle|dictGet|SELECT)(\([^)]*\))? ON' <<< "$output"
@@ -69,6 +69,10 @@ run "Distributed sharding key dictGet" "CREATE TABLE $db.t_dict1 (s String) ENGI
 run "ALTER ON CLUSTER ADD COLUMN dictGet" "ALTER TABLE $db.dst ON CLUSTER test_shard_localhost ADD COLUMN y UInt64 DEFAULT dictGet($db.dict, 'value', toUInt64(1))"
 run "ALTER ON CLUSTER ADD COLUMN joinGet" "ALTER TABLE $db.dst ON CLUSTER test_shard_localhost ADD COLUMN z UInt64 DEFAULT joinGet('$db.j', 'v', toUInt64(1))"
 run "ALTER ON CLUSTER ADD COLUMN naiveBayesClassifier" "ALTER TABLE $db.dst ON CLUSTER test_shard_localhost ADD COLUMN cls UInt32 DEFAULT naiveBayesClassifier('$db.nb', s)"
+run "ALTER ON CLUSTER ADD COLUMN predictXGBoost" "ALTER TABLE $db.dst ON CLUSTER test_shard_localhost ADD COLUMN score Float64 DEFAULT predictXGBoost('$db.model', toFloat64(1))"
+# The second argument of `assignCentroid` is a dictionary name or the centroids.
+run "ALTER ON CLUSTER ADD COLUMN assignCentroid" "ALTER TABLE $db.dst ON CLUSTER test_shard_localhost ADD COLUMN cid UInt64 DEFAULT assignCentroid([1., 2.]::Array(Float32), '$db.centroids')"
+run "assignCentroid with centroids" "ALTER TABLE $db.dst ON CLUSTER test_shard_localhost ADD COLUMN cid2 UInt64 DEFAULT assignCentroid([1., 2.]::Array(Float32), [[0., 0.], [1., 2.]]::Array(Array(Float32)))"
 run "Dictionary name computed by an expression" "CREATE TABLE $db.t_dict2 (s String) ENGINE = Distributed(test_shard_localhost, $db, dst, dictGet(concat('$db.', 'dict'), 'value', toUInt64(1)))"
 
 run "Unprivileged functions" "CREATE TABLE $db.t (s String) ENGINE = MergeTree ORDER BY cityHash64(s) PARTITION BY length(s)"

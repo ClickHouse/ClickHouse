@@ -40,6 +40,12 @@ ALTER ON CLUSTER ADD COLUMN joinGet
 ACCESS_DENIED
 ALTER ON CLUSTER ADD COLUMN naiveBayesClassifier
 ACCESS_DENIED
+ALTER ON CLUSTER ADD COLUMN predictXGBoost
+ACCESS_DENIED
+ALTER ON CLUSTER ADD COLUMN assignCentroid
+ACCESS_DENIED
+assignCentroid with centroids
+OK
 Dictionary name computed by an expression
 ACCESS_DENIED
 Unprivileged functions

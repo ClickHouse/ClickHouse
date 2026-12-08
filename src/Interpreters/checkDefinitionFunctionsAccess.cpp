@@ -14,6 +14,7 @@
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIndexDeclaration.h>
+#include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTProjectionDeclaration.h>
 #include <Parsers/ASTTTLElement.h>
 #include <Parsers/ASTViewTargets.h>
@@ -25,16 +26,32 @@ namespace DB
 namespace
 {
 
-/// The grants of the dictionary functions and `joinGet` depend on the object named by the first argument.
+/// The grants of the dictionary functions and `joinGet` depend on the object named by an argument.
 /// `checkAccessOnBuild` does not see the arguments.
 void checkObjectArgumentAccess(const ASTFunction & function, const String & name, const ContextPtr & context)
 {
-    const bool is_dictionary_function = functionIsDictGet(name);
+    if (!function.arguments)
+        return;
+
+    /// The second argument is the centroids, or the name of a dictionary with them. It is always constant.
+    /// The dictionary is resolved only when the function is executed, not when it is built.
+    if (name == "assignCentroid")
+    {
+        if (function.arguments->children.size() < 2)
+            return;
+        const auto centroids = evaluateConstantExpressionAsLiteral(function.arguments->children[1]->clone(), context);
+        const auto & value = centroids->as<const ASTLiteral &>().value;
+        if (value.getType() == Field::Types::String)
+            std::ignore = context->getExternalDictionariesLoader().resolveDictionaryCheckingAccess(value.safeGet<String>(), context);
+        return;
+    }
+
+    const bool is_dictionary_function = functionIsDictGet(name) || name == "predictXGBoost";
     const bool is_join_get = functionIsJoinGet(name);
     if (!is_dictionary_function && !is_join_get)
         return;
 
-    if (!function.arguments || function.arguments->children.empty())
+    if (function.arguments->children.empty())
         return;
 
     /// The function requires a constant name. It is evaluated with the user's context, so the functions computing it are checked too.
