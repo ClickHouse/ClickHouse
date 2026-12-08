@@ -513,8 +513,8 @@ BlockIO InterpreterCreateUserQuery::execute()
             new_users.emplace_back(std::move(new_user));
         }
 
-        /// `GRANTEES` is resolved after the insertion because it can name the users being created,
-        /// so check the other names now to not leave the users created if one of them doesn't exist.
+        /// `GRANTEES` can name the users being created, so it is resolved after the insertion.
+        /// Check the other names here, otherwise an unknown name leaves the users created.
         if (query.grantees && !query.grantees->id_mode)
         {
             for (const auto & grantee_names : {query.grantees->names, query.grantees->except_names})
