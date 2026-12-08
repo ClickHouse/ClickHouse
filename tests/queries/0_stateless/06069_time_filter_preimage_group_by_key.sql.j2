@@ -48,6 +48,7 @@ SELECT toYear(d) AS y, count() FROM remote('127.0.0.{1,2}', currentDatabase(), d
 {% endfor -%}
 
 -- Before aggregation the comparison is still rewritten to a range of the column.
+SET optimize_time_filter_with_preimage = 1;
 SELECT 'PREWHERE, WHERE and aggregate function arguments';
 EXPLAIN SYNTAX run_query_tree_passes = 1
 SELECT toYear(d) AS y, countIf(y = 2020) FROM dates PREWHERE y = 2020 WHERE y = 2020 GROUP BY y HAVING y = 2020
