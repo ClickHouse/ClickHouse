@@ -880,8 +880,14 @@ static size_t tryPushDownOverJoinStep(QueryPlan::Node * parent_node, QueryPlan::
 
             cross_type_equivalent_columns.insert(replaced_name);
 
-            /// The side that already has the supertype is not cast by the JOIN either.
-            if (source.getType()->equals(*supertype))
+            /// The side that already has the supertype is not cast by the JOIN either, so it can stand in
+            /// under its own name, provided that name does occur at that type in the input of the stream
+            /// this filter is pushed to.
+            const auto & source_stream_input_header
+                = source.fromLeft() ? *left_stream_input_header : *right_stream_input_header;
+            const auto * source_in_stream = source_stream_input_header.findByName(source.getColumnName());
+            if (source.getType()->equals(*supertype)
+                && source_in_stream && source_in_stream->type->equals(*source.getType()))
             {
                 equivalent_columns[replaced_name] = source.getColumn();
                 return;

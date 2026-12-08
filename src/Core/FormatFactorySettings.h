@@ -686,7 +686,9 @@ Allow data types conversion in Native input format
 Read data types in binary format instead of type names in Native input format
 )", 0) \
     DECLARE(UInt64, output_format_compression_level, 3, R"(
-Default compression level if query output is compressed. The setting is applied when `SELECT` query has `INTO OUTFILE` or when writing to table functions `file`, `url`, `hdfs`, `s3`, or `azureBlobStorage`. It is also applied to the compressed response to an HTTP request with a method other than `gzip` and `deflate`, for which [http_zlib_compression_level](#http_zlib_compression_level) is used.
+Default compression level if query output is compressed. The setting is applied when `SELECT` query has `INTO OUTFILE` or when writing to table functions `file`, `url`, `hdfs`, `s3`, or `azureBlobStorage`. In the HTTP interface, it is applied when the response body is compressed by the [compression](/reference/settings/session-settings/other#compression) setting or by a file extension in the URL path.
+
+The setting is not applied to the HTTP compression of the response (the `Content-Encoding` chosen by the `Accept-Encoding` request header, see [enable_http_compression](/reference/settings/session-settings/enable#enable_http_compression)): its level for `gzip` and `deflate` is set by [http_zlib_compression_level](/reference/settings/session-settings/http#http_zlib_compression_level).
 
 Possible values: from `1` to `22`
 )", 0) \
