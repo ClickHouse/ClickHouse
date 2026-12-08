@@ -26,6 +26,6 @@ SYSTEM FLUSH LOGS query_log;
 -- The key expression has 15 function calls (8 editDistance and 7 plus). Planning must stop after the cancellation instead of running all of them.
 SELECT ProfileEvents['FunctionExecute'] < 15
 FROM system.query_log
-WHERE current_database = currentDatabase() AND log_comment = '04927_key_condition_transform_cancellation' AND type = 'ExceptionWhileProcessing';
+WHERE current_database = currentDatabase() AND log_comment = '04927_key_condition_transform_cancellation' AND type IN ('ExceptionBeforeStart', 'ExceptionWhileProcessing');
 
 DROP TABLE t_key_transform_cancellation;
