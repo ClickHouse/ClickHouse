@@ -265,11 +265,11 @@ bool SpillingHashJoin::addBlockToJoin(const Block & block, size_t num_rows, Join
             return addBlockAfterSwitch(block, num_rows, context);
         }
 
-        bool refused = false;
-        bool res = false;
         try
         {
-            res = hash_join->tryAddBlockToJoin(block, context, refused, /*checked=*/true);
+            const auto result = hash_join->tryAddBlockToJoin(block, context, HashJoin::SpillCheck::Refuse);
+            if (result != HashJoin::AddBlockResult::Refused)
+                return result != HashJoin::AddBlockResult::StopReading;
         }
         catch (...)
         {
@@ -278,8 +278,6 @@ bool SpillingHashJoin::addBlockToJoin(const Block & block, size_t num_rows, Join
             fail("Adding a block to the in-memory join failed");
             throw;
         }
-        if (!refused)
-            return res;
     }
 
     chassert(canSpill());
@@ -491,12 +489,13 @@ size_t SpillingHashJoin::beginNextBuildWave()
             fit = failIfThrows(wave_failed, [&] { return hash_join->closeLastRound(); });
         else if (collecting())
         {
-            const size_t workers = failIfThrows(wave_failed, [&] { return hash_join->openLastRound(/*checked=*/true, fit); });
-            if (workers > 0)
+            const auto start = failIfThrows(wave_failed, [&] { return hash_join->openLastRound(HashJoin::SpillCheck::Refuse); });
+            if (start.status == HashJoin::LastRoundStatus::Opened)
             {
                 wave_stage.store(WaveStage::BuildingTables, std::memory_order_release);
-                return workers;
+                return start.workers;
             }
+            fit = start.status == HashJoin::LastRoundStatus::NothingToInsert;
         }
         if (!fit && collecting())
             switchUnderLock(/*spill_immediately=*/false);

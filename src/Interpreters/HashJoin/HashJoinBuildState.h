@@ -146,7 +146,8 @@ struct HashJoinBuildState
     /// Published by the refresh: what the next round would reserve, its arenas included, for the memory checks of `GraceHashJoin`
     /// and `JoinSwitcher`.
     std::atomic<size_t> next_round_bytes{0};
-    /// The same for the smallest tables that the next round would accept, for the spill check of each block.
+    /// The same for the smallest tables that the next round would accept, for the spill check of each block. An estimate, not a
+    /// reservation: a block is taken only if this much room stays after it, and the round acquires its tables when it opens.
     std::atomic<size_t> next_round_min_bytes{0};
     /// The keys that the tables would hold after the next round.
     std::atomic<size_t> estimated_keys{0};
@@ -233,6 +234,11 @@ struct HashJoinBuildState
     }
 };
 
+/// A round inserts the blocks that wait in the build streams into the tables. An early round runs while the right side is still
+/// read: to free the blocks whose keys the tables hold, or to check the limits of the join. The last round inserts the blocks that
+/// still wait once no more come, in one build wave: `SpillingHashJoin::beginNextBuildWave` or `GraceHashJoin::beginNextBucketWave`
+/// returns N, and up to N threads call `runBuildWave`, possibly at the same time. `insertWaitingBlocks` calls it once itself.
+///
 /// The blocks of one round, and what its inserts share. The build streams insert shares of it at the same time.
 struct HashJoinRound
 {
@@ -264,7 +270,7 @@ struct HashJoinRound
     /// Uninserted block + metadata bytes excluded from per-block `SizeLimits` checks.
     size_t not_inserted_bytes = 0;
     bool checks_limits = false;
-    bool checked = false;
+    HashJoin::SpillCheck spill_check = HashJoin::SpillCheck::CountOnly;
     bool last = false;
     bool closed = false;
     bool shrinks = false;

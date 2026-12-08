@@ -429,7 +429,9 @@ BuildResult HashJoinTable::insertTyped(
         };
 
         /// While the spill budget cannot hold what the arena may grow by, the part shrinks to half its rows, or to the rows that
-        /// still fit in the current chunk if they are fewer: those need no new chunk.
+        /// still fit in the current chunk if they are fewer: those need no new chunk. A part of keys longer than the average can
+        /// grow the arena by more than it reserved: `settleArenaBytes` counts the actual growth after the insert, and a round that
+        /// checks the budget stops after the block if the budget is then exhausted.
         const size_t slot_rows = selector.size();
         size_t begin = 0;
         while (begin < slot_rows)

@@ -735,7 +735,7 @@ void HashJoin::addWaitingBlock(
     HashJoinPreparedBlock & prepared,
     JoinBuildContext context,
     bool & refused,
-    bool checked,
+    SpillCheck spill_check,
     bool shrunk,
     size_t dropped_rows)
 {
@@ -753,7 +753,7 @@ void HashJoin::addWaitingBlock(
 
     const size_t stored_bytes = stored.allocatedBytes();
     const size_t block_bytes = JoinSpillBudget::add(stored_bytes, waiting.bytes);
-    if (checked && !state.unlimited)
+    if (spill_check == SpillCheck::Refuse && !state.unlimited)
     {
         /// The block needs room for the smallest tables of the next round. The round takes larger ones if they fit then.
         const size_t next_round_min = state.next_round_min_bytes.load(std::memory_order_relaxed);
@@ -898,7 +898,7 @@ void HashJoin::helpEarlyRound(size_t stream)
     }
 }
 
-bool HashJoin::runOrHelpEarlyRound(size_t stream, bool checked)
+bool HashJoin::runOrHelpEarlyRound(size_t stream, SpillCheck spill_check)
 {
     auto & state = *build_state;
     bool claimed = false;
@@ -930,7 +930,7 @@ bool HashJoin::runOrHelpEarlyRound(size_t stream, bool checked)
     std::shared_ptr<Round> round;
     try
     {
-        round = openRound(/*last=*/false, checked, result);
+        round = openRound(/*last=*/false, spill_check, result);
         if (round)
         {
             if (round->max_workers > 1)
@@ -959,14 +959,15 @@ bool HashJoin::runOrHelpEarlyRound(size_t stream, bool checked)
     catch (...) /// Ok: `setFailure` saves it for `throwIfFailed`
     {
         if (round)
-            endRound(*round);
+            releaseGrowthAndRecordRoundEnd(*round);
         state.setFailure();
     }
 
     state.throwIfFailed();
-    if (result != RoundResult::Done)
+    const bool fit = result == RoundResult::Done || result == RoundResult::NothingWaited;
+    if (!fit)
         state.early_round_overflowed = true;
-    return result == RoundResult::Done;
+    return fit;
 }
 
 size_t HashJoin::tryFreeByEarlyRound(size_t at_least_bytes)
@@ -993,7 +994,7 @@ size_t HashJoin::tryFreeByEarlyRound(size_t at_least_bytes)
     std::shared_ptr<Round> round;
     try
     {
-        round = openRound(/*last=*/false, /*checked=*/true, result);
+        round = openRound(/*last=*/false, SpillCheck::Refuse, result);
         if (round)
         {
             insertRoundBlocks(*round, /*stream=*/0);
@@ -1003,12 +1004,12 @@ size_t HashJoin::tryFreeByEarlyRound(size_t at_least_bytes)
     catch (...) /// Ok: `setFailure` saves it for `throwIfFailed`
     {
         if (round)
-            endRound(*round);
+            releaseGrowthAndRecordRoundEnd(*round);
         state.setFailure();
     }
 
     state.throwIfFailed();
-    if (result != RoundResult::Done)
+    if (result != RoundResult::Done && result != RoundResult::NothingWaited)
     {
         state.early_round_overflowed = true;
         return 0;
@@ -1019,7 +1020,7 @@ size_t HashJoin::tryFreeByEarlyRound(size_t at_least_bytes)
     return freed >= at_least_bytes ? freed : 0;
 }
 
-bool HashJoin::fitsWithoutRound(bool checked)
+bool HashJoin::fitsWithoutRound(SpillCheck spill_check)
 {
     auto & state = *build_state;
     releaseUnconsumedReserves();
@@ -1027,7 +1028,7 @@ bool HashJoin::fitsWithoutRound(bool checked)
     const size_t flags_increase = total_cell_flags > state.cell_flags_reserved ? total_cell_flags - state.cell_flags_reserved : 0;
     if (flags_increase > 0)
     {
-        if (!checked || state.unlimited)
+        if (spill_check == SpillCheck::CountOnly || state.unlimited)
             spill_budget->acquireUnchecked(flags_increase);
         else if (!tryAcquireForSpill(*spill_budget, flags_increase, /*also_fits=*/0, flags_increase))
             return false;
@@ -1037,24 +1038,24 @@ bool HashJoin::fitsWithoutRound(bool checked)
     return true;
 }
 
-size_t HashJoin::openLastRound(bool checked, bool & fit)
+HashJoin::LastRoundStart HashJoin::openLastRound(SpillCheck spill_check)
 {
     auto & state = *build_state;
     state.throwIfFailed();
     if (state.early_round_overflowed)
     {
-        if (!checked)
+        if (spill_check == SpillCheck::CountOnly)
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot finish an unchecked last round after an early round overflowed");
-        fit = false;
-        return 0;
+        return {.status = LastRoundStatus::Refused};
     }
 
     RoundResult result = RoundResult::Done;
-    auto round = openRound(/*last=*/true, checked, result);
+    auto round = openRound(/*last=*/true, spill_check, result);
     if (!round)
     {
-        fit = result != RoundResult::Refused && fitsWithoutRound(checked);
-        return 0;
+        if (result == RoundResult::Refused || !fitsWithoutRound(spill_check))
+            return {.status = LastRoundStatus::Refused};
+        return {.status = LastRoundStatus::NothingToInsert};
     }
 
     {
@@ -1063,8 +1064,7 @@ size_t HashJoin::openLastRound(bool checked, bool & fit)
             round->stop.store(true, std::memory_order_relaxed);
         state.last_round = round;
     }
-    fit = true;
-    return round->max_workers;
+    return {.status = LastRoundStatus::Opened, .workers = round->max_workers};
 }
 
 void HashJoin::runBuildWave(size_t stream)
@@ -1124,8 +1124,7 @@ void HashJoin::insertWaitingBlocks()
 {
     if (!hasWaitingBlocks())
         return;
-    bool fit = true;
-    if (openLastRound(/*checked=*/false, fit))
+    if (openLastRound(SpillCheck::CountOnly).status == LastRoundStatus::Opened)
     {
         runBuildWave(/*stream=*/0);
         closeLastRound();
@@ -1176,10 +1175,10 @@ HashJoinRound::~HashJoinRound()
 {
     for (auto & waiting : blocks)
         waiting.clearMetadata(join);
-    join.endRound(*this);
+    join.releaseGrowthAndRecordRoundEnd(*this);
 }
 
-void HashJoin::endRound(Round & round)
+void HashJoin::releaseGrowthAndRecordRoundEnd(Round & round)
 {
     if (std::exchange(round.closed, true))
         return;
@@ -1191,7 +1190,7 @@ void HashJoin::endRound(Round & round)
     ProfileEvents::increment(ProfileEvents::HashJoinRoundMicroseconds, round.watch.elapsedMicroseconds());
 }
 
-std::shared_ptr<HashJoin::Round> HashJoin::openRound(bool last, bool checked, RoundResult & result)
+std::shared_ptr<HashJoin::Round> HashJoin::openRound(bool last, SpillCheck spill_check, RoundResult & result)
 {
     auto & state = *build_state;
     result = RoundResult::Done;
@@ -1201,6 +1200,7 @@ std::shared_ptr<HashJoin::Round> HashJoin::openRound(bool last, bool checked, Ro
     if (!num_blocks)
     {
         state.startWaiting();
+        result = RoundResult::NothingWaited;
         return nullptr;
     }
 
@@ -1209,11 +1209,13 @@ std::shared_ptr<HashJoin::Round> HashJoin::openRound(bool last, bool checked, Ro
     ProfileEvents::increment(ProfileEvents::HashJoinRounds);
     auto round = std::make_shared<Round>(*this);
     round->last = last;
-    round->checked = checked;
+    round->spill_check = spill_check;
     round->kept_before.assign(data->build_streams.size(), 0);
     auto & blocks = round->blocks;
     /// Before anything moves out of the streams, so that a throw leaves their blocks waiting.
     blocks.reserve(num_blocks);
+    /// Only the `HashJoinWaitingBlock` entries move to the round: the list of the build stream keeps owning each stored block.
+    /// Unless the build failed, `closeRound` erases from it the blocks that the round dropped or that the join will not read.
     for (size_t s = 0; s < state.streams.size(); ++s)
     {
         auto & stream = state.streams[s];
@@ -1256,7 +1258,7 @@ std::shared_ptr<HashJoin::Round> HashJoin::openRound(bool last, bool checked, Ro
         return candidate;
     };
     RoundPlan plan = with_old_buffers(planRound(keys));
-    const bool checks_budget = checked && !state.unlimited;
+    const bool checks_budget = spill_check == SpillCheck::Refuse && !state.unlimited;
     /// The last round takes the sparser tables if they fit, and a smaller plan only if `plan` does not.
     std::optional<RoundPlan> sparser;
     if (last && checks_budget && !round->checks_limits)
@@ -1418,7 +1420,7 @@ void HashJoin::insertRoundBlocks(Round & round, size_t stream)
             waiting.clearMetadata(*this);
             /// Read after the inserts, which add the growth of the tables and arenas past their reserves to `spill_budget`, and
             /// after the metadata is released: the null map that the insert kept is counted in both until then.
-            const bool exhausted = round.checked && spill_budget->exhausted();
+            const bool exhausted = round.spill_check == SpillCheck::Refuse && spill_budget->exhausted();
             if (inserted.referenced)
             {
                 round.block_states[i] = Round::BlockState::Kept;
@@ -1495,11 +1497,11 @@ void HashJoin::shrinkEarlierRoundBlocks(Round & round)
 
 HashJoin::RoundResult HashJoin::closeRound(Round & round, bool stopped_externally)
 {
-    endRound(round);
+    releaseGrowthAndRecordRoundEnd(round);
     auto & state = *build_state;
     /// A failed share leaves the states of the blocks unknown, so the round ends without handing them over.
     if (state.failed.load(std::memory_order_acquire))
-        return RoundResult::Full;
+        return RoundResult::Incomplete;
     /// The lookups of `findNewKeyRows` read the cell numbers of a two-level map.
     if (!round.last && filtersKnownKeys())
         data->tables.front()->numberCells();
@@ -1540,7 +1542,7 @@ HashJoin::RoundResult HashJoin::closeRound(Round & round, bool stopped_externall
         if (!stopped_externally && limit_reached && !state.limit_stops_each_stream)
             return RoundResult::Done;
         LOG_DEBUG(log, "{}The keys outgrew the tables of the round, or its inserts outgrew the spill budget", instance_log_id);
-        return RoundResult::Full;
+        return RoundResult::Incomplete;
     }
 
     if (round.shrinks)

@@ -171,7 +171,7 @@ private:
         RightBlockSource source = RightBlockSource::Input);
 
     /// Inserts `block` into `hash_join`. Returns whether the join stored it. Caller holds `hash_join_mutex`.
-    bool addToInMemoryJoin(const Block & block, JoinBuildContext context, bool checked, bool & refused);
+    bool addToInMemoryJoin(const Block & block, JoinBuildContext context, HashJoin::SpillCheck spill_check, bool & refused);
 
     /// The scatter hash that all rows of `block` share, if they share one and `in_memory_hash` still needs it.
     std::optional<UInt32> scatterHashOf(const Block & block) const;

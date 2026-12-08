@@ -1138,7 +1138,7 @@ bool GraceHashJoin::inMemoryRowsCanSplit() const
     return in_memory_hash.load(std::memory_order_relaxed) == mixed_in_memory_hashes;
 }
 
-bool GraceHashJoin::addToInMemoryJoin(const Block & block, JoinBuildContext context, bool checked, bool & refused)
+bool GraceHashJoin::addToInMemoryJoin(const Block & block, JoinBuildContext context, HashJoin::SpillCheck spill_check, bool & refused)
 {
     const size_t raw_before = hash_join->getRawByteCount();
     const size_t rows_before = hash_join->getTotalRowCount();
@@ -1147,7 +1147,7 @@ bool GraceHashJoin::addToInMemoryJoin(const Block & block, JoinBuildContext cont
     const bool bucket_checks_limits
         = current_bucket->idx == 0 && table_join->sizeLimits().hasLimits() && !table_join->legacyJoinSizeLimitsTriggerSpilling();
     const JoinBuildContext join_context = bucket_checks_limits ? context : context.callerChecksLimits();
-    hash_join->tryAddBlockToJoin(block, join_context, refused, checked);
+    refused = hash_join->tryAddBlockToJoin(block, join_context, spill_check) == HashJoin::AddBlockResult::Refused;
     if (hash_join->limitReached())
         stop_after_current_bucket = true;
     return !refused && (hash_join->getRawByteCount() != raw_before || hash_join->getTotalRowCount() != rows_before);
@@ -1237,7 +1237,7 @@ void GraceHashJoin::repartitionCurrentBucket(Block leftover, JoinBuildContext co
             /// After its one split a block goes in whatever its size.
             const auto block_hash = scatterHashOf(kept);
             bool refused = false;
-            addInMemoryHash(block_hash, addToInMemoryJoin(kept, context, /*checked=*/false, refused));
+            addInMemoryHash(block_hash, addToInMemoryJoin(kept, context, HashJoin::SpillCheck::CountOnly, refused));
         }
     }
     catch (...)
@@ -1347,10 +1347,9 @@ void GraceHashJoin::addBlockToJoinImpl(
         if (hash_join && hash_join->supportParallelJoin() && buckets_snapshot.size() == getNumBuckets() && !stop_after_current_bucket
             && (in_memory == no_in_memory_rows || in_memory == mixed_in_memory_hashes) && !overflows())
         {
-            bool refused = false;
-            hash_join->tryAddBlockToJoin(
-                current_block, context.callerChecksLimits(), refused, buckets_snapshot.size() * 2 <= max_num_buckets);
-            if (!refused)
+            const auto spill_check
+                = buckets_snapshot.size() * 2 <= max_num_buckets ? HashJoin::SpillCheck::Refuse : HashJoin::SpillCheck::CountOnly;
+            if (hash_join->tryAddBlockToJoin(current_block, context.callerChecksLimits(), spill_check) != HashJoin::AddBlockResult::Refused)
             {
                 addInMemoryHash(scatterHashOf(current_block), /*stored=*/true);
                 if (!overflows())
@@ -1403,9 +1402,10 @@ void GraceHashJoin::addBlockToJoinImpl(
         const auto block_hash = scatterHashOf(current_block);
         const UInt64 in_memory = in_memory_hash.load(std::memory_order_relaxed);
         const bool split_cannot_separate = block_hash && (in_memory == no_in_memory_rows || in_memory == *block_hash);
-        const bool checked = !split_cannot_separate && current_buckets.size() * 2 <= max_num_buckets;
+        const bool can_split = !split_cannot_separate && current_buckets.size() * 2 <= max_num_buckets;
+        const auto spill_check = can_split ? HashJoin::SpillCheck::Refuse : HashJoin::SpillCheck::CountOnly;
         bool refused = false;
-        bool stored = addToInMemoryJoin(current_block, context, checked, refused);
+        bool stored = addToInMemoryJoin(current_block, context, spill_check, refused);
         if (refused && !stop_after_current_bucket)
         {
             size_t freed = 0;
@@ -1421,11 +1421,11 @@ void GraceHashJoin::addBlockToJoinImpl(
             if (hash_join->limitReached())
                 stop_after_current_bucket = true;
             else if (freed > 0)
-                stored = addToInMemoryJoin(current_block, context, checked, refused);
+                stored = addToInMemoryJoin(current_block, context, spill_check, refused);
             /// The spill budget has room for the block, so the memory limits refused it, and a split that frees no memory
             /// cannot make room for it.
             if (refused && !stop_after_current_bucket && !memoryFreedBySplit() && spillBudgetHasRoomFor(current_block))
-                stored = addToInMemoryJoin(current_block, context, /*checked=*/false, refused);
+                stored = addToInMemoryJoin(current_block, context, HashJoin::SpillCheck::CountOnly, refused);
         }
         if (stop_after_current_bucket)
             return;
@@ -1492,17 +1492,19 @@ size_t GraceHashJoin::beginNextBucketWave()
             while (true)
             {
                 bool fit = false;
-                size_t workers = std::exchange(bucket_wave_workers, 0);
+                const size_t workers = std::exchange(bucket_wave_workers, 0);
                 if (workers)
                     fit = hash_join->closeLastRound();
                 else
                 {
-                    workers = hash_join->openLastRound(canForceRepartition(), fit);
-                    if (workers)
+                    const auto start
+                        = hash_join->openLastRound(canForceRepartition() ? HashJoin::SpillCheck::Refuse : HashJoin::SpillCheck::CountOnly);
+                    if (start.status == HashJoin::LastRoundStatus::Opened)
                     {
-                        bucket_wave_workers = workers;
-                        return workers;
+                        bucket_wave_workers = start.workers;
+                        return start.workers;
                     }
+                    fit = start.status == HashJoin::LastRoundStatus::NothingToInsert;
                 }
                 if (hash_join->limitReached())
                     stop_after_current_bucket = true;

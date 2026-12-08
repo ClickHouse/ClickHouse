@@ -165,13 +165,23 @@ private:
         FAILED // An insert, a build wave, an early round or a switch threw, so no join can take more blocks.
     };
 
+    /// `onBuildPhaseFinish` leaves `Idle` once the right inputs end, and `beginNextBuildWave` moves through the other stages.
     enum class WaveStage : uint8_t
     {
+        /// The right inputs are still read. `spill` may run an early round of `hash_join`, or switch to the external join.
         Idle,
+        /// All right inputs ended. `beginNextBuildWave` tries to open the last round of `hash_join`, if the join has not switched.
         BuildTablesPending,
+        /// The last round is open, and the build threads insert its blocks in `runBuildWave`. `spill` stops them and closes the
+        /// round before it switches.
         BuildingTables,
+        /// The last round ended, was refused or stopped, had nothing to insert, or never opened because the join had switched.
+        /// Until `Sealed`, `spill` can still switch to the external join.
         BuiltUnsealed,
+        /// The build threads move the stored blocks of `hash_join` into the external join in `runBuildWave`.
         ConvertingBuildStreams,
+        /// The join that the probe uses is chosen and finishes its own build after this, or `cancelBuildWaves` stopped the build.
+        /// `spill` frees nothing.
         Sealed,
     };
 

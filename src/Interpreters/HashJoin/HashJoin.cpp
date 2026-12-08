@@ -1011,14 +1011,12 @@ size_t HashJoin::getRawByteCount() const
 
 bool HashJoin::addBlockToJoin(const Block & source_block, size_t /* num_rows */, JoinBuildContext context)
 {
-    bool refused = false;
-    /// A caller of this overload does not look at `refused`, so the join must not refuse the block.
-    return tryAddBlockToJoin(source_block, context, refused, /*checked=*/false);
+    /// This overload cannot report a refused block, so the join must not refuse it.
+    return tryAddBlockToJoin(source_block, context, SpillCheck::CountOnly) != AddBlockResult::StopReading;
 }
 
-bool HashJoin::tryAddBlockToJoin(const Block & source_block, JoinBuildContext context, bool & refused, bool checked)
+HashJoin::AddBlockResult HashJoin::tryAddBlockToJoin(const Block & source_block, JoinBuildContext context, SpillCheck spill_check)
 {
-    refused = false;
     if (!data)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Join data was released");
     build_state->throwIfFailed();
@@ -1078,7 +1076,7 @@ bool HashJoin::tryAddBlockToJoin(const Block & source_block, JoinBuildContext co
             key_columns.push_back(all_key_columns.at(name).column);
         const size_t rows = block.rows();
         if (!dropRowsOfKnownKeys(block, key_columns, context.getStream()))
-            return true;
+            return AddBlockResult::Taken;
         dropped_rows = rows - block.rows();
         if (dropped_rows)
             prepare_key_columns();
@@ -1102,7 +1100,7 @@ bool HashJoin::tryAddBlockToJoin(const Block & source_block, JoinBuildContext co
             if (const auto * asof_const_column = typeid_cast<const ColumnConst *>(asof_column.column.get()))
             {
                 if (asof_const_column->isNullAt(0))
-                    return false;
+                    return AddBlockResult::StopReading;
             }
             else
             {
@@ -1190,41 +1188,34 @@ bool HashJoin::tryAddBlockToJoin(const Block & source_block, JoinBuildContext co
             {
                 std::shared_lock round_lock(state.round_mutex);
                 state.throwIfFailed();
-                if (state.early_round_overflowed && checked)
-                {
-                    refused = true;
-                    return true;
-                }
+                if (state.early_round_overflowed && spill_check == SpillCheck::Refuse)
+                    return AddBlockResult::Refused;
                 rounds_before = state.rounds_completed.load(std::memory_order_relaxed);
-                addWaitingBlock(new_block, prepared, context, block_refused, checked, shrunk, dropped_rows);
+                addWaitingBlock(new_block, prepared, context, block_refused, spill_check, shrunk, dropped_rows);
                 need_round = state.round_wanted.load(std::memory_order_relaxed);
             }
 
             if (need_round || (block_refused && state.early_round_busy.load(std::memory_order_acquire)))
             {
                 /// A refused block comes again after the round.
-                const bool round_fit = runOrHelpEarlyRound(stream, checked);
+                const bool round_fit = runOrHelpEarlyRound(stream, spill_check);
                 if (block_refused && !round_fit)
-                {
-                    refused = true;
-                    return true;
-                }
+                    return AddBlockResult::Refused;
             }
 
             state.throwIfFailed();
 
             if (!block_refused)
             {
-                return !(
-                    state.limit_reached.load(std::memory_order_relaxed)
-                    && (!state.limit_stops_each_stream || state.streams[stream].stopped.load(std::memory_order_relaxed)));
+                const bool stops = state.limit_reached.load(std::memory_order_relaxed)
+                    && (!state.limit_stops_each_stream || state.streams[stream].stopped.load(std::memory_order_relaxed));
+                return stops ? AddBlockResult::StopReading : AddBlockResult::Taken;
             }
 
             if (attempt == 0 && state.drops_blocks && state.rounds_completed.load(std::memory_order_acquire) != rounds_before)
                 continue;
 
-            refused = true;
-            return true;
+            return AddBlockResult::Refused;
         }
         UNREACHABLE();
     }

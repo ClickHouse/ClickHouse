@@ -336,14 +336,45 @@ public:
     /// Replaces the unlimited spill budget of the join, before its first block. With `limit_stops_each_stream`, a `break` limit
     /// stops each build stream at its own block, see `HashJoinBuildState::Stream::stopAt`; otherwise it stops them all at once.
     void setSpillBudget(JoinSpillBudgetPtr budget, bool limit_stops_each_stream);
-    /// `addBlockToJoin` that may refuse the block. With `checked`, a block that does not fit in the spill budget or the
-    /// memory limits sets `refused`, and the join does not take it. Without `checked`, the budget only counts the block.
-    bool tryAddBlockToJoin(const Block & source_block_, JoinBuildContext context, bool & refused, bool checked);
+    /// What a build call does when the spill budget or the memory limits have no room for a block or for the tables of a round.
+    enum class SpillCheck : uint8_t
+    {
+        /// Refuses it, so that the caller can spill.
+        Refuse,
+        /// Takes it anyway: the budget only counts it.
+        CountOnly,
+    };
+    enum class AddBlockResult : uint8_t
+    {
+        /// The join took the block, or dropped its rows because the tables hold their keys.
+        Taken,
+        /// The join did not take the block: it does not fit, or an early round did not fit.
+        Refused,
+        /// The caller must add no more blocks, as after `addBlockToJoin` returned `false`. The join may have taken this one.
+        StopReading,
+    };
+    /// `addBlockToJoin` that refuses the block that does not fit, with `SpillCheck::Refuse`.
+    AddBlockResult tryAddBlockToJoin(const Block & source_block_, JoinBuildContext context, SpillCheck spill_check);
     void onStreamInputFinished(size_t stream);
 
-    /// Opens the last round after all right inputs ended and reserves its tables, returning the worker count (`0` when nothing
-    /// waits or `!fit`). Workers call `runBuildWave`, and `closeLastRound` finishes the round and reports whether it fit.
-    size_t openLastRound(bool checked, bool & fit);
+    enum class LastRoundStatus : uint8_t
+    {
+        /// No block waits, and the budget took the used flags of the cells, if the join needs them.
+        NothingToInsert,
+        /// The last round inserted nothing: the spill budget or the memory limits have no room for its tables or the flags, or
+        /// an early round did not fit.
+        Refused,
+        /// The round is open, and up to `workers` threads insert its blocks in `runBuildWave`.
+        Opened,
+    };
+    struct LastRoundStart
+    {
+        LastRoundStatus status = LastRoundStatus::NothingToInsert;
+        size_t workers = 0;
+    };
+    /// Opens the last round after all right inputs ended and reserves its tables. `closeLastRound` finishes the round and
+    /// reports whether it fit.
+    LastRoundStart openLastRound(SpillCheck spill_check);
     void runBuildWave(size_t stream) override;
     bool closeLastRound();
     /// Stops the last round and waits until all its workers exit.
@@ -961,22 +992,26 @@ private:
     enum class RoundResult : uint8_t
     {
         Done,
+        /// No block waited, so no round opened.
+        NothingWaited,
         /// The budget has no room for the tables. Nothing was inserted.
         Refused,
-        /// The round stopped early: the keys outgrew the tables, the inserts outgrew the budget, or the round failed or was
-        /// stopped. The maps hold part of the blocks.
-        Full,
+        /// The keys outgrew the tables, the inserts outgrew the budget, the round failed, or `stopLastRound` stopped it. The maps
+        /// hold part of the blocks.
+        Incomplete,
     };
     using Round = HashJoinRound;
-    std::shared_ptr<Round> openRound(bool last, bool checked, RoundResult & result);
+    /// Null when `result` is `NothingWaited` or `Refused`.
+    std::shared_ptr<Round> openRound(bool last, SpillCheck spill_check, RoundResult & result);
     void insertRoundBlocks(Round & round, size_t stream);
     RoundResult closeRound(Round & round, bool stopped_externally = false);
-    void endRound(Round & round);
+    /// Releases what the round reserved in the workload and counts the round as completed. Only the first call does it.
+    void releaseGrowthAndRecordRoundEnd(Round & round);
 
     /// Runs the early round that a block asked for, or helps the one that runs, and returns after its end.
-    bool runOrHelpEarlyRound(size_t stream, bool checked);
+    bool runOrHelpEarlyRound(size_t stream, SpillCheck spill_check);
     void helpEarlyRound(size_t stream);
-    bool fitsWithoutRound(bool checked);
+    bool fitsWithoutRound(SpillCheck spill_check);
     void accountInsertedMapBytes(size_t bytes, bool buffers);
     void releaseUnconsumedReserves();
     /// The bytes of the spill budget that one insert holds for the growth of its arena: taken from
@@ -1020,7 +1055,7 @@ private:
         HashJoinPreparedBlock & prepared,
         JoinBuildContext context,
         bool & refused,
-        bool checked,
+        SpillCheck spill_check,
         bool shrunk,
         size_t dropped_rows);
     /// The position of a right column in the columns of a stored block, if the block holds it as a column.
