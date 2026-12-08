@@ -167,7 +167,7 @@ bool SpillingHashJoin::isCloneForShardSupported() const
 
 bool SpillingHashJoin::isCloneSupported() const
 {
-    return !canSpill() && state.load(std::memory_order_acquire) == State::COLLECTING && hash_join->isCloneSupported();
+    return !canSpill() && isCloneForShardSupported();
 }
 
 std::shared_ptr<IJoin> SpillingHashJoin::clone(
@@ -437,19 +437,19 @@ void SpillingHashJoin::switchUnderLock(bool spill_immediately)
     QueryExecutionCounters::addUsedJoinAlgorithm(target_algorithm);
 }
 
-void SpillingHashJoin::fail(const String & what)
+void SpillingHashJoin::fail(const char * what) noexcept
 {
     if (state.load(std::memory_order_relaxed) == State::FAILED)
         return;
-    failure_code = getCurrentExceptionCode();
-    failure_message = fmt::format("{}: {}", what, getCurrentExceptionMessage(/*with_stacktrace=*/false));
+    failure = std::current_exception();
+    failure_context = what;
     state.store(State::FAILED, std::memory_order_release);
 }
 
 void SpillingHashJoin::throwIfFailed() const
 {
     if (state.load(std::memory_order_acquire) == State::FAILED)
-        throw Exception(failure_code, "{}", failure_message);
+        throw Exception(getExceptionErrorCode(failure), "{}: {}", failure_context, getExceptionMessage(failure, /*with_stacktrace=*/false));
 }
 
 void SpillingHashJoin::onBuildStreamFinished(size_t stream)

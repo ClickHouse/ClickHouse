@@ -1,6 +1,7 @@
 #pragma once
 
 #include <atomic>
+#include <exception>
 #include <mutex>
 
 #include <Core/Block.h>
@@ -180,8 +181,9 @@ private:
     void tryConvertBuildStreams(JoinBuildContext context);
     template <typename F>
     decltype(auto) failIfThrows(const char * what, F && fn);
-    /// Called with `switch_mutex` held exclusively.
-    void fail(const String & what);
+    /// Called with `switch_mutex` held exclusively, in a `catch` block, with a string literal. It does not allocate, so a
+    /// failure at the memory limit still publishes `FAILED`.
+    void fail(const char * what) noexcept;
     void throwIfFailed() const;
 
     LoggerPtr log;
@@ -221,8 +223,8 @@ private:
     std::atomic<State> state{State::COLLECTING};
 
     /// Written before `state` becomes `FAILED`.
-    int failure_code = 0;
-    String failure_message;
+    std::exception_ptr failure;
+    const char * failure_context = nullptr;
 
     std::shared_ptr<HashJoin> hash_join;
 

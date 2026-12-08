@@ -202,7 +202,6 @@ private:
     InputPort * build_wave_input = nullptr;
     bool notify_build_stream_finished = false;
     bool build_stream_finished = false;
-    bool run_build_wave = false;
     Chunk chunk;
     bool stop_reading = false;
     bool for_totals = false;

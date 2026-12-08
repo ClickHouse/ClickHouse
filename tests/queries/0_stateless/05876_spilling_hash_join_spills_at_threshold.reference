@@ -19,16 +19,16 @@ full, mixed condition, fits	1000001	1499998500000	499999500000
 full, mixed condition, spills	1000001	1499998500000	499999500000
 full, two Nullable keys, spills	1000984
 duplicate keys spill	1000000	499999500000
-repeated keys fit	1000	0
-repeated String keys fit	1000	0
-repeated FixedString keys fit	1000	0
-repeated blocks fit	1000	0
-repeated blocks fit, grace_hash	1000	0
-repeated blocks fit, parallel, 1 thread	1000	0
-repeated blocks, parallel	1000	0
+repeated keys fit	1000	1000
+repeated String keys fit	1000	1000
+repeated FixedString keys fit	1000	1000
+repeated blocks fit	1000	1000
+repeated blocks fit, grace_hash	1000	1000
+repeated blocks fit, parallel, 1 thread	1000	1000
+repeated blocks, parallel	1000	1000
 repeated blocks, then a new key	1001	1
 repeated blocks, then a new key, grace_hash	1001	1
-one key, any left	1	0
+one key, any left	1	1
 one key, grace_hash	1000000	499999500000
 one key, then NULL keys	1000000	499999500000	65409
 NULL keys, then one key	1000000	499999500000	934591

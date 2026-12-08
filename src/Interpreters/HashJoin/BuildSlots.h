@@ -73,7 +73,7 @@ public:
         round_robin_hood = robin_hood;
         for (auto & slot : slots)
         {
-            slot.growth_stop.refuse = !may_grow;
+            slot.growth_stop = {.refuse = !may_grow};
             slot.needs_round_size = true;
         }
     }
@@ -82,7 +82,7 @@ public:
     void allowGrowth()
     {
         for (auto & slot : slots)
-            slot.growth_stop.refuse = false;
+            slot.growth_stop = {};
     }
 
     /// Use under the lock of `slot`.
@@ -107,8 +107,8 @@ public:
     }
 
     /// Calls `insert_slot(slot)` under the lock of every slot that `per_slot` gives rows to, until it returns false. Slots are
-    /// taken in whatever order they come free.
-    void insert(std::span<const ScatteredBlock::Selector> per_slot, absl::FunctionRef<bool(size_t)> insert_slot)
+    /// taken in whatever order they come free. Returns false if `insert_slot` did.
+    bool insert(std::span<const ScatteredBlock::Selector> per_slot, absl::FunctionRef<bool(size_t)> insert_slot)
     {
         const size_t num_slots = slots.size();
         std::vector<char> pending(num_slots);
@@ -116,7 +116,7 @@ public:
             pending[slot] = per_slot[slot].size() != 0;
         size_t slots_left = std::ranges::count(pending, 1);
         if (!slots_left)
-            return;
+            return true;
 
         /// Where to look for a slot to wait for. It differs between the threads, so that they do not queue
         /// for the same slot while the other slots become free.
@@ -138,7 +138,7 @@ public:
 
                 made_progress = true;
                 if (!insert_slot(slot))
-                    return;
+                    return false;
                 pending[slot] = 0;
                 --slots_left;
                 wait_from = (slot + 1) % num_slots;
@@ -156,11 +156,12 @@ public:
 
             std::lock_guard lock(slots[slot].mutex);
             if (!insert_slot(slot))
-                return;
+                return false;
             pending[slot] = 0;
             --slots_left;
             wait_from = (slot + 1) % num_slots;
         }
+        return true;
     }
 
 private:

@@ -108,11 +108,11 @@ public:
         const ISpillable * spillable, ResourceCost spillable_bytes, const IProcessor * scheduled_owner = nullptr);
     /// Spills `spillable` for the claim `spill_request` that `takeSpillRequest` returned, and settles the claim.
     void runSpill(ISpillable * spillable, ResourceCost spill_request, ResourceCost spillable_bytes, const MemoryTracker * memory_tracker);
+
+private:
     ResourceCost finishSpill(const ISpillable * spillable, ResourceCost settled_bytes);
     /// Return a failed claim to pending demand; query cancellation will retire it after workers stop.
     void cancelSpill(const ISpillable * spillable, ResourceCost bytes);
-
-private:
     ResourceCost takeSpillRequestLocked(const ISpillable * spillable, ResourceCost spillable_bytes);
     void throwIfNeeded();
     void reportReclaimable(bool force = false);

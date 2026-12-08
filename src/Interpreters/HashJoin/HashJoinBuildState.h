@@ -31,7 +31,6 @@ struct HashJoinWaitingBlock
     /// The null map merged from several `Nullable` keys, or the null map of keys built ahead. Otherwise the insert takes the
     /// null map of its key column again.
     ColumnPtr null_map_holder;
-    ConstNullMapPtr null_map = nullptr;
     JoinCommon::JoinMask join_mask;
     /// With `OR`, the keys of clause `i` end at `clause_key_ends[i]` in `key_sources`, and its `ON` mask is `clause_masks[i]`.
     VectorWithMemoryTracking<size_t> clause_key_ends;
@@ -164,8 +163,8 @@ struct HashJoinBuildState
     /// The arena growth that the round reserved, not yet consumed by `accountInsertedMapBytes` or held by an insert, see
     /// `HashJoin::reserveArenaBytes`.
     std::atomic<size_t> unconsumed_arena_reserve{0};
-    /// Whether the inserts reserve their arena growth before they make it: in a round that `checked` the spill budget. Set when
-    /// a round opens.
+    /// Whether the inserts reserve their arena growth before they make it: in a round that checks a limited spill budget. Set
+    /// when a round opens.
     std::atomic<bool> arena_checked{false};
     /// Cell-indexed `used_flags` bytes already included in `maps_budget_bytes`.
     size_t cell_flags_reserved = 0;

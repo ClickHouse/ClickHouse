@@ -400,11 +400,13 @@ BuildResult HashJoinTable::insertTyped(
         if (sized_round)
         {
             slots.sizeForRound(map, slot);
-            if (auto & stop = slots.growthStop(slot); stop.refuse && !rowsFitInRound(map, slot, bucket_rows, selector.size()))
-            {
-                stop.refused = false;
+            auto & stop = slots.growthStop(slot);
+            /// Another insert of this round filled a bucket of the slot above its limit: each key more takes a free cell that a
+            /// key search needs.
+            if (stop.refused)
+                return false;
+            if (stop.refuse && !rowsFitInRound(map, slot, bucket_rows, selector.size()))
                 args.growth_stop = &stop;
-            }
         }
         else
             slots.reserveOnFirstInsert(map, slot);
@@ -430,7 +432,7 @@ BuildResult HashJoinTable::insertTyped(
         /// still fit in the current chunk if they are fewer: those need no new chunk.
         const size_t slot_rows = selector.size();
         size_t begin = 0;
-        while (begin < slot_rows && !result.full)
+        while (begin < slot_rows)
         {
             size_t part_rows = slot_rows - begin;
             if (arena_bytes_of(1))
@@ -440,10 +442,7 @@ BuildResult HashJoinTable::insertTyped(
                 while (!reserve_arena(max_growth()))
                 {
                     if (part_rows == 1)
-                    {
-                        result.full = true;
                         return false;
-                    }
                     const size_t fit_rows = arena.remainingSpaceInCurrentMemoryChunk() / arena_bytes_of(1);
                     part_rows = std::max<size_t>(1, std::min(part_rows / 2, fit_rows));
                 }
@@ -453,13 +452,14 @@ BuildResult HashJoinTable::insertTyped(
 
             result.is_inserted |= part_result.is_inserted;
             result.all_values_unique &= part_result.all_values_unique;
-            result.full |= part_result.full;
+            if (part_result.full)
+                return false;
         }
-        return !result.full;
+        return true;
     };
 
     if (rows.selector.size())
-        slots.insert(per_slot, insert_slot);
+        result.full = !slots.insert(per_slot, insert_slot);
 
     /// `emplaceWithPrefetch` takes a key getter that is not trivially copyable by reference, so these counts cover all slots.
     if constexpr (requires { key_getter.hashed_keys; })

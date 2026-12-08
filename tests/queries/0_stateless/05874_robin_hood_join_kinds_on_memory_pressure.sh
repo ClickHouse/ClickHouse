@@ -15,13 +15,6 @@ SETTINGS="join_algorithm = 'parallel_hash', hash_join_layout = 'parallel', paral
     grace_hash_join_initial_buckets = 1, enable_parallel_replicas = 0, query_plan_optimize_join_order_randomize = 0,
     join_use_nulls = 0"
 
-# Prints the right side: `rows` rows with `keys` distinct keys, which all come in its first `keys` rows.
-right()
-{
-    local keys=$1 rows=$2
-    echo "(SELECT intHash64(number % $keys) AS k, number % $keys AS k2, toString(number % $keys) AS s, number AS v FROM numbers($rows))"
-}
-
 # Prints whether the query with that label switched in place.
 events()
 {
@@ -52,7 +45,8 @@ with_memory_limit()
 echo "--- two disjuncts, so two hash tables that grow together, at a memory limit of 0.75 of the peak memory"
 with_memory_limit or 75 "SELECT count(), sum(cityHash64(l.k, r.v))
     FROM (SELECT intHash64(number) AS k, number AS k2 FROM numbers(75000, 2000)) AS l
-    INNER JOIN $(right 300000 300000) AS r ON l.k = r.k OR l.k2 = r.k2 + 7"
+    INNER JOIN (SELECT intHash64(number % 300000) AS k, number % 300000 AS k2, number AS v FROM numbers(300000)) AS r
+    ON l.k = r.k OR l.k2 = r.k2 + 7"
 
 echo "--- two disjuncts, one with 10 keys, at a memory limit of 1.25 of the peak memory"
 # Only the hash table of `k` grows, and it fits: the hash table of `k2` must not be counted as growing with it.

@@ -25,6 +25,7 @@
 #include <Common/ThreadGroupSwitcher.h>
 #include <Common/ThreadPool.h>
 #include <Common/ThreadStatus.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/logger_useful.h>
 
 
@@ -1045,12 +1046,15 @@ bool HashJoin::tryAddBlockToJoin(const Block & source_block, JoinBuildContext co
             data->build_streams.size());
 
     const auto & right_key_names = table_join->getAllNames(JoinTableSide::Right);
-    ColumnPtrMap all_key_columns(right_key_names.size());
-    /// The key columns that a costly conversion made: the waiting block keeps their copies for the insert.
-    NameSet converted_key_columns;
+    struct PreparedKeyColumn
+    {
+        ColumnPtr column;
+        /// A costly conversion made the column: the waiting block keeps it for the insert.
+        bool converted = false;
+    };
+    UnorderedMapWithMemoryTracking<String, PreparedKeyColumn> all_key_columns(right_key_names.size());
     auto prepare_key_columns = [&]
     {
-        converted_key_columns.clear();
         for (const auto & column_name : right_key_names)
         {
             const auto & column = block.getByName(column_name).column;
@@ -1058,20 +1062,19 @@ bool HashJoin::tryAddBlockToJoin(const Block & source_block, JoinBuildContext co
             /// Keep the dictionary for the single-LowCardinality-column maps; their key getter needs it.
             if (!isLowCardinalityType(keyType()))
                 prepared_key_column = prepared_key_column->convertToFullColumnIfLowCardinality();
-            if (prepared_key_column.get() != column.get())
-                converted_key_columns.insert(column_name);
+            const bool converted = prepared_key_column.get() != column.get();
             /// Hash tables compare floating point keys bitwise, but `-0.` is equal to `0.`.
-            all_key_columns[column_name] = replaceNegativeZeros(prepared_key_column);
+            all_key_columns[column_name] = {replaceNegativeZeros(prepared_key_column), converted};
         }
     };
     prepare_key_columns();
 
     /// The next round would drop the rows whose keys the tables hold.
-    if (build_state->drops_blocks && !isRightOrFull(kind))
+    if (filtersKnownKeys())
     {
         Columns key_columns;
         for (const auto & name : table_join->getOnlyClause().key_names_right)
-            key_columns.push_back(all_key_columns.at(name));
+            key_columns.push_back(all_key_columns.at(name).column);
         const size_t rows = block.rows();
         if (!dropRowsOfKnownKeys(block, key_columns, context.getStream()))
             return true;
@@ -1101,7 +1104,8 @@ bool HashJoin::tryAddBlockToJoin(const Block & source_block, JoinBuildContext co
             }
             else
             {
-                const auto & asof_column_nullable = assert_cast<const ColumnNullable &>(*all_key_columns.at(asof_key_name)).getNullMapData();
+                const auto & asof_column_nullable
+                    = assert_cast<const ColumnNullable &>(*all_key_columns.at(asof_key_name).column).getNullMapData();
 
                 auto new_selector = ScatteredBlock::Indexes::create();
                 auto & new_selector_data = new_selector->getData();
@@ -1150,17 +1154,17 @@ bool HashJoin::tryAddBlockToJoin(const Block & source_block, JoinBuildContext co
 
         auto & state = *build_state;
         const size_t stream = context.getStream();
-        /// With `OR`, the keys of all clauses one after another.
         Columns key_columns;
         VectorWithMemoryTracking<WaitingKeySource> key_sources;
         for (const auto & clause : table_join->getClauses())
         {
             for (const auto & name : clause.key_names_right)
             {
-                const ColumnPtr & key_column = all_key_columns.at(name);
+                const auto & prepared_key_column = all_key_columns.at(name);
+                const ColumnPtr & key_column = prepared_key_column.column;
                 key_columns.push_back(key_column);
                 const auto stored_position = storedColumnPosition(name);
-                if (converted_key_columns.contains(name) || !stored_position)
+                if (prepared_key_column.converted || !stored_position)
                     key_sources.push_back({.converted = key_column});
                 else
                     key_sources.push_back(
@@ -1744,8 +1748,12 @@ void HashJoin::RightTableData::spliceBuildStreamLists()
     for (auto & build_stream : build_streams | std::views::drop(1))
     {
         stored.columns.splice(stored.columns.end(), build_stream.columns);
-        std::ranges::move(build_stream.nullmaps, std::back_inserter(stored.nullmaps));
-        build_stream.nullmaps.clear();
+        /// A moved-from holder keeps its `budget_bytes`: pop it before the next `push_back` can throw, or its charge is released twice.
+        while (!build_stream.nullmaps.empty())
+        {
+            stored.nullmaps.push_back(std::move(build_stream.nullmaps.front()));
+            build_stream.nullmaps.pop_front();
+        }
     }
 }
 
@@ -2020,6 +2028,7 @@ BlocksList HashJoin::releaseJoinedBlocks()
 
     const auto column_access_indexes = data->column_access_indexes;
 
+    releaseBuildState();
     data->spliceBuildStreamLists();
 
     /// names to positions optimization

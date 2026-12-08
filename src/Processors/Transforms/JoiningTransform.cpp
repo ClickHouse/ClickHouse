@@ -489,7 +489,6 @@ IProcessor::Status FillingRightJoinSideTransform::prepareBuildWave()
     {
         /// Not needed until `runBuildWave` returns: the coordinator begins the next wave only when every port is needed.
         build_wave_input->pull(/*set_not_needed=*/true);
-        run_build_wave = true;
         return Status::Ready;
     }
 
@@ -514,9 +513,8 @@ void FillingRightJoinSideTransform::work()
         return;
     }
 
-    if (run_build_wave)
+    if (build_stream_finished)
     {
-        run_build_wave = false;
         join->runBuildWave(build_context.getStream());
         return;
     }

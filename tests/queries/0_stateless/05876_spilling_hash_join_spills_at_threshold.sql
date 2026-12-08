@@ -135,40 +135,40 @@ SETTINGS hash_join_layout = 'parallel', max_threads = 4, max_bytes_before_extern
 -- 1000 keys in 1M right rows: a block has far fewer new keys than rows, and the join fits.
 SELECT 'repeated keys fit', count(), sum(r.v)
 FROM (SELECT number AS k FROM numbers(1000)) AS l
-ANY LEFT JOIN (SELECT number % 1000 AS k, intDiv(number, 1000000) AS v FROM numbers(1000000)) AS r USING (k)
+ANY LEFT JOIN (SELECT number % 1000 AS k, intDiv(number, 1000000) AS v FROM numbers(1000000, 1000000)) AS r USING (k)
 SETTINGS hash_join_layout = 'serial', max_threads = 1, max_bytes_before_external_join = 3000000, log_comment = 'spill_at_threshold_repeated_keys_fits';
 
 SELECT 'repeated String keys fit', count(), sum(r.v)
 FROM (SELECT toString(number) AS k FROM numbers(1000)) AS l
-ANY LEFT JOIN (SELECT toString(number % 1000) AS k, intDiv(number, 1000000) AS v FROM numbers(1000000)) AS r USING (k)
+ANY LEFT JOIN (SELECT toString(number % 1000) AS k, intDiv(number, 1000000) AS v FROM numbers(1000000, 1000000)) AS r USING (k)
 SETTINGS hash_join_layout = 'serial', max_threads = 1, max_bytes_before_external_join = 3000000, log_comment = 'spill_at_threshold_repeated_string_keys_fits';
 
 -- 200-byte keys, 13 MB of them in every block: only the 1000 keys of the first block go to the arena, so the join fits.
 SELECT 'repeated FixedString keys fit', count(), sum(r.v)
 FROM (SELECT toFixedString(toString(number), 200) AS k FROM numbers(1000)) AS l
-ANY LEFT JOIN (SELECT toFixedString(toString(number % 1000), 200) AS k, intDiv(number, 1000000) AS v FROM numbers(1000000)) AS r USING (k)
+ANY LEFT JOIN (SELECT toFixedString(toString(number % 1000), 200) AS k, intDiv(number, 1000000) AS v FROM numbers(1000000, 1000000)) AS r USING (k)
 SETTINGS hash_join_layout = 'serial', max_threads = 1, max_bytes_before_external_join = 40000000, log_comment = 'spill_at_threshold_repeated_fixed_string_keys_fits';
 
 -- A short first block brings every key. Each later block repeats them and is larger than the threshold: the join drops it.
 SELECT 'repeated blocks fit', count(), sum(r.v)
 FROM (SELECT number AS k FROM numbers(1000)) AS l
-ANY LEFT JOIN (SELECT number AS k, toUInt64(0) AS v FROM numbers(1000) UNION ALL SELECT number % 1000 AS k, toUInt64(0) AS v FROM numbers(1000000)) AS r USING (k)
+ANY LEFT JOIN (SELECT number AS k, toUInt64(1) AS v FROM numbers(1000) UNION ALL SELECT number % 1000 AS k, toUInt64(1) AS v FROM numbers(1000000)) AS r USING (k)
 SETTINGS hash_join_layout = 'serial', max_threads = 1, max_bytes_before_external_join = 200000, log_comment = 'spill_at_threshold_repeated_blocks_fits';
 
 SELECT 'repeated blocks fit, grace_hash', count(), sum(r.v)
 FROM (SELECT number AS k FROM numbers(1000)) AS l
-ANY LEFT JOIN (SELECT number AS k, toUInt64(0) AS v FROM numbers(1000) UNION ALL SELECT number % 1000 AS k, toUInt64(0) AS v FROM numbers(1000000)) AS r USING (k)
+ANY LEFT JOIN (SELECT number AS k, toUInt64(1) AS v FROM numbers(1000) UNION ALL SELECT number % 1000 AS k, toUInt64(1) AS v FROM numbers(1000000)) AS r USING (k)
 SETTINGS join_algorithm = 'grace_hash', max_threads = 1, max_bytes_before_external_join = 200000, log_comment = 'spill_at_threshold_repeated_blocks_grace_fits';
 
 -- The same with the parallel layout. With one thread the join fits; with four it may switch.
 SELECT 'repeated blocks fit, parallel, 1 thread', count(), sum(r.v)
 FROM (SELECT number AS k FROM numbers(1000)) AS l
-ANY LEFT JOIN (SELECT number AS k, toUInt64(0) AS v FROM numbers(1000) UNION ALL SELECT number % 1000 AS k, toUInt64(0) AS v FROM numbers(1000000)) AS r USING (k)
+ANY LEFT JOIN (SELECT number AS k, toUInt64(1) AS v FROM numbers(1000) UNION ALL SELECT number % 1000 AS k, toUInt64(1) AS v FROM numbers(1000000)) AS r USING (k)
 SETTINGS hash_join_layout = 'parallel', max_threads = 1, max_bytes_before_external_join = 1500000, log_comment = 'spill_at_threshold_repeated_blocks_parallel1_fits';
 
 SELECT 'repeated blocks, parallel', count(), sum(r.v)
 FROM (SELECT number AS k FROM numbers(1000)) AS l
-ANY LEFT JOIN (SELECT number AS k, toUInt64(0) AS v FROM numbers(1000) UNION ALL SELECT number % 1000 AS k, toUInt64(0) AS v FROM numbers(1000000)) AS r USING (k)
+ANY LEFT JOIN (SELECT number AS k, toUInt64(1) AS v FROM numbers(1000) UNION ALL SELECT number % 1000 AS k, toUInt64(1) AS v FROM numbers(1000000)) AS r USING (k)
 SETTINGS hash_join_layout = 'parallel', max_threads = 4, max_bytes_before_external_join = 3000000;
 
 -- The first later block brings one new key, so the join must keep that block. The block does not fit, and the join
@@ -183,11 +183,11 @@ FROM (SELECT number AS k FROM numbers(1001)) AS l
 ANY LEFT JOIN (SELECT number AS k, toUInt64(0) AS v FROM numbers(1000) UNION ALL SELECT number % 1001 AS k, toUInt64(number % 1001 = 1000) AS v FROM numbers(1000000)) AS r USING (k)
 SETTINGS join_algorithm = 'grace_hash', max_threads = 1, max_bytes_before_external_join = 200000, log_comment = 'spill_at_threshold_new_key_after_repeated_blocks_grace';
 
--- One key in every right row. The hash join drops each block after the first, whose key it has. `v` is 0 in every
+-- One key in every right row. The hash join drops each block after the first, whose key it has. `v` is 1 in every
 -- row, so `sum` does not depend on the row that `ANY` keeps.
 SELECT 'one key, any left', count(), sum(r.v)
 FROM (SELECT number AS k FROM numbers(1)) AS l
-ANY LEFT JOIN (SELECT number % 1 AS k, intDiv(number, 10000) AS v FROM numbers(10000)) AS r USING (k)
+ANY LEFT JOIN (SELECT number % 1 AS k, intDiv(number, 10000) AS v FROM numbers(10000, 10000)) AS r USING (k)
 SETTINGS hash_join_layout = 'serial', max_threads = 1, max_block_size = 512, max_bytes_before_external_join = 45000;
 
 -- A split cannot separate the one key, so the `grace_hash` bucket goes over the threshold instead of splitting

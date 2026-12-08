@@ -134,7 +134,7 @@ struct WaitingKeys
         if (waiting.null_map_holder)
         {
             null_map_holder = waiting.null_map_holder;
-            null_map = waiting.null_map;
+            null_map = &assert_cast<const ColumnUInt8 &>(*null_map_holder).getData();
             for (auto & column : columns)
                 if (const auto * nullable = typeid_cast<const ColumnNullable *>(column))
                     column = &nullable->getNestedColumn();
@@ -199,7 +199,6 @@ void HashJoinWaitingBlock::clearMetadata(HashJoin & join)
     clause_masks.clear();
     join_mask = JoinCommon::JoinMask{};
     null_map_holder.reset();
-    null_map = nullptr;
     if (const size_t prepared_bytes = std::exchange(bytes, 0))
     {
         join.data->subBytes(join.data->waiting_size, prepared_bytes);
@@ -219,8 +218,8 @@ void HashJoin::setSpillBudget(JoinSpillBudgetPtr budget, bool limit_stops_each_s
     build_state->unlimited = spill_budget->getLimit() == JoinSpillBudget::unlimited;
     build_state->limit_stops_each_stream = limit_stops_each_stream;
 
-    /// The chunks that the build streams have started, and fill only later, take at most 1/16 of a limited budget, unless that
-    /// is below the smallest chunk size that `HashJoinTable::setArenaChunkBytes` allows.
+    /// The chunks that the build streams have started, and fill only later, take at most 1/16 of a limited budget per table,
+    /// unless that is below the smallest chunk size that `HashJoinTable::setArenaChunkBytes` allows.
     const size_t chunk_bytes = spill_budget->getLimit() / 16 / std::max<size_t>(1, build_layout.num_build_streams);
     for (auto & table : data->tables)
         table->setArenaChunkBytes(chunk_bytes);
@@ -373,7 +372,7 @@ std::optional<HashJoin::RoundPlan> HashJoin::sparserPlan(size_t keys, const Roun
     /// and there the smaller tables of `plan` are faster.
     if (JoinSpillBudget::mul(JoinSpillBudget::mul(plan.bucket_cells, buckets), table.cellSize()) > getMinBytesForPrefetchInJoin())
         return {};
-    /// Master's grower sizes each bucket by its own keys, so its typical bucket has the share of the keys.
+    /// `JoinTwoLevelHashTableGrower` sizes each bucket by its own keys, so a typical bucket has the share of the keys.
     const size_t cells = table.grownBucketCells((keys + buckets - 1) / buckets);
     if (cells <= plan.bucket_cells)
         return {};
@@ -473,7 +472,7 @@ void HashJoin::refreshEstimate()
     state.sketches.merge(sketches, /*with_repeats=*/data->tables.front()->holds<MapsAll>());
     state.repeated_share.store(state.sketches.repeatedShare(), std::memory_order_relaxed);
 
-    /// The keys of all the rounds, in the tables and waiting. A row dropped unstored has a key of the tables.
+    /// The keys of all the rounds, in the tables and waiting. A row dropped unstored brings no key that the tables lack.
     const size_t keys = std::min(static_cast<size_t>(std::llround(state.sketches.distinct())), sketched_rows);
     const RoundPlan plan = planRound(keys);
     state.estimated_keys.store(keys, std::memory_order_relaxed);
@@ -573,7 +572,7 @@ void HashJoin::setKnownKeyFilter(size_t rows, size_t new_keys, double table_shar
     auto & state = *build_state;
     if (!rows)
         return;
-    /// Each row that repeats a key has it in the tables with the share of the keys that they hold.
+    /// Estimate the fraction of repeats already in the tables by `table_share`, their share of the distinct keys.
     const double known_share = (1.0 - std::min(1.0, static_cast<double>(new_keys) / static_cast<double>(rows))) * table_share;
     const bool on = known_share >= 0.5;
     if (on == (state.known_key_filter.load(std::memory_order_relaxed) != 0))
@@ -617,9 +616,7 @@ bool HashJoin::dropRowsOfKnownKeys(Block & block, const Columns & key_columns, s
     if (!period || stream_state.known_key_filter_off == period || !block.rows())
         return true;
 
-    ColumnRawPtrs key_column_ptrs;
-    for (const auto & column : key_columns)
-        key_column_ptrs.push_back(column.get());
+    ColumnRawPtrs key_column_ptrs = JoinCommon::getRawPointers(key_columns);
     ConstNullMapPtr null_map = nullptr;
     const ColumnPtr null_map_holder = extractNestedColumnsAndNullMap(key_column_ptrs, null_map);
     const auto join_mask = JoinCommon::getColumnAsMask(block, state.right_condition_column);
@@ -693,10 +690,8 @@ HashJoinPreparedBlock HashJoin::prepareWaitingBlock(
         return prepared;
     }
 
-    for (const auto & column : key_columns)
-        prepared.key_columns.push_back(column.get());
+    prepared.key_columns = JoinCommon::getRawPointers(key_columns);
     waiting.null_map_holder = extractNestedColumnsAndNullMap(prepared.key_columns, prepared.null_map);
-    waiting.null_map = prepared.null_map;
     waiting.join_mask = JoinCommon::getColumnAsMask(block, state.right_condition_column);
 
     {
@@ -734,7 +729,6 @@ HashJoinPreparedBlock HashJoin::prepareWaitingBlock(
     if (!keys_built && std::ranges::any_of(key_columns, shares_null_map))
     {
         waiting.null_map_holder.reset();
-        waiting.null_map = nullptr;
         null_map_is_stored = true;
     }
 
@@ -1398,7 +1392,7 @@ void HashJoin::insertRoundBlocks(Round & round, size_t stream)
             if (inserted.referenced)
             {
                 round.block_states[i] = Round::BlockState::Kept;
-                if (round.shrinks && !waiting.shrunk && !data->build_streams[waiting.stream].shrink_done)
+                if (round.shrinks && !waiting.shrunk)
                     shrinkStoredBlock(*waiting.block);
             }
             else
@@ -1522,7 +1516,7 @@ HashJoin::RoundResult HashJoin::closeRound(Round & round, bool stopped_externall
     if (round.shrinks)
     {
         shrinkEarlierRoundBlocks(round);
-        /// The blocks added from now on are shrunk when they are added.
+        /// The kept blocks are all shrunk. A block added later is shrunk when it is added, or else at its insert.
         for (auto & build_stream : data->build_streams)
             build_stream.shrink_done = true;
     }

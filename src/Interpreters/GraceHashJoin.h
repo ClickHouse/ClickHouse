@@ -132,8 +132,8 @@ public:
     DelayedBlocksBuildPtr getDelayedBlocksBuild(size_t num_streams) override;
     bool hasDelayedBlocks() const override { return true; }
 
-    bool hasPostBuildPhase() const override;
-    void runPostBuildPhase() override;
+    /// Runs the rounds of the current bucket in memory and seals it for probing.
+    void onBuildPhaseFinish() override;
 
     static bool isSupported(const std::shared_ptr<TableJoin> & table_join);
 
@@ -192,9 +192,7 @@ private:
     bool startNextBucket(size_t num_streams);
     void checkBucketLoaded(const BucketLoad & load) const;
 
-    /// Runs the rounds of the bucket in memory and seals it for probing.
-    void finishBucketBuild();
-    /// The rounds of `finishBucketBuild` one wave at a time: returns how many streams call `runBucketWave` next, or 0 once
+    /// The rounds of `onBuildPhaseFinish` one wave at a time: returns how many streams call `runBucketWave` next, or 0 once
     /// the bucket is sealed.
     size_t beginNextBucketWave();
     void runBucketWave(size_t stream);
@@ -208,7 +206,8 @@ private:
     /// The memory that a split frees, net of the write buffers of the files of the buckets it adds, or 0.
     /// Caller holds `hash_join_mutex`.
     size_t memoryFreedBySplit() const;
-    /// Whether the spill budget has room for `block` and the next round of the bucket in memory. Caller holds `hash_join_mutex`.
+    /// Estimates whether the spill budget has room for `block` and the next round of the bucket in memory. Caller holds
+    /// `hash_join_mutex`.
     bool spillBudgetHasRoomFor(const Block & block) const;
 
     /// Whether the bucket in memory must split: a split can separate its rows, and the spill budget is exhausted or, in legacy
@@ -276,8 +275,8 @@ private:
     std::shared_ptr<BucketLoad> bucket_load;
 
     InMemoryJoinPtr hash_join;
-    /// True once the current bucket's `HashJoin` is sealed for probing, forbidding mid-probe repartition.
-    std::atomic<bool> bucket_sealed{false};
+    /// True once the current bucket's `HashJoin` is sealed for probing, forbidding mid-probe repartition. Under `hash_join_mutex`.
+    bool bucket_sealed = false;
     /// A round or a split on `hash_join` threw. Written under `hash_join_mutex`, the error before the flag.
     std::atomic<bool> failed{false};
     ExecutionStatus failure;

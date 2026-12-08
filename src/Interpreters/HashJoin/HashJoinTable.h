@@ -49,7 +49,6 @@ constexpr bool savesMapHash(HashJoin::Type type)
     }
 }
 
-/// Whether a map copies a new key of this type into its arena: an unpacked `String` or `FixedString` key, plain or `LowCardinality`.
 constexpr bool copiesKeysToArena(HashJoin::Type type)
 {
     return savesMapHash(type) || type == HashJoin::Type::low_cardinality_key_string
@@ -269,10 +268,11 @@ public:
     /// Routes `rows` over the slots and inserts the rows of each slot under its lock. Keys and row lists go to the arena of
     /// build stream `stream`, which no other call uses at the same time. Calls `add_bytes(bytes, true)` under the lock with
     /// the growth of the slot's buffers, and `add_bytes(bytes, false)` after the insert with the growth of the arena. Before it
-    /// inserts rows that can allocate in the arena, it calls `reserve_arena(bytes)` with the most the arena can have grown by
-    /// during this insert once they are in. If that returns false, it tries fewer rows, and stops before a row that does not fit.
-    /// `saved_keys` is what `saveKeys` prepared for these rows. Unless `setRoundSize` or `leaveRoundUnsized` let the buckets
-    /// grow, the insert stops after the row whose key fills a bucket to its limit. Either stop sets `BuildResult::full`.
+    /// inserts rows that can allocate in the arena, it calls `reserve_arena(bytes)` with what the arena can have grown by during
+    /// this insert once they are in, estimated from the average key bytes per row of the block. If that returns false, it tries
+    /// fewer rows, and stops before a row that does not fit. `saved_keys` is what `saveKeys` prepared for these rows. Unless
+    /// `setRoundSize` or `leaveRoundUnsized` let the buckets grow, the insert stops after the row whose key fills a bucket above
+    /// its limit. Either stop sets `BuildResult::full`.
     /// Defined in `InsertKeys.h` and instantiated in `InsertKeysMaps*.cpp`, one file per map.
     template <typename Maps>
     BuildResult insert(
@@ -334,16 +334,7 @@ public:
 
     /// The cells that a bucket grows to while `keys` keys come, from the reserve at its first insert, see
     /// `BuildSlots::reserveOnFirstInsert`. 0 if it ends in the Robin Hood mode.
-    size_t grownBucketCells(size_t keys) const
-    {
-        HashJoin::JoinTwoLevelHashTableGrower grower;
-        /// The Robin Hood mode on memory pressure is for the plans that do not fit, see `HashJoin::smallerPlan`.
-        grower.setRobinHoodMode(robin_hood_buckets == RobinHoodMode::Always ? RobinHoodMode::Always : RobinHoodMode::Never, nullptr);
-        grower.set(BuildSlots::min_keys_per_bucket);
-        while (grower.overflow(keys))
-            grower.increaseSize();
-        return grower.isRobinHood() ? 0 : grower.bufSize();
-    }
+    size_t grownBucketCells(size_t keys) const;
 
     /// Scans for the non-joined rows of a join with a used flag per cell. Walks the buckets `b` with `b % num_shares == share`
     /// from `cursor`. Appends to `words` the refs of the cells whose flag is unset, and stops once `max_rows` rows are appended.
@@ -462,7 +453,6 @@ private:
     {
         if constexpr (PreparedKeyGetter<KeyGetter>)
         {
-            /// Keys not built ahead are built from the key columns.
             if (!saved_keys.prebuilt_keys.empty() || rows.key_columns.empty())
             {
                 if (saved_keys.prebuilt_keys.size() != rows.num_rows)
@@ -478,7 +468,6 @@ private:
 
         if constexpr (savesMapHash(TYPE))
         {
-            /// Hashes not kept are computed from the key columns.
             if (saved_keys.hashes.empty())
                 return nullptr;
             if (saved_keys.hashes.size() != rows.num_rows)
@@ -523,7 +512,6 @@ private:
         }
     }
 
-    /// The key getter of `rows`, or one without columns for the keys built ahead.
     template <typename KeyGetter, bool is_asof_join>
     KeyGetter makeKeyGetter(const InsertRows & rows) const
     {
@@ -553,7 +541,7 @@ private:
         {
             if (keep_keys && rows.num_rows * sizeof(UInt128) <= max_saved_bytes)
             {
-                /// Exactly the checked bytes: a plain `resize` rounds them up to a power of two.
+                /// Reserved before `buildAllKeys`, whose `resize` would round the allocation up to a power of two.
                 saved_keys.prebuilt_keys.reserve_exact(rows.num_rows);
                 key_getter.buildAllKeys(selector, saved_keys.prebuilt_keys);
                 if (num_rows)

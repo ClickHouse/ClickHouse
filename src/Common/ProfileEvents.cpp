@@ -2068,7 +2068,7 @@ The server successfully detected this situation and will download merged part fr
     \
     M(JoinBuildPostProcessingMicroseconds, "Elapsed time of post-processing steps after building the right JOIN side.", ValueType::Microseconds) \
     M(HashJoinSaveKeysMicroseconds, "Time hash joins spent on the pass over the keys of each right block when it was added, summed over the build streams.", ValueType::Microseconds) \
-    M(HashJoinRounds, "Number of rounds of hash joins. A round inserts the waiting right blocks into hash tables sized for their keys.", ValueType::Number) \
+    M(HashJoinRounds, "Number of rounds of hash joins. A round inserts the waiting right blocks into hash tables sized for their keys. A round that has no room for its tables under the spill threshold or the memory limits counts too, and inserts nothing.", ValueType::Number) \
     M(HashJoinRoundMicroseconds, "Elapsed time of the rounds of hash joins (see `HashJoinRounds`).", ValueType::Microseconds) \
     \
     M(JoinBuildRowStoreMicroseconds, "Elapsed time transforming the right JOIN side payload into row-major format.", ValueType::Microseconds) \

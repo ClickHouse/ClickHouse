@@ -2,7 +2,7 @@
 
 -- An empty right side through the order-preserving spill path: the spill threshold must not
 -- change the result of a valid join against an empty table. An empty build has nothing to
--- spill, so it stays in memory even when its preallocated hash table (a fixed map for a UInt8
+-- spill, so it stays in memory even when its preallocated hash table (a fixed map for a `UInt8`
 -- key) is above the threshold.
 
 -- Disable force_primary_key_reverse_order: the reference pins the read type in the sorting key direction

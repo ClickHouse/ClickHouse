@@ -112,7 +112,8 @@ struct HashJoinBuildLayout
 };
 
 /// Whether the buckets of a build slot may grow, and whether an insert found one at its fill limit. Shared by the buckets of the
-/// slot. A round sets `refuse` while no insert runs; the inserts read it and write `refused` under the slot lock, see `BuildSlots`.
+/// slot. A round sets `refuse` and clears `refused` while no insert runs. The inserts read both and write `refused` under the
+/// slot lock, see `BuildSlots`.
 struct JoinGrowthStop
 {
     bool refuse = false;
@@ -141,8 +142,8 @@ struct BuildResult
 {
     bool is_inserted = false;
     bool all_values_unique = true;
-    /// The insert stopped early: after the row whose new key filled its bucket to the limit, or before a row whose arena growth
-    /// `reserve_arena` refused.
+    /// The insert stopped early: after the row whose new key took its bucket above the fill limit, or before a row whose arena
+    /// growth `reserve_arena` refused.
     bool full = false;
 };
 
@@ -161,8 +162,8 @@ struct SavedKeys
     }
 };
 
-/// Where the insert of a waiting block takes a key column from. The stored block keeps the original key
-/// columns, so only a conversion that costs more to redo than to keep leaves a copy.
+/// Where the insert of a waiting block takes a key column from. The insert reads a key column again from the stored block that
+/// holds it, so only a conversion that costs more to redo than to keep leaves a copy.
 struct WaitingKeySource
 {
     /// The converted copy: a `LowCardinality`, sparse or replicated column made full, or a key column that the stored block does
@@ -257,7 +258,6 @@ public:
         HashJoinBuildLayout build_layout_,
         const HashJoinStatsCollectingParams & stats_collecting_params_ = {});
 
-    /// A join without an instance id.
     static std::shared_ptr<HashJoin> create(
         std::shared_ptr<TableJoin> table_join_,
         SharedHeader right_sample_block,
@@ -362,7 +362,7 @@ public:
     StoredBlocksList takeStoredBlocks();
 
     bool hasWaitingBlocks() const;
-    /// Like `hasWaitingBlocks`, but safe to call while the streams add blocks.
+    /// Whether the waiting blocks hold any row. Unlike `hasWaitingBlocks`, safe to call while the streams add blocks.
     bool hasWaitingRows() const;
     bool limitReached() const;
     /// Marks build stream `stream` stopped and returns whether it was stopped already.
@@ -1056,9 +1056,9 @@ private:
     void setKnownKeyFilter(size_t rows, size_t new_keys, double table_share);
     /// The decision of the refresh, from the estimate `keys` of the sketches over `sketched_rows` rows.
     void refreshKnownKeyFilter(size_t keys, size_t sketched_rows);
-    /// Drops the rows of `block` whose keys the tables hold, while the known-key filter is on for build stream `stream`.
-    /// `key_columns` are the prepared key columns of the block. Returns false if no row is left. Only for a join that drops
-    /// blocks, and not `RIGHT` or `FULL`.
+    /// Keeps only the rows of `block` that the insert would take with a key that the tables do not hold, while the known-key
+    /// filter is on for build stream `stream`. `key_columns` are the prepared key columns of the block. Returns false, with
+    /// `block` unchanged, if no row would be left. Only for a join that drops blocks, and not `RIGHT` or `FULL`.
     bool dropRowsOfKnownKeys(Block & block, const Columns & key_columns, size_t stream);
     void countRowsDroppedUnstored(size_t rows);
 
