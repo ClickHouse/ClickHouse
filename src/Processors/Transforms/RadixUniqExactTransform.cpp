@@ -313,8 +313,6 @@ constexpr size_t MAX_BUCKET_BITS = 12;
 constexpr size_t MIN_BLOCK_SIZE = 16;
 constexpr size_t MAX_BLOCK_CLASS = 6;
 
-constexpr size_t KEYS_LINE_BYTES = 64;
-
 /// Writing the routed keys by whole cache lines pays only for many routed keys and enough streams per logical CPU.
 constexpr size_t MIN_NON_TEMPORAL_ROUTED_BYTES = 64ULL * 1024 * 1024;
 constexpr size_t MIN_NON_TEMPORAL_STREAM_BYTES = 4ULL * 1024 * 1024;
@@ -1147,7 +1145,8 @@ private:
 
         Key * stagedLines()
         {
-            return reinterpret_cast<Key *>((reinterpret_cast<uintptr_t>(staged.data()) + KEYS_LINE_BYTES - 1) & ~(KEYS_LINE_BYTES - 1));
+            return reinterpret_cast<Key *>(
+                (reinterpret_cast<uintptr_t>(staged.data()) + CH_CACHE_LINE_SIZE - 1) & ~(CH_CACHE_LINE_SIZE - 1));
         }
     };
 
@@ -1282,7 +1281,7 @@ private:
 
     /// Only on x86: on aarch64 (Graviton 3), writing by lines with `STNP` was slower.
 #if defined(__x86_64__)
-    static constexpr size_t KEYS_PER_LINE = sizeof(Key) <= 8 ? KEYS_LINE_BYTES / sizeof(Key) : 1;
+    static constexpr size_t KEYS_PER_LINE = sizeof(Key) <= 8 ? CH_CACHE_LINE_SIZE / sizeof(Key) : 1;
 #else
     static constexpr size_t KEYS_PER_LINE = 1;
 #endif
@@ -1312,11 +1311,11 @@ private:
         if (cursor.pos == cursor.end) [[unlikely]]
             addBlock</*detect_hot=*/true>(stream, bucket);
 
-        const size_t offset = reinterpret_cast<uintptr_t>(cursor.pos) % KEYS_LINE_BYTES;
+        const size_t offset = reinterpret_cast<uintptr_t>(cursor.pos) % CH_CACHE_LINE_SIZE;
         const size_t room = static_cast<size_t>(cursor.end - cursor.pos);
         if (offset == 0 && room >= KEYS_PER_LINE) [[likely]]
         {
-            using Half = UInt64 __attribute__((vector_size(KEYS_LINE_BYTES / 2)));
+            using Half = UInt64 __attribute__((vector_size(CH_CACHE_LINE_SIZE / 2)));
             Half low;
             Half high;
             memcpy(&low, line, sizeof(Half));
@@ -1328,7 +1327,7 @@ private:
         }
 
         /// The cursor is inside a line (e.g. after a deduplication) or near the end of the block: the keys up to there are stored.
-        const size_t num_written = std::min(offset ? (KEYS_LINE_BYTES - offset) / sizeof(Key) : KEYS_PER_LINE, room);
+        const size_t num_written = std::min(offset ? (CH_CACHE_LINE_SIZE - offset) / sizeof(Key) : KEYS_PER_LINE, room);
         memcpy(cursor.pos, line, num_written * sizeof(Key));
         cursor.pos += num_written;
         memmove(line, line + num_written, (KEYS_PER_LINE - num_written) * sizeof(Key));
