@@ -249,7 +249,7 @@ void UnionNode::dumpTreeImpl(WriteBuffer & buffer, FormatState & format_state, s
     getQueriesNode()->dumpTreeImpl(buffer, format_state, indent + 4);
 }
 
-bool UnionNode::isEqualImpl(const IQueryTreeNode & rhs, CompareOptions) const
+bool UnionNode::isEqualImpl(const IQueryTreeNode & rhs, CompareOptions options) const
 {
     const auto & rhs_typed = assert_cast<const UnionNode &>(rhs);
 
@@ -260,23 +260,22 @@ bool UnionNode::isEqualImpl(const IQueryTreeNode & rhs, CompareOptions) const
         return false;
 
     return is_subquery == rhs_typed.is_subquery
-        && is_cte == rhs_typed.is_cte
-        && is_materialized == rhs_typed.is_materialized
-        && is_recursive_cte == rhs_typed.is_recursive_cte
+        && (options.ignore_cte
+            || (is_cte == rhs_typed.is_cte && is_materialized == rhs_typed.is_materialized
+                && is_recursive_cte == rhs_typed.is_recursive_cte && cte_name == rhs_typed.cte_name))
         && recursive_cte_key_columns == rhs_typed.recursive_cte_key_columns
-        && cte_name == rhs_typed.cte_name
         && union_mode == rhs_typed.union_mode
         && settings_changes == rhs_typed.settings_changes
         && default_settings == rhs_typed.default_settings
         && query_parameters == rhs_typed.query_parameters;
 }
 
-void UnionNode::updateTreeHashImpl(HashState & state, CompareOptions) const
+void UnionNode::updateTreeHashImpl(HashState & state, CompareOptions options) const
 {
     state.update(is_subquery);
-    state.update(is_cte);
-    state.update(is_materialized);
-    state.update(is_recursive_cte);
+    state.update(!options.ignore_cte && is_cte);
+    state.update(!options.ignore_cte && is_materialized);
+    state.update(!options.ignore_cte && is_recursive_cte);
 
     if (recursive_cte_table)
     {
@@ -292,8 +291,9 @@ void UnionNode::updateTreeHashImpl(HashState & state, CompareOptions) const
         state.update(key_column_name);
     }
 
-    state.update(cte_name.size());
-    state.update(cte_name);
+    std::string_view hashed_cte_name = options.ignore_cte ? std::string_view{} : std::string_view{cte_name};
+    state.update(hashed_cte_name.size());
+    state.update(hashed_cte_name);
 
     state.update(static_cast<size_t>(union_mode));
 
