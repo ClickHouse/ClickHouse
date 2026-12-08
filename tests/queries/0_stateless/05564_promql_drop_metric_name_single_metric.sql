@@ -23,7 +23,10 @@ INSERT INTO ts (metric_name, tags, samples) VALUES
     ('r', map('host', 'h4'), [(toDateTime64(120, 3), 3.0), (toDateTime64(130, 3), 4.0)]),
     ('s', map('host', 'h4'), [(toDateTime64(130, 3), 5.0)]),
     ('b_bucket', map('le', '1'), [(toDateTime64(100, 3), 1.0), (toDateTime64(130, 3), 2.0)]),
-    ('b_bucket', map('le', '+Inf'), [(toDateTime64(100, 3), 4.0), (toDateTime64(130, 3), 4.0)]);
+    ('b_bucket', map('le', '+Inf'), [(toDateTime64(100, 3), 4.0), (toDateTime64(130, 3), 4.0)]),
+    ('g', map('host', 'h5'), [(toDateTime64(100, 3), 10.0), (toDateTime64(110, 3), 10.0), (toDateTime64(120, 3), 10.0), (toDateTime64(130, 3), 10.0)]),
+    ('g1', map('host', 'h5'), [(toDateTime64(100, 3), 1.0), (toDateTime64(110, 3), 2.0)]),
+    ('g2', map('host', 'h5'), [(toDateTime64(120, 3), 3.0), (toDateTime64(130, 3), 4.0)]);
 
 SELECT '-- one metric name: every form';
 SELECT * FROM prometheusQueryRange(ts, 'rate(m[20s])', 100, 130, 10) ORDER BY ALL;
@@ -59,5 +62,76 @@ SELECT
 SELECT
     (SELECT countIf(explain LIKE '%Aggregating%') FROM (EXPLAIN SELECT * FROM prometheusQueryRange(ts, 'abs(m)', 100, 130, 10)))
     - (SELECT countIf(explain LIKE '%Aggregating%') FROM (EXPLAIN SELECT * FROM prometheusQueryRange(ts, 'abs({__name__=~"m|no_such_metric"})', 100, 130, 10)));
+SELECT
+    (SELECT countIf(explain LIKE '%Aggregating%') FROM (EXPLAIN SELECT * FROM prometheusQueryRange(ts, 'abs(m > 0)', 100, 130, 10)))
+    - (SELECT countIf(explain LIKE '%Aggregating%') FROM (EXPLAIN SELECT * FROM prometheusQueryRange(ts, 'abs({__name__=~"m|no_such_metric"} > 0)', 100, 130, 10)));
+SELECT
+    (SELECT countIf(explain LIKE '%Aggregating%') FROM (EXPLAIN SELECT * FROM prometheusQueryRange(ts, 'abs(m > n)', 100, 130, 10)))
+    - (SELECT countIf(explain LIKE '%Aggregating%') FROM (EXPLAIN SELECT * FROM prometheusQueryRange(ts, 'abs({__name__=~"m|no_such_metric"} > n)', 100, 130, 10)));
+SELECT
+    (SELECT countIf(explain LIKE '%Aggregating%') FROM (EXPLAIN SELECT * FROM prometheusQueryRange(ts, 'abs(topk(2, m))', 100, 130, 10)))
+    - (SELECT countIf(explain LIKE '%Aggregating%') FROM (EXPLAIN SELECT * FROM prometheusQueryRange(ts, 'abs(topk(2, {__name__=~"m|no_such_metric"}))', 100, 130, 10)));
+SELECT
+    (SELECT countIf(explain LIKE '%Aggregating%') FROM (EXPLAIN SELECT * FROM prometheusQueryRange(ts, 'abs(m and n)', 100, 130, 10)))
+    - (SELECT countIf(explain LIKE '%Aggregating%') FROM (EXPLAIN SELECT * FROM prometheusQueryRange(ts, 'abs({__name__=~"m|no_such_metric"} and n)', 100, 130, 10)));
+SELECT
+    (SELECT countIf(explain LIKE '%Aggregating%') FROM (EXPLAIN SELECT * FROM prometheusQueryRange(ts, 'abs(m unless n)', 100, 130, 10)))
+    - (SELECT countIf(explain LIKE '%Aggregating%') FROM (EXPLAIN SELECT * FROM prometheusQueryRange(ts, 'abs({__name__=~"m|no_such_metric"} unless n)', 100, 130, 10)));
+SELECT
+    (SELECT countIf(explain LIKE '%Aggregating%') FROM (EXPLAIN SELECT * FROM prometheusQueryRange(ts, 'abs(sum by (__name__, host) (m))', 100, 130, 10)))
+    - (SELECT countIf(explain LIKE '%Aggregating%') FROM (EXPLAIN SELECT * FROM prometheusQueryRange(ts, 'abs(sum by (__name__, host) ({__name__=~"m|no_such_metric"}))', 100, 130, 10)));
+SELECT
+    (SELECT countIf(explain LIKE '%Aggregating%') FROM (EXPLAIN SELECT * FROM prometheusQueryRange(ts, 'abs(label_replace(m, "env", "prod", "host", "(.*)"))', 100, 130, 10)))
+    - (SELECT countIf(explain LIKE '%Aggregating%') FROM (EXPLAIN SELECT * FROM prometheusQueryRange(ts, 'abs(label_replace({__name__=~"m|no_such_metric"}, "env", "prod", "host", "(.*)"))', 100, 130, 10)));
+SELECT
+    (SELECT countIf(explain LIKE '%Aggregating%') FROM (EXPLAIN SELECT * FROM prometheusQueryRange(ts, 'timestamp(m > 0)', 100, 130, 10)))
+    - (SELECT countIf(explain LIKE '%Aggregating%') FROM (EXPLAIN SELECT * FROM prometheusQueryRange(ts, 'timestamp({__name__=~"m|no_such_metric"} > 0)', 100, 130, 10)));
+SELECT
+    (SELECT countIf(explain LIKE '%Aggregating%') FROM (EXPLAIN SELECT * FROM prometheusQueryRange(ts, 'histogram_quantile(0.5, b_bucket)', 100, 130, 10)))
+    - (SELECT countIf(explain LIKE '%Aggregating%') FROM (EXPLAIN SELECT * FROM prometheusQueryRange(ts, 'histogram_quantile(0.5, {__name__=~"b_bucket|no_such_metric"})', 100, 130, 10)));
+SELECT
+    (SELECT countIf(explain LIKE '%Aggregating%') FROM (EXPLAIN SELECT * FROM prometheusQueryRange(ts, 'rate(m[20s]) * 2', 100, 130, 10)))
+    - (SELECT countIf(explain LIKE '%Aggregating%') FROM (EXPLAIN SELECT * FROM prometheusQueryRange(ts, 'rate({__name__=~"m|no_such_metric"}[20s]) * 2', 100, 130, 10)));
+
+SELECT '-- single metric name propagation: results';
+SELECT * FROM prometheusQueryRange(ts, 'abs(m > 0)', 100, 130, 10) ORDER BY ALL;
+SELECT * FROM prometheusQueryRange(ts, 'abs(n > m)', 100, 130, 10) ORDER BY ALL;
+SELECT * FROM prometheusQueryRange(ts, 'abs(topk(2, m))', 100, 130, 10) ORDER BY ALL;
+SELECT * FROM prometheusQueryRange(ts, 'abs(m and n)', 100, 130, 10) ORDER BY ALL;
+SELECT * FROM prometheusQueryRange(ts, 'abs(m unless n)', 100, 130, 10) ORDER BY ALL;
+SELECT * FROM prometheusQueryRange(ts, 'abs(sum by (__name__, host) (m))', 100, 130, 10) ORDER BY ALL;
+SELECT * FROM prometheusQueryRange(ts, 'abs(label_replace(m, "env", "prod", "host", "(.*)"))', 100, 130, 10) ORDER BY ALL;
+SELECT * FROM prometheusQueryRange(ts, 'timestamp(m > 0)', 100, 130, 10) ORDER BY ALL;
+SELECT * FROM prometheusQueryRange(ts, 'rate(m[20s]) * 2', 100, 130, 10) ORDER BY ALL;
+SELECT * FROM prometheusQueryRange(ts, 'm + on(__name__, host) m', 100, 130, 10) ORDER BY ALL;
+
+SELECT '-- operations that reset single metric name keep duplicate checking and merging';
+SELECT * FROM prometheusQueryRange(ts, 'abs(m or on(__name__, host) n)', 100, 130, 10); -- { serverError CANNOT_EXECUTE_PROMQL_QUERY }
+SELECT * FROM prometheusQueryRange(ts, 'abs(last_over_time(old[5s]) or last_over_time(new[5s]))', 100, 130, 10) ORDER BY ALL;
+SELECT * FROM prometheusQueryRange(ts, 'abs(label_replace(label_replace(m, "__name__", "$1", "host", "(.*)"), "host", "", "host", ".*"))', 100, 130, 10); -- { serverError CANNOT_EXECUTE_PROMQL_QUERY }
+SELECT * FROM prometheusQueryRange(ts, 'abs(label_replace(label_join(m, "__name__", "-", "host"), "host", "", "host", ".*"))', 100, 130, 10); -- { serverError CANNOT_EXECUTE_PROMQL_QUERY }
+SELECT * FROM prometheusQueryRange(ts, 'abs(sum by (__name__) ({host="h1"}))', 100, 130, 10); -- { serverError CANNOT_EXECUTE_PROMQL_QUERY }
+SELECT * FROM prometheusQueryRange(ts, 'abs(count_values("__name__", m))', 100, 130, 10); -- { serverError CANNOT_EXECUTE_PROMQL_QUERY }
+SELECT * FROM prometheusQueryRange(ts, 'abs(g > on(host) group_left(__name__) last_over_time({__name__=~"g1|g2"}[5s]))', 100, 130, 10) ORDER BY ALL;
+SELECT
+    (SELECT countIf(explain LIKE '%Aggregating%') FROM (EXPLAIN SELECT * FROM prometheusQueryRange(ts, 'abs(m or n)', 100, 130, 10)))
+    - (SELECT countIf(explain LIKE '%Aggregating%') FROM (EXPLAIN SELECT * FROM prometheusQueryRange(ts, 'abs({__name__=~"m|no_such_metric"} or n)', 100, 130, 10)));
+SELECT
+    (SELECT countIf(explain LIKE '%Aggregating%') FROM (EXPLAIN SELECT * FROM prometheusQueryRange(ts, 'abs(label_replace(m, "__name__", "$1", "host", "(.*)"))', 100, 130, 10)))
+    - (SELECT countIf(explain LIKE '%Aggregating%') FROM (EXPLAIN SELECT * FROM prometheusQueryRange(ts, 'abs(label_replace({__name__=~"m|no_such_metric"}, "__name__", "$1", "host", "(.*)"))', 100, 130, 10)));
+SELECT
+    (SELECT countIf(explain LIKE '%Aggregating%') FROM (EXPLAIN SELECT * FROM prometheusQueryRange(ts, 'abs(label_join(m, "__name__", "-", "host"))', 100, 130, 10)))
+    - (SELECT countIf(explain LIKE '%Aggregating%') FROM (EXPLAIN SELECT * FROM prometheusQueryRange(ts, 'abs(label_join({__name__=~"m|no_such_metric"}, "__name__", "-", "host"))', 100, 130, 10)));
+SELECT
+    (SELECT countIf(explain LIKE '%Aggregating%') FROM (EXPLAIN SELECT * FROM prometheusQueryRange(ts, 'abs(count_values("__name__", m))', 100, 130, 10)))
+    - (SELECT countIf(explain LIKE '%Aggregating%') FROM (EXPLAIN SELECT * FROM prometheusQueryRange(ts, 'abs(count_values("__name__", {__name__=~"m|no_such_metric"}))', 100, 130, 10)));
+
+SELECT '-- scalar conversions and aggregations dropping metric name';
+SELECT * FROM prometheusQueryRange(ts, 'vector(scalar(m))', 100, 130, 10) ORDER BY ALL;
+SELECT * FROM prometheusQueryRange(ts, 'abs(vector(scalar(m{host="h1"})))', 100, 130, 10) ORDER BY ALL;
+SELECT * FROM prometheusQueryRange(ts, 'sum(m)', 100, 130, 10) ORDER BY ALL;
+SELECT * FROM prometheusQueryRange(ts, 'sum by (host) (m)', 100, 130, 10) ORDER BY ALL;
+SELECT * FROM prometheusQueryRange(ts, 'sum without (host) (m)', 100, 130, 10) ORDER BY ALL;
+SELECT * FROM prometheusQueryRange(ts, 'count_values("val", m)', 100, 130, 10) ORDER BY ALL;
 
 DROP TABLE ts;
