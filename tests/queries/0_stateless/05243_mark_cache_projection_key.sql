@@ -1,4 +1,4 @@
--- Tags: no-parallel-replicas, no-parallel
+-- Tags: no-parallel-replicas, no-parallel, no-random-detach
 -- Tests that `prewarm_mark_cache` warms the marks of a projection an INSERT writes, under both
 -- values of `finalize_projection_parts_synchronously`, and that a projection read finds them.
 -- no-parallel: the oracle reads the process-global mark cache, which another test's
@@ -7,6 +7,7 @@
 -- under the read key and make the test pass with only half the fix.
 -- no-parallel-replicas: a projection cannot serve the query when parallel replicas are
 -- enabled without a local plan or with aggregation in order.
+-- no-random-detach: a reattached table loses the marks that `prewarm_mark_cache` put into the mark cache
 
 DROP TABLE IF EXISTS t_mc_proj;
 DROP TABLE IF EXISTS t_mc_proj_sync;

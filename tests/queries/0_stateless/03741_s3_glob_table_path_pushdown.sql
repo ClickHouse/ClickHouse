@@ -1,7 +1,8 @@
--- Tags: no-fasttest, no-parallel-replicas, no-random-detach
+-- Tags: no-fasttest, no-parallel-replicas, no-random-detach, no-parallel
 -- no-random-detach: test checks system.parts
 -- Tag no-fasttest: Depends on S3
 -- Tag no-parallel-replicas: asserts on `ProfileEvents` of the initial query, but with parallel replicas the replicas read the files
+-- Tag no-parallel: the files have fixed S3 paths, and a concurrent run of the same test overwrites them while this one reads them (`S3 object ... was replaced during read`)
 
 SET s3_truncate_on_insert = 1,
     s3_list_object_keys_size = 100;
