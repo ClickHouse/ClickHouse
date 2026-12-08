@@ -425,8 +425,9 @@ CODE_PLACEMENT_RUN_KINDS = [
     ),
     ("cpu", {"query_profiler_cpu_time_period_ns": 500000, "query_profiler_real_time_period_ns": 0}),
 ]
-# A short query is repeated under the same query id until a run with the CPU profiler took this long on a
-# server, to have enough samples of it.
+# A short query is repeated under the same query id until a run with the CPU profiler took this long on the
+# server that runs it first, to have enough samples of it. The other server repeats it as many times: the
+# numbers of samples of the two servers are compared.
 CODE_PLACEMENT_MIN_PROFILE_SECONDS = 0.2
 CODE_PLACEMENT_MAX_REPETITIONS = 50
 # The reruns of a test use the same query ids, so the ids of these runs get a part that tells one
@@ -1995,6 +1996,7 @@ for query_index in queries_to_run:
                 conn_order = list(reversed(conn_order))
             for kind, kind_settings in CODE_PLACEMENT_RUN_KINDS:
                 run_id = f"{query_prefix}.{kind}{code_placement_run}.{code_placement_token}"
+                same_repetitions = None  # as many as the first server needed
                 for conn_index, c in conn_order:
                     repetitions = 0
                     code_placement_elapsed = 0
@@ -2011,12 +2013,16 @@ for query_index in queries_to_run:
                             e.message = run_id + ": " + e.message
                             raise
                         repetitions += 1
-                        if (
+                        if same_repetitions is not None:
+                            if repetitions >= same_repetitions:
+                                break
+                        elif (
                             kind != "cpu"
                             or code_placement_elapsed >= CODE_PLACEMENT_MIN_PROFILE_SECONDS
                             or repetitions >= CODE_PLACEMENT_MAX_REPETITIONS
                         ):
                             break
+                    same_repetitions = repetitions
                     print(
                         f"code-placement\t{query_index}\t{run_id}\t{no_errors[conn_index]}"
                         f"\t{repetitions}\t{code_placement_elapsed}"

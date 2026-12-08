@@ -415,6 +415,13 @@ class Elf:
             return result
         return self._by_name.get(name, []) or self._by_name.get(normalize(name), [])
 
+    def starts_named(self, name):
+        """(The starts of the functions called `name`, the starts of those called so apart from what `normalize`
+        takes off a name)."""
+        self.by_name(name)  # (makes the index)
+        exact = {start for start, _ in self._by_name.get(name, [])}
+        return exact, exact | {start for start, _ in self._by_name.get(normalize(name), [])}
+
 
 # The name of the code without a symbol that follows a function is this and the name of the function.
 UNNAMED_AFTER = "code without a symbol after "
@@ -1897,10 +1904,46 @@ def compare_function(a, fa, b, fb, depth=0):
     return not stats["different"], stats, notes
 
 
+def shared_name(a, function, b):
+    """Whether a name of the function of `a`, given as (start, size, names), is the name of several functions in
+    `a` or in `b`. Functions that are local to their files can have one name in several of them, and then the
+    name does not tell which function of `b` is the same function; a call does, see `call_target`."""
+    for name in function[2]:
+        if name.startswith(UNNAMED_AFTER):
+            name = name[len(UNNAMED_AFTER) :]  # (code without a symbol is told by the function before it)
+        (exact_a, all_a), (exact_b, all_b) = a.starts_named(name), b.starts_named(name)
+        if len(exact_a) == 1 and len(exact_b) == 1:
+            continue  # one function in each has this very name, with the suffix of a promoted symbol if any
+        if len(all_a) > 1 or len(all_b) > 1:
+            return True
+    return False
+
+
+def call_target(elf, return_address):
+    """The start of what the direct call that returns to `return_address` calls (the function behind a thunk),
+    None if no direct call is there. Two functions with identical code call the same function at the same
+    place, whatever the names of the functions are."""
+    if elf.machine == EM_AARCH64:
+        code = elf.read(return_address - 4, 4)
+        if code is None or code[3] >> 2 != 0b100101:  # bl
+            return None
+        target = return_address - 4 + sign_extend(struct.unpack("<I", code)[0] & 0x3FFFFFF, 26) * 4
+    else:
+        code = elf.read(return_address - 5, 5)
+        if code is None or code[0] != 0xE8:  # call rel32
+            return None
+        target = return_address + struct.unpack_from("<i", code, 1)[0]
+    return elf.through_thunk(target)
+
+
 def match_function(a, function, b):
-    """Find in `b` the function of `a` given as (start, size, names). Returns (start, size) of the best
-    candidate, preferring one with identical code, and whether that one is identical. None if `b` has no
-    function with any of the names."""
+    """Find in `b` the function of `a` given as (start, size, names). Returns ((start, size) of its counterpart,
+    whether the two are identical, statistics, notes); None if `b` has no function with any of the names.
+    The names have to tell which function of `b` it is: for a name that several functions have (see
+    `shared_name`) the result is (None, False, no statistics, a note), whatever their code is.
+    A function with several names (the linker folds functions with identical code) can be several functions
+    of `b`: then it is identical only if it is identical to each of them, and the one returned is the first
+    that is not."""
     start, size, names = function
     candidates = []
     for name in names:
@@ -1909,6 +1952,8 @@ def match_function(a, function, b):
                 candidates.append(candidate)
     if not candidates:
         return None
+    if shared_name(a, function, b):
+        return None, False, Counter(), ["several functions have this name, which does not tell them apart"]
     best = None
     for candidate in candidates:
         csize = candidate[1]
@@ -1917,8 +1962,6 @@ def match_function(a, function, b):
             csize = other[1] if other else 0
         identical, stats, notes = compare_function(a, (start, size), b, (candidate[0], csize))
         result = ((candidate[0], csize), identical, stats, notes)
-        if identical:
-            return result
-        if best is None or (csize == size and best[0][1] != size):
+        if best is None or (not identical and (best[1] or (csize == size and best[0][1] != size))):
             best = result
     return best

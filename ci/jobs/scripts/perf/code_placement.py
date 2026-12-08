@@ -16,7 +16,11 @@ The verdict is `placement` only when all of these hold, and `not placement` or `
    of the front end: a change of the data layout stalls the back end instead.
 3. The same code. The functions where the CPU profiler finds the query have the same machine code in both
    executables, apart from the fields that depend on addresses, whose targets are checked to be the same (see
-   `elf_code_compare.py`), and the extra samples are in such functions.
+   `elf_code_compare.py`), and the extra samples are in such functions. The extra samples are counted for the
+   same number of runs of the query on both servers. A function is paired with the function of the same name
+   in the other executable; if several functions have the name (functions that are local to their files), with
+   the one that the same direct call of a caller with identical code leads to, which the stacks of the samples
+   show, and without such a call it does not count as identical.
 
 What it cannot see: a change that keeps the code of the hot functions and the number of instructions, but makes
 the same code slower through the data (other sizes of buffers, other alignment of allocations). On aarch64 the
@@ -78,7 +82,7 @@ MIN_COUNTER_RUNS = 3
 # A function that is only a caller is compared, for the details, when this share of the samples is under it.
 CALLER_SHARE_TO_COMPARE = 0.02
 
-RUNS_HEADER = ["stack_placement", "test", "query_index", "side", "run_id", "statements", "duration_ms", "cpu_us"] + COUNTERS + ["running_fraction"]
+RUNS_HEADER = ["stack_placement", "test", "query_index", "side", "kind", "run_id", "statements", "duration_ms", "cpu_us"] + COUNTERS + ["running_fraction"]
 SAMPLES_HEADER = ["stack_placement", "test", "query_index", "side", "count", "frames"]
 
 
@@ -138,8 +142,9 @@ def collect(args):
             fields = row.split("\t")
             test, query_index, kind = ids[fields[0]]
             seen.add(fields[0])
-            if kind == "counters":
-                runs.append([args.stack_placement, test, query_index, side] + fields)
+            # (The runs with the CPU profiler too: how many times the query ran in them is needed to compare
+            # the numbers of samples.)
+            runs.append([args.stack_placement, test, query_index, side, kind] + fields)
         missing = sorted(set(ids) - seen)
         if missing:
             raise RuntimeError(f"No rows in system.query_log of the {side} server for {missing[:3]} ({len(missing)} runs)")
@@ -174,7 +179,7 @@ def collect(args):
                 out.write("\t".join(header) + "\n")
             for row in rows:
                 out.write("\t".join(str(value) for value in row) + "\n")
-    print(f"code_placement: stack placement {args.stack_placement}: {len(runs)} counter runs, {len(samples)} distinct stacks")
+    print(f"code_placement: stack placement {args.stack_placement}: {len(runs)} runs, {len(samples)} distinct stacks")
 
 
 # --- verdict ---------------------------------------------------------------------------------------------------------
@@ -212,6 +217,7 @@ class Executables:
         self.elf = {"left": elf_code_compare.Elf(left), "right": elf_code_compare.Elf(right)}
         self.functions = {"left": {}, "right": {}}  # address -> (start, size, names) or None
         self.pair = {"left": {}, "right": {}}  # start of a function -> key of `self.pairs`
+        self.shared_names = {"left": {}, "right": {}}  # start of a function -> see `shared`
         self.pairs = {}  # (start in left or None, start in right or None) -> {"status", "notes"}
 
     def function_at(self, side, address):
@@ -220,18 +226,61 @@ class Executables:
             cache[address] = self.elf[side].function_at(address)
         return cache[address]
 
-    def pair_of(self, side, function):
-        """The key in `self.pairs` of the pair that the function, given as (start, size, names), is in."""
-        start = function[0]
-        if start not in self.pair[side]:
+    def shared(self, side, function):
+        """Whether the name of the function, given as (start, size, names), does not tell which function of the
+        other executable it is: several functions have it (see `elf_code_compare.shared_name`)."""
+        cache = self.shared_names[side]
+        if function[0] not in cache:
             other = "right" if side == "left" else "left"
-            match = elf_code_compare.match_function(self.elf[side], function, self.elf[other])
+            cache[function[0]] = elf_code_compare.shared_name(self.elf[side], function, self.elf[other])
+        return cache[function[0]]
+
+    def pair_of(self, side, function, above=()):
+        """The key in `self.pairs` of the pair that the function, given as (start, size, names), is in.
+
+        `above` are the return addresses over the function in the stack of a sample, the nearest first. They
+        are for a function whose name several functions have (see `shared`): what tells its counterpart is the
+        call that led to it. If the caller has identical code in both executables, what it calls at the same
+        place is the same function in both, whatever the names are. Without such a call (the stack ends, the
+        function was called through a pointer or jumped to, the caller differs) the function is `ambiguous`,
+        which is not identical, whatever the code of the functions of that name is. Every stack tells it for
+        itself: the linker folds functions with identical code, so one function of this executable can be
+        two of the other one, each with its own callers."""
+        start = function[0]
+        other = "right" if side == "left" else "left"
+        elf, other_elf = self.elf[side], self.elf[other]
+
+        def keyed(other_start):
+            return (start, other_start) if side == "left" else (other_start, start)
+
+        if self.shared(side, function):
+            caller = self.function_at(side, above[0] - 1) if above else None
+            if caller is not None and elf_code_compare.call_target(elf, above[0]) == start:
+                caller_key = self.pair_of(side, caller, above[1:])
+                if self.pairs[caller_key]["status"] == "identical":
+                    other_caller = caller_key[1] if side == "left" else caller_key[0]
+                    target = elf_code_compare.call_target(other_elf, other_caller + above[0] - caller[0])
+                    counterpart = other_elf.function_at(target) if target is not None else None
+                    if counterpart is not None and counterpart[0] == target:
+                        key = keyed(target)
+                        if key not in self.pairs:
+                            identical, _, notes = elf_code_compare.compare_function(elf, function[:2], other_elf, counterpart[:2])
+                            self.pairs[key] = {"status": "identical" if identical else "changed", "notes": notes}
+                        return key
+            key = keyed(None)
+            self.pairs[key] = {
+                "status": "ambiguous",
+                "notes": ["several functions have this name, and no direct call from identical code tells which one it is"],
+            }
+            return key
+        if start not in self.pair[side]:
+            match = elf_code_compare.match_function(elf, function, other_elf)
             if match is None:
-                key = (start, None) if side == "left" else (None, start)
+                key = keyed(None)
                 self.pairs[key] = {"status": "absent", "notes": [f"no function of this name in the {other} executable"]}
             else:
                 (other_start, _), identical, _, notes = match
-                key = (start, other_start) if side == "left" else (other_start, start)
+                key = keyed(other_start)
                 self.pairs.setdefault(key, {"status": "identical" if identical else "changed", "notes": notes})
                 self.pair[other].setdefault(other_start, key)
             self.pair[side][start] = key
@@ -243,18 +292,19 @@ def judge(executables, left_seconds, right_seconds, runs, samples):
     of `code-placement-runs.tsv` and `code-placement-samples.tsv`.
     Returns (verdict, summary, lines of the details)."""
     # 1. The counters.
+    counter_rows = [row for row in runs if row.get("kind", "counters") == "counters"]
     counters = {}
     for counter in COUNTERS:
         medians = []
         for side in SIDES:
-            values = [float(row[counter]) for row in runs if row["side"] == side]
+            values = [float(row[counter]) for row in counter_rows if row["side"] == side]
             medians.append(statistics.median(values) if values else 0)
         counters[counter] = (medians[0], medians[1], medians[1] / medians[0] if medians[0] and medians[1] else None)
-    counter_runs = [sum(1 for row in runs if row["side"] == side) for side in SIDES]
-    multiplexed = any(float(row["running_fraction"]) < 0.99 for row in runs)
+    counter_runs = [sum(1 for row in counter_rows if row["side"] == side) for side in SIDES]
+    multiplexed = any(float(row["running_fraction"]) < 0.99 for row in counter_rows)
     instructions, branches, cycles = (counters[c][2] for c in ("PerfInstructions", "PerfBranchInstructions", "PerfCPUCycles"))
     # The extra cycles as seconds of CPU time, by the cycles that a second of CPU time has on the left server.
-    left_cpu_seconds = statistics.median([float(row["cpu_us"]) for row in runs if row["side"] == "left"] or [0]) / 1e6
+    left_cpu_seconds = statistics.median([float(row["cpu_us"]) for row in counter_rows if row["side"] == "left"] or [0]) / 1e6
     extra_cpu_seconds = (cycles - 1) * left_cpu_seconds if cycles else 0
     extra_seconds = right_seconds - left_seconds
     front_end = back_end = None
@@ -264,9 +314,20 @@ def judge(executables, left_seconds, right_seconds, runs, samples):
         back_end = (counters["PerfStalledCyclesBackend"][1] - counters["PerfStalledCyclesBackend"][0]) / extra_cycles
 
     # 2. The samples by function.
+    # How many times the query ran with the CPU profiler on each server (a short query is repeated there, see
+    # `perf.py`): the numbers of samples of the two servers are compared for the same number of runs.
+    profiled = [sum(int(row["statements"]) for row in runs if row.get("kind") == "cpu" and row["side"] == side) for side in SIDES]
+    weight = [min(profiled) / count if count else 1 for count in profiled]
+
+    def more(left, right):
+        """The extra samples of the right server."""
+        return max(0, right * weight[1] - left * weight[0])
+
     total = {side: 0 for side in SIDES}
     outside = {side: 0 for side in SIDES}
-    counts = {side: {} for side in SIDES}  # start of a function -> [samples in it, samples under it, function]
+    # (start of a function, the return addresses over it if they are needed to pair it, see `pair_of`) ->
+    # [samples in it, samples under it, function]
+    counts = {side: {} for side in SIDES}
     for row in samples:
         side = row["side"]
         count = int(row["count"])
@@ -281,7 +342,8 @@ def judge(executables, left_seconds, right_seconds, runs, samples):
                 if depth == 0:
                     outside[side] += count
                 continue
-            entry = counts[side].setdefault(function[0], [0, 0, function])
+            above = tuple(frames[depth + 1 :]) if executables.shared(side, function) else ()
+            entry = counts[side].setdefault((function[0], above), [0, 0, function])
             if depth == 0:
                 entry[0] += count
             elif function[0] not in seen:
@@ -289,16 +351,16 @@ def judge(executables, left_seconds, right_seconds, runs, samples):
             seen.add(function[0])
     records = {}  # key of a pair -> {"self": [left, right], "under": [left, right], "function": (start, size, names)}
     for index, side in enumerate(SIDES):
-        for own, under, function in counts[side].values():
+        for (_, above), (own, under, function) in counts[side].items():
             if not own and under < CALLER_SHARE_TO_COMPARE * total[side]:
                 continue
-            record = records.setdefault(executables.pair_of(side, function), {"self": [0, 0], "under": [0, 0], "function": function})
+            record = records.setdefault(executables.pair_of(side, function, above), {"self": [0, 0], "under": [0, 0], "function": function})
             record["self"][index] += own
             record["under"][index] += under
     # The samples that are not in a function of the executable (a shared library, generated code) are one
     # more place where the right server can have extra samples, and never one with identical code.
-    outside_extra = max(0, outside["right"] - outside["left"])
-    extra = outside_extra + sum(max(0, r["self"][1] - r["self"][0]) for r in records.values())
+    outside_extra = more(outside["left"], outside["right"])
+    extra = outside_extra + sum(more(*r["self"]) for r in records.values())
     by_status = {}
     for key, record in records.items():
         if record["self"][0] or record["self"][1]:
@@ -306,7 +368,7 @@ def judge(executables, left_seconds, right_seconds, runs, samples):
             status[0] += 1
             status[1] += record["self"][0]
             status[2] += record["self"][1]
-            status[3] += max(0, record["self"][1] - record["self"][0])
+            status[3] += more(*record["self"])
     other_left = outside["left"] + sum(s[1] for name, s in by_status.items() if name != "identical")
     other_right = outside["right"] + sum(s[2] for name, s in by_status.items() if name != "identical")
     other_extra = outside_extra + sum(s[3] for name, s in by_status.items() if name != "identical")
@@ -334,12 +396,14 @@ def judge(executables, left_seconds, right_seconds, runs, samples):
     elif (
         other_left > CHANGED_SHARE_LIMIT * total["left"]
         or other_right > CHANGED_SHARE_LIMIT * total["right"]
-        or other_extra > CHANGED_EXTRA_LIMIT * extra
+        or (all(profiled) and other_extra > CHANGED_EXTRA_LIMIT * extra)
     ):
         no.append(
             f"the code differs where the time is: {other_left / total['left']:.1%} / {other_right / total['right']:.1%} of the CPU samples"
             f" and {other_extra / extra if extra else 0:.0%} of the extra samples are not in functions with identical machine code"
         )
+    elif not all(profiled):
+        unknown.append("the number of runs with the CPU profiler is not known, so the extra samples are not either")
     verdict = "not placement" if no else "undetermined" if unknown else "placement"
     if verdict == "placement":
         identical = by_status.get("identical", [0, 0, 0, 0])
@@ -368,7 +432,10 @@ def judge(executables, left_seconds, right_seconds, runs, samples):
     if front_end is not None:
         lines.append(f"of the extra cycles: {front_end:.0%} are stalls of the front end, {back_end:.0%} of the back end")
     lines.append("")
-    lines.append(f"CPU samples: {total['left']} / {total['right']}, not in a function of the executable: {outside['left']} / {outside['right']}")
+    lines.append(
+        f"CPU samples: {total['left']} / {total['right']} in {profiled[0]} / {profiled[1]} runs of the query,"
+        f" not in a function of the executable: {outside['left']} / {outside['right']}"
+    )
     lines.append(f"{'functions with samples':24} {'count':>6} {'left':>8} {'right':>8} {'extra':>8}")
     for status, (count, left, right, more) in sorted(by_status.items()):
         lines.append(
@@ -385,8 +452,10 @@ def judge(executables, left_seconds, right_seconds, runs, samples):
         pair = executables.pairs[key]
         moved = f"{key[1] - key[0]:+#x}" if None not in key else ""
         note = f"  [{'; '.join(pair['notes'][:2])}]" if pair["status"] != "identical" and pair["notes"] else ""
+        # (The delta is for the same number of runs of the query on both servers.)
+        delta = record["self"][1] * weight[1] - record["self"][0] * weight[0]
         lines.append(
-            f"{record['self'][0]:8} {record['self'][1]:8} {record['self'][1] - record['self'][0]:+7}  {pair['status']:9} {moved:>10}"
+            f"{record['self'][0]:8} {record['self'][1]:8} {delta:+7.0f}  {pair['status']:9} {moved:>10}"
             f"  \0{record['function'][2][0]}\0{note}"
         )
     if callers:
