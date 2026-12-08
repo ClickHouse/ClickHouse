@@ -123,6 +123,10 @@ ${CLICKHOUSE_CLIENT} --allow_experimental_time_series_table 1 -q "
     CREATE ROW POLICY hide_policy ON ${db}.ts_policy USING metric_name != 'hidden_policy' TO ${user};
     GRANT SELECT ON ${db}.ts_policy TO ${user};
 "
+# A plain SELECT from a TimeSeries table reads its inner tables with the rights of the user.
+for target in $(${CLICKHOUSE_CLIENT} -q "SELECT name FROM system.tables WHERE database = '${db}' AND name LIKE '.inner_id.%'"); do
+    ${CLICKHOUSE_CLIENT} -q "GRANT SELECT ON ${db}.\`${target}\` TO ${user}"
+done
 echo "admin sees: $(${CLICKHOUSE_CLIENT} -q "SELECT count() FROM ${db}.ts_policy")"
 function read_count()
 {
