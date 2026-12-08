@@ -36,8 +36,6 @@ struct RequiredSourceColumnsData
 
     bool has_table_join = false;
     bool has_array_join = false;
-    /// Do not report a field of a lambda argument (`t.a` in `t -> t.a`), which the analyzer resolves through the argument.
-    bool mask_lambda_argument_fields = false;
 
     bool addColumnAliasIfAny(const IAST & ast);
     void addColumnIdentifier(const ASTIdentifier & node);

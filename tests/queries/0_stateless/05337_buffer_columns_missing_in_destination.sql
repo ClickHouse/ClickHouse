@@ -21,6 +21,8 @@ DROP TABLE IF EXISTS buf_c;
 DROP TABLE IF EXISTS dst_c;
 DROP TABLE IF EXISTS buf_p;
 DROP TABLE IF EXISTS dst_p;
+DROP TABLE IF EXISTS buf_q;
+DROP TABLE IF EXISTS dst_q;
 
 CREATE TABLE dst_s (k UInt32, arr Array(UInt8), `n.a` Array(UInt8)) ENGINE = MergeTree ORDER BY k;
 CREATE TABLE buf_s
@@ -37,7 +39,8 @@ CREATE TABLE buf_s
     t Tuple(p UInt8, q UInt8) DEFAULT (5, 6),
     nl Nullable(UInt8),
     `n.b` Array(UInt8),
-    w UInt64 DEFAULT length(n.b)
+    w UInt64 DEFAULT length(n.b),
+    la UInt64 DEFAULT arraySum(arrayMap((a -> a + 1) AS arr, [1])) + length(arr)
 )
 ENGINE = Buffer(currentDatabase(), dst_s, 1, 100000, 100000, 1000000, 1000000, 1000000000, 1000000000);
 INSERT INTO buf_s (k, arr, `n.a`) VALUES (1, [1, 2, 3], [4, 5]), (2, [2], [6]);
@@ -58,7 +61,7 @@ ENGINE = Buffer(currentDatabase(), dst_n, 1, 100000, 100000, 1000000, 1000000, 1
 INSERT INTO buf_n (k, `n.a`, `p.a`) VALUES (1, [4, 5], '[4,5]');
 
 CREATE TABLE dst_t (k UInt32, t Tuple(a UInt8, b UInt8)) ENGINE = StripeLog;
-CREATE TABLE buf_t (k UInt32, t Tuple(a UInt8, b UInt8), x UInt8 DEFAULT t.a)
+CREATE TABLE buf_t (k UInt32, t Tuple(a UInt8, b UInt8), x UInt8 DEFAULT t.a, y UInt8 DEFAULT tupleElement(tuple(t.a + 1) AS t, 1))
 ENGINE = Buffer(currentDatabase(), dst_t, 1, 100000, 100000, 1000000, 1000000, 1000000000, 1000000000);
 INSERT INTO buf_t (k, t) VALUES (1, (7, 8));
 
@@ -96,6 +99,7 @@ SELECT k, m FROM buf_s ORDER BY k;
 SELECT k, z FROM buf_s ORDER BY k;
 SELECT k, c FROM buf_s ORDER BY k;
 SELECT k, w FROM buf_s ORDER BY k;
+SELECT k, la FROM buf_s ORDER BY k;
 SELECT k, length(a2), t.p, nl.null FROM buf_s ORDER BY k SETTINGS optimize_functions_to_subcolumns = 1;
 SELECT k, length(a2), t.p, nl.null FROM buf_s ORDER BY k SETTINGS optimize_functions_to_subcolumns = 0;
 SELECT k, n.b FROM buf_s ORDER BY k;
@@ -116,6 +120,7 @@ SELECT k, g FROM buf_n ORDER BY k;
 SELECT g FROM buf_n;
 SELECT x FROM buf_t;
 SELECT k, t, x FROM buf_t ORDER BY k;
+SELECT k, y FROM buf_t ORDER BY k;
 SELECT x FROM buf_a;
 SELECT k, x FROM buf_a;
 SELECT g FROM buf_a;
@@ -147,6 +152,7 @@ SELECT k, m FROM buf_s ORDER BY k;
 SELECT k, z FROM buf_s ORDER BY k;
 SELECT k, c FROM buf_s ORDER BY k;
 SELECT k, w FROM buf_s ORDER BY k;
+SELECT k, la FROM buf_s ORDER BY k;
 SELECT k, length(a2), t.p, nl.null FROM buf_s ORDER BY k SETTINGS optimize_functions_to_subcolumns = 1;
 SELECT k, length(a2), t.p, nl.null FROM buf_s ORDER BY k SETTINGS optimize_functions_to_subcolumns = 0;
 SELECT k, n.b FROM buf_s ORDER BY k;
@@ -167,6 +173,7 @@ SELECT k, g FROM buf_n ORDER BY k;
 SELECT g FROM buf_n;
 SELECT x FROM buf_t;
 SELECT k, t, x FROM buf_t ORDER BY k;
+SELECT k, y FROM buf_t ORDER BY k;
 SELECT x FROM buf_a;
 SELECT k, x FROM buf_a;
 SELECT g FROM buf_a;
@@ -180,8 +187,8 @@ SELECT v.p FROM buf_p;
 SELECT k, r, v.p FROM buf_p;
 -- { echoOff }
 
--- The lambda parameters `arr` and `t` and the field `t.a` of `t` are not columns the defaults read. Without the plan
--- optimizations, which would prune them, reading and converting the columns `arr` and `t.a` fails.
+-- The lambda parameters `arr` and `t`, the aliases `arr` and `t`, and the field `t.a` of either `t` are not columns the
+-- defaults read. Without the plan optimizations, which would prune them, reading and converting the columns `arr` and `t.a` fails.
 CREATE TABLE dst_l (k UInt32, arr String, t Tuple(a String)) ENGINE = MergeTree ORDER BY k;
 INSERT INTO dst_l VALUES (1, 'not an array', tuple('not an array'));
 CREATE TABLE buf_l
@@ -190,11 +197,14 @@ CREATE TABLE buf_l
     arr Array(UInt8),
     l UInt64 DEFAULT arraySum(arrayMap(arr -> arr + 1, [1, 2])),
     t Tuple(a Array(UInt8)),
-    f UInt64 DEFAULT arraySum(arrayMap(t -> t.a + 1, CAST([tuple(1), tuple(2)], 'Array(Tuple(a UInt8))')))
+    f UInt64 DEFAULT arraySum(arrayMap(t -> t.a + 1, CAST([tuple(1), tuple(2)], 'Array(Tuple(a UInt8))'))),
+    e UInt64 DEFAULT length(t.a) + length((CAST(tuple([1, 2]), 'Tuple(a Array(UInt8))') AS t).a),
+    g UInt64 DEFAULT length(arr) + length([1, 2, 3] AS arr)
 )
 ENGINE = Buffer(currentDatabase(), dst_l, 1, 100000, 100000, 1000000, 1000000, 1000000000, 1000000000);
 SELECT k, l FROM buf_l SETTINGS query_plan_enable_optimizations = 0;
 SELECT k, f FROM buf_l SETTINGS query_plan_enable_optimizations = 0;
+SELECT k, e, g FROM buf_l SETTINGS query_plan_enable_optimizations = 0;
 
 -- With `analyzer_compatibility_allow_compound_identifiers_in_unflatten_nested = 0` the `Nested` group `n` has no member
 -- `deep.a`, so the default does not read the column `n.deep.a`, which fails to convert.
@@ -204,6 +214,15 @@ CREATE TABLE buf_c (k UInt32, `n.a` Array(UInt8), `n.deep.a` Array(UInt8), x UIn
 ENGINE = Buffer(currentDatabase(), dst_c, 1, 100000, 100000, 1000000, 1000000, 1000000000, 1000000000);
 SELECT k, x FROM buf_c
 SETTINGS analyzer_compatibility_allow_compound_identifiers_in_unflatten_nested = 0, query_plan_enable_optimizations = 0;
+
+-- With `prefer_column_name_to_alias = 1` the default reads the column `a`, not the alias `a`.
+CREATE TABLE dst_q (k UInt32, a UInt64) ENGINE = MergeTree ORDER BY k;
+INSERT INTO dst_q VALUES (1, 5);
+CREATE TABLE buf_q (k UInt32, a UInt64, x UInt64 DEFAULT a + (1 AS a))
+ENGINE = Buffer(currentDatabase(), dst_q, 1, 100000, 100000, 1000000, 1000000, 1000000000, 1000000000);
+SELECT k, a + (1 AS a) FROM dst_q SETTINGS prefer_column_name_to_alias = 1;
+SELECT k, x FROM buf_q SETTINGS prefer_column_name_to_alias = 1;
+SELECT k, x FROM buf_q;
 
 DROP TABLE buf_s;
 DROP TABLE dst_s;
@@ -223,3 +242,5 @@ DROP TABLE buf_c;
 DROP TABLE dst_c;
 DROP TABLE buf_p;
 DROP TABLE dst_p;
+DROP TABLE buf_q;
+DROP TABLE dst_q;

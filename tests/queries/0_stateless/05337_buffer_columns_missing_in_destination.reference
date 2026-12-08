@@ -20,6 +20,9 @@ SELECT k, c FROM buf_s ORDER BY k;
 SELECT k, w FROM buf_s ORDER BY k;
 1	2
 2	1
+SELECT k, la FROM buf_s ORDER BY k;
+1	5
+2	3
 SELECT k, length(a2), t.p, nl.null FROM buf_s ORDER BY k SETTINGS optimize_functions_to_subcolumns = 1;
 1	2	5	1
 2	2	5	1
@@ -62,6 +65,8 @@ SELECT x FROM buf_t;
 7
 SELECT k, t, x FROM buf_t ORDER BY k;
 1	(7,8)	7
+SELECT k, y FROM buf_t ORDER BY k;
+1	8
 SELECT x FROM buf_a;
 9
 SELECT k, x FROM buf_a;
@@ -106,6 +111,9 @@ SELECT k, c FROM buf_s ORDER BY k;
 SELECT k, w FROM buf_s ORDER BY k;
 1	2
 2	1
+SELECT k, la FROM buf_s ORDER BY k;
+1	5
+2	3
 SELECT k, length(a2), t.p, nl.null FROM buf_s ORDER BY k SETTINGS optimize_functions_to_subcolumns = 1;
 1	2	5	1
 2	2	5	1
@@ -148,6 +156,8 @@ SELECT x FROM buf_t;
 7
 SELECT k, t, x FROM buf_t ORDER BY k;
 1	(7,8)	7
+SELECT k, y FROM buf_t ORDER BY k;
+1	8
 SELECT x FROM buf_a;
 9
 SELECT k, x FROM buf_a;
@@ -172,4 +182,8 @@ SELECT k, r, v.p FROM buf_p;
 row	2	2
 1	5
 1	5
+1	4	6
+1	2
+1	6
+1	6
 1	2
