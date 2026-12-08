@@ -132,6 +132,8 @@ public:
     /// A symbolic link to a file is returned as a file with the attributes of its target.
     /// A symbolic link to a directory is returned with the type `LinkToDirectory`, not `Directory`: a walk
     /// of the whole tree must not go through it, or it would loop, or leave the tree it was asked for.
+    /// A symbolic link whose target cannot be found or accessed is returned as a file with unknown size,
+    /// so that reading it fails the same way as reading it by its full path does.
     SFTPDirectoryEntries listDirectory(const String & path);
 
     /// The file is opened on the first read. If `size` is not known, it is requested from the server.

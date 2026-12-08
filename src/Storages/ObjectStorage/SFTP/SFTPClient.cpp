@@ -361,7 +361,16 @@ public:
                 {
                     throwRequestFailed("get the attributes of", entry_path);
                 }
-                /// Otherwise it is a link that leads nowhere, or somewhere the user has no access to. It stays `Other`.
+                else
+                {
+                    /// It is a link that leads nowhere, or somewhere the user has no access to. It is returned as a file
+                    /// with unknown attributes: if a path with wildcards matches it, reading it fails the same way
+                    /// as reading it by its full path does, instead of the link being passed over in silence.
+                    /// The attributes from the listing are those of the link itself, not of a file to read.
+                    entry.type = SFTPFileAttributes::Type::File;
+                    entry.size.reset();
+                    entry.modification_time.reset();
+                }
             }
 
             entries.push_back(std::move(entry));

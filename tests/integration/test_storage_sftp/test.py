@@ -120,6 +120,10 @@ def sftp(tmp_path_factory):
         # Symbolic links to directories: to the directory next to it, and to the directory above itself.
         client.symlink("2026-02", f"{data}/latest")
         client.symlink("..", f"{data}/2026-02/nested/up")
+        # A symbolic link that leads nowhere, next to a file.
+        client.mkdir(f"{data}/broken")
+        put(f"{data}/broken/ok.csv", "id,name\n50,x\n")
+        client.symlink(f"{data}/missing.csv", f"{data}/broken/dangling.csv")
 
         # Several megabytes in many row groups, so that the file is read in parallel and with many requests.
         table = pa.table(
@@ -437,6 +441,20 @@ def test_globs(sftp):
         )
         == "32\n"
     )
+
+    # A symbolic link that leads nowhere is not passed over in silence where a path with wildcards matches it:
+    # reading it fails the same way as reading it by its full path does.
+    assert (
+        node.query(
+            f"SELECT _file, id FROM sftp('{sftp.endpoint}{sftp.data}/broken/ok*.csv', 'CSVWithNames', 'id UInt32', {auth})"
+        )
+        == "ok.csv\t50\n"
+    )
+    for path in ["broken/*.csv", "broken/dangling.csv"]:
+        error = node.query_and_get_error(
+            f"SELECT count() FROM sftp('{sftp.endpoint}{sftp.data}/{path}', 'CSVWithNames', 'id UInt32', {auth})"
+        )
+        assert "FILE_DOESNT_EXIST" in error, error
 
     assert (
         node.query(
