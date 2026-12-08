@@ -2292,12 +2292,15 @@ bool ColumnObject::hasSharedDataPathsStatistics() const
     return !getSharedDataNestedColumn().getData().empty();
 }
 
-void ColumnObject::takeOrCalculateStatisticsFrom(const VectorWithMemoryTracking<ColumnPtr> & source_columns)
+void ColumnObject::takeOrCalculateStatisticsFrom(const VectorWithMemoryTracking<ColumnPtr> & source_columns, const CalculateStatisticsSettings & settings)
 {
     /// Assumes dynamic structure has already been set by `takeExactDynamicStructureFrom` or `chooseDynamicStructureForMerge`.
 
-    /// The loops over `source_columns` below rely on the check of the sources in it.
+    /// The loops over `source_columns` below rely on the check of the sources in it, so it is called even when the
+    /// limit is passed, which takes priority over the limits of the sources.
     size_t max_shared_data_paths = getMaxSharedDataPathsOfSources(source_columns, *this, "statistics");
+    if (settings.object_shared_data_max_paths)
+        max_shared_data_paths = *settings.object_shared_data_max_paths;
 
     /// The writer of a part takes the statistics from its sample column for every block. When the statistics of the
     /// only source already match our dynamic paths, the code below would build an exact copy of them, so share them.
@@ -2318,10 +2321,10 @@ void ColumnObject::takeOrCalculateStatisticsFrom(const VectorWithMemoryTracking<
             {
                 auto it = source_object.dynamic_paths.find(path);
                 if (it != source_object.dynamic_paths.end())
-                    column->takeOrCalculateStatisticsFrom({it->second});
+                    column->takeOrCalculateStatisticsFrom({it->second}, settings);
             }
             for (auto & [path, column] : typed_paths)
-                column->takeOrCalculateStatisticsFrom({source_object.typed_paths.at(path)});
+                column->takeOrCalculateStatisticsFrom({source_object.typed_paths.at(path)}, settings);
             return;
         }
     }
@@ -2373,7 +2376,7 @@ void ColumnObject::takeOrCalculateStatisticsFrom(const VectorWithMemoryTracking<
                 dynamic_path_source_columns.push_back(it->second);
         }
         if (!dynamic_path_source_columns.empty())
-            column->takeOrCalculateStatisticsFrom(dynamic_path_source_columns);
+            column->takeOrCalculateStatisticsFrom(dynamic_path_source_columns, settings);
     }
 
     /// Recursively update statistics for typed paths.
@@ -2383,7 +2386,7 @@ void ColumnObject::takeOrCalculateStatisticsFrom(const VectorWithMemoryTracking<
         typed_path_source_columns.reserve(source_columns.size());
         for (const auto & source_column : source_columns)
             typed_path_source_columns.push_back(assert_cast<const ColumnObject &>(*source_column).typed_paths.at(path));
-        column->takeOrCalculateStatisticsFrom(typed_path_source_columns);
+        column->takeOrCalculateStatisticsFrom(typed_path_source_columns, settings);
     }
 }
 

@@ -1021,10 +1021,17 @@ public:
 
     virtual bool hasStatistics() const { return false; }
 
+    /// Settings of the statistics a column takes or calculates from source columns.
+    struct CalculateStatisticsSettings
+    {
+        /// The limit on the number of shared data paths in the statistics of Object; the limits of the sources if not set.
+        std::optional<size_t> object_shared_data_max_paths;
+    };
+
     /// Merges/takes statistics from source columns. For multiple sources, computes merged statistics.
     /// For ColumnObject/ColumnDynamic, must be called AFTER `chooseDynamicStructureForMerge` or `takeExactDynamicStructureFrom`,
     /// because statistics placement depends on the dynamic structure (e.g. which paths are dynamic vs shared).
-    virtual void takeOrCalculateStatisticsFrom(const VectorWithMemoryTracking<Ptr> & /*source_columns*/) {}
+    virtual void takeOrCalculateStatisticsFrom(const VectorWithMemoryTracking<Ptr> & /*source_columns*/, const CalculateStatisticsSettings & /*settings*/) {}
 
 protected:
     template <typename Compare, typename Sort, typename PartialSort>

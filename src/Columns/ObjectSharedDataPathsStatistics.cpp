@@ -84,8 +84,10 @@ ColumnObject::Statistics::SharedDataPathsStatistics ObjectSharedDataPathsCounter
         /// The keys point into the arena of `approximate_counts`, which outlives `paths`.
         auto counters = approximate_counts->topK(approximate_counts->size());
         paths.reserve(counters.size());
+        /// The count of a path that entered the full counter includes the error inherited from the evicted paths,
+        /// so only the count without the error is a guaranteed number of values.
         for (const auto & counter : counters)
-            paths.emplace_back(counter.count, counter.key);
+            paths.emplace_back(counter.countMinusError(), counter.key);
     }
     else
     {
