@@ -61,14 +61,14 @@ String ClickHouseCatalog::callService(const String & method, const Poco::URI & u
 }
 
 std::unique_ptr<DB::ReadBuffer> ClickHouseCatalog::createReadBuffer(
-    const CatalogState & /* catalog_state */,
+    const CatalogState & catalog_state,
     const std::string & endpoint,
     const Poco::URI::QueryParameters & params,
     const DB::HTTPHeaderEntries & /* headers */,
     const std::optional<DB::HTTPHeaderEntries> & /* auth_headers */) const
 {
     /// Skip URL encoding. Catalog expects encoded names, like `foo%2Fbar`.
-    Poco::URI uri(base_url / endpoint, /* enable_url_encoding */ false);
+    Poco::URI uri(getBaseURL(catalog_state) / endpoint, /* enable_url_encoding */ false);
     if (!params.empty())
         uri.setQueryParameters(params);
 
@@ -80,7 +80,8 @@ String ClickHouseCatalog::sendRequest(
     const String & endpoint,
     Poco::JSON::Object::Ptr request_body,
     const String & method,
-    bool ignore_result) const
+    bool ignore_result,
+    bool /* allow_retries */) const
 {
     std::ostringstream oss;  // STYLE_CHECK_ALLOW_STD_STRING_STREAM
     if (request_body)

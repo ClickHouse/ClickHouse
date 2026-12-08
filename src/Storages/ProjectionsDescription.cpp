@@ -12,6 +12,7 @@
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/NestedUtils.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/parseColumnsListForTableFunction.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/IdentifierSemantic.h>
@@ -254,8 +255,7 @@ ProjectionDescription ProjectionDescription::getProjectionFromAST(
     const ColumnsDescription & columns,
     const KeyDescription * partition_key,
     const ContextPtr & query_context,
-    LoadingStrictnessLevel mode,
-    bool attach_short_syntax)
+    LoadingStrictnessLevel mode)
 {
     const auto * projection_definition = definition_ast->as<ASTProjectionDeclaration>();
 
@@ -307,11 +307,18 @@ ProjectionDescription ProjectionDescription::getProjectionFromAST(
     }
     else
     {
-        fillProjectionDescriptionByQuery(result, projection_definition->query->as<ASTProjectionSelectQuery &>(), columns, partition_key, query_context, *merge_tree_settings);
+        fillProjectionDescriptionByQuery(
+            result,
+            projection_definition->query->as<ASTProjectionSelectQuery &>(),
+            columns,
+            partition_key,
+            query_context,
+            *merge_tree_settings,
+            /*check_settings_of_query=*/isFreshDefinition(mode));
     }
 
     /// `WITH SETTINGS` is part of the table definition, so it is checked whenever that is
-    if (isFreshTableDefinition(mode, attach_short_syntax))
+    if (isFreshDefinition(mode))
     {
         /// `arrayJoin` is the one function that changes the number of rows, while a projection part is
         /// written alongside the parent part row by row: `ProjectionDataSink` rejects a block with more
@@ -381,7 +388,8 @@ void ProjectionDescription::fillProjectionDescriptionByQuery(
     const ColumnsDescription & columns,
     const KeyDescription * partition_key,
     const ContextPtr & query_context,
-    const MergeTreeSettings & projection_settings)
+    const MergeTreeSettings & projection_settings,
+    bool check_settings_of_query)
 {
     auto projection_order_by = query.orderBy();
     result.query_ast = query.cloneToASTSelect();
@@ -416,7 +424,20 @@ void ProjectionDescription::fillProjectionDescriptionByQuery(
     /// does not exist when the projection is calculated. The context may be the global one (with the settings of the
     /// default profile) when the storage is created or attached, so a session setting cannot prevent it.
     mut_context->setSetting("enable_parallel_replicas", Field(0));
+    /// The same as in `ProjectionPlanner`, which calculates the projection: the meaning of an aggregate function
+    /// in the stored query does not depend on the settings.
+    mut_context->setSetting("implicit_merge_of_aggregate_function_states", false);
+    /// A projection is stored SQL: read table names in it as written.
+    mut_context->setAllowCompoundTableIdentifierQualification(false);
     mut_context->setQueryKindInitial();
+    /// The aggregates in a stored projection are not checked against the codec settings of the query
+    /// (`IAggregateFunction::checkAllowedBySettings`). A fresh definition (`CREATE`, `ADD PROJECTION`) is checked against the
+    /// settings of the query that defines it.
+    if (!check_settings_of_query)
+        markContextForStoredDefinition(mut_context);
+
+    /// The same for the key expressions of the projection, which are analysed with the settings of `query_context` otherwise.
+    ContextPtr key_context = check_settings_of_query ? query_context : createContextForStoredDefinition(query_context);
 
     bool is_aggregate = false;
     {
@@ -461,7 +482,7 @@ void ProjectionDescription::fillProjectionDescriptionByQuery(
         auto & select_list = result.query_ast->as<ASTSelectQuery &>().select()->children;
         select_list.pop_back();
         for (const auto & column :
-             KeyDescription::getKeyFromAST(projection_order_by, columns, virtuals, query_context).expression->getRequiredColumns())
+             KeyDescription::getKeyFromAST(projection_order_by, columns, virtuals, key_context).expression->getRequiredColumns())
         {
             /// A column of the source table, which an alias of the same name does not replace.
             auto identifier = make_intrusive<ASTIdentifier>(column);
@@ -527,8 +548,8 @@ void ProjectionDescription::fillProjectionDescriptionByQuery(
                 order_expression = function_node;
             }
             auto columns_with_state = ColumnsDescription(result.sample_block.getNamesAndTypesList());
-            metadata.sorting_key = KeyDescription::getKeyFromAST(order_expression, columns_with_state, {}, query_context);
-            metadata.primary_key = KeyDescription::getKeyFromAST(order_expression, columns_with_state, {}, query_context);
+            metadata.sorting_key = KeyDescription::getKeyFromAST(order_expression, columns_with_state, {}, key_context);
+            metadata.primary_key = KeyDescription::getKeyFromAST(order_expression, columns_with_state, {}, key_context);
             metadata.primary_key.definition_ast = nullptr;
         }
         else
@@ -545,8 +566,8 @@ void ProjectionDescription::fillProjectionDescriptionByQuery(
 
         auto metadata_snapshot = storage->getInMemoryMetadataPtr(query_context, false);
         const auto virtuals = metadata_snapshot->virtuals;
-        metadata.sorting_key = KeyDescription::getKeyFromAST(projection_order_by, columns, virtuals, query_context);
-        metadata.primary_key = KeyDescription::getKeyFromAST(projection_order_by, columns, virtuals, query_context);
+        metadata.sorting_key = KeyDescription::getKeyFromAST(projection_order_by, columns, virtuals, key_context);
+        metadata.primary_key = KeyDescription::getKeyFromAST(projection_order_by, columns, virtuals, key_context);
         metadata.primary_key.definition_ast = nullptr;
     }
 
@@ -613,6 +634,7 @@ ProjectionDescription ProjectionDescription::getMinMaxCountProjection(
     const ASTPtr & partition_columns,
     const Names & minmax_columns,
     const KeyDescription & primary_key,
+    const KeyDescription & sorting_key,
     const KeyDescription * partition_key,
     const ContextPtr & query_context)
 {
@@ -633,7 +655,7 @@ ProjectionDescription ProjectionDescription::getMinMaxCountProjection(
     auto primary_key_asts = primary_key.expression_list_ast->children;
     if (!primary_key_asts.empty())
     {
-        if (!primary_key.reverse_flags.empty() && primary_key.reverse_flags[0])
+        if (!sorting_key.reverse_flags.empty() && sorting_key.reverse_flags[0])
         {
             select_expression_list->children.push_back(makeASTFunction("max", primary_key_asts.front()->clone()));
             select_expression_list->children.push_back(makeASTFunction("min", primary_key_asts.front()->clone()));
