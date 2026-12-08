@@ -7496,6 +7496,15 @@ void QueryAnalyzer::resolveJoin(QueryTreeNodePtr & join_node, IdentifierResolveS
             auto & projection_node = left_subquery->getProjection().getNodes().front();
             QueryExpressionsAliasVisitor alias_visitor(left_subquery_scope.aliases, left_subquery_scope.context);
             alias_visitor.visit(projection_node);
+
+            /// The expression can use other aliases and named windows of the query. The nodes are shared with the query
+            /// scope: a use of an alias or a window resolves a clone, and the node in the scope stays unresolved.
+            for (const auto & [alias_name, alias_node] : scope_.aliases.alias_name_to_expression_node)
+                left_subquery_scope.aliases.alias_name_to_expression_node.emplace(alias_name, alias_node);
+            for (const auto & [alias_name, alias_node] : scope_.aliases.alias_name_to_lambda_node)
+                left_subquery_scope.aliases.alias_name_to_lambda_node.emplace(alias_name, alias_node);
+            left_subquery_scope.window_name_to_window_node = scope_.window_name_to_window_node;
+
             resolveExpressionNode(projection_node, left_subquery_scope, false /*allow_lambda_expression*/, false /*allow_table_expression*/);
 
             /// Not a key of the left side: the expression reads the right side, or it has an aggregate function or a window

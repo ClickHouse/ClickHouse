@@ -38,9 +38,16 @@ WITH max(l.age) AS age SELECT id, age FROM t_l AS l JOIN t_r AS r USING (id, age
 SELECT 'window function';
 SELECT row_number() OVER (ORDER BY l.id) AS id FROM t_l AS l JOIN t_r AS r USING (id) ORDER BY id;
 SELECT max(l.id) OVER () AS id FROM t_l AS l JOIN t_r AS r USING (id) ORDER BY id;
+SELECT row_number() OVER w AS id FROM t_l AS l JOIN t_r AS r USING (id) WINDOW w AS (ORDER BY l.id) ORDER BY id;
+
+SELECT 'through another alias';
+WITH count() AS n SELECT n AS id FROM t_l AS l JOIN t_r AS r USING (id);
+SELECT r.id AS y, y + 1 AS id FROM t_l AS l JOIN t_r AS r USING (id) ORDER BY id;
+WITH (v -> v + r.x) AS f SELECT f(l.id) AS id FROM t_l AS l JOIN t_r AS r USING (id) ORDER BY id;
 
 SELECT 'an expression over the left table is the key';
 SELECT l.id + 1 AS id, r.name FROM t_l AS l JOIN t_r AS r USING (id) ORDER BY id;
+SELECT l.id + 1 AS y, y + 1 AS id, r.name FROM t_l AS l JOIN t_r AS r USING (id) ORDER BY id;
 
 SELECT 'no column in the left table';
 SELECT r.x AS k FROM t_l AS l JOIN (SELECT x, x AS k FROM t_r) AS r USING (k); -- { serverError UNKNOWN_IDENTIFIER }
