@@ -397,8 +397,12 @@ SETTINGS_WITHOUT_DOCS=$(awk '{
     }
     print out
 }' $ROOT_PATH/src/Core/Settings.cpp)
-DIFF=$(comm -3 <(grep -o "\b$PATTERN\w*\b" <<< "$SETTINGS_WITHOUT_DOCS" | sort -u) <(grep -o -h "\b$PATTERN\w*\b" $ROOT_PATH/src/Databases/enableAllExperimentalSettings.cpp $ROOT_PATH/ci/jobs/scripts/check_style/experimental_settings_ignore.txt | sort -u));
-[ -n "$DIFF" ] && echo "$DIFF" && echo "^^ Detected 'allow_*' settings that might need to be included in src/Databases/enableAllExperimentalSettings.cpp" && echo "Alternatively, consider adding an exception to ci/jobs/scripts/check_style/experimental_settings_ignore.txt"
+# Names and aliases of the settings marked as `FEATURE_GATE`: the flags follow the docstring of the last `DECLARE`.
+FEATURE_GATES=$(awk '
+    match($0, /DECLARE(_WITH_ALIAS)?\( *[A-Za-z0-9_:]+, *[a-z0-9_]+/) { name = substr($0, RSTART, RLENGTH); sub(/.*[ ,]/, "", name) }
+    /(^|[ ,|])FEATURE_GATE([ ,)]|$)/ { print name; print }' <<< "$SETTINGS_WITHOUT_DOCS")
+DIFF=$(comm -3 <(grep -o "\b$PATTERN\w*\b" <<< "$SETTINGS_WITHOUT_DOCS" | sort -u) <( (grep -o "\b$PATTERN\w*\b" <<< "$FEATURE_GATES"; grep -o -h "\b$PATTERN\w*\b" $ROOT_PATH/ci/jobs/scripts/check_style/experimental_settings_ignore.txt) | sort -u));
+[ -n "$DIFF" ] && echo "$DIFF" && echo "^^ Detected 'allow_*' settings that might need the FEATURE_GATE flag in src/Core/Settings.cpp (see the comment there)" && echo "Alternatively, consider adding an exception to ci/jobs/scripts/check_style/experimental_settings_ignore.txt"
 } > "$O.11" 2>&1 &
 
 # 12a: NDEBUG and cast checks on nobase_all

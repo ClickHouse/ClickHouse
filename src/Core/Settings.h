@@ -225,6 +225,8 @@ struct Settings
     static Field stringToValueUtil(std::string_view name, const String & str);
     static bool hasBuiltin(std::string_view name);
     static std::optional<SettingsTierType> tryGetTierOfBuiltin(std::string_view name);
+    /// Names of the settings marked as `FEATURE_GATE`: the ones that only permit using a feature.
+    static const std::vector<std::string_view> & getFeatureGateNames();
     static std::string_view resolveName(std::string_view name);
     static void checkNoSettingNamesAtTopLevel(const Poco::Util::AbstractConfiguration & config, const String & config_path);
 

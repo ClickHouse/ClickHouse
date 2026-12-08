@@ -94,6 +94,9 @@ struct BaseSettingsHelpers
         /// Flag indicating that changes from config can be picked up without server restart.
         /// Currently only works in CoordinationSettings.
         HOT_RELOAD = 0x80,
+        /// Flag indicating that a `Bool` setting only permits using a feature and does not change the behavior of
+        /// queries that work without it. See `Settings::getFeatureGateNames`. Currently only used in Settings.
+        FEATURE_GATE = 0x100,
     };
 
     static SettingsTierType getTier(UInt64 flags);
@@ -1459,6 +1462,7 @@ using AliasMap = UnorderedMapWithMemoryTracking<std::string_view, std::string_vi
             std::string_view getDescription(size_t index) const { return field_infos[index].description; } \
             bool isImportant(size_t index) const { return field_infos[index].flags & BaseSettingsHelpers::Flags::IMPORTANT; } \
             bool isHotReload(size_t index) const { return field_infos[index].flags & BaseSettingsHelpers::Flags::HOT_RELOAD; } \
+            bool isFeatureGate(size_t index) const { return field_infos[index].flags & BaseSettingsHelpers::Flags::FEATURE_GATE; } \
             bool affectsClient(size_t index) const { return field_infos[index].flags & BaseSettingsHelpers::Flags::AFFECTS_CLIENT; } \
             bool isDatabaseAndTableSetting(size_t index) const \
             { \
@@ -1758,6 +1762,7 @@ struct SettingFieldInfoInit
             [[maybe_unused]] constexpr int AFFECTS_CLIENT = 0x20; \
             [[maybe_unused]] constexpr int DATABASE_AND_TABLE_SETTING = 0x40; \
             [[maybe_unused]] constexpr int HOT_RELOAD = 0x80; \
+            [[maybe_unused]] constexpr int FEATURE_GATE = 0x100; \
             /* offsetof on non-standard-layout types is well-defined in Clang */ \
             _Pragma("clang diagnostic push") \
             _Pragma("clang diagnostic ignored \"-Winvalid-offsetof\"") \

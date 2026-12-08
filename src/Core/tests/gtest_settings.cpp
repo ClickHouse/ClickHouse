@@ -14,6 +14,7 @@
 #include <IO/VarInt.h>
 #include <IO/WriteBufferFromString.h>
 
+#include <algorithm>
 #include <functional>
 #include <limits>
 #include <tuple>
@@ -613,6 +614,26 @@ GTEST_TEST(SettingsTier, GetTierDecodesEveryEncoding)
     EXPECT_EQ(BaseSettingsHelpers::getTier(private_preview | Flags::AFFECTS_CLIENT), SettingsTierType::PRIVATE_PREVIEW);
     EXPECT_EQ(BaseSettingsHelpers::getTier(private_preview | Flags::DATABASE_AND_TABLE_SETTING), SettingsTierType::PRIVATE_PREVIEW);
     EXPECT_EQ(BaseSettingsHelpers::getTier(private_preview | Flags::HOT_RELOAD), SettingsTierType::PRIVATE_PREVIEW);
+}
+
+TEST(SettingsTest, FeatureGates)
+{
+    const auto & gates = Settings::getFeatureGateNames();
+    auto has = [&](std::string_view name) { return std::find(gates.begin(), gates.end(), name) != gates.end(); };
+
+    /// Gates of every tier are included, by their canonical names.
+    EXPECT_TRUE(has("allow_suspicious_low_cardinality_types"));
+    EXPECT_TRUE(has("enable_funnel_functions"));
+    EXPECT_FALSE(has("allow_experimental_funnel_functions"));
+
+    /// Settings that change the behavior of queries are not gates.
+    EXPECT_FALSE(has("implicit_transaction"));
+    EXPECT_FALSE(has("make_distributed_plan"));
+    EXPECT_FALSE(has("enable_materialized_cte"));
+
+    /// The flag bit does not disturb the tier.
+    EXPECT_EQ(Settings::tryGetTierOfBuiltin("enable_funnel_functions"), SettingsTierType::EXPERIMENTAL);
+    EXPECT_EQ(Settings::tryGetTierOfBuiltin("allow_suspicious_low_cardinality_types"), SettingsTierType::PRODUCTION);
 }
 
 namespace
