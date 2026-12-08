@@ -3120,6 +3120,19 @@ size_t StorageURL::evalArgsAndCollectHeadersAndBody(
 
         if (ast_as_function && ast_as_function->name == "equals")
         {
+            /// The request body is passed as `body(...)`. A `body = ...` argument would be evaluated as an expression
+            /// later, and its errors print the payload, which may contain secrets, so reject it here without the value.
+            const auto * key_value_args = ast_as_function->arguments ? ast_as_function->arguments->as<ASTExpressionList>() : nullptr;
+            if (key_value_args && key_value_args->children.size() == 2)
+            {
+                const auto * key = key_value_args->children[0]->as<ASTIdentifier>();
+                if (key && !key->compound() && key->name() == "body")
+                    throw Exception(
+                        ErrorCodes::BAD_ARGUMENTS,
+                        "The request body of the URL table function is passed as `body(...)`, not as `body = ...`. "
+                        "The value is not shown, because it may contain secrets");
+            }
+
             if (first_key_value_index == url_function_args.size())
                 first_key_value_index = arg_it - url_function_args.begin();
             continue;
@@ -4075,8 +4088,21 @@ SecretArgumentsSpec urlSecretArguments(size_t url_offset)
         /// literals or nested table functions with secrets, so hide the whole argument, keeping only the function name.
         for (size_t i = 0, size = finder.function->arguments->size(); i < size; ++i)
         {
-            if (const auto body_func = finder.function->arguments->at(i)->getFunction(); body_func && body_func->name() == "body")
+            const auto func = finder.function->arguments->at(i)->getFunction();
+            if (!func)
+                continue;
+            if (func->name() == "body")
+            {
                 finder.result.replaced_arguments[i] = fmt::format("body({})", HIDDEN_SECRET_LITERAL);
+                continue;
+            }
+
+            /// `body = '...'` is not the syntax of the request body and is rejected, but the query is formatted for
+            /// logging before that, and the user likely put the payload there, so hide it the same way.
+            String key;
+            if (func->name() == "equals" && func->hasArguments() && func->arguments->size() == 2
+                && func->arguments->at(0)->tryGetString(&key, /* allow_identifier= */ true) && key == "body")
+                finder.result.replaced_arguments[i] = fmt::format("body = {}", HIDDEN_SECRET_LITERAL);
         }
 
         if (finder.isNamedCollectionName(url_offset))
