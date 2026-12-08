@@ -1,0 +1,6 @@
+forged_proof:
+failed to prove that it knows the password of the user `user`. (AUTHENTICATION_FAILED)
+short_proof:
+failed to prove that it knows the password of the user `user`. (AUTHENTICATION_FAILED)
+no_proof:
+failed to prove that it knows the password of the user `user`. (AUTHENTICATION_FAILED)
