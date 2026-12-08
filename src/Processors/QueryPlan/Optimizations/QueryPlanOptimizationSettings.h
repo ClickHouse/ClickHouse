@@ -133,6 +133,7 @@ struct QueryPlanOptimizationSettings
     bool merge_expression_into_join;
     bool use_join_disjunctions_push_down;
     bool convert_any_join_to_semi_or_anti_join;
+    bool convert_inner_join_to_semi_under_distinct;
     bool try_use_top_k_optimization;
     bool top_k_through_join;
     bool top_k_through_array_join;

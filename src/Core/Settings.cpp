@@ -8474,6 +8474,10 @@ Remove a `LEFT` or `RIGHT` `JOIN` if no column of its other side is read and it 
 Allow to convert ANY JOIN to SEMI or ANTI JOIN if filter after JOIN always evaluates to false for not-matched or matched rows
 )", 0, \
         {"25.9", true, true, "New setting."}) \
+    DECLARE(Bool, query_plan_convert_inner_join_to_semi_under_distinct, true, R"(
+Allow to convert `INNER JOIN` to `LEFT SEMI JOIN` or `RIGHT SEMI JOIN` when the columns read after the join come from one side only and the join is consumed by `DISTINCT` or by a `GROUP BY` whose aggregate functions ignore duplicate rows (`min`, `max`, `any`, `anyLast`, `uniq`, `uniqExact`, `uniqCombined`, `uniqHLL12`, `uniqTheta`, `groupBitAnd`, `groupBitOr` and the `-Distinct` combinator). The join then returns each matching row of that side once instead of once per match.
+)", 0, \
+        {"26.12", false, true, "New setting."}) \
     DECLARE(Bool, query_plan_merge_filter_into_join_condition, true, R"(
 Allow to merge filter into `JOIN` condition and convert `CROSS JOIN` to `INNER`.
 )", 0, \
