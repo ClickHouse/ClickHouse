@@ -63,6 +63,7 @@ namespace ProfileEvents
     extern const Event FilesystemCacheBackgroundEvictedBytes;
     extern const Event FilesystemCacheEvictedFileSegments;
     extern const Event FilesystemCacheEvictedBytes;
+    extern const Event FilesystemCacheEvictedNoHitBytes;
     extern const Event FilesystemCacheCheckCorrectness;
     extern const Event FilesystemCacheCheckCorrectnessMicroseconds;
     extern const Event FilesystemCacheIdleClientEvictions;
@@ -142,6 +143,7 @@ namespace FileCacheSetting
     extern const FileCacheSettingsBool expose_prometheus_eviction_metrics;
     extern const FileCacheSettingsBool expose_prometheus_eviction_metrics_per_user;
     extern const FileCacheSettingsNonZeroUInt64 drop_cache_threads;
+    extern const FileCacheSettingsUInt64 efficiency_window_sec;
 }
 
 namespace
@@ -154,7 +156,8 @@ namespace
     }
 
     const HistogramMetrics::Buckets hits_buckets = {0, 1, 2, 4, 8, 16, 32, 64, 128, 256, 1024, 8192};
-    const HistogramMetrics::Buckets size_buckets = {4_KiB, 16_KiB, 64_KiB, 256_KiB, 1_MiB, 4_MiB, 16_MiB, 64_MiB};
+    /// The bounds of `FileCacheSegmentSizes`.
+    const HistogramMetrics::Buckets size_buckets(FileCacheSegmentSizes::BOUNDS.begin(), FileCacheSegmentSizes::BOUNDS.end());
 
     DimensionalMetrics::MetricFamily & filesystem_cache_evictions_total = DimensionalMetrics::Factory::instance().registerMetric(
         "filesystem_cache_evictions_total",
@@ -246,6 +249,12 @@ void FileCacheReserveStat::update(size_t size, FileSegmentKind kind, State state
             ++local_stat.invalidated_count;
             break;
         }
+        case State::LockedKey:
+        {
+            ++total_stat.locked_key_count;
+            ++local_stat.locked_key_count;
+            break;
+        }
     }
 }
 
@@ -259,6 +268,7 @@ std::string FileCacheReserveStat::Stat::toString() const
     wb << "evicting count: " << evicting_count << ", ";
     wb << "moving count: " << moving_count << ", ";
     wb << "invalidated count: " << invalidated_count << ", ";
+    wb << "locked key count: " << locked_key_count << ", ";
     wb << "candidates iteration steps: " << candidates_iteration_steps << ", ";
     wb << "clients iterated: " << clients_iterated;
     return wb.str();
@@ -325,6 +335,8 @@ FileCache::FileCache(const std::string & cache_name, const FileCacheSettings & s
     , skip_cache_on_disk_failure(settings[FileCacheSetting::skip_cache_on_disk_failure])
     , expose_eviction_metrics(settings[FileCacheSetting::expose_prometheus_eviction_metrics])
     , expose_eviction_metrics_per_user(settings[FileCacheSetting::expose_prometheus_eviction_metrics_per_user])
+    , segment_sizes(boundary_alignment)
+    , efficiency(settings[FileCacheSetting::efficiency_window_sec], segment_sizes)
     , name(cache_name)
     , log(getLogger("FileCache(" + cache_name + ")"))
     , metadata(settings[FileCacheSetting::path],
@@ -1412,7 +1424,7 @@ bool FileCache::doTryReserve(
             if (aligned_delta)
                 main_priority_iterator->incrementSize(aligned_delta, lock);
 
-            file_segment.reserved_size += size;
+            file_segment.addReservedSize(static_cast<Int64>(size));
             chassert(file_segment.getDiskAccountedSize() == main_priority_iterator->getEntry()->size);
             return true;
         }
@@ -1504,7 +1516,7 @@ bool FileCache::doTryReserve(
     if (added_new_main_entry)
         file_segment.setQueueIterator(main_priority_iterator);
 
-    file_segment.reserved_size += size;
+    file_segment.addReservedSize(static_cast<Int64>(size));
     chassert(file_segment.getDiskAccountedSize() == main_priority_iterator->getEntry()->size);
 
     return true;
@@ -1709,36 +1721,37 @@ void FileCache::freeSpaceRatioImpl(size_t & reschedule_ms)
     size_t evicted_size = 0;
     size_t evicted_elements = 0;
 
+    auto finalize_batch = [&](const EvictionBatchPtr & batch)
+    {
+        /// Subtract the full size, failures included: failed entries are still in `current_size`,
+        /// so the next pass targets them again. While a batch is in flight its failures are
+        /// unknown, so the projection is optimistic for at most one iteration.
+        in_flight_size -= batch->candidates->bytes();
+        in_flight_elements -= batch->candidates->size();
+        try
+        {
+            batch->candidates->afterEvictWrite();
+            batch->candidates->afterEvictState(cache_state_guard.lock());
+
+            /// Per-segment eviction metrics are updated in `onSegmentEvictedInTheBackground`.
+            /// Here we only sum the actually removed amount (failures excluded) for the log.
+            const auto failed = batch->candidates->getFailedCandidates();
+            evicted_size += batch->candidates->bytes() - failed.total_cache_size;
+            evicted_elements += batch->candidates->size() - failed.total_cache_elements;
+        }
+        catch (...)
+        {
+            ProfileEvents::increment(ProfileEvents::FilesystemCacheFreeSpaceKeepingThreadErrors);
+            tryLogCurrentException(log, "Failed to finalize evicted file segments");
+            chassert(false);
+        }
+    };
+
     auto finalize_removed = [&](bool blocking)
     {
         EvictionBatchPtr batch;
         while (blocking ? pending_finalization_queue.pop(batch) : pending_finalization_queue.tryPop(batch))
-        {
-            /// Subtract the full footprint, failures included: at this point we know what failed, and
-            /// those bytes are still in `current_size` (their queue entries were never invalidated),
-            /// so dropping them from `in_flight` puts them back into the projection and the next pass
-            /// re-targets them. While a batch is in flight its failures are unknown, so the projection
-            /// is optimistic for at most one iteration; the periodic reschedule self-corrects.
-            in_flight_size -= batch->candidates->bytes();
-            in_flight_elements -= batch->candidates->size();
-            try
-            {
-                batch->candidates->afterEvictWrite();
-                batch->candidates->afterEvictState(cache_state_guard.lock());
-
-                /// Per-segment eviction metrics are updated in `onSegmentEvictedInTheBackground`.
-                /// Here we only sum the actually removed amount (failures excluded) for the log.
-                const auto failed = batch->candidates->getFailedCandidates();
-                evicted_size += batch->candidates->bytes() - failed.total_cache_size;
-                evicted_elements += batch->candidates->size() - failed.total_cache_elements;
-            }
-            catch (...)
-            {
-                ProfileEvents::increment(ProfileEvents::FilesystemCacheFreeSpaceKeepingThreadErrors);
-                tryLogCurrentException(log, "Failed to finalize evicted file segments");
-                chassert(false);
-            }
-        }
+            finalize_batch(batch);
     };
 
     try
@@ -1827,6 +1840,15 @@ void FileCache::freeSpaceRatioImpl(size_t & reschedule_ms)
             const size_t batch_size = batch->candidates->size();
             if (batch_size == 0)
             {
+                /// Entries of a key locked by a remover are skipped while collecting,
+                /// so retry once a removal in flight is finalized.
+                EvictionBatchPtr removed_batch;
+                if (in_flight_elements && stat.total_stat.locked_key_count && pending_finalization_queue.pop(removed_batch))
+                {
+                    finalize_batch(removed_batch);
+                    continue;
+                }
+
                 /// Eviction was required (`eviction_info` was non-null) but nothing could be
                 /// collected: the cache is still above the target with no releasable candidates.
                 /// Report CANNOT_EVICT so the final log line does not claim the target was drained.
@@ -2593,7 +2615,9 @@ void FileCache::loadMetadataForKey(const fs::path & key_directory, const OriginI
                     segment.cache_it,
                     /* size_in_filename */segment.size_in_filename);
 
-                inserted = key_metadata->emplaceUnlocked(segment.offset, std::make_shared<FileSegmentMetadata>(std::move(file_segment))).second;
+                inserted = key_metadata->emplaceUnlocked(segment.offset, std::make_shared<FileSegmentMetadata>(FileSegmentPtr(file_segment))).second;
+                if (inserted)
+                    file_segment->onLoadedIntoCache();
             }
             catch (...)
             {
@@ -2661,6 +2685,8 @@ void FileCache::onSegmentEvicted(const FileSegment & segment, size_t disk_accoun
     /// `getDiskAccountedSize` would then fall back to the raw reserved size. Without the mode the
     /// captured value equals the raw reserved size, so this is a no-op for the default path.
     ProfileEvents::increment(ProfileEvents::FilesystemCacheEvictedBytes, disk_accounted_size);
+    if (efficiency.isEnabled() && !segment.wasServedFromCache())
+        ProfileEvents::increment(ProfileEvents::FilesystemCacheEvictedNoHitBytes, disk_accounted_size);
 
     if (!expose_eviction_metrics.load(std::memory_order_relaxed))
         return;
