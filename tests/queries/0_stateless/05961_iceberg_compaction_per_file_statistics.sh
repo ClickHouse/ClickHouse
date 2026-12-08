@@ -16,8 +16,7 @@ CLIENT="${CLICKHOUSE_CLIENT} --allow_insert_into_iceberg=1 --optimize_trivial_co
 
 ${CLIENT} --query "
     CREATE TABLE t (id Int32, n Nullable(Int32))
-    ENGINE = IcebergLocal('${TABLE_PATH}', 'Parquet')
-    SETTINGS allow_experimental_iceberg_compaction = 0"
+    ENGINE = IcebergLocal('${TABLE_PATH}', 'Parquet')"
 
 ${CLIENT} --query "
     INSERT INTO t SELECT number, if(number % 3 = 0, NULL, toInt32(number)) FROM numbers(6)
