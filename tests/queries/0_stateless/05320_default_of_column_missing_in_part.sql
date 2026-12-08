@@ -158,3 +158,10 @@ INSERT INTO t_default_missing_ephemeral (k, x) VALUES (2, 8);
 OPTIMIZE TABLE t_default_missing_ephemeral FINAL;
 SELECT k, d FROM t_default_missing_ephemeral ORDER BY k;
 DROP TABLE t_default_missing_ephemeral;
+
+-- `j.a.b` is a path of the JSON column `j`, not a subcolumn of the column `j.a`.
+DROP TABLE IF EXISTS t_default_missing_json;
+CREATE TABLE t_default_missing_json (j JSON, `j.a` JSON DEFAULT '{"b":100}', d UInt64 DEFAULT j.a.b) ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO t_default_missing_json (j) VALUES ('{"a":{"b":5}}');
+SELECT d, j.a.b FROM t_default_missing_json;
+DROP TABLE t_default_missing_json;

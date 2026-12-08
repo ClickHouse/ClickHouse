@@ -176,10 +176,11 @@ void collectAliases(const IAST & ast, NameSet & aliases)
         collectAliases(*child, aliases);
 }
 
-/// The analyzer looks a compound identifier up among aliases by its first part only, so a reference to a column with a
-/// compound name that the list provides as an alias gets that name as its first part. A lambda argument or an alias
-/// that the same expression defines shadows it.
-void bindCompoundNamesToAliases(IAST & ast, const NameSet & compound_aliases, NameSet & shadowing_names)
+/// The analyzer looks a compound identifier up among aliases by its first part only, so an identifier that the table
+/// resolves to a column with a compound name that the list provides as an alias, or to its subcolumn, gets that name
+/// as its first part. A lambda argument or an alias that the same expression defines shadows it.
+void bindCompoundNamesToAliases(
+    IAST & ast, const ColumnsDescription & columns, const NameSet & compound_aliases, NameSet & shadowing_names)
 {
     checkStackSize();
 
@@ -189,24 +190,21 @@ void bindCompoundNamesToAliases(IAST & ast, const NameSet & compound_aliases, Na
         if (parts.size() < 2 || shadowing_names.contains(parts.front()))
             return;
 
+        auto column = columns.tryGetColumn(GetColumnsOptions(GetColumnsOptions::All).withSubcolumns(), identifier->name());
+        if (!column || !compound_aliases.contains(column->getNameInStorage()))
+            return;
+
         String prefix = parts.front();
-        String alias;
-        size_t alias_parts = 0;
         for (size_t i = 1; i < parts.size(); ++i)
         {
             prefix += '.';
             prefix += parts[i];
-            if (compound_aliases.contains(prefix))
+            if (prefix == column->getNameInStorage())
             {
-                alias = prefix;
-                alias_parts = i + 1;
+                parts.erase(parts.begin() + 1, parts.begin() + i + 1);
+                parts.front() = std::move(prefix);
+                return;
             }
-        }
-
-        if (alias_parts)
-        {
-            parts.erase(parts.begin() + 1, parts.begin() + alias_parts);
-            parts.front() = std::move(alias);
         }
         return;
     }
@@ -224,7 +222,7 @@ void bindCompoundNamesToAliases(IAST & ast, const NameSet & compound_aliases, Na
             if (shadowing_names.insert(name).second)
                 added.push_back(name);
 
-        bindCompoundNamesToAliases(*body, compound_aliases, shadowing_names);
+        bindCompoundNamesToAliases(*body, columns, compound_aliases, shadowing_names);
 
         for (const auto & name : added)
             shadowing_names.erase(name);
@@ -232,7 +230,7 @@ void bindCompoundNamesToAliases(IAST & ast, const NameSet & compound_aliases, Na
     }
 
     for (const auto & child : ast.children)
-        bindCompoundNamesToAliases(*child, compound_aliases, shadowing_names);
+        bindCompoundNamesToAliases(*child, columns, compound_aliases, shadowing_names);
 }
 
 
@@ -258,7 +256,7 @@ ASTPtr defaultRequiredExpressions(const Block & block, const NamesAndTypesList &
         {
             NameSet shadowing_names;
             collectAliases(*expr, shadowing_names);
-            bindCompoundNamesToAliases(*expr, compound_aliases, shadowing_names);
+            bindCompoundNamesToAliases(*expr, columns, compound_aliases, shadowing_names);
         }
     }
 
