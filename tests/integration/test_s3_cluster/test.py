@@ -763,3 +763,71 @@ def test_iceberg_s3_cluster_read_task_failpoint(started_cluster):
             )
         node.query(f"DROP TABLE IF EXISTS {dst_table}")
         node.query(f"DROP TABLE IF EXISTS {iceberg_table}")
+
+
+def test_cluster_function_in_subquery_of_cluster_function(started_cluster):
+    node = started_cluster.instances["s0_0_0"]
+    path = f"root/data/nested_cluster_function_{uuid.uuid4().hex}"
+    url = f"http://minio1:9001/{path}"
+    credentials = f"'minio', '{minio_secret_key}'"
+
+    def put_object(key, data):
+        node.query(
+            f"INSERT INTO FUNCTION s3('{url}/{key}', {credentials}, 'RawBLOB', 'data String') FORMAT RawBLOB",
+            stdin=data,
+        )
+
+    schema = '{\\"type\\":\\"struct\\",\\"fields\\":[{\\"name\\":\\"k\\",\\"type\\":\\"long\\",\\"nullable\\":true,\\"metadata\\":{}},{\\"name\\":\\"v\\",\\"type\\":\\"long\\",\\"nullable\\":true,\\"metadata\\":{}}]}'
+    put_object(
+        "_delta_log/00000000000000000000.json",
+        '{"protocol":{"minReaderVersion":1,"minWriterVersion":4}}\n'
+        f'{{"metaData":{{"id":"nested","format":{{"provider":"parquet","options":{{}}}},"schemaString":"{schema}","partitionColumns":[],"configuration":{{"delta.enableChangeDataFeed":"true"}},"createdTime":1700000000000}}}}\n',
+    )
+    for version in range(1, 4):
+        node.query(f"""
+            INSERT INTO FUNCTION s3('{url}/{version}.parquet', {credentials}, 'Parquet', 'k Nullable(Int64), v Nullable(Int64)')
+            SELECT {version} * 1000 + number, {version} FROM numbers(100)
+            """)
+        size = int(
+            node.query(
+                f"SELECT _size FROM s3('{url}/{version}.parquet', {credentials}, 'Parquet') LIMIT 1"
+            )
+        )
+        put_object(
+            f"_delta_log/{version:020}.json",
+            f'{{"commitInfo":{{"timestamp":170000000{version}000,"operation":"WRITE"}}}}\n'
+            f'{{"add":{{"path":"{version}.parquet","partitionValues":{{}},"size":{size},"modificationTime":170000000{version}000,"dataChange":true,"stats":"{{\\"numRecords\\":100}}"}}}}\n',
+        )
+
+    s3 = f"s3('{url}/*.parquet', {credentials}, 'Parquet')"
+    s3_cluster = (
+        f"s3Cluster('cluster_simple', '{url}/*.parquet', {credentials}, 'Parquet')"
+    )
+    delta = f"deltaLake('{url}/', {credentials})"
+    delta_cluster = f"deltaLakeCluster('cluster_simple', '{url}/', {credentials})"
+
+    for operator, expected in [
+        ("IN", "2\t100\n"),
+        ("NOT IN", "1\t100\n3\t100\n"),
+        ("GLOBAL IN", "2\t100\n"),
+    ]:
+        query = "SELECT v, count() FROM {0} WHERE k {1} (SELECT k FROM {2} WHERE v = 2) GROUP BY v ORDER BY v"
+        assert node.query(query.format(s3, operator, s3)) == expected
+        assert node.query(query.format(s3_cluster, operator, s3_cluster)) == expected
+
+    changes_in_subquery = """
+        WITH changes AS
+        (
+            SELECT DISTINCT k FROM {1}
+            SETTINGS delta_lake_snapshot_start_version = 2, delta_lake_snapshot_end_version = 2
+        )
+        SELECT v, count() FROM {0} WHERE k IN (SELECT k FROM changes) GROUP BY v ORDER BY v
+        SETTINGS delta_lake_snapshot_version = 3, prefer_global_in_and_join = 1
+    """
+    for outer, inner in [
+        (delta, delta),
+        (delta_cluster, delta),
+        (delta, delta_cluster),
+        (delta_cluster, delta_cluster),
+    ]:
+        assert node.query(changes_in_subquery.format(outer, inner)) == "2\t100\n"
