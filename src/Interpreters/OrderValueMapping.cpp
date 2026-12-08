@@ -223,8 +223,11 @@ void OrderValueMapping::mapNested(const IColumn & column, size_t num_rows, UInt6
             return;
         }
         case Kind::WideInteger:
-            mapWideIntegers(column.getRawData().data(), size, num_rows, mask, out);
+        {
+            const char * data = column.getRawData().data();
+            mapWideIntegers(data, size, num_rows, mask, out);
             return;
+        }
         case Kind::StringPrefix:
         {
             if (const auto * fixed_strings = typeid_cast<const ColumnFixedString *>(&column))
