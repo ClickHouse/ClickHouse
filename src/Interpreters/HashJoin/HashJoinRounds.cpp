@@ -765,7 +765,8 @@ void HashJoin::addWaitingBlock(
 
     const size_t stored_bytes = stored.allocatedBytes();
     const size_t block_bytes = JoinSpillBudget::add(stored_bytes, waiting.bytes);
-    if (checked && !state.unlimited)
+    const bool checks_budget = checked && !state.unlimited;
+    if (checks_budget)
     {
         /// The block needs room for the smallest tables of the next round. The round takes larger ones if they fit then.
         const size_t next_round_min = state.next_round_min_bytes.load(std::memory_order_relaxed);
@@ -835,6 +836,12 @@ void HashJoin::addWaitingBlock(
 
     if (state.string_keys)
         state.waiting_key_bytes.fetch_add(keyColumnBytes(prepared.key_columns), std::memory_order_relaxed);
+
+    /// The key columns that the waiting blocks keep for their inserts are freed only by a round. Nothing refuses an unchecked
+    /// block, so a round runs before a next block of this size would not fit next to them.
+    if (!checks_budget && block_bytes > stored_bytes
+        && JoinSpillBudget::add(data->waiting_size.load(std::memory_order_relaxed), block_bytes) > getQueryHardRoom())
+        state.round_wanted.store(true, std::memory_order_relaxed);
 
     const size_t waiting_rows = state.waiting_rows.fetch_add(rows, std::memory_order_relaxed) + rows;
     /// One stream refreshes the estimate each time the waiting rows grow by 1/16. Another one that comes meanwhile goes on.
