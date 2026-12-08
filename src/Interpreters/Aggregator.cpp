@@ -1283,6 +1283,18 @@ static bool canAggregateByDictionaryIndex(const ColumnLowCardinality & column)
     return column.hasSingleDictionaryForPart() && !hasNegativeZeros(column);
 }
 
+bool Aggregator::isDictionaryTooSmallForIndexAggregation(const ColumnLowCardinality & column) const
+{
+    /// Without aggregate functions, the work per row is only the lookup of the key. The value-keyed method
+    /// finds the cell of a row by its dictionary position in an array and looks up the hash table once per
+    /// dictionary position that a block references, while the index-keyed method looks up the hash table
+    /// for every row. When the dictionary is much smaller than a block, the value-keyed method is faster.
+    /// The choice of the method sticks for the whole dictionary, so compare with the usual size of a block
+    /// rather than with the current block, which can be a small remainder of a range of marks.
+    static constexpr size_t min_rows_per_dictionary_value = 32;
+    return params.aggregates_size == 0 && column.getDictionary().size() * min_rows_per_dictionary_value <= params.max_block_size;
+}
+
 ColumnPtr Aggregator::getSingleLowCardinalityDictionaryForBlock(
     const Columns & columns, size_t num_shards, IColumn::Selector & selector) const
 {
@@ -1302,7 +1314,8 @@ ColumnPtr Aggregator::getSingleLowCardinalityDictionaryForBlock(
         key_column = removeSpecialRepresentations(key_column)->convertToFullColumnIfConst();
 
     const auto * low_cardinality_column = typeid_cast<const ColumnLowCardinality *>(key_column.get());
-    if (!low_cardinality_column || !canAggregateByDictionaryIndex(*low_cardinality_column))
+    if (!low_cardinality_column || !canAggregateByDictionaryIndex(*low_cardinality_column)
+        || isDictionaryTooSmallForIndexAggregation(*low_cardinality_column))
         return {};
 
     /// `ColumnAggregateFunction::index` retains source states and arenas that `byteSize` does not count.
@@ -3460,7 +3473,9 @@ bool Aggregator::executeOnBlock(const Columns & columns,
         if (canUseSingleLowCardinalityDictionary(initial_method) && key_columns.size() == 1)
         {
             const auto * low_cardinality_column = typeid_cast<const ColumnLowCardinality *>(key_columns[0]);
-            if (low_cardinality_column && canAggregateByDictionaryIndex(*low_cardinality_column))
+            /// A dictionary shard was selected for this dictionary by `getSingleLowCardinalityDictionaryForBlock`.
+            if (low_cardinality_column && canAggregateByDictionaryIndex(*low_cardinality_column)
+                && (is_dictionary_shard || !isDictionaryTooSmallForIndexAggregation(*low_cardinality_column)))
             {
                 /// Dictionary indexes are local to one verified `MergeTree` part: keep this producer
                 /// on the baseline path, without staged adaptive records keyed by index.

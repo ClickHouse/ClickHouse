@@ -47,6 +47,7 @@ using ColumnsHashing::HashMethodContext;
 using ColumnsHashing::HashMethodContextPtr;
 using ColumnsHashing::LastElementCacheStats;
 
+class ColumnLowCardinality;
 class CompiledAggregateFunctionsHolder;
 struct MemoryTrackerSwitcher;
 class NativeWriter;
@@ -1036,6 +1037,7 @@ private:
     void destroyAllAggregateStates(AggregatedDataVariants & result) const;
 
     bool canUseSingleLowCardinalityDictionary(AggregatedDataVariants::Type type) const;
+    bool isDictionaryTooSmallForIndexAggregation(const ColumnLowCardinality & column) const;
     static const IColumn * getSingleLowCardinalityDictionary(const AggregatedDataVariants & result);
     bool bindSingleLowCardinalityDictionary(
         AggregatedDataVariants & result, const ColumnRawPtrs & key_columns) const;
