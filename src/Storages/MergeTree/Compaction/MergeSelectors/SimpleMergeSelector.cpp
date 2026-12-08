@@ -8,10 +8,7 @@
 
 #include <algorithm>
 #include <cmath>
-#include <limits>
-#include <optional>
 #include <random>
-#include <utility>
 
 namespace DB
 {
@@ -21,11 +18,6 @@ namespace
 
 /** Estimates best set of parts to merge within passed alternatives.
   */
-bool satisfiesConstraint(const MergeConstraint & constraint, size_t parts, size_t bytes, size_t rows)
-{
-    return parts <= constraint.max_parts && bytes <= constraint.max_size_bytes && rows <= constraint.max_size_rows;
-}
-
 class Estimator
 {
 public:
@@ -40,7 +32,7 @@ public:
         PartsIterator end,
         size_t sum_size,
         size_t sum_rows,
-        time_t min_age,
+        size_t min_age,
         size_t size_prev_at_left,
         double min_partition_age,
         const SimpleMergeSelector::Settings & settings)
@@ -49,7 +41,7 @@ public:
         /// of its own parts or by the age of the whole partition, is exempt from both minimums below.
         const auto qualifies_for_force_merge = [&](time_t trimmed_min_age)
         {
-            if (settings.min_age_to_force_merge && std::cmp_greater_equal(trimmed_min_age, settings.min_age_to_force_merge))
+            if (settings.min_age_to_force_merge && static_cast<size_t>(trimmed_min_age) >= settings.min_age_to_force_merge)
                 return true;
 
             return settings.min_partition_age_to_force_merge && min_partition_age > 0
@@ -58,18 +50,12 @@ public:
 
         const bool should_remove_small_parts_at_right = settings.enable_heuristic_to_remove_small_parts_at_right
             && (!settings.merge_selector_min_age_to_disable_right_tail_heuristic
-                || std::cmp_less(min_age, settings.merge_selector_min_age_to_disable_right_tail_heuristic));
+                || min_age < settings.merge_selector_min_age_to_disable_right_tail_heuristic);
         if (should_remove_small_parts_at_right)
         {
-            /// Normally a range trimmed below a minimum is rejected below. When the minimums were lowered to the
-            /// width cap, stop trimming at them instead, otherwise the only candidates may all be rejected.
-            size_t min_parts_after_trim = 2;
-            if (settings.keep_minimum_parts_when_removing_small_parts_at_right)
-                min_parts_after_trim = std::max({min_parts_after_trim, settings.min_parts_to_merge_at_once, settings.small_parts_min_count});
-
             size_t size_delta = 0;
             size_t rows_delta = 0;
-            while (std::cmp_greater(end - begin, min_parts_after_trim) && static_cast<double>((end - 1)->size) < settings.heuristic_to_remove_small_parts_at_right_max_ratio * static_cast<double>(sum_size))
+            while (end >= begin + 3 && static_cast<double>((end - 1)->size) < settings.heuristic_to_remove_small_parts_at_right_max_ratio * static_cast<double>(sum_size))
             {
                 size_delta += (end - 1)->size;
                 rows_delta += (end - 1)->rows;
@@ -174,7 +160,7 @@ public:
             const auto [range_it, range_begin, range_end, bytes, rows, _] = std::move(ranges.back());
             ranges.pop_back();
 
-            if (satisfiesConstraint(constraint, range_end - range_begin, bytes, rows) && disjoint_set.addRangeIfPossible(range_it, range_begin, range_end))
+            if (bytes <= constraint.max_size_bytes && rows <= constraint.max_size_rows && disjoint_set.addRangeIfPossible(range_it, range_begin, range_end))
                 return PartsRange(range_begin, range_end);
         }
 
@@ -373,18 +359,18 @@ void selectWithinPartsRange(
         size_t sum_size = parts[begin].size;
         size_t sum_rows = parts[begin].rows;
         size_t max_size = parts[begin].size;
-        time_t min_age = parts[begin].age;
-        time_t max_age = parts[begin].age;
+        size_t min_age = parts[begin].age;
+        size_t max_age = parts[begin].age;
         bool all_small_and_fresh = settings.small_parts_min_count
             && parts[begin].size < settings.small_parts_threshold
-            && std::cmp_less(parts[begin].age, settings.small_parts_max_age);
+            && static_cast<size_t>(parts[begin].age) < settings.small_parts_max_age;
 
         for (size_t end = begin + 2; end <= parts_count; ++end)
         {
             chassert(end > begin);
 
             size_t cur_size = parts[end - 1].size;
-            time_t cur_age = parts[end - 1].age;
+            size_t cur_age = parts[end - 1].age;
             size_t cur_rows = parts[end - 1].rows;
 
             sum_size += cur_size;
@@ -394,7 +380,7 @@ void selectWithinPartsRange(
             max_age = std::max(max_age, cur_age);
             all_small_and_fresh = all_small_and_fresh
                 && cur_size < settings.small_parts_threshold
-                && std::cmp_less(cur_age, settings.small_parts_max_age);
+                && cur_age < settings.small_parts_max_age;
 
             if (max_parts_to_merge_at_once && end - begin > max_parts_to_merge_at_once)
             {
@@ -418,7 +404,7 @@ void selectWithinPartsRange(
                 const size_t range_size = end - begin;
 
                 const bool qualifies_for_force_merge
-                    = (settings.min_age_to_force_merge && std::cmp_greater_equal(min_age, settings.min_age_to_force_merge))
+                    = (settings.min_age_to_force_merge && min_age >= settings.min_age_to_force_merge)
                     || (settings.min_partition_age_to_force_merge && min_partition_age > 0
                         && min_partition_age >= static_cast<double>(settings.min_partition_age_to_force_merge));
 
@@ -434,7 +420,10 @@ void selectWithinPartsRange(
                     break;
             }
 
-            if (!satisfiesConstraint(constraint, end - begin, sum_size, sum_rows))
+            if (sum_size > constraint.max_size_bytes)
+                break;
+
+            if (sum_rows > constraint.max_size_rows)
                 break;
 
             auto range_begin = parts.begin() + begin;
@@ -476,38 +465,13 @@ PartsRanges SimpleMergeSelector::select(
 {
     Estimator estimator(parts_ranges);
 
-    /// The width cap of a constraint (`MergeConstraint::max_parts`) is derived automatically, e.g. from the
-    /// memory limit of the server, so unlike an explicitly configured `max_parts_to_merge_at_once` it may fall
-    /// below a configured minimum width. Keeping the minimum then would forbid every merge, and the number of
-    /// parts would grow until inserts are rejected, so lower the minimums to the cap instead.
-    size_t max_parts = std::numeric_limits<size_t>::max();
-    for (const auto & constraint : merge_constraints)
-        max_parts = std::min(max_parts, constraint.max_parts);
-
-    /// Whenever the cap is narrower than the configured maximum, it excludes the wider ranges that would otherwise
-    /// take the place of a range trimmed below the minimum by the right tail heuristic (also when the cap equals
-    /// or is just above the minimum), so stop trimming at the minimums then. With the default minimums (at most
-    /// two parts) this is the same as the usual trimming.
-    const bool cap_narrows_merges = max_parts != std::numeric_limits<size_t>::max()
-        && (settings.max_parts_to_merge_at_once == 0 || max_parts < settings.max_parts_to_merge_at_once);
-
-    std::optional<Settings> narrowed_settings;
-    if (cap_narrows_merges || max_parts < settings.min_parts_to_merge_at_once || max_parts < settings.small_parts_min_count)
-    {
-        narrowed_settings.emplace(settings);
-        narrowed_settings->min_parts_to_merge_at_once = std::min(narrowed_settings->min_parts_to_merge_at_once, max_parts);
-        narrowed_settings->small_parts_min_count = std::min(narrowed_settings->small_parts_min_count, max_parts);
-        narrowed_settings->keep_minimum_parts_when_removing_small_parts_at_right = true;
-    }
-    const Settings & effective_settings = narrowed_settings ? *narrowed_settings : settings;
-
     /// Precompute logarithm of settings boundaries, because log function is quite expensive in terms of performance
-    const double min_size_to_lower_base_log = log(1 + effective_settings.min_size_to_lower_base);
-    const double max_size_to_lower_base_log = log(1 + effective_settings.max_size_to_lower_base);
+    const double min_size_to_lower_base_log = log(1 + settings.min_size_to_lower_base);
+    const double max_size_to_lower_base_log = log(1 + settings.max_size_to_lower_base);
 
     /// Using max size constraint to create more merge candidates
     for (auto range_it = parts_ranges.begin(); range_it != parts_ranges.end(); ++range_it)
-        selectWithinPartsRange(range_it, merge_constraints[0], range_filter, estimator, effective_settings, min_size_to_lower_base_log, max_size_to_lower_base_log);
+        selectWithinPartsRange(range_it, merge_constraints[0], range_filter, estimator, settings, min_size_to_lower_base_log, max_size_to_lower_base_log);
 
     PartsRanges result;
     for (const auto & constraint : merge_constraints)

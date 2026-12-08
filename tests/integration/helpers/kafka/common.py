@@ -339,6 +339,10 @@ def avro_message(value):
         }
     )
     bytes_writer = io.BytesIO()
+    # writer = avro.io.DatumWriter(schema)
+    # encoder = avro.io.BinaryEncoder(bytes_writer)
+    # writer.write(value, encoder)
+
     # DataFileWrite seems to be mandatory to get schema encoded
     writer = avro.datafile.DataFileWriter(bytes_writer, avro.io.DatumWriter(), schema)
     if isinstance(value, list):
@@ -372,19 +376,6 @@ def avro_confluent_message(schema_registry_client, value):
         }
     )
     return serializer.encode_record_with_schema("test_subject", schema, value)
-
-
-def row_binary_message(key, value, declared_size=None):
-    """One `(key UInt64, value String)` row in `RowBinary`. `declared_size` replaces the length
-    prefix of `value`; the reader allocates that much before it reads the string."""
-    size = len(value) if declared_size is None else declared_size
-    prefix = bytearray()
-    while True:
-        byte, size = size & 0x7F, size >> 7
-        prefix.append(byte | (0x80 if size else 0))
-        if not size:
-            break
-    return key.to_bytes(8, "little") + bytes(prefix) + value
 
 
 def create_settings_string(settings):

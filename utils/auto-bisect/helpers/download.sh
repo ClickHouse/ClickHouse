@@ -13,12 +13,8 @@ COMMIT_SHA="$1"
 CH_PATH="$PARENT_DIR/data/clickhouse"
 mkdir -p "$PARENT_DIR/data"
 
-# Build types to search for: a release build for the architecture of this machine
-if [[ "$(uname -m)" == "aarch64" ]]; then
-  BUILD_TYPES=("build_arm_release")
-else
-  BUILD_TYPES=("build_amd_release")
-fi
+# Build types to search for
+BUILD_TYPES=("build_amd_release")
 VERSIONS=("25.8" "25.9" "25.10" "25.11" "25.12" "26.1" "26.2" "26.3" "26.4" "26.5" "26.6" "26.7" "26.8" "26.9" "26.10" "26.11" "26.12")
 
 # Public builds (default): https://clickhouse-builds.s3.amazonaws.com
@@ -81,8 +77,7 @@ echo "Starting deep search for $COMMIT_SHA..."
 
 # 1. Try Pull Request paths (High probability for recent PRs)
 for BT in "${BUILD_TYPES[@]}"; do
-    # Try REFs/master: since September 2026 the builds are under the name of the workflow, `masterci`
-    try_download "${BASE_URL}/REFs/master/${COMMIT_SHA}/masterci/${BT}/clickhouse"
+    # Try REFs/master
     try_download "${BASE_URL}/REFs/master/${COMMIT_SHA}/${BT}/clickhouse"
     # Try direct PR paths
     try_download "${BASE_URL}/PRs/0/${COMMIT_SHA}/${BT}/clickhouse"
@@ -97,9 +92,7 @@ for VER in "${VERSIONS[@]}"; do
 done
 
 # 3. Try "Latest" and Tag-based structures
-for BT in "${BUILD_TYPES[@]}"; do
-    try_download "${BASE_URL}/REFs/heads/master/${COMMIT_SHA}/${BT}/clickhouse"
-done
+try_download "${BASE_URL}/REFs/heads/master/${COMMIT_SHA}/build_amd_release/clickhouse"
 
 echo "Can't find pre-built binary for commit ${COMMIT_SHA} in CI after exhaustive search."
 

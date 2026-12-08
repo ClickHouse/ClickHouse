@@ -23,10 +23,8 @@
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Functions/FunctionFactory.h>
-#include <Access/EnabledQuota.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
-#include <Interpreters/ProcessList.h>
 #include <Interpreters/ProcessorsProfileLog.h>
 #include <Storages/IStorage.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
@@ -47,7 +45,6 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
     extern const int BAD_ARGUMENTS;
     extern const int INCORRECT_RESULT_OF_SCALAR_SUBQUERY;
-    extern const int UNSUPPORTED_METHOD;
 }
 
 namespace Setting
@@ -100,21 +97,6 @@ void QueryAnalyzer::evaluateScalarSubqueryIfNeeded(QueryTreeNodePtr & node, Iden
                                 || (union_node != nullptr && union_node->isCorrelated());
     if (is_correlated_subquery)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot evaluate correlated scalar subquery");
-
-    /// A scalar subquery is evaluated once, during analysis, while the tables of a `USING KEY` recursive CTE
-    /// are still empty. Reject reads of them instead of folding a constant that ignores the iterations.
-    for (const auto & [recursive_cte_storage, recursive_cte_table_name] : keyed_recursive_cte_tables_in_resolve_process)
-    {
-        if (isStorageUsedInTree(recursive_cte_storage, node.get()))
-            throw Exception(ErrorCodes::UNSUPPORTED_METHOD,
-                "Scalar subquery or EXISTS cannot read the table {} of a recursive CTE with USING KEY, "
-                "because it is evaluated once before the recursion starts. Use a JOIN or IN instead. In scope {}",
-                recursive_cte_table_name,
-                scope.scope_node->formatASTForErrorMessage());
-    }
-
-    /// The subquery is executed now, so decide here whether its replaced tables read with parallel replicas.
-    restoreReplacedTableStoragesIfNeeded(node);
 
     auto & context = scope.context;
 
@@ -299,19 +281,6 @@ void QueryAnalyzer::evaluateScalarSubqueryIfNeeded(QueryTreeNodePtr & node, Iden
             auto & query_plan = interpreter->getQueryPlan();
             bool skip_execution_for_exists = false;
 
-            /// A scalar subquery is executed during the analysis of the query, before the quotas of the query are checked,
-            /// so an exhausted quota over profile events is checked here, before the subquery consumes any resources.
-            /// The query plan has been built above, so `ignoreQuota` is known (e.g. for exempt tables in `system`).
-            /// The query is then charged with what the subquery consumes even if it is exempt itself (see
-            /// `QueryStatus::executed_non_exempt_scalar_subquery`).
-            if (!interpreter->ignoreQuota())
-            {
-                if (auto quota = subquery_context->getQuota())
-                    quota->checkExceededProfileEvents(subquery_context->getNormalizedQueryHash());
-                if (auto process_list_elem = subquery_context->getProcessListElement())
-                    process_list_elem->markNonExemptScalarSubqueryExecuted();
-            }
-
             if (execute_for_exists)
             {
                 if (optimizePlanForExists(query_plan, /*is_correlated=*/false))
@@ -407,19 +376,13 @@ void QueryAnalyzer::evaluateScalarSubqueryIfNeeded(QueryTreeNodePtr & node, Iden
                 }
                 else
                 {
-                    /// Detach columns from the chunk so that the resulting block holds
-                    /// uniquely-owned columns. `wrap_with_nullable_or_tuple` calls
-                    /// `materializeBlock` (which goes through `IColumn::mutate` for
-                    /// `Const` / `LowCardinality` columns) and may construct a
-                    /// `ColumnTuple`, both of which require `use_count() == 1` for
-                    /// the inputs in debug/sanitizer builds.
-                    auto block = executor->getHeader().cloneWithColumns(chunk.detachColumns());
+                    auto block = executor->getHeader().cloneWithColumns(chunk.getColumns());
                     wrap_with_nullable_or_tuple(block);
                     scalar_block = std::move(block);
                 }
             }
 
-            logProcessorProfile(context, io.pipeline);
+            logProcessorProfile(context, io.pipeline.getProcessors());
         }
 
         scalars_cache.emplace(node_with_hash, scalar_block);
