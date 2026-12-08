@@ -18,6 +18,7 @@
 #include <Common/logger_useful.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <IO/CompressionMethod.h>
+#include <IO/ReadBufferFromString.h>
 #include <Interpreters/Context_fwd.h>
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTFunction.h>
@@ -32,7 +33,6 @@
 #include <Storages/ObjectStorage/DataLakes/Iceberg/PersistentTableComponents.h>
 #include <base/getThreadId.h>
 #include <base/types.h>
-#include <boost/algorithm/string/trim.hpp>
 #include <Poco/Dynamic/Var.h>
 #include <Poco/JSON/Array.h>
 #include <Poco/JSON/Object.h>
@@ -43,6 +43,7 @@
 #include <Common/ElapsedTimeProfileEventIncrement.h>
 #include <Common/ErrnoException.h>
 #include <Common/FailPoint.h>
+#include <Common/LockMemoryExceptionInThread.h>
 #include <Common/Stopwatch.h>
 #include <Common/quoteString.h>
 #include <Core/ColumnWithTypeAndName.h>
@@ -241,23 +242,6 @@ static std::optional<String> metadataPointerTargetName(const String & pointer_co
     return String(std::filesystem::path(named).filename());
 }
 
-/// Parse an all-digit version string into Int32, mapping overflow/garbage to BAD_ARGUMENTS.
-/// std::stoi throws std::out_of_range for values above INT_MAX, which would surface as an
-/// opaque STD_EXCEPTION (see issue #109612) instead of a clean BAD_ARGUMENTS.
-static Int32 parseMetadataVersion(const String & version_str, const String & file_name)
-{
-    Int32 version = 0;
-    const char * begin = version_str.data();
-    const char * end = begin + version_str.size();
-    auto [ptr, ec] = std::from_chars(begin, end, version);
-    if (ec != std::errc{} || ptr != end)
-        throw Exception(
-            ErrorCodes::BAD_ARGUMENTS,
-            "Bad metadata file name: '{}'. Version number is not a valid 32-bit integer",
-            file_name);
-    return version;
-}
-
 /// The version a metadata file name carries: `N` of `v<N>.metadata.json`, `v<N>-<uuid>.metadata.json` or `<N>-<uuid>.metadata.json`.
 static std::optional<Int32> tryGetMetadataFileVersion(const String & file_name)
 {
@@ -414,8 +398,8 @@ namespace
 {
 
 /// What `version-hint.text` holds right now: whether it is there at all, the tag of the copy that
-/// was read (a rewrite has to name it to be a compare-and-swap), its trimmed content and the
-/// metadata version it points at.
+/// was read (a rewrite has to name it to be a compare-and-swap), its content as the readers take it
+/// and the metadata version it points at.
 struct VersionHintState
 {
     /// Whether the state was actually read from the object storage; a default-constructed one says nothing.
@@ -423,7 +407,10 @@ struct VersionHintState
     bool exists = false;
     std::string etag;
     std::string value;
-    Int32 version = 0;
+    /// -1 for an absent hint and for one that names no metadata file version, as in `getMetadataFileAndVersion`.
+    Int32 version = -1;
+    /// The hint names a metadata file, but no version of it; such a hint cannot be ahead of a commit, so it is overwritten.
+    bool names_no_version = false;
 };
 
 VersionHintState readVersionHint(const DB::ObjectStoragePtr & object_storage, const std::string & path, const DB::ContextPtr & context)
@@ -440,14 +427,18 @@ VersionHintState readVersionHint(const DB::ObjectStoragePtr & object_storage, co
     state.exists = true;
     state.etag = object_metadata.etag;
 
-    state.value = object_data;
-    boost::algorithm::trim(state.value);
-    if (!state.value.empty())
+    /// As the readers take it: `readString` stops at the first tab or line feed, and nothing is trimmed.
+    ReadBufferFromString object_data_buf(object_data);
+    readString(state.value, object_data_buf);
+
+    if (auto target = metadataPointerTargetName(state.value))
     {
-        if (std::all_of(state.value.begin(), state.value.end(), isdigit))
-            state.version = parseMetadataVersion(state.value, state.value);
+        /// The name of a temporary file starts with a UUID, whose first group can be all digits.
+        auto version = isTemporaryMetadataFile(*target) ? std::nullopt : tryGetMetadataFileVersion(*target);
+        if (version)
+            state.version = *version;
         else
-            state.version = getMetadataFileAndVersion(state.value).version;
+            state.names_no_version = true;
     }
 
     return state;
@@ -739,11 +730,32 @@ static bool tryWriteVersionHintFileImpl(
     for (size_t attempt = 0; attempt < MAX_TRANSACTION_RETRIES; ++attempt)
     {
         /// first, let's resolve an existing hint and the version it points to
-        const auto version_hint = (attempt == 0 && initial_hint)
-            ? *initial_hint
-            : readVersionHint(object_storage, storage_version_hint_path, context);
+        VersionHintState version_hint;
+        try
+        {
+            version_hint = (attempt == 0 && initial_hint)
+                ? *initial_hint
+                : readVersionHint(object_storage, storage_version_hint_path, context);
+        }
+        catch (...)
+        {
+            /// A hint that cannot be read is not overwritten: without its ETag the write cannot be conditional.
+            LockMemoryExceptionInThread lock(VariableContext::Global);
+            tryLogCurrentException(
+                getLogger("IcebergWrites"), fmt::format("Cannot read version hint {}", storage_version_hint_path), LogsLevel::warning);
+            return false;
+        }
         if (!version_hint.exists && !create)
             return true;
+
+        /// A hint that names no version cannot be ahead of this commit, so it is overwritten.
+        if (version_hint.names_no_version)
+            LOG_WARNING(
+                getLogger("IcebergWrites"),
+                "Version hint {} holds '{}', which names no metadata file version, so it is overwritten with version {}",
+                storage_version_hint_path,
+                version_hint.value,
+                metadata_file_info.version);
 
         /// second, let's check exit conditions on the hint's state
         if (assert_version_exactly)
@@ -874,9 +886,9 @@ static VersionHintState checkVersionHintCanBeAdvanced(
 /// The hint phase of a commit whose metadata file is already published and visible to listing-based
 /// readers. Another writer may already have built its own snapshot on top of it, inheriting the files
 /// it references, so no failure of this phase may look like a failed commit to the caller, which would
-/// then remove those files. That includes the reads of the hint (`exists`, the read itself), which can
-/// fail like any other request: every exception leaves as `ICEBERG_COMMIT_STATE_UNKNOWN`, the one the
-/// callers keep the referenced files on (see `isUnknownCommitStatus`).
+/// then remove those files. A hint that cannot be read (`exists`, the read itself) is left in place and
+/// reported as not advanced (see `tryWriteVersionHintFileImpl`); any other exception leaves as
+/// `ICEBERG_COMMIT_STATE_UNKNOWN`, the one the callers keep the referenced files on (see `isUnknownCommitStatus`).
 ///
 /// The state of the hint read before the publication (`hint_before_publication`), existing or absent,
 /// is reused, so that a commit does not pay for reading it twice (see `tryWriteVersionHintFileImpl`).
@@ -1111,8 +1123,8 @@ bool commitMetadataFile(
     {
         LOG_WARNING(
             log,
-            "Committed {}, but could not advance `version-hint.text` to version {}: readers that use it see an older version "
-            "until the next commit",
+            "Committed {}, but could not advance `version-hint.text` to version {}: readers that use it do not see this commit "
+            "until the hint is advanced",
             metadata_file_info.path,
             metadata_file_info.version);
     }
