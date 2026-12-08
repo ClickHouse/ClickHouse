@@ -1,5 +1,8 @@
 #pragma once
 
+#include <string_view>
+#include <vector>
+
 
 namespace DB
 {
@@ -55,5 +58,20 @@ bool aggregationMethodSettingsDifferFromInitiator(const Settings & initiator_set
 /// or the profile of the remote user enables `optimize_trivial_group_by_limit_query`. A value that the
 /// constraints changed is not restored.
 bool explicitGroupByOverflowModeIsLost(const Settings & initiator_settings, const Settings & settings);
+
+/// Marks the settings with which a replica applies the slice of the offset modes of parallel replicas as changed, with their
+/// effective values: `allow_experimental_parallel_reading_from_replicas`, `max_parallel_replicas`, `parallel_replicas_mode`,
+/// `parallel_replicas_custom_key`, `parallel_replicas_custom_key_range_lower` and `_upper`. For `MultiplexedConnections` and
+/// `HedgedConnections`, where they assign `parallel_replicas_count` / `parallel_replica_offset`.
+void markParallelReplicasSliceSettingsChanged(Settings & settings);
+
+/// For the server of a secondary query. Returns whether the initiator gave it a slice with `parallel_replicas_count` > 1 and
+/// `parallel_replica_offset` (`initiator_settings`), and `settings`, after the settings constraints, hold another slice.
+bool parallelReplicasSliceIsLost(const Settings & initiator_settings, const Settings & settings);
+
+/// For the server of a secondary query that the initiator gave a slice (`parallel_replicas_count` > 1 in
+/// `initiator_settings`). Returns the passed settings with which the server applies the slice and whose effect `settings`,
+/// after the settings constraints, no longer has. Empty when there is no slice.
+std::vector<std::string_view> lostParallelReplicasSliceSettings(const Settings & initiator_settings, const Settings & settings);
 
 }

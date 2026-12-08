@@ -195,6 +195,7 @@ namespace DB::ErrorCodes
     extern const int TCP_CONNECTION_LIMIT_REACHED;
     extern const int MEMORY_LIMIT_EXCEEDED;
     extern const int QUERY_WAS_CANCELLED;
+    extern const int SETTING_CONSTRAINT_VIOLATION;
 
     // We have to distinguish the case when query is killed by `KILL QUERY` statement
     // and when it is killed by `Protocol::Client::Cancel` packet.
@@ -3047,6 +3048,27 @@ void TCPHandler::processQuery(std::shared_ptr<QueryState> & state)
     if (query_kind == ClientInfo::QueryKind::SECONDARY_QUERY
         && explicitGroupByOverflowModeIsLost(passed_settings, state->query_context->getSettingsRef()))
         state->query_context->setSetting("group_by_overflow_mode", passed_settings.get("group_by_overflow_mode"));
+
+    if (query_kind == ClientInfo::QueryKind::SECONDARY_QUERY)
+    {
+        /// The initiator assigns the slice, not the user, and a slice only narrows what this server reads, as `SAMPLE ... OFFSET`
+        /// does, so taking the passed values does not get around the constraints.
+        if (parallelReplicasSliceIsLost(passed_settings, state->query_context->getSettingsRef()))
+        {
+            state->query_context->setSetting("parallel_replicas_count", passed_settings.get("parallel_replicas_count"));
+            state->query_context->setSetting("parallel_replica_offset", passed_settings.get("parallel_replica_offset"));
+        }
+        /// Without them this server would read all its data instead of its slice, and the initiator would count every row once
+        /// per replica.
+        if (auto lost = lostParallelReplicasSliceSettings(passed_settings, state->query_context->getSettingsRef()); !lost.empty())
+            throw Exception(
+                ErrorCodes::SETTING_CONSTRAINT_VIOLATION,
+                "The settings constraints of user '{}' on this server do not allow the parallel replicas settings {} that the "
+                "initiator passed, so this server cannot read only its part of the data. Allow them for the user, for example "
+                "with `changeable_in_readonly`, or disable parallel replicas for the query",
+                state->query_context->getUserName(),
+                fmt::join(lost, ", "));
+    }
 
     /// Sets the default database if it wasn't set earlier for the session context. This runs after
     /// the passed settings are applied, so the database explicitly carried by the query packet wins

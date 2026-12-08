@@ -1,0 +1,13 @@
+-- sampling key, a readonly remote user that has the parallel replicas settings: each row once
+100	4950
+100	4950
+-- sampling key, a readonly remote user without them: the query fails
+SETTING_CONSTRAINT_VIOLATION
+-- custom key, two shards, a readonly remote user that has the parallel replicas settings: each row once per shard
+200	9900
+-- custom key, two shards, a readonly remote user without them: the query fails
+SETTING_CONSTRAINT_VIOLATION
+-- one replica gets no part: a readonly remote user reads all the data
+100	4950
+-- the initiator's default max_parallel_replicas is passed: a remote user with max_parallel_replicas = 1 reads its part
+100	4950
