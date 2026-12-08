@@ -1,0 +1,11 @@
+well_formed	1	784111777
+no_comma	1	\N
+no_day_dash	1	\N
+no_year_dash	1	\N
+no_time_space	1	\N
+no_zone_space	1	\N
+not_gmt	1	\N
+bad_month	1	\N
+bad_day	1	\N
+bad_year	1	\N
+bad_hour	1	\N
