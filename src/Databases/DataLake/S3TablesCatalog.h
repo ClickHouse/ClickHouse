@@ -46,8 +46,8 @@ public:
 protected:
     /// Override the network primitives instead of `getAuthHeaders` so the SigV4 signature has
     /// access to the final URL, method, and request body for canonicalisation.
-    /// `catalog_state` and `auth_headers` are unused here: authentication is derived from the
-    /// SigV4 signature rather than from the catalog state snapshot.
+    /// `auth_headers` is unused here: authentication is derived from the SigV4 signature
+    /// rather than from the catalog state snapshot.
     DB::ReadWriteBufferFromHTTPPtr createReadBuffer(
         const CatalogState & catalog_state,
         const std::string & endpoint,

@@ -10,8 +10,6 @@
 #include <Columns/ColumnFunction.h>
 #include <Columns/ColumnSet.h>
 
-#include <Storages/MergeTree/Streaming/Subscription/MergeTreeBoundsSubscription.h>
-#include <Storages/MergeTree/Streaming/MergeTreeCommitOrderSource.h>
 #include <Access/ContextAccess.h>
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/TableFunctionNode.h>
@@ -72,6 +70,7 @@
 #include <Processors/Transforms/VirtualRowTransform.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
 #include <Storages/MergeTree/MergeTreeDataSelectExecutor.h>
+#include <Storages/MergeTree/MergeTreeBlockReadUtils.h>
 #include <Storages/MergeTree/ConditionTemplate.h>
 #include <Storages/MergeTree/MergeTreeIndexConditionText.h>
 #include <Storages/MergeTree/MergeTreeIndexMinMax.h>
@@ -451,7 +450,6 @@ namespace ErrorCodes
     extern const int INCORRECT_DATA;
     extern const int INDEX_NOT_USED;
     extern const int LOGICAL_ERROR;
-    extern const int NOT_IMPLEMENTED;
     extern const int TOO_MANY_PARTITIONS;
     extern const int NO_SUCH_DATA_PART;
     extern const int SUPPORT_IS_DISABLED;
@@ -4033,10 +4031,6 @@ void ReadFromMergeTree::deferFiltersAfterFinalIfNeeded()
 
 void ReadFromMergeTree::applyFilters(ActionDAGNodes added_filter_nodes)
 {
-    /// Streaming queries do index analysis in MergeTreeCommitOrderSource.
-    if (query_info.isStream())
-        return;
-
     if (!indexes)
     {
         auto node_name_to_input = query_info.buildNodeNameToInputNodeColumn();
@@ -4241,15 +4235,6 @@ ReadFromMergeTree::AnalysisResultPtr ReadFromMergeTree::selectRangesToRead(
     {
         NamesAndTypesList available_real_columns = metadata_snapshot->getColumns().getAllPhysical();
         result.column_names_to_read.push_back(ExpressionActions::getSmallestColumn(available_real_columns).name);
-    }
-
-    /// TODO(unique-key): support streaming reads.
-    if (query_info_.isStream())
-    {
-        if (metadata_snapshot->hasUniqueKey())
-            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
-                "Streaming reads (FROM ... STREAM) are not supported on tables with UNIQUE KEY.");
-        return std::make_shared<AnalysisResult>(std::move(result));
     }
 
     // Build and check if primary key is used when necessary
@@ -5479,37 +5464,6 @@ Pipe ReadFromMergeTree::spreadMarkRanges(
     return spreadMarkRangesAmongStreams(std::move(parts_with_ranges), index_build_context, num_streams, column_names_to_read);
 }
 
-Pipe ReadFromMergeTree::groupPartitionsByStreams(AnalysisResult &)
-{
-#if !defined(OS_LINUX) && !defined(OS_DARWIN)
-    throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Streaming queries are supported only on Linux and macOS");
-#else
-    const size_t num_streams = std::max<size_t>(1, requested_num_streams);
-    const SharedHeader header = getOutputHeader();
-
-    Pipes pipes;
-    pipes.reserve(num_streams);
-
-    for (size_t i = 0; i < num_streams; ++i)
-    {
-        auto subscription = std::make_shared<MergeTreeBoundsSubscription>(num_streams, i);
-        data.subscription_manager.registerSubscription(subscription);
-        pipes.emplace_back(std::make_shared<MergeTreeCommitOrderSource>(
-            header,
-            data,
-            query_info,
-            context,
-            all_column_names,
-            num_streams,
-            block_size.max_block_size_rows,
-            std::move(subscription)));
-    }
-
-    data.triggerStreamingSubscriptionEnrichment();
-    return Pipe::unitePipes(std::move(pipes));
-#endif
-}
-
 Pipe ReadFromMergeTree::groupStreamsByPartition(
     AnalysisResult & result,
     const MergeTreeIndexBuildContextPtr & index_build_context,
@@ -6609,7 +6563,7 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[ma
     else if (query_info.input_order_info && result.readFromProjection())
         announceEmptyReadRangesToCoordinatorIfInitiator(CoordinationMode::Default);
 
-    if (result.parts_with_ranges.empty() && !query_info.isStream())
+    if (result.parts_with_ranges.empty())
     {
         pipeline.init(createEmptyPipe(num_streams_when_nothing_to_read));
         return;
@@ -6640,7 +6594,6 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[ma
     if (seal_gated_reading
         && !isParallelReadingFromReplicas()
         && !query_info.isFinal()
-        && !query_info.isStream()
         && result.split_parts.layers.empty()
         && !data.hasEnabledMaskingPolicies(context))
     {
@@ -7036,9 +6989,7 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[ma
     query_condition_cache_read_ranges = result.query_condition_cache_read_ranges;
 
     Pipe pipe;
-    if (query_info.isStream())
-        pipe = groupPartitionsByStreams(result);
-    else if (output_each_partition_through_separate_port)
+    if (output_each_partition_through_separate_port)
         pipe = groupStreamsByPartition(result, index_build_context, result_projection);
     else
         pipe = spreadMarkRanges(std::move(result.parts_with_ranges), index_build_context, requested_num_streams, result, result_projection);
@@ -8571,13 +8522,6 @@ void ReadFromMergeTree::serialize(Serialization & ctx) const
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
             "distributed query plan is not supported on UNIQUE KEY tables");
 
-    /// Serializing the STREAM modifier is not implemented yet, so reject it instead of silently
-    /// reading a plain snapshot. (Pinned block boundaries and part-order virtual columns are rejected
-    /// earlier in getReasonReadCannotBeDistributed.)
-    if (query_info.isStream())
-        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
-            "make_distributed_plan does not support a distributed read with the STREAM modifier");
-
     /// A TopK-stamped read must never be shipped: the dynamic `__topKFilter` in its PREWHERE is not
     /// registered in `FunctionFactory` and its `TopKThresholdTracker` is process-local, and neither
     /// `top_k_filter_info` nor the TopK query-condition-cache gate
@@ -8702,6 +8646,26 @@ void ReadFromMergeTree::serialize(Serialization & ctx) const
         writeStringBinary(distributed_read_param_name, ctx.out);
 }
 
+/// Checks that the inputs of filter actions (`PREWHERE`, row policy) have the same types as the table columns.
+/// The output header check does not cover columns used only in filters.
+static void checkFilterInputsMatchTable(
+    const ActionsDAG & actions, const StorageSnapshot & storage_snapshot, const StorageID & table_id)
+{
+    /// Look up the columns as the reader does, so the types are those the filters will get.
+    const auto options = getReadTaskColumnsOptions(/*with_subcolumns=*/ true);
+
+    for (const auto * input : actions.getInputs())
+    {
+        /// Inputs that are not table columns are skipped, e.g. the row policy filter result used by `PREWHERE`.
+        auto column = storage_snapshot.tryGetColumn(options, input->result_name);
+        if (column && !column->type->equals(*input->result_type))
+            throw Exception(ErrorCodes::INCOMPATIBLE_COLUMNS,
+                "The structure of table {} changed after the query plan was built. The plan filters by column {} of type {}, "
+                "the table has it of type {}",
+                table_id.getNameForLogs(), input->result_name, input->result_type->getName(), column->type->getName());
+    }
+}
+
 std::unique_ptr<IQueryPlanStep> ReadFromMergeTree::deserialize(Deserialization & ctx)
 {
     String database_name;
@@ -8823,6 +8787,11 @@ std::unique_ptr<IQueryPlanStep> ReadFromMergeTree::deserialize(Deserialization &
     const auto metadata_snapshot = table.getInMemoryMetadataPtr(ctx.context, false);
     StorageSnapshotPtr storage_snapshot = table.getStorageSnapshot(metadata_snapshot, ctx.context);
     const auto & snapshot_data = assert_cast<const MergeTreeData::SnapshotData &>(*storage_snapshot->data);
+
+    if (query_info.row_level_filter)
+        checkFilterInputsMatchTable(query_info.row_level_filter->actions, *storage_snapshot, table_id);
+    if (query_info.prewhere_info)
+        checkFilterInputsMatchTable(query_info.prewhere_info->prewhere_actions, *storage_snapshot, table_id);
 
     auto step = executor.readFromParts(
         snapshot_data.parts,
