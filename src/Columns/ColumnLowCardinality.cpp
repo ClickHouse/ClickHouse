@@ -313,11 +313,10 @@ void ColumnLowCardinality::doInsertFrom(const IColumn & src, size_t n)
     size_t position = low_cardinality_src->getIndexes().getUInt(n);
     const bool was_empty = empty();
 
-    /// Unlike `insertManyFrom` and `insertRangeFrom`, a single-row copy does not adopt the source dictionary:
-    /// it is called in hot loops (sorting, merging), where the adoption checks are measurable, and a column
-    /// assembled from single rows (in-order aggregation keys, expired rows of `TTL GROUP BY`) would otherwise
-    /// retain the whole source dictionary, so functions evaluated over the dictionary would see values of the
-    /// rows that were not copied.
+    /// Unlike `insertRangeFrom`, a single-row copy does not adopt the source dictionary: it is called in hot
+    /// loops (sorting, merging), where the adoption checks are measurable, and a column assembled from single
+    /// rows (in-order aggregation keys, expired rows of `TTL GROUP BY`) would otherwise retain the whole source
+    /// dictionary, so functions evaluated over the dictionary would see values of the rows that were not copied.
 
     /// Compare addresses through the const overload: the dictionary may be shared with `src`, and the
     /// non-const `WrappedPtr` accessor would go through `assumeMutableRef` and trip `chassert(use_count() == 1)`.
@@ -325,7 +324,7 @@ void ColumnLowCardinality::doInsertFrom(const IColumn & src, size_t n)
     {
         /// Dictionary is shared with src column. Insert only index.
         /// A verified source can initialize an empty column or extend a verified column (including after adoption
-        /// by `insertManyFrom` or `insertRangeFrom`) without changing the meaning of its dictionary indexes.
+        /// by `insertRangeFrom`) without changing the meaning of its dictionary indexes.
         has_single_dictionary_for_part
             = low_cardinality_src->hasSingleDictionaryForPart() && (was_empty || hasSingleDictionaryForPart());
         idx.insertIndex(position);
@@ -355,15 +354,18 @@ void ColumnLowCardinality::doInsertManyFrom(const IColumn & src, size_t position
     const size_t source_index = low_cardinality_src->getIndexes().getUInt(position);
     const bool was_empty = empty();
 
-    tryAdoptSharedDictionary(*low_cardinality_src);
+    /// Like a single-row copy, copies of one row do not adopt the source dictionary: the result (e.g. the
+    /// selected row of `ConstantJoin` replicated with `insertManyFrom`) would otherwise retain all values
+    /// of the source dictionary, and functions evaluated over the dictionary would see values of the rows
+    /// that were not copied.
 
     /// Compare addresses through the const overload: the dictionary may be shared with `src`, and the
     /// non-const `WrappedPtr` accessor would go through `assumeMutableRef` and trip `chassert(use_count() == 1)`.
     if (&low_cardinality_src->getDictionary() == &std::as_const(*this).getDictionary())
     {
         /// Dictionary is shared with src column. Insert only indexes.
-        /// A verified source can initialize an empty column or extend a verified column (including after adoption)
-        /// without changing the meaning of its dictionary indexes.
+        /// A verified source can initialize an empty column or extend a verified column (including after adoption
+        /// by `insertRangeFrom`) without changing the meaning of its dictionary indexes.
         has_single_dictionary_for_part
             = low_cardinality_src->hasSingleDictionaryForPart() && (was_empty || hasSingleDictionaryForPart());
         idx.insertManyIndexes(source_index, length);

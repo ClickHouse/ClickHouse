@@ -168,13 +168,27 @@ TEST(ColumnLowCardinality, InsertionsIntoCloneEmptyPreserveSingleDictionary)
     insert_many_from_destination->insertManyFrom(*source, 0, 3);
     const auto & insert_many_from_low_cardinality = assert_cast<const ColumnLowCardinality &>(*insert_many_from_destination);
 
-    EXPECT_EQ(insert_many_from_low_cardinality.getDictionaryPtr().get(), dictionary.get());
-    EXPECT_TRUE(insert_many_from_low_cardinality.isSharedDictionary());
-    EXPECT_TRUE(insert_many_from_low_cardinality.hasSingleDictionaryForPart());
+    /// Copies of one row do not adopt the source dictionary either.
+    EXPECT_NE(insert_many_from_low_cardinality.getDictionaryPtr().get(), dictionary.get());
+    EXPECT_FALSE(insert_many_from_low_cardinality.isSharedDictionary());
+    EXPECT_FALSE(insert_many_from_low_cardinality.hasSingleDictionaryForPart());
     ASSERT_EQ(insert_many_from_low_cardinality.size(), 3);
     EXPECT_EQ(insert_many_from_low_cardinality.getUInt(0), 10);
     EXPECT_EQ(insert_many_from_low_cardinality.getUInt(1), 10);
     EXPECT_EQ(insert_many_from_low_cardinality.getUInt(2), 10);
+    EXPECT_EQ(
+        insert_many_from_low_cardinality.getDictionary().size(),
+        insert_many_from_low_cardinality.getDictionary().getNestedTypeDefaultValueIndex() + 2);
+
+    auto insert_range_from_destination = source->cloneEmpty();
+    insert_range_from_destination->insertRangeFrom(*source, 0, source->size());
+    const auto & insert_range_from_low_cardinality = assert_cast<const ColumnLowCardinality &>(*insert_range_from_destination);
+
+    EXPECT_EQ(insert_range_from_low_cardinality.getDictionaryPtr().get(), dictionary.get());
+    EXPECT_TRUE(insert_range_from_low_cardinality.isSharedDictionary());
+    EXPECT_TRUE(insert_range_from_low_cardinality.hasSingleDictionaryForPart());
+    ASSERT_EQ(insert_range_from_low_cardinality.size(), 1);
+    EXPECT_EQ(insert_range_from_low_cardinality.getUInt(0), 10);
 }
 
 TEST(ColumnLowCardinality, InsertionsAfterDefaultsPreserveSingleDictionary)
@@ -241,10 +255,6 @@ TEST(ColumnLowCardinality, InsertionsAfterDefaultsPreserveSingleDictionary)
             }
         };
 
-        check_insertion("insertManyFrom", [&](IColumn & destination)
-        {
-            destination.insertManyFrom(*source, 0, 3);
-        }, {0, 0, 0});
         check_insertion("insertRangeFrom", [&](IColumn & destination)
         {
             destination.insertRangeFrom(*source, 0, source->size());
@@ -274,7 +284,7 @@ TEST(ColumnLowCardinality, InsertionsAfterDefaultsRespectDictionaryCompatibility
         {.name = "different default encoding", .source_default = -0.0},
     };
 
-    auto check_insertion = [&](const char * name, auto insert_row)
+    auto check_insertion = [&](const char * name, bool adopts_dictionary, auto insert_row)
     {
         SCOPED_TRACE(name);
         for (const auto & test_case : cases)
@@ -303,8 +313,9 @@ TEST(ColumnLowCardinality, InsertionsAfterDefaultsRespectDictionaryCompatibility
 
             const auto & low_cardinality = assert_cast<const ColumnLowCardinality &>(*destination);
             ASSERT_EQ(destination->size(), 2);
-            EXPECT_EQ(low_cardinality.getDictionaryPtr().get() == dictionary.get(), test_case.expect_shared);
-            EXPECT_EQ(low_cardinality.isSharedDictionary(), test_case.expect_shared);
+            const bool expect_shared = adopts_dictionary && test_case.expect_shared;
+            EXPECT_EQ(low_cardinality.getDictionaryPtr().get() == dictionary.get(), expect_shared);
+            EXPECT_EQ(low_cardinality.isSharedDictionary(), expect_shared);
             EXPECT_FALSE(low_cardinality.hasSingleDictionaryForPart());
             EXPECT_EQ(low_cardinality.isNullAt(0), test_case.destination_is_nullable);
             if (!test_case.destination_is_nullable)
@@ -317,11 +328,12 @@ TEST(ColumnLowCardinality, InsertionsAfterDefaultsRespectDictionaryCompatibility
         }
     };
 
-    check_insertion("insertManyFrom", [](IColumn & destination, const IColumn & source)
+    /// `insertManyFrom` never adopts the source dictionary.
+    check_insertion("insertManyFrom", /* adopts_dictionary = */ false, [](IColumn & destination, const IColumn & source)
     {
         destination.insertManyFrom(source, 0, 1);
     });
-    check_insertion("insertRangeFrom", [](IColumn & destination, const IColumn & source)
+    check_insertion("insertRangeFrom", /* adopts_dictionary = */ true, [](IColumn & destination, const IColumn & source)
     {
         destination.insertRangeFrom(source, 0, 1);
     });
