@@ -228,7 +228,7 @@ ProfileConfig ProfileConfig::load(const String & path, bool is_config_file)
         return {};
 
     /// The files have secrets, so neither the buffer of reading nor the content goes into a core dump.
-    using NoDumpBytes = std::vector<char, NoDumpAllocator<char>>;
+    using NoDumpBytes = std::vector<char, NoDumpAllocator<char>>; /// STYLE_CHECK_ALLOW_STD_CONTAINERS: a custom allocator, which the tracking containers do not take.
     NoDumpBytes buffer(64 * 1024);
     NoDumpBytes content;
     ReadBufferFromFile in(path, buffer.size(), /* flags */ -1, buffer.data());
