@@ -23,6 +23,7 @@
 #endif
 
 #include <Disks/DiskObjectStorage/ObjectStorages/Web/WebObjectStorage.h>
+#include <Disks/DiskFromAST.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/Local/LocalObjectStorage.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/BorrowFromCache/BorrowFromCacheObjectStorage.h>
 #include <Disks/loadLocalDiskConfig.h>
@@ -33,7 +34,6 @@
 #include <Interpreters/Context.h>
 #include <Common/LoggingFormatStringHelpers.h>
 #include <Common/RemoteHostFilter.h>
-#include <Common/StringUtils.h>
 #include <Common/logger_useful.h>
 
 #include <Common/Macros.h>
@@ -86,9 +86,9 @@ ObjectStorageFactory & ObjectStorageFactory::instance()
     return factory;
 }
 
-void ObjectStorageFactory::registerObjectStorageType(const std::string & type, Creator creator)
+void ObjectStorageFactory::registerObjectStorageType(const std::string & type, ObjectStorageType storage_type, Creator creator)
 {
-    if (!registry.emplace(type, creator).second)
+    if (!registry.emplace(type, RegisteredType{storage_type, std::move(creator)}).second)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "ObjectStorageFactory: the metadata type '{}' is not unique", type);
 }
 
@@ -120,7 +120,14 @@ ObjectStoragePtr ObjectStorageFactory::create(
                         "ObjectStorageFactory: unknown object storage type: {}", type);
     }
 
-    return it->second(name, config, config_prefix, context, run_access_check, run_local_paths_check, remote_host_filter_check, attach);
+    /// Before the object storage is built: building it may already send requests to the endpoint.
+    if (remote_host_filter_check == RemoteHostFilterCheck::Enforce)
+        DiskFromAST::checkObjectStorageSourceAccess(it->second.storage_type, context);
+
+    auto object_storage
+        = it->second.creator(name, config, config_prefix, context, run_access_check, run_local_paths_check, remote_host_filter_check, attach);
+    chassert(object_storage->getType() == it->second.storage_type);
+    return object_storage;
 }
 
 /// A custom disk with an endpoint that remote_url_allow_hosts does not allow: a log line per disk
@@ -225,10 +232,10 @@ static void registerS3ObjectStorage(ObjectStorageFactory & factory)
         return std::make_shared<S3ObjectStorage>(std::move(client), std::move(settings), uri, s3_capabilities, key_generator, name);
     };
 
-    factory.registerObjectStorageType("s3", creator);
-    factory.registerObjectStorageType("s3_with_keeper", creator);
-    factory.registerObjectStorageType("s3_plain", creator);
-    factory.registerObjectStorageType("s3_plain_rewritable", creator);
+    factory.registerObjectStorageType("s3", ObjectStorageType::S3, creator);
+    factory.registerObjectStorageType("s3_with_keeper", ObjectStorageType::S3, creator);
+    factory.registerObjectStorageType("s3_plain", ObjectStorageType::S3, creator);
+    factory.registerObjectStorageType("s3_plain_rewritable", ObjectStorageType::S3, creator);
 }
 
 #endif
@@ -238,6 +245,7 @@ static void registerHDFSObjectStorage(ObjectStorageFactory & factory)
 {
     factory.registerObjectStorageType(
         "hdfs",
+        ObjectStorageType::HDFS,
         [](const std::string & name,
            const Poco::Util::AbstractConfiguration & config,
            const std::string & config_prefix,
@@ -333,29 +341,24 @@ static void registerAzureObjectStorage(ObjectStorageFactory & factory)
                 "loading instead.",
                 name);
 
-        /// As for the `AzureBlobStorage` table engine, a connection string is described by its blob service URL.
-        String description = std::holds_alternative<AzureBlobStorage::ConnectionString>(params.auth_method)
-            ? params.getConnectionURLWithoutQuery()
-            : String(stripQueryAndFragment(params.endpoint.getServiceEndpoint()));
-
+        auto location = AzureObjectStorage::getObjectsLocation(params);
         return std::make_shared<AzureObjectStorage>(
             name,
             /// A client without credentials must not probe or create the container: the denied request would fail the load.
             AzureBlobStorage::getContainerClient(params, /*readonly=*/ drop_credentials), std::move(azure_settings),
-            params, params.endpoint.prefix.empty() ? params.endpoint.container_name : params.endpoint.container_name + "/" + params.endpoint.prefix,
-            description, common_key_prefix);
+            params, location.objects_namespace, location.description, common_key_prefix);
     };
 
-    factory.registerObjectStorageType("azure_blob_storage", creator);
-    factory.registerObjectStorageType("azure", creator);
-    factory.registerObjectStorageType("azure_plain", creator);
-    factory.registerObjectStorageType("azure_plain_rewritable", creator);
+    factory.registerObjectStorageType("azure_blob_storage", ObjectStorageType::Azure, creator);
+    factory.registerObjectStorageType("azure", ObjectStorageType::Azure, creator);
+    factory.registerObjectStorageType("azure_plain", ObjectStorageType::Azure, creator);
+    factory.registerObjectStorageType("azure_plain_rewritable", ObjectStorageType::Azure, creator);
 }
 #endif
 
 static void registerWebObjectStorage(ObjectStorageFactory & factory)
 {
-    factory.registerObjectStorageType("web", [](
+    factory.registerObjectStorageType("web", ObjectStorageType::Web, [](
         const std::string & /* name */,
         const Poco::Util::AbstractConfiguration & config,
         const std::string & config_prefix,
@@ -405,7 +408,7 @@ static void registerGCSObjectStorage(ObjectStorageFactory & factory)
         return std::make_shared<GCSObjectStorage>(std::move(client), std::move(settings), endpoint, key_generator, name);
     };
 
-    factory.registerObjectStorageType("gcs", creator);
+    factory.registerObjectStorageType("gcs", ObjectStorageType::GCS, creator);
 }
 #endif
 
@@ -437,15 +440,15 @@ static void registerLocalObjectStorage(ObjectStorageFactory & factory)
         return std::make_shared<LocalObjectStorage>(settings);
     };
 
-    factory.registerObjectStorageType("local_blob_storage", creator);
-    factory.registerObjectStorageType("local", creator);
-    factory.registerObjectStorageType("local_plain", creator);
-    factory.registerObjectStorageType("local_plain_rewritable", creator);
+    factory.registerObjectStorageType("local_blob_storage", ObjectStorageType::Local, creator);
+    factory.registerObjectStorageType("local", ObjectStorageType::Local, creator);
+    factory.registerObjectStorageType("local_plain", ObjectStorageType::Local, creator);
+    factory.registerObjectStorageType("local_plain_rewritable", ObjectStorageType::Local, creator);
 }
 
 static void registerBorrowFromCacheObjectStorage(ObjectStorageFactory & factory)
 {
-    factory.registerObjectStorageType("borrow_from_cache", [](
+    factory.registerObjectStorageType("borrow_from_cache", ObjectStorageType::BorrowFromCache, [](
         const std::string & name,
         const Poco::Util::AbstractConfiguration & config,
         const std::string & config_prefix,

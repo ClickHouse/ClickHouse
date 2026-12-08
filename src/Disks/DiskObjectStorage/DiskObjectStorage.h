@@ -52,7 +52,7 @@ public:
     /// everything else is shared, no background threads are started.
     DiskObjectStoragePtr wrapWithMemoryMetadata();
 
-    DataSourceDescription getDataSourceDescription() const override { return data_source_description; }
+    DataSourceDescription getDataSourceDescription() const override;
 
     bool supportZeroCopyReplication() const override
     {
@@ -292,7 +292,6 @@ private:
     ClusterConfigurationPtr cluster;
     MetadataStoragePtr metadata_storage;
     ObjectStorageRouterPtr object_storages;
-    DataSourceDescription data_source_description;
 
     BlobKillerThreadPtr blob_killer;
     BlobCopierThreadPtr blob_copier;
@@ -321,6 +320,7 @@ private:
 
     std::atomic<bool> wait_blob_removal;
     UInt64 remove_shared_recursive_file_limit;
+    const String zookeeper_name;
 };
 
 using DiskObjectStoragePtr = std::shared_ptr<DiskObjectStorage>;
