@@ -48,7 +48,7 @@ SELECT b = same, b < same, b = shorter, b < shorter, b > shorter FROM numbers(2)
 SETTINGS ast_fuzzer_runs = 0;
 
 SELECT
-    arrayResize(CAST([] AS Array(Nothing)), 3) = arrayResize(CAST([] AS Array(Nothing)), 3),
-    arrayResize(CAST([] AS Array(Nothing)), 3) < arrayResize(CAST([] AS Array(Nothing)), 4),
+    arrayResize(CAST([] AS Array(Nothing)), 5) = arrayResize(CAST([] AS Array(Nothing)), 5),
+    arrayResize(CAST([] AS Array(Nothing)), 5) < arrayResize(CAST([] AS Array(Nothing)), 6),
     uniqExact(arrayResize(CAST([] AS Array(Nothing)), number))
-FROM numbers(5);
+FROM numbers(8);
