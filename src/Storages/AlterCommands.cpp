@@ -1882,22 +1882,14 @@ bool AlterCommands::hasTextIndex(const StorageInMemoryMetadata & metadata)
     return false;
 }
 
-bool AlterCommands::addsBloomSlicedIndex(const StorageInMemoryMetadata & old_metadata, const StorageInMemoryMetadata & new_metadata)
+bool AlterCommands::addsBloomSlicedIndex(const StorageInMemoryMetadata & old_metadata, const StorageInMemoryMetadata & new_metadata) const
 {
-    for (const auto & index : new_metadata.secondary_indices)
-    {
-        if (index.type != BLOOM_SLICED_INDEX_NAME)
-            continue;
-
-        const auto it = std::ranges::find_if(
-            old_metadata.secondary_indices,
-            [&](const IndexDescription & old_index) { return old_index.name == index.name; });
-        if (it == old_metadata.secondary_indices.end() || it->type != BLOOM_SLICED_INDEX_NAME
-            || !it->definition_ast || !index.definition_ast
-            || it->definition_ast->formatWithSecretsOneLine() != index.definition_ast->formatWithSecretsOneLine())
-            return true;
-    }
-    return false;
+    /// Decide by the `ADD INDEX` commands, not by comparing the index definitions: other commands rewrite the
+    /// definitions of the stored indices (`RENAME COLUMN` renames the columns in them) without adding any.
+    const NameSet added = getAddedIndexNames(old_metadata.secondary_indices);
+    return std::ranges::any_of(
+        new_metadata.secondary_indices,
+        [&](const IndexDescription & index) { return index.type == BLOOM_SLICED_INDEX_NAME && added.contains(index.name); });
 }
 
 bool AlterCommands::hasVectorSimilarityIndex(const StorageInMemoryMetadata & metadata)
@@ -2029,10 +2021,21 @@ void AlterCommands::apply(
         /// expanded transform decides both the tokens and the on-disk layout of the existing parts (the tombstone
         /// section of a lossy preprocessor). Its columns are not dependencies of the index expression, so
         /// changing such an `ALIAS` would not rebuild the parts, and they would be read with another transform.
-        const String old_transform_arguments = alias_columns_changed && index.type == BLOOM_SLICED_INDEX_NAME && index.arguments
-                && !declared_indices.contains(index.name)
-            ? index.arguments->formatWithSecretsOneLine()
-            : String{};
+        /// `RENAME COLUMN` rewrites the `ALIAS` expressions and the index definition alike, so the transform keeps its
+        /// meaning: rename the columns in the old arguments too, as the commands did, before comparing.
+        String old_transform_arguments;
+        if (alias_columns_changed && index.type == BLOOM_SLICED_INDEX_NAME && index.arguments && !declared_indices.contains(index.name))
+        {
+            ASTPtr old_arguments = index.arguments->clone();
+            for (const AlterCommand & command : *this)
+            {
+                if (command.ignore || command.type != AlterCommand::RENAME_COLUMN)
+                    continue;
+                RenameColumnData rename_data{command.column_name, command.rename_to};
+                RenameColumnVisitor(rename_data).visit(old_arguments);
+            }
+            old_transform_arguments = old_arguments->formatWithSecretsOneLine();
+        }
 
         try
         {

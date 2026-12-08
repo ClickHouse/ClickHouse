@@ -297,10 +297,10 @@ public:
     /// Check if commands have a text index
     static bool hasTextIndex(const StorageInMemoryMetadata & metadata);
 
-    /// Check if `new_metadata` has a bloom_sliced index that is absent from `old_metadata` (added or redefined
-    /// by the current ALTER). A bloom_sliced index already stored in the table does not count, so unrelated
-    /// ALTERs keep working when the experimental setting is disabled.
-    static bool addsBloomSlicedIndex(const StorageInMemoryMetadata & old_metadata, const StorageInMemoryMetadata & new_metadata);
+    /// Check if these commands add a `bloom_sliced` index (`ADD INDEX`) to `old_metadata`, producing `new_metadata`.
+    /// A `bloom_sliced` index already stored in the table does not count, even if the commands rewrite its
+    /// definition, so unrelated ALTERs keep working when the experimental setting is disabled.
+    bool addsBloomSlicedIndex(const StorageInMemoryMetadata & old_metadata, const StorageInMemoryMetadata & new_metadata) const;
 
     /// Check if commands have any vector similarity index
     static bool hasVectorSimilarityIndex(const StorageInMemoryMetadata & metadata);
