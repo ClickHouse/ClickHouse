@@ -3789,10 +3789,10 @@ static bool fixedStringElementsMatchOneString(const ColumnPtr & set_column)
 {
     const ColumnPtr full_column = set_column->convertToFullIfWrapped()->convertToFullColumnIfLowCardinality();
     const IColumn * column = full_column.get();
-    const NullMap * null_map = nullptr;
+    std::optional<NullMapView> null_map;
     if (const auto * nullable_column = typeid_cast<const ColumnNullable *>(column))
     {
-        null_map = &nullable_column->getNullMapData();
+        null_map = nullable_column->getNullMapData();
         column = &nullable_column->getNestedColumn();
     }
 
