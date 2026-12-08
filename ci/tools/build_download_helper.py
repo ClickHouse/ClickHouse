@@ -3,7 +3,7 @@ import logging
 import sys
 import time
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 
 import requests
 
@@ -25,8 +25,6 @@ DOWNLOAD_RETRIES_COUNT = 5
 # the total time we keep trying through a transient outage instead of exploding
 # the per-attempt sleep.
 DOWNLOAD_RETRY_MAX_BACKOFF = 60
-# A body of a wrong size that is at most this long is quoted in the error message.
-UNEXPECTED_BODY_QUOTE_LIMIT = 1024
 
 logger = logging.getLogger(__name__)
 
@@ -124,27 +122,14 @@ def get_gh_api(
 
 
 def download_build_with_progress(
-    url: str,
-    path: Path,
-    retries: int = DOWNLOAD_RETRIES_COUNT,
-    expected_size: Optional[int] = None,
+    url: str, path: Path, retries: int = DOWNLOAD_RETRIES_COUNT
 ) -> None:
-    """
-    Downloads `url` to `path`. If the caller knows the size of the file
-    (`expected_size`), a response of any other size is a failed attempt, even when
-    it is a complete HTTP 200 response.
-    """
     logger.info("Downloading from %s to temp path %s", url, path)
     for i in range(retries):
         try:
             response = get_with_retries(url, retries=1, stream=True)
             total_length = int(response.headers.get("content-length", 0))
-            if (
-                path.is_file()
-                and total_length
-                and path.stat().st_size == total_length
-                and expected_size in (None, total_length)
-            ):
+            if path.is_file() and total_length and path.stat().st_size == total_length:
                 logger.info(
                     "The file %s already exists and have a proper size %s",
                     path,
@@ -181,15 +166,6 @@ def download_build_with_progress(
                 raise DownloadException(
                     f"Downloaded {dl} of {total_length} bytes from {url}"
                 )
-            # A complete response can still be something else than the file: GitHub
-            # sometimes answers a release asset URL with HTTP 200 and a body of a few
-            # hundred bytes, which used to be saved as the package and failed later
-            # as `dpkg-deb: error: ... is not a Debian format archive`.
-            if expected_size is not None and dl != expected_size:
-                message = f"Downloaded {dl} bytes from {url}, expected {expected_size}"
-                if dl <= UNEXPECTED_BODY_QUOTE_LIMIT:
-                    message += f"; the response body: {path.read_bytes()!r}"
-                raise DownloadException(message)
             break
         except Exception as e:
             if sys.stdout.isatty():

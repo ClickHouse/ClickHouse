@@ -592,9 +592,8 @@ AggregatedDataVariants::Type AggregatedDataVariants::chooseMethod(
 
     /// No key has been found to be nullable.
 
-    /// Single numeric key. The 512-bit numbers have no method of their own and take the generic one below.
-    if (keys_size == 1 && types_removed_nullable[0]->isValueRepresentedByNumber()
-        && types_removed_nullable[0]->getSizeOfValueInMemory() <= 32)
+    /// Single numeric key.
+    if (keys_size == 1 && types_removed_nullable[0]->isValueRepresentedByNumber())
     {
         size_t size_of_field = types_removed_nullable[0]->getSizeOfValueInMemory();
 

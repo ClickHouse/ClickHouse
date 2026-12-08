@@ -20,7 +20,7 @@ namespace
     constexpr Float64 MIN_LIFETIME_RATIO = 0.8;
 
     /// Returns `block` without the rows filtered out, `num_passed_rows` is the number of rows passing the filter.
-    Block applyFilter(const Block & block, PaddedSpan<const UInt8> filter, size_t num_passed_rows)
+    Block applyFilter(const Block & block, const PaddedPODArray<UInt8> & filter, size_t num_passed_rows)
     {
         if (num_passed_rows == block.rows())
             return block;
@@ -96,7 +96,7 @@ size_t TimeSeriesDeduplicationCache::excludeWrittenRowsFromFilter(
 }
 
 TimeSeriesDeduplicationCache::HashedRows TimeSeriesDeduplicationCache::hashRows(
-    const Block & block, size_t key_column_index, PaddedSpan<const UInt8> filter)
+    const Block & block, size_t key_column_index, const PaddedPODArray<UInt8> & filter)
 {
     size_t num_rows = block.rows();
     HashedRows hashed_rows;
@@ -166,7 +166,7 @@ size_t TimeSeriesDeduplicationCache::excludeDuplicateRowsFromFilter(
 }
 
 void TimeSeriesDeduplicationCache::trimPendingRows(
-    const HashedRows & hashed_rows, const WrittenRows & written_rows, PendingRows & pending_rows, PaddedSpan<const UInt8> filter)
+    const HashedRows & hashed_rows, const WrittenRows & written_rows, PendingRows & pending_rows, const PaddedPODArray<UInt8> & filter)
 {
     /// The map is capped by the capacity of the cache, see PendingRows.
     for (size_t i = hashed_rows.size(); (i > 0) && (pending_rows.size() > max_pending_rows); --i)

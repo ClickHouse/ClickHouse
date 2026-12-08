@@ -5,11 +5,11 @@ DROP TABLE IF EXISTS t_part_storage_type_compact;
 
 CREATE TABLE t_part_storage_type_wide (id UInt32, s String)
 ENGINE = MergeTree ORDER BY id
-SETTINGS min_bytes_for_wide_part = 0, min_bytes_for_full_part_storage = 0;
+SETTINGS min_bytes_for_wide_part = 0;
 
 CREATE TABLE t_part_storage_type_compact (id UInt32, s String)
 ENGINE = MergeTree ORDER BY id
-SETTINGS min_bytes_for_wide_part = '100G', min_bytes_for_full_part_storage = 0;
+SETTINGS min_bytes_for_wide_part = '100G';
 
 INSERT INTO t_part_storage_type_wide VALUES (1, 'a');
 INSERT INTO t_part_storage_type_compact VALUES (1, 'a');

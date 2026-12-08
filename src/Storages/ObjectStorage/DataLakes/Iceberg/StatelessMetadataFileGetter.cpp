@@ -11,7 +11,6 @@
 #include <Poco/JSON/Object.h>
 #include <Poco/JSON/Stringifier.h>
 #include <Common/Exception.h>
-#include <base/arithmeticOverflow.h>
 #include <Common/FailPoint.h>
 
 
@@ -196,8 +195,7 @@ Iceberg::ManifestFileIterator::ManifestFileEntriesHandle getManifestFileEntriesH
     ContextPtr local_context,
     LoggerPtr log,
     const ManifestFileCacheKey & cache_key,
-    Int32 table_snapshot_schema_id,
-    IcebergSchemaProcessor::LegacySchemaScopePtr legacy_schema_scope)
+    Int32 table_snapshot_schema_id)
 {
     auto cacheable_info = getManifestFile(
         object_storage,
@@ -206,21 +204,7 @@ Iceberg::ManifestFileIterator::ManifestFileEntriesHandle getManifestFileEntriesH
         log,
         cache_key.manifest_file_path);
 
-    return getManifestFileEntriesHandle(
-        cacheable_info, persistent_table_components, local_context, cache_key, table_snapshot_schema_id, std::move(legacy_schema_scope));
-}
-
-Iceberg::ManifestFileIterator::ManifestFileEntriesHandle getManifestFileEntriesHandle(
-    ObjectStoragePtr object_storage,
-    const PersistentTableComponents & persistent_table_components,
-    ContextPtr local_context,
-    LoggerPtr log,
-    const ManifestFileCacheKey & cache_key,
-    Int32 table_snapshot_schema_id)
-{
-    return getManifestFileEntriesHandle(
-        object_storage, persistent_table_components, local_context, log, cache_key, table_snapshot_schema_id,
-        persistent_table_components.schema_processor->getLegacySchemaScope());
+    return getManifestFileEntriesHandle(cacheable_info, persistent_table_components, local_context, cache_key, table_snapshot_schema_id);
 }
 
 Iceberg::ManifestFileIterator::ManifestFileEntriesHandle getManifestFileEntriesHandle(
@@ -229,19 +213,6 @@ Iceberg::ManifestFileIterator::ManifestFileEntriesHandle getManifestFileEntriesH
     ContextPtr local_context,
     const ManifestFileCacheKey & cache_key,
     Int32 table_snapshot_schema_id)
-{
-    return getManifestFileEntriesHandle(
-        manifest_file, persistent_table_components, local_context, cache_key, table_snapshot_schema_id,
-        persistent_table_components.schema_processor->getLegacySchemaScope());
-}
-
-Iceberg::ManifestFileIterator::ManifestFileEntriesHandle getManifestFileEntriesHandle(
-    const ManifestFileCacheableInfo & manifest_file,
-    const PersistentTableComponents & persistent_table_components,
-    ContextPtr local_context,
-    const ManifestFileCacheKey & cache_key,
-    Int32 table_snapshot_schema_id,
-    IcebergSchemaProcessor::LegacySchemaScopePtr legacy_schema_scope)
 {
     auto iterator = Iceberg::ManifestFileIterator::create(
         manifest_file.getDeserializer(),
@@ -251,11 +222,9 @@ Iceberg::ManifestFileIterator::ManifestFileEntriesHandle getManifestFileEntriesH
         cache_key.added_sequence_number,
         cache_key.added_snapshot_id,
         cache_key.first_row_id,
-        cache_key.partition_spec_id,
         local_context,
         nullptr,
-        table_snapshot_schema_id,
-        std::move(legacy_schema_scope));
+        table_snapshot_schema_id);
 
     while (iterator->next())
     {
@@ -366,16 +335,8 @@ ManifestFileCacheKeys getManifestList(
                 if (!manifest_list_deserializer.hasPath(count_field))
                     continue;
                 auto count = manifest_list_deserializer.getValueFromRowByName(i, count_field);
-                if (count.isNull())
-                    continue;
-                /// The counts are `int` in the specification, but the type is taken from the schema of the file,
-                /// so the values can be arbitrary `long`s and their sum can overflow.
-                if (common::addOverflow(live_files_count, std::max<Int64>(0, count.safeGet<Int64>()), live_files_count))
-                    throw Exception(
-                        ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
-                        "Manifest list entry at index {} has too large value of the field '{}'",
-                        i,
-                        count_field);
+                if (!count.isNull())
+                    live_files_count += std::max<Int64>(0, count.safeGet<Int64>());
             }
 
             std::optional<UInt64> first_row_id;

@@ -53,7 +53,7 @@ void validateArguments(
         func,
         arguments,
         {
-            {"dictionary_name", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isString), &isConstArgumentColumn, "const String"},
+            {"dictionary_name", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isString), &isColumnConst, "const String"},
             {"input_text", input_validator, nullptr, input_description},
         });
 }

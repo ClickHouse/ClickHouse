@@ -4,7 +4,7 @@
 # It's based on the assumption that we don't care of the cctools version so much
 # It is built from the plain ubuntu image and does not depend on any other image,
 # because the other images (e.g. clickhouse/fasttest) copy files from it
-FROM ubuntu:24.04 AS base
+FROM ubuntu:24.04 AS builder
 
 # See the comment in the clickhouse/fasttest Dockerfile
 ARG apt_archive="http://archive.ubuntu.com"
@@ -17,8 +17,6 @@ RUN find /etc/apt -type f \( -name '*.list' -o -name '*.sources' \) -print0 | xa
     && printf 'Acquire::ForceIPv4 "true";\nAcquire::Retries "5";\n' > /etc/apt/apt.conf.d/99-clickhouse-ci
 
 ENV DEBIAN_FRONTEND=noninteractive
-
-FROM base AS builder
 
 RUN apt-get update \
     && apt-get install --yes --no-install-recommends \
@@ -144,47 +142,9 @@ activate = 1
 
 EOF
 
-#
-# QEMU user-mode emulators for ci/jobs/scripts/qemu_smoke.py. Not from apt: Ubuntu 24.04's QEMU 8.2.2 lacks upstream commit
-# bbd5630a75e7 and crashes in its own code when the guest reads /proc/self/maps while another thread maps memory.
-#
-FROM base AS qemu
-# Not QEMU_VERSION: user-mode QEMU reads that environment variable as -version (an emulated build would only print it).
-ARG QEMU_RELEASE=11.1.3
-ARG QEMU_SHA256=5a8289c7940dc77d3873c81a6c29ba3afe1446fc9d36e77fa1658cdbecb84b22
-RUN apt-get update \
-    && apt-get install --yes --no-install-recommends \
-        build-essential \
-        ca-certificates \
-        libglib2.0-dev \
-        ninja-build \
-        pkg-config \
-        python3 \
-        python3-pip \
-        python3-setuptools \
-        python3-venv \
-        wget \
-        xz-utils \
-        zlib1g-dev \
-    && wget --waitretry 5 --retry-connrefused --retry-on-host-error --retry-on-http-error 403 --tries 10 \
-        https://download.qemu.org/qemu-$QEMU_RELEASE.tar.xz \
-    && echo "$QEMU_SHA256  qemu-$QEMU_RELEASE.tar.xz" | sha256sum --check \
-    && tar -xJf qemu-$QEMU_RELEASE.tar.xz \
-    && cd qemu-$QEMU_RELEASE \
-    && ./configure --static --disable-system --disable-tools --disable-docs --disable-download \
-        --target-list=ppc64le-linux-user,riscv64-linux-user,s390x-linux-user,loongarch64-linux-user \
-    && make -j$(nproc) \
-    && mkdir -p /opt/qemu/bin /opt/qemu/share/doc/qemu \
-    && cp COPYING COPYING.LIB LICENSE ../qemu-$QEMU_RELEASE.tar.xz /opt/qemu/share/doc/qemu/ \
-    && echo "Built from qemu-$QEMU_RELEASE.tar.xz in this directory by ci/docker/cctools/Dockerfile of https://github.com/ClickHouse/ClickHouse" > /opt/qemu/share/doc/qemu/SOURCE \
-    && for arch in ppc64le riscv64 s390x loongarch64; do \
-        install -s build/qemu-$arch /opt/qemu/bin/qemu-$arch-static && /opt/qemu/bin/qemu-$arch-static --version || exit 1; \
-    done
-
 FROM scratch
 COPY --from=builder /cctools /cctools
 COPY --from=builder /opt/gdb /opt/gdb
 COPY --from=builder /opt/openssl-fips /opt/openssl-fips
-COPY --from=qemu /opt/qemu /opt/qemu
 
 # NOTE: this file should be kept in sync with other docker images, since they use COPY from this image
