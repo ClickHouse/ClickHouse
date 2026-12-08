@@ -148,8 +148,6 @@ void fillBufferWithRandomPrintableASCIIBytes(char * __restrict data, size_t size
         data[pos + 1] = static_cast<char>(32 + ((rand2 * 95) >> 16));
         data[pos + 2] = static_cast<char>(32 + ((rand3 * 95) >> 16));
         data[pos + 3] = static_cast<char>(32 + ((rand4 * 95) >> 16));
-
-        /// NOTE gcc failed to vectorize this code (aliasing of char?)
     }
 
     if (pos < size)
@@ -172,6 +170,8 @@ T randomInteger(pcg64 & rng)
         return T({rng(), rng()});
     else if constexpr (sizeof(T) == 32)
         return T({rng(), rng(), rng(), rng()});
+    else if constexpr (sizeof(T) == 64)
+        return T({rng(), rng(), rng(), rng(), rng(), rng(), rng(), rng()});
     else
         static_assert(false, "unexpected sizeof(T)");
 }
@@ -1498,6 +1498,13 @@ ColumnPtr fillColumnWithRandomData(const DataTypePtr & type, UInt64 limit, const
             fillBufferWithRandomNumbers<UInt256>(reinterpret_cast<char *>(column->getData().data()), limit, rng, fuzzy);
             return column;
         }
+        case TypeIndex::UInt512:
+        {
+            auto column = ColumnUInt512::create();
+            column->getData().resize(limit);
+            fillBufferWithRandomNumbers<UInt512>(reinterpret_cast<char *>(column->getData().data()), limit, rng, fuzzy);
+            return column;
+        }
         case TypeIndex::UUID:
         {
             auto column = ColumnUUID::create();
@@ -1546,6 +1553,13 @@ ColumnPtr fillColumnWithRandomData(const DataTypePtr & type, UInt64 limit, const
             auto column = ColumnInt256::create();
             column->getData().resize(limit);
             fillBufferWithRandomNumbers<UInt256>(reinterpret_cast<char *>(column->getData().data()), limit, rng, fuzzy);
+            return column;
+        }
+        case TypeIndex::Int512:
+        {
+            auto column = ColumnInt512::create();
+            column->getData().resize(limit);
+            fillBufferWithRandomNumbers<UInt512>(reinterpret_cast<char *>(column->getData().data()), limit, rng, fuzzy);
             return column;
         }
         case TypeIndex::Float32:
@@ -1609,6 +1623,18 @@ ColumnPtr fillColumnWithRandomData(const DataTypePtr & type, UInt64 limit, const
             /// Generate numbers from range [-10^P + 1, 10^P - 1]
             Int256 range = common::exp10_i256(decimal_type.getPrecision());
             fillRandomDecimals<Int256>(reinterpret_cast<char *>(data.data()), limit, range, rng, fuzzy);
+            return column;
+        }
+        case TypeIndex::Decimal512:
+        {
+            const auto & decimal_type = assert_cast<const DataTypeDecimal<Decimal512> &>(*type);
+            auto column = type->createColumn();
+            auto & column_concrete = typeid_cast<ColumnDecimal<Decimal512> &>(*column);
+            auto & data = column_concrete.getData();
+            data.resize(limit);
+            /// Generate numbers from range [-10^P + 1, 10^P - 1]
+            Int512 range = common::exp10_i512(decimal_type.getPrecision());
+            fillRandomDecimals<Int512>(reinterpret_cast<char *>(data.data()), limit, range, rng, fuzzy);
             return column;
         }
         case TypeIndex::FixedString:
@@ -1886,6 +1912,9 @@ public:
     }
 
     String getName() const override { return "GenerateRandom"; }
+
+    /// Every call generates a block: only a consumer that stops reading ends the source.
+    bool isUnboundedSource() const override { return true; }
 
 protected:
     Chunk generate() override
