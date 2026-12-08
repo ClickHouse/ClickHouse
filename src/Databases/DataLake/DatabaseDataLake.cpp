@@ -1040,9 +1040,9 @@ DatabaseDataLake::TableEngineArgs DatabaseDataLake::buildTableEngineArgs(
     {
         if (result.storage_type == DatabaseDataLakeStorageType::S3)
         {
-            const auto credentials = DataLake::getS3CredentialsFromNamedCollection(storage_credentials_collection);
-            credentials->addCredentialsToEngineArgs(result.args);
-            result.credentials_fingerprint = getCredentialsFingerprint(*credentials);
+            const auto collection_credentials = DataLake::getS3CredentialsFromNamedCollection(storage_credentials_collection);
+            collection_credentials->addCredentialsToEngineArgs(result.args);
+            result.credentials_fingerprint = getCredentialsFingerprint(*collection_credentials);
             /// As with the static credentials of the database settings, they are authoritative:
             /// the credentials vended by the catalog must not replace them.
             result.static_credentials_applied = true;
