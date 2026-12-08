@@ -29,10 +29,10 @@ String sendTaskBatch(const String & endpoint_uri, const String & unique_query_id
     const String & unique_temp_file_path, const TaskCollectors & collectors, const ContextPtr & context);
 
 /// `for_cleanup` uses short HTTP timeouts and no retries so best-effort cleanup cannot block for the
-/// normal multi-minute request budget when a worker is slow or unreachable. With a `token` the poll renews the query, and the
-/// status is `Query lost` when the worker no longer knows it.
+/// normal multi-minute request budget when a worker is slow or unreachable. The poll renews the query open under `token`, and
+/// the status is `Query lost` when the worker no longer knows it.
 DistributedQueryTaskStatus getTaskStatus(const String & endpoint_uri, const String & task_id, UInt32 wait_for_ms, const ContextPtr & context,
-    bool for_cleanup = false, const String & unique_query_id = {}, const String & token = {});
+    bool for_cleanup, const String & unique_query_id, const String & token);
 
 /// Extends the lease of the query open under `token`; false when the worker no longer knows it.
 bool renewQuery(const String & endpoint_uri, const String & unique_query_id, const String & token, const ContextPtr & context);

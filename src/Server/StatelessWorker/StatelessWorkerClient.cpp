@@ -237,11 +237,8 @@ DistributedQueryTaskStatus getTaskStatus(const String & endpoint_uri, const Stri
     uri.addQueryParameter("compress",    "false");
     uri.addQueryParameter("task_id",     task_id);
     uri.addQueryParameter("wait_for_ms", std::to_string(wait_for_ms));
-    if (!token.empty())
-    {
-        uri.addQueryParameter("query_id", unique_query_id);
-        uri.addQueryParameter("token",    token);
-    }
+    uri.addQueryParameter("query_id",    unique_query_id);
+    uri.addQueryParameter("token",       token);
 
     auto builder = BuilderRWBufferFromHTTP(uri);
     builder.withConnectionGroup(HTTPConnectionGroupType::HTTP)

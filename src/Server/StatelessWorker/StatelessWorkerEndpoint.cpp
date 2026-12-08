@@ -403,8 +403,8 @@ void StatelessWorkerEndpoint::processQuery(const HTMLForm & params, ReadBufferPt
         body->eof();
         body.reset();
 
-        /// A poll that names its query renews it, and learns when the worker lost it.
-        if (params.has("token") && !task_runner->renewQuery(params.get("query_id"), params.get("token")))
+        /// The poll renews its query, and learns when the worker lost it.
+        if (!task_runner->renewQuery(params.get("query_id"), params.get("token")))
         {
             DistributedQueryTaskStatus task_status;
             task_status.status = "Query lost";
