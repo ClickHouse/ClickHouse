@@ -77,9 +77,12 @@ TEST(AWSProfileConfig, CredentialsFile)
     const auto * default_profile = config.tryGetProfile("default");
     ASSERT_NE(default_profile, nullptr);
     EXPECT_EQ(default_profile->getValue("aws_access_key_id"), "AKIDDEFAULT");
-    EXPECT_EQ(default_profile->getValue("aws_secret_access_key"), "secret/default+key");
-    EXPECT_EQ(default_profile->getValue("aws_session_token"), "");
-    EXPECT_EQ(default_profile->values.size(), 2u);
+    EXPECT_EQ(default_profile->getSecret("aws_secret_access_key"), "secret/default+key");
+    EXPECT_EQ(default_profile->getSecret("aws_session_token"), "");
+    /// The secrets are kept only in memory that is excluded from core dumps.
+    EXPECT_EQ(default_profile->getValue("aws_secret_access_key"), "");
+    EXPECT_EQ(default_profile->values.size(), 1u);
+    EXPECT_EQ(default_profile->secrets.size(), 1u);
 
     auto default_credentials = default_profile->getCredentials();
     EXPECT_EQ(default_credentials.access_key_id, "AKIDDEFAULT");

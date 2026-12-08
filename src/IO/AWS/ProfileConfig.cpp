@@ -2,15 +2,16 @@
 
 #if USE_AWS_S3
 
+#include <Common/NoDumpAllocator.h>
 #include <Common/StringUtils.h>
 #include <IO/ReadBufferFromFile.h>
-#include <IO/ReadHelpers.h>
 
 #include <algorithm>
 #include <array>
 #include <cstdlib>
 #include <filesystem>
 #include <mutex>
+#include <vector>
 
 #include <pwd.h>
 #include <unistd.h>
@@ -23,6 +24,12 @@ namespace
 {
 
 const String empty_string;
+
+/// The settings that are secrets: they are kept in `Profile::secrets`.
+bool isSecretSetting(std::string_view name)
+{
+    return name == "aws_secret_access_key" || name == "aws_session_token";
+}
 
 std::string_view trimView(std::string_view s)
 {
@@ -89,9 +96,15 @@ const String & Profile::getValue(std::string_view name) const
     return it == values.end() ? empty_string : it->second;
 }
 
+std::string_view Profile::getSecret(std::string_view name) const
+{
+    auto it = secrets.find(name);
+    return it == secrets.end() ? std::string_view{} : std::string_view(it->second);
+}
+
 Credentials Profile::getCredentials() const
 {
-    return Credentials(getValue("aws_access_key_id"), getValue("aws_secret_access_key"), getValue("aws_session_token"));
+    return Credentials(getValue("aws_access_key_id"), getSecret("aws_secret_access_key"), getSecret("aws_session_token"));
 }
 
 const Profile * ProfileConfig::tryGetProfile(std::string_view name) const
@@ -198,7 +211,12 @@ ProfileConfig ProfileConfig::parse(std::string_view content, bool is_config_file
             parent_name = String(name);
 
         if (current && !name.empty())
-            current->values[String(name)] = String(value);
+        {
+            if (isSecretSetting(name))
+                current->secrets[String(name)] = SecretString(value);
+            else
+                current->values[String(name)] = String(value);
+        }
     }
 
     return res;
@@ -209,10 +227,17 @@ ProfileConfig ProfileConfig::load(const String & path, bool is_config_file)
     if (path.empty() || ::access(path.c_str(), R_OK) != 0)
         return {};
 
-    String content;
-    ReadBufferFromFile in(path);
-    readStringUntilEOF(content, in);
-    return parse(content, is_config_file);
+    /// The files have secrets, so neither the buffer of reading nor the content goes into a core dump.
+    using NoDumpBytes = std::vector<char, NoDumpAllocator<char>>;
+    NoDumpBytes buffer(64 * 1024);
+    NoDumpBytes content;
+    ReadBufferFromFile in(path, buffer.size(), /* flags */ -1, buffer.data());
+    while (!in.eof())
+    {
+        content.insert(content.end(), in.position(), in.buffer().end());
+        in.position() = in.buffer().end();
+    }
+    return parse(std::string_view(content.data(), content.size()), is_config_file);
 }
 
 String getEnvironmentVariable(const char * name)
@@ -289,8 +314,12 @@ Profile loadProfile(const String & name)
         res = *profile;
 
     if (const auto * profile = files->credentials.tryGetProfile(name))
+    {
         for (const auto & [key, value] : profile->values)
             res.values[key] = value;
+        for (const auto & [key, value] : profile->secrets)
+            res.secrets[key] = value;
+    }
 
     return res;
 }

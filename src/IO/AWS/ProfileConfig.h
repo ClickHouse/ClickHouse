@@ -5,6 +5,7 @@
 #if USE_AWS_S3
 
 #include <Common/MapWithMemoryTracking.h>
+#include <Common/SecretString.h>
 #include <IO/AWS/Credentials.h>
 
 #include <map>
@@ -19,9 +20,15 @@ namespace DB::AWS
 struct Profile
 {
     MapWithMemoryTracking<String, String, std::less<>> values;
+    /// `aws_secret_access_key` and `aws_session_token` are kept apart from the other settings,
+    /// in memory that is excluded from core dumps. They are not in `values`.
+    MapWithMemoryTracking<String, SecretString, std::less<>> secrets;
 
-    /// An empty string if there is no such setting.
+    /// An empty string if there is no such setting. Always an empty string for a secret, see `getSecret`.
     [[nodiscard]] const String & getValue(std::string_view name) const;
+
+    /// The value of `aws_secret_access_key` or `aws_session_token`; an empty string if there is no such setting.
+    [[nodiscard]] std::string_view getSecret(std::string_view name) const;
 
     /// The credentials of the profile: `aws_access_key_id`, `aws_secret_access_key` and `aws_session_token`.
     [[nodiscard]] Credentials getCredentials() const;
@@ -72,6 +79,7 @@ String getProfileName();
 
 /// The configuration file and the credentials file are read when they are first needed and kept:
 /// the settings of a profile are asked for whenever a client is created, and that must not read files.
+/// Neither the content of a file nor its secrets are kept in memory that goes into a core dump.
 struct ProfileFiles
 {
     ProfileConfig config;
