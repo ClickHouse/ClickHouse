@@ -12,21 +12,23 @@ SET join_algorithm = 'hash', join_use_nulls = 0;
 SET enable_packed_string_keys_in_hash_join = 1, min_rows_for_packed_string_keys_in_hash_join = 0;
 SET enable_parallel_replicas = 0;
 SET max_threads = 4;
+-- Small blocks, and granules no larger than them, let the join decide after a few probe rows, so most rows are left to filter.
+SET max_block_size = 8192;
 
 DROP TABLE IF EXISTS lazy_long_probe;
 DROP TABLE IF EXISTS lazy_long_build;
 
-CREATE TABLE lazy_long_probe (m UInt64, s String, lcs LowCardinality(String)) ENGINE = MergeTree ORDER BY tuple();
+CREATE TABLE lazy_long_probe (m UInt64, s String, lcs LowCardinality(String)) ENGINE = MergeTree ORDER BY tuple() SETTINGS index_granularity = 8192;
 
 INSERT INTO lazy_long_probe
 SELECT m, s, s
-FROM (SELECT (number * 7919) % 1000000 AS m, concat(toString(m * 1013), repeat('x', [0, 8, 16, 40][m % 4 + 1])) AS s FROM numbers(1000000));
+FROM (SELECT (number * 7919) % 200000 AS m, concat(toString(m * 1013), repeat('x', [0, 8, 16, 40][m % 4 + 1])) AS s FROM numbers(200000));
 
 CREATE TABLE lazy_long_build (m UInt64, s String, lcs LowCardinality(String), v UInt64) ENGINE = MergeTree ORDER BY tuple();
 
 INSERT INTO lazy_long_build
 SELECT m, s, s, number
-FROM (SELECT 990000 + number AS m, concat(toString(m * 1013), repeat('x', [0, 8, 16, 40][m % 4 + 1])) AS s, number FROM numbers(20000));
+FROM (SELECT 198000 + number AS m, concat(toString(m * 1013), repeat('x', [0, 8, 16, 40][m % 4 + 1])) AS s, number FROM numbers(20000));
 
 SELECT 'INNER s', 0, count(), sum(cityHash64(p.m, b.v)) FROM lazy_long_probe AS p INNER JOIN lazy_long_build AS b ON p.s = b.s SETTINGS join_runtime_bloom_filter_lazy = 0, log_comment = 'lazy_long_inner_s_0';
 SELECT 'INNER s', 1, count(), sum(cityHash64(p.m, b.v)) FROM lazy_long_probe AS p INNER JOIN lazy_long_build AS b ON p.s = b.s SETTINGS join_runtime_bloom_filter_lazy = 1, log_comment = 'lazy_long_inner_s_1';

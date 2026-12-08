@@ -12,6 +12,8 @@ SET query_plan_optimize_join_order_limit = 10;
 SET join_algorithm = 'hash', join_use_nulls = 0;
 SET enable_parallel_replicas = 0;
 SET max_threads = 4;
+-- Small blocks, and granules no larger than them, let the join decide after a few probe rows, so most rows are left to filter.
+SET max_block_size = 8192;
 
 DROP TABLE IF EXISTS lazy_bloom_probe;
 DROP TABLE IF EXISTS lazy_bloom_build;
@@ -22,13 +24,13 @@ CREATE TABLE lazy_bloom_probe
     m UInt64, k UInt64, k32 UInt32, f Float64, s String, fs FixedString(16), fs3 FixedString(3), fs40 FixedString(40),
     lcs LowCardinality(String), nk Nullable(UInt64)
 )
-ENGINE = MergeTree ORDER BY tuple();
+ENGINE = MergeTree ORDER BY tuple() SETTINGS index_granularity = 8192;
 
 INSERT INTO lazy_bloom_probe
 SELECT m, k, toUInt32(k), toFloat64(k), toString(k), toFixedString(toString(k), 16),
     toFixedString(substring(reinterpretAsString(k), 1, 3), 3), toFixedString(toString(k), 40), toString(k),
     if(m % 10 = 0, NULL, k)
-FROM (SELECT (number * 7919) % 1000000 AS m, m * 1013 AS k FROM numbers(1000000));
+FROM (SELECT (number * 7919) % 200000 AS m, m * 1013 AS k FROM numbers(200000));
 
 CREATE TABLE lazy_bloom_build
 (
@@ -41,7 +43,7 @@ INSERT INTO lazy_bloom_build
 SELECT m, k, toUInt32(k), toFloat64(k), toString(k), toFixedString(toString(k), 16),
     toFixedString(substring(reinterpretAsString(k), 1, 3), 3), toFixedString(toString(k), 40), toString(k),
     if(m % 10 = 0, NULL, k), number
-FROM (SELECT 990000 + number AS m, m * 1013 AS k, number FROM numbers(20000));
+FROM (SELECT 198000 + number AS m, m * 1013 AS k, number FROM numbers(20000));
 
 -- The build key `-0.` must match the probe key `0.`. The defaults for `k`, `k32` and `fs3` also match the row with `m = 0`.
 INSERT INTO lazy_bloom_build (m, f, v) VALUES (2000000, -0., 20000);
@@ -86,12 +88,12 @@ SELECT 'all match', 0, count(), sum(cityHash64(p.m, b.m)) FROM lazy_bloom_probe 
 SELECT 'all match', 1, count(), sum(cityHash64(p.m, b.m)) FROM lazy_bloom_probe AS p INNER JOIN lazy_bloom_probe AS b ON p.k = b.k SETTINGS join_runtime_bloom_filter_lazy = 1, log_comment = 'lazy_bloom_all_match_1';
 
 SELECT '-- dense keys: a direct-addressed table, with and without the filter from the fixed hash table';
-SELECT 'dense m fixed 0', 0, count(), sum(cityHash64(p.m, d.v)) FROM lazy_bloom_probe AS p INNER JOIN (SELECT 990000 + number AS key, number AS v FROM numbers(20000)) AS d ON p.m = d.key SETTINGS join_runtime_filter_from_fixed_hash_table = 0, join_runtime_bloom_filter_lazy = 0, log_comment = 'lazy_bloom_dense_fixed_0_0';
-SELECT 'dense m fixed 0', 1, count(), sum(cityHash64(p.m, d.v)) FROM lazy_bloom_probe AS p INNER JOIN (SELECT 990000 + number AS key, number AS v FROM numbers(20000)) AS d ON p.m = d.key SETTINGS join_runtime_filter_from_fixed_hash_table = 0, join_runtime_bloom_filter_lazy = 1, log_comment = 'lazy_bloom_dense_fixed_0_1';
-SELECT 'dense m fixed 0, keys only', 0, count(), sum(cityHash64(p.m)) FROM lazy_bloom_probe AS p LEFT SEMI JOIN (SELECT 990000 + number AS key FROM numbers(20000)) AS d ON p.m = d.key SETTINGS join_runtime_filter_from_fixed_hash_table = 0, join_runtime_bloom_filter_lazy = 0, log_comment = 'lazy_bloom_dense_fixed_0_0';
-SELECT 'dense m fixed 0, keys only', 1, count(), sum(cityHash64(p.m)) FROM lazy_bloom_probe AS p LEFT SEMI JOIN (SELECT 990000 + number AS key FROM numbers(20000)) AS d ON p.m = d.key SETTINGS join_runtime_filter_from_fixed_hash_table = 0, join_runtime_bloom_filter_lazy = 1, log_comment = 'lazy_bloom_dense_fixed_0_1';
-SELECT 'dense m fixed 1', 0, count(), sum(cityHash64(p.m, d.v)) FROM lazy_bloom_probe AS p INNER JOIN (SELECT 990000 + number AS key, number AS v FROM numbers(20000)) AS d ON p.m = d.key SETTINGS join_runtime_filter_from_fixed_hash_table = 1, join_runtime_bloom_filter_lazy = 0, log_comment = 'lazy_bloom_dense_fixed_1_0';
-SELECT 'dense m fixed 1', 1, count(), sum(cityHash64(p.m, d.v)) FROM lazy_bloom_probe AS p INNER JOIN (SELECT 990000 + number AS key, number AS v FROM numbers(20000)) AS d ON p.m = d.key SETTINGS join_runtime_filter_from_fixed_hash_table = 1, join_runtime_bloom_filter_lazy = 1, log_comment = 'lazy_bloom_dense_fixed_1_1';
+SELECT 'dense m fixed 0', 0, count(), sum(cityHash64(p.m, d.v)) FROM lazy_bloom_probe AS p INNER JOIN (SELECT 198000 + number AS key, number AS v FROM numbers(20000)) AS d ON p.m = d.key SETTINGS join_runtime_filter_from_fixed_hash_table = 0, join_runtime_bloom_filter_lazy = 0, log_comment = 'lazy_bloom_dense_fixed_0_0';
+SELECT 'dense m fixed 0', 1, count(), sum(cityHash64(p.m, d.v)) FROM lazy_bloom_probe AS p INNER JOIN (SELECT 198000 + number AS key, number AS v FROM numbers(20000)) AS d ON p.m = d.key SETTINGS join_runtime_filter_from_fixed_hash_table = 0, join_runtime_bloom_filter_lazy = 1, log_comment = 'lazy_bloom_dense_fixed_0_1';
+SELECT 'dense m fixed 0, keys only', 0, count(), sum(cityHash64(p.m)) FROM lazy_bloom_probe AS p LEFT SEMI JOIN (SELECT 198000 + number AS key FROM numbers(20000)) AS d ON p.m = d.key SETTINGS join_runtime_filter_from_fixed_hash_table = 0, join_runtime_bloom_filter_lazy = 0, log_comment = 'lazy_bloom_dense_fixed_0_0';
+SELECT 'dense m fixed 0, keys only', 1, count(), sum(cityHash64(p.m)) FROM lazy_bloom_probe AS p LEFT SEMI JOIN (SELECT 198000 + number AS key FROM numbers(20000)) AS d ON p.m = d.key SETTINGS join_runtime_filter_from_fixed_hash_table = 0, join_runtime_bloom_filter_lazy = 1, log_comment = 'lazy_bloom_dense_fixed_0_1';
+SELECT 'dense m fixed 1', 0, count(), sum(cityHash64(p.m, d.v)) FROM lazy_bloom_probe AS p INNER JOIN (SELECT 198000 + number AS key, number AS v FROM numbers(20000)) AS d ON p.m = d.key SETTINGS join_runtime_filter_from_fixed_hash_table = 1, join_runtime_bloom_filter_lazy = 0, log_comment = 'lazy_bloom_dense_fixed_1_0';
+SELECT 'dense m fixed 1', 1, count(), sum(cityHash64(p.m, d.v)) FROM lazy_bloom_probe AS p INNER JOIN (SELECT 198000 + number AS key, number AS v FROM numbers(20000)) AS d ON p.m = d.key SETTINGS join_runtime_filter_from_fixed_hash_table = 1, join_runtime_bloom_filter_lazy = 1, log_comment = 'lazy_bloom_dense_fixed_1_1';
 
 SELECT '-- statistics that size the filter below the fill limit keep the filter of the build streams';
 SET join_runtime_filter_size_from_hash_table_stats = 1, collect_hash_table_stats_during_joins = 1;

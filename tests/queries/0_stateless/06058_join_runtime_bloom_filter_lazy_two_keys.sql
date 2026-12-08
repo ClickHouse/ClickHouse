@@ -11,6 +11,8 @@ SET query_plan_optimize_join_order_limit = 10;
 SET join_algorithm = 'hash', join_use_nulls = 0;
 SET enable_parallel_replicas = 0;
 SET max_threads = 4;
+-- Small blocks, and granules no larger than them, let the join decide after a few probe rows, so most rows are left to filter.
+SET max_block_size = 8192;
 
 DROP TABLE IF EXISTS lazy_bloom2_probe;
 DROP TABLE IF EXISTS lazy_bloom2_build;
@@ -20,12 +22,12 @@ CREATE TABLE lazy_bloom2_probe
     m UInt64, k UInt64, k2 UInt64, k32 UInt32, fs3 FixedString(3), fs16 FixedString(16), s String,
     lcs LowCardinality(String), nk Nullable(UInt64)
 )
-ENGINE = MergeTree ORDER BY tuple();
+ENGINE = MergeTree ORDER BY tuple() SETTINGS index_granularity = 8192;
 
 INSERT INTO lazy_bloom2_probe
 SELECT m, k, k * 7 + 3, toUInt32(k), toFixedString(substring(reinterpretAsString(k), 1, 3), 3), toFixedString(toString(k), 16),
     toString(k), toString(k), if(m % 10 = 0, NULL, k)
-FROM (SELECT (number * 7919) % 1000000 AS m, m * 1013 AS k FROM numbers(1000000));
+FROM (SELECT (number * 7919) % 200000 AS m, m * 1013 AS k FROM numbers(200000));
 
 CREATE TABLE lazy_bloom2_build
 (
@@ -37,7 +39,7 @@ ENGINE = MergeTree ORDER BY tuple();
 INSERT INTO lazy_bloom2_build
 SELECT m, k, k * 7 + 3, toUInt32(k), toFixedString(substring(reinterpretAsString(k), 1, 3), 3), toFixedString(toString(k), 16),
     toString(k), toString(k), if(m % 10 = 0, NULL, k), number
-FROM (SELECT 990000 + number AS m, m * 1013 AS k, number FROM numbers(20000));
+FROM (SELECT 198000 + number AS m, m * 1013 AS k, number FROM numbers(20000));
 
 -- Each value occurs on the probe side, but the pair never matches.
 INSERT INTO lazy_bloom2_build (m, k, k2, v)

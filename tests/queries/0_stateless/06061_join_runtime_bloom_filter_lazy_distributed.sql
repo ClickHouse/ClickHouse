@@ -23,7 +23,7 @@ ENGINE = MergeTree ORDER BY tuple();
 
 INSERT INTO lazy_dist_probe
 SELECT m, k, k * 7 + 3, toUInt32(k), toFixedString(toString(k), 16), toString(k), toString(k), if(m % 10 = 0, NULL, k)
-FROM (SELECT (number * 7919) % 1000000 AS m, m * 1013 AS k FROM numbers(1000000));
+FROM (SELECT (number * 7919) % 200000 AS m, m * 1013 AS k FROM numbers(200000));
 
 CREATE TABLE lazy_dist_build
 (
@@ -34,7 +34,7 @@ ENGINE = MergeTree ORDER BY tuple();
 
 INSERT INTO lazy_dist_build
 SELECT m, k, k * 7 + 3, toUInt32(k), toFixedString(toString(k), 16), toString(k), toString(k), if(m % 10 = 0, NULL, k), number
-FROM (SELECT 990000 + number AS m, m * 1013 AS k, number FROM numbers(20000));
+FROM (SELECT 198000 + number AS m, m * 1013 AS k, number FROM numbers(20000));
 
 
 SELECT '-- shuffle join';
