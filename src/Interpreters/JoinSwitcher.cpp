@@ -23,6 +23,8 @@ JoinSwitcher::JoinSwitcher(
         table_join, right_sample_block_, HashJoinBuildLayout::oneBucket(1), any_take_last_row_, stats_collecting_params_);
     /// Until the build phase ends this join may have to hand its right blocks to `MergeJoin`.
     assert_cast<HashJoin *>(join.get())->keepRightBlocksForAnotherAlgorithm();
+    /// `addBlockToJoin` checks the limits against `getNextRoundBytes`.
+    assert_cast<HashJoin *>(join.get())->keepPlannedTableSize();
 
     if (!limits.hasLimits())
         limits.max_bytes = table_join->defaultMaxBytes();

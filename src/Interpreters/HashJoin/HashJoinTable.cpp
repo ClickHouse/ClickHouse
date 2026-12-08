@@ -233,6 +233,15 @@ size_t HashJoinTable::roundBuckets() const
 
 size_t HashJoinTable::grownBucketCells(size_t keys) const
 {
+    if (roundBuckets() == 1)
+    {
+        HashJoin::JoinHashTableGrowerSingleLevel grower;
+        grower.set(BuildSlots::min_keys_per_bucket);
+        while (grower.overflow(keys))
+            grower.increaseSize();
+        return grower.bufSize();
+    }
+
     HashJoin::JoinTwoLevelHashTableGrower grower;
     /// The Robin Hood mode on memory pressure is for the plans that do not fit, see `HashJoin::smallerPlan`.
     grower.setRobinHoodMode(robin_hood_buckets == RobinHoodMode::Always ? RobinHoodMode::Always : RobinHoodMode::Never, nullptr);

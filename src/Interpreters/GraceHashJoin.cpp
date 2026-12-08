@@ -1086,6 +1086,8 @@ GraceHashJoin::InMemoryJoinPtr GraceHashJoin::makeInMemoryJoin(const String & bu
     /// A bucket that outgrows memory is rebucketed, which reads its right blocks back out - and that
     /// can happen at any point, so these blocks are never dropped.
     join->keepRightBlocksForAnotherAlgorithm();
+    /// The splits and the memory stats count the tables of a bucket by `getNextRoundBytes`.
+    join->keepPlannedTableSize();
     if (spill_budget)
         join->setSpillBudget(spill_budget, /*limit_stops_each_stream=*/false);
     return join;

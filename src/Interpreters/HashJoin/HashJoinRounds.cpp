@@ -364,15 +364,16 @@ std::optional<HashJoin::RoundPlan> HashJoin::sparserPlan(size_t keys, const Roun
 {
     const HashJoinTable & table = *data->tables.front();
     const size_t buckets = table.roundBuckets();
-    /// A map of one bucket gets slower lookups once it leaves the L2 cache, whatever its fill.
-    if (buckets <= 1 || !plan.bucket_cells || plan.robin_hood)
+    if (!plan.bucket_cells || plan.robin_hood)
         return {};
     /// `shouldUseJoinPrefetch` treats a table up to this size as cache resident. The lookups in such a table do not wait for
-    /// memory, so the longer probe chains of a higher fill make them slower. The lookups in a larger table wait for memory,
-    /// and there the smaller tables of `plan` are faster.
-    if (JoinSpillBudget::mul(JoinSpillBudget::mul(plan.bucket_cells, buckets), table.cellSize()) > getMinBytesForPrefetchInJoin())
+    /// memory, so the longer probe chains of a higher fill make them slower. The lookups in a larger two-level map wait for
+    /// memory, and there the smaller tables of `plan` are faster. A one-bucket map takes the sparser table at any size: its
+    /// lookups are faster in it out of the cache too, as in a `StorageJoin` table of a million keys.
+    if (buckets > 1
+        && JoinSpillBudget::mul(JoinSpillBudget::mul(plan.bucket_cells, buckets), table.cellSize()) > getMinBytesForPrefetchInJoin())
         return {};
-    /// `JoinTwoLevelHashTableGrower` sizes each bucket by its own keys, so a typical bucket has the share of the keys.
+    /// Each bucket grows by its own keys, so a typical bucket has the share of the keys.
     const size_t cells = table.grownBucketCells((keys + buckets - 1) / buckets);
     if (cells <= plan.bucket_cells)
         return {};
@@ -1259,9 +1260,12 @@ std::shared_ptr<HashJoin::Round> HashJoin::openRound(bool last, SpillCheck spill
     };
     RoundPlan plan = with_old_buffers(planRound(keys));
     const bool checks_budget = spill_check == SpillCheck::Refuse && !state.unlimited;
-    /// The last round takes the sparser tables if they fit, and a smaller plan only if `plan` does not.
+    /// The last round takes the sparser tables if they fit, and a smaller plan only if `plan` does not. Without a budget, a
+    /// one-bucket map takes them in every round. A one-bucket map of `keepPlannedTableSize` never takes them.
     std::optional<RoundPlan> sparser;
-    if (last && checks_budget && !round->checks_limits)
+    const bool takes_sparser
+        = buckets == 1 ? !keeps_planned_table_size && ((last && checks_budget) || state.unlimited) : last && checks_budget;
+    if (!round->checks_limits && takes_sparser)
         if (const auto candidate = sparserPlan(keys, plan))
             sparser = with_old_buffers(*candidate);
     if (auto query_context = CurrentThread::tryGetQueryContext())
@@ -1317,11 +1321,18 @@ std::shared_ptr<HashJoin::Round> HashJoin::openRound(bool last, SpillCheck spill
     }
     else
     {
-        /// Without a limit the round takes the smaller tables, if there are any, when its tables do not fit in the memory limits.
-        /// The inserts may still fail at the memory limit.
-        if (state.unlimited && plan.bytes() > getQueryHardRoom())
-            if (const auto smaller = smallerPlan(keys, plan))
-                plan = with_old_buffers(*smaller);
+        /// Without a budget the round takes the sparser tables if the memory limits have room for them twice, as with a budget.
+        /// Otherwise it takes the smaller tables, if there are any, when its tables do not fit. The inserts may still fail at
+        /// the memory limit.
+        if (state.unlimited)
+        {
+            const size_t room = getQueryHardRoom();
+            if (sparser && JoinSpillBudget::add(sparser->bytes(), sparser->bytes()) <= room)
+                plan = *sparser;
+            else if (plan.bytes() > room)
+                if (const auto smaller = smallerPlan(keys, plan))
+                    plan = with_old_buffers(*smaller);
+        }
         /// An unchecked round cannot be refused, but it still reserves its tables in the workload when there is room, so that
         /// another query does not count on the same memory.
         if (!state.unlimited)

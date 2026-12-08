@@ -1125,7 +1125,7 @@ private:
     /// higher in the Robin Hood mode, which the plan takes only if the keys need it and the table allows it on memory pressure.
     std::optional<RoundPlan> smallerPlan(size_t keys, const RoundPlan & plan) const;
     /// The plan with the bucket size that a bucket with the share of the keys grows to, see `HashJoinTable::grownBucketCells`,
-    /// if that size is larger and the tables of `plan` fit in the L2 cache.
+    /// if that size is larger and, for a two-level map, the tables of `plan` fit in the L2 cache.
     std::optional<RoundPlan> sparserPlan(size_t keys, const RoundPlan & plan) const;
 
     void updatePeakBuildBytes(size_t bytes)
@@ -1181,6 +1181,10 @@ public:
     /// `join_algorithm` says nothing about what was instantiated.
     void keepRightBlocksForAnotherAlgorithm() { right_blocks_may_be_taken = true; }
 
+    /// Called by an algorithm that checks this join against `getNextRoundBytes`, before it feeds it anything. A one-bucket map
+    /// then keeps the planned tables that this estimate counts, instead of taking the larger size it would grow to.
+    void keepPlannedTableSize() { keeps_planned_table_size = true; }
+
     /// Called once that algorithm can no longer take them - it has settled on this join. A join that
     /// stores only the keys reads nothing from them, so they can go.
     void dropRightBlocksKeptForAnotherAlgorithm();
@@ -1198,6 +1202,8 @@ private:
     /// Whether a wrapping algorithm said it may take the right blocks. See
     /// `keepRightBlocksForAnotherAlgorithm`.
     bool right_blocks_may_be_taken = false;
+    /// See `keepPlannedTableSize`.
+    bool keeps_planned_table_size = false;
     bool canRemoveColumnsFromLeftBlock() const;
 
     /// Closes the last round, drops the waiting blocks and releases what the maps hold in `spill_budget`. The maps stay.
