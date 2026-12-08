@@ -421,7 +421,9 @@ GroupCoordinator::SyncResult GroupCoordinator::syncGroup(
         cv.notify_all();
     }
 
-    const auto deadline = now + std::chrono::milliseconds(it->second.session_timeout_ms);
+    /// As in Kafka, the leader has the rebalance timeout to send the assignments, which can be much longer than the session
+    /// timeout. The members that are not waiting here are still expired after the session timeout, which ends the wait.
+    const auto deadline = now + std::chrono::milliseconds(std::max(it->second.session_timeout_ms, it->second.rebalance_timeout_ms));
     it->second.awaiting = Member::Awaiting::Sync;
 
     while (group.state == State::CompletingRebalance && group.generation == generation_id)
