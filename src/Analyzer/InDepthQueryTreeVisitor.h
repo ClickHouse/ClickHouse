@@ -1,9 +1,12 @@
 #pragma once
 
+#include <optional>
+
 #include <base/scope_guard.h>
 
 #include <Common/Exception.h>
 
+#include <Analyzer/Passes/OptimizeKeyExpressionsUtils.h>
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/TableFunctionNode.h>
 #include <Analyzer/UnionNode.h>
@@ -134,11 +137,29 @@ public:
         return subquery_depth;
     }
 
+    /// Returns true if `node` reads a `GROUP BY` key of its query from the aggregation result: it is computed after
+    /// aggregation and has the key as an argument, see `collectFunctionsWithGroupByKeyArguments`.
+    /// A rewrite that replaces a function with an expression of the arguments of its argument must skip such a node.
+    bool readsGroupByKey(const QueryTreeNodePtr & node)
+    {
+        if (query_scopes.empty())
+            return false;
+
+        auto & [query_node, functions_with_group_by_key_arguments] = query_scopes.back();
+        if (!functions_with_group_by_key_arguments)
+            functions_with_group_by_key_arguments = collectFunctionsWithGroupByKeyArguments(query_node->template as<QueryNode &>());
+        return functions_with_group_by_key_arguments->contains(node);
+    }
+
     void visit(VisitQueryTreeNodeType & query_tree_node)
     {
         /// Only a query or a union node changes the context and the subquery depth.
         if (auto * query_node = query_tree_node->template as<QueryNode>())
+        {
+            query_scopes.push_back({query_tree_node, {}});
+            SCOPE_EXIT(query_scopes.pop_back());
             visitSubqueryNode(query_tree_node, query_node->getContext());
+        }
         else if (auto * union_node = query_tree_node->template as<UnionNode>())
             visitSubqueryNode(query_tree_node, union_node->getContext());
         else
@@ -223,8 +244,16 @@ private:
         }
     }
 
+    struct QueryScope
+    {
+        QueryTreeNodePtr query_node;
+        /// Collected on the first call of `readsGroupByKey` in this query, before the visitor rewrites a node.
+        std::optional<std::unordered_set<QueryTreeNodePtr>> functions_with_group_by_key_arguments;
+    };
+
     ContextPtr current_context;
     size_t subquery_depth = 0;
+    std::vector<QueryScope> query_scopes;
 };
 
 }
