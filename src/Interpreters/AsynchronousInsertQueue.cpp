@@ -5,7 +5,6 @@
 
 #include <Access/Common/AccessFlags.h>
 #include <Access/Common/AccessRightsElement.h>
-#include <Access/ContextAccess.h>
 #include <Access/EnabledQuota.h>
 #include <Columns/IColumn.h>
 #include <Common/maskURIPassword.h>
@@ -568,21 +567,9 @@ void AsynchronousInsertQueue::scheduleDataProcessingJob(
     }
 }
 
-void AsynchronousInsertQueue::preprocessInsertQuery(const ASTPtr & query, const ContextPtr & query_context)
+/// The access checks of an insert into `table`, in the order of the synchronous insert. Returns the columns it inserts.
+static Block checkInsertAccess(const ASTInsertQuery & insert_query, const StoragePtr & table, const ContextPtr & query_context)
 {
-    auto & insert_query = query->as<ASTInsertQuery &>();
-    insert_query.async_insert_flush = true;
-
-    auto insert_context = Context::createCopy(query_context);
-    InterpreterInsertQuery interpreter(
-        query,
-        insert_context,
-        query_context->getSettingsRef()[Setting::insert_allow_materialized_columns],
-        /* no_squash */ false,
-        /* no_destination */ false,
-        /* async_insert */ false);
-
-    auto table = interpreter.getTable(insert_query);
     /// Refresh any external dynamic metadata before taking the snapshot used to parse the incoming data,
     /// mirroring the synchronous insert path (`InterpreterInsertQuery::execute`). Otherwise a storage whose
     /// schema is derived from an external source (e.g. a `SQLite` table repairing a generated-column
@@ -602,7 +589,7 @@ void AsynchronousInsertQueue::preprocessInsertQuery(const ASTPtr & query, const 
             metadata_snapshot,
             query_context,
             /* check_insert_grant */ true,
-            insert_context->getSettingsRef()[Setting::insert_allow_materialized_columns]);
+            query_context->getSettingsRef()[Setting::insert_allow_materialized_columns]);
 
     auto sample_block = InterpreterInsertQuery::getSampleBlock(
         insert_query,
@@ -610,7 +597,35 @@ void AsynchronousInsertQueue::preprocessInsertQuery(const ASTPtr & query, const 
         metadata_snapshot,
         query_context,
         /* no_destination */false,
-        insert_context->getSettingsRef()[Setting::insert_allow_materialized_columns]);
+        query_context->getSettingsRef()[Setting::insert_allow_materialized_columns]);
+
+    /// For table functions we check access while executing
+    /// InterpreterInsertQuery::getTable() -> ITableFunction::execute().
+    if (insert_query.table_id)
+    {
+        query_context->checkAccess(AccessType::INSERT, insert_query.table_id, sample_block.getNames());
+        if (!storage_insert_access_checked)
+            table->checkInsertIsAllowed(query_context);
+    }
+    return sample_block;
+}
+
+void AsynchronousInsertQueue::preprocessInsertQuery(const ASTPtr & query, const ContextPtr & query_context)
+{
+    auto & insert_query = query->as<ASTInsertQuery &>();
+    insert_query.async_insert_flush = true;
+
+    auto insert_context = Context::createCopy(query_context);
+    InterpreterInsertQuery interpreter(
+        query,
+        insert_context,
+        query_context->getSettingsRef()[Setting::insert_allow_materialized_columns],
+        /* no_squash */ false,
+        /* no_destination */ false,
+        /* async_insert */ false);
+
+    auto table = interpreter.getTable(insert_query);
+    auto sample_block = checkInsertAccess(insert_query, table, query_context);
 
     if (!FormatFactory::instance().isInputFormat(insert_query.format))
     {
@@ -626,21 +641,10 @@ void AsynchronousInsertQueue::preprocessInsertQuery(const ASTPtr & query, const 
             throw Exception(ErrorCodes::UNKNOWN_FORMAT, "Unknown input format {}", insert_query.format);
     }
 
-    /// For table functions we check access while executing
-    /// InterpreterInsertQuery::getTable() -> ITableFunction::execute().
+    /// The query log row of this INSERT is written before the data is flushed, so the inserted table and its
+    /// columns are recorded here. The flush is logged as a query of its own.
     if (insert_query.table_id)
-    {
-        Names column_names = sample_block.getNames();
-        query_context->checkAccess(AccessType::INSERT, insert_query.table_id, column_names);
-        /// The sink, and with it the access check the storage itself performs, is created later in a
-        /// background flush: by then the query has already returned success to the user (with
-        /// `wait_for_async_insert = 0`) and the user's privileges may have changed.
-        if (!storage_insert_access_checked)
-            table->checkInsertIsAllowed(query_context);
-        /// The query log row of this INSERT is written before the data is flushed, so the inserted table and its
-        /// columns are recorded here. The flush is logged as a query of its own.
-        query_context->getQueryContext()->addQueryAccessInfo(table->getStorageID(), column_names);
-    }
+        query_context->getQueryContext()->addQueryAccessInfo(table->getStorageID(), sample_block.getNames());
 
     insert_query.columns = make_intrusive<ASTExpressionList>();
     for (const auto & column : sample_block)
@@ -1083,17 +1087,13 @@ std::string_view AsynchronousInsertQueue::getReasonToInsertSynchronously(
         return "the query has RETURNING";
     if (checkInsideTransaction(query_context))
         return "query runs inside a transaction";
-    if (!table)
-        return {};
-    /// The inlined-data route asks before the access check, and the insert fails it anyway for a user who cannot see the table.
-    const auto table_id = table->getStorageID();
-    if (!query_context->getAccess()->isGranted(AccessType::SHOW_TABLES, table_id.database_name, table_id.table_name))
-        return {};
     /// A flush writes many inserts as one block, and a block must not repeat a UNIQUE KEY value.
-    if (InsertDependenciesBuilder::insertReachesDestination(
+    if (!table || !InsertDependenciesBuilder::insertReachesDestination(
             table, query_context, [](const StoragePtr & destination) { return destination->hasUniqueKey(); }))
-        return "the insert reaches a table with a UNIQUE KEY";
-    return {};
+        return {};
+    /// The inlined-data route asks before the access check: an insert that fails it must fail before telling what it reaches.
+    checkInsertAccess(query, table, query_context);
+    return "the insert reaches a table with a UNIQUE KEY";
 }
 
 void AsynchronousInsertQueue::flush(const std::vector<StorageID> & tables)

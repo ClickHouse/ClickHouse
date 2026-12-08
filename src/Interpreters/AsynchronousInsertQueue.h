@@ -82,6 +82,7 @@ public:
     static bool isAsyncInsertRequested(const ContextPtr & query_context, const StoragePtr & table);
 
     /// The reasons shared by every route into the queue; empty if the insert may be queued. `table` may be null.
+    /// Throws if the insert is not allowed and the reason would tell what it reaches.
     static std::string_view getReasonToInsertSynchronously(
         const ASTInsertQuery & query, const StoragePtr & table, const ContextPtr & query_context);
 
