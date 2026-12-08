@@ -421,10 +421,9 @@ bool lineSubstring(const GeometryView & line, Float64 from, Float64 to, Geometry
     bool has_point = false;
     Point first_point;
     Float64 length_before = 0;
-    for (size_t part_index = 0; part_index < line.parts.size(); ++part_index)
+    for (const Part & part : line.parts)
     {
         checkInterrupt();
-        const Part & part = line.parts[part_index];
         if (part.size == 0)
             continue;
 
@@ -443,8 +442,11 @@ bool lineSubstring(const GeometryView & line, Float64 from, Float64 to, Geometry
             result.add(points.front());
         else
         {
+            /// A line with a length can have equal bounds after the rounding: a very short line after a long one.
+            /// The range is closed, so it has the whole of such a line where its end reaches the bounds: the end of the range
+            /// is taken at the end of the line first. The start of the range is not past the end of the line here.
             const Float64 line_from = line_fraction(from, line_begin, line_end);
-            const Float64 line_to = line_fraction(to, line_begin, line_end);
+            const Float64 line_to = to >= line_end ? 1.0 : line_fraction(to, line_begin, line_end);
             if (line_from == line_to)
                 result.add(LineWalker(points).at(line_from));
             else

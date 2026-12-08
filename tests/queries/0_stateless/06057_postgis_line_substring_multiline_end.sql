@@ -12,3 +12,6 @@ SELECT asText(lineSubstringCartesian('MULTILINESTRING((0 0,1 0),(1 0,2 0),(2 0,3
 -- A leading zero-length component is the point of the fraction 0.
 SELECT asText(lineSubstringCartesian('MULTILINESTRING((7 7,7 7),(0 0,1 0))', 0, 0));
 SELECT asText(lineSubstringCartesian('MULTILINESTRING((0 0,1 0),(1 0,3 0))', 0.5, 0.5));
+-- A very short last component has the bounds 1 and 1 after the rounding: a range that ends at 1 has the whole of it.
+SELECT asText(lineSubstringCartesian('MULTILINESTRING((0 0,1 0),(0 20,1e-17 20))', 0, 1));
+SELECT asText(lineSubstringCartesian('MULTILINESTRING((0 0,1 0),(0 20,1e-17 20))', 0.5, 1));
