@@ -847,8 +847,7 @@ struct HotKeyCandidate
     const char * record;
 };
 
-/// The keys with at least two of `records`, which are sorted by hash, most records first. Distinct keys can share a
-/// hash, so the records of equal hashes are grouped by their keys.
+/// The keys with at least two of `records` (sorted by hash), most records first. Equal hashes may hold distinct keys.
 template <typename Format>
 VectorWithMemoryTracking<HotKeyCandidate>
 repeatedStagedKeys(const Format & format, const VectorWithMemoryTracking<HashedStagedRecord> & records)
@@ -917,7 +916,6 @@ size_t NO_INLINE Aggregator::admitAdaptiveHotKeysImpl(
         }
         std::sort(records.begin(), records.end(), [](const auto & a, const auto & b) { return a.hash < b.hash; });
 
-        /// The records of an admitted key stay staged, and the merge adds them to its cell, as to a thawed table's.
         for (const auto & candidate : repeatedStagedKeys(format, records))
         {
             if (table.size() >= adaptive.admission_cap_keys
@@ -998,7 +996,6 @@ void Aggregator::admitAdaptiveHotKeys(AggregatedDataVariants & result, AdaptiveA
     if (!admitted)
         return;
     ProfileEvents::increment(ProfileEvents::AdaptiveAggregationAdmittedKeys, admitted);
-    /// The probe sampling restarts, so that the admitted keys are probed.
     auto & frozen = std::get<AdaptiveAggregationProducer::FrozenState>(adaptive.phase);
     frozen.sampled_hits = 0;
     frozen.sampled_rows = 0;

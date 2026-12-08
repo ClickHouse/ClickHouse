@@ -302,8 +302,7 @@ bool Aggregator::adaptiveTableWorthSpilling(
     if (adaptive.isLearning())
         return result.memoryUsage() >= min_bytes && result.hasData();
 
-    /// A frozen table admits only a bounded number of hot keys, so it grows mostly through states that keep growing
-    /// after the freeze, and the guard measures either growth. A table
+    /// A frozen table admits only a bounded number of new keys, so it grows mostly through states that keep growing. A table
     /// that did not grow is never written: it would learn its keys again up to the same bounds, so the write frees
     /// nothing. The growth must pass the floor, so a table that was just written, learned its keys again and froze
     /// again is not written on every block while the query stays over the threshold. The growth shows in the table's

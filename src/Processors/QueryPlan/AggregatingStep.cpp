@@ -1408,8 +1408,7 @@ void AggregatingStep::serializeSettings(QueryPlanSerializationSettings & setting
         settings[QueryPlanSerializationSetting::adaptive_aggregator_combine_arg_min_max]
             = params.adaptive_aggregator_combine_arg_min_max;
 
-    /// The same for a name of a later version. A peer that predates it never inserts into a frozen table, which
-    /// changes only the speed and the memory of the aggregation.
+    /// The same for a later name: a peer that predates it never inserts into a frozen table.
     if (version >= DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_ADAPTIVE_AGGREGATOR_ADMIT_HOT_KEYS)
         settings[QueryPlanSerializationSetting::adaptive_aggregator_admit_hot_keys] = params.adaptive_aggregator_admit_hot_keys;
 

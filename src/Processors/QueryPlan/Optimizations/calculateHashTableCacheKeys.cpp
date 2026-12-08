@@ -775,9 +775,8 @@ static UInt64 mixAdaptiveTopKPruningIntoKey(const AggregatingStep & aggregating,
     return hash.get64();
 }
 
-/// Mixes a disabled admission of hot keys into the key of a step with the adaptive aggregation. The admission changes
-/// which frozen tables thaw (see `Aggregator::admitAdaptiveHotKeys`), and with it the verdict that a run stores in the
-/// statistics, so a run without it neither follows the verdict of a run with it nor overwrites it.
+/// Mixes a disabled admission of hot keys into the key: the admission changes which frozen tables thaw, so a run
+/// without it neither follows nor overwrites the thaw verdict of a run with it.
 static UInt64 mixAdaptiveAdmissionIntoKey(const AggregatingStep & aggregating, UInt64 key)
 {
     const auto & params = aggregating.getParams();

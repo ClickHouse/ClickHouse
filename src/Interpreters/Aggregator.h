@@ -1188,9 +1188,8 @@ private:
     /// The thaw transition: the producer returns to the baseline path for good, keeping the records it staged.
     void thawAdaptive(const AggregatedDataVariants & result, AdaptiveAggregationProducer & adaptive) const;
 
-    /// Between blocks, inserts into a frozen table the keys that repeat in the last chunks of the partitions that grew
-    /// faster than the others (see `adaptive_admission_hot_partition_factor`), up to the admission bounds. An admitted
-    /// key gets fresh states, and its records stay staged: the merge adds them to its cell.
+    /// Between blocks, inserts into a frozen table the keys that repeat in the last chunks of its fastest-growing
+    /// partitions, up to the admission bounds. The records of an admitted key stay staged: the merge adds them to its cell.
     void admitAdaptiveHotKeys(AggregatedDataVariants & result, AdaptiveAggregationProducer & adaptive) const;
     template <typename LocalMethod, typename SharedMethod>
     size_t admitAdaptiveHotKeysImpl(
