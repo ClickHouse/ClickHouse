@@ -1,10 +1,14 @@
 -- `s = ''` is rewritten to `empty(s)`. The sorting-key prefix must still be fixed,
 -- so `ORDER BY id` is read in order. `!= ''` does not fix `s`.
+-- Assert the forward read. Keep the primary key in forward order, and keep
+-- `EXPLAIN PLAN` on the pretty label `Read type: InOrder`.
 
 SET enable_analyzer = 1;
 SET optimize_empty_string_comparisons = 1;
 SET optimize_read_in_order = 1;
 SET enable_parallel_replicas = 0;
+SET explain_query_plan_default = 'pretty';
+SET force_primary_key_reverse_order = 0;
 
 DROP TABLE IF EXISTS t_128595_rio_str;
 DROP TABLE IF EXISTS t_128595_rio_lc;
