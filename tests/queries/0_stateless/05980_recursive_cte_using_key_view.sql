@@ -1,7 +1,7 @@
 -- A view keeps the `USING KEY` semantics of a recursive CTE, and `<cte_name>_settled` is not
 -- qualified with the current database when the view is created.
 
-SET allow_experimental_keyed_recursive_cte = 1;
+SET enable_keyed_recursive_cte = 1;
 
 DROP VIEW IF EXISTS keyed_view_latest;
 DROP VIEW IF EXISTS keyed_view_settled;

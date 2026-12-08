@@ -1,5 +1,5 @@
 SET enable_analyzer = 1;
-SET allow_experimental_keyed_recursive_cte = 1;
+SET enable_keyed_recursive_cte = 1;
 
 -- Keys are compared exactly, not by a digest: composite string keys whose concatenations are
 -- equal, ('a', 'bc') and ('ab', 'c'), stay distinct.

@@ -1,5 +1,5 @@
 SET enable_analyzer = 1;
-SET allow_experimental_keyed_recursive_cte = 1;
+SET enable_keyed_recursive_cte = 1;
 
 -- Competing paths to one node within the same step: both candidates for node 4 pass the
 -- `<cte_name>_settled` predicate, and `ORDER BY cost DESC` makes the cheapest one the last produced one.

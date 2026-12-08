@@ -3,7 +3,7 @@
 -- single key updated on every step does not retain every previous payload (about 100 MB here without the
 -- compaction, against a 64 MiB limit).
 
-SET allow_experimental_keyed_recursive_cte = 1;
+SET enable_keyed_recursive_cte = 1;
 
 WITH RECURSIVE t USING KEY (k) AS
 (

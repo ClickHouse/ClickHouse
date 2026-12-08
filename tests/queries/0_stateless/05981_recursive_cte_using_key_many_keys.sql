@@ -2,7 +2,7 @@
 -- are hash tables that grow while keys are added, so cover many distinct keys.
 
 SET enable_analyzer = 1;
-SET allow_experimental_keyed_recursive_cte = 1;
+SET enable_keyed_recursive_cte = 1;
 
 -- The key `k` is updated `k % 5` times, once per step.
 WITH RECURSIVE t USING KEY (k) AS

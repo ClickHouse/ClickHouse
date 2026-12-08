@@ -3,7 +3,7 @@
 -- pair of states as equal), so a changed state would be dropped and the recursion would stop early with
 -- a wrong result. Such column types are rejected, including when nested in a container type.
 
-SET allow_experimental_keyed_recursive_cte = 1;
+SET enable_keyed_recursive_cte = 1;
 
 WITH RECURSIVE t USING KEY (k) AS
 (

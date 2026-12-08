@@ -5,7 +5,7 @@
 -- way as the query it was created from: each case prints the result of the query and then of the view.
 
 SET enable_analyzer = 1;
-SET allow_experimental_keyed_recursive_cte = 1;
+SET enable_keyed_recursive_cte = 1;
 
 -- If the member read the common table expression it declares, the recursion would stop at 1.
 SELECT 'the member declares the name of the accumulated state, a subquery reads it';

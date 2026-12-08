@@ -634,7 +634,7 @@ SELECT sum(number) FROM (SELECT number FROM test_table LIMIT 100);
 
 By default a recursive `CTE` is evaluated naively: every step re-derives rows from the whole working table and the result is the concatenation of all steps, so a recursive query over cyclic data does not terminate on its own and has to be guarded explicitly (see [Cycle detection](#cycle-detection)).
 
-The optional `USING KEY (<key columns>)` modifier switches the `CTE` to keyed (semi-naive) evaluation. It is experimental and requires the setting `allow_experimental_keyed_recursive_cte` to be enabled:
+The optional `USING KEY (<key columns>)` modifier switches the `CTE` to keyed (semi-naive) evaluation. It is experimental and requires the setting `enable_keyed_recursive_cte` to be enabled:
 
 - The recursion accumulates one row per key. A produced row whose key is already accumulated replaces the accumulated row. If several rows with the same key are produced within one step, the last produced one is kept; which row is the last one is only well-defined when the recursive member orders its result with `ORDER BY`, otherwise rows from different recursive members or from parallel streams may be produced in any order.
 - Only rows that actually changed the accumulated state form the working table of the next step, so a row that is re-derived unchanged is not propagated. This is what makes the recursion terminate on cyclic data without a cycle guard.
@@ -652,7 +652,7 @@ Two further points to keep in mind:
 **Example:** Reachability over a cyclic graph
 
 ```sql
-SET allow_experimental_keyed_recursive_cte = 1;
+SET enable_keyed_recursive_cte = 1;
 
 CREATE TABLE edges (u UInt64, v UInt64) ENGINE = Memory;
 INSERT INTO edges VALUES (1, 2), (2, 3), (3, 1), (3, 4);
@@ -680,7 +680,7 @@ SELECT node FROM reach ORDER BY node;
 The predicate compares a candidate against the state accumulated before the step, so several candidates for the same node may pass it within one step. `ORDER BY cost DESC` makes the cheapest of them the last produced one, so it is the one that is kept.
 
 ```sql
-SET allow_experimental_keyed_recursive_cte = 1;
+SET enable_keyed_recursive_cte = 1;
 
 CREATE TABLE w_edges (u UInt64, v UInt64, w Float64) ENGINE = Memory;
 INSERT INTO w_edges VALUES (1, 2, 1), (2, 3, 1), (1, 3, 5), (3, 4, 1), (1, 4, 10);

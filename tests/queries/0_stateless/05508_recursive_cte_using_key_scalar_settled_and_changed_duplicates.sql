@@ -1,7 +1,7 @@
 -- Scalar subqueries and EXISTS are evaluated once during analysis, while the tables of a `USING KEY`
 -- recursive CTE are still empty, so reading them there is rejected instead of folding a wrong constant.
 
-SET allow_experimental_keyed_recursive_cte = 1;
+SET enable_keyed_recursive_cte = 1;
 
 WITH RECURSIVE t USING KEY (k) AS
 (

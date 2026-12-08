@@ -18,7 +18,7 @@ ALTER TABLE recursive_cte_mutation UPDATE
             SELECT k + 1 FROM t WHERE k < 3 AND k IN (SELECT k FROM t_settled)
         )
         SELECT max(k) FROM t
-        SETTINGS allow_experimental_keyed_recursive_cte = 1
+        SETTINGS enable_keyed_recursive_cte = 1
     ),
     plain =
     (
@@ -47,7 +47,7 @@ ALTER TABLE recursive_cte_mutation UPDATE
             SELECT k + 1 FROM t WHERE k < 3 AND k IN (SELECT k FROM t_settled)
         )
         SELECT max(k) FROM t
-        SETTINGS allow_experimental_keyed_recursive_cte = 1
+        SETTINGS enable_keyed_recursive_cte = 1
     ),
     plain =
     (

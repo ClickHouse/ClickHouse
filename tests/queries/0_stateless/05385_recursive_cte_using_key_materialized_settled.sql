@@ -1,6 +1,6 @@
 SET enable_analyzer = 1;
 SET enable_materialized_cte = 1;
-SET allow_experimental_keyed_recursive_cte = 1;
+SET enable_keyed_recursive_cte = 1;
 
 -- A MATERIALIZED helper CTE referenced from the recursive member is materialized once, before the
 -- recursion starts, so it must not read `<cte_name>_settled` (it would snapshot the empty settled table).

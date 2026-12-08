@@ -3,7 +3,7 @@
 -- A view has to resolve the name the same way as the query it was created from.
 
 SET enable_analyzer = 1;
-SET allow_experimental_keyed_recursive_cte = 1;
+SET enable_keyed_recursive_cte = 1;
 
 -- The common table expression of the same name is declared earlier in the same list. If the recursive
 -- member read it instead of the accumulated state, the recursion would stop at 2.
