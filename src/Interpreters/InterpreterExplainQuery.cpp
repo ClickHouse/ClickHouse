@@ -118,6 +118,7 @@ namespace Setting
 
 namespace ErrorCodes
 {
+    extern const int ACCESS_DENIED;
     extern const int INCORRECT_QUERY;
     extern const int INVALID_SETTING_VALUE;
     extern const int UNKNOWN_SETTING;
@@ -593,6 +594,22 @@ static void fillColumn(IColumn & column, const std::string & str)
 
     if (start < end)
         column.insertData(str.data() + start, end - start);
+}
+
+/// Nothing when there is nothing to hide.
+static std::optional<String> hideSecretsInExplainOutput(const String & text, const ContextPtr & context)
+{
+    if (canDisplaySecrets(context))
+        return {};
+
+    if (auto masker = SensitiveDataMasker::getInstance(); masker && masker->hasSensitiveData(text))
+    {
+        String masked = text;
+        masker->wipeSensitiveData(masked);
+        maskCredentialsInText(masked);
+        return masked;
+    }
+    return maskCredentialsInText(std::string_view(text));
 }
 
 namespace
@@ -1502,6 +1519,11 @@ QueryPipeline InterpreterExplainQuery::executeImpl()
             plan.optimize(optimization_settings);
 
             const auto json = serializeQueryPlanToSubstraitJSON(plan);
+            if (const auto masked = hideSecretsInExplainOutput(json, query_context); masked && *masked != json)
+                throw Exception(
+                    ErrorCodes::ACCESS_DENIED,
+                    "EXPLAIN SUBSTRAIT cannot return this plan because it holds a value that the server hides, "
+                    "like credentials in a URL. Enable `format_display_secrets_in_show_and_select` to get it");
             buf.write(json.data(), json.size());
             single_record = true;
             break;
@@ -1655,18 +1677,7 @@ QueryPipeline InterpreterExplainQuery::executeImpl()
         /// The visitors above hide declared secrets. Credentials anywhere else, like in a URL
         /// that a plan step prints, and the text that `query_masking_rules` match are hidden
         /// like in an exception message: the configured rules first, then the built-in masking.
-        std::optional<String> masked;
-        if (!canDisplaySecrets(query_context))
-        {
-            if (auto masker = SensitiveDataMasker::getInstance(); masker && masker->hasSensitiveData(buf.str()))
-            {
-                masked = buf.str();
-                masker->wipeSensitiveData(*masked);
-                maskCredentialsInText(*masked);
-            }
-            else
-                masked = maskCredentialsInText(std::string_view(buf.str()));
-        }
+        const auto masked = hideSecretsInExplainOutput(buf.str(), query_context);
         const String & text = masked ? *masked : buf.str();
         if (single_record)
             res_columns[0]->insertData(text.data(), text.size());
