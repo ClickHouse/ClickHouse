@@ -992,12 +992,8 @@ RegexpBitstreamMatcher getRegexpBitstreamMatcher(
     {
         /// Only for the choice of the engine (see `MatchImpl`), so a case-insensitive pattern has none.
         std::string required_substring;
-        if (!case_insensitive && !pattern.contains("(?"))
-        {
-            auto analysis = OptimizedRegularExpression::analyze(pattern);
-            if (analysis.alternatives.empty())
-                required_substring = std::move(analysis.required_substring);
-        }
+        if (!case_insensitive)
+            required_substring = OptimizedRegularExpression::analyze(pattern).required_substring;
         auto compiled = compileBitstreamMatcher(*program, std::move(required_substring));
         compiled_here = true;
         return compiled;
