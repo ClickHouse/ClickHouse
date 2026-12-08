@@ -1122,24 +1122,62 @@ String SortingStep::getStepGroupName(size_t group) const
     throw Exception(ErrorCodes::LOGICAL_ERROR, "Unknown SortingStage group {}", group);
 }
 
+/// A hierarchical merge has several layers of `MergingSortedTransform` with different numbers of inputs.
+/// The plain `EXPLAIN PIPELINE` groups consecutive processors only by name and prints the ports of one of
+/// them, which would show all layers as one group of identical mergers. Describe each run of mergers with
+/// the same numbers of ports separately, so that every layer and its fan-in is visible.
+void SortingStep::describeMergeStreams(const Processors & merge_streams_, FormatSettings & settings)
+{
+    if (settings.compact_repeated_processor_chains)
+    {
+        /// The compact mode already compares the numbers of ports.
+        IQueryPlanStep::describePipeline(merge_streams_, settings);
+        return;
+    }
+
+    auto have_same_ports = [](const IProcessor & lhs, const IProcessor & rhs)
+    {
+        return lhs.getInputs().size() == rhs.getInputs().size() && lhs.getOutputs().size() == rhs.getOutputs().size();
+    };
+
+    /// Processors are described in reverse order, from the last one added.
+    auto run_end = merge_streams_.end();
+    while (run_end != merge_streams_.begin())
+    {
+        const IProcessor & last = **std::prev(run_end);
+        auto run_begin = std::prev(run_end);
+        while (run_begin != merge_streams_.begin())
+        {
+            const IProcessor & candidate = **std::prev(run_begin);
+            if (candidate.getName() != last.getName() || !have_same_ports(candidate, last))
+                break;
+            --run_begin;
+        }
+
+        const Processors run(run_begin, run_end);
+        IQueryPlanStep::describePipeline(run, settings);
+        run_end = run_begin;
+    }
+}
+
 void SortingStep::describePipeline(FormatSettings & settings) const
 {
     if (type == Type::Full)
     {
         IQueryPlanStep::describePipeline(finalizing, settings);
-        IQueryPlanStep::describePipeline(merge_streams, settings);
+        describeMergeStreams(merge_streams, settings);
         IQueryPlanStep::describePipeline(sorting_stage, settings);
         IQueryPlanStep::describePipeline(scatter_stage, settings);
     }
     else if (type == Type::MergingSorted)
     {
-        IQueryPlanStep::describePipeline(merge_streams, settings);
+        describeMergeStreams(merge_streams, settings);
     }
     else if (type == Type::FinishSorting)
     {
         IQueryPlanStep::describePipeline(finalizing, settings);
         IQueryPlanStep::describePipeline(scatter_stage, settings);
-        IQueryPlanStep::describePipeline(merge_streams, settings);
+        describeMergeStreams(merge_streams, settings);
     }
     else if (type == Type::PartitionedFinishSorting)
     {

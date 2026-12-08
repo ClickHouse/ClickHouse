@@ -305,6 +305,7 @@ private:
     Processors merge_streams;
     Processors finalizing;
 
+    static void describeMergeStreams(const Processors & merge_streams_, FormatSettings & settings);
 };
 
 }
