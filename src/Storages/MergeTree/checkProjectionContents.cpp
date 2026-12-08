@@ -19,6 +19,7 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/ProcessList.h>
 #include <Interpreters/misc.h>
+#include <Interpreters/parseColumnsListForTableFunction.h>
 #include <Interpreters/sortBlock.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
@@ -345,7 +346,10 @@ std::optional<String> findNonRepeatableExpression(const IAST & ast, const Contex
 /// the calculation resolves it. The query alone does not tell it, because a function can take the property from its arguments:
 /// for example, `arrayReduce` from the aggregate function it calls, which can sample its input (`groupArraySample`).
 std::optional<String> findNondeterministicFunctionInCalculation(
-    const ProjectionDescription & projection, const Block & parent_header, const ContextPtr & context)
+    const ProjectionDescription & projection,
+    const Block & parent_header,
+    const StorageInMemoryMetadata & table_metadata,
+    const ContextPtr & context)
 {
     /// A normal projection without `WHERE` copies the columns of its parent part, see `ProjectionDescription::calculateByQuery`.
     if (projection.type == ProjectionDescription::Type::Normal && !projection.where_clause_ast)
@@ -358,7 +362,7 @@ std::optional<String> findNondeterministicFunctionInCalculation(
     if (projection.with_parent_part_offset)
         source.insert({ColumnUInt64::create(), std::make_shared<DataTypeUInt64>(), "_part_offset"});
 
-    ProjectionPlanner planner(projection.query_ast, ColumnsDescription(source.getNamesAndTypesList()), context);
+    ProjectionPlanner planner(projection.query_ast, projection.createQuerySource(table_metadata), createContextForStoredDefinition(context));
     auto plan = projection.type == ProjectionDescription::Type::Aggregate
         ? planner.buildPlanForAggregateProjection(std::move(source))
         : planner.buildPlanForNormalProjection(std::move(source));
@@ -537,7 +541,8 @@ ProjectionContentsCheckResult checkProjectionContents(const MergeTreeData::DataP
 
         for (auto & projection : projections)
         {
-            if (auto function = findNondeterministicFunctionInCalculation(*projection.description, pipeline.getHeader(), calculation_context))
+            if (auto function = findNondeterministicFunctionInCalculation(
+                    *projection.description, pipeline.getHeader(), *metadata_snapshot, calculation_context))
             {
                 appendLine(result.note, fmt::format(
                     "Projection {} of part {} could not be verified: its query uses the nondeterministic function {}",
@@ -564,8 +569,8 @@ ProjectionContentsCheckResult checkProjectionContents(const MergeTreeData::DataP
             {
                 if (projection.not_repeatable)
                     continue;
-                projection.with_existing_rows.add(projection.description->calculateByQuery(block, starting_offset, calculation_context));
-                projection.with_all_rows.add(projection.description->calculateByQuery(block_with_all_rows, starting_offset, calculation_context));
+                projection.with_existing_rows.add(projection.description->calculateByQuery(block, starting_offset, *metadata_snapshot, calculation_context));
+                projection.with_all_rows.add(projection.description->calculateByQuery(block_with_all_rows, starting_offset, *metadata_snapshot, calculation_context));
             }
             starting_offset += block.rows();
         }
