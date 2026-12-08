@@ -7064,7 +7064,7 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[ma
     /// by the number of parts and ordering requirements, not by data size.
     /// After merge-sort, the pipeline will have 1 stream, and AggregatingStep
     /// should still expand it to max_threads.
-    if (pipeline.getNumStreams() < requested_num_streams && !reader_settings.read_in_order)
+    if ((pipeline.getNumStreams() < requested_num_streams && !reader_settings.read_in_order) || read_stream_count_was_reduced)
         pipeline.setReadStreamCountWasReduced(true);
 
     pipeline.addContext(context);

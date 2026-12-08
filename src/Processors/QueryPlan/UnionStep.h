@@ -32,6 +32,12 @@ public:
     [[nodiscard]] bool isNarrowingAllowed() const { return allow_narrowing; }
     void disableNarrowing() { allow_narrowing = false; }
 
+    /// Mark the united pipeline as built by reads that deliberately created fewer streams than requested,
+    /// as `ReadFromMergeTree` does for a small read. It is used when a single read is split into several
+    /// branches of this union: the marker of each branch is lost in the union, and without it the
+    /// downstream `AggregatingStep` would expand the pipeline to `max_threads`, unlike for the original read.
+    void markReadStreamCountReduced() { read_stream_count_was_reduced = true; }
+
     void serialize(Serialization & ctx) const override;
     [[nodiscard]] bool isSerializable() const override { return true; }
 
@@ -46,6 +52,7 @@ private:
 
     size_t max_threads;
     bool allow_narrowing;
+    bool read_stream_count_was_reduced = false;
 };
 
 }

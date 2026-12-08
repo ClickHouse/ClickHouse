@@ -547,6 +547,10 @@ public:
         else
             requested_num_streams = std::min(requested_num_streams, num_streams);
     }
+    /// Mark the pipeline of this read as built with a deliberately reduced number of streams, regardless of the
+    /// number of streams it creates. Used when this read replaces another read whose number of streams was reduced,
+    /// so that the downstream `AggregatingStep` does not expand the pipeline beyond the width of the original read.
+    void markReadStreamCountReduced() { read_stream_count_was_reduced = true; }
     bool isParallelReadingEnabled() const { return read_task_callback != std::nullopt; }
 
     void applyFilters(ActionDAGNodes added_filter_nodes) override;
@@ -904,6 +908,8 @@ private:
 
     size_t requested_num_streams;
     size_t output_streams_limit = 0;
+    /// See `markReadStreamCountReduced`.
+    bool read_stream_count_was_reduced = false;
 
     /// Used for aggregation optimization (see DB::QueryPlanOptimizations::tryAggregateEachPartitionIndependently).
     bool output_each_partition_through_separate_port = false;

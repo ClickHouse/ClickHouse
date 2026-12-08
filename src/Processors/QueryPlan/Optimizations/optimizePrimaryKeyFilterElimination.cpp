@@ -474,6 +474,10 @@ bool optimizePrimaryKeyFilterElimination(
     /// reads the budget is the output width of the original read, not its internal read pool width.
     /// It is the width that the original read actually creates, after its reduction for small reads.
     const size_t num_streams = reading->estimateNumOutputStreams(*ordinary_analysis);
+    /// The original read marks its pipeline when it creates fewer streams than it was asked for, and the downstream
+    /// `AggregatingStep` then keeps the reduced width instead of expanding to `max_threads`, so that a following
+    /// aggregation creates fewer partial states. The replacement reads must preserve this marker.
+    const bool stream_count_was_reduced = num_streams < reading->getNumStreams();
     size_t exact_num_streams = num_streams;
     if (!boundary_parts.empty())
     {
@@ -491,6 +495,8 @@ bool optimizePrimaryKeyFilterElimination(
         payload_columns, data, data.getSettings(), query_info, reading->getStorageSnapshot(), context,
         reading->getMaxBlockSize(), exact_num_streams, nullptr, logger, exact_analysis, false);
     exact_read->disableQueryConditionCache();
+    if (stream_count_was_reduced)
+        exact_read->markReadStreamCountReduced();
     exact_read->setStepDescription("Primary key proven filter", optimization_settings.max_step_description_length);
     auto exact_expression = std::make_unique<ExpressionStep>(exact_read->getOutputHeader(), std::move(payload_dag));
     if (!blocksHaveEqualStructure(*exact_expression->getOutputHeader(), *original_root->step->getOutputHeader()))
@@ -504,9 +510,10 @@ bool optimizePrimaryKeyFilterElimination(
     {
         reading->setAnalyzedResult(withRanges(*ordinary_analysis, std::move(boundary_parts), reading->getAllColumnNames()));
         reading->limitNumOutputStreams(num_streams - exact_num_streams);
-        auto & union_node = nodes.emplace_back(QueryPlan::Node{
-            .step = std::make_unique<UnionStep>(SharedHeaders{original_root->step->getOutputHeader(), exact_root.step->getOutputHeader()}),
-            .children = {original_root, &exact_root}});
+        auto union_step = std::make_unique<UnionStep>(SharedHeaders{original_root->step->getOutputHeader(), exact_root.step->getOutputHeader()});
+        if (stream_count_was_reduced)
+            union_step->markReadStreamCountReduced();
+        auto & union_node = nodes.emplace_back(QueryPlan::Node{.step = std::move(union_step), .children = {original_root, &exact_root}});
         node.children.front() = &union_node;
     }
 
