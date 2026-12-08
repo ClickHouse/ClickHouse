@@ -77,3 +77,13 @@ GROUP BY number IN (SELECT 1 UNION ALL (SELECT 2 SETTINGS max_block_size = DEFAU
 -- a union-level query parameter
 SELECT number IN (SELECT 1 UNION ALL SELECT 2 SETTINGS param_x = 1) FROM numbers(3)
 GROUP BY number IN (SELECT 1 UNION ALL (SELECT 2 SETTINGS param_x = 1)); -- { serverError NOT_AN_AGGREGATE }
+
+-- A column alias list only renames the columns of a subquery. Here it renames `x` to `x`, so the two IN subqueries
+-- are one expression and the query is accepted.
+SELECT number IN (SELECT x FROM (SELECT 1 AS x) AS t(x)) FROM numbers(3)
+GROUP BY number IN (SELECT x FROM (SELECT 1 AS x) AS t)
+ORDER BY 1;
+
+-- A list that renames the column to another name makes another expression.
+SELECT number IN (SELECT y FROM (SELECT 1 AS x) AS t(y)) FROM numbers(3)
+GROUP BY number IN (SELECT x FROM (SELECT 1 AS x) AS t); -- { serverError NOT_AN_AGGREGATE }
