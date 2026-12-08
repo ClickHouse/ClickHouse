@@ -2231,7 +2231,7 @@ SelectQueryInfo ReadFromMerge::getModifiedQueryInfo(const ContextMutablePtr & mo
                 /// `PlannerActionsVisitor` resolves `IN` through it.
                 collectSets(column_node, *modified_query_info.planner_context);
 
-                ColumnNodePtrWithHashSet empty_correlated_columns_set;
+                ColumnNodePtrWithLocalHashSet empty_correlated_columns_set;
                 PlannerActionsVisitor actions_visitor(modified_query_info.planner_context, empty_correlated_columns_set, false /*use_column_identifier_as_action_node_name*/);
                 actions_visitor.visit(*filter_actions_dag, column_node);
             }
@@ -3106,7 +3106,7 @@ void ReadFromMerge::convertAndFilterSourceStream(
             /// On the query info cache path nothing registered this expression's sets.
             collectSets(query_tree, *modified_query_info.planner_context);
 
-            ColumnNodePtrWithHashSet empty_correlated_columns_set;
+            ColumnNodePtrWithLocalHashSet empty_correlated_columns_set;
             PlannerActionsVisitor actions_visitor(modified_query_info.planner_context, empty_correlated_columns_set, false /*use_column_identifier_as_action_node_name*/);
             const auto & [nodes, _] = actions_visitor.visit(actions_dag, query_tree);
 

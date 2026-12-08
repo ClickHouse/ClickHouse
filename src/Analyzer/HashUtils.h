@@ -87,8 +87,8 @@ class ColumnNode;
 using ColumnNodePtr = std::shared_ptr<ColumnNode>;
 /// The correlated columns of a query: the columns of the table expressions of the outer queries.
 /// They are compared by the identity of the column source, the same as the columns of the query they are searched among.
-using ColumnNodePtrWithHash = QueryTreeNodeWithHash<ColumnNodePtr, /*compare_aliases*/ true, /*local*/ true>;
-using ColumnNodePtrWithHashSet = std::unordered_set<ColumnNodePtrWithHash>;
+using ColumnNodePtrWithLocalHash = QueryTreeNodeWithHash<ColumnNodePtr, /*compare_aliases*/ true, /*local*/ true>;
+using ColumnNodePtrWithLocalHashSet = std::unordered_set<ColumnNodePtrWithLocalHash>;
 
 }
 

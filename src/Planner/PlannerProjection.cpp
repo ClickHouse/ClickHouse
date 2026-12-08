@@ -205,7 +205,7 @@ ProjectionPlanner::ProjectionPlanner(const ASTPtr & query_ast, const ColumnsDesc
 ActionsDAG ProjectionPlanner::buildActions(const QueryTreeNodes & expressions)
 {
     ActionsDAG actions_dag;
-    ColumnNodePtrWithHashSet no_correlated_columns;
+    ColumnNodePtrWithLocalHashSet no_correlated_columns;
     PlannerActionsVisitor actions_visitor(planner_context, no_correlated_columns);
 
     NameSet output_names;
