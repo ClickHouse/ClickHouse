@@ -171,7 +171,7 @@ static ColumnsDescription getColumnsDescriptionFromZookeeper(const TableZnodeInf
         throw Exception{ErrorCodes::CANNOT_EXTRACT_TABLE_STRUCTURE, "Cannot get replica structure, because there no other replicas in zookeeper. You must specify the structure manually"};
 
     Coordination::Stat columns_stat;
-    return ColumnsDescription::parse(zookeeper->get(fs::path(zookeeper_info.path) / "columns", &columns_stat));
+    return ColumnsDescription::parse(zookeeper->get(zkutil::joinZooKeeperPath(zookeeper_info.path, "columns"), &columns_stat));
 }
 
 /// Returns whether a new syntax is used to define a table engine, i.e. MergeTree() PRIMARY KEY ... PARTITION BY ... SETTINGS ...
@@ -1064,7 +1064,9 @@ static StoragePtr create(const StorageFactory::Arguments & args)
                         continue;
                 }
 
-                metadata.secondary_indices.push_back(IndexDescription::getIndexFromAST(index, columns, /* is_implicitly_created */ false, metadata.escape_index_filenames, context));
+                metadata.secondary_indices.push_back(IndexDescription::getIndexFromAST(
+                    index, columns, /* is_implicitly_created */ false, metadata.escape_index_filenames, context,
+                    /* validate_expressions = */ check_aliases));
             }
         }
 
@@ -1122,6 +1124,11 @@ static StoragePtr create(const StorageFactory::Arguments & args)
         for (const auto & [name, ast] : column_ttl_asts)
         {
             auto new_ttl_entry = TTLDescription::getTTLFromAST(ast, columns, context, metadata.primary_key, ttl_validation_mode);
+            /// The analysis above is in the global context, where the aggregates are not checked against the settings of the
+            /// query (`IAggregateFunction::checkAllowedBySettings`), so a fresh definition is analyzed again with the query
+            /// context, as the table TTL is.
+            if (ttl_validation_mode == TTLValidationMode::Validate)
+                TTLDescription::getTTLFromAST(ast, columns, args.getLocalContext(), metadata.primary_key, ttl_validation_mode);
             metadata.column_ttls_by_name[name] = new_ttl_entry;
         }
 
