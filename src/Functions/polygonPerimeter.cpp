@@ -1,8 +1,8 @@
 #include <Functions/FunctionFactory.h>
 #include <Functions/geometryConverters.h>
 
-#include <Common/Geometry/Measures.h>
-
+#include <boost/geometry.hpp>
+#include <boost/geometry/geometries/point_xy.hpp>
 
 #include <Columns/ColumnTuple.h>
 #include <Columns/ColumnsNumber.h>
@@ -23,7 +23,7 @@ namespace ErrorCodes
 namespace
 {
 
-template <typename CoordinateSystem>
+template <typename Point>
 class FunctionPolygonPerimeter final : public IFunction
 {
 public:
@@ -36,61 +36,69 @@ public:
         return std::make_shared<FunctionPolygonPerimeter>();
     }
 
-    [[nodiscard]] String getName() const override
+    String getName() const override
     {
         return name;
     }
 
-    [[nodiscard]] bool isVariadic() const override
+    bool isVariadic() const override
     {
         return false;
     }
 
-    [[nodiscard]] size_t getNumberOfArguments() const override
+    size_t getNumberOfArguments() const override
     {
         return 1;
     }
 
-    [[nodiscard]] String getSignatureString() const override
-    {
-        return "(Any) -> Float64";
-    }
-
-    [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
+    DataTypePtr getReturnTypeImpl(const DataTypes &) const override
     {
         return std::make_shared<DataTypeFloat64>();
     }
 
-    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
+    DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
+    {
+        return std::make_shared<DataTypeFloat64>();
+    }
 
-    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & /*result_type*/, size_t input_rows_count) const override
+    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
+
+    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & /*result_type*/, size_t input_rows_count) const override
     {
         auto res_column = ColumnFloat64::create();
         auto & res_data = res_column->getData();
         res_data.reserve(input_rows_count);
 
-        const GeometryKind kind = getGeometryKind(arguments[0].type);
-        if (kind == GeometryKind::Point)
-            throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "The argument of function {} must not be Point", getName());
+        callOnGeometryDataType<Point>(arguments[0].type, [&] (const auto & type)
+        {
+            using TypeConverter = std::decay_t<decltype(type)>;
+            using Converter = typename TypeConverter::Type;
 
-        ColumnGeometries geometries(arguments[0].column, kind, RingCorrection::None, input_rows_count);
-        for (size_t i = 0; i < input_rows_count; ++i)
-            res_data.push_back(Geo::perimeter<CoordinateSystem>(geometries.get(i)));
+            if constexpr (std::is_same_v<ColumnToPointsConverter<Point>, Converter>)
+                throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "The argument of function {} must not be Point", getName());
+            else
+            {
+                auto geometries = Converter::convert(arguments[0].column->convertToFullColumnIfConst());
+
+                for (size_t i = 0; i < input_rows_count; ++i)
+                    res_data.emplace_back(static_cast<Float64>(boost::geometry::perimeter(geometries[i])));
+            }
+        });
 
         return res_column;
     }
 
-    [[nodiscard]] bool useDefaultImplementationForConstants() const override
+    bool useDefaultImplementationForConstants() const override
     {
         return true;
     }
 };
 
 template <>
-const char * FunctionPolygonPerimeter<Geo::Cartesian>::name = "polygonPerimeterCartesian";
+const char * FunctionPolygonPerimeter<CartesianPoint>::name = "polygonPerimeterCartesian";
 
 template <>
-const char * FunctionPolygonPerimeter<Geo::Spherical>::name = "polygonPerimeterSpherical";
+const char * FunctionPolygonPerimeter<SphericalPoint>::name = "polygonPerimeterSpherical";
 
 }
 
@@ -120,7 +128,7 @@ SELECT polygonPerimeterCartesian([[[(0., 0.), (0., 5.), (5., 5.), (5., 0.)]]])
     FunctionDocumentation::Category category_cartesian = FunctionDocumentation::Category::GeoPolygon;
     FunctionDocumentation function_documentation_cartesian = {description_cartesian, syntax_cartesian, arguments_cartesian, {}, returned_value_cartesian, examples_cartesian, introduced_in_cartesian, category_cartesian};
 
-    factory.registerFunction<FunctionPolygonPerimeter<Geo::Cartesian>>(function_documentation_cartesian);
+    factory.registerFunction<FunctionPolygonPerimeter<CartesianPoint>>(function_documentation_cartesian);
 
     FunctionDocumentation::Description description_spherical = R"(Calculates the perimeter of the polygon.)";
     FunctionDocumentation::Syntax syntax_spherical = "polygonPerimeterSpherical(polygon)";
@@ -131,13 +139,13 @@ SELECT polygonPerimeterCartesian([[[(0., 0.), (0., 5.), (5., 5.), (5., 0.)]]])
 SELECT round(polygonPerimeterSpherical([[[(4.346693, 50.858306), (4.367945, 50.852455), (4.366227, 50.840809), (4.344961, 50.833264), (4.338074, 50.848677), (4.346693, 50.858306)]]]), 6)
                   )",
                   R"(
-0.001201
+0.045539
                   )"}};
     FunctionDocumentation::IntroducedIn introduced_in_spherical = {21, 4};
     FunctionDocumentation::Category category_spherical = FunctionDocumentation::Category::GeoPolygon;
     FunctionDocumentation function_documentation_spherical = {description_spherical, syntax_spherical, arguments_spherical, {}, returned_value_spherical, examples_spherical, introduced_in_spherical, category_spherical};
 
-    factory.registerFunction<FunctionPolygonPerimeter<Geo::Spherical>>(function_documentation_spherical);
+    factory.registerFunction<FunctionPolygonPerimeter<SphericalPoint>>(function_documentation_spherical);
 }
 
 

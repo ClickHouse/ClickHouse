@@ -87,17 +87,6 @@ export const kbIndex = {
       ]
     },
     {
-      "id": "materialized-views/modify-refresh-append-refreshable-materialized-view",
-      "title": "ALTER TABLE ... MODIFY REFRESH fails on an APPEND refreshable materialized view",
-      "description": "Changing the schedule of an APPEND refreshable materialized view fails with NOT_IMPLEMENTED unless the statement repeats APPEND. Switching modes needs CREATE OR REPLACE.",
-      "href": "/resources/support-center/knowledge-base/materialized-views/modify-refresh-append-refreshable-materialized-view",
-      "category": "Materialized views & projections",
-      "tags": [
-        "Troubleshooting",
-        "Errors and Exceptions"
-      ]
-    },
-    {
       "id": "configuration-settings/alter-user-settings-exception",
       "title": "Alter user settings exception",
       "description": "Handing the an exception thrown when altering user settings",
@@ -178,17 +167,6 @@ export const kbIndex = {
       "tags": []
     },
     {
-      "id": "materialized-views/group-by-modifiers-in-materialized-views",
-      "title": "Can I use CUBE, ROLLUP or GROUPING SETS in a materialized view?",
-      "description": "GROUP BY modifiers work in an incremental materialized view. Store a GROUPING column in the target table so that subtotal rows do not mix with real empty or zero keys.",
-      "href": "/resources/support-center/knowledge-base/materialized-views/group-by-modifiers-in-materialized-views",
-      "category": "Materialized views & projections",
-      "tags": [
-        "Data Modelling",
-        "Best Practices"
-      ]
-    },
-    {
       "id": "queries-sql/pivot",
       "title": "Can you PIVOT in ClickHouse?",
       "description": "ClickHouse doesn't have a PIVOT clause, but we can get close to this functionality using aggregate function combinators. Let's see how to do this using the UK housing prices dataset.",
@@ -229,18 +207,6 @@ export const kbIndex = {
       "tags": [
         "Settings",
         "Native Clients and Interfaces"
-      ]
-    },
-    {
-      "id": "cloud-services/clickpipes-privatelink-nlb-security-group-inbound-rules",
-      "title": "ClickPipes times out over AWS PrivateLink although the NLB targets are healthy",
-      "description": "A security group on the Network Load Balancer behind a VPC endpoint service can drop ClickPipes traffic while every AWS health check stays green. How to confirm and fix it.",
-      "href": "/resources/support-center/knowledge-base/cloud-services/clickpipes-privatelink-nlb-security-group-inbound-rules",
-      "category": "Cloud",
-      "tags": [
-        "Managing Cloud",
-        "Data Ingestion",
-        "Troubleshooting"
       ]
     },
     {
@@ -308,18 +274,6 @@ export const kbIndex = {
       ]
     },
     {
-      "id": "setup-installation/default-paths-and-files",
-      "title": "Default paths and files of a ClickHouse server installation",
-      "description": "Where a ClickHouse server installed from the deb or rpm packages keeps its configuration, logs, data, binaries and service files, and how to check the paths on your server.",
-      "href": "/resources/support-center/knowledge-base/setup-installation/default-paths-and-files",
-      "category": "Setup & installation",
-      "tags": [
-        "Server Admin",
-        "Settings",
-        "Deployments and Scaling"
-      ]
-    },
-    {
       "id": "setup-installation/difference-between-official-builds-and-3rd-party",
       "title": "Differences Between Official and 3rd-Party ClickHouse Builds",
       "description": "Understand the key differences between official ClickHouse builds and 3rd-party builds, including updates, compatibility, and security considerations.",
@@ -331,8 +285,8 @@ export const kbIndex = {
     },
     {
       "id": "general-faqs/cost-based",
-      "title": "Does ClickHouse have a cost-based optimizer?",
-      "description": "ClickHouse has a cost-based optimizer for JOIN order, JOIN build side, and PREWHERE condition order, driven by automatically collected column statistics",
+      "title": "Does ClickHouse have a cost-based optimizer",
+      "description": "ClickHouse has certain cost-based optimization mechanics",
       "href": "/resources/support-center/knowledge-base/general-faqs/cost-based",
       "category": "General & FAQs",
       "tags": []
@@ -378,18 +332,6 @@ export const kbIndex = {
       "tags": []
     },
     {
-      "id": "general-faqs/perfect-forward-secrecy",
-      "title": "Does ClickHouse support perfect forward secrecy?",
-      "description": "Every TLS 1.3 connection and every SSH session of ClickHouse is forward secret: a private key stolen tomorrow cannot decrypt traffic recorded today. The page tells the story of forward secrecy, of the incidents where it was missing, and lists what ClickHouse guarantees.",
-      "href": "/resources/support-center/knowledge-base/general-faqs/perfect-forward-secrecy",
-      "category": "General & FAQs",
-      "tags": [
-        "Security and Authentication",
-        "Concepts",
-        "Server Admin"
-      ]
-    },
-    {
       "id": "general-faqs/updates",
       "title": "Does ClickHouse support real-time updates?",
       "description": "ClickHouse supports lightweight real-time updates",
@@ -405,30 +347,6 @@ export const kbIndex = {
       "category": "Security & access control",
       "tags": [
         "Security and Authentication"
-      ]
-    },
-    {
-      "id": "general-faqs/post-quantum-cryptography",
-      "title": "Does ClickHouse use post-quantum cryptography?",
-      "description": "Data at rest in ClickHouse is encrypted with AES, which a quantum computer does not break. Data in transit is protected by the hybrid post-quantum key exchange X25519MLKEM768 in TLS 1.3, negotiated by default and enforceable by configuration.",
-      "href": "/resources/support-center/knowledge-base/general-faqs/post-quantum-cryptography",
-      "category": "General & FAQs",
-      "tags": [
-        "Security and Authentication",
-        "Concepts",
-        "Server Admin"
-      ]
-    },
-    {
-      "id": "troubleshooting/mutation-unfinished-inactive-replicas",
-      "title": "Error 341 UNFINISHED: mutation is not finished because some replicas are inactive",
-      "description": "Why a synchronous ALTER TABLE ... UPDATE or DELETE ends with error 341 UNFINISHED when a replica is not running, and how to wait only for the active replicas with mutations_sync = 3.",
-      "href": "/resources/support-center/knowledge-base/troubleshooting/mutation-unfinished-inactive-replicas",
-      "category": "Troubleshooting & errors",
-      "tags": [
-        "Errors and Exceptions",
-        "Settings",
-        "Troubleshooting"
       ]
     },
     {
@@ -454,7 +372,7 @@ export const kbIndex = {
     {
       "id": "troubleshooting/fix-developer-verification-error-in-macos",
       "title": "Fix the developer verification error in macOS",
-      "description": "Learn how to resolve the macOS developer verification error when running ClickHouse commands, using either System Settings or the terminal.",
+      "description": "Learn how to resolve the MacOS developer verification error when running ClickHouse commands, using either System Settings or the terminal.",
       "href": "/resources/support-center/knowledge-base/troubleshooting/fix-developer-verification-error-in-macos",
       "category": "Troubleshooting & errors",
       "tags": [
@@ -481,18 +399,6 @@ export const kbIndex = {
       "tags": [
         "Data Formats",
         "Data Ingestion"
-      ]
-    },
-    {
-      "id": "general-faqs/clickhouse-version-numbering",
-      "title": "How do ClickHouse version numbers work?",
-      "description": "What the four numbers of a ClickHouse version (year, month, patch, build) mean, how stable and LTS releases differ, which versions are supported, and what the revision is.",
-      "href": "/resources/support-center/knowledge-base/general-faqs/clickhouse-version-numbering",
-      "category": "General & FAQs",
-      "tags": [
-        "Concepts",
-        "Server Admin",
-        "Deployments and Scaling"
       ]
     },
     {
@@ -524,17 +430,6 @@ export const kbIndex = {
       "tags": [
         "Data Sources",
         "Data Formats"
-      ]
-    },
-    {
-      "id": "security/create-read-only-user",
-      "title": "How do I create a read-only user or role?",
-      "description": "Create a role that has only SELECT privileges and grant it to a user. Optionally add the readonly setting so that writes are refused whatever is granted later.",
-      "href": "/resources/support-center/knowledge-base/security/create-read-only-user",
-      "category": "Security & access control",
-      "tags": [
-        "Security and Authentication",
-        "Settings"
       ]
     },
     {
@@ -601,18 +496,6 @@ export const kbIndex = {
       ]
     },
     {
-      "id": "troubleshooting/stop-running-optimize-final",
-      "title": "How do I stop a running OPTIMIZE FINAL?",
-      "description": "How to abort the merge started by OPTIMIZE TABLE ... FINAL with SYSTEM STOP MERGES, why cancelling the query does not stop it, and what is different for replicated tables.",
-      "href": "/resources/support-center/knowledge-base/troubleshooting/stop-running-optimize-final",
-      "category": "Troubleshooting & errors",
-      "tags": [
-        "Troubleshooting",
-        "Managing Data",
-        "Server Admin"
-      ]
-    },
-    {
       "id": "integrations/node-js-example",
       "title": "How do I use NodeJS with @clickhouse/client",
       "description": "Learn how to use @clickhouse/client in a Node.js application to interact with ClickHouse and perform queries.",
@@ -643,53 +526,6 @@ export const kbIndex = {
       ]
     },
     {
-      "id": "configuration-settings/add-disk-to-clickhouse-server",
-      "title": "How to add a disk to a ClickHouse server",
-      "description": "Add a second disk to a self-managed ClickHouse server by declaring it in the storage configuration and adding it to the volume of the storage policy that your tables use.",
-      "href": "/resources/support-center/knowledge-base/configuration-settings/add-disk-to-clickhouse-server",
-      "category": "Configuration & settings",
-      "tags": [
-        "Server Admin",
-        "Deployments and Scaling",
-        "Managing Data"
-      ]
-    },
-    {
-      "id": "cloud-services/manage-ip-access-list-with-cloud-api",
-      "title": "How to add or remove IP access list entries of a ClickHouse Cloud service with the API",
-      "description": "Use the ClickHouse Cloud API to add addresses to and remove addresses from the IP access list of a service with one PATCH request, and to check the resulting list.",
-      "href": "/resources/support-center/knowledge-base/cloud-services/manage-ip-access-list-with-cloud-api",
-      "category": "Cloud",
-      "tags": [
-        "Managing Cloud",
-        "Security and Authentication",
-        "Tools and Utilities"
-      ]
-    },
-    {
-      "id": "materialized-views/aggregate-multiple-time-buckets-with-one-materialized-view",
-      "title": "How to aggregate data into several time buckets with a single materialized view",
-      "description": "Use ARRAY JOIN in one materialized view to write 5-minute, hourly and daily aggregates into a single AggregatingMergeTree table, and check them against the source table.",
-      "href": "/resources/support-center/knowledge-base/materialized-views/aggregate-multiple-time-buckets-with-one-materialized-view",
-      "category": "Materialized views & projections",
-      "tags": [
-        "Data Modelling",
-        "Use Cases"
-      ]
-    },
-    {
-      "id": "security/dynamic-row-policy-with-custom-settings",
-      "title": "How to build a dynamic row policy with a custom setting",
-      "description": "Filter a table per tenant with a single row policy: the policy reads a custom SQL_ setting with getSetting, and each query, session or user supplies the value.",
-      "href": "/resources/support-center/knowledge-base/security/dynamic-row-policy-with-custom-settings",
-      "category": "Security & access control",
-      "tags": [
-        "Security and Authentication",
-        "Settings",
-        "Use Cases"
-      ]
-    },
-    {
       "id": "setup-installation/llvm-clang-up-to-date",
       "title": "How to build LLVM and clang on Linux",
       "description": "Commands to build LLVM and clang on Linux.",
@@ -707,18 +543,6 @@ export const kbIndex = {
       "href": "/resources/support-center/knowledge-base/data-management/calculate-ratio-of-zero-sparse-serialization",
       "category": "Data management",
       "tags": [
-        "Performance and Optimizations"
-      ]
-    },
-    {
-      "id": "cloud-services/cloud-service-cpu-memory-allocation-and-usage-sql",
-      "title": "How to check the CPU and memory allocated to and used by a ClickHouse Cloud service with SQL",
-      "description": "SQL queries on system tables that show the CPU and memory allocated to each replica of a ClickHouse Cloud service and how much of them the service uses over time.",
-      "href": "/resources/support-center/knowledge-base/cloud-services/cloud-service-cpu-memory-allocation-and-usage-sql",
-      "category": "Cloud",
-      "tags": [
-        "Managing Cloud",
-        "System Tables",
         "Performance and Optimizations"
       ]
     },
@@ -745,30 +569,6 @@ export const kbIndex = {
       ]
     },
     {
-      "id": "configuration-settings/server-setting-change-requires-restart",
-      "title": "How to check whether a server setting can be changed without a restart",
-      "description": "Use the changeable_without_restart column of system.server_settings to find out whether a change to a server setting is applied on configuration reload or needs a restart.",
-      "href": "/resources/support-center/knowledge-base/configuration-settings/server-setting-change-requires-restart",
-      "category": "Configuration & settings",
-      "tags": [
-        "Settings",
-        "Server Admin",
-        "System Tables"
-      ]
-    },
-    {
-      "id": "monitoring-debugging/check-insert-deduplication",
-      "title": "How to check whether inserts were deduplicated",
-      "description": "Find inserts that ClickHouse skipped as duplicates: the DuplicatedInsertedBlocks event in system.query_log and the INSERT_WAS_DEDUPLICATED entries of system.part_log.",
-      "href": "/resources/support-center/knowledge-base/monitoring-debugging/check-insert-deduplication",
-      "category": "Monitoring & debugging",
-      "tags": [
-        "Data Ingestion",
-        "System Tables",
-        "Troubleshooting"
-      ]
-    },
-    {
       "id": "cloud-services/how-to-check-my-clickhouse-cloud-sevice-state",
       "title": "How to check your ClickHouse Cloud service state",
       "description": "Learn how to use the ClickHouse Cloud API to check if your service is stopped, idle, or running without waking it up.",
@@ -786,18 +586,6 @@ export const kbIndex = {
       "category": "Monitoring & debugging",
       "tags": [
         "Tools and Utilities"
-      ]
-    },
-    {
-      "id": "configuration-settings/configure-odbc-bridge-logging",
-      "title": "How to configure logging for clickhouse-odbc-bridge",
-      "description": "Set the log files and the log level of clickhouse-odbc-bridge with the odbc_bridge_* keys in the logger section of the ClickHouse server configuration.",
-      "href": "/resources/support-center/knowledge-base/configuration-settings/configure-odbc-bridge-logging",
-      "category": "Configuration & settings",
-      "tags": [
-        "Server Admin",
-        "Settings",
-        "Troubleshooting"
       ]
     },
     {
@@ -832,17 +620,6 @@ export const kbIndex = {
       ]
     },
     {
-      "id": "queries-sql/convert-timestamps-with-time-zone-from-column",
-      "title": "How to convert timestamps using a time zone stored in another column",
-      "description": "toTimeZone fails with ILLEGAL_COLUMN when the time zone comes from a column. Learn why the time zone must be constant and how to get the local time of each row with toString or formatDateTime.",
-      "href": "/resources/support-center/knowledge-base/queries-sql/convert-timestamps-with-time-zone-from-column",
-      "category": "Queries & SQL",
-      "tags": [
-        "Functions",
-        "Errors and Exceptions"
-      ]
-    },
-    {
       "id": "data-management/dictionary-using-strings",
       "title": "How to Create a ClickHouse Dictionary with String Keys and Values",
       "description": "Learn how to create a ClickHouse dictionary using string keys and values from a MergeTree table as the source, with examples of setup and usage.",
@@ -860,40 +637,6 @@ export const kbIndex = {
       "category": "Tables & schema",
       "tags": [
         "Deployments and Scaling"
-      ]
-    },
-    {
-      "id": "security/cloud-user-and-role-with-full-access-to-one-database",
-      "title": "How to create a user and role with full access to a single database in ClickHouse Cloud",
-      "description": "Create a role that holds every privilege you can grant on one database with GRANT CURRENT GRANTS, assign it to a user, and check what the user can and cannot do.",
-      "href": "/resources/support-center/knowledge-base/security/cloud-user-and-role-with-full-access-to-one-database",
-      "category": "Security & access control",
-      "tags": [
-        "Security and Authentication",
-        "Managing Cloud"
-      ]
-    },
-    {
-      "id": "data-management/bulk-delete-or-correct-rows-with-replace-partition",
-      "title": "How to delete or correct rows in bulk with REPLACE PARTITION instead of a mutation",
-      "description": "Remove or fix many rows of a partitioned MergeTree table without a mutation: rebuild the affected partitions in a staging table and swap them in with REPLACE PARTITION.",
-      "href": "/resources/support-center/knowledge-base/data-management/bulk-delete-or-correct-rows-with-replace-partition",
-      "category": "Data management",
-      "tags": [
-        "Managing Data",
-        "Best Practices"
-      ]
-    },
-    {
-      "id": "performance-optimization/enable-column-statistics-with-old-compatibility",
-      "title": "How to enable column statistics for JOIN optimization when compatibility is set to an older version",
-      "description": "With a compatibility setting below 26.4 in the default profile, tables get no automatic column statistics after an upgrade. Enable them per table and backfill existing parts.",
-      "href": "/resources/support-center/knowledge-base/performance-optimization/enable-column-statistics-with-old-compatibility",
-      "category": "Performance & optimization",
-      "tags": [
-        "Performance and Optimizations",
-        "Settings",
-        "Troubleshooting"
       ]
     },
     {
@@ -928,30 +671,6 @@ export const kbIndex = {
       ]
     },
     {
-      "id": "troubleshooting/find-failed-merges-and-mutations",
-      "title": "How to find failed merges and mutations",
-      "description": "Background merges and mutations do not appear in system.query_log. Find their failures in system.part_log, system.text_log, system.mutations and system.replication_queue.",
-      "href": "/resources/support-center/knowledge-base/troubleshooting/find-failed-merges-and-mutations",
-      "category": "Troubleshooting & errors",
-      "tags": [
-        "Troubleshooting",
-        "System Tables",
-        "Managing Data"
-      ]
-    },
-    {
-      "id": "monitoring-debugging/find-oldest-unfinished-mutation",
-      "title": "How to find the oldest unfinished mutation and kill stuck mutations",
-      "description": "Use system.mutations to get the age of the oldest unfinished mutation, read latest_fail_reason to see why it cannot finish, and remove it with KILL MUTATION.",
-      "href": "/resources/support-center/knowledge-base/monitoring-debugging/find-oldest-unfinished-mutation",
-      "category": "Monitoring & debugging",
-      "tags": [
-        "System Tables",
-        "Troubleshooting",
-        "Managing Data"
-      ]
-    },
-    {
       "id": "monitoring-debugging/generate-har-file",
       "title": "How to generate a HAR file for support",
       "description": "A HAR (HTTP Archive) file captures the network activity in your browser. It can help our support team diagnose slow page loads, failed requests, or other network issues.",
@@ -959,30 +678,6 @@ export const kbIndex = {
       "category": "Monitoring & debugging",
       "tags": [
         "Tools and Utilities"
-      ]
-    },
-    {
-      "id": "cloud-services/cloud-service-size-history-from-system-tables",
-      "title": "How to get the history of the size of a ClickHouse Cloud service from system tables",
-      "description": "Query system.asynchronous_metric_log to see the number of replicas, the total CPU and the total memory of a ClickHouse Cloud service over time, and when they changed.",
-      "href": "/resources/support-center/knowledge-base/cloud-services/cloud-service-size-history-from-system-tables",
-      "category": "Cloud",
-      "tags": [
-        "Managing Cloud",
-        "System Tables",
-        "Deployments and Scaling"
-      ]
-    },
-    {
-      "id": "integrations/log-pipeline-best-practices-duplicates-retry-storms-timestamps",
-      "title": "How to handle duplicates, retry storms and bad timestamps from log shippers such as Vector or Cribl",
-      "description": "Log pipelines that deliver at least once cause duplicate rows, retry storms and rejected batches. How to recognize each of them in ClickHouse and what to change in the pipeline.",
-      "href": "/resources/support-center/knowledge-base/integrations/log-pipeline-best-practices-duplicates-retry-storms-timestamps",
-      "category": "Integrations & client libraries",
-      "tags": [
-        "Data Ingestion",
-        "Best Practices",
-        "Troubleshooting"
       ]
     },
     {
@@ -1016,46 +711,12 @@ export const kbIndex = {
       ]
     },
     {
-      "id": "queries-sql/softmax-udf",
-      "title": "How to implement a softmax function as a SQL user-defined function",
-      "description": "ClickHouse has no built-in softmax function. Learn how to build a numerically stable softmax for arrays from array functions and wrap it in a SQL user-defined function.",
-      "href": "/resources/support-center/knowledge-base/queries-sql/softmax-udf",
-      "category": "Queries & SQL",
-      "tags": [
-        "Functions",
-        "Use Cases"
-      ]
-    },
-    {
-      "id": "tables-schema/scd-type-2-in-clickhouse",
-      "title": "How to implement slowly changing dimensions (SCD type 2) in ClickHouse",
-      "description": "Keep every version of a dimension row in an append-only table, detect changes at insert time with a materialized view, and query validity intervals with a window function or ASOF JOIN.",
-      "href": "/resources/support-center/knowledge-base/tables-schema/scd-type-2-in-clickhouse",
-      "category": "Tables & schema",
-      "tags": [
-        "Data Modelling",
-        "Use Cases"
-      ]
-    },
-    {
       "id": "data-import-export/json-import",
       "title": "How to import JSON into ClickHouse?",
       "description": "This page shows you how to import JSON into ClickHouse",
       "href": "/resources/support-center/knowledge-base/data-import-export/json-import",
       "category": "Data import & export",
       "tags": []
-    },
-    {
-      "id": "integrations/python-clickhouse-connect-arrow-stream-chunk-size",
-      "title": "How to increase the chunk size of query_arrow_stream in clickhouse-connect",
-      "description": "Each chunk of query_arrow_stream is one Arrow record batch written by the server. See which ClickHouse settings make the batches larger for tables and for Parquet files.",
-      "href": "/resources/support-center/knowledge-base/integrations/python-clickhouse-connect-arrow-stream-chunk-size",
-      "category": "Integrations & client libraries",
-      "tags": [
-        "Language Clients",
-        "Settings",
-        "Performance and Optimizations"
-      ]
     },
     {
       "id": "setup-installation/how-to-increase-thread-pool-size",
@@ -1098,39 +759,6 @@ export const kbIndex = {
       ]
     },
     {
-      "id": "performance-optimization/replacingmergetree-final-query-performance",
-      "title": "How to keep FINAL queries fast on ReplacingMergeTree",
-      "description": "Make SELECT ... FINAL on ReplacingMergeTree read less data: filter on the leading sorting key columns, keep the partition key inside the sorting key, and know the related settings.",
-      "href": "/resources/support-center/knowledge-base/performance-optimization/replacingmergetree-final-query-performance",
-      "category": "Performance & optimization",
-      "tags": [
-        "Performance and Optimizations",
-        "Best Practices",
-        "Core Data Concepts"
-      ]
-    },
-    {
-      "id": "materialized-views/last-point-queries-materialized-view-vs-projection",
-      "title": "How to keep the latest row per group: materialized view versus projection",
-      "description": "Get the latest row for each key with LIMIT BY or argMax, then precompute it with an AggregatingMergeTree materialized view or with an aggregate projection.",
-      "href": "/resources/support-center/knowledge-base/materialized-views/last-point-queries-materialized-view-vs-projection",
-      "category": "Materialized views & projections",
-      "tags": [
-        "Data Modelling",
-        "Performance and Optimizations"
-      ]
-    },
-    {
-      "id": "queries-sql/array-lookup-with-mapfromarrays-and-arraymap",
-      "title": "How to look up values of one array by keys from another array",
-      "description": "How to translate an array of keys, or nested arrays of keys, into the matching values from a second array with mapFromArrays and arrayMap, and what happens for missing keys.",
-      "href": "/resources/support-center/knowledge-base/queries-sql/array-lookup-with-mapfromarrays-and-arraymap",
-      "category": "Queries & SQL",
-      "tags": [
-        "Functions"
-      ]
-    },
-    {
       "id": "performance-optimization/check-query-processing-time-only",
       "title": "How to Measure Query Processing Time Without Returning Rows",
       "description": "Learn how to use the `FORMAT Null` option in ClickHouse to measure query processing time without returning any rows to the client.",
@@ -1138,18 +766,6 @@ export const kbIndex = {
       "category": "Performance & optimization",
       "tags": [
         "Performance and Optimizations"
-      ]
-    },
-    {
-      "id": "monitoring-debugging/monitor-broken-and-lost-parts",
-      "title": "How to monitor ClickHouse for broken and lost data parts",
-      "description": "Watch the reason column of system.detached_parts for parts that the server set aside as broken, and lost_part_count in system.replicas for parts that no replica has.",
-      "href": "/resources/support-center/knowledge-base/monitoring-debugging/monitor-broken-and-lost-parts",
-      "category": "Monitoring & debugging",
-      "tags": [
-        "System Tables",
-        "Troubleshooting",
-        "Server Admin"
       ]
     },
     {
@@ -1173,28 +789,6 @@ export const kbIndex = {
       ]
     },
     {
-      "id": "queries-sql/parse-string-as-array",
-      "title": "How to parse a string containing an array into an Array column",
-      "description": "How to convert a String that holds a JSON-style array into Array(String) with JSONExtract, why a plain CAST fails for it, and how NULL values are handled.",
-      "href": "/resources/support-center/knowledge-base/queries-sql/parse-string-as-array",
-      "category": "Queries & SQL",
-      "tags": [
-        "Functions",
-        "Data Formats"
-      ]
-    },
-    {
-      "id": "queries-sql/merge-table-function-with-schema-changes",
-      "title": "How to query tables with different schemas through the merge table function",
-      "description": "How to read a field that moved from a Map key to its own column when you query old and new tables together with the merge table function or a Merge table.",
-      "href": "/resources/support-center/knowledge-base/queries-sql/merge-table-function-with-schema-changes",
-      "category": "Queries & SQL",
-      "tags": [
-        "Data Modelling",
-        "Functions"
-      ]
-    },
-    {
       "id": "tables-schema/recreate-table-across-terminals",
       "title": "How to quickly recreate a small table across different terminals",
       "description": "Learn how to quickly recreate a small table and its data across different terminals using copy/paste for development environments.",
@@ -1215,109 +809,13 @@ export const kbIndex = {
       ]
     },
     {
-      "id": "data-management/reduce-backup-size",
-      "title": "How to reduce backup size",
-      "description": "What makes ClickHouse backups large and how to shrink them: retention, unused data, parts rewritten by mutations and merges, and column codecs, with measured examples.",
-      "href": "/resources/support-center/knowledge-base/data-management/reduce-backup-size",
-      "category": "Data management",
-      "tags": [
-        "Managing Data",
-        "Best Practices",
-        "Performance and Optimizations"
-      ]
-    },
-    {
-      "id": "troubleshooting/memory-limit-exceeded-insert-select",
-      "title": "How to reduce memory usage of INSERT INTO ... SELECT (MEMORY_LIMIT_EXCEEDED)",
-      "description": "Why INSERT INTO ... SELECT can fail with MEMORY_LIMIT_EXCEEDED, and how max_insert_threads, max_threads and min_insert_block_size_rows trade memory for speed and number of parts.",
-      "href": "/resources/support-center/knowledge-base/troubleshooting/memory-limit-exceeded-insert-select",
-      "category": "Troubleshooting & errors",
-      "tags": [
-        "Errors and Exceptions",
-        "Settings",
-        "Performance and Optimizations"
-      ]
-    },
-    {
-      "id": "security/remove-default-user-in-cluster-use-secret",
-      "title": "How to remove the default user in a cluster and use a cluster secret for inter-node authentication",
-      "description": "In a self-managed cluster, Distributed queries connect to the other servers as the default user. Replace it with an administrator account and a cluster secret before you remove it.",
-      "href": "/resources/support-center/knowledge-base/security/remove-default-user-in-cluster-use-secret",
-      "category": "Security & access control",
-      "tags": [
-        "Security and Authentication",
-        "Server Admin",
-        "Deployments and Scaling"
-      ]
-    },
-    {
-      "id": "tables-schema/rename-column-with-dot-in-name",
-      "title": "How to rename a column that has a dot in its name",
-      "description": "Why RENAME COLUMN fails with \"Cannot rename column from nested struct to normal column and vice versa\" for a column name with a dot, and how to move the data to a new column.",
-      "href": "/resources/support-center/knowledge-base/tables-schema/rename-column-with-dot-in-name",
-      "category": "Tables & schema",
-      "tags": [
-        "Errors and Exceptions",
-        "Managing Data",
-        "Troubleshooting"
-      ]
-    },
-    {
-      "id": "tables-schema/rename-key-column-with-alias-column",
-      "title": "How to rename a column that is part of the sorting key or primary key",
-      "description": "A column used in ORDER BY, PRIMARY KEY or PARTITION BY cannot be renamed. Add an ALIAS column to query it under a new name without rewriting data, and keep using the primary index.",
-      "href": "/resources/support-center/knowledge-base/tables-schema/rename-key-column-with-alias-column",
-      "category": "Tables & schema",
-      "tags": [
-        "Managing Data",
-        "Data Modelling",
-        "Errors and Exceptions"
-      ]
-    },
-    {
-      "id": "troubleshooting/too-many-mutations-error",
-      "title": "How to resolve the TOO_MANY_MUTATIONS error",
-      "description": "A table rejects new mutations with TOO_MANY_MUTATIONS when its queue of unfinished mutations is full. Find the mutation that blocks the queue, kill it, and undo its schema change.",
-      "href": "/resources/support-center/knowledge-base/troubleshooting/too-many-mutations-error",
-      "category": "Troubleshooting & errors",
-      "tags": [
-        "Errors and Exceptions",
-        "Troubleshooting",
-        "Managing Data"
-      ]
-    },
-    {
       "id": "troubleshooting/restore-replica-after-storage-failure",
       "title": "How to restore a replica after storage failure",
-      "description": "This article explains how to recover data when using replicated tables in atomic databases in ClickHouse and disks/storage on one of the replicas is lost/corrupted.",
+      "description": "This article explains how to recover data when using replicated tables in atomic databases in ClickHouse and disks/storage on one of the replica is lost/currupted.",
       "href": "/resources/support-center/knowledge-base/troubleshooting/restore-replica-after-storage-failure",
       "category": "Troubleshooting & errors",
       "tags": [
         "Deployments and Scaling"
-      ]
-    },
-    {
-      "id": "data-import-export/s3queue-rotate-credentials",
-      "title": "How to rotate the credentials of an S3Queue table without reprocessing files",
-      "description": "Replace the access key of an S3Queue table by creating a second table with the new credentials on the same keeper_path, exchanging the two tables and dropping the old one.",
-      "href": "/resources/support-center/knowledge-base/data-import-export/s3queue-rotate-credentials",
-      "category": "Data import & export",
-      "tags": [
-        "Data Ingestion",
-        "Security and Authentication",
-        "Managing Data"
-      ]
-    },
-    {
-      "id": "data-import-export/kafka-table-engine-dead-letter-topic",
-      "title": "How to route malformed Kafka messages to a dead-letter topic with the Kafka table engine",
-      "description": "Use kafka_handle_error_mode = stream and two materialized views to insert well-formed Kafka messages into a table and send messages that fail to parse to a dead-letter topic.",
-      "href": "/resources/support-center/knowledge-base/data-import-export/kafka-table-engine-dead-letter-topic",
-      "category": "Data import & export",
-      "tags": [
-        "Data Ingestion",
-        "Data Sources",
-        "Errors and Exceptions"
       ]
     },
     {
@@ -1328,86 +826,6 @@ export const kbIndex = {
       "category": "Integrations & client libraries",
       "tags": [
         "Native Clients and Interfaces"
-      ]
-    },
-    {
-      "id": "performance-optimization/sizing-min-insert-block-size-bytes",
-      "title": "How to size min_insert_block_size_bytes to avoid TOO_MANY_PARTS on wide tables",
-      "description": "min_insert_block_size_bytes counts uncompressed bytes in memory, so parts on disk are much smaller than the setting. Measure compression and insert memory before you raise it.",
-      "href": "/resources/support-center/knowledge-base/performance-optimization/sizing-min-insert-block-size-bytes",
-      "category": "Performance & optimization",
-      "tags": [
-        "Performance and Optimizations",
-        "Settings",
-        "Data Ingestion"
-      ]
-    },
-    {
-      "id": "data-import-export/s3queue-store-file-name-and-path",
-      "title": "How to store the source file name and path when ingesting with S3Queue",
-      "description": "Keep the name and path of the source file for every row ingested through an S3Queue table by selecting the _path and _file virtual columns in the materialized view.",
-      "href": "/resources/support-center/knowledge-base/data-import-export/s3queue-store-file-name-and-path",
-      "category": "Data import & export",
-      "tags": [
-        "Data Ingestion",
-        "Data Sources"
-      ]
-    },
-    {
-      "id": "general-faqs/test-queries-on-different-clickhouse-versions",
-      "title": "How to test queries on different ClickHouse versions without installing ClickHouse",
-      "description": "Use ClickHouse Fiddle to run a query on a chosen ClickHouse version in the browser, and learn what the compatibility setting and system.settings_changes can tell you.",
-      "href": "/resources/support-center/knowledge-base/general-faqs/test-queries-on-different-clickhouse-versions",
-      "category": "General & FAQs",
-      "tags": [
-        "Tools and Utilities",
-        "Troubleshooting"
-      ]
-    },
-    {
-      "id": "troubleshooting/throttle-replica-recovery",
-      "title": "How to throttle replica recovery",
-      "description": "A recovering replica downloads all parts from other replicas without a bandwidth limit. Learn which settings limit the network speed and the number of parallel fetches.",
-      "href": "/resources/support-center/knowledge-base/troubleshooting/throttle-replica-recovery",
-      "category": "Troubleshooting & errors",
-      "tags": [
-        "Deployments and Scaling",
-        "Server Admin",
-        "Settings"
-      ]
-    },
-    {
-      "id": "troubleshooting/troubleshoot-async-inserts",
-      "title": "How to troubleshoot failed asynchronous inserts",
-      "description": "Use system.asynchronous_insert_log to find asynchronous inserts that failed to parse or to flush, read the exception, and see which other inserts of the batch were lost.",
-      "href": "/resources/support-center/knowledge-base/troubleshooting/troubleshoot-async-inserts",
-      "category": "Troubleshooting & errors",
-      "tags": [
-        "Troubleshooting",
-        "Data Ingestion",
-        "System Tables"
-      ]
-    },
-    {
-      "id": "data-import-export/json-array-of-objects-to-rows",
-      "title": "How to turn an array of objects in a JSON response into table rows",
-      "description": "Read a JSON document whose records are nested in an array of objects, such as a REST API response, and expand the array into one table row per object with ARRAY JOIN.",
-      "href": "/resources/support-center/knowledge-base/data-import-export/json-array-of-objects-to-rows",
-      "category": "Data import & export",
-      "tags": [
-        "Data Formats",
-        "Data Ingestion"
-      ]
-    },
-    {
-      "id": "data-management/update-column-from-another-table-using-dictionary",
-      "title": "How to update a column with values from another table using a dictionary",
-      "description": "Fill or correct a column with values looked up in another table by loading that table into a dictionary and calling dictGet in ALTER TABLE ... UPDATE.",
-      "href": "/resources/support-center/knowledge-base/data-management/update-column-from-another-table-using-dictionary",
-      "category": "Data management",
-      "tags": [
-        "Managing Data",
-        "Functions"
       ]
     },
     {
@@ -1458,29 +876,6 @@ export const kbIndex = {
       "category": "Monitoring & debugging",
       "tags": [
         "Performance and Optimizations"
-      ]
-    },
-    {
-      "id": "troubleshooting/create-table-as-select-replicated-database",
-      "title": "How to work around \"CREATE AS SELECT is not supported with Replicated databases\"",
-      "description": "CREATE TABLE ... AS SELECT with a replicated table engine is rejected in a Replicated database. Create the table with EMPTY AS SELECT and fill it with INSERT ... SELECT instead.",
-      "href": "/resources/support-center/knowledge-base/troubleshooting/create-table-as-select-replicated-database",
-      "category": "Troubleshooting & errors",
-      "tags": [
-        "Errors and Exceptions",
-        "Troubleshooting"
-      ]
-    },
-    {
-      "id": "troubleshooting/http-request-uri-invalid-or-too-long",
-      "title": "HTTP 400 \"HTTP request URI invalid or too long\": why the query is not in system.query_log and how to fix it",
-      "description": "The HTTP interface rejects a request whose URL exceeds http_max_uri_size (1 MiB) before a query exists, so system.query_log has no record of it. Move large values from the URL to the request body.",
-      "href": "/resources/support-center/knowledge-base/troubleshooting/http-request-uri-invalid-or-too-long",
-      "category": "Troubleshooting & errors",
-      "tags": [
-        "Troubleshooting",
-        "Errors and Exceptions",
-        "Native Clients and Interfaces"
       ]
     },
     {
@@ -1623,18 +1018,6 @@ export const kbIndex = {
       ]
     },
     {
-      "id": "troubleshooting/on-cluster-ddl-fails-after-replacing-failed-replica",
-      "title": "ON CLUSTER queries fail after replacing a failed replica",
-      "description": "After a replica is lost and replaced, ON CLUSTER queries time out or fail on the new host. Update the cluster definition, recreate the tables on the new host and drop the lost replica.",
-      "href": "/resources/support-center/knowledge-base/troubleshooting/on-cluster-ddl-fails-after-replacing-failed-replica",
-      "category": "Troubleshooting & errors",
-      "tags": [
-        "Troubleshooting",
-        "Deployments and Scaling",
-        "Server Admin"
-      ]
-    },
-    {
       "id": "monitoring-debugging/profiling-clickhouse-with-llvm-xray",
       "title": "Profiling ClickHouse with LLVM's XRay",
       "description": "Learn how to profile ClickHouse using LLVM's XRay instrumentation profiler, visualize traces, and analyze performance.",
@@ -1678,54 +1061,6 @@ export const kbIndex = {
       ]
     },
     {
-      "id": "troubleshooting/json-cannot-parse-escape-sequence-surrogate-pair",
-      "title": "Resolving \"Cannot parse escape sequence: missing second part of surrogate pair\" when inserting JSON",
-      "description": "Why a JSON insert fails with CANNOT_PARSE_ESCAPE_SEQUENCE (code 25) on an unpaired surrogate or a broken unicode escape, and how to skip such rows or store them as is.",
-      "href": "/resources/support-center/knowledge-base/troubleshooting/json-cannot-parse-escape-sequence-surrogate-pair",
-      "category": "Troubleshooting & errors",
-      "tags": [
-        "Errors and Exceptions",
-        "Data Formats",
-        "Troubleshooting"
-      ]
-    },
-    {
-      "id": "troubleshooting/s3-part-number-exceeded-during-merge",
-      "title": "Resolving \"Part number exceeded 10000 while writing to S3\" during merges or OPTIMIZE FINAL",
-      "description": "Why a merge or OPTIMIZE FINAL on an S3 disk fails with INVALID_CONFIG_PARAMETER \"Part number exceeded\", what the limit on the size of one file is, and how to get below it.",
-      "href": "/resources/support-center/knowledge-base/troubleshooting/s3-part-number-exceeded-during-merge",
-      "category": "Troubleshooting & errors",
-      "tags": [
-        "Errors and Exceptions",
-        "Troubleshooting",
-        "Managing Data"
-      ]
-    },
-    {
-      "id": "troubleshooting/alter-fails-previous-mutations-not-finished",
-      "title": "Resolving \"Previous mutation queries are not finished yet\" on ALTER",
-      "description": "An ALTER is rejected or fails because earlier mutations of the table are not finished. Find the mutation that is stuck in system.mutations and remove it with KILL MUTATION.",
-      "href": "/resources/support-center/knowledge-base/troubleshooting/alter-fails-previous-mutations-not-finished",
-      "category": "Troubleshooting & errors",
-      "tags": [
-        "Errors and Exceptions",
-        "Managing Data",
-        "Troubleshooting"
-      ]
-    },
-    {
-      "id": "troubleshooting/cannot-drop-table-or-partition-max-size-to-drop",
-      "title": "Resolving \"Table or Partition was not dropped: Size is greater than max_[table/partition]_size_to_drop\"",
-      "description": "Why ClickHouse refuses to drop or truncate a large MergeTree table or partition with error 359, and how to lift the limit for one query, for the server, or with a flag file.",
-      "href": "/resources/support-center/knowledge-base/troubleshooting/cannot-drop-table-or-partition-max-size-to-drop",
-      "category": "Troubleshooting & errors",
-      "tags": [
-        "Errors and Exceptions",
-        "Troubleshooting",
-        "Settings"
-      ]
-    },
-    {
       "id": "troubleshooting/certificate-verify-failed-error",
       "title": "Resolving SSL certificate verify error in ClickHouse",
       "description": "Learn how to resolve the SSL Exception CERTIFICATE_VERIFY_FAILED error.",
@@ -1757,29 +1092,6 @@ export const kbIndex = {
       ]
     },
     {
-      "id": "troubleshooting/too-many-parts-in-total-vs-partitions-per-insert-block",
-      "title": "Resolving TOO_MANY_PARTS (error 252) caused by too many partitions",
-      "description": "Tell apart the messages of error 252 TOO_MANY_PARTS, recognize the two that are caused by the partition key and not by slow merges, and fix the partition key.",
-      "href": "/resources/support-center/knowledge-base/troubleshooting/too-many-parts-in-total-vs-partitions-per-insert-block",
-      "category": "Troubleshooting & errors",
-      "tags": [
-        "Errors and Exceptions",
-        "Troubleshooting",
-        "Data Modelling"
-      ]
-    },
-    {
-      "id": "troubleshooting/unknown-table-in-subquery-with-remote",
-      "title": "Resolving UNKNOWN_DATABASE or UNKNOWN_TABLE errors in subqueries and joins with remote and remoteSecure",
-      "description": "A subquery or JOIN in a query that reads from remote or remoteSecure runs on the remote server, where your local table does not exist. GLOBAL IN and GLOBAL JOIN send the local data along.",
-      "href": "/resources/support-center/knowledge-base/troubleshooting/unknown-table-in-subquery-with-remote",
-      "category": "Troubleshooting & errors",
-      "tags": [
-        "Errors and Exceptions",
-        "Troubleshooting"
-      ]
-    },
-    {
       "id": "tables-schema/runbook-json",
       "title": "Runbook: JSON schema",
       "description": "Choose the right schema approach for JSON data in ClickHouse — typed columns, hybrid, native JSON, or String storage",
@@ -1788,18 +1100,6 @@ export const kbIndex = {
       "tags": [
         "Runbooks",
         "Data Modelling"
-      ]
-    },
-    {
-      "id": "troubleshooting/s3queue-no-zookeeper-configuration",
-      "title": "S3Queue fails with \"There is no Zookeeper configuration in server config\" on a single-node server",
-      "description": "An S3Queue table needs ClickHouse Keeper even on a single self-managed server. Resolve the NO_ELEMENTS_IN_CONFIG error by enabling the embedded ClickHouse Keeper in clickhouse-server.",
-      "href": "/resources/support-center/knowledge-base/troubleshooting/s3queue-no-zookeeper-configuration",
-      "category": "Troubleshooting & errors",
-      "tags": [
-        "Troubleshooting",
-        "Errors and Exceptions",
-        "Data Ingestion"
       ]
     },
     {
@@ -1823,16 +1123,6 @@ export const kbIndex = {
       ]
     },
     {
-      "id": "setup-installation/set-up-clickhouse-documentation-mcp-server",
-      "title": "Set up the ClickHouse documentation MCP server",
-      "description": "Connect AI tools to the ClickHouse documentation through the Model Context Protocol.",
-      "href": "/resources/support-center/knowledge-base/setup-installation/set-up-clickhouse-documentation-mcp-server",
-      "category": "Setup & installation",
-      "tags": [
-        "Tools and Utilities"
-      ]
-    },
-    {
       "id": "performance-optimization/query-max-execution-time",
       "title": "Setting a limit on query execution time",
       "description": "How to enforce limit on max query execution time",
@@ -1841,18 +1131,6 @@ export const kbIndex = {
       "tags": [
         "Managing Cloud",
         "Settings"
-      ]
-    },
-    {
-      "id": "tables-schema/timestamp-precision-in-primary-key",
-      "title": "Should I use a high-precision timestamp in the primary key?",
-      "description": "Measures how a microsecond DateTime64 timestamp, a rounded copy of it and a rounding expression in the sorting key change the number of granules a query reads, and which one to choose.",
-      "href": "/resources/support-center/knowledge-base/tables-schema/timestamp-precision-in-primary-key",
-      "category": "Tables & schema",
-      "tags": [
-        "Data Modelling",
-        "Performance and Optimizations",
-        "Best Practices"
       ]
     },
     {
@@ -1877,18 +1155,6 @@ export const kbIndex = {
       ]
     },
     {
-      "id": "integrations/tableau-cloud-ip-access-list",
-      "title": "Tableau Cloud cannot connect to ClickHouse Cloud: add the Tableau Cloud IP addresses to the IP access list",
-      "description": "A data source published to Tableau Cloud connects from the servers of Tableau Cloud, not from your computer. Add their IP addresses to the IP access list of your ClickHouse Cloud service.",
-      "href": "/resources/support-center/knowledge-base/integrations/tableau-cloud-ip-access-list",
-      "category": "Integrations & client libraries",
-      "tags": [
-        "Managing Cloud",
-        "Security and Authentication",
-        "Troubleshooting"
-      ]
-    },
-    {
       "id": "integrations/terraform-example",
       "title": "Terraform example on how to use Cloud API",
       "description": "This covers an example of how you can use terraform to create/delete clusters using the API",
@@ -1909,30 +1175,6 @@ export const kbIndex = {
       ]
     },
     {
-      "id": "troubleshooting/mysql-interface-lost-connection-in-cloud",
-      "title": "Troubleshooting \"Lost connection to MySQL server\" with the ClickHouse Cloud MySQL interface",
-      "description": "Four things to check when a MySQL client fails with ERROR 2013 \"Lost connection to MySQL server\" against ClickHouse Cloud: the interface switch, the user name, the IP access list and the password type.",
-      "href": "/resources/support-center/knowledge-base/troubleshooting/mysql-interface-lost-connection-in-cloud",
-      "category": "Troubleshooting & errors",
-      "tags": [
-        "Errors and Exceptions",
-        "Native Clients and Interfaces",
-        "Managing Cloud"
-      ]
-    },
-    {
-      "id": "troubleshooting/high-memory-usage-working-set-or-jemalloc-fragmentation",
-      "title": "Troubleshooting high memory usage: growing working set or allocator fragmentation?",
-      "description": "How to tell from jemalloc.allocated, jemalloc.active and jemalloc.resident whether high memory usage is live data or allocator fragmentation, and what a purge can return.",
-      "href": "/resources/support-center/knowledge-base/troubleshooting/high-memory-usage-working-set-or-jemalloc-fragmentation",
-      "category": "Troubleshooting & errors",
-      "tags": [
-        "Troubleshooting",
-        "System Tables",
-        "Server Admin"
-      ]
-    },
-    {
       "id": "data-management/understanding-part-types-and-storage-formats",
       "title": "Understanding part types and storage formats",
       "description": "Learn about the different part types (Wide vs Compact) and storage formats (Full vs Packed) in ClickHouse, and how they affect performance.",
@@ -1940,42 +1182,6 @@ export const kbIndex = {
       "category": "Data management",
       "tags": [
         "Core Data Concepts"
-      ]
-    },
-    {
-      "id": "troubleshooting/enum-renumbered-by-alter-unknown-element-of-enum",
-      "title": "Unexpected value in enum (UNKNOWN_ELEMENT_OF_ENUM) after changing Enum values with ALTER",
-      "description": "Why reading an Enum column fails with error 691 after an ALTER changed the number of an existing value, how to make the data readable again, and how to renumber safely.",
-      "href": "/resources/support-center/knowledge-base/troubleshooting/enum-renumbered-by-alter-unknown-element-of-enum",
-      "category": "Troubleshooting & errors",
-      "tags": [
-        "Troubleshooting",
-        "Errors and Exceptions",
-        "Data Modelling"
-      ]
-    },
-    {
-      "id": "troubleshooting/unload-primary-key-of-unused-tables",
-      "title": "Unused tables keep their primary key in memory: how to find and unload them",
-      "description": "Find tables that nobody queries but that still hold their primary index in memory, release the memory with SYSTEM UNLOAD PRIMARY KEY, and keep it released.",
-      "href": "/resources/support-center/knowledge-base/troubleshooting/unload-primary-key-of-unused-tables",
-      "category": "Troubleshooting & errors",
-      "tags": [
-        "Troubleshooting",
-        "Performance and Optimizations",
-        "System Tables"
-      ]
-    },
-    {
-      "id": "monitoring-debugging/useful-queries-for-monitoring-and-alerting",
-      "title": "Useful queries for monitoring and alerting",
-      "description": "Queries over ClickHouse system tables for dashboards and alerts: restarts, failed queries, memory limit errors, CPU usage and wait, memory, load average, failed merges.",
-      "href": "/resources/support-center/knowledge-base/monitoring-debugging/useful-queries-for-monitoring-and-alerting",
-      "category": "Monitoring & debugging",
-      "tags": [
-        "System Tables",
-        "Server Admin",
-        "Troubleshooting"
       ]
     },
     {
@@ -2009,34 +1215,12 @@ export const kbIndex = {
       ]
     },
     {
-      "id": "data-management/backup-restore-on-cluster",
-      "title": "Using ON CLUSTER with BACKUP and RESTORE",
-      "description": "What BACKUP and RESTORE do with ON CLUSTER on a self-managed cluster, why every host needs the same backup destination, and how replicated and non-replicated tables are restored.",
-      "href": "/resources/support-center/knowledge-base/data-management/backup-restore-on-cluster",
-      "category": "Data management",
-      "tags": [
-        "Managing Data",
-        "Deployments and Scaling",
-        "Errors and Exceptions"
-      ]
-    },
-    {
       "id": "general-faqs/dependencies",
       "title": "What are the 3rd-party dependencies for running ClickHouse?",
       "description": "ClickHouse is self-contained and has no runtime dependencies",
       "href": "/resources/support-center/knowledge-base/general-faqs/dependencies",
       "category": "General & FAQs",
       "tags": []
-    },
-    {
-      "id": "general-faqs/distributed-consensus",
-      "title": "What distributed consensus implementation does ClickHouse use?",
-      "description": "ClickHouse uses the Raft consensus algorithm, implemented in ClickHouse Keeper on top of a heavily modified fork of the NuRaft library. This page lists every patch in the fork and the bug it fixed.",
-      "href": "/resources/support-center/knowledge-base/general-faqs/distributed-consensus",
-      "category": "General & FAQs",
-      "tags": [
-        "Concepts"
-      ]
     },
     {
       "id": "general-faqs/dbms-naming",
@@ -2053,16 +1237,6 @@ export const kbIndex = {
       "href": "/resources/support-center/knowledge-base/general-faqs/ne-tormozit",
       "category": "General & FAQs",
       "tags": []
-    },
-    {
-      "id": "materialized-views/what-happens-to-refreshable-materialized-views-when-the-server-restarts",
-      "title": "What happens to refreshable materialized views when the server restarts",
-      "description": "Why refreshable materialized views can all refresh at once when a server restarts, and how to start them again one at a time.",
-      "href": "/resources/support-center/knowledge-base/materialized-views/what-happens-to-refreshable-materialized-views-when-the-server-restarts",
-      "category": "Materialized views & projections",
-      "tags": [
-        "Server Admin"
-      ]
     },
     {
       "id": "integrations/oracle-odbc",
@@ -2089,17 +1263,6 @@ export const kbIndex = {
       "href": "/resources/support-center/knowledge-base/general-faqs/olap",
       "category": "General & FAQs",
       "tags": []
-    },
-    {
-      "id": "queries-sql/snowflake-flatten-json-equivalent",
-      "title": "What is the ClickHouse equivalent of the Snowflake FLATTEN function for JSON?",
-      "description": "How to turn the keys of a JSON object or the elements of a JSON array into rows in ClickHouse, the way LATERAL FLATTEN does in Snowflake, with ARRAY JOIN and JSON functions.",
-      "href": "/resources/support-center/knowledge-base/queries-sql/snowflake-flatten-json-equivalent",
-      "category": "Queries & SQL",
-      "tags": [
-        "Functions",
-        "Data Formats"
-      ]
     },
     {
       "id": "performance-optimization/optimize-final-vs-final",
@@ -2138,41 +1301,6 @@ export const kbIndex = {
       "tags": []
     },
     {
-      "id": "queries-sql/choosing-a-count-distinct-function",
-      "title": "Which function should I use to count distinct values in ClickHouse?",
-      "description": "Compares uniq, uniqExact, uniqCombined, uniqCombined64, uniqHLL12, uniqTheta, uniqUpTo and groupBitmap, and explains which one to use for counting distinct values.",
-      "href": "/resources/support-center/knowledge-base/queries-sql/choosing-a-count-distinct-function",
-      "category": "Queries & SQL",
-      "tags": [
-        "Functions",
-        "Performance and Optimizations"
-      ]
-    },
-    {
-      "id": "security/grafana-dashboard-grants",
-      "title": "Which grants does a Grafana user need for dashboards that read ClickHouse system tables?",
-      "description": "Create a role for Grafana monitoring dashboards: SELECT on the system tables the panels read, plus SHOW privileges so that those tables do not come back empty.",
-      "href": "/resources/support-center/knowledge-base/security/grafana-dashboard-grants",
-      "category": "Security & access control",
-      "tags": [
-        "Security and Authentication",
-        "System Tables",
-        "Tools and Utilities"
-      ]
-    },
-    {
-      "id": "security/grants-for-advanced-dashboard",
-      "title": "Which grants does a user need to use the built-in advanced dashboard?",
-      "description": "The built-in /dashboard page runs its queries as the database user you enter. Create a role with SELECT on system.dashboards and the metric log tables instead of sharing the default user.",
-      "href": "/resources/support-center/knowledge-base/security/grants-for-advanced-dashboard",
-      "category": "Security & access control",
-      "tags": [
-        "Security and Authentication",
-        "System Tables",
-        "Tools and Utilities"
-      ]
-    },
-    {
       "id": "general-faqs/who-is-using-clickhouse",
       "title": "Who is using ClickHouse?",
       "description": "Describes who is using ClickHouse",
@@ -2193,29 +1321,6 @@ export const kbIndex = {
       ]
     },
     {
-      "id": "configuration-settings/query-settings-in-create-table-settings-are-not-stored",
-      "title": "Why a query setting in CREATE TABLE ... SETTINGS has no effect on later inserts",
-      "description": "A query setting in the SETTINGS clause of CREATE TABLE applies only to the CREATE statement and is not stored in the table. Learn where to set it so that inserts use it.",
-      "href": "/resources/support-center/knowledge-base/configuration-settings/query-settings-in-create-table-settings-are-not-stored",
-      "category": "Configuration & settings",
-      "tags": [
-        "Settings",
-        "Troubleshooting"
-      ]
-    },
-    {
-      "id": "troubleshooting/rows-missing-after-delete-and-reinsert",
-      "title": "Why are rows missing after I delete them and insert them again?",
-      "description": "An INSERT that repeats an earlier block is skipped by insert deduplication, even if the rows were deleted in between. How to confirm it and how to insert the data again.",
-      "href": "/resources/support-center/knowledge-base/troubleshooting/rows-missing-after-delete-and-reinsert",
-      "category": "Troubleshooting & errors",
-      "tags": [
-        "Troubleshooting",
-        "Data Ingestion",
-        "Settings"
-      ]
-    },
-    {
       "id": "data-management/dictionaries-consistent-state",
       "title": "Why can't I see my data in a dictionary in ClickHouse Cloud?",
       "description": "There is an issue where data in dictionaries may not be visible immediately after creation.",
@@ -2224,124 +1329,6 @@ export const kbIndex = {
       "tags": [
         "Managing Cloud",
         "Data Modelling"
-      ]
-    },
-    {
-      "id": "troubleshooting/http-long-running-query-no-response",
-      "title": "Why does a long-running INSERT ... SELECT over HTTP time out without a response?",
-      "description": "A long INSERT ... SELECT over the HTTP interface sends nothing until it finishes, so clients and load balancers drop the idle connection. Run it in the background or send progress headers.",
-      "href": "/resources/support-center/knowledge-base/troubleshooting/http-long-running-query-no-response",
-      "category": "Troubleshooting & errors",
-      "tags": [
-        "Troubleshooting",
-        "Native Clients and Interfaces",
-        "Settings"
-      ]
-    },
-    {
-      "id": "queries-sql/parameterized-view-datetime-parameter-time-zone",
-      "title": "Why does a parameterized view with a DateTime parameter return different rows than the same query on the table?",
-      "description": "A DateTime parameter of a parameterized view is read in the server time zone, not in the time zone of the column it is compared with. Learn how to make both agree.",
-      "href": "/resources/support-center/knowledge-base/queries-sql/parameterized-view-datetime-parameter-time-zone",
-      "category": "Queries & SQL",
-      "tags": [
-        "Troubleshooting",
-        "Settings"
-      ]
-    },
-    {
-      "id": "troubleshooting/insert-high-memory-many-partitions-wide-table",
-      "title": "Why does a small INSERT into a table with many columns use so much memory?",
-      "description": "An INSERT that writes Wide parts reserves about 2 MiB of write buffers per column stream of every open part, whatever the number of rows. How to find such inserts and reduce the memory.",
-      "href": "/resources/support-center/knowledge-base/troubleshooting/insert-high-memory-many-partitions-wide-table",
-      "category": "Troubleshooting & errors",
-      "tags": [
-        "Troubleshooting",
-        "Performance and Optimizations",
-        "Data Ingestion"
-      ]
-    },
-    {
-      "id": "data-import-export/date-time-input-format-does-not-apply-to-date",
-      "title": "Why does inserting an ISO 8601 date and time string into a Date column fail?",
-      "description": "The date_time_input_format setting applies to DateTime and DateTime64 only. A Date column accepts YYYY-MM-DD, so a value such as 2018-06-08T01:02:03.000Z must be converted during the insert.",
-      "href": "/resources/support-center/knowledge-base/data-import-export/date-time-input-format-does-not-apply-to-date",
-      "category": "Data import & export",
-      "tags": [
-        "Data Formats",
-        "Errors and Exceptions",
-        "Data Ingestion"
-      ]
-    },
-    {
-      "id": "materialized-views/materialized-view-join-inserts-default-values",
-      "title": "Why does my materialized view with a JOIN insert empty strings, zeros or 1970-01-01?",
-      "description": "A materialized view matches the columns of its SELECT to the target table by name. A JOIN column named like o.order_id matches nothing, so the target gets default values.",
-      "href": "/resources/support-center/knowledge-base/materialized-views/materialized-view-join-inserts-default-values",
-      "category": "Materialized views & projections",
-      "tags": [
-        "Troubleshooting",
-        "Errors and Exceptions"
-      ]
-    },
-    {
-      "id": "troubleshooting/zero-rows-max-execution-time-timeout-overflow-mode-break",
-      "title": "Why does my query return zero rows without an error when max_execution_time is set?",
-      "description": "A query stopped by max_execution_time with timeout_overflow_mode = break ends without an error and can return an empty result. How to confirm it in system.query_log and fix it.",
-      "href": "/resources/support-center/knowledge-base/troubleshooting/zero-rows-max-execution-time-timeout-overflow-mode-break",
-      "category": "Troubleshooting & errors",
-      "tags": [
-        "Troubleshooting",
-        "Settings",
-        "System Tables"
-      ]
-    },
-    {
-      "id": "integrations/postgresql-more-connections-than-pool-size",
-      "title": "Why does PostgreSQL show more connections from ClickHouse than postgresql_connection_pool_size?",
-      "description": "The pool size of 16 applies to one pool, and every PostgreSQL table, database, dictionary and ClickHouse replica has its own pool. How to count the pools and reduce the connections.",
-      "href": "/resources/support-center/knowledge-base/integrations/postgresql-more-connections-than-pool-size",
-      "category": "Integrations & client libraries",
-      "tags": [
-        "Data Sources",
-        "Settings",
-        "Troubleshooting"
-      ]
-    },
-    {
-      "id": "monitoring-debugging/system-errors-shows-errors-for-successful-queries",
-      "title": "Why does system.errors show errors for queries that succeeded?",
-      "description": "system.errors counts every exception the server raises, including those it handles internally, so a counter can grow while all queries succeed. Use system.query_log to find real failures.",
-      "href": "/resources/support-center/knowledge-base/monitoring-debugging/system-errors-shows-errors-for-successful-queries",
-      "category": "Monitoring & debugging",
-      "tags": [
-        "System Tables",
-        "Errors and Exceptions",
-        "Troubleshooting"
-      ]
-    },
-    {
-      "id": "security/system-tables-empty-after-grant-select",
-      "title": "Why is `system.parts` empty for a user that has `SELECT` on it?",
-      "description": "Rows of system.parts, system.tables and other system tables are filtered by SHOW privileges, so a SELECT grant on the system table alone returns an empty result.",
-      "href": "/resources/support-center/knowledge-base/security/system-tables-empty-after-grant-select",
-      "category": "Security & access control",
-      "tags": [
-        "Security and Authentication",
-        "System Tables",
-        "Troubleshooting"
-      ]
-    },
-    {
-      "id": "troubleshooting/system-log-table-missing-after-enabling",
-      "title": "Why is a system log table such as system.s3queue_log missing after I enabled it?",
-      "description": "System log tables such as system.s3queue_log are created by the first flush, not at server startup. Create them with SYSTEM FLUSH LOGS or with prepare_system_log_tables_on_startup.",
-      "href": "/resources/support-center/knowledge-base/troubleshooting/system-log-table-missing-after-enabling",
-      "category": "Troubleshooting & errors",
-      "tags": [
-        "Troubleshooting",
-        "System Tables",
-        "Server Admin"
       ]
     },
     {
@@ -2381,18 +1368,6 @@ export const kbIndex = {
       "href": "/resources/support-center/knowledge-base/general-faqs/mapreduce",
       "category": "General & FAQs",
       "tags": []
-    },
-    {
-      "id": "troubleshooting/patch-parts-not-applied-by-merges",
-      "title": "Why patch parts of lightweight updates stay for days although merges are running",
-      "description": "A patch part of a lightweight UPDATE is removed only after every data part of its partition has been rewritten. Learn how to find the parts that hold patches and how to apply them.",
-      "href": "/resources/support-center/knowledge-base/troubleshooting/patch-parts-not-applied-by-merges",
-      "category": "Troubleshooting & errors",
-      "tags": [
-        "Troubleshooting",
-        "Managing Data",
-        "Performance and Optimizations"
-      ]
     }
   ]
 };
