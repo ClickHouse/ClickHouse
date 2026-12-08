@@ -1615,7 +1615,7 @@ void HTTPHandler::processQuery(
     /// behavior of splitting SQL text between the `query` parameter and the request body. A CTE
     /// before the `INSERT` is part of the same statement and has to use the streaming-safe path too.
     /// Leading whitespace and SQL comments are skipped so that forms like `/*trace*/ INSERT ...`
-    /// also take the streaming-safe parse path. The bareword `INSERT` alone is not enough: it is
+    /// also take the streaming-safe parse path. In the native dialect, the bareword `INSERT` alone is not enough: it is
     /// also a legal identifier (a function or alias name), so an actual `INSERT INTO` at the start
     /// of the statement is required - otherwise a query such as
     /// `WITH cte AS (SELECT 1) SELECT 1 AS insert, 2 AS into` would stop concatenating the request
@@ -1624,8 +1624,8 @@ void HTTPHandler::processQuery(
     /// keeps the legacy behavior of continuing the URL query with the request body, because its `INSERT ... SELECT`
     /// form can be legitimately split between the two (`WITH c AS (SELECT 1) INSERT INTO t SELECT 10` and the body
     /// `+ 1`), and parsing the URL query alone would silently drop the rest of the statement.
-    const bool skip_leading_cte = settings[Setting::dialect] == Dialect::polyglot;
-    auto url_query_starts_with_insert = [&query, skip_leading_cte]()
+    const bool is_polyglot_dialect = settings[Setting::dialect] == Dialect::polyglot;
+    auto url_query_starts_with_insert = [&query, is_polyglot_dialect]()
     {
         Lexer lexer(query.data(), query.data() + query.size());
         const auto is_keyword = [](const Token & candidate, std::string_view keyword)
@@ -1674,7 +1674,7 @@ void HTTPHandler::processQuery(
         /// Skip a leading CTE list `WITH <item> (, <item>)*`, where an item is either
         /// `<name> AS (<subquery>)` or `<expression> AS <name>`. Everything after the list is the
         /// statement itself, and only its first tokens decide which parse path to take.
-        if (skip_leading_cte && is_keyword(token, "WITH"))
+        if (is_polyglot_dialect && is_keyword(token, "WITH"))
         {
             while (true)
             {
@@ -1747,7 +1747,18 @@ void HTTPHandler::processQuery(
             }
         }
 
-        return is_keyword(token, "INSERT") && is_keyword(next_significant_token(), "INTO");
+        if (!is_keyword(token, "INSERT"))
+            return false;
+
+        /// A foreign dialect can put other words between `INSERT` and `INTO` (`INSERT IGNORE INTO` in MySQL,
+        /// `INSERT OR REPLACE INTO` in SQLite, `INSERT OVERWRITE TABLE` in Hive) or omit `INTO` (`INSERT t VALUES`
+        /// in BigQuery and T-SQL), so for the `polyglot` dialect the leading `INSERT` alone decides. Taking a
+        /// statement that is not an `INSERT` for one is safe there: such a query does not read the request body,
+        /// so `executeQuery` rejects a non-empty body instead of dropping it (see `foreign_query_ignores_external_data`).
+        if (is_polyglot_dialect)
+            return true;
+
+        return is_keyword(next_significant_token(), "INTO");
     };
     query_flags.parse_query_from_initial_buffer
         = settings[Setting::input_format_max_block_wait_ms] != 0 && url_query_starts_with_insert();

@@ -47,8 +47,18 @@ echo "--- no insert when an HTTP body accompanies a materialized-CTE-wrapped pol
 $CLICKHOUSE_CLIENT -q "SELECT sum(x), count() FROM t"
 
 # PostgreSQL also has `AS NOT MATERIALIZED (<subquery>)`: the scan must consume both keywords and the subquery.
-${CLICKHOUSE_CURL} -sS -X POST "${poly_url}&query=WITH%20cte%20AS%20NOT%20MATERIALIZED%20(SELECT%201)%20INSERT%20INTO%20t%20VALUES%20(14)" -d ',(15)' 2>&1 | grep -om1 "NOT_IMPLEMENTED"
+# The transpiler keeps the modifier, which ClickHouse does not parse, so the query is currently a syntax error;
+# whichever way it is rejected, the body must not become extra inline VALUES rows.
+${CLICKHOUSE_CURL} -sS -X POST "${poly_url}&query=WITH%20cte%20AS%20NOT%20MATERIALIZED%20(SELECT%201)%20INSERT%20INTO%20t%20VALUES%20(14)" -d ',(15)' 2>&1 | grep -qE "NOT_IMPLEMENTED|SYNTAX_ERROR" && echo "rejected"
 echo "--- no insert when an HTTP body accompanies a not-materialized-CTE-wrapped polyglot INSERT (expect: 7 1) ---"
+$CLICKHOUSE_CLIENT -q "SELECT sum(x), count() FROM t"
+
+# Foreign dialects have `INSERT` forms with other words between `INSERT` and `INTO` (`INSERT IGNORE INTO` in MySQL,
+# `INSERT OR REPLACE INTO` in SQLite). They take the same path as `INSERT INTO`, so the body is not concatenated
+# to the URL query. The transpiler currently keeps these modifiers, so the queries are syntax errors.
+${CLICKHOUSE_CURL} -sS -X POST "${CLICKHOUSE_URL}&enable_polyglot_dialect=1&dialect=polyglot&polyglot_dialect=mysql&input_format_max_block_wait_ms=1000&query=INSERT%20IGNORE%20INTO%20t%20VALUES%20(16)" -d ',(17)' 2>&1 | grep -qE "NOT_IMPLEMENTED|SYNTAX_ERROR" && echo "rejected"
+${CLICKHOUSE_CURL} -sS -X POST "${CLICKHOUSE_URL}&enable_polyglot_dialect=1&dialect=polyglot&polyglot_dialect=sqlite&input_format_max_block_wait_ms=1000&query=INSERT%20OR%20REPLACE%20INTO%20t%20VALUES%20(16)" -d ',(17)' 2>&1 | grep -qE "NOT_IMPLEMENTED|SYNTAX_ERROR" && echo "rejected"
+echo "--- no insert when an HTTP body accompanies a polyglot INSERT with a modifier before INTO (expect: 7 1) ---"
 $CLICKHOUSE_CLIENT -q "SELECT sum(x), count() FROM t"
 
 # An `INSERT ... SELECT` does not read the request body either: a body that continues the SQL text of
