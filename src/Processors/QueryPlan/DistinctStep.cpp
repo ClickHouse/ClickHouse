@@ -176,29 +176,6 @@ void DistinctStep::updateLimitHint(UInt64 hint)
         limit_hint = std::max(hint, limit_hint);
 }
 
-bool DistinctStep::tryScatterStreams(QueryPipelineBuilder & pipeline) const
-{
-    /// Each input chunk is split across all partitions. Bound both dimensions of the scatter mesh
-    /// to limit hashing, copying, and scheduling overhead at high thread counts.
-    static constexpr size_t max_partitions = 16;
-    static constexpr size_t max_scatter_streams = 16;
-
-    /// A single stream is not scattered: its `DISTINCT` keeps the input row order, which unordered queries
-    /// rely on in practice, and small single-stream inputs, the common case, would pay for the extra transforms.
-    const size_t num_partitions = std::min(pipeline.getNumThreads(), max_partitions);
-    if (pipeline.getNumStreams() <= 1 || num_partitions <= 1)
-        return false;
-
-    const auto key_column_positions = calculateDistinctKeyColumnsPositions(*pipeline.getSharedHeader(), columns);
-    if (key_column_positions.empty())
-        return false;
-
-    if (pipeline.getNumStreams() > max_scatter_streams)
-        pipeline.resize(max_scatter_streams);
-    scatterByPartition(pipeline, num_partitions, key_column_positions);
-    return true;
-}
-
 void DistinctStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings & build_settings)
 {
     if (skip_deduplication)
@@ -229,9 +206,11 @@ void DistinctStep::transformPipeline(QueryPipelineBuilder & pipeline, const Buil
         /// forbids it, and so does sorted deduplication, which needs equal prefix values to remain contiguous.
         /// The requirement can outlive its `ORDER BY` when the optimizer removes a sort no consumer needs,
         /// so the step may still receive several streams; they are merged like any other input.
-        const bool scattered = parallel_distinct && !preserve_input_order
-            && distinct_sort_desc.empty() && tryScatterStreams(pipeline);
-        if (!scattered)
+        const auto key_column_positions = calculateDistinctKeyColumnsPositions(*pipeline.getSharedHeader(), columns);
+        if (parallel_distinct && !preserve_input_order && distinct_sort_desc.empty()
+            && canScatterForGroupLimit(pipeline, key_column_positions))
+            scatterForGroupLimit(pipeline, key_column_positions, /*window=*/ {}, /*coalesce_rows=*/ 0);
+        else
             pipeline.resize(1);
     }
 

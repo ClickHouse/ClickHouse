@@ -6,6 +6,8 @@
 #include <QueryPipeline/QueryPipelineBuilder.h>
 #include <Common/VectorWithMemoryTracking.h>
 
+#include <algorithm>
+
 namespace DB
 {
 
@@ -80,6 +82,24 @@ void scatterStreams(
     chassert(pipeline.getNumStreams() == num_partitions);
 }
 
+/// Every input chunk of a scatter for a group limit is cut into a piece per partition. The partitions, and
+/// the scatters of input streams without a recent-keys filter, are bounded to limit hashing, copying, and
+/// scheduling overhead at high thread counts.
+constexpr size_t MAX_GROUP_LIMIT_PARTITIONS = 16;
+constexpr size_t MAX_GROUP_LIMIT_SCATTER_STREAMS = 16;
+
+size_t numGroupLimitPartitions(const QueryPipelineBuilder & pipeline)
+{
+    return std::min(pipeline.getNumThreads(), MAX_GROUP_LIMIT_PARTITIONS);
+}
+
+/// Without a recent-keys filter, every row is scattered, and fewer scatters bound the mesh of connections.
+void capGroupLimitScatterStreams(QueryPipelineBuilder & pipeline)
+{
+    if (pipeline.getNumStreams() > MAX_GROUP_LIMIT_SCATTER_STREAMS)
+        pipeline.resize(MAX_GROUP_LIMIT_SCATTER_STREAMS);
+}
+
 }
 
 void scatterByPartition(
@@ -95,6 +115,42 @@ void scatterByPartition(
         return std::make_shared<ScatterByPartitionTransform>(stream_header, num_partitions, key_columns, hash_cast_types);
     };
     scatterStreams(pipeline, num_partitions, make_scatter, scattered_stream_transform);
+}
+
+bool canScatterForGroupLimit(const QueryPipelineBuilder & pipeline, const ColumnNumbers & key_columns)
+{
+    return pipeline.getNumStreams() > 1 && numGroupLimitPartitions(pipeline) > 1 && !key_columns.empty();
+}
+
+void scatterByPartitionForGroupLimit(
+    QueryPipelineBuilder & pipeline,
+    size_t num_partitions,
+    const ColumnNumbers & key_columns,
+    const std::optional<RecentKeysFilter::Window> & window,
+    UInt64 coalesce_rows)
+{
+    auto stream_header = pipeline.getSharedHeader();
+    auto make_scatter = [&](size_t)
+    {
+        return ScatterByPartitionTransform::createForGroupLimit(stream_header, num_partitions, key_columns, window, coalesce_rows);
+    };
+    scatterStreams(pipeline, num_partitions, make_scatter, {});
+}
+
+void scatterForGroupLimit(
+    QueryPipelineBuilder & pipeline,
+    const ColumnNumbers & key_columns,
+    const std::optional<RecentKeysFilter::Window> & window,
+    UInt64 coalesce_rows)
+{
+    chassert(canScatterForGroupLimit(pipeline, key_columns));
+
+    /// With a recent-keys filter, every input stream keeps a scatter of its own, so the lookups of the
+    /// filters run on all threads.
+    if (!window || !RecentKeysFilter::supports(*pipeline.getSharedHeader(), key_columns, *window))
+        capGroupLimitScatterStreams(pipeline);
+
+    scatterByPartitionForGroupLimit(pipeline, numGroupLimitPartitions(pipeline), key_columns, window, coalesce_rows);
 }
 
 void scatterRoundRobin(

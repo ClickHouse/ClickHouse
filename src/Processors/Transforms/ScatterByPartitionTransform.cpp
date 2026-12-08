@@ -12,12 +12,24 @@
 #include <Common/randomSeed.h>
 
 #include <algorithm>
+#include <utility>
 
 namespace DB
 {
 namespace ErrorCodes
 {
     extern const int LOGICAL_ERROR;
+}
+
+namespace
+{
+
+/// A rowless chunk with a `ChunkInfo` is a marker for the consumer (e.g. a watermark of a streaming read).
+bool isMarkerChunk(const Chunk & chunk)
+{
+    return chunk.getNumRows() == 0 && !chunk.getChunkInfos().empty();
+}
+
 }
 
 ScatterByPartitionTransform::ScatterByPartitionTransform(SharedHeader header, size_t output_size_, ColumnNumbers key_columns_, DataTypes hash_cast_types_)
@@ -51,6 +63,17 @@ std::shared_ptr<ScatterByPartitionTransform> ScatterByPartitionTransform::create
     return transform;
 }
 
+std::shared_ptr<ScatterByPartitionTransform> ScatterByPartitionTransform::createForGroupLimit(
+    SharedHeader header, size_t output_size_, ColumnNumbers key_columns_, const std::optional<RecentKeysFilter::Window> & window, UInt64 coalesce_rows_)
+{
+    auto transform = std::make_shared<ScatterByPartitionTransform>(header, output_size_, key_columns_);
+    if (window && RecentKeysFilter::supports(*header, key_columns_, *window))
+        transform->recent_keys_filter = std::make_unique<RecentKeysFilter>(*header, std::move(key_columns_), *window);
+    if (coalesce_rows_)
+        transform->coalescer.emplace(coalesce_rows_);
+    return transform;
+}
+
 IProcessor::Status ScatterByPartitionTransform::prepare()
 {
     auto & input = getInputs().front();
@@ -79,10 +102,21 @@ IProcessor::Status ScatterByPartitionTransform::prepare()
         return Status::PortFull;
     }
 
+    /// The rowless chunk that waited for the held back rows to go out is processed now.
+    if (chunk_waits_for_flush)
+        return Status::Ready;
+
     /// Try get chunk from input.
 
     if (input.isFinished())
     {
+        /// The held back rows go to the outputs first.
+        if (coalescer && !coalescer->empty())
+        {
+            flush_at_end = true;
+            return Status::Ready;
+        }
+
         for (auto & output : outputs)
             output.finish();
 
@@ -102,14 +136,29 @@ IProcessor::Status ScatterByPartitionTransform::prepare()
         return Status::NeedData;
 
     chunk = input.pull();
-    was_output_processed.assign(output_size, false);
-
     return Status::Ready;
 }
 
 void ScatterByPartitionTransform::work()
 {
-    generateOutputChunks();
+    if (flush_at_end)
+    {
+        releaseHeldRows();
+        flush_at_end = false;
+    }
+    else if (isMarkerChunk(chunk) && coalescer && !coalescer->empty())
+    {
+        /// The marker must follow the rows held back before it.
+        releaseHeldRows();
+        chunk_waits_for_flush = true;
+    }
+    else
+    {
+        chunk_waits_for_flush = false;
+        generateOutputChunks();
+    }
+
+    was_output_processed.assign(output_size, false);
     has_output_chunks = true;
 }
 
@@ -172,9 +221,8 @@ void ScatterByPartitionTransform::generateOutputChunks()
         return;
     }
 
-    /// A rowless chunk with a `ChunkInfo` is a marker for the consumer (e.g. a watermark of a streaming read),
-    /// which applies to every partition. The scatter below would lose it, so it is sent to all outputs.
-    if (num_rows == 0 && !chunk.getChunkInfos().empty())
+    /// A marker applies to every partition. The scatter below would lose it, so it is sent to all outputs.
+    if (isMarkerChunk(chunk))
     {
         for (auto & output_chunk : output_chunks)
             output_chunk = chunk.clone();
@@ -244,15 +292,13 @@ void ScatterByPartitionTransform::generateOutputChunks()
             replaceNegativeZeros(column)->computeHashInto(0, num_rows, hash.data(), false);
     }
 
-    selector.resize(num_rows);
-    mapToRange(hash.data(), num_rows, static_cast<UInt32>(output_size), selector.data());
-
-    for (const auto & column : columns)
+    if (recent_keys_filter || coalescer)
     {
-        auto filtered_columns = column->scatter(output_size, selector);
-        for (size_t i = 0; i < output_size; ++i)
-            output_chunks[i].addColumn(std::move(filtered_columns[i]));
+        scatterRowsForGroupLimit(columns, num_rows);
+        return;
     }
+
+    scatterRows(columns, hash.data(), num_rows);
 
     /// A shuffle of partial aggregation states splits a chunk by the keys, and the merge on the other
     /// side needs the bucket number of each part. A two-level bucket is a function of the key, so the
@@ -265,4 +311,56 @@ void ScatterByPartitionTransform::generateOutputChunks()
     }
 }
 
+void ScatterByPartitionTransform::scatterRows(const Columns & columns, const UInt32 * row_hashes, size_t num_rows)
+{
+    selector.resize(num_rows);
+    mapToRange(row_hashes, num_rows, static_cast<UInt32>(output_size), selector.data());
+
+    for (const auto & column : columns)
+    {
+        auto filtered_columns = column->scatter(output_size, selector);
+        for (size_t i = 0; i < output_size; ++i)
+            output_chunks[i].addColumn(std::move(filtered_columns[i]));
+    }
+}
+
+void ScatterByPartitionTransform::scatterRowsForGroupLimit(const Columns & columns, size_t num_rows)
+{
+    /// The filter drops the rows that the consumer does not need. The kept rows and their hashes stay in
+    /// their order.
+    Columns kept_columns = columns;
+    size_t kept_rows = num_rows;
+    if (const size_t dropped = recent_keys_filter ? recent_keys_filter->filter(columns, num_rows, hash.data(), keep_mask) : 0)
+    {
+        kept_rows = num_rows - dropped;
+        for (auto & column : kept_columns)
+            column = column->filter(keep_mask, kept_rows);
+
+        size_t kept = 0;
+        for (size_t row = 0; row < num_rows; ++row)
+            if (keep_mask[row])
+                hash[kept++] = hash[row];
+        hash.resize(kept_rows);
+    }
+
+    if (!coalescer)
+    {
+        if (kept_rows)
+            scatterRows(kept_columns, hash.data(), kept_rows);
+        return;
+    }
+
+    if (kept_rows)
+        held_hashes.insert(hash.begin(), hash.end());
+    if (coalescer->add(Chunk(std::move(kept_columns), kept_rows), num_rows))
+        releaseHeldRows();
+}
+
+void ScatterByPartitionTransform::releaseHeldRows()
+{
+    output_chunks.resize(output_size);
+    const Chunk rows = coalescer->release();
+    scatterRows(rows.getColumns(), held_hashes.data(), rows.getNumRows());
+    held_hashes.clear();
+}
 }

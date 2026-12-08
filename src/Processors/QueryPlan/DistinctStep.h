@@ -125,10 +125,6 @@ public:
 private:
     void updateOutputHeader() override;
 
-    /// Partition by the hash of the `DISTINCT` keys when there are multiple streams, threads, and
-    /// non-constant keys. Return whether partitioning was applied; otherwise leave the pipeline intact.
-    bool tryScatterStreams(QueryPipelineBuilder & pipeline) const;
-
     Settings settings;
     UInt64 limit_hint;
     const Names columns;
