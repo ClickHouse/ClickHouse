@@ -38,10 +38,13 @@ JEMALLOC_LIBRARY = f"{JEMALLOC_SOURCE_DIR}/lib/libjemalloc_pic.a"
 # regardless of its libc. They are static position-independent executables (`-static-pie`), which
 # keeps ASLR and a read-only `PT_GNU_RELRO`: musl's `rcrt1.o` relocates the executable at startup
 # and then protects that segment. Their dependencies (the C++ runtime, compiler-rt, zlib, zstd) are built
-# against musl into a sysroot of their own. musl is ClickHouse's patched fork, at the tip of its
-# release branch.
+# against musl into a sysroot of their own. musl is ClickHouse's patched fork. The commit is pinned,
+# as for LLVM. It is the last one of the branch `ClickHouse/v1.2.6` that has the locale support and
+# the functions that the code of ClickHouse must not call (https://github.com/ClickHouse/musl/pull/31
+# removed them): the compiler, the linker and Ninja are ordinary programs that need `getopt_long`,
+# `localeconv`, `mbrtowc` and others.
 MUSL_REPO = "https://github.com/ClickHouse/musl.git"
-MUSL_BRANCH = "ClickHouse/v1.2.6"
+MUSL_COMMIT = "b107d563dda6fb743b0f57856909566eca7e9c16"
 MUSL_SOURCE_DIR = f"{TEMP}/musl"
 MUSL_BUILD_DIR = f"{TEMP}/musl-build"
 ZLIB_VERSION = "1.3.2"
@@ -335,9 +338,11 @@ def main():
 
         results.append(
             Result.from_commands_run(
-                name=f"Clone musl {MUSL_BRANCH}",
+                name="Clone musl",
                 command=[
-                    f"git clone --depth 1 --branch {MUSL_BRANCH} {MUSL_REPO} {MUSL_SOURCE_DIR}",
+                    f"git init --quiet {MUSL_SOURCE_DIR}",
+                    f"git -C {MUSL_SOURCE_DIR} fetch --depth 1 {MUSL_REPO} {MUSL_COMMIT}",
+                    f"git -C {MUSL_SOURCE_DIR} checkout --quiet --detach FETCH_HEAD",
                     f"git -C {MUSL_SOURCE_DIR} log -1 --format='musl commit %H'",
                 ],
                 retries=3,
