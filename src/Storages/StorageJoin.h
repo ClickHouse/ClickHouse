@@ -153,8 +153,9 @@ private:
     /// Finishes or rolls back a rewrite of the backup files by `mutate` that was interrupted.
     void recoverInterruptedMutation();
     RWLockImpl::LockHolder tryLockTimedWithContext(const RWLock & lock, RWLockImpl::Type type, ContextPtr context) const;
-    /// Same as tryLockTimedWithContext, but returns `nullptr` if lock is already acquired by current query.
-    static RWLockImpl::LockHolder tryLockForCurrentQueryTimedWithContext(const RWLock & lock, RWLockImpl::Type type, ContextPtr context);
+    /// Acquires the write lock to update the live state from an `INSERT`. Returns `nullptr` if the
+    /// current query already reads from this table, or if the lock cannot be acquired in time.
+    static RWLockImpl::LockHolder tryLockForInsertTimedWithContext(const RWLock & lock, ContextPtr context);
 
     void convertRightBlock(Block & block) const;
 };

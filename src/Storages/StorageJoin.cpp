@@ -244,13 +244,29 @@ RWLockImpl::LockHolder StorageJoin::tryLockTimedWithContext(const RWLock & lock,
     return tryLockTimed(lock, type, query_id, Poco::Timespan(acquire_timeout.count() * 1000));
 }
 
-RWLockImpl::LockHolder StorageJoin::tryLockForCurrentQueryTimedWithContext(const RWLock & lock, RWLockImpl::Type type, ContextPtr context)
+RWLockImpl::LockHolder StorageJoin::tryLockForInsertTimedWithContext(const RWLock & lock, ContextPtr context)
 {
-    const String query_id = context ? getLockQueryId(*context) : RWLockImpl::NO_QUERY;
+    if (!context)
+        return lock->getLock(RWLockImpl::Write, RWLockImpl::NO_QUERY, std::chrono::seconds(DBMS_DEFAULT_LOCK_ACQUIRE_TIMEOUT_SEC), false);
 
-    const std::chrono::milliseconds acquire_timeout
-        = context ? std::chrono::milliseconds(context->getSettingsRef()[Setting::lock_acquire_timeout].totalMilliseconds()) : std::chrono::seconds(DBMS_DEFAULT_LOCK_ACQUIRE_TIMEOUT_SEC);
-    return lock->getLock(type, query_id, acquire_timeout, false);
+    const std::chrono::milliseconds acquire_timeout(context->getSettingsRef()[Setting::lock_acquire_timeout].totalMilliseconds());
+
+    /// Readers lock under the initial query id, so `INSERT INTO j SELECT ... FROM j` is detected even
+    /// when the reading part runs as a secondary query on this server. But several secondary queries
+    /// of one distributed query can insert into this table concurrently (the sub-inserts of an
+    /// `INSERT SELECT` with parallel replicas or `parallel_distributed_insert_select`), and the fast
+    /// path of `RWLock` refuses a lock to a query id that already owns it: under the shared id a
+    /// sub-insert would be rejected while its sibling holds the write lock. So lock under the id of
+    /// the current query, which makes siblings wait for each other, and check the self-read explicitly.
+    const String reader_query_id = getLockQueryId(*context);
+    String writer_query_id = context->getCurrentQueryId();
+    if (writer_query_id.empty())
+        writer_query_id = reader_query_id;
+
+    if (writer_query_id != reader_query_id && lock->isLockedForReadBy(reader_query_id))
+        return nullptr;
+
+    return lock->getLock(RWLockImpl::Write, writer_query_id, acquire_timeout, false);
 }
 
 SinkToStoragePtr StorageJoin::write(const ASTPtr & query, const StorageMetadataPtr & metadata_snapshot, ContextPtr context, bool /*async_insert*/)
@@ -624,7 +640,7 @@ void StorageJoin::insertBlock(const Block & block, ContextPtr context)
 {
     Block block_to_insert = block;
     convertRightBlock(block_to_insert);
-    TableLockHolder holder = tryLockForCurrentQueryTimedWithContext(rwlock, RWLockImpl::Write, context);
+    TableLockHolder holder = tryLockForInsertTimedWithContext(rwlock, context);
 
     /// Protection from `INSERT INTO test_table_join SELECT * FROM test_table_join`
     if (!holder)
@@ -637,7 +653,7 @@ void StorageJoin::checkInsertIsPossible(ContextPtr context) const
 {
     /// Protection from `INSERT INTO test_table_join SELECT * FROM test_table_join`: the write lock
     /// cannot be taken while the same query holds a read lock on this table.
-    if (!tryLockForCurrentQueryTimedWithContext(rwlock, RWLockImpl::Write, context))
+    if (!tryLockForInsertTimedWithContext(rwlock, context))
         throw Exception(
             ErrorCodes::DEADLOCK_AVOIDED, "StorageJoin: cannot insert data because current query tries to read from this storage");
 }
@@ -662,7 +678,7 @@ void StorageJoin::publishBackup(const String & backup_file_path, ContextPtr cont
     /// after the partial state was already exposed -- a long-running reader could block that
     /// reacquisition until `lock_acquire_timeout`, leaving the rows of the failed insert visible
     /// until restart.
-    TableLockHolder holder = tryLockForCurrentQueryTimedWithContext(rwlock, RWLockImpl::Write, context);
+    TableLockHolder holder = tryLockForInsertTimedWithContext(rwlock, context);
     if (!holder)
         throw Exception(
             ErrorCodes::DEADLOCK_AVOIDED, "StorageJoin: cannot insert data because current query tries to read from this storage");
