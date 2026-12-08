@@ -125,11 +125,17 @@ Names PackedFilesReader::getFileNames() const
     return res;
 }
 
-static ReadSettings patchSettings(ReadSettings settings, size_t file_size)
+ReadSettings PackedFilesReader::disableDirectIOAndMmap(ReadSettings settings)
 {
     settings.local_fs_settings.direct_io_threshold = 0;
     if (settings.local_fs_settings.method == LocalFSReadMethod::mmap)
         settings.local_fs_settings.method = LocalFSReadMethod::pread;
+    return settings;
+}
+
+static ReadSettings patchSettings(ReadSettings settings, size_t file_size)
+{
+    settings = PackedFilesReader::disableDirectIOAndMmap(settings);
 
     /// The buffers for reading a separate file are not larger than the file. Here the file on disk is the whole
     /// archive, so bound them by the size of the file inside it: nothing is read past its end anyway, see
@@ -161,7 +167,13 @@ std::unique_ptr<ReadBufferFromFileBase> PackedFilesReader::readFile(
     /// they require special alignment which cannot be achieved while reading archive file.
     /// So just disable them.
     auto in = disk->readFile(data_file_name, patchSettings(settings, size), read_hint);
-    return std::make_unique<ReadBufferFromFileView>(std::move(in), file_name, offset, offset + size);
+    return viewMember(std::move(in), file_name, offset, size);
+}
+
+std::unique_ptr<ReadBufferFromFileBase> PackedFilesReader::viewMember(
+    std::unique_ptr<ReadBufferFromFileBase> archive_buffer, const String & member_name, size_t offset, size_t size)
+{
+    return std::make_unique<ReadBufferFromFileView>(std::move(archive_buffer), member_name, offset, offset + size);
 }
 
 }
