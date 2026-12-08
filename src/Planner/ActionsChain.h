@@ -106,9 +106,7 @@ public:
     /// Dump step
     [[nodiscard]] String dump() const;
 
-    /** Set the settings that the actions of the step are executed with. A node that they execute lazily and that cannot be
-      * executed on all rows instead is not an available output column: a next step reusing it would make it an output.
-      */
+    /// The settings decide which nodes are executed lazily and so are not available output columns.
     void setActionsSettings(const ExpressionActionsSettings & actions_settings_);
 
 private:
@@ -137,7 +135,6 @@ class ActionsChain
 public:
     ActionsChain() = default;
 
-    /// The settings that the actions of the steps are executed with, see `ActionsChainStep::setActionsSettings`.
     explicit ActionsChain(const ExpressionActionsSettings & actions_settings_)
         : actions_settings(actions_settings_)
     {}

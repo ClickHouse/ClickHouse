@@ -175,9 +175,8 @@ public:
     static NameAndTypePair getCheapestColumnToRead(
         const NamesAndTypesList & columns, const std::unordered_map<std::string, ColumnSize> & column_sizes, bool skip_subcolumns = true);
 
-    /// The nodes of `actions_dag` that are executed lazily with `settings` (as a part of an argument of a short-circuit
-    /// function) and cannot be executed on all rows instead, see `canBeExecutedOnMoreRows`. An output of the DAG is
-    /// executed on all rows, so such a node must not become one.
+    /// Nodes executed lazily (inside a short-circuit argument) that cannot be executed on all rows, see `canBeExecutedOnMoreRows`.
+    /// A DAG output is always executed on all rows, so such a node must not become one.
     static UnorderedSetWithMemoryTracking<const Node *> findLazyExecutedNodesThatCannotBeExecutedOnMoreRows(
         const ActionsDAG & actions_dag, const ExpressionActionsSettings & settings);
 
