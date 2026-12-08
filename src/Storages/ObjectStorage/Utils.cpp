@@ -9,6 +9,8 @@
 #include <Disks/IO/CachedOnDiskReadBufferFromFile.h>
 #include <Disks/IO/getThreadPoolReader.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/IObjectStorage.h>
+#include <Disks/DiskFromAST.h>
+#include <Disks/IDisk.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Storages/ObjectStorage/StorageObjectStorage.h>
@@ -19,10 +21,16 @@
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Storages/checkAndGetLiteralArgument.h>
 #include <Poco/UUIDGenerator.h>
+#include <Common/ObjectStorageKey.h>
+#include <base/pathToString.h>
 
 #include "config.h"
+#include <Databases/IDatabase.h>
 #if USE_AZURE_BLOB_STORAGE
 #include <Disks/DiskObjectStorage/ObjectStorages/AzureBlobStorage/AzureBlobStorageCommon.h>
+#endif
+#if USE_AWS_S3
+#include <Disks/DiskObjectStorage/ObjectStorages/S3/S3ObjectStorage.h>
 #endif
 
 namespace DB
@@ -48,7 +56,8 @@ std::optional<String> checkAndGetNewFileOnInsertIfNeeded(
     const StorageObjectStorageConfiguration & configuration,
     const StorageObjectStorageQuerySettings & settings,
     const String & key,
-    size_t sequence_number)
+    size_t sequence_number,
+    const std::function<void(const String & new_key)> & check_new_key)
 {
     if (settings.truncate_on_insert
         || !object_storage.exists(StoredObject(key)))
@@ -56,12 +65,17 @@ std::optional<String> checkAndGetNewFileOnInsertIfNeeded(
 
     if (settings.create_new_file_on_insert)
     {
-        auto pos = key.find_first_of('.');
+        /// Insert the sequence number before the first dot of the file name (the last path component),
+        /// so that a dot in a directory name does not move the new file into another directory.
+        auto last_slash = key.find_last_of('/');
+        auto pos = key.find_first_of('.', last_slash == std::string::npos ? 0 : last_slash + 1);
         String new_key;
         do
         {
             new_key = key.substr(0, pos) + "." + std::to_string(sequence_number) + (pos == std::string::npos ? "" : key.substr(pos));
             ++sequence_number;
+            if (check_new_key)
+                check_new_key(new_key);
         }
         while (object_storage.exists(StoredObject(new_key)));
 
@@ -159,18 +173,31 @@ std::string joinPathUnderPrefix(const std::string & prefix, const std::string & 
     if (prefix.empty())
         return path;
 
-    std::string_view key = path;
+    std::string key = path;
     if (key.starts_with("/"))
-        key.remove_prefix(1);
-    return fs::path(prefix) / key;
+        key.erase(0, 1);
+    /// The values are object storage keys, not filesystem paths: join them in string space, so
+    /// the separator stays a forward slash and the bytes stay UTF-8 on every host.
+    return appendObjectStorageKeySegment(prefix, key);
 }
 
-std::string relativizePathUnderPrefix(const std::string & prefix, const std::string & path)
+std::optional<std::string> relativizePathUnderPrefix(const std::string & prefix, const std::string & path)
 {
     if (prefix.empty())
         return path;
 
-    return fs::relative(path, prefix).string();
+    /// The inverse of `appendObjectStorageKeySegment`, in string space for the same reason as
+    /// `joinPathUnderPrefix`: `std::filesystem` would treat `\` in a key as a separator on Windows.
+    if (!path.starts_with(prefix))
+        return std::nullopt;
+
+    if (prefix.ends_with('/'))
+        return path.substr(prefix.size());
+
+    if (path.size() > prefix.size() && path[prefix.size()] == '/')
+        return path.substr(prefix.size() + 1);
+
+    return std::nullopt;
 }
 
 std::string formatObjectPath(
@@ -193,7 +220,11 @@ std::string formatObjectPath(
 
 Strings candidateKeysUnderPrefix(const std::string & prefix, const std::string & path)
 {
-    auto relative_path = relativizePathUnderPrefix(prefix, path);
+    auto maybe_relative_path = relativizePathUnderPrefix(prefix, path);
+    if (!maybe_relative_path)
+        return {};
+
+    auto relative_path = std::move(*maybe_relative_path);
     if (prefix.empty() || relative_path.empty() || relative_path.starts_with("/"))
         return {std::move(relative_path)};
 
@@ -375,7 +406,7 @@ void expandPaimonKeeperMacrosIfNeeded(
     /// unique keeper paths — especially after DROP + re-CREATE of the same table name.
     const auto allow_uuid_macro = args.table_id.hasUUID();
 
-    if (args.mode < LoadingStrictnessLevel::ATTACH)
+    if (!expectsExistingState(args.mode))
     {
         Macros::MacroExpansionInfo info;
         info.expand_special_macros_only = true;
@@ -429,6 +460,34 @@ void checkSessionMayUseServerIdentity([[maybe_unused]] const IObjectStorage & ob
         object_storage.getAzureBlobStorageConnectionParams()->checkSessionMayUseServerIdentity(
             context->shouldRestrictUserQueryS3Credentials());
 #endif
+#if USE_AWS_S3
+    if (const auto * s3_object_storage = dynamic_cast<const S3ObjectStorage *>(&object_storage))
+        s3_object_storage->checkSessionMayUseServerCredentials(context);
+#endif
+}
+
+void checkSessionMayUseServerIdentityIgnoringSharedFlag(
+    [[maybe_unused]] const IObjectStorage & object_storage, [[maybe_unused]] const ContextPtr & context)
+{
+#if USE_AZURE_BLOB_STORAGE
+    if (object_storage.getType() == ObjectStorageType::Azure)
+        object_storage.getAzureBlobStorageConnectionParams()->checkSessionMayUseServerIdentityIgnoringSharedFlag(
+            context->shouldRestrictUserQueryS3Credentials());
+#endif
+}
+
+
+DiskPtr getDiskForDataLake(const String & disk_name, const ContextPtr & context, bool is_replayed_definition)
+{
+    if (!Context::getGlobalContextInstance()->getAllowedDisksForTableEngines().contains(disk_name))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "Disk '{}' is not allowed for usage in storage engines. The list of allowed disks is defined by server setting "
+            "`allowed_disks_for_table_engines`", disk_name);
+
+    auto disk = context->getDisk(disk_name);
+    if (!is_replayed_definition)
+        DiskFromAST::ensureDiskIsAllowed(disk, context, /* check_remote_hosts */ true);
+    return disk;
 }
 
 }
