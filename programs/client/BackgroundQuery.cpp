@@ -89,6 +89,9 @@ private:
     int fd;
 };
 
+/// POSIX-only: the Windows branch of SecureTemporaryFile throws NOT_IMPLEMENTED
+/// before this class is ever instantiated, so guard it against -Wunused-member-function.
+#if !defined(OS_WINDOWS)
 class FileDescriptorStreamBuf final : public std::streambuf
 {
 public:
@@ -158,6 +161,7 @@ private:
     int fd;
     std::array<char, 4096> buffer{};
 };
+#endif
 
 /// Routes ostream diagnostics to the terminal until detachment, then to the spool.
 /// This covers output which does not pass through ClientBase::std_out.
@@ -262,7 +266,9 @@ public:
         if (output_stream)
             output_stream->flush();
         output_stream.reset();
+#if !defined(OS_WINDOWS)
         stream_buffer.reset();
+#endif
         if (fd >= 0)
         {
             [[maybe_unused]] const int err = ::close(fd);
@@ -314,7 +320,9 @@ public:
 private:
     String file_path;
     int fd = -1;
+#if !defined(OS_WINDOWS)
     std::unique_ptr<FileDescriptorStreamBuf> stream_buffer;
+#endif
     std::unique_ptr<std::ostream> output_stream;
 };
 
