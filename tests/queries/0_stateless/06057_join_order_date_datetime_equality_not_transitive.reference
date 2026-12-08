@@ -1,0 +1,9 @@
+Join: t_utc[hint~100000000] ⋈ (t_date[hint~10] ⋈ t_tokyo[hint~10])
+Join: t_date[hint~10] ⋈ t_tokyo[hint~10]
+1
+1
+1
+1	1
+1	1
+2	1
+2	1
