@@ -74,7 +74,8 @@ size_t countOutputRows(
         makeSortDescription(),
         /*always_read_till_end_=*/false,
         outer_limit,
-        limit_by_offset);
+        limit_by_offset,
+        /*coalesce_rows_=*/0);
 
     connect(source->getPort(), transform->getInputPort());
     auto * output_port = &transform->getOutputPort();

@@ -72,8 +72,9 @@ LimitBySortedStreamTransform::LimitBySortedStreamTransform(
     const SortDescription & sorted_columns_descr,
     bool always_read_till_end_,
     UInt64 outer_limit_,
-    UInt64 final_limit_by_offset_)
-    : ISimpleTransform(header, header, true)
+    UInt64 final_limit_by_offset_,
+    UInt64 coalesce_rows_)
+    : ICoalescingFilterTransform(header, coalesce_rows_)
     , group_offset(group_offset_)
     , group_limit_end(computeGroupLimitEnd(group_length_, group_offset_))
     , always_read_till_end(always_read_till_end_)
@@ -140,7 +141,7 @@ void LimitBySortedStreamTransform::finishGroup()
     current_group_rows_seen = 0;
 }
 
-void LimitBySortedStreamTransform::transform(Chunk & chunk)
+void LimitBySortedStreamTransform::filter(Chunk & chunk)
 {
     /// As in `LimitByGroupFilter`, a previous call may have thrown after populating this reused
     /// scratch buffer, so start each chunk from empty.

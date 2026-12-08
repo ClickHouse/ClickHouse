@@ -1,9 +1,9 @@
 #pragma once
 
-#include <Processors/ISimpleTransform.h>
 #include <Processors/SpillableAdapter.h>
 #include <Processors/Transforms/DistinctSetFilter.h>
 #include <Processors/Transforms/DistinctSetMemoryTracker.h>
+#include <Processors/Transforms/ICoalescingFilterTransform.h>
 #include <QueryPipeline/SizeLimits.h>
 
 #include <optional>
@@ -49,7 +49,7 @@ private:
 /// The streaming hash-based `DISTINCT`: emits the first occurrence of each key as soon as it is seen. The
 /// deduplication logic itself lives in `DistinctSetFilter` (shared with `ExternalDistinctTransform`, which
 /// additionally spills to disk under memory pressure).
-class DistinctTransform final : public ISimpleTransform
+class DistinctTransform final : public ICoalescingFilterTransform
 {
 public:
     /// `allow_abandoning_` permits giving up on mostly-unique input (see `DeduplicationAbandonController`):
@@ -62,13 +62,13 @@ public:
     /// through, giving up any remaining local limit hint. Zero disables this memory policy.
     /// `shared_set_bytes_` accounts for retained set memory across disjoint streams and attaches
     /// snapshots to output chunks for global limit accounting by `DistinctLimitsCheckingTransform`.
-    /// A nonzero `coalesce_rows_` merges the output chunks until they hold this many rows, or until
-    /// `COALESCE_INPUT_BLOCKS` times as many input rows were consumed since the last output. Preliminary
+    /// A nonzero `coalesce_rows_` holds the output chunks back until they hold this many rows, or until
+    /// enough input rows were consumed since the last output (see `ICoalescingFilterTransform`). Preliminary
     /// deduplication of highly duplicated input emits a stream of tiny chunks, and each of them costs
     /// scheduling in the consumer. This is worst for a parallel final `DISTINCT`, which scatters every
     /// chunk across all partitions and merges the many resulting pieces into the query output. The bound
     /// in input rows keeps the delay finite on an unbounded input that adds no new keys, so a downstream
-    /// limit can still stop the query. Chunks with a `ChunkInfo` are not coalesced, see `transform`.
+    /// limit can still stop the query.
     /// `allow_spilling_` permits the scheduler to request the same release for preliminary deduplication.
     DistinctTransform(
         SharedHeader header_,
@@ -84,20 +84,16 @@ public:
 
     String getName() const override { return "DistinctTransform"; }
 
-    Status prepare() override;
-
     std::span<ISpillable * const> getSpillables() override { return {&spillable_ptr, allow_spilling ? 1uz : 0uz}; }
     ProcessorMemoryStats getMemoryStats() const;
     size_t spill(size_t at_least_bytes);
 
 protected:
-    void transform(Chunk & input_chunk, Chunk & output_chunk) override;
-    void transform(Chunk & chunk) override;
-    bool needInputData() const override { return !forward_input_after_flush; }
+    void filter(Chunk & chunk) override;
+    /// Once deduplication is released, the following chunks pass through.
+    bool mustReleaseHeldRows() const override { return no_more_data_needed || !distinct_set; }
 
 private:
-    void deduplicate(Chunk & chunk);
-    Chunk flushPendingChunks();
 
     /// Outlives the set so its contribution is removed after the retained allocations are released.
     DistinctSetMemoryTracker set_memory;
@@ -111,16 +107,6 @@ private:
 
     const UInt64 max_bytes_before_pass_through;
 
-    /// A parallel final `DISTINCT` splits every chunk into up to 16 partitions (see `DistinctStep`).
-    static constexpr UInt64 COALESCE_INPUT_BLOCKS = 16;
-
-    const UInt64 coalesce_rows;
-    /// Output chunks held back for coalescing, their rows, and the input rows consumed since the last output.
-    Chunks pending_chunks;
-    UInt64 pending_rows = 0;
-    UInt64 pending_input_rows = 0;
-    /// The held back rows were emitted ahead of an input chunk with a `ChunkInfo`, which is processed next.
-    bool forward_input_after_flush = false;
     const bool allow_spilling;
 };
 

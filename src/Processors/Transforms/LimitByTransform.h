@@ -6,6 +6,7 @@
 #include <Processors/ISimpleTransform.h>
 #include <Processors/RowsBeforeStepCounter.h>
 #include <Processors/Transforms/ChunkRowRange.h>
+#include <Processors/Transforms/ICoalescingFilterTransform.h>
 #include <Processors/Transforms/LimitByGroupFilter.h>
 #include <Common/PODArray.h>
 
@@ -71,24 +72,28 @@ private:
 /// `OFFSET` and which following rows can still be emitted by `LIMIT`.
 ///
 /// Extra memory: O(1).
-class LimitBySortedStreamTransform final : public ISimpleTransform
+class LimitBySortedStreamTransform final : public ICoalescingFilterTransform
 {
 public:
+    /// A nonzero `coalesce_rows_` holds the kept rows back (see `ICoalescingFilterTransform`). A stream with
+    /// long groups keeps a few rows of every input chunk, and each of them would cost its consumer, such as a
+    /// scatter among partitions, an extra chunk.
     LimitBySortedStreamTransform(
         SharedHeader header,
         UInt64 group_length_,
         UInt64 group_offset_,
         const SortDescription & sorted_columns_descr,
-        bool always_read_till_end_ = false,
-        UInt64 outer_limit_ = 0,
-        UInt64 final_limit_by_offset_ = 0);
+        bool always_read_till_end_,
+        UInt64 outer_limit_,
+        UInt64 final_limit_by_offset_,
+        UInt64 coalesce_rows_);
 
     String getName() const override { return "LimitBySortedStreamTransform"; }
 
     void setRowsBeforeLimitCounter(RowsBeforeStepCounterPtr counter) override { rows_before_limit_at_least.swap(counter); }
 
 protected:
-    void transform(Chunk & chunk) override;
+    void filter(Chunk & chunk) override;
 
 private:
     /// Return whether row 0 continues the same logical group as the previous
