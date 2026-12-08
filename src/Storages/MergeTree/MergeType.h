@@ -21,7 +21,7 @@ enum class MergeType : uint8_t
     TTLRecompress = 3,
     /// Merge assigned to drop parts completely
     TTLDrop = 4,
-    /// Merge assigned to aggregate rows by a `GROUP BY` TTL
+    /// Merge assigned to aggregate the rows of parts fully expired for a `GROUP BY` TTL (`ttl_group_by_only_fully_expired_parts`)
     TTLGroupBy = 5,
 };
 

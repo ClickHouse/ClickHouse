@@ -89,11 +89,13 @@ private:
     [[nodiscard]] time_t getTTLAppliedAt(const PartitionStatistics & partition_stats) const override;
 };
 
-/// Select parts that have some rows expired for a ttl deleting rows (table or `WHERE`).
-class TTLRowDeleteMergeSelector : public ITTLMergeSelector
+/// Select parts that have some rows expired for a row ttl: a ttl deleting rows (table or `WHERE`) or a `GROUP BY` one.
+/// Both kinds are taken by one selector for a merge to take the adjacent parts expired for any of them,
+/// and for the kinds not to postpone each other: they share `merge_with_ttl_timeout`.
+class TTLRowDeleteOrGroupByMergeSelector : public ITTLMergeSelector
 {
 public:
-    TTLRowDeleteMergeSelector(const PartitionsStatistics & partitions_stats_, Int64 merge_timeout_, time_t current_time_);
+    TTLRowDeleteOrGroupByMergeSelector(const PartitionsStatistics & partitions_stats_, Int64 merge_timeout_, time_t current_time_);
 
 private:
     [[nodiscard]] time_t getTTLForPart(const PartProperties & part) const override;
@@ -105,18 +107,18 @@ private:
     [[nodiscard]] time_t getTTLAppliedAt(const PartitionStatistics & partition_stats) const override;
 };
 
-/// Select parts that have some rows expired for a `GROUP BY` ttl.
-class TTLGroupByRowsMergeSelector : public ITTLMergeSelector
+/// Select parts that have some rows expired for a ttl deleting rows (table or `WHERE`).
+/// Used with `ttl_group_by_only_fully_expired_parts`, which leaves the `GROUP BY` ttls to `TTLGroupByPartsMergeSelector`.
+class TTLRowDeleteMergeSelector : public ITTLMergeSelector
 {
 public:
-    TTLGroupByRowsMergeSelector(const PartitionsStatistics & partitions_stats_, Int64 merge_timeout_, time_t current_time_);
+    TTLRowDeleteMergeSelector(const PartitionsStatistics & partitions_stats_, Int64 merge_timeout_, time_t current_time_);
 
 private:
     [[nodiscard]] time_t getTTLForPart(const PartProperties & part) const override;
 
     [[nodiscard]] bool canConsiderPart(const PartProperties & part) const override;
 
-    /// Shares the timeout and the time with `TTLRowDeleteMergeSelector`.
     [[nodiscard]] time_t getTTLAppliedAt(const PartitionStatistics & partition_stats) const override;
 };
 

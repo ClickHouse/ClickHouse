@@ -108,7 +108,28 @@ $CLICKHOUSE_CLIENT --query "
 wait_for_rows expired_before_1970 1
 $CLICKHOUSE_CLIENT --query "SELECT count(), sum(v) FROM expired_before_1970"
 
-for name in $tables expired_before_1970
+# A part partly expired for a `GROUP BY` rule is taken at every `merge_with_ttl_timeout` without the setting and never with it.
+# Neither postpones the deletion of the expired rows of another part of the partition.
+# `min_parts_to_merge_at_once` keeps the regular merges away from the two parts.
+echo "deletion is not postponed"
+for enabled in 0 1
+do
+    name="deletion_not_postponed_${enabled}"
+    $CLICKHOUSE_CLIENT --query "
+        CREATE TABLE ${name} (k UInt8, g DateTime, d DateTime, v UInt64)
+        ENGINE = MergeTree ORDER BY (k, g)
+        TTL g GROUP BY k SET v = sum(v), d DELETE
+        SETTINGS merge_with_ttl_timeout = 1, max_number_of_merges_with_ttl_in_pool = 100, min_parts_to_merge_at_once = 3,
+            ttl_group_by_only_fully_expired_parts = ${enabled};
+        SYSTEM STOP MERGES ${name};
+        INSERT INTO ${name} VALUES (1, '2020-01-01 00:00:00', '2100-01-01 00:00:00', 1), (1, '2100-01-01 00:00:00', '2100-01-01 00:00:00', 2);
+        INSERT INTO ${name} VALUES (2, '2100-01-01 00:00:00', '2000-01-01 00:00:00', 4);
+        SYSTEM START MERGES ${name};"
+    wait_for_rows "${name}" 2
+    $CLICKHOUSE_CLIENT --query "SELECT k, count(), sum(v) FROM ${name} GROUP BY k ORDER BY k"
+done
+
+for name in $tables expired_before_1970 deletion_not_postponed_0 deletion_not_postponed_1
 do
     $CLICKHOUSE_CLIENT --query "DROP TABLE ${name}"
 done
