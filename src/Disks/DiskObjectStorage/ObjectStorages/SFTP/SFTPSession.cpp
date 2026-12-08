@@ -106,7 +106,7 @@ SFTPSession::SFTPSession(const SFTPConnectionParameters & parameters_)
     };
 
     unsigned int port = parameters.port;
-    long timeout = static_cast<long>(parameters.timeout_sec);
+    long timeout = static_cast<long>(parameters.timeout_sec); /// NOLINT(google-runtime-int): `SSH_OPTIONS_TIMEOUT` takes a pointer to `long`
     /// The configuration files of `ssh` on the server must not affect the connections: they can contain e.g. `ProxyCommand`.
     bool process_config = false;
 

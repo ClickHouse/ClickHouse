@@ -33,7 +33,7 @@ struct SFTPConnectionParameters
     UInt64 timeout_sec = 30;
 
     /// `user@host:port`, without the password.
-    String getDescription() const;
+    [[nodiscard]] String getDescription() const;
 };
 
 struct SFTPFileInfo
@@ -66,12 +66,12 @@ public:
     std::optional<VectorWithMemoryTracking<SFTPFileInfo>> tryListDirectory(const String & path);
 
     /// A session that got an error is not reused, because its state is not known.
-    bool isBroken() const { return broken; }
+    [[nodiscard]] bool isBroken() const { return broken; }
 
     /// False if the connection is known to be closed, e.g. by the server after a period of inactivity.
-    bool isConnected() const;
+    [[nodiscard]] bool isConnected() const;
 
-    const SFTPConnectionParameters & getParameters() const { return parameters; }
+    [[nodiscard]] const SFTPConnectionParameters & getParameters() const { return parameters; }
 
 private:
     friend class SFTPFile;
@@ -119,7 +119,7 @@ public:
     /// Returns an idle session or creates a new one. The session returns to the pool when the last reference to it is released.
     SFTPSessionPtr get();
 
-    const SFTPConnectionParameters & getParameters() const { return parameters; }
+    [[nodiscard]] const SFTPConnectionParameters & getParameters() const { return parameters; }
 
 private:
     explicit SFTPSessionPool(const SFTPConnectionParameters & parameters_);

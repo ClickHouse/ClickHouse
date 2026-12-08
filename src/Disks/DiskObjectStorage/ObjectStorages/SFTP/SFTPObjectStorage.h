@@ -18,15 +18,15 @@ class SFTPObjectStorage : public IObjectStorage
 public:
     explicit SFTPObjectStorage(const SFTPConnectionParameters & parameters);
 
-    std::string getName() const override { return "SFTP"; }
+    [[nodiscard]] std::string getName() const override { return "SFTP"; }
 
-    ObjectStorageType getType() const override { return ObjectStorageType::SFTP; }
+    [[nodiscard]] ObjectStorageType getType() const override { return ObjectStorageType::SFTP; }
 
-    std::string getCommonKeyPrefix() const override { return url; }
+    [[nodiscard]] std::string getCommonKeyPrefix() const override { return url; }
 
-    std::string getDescription() const override { return url; }
+    [[nodiscard]] std::string getDescription() const override { return url; }
 
-    bool exists(const StoredObject & object) const override;
+    [[nodiscard]] bool exists(const StoredObject & object) const override;
 
     std::unique_ptr<ReadBufferFromFileBase> readObject( /// NOLINT
         const StoredObject & object,
@@ -55,20 +55,20 @@ public:
         const WriteSettings & write_settings,
         std::optional<ObjectAttributes> object_to_attributes = {}) override;
 
-    ObjectMetadata getObjectMetadata(const std::string & path, bool with_tags) const override;
+    [[nodiscard]] ObjectMetadata getObjectMetadata(const std::string & path, bool with_tags) const override;
 
-    std::optional<ObjectMetadata> tryGetObjectMetadata(const std::string & path, bool with_tags) const override;
+    [[nodiscard]] std::optional<ObjectMetadata> tryGetObjectMetadata(const std::string & path, bool with_tags) const override;
 
     /// Lists the files in the directory `path` and its subdirectories.
     void listObjects(const std::string & path, RelativePathsWithMetadata & children, size_t max_keys) const override;
 
-    String getObjectsNamespace() const override { return ""; }
+    [[nodiscard]] String getObjectsNamespace() const override { return ""; }
 
-    ObjectStorageKeyGeneratorPtr createKeyGenerator() const override;
+    [[nodiscard]] ObjectStorageKeyGeneratorPtr createKeyGenerator() const override;
 
-    bool isRemote() const override { return true; }
+    [[nodiscard]] bool isRemote() const override { return true; }
 
-    bool isReadOnly() const override { return true; }
+    [[nodiscard]] bool isReadOnly() const override { return true; }
 
     void checkRemoteHostFilter(const RemoteHostFilter & filter) const override;
 
@@ -85,7 +85,7 @@ private:
     void listDirectory(SFTPSession & session, const String & path, RelativePathsWithMetadata & children, size_t max_keys) const;
 
     /// The key of an object is its absolute path, but the URL can be prepended to it, as for `HDFS`.
-    String getPath(const String & key) const;
+    [[nodiscard]] String getPath(const String & key) const;
 
     SFTPSessionPoolPtr session_pool;
     /// `sftp://user@host:port`, without the password.

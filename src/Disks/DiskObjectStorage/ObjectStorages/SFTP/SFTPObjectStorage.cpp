@@ -158,7 +158,7 @@ void SFTPObjectStorage::removeObjectIfExists(const StoredObject & /* object */)
     throwReadOnly("remove a file");
 }
 
-void SFTPObjectStorage::removeObjectsIfExist(const StoredObjects & /* objects */, StoredObjects * /* successful_objects */)
+void SFTPObjectStorage::removeObjectsIfExist(const StoredObjects & /* objects */, StoredObjects * /* successful_objects */) /// NOLINT
 {
     throwReadOnly("remove files");
 }
