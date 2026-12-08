@@ -349,6 +349,16 @@ bool canBeMovedToTheFrontOfAndChain(const ActionsDAG::Node * atom)
     });
 }
 
+bool canBeEvaluatedOnMoreRows(const ActionsDAG & dag)
+{
+    return std::ranges::all_of(dag.getOutputs(), canBeMovedToTheFrontOfAndChain);
+}
+
+bool canBeEvaluatedOnFewerRows(const ActionsDAG & dag)
+{
+    return canBeEvaluatedOnMoreRows(dag);
+}
+
 /// Is the atom heavy, that is, does it contain functions that are worth to execute lazily (like `JSONExtractString`)?
 /// Only heavy atoms are worth to evaluate on fewer rows, so a cheap atom is moved only in front of heavy ones.
 static bool isHeavyAndChainAtom(const ActionsDAG::Node * atom)
@@ -691,6 +701,11 @@ QueryPlanStepPtr FilterStep::deserialize(Deserialization & ctx)
     if (flags & 2)
         step->setOptimizeConstantColumnsAfterFilter(bool(flags & 4));
     return step;
+}
+
+QueryPlanStepPtr RowPolicyFilterStep::clone() const
+{
+    return std::make_unique<RowPolicyFilterStep>(*this);
 }
 
 bool FilterStep::canRemoveUnusedColumns() const
