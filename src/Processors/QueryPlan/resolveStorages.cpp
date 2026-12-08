@@ -253,8 +253,7 @@ static QueryPlanResourceHolder replaceReadingFromTable(
         /// or row-policy filter. The read would then execute the stale plan over the snapshot
         /// bound here. Re-check the proven semantics fingerprint against this exact snapshot -
         /// the metadata the read executes with - and reject the plan on any drift, exactly like
-        /// an unexpected UUID. Note this must use the pre-modifier metadata: FINAL/SAMPLE extend
-        /// the metadata below, after the identity is pinned, on both the validation and this side.
+        /// an unexpected UUID.
         if (computeQueryPlanCacheSemanticsFingerprint(
                 snapshot->metadata,
                 context->getRowPolicyFilter(storage_id.getDatabaseName(), storage_id.table_name, RowPolicyFilterType::SELECT_FILTER),
@@ -265,9 +264,6 @@ static QueryPlanResourceHolder replaceReadingFromTable(
                 "Table {} was altered between query plan validation and execution",
                 storage->getStorageID().getNameForLogs());
     }
-
-    if (select_query_info.table_expression_modifiers)
-        snapshot = snapshot->clone(extendMetadataWithModifiers(snapshot->metadata, *select_query_info.table_expression_modifiers), snapshot->data);
 
     auto table_lock = storage->lockForShare(context->getInitialQueryId(), context->getSettingsRef()[Setting::lock_acquire_timeout]);
 
