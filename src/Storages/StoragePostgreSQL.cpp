@@ -37,7 +37,6 @@
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTIdentifier.h>
-#include <Parsers/ASTLiteral.h>
 
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/SourceStepWithFilter.h>
@@ -749,7 +748,7 @@ postgres::ConnectionSSLParams StoragePostgreSQL::extractSSLParamsFromArguments(A
         auto value = evaluateConstantExpressionOrIdentifierAsLiteral(value_ast, context_);
         if (!values.emplace(key, checkAndGetLiteralArgument<String>(value, key)).second)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Argument `{}` is specified more than once", key);
-        if (store_values && !value_ast->as<ASTLiteral>() && !value_ast->as<ASTIdentifier>())
+        if (store_values && shouldStoreEvaluatedArgument(value_ast, context_))
             value_ast = value;
 
         --num_positional_arguments;
@@ -875,11 +874,11 @@ StoragePostgreSQL::Configuration StoragePostgreSQL::getConfiguration(
             if (i == 2 && maybe_query)
                 continue;
             engine_args[i] = evaluateConstantExpressionOrIdentifierAsLiteral(engine_args[i], context);
-            if (definition_args && !(*definition_args)[i]->as<ASTLiteral>() && !(*definition_args)[i]->as<ASTIdentifier>())
+            if (definition_args && shouldStoreEvaluatedArgument((*definition_args)[i], context))
                 (*definition_args)[i] = engine_args[i];
         }
         if (definition_args && maybe_query)
-            storeQueryFunctionArgument((*definition_args)[2], *maybe_query);
+            storeQueryFunctionArgument((*definition_args)[2], *maybe_query, context);
 
         configuration.addresses_expr = checkAndGetLiteralArgument<String>(engine_args[0], "host:port");
         size_t max_addresses = context->getSettingsRef()[Setting::glob_expansion_max_elements];

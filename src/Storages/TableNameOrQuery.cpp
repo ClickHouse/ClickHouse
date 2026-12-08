@@ -7,10 +7,10 @@
 #include <IO/Operators.h>
 #include <IO/WriteBufferFromString.h>
 #include <Parsers/ASTFunction.h>
-#include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTSubquery.h>
 #include <Parsers/IAST.h>
+#include <Storages/NamedCollectionsHelpers.h>
 #include <Storages/transformQueryForExternalDatabase.h>
 
 namespace DB
@@ -102,14 +102,13 @@ std::optional<String> tryGetQueryFunctionArgument(const ASTPtr & argument, const
     return literal->value.safeGet<String>();
 }
 
-void storeQueryFunctionArgument(ASTPtr & argument, const String & query)
+void storeQueryFunctionArgument(ASTPtr & argument, const String & query, const ContextPtr & context)
 {
     const auto * function = argument->as<ASTFunction>();
     if (!function || function->name != "query" || !function->arguments || function->arguments->children.size() != 1)
         return;
 
-    const auto & value = function->arguments->children[0];
-    if (value->as<ASTLiteral>() || value->as<ASTIdentifier>())
+    if (!shouldStoreEvaluatedArgument(function->arguments->children[0], context))
         return;
 
     argument = makeASTFunction("query", make_intrusive<ASTLiteral>(query));

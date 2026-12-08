@@ -1,6 +1,8 @@
 #include <Storages/NamedCollectionsHelpers.h>
 #include <Interpreters/FunctionSecretArgumentsFinder.h>
 #include <Access/ContextAccess.h>
+#include <Functions/FunctionFactory.h>
+#include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Interpreters/Context.h>
 #include <Parsers/ASTFunction.h>
@@ -284,6 +286,25 @@ std::map<String, Field> getParamsMapFromAST(ASTs asts, ContextPtr context)
     return params;
 }
 
+static bool callsServerConstantFunction(const IAST & ast, const ContextPtr & context)
+{
+    if (const auto * function = ast.as<ASTFunction>())
+    {
+        /// A user-defined function may call one.
+        if (UserDefinedSQLFunctionFactory::instance().has(function->name))
+            return true;
+        auto resolver = FunctionFactory::instance().tryGet(function->name, context);
+        if (resolver && resolver->isServerConstant())
+            return true;
+    }
+    return std::ranges::any_of(ast.children, [&](const ASTPtr & child) { return callsServerConstantFunction(*child, context); });
+}
+
+bool shouldStoreEvaluatedArgument(const ASTPtr & argument, const ContextPtr & context)
+{
+    return !argument->as<ASTLiteral>() && !argument->as<ASTIdentifier>() && !callsServerConstantFunction(*argument, context);
+}
+
 MutableNamedCollectionPtr tryGetNamedCollectionWithOverrides(
     ASTs asts,
     ContextPtr context,
@@ -360,7 +381,7 @@ MutableNamedCollectionPtr tryGetNamedCollectionWithOverrides(
         if (dependent_table_id)
         {
             auto & value_ast = (*it)->as<ASTFunction &>().arguments->children[1];
-            if (!value_ast->as<ASTLiteral>() && !value_ast->as<ASTIdentifier>())
+            if (shouldStoreEvaluatedArgument(value_ast, context))
                 value_ast = make_intrusive<ASTLiteral>(value_string);
         }
     }
