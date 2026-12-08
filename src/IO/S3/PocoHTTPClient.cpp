@@ -734,7 +734,9 @@ void PocoHTTPClient::makeRequestInternalImpl(
                 request.GetContentBody()->seekg(0);
 
                 setTimeouts(*session, getTimeouts(method, first_attempt, /*first_byte*/ false, server_side_copy));
-                auto size = copyFromIStreamToWriteBuffer(*request.GetContentBody(), *request_body);
+                /// The body can be read from a disk, see `createS3UploadBody`: an early error stops that.
+                auto size = copyFromIStreamToWriteBuffer(
+                    *request.GetContentBody(), *request_body, [&] { return request_body->stoppedByResponse(); });
                 if (enable_s3_requests_logging)
                     LOG_TEST(log, "Written {} bytes to request body", size);
             }

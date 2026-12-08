@@ -1,6 +1,7 @@
 #include "config.h"
 
 #include <IO/ReadWriteBufferFromHTTP.h>
+#include <IO/WriteBufferFromHTTP.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
 #include <Common/CurrentThread.h>
@@ -1192,6 +1193,55 @@ TEST_F(ConnectionPoolTest, ReadWriteBufferFromHTTPSlowBodyLeavesLessTimeForRespo
             &body_written));
 
     ASSERT_LT(std::chrono::steady_clock::now() - body_written, std::chrono::milliseconds(1000));
+}
+
+TEST_F(ConnectionPoolTest, WriteBufferFromHTTPReportsAnEarlyErrorAtTheNextWrite)
+{
+    /// A server that answers `404` after the request header and never reads the body.
+    Poco::Net::ServerSocket server(Poco::Net::SocketAddress("127.0.0.1", 0));
+    std::atomic<bool> stop = false;
+    std::thread responder([&]
+    {
+        std::vector<Poco::Net::StreamSocket> open;
+        while (!stop)
+        {
+            if (!server.poll(Poco::Timespan(10'000), Poco::Net::Socket::SELECT_READ))
+                continue;
+            auto socket = server.acceptConnection();
+            char request[4096];
+            socket.receiveBytes(request, sizeof(request));
+            const std::string answer = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n";
+            socket.sendBytes(answer.data(), static_cast<int>(answer.size()));
+            open.push_back(socket);
+        }
+    });
+    SCOPE_EXIT({
+        stop = true;
+        responder.join();
+    });
+
+    auto out = DB::BuilderWriteBufferFromHTTP(Poco::URI("http://" + server.address().toString() + "/"))
+                   .withConnectionGroup(DB::HTTPConnectionGroupType::HTTP)
+                   .withBypassProxy(true)
+                   .withTimeouts(timeouts)
+                   .create();
+
+    /// The server reads nothing, so the body cannot leave without the client seeing the answer. The
+    /// producer gets the error at a write, and does not write the rest of the body for nothing.
+    constexpr size_t chunks = 64;
+    const std::string chunk(1 << 20, 'x');
+    size_t written = 0;
+    try
+    {
+        for (; written < chunks; ++written)
+            out->write(chunk.data(), chunk.size());
+        FAIL() << "The whole body was written after the server had answered";
+    }
+    catch (const DB::HTTPException & e)
+    {
+        EXPECT_EQ(e.getHTTPStatus(), Poco::Net::HTTPResponse::HTTP_NOT_FOUND);
+    }
+    EXPECT_LT(written, chunks);
 }
 
 TEST_F(ConnectionPoolTest, ReadWriteBufferFromHTTPNoBackoffAfterSlowRetryCleanup)

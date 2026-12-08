@@ -37,6 +37,8 @@ void copyDataWithThrottler(ReadBuffer & from, WriteBuffer & to, size_t bytes, co
 /// Copies everything an `std::istream` has left to a WriteBuffer, and returns the number of bytes
 /// copied. Reads into the memory of the WriteBuffer, so the data is copied exactly once. Only for
 /// the interfaces that hand out an `std::istream` and nothing better - the AWS SDK, for example.
-size_t copyFromIStreamToWriteBuffer(std::istream & from, WriteBuffer & to);
+/// Stops before the next read of `from` when `stop` returns true, for example when the receiver of
+/// the data has answered.
+size_t copyFromIStreamToWriteBuffer(std::istream & from, WriteBuffer & to, const std::function<bool()> & stop = {});
 
 }
