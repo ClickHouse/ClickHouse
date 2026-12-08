@@ -2,7 +2,8 @@
 # Each case runs a query locally, then distributed with `distributed_plan_task_dispatch_batching` off and on in one dispatch arm:
 # all workers at once (`default`), one worker after another (`one_sender`), or batches handed over after every stage
 # (`flush_per_stage`). The table shows how the tasks of the run with batching reached the workers.
-# Persisted exchanges; the streaming ones are in `05767_distributed_plan_task_batches_streaming`.
+# Persisted exchanges; the streaming ones are in `05767_distributed_plan_task_batches_streaming`, and the shuffle joins in
+# `06065_distributed_plan_task_batches_streaming_join` and `06066_distributed_plan_task_batches_persisted_join`.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -14,7 +15,6 @@ $CLICKHOUSE_CLIENT --query "CREATE TABLE t_task_batches (k UInt64, v UInt64) ENG
 $CLICKHOUSE_CLIENT --query "INSERT INTO t_task_batches SELECT number % 1000, number FROM numbers(100000)"
 
 AGGREGATION="SELECT count(), sum(c) FROM (SELECT k, count() AS c FROM t_task_batches GROUP BY k)"
-JOIN="SELECT count(), sum(a.k) FROM t_task_batches AS a INNER JOIN t_task_batches AS b ON a.v = b.v"
 IN_SET="SELECT count() FROM t_task_batches WHERE v IN (SELECT number * 2 FROM numbers(50000))"
 
 kind=Persisted
@@ -28,7 +28,6 @@ do
     common="distributed_plan_force_exchange_kind = '$kind', distributed_plan_default_reader_bucket_count = 4,
         distributed_plan_default_shuffle_join_bucket_count = 4, $dispatch"
     run_case "aggregation $kind $arm" "$AGGREGATION" "$common, distributed_plan_force_shuffle_aggregation = 1"
-    run_case "join $kind $arm" "$JOIN" "$common, distributed_plan_max_rows_to_broadcast = 0"
     run_case "set $kind $arm" "$IN_SET" "$common"
 done
 
@@ -38,7 +37,5 @@ echo "-- producers and at the end."
 echo
 echo "-- query 1, a shuffle aggregation: $AGGREGATION"
 print_cases aggregation
-echo "-- query 2, a shuffle join: $JOIN"
-print_cases join
-echo "-- query 3, an IN set: $IN_SET"
+echo "-- query 2, an IN set: $IN_SET"
 print_cases set

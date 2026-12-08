@@ -100,7 +100,7 @@ $CLICKHOUSE_CLIENT --query "SYSTEM DISABLE FAILPOINT stateless_worker_short_quer
 
 # The query expires on the workers while its slow readers run: they are cancelled and the query fails.
 EXPIRED_ID="${CASE_RUN}_expired"
-$CLICKHOUSE_CLIENT --query_id "$EXPIRED_ID" --query "SELECT count() FROM t_query_tokens WHERE sleepEachRow(0.0001) = 0
+$CLICKHOUSE_CLIENT --query_id "$EXPIRED_ID" --query "SELECT count() FROM t_query_tokens WHERE sleepEachRow(0.001) = 0
     SETTINGS $DISTRIBUTED_PLAN_SETTINGS, $SLOW_READER_SETTINGS, distributed_plan_default_reader_bucket_count = 4" > /dev/null 2>&1 &
 CLIENT_PID=$!
 wait_for_running_tasks "$EXPIRED_ID" > /dev/null
