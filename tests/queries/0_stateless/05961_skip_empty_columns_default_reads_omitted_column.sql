@@ -84,7 +84,8 @@ SELECT countIf(column = 'x') FROM system.parts_columns WHERE database = currentD
 ALTER TABLE t_pending_type_change ADD COLUMN d String DEFAULT concat(toString(x), '!');
 SYSTEM STOP MERGES t_pending_type_change;
 ALTER TABLE t_pending_type_change MODIFY COLUMN x String DEFAULT 'zz' SETTINGS alter_sync = 0, mutations_sync = 0;
-SELECT count() FROM system.mutations WHERE database = currentDatabase() AND table = 't_pending_type_change' AND NOT is_done;
+-- With `freeze_column_defaults_on_alter`, the change of the default adds a mutation as well.
+SELECT count() > 0 FROM system.mutations WHERE database = currentDatabase() AND table = 't_pending_type_change' AND NOT is_done;
 SELECT a, d FROM t_pending_type_change ORDER BY a;
 
 SELECT 'Nullable subcolumn';
