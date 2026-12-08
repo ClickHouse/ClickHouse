@@ -1828,9 +1828,7 @@ class JobConfigs:
     # The same for the full integration run: all test modules, including the ones the coverage
     # run leaves to `excluded_from_llvm`, except the modules that skip themselves on ARM
     # (`is_arm()`: `test_storage_hdfs`, `test_storage_kafka`, `test_ytsaurus`, ...). Those are
-    # left to the targeted amd jobs, which select them by their per-module coverage;
-    # `test_ytsaurus` gets that coverage from the per-test coverage run only, see
-    # `PER_TEST_COVERAGE_KEEP_PREFIXES` in `integration_tests_configs.py`.
+    # left to the targeted amd jobs, which select them by their per-module coverage.
     integration_test_arm_release_coverage_replacement_pr_jobs = (
         common_integration_test_job_config.parametrize(
             *[
