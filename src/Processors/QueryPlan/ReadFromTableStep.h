@@ -75,7 +75,7 @@ public:
         UInt64 max_block_size = 0;
         bool single_stream = false;
 
-        bool isDefault() const { return max_block_size == 0 && !single_stream; }
+        [[nodiscard]] bool isDefault() const { return max_block_size == 0 && !single_stream; }
     };
 
     [[nodiscard]] const ReadShape & getReadShape() const { return read_shape; }
