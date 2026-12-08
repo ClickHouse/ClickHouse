@@ -62,5 +62,39 @@ WHERE explain ILIKE '%Prewhere filter column:%';
 -- A non-constant index 0 gives the default value.
 SELECT [1, 2][number - number], materialize([1, 2])[number - number] FROM numbers(1);
 
+SET allow_suspicious_low_cardinality_types = 1;
+DROP TABLE IF EXISTS t_tokens_prewhere_wrapped;
+DROP TABLE IF EXISTS t_tokens_prewhere_set_u8;
+
+CREATE TABLE t_tokens_prewhere_wrapped (a String, b String, s String, nn Nullable(UInt8), ln LowCardinality(UInt8),
+    ls LowCardinality(String), ns Nullable(String), lns LowCardinality(Nullable(String))) ENGINE = MergeTree ORDER BY a
+SETTINGS index_granularity = 8192, index_granularity_bytes = '10Mi';
+INSERT INTO t_tokens_prewhere_wrapped VALUES ('one', '1', 'p-1_x', 1, 1, 'p-1', 'p-1', 'p-1'), ('two', '2', 'q_y', 2, 2, 'q', NULL, NULL);
+
+CREATE TABLE t_tokens_prewhere_set_u8 (x UInt8) ENGINE = Set;
+INSERT INTO t_tokens_prewhere_set_u8 VALUES (1);
+
+-- A non-constant `Nullable` or `LowCardinality` index gives the default value too.
+SELECT count() FROM (EXPLAIN actions = 1 SELECT count() FROM t_tokens_prewhere_wrapped WHERE sipHash64(a, b, s, nn) != 0 AND splitByChar('_', s)[nn] = 'p-1')
+WHERE explain ILIKE '%Prewhere filter column: equals(arrayElement(splitByChar(%';
+SELECT count() FROM (EXPLAIN actions = 1 SELECT count() FROM t_tokens_prewhere_wrapped WHERE sipHash64(a, b, s, ln) != 0 AND splitByChar('_', s)[ln] = 'p-1')
+WHERE explain ILIKE '%Prewhere filter column: equals(arrayElement(splitByChar(%';
+
+-- The left operand of `in` matches the set key up to `Nullable` and `LowCardinality`.
+SELECT count() FROM (EXPLAIN actions = 1 SELECT count() FROM t_tokens_prewhere_wrapped WHERE sipHash64(a, b, ls) != 0 AND startsWith(ls, 'p') IN t_tokens_prewhere_set_u8)
+WHERE explain ILIKE '%Prewhere filter column: in(startsWith(%';
+SELECT count() FROM (EXPLAIN actions = 1 SELECT count() FROM t_tokens_prewhere_wrapped WHERE sipHash64(a, b, ns) != 0 AND startsWith(ns, 'p') IN t_tokens_prewhere_set_u8)
+WHERE explain ILIKE '%Prewhere filter column: in(startsWith(%';
+SELECT count() FROM (EXPLAIN actions = 1 SELECT count() FROM t_tokens_prewhere_wrapped WHERE sipHash64(a, b, lns) != 0 AND startsWith(lns, 'p') IN t_tokens_prewhere_set_u8)
+WHERE explain ILIKE '%Prewhere filter column: in(startsWith(%';
+
+-- `splitByRegexp` with a one-character pattern runs `splitByChar`, another pattern is still treated as one that can throw.
+SELECT count() FROM (EXPLAIN actions = 1 SELECT count() FROM t_tokens_prewhere_wrapped WHERE sipHash64(a, b, s) != 0 AND splitByRegexp('_', s)[1] IN ('p-1'))
+WHERE explain ILIKE '%Prewhere filter column: in(arrayElement(splitBy%';
+SELECT count() FROM (EXPLAIN actions = 1 SELECT count() FROM t_tokens_prewhere_wrapped WHERE sipHash64(a, b, s) != 0 AND splitByRegexp('_+', s)[1] IN ('p-1'))
+WHERE explain ILIKE '%Prewhere filter column:%';
+
 DROP TABLE t_tokens_prewhere;
 DROP TABLE t_tokens_prewhere_set;
+DROP TABLE t_tokens_prewhere_wrapped;
+DROP TABLE t_tokens_prewhere_set_u8;
