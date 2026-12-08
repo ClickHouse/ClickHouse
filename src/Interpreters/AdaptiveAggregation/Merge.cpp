@@ -847,6 +847,20 @@ struct HotKeyCandidate
     const char * record;
 };
 
+/// Not templates: every instantiation of the admission shares one copy of each sort.
+void NO_INLINE sortByHash(VectorWithMemoryTracking<HashedStagedRecord> & records)
+{
+    std::sort(records.begin(), records.end(), [](const auto & a, const auto & b) { return a.hash < b.hash; });
+}
+
+void NO_INLINE sortMostRecordsFirst(VectorWithMemoryTracking<HotKeyCandidate> & candidates)
+{
+    std::sort(candidates.begin(), candidates.end(), [](const auto & a, const auto & b)
+    {
+        return a.records != b.records ? a.records > b.records : a.hash < b.hash;
+    });
+}
+
 /// The keys with at least two of `records` (sorted by hash), most records first. Equal hashes may hold distinct keys.
 template <typename Format>
 VectorWithMemoryTracking<HotKeyCandidate>
@@ -884,10 +898,7 @@ repeatedStagedKeys(const Format & format, const VectorWithMemoryTracking<HashedS
         }
         run = run_end;
     }
-    std::sort(candidates.begin(), candidates.end(), [](const auto & a, const auto & b)
-    {
-        return a.records != b.records ? a.records > b.records : a.hash < b.hash;
-    });
+    sortMostRecordsFirst(candidates);
     return candidates;
 }
 
@@ -914,7 +925,7 @@ size_t NO_INLINE Aggregator::admitAdaptiveHotKeysImpl(
             for (const char * record = chunk.data(); record < chunk.data() + chunk.size(); record += format.bytes(record))
                 records.push_back({format.hash(table, record), record});
         }
-        std::sort(records.begin(), records.end(), [](const auto & a, const auto & b) { return a.hash < b.hash; });
+        sortByHash(records);
 
         for (const auto & candidate : repeatedStagedKeys(format, records))
         {
