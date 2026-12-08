@@ -36,6 +36,9 @@ bool ParserMongoOrderBy::parseImpl(ASTPtr & node)
         if (!it->value.IsInt64() || (it->value.GetInt64() != 1 && it->value.GetInt64() != -1))
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "The direction of the sort on '{}' must be 1 or -1", it->name.GetString());
 
+        if (it->name.GetStringLength() == 0)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "The name of a sort field must not be empty");
+
         const int direction = static_cast<int>(it->value.GetInt64());
         auto element = make_intrusive<ASTOrderByElement>();
         element->direction = direction;

@@ -551,6 +551,9 @@ void translateSort(SelectChain & chain, const rapidjson::Value & stage)
             throw Exception(
                 ErrorCodes::NOT_IMPLEMENTED, "The direction of '$sort' on '{}' must be 1 or -1", stringView(it->name));
 
+        if (it->name.GetStringLength() == 0)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "The name of a '$sort' field must not be empty");
+
         const int direction = static_cast<int>(it->value.GetInt64());
         auto key = make_intrusive<ASTIdentifier>(String(stringView(it->name)));
         auto element = make_intrusive<ASTOrderByElement>();
