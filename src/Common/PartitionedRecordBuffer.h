@@ -95,6 +95,9 @@ public:
 
     [[nodiscard]] UInt64 recordsOf(size_t partition) const { return chains[partition].closed_chunk_records + cursors[partition].records; }
 
+    /// The records of the partition's last chunk, written so far. Empty if the partition has no chunk.
+    [[nodiscard]] std::string_view lastChunkRecords(size_t partition) const;
+
     /// Releases the partition's chunks and resets its cursor. Consumers may release distinct partitions
     /// concurrently, after `finishAppending`.
     void releasePartition(size_t partition) { releasePartitions(partition, 1); }
@@ -218,6 +221,14 @@ void PartitionedRecordBuffer::forEachChunk(size_t partition, Callback && callbac
 {
     for (const ChunkHeader * chunk = chains[partition].first; chunk; chunk = chunk->next)
         callback(std::string_view(chunk->records(), chunk->used));
+}
+
+inline std::string_view PartitionedRecordBuffer::lastChunkRecords(size_t partition) const
+{
+    const ChunkHeader * last = chains[partition].last;
+    if (!last)
+        return {};
+    return std::string_view(last->records(), static_cast<size_t>(cursors[partition].pos - last->records()));
 }
 
 }

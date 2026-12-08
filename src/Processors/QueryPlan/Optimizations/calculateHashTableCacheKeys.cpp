@@ -775,6 +775,21 @@ static UInt64 mixAdaptiveTopKPruningIntoKey(const AggregatingStep & aggregating,
     return hash.get64();
 }
 
+/// Mixes a disabled admission of hot keys into the key of a step with the adaptive aggregation. The admission changes
+/// which frozen tables thaw (see `Aggregator::admitAdaptiveHotKeys`), and with it the verdict that a run stores in the
+/// statistics, so a run without it neither follows the verdict of a run with it nor overwrites it.
+static UInt64 mixAdaptiveAdmissionIntoKey(const AggregatingStep & aggregating, UInt64 key)
+{
+    const auto & params = aggregating.getParams();
+    if (!params.enable_adaptive_aggregator || params.adaptive_aggregator_admit_hot_keys)
+        return key;
+
+    SipHash hash;
+    hash.update(key);
+    hash.update("no hot-key admission");
+    return hash.get64();
+}
+
 void setAggregationHashTableCacheKeys(const QueryPlanOptimizationSettings & optimization_settings, QueryPlan::Node & root)
 {
     if (!optimization_settings.collect_hash_table_stats_during_aggregation)
@@ -829,7 +844,8 @@ void setAggregationHashTableCacheKeys(const QueryPlanOptimizationSettings & opti
             {
                 auto * aggregating = typeid_cast<AggregatingStep *>(aggregating_node->step.get());
                 const UInt64 key = mixGroupByCapsIntoKey(*aggregating_node, it->second);
-                keys_to_set.emplace_back(aggregating, mixAdaptiveTopKPruningIntoKey(*aggregating, key));
+                keys_to_set.emplace_back(
+                    aggregating, mixAdaptiveAdmissionIntoKey(*aggregating, mixAdaptiveTopKPruningIntoKey(*aggregating, key)));
             }
         }
         catch (...)

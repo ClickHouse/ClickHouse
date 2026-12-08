@@ -17,14 +17,16 @@ namespace QueryPlanSerializationSetting
     extern const QueryPlanSerializationSettingsUInt64 adaptive_aggregator_freeze_threshold_bytes;
     extern const QueryPlanSerializationSettingsBool adaptive_aggregator_disable_thaw;
     extern const QueryPlanSerializationSettingsBool adaptive_aggregator_combine_arg_min_max;
+    extern const QueryPlanSerializationSettingsBool adaptive_aggregator_admit_hot_keys;
 }
 }
 
 using namespace DB;
 
 /// `enable_adaptive_aggregator` and `adaptive_aggregator_freeze_threshold` may go on the wire only towards a
-/// peer whose query-plan serialization version knows the names, and `adaptive_aggregator_disable_thaw` and
-/// `adaptive_aggregator_combine_arg_min_max`, names of later versions, only towards a peer that knows them.
+/// peer whose query-plan serialization version knows the names, and `adaptive_aggregator_disable_thaw`,
+/// `adaptive_aggregator_combine_arg_min_max` and `adaptive_aggregator_admit_hot_keys`, names of later versions, only
+/// towards a peer that knows them.
 ///
 /// The reader of `QueryPlanSerializationSettings` in a peer that predates these names throws on a name it does not
 /// know. Writing either name towards a peer that predates it
@@ -39,9 +41,14 @@ constexpr UInt64 pre_setting_version = DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION
 constexpr UInt64 pre_disable_thaw_version = DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_ADAPTIVE_AGGREGATOR_DISABLE_THAW - 1;
 constexpr UInt64 pre_combine_arg_min_max_version
     = DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_ADAPTIVE_AGGREGATOR_COMBINE_ARG_MIN_MAX - 1;
+constexpr UInt64 pre_admit_hot_keys_version = DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_ADAPTIVE_AGGREGATOR_ADMIT_HOT_KEYS - 1;
 
 QueryPlanSerializationSettings serializeAggregatingStep(
-    bool enable_adaptive_aggregator, UInt64 version, bool disable_thaw = false, bool combine_arg_min_max = false)
+    bool enable_adaptive_aggregator,
+    UInt64 version,
+    bool disable_thaw = false,
+    bool combine_arg_min_max = false,
+    bool admit_hot_keys = false)
 {
     auto type = std::make_shared<DataTypeUInt64>();
     Block header({ColumnWithTypeAndName(type->createColumn(), type, "k")});
@@ -61,6 +68,7 @@ QueryPlanSerializationSettings serializeAggregatingStep(
     params.adaptive_aggregator_freeze_threshold_bytes = 4096;
     params.adaptive_aggregator_disable_thaw = disable_thaw;
     params.adaptive_aggregator_combine_arg_min_max = combine_arg_min_max;
+    params.adaptive_aggregator_admit_hot_keys = admit_hot_keys;
 
     AggregatingStep step(
         std::make_shared<const Block>(header),
@@ -130,6 +138,7 @@ TEST(AdaptiveAggregatorPlanSetting, DefaultsToPreFeatureBehaviorWhenAbsent)
     EXPECT_EQ(settings[QueryPlanSerializationSetting::adaptive_aggregator_freeze_threshold_bytes], 0);
     EXPECT_FALSE(settings[QueryPlanSerializationSetting::adaptive_aggregator_disable_thaw]);
     EXPECT_FALSE(settings[QueryPlanSerializationSetting::adaptive_aggregator_combine_arg_min_max]);
+    EXPECT_FALSE(settings[QueryPlanSerializationSetting::adaptive_aggregator_admit_hot_keys]);
 }
 
 TEST(AdaptiveAggregatorPlanSetting, DisableThawCarriedTowardsAPeerThatKnowsTheName)
@@ -181,5 +190,30 @@ TEST(AdaptiveAggregatorPlanSetting, CombineArgMinMaxNotCarriedTowardsAPeerThatPr
             /*combine_arg_min_max=*/keep);
         EXPECT_FALSE(wireCarries(settings, "adaptive_aggregator_combine_arg_min_max")) << "keep = " << keep;
         EXPECT_TRUE(wireCarries(settings, "enable_adaptive_aggregator")) << "keep = " << keep;
+    }
+}
+
+TEST(AdaptiveAggregatorPlanSetting, AdmitHotKeysCarriedTowardsAPeerThatKnowsTheName)
+{
+    for (bool admit : {false, true})
+    {
+        const auto settings = serializeAggregatingStep(
+            /*enable_adaptive_aggregator=*/true, current_version, /*disable_thaw=*/false, /*combine_arg_min_max=*/false,
+            /*admit_hot_keys=*/admit);
+        EXPECT_TRUE(wireCarries(settings, "adaptive_aggregator_admit_hot_keys")) << "admit = " << admit;
+        EXPECT_EQ(settings[QueryPlanSerializationSetting::adaptive_aggregator_admit_hot_keys], admit);
+    }
+}
+
+TEST(AdaptiveAggregatorPlanSetting, AdmitHotKeysNotCarriedTowardsAPeerThatPredatesTheName)
+{
+    /// Such a peer never inserts into a frozen table, which changes only the speed and the memory.
+    for (bool admit : {false, true})
+    {
+        const auto settings = serializeAggregatingStep(
+            /*enable_adaptive_aggregator=*/true, pre_admit_hot_keys_version, /*disable_thaw=*/false, /*combine_arg_min_max=*/false,
+            /*admit_hot_keys=*/admit);
+        EXPECT_FALSE(wireCarries(settings, "adaptive_aggregator_admit_hot_keys")) << "admit = " << admit;
+        EXPECT_TRUE(wireCarries(settings, "enable_adaptive_aggregator")) << "admit = " << admit;
     }
 }
