@@ -82,5 +82,27 @@
 0	5	10	0
 1	1	2	1
 1	1	2	1
+-- LEFT JOIN, a subquery computing the value on the right side
+6	6		0
+13	6		0
+5	5		0
+12	5		0
+4	4	40	41
+11	4	40	41
+3	3	30	31
+10	3	30	31
+2	2	20	21
+9	2	20	21
+6	6		0
+13	6		0
+5	5		0
+12	5		0
+4	4	40	41
+11	4	40	41
+3	3	30	31
+10	3	30	31
+2	2	20	21
+9	2	20	21
 -- the column the value is computed from is read lazily
 Lazily read columns: v1, v2
+Lazily read columns: a
