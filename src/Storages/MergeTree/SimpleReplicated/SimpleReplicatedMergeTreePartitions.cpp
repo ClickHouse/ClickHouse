@@ -1246,11 +1246,22 @@ void StorageSimpleReplicatedMergeTree::waitForDropMarkersOnReplicas(
     const Int64 inactive_timeout_seconds = query_context->getSettingsRef()[Setting::replication_wait_for_inactive_replica_timeout];
     Stopwatch watch;
 
+    /// The query waits for the replicas that exist when the markers are added: a replica that is created later
+    /// does not have the removed parts anyway, and waiting for it could make the query fail.
+    const String replicas_path = zkutil::joinZooKeeperPath(zookeeper_path, "replicas");
+    const Strings replicas_to_wait = zookeeper->getChildren(replicas_path);
+
     while (true)
     {
         checkCanContinueWaiting(query_context);
 
-        Strings replicas = zookeeper->getChildren(zkutil::joinZooKeeperPath(zookeeper_path, "replicas"));
+        /// A replica that is removed in the meantime is not waited for.
+        const Strings existing_replicas = zookeeper->getChildren(replicas_path);
+        Strings replicas;
+        for (const auto & replica : replicas_to_wait)
+            if (std::ranges::find(existing_replicas, replica) != existing_replicas.end())
+                replicas.push_back(replica);
+
         NameSet unfinished_replicas;
 
         for (size_t i = 0; i < markers.size(); ++i)
