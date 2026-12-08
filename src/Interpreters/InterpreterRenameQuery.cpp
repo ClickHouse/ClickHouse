@@ -616,7 +616,7 @@ BlockIO InterpreterRenameQuery::executeToDatabase(const ASTRenameQuery &, const 
 
         catalog.assertDatabaseDoesntExist(new_name);
 
-        /// Views from the same database are checked too: their stored query keeps the old database name.
+        /// Views from the same database are checked too.
         StorageMaterializedView::checkDatabaseHasNoIncrementalRefreshSources(*db, old_name, getContext(), /*is_drop_database*/ false);
 
         ViewDefinitionsRenaming view_definitions(old_name, new_name, getContext());
