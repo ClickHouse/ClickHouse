@@ -41,11 +41,14 @@ enum class Source : uint8_t
     M(KAFKA, "Kafka") \
     M(NATS, "") \
     M(RABBITMQ, "RabbitMQ") \
+    M(PULSAR, "Pulsar") \
     M(YTSAURUS, "YTsaurus") \
     M(ARROW_FLIGHT, "ArrowFlight") \
     M(BIGQUERY, "BigQuery") \
     M(ELASTICSEARCH, "Elasticsearch") \
     M(DISK, "Disk") \
+    M(MSSQL, "") \
+    M(ORACLE, "Oracle") \
 
 #define DECLARE_ACCESS_TYPE_OBJECTS_ENUM_CONST(name, aliases) name,
 
@@ -455,11 +458,14 @@ enum class AccessType : uint16_t
     M(KAFKA, "", GLOBAL, ALL) \
     M(NATS, "", GLOBAL, ALL) \
     M(RABBITMQ, "", GLOBAL, ALL) \
+    M(PULSAR, "", GLOBAL, ALL) \
     M(YTSAURUS, "", GLOBAL, ALL) \
     M(ARROW_FLIGHT, "", GLOBAL, ALL) \
     M(BIGQUERY, "", GLOBAL, ALL) \
     M(ELASTICSEARCH, "", GLOBAL, ALL) \
     M(DISK, "", GLOBAL, ALL) \
+    M(MSSQL, "", GLOBAL, ALL) \
+    M(ORACLE, "", GLOBAL, ALL) \
     M(SOURCES, "", GLOBAL, ALL) \
     \
     /* AI functions */ \
