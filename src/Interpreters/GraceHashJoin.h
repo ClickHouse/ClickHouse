@@ -11,7 +11,6 @@
 
 #include <Common/MultiVersion.h>
 #include <Common/SharedMutex.h>
-#include <Common/ThreadPool_fwd.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <base/defines.h>
 
@@ -48,6 +47,10 @@ class HashJoin;
  * Historical files are redistributed through the partition tree as they are read.
  * Right-side files inherited from ancestors are read before newer files, then the leaf is joined with its left-side blocks.
  *
+ * With `hash_join_layout = 'parallel'`, pipeline streams can load parts of a single right-side file together.
+ * `getDelayedBlocksBuild` selects the bucket and `getDelayedBlocks` finishes it after the load.
+ * If the bucket spans several files, the serial reader preserves their order.
+ *
  * After joining the left table blocks, we emit unmatched right-side rows for `RIGHT` and `FULL JOIN`.
  * Note that non-joined rows are processed in multiple threads, unlike `MergeJoin`.
  */
@@ -56,6 +59,7 @@ class GraceHashJoin final : public IJoin
     class FileBucket;
     class DelayedBlocks;
     class BucketRouting;
+    class BucketLoad;
 
     using InMemoryJoinPtr = std::shared_ptr<HashJoin>;
 
@@ -123,6 +127,9 @@ public:
     /// Open iterator over joined blocks.
     /// Must be called after all @joinBlock calls.
     IBlocksStreamPtr getDelayedBlocks() override;
+    /// Selects the next bucket and returns the load of its right side for `num_streams` streams to do together,
+    /// or nullptr when `getDelayedBlocks` loads the bucket itself.
+    DelayedBlocksBuildPtr getDelayedBlocksBuild(size_t num_streams) override;
     bool hasDelayedBlocks() const override { return true; }
 
     void onBuildPhaseFinish() override;
@@ -153,8 +160,10 @@ private:
         size_t num_blocks = 0;
     };
 
-    /// Loads the current bucket's right file on `threads` threads, each reading its own parts. Returns the rows read.
-    size_t loadBucketInParallel(std::span<const RightPart> parts, size_t threads);
+    /// Moves `current_bucket` to the next bucket that has data and makes its empty in-memory join. When up to
+    /// `num_streams` streams can load the bucket together, also makes `bucket_load` for them. Returns false when
+    /// no bucket is left. Caller holds `current_bucket_mutex`.
+    bool startNextBucket(size_t num_streams);
 
     /// Split the bucket held in memory in two, half of it onto disk. During a parallel load the caller also holds `load_mutex`.
     /// A scheduler-only split is skipped if no leaf is left or the stop latched, so `spill` frees nothing.
@@ -195,6 +204,9 @@ private:
     /// Structure block to store in the HashJoin according to sample_block.
     Block prepareRightBlock(const Block & block);
 
+    /// Whether some row of a right block does not go to the hash table: a key part is NULL or the `ON` filter rejects it.
+    bool hasRightRowsWithoutKeys(const Block & block) const;
+
     LoggerPtr log;
     std::shared_ptr<TableJoin> table_join;
     SharedHeader left_sample_block;
@@ -208,6 +220,8 @@ private:
 
     Names left_key_names;
     Names right_key_names;
+    /// Every right row is in the hash table: no right key part is `Nullable` and the right side has no `ON` filter.
+    bool all_right_rows_have_keys = false;
 
     TemporaryDataOnDiskScopePtr tmp_data;
 
@@ -224,15 +238,24 @@ private:
 
     mutable std::mutex current_bucket_mutex;
 
+    /// `startNextBucket` has selected a bucket that `getDelayedBlocks` has not finished yet, and the load of
+    /// that bucket when several streams do it together. Guarded by `current_bucket_mutex`.
+    bool bucket_started = false;
+    std::shared_ptr<BucketLoad> bucket_load;
+
     InMemoryJoinPtr hash_join;
+    /// The bucket in `hash_join` holds a row that is not in its hash table, see `hasRightRowsWithoutKeys`.
+    /// Atomic, because the streams that load a bucket together set it while they hold `load_mutex` only shared.
+    /// Whatever decides on a split reads it under `hash_join_mutex`, with `load_mutex` held exclusively during such
+    /// a load, so it sees every row added before.
+    std::atomic<bool> hash_join_has_rows_without_keys = false;
     Block hash_join_sample_block;
     /// `HashJoin::getTotalByteCount` of an empty unreserved join, measured once in the constructor.
     size_t empty_build_bytes = 0;
     mutable std::mutex hash_join_mutex;
-    /// Taken shared by the inserts of a bucket loaded on several threads, and
+    /// Taken shared by the inserts of a bucket that several streams load together, and
     /// exclusively, before hash_join_mutex, by whatever splits the bucket meanwhile.
     SharedMutex load_mutex;
-    std::unique_ptr<ThreadPool> load_pool;
 
     /// `Block::bytes` of the right-side blocks inserted into `hash_join`.
     size_t resident_logical_bytes TSA_GUARDED_BY(hash_join_mutex) = 0;
