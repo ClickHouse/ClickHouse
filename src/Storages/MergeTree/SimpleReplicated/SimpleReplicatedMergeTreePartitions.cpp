@@ -15,14 +15,13 @@
 #include <Common/ZooKeeper/KeeperException.h>
 #include <Common/ZooKeeper/Types.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
+#include <Common/ZooKeeper/ZooKeeperPathUtils.h>
 #include <Common/logger_useful.h>
 #include <Common/scope_guard_safe.h>
 #include <base/sleep.h>
 
-#include <filesystem>
 
 
-namespace fs = std::filesystem;
 
 namespace ProfileEvents
 {
@@ -114,7 +113,7 @@ std::vector<Strings> StorageSimpleReplicatedMergeTree::commitNewParts(
         const auto & insert_quorum = query_settings[Setting::insert_quorum];
         if (insert_quorum.is_auto || insert_quorum.valueOr(0) > 1)
         {
-            Strings replicas = zookeeper->getChildren(fs::path(zookeeper_path) / "replicas");
+            Strings replicas = zookeeper->getChildren(zkutil::joinZooKeeperPath(zookeeper_path, "replicas"));
             quorum = insert_quorum.is_auto ? replicas.size() / 2 + 1 : insert_quorum.valueOr(0);
 
             if (quorum > 1)
@@ -309,7 +308,7 @@ std::vector<Strings> StorageSimpleReplicatedMergeTree::commitNewParts(
 
                 for (size_t j = 0; j < parts[i].block_ids.size(); ++j)
                 {
-                    const String block_path = fs::path(zookeeper_path) / "blocks" / parts[i].block_ids[j];
+                    const String block_path = zkutil::joinZooKeeperPath(zookeeper_path, "blocks", parts[i].block_ids[j]);
 
                     /// The node of a block that refers to a removed part is replaced. It is checked here once more: if this transaction
                     /// succeeds, no block numbers were allocated since the block number was read, so no INSERT has created the block
@@ -335,7 +334,7 @@ std::vector<Strings> StorageSimpleReplicatedMergeTree::commitNewParts(
 
             if (incompatible_alter_version_to_check >= 0)
             {
-                ops.emplace_back(zkutil::makeCheckRequest(fs::path(zookeeper_path) / "incompatible_alter", incompatible_alter_version_to_check));
+                ops.emplace_back(zkutil::makeCheckRequest(zkutil::joinZooKeeperPath(zookeeper_path, "incompatible_alter"), incompatible_alter_version_to_check));
                 request_origins.emplace_back(-1, -1);
             }
 
@@ -365,7 +364,7 @@ std::vector<Strings> StorageSimpleReplicatedMergeTree::commitNewParts(
 
                 std::vector<String> paths;
                 for (const auto & block_id : parts[i].block_ids)
-                    paths.push_back(fs::path(zookeeper_path) / "blocks" / block_id);
+                    paths.push_back(zkutil::joinZooKeeperPath(zookeeper_path, "blocks", block_id));
 
                 auto responses = zookeeper->exists(paths);
                 for (size_t j = 0; j < paths.size(); ++j)
@@ -421,7 +420,7 @@ std::vector<Strings> StorageSimpleReplicatedMergeTree::commitNewParts(
                 std::vector<String> block_paths;
                 for (const auto & block_ids : conflicts)
                     for (const auto & block_id : block_ids)
-                        block_paths.push_back(fs::path(zookeeper_path) / "blocks" / block_id);
+                        block_paths.push_back(zkutil::joinZooKeeperPath(zookeeper_path, "blocks", block_id));
 
                 /// The value of the node of a block is the name of the part that was inserted with it.
                 Strings existing_parts;
@@ -562,7 +561,7 @@ bool StorageSimpleReplicatedMergeTree::ensureDuplicatesAreNotLost(
 
             std::vector<String> block_paths;
             for (const auto & block_id : conflicts[i])
-                block_paths.push_back(fs::path(zookeeper_path) / "blocks" / block_id);
+                block_paths.push_back(zkutil::joinZooKeeperPath(zookeeper_path, "blocks", block_id));
 
             /// The parts that the blocks were inserted with, and the blocks of every part.
             std::map<String, Strings> existing_parts;
@@ -832,7 +831,7 @@ bool StorageSimpleReplicatedMergeTree::isQuorumReached(
     bool satisfied = true;
 
     /// The replicas that were removed can remain in the entries of the parts.
-    const Strings existing_replicas = zookeeper->getChildren(fs::path(zookeeper_path) / "replicas");
+    const Strings existing_replicas = zookeeper->getChildren(zkutil::joinZooKeeperPath(zookeeper_path, "replicas"));
 
     for (const auto & info : infos)
     {
@@ -860,7 +859,7 @@ bool StorageSimpleReplicatedMergeTree::isQuorumReached(
             continue;
 
         String data;
-        if (!zookeeper->tryGet(fs::path(partition_path) / containing_part, data))
+        if (!zookeeper->tryGet(zkutil::joinZooKeeperPath(partition_path, containing_part), data))
         {
             satisfied = false;
             continue;
@@ -1024,7 +1023,7 @@ bool StorageSimpleReplicatedMergeTree::removeBlocksOfRemovedParts(const zkutil::
 {
     /// The identifiers of the blocks are removed, so the same data can be inserted again after it was removed.
     /// An identifier starts with the identifier of the partition, and the value of the node is the name of the part.
-    const String blocks_path = fs::path(zookeeper_path) / "blocks";
+    const String blocks_path = zkutil::joinZooKeeperPath(zookeeper_path, "blocks");
     bool all_removed = true;
 
     Strings blocks = zookeeper->getChildren(blocks_path);
@@ -1045,7 +1044,7 @@ bool StorageSimpleReplicatedMergeTree::removeBlocksOfRemovedParts(const zkutil::
     /// or creates the block again if it is already removed, and the new block refers to the new part, see `commitNewParts`.
     /// Such a block must stay. A block is created or replaced only by a transaction that allocates block numbers,
     /// so the blocks are removed by a transaction that checks that no block numbers were allocated since the blocks were read.
-    const String block_number_path = fs::path(zookeeper_path) / "block_number";
+    const String block_number_path = zkutil::joinZooKeeperPath(zookeeper_path, "block_number");
     constexpr size_t max_tries = 10;
 
     for (size_t batch_begin = 0; batch_begin < candidates.size(); batch_begin += KEEPER_BATCH_SIZE)
@@ -1054,7 +1053,7 @@ bool StorageSimpleReplicatedMergeTree::removeBlocksOfRemovedParts(const zkutil::
 
         std::vector<String> paths;
         for (size_t i = batch_begin; i < batch_end; ++i)
-            paths.push_back(fs::path(blocks_path) / candidates[i]);
+            paths.push_back(zkutil::joinZooKeeperPath(blocks_path, candidates[i]));
 
         /// The blocks of the batch that refer to the removed parts are removed, or there are no such blocks.
         bool done = false;
@@ -1246,7 +1245,7 @@ void StorageSimpleReplicatedMergeTree::waitForDropMarkersOnReplicas(
     {
         checkCanContinueWaiting(query_context);
 
-        Strings replicas = zookeeper->getChildren(fs::path(zookeeper_path) / "replicas");
+        Strings replicas = zookeeper->getChildren(zkutil::joinZooKeeperPath(zookeeper_path, "replicas"));
         NameSet unfinished_replicas;
 
         for (size_t i = 0; i < markers.size(); ++i)
@@ -1267,7 +1266,7 @@ void StorageSimpleReplicatedMergeTree::waitForDropMarkersOnReplicas(
 
         bool has_active_unfinished_replica = false;
         for (const auto & replica : unfinished_replicas)
-            if (zookeeper->exists(fs::path(zookeeper_path) / "replicas" / replica / "is_active"))
+            if (zookeeper->exists(zkutil::joinZooKeeperPath(zookeeper_path, "replicas", replica, "is_active")))
                 has_active_unfinished_replica = true;
 
         /// The inactive replicas will remove the data when they become active.
@@ -1456,7 +1455,7 @@ void StorageSimpleReplicatedMergeTree::dropPartition(const ASTPtr & partition, b
     if (partition_ast && partition_ast->all)
     {
         auto zookeeper = getZooKeeper();
-        dropPartsInPartitions(zookeeper->getChildren(fs::path(zookeeper_path) / "parts"), detach, query_context);
+        dropPartsInPartitions(zookeeper->getChildren(zkutil::joinZooKeeperPath(zookeeper_path, "parts")), detach, query_context);
     }
     else
     {
@@ -1469,7 +1468,7 @@ void StorageSimpleReplicatedMergeTree::truncate(const ASTPtr &, const StorageMet
     auto component_guard = Coordination::setCurrentComponent("StorageSimpleReplicatedMergeTree::truncate");
     assertNotReadonly();
     auto zookeeper = getZooKeeper();
-    dropPartsInPartitions(zookeeper->getChildren(fs::path(zookeeper_path) / "parts"), /*detach=*/ false, query_context);
+    dropPartsInPartitions(zookeeper->getChildren(zkutil::joinZooKeeperPath(zookeeper_path, "parts")), /*detach=*/ false, query_context);
 }
 
 }

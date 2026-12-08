@@ -27,16 +27,13 @@
 #include <Common/ZooKeeper/KeeperException.h>
 #include <Common/ZooKeeper/Types.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
+#include <Common/ZooKeeper/ZooKeeperPathUtils.h>
 #include <Common/escapeForFileName.h>
 #include <Common/logger_useful.h>
 #include <base/sleep.h>
 
-#include <filesystem>
 #include <limits>
 #include <ranges>
-
-
-namespace fs = std::filesystem;
 
 namespace DB
 {
@@ -148,7 +145,7 @@ StorageSimpleReplicatedMergeTree::MutationEntry StorageSimpleReplicatedMergeTree
 
 void StorageSimpleReplicatedMergeTree::syncMutationsWithKeeper(const zkutil::ZooKeeperPtr & zookeeper)
 {
-    const String mutations_path = fs::path(zookeeper_path) / "mutations";
+    const String mutations_path = zkutil::joinZooKeeperPath(zookeeper_path, "mutations");
 
     Coordination::WatchCallbackPtr watch;
     {
@@ -176,7 +173,7 @@ void StorageSimpleReplicatedMergeTree::syncMutationsWithKeeper(const zkutil::Zoo
     {
         std::vector<String> paths;
         for (Int64 version : new_versions)
-            paths.push_back(fs::path(mutations_path) / MutationEntry::znodeName(version));
+            paths.push_back(zkutil::joinZooKeeperPath(mutations_path, MutationEntry::znodeName(version)));
 
         auto responses = zookeeper->tryGet(paths);
         for (size_t i = 0; i < new_versions.size(); ++i)
@@ -345,7 +342,7 @@ void StorageSimpleReplicatedMergeTree::updateMutationsState(const zkutil::ZooKee
 
     if (need_update_pointer)
     {
-        zookeeper->set(fs::path(replica_path) / "mutation_pointer", toString(pointer));
+        zookeeper->set(zkutil::joinZooKeeperPath(replica_path, "mutation_pointer"), toString(pointer));
 
         std::lock_guard lock(state_mutex);
         mutation_pointer_in_keeper = std::max(mutation_pointer_in_keeper, pointer);
@@ -470,7 +467,7 @@ void StorageSimpleReplicatedMergeTree::mutate(const MutationCommands & commands,
 
 Int64 StorageSimpleReplicatedMergeTree::createMutation(const MutationCommands & commands)
 {
-    const String mutations_path = fs::path(zookeeper_path) / "mutations";
+    const String mutations_path = zkutil::joinZooKeeperPath(zookeeper_path, "mutations");
 
     MutationEntry entry;
     entry.create_time = time(nullptr);
@@ -490,7 +487,7 @@ Int64 StorageSimpleReplicatedMergeTree::createMutation(const MutationCommands & 
             /// The version of the node is changed, so the replicas that assign merges will know that their sets of mutations are obsolete.
             ops.emplace_back(zkutil::makeSetRequest(mutations_path, "", -1));
             ops.emplace_back(zkutil::makeCreateRequest(
-                fs::path(mutations_path) / MutationEntry::znodeName(block_number), entry.toString(), zkutil::CreateMode::Persistent));
+                zkutil::joinZooKeeperPath(mutations_path, MutationEntry::znodeName(block_number)), entry.toString(), zkutil::CreateMode::Persistent));
             return true;
         },
         version,
@@ -587,7 +584,7 @@ void StorageSimpleReplicatedMergeTree::waitForMutation(Int64 version, size_t mut
     /// is not required, so that a concurrent scale-out does not delay the query (the same as in `ReplicatedMergeTree`).
     Strings replicas_to_wait;
     if (mutations_sync >= 2)
-        replicas_to_wait = getZooKeeper()->getChildren(fs::path(zookeeper_path) / "replicas");
+        replicas_to_wait = getZooKeeper()->getChildren(zkutil::joinZooKeeperPath(zookeeper_path, "replicas"));
 
     /// Load the current list of mutations: an earlier mutation that has failed on this replica
     /// could have been killed on another replica, and then its failure must not be reported.
@@ -642,7 +639,7 @@ void StorageSimpleReplicatedMergeTree::waitForMutation(Int64 version, size_t mut
 
         /// The existence of the mutation is checked before the pointers of the replicas: a mutation is removed
         /// by the cleanup only after it is done on all replicas, and the pointers do not decrease.
-        const bool mutation_exists = zookeeper->exists(fs::path(zookeeper_path) / "mutations" / mutation_id);
+        const bool mutation_exists = zookeeper->exists(zkutil::joinZooKeeperPath(zookeeper_path, "mutations", mutation_id));
 
         if (!mutation_exists)
         {
@@ -657,14 +654,14 @@ void StorageSimpleReplicatedMergeTree::waitForMutation(Int64 version, size_t mut
         {
             /// A replica that is dropped meanwhile is not waited for.
             String pointer_str;
-            if (!zookeeper->tryGet(fs::path(zookeeper_path) / "replicas" / replica / "mutation_pointer", pointer_str))
+            if (!zookeeper->tryGet(zkutil::joinZooKeeperPath(zookeeper_path, "replicas", replica, "mutation_pointer"), pointer_str))
                 continue;
 
             Int64 pointer = pointer_str.empty() ? -1 : parse<Int64>(pointer_str);
             if (pointer >= version)
                 continue;
 
-            if (zookeeper->exists(fs::path(zookeeper_path) / "replicas" / replica / "is_active"))
+            if (zookeeper->exists(zkutil::joinZooKeeperPath(zookeeper_path, "replicas", replica, "is_active")))
                 unfinished_replicas.push_back(replica);
             else
                 unfinished_inactive_replicas.push_back(replica);
@@ -755,12 +752,12 @@ CancellationCode StorageSimpleReplicatedMergeTree::killMutation(const String & m
     assertNotReadonly();
     auto zookeeper = getZooKeeper();
 
-    const String mutations_path = fs::path(zookeeper_path) / "mutations";
+    const String mutations_path = zkutil::joinZooKeeperPath(zookeeper_path, "mutations");
 
     LOG_INFO(log, "Killing the mutation {}", mutation_id);
 
     Coordination::Requests ops;
-    ops.emplace_back(zkutil::makeRemoveRequest(fs::path(mutations_path) / mutation_id, -1));
+    ops.emplace_back(zkutil::makeRemoveRequest(zkutil::joinZooKeeperPath(mutations_path, mutation_id), -1));
     ops.emplace_back(zkutil::makeSetRequest(mutations_path, "", -1));
 
     Coordination::Responses responses;
@@ -821,16 +818,16 @@ void StorageSimpleReplicatedMergeTree::clearOldMutationsInKeeper(const zkutil::Z
 {
     const size_t finished_mutations_to_keep = (*getSettings())[MergeTreeSetting::finished_mutations_to_keep];
 
-    Strings mutation_ids = zookeeper->getChildren(fs::path(zookeeper_path) / "mutations");
+    Strings mutation_ids = zookeeper->getChildren(zkutil::joinZooKeeperPath(zookeeper_path, "mutations"));
     if (mutation_ids.size() <= finished_mutations_to_keep)
         return;
 
     /// A mutation can be removed when it is done on all replicas.
     Int64 min_pointer = std::numeric_limits<Int64>::max();
-    for (const auto & replica : zookeeper->getChildren(fs::path(zookeeper_path) / "replicas"))
+    for (const auto & replica : zookeeper->getChildren(zkutil::joinZooKeeperPath(zookeeper_path, "replicas")))
     {
         String pointer_str;
-        if (!zookeeper->tryGet(fs::path(zookeeper_path) / "replicas" / replica / "mutation_pointer", pointer_str))
+        if (!zookeeper->tryGet(zkutil::joinZooKeeperPath(zookeeper_path, "replicas", replica, "mutation_pointer"), pointer_str))
             continue;
 
         min_pointer = std::min(min_pointer, pointer_str.empty() ? -1 : parse<Int64>(pointer_str));
@@ -853,7 +850,7 @@ void StorageSimpleReplicatedMergeTree::clearOldMutationsInKeeper(const zkutil::Z
     for (Int64 version : finished_versions)
     {
         LOG_DEBUG(log, "Removing the mutation {}, because it is done on all replicas", MutationEntry::znodeName(version));
-        zookeeper->tryRemove(fs::path(zookeeper_path) / "mutations" / MutationEntry::znodeName(version));
+        zookeeper->tryRemove(zkutil::joinZooKeeperPath(zookeeper_path, "mutations", MutationEntry::znodeName(version)));
     }
 }
 
@@ -1191,21 +1188,21 @@ void StorageSimpleReplicatedMergeTree::alter(
     /// The requests that update the metadata. If the version of the metadata node is different,
     /// the replica has not applied some ALTER yet, or another ALTER is being executed at the same time.
     Coordination::Requests metadata_ops;
-    metadata_ops.emplace_back(zkutil::makeSetRequest(fs::path(zookeeper_path) / "metadata", new_metadata_str, current_metadata_version));
-    metadata_ops.emplace_back(zkutil::makeSetRequest(fs::path(zookeeper_path) / "columns", new_columns_str, -1));
+    metadata_ops.emplace_back(zkutil::makeSetRequest(zkutil::joinZooKeeperPath(zookeeper_path, "metadata"), new_metadata_str, current_metadata_version));
+    metadata_ops.emplace_back(zkutil::makeSetRequest(zkutil::joinZooKeeperPath(zookeeper_path, "columns"), new_columns_str, -1));
 
     /// The parts that are written with the previous metadata cannot be added to the table after the ALTER if it drops or renames something:
     /// the mutation of the ALTER would not be applied to them. The inserts check the version of this node.
     /// It is not about the commands like `CLEAR COLUMN`: they do not change the metadata.
     if (std::ranges::any_of(mutation_commands, [](const MutationCommand & command) { return command.isDropOrRename() && !command.clear; }))
-        metadata_ops.emplace_back(zkutil::makeSetRequest(fs::path(zookeeper_path) / "incompatible_alter", toString(new_metadata_version), -1));
+        metadata_ops.emplace_back(zkutil::makeSetRequest(zkutil::joinZooKeeperPath(zookeeper_path, "incompatible_alter"), toString(new_metadata_version), -1));
 
     if (auto txn = query_context->getZooKeeperMetadataTransaction())
     {
         /// The table is in a Replicated database: the metadata of the database is updated in the same transaction.
         txn->moveOpsTo(metadata_ops);
 
-        String metadata_path_in_database = fs::path(txn->getDatabaseZooKeeperPath()) / "metadata" / escapeForFileName(table_id.table_name);
+        String metadata_path_in_database = zkutil::joinZooKeeperPath(txn->getDatabaseZooKeeperPath(), "metadata", escapeForFileName(table_id.table_name));
         auto ast = DatabaseCatalog::instance().getDatabase(table_id.database_name)->getCreateTableQuery(table_id.table_name, query_context);
         applyMetadataChangesToCreateQuery(ast, future_metadata, query_context);
         metadata_ops.emplace_back(zkutil::makeSetRequest(metadata_path_in_database, getObjectDefinitionFromCreateQuery(ast), -1));
@@ -1235,7 +1232,7 @@ void StorageSimpleReplicatedMergeTree::alter(
         stopDelayingMergesAfterStartup();
         delayMutationOrThrowIfNeeded(nullptr, query_context);
 
-        const String mutations_path = fs::path(zookeeper_path) / "mutations";
+        const String mutations_path = zkutil::joinZooKeeperPath(zookeeper_path, "mutations");
 
         resolvePartitionIdsOfScopedCommands(mutation_commands, query_context);
 
@@ -1250,8 +1247,8 @@ void StorageSimpleReplicatedMergeTree::alter(
         /// The transaction checks the version of the `metadata` node, and the `columns` node is changed only along with it,
         /// so if the transaction succeeds, these values are the metadata of that version.
         Coordination::Stat previous_metadata_stat;
-        entry.previous_metadata = zookeeper->get(fs::path(zookeeper_path) / "metadata", &previous_metadata_stat);
-        entry.previous_columns = zookeeper->get(fs::path(zookeeper_path) / "columns");
+        entry.previous_metadata = zookeeper->get(zkutil::joinZooKeeperPath(zookeeper_path, "metadata"), &previous_metadata_stat);
+        entry.previous_columns = zookeeper->get(zkutil::joinZooKeeperPath(zookeeper_path, "columns"));
         if (previous_metadata_stat.version != current_metadata_version)
             throw_if_metadata_changed(Coordination::Error::ZBADVERSION, 0);
 
@@ -1268,7 +1265,7 @@ void StorageSimpleReplicatedMergeTree::alter(
                 ops.insert(ops.end(), metadata_ops.begin(), metadata_ops.end());
                 ops.emplace_back(zkutil::makeSetRequest(mutations_path, "", -1));
                 ops.emplace_back(zkutil::makeCreateRequest(
-                    fs::path(mutations_path) / MutationEntry::znodeName(block_number), entry.toString(), zkutil::CreateMode::Persistent));
+                    zkutil::joinZooKeeperPath(mutations_path, MutationEntry::znodeName(block_number)), entry.toString(), zkutil::CreateMode::Persistent));
                 return true;
             },
             version,
@@ -1312,7 +1309,7 @@ void StorageSimpleReplicatedMergeTree::alter(
 
 bool StorageSimpleReplicatedMergeTree::syncMetadataWithKeeper(const zkutil::ZooKeeperPtr & zookeeper)
 {
-    const String metadata_path = fs::path(zookeeper_path) / "metadata";
+    const String metadata_path = zkutil::joinZooKeeperPath(zookeeper_path, "metadata");
 
     Coordination::WatchCallbackPtr watch;
     {
@@ -1333,7 +1330,7 @@ bool StorageSimpleReplicatedMergeTree::syncMetadataWithKeeper(const zkutil::ZooK
         }
     }
 
-    String columns_str = zookeeper->get(fs::path(zookeeper_path) / "columns");
+    String columns_str = zookeeper->get(zkutil::joinZooKeeperPath(zookeeper_path, "columns"));
 
     /// The metadata and the columns are changed in one transaction but they are read by two requests.
     Coordination::Stat stat_after;
@@ -1374,14 +1371,14 @@ void StorageSimpleReplicatedMergeTree::reportAppliedMetadataVersion(const zkutil
         return;
 
     LOG_INFO(log, "The metadata of version {} is applied but its version is not written to Keeper yet, writing it", version);
-    zookeeper->set(fs::path(replica_path) / "metadata_version", toString(version));
+    zookeeper->set(zkutil::joinZooKeeperPath(replica_path, "metadata_version"), toString(version));
     reported_metadata_version = version;
 }
 
 void StorageSimpleReplicatedMergeTree::loadIncompatibleAlterVersion(const zkutil::ZooKeeperPtr & zookeeper)
 {
     Coordination::Stat stat;
-    Int64 metadata_version_of_alter = parse<Int64>(zookeeper->get(fs::path(zookeeper_path) / "incompatible_alter", &stat));
+    Int64 metadata_version_of_alter = parse<Int64>(zookeeper->get(zkutil::joinZooKeeperPath(zookeeper_path, "incompatible_alter"), &stat));
 
     /// The values are used by the inserts along with the metadata of the table,
     /// so they are updated only after the metadata of that ALTER is applied on this replica.
@@ -1518,7 +1515,7 @@ bool StorageSimpleReplicatedMergeTree::applyMetadataFromKeeper(
     ContextPtr alter_context = getContext();
 
     Coordination::Requests replica_ops;
-    replica_ops.emplace_back(zkutil::makeSetRequest(fs::path(replica_path) / "metadata_version", toString(version), -1));
+    replica_ops.emplace_back(zkutil::makeSetRequest(zkutil::joinZooKeeperPath(replica_path, "metadata_version"), toString(version), -1));
 
     auto database = DatabaseCatalog::instance().getDatabase(table_id.database_name);
     const bool is_in_replicated_database = database->getEngineName() == "Replicated";
@@ -1608,16 +1605,16 @@ void StorageSimpleReplicatedMergeTree::waitForMetadataVersionOnReplicas(Int32 ve
 
         Strings unfinished_replicas;
         Strings unfinished_inactive_replicas;
-        for (const auto & replica : zookeeper->getChildren(fs::path(zookeeper_path) / "replicas"))
+        for (const auto & replica : zookeeper->getChildren(zkutil::joinZooKeeperPath(zookeeper_path, "replicas")))
         {
             String version_str;
-            if (!zookeeper->tryGet(fs::path(zookeeper_path) / "replicas" / replica / "metadata_version", version_str))
+            if (!zookeeper->tryGet(zkutil::joinZooKeeperPath(zookeeper_path, "replicas", replica, "metadata_version"), version_str))
                 continue;
 
             if (parse<Int32>(version_str) >= version)
                 continue;
 
-            if (zookeeper->exists(fs::path(zookeeper_path) / "replicas" / replica / "is_active"))
+            if (zookeeper->exists(zkutil::joinZooKeeperPath(zookeeper_path, "replicas", replica, "is_active")))
                 unfinished_replicas.push_back(replica);
             else
                 unfinished_inactive_replicas.push_back(replica);

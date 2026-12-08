@@ -16,14 +16,10 @@
 #include <Common/ZooKeeper/KeeperException.h>
 #include <Common/ZooKeeper/Types.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
+#include <Common/ZooKeeper/ZooKeeperPathUtils.h>
 #include <Common/formatReadable.h>
 #include <Common/logger_useful.h>
 #include <base/sleep.h>
-
-#include <filesystem>
-
-
-namespace fs = std::filesystem;
 
 namespace DB
 {
@@ -357,7 +353,7 @@ std::expected<String, SelectMergeFailure> StorageSimpleReplicatedMergeTree::sele
         ops.emplace_back(zkutil::makeCreateRequest(getPartPath(new_partition_id, new_part_name), entry.toString(), zkutil::CreateMode::Persistent));
         /// All mutations with versions less than the data versions of the parts must be known,
         /// otherwise the parts with different sets of applied mutations could be merged.
-        ops.emplace_back(zkutil::makeCheckRequest(fs::path(zookeeper_path) / "mutations", mutations_version));
+        ops.emplace_back(zkutil::makeCheckRequest(zkutil::joinZooKeeperPath(zookeeper_path, "mutations"), mutations_version));
 
         Coordination::Responses responses;
         code = zookeeper->tryMulti(ops, responses);
@@ -519,7 +515,7 @@ std::optional<String> StorageSimpleReplicatedMergeTree::selectAndAssignMutation(
         /// of the last of them, so no mutation with a lesser version can be applied to it later. In particular, the replica could
         /// have created a mutation without knowing about a mutation that was created by another replica just before it.
         /// The version is written to the entry, so other replicas produce the part only when they know these mutations as well.
-        ops.emplace_back(zkutil::makeCheckRequest(fs::path(zookeeper_path) / "mutations", mutations_version));
+        ops.emplace_back(zkutil::makeCheckRequest(zkutil::joinZooKeeperPath(zookeeper_path, "mutations"), mutations_version));
 
         Coordination::Responses responses;
         code = zookeeper->tryMulti(ops, responses);
@@ -640,7 +636,7 @@ void StorageSimpleReplicatedMergeTree::waitForPartsOnReplicas(const Strings & pa
     {
         checkCanContinueWaiting(query_context);
 
-        const Strings replicas = zookeeper->getChildren(fs::path(zookeeper_path) / "replicas");
+        const Strings replicas = zookeeper->getChildren(zkutil::joinZooKeeperPath(zookeeper_path, "replicas"));
         NameSet unfinished_replicas;
 
         for (const auto & info : infos)
@@ -666,7 +662,7 @@ void StorageSimpleReplicatedMergeTree::waitForPartsOnReplicas(const Strings & pa
                 continue;
 
             String data;
-            if (!zookeeper->tryGet(fs::path(partition_path) / containing_part, data))
+            if (!zookeeper->tryGet(zkutil::joinZooKeeperPath(partition_path, containing_part), data))
             {
                 /// It was replaced just now, look again.
                 unfinished_replicas.insert(replicas.begin(), replicas.end());
@@ -685,7 +681,7 @@ void StorageSimpleReplicatedMergeTree::waitForPartsOnReplicas(const Strings & pa
 
         bool has_active_unfinished_replica = false;
         for (const auto & replica : unfinished_replicas)
-            if (zookeeper->exists(fs::path(zookeeper_path) / "replicas" / replica / "is_active"))
+            if (zookeeper->exists(zkutil::joinZooKeeperPath(zookeeper_path, "replicas", replica, "is_active")))
                 has_active_unfinished_replica = true;
 
         if (!has_active_unfinished_replica && only_active)
