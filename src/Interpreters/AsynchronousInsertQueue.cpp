@@ -153,9 +153,10 @@ AsynchronousInsertQueue::InsertQuery::InsertQuery(
     const String & quota_key_,
     const Settings & settings_,
     AsynchronousInsertQueueDataKind data_kind_,
-    const String & client_address_,
+    const String & quota_client_address_,
     const String & quota_forwarded_address_,
-    std::optional<UInt64> quota_normalized_query_hash_)
+    std::optional<UInt64> quota_normalized_query_hash_,
+    const String & auth_initial_address_)
     : query(query_->clone())
     , query_str_with_secrets(query->formatWithSecretsOneLine())
     , user_id(user_id_)
@@ -167,9 +168,10 @@ AsynchronousInsertQueue::InsertQuery::InsertQuery(
     , initial_user(initial_user_)
     , authenticated_user(authenticated_user_)
     , quota_key(quota_key_)
-    , client_address(client_address_)
+    , quota_client_address(quota_client_address_)
     , quota_forwarded_address(quota_forwarded_address_)
     , quota_normalized_query_hash(quota_normalized_query_hash_)
+    , auth_initial_address(auth_initial_address_)
     , settings(std::make_unique<Settings>(settings_))
     , data_kind(data_kind_)
 {
@@ -211,7 +213,7 @@ AsynchronousInsertQueue::InsertQuery::InsertQuery(
 
     /// Length-prefix each field: update(String) streams only bytes and the queue is keyed
     /// by hash alone, so otherwise "a"/"a"/"aaa" and "aa"/"aa"/"a" would collide.
-    for (const String & identity_field : {current_user, initial_user, authenticated_user, quota_key, client_address, quota_forwarded_address})
+    for (const String & identity_field : {current_user, initial_user, authenticated_user, quota_key, quota_client_address, quota_forwarded_address, auth_initial_address})
     {
         siphash.update(identity_field.size());
         siphash.update(identity_field);
@@ -252,9 +254,10 @@ AsynchronousInsertQueue::InsertQuery::InsertQuery(const InsertQuery & other)
     initial_user = other.initial_user;
     authenticated_user = other.authenticated_user;
     quota_key = other.quota_key;
-    client_address = other.client_address;
+    quota_client_address = other.quota_client_address;
     quota_forwarded_address = other.quota_forwarded_address;
     quota_normalized_query_hash = other.quota_normalized_query_hash;
+    auth_initial_address = other.auth_initial_address;
     settings = std::make_unique<Settings>(*other.settings);
     data_kind = other.data_kind;
     hash = other.hash;
@@ -277,9 +280,10 @@ AsynchronousInsertQueue::InsertQuery::operator=(const InsertQuery & other)
         initial_user = other.initial_user;
         authenticated_user = other.authenticated_user;
         quota_key = other.quota_key;
-        client_address = other.client_address;
+        quota_client_address = other.quota_client_address;
         quota_forwarded_address = other.quota_forwarded_address;
         quota_normalized_query_hash = other.quota_normalized_query_hash;
+        auth_initial_address = other.auth_initial_address;
         settings = std::make_unique<Settings>(*other.settings);
         data_kind = other.data_kind;
         hash = other.hash;
@@ -791,8 +795,8 @@ AsynchronousInsertQueue::PushResult AsynchronousInsertQueue::pushDataChunk(
 
     const auto & client_info = query_context->getClientInfo();
 
-    /// The flush runs in a context of its own, which only has the client address restored if it matters there.
-    bool need_client_address = false;
+    /// The flush runs in a context of its own, which only has the client address restored if a quota needs it.
+    String quota_client_address;
     String quota_forwarded_address;
     /// The flush computes the normalized hash of its own (rewritten) statement, which differs from the hash of the
     /// submitted `INSERT` the quotas keyed by `normalized_query_hash` were checked against, so it is kept as well.
@@ -801,18 +805,17 @@ AsynchronousInsertQueue::PushResult AsynchronousInsertQueue::pushDataChunk(
     {
         if (quota->isKeyedByClientAddress())
         {
-            need_client_address = true;
+            if (client_info.current_address)
+                quota_client_address = client_info.current_address->host().toString();
             quota_forwarded_address = client_info.getLastForwardedForHost();
         }
         if (quota->isKeyedByNormalizedQueryHash())
             quota_normalized_query_hash = query_context->getNormalizedQueryHash();
     }
-    /// A shard authenticates an insert received over the interserver secret by the hosts allowed for the user.
-    if (auto user = query_context->getAccess()->tryGetUser(); user && !user->allowed_client_hosts.containsAnyHost())
-        need_client_address = true;
-    String client_address;
-    if (need_client_address && client_info.current_address)
-        client_address = client_info.current_address->host().toString();
+    String auth_initial_address;
+    if (auto user = query_context->getAccess()->tryGetUser();
+        user && !user->allowed_client_hosts.containsAnyHost() && client_info.initial_address)
+        auth_initial_address = client_info.initial_address->host().toString();
 
     InsertQuery key{
         query,
@@ -827,9 +830,10 @@ AsynchronousInsertQueue::PushResult AsynchronousInsertQueue::pushDataChunk(
         client_info.quota_key,
         settings,
         data_kind,
-        client_address,
+        quota_client_address,
         quota_forwarded_address,
-        quota_normalized_query_hash};
+        quota_normalized_query_hash,
+        auth_initial_address};
     InsertDataPtr data_to_process;
     std::future<ResultProgress> progress_future;
 
@@ -1425,16 +1429,14 @@ try
     insert_context->setAuthenticatedUserName(key.authenticated_user);
     /// Restore the quota key so `KEYED BY client_key` quotas bill the originating bucket.
     insert_context->setQuotaClientKey(key.quota_key);
-    /// Restore the client address for `KEYED BY ip_address` / `forwarded_ip_address` quotas, and as the initial address a
-    /// `Distributed` insert forwards over the interserver secret.
-    if (!key.client_address.empty())
-    {
-        const Poco::Net::SocketAddress client_address(key.client_address, 0);
-        insert_context->setCurrentAddress(client_address);
-        insert_context->setInitialAddress(client_address);
-    }
+    /// Restore the client address so `KEYED BY ip_address` / `forwarded_ip_address` quotas bill the originating bucket.
+    if (!key.quota_client_address.empty())
+        insert_context->setCurrentAddress(Poco::Net::SocketAddress(key.quota_client_address, 0));
     if (!key.quota_forwarded_address.empty())
         insert_context->setForwardedFor(key.quota_forwarded_address);
+    /// The initial address a `Distributed` insert forwards over the interserver secret.
+    if (!key.auth_initial_address.empty())
+        insert_context->setInitialAddress(Poco::Net::SocketAddress(key.auth_initial_address, 0));
 
     insert_context->setSettings(*key.settings);
 
