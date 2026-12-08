@@ -12381,77 +12381,24 @@ Enable table function `eval`.
         {"26.11", false, false, "Added an alias for setting `allow_experimental_eval_table_function`."}, \
         {"26.7", false, false, "New setting to enable the experimental table function `eval`."}) \
     DECLARE(Bool, allow_experimental_gpu_aggregation, false, R"(
-Compute supported aggregations on a CUDA GPU instead of on the CPU.
+Compute a `GROUP BY` over a `MergeTree` table on a CUDA GPU: the compressed blocks of the columns are sent to the device,
+which decompresses them, evaluates the `PREWHERE`, computes the aggregated expressions and groups the rows, and only the
+groups are sent back. `EXPLAIN` shows `ReadFromGPUCompressedColumns` and `GPUAggregating` when the device is used.
 
-What is supported so far is `sum` over a column of a fixed-width numeric type (`UInt8` to
-`UInt64`, `Int8` to `Int64`, `Float32`, `Float64`), with or without `GROUP BY`, in a query over a
-single local `MergeTree` table. A `GROUP BY` key has to be a fixed-width integer or a `String`:
-floats are excluded from the keys, because cuDF groups them by IEEE equality, which would put `0.0`
-and `-0.0` in one group where ClickHouse puts them in two. A `GROUP BY` is grouped by cuDF's
-`streaming_groupby`, which keeps the groups on the device across the batches and grows its
-hash table with them; it does not sum a `Float32`, since cuDF sums a
-`Float32` into a `Float32` where ClickHouse sums it into a `Float64`. Over compressed blocks
-(`ReadFromGPUCompressedColumns`) its parts must keep the sizes of the strings in a stream of their
-own, as `string_serialization_version = 'with_size_stream'` writes them, and it takes no `PREWHERE`
-to the device.
+The device takes `sum`, `min`, `max`, `count` and `avg` (the last two only with `GROUP BY`) of numeric columns, or of
+expressions of them, grouped by integer or `String` columns, over wide parts. The rest - other aggregate functions,
+`Nullable`, `Decimal` and `LowCardinality` columns, sums of `Float32`, `min` and `max` of floats, `ROLLUP`, `CUBE`,
+`GROUPING SETS`, `FINAL`, sampling, mutations not yet materialized, distributed queries - is aggregated on the CPU, so the
+setting changes where a query is computed, not what it returns. A sum of floats adds the values in another order than
+the CPU, so its last bits can differ.
 
-Everything else - another aggregate function, a `Nullable`, `Decimal` or `LowCardinality` argument
-or key, `ROLLUP`, `CUBE`, `GROUPING SETS`, `WITH TOTALS`, `group_by_use_nulls`, several tables, a
-distributed query - is aggregated on the CPU as before, so this setting does not change what a
-query returns, only where it is computed. `EXPLAIN` names the step `GPUAggregating` when the device
-is used.
-
-Requires a build with `-DENABLE_GPU=1` and has no effect without one. In a build that has it, a
-query which would have used the device on a machine that has none usable fails, rather than quietly
-aggregating on the CPU.
-
-:::note
-Every value has to cross the PCIe link to reach the device, and that link is narrower than the
-CPU's own path to memory - so a sum whose column has to be sent over is normally **slower** than
-the same sum on the CPU, and slower still than the CPU using several threads.
-
-Measured on a Tesla T4 over 1.49 GiB of `UInt64`: the reduction itself takes 8 ms, sending the
-values to the device takes 353 ms, and the whole query is 0.77 s against 0.35 s for the same query
-on sixteen cores. So a `sum` whose column has to be sent is currently about twice as slow as the
-CPU's, and the device pays for itself only once the data reaches it by some cheaper route than one
-uncompressed copy per query.
-
-`GPUAggregationRows`, `GPUAggregationBatches` and `GPUAggregationMicroseconds` in `system.events`
-say how much was summed and how long the device calls took.
-:::
-
-:::note
-`sum` over a `Float32` or `Float64` column adds the values in a different order than the CPU
-implementation does, so the last bits of the result can differ from it. Without `GROUP BY` the
-order is fixed, so repeated runs of the same query agree with each other; with `GROUP BY` the
-device adds the values of a group as they arrive, so the last bits can differ between runs too.
-Integer sums are identical to the CPU's,
-wraparound included.
-:::
-
-Possible values:
-
-- 0 - Aggregations are computed on the CPU.
-- 1 - Supported aggregations are computed on a GPU.
+Requires a build with `-DENABLE_GPU=1`. A query the device takes fails on a machine without a usable device.
 )", EXPERIMENTAL, \
         {"26.12", false, false, "New experimental setting to compute supported aggregations on a GPU."}) \
     DECLARE(UInt64, gpu_aggregation_batch_bytes, 256 * 1024 * 1024, R"(
-How much of a column `allow_experimental_gpu_aggregation` gathers in host memory before sending it
-to the device.
-
-A block is 65536 rows, half a megabyte of `UInt64` - too little to occupy either the link or the
-device on its own, so blocks are gathered into a batch first. Measured on a Tesla T4 over 300
-million rows, the size barely matters to the time: `sum` of three columns without `GROUP BY` took
-2.3 s with a 16 MiB batch and 2.4 s with 256 MiB, and the keyed `sum` into ten million groups took
-3.2 s with 32 MiB and 3.0 s with 256 MiB, against 0.4 s and 3.3 s on sixteen cores.
-
-What the size does decide is memory. A batch is staged in pinned host memory and held on the
-device, and the device's table of groups is sized so that every row of a batch could be a new
-group, so a query with few groups still holds a batch's worth of them. The default favours the
-many-groups case, which is the one the device is for.
-
-A `GROUP BY` that reads whole parts as compressed blocks (`ReadFromGPUCompressedColumns`) groups
-each part as it arrives on the device, and this setting does not apply to it.
+The most compressed bytes of the columns that a reader of `allow_experimental_gpu_aggregation` sends to the device at
+once, as one batch it decompresses and groups. Batches are smaller where those of all the readers would take more than
+an eighth of the memory of the device.
 )", EXPERIMENTAL, \
         {"26.12", 268435456, 268435456, "New experimental setting, the batch size of the GPU aggregation."}) \
     DECLARE(Bool, gpu_aggregation_hash_table, true, R"(
@@ -12461,17 +12408,14 @@ cuDF, which groups each batch apart and merges them.
 )", EXPERIMENTAL, \
         {"26.12", true, true, "New experimental setting, a `GROUP BY` on the GPU of integer keys in one hash table."}) \
     DECLARE(UInt64, gpu_aggregation_readers, 0, R"(
-How many threads read the parts of a `GROUP BY` that `allow_experimental_gpu_aggregation` runs over
-compressed blocks (`ReadFromGPUCompressedColumns`). 0 takes as many as the read of the parts on the
-CPU would have, see `max_threads`.
+How many threads read the parts of a `GROUP BY` that `allow_experimental_gpu_aggregation` runs. 0 takes as many as the
+read of the parts on the CPU would have, see `max_threads`.
 
-The threads take the parts in tasks of a few batches, whichever is free first. A reading thread
-copies the compressed blocks of a task into pinned host memory, and its batches are sent, expanded
-and grouped as it reads them, with as many grouping lanes on the device as there are readers, up to
-eight. The batches of all readers take at most an eighth of the memory of the device, so with more
-readers each batch is smaller.
+The threads take the parts in tasks of a few batches, whichever is free first. A thread copies the compressed blocks of a
+task into pinned host memory, and its batches are decompressed and grouped on the device as it reads them, with as many
+grouping lanes on the device as there are readers, up to eight.
 )", EXPERIMENTAL, \
-        {"26.12", 0, 0, "New experimental setting, the number of threads that read parts for a GPU aggregation over compressed blocks; 0 takes as many as the read on the CPU would have."}) \
+        {"26.12", 0, 0, "New experimental setting, the number of threads that read parts for a GPU aggregation; 0 takes as many as the read on the CPU would have."}) \
     \
     /* ####################################################### */ \
     /* ############ END OF EXPERIMENTAL FEATURES ############# */ \
