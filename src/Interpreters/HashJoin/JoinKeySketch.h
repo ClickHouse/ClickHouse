@@ -37,6 +37,17 @@ class JoinKeySketch
     static constexpr size_t max_rank = 64 - precision + 1;
 
 public:
+    JoinKeySketch() = default;
+    /// Not while `other` is written or merged. The copy counts as changed for the next `Union::merge`.
+    JoinKeySketch(const JoinKeySketch & other)
+        : ranks(other.ranks)
+        , published(other.published)
+        , words(other.words)
+        , changed(true)
+    {
+    }
+    JoinKeySketch & operator=(const JoinKeySketch &) = delete;
+
     ALWAYS_INLINE void insert(UInt64 hash)
     {
         const size_t index = hash >> (64 - precision);
