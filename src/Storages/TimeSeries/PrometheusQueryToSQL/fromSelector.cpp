@@ -100,7 +100,7 @@ namespace
         {
             auto minus_window = [&](Int64 time)
             {
-                Int64 result;
+                Int64 result = 0;
                 return common::subOverflow(time, node_range.window.value, result) ? std::numeric_limits<Int64>::min() : result;
             };
             min_time = TimestampType{minus_window(minus_window(node_range.start_time.value))};
