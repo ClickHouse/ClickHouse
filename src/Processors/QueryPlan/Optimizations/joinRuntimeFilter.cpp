@@ -23,6 +23,7 @@
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
 #include <Processors/QueryPlan/Optimizations/Utils.h>
 #include <Processors/QueryPlan/Optimizations/actionsDAGUtils.h>
+#include <Processors/QueryPlan/Optimizations/optimizePrewhere.h>
 #include <fmt/format.h>
 #include <Common/Exception.h>
 #include <Common/SipHash.h>
@@ -700,7 +701,10 @@ bool tryAddJoinRuntimeFilter(QueryPlan::Node & node, QueryPlan::Nodes & nodes, c
     return true;
 }
 
-void collectAppliedJoinRuntimeFilters(const Stack & stack)
+namespace
+{
+
+void collectAppliedJoinRuntimeFiltersImpl(const Stack & stack, const NameSet * delivered_filter_ids)
 {
     const auto & frame = stack.back();
 
@@ -708,6 +712,28 @@ void collectAppliedJoinRuntimeFilters(const Stack & stack)
     auto * object_storage_read_step = typeid_cast<ReadFromObjectStorageStep *>(frame.node->step.get());
     if (!read_step && !object_storage_read_step)
         return;
+
+    /// The index must not skip the rows that a stateful function sees before the filter.
+    if (hasRowDependentFilters(*static_cast<const SourceStepWithFilterBase *>(frame.node->step.get())))
+        return;
+
+    auto register_filter = [delivered_filter_ids, read_step, object_storage_read_step](const RuntimeFilterIndexAnalysisDescriptor & descr)
+    {
+        if (delivered_filter_ids && !delivered_filter_ids->contains(descr.filter_id))
+            return;
+        if (read_step)
+            read_step->addJoinRuntimeFilterIndexAnalysisOnDataRead(descr);
+        else if (object_storage_read_step && descr.tryGetKeyColumn())
+            object_storage_read_step->addJoinRuntimeFilterIndexAnalysisOnDataRead(descr);
+    };
+
+    if (delivered_filter_ids)
+    {
+        const auto & source_step = *static_cast<const SourceStepWithFilter *>(frame.node->step.get());
+        if (const auto & prewhere_info = source_step.getPrewhereInfo())
+            for (const auto & descr : findAppliedRuntimeFilters(prewhere_info->prewhere_actions, prewhere_info->prewhere_column_name))
+                register_filter(descr);
+    }
 
     /// Walk up from the reading step composing the filters through the expression steps,
     /// exactly like optimizePrimaryKeyConditionAndLimit does for the index analysis, so a
@@ -720,28 +746,38 @@ void collectAppliedJoinRuntimeFilters(const Stack & stack)
     {
         if (const auto * filter_step = typeid_cast<FilterStep *>(iter->node->step.get()))
         {
+            if (hasRowDependentFunctions(filter_step->getExpression()))
+                break;
             auto filter_dag = filter_step->getExpression().clone();
             for (auto it = expression_dags.rbegin(); it != expression_dags.rend(); ++it)
                 filter_dag = ActionsDAG::merge((*it)->clone(), std::move(filter_dag));
 
             for (const auto & descr : findAppliedRuntimeFilters(filter_dag, filter_step->getFilterColumnName()))
-            {
-                if (read_step)
-                    read_step->addJoinRuntimeFilterIndexAnalysisOnDataRead(descr);
-                else if (object_storage_read_step && !descr.is_global_row_index)
-                    object_storage_read_step->addJoinRuntimeFilterIndexAnalysisOnDataRead(descr);
-            }
+                register_filter(descr);
         }
         else if (const auto * expression_step = typeid_cast<ExpressionStep *>(iter->node->step.get()))
         {
             /// Composing filters through `arrayJoin` is unsound (see optimizePrimaryKeyConditionAndLimit).
-            if (expression_step->getExpression().hasArrayJoin())
+            if (expression_step->getExpression().hasArrayJoin() || hasRowDependentFunctions(expression_step->getExpression()))
                 break;
             expression_dags.push_back(&expression_step->getExpression());
         }
         else
             break;
     }
+}
+
+}
+
+void collectAppliedJoinRuntimeFilters(const Stack & stack)
+{
+    collectAppliedJoinRuntimeFiltersImpl(stack, nullptr);
+}
+
+void collectDeliveredJoinRuntimeFilters(QueryPlan::Node & root, const NameSet & delivered_filter_ids)
+{
+    Stack stack;
+    traverseQueryPlan(stack, root, [&](auto &) { collectAppliedJoinRuntimeFiltersImpl(stack, &delivered_filter_ids); });
 }
 
 }
