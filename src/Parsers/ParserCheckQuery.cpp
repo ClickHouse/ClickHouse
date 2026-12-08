@@ -60,6 +60,8 @@ bool ParserCheckQuery::parseCheckTable(Pos & pos, ASTPtr & node, Expected & expe
         if (!ast_literal || ast_literal->value.getType() != Field::Types::String)
             return false;
         query->part_name = ast_literal->value.safeGet<String>();
+        if (query->part_name.empty())
+            return false;
     }
 
     if (query->database)
@@ -67,6 +69,9 @@ bool ParserCheckQuery::parseCheckTable(Pos & pos, ASTPtr & node, Expected & expe
 
     if (query->table)
         query->children.push_back(query->table);
+
+    if (query->partition)
+        query->children.push_back(query->partition);
 
     node = query;
     return true;
@@ -225,7 +230,7 @@ SETTINGS check_query_single_value_result = 0
 
 If the checksums.txt file is missing, it can be restored. It will be recalculated and rewritten during the execution of the CHECK TABLE command for the specific partition, and the status will still be reported as 'is_passed = 1'.
 
-You can check all existing `(Replicated)MergeTree` tables at once by using the `CHECK ALL TABLES` query.
+You can check all existing `(Replicated)MergeTree` tables at once by using the `CHECK ALL TABLES` query. Tables the user has no `CHECK` privilege on are skipped.
 
 ```sql
 CHECK ALL TABLES

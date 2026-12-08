@@ -1,3 +1,4 @@
+#include <base/pathToString.h>
 #include <Interpreters/FileCache/FileCacheSettings.h>
 #include <Interpreters/FileCache/FileCacheFactory.h>
 #include <Interpreters/FileCache/FileCache.h>
@@ -33,8 +34,12 @@ static std::pair<FileCachePtr, FileCacheSettings> getCache(
     bool is_custom_disk)
 {
     FileCacheSettings file_cache_settings;
-    auto predefined_configuration = config.has("cache_name")
-        ? NamedCollectionFactory::instance().tryGet(config.getString("cache_name"))
+    /// The key has to be looked up inside the section of the disk: for a disk defined in a query
+    /// the section is the whole configuration, but a disk from the server configuration file lives
+    /// in `storage_configuration.disks.<name>`, where the key was not found before.
+    const String cache_name_key = config_prefix + ".cache_name";
+    auto predefined_configuration = config.has(cache_name_key)
+        ? NamedCollectionFactory::instance().tryGet(config.getString(cache_name_key))
         : nullptr;
 
     std::string cache_path_prefix_if_relative;
@@ -59,11 +64,11 @@ static std::pair<FileCachePtr, FileCacheSettings> getCache(
                     "in server configuration file");
             }
             /// Compatibility prefix.
-            cache_path_prefix_if_relative = fs::path(context->getPath()) / "caches";
+            cache_path_prefix_if_relative = pathToGenericString(pathFromString(context->getPath()) / "caches");
         }
         else
         {
-            cache_path_prefix_if_relative = cache_path_prefix_if_absolute = fs::path(custom_cached_disk_path_prefix);
+            cache_path_prefix_if_relative = cache_path_prefix_if_absolute = pathToGenericString(pathFromString(custom_cached_disk_path_prefix));
         }
     }
     else if (!config_fs_caches_dir.empty())
@@ -72,7 +77,7 @@ static std::pair<FileCachePtr, FileCacheSettings> getCache(
     }
     else
     {
-        cache_path_prefix_if_relative =  fs::path(context->getPath()) / "caches";
+        cache_path_prefix_if_relative =  pathToGenericString(pathFromString(context->getPath()) / "caches");
     }
 
     if (predefined_configuration)
@@ -124,7 +129,7 @@ void registerDiskCache(DiskFactory & factory, bool global_skip_access_check)
                     bool attach,
                     bool custom_disk) -> DiskPtr
     {
-        const bool skip_access_check = global_skip_access_check || config.getBool(config_prefix + ".skip_access_check", false);
+        const bool skip_access_check = config.getBool(config_prefix + ".skip_access_check", false) || global_skip_access_check;
 
         auto disk_name = config.getString(config_prefix + ".disk", "");
         if (disk_name.empty())
@@ -146,7 +151,7 @@ void registerDiskCache(DiskFactory & factory, bool global_skip_access_check)
                 "Cannot wrap disk `{}` with cache layer `{}`: cached disk is allowed only on top of object storage",
                 disk_name, name);
 
-        auto cached_disk_object_storage = std::dynamic_pointer_cast<DiskObjectStorage>(disk)->wrapWithCache(cache, cache_settings, name);
+        auto cached_disk_object_storage = std::dynamic_pointer_cast<DiskObjectStorage>(disk)->wrapWithCache(cache, cache_settings, name, config, config_prefix);
         cached_disk_object_storage->startup(skip_access_check);
 
         LOG_INFO(

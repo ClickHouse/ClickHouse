@@ -1,5 +1,6 @@
 #include <Storages/TimeSeries/PrometheusQueryToSQL/Converter.h>
 
+#include <Common/checkStackSize.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/ConverterContext.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/SQLQueryPiece.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyAggregationOperator.h>
@@ -14,6 +15,8 @@
 #include <Storages/TimeSeries/PrometheusQueryToSQL/fromSelector.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/getResultColumns.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/getResultType.h>
+#include <Storages/TimeSeries/PrometheusQueryToSQL/repeatExpressionResult.h>
+#include <Storages/TimeSeries/PrometheusQueryToSQL/pushDownLabelMatchers.h>
 
 
 namespace DB::PrometheusQueryToSQL
@@ -21,8 +24,14 @@ namespace DB::PrometheusQueryToSQL
 
 namespace
 {
-    SQLQueryPiece visitNode(const Node * node, ConverterContext & context)
+    SQLQueryPiece visitNode(const Node * node, ConverterContext & context);
+
+    SQLQueryPiece visitNodeImpl(const Node * node, ConverterContext & context)
     {
+        /// The checks in the parser don't make a tree safe to convert:
+        /// a chain of unary operators takes more stack per operator here than in the parser.
+        checkStackSize();
+
         switch (node->node_type)
         {
             case NodeType::Scalar:
@@ -112,6 +121,18 @@ namespace
 
         UNREACHABLE();
     }
+
+    SQLQueryPiece visitNode(const Node * node, ConverterContext & context)
+    {
+        auto piece = visitNodeImpl(node, context);
+        chassert(piece.node == node);
+
+        const auto * repeat_range = context.node_range_getter.tryGetRepeatRange(node);
+        if (!repeat_range)
+            return piece;
+
+        return repeatExpressionResult(std::move(piece), *repeat_range, context);
+    }
 }
 
 
@@ -131,8 +152,9 @@ ColumnsDescription Converter::getResultColumns() const
 
 ASTPtr Converter::getSQL() const
 {
-    ConverterContext context{promql_tree, settings};
-    auto query_piece = visitNode(promql_tree->getRoot(), context);
+    auto promql_tree_to_convert = settings.push_down_label_matchers ? pushDownLabelMatchers(promql_tree) : promql_tree;
+    ConverterContext context{promql_tree_to_convert, settings, getResultColumns()};
+    auto query_piece = visitNode(promql_tree_to_convert->getRoot(), context);
     query_piece.type = result_type;
     return finalizeSQL(std::move(query_piece), context);
 }

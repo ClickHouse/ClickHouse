@@ -32,7 +32,7 @@ public:
     /// Add block of data from right hand of JOIN into current join object.
     /// If join-in-memory memory limit exceeded switches to join-on-disk and continue with it.
     /// @returns false, if join-on-disk disk limit exceeded
-    bool addBlockToJoin(const Block & block, bool check_limits) override;
+    bool addBlockToJoin(const Block & block, size_t num_rows, JoinBuildContext context) override;
 
     void checkTypesOfKeys(const Block & block) const override
     {
@@ -85,15 +85,20 @@ public:
         return join->getDelayedBlocks();
     }
 
+    DelayedBlocksBuildPtr getDelayedBlocksBuild(size_t num_streams) override
+    {
+        return join->getDelayedBlocksBuild(num_streams);
+    }
+
     bool hasDelayedBlocks() const override
     {
         return join->hasDelayedBlocks();
     }
 
-    /// May switch to PartialMergeJoin at runtime, which re-sorts left blocks by the join key.
-    /// The read-in-order decision is made at plan time (before any switch), so we must be
-    /// conservative and never claim to preserve the left stream order. See issue #110662.
-    bool preservesLeftBlockOrder() const override { return false; }
+    /// Holds once `keepLeftPipelineInOrder` pins this join, which also pins the `MergeJoin` it may switch to.
+    bool preservesLeftBlockOrder() const override { return keep_left_block_order; }
+    bool canPreserveLeftBlockOrder() const override;
+    void keepLeftPipelineInOrder() override;
 
     void onBuildPhaseFinish() override;
 
@@ -109,13 +114,14 @@ private:
     JoinPtr join;
     SizeLimits limits;
     bool switched;
+    bool keep_left_block_order = false;
     mutable std::mutex switch_mutex;
     std::shared_ptr<TableJoin> table_join;
     const Block right_sample_block;
 
     /// Change join-in-memory to join-on-disk moving right hand JOIN data from one to another.
     /// Throws an error if join-on-disk do not support JOIN kind or strictness.
-    bool switchJoin();
+    bool switchJoin(JoinBuildContext context);
 };
 
 }

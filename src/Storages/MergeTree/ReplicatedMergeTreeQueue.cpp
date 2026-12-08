@@ -1,6 +1,7 @@
 #include <Storages/MergeTree/ReplicatedMergeTreeQueue.h>
 #include <Storages/StorageReplicatedMergeTree.h>
 #include <Storages/MergeTree/IMergeTreeDataPart.h>
+#include <Storages/MergeTree/MergeTask.h>
 #include <Storages/MergeTree/MergeTreeDataMergerMutator.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
 #include <Storages/MergeTree/ReplicatedMergeTreeQuorumEntry.h>
@@ -24,6 +25,7 @@
 #include <ranges>
 #include <shared_mutex>
 #include <Poco/Timestamp.h>
+#include <Databases/IDatabase.h>
 
 namespace ProfileEvents
 {
@@ -56,6 +58,14 @@ namespace ErrorCodes
     extern const int BAD_ARGUMENTS;
 }
 
+static bool hasSupportedMetadataMutation(const MutationCommands & commands)
+{
+    for (const auto & cmd : commands)
+        if (AlterConversions::isSupportedMetadataMutation(cmd.type))
+            return true;
+    return false;
+}
+
 
 ReplicatedMergeTreeQueue::ReplicatedMergeTreeQueue(StorageReplicatedMergeTree & storage_, ReplicatedMergeTreeMergeStrategyPicker & merge_strategy_picker_)
     : storage(storage_)
@@ -81,9 +91,13 @@ void ReplicatedMergeTreeQueue::clear()
     inserts_by_time.clear();
     mutations_by_znode.clear();
     mutations_by_partition.clear();
+    /// The queue is reinitialized when the replica is restarted, which interrupts the queries waiting for mutations.
+    killed_mutations.clear();
     mutation_pointer.clear();
     mutation_pointer_mtime = 0;
+    mutation_pointer_being_written.clear();
     mutation_counters = {};
+    num_metadata_mutations_in_map.store(0, std::memory_order_release);
 }
 
 void ReplicatedMergeTreeQueue::setBrokenPartsToEnqueueFetchesOnLoading(Strings && parts_to_fetch)
@@ -164,7 +178,7 @@ bool ReplicatedMergeTreeQueue::checkPartInQueueAndGetSourceParts(const String & 
 
 bool ReplicatedMergeTreeQueue::load(zkutil::ZooKeeperPtr zookeeper)
 {
-    String queue_path = fs::path(replica_path) / "queue";
+    String queue_path = zkutil::joinZooKeeperPath(replica_path, "queue");
     LOG_DEBUG(log, "Loading queue from {}", queue_path);
 
     bool updated = false;
@@ -200,7 +214,7 @@ bool ReplicatedMergeTreeQueue::load(zkutil::ZooKeeperPtr zookeeper)
         paths.reserve(children_num);
 
         for (const String & child : children)
-            paths.emplace_back(fs::path(queue_path) / child);
+            paths.emplace_back(zkutil::joinZooKeeperPath(queue_path, child));
 
         auto results = zookeeper->get(paths);
         for (size_t i = 0; i < children_num; ++i)
@@ -219,7 +233,7 @@ bool ReplicatedMergeTreeQueue::load(zkutil::ZooKeeperPtr zookeeper)
         {  /// Mutation pointer is a part of "state" and must be updated with state mutex
             std::lock_guard lock(state_mutex);
             Coordination::Stat mutation_pointer_stat;
-            if (zookeeper->tryGet(fs::path(replica_path) / "mutation_pointer", mutation_pointer, &mutation_pointer_stat))
+            if (zookeeper->tryGet(zkutil::joinZooKeeperPath(replica_path, "mutation_pointer"), mutation_pointer, &mutation_pointer_stat))
                 mutation_pointer_mtime = mutation_pointer_stat.mtime / 1000;
         }
     }
@@ -305,7 +319,7 @@ bool ReplicatedMergeTreeQueue::isIntersectingWithDropReplaceIntent(
 
 bool ReplicatedMergeTreeQueue::isMergeOfPatchPartsBlocked(const LogEntry & entry, String & out_reason, std::unique_lock<SharedMutex> & /*state_mutex_lock*/) const
 {
-    if (entry.type != LogEntry::MERGE_PARTS || !storage.supportsLightweightUpdate())
+    if (entry.type != LogEntry::MERGE_PARTS || !storage.supportsPatchParts())
         return false;
 
     auto new_part_info = MergeTreePartInfo::fromPartName(entry.new_part_name, format_version);
@@ -336,7 +350,7 @@ bool ReplicatedMergeTreeQueue::isMergeOfPatchPartsBlocked(const LogEntry & entry
 
 bool ReplicatedMergeTreeQueue::isDropOfPatchPartBlocked(const LogEntry & entry, String & out_reason, std::unique_lock<SharedMutex> & /*state_mutex_lock*/) const
 {
-    if (entry.type != LogEntry::DROP_PART || !storage.supportsLightweightUpdate())
+    if (entry.type != LogEntry::DROP_PART || !storage.supportsPatchParts())
         return false;
 
     auto dropped_info = MergeTreePartInfo::fromPartName(entry.new_part_name, format_version);
@@ -370,7 +384,7 @@ bool ReplicatedMergeTreeQueue::havePendingPatchPartsForMutation(
     const CommittingBlocks & committing_blocks,
     std::unique_lock<SharedMutex> & /*state_mutex_lock*/) const
 {
-    if (entry.type != LogEntry::MUTATE_PART || !storage.supportsLightweightUpdate())
+    if (entry.type != LogEntry::MUTATE_PART || !storage.supportsPatchParts())
         return false;
 
     auto new_part_info = MergeTreePartInfo::fromPartName(entry.new_part_name, format_version);
@@ -806,7 +820,7 @@ void ReplicatedMergeTreeQueue::removeProcessedEntry(zkutil::ZooKeeperPtr zookeep
     if (!need_remove_from_zk)
         return;
 
-    auto code = zookeeper->tryRemove(fs::path(replica_path) / "queue" / entry->znode_name);
+    auto code = zookeeper->tryRemove(zkutil::joinZooKeeperPath(replica_path, "queue", entry->znode_name));
     if (code != Coordination::Error::ZOK)
         LOG_ERROR(log, "Couldn't remove {}/queue/{}: {}. This shouldn't happen often.", replica_path, entry->znode_name, code);
 
@@ -839,15 +853,15 @@ std::pair<int32_t, int32_t> ReplicatedMergeTreeQueue::pullLogsToQueue(zkutil::Zo
     if (pull_log_blocker.isCancelled())
         throw Exception(ErrorCodes::ABORTED, "Log pulling is cancelled");
 
-    String index_str = zookeeper->get(fs::path(replica_path) / "log_pointer");
+    String index_str = zookeeper->get(zkutil::joinZooKeeperPath(replica_path, "log_pointer"));
     UInt64 index = 0;
 
     /// The version of "/log" is modified when new entries to merge/mutate/drop appear.
     Coordination::Stat stat;
-    zookeeper->get(fs::path(zookeeper_path) / "log", &stat);
+    zookeeper->get(zkutil::joinZooKeeperPath(zookeeper_path, "log"), &stat);
 
     Strings log_entries = zookeeper->getChildrenWatch(
-        fs::path(zookeeper_path) / "log",
+        zkutil::joinZooKeeperPath(zookeeper_path, "log"),
         nullptr,
         Coordination::WatchCallbackPtrOrEventPtr{watch_callback, ProfileEvents::ZooKeeperWatchTriggeredReplicatedMergeTreeLog});
 
@@ -862,7 +876,7 @@ std::pair<int32_t, int32_t> ReplicatedMergeTreeQueue::pullLogsToQueue(zkutil::Zo
         /// If we do not already have a pointer to the log, put a pointer to the first entry in it.
         index = log_entries.empty() ? 0 : parse<UInt64>(std::min_element(log_entries.begin(), log_entries.end())->substr(strlen("log-")));
 
-        zookeeper->set(fs::path(replica_path) / "log_pointer", toString(index));
+        zookeeper->set(zkutil::joinZooKeeperPath(replica_path, "log_pointer"), toString(index));
     }
     else
     {
@@ -907,7 +921,7 @@ std::pair<int32_t, int32_t> ReplicatedMergeTreeQueue::pullLogsToQueue(zkutil::Zo
             get_paths.reserve(end - begin);
 
             for (auto it = begin; it != end; ++it)
-                get_paths.emplace_back(fs::path(zookeeper_path) / "log" / *it);
+                get_paths.emplace_back(zkutil::joinZooKeeperPath(zookeeper_path, "log", *it));
 
             /// Simultaneously add all new entries to the queue and move the pointer to the log.
 
@@ -926,7 +940,7 @@ std::pair<int32_t, int32_t> ReplicatedMergeTreeQueue::pullLogsToQueue(zkutil::Zo
                 copied_entries.emplace_back(LogEntry::parse(res.data, res.stat, format_version));
 
                 ops.emplace_back(zkutil::makeCreateRequest(
-                    fs::path(replica_path) / "queue/queue-", res.data, zkutil::CreateMode::PersistentSequential));
+                    zkutil::joinZooKeeperPath(replica_path, "queue/queue-"), res.data, zkutil::CreateMode::PersistentSequential));
 
                 const auto & entry = *copied_entries.back();
                 if (entry.type == LogEntry::GET_PART || entry.type == LogEntry::ATTACH_PART)
@@ -941,11 +955,11 @@ std::pair<int32_t, int32_t> ReplicatedMergeTreeQueue::pullLogsToQueue(zkutil::Zo
             }
 
             ops.emplace_back(zkutil::makeSetRequest(
-                fs::path(replica_path) / "log_pointer", toString(last_entry_index + 1), -1));
+                zkutil::joinZooKeeperPath(replica_path, "log_pointer"), toString(last_entry_index + 1), -1));
 
             if (min_unprocessed_insert_time_changed)
                 ops.emplace_back(zkutil::makeSetRequest(
-                    fs::path(replica_path) / "min_unprocessed_insert_time", toString(*min_unprocessed_insert_time_changed), -1));
+                    zkutil::joinZooKeeperPath(replica_path, "min_unprocessed_insert_time"), toString(*min_unprocessed_insert_time_changed), -1));
 
             auto responses = zookeeper->multi(ops, /* check_session_valid */ true);
 
@@ -1160,7 +1174,7 @@ int32_t ReplicatedMergeTreeQueue::updateMutations(zkutil::ZooKeeperPtr zookeeper
 
     Coordination::Stat mutations_stat;
     Strings entries_in_zk = zookeeper->getChildrenWatch(
-        fs::path(zookeeper_path) / "mutations",
+        zkutil::joinZooKeeperPath(zookeeper_path, "mutations"),
         &mutations_stat,
         Coordination::WatchCallbackPtrOrEventPtr{watch_callback, ProfileEvents::ZooKeeperWatchTriggeredReplicatedMergeTreeMutations});
     StringSet entries_in_zk_set(entries_in_zk.begin(), entries_in_zk.end());
@@ -1180,6 +1194,8 @@ int32_t ReplicatedMergeTreeQueue::updateMutations(zkutil::ZooKeeperPtr zookeeper
                 {
                     LOG_DEBUG(log, "Removing killed mutation {} from local state.", entry.znode_name);
                     some_active_mutations_were_killed = true;
+                    if (isRemovedMutationKilled(it->second))
+                        rememberKilledMutation(entry.znode_name);
                     if (entry.isAlterMutation())
                     {
                         LOG_DEBUG(log, "Removed alter {} because mutation {} were killed.", entry.alter_version, entry.znode_name);
@@ -1196,6 +1212,9 @@ int32_t ReplicatedMergeTreeQueue::updateMutations(zkutil::ZooKeeperPtr zookeeper
                     if (in_partition.empty())
                         mutations_by_partition.erase(partition_and_block_num.first);
                 }
+
+                if (hasSupportedMetadataMutation(entry.commands))
+                    num_metadata_mutations_in_map.fetch_sub(1, std::memory_order_release);
 
                 if (!it->second.is_done)
                 {
@@ -1228,11 +1247,13 @@ int32_t ReplicatedMergeTreeQueue::updateMutations(zkutil::ZooKeeperPtr zookeeper
         entry_paths.reserve(entries_to_load.size());
 
         for (const String & entry : entries_to_load)
-            entry_paths.emplace_back(fs::path(zookeeper_path) / "mutations" / entry);
+            entry_paths.emplace_back(zkutil::joinZooKeeperPath(zookeeper_path, "mutations", entry));
 
         auto entries = zookeeper->tryGet(entry_paths);
 
-        std::vector<ReplicatedMergeTreeMutationEntryPtr> new_mutations;
+        /// Not `ReplicatedMergeTreeMutationEntryPtr`: the partitions of the scoped commands are
+        /// resolved on the entries below, before they are published to the queue's state.
+        std::vector<std::shared_ptr<ReplicatedMergeTreeMutationEntry>> new_mutations;
         for (size_t i = 0; i < entries_to_load.size(); ++i)
         {
             const auto & maybe_response = entries[i];
@@ -1248,14 +1269,30 @@ int32_t ReplicatedMergeTreeQueue::updateMutations(zkutil::ZooKeeperPtr zookeeper
                 ReplicatedMergeTreeMutationEntry::parse(maybe_response.data, entries_to_load[i])));
         }
 
+        /** Resolve the partitions of the commands that name some, so that the per-part selection of the
+          * on-the-fly commands can keep such a command out of the partitions it does not name. Done here,
+          * once per entry, and not while a storage snapshot is built: a partition expression is arbitrary
+          * user SQL and must not be evaluated on the read path.
+          *
+          * The submitting replica already replaced every partition expression of an entry with the
+          * `ID '...'` it resolved to (`StorageReplicatedMergeTree::mutate`), so for such an entry this
+          * evaluates nothing - no user SQL runs under `update_mutations_mutex` - and every replica gets
+          * the same partitions. Only an entry created by an older version may still carry an expression;
+          * it is left unresolved and not evaluated here.
+          */
+        for (const auto & entry : new_mutations)
+            storage.resolvePartitionIdsOfScopedCommands(entry->commands, storage.getContext(), /* only_pinned = */ true);
+
         bool some_mutations_are_probably_done = false;
         {
             std::lock_guard state_lock(state_mutex);
 
-            for (const ReplicatedMergeTreeMutationEntryPtr & entry : new_mutations)
+            for (const std::shared_ptr<ReplicatedMergeTreeMutationEntry> & entry : new_mutations)
             {
                 auto & mutation = mutations_by_znode.emplace(entry->znode_name, MutationStatus(entry, format_version)).first->second;
                 incrementMutationsCounters(mutation_counters, entry->commands);
+                if (hasSupportedMetadataMutation(entry->commands))
+                    num_metadata_mutations_in_map.fetch_add(1, std::memory_order_release);
 
                 NOEXCEPT_SCOPE({
                     for (const auto & pair : entry->block_numbers)
@@ -1299,7 +1336,7 @@ ReplicatedMergeTreeMutationEntryPtr ReplicatedMergeTreeQueue::removeMutation(
 {
     std::lock_guard lock(update_mutations_mutex);
 
-    auto rc = zookeeper->tryRemove(fs::path(zookeeper_path) / "mutations" / mutation_id);
+    auto rc = zookeeper->tryRemove(zkutil::joinZooKeeperPath(zookeeper_path, "mutations", mutation_id));
     if (rc == Coordination::Error::ZOK)
         LOG_DEBUG(log, "Removed mutation {} from ZooKeeper.", mutation_id);
 
@@ -1332,7 +1369,12 @@ ReplicatedMergeTreeMutationEntryPtr ReplicatedMergeTreeQueue::removeMutation(
         if (mutation_was_active)
         {
             decrementMutationsCounters(mutation_counters, entry->commands);
+            if (isRemovedMutationKilled(it->second))
+                rememberKilledMutation(entry->znode_name);
         }
+
+        if (hasSupportedMetadataMutation(entry->commands))
+            num_metadata_mutations_in_map.fetch_sub(1, std::memory_order_release);
 
         mutations_by_znode.erase(it);
         LOG_DEBUG(log, "Removed mutation {} from local state.", entry->znode_name);
@@ -1456,9 +1498,10 @@ void ReplicatedMergeTreeQueue::removePartProducingOpsInRange(
             if ((*it)->currently_executing)
                 to_wait.push_back(*it);
 
-            auto code = zookeeper->tryRemove(fs::path(replica_path) / "queue" / znode_name);
+            const String entry_path = zkutil::joinZooKeeperPath(replica_path, "queue", znode_name);
+            auto code = zookeeper->tryRemove(entry_path);
             if (code != Coordination::Error::ZOK)
-                LOG_INFO(log, "Couldn't remove {}: {}", (fs::path(replica_path) / "queue" / znode_name).string(), code);
+                LOG_INFO(log, "Couldn't remove {}: {}", entry_path, code);
 
             updateStateOnQueueEntryRemoval(
                 *it, /* is_successful = */ false,
@@ -1659,6 +1702,7 @@ bool ReplicatedMergeTreeQueue::shouldExecuteLogEntry(
     MergeTreeDataMergerMutator & merger_mutator,
     MergeTreeData & data,
     const CommittingBlocks & committing_blocks,
+    bool merges_delayed_after_startup,
     std::unique_lock<SharedMutex> & state_lock) const
 {
     if (auto postpone_time = getPostponeTimeMsForEntry(entry, data))
@@ -1764,12 +1808,20 @@ bool ReplicatedMergeTreeQueue::shouldExecuteLogEntry(
             return false;
         }
 
+        if (entry.type == LogEntry::MERGE_PARTS && merges_delayed_after_startup)
+        {
+            constexpr auto fmt_string = "Not executing log entry {} for part {} because merges are delayed after the table startup (delay_merges_after_startup_seconds).";
+            LOG_TRACE(LogToStr(out_postpone_reason, log), fmt_string, entry.znode_name, entry.new_part_name);
+            return false;
+        }
+
         /** If any of the required parts are now fetched or in merge process, wait for the end of this operation.
           * Otherwise, even if all the necessary parts for the merge are not present, you should try to make a merge.
           * If any parts are missing, instead of merge, there will be an attempt to download a part.
           * Such a situation is possible if the receive of a part has failed, and it was moved to the end of the queue.
           */
         size_t sum_parts_size_in_bytes = 0;
+        MergeTreeData::DataPartsVector source_parts;
         for (const auto & name : entry.source_parts)
         {
             if (future_parts.contains(name))
@@ -1787,6 +1839,7 @@ bool ReplicatedMergeTreeQueue::shouldExecuteLogEntry(
                     sum_parts_size_in_bytes += part->getExistingBytesOnDisk();
                 else
                     sum_parts_size_in_bytes += part->getBytesOnDisk();
+                source_parts.push_back(std::move(part));
             }
         }
 
@@ -1875,14 +1928,18 @@ bool ReplicatedMergeTreeQueue::shouldExecuteLogEntry(
                     return false;
                 }
 
-                /// A TTLDrop merge deletes every row only when an unconditional rows TTL is the
-                /// table's only TTL. With a GROUP BY, WHERE or column TTL rows survive and the
-                /// merge rewrites them, so it does need room for what its source parts hold.
+                /// Every row of a part whose rows TTL has expired is dropped, so a TTLDrop merge needs room
+                /// only for the other source parts.
                 if (entry.merge_type == MergeType::TTLDrop)
                 {
                     const auto metadata_snapshot = storage.getInMemoryMetadataPtr(storage.getContext(), false);
                     if (metadata_snapshot->hasOnlyRowsTTL())
-                        ignore_max_size = true;
+                    {
+                        sum_parts_size_in_bytes = 0;
+                        for (const auto & part : source_parts)
+                            if (!MergeTask::isRowsTTLExpired(*part, entry.create_time))
+                                sum_parts_size_in_bytes += part->getExistingBytesOnDisk();
+                    }
                 }
             }
 
@@ -2166,12 +2223,14 @@ ReplicatedMergeTreeQueue::SelectedEntryPtr ReplicatedMergeTreeQueue::selectEntry
     LogEntryPtr entry;
     CommittingBlocks committing_blocks;
 
-    if (storage.supportsLightweightUpdate())
+    if (storage.supportsPatchParts())
     {
         auto zookeeper = storage.getZooKeeper();
         std::optional<PartitionIdsHint> partition_ids_hint;
         committing_blocks = getCommittingBlocks(zookeeper, zookeeper_path, partition_ids_hint, /*with_data=*/ true);
     }
+
+    const bool merges_delayed_after_startup = data.areMergesDelayedAfterStartup();
 
     std::unique_lock lock(state_mutex);
 
@@ -2180,7 +2239,7 @@ ReplicatedMergeTreeQueue::SelectedEntryPtr ReplicatedMergeTreeQueue::selectEntry
         if ((*it)->currently_executing)
             continue;
 
-        if (shouldExecuteLogEntry(**it, (*it)->postpone_reason, merger_mutator, data, committing_blocks, lock))
+        if (shouldExecuteLogEntry(**it, (*it)->postpone_reason, merger_mutator, data, committing_blocks, merges_delayed_after_startup, lock))
         {
             entry = *it;
             /// We gave a chance for the entry, move it to the tail of the queue, after that
@@ -2297,12 +2356,12 @@ std::shared_ptr<ReplicatedMergeTreeZooKeeperMergePredicate> ReplicatedMergeTreeQ
 CursorPromotersMap ReplicatedMergeTreeQueue::buildPromoters(zkutil::ZooKeeperPtr & zookeeper)
 {
     auto component_guard = Coordination::setCurrentComponent("ReplicatedMergeTreeQueue::buildPromoters");
-    const Strings partition_ids = zookeeper->getChildren(fs::path(zookeeper_path) / "block_numbers");
+    const Strings partition_ids = zookeeper->getChildren(zkutil::joinZooKeeperPath(zookeeper_path, "block_numbers"));
 
     std::vector<zkutil::ZooKeeper::FutureGetChildren> futures;
     futures.reserve(partition_ids.size());
     for (const auto & partition_id : partition_ids)
-        futures.push_back(zookeeper->asyncGetChildren(fs::path(zookeeper_path) / "block_numbers" / partition_id));
+        futures.push_back(zookeeper->asyncGetChildren(zkutil::joinZooKeeperPath(zookeeper_path, "block_numbers", partition_id)));
 
     std::map<String, std::set<Int64>> committing_block_numbers;
     for (size_t i = 0; i < partition_ids.size(); ++i)
@@ -2311,7 +2370,7 @@ CursorPromotersMap ReplicatedMergeTreeQueue::buildPromoters(zkutil::ZooKeeperPtr
         auto response = futures[i].get();
 
         if (response.error != Coordination::Error::ZOK)
-            throw Coordination::Exception::fromPath(response.error, fs::path(zookeeper_path) / "block_numbers" / partition_id);
+            throw Coordination::Exception::fromPath(response.error, zkutil::joinZooKeeperPath(zookeeper_path, "block_numbers", partition_id));
 
         auto & set = committing_block_numbers[partition_id];
         for (const String & entry : response.names)
@@ -2342,6 +2401,21 @@ ReplicatedMergeTreeQueue::MutationsSnapshot::MutationsSnapshot(Params params_, M
     : MergeTreeData::MutationsSnapshotBase(std::move(params_), std::move(counters_), std::move(patches_))
     , mutations_by_partition(std::move(mutations_by_partition_))
 {
+}
+
+namespace
+{
+
+/// CLEAR COLUMN keeps the column in the metadata, so it stays pinned like a data mutation.
+MutationCommands getMetadataMutationCommands(const MutationCommands & commands)
+{
+    MutationCommands result;
+    for (const auto & command : commands)
+        if (AlterConversions::isSupportedMetadataMutation(command.type) && !command.clear)
+            result.push_back(command);
+    return result;
+}
+
 }
 
 MutationCommands ReplicatedMergeTreeQueue::MutationsSnapshot::getOnFlyMutationCommandsForPart(const MergeTreeData::DataPartPtr & part) const
@@ -2381,7 +2455,14 @@ MutationCommands ReplicatedMergeTreeQueue::MutationsSnapshot::getOnFlyMutationCo
 
             /// We take commands with bigger metadata version
             if (alter_version > part_metadata_version)
-                addSupportedCommands(entry->commands, mutation_version, result);
+            {
+                if (alter_version > params.min_part_metadata_version)
+                    addSupportedCommands(entry->commands, mutation_version, result);
+                /// A patch at metadata version 0 may have been written after the ALTER, so for it the data version decides.
+                else if (part->info.isPatch()
+                    && (part_metadata_version > 0 || static_cast<Int64>(part->getPatchPartIndex().getMaxDataVersion()) < mutation_version))
+                    addSupportedCommands(getMetadataMutationCommands(entry->commands), mutation_version, result);
+            }
             else
                 seen_all_metadata_mutations = true;
         }
@@ -2394,23 +2475,27 @@ MutationCommands ReplicatedMergeTreeQueue::MutationsSnapshot::getOnFlyMutationCo
         }
     }
 
+    /** A command that names a partition applies to that partition alone, but the queue keys a mutation
+      * entry by the partitions of *all* of its commands: `ALTER TABLE ... CLEAR COLUMN c IN PARTITION
+      * '1', CLEAR COLUMN d` is a single entry, and the unscoped `CLEAR COLUMN d` puts it in every
+      * partition, which used to hand the scoped `CLEAR COLUMN c` to their parts as well.
+      */
+    filterCommandsOutsidePartition(result, partition_id);
+
     std::reverse(result.begin(), result.end());
     return result;
 }
 
-NameSet ReplicatedMergeTreeQueue::MutationsSnapshot::getAllUpdatedColumns() const
+NameSet ReplicatedMergeTreeQueue::MutationsSnapshot::getColumnsChangedOnFly() const
 {
     NameSet res = getColumnsUpdatedInPatches();
-    if (!hasDataMutations() && !hasAlterMutations())
+    if (!hasDataMutations() && !hasAlterMutations() && !hasMetadataMutations())
         return res;
 
     for (const auto & [partition_id, mutations] : mutations_by_partition)
     {
         for (const auto & [version, entry] : mutations)
-        {
-            auto names = entry->commands.getAllUpdatedColumns();
-            std::move(names.begin(), names.end(), std::inserter(res, res.end()));
-        }
+            addColumnsChangedOnFly(entry->commands, res);
     }
     return res;
 }
@@ -2424,9 +2509,18 @@ MergeTreeData::MutationsSnapshotPtr ReplicatedMergeTreeQueue::getMutationsSnapsh
     if (params.need_patch_parts)
         patch_parts = storage.getPatchPartsVectorForInternalUsage();
 
-    std::shared_lock lock(state_mutex);
-    if (!params.need_data_mutations && !params.need_alter_mutations && params.min_part_metadata_version >= params.metadata_version)
+    /// ALTERs every base part has passed are kept for the patch parts that have not.
+    Int64 min_metadata_version = std::min(params.min_part_metadata_version, params.min_patch_metadata_version);
+    for (const auto & patch : patch_parts)
+        min_metadata_version = std::min<Int64>(min_metadata_version, patch->getMetadataVersion());
+
+    const bool need_metadata_mutations = min_metadata_version < params.metadata_version
+        && num_metadata_mutations_in_map.load(std::memory_order_acquire) > 0;
+
+    if (!params.need_data_mutations && !params.need_alter_mutations && !need_metadata_mutations)
         return std::make_shared<MutationsSnapshot>(params, std::move(mutations_snapshot_counters), std::move(mutations_snapshot), std::move(patch_parts));
+
+    std::shared_lock lock(state_mutex);
 
     for (const auto & [partition_id, mutations] : mutations_by_partition)
     {
@@ -2437,7 +2531,7 @@ MergeTreeData::MutationsSnapshotPtr ReplicatedMergeTreeQueue::getMutationsSnapsh
         const int64_t max_mutation_version_to_include = MergeTreeData::IMutationsSnapshot::getMaxMutationVersionForPartition(params, partition_id);
 
         bool seen_all_data_mutations = !params.need_data_mutations && !params.need_alter_mutations;
-        bool seen_all_metadata_mutations = params.min_part_metadata_version >= params.metadata_version;
+        bool seen_all_metadata_mutations = min_metadata_version >= params.metadata_version;
 
         auto & partition_snapshot = mutations_snapshot[partition_id];
         for (const auto & [mutation_version, status] : mutations | std::views::reverse)
@@ -2463,6 +2557,15 @@ MergeTreeData::MutationsSnapshotPtr ReplicatedMergeTreeQueue::getMutationsSnapsh
                     {
                         partition_snapshot.emplace(mutation_version, status->entry);
                         incrementMutationsCounters(mutations_snapshot_counters, status->entry->commands);
+                    }
+                }
+                else if (alter_version > min_metadata_version)
+                {
+                    auto metadata_commands = getMetadataMutationCommands(status->entry->commands);
+                    if (!metadata_commands.empty())
+                    {
+                        partition_snapshot.emplace(mutation_version, status->entry);
+                        incrementMutationsCounters(mutations_snapshot_counters, metadata_commands);
                     }
                 }
                 else
@@ -2595,6 +2698,11 @@ bool ReplicatedMergeTreeQueue::tryFinalizeMutations(zkutil::ZooKeeperPtr zookeep
                 LOG_TRACE(log, "Will check if mutation {} is done", mutation.entry->znode_name);
                 candidates.emplace_back(mutation.entry);
             }
+            else
+            {
+                /// `mutation_pointer` means that every mutation up to it is done, so mutations are finalized in order.
+                break;
+            }
         }
     }
 
@@ -2616,14 +2724,22 @@ bool ReplicatedMergeTreeQueue::tryFinalizeMutations(zkutil::ZooKeeperPtr zookeep
     std::vector<const ReplicatedMergeTreeMutationEntry *> finished;
     for (const auto & candidate : candidates)
     {
-        if (merge_pred->isMutationFinished(candidate->znode_name, candidate->block_numbers, candidate->checked_partitions_cache))
-            finished.push_back(candidate.get());
+        if (!merge_pred->isMutationFinished(candidate->znode_name, candidate->block_numbers, candidate->checked_partitions_cache))
+            break;
+        finished.push_back(candidate.get());
     }
 
     if (!finished.empty())
     {
+        {
+            /// As soon as the pointer is written, the cleanup thread of another replica can remove the entries
+            /// of the finalized mutations, so `updateMutations` has to know about them before the write.
+            std::lock_guard lock(state_mutex);
+            mutation_pointer_being_written = std::max(mutation_pointer_being_written, finished.back()->znode_name);
+        }
+
         Coordination::Stat mutation_pointer_stat;
-        zookeeper->set(fs::path(replica_path) / "mutation_pointer", finished.back()->znode_name, -1, &mutation_pointer_stat);
+        zookeeper->set(zkutil::joinZooKeeperPath(replica_path, "mutation_pointer"), finished.back()->znode_name, -1, &mutation_pointer_stat);
 
         std::lock_guard lock(state_mutex);
 
@@ -2654,10 +2770,6 @@ bool ReplicatedMergeTreeQueue::tryFinalizeMutations(zkutil::ZooKeeperPtr zookeep
         }
     }
 
-    /// Mutations may finish in non sequential order because we may fetch
-    /// already mutated parts from other replicas. So, because we updated
-    /// mutation pointer we have to recheck all previous mutations, they may be
-    /// also finished.
     return !finished.empty();
 }
 
@@ -2747,6 +2859,30 @@ void ReplicatedMergeTreeQueue::getInsertTimes(time_t & out_min_unprocessed_inser
 }
 
 
+Strings ReplicatedMergeTreeQueue::getUnfinishedClearsOfBlockColumns(const PartitionIdToMaxBlock & partitions, const StorageInMemoryMetadata & metadata) const
+{
+    std::set<String> result;
+    std::shared_lock lock(state_mutex);
+
+    for (const auto & [partition_id, max_block] : partitions)
+    {
+        auto in_partition = mutations_by_partition.find(partition_id);
+        if (in_partition == mutations_by_partition.end())
+            continue;
+
+        for (const auto & [block_number, status] : in_partition->second)
+        {
+            if (block_number >= max_block)
+                break;
+
+            if (!status->is_done && std::ranges::any_of(status->entry->commands, [&](const MutationCommand & command) { return command.isClearOfBlockColumns(metadata); }))
+                result.insert(status->entry->znode_name);
+        }
+    }
+
+    return Strings(result.begin(), result.end());
+}
+
 std::optional<MergeTreeMutationStatus> ReplicatedMergeTreeQueue::getIncompleteMutationsStatus(const String & znode_name, std::set<String> * mutation_ids) const
 {
 
@@ -2783,6 +2919,25 @@ std::optional<MergeTreeMutationStatus> ReplicatedMergeTreeQueue::getIncompleteMu
         }
     }
     return result;
+}
+
+bool ReplicatedMergeTreeQueue::isMutationKilled(const String & znode_name) const
+{
+    std::shared_lock lock(state_mutex);
+    return killed_mutations.contains(znode_name);
+}
+
+void ReplicatedMergeTreeQueue::rememberKilledMutation(const String & znode_name)
+{
+    killed_mutations.insert(znode_name);
+    if (killed_mutations.size() > max_remembered_killed_mutations)
+        killed_mutations.erase(killed_mutations.begin());
+}
+
+bool ReplicatedMergeTreeQueue::isRemovedMutationKilled(const MutationStatus & status) const
+{
+    const String & znode_name = status.entry->znode_name;
+    return !status.is_done && znode_name > mutation_pointer && znode_name > mutation_pointer_being_written;
 }
 
 std::vector<MergeTreeMutationStatus> ReplicatedMergeTreeQueue::getMutationsStatus() const
@@ -2841,9 +2996,16 @@ std::vector<MergeTreeMutationStatus> ReplicatedMergeTreeQueue::getMutationsStatu
     return result;
 }
 
-ReplicatedMergeTreeQueue::QueueLocks ReplicatedMergeTreeQueue::lockQueue()
+/// Lock ownership is transferred to the caller via the returned QueueLocks, which the
+/// thread-safety analysis cannot model.
+ReplicatedMergeTreeQueue::QueueLocks ReplicatedMergeTreeQueue::lockQueue() TSA_NO_THREAD_SAFETY_ANALYSIS
 {
-    return QueueLocks(state_mutex, pull_logs_to_queue_mutex, update_mutations_mutex);
+    QueueLocks locks{
+        std::unique_lock(state_mutex, std::defer_lock),
+        std::unique_lock(pull_logs_to_queue_mutex, std::defer_lock),
+        std::unique_lock(update_mutations_mutex, std::defer_lock)};
+    std::lock(locks.state_lock, locks.pull_logs_to_queue_lock, locks.update_mutations_lock);
+    return locks;
 }
 
 ReplicatedMergeTreeQueue::SubscriberHandler
