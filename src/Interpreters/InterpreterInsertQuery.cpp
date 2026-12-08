@@ -36,6 +36,7 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/InsertDependenciesBuilder.h>
 #include <Parsers/ASTFunction.h>
+#include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTInsertQuery.h>
 #include <Parsers/ASTSelectQuery.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>
@@ -267,13 +268,33 @@ bool InterpreterInsertQuery::checkStorageInsertAccessBeforeColumnExpansion(
         const auto & table_name = query.table_id.getTableName();
         if (!access->isGranted(AccessType::INSERT, database, table_name))
         {
-            for (const auto & column : metadata_snapshot->getColumns())
+            /// With a grant only on some of the columns, the exact columns of the insert are checked after the expansion.
+            /// That is safe only for a plain list of column names: an error of the expansion names only what the user wrote.
+            /// A matcher or a transformer (e.g. `COLUMNS('^secret$') APPLY toString`) is expanded over the columns of the
+            /// table, and its error would name a column the user has no grant on, so it requires the grant on the whole table.
+            bool only_column_names = true;
+            if (query.columns)
             {
-                const auto kind = column.default_desc.kind;
-                if (kind == ColumnDefaultKind::Alias || (kind == ColumnDefaultKind::Materialized && !allow_materialized))
-                    continue;
-                if (access->isGranted(AccessType::INSERT, database, table_name, column.name))
-                    return false;
+                for (const auto & column_ast : query.columns->children)
+                {
+                    if (!column_ast->as<ASTIdentifier>())
+                    {
+                        only_column_names = false;
+                        break;
+                    }
+                }
+            }
+
+            if (only_column_names)
+            {
+                for (const auto & column : metadata_snapshot->getColumns())
+                {
+                    const auto kind = column.default_desc.kind;
+                    if (kind == ColumnDefaultKind::Alias || (kind == ColumnDefaultKind::Materialized && !allow_materialized))
+                        continue;
+                    if (access->isGranted(AccessType::INSERT, database, table_name, column.name))
+                        return false;
+                }
             }
             context_->checkAccess(AccessType::INSERT, query.table_id);
         }

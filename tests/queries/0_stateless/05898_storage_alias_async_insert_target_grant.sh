@@ -103,6 +103,14 @@ for async_insert in 0 1; do
         | grep -oE '\(ACCESS_DENIED\)|\.partial_alias\b|hidden_05898' | sort -u
 done
 
+echo "--- grant on some of the columns of the alias table, with a column transformer"
+# A matcher is expanded over the columns of the target table, so the columns without the grant are not named either.
+for async_insert in 0 1; do
+    $CLICKHOUSE_CLIENT --user "$partial_user" --password password --send_logs_level=none \
+        -q "INSERT INTO partial_alias (COLUMNS('^y$') APPLY toString) SETTINGS async_insert = $async_insert, wait_for_async_insert = 0 VALUES ('1')" 2>&1 \
+        | grep -oE '\(ACCESS_DENIED\)|toString\(y\)|hidden_05898' | sort -u
+done
+
 echo "--- with the grant"
 $CLICKHOUSE_CLIENT -q "GRANT INSERT ON ${CLICKHOUSE_DATABASE}.target TO $user"
 result -q "INSERT INTO alias SETTINGS async_insert = 0 VALUES (4)"
