@@ -3,6 +3,7 @@
 #include <base/types.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/IObjectStorage_fwd.h>
 #include <Interpreters/Context_fwd.h>
+#include <Server/IcebergRESTCatalog/IcebergRESTCatalogCredentialVendor.h>
 #include <Server/IcebergRESTCatalog/IcebergRESTCatalogKeeperConfig.h>
 #include <Server/IcebergRESTCatalog/IcebergRESTCatalogWarehouseDefinition.h>
 #include <Server/IcebergRESTCatalog/KeeperIcebergRESTCatalogStore.h>
@@ -16,14 +17,14 @@ namespace DB
 class IcebergRESTCatalogWarehouse
 {
 public:
-    struct S3Location
-    {
-        String bucket;
-        String key;
-    };
+    using S3Location = IcebergRESTCatalogS3Location;
 
     IcebergRESTCatalogWarehouse(
-        String name_, String base_location_, KeeperIcebergRESTCatalogStorePtr store_, ObjectStoragePtr object_storage_);
+        String name_,
+        String base_location_,
+        KeeperIcebergRESTCatalogStorePtr store_,
+        ObjectStoragePtr object_storage_,
+        IcebergRESTCatalog::CredentialVendorPtr credential_vendor_);
 
     /// Also the REST `prefix`.
     const String name;
@@ -31,8 +32,13 @@ public:
     const String base_location;
     const ObjectStoragePtr object_storage;
 
-    /// For a table or namespace location. It must be inside `base_location`.
-    void validateLocation(const String & location) const;
+    /// `<namespace location or base location>/__clickhouse_tables/<uuid>`.
+    /// Names are not in the path, so a namespace or table name cannot point inside the directory of another table.
+    [[nodiscard]] String assignTableLocation(const std::map<String, String> & namespace_properties, const String & uuid) const;
+    /// A path with `RESERVED_TABLES_DIRECTORY` belongs to catalog, so a client cannot pick it.
+    void validateNamespaceLocation(const String & location) const;
+    /// Same rule. A client can also send back the directory that catalog assigned to the table with `uuid`.
+    void validateTableLocation(const String & location, const String & uuid) const;
     [[nodiscard]] String objectKey(const String & location) const;
 
     /// Catalog state. See `KeeperIcebergRESTCatalogStore` for the contracts.
@@ -68,18 +74,27 @@ public:
     using UpdateTablesResult = KeeperIcebergRESTCatalogStore::UpdateTablesResult;
     [[nodiscard]] UpdateTablesResult updateTables(const std::vector<TableUpdate> & updates) const;
 
+    /// Temporary S3 credentials for the table at `location`.
+    [[nodiscard]] IcebergRESTCatalog::VendedCredentials vendCredentials(const String & location, IcebergRESTCatalog::VendedAccessLevel access) const;
+
     /// Checks that the role was assumed, then lists one key under `base_location`. This proves that the role can read the location.
     void checkStorageAccess() const;
 
 private:
+    /// Location must be inside `base_location`.
+    void validateLocation(const String & location) const;
     void validateLocation(const S3Location & location) const;
 
     const KeeperIcebergRESTCatalogStorePtr store;
+    const IcebergRESTCatalog::CredentialVendorPtr credential_vendor;
 };
 
 using IcebergRESTCatalogWarehousePtr = std::shared_ptr<const IcebergRESTCatalogWarehouse>;
 
 String stripTrailingSlashes(String location);
+
+/// Path component of table directories that catalog assigns.
+inline constexpr std::string_view RESERVED_TABLES_DIRECTORY = "__clickhouse_tables";
 
 /// Builds the Keeper store and the S3 client of the warehouse.
 IcebergRESTCatalogWarehousePtr createIcebergRESTCatalogWarehouse(
