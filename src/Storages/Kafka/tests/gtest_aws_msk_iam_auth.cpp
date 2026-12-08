@@ -1,9 +1,10 @@
 #include <gtest/gtest.h>
 #include <config.h>
 
-#if USE_AWS_S3 && USE_RDKAFKA
+#if USE_AWS_S3 && USE_KAFKA
 
 #include <Storages/Kafka/AWSMSKIAMAuth.h>
+#include <IO/S3/Client.h>
 #include <IO/S3/Credentials.h>
 #include <Common/Exception.h>
 #include <Common/tests/gtest_unset_environment_variable.h>
@@ -12,9 +13,9 @@
 #include <Poco/Util/MapConfiguration.h>
 #include <aws/core/auth/AWSCredentials.h>
 #include <aws/core/config/ConfigAndCredentialsCacheManager.h>
-#include <cppkafka/configuration.h>
-#include <cppkafka/kafka_handle_base.h>
+#include <algorithm>
 #include <chrono>
+#include <tuple>
 
 namespace DB
 {
@@ -69,6 +70,18 @@ TEST(AWSMSKIAMAuth, ExtractRegionMixedCaseBroker)
     EXPECT_EQ(extractRegionFromBroker("B-1.Cluster.Kafka.US-EAST-1.amazonaws.com:9098"), "us-east-1");
     EXPECT_EQ(extractRegionFromBroker("b-1.cluster.KAFKA.eu-west-2.AMAZONAWS.COM"), "eu-west-2");
     EXPECT_EQ(extractRegionFromBroker("B-1.CLUSTER.KAFKA-SERVERLESS.AP-SOUTHEAST-1.amazonaws.com:9098"), "ap-southeast-1");
+}
+
+TEST(AWSMSKIAMAuth, ExtractRegionFromBrokerWithProtocol)
+{
+    /// An entry of the broker list as the engine keeps it: `[protocol://]host:port`.
+    EXPECT_EQ(extractRegionFromBroker("sasl_ssl://b-1.cluster.kafka.us-east-1.amazonaws.com:9098"), "us-east-1");
+    EXPECT_EQ(extractRegionFromBroker("SASL_SSL://b-1.cluster.kafka-serverless.eu-west-1.amazonaws.com:9098"), "eu-west-1");
+    EXPECT_EQ(extractRegionFromBroker("sasl_ssl://b-1.cluster.kafka.cn-north-1.amazonaws.com.cn"), "cn-north-1");
+    EXPECT_EQ(extractRegionFromBroker("sasl_ssl://b-1.cluster.kafka.us-east-1.vpce.amazonaws.com:9098"), "us-east-1");
+    EXPECT_EQ(extractRegionFromBroker("sasl_ssl://:9098"), "");
+    EXPECT_EQ(extractRegionFromBroker("sasl_ssl://localhost:9092"), "");
+    EXPECT_EQ(extractRegionFromBroker("://"), "");
 }
 
 TEST(AWSMSKIAMAuth, ExtractRegionNegativeCases)
@@ -159,9 +172,12 @@ TEST(AWSMSKIAMAuth, NextRefreshFallsInsideTheProviderRefreshWindow)
 {
     /// The credentials provider reloads once the credentials are within
     /// DEFAULT_EXPIRATION_WINDOW_SECONDS of expiring, so that is the least validity
-    /// GetAWSCredentials can hand back. librdkafka refreshes at 80% of the lifetime it is
-    /// given, and that refresh has to land before the credentials expire, inside the window
-    /// where the provider produces a fresh set. This is the invariant the cap exists for.
+    /// GetAWSCredentials can hand back. The Kafka client authenticates a connection again
+    /// shortly before the end of its session (see `BrokerConnection`): when a tenth of the
+    /// session is left, but not more than ten seconds. The session is not longer than the
+    /// lifetime of the token, and the next token has to be asked for before the credentials
+    /// expire, inside the window where the provider produces a fresh set. This is the invariant
+    /// the cap exists for.
     const auto floor = std::chrono::seconds(DB::S3::DEFAULT_EXPIRATION_WINDOW_SECONDS);
 
     for (auto remaining = std::chrono::seconds(1); remaining <= std::chrono::seconds(4 * TOKEN_LIFETIME.count()); ++remaining)
@@ -175,8 +191,9 @@ TEST(AWSMSKIAMAuth, NextRefreshFallsInsideTheProviderRefreshWindow)
         if (remaining < floor)
             continue;
 
-        /// Time left once librdkafka schedules its refresh, in seconds.
-        const double left_at_refresh = static_cast<double>(remaining.count()) - 0.8 * static_cast<double>(lifetime.count());
+        /// Time left when the client authenticates again, in seconds.
+        const double margin = std::min(static_cast<double>(lifetime.count()) / 10, 10.0);
+        const double left_at_refresh = static_cast<double>(remaining.count()) - (static_cast<double>(lifetime.count()) - margin);
         EXPECT_GT(left_at_refresh, 0.0) << "remaining = " << remaining.count();
         if (remaining <= TOKEN_LIFETIME)
             EXPECT_LT(left_at_refresh, static_cast<double>(floor.count())) << "remaining = " << remaining.count();
@@ -184,49 +201,13 @@ TEST(AWSMSKIAMAuth, NextRefreshFallsInsideTheProviderRefreshWindow)
 }
 
 // ---------------------------------------------------------------------------
-// setupAuthentication failure paths (no AWS SDK calls needed: both throw
+// createTokenProvider failure paths (no AWS SDK calls needed: both throw
 // before the credentials provider is created)
 // ---------------------------------------------------------------------------
 
 static Poco::AutoPtr<Poco::Util::MapConfiguration> emptyConfig()
 {
     return Poco::AutoPtr<Poco::Util::MapConfiguration>(new Poco::Util::MapConfiguration);
-}
-
-// ---------------------------------------------------------------------------
-// setupAuthentication rewrite: AWS_MSK_IAM from server/named-collection config
-// ---------------------------------------------------------------------------
-
-TEST(AWSMSKIAMAuth, SetupRewritesPresetAWSMSKIAMToOAUTHBEARER)
-{
-    // Simulate sasl.mechanism = AWS_MSK_IAM already written into kafka_config by
-    // loadFromConfig (server config path) before setupAuthentication is called.
-    // After setup, sasl.mechanism must be OAUTHBEARER and security.protocol SASL_SSL.
-    // AWS_MSK_IAM must NOT be passed through to librdkafka.
-    cppkafka::Configuration cfg;
-    cfg.set("sasl.mechanism", "AWS_MSK_IAM");
-    auto config = emptyConfig();
-    std::shared_ptr<OAuthBearerTokenRefreshContext> ctx;
-
-    try
-    {
-        setupAuthentication(cfg, *config, "us-east-1", "", nullptr, ctx);
-    }
-    catch (const DB::Exception & e)
-    {
-        FAIL() << "Unexpected DB::Exception: " << e.message();
-    }
-    catch (...) // NOLINT(bugprone-empty-catch)
-    {
-        // Ok: non-setup exceptions (e.g. missing AWS credentials) are acceptable —
-        // config properties are already written before credentials are resolved.
-    }
-
-    // Verify regardless of whether setupAuthentication completed or threw
-    // after writing config (credentials unavailable in test environment).
-    // librdkafka normalizes property values to lowercase.
-    EXPECT_EQ(cfg.get("sasl.mechanism"), "OAUTHBEARER");
-    EXPECT_EQ(cfg.get("security.protocol"), "sasl_ssl");
 }
 
 /// Holds one process-wide AWS variable and puts back exactly what it found. `hide` clears the
@@ -267,6 +248,10 @@ TEST(AWSMSKIAMAuth, SetupResolvesEnvironmentCredentials)
     // `kafka.use_environment_credentials` config (documented as unsafe). The S3 credential restriction
     // (`forbid_implicit_credentials`, default true) must not apply here: with
     // `kafka.use_environment_credentials = 1` the provider chain must still resolve the environment credentials.
+    // The profile cache exists only after the AWS SDK is initialized, which the factory does. Without it
+    // the test would work only when another test of the binary has used S3 before.
+    std::ignore = DB::S3::ClientFactory::instance();
+
     // Declared before the variable scopes so it runs after their restores: the profile cache is read
     // once process-wide, so it has to be re-read after the original files are reachable again.
     SCOPE_EXIT(
@@ -300,12 +285,11 @@ TEST(AWSMSKIAMAuth, SetupResolvesEnvironmentCredentials)
     Aws::Config::ReloadCachedConfigFile();
     Aws::Config::ReloadCachedCredentialsFile();
 
-    cppkafka::Configuration cfg;
     auto config = emptyConfig();
     config->setString("kafka.use_environment_credentials", "1");
     std::shared_ptr<OAuthBearerTokenRefreshContext> ctx;
 
-    setupAuthentication(cfg, *config, "us-east-1", "", nullptr, ctx);
+    createTokenProvider(*config, "us-east-1", "", nullptr, ctx);
 
     ASSERT_NE(ctx, nullptr);
     ASSERT_NE(ctx->provider, nullptr);
@@ -316,17 +300,16 @@ TEST(AWSMSKIAMAuth, SetupResolvesEnvironmentCredentials)
 TEST(AWSMSKIAMAuth, SetupThrowsOnRegionMismatchWithCachedContext)
 {
     // Simulate consumer context cached for us-east-1, then producer attempts eu-west-1.
-    // setupAuthentication must reject the mismatch rather than silently signing tokens
+    // createTokenProvider must reject the mismatch rather than silently signing tokens
     // for the wrong region.
     auto cached_ctx = std::make_shared<OAuthBearerTokenRefreshContext>();
     cached_ctx->region = "us-east-1";
 
-    cppkafka::Configuration cfg;
     auto config = emptyConfig();
     std::shared_ptr<OAuthBearerTokenRefreshContext> ctx = cached_ctx;
 
     EXPECT_THROW(
-        setupAuthentication(cfg, *config, "eu-west-1", "", nullptr, ctx),
+        createTokenProvider(*config, "eu-west-1", "", nullptr, ctx),
         DB::Exception);
 }
 
@@ -338,17 +321,16 @@ TEST(AWSMSKIAMAuth, SetupAcceptsSameRegionWithCachedContext)
     auto cached_ctx = std::make_shared<OAuthBearerTokenRefreshContext>();
     cached_ctx->region = "us-east-1";
 
-    cppkafka::Configuration cfg;
     auto config = emptyConfig();
     std::shared_ptr<OAuthBearerTokenRefreshContext> ctx = cached_ctx;
 
     try
     {
-        setupAuthentication(cfg, *config, "us-east-1", "", nullptr, ctx);
+        createTokenProvider(*config, "us-east-1", "", nullptr, ctx);
     }
     catch (const DB::Exception & e)
     {
-        // setupAuthentication validates region before creating credentials provider.
+        // createTokenProvider validates region before creating credentials provider.
         // If it throws BAD_ARGUMENTS here, the region-reuse logic is broken.
         ASSERT_NE(e.code(), DB::ErrorCodes::BAD_ARGUMENTS)
             << "Same-region reuse must not throw BAD_ARGUMENTS; got: " << e.message();
@@ -364,29 +346,26 @@ TEST(AWSMSKIAMAuth, SetupAcceptsSameRegionWithCachedContext)
 
 TEST(AWSMSKIAMAuth, SetupFailsWhenRegionCannotBeInferred)
 {
-    cppkafka::Configuration cfg;
     auto config = emptyConfig();
     std::shared_ptr<OAuthBearerTokenRefreshContext> ctx;
 
     EXPECT_THROW(
-        setupAuthentication(cfg, *config, "", "localhost:9092,broker2:9092", nullptr, ctx),
+        createTokenProvider(*config, "", "localhost:9092,broker2:9092", nullptr, ctx),
         DB::Exception);
 }
 
 TEST(AWSMSKIAMAuth, SetupFailsOnInvalidExplicitRegion)
 {
-    cppkafka::Configuration cfg;
     auto config = emptyConfig();
     std::shared_ptr<OAuthBearerTokenRefreshContext> ctx;
 
     EXPECT_THROW(
-        setupAuthentication(cfg, *config, "INVALID_REGION", "", nullptr, ctx),
+        createTokenProvider(*config, "INVALID_REGION", "", nullptr, ctx),
         DB::Exception);
 }
 
 TEST(AWSMSKIAMAuth, SetupAutoDetectsRegionFromBrokerList)
 {
-    cppkafka::Configuration cfg;
     auto config = emptyConfig();
     std::shared_ptr<OAuthBearerTokenRefreshContext> ctx;
 
@@ -396,7 +375,7 @@ TEST(AWSMSKIAMAuth, SetupAutoDetectsRegionFromBrokerList)
     // else propagate so the test would fail loudly if region detection regressed.
     try
     {
-        setupAuthentication(cfg, *config, "", "b-1.cluster.kafka.us-east-1.amazonaws.com:9098", nullptr, ctx);
+        createTokenProvider(*config, "", "b-1.cluster.kafka.us-east-1.amazonaws.com:9098", nullptr, ctx);
     }
     catch (const DB::Exception & e)
     {
@@ -409,4 +388,31 @@ TEST(AWSMSKIAMAuth, SetupAutoDetectsRegionFromBrokerList)
     }
 }
 
-#endif // USE_AWS_S3 && USE_RDKAFKA
+TEST(AWSMSKIAMAuth, SetupAutoDetectsRegionFromBrokerListWithProtocols)
+{
+    /// The broker list as the engine keeps it: every entry can have its protocol. The context is there
+    /// already, so nothing of the AWS SDK is needed: the region that is detected has to be the one of the context.
+    auto cached_ctx = std::make_shared<OAuthBearerTokenRefreshContext>();
+    cached_ctx->region = "eu-west-2";
+
+    auto config = emptyConfig();
+    std::shared_ptr<OAuthBearerTokenRefreshContext> ctx = cached_ctx;
+
+    EXPECT_NO_THROW(createTokenProvider(
+        *config, "", "sasl_ssl://localhost:9092,sasl_ssl://b-1.cluster.kafka.eu-west-2.amazonaws.com:9098", nullptr, ctx));
+    EXPECT_EQ(ctx, cached_ctx);
+
+    /// And it is the region of the broker, not whatever the context has.
+    cached_ctx->region = "us-east-1";
+    try
+    {
+        createTokenProvider(*config, "", "sasl_ssl://b-1.cluster.kafka.eu-west-2.amazonaws.com:9098", nullptr, ctx);
+        FAIL() << "Expected the regions to be different";
+    }
+    catch (const DB::Exception & e)
+    {
+        EXPECT_TRUE(e.message().contains("got another region 'eu-west-2'")) << e.message();
+    }
+}
+
+#endif // USE_AWS_S3 && USE_KAFKA
