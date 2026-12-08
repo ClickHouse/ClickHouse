@@ -53,6 +53,10 @@ ActionsDAG addMissingDefaults(
 
     FunctionOverloadResolverPtr func_builder_replicate = FunctionFactory::instance().get("replicate", context);
 
+    /// Missing members of nested structures that have no members in the header.
+    /// They may take sizes from a sibling computed from its default expression.
+    std::map<String, NamesAndTypes> nested_without_offsets;
+
     /// We take given columns from the input block and missed columns without default value
     /// (default and materialized will be computed later).
     for (const auto & column : required_columns)
@@ -78,6 +82,9 @@ ActionsDAG addMissingDefaults(
             continue;
         }
 
+        if (array_type && share_nested_offsets)
+            nested_without_offsets[offsets_name].push_back(column);
+
         /** It is necessary to turn a constant column into a full column, since in part of blocks (from other parts),
         *  it can be full (or the interpreter may decide that it is constant everywhere).
         */
@@ -89,6 +96,37 @@ ActionsDAG addMissingDefaults(
     /// Computes explicitly specified values by default and materialized columns.
     if (auto dag = evaluateMissingDefaults(actions.getResultColumns(), required_columns, columns, context, true, null_as_default))
         actions = ActionsDAG::merge(std::move(actions), std::move(*dag));
+
+    for (const auto & [offsets_name, missing_columns] : nested_without_offsets)
+    {
+        const ActionsDAG::Node * sizes_source = nullptr;
+        for (const auto & column : required_columns)
+        {
+            if (header.has(column.name) || !columns.hasDefault(column.name) || Nested::extractTableName(column.name) != offsets_name)
+                continue;
+
+            sizes_source = actions.tryFindInOutputs(column.name);
+            if (sizes_source && typeid_cast<const DataTypeArray *>(sizes_source->result_type.get()))
+                break;
+
+            sizes_source = nullptr;
+        }
+
+        if (!sizes_source)
+            continue;
+
+        for (const auto & column : missing_columns)
+        {
+            const auto & nested_type = typeid_cast<const DataTypeArray &>(*column.type).getNestedType();
+            auto nested_column = nested_type->createColumnConstWithDefaultValue(0);
+            const auto & constant = actions.addColumn(std::move(nested_column), nested_type, column.name);
+            const auto & replicated = actions.addFunction(func_builder_replicate, {&constant, sizes_source}, constant.result_name);
+
+            for (auto & output : actions.getOutputs())
+                if (output->result_name == column.name)
+                    output = &replicated;
+        }
+    }
 
     /// Removes unused columns and reorders result.
     actions.removeUnusedActions(required_columns.getNames(), false);

@@ -1,0 +1,17 @@
+DROP TABLE IF EXISTS t_nested_default;
+
+CREATE TABLE t_nested_default
+(
+    k UInt8,
+    `n.a` Array(UInt8) DEFAULT [1, 2],
+    `n.b` Array(UInt8),
+    `n.c` Array(String)
+)
+ENGINE = Memory;
+
+INSERT INTO t_nested_default (k) VALUES (1);
+INSERT INTO t_nested_default (k, `n.a`) VALUES (2, [3, 4, 5]);
+
+SELECT k, n.a, n.b, n.c FROM t_nested_default ORDER BY k;
+
+DROP TABLE t_nested_default;
