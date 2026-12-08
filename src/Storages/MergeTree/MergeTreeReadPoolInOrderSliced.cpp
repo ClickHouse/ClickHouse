@@ -529,7 +529,15 @@ MergeTreeReadTaskPtr MergeTreeReadPoolInOrderSliced::getTask(size_t task_idx, Me
         auto & source = sources[task_idx];
         size_t readers_end_mark = 0;
 
-        if (previous_task && source.lane == slice.lane)
+        /// In a reverse read the next slice of a lane lies before the slice read last, and the right bound
+        /// of readers only grows. On a remote disk reused readers would request, and prefetch, up to the
+        /// end of the slice read before, so every slice gets new readers.
+        const bool reuse_readers = !(reverse && is_part_on_remote_disk[slice.lane]);
+
+        if (!reuse_readers)
+        {
+        }
+        else if (previous_task && source.lane == slice.lane)
         {
             readers = previous_task->releaseReaders();
             readers_end_mark = source.readers_end_mark;
