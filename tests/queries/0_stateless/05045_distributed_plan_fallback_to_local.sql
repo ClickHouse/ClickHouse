@@ -84,5 +84,24 @@ SELECT count(), sum(v) FROM t_fallback_temporary
 SETTINGS make_distributed_plan = 1, distributed_plan_execute_locally = 1, max_rows_to_group_by = 0;
 SELECT count(), sum(v) FROM t_fallback_temporary
 SETTINGS make_distributed_plan = 1, distributed_plan_execute_locally = 1, max_rows_to_group_by = 0,
-    distributed_plan_fallback_to_local_execution = 0; -- { serverError SUPPORT_IS_DISABLED }
+    distributed_plan_fallback_to_local_execution = 0, log_comment = '05045_strict_temporary'; -- { serverError SUPPORT_IS_DISABLED }
 DROP TEMPORARY TABLE t_fallback_temporary;
+
+SELECT '-- a read through mergeTreeProjection falls back';
+CREATE TABLE t_fallback_projection (k UInt64, v UInt64, PROJECTION p (SELECT v, k, _part_offset ORDER BY v)) ENGINE = MergeTree ORDER BY k;
+INSERT INTO t_fallback_projection SELECT number, number FROM numbers(1000);
+SELECT count(), sum(v), max(_parent_part_offset) < 1000 FROM mergeTreeProjection(currentDatabase(), t_fallback_projection, p)
+SETTINGS make_distributed_plan = 1, distributed_plan_execute_locally = 1, max_rows_to_group_by = 0;
+SELECT count(), sum(v), max(_parent_part_offset) < 1000 FROM mergeTreeProjection(currentDatabase(), t_fallback_projection, p)
+SETTINGS make_distributed_plan = 1, distributed_plan_execute_locally = 1, max_rows_to_group_by = 0,
+    distributed_plan_fallback_to_local_execution = 0, log_comment = '05045_strict_projection'; -- { serverError SUPPORT_IS_DISABLED }
+DROP TABLE t_fallback_projection;
+
+SYSTEM FLUSH LOGS query_log;
+SELECT '-- the strict-mode refusals are the table-resolution check';
+SELECT log_comment, exception LIKE '%its name does not resolve to the table being read%'
+FROM system.query_log
+WHERE event_date >= yesterday() AND type != 'QueryStart'
+  AND current_database = currentDatabase() AND log_comment IN ('05045_strict_temporary', '05045_strict_projection')
+ORDER BY log_comment
+SETTINGS make_distributed_plan = 0;

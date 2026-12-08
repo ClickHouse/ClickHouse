@@ -31,3 +31,8 @@
 1
 -- a read of a temporary table falls back
 1000	499500
+-- a read through mergeTreeProjection falls back
+1000	499500	1
+-- the strict-mode refusals are the table-resolution check
+05045_strict_projection	1
+05045_strict_temporary	1
