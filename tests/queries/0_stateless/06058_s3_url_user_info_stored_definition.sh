@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# Tags: no-fasttest
+# Tag no-fasttest: needs S3
+
+CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=../shell_config.sh
+. "$CUR_DIR"/../shell_config.sh
+
+# A new S3 URL with user information is rejected (see 06057). A definition stored before that check still loads:
+# the user information is ignored, with a warning. It is emulated in a clickhouse-local data directory:
+# the stored definitions of valid tables are rewritten, and the next start loads them.
+data="${CLICKHOUSE_TMP:?}/06058_data"
+rm -rf "$data" "$data.sql" "$data.log"
+
+# Adds user information to the S3 URLs of a stored definition.
+function add_user_info()
+{
+    $CLICKHOUSE_LOCAL --param_metadata="$1" --param_copy="$data.sql" -q "
+        SET engine_file_truncate_on_insert = 1;
+        INSERT INTO FUNCTION file({copy:String}, 'RawBLOB')
+            SELECT replaceAll(raw_blob, 'http://localhost:11111/', 'http://usr:pw@localhost:11111/') FROM file({metadata:String}, 'RawBLOB');
+        INSERT INTO FUNCTION file({metadata:String}, 'RawBLOB') SELECT * FROM file({copy:String}, 'RawBLOB')"
+}
+
+disk="disk(name = 'disk_06058', type = s3, endpoint = 'http://localhost:11111/test/${CLICKHOUSE_TEST_UNIQUE_NAME}/',
+    access_key_id = 'clickhouse', secret_access_key = 'clickhouse')"
+$CLICKHOUSE_LOCAL --path="$data" -q "
+    CREATE DATABASE d;
+    CREATE TABLE d.t (x UInt8) ENGINE = S3('http://localhost:11111/test/06058.csv', 'CSV');
+    CREATE TABLE d.t_disk (x UInt8) ENGINE = MergeTree ORDER BY x SETTINGS disk = ${disk};
+    INSERT INTO d.t_disk VALUES (1)"
+add_user_info "$data/metadata/d/t.sql"
+add_user_info "$data/metadata/d/t_disk.sql"
+
+# Both tables load at the start, and `t` loads again after a short ATTACH. Each load writes a warning.
+$CLICKHOUSE_LOCAL --path="$data" --logger.console=1 --logger.level=warning -q "
+    SELECT name FROM system.tables WHERE database = 'd' ORDER BY name;
+    SELECT * FROM d.t_disk;
+    DETACH TABLE d.t;
+    ATTACH TABLE d.t;
+    SELECT name FROM system.tables WHERE database = 'd' ORDER BY name" 2>"$data.log"
+grep -cE 'The S3 URL of table d\.t( \([0-9a-f-]+\))? has user information' "$data.log"
+grep -c 'The endpoint of disk `disk_06058` has user information' "$data.log"
+
+# New SQL with the same URLs is rejected: a full definition, and the same disk definition, which finds the loaded disk.
+$CLICKHOUSE_LOCAL --path="$data" -q "
+    ATTACH TABLE d.t2 UUID '00000000-0000-0000-0000-000000006058' (x UInt8)
+        ENGINE = S3('http://usr:pw@localhost:11111/test/06058.csv', 'CSV'); -- { serverError BAD_ARGUMENTS }
+    SELECT 'rejected table'"
+$CLICKHOUSE_LOCAL --path="$data" -q "
+    CREATE TABLE d.t_disk2 (x UInt8) ENGINE = MergeTree ORDER BY x SETTINGS disk = ${disk//http:\/\/localhost/http://usr:pw@localhost}" 2>&1 \
+    | grep -q 'User information is not supported in an S3 URL' && echo 'rejected disk'
+
+$CLICKHOUSE_LOCAL --path="$data" -q "DROP TABLE d.t_disk SYNC"
+rm -rf "$data" "$data.sql" "$data.log"

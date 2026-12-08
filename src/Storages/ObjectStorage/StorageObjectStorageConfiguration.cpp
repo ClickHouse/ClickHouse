@@ -221,6 +221,14 @@ void StorageObjectStorageConfiguration::initialize(
     else
         configuration_to_initialize.fromAST(engine_args, local_context, with_table_structure);
 
+    /// The message has no URL, because the user information is a secret.
+    if (configuration_to_initialize.isURLUserInfoIgnored())
+        LOG_WARNING(
+            getLogger("StorageObjectStorageConfiguration"),
+            "The S3 URL of {} has user information. User information is not supported in an S3 URL, so it is ignored. "
+            "Remove it from the table definition or from its named collection.",
+            table_id ? "table " + table_id->getNameForLogs() : String("a stored table definition"));
+
     if (configuration_to_initialize.isNamespaceWithGlobs())
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
                         "Expression can not have wildcards inside {} name", configuration_to_initialize.getNamespaceType());

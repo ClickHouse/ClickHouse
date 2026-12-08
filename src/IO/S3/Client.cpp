@@ -305,7 +305,7 @@ std::optional<S3::URI> getRegionalURIForGlobalEndpoint(
     endpoint.setHost(fmt::format("s3.{}.amazonaws.com", region));
 
     S3::URI result;
-    result.endpoint = endpoint.getScheme() + "://" + endpoint.getAuthority();
+    result.endpoint = S3::URI::makeEndpoint(endpoint);
     result.bucket = bucket;
     result.is_virtual_hosted_style = use_virtual_addressing;
     result.uri = endpoint;
@@ -1692,7 +1692,9 @@ Model::PutObjectOutcome Client::putObjectWithGOOG4Signature(const Model::PutObje
     const String payload_sha256 = encodeSHA256(body);
     const String payload_hash = hexString(payload_sha256.data(), payload_sha256.size());
 
-    const Poco::URI endpoint(initial_endpoint.c_str());
+    /// Only the host and the port of the endpoint, without user information.
+    Poco::URI endpoint(initial_endpoint.c_str());
+    endpoint.setUserInfo("");
     const String host = endpoint.getAuthority();
     const String path = fmt::format("/{}/{}", request.GetBucket(), request.GetKey());
 

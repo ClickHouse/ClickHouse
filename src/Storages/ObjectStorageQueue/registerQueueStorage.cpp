@@ -46,7 +46,6 @@ namespace Setting
     extern const SettingsString s3queue_default_zookeeper_path;
     extern const SettingsBool enable_object_storage_queue_hive_partitioning;
     extern const SettingsBool s3_allow_server_credentials_in_user_queries;
-    extern const SettingsS3UriStyle s3_uri_style;
 }
 
 namespace ObjectStorageQueueSetting
@@ -59,21 +58,9 @@ namespace
 {
 
 #if USE_AWS_S3
-ObjectStorageQueueTableMetadata::Source getQueueSource(const StorageS3Configuration & configuration, const ContextPtr & context)
+ObjectStorageQueueTableMetadata::Source getQueueSource(const StorageS3Configuration & configuration, const ContextPtr &)
 {
-    /// `S3::URI` keeps the user info in the endpoint or the bucket name, so such a URL is parsed again without it.
-    auto url = configuration.url;
-    if (!url.uri.getUserInfo().empty())
-    {
-        Poco::URI uri = url.uri;
-        uri.setUserInfo("");
-        url = S3::URI(
-            uri.toString(),
-            /*allow_archive_path_syntax*/ false,
-            /*keep_presigned_query_parameters*/ true,
-            /*uri_style*/ context->getSettingsRef()[Setting::s3_uri_style]);
-    }
-    return {configuration.getTypeName(), url.endpoint, url.bucket, configuration.getRawPath().path};
+    return {configuration.getTypeName(), configuration.url.endpoint, configuration.url.bucket, configuration.getRawPath().path};
 }
 #endif
 
@@ -98,6 +85,7 @@ StoragePtr createQueueStorage(const StorageFactory::Arguments & args)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "External data source must have arguments");
 
     auto configuration = std::make_shared<Configuration>();
+    configuration->ignore_url_user_info = isReplayedTableDefinition(args.mode, args.query, args.getLocalContext());
     /// Parse with the create context so a `SETTINGS s3_allow_server_credentials_in_user_queries = 1` on the
     /// `CREATE` is honored (see `StorageS3Configuration::fromAST`); the processing context stays global below.
     StorageObjectStorageConfiguration::initialize(*configuration, args.engine_args, args.getLocalContext(), false, &args.table_id);
