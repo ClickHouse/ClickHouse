@@ -5,7 +5,7 @@
 #if USE_SUBSTRAIT
 
 #include <Interpreters/ActionsDAG.h>
-#include <Processors/QueryPlan/Substrait/SubstraitCommon.h>
+#include <Processors/QueryPlan/Substrait/SubstraitTypes.h>
 #include <substrait/algebra.pb.h>
 
 /// How Substrait vocabulary maps to ClickHouse.
@@ -54,7 +54,7 @@ private:
     struct ConvertedExpression
     {
         substrait::Expression expression;
-        substrait::Type type;
+        SubstraitType type;
         const ActionsDAG::Node * node = nullptr;
     };
 
@@ -62,15 +62,16 @@ private:
     SubstraitResult<ConvertedExpression> convertNodeImpl(const ActionsDAG::Node & node);
     SubstraitResult<ConvertedExpression> convertFunction(const ActionsDAG::Node & node);
 
-    /// Brings `arg` to the type named `desired_short_name`. A constant re-encodes as a literal of the target type when its value fits there.
+    /// Brings `arg` to the kind `desired`. A constant re-encodes as a literal of the target type when its value fits there.
     /// A non-constant gets a Cast, allowed only when lossless (signed int or float widening).
-    SubstraitResult<void> coerceArgument(ConvertedExpression & arg, std::string_view desired_short_name);
+    SubstraitResult<void> coerceArgument(ConvertedExpression & arg, SubstraitType::Kind desired);
 
     /// Raises a signed result type to the widest argument as Substrait arithmetic is same-type (`Int64 % UInt8` is Int16 in ClickHouse).
-    String raiseToWidestArgument(String result_short, const VectorWithMemoryTracking<ConvertedExpression> & args) const;
+    static SubstraitType::Kind
+    raiseToWidestArgument(SubstraitType::Kind result, const VectorWithMemoryTracking<ConvertedExpression> & args);
 
     /// The widest type among the non-constant arguments. Substrait compares only equal types, so every argument is brought to it.
-    String pickCommonType(const VectorWithMemoryTracking<ConvertedExpression> & args) const;
+    static SubstraitType::Kind pickCommonType(const VectorWithMemoryTracking<ConvertedExpression> & args);
 
     const SubstraitSchema & input_schema;
 
@@ -82,7 +83,7 @@ private:
 };
 
 /// `is_nan` over input column `position`, which has the float `type`.
-substrait::Expression makeIsNan(size_t position, const substrait::Type & type, SubstraitPlanExtensions & extensions);
+substrait::Expression makeIsNan(size_t position, const SubstraitType & type, SubstraitPlanExtensions & extensions);
 
 }
 

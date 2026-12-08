@@ -2,41 +2,15 @@
 
 #if USE_SUBSTRAIT
 
+#include <ranges>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeFixedString.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypesDecimal.h>
 #include <fmt/format.h>
-#include <google/protobuf/util/message_differencer.h>
+#include <fmt/ranges.h>
 #include <Common/Exception.h>
-
-
-/// Each macro adds one class of the spec's taxonomy. Entries are (kind case, proto accessor, short name).
-/// * Simple = types with no parameters, so the short name alone can construct them.
-/// * Compound = parameterized. Simple + compound = built-in types.
-/// * User-defined = render as "u!<name>" and resolve via the extension registry.
-#define FOR_EACH_SUBSTRAIT_SIMPLE_TYPE_KIND(M) \
-    M(kBool, bool_, "bool") \
-    M(kI8, i8, "i8") \
-    M(kI16, i16, "i16") \
-    M(kI32, i32, "i32") \
-    M(kI64, i64, "i64") \
-    M(kFp32, fp32, "fp32") \
-    M(kFp64, fp64, "fp64") \
-    M(kString, string, "str") \
-    M(kDate, date, "date") \
-    M(kUuid, uuid, "uuid")
-
-#define FOR_EACH_SUBSTRAIT_BUILTIN_TYPE_KIND(M) \
-    FOR_EACH_SUBSTRAIT_SIMPLE_TYPE_KIND(M) \
-    M(kFixedBinary, fixed_binary, "fbin") \
-    M(kDecimal, decimal, "dec") \
-    M(kList, list, "list")
-
-#define FOR_EACH_SUBSTRAIT_TYPE_KIND(M) \
-    FOR_EACH_SUBSTRAIT_BUILTIN_TYPE_KIND(M) \
-    M(kUserDefined, user_defined, "u!")
 
 
 namespace DB
@@ -47,178 +21,183 @@ namespace ErrorCodes
 extern const int LOGICAL_ERROR;
 }
 
-substrait::Type_Nullability substraitNullabilityOf(bool nullable)
+SubstraitType::SubstraitType(Kind kind_, bool nullable_)
+    : kind(kind_)
+    , nullable(nullable_)
 {
-    return nullable ? substrait::Type_Nullability_NULLABILITY_NULLABLE : substrait::Type_Nullability_NULLABILITY_REQUIRED;
+    if (kind == Kind::FixedBinary || kind == Kind::Decimal || kind == Kind::List)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Substrait type {} cannot be built without its parameters", signatureName(kind));
 }
 
-int substraitSignedIntRank(std::string_view short_name)
+SubstraitType SubstraitType::fixedBinary(Int32 length, bool nullable)
 {
-    if (short_name == "i8")
-        return 1;
-    if (short_name == "i16")
-        return 2;
-    if (short_name == "i32")
-        return 3;
-    if (short_name == "i64")
-        return 4;
-    return 0;
+    SubstraitType type;
+    type.kind = Kind::FixedBinary;
+    type.nullable = nullable;
+    type.length = length;
+    return type;
 }
 
-bool isSubstraitFloatShort(std::string_view short_name) { return short_name == "fp32" || short_name == "fp64"; }
-
-String substraitUserDefinedShortName(std::string_view type_name) { return fmt::format("u!{}", type_name); }
-
-std::string_view tryParseUserDefinedShortName(std::string_view short_name)
+SubstraitType SubstraitType::decimal(Int32 precision, Int32 scale, bool nullable)
 {
-    if (short_name.starts_with("u!"))
-        return short_name.substr(2);
-    return {};
+    SubstraitType type;
+    type.kind = Kind::Decimal;
+    type.nullable = nullable;
+    type.precision = precision;
+    type.scale = scale;
+    return type;
 }
 
-substrait::Type substraitUnsignedType(std::string_view name, bool nullable, SubstraitPlanExtensions & extensions)
+SubstraitType SubstraitType::list(SubstraitType element, bool nullable)
 {
+    SubstraitType type;
+    type.kind = Kind::List;
+    type.nullable = nullable;
+    type.element = std::make_shared<const SubstraitType>(std::move(element));
+    return type;
+}
+
+std::string_view SubstraitType::signatureName(Kind kind)
+{
+    switch (kind)
+    {
+        case Kind::Bool: return "bool";
+        case Kind::I8: return "i8";
+        case Kind::I16: return "i16";
+        case Kind::I32: return "i32";
+        case Kind::I64: return "i64";
+        case Kind::Fp32: return "fp32";
+        case Kind::Fp64: return "fp64";
+        case Kind::String: return "str";
+        case Kind::Date: return "date";
+        case Kind::UUID: return "uuid";
+        /// A type of an extension is `u!` and its name in the extension.
+        case Kind::U8: return "u!u8";
+        case Kind::U16: return "u!u16";
+        case Kind::U32: return "u!u32";
+        case Kind::U64: return "u!u64";
+        case Kind::FixedBinary: return "fbin";
+        case Kind::Decimal: return "dec";
+        case Kind::List: return "list";
+    }
+}
+
+bool SubstraitType::operator==(const SubstraitType & other) const { return nullable == other.nullable && equalsIgnoringNullability(other); }
+
+bool SubstraitType::equalsIgnoringNullability(const SubstraitType & other) const
+{
+    if (kind != other.kind || length != other.length || precision != other.precision || scale != other.scale)
+        return false;
+    return kind != Kind::List || *element == *other.element;
+}
+
+substrait::Type SubstraitType::toProto(SubstraitPlanExtensions & extensions) const
+{
+    const auto nullability = nullable ? substrait::Type_Nullability_NULLABILITY_NULLABLE : substrait::Type_Nullability_NULLABILITY_REQUIRED;
+
     substrait::Type result;
-    auto * user_defined = result.mutable_user_defined();
-    user_defined->set_type_reference(extensions.internType(SubstraitExtensionURN::unsigned_integers, name));
-    user_defined->set_nullability(substraitNullabilityOf(nullable));
+    switch (kind)
+    {
+        case Kind::Bool: result.mutable_bool_()->set_nullability(nullability); break;
+        case Kind::I8: result.mutable_i8()->set_nullability(nullability); break;
+        case Kind::I16: result.mutable_i16()->set_nullability(nullability); break;
+        case Kind::I32: result.mutable_i32()->set_nullability(nullability); break;
+        case Kind::I64: result.mutable_i64()->set_nullability(nullability); break;
+        case Kind::Fp32: result.mutable_fp32()->set_nullability(nullability); break;
+        case Kind::Fp64: result.mutable_fp64()->set_nullability(nullability); break;
+        case Kind::String: result.mutable_string()->set_nullability(nullability); break;
+        case Kind::Date: result.mutable_date()->set_nullability(nullability); break;
+        case Kind::UUID: result.mutable_uuid()->set_nullability(nullability); break;
+        case Kind::U8:
+        case Kind::U16:
+        case Kind::U32:
+        case Kind::U64: {
+            auto * user_defined = result.mutable_user_defined();
+            const auto name_in_extension = signatureName().substr(std::string_view("u!").size());
+            user_defined->set_type_reference(extensions.internType(SubstraitExtensionURN::unsigned_integers, name_in_extension));
+            user_defined->set_nullability(nullability);
+            break;
+        }
+        case Kind::FixedBinary: {
+            auto * fixed_binary = result.mutable_fixed_binary();
+            fixed_binary->set_length(length);
+            fixed_binary->set_nullability(nullability);
+            break;
+        }
+        case Kind::Decimal: {
+            auto * decimal = result.mutable_decimal();
+            decimal->set_precision(precision);
+            decimal->set_scale(scale);
+            decimal->set_nullability(nullability);
+            break;
+        }
+        case Kind::List: {
+            auto * list = result.mutable_list();
+            *list->mutable_type() = element->toProto(extensions);
+            list->set_nullability(nullability);
+            break;
+        }
+    }
     return result;
 }
 
-SubstraitResult<substrait::Type> convertTypeToSubstrait(const DataTypePtr & type, SubstraitPlanExtensions & extensions)
+SubstraitResult<SubstraitType> convertTypeToSubstrait(const DataTypePtr & type)
 {
+    using Kind = SubstraitType::Kind;
+
     /// LowCardinality is an encoding, not a semantic type. Unwrapping is lossless.
-    DataTypePtr nested = removeLowCardinality(type);
-    const bool nullable = nested->isNullable();
-    nested = removeNullable(nested);
-
-    substrait::Type result;
-
-    const auto simple
-        = [&](std::string_view short_name) -> SubstraitResult<substrait::Type> { return makeSimpleSubstraitType(short_name, nullable); };
-
-    const auto unsigned_int
-        = [&](std::string_view name) -> SubstraitResult<substrait::Type> { return substraitUnsignedType(name, nullable, extensions); };
+    const bool nullable = isNullableOrLowCardinalityNullable(type);
+    const DataTypePtr nested = removeLowCardinalityAndNullable(type);
 
     if (isBool(nested))
-        return simple("bool");
+        return SubstraitType(Kind::Bool, nullable);
 
     WhichDataType which(nested);
 
     switch (which.idx)
     {
-        case TypeIndex::Int8: return simple("i8");
-        case TypeIndex::Int16: return simple("i16");
-        case TypeIndex::Int32: return simple("i32");
-        case TypeIndex::Int64: return simple("i64");
-        case TypeIndex::UInt8: return unsigned_int("u8");
-        case TypeIndex::UInt16: return unsigned_int("u16");
-        case TypeIndex::UInt32: return unsigned_int("u32");
-        case TypeIndex::UInt64: return unsigned_int("u64");
-        case TypeIndex::Float32: return simple("fp32");
-        case TypeIndex::Float64: return simple("fp64");
+        case TypeIndex::Int8: return SubstraitType(Kind::I8, nullable);
+        case TypeIndex::Int16: return SubstraitType(Kind::I16, nullable);
+        case TypeIndex::Int32: return SubstraitType(Kind::I32, nullable);
+        case TypeIndex::Int64: return SubstraitType(Kind::I64, nullable);
+        case TypeIndex::UInt8: return SubstraitType(Kind::U8, nullable);
+        case TypeIndex::UInt16: return SubstraitType(Kind::U16, nullable);
+        case TypeIndex::UInt32: return SubstraitType(Kind::U32, nullable);
+        case TypeIndex::UInt64: return SubstraitType(Kind::U64, nullable);
+        case TypeIndex::Float32: return SubstraitType(Kind::Fp32, nullable);
+        case TypeIndex::Float64: return SubstraitType(Kind::Fp64, nullable);
         case TypeIndex::String:
             /// `String` holds any bytes and Substrait `string` is UTF-8. The plan holds no data, so the data handoff has to validate it.
-            return simple("str");
+            return SubstraitType(Kind::String, nullable);
         case TypeIndex::Date:
-        case TypeIndex::Date32: return simple("date");
-        case TypeIndex::UUID: return simple("uuid");
+        case TypeIndex::Date32: return SubstraitType(Kind::Date, nullable);
+        case TypeIndex::UUID: return SubstraitType(Kind::UUID, nullable);
         case TypeIndex::FixedString: {
             const auto & fixed = assert_cast<const DataTypeFixedString &>(*nested);
-            auto * fixed_binary = result.mutable_fixed_binary();
-            fixed_binary->set_length(static_cast<Int32>(fixed.getN()));
-            fixed_binary->set_nullability(substraitNullabilityOf(nullable));
-            return std::move(result);
+            return SubstraitType::fixedBinary(static_cast<Int32>(fixed.getN()), nullable);
         }
         case TypeIndex::Decimal32:
         case TypeIndex::Decimal64:
-        case TypeIndex::Decimal128: {
-            const auto precision = getDecimalPrecision(*nested);
-            const auto scale = getDecimalScale(*nested);
-            auto * decimal = result.mutable_decimal();
-            decimal->set_precision(static_cast<Int32>(precision));
-            decimal->set_scale(static_cast<Int32>(scale));
-            decimal->set_nullability(substraitNullabilityOf(nullable));
-            return std::move(result);
-        }
+        case TypeIndex::Decimal128:
+            return SubstraitType::decimal(
+                static_cast<Int32>(getDecimalPrecision(*nested)), static_cast<Int32>(getDecimalScale(*nested)), nullable);
         case TypeIndex::Array: {
             const auto & array = assert_cast<const DataTypeArray &>(*nested);
-            auto element = convertTypeToSubstrait(array.getNestedType(), extensions);
+            auto element = convertTypeToSubstrait(array.getNestedType());
             if (!element)
                 return std::unexpected(std::move(element.error()));
-            auto * list = result.mutable_list();
-            *list->mutable_type() = std::move(*element);
-            list->set_nullability(substraitNullabilityOf(nullable));
-            return std::move(result);
+            return SubstraitType::list(std::move(*element), nullable);
         }
         case TypeIndex::Tuple: return blocked(fmt::format("type {} is not supported yet", type->getName()));
         default: return blocked(fmt::format("type {} has no exact Substrait representation", type->getName()));
     }
 }
 
-String substraitTypeShortName(const substrait::Type & type, const SubstraitPlanExtensions & extensions)
+String substraitFunctionSignature(std::string_view name, const SubstraitDeclaredArguments & arguments)
 {
-    switch (type.kind_case())
-    {
-        case substrait::Type::kUserDefined:
-            return substraitUserDefinedShortName(extensions.typeNameByAnchor(type.user_defined().type_reference()));
-#define M(KIND, ACCESSOR, SHORT_NAME) \
-    case substrait::Type::KIND: return SHORT_NAME;
-            FOR_EACH_SUBSTRAIT_BUILTIN_TYPE_KIND(M)
-#undef M
-        default: throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected Substrait type kind {}", static_cast<int>(type.kind_case()));
-    }
-}
-
-substrait::Type makeSimpleSubstraitType(std::string_view short_name, bool nullable)
-{
-    substrait::Type type;
-#define M(KIND, ACCESSOR, SHORT_NAME) \
-    if (short_name == (SHORT_NAME)) \
-        type.mutable_##ACCESSOR();
-    FOR_EACH_SUBSTRAIT_SIMPLE_TYPE_KIND(M)
-#undef M
-    if (type.kind_case() == substrait::Type::KIND_NOT_SET)
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "Type short name {} does not name a simple type", short_name);
-    setSubstraitTypeNullability(type, nullable);
-    return type;
-}
-
-bool substraitTypesIdentical(const substrait::Type & lhs, const substrait::Type & rhs)
-{
-    return google::protobuf::util::MessageDifferencer::Equals(lhs, rhs);
-}
-
-bool substraitTypesIdenticalIgnoringNullability(substrait::Type lhs, substrait::Type rhs)
-{
-    setSubstraitTypeNullability(lhs, false);
-    setSubstraitTypeNullability(rhs, false);
-    return substraitTypesIdentical(lhs, rhs);
-}
-
-bool isSubstraitTypeNullable(const substrait::Type & type)
-{
-    switch (type.kind_case())
-    {
-#define M(KIND, ACCESSOR, SHORT_NAME) \
-    case substrait::Type::KIND: return type.ACCESSOR().nullability() == substrait::Type_Nullability_NULLABILITY_NULLABLE;
-        FOR_EACH_SUBSTRAIT_TYPE_KIND(M)
-#undef M
-        default: throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected Substrait type kind {}", static_cast<int>(type.kind_case()));
-    }
-}
-
-void setSubstraitTypeNullability(substrait::Type & type, bool nullable)
-{
-    const auto nullability = substraitNullabilityOf(nullable);
-    switch (type.kind_case())
-    {
-#define M(KIND, ACCESSOR, SHORT_NAME) \
-    case substrait::Type::KIND: type.mutable_##ACCESSOR()->set_nullability(nullability); break;
-        FOR_EACH_SUBSTRAIT_TYPE_KIND(M)
-#undef M
-        default: throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected Substrait type kind {}", static_cast<int>(type.kind_case()));
-    }
+    const auto name_of = [](const std::optional<SubstraitType::Kind> & kind) -> std::string_view
+    { return kind ? SubstraitType::signatureName(*kind) : "any"; };
+    return fmt::format("{}:{}", name, fmt::join(arguments | std::views::transform(name_of), "_"));
 }
 
 }

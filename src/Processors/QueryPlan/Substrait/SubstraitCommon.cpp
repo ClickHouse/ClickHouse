@@ -4,16 +4,10 @@
 
 #include <google/protobuf/descriptor.h>
 #include <google/protobuf/message.h>
-#include <Common/Exception.h>
 #include <Common/SetWithMemoryTracking.h>
 
 namespace DB
 {
-
-namespace ErrorCodes
-{
-extern const int LOGICAL_ERROR;
-}
 
 namespace
 {
@@ -58,14 +52,6 @@ UInt32 SubstraitPlanExtensions::internFunction(std::string_view urn, std::string
 UInt32 SubstraitPlanExtensions::internType(std::string_view urn, std::string_view type_name)
 {
     return types.try_emplace({String(urn), String(type_name)}, static_cast<UInt32>(types.size() + 1)).first->second;
-}
-
-const String & SubstraitPlanExtensions::typeNameByAnchor(UInt32 anchor) const
-{
-    for (const auto & [key, type_anchor] : types)
-        if (type_anchor == anchor)
-            return key.second;
-    throw Exception(ErrorCodes::LOGICAL_ERROR, "Unknown user-defined type anchor {}", anchor);
 }
 
 void SubstraitPlanExtensions::declareUsedIn(substrait::Plan & plan) const

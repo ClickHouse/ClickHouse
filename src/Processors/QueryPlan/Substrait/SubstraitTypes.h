@@ -4,45 +4,154 @@
 
 #if USE_SUBSTRAIT
 
-#include <expected>
+#include <memory>
+#include <optional>
+#include <string_view>
 #include <DataTypes/IDataType.h>
 #include <Processors/QueryPlan/Substrait/SubstraitCommon.h>
+#include <base/defines.h>
 #include <substrait/type.pb.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 
-/// Converts DataTypePtr to substrait::Type and owns the short-name vocabulary ("i64", "u!u64") of function signatures.
+/// The Substrait types that the serializer emits, the conversion of DataTypePtr to them, and the schema of converted columns.
 
 namespace DB
 {
 
+/// A Substrait type. The serializer works with this value and writes the protobuf message only into the plan.
+class SubstraitType
+{
+public:
+    enum class Kind : uint8_t
+    {
+        Bool,
+        I8,
+        I16,
+        I32,
+        I64,
+        /// The types of the unsigned integers extension.
+        U8,
+        U16,
+        U32,
+        U64,
+        Fp32,
+        Fp64,
+        String,
+        Date,
+        UUID,
+        /// The kinds with parameters.
+        FixedBinary,
+        Decimal,
+        List,
+    };
+
+    /// A type of a kind without parameters.
+    SubstraitType(Kind kind_, bool nullable_);
+
+    static SubstraitType fixedBinary(Int32 length, bool nullable);
+    static SubstraitType decimal(Int32 precision, Int32 scale, bool nullable);
+    static SubstraitType list(SubstraitType element, bool nullable);
+
+    [[nodiscard]] Kind getKind() const { return kind; }
+    [[nodiscard]] bool isFloat() const { return kind == Kind::Fp32 || kind == Kind::Fp64; }
+
+    [[nodiscard]] bool isNullable() const { return nullable; }
+    void setNullable(bool nullable_) { nullable = nullable_; }
+
+    [[nodiscard]] Int32 getDecimalPrecision() const
+    {
+        chassert(kind == Kind::Decimal);
+        return precision;
+    }
+
+    [[nodiscard]] Int32 getDecimalScale() const
+    {
+        chassert(kind == Kind::Decimal);
+        return scale;
+    }
+
+    /// The name of a kind in a function signature, for example `i64` in `add:i64_i64`. An unsigned type is `u!u64`.
+    /// The parameters of a kind are not part of the name.
+    [[nodiscard]] static std::string_view signatureName(Kind kind);
+    [[nodiscard]] std::string_view signatureName() const { return signatureName(kind); }
+
+    /// Kind, parameters and nullability are the same.
+    [[nodiscard]] bool operator==(const SubstraitType & other) const;
+
+    /// The same, but one type can be nullable and the other not. The elements of lists still have to agree in nullability.
+    [[nodiscard]] bool equalsIgnoringNullability(const SubstraitType & other) const;
+
+    /// The protobuf message of the type. A type of an extension is declared in `extensions`.
+    [[nodiscard]] substrait::Type toProto(SubstraitPlanExtensions & extensions) const;
+
+private:
+    SubstraitType() = default;
+
+    Kind kind = Kind::Bool;
+    bool nullable = false;
+    Int32 length = 0; /// FixedBinary
+    Int32 precision = 0; /// Decimal
+    Int32 scale = 0; /// Decimal
+    std::shared_ptr<const SubstraitType> element; /// List
+};
+
 /// Maps a ClickHouse type to its exact (never approximate!) Substrait representation. The error is the blocking reason.
-SubstraitResult<substrait::Type> convertTypeToSubstrait(const DataTypePtr & type, SubstraitPlanExtensions & extensions);
+SubstraitResult<SubstraitType> convertTypeToSubstrait(const DataTypePtr & type);
 
-/// The unsigned extension type named `name` ("u8".."u64"), registered in `extensions`.
-substrait::Type substraitUnsignedType(std::string_view name, bool nullable, SubstraitPlanExtensions & extensions);
+/// The argument types in the declaration of a Substrait function. Nothing stands for `any`.
+using SubstraitDeclaredArguments = VectorWithMemoryTracking<std::optional<SubstraitType::Kind>>;
 
-/// Short name of a type produced by convertTypeToSubstrait, for example "i64".
-String substraitTypeShortName(const substrait::Type & type, const SubstraitPlanExtensions & extensions);
+/// Whether a function that declares `declared` for an argument takes a value of type `actual` there.
+inline bool substraitArgumentFits(const std::optional<SubstraitType::Kind> & declared, const SubstraitType & actual)
+{
+    return !declared || *declared == actual.getKind();
+}
 
-/// A simple type built from its short name (taxonomy of types is explained at the top of matching .cpp).
-substrait::Type makeSimpleSubstraitType(std::string_view short_name, bool nullable);
+/// The name that identifies one implementation of a function, for example `add:i64_i64`.
+String substraitFunctionSignature(std::string_view name, const SubstraitDeclaredArguments & arguments);
 
-/// Rank of a signed integer short name ("i8" = 1 .. "i64" = 4), else 0.
-int substraitSignedIntRank(std::string_view short_name);
+struct SubstraitColumn
+{
+    String name;
+    SubstraitType type;
+};
 
-bool isSubstraitFloatShort(std::string_view short_name);
+/// The columns a converted subtree produces, in order. The Substrait-side mirror of the step's output header.
+/// Parents use it to resolve names into positions. ClickHouse references columns by name, Substrait by position.
+/// A type here is what the conversion emitted, which is not always derivable from the ClickHouse type.
+class SubstraitSchema
+{
+public:
+    /// On duplicate names, gives the first position.
+    [[nodiscard]] std::optional<size_t> positionByName(const String & name) const
+    {
+        if (const auto it = positions.find(name); it != positions.end())
+            return it->second;
+        return {};
+    }
 
-/// "u64" -> "u!u64".
-String substraitUserDefinedShortName(std::string_view type_name);
+    [[nodiscard]] size_t size() const { return columns.size(); }
+    [[nodiscard]] const SubstraitColumn & operator[](size_t position) const { return columns[position]; }
+    [[nodiscard]] auto begin() const { return columns.begin(); }
+    [[nodiscard]] auto end() const { return columns.end(); }
 
-/// "u!u64" -> "u64", or empty.
-std::string_view tryParseUserDefinedShortName(std::string_view short_name);
+    void append(String name, SubstraitType type)
+    {
+        positions.try_emplace(name, columns.size());
+        columns.push_back({std::move(name), std::move(type)});
+    }
 
-bool substraitTypesIdentical(const substrait::Type & lhs, const substrait::Type & rhs);
-bool substraitTypesIdenticalIgnoringNullability(substrait::Type lhs, substrait::Type rhs);
+    void appendAll(const SubstraitSchema & other)
+    {
+        for (const auto & column : other)
+            append(column.name, column.type);
+    }
 
-substrait::Type_Nullability substraitNullabilityOf(bool nullable);
-bool isSubstraitTypeNullable(const substrait::Type & type);
-void setSubstraitTypeNullability(substrait::Type & type, bool nullable);
+private:
+    VectorWithMemoryTracking<SubstraitColumn> columns;
+    UnorderedMapWithMemoryTracking<String, size_t> positions;
+};
 
 }
 

@@ -27,7 +27,6 @@
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
 #include <Processors/QueryPlan/SortingStep.h>
 #include <Processors/QueryPlan/Substrait/SubstraitExpressions.h>
-#include <Processors/QueryPlan/Substrait/SubstraitTypes.h>
 #include <Processors/QueryPlan/UnionStep.h>
 #include <fmt/format.h>
 #include <fmt/ranges.h>
@@ -54,12 +53,14 @@ extern const int NOT_IMPLEMENTED;
 namespace
 {
 
-SubstraitResult<SubstraitSchema> convertHeaderToSchema(const Block & header, SubstraitPlanExtensions & extensions)
+using Kind = SubstraitType::Kind;
+
+SubstraitResult<SubstraitSchema> convertHeaderToSchema(const Block & header)
 {
     SubstraitSchema schema;
     for (const auto & column : header)
     {
-        auto type = convertTypeToSubstrait(column.type, extensions);
+        auto type = convertTypeToSubstrait(column.type);
         if (!type)
             return blocked(fmt::format("column {}: {}", column.name, type.error().text));
         schema.append(column.name, std::move(*type));
@@ -92,7 +93,7 @@ struct ResolvedAggregate
 {
     std::string_view urn;
     String signature;
-    substrait::Type output_type;
+    SubstraitType output_type;
     substrait::AggregateFunction::AggregationInvocation invocation = substrait::AggregateFunction::AGGREGATION_INVOCATION_ALL;
     FunctionOptions options;
 };
@@ -102,14 +103,14 @@ struct ResolvedAggregate
 struct AggregateEmission
 {
     std::string_view name;
-    std::string_view return_type; /// Short name.
+    Kind return_type;
     bool return_nullable;
 };
 
 /// One argument list the aggregate accepts and what to emit for a call with it.
 struct AggregateOverload
 {
-    VectorWithMemoryTracking<std::string_view> arg_types;
+    SubstraitDeclaredArguments arg_types;
     std::string_view urn;
 
     /// Over empty input ClickHouse returns a default (sum of nothing is 0) where most Substrait functions return NULL.
@@ -133,10 +134,13 @@ UnorderedMapWithMemoryTracking<std::string_view, MappedAggregate> buildAggregate
     const FunctionOptions overflow_silent = {{"overflow", "SILENT"}};
     UnorderedMapWithMemoryTracking<std::string_view, MappedAggregate> table;
 
+    /// An argument of any type.
+    const auto any = std::nullopt;
+
     /// count of nothing is zero on both sides, so keyless count is the same function.
     /// count takes one argument of any type or none. With none its compound signature is "count:".
-    const AggregateEmission count_emission{.name = "count", .return_type = "i64", .return_nullable = false};
-    const auto count_overload = [&](VectorWithMemoryTracking<std::string_view> arg_types)
+    const AggregateEmission count_emission{.name = "count", .return_type = Kind::I64, .return_nullable = false};
+    const auto count_overload = [&](SubstraitDeclaredArguments arg_types)
     {
         return AggregateOverload{
             .arg_types = std::move(arg_types),
@@ -146,31 +150,31 @@ UnorderedMapWithMemoryTracking<std::string_view, MappedAggregate> buildAggregate
             .options = overflow_silent};
     };
     table["count"] = {
-        .invocation = substrait::AggregateFunction::AGGREGATION_INVOCATION_ALL, .overloads = {count_overload({"any"}), count_overload({})}};
+        .invocation = substrait::AggregateFunction::AGGREGATION_INVOCATION_ALL, .overloads = {count_overload({any}), count_overload({})}};
     table["uniqExact"]
-        = {.invocation = substrait::AggregateFunction::AGGREGATION_INVOCATION_DISTINCT, .overloads = {count_overload({"any"})}};
+        = {.invocation = substrait::AggregateFunction::AGGREGATION_INVOCATION_DISTINCT, .overloads = {count_overload({any})}};
 
     MappedAggregate sum{.invocation = substrait::AggregateFunction::AGGREGATION_INVOCATION_ALL, .overloads = {}};
-    for (std::string_view t : {"i8", "i16", "i32", "i64"})
+    for (const auto t : {Kind::I8, Kind::I16, Kind::I32, Kind::I64})
         sum.overloads.push_back(
             {.arg_types = {t},
              .urn = SubstraitExtensionURN::arithmetic,
-             .keyed = {.name = "sum", .return_type = "i64", .return_nullable = true},
-             .keyless = AggregateEmission{.name = "sum0", .return_type = "i64", .return_nullable = false},
+             .keyed = {.name = "sum", .return_type = Kind::I64, .return_nullable = true},
+             .keyless = AggregateEmission{.name = "sum0", .return_type = Kind::I64, .return_nullable = false},
              .options = overflow_silent});
-    for (std::string_view t : {"fp32", "fp64"})
+    for (const auto t : {Kind::Fp32, Kind::Fp64})
         sum.overloads.push_back(
             {.arg_types = {t},
              .urn = SubstraitExtensionURN::arithmetic,
-             .keyed = {.name = "sum", .return_type = "fp64", .return_nullable = true},
-             .keyless = AggregateEmission{.name = "sum0", .return_type = "fp64", .return_nullable = false},
+             .keyed = {.name = "sum", .return_type = Kind::Fp64, .return_nullable = true},
+             .keyless = AggregateEmission{.name = "sum0", .return_type = Kind::Fp64, .return_nullable = false},
              .options = overflow_silent});
     /// The unsigned extension declares no sum0.
-    for (std::string_view t : {"u!u8", "u!u16", "u!u32", "u!u64"})
+    for (const auto t : {Kind::U8, Kind::U16, Kind::U32, Kind::U64})
         sum.overloads.push_back(
             {.arg_types = {t},
              .urn = SubstraitExtensionURN::unsigned_integers,
-             .keyed = {.name = "sum", .return_type = "u!u64", .return_nullable = true},
+             .keyed = {.name = "sum", .return_type = Kind::U64, .return_nullable = true},
              .keyless = std::nullopt,
              .options = overflow_silent});
     table["sum"] = std::move(sum);
@@ -178,14 +182,14 @@ UnorderedMapWithMemoryTracking<std::string_view, MappedAggregate> buildAggregate
     for (std::string_view name : {"min", "max"})
     {
         MappedAggregate entry{.invocation = substrait::AggregateFunction::AGGREGATION_INVOCATION_ALL, .overloads = {}};
-        for (std::string_view t : {"i8", "i16", "i32", "i64", "fp32", "fp64"})
+        for (const auto t : {Kind::I8, Kind::I16, Kind::I32, Kind::I64, Kind::Fp32, Kind::Fp64})
             entry.overloads.push_back(
                 {.arg_types = {t},
                  .urn = SubstraitExtensionURN::arithmetic,
                  .keyed = {.name = name, .return_type = t, .return_nullable = true},
                  .keyless = std::nullopt,
                  .options = {}});
-        for (std::string_view t : {"u!u8", "u!u16", "u!u32", "u!u64"})
+        for (const auto t : {Kind::U8, Kind::U16, Kind::U32, Kind::U64})
             entry.overloads.push_back(
                 {.arg_types = {t},
                  .urn = SubstraitExtensionURN::unsigned_integers,
@@ -198,9 +202,9 @@ UnorderedMapWithMemoryTracking<std::string_view, MappedAggregate> buildAggregate
     table["avg"]
         = {.invocation = substrait::AggregateFunction::AGGREGATION_INVOCATION_ALL,
            .overloads
-           = {{.arg_types = {"fp64"},
+           = {{.arg_types = {Kind::Fp64},
                .urn = SubstraitExtensionURN::arithmetic,
-               .keyed = {.name = "avg", .return_type = "fp64", .return_nullable = true},
+               .keyed = {.name = "avg", .return_type = Kind::Fp64, .return_nullable = true},
                .keyless = std::nullopt,
                .options = overflow_silent}}};
 
@@ -213,18 +217,8 @@ const UnorderedMapWithMemoryTracking<std::string_view, MappedAggregate> & aggreg
     return table;
 }
 
-substrait::Type makeAggregateOutputType(std::string_view output_short, bool nullable, SubstraitPlanExtensions & extensions)
-{
-    if (const auto type_name = tryParseUserDefinedShortName(output_short); !type_name.empty())
-        return substraitUnsignedType(type_name, nullable, extensions);
-    return makeSimpleSubstraitType(output_short, nullable);
-}
-
 SubstraitResult<ResolvedAggregate> mapAggregateFunction(
-    const AggregateDescription & description,
-    const VectorWithMemoryTracking<substrait::Type> & argument_types,
-    bool has_grouping_keys,
-    SubstraitPlanExtensions & extensions)
+    const AggregateDescription & description, const VectorWithMemoryTracking<SubstraitType> & argument_types, bool has_grouping_keys)
 {
     const String & name = description.function->getName();
 
@@ -237,15 +231,14 @@ SubstraitResult<ResolvedAggregate> mapAggregateFunction(
         return blocked(fmt::format("aggregate function {} is not mapped to Substrait", name));
     const MappedAggregate & mapping = it->second;
 
-    VectorWithMemoryTracking<String> arg_shorts;
-    for (const auto & type : argument_types)
-        arg_shorts.push_back(substraitTypeShortName(type, extensions));
-
-    const auto accepts = [](std::string_view declared, std::string_view actual) { return declared == "any" || declared == actual; };
-    const auto matches = [&](const AggregateOverload & overload) { return std::ranges::equal(overload.arg_types, arg_shorts, accepts); };
+    const auto matches
+        = [&](const AggregateOverload & overload) { return std::ranges::equal(overload.arg_types, argument_types, substraitArgumentFits); };
     const auto overload_it = std::ranges::find_if(mapping.overloads, matches);
     if (overload_it == mapping.overloads.end())
-        return blocked(fmt::format("aggregate function {} has no Substrait overload for {}", name, fmt::join(arg_shorts, ", ")));
+    {
+        const auto arg_names = argument_types | std::views::transform([](const auto & type) { return type.signatureName(); });
+        return blocked(fmt::format("aggregate function {} has no Substrait overload for {}", name, fmt::join(arg_names, ", ")));
+    }
     const AggregateOverload & overload = *overload_it;
 
     /// A ClickHouse aggregate returns NULL over empty input when its result type is Nullable.
@@ -260,8 +253,8 @@ SubstraitResult<ResolvedAggregate> mapAggregateFunction(
 
     return ResolvedAggregate{
         .urn = overload.urn,
-        .signature = fmt::format("{}:{}", emission.name, fmt::join(overload.arg_types, "_")),
-        .output_type = makeAggregateOutputType(emission.return_type, emission.return_nullable, extensions),
+        .signature = substraitFunctionSignature(emission.name, overload.arg_types),
+        .output_type = SubstraitType(emission.return_type, emission.return_nullable),
         .invocation = mapping.invocation,
         .options = overload.options,
     };
@@ -308,7 +301,7 @@ void checkSchemaMirrorsHeader(const SubstraitSchema & schema, const IQueryPlanSt
             header.dumpNames());
 
     for (size_t i = 0; i < schema.size(); ++i)
-        if (isNullableOrLowCardinalityNullable(header.getByPosition(i).type) && !isSubstraitTypeNullable(schema[i].type))
+        if (isNullableOrLowCardinalityNullable(header.getByPosition(i).type) && !schema[i].type.isNullable())
             throw Exception(
                 ErrorCodes::LOGICAL_ERROR,
                 "Step {} converted to Substrait with a required column {}, but it is Nullable in ClickHouse",
@@ -509,7 +502,7 @@ SubstraitResult<ConvertedRelation> SubstraitPlanSerializer::convertReadFromMerge
         if (!table_columns.hasPhysical(column.name))
             return blocked(fmt::format("column {} is not a physical column of the table", column.name));
 
-    auto schema = convertHeaderToSchema(header, extensions);
+    auto schema = convertHeaderToSchema(header);
     if (!schema)
         return std::unexpected(std::move(schema.error()));
     out.schema = std::move(*schema);
@@ -519,11 +512,11 @@ SubstraitResult<ConvertedRelation> SubstraitPlanSerializer::convertReadFromMerge
 
     auto * base_schema = read_rel->mutable_base_schema();
     auto * struct_type = base_schema->mutable_struct_();
-    struct_type->set_nullability(substraitNullabilityOf(false));
+    struct_type->set_nullability(substrait::Type_Nullability_NULLABILITY_REQUIRED);
     for (const auto & column : out.schema)
     {
         base_schema->add_names(column.name);
-        *struct_type->add_types() = column.type;
+        *struct_type->add_types() = column.type.toProto(extensions);
     }
 
     const auto storage_id = read.getStorageID();
@@ -597,7 +590,7 @@ SubstraitResult<ConvertedRelation> SubstraitPlanSerializer::convertAggregation(c
     for (const auto & description : params.aggregates)
     {
         VectorWithMemoryTracking<size_t> argument_positions;
-        VectorWithMemoryTracking<substrait::Type> argument_types;
+        VectorWithMemoryTracking<SubstraitType> argument_types;
         for (const auto & argument : description.argument_names)
         {
             const auto position = child.schema.positionByName(argument);
@@ -607,7 +600,7 @@ SubstraitResult<ConvertedRelation> SubstraitPlanSerializer::convertAggregation(c
             argument_types.push_back(child.schema[*position].type);
         }
 
-        auto mapping = mapAggregateFunction(description, argument_types, !params.keys.empty(), extensions);
+        auto mapping = mapAggregateFunction(description, argument_types, !params.keys.empty());
         if (!mapping)
         {
             mapping.error().expression = description.column_name;
@@ -621,7 +614,7 @@ SubstraitResult<ConvertedRelation> SubstraitPlanSerializer::convertAggregation(c
         addFunctionOptions(mapping->options, *measure);
         measure->set_phase(substrait::AGGREGATION_PHASE_INITIAL_TO_RESULT);
         measure->set_invocation(mapping->invocation);
-        *measure->mutable_output_type() = mapping->output_type;
+        *measure->mutable_output_type() = mapping->output_type.toProto(extensions);
         out.schema.append(description.column_name, std::move(mapping->output_type));
     }
 
@@ -662,7 +655,7 @@ SubstraitResult<ConvertedRelation> SubstraitPlanSerializer::convertSorting(const
 
         /// Substrait leaves NaN placement to the consumer. A leading `is_nan` key puts it between the values and NULL, as in ClickHouse.
         const auto & key_type = child.schema[*position].type;
-        if (isSubstraitFloatShort(substraitTypeShortName(key_type, extensions)))
+        if (key_type.isFloat())
         {
             auto * nan_field = sort->add_sorts();
             *nan_field->mutable_expr() = makeIsNan(*position, key_type, extensions);
@@ -724,7 +717,7 @@ SubstraitResult<ConvertedRelation> SubstraitPlanSerializer::convertUnion(VectorW
         if (schema.size() != first_schema.size())
             return blocked("UNION inputs have different widths");
         for (size_t j = 0; j < schema.size(); ++j)
-            if (!substraitTypesIdentical(schema[j].type, first_schema[j].type))
+            if (schema[j].type != first_schema[j].type)
                 return blocked(fmt::format("UNION input types differ in column {}", first_schema[j].name));
     }
 

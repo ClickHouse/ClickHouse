@@ -12,7 +12,6 @@
 #include <DataTypes/IDataType.h>
 #include <Functions/IFunction.h>
 #include <IO/WriteHelpers.h>
-#include <Processors/QueryPlan/Substrait/SubstraitTypes.h>
 #include <base/defines.h>
 #include <base/unaligned.h>
 #include <fmt/format.h>
@@ -43,14 +42,31 @@ substrait::Expression makeColumnReference(size_t position)
 namespace
 {
 
+using Kind = SubstraitType::Kind;
+
 bool isConstantNode(const ActionsDAG::Node & node) { return node.column && isColumnConst(*node.column) && node.is_deterministic_constant; }
 
-bool isWideningCast(std::string_view from_short, std::string_view to_short)
+/// Rank of a signed integer kind (`i8` = 1 .. `i64` = 4), else 0.
+int signedIntRank(Kind kind)
 {
-    const auto from_rank = substraitSignedIntRank(from_short);
-    const auto to_rank = substraitSignedIntRank(to_short);
+    switch (kind)
+    {
+        case Kind::I8: return 1;
+        case Kind::I16: return 2;
+        case Kind::I32: return 3;
+        case Kind::I64: return 4;
+        default: return 0;
+    }
+}
+
+bool isUnsignedKind(Kind kind) { return kind == Kind::U8 || kind == Kind::U16 || kind == Kind::U32 || kind == Kind::U64; }
+
+bool isWideningCast(Kind from, Kind to)
+{
+    const auto from_rank = signedIntRank(from);
+    const auto to_rank = signedIntRank(to);
     const bool int_widening = from_rank != 0 && to_rank != 0 && from_rank < to_rank;
-    const bool fp_widening = from_short == "fp32" && to_short == "fp64";
+    const bool fp_widening = from == Kind::Fp32 && to == Kind::Fp64;
     return int_widening || fp_widening;
 }
 
@@ -62,11 +78,11 @@ enum class Coercion : uint8_t
     ToCommonType, /// All arguments are brought to one common type (comparisons).
 };
 
-/// One overload of a Substrait function ("add:i64_i64" takes {"i64", "i64"} and returns "i64").
+/// One overload of a Substrait function (`add:i64_i64` takes two `i64` and returns `i64`).
 struct FunctionOverload
 {
-    VectorWithMemoryTracking<std::string_view> arg_types;
-    std::string_view return_type;
+    SubstraitDeclaredArguments arg_types;
+    Kind return_type;
     std::string_view urn; /// Extension that declares this function.
     FunctionOptions options = {};
 };
@@ -92,11 +108,11 @@ VectorWithMemoryTracking<FunctionOverload> sameTypeArithmeticOverloads()
 {
     using namespace SubstraitExtensionURN;
     VectorWithMemoryTracking<FunctionOverload> overloads;
-    for (std::string_view t : {"i8", "i16", "i32", "i64"})
+    for (const auto t : {Kind::I8, Kind::I16, Kind::I32, Kind::I64})
         overloads.push_back({{t, t}, t, arithmetic, intArithOptions()});
-    for (std::string_view t : {"fp32", "fp64"})
+    for (const auto t : {Kind::Fp32, Kind::Fp64})
         overloads.push_back({{t, t}, t, arithmetic, fpArithOptions()});
-    for (std::string_view t : {"u!u8", "u!u16", "u!u32", "u!u64"})
+    for (const auto t : {Kind::U8, Kind::U16, Kind::U32, Kind::U64})
         overloads.push_back({{t, t}, t, unsigned_integers, intArithOptions()});
     return overloads;
 }
@@ -107,6 +123,9 @@ UnorderedMapWithMemoryTracking<std::string_view, MappedFunction> buildFunctionTa
     using namespace SubstraitExtensionURN;
 
     UnorderedMapWithMemoryTracking<std::string_view, MappedFunction> table;
+
+    /// An argument of any type.
+    const auto any = std::nullopt;
 
     const auto add_function = [&](std::string_view ch_name,
                                   std::string_view substrait_name,
@@ -127,75 +146,85 @@ UnorderedMapWithMemoryTracking<std::string_view, MappedFunction> buildFunctionTa
     add_function(
         "divide",
         "divide",
-        {{{"fp32", "fp32"}, "fp32", arithmetic, fp_divide_options}, {{"fp64", "fp64"}, "fp64", arithmetic, fp_divide_options}},
+        {{{Kind::Fp32, Kind::Fp32}, Kind::Fp32, arithmetic, fp_divide_options},
+         {{Kind::Fp64, Kind::Fp64}, Kind::Fp64, arithmetic, fp_divide_options}},
         Coercion::ToResultType);
 
     const FunctionOptions modulus_options = {{"division_type", "TRUNCATE"}, {"overflow", "SILENT"}, {"on_domain_error", "ERROR"}};
     VectorWithMemoryTracking<FunctionOverload> modulus_overloads;
-    for (std::string_view ty : {"i8", "i16", "i32", "i64"})
+    for (const auto ty : {Kind::I8, Kind::I16, Kind::I32, Kind::I64})
         modulus_overloads.push_back({{ty, ty}, ty, arithmetic, modulus_options});
 
     add_function("modulo", "modulus", std::move(modulus_overloads), Coercion::ToResultType).safe_constant_divisor_only = true;
 
     VectorWithMemoryTracking<FunctionOverload> negate_overloads;
-    for (std::string_view ty : {"i8", "i16", "i32", "i64"})
+    for (const auto ty : {Kind::I8, Kind::I16, Kind::I32, Kind::I64})
         negate_overloads.push_back({{ty}, ty, arithmetic, intArithOptions()});
-    for (std::string_view ty : {"fp32", "fp64"})
+    for (const auto ty : {Kind::Fp32, Kind::Fp64})
         negate_overloads.push_back({{ty}, ty, arithmetic});
     add_function("negate", "negate", std::move(negate_overloads));
 
     /// abs maps only for floats. ClickHouse types abs(IntN) as UIntN, which doesn't match the same-type Substrait overloads.
-    add_function("abs", "abs", {{{"fp32"}, "fp32", arithmetic}, {{"fp64"}, "fp64", arithmetic}});
+    add_function("abs", "abs", {{{Kind::Fp32}, Kind::Fp32, arithmetic}, {{Kind::Fp64}, Kind::Fp64, arithmetic}});
 
     /// Substrait declares comparisons as `any1, any1`, any type but the same one for both arguments. The coercion makes them the same.
-    const VectorWithMemoryTracking<FunctionOverload> compare_overload = {{{"any", "any"}, "bool", comparison}};
+    const VectorWithMemoryTracking<FunctionOverload> compare_overload = {{{any, any}, Kind::Bool, comparison}};
     add_function("equals", "equal", compare_overload, Coercion::ToCommonType);
     add_function("notEquals", "not_equal", compare_overload, Coercion::ToCommonType);
     add_function("less", "lt", compare_overload, Coercion::ToCommonType);
     add_function("greater", "gt", compare_overload, Coercion::ToCommonType);
     add_function("lessOrEquals", "lte", compare_overload, Coercion::ToCommonType);
     add_function("greaterOrEquals", "gte", compare_overload, Coercion::ToCommonType);
-    add_function("isNull", "is_null", {{{"any"}, "bool", comparison}}).never_null = true;
-    add_function("isNotNull", "is_not_null", {{{"any"}, "bool", comparison}}).never_null = true;
+    add_function("isNull", "is_null", {{{any}, Kind::Bool, comparison}}).never_null = true;
+    add_function("isNotNull", "is_not_null", {{{any}, Kind::Bool, comparison}}).never_null = true;
 
-    const VectorWithMemoryTracking<FunctionOverload> boolean_overload = {{{"bool"}, "bool", boolean}};
+    const VectorWithMemoryTracking<FunctionOverload> boolean_overload = {{{Kind::Bool}, Kind::Bool, boolean}};
     add_function("and", "and", boolean_overload, Coercion::None, /*variadic=*/true);
     add_function("or", "or", boolean_overload, Coercion::None, /*variadic=*/true);
     add_function("not", "not", boolean_overload);
-    add_function("xor", "xor", {{{"bool", "bool"}, "bool", boolean}});
+    add_function("xor", "xor", {{{Kind::Bool, Kind::Bool}, Kind::Bool, boolean}});
 
     const VectorWithMemoryTracking<FunctionOverload> like_sensitive
-        = {{{"str", "str"}, "bool", string, {{"case_sensitivity", "CASE_SENSITIVE"}}}};
+        = {{{Kind::String, Kind::String}, Kind::Bool, string, {{"case_sensitivity", "CASE_SENSITIVE"}}}};
     const VectorWithMemoryTracking<FunctionOverload> like_insensitive
-        = {{{"str", "str"}, "bool", string, {{"case_sensitivity", "CASE_INSENSITIVE"}}}};
+        = {{{Kind::String, Kind::String}, Kind::Bool, string, {{"case_sensitivity", "CASE_INSENSITIVE"}}}};
     add_function("like", "like", like_sensitive);
     add_function("ilike", "like", like_insensitive);
     add_function("notLike", "like", like_sensitive).negate_result = true;
     add_function("notILike", "like", like_insensitive).negate_result = true;
 
-    add_function("concat", "concat", {{{"str"}, "str", string, {{"null_handling", "ACCEPT_NULLS"}}}}, Coercion::None, /*variadic=*/true);
+    add_function(
+        "concat",
+        "concat",
+        {{{Kind::String}, Kind::String, string, {{"null_handling", "ACCEPT_NULLS"}}}},
+        Coercion::None,
+        /*variadic=*/true);
 
-    add_function("lower", "lower", {{{"str"}, "str", string, {{"char_set", "ASCII_ONLY"}}}});
-    add_function("upper", "upper", {{{"str"}, "str", string, {{"char_set", "ASCII_ONLY"}}}});
-    add_function("lowerUTF8", "lower", {{{"str"}, "str", string, {{"char_set", "UTF8"}}}});
-    add_function("upperUTF8", "upper", {{{"str"}, "str", string, {{"char_set", "UTF8"}}}});
+    add_function("lower", "lower", {{{Kind::String}, Kind::String, string, {{"char_set", "ASCII_ONLY"}}}});
+    add_function("upper", "upper", {{{Kind::String}, Kind::String, string, {{"char_set", "ASCII_ONLY"}}}});
+    add_function("lowerUTF8", "lower", {{{Kind::String}, Kind::String, string, {{"char_set", "UTF8"}}}});
+    add_function("upperUTF8", "upper", {{{Kind::String}, Kind::String, string, {{"char_set", "UTF8"}}}});
 
-    add_function("length", "octet_length", {{{"str"}, "i64", string}});
-    add_function("lengthUTF8", "char_length", {{{"str"}, "i64", string}});
-    add_function("startsWith", "starts_with", {{{"str", "str"}, "bool", string, {{"case_sensitivity", "CASE_SENSITIVE"}}}});
-    add_function("endsWith", "ends_with", {{{"str", "str"}, "bool", string, {{"case_sensitivity", "CASE_SENSITIVE"}}}});
+    add_function("length", "octet_length", {{{Kind::String}, Kind::I64, string}});
+    add_function("lengthUTF8", "char_length", {{{Kind::String}, Kind::I64, string}});
+    add_function(
+        "startsWith", "starts_with", {{{Kind::String, Kind::String}, Kind::Bool, string, {{"case_sensitivity", "CASE_SENSITIVE"}}}});
+    add_function("endsWith", "ends_with", {{{Kind::String, Kind::String}, Kind::Bool, string, {{"case_sensitivity", "CASE_SENSITIVE"}}}});
 
-    add_function("floor", "floor", {{{"fp32"}, "fp32", rounding}, {{"fp64"}, "fp64", rounding}});
-    add_function("ceil", "ceil", {{{"fp32"}, "fp32", rounding}, {{"fp64"}, "fp64", rounding}});
+    add_function("floor", "floor", {{{Kind::Fp32}, Kind::Fp32, rounding}, {{Kind::Fp64}, Kind::Fp64, rounding}});
+    add_function("ceil", "ceil", {{{Kind::Fp32}, Kind::Fp32, rounding}, {{Kind::Fp64}, Kind::Fp64, rounding}});
 
-    add_function("sqrt", "sqrt", {{{"fp64"}, "fp64", arithmetic, {{"rounding", "TIE_TO_EVEN"}, {"on_domain_error", "NAN"}}}});
-    add_function("exp", "exp", {{{"fp64"}, "fp64", arithmetic, fpArithOptions()}});
+    add_function("sqrt", "sqrt", {{{Kind::Fp64}, Kind::Fp64, arithmetic, {{"rounding", "TIE_TO_EVEN"}, {"on_domain_error", "NAN"}}}});
+    add_function("exp", "exp", {{{Kind::Fp64}, Kind::Fp64, arithmetic, fpArithOptions()}});
     const FunctionOptions log_options = {{"rounding", "TIE_TO_EVEN"}, {"on_domain_error", "NAN"}, {"on_log_zero", "MINUS_INFINITY"}};
-    add_function("log", "ln", {{{"fp64"}, "fp64", logarithmic, log_options}});
-    add_function("log2", "log2", {{{"fp64"}, "fp64", logarithmic, log_options}});
-    add_function("log10", "log10", {{{"fp64"}, "fp64", logarithmic, log_options}});
+    add_function("log", "ln", {{{Kind::Fp64}, Kind::Fp64, logarithmic, log_options}});
+    add_function("log2", "log2", {{{Kind::Fp64}, Kind::Fp64, logarithmic, log_options}});
+    add_function("log10", "log10", {{{Kind::Fp64}, Kind::Fp64, logarithmic, log_options}});
     for (std::string_view trig : {"sin", "cos", "tan"})
-        add_function(trig, trig, {{{"fp32"}, "fp32", arithmetic, fpArithOptions()}, {{"fp64"}, "fp64", arithmetic, fpArithOptions()}});
+        add_function(
+            trig,
+            trig,
+            {{{Kind::Fp32}, Kind::Fp32, arithmetic, fpArithOptions()}, {{Kind::Fp64}, Kind::Fp64, arithmetic, fpArithOptions()}});
 
     /// Overload matching reads only `arg_types.front`, so a variadic overload declares its one repeated argument type once.
     for ([[maybe_unused]] const auto & [ch_name, mapped] : table)
@@ -227,84 +256,74 @@ bool fitsExactly(Int128 value)
     return accurate::convertNumeric<Int128, To>(value, result);
 }
 
-bool integerFits(Int128 value, std::string_view short_name)
+bool integerFits(Int128 value, Kind kind)
 {
-    if (short_name == "i8")
-        return fitsExactly<Int8>(value);
-    if (short_name == "i16")
-        return fitsExactly<Int16>(value);
-    if (short_name == "i32")
-        return fitsExactly<Int32>(value);
-    if (short_name == "i64")
-        return fitsExactly<Int64>(value);
-    if (short_name == "u!u8")
-        return fitsExactly<UInt8>(value);
-    if (short_name == "u!u16")
-        return fitsExactly<UInt16>(value);
-    if (short_name == "u!u32")
-        return fitsExactly<UInt32>(value);
-    if (short_name == "u!u64")
-        return fitsExactly<UInt64>(value);
-    if (short_name == "fp32")
-        return fitsExactly<Float32>(value);
-    if (short_name == "fp64")
-        return fitsExactly<Float64>(value);
-    return false;
+    switch (kind)
+    {
+        case Kind::I8: return fitsExactly<Int8>(value);
+        case Kind::I16: return fitsExactly<Int16>(value);
+        case Kind::I32: return fitsExactly<Int32>(value);
+        case Kind::I64: return fitsExactly<Int64>(value);
+        case Kind::U8: return fitsExactly<UInt8>(value);
+        case Kind::U16: return fitsExactly<UInt16>(value);
+        case Kind::U32: return fitsExactly<UInt32>(value);
+        case Kind::U64: return fitsExactly<UInt64>(value);
+        case Kind::Fp32: return fitsExactly<Float32>(value);
+        case Kind::Fp64: return fitsExactly<Float64>(value);
+        default: return false;
+    }
 }
 
 struct ConvertedLiteral
 {
     substrait::Expression_Literal literal;
-    substrait::Type type;
+    SubstraitType type;
 };
 
-ConvertedLiteral encodeIntegerLiteral(Int128 value, std::string_view short_name, bool nullable, SubstraitPlanExtensions & extensions)
+ConvertedLiteral encodeIntegerLiteral(Int128 value, Kind kind, bool nullable, SubstraitPlanExtensions & extensions)
 {
-    ConvertedLiteral out;
+    ConvertedLiteral out{.literal = {}, .type = SubstraitType(kind, nullable)};
 
     /// Unsigned integers are user-defined types whose declared structure is one string field holding the decimal value.
-    if (const auto type_name = tryParseUserDefinedShortName(short_name); !type_name.empty())
+    if (isUnsignedKind(kind))
     {
-        out.type = substraitUnsignedType(type_name, nullable, extensions);
         auto * user_defined = out.literal.mutable_user_defined();
-        user_defined->set_type_reference(out.type.user_defined().type_reference());
+        user_defined->set_type_reference(out.type.toProto(extensions).user_defined().type_reference());
         user_defined->mutable_struct_()->add_fields()->set_string(toString(static_cast<UInt64>(value)));
         return out;
     }
 
-    if (short_name == "i8")
+    if (kind == Kind::I8)
         out.literal.set_i8(static_cast<Int32>(value));
-    else if (short_name == "i16")
+    else if (kind == Kind::I16)
         out.literal.set_i16(static_cast<Int32>(value));
-    else if (short_name == "i32")
+    else if (kind == Kind::I32)
         out.literal.set_i32(static_cast<Int32>(value));
-    else if (short_name == "i64")
+    else if (kind == Kind::I64)
         out.literal.set_i64(static_cast<Int64>(value));
     else
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected integer short name {}", short_name);
-    out.type = makeSimpleSubstraitType(short_name, nullable);
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected integer type {}", SubstraitType::signatureName(kind));
     return out;
 }
 
-ConvertedLiteral encodeFloatLiteral(Float64 value, std::string_view short_name, bool nullable)
+ConvertedLiteral encodeFloatLiteral(Float64 value, Kind kind, bool nullable)
 {
-    ConvertedLiteral out;
-    if (short_name == "fp32")
+    ConvertedLiteral out{.literal = {}, .type = SubstraitType(kind, nullable)};
+    if (kind == Kind::Fp32)
         out.literal.set_fp32(static_cast<Float32>(value));
-    else if (short_name == "fp64")
+    else if (kind == Kind::Fp64)
         out.literal.set_fp64(value);
     else
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected float short name {}", short_name);
-    out.type = makeSimpleSubstraitType(short_name, nullable);
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected float type {}", SubstraitType::signatureName(kind));
     return out;
 }
 
 /// A cast of `input` to `type` that throws on failure, as ClickHouse casts do. The alternative returns null.
-substrait::Expression makeCast(substrait::Type type, substrait::Expression input)
+substrait::Expression makeCast(const SubstraitType & type, substrait::Expression input, SubstraitPlanExtensions & extensions)
 {
     substrait::Expression result;
     auto * cast = result.mutable_cast();
-    *cast->mutable_type() = std::move(type);
+    *cast->mutable_type() = type.toProto(extensions);
     *cast->mutable_input() = std::move(input);
     cast->set_failure_behavior(substrait::Expression_Cast_FailureBehavior_FAILURE_BEHAVIOR_THROW_EXCEPTION);
     return result;
@@ -314,7 +333,7 @@ substrait::Expression makeScalarCall(
     std::string_view urn,
     std::string_view signature,
     VectorWithMemoryTracking<substrait::Expression> arguments,
-    const substrait::Type & output_type,
+    const SubstraitType & output_type,
     SubstraitPlanExtensions & extensions,
     const FunctionOptions & options = {})
 {
@@ -324,74 +343,73 @@ substrait::Expression makeScalarCall(
     for (auto & argument : arguments)
         *function->add_arguments()->mutable_value() = std::move(argument);
     addFunctionOptions(options, *function);
-    *function->mutable_output_type() = output_type;
+    *function->mutable_output_type() = output_type.toProto(extensions);
     return result;
 }
 
-/// Converts a constant into a Substrait literal. A non-empty `desired_short_name` encodes the value in that type instead when it fits exactly.
+/// Converts a constant into a Substrait literal. A `desired_kind` encodes the value in that kind instead when it fits exactly.
 /// For ClickHouse widening. `a + 1` over Int32 computes in Int64, so `1` re-encodes as i64.
 SubstraitResult<ConvertedLiteral> convertFieldToLiteral(
-    const Field & field, const DataTypePtr & ch_type, std::string_view desired_short_name, SubstraitPlanExtensions & extensions)
+    const Field & field, const DataTypePtr & ch_type, std::optional<Kind> desired_kind, SubstraitPlanExtensions & extensions)
 {
-    ConvertedLiteral out;
-
-    auto natural_type = convertTypeToSubstrait(ch_type, extensions);
+    auto natural_type = convertTypeToSubstrait(ch_type);
     if (!natural_type)
         return std::unexpected(std::move(natural_type.error()));
-    out.type = std::move(*natural_type);
+    ConvertedLiteral out{.literal = {}, .type = std::move(*natural_type)};
 
     if (field.isNull())
     {
-        setSubstraitTypeNullability(out.type, true);
-        out.literal.mutable_null()->CopyFrom(out.type);
+        out.type.setNullable(true);
+        *out.literal.mutable_null() = out.type.toProto(extensions);
         return out;
     }
 
-    const bool nullable = isSubstraitTypeNullable(out.type);
-    /// For `1` in `a + 1` over Int32 the source is "u!u8" (ClickHouse types `1` as UInt8) and the target is "i64".
-    const String source_short = substraitTypeShortName(out.type, extensions);
-    String target_short{desired_short_name};
-    if (target_short.empty())
-        target_short = source_short;
+    const bool nullable = out.type.isNullable();
+    /// For `1` in `a + 1` over Int32 the source is `u!u8` (ClickHouse types `1` as UInt8) and the target is `i64`.
+    const Kind source = out.type.getKind();
+    const Kind target = desired_kind.value_or(source);
+    const auto target_name = SubstraitType::signatureName(target);
 
     const auto unsupported_target
-        = [&] { return blocked(fmt::format("constant of type {} cannot be encoded as {}", ch_type->getName(), target_short)); };
+        = [&] { return blocked(fmt::format("constant of type {} cannot be encoded as {}", ch_type->getName(), target_name)); };
 
-    switch (out.type.kind_case())
+    switch (source)
     {
-        case substrait::Type::kBool:
-            if (target_short != source_short)
+        case Kind::Bool:
+            if (target != source)
                 return unsupported_target();
             out.literal.set_boolean(field.safeGet<UInt64>() != 0);
             break;
-        case substrait::Type::kI8:
-        case substrait::Type::kI16:
-        case substrait::Type::kI32:
-        case substrait::Type::kI64:
-        case substrait::Type::kUserDefined: /// unsigned integers
-        {
+        case Kind::I8:
+        case Kind::I16:
+        case Kind::I32:
+        case Kind::I64:
+        case Kind::U8:
+        case Kind::U16:
+        case Kind::U32:
+        case Kind::U64: {
             const auto value = tryGetIntegerField(field);
             if (!value)
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "Constant of integer type {} holds a non-integer field", ch_type->getName());
-            if (!integerFits(*value, target_short))
-                return blocked(fmt::format("constant {} is not exactly representable as {}", toString(*value), target_short));
-            if (isSubstraitFloatShort(target_short))
+            if (!integerFits(*value, target))
+                return blocked(fmt::format("constant {} is not exactly representable as {}", toString(*value), target_name));
+            if (target == Kind::Fp32 || target == Kind::Fp64)
             {
-                out = encodeFloatLiteral(static_cast<Float64>(*value), target_short, nullable);
+                out = encodeFloatLiteral(static_cast<Float64>(*value), target, nullable);
                 break;
             }
-            out = encodeIntegerLiteral(*value, target_short, nullable, extensions);
+            out = encodeIntegerLiteral(*value, target, nullable, extensions);
             break;
         }
-        case substrait::Type::kFp32:
-        case substrait::Type::kFp64:
+        case Kind::Fp32:
+        case Kind::Fp64:
             /// A float keeps its type or widens to fp64.
-            if (target_short != source_short && target_short != "fp64")
+            if (target != source && target != Kind::Fp64)
                 return unsupported_target();
-            out = encodeFloatLiteral(field.safeGet<Float64>(), target_short, nullable);
+            out = encodeFloatLiteral(field.safeGet<Float64>(), target, nullable);
             break;
-        case substrait::Type::kString: {
-            if (target_short != source_short)
+        case Kind::String: {
+            if (target != source)
                 return unsupported_target();
             const auto & value = field.safeGet<String>();
             /// Protobuf string fields require valid UTF-8.
@@ -400,8 +418,8 @@ SubstraitResult<ConvertedLiteral> convertFieldToLiteral(
             out.literal.set_string(value);
             break;
         }
-        case substrait::Type::kDate: {
-            if (target_short != source_short)
+        case Kind::Date: {
+            if (target != source)
                 return unsupported_target();
             const auto days = tryGetIntegerField(field);
             if (!days)
@@ -409,8 +427,8 @@ SubstraitResult<ConvertedLiteral> convertFieldToLiteral(
             out.literal.set_date(static_cast<Int32>(*days));
             break;
         }
-        case substrait::Type::kDecimal: {
-            if (target_short != source_short)
+        case Kind::Decimal: {
+            if (target != source)
                 return unsupported_target();
             Int128 unscaled;
             switch (field.getType())
@@ -426,11 +444,13 @@ SubstraitResult<ConvertedLiteral> convertFieldToLiteral(
             String bytes(sizeof(Int128), '\0');
             unalignedStoreLittleEndian<Int128>(bytes.data(), unscaled);
             decimal->set_value(std::move(bytes));
-            decimal->set_precision(out.type.decimal().precision());
-            decimal->set_scale(out.type.decimal().scale());
+            decimal->set_precision(out.type.getDecimalPrecision());
+            decimal->set_scale(out.type.getDecimalScale());
             break;
         }
-        default: return blocked(fmt::format("constant of type {} is not representable as a Substrait literal", ch_type->getName()));
+        case Kind::UUID:
+        case Kind::FixedBinary:
+        case Kind::List: return blocked(fmt::format("constant of type {} is not representable as a Substrait literal", ch_type->getName()));
     }
 
     if (nullable && !out.literal.has_null())
@@ -508,25 +528,23 @@ SubstraitExpressionConverter::convertProjection(const ActionsDAG & dag, const Bl
     auto * emit = project->mutable_common()->mutable_emit();
     for (size_t i = 0; i < sources.size(); ++i)
     {
-        substrait::Expression expression;
-        substrait::Type type;
+        const auto & name = output_header.getByPosition(i).name;
         if (sources[i].node)
         {
             auto converted = convert(*sources[i].node);
             if (!converted)
                 return std::unexpected(std::move(converted.error()));
-            expression = std::move(converted->expression);
-            type = std::move(converted->type);
+            *project->add_expressions() = std::move(converted->expression);
+            out.schema.append(name, std::move(converted->type));
         }
         else
         {
-            expression = makeColumnReference(sources[i].passthrough_position);
-            type = input_schema[sources[i].passthrough_position].type;
+            const auto position = sources[i].passthrough_position;
+            *project->add_expressions() = makeColumnReference(position);
+            out.schema.append(name, input_schema[position].type);
         }
-        *project->add_expressions() = std::move(expression);
 
         emit->add_output_mapping(static_cast<Int32>(input_schema.size() + i));
-        out.schema.append(output_header.getByPosition(i).name, std::move(type));
     }
 
     *project->mutable_input() = std::move(child);
@@ -547,21 +565,21 @@ SubstraitExpressionConverter::convertConjunction(const VectorWithMemoryTracking<
         auto converted = convert(*node);
         if (!converted)
             return std::unexpected(std::move(converted.error()));
-        if (converted->type.kind_case() != substrait::Type::kBool)
+        if (converted->type.getKind() != Kind::Bool)
         {
             auto reason = blocked("the condition is not a boolean");
             reason.error().expression = node->getWithoutAlias()->result_name;
             return reason;
         }
-        any_nullable |= isSubstraitTypeNullable(converted->type);
+        any_nullable |= converted->type.isNullable();
         conjuncts.push_back(std::move(converted->expression));
     }
 
     if (conjuncts.size() == 1)
         return std::move(conjuncts.front());
 
-    const auto type = makeSimpleSubstraitType("bool", any_nullable);
-    return makeScalarCall(SubstraitExtensionURN::boolean, "and:bool", std::move(conjuncts), type, extensions);
+    return makeScalarCall(
+        SubstraitExtensionURN::boolean, "and:bool", std::move(conjuncts), SubstraitType(Kind::Bool, any_nullable), extensions);
 }
 
 SubstraitResult<SubstraitExpressionConverter::ConvertedExpression> SubstraitExpressionConverter::convert(const ActionsDAG::Node & node)
@@ -586,10 +604,8 @@ SubstraitExpressionConverter::convertNodeImpl(const ActionsDAG::Node & node)
         auto literal = convertFieldToLiteral((*node.column)[0], node.result_type, {}, extensions);
         if (!literal)
             return std::unexpected(std::move(literal.error()));
-        ConvertedExpression out;
-        out.node = &node;
+        ConvertedExpression out{.expression = {}, .type = std::move(literal->type), .node = &node};
         *out.expression.mutable_literal() = std::move(literal->literal);
-        out.type = std::move(literal->type);
         return out;
     };
 
@@ -599,11 +615,7 @@ SubstraitExpressionConverter::convertNodeImpl(const ActionsDAG::Node & node)
             const auto position = input_schema.positionByName(node.result_name);
             if (!position)
                 return blocked("input column is not present in the child schema");
-            ConvertedExpression out;
-            out.node = &node;
-            out.expression = makeColumnReference(*position);
-            out.type = input_schema[*position].type;
-            return out;
+            return ConvertedExpression{.expression = makeColumnReference(*position), .type = input_schema[*position].type, .node = &node};
         }
         case ActionsDAG::ActionType::COLUMN: return constant_to_literal(); /// ColumnConst
         case ActionsDAG::ActionType::ALIAS: return convert(*node.children.at(0));
@@ -617,19 +629,19 @@ SubstraitExpressionConverter::convertNodeImpl(const ActionsDAG::Node & node)
     }
 }
 
-SubstraitResult<void> SubstraitExpressionConverter::coerceArgument(ConvertedExpression & arg, std::string_view desired_short_name)
+SubstraitResult<void> SubstraitExpressionConverter::coerceArgument(ConvertedExpression & arg, Kind desired)
 {
-    const auto current_short = substraitTypeShortName(arg.type, extensions);
-    if (current_short == desired_short_name)
+    const Kind current = arg.type.getKind();
+    if (current == desired)
         return {};
 
-    const bool nullable = isSubstraitTypeNullable(arg.type);
+    const bool nullable = arg.type.isNullable();
 
     /// Fitting constants re-encode as literals of the target type.
     /// TODO: An INPUT over a ColumnConst takes the cast path. Its value is on the node, so it could re-encode too.
     if (isConstantNode(*arg.node) && arg.expression.has_literal())
     {
-        auto literal = convertFieldToLiteral((*arg.node->column)[0], arg.node->result_type, desired_short_name, extensions);
+        auto literal = convertFieldToLiteral((*arg.node->column)[0], arg.node->result_type, desired, extensions);
         if (!literal)
             return std::unexpected(std::move(literal.error()));
         *arg.expression.mutable_literal() = std::move(literal->literal);
@@ -638,50 +650,45 @@ SubstraitResult<void> SubstraitExpressionConverter::coerceArgument(ConvertedExpr
     }
 
     /// TODO: Emit the conversion function once the unsigned extension gets one (https://github.com/substrait-io/substrait/issues/1289).
-    if (!tryParseUserDefinedShortName(desired_short_name).empty())
+    if (isUnsignedKind(desired))
         return blocked(
             fmt::format(
                 "no coercion from {} to {} because the unsigned extension types have no conversions in Substrait",
-                current_short,
-                desired_short_name));
+                SubstraitType::signatureName(current),
+                SubstraitType::signatureName(desired)));
 
-    if (!isWideningCast(current_short, desired_short_name))
-        return blocked(fmt::format("no exact coercion from {} to {}", current_short, desired_short_name));
+    if (!isWideningCast(current, desired))
+        return blocked(
+            fmt::format("no exact coercion from {} to {}", SubstraitType::signatureName(current), SubstraitType::signatureName(desired)));
 
-    substrait::Type target_type = makeSimpleSubstraitType(desired_short_name, nullable);
-    arg.expression = makeCast(target_type, std::move(arg.expression));
+    SubstraitType target_type(desired, nullable);
+    arg.expression = makeCast(target_type, std::move(arg.expression), extensions);
     arg.type = std::move(target_type);
     return {};
 }
 
-String
-SubstraitExpressionConverter::raiseToWidestArgument(String result_short, const VectorWithMemoryTracking<ConvertedExpression> & args) const
+Kind SubstraitExpressionConverter::raiseToWidestArgument(Kind result, const VectorWithMemoryTracking<ConvertedExpression> & args)
 {
-    if (substraitSignedIntRank(result_short) == 0)
-        return result_short;
+    if (signedIntRank(result) == 0)
+        return result;
     for (const auto & arg : args)
-    {
-        auto arg_short = substraitTypeShortName(arg.type, extensions);
-        if (substraitSignedIntRank(arg_short) > substraitSignedIntRank(result_short))
-            result_short = std::move(arg_short);
-    }
-    return result_short;
+        if (signedIntRank(arg.type.getKind()) > signedIntRank(result))
+            result = arg.type.getKind();
+    return result;
 }
 
-String SubstraitExpressionConverter::pickCommonType(const VectorWithMemoryTracking<ConvertedExpression> & args) const
+Kind SubstraitExpressionConverter::pickCommonType(const VectorWithMemoryTracking<ConvertedExpression> & args)
 {
-    String common_short;
+    std::optional<Kind> common;
     for (const auto & arg : args)
     {
         if (isConstantNode(*arg.node))
             continue;
-        auto arg_short = substraitTypeShortName(arg.type, extensions);
-        if (common_short.empty() || isWideningCast(common_short, arg_short))
-            common_short = std::move(arg_short);
+        const Kind kind = arg.type.getKind();
+        if (!common || isWideningCast(*common, kind))
+            common = kind;
     }
-    if (common_short.empty())
-        common_short = substraitTypeShortName(args.front().type, extensions);
-    return common_short;
+    return common.value_or(args.front().type.getKind());
 }
 
 SubstraitResult<SubstraitExpressionConverter::ConvertedExpression>
@@ -717,93 +724,79 @@ SubstraitExpressionConverter::convertFunction(const ActionsDAG::Node & node)
             return blocked(fmt::format("function {} is mapped only with a constant divisor other than -1", name));
     }
 
-    std::optional<substrait::Type> ch_result_type;
-    String ch_result_short;
-    const auto result_short = [&]() -> SubstraitResult<std::string_view>
-    {
-        if (!ch_result_type)
-        {
-            auto converted_type = convertTypeToSubstrait(node.result_type, extensions);
-            if (!converted_type)
-                return std::unexpected(std::move(converted_type.error()));
-            ch_result_type = std::move(*converted_type);
-            ch_result_short = substraitTypeShortName(*ch_result_type, extensions);
-        }
-        return ch_result_short;
-    };
+    auto ch_result_type = convertTypeToSubstrait(node.result_type);
 
-    String coercion_target;
+    std::optional<Kind> coercion_target;
     if (mapping.coercion == Coercion::ToResultType)
     {
-        auto target = result_short();
-        if (!target)
-            return std::unexpected(std::move(target.error()));
-        coercion_target = raiseToWidestArgument(String(*target), args);
+        if (!ch_result_type)
+            return std::unexpected(std::move(ch_result_type.error()));
+        coercion_target = raiseToWidestArgument(ch_result_type->getKind(), args);
     }
     else if (mapping.coercion == Coercion::ToCommonType)
         coercion_target = pickCommonType(args);
-    if (!coercion_target.empty())
+    if (coercion_target)
         for (auto & arg : args)
-            if (auto coerced = coerceArgument(arg, coercion_target); !coerced)
+            if (auto coerced = coerceArgument(arg, *coercion_target); !coerced)
                 return std::unexpected(std::move(coerced.error()));
 
-    /// The same short name is not yet the same type. `Decimal(9, 2)` and `Decimal(18, 4)` are both `dec`.
-    const auto has_common_type = [&](const auto & arg) { return substraitTypesIdenticalIgnoringNullability(arg.type, args.front().type); };
+    /// The same kind is not yet the same type. `Decimal(9, 2)` and `Decimal(18, 4)` are both `dec`.
+    const auto has_common_type = [&](const auto & arg) { return arg.type.equalsIgnoringNullability(args.front().type); };
     if (mapping.coercion == Coercion::ToCommonType && !std::ranges::all_of(args, has_common_type))
     {
         const auto type_names = args | std::views::transform([](const auto & arg) { return arg.node->result_type->getName(); });
         return blocked(fmt::format("arguments of {} have different types ({})", name, fmt::join(type_names, ", ")));
     }
 
-    VectorWithMemoryTracking<String> arg_shorts;
-    for (const auto & arg : args)
-        arg_shorts.push_back(substraitTypeShortName(arg.type, extensions));
-
-    const auto accepts = [](std::string_view declared, std::string_view actual) { return declared == "any" || declared == actual; };
     const auto matches = [&](const FunctionOverload & candidate)
     {
         if (mapping.variadic)
-            return std::ranges::all_of(arg_shorts, [&](const auto & s) { return accepts(candidate.arg_types.front(), s); });
-        return std::ranges::equal(candidate.arg_types, arg_shorts, accepts);
+            return std::ranges::all_of(
+                args, [&](const auto & arg) { return substraitArgumentFits(candidate.arg_types.front(), arg.type); });
+        return std::ranges::equal(candidate.arg_types, args, substraitArgumentFits, {}, &ConvertedExpression::type);
     };
 
     const auto overload_it = std::ranges::find_if(mapping.overloads, matches);
     if (overload_it == mapping.overloads.end())
-        return blocked(fmt::format("function {} has no Substrait overload for ({})", name, fmt::join(arg_shorts, ", ")));
+    {
+        const auto arg_names = args | std::views::transform([](const auto & arg) { return arg.type.signatureName(); });
+        return blocked(fmt::format("function {} has no Substrait overload for ({})", name, fmt::join(arg_names, ", ")));
+    }
     const FunctionOverload & overload = *overload_it;
-    const std::string_view declared_return = overload.return_type;
-    const String signature = fmt::format("{}:{}", mapping.substrait_name, fmt::join(overload.arg_types, "_"));
+    const Kind declared_return = overload.return_type;
+    const String signature = substraitFunctionSignature(mapping.substrait_name, overload.arg_types);
 
     /// A Substrait result is nullable when any of its arguments is nullable in Substrait. ClickHouse can disagree.
-    const bool any_arg_nullable = std::ranges::any_of(args, [](const auto & a) { return isSubstraitTypeNullable(a.type); });
+    const bool any_arg_nullable = std::ranges::any_of(args, [](const auto & a) { return a.type.isNullable(); });
     const bool result_nullable = any_arg_nullable && !mapping.never_null;
     if (isNullableOrLowCardinalityNullable(node.result_type) && !result_nullable)
         return blocked(fmt::format("function {} returns a nullable result in ClickHouse but not in Substrait", name));
 
-    bool needs_result_cast = false;
-    ConvertedExpression out;
-    out.node = &node;
+    /// The call returns the type that Substrait declares for it.
+    const SubstraitType call_type(declared_return, result_nullable);
+    SubstraitType out_type = call_type;
 
     /// The known exact mismatches. Substrait declares `boolean` where ClickHouse returns UInt8, with the same values and bytes.
     /// It declares `i64` where ClickHouse returns UInt64 for counts and lengths, too small to overflow `i64`.
     const DataTypePtr ch_result = removeLowCardinalityAndNullable(node.result_type);
-    if ((declared_return == "bool" && isUInt8(ch_result)) || (declared_return == "i64" && isUInt64(ch_result)))
-        out.type = makeSimpleSubstraitType(declared_return, result_nullable);
-    else
+    const bool known_mismatch
+        = (declared_return == Kind::Bool && isUInt8(ch_result)) || (declared_return == Kind::I64 && isUInt64(ch_result));
+    if (!known_mismatch)
     {
-        /// Otherwise the declared return type must be the ClickHouse result type.
-        if (auto converted_short = result_short(); !converted_short)
-            return std::unexpected(std::move(converted_short.error()));
-        out.type = std::move(*ch_result_type);
-        setSubstraitTypeNullability(out.type, result_nullable);
-        if (ch_result_short != declared_return)
-        {
-            if (mapping.coercion == Coercion::ToResultType && declared_return == coercion_target)
-                needs_result_cast = true;
-            else
-                return blocked(
-                    fmt::format("function {} returns {} in ClickHouse but {} in Substrait", name, ch_result_short, declared_return));
-        }
+        /// Otherwise the result has the ClickHouse result type. The call returns it as declared, or the computation ran widened.
+        if (!ch_result_type)
+            return std::unexpected(std::move(ch_result_type.error()));
+        const Kind ch_result_kind = ch_result_type->getKind();
+        const bool ran_widened = mapping.coercion == Coercion::ToResultType && declared_return == coercion_target;
+        if (ch_result_kind != declared_return && !ran_widened)
+            return blocked(
+                fmt::format(
+                    "function {} returns {} in ClickHouse but {} in Substrait",
+                    name,
+                    SubstraitType::signatureName(ch_result_kind),
+                    SubstraitType::signatureName(declared_return)));
+        out_type = std::move(*ch_result_type);
+        out_type.setNullable(result_nullable);
     }
 
     VectorWithMemoryTracking<substrait::Expression> arguments;
@@ -811,31 +804,27 @@ SubstraitExpressionConverter::convertFunction(const ActionsDAG::Node & node)
     for (auto & arg : args)
         arguments.push_back(std::move(arg.expression));
 
-    if (needs_result_cast)
-    {
-        /// The computation ran widened. The cast back to the ClickHouse result type.
-        const auto widened_type = makeSimpleSubstraitType(coercion_target, isSubstraitTypeNullable(out.type));
-        out.expression
-            = makeCast(out.type, makeScalarCall(overload.urn, signature, std::move(arguments), widened_type, extensions, overload.options));
-    }
-    else
-        out.expression = makeScalarCall(overload.urn, signature, std::move(arguments), out.type, extensions, overload.options);
+    auto expression = makeScalarCall(overload.urn, signature, std::move(arguments), call_type, extensions, overload.options);
+
+    /// The computation ran widened. The cast back to the ClickHouse result type.
+    if (out_type != call_type)
+        expression = makeCast(out_type, std::move(expression), extensions);
 
     if (mapping.negate_result)
     {
-        chassert(out.type.kind_case() == substrait::Type::kBool);
+        chassert(out_type.getKind() == Kind::Bool);
         VectorWithMemoryTracking<substrait::Expression> operand;
-        operand.push_back(std::move(out.expression));
-        out.expression = makeScalarCall(SubstraitExtensionURN::boolean, "not:bool", std::move(operand), out.type, extensions);
+        operand.push_back(std::move(expression));
+        expression = makeScalarCall(SubstraitExtensionURN::boolean, "not:bool", std::move(operand), out_type, extensions);
     }
 
-    return out;
+    return ConvertedExpression{.expression = std::move(expression), .type = std::move(out_type), .node = &node};
 }
 
-substrait::Expression makeIsNan(size_t position, const substrait::Type & type, SubstraitPlanExtensions & extensions)
+substrait::Expression makeIsNan(size_t position, const SubstraitType & type, SubstraitPlanExtensions & extensions)
 {
-    const auto signature = fmt::format("is_nan:{}", substraitTypeShortName(type, extensions));
-    const auto result_type = makeSimpleSubstraitType("bool", isSubstraitTypeNullable(type));
+    const auto signature = fmt::format("is_nan:{}", type.signatureName());
+    const SubstraitType result_type(Kind::Bool, type.isNullable());
     return makeScalarCall(SubstraitExtensionURN::comparison, signature, {makeColumnReference(position)}, result_type, extensions);
 }
 
