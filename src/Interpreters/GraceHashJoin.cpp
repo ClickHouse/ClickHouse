@@ -1172,6 +1172,7 @@ public:
         , num_build_streams(num_build_streams_)
         , streams(num_streams)
     {
+        selectFile();
     }
 
     bool step(size_t stream_index) override
@@ -1194,7 +1195,7 @@ public:
             }
 
             const size_t part = next_part.fetch_add(1, std::memory_order_relaxed);
-            if (part >= parts.size())
+            if (part >= file_end)
                 return false;
 
             stream.part = part;
@@ -1229,7 +1230,27 @@ public:
     [[nodiscard]] size_t getNumParts() const { return parts.size(); }
     [[nodiscard]] size_t getNumLoadedParts() const { return num_loaded_parts.load(std::memory_order_relaxed); }
 
+    /// Called after all workers have finished the current file, before dispatching the next one.
+    bool advanceFile()
+    {
+        if (getNumLoadedParts() != file_end)
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Only {} of {} expected parts of grace hash join bucket {} are loaded",
+                getNumLoadedParts(), file_end, bucket->idx);
+        if (file_end == parts.size())
+            return false;
+        selectFile();
+        return true;
+    }
+
 private:
+    void selectFile()
+    {
+        next_part.store(file_end, std::memory_order_relaxed);
+        const size_t file_index = parts[file_end].file_index;
+        while (file_end < parts.size() && parts[file_end].file_index == file_index)
+            ++file_end;
+    }
+
     /// What one stream of the pipeline is doing. Only that stream reads and writes it.
     struct Stream
     {
@@ -1248,6 +1269,7 @@ private:
     const size_t num_build_streams;
 
     VectorWithMemoryTracking<Stream> streams;
+    size_t file_end = 0;
     std::atomic<size_t> next_build_stream = 0;
     std::atomic<size_t> next_part = 0;
     std::atomic<size_t> num_loaded_parts = 0;
@@ -1290,8 +1312,7 @@ bool GraceHashJoin::startNextBucket(size_t num_streams)
         /// `max_threads` of them: that is how many an in-memory join made later for this bucket has.
         const size_t load_streams = std::min({num_streams, max_threads, right_parts.size()});
         /// Not with join size limits, which would count every bucket's empty two-level table.
-        /// The pipeline claims parts in any order. Use the serial reader when older files must precede newer ones.
-        bool parallel = load_streams > 1 && right_parts.front().file_index == right_parts.back().file_index
+        bool parallel = load_streams > 1
             && !table_join->legacyJoinSizeLimitsTriggerSpilling() && table_join->sizeLimits().max_bytes == 0
             && table_join->hashJoinLayout() == HashJoinLayout::PARALLEL
             && table_join->preferParallelHashLayout(HashJoinLayout::PARALLEL, {}, 0);
@@ -1331,7 +1352,7 @@ DelayedBlocksBuildPtr GraceHashJoin::getDelayedBlocksBuild(size_t num_streams)
     std::lock_guard current_bucket_lock(current_bucket_mutex);
 
     if (bucket_started)
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "Grace hash join bucket {} was started and not finished", current_bucket->idx);
+        return bucket_load && bucket_load->advanceFile() ? bucket_load : nullptr;
 
     /// Without a bucket, or with a bucket that one stream loads, there is nothing to share:
     /// `getDelayedBlocks` ends the join or loads the bucket.

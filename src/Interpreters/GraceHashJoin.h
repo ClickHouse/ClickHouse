@@ -47,9 +47,9 @@ class HashJoin;
  * Historical files are redistributed through the partition tree as they are read.
  * Right-side files inherited from ancestors are read before newer files, then the leaf is joined with its left-side blocks.
  *
- * With `hash_join_layout = 'parallel'`, pipeline streams can load parts of a single right-side file together.
+ * With `hash_join_layout = 'parallel'`, pipeline streams can load the parts of each right-side file together.
  * `getDelayedBlocksBuild` selects the bucket and `getDelayedBlocks` finishes it after the load.
- * If the bucket spans several files, the serial reader preserves their order.
+ * If the bucket spans several files, each file finishes before workers start the next one.
  *
  * After joining the left table blocks, we emit unmatched right-side rows for `RIGHT` and `FULL JOIN`.
  * Note that non-joined rows are processed in multiple threads, unlike `MergeJoin`.

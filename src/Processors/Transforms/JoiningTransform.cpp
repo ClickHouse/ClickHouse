@@ -664,14 +664,9 @@ void DelayedJoinedBlocksTransform::work()
         return;
 
     /// The build of the next delayed blocks goes to the workers first, when the join has one for them to share.
-    if (!build_done)
-    {
-        build = join->getDelayedBlocksBuild(outputs.size());
-        if (build)
-            return;
-    }
-
-    build_done = false;
+    build = join->getDelayedBlocksBuild(outputs.size());
+    if (build)
+        return;
     delayed_blocks = join->getDelayedBlocks();
     finished = finished || delayed_blocks == nullptr;
 }
@@ -721,7 +716,6 @@ IProcessor::Status DelayedJoinedBlocksTransform::prepare()
             output.push(std::move(chunk));
         }
         build = nullptr;
-        build_done = true;
         return Status::PortFull;
     }
 

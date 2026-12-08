@@ -254,8 +254,6 @@ private:
 
     /// The build to send to the workers.
     DelayedBlocksBuildPtr build = nullptr;
-    /// The workers have done the build of the delayed blocks that come next.
-    bool build_done = false;
     IBlocksStreamPtr delayed_blocks = nullptr;
     bool finished = false;
 };

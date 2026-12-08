@@ -253,11 +253,9 @@ public:
     /// Peek next stream of delayed joined blocks.
     virtual IBlocksStreamPtr getDelayedBlocks() { return nullptr; }
 
-    /// Asked before each `getDelayedBlocks` by a caller that has `num_streams` streams to work with. Returns the
-    /// build of the next delayed blocks when these streams can do it together. The caller then calls
-    /// `IDelayedBlocksBuild::step` for every stream until each has got false, and only after that `getDelayedBlocks`.
-    /// Returns nullptr when there is nothing to share, and for a caller that does not ask: `getDelayedBlocks` then
-    /// does the build that it needs by itself.
+    /// Returns the next build phase that `num_streams` workers can share. The caller runs `IDelayedBlocksBuild::step`
+    /// until every stream returns false, then asks again. Once this returns nullptr the caller calls `getDelayedBlocks`.
+    /// A caller that does not ask can use `getDelayedBlocks` to do the build itself.
     virtual DelayedBlocksBuildPtr getDelayedBlocksBuild(size_t /*num_streams*/) { return nullptr; }
 
     [[nodiscard]] virtual bool hasDelayedBlocks() const { return false; }
