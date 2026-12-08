@@ -213,8 +213,6 @@ void requireArgumentCount(std::string_view operator_name, const std::vector<ASTP
 const std::unordered_map<std::string_view, std::string> direct_functions = {
     {"$strLenBytes", "length"},
     {"$strLenCP", "lengthUTF8"},
-    {"$toUpper", "upper"},
-    {"$toLower", "lower"},
     {"$abs", "abs"},
     {"$ceil", "ceil"},
     {"$floor", "floor"},
@@ -1226,6 +1224,15 @@ ASTPtr parseOperator(std::string_view name, const rapidjson::Value & argument)
     if (date_part_functions.contains(name))
         return makeDatePart(name, argument);
 
+    if (name == "$toUpper" || name == "$toLower")
+    {
+        auto arguments = parseArguments(argument);
+        requireArgumentCount(name, arguments, 1);
+        /// Mongo returns an empty string for a `null` or a missing value.
+        return makeASTFunction(
+            name == "$toUpper" ? "upper" : "lower", makeASTFunction("ifNull", arguments[0], makeLiteral(Field(String()))));
+    }
+
     if (name == "$toString")
     {
         auto arguments = parseArguments(argument);
@@ -1363,7 +1370,9 @@ ASTPtr parseOperator(std::string_view name, const rapidjson::Value & argument)
         requireArgumentCount(name, arguments, 3);
         /// Mongo counts the offset from zero, ClickHouse from one.
         auto offset = makeASTFunction("plus", arguments[1], makeLiteral(Field(UInt64(1))));
-        return makeASTFunction(name == "$substrCP" ? "substringUTF8" : "substring", arguments[0], offset, arguments[2]);
+        /// Mongo returns an empty string for a `null` or a missing value.
+        auto input = makeASTFunction("ifNull", arguments[0], makeLiteral(Field(String())));
+        return makeASTFunction(name == "$substrCP" ? "substringUTF8" : "substring", std::move(input), offset, arguments[2]);
     }
 
     if (name == "$cond")
