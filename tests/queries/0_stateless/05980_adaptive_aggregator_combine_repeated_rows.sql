@@ -142,7 +142,9 @@ SELECT count(), sum(cityHash64(*)) FROM (SELECT k, min(t), max(t), count() FROM 
 SELECT count(), sum(cityHash64(*)) FROM (SELECT k, min(t), max(t), count() FROM long_runs GROUP BY k) SETTINGS max_block_size = 100, enable_adaptive_aggregator = 0;
 
 -- A block of a part has one constant key, `_part_index`, which misses a table frozen at one key. The argument
--- of `any` is constant in a part, so its result does not depend on the order in which the part is read.
+-- of `any` is constant in a part, so its result does not depend on the order in which the part is read. The
+-- aggregations of a `MergeTree` table whose profile events the test checks run without parallel replicas:
+-- those aggregate on the replicas, and the query's entry in the query log holds none of their events.
 SELECT 'constant keys';
 CREATE TABLE parts (n UInt64) ENGINE = MergeTree ORDER BY n SETTINGS index_granularity = 1024;
 SYSTEM STOP MERGES parts;
@@ -152,22 +154,23 @@ INSERT INTO parts SELECT number FROM numbers(8192, 4096);
 INSERT INTO parts SELECT number FROM numbers(12288, 4096);
 SELECT _part_index AS p, uniqExact(intDiv(n, 2)) FROM parts GROUP BY p ORDER BY p
     SETTINGS adaptive_aggregator_freeze_threshold = 1, max_block_size = 1024, optimize_aggregation_in_order = 0,
-    optimize_group_by_constant_keys = 1, log_comment = '05980 constant keys';
+    optimize_group_by_constant_keys = 1, enable_parallel_replicas = 0, log_comment = '05980 constant keys';
 SELECT _part_index AS p, argMax(n, n), uniqExact(intDiv(n, 2)) FROM parts GROUP BY p ORDER BY p
     SETTINGS adaptive_aggregator_freeze_threshold = 1, max_block_size = 1024, optimize_aggregation_in_order = 0,
-    optimize_group_by_constant_keys = 1, log_comment = '05980 constant keys with an ordering group';
+    optimize_group_by_constant_keys = 1, enable_parallel_replicas = 0, log_comment = '05980 constant keys with an ordering group';
 SELECT _part_index AS p, any(intDiv(n, 4096)), count() FROM parts GROUP BY p ORDER BY p
     SETTINGS adaptive_aggregator_freeze_threshold = 1, max_block_size = 1024, optimize_aggregation_in_order = 0,
-    optimize_group_by_constant_keys = 1, log_comment = '05980 constant keys of any';
+    optimize_group_by_constant_keys = 1, enable_parallel_replicas = 0, log_comment = '05980 constant keys of any';
 
 -- A `Sparse` argument compares through the index of each row's value. Pairs of rows with a mostly zero `v`,
 -- then keys that never repeat, which close the tails, then pairs again, which the watch of the closed tails
--- compares.
+-- compares. The aggregation whose events the test checks runs without parallel replicas, as those of
+-- `parts` do.
 SELECT 'sparse';
 CREATE TABLE sparse_values (k UInt64, v UInt64) ENGINE = MergeTree ORDER BY tuple() SETTINGS ratio_of_defaults_for_sparse_serialization = 0.5;
 INSERT INTO sparse_values SELECT multiIf(number < 100000, intDiv(number, 2), number < 200000, number, intDiv(number, 2) + 1000000),
     if(number % 10 = 0 AND (number < 100000 OR number >= 200000), number, 0) FROM numbers(300000);
-SELECT count(), sum(cityHash64(*)) FROM (SELECT k, uniqExact(v) FROM sparse_values GROUP BY k) SETTINGS log_comment = '05980 sparse';
+SELECT count(), sum(cityHash64(*)) FROM (SELECT k, uniqExact(v) FROM sparse_values GROUP BY k) SETTINGS enable_parallel_replicas = 0, log_comment = '05980 sparse';
 SELECT count(), sum(cityHash64(*)) FROM (SELECT k, uniqExact(v) FROM sparse_values GROUP BY k) SETTINGS enable_adaptive_aggregator = 0;
 
 -- The bucket top-K bounds the rank of a group by the rows that its records carry. A rank of `uniqExact` is
