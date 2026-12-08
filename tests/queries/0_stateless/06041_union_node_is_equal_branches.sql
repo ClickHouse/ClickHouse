@@ -1,6 +1,6 @@
--- GROUP BY validation compares every SELECT expression with every GROUP BY key
--- (compareGroupByKeys in src/Analyzer/ValidationUtils.cpp). When such an expression holds a
--- UNION subquery, the comparison ends in UnionNode::isEqualImpl, so two UNION subqueries that
+-- GROUP BY validation looks up every SELECT expression among the GROUP BY keys by its tree hash and
+-- `isEqualLocal` (src/Analyzer/ValidationUtils.cpp). When such an expression holds a UNION subquery,
+-- UnionNode::updateTreeHashImpl and UnionNode::isEqualImpl decide, so two UNION subqueries that
 -- differ in a recursive-CTE binding, in a CTE property, in the union mode or in the union-level
 -- SETTINGS clause have to be told apart. Were they taken for one expression, `number` would be
 -- accepted outside GROUP BY, against docs/reference/statements/select/group-by.mdx: every

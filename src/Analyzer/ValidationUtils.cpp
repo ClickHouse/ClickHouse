@@ -15,6 +15,7 @@
 #include <Analyzer/WindowFunctionsUtils.h>
 #include <Analyzer/traverseQueryTree.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Storages/IStorage.h>
@@ -206,13 +207,14 @@ private:
             return it->second;
 
         const auto * function_node = node->as<FunctionNode>();
-        bool result = (function_node && function_node->isAggregationCall()) || group_by_keys.contains(node);
+        bool result = (function_node && function_node->isAggregationCall())
+            || (!group_by_keys.empty() && group_by_keys.contains(node));
         node_is_aggregate_function_or_in_group_by_keys.emplace(node.get(), result);
         return result;
     }
 
-    QueryTreeNodePtrWithLocalHashIgnoreAliasesSet group_by_keys;
-    QueryTreeNodePtrWithLocalHashIgnoreAliasesSet original_group_by_keys;
+    UnorderedSetWithMemoryTracking<QueryTreeNodePtrWithLocalHashIgnoreAliases> group_by_keys;
+    UnorderedSetWithMemoryTracking<QueryTreeNodePtrWithLocalHashIgnoreAliases> original_group_by_keys;
     const QueryTreeNodePtr & query_node;
     UnorderedMapWithMemoryTracking<const IQueryTreeNode *, bool> node_is_aggregate_function_or_in_group_by_keys;
 };
