@@ -70,10 +70,16 @@ public:
             throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Argument #1 (samples) of function {} must be an array of tuples (timestamp, value), got {}",
                 name, samples_column_ptr->getName());
 
+        const IColumn & values_column_untyped = tuples_column->getColumn(1);
+
         /// A Float32 can't hold the bits of the stale marker.
-        const auto * values_column = checkAndGetColumn<ColumnFloat64>(&tuples_column->getColumn(1));
-        if (!values_column)
+        if (checkAndGetColumn<ColumnFloat32>(&values_column_untyped))
             return samples_column_ptr;
+
+        const auto * values_column = checkAndGetColumn<ColumnFloat64>(&values_column_untyped);
+        if (!values_column)
+            throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Argument #1 (samples) of function {} must have values of type Float64 or Float32, got {}",
+                name, values_column_untyped.getName());
 
         const auto & values = values_column->getData();
         const size_t num_values = values.size();
