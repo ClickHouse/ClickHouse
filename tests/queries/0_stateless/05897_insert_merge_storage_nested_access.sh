@@ -63,6 +63,19 @@ result -q "INSERT INTO m_alias VALUES (9)"
 $CLICKHOUSE_CLIENT -q "GRANT INSERT ON ${CLICKHOUSE_DATABASE}.target_alias TO $user"
 result -q "INSERT INTO m_alias VALUES (10)"
 
+echo "--- the columns of the table behind an Alias table are not compared before the grants on it are checked"
+$CLICKHOUSE_CLIENT --multiline -q "
+    CREATE TABLE private_behind_alias (secret UInt64) ENGINE = Memory;
+    CREATE TABLE alias_to_private ENGINE = Alias(currentDatabase(), 'private_behind_alias');
+    CREATE TABLE m_probe (probe UInt64) ENGINE = Merge(currentDatabase(), '^alias_to_private$', alias_to_private);
+    CREATE TABLE m_match (secret UInt64) ENGINE = Merge(currentDatabase(), '^alias_to_private$', alias_to_private);
+    GRANT INSERT ON ${CLICKHOUSE_DATABASE}.alias_to_private TO $user;
+    GRANT INSERT ON ${CLICKHOUSE_DATABASE}.m_probe TO $user;
+    GRANT INSERT ON ${CLICKHOUSE_DATABASE}.m_match TO $user;
+"
+result -q "INSERT INTO m_probe SETTINGS async_insert = 0 VALUES (1)"
+result -q "INSERT INTO m_match SETTINGS async_insert = 0 VALUES (1)"
+
 echo "--- a materialized view with SQL SECURITY DEFINER writes with the grants of the definer, not of the user"
 $CLICKHOUSE_CLIENT --multiline -q "
     CREATE TABLE src_definer (a UInt32) ENGINE = MergeTree ORDER BY a;

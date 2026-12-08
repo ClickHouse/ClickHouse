@@ -445,44 +445,16 @@ StoragePtr StorageMerge::tryGetNestedInsertTarget() const
 StorageMerge::InsertTarget StorageMerge::resolveInsertTarget(const StorageMetadataPtr & metadata_snapshot, ContextPtr local_context) const
 {
     StorageID target_id = getTableToWrite(local_context);
-    auto target = DatabaseCatalog::instance().getTable(target_id, local_context);
 
-    /// Any grant on the target table implies `SHOW_TABLES` on it, so a user with no access to it is denied here, before
-    /// the refresh below, which could otherwise cost them remote I/O or show them its errors.
-    if (!local_context->getAccess()->isGranted(AccessType::SHOW_TABLES, target_id.database_name, target_id.table_name))
-        local_context->checkAccess(AccessType::INSERT, target_id.database_name, target_id.table_name);
-
-    /// The outer `INSERT` refreshes only the `Merge` table, so a data lake target would keep the schema of its last
-    /// direct query, and the values of the columns added to it since then would be silently left out below.
-    /// A lazy stand-in that is not loaded yet would report the columns of its `CREATE` query.
-    resolveStorageProxyLoading(target)->updateExternalDynamicMetadataIfExists(local_context);
-    auto target_metadata = target->getInMemoryMetadataPtr(local_context, false);
-
-    /// The columns of the `Merge` table that the target table does not have are not written, as they are read
-    /// as defaults from it. The target table fills in its other columns with its defaults. The `MATERIALIZED`
-    /// columns of the `Merge` table are already computed by the outer `INSERT`, so they are written as well.
-    const auto target_insertable = target_metadata->getSampleBlockInsertable();
-    Names columns_to_insert;
-    for (const auto & column : metadata_snapshot->getSampleBlock())
-        if (target_insertable.has(column.name))
-            columns_to_insert.push_back(column.name);
-
-    /// The grants are checked before anything else about the target table is reported. The nested `INSERT` checks
-    /// them again, but it is executed only in a background flush for asynchronous inserts, see `checkInsertIsAllowed`.
-    if (columns_to_insert.empty())
-    {
-        local_context->checkAccess(AccessType::INSERT, target_id.database_name, target_id.table_name);
-        throw Exception(ErrorCodes::INCOMPATIBLE_COLUMNS,
-            "The Merge table {} has no columns in common with the table to write {}",
-            getStorageID().getNameForLogs(), target_id.getNameForLogs());
-    }
-    local_context->checkAccess(AccessType::INSERT, target_id.database_name, target_id.table_name, columns_to_insert);
-
-    /// The target can forward the inserts further (it can be another `Merge` table). The nested queries would never end
-    /// if the chain returned to a table in it. The tables further in the chain are not named in the messages. Each of
-    /// them is inspected only if the user has some grant on it, so that the configuration of a table they have no access
-    /// to (where it forwards the inserts) is not disclosed by the messages below. The exact grants on them are checked by
-    /// the nested queries.
+    /// The target can forward the inserts further (it can be another `Merge` or an `Alias` table). The nested queries
+    /// would never end if the chain returned to a table in it. The tables further in the chain are not named in the
+    /// messages. Each of them is inspected only if the user has some grant on it (any grant on a table implies
+    /// `SHOW_TABLES` on it), so that the configuration of a table they have no access to (where it forwards the inserts)
+    /// is not disclosed by the messages below. The exact grants on them are checked by the nested queries.
+    /// The whole chain is walked before the metadata of the target is read: the metadata of an `Alias` table is that of
+    /// the table it refers to, so the comparison of the columns below must not happen before the grants on it are
+    /// checked. It is also walked before the refresh below, which could otherwise cost the user remote I/O on a table
+    /// they have no access to or show them its errors.
     {
         static constexpr size_t max_forwarding_depth = 16;
         auto same_table = [](const StorageID & lhs, const StorageID & rhs)
@@ -525,6 +497,34 @@ StorageMerge::InsertTarget StorageMerge::resolveInsertTarget(const StorageMetada
                 break;
         }
     }
+
+    auto target = DatabaseCatalog::instance().getTable(target_id, local_context);
+
+    /// The outer `INSERT` refreshes only the `Merge` table, so a data lake target would keep the schema of its last
+    /// direct query, and the values of the columns added to it since then would be silently left out below.
+    /// A lazy stand-in that is not loaded yet would report the columns of its `CREATE` query.
+    resolveStorageProxyLoading(target)->updateExternalDynamicMetadataIfExists(local_context);
+    auto target_metadata = target->getInMemoryMetadataPtr(local_context, false);
+
+    /// The columns of the `Merge` table that the target table does not have are not written, as they are read
+    /// as defaults from it. The target table fills in its other columns with its defaults. The `MATERIALIZED`
+    /// columns of the `Merge` table are already computed by the outer `INSERT`, so they are written as well.
+    const auto target_insertable = target_metadata->getSampleBlockInsertable();
+    Names columns_to_insert;
+    for (const auto & column : metadata_snapshot->getSampleBlock())
+        if (target_insertable.has(column.name))
+            columns_to_insert.push_back(column.name);
+
+    /// The grants are checked before anything else about the target table is reported. The nested `INSERT` checks
+    /// them again, but it is executed only in a background flush for asynchronous inserts, see `checkInsertIsAllowed`.
+    if (columns_to_insert.empty())
+    {
+        local_context->checkAccess(AccessType::INSERT, target_id.database_name, target_id.table_name);
+        throw Exception(ErrorCodes::INCOMPATIBLE_COLUMNS,
+            "The Merge table {} has no columns in common with the table to write {}",
+            getStorageID().getNameForLogs(), target_id.getNameForLogs());
+    }
+    local_context->checkAccess(AccessType::INSERT, target_id.database_name, target_id.table_name, columns_to_insert);
 
     return {std::move(target), std::move(columns_to_insert)};
 }
