@@ -50,7 +50,7 @@ public:
         PartitionIdToMaxBlockPtr max_block_numbers_to_read,
         RangesInDataPartsPtr ranges,
         ContextPtr query_context,
-        const ActionsDAG * filter_dag);
+        const LazyFinalFilter * filter);
 
 private:
     FutureSetPtr future_set;

@@ -43,6 +43,9 @@ SELECT 'PREWHERE and WHERE';
 SELECT count(), sum(key), sum(length(payload)) FROM t_lazy_final_filter FINAL PREWHERE key < 520 WHERE tag = 5 SETTINGS query_plan_optimize_lazy_final = 0;
 SELECT count(), sum(key), sum(length(payload)) FROM t_lazy_final_filter FINAL PREWHERE key < 520 WHERE tag = 5 SETTINGS query_plan_optimize_lazy_final = 1;
 
+SELECT count() FROM (EXPLAIN SELECT key, payload FROM t_lazy_final_filter FINAL PREWHERE key < 520 WHERE tag = 5 SETTINGS query_plan_optimize_lazy_final = 1)
+WHERE explain LIKE '%Newest rows that pass the predicates%';
+
 SELECT 'PREWHERE and Nullable WHERE';
 SELECT count(), sum(key), sum(length(payload)) FROM t_lazy_final_filter FINAL PREWHERE key < 520 WHERE ntag SETTINGS query_plan_optimize_lazy_final = 0;
 SELECT count(), sum(key), sum(length(payload)) FROM t_lazy_final_filter FINAL PREWHERE key < 520 WHERE ntag SETTINGS query_plan_optimize_lazy_final = 1;
@@ -66,28 +69,61 @@ SELECT count() FROM (EXPLAIN SELECT key, payload FROM t_lazy_final_filter FINAL 
 WHERE explain LIKE '%Newest rows that pass the predicates%';
 SELECT count(), sum(key), sum(length(payload)) FROM t_lazy_final_filter FINAL WHERE tag = 5 AND rand() >= 0 SETTINGS query_plan_optimize_lazy_final = 1;
 
--- The read applies `PREWHERE` before `WHERE`: for a row that `PREWHERE` drops, `WHERE` is not calculated,
--- and a column that only `WHERE` uses is not read. One conjunction of the two predicates for all rows does not keep this.
--- So with more than one predicate (row policy, `PREWHERE`, `WHERE`) the rows are dropped only after the lazy read.
-SELECT 'PREWHERE and WHERE that can throw';
+-- The read applies the row policy, `PREWHERE` and `WHERE` in stages: for a row that an earlier stage drops,
+-- a later predicate is not calculated. Lazy FINAL also calculates a stage only for the rows that pass the earlier stages.
+SELECT 'Stages of predicates that can throw';
 DROP TABLE IF EXISTS t_lazy_final_filter_stages;
 CREATE TABLE t_lazy_final_filter_stages (k UInt8, ver UInt8, keep UInt8, nkeep Nullable(UInt8), x UInt8, denom UInt8)
 ENGINE = ReplacingMergeTree(ver) ORDER BY k;
 SYSTEM STOP MERGES t_lazy_final_filter_stages;
-INSERT INTO t_lazy_final_filter_stages VALUES (1, 1, 0, NULL, 0, 0);
-INSERT INTO t_lazy_final_filter_stages VALUES (1, 2, 1, 1, 1, 1);
--- The two parts do not have this column: the read calculates the `DEFAULT` expression.
-ALTER TABLE t_lazy_final_filter_stages ADD COLUMN d UInt8 DEFAULT intDiv(1, denom);
-SELECT count() FROM t_lazy_final_filter_stages FINAL PREWHERE keep = 1 WHERE intDiv(1, x) = 1 SETTINGS query_plan_optimize_lazy_final = 1, short_circuit_function_evaluation = 'disable';
-SELECT count() FROM t_lazy_final_filter_stages FINAL PREWHERE keep = 1 WHERE intDiv(1, x) = 1 SETTINGS query_plan_optimize_lazy_final = 1, short_circuit_function_evaluation = 'enable';
--- `and` does not stop on NULL, but `PREWHERE` drops the row.
-SELECT count() FROM t_lazy_final_filter_stages FINAL PREWHERE nkeep WHERE intDiv(1, x) = 1 SETTINGS query_plan_optimize_lazy_final = 1, short_circuit_function_evaluation = 'enable';
-SELECT count() FROM t_lazy_final_filter_stages FINAL PREWHERE keep WHERE d = 1 SETTINGS query_plan_optimize_lazy_final = 1, short_circuit_function_evaluation = 'force_enable';
-SELECT count() FROM (EXPLAIN SELECT k FROM t_lazy_final_filter_stages FINAL PREWHERE keep = 1 WHERE x = 1 SETTINGS query_plan_optimize_lazy_final = 1)
-WHERE explain LIKE '%LazyReadReplacingFinal%';
-SELECT count() FROM (EXPLAIN SELECT k FROM t_lazy_final_filter_stages FINAL PREWHERE keep = 1 WHERE x = 1 SETTINGS query_plan_optimize_lazy_final = 1)
+INSERT INTO t_lazy_final_filter_stages VALUES (1, 1, 0, NULL, 0, 0), (2, 1, 1, 1, 1, 1), (3, 1, 1, 1, 1, 1);
+INSERT INTO t_lazy_final_filter_stages VALUES (1, 2, 1, 1, 1, 1), (3, 2, 0, NULL, 0, 0);
+
+SELECT arraySort(groupArray(k)) FROM t_lazy_final_filter_stages FINAL PREWHERE keep = 1 WHERE intDiv(1, x) = 1 SETTINGS query_plan_optimize_lazy_final = 1;
+SELECT count() FROM (EXPLAIN SELECT k FROM t_lazy_final_filter_stages FINAL PREWHERE keep = 1 WHERE intDiv(1, x) = 1 SETTINGS query_plan_optimize_lazy_final = 1)
+WHERE explain LIKE '%Newest rows that pass the predicates%';
+-- `PREWHERE` drops a row with NULL.
+SELECT arraySort(groupArray(k)) FROM t_lazy_final_filter_stages FINAL PREWHERE nkeep WHERE intDiv(1, x) = 1 SETTINGS query_plan_optimize_lazy_final = 1;
+SELECT count() FROM (EXPLAIN SELECT k FROM t_lazy_final_filter_stages FINAL PREWHERE nkeep WHERE intDiv(1, x) = 1 SETTINGS query_plan_optimize_lazy_final = 1)
+WHERE explain LIKE '%Newest rows that pass the predicates%';
+-- `WHERE` uses the column that `PREWHERE` calculates.
+SELECT arraySort(groupArray(k)) FROM t_lazy_final_filter_stages FINAL PREWHERE keep = 1 WHERE keep = 1 AND intDiv(1, x) = 1 SETTINGS query_plan_optimize_lazy_final = 1;
+-- Three stages.
+CREATE ROW POLICY 05963_policy ON t_lazy_final_filter_stages USING keep = 1 TO ALL;
+SELECT arraySort(groupArray(k)) FROM t_lazy_final_filter_stages FINAL WHERE intDiv(1, x) = 1 SETTINGS query_plan_optimize_lazy_final = 1;
+SELECT arraySort(groupArray(k)) FROM t_lazy_final_filter_stages FINAL PREWHERE intDiv(1, x) = 1 WHERE intDiv(2, denom) = 2 SETTINGS query_plan_optimize_lazy_final = 1;
+SELECT count() FROM (EXPLAIN SELECT k FROM t_lazy_final_filter_stages FINAL PREWHERE intDiv(1, x) = 1 WHERE intDiv(2, denom) = 2 SETTINGS query_plan_optimize_lazy_final = 1)
+WHERE explain LIKE '%Newest rows that pass the predicates%';
+DROP ROW POLICY 05963_policy ON t_lazy_final_filter_stages;
+
+-- Without short-circuit evaluation, the rows are dropped only after the lazy read.
+SELECT arraySort(groupArray(k)) FROM t_lazy_final_filter_stages FINAL PREWHERE keep = 1 WHERE intDiv(1, x) = 1 SETTINGS query_plan_optimize_lazy_final = 1, short_circuit_function_evaluation = 'disable';
+SELECT count() FROM (EXPLAIN SELECT k FROM t_lazy_final_filter_stages FINAL PREWHERE keep = 1 WHERE intDiv(1, x) = 1 SETTINGS query_plan_optimize_lazy_final = 1, short_circuit_function_evaluation = 'disable')
+WHERE explain LIKE '%Newest rows that pass the predicates%';
+
+
+-- The step that calculates several stages does not keep the aggregation in the order of the sorting key.
+SELECT arraySort(groupArray(k)) FROM t_lazy_final_filter_stages FINAL PREWHERE keep = 1 WHERE intDiv(1, x) = 1 SETTINGS query_plan_optimize_lazy_final = 1, optimize_aggregation_in_order = 1;
+SELECT count() FROM (EXPLAIN SELECT k FROM t_lazy_final_filter_stages FINAL PREWHERE keep = 1 WHERE intDiv(1, x) = 1 SETTINGS query_plan_optimize_lazy_final = 1, optimize_aggregation_in_order = 1)
 WHERE explain LIKE '%Newest rows that pass the predicates%';
 DROP TABLE t_lazy_final_filter_stages;
+
+-- The two parts do not have the column `d`, so the read calculates its `DEFAULT` expression. The read with `PREWHERE`
+-- does not calculate it for a row that `PREWHERE` drops, but the read of the sorting key gets all rows.
+-- So with such a column in a later stage, the rows are dropped only after the lazy read.
+SELECT 'Column with a DEFAULT expression that can throw';
+DROP TABLE IF EXISTS t_lazy_final_filter_default;
+CREATE TABLE t_lazy_final_filter_default (k UInt8, ver UInt8, keep UInt8, denom UInt8) ENGINE = ReplacingMergeTree(ver) ORDER BY k;
+SYSTEM STOP MERGES t_lazy_final_filter_default;
+INSERT INTO t_lazy_final_filter_default VALUES (1, 1, 0, 0);
+INSERT INTO t_lazy_final_filter_default VALUES (1, 2, 1, 1);
+ALTER TABLE t_lazy_final_filter_default ADD COLUMN d UInt8 DEFAULT intDiv(1, denom);
+SELECT count() FROM t_lazy_final_filter_default FINAL PREWHERE keep WHERE d = 1 SETTINGS query_plan_optimize_lazy_final = 1;
+SELECT count() FROM (EXPLAIN SELECT k FROM t_lazy_final_filter_default FINAL PREWHERE keep WHERE d = 1 SETTINGS query_plan_optimize_lazy_final = 1)
+WHERE explain LIKE '%LazyReadReplacingFinal%';
+SELECT count() FROM (EXPLAIN SELECT k FROM t_lazy_final_filter_default FINAL PREWHERE keep WHERE d = 1 SETTINGS query_plan_optimize_lazy_final = 1)
+WHERE explain LIKE '%Newest rows that pass the predicates%';
+DROP TABLE t_lazy_final_filter_default;
 
 -- The read that builds the set of keys can calculate the parts of `WHERE` in separate steps of `PREWHERE`.
 -- Without short-circuit evaluation, `and` does not keep this.

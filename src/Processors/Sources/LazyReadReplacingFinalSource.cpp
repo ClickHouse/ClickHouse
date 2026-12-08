@@ -8,7 +8,11 @@
 #include <Functions/FunctionFactory.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ExpressionActions.h>
+#include <Columns/ColumnsNumber.h>
+#include <Common/assert_cast.h>
+#include <Processors/ISimpleTransform.h>
 #include <Processors/Port.h>
+#include <Processors/QueryPlan/ITransformingStep.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
 #include <Processors/QueryPlan/BuildQueryPipelineSettings.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
@@ -126,12 +130,132 @@ static void calculateGlobalOffset(ActionsDAG & dag, ReadFromMergeTree & reading_
         dag.getOutputs().push_back(part_offset_in);
 }
 
+namespace
+{
+
+/// Adds the column `LazyFinalSharedState::filter_column_name`: 1 for a row that passes all stages of `LazyFinalFilter`.
+/// A stage is calculated only for the rows that pass the earlier stages, so a predicate cannot throw an exception
+/// for a row that the read with these predicates would drop before it. No row is removed from the chunk.
+class LazyFinalFilterTransform : public ISimpleTransform
+{
+public:
+    LazyFinalFilterTransform(SharedHeader input_header, SharedHeader output_header, VectorWithMemoryTracking<ExpressionActionsPtr> stages_)
+        : ISimpleTransform(std::move(input_header), std::move(output_header), false)
+        , stages(std::move(stages_))
+    {
+    }
+
+    String getName() const override { return "LazyFinalFilterTransform"; }
+
+protected:
+    void transform(Chunk & chunk) override
+    {
+        const size_t num_rows = chunk.getNumRows();
+        auto result = ColumnUInt8::create(num_rows, static_cast<UInt8>(1));
+        auto & result_data = result->getData();
+
+        /// The rows that pass the stages calculated up to now, in the order of the chunk.
+        Block block = getInputPort().getHeader().cloneWithColumns(chunk.getColumns());
+
+        for (size_t stage = 0; stage < stages.size() && block.rows() > 0; ++stage)
+        {
+            stages[stage]->execute(block);
+
+            /// The result of a function over a sparse column can be sparse.
+            auto stage_column = block.getByName(LazyFinalSharedState::filter_column_name).column->convertToFullColumnIfConst()->convertToFullColumnIfSparse();
+            block.erase(String(LazyFinalSharedState::filter_column_name));
+            const auto & stage_data = assert_cast<const ColumnUInt8 &>(*stage_column).getData();
+
+            size_t pos = 0;
+            size_t num_passed = 0;
+            for (auto & value : result_data)
+            {
+                if (value)
+                {
+                    value = stage_data[pos++];
+                    num_passed += value;
+                }
+            }
+
+            if (num_passed == 0)
+                break;
+
+            if (stage + 1 < stages.size() && num_passed < stage_data.size())
+            {
+                for (auto & column : block)
+                    column.column = column.column->filter(stage_data, num_passed);
+            }
+        }
+
+        /// The loop stops when no row is left, with the values of the last calculated stage in the result.
+        chunk.addColumn(std::move(result));
+    }
+
+private:
+    VectorWithMemoryTracking<ExpressionActionsPtr> stages;
+};
+
+class LazyFinalFilterStep : public ITransformingStep
+{
+public:
+    LazyFinalFilterStep(const SharedHeader & input_header_, const LazyFinalFilter & filter_)
+        : ITransformingStep(input_header_, makeOutputHeader(*input_header_), getTraits())
+        , filter(filter_)
+    {
+        setStepDescription("Predicates for the newest rows");
+    }
+
+    String getName() const override { return "LazyFinalFilter"; }
+
+    void transformPipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings & settings) override
+    {
+        VectorWithMemoryTracking<ExpressionActionsPtr> stages;
+        for (const auto & dag : filter.stages)
+            stages.push_back(std::make_shared<ExpressionActions>(dag.clone(), settings.getActionsSettings()));
+
+        pipeline.addSimpleTransform([&](const SharedHeader & header)
+        {
+            return std::make_shared<LazyFinalFilterTransform>(header, getOutputHeader(), stages);
+        });
+    }
+
+    void updateOutputHeader() override { output_header = makeOutputHeader(*input_headers.front()); }
+
+private:
+    static ITransformingStep::Traits getTraits()
+    {
+        return ITransformingStep::Traits
+        {
+            {
+                .returns_single_stream = false,
+                .preserves_number_of_streams = true,
+                .preserves_sorting = true,
+            },
+            {
+                .preserves_number_of_rows = true,
+            }
+        };
+    }
+
+    static SharedHeader makeOutputHeader(const Block & input_header)
+    {
+        Block header = input_header;
+        header.insert({std::make_shared<DataTypeUInt8>(), String(LazyFinalSharedState::filter_column_name)});
+        return std::make_shared<const Block>(std::move(header));
+    }
+
+    /// Owned by `LazyFinalSharedState`, which the owner of the plan with this step holds.
+    const LazyFinalFilter & filter;
+};
+
+}
+
 QueryPlan LazyReadReplacingFinalSource::buildPlanFromReadingStep(
     std::unique_ptr<ReadFromMergeTree> reading,
     const StorageMetadataPtr & metadata_snapshot,
     const MergeTreeData & data,
     ContextPtr query_context,
-    const ActionsDAG * filter_dag)
+    const LazyFinalFilter * filter)
 {
     const auto & settings = query_context->getSettingsRef();
     const auto & sorting_key = metadata_snapshot->getSortingKey();
@@ -145,13 +269,19 @@ QueryPlan LazyReadReplacingFinalSource::buildPlanFromReadingStep(
 
         plan.addStep(std::move(reading));
 
-        /// Calculate the predicates of the query for every row, before the sorting key expression
-        /// can remove their columns. Only the value of the newest row of each key is used.
-        if (filter_dag)
+        /// Calculate the predicates of the query, before the sorting key expression can remove their columns.
+        /// Only the value of the newest row of each key is used.
+        /// One stage is a plain expression. `ExpressionStep` keeps the plan open for other optimizations,
+        /// e.g. the aggregation in the order of the sorting key.
+        if (filter && filter->stages.size() == 1)
         {
-            auto filter_step = std::make_unique<ExpressionStep>(plan.getCurrentHeader(), filter_dag->clone());
+            auto filter_step = std::make_unique<ExpressionStep>(plan.getCurrentHeader(), filter->stages.front().clone());
             filter_step->setStepDescription("Predicates for the newest rows");
             plan.addStep(std::move(filter_step));
+        }
+        else if (filter)
+        {
+            plan.addStep(std::make_unique<LazyFinalFilterStep>(plan.getCurrentHeader(), *filter));
         }
 
         plan.addStep(std::make_unique<ExpressionStep>(plan.getCurrentHeader(), std::move(dag)));
@@ -165,7 +295,7 @@ QueryPlan LazyReadReplacingFinalSource::buildPlanFromReadingStep(
     /// For wider types, use tuple(version, __global_row_index).
     /// When there's no version column, just use max(__global_row_index).
     ///
-    /// With `filter_dag`, the value of the predicates is the lowest bit of the packed value, below the row index:
+    /// With `filter`, the value of the predicates is the lowest bit of the packed value, below the row index:
     /// the order of the rows stays the same, and one `max` gives the newest row and the value of its predicates
     /// without one more aggregate function. `__global_row_index` is an offset in the parts, it is far below 2^63.
     /// With `tuple`, the value of the predicates is a separate `argMax`.
@@ -219,7 +349,7 @@ QueryPlan LazyReadReplacingFinalSource::buildPlanFromReadingStep(
             auto shift_column = shift_type->createColumnConst(0, Field(UInt8(64)));
             const auto * shift_amount = &dag.addColumn(std::move(shift_column), std::move(shift_type), "__shift_64");
             const auto * shifted = &dag.addFunction(bit_shift_left, {version_128, shift_amount}, {});
-            if (filter_dag)
+            if (filter)
             {
                 const auto * filter_128 = &dag.addFunction(to_uint128, {&dag.findInOutputs(filter_column_name)}, {});
                 row_index_128 = &dag.addFunction(plus_func, {shift_by_one(dag, row_index_128, "bitShiftLeft"), filter_128}, {});
@@ -239,7 +369,7 @@ QueryPlan LazyReadReplacingFinalSource::buildPlanFromReadingStep(
 
         plan.addStep(std::make_unique<ExpressionStep>(plan.getCurrentHeader(), std::move(dag)));
     }
-    else if (filter_dag)
+    else if (filter)
     {
         const auto & header = plan.getCurrentHeader();
         ActionsDAG dag(header->getColumnsWithTypeAndName());
@@ -322,7 +452,7 @@ QueryPlan LazyReadReplacingFinalSource::buildPlanFromReadingStep(
         }
 
         /// The value of the predicates for the newest row of the key, when it is not in the packed value.
-        if (filter_dag && !filter_is_packed)
+        if (filter && !filter_is_packed)
         {
             argmax_filter_name = fmt::format("argMax({}, {})", filter_column_name, tiebreaker_column_name);
 
@@ -435,7 +565,7 @@ QueryPlan LazyReadReplacingFinalSource::buildPlanFromReadingStep(
             else
             {
                 row_index_node = inputs[agg_header->getPositionByName(argmax_row_index_name)];
-                if (filter_dag)
+                if (filter)
                     filter_node = inputs[agg_header->getPositionByName(argmax_filter_name)];
             }
             row_index_node = &rename_dag.addAlias(*row_index_node, "__global_row_index");
@@ -473,7 +603,7 @@ QueryPlan LazyReadReplacingFinalSource::buildPlanFromReadingStep(
 
         /// Drop the rows that do not pass the predicates of the query, so that the other columns
         /// are read lazily only for the rows of the result.
-        if (filter_dag)
+        if (filter)
         {
             auto filter_step = std::make_unique<FilterStep>(
                 plan.getCurrentHeader(),
@@ -493,7 +623,7 @@ void LazyReadReplacingFinalSource::work()
     auto & reading = shared_state->reading_step;
     chassert(reading);
 
-    auto plan = buildPlanFromReadingStep(std::move(reading), metadata_snapshot, data, query_context, shared_state->filter_dag.get());
+    auto plan = buildPlanFromReadingStep(std::move(reading), metadata_snapshot, data, query_context, shared_state->filter.get());
 
     auto builder = plan.buildQueryPipeline(QueryPlanOptimizationSettings(query_context), BuildQueryPipelineSettings(query_context));
 

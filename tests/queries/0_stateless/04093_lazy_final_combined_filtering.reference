@@ -39,7 +39,7 @@ Expression ((Project names + Projection))
                       Aggregating
                         Expression
                           Expression
-                            Expression (Predicates for the newest rows)
+                            LazyFinalFilter (Predicates for the newest rows)
                               ReadFromMergeTree (default.t_lazy_final_combined)
                               Indexes:
                                 PrimaryKey

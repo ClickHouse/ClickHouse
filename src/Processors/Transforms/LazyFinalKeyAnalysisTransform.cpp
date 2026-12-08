@@ -107,7 +107,7 @@ std::unique_ptr<ReadFromMergeTree> LazyFinalKeyAnalysisTransform::buildReadingSt
     PartitionIdToMaxBlockPtr max_block_numbers_to_read,
     RangesInDataPartsPtr ranges,
     ContextPtr query_context,
-    const ActionsDAG * filter_dag)
+    const LazyFinalFilter * filter)
 {
     const auto & settings = query_context->getSettingsRef();
     const auto & sorting_key = metadata_snapshot->getSortingKey();
@@ -130,14 +130,14 @@ std::unique_ptr<ReadFromMergeTree> LazyFinalKeyAnalysisTransform::buildReadingSt
         columns_to_read.insert(merging_params.is_deleted_column);
         all_column_names.push_back(merging_params.is_deleted_column);
     }
-    /// The columns of the predicates that are calculated for every row, see `LazyFinalSharedState::filter_dag`.
-    /// The names are owned by the DAG, which outlives this function.
-    if (filter_dag)
+    /// The columns of the predicates of the query, see `LazyFinalSharedState::filter`.
+    /// The names are owned by the filter, which outlives this function.
+    if (filter)
     {
-        for (const auto * input : filter_dag->getInputs())
+        for (const auto & name : filter->storage_columns)
         {
-            if (columns_to_read.insert(input->result_name).second)
-                all_column_names.push_back(input->result_name);
+            if (columns_to_read.insert(name).second)
+                all_column_names.push_back(name);
         }
     }
 
@@ -168,7 +168,7 @@ void LazyFinalKeyAnalysisTransform::work()
 {
     auto reading = buildReadingStep(
         metadata_snapshot, mutations_snapshot, storage_snapshot,
-        data_settings, data, max_block_numbers_to_read, ranges, query_context, shared_state->filter_dag.get());
+        data_settings, data, max_block_numbers_to_read, ranges, query_context, shared_state->filter.get());
 
     /// Count total marks before index analysis.
     size_t total_marks = 0;
