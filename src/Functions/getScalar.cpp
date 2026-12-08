@@ -9,7 +9,6 @@
 #include <Common/Macros.h>
 #include <Core/Block.h>
 #include <Core/Field.h>
-#include <Core/Settings.h>
 
 
 namespace DB
@@ -17,11 +16,6 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int ILLEGAL_TYPE_OF_ARGUMENT;
-}
-
-namespace Setting
-{
-    extern const SettingsBool serialize_query_plan;
 }
 
 namespace
@@ -134,47 +128,21 @@ public:
         return std::make_shared<FunctionGetSpecialScalar>(context_, function_name_, scalar_name_);
     }
 
-    struct ResolvedScalar
+    static ColumnWithTypeAndName createScalar(ContextPtr context_, const char * scalar_name_)
     {
-        ColumnWithTypeAndName column;
-        bool resolved = false;
-    };
-
-    /// `resolved` is false when the returned column is the placeholder 0. A distributed
-    /// initiator has no shard index yet and must not fold that placeholder.
-    static ResolvedScalar createScalar(ContextPtr context_, const char * scalar_name_)
-    {
-        ResolvedScalar result;
-
         if (auto block = context_->tryGetSpecialScalar(scalar_name_))
-        {
-            result.column = block->getByPosition(0);
-            result.resolved = true;
-            return result;
-        }
-
+            return block->getByPosition(0);
         if (context_->hasQueryContext())
         {
             if (context_->getQueryContext()->hasScalar(scalar_name_))
-            {
-                result.column = context_->getQueryContext()->getScalar(scalar_name_).getByPosition(0);
-                result.resolved = true;
-                return result;
-            }
+                return context_->getQueryContext()->getScalar(scalar_name_).getByPosition(0);
         }
-
-        result.column = {DataTypeUInt32().createColumnConst(1, 0), std::make_shared<DataTypeUInt32>(), scalar_name_};
-        return result;
+        return {DataTypeUInt32().createColumnConst(1, 0), std::make_shared<DataTypeUInt32>(), scalar_name_};
     }
 
     FunctionGetSpecialScalar(ContextPtr context_, const char * function_name_, const char * scalar_name_)
-        : function_name(function_name_)
+        : scalar(createScalar(context_, scalar_name_)), is_distributed(context_->isDistributed()), function_name(function_name_)
     {
-        auto resolved_scalar = createScalar(context_, scalar_name_);
-        scalar = std::move(resolved_scalar.column);
-        scalar_resolved = resolved_scalar.resolved;
-        is_distributed = context_->isDistributed();
-        serialize_query_plan = context_->getSettingsRef()[Setting::serialize_query_plan];
     }
 
     [[nodiscard]] String getName() const override
@@ -186,18 +154,10 @@ public:
 
     [[nodiscard]] bool isServerConstant() const override { return true; }
 
-    /// A non-distributed query folds, including the placeholder `0`.
-    /// A distributed query folds a resolved scalar only when `serialize_query_plan` is on: the
-    /// per-shard plan is built after `_shard_num` / `_shard_count` are installed, and the constant
-    /// has to sit on the DAG node so a worker that has no scalar still returns that shard index.
-    /// With serialization off, each shard plans the original query itself. Folding here would bake
-    /// an outer hop's shard index into every inner shard.
-    [[nodiscard]] bool isSuitableForConstantFolding() const override
-    {
-        if (!is_distributed)
-            return true;
-        return scalar_resolved && serialize_query_plan;
-    }
+    /// A distributed context keeps the outer hop's `_shard_num`. Folding it would send that index
+    /// to every inner shard when the next hop receives query text, including when
+    /// `distributed_group_by_no_merge` is set and `serialize_query_plan` does not send a plan.
+    [[nodiscard]] bool isSuitableForConstantFolding() const override { return !is_distributed; }
 
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
 
@@ -230,9 +190,7 @@ public:
 
 private:
     ColumnWithTypeAndName scalar;
-    bool scalar_resolved = false;
-    bool is_distributed = false;
-    bool serialize_query_plan = false;
+    bool is_distributed;
     const char * function_name;
 };
 

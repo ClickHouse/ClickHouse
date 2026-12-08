@@ -30,5 +30,15 @@ SETTINGS make_distributed_plan = 1, serialize_query_plan = 1, distributed_plan_e
 SELECT shardNum() AS s, shardCount() AS c, count() FROM t_shardnum_dist GROUP BY s, c ORDER BY s, c
 SETTINGS make_distributed_plan = 0, serialize_query_plan = 1, enable_parallel_replicas = 0;
 
+-- `distributed_group_by_no_merge` sends query text even when `serialize_query_plan` is on.
+-- The outer hop's shard index must not be baked into both inner shards.
+SELECT s
+FROM remote('127.0.0.1', view(
+    SELECT shardNum() AS s
+    FROM remote('127.0.0.{1,2}', system.one)
+))
+ORDER BY s
+SETTINGS serialize_query_plan = 1, distributed_group_by_no_merge = 1, prefer_localhost_replica = 0, enable_parallel_replicas = 0, make_distributed_plan = 0;
+
 DROP TABLE t_shardnum_dist;
 DROP TABLE t_shardnum_local;
