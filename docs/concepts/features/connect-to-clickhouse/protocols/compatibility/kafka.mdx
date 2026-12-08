@@ -137,7 +137,7 @@ If the table does not have the columns `key`, `timestamp`, or `headers`, these f
 
 ## Offsets {#offsets}
 
-The offset of a record is `_block_number * 2^32 + _block_offset`. The offsets increase in the order of commit of the inserted blocks, and have gaps between blocks, like in a compacted Kafka topic. The clients handle such gaps. The records are read with a streaming query, which returns only the committed prefix of blocks of every partition, so a consumer never skips a block that is still being inserted, even with concurrent inserts into a `ReplicatedMergeTree` table.
+The offset of a record is `_block_number * 2^24 + _block_offset`. A block of a topic can have at most `2^24` rows; an insert is usually split into blocks of at most `max_insert_block_size` rows. The offsets increase in the order of commit of the inserted blocks, and have gaps between blocks, like in a compacted Kafka topic. The clients handle such gaps. The records are read with a streaming query, which returns only the committed prefix of blocks of every partition, so a consumer never skips a block that is still being inserted, even with concurrent inserts into a `ReplicatedMergeTree` table.
 
 Because of the gaps, the difference between two offsets is not the number of records between them: a consumer lag reported by monitoring tools is zero when the consumer is at the end of a partition, but it is large when the consumer is behind by one or more blocks.
 

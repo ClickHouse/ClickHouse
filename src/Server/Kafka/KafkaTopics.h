@@ -33,7 +33,7 @@ class MergeTreeData;
   * is a topic with the partitions numbered by the values of this column. The number of partitions is taken
   * from a constraint `CHECK <column> < N`, or from the largest existing partition otherwise.
   *
-  * The offset of a record is `_block_number << 32 | _block_offset`: the offsets are ascending in the
+  * The offset of a record is `_block_number << 24 | _block_offset`: the offsets are ascending in the
   * order of commit, and have gaps between blocks, as in a compacted Kafka topic. Every inserted record
   * batch is one block. The records are read with a streaming query (`FROM table STREAM`), which only
   * returns the committed prefix of blocks of every partition, so the offsets never go backwards
@@ -135,9 +135,27 @@ TopicResolution resolveTopic(const String & name, const BrokerSettings & setting
 /// The names of the topics in the default database, which the user is allowed to see.
 std::vector<String> listTopics(const BrokerSettings & settings, ContextPtr context);
 
-constexpr Int64 makeOffset(UInt64 block_number, UInt64 block_offset)
+/// The offset of a record is `_block_number << BLOCK_OFFSET_BITS | _block_offset`. The number of the bits for the block
+/// number is the larger part of the 63 bits of a non-negative offset: every produced record batch is a block, so a busy topic
+/// has many blocks, while a block rarely has many rows (an insert is split into blocks of `max_insert_block_size` rows).
+constexpr size_t BLOCK_OFFSET_BITS = 24;
+constexpr UInt64 MAX_BLOCK_OFFSET = (1ULL << BLOCK_OFFSET_BITS) - 1;
+
+/// The offset of the row `block_offset` of the block. Throws if it does not fit into a non-negative `Int64`,
+/// or the block has too many rows: the offsets must not go backwards or collide with the offsets of other blocks.
+Int64 makeOffset(UInt64 block_number, UInt64 block_offset);
+
+/// The offset after the last row of the block, given the number of its rows.
+Int64 makeEndOffset(UInt64 block_number, UInt64 end_offset);
+
+constexpr Int64 offsetBlockNumber(Int64 offset)
 {
-    return static_cast<Int64>((block_number << 32) | block_offset);
+    return offset >> BLOCK_OFFSET_BITS;
+}
+
+constexpr Int64 offsetBlockOffset(Int64 offset)
+{
+    return offset & MAX_BLOCK_OFFSET;
 }
 
 struct PartitionState

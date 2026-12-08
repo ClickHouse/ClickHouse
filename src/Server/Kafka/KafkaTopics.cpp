@@ -393,6 +393,27 @@ UInt64 getBlockEndOffset(const Topic & topic, const String & partition_id, Int64
 }
 
 
+Int64 makeOffset(UInt64 block_number, UInt64 block_offset)
+{
+    if (block_offset > MAX_BLOCK_OFFSET)
+        throw Exception(ErrorCodes::INCORRECT_DATA,
+            "The block offset {} does not fit into a Kafka offset: a block of a topic can have at most {} rows",
+            block_offset, MAX_BLOCK_OFFSET + 1);
+
+    /// The last block number is reserved, so that the end offset of a block is not larger than the max `Int64`.
+    if (block_number >= (1ULL << (63 - BLOCK_OFFSET_BITS)) - 1)
+        throw Exception(ErrorCodes::INCORRECT_DATA, "The block number {} does not fit into a Kafka offset", block_number);
+
+    return static_cast<Int64>((block_number << BLOCK_OFFSET_BITS) | block_offset);
+}
+
+Int64 makeEndOffset(UInt64 block_number, UInt64 end_offset)
+{
+    if (end_offset == 0)
+        return makeOffset(block_number, 0);
+    return makeOffset(block_number, end_offset - 1) + 1;
+}
+
 TopicResolution resolveTopic(const String & name, const BrokerSettings & settings, ContextPtr context)
 {
     TopicResolution res;
@@ -495,7 +516,7 @@ std::map<Int32, PartitionState> getPartitionStates(const Topic & topic, const st
         {
             state.safe_block_number = it->second;
             UInt64 end_offset = getBlockEndOffset(topic, partition_id, it->second, context);
-            state.high_watermark = std::max(state.high_watermark, makeOffset(it->second, end_offset));
+            state.high_watermark = std::max(state.high_watermark, makeEndOffset(it->second, end_offset));
         }
     }
     return res;
@@ -587,9 +608,9 @@ void appendBatches(FetchPartitionResult & result, std::vector<Record> & records)
     size_t begin = 0;
     while (begin < records.size())
     {
-        /// One batch per block: the offset deltas inside it fit into 32 bits.
+        /// One batch per block: the offset deltas inside it fit into `Int32`.
         size_t end = begin + 1;
-        while (end < records.size() && (records[end].offset >> 32) == (records[begin].offset >> 32))
+        while (end < records.size() && offsetBlockNumber(records[end].offset) == offsetBlockNumber(records[begin].offset))
             ++end;
 
         std::vector<Record> batch(std::make_move_iterator(records.begin() + begin), std::make_move_iterator(records.begin() + end));
@@ -616,8 +637,8 @@ bool readPartitions(
     {
         reads_by_partition_id[read->partition_id] = read;
 
-        const Int64 block_number = read->start_offset >> 32;
-        const Int64 block_offset = read->start_offset & 0xFFFFFFFF;
+        const Int64 block_number = offsetBlockNumber(read->start_offset);
+        const Int64 block_offset = offsetBlockOffset(read->start_offset);
 
         /// The cursor is the position of the last read record.
         if (!cursor.empty())
@@ -681,11 +702,7 @@ bool readPartitions(
                 continue;
 
             PendingRead & read = *it->second;
-            UInt64 block_offset = block_offsets.getUInt(row);
-            if (block_offset > 0xFFFFFFFF)
-                throw Exception(ErrorCodes::INCORRECT_DATA, "The block offset {} does not fit into a Kafka offset", block_offset);
-
-            Int64 offset = makeOffset(block_numbers.getUInt(row), block_offset);
+            Int64 offset = makeOffset(block_numbers.getUInt(row), block_offsets.getUInt(row));
             if (offset < read.start_offset || offset >= read.high_watermark || (!read.records.empty() && offset <= read.records.back().offset))
                 continue;
 
@@ -782,7 +799,7 @@ std::vector<FetchPartitionResult> fetch(
         read.high_watermark = state.high_watermark;
         read.safe_block_number = state.safe_block_number;
         read.max_bytes = std::max<Int32>(request.max_bytes, 1);
-        read.bound = chooseBlockNumberBound(topic, partition_id, start_offset >> 32, state.safe_block_number, std::min(read.max_bytes, max_bytes));
+        read.bound = chooseBlockNumberBound(topic, partition_id, offsetBlockNumber(start_offset), state.safe_block_number, std::min(read.max_bytes, max_bytes));
     }
 
     if (pending.empty())

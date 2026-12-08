@@ -66,7 +66,7 @@ $CLICKHOUSE_CLIENT -q "SELECT key, value, header_names, header_values FROM resul
 echo "--- the Kafka offset is _block_number * 2^32 + _block_offset"
 $CLICKHOUSE_CLIENT -q "
     SELECT count() FROM result AS r INNER JOIN topic AS t ON r.value = t.value
-    WHERE r.offset = t._block_number * 4294967296 + t._block_offset AND r.partition = t.partition"
+    WHERE r.offset = t._block_number * 16777216 + t._block_offset AND r.partition = t.partition"
 
 $CLICKHOUSE_CLIENT -q "
     CREATE TABLE producer (n UInt64, s String)

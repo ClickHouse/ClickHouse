@@ -51,7 +51,7 @@ def connect(user):
 
 
 def block_offset(offset):
-    return offset & 0xFFFFFFFF
+    return offset & 0xFFFFFF
 
 
 print("Row policies")
