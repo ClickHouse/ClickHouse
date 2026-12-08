@@ -138,10 +138,11 @@ PrewhereInfoPtr prewhereOf(const ActionsDAG & dag, const ActionsDAG::NodeRawCons
 /// Splits the `and` of `conditions` into steps. Returns, for each step, the indices in `conditions` of the conditions it runs.
 std::vector<std::vector<size_t>> splitIntoSteps(const ActionsDAG & dag, const ActionsDAG::NodeRawConstPtrs & conditions)
 {
+    const auto prewhere_info = prewhereOf(dag, conditions);
     PrewhereExprInfo prewhere;
     VectorWithMemoryTracking<ActionsDAG::NodeRawConstPtrs> step_conditions;
     EXPECT_TRUE(tryBuildPrewhereSteps(
-        prewhereOf(dag, conditions), ExpressionActionsSettings{}, prewhere, false, false, nullptr, &step_conditions));
+        prewhere_info, ExpressionActionsSettings{}, prewhere, false, false, nullptr, &step_conditions));
     std::vector<std::vector<size_t>> indices;
     for (const auto & step : step_conditions)
     {

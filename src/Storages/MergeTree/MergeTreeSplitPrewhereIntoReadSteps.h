@@ -19,7 +19,7 @@ struct IndexReadTask;
 using IndexReadTasks = std::map<String, IndexReadTask>;
 
 /// `step_conditions`, if set, receives for each step the conditions of the flattened conjunction that it runs. A condition in
-/// `step_starts` always starts a new step.
+/// `step_starts` always starts a new step. Both hold nodes of the DAG of `prewhere_info`.
 bool tryBuildPrewhereSteps(
     PrewhereInfoPtr prewhere_info,
     const ExpressionActionsSettings & actions_settings,
