@@ -62,6 +62,9 @@ namespace impl
       * The dictionary does not take more memory with it: an interval is stored along with an index of 8 bytes,
       * so its two bounds are padded to 8 bytes if they are shorter.
       *
+      * A range of a 512-bit type (`Int512`, `UInt512`, `Decimal512`) is not supported: these types are too rare
+      * to compile the dictionary for one more stored type. `DictionaryStructure` refuses such a range.
+      *
       * This is an array of the stored values of a column of the range.
       */
     using RangeStorageValues = std::variant<
@@ -200,16 +203,19 @@ private:
             AttributeContainerType<UInt64>,
             AttributeContainerType<UInt128>,
             AttributeContainerType<UInt256>,
+            AttributeContainerType<UInt512>,
             AttributeContainerType<Int8>,
             AttributeContainerType<Int16>,
             AttributeContainerType<Int32>,
             AttributeContainerType<Int64>,
             AttributeContainerType<Int128>,
             AttributeContainerType<Int256>,
+            AttributeContainerType<Int512>,
             AttributeContainerType<Decimal32>,
             AttributeContainerType<Decimal64>,
             AttributeContainerType<Decimal128>,
             AttributeContainerType<Decimal256>,
+            AttributeContainerType<Decimal512>,
             AttributeContainerType<DateTime64>,
             AttributeContainerType<Time64>,
             AttributeContainerType<Float32>,
