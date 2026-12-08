@@ -31,7 +31,6 @@
 #include <Interpreters/convertFieldToType.h>
 #include <Interpreters/Context.h>
 #include <Parsers/ASTIdentifier.h>
-#include <Parsers/ASTLiteral.h>
 #include <Processors/Sources/MongoDBSource.h>
 #include <QueryPipeline/Pipe.h>
 #include <Storages/NamedCollectionsHelpers.h>
@@ -252,7 +251,7 @@ static MongoDBConfiguration getConfigurationImpl(
     for (size_t i = 0; i < engine_args.size(); ++i)
     {
         engine_args[i] = evaluateConstantExpressionOrIdentifierAsLiteral(engine_args[i], context);
-        if (definition_args && !(*definition_args)[i]->as<ASTLiteral>() && !(*definition_args)[i]->as<ASTIdentifier>())
+        if (definition_args && shouldStoreEvaluatedArgument((*definition_args)[i], context))
             (*definition_args)[i] = engine_args[i];
     }
 
