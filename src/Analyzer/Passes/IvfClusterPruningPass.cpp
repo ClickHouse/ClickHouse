@@ -5,7 +5,6 @@
 #include <Analyzer/ConstantNode.h>
 #include <Analyzer/FunctionNode.h>
 #include <Analyzer/InDepthQueryTreeVisitor.h>
-#include <Analyzer/JoinNode.h>
 #include <Analyzer/ListNode.h>
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/SortNode.h>
@@ -322,8 +321,8 @@ public:
             return equals_function;
         };
 
-        /// Build: SELECT cid FROM centroids [WHERE metric(vec, q) <= (1 + epsilon) * (SELECT min(...))]
-        ///        ORDER BY metric(vec, q) ASC LIMIT nprobe
+        /// Build: SELECT cid, metric(vec, q) FROM centroids WHERE level = 0 ORDER BY metric(vec, q) ASC LIMIT nprobe
+        /// A plain ORDER BY ... LIMIT over the centroids, so that the search can use the HNSW index of the centroids table.
         auto centroid_cid_node = std::make_shared<ColumnNode>(*centroid_cid, centroids_table_node);
         auto centroid_vec_node = std::make_shared<ColumnNode>(*centroid_vec, centroids_table_node);
 
@@ -331,70 +330,15 @@ public:
         sub_dist_function->getArguments().getNodes() = {centroid_vec_node, query_vector->clone()};
         resolveOrdinaryFunctionNodeByName(*sub_dist_function, metric_name, context);
 
-        auto sub_sort_node = std::make_shared<SortNode>(sub_dist_function, SortDirection::ASCENDING);
+        auto sub_sort_node = std::make_shared<SortNode>(sub_dist_function->clone(), SortDirection::ASCENDING);
 
         auto subquery_node = std::make_shared<QueryNode>(Context::createCopy(context));
-        subquery_node->setIsSubquery(true);
         subquery_node->getJoinTreeNode() = centroids_table_node;
-        subquery_node->getProjection().getNodes().push_back(centroid_cid_node);
-        subquery_node->resolveProjectionColumns({*centroid_cid});
+        subquery_node->getProjection().getNodes() = {centroid_cid_node, sub_dist_function};
+        subquery_node->resolveProjectionColumns({*centroid_cid, NameAndTypePair{"distance", sub_dist_function->getResultType()}});
         subquery_node->getOrderBy().getNodes().push_back(sub_sort_node);
         subquery_node->getLimit() = std::make_shared<ConstantNode>(Field(nprobe), std::make_shared<DataTypeUInt64>());
         subquery_node->getWhere() = make_leaf_filter(centroids_table_node);
-
-        /// With epsilon > 0 keep only centroids within (1 + epsilon) * nearest distance, capped by nprobe. The nearest distance comes
-        /// from a comma join with SELECT min(...): a scalar subquery would not be analyzed, since passes run after analysis.
-        if (epsilon > 0)
-        {
-            /// The comma join scans the centroids twice; distinct aliases keep the planner's
-            /// column identifiers ("<alias>.vec") from colliding across the two scans.
-            centroids_table_node->setAlias("__ivf_centroids");
-
-            /// Derived table: SELECT min(metric(vec, q)) AS md FROM centroids
-            auto min_centroids_table_node = std::make_shared<TableNode>(centroids_storage, context);
-            min_centroids_table_node->setAlias("__ivf_centroids_min");
-            auto min_vec_node = std::make_shared<ColumnNode>(*centroid_vec, min_centroids_table_node);
-
-            auto min_dist_function = std::make_shared<FunctionNode>(metric_name);
-            min_dist_function->getArguments().getNodes() = {min_vec_node, query_vector->clone()};
-            resolveOrdinaryFunctionNodeByName(*min_dist_function, metric_name, context);
-
-            auto min_function = std::make_shared<FunctionNode>("min");
-            min_function->getArguments().getNodes() = {min_dist_function};
-            resolveAggregateFunctionNodeByName(*min_function, "min");
-
-            NameAndTypePair md_column{"md", min_function->getResultType()};
-            /// The aliases are needed since the subquery is executed from its SQL text.
-            min_function->setAlias("md");
-            auto min_derived_query = std::make_shared<QueryNode>(Context::createCopy(context));
-            min_derived_query->setAlias("__ivf_nearest");
-            min_derived_query->setIsSubquery(true);
-            min_derived_query->getJoinTreeNode() = min_centroids_table_node;
-            min_derived_query->getWhere() = make_leaf_filter(min_centroids_table_node);
-            min_derived_query->getProjection().getNodes().push_back(min_function);
-            min_derived_query->resolveProjectionColumns({md_column});
-
-            /// centroids, (SELECT min(...) AS md FROM centroids)
-            auto cross_join_node = std::make_shared<CrossJoinNode>(centroids_table_node);
-            cross_join_node->appendTable(min_derived_query, CrossJoinNode::JoinType{.is_comma = true});
-            subquery_node->getJoinTreeNode() = cross_join_node;
-
-            /// metric(vec, q) <= (1 + epsilon) * md
-            auto md_column_node = std::make_shared<ColumnNode>(md_column, min_derived_query);
-            auto factor_node = std::make_shared<ConstantNode>(Field(1.0 + epsilon), std::make_shared<DataTypeFloat64>());
-            auto multiply_function = std::make_shared<FunctionNode>("multiply");
-            multiply_function->getArguments().getNodes() = {factor_node, md_column_node};
-            resolveOrdinaryFunctionNodeByName(*multiply_function, "multiply", context);
-
-            auto threshold_function = std::make_shared<FunctionNode>("lessOrEquals");
-            threshold_function->getArguments().getNodes() = {sub_dist_function->clone(), multiply_function};
-            resolveOrdinaryFunctionNodeByName(*threshold_function, "lessOrEquals", context);
-
-            auto and_function = std::make_shared<FunctionNode>("and");
-            and_function->getArguments().getNodes() = {make_leaf_filter(centroids_table_node), threshold_function};
-            resolveOrdinaryFunctionNodeByName(*and_function, "and", context);
-            subquery_node->getWhere() = and_function;
-        }
 
         /// Find the nearest clusters now and filter by them as a constant. The centroids table is read with the grants of the user,
         /// who needs SELECT on it.
@@ -403,7 +347,6 @@ public:
         internal_context->setCurrentQueryId({});
         /// The cluster ids are not the result of the user's query, whose limits must not cut them short or reject them.
         removeResultSettingsForIvfInternalQuery(internal_context);
-        subquery_node->setIsSubquery(false);
         Array cluster_ids;
         {
             /// Executed in a thread group of its own query context, which parts of the execution find through the thread.
@@ -411,12 +354,23 @@ public:
             ThreadGroupSwitcher switcher(thread_group, ThreadName::BACKGROUND_QUERY, /*allow_existing_group=*/ true);
             auto io = executeQuery(subquery_node->toAST()->formatWithSecretsOneLine(), internal_context, QueryFlags{.internal = true}).second;
             PullingPipelineExecutor executor(io.pipeline);
+            /// The rows come nearest first. With epsilon > 0 only the centroids within (1 + epsilon) times the distance of the
+            /// nearest one are kept.
+            std::optional<Float64> max_distance;
             Block block;
             while (executor.pull(block))
             {
-                const auto & column = block.getByPosition(0).column;
-                for (size_t row = 0; row < column->size(); ++row)
-                    cluster_ids.push_back(column->getUInt(row));
+                const auto & cids = block.getByPosition(0).column;
+                const auto & distances = block.getByPosition(1).column;
+                for (size_t row = 0; row < cids->size(); ++row)
+                {
+                    const Float64 distance = distances->getFloat64(row);
+                    if (!max_distance)
+                        max_distance = epsilon > 0 ? (1 + epsilon) * distance : std::numeric_limits<Float64>::infinity();
+                    if (distance > *max_distance)
+                        break;
+                    cluster_ids.push_back(cids->getUInt(row));
+                }
             }
             io.onFinish();
         }
