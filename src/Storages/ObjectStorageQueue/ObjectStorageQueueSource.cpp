@@ -1326,20 +1326,30 @@ void ObjectStorageQueueSource::FileIterator::resolveForeignHeldFile(const std::s
 
     /// Only the smallest blocker of a domain blocks anything that the remaining ones do not.
     const bool smallest_blocker_resolved = held_it == held_files.begin();
+
+    /// Everything that may throw (the copies allocate) is done before the path is erased: an
+    /// exception must not leave an empty set of the domain published, because the hand-out gate
+    /// may observe it once the unwinding releases `next_mutex`, and it dereferences the smallest
+    /// element of every domain it finds.
+    std::optional<OrderingDomain> domain;
+    std::optional<std::string> smallest_remaining_blocker;
+    if (smallest_blocker_resolved)
+    {
+        domain = it->first;
+        if (const auto next_it = std::next(held_it); next_it != held_files.end())
+            smallest_remaining_blocker = *next_it;
+    }
+
     held_files.erase(held_it);
     chassert(foreign_held_files_count > 0);
     --foreign_held_files_count;
+    if (held_files.empty())
+        foreign_held_files_per_domain.erase(it);
+
     if (!smallest_blocker_resolved)
         return;
 
-    const auto domain = it->first;
-    std::optional<std::string> smallest_remaining_blocker;
-    if (held_files.empty())
-        foreign_held_files_per_domain.erase(it);
-    else
-        smallest_remaining_blocker = *held_files.begin();
-
-    recheckBlockedFilesForDomain(domain, smallest_remaining_blocker);
+    recheckBlockedFilesForDomain(*domain, smallest_remaining_blocker);
 }
 
 void ObjectStorageQueueSource::FileIterator::rememberBlockedFile(ObjectInfoPtr object)
@@ -1444,14 +1454,34 @@ void ObjectStorageQueueSource::FileIterator::recheckBlockedFilesForDomain(
         return;
 
     LOG_TEST(log, "Rechecking {} files after a foreign-held file in their ordering domain was resolved", unblocked_count);
-    chassert(blocked_files_count >= unblocked_count);
-    blocked_files_count -= unblocked_count;
-    /// Due immediately, unless the file turns out to be foreign-held itself.
-    for (auto unblocked = still_blocked; unblocked != blocked_files.end(); ++unblocked)
-        queueReplay(std::move(*unblocked));
-    blocked_files.erase(still_blocked, blocked_files.end());
+
+    /// The files are copied, not moved, into the replays, and every file is removed from the
+    /// blocked ones only after its replay was queued: if `queueReplay` throws, each file is
+    /// either a replay or still blocked, and no null object remains in `blocked_files`.
+    const size_t first_unblocked = std::distance(blocked_files.begin(), still_blocked);
+    size_t queued = 0;
+    std::exception_ptr queue_error;
+    try
+    {
+        /// Due immediately, unless the file turns out to be foreign-held itself.
+        for (; queued < unblocked_count; ++queued)
+            queueReplay(blocked_files[first_unblocked + queued]);
+    }
+    catch (...)
+    {
+        queue_error = std::current_exception();
+    }
+
+    blocked_files.erase(
+        blocked_files.begin() + first_unblocked,
+        blocked_files.begin() + first_unblocked + queued);
+    chassert(blocked_files_count >= queued);
+    blocked_files_count -= queued;
     if (blocked_files.empty())
         blocked_files_per_domain.erase(it);
+
+    if (queue_error)
+        std::rethrow_exception(queue_error);
 }
 
 bool ObjectStorageQueueSource::FileIterator::isBlockedByForeignHeldFile(const std::string & path)
