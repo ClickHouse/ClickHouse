@@ -141,13 +141,15 @@ private:
 };
 
 /// Builds the runtime Bloom filters that the build streams of a `GraceHashJoin` left to it, one per key column. No hash table
-/// holds every key, so the join inserts the keys of each right block before it splits the block into buckets. The filters are
-/// sized for the planner's estimate of the build rows, and never smaller than the filters of the streams. After the build each
-/// filter is halved to the size that suits the number of keys its set bits imply.
+/// holds every key, so the join inserts the keys of each right block before it splits the block into buckets. The first right
+/// block allocates the filters. They are sized for the planner's estimate of the build rows, at most `max_bytes` for all key
+/// columns together, but never smaller than the filters of the streams. After the build each filter is halved to the size that
+/// suits the number of keys its set bits imply.
 class GraceRuntimeBloomFilter
 {
 public:
-    GraceRuntimeBloomFilter(RuntimeFilterLookupPtr lookup_, VectorWithMemoryTracking<DeferredRuntimeBloomFilter> deferred_);
+    GraceRuntimeBloomFilter(
+        RuntimeFilterLookupPtr lookup_, VectorWithMemoryTracking<DeferredRuntimeBloomFilter> deferred_, size_t max_bytes);
 
     /// Thread-safe.
     void insert(const Block & block);
@@ -161,6 +163,8 @@ private:
     RuntimeBloomFiltersOfKeyColumns filters;
     /// The names of the key columns of `filters`.
     Names key_names;
+    size_t filter_bytes = 0;
+    std::once_flag allocated;
     std::atomic<size_t> next_first_partition = 0;
 };
 

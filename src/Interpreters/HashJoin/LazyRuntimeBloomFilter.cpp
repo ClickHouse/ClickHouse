@@ -477,7 +477,7 @@ void LazyRuntimeBloomFilter::publish()
 }
 
 GraceRuntimeBloomFilter::GraceRuntimeBloomFilter(
-    RuntimeFilterLookupPtr lookup_, VectorWithMemoryTracking<DeferredRuntimeBloomFilter> deferred_)
+    RuntimeFilterLookupPtr lookup_, VectorWithMemoryTracking<DeferredRuntimeBloomFilter> deferred_, size_t max_bytes)
     : lookup(std::move(lookup_))
     , deferred(std::move(deferred_))
     , filters(lookup, sortedKeyPositions(deferred))
@@ -488,13 +488,15 @@ GraceRuntimeBloomFilter::GraceRuntimeBloomFilter(
 
     /// Halving divides the size by a power of 2, so too large a filter only costs memory until the end of the build, while
     /// too small a one fills up and is dropped. A build row adds at most one key.
+    const UInt64 max_bytes_per_column = max_bytes / key_names.size();
     size_t bytes = 0;
     for (const auto & filter : deferred)
     {
         const UInt64 bytes_for_estimated_rows = filter.descriptor.build_rows_estimate.value_or(0) * MIN_BITS_PER_KEY / 8;
-        bytes = std::max<size_t>({bytes, filter.descriptor.stream_bloom_filter_bytes, bytes_for_estimated_rows});
+        bytes = std::max<size_t>(
+            {bytes, filter.descriptor.stream_bloom_filter_bytes, std::min(bytes_for_estimated_rows, max_bytes_per_column)});
     }
-    filters.allocate(roundUpToFilterGranularity(bytes));
+    filter_bytes = roundUpToFilterGranularity(bytes);
 }
 
 void GraceRuntimeBloomFilter::insert(const Block & block)
@@ -504,6 +506,7 @@ void GraceRuntimeBloomFilter::insert(const Block & block)
     VectorWithMemoryTracking<PaddedPODArray<UInt64>> sorted(key_names.size());
     for (size_t column = 0; column < key_names.size(); ++column)
         HashTableBloomFilter::appendHashesOfKeys(*block.getByName(key_names[column]).column, hashes[column]);
+    std::call_once(allocated, [&] { filters.allocate(filter_bytes); });
     filters.insert(hashes, sorted, next_first_partition.fetch_add(1, std::memory_order_relaxed));
     ProfileEvents::increment(ProfileEvents::RuntimeFilterHashTableBloomFilterBuildMicroseconds, watch.elapsedMicroseconds());
 }
@@ -518,6 +521,8 @@ void GraceRuntimeBloomFilter::publish()
         bloom_filters.clear();
         return;
     }
+    /// Allocates only if no right block came: the filters stay empty, so the smallest size will do.
+    std::call_once(allocated, [&] { filters.allocate(FILTER_BYTES_GRANULARITY); });
 
     const auto limits = filters.maxRatiosOfSetBits(targets);
     auto ratio_of_set_bits = [](const SplitBlockBloomFilter & filter, size_t set_bits)
