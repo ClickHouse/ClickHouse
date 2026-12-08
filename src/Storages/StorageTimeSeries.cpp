@@ -1227,7 +1227,7 @@ sample of each interval (see the function `timeSeriesDownsampleSortedArray`). Th
 samples table, added to the rules declared for it:
 
 ```sql
-TTL greatest(toDateTime64(bucket, 0, 'UTC') + toIntervalSecond(offset + samples_bucket_step_seconds), toDateTime64(1, 0, 'UTC'))
+TTL toDateTime64(bucket, 0, 'UTC') + toIntervalSecond(offset + samples_bucket_step_seconds)
     GROUP BY id, bucket
     SET samples = timeSeriesDownsampleSortedArray(timeSeriesGroupArray(samples), interval),
         histograms = timeSeriesDownsampleSortedArray(timeSeriesGroupArray(histograms), interval),

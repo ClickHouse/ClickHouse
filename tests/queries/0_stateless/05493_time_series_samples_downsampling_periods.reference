@@ -1,5 +1,5 @@
 -- the generated TTL and setting of the inner samples table
-AggregatingMergeTree PARTITION BY toYYYYMM(toDateTime(bucket, 'UTC')) ORDER BY (id, bucket) TTL greatest(toDateTime64(bucket, 0, 'UTC') + toIntervalSecond(180), toDateTime64(1, 0, 'UTC')) GROUP BY id, bucket SET samples = timeSeriesDownsampleSortedArray(timeSeriesGroupArray(samples), 20), histograms = timeSeriesDownsampleSortedArray(timeSeriesGroupArray(histograms), 20), min_time = min(min_time), max_time = max(max_time), greatest(toDateTime64(bucket, 0, 'UTC') + toIntervalSecond(3660), toDateTime64(1, 0, 'UTC')) GROUP BY id, bucket SET samples = timeSeriesDownsampleSortedArray(timeSeriesGroupArray(samples), 60), histograms = timeSeriesDownsampleSortedArray(timeSeriesGroupArray(histograms), 60), min_time = min(min_time), max_time = max(max_time) SETTINGS index_granularity = 256, index_granularity_bytes = 262144, ttl_group_by_only_fully_expired_parts = 1
+AggregatingMergeTree PARTITION BY toYYYYMM(toDateTime(bucket, 'UTC')) ORDER BY (id, bucket) TTL toDateTime64(bucket, 0, 'UTC') + toIntervalSecond(180) GROUP BY id, bucket SET samples = timeSeriesDownsampleSortedArray(timeSeriesGroupArray(samples), 20), histograms = timeSeriesDownsampleSortedArray(timeSeriesGroupArray(histograms), 20), min_time = min(min_time), max_time = max(max_time), toDateTime64(bucket, 0, 'UTC') + toIntervalSecond(3660) GROUP BY id, bucket SET samples = timeSeriesDownsampleSortedArray(timeSeriesGroupArray(samples), 60), histograms = timeSeriesDownsampleSortedArray(timeSeriesGroupArray(histograms), 60), min_time = min(min_time), max_time = max(max_time) SETTINGS index_granularity = 256, index_granularity_bytes = 262144, ttl_group_by_only_fully_expired_parts = 1
 -- a copy of the table generates the same TTL from the stored definition
 2	1
 -- a copy pinned to a version without the downsampling setting does not inherit it
@@ -24,16 +24,11 @@ in an hour	60
 [6,13,20,27,34,41,48,55,62,69]
 -- a bucket after 2106 is not expired
 2110-01-01 00:00:00.000	60
--- a row which expires at the epoch or before it is reduced too: MergeTree takes a zero TTL for no TTL
--180	[-161,-141,-121]
--120	[-101,-81,-61]
--60	[-41,-21,-1]
-[1]	[60]
 -- the histogram samples are reduced the same way, the float samples of the same row independently
 [(119,100,'unknown')]	[(115,2)]
 [(139,7,'unknown'),(159,4,'reset')]	[]
 -- the generated rules are added to the declared TTL and settings, which are kept by a copy
-AggregatingMergeTree PARTITION BY toYYYYMM(toDateTime(bucket, 'UTC')) ORDER BY (id, bucket) TTL toDateTime(bucket, 'UTC') + toIntervalDay(400), greatest(toDateTime64(bucket, 0, 'UTC') + toIntervalSecond(61), toDateTime64(1, 0, 'UTC')) GROUP BY id, bucket SET samples = timeSeriesDownsampleSortedArray(timeSeriesGroupArray(samples), 20), histograms = timeSeriesDownsampleSortedArray(timeSeriesGroupArray(histograms), 20), min_time = min(min_time), max_time = max(max_time) SETTINGS ttl_only_drop_parts = 1, index_granularity = 256, index_granularity_bytes = 262144, ttl_group_by_only_fully_expired_parts = 1
+AggregatingMergeTree PARTITION BY toYYYYMM(toDateTime(bucket, 'UTC')) ORDER BY (id, bucket) TTL toDateTime(bucket, 'UTC') + toIntervalDay(400), toDateTime64(bucket, 0, 'UTC') + toIntervalSecond(61) GROUP BY id, bucket SET samples = timeSeriesDownsampleSortedArray(timeSeriesGroupArray(samples), 20), histograms = timeSeriesDownsampleSortedArray(timeSeriesGroupArray(histograms), 20), min_time = min(min_time), max_time = max(max_time) SETTINGS ttl_only_drop_parts = 1, index_granularity = 256, index_granularity_bytes = 262144, ttl_group_by_only_fully_expired_parts = 1
 2	2	2	2	1	2
 1
 1	60

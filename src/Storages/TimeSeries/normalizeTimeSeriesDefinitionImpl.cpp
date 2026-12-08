@@ -746,22 +746,13 @@ namespace
 
     /// The TTL expression of a downsampling rule: a row holds the samples of [bucket, bucket + bucket_step), so it expires
     /// when all of them are older than the offset, like a row of the recent samples table.
-    /// `toDateTime64` keeps the range of the buckets for any type of the timestamps. MergeTree takes a zero TTL for no TTL
-    /// and stores the TTL bounds of a part as unsigned numbers, so the TTL of a bucket before 1970 is limited from below
-    /// by the first second after the epoch.
+    /// `toDateTime64` keeps the range of the buckets for any type of the timestamps.
     ASTPtr makeDownsamplingTTLExpression(UInt64 offset_seconds, UInt64 bucket_step_seconds)
     {
-        auto to_datetime64 = [](ASTPtr time)
-        {
-            return makeASTFunction("toDateTime64", std::move(time),
-                make_intrusive<ASTLiteral>(static_cast<UInt64>(0)), make_intrusive<ASTLiteral>(String{"UTC"}));
-        };
-
-        auto deadline = makeASTOperator("plus",
-            to_datetime64(make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Bucket)),
+        return makeASTOperator("plus",
+            makeASTFunction("toDateTime64", make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Bucket),
+                make_intrusive<ASTLiteral>(static_cast<UInt64>(0)), make_intrusive<ASTLiteral>(String{"UTC"})),
             makeASTFunction("toIntervalSecond", make_intrusive<ASTLiteral>(offset_seconds + bucket_step_seconds)));
-
-        return makeASTFunction("greatest", std::move(deadline), to_datetime64(make_intrusive<ASTLiteral>(static_cast<UInt64>(1))));
     }
 
     /// The TTL rules generated for the `samples_downsampling_periods` setting, one `GROUP BY` rule per level, or nothing

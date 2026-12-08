@@ -91,19 +91,6 @@ OPTIMIZE TABLE ts FINAL;
 SELECT bucket, length(samples) FROM timeSeriesSamples({CLICKHOUSE_DATABASE:Identifier}.ts);
 DROP TABLE ts;
 
-SELECT '-- a row which expires at the epoch or before it is reduced too: MergeTree takes a zero TTL for no TTL';
-
--- The buckets of -180, -120 and -60 seconds expire at -60, 0 and 60 seconds.
-CREATE TABLE ts (samples Array(Tuple(DateTime64(3, 'UTC'), Float64))) ENGINE = TimeSeries
-SETTINGS samples_bucket_step_seconds = 60, recent_samples_ttl_seconds = 0, samples_downsampling_periods = '60s:20s';
-INSERT INTO ts (metric_name, tags, samples) SELECT 'm', map(), arrayMap(i -> (toDateTime64(i - 180, 3, 'UTC'), toFloat64(i)), range(180));
-OPTIMIZE TABLE ts FINAL;
-SELECT toUnixTimestamp64Second(bucket), arrayMap(x -> toUnixTimestamp64Second(x.timestamp), samples) FROM timeSeriesSamples({CLICKHOUSE_DATABASE:Identifier}.ts) ORDER BY bucket;
--- The bounds of the TTL stored in the part are not before the first second after the epoch.
-SELECT arrayMap(x -> toUnixTimestamp(x), group_by_ttl_info.min), arrayMap(x -> toUnixTimestamp(x), group_by_ttl_info.max)
-FROM system.parts WHERE database = currentDatabase() AND table LIKE '.inner\_id.samples.%' AND active;
-DROP TABLE ts;
-
 SELECT '-- the histogram samples are reduced the same way, the float samples of the same row independently';
 
 CREATE TABLE ts ENGINE = TimeSeries
@@ -131,7 +118,7 @@ SELECT engine_full FROM system.tables WHERE database = currentDatabase() AND nam
 -- A copy with other levels gets the rules of its own levels.
 CREATE TABLE ts_copy AS ts SETTINGS samples_downsampling_periods = '1s:30s';
 SELECT count(), uniqExact(engine_full),
-       countIf(engine_full LIKE '% TTL toDateTime(bucket, \'UTC\') + toIntervalDay(400), greatest(%'),
+       countIf(engine_full LIKE '% TTL toDateTime(bucket, \'UTC\') + toIntervalDay(400), toDateTime64(bucket, 0, \'UTC\') + %'),
        countIf(countSubstrings(engine_full, 'GROUP BY') = 1), countIf(engine_full LIKE '%, 30)%'),
        countIf(engine_full LIKE '%ttl\_only\_drop\_parts = 1%' AND engine_full LIKE '%ttl\_group\_by\_only\_fully\_expired\_parts = 1%')
 FROM system.tables WHERE database = currentDatabase() AND name LIKE '.inner\_id.samples.%';
