@@ -1,3 +1,10 @@
+/// Parts of this file (the incremental history search, the dispatch of the actions bound to the keys)
+/// are adapted from the `replxx` library:
+///     Copyright (c) 2017-2018, Marcin Konarski (amok at codestation.org)
+///     Copyright (c) 2010, Salvatore Sanfilippo (antirez at gmail dot com)
+///     Copyright (c) 2010, Pieter Noordhuis (pcnoordhuis at gmail dot com)
+/// and are distributed under the terms of its BSD 3-clause license, see `LICENSE.replxx.md` in this directory.
+
 #include <Client/LineEditor/Editor.h>
 
 #include <Client/LineEditor/Layout.h>
