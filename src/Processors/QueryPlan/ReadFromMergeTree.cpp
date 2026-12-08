@@ -5644,6 +5644,11 @@ QueryPlanStepPtr ReadFromMergeTree::clone() const
     cloned_step->prefer_multiple_streams = prefer_multiple_streams;
     cloned_step->read_in_order_requested_by_plan_optimizer = read_in_order_requested_by_plan_optimizer;
     cloned_step->query_task_size_limit = query_task_size_limit;
+    /// A read that shares the pipeline width with another one (see `limitNumOutputStreams` and
+    /// `markReadStreamCountReduced`) keeps this width in a copy: a subquery of an `IN` set clones
+    /// its optimized plan, and the constructor alone would let the following aggregations expand to `max_threads`.
+    cloned_step->output_streams_limit = output_streams_limit;
+    cloned_step->read_stream_count_was_reduced = read_stream_count_was_reduced;
     cloned_step->enable_vertical_final = enable_vertical_final;
     cloned_step->virtual_row_conversion = virtual_row_conversion;
     cloned_step->output_each_partition_through_separate_port = output_each_partition_through_separate_port;
