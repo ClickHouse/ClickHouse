@@ -2,10 +2,7 @@
 # Tags: no-fasttest
 # - no-fasttest: `DataLakeCatalog` requires the USE_AVRO and USE_PARQUET build options.
 
-# A top-level namespace has one level. `["x", "a"]` in the root listing must not be shown as `a`.
-
-# The failing listing is logged by the server, keep it off the client's stderr.
-CLICKHOUSE_CLIENT_SERVER_LOGS_LEVEL=fatal
+# A multi-level namespace `["x", "a"]` in the root listing is the namespace `x.a`, not the top-level namespace `a`.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -34,6 +31,8 @@ class Handler(BaseHTTPRequestHandler):
                 body, code = (b'{\"namespaces\": []}' if url.query else namespaces[parts[0]]), 200
             elif parts[2:] == ['namespaces', 'a', 'tables']:
                 body, code = b'{\"identifiers\": [{\"namespace\": [\"a\"], \"name\": \"marker\"}]}', 200
+            elif parts[2:] == ['namespaces', 'x%1Fa', 'tables']:
+                body, code = b'{\"identifiers\": [{\"namespace\": [\"x\", \"a\"], \"name\": \"deep\"}]}', 200
         self.send_response(code)
         self.send_header('Content-Type', 'application/json')
         self.send_header('Content-Length', str(len(body)))
@@ -72,5 +71,5 @@ for case in control multilevel; do
     ${CLICKHOUSE_CLIENT} --allow_database_iceberg=1 --query "
         CREATE DATABASE ${DB} ENGINE = DataLakeCatalog('http://127.0.0.1:${HTTP_PORT}/${case}/v1')
         SETTINGS catalog_type = 'rest', warehouse = 'wh'"
-    echo "${case}: $(${CLICKHOUSE_CLIENT} --query "SHOW TABLES FROM ${DB}" 2>&1 | grep -o -m1 'a.marker\|DATALAKE_DATABASE_ERROR')"
+    echo "${case}: $(${CLICKHOUSE_CLIENT} --query "SHOW TABLES FROM ${DB}" 2>&1 | grep -o -m1 'x.a.deep\|a.marker')"
 done
