@@ -65,11 +65,12 @@ SYSTEM FLUSH LOGS query_log, processors_profile_log;
 SELECT q.log_comment, countIf(p.name = 'RemoteTotals') > 0 AS totals_from_replicas,
     countIf(p.name = 'TotalsHavingTransform') > 0 AS totals_from_local_branch
 FROM system.query_log AS q LEFT JOIN system.processors_profile_log AS p ON p.query_id = q.query_id
-WHERE q.current_database = currentDatabase() AND q.event_date >= yesterday() AND q.type = 'QueryFinish' AND q.is_initial_query
+WHERE q.current_database = currentDatabase() AND q.event_date >= yesterday() AND q.event_time >= now() - INTERVAL 10 MINUTE AND q.type = 'QueryFinish' AND q.is_initial_query
     AND startsWith(q.log_comment, '06045_totals_')
-    AND p.event_date >= yesterday()
+    AND p.event_date >= yesterday() AND p.event_time >= now() - INTERVAL 10 MINUTE
 GROUP BY q.log_comment
-ORDER BY q.log_comment;
+ORDER BY q.log_comment
+SETTINGS enable_parallel_replicas = 0;
 
 DROP TABLE t_06045_m;
 DROP TABLE t_06045;
