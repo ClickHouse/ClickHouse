@@ -32,6 +32,7 @@
 #include <Parsers/ASTAssignment.h>
 #include <Storages/ColumnsDescription.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/parseColumnsListForTableFunction.h>
 #include <Interpreters/DDLTask.h>
 
 #include <DataTypes/DataTypeDate.h>
@@ -1247,6 +1248,27 @@ ContextPtr getTTLExpressionContext(const ContextPtr & context)
     return ttl_context;
 }
 
+/// The context to analyze a stored TTL expression (the timestamp, `DELETE WHERE`, `GROUP BY ... SET`). It is marked as a stored definition,
+/// so that the aggregates in it are not checked against the settings of a query that does not define them
+/// (`IAggregateFunction::checkAllowedBySettings`): a fresh definition is checked separately, with the settings of the query.
+ContextPtr getTTLAggregationContext(const ContextPtr & context)
+{
+    return createContextForStoredDefinition(getTTLExpressionContext(context));
+}
+
+/// The context to analyze a TTL that the query defines. It is the context of a stored
+/// TTL, with the server settings, except the settings that enable codecs, which come from the query, so that the aggregates and
+/// the functions that create aggregates (`arrayReduce`) anywhere in the assignment are checked against them
+/// (`IAggregateFunction::checkAllowedBySettings`), as the codec of `RECOMPRESS` is.
+ContextPtr getTTLFreshAggregationContext(const ContextPtr & context)
+{
+    auto aggregation_context = Context::createCopy(getTTLExpressionContext(context));
+    const auto & query_settings = context->getSettingsRef();
+    for (const auto & name : CompressionCodecFactory::instance().getGateSettingNames())
+        aggregation_context->setSetting(name, query_settings.get(name));
+    return aggregation_context;
+}
+
 }
 
 TTLDescription::TTLDescription(const TTLDescription & other)
@@ -1472,6 +1494,9 @@ static AggregateDescriptions buildAggregateDescriptions(const ASTs & aggregates,
         aggregate.parameters = node.parameters ? getAggregateFunctionParametersArray(node.parameters, "", context) : Array();
         aggregate.function
             = AggregateFunctionFactory::instance().get(node.name, node.getNullsAction(), types, aggregate.parameters, properties);
+        /// Not for stored definitions, see `Context::shouldCheckAggregateFunctionsAgainstSettings`.
+        if (context->shouldCheckAggregateFunctionsAgainstSettings())
+            aggregate.function->checkAllowedBySettings(context->getSettingsRef());
 
         descriptions.push_back(std::move(aggregate));
     }
@@ -1512,7 +1537,7 @@ static ExpressionActionsPtr buildPostAggregationExpression(
 
 ExpressionActionsPtr TTLAggregateDescription::buildArgumentsExpression(const ContextPtr & context) const
 {
-    const auto expression_context = getTTLExpressionContext(context);
+    const auto expression_context = getTTLAggregationContext(context);
     auto ast = expression_ast->clone();
 
     /// Checked before the analysis, which executes scalar subqueries, and after it, which expands SQL user-defined functions.
@@ -1573,7 +1598,7 @@ ExpressionAndSets TTLDescription::buildExpression(const ContextPtr & context) co
         checkTTLExpressionPreservesRowCount(set_part.expression, /*ast=*/ nullptr, /*expression_kind=*/ "GROUP BY SET ");
 
     auto ast = expression_ast->clone();
-    return buildExpressionAndSets(ast, expression_source_columns, getTTLExpressionContext(context));
+    return buildExpressionAndSets(ast, expression_source_columns, getTTLAggregationContext(context));
 }
 
 ExpressionAndSets TTLDescription::buildWhereExpression(const ContextPtr & context) const
@@ -1585,7 +1610,7 @@ ExpressionAndSets TTLDescription::buildWhereExpression(const ContextPtr & contex
         auto ast = where_expression_ast->clone();
         /// Only the TTL timestamp expression needs widening. The `DELETE WHERE`
         /// predicate must keep the table's original static column types.
-        return buildExpressionAndSets(ast, where_expression_source_columns, getTTLExpressionContext(context), nullptr, false);
+        return buildExpressionAndSets(ast, where_expression_source_columns, getTTLAggregationContext(context), nullptr, false);
     }
 
     return {};
@@ -1599,7 +1624,13 @@ TTLDescription TTLDescription::getTTLFromAST(
     TTLValidationMode validation_mode,
     bool trust_recompression_codec)
 {
-    const auto expression_context = getTTLExpressionContext(context);
+    const bool skip_validation = validation_mode != TTLValidationMode::Validate;
+
+    /// A TTL that the query defines is checked against the codec enable settings of the query, anywhere in it (the timestamp,
+    /// `DELETE WHERE`, `GROUP BY ... SET`), as the codec of `RECOMPRESS` is. A stored TTL is analysed as when the table is loaded
+    /// (`IAggregateFunction::checkAllowedBySettings`).
+    const bool check_settings_of_query = !skip_validation && !trust_recompression_codec;
+    const auto expression_context = check_settings_of_query ? getTTLFreshAggregationContext(context) : getTTLAggregationContext(context);
 
     /// A wildcard or a column matcher would be expanded into the columns that the table has now, so the
     /// stored `TTL` would mean another expression after `ALTER TABLE ... ADD COLUMN`. This covers every
@@ -1616,8 +1647,6 @@ TTLDescription TTLDescription::getTTLFromAST(
         result.expression_ast = definition_ast->clone();
 
     checkExpressionDoesntContainSubqueries(*result.expression_ast);
-
-    const bool skip_validation = validation_mode != TTLValidationMode::Validate;
 
     /// Pin the `Variant`/`Dynamic` build strictness per the validation mode (see `TTLValidationMode` for
     /// the reasoning): strict for a validated user DDL, lenient when loading existing metadata. With
@@ -1770,7 +1799,11 @@ TTLDescription TTLDescription::getTTLFromAST(
                 result.set_parts.emplace_back(set_part);
 
                 for (auto & descr : aggregate_descriptions)
+                {
+                    if (check_settings_of_query)
+                        descr.function->checkAllowedBySettings(context->getSettingsRef());
                     result.aggregate_descriptions.push_back(std::move(descr));
+                }
             }
         }
         else if (ttl_element->mode == TTLMode::RECOMPRESS)
