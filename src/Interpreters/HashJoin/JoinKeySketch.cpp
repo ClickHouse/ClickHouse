@@ -55,9 +55,11 @@ void JoinKeySketch::Union::merge(std::span<JoinKeySketch * const> sketches, bool
         if (!sketch->changed.exchange(false, std::memory_order_acquire))
             continue;
         any_changed = true;
-        /// Not zeroed: the loop below writes every byte.
+        /// Not zeroed: the two loops below write every byte.
         alignas(64) UInt8 copy[num_registers];
-        for (size_t i = 0; i < num_rank_words; ++i)
+        for (size_t i = 0; i < num_annotated; ++i)
+            copy[i] = static_cast<UInt8>(std::atomic_ref<UInt16>(sketch->words[i]).load(std::memory_order_relaxed) >> 5);
+        for (size_t i = num_annotated / sizeof(UInt64); i < num_rank_words; ++i)
         {
             const UInt64 word = std::atomic_ref<UInt64>(sketch->published[i]).load(std::memory_order_relaxed);
             std::memcpy(&copy[i * sizeof(UInt64)], &word, sizeof(UInt64));
