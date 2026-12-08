@@ -1798,7 +1798,7 @@ bool RestCatalog::tryGetTableMetadata(
 
 bool RestCatalog::tryGetTableDefinition(
     const std::string & namespace_name, const std::string & table_name,
-    TableDefinition & result, DB::ContextPtr context, const String & timezone_for_timestamptz) const
+    TableDefinition & result, DB::ContextPtr local_context, const String & timezone_for_timestamptz) const
 {
     auto response = tryLoadTable(namespace_name, table_name, result.metadata.requiresCredentials());
     if (!response)
@@ -1806,7 +1806,7 @@ bool RestCatalog::tryGetTableDefinition(
     parseTableMetadata(response, table_name, result.metadata);
 
     auto metadata = response->getObject("metadata");
-    result.metadata.setSchema(DB::IcebergMetadata::getTableSchema(metadata, context, timezone_for_timestamptz));
+    result.metadata.setSchema(DB::IcebergMetadata::getTableSchema(metadata, local_context, timezone_for_timestamptz));
     auto partition_by = DB::IcebergMetadata::getPartitionKeyAST(metadata);
     auto order_by = DB::IcebergMetadata::getSortingKeyAST(metadata);
     result.keys.emplace();

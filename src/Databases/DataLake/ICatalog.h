@@ -290,7 +290,7 @@ public:
     /// Resolve all catalog-provided definition fields in one operation.
     virtual bool tryGetTableDefinition(
         const std::string & namespace_name, const std::string & table_name,
-        TableDefinition & result, DB::ContextPtr context, const String & timezone_for_timestamptz) const;
+        TableDefinition & result, DB::ContextPtr local_context, const String & timezone_for_timestamptz) const;
 
     /// Get storage type, where Iceberg tables' data is stored.
     /// E.g. one of S3, Azure, Local, HDFS.

@@ -186,9 +186,9 @@ bool S3TablesCatalog::tryGetTableMetadata(
 
 bool S3TablesCatalog::tryGetTableDefinition(
     const std::string & namespace_name, const std::string & table_name,
-    TableDefinition & result, DB::ContextPtr context, const String & timezone_for_timestamptz) const
+    TableDefinition & result, DB::ContextPtr local_context, const String & timezone_for_timestamptz) const
 {
-    if (!RestCatalog::tryGetTableDefinition(namespace_name, table_name, result, context, timezone_for_timestamptz))
+    if (!RestCatalog::tryGetTableDefinition(namespace_name, table_name, result, local_context, timezone_for_timestamptz))
         return false;
 
     completeTableMetadata(namespace_name, table_name, result.metadata);
