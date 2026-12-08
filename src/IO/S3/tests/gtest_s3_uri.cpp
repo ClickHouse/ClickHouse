@@ -58,8 +58,8 @@ TEST(IOTestS3URI, UserInfoIsRejected)
     {
         try
         {
-            S3::URI(url, /* allow_archive_path_syntax */ false, /* keep_presigned_query_parameters */ true, style);
-            FAIL() << "accepted " << url;
+            const S3::URI uri(url, /* allow_archive_path_syntax */ false, /* keep_presigned_query_parameters */ true, style);
+            FAIL() << "accepted " << url << " with the endpoint " << uri.endpoint;
         }
         catch (const Exception & e)
         {
