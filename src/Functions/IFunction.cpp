@@ -937,6 +937,7 @@ DataTypePtr IFunctionOverloadResolver::getReturnType(const ColumnsWithTypeAndNam
 FunctionBasePtr IFunctionOverloadResolver::build(const ColumnsWithTypeAndName & arguments) const
 {
     checkAccessOnBuild();
+    checkArgumentsAccessOnBuild(arguments);
 
     FunctionBasePtr base;
 
