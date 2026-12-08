@@ -83,6 +83,8 @@ private:
         UInt64 compressed_bytes = 0;
         /// The positions in `schema` of the leaves of the column, in the order of its column chunks.
         std::vector<size_t> leaf_schema_indices;
+        /// The options for each leaf: the encoding for the codec of the column depends on the type of the leaf.
+        std::vector<Parquet::WriteOptions> leaf_options;
     };
 
     std::vector<ColumnToWrite> columns_to_write;

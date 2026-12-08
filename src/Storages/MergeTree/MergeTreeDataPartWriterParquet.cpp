@@ -302,6 +302,38 @@ DataTypePtr getInnermostPrimitiveType(DataTypePtr type)
     }
 }
 
+/// The types of the values of the leaves of a column, in the order of its column chunks
+/// (see `Parquet::prepareColumnForWrite`), for the types that `canStoreTypeInParquet` accepts.
+void collectLeafValueTypes(const DataTypePtr & type, DataTypes & leaf_types)
+{
+    switch (type->getTypeId())
+    {
+        case TypeIndex::Nullable:
+            collectLeafValueTypes(assert_cast<const DataTypeNullable &>(*type).getNestedType(), leaf_types);
+            break;
+        case TypeIndex::LowCardinality:
+            collectLeafValueTypes(assert_cast<const DataTypeLowCardinality &>(*type).getDictionaryType(), leaf_types);
+            break;
+        case TypeIndex::Array:
+            collectLeafValueTypes(assert_cast<const DataTypeArray &>(*type).getNestedType(), leaf_types);
+            break;
+        case TypeIndex::Map:
+        {
+            const auto & map = assert_cast<const DataTypeMap &>(*type);
+            collectLeafValueTypes(map.getKeyType(), leaf_types);
+            collectLeafValueTypes(map.getValueType(), leaf_types);
+            break;
+        }
+        case TypeIndex::Tuple:
+            for (const auto & element : assert_cast<const DataTypeTuple &>(*type).getElements())
+                collectLeafValueTypes(element, leaf_types);
+            break;
+        default:
+            leaf_types.push_back(type);
+            break;
+    }
+}
+
 std::optional<Int64> getCodecLevel(const ICompressionCodec & codec)
 {
     /// Keep the description alive while it is inspected.
@@ -441,10 +473,31 @@ MergeTreeDataPartWriterParquet::MergeTreeDataPartWriterParquet(
         if (!column_desc)
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected column name: {}", name_and_type.name);
         ASTPtr codec_desc = column_desc->codec ? column_desc->codec : default_codec->getFullCodecDescription();
-        /// For compound types (`Tuple`, `Map`) only the generic codecs are used.
-        auto values_type = getInnermostPrimitiveType(name_and_type.type);
-        auto codec = CompressionCodecFactory::instance().get(codec_desc, values_type.get(), default_codec, /*only_generic=*/ !values_type);
-        applyCodec(*codec, column.binary ? std::make_shared<DataTypeString>() : name_and_type.type, name_and_type.name, column.options);
+        if (column.binary)
+        {
+            /// The values in the binary format are stored as one `BYTE_ARRAY` leaf, so only the generic codecs apply.
+            auto values_type = getInnermostPrimitiveType(name_and_type.type);
+            auto codec = CompressionCodecFactory::instance().get(codec_desc, values_type.get(), default_codec, /*only_generic=*/ !values_type);
+            applyCodec(*codec, std::make_shared<DataTypeString>(), name_and_type.name, column.options);
+            column.leaf_options.push_back(column.options);
+        }
+        else
+        {
+            /// The codec of a compound type (`Tuple`, `Map`) applies to the values of each of its leaves,
+            /// so the encoding is chosen for the type of each leaf. The generic codecs are the same for all leaves.
+            DataTypes leaf_types;
+            collectLeafValueTypes(name_and_type.type, leaf_types);
+            for (const auto & leaf_type : leaf_types)
+            {
+                auto codec = CompressionCodecFactory::instance().get(codec_desc, leaf_type.get(), default_codec);
+                Parquet::WriteOptions leaf_options = column.options;
+                applyCodec(*codec, leaf_type, name_and_type.name, leaf_options);
+                column.leaf_options.push_back(std::move(leaf_options));
+            }
+            /// The compression method and level are the same for all leaves.
+            column.options.compression = column.leaf_options.front().compression;
+            column.options.compression_level = column.leaf_options.front().compression_level;
+        }
 
         /// The values in the binary format are not text.
         if (column.binary)
@@ -456,6 +509,9 @@ MergeTreeDataPartWriterParquet::MergeTreeDataPartWriterParquet(
         for (size_t i = schema_size_before; i < schema.size(); ++i)
             if (!schema[i].__isset.num_children)
                 column.leaf_schema_indices.push_back(i);
+        if (column.leaf_schema_indices.size() != column.leaf_options.size())
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected number of leaves of column {}: {}, expected {}",
+                name_and_type.name, column.leaf_schema_indices.size(), column.leaf_options.size());
 
         Poco::JSON::Object::Ptr column_metadata = new Poco::JSON::Object;
         column_metadata->set("name", name_and_type.name);
@@ -777,10 +833,10 @@ void MergeTreeDataPartWriterParquet::writeColumnChunks(size_t column_idx, const 
     }
 
     FormatSettings format_settings;
-    for (auto & state : states)
+    for (size_t i = 0; i < states.size(); ++i)
     {
-        Parquet::writeColumnChunkBody(state, column_to_write.options, format_settings, *data_hashing);
-        Parquet::finalizeColumnChunkAndWriteFooter(std::move(state), file_state, *data_hashing);
+        Parquet::writeColumnChunkBody(states[i], column_to_write.leaf_options[i], format_settings, *data_hashing);
+        Parquet::finalizeColumnChunkAndWriteFooter(std::move(states[i]), file_state, *data_hashing);
     }
 
     size_t end = data_hashing->count();
