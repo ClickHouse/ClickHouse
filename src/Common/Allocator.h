@@ -42,15 +42,6 @@ static constexpr size_t MAX_ALLOCATION_SIZE = 0x8000000000000000ULL;
   * Functions __real_malloc and __real_free are used to call the MemoryTracker explicitly, so
   * it works even with sanitizers which has its own mechanism for intercepting malloc and free.
   */
-/// The part of `Allocator` that does not depend on its parameters.
-struct AllocatorCommon
-{
-    /// Frees a memory range and reports it to the memory tracker.
-    /// All instances of `Allocator` do it the same way, so this code is not in the class template:
-    /// there is one copy of it, and the callers of `Allocator::free` call it directly.
-    static void free(void * buf, size_t size);
-};
-
 template <bool clear_memory_, bool populate>
 class Allocator
 {
@@ -59,10 +50,7 @@ public:
     void * alloc(size_t size, size_t alignment = 0);
 
     /// Free memory range.
-    void free(void * buf, size_t size, size_t /* alignment */ = 0)
-    {
-        AllocatorCommon::free(buf, size);
-    }
+    void free(void * buf, size_t size, size_t alignment = 0);
 
     /** Enlarge memory range.
       * Data from old range is moved to the beginning of new range.
@@ -85,7 +73,7 @@ private:
 /** Allocator with optimization to place small memory ranges in automatic memory.
   */
 template <typename Base, size_t _initial_bytes, size_t Alignment>
-class AllocatorWithStackMemory : private Base /// NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init) - stack_memory is cleared in alloc() when needed
+class AllocatorWithStackMemory : private Base
 {
 private:
     alignas(Alignment) char stack_memory[_initial_bytes];
