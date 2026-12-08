@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest
+# Tags: no-fasttest, no-replicated-database
 # no-fasttest: the `Kafka` table engine is not in the fast test build.
+# no-replicated-database: every replica creates its own `Kafka` consumer in the same group and its own local table
+# for the consumed records, so the records are split between the replicas.
 
 # A MergeTree table is a topic of the Kafka-compatible interface of the server (`kafka_port`).
 # The `Kafka` table engine (librdkafka) consumes from it and produces into it, as from a Kafka broker.
