@@ -577,6 +577,13 @@ void IndexDescription::initExpressionInfo(ASTPtr index_expression, const Columns
     {
         checkExpressionDoesntContainMatchers(*expr_list);
         checkExpressionDoesntContainSubqueries(*expr_list);
+        /// Analyzer validation (master code path): an unknown identifier must be rejected with the
+        /// "Unknown expression identifier / maybe you meant" hint, not a bare "Missing columns".
+        analyzeExpressionToActions(
+            expr_list->clone(),
+            columns.get(GetColumnsOptions(GetColumnsOptions::AllPhysical).withSubcolumns()),
+            context,
+            /* add_aliases = */ true);
     }
 
     expression_list_ast = expr_list->clone();
