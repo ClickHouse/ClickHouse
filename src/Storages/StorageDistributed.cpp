@@ -1,6 +1,5 @@
 #include <Analyzer/IQueryTreeNode.h>
 #include <Storages/StorageDistributed.h>
-#include <Interpreters/getTableExpressions.h>
 #include <Parsers/ASTTablesInSelectQuery.h>
 
 #include <Access/Common/AccessFlags.h>
