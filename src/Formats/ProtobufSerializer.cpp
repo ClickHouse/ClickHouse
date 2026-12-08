@@ -2544,6 +2544,25 @@ namespace
             column_lc.insertFromFullColumn(*default_value_column, 0);
         }
 
+        /// The value of an empty Google wrapper, see `ProtobufSerializerNullable::insertNestedDefaults`.
+        void insertNestedDefaults(size_t row_num, EnumWrapperDefault enum_default)
+        {
+            auto & column_lc = assert_cast<ColumnLowCardinality &>(borrowColumnRef(column));
+            if (row_num < column_lc.size())
+                return;
+
+            if (!empty_wrapper_value_column)
+            {
+                auto value_column = column_lc.getDictionary().getNestedColumn()->cloneEmpty();
+                read_value_column_set = false;
+                nested_serializer->setColumns(&value_column, 1);
+                assert_cast<ProtobufSerializerNullable &>(*nested_serializer).insertNestedDefaults(0, enum_default);
+                empty_wrapper_value_column = std::move(value_column);
+            }
+
+            column_lc.insertFromFullColumn(*empty_wrapper_value_column, 0);
+        }
+
         void resetState() override
         {
             nested_serializer->resetState();
@@ -2561,6 +2580,7 @@ namespace
         MutableColumnPtr read_value_column;
         bool read_value_column_set = false;
         MutableColumnPtr default_value_column;
+        MutableColumnPtr empty_wrapper_value_column;
     };
 
 
@@ -2952,9 +2972,12 @@ namespace
                         {
                             if (google_wrappers_special_treatment && isNullableGoogleWrapper())
                             {
-                                auto * nullable_ser = dynamic_cast<ProtobufSerializerNullable*>(info.field_serializer.get());
                                 const bool is_string_wrapper = info.field_descriptor->type() == FieldTypeId::TYPE_STRING || info.field_descriptor->type() == FieldTypeId::TYPE_BYTES;
-                                nullable_ser->insertNestedDefaults(row_num, is_string_wrapper ? EnumWrapperDefault::EmptyName : EnumWrapperDefault::Zero);
+                                const auto enum_default = is_string_wrapper ? EnumWrapperDefault::EmptyName : EnumWrapperDefault::Zero;
+                                if (auto * low_cardinality_ser = dynamic_cast<ProtobufSerializerLowCardinality *>(info.field_serializer.get()))
+                                    low_cardinality_ser->insertNestedDefaults(row_num, enum_default);
+                                else
+                                    dynamic_cast<ProtobufSerializerNullable *>(info.field_serializer.get())->insertNestedDefaults(row_num, enum_default);
                             }
                             else
                             {
@@ -3092,7 +3115,7 @@ namespace
 
         bool isNullableGoogleWrapper()
         {
-            return isGoogleWrapperField(parent_field_descriptor) && mutable_columns[0].get()->isNullable();
+            return isGoogleWrapperField(parent_field_descriptor) && isColumnNullableOrLowCardinalityNullable(*mutable_columns[0]);
         }
 
         struct FieldInfo
