@@ -2786,6 +2786,7 @@ bool ReplicatedMergeTreeQueue::tryFinalizeMutations(zkutil::ZooKeeperPtr zookeep
         finished.push_back(candidate.get());
     }
 
+    bool finished_alter_mutation = false;
     if (!finished.empty())
     {
         {
@@ -2821,11 +2822,18 @@ bool ReplicatedMergeTreeQueue::tryFinalizeMutations(zkutil::ZooKeeperPtr zookeep
                 {
                     LOG_TRACE(log, "Finishing data alter with version {} for entry {}", entry->alter_version, entry->znode_name);
                     alter_sequence.finishDataAlter(entry->alter_version, lock);
+                    finished_alter_mutation = true;
                 }
                 decrementMutationsCounters(mutation_counters, entry->commands);
             }
         }
     }
+
+    /// The parts are not mutated past an alter mutation until it is done (see `getExpectedMutationVersion`),
+    /// so the mutations queued behind it can be assigned only now. The merge selecting task may be in a
+    /// long backoff after the previous unsuccessful attempts, so wake it up instead of waiting for it.
+    if (finished_alter_mutation)
+        storage.merge_selecting_task->schedule();
 
     return !finished.empty();
 }
