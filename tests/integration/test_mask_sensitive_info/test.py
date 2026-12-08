@@ -414,7 +414,7 @@ def test_create_table():
             generate_create_table_numbered("(`x` int) ENGINE = S3('http://minio1:9001/root/data/test5.csv.gz', 'CSV', access_key_id = 'minio', secret_access_key = '[HIDDEN]', compression_method = 'gzip')"),
             generate_create_table_numbered("(`x` int) ENGINE = ArrowFlight('arrowflight1:5006', 'dataset', 'arrowflight_user', '[HIDDEN]')"),
             generate_create_table_numbered("(`x` int) ENGINE = ArrowFlight(named_collection_1, host = 'arrowflight1', port = 5006, dataset = 'dataset', username = 'arrowflight_user', password = '[HIDDEN]')"),
-            generate_create_table_numbered("(`x` int) ENGINE = URL('https://username:[HIDDEN]@domain.com/path', 'CSV')"),
+            generate_create_table_numbered("(`x` int) ENGINE = URL('https://[HIDDEN]@domain.com/path', 'CSV')"),
             generate_create_table_numbered("(`x` int) ENGINE = Redis('localhost', 0, '[HIDDEN]') PRIMARY KEY x"),
             generate_create_table_numbered("(`x` int) ENGINE = JDBC('[HIDDEN]', 'mydb', 'mytable')"),
             generate_create_table_numbered("(`x` int) ENGINE = ODBC('[HIDDEN]', 'mydb', 'mytable')"),
@@ -486,7 +486,7 @@ def test_create_database():
             "CREATE DATABASE database3 ENGINE = S3(named_collection_2, secret_access_key = '[HIDDEN]', access_key_id = 'minio')",
             # "CREATE DATABASE database4 ENGINE = PostgreSQL('localhost:5432', 'postgres_db', 'postgres_user', '[HIDDEN]')",
             "CREATE DATABASE database4 ENGINE = Backup('', S3('http://minio1:9001/root/data/backup', 'minio', '[HIDDEN]'))",
-            "CREATE DATABASE database5 ENGINE = URL('https://username:[HIDDEN]@localhost:11111/x/')",
+            "CREATE DATABASE database5 ENGINE = URL('https://[HIDDEN]@localhost:11111/x/')",
         ],
         must_not_contain=[password],
     )
@@ -659,7 +659,7 @@ def test_table_functions():
             "CREATE TABLE tablefunc43 (`x` int) AS arrowFlight('arrowflight1:5006', 'dataset', 'arrowflight_user', '[HIDDEN]')",
             "CREATE TABLE tablefunc44 (`x` int) AS arrowFlight(named_collection_1, host = 'arrowflight1', port = 5006, dataset = 'dataset', username = 'arrowflight_user', password = '[HIDDEN]')",
             "CREATE TABLE tablefunc45 (`x` int) AS arrowflight(named_collection_1, host = 'arrowflight1', port = 5006, dataset = 'dataset', username = 'arrowflight_user', password = '[HIDDEN]')",
-            "CREATE TABLE tablefunc46 (`x` int) AS url('https://username:[HIDDEN]@domain.com/path', 'CSV')",
+            "CREATE TABLE tablefunc46 (`x` int) AS url('https://[HIDDEN]@domain.com/path', 'CSV')",
             "CREATE TABLE tablefunc47 (`x` int) AS redis('localhost', 'key', 'key Int64', 0, '[HIDDEN]')",
             "CREATE TABLE tablefunc48 (`x` int) AS jdbc('[HIDDEN]', 'mydb', 'mytable')",
             "CREATE TABLE tablefunc49 (`x` int) AS odbc('[HIDDEN]', 'mydb', 'mytable')",
@@ -1293,7 +1293,13 @@ def test_query_masking_rule_with_ddl():
         f"CREATE TABLE {table_name} ON CLUSTER 'test_shard_localhost' (s String, sensetive_data UInt32) ENGINE = MergeTree ORDER BY s"
     )
 
-    assert_eq_with_retry(node, "SELECT count(*) FROM system.distribution_queue", "0\n")
+    # Not `system`: the CI logs export puts its Distributed sender tables there,
+    # see tests/integration/helpers/ci_logs_export.py
+    assert_eq_with_retry(
+        node,
+        "SELECT count(*) FROM system.distribution_queue WHERE database != 'system'",
+        "0\n",
+    )
     assert "sensetive_data" in node.query(
         f"SELECT create_table_query FROM system.tables WHERE table='{table_name}' {show_secrets}"
     )
