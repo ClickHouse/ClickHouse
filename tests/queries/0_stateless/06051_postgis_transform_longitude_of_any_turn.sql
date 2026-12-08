@@ -52,3 +52,7 @@ SELECT asText(geometryTransform('POINT(151.25 -33.75)', 4202, 3857), 4), asText(
     asText(geometryTransform('POINT(511.25 -33.75)', 4202, 3857), 4);
 SELECT asText(geometryTransform('POINT(-1.5 52.25)', 4326, 27700), 4), asText(geometryTransform('POINT(-361.5 52.25)', 4326, 27700), 4),
     asText(geometryTransform('POINT(358.5 52.25)', 4326, 27700), 4);
+
+-- A longitude of very many turns is reduced exactly before the datum shift.
+SELECT asText(geometryTransform('POINT(-1 52)', 4326, 4277), 12), asText(geometryTransform('POINT(360000000000719 52)', 4326, 4277), 12),
+    asText(geometryTransform('POINT(-360000000000721 52)', 4326, 4277), 12);
