@@ -42,10 +42,15 @@ copy_files metadata '*.avro'
 copy_object "${SOURCE_PATH}/metadata/v2.metadata.json" "${TABLE_PATH}/metadata/v2-${UUID_A}.metadata.json"
 copy_object "${SOURCE_PATH}/metadata/v3.metadata.json" "${TABLE_PATH}/metadata/v3-${UUID_B}.metadata.json"
 
-$CH --query "CREATE TABLE ${TABLE} (x Int32) ENGINE = IcebergS3(s3_conn, filename = '${TABLE_PATH}')"
+# Attach to the copied table using its current metadata file. The engine setting pins this table object
+# to that version, so read the committed reference below through an unpinned table function.
+$CH --query "
+    CREATE TABLE ${TABLE} (x Int32)
+    ENGINE = IcebergS3(s3_conn, filename = '${TABLE_PATH}')
+    SETTINGS iceberg_metadata_file_path = 'metadata/v3-${UUID_B}.metadata.json'"
 $CH --query "ALTER TABLE ${TABLE} EXECUTE create_snapshot_ref(name = 'release')" > /dev/null
 
 echo "ref_count"
-$CH --query "SELECT count() FROM ${TABLE} SETTINGS iceberg_ref = 'release'"
+$CH --query "SELECT count() FROM icebergS3(s3_conn, filename = '${TABLE_PATH}') SETTINGS iceberg_ref = 'release'"
 
 $CH --query "DROP TABLE ${TABLE}; DROP TABLE ${SOURCE_TABLE}"
