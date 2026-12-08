@@ -14,6 +14,7 @@
 #include <Common/Exception.h>
 #include <Common/CurrentThread.h>
 #include <Common/PODArray.h>
+#include <Common/LockMemoryExceptionInThread.h>
 
 #include <cstring>
 #include <limits>
@@ -133,6 +134,9 @@ UInt32 CompressionCodecLZ4::doCompressData(const char * source, UInt32 source_si
     /// it rejects what does not follow the specification, including what `LZ4::decompress` is lenient about.
     if (source_size <= LZ4_MAX_INPUT_SIZE)
     {
+        /// The check exists only in these builds, so it must not add a place where the query can fail:
+        /// the buffer for it is exempt from the memory limit and from the injected allocation faults.
+        LockMemoryExceptionInThread lock_memory_exception(VariableContext::Global);
         PODArray<char> restored(source_size);
         const int restored_size = LZ4_decompress_safe(dest, restored.data(), static_cast<int>(compressed_size), static_cast<int>(source_size));
         if (restored_size < 0 || static_cast<UInt32>(restored_size) != source_size || (source_size && memcmp(restored.data(), source, source_size) != 0))
