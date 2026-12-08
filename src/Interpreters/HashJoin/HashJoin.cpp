@@ -2053,8 +2053,8 @@ FingerprintProbeCounts HashJoin::observeFingerprintProbe(const ScatteredBlock & 
     constexpr size_t limit = AutoFingerprintPolicy::monitor_sample_rows;
     const size_t rows = block.rows();
     const size_t stride = std::max(fingerprint_sample_stride, std::bit_ceil(1 + (rows - 1) / limit));
-    std::array<size_t, limit + 1>
-        positions; // NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init) - filled by fingerprintSamplePositions
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-member-init,hicpp-member-init) - only the prefix filled by `fingerprintSamplePositions` is read
+    std::array<size_t, limit + 1> positions;
     const auto sample = fingerprintSamplePositions(positions, rows, stream.completed_rows, stride, stream.sample_seed);
     if (sample.empty())
         return {rows, 0, 0};
@@ -2254,12 +2254,12 @@ bool HashJoin::monitorAutoFingerprints(const ScatteredBlock & block, Fingerprint
     constexpr size_t short_block = AutoFingerprintPolicy::initial_sample_rows;
     constexpr size_t max_positions = short_block / fingerprint_sample_stride + 1;
     static_assert(max_positions <= AutoFingerprintPolicy::monitor_sample_rows);
-    std::array<size_t, max_positions>
-        buffer_positions; // NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init) - filled by fingerprintSamplePositions
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-member-init,hicpp-member-init) - only the prefix filled by `fingerprintSamplePositions` is read
+    std::array<size_t, max_positions> buffer_positions;
     std::span<const size_t> positions;
     if (block.rows() < short_block)
     {
-        size_t preceding_rows;
+        size_t preceding_rows = 0;
         if (stream)
         {
             preceding_rows = stream->monitored_short_rows;
