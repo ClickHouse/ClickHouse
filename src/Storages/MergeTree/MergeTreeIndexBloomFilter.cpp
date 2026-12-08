@@ -1281,7 +1281,7 @@ static bool searchFunctionCoercesConstant(const DataTypePtr & value_type, const 
 /// Convert a constant for hashing against the elements of an indexed array column, the way the
 /// functions built on arrayIndex.h (`has`, `indexOf`, `mapContainsKey`, `mapContainsValue`,
 /// `mapContains`, and `has` over a `Map`) compare it. Over a plain `String` element they compare
-/// the constant's raw padded bytes (arrayIndex.h `executeString`), so the padded form is the value
+/// a non-`Nullable` constant's raw padded bytes (arrayIndex.h `executeString`), so the padded form is the value
 /// to hash. The test must read the type before `getPrimitiveType` strips `LowCardinality`, whose
 /// elements do coerce.
 /// Over `Enum` values a `String` or `FixedString` constant is compared by the name of the enum value,
@@ -1309,7 +1309,11 @@ static Field convertConstantForArrayIndexFunction(
     if (auto enum_value = tryConvertEnumNameConstant(value_field, value_type, actual_type))
         return std::move(*enum_value);
 
-    if (WhichDataType(removeNullable(nested_type)).isString() || !searchFunctionCoercesConstant(value_type, actual_type))
+    /// A `Nullable` constant misses `executeString` and goes to `executeGeneric`, whose CAST strips the padding.
+    const bool compares_padded_bytes = WhichDataType(removeNullable(nested_type)).isString()
+        && !(value_type && removeLowCardinality(value_type)->isNullable());
+
+    if (compares_padded_bytes || !searchFunctionCoercesConstant(value_type, actual_type))
         return convertFieldToType(value_field, *actual_type, value_type.get());
 
     return coerceStringFieldLikeSearchFunction(value_field, value_type, actual_type, /*cast_to_supertype=*/ !nested_type->lowCardinality());
