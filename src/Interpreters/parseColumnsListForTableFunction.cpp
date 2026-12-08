@@ -201,6 +201,8 @@ ColumnsDescription parseColumnsListFromString(const std::string & structure, con
     columns_list->set(columns_list->columns, columns_list_raw);
     auto columns = InterpreterCreateQuery::getColumnsDescription(*columns_list, context, LoadingStrictnessLevel::CREATE);
     auto validation_settings = DataTypeValidationSettings(context->getSettingsRef());
+    /// The structure of a table function is a query-time schema, not a table column: `FixedArray` is allowed in queries.
+    validation_settings.allow_experimental_fixed_array_type = true;
     for (const auto & [name, type] : columns.getAll())
         validateDataType(type, validation_settings);
     return columns;
@@ -240,6 +242,8 @@ bool tryParseColumnsListFromString(const std::string & structure, ColumnsDescrip
         columns_list->set(columns_list->columns, columns_list_raw);
         columns = InterpreterCreateQuery::getColumnsDescription(*columns_list, context, LoadingStrictnessLevel::CREATE);
         auto validation_settings = DataTypeValidationSettings(context->getSettingsRef());
+        /// The structure of a table function is a query-time schema, not a table column: `FixedArray` is allowed in queries.
+        validation_settings.allow_experimental_fixed_array_type = true;
         for (const auto & [name, type] : columns.getAll())
             validateDataType(type, validation_settings);
         return true;
