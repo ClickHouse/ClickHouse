@@ -280,7 +280,6 @@ void ObjectStorageQueueTableMetadata::adjustFromKeeper(const ObjectStorageQueueT
         if (!failed_files_ttl_sec_changed)
         {
             /// Legacy table: local value was never explicitly set, inherit from Keeper
-            auto log = getLogger("ObjectStorageQueueTableMetadata");
             LOG_TRACE(log, "Using `failed_files_ttl_sec` from keeper: {} (local: {})",
                 from_zk.failed_files_ttl_sec.load(), failed_files_ttl_sec.load());
             failed_files_ttl_sec = from_zk.failed_files_ttl_sec.load();
