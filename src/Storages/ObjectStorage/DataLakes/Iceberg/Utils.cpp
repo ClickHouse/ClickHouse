@@ -2163,7 +2163,6 @@ void setFormatVersion1SchemaAndPartitionSpec(Poco::JSON::Object::Ptr metadata)
 template <typename LoadFunc>
 static MetadataFileWithInfo getOrLoadLatestMetadataFileAndVersion(
     IcebergMetadataFilesCachePtr metadata_cache,
-    const String & table_path,
     const std::optional<String> & table_uuid,
     const TableStorageIdentity & table_identity,
     bool use_table_uuid_for_metadata_file_selection,
@@ -2191,7 +2190,7 @@ static MetadataFileWithInfo getOrLoadLatestMetadataFileAndVersion(
     {
         return metadata_cache->getOrSetLatestMetadataVersion(
             table_identity.data_source_description,
-            table_path,
+            table_identity.canonical_table_path,
             load_fn,
             tolerated_staleness_ms
         )->latest_metadata;
@@ -2631,7 +2630,6 @@ static MetadataFileWithInfo getLatestMetadataFileAndVersion(
 
     return getOrLoadLatestMetadataFileAndVersion(
         metadata_cache,
-        table_path,
         table_uuid,
         table_identity,
         use_table_uuid_for_metadata_file_selection,
@@ -2730,7 +2728,6 @@ MetadataFileWithInfo getLatestOrExplicitMetadataFileAndVersion(
         /// cache stays usable here.
         return getOrLoadLatestMetadataFileAndVersion(
             metadata_cache,
-            table_path,
             table_uuid,
             table_identity,
             /* use_table_uuid_for_metadata_file_selection */ false,

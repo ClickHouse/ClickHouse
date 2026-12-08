@@ -146,6 +146,15 @@ public:
     [[nodiscard]] virtual String getDataSourceDescription() const = 0;
     [[nodiscard]] virtual String getNamespace() const = 0;
 
+    /// The table root as the backend itself names it, which is the identity a cache entry about the
+    /// table rather than about one of its metadata files is stored under. The raw path is the
+    /// identity for every object store, where two spellings are two different keys. A backend that
+    /// reads from a filesystem overrides this: one directory has many spellings -- `table/./`, a
+    /// path relative to the prefix the reads are resolved against, and its absolute form -- and
+    /// they must share one entry, or a writer committing over one spelling leaves a reader holding
+    /// another spelling's stale selection.
+    [[nodiscard]] virtual String getCanonicalTablePath(const String & table_path, const ContextPtr &) const { return table_path; }
+
     [[nodiscard]] virtual String getDataSourceDescriptionForNamespace(const String &) const { return getDataSourceDescription(); }
 
     [[nodiscard]] virtual StorageObjectStorageQuerySettings getQuerySettings(const ContextPtr &) const = 0;

@@ -26,6 +26,12 @@ struct TableStorageIdentity
     String table_namespace;
     /// From `IObjectStorageConfiguration::getTypeName()`.
     String backend_type;
+    /// From `IObjectStorageConfiguration::getCanonicalTablePath()`, the table root as the backend
+    /// names it. This is what the latest-version cache references a table by, see
+    /// `IcebergMetadataFilesCache::getLatestVersionKey`: a writer's commit must invalidate the very
+    /// entry a reader of the same table got, and on a filesystem two spellings of one directory are
+    /// the same table. Never the raw `table_path`, which differs per spelling.
+    String canonical_table_path;
 };
 
 // All fields in this struct should be either thread-safe or immutable, because it can be used by several queries.
@@ -48,15 +54,16 @@ struct PersistentTableComponents
     /// to `table_path` then reach outside this table, so they must refuse to run.
     const bool table_root_was_derived;
 
-    /// Invalidate the cached latest-metadata selection for this table, keyed by `table_path`
-    /// namespaced by `table_identity.data_source_description` via
-    /// `IcebergMetadataFilesCache::getLatestVersionKey`.
+    /// Invalidate the cached latest-metadata selection for this table, keyed by
+    /// `table_identity.canonical_table_path` namespaced by `table_identity.data_source_description`
+    /// via `IcebergMetadataFilesCache::getLatestVersionKey` -- the same key the reads are cached
+    /// under, so a commit drops the entry every reader of this table shares.
     void invalidateMetadataCache() const
     {
         if (!metadata_cache)
             return;
         metadata_cache->remove(
-            IcebergMetadataFilesCache::getLatestVersionKey(table_identity.data_source_description, table_path));
+            IcebergMetadataFilesCache::getLatestVersionKey(table_identity.data_source_description, table_identity.canonical_table_path));
     }
 };
 

@@ -272,6 +272,7 @@ std::pair<Iceberg::PersistentTableComponents, Iceberg::MetadataFileWithInfo> Ice
         .data_source_description = configuration->getDataSourceDescription(),
         .table_namespace = deriveTableNamespaceForLocationCheck(configuration->getNamespace(), configuration->getRawURI()),
         .backend_type = configuration->getTypeName(),
+        .canonical_table_path = configuration->getCanonicalTablePath(configuration->getPathForRead().path, context_),
     };
     const auto latest_metadata
         = getLatestOrExplicitMetadataFileAndVersion(object_storage, configuration->getPathForRead().path, *configuration->getDataLakeSettings(), cache_ptr, context_, log.get(), std::nullopt, table_identity, CompressionMethod::None, /* force_fetch_latest_metadata */ false);

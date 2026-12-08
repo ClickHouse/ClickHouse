@@ -169,6 +169,10 @@ public:
     /// would let one root's selection be reused for the other, pointing at a metadata file that
     /// does not exist under the reader's root. Needs `data_source_description` mixed in for the
     /// same reason as `getKey`.
+    /// `table_path` must be the canonical table root (`TableStorageIdentity::canonical_table_path`),
+    /// not the path as spelled in the query: a writer committing over one spelling has to remove the
+    /// entry a reader holding another one got, and the cache cannot know which spellings name the
+    /// same root.
     static String getLatestVersionKey(const String & data_source_description, const String & table_path)
     {
         return data_source_description + '\0' + table_path;

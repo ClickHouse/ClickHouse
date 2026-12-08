@@ -45,24 +45,40 @@ void LocalStorageParsedArguments::fromDisk(DiskPtr disk, ASTs & args, ContextPtr
     path_suffix = parsing_result.path_suffix;
 }
 
+namespace
+{
+/// The prefix a table path is read from. `getCanonicalTablePath` must resolve against the very
+/// same one, or the path it builds does not name the directory the reads go to.
+String getReadPathPrefix(ContextPtr context)
+{
+    if (context->getApplicationType() == Context::ApplicationType::LOCAL)
+        return "/";
+
+    chassert(context->getApplicationType() == Context::ApplicationType::SERVER);
+    String path_prefix = context->getUserFilesPath();
+    if (path_prefix.empty())
+        throw Exception(
+            ErrorCodes::BAD_ARGUMENTS,
+            "User files path is not properly set, cannot use LocalObjectStorage in this server configuration at all");
+    return path_prefix;
+}
+}
+
 ObjectStoragePtr StorageLocalConfiguration::createObjectStorage(
     ContextPtr context, bool /* is_readonly */, CredentialsConfigurationCallback /*refresh_credentials_callback*/)
 {
-    String path_prefix;
-    if (context->getApplicationType() == Context::ApplicationType::LOCAL)
-    {
-        path_prefix = "/";
-    }
-    else
-    {
-        chassert(context->getApplicationType() == Context::ApplicationType::SERVER);
-        path_prefix = context->getUserFilesPath();
-        if (path_prefix.empty())
-            throw Exception(
-                ErrorCodes::BAD_ARGUMENTS,
-                "User files path is not properly set, cannot use LocalObjectStorage in this server configuration at all");
-    }
-    return std::make_shared<LocalObjectStorage>(LocalObjectStorageSettings(disk_name, path_prefix, /* read_only */ false));
+    return std::make_shared<LocalObjectStorage>(
+        LocalObjectStorageSettings(disk_name, getReadPathPrefix(context), /* read_only */ false));
+}
+
+String StorageLocalConfiguration::getCanonicalTablePath(const String & table_path, const ContextPtr & context) const
+{
+    /// `operator/` keeps the right-hand path when it is absolute, so this is the same resolution
+    /// `createObjectStorage` performs. Canonicalizing the joined path is what unifies the spellings
+    /// of one directory: `table/./`, a repeated separator, and a symlink all name the same place.
+    /// The argument is absolute by then -- canonicalizing a relative path would resolve it against
+    /// the process working directory, which is not where the reads look.
+    return std::filesystem::weakly_canonical(std::filesystem::path{getReadPathPrefix(context)} / table_path).string();
 }
 
 void LocalStorageParsedArguments::fromAST(ASTs & args, ContextPtr context, bool with_structure)
