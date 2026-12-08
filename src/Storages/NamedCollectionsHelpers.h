@@ -51,7 +51,8 @@ void checkNamedCollectionOverridesInDictionarySource(
     const Poco::Util::AbstractConfiguration & config, const std::string & config_prefix, ContextPtr context);
 
 /// Whether the definition of a new table stores the literal that `argument` evaluated to instead of `argument`: not for a literal or an
-/// identifier, nor for an expression that calls a function with a value of its own on each server (`isServerConstant`, e.g. `getMacro`).
+/// identifier, nor for an expression that calls a function with a value of its own on each server (`isServerConstant`, e.g. `getMacro`),
+/// nor in a `Replicated` database, where each replica evaluates the CREATE in its own context and Keeper keeps the initiator's definition.
 bool shouldStoreEvaluatedArgument(const ASTPtr & argument, const ContextPtr & context);
 
 /// Helper function to get named collection for table engine.

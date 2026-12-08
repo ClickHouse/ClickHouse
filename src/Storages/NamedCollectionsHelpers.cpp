@@ -302,6 +302,8 @@ static bool callsServerConstantFunction(const IAST & ast, const ContextPtr & con
 
 bool shouldStoreEvaluatedArgument(const ASTPtr & argument, const ContextPtr & context)
 {
+    if (context->getZooKeeperMetadataTransaction())
+        return false;
     return !argument->as<ASTLiteral>() && !argument->as<ASTIdentifier>() && !callsServerConstantFunction(*argument, context);
 }
 
