@@ -516,14 +516,28 @@ ASTPtr makeMongoSortPrefix(const ASTPtr & key)
         type_matches(R"(^(Date|DateTime))"),
         make_intrusive<ASTLiteral>(Field(UInt64(9))),
         make_intrusive<ASTLiteral>(Field(UInt64(4))));
-    /// The number, by value whatever its type; zero for a value of another type, which the key
-    /// itself orders.
+    const auto cast_or_null = [&](const char * type_name)
+    { return makeASTFunction("accurateCastOrNull", dynamic->clone(), make_intrusive<ASTLiteral>(Field(String(type_name)))); };
+    /** The number, by value whatever its type, and the instant of a date whatever its type; zero for
+      * a value of another type, which the key itself orders. An integer that `Float64` does not hold
+      * exactly is rounded to the nearest `Float64`, which keeps the order, and values of one type
+      * that round to the same number are then ordered by the key itself. A date is the number of
+      * microseconds since the epoch, which `Float64` holds exactly, so that a `DateTime` and a
+      * `DateTime64` are ordered by their instants rather than by the names of their types.
+      */
     auto number = makeASTFunction(
-        "if",
+        "multiIf",
         type_matches(R"(^(U?Int\d+|B?Float\d+|Decimal\d*\(.*\))$)"),
         makeASTFunction(
+            "coalesce",
+            cast_or_null("Float64"),
+            makeASTFunction("toFloat64", cast_or_null("Int256")),
+            makeASTFunction("toFloat64", cast_or_null("UInt256")),
+            make_intrusive<ASTLiteral>(Field(Float64(0)))),
+        type_matches(R"(^(Date|DateTime))"),
+        makeASTFunction(
             "ifNull",
-            makeASTFunction("accurateCastOrNull", dynamic->clone(), make_intrusive<ASTLiteral>(Field(String("Float64")))),
+            makeASTFunction("toFloat64", makeASTFunction("toUnixTimestamp64Micro", cast_or_null("DateTime64(6, 'UTC')"))),
             make_intrusive<ASTLiteral>(Field(Float64(0)))),
         make_intrusive<ASTLiteral>(Field(Float64(0))));
     /// The condition is a constant, so the prefix folds to a constant for any other type.

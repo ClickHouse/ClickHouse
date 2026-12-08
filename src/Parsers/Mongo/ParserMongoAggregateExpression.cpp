@@ -97,7 +97,6 @@ const std::unordered_map<std::string_view, std::string> direct_functions = {
     {"$exp", "exp"},
     {"$reverseArray", "reverse"},
     {"$concatArrays", "arrayConcat"},
-    {"$setIntersection", "arrayIntersect"},
     {"$range", "range"},
     {"$concat", "concat"},
     {"$mod", "modulo"},
@@ -358,8 +357,9 @@ ASTPtr makeRuntimeTypeName(const ASTPtr & value)
 }
 
 /** `value` as a `Dynamic` whose number, if it holds one, is of a single type for each value: an
-  * `Int64` for an integer that fits it, also for a float without a fractional part, and a `Float64`
-  * for any other number. Mongo compares numbers by value whatever their types, while a `Dynamic`
+  * `Int64` for an integer that fits it, also for a float without a fractional part, a `Float64`
+  * for any other number that it holds exactly, and the number as it is otherwise - a `UInt64`
+  * above the range of `Int64` that `Float64` does not hold exactly. Mongo compares numbers by value whatever their types, while a `Dynamic`
   * compares values of different types by the names of the types, so `has` and `arrayDistinct` do
   * not find the `Int64` `7` a wire insert stores in a field that starts with `null` equal to the
   * `UInt8` `7` of a literal. A value of any other type - a string, a boolean, a date, a decimal -
@@ -375,10 +375,12 @@ ASTPtr makeCanonicalDynamicNumber(const ASTPtr & value)
     auto as_integer = makeASTFunction("accurateCastOrNull", dynamic->clone(), makeLiteral(Field(String("Int64"))));
     auto as_float = makeASTFunction("accurateCastOrNull", dynamic->clone(), makeLiteral(Field(String("Float64"))));
     auto number = makeASTFunction(
-        "if",
+        "multiIf",
         makeASTFunction("isNotNull", as_integer->clone()),
-        makeASTFunction("CAST", std::move(as_integer), makeLiteral(Field(String("Dynamic")))),
-        makeASTFunction("CAST", std::move(as_float), makeLiteral(Field(String("Dynamic")))));
+        makeASTFunction("CAST", as_integer->clone(), makeLiteral(Field(String("Dynamic")))),
+        makeASTFunction("isNotNull", as_float->clone()),
+        makeASTFunction("CAST", as_float->clone(), makeLiteral(Field(String("Dynamic")))),
+        dynamic->clone());
     return makeASTFunction("if", std::move(is_number), std::move(number), std::move(dynamic));
 }
 
@@ -406,11 +408,12 @@ ASTPtr makeArrayWithCanonicalNumbers(const ASTPtr & array)
     });
 }
 
-/** Whether `array` has `element`, comparing numbers by value as Mongo does when either holds a
-  * `Dynamic`, see `makeCanonicalDynamicNumber`: then both are converted to `Dynamic` with their
-  * numbers in one form. Otherwise it is `has`, which converts its arguments to a common type.
+/** `function` - `has` or `indexOf` - of `array` and `element`, comparing numbers by value as Mongo
+  * does when either holds a `Dynamic`, see `makeCanonicalDynamicNumber`: then both are converted to
+  * `Dynamic` with their numbers in one form. Otherwise it is `function` of them as they are, which
+  * converts its arguments to a common type.
   */
-ASTPtr makeMongoHas(const ASTPtr & array, const ASTPtr & element)
+ASTPtr makeMongoArraySearch(const char * function, const ASTPtr & array, const ASTPtr & element)
 {
     return withValue(array, [&](const ASTPtr & haystack)
     {
@@ -431,10 +434,15 @@ ASTPtr makeMongoHas(const ASTPtr & array, const ASTPtr & element)
             return makeASTFunction(
                 "if",
                 std::move(any_dynamic),
-                makeASTFunction("has", std::move(canonical_haystack), makeCanonicalDynamicNumber(needle)),
-                makeASTFunction("has", haystack->clone(), needle->clone()));
+                makeASTFunction(function, std::move(canonical_haystack), makeCanonicalDynamicNumber(needle)),
+                makeASTFunction(function, haystack->clone(), needle->clone()));
         });
     });
+}
+
+ASTPtr makeMongoHas(const ASTPtr & array, const ASTPtr & element)
+{
+    return makeMongoArraySearch("has", array, element);
 }
 
 /** Whether `value` is a date in each row: by the type of its value for a `Dynamic`, see
@@ -1974,7 +1982,9 @@ ASTPtr parseOperator(std::string_view name, const rapidjson::Value & argument)
             throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Only the two argument form of '{}' is supported", name);
         /// Both count from zero and answer -1 when there is no match, while the ClickHouse
         /// functions count from one and answer 0.
-        const char * function = name == "$indexOfBytes" ? "position" : (name == "$indexOfCP" ? "positionUTF8" : "indexOf");
+        if (name == "$indexOfArray")
+            return makeASTFunction("minus", makeMongoArraySearch("indexOf", arguments[0], arguments[1]), makeLiteral(Field(UInt64(1))));
+        const char * function = name == "$indexOfBytes" ? "position" : "positionUTF8";
         return makeASTFunction("minus", makeFunction(function, std::move(arguments)), makeLiteral(Field(UInt64(1))));
     }
 
@@ -2056,6 +2066,24 @@ ASTPtr parseOperator(std::string_view name, const rapidjson::Value & argument)
     /// `makeCanonicalDynamicNumber`.
     if (name == "$setUnion")
         return makeASTFunction("arrayDistinct", makeArrayWithCanonicalNumbers(makeFunction("arrayConcat", parseArguments(argument))));
+
+    if (name == "$setIntersection")
+    {
+        /// The distinct elements of the first array that each of the other arrays has.
+        auto arguments = parseArguments(argument);
+        if (arguments.empty())
+            return makeASTFunction("array");
+        auto element = make_intrusive<ASTIdentifier>("__mongo_element");
+        std::vector<ASTPtr> conditions;
+        for (size_t i = 1; i < arguments.size(); ++i)
+            conditions.push_back(makeMongoHas(arguments[i], element));
+        auto first = makeArrayWithCanonicalNumbers(arguments[0]);
+        if (conditions.empty())
+            return makeASTFunction("arrayDistinct", std::move(first));
+        auto body = conditions.size() == 1 ? conditions[0] : makeFunction("and", std::move(conditions));
+        return makeASTFunction(
+            "arrayDistinct", makeASTFunction("arrayFilter", makeLambda("__mongo_element", std::move(body)), std::move(first)));
+    }
 
     if (name == "$setDifference")
     {
