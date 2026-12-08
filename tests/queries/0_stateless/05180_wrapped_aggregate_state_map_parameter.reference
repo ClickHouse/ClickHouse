@@ -13,7 +13,11 @@ AggregateFunction(quantilesTuple(0.5), Tuple(UInt64, UInt64))
 a combinator with parameters of its own keeps only those
 AggregateFunction(argMinResample(0, 2, 1), UInt64, UInt64, UInt64)
 AggregateFunction(argMinResampleIf(0, 2, 1), UInt64, UInt64, UInt64, UInt8)
+the function merge has no parameters of its own
+AggregateFunction(mergeIf, AggregateFunction(quantileExact(0.5), UInt64), UInt8)
+AggregateFunction(mergeResample(0, 2, 1), AggregateFunction(quantileExact(0.5), UInt64), UInt8)
 the table round-trips
 1
 0
 [0,1]
+1

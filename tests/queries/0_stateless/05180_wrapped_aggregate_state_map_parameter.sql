@@ -21,6 +21,10 @@ SELECT 'a combinator with parameters of its own keeps only those';
 SELECT toTypeName(argMinResampleState(map(1, 2), 0, 2, 1)(number, number, number)) FROM numbers(1);
 SELECT toTypeName(argMinResampleIfState(map(1, 2), 0, 2, 1)(number, number, number, number > 0)) FROM numbers(1);
 
+SELECT 'the function merge has no parameters of its own';
+SELECT toTypeName(mergeIfState(s, 1)) FROM (SELECT quantileExactState(0.5)(number) AS s FROM numbers(3));
+SELECT toTypeName(mergeResampleState(0, 2, 1)(s, 1)) FROM (SELECT quantileExactState(0.5)(number) AS s FROM numbers(3));
+
 SELECT 'the table round-trips';
 DROP TABLE IF EXISTS t_wrapped_map_param;
 CREATE TABLE t_wrapped_map_param ENGINE = MergeTree ORDER BY tuple()
@@ -45,3 +49,11 @@ DETACH TABLE t_resample_map_param;
 ATTACH TABLE t_resample_map_param;
 SELECT argMinResampleMerge(0, 2, 1)(s) FROM t_resample_map_param;
 DROP TABLE t_resample_map_param;
+
+DROP TABLE IF EXISTS t_merge_if_param;
+CREATE TABLE t_merge_if_param ENGINE = MergeTree ORDER BY tuple()
+    AS SELECT mergeIfState(s, 1) AS x FROM (SELECT quantileExactState(0.5)(number) AS s FROM numbers(3));
+DETACH TABLE t_merge_if_param;
+ATTACH TABLE t_merge_if_param;
+SELECT merge(x) FROM t_merge_if_param;
+DROP TABLE t_merge_if_param;
