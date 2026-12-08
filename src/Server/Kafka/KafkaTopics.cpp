@@ -368,6 +368,9 @@ UInt64 getBlockEndOffset(const Topic & topic, const String & partition_id, Int64
     auto internal_context = Context::createCopy(context->getGlobalContext());
     internal_context->makeQueryContext();
     internal_context->setCurrentQueryId({});
+    /// The table is local. With parallel replicas from the default profile, the query would be sent to the replicas
+    /// as the user of the cluster, to which the row policies of the table apply.
+    internal_context->setSetting("enable_parallel_replicas", Field(static_cast<UInt64>(0)));
 
     UInt64 result = 0;
     runSelect(
