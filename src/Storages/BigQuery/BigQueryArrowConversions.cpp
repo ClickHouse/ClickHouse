@@ -44,6 +44,11 @@ using ArrowIPC::ArrowField;
 using ArrowIPC::ArrowType;
 using ArrowIPC::TypeKind;
 
+bool isReadableAsArrow(BigQueryField::Type type)
+{
+    return type != BigQueryField::Type::Interval && type != BigQueryField::Type::Range;
+}
+
 /// The rows of `column` that have no value of their own: NULLs, and the rows inside a NULL record.
 /// The values of a column that is not converted are left as the Arrow reader made them.
 ColumnPtr convertField(const ColumnPtr & column, const BigQueryField & field, const DataTypePtr & declared_type, const NullMap * ancestor_nulls);
@@ -359,7 +364,7 @@ void checkBigQueryFieldIsReadableAsArrow(const BigQueryField & field)
     /// The Arrow form of these types and the text form `tabledata.list` returns them in (which is what a column
     /// of the type `String` they are mapped to holds) are different representations, and the conversion between
     /// them is not implemented.
-    if (field.type == BigQueryField::Type::Interval || field.type == BigQueryField::Type::Range)
+    if (!isReadableAsArrow(field.type))
         throw Exception(
             ErrorCodes::NOT_IMPLEMENTED,
             "Reading a BigQuery {} column ('{}') through the Storage Read API is not supported. "
@@ -367,6 +372,11 @@ void checkBigQueryFieldIsReadableAsArrow(const BigQueryField & field)
             bigQueryTypeName(field.type), field.name);
     for (const auto & child : field.children)
         checkBigQueryFieldIsReadableAsArrow(child);
+}
+
+bool bigQueryFieldIsReadableAsArrow(const BigQueryField & field)
+{
+    return isReadableAsArrow(field.type) && std::ranges::all_of(field.children, bigQueryFieldIsReadableAsArrow);
 }
 
 bool bigQueryFieldNeedsArrowConversion(const BigQueryField & field, const DataTypePtr & declared_type)
