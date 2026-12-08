@@ -371,7 +371,7 @@ std::optional<HashJoin::RoundPlan> HashJoin::sparserPlan(size_t keys, const Roun
     /// A join that cannot spill gives a map of one bucket the size of its grower: the lower fill shortens the probe chains.
     if (buckets == 1 && cannot_spill)
     {
-        const size_t cells = table.grownSingleBucketCells(keys);
+        const size_t cells = HashJoinTable::grownSingleBucketCells(keys);
         if (cells <= plan.bucket_cells)
             return {};
         return planRound(keys, /*bucket_cells_limit=*/0, /*grown=*/false, /*min_bucket_cells=*/cells);
