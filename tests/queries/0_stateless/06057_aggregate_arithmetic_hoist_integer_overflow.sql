@@ -90,7 +90,7 @@ SELECT min(x + 1) FROM values('x DateTime64(9, \'UTC\')', ('2262-04-11 23:47:16.
 SELECT min(x + 1) FROM values('x DateTime64(9, \'UTC\')', ('2262-04-11 23:47:16.854775807'), ('2000-01-01 00:00:00'))
 SETTINGS optimize_arithmetic_operations_in_aggregate_functions = 0; -- { serverError DECIMAL_OVERFLOW }
 
--- Still moved out of the aggregate: arithmetic that cannot overflow, with a float, and in `sum`.
+-- Still moved out of the aggregate: arithmetic that cannot overflow, with a float, in `sum`, and an integer `x * c` in `avg`.
 -- `avg` keeps an integer `x + c`, `x - c` and `-1 * x` inside: over more than 2^32 rows, the sum of `x` can overflow where theirs does not.
 SELECT
     explain LIKE '%multiply(min(__table1.i32), 2)%',
@@ -102,17 +102,19 @@ SELECT
     explain LIKE '%avg(minus(__table1.i32, 3))%',
     explain LIKE '%avg(plus(__table1.i32, 3))%',
     explain LIKE '%avg(multiply(-1, __table1.i32))%',
-    explain LIKE '%avg(multiply(__table1.i64, 2))%',
+    explain LIKE '%multiply(avg(__table1.u64), 2)%',
     explain LIKE '%min(plus(__table1.i32, 9223372036854775807))%',
     explain LIKE '%min(plus(__table1.d, 1))%'
 FROM (EXPLAIN SYNTAX run_query_tree_passes = 1
     SELECT min(i32 * 2), max(i32 + 1), min(i64 * 2.5), sum(i64 * 2), min(i64 * 2), avg(i32 * 3), avg(i32 - 3), avg(i32 + 3), avg(-1 * i32),
-        avg(i64 * 2), min(i32 + 9223372036854775807), min(d + 1)
+        avg(u64 * 2), min(i32 + 9223372036854775807), min(d + 1)
     FROM t_bounds);
 
--- Moved out of `avg`, `x * c` gives the exact mean where the integer sum of the expression overflows.
+-- Moved out of `avg`, `x * c` gives the exact mean where the expression or its integer sum overflows.
 SELECT avg(x * 4000000000) FROM values('x Int32', (2000000000), (2000000000));
 SELECT avg(x * 4000000000) FROM values('x Int32', (2000000000), (2000000000)) SETTINGS optimize_arithmetic_operations_in_aggregate_functions = 0;
+SELECT avg(x * 2) FROM values('x UInt64', (9223372036854775808), (0));
+SELECT avg(x * 2) FROM values('x UInt64', (9223372036854775808), (0)) SETTINGS optimize_arithmetic_operations_in_aggregate_functions = 0;
 
 DROP TABLE t_i;
 DROP TABLE t_pm;

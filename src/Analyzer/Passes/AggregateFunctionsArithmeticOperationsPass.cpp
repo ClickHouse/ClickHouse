@@ -68,15 +68,19 @@ bool isFiniteNonZero(const Field & value)
     return value != zeroField(value);
 }
 
-/// Whether `function_node` with `constant` overflows for no value of `argument_type`: the constant fits the result type
-/// (otherwise `x + c` wraps around for every `x`, which keeps the order), and the function is monotonic on the whole range.
+/// Whether `constant` fits the result type of `function_node`: otherwise `x + c` and `x * c` wrap around for every `x`, also where
+/// they are monotonic.
+bool fitsResultType(const FunctionNode & function_node, const Field & constant)
+{
+    return !constant.isNull()
+        && !convertFieldToType(constant, *removeNullable(removeLowCardinality(function_node.getResultType()))).isNull();
+}
+
+/// Whether `function_node` with `constant` overflows for no value of `argument_type`.
 bool cannotOverflow(const FunctionNode & function_node, const Field & constant, const DataTypePtr & argument_type)
 {
     const auto function = function_node.getFunction();
-    if (constant.isNull() || !function || !function->hasInformationAboutMonotonicity())
-        return false;
-
-    if (convertFieldToType(constant, *removeNullable(removeLowCardinality(function_node.getResultType()))).isNull())
+    if (!function || !function->hasInformationAboutMonotonicity() || !fitsResultType(function_node, constant))
         return false;
 
     const auto type = removeNullable(removeLowCardinality(argument_type));
@@ -172,10 +176,10 @@ public:
         if (constant_node->getValue().getType() == Field::Types::Float64 && !isFinite(constant_node->getValue().safeGet<Float64>()))
             return;
 
-        /// Integer arithmetic wraps around on overflow, so moved out of `min`, `max` or `avg` it must overflow for no value of
-        /// its argument. `sum` and `avg` add up an integer of at most 64 bits in a 64-bit integer, and a wider one in its own
-        /// type: `sum(x) * c` wraps around like `sum(x * c)` only in the same width. In `avg`, the sum of `x` can overflow where
-        /// the sum of `x + c` does not, and where the sum of `x * c` does not only for `c = -1` (2^63 against -2^63).
+        /// Integer arithmetic wraps around on overflow, so moved out of `min` or `max` it must overflow for no value of its argument.
+        /// `sum` and `avg` add up an integer of at most 64 bits in a 64-bit integer, and a wider one in its own type: `sum(x) * c`
+        /// wraps around like `sum(x * c)` only in the same width. `avg(x) * c` is the mean of `x * c` unless the sum of `x` overflows,
+        /// which needs the sum of `x * c` to overflow too, except for `c = -1` (2^63 against -2^63), but not the sum of `x + c`.
         const auto result_type = removeNullable(removeLowCardinality(arithmetic_function_node_typed->getResultType()));
         const auto argument_type = removeNullable(removeLowCardinality(
             arithmetic_function_arguments_nodes[right_argument_constant_node ? 0 : 1]->getResultType()));
@@ -186,12 +190,14 @@ public:
                 if (!(isNativeInteger(argument_type) && isNativeInteger(result_type)) && !argument_type->equals(*result_type))
                     return;
             }
+            else if (lower_aggregate_function_name == "avg")
+            {
+                if (arithmetic_function_name != "multiply" || !isNativeInteger(result_type)
+                    || constant_node->getValue() == Field(Int64(-1))
+                    || !fitsResultType(*arithmetic_function_node_typed, constant_node->getValue()))
+                    return;
+            }
             else if (!cannotOverflow(*arithmetic_function_node_typed, constant_node->getValue(), argument_type))
-                return;
-
-            if (lower_aggregate_function_name == "avg"
-                && (arithmetic_function_name != "multiply" || !isNativeInteger(result_type)
-                    || constant_node->getValue() == Field(Int64(-1))))
                 return;
         }
 
