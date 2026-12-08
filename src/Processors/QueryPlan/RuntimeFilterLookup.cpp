@@ -417,7 +417,7 @@ ColumnInternals getColumnInternals(const ColumnPtr & column)
 template <typename Hash>
 size_t keepHashesOfNonNullRows(Hash * hashes, size_t count, size_t start_row, ConstNullMapPtr null_map)
 {
-    if (!null_map)
+    if (!null_map || memoryIsZero(null_map->data(), start_row, start_row + count))
         return count;
     size_t kept = 0;
     for (size_t i = 0; i < count; ++i)
@@ -817,7 +817,7 @@ ColumnPtr ApproximateSetRuntimeFilter::find(const ColumnWithTypeAndName & values
         },
         bloom_filter);
 
-    if (keys.null_map)
+    if (keys.null_map && !memoryIsZero(keys.null_map->data(), 0, keys.null_map->size()))
     {
         const auto & null_map = *keys.null_map;
         for (size_t row = 0; row < dst_data.size(); ++row)
