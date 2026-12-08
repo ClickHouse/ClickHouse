@@ -45,7 +45,7 @@ struct JSONExtractInsertSettings
     /// If true, `Bool` accepts only JSON booleans, not numbers or numeric strings.
     /// Used inside `VariantNode` so that `Variant(Bool, IntT)` keeps `2` as `IntT` instead of `true`.
     bool no_number_to_bool_conversion = false;
-    /// If false, the caller ignores `error` when an insertion fails, so a node may leave it empty.
+    /// If false, the caller ignores `error` when an insertion fails, so a node need not set it.
     bool build_error_messages = true;
 };
 
