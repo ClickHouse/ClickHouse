@@ -55,8 +55,10 @@ MaterializedColumnDependencies::findNode(const String & column_name) const
 
     const auto & source_columns_ = getSourceColumns();
 
+    const auto & stored_expression = columns.get(column_name).default_desc.expression;
+
     MaterializedDependencyNode materialized;
-    materialized.expression = columns.get(column_name).default_desc.expression->clone();
+    materialized.expression = stored_expression->clone();
 
     /// An ALIAS is computed on read and never stored, so a reference to one has to be replaced by what
     /// it stands for, cast to its declared type — resolving the name alone would leave the recompute
@@ -64,11 +66,12 @@ MaterializedColumnDependencies::findNode(const String & column_name) const
     /// differs from the inserted one. Before the subcolumn rewrite, so an alias to one is normalized too.
     replaceAliasColumnsInQuery(materialized.expression, columns, {}, context);
 
-    /// Both the read set and the recompute stage are keyed on top-level columns, so a default over a
-    /// subcolumn must be reported as depending on `t`, not on `t.a`.
+    /// The recompute stage is keyed on top-level columns, so a default over a subcolumn reads `t`, not `t.a`.
     replaceSubcolumnsToGetSubcolumnFunctionInQuery(materialized.expression, source_columns_);
 
-    materialized.dependencies = expressionSourceColumnsInStorage(materialized.expression, columns, context);
+    /// From the stored expression: the analyzer expands ALIAS columns in their own scope, while the inlined
+    /// expression can put an alias of the ALIAS inside a lambda with an argument of the same name.
+    materialized.dependencies = expressionSourceColumnsInStorage(stored_expression, columns, context);
     materialized.reads_ephemeral = std::ranges::any_of(
         materialized.dependencies, [&](const auto & dependency) { return ephemeral_columns.contains(dependency); });
 
