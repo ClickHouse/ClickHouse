@@ -73,4 +73,8 @@ FunctionStability getStabilityOfConversionFunction(const ColumnsWithTypeAndName 
 /// are converted pairwise. The conversion uses the settings of `CAST`, see `getStabilityOfConversionFunction`.
 FunctionStability getStabilityOfConversion(const DataTypePtr & from_type, const DataTypePtr & to_type);
 
+/// The same for `CAST` of the argument `from`, whose value is taken into account if it is a constant: a text of a date or
+/// a date with time in the format `YYYY-MM-DD[ hh:mm:ss[.fff]]` is parsed in the same way with any `cast_string_to_date_time_mode`.
+FunctionStability getStabilityOfConversion(const ColumnWithTypeAndName & from, const DataTypePtr & to_type);
+
 }

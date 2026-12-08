@@ -6346,9 +6346,11 @@ public:
 
     bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
-    FunctionStability getStability(const ColumnsWithTypeAndName &) const override
+    FunctionStability getStability(const ColumnsWithTypeAndName & arguments) const override
     {
-        return getStabilityOfConversion(argument_types.front(), return_type);
+        if (arguments.empty())
+            return getStabilityOfConversion(argument_types.front(), return_type);
+        return getStabilityOfConversion(arguments.front(), return_type);
     }
 
     bool hasInformationAboutMonotonicity() const override

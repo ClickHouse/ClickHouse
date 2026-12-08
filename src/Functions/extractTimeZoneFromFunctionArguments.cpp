@@ -10,10 +10,12 @@
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeVariant.h>
 #include <DataTypes/TypeTree.h>
+#include <Functions/CastOverloadResolver.h>
 #include <Functions/FunctionHelpers.h>
 #include <Functions/extractTimeZoneFromFunctionArguments.h>
 #include <Common/DateLUT.h>
 #include <Common/DateLUTImpl.h>
+#include <Common/StringUtils.h>
 #include <Common/assert_cast.h>
 #include <Common/typeid_cast.h>
 
@@ -291,6 +293,42 @@ FunctionStability getStabilityOfTimeZoneOfConversion(
     }
 }
 
+/// Whether a text is a date or a date with time in the format `YYYY-MM-DD[ hh:mm:ss[.f...]]`, which every mode of
+/// `cast_string_to_date_time_mode` parses in the same way.
+bool isTextOfDateTimeInCanonicalFormat(std::string_view text)
+{
+    auto is_digits = [&](size_t begin, size_t end)
+    {
+        for (size_t i = begin; i < end; ++i)
+            if (!isNumericASCII(text[i]))
+                return false;
+        return true;
+    };
+
+    if (text.size() < 10 || !is_digits(0, 4) || text[4] != '-' || !is_digits(5, 7) || text[7] != '-' || !is_digits(8, 10))
+        return false;
+    if (text.size() == 10)
+        return true;
+
+    if (text.size() < 19 || text[10] != ' ' || !is_digits(11, 13) || text[13] != ':' || !is_digits(14, 16) || text[16] != ':'
+        || !is_digits(17, 19))
+        return false;
+    if (text.size() == 19)
+        return true;
+
+    return text.size() > 20 && text[19] == '.' && is_digits(20, text.size());
+}
+
+/// Whether the argument is a constant text of a date or a date with time, see `isTextOfDateTimeInCanonicalFormat`.
+bool isConstantTextOfDateTimeInCanonicalFormat(const ColumnWithTypeAndName & argument)
+{
+    if (!argument.column || !isColumnConst(*argument.column) || !isString(removeNullable(removeLowCardinality(argument.type))))
+        return false;
+
+    const Field value = assert_cast<const ColumnConst &>(*argument.column).getField();
+    return value.getType() == Field::Types::String && isTextOfDateTimeInCanonicalFormat(value.safeGet<String>());
+}
+
 /// `target_time_zone` is the stability of the time zone that is specified for the conversion: by the argument of a function
 /// or by the type of the result. Without it, a point in time is converted in its own time zone, and anything else
 /// in the default one. `uses_cast_settings` tells if the conversion depends on the settings of `CAST`,
@@ -338,6 +376,10 @@ FunctionStability getStabilityOfConversionFunction(const ColumnsWithTypeAndName 
         return depends_on_cast_settings ? FunctionStability::DependsOnConfiguration : FunctionStability::DependsOnDefaultTimeZone;
     }
 
+    /// The text of a constant can be parsed in the same way with any settings.
+    if (uses_cast_settings && isConstantTextOfDateTimeInCanonicalFormat(arguments.front()))
+        uses_cast_settings = false;
+
     std::optional<FunctionStability> time_zone_argument;
     if (arguments.size() > 1 && isStringOrFixedString(removeNullable(removeLowCardinality(arguments.back().type))))
         time_zone_argument = getStabilityOfTimeZoneFromFunctionArguments(arguments, arguments.size() - 1, arguments.size());
@@ -350,21 +392,37 @@ FunctionStability getStabilityOfConversion(const DataTypePtr & from_type, const 
     const auto from = removeNullable(removeLowCardinality(from_type));
     const auto to = removeNullable(removeLowCardinality(to_type));
 
-    /// A value is converted to one of the alternatives of a `Variant`.
-    if (const auto * to_variant = typeid_cast<const DataTypeVariant *>(to.get()))
-    {
-        FunctionStability res = FunctionStability::Stable;
-        for (const auto & alternative : to_variant->getVariants())
-            res = std::max(res, getStabilityOfConversion(from, alternative));
-        return res;
-    }
+    const auto * from_variant = typeid_cast<const DataTypeVariant *>(from.get());
+    const auto * to_variant = typeid_cast<const DataTypeVariant *>(to.get());
+
+    /// `CAST` between two `Variant` types only extends the set of alternatives: it keeps every value in its alternative
+    /// and renumbers the discriminators (see `FunctionCast::createVariantToVariantWrapper`). Nothing is converted.
+    if (from_variant && to_variant)
+        return FunctionStability::Stable;
 
     /// A value of a `Variant` is converted by the conversion for its alternative.
-    if (const auto * from_variant = typeid_cast<const DataTypeVariant *>(from.get()))
+    if (from_variant)
     {
         FunctionStability res = FunctionStability::Stable;
         for (const auto & alternative : from_variant->getVariants())
             res = std::max(res, getStabilityOfConversion(alternative, to));
+        return res;
+    }
+
+    /// A value of a type that is an alternative of a `Variant` is put into it as it is, unless it is a text
+    /// that is parsed with the inference of its type (see `FunctionCast::createColumnToVariantWrapper`), which depends
+    /// on `cast_string_to_variant_use_inference` and on the settings of the inference.
+    if (to_variant)
+    {
+        const bool is_alternative = to_variant->tryGetVariantDiscriminator(from->getName()).has_value();
+        if (isStringOrFixedString(from) && (!is_alternative || to_variant->getVariants().size() > 1))
+            return FunctionStability::DependsOnConfiguration;
+        if (is_alternative)
+            return FunctionStability::Stable;
+
+        FunctionStability res = FunctionStability::Stable;
+        for (const auto & alternative : to_variant->getVariants())
+            res = std::max(res, getStabilityOfConversion(from, alternative));
         return res;
     }
 
@@ -380,13 +438,19 @@ FunctionStability getStabilityOfConversion(const DataTypePtr & from_type, const 
 
     if (const auto * to_tuple = typeid_cast<const DataTypeTuple *>(to.get()))
     {
+        /// The elements are matched as `CAST` matches them: by name for named tuples, otherwise by position.
+        /// An element of the result without a counterpart is filled with the default value.
         const auto * from_tuple = typeid_cast<const DataTypeTuple *>(from.get());
-        if (from_tuple && from_tuple->getElements().size() == to_tuple->getElements().size())
+        if (from_tuple)
         {
-            FunctionStability res = FunctionStability::Stable;
-            for (size_t i = 0; i < to_tuple->getElements().size(); ++i)
-                res = std::max(res, getStabilityOfConversion(from_tuple->getElement(i), to_tuple->getElement(i)));
-            return res;
+            if (const auto positions = tryGetTupleCastElementPositions(*from_tuple, *to_tuple))
+            {
+                FunctionStability res = FunctionStability::Stable;
+                for (size_t i = 0; i < to_tuple->getElements().size(); ++i)
+                    if ((*positions)[i])
+                        res = std::max(res, getStabilityOfConversion(from_tuple->getElement(*(*positions)[i]), to_tuple->getElement(i)));
+                return res;
+            }
         }
     }
 
@@ -412,5 +476,13 @@ FunctionStability getStabilityOfConversion(const DataTypePtr & from_type, const 
     return std::max(getStabilityOfTimeZonesInTypeTree(*from), getStabilityOfTimeZonesInTypeTree(*to));
 }
 
+FunctionStability getStabilityOfConversion(const ColumnWithTypeAndName & from, const DataTypePtr & to_type)
+{
+    const auto to = removeNullable(removeLowCardinality(to_type));
+    if (isDateTimeOrDateTime64(to) && isConstantTextOfDateTimeInCanonicalFormat(from))
+        return getStabilityOfConversionImpl(from.type, ConversionTarget::DateTime, getStabilityOfTimeZoneOfType(*to), /* uses_cast_settings */ false);
+
+    return getStabilityOfConversion(from.type, to_type);
 }
 
+}
