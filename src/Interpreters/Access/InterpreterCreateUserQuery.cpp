@@ -458,8 +458,15 @@ BlockIO InterpreterCreateUserQuery::execute()
             rewrite_deadline(method, method.valid_until, method.valid_until_is_interval, authentication_methods[i].getValidUntil());
         }
 
+        if (cluster_query.grantees)
+            cluster_query.grantees->replaceCurrentUserTag(getContext()->getUserName());
+
         return executeDDLQueryOnCluster(cluster_query_ptr, getContext());
     }
+
+    /// A DDL worker executes a distributed query without a user unless `distributed_ddl_use_initial_user_and_roles` is set.
+    if (query.grantees && (query.grantees->current_user || query.grantees->except_current_user) && !getContext()->getUserID())
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "GRANTEES CURRENT_USER requires a user in the current context");
 
     IAccessStorage * storage = &access_control;
     MultipleAccessStorage::StoragePtr storage_ptr;
@@ -475,7 +482,7 @@ BlockIO InterpreterCreateUserQuery::execute()
     {
         std::optional<RolesOrUsersSet> grantees_from_query;
         if (query.grantees)
-            grantees_from_query = RolesOrUsersSet{*query.grantees, access_control};
+            grantees_from_query = RolesOrUsersSet{*query.grantees, access_control, getContext()->getUserID()};
 
         auto update_func = [&](const AccessEntityPtr & entity, const UUID &) -> AccessEntityPtr
         {
@@ -527,7 +534,7 @@ BlockIO InterpreterCreateUserQuery::execute()
 
         if (query.grantees)
         {
-            RolesOrUsersSet grantees_from_query = RolesOrUsersSet{*query.grantees, access_control};
+            RolesOrUsersSet grantees_from_query = RolesOrUsersSet{*query.grantees, access_control, getContext()->getUserID()};
             access_control.update(ids, [&](const AccessEntityPtr & entity, const UUID &) -> AccessEntityPtr
             {
                 auto updated_user = typeid_cast<std::shared_ptr<User>>(entity->clone());
