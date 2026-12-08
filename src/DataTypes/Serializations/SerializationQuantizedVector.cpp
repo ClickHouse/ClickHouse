@@ -88,7 +88,7 @@ constexpr size_t PRODUCT_QUANTIZATION_TRAINING_VECTORS_PER_CENTROID = 256;
 struct SerializedStateProductQuantization : public ISerialization::SerializeBinaryBulkState
 {
     ISerialization::SerializeBinaryBulkStatePtr nested; /// the full-precision array's own write state
-    std::vector<float> codebook;
+    VectorWithMemoryTracking<float> codebook;
     bool trained = false;
 };
 
@@ -426,12 +426,12 @@ void SerializationQuantizedVector::appendTrainingVector(const IColumn & column, 
     out.insert(out.end(), buf.begin(), buf.end());
 }
 
-std::vector<float> SerializationQuantizedVector::trainCodebook(const float * vectors, size_t n, const std::function<void()> & check_cancelled) const
+VectorWithMemoryTracking<float> SerializationQuantizedVector::trainCodebook(const float * vectors, size_t n, const std::function<void()> & check_cancelled) const
 {
     return ProductQuantizer::trainCodebook(vectors, n, params.dimensions, params.m, params.bits, /*seed=*/ 0, check_cancelled);
 }
 
-std::vector<float> SerializationQuantizedVector::trainCodebook(const IColumn & column, size_t offset, size_t rows) const
+VectorWithMemoryTracking<float> SerializationQuantizedVector::trainCodebook(const IColumn & column, size_t offset, size_t rows) const
 {
     const size_t n = std::min(rows, getTrainingSampleSize());
     VectorWithMemoryTracking<float> flat;

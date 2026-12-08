@@ -186,13 +186,13 @@ std::string ProductQuantizer::validateParams(size_t dimensions, size_t m, size_t
     return {};
 }
 
-std::vector<float> ProductQuantizer::trainCodebook(
+VectorWithMemoryTracking<float> ProductQuantizer::trainCodebook(
     const float * vectors, size_t n, size_t dimensions, size_t m, size_t nbits, UInt64 seed, const std::function<void()> & check_cancelled)
 {
     const size_t d_sub = dimensions / m;
     const size_t k = numCentroids(nbits);
 
-    std::vector<float> codebook(m * k * d_sub, 0.0f);
+    VectorWithMemoryTracking<float> codebook(m * k * d_sub, 0.0f);
     if (n == 0)
         return codebook;
 

@@ -82,7 +82,7 @@ public:
     void appendTrainingVector(const IColumn & column, size_t row, VectorWithMemoryTracking<float> & out) const;
 
     /// Train a codebook on `n` vectors of `dimensions` floats each.
-    std::vector<float> trainCodebook(const float * vectors, size_t n, const std::function<void()> & check_cancelled) const;
+    VectorWithMemoryTracking<float> trainCodebook(const float * vectors, size_t n, const std::function<void()> & check_cancelled) const;
 
 private:
     QuantizedCodecParams params;
@@ -101,7 +101,7 @@ private:
     ColumnPtr encodeCodes(const IColumn & column, size_t offset, size_t count, const float * codebook) const;
 
     /// `pq` only: train a codebook on up to `getTrainingSampleSize` vectors spread evenly over rows [offset, offset + rows).
-    std::vector<float> trainCodebook(const IColumn & column, size_t offset, size_t rows) const;
+    VectorWithMemoryTracking<float> trainCodebook(const IColumn & column, size_t offset, size_t rows) const;
 };
 
 /// Throws ILLEGAL_COLUMN if a column, or a type nested in it, has the serialization of a `Quantized` codec.

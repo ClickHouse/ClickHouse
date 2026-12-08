@@ -1,6 +1,7 @@
 #pragma once
 
 #include <base/types.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 #include <cstddef>
 #include <functional>
@@ -33,7 +34,7 @@ struct ProductQuantizer
     /// vectors via Lloyd k-means. Returns the flat codebook of `codebookFloats` entries, laid out subspace-major:
     /// centroid k of subspace mm, coordinate i, is at `out[(mm * k_count + k) * d_sub + i]`.
     /// `check_cancelled` (if set) is called every 1024 vectors of each assignment pass.
-    static std::vector<float> trainCodebook(
+    static VectorWithMemoryTracking<float> trainCodebook(
         const float * vectors, size_t n, size_t dimensions, size_t m, size_t nbits, UInt64 seed = 0,
         const std::function<void()> & check_cancelled = {});
 

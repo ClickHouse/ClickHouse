@@ -84,21 +84,21 @@ std::optional<String> getInheritableCodebookStream(
 }
 
 /// The codebook is the one value of its stream.
-std::vector<float> readCodebook(const IMergeTreeDataPart & part, const String & stream_name, const SerializationQuantizedVector & serialization)
+VectorWithMemoryTracking<float> readCodebook(const IMergeTreeDataPart & part, const String & stream_name, const SerializationQuantizedVector & serialization)
 {
     CompressedReadBufferFromFile in(
         part.getDataPartStorage().readFile(
             stream_name + IMergeTreeDataPart::DATA_FILE_EXTENSION, part.storage.getContext()->getReadSettings(), std::nullopt),
         /*allow_different_codecs=*/ true);
 
-    std::vector<float> codebook(serialization.getCodebookBytes() / sizeof(float));
+    VectorWithMemoryTracking<float> codebook(serialization.getCodebookBytes() / sizeof(float));
     in.readStrict(reinterpret_cast<char *>(codebook.data()), serialization.getCodebookBytes());
     return codebook;
 }
 
 /// Train on up to `getTrainingSampleSize` vectors, taken evenly from about `getMaxTrainingVectors` rows of granules spread
 /// evenly over the rows of all live parts (and at least one granule of each).
-std::vector<float> trainOnSample(
+VectorWithMemoryTracking<float> trainOnSample(
     const MergeTreeData & data,
     const StorageSnapshotPtr & storage_snapshot,
     const VectorWithMemoryTracking<LivePart> & live_parts,

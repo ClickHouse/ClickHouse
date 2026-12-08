@@ -3,7 +3,6 @@
 #include <cstddef>
 #include <memory>
 #include <optional>
-#include <vector>
 #include <Compression/ICompressionCodec.h>
 #include <Core/MergeTreeSerializationEnums.h>
 #include <IO/ReadSettings.h>
@@ -12,6 +11,7 @@
 #include <Storages/MergeTree/StreamBaseManifest.h>
 #include <Common/StringValueFilter.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {
@@ -157,7 +157,7 @@ private:
 };
 
 /// Codebooks of `Quantized('product', ...)` columns by column name, that a merge or a mutation passes to the part it writes.
-using ProductQuantizationCodebooks = UnorderedMapWithMemoryTracking<String, std::vector<float>>;
+using ProductQuantizationCodebooks = UnorderedMapWithMemoryTracking<String, VectorWithMemoryTracking<float>>;
 using ProductQuantizationCodebooksPtr = std::shared_ptr<const ProductQuantizationCodebooks>;
 
 struct MergeTreeWriterSettings

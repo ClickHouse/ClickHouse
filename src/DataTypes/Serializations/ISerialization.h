@@ -372,7 +372,7 @@ public:
 
         /// The codebook a `Quantized('product', ...)` column encodes the part with instead of training one. Read by
         /// `serializeBinaryBulkStatePrefix`. Used only in MergeTree.
-        const std::vector<float> * product_quantization_codebook = nullptr;
+        const VectorWithMemoryTracking<float> * product_quantization_codebook = nullptr;
     };
 
     struct DeserializeBinaryBulkSettings
