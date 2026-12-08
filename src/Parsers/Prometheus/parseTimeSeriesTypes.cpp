@@ -279,7 +279,7 @@ namespace
         }
         else
         {
-            if (PrometheusQueryParsingUtil::tryParseDuration(
+            if (PrometheusQueryParsingUtil::tryParseOffset(
                     str, scale, result, &error_message, &error_pos, /* allow_octal_literals */ false))
                 return result;
         }

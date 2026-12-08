@@ -1,0 +1,39 @@
+<clickhouse>
+    <storage_configuration>
+        <disks>
+            <local_disk>
+                <type>local_blob_storage</type>
+                <path>/var/lib/clickhouse/disks/local_disk/</path>
+            </local_disk>
+
+            <tiny_local_cache>
+                <type>cache</type>
+                <disk>local_disk</disk>
+                <path>/var/lib/clickhouse/disks/tiny_local_cache/</path>
+                <cache_policy>LRU</cache_policy>
+                <max_size>8M</max_size>
+            </tiny_local_cache>
+
+            <disk_s3_plain>
+                <type>s3_plain</type>
+                <endpoint>http://minio1:9001/root/data/disks/mtp_cache/</endpoint>
+                <access_key_id>minio</access_key_id>
+                <secret_access_key>ClickHouse_Minio_P@ssw0rd</secret_access_key>
+            </disk_s3_plain>
+        </disks>
+
+        <policies>
+            <tmp>
+                <volumes>
+                    <main>
+                        <disk>disk_s3_plain</disk>
+                    </main>
+                </volumes>
+            </tmp>
+        </policies>
+    </storage_configuration>
+
+    <!-- Temporary data is written to the cache, and what the cache has no space for goes to the policy. -->
+    <temporary_data_in_cache>tiny_local_cache</temporary_data_in_cache>
+    <tmp_policy>tmp</tmp_policy>
+</clickhouse>

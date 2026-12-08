@@ -7,7 +7,7 @@
 /// crate. The scan exports into ClickHouse column buffers. Schema exchange and the writer use
 /// the Arrow C Data Interface. IO is delegated back through callbacks.
 ///
-/// THIS FILE IS GENERATED FROM `src/lib.rs` BY `build.rs`. DO NOT EDIT IT BY HAND: change the Rust
+/// THIS FILE IS GENERATED FROM `src` BY `build.rs`. DO NOT EDIT IT BY HAND: change the Rust
 /// side, including its doc comments, and regenerate with
 /// `VORTEX_FFI_HEADER_UPDATE=1 cargo check -p _ch_rust_vortex`.
 ///
@@ -70,15 +70,6 @@ struct FFI_VortexColumn;
 struct FFI_VortexSplit;
 
 
-/// The queue a task waits in.
-enum class FFI_VortexTaskQueue
-{
-    /// Decoding, filtering and exporting columns: work that needs a core.
-    CPU = 0,
-    /// Work that calls the read callback and blocks until it returns.
-    IO = 1,
-};
-
 /// The type of a literal. It has to be exactly the type of the file column it is compared with:
 /// Vortex requires both sides of a comparison to have the same type.
 enum class FFI_VortexPrimitiveType : int32_t
@@ -116,6 +107,15 @@ enum class FFI_VortexComparisonOperator : int32_t
     Gte = 5,
 };
 
+/// The queue a task waits in.
+enum class FFI_VortexTaskQueue
+{
+    /// Decoding, filtering and exporting columns: work that needs a core.
+    CPU = 0,
+    /// Work that calls the read callback and blocks until it returns.
+    IO = 1,
+};
+
 struct FFI_VortexExpression;
 
 struct FFI_VortexReader;
@@ -125,6 +125,19 @@ struct FFI_VortexRuntime;
 struct FFI_VortexScan;
 
 struct FFI_VortexWriter;
+
+/// A borrowed row range and the dimensions needed to allocate its ClickHouse buffers.
+struct FFI_VortexColumnView
+{
+    const FFI_VortexColumn *column;
+    size_t offset;
+    size_t rows;
+    size_t value_bytes;
+    size_t num_children;
+    /// The ClickHouse type of the values that `vortex_ffi_column_write` writes, or null if the
+    /// column writes no values. A timestamp type has no time zone.
+    const char *clickhouse_type;
+};
 
 /// Reports that a task of this queue became runnable. It must not call back into the library:
 /// schedule `vortex_ffi_runtime_run` somewhere and return. Can be called on any thread, and
@@ -148,19 +161,6 @@ struct FFI_VortexReaderOptions
     /// merging.
     uint64_t coalesce_max_gap_bytes;
     uint64_t coalesce_max_read_bytes;
-};
-
-/// A borrowed row range and the dimensions needed to allocate its ClickHouse buffers.
-struct FFI_VortexColumnView
-{
-    const FFI_VortexColumn *column;
-    size_t offset;
-    size_t rows;
-    size_t value_bytes;
-    size_t num_children;
-    /// The ClickHouse type of the values that `vortex_ffi_column_write` writes, or null if the
-    /// column writes no values. A timestamp type has no time zone.
-    const char *clickhouse_type;
 };
 
 /// Nothing here is required: zero-initialize to read every row of every column.
@@ -224,43 +224,10 @@ using FFI_VortexWriteCallback = int32_t(*)(void *context, const uint8_t *data, u
 
 extern "C" {
 
-/// Creates a runtime. A null `notify`, together with `context`, gives one that only advances
-/// inside FFI calls. It has to outlive every reader, scan and writer created on it.
-FFI_VortexRuntime *vortex_ffi_runtime_new(void *context, FFI_VortexTaskReadyCallback notify);
+/// Frees a string returned by this library, such as an error message.
+void vortex_ffi_free_string(char *string);
 
-/// Runs up to `max_tasks` runnable tasks of the queue, 0 meaning no limit, and returns how many
-/// were run. Returns -1 if a panic was caught; no panic ever crosses the boundary.
-///
-/// Any number of threads may run the same queue at once. A task may queue further tasks, on either
-/// queue, which is reported through the notification callback.
-int64_t vortex_ffi_runtime_run(const FFI_VortexRuntime *runtime, FFI_VortexTaskQueue queue, uint32_t max_tasks, char **error);
-
-/// Returns the number of tasks waiting in the given queue. Safe to call from any thread.
-uint64_t vortex_ffi_runtime_pending(const FFI_VortexRuntime *runtime, FFI_VortexTaskQueue queue);
-
-/// Frees the runtime. Everything created on it has to be freed first, and no thread may be inside
-/// `vortex_ffi_runtime_run` on it.
-void vortex_ffi_runtime_free(FFI_VortexRuntime *runtime);
-
-/// Opens a file for reading. It is accessed through `read` with the given `context`; `file_size`
-/// has to be the exact size of the file, and `options` may be null. Reading the footer happens on
-/// the calling thread, so the runtime does not have to be driven yet. Returns null on failure.
-FFI_VortexReader *vortex_ffi_reader_open(const FFI_VortexRuntime *runtime,
-                                         void *context,
-                                         FFI_VortexReadCallback read,
-                                         uint64_t file_size,
-                                         const FFI_VortexReaderOptions *options,
-                                         char **error);
-
-/// Returns the total number of rows in the file.
-uint64_t vortex_ffi_reader_row_count(const FFI_VortexReader *reader);
-
-/// Exports the file schema into `out_schema`, which the caller then owns and has to release.
-/// Returns zero on success.
-int32_t vortex_ffi_reader_schema(const FFI_VortexReader *reader, ArrowSchema *out_schema, char **error);
-
-/// Frees the reader. Every scan created on it has to be freed first.
-void vortex_ffi_reader_free(FFI_VortexReader *reader);
+const char *vortex_ffi_version();
 
 /// Takes the next block of up to `max_rows` rows and sets `last` when no rows are left. The view
 /// and its children are valid until `on_chunk` returns.
@@ -290,43 +257,6 @@ int32_t vortex_ffi_column_write(FFI_VortexColumnView view,
                                 uint8_t *nulls,
                                 size_t num_nulls,
                                 char **error);
-
-/// Creates a scan and starts it. Optimizing the expression and computing the splits happens here,
-/// on the calling thread; from then on the scan is a driver task that spawns one task per split, as
-/// far ahead as the `max_splits_in_flight` permits allow. A split task reads and decodes its data,
-/// then lends it to `on_chunk` on the same thread. The permit it took is only returned when the
-/// caller releases it with `vortex_ffi_scan_release` - so the caller sets the pace.
-///
-/// A split that matched no rows returns its own permit, as there is nothing for the caller to
-/// release. The driver joins finished tasks even while it is waiting for a permit: with every
-/// permit held by the caller, a split that failed would otherwise never be noticed, having
-/// delivered nothing.
-///
-/// The reader and the callbacks' context both have to outlive the scan. `filter` is borrowed, not
-/// consumed. Only one scan of a reader may be alive at a time - everything that bounds the reads,
-/// `io_concurrency` above all, is set up per scan - so this fails while another scan of the same
-/// reader has not been freed. Returns null on failure.
-FFI_VortexScan *vortex_ffi_scan_create(const FFI_VortexReader *reader,
-                                       const FFI_VortexScanOptions *options,
-                                       const FFI_VortexScanCallbacks *callbacks,
-                                       char **error);
-
-/// Exports the schema of the scan's chunks into `out_schema`, which the caller then owns and has
-/// to release. Returns zero on success.
-int32_t vortex_ffi_scan_schema(const FFI_VortexScan *scan, ArrowSchema *out_schema, char **error);
-
-/// Returns the capacity taken by `count` chunks the caller has finished with, letting the scan
-/// read that many splits further ahead. Safe from any thread and a no-op once the scan has ended.
-/// Must not be called from inside `on_chunk`.
-void vortex_ffi_scan_release(const FFI_VortexScan *scan, uint64_t count);
-
-/// Cancels the scan; safe from any thread. Pending tasks are dropped and no callback happens after
-/// this returns, except from a task that was already running - so stop driving the queues before
-/// releasing the callbacks' context.
-void vortex_ffi_scan_cancel(const FFI_VortexScan *scan);
-
-/// Frees the scan. The queues must no longer be driven: no task of it may still be running.
-void vortex_ffi_scan_free(FFI_VortexScan *scan);
 
 /// Creates an expression referencing the top-level column `name`.
 FFI_VortexExpression *vortex_ffi_expr_column(const char *name, char **error);
@@ -385,6 +315,81 @@ char *vortex_ffi_expr_display(const FFI_VortexExpression *expr);
 /// Frees an expression handle.
 void vortex_ffi_expr_free(FFI_VortexExpression *expr);
 
+/// Creates a runtime. A null `notify`, together with `context`, gives one that only advances
+/// inside FFI calls. It has to outlive every reader, scan and writer created on it.
+FFI_VortexRuntime *vortex_ffi_runtime_new(void *context, FFI_VortexTaskReadyCallback notify);
+
+/// Runs up to `max_tasks` runnable tasks of the queue, 0 meaning no limit, and returns how many
+/// were run. Returns -1 if a panic was caught; no panic ever crosses the boundary.
+///
+/// Any number of threads may run the same queue at once. A task may queue further tasks, on either
+/// queue, which is reported through the notification callback.
+int64_t vortex_ffi_runtime_run(const FFI_VortexRuntime *runtime, FFI_VortexTaskQueue queue, uint32_t max_tasks, char **error);
+
+/// Returns the number of tasks waiting in the given queue. Safe to call from any thread.
+uint64_t vortex_ffi_runtime_pending(const FFI_VortexRuntime *runtime, FFI_VortexTaskQueue queue);
+
+/// Frees the runtime. Everything created on it has to be freed first, and no thread may be inside
+/// `vortex_ffi_runtime_run` on it.
+void vortex_ffi_runtime_free(FFI_VortexRuntime *runtime);
+
+/// Opens a file for reading. It is accessed through `read` with the given `context`; `file_size`
+/// has to be the exact size of the file, and `options` may be null. Reading the footer happens on
+/// the calling thread, so the runtime does not have to be driven yet. Returns null on failure.
+FFI_VortexReader *vortex_ffi_reader_open(const FFI_VortexRuntime *runtime,
+                                         void *context,
+                                         FFI_VortexReadCallback read,
+                                         uint64_t file_size,
+                                         const FFI_VortexReaderOptions *options,
+                                         char **error);
+
+/// Returns the total number of rows in the file.
+uint64_t vortex_ffi_reader_row_count(const FFI_VortexReader *reader);
+
+/// Exports the file schema into `out_schema`, which the caller then owns and has to release.
+/// Returns zero on success.
+int32_t vortex_ffi_reader_schema(const FFI_VortexReader *reader, ArrowSchema *out_schema, char **error);
+
+/// Frees the reader. Every scan created on it has to be freed first.
+void vortex_ffi_reader_free(FFI_VortexReader *reader);
+
+/// Creates a scan and starts it. Optimizing the expression and computing the splits happens here,
+/// on the calling thread; from then on the scan is a driver task that spawns one task per split, as
+/// far ahead as the `max_splits_in_flight` permits allow. A split task reads and decodes its data,
+/// then lends it to `on_chunk` on the same thread. The permit it took is only returned when the
+/// caller releases it with `vortex_ffi_scan_release` - so the caller sets the pace.
+///
+/// A split that matched no rows returns its own permit, as there is nothing for the caller to
+/// release. The driver joins finished tasks even while it is waiting for a permit: with every
+/// permit held by the caller, a split that failed would otherwise never be noticed, having
+/// delivered nothing.
+///
+/// The reader and the callbacks' context both have to outlive the scan. `filter` is borrowed, not
+/// consumed. Only one scan of a reader may be alive at a time - everything that bounds the reads,
+/// `io_concurrency` above all, is set up per scan - so this fails while another scan of the same
+/// reader has not been freed. Returns null on failure.
+FFI_VortexScan *vortex_ffi_scan_create(const FFI_VortexReader *reader,
+                                       const FFI_VortexScanOptions *options,
+                                       const FFI_VortexScanCallbacks *callbacks,
+                                       char **error);
+
+/// Exports the schema of the scan's chunks into `out_schema`, which the caller then owns and has
+/// to release. Returns zero on success.
+int32_t vortex_ffi_scan_schema(const FFI_VortexScan *scan, ArrowSchema *out_schema, char **error);
+
+/// Returns the capacity taken by `count` chunks the caller has finished with, letting the scan
+/// read that many splits further ahead. Safe from any thread and a no-op once the scan has ended.
+/// Must not be called from inside `on_chunk`.
+void vortex_ffi_scan_release(const FFI_VortexScan *scan, uint64_t count);
+
+/// Cancels the scan; safe from any thread. Pending tasks are dropped and no callback happens after
+/// this returns, except from a task that was already running - so stop driving the queues before
+/// releasing the callbacks' context.
+void vortex_ffi_scan_cancel(const FFI_VortexScan *scan);
+
+/// Frees the scan. The queues must no longer be driven: no task of it may still be running.
+void vortex_ffi_scan_free(FFI_VortexScan *scan);
+
 /// Creates a writer for a file with the given schema, which it consumes. The bytes are sent to
 /// `write` with the given `context`. It drives a runtime of its own on the calling thread, so
 /// writing needs no threads from the caller. Returns null on failure.
@@ -400,10 +405,5 @@ int32_t vortex_ffi_writer_finish(FFI_VortexWriter *writer, char **error);
 
 /// Frees the writer. Without a preceding `vortex_ffi_writer_finish` the file is left incomplete.
 void vortex_ffi_writer_free(FFI_VortexWriter *writer);
-
-/// Frees a string returned by this library, such as an error message.
-void vortex_ffi_free_string(char *string);
-
-const char *vortex_ffi_version();
 
 }  // extern "C"

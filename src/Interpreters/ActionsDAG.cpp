@@ -1493,7 +1493,7 @@ bool constColumnsEqual(const ColumnConstPtr & a, const ColumnConstPtr & b)
         return false;
     const IColumn & a_inner = a->getDataColumn();
     const IColumn & b_inner = b->getDataColumn();
-    if (typeid(a_inner) != typeid(b_inner))
+    if (!typeidEquals(typeid(a_inner), typeid(b_inner)))
         return false;
     return a_inner.compareAt(0, 0, b_inner, /* nan_direction_hint */ 1) == 0;
 }
@@ -1868,6 +1868,12 @@ void ActionsDAG::substitute(const std::unordered_map<const Node *, ColumnWithTyp
         node.function_base = nullptr;
         node.is_deterministic_constant = true;
     }
+}
+
+void ActionsDAG::replaceWithAlias(const Node * node, const Node & source)
+{
+    auto & replaced = const_cast<Node &>(*node);
+    replaced = createAlias(source, std::move(replaced.result_name));
 }
 
 void ActionsDAG::substituteInputForConsumersOnly(const std::string & input_name, const ColumnWithTypeAndName & replacement)
@@ -5701,8 +5707,7 @@ ActionsDAG ActionsDAG::deserialize(
     size_t nesting_depth)
 {
     /// max_type_complexity is the type-complexity guard resolved once by the caller: the effective setting for
-    /// client-reachable QueryPlan packets, or unlimited (0) for trusted internal metadata (e.g. data-lake
-    /// schema transforms deserialized with the global context).
+    /// client-reachable packets (QueryPlan, read task responses of cluster functions), or unlimited (0) for trusted data.
 
     checkActionsDAGDeserializationDepth(nesting_depth);
 

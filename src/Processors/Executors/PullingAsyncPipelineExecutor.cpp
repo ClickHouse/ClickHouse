@@ -24,7 +24,8 @@ namespace FailPoints
 namespace
 {
 
-constexpr std::string_view pulling_async_pipeline_executor_delay_first_pull_query_id_prefix
+/// Unused when `fiu_do_on` is a stub, i.e. without `libfiu` (as in the Windows build).
+[[maybe_unused]] constexpr std::string_view pulling_async_pipeline_executor_delay_first_pull_query_id_prefix
     = "pulling_async_pipeline_executor_delay_first_pull_";
 
 }
@@ -123,6 +124,7 @@ bool PullingAsyncPipelineExecutor::pull(Chunk & chunk, uint64_t milliseconds)
         data->executor = createExecutor(pipeline.processors, pipeline.process_list_element);
         data->executor->setReadProgressCallback(pipeline.getReadProgressCallback());
         data->executor->setStepProfiler(pipeline.getStepProfiler());
+        data->executor->setRemovedProcessorProfiles(pipeline.removed_processor_profiles);
         data->executor->setExceptionCallback(exception_callback);
         data->lazy_format = lazy_format.get();
 
