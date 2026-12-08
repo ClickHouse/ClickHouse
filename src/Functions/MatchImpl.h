@@ -129,7 +129,7 @@ struct MatchImpl
         }
     }
 
-    /// Whether under 0.2% of the first rows have `substring`: RE2 on just those rows then beats bit streams.
+    /// Whether the first rows that have `substring` hold under 5% of their bytes: RE2 on just those rows then beats bit streams.
     static bool isRareInRows(
         std::string_view substring, ColumnString::CharsView haystack_data, ColumnString::OffsetsView haystack_offsets, size_t input_rows_count)
     {
@@ -140,18 +140,18 @@ struct MatchImpl
         const UInt8 * const begin = haystack_data.data();
         const UInt8 * const end = begin + haystack_offsets[sample_rows - 1];
         VolnitskyUTF8 searcher(substring.data(), substring.size(), end - begin);
-        size_t rows_with_substring = 0;
+        size_t bytes_with_substring = 0;
         size_t row = 0;
         const UInt8 * pos = begin;
         while (pos < end && end != (pos = searcher.search(pos, end - pos)))
         {
             while (begin + haystack_offsets[row] <= pos)
                 ++row;
-            ++rows_with_substring;
+            bytes_with_substring += haystack_offsets[row] - (row ? haystack_offsets[row - 1] : 0);
             pos = begin + haystack_offsets[row];
             ++row;
         }
-        return rows_with_substring * 500 < sample_rows;
+        return bytes_with_substring * 20 < static_cast<size_t>(end - begin);
     }
 
 #ifndef NDEBUG
