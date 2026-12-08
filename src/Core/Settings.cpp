@@ -1323,10 +1323,10 @@ Move PREWHERE conditions containing primary key columns to the end of AND chain.
 When moving conditions from WHERE to PREWHERE, allow reordering them to optimize filtering. With `adaptive_prewhere_step_order`, also allow the reader to reorder the `PREWHERE` steps it runs.
 )", 0, \
         {"24.10", true, true, "New setting"}) \
-    DECLARE(Bool, adaptive_prewhere_step_order, true, R"(
+    DECLARE(Bool, adaptive_prewhere_step_order, false, R"(
 Reorder `PREWHERE` conditions according to runtime measurements. Applies to `Parquet` only.
 )", EXPERIMENTAL, \
-        {"26.12", false, true, "New setting."}) \
+        {"26.12", false, false, "New setting."}) \
     DECLARE(Bool, optimize_move_to_prewhere_respect_short_circuit, true, R"(
 When moving conditions from WHERE to PREWHERE, keep a condition that can throw behind the conditions written before it
 if short-circuit evaluation would evaluate it only on the rows that these conditions keep.
