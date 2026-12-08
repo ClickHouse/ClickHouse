@@ -6,4 +6,12 @@ CREATE CLUSTER `c_06066_{replica}` (SHARD (host = '127.0.0.1', port = 9000)); --
 CREATE CLUSTER IF NOT EXISTS `c_06066_{replica}` (SHARD (host = '127.0.0.1', port = 9000)); -- { serverError BAD_ARGUMENTS }
 CREATE CLUSTER `c_06066_{no_such_macro}` (SHARD (host = '127.0.0.1', port = 9000)); -- { serverError BAD_ARGUMENTS }
 
+ALTER CLUSTER `c_06066_{replica}` (SHARD (host = '127.0.0.1', port = 9000)); -- { serverError BAD_ARGUMENTS }
+ALTER CLUSTER IF EXISTS `c_06066_{no_such_macro}` (SHARD (host = '127.0.0.1', port = 9000)); -- { serverError BAD_ARGUMENTS }
+
+-- `DROP CLUSTER` does not expand macros in the name either.
+DROP CLUSTER `c_06066_{no_such_macro}`; -- { serverError CLUSTER_DOESNT_EXIST }
+DROP CLUSTER IF EXISTS `c_06066_{no_such_macro}`;
+DROP CLUSTER IF EXISTS `c_06066_{replica}`;
+
 SELECT count() FROM system.clusters WHERE startsWith(cluster, 'c_06066_');

@@ -59,6 +59,14 @@ bool isSQLClusterNameChangedByMacros(const String & cluster_name)
     return cluster_name.contains('{');
 }
 
+void checkSQLClusterNameIsNotChangedByMacros(const String & cluster_name)
+{
+    if (isSQLClusterNameChangedByMacros(cluster_name))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "The name of SQL cluster `{}` must not contain `{{`: macros are expanded in the name of a cluster "
+            "when it is looked up, so a cluster with this name could not be found", cluster_name);
+}
+
 const std::unordered_set<String> & clusterPropertyKeys()
 {
     static const std::unordered_set<String> keys = {"secret", "allow_distributed_ddl_queries"};
@@ -787,10 +795,7 @@ void SQLClusterFactory::reloadSkippedClusters()
 
 void SQLClusterFactory::createFromSQL(const ASTCreateSQLClusterQuery & query)
 {
-    if (isSQLClusterNameChangedByMacros(query.cluster_name))
-        throw Exception(ErrorCodes::BAD_ARGUMENTS,
-            "The name of SQL cluster `{}` must not contain `{{`: macros are expanded in the name of a cluster "
-            "when it is looked up, so a cluster with this name could not be found", query.cluster_name);
+    checkSQLClusterNameIsNotChangedByMacros(query.cluster_name);
 
     std::lock_guard lock(mutex);
     loadIfNotImpl(lock);
@@ -854,6 +859,9 @@ void SQLClusterFactory::createFromSQL(const ASTCreateSQLClusterQuery & query)
 
 void SQLClusterFactory::alterFromSQL(const ASTAlterSQLClusterQuery & query)
 {
+    /// A stored cluster with such a name is not loaded (see `reloadFromStorage`), and `ALTER CLUSTER` must not install it.
+    checkSQLClusterNameIsNotChangedByMacros(query.cluster_name);
+
     std::lock_guard lock(mutex);
     loadIfNotImpl(lock);
 
@@ -920,8 +928,10 @@ void SQLClusterFactory::dropFromSQL(const ASTDropSQLClusterQuery & query)
 
     /// The metadata is removed regardless of the local state: with shared metadata storage, the SQL cluster may be
     /// skipped on this server because of a cluster with the same name from another source, which must be kept.
-    auto context = Context::getGlobalContextInstance()->getGlobalContext();
-    context->removeSQLCluster(query.cluster_name);
+    /// A cluster with `{` in the name is never installed (see `reloadFromStorage`), and `removeSQLCluster` would look
+    /// it up with macros expanded: it would find another cluster, or throw if the macro is not configured.
+    if (!isSQLClusterNameChangedByMacros(query.cluster_name))
+        Context::getGlobalContextInstance()->getGlobalContext()->removeSQLCluster(query.cluster_name);
     stored_cluster_names.erase(query.cluster_name);
     skipped_cluster_names.erase(query.cluster_name);
 
