@@ -21,9 +21,18 @@ namespace DB
 namespace
 {
 
+/// The text which is shown instead of a message to the users who are not allowed to read all the tables of the database:
+/// a message can have the names of the tables, the definitions of their columns and the statements from the binary log
+/// with the values of the rows.
+constexpr auto hidden_text = "(it is shown to the users who are allowed to read all the tables of the database)";
+
+/// Whether the user is allowed to see the messages of the database: to read all its tables.
+bool messagesAreVisible(const ContextAccessWrapper & access, const String & database)
+{
+    return access.isGranted(AccessType::SELECT) || access.isGranted(AccessType::SELECT, database);
+}
+
 /// Calls the function for every database with the `MaterializedMySQL` engine which the user is allowed to see.
-/// The text which is shown instead of a message which can have the names of the tables which the user is not allowed to see.
-constexpr auto hidden_text = "(it is shown to the users who are allowed to see all the tables of the database)";
 
 template <typename F>
 void forEachDatabase(ContextPtr context, F && function)
@@ -76,8 +85,8 @@ ColumnsDescription StorageSystemMaterializedMySQLDatabases::getColumnsDescriptio
             "The number of the statements from the binary log which could change the replicated tables and were not applied: "
             "the statements which change the rows and are written as statements, and the statements which could not be interpreted."},
         {"last_error", std::make_shared<DataTypeString>(),
-            "The message of the last error of the replication. It can have the names of the tables, "
-            "so it is shown to the users who are allowed to see all the tables of the database."},
+            "The message of the last error of the replication. It can have the names of the tables and the statements "
+            "from the binary log with the values of the rows, so it is shown to the users who are allowed to read all the tables of the database."},
         {"last_error_time", std::make_shared<DataTypeDateTime>(), "The time of the last error of the replication."},
     };
 }
@@ -102,8 +111,8 @@ void StorageSystemMaterializedMySQLDatabases::fillData(
         res_columns[index++]->insert(static_cast<UInt64>(info.last_event_time));
         res_columns[index++]->insert(static_cast<UInt64>(info.last_synchronized_time));
 
-        /// The messages of the errors can have the names of the tables.
-        const bool all_tables_are_visible = show_tables_granted || access->isGranted(AccessType::SHOW_TABLES, name);
+        /// The messages of the errors can have the names of the tables and the values of the rows.
+        const bool messages_are_visible = messagesAreVisible(*access, name);
 
         /// The tables which the user is allowed to see, as in `system.materialized_mysql_tables`.
         Array broken_tables;
@@ -117,7 +126,7 @@ void StorageSystemMaterializedMySQLDatabases::fillData(
         res_columns[index++]->insert(info.transactions);
         res_columns[index++]->insert(info.rows_written);
         res_columns[index++]->insert(info.ignored_statements);
-        res_columns[index++]->insert(all_tables_are_visible || info.last_error.empty() ? info.last_error : String(hidden_text));
+        res_columns[index++]->insert(messages_are_visible || info.last_error.empty() ? info.last_error : String(hidden_text));
         res_columns[index++]->insert(static_cast<UInt64>(info.last_error_time));
     });
 }
@@ -132,8 +141,9 @@ ColumnsDescription StorageSystemMaterializedMySQLTables::getColumnsDescription()
             "The state of the replication of the table: `replicating`, `snapshot` (the table is to be read from MySQL), "
             "`broken` (the replication of the table has stopped, see `message`) or `skipped` (the table cannot be replicated, see `message`)."},
         {"message", std::make_shared<DataTypeString>(),
-            "Why the table is broken or skipped, or why it is read from MySQL again. It can name other tables, "
-            "so it is shown to the users who are allowed to see all the tables of the database."},
+            "Why the table is broken or skipped, or why it is read from MySQL again. It can name other tables and have "
+            "the statements from the binary log with the values of the rows, so it is shown to the users who are allowed "
+            "to read all the tables of the database."},
         {"rows_read", std::make_shared<DataTypeUInt64>(),
             "The number of the rows which the last reading of the whole table from MySQL has read since the start of the server: "
             "it grows while the table is in the `snapshot` state."},
@@ -149,7 +159,7 @@ void StorageSystemMaterializedMySQLTables::fillData(
 
     forEachDatabase(context, [&](const String & name, const MaterializedMySQLDatabaseInfo & info)
     {
-        const bool all_tables_are_visible = show_tables_granted || access->isGranted(AccessType::SHOW_TABLES, name);
+        const bool messages_are_visible = messagesAreVisible(*access, name);
 
         for (const auto & table : info.tables)
         {
@@ -161,8 +171,8 @@ void StorageSystemMaterializedMySQLTables::fillData(
             res_columns[index++]->insert(table.name);
             res_columns[index++]->insert(table.status);
             /// The reason can name other tables: in the statement which has stopped the table, or in itself
-            /// (the other table of an exchange of a partition).
-            res_columns[index++]->insert(all_tables_are_visible || table.message.empty() ? table.message : String(hidden_text));
+            /// (the other table of an exchange of a partition). The statement can have the values of the rows.
+            res_columns[index++]->insert(messages_are_visible || table.message.empty() ? table.message : String(hidden_text));
             res_columns[index++]->insert(table.rows_read);
             res_columns[index++]->insert(table.rows_written);
         }
