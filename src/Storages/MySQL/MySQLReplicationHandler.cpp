@@ -1823,6 +1823,8 @@ void MySQLReplicationHandler::waitUntilSynchronized(
             info.last_error.empty() || !all_tables_are_visible ? "" : ", the last error: " + info.last_error);
 
     /// The binary log is read up to the position, but the tables whose replication has stopped do not have the changes.
+    /// The tables which cannot be replicated (`Skipped`) have no table in ClickHouse, as the excluded tables: they are not waited for,
+    /// and their status and the reason are in `system.materialized_mysql_tables`.
     Names broken;
     bool has_hidden_tables = false;
     for (const auto & table : info.tables)

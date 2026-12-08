@@ -881,9 +881,9 @@ TLS is used if the MySQL server offers it. The certificates and the key can be s
 
 ## Monitoring {#monitoring}
 
-- The `system.materialized_mysql_databases` table shows the status of the replication of every database: the position, the time of the last change which is applied, the counters and the last error. The tables whose replication has stopped are in the `broken_tables` column: they do not have the changes up to the position, and `last_synchronized_time` does not change while there are such tables.
+- The `system.materialized_mysql_databases` table shows the status of the replication of every database: the position, the time of the last change which is applied, the counters and the last error. The tables whose replication has stopped are in the `broken_tables` column: they do not have the changes up to the position, and `last_synchronized_time` does not change while there are such tables. The tables which cannot be replicated are not among them.
 - The `system.materialized_mysql_tables` table shows the status of every table, and how many rows are read while a table is read from MySQL as a whole.
-- `SYSTEM SYNC DATABASE REPLICA db` waits until everything which is committed in MySQL at the moment of the query is in the tables. It throws an exception if the replication of some tables has stopped: these tables do not have what MySQL has.
+- `SYSTEM SYNC DATABASE REPLICA db` waits until everything which is committed in MySQL at the moment of the query is in the tables. It throws an exception if the replication of some tables has stopped: these tables do not have what MySQL has. The tables which cannot be replicated (the `skipped` status in `system.materialized_mysql_tables`, e.g. a table without a primary key) are not waited for, as the tables which are excluded by the settings: they have no table in ClickHouse, the status and the reason are in `system.materialized_mysql_tables`. To make sure that every table of MySQL is replicated, check that no table of the database has this status.
 
 ## Backup and restore {#backup-and-restore}
 
