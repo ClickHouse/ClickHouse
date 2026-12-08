@@ -288,6 +288,11 @@ private:
     /// otherwise (see `convertToPartitionedSortForLimitBy`). The optimization that sets it does not run while
     /// a distributed plan is built, so it is not serialized.
     UInt64 limit_by_group_limit_end = 0;
+    /// Whether every input stream arrives in the whole sort order, when the sorting is partitioned for the
+    /// `LIMIT BY` above: the sorting only merged the streams of a read in order. Then the scatter counts the
+    /// rows of every group instead of comparing their sort values (see `scatterByPartitionIfNeeded`). Not
+    /// serialized, as `limit_by_group_limit_end`.
+    bool limit_by_input_sorted = false;
 
     /// A distributed plan can split a top-N sort in two stages: each node keeps its local
     /// top `limit` rows, and a limit above keeps the global top `limit` of the merged result.

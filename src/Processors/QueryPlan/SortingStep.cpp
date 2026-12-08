@@ -336,6 +336,7 @@ void SortingStep::convertToPartitionedSortForLimitBy(SortDescription partition_b
 {
     chassert(group_limit_end > 0);
     chassert(type == Type::Full || type == Type::FinishSorting);
+    limit_by_input_sorted = type == Type::FinishSorting && prefix_description.size() >= result_description.size();
     type = Type::Full;
     prefix_description.clear();
     apply_virtual_row_conversions = false;
@@ -419,18 +420,24 @@ void SortingStep::scatterByPartitionIfNeeded(QueryPipelineBuilder& pipeline)
         }
 
         /// Under a `LIMIT BY`, a recent-keys filter drops the rows that cannot be among the first rows of
-        /// their key in the order inside the groups before the split. The sort waits for its whole input
-        /// anyway, so coalescing the kept rows into larger blocks before the split delays nothing, and gives
-        /// every partition fewer and longer sorted runs to merge. Every partition sorts its rows, which costs
-        /// more than the split, so there is a partition per thread, as for a window, and not the cap of the
-        /// split of an unordered `LIMIT BY`.
+        /// their key in the order inside the groups before the scatter. When every input stream arrives in
+        /// the whole sort order, the first rows of a key on a stream are its best rows on that stream, so the
+        /// filter only counts them. Comparing the first sort column instead would let pass the rows that tie
+        /// on it with the kept rows. Example: for `ORDER BY CounterID, EventDate LIMIT 2 BY RegionID` over a
+        /// read in that order, the later rows of a region often have the same `CounterID` as its first 2
+        /// rows: a comparison lets them pass, and counting drops them. The sort waits for its whole input
+        /// anyway, so coalescing the kept rows into larger blocks before the scatter delays nothing, and
+        /// gives every partition fewer and longer sorted runs to merge. Every partition sorts its rows, which
+        /// costs more than the scatter, so there is a partition per thread, as for a window, and not the cap
+        /// of the scatter of an unordered `LIMIT BY`.
         if (isPartitionedForLimitBy())
             scatterByPartitionForGroupLimit(
                 pipeline,
                 threads,
                 key_columns,
                 RecentKeysFilter::Window{
-                    .rows = limit_by_group_limit_end, .order = orderInsideGroups(result_description, partition_by_description)},
+                    .rows = limit_by_group_limit_end,
+                    .order = limit_by_input_sorted ? SortDescription{} : orderInsideGroups(result_description, partition_by_description)},
                 sort_settings.max_block_size);
         else
             scatterByPartition(pipeline, threads, key_columns);
@@ -1028,6 +1035,7 @@ QueryPlanStepPtr SortingStep::clone() const
     cloned->is_partial_top_n = is_partial_top_n;
     cloned->is_window_sorting = is_window_sorting;
     cloned->limit_by_group_limit_end = limit_by_group_limit_end;
+    cloned->limit_by_input_sorted = limit_by_input_sorted;
     cloned->use_buffering = use_buffering;
     cloned->apply_virtual_row_conversions = apply_virtual_row_conversions;
     cloned->threshold_tracker = threshold_tracker;

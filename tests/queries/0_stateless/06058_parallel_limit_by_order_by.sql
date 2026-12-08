@@ -1,12 +1,13 @@
--- Parallel `LIMIT BY` under `ORDER BY` sorts the rows in partitions by the hash of the `LIMIT BY` keys, keeps
--- the first rows of every group in each sorted partition, and merges the partitions in the order of the
--- sorting. Before the partitioning, every stream drops the rows that cannot be among the first rows of their
--- group: a small cache of the keys seen last holds the best values of the first sort column for each key. The
--- queries return the keys and the sort values, which do not depend on the choice among equal values, and they
--- equal those of the serial `LIMIT BY`, which the reference holds.
+-- Parallel `LIMIT BY` under `ORDER BY` scatters the rows into partitions by the hash of the `LIMIT BY` keys,
+-- sorts every partition, keeps the first rows of every group in it, and merges the partitions in the order of
+-- the sorting. Before the scatter, every stream drops the rows that cannot be among the first rows of their
+-- group: a small cache of the keys seen last holds the best values of the first sort column for each key, or
+-- counts the rows of each key when every stream arrives in the sort order. The queries return the keys and
+-- the sort values, which do not depend on the choice among equal values, and they equal those of the serial
+-- `LIMIT BY`, which the reference holds.
 
 SET allow_parallel_limit_by = 1, max_threads = 4, max_block_size = 1024;
--- The free-memory limit would lower the number of streams on a loaded server, and one stream is not split.
+-- The free-memory limit would lower the stream count on a loaded server, and one stream is not scattered.
 SET max_threads_min_free_memory_per_thread = 0;
 -- The small table is read in several streams.
 SET merge_tree_min_rows_for_concurrent_read = 1, merge_tree_min_bytes_for_concurrent_read = 1;
@@ -60,17 +61,22 @@ SELECT 'long window', count(), sum(cityHash64(k, u64)) FROM (SELECT k, u64 FROM 
 -- The merge of the sorted partitions returns the rows in the order of the sorting.
 SELECT k, u64 FROM limit_by_order WHERE k < 5 ORDER BY u64 DESC LIMIT 1 BY k;
 
--- The sorting is also partitioned when the order starts with the keys, when a key is computed from the sorted
--- columns, which happens before the sorting then, and when the table is read in the order of the sorting.
+-- The sorting is also partitioned when the order starts with the keys, and when a key is computed from the
+-- sorted columns, which happens before the sorting then.
 SELECT 'keys lead', count(), sum(cityHash64(k, u64)) FROM (SELECT k, u64 FROM limit_by_order ORDER BY k, u64 DESC LIMIT 2 BY k);
 SELECT 'computed key', count(), sum(cityHash64(intDiv(k, 2), u64)) FROM (SELECT k, u64 FROM limit_by_order ORDER BY u64 LIMIT 1 BY intDiv(k, 2));
 -- The sorting reads a column that only the key is computed from after the sorting.
 SELECT 'computed key, sorted column', count(), sum(cityHash64(d)) FROM (SELECT intDiv(k, 2) AS d FROM limit_by_order ORDER BY k DESC LIMIT 1 BY d);
-SELECT 'read in order', count(), sum(cityHash64(k, id)) FROM (SELECT k, id FROM limit_by_order ORDER BY id DESC LIMIT 2 BY k)
-SETTINGS optimize_read_in_order = 1;
 
--- When the order starts with the keys, the cache compares the rows of a key by the first sort column after the
--- keys, and drops the rows that come too late.
+-- A table read in the whole sort order brings the rows of a group in that order, so the cache counts them.
+-- Here every row ties on the first sort column, so a comparison of sort values could drop none of them.
+CREATE TABLE limit_by_ties (a UInt64, b UInt64, k UInt64) ENGINE = MergeTree ORDER BY (a, b) SETTINGS index_granularity = 1024;
+INSERT INTO limit_by_ties SELECT 0, number, number % 100 FROM numbers(20000);
+SELECT 'read in order with ties', count(), sum(cityHash64(k, b)) FROM (SELECT k, b FROM limit_by_ties ORDER BY a, b LIMIT 2 OFFSET 1 BY k)
+SETTINGS optimize_read_in_order = 1, optimize_sorting_by_input_stream_properties = 1, log_comment = '06058_parallel_limit_by_order_by/ties';
+
+-- When the order starts with the keys, the cache compares the rows of a key by the first sort column after
+-- the keys, and drops the rows that come too late.
 SELECT count() FROM (SELECT k, u64 FROM limit_by_order ORDER BY k, u64 DESC LIMIT 1 BY k) SETTINGS log_comment = '06058_parallel_limit_by_order_by/keys_lead';
 
 -- The cache pauses on unique keys and resumes when its sample of keys repeats.
@@ -83,6 +89,9 @@ WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comm
 SELECT 'the cache drops rows when the keys lead the order', ProfileEvents['RecentKeysFilterDroppedRows'] > 0
 FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = '06058_parallel_limit_by_order_by/keys_lead' AND event_date >= yesterday();
+SELECT 'the cache counts the rows of a read in the sort order', ProfileEvents['RecentKeysFilterDroppedRows'] > 10000
+FROM system.query_log
+WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = '06058_parallel_limit_by_order_by/ties' AND event_date >= yesterday();
 
 -- The sorting is partitioned when the `LIMIT BY` keys are columns of the sorted rows, possibly renamed, or
 -- expressions of them, also when they lead the order, and when the table is read in the order of the sorting.
@@ -119,3 +128,4 @@ SELECT 'not partitioned', count() FROM (EXPLAIN SELECT k, u64 FROM limit_by_orde
 WHERE explain LIKE '%Merge sorted partitions of LIMIT BY%';
 
 DROP TABLE limit_by_order;
+DROP TABLE limit_by_ties;
