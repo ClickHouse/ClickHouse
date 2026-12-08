@@ -1,3 +1,6 @@
+-- Tags: no-replicated-database
+-- Tag no-replicated-database: a Replicated database rejects a DELETE and a RENAME COLUMN in one ALTER.
+
 -- The `product` method of the `Quantized(...)` codec trains one codebook per part. On a table sorted by a column that
 -- groups similar vectors (here a cluster id `c`), the first granule of a part holds one cluster only. An INSERT trains
 -- on rows spread over the whole inserted block. A merge reuses the codebook of its largest source part if that part has
@@ -130,6 +133,35 @@ SELECT 'merge_sample_vertical',
     arrayExists(k -> abs(reinterpretAsFloat32(substring(cb, k * 16 + 1, 4))) < 50, range(16)),
     arrayExists(k -> reinterpretAsFloat32(substring(cb, k * 16 + 1, 4)) > 50, range(16));
 
+-- Four parts of 50000 rows, each with two clusters in two granules: the merge trains on granules spread over all of
+-- them, at different offsets in each part, not on the first granule of each.
+DROP TABLE IF EXISTS pq_merge_equal_parts;
+CREATE TABLE pq_merge_equal_parts (c UInt8, id UInt32, vec Array(Float32) CODEC(Quantized('product', 16, 4, 4)))
+ENGINE = MergeTree ORDER BY (c, id)
+SETTINGS index_granularity = 25000, index_granularity_bytes = 0, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0,
+    max_bytes_to_merge_at_max_space_in_pool = 1;
+
+INSERT INTO pq_merge_equal_parts
+SELECT c, id, arrayMap(j -> toFloat32([-101., 0., 100.][c + 1] + (sipHash64(id, j) % 1000) / 1000.), range(16))
+FROM (SELECT 1 + intDiv(number % 50000, 25000) AS c, number AS id FROM numbers(50000));
+INSERT INTO pq_merge_equal_parts
+SELECT c, id, arrayMap(j -> toFloat32([-101., 0., 100.][c + 1] + (sipHash64(id, j) % 1000) / 1000.), range(16))
+FROM (SELECT 1 + intDiv(number % 50000, 25000) AS c, 100000 + number AS id FROM numbers(50000));
+INSERT INTO pq_merge_equal_parts
+SELECT c, id, arrayMap(j -> toFloat32([-101., 0., 100.][c + 1] + (sipHash64(id, j) % 1000) / 1000.), range(16))
+FROM (SELECT 1 + intDiv(number % 50000, 25000) AS c, 200000 + number AS id FROM numbers(50000));
+INSERT INTO pq_merge_equal_parts
+SELECT c, id, arrayMap(j -> toFloat32([-101., 0., 100.][c + 1] + (sipHash64(id, j) % 1000) / 1000.), range(16))
+FROM (SELECT 1 + intDiv(number % 50000, 25000) AS c, 300000 + number AS id FROM numbers(50000));
+
+OPTIMIZE TABLE pq_merge_equal_parts FINAL;
+
+WITH (SELECT any(vec.product_quantization_codebook) FROM pq_merge_equal_parts) AS cb
+SELECT 'merge_sample_equal_parts',
+    (SELECT uniqExact(_part) FROM pq_merge_equal_parts),
+    arrayExists(k -> abs(reinterpretAsFloat32(substring(cb, k * 16 + 1, 4))) < 50, range(16)),
+    arrayExists(k -> reinterpretAsFloat32(substring(cb, k * 16 + 1, 4)) > 50, range(16));
+
 SYSTEM FLUSH LOGS part_log;
 SELECT 'merge_algorithm', table, argMax(merge_algorithm, event_time_microseconds) FROM system.part_log
 WHERE database = currentDatabase() AND table IN ('pq_inherit', 'pq_merge_horizontal', 'pq_merge_vertical') AND event_type = 'MergeParts'
@@ -172,6 +204,55 @@ ALTER TABLE pq_mutate_rename DELETE WHERE id % 7 = 0, RENAME COLUMN vec TO vec2;
 SELECT 'mutate_rename', count(), hex(any(vec2.product_quantization_codebook)) = (SELECT cb FROM pq_mutate_rename_codebook)
 FROM pq_mutate_rename;
 
+-- After CLEAR COLUMN the part has no vectors: MATERIALIZE COLUMN trains on its default, computed for granules spread over
+-- the part, not on the first block it writes (cluster 1 only).
+DROP TABLE IF EXISTS pq_materialize;
+CREATE TABLE pq_materialize
+(
+    c UInt8,
+    id UInt32,
+    vec Array(Float32) DEFAULT arrayMap(j -> toFloat32([-101., 0., 100.][c + 1] + (sipHash64(id, j) % 1000) / 1000.), range(16))
+        CODEC(Quantized('product', 16, 4, 4))
+)
+ENGINE = MergeTree ORDER BY (c, id)
+SETTINGS index_granularity = 256, index_granularity_bytes = 0, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, merge_max_block_size = 256;
+
+INSERT INTO pq_materialize (c, id) SELECT 1 + intDiv(number, 1024), number FROM numbers(2048);
+
+ALTER TABLE pq_materialize CLEAR COLUMN vec;
+ALTER TABLE pq_materialize MATERIALIZE COLUMN vec;
+
+WITH (SELECT any(vec.product_quantization_codebook) FROM pq_materialize) AS cb
+SELECT 'mutate_materialize',
+    (SELECT count() FROM pq_materialize),
+    arrayExists(k -> abs(reinterpretAsFloat32(substring(cb, k * 16 + 1, 4))) < 50, range(16)),
+    arrayExists(k -> reinterpretAsFloat32(substring(cb, k * 16 + 1, 4)) > 50, range(16));
+
+-- A merge reads a cleared part as the default too: with a smaller part that has vectors it trains on both, instead of
+-- keeping the codebook of the smaller part (cluster 1 only).
+DROP TABLE IF EXISTS pq_merge_default;
+CREATE TABLE pq_merge_default
+(
+    c UInt8,
+    id UInt32,
+    vec Array(Float32) DEFAULT arrayMap(j -> toFloat32([-101., 0., 100.][c + 1] + (sipHash64(id, j) % 1000) / 1000.), range(16))
+        CODEC(Quantized('product', 16, 4, 4))
+)
+ENGINE = MergeTree ORDER BY (c, id)
+SETTINGS index_granularity = 256, index_granularity_bytes = 0, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+
+INSERT INTO pq_merge_default (c, id) SELECT 2, number FROM numbers(40000);
+ALTER TABLE pq_merge_default CLEAR COLUMN vec;
+INSERT INTO pq_merge_default (c, id) SELECT 1, 100000 + number FROM numbers(20000);
+
+OPTIMIZE TABLE pq_merge_default FINAL;
+
+WITH (SELECT any(vec.product_quantization_codebook) FROM pq_merge_default) AS cb
+SELECT 'merge_default',
+    (SELECT uniqExact(_part) FROM pq_merge_default),
+    arrayExists(k -> abs(reinterpretAsFloat32(substring(cb, k * 16 + 1, 4))) < 50, range(16)),
+    arrayExists(k -> reinterpretAsFloat32(substring(cb, k * 16 + 1, 4)) > 50, range(16));
+
 DROP TABLE pq_insert;
 DROP TABLE pq_inherit;
 DROP TABLE pq_inherit_codebook;
@@ -179,7 +260,10 @@ DROP TABLE pq_below_sample;
 DROP TABLE pq_below_sample_codebook;
 DROP TABLE pq_merge_horizontal;
 DROP TABLE pq_merge_vertical;
+DROP TABLE pq_merge_equal_parts;
 DROP TABLE pq_mutate;
 DROP TABLE pq_mutate_codebook;
 DROP TABLE pq_mutate_rename;
 DROP TABLE pq_mutate_rename_codebook;
+DROP TABLE pq_materialize;
+DROP TABLE pq_merge_default;

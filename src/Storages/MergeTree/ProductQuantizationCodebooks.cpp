@@ -18,6 +18,8 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/typeid_cast.h>
 
+#include <algorithm>
+
 namespace DB
 {
 
@@ -47,6 +49,12 @@ struct LivePart
     size_t index; /// in the source parts
     String physical_name;
 };
+
+/// A part that does not hold the column (e.g. after `CLEAR COLUMN`) is read as its default: a vector only for an expression.
+bool isDefaultReadable(const StorageSnapshotPtr & storage_snapshot, const String & column_name)
+{
+    return storage_snapshot->metadata->getColumns().getDefault(column_name).has_value();
+}
 
 /// The codebook stream of `physical_name` in `part` if it holds a codebook of the shape `serialization` encodes with: the
 /// size of the codebook stream fixes `nbits` (for these dimensions), the size of the codes stream `m`.
@@ -128,20 +136,26 @@ VectorWithMemoryTracking<float> trainOnSample(
     else
     {
         const size_t num_positions = std::min(total_marks, (max_rows_to_read * total_marks + total_rows - 1) / total_rows);
-        size_t i = 0;
-        size_t part_begin = 0;
+
+        VectorWithMemoryTracking<size_t> part_ends;
+        part_ends.reserve(live_parts.size());
+        for (const auto & live : live_parts)
+            part_ends.push_back((part_ends.empty() ? 0 : part_ends.back()) + live.part->rows_count);
+
+        /// Position `k` reads the row at (k + 1/2) / num_positions of the order of one part, picked by a golden-ratio step
+        /// over the rows of all parts: parts are read in proportion to their rows, and equal parts at different offsets.
+        const size_t step = static_cast<size_t>(static_cast<double>(total_rows) * 0.6180339887498949);
+        size_t concatenated_row = 0;
         for (size_t k = 0; k < num_positions; ++k)
         {
-            const size_t row = k * total_rows / num_positions;
-            while (row >= part_begin + live_parts[i].part->rows_count)
-            {
-                part_begin += live_parts[i].part->rows_count;
-                ++i;
-            }
-
-            const size_t mark = live_parts[i].part->index_granularity->getMarkRangeForRowOffset(row - part_begin).begin;
+            const auto part_end = std::upper_bound(part_ends.begin(), part_ends.end(), concatenated_row);
+            const size_t i = static_cast<size_t>(part_end - part_ends.begin());
+            const size_t row = (2 * k + 1) * live_parts[i].part->rows_count / (2 * num_positions);
+            const size_t mark = live_parts[i].part->index_granularity->getMarkRangeForRowOffset(row).begin;
             if (marks[i].empty() || marks[i].back() != mark)
                 marks[i].push_back(mark);
+
+            concatenated_row = (concatenated_row + step) % total_rows;
         }
 
         for (size_t j = 0; j < live_parts.size(); ++j)
@@ -232,12 +246,13 @@ ProductQuantizationCodebooksPtr getProductQuantizationCodebooksForMerge(
             continue;
 
         /// As a reader of the part resolves the column (see `injectRequiredColumnsRecursively`).
+        const bool default_readable = isDefaultReadable(storage_snapshot, column.name);
         VectorWithMemoryTracking<LivePart> live_parts;
         for (size_t i = 0; i < parts.size(); ++i)
         {
             const auto & conversions = alter_conversions[i];
             String physical_name = conversions && conversions->isColumnRenamed(column.name) ? conversions->getColumnOldName(column.name) : column.name;
-            if (parts[i]->rows_count == 0 || !parts[i]->getColumnsDescription().tryGetPhysical(physical_name)
+            if (parts[i]->rows_count == 0 || (!default_readable && !parts[i]->getColumnsDescription().tryGetPhysical(physical_name))
                 || (conversions && conversions->isColumnDropped(physical_name, share_nested_offsets)))
                 continue;
             live_parts.push_back({parts[i], i, std::move(physical_name)});
@@ -293,17 +308,19 @@ ProductQuantizationCodebooksPtr getProductQuantizationCodebooksForMutation(
         if (!serialization)
             continue;
 
+        std::optional<String> codebook_stream;
         auto source = live_source_names.find(column.name);
-        if (source == live_source_names.end())
+        if (source != live_source_names.end())
+            codebook_stream = getInheritableCodebookStream(*part, source->second, *serialization);
+        else if (!isDefaultReadable(storage_snapshot, column.name))
             continue;
 
-        auto codebook_stream = getInheritableCodebookStream(*part, source->second, *serialization);
         VectorWithMemoryTracking<float> codebook;
         if (codebook_stream)
             codebook = readCodebook(*part, *codebook_stream, *serialization);
         else
             codebook = trainOnSample(
-                data, storage_snapshot, {LivePart{part, 0, source->second}}, {alter_conversions}, column.name, *serialization,
+                data, storage_snapshot, {LivePart{part, 0, column.name}}, {alter_conversions}, column.name, *serialization,
                 MergeTreeSequentialSourceType::Mutation, check_cancelled);
 
         if (!codebooks)

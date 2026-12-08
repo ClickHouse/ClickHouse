@@ -18,9 +18,9 @@ struct StorageSnapshot;
 using StorageSnapshotPtr = std::shared_ptr<StorageSnapshot>;
 
 /// The codebooks of the `Quantized('product', ...)` columns of `columns` that a merge of `parts` writes: for each, the
-/// codebook of the largest source part holding the column if it has at least `getTrainingSampleSize` rows and at least
-/// half of the rows of the parts holding it, otherwise one trained on vectors read from granules spread evenly over all
-/// of them. Null if there is none.
+/// codebook of the largest source part with the column (held, or read as its default) if it holds one and has at least
+/// `getTrainingSampleSize` rows and at least half of the rows of those parts, otherwise one trained on vectors read from
+/// granules spread evenly over all of them. Null if there is none.
 ProductQuantizationCodebooksPtr getProductQuantizationCodebooksForMerge(
     const MergeTreeData & data,
     const StorageSnapshotPtr & storage_snapshot,
@@ -31,8 +31,8 @@ ProductQuantizationCodebooksPtr getProductQuantizationCodebooksForMerge(
 
 /// The codebooks of the `Quantized('product', ...)` columns of `columns` that a mutation of `part` writes: the codebook
 /// of the source column, by `live_source_names` (column of the new part -> column of `part`), if it has the shape of
-/// the new column's, otherwise one trained on vectors read from granules spread evenly over the source column. Null if
-/// there is none.
+/// the new column's, otherwise one trained on vectors read from granules spread evenly over the source column (or the
+/// default of a column `part` does not hold). Null if there is none.
 ProductQuantizationCodebooksPtr getProductQuantizationCodebooksForMutation(
     const MergeTreeData & data,
     const StorageSnapshotPtr & storage_snapshot,
