@@ -247,6 +247,9 @@ protected:
     /// Such columns should not be read from the part; defaults should be used instead.
     [[nodiscard]] bool isColumnDroppedByPendingMutation(size_t pos) const;
 
+    /// Returns true if @column, as named in the part or in the request, is dropped by a pending mutation.
+    [[nodiscard]] bool isColumnDropped(const NameAndTypePair & column) const;
+
     /// Returns true if the column at position @pos in columns_to_read is a system column that was invalidated.
     [[nodiscard]] bool isSystemColumnInvalidated(size_t pos) const;
 

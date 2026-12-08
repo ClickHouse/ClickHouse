@@ -45,6 +45,28 @@ namespace MergeTreeSetting
 namespace
 {
     using OffsetColumns = std::map<std::string, ColumnPtr>;
+
+    /// The length of the name of the `Nested` leaf at the start of the subcolumn name of a `Nested` column.
+    std::optional<size_t> getNestedLeafLength(const NameAndTypePair & column)
+    {
+        const auto & subcolumn_name = column.getSubcolumnName();
+        if (subcolumn_name.empty() || !isNested(column.getTypeInStorage()))
+            return {};
+
+        const auto & nested_names = typeid_cast<const DataTypeNestedCustomName &>(*column.getTypeInStorage()->getCustomName()).getNames();
+
+        std::optional<size_t> leaf_length;
+        for (const auto & element_name : nested_names)
+        {
+            bool is_prefix = subcolumn_name.starts_with(element_name)
+                && (subcolumn_name.size() == element_name.size() || subcolumn_name[element_name.size()] == '.');
+
+            if (is_prefix && (!leaf_length || element_name.size() > *leaf_length))
+                leaf_length = element_name.size();
+        }
+
+        return leaf_length;
+    }
 }
 namespace ErrorCodes
 {
@@ -91,7 +113,6 @@ IMergeTreeReader::IMergeTreeReader(
     columns_to_read.reserve(getColumns().size());
     serializations.reserve(getColumns().size());
 
-    const bool share_nested_offsets_setting = (*storage_settings)[MergeTreeSetting::share_nested_offsets];
     for (const auto & column : getColumns())
     {
         auto column_and_serialization_in_part = getColumnAndSerializationInPart(column);
@@ -99,9 +120,7 @@ IMergeTreeReader::IMergeTreeReader(
         auto & serialization = column_and_serialization_in_part.serialization;
 
         /// DROP/CLEAR invalidates both the physical and the current name; such a column is not filled from the marker.
-        const bool dropped = alter_conversions
-            && (alter_conversions->isColumnDropped(column_to_read.getNameInStorage(), share_nested_offsets_setting)
-                || alter_conversions->isColumnDropped(column.getNameInStorage(), share_nested_offsets_setting));
+        const bool dropped = alter_conversions && (isColumnDropped(column_to_read) || isColumnDropped(column));
         if (column_and_serialization_in_part.frozen && !dropped)
         {
             /// The subcolumn is taken from one row, so the whole frozen type is never materialized. A marker stands for
@@ -218,8 +237,20 @@ bool IMergeTreeReader::isColumnDroppedByPendingMutation(size_t pos) const
     if (data_part_info_for_read->isProjectionPart())
         return false;
 
+    return alter_conversions && isColumnDropped(columns_to_read[pos]);
+}
+
+bool IMergeTreeReader::isColumnDropped(const NameAndTypePair & column) const
+{
     bool share_nested = (*storage_settings)[MergeTreeSetting::share_nested_offsets];
-    return alter_conversions && alter_conversions->isColumnDropped(columns_to_read[pos].getNameInStorage(), share_nested);
+    if (alter_conversions->isColumnDropped(column.getNameInStorage(), share_nested))
+        return true;
+
+    /// A `Nested` leaf read as a subcolumn of its parent (`n.z` as the subcolumn `z` of `n`) is dropped under its own name.
+    auto leaf_length = getNestedLeafLength(column);
+    return leaf_length
+        && alter_conversions->isColumnDropped(
+            Nested::concatenateName(column.getNameInStorage(), column.getSubcolumnName().substr(0, *leaf_length)), share_nested);
 }
 
 bool IMergeTreeReader::isSystemColumnInvalidated(size_t pos) const
@@ -523,19 +554,7 @@ std::pair<String, String> IMergeTreeReader::getStorageAndSubcolumnNameInPart(con
         /// among the elements of the Nested type in the current metadata. The longest matching element wins:
         /// the leaves `x` and `x.y` may coexist, and a read of `x.y` must not be taken for the subcolumn `y`
         /// of the leaf `x`, which could have a pending rename of its own.
-        const auto & nested_names = typeid_cast<const DataTypeNestedCustomName &>(*required_column.getTypeInStorage()->getCustomName()).getNames();
-
-        std::optional<size_t> leaf_length;
-        for (const auto & element_name : nested_names)
-        {
-            bool is_prefix = subcolumn_name.starts_with(element_name)
-                && (subcolumn_name.size() == element_name.size() || subcolumn_name[element_name.size()] == '.');
-
-            if (is_prefix && (!leaf_length || element_name.size() > *leaf_length))
-                leaf_length = element_name.size();
-        }
-
-        if (leaf_length)
+        if (auto leaf_length = getNestedLeafLength(required_column))
         {
             auto leaf_name = Nested::concatenateName(name_in_storage, subcolumn_name.substr(0, *leaf_length));
 
