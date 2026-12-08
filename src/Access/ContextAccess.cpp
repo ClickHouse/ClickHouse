@@ -92,7 +92,8 @@ namespace
 }
 
 
-AccessRights ContextAccess::addImplicitAccessRights(const AccessRights & access, const AccessControl & access_control)
+AccessRights ContextAccess::addImplicitAccessRights(
+    const AccessRights & access, const AccessControl & access_control, bool limited_by_authentication_grants)
 {
     AccessFlags max_flags;
 
@@ -195,7 +196,8 @@ AccessRights ContextAccess::addImplicitAccessRights(const AccessRights & access,
     res.modifyFlags(modifier);
 
     /// If "select_from_system_db_requires_grant" is enabled we provide implicit grants only for a few tables in the system database.
-    if (access_control.doesSelectFromSystemDatabaseRequireGrant())
+    /// So does a session limited by the GRANTS clause: the query logs there show the queries made with the user's other credentials.
+    if (access_control.doesSelectFromSystemDatabaseRequireGrant() || limited_by_authentication_grants)
     {
         static constexpr std::string_view always_accessible_tables[] = {
             /// Constant tables
@@ -241,7 +243,9 @@ AccessRights ContextAccess::addImplicitAccessRights(const AccessRights & access,
         /// granted implicitly to everyone - but only while the feature is enabled and the name is actually
         /// backed by `StorageSystemUserQueryLog`. When it is disabled, the name can back a regular table
         /// (or the raw query log via `query_log.table = user_query_log`), which must not become world-readable.
-        if (access_control.isUserQueryLogEnabled())
+        /// A session limited by the GRANTS clause does not get it: the records include the queries
+        /// made with the other authentication methods of the user.
+        if (access_control.isUserQueryLogEnabled() && !limited_by_authentication_grants)
             res.grant(AccessType::SELECT, DatabaseCatalog::SYSTEM_DATABASE, "user_query_log");
 
         if (max_flags.contains(AccessType::SHOW_USERS))
@@ -517,7 +521,8 @@ void ContextAccess::calculateAccessRights() const
         mixed_access.makeIntersection(AccessRights{*params.authentication_grants});
 
     access = std::make_shared<AccessRights>(std::move(mixed_access));
-    access_with_implicit = std::make_shared<AccessRights>(addImplicitAccessRights(*access, *access_control));
+    access_with_implicit
+        = std::make_shared<AccessRights>(addImplicitAccessRights(*access, *access_control, params.authentication_grants != nullptr));
 
     if (trace_log)
     {
@@ -907,8 +912,8 @@ bool ContextAccess::checkAccessImplHelper(QueryPrivilegesInfo & privileges_info,
     struct PrecalculatedFlags
     {
         const AccessFlags table_ddl = AccessType::CREATE_DATABASE | AccessType::CREATE_TABLE | AccessType::CREATE_VIEW
-            | AccessType::ALTER_TABLE | AccessType::ALTER_VIEW | AccessType::DROP_DATABASE | AccessType::DROP_TABLE | AccessType::DROP_VIEW
-            | AccessType::TRUNCATE | AccessType::UNDROP_TABLE;
+            | AccessType::ALTER_TABLE | AccessType::ALTER_VIEW | AccessType::ALTER_DATABASE | AccessType::DROP_DATABASE | AccessType::DROP_TABLE
+            | AccessType::DROP_VIEW | AccessType::TRUNCATE | AccessType::UNDROP_TABLE;
 
         const AccessFlags dictionary_ddl = AccessType::CREATE_DICTIONARY | AccessType::DROP_DICTIONARY;
         const AccessFlags function_ddl = AccessType::CREATE_FUNCTION | AccessType::DROP_FUNCTION;
@@ -920,8 +925,10 @@ bool ContextAccess::checkAccessImplHelper(QueryPrivilegesInfo & privileges_info,
         const AccessFlags table_and_dictionary_and_function_ddl = table_ddl | dictionary_ddl | function_ddl;
         const AccessFlags write_table_access = AccessType::INSERT | AccessType::OPTIMIZE;
         const AccessFlags write_dcl_access = AccessType::ACCESS_MANAGEMENT - AccessType::SHOW_ACCESS;
+        /// A temporary table with an engine other than `Memory`, without the child `CREATE_TEMPORARY_TABLE` that `readonly = 2` allows.
+        const AccessFlags arbitrary_temporary_table = AccessType::CREATE_ARBITRARY_TEMPORARY_TABLE - AccessType::CREATE_TEMPORARY_TABLE;
 
-        const AccessFlags not_readonly_flags = write_table_access | table_and_dictionary_and_function_ddl | workload_ddl | resource_ddl | named_collection_ddl | handler_ddl | write_dcl_access | AccessType::SYSTEM | AccessType::KILL_QUERY;
+        const AccessFlags not_readonly_flags = write_table_access | table_and_dictionary_and_function_ddl | workload_ddl | resource_ddl | named_collection_ddl | handler_ddl | write_dcl_access | AccessType::SYSTEM | AccessType::KILL_QUERY | AccessType::KILL_TRANSACTION | arbitrary_temporary_table;
         const AccessFlags not_readonly_1_flags = AccessType::CREATE_TEMPORARY_TABLE | AccessType::CREATE_TEMPORARY_VIEW;
 
         const AccessFlags ddl_flags = table_ddl | dictionary_ddl | function_ddl | workload_ddl | resource_ddl | named_collection_ddl | handler_ddl;

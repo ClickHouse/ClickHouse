@@ -1,8 +1,10 @@
+#include <Common/timespanFromSeconds.h>
 #include <Backups/BackupCoordinationStageSync.h>
 
 #include <base/chrono_io.h>
 #include <Common/ZooKeeper/Common.h>
 #include <Common/Exception.h>
+#include <Common/FailPoint.h>
 #include <Common/ZooKeeper/KeeperException.h>
 #include <IO/ReadBufferFromString.h>
 #include <IO/ReadHelpers.h>
@@ -29,6 +31,11 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
     extern const int QUERY_WAS_CANCELLED;
     extern const int QUERY_WAS_CANCELLED_BY_CLIENT;
+}
+
+namespace FailPoints
+{
+    extern const char backup_coordination_finish_zk_fail_before_op[];
 }
 
 namespace
@@ -71,6 +78,15 @@ bool BackupCoordinationStageSync::HostInfo::operator ==(const HostInfo & other) 
 bool BackupCoordinationStageSync::HostInfo::operator !=(const HostInfo & other) const
 {
     return !(*this == other);
+}
+
+String BackupCoordinationStageSync::HostInfo::getStatusDesc(const String & operation) const
+{
+    if (!started)
+        return fmt::format(": the host hasn't started working on this {} yet", operation);
+    if (!connected)
+        return fmt::format(": the host is currently disconnected, last connection was at {}", last_connection_time);
+    return "";
 }
 
 bool BackupCoordinationStageSync::State::operator ==(const State & other) const = default;
@@ -133,16 +149,16 @@ BackupCoordinationStageSync::BackupCoordinationStageSync(
     // all_hosts.size() is added to max_attempts_after_bad_version since each host change the num_hosts node once, and it's a valid case
     , max_attempts_after_bad_version(with_retries.getKeeperSettings().max_attempts_after_bad_version + all_hosts.size())
     , zookeeper_path(zookeeper_path_)
-    , root_zookeeper_path(zookeeper_path.parent_path().parent_path())
-    , operation_zookeeper_path(zookeeper_path.parent_path())
-    , operation_node_name(zookeeper_path.parent_path().filename())
-    , start_node_path(zookeeper_path / ("started|" + current_host))
-    , finish_node_path(zookeeper_path / ("finished|" + current_host))
-    , initiator_start_node_path(zookeeper_path / ("started|" + String{kInitiator}))
-    , num_hosts_node_path(zookeeper_path / "num_hosts")
-    , error_node_path(zookeeper_path / "error")
-    , alive_node_path(zookeeper_path / ("alive|" + current_host))
-    , alive_tracker_node_path(fs::path{root_zookeeper_path} / "alive_tracker")
+    , root_zookeeper_path(zkutil::parentZooKeeperPath(zkutil::parentZooKeeperPath(zookeeper_path)))
+    , operation_zookeeper_path(zkutil::parentZooKeeperPath(zookeeper_path))
+    , operation_node_name(zkutil::zooKeeperNodeName(operation_zookeeper_path))
+    , start_node_path(zkutil::joinZooKeeperPath(zookeeper_path, "started|" + current_host))
+    , finish_node_path(zkutil::joinZooKeeperPath(zookeeper_path, "finished|" + current_host))
+    , initiator_start_node_path(zkutil::joinZooKeeperPath(zookeeper_path, "started|" + String{kInitiator}))
+    , num_hosts_node_path(zkutil::joinZooKeeperPath(zookeeper_path, "num_hosts"))
+    , error_node_path(zkutil::joinZooKeeperPath(zookeeper_path, "error"))
+    , alive_node_path(zkutil::joinZooKeeperPath(zookeeper_path, "alive|" + current_host))
+    , alive_tracker_node_path(zkutil::joinZooKeeperPath(root_zookeeper_path, "alive_tracker"))
     , zk_nodes_changed(std::make_shared<Poco::Event>())
 {
     initializeState();
@@ -230,17 +246,15 @@ void BackupCoordinationStageSync::startup()
 
 void BackupCoordinationStageSync::createRootNodes()
 {
-    if ((zookeeper_path.filename() != "stage") || !operation_node_name.starts_with(is_restore ? "restore-" : "backup-")
+    if ((zkutil::zooKeeperNodeName(zookeeper_path) != "stage") || !operation_node_name.starts_with(is_restore ? "restore-" : "backup-")
         || (root_zookeeper_path == operation_zookeeper_path))
     {
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected path in ZooKeeper specified: {}", zookeeper_path);
     }
 
-    auto holder = with_retries.createRetriesControlHolder("BackupCoordinationStageSync::createRootNodes", WithRetries::kInitialization);
-    holder.retries_ctl.retryLoop(
-        [&, &zookeeper = holder.faulty_zookeeper]()
+    with_retries.retryLoop("BackupCoordinationStageSync::createRootNodes", WithRetries::kInitialization,
+        [&](const WithRetries::FaultyKeeper & zookeeper)
         {
-            with_retries.renewZooKeeper(zookeeper);
             zookeeper->createAncestors(root_zookeeper_path);
             zookeeper->createIfNotExists(root_zookeeper_path, "");
         });
@@ -249,10 +263,9 @@ void BackupCoordinationStageSync::createRootNodes()
 
 void BackupCoordinationStageSync::createStartAndAliveNodesAndCheckConcurrency()
 {
-    auto holder = with_retries.createRetriesControlHolder("BackupCoordinationStageSync::createStartAndAliveNodes", WithRetries::kInitialization);
-    holder.retries_ctl.retryLoop([&, &zookeeper = holder.faulty_zookeeper]()
+    with_retries.retryLoop("BackupCoordinationStageSync::createStartAndAliveNodes", WithRetries::kInitialization,
+        [&](const WithRetries::FaultyKeeper & zookeeper)
     {
-        with_retries.renewZooKeeper(zookeeper);
         createStartAndAliveNodesAndCheckConcurrency(zookeeper);
     });
 
@@ -276,7 +289,6 @@ void BackupCoordinationStageSync::createStartAndAliveNodesAndCheckConcurrency(Co
     std::optional<size_t> num_hosts;
     int num_hosts_version = -1;
 
-    bool check_concurrency = !allow_concurrency;
     int alive_tracker_version = -1;
 
     for (size_t attempt_no = 1; attempt_no <= max_attempts_after_bad_version; ++attempt_no)
@@ -292,14 +304,14 @@ void BackupCoordinationStageSync::createStartAndAliveNodesAndCheckConcurrency(Co
             }
         }
 
-        if (check_concurrency)
+        /// Each retry below follows a change that also bumped `alive_tracker`, so read its version again.
+        if (!allow_concurrency)
         {
             Coordination::Stat stat;
             zookeeper->exists(alive_tracker_node_path, &stat);
             alive_tracker_version = stat.version;
 
             checkConcurrency(zookeeper);
-            check_concurrency = false;
         }
 
         if (zookeeper->exists(start_node_path))
@@ -388,7 +400,7 @@ void BackupCoordinationStageSync::createStartAndAliveNodesAndCheckConcurrency(Co
             (responses[alive_tracker_node_pos]->error == Coordination::Error::ZBADVERSION))
         {
             show_error_before_next_attempt(fmt::format("The version of node {} changed", alive_tracker_node_path));
-            check_concurrency = true; /// needs to recheck for concurrency again
+            /// needs another attempt
         }
         else
         {
@@ -419,10 +431,11 @@ void BackupCoordinationStageSync::checkConcurrency(Coordination::ZooKeeperWithFa
         if (found_operation.starts_with(is_restore ? "restore-" : "backup-") && (found_operation != operation_node_name))
         {
             Strings stages;
-            code = zookeeper->tryGetChildren(fs::path{root_zookeeper_path} / found_operation / "stage", stages);
+            const String stage_path = zkutil::joinZooKeeperPath(root_zookeeper_path, found_operation, "stage");
+            code = zookeeper->tryGetChildren(stage_path, stages);
 
             if (!((code == Coordination::Error::ZOK) || (code == Coordination::Error::ZNONODE)))
-                throw zkutil::KeeperException::fromPath(code, fs::path{root_zookeeper_path} / found_operation / "stage");
+                throw zkutil::KeeperException::fromPath(code, stage_path);
 
             if (code == Coordination::Error::ZOK)
             {
@@ -445,10 +458,9 @@ void BackupCoordinationStageSync::readInitiatorVersion()
         return;
     }
 
-    auto holder = with_retries.createRetriesControlHolder("BackupCoordinationStageSync::readInitiatorVersion", WithRetries::kInitialization);
-    holder.retries_ctl.retryLoop([&, &zookeeper = holder.faulty_zookeeper]()
+    with_retries.retryLoop("BackupCoordinationStageSync::readInitiatorVersion", WithRetries::kInitialization,
+        [&](const WithRetries::FaultyKeeper & zookeeper)
     {
-        with_retries.renewZooKeeper(zookeeper);
         String initiator_start_node;
         if (!zookeeper->tryGet(initiator_start_node_path, initiator_start_node))
         {
@@ -548,7 +560,7 @@ void BackupCoordinationStageSync::watchingThread()
         if (should_stop())
             return;
 
-        zk_nodes_changed->tryWait(sync_period_ms.count());
+        zk_nodes_changed->tryWait(toPocoMilliseconds(sync_period_ms.count()));
     }
 }
 
@@ -647,7 +659,7 @@ void BackupCoordinationStageSync::readCurrentState(Coordination::ZooKeeperWithFa
             {
                 if (!host_info->started)
                 {
-                    host_info->version = parseStartNode(zookeeper->get(zookeeper_path / zk_node), host);
+                    host_info->version = parseStartNode(zookeeper->get(zkutil::joinZooKeeperPath(zookeeper_path, zk_node)), host);
                     host_info->started = true;
                 }
             }
@@ -692,7 +704,7 @@ void BackupCoordinationStageSync::readCurrentState(Coordination::ZooKeeperWithFa
                 String stage = host_and_stage.substr(separator_pos + 1);
                 if (auto * host_info = get_host_info(host))
                 {
-                    String result = zookeeper->get(fs::path{zookeeper_path} / zk_node);
+                    String result = zookeeper->get(zkutil::joinZooKeeperPath(zookeeper_path, zk_node));
                     host_info->stages[stage] = std::move(result);
 
                     /// That old version didn't create the 'finish' node so we consider that a host finished its work
@@ -856,10 +868,8 @@ void BackupCoordinationStageSync::setStage(const String & stage, const String & 
         stopWatchingThread();
     }
 
-    auto holder = with_retries.createRetriesControlHolder("BackupCoordinationStageSync::setStage");
-    holder.retries_ctl.retryLoop([&, &zookeeper = holder.faulty_zookeeper]()
+    with_retries.retryLoop("BackupCoordinationStageSync::setStage", [&](const WithRetries::FaultyKeeper & zookeeper)
     {
-        with_retries.renewZooKeeper(zookeeper);
         createStageNode(stage, stage_result, zookeeper);
     });
 
@@ -877,20 +887,7 @@ void BackupCoordinationStageSync::setStage(const String & stage, const String & 
 
 void BackupCoordinationStageSync::createStageNode(const String & stage, const String & stage_result, Coordination::ZooKeeperWithFaultInjection::Ptr zookeeper)
 {
-    if (isErrorSet())
-        rethrowSetError();
-
-    String serialized_error;
-    if (zookeeper->tryGet(error_node_path, serialized_error))
-    {
-        auto [exception, host] = parseErrorNode(serialized_error);
-        if (exception)
-        {
-            std::lock_guard lock{mutex};
-            state.addErrorInfo(exception, host);
-            std::rethrow_exception(exception);
-        }
-    }
+    rethrowErrorIfSet(zookeeper);
 
     auto code = zookeeper->tryCreate(getStageNodePath(stage), stage_result, zkutil::CreateMode::Persistent);
     if (code == Coordination::Error::ZOK)
@@ -914,7 +911,7 @@ void BackupCoordinationStageSync::createStageNode(const String & stage, const St
 
 String BackupCoordinationStageSync::getStageNodePath(const String & stage) const
 {
-    return fs::path{zookeeper_path} / ("current|" + current_host + "|" + stage);
+    return zkutil::joinZooKeeperPath(zookeeper_path, "current|" + current_host + "|" + stage);
 }
 
 
@@ -977,13 +974,7 @@ bool BackupCoordinationStageSync::checkIfHostsReachStage(const Strings & hosts, 
         if (should_stop_watching_thread)
             throw Exception(ErrorCodes::LOGICAL_ERROR, "waitHostsReachStage() can't wait for stage {} after the watching thread stopped", stage_to_wait);
 
-        String host_status;
-        if (!host_info.started)
-            host_status = fmt::format(": the host hasn't started working on this {} yet", operation_name);
-        else if (!host_info.connected)
-            host_status = fmt::format(": the host is currently disconnected, last connection was at {}", host_info.last_connection_time);
-
-        LOG_TRACE(log, "Waiting for {} to reach stage {}{}", getHostDesc(host), stage_to_wait, host_status);
+        LOG_TRACE(log, "Waiting for {} to reach stage {}{}", getHostDesc(host), stage_to_wait, host_info.getStatusDesc(operation_name));
         return false; /// wait for next change of `state_changed`
     }
 
@@ -993,16 +984,6 @@ bool BackupCoordinationStageSync::checkIfHostsReachStage(const Strings & hosts, 
 
 
 void BackupCoordinationStageSync::finish(bool throw_if_error)
-{
-    WithRetries::Kind retries_kind = WithRetries::kNormal;
-    if (throw_if_error)
-        retries_kind = WithRetries::kErrorHandling;
-
-    finishImpl(throw_if_error, retries_kind);
-}
-
-
-void BackupCoordinationStageSync::finishImpl(bool throw_if_error, WithRetries::Kind retries_kind)
 {
     {
         std::lock_guard lock{mutex};
@@ -1050,10 +1031,10 @@ void BackupCoordinationStageSync::finishImpl(bool throw_if_error, WithRetries::K
     auto component_guard = Coordination::setCurrentComponent("BackupCoordinationStageSync::finish");
     try
     {
-        auto holder = with_retries.createRetriesControlHolder("BackupCoordinationStageSync::finish", retries_kind);
-        holder.retries_ctl.retryLoop([&, &zookeeper = holder.faulty_zookeeper]()
+        with_retries.retryLoop("BackupCoordinationStageSync::finish", WithRetries::kindForThrowIfError(throw_if_error),
+            [&](const WithRetries::FaultyKeeper & zookeeper)
         {
-            with_retries.renewZooKeeper(zookeeper);
+            fiu_do_on(FailPoints::backup_coordination_finish_zk_fail_before_op, { zookeeper->forceFailureBeforeOperation(); });
             createFinishNodeAndRemoveAliveNode(zookeeper, throw_if_error);
         });
     }
@@ -1081,23 +1062,7 @@ void BackupCoordinationStageSync::createFinishNodeAndRemoveAliveNode(Coordinatio
     for (size_t attempt_no = 1; attempt_no <= max_attempts_after_bad_version; ++attempt_no)
     {
         if (throw_if_error)
-        {
-            /// Rethrow the current error if there is an error node.
-            if (isErrorSet())
-                rethrowSetError();
-
-            String serialized_error;
-            if (zookeeper->tryGet(error_node_path, serialized_error))
-            {
-                auto [exception, host] = parseErrorNode(serialized_error);
-                if (exception)
-                {
-                    std::lock_guard lock{mutex};
-                    state.addErrorInfo(exception, host);
-                    std::rethrow_exception(exception);
-                }
-            }
-        }
+            rethrowErrorIfSet(zookeeper);
 
         /// The 'num_hosts' node may not exist if createStartAndAliveNodes() failed when startup() was called.
         if (!num_hosts)
@@ -1113,7 +1078,7 @@ void BackupCoordinationStageSync::createFinishNodeAndRemoveAliveNode(Coordinatio
 
         /// Read the "finish" nodes related to the current host and other hosts and update the current state.
         /// We need to that here because after calling function finish() we usually call function allHostsFinished().
-        if (std::erase_if(unfinished_hosts, [&](const String & host) { return zookeeper->exists(zookeeper_path / ("finished|" + host)); }))
+        if (std::erase_if(unfinished_hosts, [&](const String & host) { return zookeeper->exists(zkutil::joinZooKeeperPath(zookeeper_path, "finished|" + host)); }))
         {
             std::lock_guard lock{mutex};
             for (auto & [host, host_info] : state.hosts)
@@ -1158,7 +1123,7 @@ void BackupCoordinationStageSync::createFinishNodeAndRemoveAliveNode(Coordinatio
         {
             if (host != current_host)
             {
-                String node_path = zookeeper_path / ("finished|" + host);
+                String node_path = zkutil::joinZooKeeperPath(zookeeper_path, "finished|" + host);
                 non_existent_node_pos.emplace_back(requests.size(), node_path);
                 zkutil::addCheckNotExistsRequest(requests, *zookeeper, node_path);
             }
@@ -1306,11 +1271,7 @@ bool BackupCoordinationStageSync::checkIfOtherHostsFinish(
 
         String reason_text = reason.empty() ? "" : (" " + reason);
 
-        String host_status;
-        if (!host_info.started)
-            host_status = fmt::format(": the host hasn't started working on this {} yet", operation_name);
-        else if (!host_info.connected)
-            host_status = fmt::format(": the host is currently disconnected, last connection was at {}", host_info.last_connection_time);
+        String host_status = host_info.getStatusDesc(operation_name);
 
         if (time_is_out)
         {
@@ -1475,10 +1436,9 @@ void BackupCoordinationStageSync::setError(const Exception & exception, bool thr
     {
 
 
-        auto holder = with_retries.createRetriesControlHolder("BackupCoordinationStageSync::setError", WithRetries::kErrorHandling);
-        holder.retries_ctl.retryLoop([&, &zookeeper = holder.faulty_zookeeper]()
+        with_retries.retryLoop("BackupCoordinationStageSync::setError", WithRetries::kErrorHandling,
+            [&](const WithRetries::FaultyKeeper & zookeeper)
         {
-            with_retries.renewZooKeeper(zookeeper);
             createErrorNode(exception, zookeeper);
         });
     }
@@ -1565,6 +1525,24 @@ void BackupCoordinationStageSync::rethrowSetError() const
     std::lock_guard lock{mutex};
     chassert(state.host_with_error);
     std::rethrow_exception(state.hosts.at(*state.host_with_error).exception);
+}
+
+void BackupCoordinationStageSync::rethrowErrorIfSet(Coordination::ZooKeeperWithFaultInjection::Ptr zookeeper)
+{
+    if (isErrorSet())
+        rethrowSetError();
+
+    String serialized_error;
+    if (zookeeper->tryGet(error_node_path, serialized_error))
+    {
+        auto [exception, host] = parseErrorNode(serialized_error);
+        if (exception)
+        {
+            std::lock_guard lock{mutex};
+            state.addErrorInfo(exception, host);
+            std::rethrow_exception(exception);
+        }
+    }
 }
 
 }

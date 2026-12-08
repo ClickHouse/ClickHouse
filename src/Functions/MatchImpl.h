@@ -132,10 +132,10 @@ struct MatchImpl
 #ifndef NDEBUG
     /// Assert that the JIT-compiled matcher agrees with RE2 for every row. Debug builds only.
     static void verifyMatchAgainstRE2(
-        const ColumnString::Chars & haystack_data,
-        const ColumnString::Offsets & haystack_offsets,
+        ColumnString::CharsView haystack_data,
+        ColumnString::OffsetsView haystack_offsets,
         const String & needle,
-        const PaddedPODArray<UInt8> & res,
+        PaddedSpan<const UInt8> res,
         size_t input_rows_count)
     {
         const auto regexp = OptimizedRegularExpression(Regexps::createRegexp<is_like, is_similar_to, /*no_capture*/ true, case_insensitive>(needle));
@@ -156,8 +156,8 @@ struct MatchImpl
 #endif
 
     static void vectorConstant(
-        const ColumnString::Chars & haystack_data,
-        const ColumnString::Offsets & haystack_offsets,
+        ColumnString::CharsView haystack_data,
+        ColumnString::OffsetsView haystack_offsets,
         const String & needle,
         [[maybe_unused]] const ColumnPtr & start_pos_,
         PaddedPODArray<UInt8> & res,
@@ -328,14 +328,14 @@ struct MatchImpl
                     }
                     else if (isAnchoredLiteralMatchKind(match_kind))
                     {
-                        const UInt8 * const row_begin = begin + haystack_offsets[i - 1];
+                        const UInt8 * const row_begin = begin + haystack_offsets[static_cast<ssize_t>(i) - 1];
 
                         res[i] = negate ^ impl::matchesAnchoredLiteral(match_kind, required_substring, row_begin, row_end, pos);
                     }
                     else
                     {
-                        const char * str_data = reinterpret_cast<const char *>(&haystack_data[haystack_offsets[i - 1]]);
-                        size_t str_size = haystack_offsets[i] - haystack_offsets[i - 1];
+                        const char * str_data = reinterpret_cast<const char *>(&haystack_data[haystack_offsets[static_cast<ssize_t>(i) - 1]]);
+                        size_t str_size = haystack_offsets[i] - haystack_offsets[static_cast<ssize_t>(i) - 1];
 
                         /** Even in the case of `required_substring_is_prefix` use UNANCHORED check for regexp,
                           *  so that it can match when `required_substring` occurs into the string several times,
@@ -369,7 +369,7 @@ struct MatchImpl
 
     /// Very carefully crafted copy-paste.
     static void vectorFixedConstant(
-        const ColumnString::Chars & haystack,
+        ColumnString::CharsView haystack,
         size_t N,
         const String & needle,
         PaddedPODArray<UInt8> & res,
@@ -614,10 +614,10 @@ struct MatchImpl
     }
 
     static void vectorVector(
-        const ColumnString::Chars & haystack_data,
-        const ColumnString::Offsets & haystack_offsets,
-        const ColumnString::Chars & needle_data,
-        const ColumnString::Offsets & needle_offset,
+        ColumnString::CharsView haystack_data,
+        ColumnString::OffsetsView haystack_offsets,
+        ColumnString::CharsView needle_data,
+        ColumnString::OffsetsView needle_offset,
         [[maybe_unused]] const ColumnPtr & start_pos_,
         PaddedPODArray<UInt8> & res,
         [[maybe_unused]] ColumnUInt8 * res_null,
@@ -658,10 +658,10 @@ struct MatchImpl
     }
 
     static void vectorFixedVector(
-        const ColumnString::Chars & haystack,
+        ColumnString::CharsView haystack,
         size_t N,
-        const ColumnString::Chars & needle_data,
-        const ColumnString::Offsets & needle_offset,
+        ColumnString::CharsView needle_data,
+        ColumnString::OffsetsView needle_offset,
         [[maybe_unused]] const ColumnPtr & start_pos_,
         PaddedPODArray<UInt8> & res,
         [[maybe_unused]] ColumnUInt8 * res_null,
@@ -703,8 +703,8 @@ struct MatchImpl
 
     static void constantVector(
         const String & haystack,
-        const ColumnString::Chars & needle_data,
-        const ColumnString::Offsets & needle_offsets,
+        ColumnString::CharsView needle_data,
+        ColumnString::OffsetsView needle_offsets,
         [[maybe_unused]] const ColumnPtr & start_pos_,
         PaddedPODArray<UInt8> & res,
         [[maybe_unused]] ColumnUInt8 * res_null,

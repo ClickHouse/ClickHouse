@@ -1,4 +1,6 @@
+#include <base/pathToString.h>
 #include <base/phdr_cache.h>
+#include <base/safeExit.h>
 #include <base/scope_guard.h>
 #include <base/defines.h>
 #include <base/sanitizer_options.h>
@@ -14,11 +16,22 @@
 #include "config_tools.h"
 
 #include <fcntl.h>
-#include <sys/resource.h>
 #include <unistd.h>
+#if !defined(OS_WINDOWS)
 #include <sched.h>
+#include <sys/resource.h>
+#endif
 
+#if defined(OS_WINDOWS)
+#include <Poco/Net/Net.h>
+#include <Poco/UnWindows.h>
+#include <shellapi.h>
+#endif
+
+#include <algorithm>
+#include <cctype>
 #include <charconv>
+#include <cstdlib>
 #include <filesystem>
 #include <iostream>
 #include <new>
@@ -37,14 +50,35 @@ int mainEntryClickHouseDisks(int argc, char ** argv);
 int mainEntryClickHouseExtractFromConfig(int argc, char ** argv);
 int mainEntryClickHouseFormat(int argc, char ** argv);
 int mainEntryClickHouseFstDumpTree(int argc, char ** argv);
+#if !defined(OS_WINDOWS)
 int mainEntryClickHouseGitImport(int argc, char ** argv);
+#endif
 int mainEntryClickHouseLocal(int argc, char ** argv);
 int mainEntryClickHouseObfuscator(int argc, char ** argv);
 int mainEntryClickHouseOomCanary(int argc, char ** argv);
+#if ENABLE_CLICKHOUSE_SU
 int mainEntryClickHouseSU(int argc, char ** argv);
+#endif
+#if ENABLE_CLICKHOUSE_DOCKER_INIT
 int mainEntryClickHouseDockerInit(int argc, char ** argv);
+#endif
 int mainEntryClickHouseServer(int argc, char ** argv);
 int mainEntryClickHouseStaticFilesDiskUploader(int argc, char ** argv);
+
+#if defined(OS_WINDOWS)
+/// The server cannot run on Windows: its startup goes through BaseDaemon, which needs POSIX
+/// signals, fork and friends. Without this stub the mode would be dispatched anyway and fail
+/// deep inside daemon startup with NOT_IMPLEMENTED from an internal primitive
+/// (BaseDaemon::closeFDs). Reject it up front with a clear message instead.
+int mainEntryClickHouseServerUnsupportedOnWindows(int argc, char ** argv);
+int mainEntryClickHouseServerUnsupportedOnWindows(int, char **)
+{
+    std::cerr << "ClickHouse server is not supported on Windows.\n"
+                 "Use 'clickhouse local' to query data without a server,\n"
+                 "or 'clickhouse client' to connect to a server running on another machine." << std::endl;
+    return -1;
+}
+#endif
 int mainEntryClickHouseZooKeeperDumpTree(int argc, char ** argv);
 int mainEntryClickHouseZooKeeperRemoveByList(int argc, char ** argv);
 
@@ -91,11 +125,13 @@ int mainEntryClickHouseChdig(int argc, char ** argv)
 #endif
 
 // install
+#if ENABLE_CLICKHOUSE_INSTALL
 int mainEntryClickHouseInstall(int argc, char ** argv);
 int mainEntryClickHouseStart(int argc, char ** argv);
 int mainEntryClickHouseStop(int argc, char ** argv);
 int mainEntryClickHouseStatus(int argc, char ** argv);
 int mainEntryClickHouseRestart(int argc, char ** argv);
+#endif
 
 // packed-io: list/extract/create ClickHouse packed-format archives
 int mainEntryClickHousePackedIO(int argc, char ** argv);
@@ -144,16 +180,28 @@ std::pair<std::string_view, MainFunc> clickhouse_applications[] =
     {"dig", mainEntryClickHouseChdig},
 #endif
     {"benchmark", mainEntryClickHouseBenchmark},
+#if defined(OS_WINDOWS)
+    /// Registered so that `clickhouse server` and the `clickhouse-server` alias reject the mode
+    /// with a clear message instead of failing inside daemon startup; hidden from the help.
+    {"server", mainEntryClickHouseServerUnsupportedOnWindows},
+#else
     {"server", mainEntryClickHouseServer},
+#endif
     {"extract-from-config", mainEntryClickHouseExtractFromConfig},
     {"compressor", mainEntryClickHouseCompressor},
     {"format", mainEntryClickHouseFormat},
     {"obfuscator", mainEntryClickHouseObfuscator},
     {"oom-canary", mainEntryClickHouseOomCanary},
+#if !defined(OS_WINDOWS)
     {"git-import", mainEntryClickHouseGitImport},
+#endif
     {"static-files-disk-uploader", mainEntryClickHouseStaticFilesDiskUploader},
+#if ENABLE_CLICKHOUSE_SU
     {"su", mainEntryClickHouseSU},
+#endif
+#if ENABLE_CLICKHOUSE_DOCKER_INIT
     {"docker-init", mainEntryClickHouseDockerInit},
+#endif
     {"hash-binary", mainEntryClickHouseHashBinary},
     {"disks", mainEntryClickHouseDisks},
     {"check-marks", mainEntryClickHouseCheckMarks},
@@ -162,7 +210,7 @@ std::pair<std::string_view, MainFunc> clickhouse_applications[] =
     {"zookeeper-remove-by-list", mainEntryClickHouseZooKeeperRemoveByList},
 
     // keeper
-#if ENABLE_CLICKHOUSE_KEEPER
+#if ENABLE_CLICKHOUSE_KEEPER && !defined(OS_WINDOWS)
     {"keeper", mainEntryClickHouseKeeper},
 #endif
 #if ENABLE_CLICKHOUSE_KEEPER_CONVERTER
@@ -179,11 +227,13 @@ std::pair<std::string_view, MainFunc> clickhouse_applications[] =
     {"keeper-utils", mainEntryClickHouseKeeperUtils},
 #endif
     // install
+#if ENABLE_CLICKHOUSE_INSTALL
     {"install", mainEntryClickHouseInstall},
     {"start", mainEntryClickHouseStart},
     {"stop", mainEntryClickHouseStop},
     {"status", mainEntryClickHouseStatus},
     {"restart", mainEntryClickHouseRestart},
+#endif
     // help
     {"help", mainEntryHelp},
     {"packed-io", mainEntryClickHousePackedIO},
@@ -204,7 +254,14 @@ void printHelp(std::ostream & out)
 {
     out << "Use one of the following commands:" << std::endl;
     for (const auto & application : clickhouse_applications)
+    {
+#if defined(OS_WINDOWS)
+        /// The entry only exists to print that the mode is unsupported - do not advertise it.
+        if (application.second == mainEntryClickHouseServerUnsupportedOnWindows)
+            continue;
+#endif
         out << "clickhouse " << application.first << " [args] " << std::endl;
+    }
 }
 
 /// Add an item here to register a new short name
@@ -219,11 +276,40 @@ std::pair<std::string_view, std::string_view> clickhouse_short_names[] =
 
 }
 
+/// `argv[0]` reduced to a program name: the basename, with the Windows executable suffix
+/// stripped, so that "/usr/bin/clickhouse-local", "clickhouse-local.exe" and
+/// "C:\Programs\clickhouse-local.exe" all compare equal to "clickhouse-local".
+static std::string_view programNameFromArgv0(std::string_view argv0)
+{
+#if defined(OS_WINDOWS)
+    /// Windows path components are separated by either slash; a backslash is a legal (if
+    /// unusual) file-name character on POSIX, so it is a separator only here.
+    static constexpr std::string_view separators = "/\\";
+#else
+    static constexpr std::string_view separators = "/";
+#endif
+    if (const auto pos = argv0.find_last_of(separators); pos != std::string_view::npos)
+        argv0.remove_prefix(pos + 1);
+
+#if defined(OS_WINDOWS)
+    /// Windows file names are case-insensitive, so ".EXE" spells the same suffix.
+    static constexpr std::string_view suffix = ".exe";
+    if (argv0.size() > suffix.size())
+    {
+        const auto tail = argv0.substr(argv0.size() - suffix.size());
+        if (std::equal(tail.begin(), tail.end(), suffix.begin(), [](char a, char b) { return std::tolower(static_cast<unsigned char>(a)) == b; }))
+            argv0.remove_suffix(suffix.size());
+    }
+#endif
+
+    return argv0;
+}
+
 static bool isClickHouseApp(std::string_view app_suffix, std::vector<char *> & argv)
 {
     for (const auto & [alias, name] : clickhouse_short_names)
         if (app_suffix == name
-            && !argv.empty() && (alias == argv[0] || endsWith(argv[0], "/" + std::string(alias))))
+            && !argv.empty() && programNameFromArgv0(argv[0]) == alias)
             return true;
 
     /// Use app if the first arg 'app' is passed (the arg should be quietly removed)
@@ -242,7 +328,7 @@ static bool isClickHouseApp(std::string_view app_suffix, std::vector<char *> & a
 
     /// Use app if clickhouse binary is run through symbolic link with name clickhouse-app
     std::string app_name = "clickhouse-" + std::string(app_suffix);
-    return !argv.empty() && (app_name == argv[0] || endsWith(argv[0], "/" + app_name));
+    return !argv.empty() && programNameFromArgv0(argv[0]) == app_name;
 }
 
 #if ENABLE_CLICKHOUSE_KEEPER
@@ -333,6 +419,8 @@ static MainFunc getStandaloneKeeperApp(std::vector<char *> & argv)
 ///
 /// Keep this guard identical to the one in `programs/keeper/keeper_main.cpp`.
 #if !(defined(USE_MUSL) || USE_OPENSSL_FIPS || USE_GPU || defined(OS_WASM))
+/// Exported even under `-fvisibility=hidden`: otherwise libc would use its real `dlopen`.
+#pragma GCC visibility push(default)
 extern "C"
 {
     void * dlopen(const char *, int);
@@ -360,6 +448,7 @@ extern "C"
         return "ClickHouse does not allow dynamic library loading";
     }
 }
+#pragma GCC visibility pop
 #endif
 
 #if USE_JEMALLOC && defined(OS_LINUX) && !defined(USE_MUSL)
@@ -438,10 +527,10 @@ static __attribute__((constructor(0))) void init_je_malloc_message()
 }
 #endif
 
-#if defined(OS_LINUX) && !defined(USE_MUSL) && !defined(ADDRESS_SANITIZER) && !defined(THREAD_SANITIZER) && !defined(MEMORY_SANITIZER)
+#if defined(OS_LINUX) && !defined(ADDRESS_SANITIZER) && !defined(THREAD_SANITIZER) && !defined(MEMORY_SANITIZER)
 /// Linux grows the descriptor table of a multithreaded process only after an RCU grace period, and threads that open
-/// files meanwhile wait. Grow it from `.preinit_array`, which glibc runs before any constructor, so before jemalloc
-/// starts its background thread. Sanitizer runtimes initialize from `.preinit_array` too and intercept these calls.
+/// files meanwhile wait. Grow it before jemalloc starts its background thread: from `.preinit_array` on glibc, from a
+/// priority 0 constructor on musl, which skips it. Sanitizer runtimes would intercept these calls uninitialized.
 static void reserveFileDescriptorTable(int, char **, char **)
 {
     rlimit rlim{};
@@ -465,8 +554,15 @@ static void reserveFileDescriptorTable(int, char **, char **)
     [[maybe_unused]] int err = close(fd);
 }
 
+#if defined(USE_MUSL)
+static __attribute__((constructor(0))) void reserveFileDescriptorTableAtStart()
+{
+    reserveFileDescriptorTable(0, nullptr, nullptr);
+}
+#else
 __attribute__((section(".preinit_array"), used))
 static void (* const reserve_file_descriptor_table)(int, char **, char **) = reserveFileDescriptorTable;
+#endif
 #endif
 
 /// OpenSSL early initialization.
@@ -476,6 +572,98 @@ static __attribute__((constructor(202))) void init_ssl()
 {
     DB::OpenSSLInitializer::instance();
 }
+
+#if defined(OS_WINDOWS)
+/// The C runtime's `main` receives `argv` decoded through the active code page, so an argument
+/// outside it - a non-ASCII `--query`, file name or setting value - is mangled before ClickHouse
+/// sees it, while everything past this point treats strings as UTF-8. Rebuild `argv` from the
+/// wide command line instead. The strings are static because `argv` has to outlive `main`.
+static bool getUtf8Argv(int & argc, char **& argv)
+{
+    int wide_argc = 0;
+    LPWSTR * wide_argv = CommandLineToArgvW(GetCommandLineW(), &wide_argc);
+    if (!wide_argv)
+        return false;
+    SCOPE_EXIT({ LocalFree(wide_argv); });
+
+    static std::vector<std::string> utf8_args;
+    static std::vector<char *> utf8_argv;
+    utf8_args.reserve(wide_argc);
+
+    for (int i = 0; i < wide_argc; ++i)
+    {
+        /// With a length of `-1` the sizes include the terminating NUL.
+        const int size = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, wide_argv[i], -1, nullptr, 0, nullptr, nullptr);
+        if (size <= 0)
+            return false;
+        std::string & arg = utf8_args.emplace_back(size, '\0');
+        if (WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, wide_argv[i], -1, arg.data(), size, nullptr, nullptr) != size)
+            return false;
+        arg.resize(size - 1);
+    }
+
+    for (auto & arg : utf8_args)
+        utf8_argv.push_back(arg.data());
+    utf8_argv.push_back(nullptr);
+
+    argc = wide_argc;
+    argv = utf8_argv.data();
+    return true;
+}
+#endif
+
+#if defined(OS_WINDOWS)
+/// What `main` changed in the console, to be put back on exit. Plain data, set before the function below is
+/// registered and never changed after: the function runs on the console control handler's thread as well,
+/// possibly while the main thread is exiting too, so it only reads them, and restoring twice is harmless.
+static UINT original_console_output_code_page = 0;
+static UINT original_console_input_code_page = 0;
+static std::pair<HANDLE, DWORD> original_console_output_modes[2];
+static size_t original_console_output_modes_size = 0;
+/// The input mode as it was at startup. Raw input (no line input, no echo) is set temporarily by the
+/// line editor, the keystroke interceptor of the progress table and the passphrase prompt, each of
+/// which restores it on its own way out - but not on `safeExit`, which skips their cleanup.
+static HANDLE original_console_input_handle = nullptr;
+static DWORD original_console_input_mode = 0;
+
+static void restoreConsoleState()
+{
+    if (original_console_input_handle)
+        SetConsoleMode(original_console_input_handle, original_console_input_mode);
+    for (size_t i = original_console_output_modes_size; i > 0; --i)
+        SetConsoleMode(original_console_output_modes[i - 1].first, original_console_output_modes[i - 1].second);
+    if (original_console_input_code_page != 0)
+        SetConsoleCP(original_console_input_code_page);
+    if (original_console_output_code_page != 0)
+        SetConsoleOutputCP(original_console_output_code_page);
+}
+
+/// A self-extracting executable (see utils/self-extracting-executable/decompressor_windows.cpp) replaces
+/// itself with this program on its first run, and its own file remains as `<name>.compressed`: Windows
+/// does not allow deleting the file of a running program, and that first run lasts until this program has
+/// finished. So this program deletes the file when it starts the next time. Usually there is no such file,
+/// and it costs one failed system call.
+static void removeSelfExtractingExecutable()
+{
+    std::wstring path(MAX_PATH, L'\0');
+    while (true)
+    {
+        const DWORD size = GetModuleFileNameW(nullptr, path.data(), static_cast<DWORD>(path.size()));
+        if (size == 0)
+            return;
+        if (size < path.size())
+        {
+            path.resize(size);
+            break;
+        }
+        path.resize(path.size() * 2);
+    }
+
+    /// It fails while the first run is in progress, which is fine: the next start will do it.
+    path += L".compressed";
+    DeleteFileW(path.c_str());
+}
+#endif
 
 /// This allows to implement assert to forbid initialization of a class in static constructors.
 /// Usage:
@@ -488,6 +676,72 @@ int main(int argc_, char ** argv_)
 {
     inside_main = true;
     SCOPE_EXIT({ inside_main = false; });
+
+#if defined(OS_WINDOWS)
+    removeSelfExtractingExecutable();
+
+    /// Winsock must be started before the first socket call. Poco does that from a static
+    /// initializer in `Net.cpp`, but `_poco_net` is a static library and nothing references that
+    /// translation unit, so the linker is free to drop it - and then the first socket call fails
+    /// with `WSANOTINITIALISED`. Calling `initializeNetwork` here forces `Net.cpp` into the link
+    /// (so its initializer runs before `main` even starts) and starts Winsock even if the
+    /// initializer were compiled out. `WSAStartup` is reference-counted, so the double start is
+    /// harmless; the extra reference also keeps Winsock alive through static destruction.
+    Poco::Net::initializeNetwork();
+
+    if (!getUtf8Argv(argc_, argv_))
+    {
+        std::cerr << "Cannot read the command line as UTF-8, error code: " << GetLastError() << std::endl;
+        return 1;
+    }
+
+    /// Query results are written as UTF-8 bytes, and a console renders the bytes written to it in its
+    /// output code page. Select UTF-8 for the lifetime of the process and restore the user's code page
+    /// on exit. Redirected output has no console code page and receives the bytes as they are.
+    const UINT console_output_code_page = GetConsoleOutputCP();
+    if (console_output_code_page != 0 && console_output_code_page != CP_UTF8 && SetConsoleOutputCP(CP_UTF8))
+        original_console_output_code_page = console_output_code_page;
+
+    /// The input code page is separate. It decides the bytes that narrow reads of the console
+    /// (`ReadFile` of stdin, as by a `File` table over it in `clickhouse-local`) produce from the
+    /// characters typed. Redirected input has no console code page and is read as it is.
+    const UINT console_input_code_page = GetConsoleCP();
+    if (console_input_code_page != 0 && console_input_code_page != CP_UTF8 && SetConsoleCP(CP_UTF8))
+        original_console_input_code_page = console_input_code_page;
+
+    /// Formatting of `Pretty` formats, the progress bar and cursor control are written as ANSI escape
+    /// sequences, and a console interprets them only with `ENABLE_VIRTUAL_TERMINAL_PROCESSING` set on
+    /// its screen buffer - otherwise it displays them as text. Set it for the lifetime of the process
+    /// and restore the original modes on exit. The line editor saves the mode it finds (already with
+    /// the flag) and restores exactly that after reading a query, so the query output keeps it too.
+    /// Standard output and standard error usually share one screen buffer: the second one then
+    /// already has the flag and is left alone. Redirected output is not a console and is skipped.
+    for (DWORD std_handle : {STD_OUTPUT_HANDLE, STD_ERROR_HANDLE})
+    {
+        HANDLE handle = GetStdHandle(std_handle);
+        DWORD mode = 0;
+        if (handle == nullptr || handle == INVALID_HANDLE_VALUE || !GetConsoleMode(handle, &mode))
+            continue;
+        if ((mode & ENABLE_VIRTUAL_TERMINAL_PROCESSING) == 0 && SetConsoleMode(handle, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING))
+            original_console_output_modes[original_console_output_modes_size++] = {handle, mode};
+    }
+
+    if (HANDLE input = GetStdHandle(STD_INPUT_HANDLE); input != nullptr && input != INVALID_HANDLE_VALUE)
+    {
+        DWORD mode = 0;
+        if (GetConsoleMode(input, &mode))
+        {
+            original_console_input_mode = mode;
+            original_console_input_handle = input;
+        }
+    }
+
+    /// The console is shared with the parent process and keeps what was set after this process is gone,
+    /// so it is given back on every exit: `atexit` covers the normal one, and `safeExit`, which skips
+    /// `atexit`, is how the console control handler leaves on an interrupt.
+    std::atexit(restoreConsoleState);
+    setSafeExitCallback(restoreConsoleState);
+#endif
 
     /// PHDR cache is required for query profiler to work reliably
     /// It also speed up exception handling, but exceptions from dynamically loaded libraries (dlopen)
@@ -569,7 +823,7 @@ int main(int argc_, char ** argv_)
     if (main_func == printHelpOnError && !argv.empty()
         && (argv.size() < 2 || argv[1] != std::string_view("--help"))
         && (argv.size() == 1 || argv[1][0] == '-' || std::string_view(argv[1]).contains(' ')
-            || std::filesystem::is_regular_file(std::filesystem::path{argv[1]}, ec)))
+            || std::filesystem::is_regular_file(pathFromString(argv[1]), ec)))
     {
         main_func = mainEntryClickHouseLocal;
     }

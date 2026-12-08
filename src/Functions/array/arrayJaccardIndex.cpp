@@ -30,7 +30,7 @@ private:
     };
 
     template <bool left_is_const, bool right_is_const>
-    static LeftAndRightSizes getArraySizes(const ColumnArray::Offsets & left_offsets, const ColumnArray::Offsets & right_offsets, size_t i)
+    static LeftAndRightSizes getArraySizes(ColumnArray::OffsetsView left_offsets, ColumnArray::OffsetsView right_offsets, size_t i)
     {
         size_t left_size = 0;
         size_t right_size = 0;
@@ -38,25 +38,25 @@ private:
         if constexpr (left_is_const)
             left_size = left_offsets[0];
         else
-            left_size = left_offsets[i] - left_offsets[i - 1];
+            left_size = left_offsets[i] - left_offsets[static_cast<ssize_t>(i) - 1];
 
         if constexpr (right_is_const)
             right_size = right_offsets[0];
         else
-            right_size = right_offsets[i] - right_offsets[i - 1];
+            right_size = right_offsets[i] - right_offsets[static_cast<ssize_t>(i) - 1];
 
         return {left_size, right_size};
     }
 
     static void vector(
-        const ColumnArray::Offsets & intersect_offsets,
-        const ColumnUInt32::Container & left_unique_sizes,
-        const ColumnUInt32::Container & right_unique_sizes,
+        ColumnArray::OffsetsView intersect_offsets,
+        ColumnUInt32::ContainerView left_unique_sizes,
+        ColumnUInt32::ContainerView right_unique_sizes,
         PaddedPODArray<ResultType> & res)
     {
         for (size_t i = 0; i < res.size(); ++i)
         {
-            size_t intersect_size = intersect_offsets[i] - intersect_offsets[i - 1];
+            size_t intersect_size = intersect_offsets[i] - intersect_offsets[static_cast<ssize_t>(i) - 1];
             size_t union_size = static_cast<size_t>(left_unique_sizes[i])
                 + static_cast<size_t>(right_unique_sizes[i]) - intersect_size;
             res[i] = static_cast<ResultType>(intersect_size) / static_cast<ResultType>(union_size);
@@ -64,7 +64,7 @@ private:
     }
 
     template <bool left_is_const, bool right_is_const>
-    static void vectorWithEmptyIntersect(const ColumnArray::Offsets & left_offsets, const ColumnArray::Offsets & right_offsets, PaddedPODArray<ResultType> & res)
+    static void vectorWithEmptyIntersect(ColumnArray::OffsetsView left_offsets, ColumnArray::OffsetsView right_offsets, PaddedPODArray<ResultType> & res)
     {
         for (size_t i = 0; i < res.size(); ++i)
         {
