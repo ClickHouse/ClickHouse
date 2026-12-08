@@ -37,7 +37,7 @@ public:
     void map(const IColumn & column, size_t num_rows, UInt64 * out) const;
 
     /// Whether different values can map to one number, so that their rows tie.
-    bool isLossy() const { return lossy; }
+    [[nodiscard]] bool isLossy() const { return lossy; }
 
 private:
     enum class Kind : uint8_t

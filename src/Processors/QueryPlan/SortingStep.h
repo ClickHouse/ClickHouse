@@ -242,12 +242,12 @@ public:
 private:
     /// The number of partitions that `scatterByPartitionIfNeeded` scatters the input streams into, or 0 when
     /// it does not scatter them.
-    size_t numScatterPartitions(const QueryPipelineBuilder & pipeline) const;
+    [[nodiscard]] size_t numScatterPartitions(const QueryPipelineBuilder & pipeline) const;
     void scatterByPartitionIfNeeded(QueryPipelineBuilder& pipeline);
     void updateOutputHeader() override;
 
     /// The positions of the partition keys in `header`.
-    ColumnNumbers partitionKeyPositions(const Block & header) const;
+    [[nodiscard]] ColumnNumbers partitionKeyPositions(const Block & header) const;
 
     /// Adds a recent-keys filter in front of the sort of every input stream of a sorting partitioned for a
     /// `LIMIT BY`, which compares the rows of a key by the order inside the groups, when it supports them.
