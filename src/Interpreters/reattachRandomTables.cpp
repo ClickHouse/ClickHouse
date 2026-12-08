@@ -7,6 +7,7 @@
 #include <Common/CurrentThread.h>
 #include <Common/ThreadGroupSwitcher.h>
 #include <Common/ThreadStatus.h>
+#include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Common/thread_local_rng.h>
 #include <Access/Common/AccessType.h>
 #include <Access/AccessRights.h>
@@ -284,6 +285,9 @@ UUID detachLocked(const DatabasePtr & database, const String & table_name, const
 
 void reattachTables(const DatabasePtr & database, const std::vector<String> & table_names, const ContextPtr & context, const ContextPtr & query_context)
 {
+    /// The checks below can read the metadata of the database from a disk with the metadata in Keeper.
+    auto component_guard = Coordination::setCurrentComponent("reattachRandomTables");
+
     auto log = getLogger("reattachRandomTables");
     const String & database_name = database->getDatabaseName();
     const auto action_locks_manager = context->getActionLocksManager();
