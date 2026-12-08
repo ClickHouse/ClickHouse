@@ -109,7 +109,8 @@ struct ProjectionDescription
         const ColumnsDescription & columns,
         const KeyDescription * partition_key,
         const ContextPtr & query_context,
-        const MergeTreeSettings & projection_settings);
+        const MergeTreeSettings & projection_settings,
+        bool check_settings_of_query = false);
 
     static ProjectionDescription getMinMaxCountProjection(
         const ColumnsDescription & columns,
