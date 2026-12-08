@@ -176,6 +176,7 @@ namespace Setting
     extern const SettingsBool restore_replace_external_table_functions_to_null;
     extern const SettingsBool restore_replace_external_dictionary_source_to_null;
     extern const SettingsBool stop_refreshable_materialized_views_on_startup;
+    extern const SettingsBool throw_on_unknown_storage_setting;
     extern const SettingsBool use_legacy_to_time;
 }
 
@@ -1617,6 +1618,24 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
     /// Even if query has list of columns, canonicalize it (unfold Nested columns).
     if (!create.columns_list)
         create.set(create.columns_list, make_intrusive<ASTColumns>());
+
+    /// An internal create builds a hidden inner table from a definition its parent screened, and runs in `CREATE` mode even on `RESTORE`.
+    if (!internal && !isReplayedTableDefinition(mode, create, getContext()))
+    {
+        const bool throw_on_unknown = getContext()->getSettingsRef()[Setting::throw_on_unknown_storage_setting];
+        auto validate_column_settings_names = [throw_on_unknown](const ASTColumns * columns)
+        {
+            if (!columns || !columns->columns)
+                return;
+            for (const auto & ast : columns->columns->children)
+                if (auto settings = ast->as<ASTColumnDeclaration &>().getSettings())
+                    MergeTreeColumnSettings::validateNames(settings->as<ASTSetQuery &>(), throw_on_unknown);
+        };
+        validate_column_settings_names(create.columns_list);
+        if (create.targets)
+            for (const auto & target : create.targets->targets)
+                validate_column_settings_names(target.inner_columns ? target.inner_columns->as<ASTColumns>() : nullptr);
+    }
 
     /// A constraint expression is evaluated per block and read by block row, so an `arrayJoin` inside it
     /// checks a row against another row's value, or reads past the end of a shorter column. And a second

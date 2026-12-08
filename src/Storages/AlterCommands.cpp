@@ -73,6 +73,7 @@ namespace Setting
     extern const SettingsBool flatten_nested;
     extern const SettingsUInt64 max_parser_depth;
     extern const SettingsUInt64 max_parser_backtracks;
+    extern const SettingsBool throw_on_unknown_storage_setting;
 }
 
 namespace ErrorCodes
@@ -157,6 +158,31 @@ void parseSettingsChangesAndResets(const ASTSetQuery & set_query, SettingsChange
         if (!insertion.second)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Duplicate setting name {}", backQuote(setting_name));
     }
+}
+
+void parseAddColumnSettings(const ASTSetQuery & set_query, AlterCommand & command)
+{
+    command.settings_changes = set_query.changes;
+    command.settings_names_to_check = set_query.default_settings;
+    for (const auto & parameter : set_query.query_parameters)
+        command.settings_names_to_check.push_back(QUERY_PARAMETER_NAME_PREFIX + parameter.first);
+}
+
+void parseModifyColumnSettings(const ASTSetQuery & set_query, AlterCommand & command)
+{
+    parseSettingsChangesAndResets(set_query, command.settings_changes, command.settings_resets);
+    for (const auto & parameter : set_query.query_parameters)
+        command.settings_names_to_check.push_back(QUERY_PARAMETER_NAME_PREFIX + parameter.first);
+}
+
+/// A server re-executing a definition another server already judged must not refuse it: it would retry its queue entry forever.
+void validateColumnSettingsNames(const auto & names, const ContextPtr & context)
+{
+    if (isSecondaryDDLReplay(context) || context->isRecoveryFromStoredMetadata())
+        return;
+    const bool throw_on_unknown = context->getSettingsRef()[Setting::throw_on_unknown_storage_setting];
+    for (const auto & name : names)
+        MergeTreeColumnSettings::validateName(name, throw_on_unknown);
 }
 
 /// Rebuilds the implicit minmax indices from the `SETTINGS` clause. A setting dropped from it falls
@@ -301,7 +327,7 @@ std::optional<AlterCommand> AlterCommand::parse(const ASTAlterCommand * command_
             command.ttl = ast_col_decl.getTTL();
 
         if (ast_col_decl.getSettings())
-            command.settings_changes = ast_col_decl.getSettings()->as<ASTSetQuery &>().changes;
+            parseAddColumnSettings(ast_col_decl.getSettings()->as<ASTSetQuery &>(), command);
 
         if (ast_col_decl.getStatisticsDesc())
             command.column_statistics_decl = ast_col_decl.getStatisticsDesc()->clone();
@@ -372,8 +398,7 @@ std::optional<AlterCommand> AlterCommand::parse(const ASTAlterCommand * command_
             command.codec = ast_col_decl.getCodec();
 
         if (ast_col_decl.getSettings())
-            parseSettingsChangesAndResets(
-                ast_col_decl.getSettings()->as<ASTSetQuery &>(), command.settings_changes, command.settings_resets);
+            parseModifyColumnSettings(ast_col_decl.getSettings()->as<ASTSetQuery &>(), command);
 
         if (ast_col_decl.getStatisticsDesc())
             command.column_statistics_decl = ast_col_decl.getStatisticsDesc()->clone();
@@ -381,8 +406,7 @@ std::optional<AlterCommand> AlterCommand::parse(const ASTAlterCommand * command_
         /// At most only one of ast_col_decl.settings or command_ast->settings_changes is non-null
         if (command_ast->settings_changes)
         {
-            parseSettingsChangesAndResets(
-                command_ast->settings_changes->as<ASTSetQuery &>(), command.settings_changes, command.settings_resets);
+            parseModifyColumnSettings(command_ast->settings_changes->as<ASTSetQuery &>(), command);
             command.append_column_setting = true;
         }
 
@@ -844,6 +868,8 @@ void AlterCommand::apply(
             column.settings = settings_changes;
         }
 
+        validateColumnSettingsNames(settings_names_to_check, context);
+
         /// The declared statistics are transferred like in CREATE (the types are validated against the
         /// column data type by the storage in `checkAlterIsPossible`).
         if (column_statistics_decl)
@@ -902,6 +928,11 @@ void AlterCommand::apply(
 
         if (skip_absent_column_or_fail("modify", target_column))
             return;
+        if (to_remove == RemoveProperty::NO_PROPERTY)
+        {
+            validateColumnSettingsNames(settings_resets, context);
+            validateColumnSettingsNames(settings_names_to_check, context);
+        }
         metadata.columns.modify(target_column, after_column, first, [&](ColumnDescription & column)
         {
             /// The result is validated by `validateColumnCodecs` after all commands are applied.
