@@ -197,9 +197,10 @@ std::vector<StorageID> parseRefreshDependencies(const ASTRefreshStrategy & strat
 }
 
 RefreshTask::RefreshTask(
-    StorageMaterializedView * view_, ContextPtr context, const DB::ASTRefreshStrategy & strategy, std::vector<StorageID> initial_dependencies_, bool attach, bool coordinated, bool empty, bool start_paused_, bool is_restore_from_backup)
+    StorageMaterializedView * view_, ContextPtr context, const DB::ASTRefreshStrategy & strategy, SettingsChanges settings_overrides_, std::vector<StorageID> initial_dependencies_, bool attach, bool coordinated, bool empty, bool start_paused_, bool is_restore_from_backup)
     : view(view_)
     , refresh_schedule(strategy)
+    , settings_overrides(std::move(settings_overrides_))
     , initial_dependencies(std::move(initial_dependencies_))
     , refresh_mode(strategy.mode)
     , start_paused(start_paused_)
@@ -208,7 +209,9 @@ RefreshTask::RefreshTask(
 
     auto component_guard = Coordination::setCurrentComponent("RefreshTask::RefreshTask");
     if (strategy.settings != nullptr)
-        refresh_settings.applyChanges(strategy.settings->changes);
+        definition_settings = strategy.settings->changes;
+    refresh_settings.applyChanges(definition_settings);
+    refresh_settings.applyChanges(settings_overrides);
 
     /// The first znode write has to carry a random offset for replicas running older versions.
     coordination.root_znode.randomness_obsolete = drawRandomness();
@@ -348,6 +351,7 @@ OwnedRefreshTask RefreshTask::create(
     StorageMaterializedView * view,
     ContextMutablePtr context,
     const DB::ASTRefreshStrategy & strategy,
+    SettingsChanges settings_overrides,
     bool attach,
     bool coordinated,
     bool empty,
@@ -356,7 +360,7 @@ OwnedRefreshTask RefreshTask::create(
 {
     std::vector<StorageID> deps = parseRefreshDependencies(strategy, view->getStorageID().database_name);
 
-    auto task = std::make_shared<RefreshTask>(view, context, strategy, std::move(deps), attach, coordinated, empty, start_paused, is_restore_from_backup);
+    auto task = std::make_shared<RefreshTask>(view, context, strategy, std::move(settings_overrides), std::move(deps), attach, coordinated, empty, start_paused, is_restore_from_backup);
 
     task->scheduling_task = context->getSchedulePool()->createTask(view->getStorageID(), "RefreshSched",
         [self = task.get()] { self->doScheduling(/*is_shutdown=*/ false); });
@@ -633,9 +637,10 @@ void RefreshTask::alterRefreshParams(const DB::ASTRefreshStrategy & new_strategy
 
         scheduleRefresh(guard);
 
+        definition_settings = new_strategy.settings != nullptr ? new_strategy.settings->changes : SettingsChanges{};
         refresh_settings = {};
-        if (new_strategy.settings != nullptr)
-            refresh_settings.applyChanges(new_strategy.settings->changes);
+        refresh_settings.applyChanges(definition_settings);
+        refresh_settings.applyChanges(settings_overrides);
         /// Redraw a pending `refresh_coordination_jitter_ms` delay with the new settings.
         scheduling.jitter_drawn_for_version = -1;
 
@@ -649,6 +654,21 @@ void RefreshTask::alterRefreshParams(const DB::ASTRefreshStrategy & new_strategy
         const auto & refresh_set = Context::getGlobalContextInstance()->getRefreshSet();
         refresh_set.notifyDependents(view_storage_id);
     }
+}
+
+void RefreshTask::setSettingsOverrides(SettingsChanges overrides, bool apply)
+{
+    std::lock_guard guard(mutex);
+    settings_overrides = std::move(overrides);
+    if (!apply)
+        return;
+
+    refresh_settings = {};
+    refresh_settings.applyChanges(definition_settings);
+    refresh_settings.applyChanges(settings_overrides);
+    /// Redraw a pending `refresh_coordination_jitter_ms` delay with the new settings.
+    scheduling.jitter_drawn_for_version = -1;
+    scheduleRefresh(guard);
 }
 
 RefreshTask::Info RefreshTask::getInfo() const

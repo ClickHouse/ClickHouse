@@ -43,4 +43,9 @@ void RefreshSettings::applyChanges(const SettingsChanges & changes)
 {
     impl->applyChanges(changes);
 }
+
+bool RefreshSettings::has(std::string_view name) const
+{
+    return impl->has(name);
+}
 }
