@@ -360,12 +360,22 @@ std::optional<HashJoin::RoundPlan> HashJoin::smallerPlan(size_t keys, const Roun
     return smaller;
 }
 
-std::optional<HashJoin::RoundPlan> HashJoin::sparserPlan(size_t keys, const RoundPlan & plan) const
+std::optional<HashJoin::RoundPlan> HashJoin::sparserPlan(size_t keys, const RoundPlan & plan, bool cannot_spill) const
 {
     const HashJoinTable & table = *data->tables.front();
     const size_t buckets = table.roundBuckets();
+    if (!buckets || !plan.bucket_cells || plan.robin_hood)
+        return {};
+    /// A join that cannot spill gives a map of one bucket the size of its grower: the lower fill shortens the probe chains.
+    if (buckets == 1 && cannot_spill)
+    {
+        const size_t cells = table.grownSingleBucketCells(keys);
+        if (cells <= plan.bucket_cells)
+            return {};
+        return planRound(keys, /*bucket_cells_limit=*/0, /*grown=*/false, /*min_bucket_cells=*/cells);
+    }
     /// A map of one bucket gets slower lookups once it leaves the L2 cache, whatever its fill.
-    if (buckets <= 1 || !plan.bucket_cells || plan.robin_hood)
+    if (buckets == 1)
         return {};
     /// `shouldUseJoinPrefetch` treats a table up to this size as cache resident. The lookups in such a table do not wait for
     /// memory, so the longer probe chains of a higher fill make them slower. The lookups in a larger table wait for memory,
@@ -1257,10 +1267,11 @@ std::shared_ptr<HashJoin::Round> HashJoin::openRound(bool last, bool checked, Ro
     };
     RoundPlan plan = with_old_buffers(planRound(keys));
     const bool checks_budget = checked && !state.unlimited;
+    const bool cannot_spill = state.unlimited && !right_blocks_may_be_taken;
     /// The last round takes the sparser tables if they fit, and a smaller plan only if `plan` does not.
     std::optional<RoundPlan> sparser;
-    if (last && checks_budget && !round->checks_limits)
-        if (const auto candidate = sparserPlan(keys, plan))
+    if (last && (checks_budget || cannot_spill) && !round->checks_limits)
+        if (const auto candidate = sparserPlan(keys, plan, cannot_spill))
             sparser = with_old_buffers(*candidate);
     if (auto query_context = CurrentThread::tryGetQueryContext())
         round->query_status = query_context->getProcessListElement();
@@ -1315,6 +1326,8 @@ std::shared_ptr<HashJoin::Round> HashJoin::openRound(bool last, bool checked, Ro
     }
     else
     {
+        if (sparser)
+            plan = *sparser;
         /// Without a limit the round takes the smaller tables, if there are any, when its tables do not fit in the memory limits.
         /// The inserts may still fail at the memory limit.
         if (state.unlimited && plan.bytes() > getQueryHardRoom())
