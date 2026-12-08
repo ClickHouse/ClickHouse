@@ -175,6 +175,11 @@ public:
     /// It is for the features that are not controlled by a source grant, such as the source of a dictionary.
     void checkRemoteSourcesAllowed() const;
 
+    /// Whether the source makes the server connect to a network address taken from the query or from the configuration of a cluster.
+    /// The other sources are local: files, SQLite databases, and the disks from the server configuration.
+    /// A new source counts as a remote one unless it is listed here.
+    static bool isRemoteSource(AccessTypeObjects::Source source);
+
     static AccessRights addImplicitAccessRights(
         const AccessRights & access, const AccessControl & access_control, bool limited_by_authentication_grants = false);
 

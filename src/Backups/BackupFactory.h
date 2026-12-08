@@ -105,6 +105,11 @@ public:
     /// database is created.
     void checkSourceAccess(const BackupInfo & backup_info, ContextPtr context, OpenMode open_mode) const;
 
+    /// Throws if `backup_info` is a remote source and the current user may not use remote sources,
+    /// see `ContextAccess::checkRemoteSourcesAllowed`. Unlike `checkSourceAccess`, it does not require the `SOURCES` grant.
+    /// Performs no I/O.
+    void checkRemoteSourcesAllowed(const BackupInfo & backup_info, ContextPtr context, OpenMode open_mode) const;
+
     using CreatorFn = std::function<BackupMutablePtr(const CreateParams & params)>;
     using DestinationIdentityFn = std::function<Strings(const BackupInfo & backup_info, ContextPtr context)>;
     void registerBackupEngine(

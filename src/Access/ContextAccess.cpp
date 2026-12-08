@@ -104,15 +104,6 @@ namespace
           "The check can be disabled with `access_control_improvements.remote_sources_require_authenticated_local_access` "
           "in the server configuration";
 
-    /// Whether the source makes the server connect to a network address taken from the query or from the configuration of a cluster.
-    /// The other sources are local: files, SQLite databases, and the disks from the server configuration.
-    /// A new source counts as a remote one unless it is listed here.
-    bool isRemoteSource(AccessTypeObjects::Source source)
-    {
-        using Source = AccessTypeObjects::Source;
-        return source != Source::FILE && source != Source::SQLITE && source != Source::DISK;
-    }
-
     /// Whether the access with a parameter is the access to a remote source: `READ` or `WRITE` on such a source,
     /// or `TABLE ENGINE` on a table engine or a database engine that reads or writes such a source.
     /// An empty `parameter` is the access to all sources or to all engines.
@@ -125,7 +116,7 @@ namespace
             const auto & sources = AccessTypeObjects::getAliasesMapSource();
             const auto it = sources.find(String(parameter));
             /// A name that is not known as a source cannot be known as a local one.
-            return it == sources.end() || isRemoteSource(it->second);
+            return it == sources.end() || ContextAccess::isRemoteSource(it->second);
         }
 
         if (parameter_type == AccessFlags::TABLE_ENGINE)
@@ -138,7 +129,7 @@ namespace
             if (const auto it = storages.find(engine_name); it != storages.end())
             {
                 const auto & source = it->second.features.source_access_type;
-                if (source && isRemoteSource(*source))
+                if (source && ContextAccess::isRemoteSource(*source))
                     return true;
             }
 
@@ -146,7 +137,7 @@ namespace
             if (const auto it = database_engines.find(engine_name); it != database_engines.end())
             {
                 const auto & features = it->second.features;
-                if (features.connects_to_network || (features.source_access_type && isRemoteSource(*features.source_access_type)))
+                if (features.connects_to_network || (features.source_access_type && ContextAccess::isRemoteSource(*features.source_access_type)))
                     return true;
             }
         }
@@ -1343,6 +1334,12 @@ void ContextAccess::checkCanChangeGrants() const
         return;
     if (params.readonly)
         throw Exception(ErrorCodes::READONLY, "{}: Cannot change grants in readonly mode.", getUserName());
+}
+
+bool ContextAccess::isRemoteSource(AccessTypeObjects::Source source)
+{
+    using Source = AccessTypeObjects::Source;
+    return source != Source::FILE && source != Source::SQLITE && source != Source::DISK;
 }
 
 String ContextAccess::getReasonsRemoteSourcesAreRestricted() const

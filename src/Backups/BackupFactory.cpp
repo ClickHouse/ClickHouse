@@ -1,4 +1,5 @@
 #include <Backups/BackupFactory.h>
+#include <Access/ContextAccess.h>
 #include <Interpreters/FunctionSecretArgumentsFinder.h>
 #include <Interpreters/Context.h>
 #include <TableFunctions/ITableFunction.h>
@@ -62,6 +63,20 @@ void BackupFactory::checkSourceAccess(const BackupInfo & backup_info, ContextPtr
 
     if (auto target = it->second.source_access(backup_info, context, open_mode))
         ITableFunction::checkSourceAccessForURI(context, target->flags, target->source, target->uri);
+}
+
+void BackupFactory::checkRemoteSourcesAllowed(const BackupInfo & backup_info, ContextPtr context, OpenMode open_mode) const
+{
+    const String & engine_name = backup_info.backup_engine_name;
+    auto it = engines.find(engine_name);
+    if (it == engines.end())
+        throw Exception(ErrorCodes::BACKUP_ENGINE_NOT_FOUND, "Not found backup engine '{}'", engine_name);
+
+    if (!it->second.source_access)
+        return;
+
+    if (auto target = it->second.source_access(backup_info, context, open_mode); target && ContextAccess::isRemoteSource(target->source))
+        context->getAccess()->checkRemoteSourcesAllowed();
 }
 
 BackupMutablePtr BackupFactory::createBackup(const CreateParams & params) const
