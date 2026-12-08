@@ -1863,6 +1863,45 @@ ActionsDAGWithInversionPushDown::ActionsDAGWithInversionPushDown(const ActionsDA
 }
 
 
+/// Index analysis names a constant of the filter and of the alternative form of a key by its
+/// spelling alone, which does not identify its type: `toUInt128(1)` and `'1'` are both `'1'`, an
+/// `Enum8` value `1` and a `UInt8` `1` are both `1`. The stored key expression names a constant whose
+/// spelling has another type as a `_CAST` of the spelling to its type, so its names identify the key,
+/// but the names of the alternative form do not. A filter expression named like a subexpression of
+/// the alternative form then computes something else if one of its constants has the spelling of a
+/// constant of the alternative form but another type (e.g. the key `cityHash64(x, toUInt128(1))`
+/// and the filter `cityHash64(x, '1')`), and matching it would prune granules with matching rows.
+/// The other parts of a name identify the computation (inputs are columns of the table, and a
+/// function is determined by its name and the types of its arguments), so the alternative form is
+/// used only if no constant of the filter has the spelling of a constant of the alternative form
+/// with another type. `LowCardinality` is only a representation of the same values.
+static bool alternativeKeyConstantsHaveTypesOfFilterConstants(const ExpressionActions & alternative_key_expr, const ActionsDAG & filter_dag)
+{
+    auto is_constant = [](const ActionsDAG::Node & node)
+    {
+        return node.type == ActionsDAG::ActionType::COLUMN && node.column && isColumnConst(*node.column);
+    };
+
+    std::unordered_map<String, DataTypes> types_of_constants;
+    for (const auto & node : alternative_key_expr.getActionsDAG().getNodes())
+        if (is_constant(node))
+            types_of_constants[node.result_name].push_back(removeLowCardinality(node.result_type));
+
+    for (const auto & node : filter_dag.getNodes())
+    {
+        if (!is_constant(node))
+            continue;
+        auto it = types_of_constants.find(node.result_name);
+        if (it == types_of_constants.end())
+            continue;
+        const auto filter_type = removeLowCardinality(node.result_type);
+        for (const auto & type : it->second)
+            if (!type->equals(*filter_type))
+                return false;
+    }
+    return true;
+}
+
 KeyCondition::KeyCondition(
     const ActionsDAGWithInversionPushDown & filter_dag,
     ContextPtr context,
@@ -1871,7 +1910,7 @@ KeyCondition::KeyCondition(
     bool single_point_,
     bool skip_analysis_,
     bool require_ready_sets_,
-    const AlternativeKeyExpressionPtr & alternative_key_)
+    const AlternativeKeyExpressionPtr & alternative_key_original)
     : num_key_columns(key_column_names_.size())
     , single_point(single_point_)
     , date_time_overflow_behavior_ignore(
@@ -1885,6 +1924,13 @@ KeyCondition::KeyCondition(
         key_columns.try_emplace(name, key_index);
         ++key_index;
     }
+
+    /// The alternative form is not used if its names can match filter expressions over constants
+    /// of other types, see `alternativeKeyConstantsHaveTypesOfFilterConstants`.
+    AlternativeKeyExpressionPtr alternative_key_ = alternative_key_original;
+    if (alternative_key_ && alternative_key_->expression && filter_dag.dag
+        && !alternativeKeyConstantsHaveTypesOfFilterConstants(*alternative_key_->expression, *filter_dag.dag))
+        alternative_key_ = nullptr;
 
     /// Additionally match key columns by the names their expressions get after the query
     /// analyzer's rewrite passes. Register them after the original names so an alternative
