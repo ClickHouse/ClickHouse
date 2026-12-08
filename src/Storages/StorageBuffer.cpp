@@ -100,6 +100,7 @@ namespace DB
 {
 namespace Setting
 {
+    extern const SettingsBool analyzer_compatibility_allow_compound_identifiers_in_unflatten_nested;
     extern const SettingsBool insert_allow_materialized_columns;
     extern const SettingsSeconds lock_acquire_timeout;
     extern const SettingsUInt64 readonly;
@@ -329,7 +330,8 @@ void collectDefaultInputs(
     Names & read_columns,
     NameSet & fill_inputs,
     Names & fill_closure,
-    NameSet & visited)
+    NameSet & visited,
+    bool allow_compound_nested_members)
 {
     checkStackSize();
     if (!visited.insert(column_name).second)
@@ -363,10 +365,12 @@ void collectDefaultInputs(
             continue;
         }
 
-        /// The analyzer reads a one-part name that is not a column as the `Nested` group of the arrays named `<name>.<member>`.
+        /// The analyzer reads a one-part name that is not a column as the `Nested` group of the arrays named `<name>.<member>`,
+        /// where a compound `<member>` counts only with `analyzer_compatibility_allow_compound_identifiers_in_unflatten_nested`.
         const String prefix = required_name + ".";
         for (const auto & column : our_snapshot->metadata->getColumns().getAllPhysical())
-            if (column.name.starts_with(prefix) && isArray(column.type))
+            if (column.name.starts_with(prefix) && isArray(column.type)
+                && (allow_compound_nested_members || column.name.find('.', prefix.size()) == String::npos))
                 input_names.push_back(column.name);
     }
 
@@ -391,7 +395,8 @@ void collectDefaultInputs(
         /// An `ALIAS` or `EPHEMERAL` input is computed by the default expressions themselves.
         if (!visited.contains(storage_name) && our_snapshot->tryGetColumn(GetColumnsOptions::AllPhysical, storage_name))
             fill_closure.push_back(storage_name);
-        collectDefaultInputs(storage_name, our_snapshot, destination_snapshot, read_columns, fill_inputs, fill_closure, visited);
+        collectDefaultInputs(
+            storage_name, our_snapshot, destination_snapshot, read_columns, fill_inputs, fill_closure, visited, allow_compound_nested_members);
     }
 }
 
@@ -547,12 +552,16 @@ void StorageBuffer::read(
             {
                 NameSet visited;
                 Names columns_to_fill;
+                const bool allow_compound_nested_members
+                    = local_context->getSettingsRef()[Setting::analyzer_compatibility_allow_compound_identifiers_in_unflatten_nested];
                 for (const String & column_name : column_names)
                 {
                     if (get_destination_column(column_name))
                         continue;
                     auto column_to_fill = get_column_to_fill(column_name).name;
-                    collectDefaultInputs(column_to_fill, storage_snapshot, destination_snapshot, columns_intersection, fill_inputs, fill_closure, visited);
+                    collectDefaultInputs(
+                        column_to_fill, storage_snapshot, destination_snapshot, columns_intersection, fill_inputs, fill_closure, visited,
+                        allow_compound_nested_members);
                     columns_to_fill.push_back(std::move(column_to_fill));
                 }
                 columns_to_fill.insert(columns_to_fill.end(), fill_closure.begin(), fill_closure.end());
@@ -796,11 +805,15 @@ void StorageBuffer::read(
                             ActionsDAG::MatchColumnsMode::Name,
                             local_context);
 
-                    /// The row-count column is read only for its number of rows, so no default may resolve its name to it.
+                    /// The row-count column is read only for its number of rows, so no default may resolve its name to it:
+                    /// the name is neither a column nor the `Nested` group of the columns named `<name>.<member>`.
                     if (!row_count_column.empty())
                     {
+                        NameSet taken_names;
+                        for (const auto & column : metadata_snapshot->getColumns().getAll())
+                            taken_names.insert(Nested::extractTableName(column.name));
                         String row_count_alias = "__buffer_row_count";
-                        for (size_t i = 0; metadata_snapshot->getColumns().has(row_count_alias); ++i)
+                        for (size_t i = 0; taken_names.contains(row_count_alias); ++i)
                             row_count_alias = "__buffer_row_count_" + std::to_string(i);
                         for (auto & output : actions_dag.getOutputs())
                             if (output->result_name == row_count_column)

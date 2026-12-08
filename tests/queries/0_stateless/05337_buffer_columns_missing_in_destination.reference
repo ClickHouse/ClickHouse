@@ -66,6 +66,8 @@ SELECT x FROM buf_a;
 9
 SELECT k, x FROM buf_a;
 row	9
+SELECT g FROM buf_a;
+0
 after flush	2	1	1	1	1	1
 -- { echoOn }
 SELECT count() FROM buf_s;
@@ -134,5 +136,8 @@ SELECT x FROM buf_a;
 9
 SELECT k, x FROM buf_a;
 row	9
+SELECT g FROM buf_a;
+0
 1	5
 1	5
+1	2

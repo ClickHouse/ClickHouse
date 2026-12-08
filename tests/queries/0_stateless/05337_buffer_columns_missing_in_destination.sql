@@ -17,6 +17,8 @@ DROP TABLE IF EXISTS buf_t;
 DROP TABLE IF EXISTS dst_t;
 DROP TABLE IF EXISTS buf_a;
 DROP TABLE IF EXISTS dst_a;
+DROP TABLE IF EXISTS buf_c;
+DROP TABLE IF EXISTS dst_c;
 
 CREATE TABLE dst_s (k UInt32, arr Array(UInt8), `n.a` Array(UInt8)) ENGINE = MergeTree ORDER BY k;
 CREATE TABLE buf_s
@@ -59,7 +61,7 @@ ENGINE = Buffer(currentDatabase(), dst_t, 1, 100000, 100000, 1000000, 1000000, 1
 INSERT INTO buf_t (k, t) VALUES (1, (7, 8));
 
 CREATE TABLE dst_a (k String, a UInt8) ENGINE = MergeTree ORDER BY tuple();
-CREATE TABLE buf_a (k String, a UInt8 ALIAS 9, x UInt8 DEFAULT a)
+CREATE TABLE buf_a (k String, a UInt8 ALIAS 9, x UInt8 DEFAULT a, `__buffer_row_count.m` Array(UInt8), g UInt64 DEFAULT length(__buffer_row_count))
 ENGINE = Buffer(currentDatabase(), dst_a, 1, 100000, 100000, 1000000, 1000000, 1000000000, 1000000000);
 INSERT INTO buf_a (k) VALUES ('row');
 
@@ -95,6 +97,7 @@ SELECT x FROM buf_t;
 SELECT k, t, x FROM buf_t ORDER BY k;
 SELECT x FROM buf_a;
 SELECT k, x FROM buf_a;
+SELECT g FROM buf_a;
 -- { echoOff }
 
 OPTIMIZE TABLE buf_s;
@@ -136,6 +139,7 @@ SELECT x FROM buf_t;
 SELECT k, t, x FROM buf_t ORDER BY k;
 SELECT x FROM buf_a;
 SELECT k, x FROM buf_a;
+SELECT g FROM buf_a;
 -- { echoOff }
 
 -- The lambda parameters `arr` and `t` and the field `t.a` of `t` are not columns the defaults read. Without the plan
@@ -154,6 +158,15 @@ ENGINE = Buffer(currentDatabase(), dst_l, 1, 100000, 100000, 1000000, 1000000, 1
 SELECT k, l FROM buf_l SETTINGS query_plan_enable_optimizations = 0;
 SELECT k, f FROM buf_l SETTINGS query_plan_enable_optimizations = 0;
 
+-- With `analyzer_compatibility_allow_compound_identifiers_in_unflatten_nested = 0` the `Nested` group `n` has no member
+-- `deep.a`, so the default does not read the column `n.deep.a`, which fails to convert.
+CREATE TABLE dst_c (k UInt32, `n.a` Array(UInt8), `n.deep.a` String) ENGINE = MergeTree ORDER BY k;
+INSERT INTO dst_c VALUES (1, [1, 2], 'not an array');
+CREATE TABLE buf_c (k UInt32, `n.a` Array(UInt8), `n.deep.a` Array(UInt8), x UInt64 DEFAULT length(n))
+ENGINE = Buffer(currentDatabase(), dst_c, 1, 100000, 100000, 1000000, 1000000, 1000000000, 1000000000);
+SELECT k, x FROM buf_c
+SETTINGS analyzer_compatibility_allow_compound_identifiers_in_unflatten_nested = 0, query_plan_enable_optimizations = 0;
+
 DROP TABLE buf_s;
 DROP TABLE dst_s;
 DROP TABLE buf_m;
@@ -168,3 +181,5 @@ DROP TABLE buf_t;
 DROP TABLE dst_t;
 DROP TABLE buf_a;
 DROP TABLE dst_a;
+DROP TABLE buf_c;
+DROP TABLE dst_c;
