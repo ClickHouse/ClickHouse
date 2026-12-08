@@ -11,7 +11,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 . "$CUR_DIR"/../shell_config.sh
 
 LOG_COMMENT="${CLICKHOUSE_DATABASE}_body"
-URL="http://${CLICKHOUSE_HOST}:${CLICKHOUSE_PORT_HTTP}/?log_comment=${LOG_COMMENT}&param_a={1..16}"
+URL="http://${CLICKHOUSE_HOST}:${CLICKHOUSE_PORT_HTTP}/?database=${CLICKHOUSE_DATABASE}&log_comment=${LOG_COMMENT}&param_a={1..16}"
 
 $CLICKHOUSE_CLIENT --query "
     CREATE TABLE t (x UInt64) ENGINE = MergeTree ORDER BY x;
@@ -28,5 +28,5 @@ $CLICKHOUSE_CLIENT --query "
 $CLICKHOUSE_CLIENT --query "
     SYSTEM FLUSH LOGS query_log;
     SELECT count(), uniqExact(query) FROM system.query_log
-    WHERE event_date >= yesterday() AND log_comment = '${LOG_COMMENT}' AND type = 'QueryFinish';
+    WHERE event_date >= yesterday() AND current_database = currentDatabase() AND log_comment = '${LOG_COMMENT}' AND type = 'QueryFinish';
 "
