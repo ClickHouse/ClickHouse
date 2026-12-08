@@ -52,7 +52,7 @@ public:
         return true;
     }
 
-    void enterImpl(QueryTreeNodePtr & node)
+    void enterImpl(QueryTreeNodePtr & node) const
     {
         const static std::unordered_map<String, String> swap_relations = {
             {"equals", "equals"},
@@ -131,7 +131,7 @@ public:
         if (!preimage_range)
             return;
 
-        /// The comparison reads the converter as a `GROUP BY` key from the aggregation result, which does not have the column.
+        /// A `GROUP BY` key is read from the aggregation result, its arguments are not.
         if (readsGroupByKey(node))
             return;
 

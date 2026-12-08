@@ -134,7 +134,7 @@ public:
         if (dict_get_args.size() < 3)
             return;
 
-        /// `tupleElement` reads `dictGet` as a `GROUP BY` key from the aggregation result, which does not have the dictionary key.
+        /// A `GROUP BY` key is read from the aggregation result, its arguments are not.
         if (readsGroupByKey(node))
             return;
 

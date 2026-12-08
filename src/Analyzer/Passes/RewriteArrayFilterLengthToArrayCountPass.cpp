@@ -45,7 +45,7 @@ public:
         if (array_filter_arguments_nodes.size() < 2)
             return;
 
-        /// `length` reads `arrayFilter` as a `GROUP BY` key from the aggregation result, which does not have the array.
+        /// A `GROUP BY` key is read from the aggregation result, its arguments are not.
         if (readsGroupByKey(node))
             return;
 

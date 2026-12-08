@@ -2135,20 +2135,19 @@ public:
         if (!function_node)
             return;
 
-        const bool is_or = function_node->getFunctionName() == "or";
-        const bool is_and = function_node->getFunctionName() == "and";
+        const auto & function_name = function_node->getFunctionName();
 
-        /// `and` or `or` reads a comparison as a `GROUP BY` key from the aggregation result, which does not have the compared column.
-        if ((is_or || is_and) && readsGroupByKey(node))
+        /// A `GROUP BY` key is read from the aggregation result, its arguments are not.
+        if ((function_name == "or" || function_name == "and") && readsGroupByKey(node))
             return;
 
-        if (is_or)
+        if (function_node->getFunctionName() == "or")
         {
             tryReplaceOrEqualsChainWithIn(node);
             return;
         }
 
-        if (is_and)
+        if (function_node->getFunctionName() == "and")
         {
             tryOptimizeAndCompareNotEqualsChain(node);
             return;

@@ -137,18 +137,17 @@ public:
         return subquery_depth;
     }
 
-    /// Returns true if `node` reads a `GROUP BY` key of its query from the aggregation result: it is computed after
-    /// aggregation and has the key as an argument, see `collectFunctionsWithGroupByKeyArguments`.
-    /// A rewrite that replaces a function with an expression of the arguments of its argument must skip such a node.
-    bool readsGroupByKey(const QueryTreeNodePtr & node)
+    /// Returns true if `node` is a reader of a `GROUP BY` key of its query, see `collectGroupByKeyReaders`.
+    /// A rewrite that replaces a function with an expression of the arguments of its argument must skip a reader.
+    [[nodiscard]] bool readsGroupByKey(const QueryTreeNodePtr & node) const
     {
         if (query_scopes.empty())
             return false;
 
-        auto & [query_node, functions_with_group_by_key_arguments] = query_scopes.back();
-        if (!functions_with_group_by_key_arguments)
-            functions_with_group_by_key_arguments = collectFunctionsWithGroupByKeyArguments(query_node->template as<QueryNode &>());
-        return functions_with_group_by_key_arguments->contains(node);
+        auto & [query_node, group_by_key_readers] = query_scopes.back();
+        if (!group_by_key_readers)
+            group_by_key_readers = collectGroupByKeyReaders(query_node->template as<QueryNode &>());
+        return group_by_key_readers->contains(node);
     }
 
     void visit(VisitQueryTreeNodeType & query_tree_node)
@@ -156,7 +155,7 @@ public:
         /// Only a query or a union node changes the context and the subquery depth.
         if (auto * query_node = query_tree_node->template as<QueryNode>())
         {
-            query_scopes.push_back({query_tree_node, {}});
+            query_scopes.emplace_back(query_tree_node);
             SCOPE_EXIT(query_scopes.pop_back());
             visitSubqueryNode(query_tree_node, query_node->getContext());
         }
@@ -248,12 +247,13 @@ private:
     {
         QueryTreeNodePtr query_node;
         /// Collected on the first call of `readsGroupByKey` in this query, before the visitor rewrites a node.
-        std::optional<std::unordered_set<QueryTreeNodePtr>> functions_with_group_by_key_arguments;
+        std::optional<std::unordered_set<QueryTreeNodePtr>> group_by_key_readers;
     };
 
     ContextPtr current_context;
     size_t subquery_depth = 0;
-    std::vector<QueryScope> query_scopes;
+    /// The enclosing queries, innermost last.
+    mutable std::vector<QueryScope> query_scopes;
 };
 
 }

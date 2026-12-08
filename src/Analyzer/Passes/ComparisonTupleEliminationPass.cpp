@@ -91,7 +91,7 @@ public:
         return child->getNodeType() != QueryTreeNodeType::TABLE_FUNCTION;
     }
 
-    void enterImpl(QueryTreeNodePtr & node)
+    void enterImpl(QueryTreeNodePtr & node) const
     {
         auto * function_node = node->as<FunctionNode>();
         if (!function_node)
@@ -115,7 +115,7 @@ public:
         if (!isTuple(rhs_argument_result_type))
             return;
 
-        /// The comparison reads a tuple as a `GROUP BY` key from the aggregation result, which does not have the tuple elements.
+        /// A `GROUP BY` key is read from the aggregation result, its arguments are not.
         if (readsGroupByKey(node))
             return;
 

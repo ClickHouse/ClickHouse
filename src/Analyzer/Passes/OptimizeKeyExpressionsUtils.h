@@ -40,10 +40,11 @@ QueryTreeNodes getGroupByKeys(const QueryNode & query_node);
 /// Under `group_by_use_nulls` the analyzer replaces a key there with a copy converted to `Nullable`, not equal to the key.
 bool isGroupByKeyAfterAggregation(const QueryTreeNodePtr & node, const QueryTreeNodes & group_by_keys);
 
-/// The function nodes of `query_node`, outside of its subqueries, that are computed after aggregation and have a function
-/// `GROUP BY` key as an argument. Such a node reads the key from the aggregation result, so it must not be rewritten into an
-/// expression of the arguments of the key. The nodes inside `GROUP BY` are included, so a key stays equal to its copies.
-/// `JOIN`, `PREWHERE`, `WHERE` and aggregate functions are computed before aggregation and are not searched.
-std::unordered_set<QueryTreeNodePtr> collectFunctionsWithGroupByKeyArguments(const QueryNode & query_node);
+/// The readers of the `GROUP BY` keys of `query_node`: its function nodes, outside of subqueries, that are computed after
+/// aggregation and have a function key as an argument. A reader gets the key from the aggregation result, which does not
+/// have the arguments of the key, so a rewrite must not replace the reader with an expression of these arguments.
+/// `JOIN`, `PREWHERE`, `WHERE` and aggregate functions are computed before aggregation and have no readers.
+/// A node in `GROUP BY` can be a reader too, so that a key stays equal to its copies after aggregation.
+std::unordered_set<QueryTreeNodePtr> collectGroupByKeyReaders(const QueryNode & query_node);
 
 }

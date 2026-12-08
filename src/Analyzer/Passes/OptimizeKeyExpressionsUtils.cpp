@@ -1,12 +1,14 @@
 #include <Analyzer/Passes/OptimizeKeyExpressionsUtils.h>
 
 #include <algorithm>
+#include <array>
 #include <queue>
 #include <vector>
 
 #include <Analyzer/FunctionNode.h>
 #include <Analyzer/ListNode.h>
 #include <Analyzer/QueryNode.h>
+#include <Analyzer/Utils.h>
 #include <Analyzer/ValidationUtils.h>
 #include <Core/ColumnsWithTypeAndName.h>
 #include <DataTypes/IDataType.h>
@@ -206,17 +208,18 @@ bool isGroupByKeyAfterAggregation(const QueryTreeNodePtr & node, const QueryTree
     return std::ranges::any_of(group_by_keys, [&](const auto & key) { return compareGroupByKeys(node, key); });
 }
 
-std::unordered_set<QueryTreeNodePtr> collectFunctionsWithGroupByKeyArguments(const QueryNode & query_node)
+std::unordered_set<QueryTreeNodePtr> collectGroupByKeyReaders(const QueryNode & query_node)
 {
     auto function_keys = getGroupByKeys(query_node);
     std::erase_if(function_keys, [](const auto & key) { return key->getNodeType() != QueryTreeNodeType::FUNCTION; });
-
-    std::unordered_set<QueryTreeNodePtr> result;
     if (function_keys.empty())
-        return result;
+        return {};
 
-    auto is_key = [&](const auto & argument) { return isGroupByKeyAfterAggregation(argument, function_keys); };
+    /// Two clauses can share one node, so the clauses computed before aggregation are found by their slots in the query.
+    const std::array clauses_before_aggregation{&query_node.getJoinTreeNode(), &query_node.getPrewhere(), &query_node.getWhere()};
+    const auto is_key = [&](const auto & argument) { return isGroupByKeyAfterAggregation(argument, function_keys); };
 
+    std::unordered_set<QueryTreeNodePtr> readers;
     std::vector<const IQueryTreeNode *> nodes{&query_node};
     while (!nodes.empty())
     {
@@ -224,25 +227,20 @@ std::unordered_set<QueryTreeNodePtr> collectFunctionsWithGroupByKeyArguments(con
         nodes.pop_back();
         for (const auto & child : node->getChildren())
         {
-            if (!child || child->getNodeType() == QueryTreeNodeType::QUERY || child->getNodeType() == QueryTreeNodeType::UNION)
+            if (!child || isQueryOrUnionNode(child) || std::ranges::contains(clauses_before_aggregation, &child))
                 continue;
 
-            /// The clauses are told apart by their slots, because two clauses can share one node.
-            if (&child == &query_node.getJoinTreeNode() || &child == &query_node.getPrewhere() || &child == &query_node.getWhere())
+            const auto * function = child->as<FunctionNode>();
+            if (function && function->isAggregationCall())
                 continue;
 
-            if (const auto * function_node = child->as<FunctionNode>())
-            {
-                if (function_node->isAggregationCall())
-                    continue;
-                if (std::ranges::any_of(function_node->getArguments().getNodes(), is_key))
-                    result.insert(child);
-            }
+            if (function && std::ranges::any_of(function->getArguments().getNodes(), is_key))
+                readers.insert(child);
 
             nodes.push_back(child.get());
         }
     }
-    return result;
+    return readers;
 }
 
 }
