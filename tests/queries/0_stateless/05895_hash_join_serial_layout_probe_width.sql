@@ -31,6 +31,7 @@ DROP TABLE IF EXISTS t_probe_width_one_block;
 DROP TABLE IF EXISTS t_probe_width_facts;
 DROP TABLE IF EXISTS t_probe_width_facts_small;
 DROP TABLE IF EXISTS t_probe_width_spilled;
+DROP TABLE IF EXISTS t_probe_width_facts_one_block;
 
 -- 1000 rows with an estimate, below the threshold: the layout is serial.
 CREATE TABLE t_probe_width_dim (k UInt64, v String) ENGINE = MergeTree ORDER BY k;
@@ -232,6 +233,21 @@ SELECT count() FROM (SELECT * FROM remote('127.0.0.{1,2}', currentDatabase(), t_
 SELECT 'large remote probe, after the small one', countIf(explain LIKE '%"JoiningTransform%'), countIf(explain LIKE '%"FillingRightJoinSide%')
 FROM (EXPLAIN PIPELINE graph = 1, compact = 0 SELECT count() FROM (SELECT * FROM remote('127.0.0.{1,2}', currentDatabase(), t_probe_width_facts)) AS l JOIN t_probe_width_dim AS r ON l.k = r.k);
 
+-- So do remote probes of one table on different servers: the second server of one of them is down.
+CREATE TABLE t_probe_width_facts_one_block (k UInt64, s String) ENGINE = Memory;
+INSERT INTO t_probe_width_facts_one_block SELECT number, toString(number) FROM numbers(50000) SETTINGS max_block_size = 1000000, max_insert_block_size = 1000000, min_insert_block_size_rows = 0, min_insert_block_size_bytes = 0;
+SET skip_unavailable_shards = 1, send_logs_level = 'fatal';
+SELECT count() FROM (SELECT * FROM remote('127.0.0.{1,2}', currentDatabase(), t_probe_width_facts_one_block)) AS l JOIN t_probe_width_dim AS r ON l.k = r.k FORMAT Null;
+SELECT count() FROM (SELECT * FROM remote('127.0.0.1,127.0.0.2:1', currentDatabase(), t_probe_width_facts_one_block)) AS l JOIN t_probe_width_dim AS r ON l.k = r.k FORMAT Null;
+SELECT 'remote probe of two copies, next run', countIf(explain LIKE '%"JoiningTransform%'), countIf(explain LIKE '%"FillingRightJoinSide%')
+FROM (EXPLAIN PIPELINE graph = 1, compact = 0 SELECT count() FROM (SELECT * FROM remote('127.0.0.{1,2}', currentDatabase(), t_probe_width_facts_one_block)) AS l JOIN t_probe_width_dim AS r ON l.k = r.k);
+SELECT 'remote probe of one copy, next run', countIf(explain LIKE '%"JoiningTransform%'), countIf(explain LIKE '%"FillingRightJoinSide%')
+FROM (EXPLAIN PIPELINE graph = 1, compact = 0 SELECT count() FROM (SELECT * FROM remote('127.0.0.1,127.0.0.2:1', currentDatabase(), t_probe_width_facts_one_block)) AS l JOIN t_probe_width_dim AS r ON l.k = r.k);
+SELECT count() FROM (SELECT * FROM remote('127.0.0.{1,2}', currentDatabase(), t_probe_width_facts_one_block)) AS l JOIN t_probe_width_dim AS r ON l.k = r.k FORMAT Null;
+SELECT 'remote probe of one copy, after two copies', countIf(explain LIKE '%"JoiningTransform%'), countIf(explain LIKE '%"FillingRightJoinSide%')
+FROM (EXPLAIN PIPELINE graph = 1, compact = 0 SELECT count() FROM (SELECT * FROM remote('127.0.0.1,127.0.0.2:1', currentDatabase(), t_probe_width_facts_one_block)) AS l JOIN t_probe_width_dim AS r ON l.k = r.k);
+SET skip_unavailable_shards = 0;
+
 -- A run that spilled to the grace hash join records its probe too.
 CREATE TABLE t_probe_width_spilled (k UInt64, v String) ENGINE = MergeTree ORDER BY k;
 INSERT INTO t_probe_width_spilled SELECT number, repeat('a', 1000) FROM numbers(1000);
@@ -261,3 +277,4 @@ DROP TABLE t_probe_width_one_block;
 DROP TABLE t_probe_width_facts;
 DROP TABLE t_probe_width_facts_small;
 DROP TABLE t_probe_width_spilled;
+DROP TABLE t_probe_width_facts_one_block;

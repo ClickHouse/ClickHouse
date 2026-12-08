@@ -6,6 +6,7 @@
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
 
 #include <Analyzer/TableFunctionNode.h>
+#include <Client/ConnectionPool.h>
 #include <Core/Block.h>
 #include <Core/Joins.h>
 #include <Core/ProtocolDefines.h>
@@ -55,14 +56,23 @@ UInt64 calculateHashFromStep(const ReadFromParallelRemoteReplicasStep & source)
     return hash.get64();
 }
 
-/// The queries sent to the shards name the tables a remote read returns, and its filters and columns.
+/// The servers a remote read queries, and the queries it sends them: its tables, filters and columns.
 UInt64 calculateHashFromStep(const ReadFromRemote & source)
 {
     SipHash hash;
     hash.update(source.getSerializationName());
     for (const auto & shard : source.getShards())
+    {
+        hash.update(shard.shard_info.per_replica_pools.size());
+        for (const auto & pool : shard.shard_info.per_replica_pools)
+        {
+            hash.update(pool->getHost().size());
+            hash.update(pool->getHost());
+            hash.update(pool->getPort());
+        }
         if (shard.query)
             shard.query->updateTreeHash(hash, /*ignore_aliases=*/true);
+    }
     return hash.get64();
 }
 

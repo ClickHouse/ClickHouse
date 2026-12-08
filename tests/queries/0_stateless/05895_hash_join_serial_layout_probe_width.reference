@@ -47,6 +47,9 @@ probe cut short by LIMIT, next run	4	1
 small remote probe, next run	2	1
 large remote probe, next run	4	1
 large remote probe, after the small one	4	1
+remote probe of two copies, next run	4	1
+remote probe of one copy, next run	2	1
+remote probe of one copy, after two copies	2	1
 spilled probe, first run	2	1
 2000	1000
 spilled probe, next run	4	1
