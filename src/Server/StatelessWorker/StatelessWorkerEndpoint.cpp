@@ -383,7 +383,6 @@ void StatelessWorkerEndpoint::processQuery(const HTMLForm & params, ReadBufferPt
         /// Holds a start that is on the wire, so a cancel can overtake it.
         FailPointInjection::pauseFailPoint(FailPoints::stateless_worker_pause_before_start_task);
 
-        /// TODO AI made this decision: a start under an unknown or closed token is answered with 409.
         if (task_runner->startTasks(unique_query_id, token, std::move(batch), unique_temp_file_path, collectors)
             == StatelessTaskExecutor::StartResult::QueryNotOpen)
         {

@@ -141,7 +141,6 @@ String sendQueryOperation(const String & endpoint_uri, const String & operation,
 
 OpenedQuery openQuery(const String & endpoint_uri, const String & unique_query_id, const ContextPtr & context)
 {
-    /// TODO AI made this decision: 3 tries of 10 s each; retrying is safe since every try opens the query under a new token.
     const String reply = sendQueryOperation(endpoint_uri, "open_query", unique_query_id, /*token=*/ "", /*timeout_seconds=*/ 10, /*max_tries=*/ 3, context);
     ReadBufferFromString in(reply);
     OpenedQuery opened;
@@ -152,7 +151,6 @@ OpenedQuery openQuery(const String & endpoint_uri, const String & unique_query_i
     return opened;
 }
 
-/// TODO AI made this decision: cancel and cleanup are retried up to 3 times with 5 s timeouts, as the per-task cancel was.
 void cancelQuery(const String & endpoint_uri, const String & unique_query_id, const String & token, const ContextPtr & context)
 {
     sendQueryOperation(endpoint_uri, "cancel_query", unique_query_id, token, /*timeout_seconds=*/ 5, /*max_tries=*/ 3, context);

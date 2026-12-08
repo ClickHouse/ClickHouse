@@ -119,7 +119,7 @@ void RemoteTaskTracker::markRenewed(const String & endpoint_uri)
         it->second.renewed_at = std::chrono::steady_clock::now();
 }
 
-/// TODO AI made this decision: idle workers are renewed from `waitForStage`, after a third of their lease without a request.
+/// Idle workers are renewed from `waitForStage`, after a third of their lease without a request.
 void RemoteTaskTracker::renewIdleWorkers()
 {
     VectorWithMemoryTracking<std::pair<String, String>> to_renew;

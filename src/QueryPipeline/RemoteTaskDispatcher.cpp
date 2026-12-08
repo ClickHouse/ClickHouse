@@ -213,7 +213,6 @@ void RemoteTaskDispatcher::stopSending(WorkerSendQueue & queue)
     queue.send_in_flight = false;
 }
 
-/// TODO AI made this decision: each worker is opened by its sender just before its first batch, not all workers up front.
 std::optional<String> RemoteTaskDispatcher::openOnWorker(WorkerIndex worker, WorkerSendQueue & queue)
 {
     {

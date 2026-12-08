@@ -519,7 +519,6 @@ void StatelessTaskExecutor::cancelQuery(const String & unique_query_id, const St
     LOG_DEBUG(getLogger("StatelessTaskExecutor"), "Cancelled the {} tasks of query {} under token {}", cancelled, unique_query_id, token);
 }
 
-/// TODO AI made this decision: the cleanup also cancels, so the tasks stop when the coordinator's `cancel_query` did not arrive.
 void StatelessTaskExecutor::cleanupQuery(const String & unique_query_id, const String & token)
 {
     std::lock_guard lock(tasks_mutex);
