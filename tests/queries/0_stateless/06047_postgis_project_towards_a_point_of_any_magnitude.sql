@@ -50,3 +50,9 @@ FROM pairs, (SELECT reinterpretAsFloat64(bitShiftLeft(toUInt64(1023 - 960 + numb
 SELECT countIf(asBinary(projectCartesian(geometryScale(a, s, s), d * s, 1.25))
     != asBinary(geometryScale(projectCartesian(a, d, 1.25), s, s)))
 FROM pairs, (SELECT reinterpretAsFloat64(bitShiftLeft(toUInt64(1023 - 960 + number), 52)) AS s FROM numbers(1982)) AS units;
+
+-- An azimuth of very many turns is reduced before it is converted to degrees: it must not overflow to infinity.
+WITH toFloat64('1e307') AS a
+SELECT asText(projectSpheroid('POINT(0 0)', 1000, a)) = asText(projectSpheroid('POINT(0 0)', 1000, atan2(sin(a), cos(a)))),
+    asText(projectSpheroid('POINT(0 0)', 1000, -a)) = asText(projectSpheroid('POINT(0 0)', 1000, atan2(sin(-a), cos(-a)))),
+    asText(projectSpheroid('POINT(0 0)', 1000, 1e308)) != 'POINT EMPTY';

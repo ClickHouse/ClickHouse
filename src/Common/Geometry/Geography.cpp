@@ -495,6 +495,11 @@ void projectSpheroid(const GeometryView & point, Float64 distance, Float64 azimu
         return;
     }
 
+    /// An azimuth of many turns is reduced to one turn before it is converted to degrees: the conversion of a very large
+    /// one overflows to infinity, and the one of a large one loses its precision. `sin` and `cos` reduce it exactly.
+    if (std::fabs(azimuth) > 2 * pi)
+        azimuth = std::atan2(std::sin(azimuth), std::cos(azimuth));
+
     Float64 longitude = 0;
     Float64 latitude = 0;
     geodesicDirect(p.x, p.y, azimuth / radians_per_degree, distance, longitude, latitude);
