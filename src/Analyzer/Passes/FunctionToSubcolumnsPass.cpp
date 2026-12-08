@@ -1792,9 +1792,8 @@ bool canDifferWhenComputedAgain(const FunctionNode & function_node)
     return false;
 }
 
-/// Copies WHERE or PREWHERE when it shares a node with another clause, since the analyzer shares the node of an alias between its
-/// references and some rewrites change a node in place. Returns the filter nodes under a call for which canDifferWhenComputedAgain:
-/// another clause reuses what WHERE computed for the same expression instead of computing it again.
+/// Copies WHERE or PREWHERE that shares a node with another clause (alias references share one node, some rewrites are in place).
+/// Returns the filter nodes under a call that canDifferWhenComputedAgain: other clauses reuse WHERE's value of the same expression.
 UnorderedSetWithMemoryTracking<const IQueryTreeNode *> collectFilterNodesNotToRewrite(QueryNode & query_node)
 {
     UnorderedSetWithMemoryTracking<const IQueryTreeNode *> nodes_outside_filter;
@@ -1855,7 +1854,6 @@ UnorderedSetWithMemoryTracking<const IQueryTreeNode *> collectFilterNodesNotToRe
         filter_nodes_to_process.pop_back();
         if (!(unsafe ? result : visited_safe).insert(node).second)
             continue;
-        /// A subquery decides for its own filter when the visitor enters it.
         if (isQueryOrUnionNode(node))
             continue;
 
@@ -1872,8 +1870,8 @@ UnorderedSetWithMemoryTracking<const IQueryTreeNode *> collectFilterNodesNotToRe
 /// Second pass optimizes functions to subcolumns for allowed identifiers.
 /// For identifiers in `filter_only`, the rewrite is restricted to WHERE/PREWHERE
 /// clauses only, because in post-aggregation clauses (HAVING, ORDER BY, etc.)
-/// the subcolumn would not be present in the block after GROUP BY,
-/// and only for a use whose rewrite cannot change another clause (see collectFilterNodesNotToRewrite).
+/// the subcolumn would not be present in the block after GROUP BY.
+/// A use whose rewrite can change another clause is not rewritten, see collectFilterNodesNotToRewrite.
 class FunctionToSubcolumnsVisitorSecondPass : public InDepthQueryTreeVisitorWithContext<FunctionToSubcolumnsVisitorSecondPass>
 {
 private:
