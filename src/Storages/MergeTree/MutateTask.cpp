@@ -5424,6 +5424,8 @@ bool MutateTask::prepare()
     context_for_reading->setSetting("use_concurrency_control", false);
     /// disable parallel replicas for mutations
     context_for_reading->setSetting("enable_parallel_replicas", false);
+    /// A mutation reads its source part; a distributed plan would rebuild the read over every part of the table.
+    context_for_reading->setSetting("make_distributed_plan", false);
 
     for (const auto & command : *ctx->commands)
     {
