@@ -557,17 +557,17 @@ struct NamedObjects
     bool reads_collection = false;
 };
 
-/// Collects what the stored CREATE of an object in `database` names, where `overlay_sources` gives the dumped sources of
-/// each dumped `Overlay` database, `inner_owner` the owner of each hidden helper table and `collections` the named
+/// Collects what the stored CREATE of an object in `database` names, where `read_sources` gives the dumped sources of
+/// each dumped `Overlay`, `Remote` or `Cluster` database, `inner_owner` the owner of each hidden helper table and `collections` the named
 /// collections, unless this session cannot list them, with `collection_values`.
 class NameCollector
 {
 public:
     NameCollector(
-        const String & database_, const NamesByDatabase & emitted_, const std::map<String, std::set<String>> & overlay_sources_,
+        const String & database_, const NamesByDatabase & emitted_, const std::map<String, std::set<String>> & read_sources_,
         const std::map<QualifiedName, InnerOwner> & inner_owner_, const std::optional<std::set<String>> & collections_,
         const CollectionValues & collection_values_)
-        : database(database_), emitted(emitted_), overlay_sources(overlay_sources_), inner_owner(inner_owner_)
+        : database(database_), emitted(emitted_), read_sources(read_sources_), inner_owner(inner_owner_)
         , collections(collections_), collection_values(collection_values_), binding(database_)
     {
     }
@@ -577,7 +577,7 @@ public:
 private:
     const String & database;
     const NamesByDatabase & emitted;
-    const std::map<String, std::set<String>> & overlay_sources;
+    const std::map<String, std::set<String>> & read_sources;
     const std::map<QualifiedName, InnerOwner> & inner_owner;
     const std::optional<std::set<String>> & collections;
     const CollectionValues & collection_values;
@@ -749,7 +749,8 @@ private:
         addMatches(database_matches, table_matches);
     }
 
-    /// The emitted tables that the matchers select, also through an `Overlay` database and a hidden helper table's owner.
+    /// The emitted tables that the matchers select, also through an `Overlay`, `Remote` or `Cluster` database and a hidden helper
+    /// table's owner.
     void addMatches(const NameMatcher & database_matches, const NameMatcher & table_matches)
     {
         for (const auto & [db, tables] : emitted)
@@ -757,13 +758,13 @@ private:
                 for (const auto & table : tables)
                     if (table_matches(table))
                         added->emplace(db, table);
-        for (const auto & [overlay, sources] : overlay_sources)
-            if (database_matches(overlay))
+        for (const auto & [reader, sources] : read_sources)
+            if (database_matches(reader))
                 for (const auto & source : sources)
                     if (auto tables = emitted.find(source); tables != emitted.end())
                         for (const auto & table : tables->second)
                             if (table_matches(table))
-                                added->emplace(overlay, table);
+                                added->emplace(reader, table);
         /// A hidden helper table is read through the object that creates it.
         for (const auto & [helper, owner] : inner_owner)
             if (database_matches(helper.first) && table_matches(helper.second))
@@ -775,7 +776,7 @@ private:
         if (i + 1 < arguments.size())
             if (auto first = plainName(*arguments[i]))
                 if (auto second = plainName(*arguments[i + 1]))
-                    result.uncertain.emplace(*first, *second);
+                    result.uncertain.emplace(first->empty() ? binding : *first, *second); /// '' is the current database.
     }
 
     /// A table function or a table engine. What it reads on other servers is not read on this one.
@@ -1665,7 +1666,7 @@ void dumpDatabaseSchema(
     std::set<QualifiedName> collection_readers;
     for (const auto & object : objects)
     {
-        NamedObjects named = NameCollector(object.database, emitted, overlay_sources, inner_owner, collections, collection_values)
+        NamedObjects named = NameCollector(object.database, emitted, read_sources, inner_owner, collections, collection_values)
             .collect(object.create());
         /// The names that the server computed or a local table expression gives, which are not guesses.
         std::set<QualifiedName> & referenced = named.referenced;
