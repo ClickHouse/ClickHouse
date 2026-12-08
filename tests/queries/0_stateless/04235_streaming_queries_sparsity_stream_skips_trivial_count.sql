@@ -3,7 +3,7 @@
 -- `STREAM` reshapes the row set under the count (cursor / window semantics),
 -- so the trivial-count-with-sparsity-filter rewrite must not answer it from
 -- whole-table `num_defaults` / `num_rows` stats. EXPLAIN PLAN should show
--- `ReadFromMergeTree`, never `ReadFromPreparedSource`.
+-- `StreamFromMergeTree`, never `ReadFromPreparedSource`.
 
 SET enable_streaming_queries = 1;
 SET optimize_trivial_count_query = 1;
