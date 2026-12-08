@@ -3755,7 +3755,12 @@ ALTER TABLE rmv MODIFY REFRESH EVERY 6 HOUR DEPENDS ON other_rmv;
 
 -- Drop the dependency by omitting `DEPENDS ON`.
 ALTER TABLE rmv MODIFY REFRESH EVERY 6 HOUR;
+
+-- Do not refresh the view on any replica.
+ALTER TABLE rmv MODIFY REFRESH EVERY 6 HOUR SETTINGS allow_refresh = 0;
 ```
+
+A later `MODIFY REFRESH` without `SETTINGS allow_refresh = 0` resets the setting to its default, so every replica refreshes the view again.
 
 Limitations:
 

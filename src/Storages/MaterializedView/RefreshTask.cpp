@@ -80,6 +80,7 @@ namespace ServerSetting
 namespace RefreshSetting
 {
     extern const RefreshSettingsBool all_replicas;
+    extern const RefreshSettingsBool allow_refresh;
     extern const RefreshSettingsUInt64 refresh_coordination_jitter_ms;
     extern const RefreshSettingsInt64 refresh_retries;
     extern const RefreshSettingsUInt64 refresh_retry_initial_backoff_ms;
@@ -860,8 +861,8 @@ void RefreshTask::wait(const ContextPtr & context)
         {
             if (!view || coordination.pending_requests.empty())
                 return true;
-            /// A coordinated view's request is run by any replica, so being Disabled here doesn't rule it out.
-            return state == RefreshState::Disabled
+            /// A coordinated view's request is run by any replica, so being unable to refresh here doesn't rule it out.
+            return (state == RefreshState::Disabled || state == RefreshState::RefreshNotAllowed)
                 && (!coordination.coordinated || coordination.unavailable || coordination.paused_znode_exists);
         });
     /// Wait for currently running refresh to complete.
@@ -1409,6 +1410,13 @@ void RefreshTask::doScheduling(bool is_shutdown)
         if (scheduling.stop_requested || coordination.paused_znode_exists || view->getContext()->getRefreshSet().refreshesStopped() || coordination.read_only)
         {
             setState(RefreshState::Disabled, lock);
+            return;
+        }
+
+        if (!refresh_settings[RefreshSetting::allow_refresh])
+        {
+            /// Bookkeeping above still observes a refresh running on another replica.
+            setState(RefreshState::RefreshNotAllowed, lock);
             return;
         }
 

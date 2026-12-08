@@ -44,6 +44,7 @@ enum class RefreshState
     MissingDependencies,
     Running,
     RunningOnAnotherReplica,
+    RefreshNotAllowed,
 };
 
 class RefreshTask : public std::enable_shared_from_this<RefreshTask>
