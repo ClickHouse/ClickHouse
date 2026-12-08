@@ -34,4 +34,16 @@ SELECT id + 1 FROM escape;
 ${CLICKHOUSE_CLIENT} --send_logs_level=fatal --dialect mongo --query 'db.escape.find({});' 2>&1 >/dev/null \
     | grep -m1 'Code: 344' | grep -o 'Support for the MongoDB dialect is disabled.*' | sed 's/\. (SUPPORT_IS_DISABLED)$//'
 
+# The same in `clickhouse-local`, which parses the queries of its session in `LocalConnection`.
+${CLICKHOUSE_LOCAL} --query "
+CREATE TABLE escape (id Int32) ENGINE = Memory;
+INSERT INTO escape VALUES (10);
+SET enable_mongo_dialect = 1;
+SET dialect = 'mongo';
+db.escape.find({});
+SET enable_mongo_dialect = 0;
+SET dialect = 'clickhouse';
+SELECT id + 1 FROM escape;
+"
+
 ${CLICKHOUSE_CLIENT} --query "DROP TABLE escape"
