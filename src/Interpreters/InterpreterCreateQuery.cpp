@@ -3145,9 +3145,9 @@ try
 }
 catch (...)
 {
-    /// Only a new table owns its data: an attached or restored one, a table from a table function and a data lake
+    /// Only a new table owns its data: an attached or restored one and a table from a table function
     /// may reference existing external data, which `drop` would delete (e.g. an Iceberg table).
-    if (mode == LoadingStrictnessLevel::CREATE && !create.as_table_function && !storage.isDataLake())
+    if (mode == LoadingStrictnessLevel::CREATE && !create.as_table_function)
     {
         try
         {

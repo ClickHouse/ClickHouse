@@ -16,6 +16,7 @@ ALTER TABLE t_memory ADD COLUMN vec2 Array(Float32) CODEC(Quantized('int8', 8));
 
 -- These tables read the codes from a MergeTree table.
 CREATE TABLE t_distributed AS t_mt ENGINE = Distributed(test_shard_localhost, currentDatabase(), t_mt);
+CREATE TABLE t_remote AS t_mt ENGINE = Remote('127.0.0.1', currentDatabase(), t_mt);
 CREATE TABLE t_merge AS t_mt ENGINE = Merge(currentDatabase(), '^t_mt$');
 CREATE TABLE t_null AS t_mt ENGINE = Null;
 CREATE VIEW t_view AS SELECT * FROM t_mt;
@@ -35,6 +36,7 @@ DROP TABLE t_merge_function;
 DROP TABLE t_view;
 DROP TABLE t_null;
 DROP TABLE t_merge;
+DROP TABLE t_remote;
 DROP TABLE t_distributed;
 DROP TABLE t_memory;
 DROP TABLE t_mt;

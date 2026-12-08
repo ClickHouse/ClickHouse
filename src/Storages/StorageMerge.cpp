@@ -3868,7 +3868,8 @@ void registerStorageMerge(StorageFactory & factory)
     },
     SecretArgumentsSpec{},
     {
-        .supports_schema_inference = true
+        .supports_schema_inference = true,
+        .supports_quantized_codec = true,
     },
     Documentation{
         .description = R"DOCS_MD(
