@@ -80,6 +80,10 @@ class Job:
 
         run_in_docker: str = ""
 
+        # Plain host jobs can opt out of automatic Docker-build ordering.
+        # Keep the default for workflows that rely on the existing ordering.
+        wait_for_dockers: bool = True
+
         always_run: bool = False
 
         # If True, the job failure does not block PR merge, but the job
@@ -97,10 +101,6 @@ class Job:
         enable_commit_status: bool = False
 
         enable_gh_auth: bool = False
-
-        # Pass the GitHub Actions job token to the command as `GITHUB_TOKEN`,
-        # with read-only permissions. Unlike `enable_gh_auth`, this uses no App token.
-        enable_gh_read_token: bool = False
 
         # If False, `actions/checkout` is generated with
         # `persist-credentials: false`, so the workflow token is not written
