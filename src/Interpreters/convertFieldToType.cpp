@@ -2,6 +2,7 @@
 
 #include <IO/ReadBufferFromString.h>
 #include <IO/ReadHelpers.h>
+#include <Columns/ColumnVariant.h>
 
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeTuple.h>
@@ -1475,7 +1476,15 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
         /// If we can insert, no need to convert anything.
         auto col = type_variant->createColumn();
         if (col->tryInsert(src))
+        {
+            /// A date or time `Field` is a plain number, so it can land in another date or time alternative
+            /// as is, e.g. a `Date` day number read as `DateTime` seconds. Convert it to that alternative.
+            const auto & alternative = type_variant->getVariant(assert_cast<const ColumnVariant &>(*col).globalDiscriminatorAt(0));
+            if (which_from_type.isDateOrDate32OrTimeOrTime64OrDateTimeOrDateTime64()
+                && WhichDataType(*alternative).isDateOrDate32OrTimeOrTime64OrDateTimeOrDateTime64())
+                return convertFieldToType(src, *alternative, from_type_hint, format_settings, strict, convert_inexact_floats);
             return src;
+        }
 
         /// Note: the exact-alternative preference below applies only to fields that fall through to
         /// the conversion loop. A field accepted by the two fast paths above keeps `ColumnVariant`'s
