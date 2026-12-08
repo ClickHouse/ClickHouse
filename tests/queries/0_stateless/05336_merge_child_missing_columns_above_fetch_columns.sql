@@ -86,6 +86,11 @@ SELECT 'arrayjoin', count(arrayJoin([a, a + 1])), count(arrayJoin([b, b + 1])) F
 SELECT 'arrayjoin', count(arrayJoin([a, a + 1])), count(arrayJoin([b, b + 1])) FROM merge(currentDatabase(), '^t_(dist_a|b)$');
 SELECT 'arrayjoin', count() FROM merge(currentDatabase(), '^t_(a|dist_b)$') WHERE arrayJoin([a, a + 1]) >= 0 AND arrayJoin([b, b + 1]) >= 0;
 SELECT 'arrayjoin', count() FROM merge(currentDatabase(), '^t_(dist_a|b)$') WHERE arrayJoin([a, a + 1]) >= 0 AND arrayJoin([b, b + 1]) >= 0;
+-- A filter and the rest of the query share one `arrayJoin` over a missing column.
+SELECT 'arrayjoin', arrayJoin([a, a + 1]) AS x FROM merge(currentDatabase(), '^t_(a|dist_b)$') WHERE x = 1 ORDER BY x;
+SELECT 'arrayjoin', arrayJoin([a, a + 1]) AS x FROM merge(currentDatabase(), '^t_(dist_a|b)$') WHERE x = 1 ORDER BY x;
+SELECT 'arrayjoin', count(arrayJoin([a, a + 1])) FROM merge(currentDatabase(), '^t_(a|dist_b)$') WHERE arrayJoin([a, a + 1]) = 1;
+SELECT 'arrayjoin', count(arrayJoin([a, a + 1])) FROM merge(currentDatabase(), '^t_(dist_a|b)$') WHERE arrayJoin([a, a + 1]) = 1;
 
 -- Grouping and `LIMIT BY` keys over missing columns.
 SELECT 'group', a + 1 AS y, count() FROM merge(currentDatabase(), '^t_(a|dist_b)$') GROUP BY y ORDER BY y;

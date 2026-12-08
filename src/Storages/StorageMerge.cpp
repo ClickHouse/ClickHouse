@@ -1934,6 +1934,12 @@ void replaceMissingColumnsWithDefaults(
         }
     }
 
+    /// A function that is not deterministic within the query (`arrayJoin`, `rand`) is computed once for a filter and the
+    /// rest of the query only if both name it alike, so its arguments get the default used outside of filters.
+    if (const auto * function = node->as<FunctionNode>();
+        function && function->isOrdinaryCall() && !function->getFunctionOrThrow()->isDeterministicInScopeOfQuery())
+        wrap = true;
+
     for (auto & child : node->getChildren())
         if (child && child->getNodeType() != QueryTreeNodeType::QUERY && child->getNodeType() != QueryTreeNodeType::UNION)
             replaceMissingColumnsWithDefaults(child, table_expression, defaults, context, wrap);
