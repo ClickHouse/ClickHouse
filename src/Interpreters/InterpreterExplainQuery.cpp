@@ -1369,6 +1369,15 @@ QueryPipeline InterpreterExplainQuery::executeImpl()
             }
             else if (dynamic_cast<const ASTInsertQuery *>(ast.getExplainedQuery().get()))
             {
+                /// The pipeline of the `INSERT` is built below together with its sinks, and a sink can act when it is
+                /// created: the sink of the `file` table function creates the file, and truncates it under
+                /// `engine_file_truncate_on_insert`. This is the place to refuse it for a query that is only described,
+                /// see `Context::isRewrittenQueryOnlyDescribed`.
+                if (query_context->isRewrittenQueryOnlyDescribed())
+                    throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                        "The query was rewritten by a query rule into a statement with `EXPLAIN PIPELINE` of an `INSERT`, "
+                        "which is not allowed when only the result structure of the query is requested");
+
                 auto insert_context = Context::createCopy(getContext());
                 /// Mirror the factory's provenance so EXPLAIN PIPELINE plans the same route the
                 /// real query would take (async INSERT ... SELECT is gated on is_initial_insert).

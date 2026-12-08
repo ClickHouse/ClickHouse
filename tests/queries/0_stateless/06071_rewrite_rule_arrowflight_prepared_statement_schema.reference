@@ -1,7 +1,9 @@
 no rules: prepared [x], executed [x], same types
 a rule changes the schema: prepared [s], executed [s], same types
 no rules, a parameter: prepared [x], executed [x]
-a rule matches the bound value: prepared no schema, executed [s]
+a rule that does not depend on the parameter: prepared [s], executed [s]
+a rule that matches the bound value: prepared [x], executed [s]
 a rule rewrites into DROP: prepared no schema, executed refused: does not return rows
 a rule rejects: prepared no schema, executed rejected
+a rule adds a format: prepared no schema, executed refused: not the Arrow format
 1

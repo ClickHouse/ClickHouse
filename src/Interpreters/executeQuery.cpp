@@ -3259,10 +3259,9 @@ static BlockIO executeQueryImpl(
         /// `executeQuery`: the Prometheus HTTP API (`PrometheusHTTPProtocolAPI`), the PostgreSQL
         /// wire protocol's `COPY` / cancel handling (`PostgreSQLHandler`), the MySQL wire
         /// protocol's command replacements (`MySQLHandler::comQuery`), and Arrow Flight's
-        /// synthesized SQL — `PATH` descriptors, the metadata commands, `CommandStatementIngest`,
-        /// `GetSessionOptions` and prepared-statement schema inference (`ArrowFlightServer`,
-        /// see `ArrowFlight::SQLSet::sql_is_synthesized`). SQL the client submitted over the same
-        /// interfaces keeps the setting and is matched as usual.
+        /// synthesized SQL — `PATH` descriptors, the metadata commands, `CommandStatementIngest`
+        /// and `GetSessionOptions` (`ArrowFlightServer`, see `ArrowFlight::SQLSet::sql_is_synthesized`).
+        /// SQL the client submitted over the same interfaces keeps the setting and is matched as usual.
         ///
         /// Distributed DDL (`ON CLUSTER` / `Replicated` database) workers replay the initiator's
         /// query with `QueryFlags{ .internal = false }` (`DDLWorker::tryExecuteQuery`), so the
@@ -3297,7 +3296,8 @@ static BlockIO executeQueryImpl(
             /// The query is only described (its result header is read, and the pipeline is never run), so the rewrite
             /// must not produce a statement that does its work while it is being built, which a cancelled pipeline
             /// cannot undo. `EXPLAIN ANALYZE` is such a statement, and it checks this flag before it runs its inner query.
-            /// The AST is not inspected here, because it does not show every `EXPLAIN ANALYZE` that will be run:
+            /// `EXPLAIN PIPELINE` of an `INSERT` is another one, and it checks this flag before it builds the sinks.
+            /// The AST is not inspected here, because it does not show every such `EXPLAIN` that will be run:
             /// the `filter` setting is parsed into the query later, and a view is expanded during the analysis.
             if (flags.rewritten_query_is_only_described)
                 context->setRewrittenQueryOnlyDescribed(true);

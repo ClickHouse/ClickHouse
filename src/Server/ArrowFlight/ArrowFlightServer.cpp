@@ -1789,14 +1789,20 @@ Status ArrowFlightServer::doAction(const AuthMiddleware & auth, const protocol::
         query_context->setCurrentQueryId("");
         QueryScope query_scope = QueryScope::create(query_context);
 
-        /// This context is used only to validate syntax and infer the result schema of the NULL-substituted
+        /// This context is used only to validate syntax and infer the result schema of the `NULL`-substituted
         /// query below; preparing a statement must have no side effects. The statement is executed later
         /// with the query rewrite rules of the session, so the rules are applied here as well: the schema
-        /// reported to the client must be the schema of the query that will run. The query is only described
-        /// (as in `GetSchema`, see `QueryFlags::rewritten_query_is_only_described`): a rule that rewrites the
-        /// `SELECT` into a statement without a result (`CREATE` / `DROP` / `INSERT SELECT`), or into one that
-        /// does its work while it is built (`EXPLAIN ANALYZE`), is refused before the interpreter runs, and
-        /// the prepared statement is created without `dataset_schema`.
+        /// reported to the client should be the schema of the query that will run. The query is only described,
+        /// with the flags that `GetSchema` passes: a rule that rewrites the `SELECT` into a statement without
+        /// a result (`CREATE` / `DROP` / `INSERT SELECT`) is refused before the interpreter runs, and a statement
+        /// that would act while its pipeline is built refuses to do so (see
+        /// `QueryFlags::rewritten_query_is_only_described`). The prepared statement is then created without
+        /// `dataset_schema`.
+        ///
+        /// The rules match the literals of a query, and a statement with parameters is described with `NULL` in
+        /// place of each parameter. So a rule that matches by the value bound to a parameter is applied when the
+        /// statement is executed, but not here. The reported schema is a best guess for such a statement anyway:
+        /// the `NULL`s also give the types of the result columns that depend on a parameter.
 
         /// Parse the substituted query to validate syntax and determine query type.
         /// We only call executeQuery for SELECT-like queries (to infer the result schema).
@@ -1812,14 +1818,7 @@ Status ArrowFlightServer::doAction(const AuthMiddleware & auth, const protocol::
 
         LOG_DEBUG(log, "CreatePreparedStatement request: query={}", ast->formatForLogging());
 
-        /// The rules match the literals of a query, and a statement with parameters is executed with the bound
-        /// values in place of the `NULL`s that stand for them here. With rules active in the session, the query
-        /// described here and the query executed later can therefore be rewritten differently and have
-        /// different result schemas, so no schema is reported: the client discovers it at execution time.
-        const bool rules_can_match_parameters
-            = info.numParams() > 0 && !query_context->getSettingsRef()[Setting::query_rules].value.empty();
-
-        if (dynamic_cast<const ASTSelectWithUnionQuery *>(ast.get()) && !rules_can_match_parameters)
+        if (dynamic_cast<const ASTSelectWithUnionQuery *>(ast.get()))
         {
             /// Try to infer the result schema by executing the NULL-substituted query.
             /// This may fail for queries where NULL is not a valid substitute (e.g. table
@@ -1828,14 +1827,16 @@ Status ArrowFlightServer::doAction(const AuthMiddleware & auth, const protocol::
             /// the schema at execution time.
             try
             {
-                auto [_, block_io] = executeQuery(
+                auto [described_ast, block_io] = executeQuery(
                     substituted_query, query_context,
                     QueryFlags{.rewritten_query_must_return_rows = true, .rewritten_query_is_only_described = true},
                     QueryProcessingStage::Complete);
 
                 try
                 {
-                    if (block_io.pipeline.pulling())
+                    /// `described_ast` is the query after the rewrite rules. A rule can add a `FORMAT` clause that
+                    /// the execution of the statement refuses, so no schema is reported for such a query.
+                    if (checkNoCustomFormat(described_ast).ok() && block_io.pipeline.pulling())
                     {
                         PullingPipelineExecutor executor{block_io.pipeline};
                         auto schema_res = ArrowFlight::flightSchema(executor.getHeader(), query_context);
