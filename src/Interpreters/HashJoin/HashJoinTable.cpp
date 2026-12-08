@@ -606,7 +606,7 @@ void HashJoinTable::appendKeyHashesTyped(
                 {
                     const char * value = bytes + column.offset;
                     /// Inline the common widths of `RuntimeBloomFilterHash::ofBytes`.
-                    UInt64 hash;
+                    UInt64 hash = 0;
                     if (column.width == sizeof(UInt64))
                         hash = RuntimeBloomFilterHash::ofInteger<UInt64>(value);
                     else if (column.width == sizeof(UInt32))

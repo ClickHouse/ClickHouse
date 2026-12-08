@@ -1419,8 +1419,8 @@ ColumnPtr HashTableBloomFilter::find(const ColumnWithTypeAndName & values, std::
     {
         const auto & strings = assert_cast<const ColumnString &>(*column);
         const char * chars = reinterpret_cast<const char *>(strings.getChars().data());
-        std::array<UInt128, HASH_BATCH_SIZE> keys_of_batch;
-        std::array<UInt64, HASH_BATCH_SIZE> hashes;
+        std::array<UInt128, HASH_BATCH_SIZE> keys_of_batch{};
+        std::array<UInt64, HASH_BATCH_SIZE> hashes{};
         /// `PackedStringJoinKey::buildRange` indexes the skip mask by row. Use batch-relative row numbers for both arrays.
         const std::array<UInt8, HASH_BATCH_SIZE> no_skip{};
         for (size_t begin = 0; begin < rows; begin += HASH_BATCH_SIZE)

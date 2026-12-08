@@ -283,7 +283,9 @@ public:
 
     size_t matched_left_rows = 0;
 
-    /// Counts probe rows whose keys were present, including `ANY` matches already claimed by another row.
+    /// Set for a probe block that a `LazyRuntimeBloomFilter` measures. `found_keys` then counts its rows whose keys are in
+    /// the table, including the rows of an `ANY` join whose key another row claimed.
+    bool count_found_keys = false;
     size_t found_keys = 0;
 
 private:

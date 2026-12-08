@@ -35,9 +35,9 @@ public:
     void mergeFrom(const SplitBlockBloomFilter & source);
 
     /// Requires an even block count. Halving maps each pair of adjacent blocks to one block, preserving every inserted key.
-    SplitBlockBloomFilter halved() const;
+    [[nodiscard]] SplitBlockBloomFilter halved() const;
 
-    size_t countSetBits() const;
+    [[nodiscard]] size_t countSetBits() const;
 
     [[nodiscard]] size_t getFilterSizeBytes() const { return blocks.size() * sizeof(Block); }
     [[nodiscard]] const VectorWithMemoryTracking<Block> & getBlocks() const { return blocks; }

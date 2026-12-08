@@ -2542,6 +2542,11 @@ void HashJoin::createLazyRuntimeBloomFilter()
         std::move(lookup), std::move(targets), *data->tables.front(), deferred_filters.front().descriptor.probe_rows_estimate);
 }
 
+bool HashJoin::countsFoundKeys() const
+{
+    return lazy_runtime_bloom_filter && lazy_runtime_bloom_filter->isDeciding();
+}
+
 void HashJoin::reportProbedBlock(size_t rows, size_t found_keys) const
 {
     lazy_runtime_bloom_filter->onProbedBlock(rows, found_keys);

@@ -25,7 +25,7 @@ class TableJoin;
 struct DeferredRuntimeBloomFilter
 {
     SharedRuntimeFilterDescriptor descriptor;
-    size_t key_position;
+    size_t key_position = 0;
 };
 
 /// Mark eligible filters in the lookup before any build stream reads its first block.
@@ -44,12 +44,12 @@ public:
 
     RuntimeBloomFiltersOfKeyColumns(RuntimeFilterLookupPtr lookup_, VectorWithMemoryTracking<size_t> key_positions_);
 
-    const VectorWithMemoryTracking<size_t> & keyPositions() const { return key_positions; }
+    [[nodiscard]] const VectorWithMemoryTracking<size_t> & keyPositions() const { return key_positions; }
     /// Map a key's position in the `ON` clause to its index in `filters`.
-    size_t columnOf(size_t key_position) const;
+    [[nodiscard]] size_t columnOf(size_t key_position) const;
     VectorWithMemoryTracking<SplitBlockBloomFilter> & getFilters() { return filters; }
     /// A shared filter must satisfy the strictest fill limit among its targets.
-    VectorWithMemoryTracking<Float64> maxRatiosOfSetBits(std::span<const Target> targets) const;
+    [[nodiscard]] VectorWithMemoryTracking<Float64> maxRatiosOfSetBits(std::span<const Target> targets) const;
 
     /// Allocate `bytes` per column. A failed allocation leaves the existing filters intact.
     void allocate(size_t bytes);
@@ -88,6 +88,8 @@ public:
 
     /// `found_keys` counts input rows whose key was present in the table.
     void onProbedBlock(size_t rows, size_t found_keys);
+    /// Whether the probe should count found keys for `onProbedBlock`.
+    [[nodiscard]] bool isDeciding() const { return state.load(std::memory_order_relaxed) == State::Deciding; }
 
 private:
     enum class State : UInt8

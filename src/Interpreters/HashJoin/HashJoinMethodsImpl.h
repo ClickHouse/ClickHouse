@@ -72,6 +72,7 @@ JoinResultPtr HashJoinMethods<KIND, STRICTNESS, MapsTemplate>::joinBlockImpl(
 
     if (!added_columns.max_joined_block_rows)
         added_columns.max_joined_block_rows = std::numeric_limits<size_t>::max();
+    added_columns.count_found_keys = join.countsFoundKeys();
 
     size_t processed_rows = JoinProbe::probeBlock<KIND, STRICTNESS, MapsTemplate>(
         join.keyType(), join.data->tables, *join.used_flags, added_columns, left_block_state, block.getSelector());

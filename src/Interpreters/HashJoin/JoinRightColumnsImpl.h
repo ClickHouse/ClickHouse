@@ -353,11 +353,17 @@ public:
     template <typename WordOfKey>
     ALWAYS_INLINE void addFound(size_t i, size_t key_offset [[maybe_unused]], WordOfKey && word_of_key)
     {
-        ++found_keys;
+        if constexpr (counts_found_keys_in_pass)
+            ++found_keys_in_pass;
         if constexpr (Handling::used_flag_action == UsedFlagAction::SetUsedOnce)
         {
             if (!JoinStuff::JoinUsedFlags::setUsedOnceAt(offset_flags, key_offset))
+            {
+                /// The output shows this row as a miss, but its key is in the table.
+                if constexpr (!counts_found_keys_in_pass)
+                    ++found_keys_in_pass;
                 return addMiss(i);
+            }
         }
         else if constexpr (Handling::used_flag_action == UsedFlagAction::SetUsed)
             JoinStuff::JoinUsedFlags::setUsedAt(offset_flags, key_offset);
@@ -366,7 +372,11 @@ public:
         {
             const RowRef * row = reinterpret_cast<SortedLookupVectorBase *>(word_of_key())->findAsof(*asof_key, first_row + i);
             if (!row)
+            {
+                if constexpr (!counts_found_keys_in_pass)
+                    ++found_keys_in_pass;
                 return addMiss(i);
+            }
             addMatch(i, row->encode());
         }
         else
@@ -402,7 +412,8 @@ public:
     ALWAYS_INLINE size_t finish()
     {
         AddedColumns & added_columns = data.added_columns;
-        added_columns.found_keys += found_keys;
+        if (added_columns.count_found_keys)
+            added_columns.found_keys += countFoundKeys();
         if (needFilter())
             added_columns.matched_rows.resize(matched_count);
 
@@ -433,6 +444,33 @@ public:
 
 private:
     static constexpr bool maps_all = std::is_same_v<typename Handling::Maps, HashJoin::MapsAll>;
+
+    /// A join kind whose filter or replication offsets do not show the rows with a match counts them during the pass. A
+    /// row without a match also moves the offsets of a join that adds missing rows.
+    static constexpr bool counts_found_keys_in_pass
+        = !(Handling::filters_always && (Handling::sets_filter_on_match || Handling::keeps_rows_without_match))
+        && !(Handling::need_replication && !Handling::add_missing);
+
+    /// Counts the rows whose key is in the table from the output of the pass.
+    [[nodiscard]] size_t countFoundKeys() const
+    {
+        size_t found = found_keys_in_pass;
+        if constexpr (!counts_found_keys_in_pass)
+        {
+            if (needFilter())
+                found += Handling::keeps_rows_without_match ? data.batch_rows - matched_count : matched_count;
+            else if constexpr (Handling::need_replication)
+            {
+                IColumn::Offset previous = 0;
+                for (size_t i = 0; i < data.batch_rows; ++i)
+                {
+                    found += offsets[i] != previous;
+                    previous = offsets[i];
+                }
+            }
+        }
+        return found;
+    }
 
     [[nodiscard]] ALWAYS_INLINE bool needFilter() const
     {
@@ -483,7 +521,7 @@ private:
     size_t kept = 0;
     size_t row_count = 0;
     size_t matches = 0;
-    size_t found_keys = 0;
+    size_t found_keys_in_pass = 0;
     IColumn::Offset offset = 0;
 };
 
@@ -655,20 +693,17 @@ NO_INLINE size_t addMatchesWithAdditionalFilter(JoinRightColumnsData & data)
 
     {
         IColumn::Offset current_added_rows = 0;
-        size_t found_keys = 0;
         PreSelectedRows selected_rows_view{selected_rows};
         PODArray<UInt64> & new_known_rows = data.left_block_state.new_known_rows;
         for (size_t i = 0; i < data.batch_rows && data.added_rows + current_added_rows < data.max_joined_rows; ++i)
         {
             KnownRowsHolder<true> all_flag_known_rows;
             KnownRowsHolder<false> single_flag_known_rows;
-            bool found = false;
             for (size_t k = 0; k < num_disjuncts; ++k)
             {
                 const MatchWord word = data.matchWordsOf(k)[i];
                 if (!word)
                     continue;
-                found = true;
                 const RowRefList mapped = RowRefList::fromWord(word);
                 const bool is_last_disjunct = k + 1 == num_disjuncts;
                 if (flag_per_row)
@@ -678,7 +713,6 @@ NO_INLINE size_t addMatchesWithAdditionalFilter(JoinRightColumnsData & data)
                     addFoundRowAll(
                         mapped, selected_rows_view, current_added_rows, single_flag_known_rows, nullptr, is_last_disjunct, new_known_rows);
             }
-            found_keys += found;
             row_replicate_offset.push_back(current_added_rows);
         }
 
@@ -690,6 +724,20 @@ NO_INLINE size_t addMatchesWithAdditionalFilter(JoinRightColumnsData & data)
                 current_added_rows,
                 row_replicate_offset.size());
         data.added_rows += current_added_rows;
+    }
+
+    if (added_columns.count_found_keys)
+    {
+        /// A row found its key when one of its disjuncts has a match word.
+        const MatchWord * words = data.matchWordsOf(0);
+        size_t found_keys = 0;
+        for (size_t i = 0; i < row_replicate_offset.size(); ++i)
+        {
+            bool found = words[i] != 0;
+            for (size_t k = 1; k < num_disjuncts; ++k)
+                found |= data.matchWordsOf(k)[i] != 0;
+            found_keys += found;
+        }
         added_columns.found_keys += found_keys;
     }
 

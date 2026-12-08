@@ -948,6 +948,7 @@ private:
     /// Build only for streams that outgrew their exact sets and still lack a shared fixed-table filter.
     void createLazyRuntimeBloomFilter();
     /// Keep `LazyRuntimeBloomFilter.h` out of the probe templates.
+    [[nodiscard]] bool countsFoundKeys() const;
     void reportProbedBlock(size_t rows, size_t found_keys) const;
 
     void freezeMapsForProbing();

@@ -481,12 +481,12 @@ public:
     void finishInsert(RuntimeFilterEvaluationState &) { }
     void mergeFrom(const HashTableBloomFilter &) { }
     ColumnPtr find(const ColumnWithTypeAndName & values, std::optional<size_t> & rows_passed) const;
-    ColumnPtr getRecordedKeyValues() const { return nullptr; }
-    DataTypePtr getTargetType() const { return filter_column_target_type; }
+    [[nodiscard]] ColumnPtr getRecordedKeyValues() const { return nullptr; }
+    [[nodiscard]] DataTypePtr getTargetType() const { return filter_column_target_type; }
 
     /// Appends the hash that `find` gives each value of `keys` with `KeyHashing::Bytes`.
     static void appendHashesOfKeys(const IColumn & keys, PaddedPODArray<UInt64> & hashes);
-    const std::optional<Range> & getInitialKeyRange() const { return key_range; }
+    [[nodiscard]] const std::optional<Range> & getInitialKeyRange() const { return key_range; }
     [[nodiscard]] RuntimeFilterDescription describe() const;
 
 private:

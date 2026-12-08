@@ -264,7 +264,7 @@ void RuntimeBloomFiltersOfKeyColumns::insert(
             column_starts[partition + 1] += column_starts[partition];
 
         sorted[column].resize(hashes[column].size());
-        std::array<size_t, partitions> positions;
+        std::array<size_t, partitions> positions{};
         std::copy_n(column_starts.begin(), partitions, positions.begin());
         for (UInt64 hash : hashes[column])
             sorted[column][positions[SplitBlockBloomFilter::partitionOfHash(hash)]++] = hash;
