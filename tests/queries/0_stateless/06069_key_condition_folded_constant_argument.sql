@@ -1,3 +1,6 @@
+-- Random settings limits: merge_tree_read_split_ranges_into_intersecting_and_non_intersecting_injection_probability=(0, 0)
+-- The `PartsSplitter` injection filters the rows it reads by the key, which a table attached in another time zone below computes differently than its parts.
+
 -- A filter that spells a key expression with a constant-folded argument uses the key.
 
 DROP TABLE IF EXISTS t_key;
