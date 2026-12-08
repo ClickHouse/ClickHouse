@@ -36,8 +36,8 @@ $CLICKHOUSE_CLIENT -q "
 $CLICKHOUSE_LOCAL -q "SET max_threads = 'auto'; SELECT 'local session', startsWith(value, 'auto(') FROM system.settings WHERE name = 'max_threads'"
 
 # A reset of an automatic value to the automatic default changes nothing, so `readonly` allows it.
-$CLICKHOUSE_CLIENT --max_threads=auto -q "
-    SET readonly = 1;
+# `readonly` is a client option: after a `SET readonly`, the client options sent again with each query would be rejected.
+$CLICKHOUSE_CLIENT --max_threads=auto --readonly=1 -q "
     SET max_threads = DEFAULT;
     SELECT 'readonly reset', startsWith(value, 'auto(') FROM system.settings WHERE name = 'max_threads';
 "
