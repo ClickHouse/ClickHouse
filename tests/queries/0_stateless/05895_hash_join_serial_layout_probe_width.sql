@@ -29,6 +29,8 @@ DROP TABLE IF EXISTS t_probe_width_arrays;
 DROP TABLE IF EXISTS t_probe_width_grown;
 DROP TABLE IF EXISTS t_probe_width_one_block;
 DROP TABLE IF EXISTS t_probe_width_facts;
+DROP TABLE IF EXISTS t_probe_width_facts_small;
+DROP TABLE IF EXISTS t_probe_width_spilled;
 
 -- 1000 rows with an estimate, below the threshold: the layout is serial.
 CREATE TABLE t_probe_width_dim (k UInt64, v String) ENGINE = MergeTree ORDER BY k;
@@ -215,6 +217,30 @@ SELECT count(), sum(cityHash64(r.k, r.v, l.number)) FROM (SELECT number FROM num
 SELECT l.number FROM numbers(1000000) AS l INNER JOIN t_probe_width_dim AS r ON l.number % 1000 = r.k LIMIT 1 SETTINGS max_threads = 1 FORMAT Null;
 SELECT 'probe cut short by LIMIT, next run', countIf(explain LIKE '%"JoiningTransform%'), countIf(explain LIKE '%"FillingRightJoinSide%')
 FROM (EXPLAIN PIPELINE graph = 1, compact = 0 SELECT l.number FROM numbers(1000000) AS l INNER JOIN t_probe_width_dim AS r ON l.number % 1000 = r.k LIMIT 1);
+
+-- Two remote probes of different tables have records of their own.
+CREATE TABLE t_probe_width_facts_small (k UInt64, s String) ENGINE = MergeTree ORDER BY k
+SETTINGS index_granularity = 8192, index_granularity_bytes = '10Mi', auto_statistics_types = '';
+INSERT INTO t_probe_width_facts_small SELECT number, toString(number) FROM numbers(50);
+SELECT count() FROM (SELECT * FROM remote('127.0.0.{1,2}', currentDatabase(), t_probe_width_facts_small)) AS l JOIN t_probe_width_dim AS r ON l.k = r.k FORMAT Null;
+SELECT count() FROM (SELECT * FROM remote('127.0.0.{1,2}', currentDatabase(), t_probe_width_facts)) AS l JOIN t_probe_width_dim AS r ON l.k = r.k FORMAT Null;
+SELECT 'small remote probe, next run', countIf(explain LIKE '%"JoiningTransform%'), countIf(explain LIKE '%"FillingRightJoinSide%')
+FROM (EXPLAIN PIPELINE graph = 1, compact = 0 SELECT count() FROM (SELECT * FROM remote('127.0.0.{1,2}', currentDatabase(), t_probe_width_facts_small)) AS l JOIN t_probe_width_dim AS r ON l.k = r.k);
+SELECT 'large remote probe, next run', countIf(explain LIKE '%"JoiningTransform%'), countIf(explain LIKE '%"FillingRightJoinSide%')
+FROM (EXPLAIN PIPELINE graph = 1, compact = 0 SELECT count() FROM (SELECT * FROM remote('127.0.0.{1,2}', currentDatabase(), t_probe_width_facts)) AS l JOIN t_probe_width_dim AS r ON l.k = r.k);
+SELECT count() FROM (SELECT * FROM remote('127.0.0.{1,2}', currentDatabase(), t_probe_width_facts_small)) AS l JOIN t_probe_width_dim AS r ON l.k = r.k FORMAT Null;
+SELECT 'large remote probe, after the small one', countIf(explain LIKE '%"JoiningTransform%'), countIf(explain LIKE '%"FillingRightJoinSide%')
+FROM (EXPLAIN PIPELINE graph = 1, compact = 0 SELECT count() FROM (SELECT * FROM remote('127.0.0.{1,2}', currentDatabase(), t_probe_width_facts)) AS l JOIN t_probe_width_dim AS r ON l.k = r.k);
+
+-- A run that spilled to the grace hash join records its probe too.
+CREATE TABLE t_probe_width_spilled (k UInt64, v String) ENGINE = MergeTree ORDER BY k;
+INSERT INTO t_probe_width_spilled SELECT number, repeat('a', 1000) FROM numbers(1000);
+SELECT 'spilled probe, first run', countIf(explain LIKE '%"JoiningTransform%'), countIf(explain LIKE '%"FillingRightJoinSide%')
+FROM (EXPLAIN PIPELINE graph = 1, compact = 0 SELECT count(), length(max(r.v)) FROM (SELECT number FROM numbers(500000) UNION ALL SELECT number FROM numbers(500000)) AS l JOIN t_probe_width_spilled AS r ON l.number = r.k SETTINGS max_bytes_before_external_join = 100000);
+SELECT count(), length(max(r.v)) FROM (SELECT number FROM numbers(500000) UNION ALL SELECT number FROM numbers(500000)) AS l JOIN t_probe_width_spilled AS r ON l.number = r.k SETTINGS max_bytes_before_external_join = 100000;
+SELECT 'spilled probe, next run', countIf(explain LIKE '%"JoiningTransform%'), countIf(explain LIKE '%"FillingRightJoinSide%')
+FROM (EXPLAIN PIPELINE graph = 1, compact = 0 SELECT count(), length(max(r.v)) FROM (SELECT number FROM numbers(500000) UNION ALL SELECT number FROM numbers(500000)) AS l JOIN t_probe_width_spilled AS r ON l.number = r.k SETTINGS max_bytes_before_external_join = 100000);
+SELECT count(), length(max(r.v)) FROM (SELECT number FROM numbers(500000) UNION ALL SELECT number FROM numbers(500000)) AS l JOIN t_probe_width_spilled AS r ON l.number = r.k SETTINGS max_bytes_before_external_join = 100000;
 SET collect_hash_table_stats_during_joins = 0, use_hash_table_stats_for_join_reordering = 0;
 
 -- Results do not change, and RIGHT and FULL joins emit each unmatched right row once.
@@ -233,3 +259,5 @@ DROP TABLE t_probe_width_arrays;
 DROP TABLE t_probe_width_grown;
 DROP TABLE t_probe_width_one_block;
 DROP TABLE t_probe_width_facts;
+DROP TABLE t_probe_width_facts_small;
+DROP TABLE t_probe_width_spilled;

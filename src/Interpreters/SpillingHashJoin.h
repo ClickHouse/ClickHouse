@@ -231,6 +231,12 @@ private:
 
     /// The real join, created when switching out of COLLECTING state.
     JoinPtr chosen_join;
+
+    /// The probe of a join that switched to the external join, recorded as `HashJoin` records its own.
+    const StatsCollectingParams probe_stats_collecting_params;
+    std::atomic<size_t> probe_rows{0};
+    std::atomic<size_t> probe_blocks{0};
+    bool external_probe_finished = false;
 };
 
 }

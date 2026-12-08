@@ -78,7 +78,8 @@ HashTablesStatistics<Entry>::CachePtr HashTablesStatistics<Entry>::getHashTableS
         if (params.max_entries_for_hash_table_stats == 0)
             return nullptr;
 
-        hash_table_stats = std::make_shared<Cache>(CurrentMetrics::end(), CurrentMetrics::end(), params.max_entries_for_hash_table_stats * sizeof(Entry));
+        /// Each entry weighs 1, so the capacity is a number of entries.
+        hash_table_stats = std::make_shared<Cache>(CurrentMetrics::end(), CurrentMetrics::end(), params.max_entries_for_hash_table_stats);
     }
     return hash_table_stats;
 }

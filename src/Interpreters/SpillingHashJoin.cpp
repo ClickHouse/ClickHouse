@@ -71,6 +71,7 @@ SpillingHashJoin::SpillingHashJoin(
     , max_num_buckets(max_num_buckets_)
     , any_take_last_row(any_take_last_row_)
     , max_bytes_before_external_join(table_join->maxBytesBeforeExternalJoin())
+    , probe_stats_collecting_params(stats_collecting_params_.match)
 {
     hash_join = HashJoin::create(table_join, right_sample_block_, build_layout_, any_take_last_row, stats_collecting_params_);
     /// Until the build phase ends this join may have to hand its right blocks to `GraceHashJoin`.
@@ -79,7 +80,22 @@ SpillingHashJoin::SpillingHashJoin(
     supports_parallel_non_joined_blocks_processing = hash_join->supportParallelNonJoinedBlocksProcessing();
 }
 
-SpillingHashJoin::~SpillingHashJoin() = default;
+SpillingHashJoin::~SpillingHashJoin()
+{
+    if (!external_probe_finished || !probe_stats_collecting_params.isCollectionAndUseEnabled())
+        return;
+
+    try
+    {
+        getHashTablesStatistics<HashJoinProbeEntry>().update(
+            {.rows = probe_rows.load(std::memory_order_relaxed), .blocks = probe_blocks.load(std::memory_order_relaxed)},
+            probe_stats_collecting_params);
+    }
+    catch (...)
+    {
+        tryLogCurrentException(__PRETTY_FUNCTION__);
+    }
+}
 
 bool SpillingHashJoin::addBlockToExternalJoin(const Block & block, size_t num_rows, JoinBuildContext context)
 {
@@ -585,6 +601,8 @@ void SpillingHashJoin::keepLeftPipelineInOrder()
 void SpillingHashJoin::onProbePhaseFinish(std::optional<size_t> matched_right_rows)
 {
     chosen_join->onProbePhaseFinish(matched_right_rows);
+    if (chosen_join != hash_join)
+        external_probe_finished = true;
 }
 
 bool SpillingHashJoin::hasPostBuildPhase() const
@@ -623,6 +641,11 @@ JoinResultPtr SpillingHashJoin::joinBlock(Block block)
     if (state.load(std::memory_order_acquire) == State::COLLECTING)
         return hash_join->joinBlock(std::move(block));
 
+    if (chosen_join != hash_join && probe_stats_collecting_params.isCollectionAndUseEnabled() && block.rows() != 0)
+    {
+        probe_rows.fetch_add(block.rows(), std::memory_order_relaxed);
+        probe_blocks.fetch_add(1, std::memory_order_relaxed);
+    }
     return chosen_join->joinBlock(std::move(block));
 }
 

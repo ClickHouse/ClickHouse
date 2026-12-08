@@ -44,6 +44,13 @@ two-stream RIGHT probe, next run	4	1
 1500	13654274868151221056
 1500	13654274868151221056
 probe cut short by LIMIT, next run	4	1
+small remote probe, next run	2	1
+large remote probe, next run	4	1
+large remote probe, after the small one	4	1
+spilled probe, first run	2	1
+2000	1000
+spilled probe, next run	4	1
+2000	1000
 1000	6879937819667658287
 1000	6879937819667658287
 1000	1080294199748678623
