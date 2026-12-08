@@ -259,6 +259,11 @@ struct FormatFilterInfo
     /// Output columns are consumed only by `min` / `max`: the format may return any rows with the same per-column min and max.
     bool min_max_from_statistics = false;
 
+    /// Whether the exact bounds that statistics record for a column of this type are its `min` and `max`: the types of numbers
+    /// in their usual order. Not floats, as statistics skip `nan`, strings, whose bounds may be truncated, or `Bool`, whose
+    /// statistics may hold numbers above 1.
+    static bool canTakeMinMaxFromStatistics(const DataTypePtr & type);
+
     /// The caller calls `IInputFormat::cacheFilterColumnStatistics` after reading a file.
     bool keep_filter_column_statistics = false;
 private:

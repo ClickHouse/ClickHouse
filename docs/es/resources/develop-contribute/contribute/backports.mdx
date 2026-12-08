@@ -10,7 +10,7 @@ Este documento describe la política de backport de ClickHouse y el sistema auto
 
 ## Modelo de versiones {#release-model}
 
-Las versiones de ClickHouse siguen el esquema `YY.M.patch.build-type`, donde `YY` es el año con dos dígitos, `M` es el mes de lanzamiento (sin cero a la izquierda), `patch` es el número de parche dentro de la rama, `build` es un número de compilación que aumenta de forma monotónica y `type` es `stable` o `lts`.
+Las versiones de ClickHouse siguen el esquema `YY.M.patch.build-type`, donde `YY` es el año con dos dígitos, `M` es el mes de la versión (sin cero a la izquierda), `patch` es el número de parche dentro de la rama, `build` es el número de commits desde el incremento de versión anterior (se reinicia con cada versión de parche) y `type` es `stable` o `lts`.
 
 Ejemplo: `25.3.8.23-lts` — LTS de marzo de 2025, parche 8, compilación 23.
 
