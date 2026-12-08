@@ -29,6 +29,7 @@ struct FingerprintProbeHistory
     uint64_t completed_rows = 0;
     uint64_t sample_seed = 0;
     uint64_t monitored_short_rows = 0;
+    bool last_monitor_used_ordinary = false;
 };
 
 }

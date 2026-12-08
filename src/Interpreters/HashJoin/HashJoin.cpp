@@ -2239,9 +2239,8 @@ bool HashJoin::monitorPartitionedFingerprints(const ScatteredBlock & block, std:
         }
         inactive_bucket_rows += values.size();
     });
-    /// Use the ordinary probe when every sampled key visits an inactive bucket. Skipped `NULL` and masked rows need no lookup.
-    /// Keep per-bucket routing for sparse samples from short blocks.
-    return positions.empty() && inactive_bucket_rows == eligible;
+    /// A sample containing only skipped rows needs no tag lookup. Mixed short blocks still use per-bucket routing.
+    return !eligible || (positions.empty() && inactive_bucket_rows == eligible);
 }
 
 bool HashJoin::monitorAutoFingerprints(const ScatteredBlock & block, FingerprintProbeHistory * stream)
@@ -2271,8 +2270,9 @@ bool HashJoin::monitorAutoFingerprints(const ScatteredBlock & block, Fingerprint
             preceding_rows = shared_monitor_rows.fetch_add(block.rows(), std::memory_order_relaxed);
         positions = fingerprintSamplePositions(
             buffer_positions, block.rows(), preceding_rows, fingerprint_sample_stride, stream ? stream->sample_seed : 0);
+        /// Between samples, reuse this stream's last dispatch choice. Both paths check every eligible key.
         if (positions.empty())
-            return false;
+            return stream && stream->last_monitor_used_ordinary;
     }
     if (build_layout.two_level)
         return monitorPartitionedFingerprints(block, positions);
@@ -2286,9 +2286,8 @@ bool HashJoin::monitorAutoFingerprints(const ScatteredBlock & block, Fingerprint
     std::array<UInt64, rows> buffer; // NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init) - `sampleFingerprintKeys` fills the eligible prefix before lookup
     const auto sample = sampleFingerprintKeys(block, *keys, table, buffer, positions);
     /// A block of `NULL` or masked keys has no tag comparisons to make. Keep the index for the next block.
-    /// A sparse sample from a short block has too little evidence to switch lookup for the whole block.
     if (!sample.eligible)
-        return positions.empty();
+        return true;
     const bool frequent_hits = table.shouldDisableFingerprintBucket(0, sample.eligible, sample.hits, /*repeats=*/0);
     const bool repeated_keys = block.rows() >= AutoFingerprintPolicy::min_monitor_rows_for_reuse && sample.eligible >= rows / 2
         && AutoFingerprintPolicy::hasFrequentKeyReuse(sample.distinct, sample.eligible);
@@ -2402,6 +2401,8 @@ JoinResultPtr HashJoin::runJoinDispatch(
                 observation = observeFingerprintProbe(block, *stream);
             }
             left_block_state.use_ordinary_fingerprint_lookup = !initialized_here && !admitted && monitorAutoFingerprints(block, stream);
+            if (stream)
+                stream->last_monitor_used_ordinary = left_block_state.use_ordinary_fingerprint_lookup;
         }
     }
 
