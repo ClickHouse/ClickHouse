@@ -1562,6 +1562,7 @@ DistributedQueryPlan makeDistributedPlan(QueryPlan::Nodes /*nodes*/, QueryPlan::
     size_t exchange_id = 0;
 
     DistributedQueryPlan distributed_plan;
+    distributed_plan.formats_version = resolveDistributedPlanFormatsVersion(optimization_settings.distributed_plan_formats_version);
     const UInt64 read_bucket_marks_version = getDistributedPlanFormats(distributed_plan.formats_version).read_bucket_marks_version;
     DistributedQueryTask main_task;
 

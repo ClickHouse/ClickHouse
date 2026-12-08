@@ -1,0 +1,41 @@
+-- Tags: no-fasttest
+-- no-fasttest: needs the stateless worker endpoint of the test configuration.
+
+-- Every task of a distributed plan carries the formats version of its data: the newest one by default, or the one of
+-- `distributed_plan_formats_version`. An unknown version fails the query.
+
+CREATE TABLE t (k UInt64) ENGINE = MergeTree ORDER BY k;
+INSERT INTO t SELECT number FROM numbers(100000);
+
+SET make_distributed_plan = 1, enable_parallel_replicas = 0, automatic_parallel_replicas_mode = 0, enable_cascades_optimizer = 0,
+    distributed_plan_fallback_to_local_execution = 0, distributed_plan_default_reader_bucket_count = 2, max_rows_to_group_by = 0;
+-- A fuzzed rerun would add queries under the same `log_comment`.
+SET ast_fuzzer_runs = 0;
+
+SELECT sum(k) FROM t SETTINGS log_comment = '06057_default';
+SELECT sum(k) FROM t SETTINGS distributed_plan_formats_version = 1, log_comment = '06057_version_1';
+SELECT sum(k) FROM t SETTINGS distributed_plan_formats_version = 1000; -- { serverError BAD_ARGUMENTS }
+
+SYSTEM FLUSH LOGS query_log;
+-- Read `system.query_log` locally: a merge of it can remove a part that the coordinator gave to a worker.
+SET make_distributed_plan = 0;
+
+SELECT '-- default: the tasks ran and carry the newest version, 2.';
+SELECT '-- version_1: the tasks ran and carry version 1.';
+SELECT
+    q.log_comment,
+    count() > 0 AS tasks_ran,
+    arrayStringConcat(groupUniqArray(f.Settings['distributed_plan_formats_version']), ',') AS sent_version
+FROM
+(
+    SELECT log_comment, argMax(query_id, event_time_microseconds) AS initiator_id
+    FROM system.query_log
+    WHERE event_date >= yesterday() AND type = 'QueryFinish' AND current_database = currentDatabase()
+        AND query_id = initial_query_id AND log_comment IN ('06057_default', '06057_version_1')
+    GROUP BY log_comment
+) AS q
+INNER JOIN system.query_log AS f ON f.initial_query_id = q.initiator_id
+WHERE f.event_date >= yesterday() AND f.type = 'QueryFinish' AND f.query_id != f.initial_query_id
+GROUP BY q.log_comment
+ORDER BY q.log_comment
+FORMAT TSVWithNames;

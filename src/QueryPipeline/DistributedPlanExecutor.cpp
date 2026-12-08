@@ -48,6 +48,7 @@
 #include <IO/WriteBufferFromString.h>
 #include <IO/WriteBufferFromFileBase.h>
 #include <IO/ReadBufferFromString.h>
+#include <IO/VarInt.h>
 #include <Poco/URI.h>
 #include <Server/StatelessWorker/StatelessWorkerClient.h>
 #include <Server/DistributedQuery/StreamingExchangeLookup.h>
@@ -817,6 +818,24 @@ static String serializeQueryPlan(const QueryPlan & query_plan, const ContextPtr 
     return out.str();
 }
 
+/// Reads the version that a serialized plan starts with; `QueryPlan::deserialize` checks it.
+static UInt64 readQueryPlanVersion(const String & serialized_query_plan)
+{
+    ReadBufferFromString in(serialized_query_plan);
+    UInt64 version = 0;
+    readVarUInt(version, in);
+    return version;
+}
+
+/// The formats version the initiator sent, or for an initiator that sends none, the one of its plan version.
+static UInt64 getTaskFormatsVersion(const DistributedQueryTaskDescription & task_description)
+{
+    for (const auto & change : task_description.settings_changes)
+        if (change.name == "distributed_plan_formats_version")
+            return change.value.safeGet<UInt64>();
+    return distributedPlanFormatsVersionOfPlanVersion(readQueryPlanVersion(task_description.serialized_query_plan));
+}
+
 static QueryPlan deserializeQueryPlan(const String & serialized_query_plan, ContextPtr context)
 {
     ReadBufferFromString in(serialized_query_plan);
@@ -975,6 +994,7 @@ void doExecuteTask(const DistributedQueryTaskDescription & task_description, Obj
     auto pipeline_settings = BuildQueryPipelineSettings(context);
     pipeline_settings.temporary_file_lookup = temporary_files;
     pipeline_settings.parameter_lookup = std::make_shared<TaskParameters>(task.parameters);
+    pipeline_settings.distributed_plan_formats = getDistributedPlanFormats(getTaskFormatsVersion(task_description));
     pipeline_settings.exchange_lookup = createExchangeLookup(
         distributed_query_id,
         task_description.exchanges,
@@ -1152,7 +1172,7 @@ std::pair<ObjectStoragePtr, String> getObjectStorageForTemporaryFiles(const Stri
 /// The settings a task runs with on a worker. `max_threads` describes the initiator's machine when it is `auto` or
 /// comes from the user's settings profile, so then the worker uses its own; only a value the user set over the
 /// profile caps the worker.
-static SettingsChanges getTaskSettingsChanges(const ContextPtr & context)
+static SettingsChanges getTaskSettingsChanges(const ContextPtr & context, UInt64 formats_version)
 {
     SettingsChanges changes = context->getSettingsRef().changes();
     const auto & max_threads = context->getSettingsRef()[Setting::max_threads];
@@ -1171,6 +1191,10 @@ static SettingsChanges getTaskSettingsChanges(const ContextPtr & context)
     /// A newer worker resets the defaults changed after this release, so it runs the task with this server's defaults.
     if (!std::ranges::any_of(changes, [](const SettingChange & change) { return change.name == "compatibility"; }))
         changes.emplace_back("compatibility", fmt::format("{}.{}", VERSION_MAJOR, VERSION_MINOR));
+
+    /// Every task carries the formats version, so the workers write and read the data in the initiator's formats.
+    std::erase_if(changes, [](const SettingChange & change) { return change.name == "distributed_plan_formats_version"; });
+    changes.emplace_back("distributed_plan_formats_version", formats_version);
     return changes;
 }
 
@@ -2077,7 +2101,7 @@ protected:
         task_description.initial_query_id = logicalQueryId(context->getClientInfo());
         task_description.serialized_query_plan = serializeQueryPlan(stage.query_plan_fragment, context);
         task_description.exchanges = distributed_query_plan.exchange_descriptions; /// TODO: add only exchanges for this stage
-        task_description.settings_changes = getTaskSettingsChanges(context);
+        task_description.settings_changes = getTaskSettingsChanges(context, distributed_query_plan.formats_version);
 
         /// Ask for worker logs only when the initiator has a queue to receive them (e.g. not over
         /// HTTP without a framing format); the worker attaches its log collector accordingly.

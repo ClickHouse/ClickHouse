@@ -12112,6 +12112,15 @@ Possible values:
 - Integer from 1 to 22. Higher levels compress better and slower.
 )", EXPERIMENTAL, \
         {"26.11", 1, 1, "New setting for the level of ZSTD compression of the streaming exchange of a distributed query plan."}) \
+    DECLARE(UInt64, distributed_plan_formats_version, 0, R"(
+The version of the formats of the data that the tasks of a distributed query plan exchange: the `Native` revision of the exchanged blocks, of their temporary files and of runtime filter sets, and the version of the marks of the read buckets. The initiator sends the version with every task, and its workers write and read the data in its formats.
+
+Possible values:
+
+- `0` — the newest version this server knows.
+- A positive integer — that version, for example to go back to the formats of an older release when a newer format has a bug. An unknown version throws an exception.
+)", EXPERIMENTAL, \
+        {"26.12", 0, 0, "New setting for the version of the formats of the data that the tasks of a distributed query plan exchange."}) \
     DECLARE(UInt64, distributed_plan_max_rows_to_broadcast, 20000, R"(
 Maximum rows to use broadcast join instead of shuffle join in distributed query plan.
 A heuristic for the rule-based distributed planner. When the cost-based optimizer is enabled, the broadcast-vs-shuffle choice is made by estimated cost and this setting has no effect.
