@@ -142,7 +142,7 @@ JoinExpressionActions::JoinExpressionActions(const Block & left_header, const Bl
     if (std::ranges::any_of(left_column_names, [&right_column_names](const auto & name) { return right_column_names.contains(name); }))
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Left and right columns have same names: [{}], [{}]", left_header.dumpNames(), right_header.dumpNames());
 
-    std::vector<JoinTableSide> input_sides;
+    VectorWithMemoryTracking<JoinTableSide> input_sides;
     input_sides.reserve(input_nodes.size());
     for (size_t i = 0; i < input_nodes.size(); ++i)
     {
@@ -163,7 +163,7 @@ JoinExpressionActions::JoinExpressionActions(const Block & left_header, const Bl
 }
 
 JoinExpressionActions::JoinExpressionActions(
-    const Block & left_header, const Block & right_header, ActionsDAG && actions_dag_, const std::vector<JoinTableSide> & input_sides)
+    const Block & left_header, const Block & right_header, ActionsDAG && actions_dag_, const VectorWithMemoryTracking<JoinTableSide> & input_sides)
 {
     Data::NodeToSourceMapping expression_sources;
 

@@ -3294,7 +3294,7 @@ QueryPlanStepPtr JoinStepLogical::deserialize(Deserialization & ctx)
     JoinExpressionActions expression_actions;
     if (ctx.step_version >= 2)
     {
-        std::vector<JoinTableSide> input_sides(actions_dag.getInputs().size());
+        VectorWithMemoryTracking<JoinTableSide> input_sides(actions_dag.getInputs().size());
         for (auto & side : input_sides)
         {
             UInt8 value = 0;
