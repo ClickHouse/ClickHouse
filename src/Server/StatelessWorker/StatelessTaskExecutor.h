@@ -196,8 +196,13 @@ private:
     /// Drops the ended tasks of the query; returns how many are still running.
     size_t dropEndedTasksLocked(const QueryEntry & query) TSA_REQUIRES(tasks_mutex);
 
-    /// Cancels the queries whose lease expired, and drops the expired and the released ones whose tasks have all ended.
-    void expireQueries();
+    /// Cancels the queries whose lease expired, and drops the expired and the released ones whose tasks have all ended. Returns when
+    /// to look again, at least 500 ms later: at the earliest lease deadline, sooner while a dropped query waits for its tasks;
+    /// nothing when no query can expire.
+    std::optional<std::chrono::steady_clock::time_point> expireQueries();
+
+    /// Moves the next run of `expireQueries` to `at` if that is earlier, and wakes the expiry thread.
+    void scheduleExpiryCheck(std::chrono::steady_clock::time_point at);
 
     const UInt64 query_lease_ms;
 
@@ -210,7 +215,9 @@ private:
     std::condition_variable expiry_wakeup;
     /// Guarded by `expiry_mutex`.
     bool expiry_stopped = false;
-    /// Runs `expireQueries` every half second; joined by `shutdown`.
+    /// When `expireQueries` runs next; nothing while no query can expire. Guarded by `expiry_mutex`.
+    std::optional<std::chrono::steady_clock::time_point> next_expiry_check;
+    /// Runs `expireQueries` when `next_expiry_check` is due; joined by `shutdown`.
     std::optional<ThreadFromGlobalPool> expiry_thread;
 };
 
