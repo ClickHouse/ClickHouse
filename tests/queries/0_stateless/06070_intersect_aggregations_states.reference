@@ -1,0 +1,31 @@
+-- groupBitmap: the small set and the roaring bitmap
+7	7	1	1
+7	7	1	1
+7	7	1	1
+AggregateFunction(groupBitmap, UInt64)	1	1	[0,1,2,3,4,5]	[6,7]	[]
+-- groupUniqArray: the stack and the heap of the hash set, the 8-bit bitmap, the generic set
+[0,2,4]	1	1667	1
+128	1
+128	1
+2000	1
+-- uniqTheta: an exact sketch and an estimating one
+1	1	1
+-- uniq: an unthinned sample and a thinned one
+1	1
+-- uniq states in the legacy format, without the 64-bit sample
+1	1	1	1	AggregateFunction(uniq, UInt64)
+-- the first argument is not modified
+100000	300000	300000
+-- a constant first argument
+0	9
+1	8
+2	8
+-- Nullable, LowCardinality and several arguments
+AggregateFunction(uniqExact, UInt64)	AggregateFunction(uniqExact, Nullable(UInt64))	AggregateFunction(uniqExact, String)
+5
+4
+13	1	20
+13	1	20
+13	1	20
+13
+-- more errors
