@@ -416,7 +416,8 @@ void registerStorageElasticsearch(StorageFactory & factory)
             auto settings = std::make_unique<ElasticsearchSettings>();
             settings->loadFromQuery(*args.storage_def);
             settings->sanityCheck();
-            auto configuration = ElasticsearchConfiguration::fromArguments(args.engine_args, args.getLocalContext(), &args.table_id);
+            auto configuration = ElasticsearchConfiguration::fromArguments(
+                args.engine_args, args.getLocalContext(), &args.table_id, /*store_values=*/ isNewTableDefinition(args));
             return std::make_shared<StorageElasticsearch>(
                 args.table_id, std::move(configuration), args.columns, args.constraints, args.comment, std::move(settings));
         },

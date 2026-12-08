@@ -5,6 +5,7 @@
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
+#include <Parsers/ASTLiteral.h>
 #include <Storages/NamedCollectionsHelpers.h>
 #include <Storages/checkAndGetLiteralArgument.h>
 #include <Poco/URI.h>
@@ -151,7 +152,7 @@ BigQueryConfiguration fromNamedCollection(const NamedCollection & collection)
 
 }
 
-BigQueryConfiguration BigQueryConfiguration::fromArguments(ASTs & args, ContextPtr context, const StorageID * table_id)
+BigQueryConfiguration BigQueryConfiguration::fromArguments(ASTs & args, ContextPtr context, const StorageID * table_id, bool store_values)
 {
     BigQueryConfiguration configuration;
 
@@ -203,6 +204,12 @@ BigQueryConfiguration BigQueryConfiguration::fromArguments(ASTs & args, ContextP
                     throw Exception(ErrorCodes::BAD_ARGUMENTS, "BigQuery argument '{}' must be a string literal", key);
                 if (!provided.emplace(it->first).second)
                     throw Exception(ErrorCodes::BAD_ARGUMENTS, "BigQuery argument '{}' is specified more than once", key);
+                if (store_values)
+                {
+                    auto & value_ast = arg->as<ASTFunction &>().arguments->children[1];
+                    if (!value_ast->as<ASTLiteral>() && !value_ast->as<ASTIdentifier>())
+                        value_ast = make_intrusive<ASTLiteral>(value);
+                }
                 setField(configuration, it->second, value.safeGet<String>());
             }
             else

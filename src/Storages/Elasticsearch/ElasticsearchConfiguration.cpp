@@ -159,7 +159,8 @@ void validate(ElasticsearchConfiguration & configuration, const ContextPtr & con
 
 }
 
-ElasticsearchConfiguration ElasticsearchConfiguration::fromArguments(ASTs & args, ContextPtr context, const StorageID * table_id)
+ElasticsearchConfiguration
+ElasticsearchConfiguration::fromArguments(ASTs & args, ContextPtr context, const StorageID * table_id, bool store_values)
 {
     ElasticsearchConfiguration configuration;
 
@@ -227,6 +228,12 @@ ElasticsearchConfiguration ElasticsearchConfiguration::fromArguments(ASTs & args
                     throw Exception(ErrorCodes::BAD_ARGUMENTS, "Elasticsearch argument '{}' must be a string literal", key);
                 if (!provided.emplace(it->first).second)
                     throw Exception(ErrorCodes::BAD_ARGUMENTS, "Elasticsearch argument '{}' is specified more than once", key);
+                if (store_values)
+                {
+                    auto & value_ast = arg->as<ASTFunction &>().arguments->children[1];
+                    if (!value_ast->as<ASTLiteral>() && !value_ast->as<ASTIdentifier>())
+                        value_ast = make_intrusive<ASTLiteral>(value);
+                }
                 setField(configuration, it->second, value.safeGet<String>());
             }
             else

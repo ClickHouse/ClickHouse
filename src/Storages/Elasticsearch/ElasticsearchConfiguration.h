@@ -35,7 +35,8 @@ struct ElasticsearchConfiguration
 
     [[nodiscard]] HTTPHeaderEntries authorizationHeaders() const;
 
-    static ElasticsearchConfiguration fromArguments(ASTs & args, ContextPtr context, const StorageID * table_id = nullptr);
+    static ElasticsearchConfiguration
+    fromArguments(ASTs & args, ContextPtr context, const StorageID * table_id = nullptr, bool store_values = false);
 };
 
 SecretArgumentsSpec elasticsearchSecretArguments();

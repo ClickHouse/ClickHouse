@@ -752,9 +752,10 @@ SinkToStoragePtr StorageBigQuery::write(
         boundedInsertIdPrefix(context->getCurrentQueryId()));
 }
 
-BigQueryConfiguration StorageBigQuery::getConfiguration(ASTs & engine_args, ContextPtr context, const StorageID * table_id)
+BigQueryConfiguration
+StorageBigQuery::getConfiguration(ASTs & engine_args, ContextPtr context, const StorageID * table_id, bool store_values)
 {
-    return BigQueryConfiguration::fromArguments(engine_args, context, table_id);
+    return BigQueryConfiguration::fromArguments(engine_args, context, table_id, store_values);
 }
 
 namespace
@@ -860,7 +861,8 @@ void registerStorageBigQuery(StorageFactory & factory)
         "BigQuery",
         [](const StorageFactory::Arguments & args)
         {
-            auto configuration = StorageBigQuery::getConfiguration(args.engine_args, args.getLocalContext(), &args.table_id);
+            auto configuration = StorageBigQuery::getConfiguration(
+                args.engine_args, args.getLocalContext(), &args.table_id, /*store_values=*/ isNewTableDefinition(args));
             /// Skipped for a stored definition so that a forbidden header does not block server startup;
             /// requests still check it.
             if (!isReplayedTableDefinition(args.mode, args.query, args.getLocalContext()))

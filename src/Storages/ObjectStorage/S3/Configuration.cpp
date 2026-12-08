@@ -558,7 +558,7 @@ void S3StorageParsedArguments::fromAST(ASTs & args, ContextPtr context, bool wit
 {
     auto extra_credentials = extractExtraCredentials(args);
 
-    size_t count = StorageURL::evalArgsAndCollectHeaders(args, headers_from_ast, context);
+    size_t count = StorageURL::evalArgsAndCollectHeaders(args, headers_from_ast, context, /*evaluate_arguments=*/ true, store_values);
 
     ASTs key_value_asts;
     if (auto first_key_value_arg_it = getFirstKeyValueArgument(args);
@@ -1316,6 +1316,7 @@ void StorageS3Configuration::fromAST(ASTs & args, ContextPtr context, bool with_
 {
     S3StorageParsedArguments parsed_arguments;
     parsed_arguments.recognize_gcs_virtual_hosted_urls = recognize_gcs_virtual_hosted_urls;
+    parsed_arguments.store_values = is_new_table_definition;
     parsed_arguments.fromAST(args, context, with_structure);
     initializeFromParsedArguments(std::move(parsed_arguments));
     setPaths({url.key});

@@ -71,7 +71,8 @@ public:
         ContextPtr context,
         bool async_insert) override;
 
-    static BigQueryConfiguration getConfiguration(ASTs & engine_args, ContextPtr context, const StorageID * table_id = nullptr);
+    static BigQueryConfiguration
+    getConfiguration(ASTs & engine_args, ContextPtr context, const StorageID * table_id = nullptr, bool store_values = false);
 
     /// Fetches the table schema from BigQuery (`tables.get`). An optional token provider lets the
     /// caller reuse a cached access token across requests.

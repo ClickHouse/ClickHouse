@@ -476,12 +476,22 @@ public:
     };
 
     static Configuration getConfiguration(
-        ASTs & args, const ContextPtr & context, const StorageID * table_id = nullptr, bool is_replayed_definition = false);
+        ASTs & args,
+        const ContextPtr & context,
+        const StorageID * table_id = nullptr,
+        bool is_replayed_definition = false,
+        bool store_values = false);
 
     /// Does evaluateConstantExpressionOrIdentifierAsLiteral() on all arguments.
     /// If `headers(...)` argument is present, parses it and moves it before the key-value arguments (to the array end if there are none).
     /// Returns number of arguments excluding `headers(...)`.
-    static size_t evalArgsAndCollectHeaders(ASTs & url_function_args, HTTPHeaderEntries & header_entries, const ContextPtr & context, bool evaluate_arguments = true);
+    /// If `store_values`, an expression in a `headers(...)` value is replaced by the literal it evaluated to.
+    static size_t evalArgsAndCollectHeaders(
+        ASTs & url_function_args,
+        HTTPHeaderEntries & header_entries,
+        const ContextPtr & context,
+        bool evaluate_arguments = true,
+        bool store_values = false);
 
     static void processNamedCollectionResult(Configuration & configuration, const NamedCollection & collection);
 
