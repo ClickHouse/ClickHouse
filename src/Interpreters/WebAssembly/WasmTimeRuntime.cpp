@@ -545,7 +545,10 @@ public:
             /// before the ABI is known - a function passing its arguments as WebAssembly values
             /// never touches the memory and stays callable. The sub-page cap is therefore rejected
             /// by the surfaces that need guest memory, not here.
-            store.limiter(cfg.memory_limit, -1, -1, -1, -1);
+            /// A table element is at most a pointer (a `funcref`; GC references take 4 bytes), so each table,
+            /// like each linear memory, holds at most `memory_limit` bytes.
+            const auto max_table_elements = static_cast<int64_t>(cfg.memory_limit / sizeof(void *));
+            store.limiter(cfg.memory_limit, max_table_elements, -1, -1, -1);
         }
 
         setStoreFuel(store.context(), cfg, "wasm module instantiation");
