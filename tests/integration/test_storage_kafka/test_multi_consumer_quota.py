@@ -884,9 +884,9 @@ def test_replica_stuck_below_quota_does_not_block_temporary_partitions(kafka_clu
     When a replica stays below its permanent quota after the yield rounds, the other replicas must keep consuming the
     free topic partitions with their temporary lock.
 
-    A fake replica `ghost` is active and holds a single lock, so it stays below its quota forever. 64 partitions,
-    r1 with 1 consumer: node_quota = 32, r1 holds 32 permanent locks and 31 topic partitions are free. After the yield
-    rounds r1 must cover all of them, not only one temporary lock per replica. With the default
+    A fake replica `ghost` is active and holds 28 locks, so it stays below its quota forever. 64 partitions, r1 with
+    1 consumer: node_quota = 32, r1 holds 32 permanent locks and 4 topic partitions are free. After the yield rounds
+    r1 must cover all of them, not only one temporary lock per replica. With the default
     `stream_kafka_locks_refresh_polls` (15) an assignment is polled 16 times: if r1 dropped its temporary locks in every
     other round, its assignment would alternate between 32 and more topic partitions, and the polling cursor, which
     survives the refresh, would never reach the temporary partitions.
@@ -896,7 +896,13 @@ def test_replica_stuck_below_quota_does_not_block_temporary_partitions(kafka_clu
     keeper_path = f"/clickhouse/test/{topic_name}"
     num_partitions = 64
     table = "kafka_stuck_r1"
-    expected_rows = num_partitions - 1  # the topic partition locked by `ghost` is never consumed
+    # `ghost` stays below node_quota = 32. Few free topic partitions keep the test short: after the yield rounds the
+    # temporary lock quota grows by one per round, so r1 holds all free topic partitions only after 8 + free rounds,
+    # plus a few rounds for the polling cursor to reach them, and a round takes up to ~10s in sanitizer builds. With
+    # 4 free ones it is ~150s, with 31 it was ~400s. r1 must keep more than 16 permanent locks, otherwise a single
+    # round of 16 polls would reach every topic partition and the polling cursor would not matter.
+    ghost_partitions = range(28)
+    expected_rows = num_partitions - len(ghost_partitions)  # the topic partitions locked by `ghost` are never consumed
     timeout = 400
 
     k.kafka_create_topic(admin, topic_name, num_partitions=num_partitions)
@@ -912,10 +918,13 @@ def test_replica_stuck_below_quota_does_not_block_temporary_partitions(kafka_clu
         wait_for_replicas_registered(kafka_cluster, keeper_path, 1)
 
         zk = kafka_cluster.get_kazoo_client("zoo1")
+        ghost_locks = []
         try:
             zk.ensure_path(f"{keeper_path}/replicas/ghost/is_active")
             zk.ensure_path(f"{keeper_path}/topic_partition_locks")
-            zk.create(f"{keeper_path}/topic_partition_locks/{topic_name}_0.lock", b"ghost")
+            for partition in ghost_partitions:
+                zk.create(f"{keeper_path}/topic_partition_locks/{topic_name}_{partition}.lock", b"ghost")
+                ghost_locks.append(partition)
 
             instance.query(attach_materialized_view(table))
             produce_one_message_per_partition(kafka_cluster, topic_name, num_partitions, key_offset=0)
@@ -933,7 +942,8 @@ def test_replica_stuck_below_quota_does_not_block_temporary_partitions(kafka_clu
             )
         finally:
             zk.delete(f"{keeper_path}/replicas/ghost", recursive=True)
-            zk.delete(f"{keeper_path}/topic_partition_locks/{topic_name}_0.lock")
+            for partition in ghost_locks:
+                zk.delete(f"{keeper_path}/topic_partition_locks/{topic_name}_{partition}.lock")
             zk.stop()
             zk.close()
 
