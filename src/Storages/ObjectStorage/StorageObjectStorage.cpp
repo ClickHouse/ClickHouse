@@ -1150,16 +1150,26 @@ SinkToStoragePtr StorageObjectStorage::createSink(
         /* fail_if_exists */ settings.create_new_file_on_insert && !settings.truncate_on_insert);
 }
 
+void StorageObjectStorage::checkOptimizeModifiers(bool deduplicate, bool cleanup, const String & engine_name)
+{
+    if (deduplicate)
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "DEDUPLICATE cannot be specified when optimizing table of type {}", engine_name);
+
+    if (cleanup)
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "CLEANUP cannot be specified when optimizing table of type {}", engine_name);
+}
+
 bool StorageObjectStorage::optimize(
     const ASTPtr & /*query*/,
     [[maybe_unused]] const StorageMetadataPtr & metadata_snapshot,
     const ASTPtr & /*partition*/,
     bool /*final*/,
-    bool /*deduplicate*/,
+    bool deduplicate,
     const Names & /* deduplicate_by_columns */,
-    bool /*cleanup*/,
+    bool cleanup,
     [[maybe_unused]] ContextPtr context)
 {
+    checkOptimizeModifiers(deduplicate, cleanup, getName());
     checkSessionMayUseServerIdentity(*object_storage, context);
     return configuration->optimize(object_storage, metadata_snapshot, context, format_settings, catalog);
 }
@@ -1244,6 +1254,8 @@ void StorageObjectStorage::dropTable(
     {
         const auto [namespace_name, table_name] = DataLake::parseTableName(storage_id.getTableName());
         catalog->dropTable(namespace_name, table_name, drop_context->getSettingsRef()[Setting::iceberg_delete_data_on_drop]);
+        /// The data of a catalog table is left to the catalog: other tables of the catalog may share its location.
+        return;
     }
     configuration->drop(drop_context);
 }
