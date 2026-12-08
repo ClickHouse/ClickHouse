@@ -88,7 +88,9 @@ table_state
 
 echo '-- the answer to the request that renames the directory of the part is lost: the rename is finished'
 $CLICKHOUSE_CLIENT -q "SYSTEM ENABLE FAILPOINT ${lose_the_answer_to_the_last_request}"
-$CLICKHOUSE_CLIENT -q "INSERT INTO elected SELECT number, number % 10 FROM numbers(300, 100)"
+# The query succeeds, and the server logs the request that has failed as an error. The client does not ask for the
+# logs of this query, so that the message is not in its output if the part is written in the thread of the query.
+$CLICKHOUSE_CLIENT --send_logs_level=fatal -q "INSERT INTO elected SELECT number, number % 10 FROM numbers(300, 100)"
 # The failpoint fires once, and it is disabled after that: so it has fired.
 $CLICKHOUSE_CLIENT -q "SELECT enabled FROM system.fail_points WHERE name = '${lose_the_answer_to_the_last_request}'"
 part_directories
