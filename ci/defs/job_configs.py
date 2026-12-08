@@ -126,6 +126,12 @@ CI_LOGS_CREDENTIALS_HOOK = (
     "python3 ./ci/jobs/scripts/job_hooks/fetch_ci_logs_credentials.py"
 )
 
+# Post-hook (runs on the host, which has AWS access) that inserts the performance
+# shard's results into CIDB from the manifest the job wrote. The job container has
+# no AWS access to the CIDB write secret, and the dashboard gate no longer waits
+# for the upload, so the insert happens here, after the job. See perf_cidb_upload_hook.py.
+PERF_CIDB_UPLOAD_HOOK = "python3 ./ci/jobs/scripts/job_hooks/perf_cidb_upload_hook.py"
+
 # Host-side targeted test selection: runs the CIDB/GitHub-backed selection on
 # the runner (where the CIDB secret is reachable) and hands the result to the
 # in-docker job, so the job never resolves the secret. A no-op for every job
@@ -2105,6 +2111,7 @@ class JobConfigs:
     # Use the same per-test LLVM build as the stateless and integration collectors.
     performance_coverage_jobs = Job.Config(
         pre_hooks=[CI_LOGS_CREDENTIALS_HOOK],
+        post_hooks=[PERF_CIDB_UPLOAD_HOOK],
         name=JobNames.PERFORMANCE,
         runs_on=RunnerLabels.FUNC_TESTER_AMD,
         command='python3 ./ci/jobs/performance_coverage.py --test-options "{PARAMETER}"',
@@ -2125,6 +2132,7 @@ class JobConfigs:
 
     performance_comparison_with_master_head_job = Job.Config(
         pre_hooks=[CI_LOGS_CREDENTIALS_HOOK],
+        post_hooks=[PERF_CIDB_UPLOAD_HOOK],
         name=JobNames.PERFORMANCE,
         runs_on=["#from param"],
         command='python3 ./ci/jobs/performance_tests.py --test-options "{PARAMETER}"',
@@ -2199,6 +2207,7 @@ class JobConfigs:
     # Iceberg code changes, see `filter_job.py`.
     performance_comparison_iceberg_jobs = Job.Config(
         pre_hooks=[CI_LOGS_CREDENTIALS_HOOK],
+        post_hooks=[PERF_CIDB_UPLOAD_HOOK],
         name=JobNames.PERFORMANCE,
         runs_on=RunnerLabels.FUNC_TESTER_ARM,
         command='python3 ./ci/jobs/performance_tests.py --test-options "{PARAMETER}"',
@@ -2237,6 +2246,7 @@ class JobConfigs:
     )
     performance_comparison_with_release_base_jobs = Job.Config(
         pre_hooks=[CI_LOGS_CREDENTIALS_HOOK],
+        post_hooks=[PERF_CIDB_UPLOAD_HOOK],
         name=JobNames.PERFORMANCE,
         runs_on=["#from param"],
         command='python3 ./ci/jobs/performance_tests.py --test-options "{PARAMETER}"',
@@ -2311,6 +2321,7 @@ class JobConfigs:
     # No `requires`: the wrapper downloads both binaries from S3.
     nightly_extended_performance_jobs = Job.Config(
         pre_hooks=[CI_LOGS_CREDENTIALS_HOOK],
+        post_hooks=[PERF_CIDB_UPLOAD_HOOK],
         name=JobNames.PERFORMANCE,
         runs_on=RunnerLabels.ARM_MEDIUM_STORAGE,
         command='python3 ./ci/jobs/nightly_extended_performance.py --test-options "{PARAMETER}"',
@@ -2327,6 +2338,7 @@ class JobConfigs:
     # The Iceberg configuration of `performance_comparison_iceberg_jobs` in `NightlyExtendedPerformance`, every query of every test.
     nightly_iceberg_performance_jobs = Job.Config(
         pre_hooks=[CI_LOGS_CREDENTIALS_HOOK],
+        post_hooks=[PERF_CIDB_UPLOAD_HOOK],
         name=JobNames.PERFORMANCE,
         runs_on=RunnerLabels.ARM_MEDIUM_STORAGE,
         command='python3 ./ci/jobs/nightly_extended_performance.py --test-options "{PARAMETER}"',
