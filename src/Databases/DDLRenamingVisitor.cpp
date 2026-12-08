@@ -635,20 +635,30 @@ namespace
         return identifier;
     }
 
-    /// The table functions that read a table of a local database, with the number of arguments of their form whose first
-    /// argument is the database (0 if every form). The form with one argument less takes the table, maybe as `db.t`.
-    constexpr std::pair<std::string_view, size_t> local_table_functions[] = {
-        {"loop", 2}, {"merge", 2}, {"mergeTreeAnalyzeIndexes", 0}, {"mergeTreeCodecBlockCounts", 0}, {"mergeTreeIndex", 0},
-        {"mergeTreeProjection", 0}, {"mergeTreeTextIndex", 0}, {"prometheusQuery", 4}, {"prometheusQueryRange", 6},
-        {"timeSeriesData", 2}, {"timeSeriesMetricFamilies", 2}, {"timeSeriesMetrics", 2}, {"timeSeriesSamples", 2},
-        {"timeSeriesSelector", 5}, {"timeSeriesTags", 2}, {"timeSeriesTimeRanges", 2}};
+    /// A table function that reads a table of a local database.
+    struct LocalTableFunction
+    {
+        std::string_view name;
+        /// The number of arguments of the form whose first argument is the database, 0 if every form has it.
+        /// The form with one argument less takes the table, maybe as `db.t`.
+        size_t database_form_size;
+        /// Whether that form also takes the table as a string `'db.t'`.
+        bool qualified_table_string;
+    };
+
+    constexpr LocalTableFunction local_table_functions[] = {
+        {"loop", 2, false}, {"merge", 2, false}, {"mergeTreeAnalyzeIndexes", 0, false}, {"mergeTreeCodecBlockCounts", 0, false},
+        {"mergeTreeIndex", 0, false}, {"mergeTreeProjection", 0, false}, {"mergeTreeTextIndex", 0, false},
+        {"prometheusQuery", 4, true}, {"prometheusQueryRange", 6, true}, {"timeSeriesData", 2, true},
+        {"timeSeriesMetricFamilies", 2, true}, {"timeSeriesMetrics", 2, true}, {"timeSeriesSamples", 2, true},
+        {"timeSeriesSelector", 6, true}, {"timeSeriesTags", 2, true}, {"timeSeriesTimeRanges", 2, true}};
 
     /// Whether the table function `function` reads a table of `database` or is a parameterized view call `database.view(...)`.
     bool tableFunctionNamesDatabase(const ASTFunction & function, const String & database)
     {
         if (function.name.starts_with(database + "."))
             return true;
-        const auto * form = std::ranges::find(local_table_functions, std::string_view(function.name), [](const auto & entry) { return entry.first; });
+        const auto * form = std::ranges::find(local_table_functions, std::string_view(function.name), &LocalTableFunction::name);
         if (form == std::end(local_table_functions) || !function.arguments || function.arguments->children.empty())
             return false;
 
@@ -656,14 +666,19 @@ namespace
         const auto * identifier = dynamic_cast<const ASTIdentifier *>(arguments[0].get());
         if (identifier && identifier->isParam())
             return false;
-        if (form->second == 0 || arguments.size() == form->second)
-        {
-            if (const auto * literal = arguments[0]->as<ASTLiteral>())
-                return literal->value.getType() == Field::Types::String && literal->value.safeGet<String>() == database;
-            return identifier && identifier->name() == database;
-        }
-        return arguments.size() + 1 == form->second && identifier && identifier->name_parts.size() == 2
-            && identifier->name_parts[0] == database;
+        const auto * literal = arguments[0]->as<ASTLiteral>();
+        if (literal && literal->value.getType() != Field::Types::String)
+            literal = nullptr;
+        if (form->database_form_size == 0 || arguments.size() == form->database_form_size)
+            return literal ? literal->value.safeGet<String>() == database : identifier && identifier->name() == database;
+        if (arguments.size() + 1 != form->database_form_size)
+            return false;
+        if (identifier)
+            return identifier->name_parts.size() == 2 && identifier->name_parts[0] == database;
+        if (!literal || !form->qualified_table_string)
+            return false;
+        auto table_name = QualifiedTableName::tryParseFromString(literal->value.safeGet<String>());
+        return table_name && table_name->database == database;
     }
 
     /// `function`, or a function passed to it as in `loop(mergeTreeIndex(...))`, that names `database`.
