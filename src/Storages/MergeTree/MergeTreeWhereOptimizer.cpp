@@ -1230,7 +1230,8 @@ bool MergeTreeWhereOptimizer::isDeterministicExpressionOverSortingKey(const RPNB
                 continue;
             }
 
-            if (sorting_key_names.contains(argument_column_name) && VirtualColumnUtils::isDeterministicInScopeOfQuery(argument.getDAGNode()))
+            if (sorting_key_names.contains(argument_column_name)
+                && VirtualColumnUtils::isDeterministicInScopeOfQuery(argument.getDAGNode()))
                 continue;
 
             if (!isDeterministicExpressionOverSortingKey(argument, context))
