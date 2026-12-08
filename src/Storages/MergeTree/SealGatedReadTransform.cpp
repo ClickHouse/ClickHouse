@@ -127,6 +127,16 @@ void SealGatedReadTransform::setStorageLimits(const std::shared_ptr<const Storag
     storage_limits = storage_limits_;
 }
 
+void SealGatedReadTransform::cancel(CancelReason) noexcept
+{
+    /// Like `ISource::cancel`: this is the read of the probe side, so it stops on `CancelReason::PartialResult` too.
+    bool already_cancelled = is_cancelled.exchange(true, std::memory_order_acq_rel);
+    if (already_cancelled)
+        return;
+
+    onCancel();
+}
+
 void SealGatedReadTransform::onCancel() noexcept
 {
     if (processor)
