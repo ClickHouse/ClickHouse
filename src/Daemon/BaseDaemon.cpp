@@ -1,5 +1,7 @@
 #pragma clang diagnostic ignored "-Wreserved-identifier"
 
+#include <base/time.h>
+#include <base/pathToString.h>
 #include <base/defines.h>
 #include <base/errnoToString.h>
 #include <Common/VectorWithMemoryTracking.h>
@@ -9,8 +11,10 @@
 
 #include <sys/stat.h>
 #include <sys/types.h>
+#if !defined(OS_WINDOWS)
 #include <sys/wait.h>
 #include <sys/resource.h>
+#endif
 
 #if defined(OS_LINUX)
 #include <sys/prctl.h>
@@ -64,7 +68,9 @@
 // NOLINTNEXTLINE(bugprone-reserved-identifier)
 #   define _XOPEN_SOURCE 700  // ucontext is not available without _XOPEN_SOURCE
 #endif
+#if !defined(OS_WINDOWS)
 #include <ucontext.h>
+#endif
 
 namespace fs = std::filesystem;
 
@@ -81,7 +87,7 @@ namespace DB
 using namespace DB;
 
 
-static bool getenvBool(const char * name)
+[[maybe_unused]] static bool getenvBool(const char * name)
 {
     bool res = false;
     const char * env_var = getenv(name); // NOLINT(concurrency-mt-unsafe)
@@ -97,7 +103,7 @@ static std::string createDirectory(const std::string & file)
     if (path.empty())
         return "";
     fs::create_directories(path);
-    return path;
+    return pathToGenericString(path);
 }
 
 
@@ -138,14 +144,14 @@ void BaseDaemon::loadConfiguration()
     }
 
     ConfigProcessor config_processor(config_path, false, true);
-    ConfigProcessor::setConfigPath(fs::path(config_path).parent_path());
+    ConfigProcessor::setConfigPath(pathToGenericString(fs::path(config_path).parent_path()));
     loaded_config = config_processor.loadConfig(/* allow_zk_includes = */ true);
     config().add(loaded_config.configuration.duplicate(), "default", PRIO_DEFAULT, false);
 }
 
 
 BaseDaemon::BaseDaemon()
-    : original_working_directory(fs::current_path())
+    : original_working_directory(pathToGenericString(fs::current_path()))
 {
 }
 
@@ -154,8 +160,10 @@ BaseDaemon::~BaseDaemon()
 {
     try
     {
+#if !defined(OS_WINDOWS)
         stopSignalListener();
         HandledSignals::instance().reset();
+#endif
     }
     catch (...)
     {
@@ -178,7 +186,12 @@ void BaseDaemon::kill()
     pid_file.reset();
     /// Exit with the same code as it is usually set by shell when process is terminated by SIGKILL.
     /// It's better than doing 'raise' or 'kill', because they have no effect for 'init' process (with pid = 0, usually in Docker).
+#if defined(OS_WINDOWS)
+    /// There is no `SIGKILL` on Windows; 9 is the number it has everywhere else.
+    _exit(128 + 9);
+#else
     _exit(128 + SIGKILL);
+#endif
 }
 
 std::string BaseDaemon::getDefaultCorePath() const
@@ -191,8 +204,18 @@ std::string BaseDaemon::getDefaultConfigFileName() const
     return "config.xml";
 }
 
+/// `BaseDaemon` is the harness for `clickhouse-server` and `clickhouse-keeper`, neither of which
+/// is built for Windows: the parts below are POSIX process and signal management with no Windows
+/// counterpart - a `fork`-based watchdog, a signal-handler pipe, a walk of `/proc/self/fd`. The
+/// class itself still has to exist, because `SystemLog` and `AsynchronousMetrics` ask
+/// `BaseDaemon::tryGetInstance` whether they are running inside a daemon (on Windows they never
+/// are). So these report that they were not ported rather than pretending to have run.
 void BaseDaemon::closeFDs()
 {
+#if defined(OS_WINDOWS)
+    throw Exception(ErrorCodes::NOT_IMPLEMENTED, "closeFDs is not implemented on Windows");
+#else
+
 #if !defined(USE_XRAY)
     /// NOTE: may benefit from close_range() (linux 5.9+)
 #if defined(OS_FREEBSD) || defined(OS_DARWIN)
@@ -246,6 +269,7 @@ void BaseDaemon::closeFDs()
         }
     }
 #endif
+#endif
 }
 
 
@@ -259,7 +283,9 @@ void BaseDaemon::initialize(Application & self)
     {
         /// With `--daemon`, the process that was started shows what the daemon writes to stderr until the initialization
         /// is done, but stderr may be already redirected to a log file at this point.
+#if !defined(OS_WINDOWS)
         reportErrorToDaemonLauncher(getCurrentExceptionMessage(false));
+#endif
         throw;
     }
 }
@@ -277,7 +303,7 @@ void BaseDaemon::initializeImpl(Application & self)
     {
         /** When creating pid file and looking for config, will search for paths relative to the working path of the program when started.
           */
-        std::string path = fs::path(config().getString("application.path")).replace_filename("");
+        std::string path = pathToGenericString(fs::path(config().getString("application.path")).replace_filename(""));
         if (0 != chdir(path.c_str()))
             throw Poco::Exception("Cannot change directory to " + path);
     }
@@ -290,6 +316,9 @@ void BaseDaemon::initializeImpl(Application & self)
 #endif
 
     /// This must be done before creation of any files (including logs).
+#if !defined(OS_WINDOWS)
+    /// Windows has no umask: permissions on a created file come from the parent directory's ACL,
+    /// and there is no process-wide mask to subtract from them.
     mode_t umask_num = 0027;
     if (config().has("umask"))
     {
@@ -299,6 +328,7 @@ void BaseDaemon::initializeImpl(Application & self)
         stream >> std::oct >> umask_num;
     }
     umask(umask_num);
+#endif
 
     /// It decrypts the encrypted elements of the configuration, so that the values read from `config` below are
     /// plain. It also writes the preprocessed configuration into the `path` of the configuration file, which may be
@@ -364,7 +394,7 @@ void BaseDaemon::initializeImpl(Application & self)
 
     std::string log_path = config().getString("logger.log", "");
     if (!log_path.empty())
-        log_path = fs::path(log_path).replace_filename("");
+        log_path = pathToGenericString(fs::path(log_path).replace_filename(""));
 
     /** Redirect stdout, stderr to separate files in the log directory (or in the specified file).
       * Some libraries write to stderr in case of errors in debug mode,
@@ -407,7 +437,9 @@ void BaseDaemon::initializeImpl(Application & self)
         }
 
         /// With `--daemon`, to show an error in the rest of the initialization to the user.
+#if !defined(OS_WINDOWS)
         preserveStderrForDaemonLauncher();
+#endif
 
         /// musl defines `stderr` and `stdout` as recursive macros `(stderr)` / `(stdout)`,
         /// which trigger `-Wdisabled-macro-expansion` when used as function arguments.
@@ -494,7 +526,9 @@ void BaseDaemon::initializeImpl(Application & self)
     /// With `--daemon`, the process that was started waits until here, and shows what the daemon writes to stdout and
     /// stderr until then, so that an error in the configuration, or a log or pid file that cannot be opened, is seen.
     /// After that, the errors go to the logs.
+#if !defined(OS_WINDOWS)
     detachFromDaemonLauncher(true);
+#endif
 }
 
 
@@ -502,6 +536,10 @@ extern const char * GIT_HASH;
 
 void BaseDaemon::initializeTerminationAndSignalProcessing()
 {
+#if defined(OS_WINDOWS)
+    throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Signal handling is not implemented on Windows");
+#else
+
     CrashWriter::initialize(config());
     if (config().getBool("send_crash_reports.enabled", false)
         && config().getBool("send_crash_reports.send_logical_errors", false)
@@ -552,6 +590,7 @@ void BaseDaemon::initializeTerminationAndSignalProcessing()
 
     if (!executable_path.empty())
         stored_binary_hash = Elf(executable_path).getStoredBinaryHash();
+#endif
 #endif
 }
 
@@ -659,6 +698,10 @@ void BaseDaemon::shouldSetupWatchdog(char * argv0_)
 
 void BaseDaemon::setupWatchdog()
 {
+#if defined(OS_WINDOWS)
+    throw Exception(ErrorCodes::NOT_IMPLEMENTED, "The watchdog is not implemented on Windows");
+#else
+
     /// Initialize in advance to avoid double initialization in forked processes.
     DateLUT::serverTimezoneInstance();
 
@@ -874,6 +917,7 @@ void BaseDaemon::setupWatchdog()
         else
             _exit(exit_code);
     }
+#endif
 }
 
 
