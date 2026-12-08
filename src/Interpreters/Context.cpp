@@ -4590,19 +4590,11 @@ void Context::setCurrentDatabase(const String & name)
     setCurrentDatabaseWithLock(name, lock);
 }
 
-void Context::setCurrentDatabaseUnchecked(const String & name)
+void Context::setCurrentDatabaseUnchecked(const String & name, bool allow_empty)
 {
-    if (name.empty())
+    if (name.empty() && !allow_empty)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Database name cannot be empty");
 
-    std::lock_guard lock(mutex);
-    current_database = name;
-    mirrorCurrentDatabaseIntoSetting(name);
-    need_recalculate_access = true;
-}
-
-void Context::restoreCurrentDatabase(const String & name)
-{
     std::lock_guard lock(mutex);
     current_database = name;
     mirrorCurrentDatabaseIntoSetting(name);

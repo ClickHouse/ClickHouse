@@ -312,7 +312,7 @@ void restoreWriteIdentity(const ContextMutablePtr & insert_context, const Buffer
     /// context, so the names it does not qualify (the table of a `Distributed` named without a database, a dictionary in
     /// a default expression) resolve the same whoever buffered the rows.
     if (database != insert_context->getCurrentDatabase())
-        insert_context->restoreCurrentDatabase(database);
+        insert_context->setCurrentDatabaseUnchecked(database, /*allow_empty=*/ true);
 
     /// setUser restores only the access-control identity, not the ClientInfo user names that
     /// currentUser()/initialUser() and any triggered materialized views observe; restore them too.
