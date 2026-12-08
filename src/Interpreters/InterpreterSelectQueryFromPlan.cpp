@@ -4,6 +4,7 @@
 #include <Interpreters/Context.h>
 #include <Processors/QueryPlan/BuildQueryPipelineSettings.h>
 #include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
+#include <Processors/QueryPlan/Profiling/Capture/QueryPlanLogCapture.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
 
 namespace DB
@@ -11,6 +12,7 @@ namespace DB
 
 namespace Setting
 {
+    extern const SettingsUInt64 query_plan_max_step_description_length;
     extern const SettingsBool use_concurrency_control;
 }
 
@@ -31,7 +33,12 @@ BlockIO InterpreterSelectQueryFromPlan::execute()
 
     query_plan.setConcurrencyControl(context->getSettingsRef()[Setting::use_concurrency_control]);
 
-    auto pipeline_builder = std::move(*query_plan.buildQueryPipeline(optimization_settings, build_pipeline_settings));
+    /// The plan of a cache hit is logged to `system.query_log` the same way as the one built by the analyzer.
+    if (plan_log_capture)
+        optimization_settings.max_step_description_length = context->getSettingsRef()[Setting::query_plan_max_step_description_length];
+
+    auto pipeline_builder = std::move(*query_plan.buildQueryPipeline(
+        optimization_settings, build_pipeline_settings, /*do_optimize=*/true, plan_log_capture.get()));
 
     BlockIO result;
     result.pipeline = QueryPipelineBuilder::getPipeline(std::move(pipeline_builder));

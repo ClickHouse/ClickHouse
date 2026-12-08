@@ -23,10 +23,13 @@ public:
     bool ignoreLimits() const override { return select_query_options.ignore_limits; }
     bool ignoreQuota() const override { return select_query_options.ignore_quota; }
 
+    void setPlanLogCapture(QueryPlanLogCapturePtr log_capture) override { plan_log_capture = std::move(log_capture); }
+
 private:
     QueryPlan query_plan;
     ContextMutablePtr context;
     SelectQueryOptions select_query_options;
+    QueryPlanLogCapturePtr plan_log_capture;
 };
 
 }
