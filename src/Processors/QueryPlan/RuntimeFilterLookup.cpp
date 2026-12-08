@@ -1165,6 +1165,13 @@ ApproximateSetRuntimeFilter * AdaptiveSetRuntimeFilter::switchToApproximateFilte
     if (std::holds_alternative<KeySetDropped>(filter_))
         return nullptr;
 
+    if (defer_approximate_filter)
+    {
+        ProfileEvents::increment(ProfileEvents::RuntimeFilterBloomFiltersDeferredToHashTable);
+        dropKeySet(filter_, RuntimeFilterDisabledReason::DeferredToHashTable);
+        return nullptr;
+    }
+
     ColumnPtr values;
     if (const auto * exact_filter = std::get_if<ExactFilter>(&filter_))
         values = exact_filter->getValuesColumn();
@@ -1181,7 +1188,6 @@ ApproximateSetRuntimeFilter * AdaptiveSetRuntimeFilter::switchToApproximateFilte
         = split_block_bloom_allowed ? ApproximateSetRuntimeFilter::Layout::SplitBlock : ApproximateSetRuntimeFilter::Layout::Classic;
     const UInt64 bits_set_per_key = bitsSetPerKey();
     const Float64 max_ratio_of_set_bits = maxRatioOfSetBits();
-    bool stats_sized_filter_fits = false;
 
     if (distinct_keys_hint)
     {
@@ -1192,30 +1198,17 @@ ApproximateSetRuntimeFilter * AdaptiveSetRuntimeFilter::switchToApproximateFilte
         /// that `checkApproximateFilterWorthiness` discards. Predict that fill rate before constructing it.
         if (distinct_keys_hint_matches_filter_key)
         {
-            const RuntimeBloomFilterParameters grown_parameters{grown_bloom_filter_bytes, bits_set_per_key};
             const double least_distinct_keys
                 = static_cast<double>(*distinct_keys_hint) / HashJoinEntry::MAX_OVERESTIMATION_FACTOR;
-            if (!defer_approximate_filter
-                && estimateRuntimeBloomFilterSetBitsRatio(least_distinct_keys, grown_parameters) > max_ratio_of_set_bits)
+            const double predicted_fill_rate = estimateRuntimeBloomFilterSetBitsRatio(
+                least_distinct_keys, RuntimeBloomFilterParameters{grown_bloom_filter_bytes, bits_set_per_key});
+            if (predicted_fill_rate > max_ratio_of_set_bits)
             {
                 ProfileEvents::increment(ProfileEvents::RuntimeFilterBloomFilterBuildsSkipped);
                 dropKeySet(filter_, RuntimeFilterDisabledReason::BloomFilterPredictedSaturated);
                 return nullptr;
             }
-            /// The hint is an upper estimate of the keys, so a filter that fits the hint fits the keys.
-            stats_sized_filter_fits
-                = estimateRuntimeBloomFilterSetBitsRatio(static_cast<double>(*distinct_keys_hint), grown_parameters)
-                <= max_ratio_of_set_bits;
         }
-    }
-
-    /// Keep a filter that statistics size below the fill limit: it is ready when the probe starts, while the hash table
-    /// builds its filter only after the first probe rows.
-    if (defer_approximate_filter && !stats_sized_filter_fits)
-    {
-        ProfileEvents::increment(ProfileEvents::RuntimeFilterBloomFiltersDeferredToHashTable);
-        dropKeySet(filter_, RuntimeFilterDisabledReason::DeferredToHashTable);
-        return nullptr;
     }
 
     /// Filled before it replaces the keys, so a refused allocation leaves the filter as it was.
@@ -1442,6 +1435,18 @@ ColumnPtr HashTableBloomFilter::find(const ColumnWithTypeAndName & values, std::
 
     rows_passed = found_count;
     return result;
+}
+
+void HashTableBloomFilter::appendHashesOfKeys(const IColumn & keys, PaddedPODArray<UInt64> & hashes)
+{
+    ColumnPtr column = keys.convertToFullIfWrapped()->convertToFullColumnIfLowCardinality();
+    /// A NULL key matches no row. The default value under it only lets more probe rows pass.
+    if (const auto * nullable = typeid_cast<const ColumnNullable *>(column.get()))
+        column = nullable->getNestedColumnPtr();
+    forEachColumnHashBatch<SingleHashPolicy>(
+        *column,
+        BLOOM_FILTER_SEED,
+        [&](const UInt64 * batch, size_t count, size_t /*start_row*/) { hashes.insert(batch, batch + count); });
 }
 
 RuntimeFilterDescription HashTableBloomFilter::describe() const

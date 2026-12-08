@@ -40,7 +40,10 @@ dense m fixed 1	1	10000	9547593874353384857
 -- statistics that size the filter below the fill limit keep the filter of the build streams
 stats fit	0	10001	2900596604666924048
 stats fit	1	10001	2900596604666924048
--- a join that spills to disk builds no filter from the part of the keys it held in memory
+-- a build side whose rows fit the filter of the build streams keeps that filter
+rows fit	0	10001	2900596604666924048
+rows fit	1	10001	2900596604666924048
+-- a join that spills to disk hands the filter to the grace hash join, which builds it from every key
 spill INNER	0	10001	2900596604666924048
 spill INNER	1	10001	2900596604666924048
 -- a fill limit that every filter size from 8 to 16 bits per key exceeds: no filter
@@ -61,8 +64,10 @@ lazy_bloom_max_ratio_0	1	0	0	0
 lazy_bloom_max_ratio_1	1	1	0	1
 lazy_bloom_nullable_0	1	0	0	0
 lazy_bloom_nullable_1	1	0	0	0
+lazy_bloom_rows_fit_0	1	0	0	0
+lazy_bloom_rows_fit_1	1	0	0	0
 lazy_bloom_spill_0	1	0	0	0
-lazy_bloom_spill_1	1	1	0	0
+lazy_bloom_spill_1	1	1	1	0
 lazy_bloom_stats_fit_0	1	0	0	0
 lazy_bloom_stats_fit_1	1	0	0	0
 -- the spilling joins switched to the grace hash join

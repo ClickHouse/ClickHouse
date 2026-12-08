@@ -338,10 +338,10 @@ public:
         return type == Type::key_packed_string || type == Type::two_level_key_packed_string;
     }
 
-    /// Appends to `hashes` the hash that `RuntimeBloomFilterHash` gives the value of the key column, for each key in part
-    /// `part` of the map. A direct-addressed map has all its keys in part 0. Only for a table of one key column. Throws
-    /// `UNSUPPORTED_JOIN_KEYS` for a map of the hashes of the keys.
-    void appendKeyHashes(size_t part, PaddedPODArray<UInt64> & hashes) const;
+    /// For each key in part `part` of the map, appends to `hashes[i]` the hash that `RuntimeBloomFilterHash` gives the value
+    /// of key column `key_positions[i]` (its position in the `ON` clause). A direct-addressed map has all its keys in part 0.
+    /// Throws `UNSUPPORTED_JOIN_KEYS` for a map of the hashes of the keys.
+    void appendKeyHashes(size_t part, std::span<const size_t> key_positions, std::span<PaddedPODArray<UInt64>> hashes) const;
 
     /// The map of the key type `TYPE`, which must be `type()`.
     template <Type TYPE, typename Maps>
@@ -475,7 +475,7 @@ private:
     }
 
     template <Type TYPE, typename Maps>
-    void appendKeyHashesTyped(size_t part, PaddedPODArray<UInt64> & hashes) const;
+    void appendKeyHashesTyped(size_t part, std::span<const size_t> key_positions, std::span<PaddedPODArray<UInt64>> hashes) const;
 
     template <Type TYPE, typename Maps>
     detail::KeyLayout makeKeyLayout(std::span<const std::optional<size_t>> key_outputs) const

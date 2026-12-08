@@ -5,6 +5,7 @@
 #include <Common/Exception.h>
 
 #include <algorithm>
+#include <bit>
 
 namespace DB
 {
@@ -12,6 +13,7 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int INCORRECT_DATA;
+    extern const int LOGICAL_ERROR;
 }
 
 namespace
@@ -103,6 +105,27 @@ size_t SplitBlockBloomFilter::findHashes(const UInt64 * hashes, size_t count, UI
         found_count += found;
     }
     return found_count;
+}
+
+SplitBlockBloomFilter SplitBlockBloomFilter::halved() const
+{
+    if (blocks.size() % 2 != 0)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot halve a Bloom filter of {} blocks", blocks.size());
+
+    SplitBlockBloomFilter result(blocks.size() / 2 * sizeof(Block));
+    for (size_t block = 0; block < blocks.size(); ++block)
+        for (size_t word = 0; word < 8; ++word)
+            result.blocks[block / 2].words[word] |= blocks[block].words[word];
+    return result;
+}
+
+size_t SplitBlockBloomFilter::countSetBits() const
+{
+    size_t bits = 0;
+    for (const auto & block : blocks)
+        for (UInt32 word : block.words)
+            bits += std::popcount(word);
+    return bits;
 }
 
 void SplitBlockBloomFilter::mergeFrom(const SplitBlockBloomFilter & source)

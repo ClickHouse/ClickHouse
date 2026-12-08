@@ -1,0 +1,100 @@
+-- join kinds, UInt64 key
+INNER k	0	10100	8970260339094863875
+INNER k	1	10100	8970260339094863875
+INNER ANY k	0	10100	8970260339094863875
+INNER ANY k	1	10100	8970260339094863875
+RIGHT k	0	20100	15135366012644518592
+RIGHT k	1	20100	15135366012644518592
+LEFT SEMI k	0	10100	4322293375627367606
+LEFT SEMI k	1	10100	4322293375627367606
+RIGHT SEMI k	0	10100	7917439141661840952
+RIGHT SEMI k	1	10100	7917439141661840952
+RIGHT ANTI k	0	10000	7217926870982677640
+RIGHT ANTI k	1	10000	7217926870982677640
+LEFT ANTI k	0	989900	18038669803451387815
+LEFT ANTI k	1	989900	18038669803451387815
+-- key types
+INNER k32	0	10100	4503159103046693130
+INNER k32	1	10100	4503159103046693130
+INNER s	0	10000	9547593874353384857
+INNER s	1	10000	9547593874353384857
+INNER fs16	0	10000	9547593874353384857
+INNER fs16	1	10000	9547593874353384857
+INNER lcs	0	10000	9547593874353384857
+INNER lcs	1	10000	9547593874353384857
+INNER k nk	0	9000	14360235142594750731
+INNER k nk	1	9000	14360235142594750731
+INNER nk	0	9000	14360235142594750731
+INNER nk	1	9000	14360235142594750731
+-- two keys
+INNER k k2	0	10000	9547593874353384857
+INNER k k2	1	10000	9547593874353384857
+INNER s k	0	10000	9547593874353384857
+INNER s k	1	10000	9547593874353384857
+LEFT SEMI lcs k32	0	10000	1861892539944844105
+LEFT SEMI lcs k32	1	10000	1861892539944844105
+-- 4 buckets, and buckets that split while the build runs
+INNER k, 4 buckets	0	10100	8970260339094863875
+INNER k, 4 buckets	1	10100	8970260339094863875
+INNER k k2, 4 buckets	0	10000	9547593874353384857
+INNER k k2, 4 buckets	1	10000	9547593874353384857
+INNER k, rehash	0	10100	8970260339094863875
+INNER k, rehash	1	10100	8970260339094863875
+-- a hash join that spills hands its filters to the grace hash join
+spill INNER k	0	10100	8970260339094863875
+spill INNER k	1	10100	8970260339094863875
+spill INNER k k2	0	10000	9547593874353384857
+spill INNER k k2	1	10000	9547593874353384857
+-- a fill limit that the filter exceeds before any halving: no filter
+max ratio	0	10100	8970260339094863875
+max ratio	1	10100	8970260339094863875
+-- profile events: queries, deferred, built, not built
+lazy_grace_anti_0	1	0	0	0
+lazy_grace_anti_1	1	0	0	0
+lazy_grace_inner_any_k_0	1	0	0	0
+lazy_grace_inner_any_k_1	1	1	1	0
+lazy_grace_inner_fs16_0	1	0	0	0
+lazy_grace_inner_fs16_1	1	1	1	0
+lazy_grace_inner_k32_0	1	0	0	0
+lazy_grace_inner_k32_1	1	1	1	0
+lazy_grace_inner_k_0	1	0	0	0
+lazy_grace_inner_k_1	1	1	1	0
+lazy_grace_inner_k_4_buckets_0	1	0	0	0
+lazy_grace_inner_k_4_buckets_1	1	1	1	0
+lazy_grace_inner_k_k2_0	1	0	0	0
+lazy_grace_inner_k_k2_1	1	1	2	0
+lazy_grace_inner_k_k2_4_buckets_0	1	0	0	0
+lazy_grace_inner_k_k2_4_buckets_1	1	1	2	0
+lazy_grace_inner_k_nk_0	1	0	0	0
+lazy_grace_inner_k_nk_1	1	0	0	0
+lazy_grace_inner_lcs_0	1	0	0	0
+lazy_grace_inner_lcs_1	1	1	1	0
+lazy_grace_inner_s_0	1	0	0	0
+lazy_grace_inner_s_1	1	1	1	0
+lazy_grace_inner_s_k_0	1	0	0	0
+lazy_grace_inner_s_k_1	1	1	2	0
+lazy_grace_left_semi_k_0	1	0	0	0
+lazy_grace_left_semi_k_1	1	1	1	0
+lazy_grace_left_semi_lcs_k32_0	1	0	0	0
+lazy_grace_left_semi_lcs_k32_1	1	1	2	0
+lazy_grace_max_ratio_0	1	0	0	0
+lazy_grace_max_ratio_1	1	1	0	1
+lazy_grace_nullable_0	1	0	0	0
+lazy_grace_nullable_1	1	0	0	0
+lazy_grace_rehash_0	1	0	0	0
+lazy_grace_rehash_1	1	1	1	0
+lazy_grace_right_anti_k_0	1	0	0	0
+lazy_grace_right_anti_k_1	1	1	1	0
+lazy_grace_right_k_0	1	0	0	0
+lazy_grace_right_k_1	1	1	1	0
+lazy_grace_right_semi_k_0	1	0	0	0
+lazy_grace_right_semi_k_1	1	1	1	0
+lazy_grace_spill_k_0	1	0	0	0
+lazy_grace_spill_k_1	1	1	1	0
+lazy_grace_spill_k_k2_0	1	0	0	0
+lazy_grace_spill_k_k2_1	1	1	2	0
+-- the spilling joins switched to the grace hash join
+lazy_grace_spill_k_0	1
+lazy_grace_spill_k_1	1
+lazy_grace_spill_k_k2_0	1
+lazy_grace_spill_k_k2_1	1

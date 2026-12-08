@@ -361,8 +361,7 @@ public:
     [[nodiscard]] std::optional<Range> getKeyRange() const { return key_range.getRange(); }
 
     /// Makes the filter drop its key set where it would switch from the exact set to a bloom filter, so that the join
-    /// builds the bloom filter from its hash table, see `join_runtime_bloom_filter_lazy`. Keeps a dense bitset, and a
-    /// bloom filter that statistics size below the fill limit.
+    /// builds the bloom filter itself, see `join_runtime_bloom_filter_lazy`. Keeps a dense bitset.
     void deferApproximateFilterToHashTable() { defer_approximate_filter = true; }
     /// Whether the filter dropped its key set for the join to build a bloom filter.
     [[nodiscard]] bool isDeferredToHashTable() const;
@@ -463,8 +462,8 @@ private:
     ColumnPtr recorded_key_values;
 };
 
-/// Bloom filter that a join built from the keys of its hash table once the build side was complete, see
-/// `LazyRuntimeBloomFilter`. It hashes a probe key as the join hashed the keys of the table: the bytes of the key, or the
+/// Bloom filter that a join built from every key of its build side, see `LazyRuntimeBloomFilter` and
+/// `GraceRuntimeBloomFilter`. It hashes a probe key as the join hashed the build keys: the bytes of the key, or the
 /// `PackedStringJoinKey` of a `String` key that the join packs.
 class HashTableBloomFilter
 {
@@ -484,13 +483,16 @@ public:
         size_t keys_,
         std::optional<Range> key_range_);
 
-    /// The keys were inserted from the hash table of the join, which holds every key a build stream could add.
+    /// The join inserted every key of its build side, so a build stream has no key to add.
     void insert(ColumnPtr) { }
     void finishInsert(RuntimeFilterEvaluationState &) { }
     void mergeFrom(const HashTableBloomFilter &) { }
     ColumnPtr find(const ColumnWithTypeAndName & values, std::optional<size_t> & rows_passed) const;
     ColumnPtr getRecordedKeyValues() const { return nullptr; }
     DataTypePtr getTargetType() const { return filter_column_target_type; }
+
+    /// Appends the hash that `find` gives each value of `keys` with `KeyHashing::Bytes`.
+    static void appendHashesOfKeys(const IColumn & keys, PaddedPODArray<UInt64> & hashes);
     const std::optional<Range> & getInitialKeyRange() const { return key_range; }
     [[nodiscard]] RuntimeFilterDescription describe() const;
 
@@ -627,7 +629,7 @@ struct IRuntimeFilterLookup : boost::noncopyable
     /// Return a registered filter, which may still be building. Check `isReady` before probing.
     [[nodiscard]] virtual RuntimeFilterConstPtr find(const String & name) const = 0;
 
-    /// Marks the filter under `key` as one whose bloom filter the join builds from its hash table, see
+    /// Marks the filter under `key` as one whose bloom filter the join builds itself, see
     /// `AdaptiveSetRuntimeFilter::deferApproximateFilterToHashTable`. Call while the pipeline is built, before it runs.
     virtual void deferApproximateFilterToHashTable(const String & key) = 0;
     [[nodiscard]] virtual bool shouldDeferApproximateFilterToHashTable(const String & key) const = 0;

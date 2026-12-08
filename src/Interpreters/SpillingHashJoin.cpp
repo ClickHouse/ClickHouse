@@ -2,6 +2,7 @@
 
 #include <Interpreters/GraceHashJoin.h>
 #include <Interpreters/HashJoin/HashJoin.h>
+#include <Interpreters/HashJoin/LazyRuntimeBloomFilter.h>
 #include <Interpreters/MergeJoin.h>
 #include <Interpreters/QueryExecutionCounters.h>
 #include <Interpreters/TableJoin.h>
@@ -422,6 +423,7 @@ void SpillingHashJoin::switchToExternalJoin(JoinBuildContext context, bool spill
             max_bytes_before_external_join,
             getMaxBuildThreads());
         grace_join->initialize(*left_sample_block);
+        grace_join->buildDeferredRuntimeBloomFilters(hash_join->releaseRuntimeBloomFiltersDeferredToHashTable());
         return grace_join;
     };
 

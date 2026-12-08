@@ -21,8 +21,14 @@ struct SharedRuntimeFilterDescriptor
     DataTypePtr common_type;
     /// The type of the values in the filter. Unlike `common_type`, it does not follow the casts of the join keys.
     DataTypePtr filter_type;
-    /// The planner's estimate of the probe rows, for `join_runtime_bloom_filter_lazy`.
+    /// For `join_runtime_bloom_filter_lazy`: the bytes of the Bloom filter that each build stream allocates, and whether it
+    /// sets at most the allowed share of its bits for the keys expected on the build side, see `streamBloomFilter`. A join
+    /// leaves such a filter to the streams.
+    UInt64 stream_bloom_filter_bytes = 0;
+    bool stream_bloom_filter_fits_expected_keys = false;
+    /// The planner's estimates of the rows of the two sides, for `join_runtime_bloom_filter_lazy`.
     std::optional<UInt64> probe_rows_estimate;
+    std::optional<UInt64> build_rows_estimate;
 };
 
 struct JoinOperator

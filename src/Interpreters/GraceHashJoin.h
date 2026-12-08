@@ -20,6 +20,8 @@ namespace DB
 {
 class TableJoin;
 class HashJoin;
+class GraceRuntimeBloomFilter;
+struct DeferredRuntimeBloomFilter;
 
 /**
  * Efficient and highly parallel implementation of external memory JOIN based on HashJoin.
@@ -129,6 +131,10 @@ public:
 
     void onBuildPhaseFinish() override;
 
+    void deferRuntimeBloomFiltersToHashTable() override;
+    /// Builds the Bloom filters of `deferred` from the right blocks that it gets from now on. Call before the first of them.
+    void buildDeferredRuntimeBloomFilters(VectorWithMemoryTracking<DeferredRuntimeBloomFilter> deferred);
+
     static bool isSupported(const std::shared_ptr<TableJoin> & table_join);
 
     ISpillable * getSpillable() override { return &spillable; }
@@ -226,6 +232,8 @@ private:
     /// that bucket when several streams do it together. Guarded by `current_bucket_mutex`.
     bool bucket_started = false;
     std::shared_ptr<BucketLoad> bucket_load;
+
+    std::unique_ptr<GraceRuntimeBloomFilter> runtime_bloom_filter;
 
     InMemoryJoinPtr hash_join;
     /// The bucket in `hash_join` holds a row that is not in its hash table, see `hasRightRowsWithoutKeys`.

@@ -14,12 +14,14 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/HashTablesStatistics.h>
 #include <Interpreters/JoinUtils.h>
+#include <Interpreters/SplitBlockBloomFilter.h>
 #include <Processors/QueryPlan/BuildRuntimeFilterStep.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/JoinStepLogical.h>
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
 #include <Processors/QueryPlan/ReadFromObjectStorageStep.h>
+#include <Processors/QueryPlan/RuntimeFilterBloomSizing.h>
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
 #include <Processors/QueryPlan/Optimizations/Utils.h>
 #include <Processors/QueryPlan/Optimizations/actionsDAGUtils.h>
@@ -29,6 +31,7 @@
 #include <Common/SipHash.h>
 #include <Common/logger_useful.h>
 #include <Common/thread_local_rng.h>
+#include <Common/typeid_cast.h>
 #include <Common/VectorWithMemoryTracking.h>
 
 
@@ -145,6 +148,39 @@ static const ActionsDAG::Node & createRuntimeFilterCondition(
     return actions_dag.addFunction(filter_function, {&filter_label_node, filter_argument}, {});
 }
 
+namespace
+{
+
+struct StreamBloomFilter
+{
+    UInt64 bytes;
+    bool fits_expected_keys;
+};
+
+/// The split block Bloom filter of a build stream, as `AdaptiveSetRuntimeFilter::switchToApproximateFilter` sizes it, and
+/// whether it fits the keys of the build side.
+StreamBloomFilter streamBloomFilter(
+    const RuntimeFilterGeometry & geometry, std::optional<UInt64> distinct_keys_hint, std::optional<UInt64> build_rows_estimate)
+{
+    const UInt64 bits_set_per_key = SplitBlockBloomFilter::BITS_PER_KEY;
+    const Float64 max_ratio_of_set_bits = maxRatioOfSetBitsAtBitsPerKey(
+        geometry.max_ratio_of_set_bits_in_bloom_filter, geometry.bloom_filter_hash_functions, bits_set_per_key);
+    const UInt64 bytes = distinct_keys_hint
+        ? growRuntimeBloomFilterBytesFromStats(*distinct_keys_hint, bits_set_per_key, geometry.bloom_filter_bytes, max_ratio_of_set_bits)
+        : geometry.bloom_filter_bytes;
+    /// The hint is an upper estimate of the keys of the hash table, which has at least as many keys as any one of its key
+    /// columns has values. Without statistics, the rows of the build side bound its keys. An estimate that is too low leaves
+    /// the filter to the streams, as without `join_runtime_bloom_filter_lazy`.
+    const std::optional<UInt64> expected_keys = distinct_keys_hint ? distinct_keys_hint : build_rows_estimate;
+    return {
+        .bytes = bytes,
+        .fits_expected_keys = expected_keys
+            && estimateRuntimeBloomFilterSetBitsRatio(static_cast<Float64>(*expected_keys), {bytes, bits_set_per_key})
+                <= max_ratio_of_set_bits};
+}
+
+}
+
 static const ActionsDAG::Node & addJoinKeyRuntimeFilter(
     ActionsDAG & filter_dag,
     QueryPlan::Node *& build_filter_node,
@@ -194,19 +230,25 @@ static const ActionsDAG::Node & addJoinKeyRuntimeFilter(
     /// NOT the stable display name: the filter is registered in the lookup under that key, so
     /// `HashJoin::publishSharedRuntimeFilters` must find/replace it under the same key. Also
     /// carry `common_type`, because it is the type used both by the probe-side cast before
-    /// `__applyFilter` and by `BuildRuntimeFilterStep`. With `join_runtime_bloom_filter_lazy`, `HashJoin` may instead build
-    /// a bloom filter from its hash table under the same key; `filter_type` keeps the type of the filter values when the
+    /// `__applyFilter` and by `BuildRuntimeFilterStep`. With `join_runtime_bloom_filter_lazy`, the join may instead build
+    /// a bloom filter itself under the same key; `filter_type` keeps the type of the filter values when the
     /// join later rewrites `common_type` to the common type of its keys.
     const auto & join_settings = join_step.getJoinSettings();
     if ((join_settings.join_runtime_filter_from_fixed_hash_table || join_settings.join_runtime_bloom_filter_lazy)
         && !check_left_does_not_contain)
     {
+        const auto build_rows_estimate = join_step.getInputRowsEstimation(JoinTableSide::Right);
+        const auto stream_bloom_filter = streamBloomFilter(
+            typeid_cast<const BuildRuntimeFilterStep &>(*build_filter_node->step).getGeometry(), distinct_keys_hint, build_rows_estimate);
         join_step.getJoinOperator().shared_runtime_filter_descriptors.push_back(SharedRuntimeFilterDescriptor{
             .filter_key = id.key,
             .build_key_name = join_key_build_side.name,
             .common_type = common_type,
             .filter_type = common_type,
-            .probe_rows_estimate = join_step.getInputRowsEstimation(JoinTableSide::Left)});
+            .stream_bloom_filter_bytes = stream_bloom_filter.bytes,
+            .stream_bloom_filter_fits_expected_keys = stream_bloom_filter.fits_expected_keys,
+            .probe_rows_estimate = join_step.getInputRowsEstimation(JoinTableSide::Left),
+            .build_rows_estimate = build_rows_estimate});
     }
 
     return filter_condition;

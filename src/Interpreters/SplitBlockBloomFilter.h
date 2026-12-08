@@ -35,6 +35,12 @@ public:
 
     void mergeFrom(const SplitBlockBloomFilter & source);
 
+    /// The filter of half the blocks that holds the same hashes. `blockIndex` scales the high half of the hash to the number of
+    /// blocks, so block `i` of the result is the union of blocks `2 * i` and `2 * i + 1`. The number of blocks must be even.
+    SplitBlockBloomFilter halved() const;
+
+    size_t countSetBits() const;
+
     [[nodiscard]] size_t getFilterSizeBytes() const { return blocks.size() * sizeof(Block); }
     [[nodiscard]] const VectorWithMemoryTracking<Block> & getBlocks() const { return blocks; }
 

@@ -5,6 +5,9 @@
 SET enable_analyzer = 1;
 SET enable_join_runtime_filters = 1, join_runtime_filter_min_probe_rows = 0;
 SET join_runtime_filter_exact_values_limit = 10000;
+-- The 20000 rows of the build side do not fit a filter of 4 KiB, so the build streams leave the filter to the join. See
+-- the case where they fit below.
+SET join_runtime_bloom_filter_bytes = 4096;
 -- A filter that the statistics of an earlier run size below the fill limit stays with the build streams: see the case with
 -- statistics below.
 SET join_runtime_filter_size_from_hash_table_stats = 0;
@@ -110,7 +113,11 @@ SELECT 'stats fit', 0, count(), sum(cityHash64(p.m, b.v)) FROM lazy_bloom_probe 
 SELECT 'stats fit', 1, count(), sum(cityHash64(p.m, b.v)) FROM lazy_bloom_probe AS p INNER JOIN lazy_bloom_build AS b ON p.k = b.k SETTINGS join_runtime_bloom_filter_lazy = 1, log_comment = 'lazy_bloom_stats_fit_1';
 SET join_runtime_filter_size_from_hash_table_stats = 0;
 
-SELECT '-- a join that spills to disk builds no filter from the part of the keys it held in memory';
+SELECT '-- a build side whose rows fit the filter of the build streams keeps that filter';
+SELECT 'rows fit', 0, count(), sum(cityHash64(p.m, b.v)) FROM lazy_bloom_probe AS p INNER JOIN lazy_bloom_build AS b ON p.k = b.k SETTINGS join_runtime_bloom_filter_lazy = 0, join_runtime_bloom_filter_bytes = 524288, log_comment = 'lazy_bloom_rows_fit_0';
+SELECT 'rows fit', 1, count(), sum(cityHash64(p.m, b.v)) FROM lazy_bloom_probe AS p INNER JOIN lazy_bloom_build AS b ON p.k = b.k SETTINGS join_runtime_bloom_filter_lazy = 1, join_runtime_bloom_filter_bytes = 524288, log_comment = 'lazy_bloom_rows_fit_1';
+
+SELECT '-- a join that spills to disk hands the filter to the grace hash join, which builds it from every key';
 SELECT 'spill INNER', 0, count(), sum(cityHash64(p.m, b.v)) FROM lazy_bloom_probe AS p INNER JOIN lazy_bloom_build AS b ON p.k = b.k SETTINGS join_runtime_bloom_filter_lazy = 0, max_bytes_before_external_join = 100000, log_comment = 'lazy_bloom_spill_0';
 SELECT 'spill INNER', 1, count(), sum(cityHash64(p.m, b.v)) FROM lazy_bloom_probe AS p INNER JOIN lazy_bloom_build AS b ON p.k = b.k SETTINGS join_runtime_bloom_filter_lazy = 1, max_bytes_before_external_join = 100000, log_comment = 'lazy_bloom_spill_1';
 
