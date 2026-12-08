@@ -308,8 +308,14 @@ void StorageKafka::readStream(
     auto modified_context = Context::createCopy(query_context);
     modified_context->applySettingsChanges(settings_adjustments);
 
+    auto consumer_configuration = getConsumerConfiguration(0);
     KafkaStreamSource::Params params{
-        .consumer_configuration = getConsumerConfiguration(0, {}),
+        .client_configuration = std::move(consumer_configuration.client),
+        /// A fetch is for one partition, and a broker returns the smaller of the size for a partition
+        /// (`fetch.message.max.bytes`) and the size of a fetch (`fetch.max.bytes`).
+        .fetch_max_bytes = std::min(consumer_configuration.group.max_partition_fetch_bytes, consumer_configuration.group.fetch_max_bytes),
+        .fetch_min_bytes = consumer_configuration.group.fetch_min_bytes,
+        .fetch_max_wait = consumer_configuration.group.fetch_max_wait,
         .topics = topics,
         .format_name = format_name,
         .handle_error_mode = getStreamingHandleErrorMode(),

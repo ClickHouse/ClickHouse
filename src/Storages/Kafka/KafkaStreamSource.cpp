@@ -13,8 +13,7 @@
 #include <Interpreters/DeadLetterQueue.h>
 #include <Interpreters/getColumnFromBlock.h>
 #include <Processors/Executors/StreamingFormatExecutor.h>
-#include <Common/Epoll.h>
-#include <Common/ErrnoException.h>
+#include <Storages/Kafka/Clients/Net/Transport.h>
 #include <Common/ProfileEvents.h>
 #include <Common/logger_useful.h>
 
@@ -23,8 +22,6 @@
 #include <limits>
 
 #include <fmt/ranges.h>
-#include <librdkafka/rdkafka.h>
-#include <unistd.h>
 
 namespace ProfileEvents
 {
@@ -39,7 +36,6 @@ namespace DB
 namespace ErrorCodes
 {
 extern const int BAD_ARGUMENTS;
-extern const int CANNOT_READ_FROM_FILE_DESCRIPTOR;
 extern const int INVALID_CURSOR_LOOKUP;
 }
 
@@ -128,13 +124,21 @@ KafkaStreamSource::KafkaStreamSource(
         else
             requested_columns.emplace_back(name, getPort().getHeader().getByName(name).type);
     }
+
+    /// The client reads the metadata of a topic again only when its copy is older than `metadata_max_age`: an unbounded
+    /// stream asks for it every `PARTITIONS_DISCOVERY_INTERVAL_MS` to find the new partitions.
+    if (stream_settings.subscribe_for_updates)
+        params.client_configuration.metadata_max_age
+            = std::min(params.client_configuration.metadata_max_age, std::chrono::milliseconds(PARTITIONS_DISCOVERY_INTERVAL_MS));
+    client = std::make_unique<Kafka::Client>(std::move(params.client_configuration));
 }
 
-KafkaStreamSource::~KafkaStreamSource()
+KafkaStreamSource::~KafkaStreamSource() = default;
+
+void KafkaStreamSource::onCancel() noexcept
 {
-    /// Stop writing to the pipe before it is closed.
-    if (consumer)
-        rd_kafka_queue_io_event_enable(consumer->get_consumer_queue().get_handle(), -1, nullptr, 0);
+    cancelled_flag = true;
+    client->notify();
 }
 
 void KafkaStreamSource::start()
@@ -170,19 +174,6 @@ void KafkaStreamSource::start()
         }
     }
 
-    /// The consumer reads the partitions assigned explicitly, without a subscription. With the end of a partition
-    /// reported as an event, a bounded stream knows when it has read everything.
-    params.consumer_configuration.set("enable.partition.eof", "true");
-    /// An offset outside of a partition (e.g. a cursor beyond its end, or before its beginning after the retention)
-    /// is an error, instead of reading the partition again from the beginning or skipping to its end.
-    params.consumer_configuration.set("auto.offset.reset", "error");
-    consumer = std::make_unique<cppkafka::Consumer>(params.consumer_configuration);
-
-    wakeup_pipe.open();
-    wakeup_pipe.setNonBlockingReadWrite();
-    static constexpr char wakeup_payload = 1;
-    rd_kafka_queue_io_event_enable(consumer->get_consumer_queue().get_handle(), wakeup_pipe.fds_rw[1], &wakeup_payload, 1);
-
     discoverPartitions();
 
     /// The partitions of a topic are never removed, so the cursor cannot have a partition that does not exist.
@@ -192,34 +183,22 @@ void KafkaStreamSource::start()
                 "The cursor has the offset {} for partition {} of topic {}, which does not exist",
                 offset, topic_partition.second, topic_partition.first);
 
-    assignPartitions();
+    started = true;
     since_partitions_discovery.restart();
 }
 
-bool KafkaStreamSource::discoverPartitions()
+void KafkaStreamSource::discoverPartitions()
 {
-    const auto metadata = consumer->get_metadata(/* all_topics = */ true, METADATA_TIMEOUT);
+    /// A topic that does not exist or that the client is not allowed to describe is an error: reading only the rest
+    /// of the topics would be a silently incomplete result.
+    const auto metadata = client->getMetadata(std::vector<String>(params.topics.begin(), params.topics.end()), METADATA_TIMEOUT);
 
-    std::map<String, const cppkafka::TopicMetadata *> topics_metadata;
-    const auto & all_topics_metadata = metadata.get_topics();
-    for (const auto & topic_metadata : all_topics_metadata)
-        topics_metadata.emplace(topic_metadata.get_name(), &topic_metadata);
-
-    bool added = false;
-    for (const auto & topic : params.topics)
+    for (const auto & topic_metadata : metadata.topics)
     {
-        /// The metadata of all topics does not have the topics that do not exist or that the consumer is not allowed
-        /// to describe: reading only the rest of the topics would be a silently incomplete result.
-        auto metadata_it = topics_metadata.find(topic);
-        if (metadata_it == topics_metadata.end())
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Topic {} does not exist or is not authorized to describe", topic);
-        const auto & topic_metadata = *metadata_it->second;
-        if (topic_metadata.get_error())
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot get the metadata of topic {}: {}", topic, topic_metadata.get_error().to_string());
-
-        for (const auto & partition_metadata : topic_metadata.get_partitions())
+        const auto & topic = topic_metadata.name;
+        for (const auto & partition_metadata : topic_metadata.partitions)
         {
-            const auto partition = static_cast<Int32>(partition_metadata.get_id());
+            const Int32 partition = partition_metadata.partition;
             if (partitions.contains(TopicPartition{topic, partition}))
                 continue;
 
@@ -227,11 +206,13 @@ bool KafkaStreamSource::discoverPartitions()
             if (auto it = cursor_offsets.find(TopicPartition{topic, partition}); it != cursor_offsets.end())
                 state.last_offset = it->second;
 
-            /// A bounded stream reads the messages that exist at its start: up to the high watermark, unless it gets
-            /// the end of the partition event first (e.g. when the last offsets are taken by transaction markers).
+            /// A bounded stream reads the messages that exist at its start: up to the end of the partition, which is
+            /// the last stable offset when only the committed messages are read.
             if (!stream_settings.subscribe_for_updates)
             {
-                const auto [low, high] = consumer->query_offsets(cppkafka::TopicPartition(topic, partition), METADATA_TIMEOUT);
+                const Kafka::TopicPartition kafka_topic_partition{topic, partition};
+                const Int64 low = client->listOffset(kafka_topic_partition, Kafka::OffsetSpec::earliest(), METADATA_TIMEOUT);
+                const Int64 high = client->listOffset(kafka_topic_partition, Kafka::OffsetSpec::latest(), METADATA_TIMEOUT);
                 const Int64 next_offset = state.last_offset + 1;
                 if (state.last_offset >= 0 && (next_offset > high || next_offset < low))
                     throw Exception(ErrorCodes::BAD_ARGUMENTS,
@@ -243,47 +224,31 @@ bool KafkaStreamSource::discoverPartitions()
                     state.reached_end = true;
             }
 
-            partitions.emplace(TopicPartition{topic, partition}, state);
-            added = true;
+            partitions.emplace(TopicPartition{topic, partition}, std::move(state));
         }
     }
-    return added;
 }
 
-void KafkaStreamSource::assignPartitions()
+Kafka::PartitionReader & KafkaStreamSource::getReader(const TopicPartition & topic_partition, PartitionState & state)
 {
-    /// The assignment replaces the previous one, so it has the positions of all partitions: after the last read message.
-    cppkafka::TopicPartitionList assignment;
-    for (const auto & [topic_partition, state] : partitions)
-    {
-        const auto & [topic, partition] = topic_partition;
-        /// A bounded stream does not read a partition that it finished.
-        if (state.reached_end)
-            continue;
+    if (state.reader)
+        return *state.reader;
 
-        const Int64 start_offset = state.last_offset >= 0 ? state.last_offset + 1 : cppkafka::TopicPartition::OFFSET_BEGINNING;
-        assignment.emplace_back(topic, partition, start_offset);
+    const auto & [topic, partition] = topic_partition;
+    const Kafka::TopicPartition kafka_topic_partition{topic, partition};
+    /// An offset outside of the partition (e.g. a cursor beyond its end, or before its beginning after the retention)
+    /// makes the fetch fail, instead of reading the partition again from the beginning or skipping to its end.
+    if (state.last_offset >= 0)
+        state.reader = std::make_unique<Kafka::PartitionReader>(*client, kafka_topic_partition, state.last_offset + 1);
+    else
+        state.reader = std::make_unique<Kafka::PartitionReader>(*client, kafka_topic_partition, Kafka::OffsetSpec::earliest(), METADATA_TIMEOUT);
 
-        LOG_DEBUG(log, "Streaming topic {} partition {} from offset {}", topic, partition,
-            state.last_offset >= 0 ? toString(start_offset) : "beginning");
-    }
+    state.reader->setFetchMaxBytes(params.fetch_max_bytes);
+    state.reader->setFetchMinBytes(params.fetch_min_bytes);
+    state.reader->setFetchMaxWait(params.fetch_max_wait);
 
-    consumer->assign(assignment);
-}
-
-void KafkaStreamSource::drainWakeupPipe()
-{
-    char buf[64];
-    while (true)
-    {
-        const ssize_t res = ::read(wakeup_pipe.fds_rw[0], buf, sizeof(buf));
-        if (res > 0)
-            continue;
-        if (res == 0 || errno == EAGAIN || errno == EWOULDBLOCK)
-            return;
-        if (errno != EINTR)
-            throw ErrnoException(ErrorCodes::CANNOT_READ_FROM_FILE_DESCRIPTOR, "Cannot read from the wakeup pipe of the Kafka consumer");
-    }
+    LOG_DEBUG(log, "Streaming topic {} partition {} from offset {}", topic, partition, state.reader->position());
+    return *state.reader;
 }
 
 bool KafkaStreamSource::allPartitionsReachedEnd() const
@@ -317,37 +282,9 @@ void KafkaStreamSource::reportFinalCursor() const
     streaming_cursor->merge(cursor);
 }
 
-IProcessor::Status KafkaStreamSource::prepare()
-{
-    auto status = ISource::prepare();
-    /// Nothing to read now: wait until the consumer queue gets an event, see `scheduleForEvent`.
-    if (status == Status::Ready && idle && !isCancelled())
-        return Status::Async;
-    return status;
-}
-
-void KafkaStreamSource::work()
-{
-    idle = false;
-    ISource::work();
-}
-
-int KafkaStreamSource::schedule()
-{
-    return wakeup_pipe.fds_rw[0];
-}
-
-#if defined(OS_LINUX) || defined(OS_DARWIN)
-std::tuple<int, uint32_t, Int64> KafkaStreamSource::scheduleForEvent()
-{
-    /// Poll again after `poll_timeout_ms` anyway: an unbounded stream checks for new partitions.
-    return {wakeup_pipe.fds_rw[0], EPOLLIN | EPOLLERR, static_cast<Int64>(std::max<size_t>(params.poll_timeout_ms, 1))};
-}
-#endif
-
 std::optional<Chunk> KafkaStreamSource::tryGenerate()
 {
-    /// An idle stream returns an empty chunk, and then waits for the consumer asynchronously, see `prepare`.
+    /// An idle stream returns an empty chunk, which does not finish the source.
     auto chunk = generate();
     if (!chunk && (stream_finished || isCancelled()))
         return std::nullopt;
@@ -356,10 +293,26 @@ std::optional<Chunk> KafkaStreamSource::tryGenerate()
 
 Chunk KafkaStreamSource::generate()
 {
-    if (stream_finished)
+    if (stream_finished || isCancelled())
         return {};
 
-    if (!consumer)
+    /// The requests to the brokers end at once when the query is cancelled, see `onCancel`.
+    const Kafka::Net::InterruptionScope interruption(cancelled_flag);
+    try
+    {
+        return generateImpl();
+    }
+    catch (const Kafka::Exception & e)
+    {
+        if (e.getKind() == Kafka::ErrorKind::Wakeup && isCancelled())
+            return {};
+        throw;
+    }
+}
+
+Chunk KafkaStreamSource::generateImpl()
+{
+    if (!started)
         start();
 
     const bool bounded = !stream_settings.subscribe_for_updates;
@@ -376,7 +329,8 @@ Chunk KafkaStreamSource::generate()
 
     std::optional<String> exception_message;
     bool is_dead_letter = false;
-    const cppkafka::Message * current_message = nullptr;
+    const Kafka::Record * current_record = nullptr;
+    const TopicPartition * current_topic_partition = nullptr;
 
     auto on_error = [&](const MutableColumns & result_columns, const ColumnCheckpoints & checkpoints, Exception & e) -> size_t
     {
@@ -406,7 +360,7 @@ Chunk KafkaStreamSource::generate()
             case StreamingHandleErrorMode::DEFAULT:
             {
                 e.addMessage("while parsing Kafka message (topic: {}, partition: {}, offset: {})",
-                    current_message->get_topic(), current_message->get_partition(), current_message->get_offset());
+                    current_topic_partition->first, current_topic_partition->second, current_record->offset);
                 throw std::move(e);
             }
         }
@@ -423,150 +377,152 @@ Chunk KafkaStreamSource::generate()
 
     if (!bounded && since_partitions_discovery.elapsedMilliseconds() >= PARTITIONS_DISCOVERY_INTERVAL_MS)
     {
-        if (discoverPartitions())
-            assignPartitions();
+        discoverPartitions();
         since_partitions_discovery.restart();
     }
 
-    /// Drain the pipe before the poll: the consumer queue writes to it again only after the poll finds it empty.
-    drainWakeupPipe();
-    auto messages = consumer->poll_batch(params.poll_max_batch_size, std::chrono::milliseconds(0));
-    if (messages.empty())
-        idle = true;
+    size_t active_partitions = 0;
+    for (const auto & [_, state] : partitions)
+        if (!state.reached_end)
+            ++active_partitions;
+    if (active_partitions == 0)
+        return {};
 
-    for (const auto & message : messages)
+    /// When the previous round returned nothing, this one waits for messages, `kafka_poll_timeout_ms` for all partitions
+    /// together. Otherwise it takes what the brokers have without waiting.
+    const std::chrono::milliseconds wait{idle ? std::max<size_t>(params.poll_timeout_ms / active_partitions, 1) : 0};
+    size_t remaining_records = params.poll_max_batch_size ? params.poll_max_batch_size : std::numeric_limits<size_t>::max();
+    bool got_records = false;
+
+    /// The partitions are polled in turn, starting after the one that was polled last, so that a partition with
+    /// many messages does not hold back the others.
+    auto it = next_partition ? partitions.lower_bound(*next_partition) : partitions.begin();
+    for (size_t i = 0; i < partitions.size() && remaining_records > 0 && !isCancelled(); ++i, ++it)
     {
-        if (!message)
+        if (it == partitions.end())
+            it = partitions.begin();
+
+        const auto & topic_partition = it->first;
+        auto & state = it->second;
+        if (state.reached_end)
             continue;
 
-        if (message.get_error())
+        auto & reader = getReader(topic_partition, state);
+        const auto records = reader.poll(wait, remaining_records);
+        remaining_records -= std::min(remaining_records, records.size());
+        if (!records.empty())
+            got_records = true;
+
+        for (const auto & record : records)
         {
-            if (message.is_eof())
+            /// A message appended after the start of a bounded stream is not read.
+            if (bounded && record.offset >= state.end_offset)
+                break;
+
+            ProfileEvents::increment(ProfileEvents::KafkaMessagesRead);
+
+            current_record = &record;
+            current_topic_partition = &topic_partition;
+            exception_message.reset();
+            is_dead_letter = false;
+
+            const std::string_view payload = record.value ? std::string_view(*record.value) : std::string_view();
+            const std::string_view key = record.key ? std::string_view(*record.key) : std::string_view();
+            size_t new_rows = 0;
+            if (record.value && payload.size() >= params.schema_registry_skip_bytes)
             {
-                if (bounded)
+                ReadBufferFromMemory buf(payload.data() + params.schema_registry_skip_bytes, payload.size() - params.schema_registry_skip_bytes);
+                new_rows = executor.execute(buf);
+            }
+
+            state.last_offset = record.offset;
+
+            if (new_rows)
+            {
+                ProfileEvents::increment(ProfileEvents::KafkaRowsRead, new_rows);
+
+                Array headers_names;
+                Array headers_values;
+                headers_names.reserve(record.headers.size());
+                headers_values.reserve(record.headers.size());
+                for (const auto & header : record.headers)
                 {
-                    auto it = partitions.find(TopicPartition{message.get_topic(), message.get_partition()});
-                    if (it != partitions.end() && !it->second.reached_end)
+                    headers_names.emplace_back(std::string_view(header.key));
+                    headers_values.emplace_back(header.value ? std::string_view(*header.value) : std::string_view());
+                }
+
+                const bool has_timestamp = record.timestamp_ms >= 0;
+
+                for (size_t row = 0; row < new_rows; ++row)
+                {
+                    for (size_t column_index = 0; column_index < virtual_columns.size(); ++column_index)
                     {
-                        it->second.reached_end = true;
-                        consumer->pause_partitions({cppkafka::TopicPartition(message.get_topic(), message.get_partition())});
+                        const auto & name = virtual_header.getByPosition(column_index).name;
+                        auto & column = virtual_columns[column_index];
+                        if (name == "_topic")
+                            column->insert(topic_partition.first);
+                        else if (name == "_key")
+                            column->insertData(key.data(), key.size());
+                        else if (name == "_offset")
+                            column->insert(static_cast<UInt64>(record.offset));
+                        else if (name == "_partition")
+                            column->insert(static_cast<UInt64>(topic_partition.second));
+                        else if (name == "_timestamp" && has_timestamp)
+                            column->insert(record.timestamp_ms / 1000);
+                        else if (name == "_timestamp_ms" && has_timestamp)
+                            column->insert(DecimalField<Decimal64>(record.timestamp_ms, 3));
+                        else if (name == "_headers.name")
+                            column->insert(headers_names);
+                        else if (name == "_headers.value")
+                            column->insert(headers_values);
+                        else if (name == "_table")
+                            column->insert(table_name);
+                        else if (name == "_raw_message" && exception_message)
+                            column->insertData(payload.data(), payload.size());
+                        else if (name == "_error" && exception_message)
+                            column->insertData(exception_message->data(), exception_message->size());
+                        else
+                            column->insertDefault();
                     }
                 }
-                continue;
+
+                total_rows += new_rows;
             }
-            throw cppkafka::ConsumerException(message.get_error());
-        }
 
-        auto it = partitions.find(TopicPartition{message.get_topic(), message.get_partition()});
-        /// A bounded stream does not read past the end it has seen; the messages polled before pausing are skipped.
-        if (it == partitions.end() || (bounded && it->second.reached_end))
-            continue;
-
-        /// The offsets after the last message can be taken by transaction markers, which are not returned, so a message
-        /// appended after the start of the read can come before the end of the partition event.
-        if (bounded && message.get_offset() >= it->second.end_offset)
-        {
-            it->second.reached_end = true;
-            consumer->pause_partitions({cppkafka::TopicPartition(message.get_topic(), message.get_partition())});
-            continue;
-        }
-
-        ProfileEvents::increment(ProfileEvents::KafkaMessagesRead);
-
-        current_message = &message;
-        exception_message.reset();
-        is_dead_letter = false;
-
-        size_t new_rows = 0;
-        const auto & payload = message.get_payload();
-        if (payload.get_data() && payload.get_size() >= params.schema_registry_skip_bytes)
-        {
-            ReadBufferFromMemory buf(payload.get_data() + params.schema_registry_skip_bytes, payload.get_size() - params.schema_registry_skip_bytes);
-            new_rows = executor.execute(buf);
-        }
-
-        it->second.last_offset = message.get_offset();
-        if (bounded && it->second.last_offset + 1 >= it->second.end_offset)
-        {
-            it->second.reached_end = true;
-            consumer->pause_partitions({cppkafka::TopicPartition(message.get_topic(), message.get_partition())});
-        }
-
-        if (new_rows)
-        {
-            ProfileEvents::increment(ProfileEvents::KafkaRowsRead, new_rows);
-
-            Array headers_names;
-            Array headers_values;
-            for (const auto & header : message.get_header_list())
+            if (is_dead_letter)
             {
-                headers_names.emplace_back(header.get_name());
-                headers_values.emplace_back(static_cast<std::string>(header.get_value()));
+                const auto time_now = std::chrono::system_clock::now();
+                if (auto dead_letter_queue = context->getDeadLetterQueue())
+                    dead_letter_queue->add([&](DeadLetterQueueElement & element) { element = DeadLetterQueueElement{
+                            .table_engine = DeadLetterQueueElement::StreamType::Kafka,
+                            .event_time = timeInSeconds(time_now),
+                            .event_time_microseconds = timeInMicroseconds(time_now),
+                            .database = params.storage_id.database_name,
+                            .table = params.storage_id.table_name,
+                            .raw_message = String(payload),
+                            .error = exception_message.value(),
+                            .details = DeadLetterQueueElement::KafkaDetails{
+                                .topic_name = topic_partition.first,
+                                .partition = topic_partition.second,
+                                .offset = record.offset,
+                                .key = String(key)}}; });
+                else
+                    LOG_WARNING(log, "Table system.dead_letter_queue is not configured, skipping message");
             }
-
-            const auto timestamp = message.get_timestamp();
-            const String key = static_cast<std::string>(message.get_key());
-
-            for (size_t i = 0; i < new_rows; ++i)
-            {
-                for (size_t column_index = 0; column_index < virtual_columns.size(); ++column_index)
-                {
-                    const auto & name = virtual_header.getByPosition(column_index).name;
-                    auto & column = virtual_columns[column_index];
-                    if (name == "_topic")
-                        column->insert(message.get_topic());
-                    else if (name == "_key")
-                        column->insert(key);
-                    else if (name == "_offset")
-                        column->insert(static_cast<UInt64>(message.get_offset()));
-                    else if (name == "_partition")
-                        column->insert(static_cast<UInt64>(message.get_partition()));
-                    else if (name == "_timestamp" && timestamp)
-                        column->insert(std::chrono::duration_cast<std::chrono::seconds>(timestamp->get_timestamp()).count());
-                    else if (name == "_timestamp_ms" && timestamp)
-                        column->insert(DecimalField<Decimal64>(
-                            std::chrono::duration_cast<std::chrono::milliseconds>(timestamp->get_timestamp()).count(), 3));
-                    else if (name == "_headers.name")
-                        column->insert(headers_names);
-                    else if (name == "_headers.value")
-                        column->insert(headers_values);
-                    else if (name == "_table")
-                        column->insert(table_name);
-                    else if (name == "_raw_message" && exception_message)
-                        column->insertData(reinterpret_cast<const char *>(payload.get_data()), payload.get_size());
-                    else if (name == "_error" && exception_message)
-                        column->insertData(exception_message->data(), exception_message->size());
-                    else
-                        column->insertDefault();
-                }
-            }
-
-            total_rows += new_rows;
         }
 
-        if (is_dead_letter)
-        {
-            const auto time_now = std::chrono::system_clock::now();
-            if (auto dead_letter_queue = context->getDeadLetterQueue())
-                dead_letter_queue->add([&](DeadLetterQueueElement & element) { element = DeadLetterQueueElement{
-                        .table_engine = DeadLetterQueueElement::StreamType::Kafka,
-                        .event_time = timeInSeconds(time_now),
-                        .event_time_microseconds = timeInMicroseconds(time_now),
-                        .database = params.storage_id.database_name,
-                        .table = params.storage_id.table_name,
-                        .raw_message = String(reinterpret_cast<const char *>(payload.get_data()), payload.get_size()),
-                        .error = exception_message.value(),
-                        .details = DeadLetterQueueElement::KafkaDetails{
-                            .topic_name = message.get_topic(),
-                            .partition = message.get_partition(),
-                            .offset = message.get_offset(),
-                            .key = static_cast<std::string>(message.get_key())}}; });
-            else
-                LOG_WARNING(log, "Table system.dead_letter_queue is not configured, skipping message");
-        }
+        /// The position advances past the control batches (e.g. transaction markers) too.
+        if (bounded && (reader.position() >= state.end_offset || state.last_offset + 1 >= state.end_offset))
+            state.reached_end = true;
+
+        auto next = std::next(it);
+        next_partition = next == partitions.end() ? partitions.begin()->first : next->first;
     }
 
-    current_message = nullptr;
+    idle = !got_records;
+
+    current_record = nullptr;
+    current_topic_partition = nullptr;
 
     /// The rows are returned before the stream finishes, see `tryGenerate`.
     finishIfAllPartitionsReachedEnd();

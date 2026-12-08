@@ -578,8 +578,12 @@ void StorageKafka2::readStream(
     auto modified_context = Context::createCopy(query_context);
     modified_context->applySettingsChanges(settings_adjustments);
 
+    auto consumer_configuration = getConsumerConfiguration(0);
     KafkaStreamSource::Params params{
-        .consumer_configuration = getConsumerConfiguration(0, {}),
+        .client_configuration = std::move(consumer_configuration.client),
+        .fetch_max_bytes = consumer_configuration.fetch_max_bytes,
+        .fetch_min_bytes = consumer_configuration.fetch_min_bytes,
+        .fetch_max_wait = consumer_configuration.fetch_max_wait,
         .topics = topics,
         .format_name = format_name,
         .handle_error_mode = getHandleKafkaErrorMode(),

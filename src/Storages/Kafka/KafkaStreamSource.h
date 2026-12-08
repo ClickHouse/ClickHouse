@@ -7,13 +7,13 @@
 #include <Interpreters/StorageID.h>
 #include <Processors/ISource.h>
 #include <Storages/StorageSnapshot.h>
+#include <Storages/Kafka/Clients/Client.h>
+#include <Storages/Kafka/Clients/PartitionReader.h>
 #include <Common/Logger.h>
-#include <Common/PipeFDs.h>
 #include <Common/Stopwatch.h>
 
-#include <cppkafka/configuration.h>
-#include <cppkafka/consumer.h>
-
+#include <atomic>
+#include <chrono>
 #include <map>
 #include <memory>
 #include <optional>
@@ -26,7 +26,7 @@ namespace DB
 ///
 /// Unlike a direct `SELECT` from the table, it does not consume the messages on behalf of the consumer group:
 /// it does not join the group, does not use the offsets committed by the group and never commits.
-/// Instead, it assigns all partitions of the topics to its own consumer, starting at the cursor of the query:
+/// Instead, it reads all partitions of the topics, starting at the cursor of the query:
 ///     {'<topic>': {'<partition>': <offset of the last read message>, ...}, ...}
 /// The cursor splits its keys by dots, so a dot in a topic name is written as `%2E` (and `%` as `%25`).
 /// A partition absent in the cursor is read from the beginning. An offset outside of a partition is an error.
@@ -36,14 +36,21 @@ namespace DB
 /// For an incremental refresh of a materialized view, it reports the cursor it advanced to through `Context::getStreamingCursor`.
 /// An unbounded stream checks the topics for new partitions periodically.
 ///
-/// When there are no messages, the source waits for the consumer queue asynchronously (the queue writes to a pipe when
-/// it gets a new event), so that it does not occupy a thread of the pipeline.
+/// The partitions are read with the in-tree client (`Storages/Kafka/Clients`), one `Kafka::PartitionReader` each.
+/// When there are no messages, a fetch waits on the broker for at most `kafka_poll_timeout_ms` per round over the
+/// partitions; the cancellation of the query interrupts it.
 class KafkaStreamSource final : public ISource
 {
 public:
     struct Params
     {
-        cppkafka::Configuration consumer_configuration;
+        Kafka::ClientConfig client_configuration;
+        /// How many bytes of a partition one fetch asks for.
+        Int32 fetch_max_bytes = 1 << 20;
+        /// The broker holds a fetch, up to `fetch_max_wait`, while it has less than that.
+        Int32 fetch_min_bytes = 1;
+        /// How long the broker holds one fetch at most.
+        std::chrono::milliseconds fetch_max_wait{500};
         Names topics;
         String format_name;
         StreamingHandleErrorMode handle_error_mode = StreamingHandleErrorMode::DEFAULT;
@@ -67,15 +74,9 @@ public:
     String getName() const override { return "KafkaStreamSource"; }
     bool isUnboundedSource() const override { return stream_settings.subscribe_for_updates; }
 
-    Status prepare() override;
-    void work() override;
-    int schedule() override;
-#if defined(OS_LINUX) || defined(OS_DARWIN)
-    std::tuple<int, uint32_t, Int64> scheduleForEvent() override;
-#endif
-
     Chunk generate() override;
     std::optional<Chunk> tryGenerate() override;
+    void onCancel() noexcept override;
 
 private:
     struct PartitionState
@@ -84,17 +85,19 @@ private:
         Int64 last_offset = -1;
         /// The end of the partition is reached (for a bounded stream).
         bool reached_end = false;
-        /// The high watermark at the start of a bounded stream.
+        /// The end of a bounded stream: the last stable offset of the partition at its start.
         Int64 end_offset = 0;
+        /// Reads the partition from the offset after `last_offset`, created when the partition is read first.
+        std::unique_ptr<Kafka::PartitionReader> reader;
     };
 
     using TopicPartition = std::pair<String, Int32>;
 
+    Chunk generateImpl();
     void start();
-    /// Adds the partitions of the topics that are not assigned yet, returns true if there are new ones.
-    bool discoverPartitions();
-    void assignPartitions();
-    void drainWakeupPipe();
+    /// Adds the partitions of the topics that are not known yet.
+    void discoverPartitions();
+    Kafka::PartitionReader & getReader(const TopicPartition & topic_partition, PartitionState & state);
     bool allPartitionsReachedEnd() const;
     void finishIfAllPartitionsReachedEnd();
     void reportFinalCursor() const;
@@ -113,14 +116,18 @@ private:
     /// The offsets of the cursor of the query, including the partitions that do not exist yet.
     std::map<TopicPartition, Int64> cursor_offsets;
 
-    /// The consumer queue writes to it when it gets an event while the source is idle. Declared before the consumer,
-    /// so that it is closed after the consumer is destroyed.
-    LazyPipeFDs wakeup_pipe;
-    std::unique_ptr<cppkafka::Consumer> consumer;
+    /// Set by `onCancel`: interrupts the requests to the brokers of the thread that reads, see `Kafka::Net::InterruptionScope`.
+    std::atomic<bool> cancelled_flag = false;
+    /// Created in the constructor (it does not connect to the brokers), so that `onCancel` can use it from another thread.
+    /// Declared before the partitions, so that their readers are destroyed before it.
+    std::unique_ptr<Kafka::Client> client;
     std::map<TopicPartition, PartitionState> partitions;
+    bool started = false;
+    /// The partition that the next round over the partitions starts with.
+    std::optional<TopicPartition> next_partition;
     /// For an unbounded stream: the time since the last check for new partitions.
     Stopwatch since_partitions_discovery;
-    /// The last poll returned nothing: wait for the wakeup pipe.
+    /// The last round over the partitions returned nothing: the next one waits for messages.
     bool idle = false;
     bool stream_finished = false;
 };
