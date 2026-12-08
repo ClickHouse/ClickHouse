@@ -33,6 +33,8 @@ INNER s k	0	10000	9547593874353384857
 INNER s k	1	10000	9547593874353384857
 LEFT SEMI lcs k32	0	10000	1861892539944844105
 LEFT SEMI lcs k32	1	10000	1861892539944844105
+INNER k k2 k32	0	10000	9547593874353384857
+INNER k k2 k32	1	10000	9547593874353384857
 -- 4 buckets, and buckets that split while the build runs
 INNER k, 4 buckets	0	10100	8970260339094863875
 INNER k, 4 buckets	1	10100	8970260339094863875
@@ -73,6 +75,8 @@ lazy_grace_inner_s_0	1	0	0	0
 lazy_grace_inner_s_1	1	1	1	0
 lazy_grace_inner_s_k_0	1	0	0	0
 lazy_grace_inner_s_k_1	1	1	2	0
+lazy_grace_inner_three_keys_0	1	0	0	0
+lazy_grace_inner_three_keys_1	1	0	0	0
 lazy_grace_left_semi_k_0	1	0	0	0
 lazy_grace_left_semi_k_1	1	1	1	0
 lazy_grace_left_semi_lcs_k32_0	1	0	0	0

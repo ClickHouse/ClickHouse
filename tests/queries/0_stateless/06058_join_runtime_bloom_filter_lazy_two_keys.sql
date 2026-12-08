@@ -1,4 +1,4 @@
--- With `join_runtime_bloom_filter_lazy`, a join on several keys whose hash table packs the keys into one fixed-size key
+-- With `join_runtime_bloom_filter_lazy`, a join on two keys whose hash table packs the keys into one fixed-size key
 -- builds the Bloom filter of each key column from the packed keys. Each query runs with the setting off and on, and both
 -- must return the same rows.
 
@@ -80,6 +80,9 @@ SELECT 'INNER s k', 0, count(), sum(cityHash64(p.m, b.v)) FROM lazy_bloom2_probe
 SELECT 'INNER s k', 1, count(), sum(cityHash64(p.m, b.v)) FROM lazy_bloom2_probe AS p INNER JOIN lazy_bloom2_build AS b ON p.s = b.s AND p.k = b.k SETTINGS join_runtime_bloom_filter_lazy = 1, log_comment = 'lazy_bloom2_hashed_1';
 SELECT 'INNER lcs k', 0, count(), sum(cityHash64(p.m, b.v)) FROM lazy_bloom2_probe AS p INNER JOIN lazy_bloom2_build AS b ON p.lcs = b.lcs AND p.k = b.k SETTINGS join_runtime_bloom_filter_lazy = 0, log_comment = 'lazy_bloom2_hashed_0';
 SELECT 'INNER lcs k', 1, count(), sum(cityHash64(p.m, b.v)) FROM lazy_bloom2_probe AS p INNER JOIN lazy_bloom2_build AS b ON p.lcs = b.lcs AND p.k = b.k SETTINGS join_runtime_bloom_filter_lazy = 1, log_comment = 'lazy_bloom2_hashed_1';
+-- A join on three keys keeps the filters of the build streams.
+SELECT 'INNER k k2 k32', 0, count(), sum(cityHash64(p.m, b.v)) FROM lazy_bloom2_probe AS p INNER JOIN lazy_bloom2_build AS b ON p.k = b.k AND p.k2 = b.k2 AND p.k32 = b.k32 SETTINGS join_runtime_bloom_filter_lazy = 0, log_comment = 'lazy_bloom2_three_keys_0';
+SELECT 'INNER k k2 k32', 1, count(), sum(cityHash64(p.m, b.v)) FROM lazy_bloom2_probe AS p INNER JOIN lazy_bloom2_build AS b ON p.k = b.k AND p.k2 = b.k2 AND p.k32 = b.k32 SETTINGS join_runtime_bloom_filter_lazy = 1, log_comment = 'lazy_bloom2_three_keys_1';
 
 SELECT '-- a hash table split into parts';
 SELECT 'parallel INNER k k2', 0, count(), sum(cityHash64(p.m, b.v)) FROM lazy_bloom2_probe AS p INNER JOIN lazy_bloom2_build AS b ON p.k = b.k AND p.k2 = b.k2 SETTINGS join_runtime_bloom_filter_lazy = 0, hash_join_layout = 'parallel', log_comment = 'lazy_bloom2_0';

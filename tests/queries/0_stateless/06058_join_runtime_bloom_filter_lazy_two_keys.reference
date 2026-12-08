@@ -26,6 +26,8 @@ INNER s k	0	10000	9547593874353384857
 INNER s k	1	10000	9547593874353384857
 INNER lcs k	0	10000	9547593874353384857
 INNER lcs k	1	10000	9547593874353384857
+INNER k k2 k32	0	10000	9547593874353384857
+INNER k k2 k32	1	10000	9547593874353384857
 -- a hash table split into parts
 parallel INNER k k2	0	10000	9547593874353384857
 parallel INNER k k2	1	10000	9547593874353384857
@@ -45,3 +47,5 @@ lazy_bloom2_nullable_0	1	0	0	0
 lazy_bloom2_nullable_1	1	1	1	0
 lazy_bloom2_stats_fit_0	1	0	0	0
 lazy_bloom2_stats_fit_1	1	0	0	0
+lazy_bloom2_three_keys_0	1	0	0	0
+lazy_bloom2_three_keys_1	1	0	0	0

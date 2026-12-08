@@ -83,6 +83,9 @@ SELECT 'INNER s k', 0, count(), sum(cityHash64(p.m, b.v)) FROM lazy_grace_probe 
 SELECT 'INNER s k', 1, count(), sum(cityHash64(p.m, b.v)) FROM lazy_grace_probe AS p INNER JOIN lazy_grace_build AS b ON p.s = b.s AND p.k = b.k SETTINGS join_runtime_bloom_filter_lazy = 1, log_comment = 'lazy_grace_inner_s_k_1';
 SELECT 'LEFT SEMI lcs k32', 0, count(), sum(cityHash64(p.m)) FROM lazy_grace_probe AS p LEFT SEMI JOIN lazy_grace_build AS b ON p.lcs = b.lcs AND p.k32 = b.k32 SETTINGS join_runtime_bloom_filter_lazy = 0, log_comment = 'lazy_grace_left_semi_lcs_k32_0';
 SELECT 'LEFT SEMI lcs k32', 1, count(), sum(cityHash64(p.m)) FROM lazy_grace_probe AS p LEFT SEMI JOIN lazy_grace_build AS b ON p.lcs = b.lcs AND p.k32 = b.k32 SETTINGS join_runtime_bloom_filter_lazy = 1, log_comment = 'lazy_grace_left_semi_lcs_k32_1';
+-- A join on three keys keeps the filters of the build streams.
+SELECT 'INNER k k2 k32', 0, count(), sum(cityHash64(p.m, b.v)) FROM lazy_grace_probe AS p INNER JOIN lazy_grace_build AS b ON p.k = b.k AND p.k2 = b.k2 AND p.k32 = b.k32 SETTINGS join_runtime_bloom_filter_lazy = 0, log_comment = 'lazy_grace_inner_three_keys_0';
+SELECT 'INNER k k2 k32', 1, count(), sum(cityHash64(p.m, b.v)) FROM lazy_grace_probe AS p INNER JOIN lazy_grace_build AS b ON p.k = b.k AND p.k2 = b.k2 AND p.k32 = b.k32 SETTINGS join_runtime_bloom_filter_lazy = 1, log_comment = 'lazy_grace_inner_three_keys_1';
 
 SELECT '-- 4 buckets, and buckets that split while the build runs';
 SELECT 'INNER k, 4 buckets', 0, count(), sum(cityHash64(p.m, b.v)) FROM lazy_grace_probe AS p INNER JOIN lazy_grace_build AS b ON p.k = b.k SETTINGS join_runtime_bloom_filter_lazy = 0, grace_hash_join_initial_buckets = 4, log_comment = 'lazy_grace_inner_k_4_buckets_0';

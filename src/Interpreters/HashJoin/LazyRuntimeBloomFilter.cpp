@@ -100,6 +100,10 @@ constexpr double BUILD_COST_MARGIN = 2;
 constexpr size_t FIRST_DECISION_ROWS = 8192;
 
 constexpr size_t MIN_BITS_PER_KEY = 8;
+
+/// A join on more keys keeps the filters of the build streams: the filters of the join were measured only on joins on one
+/// and two keys.
+constexpr size_t MAX_KEYS = 2;
 constexpr size_t MAX_BITS_PER_KEY = 16;
 constexpr size_t FILTER_BYTES_GRANULARITY = SplitBlockBloomFilter::PARTITIONS * sizeof(SplitBlockBloomFilter::Block);
 
@@ -205,10 +209,10 @@ VectorWithMemoryTracking<DeferredRuntimeBloomFilter> deferRuntimeBloomFilters(co
     if (!query_context)
         return deferred;
     auto lookup = query_context->getRuntimeFilterLookup();
-    if (!lookup)
+    const auto & key_names = table_join.getOnlyClause().key_names_right;
+    if (!lookup || key_names.size() > MAX_KEYS)
         return deferred;
 
-    const auto & key_names = table_join.getOnlyClause().key_names_right;
     for (const auto & descriptor : table_join.getSharedRuntimeFilterDescriptors())
     {
         /// The streams keep it: it is ready when the probe starts, while the join builds its filters only after the build.
