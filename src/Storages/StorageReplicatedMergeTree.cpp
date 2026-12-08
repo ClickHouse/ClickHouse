@@ -7479,7 +7479,7 @@ void StorageReplicatedMergeTree::alter(
         if (changes_partition_key_column_type)
         {
             Coordination::Stat mutations_stat;
-            zookeeper->get(fs::path(zookeeper_path) / "mutations", &mutations_stat);
+            zookeeper->get(zookeeper_path + "/mutations", &mutations_stat);
             mutations_version_before_legacy_scope_check = mutations_stat.version;
 
             if (auto legacy_mutations = getMutationsWithLegacyPartitionScope(); !legacy_mutations.empty())
@@ -7691,7 +7691,7 @@ void StorageReplicatedMergeTree::alter(
         {
             /// No mutation entry is created, so nothing else fences `/mutations`: a concurrently created legacy
             /// entry must fail the commit (and the check above is repeated on the retry).
-            ops.emplace_back(zkutil::makeCheckRequest(fs::path(zookeeper_path) / "mutations", *mutations_version_before_legacy_scope_check));
+            ops.emplace_back(zkutil::makeCheckRequest(zookeeper_path + "/mutations", *mutations_version_before_legacy_scope_check));
         }
 
         if (auto txn = query_context->getZooKeeperMetadataTransaction())
@@ -11655,10 +11655,10 @@ Strings StorageReplicatedMergeTree::getMutationsWithLegacyPartitionScope() const
     /// consider an entry done everywhere only if it is not greater than the `mutation_pointer` of every replica.
     String min_replicas_mutation_pointer;
     std::optional<UInt64> min_pointer;
-    for (const String & replica : zookeeper->getChildren(fs::path(zookeeper_path) / "replicas"))
+    for (const String & replica : zookeeper->getChildren(zookeeper_path + "/replicas"))
     {
         String pointer;
-        zookeeper->tryGet(fs::path(zookeeper_path) / "replicas" / replica / "mutation_pointer", pointer);
+        zookeeper->tryGet(zookeeper_path + "/replicas/" + replica + "/mutation_pointer", pointer);
         if (pointer.empty())
         {
             min_pointer.reset();
