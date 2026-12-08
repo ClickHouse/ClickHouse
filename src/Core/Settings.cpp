@@ -2334,7 +2334,7 @@ Merges change the columns that the expression reads in these cases, so the setti
 - Tables with `TTL ... GROUP BY`.
 - Columns whose expression reads a column with a `TTL`, directly or through other `MATERIALIZED` columns.
 
-The setting assumes that each stored value equals its expression. A filter can skip rows incorrectly when this does not hold:
+The setting assumes that each stored value equals its expression. If a value differs, a query can return wrong results: a filter can skip matching rows, and `count()` can count rows that do not match. A value can differ for:
 
 - Rows inserted with explicit values (`insert_allow_materialized_columns`).
 - Rows inserted with settings that change the expression's value, for example `least_greatest_legacy_null_behavior`.
