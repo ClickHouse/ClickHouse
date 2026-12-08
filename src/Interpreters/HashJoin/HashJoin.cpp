@@ -2496,7 +2496,7 @@ bool HashJoin::hasPostBuildPhase() const
         && table_join->joinRuntimeFilterFromFixedHashTable()
         && !table_join->getSharedRuntimeFilterDescriptors().empty();
 
-    const bool needs_lazy_runtime_bloom_filter = data && data->rows_to_join && !runtime_bloom_filters_deferred_to_hash_table.empty();
+    const bool needs_lazy_runtime_bloom_filter = data && data->rows_to_join && !deferred_runtime_bloom_filters.empty();
 
     return rightTableCanBeReranged() || canConvertToFixedHashMap() || needs_shared_filter_publish || needs_lazy_runtime_bloom_filter;
 }
@@ -2509,32 +2509,31 @@ void HashJoin::runPostBuildPhase()
     createLazyRuntimeBloomFilter();
 }
 
-void HashJoin::deferRuntimeBloomFiltersToHashTable()
+void HashJoin::deferRuntimeBloomFiltersToJoin()
 {
-    /// The table keeps only the hash of keys of these types.
+    /// These tables retain only hashes. The filter needs the original key values.
     const Type key_type = keyType();
     if (key_type == Type::hashed || key_type == Type::two_level_hashed)
         return;
-    runtime_bloom_filters_deferred_to_hash_table = deferRuntimeBloomFilters(*table_join, right_table_keys);
+    deferred_runtime_bloom_filters = deferRuntimeBloomFilters(*table_join, right_table_keys);
 }
 
-VectorWithMemoryTracking<DeferredRuntimeBloomFilter> HashJoin::releaseRuntimeBloomFiltersDeferredToHashTable()
+VectorWithMemoryTracking<DeferredRuntimeBloomFilter> HashJoin::takeDeferredRuntimeBloomFilters()
 {
-    return std::exchange(runtime_bloom_filters_deferred_to_hash_table, {});
+    return std::exchange(deferred_runtime_bloom_filters, {});
 }
 
 void HashJoin::createLazyRuntimeBloomFilter()
 {
-    if (runtime_bloom_filters_deferred_to_hash_table.empty() || !data || !data->rows_to_join)
+    if (deferred_runtime_bloom_filters.empty() || !data || !data->rows_to_join)
         return;
-    const auto deferred_filters = std::exchange(runtime_bloom_filters_deferred_to_hash_table, {});
+    const auto deferred_filters = takeDeferredRuntimeBloomFilters();
 
     auto query_context = CurrentThread::get().tryGetQueryContext();
     if (!query_context)
         return;
     auto lookup = query_context->getRuntimeFilterLookup();
 
-    /// All build streams have registered their filters, because the build is complete.
     auto targets = findDeferredFilterTargets(*lookup, deferred_filters);
     if (targets.empty())
         return;

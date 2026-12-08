@@ -19,14 +19,10 @@ struct SharedRuntimeFilterDescriptor
     String filter_key;
     String build_key_name;
     DataTypePtr common_type;
-    /// The type of the values in the filter. Unlike `common_type`, it does not follow the casts of the join keys.
+    /// The filter keeps its original type when the planner casts the join keys and updates `common_type`.
     DataTypePtr filter_type;
-    /// For `join_runtime_bloom_filter_lazy`: the bytes of the Bloom filter that each build stream allocates, and whether it
-    /// sets at most the allowed share of its bits for the keys expected on the build side, see `streamBloomFilter`. A join
-    /// leaves such a filter to the streams.
     UInt64 stream_bloom_filter_bytes = 0;
     bool stream_bloom_filter_fits_expected_keys = false;
-    /// The planner's estimates of the rows of the two sides, for `join_runtime_bloom_filter_lazy`.
     std::optional<UInt64> probe_rows_estimate;
     std::optional<UInt64> build_rows_estimate;
 };
@@ -54,8 +50,7 @@ struct JoinOperator
     /// For INNER JOINs, residual filter is the same as expression
     VectorWithMemoryTracking<JoinActionRef> residual_filter = {};
 
-    /// Runtime filters that `HashJoin` may replace with a filter built from its hash table: a shared `FixedHashMap` runtime
-    /// filter, or a Bloom filter with `join_runtime_bloom_filter_lazy`. Set by the `joinRuntimeFilter` optimizer pass.
+    /// Runtime filters the join may replace under their original lookup keys.
     VectorWithMemoryTracking<SharedRuntimeFilterDescriptor> shared_runtime_filter_descriptors = {};
 
     explicit JoinOperator(
@@ -151,7 +146,7 @@ struct JoinSettings
     bool enable_robin_hood_hash_for_joins;
     bool enable_robin_hood_hash_under_memory_pressure;
     bool join_runtime_filter_from_fixed_hash_table;
-    /// Not serialized: a step taken over the wire gets `false`, so its build streams build the Bloom filters.
+    /// Deserialized join steps keep Bloom filter construction in the build streams.
     bool join_runtime_bloom_filter_lazy = false;
     /// A deserialized plan without these names compares `String` keys exactly.
     bool enable_packed_string_keys_in_hash_join;

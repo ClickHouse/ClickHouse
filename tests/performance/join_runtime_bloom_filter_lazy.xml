@@ -1,7 +1,5 @@
 <test>
-    <!-- Build sides of 10M and 13M keys. The build streams drop their bloom filter at this size: 4 MiB, the largest that
-         statistics give it, saturates above about 8.7M keys. With `join_runtime_bloom_filter_lazy` the hash table builds
-         one of the exact size. Present probe keys are even, absent ones odd. -->
+    <!-- Both build sizes saturate the 4 MiB statistics-sized stream filter. Even probe keys match and odd keys miss. -->
     <settings>
         <join_runtime_filter_from_fixed_hash_table>0</join_runtime_filter_from_fixed_hash_table>
         <query_plan_join_swap_table>0</query_plan_join_swap_table>
@@ -22,7 +20,7 @@
     <query>SELECT count() FROM (SELECT (r % 10000000) * 2 + (n % 100 >= 10) AS k FROM lazy_bloom_fact) AS f INNER JOIN lazy_bloom_build_10m AS b ON f.k = b.k</query>
     <query>SELECT count() FROM (SELECT (r % 13000000) * 2 + (n % 100 >= 1) AS k FROM lazy_bloom_fact) AS f INNER JOIN lazy_bloom_build_13m AS b ON f.k = b.k</query>
 
-    <!-- Work on each probe row before the join, which a dropped row saves -->
+    <!-- Dropping a probe row early can avoid evaluating `sipHash64`. -->
     <query>SELECT count() FROM (SELECT (r % 10000000) * 2 + (n % 100 >= 1) AS k, sipHash64(repeat(toString(r), 8)) AS w FROM lazy_bloom_fact) AS f INNER JOIN lazy_bloom_build_10m AS b ON f.k = b.k WHERE w != 0</query>
 
     <drop_query>DROP TABLE IF EXISTS lazy_bloom_fact</drop_query>

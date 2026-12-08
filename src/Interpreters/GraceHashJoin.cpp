@@ -1341,7 +1341,7 @@ void GraceHashJoin::onBuildPhaseFinish()
     hash_join->onBuildPhaseFinish();
 }
 
-void GraceHashJoin::deferRuntimeBloomFiltersToHashTable()
+void GraceHashJoin::deferRuntimeBloomFiltersToJoin()
 {
     buildDeferredRuntimeBloomFilters(deferRuntimeBloomFilters(*table_join, *right_sample_block));
 }
@@ -1353,7 +1353,7 @@ void GraceHashJoin::buildDeferredRuntimeBloomFilters(VectorWithMemoryTracking<De
     auto query_context = CurrentThread::get().tryGetQueryContext();
     if (!query_context)
         return;
-    /// The filters may take as much memory as the hash table holds before it spills, see `hasMemoryOverflow`.
+    /// Use the spill trigger from `hasMemoryOverflow` to budget the estimated filter bytes.
     const size_t max_filter_bytes = external_join_threshold ? external_join_threshold / 2 : table_join->sizeLimits().max_bytes;
     runtime_bloom_filter
         = std::make_unique<GraceRuntimeBloomFilter>(query_context->getRuntimeFilterLookup(), std::move(deferred), max_filter_bytes);

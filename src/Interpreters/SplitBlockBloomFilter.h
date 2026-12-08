@@ -18,9 +18,8 @@ public:
 
     static constexpr size_t BITS_PER_KEY = 8;
 
-    /// The block of a hash comes from its high bits (see `blockIndex`), so in a filter of a multiple of `PARTITIONS` blocks
-    /// the hashes of one partition land in their own `PARTITIONS`-th part of the blocks, and threads can insert the hashes
-    /// of different partitions at the same time.
+    /// When the block count is a multiple of `PARTITIONS`, the high hash bits assign disjoint blocks to each partition.
+    /// Writers in different partitions can then insert concurrently.
     static constexpr size_t PARTITIONS = 256;
     static size_t partitionOfHash(UInt64 hash) { return hash >> 56; }
 
@@ -35,8 +34,7 @@ public:
 
     void mergeFrom(const SplitBlockBloomFilter & source);
 
-    /// The filter of half the blocks that holds the same hashes. `blockIndex` scales the high half of the hash to the number of
-    /// blocks, so block `i` of the result is the union of blocks `2 * i` and `2 * i + 1`. The number of blocks must be even.
+    /// Requires an even block count. Halving maps each pair of adjacent blocks to one block, preserving every inserted key.
     SplitBlockBloomFilter halved() const;
 
     size_t countSetBits() const;

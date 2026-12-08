@@ -9,8 +9,7 @@
 namespace DB
 {
 
-/// The hash of a key in the `SplitBlockBloomFilter` of a JOIN runtime filter. It depends only on the bytes of the key, so a
-/// key gets the same hash from a column, read as fixed-size values or by `getDataAt`, and from the hash table of a join.
+/// The build and probe must hash identical key bytes, whether they come from a column or the join's hash table.
 struct RuntimeBloomFilterHash
 {
     static constexpr UInt64 seed = 42;
@@ -29,14 +28,13 @@ struct RuntimeBloomFilterHash
             case 2: return ofInteger<UInt16>(data);
             case 4: return ofInteger<UInt32>(data);
             case 8: return ofInteger<UInt64>(data);
-            default: return ofLongBytes(data, size);
+            default: return cityHash(data, size);
         }
     }
 
-    /// Of a key longer than 8 bytes.
-    static UInt64 ofLongBytes(const char * data, size_t size) { return CityHash_v1_0_2::CityHash64WithSeed(data, size, seed); }
+    static UInt64 cityHash(const char * data, size_t size) { return CityHash_v1_0_2::CityHash64WithSeed(data, size, seed); }
 
-    /// Of a `PackedStringJoinKey`: the inline bytes of a short string, or the hash of a long one.
+    /// `PackedStringJoinKey` stores short strings inline and long strings as hashes.
     static UInt64 ofPackedString(UInt128 key)
     {
         return intHash64(key.items[0] ^ intHash64(key.items[1] ^ seed));

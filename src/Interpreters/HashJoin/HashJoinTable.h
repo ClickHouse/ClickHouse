@@ -329,18 +329,13 @@ public:
     /// Frees the maps. The table stays, so that a concurrent `keys` stays valid.
     void releaseMaps();
 
-    /// The parts that `appendKeyHashes` splits the keys into, so that threads can walk different parts at once.
-    static constexpr size_t KEY_HASH_PARTS = 256;
-
-    /// A runtime Bloom filter built from a table of these types hashes the packed keys, see `RuntimeBloomFilterHash`.
     static constexpr bool isPackedStringType(Type type)
     {
         return type == Type::key_packed_string || type == Type::two_level_key_packed_string;
     }
 
-    /// For each key in part `part` of the map, appends to `hashes[i]` the hash that `RuntimeBloomFilterHash` gives the value
-    /// of key column `key_positions[i]` (its position in the `ON` clause). A direct-addressed map has all its keys in part 0.
-    /// Throws `UNSUPPORTED_JOIN_KEYS` for a map of the hashes of the keys.
+    /// Append hashes for `ON` column `key_positions[i]` to `hashes[i]`. Direct-addressed maps put every key in part 0.
+    /// Hash-only maps throw `UNSUPPORTED_JOIN_KEYS` because the original keys cannot be recovered.
     void appendKeyHashes(size_t part, std::span<const size_t> key_positions, std::span<PaddedPODArray<UInt64>> hashes) const;
 
     /// The map of the key type `TYPE`, which must be `type()`.

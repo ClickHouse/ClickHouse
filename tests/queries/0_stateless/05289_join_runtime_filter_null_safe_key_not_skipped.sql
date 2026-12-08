@@ -15,8 +15,7 @@ SET enable_parallel_replicas = 0;
 SET enable_join_runtime_filters = 1, join_algorithm = 'parallel_hash', collect_hash_table_stats_during_joins = 1,
     join_runtime_filter_size_from_hash_table_stats = 1, join_runtime_bloom_filter_max_ratio_of_set_bits = 0.005,
     query_plan_join_swap_table = 0;
--- The test checks the Bloom filter of the build streams. With `join_runtime_bloom_filter_lazy`, the hash table decides
--- whether to build it from its 2M keys for the 100000 probe rows.
+-- Exercise the saturation check on the build streams' filter for `a`.
 SET join_runtime_bloom_filter_lazy = 0;
 -- The hash table statistics are keyed by the join order optimization, which assigns no key when it is disabled.
 SET query_plan_optimize_join_order_limit = 10, query_plan_optimize_join_order_randomize = 0;

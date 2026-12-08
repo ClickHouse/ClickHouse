@@ -571,7 +571,7 @@ void HashJoinTable::appendKeyHashesTyped(
             auto visit_cell = [&](const auto & cell) ALWAYS_INLINE { visit_key(cell.getKey()); };
             if constexpr (requires { map.impls; })
             {
-                if constexpr (Map::NUM_BUCKETS == KEY_HASH_PARTS)
+                if constexpr (Map::NUM_BUCKETS == NUM_HASH_TABLE_BUCKETS)
                 {
                     const auto & impl = map.impls[part];
                     impl.forEachCellInOffsetRange(0, impl.getBufferSizeInCells() + 1, visit_cell);
@@ -581,7 +581,7 @@ void HashJoinTable::appendKeyHashesTyped(
                     static_assert(Map::NUM_BUCKETS == 1);
                     const auto & impl = map.impls[0];
                     const size_t offsets = impl.getBufferSizeInCells() + 1;
-                    impl.forEachCellInOffsetRange(offsets * part / KEY_HASH_PARTS, offsets * (part + 1) / KEY_HASH_PARTS, visit_cell);
+                    impl.forEachCellInOffsetRange(offsets * part / NUM_HASH_TABLE_BUCKETS, offsets * (part + 1) / NUM_HASH_TABLE_BUCKETS, visit_cell);
                 }
             }
             else if (part == 0)
@@ -605,7 +605,7 @@ void HashJoinTable::appendKeyHashesTyped(
                 for (const auto & column : layout.packed)
                 {
                     const char * value = bytes + column.offset;
-                    /// The hash that `ofBytes` gives, without the call to it, which is not inlined.
+                    /// Inline the common widths of `RuntimeBloomFilterHash::ofBytes`.
                     UInt64 hash;
                     if (column.width == sizeof(UInt64))
                         hash = RuntimeBloomFilterHash::ofInteger<UInt64>(value);

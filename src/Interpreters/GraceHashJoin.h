@@ -131,8 +131,8 @@ public:
 
     void onBuildPhaseFinish() override;
 
-    void deferRuntimeBloomFiltersToHashTable() override;
-    /// Builds the Bloom filters of `deferred` from the right blocks that it gets from now on. Call before the first of them.
+    void deferRuntimeBloomFiltersToJoin() override;
+    /// Call before the first right block, including blocks replayed during a spill.
     void buildDeferredRuntimeBloomFilters(VectorWithMemoryTracking<DeferredRuntimeBloomFilter> deferred);
 
     static bool isSupported(const std::shared_ptr<TableJoin> & table_join);

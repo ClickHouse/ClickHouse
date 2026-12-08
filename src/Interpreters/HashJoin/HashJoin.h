@@ -318,9 +318,9 @@ public:
     bool hasPostBuildPhase() const override;
     void runPostBuildPhase() override;
 
-    void deferRuntimeBloomFiltersToHashTable() override;
-    /// For a `SpillingHashJoin` that switches to `GraceHashJoin`, which then builds these filters.
-    VectorWithMemoryTracking<DeferredRuntimeBloomFilter> releaseRuntimeBloomFiltersDeferredToHashTable();
+    void deferRuntimeBloomFiltersToJoin() override;
+    /// Transfer these filters to `GraceHashJoin` if the in-memory join spills.
+    VectorWithMemoryTracking<DeferredRuntimeBloomFilter> takeDeferredRuntimeBloomFilters();
 
     /// Number of unique keys in all built JOIN maps.
     size_t getTotalRowCount() const final;
@@ -848,9 +848,7 @@ private:
     /// Track if shared runtime filters were already published to keep publication one-shot.
     bool shared_runtime_filters_publish_attempted = false;
 
-    /// The runtime filters whose Bloom filter `deferRuntimeBloomFiltersToHashTable` left to the hash table until
-    /// `createLazyRuntimeBloomFilter` or `releaseRuntimeBloomFiltersDeferredToHashTable` takes them.
-    VectorWithMemoryTracking<DeferredRuntimeBloomFilter> runtime_bloom_filters_deferred_to_hash_table;
+    VectorWithMemoryTracking<DeferredRuntimeBloomFilter> deferred_runtime_bloom_filters;
     std::unique_ptr<LazyRuntimeBloomFilter> lazy_runtime_bloom_filter;
 
     const HashJoinStatsCollectingParams stats_collecting_params;
@@ -947,10 +945,9 @@ private:
     void publishSharedRuntimeFilters();
     void tryConvertToFixedHashMap();
 
-    /// Creates `lazy_runtime_bloom_filter` for the deferred filters that are still left to the hash table once the build is
-    /// complete. The others ended as an exact set or were replaced by the filter from a fixed hash table.
+    /// Build only for streams that outgrew their exact sets and still lack a shared fixed-table filter.
     void createLazyRuntimeBloomFilter();
-    /// Out of line, so that the files of the probe need not include `LazyRuntimeBloomFilter.h`.
+    /// Keep `LazyRuntimeBloomFilter.h` out of the probe templates.
     void reportProbedBlock(size_t rows, size_t found_keys) const;
 
     void freezeMapsForProbing();

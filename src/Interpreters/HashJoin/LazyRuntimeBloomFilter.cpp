@@ -31,12 +31,7 @@ namespace DB
 namespace
 {
 
-/// The costs in CPU nanoseconds that decide whether a filter pays off, measured on Graviton4.
-
-/// The join's own probe of a left row whose key is not in the table, by the layout of the table. A row that the filter drops
-/// saves at least this. It also saves the work done on the row between the read and the join, which the join cannot see.
-/// Measured with runtime filters off at a 0 % hit rate: `JoiningTransform` CPU per probe row, the lowest of 1M, 4M and 20M
-/// keys with `hash` and `parallel_hash`. The layouts that were not measured take the lowest value of all, that of `key64`.
+/// CPU costs are calibrated on Graviton4. For unmeasured table layouts, use the lowest cost of an unsuccessful probe.
 constexpr double LOWEST_UNMATCHED_PROBE_NS = 15;
 
 double unmatchedProbeNs(HashJoinTable::Type type)
@@ -51,19 +46,15 @@ double unmatchedProbeNs(HashJoinTable::Type type)
         case range17_key32:
         case range18_key32:
             return 16;
-        /// Two `UInt64` keys.
         case keys128:
         case two_level_keys128:
             return 22;
-        /// Four `UInt64` keys.
         case keys256:
         case two_level_keys256:
             return 46;
-        /// `FixedString(16)`.
         case key_fixed_string:
         case two_level_key_fixed_string:
             return 21;
-        /// `String` of 12 bytes: 24 ns, of 20 bytes: 29 ns.
         case key_packed_string:
         case two_level_key_packed_string:
             return 24;
@@ -72,42 +63,29 @@ double unmatchedProbeNs(HashJoinTable::Type type)
     }
 }
 
-/// Checking a probe row against a filter that fits the L2 cache: hashing the key, reading one block of the filter and
-/// filtering the probe block. Measured end to end: `FilterTransform` CPU per probe row with a filter of 512 KiB, 16 threads.
+/// Includes hashing the key, checking the filter and filtering the probe block.
 constexpr double CHECK_NS_IN_L2 = 3.7;
-/// The check of a larger filter costs more by `CHECK_NS_LINEAR * d + CHECK_NS_QUADRATIC * d^2`, `d` being the number of
-/// times its size doubles the L2 cache. Fitted to a micro-benchmark of the check (`findHashes` of keys that are not there,
-/// 16 threads, L2 of 2 MiB), which costs 0.5 ns more at 4 MiB, 1.3 at 16 MiB, 3.1 at 64 MiB and 4.4 at 128 MiB than in L2.
+/// Above L2, the extra cost is quadratic in the number of size doublings.
 constexpr double CHECK_NS_LINEAR = 0.25;
 constexpr double CHECK_NS_QUADRATIC = 0.07;
 
-/// Walking the table from one key to the next, done once for all key columns, and hashing and inserting the value of one
-/// key column. Measured end to end (`RuntimeFilterHashTableBloomFilterBuildMicroseconds` per key): one `UInt64` key 17-23 ns,
-/// one column of two `UInt64` keys 20-22 ns, both columns 35-37 ns.
+/// All columns share the table walk. Each column pays for hashing and insertion.
 constexpr double WALK_NS_PER_KEY = 5;
 constexpr double INSERT_NS_PER_KEY_COLUMN = 16;
-/// Allocating the filter and touching it the first time. Measured in a micro-benchmark: 26 us per MiB for filters larger
-/// than the L3 cache, from 3.3 us at 256 KiB to 1.7 ms at 64 MiB.
+/// Includes the first write to each page.
 constexpr double ALLOC_NS_PER_BYTE = 26'000.0 / 1048576;
 
-/// The filter has to save twice what it costs to build, so that it still breaks even when it saves only half of the estimate:
-/// when the planner's estimate of the probe rows is twice too high, or the hit rate of the first rows is too low. Chosen, not
-/// measured.
+/// Allow for an overestimated probe size or an unrepresentative early hit rate.
 constexpr double BUILD_COST_MARGIN = 2;
 
-/// The probed rows at the first decision: no more than a typical block, so the first probed block decides. Until the filter
-/// is published, every probe thread joins the blocks it already read unfiltered. Chosen, not measured.
+/// A typical first block reaches the threshold, so later blocks can use the filter.
 constexpr size_t FIRST_DECISION_ROWS = 8192;
 
-/// On a join on several keys, the hit rate counts the probe rows that match all keys, while the filter of a key column
-/// drops only those whose value of that column is not on the build side: at a hit rate of 0, the filters may drop nothing.
-/// Building them then made joins with 20M build keys 5-11 % slower at 5 probe rows per build key, less than 3 % at 25.
+/// A two-key lookup can miss every tuple even when both column filters pass every row.
 constexpr size_t MIN_PROBE_ROWS_PER_BUILD_KEY = 6;
 
 constexpr size_t MIN_BITS_PER_KEY = 8;
-
-/// A join on more keys keeps the filters of the build streams: the filters of the join were measured only on joins on one
-/// and two keys.
+/// A join on more keys keeps the filters of the build streams: the cost model was measured only on one and two keys.
 constexpr size_t MAX_KEYS = 2;
 constexpr size_t MAX_BITS_PER_KEY = 16;
 constexpr size_t FILTER_BYTES_GRANULARITY = SplitBlockBloomFilter::PARTITIONS * sizeof(SplitBlockBloomFilter::Block);
@@ -156,7 +134,7 @@ size_t chooseFilterBytes(size_t keys, Float64 max_ratio_of_set_bits, double unma
         if (estimateRuntimeBloomFilterSetBitsRatio(static_cast<double>(keys), {bytes, SplitBlockBloomFilter::BITS_PER_KEY})
             > max_ratio_of_set_bits)
             continue;
-        /// Per probe row whose key is not in the table: the check, and the probe of the rows that pass by mistake.
+        /// Expected cost of a missing key, including the table probe on a false positive.
         const double cost = checkNs(bytes) + falsePositiveRate(bytes, keys) * unmatched_probe_ns;
         if (best_bytes == 0 || cost < best_cost)
         {
@@ -167,8 +145,7 @@ size_t chooseFilterBytes(size_t keys, Float64 max_ratio_of_set_bits, double unma
     return best_bytes;
 }
 
-/// The savings are those of the first of `filters`: the others drop few of the rows that it passes. Each filter checks only the
-/// rows that the filters before it pass, because the conditions run one after another.
+/// Credit only the first filter with dropping rows. Charge later filters for the rows the first one passes.
 bool paysOff(size_t keys, size_t bytes, size_t filters, double rows_left, double hit_rate, double unmatched_probe_ns)
 {
     if (!bytes)
@@ -220,22 +197,21 @@ VectorWithMemoryTracking<DeferredRuntimeBloomFilter> deferRuntimeBloomFilters(co
 
     for (const auto & descriptor : table_join.getSharedRuntimeFilterDescriptors())
     {
-        /// The streams keep it: it is ready when the probe starts, while the join builds its filters only after the build.
+        /// A stream filter that fits is ready for the first probe block.
         if (descriptor.stream_bloom_filter_fits_expected_keys)
             continue;
         const auto key_name = std::ranges::find(key_names, descriptor.build_key_name);
         if (key_name == key_names.end())
             continue;
         const auto key_value_type = removeLowCardinalityAndNullable(right_keys.getByName(*key_name).type);
-        /// The probe hashes the bytes of `filter_type` values and the join the bytes of its keys, so the two types must be equal.
+        /// Build and probe must hash the same representation of each value.
         if (!removeLowCardinalityAndNullable(descriptor.filter_type)->equals(*key_value_type))
             continue;
-        /// A dense bitset takes the place of the Bloom filter for these types.
         if (!AdaptiveSetRuntimeFilter::isDataTypeSupported(descriptor.filter_type)
             || DenseBitsetRuntimeFilter::isDataTypeSupported(descriptor.filter_type))
-            continue;
+            continue; /// A dense bitset takes the place of the Bloom filter for these types.
 
-        lookup->deferApproximateFilterToHashTable(descriptor.filter_key);
+        lookup->deferBloomFilterToJoin(descriptor.filter_key);
         deferred.push_back({.descriptor = descriptor, .key_position = static_cast<size_t>(key_name - key_names.begin())});
     }
     return deferred;
@@ -309,7 +285,7 @@ void RuntimeBloomFiltersOfKeyColumns::insert(
 void RuntimeBloomFiltersOfKeyColumns::publish(
     std::span<const Target> targets, std::span<const size_t> keys, HashTableBloomFilter::KeyHashing key_hashing)
 {
-    /// Each target copies the filter of its column, except the last target of the column, which takes it.
+    /// Move each column's filter into its last target to avoid a full copy.
     VectorWithMemoryTracking<size_t> targets_left(filters.size());
     for (const Target & target : targets)
         ++targets_left[columnOf(target.key_position)];
@@ -340,7 +316,7 @@ findDeferredFilterTargets(const IRuntimeFilterLookup & lookup, std::span<const D
     for (const auto & filter : deferred)
     {
         auto existing = lookup.find(filter.descriptor.filter_key);
-        if (existing && existing->isDeferredToHashTable())
+        if (existing && existing->isDeferredToJoin())
             targets.push_back(
                 {.filter_key = filter.descriptor.filter_key, .deferred_filter = std::move(existing), .key_position = filter.key_position});
     }
@@ -358,7 +334,6 @@ LazyRuntimeBloomFilter::LazyRuntimeBloomFilter(
     , filters(std::move(lookup_), sortedKeyPositions(targets))
     , keys(table.keys())
     , unmatched_probe_ns(unmatchedProbeNs(table.type()))
-    /// One filter size serves every key column, so it keeps to the lowest of their limits.
     , filter_bytes(chooseFilterBytes(keys, std::ranges::min(filters.maxRatiosOfSetBits(targets)), unmatched_probe_ns))
     , next_decision_rows(FIRST_DECISION_ROWS)
 {
@@ -402,7 +377,7 @@ void LazyRuntimeBloomFilter::decide()
     const size_t window_rows = rows_so_far - rows_at_last_decision;
     const size_t window_found = found_so_far - found_keys_at_last_decision;
     const double hit_rate = std::min(1.0, static_cast<double>(window_found) / static_cast<double>(window_rows));
-    /// Without an estimate, or past it, assume that as many rows are left as were probed.
+    /// With no estimate, or once the probe outgrows it, assume that as many rows remain as have been seen.
     const size_t rows_left = probe_rows_estimate && *probe_rows_estimate >= rows_so_far ? *probe_rows_estimate - rows_so_far : rows_so_far;
 
     rows_at_last_decision = rows_so_far;
@@ -444,24 +419,24 @@ void LazyRuntimeBloomFilter::buildParts()
     bool built_any = false;
     try
     {
-        /// Declared here, so that the thread frees them before it waits.
+        /// Release the hash buffers before waiting for the other builders.
         const auto & key_positions = filters.keyPositions();
         VectorWithMemoryTracking<PaddedPODArray<UInt64>> hashes(key_positions.size());
         VectorWithMemoryTracking<PaddedPODArray<UInt64>> sorted(key_positions.size());
-        for (size_t part = next_part.fetch_add(1); part < HashJoinTable::KEY_HASH_PARTS; part = next_part.fetch_add(1))
+        for (size_t part = next_part.fetch_add(1); part < NUM_HASH_TABLE_BUCKETS; part = next_part.fetch_add(1))
         {
             for (auto & column_hashes : hashes)
                 column_hashes.clear();
             table.appendKeyHashes(part, key_positions, hashes);
             filters.insert(hashes, sorted, part);
             built_any = true;
-            if (parts_done.fetch_add(1) + 1 == HashJoinTable::KEY_HASH_PARTS)
+            if (parts_done.fetch_add(1) + 1 == NUM_HASH_TABLE_BUCKETS)
                 publish();
         }
     }
     catch (...)
     {
-        /// The parts this thread took are never inserted: wake the threads that wait for them.
+        /// A failed part cannot finish the build. Wake every thread waiting for publication.
         state.store(State::Done, std::memory_order_release);
         state.notify_all();
         throw;
@@ -469,7 +444,7 @@ void LazyRuntimeBloomFilter::buildParts()
     if (built_any)
         ProfileEvents::increment(ProfileEvents::RuntimeFilterHashTableBloomFilterBuildMicroseconds, watch.elapsedMicroseconds());
 
-    /// A block probed while other threads insert the last parts goes unfiltered and takes a core from the build.
+    /// Probing here would use a core on unfiltered rows while other threads finish the build.
     state.wait(State::Building, std::memory_order_acquire);
 }
 
@@ -494,8 +469,7 @@ GraceRuntimeBloomFilter::GraceRuntimeBloomFilter(
     for (const auto & filter : deferred)
         key_names[filters.columnOf(filter.key_position)] = filter.descriptor.build_key_name;
 
-    /// Halving divides the size by a power of 2, so too large a filter only costs memory until the end of the build, while
-    /// too small a one fills up and is dropped. A build row adds at most one key.
+    /// Share the byte budget across columns. Each allocation has a stream-size floor and rounds up to a group of blocks.
     const UInt64 max_bytes_per_column = max_bytes / key_names.size();
     size_t bytes = 0;
     for (const auto & filter : deferred)
@@ -529,7 +503,7 @@ void GraceRuntimeBloomFilter::publish()
         bloom_filters.clear();
         return;
     }
-    /// Allocates only if no right block came: the filters stay empty, so the smallest size will do.
+    /// An empty build needs only the smallest filter.
     std::call_once(allocated, [&] { filters.allocate(FILTER_BYTES_GRANULARITY); });
 
     const auto limits = filters.maxRatiosOfSetBits(targets);
@@ -543,7 +517,7 @@ void GraceRuntimeBloomFilter::publish()
         auto & bloom_filter = bloom_filters[column];
         const size_t set_bits = bloom_filter.countSetBits();
         const double ratio = ratio_of_set_bits(bloom_filter, set_bits);
-        /// A filter with every bit set passes every row, and its set bits give no number of keys.
+        /// With every bit set, the occupancy estimate is infinite.
         if (ratio > limits[column] || ratio >= 1)
         {
             over_limit[column] = true;
@@ -551,7 +525,6 @@ void GraceRuntimeBloomFilter::publish()
         }
         keys[column] = static_cast<size_t>(std::llround(estimateKeys(set_bits, bloom_filter.getBlocks().size())));
 
-        /// Halve the filter down to the size that this number of keys would get, if they were known.
         const size_t wanted_bytes = chooseFilterBytes(keys[column], limits[column], LOWEST_UNMATCHED_PROBE_NS);
         while (wanted_bytes && bloom_filter.getBlocks().size() % 2 == 0 && bloom_filter.getFilterSizeBytes() / 2 >= wanted_bytes)
         {

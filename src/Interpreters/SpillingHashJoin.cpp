@@ -423,7 +423,7 @@ void SpillingHashJoin::switchToExternalJoin(JoinBuildContext context, bool spill
             max_bytes_before_external_join,
             getMaxBuildThreads());
         grace_join->initialize(*left_sample_block);
-        grace_join->buildDeferredRuntimeBloomFilters(hash_join->releaseRuntimeBloomFiltersDeferredToHashTable());
+        grace_join->buildDeferredRuntimeBloomFilters(hash_join->takeDeferredRuntimeBloomFilters());
         return grace_join;
     };
 
@@ -589,10 +589,10 @@ void SpillingHashJoin::onProbePhaseFinish(std::optional<size_t> matched_right_ro
     chosen_join->onProbePhaseFinish(matched_right_rows);
 }
 
-void SpillingHashJoin::deferRuntimeBloomFiltersToHashTable()
+void SpillingHashJoin::deferRuntimeBloomFiltersToJoin()
 {
     if (!keep_left_block_order)
-        hash_join->deferRuntimeBloomFiltersToHashTable();
+        hash_join->deferRuntimeBloomFiltersToJoin();
 }
 
 bool SpillingHashJoin::hasPostBuildPhase() const

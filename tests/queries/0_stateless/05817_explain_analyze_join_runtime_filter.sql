@@ -8,7 +8,7 @@ SET join_algorithm = 'hash', query_plan_join_swap_table = 0, query_plan_optimize
 -- Without the join order optimization, the join does not convert its hash table into a `FixedHashMap`.
 SET query_plan_optimize_join_order_limit = 10;
 SET join_runtime_filter_from_fixed_hash_table = 0;
--- The test checks the Bloom filters of the build streams, not the one the hash table builds.
+-- Inspect the filters built by the build streams.
 SET join_runtime_bloom_filter_lazy = 0;
 SET max_threads = 1;
 

@@ -146,9 +146,8 @@ public:
     bool hasPostBuildPhase() const override;
     void runPostBuildPhase() override;
 
-    /// Forwarded to the `HashJoin`, unless the join is pinned to the left order. Such a join spills to `MergeJoin`, which has
-    /// no hash table to build the filter from, so its build streams keep building the filter.
-    void deferRuntimeBloomFiltersToHashTable() override;
+    /// An order-preserving join can spill to `MergeJoin`, so the build streams keep their filters.
+    void deferRuntimeBloomFiltersToJoin() override;
 
     void setEnableLazyColumnsIndexing(bool value) override;
 

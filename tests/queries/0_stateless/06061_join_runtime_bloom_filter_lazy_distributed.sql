@@ -1,12 +1,9 @@
--- With a distributed query plan, a step taken over the wire builds its runtime filters as without
--- `join_runtime_bloom_filter_lazy`: the setting is not serialized. Each query runs with the setting off and on, both with
--- a filter sent between the tasks (a shuffle join) and with the build side sent to the join (a broadcast join). Both arms
--- must return the same rows, and no filter is left to the join.
+-- A deserialized join builds its filters in the build streams for either value of `join_runtime_bloom_filter_lazy`.
 
 SET enable_analyzer = 1;
 SET enable_join_runtime_filters = 1, join_runtime_filter_min_probe_rows = 0, enable_parallel_replicas = 0;
 SET join_runtime_filter_exact_values_limit = 10000;
--- The 20000 rows of the build side do not fit a filter of 4 KiB, so a join on one server would build the filter itself.
+-- The same keys would overflow the stream filter in a local join.
 SET join_runtime_bloom_filter_bytes = 4096;
 SET join_runtime_filter_size_from_hash_table_stats = 0;
 SET make_distributed_plan = 1, distributed_plan_execute_locally = 1, distributed_plan_join_runtime_filters = 1;
@@ -18,7 +15,6 @@ DROP TABLE IF EXISTS lazy_dist_probe_shards;
 DROP TABLE IF EXISTS lazy_dist_probe;
 DROP TABLE IF EXISTS lazy_dist_build;
 
--- 1M probe rows of distinct keys in a shuffled order. 10000 of the 20000 build keys match 1 % of the probe rows.
 CREATE TABLE lazy_dist_probe
 (
     m UInt64, k UInt64, k2 UInt64, k32 UInt32, fs16 FixedString(16), s String, lcs LowCardinality(String), nk Nullable(UInt64)
@@ -91,8 +87,7 @@ SELECT 'broadcast INNER k k2', 1, count(), sum(cityHash64(p.m, b.v)) FROM lazy_d
 
 SET make_distributed_plan = 0;
 
--- The plan sent to the shards has no field for the setting, so its format is unchanged, and the shards build their filters as
--- without it. Both shards read the whole probe table.
+-- Both shards read the whole probe table, so each match appears twice.
 SELECT '-- serialized plan sent to two shards';
 CREATE TABLE lazy_dist_probe_shards AS lazy_dist_probe ENGINE = Distributed(test_cluster_two_shards, currentDatabase(), lazy_dist_probe);
 SELECT 'shards INNER k', 0, count(), sum(cityHash64(p.m, b.v)) FROM lazy_dist_probe_shards AS p INNER JOIN lazy_dist_build AS b ON p.k = b.k SETTINGS join_runtime_bloom_filter_lazy = 0, serialize_query_plan = 1, prefer_localhost_replica = 0, log_comment = 'lazy_dist_shards_0';
@@ -100,7 +95,7 @@ SELECT 'shards INNER k', 1, count(), sum(cityHash64(p.m, b.v)) FROM lazy_dist_pr
 
 SYSTEM FLUSH LOGS query_log;
 
--- Summed over the tasks of each query.
+-- Each task logs its own counters under the initial query ID.
 SELECT '-- profile events: queries, deferred, built, states sent';
 SELECT
     roots.log_comment AS comment,

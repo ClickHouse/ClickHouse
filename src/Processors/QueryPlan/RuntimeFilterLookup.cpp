@@ -171,7 +171,7 @@ std::string_view toString(RuntimeFilterDisabledReason reason)
         case RuntimeFilterDisabledReason::ExactSetOverflow: return "too many keys for exact set";
         case RuntimeFilterDisabledReason::BloomFilterPredictedSaturated: return "bloom filter predicted saturated";
         case RuntimeFilterDisabledReason::BloomFilterSaturated: return "bloom filter saturated";
-        case RuntimeFilterDisabledReason::DeferredToHashTable: return "left to the hash table, not built";
+        case RuntimeFilterDisabledReason::DeferredToJoin: return "left to the hash table, not built";
     }
 }
 
@@ -353,7 +353,6 @@ struct HashPairPolicy
     }
 };
 
-/// The hash of `SplitBlockBloomFilter`, see `RuntimeBloomFilterHash`. Its seed is always `BLOOM_FILTER_SEED`.
 struct SingleHashPolicy
 {
     using Hash = UInt64;
@@ -381,7 +380,7 @@ struct SingleHashPolicy
             case 8: hash_integers.template operator()<UInt64>(); return;
             default:
                 for (size_t row = 0; row < row_count; ++row)
-                    out_hashes[row] = RuntimeBloomFilterHash::ofLongBytes(raw_data + row * value_size, value_size);
+                    out_hashes[row] = RuntimeBloomFilterHash::cityHash(raw_data + row * value_size, value_size);
         }
     }
 };
@@ -1106,10 +1105,10 @@ ColumnPtr AdaptiveSetRuntimeFilter::find(const ColumnWithTypeAndName & values, s
         filter);
 }
 
-bool AdaptiveSetRuntimeFilter::isDeferredToHashTable() const
+bool AdaptiveSetRuntimeFilter::isDeferredToJoin() const
 {
     const auto * dropped = std::get_if<KeySetDropped>(&filter);
-    return dropped && dropped->reason == RuntimeFilterDisabledReason::DeferredToHashTable;
+    return dropped && dropped->reason == RuntimeFilterDisabledReason::DeferredToJoin;
 }
 
 ColumnPtr AdaptiveSetRuntimeFilter::getRecordedKeyValues() const
@@ -1125,7 +1124,7 @@ void AdaptiveSetRuntimeFilter::mergeFrom(const AdaptiveSetRuntimeFilter & source
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Trying to merge into runtime filter after its state was serialized");
 
     /// A stream that read no rows never saw the mark, and its filter may be the one the others merge into.
-    defer_approximate_filter |= source.defer_approximate_filter;
+    defer_bloom_filter |= source.defer_bloom_filter;
 
     /// Without a range from the source, the merged range would miss its keys.
     if (source.key_range.isEnabled())
@@ -1165,10 +1164,10 @@ ApproximateSetRuntimeFilter * AdaptiveSetRuntimeFilter::switchToApproximateFilte
     if (std::holds_alternative<KeySetDropped>(filter_))
         return nullptr;
 
-    if (defer_approximate_filter)
+    if (defer_bloom_filter)
     {
         ProfileEvents::increment(ProfileEvents::RuntimeFilterBloomFiltersDeferredToHashTable);
-        dropKeySet(filter_, RuntimeFilterDisabledReason::DeferredToHashTable);
+        dropKeySet(filter_, RuntimeFilterDisabledReason::DeferredToJoin);
         return nullptr;
     }
 
@@ -1402,7 +1401,6 @@ HashTableBloomFilter::HashTableBloomFilter(
 
 ColumnPtr HashTableBloomFilter::find(const ColumnWithTypeAndName & values, std::optional<size_t> & rows_passed) const
 {
-    /// The join hashed the keys of the table, not of a `LowCardinality` dictionary or a constant.
     const ColumnPtr column = values.column->convertToFullIfWrapped()->convertToFullColumnIfLowCardinality();
     const size_t rows = column->size();
     auto result = ColumnUInt8::create(rows);
@@ -1423,7 +1421,7 @@ ColumnPtr HashTableBloomFilter::find(const ColumnWithTypeAndName & values, std::
         const char * chars = reinterpret_cast<const char *>(strings.getChars().data());
         std::array<UInt128, HASH_BATCH_SIZE> keys_of_batch;
         std::array<UInt64, HASH_BATCH_SIZE> hashes;
-        /// `buildRange` reads `skip[i]` for row `i`, so each batch is passed as the rows [0, count) of its own offsets.
+        /// `PackedStringJoinKey::buildRange` indexes the skip mask by row. Use batch-relative row numbers for both arrays.
         const std::array<UInt8, HASH_BATCH_SIZE> no_skip{};
         for (size_t begin = 0; begin < rows; begin += HASH_BATCH_SIZE)
         {
@@ -1442,7 +1440,7 @@ ColumnPtr HashTableBloomFilter::find(const ColumnWithTypeAndName & values, std::
 void HashTableBloomFilter::appendHashesOfKeys(const IColumn & keys, PaddedPODArray<UInt64> & hashes)
 {
     ColumnPtr column = keys.convertToFullIfWrapped()->convertToFullColumnIfLowCardinality();
-    /// A NULL key matches no row. The default value under it only lets more probe rows pass.
+    /// Hashing the nested default for `NULL` can only add false positives.
     if (const auto * nullable = typeid_cast<const ColumnNullable *>(column.get()))
         column = nullable->getNestedColumnPtr();
     forEachColumnHashBatch<SingleHashPolicy>(
@@ -1554,19 +1552,19 @@ void RuntimeFilter::merge(const RuntimeFilter & source)
     data.build_state.finishMerge();
 }
 
-void RuntimeFilter::deferApproximateFilterToHashTable()
+void RuntimeFilter::deferBloomFilterToJoin()
 {
     std::lock_guard lock(mutex);
     data.build_state.assertCanInsert();
     if (auto * adaptive = std::get_if<Adaptive>(&data.filter))
-        adaptive->deferApproximateFilterToHashTable();
+        adaptive->deferBloomFilterToJoin();
 }
 
-bool RuntimeFilter::isDeferredToHashTable() const
+bool RuntimeFilter::isDeferredToJoin() const
 {
     SharedLockGuard lock(mutex);
     const auto * adaptive = std::get_if<Adaptive>(&data.filter);
-    return data.build_state.isFinished() && adaptive && adaptive->isDeferredToHashTable();
+    return data.build_state.isFinished() && adaptive && adaptive->isDeferredToJoin();
 }
 
 Float64 RuntimeFilter::maxRatioOfSetBitsInBloomFilter() const
@@ -1674,16 +1672,16 @@ public:
         return it->second;
     }
 
-    void deferApproximateFilterToHashTable(const String & key) override
+    void deferBloomFilterToJoin(const String & key) override
     {
         std::lock_guard lock(mutex);
-        keys_deferred_to_hash_table.insert(key);
+        keys_deferred_to_join.insert(key);
     }
 
-    bool shouldDeferApproximateFilterToHashTable(const String & key) const override
+    bool shouldDeferBloomFilterToJoin(const String & key) const override
     {
         SharedLockGuard lock(mutex);
-        return keys_deferred_to_hash_table.contains(key);
+        return keys_deferred_to_join.contains(key);
     }
 
     void logStats() const override
@@ -1714,7 +1712,7 @@ private:
     /// Readable structural name per rendezvous key, for logging. Kept under the same lock and
     /// preserved across `replace` because the replacement keeps the original registration's name.
     UnorderedMapWithMemoryTracking<String, String> display_names TSA_GUARDED_BY(mutex);
-    UnorderedSetWithMemoryTracking<String> keys_deferred_to_hash_table TSA_GUARDED_BY(mutex);
+    UnorderedSetWithMemoryTracking<String> keys_deferred_to_join TSA_GUARDED_BY(mutex);
 };
 
 RuntimeFilterLookupPtr createRuntimeFilterLookup()

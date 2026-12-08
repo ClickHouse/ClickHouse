@@ -1,11 +1,9 @@
--- With `join_runtime_bloom_filter_lazy`, a join on a `String` key whose hash table packs the keys checks the probe keys
--- with the same packing. Keys of 16 bytes or more are packed as a hash. Every block mixes short and long keys. Each query
--- runs with the setting off and on, and both must return the same rows.
+-- Matching `String` values must pass the filter on both sides of the 16-byte packing boundary.
 
 SET enable_analyzer = 1;
 SET enable_join_runtime_filters = 1, join_runtime_filter_min_probe_rows = 0;
 SET join_runtime_filter_exact_values_limit = 10000;
--- The 20000 rows of the build side do not fit a filter of 4 KiB, so the build streams leave the filter to the join.
+-- The 4 KiB stream filter is too small for the build keys.
 SET join_runtime_bloom_filter_bytes = 4096;
 SET join_runtime_filter_size_from_hash_table_stats = 0;
 SET query_plan_join_swap_table = 0, query_plan_optimize_join_order_randomize = 0;
@@ -18,8 +16,6 @@ SET max_threads = 4;
 DROP TABLE IF EXISTS lazy_long_probe;
 DROP TABLE IF EXISTS lazy_long_build;
 
--- 1M probe rows of distinct keys in a shuffled order. 10000 of the 20000 build keys match 1 % of the probe rows. The keys
--- are 4 to 46 bytes long: a number, then 0, 8, 16 or 40 bytes, by the number.
 CREATE TABLE lazy_long_probe (m UInt64, s String, lcs LowCardinality(String)) ENGINE = MergeTree ORDER BY tuple();
 
 INSERT INTO lazy_long_probe
