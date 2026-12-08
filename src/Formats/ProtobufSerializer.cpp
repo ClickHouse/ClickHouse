@@ -3027,8 +3027,7 @@ namespace
                 {
                     if (!info.field_serializer)
                         continue;
-                    /// An absent wrapper: NULL over the value of an empty one, so that an empty wrapper in a later
-                    /// occurrence of the parent message only clears the NULL flag.
+                    /// An absent wrapper: NULL over the empty-wrapper value, so a later empty wrapper only clears the flag.
                     auto * nullable_ser = info.field_descriptor && google_wrappers_special_treatment
                             && isNullableGoogleWrapper(*info.field_descriptor, info.column_indices)
                         ? dynamic_cast<ProtobufSerializerNullable *>(info.field_serializer.get())
@@ -3143,7 +3142,6 @@ namespace
                 && column_indices.size() == 1 && isColumnNullableOrLowCardinalityNullable(*mutable_columns[column_indices[0]]);
         }
 
-        /// What an empty wrapper stands for in an `Enum`: the element named '' for a string or bytes wrapper, else 0.
         static EnumWrapperDefault emptyWrapperDefault(const FieldDescriptor & field_descriptor)
         {
             const bool is_string_wrapper = field_descriptor.type() == FieldTypeId::TYPE_STRING || field_descriptor.type() == FieldTypeId::TYPE_BYTES;
