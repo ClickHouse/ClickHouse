@@ -305,18 +305,23 @@ void replaceGlobalInOverValues(ASTPtr & ast)
         function->name = "notNullIn";
 }
 
-/// Whether the expression has `IN`. The key of a projection with `IN` is not a constant, even if the set is a list of
-/// values and the left argument is a constant: the stored parts of such a projection have it as a column, because
-/// the analysis of the keys has never built the sets.
-bool hasInOperator(const ASTPtr & ast)
+/// Replaces every `IN` with an expression that is never a constant, as the analysis of the keys has always seen it:
+/// the stored parts of a projection were named by an analysis that has never built the sets, and replaced `IN` with
+/// its `IgnoreSet` variant. So `IN` is not a constant even over a list of values and a constant left argument, but an
+/// expression around it can still be, such as `0 AND (1 IN (1, 2))`.
+void replaceInWithNonConstant(ASTPtr & ast)
 {
     if (ast->as<ASTSelectQuery>() || ast->as<ASTSelectWithUnionQuery>())
-        return false;
+        return;
 
     if (const auto * function = ast->as<ASTFunction>(); function && functionIsInOrGlobalInOperator(function->name))
-        return true;
+    {
+        ast = makeASTFunction("materialize", make_intrusive<ASTLiteral>(static_cast<UInt8>(0)));
+        return;
+    }
 
-    return std::ranges::any_of(ast->children, [](const ASTPtr & child) { return hasInOperator(child); });
+    for (auto & child : ast->children)
+        replaceInWithNonConstant(child);
 }
 
 /// The order in which the syntax analysis first meets each expression: the columns of the table in their
@@ -396,10 +401,18 @@ ProjectionQueryAnalysis analyzeProjectionQuery(
             for (auto & key_ast : key_asts)
                 replaceForPositionalArguments(key_ast, &select_query, ASTSelectQuery::Expression::GROUP_BY);
 
-        /// The keys are analyzed to tell the constant ones.
+        /// The keys are analyzed to tell the constant ones, with no set of `IN` (see `replaceInWithNonConstant`).
+        ASTPtr keys_without_sets = group_by_ast->clone();
+        for (auto & key_ast : keys_without_sets->children)
+            replaceInWithNonConstant(key_ast);
         auto keys_dag = analyzeExpressionToActionsDAG(
-            group_by_ast, syntax_result->required_source_columns, context,
+            keys_without_sets, syntax_result->required_source_columns, context,
             /*add_aliases=*/ false, /*project_result=*/ true, /*build_subquery_sets=*/ false);
+
+        /// The names of the keys in `keys_dag`, by the name of each key.
+        std::unordered_map<String, String> names_without_sets;
+        for (size_t i = 0; i < key_asts.size(); ++i)
+            names_without_sets.emplace(key_asts[i]->getColumnName(), keys_without_sets->children[i]->getColumnName());
 
         /// Only the initiator of a query removes the constant keys.
         bool remove_constant_keys
@@ -411,12 +424,12 @@ ProjectionQueryAnalysis analyzeProjectionQuery(
             ssize_t size = key_asts.size();
 
             const auto column_name = key_asts[i]->getColumnName();
-            const auto * node = keys_dag.tryFindInOutputs(column_name);
+            const auto * node = keys_dag.tryFindInOutputs(names_without_sets.at(column_name));
             if (!node)
                 throw Exception(ErrorCodes::UNKNOWN_IDENTIFIER, "Unknown identifier (in GROUP BY): {}", column_name);
 
             /// A constant expression has a column.
-            if (remove_constant_keys && node->column && !hasInOperator(key_asts[i]))
+            if (remove_constant_keys && node->column)
             {
                 select_query.group_by_with_constant_keys = true;
 
