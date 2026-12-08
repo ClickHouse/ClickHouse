@@ -494,6 +494,7 @@ The hierarchy of privileges in ClickHouse is shown below:
     - `MYSQL`
     - `NATS`
     - `ODBC`
+    - `ORACLE`
     - `POSTGRES`
     - `RABBITMQ`
     - `REDIS`
@@ -901,6 +902,7 @@ Possible parameters:
 - `MYSQL`
 - `NATS`
 - `ODBC`
+- `ORACLE`
 - `POSTGRES`
 - `RABBITMQ`
 - `REDIS`
