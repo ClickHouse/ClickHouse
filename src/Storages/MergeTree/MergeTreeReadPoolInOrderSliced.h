@@ -29,14 +29,13 @@ namespace DB
 /// into a FIFO in the order the merge is going to need them, returns them to the router, which puts the
 /// slices of a lane back in mark order when their rows come, and names the parked sources to wake for
 /// them. Sources take the slices in `getTask`, read them, and tag every chunk with the slice
-/// (MergeTreeSliceInfo). A source hands the task it read back with its next `getTask`: that is how the
-/// pool learns that a slice is read and what it cost.
+/// (MergeTreeSliceInfo).
 ///
-/// Several sources read one lane at a time when its slices carry enough data to be worth a request each:
-/// that is the parallelism within a part the pool exists for. How much a slice carries is what the
-/// slices read so far cost: a filter may drop every row at its first, cheap column and never read the
-/// rest, or let every row through. Slices below one compressed block are read by one source, slice
-/// after slice, through the readers it holds: readers follow the lane, not the source, `getTask` prefers
+/// Several sources read one lane at a time: that is the parallelism within a part the pool exists for.
+/// A part on a remote disk is the exception while its slices are still small. There a slice read by
+/// another source is a request per column, so one source reads the slices of the ramp, slice after
+/// slice, on requests opened for a full slice (see `getTask`): a query answered within the ramp costs the
+/// requests of a read in one stream. For that, readers follow the lane, not the source: `getTask` prefers
 /// a queued slice of the lane the source read last, and `schedule` wakes the parked source that holds a
 /// lane's readers. Readers are created for the marks of one slice, like the readers of the other pools
 /// are created for one task, so their buffers are sized by the slice.
@@ -146,6 +145,13 @@ public:
     void finish();
 
 private:
+    /// Readers a source left in a lane, and the mark their requests are opened up to.
+    struct ParkedReaders
+    {
+        MergeTreeReadTask::Readers readers;
+        size_t end_mark = 0;
+    };
+
     struct Lane
     {
         MarkRanges unread;
@@ -158,7 +164,7 @@ private:
         bool refined = false;
         bool refining = false;
         /// Readers of sources that moved on to other lanes.
-        std::vector<MergeTreeReadTask::Readers> parked_readers = {};
+        std::vector<ParkedReaders> parked_readers = {};
         bool finished = false;
     };
 
@@ -189,10 +195,8 @@ private:
     {
         /// The lane of the last task the source got, i.e. the lane its current readers belong to.
         std::optional<size_t> lane;
-        /// The slice the source is reading, until it hands the task back with its next getTask, and its
-        /// marks as read: what a slice costs, for canShare.
-        std::optional<MergeTreeSliceTag> reading;
-        size_t reading_marks = 0;
+        /// The mark the requests of the source's readers are opened up to.
+        size_t readers_end_mark = 0;
     };
 
     static int compareKeys(const Block & lhs, const Block & rhs, const std::vector<bool> & reverse_flags, bool reverse);
@@ -223,8 +227,6 @@ private:
     const size_t num_lanes;
     const VectorWithMemoryTracking<size_t> max_slice_marks_per_lane;
     const size_t max_slice_marks;
-    /// Bytes a slice reads below which it is not worth a request of its own.
-    const size_t min_slice_bytes_to_share;
     const Block primary_key_header;
     /// Per column of the primary key: whether the sorting key orders it in descending order.
     const std::vector<bool> sorting_key_reverse_flags;
@@ -241,9 +243,6 @@ private:
     std::deque<QueuedSlice> fifo TSA_GUARDED_BY(mutex);
     std::vector<SliceRefinement> refined_slices TSA_GUARDED_BY(mutex);
     std::vector<Source> sources TSA_GUARDED_BY(mutex);
-    /// Bytes the slices read so far cost and their marks: what a mark costs to read in this query, see canShare.
-    size_t read_bytes TSA_GUARDED_BY(mutex) = 0;
-    size_t read_marks TSA_GUARDED_BY(mutex) = 0;
     bool finished TSA_GUARDED_BY(mutex) = false;
     /// The last Demand::spans_lanes.
     bool spans_lanes TSA_GUARDED_BY(mutex) = false;

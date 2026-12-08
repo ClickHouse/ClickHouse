@@ -261,8 +261,6 @@ public:
     Readers releaseReaders() { return std::move(readers); }
 
     [[nodiscard]] size_t getNumMarksToRead() const { return mark_ranges.getNumberOfMarks(); }
-    /// Bytes of column data read so far, before any filtering: what the task cost its reader.
-    [[nodiscard]] size_t getNumReadBytes() const { return total_read_bytes; }
     /// The slice of MergeTreeReadPoolInOrderSliced the task reads; its chunks are tagged with it.
     void setSlice(MergeTreeSliceTag slice_) { slice = slice_; }
     [[nodiscard]] const std::optional<MergeTreeSliceTag> & getSlice() const { return slice; }
@@ -297,7 +295,6 @@ private:
 
     /// Ranges to read from data_part.
     MarkRanges mark_ranges;
-    size_t total_read_bytes = 0;
     std::optional<MergeTreeSliceTag> slice;
 
     /// Ranges to read from patch parts.

@@ -11,7 +11,6 @@ namespace DB
 
 namespace Setting
 {
-    extern const SettingsUInt64 min_compress_block_size;
     extern const SettingsUInt64 read_in_order_max_bytes_to_prefetch;
 }
 
@@ -181,7 +180,6 @@ MergeTreeReadPoolInOrderSliced::MergeTreeReadPoolInOrderSliced(
     , num_lanes(parts_ranges.size())
     , max_slice_marks_per_lane(calculateMaxSliceMarks(context_->getSettingsRef()[Setting::read_in_order_max_bytes_to_prefetch]))
     , max_slice_marks(max_slice_marks_per_lane.empty() ? 1 : *std::ranges::max_element(max_slice_marks_per_lane))
-    , min_slice_bytes_to_share(context_->getSettingsRef()[Setting::min_compress_block_size])
     , primary_key_header(primary_key_header_)
     , sorting_key_reverse_flags(std::move(sorting_key_reverse_flags_))
     , reverse(read_in_reverse_order_)
@@ -255,12 +253,12 @@ size_t MergeTreeReadPoolInOrderSliced::nextSliceMarks(size_t lane) const
 
 bool MergeTreeReadPoolInOrderSliced::canShare(size_t lane, const Demand & demand) const
 {
-    if (!demand.lane_in_flight[lane] || !is_part_on_remote_disk[lane] || read_marks == 0)
+    if (!demand.lane_in_flight[lane] || !is_part_on_remote_disk[lane])
         return true;
-    /// On remote storage every slice read by another source is a request. A slice that reads less than
-    /// a compressed block is not worth one: the source reading the lane gets it for nothing from the
-    /// block it has already fetched.
-    return read_bytes / read_marks * nextSliceMarks(lane) >= min_slice_bytes_to_share;
+    /// On remote storage a slice read by another source is a request per column. The slices of the ramp
+    /// are read one after another on one request (see getTask), so a query answered within the ramp costs
+    /// the requests of a read in one stream. A full slice, or the rest of the lane, is worth a request.
+    return nextSliceMarks(lane) >= std::min(max_slice_marks_per_lane[lane], lanes[lane].unread.getNumberOfMarks());
 }
 
 void MergeTreeReadPoolInOrderSliced::enqueueLane(size_t lane)
@@ -403,20 +401,6 @@ MergeTreeReadTaskPtr MergeTreeReadPoolInOrderSliced::getTask(size_t task_idx, Me
     MarkRanges ranges;
     MergeTreeSliceTag slice;
 
-    {
-        std::lock_guard lock(mutex);
-        auto & source = sources[task_idx];
-
-        /// The task comes back read: what it cost is the evidence for canShare. A source that found
-        /// nothing hands the same task back again when it is woken up.
-        if (previous_task && source.reading && previous_task->getSlice() == source.reading)
-        {
-            source.reading.reset();
-            read_bytes += previous_task->getNumReadBytes();
-            read_marks += source.reading_marks;
-        }
-    }
-
     while (true)
     {
         std::optional<MarkRanges> lane_to_refine;
@@ -496,13 +480,18 @@ MergeTreeReadTaskPtr MergeTreeReadPoolInOrderSliced::getTask(size_t task_idx, Me
 
     MergeTreeReadTask::Readers readers;
     bool has_readers = false;
+    /// The marks the readers are opened for: the slice, and on a remote disk the marks after it that the
+    /// same requests cover.
+    MarkRanges reader_ranges = ranges;
     {
         std::lock_guard lock(mutex);
         auto & source = sources[task_idx];
+        size_t readers_end_mark = 0;
 
         if (previous_task && source.lane == slice.lane)
         {
             readers = previous_task->releaseReaders();
+            readers_end_mark = source.readers_end_mark;
             has_readers = true;
         }
         else
@@ -511,27 +500,46 @@ MergeTreeReadTaskPtr MergeTreeReadPoolInOrderSliced::getTask(size_t task_idx, Me
             {
                 auto & previous = lanes[*source.lane];
                 if (!previous.unread.empty() && previous.parked_readers.size() < max_parked_readers_per_lane)
-                    previous.parked_readers.push_back(previous_task->releaseReaders());
+                    previous.parked_readers.push_back(ParkedReaders{.readers = previous_task->releaseReaders(), .end_mark = source.readers_end_mark});
             }
 
             auto & parked = lanes[slice.lane].parked_readers;
             if (!parked.empty())
             {
-                readers = std::move(parked.back());
+                readers = std::move(parked.back().readers);
+                readers_end_mark = parked.back().end_mark;
                 parked.pop_back();
                 has_readers = true;
             }
         }
 
+        /// On a remote disk a new right bound of the readers is a new request per column. The requests are
+        /// opened for a full slice even when the ramp cut a smaller one, so the next slices of the ramp
+        /// continue on them. The marks after the last slice cut are unread: no other source reads them.
+        if (!reverse && is_part_on_remote_disk[slice.lane])
+        {
+            const auto & lane_state = lanes[slice.lane];
+            const size_t max_marks = max_slice_marks_per_lane[slice.lane];
+            const size_t marks = ranges.getNumberOfMarks();
+            const size_t slice_end = ranges.back().end;
+
+            if (has_readers && slice_end <= readers_end_mark)
+                reader_ranges.back().end = readers_end_mark;
+            else if (slice.seq + 1 == lane_state.slices_cut && marks < max_marks
+                && !lane_state.unread.empty() && lane_state.unread.front().begin == slice_end)
+                reader_ranges.back().end = std::min(lane_state.unread.front().end, slice_end + max_marks - marks);
+        }
+
         source.lane = slice.lane;
-        source.reading = slice;
-        source.reading_marks = ranges.getNumberOfMarks();
+        source.readers_end_mark = reader_ranges.back().end;
     }
 
-    if (has_readers)
-        readers.updateAllMarkRanges(ranges, patches_ranges);
-    else
+    /// New readers are created for the slice alone: their buffers get its size, so requests opened for
+    /// more marks are still read only as far as the slice needs.
+    if (!has_readers)
         readers = MergeTreeReadTask::createReaders(info, extras, ranges, patches_ranges);
+    if (has_readers || reader_ranges.back().end != ranges.back().end)
+        readers.updateAllMarkRanges(reader_ranges, patches_ranges);
 
     /// On a remote disk the columns of the slice would be requested one after another as they are read.
     /// Start the requests of the reader that is read first together; the others depend on the filter.
