@@ -72,6 +72,7 @@
 namespace ProfileEvents
 {
     extern const Event StreamingExchangeSendBytes;
+    extern const Event StreamingExchangeSendCalls;
     extern const Event StreamingExchangeReceiveBytes;
     extern const Event StreamingExchangePacketsSent;
     extern const Event StreamingExchangePacketsReceived;
@@ -193,7 +194,11 @@ std::optional<int> run(QueryPipeline & pipeline, size_t threads)
 /// The sending task: `chunks_per_stream` streams, each serializing its chunks, into one real sink on
 /// `connection`, as the send steps arrange it.
 QueryPipeline makeSendingPipeline(
-    const SharedHeader & header, std::vector<Chunks> chunks_per_stream, FutureConnectionPtr connection, bool advisory = false)
+    const SharedHeader & header,
+    std::vector<Chunks> chunks_per_stream,
+    FutureConnectionPtr connection,
+    bool advisory = false,
+    size_t max_held_state_packet_bytes = 0)
 {
     Pipes pipes;
     for (auto & chunks : chunks_per_stream)
@@ -201,9 +206,10 @@ QueryPipeline makeSendingPipeline(
 
     QueryPipelineBuilder builder;
     builder.init(Pipe::unitePipes(std::move(pipes)));
-    builder.addSimpleTransform([](const SharedHeader & stream_header)
+    builder.addSimpleTransform([&](const SharedHeader & stream_header)
     {
-        return std::make_shared<StreamingExchangeSerializingTransform>(stream_header, CompressionCodecFactory::instance().getDefaultCodec());
+        return std::make_shared<StreamingExchangeSerializingTransform>(
+            stream_header, CompressionCodecFactory::instance().getDefaultCodec(), max_held_state_packet_bytes);
     });
     builder.resize(1);
     builder.setSinks([&](const SharedHeader & stream_header, Pipe::StreamType)
@@ -536,7 +542,7 @@ TEST(StreamingExchangeTransport, EmptyChunkIsDataOnAColumnlessStream)
         QueryPipelineBuilder builder;
         builder.init(Pipe(std::make_shared<SourceFromChunks>(header, std::move(chunks))));
         builder.addSimpleTransform([](const SharedHeader & stream_header) { return std::make_shared<EmptyOneRowChunks>(stream_header); });
-        builder.addSimpleTransform([](const SharedHeader & stream_header) { return std::make_shared<StreamingExchangeSerializingTransform>(stream_header, CompressionCodecFactory::instance().getDefaultCodec()); });
+        builder.addSimpleTransform([](const SharedHeader & stream_header) { return std::make_shared<StreamingExchangeSerializingTransform>(stream_header, CompressionCodecFactory::instance().getDefaultCodec(), /*max_held_state_packet_bytes_=*/ 0); });
         auto future_connection = exchange.connections->getConnection("query", "stream");
         builder.setSinks([&](const SharedHeader & stream_header, Pipe::StreamType)
         {
@@ -582,7 +588,7 @@ TEST(StreamingExchangeTransport, SenderStallsAtThePendingCapAndResumes)
 
     QueryPipelineBuilder builder;
     builder.init(Pipe(std::make_shared<SourceFromChunks>(header, std::move(input))));
-    builder.addSimpleTransform([](const SharedHeader & stream_header) { return std::make_shared<StreamingExchangeSerializingTransform>(stream_header, CompressionCodecFactory::instance().getDefaultCodec()); });
+    builder.addSimpleTransform([](const SharedHeader & stream_header) { return std::make_shared<StreamingExchangeSerializingTransform>(stream_header, CompressionCodecFactory::instance().getDefaultCodec(), /*max_held_state_packet_bytes_=*/ 0); });
     auto future_connection = exchange.connections->getConnection("query", "stream");
     builder.setSinks([&](const SharedHeader & stream_header, Pipe::StreamType)
     {
@@ -807,7 +813,8 @@ ExchangeLookupPtr makeLookup(ExchangeConnectionsPtr connections, const ExchangeS
         sources,
         /*cancellation=*/ nullptr,
         /*auth_token=*/ String{},
-        CompressionCodecFactory::instance().getDefaultCodec());
+        CompressionCodecFactory::instance().getDefaultCodec(),
+        /*max_held_state_packet_bytes=*/ 0);
 }
 
 /// Like `receiveFrom`, with the source built as a receive step builds it: by `receiveExchangeStreams`
@@ -885,6 +892,212 @@ TEST(StreamingExchangeTransport, SourceRejectsMalformedPackets)
             const auto [code, rows] = receiveFrom(peer, source_hands_packets);
             EXPECT_EQ(code, std::nullopt) << "a proper packet and the marker";
             EXPECT_EQ(rows, 3u);
+        }
+    }
+}
+
+namespace
+{
+
+constexpr size_t limit_never_reached = 1ULL << 30;
+constexpr size_t rows_in_states_chunk = 10;
+
+/// A stream with a column of aggregation states, as a partial aggregation gives.
+SharedHeader makeStatesHeader()
+{
+    tryRegisterAggregateFunctions();
+    const DataTypePtr number_type = std::make_shared<DataTypeUInt64>();
+    const DataTypePtr state_type = DataTypeFactory::instance().get("AggregateFunction(uniq, UInt64)");
+    return std::make_shared<const Block>(Block{
+        ColumnWithTypeAndName(number_type->createColumn(), number_type, "k"),
+        ColumnWithTypeAndName(state_type->createColumn(), state_type, "s")});
+}
+
+/// A chunk of the stream of `makeStatesHeader` with the given keys and an empty state for each key.
+Chunk makeStatesChunkWithKeys(const SharedHeader & header, Int32 bucket_num, ColumnPtr keys)
+{
+    const size_t rows = keys->size();
+    auto states = header->getByPosition(1).type->createColumn();
+    for (size_t row = 0; row < rows; ++row)
+        states->insertDefault();
+    Chunk chunk(Columns{std::move(keys), std::move(states)}, rows);
+    chunk.getChunkInfos().add(makeAggregatedInfo(bucket_num, /*chunk_num=*/ 0));
+    return chunk;
+}
+
+/// A small chunk of the stream of `makeStatesHeader`. With the same `first_key`, the packets of all
+/// bucket numbers have the same size.
+Chunk makeStatesChunk(const SharedHeader & header, Int32 bucket_num, size_t first_key = 0)
+{
+    return makeStatesChunkWithKeys(header, bucket_num, makeChunk(first_key, rows_in_states_chunk).detachColumns().front());
+}
+
+Chunks makeStatesChunks(const SharedHeader & header, std::initializer_list<Int32> bucket_nums)
+{
+    Chunks chunks;
+    for (Int32 bucket_num : bucket_nums)
+        chunks.push_back(makeStatesChunk(header, bucket_num));
+    return chunks;
+}
+
+/// The packets of one output chunk of a serializer.
+std::vector<std::string> packetsOf(const Chunk & chunk)
+{
+    std::vector<std::string> packets;
+    const auto & column = assert_cast<const ColumnString &>(*chunk.getColumns().front());
+    for (size_t row = 0; row < column.size(); ++row)
+        packets.emplace_back(column.getDataAt(row));
+    return packets;
+}
+
+/// What a serializer gives for its input: the number of packets in each output chunk, and all the
+/// packets in the order of the output.
+struct SerializedOutput
+{
+    std::vector<size_t> packets_in_chunks;
+    std::vector<std::string> packets;
+};
+
+SerializedOutput serializeChunks(const SharedHeader & header, Chunks chunks, size_t max_held_state_packet_bytes)
+{
+    QueryPipelineBuilder builder;
+    builder.init(Pipe(std::make_shared<SourceFromChunks>(header, std::move(chunks))));
+    builder.addSimpleTransform([&](const SharedHeader & stream_header)
+    {
+        return std::make_shared<StreamingExchangeSerializingTransform>(
+            stream_header, CompressionCodecFactory::instance().getDefaultCodec(), max_held_state_packet_bytes);
+    });
+    std::shared_ptr<CollectingSink> sink;
+    builder.setSinks([&](const SharedHeader & stream_header, Pipe::StreamType)
+    {
+        sink = std::make_shared<CollectingSink>(stream_header);
+        return sink;
+    });
+    auto pipeline = QueryPipelineBuilder::getPipeline(std::move(builder));
+    EXPECT_EQ(run(pipeline, 1), std::nullopt);
+
+    SerializedOutput output;
+    for (const auto & chunk : sink->chunks)
+    {
+        output.packets_in_chunks.push_back(chunk.getNumRows());
+        for (auto & packet : packetsOf(chunk))
+            output.packets.push_back(std::move(packet));
+    }
+    return output;
+}
+
+}
+
+/// The serializer keeps the packets of the chunks that have a bucket number only when the stream has a
+/// column of aggregation states. Kept packets leave together when they reach the size limit, when a
+/// packet that does not wait follows them, or when the input ends. A packet that does not wait leaves
+/// in a chunk of its own. The packets and their order are the same as without the limit.
+TEST(StreamingExchangeTransport, SerializerKeepsOnlyThePacketsOfStateBuckets)
+{
+    MainThreadStatus::getInstance();
+
+    const auto rows_header = makeHeader();
+    const auto states_header = makeStatesHeader();
+
+    {
+        Chunks rows;
+        for (Int32 bucket_num : {0, 1, 2})
+        {
+            rows.push_back(makeChunk(0, rows_in_states_chunk));
+            rows.back().getChunkInfos().add(makeAggregatedInfo(bucket_num, /*chunk_num=*/ 0));
+        }
+        const auto output = serializeChunks(rows_header, std::move(rows), limit_never_reached);
+        EXPECT_EQ(output.packets_in_chunks, Sizes({1, 1, 1})) << "rows with a bucket number, no column of states";
+    }
+
+    const auto states_at_once = serializeChunks(states_header, makeStatesChunks(states_header, {0, 1, -1, 2}), /*max_held_state_packet_bytes=*/ 0);
+    ASSERT_EQ(states_at_once.packets_in_chunks, Sizes({1, 1, 1, 1})) << "states, nothing is kept with the limit 0";
+
+    {
+        const auto output = serializeChunks(states_header, makeStatesChunks(states_header, {0, 1, 2}), limit_never_reached);
+        EXPECT_EQ(output.packets_in_chunks, Sizes({3})) << "states with bucket numbers leave at the end of the input";
+    }
+
+    {
+        const auto output = serializeChunks(states_header, makeStatesChunks(states_header, {0, 1, -1, 2}), limit_never_reached);
+        EXPECT_EQ(output.packets_in_chunks, Sizes({2, 1, 1})) << "the kept packets leave ahead of a chunk of states without a bucket number";
+        EXPECT_EQ(output.packets, states_at_once.packets);
+    }
+
+    {
+        const size_t packet_bytes = states_at_once.packets.front().size();
+        for (const auto & packet : states_at_once.packets)
+            ASSERT_EQ(packet.size(), packet_bytes);
+
+        const auto output = serializeChunks(states_header, makeStatesChunks(states_header, {0, 1, 2, 3, 4}), /*max_held_state_packet_bytes=*/ 2 * packet_bytes);
+        EXPECT_EQ(output.packets_in_chunks, Sizes({2, 2, 1})) << "the kept packets leave when they reach the limit";
+
+        /// The third chunk has more rows, so its packet alone is above the limit.
+        const auto make_chunks = [&]
+        {
+            auto chunks = makeStatesChunks(states_header, {0, 1});
+            chunks.push_back(makeStatesChunkWithKeys(states_header, 2, makeChunk(0, 100 * rows_in_states_chunk).detachColumns().front()));
+            chunks.push_back(makeStatesChunk(states_header, 3));
+            return chunks;
+        };
+        const auto at_once = serializeChunks(states_header, make_chunks(), /*max_held_state_packet_bytes=*/ 0);
+        ASSERT_EQ(at_once.packets.size(), 4u);
+        ASSERT_GE(at_once.packets[2].size(), 3 * packet_bytes);
+        const auto with_large_packet = serializeChunks(states_header, make_chunks(), /*max_held_state_packet_bytes=*/ 3 * packet_bytes);
+        EXPECT_EQ(with_large_packet.packets_in_chunks, Sizes({2, 1, 1})) << "a packet that alone reaches the limit is not kept";
+        EXPECT_EQ(with_large_packet.packets, at_once.packets);
+    }
+}
+
+/// The packets that the serializer keeps cross the socket through the real sink: the receiver gets
+/// every chunk, in the order of the sender, with its bucket number, and the sink writes far fewer
+/// times than there are packets.
+TEST(StreamingExchangeTransport, KeptStatePacketsCrossTheSocketInOrder)
+{
+    MainThreadStatus::getInstance();
+
+    constexpr size_t buckets = 40;
+    const auto header = makeStatesHeader();
+
+    for (bool source_hands_packets : {false, true})
+    {
+        SCOPED_TRACE(fmt::format("source_hands_packets={}", source_hands_packets));
+
+        Chunks chunks;
+        for (size_t bucket = 0; bucket < buckets; ++bucket)
+            chunks.push_back(makeStatesChunk(header, static_cast<Int32>(bucket), bucket * rows_in_states_chunk));
+
+        LoopbackExchange exchange;
+        std::vector<Chunks> chunks_per_stream;
+        chunks_per_stream.push_back(std::move(chunks));
+        auto sending = makeSendingPipeline(
+            header, std::move(chunks_per_stream), exchange.connections->getConnection("query", "stream"),
+            /*advisory=*/ false, limit_never_reached);
+        auto sink = std::make_shared<CollectingSink>(header);
+        auto receiving = makeReceivingPipeline(header, exchange.server.port(), source_hands_packets, sink);
+
+        const UInt64 send_calls_before = eventCount(ProfileEvents::StreamingExchangeSendCalls);
+
+        std::optional<int> sending_code;
+        std::thread sender([&] { sending_code = run(sending, 1); });
+        const auto receiving_code = run(receiving, 1);
+        sender.join();
+
+        EXPECT_EQ(sending_code, std::nullopt);
+        EXPECT_EQ(receiving_code, std::nullopt);
+        const UInt64 send_calls = eventCount(ProfileEvents::StreamingExchangeSendCalls) - send_calls_before;
+        EXPECT_GT(send_calls, 0u);
+        EXPECT_LT(send_calls, buckets / 4);
+
+        ASSERT_EQ(sink->chunks.size(), buckets);
+        for (size_t bucket = 0; bucket < buckets; ++bucket)
+        {
+            const auto & chunk = sink->chunks[bucket];
+            ASSERT_EQ(chunk.getNumRows(), rows_in_states_chunk);
+            EXPECT_EQ(assert_cast<const ColumnUInt64 &>(*chunk.getColumns().front()).getData()[0], bucket * rows_in_states_chunk);
+            const auto info = chunk.getChunkInfos().get<AggregatedChunkInfo>();
+            ASSERT_TRUE(info);
+            EXPECT_EQ(info->bucket_num, static_cast<Int32>(bucket));
         }
     }
 }
@@ -1202,7 +1415,7 @@ std::vector<SocketBufferOptions> exchangeSocketBuffers()
     builder.addSimpleTransform([](const SharedHeader & stream_header)
     {
         return std::make_shared<StreamingExchangeSerializingTransform>(
-            stream_header, CompressionCodecFactory::instance().getDefaultCodec());
+            stream_header, CompressionCodecFactory::instance().getDefaultCodec(), /*max_held_state_packet_bytes_=*/ 0);
     });
     if (!hold)
     {
