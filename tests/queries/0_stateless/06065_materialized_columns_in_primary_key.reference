@@ -10,3 +10,9 @@ Condition: true
 Condition: true
 Condition: and((toDate(ts) in (-Inf, 19727]), (toDate(ts) in [19727, +Inf)))
 4	62
+2
+2
+1
+1
+Condition: (h in (-Inf, 2147483647])
+1

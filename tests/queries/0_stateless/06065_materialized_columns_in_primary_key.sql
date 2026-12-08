@@ -1,4 +1,5 @@
--- Tags: no-random-merge-tree-settings
+-- Tags: no-parallel-replicas
+-- no-parallel-replicas: EXPLAIN indexes = 1 shows no index analysis with `parallel_replicas_local_plan = 0`.
 
 SET optimize_use_materialized_columns_in_primary_key = 1;
 
@@ -8,35 +9,85 @@ INSERT INTO t_mat_pk (uid, name) VALUES (1, 'John');
 INSERT INTO t_mat_pk (uid, name) VALUES (2, 'Ksenia');
 INSERT INTO t_mat_pk (uid, name) VALUES (3, 'Alice');
 
-SELECT trimLeft(explain) FROM (EXPLAIN indexes = 1 SELECT name FROM t_mat_pk WHERE length(name) < 5) WHERE explain LIKE '%Condition:%';
+SELECT extract(explain, 'Condition: .*') FROM (EXPLAIN indexes = 1 SELECT name FROM t_mat_pk WHERE length(name) < 5) WHERE explain LIKE '%Condition:%';
 SELECT name FROM t_mat_pk WHERE length(name) < 5;
-SELECT trimLeft(explain) FROM (EXPLAIN indexes = 1 SELECT uid FROM t_mat_pk WHERE name = 'Alice') WHERE explain LIKE '%Condition:%';
+SELECT extract(explain, 'Condition: .*') FROM (EXPLAIN indexes = 1 SELECT uid FROM t_mat_pk WHERE name = 'Alice') WHERE explain LIKE '%Condition:%';
 SELECT uid FROM t_mat_pk WHERE name = 'Alice';
 SELECT uid FROM t_mat_pk WHERE NOT (length(name) < 5) ORDER BY uid;
 -- A condition on the column itself uses the original key.
-SELECT trimLeft(explain) FROM (EXPLAIN indexes = 1 SELECT uid FROM t_mat_pk WHERE name_len = 6) WHERE explain LIKE '%Condition:%';
+SELECT extract(explain, 'Condition: .*') FROM (EXPLAIN indexes = 1 SELECT uid FROM t_mat_pk WHERE name_len = 6) WHERE explain LIKE '%Condition:%';
 SELECT uid FROM t_mat_pk WHERE name_len = 6;
 
 -- The stored value is not the expression's value when the types differ (UInt8 wraps around): not used.
 DROP TABLE IF EXISTS t_mat_pk_narrow;
 CREATE TABLE t_mat_pk_narrow (name String, name_len UInt8 MATERIALIZED length(name)) ENGINE = MergeTree ORDER BY name_len;
 INSERT INTO t_mat_pk_narrow (name) VALUES ('John');
-SELECT trimLeft(explain) FROM (EXPLAIN indexes = 1 SELECT name FROM t_mat_pk_narrow WHERE length(name) < 5) WHERE explain LIKE '%Condition:%';
+SELECT extract(explain, 'Condition: .*') FROM (EXPLAIN indexes = 1 SELECT name FROM t_mat_pk_narrow WHERE length(name) < 5) WHERE explain LIKE '%Condition:%';
 
 -- A non-deterministic expression: not used.
 DROP TABLE IF EXISTS t_mat_pk_rand;
 CREATE TABLE t_mat_pk_rand (x UInt64, r UInt64 MATERIALIZED rand()) ENGINE = MergeTree ORDER BY r;
 INSERT INTO t_mat_pk_rand (x) VALUES (1);
-SELECT trimLeft(explain) FROM (EXPLAIN indexes = 1 SELECT x FROM t_mat_pk_rand WHERE rand() > 0) WHERE explain LIKE '%Condition:%';
+SELECT extract(explain, 'Condition: .*') FROM (EXPLAIN indexes = 1 SELECT x FROM t_mat_pk_rand WHERE rand() > 0) WHERE explain LIKE '%Condition:%';
 
 -- A range on the source column, through the monotonic expression.
 DROP TABLE IF EXISTS t_mat_pk_date;
 CREATE TABLE t_mat_pk_date (ts DateTime('UTC'), d Date MATERIALIZED toDate(ts), uid UInt64) ENGINE = MergeTree ORDER BY (d, uid) SETTINGS index_granularity = 1;
 INSERT INTO t_mat_pk_date SELECT toDateTime('2024-01-01 00:00:00', 'UTC') + number * 3600 * 7, number FROM numbers(100);
-SELECT trimLeft(explain) FROM (EXPLAIN indexes = 1 SELECT count() FROM t_mat_pk_date WHERE ts >= '2024-01-05 00:00:00' AND ts < '2024-01-06 00:00:00') WHERE explain LIKE '%Condition:%';
+SELECT extract(explain, 'Condition: .*') FROM (EXPLAIN indexes = 1 SELECT count() FROM t_mat_pk_date WHERE ts >= '2024-01-05 00:00:00' AND ts < '2024-01-06 00:00:00') WHERE explain LIKE '%Condition:%';
 SELECT count(), sum(uid) FROM t_mat_pk_date WHERE ts >= '2024-01-05 00:00:00' AND ts < '2024-01-06 00:00:00';
+
+-- Merges of SummingMergeTree change `x`, but not the key column computed from it: not used.
+DROP TABLE IF EXISTS t_mat_pk_sum;
+CREATE TABLE t_mat_pk_sum (k UInt64, x UInt64, m UInt64 MATERIALIZED intDiv(x, 10)) ENGINE = SummingMergeTree ORDER BY (m, k) SETTINGS index_granularity = 1;
+INSERT INTO t_mat_pk_sum (k, x) VALUES (1, 6);
+INSERT INTO t_mat_pk_sum (k, x) VALUES (1, 7);
+INSERT INTO t_mat_pk_sum (k, x) VALUES (2, 25);
+INSERT INTO t_mat_pk_sum (k, x) VALUES (3, 5);
+OPTIMIZE TABLE t_mat_pk_sum FINAL;
+SELECT count() FROM t_mat_pk_sum WHERE x >= 10;
+
+-- The same for TTL GROUP BY.
+DROP TABLE IF EXISTS t_mat_pk_ttl_group_by;
+CREATE TABLE t_mat_pk_ttl_group_by (k UInt64, x UInt64, m UInt64 MATERIALIZED intDiv(x, 10), d DateTime) ENGINE = MergeTree ORDER BY (k, m, d) TTL d + INTERVAL 1 DAY GROUP BY k SET x = sum(x) SETTINGS index_granularity = 1;
+INSERT INTO t_mat_pk_ttl_group_by (k, x, d) VALUES (1, 6, '2000-01-01 00:00:00'), (1, 7, '2000-01-01 00:00:00'), (1, 5, '2100-01-01 00:00:00'), (2, 25, '2000-01-01 00:00:00');
+OPTIMIZE TABLE t_mat_pk_ttl_group_by FINAL;
+SELECT count() FROM t_mat_pk_ttl_group_by WHERE x >= 10;
+
+-- A column TTL resets `x`, but does not recompute a key column reading it, directly or through another MATERIALIZED column: not used.
+DROP TABLE IF EXISTS t_mat_pk_column_ttl;
+CREATE TABLE t_mat_pk_column_ttl (k UInt64, d DateTime, x UInt64 TTL d + INTERVAL 1 DAY, m UInt64 MATERIALIZED intDiv(x, 10)) ENGINE = MergeTree ORDER BY (m, k) SETTINGS index_granularity = 1;
+INSERT INTO t_mat_pk_column_ttl (k, d, x) VALUES (1, '2000-01-01 00:00:00', 25), (2, '2100-01-01 00:00:00', 25);
+OPTIMIZE TABLE t_mat_pk_column_ttl FINAL;
+SELECT count() FROM t_mat_pk_column_ttl WHERE x < 10;
+
+DROP TABLE IF EXISTS t_mat_pk_column_ttl_chain;
+CREATE TABLE t_mat_pk_column_ttl_chain (k UInt64, d DateTime, x UInt64 TTL d + INTERVAL 1 DAY, m1 UInt64 MATERIALIZED x, m2 UInt64 MATERIALIZED intDiv(m1, 10)) ENGINE = MergeTree ORDER BY (m2, k) SETTINGS index_granularity = 1;
+INSERT INTO t_mat_pk_column_ttl_chain (k, d, x) VALUES (1, '2000-01-01 00:00:00', 25), (2, '2100-01-01 00:00:00', 25);
+OPTIMIZE TABLE t_mat_pk_column_ttl_chain FINAL;
+SELECT count() FROM t_mat_pk_column_ttl_chain WHERE m1 < 10;
+
+-- SAMPLE adds its range by the name of the sampling column, so the sampling column is not replaced.
+DROP TABLE IF EXISTS t_mat_pk_sample;
+CREATE TABLE t_mat_pk_sample (uid UInt64, v UInt64, h UInt32 MATERIALIZED intHash32(uid)) ENGINE = MergeTree ORDER BY h SAMPLE BY h SETTINGS index_granularity = 1;
+INSERT INTO t_mat_pk_sample (uid, v) SELECT number, number FROM numbers(100);
+SELECT extract(explain, 'Condition: .*') FROM (EXPLAIN indexes = 1 SELECT count() FROM t_mat_pk_sample SAMPLE 1/2 WHERE v > 0) WHERE explain LIKE '%Condition:%';
+
+-- The query condition cache does not serve the exclusions of the replaced key to a query without the setting.
+DROP TABLE IF EXISTS t_mat_pk_qcc;
+CREATE TABLE t_mat_pk_qcc (name String, name_len UInt64 MATERIALIZED length(name)) ENGINE = MergeTree ORDER BY (name_len, name) SETTINGS index_granularity = 1;
+INSERT INTO t_mat_pk_qcc (name) VALUES ('John'), ('Alice');
+INSERT INTO t_mat_pk_qcc (name, name_len) SETTINGS insert_allow_materialized_columns = 1 VALUES ('Ksenia', 100);
+SELECT count() FROM t_mat_pk_qcc WHERE name = 'Ksenia' FORMAT Null SETTINGS use_query_condition_cache = 1, optimize_use_materialized_columns_in_primary_key = 1;
+SELECT count() FROM t_mat_pk_qcc WHERE name = 'Ksenia' SETTINGS use_query_condition_cache = 1, optimize_use_materialized_columns_in_primary_key = 0;
 
 DROP TABLE t_mat_pk;
 DROP TABLE t_mat_pk_narrow;
 DROP TABLE t_mat_pk_rand;
 DROP TABLE t_mat_pk_date;
+DROP TABLE t_mat_pk_sum;
+DROP TABLE t_mat_pk_ttl_group_by;
+DROP TABLE t_mat_pk_column_ttl;
+DROP TABLE t_mat_pk_column_ttl_chain;
+DROP TABLE t_mat_pk_sample;
+DROP TABLE t_mat_pk_qcc;

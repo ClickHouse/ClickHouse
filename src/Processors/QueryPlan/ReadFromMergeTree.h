@@ -338,6 +338,8 @@ public:
         bool use_skip_indexes_for_disjunctions;
         bool use_skip_indexes_if_final_exact_mode;
         bool use_skip_indexes_on_data_read;
+        /// `key_condition` may analyze MATERIALIZED primary key columns as their expressions.
+        bool primary_key_uses_materialized_expressions = false;
         std::optional<std::unordered_set<String>> part_values; // STYLE_CHECK_ALLOW_STD_CONTAINERS -- returned by `MergeTreeDataSelectExecutor::filterPartsByVirtualColumns`
     };
 
@@ -638,6 +640,7 @@ public:
         std::optional<ReadFromMergeTree::Indexes> & indexes,
         const IndexAnalysisFilter & filter,
         const StorageMetadataPtr & metadata_snapshot,
+        const MergeTreeData & data,
         const ContextPtr & query_context);
 
     /// Builds the offset, skip-index conditions and derived flags into `indexes`; needs `buildKeyConditions` first (reads `key_condition_rpn_template`).
@@ -655,7 +658,9 @@ public:
     static ConditionTemplate<KeyCondition>::Ptr buildPrimaryKeyCondition(
         const IndexAnalysisFilter & filter,
         const StorageMetadataPtr & metadata_snapshot,
-        const ContextPtr & query_context);
+        const MergeTreeData & data,
+        const ContextPtr & query_context,
+        bool & uses_materialized_expressions);
 
     void setTopKColumn(const TopKFilterInfo & top_k_filter_info_);
     bool isSkipIndexAvailableForTopK(const String & sort_column) const;

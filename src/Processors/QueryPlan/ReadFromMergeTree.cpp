@@ -3690,13 +3690,11 @@ ReadFromMergeTree::IndexAnalysisFilter ReadFromMergeTree::prepareIndexAnalysisFi
     return {std::move(dag), skip_constant_folding};
 }
 
-/// A MATERIALIZED column stores the value of its expression, so a primary key column that is one can be
-/// analyzed as that expression, as if it were written in ORDER BY: a condition on `length(name)`, or on `name`
-/// through the key function, can then use the key column `name_len UInt64 MATERIALIZED length(name)`.
-/// Returns the primary key with such columns replaced by their expressions, or nothing if there are none.
-/// Only for expressions that are deterministic, read stored columns and return the column type, because the
-/// stored value is the expression converted to the column type. The caller assumes that stored values match
-/// the current expression (see the setting `optimize_use_materialized_columns_in_primary_key`).
+namespace
+{
+
+/// The primary key with its MATERIALIZED columns replaced by their expressions. Correct only while every
+/// stored value equals its expression (see the setting `optimize_use_materialized_columns_in_primary_key`).
 struct PrimaryKeyWithMaterializedExpressions
 {
     KeyDescription key;
@@ -3704,21 +3702,50 @@ struct PrimaryKeyWithMaterializedExpressions
     NameSet columns;
 };
 
-static std::optional<PrimaryKeyWithMaterializedExpressions> substituteMaterializedColumnsInPrimaryKey(
-    const StorageMetadataPtr & metadata_snapshot, const ContextPtr & query_context)
+std::optional<PrimaryKeyWithMaterializedExpressions> substituteMaterializedColumnsInPrimaryKey(
+    const StorageMetadataPtr & metadata_snapshot, const MergeTreeData & data, const ContextPtr & query_context)
 {
     const auto & primary_key = metadata_snapshot->getPrimaryKey();
     const auto & columns = metadata_snapshot->getColumns();
     if (!primary_key.expression_list_ast)
         return {};
 
-    std::vector<size_t> positions;
+    /// Merges of the other engines and `TTL ... GROUP BY` rewrite the columns that the expressions read.
+    using Mode = MergeTreeData::MergingParams::Mode;
+    const auto mode = data.merging_params.mode;
+    if ((mode != Mode::Ordinary && mode != Mode::Replacing && mode != Mode::Collapsing && mode != Mode::VersionedCollapsing)
+        || metadata_snapshot->hasAnyGroupByTTL())
+        return {};
+
+    /// Masking policies recompute MATERIALIZED columns at read time, while the index holds the stored values.
+    if (data.hasEnabledMaskingPolicies(query_context))
+        return {};
+
+    /// A column TTL recomputes the non-key MATERIALIZED columns reading the expired column, but not the key columns.
+    std::optional<MaterializedColumnDependencies> dependencies;
+    NameSet ttl_columns;
+    if (const auto & column_ttls = metadata_snapshot->getColumnTTLs(); !column_ttls.empty())
+    {
+        for (const auto & [name, _] : column_ttls)
+            ttl_columns.insert(name);
+        dependencies.emplace(columns, query_context);
+    }
+
+    /// SAMPLE adds its range to the key condition by the name of the sampling column.
+    const Names * sampling_columns = metadata_snapshot->hasSamplingKey() ? &metadata_snapshot->getSamplingKey().column_names : nullptr;
+
+    VectorWithMemoryTracking<size_t> positions;
     for (size_t i = 0; i < primary_key.expression_list_ast->children.size(); ++i)
     {
         const auto * identifier = primary_key.expression_list_ast->children[i]->as<ASTIdentifier>();
         const auto * column = identifier ? columns.tryGet(identifier->name()) : nullptr;
-        if (column && column->default_desc.kind == ColumnDefaultKind::Materialized && column->default_desc.expression)
-            positions.push_back(i);
+        if (!column || column->default_desc.kind != ColumnDefaultKind::Materialized || !column->default_desc.expression)
+            continue;
+        if (dependencies && !dependencies->findColumnsToRecalculate(column->name, ttl_columns).empty())
+            continue;
+        if (sampling_columns && std::ranges::contains(*sampling_columns, column->name))
+            continue;
+        positions.push_back(i);
     }
 
     /// Two rounds at most: the second one is without the expressions whose type differs from the column type.
@@ -3740,8 +3767,11 @@ static std::optional<PrimaryKeyWithMaterializedExpressions> substituteMaterializ
             definition->children.push_back(definition->arguments);
             key = KeyDescription::getKeyFromAST(definition, columns, VirtualColumnsDescription{}, query_context);
         }
-        catch (const Exception &)
+        catch (const Exception & e)
         {
+            if (isQueryOuterGuardError(e.code()))
+                throw;
+            /// The expressions cannot form a key in this context, so the original key is used.
             return {};
         }
 
@@ -3751,9 +3781,9 @@ static std::optional<PrimaryKeyWithMaterializedExpressions> substituteMaterializ
         if (std::erase_if(positions, [&](size_t i) { return !key.data_types[i]->equals(*primary_key.data_types[i]); }))
             continue; /// Build the key again without the expressions of another type.
 
-        for (const auto & node : key.expression->getActionsDAG().getNodes())
-            if (node.type == ActionsDAG::ActionType::FUNCTION && (!node.function_base || !node.function_base->isDeterministic()))
-                return {};
+        const auto & dag = key.expression->getActionsDAG();
+        if (dag.hasArrayJoin() || dag.hasStatefulFunctions() || dag.hasNonDeterministic())
+            return {};
 
         for (const auto & name : key.expression->getRequiredColumns())
             if (!columns.tryGetPhysical(name))
@@ -3769,15 +3799,20 @@ static std::optional<PrimaryKeyWithMaterializedExpressions> substituteMaterializ
     return {};
 }
 
+}
+
 ConditionTemplate<KeyCondition>::Ptr ReadFromMergeTree::buildPrimaryKeyCondition(
     const IndexAnalysisFilter & filter,
     const StorageMetadataPtr & metadata_snapshot,
-    const ContextPtr & query_context)
+    const MergeTreeData & data,
+    const ContextPtr & query_context,
+    bool & uses_materialized_expressions)
 {
     std::shared_ptr<const PrimaryKeyWithMaterializedExpressions> substituted;
     if (query_context->getSettingsRef()[Setting::optimize_use_materialized_columns_in_primary_key])
-        if (auto key = substituteMaterializedColumnsInPrimaryKey(metadata_snapshot, query_context))
+        if (auto key = substituteMaterializedColumnsInPrimaryKey(metadata_snapshot, data, query_context))
             substituted = std::make_shared<const PrimaryKeyWithMaterializedExpressions>(std::move(*key));
+    uses_materialized_expressions = substituted != nullptr;
 
     auto key_condition_factory = [query_context, metadata_snapshot, substituted](const ActionsDAG *, const ActionsDAG::Node * predicate)
     {
@@ -3797,9 +3832,12 @@ void ReadFromMergeTree::buildKeyConditions(
     std::optional<ReadFromMergeTree::Indexes> & indexes,
     const IndexAnalysisFilter & filter,
     const StorageMetadataPtr & metadata_snapshot,
+    const MergeTreeData & data,
     const ContextPtr & query_context)
 {
-    indexes.emplace(buildPrimaryKeyCondition(filter, metadata_snapshot, query_context));
+    bool uses_materialized_expressions = false;
+    indexes.emplace(buildPrimaryKeyCondition(filter, metadata_snapshot, data, query_context, uses_materialized_expressions));
+    indexes->primary_key_uses_materialized_expressions = uses_materialized_expressions;
 
     {
         auto key_condition_factory = [query_context](const ActionsDAG *, const ActionsDAG::Node * predicate)
@@ -3968,7 +4006,7 @@ void ReadFromMergeTree::buildIndexes(
     const auto filter = prepareIndexAnalysisFilter(
         filter_actions_dag_, data.merging_params, *metadata_snapshot, query_info_.isFinal(), query_context, skip_partition_pruning_);
 
-    buildKeyConditions(indexes, filter, metadata_snapshot, query_context);
+    buildKeyConditions(indexes, filter, metadata_snapshot, data, query_context);
 
     buildPartitionPruningIndexes(*indexes, filter.dag, data, query_context, metadata_snapshot, skip_partition_pruning_);
 
