@@ -2,11 +2,14 @@
 
 #if USE_VORTEX
 
+#include <Core/Settings.h>
 #include <DataTypes/TypeTree.h>
+#include <Disks/DiskObjectStorage/ObjectStorages/IObjectStorage.h>
 #include <Formats/FormatFactory.h>
 #include <Formats/SchemaInferenceUtils.h>
 #include <IO/ReadBuffer.h>
 #include <IO/SharedThreadPools.h>
+#include <Interpreters/Context.h>
 #include <Processors/Formats/Impl/ArrowIPC/ArrowCData.h>
 #include <Processors/Formats/Impl/ArrowIPC/ArrowIPCBlockInputFormat.h>
 #include <Processors/Formats/Impl/ArrowIPC/ArrowIPCSchemaReader.h>
@@ -15,6 +18,7 @@
 #include <Columns/ColumnsNumber.h>
 #include <Processors/Formats/Impl/Vortex/VortexColumnExporter.h>
 #include <Processors/Formats/Impl/Vortex/VortexFFIHelpers.h>
+#include <Processors/Formats/Impl/Vortex/VortexMetadataCache.h>
 #include <Processors/Formats/Impl/Vortex/VortexScanPlanner.h>
 #include <Processors/Port.h>
 #include <base/scope_guard.h>
@@ -45,6 +49,11 @@ extern const Event VortexReadWaitMicroseconds;
 
 namespace DB
 {
+
+namespace Setting
+{
+extern const SettingsBool use_vortex_metadata_cache;
+}
 
 namespace ErrorCodes
 {
@@ -487,7 +496,8 @@ void VortexBlockInputFormat::prepareReader()
     const size_t io_threads = std::max<size_t>(maxDrivers(FFI_VortexTaskQueue::IO), 1);
 
     read_context = std::make_unique<VortexReadContext>();
-    reader = openVortexReader(runtime, *in, format_settings, is_stopped, file, *read_context, file_schema, io_threads, is_remote_fs);
+    reader = openVortexReader(
+        runtime, *in, format_settings, is_stopped, file, *read_context, file_schema, io_threads, is_remote_fs, metadata_cache, metadata_cache_key);
     if (!reader)
         return;
 
@@ -830,11 +840,21 @@ Chunk VortexBlockInputFormat::read()
     }
 }
 
+void VortexBlockInputFormat::setMetadataCache(std::shared_ptr<Vortex::VortexMetadataCache> cache, String key)
+{
+    metadata_cache = std::move(cache);
+    metadata_cache_key = std::move(key);
+}
+
 void VortexBlockInputFormat::resetParser()
 {
     /// The scan tasks read through the buffer the base class is about to drain.
     closeReader();
     IInputFormat::resetParser();
+
+    /// The next buffer may have another file.
+    metadata_cache.reset();
+    metadata_cache_key.reset();
 
     pending_rows_without_columns = 0;
     rows_without_columns_delivered = 0;
@@ -889,7 +909,9 @@ void VortexSchemaReader::initializeIfNeeded()
         *read_context,
         file_schema,
         /* io_threads */ 1,
-        /* is_remote_fs */ false);
+        /* is_remote_fs */ false,
+        /* metadata_cache */ nullptr,
+        /* metadata_cache_key */ std::nullopt);
 }
 
 NamesAndTypesList VortexSchemaReader::readSchema()
@@ -924,6 +946,36 @@ std::optional<size_t> VortexSchemaReader::readNumberOrRows()
 void registerInputFormatVortex(FormatFactory & factory);
 void registerInputFormatVortex(FormatFactory & factory)
 {
+    /// With the path and the version of the file, its footer can be cached.
+    factory.registerRandomAccessInputFormatWithMetadata(
+        "Vortex",
+        [](ReadBuffer & buf,
+           const Block & sample,
+           const FormatSettings & settings,
+           const ReadSettings & /* read_settings */,
+           bool is_remote_fs,
+           FormatParserSharedResourcesPtr parser_shared_resources,
+           FormatFilterInfoPtr format_filter_info,
+           const std::optional<RelativePathWithMetadata> & object_with_metadata,
+           const ContextPtr & context) -> InputFormatPtr
+        {
+            auto format = std::make_shared<VortexBlockInputFormat>(
+                buf,
+                std::make_shared<const Block>(sample),
+                settings,
+                std::move(parser_shared_resources),
+                std::move(format_filter_info),
+                is_remote_fs);
+            if (object_with_metadata && context->getSettingsRef()[Setting::use_vortex_metadata_cache])
+            {
+                /// A zero-sized cache keeps nothing, so it is not even looked up.
+                auto cache = context->tryGetVortexMetadataCache();
+                auto key = VortexMetadataCache::makeKey(*object_with_metadata);
+                if (cache && cache->maxSizeInBytes() != 0 && key)
+                    format->setMetadataCache(std::move(cache), std::move(*key));
+            }
+            return format;
+        });
     factory.registerRandomAccessInputFormat(
         "Vortex",
         [](ReadBuffer & buf,

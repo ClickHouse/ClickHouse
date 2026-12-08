@@ -10,6 +10,7 @@
 #include <IO/copyData.h>
 #include <Processors/Formats/Impl/ArrowIPC/ArrowCData.h>
 #include <Processors/Formats/Impl/ArrowIPC/SchemaConverter.h>
+#include <Processors/Formats/Impl/Vortex/VortexMetadataCache.h>
 #include <base/scope_guard.h>
 #include <Common/Exception.h>
 #include <Common/ProfileEvents.h>
@@ -22,6 +23,8 @@ namespace ProfileEvents
 {
 extern const Event VortexReadRequests;
 extern const Event VortexReadBytes;
+extern const Event VortexMetadataCacheHits;
+extern const Event VortexMetadataCacheMisses;
 }
 
 namespace DB
@@ -197,15 +200,28 @@ FFI_VortexReader * openVortexReader(
     VortexReadContext & read_context,
     std::shared_ptr<const ArrowIPC::ArrowSchema> & file_schema,
     size_t io_threads,
-    bool is_remote_fs)
+    bool is_remote_fs,
+    const std::shared_ptr<VortexMetadataCache> & metadata_cache,
+    const std::optional<String> & metadata_cache_key)
 {
+    chassert(!metadata_cache || metadata_cache_key);
+
     file = VortexFile::open(in, format_settings, is_stopped);
     if (is_stopped)
         return nullptr;
 
     read_context.file = file.get();
 
-    const FFI_VortexReaderOptions options = makeReaderOptions(*file, io_threads, is_remote_fs);
+    FFI_VortexReaderOptions options = makeReaderOptions(*file, io_threads, is_remote_fs);
+    VortexMetadataCache::MappedPtr cached_footer;
+    if (metadata_cache)
+    {
+        cached_footer = metadata_cache->get(*metadata_cache_key);
+        ProfileEvents::increment(cached_footer ? ProfileEvents::VortexMetadataCacheHits : ProfileEvents::VortexMetadataCacheMisses);
+        if (cached_footer)
+            options.footer = cached_footer->footer.get();
+    }
+
     char * error = nullptr;
     auto * reader
         = vortex_ffi_reader_open(runtime, &read_context, vortexFFIReadCallback, static_cast<uint64_t>(file->size()), &options, &error);
@@ -214,6 +230,12 @@ FFI_VortexReader * openVortexReader(
 
     try
     {
+        if (metadata_cache && !cached_footer)
+        {
+            if (VortexFooterPtr footer{vortex_ffi_reader_footer(reader)})
+                metadata_cache->set(*metadata_cache_key, std::make_shared<VortexCachedFooter>(std::move(footer)));
+        }
+
         ::ArrowSchema c_schema{};
         if (vortex_ffi_reader_schema(reader, &c_schema, &error) != 0)
             throwVortexError(error, read_context.getException());

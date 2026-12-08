@@ -11,6 +11,7 @@
 #include <exception>
 #include <memory>
 #include <mutex>
+#include <optional>
 
 struct FFI_VortexExpression;
 struct FFI_VortexReader;
@@ -31,6 +32,8 @@ struct ArrowSchema;
 
 namespace DB::Vortex
 {
+
+class VortexMetadataCache;
 
 struct VortexExpressionDeleter
 {
@@ -110,6 +113,8 @@ VortexExpressionPtr buildVortexExpression(Builder builder, Args... args)
     return expression;
 }
 
+/// Opens the file of `in`. With `metadata_cache`, the footer of the file is taken from it under `metadata_cache_key`, or
+/// read and put there.
 FFI_VortexReader * openVortexReader(
     const FFI_VortexRuntime * runtime,
     ReadBuffer & in,
@@ -119,7 +124,9 @@ FFI_VortexReader * openVortexReader(
     VortexReadContext & read_context,
     std::shared_ptr<const ArrowIPC::ArrowSchema> & file_schema,
     size_t io_threads,
-    bool is_remote_fs);
+    bool is_remote_fs,
+    const std::shared_ptr<VortexMetadataCache> & metadata_cache,
+    const std::optional<String> & metadata_cache_key);
 
 }
 

@@ -118,6 +118,11 @@ enum class FFI_VortexTaskQueue
 
 struct FFI_VortexExpression;
 
+/// The parsed footer of a file: its schema, statistics, layout and segment map. Opening the same
+/// file with it needs no read, see `FFI_VortexReaderOptions::footer`. Every reader opened with it
+/// shares it, and several threads may use it at once.
+struct FFI_VortexFooter;
+
 struct FFI_VortexReader;
 
 struct FFI_VortexRuntime;
@@ -161,6 +166,9 @@ struct FFI_VortexReaderOptions
     /// merging.
     uint64_t coalesce_max_gap_bytes;
     uint64_t coalesce_max_read_bytes;
+    /// The footer of this very file, from `vortex_ffi_reader_footer`, or null. The file is then
+    /// opened without a read.
+    const FFI_VortexFooter *footer;
 };
 
 /// Nothing here is required: zero-initialize to read every row of every column.
@@ -345,6 +353,20 @@ FFI_VortexReader *vortex_ffi_reader_open(const FFI_VortexRuntime *runtime,
 
 /// Returns the total number of rows in the file.
 uint64_t vortex_ffi_reader_row_count(const FFI_VortexReader *reader);
+
+/// Returns the footer of the file, to open it again without a read. It stays valid after the reader
+/// is freed and has to be freed with `vortex_ffi_footer_free`. Null if the file is so small that
+/// the read of its footer brings all of it: opening such a file with the footer would read its
+/// data on its own.
+FFI_VortexFooter *vortex_ffi_reader_footer(const FFI_VortexReader *reader);
+
+/// An upper bound of the memory that the footer keeps, in bytes. Vortex builds the layouts below
+/// the root as readers reach them and keeps them in the footer, so this counts the layouts of every
+/// column, also those no reader has reached yet.
+uint64_t vortex_ffi_footer_memory_bound(const FFI_VortexFooter *footer);
+
+/// Frees a footer returned by `vortex_ffi_reader_footer`. Null is allowed.
+void vortex_ffi_footer_free(FFI_VortexFooter *footer);
 
 /// Exports the file schema into `out_schema`, which the caller then owns and has to release.
 /// Returns zero on success.
