@@ -26,10 +26,12 @@ SELECT k, s FROM t ORDER BY k;
 WITH RECURSIVE t USING KEY (k) AS
 (
     SELECT 1 AS k, 0 AS n, [toLowCardinality('0')] AS arr, map(toLowCardinality('0'), 0) AS m,
-           tuple(toLowCardinality('0')) AS tup, CAST('0', 'LowCardinality(Nullable(String))') AS ns
+           tuple(toLowCardinality('0')) AS tup, CAST('0', 'LowCardinality(Nullable(String))') AS ns,
+           CAST(toLowCardinality('0'), 'Variant(LowCardinality(String), Array(UInt8))') AS v
     UNION ALL
     SELECT t.k, t.n + 1, [toLowCardinality(toString(t.n + 1))], map(toLowCardinality(toString(t.n + 1)), t.n + 1),
-           tuple(toLowCardinality(toString(t.n + 1))), CAST(toString(t.n + 1), 'LowCardinality(Nullable(String))')
+           tuple(toLowCardinality(toString(t.n + 1))), CAST(toString(t.n + 1), 'LowCardinality(Nullable(String))'),
+           CAST(toLowCardinality(toString(t.n + 1)), 'Variant(LowCardinality(String), Array(UInt8))')
     FROM t WHERE t.n < 3 AND t.k IN (SELECT k FROM t_settled)
 )
 SELECT * FROM t;
