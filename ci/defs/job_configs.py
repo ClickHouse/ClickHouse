@@ -257,11 +257,11 @@ common_ft_job_config = Job.Config(
     runs_on=[],  # from parametrize
     command='python3 ./ci/jobs/functional_tests.py --options "{PARAMETER}"',
     # some tests can be flaky due to very slow disks - use tmpfs for temporary ClickHouse files
-    # --cap-add=SYS_PTRACE and --privileged for gdb in docker
-    # --root/--privileged/--cgroupns=host is required for clickhouse-test --memory-limit
+    # --cap-add=SYS_PTRACE for gdb in docker
+    # root, --cgroupns=host and the rw /sys/fs/cgroup mount are required for clickhouse-test --memory-limit
     # --ulimit nofile is raised so that azurite-rs (the in-process Azure Blob
     # Storage emulator) does not run out of file descriptors under parallel load
-    run_in_docker=f"clickhouse/stateless-test+--memory={LIMITED_MEM}+--cgroupns=host+--cap-add=SYS_PTRACE+--security-opt seccomp=unconfined+--ulimit nofile=1048576:1048576+--tmpfs /tmp/clickhouse:mode=1777+--volume=./ci/tmp/var/lib/clickhouse:/var/lib/clickhouse+--volume=./ci/tmp/etc/clickhouse-client:/etc/clickhouse-client+--volume=./ci/tmp/etc/clickhouse-server:/etc/clickhouse-server+--volume=./ci/tmp/etc/clickhouse-server1:/etc/clickhouse-server1+--volume=./ci/tmp/etc/clickhouse-server2:/etc/clickhouse-server2+--volume=./ci/tmp/var/log:/var/log+root",
+    run_in_docker=f"clickhouse/stateless-test+--memory={LIMITED_MEM}+--cgroupns=host+--volume=/sys/fs/cgroup:/sys/fs/cgroup:rw+--cap-add=SYS_PTRACE+--security-opt seccomp=unconfined+--ulimit nofile=1048576:1048576+--tmpfs /tmp/clickhouse:mode=1777+--volume=./ci/tmp/var/lib/clickhouse:/var/lib/clickhouse+--volume=./ci/tmp/etc/clickhouse-client:/etc/clickhouse-client+--volume=./ci/tmp/etc/clickhouse-server:/etc/clickhouse-server+--volume=./ci/tmp/etc/clickhouse-server1:/etc/clickhouse-server1+--volume=./ci/tmp/etc/clickhouse-server2:/etc/clickhouse-server2+--volume=./ci/tmp/var/log:/var/log+root",
     digest_config=Job.CacheDigestConfig(
         include_paths=[
             "./ci/jobs/functional_tests.py",
@@ -311,7 +311,7 @@ common_unit_test_job_config = Job.Config(
     name=JobNames.UNITTEST,
     runs_on=[],  # from parametrize()
     command="python3 ./ci/jobs/unit_tests_job.py --gtest_filter=-FunctionsStress.*",
-    run_in_docker="clickhouse/test-base",
+    run_in_docker="clickhouse/test-base+--security-opt seccomp=unconfined",
     digest_config=Job.CacheDigestConfig(
         include_paths=[
             "./ci/jobs/unit_tests_job.py",
@@ -392,10 +392,11 @@ common_integration_test_job_config = Job.Config(
             "./ci/jobs/scripts/prefetch-integration-test-images",
         ],
     ),
+    # `--privileged`: the nested `dockerd` mounts overlayfs, sets iptables rules and writes cgroups.
     # Under `--cgroupns=host` the nested daemon parents its containers at the host's `/docker`,
     # a sibling of this cgroup, so `--memory` bounds only the harness. Explicit because the
     # daemon default is configurable and `host` would silently restore that leak.
-    run_in_docker=f"clickhouse/integration-tests-runner+root+--memory={LIMITED_MEM}+--dns-search='.'+--security-opt seccomp=unconfined+--cap-add=SYS_PTRACE+{docker_sock_mount}+--volume=clickhouse_integration_tests_volume:/var/lib/docker+--cgroupns=private+--ulimit nofile=262144:262144{integration_dind_env}",
+    run_in_docker=f"clickhouse/integration-tests-runner+root+--memory={LIMITED_MEM}+--privileged+--dns-search='.'+--security-opt seccomp=unconfined+--cap-add=SYS_PTRACE+{docker_sock_mount}+--volume=clickhouse_integration_tests_volume:/var/lib/docker+--cgroupns=private+--ulimit nofile=262144:262144{integration_dind_env}",
     post_hooks=[
         "python3 ci/jobs/scripts/job_hooks/docker_volume_clean_up_hook.py",
         "python3 ci/jobs/scripts/job_hooks/promql_compliance_upload_hook.py",
@@ -1055,7 +1056,7 @@ class JobConfigs:
             requires=[ArtifactNames.CH_ARM_ASAN_UBSAN],
         ),
     )
-    # --root/--privileged/--cgroupns=host is required for clickhouse-test --memory-limit
+    # root, --cgroupns=host and the rw /sys/fs/cgroup mount are required for clickhouse-test --memory-limit
     #
     # Per-arch Bugfix Validation Check (functional tests).
     #
@@ -1084,7 +1085,7 @@ class JobConfigs:
         runs_on=None,  # set per ParamSet
         command="python3 ./ci/jobs/functional_tests.py --options BugfixValidation",
         # some tests can be flaky due to very slow disks - use tmpfs for temporary ClickHouse files
-        run_in_docker="clickhouse/stateless-test+--cgroupns=host+root+--security-opt seccomp=unconfined+--ulimit nofile=1048576:1048576+--tmpfs /tmp/clickhouse:mode=1777",
+        run_in_docker="clickhouse/stateless-test+--cgroupns=host+--volume=/sys/fs/cgroup:/sys/fs/cgroup:rw+root+--security-opt seccomp=unconfined+--ulimit nofile=1048576:1048576+--tmpfs /tmp/clickhouse:mode=1777",
         # No digest_config: the Bugfix Validation verdict is intentionally NOT
         # cacheable. Its inputs are not captured by any set of repository files -
         # it depends on (1) the PR's source fix and (2) the master-HEAD binary
@@ -1393,9 +1394,7 @@ class JobConfigs:
         # `unit_tests_dbms` needs `io_uring` (the `silk` fiber runtime calls
         # `io_uring_queue_init_params` at startup), which Docker's default seccomp
         # profile blocks — without this the before-binary aborts before any test runs.
-        # `--privileged` mirrors how the regular unit-test job runs the same binary
-        # (`clickhouse/test-base`).
-        run_in_docker=BINARY_DOCKER_COMMAND,
+        run_in_docker=BINARY_DOCKER_COMMAND + "+--security-opt seccomp=unconfined",
         needs_submodules=True,
         timeout=3600 * 4,
         digest_config=Job.CacheDigestConfig(
@@ -1873,7 +1872,7 @@ class JobConfigs:
         runs_on=RunnerLabels.ARM_LARGE,
         command="python3 ./ci/jobs/keeper_stress_job.py",
         run_in_docker=(
-            f"clickhouse/integration-tests-runner+root+--memory={KEEPER_DIND_MEM}+--dns-search='.'+"
+            f"clickhouse/integration-tests-runner+root+--memory={KEEPER_DIND_MEM}+--privileged+--dns-search='.'+"
             f"--security-opt seccomp=unconfined+--cap-add=SYS_PTRACE+{docker_sock_mount}+--volume=clickhouse_integration_tests_volume:/var/lib/docker+--cgroupns=private+--ulimit nofile=262144:262144"
             f"{dind_containment_env(KEEPER_DIND_MEM)}"
         ),
@@ -2074,7 +2073,7 @@ class JobConfigs:
         # are nested containers too, so without `--cgroupns=private` and the `CI_DIND_*` budgets
         # `docker_in_docker.sh` starts an uncontained daemon, `--memory` bounds only the harness,
         # and a nested OOM spills onto the runner instead of being classified here.
-        run_in_docker=f"clickhouse/integration-tests-runner+root+--memory={LIMITED_MEM}+--dns-search='.'+--security-opt seccomp=unconfined+--cap-add=SYS_PTRACE+{docker_sock_mount}+--volume=clickhouse_integration_tests_volume:/var/lib/docker+--cgroupns=private+--ulimit nofile=262144:262144{integration_dind_env}",
+        run_in_docker=f"clickhouse/integration-tests-runner+root+--memory={LIMITED_MEM}+--privileged+--dns-search='.'+--security-opt seccomp=unconfined+--cap-add=SYS_PTRACE+{docker_sock_mount}+--volume=clickhouse_integration_tests_volume:/var/lib/docker+--cgroupns=private+--ulimit nofile=262144:262144{integration_dind_env}",
         # Dolor shares `clickhouse_integration_tests_volume` with the other DinD jobs, so without
         # this its containers, images and volumes outlive the run and the next job on the runner
         # inherits them. Same hook the other integration-tests-runner jobs register.
