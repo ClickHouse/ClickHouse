@@ -23,9 +23,13 @@
 #include <Processors/QueryPlan/ReadFromMemoryStorageStep.h>
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
 #include <Processors/QueryPlan/ReadFromObjectStorageStep.h>
+#include <Processors/QueryPlan/ReadFromPreparedSource.h>
 #include <Processors/QueryPlan/ReadNothingStep.h>
 #include <Processors/QueryPlan/SaveSubqueryResultToBufferStep.h>
 #include <Processors/QueryPlan/SortingStep.h>
+#include <Storages/StorageMemory.h>
+#include <Storages/StorageValues.h>
+#include <Storages/IStorage.h>
 #include <Processors/QueryPlan/StreamInQueryResultCacheStep.h>
 #include <Processors/QueryPlan/WindowStep.h>
 #include <QueryPipeline/SizeLimits.h>
@@ -33,9 +37,11 @@
 #include <Storages/MergeTree/AlterConversions.h>
 #include <Storages/MergeTree/IMergeTreeDataPart.h>
 #include <Storages/MergeTree/RPNBuilder.h>
+#include <Storages/MergeTree/StreamFromMergeTree.h>
 #include <Storages/MergeTree/UniqueKey/DeleteBitmapSnapshot.h>
 #include <Storages/Statistics/ConditionSelectivityEstimator.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <Common/assert_cast.h>
 #include <Common/logger_useful.h>
 #include <Common/typeid_cast.h>
 
@@ -102,7 +108,11 @@ estimateAggregatingStepStats(const Aggregator::Params & aggregator_params, bool 
     /// Grouping sets and the overflow row of `WITH TOTALS` under `max_rows_to_group_by` add rows with default key
     /// values, which need not occur in the input.
     if (is_grouping_sets || aggregator_params.overflow_row)
+    {
         aggregation_stats.addTransformation(Unmodeled);
+        if (aggregation_stats.source == RowEstimateSource::PrimaryIndex)
+            aggregation_stats.source = RowEstimateSource::NoStatistics;
+    }
 
     /// `max_rows_to_group_by` with overflow mode ANY keeps the first keys seen and BREAK stops reading:
     /// either way the output keys are a subset of the input's.
@@ -150,7 +160,11 @@ bool applyRowLimit(RelationStats & stats, UInt64 limit, UInt64 offset, bool with
         }
     }
     if (!stats.estimated_rows || *stats.estimated_rows > limit)
+    {
         stats.estimated_rows = limit;
+        if (with_ties && stats.source == RowEstimateSource::PrimaryIndex)
+            stats.source = RowEstimateSource::NoStatistics;
+    }
     stats.rows_exact = false;
     return true;
 }
@@ -290,6 +304,8 @@ std::optional<RelationStats> estimateUnaryStepStats(const IQueryPlanStep & step,
             else if (input_stats.estimated_rows)
                 input_stats.estimated_rows = toUInt64Saturating(Float64(*input_stats.estimated_rows) * array_join_rows_multiplier);
             input_stats.rows_exact = is_exactly_empty;
+            if (!is_exactly_empty && input_stats.source == RowEstimateSource::PrimaryIndex)
+                input_stats.source = RowEstimateSource::NoStatistics;
 
             /// Array-joined columns lose their statistics.
             if (array_join_step)
@@ -471,7 +487,7 @@ ReadCoverage analyzeReadCoverage(const ReadFromMergeTree & reading, const Ranges
     const auto & query_info = reading.getQueryInfo();
     const bool has_predicates = has_plan_time_filter || reading.getPrewhereInfo() || reading.getRowLevelFilter()
         || reading.getFilterActionsDAG() || reading.getDeferredPrewhereInfo() || reading.getDeferredRowLevelFilter();
-    const bool has_row_selecting_modifiers = query_info.isFinal() || query_info.isStream() || query_info.trivial_limit
+    const bool has_row_selecting_modifiers = query_info.isFinal() || query_info.trivial_limit
         || (query_info.table_expression_modifiers && query_info.table_expression_modifiers->hasSampleSizeRatio())
         || reading.getVectorSearchParameters().has_value();
     /// A transaction snapshot is deliberately absent: the visible parts are the exact input of the read.
@@ -496,6 +512,17 @@ std::optional<RelationStats>
 estimateDirectRelationStats(QueryPlan::Node & node, const ActionsDAG::Node * filter, RelationStatsOptions options)
 {
     IQueryPlanStep * step = node.step.get();
+
+    /// A stream selects its parts while it runs, so its number of rows is not known here.
+    if (const auto * stream = typeid_cast<const StreamFromMergeTree *>(step))
+    {
+        return RelationStats{
+            .estimated_rows = {},
+            .table_name = stream->getStorageSnapshot()->storage.getStorageID().getTableName(),
+            .imprecise_estimate = true,
+            .source = RowEstimateSource::NoStatistics};
+    }
+
     if (const auto * reading = typeid_cast<const ReadFromMergeTree *>(step))
     {
         String table_display_name = reading->getStorageID().getTableName();
@@ -506,13 +533,30 @@ estimateDirectRelationStats(QueryPlan::Node & node, const ActionsDAG::Node * fil
         ReadFromMergeTree::AnalysisResultPtr analyzed_result = reading->getAnalyzedResult();
         if (!analyzed_result)
         {
-            /// Range analysis normally enforces throwing read limits and memoizes its result.
-            /// At this stage, however, later planning may make the executed read exempt from those
-            /// limits. In that case use an estimation-only analysis; execution will analyze again
-            /// after its final read mode is known.
-            analyzed_result = reading->hasThrowingReadRowLimit()
-                ? reading->selectRangesToReadForEstimation(/*allow_query_condition_cache_=*/true)
-                : reading->selectRangesToRead();
+            /// A read of the probe plan of automatic parallel replicas has no index conditions, and takes the
+            /// analysis of its single-node read if that plan is chosen. Estimate from that analysis as well, or from
+            /// the one the single-node estimate ran under a throwing read limit, which it does not keep as the read's,
+            /// so that the probe chooses what the single-node plan chose. Without either, leave the read without an
+            /// estimate rather than analyze it here, which would repeat the work and prune nothing.
+            if (options.find_single_node_read && *options.find_single_node_read)
+            {
+                if (const auto * single_node_read = (*options.find_single_node_read)(*reading))
+                {
+                    analyzed_result = single_node_read->getAnalyzedResult();
+                    if (!analyzed_result)
+                        analyzed_result = single_node_read->getAnalyzedResultForEstimation();
+                }
+            }
+            else
+            {
+                /// Range analysis normally enforces throwing read limits and memoizes its result.
+                /// At this stage, however, later planning may make the executed read exempt from those
+                /// limits. In that case use an estimation-only analysis; execution will analyze again
+                /// after its final read mode is known.
+                analyzed_result = reading->hasThrowingReadRowLimit()
+                    ? reading->selectRangesToReadForEstimation(/*allow_query_condition_cache_=*/true)
+                    : reading->selectRangesToRead();
+            }
         }
 
         /// An exact empty range selection proves that the relation is empty. Other empty
@@ -520,17 +564,6 @@ estimateDirectRelationStats(QueryPlan::Node & node, const ActionsDAG::Node * fil
         /// when `has_exact_ranges` is set.
         if (analyzed_result && analyzed_result->has_exact_ranges && analyzed_result->selected_rows == 0)
             return RelationStats{.estimated_rows = 0, .table_name = table_display_name, .rows_exact = true};
-
-        /// `STREAM` defers range analysis until execution. Its placeholder result has zero
-        /// selected rows but does not mean that the relation is empty.
-        if (reading->getQueryInfo().isStream() && analyzed_result && analyzed_result->selected_rows == 0)
-        {
-            return RelationStats{
-                .estimated_rows = {},
-                .table_name = table_display_name,
-                .imprecise_estimate = true,
-                .source = RowEstimateSource::NoStatistics};
-        }
 
         /// A runtime filter prunes nothing at plan time, so it does not count as a filter for the estimate.
         const ActionsDAG::Node * plan_time_filter = prunesNothingAtPlanTime(filter) ? nullptr : filter;
@@ -692,9 +725,39 @@ estimateDirectRelationStats(QueryPlan::Node & node, const ActionsDAG::Node * fil
 
     if (const auto * reading = typeid_cast<const ReadFromMemoryStorageStep *>(step))
     {
-        UInt64 estimated_rows = reading->getStorage()->totalRows({}).value_or(0);
+        const auto & snapshot_data = assert_cast<const StorageMemory::SnapshotData &>(*reading->getStorageSnapshot()->data);
+        UInt64 estimated_rows = snapshot_data.rows;
         String table_display_name = reading->getStorage()->getName();
-        return RelationStats{.estimated_rows = estimated_rows, .table_name = table_display_name, .source = RowEstimateSource::Statistics};
+        const bool rows_exact = !filter && !reading->getFilterActionsDAG() && !reading->getPrewhereInfo() && !reading->getRowLevelFilter()
+            && !mayStopReadingEarly(reading->getQueryInfo())
+            && reading->getStorage()->supportsTrivialCountOptimization(reading->getStorageSnapshot(), reading->getContext());
+        return RelationStats{
+            .estimated_rows = estimated_rows,
+            .table_name = table_display_name,
+            .rows_exact = rows_exact,
+            .source = RowEstimateSource::Statistics};
+    }
+
+    /// The block of a `StorageValues`, e.g. the block inserted into the source table of a materialized view.
+    /// The step applies no filter itself, so with a filter above it the row count is an upper bound.
+    if (const auto * reading = typeid_cast<const ReadFromStorageStep *>(step))
+    {
+        /// `totalRows` of another storage can lock what the pipe of this step has locked already, as `StorageJoin` does.
+        const auto * storage = typeid_cast<const StorageValues *>(reading->getStorage().get());
+        if (!storage)
+            return {};
+
+        if (auto total_rows = storage->totalRows(reading->getContext()))
+        {
+            const bool rows_exact = !filter && !mayStopReadingEarly(reading->getQueryInfo());
+            return RelationStats{
+                .estimated_rows = *total_rows,
+                .table_name = storage->getStorageID().getTableName(),
+                .imprecise_estimate = !rows_exact,
+                .rows_exact = rows_exact,
+                .source = RowEstimateSource::Statistics};
+        }
+        return {};
     }
 
     /// We cannot do typeid_cast<const ReadFromSystemOneStep *>(step)

@@ -1,4 +1,5 @@
 #include <iterator>
+#include <ranges>
 #include <string_view>
 #include <type_traits>
 #include <unordered_map>
@@ -104,6 +105,36 @@ void printMetricGroup(const MetricGroup & metric_group, WriteBuffer & out, const
             out << name << " " << formatStepMetricValue(metric);
     }
     out << "\n";
+}
+
+/// The group is built by `runtimeFilterAnalysisReport`: the type first, then the reason right after it if the filter
+/// is disabled, then the optional details. Printed as, e.g., `Runtime filter (exact set, 1000 unique keys, size 32.77 KB)`
+/// or `Runtime filter (disabled: bloom filter saturated, size 524.29 KB, set bits 0.07%)`.
+void printRuntimeFilterGroup(const MetricGroup & filter_group, WriteBuffer & out, const std::string & prefix)
+{
+    if (filter_group.metrics.empty())
+        return;
+
+    chassert(filter_group.metrics.front().key == MetricKey::FilterType, "unexpected layout of the Runtime filter group");
+
+    out << prefix << toString(filter_group.key) << " (" << formatStepMetricValue(filter_group.metrics.front());
+    for (const auto & metric : filter_group.metrics | std::views::drop(1))
+    {
+        switch (metric.key)
+        {
+            case MetricKey::Reason: out << ": " << formatStepMetricValue(metric); break;
+            case MetricKey::ReplacedFilterType: out << ", replaced " << formatStepMetricValue(metric); break;
+            case MetricKey::UniqueKeys:
+                /// Not rounded, to compare it with `join_runtime_filter_exact_values_limit`.
+                if (const auto * keys = std::get_if<UInt64>(&metric.value))
+                    out << ", " << *keys << " " << toString(metric.key);
+                else
+                    out << ", " << toString(metric.key) << " " << formatStepMetricValue(metric);
+                break;
+            default: out << ", " << toString(metric.key) << " " << formatStepMetricValue(metric); break;
+        }
+    }
+    out << ")\n";
 }
 
 /// The group is built by makeIOGroup, so a missing metric means the two went out of sync
@@ -234,11 +265,12 @@ AnalyzeStepsStats::AnalyzeStepsStats(
 
     collectIOStats(processors);
     collectSpillStats(processors);
-    const auto elapsed_per_step_group = collectTimingStats(step_profiler, processors);
+    const auto elapsed_per_step_group = collectTimingStats(step_profiler, processors, pipeline.getRemovedProcessorProfiles());
     computeDistribution(elapsed_per_step_group);
     computeJoinBranchCosts();
 
-    /// Work intervals are collected only when `EXPLAIN ANALYZE` requests the `time` setting.
+    /// Work intervals are collected only when asked for: the `time` setting of `EXPLAIN ANALYZE`, or
+    /// `log_query_plans_time` for a logged plan.
     if (const auto work_intervals = step_profiler.extractWorkIntervals(execution_start_ns); !work_intervals.empty())
         interval_timings.emplace(work_intervals, plan_snapshot);
 }
@@ -254,14 +286,14 @@ void AnalyzeStepsStats::collectIOStats(const Processors & processors)
 {
     auto crosses_step_boundary = [](const IProcessor & owner, const IProcessor & neighbour)
     {
-        return owner.getStepUniqID() != neighbour.getStepUniqID();
+        return owner.getQueryPlanStepIndex() != neighbour.getQueryPlanStepIndex();
     };
 
     for (const auto & proc : processors)
     {
-        const auto & step_id = proc->getStepUniqID();
+        const UInt64 step_id = proc->getQueryPlanStepIndex();
 
-        if (step_id.empty())
+        if (step_id == PlanStepIndex::NONE)
             continue;
 
         auto & step_stats = stats_by_step[step_id];
@@ -300,17 +332,17 @@ void AnalyzeStepsStats::collectSpillStats(const Processors & processors)
 {
     /// Whether the step a processor belongs to is the builder of a set, answered from the
     /// snapshot because the processors outlive the plan.
-    const auto creates_a_set = [this](const String & step_id)
+    const auto creates_a_set = [this](UInt64 step_id)
     {
         const auto * analyzer = plan_snapshot.find(step_id);
         return analyzer && analyzer->isCreatingSet();
     };
 
-    UnorderedMapWithMemoryTracking<const TemporaryDataOnDiskScope *, String> steps_by_scope;
+    UnorderedMapWithMemoryTracking<const TemporaryDataOnDiskScope *, UInt64> steps_by_scope;
     for (const auto & processor : processors)
     {
-        const String & step_id = processor->getStepUniqID();
-        if (step_id.empty())
+        const UInt64 step_id = processor->getQueryPlanStepIndex();
+        if (step_id == PlanStepIndex::NONE)
             continue;
 
         for (const auto * spillable : processor->getSpillables())
@@ -331,32 +363,32 @@ void AnalyzeStepsStats::collectSpillStats(const Processors & processors)
         spilled_bytes_by_step[step_id] += scope->getSpilledBytes();
 }
 
-AnalyzeStepsStats::ElapsedTimesPerStepGroup AnalyzeStepsStats::collectTimingStats(const StepProfiler & step_profiler, const Processors & processors)
+AnalyzeStepsStats::ElapsedTimesPerStepGroup AnalyzeStepsStats::collectTimingStats(
+    const StepProfiler & step_profiler, const Processors & processors, const RemovedProcessorProfiles & removed_profiles)
 {
     ElapsedTimesPerStepGroup elapsed_per_step_group;
 
-    for (const auto & proc : processors)
+    auto add_processor = [&](UInt64 step_id, size_t group, UInt64 elapsed_ns)
     {
-        const auto & step_id = proc->getStepUniqID();
-
-        if (step_id.empty())
-            continue;
-
-        const size_t group = proc->getQueryPlanStepGroup();
-        const UInt64 group_elapsed = proc->getElapsedNs();
-        if (group_elapsed == 0)
-            continue;
+        if (step_id == PlanStepIndex::NONE || elapsed_ns == 0)
+            return;
 
         const auto step_group_key = std::make_pair(step_id, group);
         auto & group_stats = stats_by_step_group[step_group_key];
-        group_stats.sum_elapsed_ns += group_elapsed;
+        group_stats.sum_elapsed_ns += elapsed_ns;
         ++group_stats.total_num_processors;
-        elapsed_per_step_group[step_group_key].insert(group_elapsed);
+        elapsed_per_step_group[step_group_key].insert(elapsed_ns);
 
         if (group_stats.wall_clock_time_ns == 0)
             if (const auto * clock = step_profiler.findClockForStep(step_id, group))
                 group_stats.wall_clock_time_ns = clock->getStepWallTime();
-    }
+    };
+
+    for (const auto & proc : processors)
+        add_processor(proc->getQueryPlanStepIndex(), proc->getQueryPlanStepGroup(), proc->getElapsedNs());
+
+    for (const auto & profile : removed_profiles)
+        add_processor(profile.plan_step_index, profile.plan_group, profile.elapsed_ns);
 
     return elapsed_per_step_group;
 }
@@ -417,7 +449,7 @@ void AnalyzeStepsStats::computeJoinBranchCosts()
     }
 }
 
-StepStatsContext AnalyzeStepsStats::makeContext(const String & step_id, const StepAnalyzer & analyzer) const
+StepStatsContext AnalyzeStepsStats::makeContext(UInt64 step_id, const StepAnalyzer & analyzer) const
 {
     StepStatsContext context;
     context.execution_query_time_ns = execution_query_time_ns;
@@ -439,10 +471,10 @@ StepStatsContext AnalyzeStepsStats::makeContext(const String & step_id, const St
 
 AnalyzedStepData AnalyzeStepsStats::analyzeStep(const IQueryPlanStep * step) const
 {
-    return analyzeStep(step->getUniqID());
+    return analyzeStep(step->getStepIndex());
 }
 
-AnalyzedStepData AnalyzeStepsStats::analyzeStep(const String & step_id) const
+AnalyzedStepData AnalyzeStepsStats::analyzeStep(UInt64 step_id) const
 {
     /// Every step analysed here comes from the walk that filled the snapshot, so it has an entry.
     /// One without would be shaped as a plain single-stage step and report none of its metrics.
@@ -500,6 +532,12 @@ void AnalyzeStepsStats::renderStep(const AnalyzedStepData & step_data, WriteBuff
         if (group.key == MetricGroupKey::Concurrency)
         {
             printConcurrencyGroup(group, out, prefix);
+            continue;
+        }
+
+        if (group.key == MetricGroupKey::RuntimeFilter)
+        {
+            printRuntimeFilterGroup(group, out, prefix);
             continue;
         }
 

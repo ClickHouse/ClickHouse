@@ -293,8 +293,8 @@ IFileCachePriority::IteratorPtr SLRUFileCachePriority::addForRestore( /// NOLINT
 void SLRUFileCachePriority::iterate(IterateFunc func, FileCacheReserveStat & stat)
 {
     auto lock = getPriorityGuard().readLock();
-    protected_queue.iterateImpl(protected_queue.queue.begin(), func, stat, lock);
-    probationary_queue.iterateImpl(probationary_queue.queue.begin(), func, stat, lock);
+    protected_queue.iterateImpl(protected_queue.queue.begin(), func, stat, LRUFileCachePriority::LockedKeyPolicy::Wait, lock);
+    probationary_queue.iterateImpl(probationary_queue.queue.begin(), func, stat, LRUFileCachePriority::LockedKeyPolicy::Wait, lock);
 }
 
 void SLRUFileCachePriority::resetEvictionPos(EvictionCursor cursor)
