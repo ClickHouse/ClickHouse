@@ -274,24 +274,11 @@ void PipelineExecutor::execute(size_t num_threads, bool concurrency_control)
     {
         executeImpl(num_threads, concurrency_control);
         logAndRethrowException();
-    }
-    catch (...)
-    {
-        span.addAttribute(DB::ExecutionStatus::fromCurrentException());
-
-#ifndef NDEBUG
-        LOG_TRACE(log, "Exception while executing query. Current state:\n{}", graph->dump());
-#endif
-        finalizeExecution(std::current_exception());
-        throw;
-    }
-
-    try
-    {
         finalizeExecution();
     }
     catch (...)
     {
+        span.addAttribute(DB::ExecutionStatus::fromCurrentException());
         finalizeExecution(std::current_exception());
         throw;
     }

@@ -73,7 +73,7 @@ private:
 
     mutable std::mutex mutex;
     WorkIntervalsPerThread intervals_per_thread;
-    ProcessorsElapsedTimes processors_elapsed_times;
+    ProcessorsElapsedTimes processors_elapsed_times TSA_GUARDED_BY(mutex);
 };
 
 using StepProfilerPtr = std::shared_ptr<StepProfiler>;
