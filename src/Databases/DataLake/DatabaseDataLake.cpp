@@ -1781,6 +1781,7 @@ StoragePtr DatabaseDataLake::tryGetTableImpl(
     {
         StoragePtr cached_storage;
         bool settings_changed = false;
+        bool cached_credentials_changed = false;
         {
             std::lock_guard lock(stateful_tables_mutex);
             /// `applySettingsChanges` publishes the new settings before `shutdownStatefulTables` takes the cached tables
@@ -1805,12 +1806,17 @@ StoragePtr DatabaseDataLake::tryGetTableImpl(
                         throw;
                     }
                 }
+                /// Another query cached the table while ours was built. It may have read other keys of the named collection
+                /// with the storage credentials: the old ones if the keys were rotated between the two queries. Then the table
+                /// is built again: the keys are read anew, and the cached table is replaced if its keys are not the current ones.
+                else if (it->second.credentials_fingerprint != table_engine_args.credentials_fingerprint)
+                    cached_credentials_changed = true;
                 else
                     cached_storage = it->second.storage;
             }
         }
-        /// Our storage was not started in both of these cases, so it needs no shutdown.
-        if (settings_changed)
+        /// Our storage was not started in all of these cases, so it needs no shutdown.
+        if (settings_changed || cached_credentials_changed)
             return tryGetTableImpl(name, context_, lightweight, ignore_if_not_iceberg, use_stateful_tables);
         if (cached_storage)
         {
