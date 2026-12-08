@@ -35,8 +35,8 @@ ChunkRowRange shrinkRunToLimitWindow(
 
 /// Hash-based state of `LIMIT n OFFSET m BY keys`: counts the input rows of each group and keeps the rows
 /// whose rank within their group falls into `[group_offset, group_limit_end)`. Groups are identified by the
-/// exact keys of a `GROUP BY` hash method. The cell of a group holds its count, as the cell of a lone `count`
-/// of `GROUP BY` does (see `getInlineCountState`), so every row counts its group with the one lookup of its
+/// exact keys of a `GROUP BY` hash method. The cell of a group holds its count in place of a pointer, as the
+/// cell of a lone `count` of `GROUP BY` holds it, so every row counts its group with the one lookup of its
 /// key. These lookups skip the caches that hand out copies of a cell's value, such as the consecutive-keys
 /// cache (see `HashMethodContextSettings::simple_count`). Two kinds of filters map each cell to a stable
 /// index into the group counts instead, which stays valid in such copies: a filter with a `LowCardinality`

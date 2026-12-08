@@ -47,6 +47,21 @@ size_t groupIndexFromMapped(AggregateDataPtr mapped)
     return static_cast<size_t>(reinterpret_cast<uintptr_t>(mapped) - 1);
 }
 
+/// A cell that counts the rows of its group holds the count in place of a pointer, as a cell holds a group
+/// index above. The count is read and written as that pointer, which the hash method writes when it inserts
+/// a key, so every access to the cell has one type and the compiler keeps them in order. Through a `UInt64`
+/// reference into the cell, as `getInlineCountState` gives, strict aliasing would let the compiler assume
+/// that the count and the pointer of a new key do not overlap.
+AggregateDataPtr mappedFromCount(UInt64 count)
+{
+    return reinterpret_cast<AggregateDataPtr>(static_cast<uintptr_t>(count));
+}
+
+UInt64 countFromMapped(AggregateDataPtr mapped)
+{
+    return static_cast<UInt64>(reinterpret_cast<uintptr_t>(mapped));
+}
+
 /// Whether comparing values of `type` orders them consistently with their equality, so that spilled keys
 /// can be told apart by comparison. An aggregate state has no order: it compares as equal to every other
 /// state, also inside a `Variant`, which reports itself comparable whatever its variants. `Dynamic` and
@@ -359,9 +374,9 @@ public:
     }
 
 private:
-    UInt64 countOf(AggregateDataPtr & mapped) const
+    UInt64 countOf(AggregateDataPtr mapped) const
     {
-        return counts_in_cells ? getInlineCountState(mapped) : group_counts[groupIndexFromMapped(mapped)];
+        return counts_in_cells ? countFromMapped(mapped) : group_counts[groupIndexFromMapped(mapped)];
     }
 
     Method & method;
@@ -695,7 +710,7 @@ bool LimitByGroupFilter::consumeCountsInCells(
                 cell = &state.emplaceKey(hash_method.data, row, pool).getMapped();
 
             /// A group stops counting once its window is full.
-            UInt64 & group_rows_seen = getInlineCountState(*cell);
+            const UInt64 group_rows_seen = countFromMapped(*cell);
             if (group_rows_seen < limit_end)
             {
                 if (group_rows_seen >= offset)
@@ -709,7 +724,7 @@ bool LimitByGroupFilter::consumeCountsInCells(
                         slice_length = 1;
                     }
                 }
-                ++group_rows_seen;
+                *cell = mappedFromCount(group_rows_seen + 1);
             }
         }
     }
