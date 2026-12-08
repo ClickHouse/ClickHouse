@@ -6269,6 +6269,8 @@ Enables or disables answering queries of the form `SELECT min(c), max(c), count(
 
 Currently supported for Iceberg tables, using the column bounds and null counts stored in the manifest files. The optimization is applied only when the snapshot has no delete files and every data file carries the statistics of the requested columns: the null counts for `count(c)`, and also the bounds for `min(c)` and `max(c)`. `min` and `max` are supported only for the Iceberg types `int`, `long`, `date`, `time`, `timestamp`, `timestamptz`, `timestamp_ns` and `timestamptz_ns`. Bounds of other types are not exact in the manifests: `string` and `binary` bounds may be truncated, `decimal` bounds may be rounded, and `float` and `double` bounds do not account for `NaN`.
 
+The optimization assumes that the writer of the table stored tight bounds, that is, the exact minimum and maximum of each column in each data file. The Iceberg specification allows looser bounds: if a writer stores a lower bound below the actual minimum or an upper bound above the actual maximum, `min` and `max` return the bound instead of the actual value. Disable the setting for tables written by such writers.
+
 Possible values:
 
    - 0 — Optimization disabled.

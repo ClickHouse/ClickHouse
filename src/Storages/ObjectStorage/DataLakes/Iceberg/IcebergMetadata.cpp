@@ -2233,6 +2233,9 @@ std::optional<MinMaxCountStatistics> getManifestMinMaxCountStatistics(
     manifest_result.columns.resize(requested_columns.size());
     for (const auto & entry : manifest_file.getFilesWithoutDeleted(FileContentType::DATA))
     {
+        if (entry->matched_by_unconfirmed_names && !requested_columns.empty())
+            return {};
+
         const auto & parsed_entry = *entry->parsed_entry;
         if (parsed_entry.record_count < 0)
             return {};
@@ -2272,6 +2275,7 @@ std::optional<MinMaxCountStatistics> getManifestMinMaxCountStatistics(
             if (!file_type->equals(*requested.type) && !(WhichDataType(file_type).isInt32() && WhichDataType(requested.type).isInt64()))
                 return {};
 
+            /// TODO: Iceberg v4 tells whether the bounds are exact (`tight_stats`); require it instead of trusting the writer once v4 is supported.
             auto bounds_it = parsed_entry.value_bounds.find(requested.field_id);
             if (bounds_it == parsed_entry.value_bounds.end())
                 return {};
