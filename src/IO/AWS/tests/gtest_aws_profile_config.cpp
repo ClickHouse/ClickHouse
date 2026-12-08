@@ -8,6 +8,7 @@
 #include <IO/WriteBufferFromFile.h>
 #include <IO/WriteHelpers.h>
 #include <base/scope_guard.h>
+#include <Common/tests/gtest_unset_environment_variable.h>
 
 #include <gtest/gtest.h>
 
@@ -41,7 +42,7 @@ private:
         if (value)
             ::setenv(name, value->c_str(), /* overwrite */ 1); /// NOLINT(concurrency-mt-unsafe)
         else
-            ::unsetenv(name); /// NOLINT(concurrency-mt-unsafe)
+            unsetEnvironmentVariable(name);
     }
 
     const char * const name;

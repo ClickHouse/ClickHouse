@@ -8,6 +8,7 @@
 #include <Databases/DataLake/GlueCatalog.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/SchemaProcessor.h>
 #include <Common/Exception.h>
+#include <Common/tests/gtest_unset_environment_variable.h>
 #include <Poco/JSON/Parser.h>
 
 #include <cstdlib>
@@ -264,7 +265,7 @@ private:
         if (value)
             ::setenv(name, value->c_str(), /* overwrite */ 1); /// NOLINT(concurrency-mt-unsafe)
         else
-            ::unsetenv(name); /// NOLINT(concurrency-mt-unsafe)
+            unsetEnvironmentVariable(name);
     }
 
     const char * const name;
