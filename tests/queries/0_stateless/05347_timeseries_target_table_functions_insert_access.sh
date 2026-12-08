@@ -134,7 +134,7 @@ function read_count()
 }
 read_count "plain SELECT" "SELECT count() FROM ${db}.ts_policy"
 read_count "timeSeriesSelector" "SELECT count() FROM timeSeriesSelector(${db}.ts_policy, '${policy_selector}', 0, 200, 'samples')"
-read_count "prometheusQuery" "SELECT count() FROM prometheusQuery(${db}.ts_policy, '${policy_selector}', 200)"
+read_count "prometheusQuery" "SELECT count() FROM prometheusQuery(${db}.ts_policy, '${policy_selector}', 200) SETTINGS enable_time_series_aggregate_functions = 1"
 ${CLICKHOUSE_CLIENT} -q "
     DROP ROW POLICY hide_policy ON ${db}.ts_policy;
     DROP TABLE ${db}.ts_policy;
