@@ -50,6 +50,10 @@ PrettyBlockOutputFormat::PrettyBlockOutputFormat(
             readable_number_tip = true;
     }
     format_settings.pretty_format = true;
+    /// The data that is not trusted to be written to the terminal as it is has its control characters
+    /// replaced whatever the setting is: all of them, `ESC` among them, see `sanitize_data_for_terminal`.
+    if (format_settings.sanitize_data_for_terminal)
+        format_settings.pretty.display_control_characters = true;
     /// Pretty renders nested values with default JSON settings, independent of output_format_json_*.
     /// type_json_skip_null_typed_paths is an exception: it decides which JSON paths exist at all.
     const bool skip_null_typed_paths = format_settings.json.type_json_skip_null_typed_paths;
@@ -83,7 +87,8 @@ namespace
     /// elements, and the hierarchy is kept aside to draw the nested header and footer.
     struct FlattenedColumns
     {
-        Block header;
+        /// Positional: names repeat across Tuples and the top level, possibly with different types.
+        ColumnsWithTypeAndName header;
         Columns columns;
 
         /// In DFS pre-order: parents before children, ordered by `begin` within a depth.
@@ -118,7 +123,7 @@ namespace
         }
         else
         {
-            flattened.header.insert(ColumnWithTypeAndName(type, name));
+            flattened.header.emplace_back(type, name);
             flattened.columns.push_back(column);
             flattened.depths.push_back(depth);
             flattened.max_depth = std::max(flattened.max_depth, depth);
@@ -199,7 +204,7 @@ bool PrettyBlockOutputFormat::cutInTheMiddle(size_t row_num, size_t num_rows, si
 /// Evaluate the visible width of the values and column names.
 /// Note that number of code points is just a rough approximation of visible string width.
 void PrettyBlockOutputFormat::calculateWidths(
-    const Block & header, const Chunk & chunk, bool split_by_lines, size_t value_width_limit,
+    const ColumnsWithTypeAndName & header, const Chunk & chunk, bool split_by_lines, size_t value_width_limit,
     const Widths & min_widths, bool & out_has_newlines,
     WidthsPerColumn & widths, Widths & max_padded_widths, Widths & name_widths, Strings & names)
 {
@@ -231,7 +236,7 @@ void PrettyBlockOutputFormat::calculateWidths(
     size_t prefix = firstCellPrefix(); // Tab character adjustment
     for (size_t i = 0; i < num_columns; ++i)
     {
-        const auto & elem = header.getByPosition(i);
+        const auto & elem = header[i];
         const auto & column = columns[i];
 
         widths[i].resize_fill(num_displayed_rows);
@@ -265,7 +270,11 @@ void PrettyBlockOutputFormat::calculateWidths(
             /// so the replacement happens here as well: a Control Picture takes one visible position,
             /// while the raw control character takes none.
             if (format_settings.pretty.display_control_characters)
-                serialized_value = replaceControlCharactersWithPictures(std::move(serialized_value));
+                serialized_value = replaceControlCharactersWithPictures(
+                    std::move(serialized_value),
+                    /*highlight_trailing_whitespace=*/ false,
+                    /*replace_line_feeds=*/ false,
+                    format_settings.sanitize_data_for_terminal);
 
             size_t start_from_offset = 0;
             size_t next_offset = 0;
@@ -311,7 +320,10 @@ void PrettyBlockOutputFormat::calculateWidths(
             String elem_name = elem.name;
             if (format_settings.pretty.display_control_characters)
                 elem_name = replaceControlCharactersWithPictures(
-                    std::move(elem_name), /*highlight_trailing_whitespace=*/ false, /*replace_line_feeds=*/ true);
+                    std::move(elem_name),
+                    /*highlight_trailing_whitespace=*/ false,
+                    /*replace_line_feeds=*/ true,
+                    format_settings.sanitize_data_for_terminal);
 
             auto [name, width] = truncateName(elem_name,
                 format_settings.pretty.max_column_name_width_cut_to
@@ -343,12 +355,11 @@ void PrettyBlockOutputFormat::write(Chunk chunk, PortKind port_kind)
         {
             if (format_settings.pretty.squash_consecutive_ms && !mono_block && !thread)
             {
-                thread.emplace([this, thread_group = CurrentThread::getGroup()]
+                thread.emplace(attachedJob(ThreadName::PRETTY_WRITER, [this]
                 {
-                    ThreadGroupSwitcher switcher(thread_group, ThreadName::PRETTY_WRITER);
 
                     writingThread();
-                });
+                }));
             }
 
             if (mono_chunk)
@@ -374,8 +385,12 @@ void PrettyBlockOutputFormat::writingThread()
     {
         while (!finish)
         {
-            if (std::cv_status::timeout == mono_chunk_condvar.wait_for(lock, saturatedMilliseconds(format_settings.pretty.squash_consecutive_ms))
-                || watch.elapsedMilliseconds() > format_settings.pretty.squash_max_wait_ms)
+            bool timed_out = std::cv_status::timeout
+                == mono_chunk_condvar.wait_for(lock, saturatedMilliseconds(format_settings.pretty.squash_consecutive_ms));
+            /// After `stopThread` or `onCancel` the rest is written by `writeSuffix` or not at all.
+            if (finish)
+                break;
+            if (timed_out || watch.elapsedMilliseconds() > format_settings.pretty.squash_max_wait_ms)
             {
                 writeMonoChunkIfNeeded();
                 watch.restart();
@@ -429,11 +444,14 @@ void PrettyBlockOutputFormat::writeChunk(const Chunk & chunk, PortKind port_kind
 
     /// Named Tuple columns can be displayed split into subcolumns, with extra header lines for the names of their elements.
     FlattenedColumns flattened = flattenNamedTuples(*original_header, chunk.getColumns(), format_settings.pretty.named_tuples_as_subcolumns);
-    const Block & header = flattened.header;
+    const ColumnsWithTypeAndName & header = flattened.header;
     const Chunk displayed_chunk(std::move(flattened.columns), num_rows);
     const auto & columns = displayed_chunk.getColumns();
     const auto num_columns = displayed_chunk.getNumColumns();
-    const Serializations serializations = header.getSerializations();
+    Serializations serializations;
+    serializations.reserve(header.size());
+    for (const auto & elem : header)
+        serializations.push_back(elem.type->getDefaultSerialization());
 
     size_t cut_to_width = format_settings.pretty.max_value_width;
     /// The single-value exemption is decided by the logical shape of the result (one row, one column),
@@ -456,7 +474,10 @@ void PrettyBlockOutputFormat::writeChunk(const Chunk & chunk, PortKind port_kind
         /// feed, are replaced the same way.
         if (format_settings.pretty.display_control_characters)
             group_names.push_back(replaceControlCharactersWithPictures(
-                group.name, /*highlight_trailing_whitespace=*/ false, /*replace_line_feeds=*/ true));
+                group.name,
+                /*highlight_trailing_whitespace=*/ false,
+                /*replace_line_feeds=*/ true,
+                format_settings.sanitize_data_for_terminal));
         else
             group_names.push_back(group.name);
     }
@@ -706,8 +727,9 @@ void PrettyBlockOutputFormat::writeChunk(const Chunk & chunk, PortKind port_kind
         for (size_t i = 0; i < num_columns; ++i)
             vertical_filler_size += max_widths[i] + 3;
 
+        /// There can be no columns at all: the rows of an intermediate result can carry no values.
         if (style == Style::Space)
-            vertical_filler_size -= 2;
+            vertical_filler_size -= std::min<size_t>(vertical_filler_size, 2);
         else
             vertical_filler_size += 1;
 
@@ -791,7 +813,7 @@ void PrettyBlockOutputFormat::writeChunk(const Chunk & chunk, PortKind port_kind
             {
                 name = names[column];
                 name_width = name_widths[column];
-                align_right = header.getByPosition(column).type->shouldAlignRightInPrettyFormats();
+                align_right = header[column].type->shouldAlignRightInPrettyFormats();
             }
 
             auto write_value = [&]
@@ -974,7 +996,7 @@ void PrettyBlockOutputFormat::writeChunk(const Chunk & chunk, PortKind port_kind
                     else if (j != 0)
                         writePaddingSpace();
 
-                    const auto & type = header.getByPosition(j).type;
+                    const auto & type = header[j].type;
                     writeValueWithPadding(
                         *columns[j],
                         *serializations[j],
@@ -1108,7 +1130,10 @@ void PrettyBlockOutputFormat::writeValueWithPadding(
     /// characters commute: the fragments are the same ones `calculateWidths` measured.
     if (format_settings.pretty.display_control_characters)
         serialized_fragment = replaceControlCharactersWithPictures(
-            std::move(serialized_fragment), color && format_settings.pretty.highlight_trailing_spaces);
+            std::move(serialized_fragment),
+            /*highlight_trailing_whitespace=*/ color && format_settings.pretty.highlight_trailing_spaces,
+            /*replace_line_feeds=*/ false,
+            format_settings.sanitize_data_for_terminal);
 
     if (fragment_is_one_line)
         value_width = UTF8::computeWidth(reinterpret_cast<const UInt8 *>(serialized_fragment.data()), serialized_fragment.size(), prefix);
@@ -1131,6 +1156,8 @@ void PrettyBlockOutputFormat::writeValueWithPadding(
         is_cut = true;
         serialized_fragment.resize(UTF8::computeBytesBeforeWidth(
             reinterpret_cast<const UInt8 *>(serialized_fragment.data()), serialized_fragment.size(), prefix, format_settings.pretty.max_value_width));
+        /// Narrower than `max_value_width` when a wide character does not fit.
+        size_t kept_width = UTF8::computeWidth(reinterpret_cast<const UInt8 *>(serialized_fragment.data()), serialized_fragment.size(), prefix);
 
         if (color)
         {
@@ -1142,7 +1169,7 @@ void PrettyBlockOutputFormat::writeValueWithPadding(
         else
             serialized_fragment += ellipsis;
 
-        value_width = format_settings.pretty.max_value_width;
+        value_width = kept_width;
     }
 
     auto write_padding = [&]()
@@ -1173,7 +1200,8 @@ void PrettyBlockOutputFormat::writeValueWithPadding(
         write_padding();
     }
 
-    if (start_from_offset != serialized_value->size())
+    /// After a cut, the ellipsis takes the place of the line feed marker: the next line starts with `line_continuation`.
+    if (start_from_offset != serialized_value->size() && !is_cut)
     {
         if (color)
             out << "\033[90m";
@@ -1236,6 +1264,18 @@ void PrettyBlockOutputFormat::stopThread()
         finish = true;
         mono_chunk_condvar.notify_one();
     }
+}
+
+void PrettyBlockOutputFormat::onCancel() noexcept
+{
+    if (!format_settings.pretty.squash_consecutive_ms || mono_block)
+        return;
+
+    /// After this `writingThread` never writes `out` again, so the owner of `out` can cancel it.
+    /// Waits for any writing method holding `writing_mutex`, so it can take as long as one blocked write to `out`.
+    std::lock_guard lock(writing_mutex);
+    finish = true;
+    mono_chunk_condvar.notify_one();
 }
 
 PrettyBlockOutputFormat::~PrettyBlockOutputFormat()
@@ -1305,6 +1345,12 @@ void registerOutputFormatPretty(FormatFactory & factory)
                         && (format_settings.pretty.glue_chunks == 1 || (format_settings.pretty.glue_chunks == 2 && format_settings.is_writing_to_terminal));
                     return std::make_shared<PrettyBlockOutputFormat>(buf, std::make_shared<const Block>(sample), format_settings, style, mono_block, color, glue_chunks);
                 });
+
+                /// Everything of the data that the format writes - the values, the names of the columns
+                /// and of the `Tuple` columns above their subcolumns - goes through
+                /// `replaceControlCharactersWithPictures`, and so does what the `Vertical` format writes
+                /// when the table is too wide for the terminal.
+                factory.markOutputFormatSanitizesDataForTerminal(name);
 
                 /// The header (and, for many rows, the footer) column names are written verbatim, so a
                 /// name that is not valid UTF-8 makes the output not valid UTF-8 either. The values are
@@ -1386,9 +1432,9 @@ SELECT 'String with a NUL \0 character' AS Escaping_test FORMAT PrettyCompact
 └───────────────────────────────┘
 ```
 
-`TAB`, the line feed and `ESC` are exceptions: they are always printed as is, because a terminal interprets them rather than swallowing them - a tab advances to the next tab stop, and an ANSI escape sequence is what lets the data carry a visualization. A line feed keeps breaking the line too: inside a table cell when [`output_format_pretty_multiline_fields`](/operations/settings/formats#output_format_pretty_multiline_fields) is enabled, and as is otherwise. A column name is the exception to that exception: the header and the footer are a single line, so a line feed in a name is replaced like any other control character.
+`TAB`, the line feed and `ESC` are exceptions: they are always printed as is, because a terminal interprets them rather than swallowing them - a tab advances to the next tab stop, and an ANSI escape sequence is what lets the data carry a visualization. A line feed keeps breaking the line too: inside a table cell when [`output_format_pretty_multiline_fields`](/reference/settings/formats#output_format_pretty_multiline_fields) is enabled, and as is otherwise. A column name is the exception to that exception: the header and the footer are a single line, so a line feed in a name is replaced like any other control character.
 
-To print control characters verbatim instead, disable [`output_format_pretty_display_control_characters`](/operations/settings/formats#output_format_pretty_display_control_characters):
+To print control characters verbatim instead, disable [`output_format_pretty_display_control_characters`](/reference/settings/formats#output_format_pretty_display_control_characters):
 
 ```sql title="Query"
 SELECT 'String with a NUL \0 character' AS Escaping_test FORMAT PrettyCompact

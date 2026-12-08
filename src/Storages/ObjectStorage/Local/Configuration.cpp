@@ -1,3 +1,4 @@
+#include <base/pathToString.h>
 #include <Core/Settings.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/evaluateConstantExpression.h>
@@ -5,6 +6,7 @@
 #include <Storages/checkAndGetLiteralArgument.h>
 #include <Common/NamedCollections/NamedCollections.h>
 #include <Storages/ObjectStorage/Utils.h>
+#include <Disks/IDisk.h>
 
 namespace DB
 {
@@ -110,7 +112,8 @@ StorageObjectStorageQuerySettings StorageLocalConfiguration::getQuerySettings(co
         .skip_empty_files = settings[Setting::engine_file_skip_empty_files],
         .list_object_keys_size = 0,
         .throw_on_zero_files_match = false,
-        .ignore_non_existent_file = false};
+        .ignore_non_existent_file = false,
+        .skip_hidden_files = false};
 }
 
 void StorageLocalConfiguration::initializeFromParsedArguments(const LocalStorageParsedArguments & parsed_arguments)
@@ -135,7 +138,7 @@ void StorageLocalConfiguration::fromDisk(const String & disk_name_, ASTs & args,
     fs::path root = disk->getPath();
     fs::path suffix = parsed_arguments.path_suffix;
     initializeFromParsedArguments(parsed_arguments);
-    path = String(root / suffix);
+    path = pathToGenericString(root / suffix);
     setPathForRead(path);
     setPaths({path});
 }

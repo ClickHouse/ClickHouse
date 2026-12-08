@@ -7,13 +7,17 @@
 #include <Compression/registerCompressionCodecs.h>
 #include <Compression/LZ4_decompress_faster.h>
 #include <Compression/LZ4StatisticsHint.h>
+#include <Core/Settings.h>
+#include <Interpreters/Context.h>
 #include <Parsers/IAST.h>
 #include <Parsers/ASTLiteral.h>
 #include <Common/Exception.h>
+#include <Common/CurrentThread.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 
 #include <algorithm>
 #include <iterator>
+#include <limits>
 
 #pragma clang diagnostic ignored "-Wold-style-cast"
 
@@ -32,6 +36,11 @@ UInt64 & currentStatisticsHint()
 
 namespace DB
 {
+
+namespace Setting
+{
+    extern const SettingsBool use_lz4_library_decompression;
+}
 
 class CompressionCodecLZ4 : public ICompressionCodec
 {
@@ -67,6 +76,7 @@ class CompressionCodecLZ4HC : public CompressionCodecLZ4
 public:
     explicit CompressionCodecLZ4HC(int level_);
     ASTPtr getCodecDescription() const override;
+    void updateHash(SipHash & hash) const override;
 
 protected:
     UInt32 doCompressData(const char * source, UInt32 source_size, char * dest) const override;
@@ -159,6 +169,22 @@ LZ4::PerformanceStatistics & sharedStatistics(UInt64 hint)
 
 UInt32 CompressionCodecLZ4::doDecompressData(const char * source, UInt32 source_size, char * dest, UInt32 uncompressed_size) const
 {
+    auto context = CurrentThread::tryGetQueryContext();
+    if (!context)
+        context = Context::getGlobalContextInstance();
+
+    if (context && context->getSettingsRef()[Setting::use_lz4_library_decompression])
+    {
+        if (source_size > std::numeric_limits<int>::max() || uncompressed_size > std::numeric_limits<int>::max())
+            throw Exception(ErrorCodes::CANNOT_DECOMPRESS, "LZ4 block size exceeds the library decoder limit");
+
+        const int decoded_size = LZ4_decompress_safe(source, dest, static_cast<int>(source_size), static_cast<int>(uncompressed_size));
+        if (decoded_size < 0 || static_cast<UInt32>(decoded_size) != uncompressed_size)
+            throw Exception(ErrorCodes::CANNOT_DECOMPRESS, "Cannot decompress LZ4-encoded data");
+
+        return uncompressed_size;
+    }
+
     using Stats = LZ4::PerformanceStatistics;
     Stats * shared = nullptr;
     Stats::Element before[Stats::NUM_ELEMENTS];
@@ -226,7 +252,7 @@ void registerCodecLZ4HC(CompressionCodecFactory & factory)
 
             const auto children = arguments->children;
             const auto * literal = children[0]->as<ASTLiteral>();
-            if (!literal)
+            if (!literal || !isInt64OrUInt64orBoolFieldType(literal->value.getType()))
                 throw Exception(ErrorCodes::ILLEGAL_CODEC_PARAMETER, "LZ4HC codec argument must be integer");
 
             level = static_cast<int>(literal->value.safeGet<UInt64>());
@@ -243,7 +269,16 @@ CompressionCodecLZ4HC::CompressionCodecLZ4HC(int level_)
 
 ASTPtr CompressionCodecLZ4HC::getCodecDescription() const
 {
-    return makeCodecDescription("LZ4HC", {make_intrusive<ASTLiteral>(static_cast<UInt64>(level))});
+    /// The parser reads a negative number as `Int64` and the others as `UInt64`.
+    const Field level_field = level < 0 ? Field(static_cast<Int64>(level)) : Field(static_cast<UInt64>(level));
+    return makeCodecDescription("LZ4HC", {make_intrusive<ASTLiteral>(level_field)});
+}
+
+void CompressionCodecLZ4HC::updateHash(SipHash & hash) const
+{
+    /// The hash orders the streams in the checksums of a Compact part, which replicas of different versions compare,
+    /// so it must not change: a negative level is still hashed as `UInt64`.
+    makeCodecDescription("LZ4HC", {make_intrusive<ASTLiteral>(static_cast<UInt64>(level))})->updateTreeHash(hash, /*ignore_aliases=*/ true);
 }
 
 
