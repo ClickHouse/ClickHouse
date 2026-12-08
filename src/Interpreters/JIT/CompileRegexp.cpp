@@ -819,7 +819,7 @@ RegexpJITMatcher getRegexpJITMatcher(
         return {};
 
     /// Without a compiled-expression cache nothing outlives the call that compiled the matcher, so a hot
-    /// pattern pays a full LLVM compile on every call, serialised on one process-wide lock. Stay on RE2.
+    /// pattern pays a full LLVM compile on every call. Stay on RE2.
     auto * compiled_expression_cache = CompiledExpressionCacheFactory::instance().tryGetCache();
     if (!compiled_expression_cache)
         return {};

@@ -133,6 +133,10 @@ void setStackProtectionAttributes([[maybe_unused]] llvm::Module & module)
     }
 }
 
+/// How many target machines a `CHJIT` instance keeps for the next compilations. More compilations can run at once: each
+/// one beyond this creates a machine and destroys it at the end.
+constexpr size_t MAX_IDLE_TARGET_MACHINES = 8;
+
 }
 
 
@@ -486,11 +490,15 @@ private:
 };
 
 CHJIT::CHJIT()
-    : machine(JITAllocationScope::run([] { return getTargetMachine(); }))
-    , layout(JITAllocationScope::run([this] { return machine->createDataLayout(); }))
-    , compiler(JITAllocationScope::run([this] { return std::make_unique<JITCompiler>(*machine); }))
-    , symbol_resolver(std::make_unique<JITSymbolResolver>(layout))
+    : symbol_resolver(std::make_unique<JITSymbolResolver>(layout))
 {
+    auto machine = JITAllocationScope::run([] { return getTargetMachine(); });
+    /// Every machine comes from `getTargetMachine`, so all of them have this layout.
+    layout = JITAllocationScope::run([&] { return machine->createDataLayout(); });
+
+    idle_target_machines.reserve(MAX_IDLE_TARGET_MACHINES);
+    idle_target_machines.push_back(std::move(machine));
+
     /// Define common symbols that can be generated during compilation
     /// Necessary for valid linker symbol resolution
     symbol_resolver->registerSymbol("memset", reinterpret_cast<void *>(&memset));
@@ -538,7 +546,11 @@ CHJIT::~CHJIT() = default;
 
 CHJIT::CompiledModule CHJIT::compileModule(std::function<void (llvm::Module &)> compile_function)
 {
-    std::lock_guard lock(jit_lock);
+    /// Building, optimizing and generating the code of the module take no lock: they touch only the module, its context
+    /// and this machine. Declared first, so it is destroyed last. If the compilation throws, the machine is destroyed
+    /// rather than reused, because LLVM is not exception safe.
+    auto machine = acquireTargetMachine();
+    const uint64_t module_key = next_module_key.fetch_add(1, std::memory_order_relaxed);
 
     /// A fresh context per compile: `LLVMContext` never frees the constants it interns, and the optimizer
     /// creates new ones for every distinct literal, so a long-lived context grows without bound.
@@ -555,27 +567,51 @@ CHJIT::CompiledModule CHJIT::compileModule(std::function<void (llvm::Module &)> 
     /// belong in the JIT arena alongside the module itself.
     auto module = JITAllocationScope::run([&]
     {
-        auto new_module = createModuleForCompilation(*context);
+        auto new_module = createModuleForCompilation(*context, *machine, module_key);
         compile_function(*new_module);
         return new_module;
     });
 
-    auto module_info = compileModule(std::move(module));
+    auto module_info = compileModule(std::move(module), *machine, module_key);
 
-    ++current_module_key;
+    releaseTargetMachine(std::move(machine));
     return module_info;
 }
 
-std::unique_ptr<llvm::Module> CHJIT::createModuleForCompilation(llvm::LLVMContext & context)
+std::unique_ptr<llvm::TargetMachine> CHJIT::acquireTargetMachine()
 {
-    std::unique_ptr<llvm::Module> module = std::make_unique<llvm::Module>("jit" + std::to_string(current_module_key), context);
+    {
+        std::lock_guard lock(target_machines_lock);
+        if (!idle_target_machines.empty())
+        {
+            auto machine = std::move(idle_target_machines.back());
+            idle_target_machines.pop_back();
+            return machine;
+        }
+    }
+
+    return JITAllocationScope::run([] { return getTargetMachine(); });
+}
+
+void CHJIT::releaseTargetMachine(std::unique_ptr<llvm::TargetMachine> machine)
+{
+    std::lock_guard lock(target_machines_lock);
+    /// Within the capacity reserved in the constructor, so `push_back` does not allocate. A machine that is not kept is
+    /// destroyed after the lock is released, when the argument goes out of scope.
+    if (idle_target_machines.size() < MAX_IDLE_TARGET_MACHINES)
+        idle_target_machines.push_back(std::move(machine));
+}
+
+std::unique_ptr<llvm::Module> CHJIT::createModuleForCompilation(llvm::LLVMContext & context, const llvm::TargetMachine & machine, uint64_t module_key) const
+{
+    std::unique_ptr<llvm::Module> module = std::make_unique<llvm::Module>("jit" + std::to_string(module_key), context);
     module->setDataLayout(layout);
-    module->setTargetTriple(machine->getTargetTriple());
+    module->setTargetTriple(machine.getTargetTriple());
 
     return module;
 }
 
-CHJIT::CompiledModule CHJIT::compileModule(std::unique_ptr<llvm::Module> module)
+CHJIT::CompiledModule CHJIT::compileModule(std::unique_ptr<llvm::Module> module, llvm::TargetMachine & machine, uint64_t module_key)
 {
     /// Single scope around the back-to-back pure-LLVM calls (optimization passes → assembly print
     /// → codegen → object parsing). `buffer` is declared at function scope because the parsed
@@ -584,16 +620,17 @@ CHJIT::CompiledModule CHJIT::compileModule(std::unique_ptr<llvm::Module> module)
     std::unique_ptr<llvm::MemoryBuffer> buffer;
     auto object = JITAllocationScope::run([&]
     {
-        runOptimizationPassesOnModule(*module);
+        runOptimizationPassesOnModule(*module, machine);
         setStackProtectionAttributes(*module);
         setBranchProtectionAttributes(*module);
 
 #ifdef PRINT_ASSEMBLY
-        AssemblyPrinter assembly_printer(*machine);
+        AssemblyPrinter assembly_printer(machine);
         assembly_printer.print(*module);
 #endif
 
-        buffer = compiler->compile(*module);
+        JITCompiler compiler(machine);
+        buffer = compiler.compile(*module);
         return llvm::object::ObjectFile::createObjectFile(*buffer);
     });
 
@@ -615,6 +652,8 @@ CHJIT::CompiledModule CHJIT::compileModule(std::unique_ptr<llvm::Module> module)
 
     CompiledModule compiled_module;
     {
+        /// The linker reads `symbol_resolver`, which `registerExternalSymbol` changes, and the module goes into the map.
+        std::lock_guard lock(jit_lock);
         JITAllocationScope scope;
         llvm::RuntimeDyld dynamic_linker = {*module_memory_manager, *symbol_resolver};
         std::unique_ptr<llvm::RuntimeDyld::LoadedObjectInfo> linked_object = dynamic_linker.loadObject(*object.get());
@@ -638,12 +677,12 @@ CHJIT::CompiledModule CHJIT::compileModule(std::unique_ptr<llvm::Module> module)
             auto * jit_symbol_address = reinterpret_cast<void *>(jit_symbol.getAddress());
             compiled_module.function_name_to_symbol.emplace(std::move(function_name), jit_symbol_address);
         }
+
+        compiled_module.size = module_memory_manager->allocatedSize();
+        compiled_module.identifier = module_key;
+
+        module_identifier_to_memory_manager[module_key] = std::move(module_memory_manager);
     }
-
-    compiled_module.size = module_memory_manager->allocatedSize();
-    compiled_module.identifier = current_module_key;
-
-    module_identifier_to_memory_manager[current_module_key] = std::move(module_memory_manager);
 
     compiled_code_size.fetch_add(compiled_module.size, std::memory_order_relaxed);
 
@@ -683,7 +722,7 @@ std::string CHJIT::getMangledName(const std::string & name_to_mangle) const
     return mangled_name;
 }
 
-void CHJIT::runOptimizationPassesOnModule(llvm::Module & module) const
+void CHJIT::runOptimizationPassesOnModule(llvm::Module & module, llvm::TargetMachine & machine)
 {
     llvm::LoopAnalysisManager lam;
     llvm::FunctionAnalysisManager fam;
@@ -695,7 +734,7 @@ void CHJIT::runOptimizationPassesOnModule(llvm::Module & module) const
 
     /// Pass the actual TargetMachine so that all optimization passes
     /// (including target-specific ones) have proper target information.
-    llvm::PassBuilder pb(machine.get(), pto);
+    llvm::PassBuilder pb(&machine, pto);
 
     pb.registerModuleAnalyses(mam);
     pb.registerCGSCCAnalyses(cgam);
