@@ -75,8 +75,10 @@ MergeTreeReadPoolParallelReplicasInOrder::MergeTreeReadPoolParallelReplicasInOrd
     if (pool_settings.max_min_marks_per_task && !per_part_infos.empty())
     {
         const size_t min_read_task_size = context_->getSettingsRef()[Setting::merge_tree_min_read_task_size];
-        const size_t max_marks_per_part = std::max(
-            pool_settings.max_min_marks_per_task * pool_settings.threads / per_part_infos.size(), min_read_task_size);
+        size_t max_marks_per_request = 0;
+        if (common::mulOverflow(pool_settings.max_min_marks_per_task, pool_settings.threads, max_marks_per_request))
+            max_marks_per_request = std::numeric_limits<size_t>::max();
+        const size_t max_marks_per_part = std::max(max_marks_per_request / per_part_infos.size(), min_read_task_size);
         min_marks_per_request = std::min(min_marks_per_request, max_marks_per_part);
         min_marks_per_task = std::min(min_marks_per_task, max_marks_per_part);
     }
