@@ -894,12 +894,42 @@ struct ProbePeriodCandidate
         return static_cast<size_t>(std::mismatch(left + matched, end, right + matched).first - left);
     }
 
+    /// A masked target produces a miss without a lookup. An eligible target can reuse only
+    /// an eligible source with the same key: the nested value under a NULL can be a real hit.
     template <typename Key>
-    size_t extendMisses(const Key * keys, size_t processed, size_t total_rows)
+    static size_t equalMaskedPrefix(const Key * left, const Key * right, const char * left_skip, const char * right_skip, size_t rows)
+    {
+        if (rows && !left_skip[0] && (right_skip[0] || left[0] != right[0]))
+            return 0;
+        constexpr size_t chunk = 32;
+        size_t matched = 0;
+        while (rows - matched >= chunk)
+        {
+            unsigned mismatch = 0;
+            for (size_t i = 0; i < chunk; ++i)
+                mismatch |= (left_skip[matched + i] == 0) & ((right_skip[matched + i] != 0) | (left[matched + i] != right[matched + i]));
+            if (mismatch)
+                break;
+            matched += chunk;
+        }
+        while (matched < rows && (left_skip[matched] || (!right_skip[matched] && left[matched] == right[matched])))
+            ++matched;
+        return matched;
+    }
+
+    template <typename Key>
+    size_t extendMisses(const Key * keys, size_t processed, size_t total_rows, const char * skip = nullptr)
     {
         if (!next_candidate)
         {
-            anchor = chooseAnchor(keys, std::min(processed, sample_rows));
+            if (skip)
+            {
+                anchor = static_cast<size_t>(find_first_symbols<0>(skip, skip + processed) - skip);
+                if (anchor == processed)
+                    return processed;
+            }
+            else
+                anchor = chooseAnchor(keys, std::min(processed, sample_rows));
             next_candidate = anchor + 1;
         }
         while (total_rows - processed >= sample_rows)
@@ -917,13 +947,16 @@ struct ProbePeriodCandidate
             ++next_candidate;
             /// A recurring anchor usually has the same predecessor. At a segment boundary the
             /// predecessor belongs to the old sequence, so use the next key to recognize the new one.
-            if (anchor && other[-1] != keys[anchor - 1] && other + 1 < keys + total_rows && other[1] != keys[anchor + 1])
+            if (!skip && anchor && other[-1] != keys[anchor - 1] && other + 1 < keys + total_rows && other[1] != keys[anchor + 1])
                 continue;
             const size_t distance = static_cast<size_t>(other - (keys + anchor));
             /// Overlap is valid: each equal key extends the prefix of known misses by one row.
-            const size_t matched = equalPrefix(keys + processed, keys + processed - distance, total_rows - processed);
+            const size_t matched = skip
+                ? equalMaskedPrefix(
+                      keys + processed, keys + processed - distance, skip + processed, skip + processed - distance, total_rows - processed)
+                : equalPrefix(keys + processed, keys + processed - distance, total_rows - processed);
             processed += matched;
-            if (matched >= sample_rows && total_rows - processed >= sample_rows)
+            if ((skip || matched >= sample_rows) && total_rows - processed >= sample_rows)
             {
                 /// Start searching again at the first key that did not match.
                 anchor = processed;
@@ -946,31 +979,29 @@ struct ProbePeriodCandidate
         if (!first || total_rows - processed < sample_rows)
             return processed;
 
-        size_t begin = 0;
-        size_t end = total_rows;
-        if (skip)
+        if (skip && processed >= eligible_end)
         {
-            if (skip[processed])
-                return processed;
-            if (processed >= eligible_end)
+            const char * last_skipped = find_last_not_symbols_or_null<0>(skip, skip + processed);
+            eligible_begin = last_skipped ? static_cast<size_t>(last_skipped + 1 - skip) : 0;
+            eligible_end = static_cast<size_t>(find_first_not_symbols<0>(skip + processed, skip + total_rows) - skip);
+            if (eligible_end == total_rows)
             {
-                /// A NULL or ON-filtered row did not look up its underlying key. A repeat can only
-                /// reuse misses from the same uninterrupted run of eligible rows.
-                const char * last_skipped = find_last_not_symbols_or_null<0>(skip, skip + processed);
-                eligible_begin = last_skipped ? static_cast<size_t>(last_skipped + 1 - skip) : 0;
-                eligible_end = static_cast<size_t>(find_first_not_symbols<0>(skip + processed, skip + total_rows) - skip);
                 anchor = 0;
                 next_candidate = 0;
             }
-            begin = eligible_begin;
-            end = eligible_end;
-            if (processed == begin || end - processed < sample_rows)
-                return processed;
         }
-
+        size_t begin = 0;
+        if (skip && eligible_end == total_rows)
+        {
+            /// The remaining run contains only eligible rows. Compare keys directly within it.
+            begin = eligible_begin;
+            if (processed == begin)
+                return processed;
+            skip = nullptr;
+        }
         if (width == sizeof(UInt64))
-            return begin + extendMisses(reinterpret_cast<const UInt64 *>(first) + begin, processed - begin, end - begin);
-        return begin + extendMisses(reinterpret_cast<const UInt32 *>(first) + begin, processed - begin, end - begin);
+            return begin + extendMisses(reinterpret_cast<const UInt64 *>(first) + begin, processed - begin, total_rows - begin, skip);
+        return begin + extendMisses(reinterpret_cast<const UInt32 *>(first) + begin, processed - begin, total_rows - begin, skip);
     }
 };
 
