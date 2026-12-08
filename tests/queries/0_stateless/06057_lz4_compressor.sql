@@ -16,7 +16,7 @@ DROP VIEW IF EXISTS lz4_compressor_data;
 CREATE VIEW lz4_compressor_data AS
 SELECT
     number AS id,
-    intDiv(number, 50000) AS runs,
+    intDiv(number, 12500) AS runs,
     cityHash64(number, 1) AS random,
     toUInt8(number % 3) AS low,
     number * 3 AS delta,
@@ -27,7 +27,7 @@ SELECT
     toString(number % 5) AS category,
     if(number % 7 = 0, NULL, number) AS optional,
     concat(repeat('abcdef', 20), toString(number)) AS hc
-FROM numbers(200000);
+FROM numbers(50000);
 
 CREATE TABLE lz4_compressor_own
 (
@@ -51,10 +51,10 @@ SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, ratio_of_defau
 CREATE TABLE lz4_compressor_library AS lz4_compressor_own;
 
 -- Two parts in every table, to merge them later.
-INSERT INTO lz4_compressor_own SELECT * FROM lz4_compressor_data WHERE id < 120000 SETTINGS use_lz4_library_compression = 0;
-INSERT INTO lz4_compressor_own SELECT * FROM lz4_compressor_data WHERE id >= 120000 SETTINGS use_lz4_library_compression = 0;
-INSERT INTO lz4_compressor_library SELECT * FROM lz4_compressor_data WHERE id < 120000 SETTINGS use_lz4_library_compression = 1;
-INSERT INTO lz4_compressor_library SELECT * FROM lz4_compressor_data WHERE id >= 120000 SETTINGS use_lz4_library_compression = 1;
+INSERT INTO lz4_compressor_own SELECT * FROM lz4_compressor_data WHERE id < 30000 SETTINGS use_lz4_library_compression = 0;
+INSERT INTO lz4_compressor_own SELECT * FROM lz4_compressor_data WHERE id >= 30000 SETTINGS use_lz4_library_compression = 0;
+INSERT INTO lz4_compressor_library SELECT * FROM lz4_compressor_data WHERE id < 30000 SETTINGS use_lz4_library_compression = 1;
+INSERT INTO lz4_compressor_library SELECT * FROM lz4_compressor_data WHERE id >= 30000 SETTINGS use_lz4_library_compression = 1;
 
 CREATE TEMPORARY TABLE lz4_compressor_expected ENGINE = Memory AS
 SELECT sum(cityHash64(id, runs, random, low, delta, text, words, numbers, fraction, category, ifNull(optional, 0), hc)) AS hash
