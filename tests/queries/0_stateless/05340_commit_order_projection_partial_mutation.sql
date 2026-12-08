@@ -1,3 +1,4 @@
+-- Random settings limits: force_primary_key_reverse_order=(0, 0)
 -- A mutation that rewrites only some columns of a Wide part builds the missing commit-order projection from the part's real data.
 
 SET mutations_sync = 2;
@@ -22,6 +23,7 @@ ALTER TABLE t_a UPDATE w = w + 1 WHERE id = 5;
 SELECT 'A', (SELECT count() FROM mergeTreeProjection(currentDatabase(), t_a, p2)),
     (SELECT arraySort(groupArray((id, g, w, _block_number, _block_offset))) FROM mergeTreeProjection(currentDatabase(), t_a, p2))
     = (SELECT arraySort(groupArray((id, g, w, _block_number, _block_offset))) FROM t_a SETTINGS optimize_use_projections = 0);
+-- `_block_offset` of a level-0 part is the row position, which follows the direction of the sorting key.
 SELECT id, g, w FROM t_a ORDER BY _block_number, _block_offset;
 
 -- B: MATERIALIZE PROJECTION of another projection.
