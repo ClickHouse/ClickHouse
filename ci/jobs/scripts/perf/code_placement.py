@@ -532,8 +532,15 @@ def demangle(clickhouse_local, lines):
     names = sorted({part for line in lines for part in line.split("\0")[1::2]})
     readable = {}
     if names:
+        # Without `--tmp`, a build that has the option keeps its data in a directory of the home, and a locked or
+        # broken directory there fails the query. A build without the option rejects it, and uses a temporary
+        # directory anyway (see `local_command` in ci/jobs/performance_tests.py).
+        options = subprocess.run([clickhouse_local, "--help"], stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False).stdout
+        tmp = ["--tmp"] if re.search(r"^\s*--tmp\s", options, re.MULTILINE) else []
         output = run(
-            [clickhouse_local, "--input-format", "LineAsString", "--structure", "name String", "--output-format", "TSVRaw", "--query", "SELECT demangle(name) FROM table"],
+            [clickhouse_local]
+            + tmp
+            + ["--input-format", "LineAsString", "--structure", "name String", "--output-format", "TSVRaw", "--query", "SELECT demangle(name) FROM table"],
             stdin="".join(name + "\n" for name in names),
         ).splitlines()
         if len(output) != len(names):
