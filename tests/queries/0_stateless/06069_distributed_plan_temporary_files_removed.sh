@@ -19,11 +19,17 @@ $CLICKHOUSE_CLIENT --query_id "$query_id" -q "
 "
 
 # Each task of the query has the id `<unique query id>::<task id>`, and the temporary files are at a path with the
-# unique query id.
+# unique query id. The task rows carry the database of the worker, so only the row of the initial query is filtered by
+# the database.
 $CLICKHOUSE_CLIENT -q "SYSTEM FLUSH LOGS query_log"
 unique_query_id=$($CLICKHOUSE_CLIENT -q "
     SELECT any(splitByString('::', query_id)[1]) FROM system.query_log
-    WHERE event_date >= yesterday() AND initial_query_id = '$query_id' AND query_id LIKE '%::%'
+    WHERE event_date >= yesterday() AND event_time >= now() - 600 AND query_id LIKE '%::%'
+        AND initial_query_id IN (
+            SELECT query_id FROM system.query_log
+            WHERE event_date >= yesterday() AND event_time >= now() - 600 AND is_initial_query
+                AND current_database = currentDatabase() AND query_id = '$query_id')
+    SETTINGS enable_parallel_replicas = 0, automatic_parallel_replicas_mode = 0
 ")
 if [ -z "$unique_query_id" ]; then
     echo "No tasks of the distributed query"
@@ -34,8 +40,9 @@ for _ in {1..60}; do
     $CLICKHOUSE_CLIENT -q "SYSTEM FLUSH LOGS text_log"
     removed=$($CLICKHOUSE_CLIENT -q "
         SELECT count() > 0 FROM system.text_log
-        WHERE event_date >= yesterday() AND logger_name = 'DistributedQueryTemporaryFilesRemover'
+        WHERE event_date >= yesterday() AND event_time >= now() - 600 AND logger_name = 'DistributedQueryTemporaryFilesRemover'
             AND message LIKE 'Removed % temporary files at paths %$unique_query_id%'
+        SETTINGS enable_parallel_replicas = 0, automatic_parallel_replicas_mode = 0
     ")
     [ "$removed" = 1 ] && break
     sleep 0.5
