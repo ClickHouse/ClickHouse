@@ -872,6 +872,7 @@ class ClickHouseCluster:
         self.base_nats_cmd = []
         self.base_pulsar_cmd = []
         self.base_cassandra_cmd = []
+        self.base_oracle_cmd = []
         self.base_jdbc_bridge_cmd = []
         self.base_postgres_cmd = []
         self.base_mongo_cmd = []
@@ -916,6 +917,7 @@ class ClickHouseCluster:
         self.with_redis = False
         self.with_elasticsearch = False
         self.with_cassandra = False
+        self.with_oracle = False
         self.with_ldap = False
         self.with_jdbc_bridge = False
         self.with_nginx = False
@@ -1020,6 +1022,14 @@ class ClickHouseCluster:
         self.cassandra_port = 9042
         self.cassandra_ip = None
         self.cassandra_id = self.get_instance_docker_id(self.cassandra_host)
+
+        # available when with_oracle == True
+        self.oracle_host = "oracle1"
+        self.oracle_port = 1521
+        self.oracle_service_name = "FREEPDB1"
+        self.oracle_user = "clickhouse"
+        self.oracle_password = "ClickHouse_Oracle_Passw0rd"
+        self.oracle_id = self.get_instance_docker_id(self.oracle_host)
 
         # available when with_ldap == True
         self.ldap_host = "openldap"
@@ -2241,6 +2251,22 @@ class ClickHouseCluster:
         )
         return self.base_cassandra_cmd
 
+    def setup_oracle_cmd(self, instance, env_variables, docker_compose_yml_dir):
+        self.with_oracle = True
+        env_variables["ORACLE_PORT"] = str(self.oracle_port)
+        env_variables["ORACLE_APP_USER"] = self.oracle_user
+        env_variables["ORACLE_APP_PASSWORD"] = self.oracle_password
+        self.base_cmd.extend(
+            ["--file", p.join(docker_compose_yml_dir, "docker_compose_oracle.yml")]
+        )
+        self.base_oracle_cmd = self.compose_cmd(
+            "--env-file",
+            instance.env_file,
+            "--file",
+            p.join(docker_compose_yml_dir, "docker_compose_oracle.yml"),
+        )
+        return self.base_oracle_cmd
+
     def setup_ldap_cmd(self, instance, env_variables, docker_compose_yml_dir):
         self.with_ldap = True
         env_variables["LDAP_EXTERNAL_PORT"] = str(self.ldap_external_port)
@@ -2446,6 +2472,7 @@ class ClickHouseCluster:
         with_azurite=False,
         with_gcs=False,
         with_cassandra=False,
+        with_oracle=False,
         with_ldap=False,
         with_jdbc_bridge=False,
         with_hive=False,
@@ -2605,6 +2632,7 @@ class ClickHouseCluster:
             with_hive=with_hive,
             with_coredns=with_coredns,
             with_cassandra=with_cassandra,
+            with_oracle=with_oracle,
             with_ldap=with_ldap,
             with_iceberg_catalog=with_iceberg_catalog,
             with_glue_catalog=with_glue_catalog,
@@ -2899,6 +2927,11 @@ class ClickHouseCluster:
                 self.setup_cassandra_cmd(
                     instance, env_variables, docker_compose_yml_dir
                 )
+            )
+
+        if with_oracle and not self.with_oracle:
+            cmds.append(
+                self.setup_oracle_cmd(instance, env_variables, docker_compose_yml_dir)
             )
 
         if with_ldap and not self.with_ldap:
@@ -4092,6 +4125,40 @@ class ClickHouseCluster:
 
         raise Exception("Can't wait Cassandra to start")
 
+    def run_oracle_sql(self, sql, timeout=120, as_sysdba=False):
+        """Runs a script with `sqlplus` inside the Oracle container and returns its output. The script is run
+        as the application user, or as `SYS` in the root container of the database if `as_sysdba` is set."""
+        script = "WHENEVER SQLERROR EXIT FAILURE\nSET ECHO OFF FEEDBACK OFF HEADING OFF PAGESIZE 0 LINESIZE 32767 TRIMSPOOL ON DEFINE OFF\n" + sql + "\nEXIT\n"
+        logon = (
+            "/ AS SYSDBA"
+            if as_sysdba
+            else f"{self.oracle_user}/{self.oracle_password}@//localhost:{self.oracle_port}/{self.oracle_service_name}"
+        )
+        return self.exec_in_container(
+            self.oracle_id,
+            [
+                "bash",
+                "-c",
+                f"NLS_LANG=AMERICAN_AMERICA.AL32UTF8 sqlplus -S -L {logon} <<'ORACLE_SQL_EOF'\n{script}ORACLE_SQL_EOF",
+            ],
+            timeout=timeout,
+        )
+
+    def wait_oracle_to_start(self, timeout=600):
+        start = time.time()
+        while time.time() - start < timeout:
+            try:
+                # The script of the image; it succeeds when the pluggable database is open.
+                self.exec_in_container(self.oracle_id, ["bash", "-c", "healthcheck.sh"])
+                self.run_oracle_sql("SELECT 1 FROM dual;")
+                logging.info("Oracle Online")
+                return
+            except Exception as ex:
+                logging.warning("Can't connect to Oracle: %s", str(ex))
+                time.sleep(1)
+
+        raise Exception("Can't wait Oracle to start")
+
     def wait_ldap_to_start(self, timeout=180):
         self.ldap_container = self.get_docker_handle(self.ldap_id)
         start = time.time()
@@ -4771,6 +4838,11 @@ class ClickHouseCluster:
                 self.up_called = True
                 self.wait_cassandra_to_start()
 
+            if self.with_oracle and self.base_oracle_cmd:
+                subprocess_check_call(self.base_oracle_cmd + ["up", "-d"])
+                self.up_called = True
+                self.wait_oracle_to_start()
+
             if self.with_ldap and self.base_ldap_cmd:
                 ldap_start_cmd = self.base_ldap_cmd + common_opts
                 subprocess_check_call(ldap_start_cmd)
@@ -5051,13 +5123,20 @@ class ClickHouseCluster:
                 self.docker_logs_proc.kill()
 
             if not sanitizer_assert_instance and not ignore_sanitizer:
-                # Search for sinitizer signs in docker.log if it's still empty
+                # Search for sanitizer signs in docker.log if it's still empty
                 with open(self.docker_logs_path, "r", errors="replace") as f:
                     for line in f:
                         # Only the banner: other containers log Go panics with `runtime error:`.
-                        if SANITIZER_SIGNS[0] in line:
-                            sanitizer_assert_instance = line.split("|")[0].strip()
-                            break
+                        if SANITIZER_SIGNS[0] not in line:
+                            continue
+                        # Only the ClickHouse instances: other containers print lines of `=` in
+                        # their own logs, for example, the alert log of Oracle.
+                        # `docker compose logs` names a container as `<service>-<index>`.
+                        container = line.split("|")[0].strip()
+                        if container.rsplit("-", 1)[0] not in self.instances:
+                            continue
+                        sanitizer_assert_instance = container
+                        break
 
             if not sanitizer_assert_instance and not ignore_sanitizer and self.use_keeper:
                 # Keeper (zooN) containers are not in self.instances, so the per-instance
@@ -5604,6 +5683,7 @@ class ClickHouseInstance:
         with_hive,
         with_coredns,
         with_cassandra,
+        with_oracle,
         with_ldap,
         with_iceberg_catalog,
         with_glue_catalog,
@@ -5739,6 +5819,7 @@ class ClickHouseInstance:
         self.with_azurite = with_azurite
         self.with_gcs = with_gcs
         self.with_cassandra = with_cassandra
+        self.with_oracle = with_oracle
         self.with_ldap = with_ldap
         self.with_jdbc_bridge = with_jdbc_bridge
         self.with_hive = with_hive
