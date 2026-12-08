@@ -223,9 +223,9 @@ void FormatSchemaInfo::handleSchemaContent(const String & content, const String 
     {
         storeSchemaOnDisk(/*file_path=*/file_path, /*content=*/content);
     }
-    processSchemaFile(cached_file_path, default_file_extension, is_server, format_schema_path);
     schema_content = content;
     FailPointInjection::pauseFailPoint(FailPoints::format_schema_cache_pause_after_lookup);
+    processCachedSchemaFile(file_name, is_server, format_schema_path);
 }
 
 void FormatSchemaInfo::handleSchemaSourceQuery(
@@ -273,8 +273,8 @@ void FormatSchemaInfo::handleSchemaSourceQuery(
         schema_content = querySchema(format_schema, query_context);
         storeSchemaOnDisk(/*file_path=*/file_path, /*content=*/*schema_content);
     }
-    processSchemaFile(cached_file_path, default_file_extension, is_server, format_schema_path);
     FailPointInjection::pauseFailPoint(FailPoints::format_schema_cache_pause_after_lookup);
+    processCachedSchemaFile(file_name, is_server, format_schema_path);
 }
 
 String FormatSchemaInfo::querySchema(const String & query, const ContextPtr & current_query_context)
@@ -410,6 +410,14 @@ void FormatSchemaInfo::processSchemaFile(
         schema_path = pathToGenericString(path);
         schema_directory = format_schema_path;
     }
+}
+
+void FormatSchemaInfo::processCachedSchemaFile(const String & file_name, bool is_server, const String & format_schema_path)
+{
+    /// `file_name` is generated and has no directory part, so only the cache directory is checked to stay inside
+    /// `format_schema_path`: resolving the file itself fails if a concurrent clear deletes it.
+    processSchemaFile(pathFromString(CACHE_DIR_NAME) / "", /*default_file_extension=*/"", is_server, format_schema_path);
+    schema_path += file_name;
 }
 
 String FormatSchemaInfo::generateSchemaFileName(const String & hashing_content, const String & file_extention, const String & key_salt)

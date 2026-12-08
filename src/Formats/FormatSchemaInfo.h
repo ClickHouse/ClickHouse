@@ -63,6 +63,7 @@ private:
     String querySchema(const String & query, const ContextPtr & query_context);
     void storeSchemaOnDisk(const fs::path & file_path, const String & content);
     void processSchemaFile(fs::path path, const String & default_file_extension, bool is_server, const String & format_schema_path);
+    void processCachedSchemaFile(const String & file_name, bool is_server, const String & format_schema_path);
 
     /// `key_salt` participates in the hash but not in the readable part of the name.
     static String generateSchemaFileName(const String & hashing_content, const String & file_extention, const String & key_salt = "");
