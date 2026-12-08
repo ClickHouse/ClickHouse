@@ -1,0 +1,5 @@
+--- the forwarding of a table without grants is not inspected
+(ACCESS_DENIED)
+(ACCESS_DENIED)
+--- with a grant on it, the cycle is reported
+(TOO_DEEP_RECURSION)
