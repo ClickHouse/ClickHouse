@@ -54,14 +54,29 @@ DistributedQueryTemporaryFilesRemover::~DistributedQueryTemporaryFilesRemover()
 
 void DistributedQueryTemporaryFilesRemover::start(size_t threads_count, size_t max_pending_files_)
 {
-    std::lock_guard lock(mutex);
+    std::unique_lock lock(mutex);
     if (!threads.empty() || stopped || threads_count == 0)
         return;
 
     max_pending_files = max_pending_files_;
-    threads.reserve(threads_count);
-    for (size_t i = 0; i < threads_count; ++i)
-        threads.emplace_back([this] { threadFunction(); });
+    try
+    {
+        threads.reserve(threads_count);
+        for (size_t i = 0; i < threads_count; ++i)
+            threads.emplace_back([this] { threadFunction(); });
+    }
+    catch (...)
+    {
+        /// Without this the threads that started would wait for requests forever, and the server would hang at exit
+        /// when it waits for the threads of the global pool.
+        stopped = true;
+        has_requests.notify_all();
+        auto started_threads = std::move(threads);
+        lock.unlock();
+        for (auto & thread : started_threads)
+            thread.join();
+        throw;
+    }
     accepts_requests = true;
 }
 
