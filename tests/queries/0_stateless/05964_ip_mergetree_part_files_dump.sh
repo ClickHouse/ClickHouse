@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# Tags: no-darwin
+# - no-darwin - the macOS filesystem (APFS) is case-insensitive, so `MergeTree` hashes the file names of the streams of
+#   a `Wide` part, and `ip4.bin` and `ip6.bin` do not exist there.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
