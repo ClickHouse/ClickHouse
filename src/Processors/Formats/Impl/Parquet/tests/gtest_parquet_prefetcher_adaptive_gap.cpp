@@ -152,7 +152,7 @@ struct Fixture
 TEST(ParquetRemoteReadCostModel, CostModel)
 {
     {
-        /// Unknown until 4 reads gave a time to first byte and 2 of them a transfer rate.
+        /// Unknown until 4 reads of 256 KiB and more gave a time to first byte and a transfer rate.
         RemoteReadCostModel model;
         EXPECT_EQ(model.breakEvenGap(), 0u);
         feed(model, 3, MiB, 0.001, 256.0 * MiB);
@@ -164,7 +164,7 @@ TEST(ParquetRemoteReadCostModel, CostModel)
         /// A read below 256 KiB gives a time to first byte, but no transfer rate.
         RemoteReadCostModel model;
         feed(model, 4, 200 * KiB, 0.001, 256.0 * MiB);
-        feed(model, 1, MiB, 0.001, 256.0 * MiB);
+        feed(model, 3, MiB, 0.001, 256.0 * MiB);
         EXPECT_EQ(model.breakEvenGap(), 0u);
         feed(model, 1, MiB, 0.001, 256.0 * MiB);
         EXPECT_NEAR(static_cast<double>(model.breakEvenGap()), 0.001 * 256.0 * MiB, 1.0);
@@ -182,9 +182,27 @@ TEST(ParquetRemoteReadCostModel, CostModel)
         /// The transfer rate is a moving average with weight 1/4 for the newest read.
         RemoteReadCostModel model;
         feed(model, 2, 200 * KiB, 0.001, 256.0 * MiB);
-        feed(model, 1, MiB, 0.001, 256.0 * MiB);
+        feed(model, 3, MiB, 0.001, 256.0 * MiB);
         feed(model, 1, MiB, 0.001, 128.0 * MiB);
         EXPECT_NEAR(static_cast<double>(model.breakEvenGap()), 0.001 * (0.25 * 128.0 + 0.75 * 256.0) * MiB, 1.0);
+    }
+    {
+        /// The first byte of a 1 MiB read comes 2 ms after the 3 ms of small reads, and the read ends 4 ms later: it is
+        /// transferred in 6 ms. That holds for the first published gap, and for reads before the first small read.
+        RemoteReadCostModel model;
+        feed(model, 4, 64 * KiB, 0.003, 256.0 * MiB);
+        for (size_t i = 0; i < 3; ++i)
+            model.addRead(MiB, 0.009, 0.005);
+        EXPECT_EQ(model.breakEvenGap(), 0u);
+        model.addRead(MiB, 0.009, 0.005);
+        EXPECT_NEAR(static_cast<double>(model.breakEvenGap()), 0.003 / 0.006 * MiB, 0.01 * MiB);
+
+        RemoteReadCostModel large_reads_first;
+        for (size_t i = 0; i < 4; ++i)
+            large_reads_first.addRead(MiB, 0.009, 0.005);
+        EXPECT_NEAR(static_cast<double>(large_reads_first.breakEvenGap()), 0.005 / 0.004 * MiB, 0.01 * MiB);
+        feed(large_reads_first, 1, 64 * KiB, 0.003, 256.0 * MiB);
+        EXPECT_NEAR(static_cast<double>(large_reads_first.breakEvenGap()), 0.003 / 0.006 * MiB, 0.01 * MiB);
     }
     {
         /// The first byte of every 1 MiB read comes 2 ms after the 3 ms of small reads, and the read ends 4 ms later:
@@ -244,6 +262,12 @@ TEST(ParquetPrefetcherAdaptiveGap, Floor)
         Fixture f;
         feed(f.ext->remote_read_cost_model, 4, MiB, 0.001, 10.0 * MiB);
         EXPECT_EQ(f.readFirst({{0, 64 * KiB}, {96 * KiB, 64 * KiB}}), (Reads{{0, 160 * KiB}}));
+    }
+    {
+        /// A learned gap below one byte.
+        Fixture f;
+        feed(f.ext->remote_read_cost_model, 4, MiB, 0.000001, 0.5 * MiB);
+        EXPECT_EQ(f.readFirst({{0, 64 * KiB}, {164 * KiB, 64 * KiB}}), (Reads{{0, 64 * KiB}}));
     }
 }
 

@@ -107,6 +107,8 @@ private:
     /// The minimal time to first byte of the reads that give a transfer rate.
     double large_read_latency = 0;
     double bandwidth = 0;
+    /// The moving average of 1 / bytes of the same reads as `bandwidth`.
+    double inverse_bytes = 0;
     size_t latency_samples = 0;
     size_t large_read_latency_samples = 0;
     size_t bandwidth_samples = 0;
