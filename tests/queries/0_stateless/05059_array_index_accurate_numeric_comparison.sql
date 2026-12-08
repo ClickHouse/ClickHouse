@@ -91,7 +91,8 @@ SELECT has(materialize(CAST(['a'], 'Array(LowCardinality(FixedString(4)))')), CA
 -- default, so the needle has to be found nowhere.
 SELECT has(materialize(CAST([''], 'Array(LowCardinality(Nullable(FixedString(4))))')), 'abcde') AS lc, length(arrayFilter(x -> x = 'abcde', materialize(CAST([''], 'Array(LowCardinality(Nullable(FixedString(4))))')))) AS oracle;
 -- A wider FixedString needle comes back as NULL by its width alone, so it is still compared with that
--- default, and an empty one is found where the element is empty too.
+-- default, and an empty one is found where the element is empty too. The last row is the control: a
+-- wider needle that is not empty is still found nowhere.
 SELECT has(materialize(CAST(['', 'a'], 'Array(LowCardinality(Nullable(FixedString(4))))')), toFixedString('', 5)) AS lc, length(arrayFilter(x -> x = toFixedString('', 5), materialize(CAST(['', 'a'], 'Array(LowCardinality(Nullable(FixedString(4))))')))) AS oracle;
 SELECT indexOf(materialize(CAST(['a', ''], 'Array(LowCardinality(Nullable(FixedString(4))))')), toFixedString('', 5)) AS lc, indexOf(materialize(CAST(['a', ''], 'Array(Nullable(FixedString(4)))')), toFixedString('', 5)) AS oracle;
 SELECT countEqual(materialize(CAST(['', 'a', ''], 'Array(LowCardinality(Nullable(FixedString(4))))')), toFixedString('', 5)) AS lc, length(arrayFilter(x -> x = toFixedString('', 5), materialize(CAST(['', 'a', ''], 'Array(LowCardinality(Nullable(FixedString(4))))')))) AS oracle;

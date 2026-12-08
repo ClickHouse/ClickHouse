@@ -307,7 +307,7 @@ inline __attribute__((always_inline)) bool dictionaryIndexForConstant(
     {
         /// A cast whose target is nullable declines a value it cannot represent by returning NULL,
         /// and the value under that NULL is the target type's default, which is some element's value.
-        /// Only a padded String skips the round trip below, which compares any other needle with it.
+        /// Only a padded String skips the round trip below, which checks other needles against that default.
         if (cast_only_padded && value->isNullAt(0))
             return false;
 
