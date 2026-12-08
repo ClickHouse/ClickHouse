@@ -4,11 +4,17 @@
 #include <Columns/ColumnAggregateFunction.h>
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnString.h>
+#include <DataTypes/IDataType.h>
 #include <IO/NullWriteBuffer.h>
 #include <IO/WriteBuffer.h>
+#include <Processors/Port.h>
+#include <Processors/Transforms/AggregatingTransform.h>
 #include <Common/Exception.h>
 #include <Common/ProfileEvents.h>
+#include <Common/assert_cast.h>
 #include <Common/logger_useful.h>
+
+#include <utility>
 
 namespace ProfileEvents
 {
@@ -89,29 +95,80 @@ void decompressColumns(Chunk & chunk)
     chunk.setColumns(std::move(columns), rows);
 }
 
+bool hasStateColumns(const Block & header)
+{
+    for (const auto & column : header)
+        if (WhichDataType(column.type).isAggregateFunction())
+            return true;
+    return false;
+}
+
 }
 
 StreamingExchangeSerializingTransform::StreamingExchangeSerializingTransform(
-    SharedHeader input_header, CompressionCodecPtr codec_, size_t max_packet_body_bytes_, bool advisory_, size_t packet_target_bytes_)
-    /// Every packet is a chunk with one row; an input chunk whose row is not sent gives no output.
-    : ISimpleTransform(std::move(input_header), StreamingExchangeProtocol::packetStreamHeader(), /*skip_empty_chunks_=*/ true)
+    SharedHeader input_header,
+    CompressionCodecPtr codec_,
+    size_t max_held_state_packet_bytes_,
+    size_t max_packet_body_bytes_,
+    bool advisory_,
+    size_t packet_target_bytes_)
+    : IInflatingTransform(std::move(input_header), StreamingExchangeProtocol::packetStreamHeader())
     , codec(std::move(codec_))
+    , max_held_state_packet_bytes(max_held_state_packet_bytes_)
     , max_packet_body_bytes(std::max<size_t>(max_packet_body_bytes_, 1))
     , advisory(advisory_)
     , packet_target_bytes(std::clamp<size_t>(packet_target_bytes_, 1, max_packet_body_bytes))
+    , has_state_columns(hasStateColumns(getInputPort().getHeader()))
 {
 }
 
-void StreamingExchangeSerializingTransform::transform(Chunk &)
+IProcessor::Status StreamingExchangeSerializingTransform::prepare()
 {
-    throw Exception(ErrorCodes::LOGICAL_ERROR, "StreamingExchangeSerializingTransform makes its packets with the two-argument transform");
+    if (getOutputPort().isFinished())
+    {
+        pending_ranges.clear();
+        input_chunk.clear();
+    }
+    return IInflatingTransform::prepare();
 }
 
-void StreamingExchangeSerializingTransform::onFinish()
+void StreamingExchangeSerializingTransform::consume(Chunk chunk)
 {
-    /// The output can close before all packets of a chunk are sent, after a `LIMIT`.
-    pending_ranges.clear();
-    input_data.chunk.clear();
+    input_chunk = std::move(chunk);
+    for (const auto & range : splitEvenly(input_chunk, packet_target_bytes))
+        pending_ranges.push_back(range);
+
+    if (pending_ranges.size() > 1)
+        decompressColumns(input_chunk);
+
+    makePacketsUntilReady();
+}
+
+bool StreamingExchangeSerializingTransform::canGenerate()
+{
+    return hasReadyPackets() || !pending_ranges.empty();
+}
+
+Chunk StreamingExchangeSerializingTransform::generate()
+{
+    if (!hasReadyPackets())
+        makePacketsUntilReady();
+
+    if (!released_packets.empty())
+        return std::exchange(released_packets, {});
+    if (!single_packet.empty())
+        return std::exchange(single_packet, {});
+
+    /// The last packets of the input chunk wait. They leave now, because the output expects a chunk.
+    auto waiting = takeWaitingPackets();
+    if (waiting.empty())
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "StreamingExchangeSerializingTransform has no packet to send");
+    return waiting;
+}
+
+Chunk StreamingExchangeSerializingTransform::getRemaining()
+{
+    return takeWaitingPackets();
 }
 
 VectorWithMemoryTracking<StreamingExchangeSerializingTransform::RowRange>
@@ -193,15 +250,20 @@ StreamingExchangeSerializingTransform::splitByRowSizes(const Chunk & chunk, RowR
     return ranges;
 }
 
-void StreamingExchangeSerializingTransform::transform(Chunk & input_chunk, Chunk & output_chunk)
+void StreamingExchangeSerializingTransform::makePacketsUntilReady()
 {
     try
     {
-        makeNextPacket(input_chunk, output_chunk);
+        while (!hasReadyPackets() && !pending_ranges.empty())
+        {
+            if (auto packet = makeNextPacket())
+                holdOrRelease(std::move(*packet));
+        }
     }
     catch (...)
     {
         pending_ranges.clear();
+        input_chunk.clear();
         throw;
     }
 
@@ -210,17 +272,8 @@ void StreamingExchangeSerializingTransform::transform(Chunk & input_chunk, Chunk
         input_chunk.clear();
 }
 
-void StreamingExchangeSerializingTransform::makeNextPacket(Chunk & input_chunk, Chunk & output_chunk)
+std::optional<Chunk> StreamingExchangeSerializingTransform::makeNextPacket()
 {
-    if (pending_ranges.empty())
-    {
-        for (const auto & range : splitEvenly(input_chunk, packet_target_bytes))
-            pending_ranges.push_back(range);
-
-        if (pending_ranges.size() > 1)
-            decompressColumns(input_chunk);
-    }
-
     while (true)
     {
         const RowRange range = pending_ranges.front();
@@ -228,11 +281,8 @@ void StreamingExchangeSerializingTransform::makeNextPacket(Chunk & input_chunk, 
 
         /// A packet of several rows can be split further, so a too large one is stopped early.
         const size_t max_body_bytes = range.length > 1 ? std::min(2 * packet_target_bytes, max_packet_body_bytes) : max_packet_body_bytes;
-        if (auto packet = trySerialize(input_chunk, range, max_body_bytes))
-        {
-            output_chunk = std::move(*packet);
-            break;
-        }
+        if (auto packet = trySerialize(range, max_body_bytes))
+            return packet;
 
         if (range.length > 1)
         {
@@ -255,11 +305,11 @@ void StreamingExchangeSerializingTransform::makeNextPacket(Chunk & input_chunk, 
             "Not sending a row of an advisory exchange stream: its packet body exceeds the maximum of {} bytes "
             "(setting `distributed_plan_exchange_max_packet_bytes`)",
             max_packet_body_bytes);
-        break;
+        return std::nullopt;
     }
 }
 
-std::optional<Chunk> StreamingExchangeSerializingTransform::trySerialize(const Chunk & chunk, RowRange range, size_t max_body_bytes)
+std::optional<Chunk> StreamingExchangeSerializingTransform::trySerialize(RowRange range, size_t max_body_bytes)
 {
     /// The packet is written straight into the column, so its bytes are not copied.
     auto column = ColumnString::create();
@@ -267,11 +317,11 @@ std::optional<Chunk> StreamingExchangeSerializingTransform::trySerialize(const C
     size_t packet_offset = 0;
     try
     {
-        const bool whole_chunk = range.start == 0 && range.length == chunk.getNumRows();
-        const Chunk piece = whole_chunk ? Chunk() : cutRows(chunk, range.start, range.length);
+        const bool whole_chunk = range.start == 0 && range.length == input_chunk.getNumRows();
+        const Chunk piece = whole_chunk ? Chunk() : cutRows(input_chunk, range.start, range.length);
         BoundedCharsWriteBuffer out(chars, sizeof(StreamingExchangeProtocol::PacketHeader) + max_body_bytes);
         packet_offset = StreamingExchangeProtocol::writeDataPacket(
-            whole_chunk ? chunk : piece, getInputPort().getSharedHeader(), out, codec, &type_cache);
+            whole_chunk ? input_chunk : piece, getInputPort().getSharedHeader(), out, codec, &type_cache);
         out.finalize();
     }
     catch (const WriteBuffer::CurrentBufferExhausted &)
@@ -282,6 +332,45 @@ std::optional<Chunk> StreamingExchangeSerializingTransform::trySerialize(const C
     StreamingExchangeProtocol::finishDataPacket(reinterpret_cast<char *>(chars.data()) + packet_offset, chars.size() - packet_offset);
     column->getOffsets().push_back(chars.size());
     return Chunk(Columns{std::move(column)}, 1);
+}
+
+void StreamingExchangeSerializingTransform::holdOrRelease(Chunk packet)
+{
+    const auto & packet_column = assert_cast<const ColumnString &>(*packet.getColumns().front());
+    const size_t packet_bytes = packet_column.getChars().size();
+
+    /// A packet that does not wait leaves in its own column, after the packets that wait.
+    if (!canHoldPacketsOfInput() || packet_bytes >= max_held_state_packet_bytes)
+    {
+        released_packets = takeWaitingPackets();
+        single_packet = std::move(packet);
+        return;
+    }
+
+    /// Only a packet below the limit is copied, so the packets that wait have less than two limits of bytes.
+    if (!waiting_packets)
+        waiting_packets = ColumnString::create();
+    waiting_packets->insertFrom(packet_column, 0);
+
+    if (waiting_packets->getChars().size() >= max_held_state_packet_bytes)
+        released_packets = takeWaitingPackets();
+}
+
+bool StreamingExchangeSerializingTransform::canHoldPacketsOfInput() const
+{
+    if (max_held_state_packet_bytes == 0 || !has_state_columns)
+        return false;
+    const auto aggregated_info = input_chunk.getChunkInfos().get<AggregatedChunkInfo>();
+    return aggregated_info && aggregated_info->bucket_num >= 0;
+}
+
+Chunk StreamingExchangeSerializingTransform::takeWaitingPackets()
+{
+    if (!waiting_packets)
+        return {};
+
+    const size_t num_packets = waiting_packets->size();
+    return Chunk(Columns{std::move(waiting_packets)}, num_packets);
 }
 
 }
