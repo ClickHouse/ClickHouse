@@ -1262,6 +1262,11 @@ IcebergRESTResponse IcebergRESTCatalogService::handleRegisterTable(const RoutedR
     /// Step 4. Check that the table location is inside the warehouse. Commits write new metadata files under it.
     request.warehouse.validateTableLocation(location, uuid);
 
+    /// Load and commit compute table location from metadata location, so both must agree.
+    const String metadata_directory = location + "/metadata/";
+    if (!metadata_location.starts_with(metadata_directory) || metadata_location.find('/', metadata_directory.size()) != String::npos)
+        return makeBadRequestError(fmt::format("Metadata file {} is not in {}", metadata_location, metadata_directory));
+
     /// Step 5. Create the table in Keeper. The table location must be away from other tables.
     using CreateTableResult = IcebergRESTCatalogWarehouse::CreateTableResult;
     const auto outcome = request.warehouse.createTable(ns, namespace_state->uuid, name, {.uuid = uuid, .metadata_location = metadata_location}, location);
@@ -1278,7 +1283,7 @@ IcebergRESTResponse IcebergRESTCatalogService::handleRegisterTable(const RoutedR
     }
 
     LOG_INFO(log, "Registered table {}.{} at {}", joinNamespace(ns), name, metadata_location);
-    return makeLoadTableResult(metadata_location, metadata);
+    return makeLoadTableResult(metadata_location, metadata, std::nullopt);
 }
 
 /// Removes the table pointer and returns the metadata it pointed at. Files are never touched.

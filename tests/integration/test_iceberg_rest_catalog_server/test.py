@@ -1956,7 +1956,7 @@ def test_register_and_unregister_table(started_cluster):
     registered = register_table(ns, "t2", loc1).json()
     assert registered["metadata-location"] == loc1
     assert registered["metadata"]["table-uuid"] == table_uuid
-    assert registered["config"] == {}
+    assert_no_credentials(registered)
     assert list_tables(ns) == ["t2"]
     assert zk.exists(location_node(location))
 
@@ -2019,6 +2019,12 @@ def test_register_table_rejects_bad_requests(started_cluster):
         key = f"my_warehouse/{ns}/{name}/metadata/v1.metadata.json"
         cluster.minio_client.put_object(BUCKET, key, io.BytesIO(data), len(data))
         assert_refused(f"s3://{BUCKET}/{key}", message)
+
+    # Load and commit compute the table location from the metadata location, so the file must be in `<location>/metadata/`.
+    data = json.dumps({**created["metadata"], "location": f"{BASE_LOCATION}/{ns}/elsewhere"}).encode()
+    key = f"my_warehouse/{ns}/moved/metadata/v1.metadata.json"
+    cluster.minio_client.put_object(BUCKET, key, io.BytesIO(data), len(data))
+    assert_refused(f"s3://{BUCKET}/{key}", "is not in")
 
     # Two tables cannot share a location, so the same file cannot be registered twice.
     assert_refused(loc1, "overlaps")
