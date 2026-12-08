@@ -1796,55 +1796,13 @@ bool canDifferWhenComputedAgain(const FunctionNode & function_node)
 /// Returns the filter nodes under a call that canDifferWhenComputedAgain: other clauses reuse WHERE's value of the same expression.
 UnorderedSetWithMemoryTracking<const IQueryTreeNode *> collectFilterNodesNotToRewrite(QueryNode & query_node)
 {
-    UnorderedSetWithMemoryTracking<const IQueryTreeNode *> nodes_outside_filter;
-    VectorWithMemoryTracking<const IQueryTreeNode *> nodes_to_process;
-    /// Compare slots, not nodes: HAVING or QUALIFY can hold the very node WHERE holds.
-    for (const auto & child : query_node.getChildren())
-        if (child && &child != &query_node.getWhere() && &child != &query_node.getPrewhere())
-            nodes_to_process.push_back(child.get());
-
-    while (!nodes_to_process.empty())
-    {
-        const auto * node = nodes_to_process.back();
-        nodes_to_process.pop_back();
-        if (!nodes_outside_filter.insert(node).second)
-            continue;
-        for (const auto & child : node->getChildren())
-            if (child)
-                nodes_to_process.push_back(child.get());
-    }
+    /// Both passes identify a column by its table node, so the copy must keep the subqueries.
+    copyFiltersSharingNodes(query_node, /*keep_subqueries=*/ true);
 
     VectorWithMemoryTracking<std::pair<const IQueryTreeNode *, bool>> filter_nodes_to_process;
-    for (auto * filter : {&query_node.getWhere(), &query_node.getPrewhere()})
-    {
-        if (!*filter)
-            continue;
-
-        bool shares_node = false;
-        /// The copy keeps the subqueries: both passes identify a column by its table node.
-        IQueryTreeNode::ReplacementMap subqueries;
-        UnorderedSetWithMemoryTracking<const IQueryTreeNode *> filter_nodes;
-        VectorWithMemoryTracking<QueryTreeNodePtr> filter_nodes_to_check;
-        filter_nodes_to_check.push_back(*filter);
-        while (!filter_nodes_to_check.empty())
-        {
-            auto node = std::move(filter_nodes_to_check.back());
-            filter_nodes_to_check.pop_back();
-            if (!filter_nodes.insert(node.get()).second)
-                continue;
-            shares_node = shares_node || nodes_outside_filter.contains(node.get());
-            if (isQueryOrUnionNode(node))
-                subqueries.emplace(node->asTableExpression(), std::static_pointer_cast<ITableExpressionNode>(node));
-            else
-                for (const auto & child : node->getChildren())
-                    if (child)
-                        filter_nodes_to_check.push_back(child);
-        }
-
-        if (shares_node)
-            *filter = (*filter)->cloneAndReplace(subqueries);
-        filter_nodes_to_process.emplace_back(filter->get(), false);
-    }
+    for (const auto & filter : {query_node.getWhere(), query_node.getPrewhere()})
+        if (filter)
+            filter_nodes_to_process.emplace_back(filter.get(), false);
 
     UnorderedSetWithMemoryTracking<const IQueryTreeNode *> result;
     UnorderedSetWithMemoryTracking<const IQueryTreeNode *> visited_safe;

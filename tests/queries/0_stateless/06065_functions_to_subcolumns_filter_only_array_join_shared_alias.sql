@@ -2,11 +2,17 @@
 SET optimize_functions_to_subcolumns = 1;
 
 DROP TABLE IF EXISTS t_map;
+DROP TABLE IF EXISTS t_map_bucketed;
 DROP TABLE IF EXISTS t_tuple;
 
 CREATE TABLE t_map (c1 UInt32, c2 Map(String, Float64)) ENGINE = MergeTree ORDER BY c1
 SETTINGS map_serialization_version = 'basic', map_serialization_version_for_zero_level_parts = 'basic';
 INSERT INTO t_map SELECT number, map('a', toFloat64(number % 10), 'b-1', 1.0, 'f', 5.0) FROM numbers(1000);
+
+CREATE TABLE t_map_bucketed (c1 UInt32, c2 Map(String, Float64)) ENGINE = MergeTree ORDER BY c1
+SETTINGS map_serialization_version = 'with_buckets', map_serialization_version_for_zero_level_parts = 'with_buckets',
+    map_buckets_strategy = 'constant', max_buckets_in_map = 4, map_buckets_min_avg_size = 0;
+INSERT INTO t_map_bucketed SELECT number, map('a', toFloat64(number % 10), 'b-1', 1.0, 'f', 5.0) FROM numbers(1000);
 
 CREATE TABLE t_tuple (id UInt32, t Tuple(a UInt32, arr Array(String))) ENGINE = MergeTree ORDER BY id;
 INSERT INTO t_tuple SELECT number, (number % 3, ['x', 'y-1', 'z']) FROM numbers(1000);
@@ -70,6 +76,11 @@ SELECT tupleElement(t, 'a') AS x, toString(t) FROM t_tuple WHERE x = 1 ORDER BY 
 SELECT '-- a subquery inside a copied WHERE';
 SELECT countIf(NOT f), count() > 0 FROM (SELECT c1 IN (SELECT id FROM t_tuple WHERE tupleElement(t, 'a') = 1 AND rand(id) % 2 = 0) AS f, c2 FROM t_map WHERE f AND mapContainsKey(c2, 'a')) WHERE notEmpty(toString(c2)) SETTINGS enable_identifier_resolve_cache = 1;
 
+SELECT '-- a key subcolumn of a bucketed Map';
+SELECT arrayJoin([c2['a'], c2['f']]) AS x, count() AS n, max(toString(c2)) FROM t_map_bucketed WHERE x > 4.5 GROUP BY x ORDER BY x;
+SELECT arrayJoin([c2['a'], c2['f']]) AS x, count() AS n, max(toString(c2)) FROM t_map_bucketed WHERE x > 4.5 GROUP BY x ORDER BY x SETTINGS enable_identifier_resolve_cache = 0;
+SELECT arrayJoin([c2['a'], c2['f']]) AS x, count() AS n, max(toString(c2)) FROM t_map_bucketed WHERE x > 4.5 GROUP BY x ORDER BY x SETTINGS optimize_functions_to_subcolumns = 0;
+
 SELECT '-- the WHERE-only rewrite still applies';
 SELECT count() > 0 FROM (EXPLAIN QUERY TREE SELECT c1, c2 FROM t_map WHERE has(mapKeys(c2), 'a')) WHERE explain LIKE '%column_name: c2.keys%';
 SELECT count() > 0 FROM (EXPLAIN QUERY TREE SELECT count(), max(toString(t)) FROM t_tuple WHERE tupleElement(t, 'a') = 1) WHERE explain LIKE '%column_name: t.a,%';
@@ -77,7 +88,9 @@ SELECT count() > 0 FROM (EXPLAIN QUERY TREE SELECT tupleElement(t, 'a') AS x, t 
 SELECT count() > 0 FROM (EXPLAIN QUERY TREE SELECT tupleElement(t, 'a') AS x, t FROM t_tuple WHERE x = 1 ORDER BY x) WHERE explain LIKE '%column_name: t.a,%' SETTINGS enable_identifier_resolve_cache = 1;
 SELECT count() > 0 FROM (EXPLAIN QUERY TREE SELECT tupleElement(t, 'a') + 1 AS x, count(), max(toString(t)) FROM t_tuple WHERE x > 1 GROUP BY x) WHERE explain LIKE '%column_name: t.a,%' SETTINGS enable_identifier_resolve_cache = 1;
 SELECT count() > 0 FROM (EXPLAIN QUERY TREE SELECT c2 FROM t_map WHERE mapContainsKey(c2, 'a') AND c1 IN (SELECT id FROM t_tuple WHERE tupleElement(t, 'a') = 1)) WHERE explain LIKE '%column_name: t.a,%' SETTINGS enable_identifier_resolve_cache = 1;
+SELECT count() > 0 FROM (EXPLAIN QUERY TREE SELECT c1, toString(c2) FROM t_map_bucketed WHERE c2['a'] > 4.5) WHERE explain LIKE '%column_name: c2.key_a,%';
 SELECT count(), max(toString(t)) FROM t_tuple WHERE tupleElement(t, 'a') = 1;
 
 DROP TABLE t_map;
+DROP TABLE t_map_bucketed;
 DROP TABLE t_tuple;
