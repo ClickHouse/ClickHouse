@@ -280,6 +280,11 @@ TEST(IcebergMetadataCache, DeriveTableNamespaceIsEmptyForSchemelessRawUri)
 {
     // Local has no cluster identity to validate, so the result stays permissively empty.
     EXPECT_EQ(Iceberg::deriveTableNamespaceForLocationCheck("", "/warehouse/table"), "");
+
+    // A local path is not a URI, and must not be parsed as one: `Poco::URI` rejects a path holding
+    // a space, and reads a `%` as a percent-escape. Such a table used to fail to open at all.
+    EXPECT_EQ(Iceberg::deriveTableNamespaceForLocationCheck("", "/warehouse/with space/table"), "");
+    EXPECT_EQ(Iceberg::deriveTableNamespaceForLocationCheck("", "/warehouse/100%real/table"), "");
 }
 
 TEST(IcebergMetadataCache, LocationDoesNotMatchDifferentHdfsAuthorityWithSamePath)

@@ -967,6 +967,13 @@ std::string deriveTableNamespaceForLocationCheck(std::string_view configuration_
     if (!configuration_namespace.empty())
         return std::string(configuration_namespace);
 
+    /// A raw URI without a scheme is a local path, not a URI: `Poco::URI` rejects the characters a
+    /// path may hold (a space, a `%` that is not an escape) outright. Such a backend has no
+    /// authority to validate against anyway.
+    constexpr std::string_view scheme_separator = "://";
+    if (configuration_raw_uri.find(scheme_separator) == std::string_view::npos)
+        return {};
+
     const Poco::URI uri{std::string(configuration_raw_uri)};
     return uri.getAuthority();
 }
