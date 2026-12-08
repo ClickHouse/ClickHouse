@@ -121,8 +121,10 @@ ${CLICKHOUSE_CURL} -s "http://127.0.0.1:${PORT}/truncate" > /dev/null
 ${CLICKHOUSE_CLIENT} -q "SELECT x FROM gcs_stream LIMIT 1 SETTINGS ${S};" 2>&1 | grep -o -m 1 GOOGLE_CLOUD_ERROR
 
 # Heal the API, then wait for the deferred blob removals of the drop (as 05345 does): CI sets
-# `disk_transaction_wait_for_blob_removal=false`, so the killer thread would outlive the fixture.
+# `disk_transaction_wait_for_blob_removal=false`, so the killer thread would outlive the fixture. The
+# database is dropped before the wait, not after it: the stress test may ignore the `DROP TABLE`, and
+# then the table and its blobs go with the database, so the wait must come last to cover them.
 ${CLICKHOUSE_CURL} -s "http://127.0.0.1:${PORT}/normal" > /dev/null
 ${CLICKHOUSE_CLIENT} -q "DROP TABLE gcs_stream SYNC;
-SYSTEM WAIT BLOBS CLEANUP 'gcs_${CLICKHOUSE_DATABASE}';
-DROP DATABASE ${MEMORY_DATABASE} SYNC;"
+DROP DATABASE ${MEMORY_DATABASE} SYNC;
+SYSTEM WAIT BLOBS CLEANUP 'gcs_${CLICKHOUSE_DATABASE}';"
