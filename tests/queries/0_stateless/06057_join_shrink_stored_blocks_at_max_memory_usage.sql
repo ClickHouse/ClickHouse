@@ -1,5 +1,5 @@
--- Joins shrink their stored right-side blocks once the query's memory grows past half of `max_memory_usage`,
--- also with `max_bytes_in_join = 0`.
+-- Joins shrink their stored right-side blocks once the query's memory has grown by more than half of `max_memory_usage`
+-- since the join started storing blocks, also with `max_bytes_in_join = 0`.
 
 SET query_plan_join_swap_table = 'false';
 SET query_plan_optimize_join_order_limit = 0;
