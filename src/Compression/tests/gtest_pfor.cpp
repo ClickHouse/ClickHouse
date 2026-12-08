@@ -432,7 +432,7 @@ bool decodeDeltasStrictlyIncreasing(const std::vector<uint32_t> & deltas, uint32
 /// exceptions, full and partial, and deltas so wide that the order of a block is compared value by value.
 TEST(PForStrictlyIncreasing, DecodesValidStreams)
 {
-    std::mt19937 rng(42);
+    std::mt19937 rng(42); // NOLINT(bugprone-random-generator-seed,cert-msc32-c,cert-msc51-cpp)
     for (const size_t n : {1, 7, 8, 50, 127, 128, 129, 300})
     {
         std::vector<std::vector<uint32_t>> cases;
