@@ -39,7 +39,6 @@ read_settings=(
     --enable_filesystem_cache 1
     --read_from_filesystem_cache_if_exists_otherwise_bypass_cache 0
     --filesystem_cache_allow_background_download 0
-    --filesystem_cache_max_download_size 137438953472
     --remote_filesystem_read_prefetch 0
     --allow_prefetched_read_pool_for_remote_filesystem 0
     --use_uncompressed_cache 0
