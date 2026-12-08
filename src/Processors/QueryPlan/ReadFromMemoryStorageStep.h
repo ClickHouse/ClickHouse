@@ -7,6 +7,7 @@
 #include <Processors/Transforms/LazyMaterializingTransform.h>
 #include <QueryPipeline/Pipe.h>
 #include <Storages/SelectQueryInfo.h>
+#include <Common/PaddedSpan.h>
 
 namespace DB
 {
@@ -26,7 +27,7 @@ struct MemoryLazyMaterializingRows : public ILazyMaterializingRows
     /// Filled by `filterRangesAndFillRows`: the sorted global row indexes of the rows to read.
     PaddedPODArray<UInt64> rows;
 
-    void filterRangesAndFillRows(const PaddedPODArray<UInt64> & sorted_indexes) override { rows.assign(sorted_indexes); }
+    void filterRangesAndFillRows(PaddedSpan<const UInt64> sorted_indexes) override { rows.assign(sorted_indexes.begin(), sorted_indexes.end()); }
 };
 
 using MemoryLazyMaterializingRowsPtr = std::shared_ptr<MemoryLazyMaterializingRows>;
@@ -70,8 +71,6 @@ public:
     /// The key of the query condition cache for the filter of the query pushed down to this step,
     /// or std::nullopt if the cache cannot be used for it. See `updateQueryConditionCache`.
     [[nodiscard]] std::optional<UInt64> getFilterConditionHashForQueryConditionCache() const;
-
-    [[nodiscard]] bool sourceFilterKeepsAllRows() const;
 
     /// Lazy materialization (see `optimizeLazyMaterialization2`).
     [[nodiscard]] bool canUseLazyMaterialization() const;

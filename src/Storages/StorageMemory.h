@@ -166,8 +166,6 @@ public:
     void setMaterializedCTE(MaterializedCTEPtr materialized_cte_) { materialized_cte = materialized_cte_; }
     MaterializedCTEPtr getMaterializedCTE() const { return materialized_cte.lock(); }
 
-    [[nodiscard]] bool isFilledDuringQueryExecution() const;
-
 private:
     static VirtualColumnsDescription createVirtuals();
 
