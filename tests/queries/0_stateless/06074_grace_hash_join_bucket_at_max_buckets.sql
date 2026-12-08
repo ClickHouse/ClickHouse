@@ -1,5 +1,5 @@
 -- A bucket that another split would take past `grace_hash_join_max_buckets` keeps its rows in memory over the spill
--- threshold, instead of failing the query.
+-- threshold.
 
 SET join_algorithm = 'grace_hash', hash_join_layout = 'serial', grace_hash_join_initial_buckets = 1, max_threads = 1;
 SET max_block_size = 8192, max_bytes_ratio_before_external_join = 0, max_bytes_before_external_join = 3000000;

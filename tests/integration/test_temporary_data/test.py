@@ -65,7 +65,8 @@ def test_tmp_data_no_leftovers(start_cluster):
     query_ids = {event: str(uuid.uuid4()) for event in unbounded}
     for event, query in unbounded.items():
         q(query, query_id=query_ids[event], settings=settings)
-    # Spills, then fails with "Too many grace hash join buckets", so it is not waited on
+    # Spills and never finishes, since a bucket at `grace_hash_join_max_buckets` stays in memory,
+    # so it is not waited on
     q(
         "SELECT * FROM system.numbers as t1 JOIN system.numbers as t2 USING (number)",
         settings=settings,

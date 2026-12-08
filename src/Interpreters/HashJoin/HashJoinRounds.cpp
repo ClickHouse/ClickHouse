@@ -764,7 +764,8 @@ void HashJoin::addWaitingBlock(
     HashJoinWaitingBlock & waiting = prepared.waiting;
 
     const size_t stored_bytes = stored.allocatedBytes();
-    const size_t block_bytes = JoinSpillBudget::add(stored_bytes, waiting.bytes);
+    const size_t prepared_bytes = waiting.bytes;
+    const size_t block_bytes = JoinSpillBudget::add(stored_bytes, prepared_bytes);
     const bool checks_budget = checked && !state.unlimited;
     if (checks_budget)
     {
@@ -837,9 +838,10 @@ void HashJoin::addWaitingBlock(
     if (state.string_keys)
         state.waiting_key_bytes.fetch_add(keyColumnBytes(prepared.key_columns), std::memory_order_relaxed);
 
-    /// The key columns that the waiting blocks keep for their inserts are freed only by a round. Nothing refuses an unchecked
-    /// block, so a round runs before a next block of this size would not fit next to them.
-    if (!checks_budget && block_bytes > stored_bytes
+    /// A waiting block keeps metadata, such as the key columns that the join does not store, until a round inserts it, and the
+    /// round may copy as much again into its arenas. Nothing refuses an unchecked block, so a round runs once that and one more
+    /// block like this one would not fit in the memory the query has left.
+    if (!checks_budget && prepared_bytes
         && JoinSpillBudget::add(data->waiting_size.load(std::memory_order_relaxed), block_bytes) > getQueryHardRoom())
         state.round_wanted.store(true, std::memory_order_relaxed);
 
