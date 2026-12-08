@@ -7168,7 +7168,7 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
                 "Text index feature is not enabled (turn on setting 'enable_full_text_index')");
 
-    if (AlterCommands::hasBloomSlicedIndex(new_metadata) && !settings[Setting::allow_experimental_bloom_sliced_index])
+    if (AlterCommands::addsBloomSlicedIndex(old_metadata, new_metadata) && !settings[Setting::allow_experimental_bloom_sliced_index])
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
                 "Bloom-sliced index feature is experimental (turn on setting 'allow_experimental_bloom_sliced_index')");
 
