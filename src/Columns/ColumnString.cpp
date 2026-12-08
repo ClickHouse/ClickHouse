@@ -241,7 +241,77 @@ void ColumnString::doInsertRangeFrom(const IColumn & src, size_t start, size_t l
 }
 
 
-ColumnPtr ColumnString::filter(const Filter & filt, ssize_t result_size_hint) const
+namespace
+{
+
+template <bool src_true_is_const, bool src_false_is_const>
+void insertStringsFromEither(
+    ColumnString::Chars & res_chars,
+    ColumnString::Offsets & res_offsets,
+    const ColumnString & src_true,
+    const ColumnString & src_false,
+    IColumn::FilterView condition)
+{
+    const size_t rows = condition.size();
+    const UInt8 * condition_data = condition.data();
+    const ColumnString::Offsets & true_offsets = src_true.getOffsets();
+    const ColumnString::Offsets & false_offsets = src_false.getOffsets();
+
+    /// The first pass computes the offsets, so that `res_chars` is resized once.
+    const size_t old_rows = res_offsets.size();
+    res_offsets.resize(old_rows + rows);
+    ColumnString::Offset * out_offsets = res_offsets.data() + old_rows;
+    ColumnString::Offset offset = res_chars.size();
+    for (size_t i = 0; i < rows; ++i)
+    {
+        const size_t true_row = src_true_is_const ? 0 : i;
+        const size_t false_row = src_false_is_const ? 0 : i;
+        const size_t size_true = true_offsets[true_row] - true_offsets[ssize_t(true_row) - 1];
+        const size_t size_false = false_offsets[false_row] - false_offsets[ssize_t(false_row) - 1];
+        offset += condition_data[i] ? size_true : size_false;
+        out_offsets[i] = offset;
+    }
+
+    const size_t old_chars_size = res_chars.size();
+    res_chars.resize(offset);
+
+    const UInt8 * true_chars = src_true.getChars().data();
+    const UInt8 * false_chars = src_false.getChars().data();
+    UInt8 * out_chars = res_chars.data();
+    ColumnString::Offset start = old_chars_size;
+    /// The writes overflow into the next strings, which are written later, and into the padding of `chars`.
+    for (size_t i = 0; i < rows; ++i)
+    {
+        const size_t true_row = src_true_is_const ? 0 : i;
+        const size_t false_row = src_false_is_const ? 0 : i;
+        /// Both are computed so that the select is a `cmov`: a branch on a random condition is mispredicted.
+        const UInt8 * value_if_true = true_chars + true_offsets[ssize_t(true_row) - 1];
+        const UInt8 * value_if_false = false_chars + false_offsets[ssize_t(false_row) - 1];
+        const UInt8 * value = condition_data[i] ? value_if_true : value_if_false;
+        memcpySmallAllowReadWriteOverflow15(out_chars + start, value, out_offsets[i] - start);
+        start = out_offsets[i];
+    }
+}
+
+}
+
+void ColumnString::insertFromEither(
+    const IColumn & src_true_, bool src_true_is_const, const IColumn & src_false_, bool src_false_is_const, IColumn::FilterView condition)
+{
+    const ColumnString & src_true = assert_cast<const ColumnString &>(src_true_);
+    const ColumnString & src_false = assert_cast<const ColumnString &>(src_false_);
+
+    if (src_true_is_const && src_false_is_const)
+        insertStringsFromEither<true, true>(chars, offsets, src_true, src_false, condition);
+    else if (src_true_is_const)
+        insertStringsFromEither<true, false>(chars, offsets, src_true, src_false, condition);
+    else if (src_false_is_const)
+        insertStringsFromEither<false, true>(chars, offsets, src_true, src_false, condition);
+    else
+        insertStringsFromEither<false, false>(chars, offsets, src_true, src_false, condition);
+}
+
+ColumnPtr ColumnString::filter(FilterView filt, ssize_t result_size_hint) const
 {
     if (offsets.empty())
         return ColumnString::create();
@@ -256,7 +326,7 @@ ColumnPtr ColumnString::filter(const Filter & filt, ssize_t result_size_hint) co
     return res;
 }
 
-void ColumnString::filter(const Filter & filt)
+void ColumnString::filter(FilterView filt)
 {
     if (offsets.empty())
         return;
@@ -264,7 +334,7 @@ void ColumnString::filter(const Filter & filt)
     filterArraysImplInPlace<UInt8>(chars, offsets, filt);
 }
 
-void ColumnString::expand(const IColumn::Filter & mask, bool inverted)
+void ColumnString::expand(IColumn::FilterView mask, bool inverted)
 {
     auto & offsets_data = getOffsets();
     if (mask.size() < offsets_data.size())
@@ -294,7 +364,7 @@ void ColumnString::expand(const IColumn::Filter & mask, bool inverted)
 }
 
 
-ColumnPtr ColumnString::permute(const Permutation & perm, size_t limit) const
+ColumnPtr ColumnString::permute(PermutationView perm, size_t limit) const
 {
     return permuteImpl(*this, perm, limit);
 }
@@ -496,7 +566,7 @@ ColumnPtr ColumnString::index(const IColumn & indexes, size_t limit) const
 }
 
 template <typename Type>
-ColumnPtr ColumnString::indexImpl(const PaddedPODArray<Type> & indexes, size_t limit) const
+ColumnPtr ColumnString::indexImpl(PaddedSpan<const Type> indexes, size_t limit) const
 {
     chassert(limit <= indexes.size());
     if (limit == 0)
@@ -654,7 +724,7 @@ void ColumnString::updatePermutationWithCollation(const Collator & collator, Per
             DefaultPartialSort());
 }
 
-size_t ColumnString::estimateCardinalityInPermutedRange(const Permutation & permutation, const EqualRange & equal_range) const
+size_t ColumnString::estimateCardinalityInPermutedRange(PermutationView permutation, const EqualRange & equal_range) const
 {
     const size_t range_size = equal_range.size();
     if (range_size <= 1)
@@ -672,7 +742,7 @@ size_t ColumnString::estimateCardinalityInPermutedRange(const Permutation & perm
     return elements.size();
 }
 
-ColumnPtr ColumnString::replicate(const Offsets & replicate_offsets) const
+ColumnPtr ColumnString::replicate(OffsetsView replicate_offsets) const
 {
     size_t col_size = size();
     if (col_size != replicate_offsets.size())
@@ -1019,7 +1089,7 @@ bool ColumnString::hasOnlyTypeDefaults() const
 }
 
 ColumnPtr ColumnString::createWithOffsets(
-    const Offsets & positions, const ColumnConst & column_with_default_value, size_t total_rows, size_t shift) const
+    OffsetsView positions, const ColumnConst & column_with_default_value, size_t total_rows, size_t shift) const
 {
     const size_t num_values = positions.size();
     if (num_values + shift != size())
