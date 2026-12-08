@@ -121,7 +121,6 @@ private:
 };
 
 /// Select parts whose rows have all expired for some `GROUP BY` ttl, so that a part is rewritten once per rule.
-/// Used with `ttl_group_by_only_fully_expired_parts` instead of `TTLGroupByRowsMergeSelector`.
 class TTLGroupByPartsMergeSelector : public ITTLMergeSelector
 {
 public:
