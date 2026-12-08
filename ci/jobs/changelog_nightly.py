@@ -31,7 +31,9 @@ branch/PR for the new version. The draft PR is finalized manually by the
 release manager (release date, presentation/video links, last-minute edits).
 
 A run lasts several times the one-hour lifetime of a GitHub App token, so
-every step that talks to GitHub mints a fresh one (`refresh_gh_token`).
+every step that talks to GitHub mints a fresh one (`refresh_gh_token`). It is
+a token of the default lambda. `ci/tools/changelog.py` alone gets a token of
+the trusted lambda, see `_run_changelog_script`.
 
 Fail-closed: a failed generation never commits; a failed edit resets the
 working tree to the generate commit (which is still pushed, so the raw
@@ -53,6 +55,10 @@ from ci.praktika.gh_auth import GHAuth
 from ci.praktika.info import Info
 from ci.praktika.result import Result
 from ci.praktika.utils import Shell
+
+# After `ci.praktika`, which puts `ci` on the import path: `ci.defs` imports
+# `praktika` by that name.
+from ci.defs.defs import GH_AUTH_TRUSTED_LAMBDA_NAME  # isort: skip
 
 CHANGELOG_FILE = "CHANGELOG.md"
 BRANCH_PREFIX = "auto/changelog-"
@@ -104,6 +110,11 @@ def refresh_gh_token():
     the `git push` - starts with a fresh token instead of inheriting one that
     may be about to expire. `GHAuth.auth` mints at most once per process, so
     the refresh has to be forced.
+
+    Called without the workflow, `GHAuth.auth` mints from the default lambda
+    (`Settings.GH_AUTH_LAMBDA_NAME`) and not from the trusted one that the
+    workflow is configured with: the token that `gh` holds for the rest of the
+    job, the editing agent included, has the narrower set of permissions.
     """
     GHAuth.auth(force=True, no_strict=True)
 
@@ -1552,22 +1563,30 @@ def _run_changelog_script(arguments):
     """Run `ci/tools/changelog.py` in the style-test container, with a fresh
     token: it queries the GitHub API for minutes with the one it is handed.
 
+    The script needs a token that can read the private membership of the
+    organization, to tell whose approval of a pull request of an AI agent
+    counts. The token of `refresh_gh_token` cannot: the default lambda mints it
+    with a fixed set of permissions that has no `members`, and such a token is
+    shown only the public members. So the script gets a token of the trusted
+    lambda, the one that the workflow of this job is configured with
+    (`ci/workflows/nightly.py`) and that the job starts with. It is minted for
+    this command alone and is never stored in the configuration of `gh`, so
+    the editing agent, which runs `gh`, keeps the token of the default lambda.
+
     The token is passed through the environment (the command line, which gets
-    logged, only carries the unexpanded expressions): the host shell exports it
-    to the docker CLI and the in-container shell expands it for
-    `--gh-user-or-token`. It is the token of the trusted lambda, which can read
-    the private membership of the organization: the script needs that to tell
-    whose approval of a pull request of an AI agent counts."""
-    refresh_gh_token()
+    logged, only carries the unexpanded expression): the docker CLI takes it
+    from the environment of the command and the in-container shell expands it
+    for `--gh-user-or-token`."""
+    token = GHAuth.get_token_from_lambda(GH_AUTH_TRUSTED_LAMBDA_NAME)
     Shell.check(f"docker pull {STYLE_TEST_IMAGE}", verbose=True, strict=True)
     cmd = f'./ci/tools/changelog.py -v --gh-user-or-token "$GH_TOKEN" {arguments}'
     return Shell.check(
-        f'GH_TOKEN="$(gh auth token)" '
         f'docker run --rm -u "$(id -u):$(id -g)" -e PYTHONUNBUFFERED=1 -e CI=1 '
         f"-e GH_TOKEN --network=host --volume=$(pwd):/wd --workdir=/wd "
         f"{STYLE_TEST_IMAGE} sh -c {shlex.quote(cmd)}",
         verbose=True,
         timeout=GENERATE_TIMEOUT_SEC,
+        env={**os.environ, "GH_TOKEN": token},
     )
 
 
