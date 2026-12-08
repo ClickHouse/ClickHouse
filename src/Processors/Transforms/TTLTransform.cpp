@@ -155,6 +155,12 @@ VectorWithMemoryTracking<VectorWithMemoryTracking<TTLTransform::DependentMateria
     NameSet unrecomputable_columns = columns_to_leave_alone;
     unrecomputable_columns.merge(metadata_snapshot->getStorageColumnsRequiredForKeys());
 
+    /// The arrays of a `Nested` column share their sizes, which recomputing one of them could change.
+    if ((*storage.getSettings())[MergeTreeSetting::share_nested_offsets])
+        for (const auto & column : storage_columns)
+            if (isArray(column.type) && !Nested::splitName(column.name).second.empty())
+                unrecomputable_columns.insert(column.name);
+
     VectorWithMemoryTracking<VectorWithMemoryTracking<DependentMaterializedColumn>> levels(number_of_levels);
     for (const auto & column : storage_columns)
     {
