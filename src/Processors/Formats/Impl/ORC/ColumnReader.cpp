@@ -1,11 +1,14 @@
 #include <Processors/Formats/Impl/ORC/ColumnReader.h>
+#include <Processors/Formats/Impl/ORC/Timezone.h>
 
+#include <base/arithmeticOverflow.h>
 #include <Common/DateLUTImpl.h>
 #include <Common/Exception.h>
 #include <Common/typeid_cast.h>
 #include <Common/checkStackSize.h>
 #include <Common/DateLUT.h>
 
+#include <algorithm>
 #include <bit>
 
 
@@ -65,14 +68,13 @@ public:
         return num_values;
     }
 
-    void next(ColumnVectorBatch & batch, size_t num_values, const char * incoming_mask) override
+    void appendValues(ColumnVectorBatch & batch, size_t offset, size_t num_values, const char * not_null, bool /*encoded*/) override
     {
-        ColumnReader::next(batch, num_values, incoming_mask);
-        auto & data = typeid_cast<BatchType &>(batch).prepareColumn(num_values);
-        rle.next(reinterpret_cast<char *>(data.data()), num_values, batch.hasNulls ? batch.notNull.data() : nullptr);
+        auto & data = typeid_cast<BatchType &>(batch).growColumn(offset, num_values);
+        rle.next(reinterpret_cast<char *>(data.data() + offset), num_values, not_null);
     }
 
-    void seekToRowGroup(std::unordered_map<UInt64, PositionProvider> & positions) override
+    void seekToRowGroup(RowGroupPositions & positions) override
     {
         ColumnReader::seekToRowGroup(positions);
         rle.seek(positions.at(column_id));
@@ -105,14 +107,13 @@ public:
         return num_values;
     }
 
-    void next(ColumnVectorBatch & batch, size_t num_values, const char * incoming_mask) override
+    void appendValues(ColumnVectorBatch & batch, size_t offset, size_t num_values, const char * not_null, bool /*encoded*/) override
     {
-        ColumnReader::next(batch, num_values, incoming_mask);
-        auto & data = typeid_cast<BatchType &>(batch).prepareColumn(num_values);
-        rle->next(data.data(), num_values, batch.hasNulls ? batch.notNull.data() : nullptr);
+        auto & data = typeid_cast<BatchType &>(batch).growColumn(offset, num_values);
+        rle->next(data.data() + offset, num_values, not_null);
     }
 
-    void seekToRowGroup(std::unordered_map<UInt64, PositionProvider> & positions) override
+    void seekToRowGroup(RowGroupPositions & positions) override
     {
         ColumnReader::seekToRowGroup(positions);
         rle->seek(positions.at(column_id));
@@ -140,27 +141,31 @@ public:
         return num_values;
     }
 
-    void next(ColumnVectorBatch & batch, size_t num_values, const char * incoming_mask) override
+    void appendValues(ColumnVectorBatch & batch, size_t offset, size_t num_values, const char * not_null, bool /*encoded*/) override
     {
-        ColumnReader::next(batch, num_values, incoming_mask);
-        const char * not_null = batch.hasNulls ? batch.notNull.data() : nullptr;
-        auto & data = typeid_cast<NumericVectorBatch<ItemType> &>(batch).prepareColumn(num_values);
-        ItemType * out = data.data();
+        auto & data = typeid_cast<NumericVectorBatch<ItemType> &>(batch).growColumn(offset, num_values);
+        ItemType * out = data.data() + offset;
+
+        /// The stream has only the non-null values: read them at once to the beginning of the column.
+        size_t num_present = num_values;
+        if (not_null)
+            num_present = std::count_if(not_null, not_null + num_values, [](char c) { return c != 0; });
+
+        stream->readBytes(reinterpret_cast<char *>(out), num_present * sizeof(ItemType));
+        if constexpr (std::endian::native == std::endian::big)
+            for (size_t i = 0; i < num_present; ++i)
+                out[i] = std::bit_cast<ItemType>(std::byteswap(std::bit_cast<Bits>(out[i])));
 
         if (!not_null)
-        {
-            stream->readBytes(reinterpret_cast<char *>(out), num_values * sizeof(ItemType));
-            if constexpr (std::endian::native == std::endian::big)
-                for (size_t i = 0; i < num_values; ++i)
-                    out[i] = std::bit_cast<ItemType>(std::byteswap(std::bit_cast<Bits>(out[i])));
             return;
-        }
 
-        for (size_t i = 0; i < num_values; ++i)
-            out[i] = not_null[i] ? read() : 0;
+        /// Move the values to their rows from the back: the k-th value goes to a row i >= k, so it is not overwritten before it is moved.
+        size_t next_value = num_present;
+        for (size_t i = num_values; i > 0; --i)
+            out[i - 1] = not_null[i - 1] ? out[--next_value] : 0;
     }
 
-    void seekToRowGroup(std::unordered_map<UInt64, PositionProvider> & positions) override
+    void seekToRowGroup(RowGroupPositions & positions) override
     {
         ColumnReader::seekToRowGroup(positions);
         stream->seek(positions.at(column_id));
@@ -169,26 +174,17 @@ public:
 private:
     using Bits = std::conditional_t<sizeof(ItemType) == 8, UInt64, UInt32>;
 
-    ItemType read()
-    {
-        Bits bits = 0;
-        for (size_t b = 0; b < sizeof(ItemType); ++b)
-            bits |= static_cast<Bits>(stream->readByte()) << (b * 8);
-        return std::bit_cast<ItemType>(bits);
-    }
-
     std::unique_ptr<InputByteStream> stream;
 };
 
-/// Converts the lengths in `offsets` into the end offsets (as in `ColumnString` and `ColumnArray`)
-/// and returns the total length. The lengths of the null values are zeros.
-UInt64 lengthsToEndOffsets(UInt64 * offsets, size_t num_values, UInt64 column_id)
+/// Converts the lengths in `offsets` into the end offsets (as in `ColumnString` and `ColumnArray`), starting
+/// from `total`, and returns the total length. The lengths of the null values are zeros.
+UInt64 lengthsToEndOffsets(UInt64 * offsets, size_t num_values, UInt64 column_id, UInt64 total = 0)
 {
-    UInt64 total = 0;
     for (size_t i = 0; i < num_values; ++i)
     {
         /// The lengths are non-negative, a negative one is huge as unsigned.
-        if (offsets[i] > static_cast<UInt64>(std::numeric_limits<Int64>::max()) || __builtin_add_overflow(total, offsets[i], &total)
+        if (offsets[i] > static_cast<UInt64>(std::numeric_limits<Int64>::max()) || common::addOverflow(total, offsets[i], total)
             || total > static_cast<UInt64>(std::numeric_limits<Int64>::max()))
             throw Exception(ErrorCodes::INCORRECT_DATA, "Invalid length {} in ORC column {}", static_cast<Int64>(offsets[i]), column_id);
         offsets[i] = total;
@@ -196,19 +192,33 @@ UInt64 lengthsToEndOffsets(UInt64 * offsets, size_t num_values, UInt64 column_id
     return total;
 }
 
-/// Reads the strings with their lengths in a separate stream into a `ColumnString`.
-ColumnString::MutablePtr readStrings(
-    IntRleDecoder & length_rle, InputByteStream & blob_stream, size_t num_values, const char * not_null, UInt64 column_id)
+/// Appends the strings with their lengths in a separate stream to a `ColumnString`.
+void readStrings(
+    ColumnString & column, IntRleDecoder & length_rle, InputByteStream & blob_stream, size_t num_values, const char * not_null, UInt64 column_id)
 {
-    auto column = ColumnString::create();
-    auto & offsets = column->getOffsets();
-    offsets.resize(num_values);
-    length_rle.next(offsets.data(), num_values, not_null);
-    UInt64 total = lengthsToEndOffsets(offsets.data(), num_values, column_id);
-    auto & chars = column->getChars();
-    chars.resize(total);
-    blob_stream.readBytes(reinterpret_cast<char *>(chars.data()), total);
-    return column;
+    /// The buffers grow as the data is decoded: a malformed count or length must not allocate memory
+    /// before the streams prove to contain the data.
+    static constexpr size_t MIN_STEP = 64 * 1024;
+    auto & offsets = column.getOffsets();
+    const size_t old_size = offsets.size();
+    const size_t end_size = old_size + num_values;
+    UInt64 total = column.getChars().size();
+    while (offsets.size() < end_size)
+    {
+        size_t done = offsets.size();
+        size_t step = std::min(end_size - done, std::max(MIN_STEP, done));
+        offsets.resize(done + step);
+        length_rle.next(offsets.data() + done, step, not_null ? not_null + (done - old_size) : nullptr);
+        total = lengthsToEndOffsets(offsets.data() + done, step, column_id, total);
+    }
+    auto & chars = column.getChars();
+    while (chars.size() < total)
+    {
+        size_t done = chars.size();
+        size_t step = std::min<UInt64>(total - done, std::max(MIN_STEP, done));
+        chars.resize(done + step);
+        blob_stream.readBytes(reinterpret_cast<char *>(chars.data() + done), step);
+    }
 }
 
 std::shared_ptr<StringDictionary> loadStringDictionary(UInt64 column_id, StripeStreams & stripe)
@@ -233,7 +243,9 @@ std::shared_ptr<StringDictionary> loadStringDictionary(UInt64 column_id, StripeS
         /// All entries can be empty strings, then the stream is not needed.
         blob_stream = std::make_unique<InputByteStream>(std::string_view{}, CompressionKind::NONE, 0, "empty dictionary");
     }
-    dictionary->column = readStrings(*length_rle, *blob_stream, dictionary_size, nullptr, column_id);
+    auto column = ColumnString::create();
+    readStrings(*column, *length_rle, *blob_stream, dictionary_size, nullptr, column_id);
+    dictionary->column = std::move(column);
     return dictionary;
 }
 
@@ -256,39 +268,37 @@ public:
         return num_values;
     }
 
-    void next(ColumnVectorBatch & batch, size_t num_values, const char * incoming_mask) override
+    void appendValues(ColumnVectorBatch & batch, size_t offset, size_t num_values, const char * not_null, bool encoded) override
     {
-        ColumnReader::next(batch, num_values, incoming_mask);
-        const char * not_null = batch.hasNulls ? batch.notNull.data() : nullptr;
+        if (encoded)
+        {
+            auto & encoded_batch = dynamic_cast<EncodedStringVectorBatch &>(batch);
+            encoded_batch.isEncoded = true;
+            encoded_batch.dictionary = dictionary;
+            encoded_batch.column = nullptr;
+            encoded_batch.index.resize(offset + num_values);
+            rle->next(encoded_batch.index.data() + offset, num_values, not_null);
+            return;
+        }
+
         auto & string_batch = dynamic_cast<StringVectorBatch &>(batch);
         index.resize(num_values);
         rle->next(index.data(), num_values, not_null);
         string_batch.isEncoded = false;
-        string_batch.column = decodeDictionary(assert_cast<const ColumnString &>(*dictionary->column), index.data(), not_null, num_values);
+        if (offset == 0)
+            string_batch.column = ColumnString::create();
+        appendFromDictionary(
+            assert_cast<ColumnString &>(string_batch.column->assumeMutableRef()),
+            assert_cast<const ColumnString &>(*dictionary->column), index.data(), not_null, num_values);
     }
 
-    void nextEncoded(ColumnVectorBatch & batch, size_t num_values, const char * incoming_mask) override
-    {
-        readIndex(dynamic_cast<EncodedStringVectorBatch &>(batch), num_values, incoming_mask);
-    }
-
-    void seekToRowGroup(std::unordered_map<UInt64, PositionProvider> & positions) override
+    void seekToRowGroup(RowGroupPositions & positions) override
     {
         ColumnReader::seekToRowGroup(positions);
         rle->seek(positions.at(column_id));
     }
 
 private:
-    void readIndex(EncodedStringVectorBatch & batch, size_t num_values, const char * incoming_mask)
-    {
-        ColumnReader::next(batch, num_values, incoming_mask);
-        batch.isEncoded = true;
-        batch.dictionary = dictionary;
-        batch.column = nullptr;
-        batch.index.resize(num_values);
-        rle->next(batch.index.data(), num_values, batch.hasNulls ? batch.notNull.data() : nullptr);
-    }
-
     std::shared_ptr<StringDictionary> dictionary;
     std::unique_ptr<IntRleDecoder> rle;
     PaddedPODArray<Int64> index;
@@ -324,15 +334,16 @@ public:
         return num_values;
     }
 
-    void next(ColumnVectorBatch & batch, size_t num_values, const char * incoming_mask) override
+    void appendValues(ColumnVectorBatch & batch, size_t offset, size_t num_values, const char * not_null, bool /*encoded*/) override
     {
-        ColumnReader::next(batch, num_values, incoming_mask);
         auto & string_batch = dynamic_cast<StringVectorBatch &>(batch);
         string_batch.isEncoded = false;
-        string_batch.column = readStrings(*length_rle, *blob_stream, num_values, batch.hasNulls ? batch.notNull.data() : nullptr, column_id);
+        if (offset == 0)
+            string_batch.column = ColumnString::create();
+        readStrings(assert_cast<ColumnString &>(string_batch.column->assumeMutableRef()), *length_rle, *blob_stream, num_values, not_null, column_id);
     }
 
-    void seekToRowGroup(std::unordered_map<UInt64, PositionProvider> & positions) override
+    void seekToRowGroup(RowGroupPositions & positions) override
     {
         ColumnReader::seekToRowGroup(positions);
         auto & provider = positions.at(column_id);
@@ -352,7 +363,10 @@ public:
         : ColumnReader(type, stripe)
         , writer_timezone(is_instant ? DateLUT::instance("UTC") : stripe.getWriterTimezone())
         , reader_timezone(is_instant ? DateLUT::instance("UTC") : stripe.getReaderTimezone())
-        , same_timezone(&writer_timezone == &reader_timezone || writer_timezone.getTimeZone() == reader_timezone.getTimeZone())
+        , writer_offset_of(writer_timezone)
+        , reader_offset_of(reader_timezone)
+        , same_timezone(&writer_timezone == &reader_timezone || writer_timezone.getTimeZone() == reader_timezone.getTimeZone()
+              || (writer_offset_of.fixedOffset() && writer_offset_of.fixedOffset() == reader_offset_of.fixedOffset()))
     {
         /// The base of the seconds is 2015-01-01 00:00:00 in the time zone of the writer.
         static constexpr Int64 UTC_2015_01_01 = 1420070400;
@@ -371,15 +385,13 @@ public:
         return num_values;
     }
 
-    void next(ColumnVectorBatch & batch, size_t num_values, const char * incoming_mask) override
+    void appendValues(ColumnVectorBatch & batch, size_t offset, size_t num_values, const char * not_null, bool /*encoded*/) override
     {
-        ColumnReader::next(batch, num_values, incoming_mask);
-        const char * not_null = batch.hasNulls ? batch.notNull.data() : nullptr;
         auto & timestamp_batch = typeid_cast<TimestampVectorBatch &>(batch);
-        timestamp_batch.data.resize(num_values);
-        timestamp_batch.nanoseconds.resize(num_values);
-        Int64 * seconds = timestamp_batch.data.data();
-        Int64 * nanos = timestamp_batch.nanoseconds.data();
+        timestamp_batch.data.resize(offset + num_values);
+        timestamp_batch.nanoseconds.resize(offset + num_values);
+        Int64 * seconds = timestamp_batch.data.data() + offset;
+        Int64 * nanos = timestamp_batch.nanoseconds.data() + offset;
         seconds_rle->next(seconds, num_values, not_null);
         nanos_rle->next(nanos, num_values, not_null);
 
@@ -388,37 +400,44 @@ public:
             if (not_null && !not_null[i])
                 continue;
 
+            const Int64 encoded_nanos = nanos[i];
             /// The lowest 3 bits are the number of the trailing zeros (minus one) that are removed.
             UInt64 zeros = nanos[i] & 0x7;
             /// An arithmetic shift, as in the reference implementation: some writers (the Arrow
             /// adapter) store negative nanoseconds for the timestamps before the epoch.
             nanos[i] >>= 3;
-            if (zeros != 0)
-                for (UInt64 j = 0; j <= zeros; ++j)
-                    nanos[i] *= 10;
+            if (zeros != 0 && common::mulOverflow(nanos[i], POWERS_OF_TEN_FOR_NANOS[zeros + 1], nanos[i]))
+                throwInvalidTimestamp(seconds[i], encoded_nanos);
+            if (nanos[i] < -999'999'999 || nanos[i] > 999'999'999)
+                throwInvalidTimestamp(seconds[i], encoded_nanos);
 
-            Int64 writer_time = static_cast<Int64>(static_cast<UInt64>(seconds[i]) + static_cast<UInt64>(epoch_offset));
-            if (writer_time < 0 && nanos[i] > 999999)
-                writer_time -= 1;
+            Int64 writer_time = 0;
+            if (common::addOverflow(seconds[i], epoch_offset, writer_time))
+                throwInvalidTimestamp(seconds[i], encoded_nanos);
+            if (writer_time < 0 && nanos[i] > 999999 && common::subOverflow(writer_time, Int64{1}, writer_time))
+                throwInvalidTimestamp(seconds[i], encoded_nanos);
 
             if (!same_timezone)
             {
                 /// Keep the same wall clock time when the writer and the reader time zones differ.
-                Int64 writer_offset = writer_timezone.timezoneOffset(writer_time);
-                Int64 reader_offset = reader_timezone.timezoneOffset(writer_time);
+                Int64 writer_offset = writer_offset_of(writer_time);
+                Int64 reader_offset = reader_offset_of(writer_time);
                 if (writer_offset != reader_offset)
                 {
                     /// If the adjustment crosses a DST boundary, the offset has to be reevaluated.
-                    Int64 adjusted_time = writer_time + writer_offset - reader_offset;
-                    Int64 adjusted_reader_offset = reader_timezone.timezoneOffset(adjusted_time);
-                    writer_time = writer_time + writer_offset - adjusted_reader_offset;
+                    Int64 adjusted_time = 0;
+                    if (common::addOverflow(writer_time, writer_offset - reader_offset, adjusted_time))
+                        throwInvalidTimestamp(seconds[i], encoded_nanos);
+                    Int64 adjusted_reader_offset = reader_offset_of(adjusted_time);
+                    if (common::addOverflow(writer_time, writer_offset - adjusted_reader_offset, writer_time))
+                        throwInvalidTimestamp(seconds[i], encoded_nanos);
                 }
             }
             seconds[i] = writer_time;
         }
     }
 
-    void seekToRowGroup(std::unordered_map<UInt64, PositionProvider> & positions) override
+    void seekToRowGroup(RowGroupPositions & positions) override
     {
         ColumnReader::seekToRowGroup(positions);
         auto & provider = positions.at(column_id);
@@ -427,8 +446,17 @@ public:
     }
 
 private:
+    static constexpr Int64 POWERS_OF_TEN_FOR_NANOS[9] = {1, 10, 100, 1000, 10000, 100000, 1000000, 10000000, 100000000};
+
+    [[noreturn]] void throwInvalidTimestamp(Int64 seconds, Int64 encoded_nanos) const
+    {
+        throw Exception(ErrorCodes::INCORRECT_DATA, "Invalid timestamp in ORC column {}: seconds={}, encoded nanoseconds={}", column_id, seconds, encoded_nanos);
+    }
+
     const DateLUTImpl & writer_timezone;
     const DateLUTImpl & reader_timezone;
+    const TimezoneOffset writer_offset_of;
+    const TimezoneOffset reader_offset_of;
     const bool same_timezone;
     Int64 epoch_offset = 0;
     std::unique_ptr<IntRleDecoder> seconds_rle;
@@ -489,7 +517,7 @@ public:
         return num_values;
     }
 
-    void seekToRowGroup(std::unordered_map<UInt64, PositionProvider> & positions) override
+    void seekToRowGroup(RowGroupPositions & positions) override
     {
         ColumnReader::seekToRowGroup(positions);
         auto & provider = positions.at(column_id);
@@ -517,7 +545,7 @@ protected:
 
     /// The scale of each value is read from the file. The valid scales are from 0 to 38, the bound
     /// also keeps the differences of the scales and the rescaling work small.
-    Int32 getValueScale(Int64 value_scale) const
+    [[nodiscard]] Int32 getValueScale(Int64 value_scale) const
     {
         if (value_scale < -Int64(MAX_PRECISION_128) || value_scale > Int64(MAX_PRECISION_128))
             throw Exception(ErrorCodes::INCORRECT_DATA, "Decimal scale {} is out of range in ORC column {}", value_scale, column_id);
@@ -552,17 +580,15 @@ class Decimal64ColumnReader final : public DecimalColumnReader
 public:
     using DecimalColumnReader::DecimalColumnReader;
 
-    void next(ColumnVectorBatch & batch, size_t num_values, const char * incoming_mask) override
+    void appendValues(ColumnVectorBatch & batch, size_t offset, size_t num_values, const char * not_null, bool /*encoded*/) override
     {
-        ColumnReader::next(batch, num_values, incoming_mask);
-        const char * not_null = batch.hasNulls ? batch.notNull.data() : nullptr;
         auto & decimal_batch = typeid_cast<Decimal64VectorBatch &>(batch);
         scales.resize(num_values);
         scale_decoder->next(scales.data(), num_values, not_null);
         decimal_batch.precision = precision;
         decimal_batch.scale = scale;
-        decimal_batch.values.resize(num_values);
-        Int64 * values = decimal_batch.values.data();
+        decimal_batch.values.resize(offset + num_values);
+        Int64 * values = decimal_batch.values.data() + offset;
         for (size_t i = 0; i < num_values; ++i)
         {
             if (not_null && !not_null[i])
@@ -575,9 +601,9 @@ private:
     Int64 readInt64(Int32 current_scale)
     {
         UInt64 encoded = readVarint(*value_stream);
-        Int64 value = static_cast<Int64>((encoded >> 1) ^ (~(encoded & 1) + 1));
+        Int64 value = static_cast<Int64>(encoded >> 1) ^ -static_cast<Int64>(encoded & 1);
         if (scale > current_scale && static_cast<UInt64>(scale - current_scale) <= MAX_PRECISION_64)
-            value = static_cast<Int64>(static_cast<UInt64>(value) * static_cast<UInt64>(POWERS_OF_TEN[scale - current_scale]));
+            value = static_cast<Int64>(common::mulIgnoreOverflow(static_cast<UInt64>(value), static_cast<UInt64>(POWERS_OF_TEN[scale - current_scale])));
         else if (scale < current_scale && static_cast<UInt64>(current_scale - scale) <= MAX_PRECISION_64)
             value /= POWERS_OF_TEN[current_scale - scale];
         else if (scale != current_scale)
@@ -591,17 +617,15 @@ class Decimal128ColumnReader final : public DecimalColumnReader
 public:
     using DecimalColumnReader::DecimalColumnReader;
 
-    void next(ColumnVectorBatch & batch, size_t num_values, const char * incoming_mask) override
+    void appendValues(ColumnVectorBatch & batch, size_t offset, size_t num_values, const char * not_null, bool /*encoded*/) override
     {
-        ColumnReader::next(batch, num_values, incoming_mask);
-        const char * not_null = batch.hasNulls ? batch.notNull.data() : nullptr;
         auto & decimal_batch = typeid_cast<Decimal128VectorBatch &>(batch);
         scales.resize(num_values);
         scale_decoder->next(scales.data(), num_values, not_null);
         decimal_batch.precision = precision;
         decimal_batch.scale = scale;
-        decimal_batch.values.resize(num_values);
-        Int128 * values = decimal_batch.values.data();
+        decimal_batch.values.resize(offset + num_values);
+        Int128 * values = decimal_batch.values.data() + offset;
         for (size_t i = 0; i < num_values; ++i)
         {
             if (not_null && !not_null[i])
@@ -638,17 +662,16 @@ public:
         return num_values;
     }
 
-    void next(ColumnVectorBatch & batch, size_t num_values, const char * incoming_mask) override
+    void appendValues(ColumnVectorBatch & batch, size_t offset, size_t num_values, const char * not_null, bool /*encoded*/) override
     {
-        ColumnReader::next(batch, num_values, incoming_mask);
         auto & decimal_batch = typeid_cast<Decimal64VectorBatch &>(batch);
         decimal_batch.precision = precision;
         decimal_batch.scale = scale;
-        decimal_batch.values.resize(num_values);
-        value_decoder->next(decimal_batch.values.data(), num_values, batch.hasNulls ? batch.notNull.data() : nullptr);
+        decimal_batch.values.resize(offset + num_values);
+        value_decoder->next(decimal_batch.values.data() + offset, num_values, not_null);
     }
 
-    void seekToRowGroup(std::unordered_map<UInt64, PositionProvider> & positions) override
+    void seekToRowGroup(RowGroupPositions & positions) override
     {
         ColumnReader::seekToRowGroup(positions);
         value_decoder->seek(positions.at(column_id));
@@ -671,17 +694,15 @@ public:
         scale = 6;
     }
 
-    void next(ColumnVectorBatch & batch, size_t num_values, const char * incoming_mask) override
+    void appendValues(ColumnVectorBatch & batch, size_t offset, size_t num_values, const char * not_null, bool /*encoded*/) override
     {
-        ColumnReader::next(batch, num_values, incoming_mask);
-        const char * not_null = batch.hasNulls ? batch.notNull.data() : nullptr;
         auto & decimal_batch = typeid_cast<Decimal128VectorBatch &>(batch);
         scales.resize(num_values);
         scale_decoder->next(scales.data(), num_values, not_null);
         decimal_batch.precision = precision;
         decimal_batch.scale = scale;
-        decimal_batch.values.resize(num_values);
-        Int128 * values = decimal_batch.values.data();
+        decimal_batch.values.resize(offset + num_values);
+        Int128 * values = decimal_batch.values.data() + offset;
 
         static const Int128 max_value = Int128(10000000000000000000ULL) * Int128(10000000000000000000ULL) - 1;
         for (size_t i = 0; i < num_values; ++i)
@@ -742,17 +763,18 @@ public:
         return num_values;
     }
 
-    void next(ColumnVectorBatch & batch, size_t num_values, const char * incoming_mask) override
+    void appendValues(ColumnVectorBatch & batch, size_t offset, size_t num_values, const char * not_null, bool encoded) override
     {
-        nextImpl<false>(batch, num_values, incoming_mask);
+        auto & struct_batch = typeid_cast<StructVectorBatch &>(batch);
+        for (size_t i = 0; i < children.size(); ++i)
+        {
+            if (offset == 0)
+                struct_batch.fields[i]->clear();
+            appendChild(*children[i], *struct_batch.fields[i], num_values, not_null, encoded);
+        }
     }
 
-    void nextEncoded(ColumnVectorBatch & batch, size_t num_values, const char * incoming_mask) override
-    {
-        nextImpl<true>(batch, num_values, incoming_mask);
-    }
-
-    void seekToRowGroup(std::unordered_map<UInt64, PositionProvider> & positions) override
+    void seekToRowGroup(RowGroupPositions & positions) override
     {
         ColumnReader::seekToRowGroup(positions);
         for (auto & child : children)
@@ -760,33 +782,21 @@ public:
     }
 
 private:
-    template <bool encoded>
-    void nextImpl(ColumnVectorBatch & batch, size_t num_values, const char * incoming_mask)
-    {
-        ColumnReader::next(batch, num_values, incoming_mask);
-        const char * not_null = batch.hasNulls ? batch.notNull.data() : nullptr;
-        auto & struct_batch = typeid_cast<StructVectorBatch &>(batch);
-        for (size_t i = 0; i < children.size(); ++i)
-        {
-            if constexpr (encoded)
-                children[i]->nextEncoded(*struct_batch.fields[i], num_values, not_null);
-            else
-                children[i]->next(*struct_batch.fields[i], num_values, not_null);
-        }
-    }
-
-    std::vector<std::unique_ptr<ColumnReader>> children;
+    VectorWithMemoryTracking<std::unique_ptr<ColumnReader>> children;
 };
 
-/// Reads the lengths of the lists or maps as the end offsets, returns the total number of the children.
-UInt64 readListOffsets(IntRleDecoder & rle, ColumnPtr & result, size_t num_values, const char * not_null, UInt64 column_id)
+/// Appends the lengths of the lists or maps as the end offsets after the first `offset` ones, returns
+/// the number of the children of the appended values.
+UInt64 appendListOffsets(IntRleDecoder & rle, ColumnPtr & result, size_t offset, size_t num_values, const char * not_null, UInt64 column_id)
 {
-    auto column = ColumnUInt64::create(num_values);
-    auto & offsets = column->getData();
-    rle.next(offsets.data(), num_values, not_null);
-    UInt64 total = lengthsToEndOffsets(offsets.data(), num_values, column_id);
-    result = std::move(column);
-    return total;
+    if (offset == 0)
+        result = ColumnUInt64::create();
+    auto & offsets = assert_cast<ColumnUInt64 &>(result->assumeMutableRef()).getData();
+    offsets.resize(offset + num_values);
+    UInt64 * appended = offsets.data() + offset;
+    rle.next(appended, num_values, not_null);
+    UInt64 previous_total = offset ? offsets[offset - 1] : 0;
+    return lengthsToEndOffsets(appended, num_values, column_id, previous_total) - previous_total;
 }
 
 UInt64 sumLengths(IntRleDecoder & rle, size_t num_values, UInt64 column_id)
@@ -834,17 +844,19 @@ public:
         return num_values;
     }
 
-    void next(ColumnVectorBatch & batch, size_t num_values, const char * incoming_mask) override
+    void appendValues(ColumnVectorBatch & batch, size_t offset, size_t num_values, const char * not_null, bool encoded) override
     {
-        nextImpl<false>(batch, num_values, incoming_mask);
+        auto & list_batch = typeid_cast<ListVectorBatch &>(batch);
+        UInt64 total = appendListOffsets(*rle, list_batch.offsets, offset, num_values, not_null, column_id);
+        if (child)
+        {
+            if (offset == 0)
+                list_batch.elements->clear();
+            appendChild(*child, *list_batch.elements, total, nullptr, encoded);
+        }
     }
 
-    void nextEncoded(ColumnVectorBatch & batch, size_t num_values, const char * incoming_mask) override
-    {
-        nextImpl<true>(batch, num_values, incoming_mask);
-    }
-
-    void seekToRowGroup(std::unordered_map<UInt64, PositionProvider> & positions) override
+    void seekToRowGroup(RowGroupPositions & positions) override
     {
         ColumnReader::seekToRowGroup(positions);
         rle->seek(positions.at(column_id));
@@ -853,22 +865,6 @@ public:
     }
 
 private:
-    template <bool encoded>
-    void nextImpl(ColumnVectorBatch & batch, size_t num_values, const char * incoming_mask)
-    {
-        ColumnReader::next(batch, num_values, incoming_mask);
-        auto & list_batch = typeid_cast<ListVectorBatch &>(batch);
-        const char * not_null = list_batch.hasNulls ? list_batch.notNull.data() : nullptr;
-        UInt64 total = readListOffsets(*rle, list_batch.offsets, num_values, not_null, column_id);
-        if (child)
-        {
-            if constexpr (encoded)
-                child->nextEncoded(*list_batch.elements, total, nullptr);
-            else
-                child->next(*list_batch.elements, total, nullptr);
-        }
-    }
-
     std::unique_ptr<IntRleDecoder> rle;
     std::unique_ptr<ColumnReader> child;
 };
@@ -907,17 +903,25 @@ public:
         return num_values;
     }
 
-    void next(ColumnVectorBatch & batch, size_t num_values, const char * incoming_mask) override
+    void appendValues(ColumnVectorBatch & batch, size_t offset, size_t num_values, const char * not_null, bool encoded) override
     {
-        nextImpl<false>(batch, num_values, incoming_mask);
+        auto & map_batch = typeid_cast<MapVectorBatch &>(batch);
+        UInt64 total = appendListOffsets(*rle, map_batch.offsets, offset, num_values, not_null, column_id);
+        if (key_reader)
+        {
+            if (offset == 0)
+                map_batch.keys->clear();
+            appendChild(*key_reader, *map_batch.keys, total, nullptr, encoded);
+        }
+        if (value_reader)
+        {
+            if (offset == 0)
+                map_batch.elements->clear();
+            appendChild(*value_reader, *map_batch.elements, total, nullptr, encoded);
+        }
     }
 
-    void nextEncoded(ColumnVectorBatch & batch, size_t num_values, const char * incoming_mask) override
-    {
-        nextImpl<true>(batch, num_values, incoming_mask);
-    }
-
-    void seekToRowGroup(std::unordered_map<UInt64, PositionProvider> & positions) override
+    void seekToRowGroup(RowGroupPositions & positions) override
     {
         ColumnReader::seekToRowGroup(positions);
         rle->seek(positions.at(column_id));
@@ -928,29 +932,6 @@ public:
     }
 
 private:
-    template <bool encoded>
-    void nextImpl(ColumnVectorBatch & batch, size_t num_values, const char * incoming_mask)
-    {
-        ColumnReader::next(batch, num_values, incoming_mask);
-        auto & map_batch = typeid_cast<MapVectorBatch &>(batch);
-        const char * not_null = map_batch.hasNulls ? map_batch.notNull.data() : nullptr;
-        UInt64 total = readListOffsets(*rle, map_batch.offsets, num_values, not_null, column_id);
-        if (key_reader)
-        {
-            if constexpr (encoded)
-                key_reader->nextEncoded(*map_batch.keys, total, nullptr);
-            else
-                key_reader->next(*map_batch.keys, total, nullptr);
-        }
-        if (value_reader)
-        {
-            if constexpr (encoded)
-                value_reader->nextEncoded(*map_batch.elements, total, nullptr);
-            else
-                value_reader->next(*map_batch.elements, total, nullptr);
-        }
-    }
-
     std::unique_ptr<IntRleDecoder> rle;
     std::unique_ptr<ColumnReader> key_reader;
     std::unique_ptr<ColumnReader> value_reader;
@@ -996,46 +977,20 @@ public:
         return num_values;
     }
 
-    void next(ColumnVectorBatch & batch, size_t num_values, const char * incoming_mask) override
+    void appendValues(ColumnVectorBatch & batch, size_t offset, size_t num_values, const char * not_null, bool encoded) override
     {
-        nextImpl<false>(batch, num_values, incoming_mask);
-    }
-
-    void nextEncoded(ColumnVectorBatch & batch, size_t num_values, const char * incoming_mask) override
-    {
-        nextImpl<true>(batch, num_values, incoming_mask);
-    }
-
-    void seekToRowGroup(std::unordered_map<UInt64, PositionProvider> & positions) override
-    {
-        ColumnReader::seekToRowGroup(positions);
-        rle.seek(positions.at(column_id));
-        for (auto & child : children)
-            if (child)
-                child->seekToRowGroup(positions);
-    }
-
-private:
-    size_t checkedTag(UInt8 tag) const
-    {
-        if (tag >= num_children)
-            throw Exception(ErrorCodes::INCORRECT_DATA, "Invalid union tag {} for union with {} children in ORC column {}", static_cast<UInt32>(tag), num_children, column_id);
-        return tag;
-    }
-
-    template <bool encoded>
-    void nextImpl(ColumnVectorBatch & batch, size_t num_values, const char * incoming_mask)
-    {
-        ColumnReader::next(batch, num_values, incoming_mask);
         auto & union_batch = typeid_cast<UnionVectorBatch &>(batch);
-        const char * not_null = union_batch.hasNulls ? union_batch.notNull.data() : nullptr;
-        union_batch.tags.resize(num_values);
-        union_batch.offsets.resize(num_values);
-        UInt8 * tags = union_batch.tags.data();
-        UInt64 * offsets = union_batch.offsets.data();
+        union_batch.tags.resize(offset + num_values);
+        union_batch.offsets.resize(offset + num_values);
+        UInt8 * tags = union_batch.tags.data() + offset;
+        UInt64 * offsets = union_batch.offsets.data() + offset;
         memset(tags, 0, num_values);
         rle.next(reinterpret_cast<char *>(tags), num_values, not_null);
-        std::fill(counts.begin(), counts.end(), 0);
+
+        /// `counts` are the sizes of the branches in the batch, `appended` are their increments.
+        if (offset == 0)
+            std::fill(counts.begin(), counts.end(), 0);
+        appended.assign(counts.begin(), counts.end());
         for (size_t i = 0; i < num_values; ++i)
         {
             if (not_null && !not_null[i])
@@ -1046,17 +1001,34 @@ private:
         {
             if (!children[i])
                 continue;
-            if constexpr (encoded)
-                children[i]->nextEncoded(*union_batch.children[i], counts[i], nullptr);
-            else
-                children[i]->next(*union_batch.children[i], counts[i], nullptr);
+            if (offset == 0)
+                union_batch.children[i]->clear();
+            appendChild(*children[i], *union_batch.children[i], counts[i] - appended[i], nullptr, encoded);
         }
+    }
+
+    void seekToRowGroup(RowGroupPositions & positions) override
+    {
+        ColumnReader::seekToRowGroup(positions);
+        rle.seek(positions.at(column_id));
+        for (auto & child : children)
+            if (child)
+                child->seekToRowGroup(positions);
+    }
+
+private:
+    [[nodiscard]] size_t checkedTag(UInt8 tag) const
+    {
+        if (tag >= num_children)
+            throw Exception(ErrorCodes::INCORRECT_DATA, "Invalid union tag {} for union with {} children in ORC column {}", static_cast<UInt32>(tag), num_children, column_id);
+        return tag;
     }
 
     ByteRleDecoder rle;
     const size_t num_children;
-    std::vector<std::unique_ptr<ColumnReader>> children;
-    std::vector<UInt64> counts;
+    VectorWithMemoryTracking<std::unique_ptr<ColumnReader>> children;
+    VectorWithMemoryTracking<UInt64> counts;
+    VectorWithMemoryTracking<UInt64> appended;
 };
 
 }
@@ -1069,24 +1041,44 @@ ColumnReader::ColumnReader(const Type & type, StripeStreams & stripe)
         not_null_decoder = std::make_unique<BooleanRleDecoder>(std::move(stream));
 }
 
-void ColumnReader::next(ColumnVectorBatch & batch, size_t num_values, const char * incoming_mask)
+void ColumnReader::append(ColumnVectorBatch & batch, size_t num_values, const char * incoming_mask, bool encoded)
 {
-    batch.reset(num_values);
+    size_t done = 0;
+    /// At least one chunk, so that an empty batch gets the empty columns.
+    do
+    {
+        const size_t offset = batch.numElements;
+        const size_t step = std::min(num_values - done, std::max(MIN_CHUNK_SIZE, offset));
+        const char * chunk_mask = incoming_mask ? incoming_mask + done : nullptr;
 
-    if (not_null_decoder)
-    {
-        char * not_null = batch.notNull.data();
-        not_null_decoder->next(not_null, num_values, incoming_mask);
-        batch.hasNulls = memchr(not_null, 0, num_values) != nullptr;
-        return;
-    }
-    if (incoming_mask)
-    {
-        batch.hasNulls = true;
-        memcpy(batch.notNull.data(), incoming_mask, num_values);
-        return;
-    }
-    batch.hasNulls = false;
+        batch.notNull.resize(offset + step);
+        batch.numElements = offset + step;
+        char * not_null = batch.notNull.data() + offset;
+
+        bool chunk_has_nulls = false;
+        if (not_null_decoder)
+        {
+            not_null_decoder->next(not_null, step, chunk_mask);
+            chunk_has_nulls = memchr(not_null, 0, step) != nullptr;
+        }
+        else if (chunk_mask)
+        {
+            memcpy(not_null, chunk_mask, step);
+            chunk_has_nulls = true;
+        }
+
+        /// The null mask is filled only if the batch has nulls.
+        if (chunk_has_nulls && !batch.hasNulls)
+        {
+            memset(batch.notNull.data(), 1, offset);
+            batch.hasNulls = true;
+        }
+        else if (!chunk_has_nulls && batch.hasNulls && !not_null_decoder)
+            memset(not_null, 1, step);
+
+        appendValues(batch, offset, step, batch.hasNulls ? not_null : nullptr, encoded);
+        done += step;
+    } while (done < num_values);
 }
 
 size_t ColumnReader::skip(size_t num_values)
@@ -1109,7 +1101,7 @@ size_t ColumnReader::skip(size_t num_values)
     return num_values;
 }
 
-void ColumnReader::seekToRowGroup(std::unordered_map<UInt64, PositionProvider> & positions)
+void ColumnReader::seekToRowGroup(RowGroupPositions & positions)
 {
     if (not_null_decoder)
     {

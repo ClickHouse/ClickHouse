@@ -20,7 +20,7 @@ namespace
     constexpr Float64 MIN_LIFETIME_RATIO = 0.8;
 
     /// Returns `block` without the rows filtered out, `num_passed_rows` is the number of rows passing the filter.
-    Block applyFilter(const Block & block, const PaddedPODArray<UInt8> & filter, size_t num_passed_rows)
+    Block applyFilter(const Block & block, PaddedSpan<const UInt8> filter, size_t num_passed_rows)
     {
         if (num_passed_rows == block.rows())
             return block;
@@ -96,7 +96,7 @@ size_t TimeSeriesDeduplicationCache::excludeWrittenRowsFromFilter(
 }
 
 TimeSeriesDeduplicationCache::HashedRows TimeSeriesDeduplicationCache::hashRows(
-    const Block & block, size_t key_column_index, const PaddedPODArray<UInt8> & filter)
+    const Block & block, size_t key_column_index, PaddedSpan<const UInt8> filter)
 {
     size_t num_rows = block.rows();
     HashedRows hashed_rows;
@@ -166,7 +166,7 @@ size_t TimeSeriesDeduplicationCache::excludeDuplicateRowsFromFilter(
 }
 
 void TimeSeriesDeduplicationCache::trimPendingRows(
-    const HashedRows & hashed_rows, const WrittenRows & written_rows, PendingRows & pending_rows, const PaddedPODArray<UInt8> & filter)
+    const HashedRows & hashed_rows, const WrittenRows & written_rows, PendingRows & pending_rows, PaddedSpan<const UInt8> filter)
 {
     /// The map is capped by the capacity of the cache, see PendingRows.
     for (size_t i = hashed_rows.size(); (i > 0) && (pending_rows.size() > max_pending_rows); --i)
@@ -202,6 +202,11 @@ void TimeSeriesDeduplicationCache::markRowsAsWritten(PendingRows && pending_rows
 {
     PendingRows pending_rows = std::move(pending_rows_);
 
+    std::vector<KeyHash> key_hashes;
+    std::vector<Cache::MappedPtr> written_rows;
+    key_hashes.reserve(pending_rows.size());
+    written_rows.reserve(pending_rows.size());
+
     /// A row already in the cache is replaced: either its values have changed, or a concurrent insert has just written the same
     /// row, and then the time of writing is correct anyway.
     auto now = currentTime();
@@ -209,9 +214,12 @@ void TimeSeriesDeduplicationCache::markRowsAsWritten(PendingRows && pending_rows
     for (const auto & [key_hash, row_hash] : pending_rows)
     {
         Float64 lifetime_ratio = lifetime_ratio_distribution(thread_local_rng);
-        WrittenRow written_row{.row_hash = row_hash, .expiration_time = getExpirationTime(now, lifetime_ratio)};
-        cache.set(key_hash, std::make_shared<WrittenRow>(written_row));
+        key_hashes.push_back(key_hash);
+        written_rows.push_back(std::make_shared<WrittenRow>(
+            WrittenRow{.row_hash = row_hash, .expiration_time = getExpirationTime(now, lifetime_ratio)}));
     }
+
+    cache.setMany(key_hashes, written_rows);
 }
 
 }
