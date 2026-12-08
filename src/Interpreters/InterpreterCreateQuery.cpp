@@ -4249,12 +4249,13 @@ namespace
 /// (`parallel_distributed_insert_select = 2`, `enable_shared_storage_snapshot_in_query = true`). It also
 /// detaches a `SETTINGS` clause that ends up empty, so the population query never formats to a bare
 /// `SETTINGS` keyword, which would throw on re-parse.
-constexpr std::array<std::string_view, 4> settings_incompatible_with_pinned_snapshot
+constexpr std::array<std::string_view, 5> settings_incompatible_with_pinned_snapshot
 {
     "allow_experimental_parallel_reading_from_replicas",
     "enable_parallel_replicas",
     "parallel_distributed_insert_select",
     "enable_shared_storage_snapshot_in_query",
+    "make_distributed_plan",
 };
 
 }
@@ -4369,9 +4370,11 @@ std::optional<BlockIO> InterpreterCreateQuery::fillMaterializedViewAtomicallyImp
     /// snapshot of the source - which breaks the exactly-once cut, because rows inserted concurrently with
     /// the population are then read remotely and also delivered to the view live - and they would re-send
     /// `INSERT INTO` the just-created view on other replicas. Force the local pinned-snapshot path by
-    /// disabling `parallel_distributed_insert_select` and parallel-replica reading for this insert.
+    /// disabling `parallel_distributed_insert_select`, parallel-replica reading and the distributed plan (whose
+    /// tasks run as separate queries without the pin) for this insert.
     populate_context->setSetting("parallel_distributed_insert_select", Field{0});
     populate_context->setSetting("enable_parallel_replicas", Field{0});
+    populate_context->setSetting("make_distributed_plan", false);
     /// The population runs the stored definition of the view.
     populate_context->setAllowCompoundTableIdentifierQualification(false);
 
