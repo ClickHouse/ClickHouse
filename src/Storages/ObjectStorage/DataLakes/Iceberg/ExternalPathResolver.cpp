@@ -1214,6 +1214,8 @@ static std::optional<std::pair<DB::ObjectStoragePtr, std::string>> tryResolveObj
 
 #if USE_HDFS
     /// `HDFSObjectStorage` keeps a reference to its configuration, so it gets the server configuration rather than a temporary one.
+    /// Its root URL is spelled as `StorageHDFSConfiguration` spells it, without a trailing `/`, because
+    /// `IcebergPathFromMetadata::makeStorageIdentity` names a file by the storage description.
     if (target_scheme_normalized == "hdfs")
     {
         return getOrCreateStorage(
@@ -1225,7 +1227,7 @@ static std::optional<std::pair<DB::ObjectStoragePtr, std::string>> tryResolveObj
                 auto hdfs_settings = std::make_unique<HDFSObjectStorageSettings>(
                     /*min_bytes_for_seek*/ 1024 * 1024, context->getSettingsRef()[Setting::hdfs_replication]);
                 return std::make_shared<HDFSObjectStorage>(
-                    cache_key + "/", std::move(hdfs_settings), context->getConfigRef(), /*lazy_initialize*/ false, storage_name);
+                    cache_key, std::move(hdfs_settings), context->getConfigRef(), /*lazy_initialize*/ false, storage_name);
             });
     }
 #endif
