@@ -405,7 +405,7 @@ void), reverseTransposeImpl, MULTITARGET_FUNCTION_BODY((
 
         /// Always the plane loop. The shuffle measured slower here even at six to eight planes.
         if (full || part_bits)
-            T64Transpose::reverseTransposePlanes(matrix, num_bits);
+            T64Transpose::active::reverseTransposePlanes(matrix, num_bits);
 
         const auto * values = reinterpret_cast<const unsigned char *>(matrix);
         for (UInt32 col = 0; col < tail; ++col)
@@ -438,7 +438,7 @@ void), reverseTransposeImpl, MULTITARGET_FUNCTION_BODY((
         if (full && part_bits >= 4)
             T64Transpose::active::reverseTranspose64x8(matrix_line);
         else
-            T64Transpose::reverseTransposePlanes(matrix_line, part_bits);
+            T64Transpose::active::reverseTransposePlanes(matrix_line, part_bits);
     }
 
     T64Transpose::active::reverseTransposeMatrixBytes(matrix, dst, tail, common_negative, common_positive, sign_bit);

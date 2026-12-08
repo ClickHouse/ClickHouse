@@ -83,18 +83,18 @@ T reverseTransposeBytes(const UInt64 * matrix, UInt32 col)
     return static_cast<T>(value);
 }
 
+/// pattern[i] = 1 << (i % 8): the bit of output byte i inside its plane byte.
+inline constexpr UInt8 pattern[64] = {
+    1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128, ///
+    1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128, ///
+    1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128, ///
+    1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128, ///
+};
+
 /// Inverse of `transpose64x8` reading only the first `num_bits` planes (the rest are 0): bit i of plane p becomes bit p of byte i.
 /// Please do not touch this function unless you really know what you are doing – it's tightly vectorised.
 inline ALWAYS_INLINE void reverseTransposePlanes(UInt64 * matrix, UInt32 num_bits)
 {
-    /// pattern[i] = 1 << (i % 8): the bit of output byte i inside its plane byte.
-    static constexpr UInt8 pattern[64] = {
-        1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128, ///
-        1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128, ///
-        1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128, ///
-        1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128, ///
-    };
-
     /// For every output i in 0..63, if bit i of the word matrix[bit] is set, set bit bit in output[i].
     /// Below is a fancy way to do `output[i] |= ((matrix[bit] >> i) & 1) << bit;`.
     UInt8 output[64] = {};
@@ -124,6 +124,8 @@ inline ALWAYS_INLINE void reverseTransposePlanes(UInt64 * matrix, UInt32 num_bit
 
 namespace scalar
 {
+
+using T64Transpose::reverseTransposePlanes;
 
 inline ALWAYS_INLINE void transpose64x8(UInt64 * src_dst)
 {
@@ -204,10 +206,7 @@ ALWAYS_INLINE void transposeByteLanes(UInt64 * lanes, std::index_sequence<i...>)
     memcpy(lanes, &vec, sizeof(vec));
 }
 
-inline ALWAYS_INLINE void transposeByteLanes(UInt64 * lanes)
-{
-    transposeByteLanes(lanes, std::make_index_sequence<64>{});
-}
+inline ALWAYS_INLINE void transposeByteLanes(UInt64 * lanes) { transposeByteLanes(lanes, std::make_index_sequence<64>{}); }
 
 /// The same index exchange one level down: bit 8 * j + b of a lane moves to 8 * b + j, via three
 /// delta swaps (Hacker's Delight 7-3). Also self-inverse.
@@ -238,6 +237,47 @@ inline ALWAYS_INLINE void reverseTranspose64x8(UInt64 * src_dst)
         lane = transposeBitsInLane(lane);
     memcpy(src_dst, lanes, sizeof(lanes));
 }
+
+#if defined(__aarch64__)
+
+/// The loop in `T64Transpose::reverseTransposePlanes` needs mask registers to stay compact and NEON has none.
+template <size_t... i>
+ALWAYS_INLINE void reverseTransposePlanes(UInt64 * matrix, UInt32 num_bits, std::index_sequence<i...>)
+{
+    using Bytes8 [[gnu::vector_size(8)]] = UInt8;
+    using Bytes16 [[gnu::vector_size(16)]] = UInt8;
+
+    const ByteVec pattern_vec = std::bit_cast<ByteVec>(pattern);
+
+    ByteVec output = {};
+    Bytes16 weight = {1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1};
+
+    for (UInt32 bit = 0; bit < num_bits; ++bit)
+    {
+        Bytes8 plane;
+        memcpy(&plane, &matrix[bit], sizeof(plane));
+
+        const ByteVec expanded = __builtin_shufflevector(plane, plane, (i / 8)...); /// Repeat each plane byte 8 times
+        const ByteVec hit = static_cast<ByteVec>((expanded & pattern_vec) != ByteVec{}); /// A full byte mask where the bit is set.
+        const ByteVec wide_weight = __builtin_shufflevector(weight, weight, (i % 16)...);
+        output = (output & ~wide_weight) | (hit & wide_weight); /// Set bit `bit` in each output byte where `hit` says yes.
+        weight += weight;
+    }
+
+    memcpy(matrix, &output, sizeof(output));
+}
+
+inline ALWAYS_INLINE void reverseTransposePlanes(UInt64 * matrix, UInt32 num_bits)
+{
+    reverseTransposePlanes(matrix, num_bits, std::make_index_sequence<64>{});
+}
+
+#else
+
+/// The plane loop is tuned for x86.
+using T64Transpose::reverseTransposePlanes;
+
+#endif
 
 /// A full matrix of 8-byte values goes through the byte shuffle eight values at a time. One
 /// iteration transposes the 8 columns whose bytes occupy one 64-byte group, then spreads the
