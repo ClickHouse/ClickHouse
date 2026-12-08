@@ -1627,6 +1627,7 @@ void ReplxxLineReader::completePendingTypedInput(const String & display_prompt)
 #if defined(OS_WINDOWS)
     /// The Windows console delivers decoded key events, so the captured input cannot end inside a
     /// UTF-8 character: there is nothing to complete.
+    (void)display_prompt;
     pending_typed_input.clear();
 #else
     if (pending_typed_input.empty())
