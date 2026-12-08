@@ -26,10 +26,6 @@ protected:
 };
 
 template <typename Derived>
-class ArraySourceVisitorImpl : public VisitorImpl<Derived, ArraySourceVisitor>
-{
-protected:
-    ~ArraySourceVisitorImpl() = default;
-};
+using ArraySourceVisitorImpl = VisitorImpl<Derived, ArraySourceVisitor>;
 
 }
