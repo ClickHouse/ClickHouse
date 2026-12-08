@@ -268,14 +268,23 @@ void collectTextIndexReadInfos(
 
 /// Collects the `bloom_sliced` indexes usable for token hints.
 /// The hint is a fail-open pre-filter that is always AND-ed with the original predicate, see `buildBloomSlicedHintDAG`.
+/// Like `collectTextIndexReadInfos`, a read of the probe plan of automatic parallel replicas takes the analyzed
+/// conditions of the single-node read it stands for.
 void collectBloomSlicedIndexReadInfos(
     const ReadFromMergeTree * read_from_merge_tree_step,
+    const FindSingleNodeRead & find_single_node_read,
     BloomSlicedIndexReadInfos & bloom_sliced_index_read_infos)
 {
     if (read_from_merge_tree_step->isQueryWithFinal())
         return;
 
-    const auto & indexes = read_from_merge_tree_step->getIndexes();
+    const ReadFromMergeTree * indexes_source = read_from_merge_tree_step;
+    if (!read_from_merge_tree_step->getIndexes() && find_single_node_read)
+        indexes_source = find_single_node_read(*read_from_merge_tree_step);
+    if (!indexes_source)
+        return;
+
+    const auto & indexes = indexes_source->getIndexes();
     if (!indexes || std::ranges::none_of(indexes->skip_indexes.useful_indices, [](const auto & index) { return index.index->isBloomSlicedIndex(); }))
         return;
 
@@ -1591,7 +1600,7 @@ void processAndOptimizeIndexFunctions(
     BloomSlicedIndexReadInfos bloom_sliced_index_read_infos;
     if (direct_read_from_bloom_sliced_index)
     {
-        collectBloomSlicedIndexReadInfos(read_from_merge_tree_step, bloom_sliced_index_read_infos);
+        collectBloomSlicedIndexReadInfos(read_from_merge_tree_step, find_single_node_read, bloom_sliced_index_read_infos);
 
         if (direct_read_from_text_index)
         {
