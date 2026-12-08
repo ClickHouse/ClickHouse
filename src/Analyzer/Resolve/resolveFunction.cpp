@@ -3195,6 +3195,11 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
 
         if (!is_window_function && !is_aggregate_function)
         {
+            /// A stored WebAssembly aggregate function is not in the factory when WebAssembly support is unavailable.
+            if (const auto stored_function = UserDefinedSQLFunctionFactory::instance().tryGet(function_name);
+                stored_function && stored_function->as<ASTCreateWasmFunctionQuery>())
+                UserDefinedWebAssemblyFunctionFactory::checkWebAssemblyIsAvailable(scope.context);
+
             VectorWithMemoryTracking<String> possible_function_names;
             possible_function_names.append_range(window_function_factory.getAllRegisteredNames());
             possible_function_names.append_range(aggregate_function_factory.getAllRegisteredNames());

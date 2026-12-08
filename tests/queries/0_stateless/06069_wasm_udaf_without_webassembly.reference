@@ -1,0 +1,4 @@
+SELECT stored_avg(number) FROM numbers(3)
+SUPPORT_IS_DISABLED
+SELECT stored_avg(number) OVER () FROM numbers(3)
+SUPPORT_IS_DISABLED
