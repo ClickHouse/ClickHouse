@@ -99,16 +99,7 @@ void removeRejectedMetadataFile(
 /// Whether `metadata` has the snapshot `snapshot_id`.
 bool hasSnapshot(const Poco::JSON::Object::Ptr & metadata, Int64 snapshot_id);
 
-/// The fail points of `commitMetadataFile`, so that every writer that uses it has its own. Null means none.
-struct MetadataCommitFailPoints
-{
-    /// The write of the metadata file is not sent, but reported as not confirmed.
-    const char * lose_request = nullptr;
-    /// The write of the metadata file lands, but is reported as not confirmed.
-    const char * lose_response = nullptr;
-    /// Pauses before checking whether an unconfirmed commit landed.
-    const char * pause_before_reconciliation = nullptr;
-};
+struct MetadataCommitFailPoints;
 
 /// One attempt to commit `metadata`, which adds the snapshot `new_snapshot`, on top of the base it was built on.
 /// Returns true if the commit succeeded, and false if a concurrent commit won, so that nothing references the files of

@@ -60,6 +60,7 @@ public:
     Iceberg::IcebergPathFromMetadata generateManifestListName(Int64 snapshot_id, Int32 format_version);
     GeneratedMetadataFileWithInfo generateMetadataPathWithInfo();
     Iceberg::IcebergPathFromMetadata generateVersionHint();
+    static Iceberg::IcebergPathFromMetadata getVersionHintPath(String table_location);
     Iceberg::IcebergPathFromMetadata generatePositionDeleteFile();
     Iceberg::IcebergPathFromMetadata generateDeletionVectorFile();
     Iceberg::IcebergPathFromMetadata generateStatisticsFileName(Int64 snapshot_id);

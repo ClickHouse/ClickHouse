@@ -6,15 +6,22 @@
 
 #include <algorithm>
 
+#include <random>
+
 #include <Disks/DiskObjectStorage/ObjectStorages/StoredObject.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/ProcessList.h>
 #include <Processors/Formats/Impl/AvroRowOutputFormat.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/AvroSchema.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/Constant.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/Utils.h>
+#include <Storages/ObjectStorage/DataLakes/DataLakeStorageSettings.h>
 #include <base/arithmeticOverflow.h>
 #include <IO/WriteBufferFromFileBase.h>
 #include <Common/Exception.h>
+#include <Common/logger_useful.h>
+#include <base/sleep.h>
+#include <Common/thread_local_rng.h>
 
 #include <Compiler.hh>
 #include <DataFile.hh>
@@ -29,6 +36,11 @@ namespace DB::ErrorCodes
     extern const int BAD_ARGUMENTS;
     extern const int NOT_IMPLEMENTED;
     extern const int ICEBERG_SPECIFICATION_VIOLATION;
+}
+
+namespace DB::DataLakeStorageSetting
+{
+    extern const DataLakeStorageSettingsBool iceberg_use_version_hint;
 }
 
 namespace DB::Iceberg
@@ -61,6 +73,123 @@ Snapshot::Snapshot(const Poco::JSON::Object::Ptr & metadata_, const Poco::JSON::
     , snapshot(snapshot_)
     , manifest_list_path(std::move(manifest_list_path_))
 {
+}
+
+Snapshot::Snapshot(
+    const Poco::JSON::Object::Ptr & metadata_,
+    const Poco::JSON::Object::Ptr & snapshot_,
+    IcebergPathFromMetadata manifest_list_path_,
+    GeneratedMetadataFileWithInfo metadata_file_,
+    String base_catalog_metadata_location_)
+    : metadata(metadata_)
+    , snapshot(snapshot_)
+    , manifest_list_path(std::move(manifest_list_path_))
+    , metadata_file(std::move(metadata_file_))
+    , base_catalog_metadata_location(std::move(base_catalog_metadata_location_))
+{
+}
+
+Int64 Snapshot::getSnapshotId() const
+{
+    return snapshot->getValue<Int64>(Iceberg::f_metadata_snapshot_id);
+}
+
+const GeneratedMetadataFileWithInfo & Snapshot::getMetadataFile() const
+{
+    if (!metadata_file)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Snapshot {} has no metadata file to commit with", getSnapshotId());
+    return *metadata_file;
+}
+
+namespace
+{
+
+void waitBeforeCommitRetry(const ContextPtr & context, UInt64 delay_ms)
+{
+    /// The delay is waited in slices, so that `KILL QUERY` and `max_execution_time` interrupt a long one.
+    static constexpr UInt64 max_slice_ms = 100;
+    auto process_list_element = context->getProcessListElement();
+    while (true)
+    {
+        if (process_list_element)
+            process_list_element->checkTimeLimit();
+
+        if (delay_ms == 0)
+            return;
+
+        const UInt64 slice_ms = std::min(delay_ms, max_slice_ms);
+        sleepForMilliseconds(slice_ms);
+        delay_ms -= slice_ms;
+    }
+}
+
+}
+
+Poco::JSON::Object::Ptr Table::readLatestMetadata() const
+{
+    const auto latest = getLatestMetadataFileAndVersionWithCatalog(
+        object_storage,
+        catalog,
+        id.getTableName(),
+        components.table_path,
+        settings,
+        components.metadata_cache,
+        context,
+        log.get(),
+        components.table_uuid,
+        components.metadata_compression_method,
+        /* ignore_metadata_pointer_overrides */ true);
+    return getMetadataJSONObject(latest.path, object_storage, nullptr, context, log, latest.compression_method, std::nullopt);
+}
+
+bool Snapshot::commit(
+    const Table & table, const SnapshotCommitOptions & options, bool & commit_outcome_unknown, const Rebuild & rebuild) const
+{
+    const auto & path_resolver = table.components.path_resolver;
+    const auto version_hint_path = FileNamesGenerator::getVersionHintPath(path_resolver.getTableLocation());
+    UInt64 backoff_ms = std::min(options.initial_backoff_ms, options.max_backoff_ms);
+    const Snapshot * attempt_snapshot = this;
+    std::optional<Snapshot> rebuilt_snapshot;
+    for (size_t attempt = 1;; ++attempt)
+    {
+        if (commitMetadataFile(
+                path_resolver,
+                attempt_snapshot->getMetadataFile(),
+                version_hint_path,
+                attempt_snapshot->metadata,
+                attempt_snapshot->snapshot,
+                attempt_snapshot->base_catalog_metadata_location,
+                table.catalog,
+                table.id,
+                table.settings[DataLakeStorageSetting::iceberg_use_version_hint],
+                [&] { return table.readLatestMetadata(); },
+                options.fail_points,
+                options.operation,
+                commit_outcome_unknown,
+                table.object_storage,
+                table.context,
+                table.log))
+            return true;
+
+        table.object_storage->removeObjectIfExists(StoredObject(path_resolver.resolve(attempt_snapshot->manifest_list_path)));
+        if (attempt >= options.max_attempts)
+            return false;
+
+        /// The writers that lost the same race would otherwise look up the new base and commit at the same moment again,
+        /// and only one of them would win again. The delay is taken before the lookup in `rebuild`, so that the base the
+        /// next attempt commits on is as recent as possible.
+        if (backoff_ms > 0)
+        {
+            waitBeforeCommitRetry(table.context, std::uniform_int_distribution<UInt64>(0, backoff_ms)(thread_local_rng));
+            backoff_ms = backoff_ms > options.max_backoff_ms / 2 ? options.max_backoff_ms : backoff_ms * 2;
+        }
+
+        LOG_DEBUG(table.log, "The {} commit attempt {} was refused by a concurrent commit, retrying", options.operation, attempt);
+        rebuilt_snapshot = rebuild(attempt);
+        if (!rebuilt_snapshot)
+            return false;
+        attempt_snapshot = &*rebuilt_snapshot;
+    }
 }
 
 void Snapshot::addManifest(const Manifest & manifest)
