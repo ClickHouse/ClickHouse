@@ -13,7 +13,6 @@
 #include <Storages/IndicesDescription.h>
 #include <Storages/MergeTree/MergeTreeDataSelectExecutor.h>
 #include <Storages/MergeTree/MergeTreeIndexSet.h>
-#include <Storages/MergeTree/RPNBuilder.h>
 #include <Storages/SelectQueryInfo.h>
 #include <Storages/getEffectiveRowPolicyFilter.h>
 #include <Common/ProfileEvents.h>
@@ -51,16 +50,11 @@ namespace
 /// A function that does not depend on any column, such as `throwIf(1)`, is evaluated too, and the `set` index evaluates
 /// every argument of `and` and `or`, even where the row filter would short-circuit, so such a function must not throw either.
 /// A subtree that depends on another column, or that is folded to a constant, is not evaluated by the `set` index.
-/// The `set` index binds a node of the filter to the column by the canonical name of the node, so the filter must not
-/// contain an expression named like the column, such as `lower(s)` next to a stored column named `lower(s)`:
-/// the value of the column would be substituted for the value of the expression.
 class SafeFunctionsChecker
 {
 public:
-    SafeFunctionsChecker(const String & column_name_, const ContextPtr & context_)
+    explicit SafeFunctionsChecker(const String & column_name_)
         : column_name(column_name_)
-        , context(context_)
-        , column_name_can_be_expression(column_name.contains('('))
     {
     }
 
@@ -77,9 +71,6 @@ private:
     };
 
     const String & column_name;
-    const ContextPtr & context;
-    /// The canonical name of a function or of `arrayJoin` always has parentheses.
-    const bool column_name_can_be_expression;
     std::unordered_map<const ActionsDAG::Node *, Result> visited;
 
     static const ActionsDAG::NodeRawConstPtrs & getArguments(const ActionsDAG::Node & node)
@@ -123,12 +114,6 @@ private:
         {
             result.depends = node.result_name == column_name;
             result.depends_on_other_columns = !result.depends;
-        }
-        else if (column_name_can_be_expression
-            && (node.type == ActionsDAG::ActionType::FUNCTION || node.type == ActionsDAG::ActionType::ARRAY_JOIN)
-            && RPNBuilderTreeNode(&node, context).getColumnName() == column_name)
-        {
-            result.safe = false;
         }
         else if (node.type == ActionsDAG::ActionType::ARRAY_JOIN)
         {
@@ -358,11 +343,20 @@ MergeTreeLowCardinalityDictionariesFilter::MergeTreeLowCardinalityDictionariesFi
         if (!column || !column->type->lowCardinality())
             continue;
 
+        /// The `set` index binds a node of the filter to the column by the canonical name of the node, so the value of
+        /// a column named like an expression, such as `lower(s)`, would be substituted for the value of the expression.
+        /// It is not enough to look for such an expression in the filter: the index condition normalizes the filter
+        /// first (e.g. `not(empty(s))` becomes `notEmpty(s)`), and the names of constants can be written differently.
+        /// The canonical name of a function, of `arrayJoin` or of a lambda always has parentheses, and a constant is
+        /// never bound to a column, so such columns are not used.
+        if (column->name.contains('('))
+            continue;
+
         auto serialization = std::dynamic_pointer_cast<const SerializationLowCardinality>(column->type->getDefaultSerialization());
         if (!serialization)
             continue;
 
-        if (!SafeFunctionsChecker(column->name, context).isSafe(*predicate))
+        if (!SafeFunctionsChecker(column->name).isSafe(*predicate))
             continue;
 
         auto index_description = std::make_shared<const IndexDescription>(createImplicitSetIndexDescription(column->name, columns, context));
