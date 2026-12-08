@@ -269,7 +269,21 @@ public:
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Method write() is not implemented for configuration type {}", getTypeName());
     }
 
+    /// See `IStorage::beginWrite`. nullptr if the sinks from `write` finish their part of the insert themselves.
+    virtual StorageWriteSessionPtr beginWrite(
+        SharedHeader /* sample_block */,
+        StorageMetadataPtr /* metadata_snapshot */,
+        const StorageID & /* table_id */,
+        ObjectStoragePtr /* object_storage */,
+        const std::optional<FormatSettings> & /* format_settings */,
+        ContextPtr /* context */,
+        std::shared_ptr<DataLake::ICatalog> /* catalog */)
+    {
+        return nullptr;
+    }
+
     [[nodiscard]] virtual bool supportsDelete() const { return false; }
+    [[nodiscard]] virtual bool supportsTruncate() const { return false; }
     virtual void mutate(const MutationCommands & /*commands*/,
         ContextPtr /*context*/,
         StoragePtr /*storage_ptr*/,
@@ -433,6 +447,10 @@ public:
     /// Set by the storage when the table definition is replayed from stored metadata (see `isReplayedTableDefinition`):
     /// the inferred `format` or `structure` stored over a `NOT OVERRIDABLE` `'auto'` of the named collection is then accepted.
     bool is_replayed_definition = false;
+
+    /// Set by the table function when its arguments come from a stored definition: unknown S3 key-value arguments
+    /// are then accepted. Unlike `is_replayed_definition`, it exempts no other check.
+    bool arguments_from_stored_definition = false;
 
     /// Set by `initialize` when the arguments come from a named collection.
     bool initialized_from_named_collection = false;
