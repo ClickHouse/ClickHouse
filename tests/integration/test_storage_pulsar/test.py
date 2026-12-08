@@ -54,6 +54,11 @@ def pulsar_table(
     """
 
 
+# The send timeout of a producer is the poll timeout of its table, 500 ms by default, which a
+# busy broker can exceed. A table that is only written to gets the 30 s default of the client.
+WRITER_SETTINGS = ", pulsar_poll_timeout_ms = 30000"
+
+
 def wait_query_result(expected, query, timeout=120):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
@@ -70,9 +75,23 @@ def stop_pulsar(pulsar_cluster):
     subprocess.check_call(["docker", "stop", "-t", "30", pulsar_cluster.pulsar_docker_id])
 
 
+def wait_restarted_pulsar(pulsar_cluster):
+    try:
+        pulsar_cluster.wait_pulsar_is_available()
+    except Exception:
+        # A restarted broker can get stuck loading its topics: every health check then fails with
+        # `Failed to load topic within timeout` until the broker is restarted again.
+        if pulsar_cluster.get_docker_handle(pulsar_cluster.pulsar_docker_id).status != "running":
+            raise
+        # SIGQUIT makes the JVM print its threads into the container log.
+        subprocess.run(["docker", "kill", "--signal", "QUIT", pulsar_cluster.pulsar_docker_id], check=False)
+        subprocess.check_call(["docker", "restart", "-t", "30", pulsar_cluster.pulsar_docker_id])
+        pulsar_cluster.wait_pulsar_is_available()
+
+
 def start_pulsar(pulsar_cluster):
     subprocess.check_call(["docker", "start", pulsar_cluster.pulsar_docker_id])
-    pulsar_cluster.wait_pulsar_is_available()
+    wait_restarted_pulsar(pulsar_cluster)
 
 
 def broker_is_healthy(pulsar_cluster):
@@ -100,7 +119,7 @@ def ensure_broker_is_available(pulsar_cluster):
     # healthy.
     if not broker_is_healthy(pulsar_cluster):
         subprocess.check_call(["docker", "restart", "-t", "30", pulsar_cluster.pulsar_docker_id])
-        pulsar_cluster.wait_pulsar_is_available()
+        wait_restarted_pulsar(pulsar_cluster)
 
 
 def test_experimental_gate(pulsar_cluster):
@@ -228,18 +247,18 @@ def test_dead_letter_queue_mode_rejected_on_full_attach(pulsar_cluster):
 def test_csv_first_row_is_not_treated_as_header(pulsar_cluster):
     instance.query("CREATE DATABASE IF NOT EXISTS test")
 
-    def csv_table(name, group):
+    def csv_table(name, group, extra_settings=""):
         return f"""
             CREATE TABLE {name} (key String, value String)
             ENGINE = Pulsar
             SETTINGS pulsar_service_url = 'pulsar://pulsar1:6650',
                      pulsar_topic_list = 'csv_header_topic',
                      pulsar_group_name = '{group}',
-                     pulsar_format = 'CSV'
+                     pulsar_format = 'CSV'{extra_settings}
         """
 
     instance.query(csv_table("test.pulsar_reader", "csv_header_group"))
-    instance.query(csv_table("test.pulsar_writer", "csv_header_writer_group"))
+    instance.query(csv_table("test.pulsar_writer", "csv_header_writer_group", WRITER_SETTINGS))
     instance.query(
         """
         CREATE TABLE test.view (key String, value String)
@@ -263,7 +282,7 @@ def test_csv_first_row_is_not_treated_as_header(pulsar_cluster):
 def test_system_stop_start_streaming(pulsar_cluster):
     instance.query("CREATE DATABASE IF NOT EXISTS test")
     instance.query(pulsar_table("test.pulsar_reader", "stop_start_topic", "stop_start_group"))
-    instance.query(pulsar_table("test.pulsar_writer", "stop_start_topic", "stop_start_writer_group"))
+    instance.query(pulsar_table("test.pulsar_writer", "stop_start_topic", "stop_start_writer_group", extra_settings=WRITER_SETTINGS))
     instance.query(
         """
         CREATE TABLE test.view (key UInt64, value UInt64)
@@ -297,7 +316,7 @@ def test_system_stop_start_streaming(pulsar_cluster):
 def test_produce_consume_via_materialized_view(pulsar_cluster):
     instance.query("CREATE DATABASE IF NOT EXISTS test")
     instance.query(pulsar_table("test.pulsar_reader", "mv_topic", "mv_group"))
-    instance.query(pulsar_table("test.pulsar_writer", "mv_topic", "writer_group"))
+    instance.query(pulsar_table("test.pulsar_writer", "mv_topic", "writer_group", extra_settings=WRITER_SETTINGS))
     instance.query(
         """
         CREATE TABLE test.view (key UInt64, value UInt64)
@@ -340,7 +359,7 @@ def test_insert_closes_producer(pulsar_cluster):
     # so repeated inserts would accumulate publishers until the connection closes.
     topic = "close_producer_topic"
     instance.query("CREATE DATABASE IF NOT EXISTS test")
-    instance.query(pulsar_table("test.pulsar_writer", topic, "close_producer_writer_group"))
+    instance.query(pulsar_table("test.pulsar_writer", topic, "close_producer_writer_group", extra_settings=WRITER_SETTINGS))
 
     for i in range(5):
         instance.query(f"INSERT INTO test.pulsar_writer VALUES ({i}, {i})")
@@ -355,7 +374,7 @@ def test_new_subscription_reads_backlog(pulsar_cluster):
     # Messages published before the table exists must be consumed: a fresh
     # subscription starts at the earliest position by default.
     instance.query("CREATE DATABASE IF NOT EXISTS test")
-    instance.query(pulsar_table("test.pulsar_writer", "backlog_topic", "backlog_writer_group"))
+    instance.query(pulsar_table("test.pulsar_writer", "backlog_topic", "backlog_writer_group", extra_settings=WRITER_SETTINGS))
     num_rows = 20
     instance.query(
         f"INSERT INTO test.pulsar_writer SELECT number, number FROM numbers({num_rows})"
@@ -416,7 +435,7 @@ def test_view_dropped_during_streaming_cycle_keeps_messages(pulsar_cluster):
     failpoint = "pulsar_streaming_pause_before_insert"
     instance.query("CREATE DATABASE IF NOT EXISTS test")
     instance.query(pulsar_table("test.pulsar_reader", "drop_view_topic", "drop_view_group"))
-    instance.query(pulsar_table("test.pulsar_writer", "drop_view_topic", "drop_view_writer_group"))
+    instance.query(pulsar_table("test.pulsar_writer", "drop_view_topic", "drop_view_writer_group", extra_settings=WRITER_SETTINGS))
     instance.query(
         """
         CREATE TABLE test.view (key UInt64, value UInt64)
@@ -467,7 +486,7 @@ def test_view_reattached_after_chain_resolution_keeps_messages(pulsar_cluster):
     instance.query("CREATE DATABASE IF NOT EXISTS test")
     instance.query(pulsar_table("test.pulsar_reader", "reattach_view_topic", "reattach_view_group"))
     instance.query(
-        pulsar_table("test.pulsar_writer", "reattach_view_topic", "reattach_view_writer_group")
+        pulsar_table("test.pulsar_writer", "reattach_view_topic", "reattach_view_writer_group", extra_settings=WRITER_SETTINGS)
     )
     instance.query(
         """
@@ -548,7 +567,7 @@ def test_attach_while_broker_down_recovers(pulsar_cluster):
     instance.query("CREATE DATABASE IF NOT EXISTS test")
     instance.query(pulsar_table("test.pulsar_reader", "outage_attach_topic", "outage_attach_group"))
     instance.query(
-        pulsar_table("test.pulsar_writer", "outage_attach_topic", "outage_attach_writer_group")
+        pulsar_table("test.pulsar_writer", "outage_attach_topic", "outage_attach_writer_group", extra_settings=WRITER_SETTINGS)
     )
     instance.query(
         """
@@ -623,7 +642,7 @@ def test_streaming_resumes_after_broker_restart(pulsar_cluster):
     instance.query(pulsar_table(f"test.{table}", topic, f"outage_stream_group_{suffix}"))
     try:
         instance.query(
-            pulsar_table("test.pulsar_writer", topic, f"outage_stream_writer_group_{suffix}")
+            pulsar_table("test.pulsar_writer", topic, f"outage_stream_writer_group_{suffix}", extra_settings=WRITER_SETTINGS)
         )
         instance.query(
             """
@@ -685,7 +704,7 @@ def test_direct_select(pulsar_cluster):
             extra_settings=", pulsar_commit_on_select = 1",
         )
     )
-    instance.query(pulsar_table("test.pulsar_writer", "select_topic", "select_writer_group"))
+    instance.query(pulsar_table("test.pulsar_writer", "select_topic", "select_writer_group", extra_settings=WRITER_SETTINGS))
 
     num_rows = 20
     instance.query(
@@ -1013,7 +1032,7 @@ def test_macros_expansion(pulsar_cluster):
         """
     )
     instance.query(
-        pulsar_table("test.pulsar_writer", "test_macro_topic", "macro_writer_group")
+        pulsar_table("test.pulsar_writer", "test_macro_topic", "macro_writer_group", extra_settings=WRITER_SETTINGS)
     )
     instance.query(
         """
@@ -1077,7 +1096,7 @@ def test_macros_are_unfolded_on_create(pulsar_cluster):
 
     instance.query(
         pulsar_table(
-            "test.pulsar_writer", "pulsar_reader_rename_topic", "rename_writer_group"
+            "test.pulsar_writer", "pulsar_reader_rename_topic", "rename_writer_group", extra_settings=WRITER_SETTINGS
         )
     )
     instance.query(
@@ -1225,7 +1244,7 @@ def test_skip_broken_messages_does_not_skip_resource_errors(pulsar_cluster):
         )
     )
     instance.query(
-        raw_table.format(name="test.pulsar_raw_writer", group="resource_error_writer_group", extra_settings="")
+        raw_table.format(name="test.pulsar_raw_writer", group="resource_error_writer_group", extra_settings=WRITER_SETTINGS)
     )
 
     big_size = 3000000
@@ -1297,13 +1316,13 @@ def test_skip_broken_messages_budget_is_per_block(pulsar_cluster):
         )
     )
     instance.query(
-        """
+        f"""
         CREATE TABLE test.pulsar_writer (data String)
         ENGINE = Pulsar
         SETTINGS pulsar_service_url = 'pulsar://pulsar1:6650',
                  pulsar_topic_list = 'budget_topic',
                  pulsar_group_name = 'budget_writer_group',
-                 pulsar_format = 'TSV'
+                 pulsar_format = 'TSV'{WRITER_SETTINGS}
         """
     )
     for kind in ["strict", "lenient"]:
@@ -1477,7 +1496,7 @@ def test_aborted_select_redelivers_prefetched_messages(pulsar_cluster):
             extra_settings=", pulsar_commit_on_select = 1",
         )
     )
-    instance.query(pulsar_table("test.pulsar_writer", "abort_select_topic", "abort_select_writer_group"))
+    instance.query(pulsar_table("test.pulsar_writer", "abort_select_topic", "abort_select_writer_group", extra_settings=WRITER_SETTINGS))
 
     num_rows = 20
     instance.query(
@@ -1914,9 +1933,9 @@ def test_physical_columns_shadow_virtual_columns(pulsar_cluster):
     # but with other types must take precedence over the virtual columns
     # instead of making every read fail with a column name conflict.
     instance.query("CREATE DATABASE IF NOT EXISTS test")
-    for name, group in (
-        ("test.pulsar_reader", "shadow_group"),
-        ("test.pulsar_writer", "shadow_writer_group"),
+    for name, group, extra_settings in (
+        ("test.pulsar_reader", "shadow_group", ""),
+        ("test.pulsar_writer", "shadow_writer_group", WRITER_SETTINGS),
     ):
         instance.query(
             f"""
@@ -1925,7 +1944,7 @@ def test_physical_columns_shadow_virtual_columns(pulsar_cluster):
             SETTINGS pulsar_service_url = 'pulsar://pulsar1:6650',
                      pulsar_topic_list = 'shadow_topic',
                      pulsar_group_name = '{group}',
-                     pulsar_format = 'JSONEachRow'
+                     pulsar_format = 'JSONEachRow'{extra_settings}
             """
         )
     instance.query(
@@ -1995,13 +2014,13 @@ def test_stream_error_mode_does_not_swallow_resource_errors(pulsar_cluster):
         """
     )
     instance.query(
-        """
+        f"""
         CREATE TABLE test.pulsar_stream_writer (data String)
         ENGINE = Pulsar
         SETTINGS pulsar_service_url = 'pulsar://pulsar1:6650',
                  pulsar_topic_list = 'stream_resource_error_topic',
                  pulsar_group_name = 'stream_resource_error_writer_group',
-                 pulsar_format = 'RawBLOB'
+                 pulsar_format = 'RawBLOB'{WRITER_SETTINGS}
         """
     )
 
@@ -2072,7 +2091,7 @@ def test_stream_error_mode_uses_type_defaults(pulsar_cluster):
             SETTINGS pulsar_service_url = 'pulsar://pulsar1:6650',
                      pulsar_topic_list = '{topic}',
                      pulsar_group_name = 'stream_enum_default_writer_group_{suffix}',
-                     pulsar_format = 'RawBLOB'
+                     pulsar_format = 'RawBLOB'{WRITER_SETTINGS}
             """
         )
         instance.query(f"INSERT INTO {writer} VALUES ('not json')")
@@ -2214,7 +2233,7 @@ def test_shutdown_interrupts_long_poll(pulsar_cluster):
             extra_settings=LONG_POLL_SETTINGS,
         )
     )
-    instance.query(pulsar_table("test.pulsar_writer", "long_poll_topic", "long_poll_writer_group"))
+    instance.query(pulsar_table("test.pulsar_writer", "long_poll_topic", "long_poll_writer_group", extra_settings=WRITER_SETTINGS))
     instance.query(
         """
         CREATE TABLE test.view (key UInt64, value UInt64)
@@ -2270,6 +2289,7 @@ def test_view_drop_interrupts_long_poll(pulsar_cluster):
                 "test.pulsar_writer",
                 topic,
                 f"view_drop_long_poll_writer_group_{suffix}",
+                extra_settings=WRITER_SETTINGS,
             )
         )
         instance.query(
@@ -2327,6 +2347,7 @@ def test_view_replaced_during_long_poll(pulsar_cluster):
                 "test.pulsar_writer",
                 topic,
                 f"view_replace_long_poll_writer_group_{suffix}",
+                extra_settings=WRITER_SETTINGS,
             )
         )
         for target in ["test.view", "test.view_replaced"]:

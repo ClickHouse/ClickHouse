@@ -870,6 +870,48 @@ class GH:
         return threads
 
     @classmethod
+    def list_pr_referencing_issues(cls, pr=None, repo=None, verbose=False):
+        """Return the issues, open and closed, whose body or comments link to a PR.
+
+        Reads the cross-reference events of the PR timeline, which GitHub records when the issue
+        is created, so unlike the search API it also returns issues created seconds ago.
+        """
+        if not repo:
+            repo = _Environment.get().REPOSITORY
+        if not pr:
+            pr = _Environment.get().PR_NUMBER
+        owner, name = repo.split("/", 1)
+
+        query = (
+            "query($owner:String!,$name:String!,$pr:Int!,$after:String){"
+            "repository(owner:$owner,name:$name){"
+            "pullRequest(number:$pr){"
+            "timelineItems(first:100,after:$after,itemTypes:[CROSS_REFERENCED_EVENT]){"
+            "pageInfo{hasNextPage endCursor}"
+            "nodes{... on CrossReferencedEvent{source{__typename "
+            "... on Issue{number title url state stateReason createdAt author{login}}"
+            "}}}}}}}"
+        )
+
+        issues = {}
+        cursor = None
+        while True:
+            variables = {"owner": owner, "name": name, "pr": int(pr)}
+            if cursor is not None:
+                variables["after"] = cursor
+            data = cls._gh_graphql_json(query, variables, verbose=verbose)
+            page = data["data"]["repository"]["pullRequest"]["timelineItems"]
+            for node in page["nodes"]:
+                source = node.get("source") or {}
+                if source.get("__typename") == "Issue":
+                    source.pop("__typename")
+                    issues[source["url"]] = source
+            if not page["pageInfo"]["hasNextPage"]:
+                break
+            cursor = page["pageInfo"]["endCursor"]
+        return list(issues.values())
+
+    @classmethod
     def post_pr_line_comment(
         cls,
         body_file,
@@ -2392,6 +2434,37 @@ if __name__ == "__main__":
         help="GraphQL node id of the review thread (from list-pr-review-threads)",
     )
 
+    referencing_parser = subparsers.add_parser(
+        "list-pr-referencing-issues",
+        help="List issues, open and closed, that link to a PR (prints JSON to stdout)",
+    )
+    referencing_parser.add_argument("--pr", type=int, default=None, help="PR number")
+    referencing_parser.add_argument(
+        "--repo", default=None, help="Repository in owner/repo format"
+    )
+
+    issue_parser = subparsers.add_parser(
+        "create-issue",
+        help="Create an issue with the title and body read from files (prints its URL)",
+    )
+    issue_parser.add_argument(
+        "--title-file", required=True, dest="title_file", help="File with the issue title"
+    )
+    issue_parser.add_argument(
+        "--body-file", required=True, dest="body_file", help="File with the Markdown body"
+    )
+    issue_parser.add_argument(
+        "--label", action="append", default=[], dest="labels", help="Label, may be repeated"
+    )
+    issue_parser.add_argument(
+        "--related",
+        default=None,
+        help="URL to add as a `Related:` line unless the body already contains it",
+    )
+    issue_parser.add_argument(
+        "--repo", default=None, help="Repository in owner/repo format"
+    )
+
     args = parser.parse_args()
 
     if args.command == "post-or-update":
@@ -2455,6 +2528,36 @@ if __name__ == "__main__":
     elif args.command == "unresolve-pr-review-thread":
         ok = GH.unresolve_pr_review_thread(args.thread_id)
         sys.exit(0 if ok else 1)
+    elif args.command == "list-pr-referencing-issues":
+        kwargs = {}
+        if args.pr is not None:
+            kwargs["pr"] = args.pr
+        if args.repo is not None:
+            kwargs["repo"] = args.repo
+        print(json.dumps(GH.list_pr_referencing_issues(**kwargs), indent=2))
+        sys.exit(0)
+    elif args.command == "create-issue":
+        with open(args.title_file, "r", encoding="utf-8") as f:
+            title = " ".join(f.read().split())
+        with open(args.body_file, "r", encoding="utf-8") as f:
+            body = f.read()
+        if not title:
+            print(f"ERROR: Empty title in {args.title_file}")
+            sys.exit(1)
+        # Move the link to a line of its own at the end: GitHub does not link a URL in code or a comment.
+        if args.related:
+            related_line = r"^Related: " + re.escape(args.related) + r"[ \t]*$\n?"
+            body = re.sub(related_line, "", body, flags=re.MULTILINE)
+            body = body.rstrip() + f"\n\nRelated: {args.related}\n"
+        # `create_issue` truncates a longer body, which can cut the `Related:` line.
+        if len(body) > 65536:
+            print(f"ERROR: The body is {len(body)} characters long, GitHub allows 65536")
+            sys.exit(1)
+        url = GH.create_issue(
+            title=title, body=body, labels=args.labels, repo=args.repo or "", verbose=True
+        )
+        print(url)
+        sys.exit(0)
     else:
         parser.print_help()
         sys.exit(1)

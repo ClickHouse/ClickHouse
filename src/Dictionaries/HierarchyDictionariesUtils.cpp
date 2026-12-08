@@ -45,7 +45,7 @@ namespace
     ChildToParentHierarchicalContext getChildToParentHierarchicalContext(
         const IDictionary * dictionary,
         const DictionaryAttribute & hierarchical_attribute,
-        const PaddedPODArray<UInt64> & initial_keys_to_request,
+        PaddedSpan<const UInt64> initial_keys_to_request,
         const DataTypePtr & key_type)
     {
         std::optional<UInt64> null_value;
@@ -62,7 +62,7 @@ namespace
             key_not_in_storage_default_value_column = makeNullable(key_not_in_storage_default_value_column);
 
         PaddedPODArray<UInt64> & keys_to_request = key_to_request_column_typed->getData();
-        keys_to_request.assign(initial_keys_to_request);
+        keys_to_request.assign(initial_keys_to_request.begin(), initial_keys_to_request.end());
 
         PaddedPODArray<UInt64> next_keys_to_request;
         HashSet<UInt64> already_requested_keys;
@@ -139,7 +139,7 @@ namespace
 }
 
 ColumnPtr getKeysDescendantsArray(
-    const PaddedPODArray<UInt64> & requested_keys,
+    PaddedSpan<const UInt64> requested_keys,
     const DictionaryHierarchicalParentToChildIndex & parent_to_child_index,
     size_t level,
     size_t & valid_keys)
