@@ -84,6 +84,7 @@ namespace ProfileEvents
     extern const Event FilesystemCacheReserveAheadRetries;
     extern const Event FilesystemCacheEvictionReusedIterator;
     extern const Event FilesystemCacheSkippedBusyPriorityLock;
+    extern const Event ExternalProcessingFilesFallbackFromCache;
 }
 
 using namespace std::chrono_literals;
@@ -1854,6 +1855,180 @@ TEST_F(FileCacheTest, TemporaryDataReadBufferSize)
 
         ASSERT_EQ(stat.compressed_size, 64);
     }
+}
+
+/// With a fallback volume, a temporary file is written to the cache while the cache has space for it,
+/// and the rest of the file is written to the volume. The file is read as one from both places.
+TEST_F(FileCacheTest, TemporaryDataFallbackToVolume)
+{
+    ServerUUID::setRandomForUnitTests();
+
+    DB::FileCacheSettings settings;
+    settings[FileCacheSetting::max_size] = 10_KiB;
+    settings[FileCacheSetting::max_file_segment_size] = 1_KiB;
+    settings[FileCacheSetting::path] = cache_base_path;
+    settings[FileCacheSetting::load_metadata_asynchronously] = false;
+    settings[FileCacheSetting::cache_policy] = FileCachePolicy::LRU;
+
+    DB::FileCache file_cache("fallback", settings);
+    file_cache.initialize();
+
+    DiskPtr disk;
+    SCOPE_EXIT_SAFE(destroyDisk(disk));
+    disk = createDisk("temporary_data_fallback_to_volume_test_dir");
+    VolumePtr volume = std::make_shared<SingleDiskVolume>("volume", disk);
+
+    /// Small buffers and no compression: a file takes many writes, so the cache fills up in the middle of it.
+    TemporaryDataOnDiskSettings tmp_data_settings;
+    tmp_data_settings.buffer_size = 1_KiB;
+    tmp_data_settings.compression_codec = "NONE";
+    auto tmp_data_scope = std::make_shared<TemporaryDataOnDiskScope>(tmp_data_settings, &file_cache, volume);
+
+    auto files_on_volume = [&]
+    {
+        size_t count = 0;
+        for (auto it = disk->iterateDirectory(""); it->isValid(); it->next())
+            ++count;
+        return count;
+    };
+
+    auto generate_data = [&](size_t size)
+    {
+        String data(size, '\0');
+        for (auto & c : data)
+            c = static_cast<char>('a' + rng() % 26);
+        return data;
+    };
+
+    auto read_all = [](ReadBuffer & in)
+    {
+        String data;
+        readStringUntilEOF(data, in);
+        return data;
+    };
+
+    auto fallbacks = [] { return ProfileEvents::global_counters[ProfileEvents::ExternalProcessingFilesFallbackFromCache]; };
+    const auto fallbacks_before = fallbacks();
+
+    /// A file that fits in the cache does not touch the volume.
+    {
+        TemporaryDataBuffer file(tmp_data_scope);
+        const String data = generate_data(4_KiB);
+        file.write(data.data(), data.size());
+
+        ASSERT_EQ(read_all(*file.read()), data);
+        ASSERT_TRUE(file.describeFilePath().starts_with("fscache://")) << file.describeFilePath();
+        ASSERT_EQ(file.describeFilePath().find(" + "), String::npos) << file.describeFilePath();
+        ASSERT_FALSE(file.getDisk());
+        ASSERT_EQ(files_on_volume(), 0);
+        ASSERT_EQ(fallbacks(), fallbacks_before);
+    }
+    ASSERT_EQ(file_cache.getUsedCacheSize(), 0);
+
+    /// A file that does not fit in the cache has its head in the cache and its tail on the volume.
+    {
+        TemporaryDataBuffer file(tmp_data_scope);
+
+        /// Three ranges of the file: in the cache, across the end of the data in the cache, and on the volume.
+        const String data1 = generate_data(6_KiB);
+        const String data2 = generate_data(8_KiB);
+        const String data3 = generate_data(8_KiB);
+
+        file.write(data1.data(), data1.size());
+        const size_t position2 = file.startNewBlock();
+        ASSERT_EQ(files_on_volume(), 0);
+        ASSERT_FALSE(file.getDisk());
+
+        file.write(data2.data(), data2.size());
+        const size_t position3 = file.startNewBlock();
+        ASSERT_EQ(files_on_volume(), 1);
+        ASSERT_EQ(file.getDisk().get(), disk.get());
+        ASSERT_EQ(fallbacks(), fallbacks_before + 1);
+
+        file.write(data3.data(), data3.size());
+        const auto stat = file.finishWriting();
+        ASSERT_EQ(stat.uncompressed_size, data1.size() + data2.size() + data3.size());
+
+        ASSERT_TRUE(file.describeFilePath().starts_with("fscache://")) << file.describeFilePath();
+        ASSERT_NE(file.describeFilePath().find(" + disk("), String::npos) << file.describeFilePath();
+        ASSERT_EQ(files_on_volume(), 1);
+        ASSERT_EQ(fallbacks(), fallbacks_before + 1);
+
+        /// The head stays in the cache: it takes most of the cache, and the rest of the file is not there.
+        const size_t head_size = file_cache.getUsedCacheSize();
+        ASSERT_GT(head_size, position2);
+        ASSERT_LE(head_size, 10_KiB);
+        ASSERT_LT(head_size, position3);
+
+        auto read_range = [&](size_t position, size_t until_position, size_t size)
+        {
+            String data(size, '\0');
+            auto in = file.readFromPosition(position, until_position);
+            in->readStrict(data.data(), size);
+            return data;
+        };
+
+        ASSERT_EQ(read_range(position3, 0, data3.size()), data3);
+        ASSERT_EQ(read_range(position2, position3, data2.size()), data2);
+        ASSERT_EQ(read_range(0, position2, data1.size()), data1);
+
+        ASSERT_EQ(read_all(*file.read()), data1 + data2 + data3);
+
+        /// The compressed frames, read at random positions in any order: the seeks go from one of the
+        /// two files to the other and within each of them.
+        const String raw = read_all(*file.readRaw(1_KiB));
+        ASSERT_EQ(raw.size(), stat.compressed_size);
+
+        auto raw_in = file.readRaw(1_KiB);
+        for (size_t i = 0; i < 1000; ++i)
+        {
+            const size_t position = rng() % raw.size();
+            const size_t size = std::min<size_t>(1 + rng() % 3_KiB, raw.size() - position);
+            if (rng() % 2)
+                raw_in->setReadUntilPosition(position + size);
+            else
+                raw_in->setReadUntilEnd();
+
+            ASSERT_EQ(raw_in->seek(position, SEEK_SET), position);
+            ASSERT_EQ(raw_in->getPosition(), position);
+
+            String part(size, '\0');
+            ASSERT_EQ(raw_in->readBig(part.data(), size), size);
+            ASSERT_EQ(part, raw.substr(position, size)) << "at position " << position << " of size " << size;
+            ASSERT_EQ(raw_in->getPosition(), position + size);
+        }
+    }
+    ASSERT_EQ(file_cache.getUsedCacheSize(), 0);
+    ASSERT_EQ(files_on_volume(), 0);
+
+    /// A file that the cache has no space for at all is written to the volume as a whole.
+    {
+        auto cached_data_holder = file_cache.getOrSet(
+            FileCacheKey::fromPath("cached_data"), 0, 10_KiB, 10_KiB, CreateFileSegmentSettings{}, 0, FileCache::getCommonOrigin());
+        for (auto & segment : *cached_data_holder)
+        {
+            std::string failure_reason;
+            ASSERT_TRUE(segment->getOrSetDownloader() == DB::FileSegment::getCallerId());
+            ASSERT_TRUE(segment->reserve(segment->range().size(), 1000, failure_reason));
+            download(segment);
+        }
+        const size_t cached_data_size = file_cache.getUsedCacheSize();
+        ASSERT_EQ(cached_data_size, 10_KiB);
+
+        TemporaryDataBuffer file(tmp_data_scope);
+        const String data = generate_data(3_KiB);
+        file.write(data.data(), data.size());
+
+        ASSERT_EQ(read_all(*file.read()), data);
+        ASSERT_NE(file.describeFilePath().find(" + disk("), String::npos) << file.describeFilePath();
+        ASSERT_EQ(file.getDisk().get(), disk.get());
+        ASSERT_EQ(files_on_volume(), 1);
+        ASSERT_EQ(fallbacks(), fallbacks_before + 2);
+
+        /// The data that is in use stays in the cache.
+        ASSERT_EQ(file_cache.getUsedCacheSize(), cached_data_size);
+    }
+    ASSERT_EQ(files_on_volume(), 0);
 }
 
 TEST_F(FileCacheTest, SLRUPolicy)
