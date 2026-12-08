@@ -99,6 +99,7 @@ void PushingPipelineExecutor::start()
     executor = createExecutor(pipeline.processors, pipeline.process_list_element);
     executor->setReadProgressCallback(pipeline.getReadProgressCallback());
     executor->setStepProfiler(pipeline.getStepProfiler());
+    executor->setRemovedProcessorProfiles(pipeline.removed_processor_profiles);
 
     if (!executor->executeUntil(&input_wait_flag))
         throwOnUnexpectedPipelineFinish(*pushing_source);

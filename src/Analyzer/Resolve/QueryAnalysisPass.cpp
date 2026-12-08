@@ -42,6 +42,8 @@ void QueryAnalysisPass::run(QueryTreeNodePtr & query_tree_node, ContextPtr conte
         replaced_storage,
         view_source_in_subqueries,
         allow_compound_table_identifier_qualification,
+        /* identifier_typo_hint_columns */ {},
+        /* typo_correction_columns */ nullptr,
         table_reference_resolutions);
     analyzer.resolve(query_tree_node, table_expression, context);
     createUniqueAliasesIfNecessary(query_tree_node, context);

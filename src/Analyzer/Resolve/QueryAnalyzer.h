@@ -1,5 +1,6 @@
 #pragma once
 
+#include <optional>
 #include <unordered_map>
 #include <unordered_set>
 #include <Analyzer/TableNode.h>
@@ -122,12 +123,23 @@ struct Settings;
 class QueryAnalyzer
 {
 public:
+    /// `identifier_typo_hint_columns_` restricts the `maybe you meant` suggestions for an unresolved
+    /// identifier to these names. A caller that analyzes an expression over every column of a table
+    /// but whose own subsequent check accepts only a part of them (@sa `KeyDescription::getKeyFromAST`)
+    /// uses it so that the suggestion names a column the expression may actually use. Unset means
+    /// every identifier visible in the scope is a candidate.
+    ///
+    /// `typo_correction_columns_` are additional candidates for the `maybe you meant` suggestions, for a
+    /// caller that resolves an expression over a part of the columns it accepts (@sa `buildExpressionCoreDAG`).
+    /// The list must outlive the analyzer.
     explicit QueryAnalyzer(
         bool only_analyze_,
         bool positional_arguments_already_resolved_ = false,
         StoragePtr replaced_storage_ = nullptr,
         bool view_source_in_subqueries_ = false,
         bool allow_compound_table_identifier_qualification_ = true,
+        std::optional<Names> identifier_typo_hint_columns_ = {},
+        const NamesAndTypesList * typo_correction_columns_ = nullptr,
         TableReferenceResolutions * table_reference_resolutions_ = nullptr);
     ~QueryAnalyzer();
 
@@ -431,6 +443,12 @@ private:
 
     const bool only_analyze;
 
+    /// @sa the constructor.
+    const std::optional<Names> identifier_typo_hint_columns;
+
+    /// @sa the constructor.
+    const NamesAndTypesList * const typo_correction_columns;
+
     /// Not passed to the analyzers of inlined views and their row policies: those queries are not printed from a resolved tree.
     const bool positional_arguments_already_resolved;
 
@@ -465,6 +483,13 @@ private:
     /// True while a parameterized view argument value is resolved: a scalar subquery there must
     /// fold to a literal, not a `__getScalar` reference. See `evaluateScalarSubqueryIfNeeded`.
     bool parameterized_view_arguments_in_resolve_process = false;
+
+    /// The working table and the `<cte_name>_settled` table of each `USING KEY` recursive CTE whose
+    /// recursive members are being resolved, with the name of the table. A scalar subquery or `EXISTS`
+    /// is evaluated once during analysis, while these tables are still empty, so reading them there
+    /// would silently fold a wrong constant instead of reading the state of each iteration.
+    /// See `evaluateScalarSubqueryIfNeeded`.
+    std::vector<std::pair<StoragePtr, String>> keyed_recursive_cte_tables_in_resolve_process;
 };
 
 }
