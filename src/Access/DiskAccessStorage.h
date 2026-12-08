@@ -73,7 +73,7 @@ private:
     protected:
         [[nodiscard]] bool equal(const IAccessEntity & other) const override
         {
-            return IAccessEntity::equal(other) && typeidEquals(typeid(other), typeid(EntityOnDisk));
+            return IAccessEntity::equal(other) && typeid(other) == typeid(EntityOnDisk);
         }
 
         AccessEntityType type;

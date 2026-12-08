@@ -8,10 +8,6 @@
 SET serialize_query_plan = 0;
 
 SET max_rows_to_group_by = 0;
--- With `max_threads = auto`, every statement is planned with the fair share of CPU slots at that moment
--- (`use_concurrency_control_for_max_threads`). The number of streams decides whether the read in order is split
--- into layers (`Skip merging: 1`), so the two plans that are compared below could differ. Pin it.
-SET max_threads = 4;
 -- CI randomizes query_plan_max_limit_for_top_k_optimization (can be tiny); pin it.
 SET query_plan_max_limit_for_top_k_optimization = 1000;
 SET enable_group_by_top_k_optimization = 1;

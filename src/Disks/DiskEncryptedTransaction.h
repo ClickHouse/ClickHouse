@@ -9,17 +9,25 @@
 #include <Disks/DiskCommitTransactionOptions.h>
 #include <IO/ReadBufferFromFile.h>
 #include <IO/WriteBufferFromFile.h>
-#include <IO/FileEncryptionKeys.h>
+#include <Common/SecretString.h>
 #include <Common/logger_useful.h>
 
 namespace DB
 {
 
-/// The keys of the disk (see FileEncryption::Keys) plus the disk they wrap.
-struct DiskEncryptedSettings : FileEncryption::Keys
+namespace FileEncryption { enum class Algorithm : uint8_t; }
+
+struct DiskEncryptedSettings
 {
     DiskPtr wrapped_disk;
     String disk_path;
+    SecretString current_key;
+    UInt128 current_key_fingerprint{};
+    FileEncryption::Algorithm current_algorithm{};
+    std::unordered_map<UInt128 /* fingerprint */, SecretString /* key */> all_keys;
+
+    /// Returns an encryption key found by its fingerprint.
+    [[nodiscard]] SecretString findKeyByFingerprint(UInt128 key_fingerprint, const String & path_for_logs) const;
 };
 
 
@@ -202,6 +210,13 @@ public:
     {
         auto wrapped_path = wrappedPath(path);
         delegate_transaction->setLastModified(wrapped_path, timestamp);
+    }
+
+    /// Just chmod.
+    void chmod(const String & path, mode_t mode) override
+    {
+        auto wrapped_path = wrappedPath(path);
+        delegate_transaction->chmod(wrapped_path, mode);
     }
 
     /// Set file at `path` as read-only.
