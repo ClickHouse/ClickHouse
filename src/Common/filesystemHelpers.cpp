@@ -373,9 +373,10 @@ bool fileOrSymlinkPathStartsWithResolvingDotDot(const String & path, const Strin
     if (path.contains('\0') || prefix_path.contains('\0'))
         return false;
 
-    const fs::path filesystem_path(path);
+    const fs::path filesystem_path = pathFromString(path);
+    const fs::path filesystem_prefix_path = pathFromString(prefix_path);
     if (std::none_of(filesystem_path.begin(), filesystem_path.end(), [](const fs::path & component) { return component == ".."; }))
-        return fileOrSymlinkPathStartsWith(filesystem_path, fs::path(prefix_path));
+        return fileOrSymlinkPathStartsWith(filesystem_path, filesystem_prefix_path);
 
     const fs::path resolved_path = resolveDotDotForContainmentCheck(filesystem_path, ec);
     if (ec)
@@ -383,7 +384,7 @@ bool fileOrSymlinkPathStartsWithResolvingDotDot(const String & path, const Strin
 
     /// The resolved head is canonical, so the prefix must be too: a symlink in `prefix_path` itself
     /// (e.g. `user_files_path` on another mount) must not put the paths through it outside.
-    const fs::path canonical_prefix_path = fs::weakly_canonical(prefix_path, ec);
+    const fs::path canonical_prefix_path = fs::weakly_canonical(filesystem_prefix_path, ec);
     if (ec)
         return false;
 
