@@ -398,6 +398,10 @@ bool optimizeAggregationOnGPU(QueryPlan::Node & node, QueryPlan::Nodes & nodes, 
     {
         if (below->children.size() != 1)
             GPU_AGGREGATION_REFUSE("an expression of other than one input below the aggregation");
+        /// An `arrayJoin` makes rows of each of its input, even when nothing reads what it makes: the aggregation of the
+        /// rows read would leave them out.
+        if (expression->getExpression().hasArrayJoin())
+            GPU_AGGREGATION_REFUSE("an `arrayJoin` in the expression below the aggregation");
         below = below->children.front();
     }
     auto * reading = typeid_cast<ReadFromMergeTree *>(below->step.get());

@@ -194,7 +194,7 @@ void ReadFromGPUCompressedColumns::initializePipeline(QueryPipelineBuilder & pip
     const size_t rows_to_read = parts.getRowsCountAllParts();
     /// At least two batches a reader, and tasks of fewer batches where there would be fewer tasks than readers.
     const size_t batch_rows
-        = std::min(batchRowsOf(parts, *read, batch_bytes, num_readers), std::max(min_batch_rows, rows_to_read / (2 * num_readers)));
+        = std::min(batchRowsOf(parts, *read, batch_bytes, num_readers), std::max(min_batch_rows, rows_to_read / num_readers / 2));
     const size_t num_batches = (rows_to_read + batch_rows - 1) / batch_rows;
     const size_t task_batches = std::clamp<size_t>(num_batches / num_readers, 1, batches_per_task);
     RangesInDataParts tasks = tasksOf(parts, batch_rows, task_batches);
