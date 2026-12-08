@@ -165,6 +165,34 @@ CHECK TABLE t_check_proj_rand SETTINGS check_query_verify_projection_deleted_row
 
 DROP TABLE t_check_proj_rand;
 
+-- A projection which reads another table is not verified either, because the table can change after the projection is built.
+SELECT 'projection which reads another table';
+
+DROP TABLE IF EXISTS t_check_proj_allowed;
+DROP TABLE IF EXISTS t_check_proj_in;
+
+CREATE TABLE t_check_proj_allowed (k UInt64) ENGINE = Memory;
+INSERT INTO t_check_proj_allowed VALUES (1), (2);
+
+CREATE TABLE t_check_proj_in
+(
+    k UInt64,
+    v UInt64,
+    PROJECTION p_subquery (SELECT k, v WHERE k IN (SELECT k FROM t_check_proj_allowed) ORDER BY v),
+    PROJECTION p_table (SELECT k, v WHERE k IN t_check_proj_allowed ORDER BY v)
+)
+ENGINE = MergeTree ORDER BY k
+SETTINGS min_bytes_for_wide_part = 0, lightweight_mutation_projection_mode = 'rebuild';
+
+INSERT INTO t_check_proj_in VALUES (1, 11), (2, 22), (3, 33);
+DELETE FROM t_check_proj_in WHERE k = 3;
+TRUNCATE TABLE t_check_proj_allowed;
+INSERT INTO t_check_proj_allowed VALUES (1);
+CHECK TABLE t_check_proj_in SETTINGS check_query_verify_projection_deleted_rows = 1;
+
+DROP TABLE t_check_proj_in;
+DROP TABLE t_check_proj_allowed;
+
 -- The names of the parts of a `ReplicatedMergeTree` table depend on the block numbers it allocates, so they are not shown.
 SELECT 'replicated';
 

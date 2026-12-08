@@ -5,8 +5,12 @@
 #include <Common/SipHash.h>
 #include <Core/Block.h>
 #include <Functions/FunctionFactory.h>
+#include <Interpreters/misc.h>
 #include <Interpreters/sortBlock.h>
 #include <Parsers/ASTFunction.h>
+#include <Parsers/ASTIdentifier.h>
+#include <Parsers/ASTSelectWithUnionQuery.h>
+#include <Parsers/ASTSubquery.h>
 #include <Processors/Executors/PullingPipelineExecutor.h>
 #include <QueryPipeline/Pipe.h>
 #include <QueryPipeline/QueryPipeline.h>
@@ -185,13 +189,25 @@ QueryPipeline readPart(
         /*allow_remote_fs_prefetch=*/ false));
 }
 
-/// Returns the first function in the query of a projection which can return different results for the same arguments, for example
-/// `rand` or `now`. The projection part keeps the result of one calculation of such a query, and the check calculates another one.
-/// A function which is not found is treated as such too, because it is not known what it calculates.
-std::optional<String> findNondeterministicFunction(const IAST & ast, const ContextPtr & context)
+/// Returns why the query of a projection cannot be calculated again with the same result, or an empty optional if it can.
+/// The projection part keeps the result of one calculation of such a query, and the check calculates another one.
+/// - A function which can return different results for the same arguments, for example `rand`, `now` or `dictGet`.
+///   A function which is not found is treated as such too, because it is not known what it calculates.
+/// - A subquery or a table on the right side of `IN`, whose contents can change independently of the part.
+std::optional<String> findNonRepeatableExpression(const IAST & ast, const ContextPtr & context)
 {
+    if (ast.as<ASTSubquery>() || ast.as<ASTSelectWithUnionQuery>())
+        return "uses a subquery";
+
     if (const auto * function = ast.as<ASTFunction>())
     {
+        if (functionIsInOrGlobalInOperator(function->name) && function->arguments && function->arguments->children.size() == 2)
+        {
+            /// `ASTTableIdentifier` derives from `ASTIdentifier`.
+            if (const auto * table = dynamic_cast<const ASTIdentifier *>(function->arguments->children[1].get()))
+                return fmt::format("reads the table {}", table->shortName());
+        }
+
         /// `lambda` and `untuple` are not registered in `FunctionFactory`, their arguments are visited below.
         /// Aggregate functions are verified by their finalized values, see `ProjectionDigest`.
         if (function->name != "lambda" && function->name != "untuple"
@@ -199,13 +215,13 @@ std::optional<String> findNondeterministicFunction(const IAST & ast, const Conte
         {
             auto builder = FunctionFactory::instance().tryGet(function->name, context);
             if (!builder || !builder->isDeterministic())
-                return function->name;
+                return fmt::format("uses the nondeterministic function {}", function->name);
         }
     }
 
     for (const auto & child : ast.children)
-        if (auto name = findNondeterministicFunction(*child, context))
-            return name;
+        if (auto reason = findNonRepeatableExpression(*child, context))
+            return reason;
     return {};
 }
 
@@ -289,11 +305,10 @@ ProjectionContentsCheckResult checkProjectionContents(const MergeTreeData::DataP
             continue;
         }
 
-        if (auto function = findNondeterministicFunction(*projection.query_ast, context))
+        if (auto reason = findNonRepeatableExpression(*projection.query_ast, context))
         {
             appendLine(result.note, fmt::format(
-                "Projection {} of part {} could not be verified: its query uses the nondeterministic function {}",
-                projection.name, part->name, *function));
+                "Projection {} of part {} could not be verified: its query {}", projection.name, part->name, *reason));
             continue;
         }
 
