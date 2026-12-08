@@ -39,9 +39,6 @@ struct FindKeysArgs
     const HashJoinTable & table;
     DisjunctState & disjunct;
     ProbeRows rows;
-    /// The rows `[first, first + size)` of the probe call that this search is a batch of. The kept key getter is built
-    /// for all of them (see `keptKeyGetter`).
-    ProbeRows call_rows;
     bool enable_prefetch = false;
     /// The search writes the result of block row `ind` to `words[ind - base]`, and with
     /// `FindKeysMode::WordsAndKeyOffsetsUpToRowLimit` also to `key_offsets[ind - base]`. A range of `rows` starts at `base`.
@@ -81,16 +78,19 @@ template <typename KeyGetter, bool is_asof_join>
 NO_INLINE std::shared_ptr<void> makeKeyGetter(const FindKeysArgs & args, bool prefetches)
 {
     const JoinOnKeyColumns & keys = args.keys();
-    const ScatteredBlock::Selector::Range call_rows{args.call_rows.first, args.call_rows.first + args.call_rows.size};
-    ColumnsHashing::RowRange rows = joinKeyRows<KeyGetter>(keys.null_map, keys.join_mask_column, call_rows, prefetches);
+    /// The first call of a block builds the getter (see `LeftBlockState`), and the later calls of the block share it.
+    const size_t block_rows = keys.key_columns.at(0)->size();
+    ColumnsHashing::RowRange rows;
     if (args.rows.rows)
     {
         /// A disjunct searched by row lists is searched by row lists only: the rows that the earlier disjuncts did not match,
         /// however few, and prefetched far ahead. So the keys are packed one by one.
-        rows.skips_rows = true;
+        rows = {.begin = 0, .end = block_rows, .skips_rows = true};
         if constexpr (requires { KeyGetter::packs_in_chunks; })
             rows.asks_few_rows = KeyGetter::packs_in_chunks;
     }
+    else
+        rows = joinKeyRows<KeyGetter>(keys.null_map, keys.join_mask_column, ScatteredBlock::Selector::Range{0, block_rows}, prefetches);
     return std::make_shared<KeyGetter>(
         createJoinKeyGetter<KeyGetter, is_asof_join>(keys.key_columns, args.table.keySizes(), args.table.keyRange(), rows));
 }
