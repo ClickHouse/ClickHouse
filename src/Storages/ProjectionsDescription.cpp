@@ -12,6 +12,7 @@
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/NestedUtils.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/parseColumnsListForTableFunction.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Analyzer/AggregationUtils.h>
@@ -339,7 +340,14 @@ ProjectionDescription ProjectionDescription::getProjectionFromAST(
     }
     else
     {
-        fillProjectionDescriptionByQuery(result, projection_definition->query->as<ASTProjectionSelectQuery &>(), columns, partition_key, query_context, *merge_tree_settings);
+        fillProjectionDescriptionByQuery(
+            result,
+            projection_definition->query->as<ASTProjectionSelectQuery &>(),
+            columns,
+            partition_key,
+            query_context,
+            *merge_tree_settings,
+            /*check_settings_of_query=*/isFreshDefinition(mode));
     }
 
     /// `WITH SETTINGS` is part of the table definition, so it is checked whenever that is
@@ -413,7 +421,8 @@ void ProjectionDescription::fillProjectionDescriptionByQuery(
     const ColumnsDescription & columns,
     const KeyDescription * partition_key,
     const ContextPtr & query_context,
-    const MergeTreeSettings & projection_settings)
+    const MergeTreeSettings & projection_settings,
+    bool check_settings_of_query)
 {
     auto projection_order_by = query.orderBy();
     result.query_ast = query.cloneToASTSelect();
@@ -429,6 +438,9 @@ void ProjectionDescription::fillProjectionDescriptionByQuery(
     /// `_part_offset` as physical columns, which would cause a conflict. Parent table cannot defines `_part_index` as
     /// physical column either because it's used to build part offset mapping during merge.
     bool can_hold_parent_part_offset = !(columns.has("_part_index") || columns.has("_part_offset") || columns.has("_parent_part_offset"));
+
+    /// a stored projection was checked when it was defined; only a fresh definition is checked with the settings of the query
+    ContextPtr key_context = check_settings_of_query ? query_context : createContextForStoredDefinition(query_context);
 
     /// make it a real `ORDER BY`; `tuple` because a matcher is valid only as a function argument
     auto & select_query = result.query_ast->as<ASTSelectQuery &>();
@@ -447,7 +459,7 @@ void ProjectionDescription::fillProjectionDescriptionByQuery(
 
     storeSettingsOfProjectionQuery(result.query_ast, query_context);
 
-    auto [planner, source_columns] = planProjectionQuery(result, columns, partition_key, query_context);
+    auto [planner, source_columns] = planProjectionQuery(result, columns, partition_key, key_context);
     const auto & query_tree = planner.getQueryTree();
     const auto & query_node = query_tree->as<QueryNode &>();
 
@@ -529,8 +541,8 @@ void ProjectionDescription::fillProjectionDescriptionByQuery(
             result.key_size = key_columns.size();
             auto order_expression = key_columns.size() == 1 ? key_columns.front() : makeASTFunction("tuple", std::move(key_columns));
             auto columns_with_state = ColumnsDescription(result.sample_block.getNamesAndTypesList());
-            metadata.sorting_key = KeyDescription::getKeyFromAST(order_expression, columns_with_state, {}, query_context);
-            metadata.primary_key = KeyDescription::getKeyFromAST(order_expression, columns_with_state, {}, query_context);
+            metadata.sorting_key = KeyDescription::getKeyFromAST(order_expression, columns_with_state, {}, key_context);
+            metadata.primary_key = KeyDescription::getKeyFromAST(order_expression, columns_with_state, {}, key_context);
             metadata.primary_key.definition_ast = nullptr;
         }
         else
@@ -547,8 +559,8 @@ void ProjectionDescription::fillProjectionDescriptionByQuery(
         result.type = ProjectionDescription::Type::Normal;
 
         const auto virtuals = MergeTreeData::createVirtuals(partition_key);
-        metadata.sorting_key = KeyDescription::getKeyFromAST(projection_order_by, columns, virtuals, query_context);
-        metadata.primary_key = KeyDescription::getKeyFromAST(projection_order_by, columns, virtuals, query_context);
+        metadata.sorting_key = KeyDescription::getKeyFromAST(projection_order_by, columns, virtuals, key_context);
+        metadata.primary_key = KeyDescription::getKeyFromAST(projection_order_by, columns, virtuals, key_context);
         metadata.primary_key.definition_ast = nullptr;
     }
 
@@ -800,7 +812,7 @@ Block ProjectionDescription::calculateByQuery(
     }
 
     /// `_part_offset` is added above, so it is an ordinary column of the source block.
-    ProjectionPlanner planner(query_ast, createQuerySource(table_metadata), context);
+    ProjectionPlanner planner(query_ast, createQuerySource(table_metadata), createContextForStoredDefinition(context));
     auto plan = type == ProjectionDescription::Type::Aggregate
         ? planner.buildPlanForAggregateProjection(std::move(source_block))
         : planner.buildPlanForNormalProjection(std::move(source_block));

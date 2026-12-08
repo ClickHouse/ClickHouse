@@ -102,6 +102,7 @@
 #include <Interpreters/convertColumnToType.h>
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Interpreters/inplaceBlockConversions.h>
+#include <Interpreters/parseColumnsListForTableFunction.h>
 #include <Interpreters/QueryMetadataCache.h>
 #include <Interpreters/RenameColumnVisitor.h>
 #include <Functions/FunctionFactory.h>
@@ -7606,7 +7607,8 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
                 if (!uses_changed && projection.type == ProjectionDescription::Type::Aggregate && projection.query_ast)
                 {
                     /// a key can be an alias of the projection query, so the keys come from the resolved query
-                    auto query_tree = buildProjectionQueryTree(projection.query_ast, projection.createQuerySource(old_metadata), local_context);
+                    auto query_tree = buildProjectionQueryTree(
+                        projection.query_ast, projection.createQuerySource(old_metadata), createContextForStoredDefinition(local_context));
                     uses_changed = ast_uses_changed_subcolumn(
                         query_tree->as<QueryNode &>().getGroupByNode()->toAST({.fully_qualified_identifiers = false}));
                 }

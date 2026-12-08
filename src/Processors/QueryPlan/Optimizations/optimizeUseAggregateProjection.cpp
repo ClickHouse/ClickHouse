@@ -48,6 +48,7 @@
 #include <Planner/PlannerProjection.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/parseColumnsListForTableFunction.h>
 #include <Interpreters/GatherFunctionQuantileVisitor.h>
 #include <Storages/MergeTree/MergeTreeDataSelectExecutor.h>
 #include <Storages/MergeTree/MergeTreeIndices.h>
@@ -317,7 +318,7 @@ static AggregateProjectionInfo getAggregatingProjectionInfo(
     const ContextPtr & context,
     const Block & key_virtual_columns)
 {
-    ProjectionPlanner projection_planner(projection.query_ast, projection.createQuerySource(table_metadata), context);
+    ProjectionPlanner projection_planner(projection.query_ast, projection.createQuerySource(table_metadata), createContextForStoredDefinition(context));
 
     AggregateProjectionInfo info;
     info.context = projection_planner.getContext();
