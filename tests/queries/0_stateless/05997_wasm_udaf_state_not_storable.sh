@@ -42,6 +42,10 @@ SELECT '-- a projection and a TTL keep states';
 ALTER TABLE src ADD PROJECTION p (SELECT k, ${P}avg(x) GROUP BY k); -- { serverError DATA_TYPE_CANNOT_BE_USED_IN_TABLES }
 CREATE TABLE t (k UInt64, x Float64, PROJECTION p (SELECT k, ${P}avg(x) GROUP BY k)) ENGINE = MergeTree ORDER BY k; -- { serverError DATA_TYPE_CANNOT_BE_USED_IN_TABLES }
 CREATE TABLE t (k UInt64, d DateTime, x Float64) ENGINE = MergeTree ORDER BY k TTL d + INTERVAL 1 DAY GROUP BY k SET x = ${P}avg(x); -- { serverError BAD_TTL_EXPRESSION }
+-- The state of \`any\` holds a state of the function. Without the setting, another check of the TTL expression fails first.
+SET allow_suspicious_ttl_expressions = 1;
+CREATE TABLE t (k UInt64, d DateTime, x Float64, y Float64) ENGINE = MergeTree ORDER BY k TTL d + INTERVAL 1 DAY GROUP BY k SET y = finalizeAggregation(any(initializeAggregation('${P}avgState', x))); -- { serverError BAD_TTL_EXPRESSION }
+SET allow_suspicious_ttl_expressions = 0;
 
 SELECT '-- a view with a final result is correct';
 CREATE VIEW v AS SELECT k, ${P}avg(x) AS a FROM src GROUP BY k;
