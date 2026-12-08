@@ -102,15 +102,15 @@ SELECT 'merge_sample_horizontal',
     arrayExists(k -> reinterpretAsFloat32(substring(cb, k * 16 + 1, 4)) > 50, range(16));
 
 -- Three parts of 40000 rows, one cluster each, merged vertically: each has more rows than the training sample but less
--- than half of the merged rows, so the codebook is trained on granules spread over all of them.
+-- than half of the merged rows, so the codebook is trained on granules spread over all of them. Only OPTIMIZE merges
+-- them: a merge of two would leave a part with two thirds of the rows.
 DROP TABLE IF EXISTS pq_merge_vertical;
 CREATE TABLE pq_merge_vertical (c UInt8, id UInt32, vec Array(Float32) CODEC(Quantized('product', 16, 4, 4)))
 ENGINE = MergeTree ORDER BY (c, id)
 SETTINGS index_granularity = 256, index_granularity_bytes = 0, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0,
-    enable_vertical_merge_algorithm = 1, vertical_merge_algorithm_min_rows_to_activate = 1, vertical_merge_algorithm_min_columns_to_activate = 1;
+    enable_vertical_merge_algorithm = 1, vertical_merge_algorithm_min_rows_to_activate = 1, vertical_merge_algorithm_min_columns_to_activate = 1,
+    max_bytes_to_merge_at_max_space_in_pool = 1;
 
--- A background merge of two of the parts would leave a part with two thirds of the rows.
-SYSTEM STOP MERGES pq_merge_vertical;
 INSERT INTO pq_merge_vertical
 SELECT c, id, arrayMap(j -> toFloat32([-101., 0., 100.][c + 1] + (sipHash64(id, j) % 1000) / 1000.), range(16))
 FROM (SELECT 0 AS c, number AS id FROM numbers(40000));
@@ -121,7 +121,6 @@ INSERT INTO pq_merge_vertical
 SELECT c, id, arrayMap(j -> toFloat32([-101., 0., 100.][c + 1] + (sipHash64(id, j) % 1000) / 1000.), range(16))
 FROM (SELECT 2 AS c, 200000 + number AS id FROM numbers(40000));
 
-SYSTEM START MERGES pq_merge_vertical;
 OPTIMIZE TABLE pq_merge_vertical FINAL;
 
 WITH (SELECT any(vec.product_quantization_codebook) FROM pq_merge_vertical) AS cb
