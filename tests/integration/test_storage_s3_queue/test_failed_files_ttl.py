@@ -847,21 +847,13 @@ def test_ordered_mode_non_max_processed_file_clears_stale_retriable_marker(start
         f"file, got: {retries_before_fix}"
     )
 
-    # First let a lexicographically larger valid file be processed, so that it becomes the
-    # bucket's max-processed file. Only then fix the flaky file: it is now always below the
-    # max, so it deterministically goes through the non-max success branch, regardless of
-    # when the background polls happen.
-    put_s3_file_content(started_cluster, f"{files_path}/{valid_file}", b"4,5,6\n")
-    valid_ready = False
-    for _ in range(60):
-        result = node.query(f"SELECT count() FROM {dst_table_name}").strip()
-        if result and int(result) >= 1:
-            valid_ready = True
-            break
-        time.sleep(1)
-    assert valid_ready, "valid file was never processed"
-
+    # Stop consumption, fix the flaky file and publish the valid file, then start again, so that
+    # the first poll sees both files and commits them in one batch. z_valid.csv is then the
+    # bucket's max file and a_flaky.csv deterministically takes the non-max success branch.
+    node.query(f"SYSTEM STOP {table_name}")
     put_s3_file_content(started_cluster, f"{files_path}/{flaky_file}", b"1,2,3\n")
+    put_s3_file_content(started_cluster, f"{files_path}/{valid_file}", b"4,5,6\n")
+    node.query(f"SYSTEM START {table_name}")
 
     processed_ready = False
     for _ in range(60):
