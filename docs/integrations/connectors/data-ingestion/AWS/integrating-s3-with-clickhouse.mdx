@@ -12,6 +12,8 @@ integration:
 
 import BucketDetails from '/snippets/_S3_authentication_and_bucket.mdx';
 
+import { Image } from "/snippets/components/Image.jsx";
+
 You can insert data from S3 into ClickHouse and also use S3 as an export destination, thus allowing interaction with "Data Lake" architectures. Furthermore, S3 can provide "cold" storage tiers and assist with separating storage and compute. In the sections below we use the New York City taxi dataset to demonstrate the process of moving data between S3 and ClickHouse, as well as identifying key configuration parameters and providing hints on optimizing performance.
 
 ## S3 table functions {#s3-table-functions}
@@ -27,7 +29,7 @@ where:
 * path — Bucket URL with a path to the file. This supports following wildcards in read-only mode: `*`, `?`, `{abc,def}` and `{N..M}` where `N`, `M` are numbers, `'abc'`, `'def'` are strings. For more information, see the docs on [using wildcards in path](/reference/engines/table-engines/integrations/s3#wildcards-in-path).
 * format — The [format](/reference/formats/index#formats-overview) of the file.
 * structure — Structure of the table. Format `'column1_name column1_type, column2_name column2_type, ...'`.
-* compression — Parameter is optional. Supported values: `none`, `gzip/gz`, `deflate`, `brotli/br`, `xz/LZMA`, `zstd/zst`, `lz4`, `bz2`, `snappy`. By default, it will autodetect compression by file extension. For `snappy`, the wire format is selected by the [snappy_mode](/reference/settings/session-settings/other#snappy_mode) setting (`basic` by default).
+* compression — Parameter is optional. Supported values: `none`, `gzip/gz`, `brotli/br`, `xz/LZMA`, `zstd/zst`. By default, it will autodetect compression by file extension.
 
 Using wildcards in the path expression allow multiple files to be referenced and opens the door for parallelism.
 
@@ -236,10 +238,6 @@ To execute this over a secure SSL connection, utilize the `remoteSecure` functio
 
 You can write to files in S3 using the `s3` table function. This will require appropriate permissions. We pass the credentials needed in the request, but view the [Managing Credentials](#managing-credentials) page for more options.
 
-<Warning>
-When exporting from ClickHouse Cloud to Amazon S3, use the bucket's regional S3 endpoint, such as `https://my-bucket.s3.eu-west-1.amazonaws.com/...`, instead of the global `https://s3.amazonaws.com/...` endpoint. Using the global endpoint can result in additional data transfer charges.
-</Warning>
-
 In the simple example below, we use the table function as a destination instead of a source. Here we stream 10,000 rows from the `trips` table to a bucket, specifying `lz4` compression and output type of `CSV`:
 
 ```sql
@@ -341,7 +339,7 @@ CREATE TABLE s3_engine_table (name String, value UInt32)
 * `path` — Bucket URL with a path to the file. Supports following wildcards in read-only mode: `*`, `?`, `{abc,def}` and `{N..M}` where N, M — numbers, 'abc', 'def' — strings. For more information, see [here](/reference/engines/table-engines/integrations/s3#wildcards-in-path).
 * `format` — The[ format](/reference/formats/index#formats-overview) of the file.
 * `aws_access_key_id`, `aws_secret_access_key` - Long-term credentials for the AWS account user. You can use these to authenticate your requests. The parameter is optional. If credentials aren't specified, configuration file values are used. For more information, see [Managing credentials](#managing-credentials).
-* `compression` — Compression type. Supported values: none, gzip/gz, deflate, brotli/br, xz/LZMA, zstd/zst, lz4, bz2, snappy. The parameter is optional. By default, it will autodetect compression by file extension. For `snappy`, the wire format is selected by the [snappy_mode](/reference/settings/session-settings/other#snappy_mode) setting (`basic` by default).
+* `compression` — Compression type. Supported values: none, gzip/gz, brotli/br, xz/LZMA, zstd/zst. The parameter is optional. By default, it will autodetect compression by file extension.
 
 ### Reading data {#reading-data}
 
@@ -814,97 +812,7 @@ SELECT * FROM s3_table1;
 6.  In the AWS console, navigate to the buckets, and select the new one and the folder.
 You should see something like the following:
 
-<div className="ch-image-lg">
-
-<Frame>
-
-![S3 bucket view in AWS console showing ClickHouse data files stored in S3](/images/integrations/data-ingestion/s3/s3-j.webp)
-
-</Frame>
-
-</div>
-
-## Best practices for S3 disks {#s3-disk-best-practices}
-
-A `MergeTree` table on an `s3` disk keeps its data in the bucket, and the metadata that maps every object to a file of a part on the server's local disk.
-Only that server knows which objects it uses.
-The bucket settings below either break that link or keep data in the bucket that nothing uses.
-
-### Abort incomplete multipart uploads {#s3-abort-incomplete-multipart-uploads}
-
-ClickHouse writes large files with multipart uploads.
-It aborts an upload that fails, but a server that crashes or is killed during an upload leaves the uploaded parts in the bucket, and the server does not clean them up when it restarts.
-Incomplete uploads are not objects, so they do not show up in object listings, but the storage they use is billed.
-Add a lifecycle rule that aborts incomplete multipart uploads after a few days.
-For Amazon S3, see [Configuring a bucket lifecycle configuration to delete incomplete multipart uploads](https://docs.aws.amazon.com/AmazonS3/latest/userguide/mpu-abort-incomplete-mpu-lifecycle-config.html).
-
-### Do not expire or delete objects outside ClickHouse {#s3-do-not-delete-objects}
-
-ClickHouse deletes the objects of a part itself when the part is no longer needed, for example after a merge, a mutation or a `DROP TABLE`.
-Do not add lifecycle rules that expire objects under the disk's path, and do not delete them by hand.
-A query that reads a missing object fails with `The specified key does not exist`, and the [`DiskS3NoSuchKeyErrors`](/reference/system-tables/metrics#disks3nosuchkeyerrors) metric grows.
-A `ReplicatedMergeTree` table can fetch the part again from another replica, but a `MergeTree` table has no other copy.
-To keep data for a limited time, use a [table TTL](/reference/engines/table-engines/mergetree-family/mergetree#table_engine-mergetree-ttl) instead.
-
-### Do not enable versioning {#s3-do-not-enable-versioning}
-
-ClickHouse deletes objects without a version ID.
-In a bucket with versioning enabled, a delete only adds a delete marker, so the data of every part removed by a merge, a mutation or a `DROP TABLE` stays in the bucket as noncurrent versions.
-Because merges rewrite data all the time, these versions grow with the amount of data written, not with the size of the tables.
-If versioning has to stay enabled, add a lifecycle rule that expires noncurrent versions.
-
-### Do not use bucket replication {#s3-do-not-use-bucket-replication}
-
-The objects of an `s3` disk cannot be turned back into tables on their own: which object belongs to which file is recorded only in the server's local metadata.
-A replicated bucket therefore doubles the storage cost without giving you a copy that you can restore.
-To keep a copy of the data in another bucket or region, use [`BACKUP`](/concepts/features/backup-restore/overview), or a replica of a `ReplicatedMergeTree` table with a disk of its own.
-
-### Do not use FUSE over S3 as a local disk {#s3-do-not-use-fuse}
-
-Tools such as s3fs or Mountpoint for Amazon S3 mount a bucket as a file system, but they do not support hard links or atomic renames of directories.
-A `MergeTree` table on a local disk relies on both: hard links for mutations, `ALTER TABLE ... FREEZE` and backups, and directory renames to commit parts.
-Configure an `s3` disk instead.
-
-### Give each server its own path {#s3-one-path-per-server}
-
-Object keys are random, and each server records only the objects it writes, so a server cannot track or clean up the objects that another server writes to the same path.
-Disks with [`plain_rewritable` metadata](/concepts/features/configuration/server-config/storing-data#s3-plain-rewritable-storage) keep their metadata in the bucket and build it at startup by listing their path.
-Servers that share such a path see each other's files, and one server can delete data that another one still reads.
-
-Give every server that writes its own path.
-Only disks with `readonly` set to `true` can point to the path of a disk that writes, as described in [Metadata snapshot](/concepts/features/configuration/server-config/storing-data#plain-rewritable-metadata-snapshot).
-The `endpoint` and `endpoint_subpath` parameters expand [macros](/reference/settings/server-settings/settings/other#macros), so one configuration file can serve all servers:
-
-```xml
-<endpoint>https://my-bucket.s3.amazonaws.com/clickhouse/{shard}/{replica}/</endpoint>
-```
-
-### Use a separate bucket for ClickHouse {#s3-separate-bucket}
-
-Lifecycle rules, versioning, replication and access policies are set for a whole bucket.
-In a bucket shared with other workloads, a setting that suits them, such as an expiration rule, can also apply to ClickHouse's objects.
-
-### Check for orphaned objects {#s3-check-orphaned-objects}
-
-Objects that no server references stay in the bucket and are billed, for example after a server has lost its local metadata.
-To find them, compare the size of the disk's path in the bucket with the size of the files that ClickHouse references, from [`system.remote_data_paths`](/reference/system-tables/remote_data_paths):
-
-```sql
-SELECT formatReadableSize(sum(size)) AS referenced
-FROM
-(
-    SELECT DISTINCT remote_path, size
-    FROM system.remote_data_paths
-    WHERE disk_name = 's3_disk'
-)
-SETTINGS traverse_shadow_remote_data_paths = 1
-```
-
-The setting [`traverse_shadow_remote_data_paths`](/reference/settings/session-settings/other#traverse_shadow_remote_data_paths) also counts the parts frozen with [`ALTER TABLE ... FREEZE`](/reference/statements/alter/partition#freeze-partition), which stay in the bucket until they are unfrozen, even after their table is dropped.
-The query does not count backups written with `BACKUP ... TO Disk('s3_disk', ...)`: they are copies of the parts, with objects of their own under the same path.
-Keep backups on a disk used only for them, as [BACKUP / RESTORE to disk](/concepts/features/backup-restore/local-disk#backuprestore-using-an-s3-disk) recommends.
-A path much larger than `referenced` can hold orphaned objects, or backups written to the same disk.
-A path smaller than `referenced` is missing objects that were deleted outside ClickHouse.
+<Image img="/images/integrations/data-ingestion/s3/s3-j.webp" size="lg" border alt="S3 bucket view in AWS console showing ClickHouse data files stored in S3" />
 
 ## Replicating a single shard across two AWS regions using S3 Object Storage {#s3-multi-region}
 
@@ -1297,25 +1205,9 @@ These tests will verify that data is being replicated across the two servers, an
 
   Check the S3 data in each S3 Bucket (the totals aren't shown, but both buckets have approximately 36 MiB stored after the inserts):
 
-<div className="ch-image-lg">
+<Image img="/images/integrations/data-ingestion/s3/bucket1.webp" size="lg" border alt="Size of data in first S3 bucket showing storage usage metrics" />
 
-<Frame>
-
-![Size of data in first S3 bucket showing storage usage metrics](/images/integrations/data-ingestion/s3/bucket1.webp)
-
-</Frame>
-
-</div>
-
-<div className="ch-image-lg">
-
-<Frame>
-
-![Size of data in second S3 bucket showing storage usage metrics](/images/integrations/data-ingestion/s3/bucket2.webp)
-
-</Frame>
-
-</div>
+<Image img="/images/integrations/data-ingestion/s3/bucket2.webp" size="lg" border alt="Size of data in second S3 bucket showing storage usage metrics" />
 
 ## S3Express {#s3express}
 
