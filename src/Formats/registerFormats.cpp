@@ -87,6 +87,8 @@ void registerOutputFormatNpy(FormatFactory & factory);
 void registerInputFormatNetCDF(FormatFactory & factory);
 void registerOutputFormatNetCDF(FormatFactory & factory);
 void registerInputFormatForm(FormatFactory & factory);
+void registerInputFormatExcel(FormatFactory & factory);
+void registerOutputFormatXLSX(FormatFactory & factory);
 #if USE_SQLITE
 void registerInputFormatSQLite(FormatFactory & factory);
 void registerOutputFormatSQLite(FormatFactory & factory);
@@ -174,6 +176,7 @@ void registerOneSchemaReader(FormatFactory & factory);
 void registerNpySchemaReader(FormatFactory & factory);
 void registerNetCDFSchemaReader(FormatFactory & factory);
 void registerFormSchemaReader(FormatFactory & factory);
+void registerExcelSchemaReaders(FormatFactory & factory);
 #if USE_SQLITE
 void registerSQLiteSchemaReader(FormatFactory & factory);
 #endif
@@ -266,6 +269,8 @@ void registerFormats()
     registerOutputFormatNpy(factory);
     registerInputFormatNetCDF(factory);
     registerOutputFormatNetCDF(factory);
+    registerOutputFormatXLSX(factory);
+    registerInputFormatExcel(factory);
 #if USE_SQLITE
     registerInputFormatSQLite(factory);
     registerOutputFormatSQLite(factory);
@@ -354,6 +359,7 @@ void registerFormats()
     registerNpySchemaReader(factory);
     registerNetCDFSchemaReader(factory);
     registerFormSchemaReader(factory);
+    registerExcelSchemaReaders(factory);
 #if USE_SQLITE
     registerSQLiteSchemaReader(factory);
 #endif
