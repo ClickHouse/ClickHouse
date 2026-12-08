@@ -497,7 +497,7 @@ try
         /// Only `cd` changes cwd; return it when it changed so clients (e.g. the dashboard)
         /// can track navigation without reimplementing path parsing / existence checks.
         if (client.cwd != cwd_before)
-            response_json.set("cwd", client.cwd.string());
+            response_json.set("cwd", client.cwd);
     }
 
     std::ostringstream oss; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
