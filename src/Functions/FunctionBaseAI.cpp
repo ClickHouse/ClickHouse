@@ -412,7 +412,6 @@ void FunctionBaseAI::throwIfNotAllowed(const ContextPtr & context, std::string_v
             "AI functions cannot be used in expressions executed in the background: mutations, keys, TTL, skip indexes "
             "and projections. Use a lightweight `UPDATE` or `INSERT ... SELECT` instead");
 
-    /// The query runs on the initiator: a worker task has no user and its own per-query AI limits.
     context->addDistributedPlanLocalObject(DistributedPlanLocalObject::Kind::AIFunction, String(function_name));
 }
 
