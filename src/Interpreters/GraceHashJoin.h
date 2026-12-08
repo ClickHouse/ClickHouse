@@ -154,9 +154,21 @@ private:
     /// Replaces `hash_join` with an empty join for bucket `bucket_index`.
     void startInMemoryJoin(size_t bucket_index, size_t parallel_streams = 0);
 
+    /// Where a right block comes from: the right side of the query or a block that `SpillingHashJoin` hands over, or the right
+    /// file of `current_bucket`, read by one stream or by one of the streams that load the bucket together.
+    enum class RightBlockSource : uint8_t
+    {
+        Input,
+        BucketFile,
+        ParallelBucketFile,
+    };
+
     /// Scatters a right block into the buckets and splits the bucket in memory on overflow.
     void addBlockToJoinImpl(
-        Block block, JoinBuildContext context, HashJoin::TakenStoredBlock * taken_block = nullptr, bool parallel_load = false);
+        Block block,
+        JoinBuildContext context,
+        HashJoin::TakenStoredBlock * taken_block = nullptr,
+        RightBlockSource source = RightBlockSource::Input);
 
     /// Inserts `block` into `hash_join`. Returns whether the join stored it. Caller holds `hash_join_mutex`.
     bool addToInMemoryJoin(const Block & block, JoinBuildContext context, bool checked, bool & refused);
@@ -236,6 +248,7 @@ private:
     SharedHeader right_sample_block;
     Block output_sample_block;
     bool any_take_last_row;
+    /// `grace_hash_join_initial_buckets` clamped to `grace_hash_join_max_buckets` and rounded up to a power of two.
     const size_t initial_num_buckets;
     const size_t max_num_buckets;
     const size_t external_join_threshold;
