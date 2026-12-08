@@ -45,6 +45,10 @@ public:
         if (array_filter_arguments_nodes.size() < 2)
             return;
 
+        /// `length` reads `arrayFilter` as a `GROUP BY` key from the aggregation result, which does not have the array.
+        if (readsGroupByKey(node))
+            return;
+
         /// Build a new node instead of rewriting the old one in place: the `arrayFilter` node can be
         /// referenced from somewhere else in the query tree, and its own result is still an array there.
         auto array_count_function_node = std::make_shared<FunctionNode>("arrayCount");

@@ -1,0 +1,26 @@
+-- `length` of an `arrayFilter` that is a `GROUP BY` key reads the key after aggregation, not the array that the key filters.
+
+{% for rewrite in [0, 1] -%}
+SET optimize_rewrite_array_filter_length_to_array_count = {{ rewrite }};
+SELECT 'optimize_rewrite_array_filter_length_to_array_count = {{ rewrite }}';
+
+SELECT 'HAVING';
+SELECT arrayFilter(x -> x > 1, [number, 2]) AS k, count() FROM numbers(3) GROUP BY k HAVING length(k) > 1;
+
+SELECT 'SELECT, ORDER BY';
+SELECT arrayFilter(x -> x > 1, [number, 2]) AS k, length(k), count() FROM numbers(3) GROUP BY k ORDER BY length(k) DESC, k;
+
+SELECT 'ROLLUP';
+SELECT arrayFilter(x -> x > 1, [number, 2]) AS k, number, length(k), count() FROM numbers(3) GROUP BY ROLLUP(k, number) ORDER BY ALL;
+
+SELECT 'group_by_use_nulls';
+SELECT arrayFilter(x -> x > 1, [number, 2]) AS k, length(k), count() FROM numbers(3) GROUP BY k WITH ROLLUP ORDER BY ALL SETTINGS group_by_use_nulls = 1;
+
+{% endfor -%}
+
+-- Before aggregation `length(arrayFilter(...))` is still rewritten to `arrayCount`.
+SET optimize_rewrite_array_filter_length_to_array_count = 1;
+SELECT 'WHERE and aggregate function arguments';
+EXPLAIN SYNTAX run_query_tree_passes = 1
+SELECT arrayFilter(x -> x > 1, [number, 2]) AS k, sum(length(k)) FROM numbers(3) WHERE length(k) > 0 GROUP BY k HAVING length(k) > 1
+FORMAT TSVRaw;
