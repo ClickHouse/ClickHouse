@@ -28,6 +28,11 @@ OK
 --- grant on some of the columns of the alias table, with a column transformer
 (ACCESS_DENIED)
 (ACCESS_DENIED)
+--- grant on some of the columns of an ordinary table, with a column matcher
+OK
+OK
+1	0
+1	0
 --- with the grant
 OK
 OK

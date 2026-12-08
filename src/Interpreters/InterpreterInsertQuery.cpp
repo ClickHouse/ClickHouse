@@ -269,11 +269,13 @@ bool InterpreterInsertQuery::checkStorageInsertAccessBeforeColumnExpansion(
         if (!access->isGranted(AccessType::INSERT, database, table_name))
         {
             /// With a grant only on some of the columns, the exact columns of the insert are checked after the expansion.
-            /// That is safe only for a plain list of column names: an error of the expansion names only what the user wrote.
-            /// A matcher or a transformer (e.g. `COLUMNS('^secret$') APPLY toString`) is expanded over the columns of the
-            /// table, and its error would name a column the user has no grant on, so it requires the grant on the whole table.
+            /// For an `Alias` table, that is safe only for a plain list of column names: an error of the expansion names only
+            /// what the user wrote. A matcher or a transformer (e.g. `COLUMNS('^secret$') APPLY toString`) is expanded over the
+            /// columns of the hidden target, and its error would name a column the user has no grant on, so it requires the
+            /// grant on the whole table. Other storages do not hide anything behind their columns, so a matcher is allowed there,
+            /// as before.
             bool only_column_names = true;
-            if (query.columns)
+            if (query.columns && table->as<StorageAlias>())
             {
                 for (const auto & column_ast : query.columns->children)
                 {

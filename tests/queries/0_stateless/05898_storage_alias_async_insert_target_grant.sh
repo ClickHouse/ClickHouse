@@ -37,12 +37,14 @@ $CLICKHOUSE_CLIENT --multiline -q "
     CREATE TABLE alias ENGINE = Alias(currentDatabase(), 'target');
     CREATE TABLE hidden_05898 (x UInt32, y UInt32) ENGINE = MergeTree ORDER BY tuple();
     CREATE TABLE partial_alias ENGINE = Alias(currentDatabase(), 'hidden_05898');
+    CREATE TABLE plain_05898 (x UInt32, y UInt32) ENGINE = MergeTree ORDER BY tuple();
     GRANT INSERT ON ${CLICKHOUSE_DATABASE}.alias TO $user;
     GRANT INSERT ON ${CLICKHOUSE_DATABASE}.alias TO $revoked_user;
     REVOKE SHOW TABLES ON ${CLICKHOUSE_DATABASE}.alias FROM $revoked_user;
     GRANT INSERT(secret_column_05898) ON ${CLICKHOUSE_DATABASE}.alias TO $column_user;
     GRANT INSERT(alias_05898, materialized_05898) ON ${CLICKHOUSE_DATABASE}.alias TO $non_insertable_user;
     GRANT INSERT(x) ON ${CLICKHOUSE_DATABASE}.partial_alias TO $partial_user;
+    GRANT INSERT(x) ON ${CLICKHOUSE_DATABASE}.plain_05898 TO $partial_user;
 "
 
 echo "--- no grant on the target table"
@@ -110,6 +112,15 @@ for async_insert in 0 1; do
         -q "INSERT INTO partial_alias (COLUMNS('^y$') APPLY toString) SETTINGS async_insert = $async_insert, wait_for_async_insert = 0 VALUES ('1')" 2>&1 \
         | grep -oE '\(ACCESS_DENIED\)|toString\(y\)|hidden_05898' | sort -u
 done
+
+echo "--- grant on some of the columns of an ordinary table, with a column matcher"
+# An ordinary table hides nothing behind its columns, so a matcher within the granted columns is allowed.
+for async_insert in 0 1; do
+    $CLICKHOUSE_CLIENT --user "$partial_user" --password password --send_logs_level=none \
+        -q "INSERT INTO plain_05898 (COLUMNS('^x$')) SETTINGS async_insert = $async_insert, wait_for_async_insert = 1 VALUES (1)" 2>&1 \
+        && echo "OK"
+done
+$CLICKHOUSE_CLIENT -q "SELECT x, y FROM plain_05898 ORDER BY ALL"
 
 echo "--- with the grant"
 $CLICKHOUSE_CLIENT -q "GRANT INSERT ON ${CLICKHOUSE_DATABASE}.target TO $user"
