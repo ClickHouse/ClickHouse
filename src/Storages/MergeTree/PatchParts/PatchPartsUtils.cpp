@@ -325,7 +325,7 @@ std::pair<UInt64, UInt64> getPartNameRange(const ColumnLowCardinality & part_nam
 
 std::pair<UInt64, UInt64> getPartNameOffsetRange(
     const ColumnLowCardinality & part_name_column,
-    const PaddedPODArray<UInt64> & part_offset_data,
+    PaddedSpan<const UInt64> part_offset_data,
     const String & part_name,
     UInt64 part_offset_begin,
     UInt64 part_offset_end)
