@@ -307,7 +307,7 @@ def rename_table(source_ns, source, dest_ns, dest, expected_code=204, auth=None)
     )
 
 
-def register_table(ns, name, metadata_location, expected_code=200, auth=None, **extra):
+def register_table(ns, name, metadata_location, expected_code=200, auth=None, headers=None, **extra):
     body = {"name": name, "metadata-location": metadata_location, **extra}
     return catalog_request(
         "POST",
@@ -315,6 +315,7 @@ def register_table(ns, name, metadata_location, expected_code=200, auth=None, **
         json=body,
         expected_code=expected_code,
         auth=auth,
+        headers=headers,
     )
 
 
@@ -2736,6 +2737,10 @@ def test_vended_credentials(started_cluster):
     committed = commit_table(ns, "events", [], [], headers=VENDING_HEADERS).json()
     assert "config" not in committed
     assert "storage-credentials" not in committed
+
+    # Register gives credentials, because clients use its response as a loaded table.
+    metadata_location = unregister_table(ns, "events").json()["metadata-location"]
+    assert_vended_credentials(register_table(ns, "registered", metadata_location, headers=VENDING_HEADERS).json())
 
 
 def test_vended_credentials_need_header(started_cluster):
