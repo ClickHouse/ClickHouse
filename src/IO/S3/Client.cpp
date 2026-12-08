@@ -41,6 +41,7 @@
 #include <Poco/Exception.h>
 
 #include <IO/Expect404ResponseScope.h>
+#include <IO/S3NoRetryScope.h>
 #include <IO/S3/Requests.h>
 #include <IO/S3/PocoHTTPClientFactory.h>
 #include <IO/S3/AWSLogger.h>
@@ -129,6 +130,9 @@ Client::RetryStrategy::RetryStrategy(const PocoHTTPClientConfiguration::RetryStr
 bool Client::RetryStrategy::ShouldRetry(const Aws::Client::AWSError<Aws::Client::CoreErrors>& error, long attemptedRetries) const
 {
     if (error.GetResponseCode() == Aws::Http::HttpResponseCode::MOVED_PERMANENTLY)
+        return false;
+
+    if (S3NoRetryScope::isActive())
         return false;
 
     if (attemptedRetries >= config.max_retries)
@@ -1005,7 +1009,7 @@ Client::doRequestWithRetryNetworkErrors(RequestType & request, RequestFn request
     auto with_retries = [this, request_fn_ = std::move(request_fn)] (RequestType & request_)
     {
         chassert(client_configuration.retryStrategy);
-        const Int64 max_attempts = client_configuration.retry_strategy.max_retries + 1;
+        const Int64 max_attempts = S3NoRetryScope::isActive() ? 1 : client_configuration.retry_strategy.max_retries + 1;
 
         Int64 attempt_no = 1;
         std::invoke_result_t<RequestFn, RequestType &> outcome;

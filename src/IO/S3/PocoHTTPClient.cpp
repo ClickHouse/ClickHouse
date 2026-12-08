@@ -22,6 +22,7 @@
 #include <Common/Silk/FiberScheduler.h>
 #include <base/sleep.h>
 #include <IO/Expect404ResponseScope.h>
+#include <IO/S3NoRetryScope.h>
 #include <IO/GCPOAuth.h>
 #include <IO/HTTPCommon.h>
 #include <IO/ReadHelpers.h>
@@ -519,7 +520,8 @@ void PocoHTTPClient::observeLatency(const Aws::Http::HttpRequest & request, S3La
 
 ConnectionTimeouts PocoHTTPClient::getTimeouts(const String & method, bool first_attempt, bool first_byte, bool server_side_copy) const
 {
-    if (!s3_use_adaptive_timeouts)
+    /// Without retries there is no next attempt to fail fast for.
+    if (!s3_use_adaptive_timeouts || S3NoRetryScope::isActive())
         return timeouts;
 
     auto result = timeouts.getAdaptiveTimeouts(method, first_attempt, first_byte);

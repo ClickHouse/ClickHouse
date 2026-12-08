@@ -6,6 +6,8 @@
 
 #include <Interpreters/Context.h>
 
+#include <IO/S3NoRetryScope.h>
+
 #include <Core/BackgroundSchedulePool.h>
 
 #include <Common/DelayWithJitter.h>
@@ -19,6 +21,12 @@
 #include <utility>
 #include <vector>
 #include <ranges>
+
+#include "config.h"
+
+#if USE_AWS_S3
+#include <IO/S3Common.h>
+#endif
 
 namespace ProfileEvents
 {
@@ -34,6 +42,9 @@ namespace ProfileEvents
     extern const Event BlobKillerThreadLockBlobsErrors;
     extern const Event BlobKillerThreadRemoveBlobsErrors;
     extern const Event BlobKillerThreadRecordBlobsErrors;
+    extern const Event BlobKillerThreadSlowDownTasks;
+    extern const Event BlobKillerThreadSlowDownRounds;
+    extern const Event BlobKillerThreadReducedLoadRounds;
 }
 
 namespace CurrentMetrics
@@ -62,13 +73,7 @@ constexpr int64_t DEFAULT_MAX_THREADS_COUNT = 64;
 constexpr int64_t DEFAULT_BLOBS_IN_TASK = 100;
 constexpr int64_t DEFAULT_MAX_BLOBS_IN_TASK = 1000;
 constexpr int64_t BLOBS_IN_TASK_HARDWARE_LIMIT = 1000; /// S3 API prevents deletion if the value exceeds this limit
-
-struct BlobKillerEffectiveParams
-{
-    int64_t metadata_request_batch = 0;
-    int64_t blobs_in_task = 0;
-    int64_t threads_count = 0;
-};
+constexpr int64_t DEFAULT_MIN_BLOBS_IN_TASK = 100;
 
 BlobKillerEffectiveParams calculateBlobKillerEffectiveParams(
     int64_t dead_queue_estimate,
@@ -90,6 +95,21 @@ BlobKillerEffectiveParams calculateBlobKillerEffectiveParams(
 
     return {batch, blobs, threads};
 }
+
+#if USE_AWS_S3
+bool isSlowDown(const S3Exception & e)
+{
+    switch (e.getS3ErrorCode())
+    {
+        case Aws::S3::S3Errors::SLOW_DOWN:
+        case Aws::S3::S3Errors::THROTTLING:
+        case Aws::S3::S3Errors::SERVICE_UNAVAILABLE:
+            return true;
+        default:
+            return false;
+    }
+}
+#endif
 
 /// One cleanup round takes blobs at two granularities: whole batches and single blobs.
 struct RemovalWork
@@ -155,36 +175,48 @@ std::vector<std::pair<Location, StoredObjects>> sliceIntoRemoveTasks(
     return tasks;
 }
 
-bool removeBlobsBatch(
+BlobKillerRemovalResult removeBlobsBatch(
     const Location & location,
     const StoredObjects & remove_batch,
     const ObjectStorageRouterPtr & object_storages,
     const LoggerPtr & log) noexcept
 {
+    BlobKillerRemovalResult result;
     try
     {
         LOG_TRACE(log, "Removing {} blobs from '{}' location", remove_batch.size(), location);
 
-        object_storages->takePointingTo(location)->removeObjectsIfExist(remove_batch);
-        ProfileEvents::increment(ProfileEvents::BlobKillerThreadRemovedBlobs, remove_batch.size());
-
-        return true;
+        /// A blob stays in the queue until it is removed, so the next round is the retry.
+        S3NoRetryScope no_retry_scope;
+        object_storages->takePointingTo(location)->removeObjectsIfExist(remove_batch, &result.removed);
     }
+#if USE_AWS_S3
+    catch (const S3Exception & e)
+    {
+        tryLogCurrentException(log);
+        ProfileEvents::increment(ProfileEvents::BlobKillerThreadRemoveBlobsErrors);
+        result.slow_down = isSlowDown(e);
+        if (result.slow_down)
+            ProfileEvents::increment(ProfileEvents::BlobKillerThreadSlowDownTasks);
+    }
+#endif
     catch (...)
     {
         tryLogCurrentException(log);
         ProfileEvents::increment(ProfileEvents::BlobKillerThreadRemoveBlobsErrors);
-        return false;
     }
+
+    ProfileEvents::increment(ProfileEvents::BlobKillerThreadRemovedBlobs, result.removed.size());
+    return result;
 }
 
-std::vector<std::shared_ptr<ThreadPoolCallbackRunnerLocal<bool>::Task>> scheduleRemovalTasks(
-    ThreadPoolCallbackRunnerLocal<bool> & remove_tasks_runner,
+std::vector<std::shared_ptr<ThreadPoolCallbackRunnerLocal<BlobKillerRemovalResult>::Task>> scheduleRemovalTasks(
+    ThreadPoolCallbackRunnerLocal<BlobKillerRemovalResult> & remove_tasks_runner,
     const std::vector<std::pair<Location, StoredObjects>> & batches_to_remove,
     const ObjectStorageRouterPtr & object_storages,
     const LoggerPtr & log) noexcept
 {
-    std::vector<std::shared_ptr<ThreadPoolCallbackRunnerLocal<bool>::Task>> running_removals;
+    std::vector<std::shared_ptr<ThreadPoolCallbackRunnerLocal<BlobKillerRemovalResult>::Task>> running_removals;
 
     try
     {
@@ -224,11 +256,22 @@ void recordRemoval(
     }
 }
 
-/// Returns the locations that still hold each blob after the removal attempt.
-IMetadataStorage::BlobsToRemove removeFromObjectStorages(
+struct CleanupResult
+{
+    int64_t removed_blobs = 0;
+    bool slow_down = false;
+};
+
+struct RemovalFromObjectStorages
+{
+    IMetadataStorage::BlobsToRemove remaining_locations;
+    bool slow_down = false;
+};
+
+RemovalFromObjectStorages removeFromObjectStorages(
     IMetadataStorage::BlobsToRemove blobs_to_remove,
     size_t blobs_in_task,
-    ThreadPoolCallbackRunnerLocal<bool> & remove_tasks_runner,
+    ThreadPoolCallbackRunnerLocal<BlobKillerRemovalResult> & remove_tasks_runner,
     const ObjectStorageRouterPtr & object_storages,
     const LoggerPtr & log) noexcept
 {
@@ -237,23 +280,26 @@ IMetadataStorage::BlobsToRemove removeFromObjectStorages(
     LOG_TRACE(log, "Distributed removal of {} blobs into {} tasks", blobs_to_remove.size(), tasks.size());
 
     auto removals = scheduleRemovalTasks(remove_tasks_runner, tasks, object_storages, log);
-    ThreadPoolCallbackRunnerLocal<bool>::waitForAllToFinish(removals);
+    ThreadPoolCallbackRunnerLocal<BlobKillerRemovalResult>::waitForAllToFinish(removals);
 
+    RemovalFromObjectStorages result;
     for (auto [removal, task] : std::views::zip(removals, tasks))
     {
-        const auto & [location, remove_batch] = task;
-        if (removal->future.get())
-            for (const auto & removed_blob : remove_batch)
-                blobs_to_remove[removed_blob].erase(location);
+        const auto & location = task.first;
+        const auto & removal_result = removal->future.get();
+        for (const auto & removed_blob : removal_result.removed)
+            blobs_to_remove[removed_blob].erase(location);
+        result.slow_down |= removal_result.slow_down;
     }
 
-    return blobs_to_remove;
+    result.remaining_locations = std::move(blobs_to_remove);
+    return result;
 }
 
-int64_t removeBlobs(
+CleanupResult removeBlobs(
     RemovalWork work,
     size_t blobs_in_task,
-    ThreadPoolCallbackRunnerLocal<bool> & remove_tasks_runner,
+    ThreadPoolCallbackRunnerLocal<BlobKillerRemovalResult> & remove_tasks_runner,
     const MetadataStoragePtr & metadata_storage,
     const ObjectStorageRouterPtr & object_storages,
     const LoggerPtr & log) noexcept
@@ -264,9 +310,9 @@ int64_t removeBlobs(
         all_blobs.insert_range(batch.blobs);
 
     if (all_blobs.empty())
-        return 0;
+        return {};
 
-    const auto remaining_locations = removeFromObjectStorages(std::move(all_blobs), blobs_in_task, remove_tasks_runner, object_storages, log);
+    const auto [remaining_locations, slow_down] = removeFromObjectStorages(std::move(all_blobs), blobs_in_task, remove_tasks_runner, object_storages, log);
     auto is_removed = [&](const StoredObject & blob) { return remaining_locations.at(blob).empty(); };
 
     /// Only blobs removed from all locations are recorded. A partially removed batch keeps its lease and is retried whole.
@@ -285,13 +331,13 @@ int64_t removeBlobs(
     int64_t removed_count = std::ssize(removed_blobs);
     for (const auto & batch : removed_batches)
         removed_count += std::ssize(batch.blobs);
-    return removed_count;
+    return {removed_count, slow_down};
 }
 
-int64_t executeBlobsCleanup(
+CleanupResult executeBlobsCleanup(
     size_t max_to_remove,
     size_t blobs_in_task,
-    ThreadPoolCallbackRunnerLocal<bool> & remove_tasks_runner,
+    ThreadPoolCallbackRunnerLocal<BlobKillerRemovalResult> & remove_tasks_runner,
     const ClusterConfigurationPtr & cluster,
     const MetadataStoragePtr & metadata,
     const ObjectStorageRouterPtr & object_storages,
@@ -346,6 +392,52 @@ void BlobKillerThread::wakeUpIfPollingStopped()
     task->schedule();
 }
 
+BlobKillerEffectiveParams BlobKillerParamsController::getRoundEffectiveParams(BlobKillerEffectiveParams params, int64_t min_blobs_in_task)
+{
+    auto limit = last;
+    switch (mode)
+    {
+        case Mode::SlowedDown:
+            if (limit.threads_count > 1)
+                limit.threads_count /= 2;
+            else
+                limit.blobs_in_task = std::max(limit.blobs_in_task / 2, min_blobs_in_task);
+            mode = Mode::Recovering;
+            break;
+        case Mode::Recovering:
+            if (last.blobs_in_task < params.blobs_in_task)
+                limit.blobs_in_task *= 2;
+            else if (last.threads_count < params.threads_count)
+                limit.threads_count *= 2;
+            else
+                mode = Mode::FullSpeed;
+            break;
+        case Mode::FullSpeed:
+            break;
+    }
+
+    if (mode != Mode::FullSpeed)
+    {
+        params.threads_count = std::min(params.threads_count, limit.threads_count);
+        params.blobs_in_task = std::min(params.blobs_in_task, limit.blobs_in_task);
+        params.metadata_request_batch = std::min(params.metadata_request_batch, params.threads_count * params.blobs_in_task);
+
+        ProfileEvents::increment(ProfileEvents::BlobKillerThreadReducedLoadRounds);
+    }
+
+    last = params;
+    return params;
+}
+
+void BlobKillerParamsController::finishRound(bool slow_down)
+{
+    if (!slow_down)
+        return;
+
+    ProfileEvents::increment(ProfileEvents::BlobKillerThreadSlowDownRounds);
+    mode = Mode::SlowedDown;
+}
+
 void BlobKillerThread::run()
 {
     auto component_guard = Coordination::setCurrentComponent("BlobKillerThread::run");
@@ -359,15 +451,18 @@ void BlobKillerThread::run()
     }
 
     const int64_t dead_queue_estimate = metadata_storage->getDeadBlobsQueueEstimate();
-    const auto [round_request_batch, round_blobs_in_task, round_threads_count] = calculateBlobKillerEffectiveParams(
-        dead_queue_estimate, metadata_request_batch, max_metadata_request_batch, blobs_in_task, max_blobs_in_task, threads_count, max_threads_count);
+    const auto params = params_controller.getRoundEffectiveParams(
+        calculateBlobKillerEffectiveParams(dead_queue_estimate, metadata_request_batch, max_metadata_request_batch, blobs_in_task, max_blobs_in_task, threads_count, max_threads_count),
+        min_blobs_in_task);
     LOG_TEST(log, "Dead blobs queue estimate: {}, cleanup round parameters: batch {}, blobs in task {}, threads {}",
-        dead_queue_estimate, round_request_batch, round_blobs_in_task, round_threads_count);
+        dead_queue_estimate, params.metadata_request_batch, params.blobs_in_task, params.threads_count);
 
-    remove_tasks_pool.setMaxThreads(round_threads_count);
-    int64_t removed_blobs = executeBlobsCleanup(round_request_batch, round_blobs_in_task, remove_tasks_runner, cluster, metadata_storage, object_storages, log);
+    remove_tasks_pool.setMaxThreads(params.threads_count);
+    const auto [removed_blobs, slow_down] = executeBlobsCleanup(params.metadata_request_batch, params.blobs_in_task, remove_tasks_runner, cluster, metadata_storage, object_storages, log);
     finished_rounds.fetch_add(1);
     finished_rounds.notify_all();
+
+    params_controller.finishRound(slow_down && adaptive_slowdown);
 
     {
         /// The queue is drained and nothing new can be queued, e.g. a cache layer over a `plain` disk that was
@@ -383,7 +478,7 @@ void BlobKillerThread::run()
         }
     }
 
-    if (removed_blobs < static_cast<int64_t>(0.9 * static_cast<double>(round_request_batch)))
+    if (slow_down || removed_blobs < static_cast<int64_t>(0.9 * static_cast<double>(params.metadata_request_batch)))
     {
         const int64_t interval = reschedule_interval_sec.load();
         const int64_t schedule_after_ms = DelayWithJitter(interval * 1000).getDelayWithJitter(-500, 500);
@@ -491,6 +586,8 @@ void BlobKillerThread::applyNewSettings(const Poco::Util::AbstractConfiguration 
     max_blobs_in_task = std::clamp<int64_t>(config.getUInt64(config_prefix + ".max_blobs_in_task", DEFAULT_MAX_BLOBS_IN_TASK), blobs_in_task, BLOBS_IN_TASK_HARDWARE_LIMIT);
     threads_count = std::max<int64_t>(config.getUInt64(config_prefix + ".threads_count", DEFAULT_THREADS_COUNT), 1);
     max_threads_count = std::max<int64_t>(config.getUInt64(config_prefix + ".max_threads_count", DEFAULT_MAX_THREADS_COUNT), threads_count);
+    min_blobs_in_task = std::clamp<int64_t>(config.getUInt64(config_prefix + ".min_blobs_in_task", DEFAULT_MIN_BLOBS_IN_TASK), 1, blobs_in_task);
+    adaptive_slowdown = config.getBool(config_prefix + ".adaptive_slowdown", true);
     remove_tasks_pool.setMaxThreads(threads_count);
 
     LOG_INFO(log, "Applying new settings: Enabled: {}, Started: {}", enabled.load(), started.load());

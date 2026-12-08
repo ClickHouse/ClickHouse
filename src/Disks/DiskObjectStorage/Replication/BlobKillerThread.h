@@ -15,6 +15,38 @@
 namespace DB
 {
 
+struct BlobKillerRemovalResult
+{
+    StoredObjects removed;
+    bool slow_down = false;
+};
+
+struct BlobKillerEffectiveParams
+{
+    int64_t metadata_request_batch = 0;
+    int64_t blobs_in_task = 0;
+    int64_t threads_count = 0;
+};
+
+class BlobKillerParamsController
+{
+public:
+    /// `params` is what the queue size allows for the round, see `calculateBlobKillerEffectiveParams`.
+    BlobKillerEffectiveParams getRoundEffectiveParams(BlobKillerEffectiveParams params, int64_t min_blobs_in_task);
+    void finishRound(bool slow_down);
+
+private:
+    enum class Mode
+    {
+        FullSpeed,
+        SlowedDown,
+        Recovering,
+    };
+
+    Mode mode = Mode::FullSpeed;
+    BlobKillerEffectiveParams last;
+};
+
 class BlobKillerThread
 {
     void run();
@@ -68,10 +100,14 @@ private:
     std::atomic<int64_t> max_blobs_in_task{0};
     std::atomic<int64_t> threads_count{0};
     std::atomic<int64_t> max_threads_count{0};
+    std::atomic<int64_t> min_blobs_in_task{0};
+    std::atomic<bool> adaptive_slowdown{true};
+    /// Used by `run` only.
+    BlobKillerParamsController params_controller;
 
     /// Workers pool
     ThreadPool remove_tasks_pool;
-    ThreadPoolCallbackRunnerLocal<bool> remove_tasks_runner;
+    ThreadPoolCallbackRunnerLocal<BlobKillerRemovalResult> remove_tasks_runner;
 };
 
 using BlobKillerThreadPtr = std::shared_ptr<BlobKillerThread>;

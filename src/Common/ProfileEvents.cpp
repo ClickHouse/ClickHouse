@@ -1285,6 +1285,9 @@ The server successfully detected this situation and will download merged part fr
     M(BlobKillerThreadLockBlobsErrors, "Number of blobs lock errors occurred during BlobKiller execution", ValueType::Number) \
     M(BlobKillerThreadRemoveBlobsErrors, "Number of blobs removal errors occurred during BlobKiller execution", ValueType::Number) \
     M(BlobKillerThreadRecordBlobsErrors, "Number of blobs recording errors occurred during BlobKiller execution", ValueType::Number) \
+    M(BlobKillerThreadSlowDownTasks, "Number of BlobKiller removal tasks whose request the object storage rejected with a throttling error (`SlowDown`).", ValueType::Number) \
+    M(BlobKillerThreadSlowDownRounds, "Number of BlobKiller cleanup rounds after which the load was reduced because the object storage rejected a request with a throttling error (`SlowDown`).", ValueType::Number) \
+    M(BlobKillerThreadReducedLoadRounds, "Number of BlobKiller cleanup rounds that ran with the load reduced after a throttling error (`SlowDown`), until it grew back to the load the queue size allows.", ValueType::Number) \
     M(BlobCopierThreadRuns, "Number of BlobCopier thread executes", ValueType::Number) \
     M(BlobCopierThreadLockedBlobs, "Number of blobs returned from metadata storage", ValueType::Number) \
     M(BlobCopierThreadReplicatedBlobs, "Number of blobs replicated by BlobCopier", ValueType::Number) \
