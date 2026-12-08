@@ -47,6 +47,7 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
     extern const int BAD_ARGUMENTS;
     extern const int INCORRECT_RESULT_OF_SCALAR_SUBQUERY;
+    extern const int UNSUPPORTED_METHOD;
 }
 
 namespace Setting
@@ -77,6 +78,22 @@ bool subtreeHasViewSource(const IQueryTreeNode * node, const Context & context)
 
     for (const auto & child : node->getChildren())
         if (subtreeHasViewSource(child.get(), context))
+            return true;
+
+    return false;
+}
+
+/// The placeholder that type-only analysis leaves in place of a nested scalar subquery, see below.
+bool subtreeHasTypeOnlyScalarPlaceholder(const IQueryTreeNode * node)
+{
+    if (!node)
+        return false;
+
+    if (const auto * column_node = node->as<ColumnNode>())
+        return column_node->getColumnName().starts_with("_subquery_") && column_node->getColumnSourceWeak().expired();
+
+    for (const auto & child : node->getChildren())
+        if (subtreeHasTypeOnlyScalarPlaceholder(child.get()))
             return true;
 
     return false;
@@ -129,6 +146,17 @@ void QueryAnalyzer::evaluateScalarSubqueryIfNeeded(QueryTreeNodePtr & node, Iden
         /// of EXISTS. Keep resolving the clone for its type, but prevent the early fold.
         early_short_circuit_type_inference_failed = true;
     }
+
+    /** In type-only analysis, a nested scalar subquery is replaced with a column without a source. Such a query tree
+      * cannot go through the query tree passes and the interpreter below, e.g. in
+      * `WITH CAST(tuple((SELECT (SELECT 1))), 'Tuple(val UInt64)') AS x SELECT (SELECT count() FROM t AS c WHERE x.val > c.val)`
+      * with `analyzer_alias_hides_table_name`. The type of this subquery is then unknown without the value of the
+      * nested one: fail the type-only analysis, so its caller falls back to the regular resolution.
+      */
+    if (early_short_circuit_type_inference_in_process && subtreeHasTypeOnlyScalarPlaceholder(node.get()))
+        throw Exception(ErrorCodes::UNSUPPORTED_METHOD,
+            "Type-only analysis of scalar subquery {} needs the value of a nested scalar subquery",
+            node->formatASTForErrorMessage());
 
     Block scalar_block;
 
