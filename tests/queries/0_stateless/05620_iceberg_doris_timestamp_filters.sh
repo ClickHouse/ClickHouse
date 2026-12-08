@@ -31,8 +31,7 @@ function filter_queries()
 #     insert into tb_ts_filter values (2, timestamp '2024-05-30 20:34:56.1');
 #     ...
 #     insert into tb_ts_filter values (7, timestamp '2024-05-30 20:34:56.123456');
-# The values are compared with literals of different precision. A `timestamp` without time zone is read as
-# `DateTime64(6)` in the session time zone, so the time zone is set to UTC.
+# The values are compared with literals of different precision.
 echo "tb_ts_filter"
 $CLICKHOUSE_LOCAL --session_timezone UTC -q "
     SELECT * FROM icebergLocal('warehouse/wh/multi_catalog/tb_ts_filter') ORDER BY id;
