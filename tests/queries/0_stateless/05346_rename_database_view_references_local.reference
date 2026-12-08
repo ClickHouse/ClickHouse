@@ -12,3 +12,5 @@ remote_loop_v: NOT_IMPLEMENTED
 param_v: NOT_IMPLEMENTED
 1
 1
+-- a TimeSeries table of a newer version is not altered
+INCOMPATIBLE_SCHEMA

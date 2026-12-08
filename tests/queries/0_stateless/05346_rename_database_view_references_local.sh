@@ -58,3 +58,15 @@ ${CLICKHOUSE_LOCAL} --path "${LOCAL_DIR}" --ignore-error -m -q "
 sed -n -e "s/.*because ext\.\([a-z_]*\) refers to it in the table function .*(\([A-Z_]*\)).*/\1: \2/p; t" -e "/Code: /p" "${LOCAL_DIR}.err"
 cat "${LOCAL_DIR}.out"
 rm -rf "${LOCAL_DIR}" "${LOCAL_DIR}.out" "${LOCAL_DIR}.err"
+
+echo "-- a TimeSeries table of a newer version is not altered"
+# Only a stored definition can have a newer version, so the stored definition of a table of version 9 is edited.
+${CLICKHOUSE_LOCAL} --path "${LOCAL_DIR}" --allow_experimental_time_series_table=1 -m -q "
+    CREATE DATABASE a ENGINE = Atomic;
+    CREATE DATABASE ext ENGINE = Atomic;
+    CREATE TABLE a.samples (id UInt64, timestamp DateTime64(3), value Float64) ENGINE = MergeTree ORDER BY (id, timestamp);
+    CREATE TABLE ext.ts_future ENGINE = TimeSeries SETTINGS version = 9 SAMPLES a.samples;
+"
+sed -i 's/^SETTINGS version = 9,/SETTINGS version = 999,/' "${LOCAL_DIR}/metadata/ext/ts_future.sql"
+${CLICKHOUSE_LOCAL} --path "${LOCAL_DIR}" -q "RENAME DATABASE a TO b" 2>&1 | grep -o -m1 "INCOMPATIBLE_SCHEMA"
+rm -rf "${LOCAL_DIR}"

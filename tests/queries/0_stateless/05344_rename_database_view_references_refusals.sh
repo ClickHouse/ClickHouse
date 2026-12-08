@@ -106,19 +106,9 @@ ${CLICKHOUSE_CLIENT} --allow_experimental_time_series_table=1 -q "
     CREATE TABLE ${DICT_A}.inner_ts ENGINE = TimeSeries TAGS INNER COLUMNS (id UInt64 DEFAULT toUInt64OrZero(dictGet('${DICT_A}.dict', 'v', sipHash64(metric_name))));
 "
 ${CLICKHOUSE_CLIENT} --check_table_dependencies=0 -q "RENAME DATABASE ${DICT_A} TO ${DICT_B}" 2>&1 | grep -o -m1 "NOT_IMPLEMENTED"
-# A TimeSeries table of a newer version must not be altered.
-output=$(${CLICKHOUSE_CLIENT} -q "
-    EXISTS DATABASE ${DICT_A};
-    DROP TABLE ${DICT_A}.inner_ts SYNC;
-    CREATE TABLE ${DICT_A}.samples (id UInt64, timestamp DateTime64(3), value Float64) ENGINE = MergeTree ORDER BY (id, timestamp);
-    SELECT generateUUIDv4();
-")
-echo "${output%%$'\n'*}"
-${CLICKHOUSE_CLIENT} --send_logs_level=fatal --allow_experimental_time_series_table=1 -q "ATTACH TABLE ${EXT}.ts_future UUID '${output##*$'\n'}' (metric_name String) ENGINE = TimeSeries SETTINGS version = 999 SAMPLES ${DICT_A}.samples"
-${CLICKHOUSE_CLIENT} --check_table_dependencies=0 -q "RENAME DATABASE ${DICT_A} TO ${DICT_B}" 2>&1 | grep -o -m1 "INCOMPATIBLE_SCHEMA"
+${CLICKHOUSE_CLIENT} -q "EXISTS DATABASE ${DICT_A}; DROP TABLE ${DICT_A}.inner_ts SYNC"
 # The dictionary has dependents, which the default check refuses to rename.
 ${CLICKHOUSE_CLIENT} --check_table_dependencies=0 -q "
-    DROP TABLE ${EXT}.ts_future SYNC;
     RENAME DATABASE ${DICT_A} TO ${DICT_B};
     SELECT d FROM ${DICT_B}.cv;
     SELECT v FROM ${DICT_B}.dict_v;
