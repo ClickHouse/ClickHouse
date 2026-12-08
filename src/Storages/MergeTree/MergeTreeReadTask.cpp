@@ -6,6 +6,7 @@
 #include <Storages/MergeTree/MergeTreeReadTask.h>
 #include <Storages/MergeTree/MergeTreeReaderIndex.h>
 #include <Storages/MergeTree/MergeTreeReaderTextIndex.h>
+#include <Storages/MergeTree/MergeTreeReaderBloomSlicedIndex.h>
 #include <Storages/MergeTree/MergeTreeIndexReadResultPool.h>
 #include <Storages/MergeTree/MergeTreeSelectProcessor.h>
 #include <Storages/MergeTree/MergeTreeVirtualColumns.h>
@@ -399,7 +400,7 @@ void MergeTreeReadTask::initializeIndexReader(const MergeTreeIndexBuildContextPt
         part_rows = &lazy_materializing_rows->rows_in_parts[getInfo().part_index_in_query];
     }
 
-    /// Pass pre-computed text index granules to prewhere readers.
+    /// Pass pre-computed text and `bloom_sliced` index granules to prewhere readers.
     /// The granules were captured during filterMarksUsingIndex in MergeTreeSkipIndexReader::read.
     if (index_read_result && index_read_result->skip_index_read_result)
     {
@@ -408,6 +409,8 @@ void MergeTreeReadTask::initializeIndexReader(const MergeTreeIndexBuildContextPt
         {
             if (auto * text_reader = dynamic_cast<MergeTreeReaderTextIndex *>(reader.get()))
                 text_reader->setPrecomputedGranule(granules);
+            else if (auto * bloom_sliced_reader = dynamic_cast<MergeTreeReaderBloomSlicedIndex *>(reader.get()))
+                bloom_sliced_reader->setPrecomputedGranule(granules);
         }
     }
 

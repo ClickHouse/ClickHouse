@@ -138,6 +138,23 @@ size_t MergeTreeReaderBloomSlicedIndex::readRows(
     return max_rows_to_read;
 }
 
+void MergeTreeReaderBloomSlicedIndex::setPrecomputedGranule(const IndexGranulesMap & granules)
+{
+    auto it = granules.find(index.index->index.name);
+    if (it == granules.end() || !it->second || it->second == granule)
+        return;
+
+    auto new_granule = std::dynamic_pointer_cast<const MergeTreeIndexGranuleBloomSliced>(it->second);
+    if (!new_granule)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Granule of index {} is not a bloom_sliced granule", index.index->index.name);
+
+    /// The bitmaps are computed from the granule on the first read.
+    granule = std::move(new_granule);
+    initialized = false;
+    cached_bitmap_kinds.clear();
+    cached_bitmaps.clear();
+}
+
 void MergeTreeReaderBloomSlicedIndex::initializeBitmaps()
 {
     cached_bitmap_kinds.assign(columns_to_read.size(), CachedBitmapKind::AllTrue);

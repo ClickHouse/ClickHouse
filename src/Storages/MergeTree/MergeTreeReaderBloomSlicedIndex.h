@@ -34,6 +34,10 @@ public:
         MutableColumns & res_columns,
         Columns & shared_columns) override;
 
+    /// Takes the granule of the index computed while reading the data (`use_skip_indexes_on_data_read`),
+    /// which is not known yet when the reader is created.
+    void setPrecomputedGranule(const IndexGranulesMap & granules);
+
 private:
     enum class CachedBitmapKind : UInt8
     {

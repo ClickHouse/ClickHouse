@@ -17,6 +17,7 @@
 #include <Storages/MergeTree/MergeTreeVirtualColumns.h>
 #include <Storages/MergeTree/MergeTreeSelectProcessor.h>
 #include <Storages/MergeTree/MergeTreeIndexConditionText.h>
+#include <Storages/MergeTree/MergeTreeIndexBloomSliced.h>
 #include <Columns/ColumnConst.h>
 #include <IO/WriteBufferFromString.h>
 #include <IO/Operators.h>
@@ -64,7 +65,7 @@ bool hasMaterializedTextIndex(
     const auto & text_index_name = virtual_column->comment;
     for (const auto & index_desc : storage_snapshot->metadata->getSecondaryIndices())
     {
-        if (index_desc.type == "text" && index_desc.name == text_index_name)
+        if ((index_desc.type == "text" || index_desc.type == BLOOM_SLICED_INDEX_NAME) && index_desc.name == text_index_name)
             if (const auto * loaded_part = dynamic_cast<const LoadedMergeTreeDataPartInfoForReader *>(&data_part_info_for_reader))
                 return loaded_part->getDataPart()->hasSecondaryIndex(index_desc.name, storage_snapshot->metadata);
     }
@@ -137,7 +138,7 @@ bool injectRequiredColumnsRecursively(
             add_column(column_in_storage->getNameInStorage());
             return true;
         }
-        else if (isTextIndexVirtualColumn(column_name_in_part)
+        else if ((isTextIndexVirtualColumn(column_name_in_part) || isBloomSlicedVirtualColumn(column_name_in_part))
             && hasMaterializedTextIndex(storage_snapshot, data_part_info_for_reader, column_name_in_part)
             && canReadTextIndexInPart(alter_conversions))
         {
