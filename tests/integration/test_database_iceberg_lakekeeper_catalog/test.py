@@ -100,7 +100,7 @@ def started_cluster():
         cluster.add_instance(
             "node1",
             main_configs=[],
-            user_configs=[],
+            user_configs=["configs/named_collections_users.xml"],
             stay_alive=True,
             with_iceberg_catalog=True,
             extra_parameters={

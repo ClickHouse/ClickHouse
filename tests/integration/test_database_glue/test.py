@@ -419,7 +419,7 @@ def started_cluster():
                 "configs/text_log.xml",
                 "configs/url_scheme_mappers.xml",
             ],
-            user_configs=[],
+            user_configs=["configs/named_collections_users.xml"],
             stay_alive=True,
             with_glue_catalog=True,
             with_zookeeper=True
