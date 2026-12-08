@@ -1200,7 +1200,7 @@ The list of columns can be omitted: then ClickHouse asks SQL Server for the colu
 If the columns are listed:
 
 - The names of the columns have to be the names of the columns of the table in SQL Server. A subset of the columns can be listed, in any order.
-- The types of the columns may differ from the types that correspond to the types in SQL Server (see [Data types](#data-types)). A value is converted with the rules of [CAST](/reference/functions/regular-functions/type-conversion-functions#cast) when it is read, and by SQL Server when it is written (see [Inserting data](#inserting-data)).
+- The types of the columns may differ from the types that correspond to the types in SQL Server (see [Data types](#data-types)). A value is converted with the rules of [CAST](/reference/functions/regular-functions/type-conversion-functions#CAST) when it is read, and by SQL Server when it is written (see [Inserting data](#inserting-data)).
 - If a column is not [Nullable](/reference/data-types/nullable), a `NULL` from SQL Server is replaced with the default value of the type of the column.
 
 **Engine Parameters**
