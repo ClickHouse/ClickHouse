@@ -1268,10 +1268,6 @@ public:
     /// Defaults reset by column TTLs are skipped if not `analyze_ttl_defaults`, like typed defaults on `RESTORE`.
     static void checkStoredExpressions(const StorageInMemoryMetadata & metadata, const ContextPtr & local_context, bool analyze_ttl_defaults);
 
-    /// Throws if a lossy codec applies to the dictionary stream of a `LowCardinality` column.
-    /// Only for a definition written now: an existing table with such a column must still load and replicate.
-    static void checkLossyCodecOnLowCardinality(const ColumnsDescription & columns);
-
     static void checkVectorSimilarityIndexIsAllowed(const MergingParams & merging_params, const MergeTreeSettings & settings);
 
     /// Throw exception if command is some kind of DROP command (drop column, drop index, etc) or rename command

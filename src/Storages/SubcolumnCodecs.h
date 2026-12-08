@@ -26,4 +26,11 @@ void validateColumnCodecs(ColumnsDescription & columns, const CodecValidationSet
 /// enumerate it.
 ASTPtr getSubstreamCodecDescription(const ISerialization::SubstreamPath & substream_path, const ColumnDescription & column);
 
+/// True when the codec declared for the stream is lossy for it. A structural stream gets only the generic part of a codec.
+bool isLossySubstreamCodec(const ISerialization::SubstreamPath & substream_path, const ColumnDescription & column);
+
+/// Throws if a lossy codec applies to the dictionary stream of a `LowCardinality` column.
+/// Only for a definition written now: an existing table with such a column must still load and replicate.
+void checkLossyCodecOnLowCardinality(const ColumnsDescription & columns);
+
 }

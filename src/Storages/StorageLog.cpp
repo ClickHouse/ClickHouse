@@ -3,6 +3,7 @@
 #include <Storages/StorageFactory.h>
 #include <Storages/StorageLogSettings.h>
 #include <Storages/StorageWithCommonVirtualColumns.h>
+#include <Storages/SubcolumnCodecs.h>
 #include <Storages/VirtualColumnUtils.h>
 
 #include <Columns/ColumnArray.h>
@@ -1489,7 +1490,10 @@ void registerStorageLog(StorageFactory & factory)
         auto component_guard = Coordination::setCurrentComponent("registerStorageLog");
         checkStorageSettingNames(args);
         if (!isReplayedTableDefinition(args.mode, args.query, args.getLocalContext()))
+        {
             checkNoQuantizedCodec(args.columns.getAll(), args.engine_name);
+            checkLossyCodecOnLowCardinality(args.columns);
+        }
 
         if (!args.engine_args.empty())
             throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH, "Engine {} doesn't support any arguments ({} given)",
