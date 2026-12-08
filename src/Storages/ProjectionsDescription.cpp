@@ -12,6 +12,7 @@
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/NestedUtils.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/parseColumnsListForTableFunction.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/IdentifierSemantic.h>
@@ -306,7 +307,14 @@ ProjectionDescription ProjectionDescription::getProjectionFromAST(
     }
     else
     {
-        fillProjectionDescriptionByQuery(result, projection_definition->query->as<ASTProjectionSelectQuery &>(), columns, partition_key, query_context, *merge_tree_settings);
+        fillProjectionDescriptionByQuery(
+            result,
+            projection_definition->query->as<ASTProjectionSelectQuery &>(),
+            columns,
+            partition_key,
+            query_context,
+            *merge_tree_settings,
+            /*check_settings_of_query=*/isFreshDefinition(mode));
     }
 
     /// `WITH SETTINGS` is part of the table definition, so it is checked whenever that is
@@ -380,7 +388,8 @@ void ProjectionDescription::fillProjectionDescriptionByQuery(
     const ColumnsDescription & columns,
     const KeyDescription * partition_key,
     const ContextPtr & query_context,
-    const MergeTreeSettings & projection_settings)
+    const MergeTreeSettings & projection_settings,
+    bool check_settings_of_query)
 {
     auto projection_order_by = query.orderBy();
     result.query_ast = query.cloneToASTSelect();
@@ -421,6 +430,14 @@ void ProjectionDescription::fillProjectionDescriptionByQuery(
     /// A projection is stored SQL: read table names in it as written.
     mut_context->setAllowCompoundTableIdentifierQualification(false);
     mut_context->setQueryKindInitial();
+    /// The aggregates in a stored projection are not checked against the codec settings of the query
+    /// (`IAggregateFunction::checkAllowedBySettings`). A fresh definition (`CREATE`, `ADD PROJECTION`) is checked against the
+    /// settings of the query that defines it.
+    if (!check_settings_of_query)
+        markContextForStoredDefinition(mut_context);
+
+    /// The same for the key expressions of the projection, which are analysed with the settings of `query_context` otherwise.
+    ContextPtr key_context = check_settings_of_query ? query_context : createContextForStoredDefinition(query_context);
 
     bool is_aggregate = false;
     {
@@ -465,7 +482,7 @@ void ProjectionDescription::fillProjectionDescriptionByQuery(
         auto & select_list = result.query_ast->as<ASTSelectQuery &>().select()->children;
         select_list.pop_back();
         for (const auto & column :
-             KeyDescription::getKeyFromAST(projection_order_by, columns, virtuals, query_context).expression->getRequiredColumns())
+             KeyDescription::getKeyFromAST(projection_order_by, columns, virtuals, key_context).expression->getRequiredColumns())
         {
             /// A column of the source table, which an alias of the same name does not replace.
             auto identifier = make_intrusive<ASTIdentifier>(column);
@@ -531,8 +548,8 @@ void ProjectionDescription::fillProjectionDescriptionByQuery(
                 order_expression = function_node;
             }
             auto columns_with_state = ColumnsDescription(result.sample_block.getNamesAndTypesList());
-            metadata.sorting_key = KeyDescription::getKeyFromAST(order_expression, columns_with_state, {}, query_context);
-            metadata.primary_key = KeyDescription::getKeyFromAST(order_expression, columns_with_state, {}, query_context);
+            metadata.sorting_key = KeyDescription::getKeyFromAST(order_expression, columns_with_state, {}, key_context);
+            metadata.primary_key = KeyDescription::getKeyFromAST(order_expression, columns_with_state, {}, key_context);
             metadata.primary_key.definition_ast = nullptr;
         }
         else
@@ -549,8 +566,8 @@ void ProjectionDescription::fillProjectionDescriptionByQuery(
 
         auto metadata_snapshot = storage->getInMemoryMetadataPtr(query_context, false);
         const auto virtuals = metadata_snapshot->virtuals;
-        metadata.sorting_key = KeyDescription::getKeyFromAST(projection_order_by, columns, virtuals, query_context);
-        metadata.primary_key = KeyDescription::getKeyFromAST(projection_order_by, columns, virtuals, query_context);
+        metadata.sorting_key = KeyDescription::getKeyFromAST(projection_order_by, columns, virtuals, key_context);
+        metadata.primary_key = KeyDescription::getKeyFromAST(projection_order_by, columns, virtuals, key_context);
         metadata.primary_key.definition_ast = nullptr;
     }
 
