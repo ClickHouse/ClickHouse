@@ -6535,6 +6535,11 @@ std::optional<KeyCondition::RPNElement> KeyCondition::tryBuildComparisonAtom(
                 if (!common_type)
                     return std::nullopt;
 
+                /// A comparison with a `Dynamic`, `Variant` or `JSON` value runs per stored type, while the `Field`s
+                /// an atom compares carry no types, so the key is never cast into such a type.
+                if (!key_expr_type_not_null->equals(*common_type) && typeHasValueCarriers(*common_type))
+                    return std::nullopt;
+
                 if (!const_type->equals(*common_type))
                 {
                     /// An unrepresentable constant cannot supply a comparison bound.

@@ -19,6 +19,7 @@ DROP TABLE IF EXISTS t_str;
 DROP TABLE IF EXISTS t_u64;
 DROP TABLE IF EXISTS t_enum;
 DROP TABLE IF EXISTS t_nullable_u64;
+DROP TABLE IF EXISTS t_tuple_part;
 
 CREATE TABLE t_pk (dt DateTime('Europe/Moscow')) ENGINE = MergeTree ORDER BY dt
 SETTINGS index_granularity = 1, auto_statistics_types = '';
@@ -119,6 +120,15 @@ INSERT INTO t_nullable_u64 VALUES (1), (2), (3);
 SELECT count() FROM t_nullable_u64 WHERE k > CAST(toInt64(1) AS Dynamic);
 SELECT count() FROM t_nullable_u64 WHERE k > CAST(toInt64(1) AS Dynamic(max_types = 0));
 
+SELECT '-- composite member, partition key';
+-- Partition pruning does not cast the key into a type holding a `Dynamic`.
+CREATE TABLE t_tuple_part (k Tuple(DateTime('UTC'))) ENGINE = MergeTree PARTITION BY k ORDER BY tuple()
+SETTINGS auto_statistics_types = '';
+INSERT INTO t_tuple_part SELECT tuple(toDateTime('2024-01-02 00:00:00', 'UTC') + number * 86400) FROM numbers(3);
+SELECT count() FROM t_tuple_part WHERE k = CAST(tuple(CAST(toDate32('2024-01-02') AS Dynamic)) AS Variant(Tuple(Dynamic), String));
+SELECT count() FROM t_tuple_part WHERE k = CAST(tuple(CAST(toDate32('2024-01-02') AS Dynamic)) AS Dynamic);
+SELECT count() FROM t_tuple_part WHERE k = tuple(CAST(toDate32('2024-01-02') AS Dynamic));
+
 DROP TABLE t_pk;
 DROP TABLE t_src;
 DROP TABLE t_nullable;
@@ -130,3 +140,4 @@ DROP TABLE t_str;
 DROP TABLE t_u64;
 DROP TABLE t_enum;
 DROP TABLE t_nullable_u64;
+DROP TABLE t_tuple_part;
