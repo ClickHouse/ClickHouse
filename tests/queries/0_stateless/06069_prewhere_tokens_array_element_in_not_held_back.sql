@@ -88,10 +88,12 @@ WHERE explain ILIKE '%Prewhere filter column: in(startsWith(%';
 SELECT count() FROM (EXPLAIN actions = 1 SELECT count() FROM t_tokens_prewhere_wrapped WHERE sipHash64(a, b, lns) != 0 AND startsWith(lns, 'p') IN t_tokens_prewhere_set_u8)
 WHERE explain ILIKE '%Prewhere filter column: in(startsWith(%';
 
--- `splitByRegexp` with a one-character pattern runs `splitByChar`, another pattern is still treated as one that can throw.
+-- `splitByRegexp` with a one-character literal pattern runs `splitByChar`, other patterns are still treated as ones that can throw.
 SELECT count() FROM (EXPLAIN actions = 1 SELECT count() FROM t_tokens_prewhere_wrapped WHERE sipHash64(a, b, s) != 0 AND splitByRegexp('_', s)[1] IN ('p-1'))
-WHERE explain ILIKE '%Prewhere filter column: in(arrayElement(splitBy%';
+WHERE explain ILIKE '%Prewhere filter column: in(arrayElement(splitByChar(%';
 SELECT count() FROM (EXPLAIN actions = 1 SELECT count() FROM t_tokens_prewhere_wrapped WHERE sipHash64(a, b, s) != 0 AND splitByRegexp('_+', s)[1] IN ('p-1'))
+WHERE explain ILIKE '%Prewhere filter column:%';
+SELECT count() FROM (EXPLAIN actions = 1 SELECT count() FROM t_tokens_prewhere_wrapped WHERE sipHash64(a, b, s) != 0 AND splitByRegexp('.', s)[1] IN ('p-1'))
 WHERE explain ILIKE '%Prewhere filter column:%';
 
 DROP TABLE t_tokens_prewhere;
