@@ -5,6 +5,7 @@
 
 SET min_count_to_compile_regular_expression = 0;
 SET max_block_size = 1024;
+SET use_query_condition_cache = 0;
 
 -- Not sparse, so that `match` gets the empty rows between the others.
 DROP TABLE IF EXISTS t_regexp_bitstream;
@@ -94,6 +95,7 @@ SELECT '^a{2,3}', count(), sum(id) FROM t_regexp_bitstream WHERE match(s, '^a{2,
 SELECT '(?:ab){2}', count(), sum(id) FROM t_regexp_bitstream WHERE match(s, '(?:ab){2}');
 SELECT '[0-9]{1,2}/', count(), sum(id) FROM t_regexp_bitstream WHERE match(s, '[0-9]{1,2}/');
 SELECT 'a{0}b', count(), sum(id) FROM t_regexp_bitstream WHERE match(s, 'a{0}b');
+SELECT 'xyz(?:a|b)', count(), sum(id) FROM t_regexp_bitstream WHERE match(s, 'xyz(?:a|b)');
 SELECT '-- invalid UTF-8';
 SELECT 'a.b', count(), sum(id) FROM t_regexp_bitstream_invalid_utf8 WHERE match(s, 'a.b');
 SELECT 'a..b', count(), sum(id) FROM t_regexp_bitstream_invalid_utf8 WHERE match(s, 'a..b');
@@ -177,6 +179,7 @@ SELECT '^a{2,3}', count(), sum(id) FROM t_regexp_bitstream WHERE match(s, '^a{2,
 SELECT '(?:ab){2}', count(), sum(id) FROM t_regexp_bitstream WHERE match(s, '(?:ab){2}');
 SELECT '[0-9]{1,2}/', count(), sum(id) FROM t_regexp_bitstream WHERE match(s, '[0-9]{1,2}/');
 SELECT 'a{0}b', count(), sum(id) FROM t_regexp_bitstream WHERE match(s, 'a{0}b');
+SELECT 'xyz(?:a|b)', count(), sum(id) FROM t_regexp_bitstream WHERE match(s, 'xyz(?:a|b)');
 SELECT '-- invalid UTF-8';
 SELECT 'a.b', count(), sum(id) FROM t_regexp_bitstream_invalid_utf8 WHERE match(s, 'a.b');
 SELECT 'a..b', count(), sum(id) FROM t_regexp_bitstream_invalid_utf8 WHERE match(s, 'a..b');
@@ -219,6 +222,12 @@ SELECT ProfileEvents['RegexpBitstreamRows']
 FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND Settings['compile_regular_expressions_to_bitstreams'] = '1'
     AND query LIKE 'SELECT \'(?:a|b)*c\'%';
+
+-- But it left to RE2 the rows of a pattern with a literal that no row has.
+SELECT ProfileEvents['RegexpBitstreamRows']
+FROM system.query_log
+WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND Settings['compile_regular_expressions_to_bitstreams'] = '1'
+    AND query LIKE 'SELECT \'xyz(?:a|b)\'%';
 
 DROP TABLE t_regexp_bitstream;
 DROP TABLE t_regexp_bitstream_invalid_utf8;
