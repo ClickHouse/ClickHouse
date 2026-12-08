@@ -685,6 +685,10 @@ protected:
     /// False in contexts of stored definitions such as view bodies and mutations: table names in them are read as written.
     /// The analyzer can also take the restriction as an argument (`QueryAnalysisPass`); then only nested query contexts get it.
     bool allow_compound_table_identifier_qualification = true;
+    /// False in contexts that analyze a stored definition (a default, a projection, a TTL), which was checked against the settings
+    /// of the query that defined it: the aggregates in it are not checked against the settings of the current query
+    /// (`IAggregateFunction::checkAllowedBySettings`). The settings themselves are kept, they are visible to the expression.
+    bool check_aggregate_functions_against_settings = true;
     /// Set for the query of a `SQL SECURITY DEFINER` / `NONE` view or materialized view. It must not hand its reads to parallel
     /// replicas (including the replicas of a `Distributed` shard) or a `-Cluster` storage: a replica cannot run them with its
     /// privileges. Plan-based local reads stay allowed.
@@ -700,14 +704,11 @@ protected:
     /// Set for the context `system.tables` reads table totals with: a storage that would have to read remote
     /// storage (e.g. data lake metadata) to compute `totalRows`/`totalBytes` returns nullopt instead.
     bool totals_without_storage_access = false;
-    /// False in the context a streaming table engine (`Kafka`, `RabbitMQ`, `NATS`, `Pulsar`, `FileLog`, `S3Queue`, ...)
-    /// consumes data with on its own, to push it to the materialized views, and in the context the source of a dictionary
-    /// is read with. Such a context is a copy of the global one: it has no user, so nothing in it is checked against
-    /// access rights, while the data comes from whoever can write to the stream or to the source. An input format must not
-    /// interpret SQL expressions found in the data it reads with such a context (see `ValuesBlockInputFormat`),
-    /// otherwise the data would run as code with unrestricted access.
-    /// It is a context field rather than a setting on purpose: no setting of a table or a profile may turn it back on.
-    bool allow_expressions_in_input_data = true;
+    /// Whether an input format may interpret SQL expressions in the data it reads (see `ValuesBlockInputFormat`): only where
+    /// the access rights of a user apply to them (`setUser`, or the client side of a program reading its own user's data).
+    /// Elsewhere (a streaming engine consuming, a dictionary source) there is no user, so they would run with full access.
+    /// It is a context field rather than a setting on purpose: no setting of a table or a profile may turn it on.
+    bool allow_expressions_in_input_data = false;
 
     /// Defined out of line: a definition in the header gives every shared object its own copy.
     static ContextPtr global_context_instance;
@@ -995,7 +996,8 @@ public:
     void enablePlanLogCapture(const CollectedStatistics & collected);
     QueryPlanLogCapturePtr getPlanLogCapture() const;
 
-    void setTemporaryStorageInCache(const String & cache_disk_name, size_t max_size);
+    /// With `fallback_policy_name`, the temporary data that the cache has no space for is written to the volume of that policy.
+    void setTemporaryStorageInCache(const String & cache_disk_name, size_t max_size, const String & fallback_policy_name = {});
     void setTemporaryStoragePolicy(const String & policy_name, size_t max_size);
     void setTemporaryStoragePath(const String & path, size_t max_size);
 #if !ENABLE_DISTRIBUTED_CACHE
@@ -1167,6 +1169,7 @@ public:
     void setClientConnectionId(uint32_t connection_id);
     void setScriptQueryAndLineNumber(uint32_t query_number, uint32_t line_number);
     void setHTTPClientInfo(const Poco::Net::HTTPRequest & request);
+    void setTLSServerNameIndication(const String & tls_sni);
     void setForwardedFor(const String & forwarded_for);
     void setQueryKind(ClientInfo::QueryKind query_kind);
     void setQueryKindInitial();
@@ -1950,6 +1953,7 @@ public:
 
     ThreadPool & getBuildVectorSimilarityIndexThreadPool() const;
     ThreadPool & getIcebergCatalogThreadpool() const;
+    ThreadPool & getCacheDictionaryUpdateThreadPool() const;
     ThreadPool & getBackgroundQueryPool() const;
 
     /// Settings for MergeTree background tasks stored in config.xml
@@ -2150,6 +2154,11 @@ public:
     bool isCompoundTableIdentifierQualificationAllowed() const { return allow_compound_table_identifier_qualification; }
     void setAllowCompoundTableIdentifierQualification(bool value) { allow_compound_table_identifier_qualification = value; }
 
+    /// Whether the aggregates analyzed in this context are checked against its settings (`IAggregateFunction::checkAllowedBySettings`).
+    /// Not without a query context: key and default expressions of a table are analyzed under the global context.
+    bool shouldCheckAggregateFunctionsAgainstSettings() const { return check_aggregate_functions_against_settings && hasQueryContext(); }
+    void setCheckAggregateFunctionsAgainstSettings(bool value) { check_aggregate_functions_against_settings = value; }
+
     bool isViewInnerQuery() const { return is_view_inner_query; }
     void setIsViewInnerQuery(bool value) { is_view_inner_query = value; }
 
@@ -2171,9 +2180,9 @@ public:
     [[nodiscard]] bool totalsWithoutStorageAccess() const { return totals_without_storage_access; }
     void setTotalsWithoutStorageAccess(bool value) { totals_without_storage_access = value; }
 
-    /// See `allow_expressions_in_input_data`. It can only be turned off, and the copies of the context inherit it.
+    /// See `allow_expressions_in_input_data`. Copies of the context inherit it.
     [[nodiscard]] bool areExpressionsInInputDataAllowed() const { return allow_expressions_in_input_data; }
-    void forbidExpressionsInInputData() { allow_expressions_in_input_data = false; }
+    void allowExpressionsInInputData() { allow_expressions_in_input_data = true; }
 
     ActionLocksManagerPtr getActionLocksManager() const;
 
@@ -2333,6 +2342,8 @@ public:
     /// automatic mode off. Read the mode through it rather than from the setting.
     static UInt64 getAutomaticParallelReplicasMode(const Settings & settings_ref);
     bool canUseTaskBasedParallelReplicas() const;
+    /// Whether the settings let a query read with parallel replicas, if the automatic mode (when it is on) decides so.
+    bool mayUseTaskBasedParallelReplicas() const;
     /// Whether a cluster engine (`s3`, `url`, a table of a data lake catalog, ...) may be replaced by its `*Cluster`
     /// variant over `cluster_for_parallel_replicas`, which ships the query text to the replicas.
     bool canReplaceClusterEngineWithClusterVariant() const;
@@ -2465,6 +2476,9 @@ private:
     void checkCanBeDropped(const String & database, const String & table, const size_t & size, const size_t & max_size_to_drop) const;
 
     StoragePolicySelectorPtr getStoragePolicySelector(std::lock_guard<std::mutex> & lock) const;
+
+    /// The volume of a storage policy for temporary data, with the old temporary files removed from its disks.
+    VolumePtr getVolumeForTemporaryData(const String & policy_name) const;
 
     DiskSelectorPtr getDiskSelector(std::lock_guard<std::mutex> & lock) const;
 
