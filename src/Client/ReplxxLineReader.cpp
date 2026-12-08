@@ -511,6 +511,30 @@ size_t incompleteTailLength(std::string_view input)
     return length && continuations + 1 < length ? continuations + 1 : 0;
 }
 
+/// True when `input` starts with an escape sequence whose final byte has not arrived yet: an ESC
+/// (possibly repeated as the meta modifier) followed by `[` and only CSI parameter bytes so far, or
+/// by `O` with no final byte. Such a sequence must be held back like an incomplete UTF-8 character:
+/// if it were decoded now, the final byte arriving after the query-to-prompt handoff would be
+/// inserted by the line reader as ordinary text into the statement (see `addTypedInput`).
+bool isIncompleteEscapeSequence(std::string_view input)
+{
+    if (input.empty() || input[0] != '\x1B')
+        return false;
+    size_t pos = 1;
+    while (pos < input.size() && input[pos] == '\x1B')
+        ++pos;
+    if (pos == input.size())
+        return false; /// A lone trailing ESC is the ESC key, not the start of a sequence.
+    if (input[pos] == '[')
+    {
+        ++pos;
+        while (pos < input.size() && input[pos] >= 0x20 && input[pos] <= 0x3F)
+            ++pos;
+        return pos == input.size();
+    }
+    return input[pos] == 'O' && pos + 1 == input.size();
+}
+
 }
 
 namespace DB
@@ -1605,6 +1629,15 @@ void ReplxxLineReader::addTypedInput(const String & bytes)
             ++i;
             continue;
         }
+        /// Hold an incomplete escape sequence at the end of the input back: its final byte is still
+        /// in the terminal, and `completePendingTypedInput` completes it there after the handoff, so
+        /// the final byte is replayed as part of the key instead of being typed into the statement.
+        if (isIncompleteEscapeSequence(std::string_view(input.data(), input.size()).substr(i)))
+        {
+            pending_typed_input = input.substr(i);
+            input.resize(i);
+            break;
+        }
         /// The vim mode tells an ESC key from a sequence by its timing, which is lost (see `decodeKey`).
         if (vim && c == '\x1B')
             exact = false;
@@ -1626,7 +1659,7 @@ void ReplxxLineReader::completePendingTypedInput(const String & display_prompt)
 {
 #if defined(OS_WINDOWS)
     /// The Windows console delivers decoded key events, so the captured input cannot end inside a
-    /// UTF-8 character: there is nothing to complete.
+    /// UTF-8 character or an escape sequence: there is nothing to complete.
     (void)display_prompt;
     pending_typed_input.clear();
 #else
@@ -1646,28 +1679,50 @@ void ReplxxLineReader::completePendingTypedInput(const String & display_prompt)
         (void)tcsetattr(in_fd, TCSANOW, &raw);
     }
     bool completed = false;
-    while (!completed)
+    if (pending_typed_input[0] == '\x1B')
     {
-        char ch = 0;
-        /// NOLINT(clang-analyzer-unix.BlockInCriticalSection)
-        const ssize_t n = read(in_fd, &ch, 1);
-        if (n < 0 && errno == EINTR)
-            continue;
-        if (n <= 0)
-            break; /// The terminal went away or the read failed: the line reader takes over.
-        const unsigned char u = static_cast<unsigned char>(ch);
-        if (u >= 0x80 && u <= 0xBF)
+        /// An incomplete escape sequence: read the bytes that complete it. The first byte outside
+        /// the CSI parameter range is its final byte; the sequence is then whole and is replayed
+        /// as the key it decodes to, instead of that byte being typed into the statement.
+        while (isIncompleteEscapeSequence(pending_typed_input))
         {
-            /// A continuation byte: append it, and the character is complete once no tail is left.
+            char ch = 0;
+            /// NOLINT(clang-analyzer-unix.BlockInCriticalSection)
+            const ssize_t n = read(in_fd, &ch, 1);
+            if (n < 0 && errno == EINTR)
+                continue;
+            if (n <= 0)
+                break; /// The terminal went away or the read failed: the line reader takes over.
             pending_typed_input += ch;
-            completed = incompleteTailLength(pending_typed_input) == 0;
         }
-        else
+        completed = !isIncompleteEscapeSequence(pending_typed_input);
+    }
+    else
+    {
+        /// An incomplete UTF-8 character: read the continuation bytes that complete it.
+        while (!completed)
         {
-            /// The stream did not continue the held character, so it cannot be completed; this byte
-            /// is input of its own, hand it to the line reader as a key.
-            rx.emulate_key_press(static_cast<char32_t>(u));
-            break;
+            char ch = 0;
+            /// NOLINT(clang-analyzer-unix.BlockInCriticalSection)
+            const ssize_t n = read(in_fd, &ch, 1);
+            if (n < 0 && errno == EINTR)
+                continue;
+            if (n <= 0)
+                break; /// The terminal went away or the read failed: the line reader takes over.
+            const unsigned char u = static_cast<unsigned char>(ch);
+            if (u >= 0x80 && u <= 0xBF)
+            {
+                /// A continuation byte: append it, and the character is complete once no tail is left.
+                pending_typed_input += ch;
+                completed = incompleteTailLength(pending_typed_input) == 0;
+            }
+            else
+            {
+                /// The stream did not continue the held character, so it cannot be completed; this byte
+                /// is input of its own, hand it to the line reader as a key.
+                rx.emulate_key_press(static_cast<char32_t>(u));
+                break;
+            }
         }
     }
     if (termios_saved)
