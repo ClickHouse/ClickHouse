@@ -17,6 +17,8 @@ INSERT INTO t_skip_index_inexact_ranges_gap SELECT 1, number FROM numbers(100);
 
 SET optimize_use_projections = 1, optimize_use_implicit_projections = 1;
 SET use_skip_indexes = 1, use_skip_indexes_on_data_read = 1, use_query_condition_cache = 0;
+-- `max_rows_to_read` with `read_overflow_mode = 'throw'` (set by the CI config) disables `use_skip_indexes_on_data_read`.
+SET max_rows_to_read = 0;
 SET merge_tree_min_bytes_for_seek = 0;
 
 -- The primary key selects the marks 5..13; the marks 6, 7, 11, 12 match exactly and are counted without reading,
