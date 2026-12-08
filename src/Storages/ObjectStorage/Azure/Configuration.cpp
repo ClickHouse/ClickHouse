@@ -967,7 +967,7 @@ static void addStructureAndFormatToArgsIfNeededAzure(
                 else if (with_structure)
                     args.push_back(structure_literal);
             }
-            /// (..., format, compression) -> (..., format, compression, structure)
+            /// (..., account_name, account_key, format, compression) -> (..., account_name, account_key, format, compression, structure)
             else
             {
                 if (checkAndGetLiteralArgument<String>(args[5], "format") == "auto")
