@@ -66,17 +66,6 @@ public:
      */
     [[nodiscard]] virtual bool supportsNesting() const { return false; }
 
-    /// Does the combined function return the nested function's state (an `AggregateFunction` value), like State?
-    [[nodiscard]] virtual bool returnsNestedState() const { return false; }
-
-    /// Can the combined function work with `nested_function` for these arguments? `-Merge` cannot when
-    /// `nested_function` cannot merge the states that `-Merge` reads, for example when it has the window
-    /// layout and no support for merging ordinary states into it.
-    [[nodiscard]] virtual bool acceptsNestedFunction(const IAggregateFunction & /*nested_function*/, const DataTypes & /*arguments*/) const
-    {
-        return true;
-    }
-
     /** Does this combinator transform argument types (like Merge, Array) rather than just adding logic?
       *
       * If true, the combinator expects arguments to be of specific types (e.g., Merge expects AggregateFunction type)
@@ -86,6 +75,15 @@ public:
       * and asterisk in count(*) can be safely removed.
       */
     [[nodiscard]] virtual bool transformsArgumentTypes() const { return false; }
+
+    /** Does the combined function consume the states of the nested function (-Merge),
+      *  instead of passing its arguments, possibly transformed, to the nested function (ex: -If, -Array, -State)?
+      *
+      * If true, the arguments of the nested function are not the arguments written in a query, but the arguments
+      *  of the function of the state, so a state among them is not merged implicitly:
+      *  see `AggregateFunctionFactory::tryGetNameWithMergeOfStates`.
+      */
+    [[nodiscard]] virtual bool consumesStatesOfNestedFunction() const { return false; }
 
     /** The positions of the `Variant` arguments that the combinator itself does not support (ex: the key of -ArgMin).
       *  They are converted by `AggregateFunctionVariantAdapter`, see `VariantArgumentsConversion`.

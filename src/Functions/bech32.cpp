@@ -229,7 +229,7 @@ public:
 
 private:
     ColumnPtr chooseCol1AndExecute(
-        const ColumnString::Chars & col0_vec,
+        ColumnString::CharsView col0_vec,
         const ColumnString::Offsets * col0_offsets,
         const ColumnPtr & col1,
         const ColumnPtr & col2,
@@ -260,9 +260,9 @@ private:
     }
 
     static ColumnPtr execute(
-        const ColumnString::Chars & human_readable_part_vec,
+        ColumnString::CharsView human_readable_part_vec,
         const ColumnString::Offsets * human_readable_part_offsets,
-        const ColumnString::Chars & data_vec,
+        ColumnString::CharsView data_vec,
         const ColumnString::Offsets * data_offsets,
         const ColumnPtr & witness_version_col,
         const size_t input_rows_count,
@@ -493,7 +493,7 @@ public:
 
 private:
     static ColumnPtr
-    execute(const ColumnString::Chars & in_vec, const ColumnString::Offsets * in_offsets, size_t input_rows_count, size_t col_width = 0, bool raw_mode = false)
+    execute(ColumnString::CharsView in_vec, const ColumnString::Offsets * in_offsets, size_t input_rows_count, size_t col_width = 0, bool raw_mode = false)
     {
         auto col0_res = ColumnString::create();
         auto col1_res = ColumnString::create();
