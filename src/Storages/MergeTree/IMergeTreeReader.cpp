@@ -120,7 +120,7 @@ IMergeTreeReader::IMergeTreeReader(
         auto & serialization = column_and_serialization_in_part.serialization;
 
         /// DROP/CLEAR invalidates both the physical and the current name; such a column is not filled from the marker.
-        const bool dropped = alter_conversions && (isColumnDropped(column_to_read) || isColumnDropped(column));
+        const bool dropped = alter_conversions && (isColumnOrNestedLeafDropped(column_to_read) || isColumnOrNestedLeafDropped(column));
         if (column_and_serialization_in_part.frozen && !dropped)
         {
             /// The subcolumn is taken from one row, so the whole frozen type is never materialized. A marker stands for
@@ -237,10 +237,10 @@ bool IMergeTreeReader::isColumnDroppedByPendingMutation(size_t pos) const
     if (data_part_info_for_read->isProjectionPart())
         return false;
 
-    return alter_conversions && isColumnDropped(columns_to_read[pos]);
+    return alter_conversions && isColumnOrNestedLeafDropped(columns_to_read[pos]);
 }
 
-bool IMergeTreeReader::isColumnDropped(const NameAndTypePair & column) const
+bool IMergeTreeReader::isColumnOrNestedLeafDropped(const NameAndTypePair & column) const
 {
     bool share_nested = (*storage_settings)[MergeTreeSetting::share_nested_offsets];
     if (alter_conversions->isColumnDropped(column.getNameInStorage(), share_nested))
