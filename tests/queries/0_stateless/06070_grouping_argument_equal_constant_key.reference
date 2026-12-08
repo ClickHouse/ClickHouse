@@ -1,0 +1,15 @@
+signed zero	0
+signed zero	1
+bool	0
+bool	1
+float32	0
+float32	1
+tuple	0
+tuple	1
+array	0
+array	1
+nan	0
+nan	1
+use nulls	0
+use nulls	1
+having	1

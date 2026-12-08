@@ -126,6 +126,7 @@ public:
         const QueryTreeNodes & original_group_by_keys_nodes_,
         const QueryTreeNodePtr & query_node_)
         : group_by_keys(group_by_keys_nodes_.begin(), group_by_keys_nodes_.end())
+        , original_group_by_keys_nodes(original_group_by_keys_nodes_)
         , original_group_by_keys(original_group_by_keys_nodes_.begin(), original_group_by_keys_nodes_.end())
         , query_node(query_node_)
     {}
@@ -149,8 +150,10 @@ public:
             {
                 /// Arguments of the `grouping` function only identify GROUP BY keys, so they are
                 /// not converted to Nullable when `group_by_use_nulls` is enabled and must be
-                /// compared with the keys in their original form.
-                if (!original_group_by_keys.contains(grouping_function_arguments_node))
+                /// compared with the keys in their original form. Equal constants can hash differently
+                /// (`-0.` and `0.`, `true` and `toUInt8(1)`), so a miss is checked by comparison.
+                if (!original_group_by_keys.contains(grouping_function_arguments_node)
+                    && !std::ranges::any_of(original_group_by_keys_nodes, [&](const auto & key) { return compareGroupByKeys(grouping_function_arguments_node, key); }))
                     throw Exception(ErrorCodes::BAD_ARGUMENTS,
                         "GROUPING function argument {} is not in GROUP BY keys. In query {}",
                         grouping_function_arguments_node->formatASTForErrorMessage(),
@@ -214,6 +217,7 @@ private:
     }
 
     UnorderedSetWithMemoryTracking<QueryTreeNodePtrWithLocalHashIgnoreAliases> group_by_keys;
+    const QueryTreeNodes & original_group_by_keys_nodes;
     UnorderedSetWithMemoryTracking<QueryTreeNodePtrWithLocalHashIgnoreAliases> original_group_by_keys;
     const QueryTreeNodePtr & query_node;
     UnorderedMapWithMemoryTracking<const IQueryTreeNode *, bool> node_is_aggregate_function_or_in_group_by_keys;
