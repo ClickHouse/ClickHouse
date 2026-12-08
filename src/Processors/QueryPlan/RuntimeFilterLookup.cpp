@@ -413,7 +413,6 @@ ColumnInternals getColumnInternals(const ColumnPtr & column)
     return result;
 }
 
-/// Moves the hashes of the non-NULL rows of a batch to its front and returns their count.
 template <typename Hash>
 size_t keepHashesOfNonNullRows(Hash * hashes, size_t count, size_t start_row, ConstNullMapPtr null_map)
 {
