@@ -61,8 +61,9 @@ bool explicitGroupByOverflowModeIsLost(const Settings & initiator_settings, cons
 
 /// Marks the settings with which a replica applies the slice of the offset modes of parallel replicas as changed, with their
 /// effective values: `allow_experimental_parallel_reading_from_replicas`, `max_parallel_replicas`, `parallel_replicas_mode`,
-/// `parallel_replicas_custom_key`, `parallel_replicas_custom_key_range_lower` and `_upper`. For `MultiplexedConnections` and
-/// `HedgedConnections`, where they assign `parallel_replicas_count` / `parallel_replica_offset`.
+/// `parallel_replicas_custom_key` (only in the custom key modes), `parallel_replicas_custom_key_range_lower` and `_upper` (only
+/// in `custom_key_range`). For `MultiplexedConnections` and `HedgedConnections`, where they assign `parallel_replicas_count` /
+/// `parallel_replica_offset`.
 void markParallelReplicasSliceSettingsChanged(Settings & settings);
 
 /// For the server of a secondary query. Returns whether the initiator gave it a slice with `parallel_replicas_count` > 1 and

@@ -35,6 +35,16 @@ std::array<SettingsBool, 2> aggregationMethodSettings()
     return {Setting::enable_packed_string_keys_in_aggregation, Setting::enable_fixed_and_packed_string_keys_in_aggregation};
 }
 
+bool modeReadsCustomKey(ParallelReplicasMode mode)
+{
+    return mode == ParallelReplicasMode::CUSTOM_KEY_SAMPLING || mode == ParallelReplicasMode::CUSTOM_KEY_RANGE;
+}
+
+bool modeReadsCustomKeyRange(ParallelReplicasMode mode)
+{
+    return mode == ParallelReplicasMode::CUSTOM_KEY_RANGE;
+}
+
 }
 
 void prepareSecondaryQuerySettings(Settings & settings)
@@ -69,9 +79,15 @@ void markParallelReplicasSliceSettingsChanged(Settings & settings)
         = settings[Setting::allow_experimental_parallel_reading_from_replicas].value;
     settings[Setting::max_parallel_replicas] = settings[Setting::max_parallel_replicas].value;
     settings[Setting::parallel_replicas_mode] = settings[Setting::parallel_replicas_mode].value;
-    settings[Setting::parallel_replicas_custom_key] = String(settings[Setting::parallel_replicas_custom_key].value);
-    settings[Setting::parallel_replicas_custom_key_range_lower] = settings[Setting::parallel_replicas_custom_key_range_lower].value;
-    settings[Setting::parallel_replicas_custom_key_range_upper] = settings[Setting::parallel_replicas_custom_key_range_upper].value;
+
+    const ParallelReplicasMode mode = settings[Setting::parallel_replicas_mode];
+    if (modeReadsCustomKey(mode))
+        settings[Setting::parallel_replicas_custom_key] = String(settings[Setting::parallel_replicas_custom_key].value);
+    if (modeReadsCustomKeyRange(mode))
+    {
+        settings[Setting::parallel_replicas_custom_key_range_lower] = settings[Setting::parallel_replicas_custom_key_range_lower].value;
+        settings[Setting::parallel_replicas_custom_key_range_upper] = settings[Setting::parallel_replicas_custom_key_range_upper].value;
+    }
 }
 
 bool parallelReplicasSliceIsLost(const Settings & initiator_settings, const Settings & settings)
@@ -107,11 +123,10 @@ std::vector<std::string_view> lostParallelReplicasSliceSettings(const Settings &
 
     /// Each of the others is compared only in the mode that reads it.
     const ParallelReplicasMode mode = initiator_settings[Setting::parallel_replicas_mode];
-    if ((mode == ParallelReplicasMode::CUSTOM_KEY_SAMPLING || mode == ParallelReplicasMode::CUSTOM_KEY_RANGE)
-        && passed_and_differs(Setting::parallel_replicas_custom_key))
+    if (modeReadsCustomKey(mode) && passed_and_differs(Setting::parallel_replicas_custom_key))
         lost.push_back("parallel_replicas_custom_key");
 
-    if (mode == ParallelReplicasMode::CUSTOM_KEY_RANGE)
+    if (modeReadsCustomKeyRange(mode))
     {
         if (passed_and_differs(Setting::parallel_replicas_custom_key_range_lower))
             lost.push_back("parallel_replicas_custom_key_range_lower");
