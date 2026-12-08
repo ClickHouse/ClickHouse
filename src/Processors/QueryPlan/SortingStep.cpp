@@ -342,6 +342,8 @@ void SortingStep::convertToPartitionedSortForLimitBy(SortDescription partition_b
     apply_virtual_row_conversions = false;
     partition_by_description = std::move(partition_by_description_);
     limit_by_group_limit_end = group_limit_end;
+    /// The `LIMIT BY` above limits every sorted partition exactly, so a per-stream limit would repeat it.
+    limit_by_columns.clear();
 }
 
 /// The order of the rows inside a group of the `LIMIT BY` above: the sort description without its leading

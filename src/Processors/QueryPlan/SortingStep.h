@@ -146,9 +146,11 @@ public:
     /// A sort that finishes the order of an input read in order becomes a full sort. Merging the pieces of
     /// its sorted streams in every partition instead would need a merge that pulls from its inputs
     /// selectively, which deadlocks against a scatter that must push to all its outputs (see
-    /// `transformPipeline`). Sorting a partition costs little when its pieces come sorted. The caller
-    /// guarantees a full sort or a sort that finishes the order, without partitions and without a limit, a
-    /// reading below that adds no virtual rows, and a nonzero `group_limit_end`.
+    /// `transformPipeline`). Sorting a partition costs little when its pieces come sorted. The conversion
+    /// drops the per-stream `LIMIT BY` hint (see `pushLimitByIntoSort`), because the `LIMIT BY` above limits
+    /// every partition exactly. The caller guarantees a full sort or a sort that finishes the order, without
+    /// partitions and without a limit, a reading below that adds no virtual rows, and a nonzero
+    /// `group_limit_end`.
     void convertToPartitionedSortForLimitBy(SortDescription partition_by_description_, UInt64 group_limit_end);
 
     /// The sorting below an ordered `LIMIT BY`, scattered by the `LIMIT BY` columns.

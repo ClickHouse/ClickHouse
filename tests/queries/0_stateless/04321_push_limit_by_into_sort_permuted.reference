@@ -13,8 +13,8 @@ SELECT DISTINCT trim(BOTH ' ' FROM explain) FROM (EXPLAIN actions = 1 SELECT key
 Per-stream LIMIT BY columns: __table1.val, __table1.key
 Per-stream LIMIT BY length 1
 SELECT trim(BOTH ' ' FROM explain) FROM (EXPLAIN PIPELINE SELECT key, val FROM test_push_permuted ORDER BY key, val LIMIT 1 BY val, key) WHERE explain ILIKE '%LimitBySorted%' OR explain ILIKE '%MergingSorted%';
+LimitBySortedStreamTransform
 MergingSortedTransform 3 → 1
-LimitBySortedStreamTransform × 3
 LimitBySortedStreamTransform × 3
 SELECT (SELECT groupArray((key, val)) FROM (SELECT key, val FROM test_push_permuted ORDER BY key, val LIMIT 1 BY val, key SETTINGS query_plan_push_limit_by_into_sort = 0)) = (SELECT groupArray((key, val)) FROM (SELECT key, val FROM test_push_permuted ORDER BY key, val LIMIT 1 BY val, key SETTINGS query_plan_push_limit_by_into_sort = 1));
 1

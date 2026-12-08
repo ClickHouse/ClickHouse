@@ -101,6 +101,11 @@ SELECT 'renamed key', count() FROM (EXPLAIN SELECT k AS key, u64 FROM limit_by_o
 WHERE explain LIKE '%Merge sorted partitions of LIMIT BY%';
 SELECT 'keys lead the order', count() FROM (EXPLAIN SELECT k, u64 FROM limit_by_order ORDER BY k, u64 LIMIT 1 BY k)
 WHERE explain LIKE '%Merge sorted partitions of LIMIT BY%';
+-- Every partition limits its groups once: the `LIMIT BY` above the sorting replaces the per-stream limit of
+-- the sorted streams. With parallel replicas, the initiator also limits the stream of every replica before it
+-- merges them, so the plan is checked on a local read.
+SELECT 'one limit per partition', count() FROM (EXPLAIN PIPELINE SELECT k, u64 FROM limit_by_order ORDER BY k, u64 LIMIT 1 BY k
+SETTINGS query_plan_push_limit_by_into_sort = 1, enable_parallel_replicas = 0) WHERE explain LIKE '%LimitBySortedStreamTransform%';
 SELECT 'computed key', count() FROM (EXPLAIN SELECT k, u64 FROM limit_by_order ORDER BY u64 LIMIT 1 BY k + 1)
 WHERE explain LIKE '%Merge sorted partitions of LIMIT BY%';
 SELECT 'read in order', count() FROM (EXPLAIN SELECT k, u64 FROM limit_by_order ORDER BY id LIMIT 1 BY k
