@@ -308,7 +308,8 @@ bool ParserCreateRowPolicyQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & 
     query->names = std::move(names);
     query->new_short_name = std::move(new_short_name);
     query->is_restrictive = is_restrictive;
-    query->filters = std::move(filters);
+    for (auto & [filter_type, filter] : filters)
+        query->addFilter(filter_type, std::move(filter));
     query->roles = std::move(roles);
     query->storage_name = std::move(storage_name);
 

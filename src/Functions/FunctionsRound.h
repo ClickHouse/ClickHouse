@@ -30,7 +30,6 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int ILLEGAL_TYPE_OF_ARGUMENT;
-    extern const int ARGUMENT_OUT_OF_BOUND;
     extern const int ILLEGAL_COLUMN;
     extern const int BAD_ARGUMENTS;
 }
@@ -523,11 +522,13 @@ private:
     using Op = IntegerRoundingComputation<T, rounding_mode, scale_mode, tie_breaking_mode>;
     using Container = typename ColumnVector<T>::Container;
 
-    /// 10^digits for digits <= digits10 of T. The `intExp10OfSize` tables end at 10^76, `UInt256` also holds 10^77.
+    /// 10^digits for digits <= digits10 of T. The `intExp10OfSize` tables end at 10^76 (at 10^153 for the 512-bit
+    /// integers), `UInt256` also holds 10^77 (and `UInt512` holds 10^154).
     static T exactIntExp10(int digits) requires is_big_int_v<T>
     {
-        if (digits > 76)
-            return T(intExp10OfSize<T>(76)) * 10;
+        constexpr int table_max = sizeof(T) > sizeof(UInt256) ? 153 : 76;
+        if (digits > table_max)
+            return T(intExp10OfSize<T>(table_max)) * 10;
         return intExp10OfSize<T>(digits);
     }
 
@@ -705,22 +706,17 @@ public:
     }
 };
 
-/// Select the appropriate processing algorithm depending on the scale.
-template <typename ScaleType>
-inline void validateScale(ScaleType scale)
-{
-    if (accurate::greaterOp(scale, std::numeric_limits<Scale>::max()) || accurate::lessOp(scale, std::numeric_limits<Scale>::min()))
-        throw Exception(ErrorCodes::ARGUMENT_OUT_OF_BOUND, "Scale argument for rounding function is too large");
-}
+/// The scale argument can have any integer type. Only these functions depend on it: they check the values and return
+/// them as `Scale`, so the code that selects the processing algorithm is not compiled for every type of the scale.
 
-template <typename ScaleType>
-inline Scale getScaleArg(const ColumnConst* scale_col)
-{
-    ScaleType scale = scale_col->getValue<ScaleType>();
-    validateScale(scale);
+/// Whether the scale argument can have this type.
+bool isRoundingScaleType(TypeIndex type_index);
 
-    return static_cast<Scale>(scale);
-}
+/// The scale from a constant column.
+Scale getRoundingScale(const ColumnConst & scale_column);
+
+/// The scales of all rows of a column that is not constant.
+void getRoundingScales(const IColumn & scale_column, PaddedPODArray<Scale> & scales);
 
 /// Generic dispatcher
 template <typename T, RoundingMode rounding_mode, TieBreakingMode tie_breaking_mode>
@@ -731,7 +727,6 @@ struct Dispatcher
         FloatRoundingImpl<T, rounding_mode, scale_mode>,
         IntegerRoundingImpl<T, rounding_mode, scale_mode, tie_breaking_mode>>;
 
-    template <typename ScaleType>
     static ColumnPtr apply(const IColumn * value_col, const IColumn * scale_col = nullptr)
     {
         // Non-const value argument:
@@ -748,7 +743,7 @@ struct Dispatcher
                 // Const scale argument:
                 if (scale_col == nullptr || isColumnConst(*scale_col))
                 {
-                    auto scale_arg = (scale_col == nullptr) ? 0 : getScaleArg<ScaleType>(checkAndGetColumnConst<ColumnVector<ScaleType>>(scale_col));
+                    const int scale_arg = (scale_col == nullptr) ? 0 : getRoundingScale(assert_cast<const ColumnConst &>(*scale_col));
                     if (scale_arg == 0)
                         FunctionRoundingImpl<ScaleMode::Zero>::apply(value_col_typed->getData(), 0, vec_res);
                     else if (scale_arg > 0)
@@ -757,16 +752,17 @@ struct Dispatcher
                         FunctionRoundingImpl<ScaleMode::Negative>::apply(value_col_typed->getData(), -scale_arg, vec_res);
                 }
                 /// Non-const scale argument:
-                else if (const auto * scale_col_typed = checkAndGetColumn<ColumnVector<ScaleType>>(scale_col))
+                else
                 {
+                    PaddedPODArray<Scale> scales;
+                    getRoundingScales(*scale_col, scales);
+
                     const auto & value_data = value_col_typed->getData();
-                    const auto & scale_data = scale_col_typed->getData();
                     const size_t rows = value_data.size();
 
                     for (size_t i = 0; i < rows; ++i)
                     {
-                        validateScale(scale_data[i]);
-                        Scale raw_scale = static_cast<Scale>(scale_data[i]);
+                        const Scale raw_scale = scales[i];
 
                         if (raw_scale == 0)
                             FunctionRoundingImpl<ScaleMode::Zero>::applyOne(value_data[i], 0, vec_res[i]);
@@ -784,7 +780,7 @@ struct Dispatcher
         if (value_col_typed_const)
         {
             auto value_col_full = value_col_typed_const->convertToFullColumn();
-            return apply<ScaleType>(value_col_full.get(), scale_col);
+            return apply(value_col_full.get(), scale_col);
         }
         return nullptr;
     }
@@ -795,7 +791,6 @@ template <is_decimal T, RoundingMode rounding_mode, TieBreakingMode tie_breaking
 struct Dispatcher<T, rounding_mode, tie_breaking_mode>
 {
 public:
-    template <typename ScaleType>
     static ColumnPtr apply(const IColumn * value_col, const IColumn * scale_col = nullptr)
     {
         // Non-const value argument:
@@ -813,22 +808,21 @@ public:
                 /// Const scale argument:
                 if (scale_col == nullptr || isColumnConst(*scale_col))
                 {
-                    auto scale_arg = scale_col == nullptr ? 0 : getScaleArg<ScaleType>(checkAndGetColumnConst<ColumnVector<ScaleType>>(scale_col));
-                    DecimalRoundingImpl<T, rounding_mode, tie_breaking_mode>::apply(vec_src, value_col_typed->getScale(), vec_res, static_cast<Scale>(scale_arg));
+                    const Scale scale_arg = scale_col == nullptr ? Scale(0) : getRoundingScale(assert_cast<const ColumnConst &>(*scale_col));
+                    DecimalRoundingImpl<T, rounding_mode, tie_breaking_mode>::apply(vec_src, value_col_typed->getScale(), vec_res, scale_arg);
                 }
                 /// Non-const scale argument:
-                else if (const auto * scale_col_typed = checkAndGetColumn<ColumnVector<ScaleType>>(scale_col))
+                else
                 {
-                    const auto & scale = scale_col_typed->getData();
+                    PaddedPODArray<Scale> scales;
+                    getRoundingScales(*scale_col, scales);
+
                     const size_t rows = vec_src.size();
 
                     for (size_t i = 0; i < rows; ++i)
                     {
-                        validateScale(scale[i]);
-                        Scale raw_scale = static_cast<Scale>(scale[i]);
-
                         DecimalRoundingImpl<T, rounding_mode, tie_breaking_mode>::applyOne(value_col_typed->getElement(i), value_col_typed->getScale(),
-                            reinterpret_cast<typename ColumnDecimal<T>::NativeT&>(col_res->getElement(i)), raw_scale);
+                            reinterpret_cast<typename ColumnDecimal<T>::NativeT&>(col_res->getElement(i)), scales[i]);
                     }
                 }
             }
@@ -840,7 +834,7 @@ public:
         if (value_col_typed_const)
         {
             auto value_col_full = value_col_typed_const->convertToFullColumn();
-            return apply<ScaleType>(value_col_full.get(), scale_col);
+            return apply(value_col_full.get(), scale_col);
         }
         return nullptr;
     }
@@ -879,31 +873,21 @@ public:
     {
         const ColumnWithTypeAndName & value_arg = arguments[0];
 
+        const IColumn * scale_column = nullptr;
+        if (arguments.size() > 1)
+        {
+            if (!isRoundingScaleType(arguments[1].type->getTypeId()))
+                throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Scale argument for rounding functions must have integer type");
+            scale_column = arguments[1].column.get();
+        }
+
         ColumnPtr res;
         auto call_data = [&](const auto & types) -> bool
         {
             using Types = std::decay_t<decltype(types)>;
             using DataType = typename Types::RightType;
 
-            if (arguments.size() > 1)
-            {
-                const ColumnWithTypeAndName & scale_column = arguments[1];
-
-                auto call_scale = [&](const auto & scaleTypes) -> bool
-                {
-                    using ScaleTypes = std::decay_t<decltype(scaleTypes)>;
-                    using ScaleType = typename ScaleTypes::RightType;
-
-                    res = Dispatcher<DataType, rounding_mode, tie_breaking_mode>::template apply<ScaleType>(value_arg.column.get(), scale_column.column.get());
-                    return true;
-                };
-
-                TypeIndex right_index = scale_column.type->getTypeId();
-                if (!callOnBasicType<void, true, false, false, false>(right_index, call_scale))
-                    throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Scale argument for rounding functions must have integer type");
-                return true;
-            }
-            res = Dispatcher<DataType, rounding_mode, tie_breaking_mode>::template apply<int>(value_arg.column.get());
+            res = Dispatcher<DataType, rounding_mode, tie_breaking_mode>::apply(value_arg.column.get(), scale_column);
             return true;
         };
 
@@ -1010,7 +994,8 @@ public:
             && !executeDecimal<Decimal32>(in, out, boundaries)
             && !executeDecimal<Decimal64>(in, out, boundaries)
             && !executeDecimal<Decimal128>(in, out, boundaries)
-            && !executeDecimal<Decimal256>(in, out, boundaries))
+            && !executeDecimal<Decimal256>(in, out, boundaries)
+            && !executeDecimal<Decimal512>(in, out, boundaries))
         {
             throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Illegal column {} of first argument of function {}", in->getName(), getName());
         }
