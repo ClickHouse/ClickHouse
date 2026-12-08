@@ -381,6 +381,7 @@ static const Strings & dataFormats()
         "JSONCompactStrings",
         "LineAsStringWithNames",
         "LineAsStringWithNamesAndTypes",
+        "LaTeX",
         "Markdown",
         "Pretty",
         "PrettyCompact",

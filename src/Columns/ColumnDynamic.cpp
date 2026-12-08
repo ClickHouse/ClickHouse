@@ -31,6 +31,7 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int ATTEMPT_TO_READ_AFTER_EOF;
+    extern const int INCORRECT_DATA;
     extern const int LOGICAL_ERROR;
     extern const int PARAMETER_OUT_OF_BOUND;
 }
@@ -897,11 +898,21 @@ void ColumnDynamic::deserializeAndInsertFromArena(ReadBuffer & in, const IColumn
     /// Otherwise insert this value into shared variant.
     else
     {
+        /// The payload is stored as is; the value is decoded only to check that it takes the whole declared size.
+        auto tmp_column = variant_type->createColumn();
+        getVariantSerialization(variant_type, variant_name)->deserializeBinary(*tmp_column, buf, getDefaultFormatSettings());
         auto & shared_variant = getSharedVariant();
         shared_variant.insertData(type_and_value.data(), type_and_value.size());
         variant_col.getLocalDiscriminators().push_back(variant_col.localDiscriminatorByGlobal(getSharedVariantDiscriminator()));
         variant_col.getOffsets().push_back(shared_variant.size() - 1);
     }
+
+    if (!buf.eof())
+        throw Exception(
+            ErrorCodes::INCORRECT_DATA,
+            "Extra bytes ({}) found after deserializing a value of type {} of Dynamic column",
+            buf.available(),
+            variant_name);
 }
 
 void ColumnDynamic::updateHashWithValue(size_t n, SipHash & hash) const
