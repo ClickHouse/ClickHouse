@@ -114,7 +114,7 @@ private:
     }
 
     template <typename InputData>
-    void processNullable(const InputData & input_data, const NullMap & input_null_map,
+    void processNullable(const InputData & input_data, NullMapView input_null_map,
         ColumnUInt8::Container & result_data, size_t input_rows_count) const
     {
         for (size_t i = 0; i < input_rows_count; ++i)
