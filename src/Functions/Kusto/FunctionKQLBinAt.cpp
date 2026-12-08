@@ -323,7 +323,13 @@ private:
             size_t fixed_slot = plan.argument(retypedAsTicks(arguments[2].type));
 
             IntervalKind result_kind = value_kind;
-            if (value_kind != bin_kind || value_kind != fixed_kind)
+            if (value_kind == bin_kind && value_kind == fixed_kind)
+            {
+                value_slot = plan.widenToInt128(value_slot);
+                bin_slot = plan.widenToInt128(bin_slot);
+                fixed_slot = plan.widenToInt128(fixed_slot);
+            }
+            else
             {
                 if (!value_kind.isFixedLength() || !bin_kind.isFixedLength() || !fixed_kind.isFixedLength())
                     throw Exception(

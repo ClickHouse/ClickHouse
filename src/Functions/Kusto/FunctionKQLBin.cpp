@@ -183,6 +183,8 @@ private:
             if (value_kind == bin_kind)
             {
                 result_kind = value_kind;
+                value_slot = plan.widenToInt128(value_slot);
+                bin_slot = plan.widenToInt128(bin_slot);
             }
             else
             {

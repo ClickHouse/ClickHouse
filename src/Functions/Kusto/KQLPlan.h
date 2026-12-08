@@ -212,6 +212,16 @@ public:
         return step("multiply", {slot, ticks});
     }
 
+    /// Appends a step widening an `Int64` slot to `Int128`, so that arithmetic on timespan ticks of
+    /// the same kind cannot wrap either.
+    size_t widenToInt128(size_t slot)
+    {
+        if (WhichDataType(removeNullable(slots[slot].type)).isInt128())
+            return slot;
+        const String target = slots[slot].type->isNullable() ? "Nullable(Int128)" : "Int128";
+        return step("CAST", {slot, constant(std::make_shared<DataTypeString>(), Field(target))});
+    }
+
     /// Appends a step narrowing an integer slot back to the `Int64` an interval stores. A value
     /// that does not fit throws rather than wrapping around.
     size_t narrowToInt64(size_t slot)
