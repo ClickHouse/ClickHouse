@@ -242,7 +242,7 @@ size_t HashJoinTable::grownBucketCells(size_t keys) const
     return grower.isRobinHood() ? 0 : grower.bufSize();
 }
 
-size_t HashJoinTable::grownSingleBucketCells(size_t keys) const
+size_t HashJoinTable::grownSingleBucketCells(size_t keys)
 {
     HashJoin::JoinHashTableGrowerSingleLevel grower;
     while (grower.overflow(keys))

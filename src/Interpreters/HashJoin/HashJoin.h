@@ -1090,7 +1090,8 @@ private:
     /// higher in the Robin Hood mode, which the plan takes only if the keys need it and the table allows it on memory pressure.
     std::optional<RoundPlan> smallerPlan(size_t keys, const RoundPlan & plan) const;
     /// The plan with the bucket size that a bucket with the share of the keys grows to, see `HashJoinTable::grownBucketCells`,
-    /// if that size is larger and the tables of `plan` fit in the L2 cache. For a map of one bucket, only if `cannot_spill`.
+    /// if that size is larger and the tables of `plan` fit in the L2 cache. A map of one bucket gets the size of its grower, see
+    /// `HashJoinTable::grownSingleBucketCells`, and only if `cannot_spill`.
     std::optional<RoundPlan> sparserPlan(size_t keys, const RoundPlan & plan, bool cannot_spill) const;
 
     void updatePeakBuildBytes(size_t bytes)

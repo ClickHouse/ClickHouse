@@ -1326,7 +1326,7 @@ std::shared_ptr<HashJoin::Round> HashJoin::openRound(bool last, bool checked, Ro
     }
     else
     {
-        if (sparser)
+        if (sparser && sparser->bytes() <= getQueryHardRoom())
             plan = *sparser;
         /// Without a limit the round takes the smaller tables, if there are any, when its tables do not fit in the memory limits.
         /// The inserts may still fail at the memory limit.

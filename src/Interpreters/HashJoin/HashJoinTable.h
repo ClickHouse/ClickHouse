@@ -336,7 +336,7 @@ public:
     /// `BuildSlots::reserveOnFirstInsert`. 0 if it ends in the Robin Hood mode.
     size_t grownBucketCells(size_t keys) const;
     /// The cells that the map of one bucket grows to while `keys` keys come, without a round that sizes it.
-    size_t grownSingleBucketCells(size_t keys) const;
+    static size_t grownSingleBucketCells(size_t keys);
 
     /// Scans for the non-joined rows of a join with a used flag per cell. Walks the buckets `b` with `b % num_shares == share`
     /// from `cursor`. Appends to `words` the refs of the cells whose flag is unset, and stops once `max_rows` rows are appended.
