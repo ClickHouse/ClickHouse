@@ -8,6 +8,11 @@
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnsNumber.h>
+#include <Common/scope_guard_safe.h>
+#include <Common/SetWithMemoryTracking.h>
+#include <Common/Arena.h>
+#include <Common/AlignedBuffer.h>
+#include <Columns/ColumnTuple.h>
 #include <Common/typeid_cast.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/FieldVisitorToString.h>
@@ -58,6 +63,7 @@
 #include <Storages/MergeTree/MergeTreeData.h>
 
 #include <cmath>
+#include <numeric>
 #include <set>
 
 #include <fmt/ranges.h>
@@ -676,78 +682,70 @@ void executeInternalQuery(const String & query, ContextPtr context)
     executeTrivialBlockIO(io, query_context);
 }
 
-/// Runs select_query with select_context and inserts its result block by block with insert_query (an INSERT without data) and
-/// insert_context. The result columns are converted to the types of the inserted columns, by position. With transform, the whole
-/// result is collected, passed to transform and inserted as one block.
-/// With use_current_thread_group, the queries run in the thread group of the current thread, so that their memory and progress
-/// belong to the query of that thread. Returns the number of inserted rows.
-UInt64 executeInternalInsertSelect(
-    const String & select_query, ContextPtr select_context, const String & insert_query, ContextPtr insert_context,
-    const std::function<void(Block &)> & transform = {}, bool use_current_thread_group = false)
+/// Runs select_query with select_context and returns its whole result as one block. With use_current_thread_group, the query runs
+/// in the thread group of the current thread, so that its memory and progress belong to the query of that thread.
+Block executeInternalSelect(const String & select_query, ContextPtr select_context, bool use_current_thread_group)
 {
-    auto select_query_context = Context::createCopy(select_context);
-    select_query_context->makeQueryContext();
-    select_query_context->setCurrentQueryId({});
-    /// The rows go to a table: a part of the centroids must not be written as if training had completed.
-    removeResultSettingsForIvfInternalQuery(select_query_context);
-    auto insert_query_context = Context::createCopy(insert_context);
-    insert_query_context->makeQueryContext();
-    insert_query_context->setCurrentQueryId({});
+    auto query_context = Context::createCopy(select_context);
+    query_context->makeQueryContext();
+    query_context->setCurrentQueryId({});
+    /// The rows go to a table: a part of the result must not be written as if training had completed.
+    removeResultSettingsForIvfInternalQuery(query_context);
 
-    std::optional<ThreadGroupSwitcher> select_switcher;
+    std::optional<ThreadGroupSwitcher> switcher;
     if (!use_current_thread_group)
-        select_switcher.emplace(ThreadGroup::createForQuery(select_query_context), ThreadName::BACKGROUND_QUERY, /*allow_existing_group=*/ true);
-    auto select_io = executeQuery(select_query, select_query_context, QueryFlags{.internal = true}).second;
-    PullingPipelineExecutor select_executor(select_io.pipeline);
-
-    BlockIO insert_io;
-    UInt64 inserted_rows = 0;
+        switcher.emplace(ThreadGroup::createForQuery(query_context), ThreadName::BACKGROUND_QUERY, /*allow_existing_group=*/ true);
+    auto io = executeQuery(select_query, query_context, QueryFlags{.internal = true}).second;
+    Blocks blocks;
     try
     {
-        insert_io = executeQuery(insert_query, insert_query_context, QueryFlags{.internal = true}).second;
-        PushingPipelineExecutor insert_executor(insert_io.pipeline);
-        insert_executor.start();
-        const Block header = insert_executor.getHeader();
-
-        Blocks collected;
+        PullingPipelineExecutor executor(io.pipeline);
         Block block;
-        while (select_executor.pull(block))
-        {
-            if (block.rows() == 0)
-                continue;
-            if (block.columns() != header.columns())
-                throw Exception(ErrorCodes::LOGICAL_ERROR, "Internal INSERT expects {} columns, the SELECT returns {}", header.columns(), block.columns());
-            Block converted;
-            for (size_t i = 0; i < header.columns(); ++i)
-            {
-                const auto & target = header.getByPosition(i);
-                converted.insert({castColumn(block.getByPosition(i), target.type), target.type, target.name});
-            }
-            inserted_rows += converted.rows();
-            if (transform)
-                collected.push_back(std::move(converted));
-            else
-                insert_executor.push(std::move(converted));
-        }
-        if (transform && !collected.empty())
-        {
-            Block all = concatenateBlocks(collected);
-            collected.clear();
-            transform(all);
-            insert_executor.push(std::move(all));
-        }
-        insert_executor.finish();
+        while (executor.pull(block))
+            if (block.rows() != 0)
+                blocks.push_back(std::move(block));
     }
     catch (...)
     {
-        /// Both queries are logged as failed, like other internal queries.
-        select_io.onException();
-        insert_io.onException();
+        io.onException();
         throw;
     }
-    select_io.onFinish();
-    insert_io.onFinish();
-    return inserted_rows;
+    io.onFinish();
+    return blocks.empty() ? Block{} : concatenateBlocks(blocks);
+}
+
+/// Inserts block with insert_query (an INSERT without data) and insert_context. The columns of block are converted to the types of
+/// the inserted columns, by position. Returns the number of inserted rows.
+UInt64 executeInternalInsert(const String & insert_query, ContextPtr insert_context, Block block)
+{
+    auto query_context = Context::createCopy(insert_context);
+    query_context->makeQueryContext();
+    query_context->setCurrentQueryId({});
+    auto io = executeQuery(insert_query, query_context, QueryFlags{.internal = true}).second;
+    const UInt64 rows = block.rows();
+    try
+    {
+        PushingPipelineExecutor executor(io.pipeline);
+        executor.start();
+        const Block header = executor.getHeader();
+        if (block.columns() != header.columns())
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Internal INSERT expects {} columns, got {}", header.columns(), block.columns());
+        Block converted;
+        for (size_t i = 0; i < header.columns(); ++i)
+        {
+            const auto & target = header.getByPosition(i);
+            converted.insert({castColumn(block.getByPosition(i), target.type), target.type, target.name});
+        }
+        executor.push(std::move(converted));
+        executor.finish();
+    }
+    catch (...)
+    {
+        io.onException();
+        throw;
+    }
+    io.onFinish();
+    return rows;
 }
 
 }
@@ -864,54 +862,235 @@ void dropIvfInnerObjects(const StorageID & table_id, ContextPtr context)
     dropInnerObject(getIvfCentroidsTableID(table_id), /*is_dictionary=*/ false, context);
 }
 
-/// Sets the parent of every leaf (level 0) of the trained centroids in block, a block of the centroids table, to the nearest
-/// centroid of level 1, which the training derived from the leaves. The leaves are assigned with assignCentroid, so a vector and
-/// its nearest leaf usually share the coarse centroid that the two-level search of __ivfAssign compares the vector with first.
-static void attachLeavesToCoarseCentroids(Block & block, ContextPtr context)
+namespace
 {
-    const auto & levels = assert_cast<const ColumnUInt8 &>(*block.getByName("level").column).getData();
-    const auto & cluster_ids = assert_cast<const ColumnUInt64 &>(*block.getByName("cid").column).getData();
-    const auto & vectors = block.getByName("vec");
 
-    const size_t rows = block.rows();
-    IColumn::Filter is_coarse(rows);
-    IColumn::Filter is_leaf(rows);
-    VectorWithMemoryTracking<UInt64> coarse_ids;
-    for (size_t row = 0; row < rows; ++row)
+/// A centroid of the result of the clustering function, with the level, id and parent (an id at level + 1, 0 = none) that it has
+/// there. Plain centroids are leaves numbered from 1 in their order.
+struct IvfTrainedCentroid
+{
+    UInt8 level = 0;
+    UInt64 id = 0;
+    UInt64 parent = 0;
+};
+
+/// The centroids of a training, before they get the cluster ids of the table: one row of vectors per node.
+struct IvfTrainedCentroids
+{
+    VectorWithMemoryTracking<IvfTrainedCentroid> nodes;
+    ColumnPtr vectors;
+};
+
+/// Reads the result of the clustering function (one row, see checkClusteringResultType).
+IvfTrainedCentroids readClusteringResult(const ColumnWithTypeAndName & result)
+{
+    if (result.column->size() != 1)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "The clustering function returned {} rows instead of one", result.column->size());
+    const auto full = result.column->convertToFullColumnIfConst();
+    const auto & array = assert_cast<const ColumnArray &>(*full);
+    const auto & array_type = assert_cast<const DataTypeArray &>(*result.type);
+
+    IvfTrainedCentroids centroids;
+    const size_t size = array.getData().size();
+    centroids.nodes.resize(size);
+    const auto * tuple_type = typeid_cast<const DataTypeTuple *>(array_type.getNestedType().get());
+    if (!tuple_type)
     {
-        is_coarse[row] = levels[row] == 1;
-        is_leaf[row] = levels[row] == 0;
-        if (is_coarse[row])
-            coarse_ids.push_back(cluster_ids[row]);
+        centroids.vectors = array.getDataPtr();
+        for (size_t i = 0; i < size; ++i)
+            centroids.nodes[i].id = i + 1;
+        return centroids;
     }
-    if (coarse_ids.empty())
+
+    const auto & tuple = assert_cast<const ColumnTuple &>(array.getData());
+    auto element = [&](const String & name) -> const IColumn & { return tuple.getColumn(tuple_type->getPositionByName(name)); };
+    const auto & levels = assert_cast<const ColumnUInt8 &>(element("level")).getData();
+    const auto & ids = assert_cast<const ColumnUInt32 &>(element("cid")).getData();
+    const auto & parents = assert_cast<const ColumnUInt32 &>(element("parent")).getData();
+    centroids.vectors = tuple.getColumnPtr(tuple_type->getPositionByName("vec"));
+    for (size_t i = 0; i < size; ++i)
+        centroids.nodes[i] = {.level = levels[i], .id = ids[i], .parent = parents[i]};
+    return centroids;
+}
+
+/// Checks the trained centroids as a whole before anything is written, so the table keeps reading all rows instead of using wrong
+/// centroids: num_clusters leaves (level 0), the declared dimensions, unique non-zero ids per level, a parent one level up for every
+/// centroid below the top level, and a level 1 in a tree with the coarse level.
+void checkTrainedCentroids(const IvfTrainedCentroids & centroids, UInt64 dimensions, UInt64 num_clusters, bool require_level_1)
+{
+    const auto & offsets = assert_cast<const ColumnArray &>(*centroids.vectors).getOffsets();
+    UInt8 top = 0;
+    size_t num_leaves = 0;
+    SetWithMemoryTracking<std::pair<UInt8, UInt64>> keys;
+    for (size_t i = 0; i < centroids.nodes.size(); ++i)
+    {
+        const auto & node = centroids.nodes[i];
+        const UInt64 size = offsets[i] - offsets[i - 1];
+        if (size != dimensions)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "The clustering function must return centroids with {} dimensions, got {} for centroid {} at level {}",
+                dimensions, size, node.id, static_cast<UInt32>(node.level));
+        if (node.id == 0 || node.level == 255 || !keys.emplace(node.level, node.id).second)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "The clustering function must return unique non-zero centroid ids per level and levels below 255, got centroid {} at level {}",
+                node.id, static_cast<UInt32>(node.level));
+        top = std::max(top, node.level);
+        num_leaves += node.level == 0;
+    }
+    if (num_leaves != num_clusters)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "The clustering function must return {} centroids at level 0, got {}", num_clusters, num_leaves);
+    for (const auto & node : centroids.nodes)
+    {
+        const bool has_parent = node.level < top ? keys.contains({node.level + 1, node.parent}) : node.parent == 0;
+        if (!has_parent)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "The clustering function must return a parent one level up for each centroid below the top level, and parent 0 at the "
+                "top level, got parent {} for centroid {} at level {}", node.parent, node.id, static_cast<UInt32>(node.level));
+    }
+    if (require_level_1 && top == 0)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "The clustering function must return a level 1 in a tree of {} or more centroids at level 0", IVF_COARSE_LEVEL_MIN_LEAVES);
+}
+
+/// For cosine distance the centroids are normalized, because rows are assigned by L2 distance, which agrees with cosine distance only
+/// for unit vectors.
+void normalizeTrainedCentroids(IvfTrainedCentroids & centroids)
+{
+    auto vectors = IColumn::mutate(std::move(centroids.vectors));
+    auto & array = assert_cast<ColumnArray &>(*vectors);
+    const auto & offsets = array.getOffsets();
+    auto & values = assert_cast<ColumnFloat32 &>(array.getData()).getData();
+    for (size_t i = 0; i < offsets.size(); ++i)
+    {
+        Float64 norm = 0;
+        for (size_t j = offsets[i - 1]; j < offsets[i]; ++j)
+            norm += static_cast<Float64>(values[j]) * static_cast<Float64>(values[j]);
+        norm = std::sqrt(norm);
+        if (norm == 0)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "The clustering function must not return a zero vector for cosine distance, got one for centroid {} at level {}",
+                centroids.nodes[i].id, static_cast<UInt32>(centroids.nodes[i].level));
+        for (size_t j = offsets[i - 1]; j < offsets[i]; ++j)
+            values[j] = static_cast<Float32>(static_cast<Float64>(values[j]) / norm);
+    }
+    centroids.vectors = std::move(vectors);
+}
+
+/// Returns the position of the nearest of the centroids in candidates for each vector of vectors (both Array(Float32)), with
+/// assignCentroid.
+ColumnPtr assignNearest(const ColumnPtr & vectors, const ColumnPtr & candidates, ContextPtr context)
+{
+    const auto vector_type = std::make_shared<DataTypeArray>(std::make_shared<DataTypeFloat32>());
+    auto candidates_offsets = ColumnArray::ColumnOffsets::create(1, candidates->size());
+    ColumnWithTypeAndName candidates_argument{
+        ColumnConst::create(ColumnArray::create(candidates, std::move(candidates_offsets)), vectors->size()),
+        std::make_shared<DataTypeArray>(vector_type), "centroids"};
+    ColumnsWithTypeAndName arguments{{vectors, vector_type, "vec"}, std::move(candidates_argument)};
+    const auto function = FunctionFactory::instance().get("assignCentroid", context)->build(arguments);
+    return function->execute(arguments, function->getResultType(), vectors->size(), /*dry_run=*/ false);
+}
+
+/// With many leaves, a coarse level is derived from them, so that a vector is compared with the coarse centroids and then only with
+/// the leaves under the nearest ones (see __ivfAssign): about the square root of their number of coarse centroids, trained with
+/// hierarchicalKMeans over the leaves, as level 1. Every leaf gets its nearest coarse centroid as parent; the clusters split from a
+/// leaf later inherit its parent.
+void deriveCoarseLevel(IvfTrainedCentroids & centroids, bool cosine, UInt64 seed, ContextPtr context)
+{
+    const UInt64 num_leaves = centroids.nodes.size();
+    const UInt64 num_coarse = static_cast<UInt64>(std::llround(std::sqrt(static_cast<double>(num_leaves))));
+    const auto vector_type = std::make_shared<DataTypeArray>(std::make_shared<DataTypeFloat32>());
+    AggregateFunctionProperties properties;
+    const auto kmeans = AggregateFunctionFactory::instance().get("hierarchicalKMeans", NullsAction::EMPTY, {vector_type},
+        Array{num_coarse, UInt64(16), UInt64(20), num_leaves, seed, UInt64(cosine)}, properties);
+
+    auto coarse_result = kmeans->getResultType()->createColumn();
+    {
+        Arena arena;
+        AlignedBuffer state(kmeans->sizeOfData(), kmeans->alignOfData());
+        kmeans->create(state.data());
+        SCOPE_EXIT_MEMORY_SAFE(kmeans->destroy(state.data()));
+        const IColumn * columns[] = {centroids.vectors.get()};
+        kmeans->addBatchSinglePlace(0, num_leaves, state.data(), columns, &arena);
+        kmeans->insertResultInto(state.data(), *coarse_result, &arena);
+    }
+    const auto coarse_vectors = assert_cast<const ColumnArray &>(*coarse_result).getDataPtr();
+    if (coarse_vectors->empty())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Training derived no coarse centroids for the leaves");
 
-    /// The coarse centroids as the constant Array(Array(Float32)) argument of assignCentroid: positions in it are ids in coarse_ids.
-    auto coarse_vectors = vectors.column->filter(is_coarse, static_cast<ssize_t>(coarse_ids.size()));
-    auto leaf_vectors = vectors.column->filter(is_leaf, -1);
-    const size_t num_leaves = leaf_vectors->size();
-    auto coarse_offsets = ColumnArray::ColumnOffsets::create(1, coarse_vectors->size());
-    ColumnWithTypeAndName coarse_argument{
-        ColumnConst::create(ColumnArray::create(coarse_vectors, std::move(coarse_offsets)), num_leaves),
-        std::make_shared<DataTypeArray>(vectors.type), "coarse"};
-    ColumnsWithTypeAndName arguments{{leaf_vectors, vectors.type, "vec"}, std::move(coarse_argument)};
-    const auto function = FunctionFactory::instance().get("assignCentroid", context)->build(arguments);
-    const auto nearest = function->execute(arguments, function->getResultType(), num_leaves, /*dry_run=*/ false);
+    const auto nearest = assignNearest(centroids.vectors, coarse_vectors, context);
     const auto & positions = assert_cast<const ColumnUInt32 &>(*nearest).getData();
+    for (size_t i = 0; i < num_leaves; ++i)
+        centroids.nodes[i].parent = positions[i] + 1;
 
-    auto & parents_column = block.getByName("parent").column;
-    auto parents = IColumn::mutate(std::move(parents_column));
-    auto & parent_values = assert_cast<ColumnUInt64 &>(*parents).getData();
+    auto vectors = IColumn::mutate(std::move(centroids.vectors));
+    vectors->insertRangeFrom(*coarse_vectors, 0, coarse_vectors->size());
+    centroids.vectors = std::move(vectors);
+    for (size_t i = 0; i < coarse_vectors->size(); ++i)
+        centroids.nodes.push_back({.level = 1, .id = i + 1, .parent = 0});
+}
+
+/// The rows of the centroids table for the trained centroids of epoch, as one generation (generation 0, see the centroids table). The
+/// leaves, ordered by parent, get ranges of cluster ids of equal size covering the leaf ids of the epoch, so that the leaves under one
+/// coarse centroid have neighbouring ids; the leaf ids of the clustering function are not kept. The centroids above the leaves get the
+/// ids of their level (see ivfUpperLevelClusterId), and so do the parents.
+Block buildCentroidsBlock(const IvfTrainedCentroids & centroids, UInt64 num_clusters, UInt64 epoch)
+{
+    const UInt64 first_leaf_id = ivfFirstLeafIdOfEpoch(epoch);
+    const UInt64 end_cluster_id = ivfEndClusterIdOfEpoch(epoch);
+    const UInt64 leaf_range = (end_cluster_id - first_leaf_id) / num_clusters;
+
+    VectorWithMemoryTracking<size_t> order(centroids.nodes.size());
+    std::iota(order.begin(), order.end(), 0);
+    std::stable_sort(order.begin(), order.end(), [&](size_t lhs, size_t rhs)
+    {
+        const auto & a = centroids.nodes[lhs];
+        const auto & b = centroids.nodes[rhs];
+        return std::tie(a.level, a.parent, a.id) < std::tie(b.level, b.parent, b.id);
+    });
+
+    const size_t rows = order.size();
+    auto levels = ColumnUInt8::create(rows);
+    auto ids = ColumnUInt64::create(rows);
+    auto ends = ColumnUInt64::create(rows);
+    auto parents = ColumnUInt64::create(rows);
+    auto vectors = centroids.vectors->cloneEmpty();
+    vectors->reserve(rows);
     for (size_t row = 0, leaf = 0; row < rows; ++row)
-        if (is_leaf[row])
-            parent_values[row] = coarse_ids[positions[leaf++]];
-    parents_column = std::move(parents);
+    {
+        const auto & node = centroids.nodes[order[row]];
+        levels->getData()[row] = node.level;
+        if (node.level == 0)
+        {
+            ids->getData()[row] = first_leaf_id + leaf * leaf_range;
+            ++leaf;
+            ends->getData()[row] = leaf == num_clusters ? end_cluster_id : first_leaf_id + leaf * leaf_range;
+        }
+        else
+        {
+            ids->getData()[row] = ivfUpperLevelClusterId(epoch, node.level, node.id);
+            ends->getData()[row] = 0;
+        }
+        parents->getData()[row] = node.parent == 0 ? 0 : ivfUpperLevelClusterId(epoch, node.level + 1, node.parent);
+        vectors->insertFrom(*centroids.vectors, order[row]);
+    }
+
+    /// The columns of the INSERT of IvfTraining.
+    return Block{
+        {std::move(levels), std::make_shared<DataTypeUInt8>(), "level"},
+        {std::move(ids), std::make_shared<DataTypeUInt64>(), "cid"},
+        {std::move(ends), std::make_shared<DataTypeUInt64>(), "cid_end"},
+        {std::move(parents), std::make_shared<DataTypeUInt64>(), "parent"},
+        {std::move(vectors), std::make_shared<DataTypeArray>(std::make_shared<DataTypeFloat32>()), "vec"},
+        {ColumnUInt8::create(rows, static_cast<UInt8>(1)), std::make_shared<DataTypeUInt8>(), "active"},
+        {ColumnUInt32::create(rows, 0), std::make_shared<DataTypeUInt32>(), "generation"},
+        {ColumnUInt32::create(rows, static_cast<UInt32>(rows)), std::make_shared<DataTypeUInt32>(), "generation_size"}};
+}
+
 }
 
 IvfTraining prepareIvfTraining(const StorageID & table_id, const StorageInMemoryMetadata & metadata, ContextPtr context)
 {
-
     const IvfOrganization arguments = parseIvfOrganization(metadata.ivf_organization);
     const auto samples_table = resolveSamplesTable(arguments, table_id.getDatabaseName());
     const StorageID centroids_table_id = getIvfCentroidsTableID(table_id);
@@ -923,74 +1102,22 @@ IvfTraining prepareIvfTraining(const StorageID & table_id, const StorageInMemory
 
     const auto [samples_storage, aggregate_function] = getClusteringFunction(arguments, samples_table, context);
     const auto result_form = checkClusteringResultType(aggregate_function->getResultType(), arguments.clustering_function);
-
-    /// Both forms of the result become (vec, level, cid, parent) tuples; plain centroids are leaves numbered from 1.
-    String nodes;
-    if (result_form.is_tree)
-        nodes = "arrayMap(c -> (tupleElement(c, 'vec'), tupleElement(c, 'level'), tupleElement(c, 'cid'), tupleElement(c, 'parent')), result)";
-    else
-        nodes = "arrayMap((c, i) -> (c, toUInt8(0), toUInt32(i), toUInt32(0)), result, arrayEnumerate(result))";
-
-    /// For cosine distance the centroids are normalized, because rows are assigned by L2 distance, which agrees with cosine
-    /// distance only for unit vectors.
-    const String centroid = arguments.distance_function == "cosineDistance" ? "L2Normalize(node.1)" : "node.1";
-
-    /// The result is checked as a whole before anything is written, so the table keeps reading all rows instead of using
-    /// wrong centroids: k leaves (level 0), the declared dimensions, unique non-zero ids per level, and every centroid below
-    /// the top level has its parent one level up (0 = no parent). All rows are generation 0. The leaves, ordered by parent,
-    /// get ranges of cluster ids of equal size spread over the leaf ids of epoch 0 (see IVF_EPOCH_ID_BITS), so that a later epoch
-    /// gets ids of its own; the leaf ids of the clustering function are not kept. The centroids above the leaves get the ids of
-    /// their level (see IVF_UPPER_LEVEL_ID_BITS), and so do the parents.
     const UInt64 num_clusters = arguments.clustering_parameters[0].safeGet<UInt64>();
-    constexpr UInt64 epoch = 0;
-    const UInt64 first_leaf_id = ivfFirstLeafIdOfEpoch(epoch);
-    const UInt64 end_cluster_id = ivfEndClusterIdOfEpoch(epoch);
-    const UInt64 leaf_range = (end_cluster_id - first_leaf_id) / num_clusters;
 
-    /// With many leaves, a coarse level is derived from them, so that a vector is compared with the coarse centroids and then only
-    /// with the leaves under the nearest ones (see __ivfAssign). It is written as level 1 together with the leaves, in the same
-    /// generation, and every leaf gets its nearest coarse centroid as parent (see attachLeavesToCoarseCentroids); the clusters
-    /// split from a leaf later inherit its parent. A tree returned by the clustering function is kept as it is, and must have a
-    /// level 1 then, since the dictionary of the table has two levels.
-    String all_nodes = "nodes";
-    const bool derive_coarse_level = !result_form.is_tree && num_clusters >= IVF_COARSE_LEVEL_MIN_LEAVES;
-    if (derive_coarse_level)
-    {
-        const bool cosine = arguments.distance_function == "cosineDistance";
-        const UInt64 num_coarse_clusters = static_cast<UInt64>(std::llround(std::sqrt(static_cast<double>(num_clusters))));
-        all_nodes = fmt::format(
-            "arrayConcat(nodes, arrayMap((c, i) -> (c, toUInt8(1), toUInt32(i), toUInt32(0)), "
-            "arrayReduce('hierarchicalKMeans({0}, 16, 20, {1}, 42, {2})', arrayMap(n -> {3}, nodes)) AS coarse, arrayEnumerate(coarse)))",
-            num_coarse_clusters, num_clusters, cosine ? 1 : 0, cosine ? "L2Normalize(n.1)" : "n.1");
-    }
-
-    const String select_query = fmt::format(
-        "SELECT node.2, if(node.2 = 0, {12} + (leaf - 1) * {9}, {13} + bitShiftLeft(toUInt64(node.2 - 1), 32) + node.3), "
-        "if(node.2 = 0, if(leaf = {8}, {10}, {12} + leaf * {9}), 0), "
-        "if(node.4 = 0, toUInt64(0), {13} + bitShiftLeft(toUInt64(node.2), 32) + node.4), {1}, true, 0, total "
-        "FROM (SELECT total, node, row_number() OVER (PARTITION BY node.2 ORDER BY node.4, node.3) AS leaf "
-        "FROM (SELECT {11} AS all_nodes, length(all_nodes) AS total FROM (SELECT {2} AS nodes, arrayMap(n -> (toUInt16(n.2), n.3), nodes) AS keys, arrayMax(n -> n.2, nodes) AS top "
-        "FROM (SELECT {3}({4})({5}) AS result FROM {6}) "
-        "WHERE throwIf(NOT arrayAll(n -> length(n.1) = {7}, nodes), "
-        "'The clustering function must return centroids with {7} dimensions') "
-        "+ throwIf(countEqual(arrayMap(n -> n.2, nodes), 0) != {8}, "
-        "'The clustering function must return {8} centroids at level 0') "
-        "+ throwIf(NOT arrayAll(n -> n.3 != 0 AND n.2 < 255, nodes) OR length(arrayDistinct(keys)) != length(nodes), "
-        "'The clustering function must return unique non-zero centroid ids per level and levels below 255') "
-        "+ throwIf(NOT arrayAll(n -> n.2 < top OR n.4 = 0, nodes) "
-        "OR length(arrayDistinct(arrayConcat(keys, arrayMap(n -> (toUInt16(n.2 + 1), n.4), arrayFilter(n -> n.2 < top, nodes))))) != length(arrayDistinct(keys)), "
-        "'The clustering function must return a parent one level up for each centroid below the top level, and parent 0 at the top level') "
-        "+ throwIf({14} AND top = 0, 'The clustering function must return a level 1 in a tree of {8} or more centroids at level 0') = 0) "
-        ") ARRAY JOIN all_nodes AS node)",
-        centroids_table_id.getFullTableName(), centroid, nodes,
+    /// Only the aggregation runs as a query, with the grants, row policies, memory and progress of the user's query; the result
+    /// (at most the centroids) is turned into the rows of the centroids table in memory, see runIvfTraining.
+    const String select_query = fmt::format("SELECT {}({})({}) FROM {}",
         backQuoteIfNeed(arguments.clustering_function), fmt::join(clustering_parameters, ", "),
-        backQuoteIfNeed(arguments.vector_column), samples_storage->getStorageID().getFullTableName(),
-        arguments.dimensions, num_clusters, leaf_range, end_cluster_id, all_nodes, first_leaf_id, ivfEpochBase(epoch),
-        result_form.is_tree && num_clusters >= IVF_COARSE_LEVEL_MIN_LEAVES ? "1" : "0");
+        backQuoteIfNeed(arguments.vector_column), samples_storage->getStorageID().getFullTableName());
     const String insert_query = fmt::format(
         "INSERT INTO {} (level, cid, cid_end, parent, vec, active, generation, generation_size) VALUES",
         centroids_table_id.getFullTableName());
     const String reload_query = fmt::format("SYSTEM RELOAD DICTIONARY {}", centroids_dictionary_id.getFullTableName());
+
+    /// The coarse level is trained with the seed of hierarchicalKMeans if the user gave one.
+    UInt64 coarse_seed = 42;
+    if (arguments.clustering_function == "hierarchicalKMeans" && arguments.clustering_parameters.size() > 4)
+        coarse_seed = arguments.clustering_parameters[4].safeGet<UInt64>();
 
     return IvfTraining{
         .table_id = table_id,
@@ -999,7 +1126,27 @@ IvfTraining prepareIvfTraining(const StorageID & table_id, const StorageInMemory
         .reload_query = reload_query,
         .num_clusters = num_clusters,
         .dimensions = arguments.dimensions,
-        .derive_coarse_level = derive_coarse_level};
+        .cosine = arguments.distance_function == "cosineDistance",
+        /// A tree returned by the clustering function is kept as it is, and must have a level 1 then, since the dictionary of the
+        /// table has two levels.
+        .is_tree = result_form.is_tree,
+        .with_coarse_level = num_clusters >= IVF_COARSE_LEVEL_MIN_LEAVES,
+        .coarse_seed = coarse_seed};
+}
+
+static Block buildIvfCentroids(const IvfTraining & training, const ColumnWithTypeAndName & clustering_result, ContextPtr context)
+{
+    IvfTrainedCentroids centroids = readClusteringResult(clustering_result);
+    checkTrainedCentroids(centroids, training.dimensions, training.num_clusters, training.is_tree && training.with_coarse_level);
+    if (training.cosine)
+        normalizeTrainedCentroids(centroids);
+    if (!training.is_tree && training.with_coarse_level)
+    {
+        deriveCoarseLevel(centroids, training.cosine, training.coarse_seed, context);
+        if (training.cosine)
+            normalizeTrainedCentroids(centroids);
+    }
+    return buildCentroidsBlock(centroids, training.num_clusters, /*epoch=*/ 0);
 }
 
 UInt64 runIvfTraining(const IvfTraining & training, ContextPtr query_context)
@@ -1009,11 +1156,10 @@ UInt64 runIvfTraining(const IvfTraining & training, ContextPtr query_context)
     auto insert_context = Context::createCopy(query_context->getGlobalContext());
     insert_context->applySettingsChanges(query_context->getSettingsRef().changes());
 
-    std::function<void(Block &)> attach_leaves;
-    if (training.derive_coarse_level)
-        attach_leaves = [&](Block & block) { attachLeavesToCoarseCentroids(block, insert_context); };
-    const UInt64 rows = executeInternalInsertSelect(
-        training.select_query, query_context, training.insert_query, insert_context, attach_leaves, /*use_current_thread_group=*/ true);
+    const Block result = executeInternalSelect(training.select_query, query_context, /*use_current_thread_group=*/ true);
+    if (result.rows() != 1 || result.columns() != 1)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "The clustering query returned {} rows and {} columns", result.rows(), result.columns());
+    const UInt64 rows = executeInternalInsert(training.insert_query, insert_context, buildIvfCentroids(training, result.getByPosition(0), insert_context));
     executeInternalQuery(training.reload_query, insert_context);
 
     /// Assigns one vector with the new dictionary, which builds the structures every insert uses and checks the centroids (e.g. their

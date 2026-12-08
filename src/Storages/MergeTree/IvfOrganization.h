@@ -88,13 +88,17 @@ constexpr UInt64 IVF_EPOCH_BITS = 8;
 constexpr UInt64 IVF_EPOCH_ID_BITS = 63 - IVF_EPOCH_BITS;
 
 /// Within an epoch, the ids below 2^IVF_UPPER_LEVEL_ID_BITS belong to the centroids above the leaves: node n > 0 of level L >= 1
-/// has the id (epoch << IVF_EPOCH_ID_BITS) + ((L - 1) << 32) + n. The leaves (the clusters of the table) take the other ids of the
+/// has the id (epoch << IVF_EPOCH_ID_BITS) + ((L - 1) << IVF_LEVEL_ID_BITS) + n, see ivfUpperLevelClusterId. The leaves (the clusters of the table) take the other ids of the
 /// epoch, [ivfFirstLeafIdOfEpoch(epoch), ivfEndClusterIdOfEpoch(epoch)), so that no two centroids of any levels have the same id,
 /// which the centroids dictionary needs. 0 is never a centroid id.
 constexpr UInt64 IVF_UPPER_LEVEL_ID_BITS = 40;
+constexpr UInt64 IVF_LEVEL_ID_BITS = 32;
+static_assert((255ULL << IVF_LEVEL_ID_BITS) <= (1ULL << IVF_UPPER_LEVEL_ID_BITS), "The ids of levels 1 to 255 must be below the leaf ids");
 constexpr UInt64 ivfEpochBase(UInt64 epoch) { return epoch << IVF_EPOCH_ID_BITS; }
 constexpr UInt64 ivfFirstLeafIdOfEpoch(UInt64 epoch) { return ivfEpochBase(epoch) + (1ULL << IVF_UPPER_LEVEL_ID_BITS); }
 constexpr UInt64 ivfEndClusterIdOfEpoch(UInt64 epoch) { return ivfEpochBase(epoch + 1); }
+/// The id of node (an id below 2^IVF_LEVEL_ID_BITS) of level (1 to 255) in epoch.
+constexpr UInt64 ivfUpperLevelClusterId(UInt64 epoch, UInt64 level, UInt64 node) { return ivfEpochBase(epoch) + ((level - 1) << IVF_LEVEL_ID_BITS) + node; }
 constexpr UInt64 ivfEpochOfClusterId(UInt64 cluster_id) { return cluster_id >> IVF_EPOCH_ID_BITS; }
 StorageID getIvfCentroidsDictionaryID(const StorageID & table_id);
 
@@ -160,12 +164,19 @@ ASTPtr makeIvfOrganization(const ASTCreateQuery & create);
 struct IvfTraining
 {
     StorageID table_id;
+    /// Only the aggregation by the clustering function over the samples.
     String select_query;
     String insert_query;
     String reload_query;
     UInt64 num_clusters = 0;
     UInt64 dimensions = 0;
-    bool derive_coarse_level = false;
+    /// The centroids are normalized (cosine distance).
+    bool cosine = false;
+    /// The clustering function returns a tree of centroids rather than the leaves.
+    bool is_tree = false;
+    /// The centroids have a coarse level: derived from the leaves, or level 1 of the tree.
+    bool with_coarse_level = false;
+    UInt64 coarse_seed = 0;
 };
 
 IvfTraining prepareIvfTraining(const StorageID & table_id, const StorageInMemoryMetadata & metadata, ContextPtr context);

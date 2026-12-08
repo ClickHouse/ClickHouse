@@ -52,6 +52,12 @@ SELECT countIf(parent IN (SELECT cid FROM $(centroids_of tab_large) WHERE level 
        min(cid) >= bitShiftLeft(toUInt64(1), 40)
 FROM $(centroids_of tab_large) WHERE level = 0"
 
+echo "The leaves under one coarse centroid have neighbouring cluster ids"
+$CLICKHOUSE_CLIENT -q "
+SELECT countIf(parent != previous) = uniqExact(parent)
+FROM (SELECT parent, lagInFrame(parent, 1, 0) OVER (ORDER BY cid ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) AS previous
+      FROM $(centroids_of tab_large) WHERE level = 0)"
+
 echo "The dictionary holds both levels"
 uuid=$($CLICKHOUSE_CLIENT -q "SELECT uuid FROM system.tables WHERE database = currentDatabase() AND name = 'tab_large'")
 $CLICKHOUSE_CLIENT -q "SELECT element_count FROM system.dictionaries WHERE database = currentDatabase() AND name = '_ivf_centroids_dict_$uuid'"
