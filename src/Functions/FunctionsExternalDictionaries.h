@@ -27,6 +27,7 @@
 #include <Functions/FunctionFactory.h>
 
 #include <Access/Common/AccessFlags.h>
+#include <Access/ContextAccess.h>
 
 #include <Interpreters/Context.h>
 #include <Interpreters/ExternalDictionariesLoader.h>
@@ -167,6 +168,49 @@ public:
         return external_loader.getDictionaryStructure(external_loader.resolveDictionaryCheckingAccess(dictionary_name, context));
     }
 
+    /// Checks access to the dictionary named by a constant argument, without loading the dictionary.
+    /// A stored expression is executed later without the user, so functions call it from `checkArgumentsAccessOnBuild`.
+    void checkDictionaryAccess(const ColumnsWithTypeAndName & arguments, size_t name_position = 0, bool analysis_needs_dictionary = false) const
+    {
+        if (arguments.size() <= name_position)
+            return;
+
+        const auto & name_column = arguments[name_position].column;
+        if (!name_column || !isColumnConst(*name_column))
+        {
+            /// The function rejects such a name itself, unless an adaptor defers that to execution, as the one for `Dynamic` does.
+            if (std::ranges::any_of(arguments, [](const auto & argument) { return isDynamic(argument.type) || isVariant(argument.type); }))
+                throw Exception(ErrorCodes::ILLEGAL_COLUMN, "The name of a dictionary must be a constant string");
+            return;
+        }
+
+        /// `NULL`, an empty string or a value of another type names no dictionary.
+        const Field name_field = (*name_column)[0];
+        if (name_field.getType() != Field::Types::String || name_field.safeGet<String>().empty())
+            return;
+
+        const auto & name = name_field.safeGet<String>();
+        const auto & loader = context->getExternalDictionariesLoader();
+        auto dictionary = loader.resolveDictionary(name, context);
+
+        /// A name without a database that names no dictionary here is resolved where the function is executed: on a shard,
+        /// or by the server itself for a stored expression. Both resolve it in the default database of the server.
+        const auto qualified_name = QualifiedTableName::tryParseFromString(name);
+        if (!analysis_needs_dictionary && dictionary.key.empty() && qualified_name && qualified_name->database.empty())
+        {
+            const auto in_default_database = loader.resolveDictionary(name, context->getGlobalContext()->getCurrentDatabase(), context);
+
+            /// Without the right for either name the error names the current database, as it does for a dictionary that exists there.
+            const auto & id = in_default_database.id;
+            if (!context->getAccess()->isGranted(AccessType::dictGet, IDictionary::getDatabaseOrNoDatabaseTag(id), id.getTableName()))
+                context->checkAccess(AccessType::dictGet, IDictionary::getDatabaseOrNoDatabaseTag(dictionary.id), dictionary.id.getTableName());
+
+            dictionary = in_default_database;
+        }
+
+        context->checkAccess(AccessType::dictGet, IDictionary::getDatabaseOrNoDatabaseTag(dictionary.id), dictionary.id.getTableName());
+    }
+
     const ContextPtr context;
 
 private:
@@ -219,6 +263,8 @@ public:
 
         return std::make_shared<DataTypeUInt8>();
     }
+
+    void checkArgumentsAccessOnBuild(const ColumnsWithTypeAndName & arguments) const override { helper.checkDictionaryAccess(arguments); }
 
     ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
     {
@@ -380,6 +426,17 @@ public:
     bool isInjective(const ColumnsWithTypeAndName & sample_columns) const override
     {
         return helper.isDictGetFunctionInjective(sample_columns);
+    }
+
+    /// The analysis reads the structure of the dictionary, unless an adaptor for `Dynamic` defers the analysis to execution.
+    void checkArgumentsAccessOnBuild(const ColumnsWithTypeAndName & arguments) const override
+    {
+        checkDictionaryAccess(arguments, !std::ranges::any_of(arguments, [](const auto & argument) { return isDynamic(argument.type); }));
+    }
+
+    void checkDictionaryAccess(const ColumnsWithTypeAndName & arguments, bool analysis_needs_dictionary) const
+    {
+        helper.checkDictionaryAccess(arguments, 0, analysis_needs_dictionary);
     }
 
     DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
@@ -924,6 +981,12 @@ private:
         return result;
     }
 
+    /// The analysis of a function with a fixed result type does not read the dictionary.
+    void checkArgumentsAccessOnBuild(const ColumnsWithTypeAndName & arguments) const override
+    {
+        impl.checkDictionaryAccess(arguments, /*analysis_needs_dictionary=*/ false);
+    }
+
     ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
     {
         auto return_type = impl.getReturnTypeImpl(arguments);
@@ -1216,6 +1279,8 @@ private:
     ColumnNumbers getArgumentsThatAreAlwaysConstant() const final { return {0}; }
     bool isDeterministic() const override { return false; }
 
+    void checkArgumentsAccessOnBuild(const ColumnsWithTypeAndName & arguments) const override { helper.checkDictionaryAccess(arguments); }
+
     DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
     {
         String dictionary_name;
@@ -1272,6 +1337,7 @@ public:
 
 private:
     size_t getNumberOfArguments() const override { return 2; }
+    void checkArgumentsAccessOnBuild(const ColumnsWithTypeAndName & arguments) const override { helper.checkDictionaryAccess(arguments); }
     bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
     bool useDefaultImplementationForConstants() const final { return true; }
@@ -1366,6 +1432,8 @@ private:
 
         return std::make_shared<DataTypeUInt8>();
     }
+
+    void checkArgumentsAccessOnBuild(const ColumnsWithTypeAndName & arguments) const override { helper.checkDictionaryAccess(arguments); }
 
     bool isDeterministic() const override { return false; }
 
@@ -1511,6 +1579,8 @@ public:
     {
         return std::make_shared<FunctionDictGetDescendantsOverloadResolverImpl>(std::move(context));
     }
+
+    void checkArgumentsAccessOnBuild(const ColumnsWithTypeAndName & arguments) const override { dictionary_helper->checkDictionaryAccess(arguments); }
 
     FunctionBasePtr buildImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type) const override
     {
