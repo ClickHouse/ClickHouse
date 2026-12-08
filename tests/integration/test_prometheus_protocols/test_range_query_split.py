@@ -308,6 +308,8 @@ def test_group_by_sort_and_join_limits_disable_splitting(query, params):
         {"max_remote_read_network_bandwidth": 1000000000000},
         {"max_local_read_bandwidth": 1000000000000},
         {"max_estimated_execution_time": 1000000, "max_execution_speed": 1000000000, "timeout_before_checking_execution_speed": 0},
+        # Each chunk would count the partitions it reads anew.
+        {"max_partitions_to_read": 1000},
     ],
 )
 def test_read_limits_disable_splitting(params):

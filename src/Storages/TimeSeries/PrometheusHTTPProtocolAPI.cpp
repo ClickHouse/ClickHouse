@@ -18,6 +18,8 @@
 #include <Storages/StoragePrometheusQuery.h>
 #include <Storages/StorageTimeSeries.h>
 #include <Storages/StorageTimeSeriesSelector.h>
+#include <Storages/MergeTree/MergeTreeData.h>
+#include <Storages/MergeTree/MergeTreeSettings.h>
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
@@ -85,6 +87,7 @@ namespace Setting
     extern const SettingsUInt64 max_bytes_in_join;
     extern const SettingsUInt64 max_bytes_in_set;
     extern const SettingsUInt64 max_bytes_to_read;
+    extern const SettingsInt64 max_partitions_to_read;
     extern const SettingsUInt64 max_bytes_to_read_leaf;
     extern const SettingsUInt64 max_bytes_to_sort;
     extern const SettingsUInt64 max_bytes_to_transfer;
@@ -124,6 +127,11 @@ namespace Setting
     extern const SettingsOverflowMode timeout_overflow_mode;
     extern const SettingsOverflowMode transfer_overflow_mode;
     extern const SettingsBool use_query_cache;
+}
+
+namespace MergeTreeSetting
+{
+    extern const MergeTreeSettingsInt64 max_partitions_to_read;
 }
 
 namespace
@@ -195,6 +203,21 @@ bool usesWholeEvaluationRange(const PrometheusQueryTree::Node & node)
         if (usesWholeEvaluationRange(*child))
             return true;
     }
+    return false;
+}
+
+/// Returns true if `max_partitions_to_read` limits a read of a target of the TimeSeries table: each chunk of a split query would
+/// count its partitions anew. The setting of the request applies if it's changed, otherwise the one of a MergeTree target.
+bool limitsPartitionsToRead(const StorageTimeSeries & storage, const ContextPtr & context)
+{
+    const auto & settings = context->getSettingsRef();
+    if (settings[Setting::max_partitions_to_read].changed)
+        return settings[Setting::max_partitions_to_read] > 0;
+    for (auto kind : StorageTimeSeries::getTargetKinds())
+        if (auto target = storage.tryGetTargetTable(kind, context))
+            if (const auto * merge_tree = dynamic_cast<const MergeTreeData *>(target.get()))
+                if ((*merge_tree->getSettings())[MergeTreeSetting::max_partitions_to_read] > 0)
+                    return true;
     return false;
 }
 
@@ -400,7 +423,7 @@ void PrometheusHTTPProtocolAPI::executePromQLQuery(
             || (settings[Setting::max_execution_time].totalMicroseconds() != 0
                 && settings[Setting::timeout_overflow_mode] != OverflowMode::THROW);
         if (split_interval > 0 && split_interval <= length && step > 0 && length / step < MAX_RANGE_QUERY_STEPS
-            && !has_whole_result_settings && !has_whole_query_limits
+            && !has_whole_result_settings && !has_whole_query_limits && !limitsPartitionsToRead(*time_series_storage, getContext())
             && getNextChunkStart(evaluation_settings, split_interval, evaluation_settings.start_time->value)
             && !usesWholeEvaluationRange(*query_tree->getRoot()))
         {
