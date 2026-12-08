@@ -1377,11 +1377,17 @@ def test_drop_collection_recreated_under_table_failed_to_load(cluster):
         "CREATE NAMED COLLECTION eager_holder_collection AS url = 'http://localhost:8123', format = 'CSV'"
     )
     node.query(
-        "CREATE TABLE eager_recreate_db.t (x UInt32) ENGINE = URL(eager_recreated_collection)"
+        "CREATE TABLE eager_recreate_db.t (x UInt64, y UInt32) ENGINE = URL(eager_recreated_collection)"
     )
-    # The scalar subquery of the constraint makes `holder` a loading dependent of `t`.
+    # The dictionary reads from `t`, and the default expression of `holder` reads from the dictionary, so
+    # `holder` is a loading dependent of `t` (through `d`). Subqueries are not allowed in `CHECK` constraints,
+    # and an `IN (subquery)` does not create a loading dependency.
     node.query(
-        "CREATE TABLE eager_recreate_db.holder (x UInt32, CONSTRAINT c CHECK x <= (SELECT count() FROM eager_recreate_db.t)) "
+        "CREATE DICTIONARY eager_recreate_db.d (x UInt64, y UInt32) PRIMARY KEY x "
+        "SOURCE(CLICKHOUSE(TABLE 't' DB 'eager_recreate_db')) LAYOUT(FLAT()) LIFETIME(0)"
+    )
+    node.query(
+        "CREATE TABLE eager_recreate_db.holder (x UInt32, y UInt32 DEFAULT dictGetOrDefault('eager_recreate_db.d', 'y', toUInt64(x), 0)) "
         "ENGINE = URL(eager_holder_collection)"
     )
 
@@ -1416,7 +1422,7 @@ def test_drop_collection_recreated_under_table_failed_to_load(cluster):
         node.query(
             "SELECT name, engine FROM system.tables WHERE database = 'eager_recreate_db' ORDER BY name"
         )
-        == "holder\tURL\nt\tURL\n"
+        == "d\tDictionary\nholder\tURL\nt\tURL\n"
     )
     assert "NAMED_COLLECTION_IS_USED" in node.query_and_get_error(
         "DROP NAMED COLLECTION eager_recreated_collection"
