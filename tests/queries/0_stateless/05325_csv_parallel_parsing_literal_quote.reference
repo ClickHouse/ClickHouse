@@ -66,3 +66,15 @@ count_bom_string	1	4	4
 rows_bom_string	1	4	4
 count_bom_string	1	1048576	4
 rows_bom_string	1	1048576	4
+bom_header	1	1	value
+bom_array_buf	1	1	[1,2,3,4]
+count_bom_array_buf	1	1	1
+bom_header	1	2	value
+bom_array_buf	1	2	[1,2,3,4]
+count_bom_array_buf	1	2	1
+bom_header	1	3	value
+bom_array_buf	1	3	[1,2,3,4]
+count_bom_array_buf	1	3	1
+bom_header	1	1048576	value
+bom_array_buf	1	1048576	[1,2,3,4]
+count_bom_array_buf	1	1048576	1

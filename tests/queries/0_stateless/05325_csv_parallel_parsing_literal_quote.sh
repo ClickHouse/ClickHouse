@@ -105,4 +105,15 @@ do
     done
 done
 
+# An initial BOM that a small read buffer splits across spans must still be recognized as a skipped prefix,
+# so that the following quote opens a multi-line header or Array field.
+printf '\xEF\xBB\xBF"a\nb\nc\nd"\nvalue\n' > "${tmp_dir}/bom_header.csv"
+
+for buf in 1 2 3 1048576
+do
+    ${CLICKHOUSE_CLIENT} -q "SELECT 'bom_header', 1, ${buf}, s FROM file('${unique_name}/bom_header.csv', 'CSVWithNames', 's String') ORDER BY s SETTINGS input_format_parallel_parsing = 1, input_format_with_names_use_header = 0, storage_file_read_method = 'pread', max_read_buffer_size = ${buf}, ${SETTINGS}"
+    ${CLICKHOUSE_CLIENT} -q "SELECT 'bom_array_buf', 1, ${buf}, s FROM file('${unique_name}/bom_array.csv', 'CSV', 's Array(UInt8)') SETTINGS input_format_parallel_parsing = 1, storage_file_read_method = 'pread', max_read_buffer_size = ${buf}, ${SETTINGS}"
+    ${CLICKHOUSE_CLIENT} -q "SELECT 'count_bom_array_buf', 1, ${buf}, count() FROM file('${unique_name}/bom_array.csv', 'CSV', 's Array(UInt8)') SETTINGS input_format_parallel_parsing = 1, storage_file_read_method = 'pread', max_read_buffer_size = ${buf}, ${SETTINGS}"
+done
+
 rm -rf "${tmp_dir:?}"

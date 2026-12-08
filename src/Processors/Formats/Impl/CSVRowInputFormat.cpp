@@ -137,8 +137,44 @@ enum class QuoteStart
     Yes,
 };
 
+/// Tracks the initial UTF-8 BOM across spans: a read buffer can split the BOM, so a per-span check is not enough.
+struct BomPrefix
+{
+    size_t seen = 0;
+    bool active = true;
+};
+
+/// Returns how many leading bytes of [span_start, span_end) belong to the initial BOM (they are ambiguous, see QuoteStart).
+/// `span_at_buffer_end` is true when the span stops only because the buffer ended, so the BOM may continue in the next span.
+size_t bomBytesInSpan(BomPrefix & bom, const char * span_start, const char * span_end, bool span_at_buffer_end, QuoteStart & state)
+{
+    if (!bom.active)
+        return 0;
+    static constexpr unsigned char bom_bytes[3] = {0xEF, 0xBB, 0xBF};
+    const size_t seen_before = bom.seen;
+    size_t n = 0;
+    while (span_start + n < span_end && bom.seen < 3 && static_cast<unsigned char>(span_start[n]) == bom_bytes[bom.seen])
+    {
+        ++n;
+        ++bom.seen;
+    }
+    if (bom.seen == 3)
+    {
+        bom.active = false;
+        return n;
+    }
+    /// Still a possible BOM prefix, the next span may continue it.
+    if (span_start + n == span_end && span_at_buffer_end)
+        return n;
+    /// Not a BOM: the bytes seen in earlier spans were ordinary field content.
+    bom.active = false;
+    if (seen_before > 0)
+        state = QuoteStart::No;
+    return 0;
+}
+
 QuoteStart updateQuoteStart(
-    const char * span_start, const char * pos, QuoteStart state, bool at_stream_start,
+    const char * span_start, const char * pos, QuoteStart state, size_t bom_bytes,
     char delimiter, char tuple_delimiter, bool whitespace_is_skipped)
 {
     bool seen_ambiguous = false;
@@ -146,9 +182,7 @@ QuoteStart updateQuoteStart(
     {
         char c = *(p - 1);
         /// A BOM at the very start of the stream is skipped by readPrefix for some types and is field data for others.
-        if (at_stream_start && p == span_start + 3
-            && static_cast<unsigned char>(span_start[0]) == 0xEF && static_cast<unsigned char>(span_start[1]) == 0xBB
-            && static_cast<unsigned char>(span_start[2]) == 0xBF)
+        if (static_cast<size_t>(p - span_start) <= bom_bytes)
         {
             seen_ambiguous = true;
             break;
@@ -185,7 +219,8 @@ void CSVFormatReader::skipRow()
     QuoteStart quote_start = QuoteStart::Yes;
     char quote_char = '"';
     ReadBuffer & istr = *buf;
-    bool at_stream_start = istr.count() == 0;
+    BomPrefix bom;
+    bom.active = istr.count() == 0;
     const bool whitespace_is_skipped = format_settings.csv.trim_whitespaces && !format_settings.csv.allow_whitespace_or_tab_as_delimiter;
 
     while (!istr.eof())
@@ -222,12 +257,12 @@ void CSVFormatReader::skipRow()
             if (pos > istr.buffer().end())
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "Position in buffer is out of bounds. There must be a bug.");
 
+            const size_t bom_bytes = bomBytesInSpan(bom, span_start, pos, pos == istr.buffer().end(), quote_start);
             /// A span that ends at `\n` ends the row, so the quote-start state is not needed any more.
             if (pos == istr.buffer().end() || *pos != '\n')
                 quote_start = updateQuoteStart(
-                    span_start, pos, quote_start, at_stream_start && span_start == istr.buffer().begin(),
+                    span_start, pos, quote_start, bom_bytes,
                     format_settings.csv.delimiter, format_settings.csv.tuple_delimiter, whitespace_is_skipped);
-            at_stream_start = false;
 
             if (pos == istr.buffer().end())
                 continue;
@@ -926,7 +961,8 @@ std::pair<bool, size_t> fileSegmentationEngineCSVImpl(ReadBuffer & in, DB::Memor
     QuoteStart quote_start = QuoteStart::Yes;
     bool need_more_data = true;
     size_t number_of_rows = 0;
-    bool at_stream_start = in.count() == 0;
+    BomPrefix bom;
+    bom.active = in.count() == 0;
     const bool whitespace_is_skipped = settings.csv.trim_whitespaces && !settings.csv.allow_whitespace_or_tab_as_delimiter;
 
     if (max_rows && (max_rows < min_rows))
@@ -962,12 +998,12 @@ std::pair<bool, size_t> fileSegmentationEngineCSVImpl(ReadBuffer & in, DB::Memor
             if (pos > in.buffer().end())
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "Position in buffer is out of bounds. There must be a bug.");
 
+            const size_t bom_bytes = bomBytesInSpan(bom, span_start, pos, pos == in.buffer().end(), quote_start);
             /// A span that ends at `\n` ends the row, and the row end resets the state below.
             if (pos == in.buffer().end() || *pos != '\n')
                 quote_start = updateQuoteStart(
-                    span_start, pos, quote_start, at_stream_start && span_start == in.buffer().begin(),
+                    span_start, pos, quote_start, bom_bytes,
                     settings.csv.delimiter, settings.csv.tuple_delimiter, whitespace_is_skipped);
-            at_stream_start = false;
 
             if (pos == in.buffer().end())
                 continue;
