@@ -59,8 +59,9 @@ SELECT 'same calculation: the index is used';
 SELECT count() FROM t_expr_set WHERE p AND formatRow('JSONEachRow', n) = '{"n":1}\n' SETTINGS use_skip_indexes = 1, use_skip_indexes_on_data_read = 0, force_data_skipping_indices = 'i';
 SELECT count() FROM t_expr_minmax WHERE p AND formatRow('JSONEachRow', n) = '{"n":1}\n' SETTINGS use_skip_indexes = 1, use_skip_indexes_on_data_read = 0, force_data_skipping_indices = 'i';
 SELECT count() FROM t_expr_set WHERE p AND formatRow('JSONEachRow', n) = '{"n":2}\n' SETTINGS use_skip_indexes = 1, use_skip_indexes_on_data_read = 0, force_data_skipping_indices = 'i';
-SELECT count() FROM t_nested WHERE p AND formatRow('JSONEachRow', n) = '{"n":1}\n' SETTINGS use_skip_indexes = 1, use_skip_indexes_on_data_read = 0, force_data_skipping_indices = 'i';
-SELECT count() FROM t_nested WHERE p AND formatRow('JSONEachRow', n) = '{"n":2}\n' SETTINGS use_skip_indexes = 1, use_skip_indexes_on_data_read = 0, force_data_skipping_indices = 'i';
+-- The analysis does not match a subexpression of the indexed expression, as for an index without WHERE.
+SELECT count() FROM t_nested WHERE p AND formatRow('JSONEachRow', n) = '{"n":1}\n' SETTINGS use_skip_indexes = 1, use_skip_indexes_on_data_read = 0;
+SELECT count() FROM t_nested WHERE p AND formatRow('JSONEachRow', n) = '{"n":2}\n' SETTINGS use_skip_indexes = 1, use_skip_indexes_on_data_read = 0;
 SELECT count() FROM t_zero_minmax WHERE id = 2 AND 1. / (f + 0.) < 0. SETTINGS use_skip_indexes = 1, use_skip_indexes_on_data_read = 0, force_data_skipping_indices = 'i';
 
 SELECT 'a column named like the indexed expression';
