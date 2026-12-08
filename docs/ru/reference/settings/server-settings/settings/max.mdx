@@ -42,6 +42,12 @@ import SettingsInfoBlock from "/snippets/ru/components/SettingsInfoBlock/Setting
   Значение `0` означает использование всех ядер.
 </Note>
 
+## max_cache_dictionary_update_thread_pool_size {#max_cache_dictionary_update_thread_pool_size}
+
+<SettingsInfoBlock type="NonZeroUInt64" default_value="1000" changeable_without_restart="No" />
+
+Максимальное общее число потоков, обновляющих словари со структурами хранения типа `cache` (`cache`, `complex_key_cache`, `ssd_cache`, `complex_key_ssd_cache`). Все такие словари используют эти потоки совместно. Словарь занимает поток только на время запроса ключей из своего источника, а собственный лимит для каждого словаря задаётся параметром структуры `max_threads_for_updates`.
+
 ## max_connections {#max_connections}
 
 <SettingsInfoBlock type="Int32" default_value="4096" changeable_without_restart="No" />Максимальное число подключений к серверу.

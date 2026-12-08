@@ -1395,8 +1395,10 @@ Si es true, ClickHouse crea todas las tablas `system.*_log` configuradas antes d
 
 <SettingsInfoBlock type="Bool" default_value="0" changeable_without_restart="No" />
 
-Esta configuración permite leer el paquete QueryPlan. Este paquete se envía para consultas distribuidas cuando serialize&#95;query&#95;plan está habilitado.
-Está deshabilitada de forma predeterminada para evitar posibles problemas de seguridad causados por bugs en la deserialización binaria del plan de consulta.
+Esta configuración permite leer el paquete QueryPlan procedente de un Client. Este paquete se envía para consultas distribuidas cuando serialize&#95;query&#95;plan está habilitado.
+Está deshabilitada de forma predeterminada para evitar posibles problemas de seguridad causados por errores de software en la deserialización binaria del plan de consulta.
+
+Un paquete QueryPlan procedente de otro servidor de un cluster con un `secret` se acepta independientemente de esta configuración.
 
 **Ejemplo**
 

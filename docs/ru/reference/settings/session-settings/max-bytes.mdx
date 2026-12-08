@@ -292,6 +292,9 @@ import { VersionHistory } from "/snippets/ru/components/VersionHistory/VersionHi
 наиболее глубокому табличному выражению, а при чтении с удалённого сервера проверяется только на
 удалённом сервере.
 
+Для запроса `STREAM` к таблице `MergeTree` ограничение учитывает исходные части данных целиком ещё до их чтения,
+аналогично `max_rows_to_read`; их объём оценивается по размеру несжатых данных исходных частей.
+
 ## max_bytes_to_read_leaf {#max_bytes_to_read_leaf}
 
 <SettingsInfoBlock type="UInt64" default_value="0" />

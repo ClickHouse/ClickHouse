@@ -23,6 +23,16 @@ import { VersionHistory } from "/snippets/ar/components/VersionHistory/VersionHi
 
 لا يؤثر هذا الإعداد عمدًا في `automatic_parallel_replicas_min_bytes_per_replica`؛ ولتعطيل تلك البوابة، اضبط ذلك الإعداد على 0، فهذا هو الغرض منه. كما أنه لا يغيّر تحديد حجم مهام القراءة، ولا يمنع إعادة جمع الإحصاءات التي طرأ عليها انحراف، إذ إن القرار المتخذ بناءً على إحصاءات متقادمة ليس قرارًا صادرًا عن نموذج التكلفة.
 
+## automatic_parallel_replicas_max_counted_ranges {#automatic_parallel_replicas_max_counted_ranges}
+
+<SettingsInfoBlock type="UInt64" default_value="1000000" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1000000"},{"label": "إعداد جديد."}]}]} />
+
+عدد نطاقات الكتل المضغوطة التي تحتفظ بها النسخ المتماثلة المتوازية التلقائية لقياس البايتات التي يقرأها الاستعلام أثناء
+جمع إحصاءاته. عند تجاوز هذا العدد، تُحتسب بايتات النطاقات المحتفظ بها، ثم تُحرَّر هذه النطاقات ويُستأنف
+العدّ من البداية، ولذلك تُحتسب مرتين أي كتلة تُقرأ قبل ذلك وبعده. القيمة 0 تعني عدم وجود حد.
+
 ## automatic_parallel_replicas_max_duplicated_read_ratio {#automatic_parallel_replicas_max_duplicated_read_ratio}
 
 <SettingsInfoBlock type="Float" default_value="0.5" />

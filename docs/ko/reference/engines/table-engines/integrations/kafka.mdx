@@ -57,7 +57,8 @@ SETTINGS
     [kafka_compression_codec = '',]
     [kafka_compression_level = -1,]
     [kafka_partition_shard_num = '',]
-    [kafka_shard_count = 0];
+    [kafka_shard_count = 0]
+[DEFINER = user SQL SECURITY DEFINER];
 ```
 
 필수 매개변수:
@@ -107,6 +108,34 @@ SETTINGS
 * `kafka_map_virtual_columns_on_write` — 활성화하면 테이블 스키마에서 특수 이름 `_key`, `_timestamp`, `_headers.name`, `_headers.value`를 가진 컬럼이 해당 Kafka 메시지 메타데이터에 매핑되고, `INSERT` 시 메시지 페이로드에서 제외됩니다. 자세한 내용은 [컬럼을 Kafka 메시지 메타데이터에 매핑하기](#mapping-columns-to-kafka-message-metadata)를 참조하십시오. 기본값: `false`.
 * `kafka_partition_shard_num` — 정적 파티션-세그먼트 연결을 위한 현재 세그먼트 번호입니다. 1 이상 `kafka_shard_count` 이하여야 합니다. 파티션은 `partition_id % kafka_shard_count == kafka_partition_shard_num - 1` 수식으로 할당됩니다. 매크로 확장을 지원합니다(예: `'{shard}'`). `kafka_shard_count`와 함께 사용해야 합니다. StorageKafka2에서만 지원됩니다(`kafka_keeper_path` 및 `kafka_replica_name` 필요). 기본값: `''`(비활성화됨).
 * `kafka_shard_count` — 소비에 참여하는 총 세그먼트 수입니다. `kafka_partition_shard_num`과 함께 사용하여 파티션을 정적으로 할당합니다. `kafka_partition_shard_num`과 함께 사용해야 합니다. StorageKafka2에서만 지원됩니다. 기본값: `0`(비활성화됨).
+
+## SQL 보안 {#sql-security}
+
+[`format_schema_source`](/ko/reference/settings/formats/format-schema#format_schema_source)를 `query`로 설정하면 `Protobuf`나 `CapnProto` 같은 포맷의 스키마(schema)를 쿼리에서 가져옵니다.
+이 쿼리는 특정 사용자의 권한으로 실행되지만, materialized view로 메시지를 푸시하는 백그라운드 컨슈머에는 연결된 사용자가 없습니다.
+`DEFINER`는 이 쿼리를 실행할 사용자를 지정합니다:
+
+```sql
+CREATE TABLE queue (id Int64, name String)
+ENGINE = Kafka
+SETTINGS kafka_broker_list = 'localhost:9092',
+         kafka_topic_list = 'topic',
+         kafka_group_name = 'group',
+         kafka_format = 'ProtobufSingle',
+         format_schema_source = 'query',
+         format_schema = 'SELECT schema FROM db.schemas WHERE name = ''Message''',
+         format_schema_message_name = 'Message'
+DEFINER = alice SQL SECURITY DEFINER;
+```
+
+* 정의자(definer) 권한으로 실행되는 것은 백그라운드 컨슈머의 스키마 쿼리뿐입니다. 테이블을 읽는 materialized view와 테이블에 대한 `INSERT`는 기존과 동일하게 실행됩니다.
+* `INSERT`나 직접 실행하는 `SELECT`처럼 사용자가 실행하는 쿼리에서는 스키마 쿼리도 해당 사용자 권한으로 실행됩니다.
+* 정의자에게는 스키마 쿼리가 읽는 대상에 대한 `SELECT` 권한이 필요합니다. 다른 사용자를 정의자로 지정하려면 `SET DEFINER` 권한(privilege)이 필요합니다.
+* 스키마 쿼리의 테이블에는 데이터베이스 이름을 함께 지정하십시오. 컨슈머는 데이터베이스가 지정되지 않은 테이블을 서버의 기본 데이터베이스(Default Database)에서 찾습니다.
+* 기존 테이블의 정의자를 설정하려면 `ALTER TABLE queue MODIFY SQL SECURITY DEFINER DEFINER = alice`를 사용하십시오. 정의자 설정을 제거하려면 `MODIFY SQL SECURITY INVOKER`를 사용합니다.
+* `format_schema`는 `kafka_schema`보다 우선하며, 테이블 정의(table definition)에 지정된 값은 해당 명명된 컬렉션의 값보다 우선합니다.
+* 스키마를 명명된 컬렉션에서 가져오고 컨슈머의 `format_schema_source`가 `query`이면 정의자 지정이 거부됩니다. 컨슈머는 `format_schema_source` 값을 테이블, 해당 명명된 컬렉션 또는 서버의 `system_profile`(기본값은 `default_profile`)에서 가져옵니다. 스키마를 컬렉션으로 옮긴 후 테이블이 다시 로드되면 정의자는 더 이상 사용되지 않습니다.
+* `SQL SECURITY NONE`은 지원되지 않습니다.
 
 ## 이름이 지정된 컬렉션을 사용한 TLS 및 SASL {#kafka-tls-sasl-named-collections}
 

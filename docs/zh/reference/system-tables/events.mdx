@@ -38,6 +38,10 @@ import SystemTableCloud from '/snippets/zh/_system_table_cloud.mdx';
 
 自适应聚合中先统计各分组计数、再仅为计数排名靠前的分组构建其他聚合状态的合并单元数量。采用这种方式是因为该聚合的结果会传给 `ORDER BY count() LIMIT n`，而其最终转换只会保留这些分组。
 
+### AdaptiveAggregationDirectlyStagedBlocks {#adaptiveaggregationdirectlystagedblocks}
+
+自适应聚合的某个线程在其专用循环中直接暂存、未对其中的行进行查找的块数量：此时该线程已停止探测其已冻结的本地表，也不再在各分区的最后几条记录中查找未命中的行；并且该查询按定宽键分组 (单个 `Nullable` 或 `LowCardinality` 键除外) ，不含聚合函数或仅含一个 `count`。
+
 ### AdaptiveAggregationDrainedRecords {#adaptiveaggregationdrainedrecords}
 
 自适应聚合排空到合并所用表中的暂存记录数。
@@ -2469,13 +2473,29 @@ JOIN 使用外部内存时将临时 File 写入磁盘的次数。
 
 为释放内存，将正在写入的打包式数据分区片段中已缓冲的数据移至其临时 File 的次数。
 
+### ExternalProcessingCompressedBytesFallbackFromCache {#externalprocessingcompressedbytesfallbackfromcache}
+
+因文件系统缓存空间不足，外部处理回退写入 `tmp_policy` 卷的压缩后字节数
+
 ### ExternalProcessingCompressedBytesTotal {#externalprocessingcompressedbytestotal}
 
 外部处理 (排序/聚合/连接) 写入的压缩数据字节数
 
+### ExternalProcessingFilesFallbackFromCache {#externalprocessingfilesfallbackfromcache}
+
+外部处理所用文件中，因文件系统缓存空间不足、其剩余部分被写入 `tmp_policy` 卷的文件数量
+
 ### ExternalProcessingFilesTotal {#externalprocessingfilestotal}
 
 用于外部处理 (排序/聚合/连接) 的文件数
+
+### ExternalProcessingIntermediateMerge {#externalprocessingintermediatemerge}
+
+外部排序、外部 DISTINCT 与 LIMIT BY，以及部分合并连接所执行的中间合并次数。当剩余文件数超过最终合并可接受的数量 (`max_external_merge_fan_in` 或 `join_on_disk_max_files_to_merge`) 时，中间合并会将多个临时 File 合并为一个新的临时 File。最终合并不计入此次数。
+
+### ExternalProcessingIntermediateMergeInputs {#externalprocessingintermediatemergeinputs}
+
+中间合并所读取的临时 File 总数，为所有中间合并的累加值。某次中间合并生成的文件如果被后续的中间合并读取，会被再次计数。用该值减去 ExternalProcessingIntermediateMerge，即可得到中间合并所消除的文件数量。
 
 ### ExternalProcessingUncompressedBytesTotal {#externalprocessinguncompressedbytestotal}
 
@@ -5133,6 +5153,10 @@ DB::Parquet::Prefetcher 所读取的范围中，实际被 Parquet 读取器使�
 
 从 Parquet 数据中读取的行组总数
 
+### ParquetRowGroupsFullyMatchingPrewhere {#parquetrowgroupsfullymatchingprewhere}
+
+由于 min/max 统计信息表明其所有行均满足 PREWHERE 条件，因而跳过 PREWHERE 求值直接读取的 Parquet 行组数量 (参见 `input_format_parquet_skip_prewhere_for_matching_row_groups`) 。
+
 ### ParquetRowsDecodedAsDictionaryIndexes {#parquetrowsdecodedasdictionaryindexes}
 
 以字典索引形式读取的 Parquet PREWHERE 输入列的行数，从而使作用于此类列的函数对每个字典值只需计算一次
@@ -5908,6 +5932,14 @@ prewhere 读取器从 MergeTree 表中总共读取的行数。
 ### RowsSkippedByPrewhereReaders {#rowsskippedbyprewherereaders}
 
 被 PREWHERE 拒绝的行数，即 PREWHERE 条件求值为 false 的行。该值是逻辑层面的过滤计数，并不意味着主读取器未读取这些行。
+
+### RuntimeDataflowStatisticsCountedRanges {#runtimedataflowstatisticscountedranges}
+
+自动并行副本为测量查询读取的字节数，而为已压缩块的范围分配的槽位数量。该值在整个查询过程中持续累加，而 `automatic_parallel_replicas_max_counted_ranges` 仅限制同一时刻保留的槽位数量
+
+### RuntimeDataflowStatisticsCountedRangesLimitReached {#runtimedataflowstatisticscountedrangeslimitreached}
+
+自动并行副本为统计查询读取的字节数而保留的范围数量达到 `automatic_parallel_replicas_max_counted_ranges` 上限的次数
 
 ### RuntimeDataflowStatisticsInputBytes {#runtimedataflowstatisticsinputbytes}
 
@@ -6979,7 +7011,7 @@ MergeTree 表中共享数据分区片段锁的获取次数
 
 ### StreamingExchangePacketsSent {#streamingexchangepacketssent}
 
-完整写入流式 exchange 套接字的数据包数量：每个块对应一个数据包，此外每个 stream 还有一个流结束数据包。数据包只有被完整写入时才计数；因接收方不再需要更多数据而被截断的数据包不计入。
+完整写入流式 exchange 套接字的数据包数量：每个块对应一个数据包，此外每个 stream 还有一个流结束数据包。通过同一个缓冲区发出的多个数据包，会在其中最后一个被完整写入时计数；若某个缓冲区因接收方不再需要更多数据而未被完整写入，则其中的数据包不计入。
 
 ### StreamingExchangeReceiveBytes {#streamingexchangereceivebytes}
 
@@ -6992,6 +7024,10 @@ MergeTree 表中共享数据分区片段锁的获取次数
 ### StreamingExchangeSendBytes {#streamingexchangesendbytes}
 
 写入分布式查询计划中流式 exchange 套接字的字节数。`NetworkSendBytes` 不会统计这部分字节。
+
+### StreamingExchangeSendCalls {#streamingexchangesendcalls}
+
+向流式 exchange 套接字写入字节的调用次数。一次调用可能写入多个小数据包。
 
 ### StreamingExchangeSendQueueFullMicroseconds {#streamingexchangesendqueuefullmicroseconds}
 
@@ -7496,6 +7532,10 @@ DeleteBitmapCache 未命中时，读取并反序列化 UNIQUE KEY delete-bitmap 
 ### UniqueKeyMutexHoldMicroseconds {#uniquekeymutexholdmicroseconds}
 
 此服务器上每次获取分区级 UNIQUE KEY 互斥锁后持有该锁的挂钟时间总和 (以微秒计的持有时间之和) 。
+
+### UniqueKeyProbeKeysOutOfRange {#uniquekeyprobekeysoutofrange}
+
+UNIQUE KEY 探测在分片中跳过的键数量，这些键因超出该分片 SST 的键范围而被跳过。
 
 ### UniqueKeySSTReaderCacheHits {#uniquekeysstreadercachehits}
 

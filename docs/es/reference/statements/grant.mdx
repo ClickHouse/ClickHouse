@@ -281,9 +281,11 @@ A continuación se muestra la jerarquía de privilegios en ClickHouse:
     * `JDBC`
     * `KAFKA`
     * `MONGO`
+    * `MSSQL`
     * `MYSQL`
     * `NATS`
     * `ODBC`
+    * `ORACLE`
     * `POSTGRES`
     * `RABBITMQ`
     * `REDIS`
@@ -671,7 +673,7 @@ Ejemplos:
 ### fuentes {#sources}
 
 Permite usar fuentes de datos externas. Se aplica a los [motores de base de datos](/es/reference/engines/database-engines/index) respaldados por fuentes, a los [motores de tabla](/es/reference/engines/table-engines/index) y a las [funciones de tabla](/es/reference/functions/table-functions/index).
-También se requiere para las ubicaciones de copias de seguridad: `BACKUP`/`RESTORE` y `ENGINE = Backup` autorizan su ubicación mediante estos privilegios.
+También se requiere para las ubicaciones de copias de seguridad: `BACKUP`/`RESTORE` y `ENGINE = Backup` autorizan su ubicación mediante estos permisos.
 
 * `READ`. Nivel: `GLOBAL_WITH_PARAMETER`
 * `WRITE`. Nivel: `GLOBAL_WITH_PARAMETER`
@@ -688,9 +690,11 @@ Parámetros posibles:
 * `JDBC`
 * `KAFKA`
 * `MONGO`
+* `MSSQL`
 * `MYSQL`
 * `NATS`
 * `ODBC`
+* `ORACLE`
 * `POSTGRES`
 * `RABBITMQ`
 * `REDIS`
@@ -700,7 +704,7 @@ Parámetros posibles:
 * `URL`
 
 <Note>
-  La separación de los privilegios READ/WRITE para fuentes está disponible a partir de la versión 25.7 y solo con la configuración del servidor
+  La separación de los permisos READ/WRITE para fuentes está disponible a partir de la versión 25.7 y solo con la configuración del servidor
   `access_control_improvements.enable_read_write_grants`
 
   De lo contrario, debe usar la sintaxis `GRANT AZURE ON *.* TO user`, que equivale al nuevo `GRANT READ, WRITE ON AZURE TO user`

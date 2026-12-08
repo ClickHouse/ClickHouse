@@ -21,6 +21,8 @@ Habilita a otimização de [GROUP BY](/pt-BR/reference/statements/select/group-b
 
 Também se aplica a um único `uniqExact` (ou `count(DISTINCT)`) sem `GROUP BY` sobre uma tabela ordenada pelo seu argumento: os valores distintos são contados à medida que chegam, já em ordem, e por isso não precisam ser mantidos em memória. Com várias threads, a leitura é dividida em intervalos da sorting key, que são contados em paralelo; quando essa divisão não é possível (por exemplo, com um argumento de ponto flutuante ou uma função da sorting key), é usada a agregação convencional.
 
+Com várias threads, a leitura de uma parte, ou de partes cujos intervalos da sorting key não se sobrepõem, pode ser dividida em intervalos das colunas iniciais da chave primária que são chaves do `GROUP BY`. Cada intervalo é então agregado por sua própria thread, sem uma mesclagem final.
+
 As projeções são escolhidas antes da ordem de agregação. Se uma [projeção](/pt-BR/reference/engines/table-engines/mergetree-family/mergetree#projections) lê menos grânulos do que a tabela, ela é usada mesmo que não esteja ordenada pela chave do `GROUP BY`; nesse caso, a agregação mantém todos os grupos em memória em vez de agregar em ordem.
 
 Valores possíveis:

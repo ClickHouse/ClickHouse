@@ -25,7 +25,7 @@ Valor padrão no Cloud: `default`.
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "25.7"},{"label": "1"},{"label": "Nova configuração"}]}]} />
 
-Se definido como `true`, aumenta o desempenho do processamento de arquivos compactados em funções de cluster. Deve ser definido como `false` por compatibilidade e para evitar erros durante o upgrade para 25.7+ ao usar funções de cluster com arquivos compactados em versões anteriores.
+Se definido como `true`, aumenta o desempenho do processamento de arquivos compactados em funções de cluster. Deve ser definido como `false` por compatibilidade e para evitar erros durante o upgrade para 25.7+ ao usar funções de cluster com arquivos compactados em versões anteriores. Não tem efeito sobre `fileCluster`, que lê todos os arquivos de um arquivo compactado no mesmo nó.
 
 ## cluster_function_wait_for_replica_ms {#cluster_function_wait_for_replica_ms}
 

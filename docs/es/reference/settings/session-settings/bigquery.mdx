@@ -21,7 +21,7 @@ Estos ajustes están disponibles en [system.settings](/es/reference/system-table
 
 Al leer desde BigQuery mediante la Storage Read API (`bigquery_use_storage_read_api`), envía a BigQuery, como restricción de filas de la sesión de lectura, las condiciones de `WHERE` que BigQuery evalúa igual que ClickHouse, de modo que BigQuery devuelva solo las filas que las cumplen y omita las particiones y los bloques agrupados en clúster que no contienen ninguna.
 
-Se trata de comparaciones de una columna con una constante (`=`, `!=`, `<`, `<=`, `>`, `>=`, `IN`, `NOT IN`, `IS NULL`, `IS NOT NULL`) en columnas de los tipos `INT64`, `FLOAT64`, `BOOL`, `STRING` (sin intercalación), `DATE`, `DATETIME`, `TIMESTAMP`, `NUMERIC` y `BIGNUMERIC`, combinadas con `AND`, `OR` y `NOT`. ClickHouse sigue evaluando la condición completa, por lo que una condición que no se envía solo supone que se leen más filas. `EXPLAIN actions = 1` muestra la restricción de filas de una consulta.
+Se trata de comparaciones de una columna con una constante (`=`, `!=`, `<`, `<=`, `>`, `>=`, `IN`, `NOT IN`, `IS NULL`, `IS NOT NULL`) en columnas de los tipos `INT64`, `FLOAT64`, `BOOL`, `STRING` (sin intercalación), `DATE`, `DATETIME` (declarado en una zona horaria con un desfase fijo, como `UTC`), `TIMESTAMP`, `NUMERIC` y `BIGNUMERIC`, combinadas con `AND`, `OR` y `NOT`. ClickHouse sigue evaluando la condición completa, por lo que una condición que no se envía solo supone que se leen más filas. `EXPLAIN actions = 1` muestra la restricción de filas de una consulta.
 
 ## bigquery_use_storage_read_api {#bigquery_use_storage_read_api}
 

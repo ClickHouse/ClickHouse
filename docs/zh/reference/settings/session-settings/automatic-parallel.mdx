@@ -23,6 +23,15 @@ import { VersionHistory } from "/snippets/zh/components/VersionHistory/VersionHi
 
 此设置刻意**不**影响 `automatic_parallel_replicas_min_bytes_per_replica`：如需禁用该启用条件，请将其设为 0，这正是该设置的用途。此设置也不会改变读取任务的资源规模规划，也不会阻止重新收集已发生漂移的统计信息——基于过时统计信息做出的决定，并非由成本模型做出的决定。
 
+## automatic_parallel_replicas_max_counted_ranges {#automatic_parallel_replicas_max_counted_ranges}
+
+<SettingsInfoBlock type="UInt64" default_value="1000000" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1000000"},{"label": "新增设置。"}]}]} />
+
+自动并行副本在收集查询统计信息时，为统计查询读取的字节数而保留的压缩块范围的数量上限。超出该值时，会先计入已保留范围的字节数，再释放这些范围并重新开始计数，
+因此在此前后都被读取过的块会被重复计数。0 表示不限制。
+
 ## automatic_parallel_replicas_max_duplicated_read_ratio {#automatic_parallel_replicas_max_duplicated_read_ratio}
 
 <SettingsInfoBlock type="Float" default_value="0.5" />

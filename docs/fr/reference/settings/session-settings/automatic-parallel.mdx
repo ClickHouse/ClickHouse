@@ -23,6 +23,16 @@ Ces paramètres sont disponibles dans [system.settings](/fr/reference/system-tab
 
 Ce paramètre ne modifie délibérément PAS `automatic_parallel_replicas_min_bytes_per_replica` : pour désactiver cette condition d’activation, définissez ce dernier à 0, c’est précisément son rôle. Il ne modifie pas non plus le dimensionnement des tâches de lecture et n’empêche pas la nouvelle collecte des statistiques ayant dérivé : une décision prise à partir de statistiques obsolètes n’est pas une décision prise par le modèle de coût.
 
+## automatic_parallel_replicas_max_counted_ranges {#automatic_parallel_replicas_max_counted_ranges}
+
+<SettingsInfoBlock type="UInt64" default_value="1000000" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1000000"},{"label": "Nouveau paramètre."}]}]} />
+
+Nombre de plages de blocs compressés que les réplicas parallèles automatiques conservent pour mesurer les octets lus par une requête pendant
+la collecte de ses statistiques. Lorsque cette limite est dépassée, les octets des plages conservées sont comptabilisés, les plages sont libérées et le
+comptage repart de zéro : un bloc lu à la fois avant et après est donc comptabilisé deux fois. 0 signifie aucune limite.
+
 ## automatic_parallel_replicas_max_duplicated_read_ratio {#automatic_parallel_replicas_max_duplicated_read_ratio}
 
 <SettingsInfoBlock type="Float" default_value="0.5" />

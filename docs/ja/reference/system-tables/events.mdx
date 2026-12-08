@@ -38,6 +38,10 @@ import SystemTableCloud from '/snippets/ja/_system_table_cloud.mdx';
 
 適応型集約のマージ単位のうち、まず各グループの件数をカウントし、件数上位のグループに対してのみ他の集約状態を構築したものの数。これは、集約結果が `ORDER BY count() LIMIT n` に渡され、最終変換で保持されるのがそれらのグループのみであるためです。
 
+### AdaptiveAggregationDirectlyStagedBlocks {#adaptiveaggregationdirectlystagedblocks}
+
+適応型集約のスレッドが、行をルックアップせずに専用のループ内で一時バッファリングしたブロックの数です。これは、スレッドが凍結状態のローカルテーブルへのプローブを停止し、さらにミスした行を各パーティションの末尾のレコードでルックアップすることも停止しており、かつクエリが単一の `Nullable` キーまたは `LowCardinality` キー以外の固定幅キーでグループ化され、集約関数を含まないか、`count` のみを含む場合に発生します。
+
 ### AdaptiveAggregationDrainedRecords {#adaptiveaggregationdrainedrecords}
 
 適応型集約がマージのテーブルへドレインしたステージングされたレコードの数。
@@ -2469,13 +2473,29 @@ LIMIT BY のために外部メモリへ書き込まれたデータ量 (非圧縮
 
 メモリを解放するために、書き込み中の packed データパーツのバッファリングされたデータが一時ファイルへ移動された回数。
 
+### ExternalProcessingCompressedBytesFallbackFromCache {#externalprocessingcompressedbytesfallbackfromcache}
+
+ファイルシステムキャッシュに空き容量がなかったために、外部処理によって `tmp_policy` のボリュームへ書き込まれた圧縮バイト数
+
 ### ExternalProcessingCompressedBytesTotal {#externalprocessingcompressedbytestotal}
 
 外部処理 (ソート／集計／JOIN) によって書き込まれた圧縮バイト数
 
+### ExternalProcessingFilesFallbackFromCache {#externalprocessingfilesfallbackfromcache}
+
+外部処理で使用されたファイルのうち、ファイルシステムキャッシュの空き容量が不足したため、残りの部分を `tmp_policy` のボリュームに書き込んだファイルの数
+
 ### ExternalProcessingFilesTotal {#externalprocessingfilestotal}
 
 外部処理 (ソート／集約／結合) で使用されるファイルの数
+
+### ExternalProcessingIntermediateMerge {#externalprocessingintermediatemerge}
+
+外部ソート、外部 DISTINCT および LIMIT BY、ならびに部分マージ JOIN で実行された中間マージの回数です。中間マージとは、残っているファイル数が最終マージで扱える上限 (`max_external_merge_fan_in` または `join_on_disk_max_files_to_merge`) を超えている場合に、複数の一時ファイルを 1 つの新しい一時ファイルにまとめる処理です。最終マージは回数に含まれません。
+
+### ExternalProcessingIntermediateMergeInputs {#externalprocessingintermediatemergeinputs}
+
+中間マージで読み取られた一時ファイルの総数です。すべての中間マージについて合算されます。ある中間マージで生成されたファイルを後続の中間マージが読み取った場合、そのファイルは再度カウントされます。この値から ExternalProcessingIntermediateMerge を差し引くと、中間マージによって削減されたファイル数が求められます。
 
 ### ExternalProcessingUncompressedBytesTotal {#externalprocessinguncompressedbytestotal}
 
@@ -5133,6 +5153,10 @@ DB::Parquet::Prefetcher が読み込んだ範囲のうち、Parquet リーダー
 
 Parquet データから読み込まれた行グループの総数
 
+### ParquetRowGroupsFullyMatchingPrewhere {#parquetrowgroupsfullymatchingprewhere}
+
+min/max 統計情報によりすべての行が条件を満たすと判定されたため、PREWHERE を評価せずに読み取られた Parquet 行グループの数 (`input_format_parquet_skip_prewhere_for_matching_row_groups` を参照) 。
+
 ### ParquetRowsDecodedAsDictionaryIndexes {#parquetrowsdecodedasdictionaryindexes}
 
 Parquet の PREWHERE 入力カラムのうち、辞書索引として読み取られた行数。これにより、当該カラムに適用される関数は辞書の値ごとに 1 回だけ評価されます
@@ -5908,6 +5932,14 @@ prewhere リーダーによって MergeTree テーブルから読み取られた
 ### RowsSkippedByPrewhereReaders {#rowsskippedbyprewherereaders}
 
 PREWHERE によって除外された行数、すなわち PREWHERE の条件が false と評価された行の数です。これは論理的なフィルタ件数であり、メインのリーダーがこれらの行を読み取らずに済んだことを意味するものではありません。
+
+### RuntimeDataflowStatisticsCountedRanges {#runtimedataflowstatisticscountedranges}
+
+クエリが読み取ったバイト数を計測するために、自動並列レプリカが圧縮ブロックの範囲用に割り当てたスロットの数です。この値はクエリ全体を通じて累積されます。一方、`automatic_parallel_replicas_max_counted_ranges` が制限するのは、同時に保持されるスロットの数のみです
+
+### RuntimeDataflowStatisticsCountedRangesLimitReached {#runtimedataflowstatisticscountedrangeslimitreached}
+
+クエリが読み取ったバイト数を計測するために自動並列レプリカが保持する範囲の数が、`automatic_parallel_replicas_max_counted_ranges` に達した回数
 
 ### RuntimeDataflowStatisticsInputBytes {#runtimedataflowstatisticsinputbytes}
 
@@ -6979,7 +7011,7 @@ streaming exchange から読み取られた Data パケット数。chunk ごと�
 
 ### StreamingExchangePacketsSent {#streamingexchangepacketssent}
 
-streaming exchange の socket に丸ごと書き込まれた Data パケット数。chunk ごとに 1 つ、さらにストリームごとに end-of-stream パケットが 1 つ計上されます。パケットは丸ごと書き込まれた時点でカウントされ、receiver がそれ以上のデータを必要としなかったために途中で打ち切られたパケットはカウントされません。
+streaming exchange の socket に丸ごと書き込まれた Data パケット数。chunk ごとに 1 つ、さらにストリームごとに end-of-stream パケットが 1 つ計上されます。1 つのバッファでまとめて送出されるパケットは、そのうち最後のパケットが丸ごと書き込まれた時点でカウントされます。receiver がそれ以上のデータを必要としなかったためにバッファが丸ごと書き込まれなかった場合、そのバッファのパケットはカウントされません。
 
 ### StreamingExchangeReceiveBytes {#streamingexchangereceivebytes}
 
@@ -6992,6 +7024,10 @@ streaming exchange のソースが送信側からの次のバイト列を待機�
 ### StreamingExchangeSendBytes {#streamingexchangesendbytes}
 
 distributed query plan のストリーミング exchange の socket に書き込まれたバイト数。`NetworkSendBytes` ではカウントされません。
+
+### StreamingExchangeSendCalls {#streamingexchangesendcalls}
+
+streaming exchange の socket にバイトを書き込んだ呼び出しの回数。1 回の呼び出しで多数の小さなパケットが書き込まれる場合があります。
 
 ### StreamingExchangeSendQueueFullMicroseconds {#streamingexchangesendqueuefullmicroseconds}
 
@@ -7496,6 +7532,10 @@ crash-before-flush ウィンドウの後、ロード時に `unique_key_index.sst
 ### UniqueKeyMutexHoldMicroseconds {#uniquekeymutexholdmicroseconds}
 
 このサーバー上で、パーティションごとの UNIQUE KEY ミューテックスが保持されていた実時間の合計 (全取得にわたる保持時間をマイクロ秒単位で合計した値) 。
+
+### UniqueKeyProbeKeysOutOfRange {#uniquekeyprobekeysoutofrange}
+
+UNIQUE KEY プローブがパーツ内でスキップしたキーの数。スキップされるのは、そのパーツの SST のキー範囲外にあるキーです。
 
 ### UniqueKeySSTReaderCacheHits {#uniquekeysstreadercachehits}
 

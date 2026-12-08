@@ -23,6 +23,16 @@ import { VersionHistory } from "/snippets/ru/components/VersionHistory/VersionHi
 
 Настройка намеренно НЕ влияет на `automatic_parallel_replicas_min_bytes_per_replica`: чтобы отключить это условие, установите для него значение 0 — именно для этого оно и предназначено. Она также не меняет сайзинг задач чтения и не отключает повторный сбор статистики, в которой возникло расхождение: решение, принятое на основе устаревшей статистики, не является решением стоимостной модели.
 
+## automatic_parallel_replicas_max_counted_ranges {#automatic_parallel_replicas_max_counted_ranges}
+
+<SettingsInfoBlock type="UInt64" default_value="1000000" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1000000"},{"label": "Новая настройка."}]}]} />
+
+Количество диапазонов сжатых блоков, которые механизм автоматических параллельных реплик хранит, чтобы измерять объём байтов, читаемых запросом во время
+сбора его статистики. При превышении этого значения байты хранимых диапазонов подсчитываются, диапазоны освобождаются, а
+подсчёт начинается заново, поэтому блок, прочитанный и до, и после этого момента, учитывается дважды. 0 означает отсутствие ограничения.
+
 ## automatic_parallel_replicas_max_duplicated_read_ratio {#automatic_parallel_replicas_max_duplicated_read_ratio}
 
 <SettingsInfoBlock type="Float" default_value="0.5" />

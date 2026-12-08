@@ -288,9 +288,10 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "automatic_parallel_*",
-      count: 7,
+      count: 8,
       settings: [
         { name: "automatic_parallel_replicas_ignore_thresholds", path: "/automatic-parallel#automatic_parallel_replicas_ignore_thresholds", default: "0" },
+        { name: "automatic_parallel_replicas_max_counted_ranges", path: "/automatic-parallel#automatic_parallel_replicas_max_counted_ranges", default: "1000000" },
         { name: "automatic_parallel_replicas_max_duplicated_read_ratio", path: "/automatic-parallel#automatic_parallel_replicas_max_duplicated_read_ratio", default: "0.5" },
         { name: "automatic_parallel_replicas_min_bytes_per_replica", path: "/automatic-parallel#automatic_parallel_replicas_min_bytes_per_replica", default: "1048576" },
         { name: "automatic_parallel_replicas_mode", path: "/automatic-parallel#automatic_parallel_replicas_mode", default: "0" },
@@ -727,11 +728,12 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "distributed_plan_*",
-      count: 19,
+      count: 20,
       settings: [
         { name: "distributed_plan_default_reader_bucket_count", path: "/distributed-plan#distributed_plan_default_reader_bucket_count", default: "0" },
         { name: "distributed_plan_default_shuffle_join_bucket_count", path: "/distributed-plan#distributed_plan_default_shuffle_join_bucket_count", default: "8" },
         { name: "distributed_plan_exchange_compression_method", path: "/distributed-plan#distributed_plan_exchange_compression_method", default: "LZ4" },
+        { name: "distributed_plan_exchange_max_held_state_packet_bytes", path: "/distributed-plan#distributed_plan_exchange_max_held_state_packet_bytes", default: "65536" },
         { name: "distributed_plan_exchange_zstd_compression_level", path: "/distributed-plan#distributed_plan_exchange_zstd_compression_level", default: "1" },
         { name: "distributed_plan_execute_locally", path: "/distributed-plan#distributed_plan_execute_locally", default: "0" },
         { name: "distributed_plan_fallback_to_local_execution", path: "/distributed-plan#distributed_plan_fallback_to_local_execution", default: "1" },
@@ -782,7 +784,7 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "enable_*",
-      count: 81,
+      count: 85,
       settings: [
         { name: "enable_adaptive_aggregator", path: "/enable#enable_adaptive_aggregator", default: "1" },
         { name: "enable_add_distinct_to_in_subqueries", path: "/enable#enable_add_distinct_to_in_subqueries", default: "0" },
@@ -819,10 +821,13 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
         { name: "enable_materialized_cte", path: "/enable#enable_materialized_cte", default: "0" },
         { name: "enable_materialized_postgresql_table", path: "/enable#enable_materialized_postgresql_table", default: "0" },
         { name: "enable_memory_bound_merging_of_aggregation_results", path: "/enable#enable_memory_bound_merging_of_aggregation_results", default: "1" },
+        { name: "enable_minlz_codec", path: "/enable#enable_minlz_codec", default: "0" },
+        { name: "enable_mssql", path: "/enable#enable_mssql", default: "0" },
         { name: "enable_multiple_prewhere_read_steps", path: "/enable#enable_multiple_prewhere_read_steps", default: "1" },
         { name: "enable_named_columns_in_function_tuple", path: "/enable#enable_named_columns_in_function_tuple", default: "0" },
         { name: "enable_nullable_tuple_type", path: "/enable#enable_nullable_tuple_type", default: "1" },
         { name: "enable_object_storage_queue_hive_partitioning", path: "/enable#enable_object_storage_queue_hive_partitioning", default: "0" },
+        { name: "enable_oracle", path: "/enable#enable_oracle", default: "0" },
         { name: "enable_order_by_all", path: "/enable#enable_order_by_all", default: "1" },
         { name: "enable_packed_string_keys_in_aggregation", path: "/enable#enable_packed_string_keys_in_aggregation", default: "1" },
         { name: "enable_packed_string_keys_in_hash_join", path: "/enable#enable_packed_string_keys_in_hash_join", default: "1" },
@@ -847,6 +852,7 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
         { name: "enable_streaming_queries", path: "/enable#enable_streaming_queries", default: "0" },
         { name: "enable_subcolumn_codecs", path: "/enable#enable_subcolumn_codecs", default: "0" },
         { name: "enable_sz3_codec", path: "/enable#enable_sz3_codec", default: "0" },
+        { name: "enable_t64_codec_mask_variants", path: "/enable#enable_t64_codec_mask_variants", default: "0" },
         { name: "enable_table_namespaces", path: "/enable#enable_table_namespaces", default: "0" },
         { name: "enable_time_series_aggregate_functions", path: "/enable#enable_time_series_aggregate_functions", default: "0" },
         { name: "enable_time_series_table", path: "/enable#enable_time_series_table", default: "0" },
@@ -1535,7 +1541,7 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "max_*",
-      count: 29,
+      count: 30,
       settings: [
         { name: "max_analyze_depth", path: "/max#max_analyze_depth", default: "5000" },
         { name: "max_autoincrement_series", path: "/max#max_autoincrement_series", default: "1000" },
@@ -1546,6 +1552,7 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
         { name: "max_consume_snapshots", path: "/max#max_consume_snapshots", default: "0" },
         { name: "max_estimated_execution_time", path: "/max#max_estimated_execution_time", default: "0" },
         { name: "max_expanded_ast_elements", path: "/max#max_expanded_ast_elements", default: "500000" },
+        { name: "max_external_merge_fan_in", path: "/max#max_external_merge_fan_in", default: "64" },
         { name: "max_fetch_partition_retries_count", path: "/max#max_fetch_partition_retries_count", default: "5" },
         { name: "max_final_threads", path: "/max#max_final_threads", default: "auto(N)" },
         { name: "max_generic_compression_threads", path: "/max#max_generic_compression_threads", default: "auto(N)" },
@@ -2451,7 +2458,7 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "query_plan_*",
-      count: 63,
+      count: 64,
       settings: [
         { name: "query_plan_aggregation_bucket_top_k", path: "/query-plan#query_plan_aggregation_bucket_top_k", default: "1" },
         { name: "query_plan_aggregation_having_prefilter", path: "/query-plan#query_plan_aggregation_having_prefilter", default: "1" },
@@ -2507,6 +2514,7 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
         { name: "query_plan_remove_redundant_sorting", path: "/query-plan#query_plan_remove_redundant_sorting", default: "1" },
         { name: "query_plan_remove_unused_columns", path: "/query-plan#query_plan_remove_unused_columns", default: "1" },
         { name: "query_plan_remove_unused_joins", path: "/query-plan#query_plan_remove_unused_joins", default: "1" },
+        { name: "query_plan_remove_unused_subcolumns", path: "/query-plan#query_plan_remove_unused_subcolumns", default: "1" },
         { name: "query_plan_replace_always_true_filter", path: "/query-plan#query_plan_replace_always_true_filter", default: "1" },
         { name: "query_plan_reuse_storage_ordering_for_window_functions", path: "/query-plan#query_plan_reuse_storage_ordering_for_window_functions", default: "1" },
         { name: "query_plan_short_circuit_constant_false_join", path: "/query-plan#query_plan_short_circuit_constant_false_join", default: "1" },
@@ -2959,11 +2967,10 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "unique_key_*",
-      count: 3,
+      count: 2,
       settings: [
         { name: "unique_key_max_encoded_size", path: "/unique-key#unique_key_max_encoded_size", default: "256" },
-        { name: "unique_key_probe_implementation", path: "/unique-key#unique_key_probe_implementation", default: "auto" },
-        { name: "unique_key_sst_reader_cache_max_probe_rows", path: "/unique-key#unique_key_sst_reader_cache_max_probe_rows", default: "128" }
+        { name: "unique_key_probe_implementation", path: "/unique-key#unique_key_probe_implementation", default: "auto" }
       ],
       children: []
     },
@@ -3624,7 +3631,7 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
       {isSearching && (
         <div className="mt-2 text-right text-xs text-gray-500 dark:text-gray-400">
           <span>
-            {matchingCount === 1 ? "إعداد مطابق" : "إعدادات مطابقة"}: {matchingCount}
+            {matchingCount} {matchingCount === 1 ? "إعداد مطابق" : "إعدادات مطابقة"}
           </span>
         </div>
       )}

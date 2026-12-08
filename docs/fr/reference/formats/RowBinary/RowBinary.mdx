@@ -53,9 +53,9 @@ Les données peuvent ensuite être examinées avec un éditeur hexadécimal.
 
 Un encodage d&#39;entier non signé à largeur variable en **little-endian**, utilisé pour représenter la longueur de types de données de taille variable tels que `String`, `Array` et `Map`. Vous trouverez un exemple d&#39;implémentation sur la [page wiki de LEB128](https://en.wikipedia.org/wiki/LEB128#Decode_unsigned_integer).
 
-### (U)Int8, (U)Int16, (U)Int32, (U)Int64, (U)Int128, (U)Int256 {#integer-types}
+### (U)Int8, (U)Int16, (U)Int32, (U)Int64, (U)Int128, (U)Int256, (U)Int512 {#integer-types}
 
-Tous les types entiers sont encodés sur un nombre d’octets approprié en **little-endian**. Les types signés (`Int8` à `Int256`) utilisent la représentation en **complément à deux**. La plupart des langages permettent d’extraire ce type d’entiers à partir de tableaux d’octets, à l’aide d’outils intégrés ou de bibliothèques bien connues. Pour `Int128`/`Int256` et `UInt128`/`UInt256`, qui dépassent la taille des entiers prise en charge nativement par la plupart des langages, une désérialisation personnalisée peut être nécessaire.
+Tous les types entiers sont encodés sur un nombre d’octets approprié en **little-endian**. Les types signés (`Int8` à `Int512`) utilisent la représentation en **complément à deux**. La plupart des langages permettent d’extraire ce type d’entiers à partir de tableaux d’octets, à l’aide d’outils intégrés ou de bibliothèques bien connues. Pour `Int128`/`Int256`/`Int512` et `UInt128`/`UInt256`/`UInt512` (16, 32 et 64 octets), qui dépassent la taille des entiers prise en charge nativement par la plupart des langages, une désérialisation personnalisée peut être nécessaire.
 
 ### Bool {#bool}
 
@@ -101,7 +101,7 @@ SELECT CAST(1.25, 'BFloat16')
 0xA0, 0x3F, // 1.25 as BFloat16
 ```
 
-### Decimal32, Decimal64, Decimal128, Decimal256 {#decimal}
+### Decimal32, Decimal64, Decimal128, Decimal256, Decimal512 {#decimal}
 
 Les types Decimal sont représentés sous forme d&#39;entiers **little-endian** de la largeur en bits correspondante.
 
@@ -109,8 +109,9 @@ Les types Decimal sont représentés sous forme d&#39;entiers **little-endian** 
 * `Decimal64` - 8 octets, ou `Int64`.
 * `Decimal128` - 16 octets, ou `Int128`.
 * `Decimal256` - 32 octets, ou `Int256`.
+* `Decimal512` - 64 octets, ou `Int512`.
 
-Lors de la désérialisation d&#39;une valeur Decimal, les parties entière et fractionnaire peuvent être obtenues à l&#39;aide du pseudocode suivant :
+Lors de la désérialisation d&#39;une valeur Decimal, les parties entière et fractionnaire peuvent être obtenues à l&#39;aide du pseudo-code suivant :
 
 ```text
 let scale_multiplier = 10 ** scale
@@ -121,7 +122,7 @@ let result = Decimal(whole_part, fractional_part)
 
 où `trunc` effectue une troncature vers zéro (et non une division avec arrondi à l’inférieur, qui diffère pour les valeurs négatives), et `scale` est le nombre de chiffres après la virgule. Par exemple, pour `Decimal(10, 2)` (l’équivalent de `Decimal32(2)`), l’échelle est `2`, et la valeur `12345` sera représentée sous la forme `(123, 45)`.
 
-La sérialisation nécessite l’opération inverse :
+La sérialisation nécessite l’opération inverse :
 
 ```text
 let scale_multiplier = 10 ** scale

@@ -1056,10 +1056,9 @@ SYSTEM RESTART REPLICA [ON CLUSTER cluster_name] [db.]replicated_merge_tree_fami
 * [页](#drop-page-cache)
 * [列](#drop-columns-cache)
 * [查询条件](#drop-query-condition-cache)
-* [加密头](#drop-encryption-headers-cache)
 * `UNIQUE KEY` 删除 bitmap 缓存
 
-[查询缓存](#drop-query-cache)和[文件系统缓存](#drop-filesystem-cache)则会保留。
+[查询缓存](#drop-query-cache)、[文件系统缓存](#drop-filesystem-cache)和[加密头缓存](#drop-encryption-headers-cache)则会保留。
 
 ### SYSTEM RESTORE DATABASE REPLICA {#restore-database-replica}
 

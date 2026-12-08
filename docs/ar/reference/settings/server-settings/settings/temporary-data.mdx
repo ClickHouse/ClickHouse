@@ -12,30 +12,34 @@ import SettingsInfoBlock from "/snippets/ar/components/SettingsInfoBlock/Setting
 
 تُضبط هذه الإعدادات خادم ClickHouse، وهي مُولَّدة تلقائيًا من الشفرة المصدرية لـ ClickHouse.
 
-<div id="temporary_data_in_cache">
-  ## temporary_data_in_cache
-</div>
+## temporary_data_in_cache {#temporary_data_in_cache}
 
 <SettingsInfoBlock type="String" default_value="" changeable_without_restart="No" />
 
-باستخدام هذا الخيار، ستُخزَّن البيانات المؤقتة في ذاكرة التخزين المؤقت الخاصة بالقرص المحدد.
-في هذا القسم، يجب تحديد اسم القرص من النوع `cache`.
-في هذه الحالة، ستشترك ذاكرة التخزين المؤقت والبيانات المؤقتة في المساحة نفسها، ويمكن إزاحة بيانات ذاكرة التخزين المؤقت على القرص لإفساح المجال للبيانات المؤقتة.
+باستخدام هذا الخيار، تُخزَّن البيانات المؤقتة في ذاكرة التخزين المؤقت الخاصة بقرص معيّن.
+في هذا القسم، يجب تحديد اسم قرص من النوع `cache`. ويجب أن يكون قرص ذاكرة التخزين المؤقت قرص تخزين كائنات، مثل `local_blob_storage`.
+وفي هذه الحالة، تتشارك ذاكرة التخزين المؤقت والبيانات المؤقتة المساحة نفسها، ويمكن إخلاء ذاكرة التخزين المؤقت للقرص لإفساح المجال لإنشاء البيانات المؤقتة.
 
 <Note>
-  لا يمكن استخدام سوى خيار واحد لتهيئة تخزين البيانات المؤقتة: `tmp_path` ,`tmp_policy`, `temporary_data_in_cache`.
+  لا يُستخدم `tmp_path` عند تعيين `temporary_data_in_cache`.
 </Note>
+
+إذا لم تتوفر في ذاكرة التخزين المؤقت مساحة كافية للبيانات المؤقتة الخاصة باستعلام ما، يفشل الاستعلام مع الخطأ `NOT_ENOUGH_SPACE`.
+ولتجنّب ذلك، عيّن أيضًا [`tmp_policy`](/ar/reference/settings/server-settings/settings/tmp#tmp_policy)، باستخدام قرص في التخزين الكائني على سبيل المثال.
+عندئذٍ يُكتب الملف المؤقت إلى ذاكرة التخزين المؤقت ما دامت ذاكرة التخزين المؤقت ونظام الملفات (filesystem) الخاص بها يتسعان له، ويُكتب باقي الملف إلى وحدة التخزين الخاصة بالسياسة.
+وتكون مساحة ذاكرة التخزين المؤقت المخصصة للبيانات المؤقتة محدودة بقيمة `max_size` لذاكرة التخزين المؤقت، لذا لا يُتحقَّق من [`min_free_disk_space_for_temporary_data`](/ar/reference/settings/session-settings/min-free#min_free_disk_space_for_temporary_data) إلا على وحدة التخزين الخاصة بالسياسة، عندما يبدأ الملف كتابة جزئه هناك.
+وتُظهر أحداث تحليل الأداء `ExternalProcessingFilesFallbackFromCache` و`ExternalProcessingCompressedBytesFallbackFromCache` مقدار البيانات المؤقتة التي لم تتسع لها ذاكرة التخزين المؤقت.
 
 **مثال**
 
-سيُخزَّن كلٌّ من التخزين المؤقت لـ `local_disk` والبيانات المؤقتة في `/tiny_local_cache` على نظام الملفات، على أن يتولى `tiny_local_cache` إدارتها.
+ستُخزَّن ذاكرة التخزين المؤقت الخاصة بـ `local_disk` والبيانات المؤقتة كلتاهما في `/tiny_local_cache` على نظام الملفات (filesystem)، ويتولى `tiny_local_cache` إدارتهما.
 
 ```xml highlight={9-16,20}
 <clickhouse>
 <storage_configuration>
 <disks>
 <local_disk>
-<type>local</type>
+<type>local_blob_storage</type>
 <path>/local_disk/</path>
 </local_disk>
 
@@ -54,9 +58,51 @@ import SettingsInfoBlock from "/snippets/ar/components/SettingsInfoBlock/Setting
 </clickhouse>
 ```
 
-<div id="temporary_data_in_distributed_cache">
-  ## temporary_data_in_distributed_cache
-</div>
+**مثال**
+
+تُخزَّن البيانات المؤقتة في ذاكرة التخزين المؤقت `tiny_local_cache`، أما البيانات التي لا تتسع لها ذاكرة التخزين المؤقت فتُخزَّن في التخزين الكائني `s3_tmp`.
+
+```xml highlight={16-21,24-32,35-36}
+<clickhouse>
+<storage_configuration>
+<disks>
+<local_disk>
+<type>local_blob_storage</type>
+<path>/local_disk/</path>
+</local_disk>
+
+<tiny_local_cache>
+<type>cache</type>
+<disk>local_disk</disk>
+<path>/tiny_local_cache/</path>
+<max_size>10G</max_size>
+</tiny_local_cache>
+
+<s3_tmp>
+<type>s3_plain</type>
+<endpoint>https://s3.eu-west-1.amazonaws.com/bucket/tmp/server1/</endpoint>
+<access_key_id>...</access_key_id>
+<secret_access_key>...</secret_access_key>
+</s3_tmp>
+</disks>
+
+<policies>
+<tmp_in_s3>
+<volumes>
+<main>
+<disk>s3_tmp</disk>
+</main>
+</volumes>
+</tmp_in_s3>
+</policies>
+</storage_configuration>
+
+<temporary_data_in_cache>tiny_local_cache</temporary_data_in_cache>
+<tmp_policy>tmp_in_s3</tmp_policy>
+</clickhouse>
+```
+
+## temporary_data_in_distributed_cache {#temporary_data_in_distributed_cache}
 
 <SettingsInfoBlock type="Bool" default_value="0" changeable_without_restart="No" />يخزن البيانات المؤقتة في distributed cache.
 

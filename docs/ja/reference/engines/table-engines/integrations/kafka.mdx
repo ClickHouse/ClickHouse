@@ -56,7 +56,8 @@ SETTINGS
     [kafka_compression_codec = '',]
     [kafka_compression_level = -1,]
     [kafka_partition_shard_num = '',]
-    [kafka_shard_count = 0];
+    [kafka_shard_count = 0]
+[DEFINER = user SQL SECURITY DEFINER];
 ```
 
 パラメータ:
@@ -106,6 +107,34 @@ SETTINGS
 * `kafka_map_virtual_columns_on_write` — 有効にすると、テーブルスキーマ内で `_key`、`_timestamp`、`_headers.name`、`_headers.value` という特別な名前を持つカラムが、`INSERT` 時に対応する Kafka メッセージのメタデータにマッピングされ、メッセージのペイロードから除外されます。[カラムを Kafka メッセージのメタデータにマッピングする](#mapping-columns-to-kafka-message-metadata)を参照してください。デフォルト: `false`。
 * `kafka_partition_shard_num` — 静的なパーティションと分片のアフィニティにおける現在の分片番号です。1 から `kafka_shard_count` までの範囲で指定する必要があります。パーティションは、`partition_id % kafka_shard_count == kafka_partition_shard_num - 1` の式によって割り当てられます。マクロ展開をサポートします (例: `'{shard}'`) 。`kafka_shard_count` とともに使用する必要があります。StorageKafka2 でのみサポートされます (`kafka_keeper_path` と `kafka_replica_name` が必要です) 。デフォルト: `''` (無効) 。
 * `kafka_shard_count` — 消費に参加する分片の総数です。`kafka_partition_shard_num` とともに使用して、パーティションを静的に割り当てます。`kafka_partition_shard_num` とともに使用する必要があります。StorageKafka2 でのみサポートされます。デフォルト: `0` (無効) 。
+
+## SQLセキュリティ {#sql-security}
+
+[`format_schema_source`](/ja/reference/settings/formats/format-schema#format_schema_source) が `query` に設定されている場合、`Protobuf` や `CapnProto` などのフォーマットのスキーマはクエリから取得されます。
+このクエリは特定のユーザーの権限で実行されますが、materialized view にメッセージをプッシュするバックグラウンドのコンシューマーには、対応するユーザーが存在しません。
+`DEFINER` で、このクエリを実行するユーザーを指定します。
+
+```sql
+CREATE TABLE queue (id Int64, name String)
+ENGINE = Kafka
+SETTINGS kafka_broker_list = 'localhost:9092',
+         kafka_topic_list = 'topic',
+         kafka_group_name = 'group',
+         kafka_format = 'ProtobufSingle',
+         format_schema_source = 'query',
+         format_schema = 'SELECT schema FROM db.schemas WHERE name = ''Message''',
+         format_schema_message_name = 'Message'
+DEFINER = alice SQL SECURITY DEFINER;
+```
+
+* definer として実行されるのは、バックグラウンドのコンシューマーによるスキーマクエリのみです。このテーブルを読み取る materialized view や、このテーブルへの `INSERT` は従来どおりに実行されます。
+* `INSERT` や直接の `SELECT` など、ユーザーが実行するクエリでは、スキーマクエリはそのユーザーとして実行されます。
+* definer には、スキーマクエリが読み取る対象に対する `SELECT` 権限が必要です。別のユーザーを指定するには `SET DEFINER` 権限が必要です。
+* スキーマクエリ内のテーブルはデータベース名で修飾してください。データベース名が指定されていないテーブルは、コンシューマーがサーバーのデフォルトデータベースから検索します。
+* 既存のテーブルに definer を設定するには、`ALTER TABLE queue MODIFY SQL SECURITY DEFINER DEFINER = alice` を使用します。`MODIFY SQL SECURITY INVOKER` を使用すると解除されます。
+* `format_schema` は `kafka_schema` より優先され、テーブル定義内の値は名前付きコレクションの値より優先されます。
+* スキーマを名前付きコレクションから取得し、かつコンシューマーの `format_schema_source` が `query` の場合、definer は拒否されます。コンシューマーはこの値を、テーブル、その名前付きコレクション、またはサーバーの `system_profile`(デフォルトは `default_profile`)から取得します。スキーマをコレクションに移した場合、テーブルが再度読み込まれた時点から definer は使用されなくなります。
+* `SQL SECURITY NONE` はサポートされていません。
 
 ## 名前付きコレクションを使用した TLS と SASL {#kafka-tls-sasl-named-collections}
 

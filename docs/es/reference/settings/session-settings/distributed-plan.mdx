@@ -59,6 +59,23 @@ Valores posibles:
 * `LZ4HC` — usa el códec LZ4HC con su nivel predeterminado, 9. Comprime mucho más lento que `LZ4`.
 * `ZSTD` — usa el códec ZSTD con el nivel definido en [distributed&#95;plan&#95;exchange&#95;zstd&#95;compression&#95;level](/es/reference/settings/session-settings/distributed-plan#distributed_plan_exchange_zstd_compression_level).
 
+## distributed_plan_exchange_max_held_state_packet_bytes {#distributed_plan_exchange_max_held_state_packet_bytes}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="UInt64" default_value="65536" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "65536"},{"label": "Nueva configuración: el streaming exchange de un plan de consulta distribuida envía juntos los paquetes pequeños de estados de agregación. Las versiones anteriores enviaban cada paquete de inmediato."}]}]} />
+
+El streaming exchange de un plan de consulta distribuida retiene los paquetes pequeños de los buckets de estados de agregación y los envía juntos, de modo que una sola escritura en el socket puede enviar muchos paquetes. Un stream envía sus paquetes retenidos cuando alcanzan esta cantidad de bytes o cuando finaliza su entrada; el paquete que alcanza el límite se incluye en el envío. Un paquete que por sí solo alcanza esta cantidad de bytes no se retiene: el stream lo envía por separado, después de los paquetes retenidos.
+
+Solo retiene paquetes un stream con una columna de estados de agregación, y únicamente los paquetes de los bloques que tienen un número de bucket. Una agregación parcial produce estos bloques uno tras otro una vez que ha leído toda su entrada, por lo que un paquete retenido no tiene límite de tiempo. Como el receptor recibe más tarde los paquetes retenidos, una fusión que entrega su resultado bucket por bucket (consulte `distributed_aggregation_memory_efficient`) devuelve sus primeras filas más tarde. Un resultado final que también contiene una columna de estados (una función de agregación con el combinador `-State`) se retiene del mismo modo: cuando llega bucket por bucket, un paquete retenido espera a los buckets siguientes.
+
+Valores posibles:
+
+* 0 - cada paquete se envía de inmediato.
+* Entero positivo - la cantidad de bytes de paquetes retenidos a partir de la cual un stream los envía.
+
 ## distributed_plan_exchange_zstd_compression_level {#distributed_plan_exchange_zstd_compression_level}
 
 <ExperimentalBadge />

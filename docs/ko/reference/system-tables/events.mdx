@@ -38,6 +38,10 @@ import SystemTableCloud from '/snippets/ko/_system_table_cloud.mdx';
 
 적응형 집계의 머지 단위 중, 그룹별 개수를 먼저 집계한 뒤 개수 기준 상위 그룹에 대해서만 나머지 집계 상태(aggregate states)를 생성한 단위의 수입니다. 이는 집계 결과가 `ORDER BY count() LIMIT n`으로 전달되며, 최종 변환 단계에서 해당 그룹만 유지되기 때문입니다.
 
+### AdaptiveAggregationDirectlyStagedBlocks {#adaptiveaggregationdirectlystagedblocks}
+
+적응형 집계 스레드에 의해 행을 조회하지 않고 자체 루프에서 임시 저장된 블록(blocks)의 수입니다. 스레드가 고정된 로컬 테이블 probe를 중단하고 누락된 행을 해당 파티션의 마지막 레코드에서 조회하는 작업도 중단한 상태에서, 쿼리가 단일 `Nullable` 또는 `LowCardinality` 키를 제외한 고정 폭 키로 그룹화하며 집계 함수가 없거나 `count` 하나만 사용할 때 발생합니다.
+
 ### AdaptiveAggregationDrainedRecords {#adaptiveaggregationdrainedrecords}
 
 적응형(adaptive) 집계가 머지 대상 테이블(tables)로 비운 임시 준비된 레코드 수입니다.
@@ -2469,13 +2473,29 @@ LIMIT BY 처리를 위해 외부 메모리에 기록된 데이터 양(압축 전
 
 메모리를 확보하기 위해, 기록 중인 패킹된 데이터 파트(data part)의 버퍼에 저장된 데이터를 해당 임시 파일로 옮긴 횟수입니다.
 
+### ExternalProcessingCompressedBytesFallbackFromCache {#externalprocessingcompressedbytesfallbackfromcache}
+
+파일 시스템 캐시에 공간이 부족하여 외부 처리(external processing)가 `tmp_policy`의 볼륨에 기록한 압축된 바이트 수
+
 ### ExternalProcessingCompressedBytesTotal {#externalprocessingcompressedbytestotal}
 
 외부 처리(정렬/집계/조인) 중 기록된 압축 바이트 수
 
+### ExternalProcessingFilesFallbackFromCache {#externalprocessingfilesfallbackfromcache}
+
+외부 처리에 사용된 파일 중 파일 시스템 캐시에 공간이 부족하여 파일의 나머지 부분이 `tmp_policy`의 볼륨에 기록된 파일 수입니다.
+
 ### ExternalProcessingFilesTotal {#externalprocessingfilestotal}
 
 외부 처리(정렬/집계/조인)에 사용되는 파일 수
+
+### ExternalProcessingIntermediateMerge {#externalprocessingintermediatemerge}
+
+외부 정렬(sorting), 외부 DISTINCT 및 LIMIT BY, 부분 병합 조인(partial merge JOIN)에서 수행된 중간 머지 횟수입니다. 중간 머지는 남아 있는 파일 수가 최종 머지에서 처리할 수 있는 수(`max_external_merge_fan_in` 또는 `join_on_disk_max_files_to_merge`)보다 많을 때 여러 임시 파일을 하나의 새 임시 파일로 합치는 작업입니다. 최종 머지는 집계에 포함되지 않습니다.
+
+### ExternalProcessingIntermediateMergeInputs {#externalprocessingintermediatemergeinputs}
+
+중간 머지가 읽은 임시 파일의 총수로, 모든 중간 머지에 대해 합산한 값입니다. 한 중간 머지에서 생성된 파일을 이후의 중간 머지가 읽으면 해당 파일은 중복으로 집계됩니다. 이 값에서 ExternalProcessingIntermediateMerge를 빼면 중간 머지로 줄어든 파일 수를 구할 수 있습니다.
 
 ### ExternalProcessingUncompressedBytesTotal {#externalprocessinguncompressedbytestotal}
 
@@ -5133,6 +5153,10 @@ DB::Parquet::Prefetcher가 읽은 범위 중 Parquet 리더가 실제로 사용�
 
 Parquet 데이터에서 읽은 row groups의 총수
 
+### ParquetRowGroupsFullyMatchingPrewhere {#parquetrowgroupsfullymatchingprewhere}
+
+min/max 통계상 모든 행(rows)이 조건을 만족하는 것으로 확인되어 PREWHERE를 평가하지 않고 읽은 Parquet 행 그룹(row groups)의 수입니다(`input_format_parquet_skip_prewhere_for_matching_row_groups` 참조).
+
 ### ParquetRowsDecodedAsDictionaryIndexes {#parquetrowsdecodedasdictionaryindexes}
 
 딕셔너리 인덱스(dictionary indexes)로 읽힌 Parquet PREWHERE 입력 컬럼의 행(rows) 수입니다. 이렇게 읽힌 컬럼에 적용되는 함수는 딕셔너리 값마다 한 번씩만 평가됩니다.
@@ -5908,6 +5932,14 @@ Prewhere 리더가 MergeTree 테이블에서 읽은 전체 행 수입니다.
 ### RowsSkippedByPrewhereReaders {#rowsskippedbyprewherereaders}
 
 PREWHERE에서 거부된 행 수, 즉 PREWHERE 조건이 false로 평가된 행의 수입니다. 이 값은 논리적 필터(filter) 기준으로 집계한 개수이며, 주 리더가 이러한 행을 실제로 읽지 않았음을 의미하지는 않습니다.
+
+### RuntimeDataflowStatisticsCountedRanges {#runtimedataflowstatisticscountedranges}
+
+자동 병렬 복제본(Automatic Parallel Replicas)이 쿼리가 읽은 바이트 수를 측정하기 위해 압축 블록 범위에 할당한 슬롯 수입니다. 이 값은 쿼리 실행 내내 누적되며, `automatic_parallel_replicas_max_counted_ranges`는 한 번에 유지되는 슬롯 수만 제한합니다
+
+### RuntimeDataflowStatisticsCountedRangesLimitReached {#runtimedataflowstatisticscountedrangeslimitreached}
+
+자동 병렬 복제본(Automatic Parallel Replicas)이 쿼리가 읽은 바이트 수를 측정하기 위해 유지하는 범위의 수가 `automatic_parallel_replicas_max_counted_ranges`에 도달한 횟수입니다.
 
 ### RuntimeDataflowStatisticsInputBytes {#runtimedataflowstatisticsinputbytes}
 
@@ -6979,7 +7011,7 @@ streaming exchange 소스가 스트림을 끝까지 읽기 전에(예를 들어 
 
 ### StreamingExchangePacketsSent {#streamingexchangepacketssent}
 
-스트리밍 exchange의 소켓에 온전히 기록된 데이터 패킷 수로, 청크당 1개와 스트림당 1개의 스트림 종료 패킷이 포함됩니다. 패킷은 온전히 기록된 경우에만 집계되며, 수신기가 더 이상 데이터를 필요로 하지 않아 중간에 잘린 패킷은 집계되지 않습니다.
+스트리밍 exchange의 소켓에 온전히 기록된 데이터 패킷 수로, 청크당 1개와 스트림당 1개의 스트림 종료 패킷이 포함됩니다. 하나의 버퍼로 함께 전송되는 패킷은 그중 마지막 패킷이 온전히 기록된 시점에 집계되며, 수신기가 더 이상 데이터를 필요로 하지 않아 버퍼가 온전히 기록되지 않은 경우 해당 버퍼의 패킷은 집계되지 않습니다.
 
 ### StreamingExchangeReceiveBytes {#streamingexchangereceivebytes}
 
@@ -6992,6 +7024,10 @@ streaming exchange 소스가 스트림을 끝까지 읽기 전에(예를 들어 
 ### StreamingExchangeSendBytes {#streamingexchangesendbytes}
 
 분산 쿼리 계획의 스트리밍 exchange 소켓에 기록된 바이트 수입니다. `NetworkSendBytes`에는 포함되지 않습니다.
+
+### StreamingExchangeSendCalls {#streamingexchangesendcalls}
+
+스트리밍 exchange의 소켓에 바이트를 기록한 호출 횟수입니다. 한 번의 호출로 작은 패킷을 여러 개 기록할 수 있습니다.
 
 ### StreamingExchangeSendQueueFullMicroseconds {#streamingexchangesendqueuefullmicroseconds}
 
@@ -7496,6 +7532,10 @@ crash-before-flush 윈도우 이후 로드 시점에 `unique_key_index.sst`가 �
 ### UniqueKeyMutexHoldMicroseconds {#uniquekeymutexholdmicroseconds}
 
 이 서버에서 파티션별 UNIQUE KEY 뮤텍스를 획득할 때마다 보유한 시간을 모두 합산한 총 실제 경과 시간입니다(보유 시간의 마이크로초 단위 합계).
+
+### UniqueKeyProbeKeysOutOfRange {#uniquekeyprobekeysoutofrange}
+
+UNIQUE KEY 조회 시 데이터 파트(part)에서 해당 SST의 키 범위를 벗어나 건너뛴 키의 수입니다.
 
 ### UniqueKeySSTReaderCacheHits {#uniquekeysstreadercachehits}
 

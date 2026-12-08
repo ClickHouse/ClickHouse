@@ -91,6 +91,51 @@ Les niveaux de compression élevés sont utiles dans les scénarios asymétrique
   Ce codec est en bêta et nécessite `SET enable_zxc_codec = 1` pour être utilisé.
 </Note>
 
+### MinLZ {#minlz}
+
+<ExperimentalBadge />
+
+`MinLZ[(level)]` — [algorithme de compression MinLZ](https://github.com/minio/minlz) avec un `level` configurable. Niveaux possibles : -1, 1, 2, 4, 5, 6 et 7. Niveau par défaut : 1.
+
+`MinLZ` propose deux types de niveaux. Les niveaux -1, 1 et 2 sont du même type que `LZ4`, c&#39;est-à-dire un LZ aligné sur l&#39;octet sans codage entropique, conçu pour une compression rapide : le niveau -1 est le plus rapide, et le niveau 2 produit les données les plus compactes des trois. Les niveaux 4 à 7 ajoutent un codage entropique : les correspondances et les littéraux sont écrits dans des flux distincts avec des codes de Huffman, selon une disposition conçue pour le décodage avec des instructions vectorielles. Leurs données sont 27 à 38 % plus compactes que celles des niveaux -1, 1 et 2, et leur décompression est à peu près aussi rapide que celle des données des niveaux 1 et 2 avec NEON et AVX2, et 1,4 à 1,65 fois plus rapide avec AVX-512. Les niveaux 4, 5 et 6 recherchent les correspondances de la même manière que les niveaux -1, 1 et 2, tandis que le niveau 7 effectue une recherche beaucoup plus longue. Lorsqu&#39;un bloc sans codage entropique est plus petit (longues séquences de valeurs identiques, données de quelques kilo-octets ou moins), les niveaux 4 à 7 écrivent un bloc de ce type. ClickHouse dispose de sa propre implémentation des formats de bloc de MinLZ : les données compressées sont donc des blocs lisibles par les bibliothèques MinLZ. Le niveau 3 de ces bibliothèques n&#39;est pas disponible : il compresse des dizaines de fois plus lentement que le niveau 4 et produit des données plus volumineuses.
+
+Les niveaux 4 à 7 disposent de kernels NEON, AVX2 et AVX-512. Sur x86-64, les kernels AVX-512 sont sélectionnés lorsque le serveur s&#39;exécute sur un CPU prenant en charge les instructions d&#39;Intel Ice Lake (notamment VBMI, VBMI2, BITALG et GFNI ; par exemple, les Intel Xeon à partir d&#39;Ice Lake et les AMD EPYC à partir de Zen 4) ; les autres CPU exécutent les kernels AVX2. Les données compressées ne dépendent pas du CPU.
+
+Moyenne géométrique sur des échantillons des cinq tables de la [comparaison détaillée](#detailed-comparison-on-five-tables) ci-dessous, avec la vitesse exprimée en Mo de données non compressées par seconde sur un cœur CPU, sur deux machines AWS : Graviton4 (aarch64) et Intel Xeon Platinum 8488C (x86-64) :
+
+| Codec       | Taux de compression | Vitesse de compression, Graviton4 | Vitesse de décompression, Graviton4 | Vitesse de compression, Xeon | Vitesse de décompression, Xeon |
+| ----------- | ------------------: | --------------------------------: | ----------------------------------: | ---------------------------: | -----------------------------: |
+| `LZ4`       |                3.10 |                              1112 |                                3945 |                         1214 |                           4161 |
+| `LZ4HC`     |                4.16 |                              43.4 |                                4283 |                         40.7 |                           4710 |
+| `ZXC(1)`    |                2.51 |                              1332 |                               12006 |                         1330 |                          10325 |
+| `ZXC(3)`    |                3.21 |                               403 |                                9498 |                          376 |                           8312 |
+| `ZXC(7)`    |                5.28 |                              11.6 |                                5664 |                         12.1 |                           6106 |
+| `ZSTD(1)`   |                5.16 |                               650 |                                2037 |                          719 |                           2206 |
+| `ZSTD(3)`   |                5.44 |                               544 |                                2268 |                          590 |                           2580 |
+| `ZSTD(9)`   |                5.74 |                              93.6 |                                2419 |                          116 |                           2742 |
+| `MinLZ(-1)` |                2.79 |                              1999 |                                6072 |                         2023 |                           5475 |
+| `MinLZ(1)`  |                3.48 |                              1204 |                                4612 |                         1260 |                           4412 |
+| `MinLZ(2)`  |                3.92 |                               666 |                                4369 |                          682 |                           4236 |
+| `MinLZ(4)`  |                4.48 |                               963 |                                4886 |                         1332 |                           7008 |
+| `MinLZ(5)`  |                5.01 |                               737 |                                4544 |                          936 |                           6411 |
+| `MinLZ(6)`  |                5.39 |                               441 |                                4385 |                          507 |                           6135 |
+| `MinLZ(7)`  |                5.79 |                              86.3 |                                4506 |                          106 |                           6156 |
+
+* `MinLZ(1)`, le niveau par défaut, produit des données 11 % plus petites que `LZ4` et se montre légèrement plus rapide dans les deux sens : il compresse 1,08 fois plus vite sur Graviton4 et 1,04 fois plus vite sur le Xeon, et la décompression est 1,17 fois plus rapide sur Graviton4 et 1,06 fois plus rapide sur le Xeon. Les résultats varient selon la table : les données sont de 24 % plus petites à 2 % plus grandes, la vitesse de compression représente de 0,9 à 1,2 fois celle de `LZ4`, et la vitesse de décompression de 0,75 à 0,8 fois celle-ci sur du texte, de 0,8 à 1,0 fois sur du JSON, la même sur une table d&#39;analyse d’audience web, et de 1,3 à 2,0 fois sur des colonnes de nombres comportant de nombreuses valeurs répétées.
+* `MinLZ(-1)` est le plus rapide en compression : 1,7 à 1,8 fois plus rapide que `LZ4` (1,25 à 2,3 fois, selon la table), avec des données 11 % plus grandes. Sa décompression est 1,5 fois plus rapide que celle de `LZ4` sur Graviton4 et 1,3 fois plus rapide sur le Xeon.
+* `MinLZ(2)` produit des données 21 % plus petites que `LZ4`, à 0,6 fois sa vitesse de compression et avec une vitesse de décompression à peu près identique (1,11 fois sur Graviton4, 1,02 fois sur le Xeon). `ZSTD(1)` compresse aussi vite que `MinLZ(2)` et produit des données encore 24 % plus petites ; `MinLZ(2)` n&#39;est donc intéressant que pour sa décompression, 1,9 à 2,15 fois plus rapide que celle de `ZSTD(1)`.
+* À taux de compression égal (`MinLZ(-1)`, `MinLZ(1)` et `MinLZ(2)` face à `ZXC(2)`, `ZXC(4)` et `ZXC(5)`), `MinLZ` compresse 2,4 à 4,5 fois plus vite que `ZXC`, et `ZXC` décompresse 1,6 à 2,1 fois plus vite que `MinLZ`. `ZXC` convient aux données écrites une seule fois et lues de nombreuses fois, et `MinLZ` aux données pour lesquelles la vitesse de compression compte autant que la vitesse de décompression.
+* `MinLZ(4)` produit des données 31 % plus petites que `LZ4`. Sur Graviton4, il compresse à 0,87 fois la vitesse de `LZ4` et sa décompression est 1,24 fois plus rapide (0,96 à 1,66 fois, selon la table). Sur le Xeon, il compresse 1,1 fois plus vite que `LZ4` et sa décompression est 1,7 fois plus rapide (1,4 à 2,25 fois, selon la table). En moyenne sur l&#39;ensemble des tables, il surpasse `MinLZ(2)` sur tous les plans : les données sont 13 % plus petites, la compression est 1,45 fois plus rapide sur Graviton4 et 1,95 fois plus rapide sur le Xeon, et la décompression 1,12 et 1,65 fois plus rapide.
+* `MinLZ(5)`, `MinLZ(6)` et `MinLZ(7)` sont proches de `ZSTD(1)`, `ZSTD(3)` et `ZSTD(9)` en taux de compression et en vitesse de compression, mais leur décompression est bien plus rapide : 1,9 à 2,2 fois en moyenne sur Graviton4 et 2,25 à 2,9 fois sur le Xeon, et au moins 1,5 fois sur chaque table. `MinLZ(5)` produit des données 3 % plus grandes que `ZSTD(1)` et compresse 1,13 fois plus vite sur Graviton4 et 1,3 fois plus vite sur le Xeon. `MinLZ(6)` produit des données 1 % plus grandes que `ZSTD(3)`, à 0,81 fois sa vitesse de compression sur Graviton4 et 0,86 fois sur le Xeon. `MinLZ(7)` produit des données 1 % plus petites que `ZSTD(9)`, à 0,92 fois sa vitesse de compression ; il produit également des données 28 % plus petites que `LZ4HC` et compresse 2 à 2,6 fois plus vite.
+* `ZXC(7)`, dont le taux de compression se situe entre ceux de `MinLZ(5)` et `MinLZ(6)`, compresse 38 à 78 fois plus lentement qu&#39;eux. Sur Graviton4, il est décompressé 1.25 à 1.3 fois plus vite qu&#39;eux. Sur le Xeon, ces derniers sont décompressés aussi vite que `ZXC(7)` : `MinLZ(5)` 1.05 fois plus vite, et `MinLZ(6)` à la même vitesse.
+* Les résultats des niveaux 4 à 7 sur le Xeon ont été obtenus avec les kernels AVX-512. Avec les kernels AVX2, sur le même CPU, les niveaux 4, 5, 6 et 7 compressent à 1080, 826, 477 et 101 MB/s et sont décompressés à 5002, 4637, 4458 et 4571 MB/s, soit 1.05 à 1.23 fois plus lentement en compression et 1.35 à 1.4 fois plus lentement en décompression, ce qui reste 1.07 à 1.2 fois plus rapide que `LZ4` en décompression. Les CPU AMD n&#39;ont pas été mesurés.
+
+Le codec ne conserve aucune mémoire d&#39;un bloc à l&#39;autre. Les tables du compresseur sont allouées pour la durée d&#39;un bloc : 32 Kio, 128 Kio et 576 Kio pour les niveaux -1, 1 et 2, et moins pour un bloc de 64 Kio ou moins. Les niveaux 4, 5 et 6 utilisent les tables des niveaux -1, 1 et 2, et le niveau 7 utilise des tables de 10 Mio. Les niveaux 4 à 7 conservent également en mémoire les flux d&#39;un bloc pendant toute la durée de celui-ci : lors de la compression, 1.1 Mo pour un bloc de 64 Kio et 2.1 Mo pour un bloc de 1 Mio (3.3 Mo au niveau 7), et lors de la décompression, au plus la taille du bloc plus 0.4 Mo.
+
+<Note>
+  Ce codec est expérimental et nécessite `SET enable_minlz_codec = 1` pour être utilisé.
+</Note>
+
 ### GDeflate {#gdeflate}
 
 <ExperimentalBadge />
@@ -284,9 +329,19 @@ Le codec ne s&#39;applique pas non plus aux colonnes LowCardinality des tables M
 
 ### T64 {#t64}
 
-`T64` — Approche de compression qui élimine les bits de poids fort inutilisés des valeurs de types de données entiers (y compris `Enum`, `Date` et `DateTime`). À chaque étape de son algorithme, le codec prend un bloc de 64 valeurs, les place dans une matrice de bits 64x64, la transpose, élimine les bits inutilisés des valeurs et renvoie le reste sous forme de séquence. Les bits inutilisés sont ceux qui ne diffèrent pas entre les valeurs minimale et maximale de l’ensemble de la partie de données sur laquelle la compression est appliquée.
+`T64` — Approche de compression qui élimine les bits de poids fort inutilisés des valeurs de types de données integer (y compris `Enum`, `Date` et `DateTime`). À chaque étape de son algorithme, le codec prend un bloc de 64 valeurs, les place dans une matrice de bits 64x64, la transpose, élimine les bits inutilisés des valeurs et renvoie le reste sous forme de séquence. Les bits inutilisés sont ceux qui ne diffèrent pas entre les valeurs minimale et maximale de l’ensemble de la part sur laquelle la compression est appliquée.
 
-Les codecs `DoubleDelta` et `Gorilla` sont utilisés dans Gorilla TSDB comme composants de son algorithme de compression. L’approche Gorilla est efficace lorsqu’une séquence de valeurs et leurs horodatages évoluent lentement. Les horodatages sont efficacement compressés par le codec `DoubleDelta`, tandis que les valeurs le sont par le codec `Gorilla`. Par exemple, pour stocker efficacement une table, vous pouvez la créer avec la configuration suivante :
+Le codec accepte un argument de variante facultatif :
+
+* `T64` ou `T64('byte')` (par défaut) — La matrice de bits est transposée par octets, et seul le dernier octet des valeurs, partiellement utilisé, est transposé par bits.
+* `T64('bit')` — La matrice de bits est entièrement transposée par bits. Cette variante est plus lente et compresse généralement mieux lorsqu’elle est suivie de `ZSTD`, mais moins bien lorsqu’elle est suivie de `LZ4`.
+* `T64('byte_mask')` et `T64('bit_mask')` — Les deux mêmes modes de transposition, mais le codec élimine tout bit identique dans toutes les valeurs du bloc compressé, quelle que soit sa position dans la valeur, et pas seulement les bits de poids fort. Pour les types signés, ces bits sont déterminés séparément pour les valeurs négatives et pour les valeurs non négatives. Cela permet de gagner de l’espace lorsque les bits de poids faible ou intermédiaires des valeurs sont constants, par exemple lorsque les valeurs sont des multiples d’une puissance de deux. Ces variantes ne stockent jamais plus de bits par valeur que `T64('byte')` et `T64('bit')`, et en stockent le même nombre lorsque seuls les bits de poids fort sont constants.
+
+<Note>
+  Les variantes `byte_mask` et `bit_mask` sont expérimentales et nécessitent `SET enable_t64_codec_mask_variants = 1` pour être utilisées.
+</Note>
+
+Les codecs `DoubleDelta` et `Gorilla` sont utilisés dans Gorilla TSDB comme composants de son algorithme de compression. L’approche Gorilla est efficace lorsqu’une séquence de valeurs et leurs horodatages évoluent lentement. Les horodatages sont efficacement compressés par le codec `DoubleDelta`, tandis que les valeurs le sont par le codec `Gorilla`. Par exemple, pour stocker efficacement une table, vous pouvez la créer avec la configuration suivante :
 
 ```sql
 CREATE TABLE codec_example

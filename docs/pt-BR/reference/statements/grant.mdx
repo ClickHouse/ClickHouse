@@ -281,9 +281,11 @@ A hierarquia de privilégios no ClickHouse é mostrada abaixo:
     * `JDBC`
     * `KAFKA`
     * `MONGO`
+    * `MSSQL`
     * `MYSQL`
     * `NATS`
     * `ODBC`
+    * `ORACLE`
     * `POSTGRES`
     * `RABBITMQ`
     * `REDIS`
@@ -668,9 +670,9 @@ Exemplos:
 * `GRANT AI FUNCTIONS ON *.* TO john`
 * `GRANT aiGenerate, aiClassify ON *.* TO john`
 
-### FONTES {#sources}
+### FONTES DE DADOS {#sources}
 
-Permite usar fontes de dados externas. Aplica-se a [motores de banco de dados](/pt-BR/reference/engines/database-engines/index), [motores de tabela](/pt-BR/reference/engines/table-engines/index) e [funções de tabela](/pt-BR/reference/functions/table-functions/index) baseados em fontes.
+Permite usar fontes de dados externas. Aplica-se a [motores de banco de dados](/pt-BR/reference/engines/database-engines/index), [motores de tabela](/pt-BR/reference/engines/table-engines/index) e [funções de tabela](/pt-BR/reference/functions/table-functions/index) baseados em fontes de dados.
 Também é necessário para locais de backup: `BACKUP`/`RESTORE` e `ENGINE = Backup` autorizam seus locais por meio dessas concessões.
 
 * `READ`. Nível: `GLOBAL_WITH_PARAMETER`
@@ -688,9 +690,11 @@ Parâmetros possíveis:
 * `JDBC`
 * `KAFKA`
 * `MONGO`
+* `MSSQL`
 * `MYSQL`
 * `NATS`
 * `ODBC`
+* `ORACLE`
 * `POSTGRES`
 * `RABBITMQ`
 * `REDIS`
@@ -700,7 +704,7 @@ Parâmetros possíveis:
 * `URL`
 
 <Note>
-  A separação das concessões de READ/WRITE para fontes está disponível a partir da versão 25.7 e somente com a configuração do servidor
+  A separação das concessões de READ/WRITE para fontes de dados está disponível a partir da versão 25.7 e somente com a configuração do servidor
   `access_control_improvements.enable_read_write_grants`
 
   Caso contrário, use a sintaxe `GRANT AZURE ON *.* TO user`, que é equivalente ao novo `GRANT READ, WRITE ON AZURE TO user`

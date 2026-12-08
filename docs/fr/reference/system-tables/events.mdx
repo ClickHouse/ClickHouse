@@ -39,6 +39,10 @@ Nombre de lignes manquées qu’un fil d’exécution de l’agrégation adaptat
 
 Nombre d’unités de fusion de l’agrégation adaptative qui ont d’abord compté leurs groupes, puis n’ont construit les autres états d’agrégation que pour les groupes ayant les comptages les plus élevés, car l’agrégation alimente `ORDER BY count() LIMIT n` et sa conversion finale ne conserve que ces groupes.
 
+### AdaptiveAggregationDirectlyStagedBlocks {#adaptiveaggregationdirectlystagedblocks}
+
+Nombre de blocs qu’un fil d’exécution de l’agrégation adaptative a mis en tampon dans sa propre boucle, sans rechercher leurs lignes : le fil d’exécution avait cessé de sonder sa table locale gelée ainsi que de rechercher ses lignes non trouvées dans les derniers enregistrements de leurs partitions, et la requête effectue un regroupement sur des clés à largeur fixe (hors cas d’une clé unique `Nullable` ou `LowCardinality`), sans fonction d’agrégation ou avec un seul `count`.
+
 ### AdaptiveAggregationDrainedRecords {#adaptiveaggregationdrainedrecords}
 
 Nombre d&#39;enregistrements en attente que l&#39;agrégation adaptative a vidés dans les tables de la fusion.
@@ -2470,13 +2474,29 @@ Volume de données (non compressées, avant compression) écrites dans des fichi
 
 Nombre de fois où les données mises en mémoire tampon d&#39;une part compactée en cours d&#39;écriture ont été déplacées vers son fichier temporaire afin de libérer de la mémoire.
 
+### ExternalProcessingCompressedBytesFallbackFromCache {#externalprocessingcompressedbytesfallbackfromcache}
+
+Nombre d&#39;octets compressés écrits par le traitement externe sur le volume de `tmp_policy`, faute d&#39;espace disponible dans le cache du système de fichiers
+
 ### ExternalProcessingCompressedBytesTotal {#externalprocessingcompressedbytestotal}
 
 Nombre d’octets compressés écrits lors du traitement externe (tri/agrégation/jointure)
 
+### ExternalProcessingFilesFallbackFromCache {#externalprocessingfilesfallbackfromcache}
+
+Nombre de fichiers utilisés par le traitement externe pour lesquels le cache du système de fichiers ne disposait pas d&#39;espace suffisant, si bien que le reste du fichier a été écrit sur le volume de `tmp_policy`
+
 ### ExternalProcessingFilesTotal {#externalprocessingfilestotal}
 
 Nombre de fichiers utilisés pour le traitement externe (tri/agrégation/jointure)
+
+### ExternalProcessingIntermediateMerge {#externalprocessingintermediatemerge}
+
+Nombre de fusions intermédiaires effectuées par le tri externe, les opérations DISTINCT et LIMIT BY externes et la jointure par fusion partielle (JOIN). Une fusion intermédiaire combine plusieurs fichiers temporaires en un seul nouveau fichier temporaire lorsqu&#39;il reste plus de fichiers que la fusion finale ne peut en accepter (`max_external_merge_fan_in` ou `join_on_disk_max_files_to_merge`). La fusion finale n&#39;est pas comptabilisée.
+
+### ExternalProcessingIntermediateMergeInputs {#externalprocessingintermediatemergeinputs}
+
+Nombre total de fichiers temporaires lus par les fusions intermédiaires, cumulé sur l&#39;ensemble de ces fusions. Un fichier produit par une fusion intermédiaire est compté une nouvelle fois s&#39;il est lu par une fusion intermédiaire ultérieure. La soustraction de ExternalProcessingIntermediateMerge donne le nombre de fichiers éliminés par les fusions intermédiaires.
 
 ### ExternalProcessingUncompressedBytesTotal {#externalprocessinguncompressedbytestotal}
 
@@ -5134,6 +5154,10 @@ Le nombre total de pages de données Parquet lues
 
 Nombre total de groupes de lignes lus dans les données Parquet
 
+### ParquetRowGroupsFullyMatchingPrewhere {#parquetrowgroupsfullymatchingprewhere}
+
+Nombre de groupes de lignes Parquet lus sans évaluer PREWHERE, car les statistiques min/max ont indiqué que toutes leurs lignes satisfont la condition (voir `input_format_parquet_skip_prewhere_for_matching_row_groups`).
+
 ### ParquetRowsDecodedAsDictionaryIndexes {#parquetrowsdecodedasdictionaryindexes}
 
 Nombre de lignes des colonnes d&#39;entrée PREWHERE Parquet lues sous forme d&#39;indices de dictionnaire, afin que les fonctions appliquées à ces colonnes ne soient évaluées qu&#39;une seule fois par valeur du dictionnaire
@@ -5909,6 +5933,14 @@ Nombre total de lignes lues dans des tables MergeTree par les lecteurs prewhere.
 ### RowsSkippedByPrewhereReaders {#rowsskippedbyprewherereaders}
 
 Nombre de lignes rejetées par PREWHERE : lignes pour lesquelles la condition PREWHERE a été évaluée à false. Il s&#39;agit d&#39;un décompte de filter logique, qui ne signifie pas que le lecteur principal a évité de lire ces lignes.
+
+### RuntimeDataflowStatisticsCountedRanges {#runtimedataflowstatisticscountedranges}
+
+Nombre de créneaux pour les plages de blocs compressés alloués par les réplicas parallèles automatiques afin de mesurer les octets lus par la requête. Cette valeur s’accumule tout au long de la requête, tandis que `automatic_parallel_replicas_max_counted_ranges` limite uniquement le nombre de créneaux conservés simultanément
+
+### RuntimeDataflowStatisticsCountedRangesLimitReached {#runtimedataflowstatisticscountedrangeslimitreached}
+
+Nombre de fois où les plages conservées par les réplicas parallèles automatiques pour mesurer les octets lus par la requête ont atteint `automatic_parallel_replicas_max_counted_ranges`
 
 ### RuntimeDataflowStatisticsInputBytes {#runtimedataflowstatisticsinputbytes}
 
@@ -6980,7 +7012,7 @@ Paquets de données lus depuis les exchanges en streaming : un par fragment, plu
 
 ### StreamingExchangePacketsSent {#streamingexchangepacketssent}
 
-Paquets de données écrits intégralement sur les sockets des exchanges en streaming, un par fragment, plus un paquet de fin de flux pour chaque flux. Un paquet est comptabilisé lorsqu&#39;il est écrit intégralement ; un paquet tronqué parce que le receiver n&#39;avait plus besoin de données n&#39;est pas comptabilisé.
+Paquets de données écrits intégralement sur les sockets des exchanges en streaming, un par fragment, plus un paquet de fin de flux pour chaque flux. Les paquets envoyés dans un même tampon sont comptabilisés lorsque le dernier d&#39;entre eux est écrit intégralement ; les paquets d&#39;un tampon qui n&#39;est pas écrit intégralement, parce que le receiver n&#39;avait plus besoin de données, ne sont pas comptabilisés.
 
 ### StreamingExchangeReceiveBytes {#streamingexchangereceivebytes}
 
@@ -6993,6 +7025,10 @@ Temps pendant lequel une source d&#39;exchange en streaming a attendu les octets
 ### StreamingExchangeSendBytes {#streamingexchangesendbytes}
 
 Octets écrits dans les sockets des exchanges en streaming d&#39;un distributed query plan. `NetworkSendBytes` ne les comptabilise pas.
+
+### StreamingExchangeSendCalls {#streamingexchangesendcalls}
+
+Appels ayant écrit des octets sur les sockets des exchanges en streaming. Un seul appel peut écrire de nombreux petits paquets.
 
 ### StreamingExchangeSendQueueFullMicroseconds {#streamingexchangesendqueuefullmicroseconds}
 
@@ -7497,6 +7533,10 @@ Temps total consacré à la reconstruction de `unique_key_index.sst` au moment d
 ### UniqueKeyMutexHoldMicroseconds {#uniquekeymutexholdmicroseconds}
 
 Temps d’horloge total pendant lequel le mutex UNIQUE KEY propre à chaque partition a été détenu, cumulé sur l’ensemble des acquisitions effectuées sur ce serveur (somme des durées de détention en microsecondes).
+
+### UniqueKeyProbeKeysOutOfRange {#uniquekeyprobekeysoutofrange}
+
+Nombre de clés ignorées par la sonde UNIQUE KEY dans une partie de données, car elles se trouvent en dehors de la plage de clés de son SST.
 
 ### UniqueKeySSTReaderCacheHits {#uniquekeysstreadercachehits}
 

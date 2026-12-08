@@ -23,6 +23,15 @@ import { VersionHistory } from "/snippets/ko/components/VersionHistory/VersionHi
 
 이 설정은 의도적으로 `automatic_parallel_replicas_min_bytes_per_replica`에는 영향을 주지 않습니다. 해당 게이트를 비활성화하려면 그 설정을 0으로 지정하십시오. 그 설정은 바로 이러한 용도로 존재합니다. 또한 읽기 작업의 용량 산정을 변경하거나, 드리프트가 발생한 통계의 재수집을 막지도 않습니다. 오래된 통계를 기반으로 내린 결정은 비용 모델(Cost Model)이 내린 결정으로 볼 수 없기 때문입니다.
 
+## automatic_parallel_replicas_max_counted_ranges {#automatic_parallel_replicas_max_counted_ranges}
+
+<SettingsInfoBlock type="UInt64" default_value="1000000" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1000000"},{"label": "새 설정입니다."}]}]} />
+
+자동 병렬 복제본(Automatic Parallel Replicas)이 통계를 수집하는 동안 쿼리가 읽는 바이트를 측정하기 위해 유지하는 압축 블록 범위의 개수입니다.
+이 값을 초과하면 유지 중인 범위의 바이트를 집계한 뒤 해당 범위를 해제하고 집계를 처음부터 다시 시작합니다. 따라서 초과 전후에 모두 읽힌 블록은 두 번 집계됩니다. 0은 제한이 없음을 의미합니다.
+
 ## automatic_parallel_replicas_max_duplicated_read_ratio {#automatic_parallel_replicas_max_duplicated_read_ratio}
 
 <SettingsInfoBlock type="Float" default_value="0.5" />

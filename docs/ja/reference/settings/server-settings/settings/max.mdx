@@ -42,6 +42,12 @@ import SettingsInfoBlock from "/snippets/ja/components/SettingsInfoBlock/Setting
   値 `0` は、すべてのコアを意味します。
 </Note>
 
+## max_cache_dictionary_update_thread_pool_size {#max_cache_dictionary_update_thread_pool_size}
+
+<SettingsInfoBlock type="NonZeroUInt64" default_value="1000" changeable_without_restart="No" />
+
+`cache` 系レイアウト (`cache`、`complex_key_cache`、`ssd_cache`、`complex_key_ssd_cache`) の Dictionary を更新するスレッドの合計数の上限です。これらの Dictionary はすべて、これらのスレッドを共有します。Dictionary がスレッドを使用するのは、ソースにキーを要求している間だけです。個々の Dictionary が使用できるスレッド数の上限は、レイアウトの `max_threads_for_updates` パラメータで指定します。
+
 ## max_connections {#max_connections}
 
 <SettingsInfoBlock type="Int32" default_value="4096" changeable_without_restart="No" />サーバーの最大接続数。

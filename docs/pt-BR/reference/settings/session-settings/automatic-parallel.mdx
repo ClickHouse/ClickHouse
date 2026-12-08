@@ -23,6 +23,16 @@ Para testes do modelo de custo de réplicas paralelas automáticas — ignora o 
 
 Esta configuração deliberadamente NÃO afeta `automatic_parallel_replicas_min_bytes_per_replica`: para desativar essa condição de habilitação, defina essa configuração como 0, que é justamente a sua finalidade. Ela também não altera o dimensionamento das tarefas de leitura nem suprime a nova coleta de estatísticas que sofreram divergência — uma decisão tomada com base em estatísticas inativas não é uma decisão tomada pelo modelo de custo.
 
+## automatic_parallel_replicas_max_counted_ranges {#automatic_parallel_replicas_max_counted_ranges}
+
+<SettingsInfoBlock type="UInt64" default_value="1000000" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1000000"},{"label": "Nova configuração."}]}]} />
+
+O número de intervalos de blocos comprimidos que as réplicas paralelas automáticas mantêm para medir os bytes lidos por uma consulta durante
+a coleta de suas estatísticas. Quando esse limite é excedido, os bytes dos intervalos mantidos são contabilizados, os intervalos são liberados e a
+contagem é reiniciada; assim, um bloco lido tanto antes quanto depois é contabilizado duas vezes. 0 significa sem limite.
+
 ## automatic_parallel_replicas_max_duplicated_read_ratio {#automatic_parallel_replicas_max_duplicated_read_ratio}
 
 <SettingsInfoBlock type="Float" default_value="0.5" />

@@ -23,6 +23,16 @@ import { VersionHistory } from "/snippets/ja/components/VersionHistory/VersionHi
 
 この設定は、意図的に `automatic_parallel_replicas_min_bytes_per_replica` には影響しません。このゲートを無効化したい場合は、まさにそのための設定である `automatic_parallel_replicas_min_bytes_per_replica` を 0 に設定してください。また、読み取りタスクのサイジングを変更することも、ドリフトしたSTATISTICSの再収集を抑止することもありません。古くなったSTATISTICSに基づく判定は、コストモデルによる判定とは言えないためです。
 
+## automatic_parallel_replicas_max_counted_ranges {#automatic_parallel_replicas_max_counted_ranges}
+
+<SettingsInfoBlock type="UInt64" default_value="1000000" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1000000"},{"label": "新しい設定"}]}]} />
+
+自動並列レプリカが統計情報を収集する際、クエリが読み取るバイト数を測定するために保持する圧縮ブロックの範囲の数です。
+この値を超えると、保持中の範囲のバイト数を集計したうえで範囲を解放し、集計を最初からやり直します。そのため、
+解放の前後どちらでも読み取られたブロックは二重に集計されます。0 は無制限を意味します。
+
 ## automatic_parallel_replicas_max_duplicated_read_ratio {#automatic_parallel_replicas_max_duplicated_read_ratio}
 
 <SettingsInfoBlock type="Float" default_value="0.5" />

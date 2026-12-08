@@ -87,16 +87,28 @@ Una expresión se evalúa con los derechos de acceso del usuario que ejecuta la 
 igual que si estuviera escrita en la propia consulta. Por ejemplo, una subconsulta incluida en
 los datos solo puede leer las tablas que ese usuario tiene permiso para leer.
 
-Un motor de tabla de flujo continuo ([Kafka](/es/reference/engines/table-engines/integrations/kafka),
-[RabbitMQ](/es/reference/engines/table-engines/integrations/rabbitmq),
-[NATS](/es/reference/engines/table-engines/integrations/nats),
-[S3Queue](/es/reference/engines/table-engines/integrations/s3queue),
-[FileLog](/es/reference/engines/table-engines/special/filelog) y similares) consume los
-datos por su cuenta cuando alimenta vistas materializadas, y no hay ningún usuario cuyos derechos de acceso
-puedan aplicarse. Lo mismo ocurre con la fuente de un [diccionario](/es/reference/statements/create/dictionary)
-(un archivo, la respuesta de un servidor HTTP, la salida de un comando). Las expresiones nunca
-se interpretan en estos datos, independientemente de los ajustes: solo se aceptan literales, y cualquier
-valor que no sea un literal provoca un error de análisis sintáctico.
+Cuando el servidor lee los datos, interpreta las expresiones solo cuando se les aplican los derechos
+de acceso de un usuario. Cuando no se aplica ninguno, solo se aceptan literales, independientemente
+de los ajustes. En ese caso, cualquier valor que no sea un literal provoca un error de análisis sintáctico.
+
+No se aplican los derechos de acceso de ningún usuario, por ejemplo, a los datos leídos por:
+
+* un motor de tabla de flujo continuo ([Kafka](/es/reference/engines/table-engines/integrations/kafka),
+  [RabbitMQ](/es/reference/engines/table-engines/integrations/rabbitmq),
+  [NATS](/es/reference/engines/table-engines/integrations/nats),
+  [S3Queue](/es/reference/engines/table-engines/integrations/s3queue),
+  [FileLog](/es/reference/engines/table-engines/special/filelog) y similares) cuando
+  alimenta vistas materializadas;
+* la fuente de un [diccionario](/es/reference/statements/create/dictionary) (un archivo, la
+  respuesta de un servidor HTTP, la salida de un comando);
+* una mutación;
+* una consulta DDL distribuida que no se ejecuta como su initiator (consulte el ajuste del servidor
+  `distributed_ddl_use_initial_user_and_roles`);
+* un script de inicio sin usuario;
+* una vista u otro objeto con `SQL SECURITY NONE`.
+
+`clickhouse-client` y `clickhouse-local` interpretan las expresiones de los datos que
+analizan ellos mismos, p. ej., en un `INSERT ... VALUES` en línea.
 
 ### Selección de datos {#selecting-data}
 

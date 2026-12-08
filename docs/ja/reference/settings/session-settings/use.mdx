@@ -11,6 +11,7 @@ doc_type: 'reference'
 import SettingsInfoBlock from "/snippets/ja/components/SettingsInfoBlock/SettingsInfoBlock.jsx";
 import { VersionHistory } from "/snippets/ja/components/VersionHistory/VersionHistory.jsx";
 import { ExperimentalBadge } from "/snippets/ja/components/ExperimentalBadge/ExperimentalBadge.jsx";
+import { BetaBadge } from "/snippets/ja/components/BetaBadge/BetaBadge.jsx";
 
 これらの設定は [system.settings](/ja/reference/system-tables/settings) で参照でき、[ソースコード](https://github.com/ClickHouse/ClickHouse/blob/master/src/Core/Settings.cpp) から自動生成されています。
 
@@ -46,11 +47,11 @@ DateTime 文字列の値を解釈する際に、server timezone ではなくク�
 
 ## use_columns_cache {#use_columns_cache}
 
-<ExperimentalBadge />
+<BetaBadge />
 
 <SettingsInfoBlock type="Bool" default_value="0" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.10"},{"label": "0"},{"label": "MergeTree テーブル向けのカラムキャッシュを有効にする新しい実験的設定です。デフォルトでは無効です。"}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "カラムキャッシュがベータに移行しました。"}]}, {"id": "row-2","items": [{"label": "26.10"},{"label": "0"},{"label": "MergeTree テーブル向けのカラムキャッシュを有効にする新しい実験的設定です。デフォルトでは無効です。"}]}]} />
 
 カラムキャッシュを使用するかどうかを指定します。0 または 1 を指定できます。デフォルトは 0 (無効) です。
 カラムキャッシュは、`MergeTree` テーブルからデシリアライズされたカラムを保持することで、頻繁にアクセスされるデータを毎回解凍・デシリアライズする必要をなくします。これにより、同じデータに対して繰り返し実行されるクエリのレイテンシを大幅に低減できます。キャッシュのキーは、テーブルの UUID、データパーツ名、カラム名、および約 65536 行分の連続したグラニュールからなるストライプです。

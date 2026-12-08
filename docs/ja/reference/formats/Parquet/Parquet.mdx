@@ -63,13 +63,14 @@ doc_type: 'reference'
 
 Parquet ファイルへの書き込み時には、対応する Parquet 型がないデータ型は、利用可能な最も近い型に変換されます。
 
-| ClickHouse データ型                                                 | Parquet 型                                                                                               |
-| --------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| ClickHouse データ型                                                    | Parquet 型                                                                                               |
+| ------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------- |
 | [IPv4](/ja/reference/data-types/ipv4)                              | `UINT_32`                                                                                               |
 | [IPv6](/ja/reference/data-types/ipv6)                              | `FIXED_LEN_BYTE_ARRAY` (16 バイト)                                                                         |
 | [Date](/ja/reference/data-types/date) (16 ビット)                     | `DATE` (32 ビット)                                                                                         |
 | [DateTime](/ja/reference/data-types/datetime) (32 ビット、秒)           | `TIMESTAMP` (64 ビット、ミリ秒)                                                                                |
 | [Int128/UInt128/Int256/UInt256](/ja/reference/data-types/int-uint) | `FIXED_LEN_BYTE_ARRAY` (16/32 バイト、リトルエンディアン)                                                            |
+| [Int512/UInt512](/ja/reference/data-types/int-uint)                | `FIXED_LEN_BYTE_ARRAY` (64 バイト、リトルエンディアン)                                                               |
 | [Point](/ja/reference/data-types/geo#point)                        | `BYTE_ARRAY` (WKB) + GeoParquet メタデータ、または `output_format_parquet_geometry_logical_type` 使用時は `GEOMETRY` |
 | [MultiPoint](/ja/reference/data-types/geo#multipoint)              | `BYTE_ARRAY` (WKB) + GeoParquet メタデータ、または `output_format_parquet_geometry_logical_type` 使用時は `GEOMETRY` |
 | [LineString](/ja/reference/data-types/geo#linestring)              | `BYTE_ARRAY` (WKB) + GeoParquet メタデータ、または `output_format_parquet_geometry_logical_type` 使用時は `GEOMETRY` |
@@ -86,20 +87,22 @@ Array はネストでき、引数として `Nullable` 型の値を取ること�
 
 標準の Parquet `DECIMAL` 表現を使用するには、代わりに `output_format_parquet_wide_integer_as_decimal = 1` を設定します。
 
-| ClickHouse 型 | Parquet 論理型      | 物理型                        | 値のエンコード                                     |
+| ClickHouse の型 | Parquet 論理型      | 物理型                        | 値のエンコーディング                                     |
 | ------------ | ---------------- | -------------------------- | ------------------------------------------- |
 | `UInt128`    | `DECIMAL(39, 0)` | `FIXED_LEN_BYTE_ARRAY(17)` | ゼロの符号バイトに続く、ビッグエンディアン順の 16 バイトの符号なし値        |
 | `UInt256`    | `DECIMAL(78, 0)` | `FIXED_LEN_BYTE_ARRAY(33)` | ゼロの符号バイトに続く、ビッグエンディアン順の 32 バイトの符号なし値        |
 | `Int128`     | `DECIMAL(39, 0)` | `FIXED_LEN_BYTE_ARRAY(17)` | ビッグエンディアン順の 16 バイトの 2 の補数値を、17 バイトに符号拡張したもの |
 | `Int256`     | `DECIMAL(77, 0)` | `FIXED_LEN_BYTE_ARRAY(33)` | ビッグエンディアン順の 32 バイトの 2 の補数値を、33 バイトに符号拡張したもの |
 
-10 進数表現では、標準 Parquet のカラムチャンク統計とページインデックスで数値順序が提供されるため、ClickHouse は行グループおよびページの最小値/最大値による枝刈りを利用できます。ClickHouse は両方のエンコードを読み取ります。10 進精度 39 の場合、スキーマ推論は `Decimal256` を基盤とする `Decimal(39, 0)` を返します。ワイド整数型を復元するには、明示的な `Int128` または `UInt128` の構造を指定してください。10 進精度 77 または 78 は ClickHouse `Decimal256` の範囲を超えるため、これらのファイルを読み取るには、互換性のある `Int256` または `UInt256` の明示的な構造が必要です。明示的なワイド整数構造を指定すると、ClickHouse は任意の有効な幅の `BYTE_ARRAY` または `FIXED_LEN_BYTE_ARRAY` として保存された標準の 10 進値を受け入れ、符号拡張を削除した後にすべての値を範囲チェックします。
+10 進数表現では、標準 Parquet のカラムチャンク統計とページインデックスで数値順序が提供されるため、ClickHouse は行グループおよびページの最小値/最大値による枝刈りを利用できます。ClickHouse は両方のエンコーディングを読み取ります。10 進精度 39 の場合、スキーマ推論は `Decimal256` を基盤とする `Decimal(39, 0)` を返します。ワイド整数型を復元するには、明示的な `Int128` または `UInt128` の構造を指定してください。10 進精度 77 または 78 の場合、スキーマ推論は `Decimal512` を基盤とする `Decimal(77, 0)` または `Decimal(78, 0)` を返します。ワイド整数型を復元するには、明示的な `Int256` または `UInt256` の構造を指定してください。明示的なワイド整数構造を指定すると、ClickHouse は任意の有効な幅の `BYTE_ARRAY` または `FIXED_LEN_BYTE_ARRAY` として保存された標準の 10 進値を受け入れ、符号拡張を削除した後にすべての値を範囲チェックします。
+
+`Int512` と `UInt512` は、設定にかかわらず、常にリトルエンディアンの注釈なし `FIXED_LEN_BYTE_ARRAY(64)` 値として書き込まれます。これらの値には 154 桁または 155 桁の 10 進数が必要であり、ClickHouse の `Decimal` で保持できる桁数を超えるためです。これらを読み戻すには、明示的な `Int512` または `UInt512` の構造が必要です。
 
 一部の Parquet クライアントは 10 進精度を 38 までしかサポートしておらず、Arrow の高水準 10 進型は精度を 76 までしかサポートしていません。このようなクライアントは、スキーマと 33 バイトの物理幅が Parquet に準拠していても、精度 77/78 の表現を拒否することがあります。ファイルを古い ClickHouse バージョンまたはより小さい 10 進数制限を持つクライアントで読み取る必要がある場合は、この設定を無効のままにしてください。
 
 ClickHouse table のカラムのデータ型は、挿入される Parquet data の対応するフィールドと異なる場合があります。データを挿入する際、ClickHouse は上の表に従ってデータ型を解釈し、その後、データを ClickHouse table のカラムに設定されたデータ型に[キャスト](/ja/reference/functions/regular-functions/type-conversion-functions#CAST)します。たとえば、`UINT_32` の Parquet カラムは [IPv4](/ja/reference/data-types/ipv4) の ClickHouse カラムに読み込むことができます。
 
-一部の Parquet 型には、厳密に対応する ClickHouse 型がありません。これらは次のように読み取られます。
+一部の Parquet 型には、厳密に対応する ClickHouse の型がありません。これらは次のように読み取られます。
 
 * `isAdjustedToUTC=false` の `TIMESTAMP` はローカルの wall-clock time (どの time zone がローカルと見なされるかにかかわらず、ローカル timezone における年、月、日、時、分、秒、および秒未満の各フィールドを持つ時刻) で、SQL `TIMESTAMP WITHOUT TIME ZONE` と同じです。しかし ClickHouse は、これを UTC の timestamp であるかのように読み取ります。例: `2025-09-29 18:42:13.000` (ローカルの時計の表示を表す値) は `2025-09-29 18:42:13.000` (時点を表す `DateTime64(3, 'UTC')`) になります。String に変換すると、年、月、日、時、分、秒、および秒未満の値は正しく表示されるため、それを UTC ではなく何らかのローカル timezone の値として解釈できます。直感に反しますが、型を `DateTime64(3, 'UTC')` から `DateTime64(3)` に変更しても改善しません。どちらの型も時計の表示ではなく時点を表すためです。ただし、`DateTime64(3)` はローカル timezone を使って誤ってフォーマットされます。
 * `INTERVAL` は現在、Parquet ファイルでエンコードされた時間間隔の生のバイナリ表現を持つ `FixedString(12)` として読み取られます。

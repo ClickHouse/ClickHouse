@@ -342,6 +342,11 @@ SELECT accurateCast('123.45', 'Float64')
 デフォルト値を第2引数として指定する場合、その値は変換先の型でなければなりません。
 デフォルト値が指定されていない場合は、変換先の型のデフォルト値が使用されます。
 
+`Nullable(Tuple(Array(UInt8)))` を変換先とする場合など、`Array` や `Map` 内部の値は [`accurateCast`](#accurateCast) と同様に変換されます。
+そのような値を変換できない場合は、デフォルト値を返すのではなく例外がスローされます。
+`Nullable(UInt8)`、`LowCardinality(Nullable(FixedString(2)))`、`Variant(UInt8)` のように要素型が `NULL` を含み得る場合、値は代わりに `accurateCastOrNull(value, element_type)` と同様に変換されます。
+タイムゾーンが指定されていない `DateTime` または `DateTime64` の要素は、トップレベルの変換先の場合とは異なり、変換元の値のタイムゾーンを引き継ぎません。
+
 **構文**
 
 ```sql
@@ -352,7 +357,7 @@ accurateCastOrDefault(x, T[, default_value])
 
 * `x` — 変換する値。[`Any`](/ja/reference/data-types/index)
 * `T` — 変換先の型名。[`const String`](/ja/reference/data-types/string)
-* `default_value` — 省略可。変換に失敗した場合に返されるデフォルト値。[`Any`](/ja/reference/data-types/index)
+* `default_value` — 任意。変換に失敗した場合に返されるデフォルト値。[`Any`](/ja/reference/data-types/index)
 
 **戻り値**
 
@@ -404,6 +409,11 @@ SELECT accurateCastOrDefault('abc', 'UInt32')
 [`accurateCast`](#accurateCast) と同様ですが、正確に変換できない場合は、例外をスローする代わりに `NULL` を返します。
 
 この関数は、[`accurateCast`](#accurateCast) の安全性と、適切なエラーハンドリングを兼ね備えています。
+
+`Nullable(Tuple(Array(UInt8)))` のような変換先において、`Array` や `Map` の内部にある値は、[`accurateCast`](#accurateCast) と同様に変換されます。
+そのような値を変換できない場合は、例外がスローされます。
+要素型が `Nullable(UInt8)`、`LowCardinality(Nullable(FixedString(2)))`、`Variant(UInt8)` のように `NULL` を格納できる場合は、代わりに `accurateCastOrNull(value, element_type)` と同様に値が変換されます。
+タイムゾーンを持たない `DateTime` または `DateTime64` の要素は、トップレベルの変換先とは異なり、変換元の値のタイムゾーンを引き継ぎません。
 
 Trino、Spark、Snowflake、SQL Server の SQL方言で使われる構文 `TRY_CAST(x AS T)` は、`accurateCastOrNull(x, 'T')` と同等です。
 
@@ -2335,6 +2345,45 @@ SELECT
 └─────┴───────────────┴─────┴─────────────────┘
 ```
 
+## reinterpretAsInt512 {#reinterpretAsInt512}
+
+導入バージョン: v26.12.0
+
+入力値を Int512 型の値として再解釈します。
+[`CAST`](#CAST) とは異なり、この関数は元の値を保持しようとしません。変換先の型で入力型を表現できない場合、出力は未定義です。
+
+**構文**
+
+```sql
+reinterpretAsInt512(x)
+```
+
+**引数**
+
+* `x` — Int512 として再解釈する値。[`(U)Int*`](/ja/reference/data-types/int-uint) または [`Float*`](/ja/reference/data-types/float) または [`Date`](/ja/reference/data-types/date) または [`DateTime`](/ja/reference/data-types/datetime) または [`UUID`](/ja/reference/data-types/uuid) または [`String`](/ja/reference/data-types/string) または [`FixedString`](/ja/reference/data-types/fixedstring)
+
+**戻り値**
+
+再解釈された値 `x` を返します。[`Int512`](/ja/reference/data-types/int-uint)
+
+**例**
+
+**使用例**
+
+```sql title=Query
+SELECT
+    toInt128(257) AS x,
+    toTypeName(x),
+    reinterpretAsInt512(x) AS res,
+    toTypeName(res)
+```
+
+```response title=Response
+┌───x─┬─toTypeName(x)─┬─res─┬─toTypeName(res)─┐
+│ 257 │ Int128        │ 257 │ Int512          │
+└─────┴───────────────┴─────┴─────────────────┘
+```
+
 ## reinterpretAsInt64 {#reinterpretAsInt64}
 
 導入バージョン: v1.1.0
@@ -2617,6 +2666,45 @@ SELECT
 ```response title=Response
 ┌───x─┬─toTypeName(x)─┬─res─┬─toTypeName(res)─┐
 │ 257 │ UInt16        │ 257 │ UInt32          │
+└─────┴───────────────┴─────┴─────────────────┘
+```
+
+## reinterpretAsUInt512 {#reinterpretAsUInt512}
+
+導入バージョン: v26.12.0
+
+入力値を UInt512 型の値として再解釈します。
+[`CAST`](#CAST) とは異なり、この関数は元の値を保持しようとしません。変換先の型で入力型を表現できない場合、出力は未定義です。
+
+**構文**
+
+```sql
+reinterpretAsUInt512(x)
+```
+
+**引数**
+
+* `x` — UInt512 として再解釈する値。[`(U)Int*`](/ja/reference/data-types/int-uint) または [`Float*`](/ja/reference/data-types/float) または [`Date`](/ja/reference/data-types/date) または [`DateTime`](/ja/reference/data-types/datetime) または [`UUID`](/ja/reference/data-types/uuid) または [`String`](/ja/reference/data-types/string) または [`FixedString`](/ja/reference/data-types/fixedstring)
+
+**戻り値**
+
+再解釈された値 `x` を返します。[`UInt512`](/ja/reference/data-types/int-uint)
+
+**例**
+
+**使用例**
+
+```sql title=Query
+SELECT
+    toUInt128(257) AS x,
+    toTypeName(x),
+    reinterpretAsUInt512(x) AS res,
+    toTypeName(res)
+```
+
+```response title=Response
+┌───x─┬─toTypeName(x)─┬─res─┬─toTypeName(res)─┐
+│ 257 │ UInt128       │ 257 │ UInt512         │
 └─────┴───────────────┴─────┴─────────────────┘
 ```
 
@@ -4367,6 +4455,226 @@ SELECT toDecimal32OrZero('42.7', 2), toDecimal32OrZero('invalid', 2)
 └──────────────────────────────┴─────────────────────────────────┘
 ```
 
+## toDecimal512 {#toDecimal512}
+
+導入バージョン: v26.12.0
+
+入力値を、小数点以下の桁数が `S` である [`Decimal(153, S)`](/ja/reference/data-types/decimal) 型の値に変換します。エラーが発生した場合は例外をスローします。
+
+サポートされる引数:
+
+* (U)Int* 型の値またはその文字列表現。
+* Float* 型の値またはその文字列表現。
+
+サポートされない引数:
+
+* Float* 値 `NaN` および `Inf` の値またはその文字列表現 (大文字と小文字を区別しない) 。
+* 2進数値および16進数値の文字列表現。例: `SELECT toDecimal512('0xc0fe', 1);`。
+
+<Note>
+  `expr` の値が `Decimal512` の上限と下限 `(-1*10^(153 - S), 1*10^(153 - S))` を超えると、オーバーフローが発生する可能性があります。
+  小数部の超過桁は切り捨てられます (丸められません) 。
+  整数部に超過桁がある場合は例外がスローされます。
+</Note>
+
+<Warning>
+  Float32/Float64 型の入力を扱う場合、演算は浮動小数点命令で実行されるため、変換時に余分な桁が切り捨てられ、予期しない結果になることがあります。
+  例: `toDecimal512(1.15, 2)` は `1.14` になります。これは、浮動小数点では 1.15 * 100 が 114.99 となるためです。
+  String型の入力を使用すると、演算は内部で使用される整数型で行われます: `toDecimal512('1.15', 2) = 1.15`
+</Warning>
+
+**構文**
+
+```sql
+toDecimal512(expr, S)
+```
+
+**引数**
+
+* `expr` — 数値または数値の文字列表現を返す式。[`Expression`](/ja/reference/data-types/special-data-types/expression)
+* `S` — 0 から 153 までの範囲のスケールパラメータで、数値の小数部の桁数を指定します。[`UInt8`](/ja/reference/data-types/int-uint)
+
+**戻り値**
+
+`Decimal(153, S)` 型の値を返します。[`Decimal512(S)`](/ja/reference/data-types/decimal)
+
+**例**
+
+**使用例**
+
+```sql title=Query
+SELECT
+    toDecimal512(99, 1) AS a, toTypeName(a) AS type_a,
+    toDecimal512(99.67, 2) AS b, toTypeName(b) AS type_b,
+    toDecimal512('99.67', 3) AS c, toTypeName(c) AS type_c
+FORMAT Vertical
+```
+
+```response title=Response
+Row 1:
+──────
+a:      99
+type_a: Decimal(153, 1)
+b:      99.67
+type_b: Decimal(153, 2)
+c:      99.67
+type_c: Decimal(153, 3)
+```
+
+## toDecimal512OrDefault {#toDecimal512OrDefault}
+
+導入バージョン: v26.12.0
+
+[`toDecimal512`](#toDecimal512) と同様に、この関数は入力値を [Decimal(153, S)](/ja/reference/data-types/decimal) 型の値に変換しますが、エラーが発生した場合にはデフォルト値を返します。
+`default` 値が指定されていない場合、エラー時には `0` を返します。
+
+**構文**
+
+```sql
+toDecimal512OrDefault(expr, S[, default])
+```
+
+**引数**
+
+* `expr` — 数値の文字列表現。[`String`](/ja/reference/data-types/string)
+* `S` — 0 から 153 までのスケールパラメータで、数値の小数部の桁数を指定します。[`UInt8`](/ja/reference/data-types/int-uint)
+* `default` — 任意。Decimal512(S) 型へのパースに失敗した場合に返すデフォルト値。[`Decimal512(S)`](/ja/reference/data-types/decimal)
+
+**戻り値**
+
+成功した場合は Decimal(153, S) 型の値を返します。失敗した場合は、デフォルト値が指定されていればその値を、指定されていなければ 0 を返します。[`Decimal512(S)`](/ja/reference/data-types/decimal)
+
+**例**
+
+**変換に成功した場合**
+
+```sql title=Query
+SELECT toDecimal512OrDefault(toString(1/42), 153)
+```
+
+```response title=Response
+0.023809523809523808
+```
+
+**変換失敗**
+
+```sql title=Query
+SELECT toDecimal512OrDefault('Inf', 0, CAST('-1', 'Decimal512(0)'))
+```
+
+```response title=Response
+-1
+```
+
+## toDecimal512OrNull {#toDecimal512OrNull}
+
+導入バージョン: v26.12.0
+
+入力値を [`Decimal(153, S)`](/ja/reference/data-types/decimal) 型の値に変換しますが、エラーが発生した場合は `NULL` を返します。
+[`toDecimal512`](#toDecimal512) と同様ですが、変換エラー時に例外をスローせず、代わりに `NULL` を返します。
+
+サポートされる引数:
+
+* (U)Int* 型の文字列表現。
+* Float* 型の文字列表現。
+
+サポートされない引数 (`NULL` を返す) :
+
+* Float* 値 `NaN` および `Inf` の文字列表現 (大文字と小文字を区別しない) 。
+* 2進数値および16進数値の文字列表現。
+* `Decimal512` の上限と下限を超える値: `(-1 * 10^(153 - S), 1 * 10^(153 - S))`。
+
+関連項目:
+
+* [`toDecimal512`](#toDecimal512)。
+* [`toDecimal512OrZero`](#toDecimal512OrZero)。
+* [`toDecimal512OrDefault`](#toDecimal512OrDefault)。
+
+**構文**
+
+```sql
+toDecimal512OrNull(expr, S)
+```
+
+**引数**
+
+* `expr` — 数値の文字列表現。[`String`](/ja/reference/data-types/string)
+* `S` — 0 から 153 までのスケールパラメータ。数値の小数部の桁数を指定します。[`UInt8`](/ja/reference/data-types/int-uint)
+
+**戻り値**
+
+成功した場合は Decimal(153, S) 型の値を、それ以外の場合は `NULL` を返します。[`Decimal512(S)`](/ja/reference/data-types/decimal) または [`NULL`](/ja/reference/syntax#null)
+
+**例**
+
+**使用例**
+
+```sql title=Query
+SELECT toDecimal512OrNull('42.7', 2), toDecimal512OrNull('invalid', 2)
+```
+
+```response title=Response
+┌─toDecimal512OrNull('42.7', 2)─┬─toDecimal512OrNull('invalid', 2)─┐
+│                          42.7 │                             ᴺᵁᴸᴸ │
+└───────────────────────────────┴──────────────────────────────────┘
+```
+
+## toDecimal512OrZero {#toDecimal512OrZero}
+
+導入バージョン: v26.12.0
+
+入力値を [Decimal(153, S)](/ja/reference/data-types/decimal) 型の値に変換します。エラーが発生した場合は `0` を返します。
+[`toDecimal512`](#toDecimal512) と同様ですが、変換エラー時に例外をスローせず、`0` を返します。
+
+サポートされる引数:
+
+* (U)Int* 型の文字列表現。
+* Float* 型の文字列表現。
+
+サポートされない引数 (`0` を返します) :
+
+* Float* 値 `NaN` および `Inf` の文字列表現 (大文字と小文字を区別しない) 。
+* 2進数値および16進数値の文字列表現。
+
+<Note>
+  入力値が `Decimal512` の上限と下限 `(-1*10^(153 - S), 1*10^(153 - S))` を超える場合、関数は `0` を返します。
+</Note>
+
+関連項目:
+
+* [`toDecimal512`](#toDecimal512)。
+* [`toDecimal512OrNull`](#toDecimal512OrNull)。
+* [`toDecimal512OrDefault`](#toDecimal512OrDefault)。
+
+**構文**
+
+```sql
+toDecimal512OrZero(expr, S)
+```
+
+**引数**
+
+* `expr` — 数値の文字列表現。[`String`](/ja/reference/data-types/string)
+* `S` — 0 から 153 までの値を取るスケールパラメータで、数値の小数部の桁数を指定します。[`UInt8`](/ja/reference/data-types/int-uint)
+
+**戻り値**
+
+成功した場合は Decimal(153, S) 型の値を返し、失敗した場合は `0` を返します。[`Decimal512(S)`](/ja/reference/data-types/decimal)
+
+**例**
+
+**使用例**
+
+```sql title=Query
+SELECT toDecimal512OrZero('42.7', 2), toDecimal512OrZero('invalid', 2)
+```
+
+```response title=Response
+┌─toDecimal512OrZero('42.7', 2)─┬─toDecimal512OrZero('invalid', 2)─┐
+│                          42.7 │                                0 │
+└───────────────────────────────┴──────────────────────────────────┘
+```
+
 ## toDecimal64 {#toDecimal64}
 
 導入バージョン: v18.12.0
@@ -5981,6 +6289,220 @@ Row 1:
 ──────
 toInt32OrZero('32'):  32
 toInt32OrZero('abc'): 0
+```
+
+## toInt512 {#toInt512}
+
+導入バージョン: v26.12.0
+
+入力値を [Int512](/ja/reference/data-types/int-uint) 型の値に変換します。
+エラーが発生した場合は例外をスローします。
+この関数はゼロ方向への丸めを行います。つまり、数値の小数部の桁を切り捨てます。
+
+サポートされる引数:
+
+* (U)Int* 型の値またはその文字列表現。
+* Float* 型の値。
+
+サポートされない引数:
+
+* `NaN` や `Inf` を含む、Float* 値の文字列表現。
+* 2進数値および16進数値の文字列表現 (例: `SELECT toInt512('0xc0fe');`) 。
+
+<Note>
+  入力値が Int512 の上限と下限の範囲内で表現できない場合、結果はオーバーフローまたはアンダーフローします。
+  これはエラーとは見なされません。
+</Note>
+
+関連項目:
+
+* [`toInt512OrZero`](#toInt512OrZero)。
+* [`toInt512OrNull`](#toInt512OrNull)。
+* [`toInt512OrDefault`](#toInt512OrDefault)。
+
+**構文**
+
+```sql
+toInt512(expr)
+```
+
+**引数**
+
+* `expr` — 数値または数値の文字列表現を返す式。[`Expression`](/ja/reference/data-types/special-data-types/expression)
+
+**戻り値**
+
+512ビットの整数値を返します。[`Int512`](/ja/reference/data-types/int-uint)
+
+**例**
+
+**使用例**
+
+```sql title=Query
+SELECT
+    toInt512(-512),
+    toInt512(-512.512),
+    toInt512('-512')
+FORMAT Vertical
+```
+
+```response title=Response
+Row 1:
+──────
+toInt512(-512):     -512
+toInt512(-512.512): -512
+toInt512('-512'):   -512
+```
+
+## toInt512OrDefault {#toInt512OrDefault}
+
+導入バージョン: v26.12.0
+
+[`toInt512`](#toInt512) と同様に、この関数は入力値を [Int512](/ja/reference/data-types/int-uint) 型の値に変換しますが、エラーが発生した場合はデフォルト値を返します。
+`default` 値が指定されていない場合、エラー時には `0` を返します。
+
+**構文**
+
+```sql
+toInt512OrDefault(expr[, default])
+```
+
+**引数**
+
+* `expr` — 数値または数値の文字列表現を返す式。[`String`](/ja/reference/data-types/string) または [`(U)Int*`](/ja/reference/data-types/int-uint) または [`Float*`](/ja/reference/data-types/float)
+* `default` — 任意。解析に失敗した場合に返すデフォルト値。[`Int512`](/ja/reference/data-types/int-uint)
+
+**戻り値**
+
+成功した場合は Int512 型の値を返します。失敗した場合は、デフォルト値が指定されていればその値を、指定されていなければ 0 を返します。[`Int512`](/ja/reference/data-types/int-uint)
+
+**例**
+
+**変換に成功した場合**
+
+```sql title=Query
+SELECT toInt512OrDefault('-512', CAST('-1', 'Int512'))
+```
+
+```response title=Response
+-512
+```
+
+**変換失敗**
+
+```sql title=Query
+SELECT toInt512OrDefault('abc', CAST('-1', 'Int512'))
+```
+
+```response title=Response
+-1
+```
+
+## toInt512OrNull {#toInt512OrNull}
+
+導入バージョン: v26.12.0
+
+[`toInt512`](#toInt512) と同様に、この関数は入力値を [Int512](/ja/reference/data-types/int-uint) 型の値に変換しますが、エラーが発生した場合は `NULL` を返します。
+
+サポートされる引数:
+
+* (U)Int* の文字列表現。
+
+サポートされない引数 (`NULL` を返す) :
+
+* `NaN` や `Inf` を含む Float* 値の文字列表現。
+* 2進数値および16進数値の文字列表現 (例: `SELECT toInt512OrNull('0xc0fe');`) 。
+
+<Note>
+  入力値が [Int512](/ja/reference/data-types/int-uint) の上限と下限の範囲内で表現できない場合、結果がオーバーフローまたはアンダーフローします。
+  これはエラーとは見なされません。
+</Note>
+
+関連項目:
+
+* [`toInt512`](#toInt512)。
+* [`toInt512OrZero`](#toInt512OrZero)。
+* [`toInt512OrDefault`](#toInt512OrDefault)。
+
+**構文**
+
+```sql
+toInt512OrNull(x)
+```
+
+**引数**
+
+* `x` — 数値の文字列表現。[`String`](/ja/reference/data-types/string)
+
+**戻り値**
+
+Int512 型の値を返します。変換に失敗した場合は `NULL` を返します。[`Int512`](/ja/reference/data-types/int-uint) または [`NULL`](/ja/reference/syntax#null)
+
+**例**
+
+**使用例**
+
+```sql title=Query
+SELECT
+    toInt512OrNull('-512'),
+    toInt512OrNull('abc')
+FORMAT Vertical
+```
+
+```response title=Response
+Row 1:
+──────
+toInt512OrNull('-512'): -512
+toInt512OrNull('abc'):  ᴺᵁᴸᴸ
+```
+
+## toInt512OrZero {#toInt512OrZero}
+
+導入バージョン: v26.12.0
+
+入力値を [Int512](/ja/reference/data-types/int-uint) 型に変換します。エラーが発生した場合は `0` を返します。
+[`toInt512`](#toInt512) と同様ですが、例外をスローする代わりに `0` を返します。
+
+関連項目:
+
+* [`toInt512`](#toInt512)。
+* [`toInt512OrNull`](#toInt512OrNull)。
+* [`toInt512OrDefault`](#toInt512OrDefault)。
+
+**構文**
+
+```sql
+toInt512OrZero(x)
+```
+
+**引数**
+
+* `x` — 数値の文字列表現。[`String`](/ja/reference/data-types/string)
+
+**戻り値**
+
+変換された入力値を返します。変換に失敗した場合は `0` を返します。[`Int512`](/ja/reference/data-types/int-uint)
+
+**例**
+
+**使用例**
+
+```sql title=Query
+SELECT toInt512OrZero('123')
+```
+
+```response title=Response
+123
+```
+
+**変換失敗時はゼロを返す**
+
+```sql title=Query
+SELECT toInt512OrZero('abc')
+```
+
+```response title=Response
+0
 ```
 
 ## toInt64 {#toInt64}
@@ -8219,6 +8741,229 @@ Row 1:
 ──────
 toUInt32OrZero('32'):  32
 toUInt32OrZero('abc'): 0
+```
+
+## toUInt512 {#toUInt512}
+
+導入バージョン: v26.12.0
+
+入力値を UInt512 型の値に変換します。
+エラーが発生した場合は例外をスローします。
+この関数はゼロ方向への丸めを行います。つまり、数値の小数部の桁を切り捨てます。
+
+サポートされる引数:
+
+* (U)Int* 型の値またはその文字列表現。
+* Float* 型の値。
+
+サポートされない引数:
+
+* `NaN` や `Inf` を含む、Float* 値の文字列表現。
+* 2進数値および16進数値の文字列表現 (例: `SELECT toUInt512('0xc0fe');`) 。
+
+<Note>
+  入力値が UInt512 の上限と下限の範囲内で表現できない場合、結果はオーバーフローまたはアンダーフローします。
+  これはエラーとはみなされません。
+</Note>
+
+関連項目:
+
+* [`toUInt512OrZero`](#toUInt512OrZero)。
+* [`toUInt512OrNull`](#toUInt512OrNull)。
+* [`toUInt512OrDefault`](#toUInt512OrDefault)。
+
+**構文**
+
+```sql
+toUInt512(expr)
+```
+
+**引数**
+
+* `expr` — 数値または数値の文字列表現を返す式。[`Expression`](/ja/reference/data-types/special-data-types/expression)
+
+**戻り値**
+
+512ビットの符号なし整数値を返します。[`UInt512`](/ja/reference/data-types/int-uint)
+
+**例**
+
+**使用例**
+
+```sql title=Query
+SELECT
+    toUInt512(512),
+    toUInt512(512.512),
+    toUInt512('512')
+FORMAT Vertical
+```
+
+```response title=Response
+Row 1:
+──────
+toUInt512(512):     512
+toUInt512(512.512): 512
+toUInt512('512'):   512
+```
+
+## toUInt512OrDefault {#toUInt512OrDefault}
+
+導入バージョン: v26.12.0
+
+[`toUInt512`](#toUInt512) と同様に、この関数は入力値を [UInt512](/ja/reference/data-types/int-uint) 型の値に変換しますが、エラーが発生した場合はデフォルト値を返します。
+`default` 値が指定されていない場合、エラー時には `0` を返します。
+
+**構文**
+
+```sql
+toUInt512OrDefault(expr[, default])
+```
+
+**引数**
+
+* `expr` — 数値または数値の文字列表現を返す式。[`String`](/ja/reference/data-types/string) または [`(U)Int*`](/ja/reference/data-types/int-uint) または [`Float*`](/ja/reference/data-types/float)
+* `default` — 任意。解析に失敗した場合に返すデフォルト値。[`UInt512`](/ja/reference/data-types/int-uint)
+
+**戻り値**
+
+成功した場合は UInt512 型の値を返します。失敗した場合は、デフォルト値が指定されていればその値を、指定されていなければ 0 を返します。[`UInt512`](/ja/reference/data-types/int-uint)
+
+**例**
+
+**変換に成功した場合**
+
+```sql title=Query
+SELECT toUInt512OrDefault('512', CAST('0', 'UInt512'))
+```
+
+```response title=Response
+512
+```
+
+**変換失敗**
+
+```sql title=Query
+SELECT toUInt512OrDefault('abc', CAST('0', 'UInt512'))
+```
+
+```response title=Response
+0
+```
+
+## toUInt512OrNull {#toUInt512OrNull}
+
+導入バージョン: v26.12.0
+
+[`toUInt512`](#toUInt512) と同様に、この関数は入力値を [`UInt512`](/ja/reference/data-types/int-uint) 型の値に変換しますが、エラーが発生した場合は `NULL` を返します。
+
+サポートされる引数:
+
+* (U)Int* の文字列表現。
+
+サポートされない引数 (`NULL` を返します) :
+
+* `NaN` および `Inf` を含む Float* 値の文字列表現。
+* 2進数値および16進数値の文字列表現 (例: `SELECT toUInt512OrNull('0xc0fe');`) 。
+
+<Note>
+  入力値が [`UInt512`](/ja/reference/data-types/int-uint) の上限と下限の範囲内で表現できない場合、結果にオーバーフローまたはアンダーフローが発生します。
+  これはエラーとは見なされません。
+</Note>
+
+関連項目:
+
+* [`toUInt512`](#toUInt512)。
+* [`toUInt512OrZero`](#toUInt512OrZero)。
+* [`toUInt512OrDefault`](#toUInt512OrDefault)。
+
+**構文**
+
+```sql
+toUInt512OrNull(x)
+```
+
+**引数**
+
+* `x` — 数値の文字列表現。[`String`](/ja/reference/data-types/string)
+
+**戻り値**
+
+UInt512 型の値を返します。変換に失敗した場合は `NULL` を返します。[`UInt512`](/ja/reference/data-types/int-uint) または [`NULL`](/ja/reference/syntax#null)
+
+**例**
+
+**使用例**
+
+```sql title=Query
+SELECT
+    toUInt512OrNull('512'),
+    toUInt512OrNull('abc')
+FORMAT Vertical
+```
+
+```response title=Response
+Row 1:
+──────
+toUInt512OrNull('512'): 512
+toUInt512OrNull('abc'): ᴺᵁᴸᴸ
+```
+
+## toUInt512OrZero {#toUInt512OrZero}
+
+導入バージョン: v26.12.0
+
+[`toUInt512`](#toUInt512) と同様に、この関数は入力値を [`UInt512`](/ja/reference/data-types/int-uint) 型の値に変換しますが、エラーが発生した場合は `0` を返します。
+
+サポートされる引数:
+
+* (U)Int* の文字列表現。
+
+サポートされない引数 (`0` を返します) :
+
+* `NaN` や `Inf` を含む Float* 値の文字列表現。
+* 2進数値および16進数値の文字列表現 (例: `SELECT toUInt512OrZero('0xc0fe');`) 。
+
+<Note>
+  入力値が [`UInt512`](/ja/reference/data-types/int-uint) の上限と下限の範囲内で表現できない場合、結果にオーバーフローまたはアンダーフローが発生します。
+  これはエラーとはみなされません。
+</Note>
+
+関連項目:
+
+* [`toUInt512`](#toUInt512)。
+* [`toUInt512OrNull`](#toUInt512OrNull)。
+* [`toUInt512OrDefault`](#toUInt512OrDefault)。
+
+**構文**
+
+```sql
+toUInt512OrZero(x)
+```
+
+**引数**
+
+* `x` — 数値の文字列表現。[`String`](/ja/reference/data-types/string)
+
+**戻り値**
+
+UInt512 型の値を返します。変換に失敗した場合は `0` を返します。[`UInt512`](/ja/reference/data-types/int-uint)
+
+**例**
+
+**使用例**
+
+```sql title=Query
+SELECT
+    toUInt512OrZero('512'),
+    toUInt512OrZero('abc')
+FORMAT Vertical
+```
+
+```response title=Response
+Row 1:
+──────
+toUInt512OrZero('512'): 512
+toUInt512OrZero('abc'): 0
 ```
 
 ## toUInt64 {#toUInt64}

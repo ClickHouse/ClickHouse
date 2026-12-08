@@ -69,6 +69,7 @@ ClickHouse не удаляет данные из таблицы автомати
 * `authenticated_user` ([LowCardinality(String)](/ru/reference/data-types/lowcardinality)) — Имя пользователя, прошедшего аутентификацию в этом сеансе.
 * `interface` ([Enum8(&#39;Unknown&#39; = 0, &#39;TCP&#39; = 1, &#39;HTTP&#39; = 2, &#39;gRPC&#39; = 3, &#39;MySQL&#39; = 4, &#39;PostgreSQL&#39; = 5, &#39;Local&#39; = 6, &#39;TCP&#95;Interserver&#39; = 7, &#39;Prometheus&#39; = 8, &#39;Background&#39; = 9, &#39;ArrowFlight&#39; = 10, &#39;IcebergRESTCatalog&#39; = 11)](/ru/reference/data-types/enum)) — Интерфейс, через который был инициирован запрос, согласно данным клиента. `Unknown`, если указанный интерфейс не распознаётся этим сервером.
 * `is_secure` ([UInt8](/ru/reference/data-types/int-uint)) — Флаг, указывающий, было ли соединение защищённым.
+* `tls_sni` ([LowCardinality(String)](/ru/reference/data-types/lowcardinality)) — Имя сервера, запрошенное клиентом в расширении Server Name Indication (SNI) при рукопожатии TLS. Показывает, какое имя хоста клиент использовал для обращения к серверу. Для распределённого запроса содержит значение из исходного запроса. Пусто, если соединение не было защищённым или клиент не передал SNI.
 * `os_user` ([LowCardinality(String)](/ru/reference/data-types/lowcardinality)) — имя пользователя ОС, от имени которого запущен clickhouse-client.
 * `client_hostname` ([LowCardinality(String)](/ru/reference/data-types/lowcardinality)) — имя хоста клиентской машины, на которой запущен clickhouse-client или другой клиент TCP.
 * `client_name` ([LowCardinality(String)](/ru/reference/data-types/lowcardinality)) — имя clickhouse-client или другого TCP-клиента.
@@ -80,13 +81,14 @@ ClickHouse не удаляет данные из таблицы автомати
 * `script_query_number` ([UInt32](/ru/reference/data-types/int-uint)) — Последовательный номер запроса в скрипте с несколькими запросами.
 * `script_line_number` ([UInt32](/ru/reference/data-types/int-uint)) — Номер строки в скрипте из нескольких запросов, с которой начинается текущий запрос.
 * `http_method` ([Enum8(&#39;UNKNOWN&#39; = 0, &#39;GET&#39; = 1, &#39;POST&#39; = 2, &#39;OPTIONS&#39; = 3, &#39;PUT&#39; = 4, &#39;DELETE&#39; = 5, &#39;HEAD&#39; = 6)](/ru/reference/data-types/enum)) — HTTP-метод, которым был инициирован запрос. `UNKNOWN`, если запрос поступил не по HTTP или если указанный метод не распознаётся этим сервером.
-* `http_user_agent` ([LowCardinality(String)](/ru/reference/data-types/lowcardinality)) — заголовок User-Agent, переданный в HTTP-запросе.
-* `http_referer` ([String](/ru/reference/data-types/string)) — HTTP-заголовок `Referer`, передаваемый в HTTP-запросе (содержит абсолютный или частичный адрес страницы, с которой выполняется запрос).
-* `forwarded_for` ([String](/ru/reference/data-types/string)) — HTTP-заголовок `X-Forwarded-For`, передаваемый в HTTP-запросе.
-* `quota_key` ([String](/ru/reference/data-types/string)) — &#39;ключ квоты&#39;, указанный в настройке quotas.
-* `distributed_depth` ([UInt64](/ru/reference/data-types/int-uint)) — Сколько раз запрос перенаправлялся между серверами.
-* `revision` ([UInt32](/ru/reference/data-types/int-uint)) — версия ревизии ClickHouse.
-* `ProfileEvents` ([Map(LowCardinality(String), UInt64)](/ru/reference/data-types/map)) — `ProfileEvents`, содержащие различные метрики для этого потока. Их описание можно найти в таблице system.events.
+* `http_host` ([LowCardinality(String)](/ru/reference/data-types/lowcardinality)) — HTTP-заголовок `Host`, переданный в HTTP-запросе. Показывает, какое имя хоста (и, возможно, порт) клиент использовал для обращения к серверу. Пустое значение, если запрос поступил не по HTTP.
+* `http_user_agent` ([LowCardinality(String)](/ru/reference/data-types/lowcardinality)) — заголовок UserAgent, переданный в HTTP-запросе.
+* `http_referer` ([String](/ru/reference/data-types/string)) — HTTP-заголовок `Referer`, переданный в HTTP-запросе (содержит абсолютный или частичный адрес страницы, с которой выполняется запрос).
+* `forwarded_for` ([String](/ru/reference/data-types/string)) — HTTP-заголовок `X-Forwarded-For`, переданный в HTTP-запросе.
+* `quota_key` ([String](/ru/reference/data-types/string)) — «ключ квоты», указанный в настройке квот.
+* `distributed_depth` ([UInt64](/ru/reference/data-types/int-uint)) — сколько раз запрос был перенаправлен между серверами.
+* `revision` ([UInt32](/ru/reference/data-types/int-uint)) — ревизия ClickHouse.
+* `ProfileEvents` ([Map(LowCardinality(String), UInt64)](/ru/reference/data-types/map)) — ProfileEvents, измеряющие различные метрики для этого потока. Их описание приведено в таблице system.events.
 
 **Псевдонимы:**
 

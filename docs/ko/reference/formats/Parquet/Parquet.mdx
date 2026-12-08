@@ -70,6 +70,7 @@ Parquet 파일을 쓸 때 대응되는 Parquet 타입이 없는 데이터 타입
 | [Date](/ko/reference/data-types/date) (16비트)                       | `DATE` (32비트)                                                                                           |
 | [DateTime](/ko/reference/data-types/datetime) (32비트, 초)            | `TIMESTAMP` (64비트, 밀리초)                                                                                 |
 | [Int128/UInt128/Int256/UInt256](/ko/reference/data-types/int-uint) | `FIXED_LEN_BYTE_ARRAY` (16/32바이트, 리틀 엔디언)                                                               |
+| [Int512/UInt512](/ko/reference/data-types/int-uint)                | `FIXED_LEN_BYTE_ARRAY` (64바이트, 리틀 엔디언)                                                                  |
 | [Point](/ko/reference/data-types/geo#point)                        | `BYTE_ARRAY` (WKB) + GeoParquet 메타데이터, 또는 `output_format_parquet_geometry_logical_type` 사용 시 `GEOMETRY` |
 | [MultiPoint](/ko/reference/data-types/geo#multipoint)              | `BYTE_ARRAY` (WKB) + GeoParquet 메타데이터, 또는 `output_format_parquet_geometry_logical_type` 사용 시 `GEOMETRY` |
 | [LineString](/ko/reference/data-types/geo#linestring)              | `BYTE_ARRAY` (WKB) + GeoParquet 메타데이터, 또는 `output_format_parquet_geometry_logical_type` 사용 시 `GEOMETRY` |
@@ -93,7 +94,9 @@ Parquet 파일을 쓸 때 대응되는 Parquet 타입이 없는 데이터 타입
 | `Int128`      | `DECIMAL(39, 0)` | `FIXED_LEN_BYTE_ARRAY(17)` | 빅 엔디언 순서의 16바이트 2의 보수 값이 17바이트로 부호 확장됨   |
 | `Int256`      | `DECIMAL(77, 0)` | `FIXED_LEN_BYTE_ARRAY(33)` | 빅 엔디언 순서의 32바이트 2의 보수 값이 33바이트로 부호 확장됨   |
 
-Decimal 표현은 표준 Parquet 컬럼 청크 통계와 페이지 인덱스에 숫자 정렬을 제공하므로, ClickHouse에서 행 그룹 및 페이지 최소/최대 가지치기를 사용할 수 있습니다. ClickHouse는 두 인코딩을 모두 읽습니다. Decimal 정밀도 39의 경우 스키마 추론은 `Decimal256`을 기반으로 하는 `Decimal(39, 0)`을 반환합니다. 와이드 정수 타입을 복원하려면 명시적인 `Int128` 또는 `UInt128` 구조를 지정하십시오. Decimal 정밀도 77 또는 78은 ClickHouse `Decimal256`의 범위를 초과하므로, 해당 파일을 읽으려면 명시적으로 호환되는 `Int256` 또는 `UInt256` 구조가 필요합니다. 명시적인 와이드 정수 구조를 사용하면 ClickHouse는 유효한 모든 너비의 `BYTE_ARRAY` 또는 `FIXED_LEN_BYTE_ARRAY`로 저장된 표준 Decimal 값을 허용하고, 부호 확장을 제거한 후 모든 값을 범위 검사합니다.
+Decimal 표현은 표준 Parquet 컬럼 청크 통계와 페이지 인덱스에 숫자 정렬을 제공하므로, ClickHouse에서 행 그룹 및 페이지 최소/최대 가지치기를 사용할 수 있습니다. ClickHouse는 두 인코딩을 모두 읽습니다. Decimal 정밀도 39의 경우 스키마 추론은 `Decimal256`을 기반으로 하는 `Decimal(39, 0)`을 반환합니다. 와이드 정수 타입을 복원하려면 명시적인 `Int128` 또는 `UInt128` 구조를 지정하십시오. Decimal 정밀도 77 또는 78의 경우 스키마 추론은 `Decimal512`를 기반으로 하는 `Decimal(77, 0)` 또는 `Decimal(78, 0)`을 반환합니다. 와이드 정수 타입을 복원하려면 명시적인 `Int256` 또는 `UInt256` 구조를 지정하십시오. 명시적인 와이드 정수 구조를 사용하면 ClickHouse는 유효한 모든 너비의 `BYTE_ARRAY` 또는 `FIXED_LEN_BYTE_ARRAY`로 저장된 표준 Decimal 값을 허용하고, 부호 확장을 제거한 후 모든 값을 범위 검사합니다.
+
+`Int512`와 `UInt512`는 설정과 관계없이 항상 리틀 엔디언 순서의 주석 없는 `FIXED_LEN_BYTE_ARRAY(64)` 값으로 기록됩니다. 이 값들은 십진수 154자리 또는 155자리가 필요하여 ClickHouse `Decimal`이 담을 수 있는 범위를 넘어서기 때문입니다. 이를 다시 읽으려면 명시적인 `Int512` 또는 `UInt512` 구조가 필요합니다.
 
 일부 Parquet 클라이언트는 Decimal 정밀도를 최대 38까지만 지원하며, Arrow의 고수준 Decimal 타입은 정밀도를 최대 76까지만 지원합니다. 이러한 클라이언트는 스키마와 33바이트 물리 너비가 Parquet를 준수하더라도 정밀도 77/78 표현을 거부할 수 있습니다. 이전 ClickHouse 버전 또는 Decimal 제한이 더 작은 클라이언트에서 파일을 읽어야 한다면 이 설정을 비활성화된 상태로 유지하십시오.
 
@@ -102,7 +105,7 @@ ClickHouse 테이블 컬럼의 데이터 타입은 삽입된 Parquet 데이터�
 일부 Parquet 타입에는 밀접하게 대응되는 ClickHouse 타입이 없습니다. 이러한 타입은 다음과 같이 읽습니다.
 
 * `isAdjustedToUTC=false`인 `TIMESTAMP`는 로컬 wall-clock time입니다(어떤 시간대를 로컬로 간주하는지와 관계없이, 로컬 시간대 기준의 연, 월, 일, 시, 분, 초 및 소수 초 필드). 이는 SQL `TIMESTAMP WITHOUT TIME ZONE`과 같습니다. 하지만 ClickHouse는 이를 UTC 타임스탬프인 것처럼 읽습니다. 예: `2025-09-29 18:42:13.000`(로컬 시계의 표시값을 나타냄)은 `2025-09-29 18:42:13.000`(시점을 나타내는 `DateTime64(3, 'UTC')`)이 됩니다. 이를 String으로 변환하면 올바른 연, 월, 일, 시, 분, 초 및 소수 초가 표시되며, 이후 이를 UTC가 아닌 어떤 로컬 시간대의 값으로 해석할 수 있습니다. 직관과 달리 타입을 `DateTime64(3, 'UTC')`에서 `DateTime64(3)`로 변경해도 도움이 되지 않습니다. 두 타입 모두 시계의 표시값이 아니라 시점을 나타내기 때문입니다. 다만 `DateTime64(3)`는 로컬 시간대를 사용해 잘못 포맷됩니다.
-* `INTERVAL`은 현재 Parquet 파일에 인코딩된 시간 인터벌의 원시 바이너리 표현이 담긴 `FixedString(12)`로 읽습니다。
+* `INTERVAL`은 현재 Parquet 파일에 인코딩된 시간 인터벌의 원시 바이너리 표현이 담긴 `FixedString(12)`로 읽습니다.
 
 ## Variant 타입 {#variant-type}
 

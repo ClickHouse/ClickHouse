@@ -25,7 +25,7 @@ Cloud 默认值：`default`。
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "25.7"},{"label": "1"},{"label": "新增设置"}]}]} />
 
-如果设置为 `true`，可提升 cluster function 中归档文件处理的性能。若要保持兼容性，并避免在早期版本中使用带归档文件的 cluster function 时升级到 25.7+ 过程中出现错误，则应将其设置为 `false`。
+如果设置为 `true`，可提升 cluster function 中归档文件处理的性能。若要保持兼容性，并避免在早期版本中使用带归档文件的 cluster function 时升级到 25.7+ 过程中出现错误，则应将其设置为 `false`。该设置对 `fileCluster` 不起作用，因为 `fileCluster` 会在同一节点上读取归档中的所有文件。
 
 ## cluster_function_wait_for_replica_ms {#cluster_function_wait_for_replica_ms}
 
