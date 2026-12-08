@@ -424,7 +424,7 @@ Pipe getSourcePipe(QueryPipeline & pipeline, const bool use_async_executor)
 }
 
 template <DictionaryKeyType dictionary_key_type>
-BlockIO DirectDictionary<dictionary_key_type>::loadKeys(const PaddedPODArray<KeyType> & requested_keys, const Columns & key_columns) const
+BlockIO DirectDictionary<dictionary_key_type>::loadKeys(PaddedSpan<const KeyType> requested_keys, const Columns & key_columns) const
 {
     if constexpr (dictionary_key_type == DictionaryKeyType::Simple)
     {
