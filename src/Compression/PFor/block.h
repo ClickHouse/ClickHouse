@@ -233,8 +233,9 @@ inline size_t blockEncode(const T * residuals, unsigned cnt, uint8_t * out) noex
 
 // Reconstruct values from residuals in `out` (prefix sum + carry). SIMD for uint32, scalar for uint64; `plus` is 0 for d0, 1 for d1.
 // With `check_order`, returns whether a delta is zero, except the first one with `first_may_equal_prev`.
+// The sums wrap around on corrupted input, which the order check detects.
 template <typename T, uint32_t plus, bool check_order = false>
-inline ALWAYS_INLINE bool deltaApply(T * out, unsigned cnt, T & prev, bool first_may_equal_prev = false) noexcept
+inline ALWAYS_INLINE_NO_SANITIZE_UNSIGNED_OVERFLOW bool deltaApply(T * out, unsigned cnt, T & prev, bool first_may_equal_prev = false) noexcept
 {
 #if PFOR_HAS_VERTICAL
     if constexpr (sizeof(T) == 4)

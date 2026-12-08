@@ -136,8 +136,9 @@ inline ALWAYS_INLINE v4u32 initialSkipFirst(bool first_may_equal_prev) noexcept
 // Replaces the scalar prefix-sum: each 4-lane group does a 2-step in-vector scan
 // (lane-wise left shifts, which lower to a single byte-shift each) plus the carry.
 // With `check_order`, returns whether a delta is zero, except the first one with `first_may_equal_prev`.
+// The sums wrap around on corrupted input, which the order check detects.
 template <uint32_t plus, bool check_order = false>
-inline ALWAYS_INLINE bool deltaDecode32(uint32_t * out, unsigned cnt, uint32_t & carry, bool first_may_equal_prev = false) noexcept
+inline ALWAYS_INLINE_NO_SANITIZE_UNSIGNED_OVERFLOW bool deltaDecode32(uint32_t * out, unsigned cnt, uint32_t & carry, bool first_may_equal_prev = false) noexcept
 {
     const v4u32 plusv = {plus, plus, plus, plus};
     const v4u32 zero = {0, 0, 0, 0};
