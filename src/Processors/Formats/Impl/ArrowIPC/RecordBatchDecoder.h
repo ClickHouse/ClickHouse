@@ -10,6 +10,7 @@
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnString.h>
 #include <Columns/IColumn.h>
+#include <Core/Block_fwd.h>
 #include <Common/PODArray.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
@@ -105,6 +106,21 @@ private:
 /// and their values decode as type defaults.
 using InvisibleRowsMask = NullMap;
 
+/// Checks or saturates day numbers for a date target. The input and output may be the same buffer.
+void readDate32Values(
+    std::span<const Int32> src, std::span<Int32> dst, const DataTypePtr & stripped_hint,
+    const FormatSettings & settings, const InvisibleRowsMask * invisible_rows);
+
+DataTypePtr resolveHint(
+    const DataTypePtr & parent_hint, const String & path, size_t list_depth,
+    const UnorderedMapWithMemoryTracking<String, DataTypePtr> * types);
+DataTypes structFieldHints(const DataTypePtr & hint, const ArrowType & type, bool case_insensitive);
+String structFieldPath(const String & path, const ArrowType & type, size_t i);
+/// Nullable structs retain their null maps when tuples are nullable or a tuple conversion is
+/// requested. The reader applies the destination nullability after converting visible rows.
+bool wrapsInNullable(const ArrowField & field, const IColumn & inner, const DataTypePtr & effective_hint, const FormatSettings & settings);
+DataTypePtr matchColumnNullability(const DataTypePtr & type, const ColumnPtr & column);
+
 /// The value width of a type whose values are reinterpreted verbatim from raw Arrow binary bytes (IPv6,
 /// big integers), or 0 for every other type — including UUID, whose Arrow layout is a byte-swapped
 /// fixed_size_binary handled only by the fixed-width converters. The single source of truth for the
@@ -150,15 +166,9 @@ DataTypePtr stripHint(const DataTypePtr & type);
 /// The requested type hint for the element of an Array-like field, or null when the hint is not an Array.
 DataTypePtr arrayElementHint(const DataTypePtr & hint);
 
-/// The requested type hint for a struct child. For a named Tuple it is matched by element name — the same
-/// way the later named-tuple CAST maps the struct, including case-insensitively when requested — and there
-/// is no positional fallback (that could attach the hint to the wrong element). For an unnamed Tuple (the
-/// synthetic Map-entries hint) it is matched by position. Null when the hint is not a Tuple or has no match.
-DataTypePtr tupleElementHint(const DataTypePtr & hint, const String & child_name, size_t pos, bool case_insensitive);
-
-/// The requested type hint for the element at `pos` of a Tuple, named or not, or null when the hint is not a Tuple
-/// or has no such element. Used for the fields of a struct with `ArrowType::positional_fields`.
-DataTypePtr tupleElementHintByPosition(const DataTypePtr & hint, size_t pos);
+/// The requested type hints for the fields of a struct, null where there is none: matched by name as the later CAST matches them
+/// (`DataTypeTuple::matchElementsByName`), else by position: an unnamed Tuple hint (Map entries) or `by_position` (`positional_fields`).
+DataTypes tupleElementHints(const DataTypePtr & hint, const Strings & field_names, bool by_position, bool case_insensitive);
 
 /// A synthetic Tuple(key, value) hint for a Map's entries struct, or null when the hint is not a Map.
 DataTypePtr mapEntriesHint(const DataTypePtr & hint);
@@ -210,8 +220,8 @@ public:
 
     /// Decodes requested fields from a record batch, validating every root node's row count. When
     /// `keep_top_level_fields` is set, only the named fields have their values decoded; other fields are
-    /// skipped. Names are normalized according to the reader's case-insensitive matching setting.
-    /// `target_types` maps normalized column names, including dotted subcolumn names, to requested types.
+    /// skipped; their names are normalized according to the reader's case-insensitive matching setting.
+    /// `target_types` (see `bindRequestedTypes`) maps dotted field paths to requested types.
     /// These hints guide numeric `date32` decoding, raw-byte reinterpretation, and struct nullability at
     /// every nesting level, following the same rules as the Apache Arrow library reader.
     /// `reachable_buffers`, when set, is a 0/1 mask (see `reachableTopLevelBuffers`) marking the buffers the
@@ -221,23 +231,6 @@ public:
         const UnorderedSetWithMemoryTracking<String> * keep_top_level_fields = nullptr,
         const UnorderedMapWithMemoryTracking<String, DataTypePtr> * target_types = nullptr,
         const VectorWithMemoryTracking<char> * reachable_buffers = nullptr);
-
-    /// A record batch whose layout is given directly rather than by a `RecordBatch` message: the pre-ordered field
-    /// nodes, the buffers each pointing to its own memory, and the variadic buffer counts of the view fields. This is
-    /// how a batch of the Arrow C data interface is decoded (see `ArrowCData`). Dictionary-encoded fields are not
-    /// supported here, as they have no record batch of their own.
-    struct ExternalBatch
-    {
-        Int64 length = 0;
-        VectorWithMemoryTracking<flatbuf::FieldNode> nodes;
-        VectorWithMemoryTracking<Slice> buffers;
-        VectorWithMemoryTracking<Int64> variadic_counts;
-    };
-
-    /// Decodes all fields of an external batch, as `decodeBatch` does with a message. The buffers must stay valid
-    /// for the duration of the call only: the decoded columns own their data.
-    DecodedColumns decodeExternalBatch(
-        const ExternalBatch & batch, const UnorderedMapWithMemoryTracking<String, DataTypePtr> * target_types = nullptr);
 
     /// Decodes a `DictionaryBatch` value column at the referencing field's position and requested type
     /// hint (`use`), following the same rules as inline values. `target_types_` supplies requested subcolumn
@@ -270,6 +263,10 @@ public:
         const UnorderedSetWithMemoryTracking<String> * keep_top_level_fields,
         const UnorderedMapWithMemoryTracking<String, DataTypePtr> * target_types_) const;
 
+    /// The `target_types` of `header`: each column's type keyed by its name and, with case-insensitive matching, by the path
+    /// of the field it reads, resolved as the reader extracts the column. A field read by several case variants has none.
+    [[nodiscard]] UnorderedMapWithMemoryTracking<String, DataTypePtr> bindRequestedTypes(const Block & header) const;
+
 private:
     Slice nextBuffer();
     const flatbuf::FieldNode & nextNode();
@@ -300,7 +297,7 @@ private:
     /// row count. A child row is invisible when only invisible slots reference it, or when no slot
     /// references it at all.
     std::optional<InvisibleRowsMask> buildOffsetsChildInvisibleMask(
-        size_t rows, Int64 base, Int64 prev, const PaddedPODArray<UInt64> & offsets,
+        size_t rows, Int64 base, Int64 prev, PaddedSpan<const UInt64> offsets,
         const InvisibleRowsMask * invisible_rows) const;
 
     /// Whether the subtree starting at the next node decodes to a column determined by its size alone: it
@@ -373,9 +370,6 @@ private:
     /// `target_hint` from its parent: the use `collectDictionaryUses` records for the field.
     [[nodiscard]] DictionaryUse dictionaryUse(const DataTypePtr & target_hint, const String & path, size_t list_depth) const;
     [[nodiscard]] ColumnUInt8::Ptr buildNullMap(const Slice & validity, size_t rows, Int64 null_count) const;
-    /// Nullable structs retain their null maps when tuples are nullable or a tuple conversion is
-    /// requested. The reader applies the destination nullability after converting visible rows.
-    [[nodiscard]] bool wrapsInNullable(const ArrowField & field, const IColumn & inner, const DataTypePtr & effective_hint) const;
     /// Decodes a RunEndEncoded field (which has no buffers of its own) into a column of its values type, with each
     /// run's value repeated for its rows. The nulls are those of the values.
     ColumnPtr decodeRunEndEncoded(
@@ -416,17 +410,8 @@ private:
     void finishBatch();
 
     /// A field name as the reader matches it against the header: lower-cased when column matching is
-    /// case-insensitive. The keys of `keep_top_level_fields` and `target_types` use the same normalization.
+    /// case-insensitive. The keys of `keep_top_level_fields` use the same normalization.
     [[nodiscard]] String normalizedName(const String & name) const;
-    /// The dotted name of a struct child for the requested-type lookups (`resolveTargetHint`): the child's
-    /// normalized name appended to its parent's path.
-    [[nodiscard]] String childPath(const String & path, const String & child_name) const;
-    /// The requested type hint and the path of the `i`-th field of a struct: by name, or by position (the path
-    /// then uses the 1-based element number, as for an unnamed `Tuple`) when the struct has `positional_fields`.
-    /// Positional paths keep equally named fields apart in the dictionary uses, which are keyed by path.
-    [[nodiscard]] DataTypePtr structFieldHint(const DataTypePtr & hint, const ArrowType & type, size_t i) const;
-    [[nodiscard]] String structFieldPath(const String & path, const ArrowType & type, size_t i) const;
-
     const ArrowSchema & schema;
     const FormatSettings & settings;
     const DictionaryRegistry & registry;
@@ -438,7 +423,7 @@ private:
     const flatbuf::FieldNode * current_nodes = nullptr;
     size_t current_num_nodes = 0;
     Int64 current_length = 0;
-    /// Requested column types by normalized (dotted) name, for the recursive `date32` numeric type hint;
+    /// Requested column types by dotted field path, for the recursive `date32` numeric type hint;
     /// null when the caller did not provide them. Points at the caller's map for the call's duration.
     const UnorderedMapWithMemoryTracking<String, DataTypePtr> * target_types = nullptr;
     /// Set while decoding the children of a union (see `decodeUnion`), and the values of a dictionary used
