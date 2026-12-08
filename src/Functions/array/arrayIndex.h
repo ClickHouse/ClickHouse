@@ -13,7 +13,6 @@
 #include <DataTypes/DataTypeEnum.h>
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeString.h>
-#include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/getLeastSupertype.h>
@@ -841,93 +840,8 @@ private:
 
     static bool isContainerType(const DataTypePtr & type) { return isTuple(type) || isArray(type) || isMap(type); }
 
-    /// Whether `=` compares these two members of containers in their common type.
-    static bool compareInCommonType(const DataTypePtr & lhs, const DataTypePtr & rhs)
-    {
-        auto is_number = [](const DataTypePtr & type) { return isInteger(type) || isFloat(type) || isDecimal(type) || isEnum(type); };
-        /// `=` compares two different date and time types in their common type, and one type (e.g. `DateTime64` of two scales) as is.
-        auto is_date_or_time = [](const DataTypePtr & type) { return isDateOrDate32OrTimeOrTime64OrDateTimeOrDateTime64(type); };
-        return (is_number(lhs) && is_number(rhs) && !(isEnum(lhs) && isEnum(rhs)))
-            || (is_date_or_time(lhs) && is_date_or_time(rhs) && lhs->getTypeId() != rhs->getTypeId())
-            || (isEnum(lhs) && isStringOrFixedString(rhs)) || (isStringOrFixedString(lhs) && isEnum(rhs));
-    }
-
-    /// The types to cast the elements of a constant array and the needle to, for their `Field`s to compare as `=` does.
-    /// Decimals keep their scale, widened as in `executeDecimals`: their common type can overflow.
-    static std::pair<DataTypePtr, DataTypePtr> getTypesToCompareAsFields(const DataTypePtr & lhs_type, const DataTypePtr & rhs_type)
-    {
-        if (lhs_type->equals(*rhs_type))
-            return {lhs_type, rhs_type};
-
-        const auto lhs = removeNullable(lhs_type);
-        const auto rhs = removeNullable(rhs_type);
-        auto keep_nullability = [&](DataTypePtr lhs_result, DataTypePtr rhs_result) -> std::pair<DataTypePtr, DataTypePtr>
-        {
-            return {lhs_type->isNullable() ? makeNullable(lhs_result) : lhs_result,
-                    rhs_type->isNullable() ? makeNullable(rhs_result) : rhs_result};
-        };
-
-        if (isDecimal(lhs) && isDecimal(rhs))
-        {
-            const bool is_512_bit = WhichDataType(lhs).isDecimal512() || WhichDataType(rhs).isDecimal512();
-            auto widen = [is_512_bit](const DataTypePtr & type) -> DataTypePtr
-            {
-                if (is_512_bit)
-                    return std::make_shared<DataTypeDecimal512>(DecimalUtils::max_precision<Decimal512>, getDecimalScale(*type));
-                return std::make_shared<DataTypeDecimal256>(DecimalUtils::max_precision<Decimal256>, getDecimalScale(*type));
-            };
-            return keep_nullability(widen(lhs), widen(rhs));
-        }
-
-        const auto * lhs_tuple = typeid_cast<const DataTypeTuple *>(lhs.get());
-        const auto * rhs_tuple = typeid_cast<const DataTypeTuple *>(rhs.get());
-        if (lhs_tuple && rhs_tuple && lhs_tuple->getElements().size() == rhs_tuple->getElements().size())
-        {
-            DataTypes lhs_elements;
-            DataTypes rhs_elements;
-            for (size_t i = 0; i < lhs_tuple->getElements().size(); ++i)
-            {
-                auto [lhs_element, rhs_element] = getTypesToCompareAsFields(lhs_tuple->getElements()[i], rhs_tuple->getElements()[i]);
-                lhs_elements.push_back(std::move(lhs_element));
-                rhs_elements.push_back(std::move(rhs_element));
-            }
-            auto rebuild = [](const DataTypeTuple & tuple, const DataTypes & elements) -> DataTypePtr
-            {
-                if (tuple.hasExplicitNames())
-                    return std::make_shared<DataTypeTuple>(elements, tuple.getElementNames());
-                return std::make_shared<DataTypeTuple>(elements);
-            };
-            return keep_nullability(rebuild(*lhs_tuple, lhs_elements), rebuild(*rhs_tuple, rhs_elements));
-        }
-
-        const auto * lhs_array = typeid_cast<const DataTypeArray *>(lhs.get());
-        const auto * rhs_array = typeid_cast<const DataTypeArray *>(rhs.get());
-        if (lhs_array && rhs_array)
-        {
-            auto [lhs_nested, rhs_nested] = getTypesToCompareAsFields(lhs_array->getNestedType(), rhs_array->getNestedType());
-            return keep_nullability(std::make_shared<DataTypeArray>(lhs_nested), std::make_shared<DataTypeArray>(rhs_nested));
-        }
-
-        const auto * lhs_map = typeid_cast<const DataTypeMap *>(lhs.get());
-        const auto * rhs_map = typeid_cast<const DataTypeMap *>(rhs.get());
-        if (lhs_map && rhs_map)
-        {
-            auto [lhs_key, rhs_key] = getTypesToCompareAsFields(lhs_map->getKeyType(), rhs_map->getKeyType());
-            auto [lhs_value, rhs_value] = getTypesToCompareAsFields(lhs_map->getValueType(), rhs_map->getValueType());
-            return keep_nullability(std::make_shared<DataTypeMap>(lhs_key, lhs_value), std::make_shared<DataTypeMap>(rhs_key, rhs_value));
-        }
-
-        if (compareInCommonType(lhs, rhs))
-        {
-            auto common_type = getLeastSupertype(DataTypes{lhs_type, rhs_type});
-            return {common_type, common_type};
-        }
-
-        return {lhs_type, rhs_type};
-    }
-
-    /// A constant array is compared by `Field`s, and container `Field`s are equal only when their members have the same `Field` type:
-    /// a `Date` member counts days and a `DateTime` one seconds, `Int8` is carried as `Int64` and `UInt8` as `UInt64`.
+    /// Two container `Field`s are equal only when their members have the same `Field` type: a `Date` member counts days
+    /// and a `DateTime` one seconds. So compare a constant array of containers in the common type, as the non-constant path does.
     [[nodiscard]] ColumnPtr executeContainersInConstant(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type) const
     {
         if (!isColumnConst(*arguments[0].column))
@@ -937,22 +851,12 @@ private:
         if (!array_type)
             return nullptr;
 
-        const auto & element_type = array_type->getNestedType();
-        const auto & needle_type = arguments[1].type;
-        if (!isContainerType(removeNullable(element_type)) || !isContainerType(removeNullable(needle_type)))
+        const auto element_type = removeNullable(array_type->getNestedType());
+        const auto needle_type = removeNullable(arguments[1].type);
+        if (!isContainerType(element_type) || !isContainerType(needle_type) || element_type->equals(*needle_type))
             return nullptr;
 
-        auto [element_target, needle_target] = getTypesToCompareAsFields(element_type, needle_type);
-        if (element_target->equals(*element_type) && needle_target->equals(*needle_type))
-            return nullptr;
-
-        const auto array_target = std::make_shared<DataTypeArray>(element_target);
-        ColumnsWithTypeAndName new_arguments = arguments;
-        new_arguments[0].column = castColumn(arguments[0], array_target);
-        new_arguments[0].type = array_target;
-        new_arguments[1].column = castColumn(arguments[1], needle_target);
-        new_arguments[1].type = needle_target;
-        return executeArrayImpl(new_arguments, result_type);
+        return executeInCommonType(arguments, result_type);
     }
 
     /** If one or both arguments passed to this function are nullable,
@@ -1637,7 +1541,7 @@ private:
             if constexpr (std::is_same_v<ConcreteAction, IndexOfAssumeSorted>)
             {
                 /// The array is sorted by the numeric values of the enum, which is not the order of the names.
-                /// A container cast to compare its `Field`s may not keep the order either.
+                /// The cast of a container to the common type may not keep the order either.
                 if (enum_type
                     || isContainerType(removeNullable(assert_cast<const DataTypeArray &>(*arguments[0].type).getNestedType()))
                     || isColumnNullableOrLowCardinalityNullable(

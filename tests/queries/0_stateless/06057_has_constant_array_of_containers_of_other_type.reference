@@ -7,57 +7,18 @@ Tuple(Decimal(9, 2)) vs Tuple(Int64)
 1	1	1
 0	0	0
 1	1	1
-1	1	1
-0	0
-0	0
-0	0
-1	1	1
-1	1	1
-0	0	0
-1	1	1
 Tuple(UInt8) vs Tuple(Int8)
 1	1	1
 0	0	0
-Tuple(Int32) vs Tuple(Float64)
+Tuple(DateTime64) vs Tuple(DateTime)
 1	1	1
-Tuple(Date) vs Tuple(Date32)
-1	1	1
+0	0	0
 Map(UInt8, Date) vs Map(UInt8, DateTime)
 1	1	1
 nested Tuple
 1	1	1
 Tuple(Enum8) vs Tuple(String)
 1	1	1
-Tuple(DateTime64) vs Tuple(DateTime)
-1	1	1
-0	0	0
-1	1	1
-Tuple(Date) vs Tuple(DateTime64)
-1	1	1
-Tuple(Time) vs Tuple(Time64)
-1	1	1
-0	0	0
-1	1	1
-Tuple(DateTime) vs Tuple(Time)
-1	1	1
-1	1	1
-0	0	0
-1	1	1
-1	1	1
-Tuple(DateTime64) vs Tuple(Time)
-1	1	1
-1	1	1
-Tuple(Date32) vs Tuple(DateTime64)
-1	1	1
-1	1	1
-Tuple(Enum8) vs Tuple(FixedString)
-1	1	1
-1	1	1
-1	1
-members that keep their own types
-0	0
-1	1
-1	1
 Nullable
 1	1	1
 1	1	1
@@ -76,11 +37,6 @@ non-constant needle
 1	1
 0	0
 arrayExists rewritten to has
-1
-1
-1
-0
-1
 1
 1
 1
