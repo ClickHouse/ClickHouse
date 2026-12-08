@@ -1245,7 +1245,7 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
     {
         if (isFreshDefinition(mode) && index_desc.type == TEXT_INDEX_NAME && !getContext()->getSettingsRef()[Setting::enable_full_text_index])
             throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "The text index feature is disabled. Enable the setting 'enable_full_text_index' to use it");
-        if (isFreshDefinition(mode) && index_desc.type == BLOOM_SLICED_INDEX_NAME
+        if (is_fresh_definition && index_desc.type == BLOOM_SLICED_INDEX_NAME
             && !getContext()->getSettingsRef()[Setting::allow_experimental_bloom_sliced_index])
             throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "The bloom_sliced index feature is experimental. Enable the setting 'allow_experimental_bloom_sliced_index' to use it");
     };
