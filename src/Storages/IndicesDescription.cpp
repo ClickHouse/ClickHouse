@@ -577,26 +577,15 @@ void IndexDescription::initExpressionInfo(ASTPtr index_expression, const Columns
     {
         checkExpressionDoesntContainMatchers(*expr_list);
         checkExpressionDoesntContainSubqueries(*expr_list);
-        /// Analyzer validation (master code path): an unknown identifier must be rejected with the
-        /// "Unknown expression identifier / maybe you meant" hint, not a bare "Missing columns".
-        analyzeExpressionToActions(
-            expr_list->clone(),
-            columns.get(GetColumnsOptions(GetColumnsOptions::AllPhysical).withSubcolumns()),
-            context,
-            /* add_aliases = */ true);
     }
 
     expression_list_ast = expr_list->clone();
 
-    /// Analyse with the same `TreeRewriter` + `ExpressionAnalyzer` pipeline that the
-    /// partial-index `selected_rows_expression` (and the part writer) uses below, so the
-    /// index types and the analysed expression names stay consistent. User defined
-    /// functions are already expanded in the definition AST, and invalid expressions are
-    /// rejected via `validate_expressions` before this call.
-    auto syntax = TreeRewriter(context).analyze(
+    expression = analyzeExpressionToActions(
         expr_list,
-        columns.get(GetColumnsOptions(GetColumnsOptions::AllPhysical).withSubcolumns()));
-    expression = ExpressionAnalyzer(expr_list, syntax, context).getActions(true);
+        columns.get(GetColumnsOptions(GetColumnsOptions::AllPhysical).withSubcolumns()),
+        context,
+        true);
 
     sample_block = expression->getSampleBlock();
 }
