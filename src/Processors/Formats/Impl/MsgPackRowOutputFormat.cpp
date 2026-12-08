@@ -113,10 +113,22 @@ void MsgPackRowOutputFormat::serializeField(const IColumn & column, DataTypePtr 
             packer.pack_bin_body(column.getDataAt(row_num).data(), sizeof(Int256)); /// NOLINT(bugprone-suspicious-stringview-data-usage)
             return;
         }
+        case TypeIndex::Int512:
+        {
+            packer.pack_bin(static_cast<unsigned>(sizeof(Int512)));
+            packer.pack_bin_body(column.getDataAt(row_num).data(), sizeof(Int512)); /// NOLINT(bugprone-suspicious-stringview-data-usage)
+            return;
+        }
         case TypeIndex::UInt256:
         {
             packer.pack_bin(static_cast<unsigned>(sizeof(UInt256)));
             packer.pack_bin_body(column.getDataAt(row_num).data(), sizeof(UInt256)); /// NOLINT(bugprone-suspicious-stringview-data-usage)
+            return;
+        }
+        case TypeIndex::UInt512:
+        {
+            packer.pack_bin(static_cast<unsigned>(sizeof(UInt512)));
+            packer.pack_bin_body(column.getDataAt(row_num).data(), sizeof(UInt512)); /// NOLINT(bugprone-suspicious-stringview-data-usage)
             return;
         }
         case TypeIndex::Float32:
@@ -154,6 +166,12 @@ void MsgPackRowOutputFormat::serializeField(const IColumn & column, DataTypePtr 
         {
             packer.pack_bin(static_cast<unsigned>(sizeof(Decimal256)));
             packer.pack_bin_body(column.getDataAt(row_num).data(), sizeof(Decimal256)); /// NOLINT(bugprone-suspicious-stringview-data-usage)
+            return;
+        }
+        case TypeIndex::Decimal512:
+        {
+            packer.pack_bin(static_cast<unsigned>(sizeof(Decimal512)));
+            packer.pack_bin_body(column.getDataAt(row_num).data(), sizeof(Decimal512)); /// NOLINT(bugprone-suspicious-stringview-data-usage)
             return;
         }
         case TypeIndex::String:

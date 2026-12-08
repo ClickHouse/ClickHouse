@@ -2288,7 +2288,8 @@ void SchemaConverter::processPrimitiveColumn(
             const TypeIndex requested_type = type_hint->getTypeId();
             const bool requested_wide_integer =
                 requested_type == TypeIndex::Int128 || requested_type == TypeIndex::UInt128
-                || requested_type == TypeIndex::Int256 || requested_type == TypeIndex::UInt256;
+                || requested_type == TypeIndex::Int256 || requested_type == TypeIndex::UInt256
+                || requested_type == TypeIndex::Int512 || requested_type == TypeIndex::UInt512;
             if (requested_wide_integer)
             {
                 if (scale != 0)
@@ -2298,9 +2299,29 @@ void SchemaConverter::processPrimitiveColumn(
                         scale,
                         type_hint->getName());
 
-                const bool requested_128 = requested_type == TypeIndex::Int128 || requested_type == TypeIndex::UInt128;
-                const bool requested_signed = requested_type == TypeIndex::Int128 || requested_type == TypeIndex::Int256;
-                const UInt32 max_precision = requested_128 ? 39 : (requested_signed ? 77 : 78);
+                /// The number of decimal digits of the largest value of the requested type.
+                UInt32 max_precision = 0;
+                switch (requested_type)
+                {
+                    case TypeIndex::Int128:
+                    case TypeIndex::UInt128:
+                        max_precision = 39;
+                        break;
+                    case TypeIndex::Int256:
+                        max_precision = 77;
+                        break;
+                    case TypeIndex::UInt256:
+                        max_precision = 78;
+                        break;
+                    case TypeIndex::Int512:
+                        max_precision = 154;
+                        break;
+                    case TypeIndex::UInt512:
+                        max_precision = 155;
+                        break;
+                    default:
+                        UNREACHABLE();
+                }
 
                 if (precision == 0 || precision > max_precision)
                     throw Exception(
@@ -2316,12 +2337,15 @@ void SchemaConverter::processPrimitiveColumn(
                     input_size = size_t(element.type_length);
 
                     /// Maximum precision for an n-byte signed fixed array is
-                    /// `floor(log10(2^(8n - 1) - 1))`. Widths above 33 bytes can represent every
+                    /// `floor(log10(2^(8n - 1) - 1))`. Widths above 65 bytes can represent every
                     /// precision accepted by a ClickHouse wide integer.
-                    static constexpr std::array<UInt8, 33> max_decimal_precision_by_width{
+                    static constexpr std::array<UInt8, 65> max_decimal_precision_by_width{
                         2, 4, 6, 9, 11, 14, 16, 18, 21, 23, 26,
                         28, 31, 33, 35, 38, 40, 43, 45, 47, 50, 52,
-                        55, 57, 59, 62, 64, 67, 69, 71, 74, 76, 79};
+                        55, 57, 59, 62, 64, 67, 69, 71, 74, 76, 79,
+                        81, 83, 86, 88, 91, 93, 96, 98, 100, 103, 105,
+                        108, 110, 112, 115, 117, 120, 122, 124, 127, 129, 132,
+                        134, 136, 139, 141, 144, 146, 149, 151, 153, 156};
                     if (input_size <= max_decimal_precision_by_width.size()
                         && precision > max_decimal_precision_by_width[input_size - 1])
                         throw Exception(
@@ -2359,6 +2383,18 @@ void SchemaConverter::processPrimitiveColumn(
                         else
                             out_decoder.string_converter = std::make_shared<BigEndianDecimalWideIntegerStringConverter<UInt256>>();
                         break;
+                    case TypeIndex::Int512:
+                        if (type == parq::Type::FIXED_LEN_BYTE_ARRAY)
+                            out_decoder.fixed_size_converter = std::make_shared<BigEndianDecimalWideIntegerConverter<Int512>>(input_size);
+                        else
+                            out_decoder.string_converter = std::make_shared<BigEndianDecimalWideIntegerStringConverter<Int512>>();
+                        break;
+                    case TypeIndex::UInt512:
+                        if (type == parq::Type::FIXED_LEN_BYTE_ARRAY)
+                            out_decoder.fixed_size_converter = std::make_shared<BigEndianDecimalWideIntegerConverter<UInt512>>(input_size);
+                        else
+                            out_decoder.string_converter = std::make_shared<BigEndianDecimalWideIntegerStringConverter<UInt512>>();
+                        break;
                     default:
                         UNREACHABLE();
                 }
@@ -2367,11 +2403,11 @@ void SchemaConverter::processPrimitiveColumn(
             }
         }
 
-        if (precision > 76)
+        if (precision > DecimalUtils::max_precision<Decimal512>)
             throw Exception(
                 ErrorCodes::INCORRECT_DATA,
-                "Parquet Decimal precision {} exceeds the maximum supported ClickHouse Decimal precision 76; an explicit compatible wide-integer structure is required",
-                precision);
+                "Parquet Decimal precision {} exceeds the maximum supported ClickHouse Decimal precision {}; an explicit compatible wide-integer structure is required",
+                precision, DecimalUtils::max_precision<Decimal512>);
 
         /// Precision of the Decimal type exactly as wide as one decoded value. Legal parquet can
         /// make it exceed `precision` (e.g. INT64 with precision 9), so it, not `precision`,
@@ -2389,8 +2425,8 @@ void SchemaConverter::processPrimitiveColumn(
         {
             size_t input_size = element.type_length;
 
-            if (input_size > 32)
-                throw Exception(ErrorCodes::INCORRECT_DATA, "Parquet decimal value too long: {} bytes (at most 32 is supported)", input_size);
+            if (input_size > 64)
+                throw Exception(ErrorCodes::INCORRECT_DATA, "Parquet decimal value too long: {} bytes (at most 64 is supported)", input_size);
 
             if (precision <= 9 && input_size <= 4)
             {
@@ -2408,10 +2444,15 @@ void SchemaConverter::processPrimitiveColumn(
                 max_precision = 38;
                 out_decoder.fixed_size_converter = std::make_shared<BigEndianDecimalFixedSizeConverter<Int128>>(input_size, scale);
             }
-            else
+            else if (precision <= 76 && input_size <= 32)
             {
                 max_precision = 76;
                 out_decoder.fixed_size_converter = std::make_shared<BigEndianDecimalFixedSizeConverter<Int256>>(input_size, scale);
+            }
+            else
+            {
+                max_precision = 153;
+                out_decoder.fixed_size_converter = std::make_shared<BigEndianDecimalFixedSizeConverter<Int512>>(input_size, scale);
             }
         }
         else if (type == parq::Type::BYTE_ARRAY)
@@ -2431,10 +2472,15 @@ void SchemaConverter::processPrimitiveColumn(
                 max_precision = 38;
                 out_decoder.string_converter = std::make_shared<BigEndianDecimalStringConverter<Int128>>(scale);
             }
-            else
+            else if (precision <= 76)
             {
                 max_precision = 76;
                 out_decoder.string_converter = std::make_shared<BigEndianDecimalStringConverter<Int256>>(scale);
+            }
+            else
+            {
+                max_precision = 153;
+                out_decoder.string_converter = std::make_shared<BigEndianDecimalStringConverter<Int512>>(scale);
             }
         }
         else
@@ -2634,8 +2680,8 @@ void SchemaConverter::processPrimitiveColumn(
                     return;
                 }
 
-                /// Legacy ClickHouse binary formats for [U]Int128 and [U]Int256.
-                /// These are written as FIXED_LEN_BYTE_ARRAY(16/32) but without logical types.
+                /// Legacy ClickHouse binary formats for [U]Int128 and [U]Int256, and the only one for [U]Int512.
+                /// These are written as FIXED_LEN_BYTE_ARRAY(16/32/64) but without logical types.
                 if (which.isInteger() && !which.isNativeInteger() &&
                     type_hint->getSizeOfValueInMemory() == size_t(element.type_length))
                 {
