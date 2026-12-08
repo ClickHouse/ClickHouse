@@ -32,15 +32,20 @@ FROM (EXPLAIN description = 1 SELECT amount, uniqExact(tenant) FROM pk_filter_el
     SETTINGS query_plan_optimize_primary_key_filter_elimination = 1);
 
 -- Two streams are requested, but the read is too small for concurrent reading, so it creates one stream.
+-- The thresholds for a remote filesystem are set too, because the table can be stored on S3 in CI.
 SELECT 'small_read', countIf(explain LIKE '%Primary key proven filter%')
 FROM (EXPLAIN description = 1 SELECT amount, uniqExact(tenant) FROM pk_filter_elimination_single_stream WHERE ts < 1900 GROUP BY amount
     SETTINGS query_plan_optimize_primary_key_filter_elimination = 1, max_threads = 2,
-        merge_tree_min_rows_for_concurrent_read = 20000000, merge_tree_min_bytes_for_concurrent_read = 1000000000);
+        merge_tree_min_rows_for_concurrent_read = 20000000, merge_tree_min_bytes_for_concurrent_read = 1000000000,
+        merge_tree_min_rows_for_concurrent_read_for_remote_filesystem = 20000000,
+        merge_tree_min_bytes_for_concurrent_read_for_remote_filesystem = 1000000000);
 
 SELECT 'small_read_aggregations', countIf(explain LIKE '%AggregatingTransform%')
 FROM (EXPLAIN PIPELINE SELECT amount, uniqExact(tenant) FROM pk_filter_elimination_single_stream WHERE ts < 1900 GROUP BY amount
     SETTINGS query_plan_optimize_primary_key_filter_elimination = 1, max_threads = 2,
-        merge_tree_min_rows_for_concurrent_read = 20000000, merge_tree_min_bytes_for_concurrent_read = 1000000000);
+        merge_tree_min_rows_for_concurrent_read = 20000000, merge_tree_min_bytes_for_concurrent_read = 1000000000,
+        merge_tree_min_rows_for_concurrent_read_for_remote_filesystem = 20000000,
+        merge_tree_min_bytes_for_concurrent_read_for_remote_filesystem = 1000000000);
 
 -- With two streams, the same query is rewritten.
 SELECT 'two_streams', countIf(explain LIKE '%Primary key proven filter%') > 0
