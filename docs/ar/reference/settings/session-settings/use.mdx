@@ -71,6 +71,16 @@ import { ExperimentalBadge } from "/snippets/ar/components/ExperimentalBadge/Exp
 
 يراعي التحكم في التزامن على مستوى الخادم (راجع إعدادات الخادم العامة `concurrent_threads_soft_limit_num` و `concurrent_threads_soft_limit_ratio_to_cores`). وإذا كان معطّلًا، فسيتيح استخدام عدد أكبر من الخيوط حتى إذا كان الخادم مثقَلًا بالأحمال (وهذا غير موصى به للاستخدام العادي، ويُحتاج إليه غالبًا في الاختبارات).
 
+## use_concurrency_control_for_indexes {#use_concurrency_control_for_indexes}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "إعداد جديد لحجز خانات تنفيذ CPU لخيوط التنفيذ التي تحلّل الفهارس. احتفظ بالقيمة الافتراضية بغض النظر عن قيمة `compatibility`."}]}]} />
+
+يحجز هذا الإعداد خانات تنفيذ CPU من آلية التحكم في التزامن الخاصة بالخادم، أو من مُجدول أحمال العمل إذا كان مورد وحدة المعالجة المركزية معرَّفًا، وذلك لخيوط التنفيذ التي تحلّل فهارس جداول `MergeTree` (راجع `max_threads_for_indexes`). لا يبدأ أي خيط تنفيذ إلا بعد منحه وحدة CPU، ولذلك يستخدم التحليل عددًا أقل من خيوط التنفيذ عندما يكون الخادم مثقلًا بالحمل. وعند تعطيل هذا الإعداد، يستخدم التحليل جميع خيوط التنفيذ المخصصة له دائمًا.
+
+لا يسري هذا الإعداد إلا إذا كان `use_concurrency_control` مفعّلًا.
+
 ## use_concurrency_control_for_max_threads {#use_concurrency_control_for_max_threads}
 
 <SettingsInfoBlock type="Bool" default_value="1" />
@@ -172,9 +182,9 @@ SELECT * FROM t WHERE (a = 1 AND b >= 1) OR (a = 2 AND b > 10) OR (a = 3 AND b >
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "1"},{"label": "إعداد جديد لاستبعاد ملفات بيانات Iceberg ومجموعات صفوف Parquet وصفحاتها باستخدام مرشحات JOIN وقت التشغيل."}]}]} />
 
-يتخطى ملفات بيانات Iceberg، وكذلك مجموعات صفوف Parquet وصفحاتها في الملفات التي تُقرأ، متى تعذّر أن تحتوي على أي مفتاح من مفاتيح مرشح JOIN وقت التشغيل (راجع [enable&#95;join&#95;runtime&#95;filters](/ar/reference/settings/session-settings/enable-join#enable_join_runtime_filters)). فبمجرد انتهاء جانب البناء في عملية الربط، تُقارَن مفاتيح المرشح (أو نطاق قيمها الدنيا/القصوى إذا كانت المجموعة كبيرة جدًا) بحدود الأعمدة في ملفات البيان، وبإحصاءات مجموعات الصفوف، وبفهرس الصفحات. أما ملفات البيانات التي طُلبت قبل ذلك فتُقرأ بالكامل.
+يتخطى مجموعات صفوف Parquet وصفحاتها في أي قراءة من التخزين الكائني (`s3` و`azureBlobStorage` و`hdfs` ومحركات الجداول الخاصة بها، و`Iceberg` و`DeltaLake` و`Hudi`)، وكذلك ملفات البيانات بأكملها في جدول Iceberg، متى تعذّر أن تحتوي على أي مفتاح من مفاتيح مرشح JOIN وقت التشغيل (راجع [enable&#95;join&#95;runtime&#95;filters](/ar/reference/settings/session-settings/enable-join#enable_join_runtime_filters)). فبمجرد انتهاء جانب البناء في عملية الربط، تُقارَن مفاتيح المرشح (أو نطاق قيمها الدنيا/القصوى إذا كانت المجموعة كبيرة جدًا) بحدود الأعمدة في ملفات البيان الخاصة بـ Iceberg، وبإحصاءات مجموعات الصفوف، وبفهرس الصفحات. أما الملفات التي طُلبت قبل ذلك فتُقرأ بالكامل. ولا تُستبعد مجموعات الصفوف والصفحات إلا بمفتاح يخزّنه الملف تحت اسم العمود نفسه، ومن ثَمّ لا تُستبعد بعمود تقسيم Hive، أو بعمود افتراضي، أو بعمود Delta Lake مخزّن تحت اسم آخر، أو بعمود له تعبير افتراضي.
 
-يتطلب هذا الإعداد [enable&#95;join&#95;runtime&#95;filters&#95;index&#95;analysis](/ar/reference/settings/session-settings/enable-join#enable_join_runtime_filters_index_analysis) و[use&#95;iceberg&#95;partition&#95;pruning](/ar/reference/settings/session-settings/use-iceberg#use_iceberg_partition_pruning). وتتطلب مجموعات الصفوف أيضًا [input&#95;format&#95;parquet&#95;filter&#95;push&#95;down](/ar/reference/settings/formats/input-format#input_format_parquet_filter_push_down)، بينما تتطلب الصفحات هذا الإعداد إضافةً إلى [input&#95;format&#95;parquet&#95;page&#95;filter&#95;push&#95;down](/ar/reference/settings/formats/input-format#input_format_parquet_page_filter_push_down).
+يتطلب هذا الإعداد [enable&#95;join&#95;runtime&#95;filters&#95;index&#95;analysis](/ar/reference/settings/session-settings/enable-join#enable_join_runtime_filters_index_analysis). ويتطلب تخطي ملفات بيانات Iceberg أيضًا [use&#95;iceberg&#95;partition&#95;pruning](/ar/reference/settings/session-settings/use-iceberg#use_iceberg_partition_pruning). وتتطلب مجموعات الصفوف أيضًا [input&#95;format&#95;parquet&#95;filter&#95;push&#95;down](/ar/reference/settings/formats/input-format#input_format_parquet_filter_push_down)، بينما تتطلب الصفحات هذا الإعداد إضافةً إلى [input&#95;format&#95;parquet&#95;page&#95;filter&#95;push&#95;down](/ar/reference/settings/formats/input-format#input_format_parquet_page_filter_push_down).
 
 ## use_legacy_to_time {#use_legacy_to_time}
 
@@ -214,6 +224,18 @@ SELECT * FROM t WHERE (a = 1 AND b >= 1) OR (a = 2 AND b > 10) OR (a = 3 AND b >
 يستخدم مكتبة `LZ4` الأصلية لفك ضغط كتل ClickHouse الأصلية، بما في ذلك البيانات المضغوطة باستخدام `LZ4HC` أو بسلسلة مرمِّزات تتضمن `LZ4`.
 معطّل افتراضيًا، وفي هذه الحالة تُستخدم أداة فك ترميز `LZ4` التكيفية الخاصة بـ ClickHouse. تقرأ كلتا الأداتين البيانات المخزَّنة نفسها، لذا لا يتطلب تغيير هذا الإعداد إعادة كتابة أجزاء البيانات.
 ينطبق هذا الإعداد على عمليات فك الضغط المنفَّذة ضمن سياق الاستعلام. أما خارج الاستعلام، فيُستخدم إعداد السياق العام، أو أداة فك الترميز الخاصة بـ ClickHouse إن لم يكن هناك سياق.
+
+## use_native_gcs {#use_native_gcs}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "إعداد جديد لاستخدام Google Cloud SDK الأصلية (google-cloud-cpp) مع دالة الجدول `gcs` وأقراص GCS الديناميكية بدلًا من مسار التوافق مع S3. تُبقي القيمة الافتراضية `false` على السلوك الحالي S3-compatible."}]}]} />
+
+تجريبي. يستخدم هذا الإعداد عميل Google Cloud Storage الأصلي (google-cloud-cpp، أي واجهة GCS JSON API) مع دالة الجدول `gcs` والأقراص الديناميكية التي تحمل `object_storage_type = gcs`، بدلًا من مسار التوافق مع S3 الافتراضي (أي واجهة GCS XML API عبر AWS SDK). أما محرك الجدول `GCS` فيستخدم دائمًا مسار التوافق مع S3.
+
+في دالة الجدول `gcs`، يتحقق العميل الأصلي من الهوية باستخدام Application Default Credentials، أو بيانات اعتماد رمز التحديث `google_adc_*`، أو `NOSIGN`، أو `use_environment_credentials = 0`، بدلًا من أزواج مفتاح الوصول/السر الخاصة بـ HMAC في S3. أما مفاتيح حسابات الخدمة فمتاحة لأقراص GCS المهيأة على الخادم. فعّل هذا الإعداد للتواصل مع GCS بشكل أصلي، أو اتركه معطّلًا (وهي القيمة الافتراضية) للإبقاء على السلوك الحالي S3-compatible، بما في ذلك بيانات اعتماد HMAC الموضعية.
 
 ## use_parquet_metadata_cache {#use_parquet_metadata_cache}
 
@@ -259,7 +281,9 @@ SELECT * FROM t WHERE (a = 1 AND b >= 1) OR (a = 2 AND b > 10) OR (a = 3 AND b >
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "25.8"},{"label": "0"},{"label": "إعداد جديد"}]}]} />
 
-استخدم roaring bitmap لعمليات الحذف الموضعي في Iceberg.
+يحدد كيفية تطبيق ملفات الحذف حسب الموضع في جداول Iceberg. عند تفعيله، تُحمَّل مواضع الصفوف المحذوفة من ملف البيانات في roaring bitmap، ثم تُستخدم لتصفية الصفوف. أما عند تعطيله، فتُقرأ ملفات الحذف بطريقة تدفقية بالتوازي مع ملف البيانات، دون تحميل جميع المواضع المحذوفة في الذاكرة مسبقًا.
+
+تُطبَّق متجهات الحذف دائمًا على هيئة خرائط بتات، بصرف النظر عن هذا الإعداد.
 
 ## use_streaming_marks_compression {#use_streaming_marks_compression}
 
