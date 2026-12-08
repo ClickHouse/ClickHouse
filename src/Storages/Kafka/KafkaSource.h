@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Formats/FormatSettings.h>
 #include <Processors/ISource.h>
 
 #include <Storages/Kafka/StorageKafka.h>
@@ -7,6 +8,7 @@
 #include <Common/Stopwatch.h>
 
 #include <optional>
+#include <Poco/Timespan.h>
 
 
 namespace Poco
@@ -27,7 +29,8 @@ public:
         LoggerPtr log_,
         size_t max_block_size_,
         bool commit_in_suffix = false,
-        std::optional<UInt64> cancel_epoch_ = {});
+        std::optional<UInt64> cancel_epoch_ = {},
+        std::optional<FormatSettings> format_settings_ = {});
     ~KafkaSource() override;
 
     String getName() const override { return storage.getName(); }
@@ -56,6 +59,7 @@ private:
     const Block virtual_header;
     const StreamingHandleErrorMode handle_error_mode;
     const UInt64 cancel_epoch;
+    const std::optional<FormatSettings> format_settings;
 
     Poco::Timespan max_execution_time = 0;
     Stopwatch total_stopwatch {CLOCK_MONOTONIC_COARSE};
