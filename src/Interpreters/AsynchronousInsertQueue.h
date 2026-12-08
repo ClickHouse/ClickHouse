@@ -140,10 +140,9 @@ public:
         /// on submission and charged on flush in the same bucket. Unset unless a quota of the inserting user is keyed by it.
         /// Part of the batching key.
         std::optional<UInt64> quota_normalized_query_hash;
-        /// Host of the originating query's `initial_address`, which a remote shard reached by the flush (a `Distributed`
-        /// over an interserver secret, directly or behind a `Buffer`) re-authenticates the initial user against. Empty
-        /// unless the inserting user is restricted to specific hosts: otherwise the address does not affect
-        /// authentication, and inserts from different clients are coalesced into one flush. Part of the batching key.
+        /// Host of `initial_address`, which a remote shard over an interserver secret authenticates the user against.
+        /// Empty unless the user is restricted to specific hosts, so that inserts from different clients still coalesce.
+        /// Part of the batching key.
         String auth_initial_address;
         std::unique_ptr<Settings> settings;
 

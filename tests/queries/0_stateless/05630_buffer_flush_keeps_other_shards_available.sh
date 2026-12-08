@@ -12,9 +12,8 @@ user_a="ua_05630_${CLICKHOUSE_DATABASE}"
 user_b="ub_05630_${CLICKHOUSE_DATABASE}"
 fp=distributed_sink_pause_before_push
 
-# Rows of different identities are buffered in different shards. While an insert flushes its own shard, which can
-# take a whole destination write, the other shard must stay available to its writers: here the flush is held in the
-# write of a foreground `Distributed` destination, and an insert into the other shard must not wait for it.
+# While an insert flushes the shard of its identity, held here in the write of a foreground `Distributed`, the shard of
+# another identity stays available.
 ${CLICKHOUSE_CLIENT} --multiquery <<EOF
 DROP USER IF EXISTS ${user_a};
 DROP USER IF EXISTS ${user_b};

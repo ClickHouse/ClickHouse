@@ -62,9 +62,7 @@
 #include <Common/FieldVisitorConvertToNumber.h>
 #include <Common/MemoryTracker.h>
 #include <Common/ServerOwnedMemory.h>
-#include <Common/ThreadGroupSwitcher.h>
 #include <Common/ThreadPool.h>
-#include <Common/ThreadStatus.h>
 #include <Common/ProfileEvents.h>
 #include <Common/logger_useful.h>
 #include <Common/quoteString.h>
@@ -127,7 +125,6 @@ namespace ErrorCodes
     extern const int INFINITE_LOOP;
     extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
     extern const int ALTER_OF_COLUMN_IS_FORBIDDEN;
-    extern const int USER_EXPIRED;
     extern const int ACCESS_ENTITY_NOT_FOUND;
     extern const int FAULT_INJECTED;
     extern const int FUNCTION_NOT_ALLOWED;
@@ -139,17 +136,11 @@ namespace ErrorCodes
 namespace FailPoints
 {
     extern const char storage_buffer_fail_capturing_flush_identity[];
-    extern const char storage_buffer_pause_flush_for_other_identity[];
-    extern const char storage_buffer_fail_appending_block[];
     extern const char storage_buffer_fail_after_installing_columns[];
 }
 
-/// Access identity captured from the context that initiated an INSERT into a Buffer. A buffered block is
-/// flushed to the destination through a nested INSERT; without this it would run under the storage's
-/// long-lived, user-less buffer context, which is treated as full access (`Context::getAccess`,
-/// `full_access = !user_id`), so a nested Buffer/Alias/Distributed destination would skip the originating
-/// user's access checks. Replaying this identity onto the flush context bounds the write by the user who
-/// issued the INSERT. Mirrors what `AsynchronousInsertQueue` captures for a deferred flush.
+/// The identity of the user who inserted rows into a `Buffer`, restored onto the context their flush runs in: otherwise the
+/// flush runs in the buffer context, which has full access.
 struct BufferWriteIdentity
 {
     std::optional<UUID> user_id;
@@ -161,47 +152,12 @@ struct BufferWriteIdentity
     String initial_user;
     String authenticated_user;
     String quota_key;
-    /// The originating client addresses: a downstream `Distributed` destination over a cluster secret
-    /// authenticates `initial_user` against `initial_address` on the remote, and IP-keyed quotas are billed
-    /// by `current_address`. Without them the flush would use the buffer context's `0.0.0.0`. Their hosts are
-    /// batch keys (see hasSameFlushIdentity).
+    /// Not compared: a batch is flushed with those of its first insert.
     std::optional<Poco::Net::SocketAddress> current_address;
     std::optional<Poco::Net::SocketAddress> initial_address;
-    /// Quota bucket selectors for `KEYED BY forwarded_ip_address` / `KEYED BY normalized_query_hash`; without
-    /// them the flush would bill an empty forwarded address and hash 0 from the buffer context. Both are
-    /// restored best-effort but are not batch keys (see hasSameFlushIdentity), so a batch bills its first row's
-    /// selector.
     String forwarded_for;
     UInt64 normalized_query_hash = 0;
 
-    /// An unset or wildcard address means the client host is unknown, e.g. in the flush of an asynchronous insert.
-    static bool isKnownClientHost(const std::optional<Poco::Net::SocketAddress> & address)
-    {
-        return address && !address->host().isWildcard();
-    }
-
-    /// Hosts match for batching when neither imposes a different constraint: the client host only (not the full
-    /// socket endpoint - the ephemeral source port is not an authorization boundary), with an unknown host treated
-    /// as no constraint.
-    static bool sameClientHost(const std::optional<Poco::Net::SocketAddress> & a, const std::optional<Poco::Net::SocketAddress> & b)
-    {
-        if (isKnownClientHost(a) && isKnownClientHost(b))
-            return a->host() == b->host();
-        return true;
-    }
-
-    /// Two rows may share a buffer shard only when the flush would authorize and attribute them identically.
-    /// The comparison covers the user-identity fields that are stable however the rows arrive: the access-control
-    /// fields (user, roles, grants), the authentication deadline (the expiry check), the client user names
-    /// (`currentUser()` and triggered views), the quota key and the client hosts. The hosts matter because a
-    /// `Distributed` over a cluster secret - reached directly or through a dependent materialized view -
-    /// authenticates the forwarded `initial_address`, so mixing hosts in one flushed block would let one host's
-    /// rows be authorized under another's. Only the host is compared, and an unknown host imposes no constraint, so
-    /// the same user's async and sync inserts are not spuriously split (see `03554_connection_crash`); a batch that
-    /// mixes them is flushed with an unknown origin (see identityForJoinedBatch).
-    /// The forwarded address and normalized query hash are restored best-effort but never compared. A shard is
-    /// flushed before it accepts a different identity; with several shards the sink routes different identities to
-    /// different shards instead.
     [[nodiscard]] bool hasSameFlushIdentity(const BufferWriteIdentity & other) const
     {
         if (std::tie(user_id, current_roles, external_roles, authentication_valid_until,
@@ -210,30 +166,7 @@ struct BufferWriteIdentity
                         other.current_user, other.initial_user, other.authenticated_user, other.quota_key))
             return false;
 
-        if (!sameClientHost(current_address, other.current_address) || !sameClientHost(initial_address, other.initial_address))
-            return false;
-
-        return sameAuthenticationGrants(other);
-    }
-
-    /// Whether a query under `other` may see the diagnostics of a flush under this identity, its log records and its
-    /// exception: everything the flush restores that can change its outcome or what it logs is the same. That is the
-    /// batch key, with exact client hosts, which a remote shard checks and an IP-keyed quota bills, and the forwarded
-    /// address, which a quota may be keyed by. The normalized query hash is not compared: the quota bucket it selects
-    /// belongs to a statement of the user, not to one of its sessions.
-    [[nodiscard]] bool hasSameFlushOutcome(const BufferWriteIdentity & other) const
-    {
-        return hasSameFlushIdentity(other)
-            && isKnownClientHost(current_address) == isKnownClientHost(other.current_address)
-            && isKnownClientHost(initial_address) == isKnownClientHost(other.initial_address)
-            && forwarded_for == other.forwarded_for;
-    }
-
-private:
-    /// Compare the credential grant limit by content, as `AsynchronousInsertQueue` does: a shared_ptr
-    /// identity comparison would wrongly split two equal limits coming from different sessions.
-    [[nodiscard]] bool sameAuthenticationGrants(const BufferWriteIdentity & other) const
-    {
+        /// By content: equal limits of different sessions are different objects.
         if (static_cast<bool>(authentication_grants) != static_cast<bool>(other.authentication_grants))
             return false;
         return !authentication_grants || authentication_grants->toStringPrecise() == other.authentication_grants->toStringPrecise();
@@ -266,91 +199,39 @@ std::shared_ptr<const BufferWriteIdentity> captureWriteIdentity(const ContextPtr
     return identity;
 }
 
-/// The identity to flush a batch with after rows of `joining` (accepted by `hasSameFlushIdentity`) are added to rows
-/// buffered under `batch`. A remote shard authenticates the whole flushed block by its `initial_address` against the
-/// shard's own policy, which may restrict a user the local policy allows from any host, so the client host is kept
-/// only if every row carries it. Otherwise the batch's origin is unknown, which only a shard allowing any host
-/// accepts: a row whose host is unknown is never authorized under another row's host.
-std::shared_ptr<const BufferWriteIdentity> identityForJoinedBatch(
-    const std::shared_ptr<const BufferWriteIdentity> & batch, const BufferWriteIdentity & joining)
-{
-    if (BufferWriteIdentity::isKnownClientHost(batch->initial_address)
-        == BufferWriteIdentity::isKnownClientHost(joining.initial_address))
-        return batch;
-
-    auto joined = std::make_shared<BufferWriteIdentity>(*batch);
-    joined->initial_address = Poco::Net::SocketAddress();
-    return joined;
-}
-
 void restoreWriteIdentity(const ContextMutablePtr & insert_context, const BufferWriteIdentity & identity)
 {
-    /// No originating user means an internal/server-initiated insert; keep the trusted user-less buffer
-    /// context, exactly as before this identity propagation was introduced.
+    /// An internal insert keeps the buffer context.
     if (!identity.user_id)
         return;
 
-    /// Fail closed if the authentication method that buffered these rows expired before the flush. The
-    /// deferred flush has no session to re-validate the user, so without this a token could buffer rows
-    /// just before expiry and have a background flush write them afterwards. `AsynchronousInsertQueue`
-    /// checks the same way. 0 means no expiry.
-    if (identity.authentication_valid_until != 0)
-    {
-        const time_t now = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
-        if (now > identity.authentication_valid_until)
-            throw Exception(ErrorCodes::USER_EXPIRED, "Authentication method used to buffer the flushed rows has expired");
-    }
-
-    /// Replay the originating identity so the nested INSERT (and any further Buffer/Alias/Distributed hop)
-    /// is authorized as the user who issued the INSERT, not as the full-access buffer context. The external
-    /// roles are not granted locally, so re-apply the current roles without the grant check.
     const String database = insert_context->getCurrentDatabase();
     insert_context->setUser(*identity.user_id, identity.external_roles, identity.authentication_grants, identity.authentication_valid_until);
+    /// External roles are not granted locally.
     insert_context->setCurrentRoles(identity.current_roles, /*check_grants=*/ false);
-
-    /// `setUser` switches to the default database of the user, but a flush keeps the current database of the buffer
-    /// context, so the names it does not qualify (the table of a `Distributed` named without a database, a dictionary in
-    /// a default expression) resolve the same whoever buffered the rows.
+    /// `setUser` switches to the default database of the user; keep the one of the buffer context, which may be none.
     if (database != insert_context->getCurrentDatabase())
         insert_context->setCurrentDatabaseUnchecked(database, /*allow_empty=*/ true);
 
-    /// setUser restores only the access-control identity, not the ClientInfo user names that
-    /// currentUser()/initialUser() and any triggered materialized views observe; restore them too.
     insert_context->setCurrentUserName(identity.current_user);
     insert_context->setInitialUserName(identity.initial_user);
     insert_context->setAuthenticatedUserName(identity.authenticated_user);
     insert_context->setQuotaClientKey(identity.quota_key);
-
-    /// Restore the originating client addresses so a downstream `Distributed` destination over a cluster
-    /// secret authenticates the user against the real client address, and IP-keyed quotas bill the
-    /// originating bucket, instead of the buffer context's `0.0.0.0`.
     if (identity.current_address)
         insert_context->setCurrentAddress(*identity.current_address);
     if (identity.initial_address)
         insert_context->setInitialAddress(*identity.initial_address);
-
-    /// Restore the remaining quota bucket selectors so a `KEYED BY forwarded_ip_address` or
-    /// `KEYED BY normalized_query_hash` quota bills the originating bucket instead of an empty forwarded
-    /// address and hash 0 from the buffer context.
     if (!identity.forwarded_for.empty())
         insert_context->setForwardedFor(identity.forwarded_for);
     if (identity.normalized_query_hash != 0)
         insert_context->setNormalizedQueryHash(identity.normalized_query_hash);
 }
 
-/// A write forwarded through more tables than this is refused rather than authorized in part: reading the metadata of an
-/// `Alias` follows its chain to the end without checks, so the hops beyond would reveal the schema of their target.
+/// A deeper write is refused: reading the metadata of an `Alias` chain follows it to the end without checks.
 constexpr size_t max_forwarded_insert_depth = 16;
 
-/// Checks, without writing, the `INSERT` privileges of the user of `context` that a write into `table` checks as it
-/// writes: on the targets of the materialized views that depend on `table`, and hop by hop on every table the write is
-/// forwarded to (the target of an `Alias`, the destination of a `Buffer`, the target of a materialized view, the table of
-/// a local shard of a `Distributed`, the storage behind a proxy such as a table created from a table function), and so
-/// on from each of them. Each is checked for the columns its write names: the whole table for the target of an `Alias`
-/// and the destination of a `Buffer`, as `StorageAlias::write` and `BufferSink` check them, and the columns that a
-/// `Distributed` sends for the table of its local shard. A materialized view and what is behind it are checked
-/// with the rights of its SQL security, as its write is. A remote shard authorizes its part of the write itself. The
-/// caller checks `INSERT` on `table`.
+/// Checks, without writing, the `INSERT` privileges that a write into `table` checks on the tables it is forwarded to and
+/// on the targets of dependent materialized views, as the write does. The caller checks `table` itself.
 void checkForwardedInsertAccess(const StoragePtr & table, const ContextPtr & context, size_t depth = 0)
 {
     if (depth >= max_forwarded_insert_depth)
@@ -377,7 +258,7 @@ void checkForwardedInsertAccess(const StoragePtr & table, const ContextPtr & con
     };
 
     auto & catalog = DatabaseCatalog::instance();
-    /// With `materialized_views_ignore_errors` the write skips a dependent view that fails, a denial included.
+    /// A write with `materialized_views_ignore_errors` skips the views that fail.
     if (!context->getSettingsRef()[Setting::materialized_views_ignore_errors])
     {
         for (const auto & view_id : catalog.getDependentViews(table->getStorageID()))
@@ -405,8 +286,7 @@ void checkForwardedInsertAccess(const StoragePtr & table, const ContextPtr & con
     }
     else if (const auto * distributed = table->as<StorageDistributed>())
     {
-        /// A shard with a local replica among those the write selects (as `DistributedSink` selects them) is written here,
-        /// by a nested `INSERT` into its table under this identity, which resolves an empty database name as it does.
+        /// `DistributedSink` writes a selected local shard by an `INSERT` into its table.
         const auto & settings = context->getSettingsRef();
         const auto & remote_table = distributed->getRemoteTableName();
         if (settings[Setting::prefer_localhost_replica] && !remote_table.empty())
@@ -428,7 +308,7 @@ void checkForwardedInsertAccess(const StoragePtr & table, const ContextPtr & con
     }
     else if (const auto * proxy = dynamic_cast<const StorageProxy *>(table.get()))
     {
-        /// The same table, which the write into the proxy does not check again.
+        /// The same table, which its write does not check again.
         checkForwardedInsertAccess(proxy->getNested(), context, depth + 1);
     }
 
@@ -441,36 +321,6 @@ void checkForwardedInsertAccess(const StoragePtr & table, const ContextPtr & con
         checkForwardedInsertAccess(next, context, depth + 1);
     }
 }
-
-/// Runs the current thread, and any thread it starts, in a child of its query's thread group without the client logs
-/// queue (`createForExplainAnalyze` makes a plain child), so their log records do not reach the client of the query,
-/// while memory and profile events are still accounted to it. Detaching the query's own group instead would race with
-/// the other threads of the query that run in it in parallel: whichever finished first would restore the queue for the
-/// others.
-class LogsHiddenFromClient
-{
-public:
-    explicit LogsHiddenFromClient(ThreadName thread_name)
-    {
-        if (auto query_thread_group = CurrentThread::getGroup())
-        {
-            auto thread_group = ThreadGroup::createForExplainAnalyze(query_thread_group);
-            thread_group->attachInternalTextLogsQueue(nullptr, LogsLevel::none);
-            switcher.emplace(thread_group, thread_name, /*allow_existing_group=*/ true);
-            if (CurrentThread::getGroup() != thread_group)
-                throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot run in a thread group without the client logs queue");
-        }
-        else
-        {
-            /// Without a thread group no other thread can inherit the queue, so hiding the current thread's is enough.
-            hide_logs_from_client.emplace();
-        }
-    }
-
-private:
-    std::optional<ThreadGroupSwitcher> switcher;
-    std::optional<CurrentThread::HideLogsFromClientScope> hide_logs_from_client;
-};
 
 }
 
@@ -1265,8 +1115,6 @@ public:
     {
         // Check table structure.
         metadata_snapshot->check(getHeader(), true);
-        /// Captured once from the initiating query's context and replayed onto the flush context so the
-        /// forwarded write is bounded by this user even on a later background flush.
         write_identity = captureWriteIdentity(getContext());
     }
 
@@ -1284,14 +1132,10 @@ public:
         if (destination)
         {
             getContext()->checkAccess(AccessType::INSERT, destination->getStorageID());
-            /// Refuse rows the flush could not write now, while the user can still be told: a flush that is denied drops
-            /// them with only a log record. The check runs in the context the flush runs in, whose settings come from the
-            /// buffer context and the user's profile, not from this query, e.g. whether a shard with a local replica is
-            /// written here. Once per insert, as it costs about as much as planning an insert into the destination.
+            /// Refuse what the flush could not write while the user can still be told: a denied flush drops the rows.
+            /// Checked in the flush context, whose settings decide what the flush writes.
             if (!forwarded_insert_checked)
             {
-                /// Rebuilding the access of the definer of a view the check reaches logs its grants at trace level.
-                LogsHiddenFromClient logs_hidden_from_client(getThreadName());
                 checkForwardedInsertAccess(destination, storage.makeFlushContext(*write_identity));
                 forwarded_insert_checked = true;
             }
@@ -1322,9 +1166,7 @@ public:
         /// We loop through the buffers, trying to lock mutex. No more than one lap.
         auto shard_num = start_shard_num;
 
-        /// Prefer the least busy shard that is empty or already holds rows of the same access identity, so the
-        /// insert does not have to flush a different identity's rows first (see insertIntoBuffer). Only if no
-        /// such shard can be locked, fall back to the least busy one, which will flush before accepting this.
+        /// Prefer a shard that is empty or holds rows of the same identity, which need not be flushed first.
         StorageBuffer::Buffer * chosen_buffer = nullptr;
         std::unique_lock<std::mutex> chosen_lock;
         size_t chosen_shard_rows = 0;
@@ -1364,8 +1206,7 @@ public:
 
         StorageBuffer::Buffer * buffer_to_use = chosen_buffer ? chosen_buffer : least_busy_buffer;
         std::unique_lock<std::mutex> & lock_to_use = chosen_buffer ? chosen_lock : least_busy_lock;
-        /// Keep only the selected shard locked: the other one stays available to its own writers while this insert
-        /// appends and possibly flushes, which can take a whole destination write.
+        /// Do not hold the other shard through a possible flush of the selected one.
         if (chosen_buffer && least_busy_lock.owns_lock())
             least_busy_lock.unlock();
 
@@ -1393,10 +1234,7 @@ private:
         /// Sort the columns in the block. This is necessary to make it easier to concatenate the blocks later.
         Block sorted_block = block.sortColumns();
 
-        /// Flush before mixing rows of a different access identity into a shard, so each flushed block is
-        /// authorized under one identity (mirrors the metadata_version flush below). Not for a destinationless
-        /// Buffer, whose flush would just discard the earlier rows. first_write_time is non-zero exactly when
-        /// the shard holds data, and write_identity is set together with it.
+        /// Each block is flushed under one identity. A destinationless `Buffer` would just discard the earlier rows.
         const bool identity_changed = static_cast<bool>(storage.destination_id)
             && buffer.first_write_time && !buffer.write_identity->hasSameFlushIdentity(*write_identity);
 
@@ -1414,26 +1252,11 @@ private:
             buffer.metadata_version = metadata_version;
         }
 
-        /// The shard's identity, and the first write time of an empty shard which goes together with it, are published
-        /// only once the block is appended: a block that fails to append must not change the authority of the rows
-        /// accepted before it.
         const bool shard_was_empty = !buffer.first_write_time;
-        std::shared_ptr<const BufferWriteIdentity> identity_after_append = buffer.write_identity;
-        if (shard_was_empty)
-            identity_after_append = write_identity;
-        else if (storage.destination_id)
-            identity_after_append = identityForJoinedBatch(buffer.write_identity, *write_identity);
-
         size_t old_rows = buffer.data.rows();
         size_t old_bytes = buffer.data.allocatedBytes();
 
-        fiu_do_on(FailPoints::storage_buffer_fail_appending_block,
-        {
-            throw Exception(ErrorCodes::FAULT_INJECTED, "Injected failure while appending a block to a Buffer shard");
-        });
-
-        /// A failed append into an empty shard leaves the columns it installed, without rows. Drop them, so that the shard
-        /// is empty again instead of holding a block without the identity of any rows.
+        /// A failed first append must not leave the columns it installed in the shard, which has no identity.
         bool appended = false;
         SCOPE_EXIT(
         {
@@ -1444,8 +1267,10 @@ private:
         appended = true;
 
         if (shard_was_empty)
+        {
             buffer.first_write_time = current_time;
-        buffer.write_identity = std::move(identity_after_append);
+            buffer.write_identity = write_identity;
+        }
 
         storage.total_writes.rows += (buffer.data.rows() - old_rows);
         /// The allocation can shrink after sorting.
@@ -1739,9 +1564,7 @@ bool StorageBuffer::flushBuffer(Buffer & buffer, bool check_thresholds, bool loc
     CurrentMetrics::sub(CurrentMetrics::StorageBufferRows, block_rows);
     CurrentMetrics::sub(CurrentMetrics::StorageBufferBytes, block_bytes);
 
-    /// The block is out of `buffer.data` now: put it back on any exit unless it was delivered or deliberately
-    /// discarded, so that no failure from here on (preparing the flush, writing, classifying a failure) loses an
-    /// accepted batch. Nothing above may throw.
+    /// Put the block back on any exit unless it was delivered or discarded. Nothing above may throw.
     bool block_settled = false;
     SCOPE_EXIT(
     {
@@ -1776,10 +1599,7 @@ bool StorageBuffer::flushBuffer(Buffer & buffer, bool check_thresholds, bool loc
 
     const bool flushed_under_user_identity = buffer.write_identity && buffer.write_identity->user_id.has_value();
 
-    /// A flush triggered by an operation under another identity (another user, credential or roles, or a session of the
-    /// same user with another quota key, client host or forwarded address; an insert, `OPTIMIZE`, `DROP`) must show it
-    /// nothing of the buffering identity: neither the log records of rebuilding its access (its name, roles and grants
-    /// are logged at trace level) or of the write, nor the exception, which is replaced below.
+    /// An operation of another identity that triggers the flush does not get its exception.
     const auto triggering_context = CurrentThread::tryGetQueryContext();
     bool flushed_for_other_identity = false;
     if (flushed_under_user_identity && triggering_context)
@@ -1788,44 +1608,31 @@ bool StorageBuffer::flushBuffer(Buffer & buffer, bool check_thresholds, bool loc
         {
             throw Exception(ErrorCodes::FAULT_INJECTED, "Injected failure while capturing the identity that triggered a flush");
         });
-        flushed_for_other_identity = !buffer.write_identity->hasSameFlushOutcome(*captureWriteIdentity(triggering_context));
-    }
-
-    /// Its records and those of any thread it starts, e.g. the workers of a foreground `Distributed` insert, are kept
-    /// from that client, even while flushes of other shards run in its thread group in parallel.
-    std::optional<LogsHiddenFromClient> logs_hidden_from_client;
-    if (flushed_for_other_identity)
-    {
-        logs_hidden_from_client.emplace(ThreadName::BACKGROUND_BUFFER_FLUSH_SCHEDULE_POOL);
-        FailPointInjection::pauseFailPoint(FailPoints::storage_buffer_pause_flush_for_other_identity);
+        flushed_for_other_identity = !buffer.write_identity->hasSameFlushIdentity(*captureWriteIdentity(triggering_context));
     }
 
     Stopwatch watch;
-    FlushState flush_state;
+    ContextPtr flush_context;
     try
     {
-        writeBlockToDestination(block_to_write, getDestinationTable(), buffer.write_identity, /*query_context=*/ nullptr, &flush_state);
+        writeBlockToDestination(block_to_write, getDestinationTable(), buffer.write_identity, /*query_context=*/ nullptr, &flush_context);
     }
     catch (...)
     {
         ProfileEvents::increment(ProfileEvents::StorageBufferErrorOnFlush);
 
-        /// A block that the identity which buffered it may no longer write is dropped with an error logged, and not
-        /// retried: the user or one of their roles was dropped, their credential expired, or the write was denied one of
-        /// their privileges (which their insert checked on the tables that existed then). Retaining the block would wedge
-        /// the shard for every other identity, the background flush, `OPTIMIZE` and `ALTER`. A failure to rebuild the
-        /// flush context that leaves the identity valid (e.g. its default database is detached) and any other failure to
-        /// write, including a denial that is not of these privileges (by a remote shard, of the definer of a view, or of
-        /// an operation that runs only in a query of a user), keeps the block for retry.
+        /// A block its user may no longer write is dropped rather than wedging the shard: the user or one of their roles
+        /// was dropped, or the write was denied one of their privileges, as recorded in the flush context. Any other
+        /// failure keeps the block for retry.
         const auto lost_write_access = [&]
         {
             const int code = getCurrentExceptionCode();
-            if (!flush_state.context)
-                return code == ErrorCodes::USER_EXPIRED || code == ErrorCodes::ACCESS_ENTITY_NOT_FOUND;
+            if (!flush_context)
+                return code == ErrorCodes::ACCESS_ENTITY_NOT_FOUND;
             if (code != ErrorCodes::ACCESS_DENIED && code != ErrorCodes::READONLY && code != ErrorCodes::QUERY_IS_PROHIBITED
                 && code != ErrorCodes::FUNCTION_NOT_ALLOWED)
                 return false;
-            const auto & privileges = flush_state.context->getQueryPrivilegesInfo();
+            const auto & privileges = flush_context->getQueryPrivilegesInfo();
             std::lock_guard privileges_lock(privileges.mutex);
             return !privileges.missing_privileges.empty();
         };
@@ -1843,10 +1650,6 @@ bool StorageBuffer::flushBuffer(Buffer & buffer, bool check_thresholds, bool loc
             return true;
         }
 
-        /// Downstream/transient failure, with the local identity still able to deliver: the block goes back to its
-        /// place in the buffer (see above) and is retried later. Do not surface the buffering identity's exception
-        /// (its name, required grants, table names, quota usage) to an operation under another identity that triggered
-        /// the flush; the background flush records the cause server-side.
         if (flushed_for_other_identity)
             throw Exception(
                 getCurrentExceptionCode(),
@@ -1870,12 +1673,8 @@ ContextMutablePtr StorageBuffer::makeFlushContext(const BufferWriteIdentity & id
 {
     auto flush_context = Context::createCopy(getContext());
     flush_context->makeQueryContext();
-    /// A flush is a deferred background write, not an interactive query, even though it carries the
-    /// originating user below: this keeps functions that may run only in user-issued queries (AI functions)
-    /// rejected in it, as in merges and mutations.
+    /// Keeps AI functions rejected in it, as in merges and mutations.
     flush_context->setBackgroundOperation();
-    /// Bound the forwarded INSERT by the user who initiated it, so a nested Buffer/Alias/Distributed
-    /// destination is re-authorized as that user instead of the full-access buffer context.
     restoreWriteIdentity(flush_context, identity);
     return flush_context;
 }
@@ -1886,9 +1685,9 @@ void StorageBuffer::writeBlockToDestination(
     StoragePtr table,
     const std::shared_ptr<const BufferWriteIdentity> & write_identity,
     const Context * query_context,
-    FlushState * state)
+    ContextPtr * flush_context)
 {
-    /// A block may have columns but no rows, and then possibly no identity either: there is nothing to write.
+    /// Columns without rows have no identity to be flushed under.
     if (!destination_id || block.rows() == 0)
         return;
 
@@ -1902,20 +1701,14 @@ void StorageBuffer::writeBlockToDestination(
     }
     ServerOwnedMemoryScope temporarily_disable_memory_tracker;
 
-    /// Done before the destination schema is read so an `Alias` is resolved under the restored identity rather than the
-    /// buffer context.
     auto insert_context = makeFlushContext(*write_identity);
-    if (state)
-        state->context = insert_context;
+    if (flush_context)
+        *flush_context = insert_context;
     if (query_context)
         insert_context->shareQueryMaxThreadsSnapshot(*query_context);
 
-    /// Authorize the whole write under the restored identity before writing any of it, and before the destination schema
-    /// is read, intersected, or used to emit a "columns discarded" warning, which would otherwise tell an unauthorized
-    /// user a real column (a warning, then ACCESS_DENIED) from an absent one and let it probe the schema of a table it
-    /// cannot see. The insert checked the same, but only for the tables that existed then, and access may have been
-    /// revoked since. Reading an `Alias`'s metadata follows it through every hop to the final target, which is
-    /// authorized hop by hop here too.
+    /// Before the destination's metadata is read, which would otherwise tell an unauthorized user its real columns from
+    /// absent ones. Access may have changed since the insert.
     insert_context->checkAccess(AccessType::INSERT, destination_id);
     checkForwardedInsertAccess(table, insert_context);
 
@@ -2361,7 +2154,7 @@ The same happens if the subordinate table does not exist when the buffer is flus
 
 Buffered data is flushed on behalf of the user who inserted it. An `INSERT` into a Buffer table therefore requires the `INSERT` privilege on the destination table and on every table the data is forwarded to, such as the destination of a nested Buffer table, the target of an `Alias` table, or the table of a local shard of a `Distributed` table. The definers of the materialized views that write the data further need the privilege on their target tables, as for a direct `INSERT`. Otherwise the `INSERT` fails.
 
-Access is checked again when the data is flushed, against the access-control state current then, not the state when the data was inserted. If the user who inserted the data no longer has a required privilege by then (a grant was revoked, the user or one of their roles was dropped, or the credential used for the insert expired), the data is not written. It is dropped without a retry, and an error message is entered in the server log; the query that triggered the flush, if any, does not fail. A missing privilege of a materialized view's definer, or a refusal by a remote shard, keeps the data in the buffer, and the flush is retried.
+Access is checked again when the data is flushed, against the access-control state current then, not the state when the data was inserted. If the user who inserted the data no longer has a required privilege by then (a grant was revoked, or the user or one of their roles was dropped), the data is not written. It is dropped without a retry, and an error message is entered in the server log; the query that triggered the flush, if any, does not fail. A missing privilege of a materialized view's definer, or a refusal by a remote shard, keeps the data in the buffer, and the flush is retried.
 
 If the server is restarted abnormally, the data in the buffer is lost.
 

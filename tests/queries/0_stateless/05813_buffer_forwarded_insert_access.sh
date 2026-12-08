@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # An insert into a Buffer is denied when its user may not write where the flush would write. A batch whose user lost a
-# privilege before the flush is dropped with an error logged, without an exception and without being written, while a
-# denial that is not about the privileges of the user keeps the batch buffered.
+# privilege before the flush is dropped with an error logged; other failures keep it buffered.
 # https://github.com/ClickHouse/clickhouse-private/issues/87440
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -27,8 +26,7 @@ DROP DATABASE IF EXISTS ${protected_db};
 CREATE DATABASE ${protected_db};
 CREATE TABLE ${protected_db}.t (s String) ENGINE = MergeTree ORDER BY s;
 DROP USER IF EXISTS ${user}, ${definer_ok}, ${definer_no}, ${shard_user};
--- The flush writes the shard of a Distributed table with a local replica here, as the user, if the user's profile says
--- so; the insert checks it the same way.
+-- The profile of the user decides whether the flush writes a local shard here.
 CREATE USER ${user} SETTINGS prefer_localhost_replica = 1;
 CREATE USER ${definer_ok}, ${definer_no};
 GRANT INSERT, SELECT, OPTIMIZE ON ${db}.* TO ${user};
@@ -64,9 +62,7 @@ ${CLICKHOUSE_CLIENT} --query "OPTIMIZE TABLE ${db}.dist_cols_buf"
 echo -n "written:                    "; ${CLICKHOUSE_CLIENT} --query "SELECT groupArray((s, extra)) FROM ${protected_db}.cols"
 
 echo "## The local shard of a Distributed destination naming its table without a database"
-# A flush keeps the current database of the buffer context, which has none, rather than the default database of the
-# user, which has a table of that name the user may write. The insert is refused rather than buffered for a flush that
-# cannot resolve the name.
+# A flush has no current database, whatever the default database of the user: the insert is refused.
 ${CLICKHOUSE_CLIENT} --multiquery <<EOF
 CREATE TABLE ${protected_db}.t_nodb (s String) ENGINE = MergeTree ORDER BY s;
 GRANT INSERT ON ${protected_db}.t_nodb TO ${shard_user};
@@ -140,8 +136,7 @@ echo -n "written by the view:        "; ${CLICKHOUSE_CLIENT} --query "SELECT gro
 echo -n "direct insert denied:       "; denied run_user --query "INSERT INTO ${db}.src_no SETTINGS async_insert = 0 VALUES ('mv')"
 echo -n "insert denied:              "; denied run_user --query "INSERT INTO ${db}.buf_no SETTINGS async_insert = 0 VALUES ('mv')"
 echo -n "nothing buffered:           "; ${CLICKHOUSE_CLIENT} --query "SELECT count() FROM ${db}.buf_no"
-# With `materialized_views_ignore_errors` a direct insert skips the view its definer may not write, and so must the
-# insert into the buffer and its flush. The setting is in the profile of the user, so the flush has it too.
+# With `materialized_views_ignore_errors` in the profile of the user, the insert and its flush skip the denied view.
 ignore_user="u_05813_ignore_${CLICKHOUSE_DATABASE}"
 ${CLICKHOUSE_CLIENT} --multiquery <<EOF
 DROP USER IF EXISTS ${ignore_user};
@@ -171,8 +166,7 @@ echo -n "not written:                "; ${CLICKHOUSE_CLIENT} --query "SELECT cou
 echo -n "dropped:                    "; ${CLICKHOUSE_CLIENT} --query "SELECT count() FROM ${db}.lost_buf WHERE s = 'lost'"
 
 echo "## A denial that is not about the privileges of the user"
-# A flush is a background operation, which rejects AI functions with ACCESS_DENIED although no privilege is missing. The
-# batch is kept, the error reaches the flush, and the batch is written once the cause is gone.
+# A flush rejects AI functions with ACCESS_DENIED although no privilege is missing: the batch is kept.
 ${CLICKHOUSE_CLIENT} --multiquery <<EOF
 DROP NAMED COLLECTION IF EXISTS ${nc};
 CREATE NAMED COLLECTION ${nc} AS provider = 'openai', endpoint = 'http://localhost:1/v1/chat/completions', api_key = 'fake-key';

@@ -1,8 +1,6 @@
 #!/usr/bin/env bash
-# A flush is billed to the quota key of the session that buffered the rows. When another session of the same user, with
-# another quota key, triggers the flush and the quota of the buffering session is exceeded, it gets the neutral exception,
-# not the quota usage of the other session, while the buffering session itself gets the cause.
-# https://github.com/ClickHouse/ClickHouse/pull/131080#discussion_r4763948084
+# A flush is billed to the quota key of the session that buffered the rows. Another session of the same user that
+# triggers it gets a neutral exception, not that quota usage, while the buffering session gets the cause.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
