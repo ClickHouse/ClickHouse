@@ -23,7 +23,7 @@ cleanup()
     ${CLICKHOUSE_CLIENT} -q "
         SET ast_fuzzer_any_query = 0;
         ATTACH TABLE IF NOT EXISTS t_kv; ATTACH TABLE IF NOT EXISTS t_pos; ATTACH TABLE IF NOT EXISTS t_lit; ATTACH TABLE IF NOT EXISTS t_s3;
-        DROP TABLE IF EXISTS t_kv; DROP TABLE IF EXISTS t_pos; DROP TABLE IF EXISTS t_lit; DROP TABLE IF EXISTS t_s3; DROP TABLE IF EXISTS t_host;
+        DROP TABLE IF EXISTS t_kv; DROP TABLE IF EXISTS t_pos; DROP TABLE IF EXISTS t_lit; DROP TABLE IF EXISTS t_s3;
     " && ${CLICKHOUSE_CLIENT} -q "DROP NAMED COLLECTION IF EXISTS ${NC}; DROP NAMED COLLECTION IF EXISTS ${NC}_s3"
     rm -rf "${P}"* "${L:?}"
 }
@@ -58,10 +58,6 @@ done
 
 # The stored definition holds the value, not the expression.
 ${CLICKHOUSE_CLIENT} -q "SELECT count() FROM system.tables WHERE database = currentDatabase() AND name = 't_kv' AND engine_full LIKE '%now64%'"
-
-# An expression with a function that has a value of its own on each server stays as written.
-${CLICKHOUSE_CLIENT} -q "SET ast_fuzzer_any_query = 0; CREATE TABLE t_host (x Int32) ENGINE = IcebergLocal(${NC}, path = concat('${P}host_', hostName()))"
-${CLICKHOUSE_CLIENT} -q "SELECT count() FROM system.tables WHERE database = currentDatabase() AND name = 't_host' AND engine_full LIKE '%hostName()%'"
 
 # Restart: a second clickhouse-local process with the same --path. It reads local lake tables under its working directory.
 mkdir -p "${L}"

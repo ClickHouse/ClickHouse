@@ -2,10 +2,11 @@ t_mongodb	CREATE TABLE default.t_mongodb (`x` UInt8) ENGINE = MongoDB(\'127.0.0.
 t_mysql	CREATE TABLE default.t_mysql (`x` UInt8) ENGINE = MySQL(\'127.0.0.1:3306\', \'d\', \'a\', \'u\', \'[HIDDEN]\')
 t_mysql_identifier	CREATE TABLE default.t_mysql_identifier (`x` UInt8) ENGINE = MySQL(\'127.0.0.1:3306\', d, a, \'u\', \'[HIDDEN]\')
 t_mysql_query	CREATE TABLE default.t_mysql_query (`x` UInt8) ENGINE = MySQL(\'127.0.0.1:3306\', \'d\', query(\'SELECT x FROM a\'), \'u\', \'[HIDDEN]\')
-t_mysql_server_constant	CREATE TABLE default.t_mysql_server_constant (`x` UInt8) ENGINE = MySQL(concat(hostName(), \':3306\'), toString(getServerSetting(\'max_connections\')), toString(getMergeTreeSetting(\'index_granularity\')), \'u\', \'[HIDDEN]\')
 t_mysql_subquery	CREATE TABLE default.t_mysql_subquery (`x` UInt8) ENGINE = MySQL(\'127.0.0.1:3306\', \'d\', (SELECT x FROM a), \'u\', \'[HIDDEN]\')
 t_postgresql	CREATE TABLE default.t_postgresql (`x` UInt8) ENGINE = PostgreSQL(\'127.0.0.1:5432\', \'d\', \'a\', \'u\', \'[HIDDEN]\', sslmode = \'require\')
 t_postgresql_query	CREATE TABLE default.t_postgresql_query (`x` UInt8) ENGINE = PostgreSQL(\'127.0.0.1:5432\', \'d\', query(\'SELECT x FROM a\'), \'u\', \'[HIDDEN]\')
 t_table_function	CREATE TABLE default.t_table_function (`x` UInt8) AS mysql(\'127.0.0.1:3306\', \'d\', if(getSetting(\'use_hive_partitioning\'), \'a\', \'b\'), \'u\', \'[HIDDEN]\')
 secrets shown	0
+attached	1
+server and query values stored	1
 attached	1

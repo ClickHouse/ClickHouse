@@ -14,12 +14,9 @@ CREATE TABLE t_mongodb (x UInt8) ENGINE = MongoDB('127.0.0.1:27017', 'd', if(get
 CREATE TABLE t_mysql_query (x UInt8) ENGINE = MySQL('127.0.0.1:3306', 'd', query(concat('SELECT x FROM ', if(getSetting('use_hive_partitioning'), 'a', 'b'))), 'u', 'p');
 CREATE TABLE t_postgresql_query (x UInt8) ENGINE = PostgreSQL('127.0.0.1:5432', 'd', query(concat('SELECT x FROM ', if(getSetting('use_hive_partitioning'), 'a', 'b'))), 'u', 'p');
 
--- Literals, identifiers and a subquery stay as written, and so does an expression with a function that has a value of its own on
--- each server.
+-- Literals, identifiers and a subquery stay as written.
 CREATE TABLE t_mysql_identifier (x UInt8) ENGINE = MySQL('127.0.0.1:3306', d, a, 'u', 'p');
 CREATE TABLE t_mysql_subquery (x UInt8) ENGINE = MySQL('127.0.0.1:3306', 'd', (SELECT x FROM a), 'u', 'p');
-CREATE TABLE t_mysql_server_constant (x UInt8) ENGINE = MySQL(concat(hostName(), ':3306'),
-    toString(getServerSetting('max_connections')), toString(getMergeTreeSetting('index_granularity')), 'u', 'p');
 
 -- The table function path is not changed: a table created AS mysql(...) keeps its arguments as written.
 CREATE TABLE t_table_function (x UInt8) AS mysql('127.0.0.1:3306', 'd', if(getSetting('use_hive_partitioning'), 'a', 'b'), 'u', 'p');
@@ -38,6 +35,19 @@ SET use_hive_partitioning = 0;
 ATTACH TABLE t_mysql_tls;
 SELECT 'attached', count() FROM system.tables WHERE database = currentDatabase() AND name = 't_mysql_tls';
 
+-- A function of the server or of the query is evaluated too: the ATTACH below has no client headers and does not allow
+-- getClientHTTPHeader.
+SET allow_get_client_http_header = 1;
+CREATE TABLE t_mysql_server (x UInt8) ENGINE = MySQL(concat(hostName(), ':3306'),
+    toString(getServerSetting('max_connections')), concat('t', getClientHTTPHeader('X-Token')), 'u', 'p');
+SELECT 'server and query values stored', engine_full = format('MySQL(\'{}:3306\', \'{}\', \'t\', \'u\', \'[HIDDEN]\')',
+    hostName(), toString(getServerSetting('max_connections')))
+FROM system.tables WHERE database = currentDatabase() AND name = 't_mysql_server';
+DETACH TABLE t_mysql_server;
+SET allow_get_client_http_header = 0;
+ATTACH TABLE t_mysql_server;
+SELECT 'attached', count() FROM system.tables WHERE database = currentDatabase() AND name = 't_mysql_server';
+
 DROP TABLE t_mysql;
 DROP TABLE t_postgresql;
 DROP TABLE t_mongodb;
@@ -45,6 +55,6 @@ DROP TABLE t_mysql_query;
 DROP TABLE t_postgresql_query;
 DROP TABLE t_mysql_identifier;
 DROP TABLE t_mysql_subquery;
-DROP TABLE t_mysql_server_constant;
+DROP TABLE t_mysql_server;
 DROP TABLE t_table_function;
 DROP TABLE t_mysql_tls;
