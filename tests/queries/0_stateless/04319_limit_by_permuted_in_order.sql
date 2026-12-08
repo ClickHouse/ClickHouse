@@ -2,6 +2,8 @@
 -- no-random-settings, no-random-merge-tree-settings, no-parallel-replicas: Explain output may differ
 
 SET max_threads = 16;
+-- The pipeline width must stay `max_threads`; the free-memory limiter lowers it under load.
+SET max_threads_min_free_memory_per_thread = 0;
 
 -- { echo }
 

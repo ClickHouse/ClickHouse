@@ -71,9 +71,29 @@ public:
 
     void applyOrder(const SortDescription & sort_description);
 
-    /// Skip the resize-to-one-stream and run one `LimitByTransform` per input stream.
-    /// Set by `optimizeLimitByPerPartition`; assumes upstream streams carry disjoint
-    /// partition sets so no `LIMIT BY` group spans two streams.
+    /// Whether the step may run on several threads by scattering its rows by the hash of the `LIMIT BY`
+    /// keys. The scatter makes the streams disjoint, but changes the order of the rows, which an input-order
+    /// requirement forbids. Execution in the order of the keys needs the rows of a group to stay contiguous,
+    /// so it keeps the first rows of every group on each sorted stream and scatters only these.
+    [[nodiscard]] bool canRunInParallel() const { return !preservesInputOrder(); }
+
+    /// Allow the step to run on several threads by scattering its rows by the hash of the `LIMIT BY` keys.
+    /// The caller guarantees that `canRunInParallel` holds, and that no later optimization gives the step an
+    /// input order to keep.
+    void enableParallelLimitBy() { parallel_limit_by = true; }
+
+    /// Let a parallel `LIMIT BY` hold back the rows that reach the scatter, so that it scatters them in
+    /// larger pieces: the scatter itself holds them for unordered input (see
+    /// `ScatterByPartitionTransform::createForGroupLimit`), and the sorted transform of every stream for
+    /// input in the order of the keys. Both bound the delay by the input rows that they consume, so this is
+    /// enabled only when the input comes straight from a read and cannot stall behind a step that suppresses
+    /// rows. This affects only performance, so it is not serialized.
+    void coalesceBeforeScatter() { coalesce_before_scatter = true; }
+
+    /// Skip the resize-to-one-stream and limit every input stream on its own. Set when the streams carry
+    /// disjoint sets of groups, so no `LIMIT BY` group spans two streams: table partitions read one per
+    /// stream (`optimizeLimitByPerPartition` and `applyStreamDisjointness`), or a sorting partitioned by the
+    /// `LIMIT BY` keys (`partitionSortingForLimitBy`).
     void skipStreamMerging() { skip_stream_merging = true; }
 
     /// The step must return the rows in their input order, which `input_order_` describes: it runs above the
@@ -88,11 +108,18 @@ public:
     void preserveInputOrder(SortDescription input_order_) { input_order = std::move(input_order_); }
     [[nodiscard]] bool preservesInputOrder() const { return !input_order.empty(); }
 
+    /// Makes the step read `input_header_`, in which the `LIMIT BY` columns are named `columns_` and the rows
+    /// arrive in the order `input_order_`. The optimizer uses it to run the step on the input of the
+    /// expression that computed its input, which passes the `LIMIT BY` columns through, possibly renamed, or
+    /// has them computed before the sorting (see `partitionSortingForLimitBy`).
+    void updateInput(SharedHeader input_header_, Names columns_, SortDescription input_order_);
+
     /// Only the first `hint` rows of the output are read, by a `LIMIT` above the step (set by the
     /// `limitPushDown` optimization). A spilling `LIMIT BY` stops once its result has that many rows, and
     /// restores the input order of only that many rows after a spill. Zero disables the hint; of two hints,
     /// the smaller applies.
     void updateLimitHint(UInt64 hint);
+    [[nodiscard]] UInt64 getLimitHint() const { return limit_hint; }
 
 private:
     void updateOutputHeader() override
@@ -112,6 +139,8 @@ private:
     SortDescription sorted_columns_descr;
 
     bool skip_stream_merging = false;
+    bool parallel_limit_by = false;
+    bool coalesce_before_scatter = false;
     /// The order that the output must keep; empty when the order has no meaning.
     SortDescription input_order;
     /// The step was read at step version 0, which predates `input_order`, so its empty order does not show

@@ -435,7 +435,9 @@ public:
 
     /// Returns true if the optimization is applicable (and applies it then).
     bool requestOutputEachPartitionThroughSeparatePortForAggregation();
-    bool requestOutputEachPartitionThroughSeparatePortForLimitBy();
+    /// `against_parallel_limit_by` tells that the `LIMIT BY` could also run in parallel by hash partitioning,
+    /// so the partitions must pass the cost heuristic of `isPartitionIndependentProcessingProfitable`.
+    bool requestOutputEachPartitionThroughSeparatePortForLimitBy(bool against_parallel_limit_by);
     void requestOutputEachPartitionThroughSeparatePortForDistinct();
     void requestOutputEachPartitionThroughSeparatePortForWindow();
     /// Whether `requestOutputEachPartitionThroughSeparatePortForWindow` would apply, without applying it.
@@ -459,9 +461,9 @@ public:
     void setQueryTaskSizeLimit(UInt64 query_task_size_limit_) { query_task_size_limit = query_task_size_limit_; }
     UInt64 getQueryTaskSizeLimit() const { return query_task_size_limit; }
 
-    /// Cost heuristic for per-partition (independent) processing, shared by GROUP BY, DISTINCT and
+    /// Cost heuristic for per-partition (independent) processing, shared by GROUP BY, DISTINCT, LIMIT BY and
     /// window functions.
-    enum class ProcessorKind : uint8_t { Aggregation, Distinct, Window };
+    enum class ProcessorKind : uint8_t { Aggregation, Distinct, LimitBy, Window };
     bool isPartitionIndependentProcessingProfitable(ProcessorKind kind) const;
 
     AnalysisResultPtr getAnalyzedResult() const { return analyzed_result_ptr; }

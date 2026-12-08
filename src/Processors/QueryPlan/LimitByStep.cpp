@@ -7,6 +7,7 @@
 #include <Processors/Transforms/ExternalLimitByTransform.h>
 #include <Processors/Transforms/LimitByTransform.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
+#include <QueryPipeline/scatterByPartition.h>
 #include <Core/ProtocolDefines.h>
 #include <Core/Settings.h>
 #include <Core/SettingsQuirks.h>
@@ -147,23 +148,31 @@ LimitByStep::LimitByStep(
 {
 }
 
+void LimitByStep::updateInput(SharedHeader input_header_, Names columns_, SortDescription input_order_)
+{
+    columns = std::move(columns_);
+    input_order = std::move(input_order_);
+    updateInputHeader(std::move(input_header_));
+}
+
 void LimitByStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings & build_settings)
 {
-    /// Here's what each variable means:
-    /// `sorted_columns_descr` (non-empty): every stream is sorted by the LIMIT BY keys, in that key order. This can happen for two reasons
-    ///                         1. Upstream ORDER BY compatible with LIMIT BY keys
-    ///                         2. Reading from MergeTree InOrder if LIMIT BY keys are compatible with primary key
-    /// `skip_stream_merging`: every stream has disjoint keys. This means that if a key appears in one stream, it doesn't appear in any other. Currently, this happens if the
-    ///                        partition key is a function of the LIMIT BY keys and we read each partition through a different port.
-    ///
-    /// Importantly, if there is an upstream ORDER BY, then `pipeline.getNumStreams() == 1` for sure. Otherwise,
-    /// we can output keys in any order.
+    /// One transform must see all rows of a group. The streams are disjoint when rows with equal keys share a
+    /// stream: an optimization proved it (see `skipStreamMerging`), or there is a single stream. Disjoint
+    /// streams are limited on their own. Other streams are first scattered by the hash of the keys (see
+    /// `enableParallelLimitBy`) or combined into one. An `ORDER BY` below the step leaves one stream, unless
+    /// its sorting was partitioned for the step, which makes the streams disjoint. So a transform only has to
+    /// keep the order within its stream.
+    chassert(!parallel_limit_by || canRunInParallel());
+    /// Every stream is sorted by the keys (see `applyOrder`).
+    const bool sorted_streams = !sorted_columns_descr.empty();
+    const bool disjoint_streams = skip_stream_merging || pipeline.getNumStreams() == 1;
 
-    /// Per-partition reading: each partition is a disjoint, already-sorted stream. No merge needed and we can
-    /// run the optimized `LimitBySortedStreamTransform` per stream. Again, in this case, it does not matter if `pipeline.getNumStreams()` is 1 or more.
-    /// If it's 1, then we have one single global order in the output. If it's more than 1, that means there is no upstream ORDER BY and as a result, we can
-    /// output results in any order. The result is correct (but orderless) because data is disjoint across streams.
-    if (!sorted_columns_descr.empty() && skip_stream_merging)
+    /// In streams sorted by the keys, the rows of a group follow each other, so no hash table is needed.
+    /// Under a `LIMIT`, every stream stops reading once it has returned the `limit_hint` rows: a single
+    /// stream returns its first rows, and disjoint streams under a `LIMIT` follow no `ORDER BY` (see
+    /// `partitionSortingForLimitBy`), so any such rows are a correct result.
+    if (sorted_streams && disjoint_streams)
     {
         pipeline.addSimpleTransform(
             [&](const SharedHeader & header, QueryPipelineBuilder::StreamType stream_type) -> ProcessorPtr
@@ -172,118 +181,93 @@ void LimitByStep::transformPipeline(QueryPipelineBuilder & pipeline, const Build
                     return nullptr;
 
                 return std::make_shared<LimitBySortedStreamTransform>(
-                    header, group_length, group_offset, sorted_columns_descr, always_read_till_end);
+                    header, group_length, group_offset, sorted_columns_descr, always_read_till_end,
+                    limit_hint, group_offset, 0);
             });
         return;
     }
 
-    /// The hash-based transforms below keep a count per group, which can spill to disk once query memory reaches
-    /// the threshold or when a memory scheduler asks. The sorted-stream transform keeps one group at a time and
-    /// never needs to. A step from a release that predates the input-order flag may need its input order,
-    /// which that release keeps by in-memory execution. Such a step stays in memory, since a spill could
-    /// lose the order. A spilled `LIMIT BY` returns its remaining rows only at the end of its input, so it
-    /// stays in memory over an input that may never end (see `QueryPipelineBuilder::isUnbounded`), where an
-    /// outer `LIMIT` or a streaming consumer needs the rows as they come.
     const UInt64 group_limit_end = computeGroupLimitEnd(group_length, group_offset);
+    /// The positions of the keys that are not constant.
+    const auto key_column_positions = calculateLimitByKeyColumnsPositions(*pipeline.getSharedHeader(), columns);
+    if (!disjoint_streams)
+    {
+        const bool scatter = parallel_limit_by && canScatterForGroupLimit(pipeline, key_column_positions);
+        /// Over a flowing input (see `coalesceBeforeScatter`), the rows that reach the scatter are held back
+        /// and released in chunks of this many rows. A `LIMIT` above needs the first rows as early as
+        /// possible, so they are not held back then.
+        const UInt64 coalesced_chunk_rows = scatter && coalesce_before_scatter && limit_hint == 0 ? settings.max_block_size : 0;
+
+        /// Every stream sorted by the keys first keeps the first `group_limit_end` rows of each group and
+        /// holds them back itself: it counts the rows that it reads, which keep flowing and bound the delay,
+        /// while the scatter would count only the kept rows, which can stop (see `ChunkCoalescer`). Under a
+        /// `LIMIT`, a stream stops reading once its own rows give the final `LIMIT BY` the `limit_hint` rows:
+        /// these streams follow no `ORDER BY`, so any such rows are a correct result.
+        if (sorted_streams)
+        {
+            pipeline.addSimpleTransform(
+                [&](const SharedHeader & header, QueryPipelineBuilder::StreamType stream_type) -> ProcessorPtr
+                {
+                    if (stream_type != QueryPipelineBuilder::StreamType::Main)
+                        return nullptr;
+
+                    return std::make_shared<LimitBySortedStreamTransform>(
+                        header, group_limit_end, 0, sorted_columns_descr, always_read_till_end,
+                        limit_hint, group_offset, coalesced_chunk_rows);
+                });
+        }
+
+        /// The scatter of unsorted streams drops the rows of groups that already passed `group_limit_end`
+        /// rows on the same stream. Sorted streams pass at most that many rows of a group each, so a filter
+        /// would find almost nothing to drop.
+        if (!scatter)
+            pipeline.resize(1);
+        else if (sorted_streams)
+            scatterForGroupLimit(pipeline, key_column_positions, /*window=*/ {}, /*coalesce_rows=*/ 0);
+        else
+            scatterForGroupLimit(pipeline, key_column_positions, RecentKeysFilter::Window{.rows = group_limit_end}, coalesced_chunk_rows);
+    }
+
+    /// The hash transform keeps a count per group, which can spill to disk once query memory reaches the
+    /// threshold or when a memory scheduler asks. The sorted transform keeps one group at a time and never
+    /// needs to. A step from a release that predates the input-order flag may need its input order, which
+    /// that release keeps by in-memory execution. Such a step stays in memory, since a spill could lose the
+    /// order. A spilled `LIMIT BY` returns its remaining rows only at the end of its input, so it stays in
+    /// memory over an input that may never end (see `QueryPipelineBuilder::isUnbounded`), where an outer
+    /// `LIMIT` or a streaming consumer needs the rows as they come. Constant keys form one group, and
+    /// `LIMIT 0 BY` returns no rows, so neither needs spill storage.
     const size_t external_threshold = getMaxBytesBeforeExternalProcessing(
         settings.max_bytes_before_external_limit_by, settings.max_bytes_ratio_before_external_limit_by,
         "max_bytes_ratio_before_external_limit_by");
     const bool external = !input_order_unknown && !pipeline.isUnbounded()
-        && (external_threshold || build_settings.isSchedulerSpillingEnabled());
+        && (external_threshold || build_settings.isSchedulerSpillingEnabled()) && group_length != 0
+        && !key_column_positions.empty();
 
-    TemporaryDataOnDiskScopePtr tmp_data_on_disk;
-    auto create_hash_transform = [&](const SharedHeader & header) -> ProcessorPtr
+    if (!external)
     {
-        /// Constant keys form one group, and `LIMIT 0 BY` returns no rows, so neither needs spill storage.
-        if (!external || group_length == 0 || calculateLimitByKeyColumnsPositions(*header, columns).empty())
-            return std::make_shared<LimitByTransform>(header, group_length, group_offset, columns, always_read_till_end);
-
-        /// Sorted-stream execution never invokes this factory. Create the scope only for hash-based execution,
-        /// and share it among transforms when the input streams contain disjoint groups.
-        if (!tmp_data_on_disk)
-        {
-            if (!build_settings.temp_data_on_disk)
-                throw Exception(ErrorCodes::LOGICAL_ERROR, "Temporary data storage for external LIMIT BY is not provided");
-
-            tmp_data_on_disk = build_settings.temp_data_on_disk->childScope(
-                {.current_metric = CurrentMetrics::TemporaryFilesForLimitBy,
-                 .bytes_compressed = ProfileEvents::ExternalLimitByCompressedBytes,
-                 .bytes_uncompressed = ProfileEvents::ExternalLimitByUncompressedBytes,
-                 .num_files = ProfileEvents::ExternalLimitByWritePart,
-                 .spilled_to_disk_operator = "limit_by"},
-                settings.temporary_files_buffer_size,
-                settings.temporary_files_codec);
-        }
-
-        return std::make_shared<ExternalLimitByTransform>(
-            header,
-            GroupLimitParams{
-                .key_columns = columns,
-                .group_offset = group_offset,
-                .group_limit_end = group_limit_end,
-                .limit_hint = limit_hint,
-                .num_streams = pipeline.getNumStreams()},
-            external_threshold,
-            tmp_data_on_disk,
-            settings.min_free_disk_space,
-            settings.max_external_merge_fan_in,
-            settings.max_block_size,
-            settings.prefer_external_sort_block_bytes,
-            preservesInputOrder(),
-            /*shared_filter_bytes_=*/ nullptr,
-            /*key_limits_=*/ SizeLimits{},
-            /*estimated_keys_=*/ nullptr,
-            input_order);
-    };
-
-    /// Per stream sorted.
-    if (!sorted_columns_descr.empty() && pipeline.getNumStreams() > 1)
-    {
-        chassert(!skip_stream_merging);
-
-        /// In parallel, run the optimized `LimitBySortedStreamTransform` per stream to reduce the amount of data.
         pipeline.addSimpleTransform(
             [&](const SharedHeader & header, QueryPipelineBuilder::StreamType stream_type) -> ProcessorPtr
             {
                 if (stream_type != QueryPipelineBuilder::StreamType::Main)
                     return nullptr;
 
-                return std::make_shared<LimitBySortedStreamTransform>(
-                    header, group_limit_end, 0, sorted_columns_descr, always_read_till_end);
-            });
-
-        /// Now we need to dedup. If LIMIT 1 BY ..., that means the same key can exist in multiple streams but in the final output that key can only appear once.
-        /// So we combine the streams to make sure the final output has, in this case, only 1 instance of each key. Again, since `pipeline.getNumStreams() > 1`,
-        /// the streams may be combined in arbitrary order so no global order is preserved. That's okay because `pipeline.getNumStreams() > 1` implies
-        /// there is no ORDER BY so we can output final keys in any order.
-        pipeline.resize(1);
-
-        pipeline.addSimpleTransform(
-            [&](const SharedHeader & header, QueryPipelineBuilder::StreamType stream_type) -> ProcessorPtr
-            {
-                if (stream_type != QueryPipelineBuilder::StreamType::Main)
-                    return nullptr;
-
-                return create_hash_transform(header);
+                return std::make_shared<LimitByTransform>(header, group_length, group_offset, columns, always_read_till_end);
             });
         return;
     }
 
-    /// Now three remaining cases can happen:
-    ///     1) input sorted by keys and pipeline.getNumStreams() == 1
-    ///     2) skip_stream_merging with any pipeline.getNumStreams()
-    ///     3) !skip_stream_merging and input not sorted by keys
-    /// In all of these, no key is ever split across the streams we run LIMIT BY on, so running it on each stream
-    /// independently is correct (cases 1 and 2 already satisfy this; case 3 only after the `resize(1)` below).
-    /// In case 1 we already have one sorted stream, so the `resize(1)` below does nothing and we run the optimized
-    /// `LimitBySortedStreamTransform`. In case 2 we read each partition through its own stream and a key never repeats across streams,
-    /// so again we keep the streams as they are (the `resize(1)` is skipped) and run `LimitByTransform` on each. Case 3 is the plain case
-    /// with no optimization, so we combine everything into one stream with `resize(1)` and run `LimitByTransform`.
-    /// For case 3, if `pipeline.getNumStreams()` is > 1, then it means there was no `ORDER BY` earlier and we can output results in any order.
-    /// If `pipeline.getNumStreams()` is 1, that likely means there was an `ORDER BY` earlier but the LIMIT BY key columns are not compatible
-    /// with the ORDER BY keys, so we can only use the hash-based `LimitByTransform` but it keeps the output order the same as the input.
-    if (!skip_stream_merging)
-        pipeline.resize(1);
+    if (!build_settings.temp_data_on_disk)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Temporary data storage for external LIMIT BY is not provided");
+
+    /// The transforms of all streams share one scope.
+    auto tmp_data_on_disk = build_settings.temp_data_on_disk->childScope(
+        {.current_metric = CurrentMetrics::TemporaryFilesForLimitBy,
+         .bytes_compressed = ProfileEvents::ExternalLimitByCompressedBytes,
+         .bytes_uncompressed = ProfileEvents::ExternalLimitByUncompressedBytes,
+         .num_files = ProfileEvents::ExternalLimitByWritePart,
+         .spilled_to_disk_operator = "limit_by"},
+        settings.temporary_files_buffer_size,
+        settings.temporary_files_codec);
 
     pipeline.addSimpleTransform(
         [&](const SharedHeader & header, QueryPipelineBuilder::StreamType stream_type) -> ProcessorPtr
@@ -291,11 +275,25 @@ void LimitByStep::transformPipeline(QueryPipelineBuilder & pipeline, const Build
             if (stream_type != QueryPipelineBuilder::StreamType::Main)
                 return nullptr;
 
-            if (!sorted_columns_descr.empty())
-                return std::make_shared<LimitBySortedStreamTransform>(
-                    header, group_length, group_offset, sorted_columns_descr, always_read_till_end);
-
-            return create_hash_transform(header);
+            return std::make_shared<ExternalLimitByTransform>(
+                header,
+                GroupLimitParams{
+                    .key_columns = columns,
+                    .group_offset = group_offset,
+                    .group_limit_end = group_limit_end,
+                    .limit_hint = limit_hint,
+                    .num_streams = pipeline.getNumStreams()},
+                external_threshold,
+                tmp_data_on_disk,
+                settings.min_free_disk_space,
+                settings.max_external_merge_fan_in,
+                settings.max_block_size,
+                settings.prefer_external_sort_block_bytes,
+                preservesInputOrder(),
+                /*shared_filter_bytes_=*/ nullptr,
+                /*key_limits_=*/ SizeLimits{},
+                /*estimated_keys_=*/ nullptr,
+                input_order);
         });
 }
 

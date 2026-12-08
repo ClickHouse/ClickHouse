@@ -196,7 +196,7 @@ void optimizeAggregationPerPartition(QueryPlan::Node & node, QueryPlan::Nodes &,
     }
 }
 
-void optimizeLimitByPerPartition(QueryPlan::Node & node, QueryPlan::Nodes &, const QueryPlanOptimizationSettings & /*optimization_settings*/)
+void optimizeLimitByPerPartition(QueryPlan::Node & node, QueryPlan::Nodes &, const QueryPlanOptimizationSettings & optimization_settings)
 {
     if (node.children.size() != 1)
         return;
@@ -217,7 +217,13 @@ void optimizeLimitByPerPartition(QueryPlan::Node & node, QueryPlan::Nodes &, con
     if (!reading->willOutputEachPartitionThroughSeparatePort()
         && isPartitionKeyFunctionOfKeys(reading->getStorageMetadata()->getPartitionKey(), *dag, limit_by_step->getColumns()))
     {
-        if (reading->requestOutputEachPartitionThroughSeparatePortForLimitBy())
+        /// The per-partition reading is weighed against the parallel hash partitioning that
+        /// `applyStreamDisjointness` enables later (see `LimitByStep::canRunInParallel`). `applyOrder`, which
+        /// runs in between, can still give the `LIMIT BY` an input order to keep: then the reading was
+        /// weighed against a partitioning that does not happen, which costs only the parallelism of the
+        /// per-partition reading.
+        const bool against_parallel_limit_by = optimization_settings.parallel_limit_by && limit_by_step->canRunInParallel();
+        if (reading->requestOutputEachPartitionThroughSeparatePortForLimitBy(against_parallel_limit_by))
             limit_by_step->skipStreamMerging();
     }
 }

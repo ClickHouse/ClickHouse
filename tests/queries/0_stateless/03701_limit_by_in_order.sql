@@ -43,7 +43,7 @@ WHERE explain LIKE '%LimitBy%Transform';
 
 SELECT DISTINCT 'Unsorted w/o ORDER BY: ' || replaceRegexpOne(trim(BOTH ' ' FROM explain), ' × \\d+$', '')
 FROM (EXPLAIN PIPELINE SELECT key FROM 03701_unsorted LIMIT 1 BY key LIMIT 10)
-WHERE explain LIKE '%LimitBy%Transform';
+WHERE explain LIKE '%LimitBy%Transform%';
 
 SELECT '';
 

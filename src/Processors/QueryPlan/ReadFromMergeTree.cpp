@@ -351,6 +351,7 @@ namespace Setting
     extern const SettingsBool force_aggregate_partitions_independently;
     extern const SettingsBool force_creating_set_partitions_independently;
     extern const SettingsBool force_distinct_partitions_independently;
+    extern const SettingsBool force_limit_by_partitions_independently;
     extern const SettingsBool force_window_partitions_independently;
     extern const SettingsBool force_optimize_projection;
     extern const SettingsString force_optimize_projection_name;
@@ -360,6 +361,7 @@ namespace Setting
     extern const SettingsBool prefer_optimize_projection;
     extern const SettingsUInt64 max_number_of_partitions_for_independent_aggregation;
     extern const SettingsUInt64 max_number_of_partitions_for_independent_distinct;
+    extern const SettingsUInt64 max_number_of_partitions_for_independent_limit_by;
     extern const SettingsUInt64 max_number_of_partitions_for_independent_window;
     extern const SettingsInt64 max_partitions_to_read;
     extern const SettingsUInt64 min_marks_per_part_to_load_statistics;
@@ -5122,6 +5124,12 @@ bool ReadFromMergeTree::isPartitionIndependentProcessingProfitable(ProcessorKind
             max_partitions_setting = "max_number_of_partitions_for_independent_distinct";
             max_partitions = settings[Setting::max_number_of_partitions_for_independent_distinct];
             break;
+        case ProcessorKind::LimitBy:
+            operation = "LIMIT BY";
+            force_setting = "force_limit_by_partitions_independently";
+            max_partitions_setting = "max_number_of_partitions_for_independent_limit_by";
+            max_partitions = settings[Setting::max_number_of_partitions_for_independent_limit_by];
+            break;
         case ProcessorKind::Window:
             operation = "window functions";
             force_setting = "force_window_partitions_independently";
@@ -5246,11 +5254,13 @@ bool ReadFromMergeTree::requestOutputEachPartitionThroughSeparatePortForAggregat
     return output_each_partition_through_separate_port = true;
 }
 
-/// The LIMIT BY version is much more lenient than the GROUP BY / DISTINCT alternatives. The reason is
-/// that ordinary LIMIT BY merges all incoming streams into one and the transform happens in a single
-/// stream. Only simple cases are optimized, such as SELECT * FROM table [WHERE ...] LIMIT .. BY key; for
-/// such cases the main cost is in LIMIT BY, so any parallelism at all in LIMIT BY is a win.
-bool ReadFromMergeTree::requestOutputEachPartitionThroughSeparatePortForLimitBy()
+/// Without the parallel hash partitioning, the `LIMIT BY` version is much more lenient than the GROUP BY /
+/// DISTINCT alternatives. The reason is that such a `LIMIT BY` merges all incoming streams into one and the
+/// transform happens in a single stream. Only simple cases are optimized, such as
+/// SELECT * FROM table [WHERE ...] LIMIT .. BY key; for such cases the main cost is in `LIMIT BY`, so any
+/// parallelism at all in `LIMIT BY` is a win. Against the parallel hash partitioning, the partitions must
+/// pass the cost heuristic, as for `DISTINCT`.
+bool ReadFromMergeTree::requestOutputEachPartitionThroughSeparatePortForLimitBy(bool against_parallel_limit_by)
 {
     if (isQueryWithFinal())
         return false;
@@ -5260,8 +5270,18 @@ bool ReadFromMergeTree::requestOutputEachPartitionThroughSeparatePortForLimitBy(
     if (is_parallel_reading_from_replicas)
         return false;
 
-    /// This becomes no different from ordinary LIMIT BY which is single stream anyway.
-    if (countPartitions(getParts()) == 1)
+    /// A parallel `LIMIT BY` partitions its input by the hash of the keys into as many streams as the threads
+    /// allow, up to a cap. Per-partition reading must provide comparable parallelism (enough partitions, no
+    /// dominant partition) to make skipping that worthwhile. Reading in the order of the keys does not change
+    /// this, because every partition is then merged into one sorted stream on one thread. Otherwise
+    /// `LIMIT BY` runs on a single stream, and any number of partitions above one is better.
+    if (against_parallel_limit_by)
+    {
+        if (!context->getSettingsRef()[Setting::force_limit_by_partitions_independently]
+            && !isPartitionIndependentProcessingProfitable(ProcessorKind::LimitBy))
+            return false;
+    }
+    else if (countPartitions(getParts()) == 1)
         return false;
 
     return output_each_partition_through_separate_port = true;

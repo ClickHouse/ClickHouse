@@ -7954,9 +7954,15 @@ Enable independent aggregation of partitions on separate threads when partition 
 Force the use of optimization when it is applicable, but heuristics decided not to use it
 )", 0) \
     DECLARE(Bool, allow_limit_by_partitions_independently, true, R"(
-Enable independent `LIMIT BY` evaluation per partition on separate threads when the partition expression is a deterministic function of the `LIMIT BY` columns.
+Enable independent `LIMIT BY` evaluation per partition on separate threads when the partition expression is a deterministic function of the `LIMIT BY` columns. Not applied with `FINAL` or parallel replicas.
+
+When [allow_parallel_limit_by](#allow_parallel_limit_by) can scatter the rows of the same `LIMIT BY` by hash, the partitions are used only when there are about as many of them as threads and they have roughly the same size; otherwise a cost heuristic chooses the hash scatter, see [max_number_of_partitions_for_independent_limit_by](#max_number_of_partitions_for_independent_limit_by) and [force_limit_by_partitions_independently](#force_limit_by_partitions_independently).
 )", 0, \
         {"26.6", false, true, "New setting to enable independent per-partition evaluation of `LIMIT BY` when the partition expression is a deterministic function of the `LIMIT BY` columns."}) \
+    DECLARE(Bool, force_limit_by_partitions_independently, false, R"(
+Evaluate `LIMIT BY` per partition, as [allow_limit_by_partitions_independently](#allow_limit_by_partitions_independently) does, even when its cost rule prefers the hash scatter of [allow_parallel_limit_by](#allow_parallel_limit_by). The other conditions of the evaluation per partition still apply.
+)", 0, \
+        {"26.12", false, false, "New setting to force independent per-partition evaluation of `LIMIT BY` even when the cost heuristic would skip it."}) \
     DECLARE(Bool, allow_creating_set_partitions_independently, true, R"(
 Enable parallel per-partition pre-deduplication of the subquery result when building the set for `IN (subquery)`, when the partition expression of the subquery's `MergeTree` table is a deterministic function of the subquery output columns. Each partition is read through a separate stream and deduplicated independently, so the single set-filling transform only hashes unique rows. Not applied with `FINAL`, parallel replicas, or `GLOBAL IN`. The optimization requests the per-partition read itself only when the data has more than one partition and the largest partition holds at most twice the rows of the average partition (see [force_creating_set_partitions_independently](#force_creating_set_partitions_independently) to bypass the skew check); when the streams are already partition-disjoint because another per-partition feature split them (for example per-partition `LIMIT BY`), the pre-deduplication is applied regardless, since the read layout is already fixed. While the set is being built, the per-stream deduplication tables together hold roughly one extra copy of the unique keys.
 )", 0, \
@@ -7993,6 +7999,21 @@ Hash partitioning is not applied to globally sorted input because `DISTINCT` pre
 `DISTINCT` without `ORDER BY` has no defined row order, so this optimization may return the same distinct values in a different order. As a result, `LIMIT`, `OFFSET`, or `LIMIT BY` over unordered `DISTINCT` results may select a different subset of rows.
 )", 0, \
         {"26.11", false, true, "New setting to evaluate final `DISTINCT` in parallel using hash partitioning."}) \
+    DECLARE(Bool, allow_parallel_limit_by, true, R"(
+Run `LIMIT BY` on several threads. The rows are scattered to partitions by the hash of the `LIMIT BY` columns, so all rows of a group reach the same partition, and every partition applies the limit to its own groups. Unlike [allow_limit_by_partitions_independently](#allow_limit_by_partitions_independently), this does not need the partition key of the table to be a function of the `LIMIT BY` columns.
+
+It applies to:
+
+- `LIMIT BY` without `ORDER BY`. The rows are scattered as they are read.
+- `ORDER BY ... LIMIT BY`, including queries where the table is read in the order of the `ORDER BY`, where the `ORDER BY` starts with the `LIMIT BY` columns, and where the `LIMIT BY` columns are expressions. The rows are scattered before the sorting, so every partition sorts and limits its own groups, and only the rows that `LIMIT BY` keeps are merged into the requested order.
+
+Before it scatters its rows, every thread drops rows that `LIMIT BY` does not need, so fewer rows move between threads. Without `ORDER BY`, these are the rows of a group that come after the group's first `OFFSET` plus `LIMIT` rows on that thread. With `ORDER BY`, these are the rows that cannot be among the first `OFFSET` plus `LIMIT` rows of their group in the requested order. Dropping is best-effort, so some of these rows still move, but when `LIMIT BY` without `ORDER BY` reads the table in the order of the `LIMIT BY` columns (see [optimize_limit_by_in_order](#optimize_limit_by_in_order)), every thread drops all of them.
+
+The rows are not scattered when `LIMIT BY` has a single input stream. They are not scattered either when a `LIMIT` follows `ORDER BY ... LIMIT BY`, because the ordinary sorting then stops merging as soon as the `LIMIT` has its rows.
+
+Without `ORDER BY`, it is not defined which rows `LIMIT BY` keeps from each group, or in which order it returns them, so this optimization may return other rows of a group, or the same rows in a different order.
+)", 0, \
+        {"26.12", false, true, "New setting to evaluate `LIMIT BY` in parallel using hash partitioning."}) \
     DECLARE(Bool, allow_window_partitions_independently, true, R"(
 Enable independent evaluation of window functions per partition on separate threads when the partition expression of the `MergeTree` table is a deterministic function of the window `PARTITION BY` columns. Each partition is read through a separate stream, sorted independently by the window sort description, and processed by its own window transform, skipping the hash scatter that ordinarily reshuffles every row across threads. Beneficial when the number of partitions is close to the number of cores and partitions have roughly the same size; otherwise a cost heuristic skips it, see [max_number_of_partitions_for_independent_window](#max_number_of_partitions_for_independent_window) and [force_window_partitions_independently](#force_window_partitions_independently). Not applied with `FINAL` or parallel replicas.
 )", 0, \
@@ -8008,6 +8029,10 @@ Maximal number of partitions in table to apply independent aggregation per parti
 Maximal number of partitions in table to apply independent `DISTINCT` per partition. Part of the cost heuristic of [allow_distinct_partitions_independently](#allow_distinct_partitions_independently).
 )", 0, \
         {"26.8", 128, 128, "New setting: maximal number of partitions to apply independent per-partition `DISTINCT`."}) \
+    DECLARE(UInt64, max_number_of_partitions_for_independent_limit_by, 128, R"(
+Maximal number of partitions in table to apply independent `LIMIT BY` per partition. Part of the cost heuristic of [allow_limit_by_partitions_independently](#allow_limit_by_partitions_independently).
+)", 0, \
+        {"26.12", 128, 128, "New setting: maximal number of partitions to apply independent per-partition `LIMIT BY`."}) \
     DECLARE(UInt64, max_number_of_partitions_for_independent_window, 128, R"(
 Maximal number of partitions in table to apply independent evaluation of window functions per partition. Part of the cost heuristic of [allow_window_partitions_independently](#allow_window_partitions_independently).
 )", 0, \
@@ -10314,7 +10339,7 @@ The manifest header schema is only a copy of the table schema at the time the ma
 Enable DISTINCT optimization if some columns in DISTINCT form a prefix of sorting. For example, prefix of sorting key in merge tree or ORDER BY statement. It is not applied to a `FINAL` read that uses vertical `FINAL` (see `enable_vertical_final`), unless a `LIMIT` lets the `DISTINCT` stop reading early or the read is already in order for another reason, such as `ORDER BY`.
 )", 0) \
     DECLARE(Bool, optimize_limit_by_in_order, true, R"(
-Optimize `SELECT ... LIMIT N BY <cols>` queries when `<cols>` (in any order) form a prefix of the table's sorting key, or become one after `WHERE col = const` fixes leading columns. With this enabled the source reads data in primary-key order, so rows with equal values of the `BY` columns arrive adjacent to each other within each stream. When the data arrives in a single sorted stream, `LIMIT BY` filters it in streaming mode with O(1) memory, instead of building a hash table of every distinct combination of `BY` columns seen. When the sorted data arrives in multiple streams and the same `BY` values can appear in more than one of them, each stream is first prefiltered in streaming mode down to at most `LIMIT + OFFSET` rows per group, then the streams are combined and a final hash-based `LIMIT BY` deduplicates groups that span several streams. That final pass still keeps an entry for every distinct combination of `BY` columns, but it only processes the prefiltered rows.
+Optimize `SELECT ... LIMIT N BY <cols>` queries when `<cols>` (in any order) form a prefix of the table's sorting key, or become one after `WHERE col = const` fixes leading columns. With this enabled the source reads data in primary-key order, so rows with equal values of the `BY` columns arrive adjacent to each other within each stream. When the data arrives in a single sorted stream, `LIMIT BY` filters it in streaming mode with O(1) memory, instead of building a hash table of every distinct combination of `BY` columns seen. When the sorted data arrives in multiple streams and the same `BY` values can appear in more than one of them, each stream is first prefiltered in streaming mode down to at most `LIMIT + OFFSET` rows per group, then a final hash-based `LIMIT BY` deduplicates groups that span several streams. That final pass still keeps an entry for every distinct combination of `BY` columns, but it only processes the prefiltered rows. With [allow_parallel_limit_by](#allow_parallel_limit_by), the prefiltered rows are scattered by the hash of the `BY` columns, so the final pass runs on several threads; otherwise the streams are combined into one.
 )", 0, \
         {"26.6", false, true, "New setting to optimize `LIMIT BY` queries when `BY` columns are a prefix of the table's sorting key."}) \
     DECLARE(Bool, keeper_map_strict_mode, false, R"(

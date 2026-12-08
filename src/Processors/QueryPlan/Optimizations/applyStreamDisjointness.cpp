@@ -11,12 +11,16 @@
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/LimitByStep.h>
+#include <Processors/QueryPlan/ReadFromMemoryStorageStep.h>
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
+#include <Processors/QueryPlan/ReadFromObjectStorageStep.h>
 #include <Processors/QueryPlan/ReadFromSystemNumbersStep.h>
 #include <Processors/QueryPlan/SortingStep.h>
 #include <Processors/QueryPlan/WindowStep.h>
 #include <Storages/KeyDescription.h>
 #include <Storages/StorageInMemoryMetadata.h>
+#include <Storages/StorageLog.h>
+#include <base/defines.h>
 
 namespace DB::QueryPlanOptimizations
 {
@@ -55,6 +59,44 @@ static bool partitionDeterminedByKeys(const StreamDisjointnessProperty & propert
         property.partition_key_actions, property.partition_key_actions.getOutputs(), property.column_actions, keys);
 }
 
+/// The settings that decide whether an operation of `kind` reuses the table partitions of its input.
+struct PartitionReuse
+{
+    bool allowed;
+    bool forced;
+    ReadFromMergeTree::ProcessorKind kind;
+};
+
+static PartitionReuse partitionReuseOf(const QueryPlanOptimizationSettings & settings, ReadFromMergeTree::ProcessorKind kind)
+{
+    switch (kind)
+    {
+        case ReadFromMergeTree::ProcessorKind::Distinct:
+            return {settings.distinct_partitions_independently, settings.force_distinct_partitions_independently, kind};
+        case ReadFromMergeTree::ProcessorKind::LimitBy:
+            return {settings.limit_by_partitions_independently, settings.force_limit_by_partitions_independently, kind};
+        case ReadFromMergeTree::ProcessorKind::Window:
+            return {settings.window_partitions_independently, settings.force_window_partitions_independently, kind};
+        case ReadFromMergeTree::ProcessorKind::Aggregation:
+            /// The aggregation reuses table partitions by a rule of its own, see the `AggregatingStep` case.
+            break;
+    }
+    UNREACHABLE();
+}
+
+/// Whether an operation that keeps whole groups of `keys` together processes the table partitions of
+/// `property` one per stream. Reusing table partitions is always better than merging into a single stream.
+/// Against the operation's own split by hash (`has_own_split`), it can cap processing at a smaller stream
+/// count or retain the partition skew, so it must pass the cost heuristic of the operation, even when another
+/// step requested per-partition reading.
+static bool reusesTablePartitions(
+    const std::optional<StreamDisjointnessProperty> & property, const Names & keys, bool has_own_split, const PartitionReuse & reuse)
+{
+    return property && reuse.allowed && partitionDeterminedByKeys(*property, keys)
+        && (!has_own_split || !property->reading || reuse.forced
+            || property->reading->isPartitionIndependentProcessingProfitable(reuse.kind));
+}
+
 /// A preliminary `DISTINCT` in input order emits only the first row of every run of equal keys. On sorted
 /// input with many rows per key, its output is a stream of small chunks. Scattering would split each of
 /// them across all partitions, so the per-chunk overhead of the scatter mesh would exceed the gain from
@@ -74,16 +116,21 @@ static QueryPlan::Node * skipExpressions(QueryPlan::Node * node)
     return node;
 }
 
+/// Whether the rows that reach `node` come straight from a read that keeps flowing, possibly through
+/// expressions.
+static bool readsStraightFromFlowingSource(QueryPlan::Node * node)
+{
+    const auto * input_node = skipExpressions(node);
+    const auto * input_step = input_node->step.get();
+    return input_node->children.empty()
+        && (typeid_cast<const ReadFromMergeTree *>(input_step) || typeid_cast<const ReadFromMemoryStorageStep *>(input_step)
+            || typeid_cast<const ReadFromStorageLogStep *>(input_step) || typeid_cast<const ReadFromObjectStorageStep *>(input_step)
+            || typeid_cast<const ReadFromSystemNumbersStep *>(input_step));
+}
+
 /// On highly duplicated input, a preliminary `DISTINCT` emits a stream of tiny chunks. Scattering splits each
 /// of them across all partitions, and the scheduling of the resulting pieces exceeds the gain from parallel
-/// deduplication, so the preliminary step coalesces its output. Its delay is bounded by the rows it consumes,
-/// which requires an input that keeps flowing. Above another `DISTINCT`, a filter, or a join, an unbounded
-/// input can stop producing rows while the coalesced keys wait for more. A leaf of the plan is not enough
-/// either: a view or a remote read runs another query, stored outside the plan tree, that can suppress its
-/// rows in the same way, and a streaming source can wait for new data. So only a read that emits rows from
-/// a finite table (`ReadFromMergeTree`) or from an unconditionally flowing sequence (`ReadFromSystemNumbersStep`),
-/// possibly through expressions, allows coalescing. Rows filtered out inside a `MergeTree` read (for example,
-/// by `PREWHERE`) do not count towards the bound, but the finite table still ends the input.
+/// deduplication, so the preliminary step coalesces its output when its input keeps flowing.
 static void coalescePreliminaryDistinctOutput(QueryPlan::Node & node)
 {
     if (node.children.size() != 1)
@@ -94,11 +141,7 @@ static void coalescePreliminaryDistinctOutput(QueryPlan::Node & node)
     if (!preliminary || !preliminary->isPreliminary() || preliminary_node->children.size() != 1)
         return;
 
-    const auto * input_node = skipExpressions(preliminary_node->children.front());
-    const auto * input_step = input_node->step.get();
-    const bool is_flowing_read
-        = typeid_cast<const ReadFromMergeTree *>(input_step) || typeid_cast<const ReadFromSystemNumbersStep *>(input_step);
-    if (input_node->children.empty() && is_flowing_read)
+    if (readsStraightFromFlowingSource(preliminary_node->children.front()))
         preliminary->coalesceOutput();
 }
 
@@ -143,14 +186,7 @@ static std::optional<StreamDisjointnessProperty> applyStreamDisjointness(
 
         /// Disjoint inputs can be deduplicated independently. `DistinctStep` enforces size limits on
         /// their combined set while keeping stream assignments intact for downstream consumers.
-        /// Reusing table partitions is always better than merging into a single stream. Against the
-        /// parallel hash scatter, it can cap processing at a smaller stream count or retain the partition
-        /// skew, so it must pass the `DISTINCT` cost heuristic even when another step requested
-        /// per-partition reading, as for window functions.
-        if (property && settings.distinct_partitions_independently
-            && partitionDeterminedByKeys(*property, keys)
-            && (!can_scatter || !property->reading || settings.force_distinct_partitions_independently
-                || property->reading->isPartitionIndependentProcessingProfitable(ReadFromMergeTree::ProcessorKind::Distinct)))
+        if (reusesTablePartitions(property, keys, can_scatter, partitionReuseOf(settings, ReadFromMergeTree::ProcessorKind::Distinct)))
         {
             distinct->skipStreamMerging();
             return property;
@@ -166,12 +202,40 @@ static std::optional<StreamDisjointnessProperty> applyStreamDisjointness(
         return makeHashPartitionedProperty(header, keys);
     }
 
+    if (auto * limit_by = typeid_cast<LimitByStep *>(&step))
+    {
+        const Names & keys = limit_by->getColumns();
+
+        /// A `LIMIT BY` that must keep its input order cannot partition its input by hash, but it can
+        /// partition its sorting instead (see `partitionSortingForLimitBy`), which arrives here as disjoint
+        /// sorted streams.
+        const bool can_scatter = settings.parallel_limit_by && limit_by->canRunInParallel();
+
+        /// Disjoint inputs can be limited independently.
+        if (reusesTablePartitions(property, keys, can_scatter, partitionReuseOf(settings, ReadFromMergeTree::ProcessorKind::LimitBy)))
+        {
+            limit_by->skipStreamMerging();
+            return property;
+        }
+
+        if (!can_scatter)
+            return {};
+
+        limit_by->enableParallelLimitBy();
+        if (node.children.size() == 1 && readsStraightFromFlowingSource(node.children.front()))
+            limit_by->coalesceBeforeScatter();
+        /// Hash partitioning keeps equal keys in one stream. A single-stream result without scattering
+        /// satisfies the same property.
+        return makeHashPartitionedProperty(*limit_by->getInputHeaders().front(), keys);
+    }
+
     if (auto * sorting = typeid_cast<SortingStep *>(&step))
     {
         /// Window sorting scatters by the `PARTITION BY` columns so each window partition belongs to one
-        /// stream. If the window key determines the input partition, each stream already contains whole
-        /// window partitions and can be sorted independently without scattering or merging. Sorting within
-        /// streams preserves disjointness.
+        /// stream, and the sorting below an ordered `LIMIT BY` scatters by the `LIMIT BY` columns in the same
+        /// way. If these columns determine the input partition, each stream already contains whole partitions
+        /// and can be sorted independently without scattering or merging. Sorting within streams preserves
+        /// disjointness.
         /// A merge-join sorting also scatters by its sort key (`convertToScatteredFullSort`), but both join
         /// sides must use the same hash partitioning, so their scatters cannot be skipped independently.
         if (sorting->getType() != SortingStep::Type::Full || !sorting->hasPartitions() || sorting->isSortingForMergeJoin())
@@ -183,14 +247,13 @@ static std::optional<StreamDisjointnessProperty> applyStreamDisjointness(
         /// Reusing table partitions changes which rows share a stream and can make a query exceed a limit
         /// that it would satisfy after scattering, so size limits prevent this reuse.
         ///
-        /// The window's scatter already provides parallelism. Reusing table partitions can cap processing
-        /// at a smaller stream count or retain their skew, so it must pass the window's cost heuristic even
-        /// when another step requested per-partition reading. Hash scatters choose their stream counts
-        /// independently of the table partitions and do not need this reading-specific check.
-        if (property && settings.window_partitions_independently && !sorting->getSettings().size_limits.hasLimits()
-            && partitionDeterminedByKeys(*property, partition_by_names)
-            && (!property->reading || settings.force_window_partitions_independently
-                || property->reading->isPartitionIndependentProcessingProfitable(ReadFromMergeTree::ProcessorKind::Window)))
+        /// The scatter of a window, or of an ordered `LIMIT BY` (see `partitionSortingForLimitBy`), is the
+        /// operation's own split by hash. Hash scatters choose their stream counts independently of the table
+        /// partitions and do not need the reading-specific check.
+        const auto processor_kind = sorting->isPartitionedForLimitBy() ? ReadFromMergeTree::ProcessorKind::LimitBy
+                                                                       : ReadFromMergeTree::ProcessorKind::Window;
+        if (!sorting->getSettings().size_limits.hasLimits()
+            && reusesTablePartitions(property, partition_by_names, /*has_own_split=*/ true, partitionReuseOf(settings, processor_kind)))
         {
             sorting->skipScatterByPartition();
             return property;
@@ -243,18 +306,6 @@ static std::optional<StreamDisjointnessProperty> applyStreamDisjointness(
             property->column_actions.addOrReplaceInOutputs(property->column_actions.addInput(column));
         }
         return property;
-    }
-
-    if (auto * limit_by = typeid_cast<LimitByStep *>(&step))
-    {
-        if (settings.limit_by_partitions_independently && partitionDeterminedByKeys(*property, limit_by->getColumns()))
-        {
-            limit_by->skipStreamMerging();
-            return property;
-        }
-
-        /// Otherwise `LIMIT BY` merges its inputs into a single stream and ends disjointness propagation.
-        return {};
     }
 
     if (auto * creating_set = typeid_cast<CreatingSetStep *>(&step))

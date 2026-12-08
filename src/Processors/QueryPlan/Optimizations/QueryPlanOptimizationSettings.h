@@ -119,8 +119,10 @@ struct QueryPlanOptimizationSettings
     bool lift_up_union;
     bool aggregate_partitions_independently;
     bool limit_by_partitions_independently;
+    bool force_limit_by_partitions_independently;
     bool distinct_partitions_independently;
     bool parallel_distinct;
+    bool parallel_limit_by;
     bool force_distinct_partitions_independently;
     bool window_partitions_independently;
     bool force_window_partitions_independently;
