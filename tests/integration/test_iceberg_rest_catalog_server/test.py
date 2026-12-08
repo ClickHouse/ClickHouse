@@ -1981,7 +1981,8 @@ def test_register_and_unregister_table(started_cluster):
 
     # Some catalogs name the metadata file with a uuid only. A commit on top of it starts at version 0.
     unregister_table(ns, "foreign")
-    uuid_location = f"{metadata['location']}/metadata/{uuid.uuid4()}.metadata.json"
+    # An all-digit first group of a uuid reads as a version. A leading letter prevents that.
+    uuid_location = f"{metadata['location']}/metadata/a{str(uuid.uuid4())[1:]}.metadata.json"
     cluster.minio_client.put_object(BUCKET, metadata_key(uuid_location), io.BytesIO(data), len(data))
     register_table(ns, "foreign", uuid_location)
     committed = commit_table(ns, "foreign", assert_main_at(None), append_updates(fake_snapshot(400, 1))).json()
