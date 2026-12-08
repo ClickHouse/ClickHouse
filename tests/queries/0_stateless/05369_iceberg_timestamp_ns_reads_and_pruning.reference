@@ -9,7 +9,7 @@
 9	2262-04-11 23:47:16.854775807	2262-04-11 23:47:16.854775807
 10	\N	\N
 id	Int32					
-ts	Nullable(DateTime64(9))					
+ts	Nullable(DateTime64(9, \'UTC\'))					
 tstz	Nullable(DateTime64(9, \'UTC\'))					
 predicates on the unpartitioned table
 ts = '2024-01-01 00:00:00.123456789': [1]
@@ -31,15 +31,15 @@ unpartitioned	[11]	2025-01-01 00:00:00.123456789
 unpartitioned	[11]	2025-01-01 00:00:00.123456789
 bucket	[11]	2025-01-01 00:00:00.123456789
 bucket	[11]	2025-01-01 00:00:00.123456789
-Unsupported type for iceberg DateTime64(9)
+Unsupported type for iceberg DateTime64(9, 'UTC')
 identity	[]	\N
 identity	[]	\N
 DateTime64 columns created by ClickHouse are stored as microsecond timestamp
-DateTime64(6)
-DateTime64(6)
+DateTime64(6, \'UTC\')
+DateTime64(6, \'UTC\')
 [1]	2024-01-01 00:00:00.123456	2024-01-01 00:00:00.123456
 [1]	2024-01-01 00:00:00.123456	2024-01-01 00:00:00.123456
-DateTime64(6)
-DateTime64(6)
+DateTime64(6, \'UTC\')
+DateTime64(6, \'UTC\')
 [1]	2024-01-01 00:00:00.123456	2024-01-01 00:00:00.123456
 [1]	2024-01-01 00:00:00.123456	2024-01-01 00:00:00.123456

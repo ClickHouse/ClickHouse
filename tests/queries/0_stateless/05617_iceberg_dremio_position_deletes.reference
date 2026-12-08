@@ -17,7 +17,7 @@ qux	100	34950
 v2/orders
 order_id	Int32
 order_year	Int32
-order_date	DateTime64(6)
+order_date	DateTime64(6, \'UTC\')
 product_name	String
 amount	Float64
 2019	200	19900	0	199	10158.253872	2019-01-02 04:07:07.000000	2019-12-30 10:22:16.000000	141
@@ -33,7 +33,7 @@ amount	Float64
 v2/multi_rowgroup_orders_with_deletes
 order_id	Int32
 order_year	Int32
-order_date	DateTime64(6)
+order_date	DateTime64(6, \'UTC\')
 source_id	Int32
 product_name	String
 amount	Float64

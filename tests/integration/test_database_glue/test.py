@@ -387,7 +387,7 @@ def test_unreadable_tables_are_described_but_not_read(started_cluster):
     for table, (_, reason) in tables.items():
         name = f"{CATALOG_NAME}.`{namespace}.{table}`"
         create = node.query(f"SHOW CREATE TABLE {name}")
-        assert "`id` Int64" in create and "`v` Nullable(String)" in create and "`ts` DateTime64(9)" in create, create
+        assert "`id` Int64" in create and "`v` Nullable(String)" in create and "`ts` DateTime64(9, \\'UTC\\')" in create, create
         assert "`old`" not in create and "ENGINE = Other" in create, create
         assert reason in node.query_and_get_error(f"SELECT * FROM {name}")
 
