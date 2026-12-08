@@ -23,9 +23,9 @@ HashJoinEntry makeEntry<HashJoinEntry>(size_t size)
 }
 
 template <>
-HashJoinProbeEntry makeEntry<HashJoinProbeEntry>(size_t size)
+HashJoinMatchEntry makeEntry<HashJoinMatchEntry>(size_t size)
 {
-    return {.rows = size, .blocks = 1};
+    return {.matches = size, .probe_rows = size, .probe_blocks = 1};
 }
 
 /// The capacity of the process-wide statistics cache is fixed when the first query that touches it
@@ -88,5 +88,19 @@ TEST(HashTablesStatistics, MaxEntriesIsEntryCount)
 {
     checkMaxEntriesIsEntryCount<AggregationEntry>();
     checkMaxEntriesIsEntryCount<HashJoinEntry>();
-    checkMaxEntriesIsEntryCount<HashJoinProbeEntry>();
+    checkMaxEntriesIsEntryCount<HashJoinMatchEntry>();
+}
+
+/// A complete probe replaces the probe of the stored entry, but an unknown match count keeps the stored one.
+TEST(HashTablesStatistics, HashJoinMatchEntryKeepsKnownMatches)
+{
+    HashTablesStatistics<HashJoinMatchEntry> stats;
+    const StatsCollectingParams params{/*key_=*/1, /*enable_=*/true, /*max_entries_for_hash_table_stats_=*/10, 100'000};
+
+    stats.update({.matches = 0, .probe_rows = 1000, .probe_blocks = 4}, params);
+    stats.update({.matches = std::nullopt, .probe_rows = 10, .probe_blocks = 1}, params);
+    EXPECT_EQ(stats.getSizeHint(params)->dump(), "matches=0, probe_rows=10, probe_blocks=1");
+
+    stats.update({.matches = 1000, .probe_rows = 10, .probe_blocks = 1}, params);
+    EXPECT_EQ(stats.getSizeHint(params)->dump(), "matches=1000, probe_rows=10, probe_blocks=1");
 }

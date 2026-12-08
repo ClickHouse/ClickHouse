@@ -40,12 +40,19 @@ void HashTablesStatistics<Entry>::update(const Entry & new_entry, const Params &
     if (!cache)
         return;
 
+    std::lock_guard lock(update_mutex);
     const auto hint = cache->get(params.key);
     // We'll maintain the maximum among all the observed values until another prediction is much lower (that should indicate some change)
     if (!hint || hint->shouldBeUpdated(new_entry))
     {
-        LOG_TRACE(getLogger("HashTablesStatistics"), "Statistics updated for key={}: {}", params.key, new_entry.dump());
-        cache->set(params.key, std::make_shared<Entry>(new_entry));
+        auto entry = std::make_shared<Entry>(new_entry);
+        if constexpr (requires { hint->merge(new_entry); })
+        {
+            if (hint)
+                *entry = hint->merge(new_entry);
+        }
+        LOG_TRACE(getLogger("HashTablesStatistics"), "Statistics updated for key={}: {}", params.key, entry->dump());
+        cache->set(params.key, entry);
     }
 }
 
@@ -104,12 +111,6 @@ std::optional<HashTablesCacheStatistics> getHashTablesCacheStatistics()
         res.entries += hash_join_match_stats->entries;
         res.hits += hash_join_match_stats->hits;
         res.misses += hash_join_match_stats->misses;
-    }
-    if (auto hash_join_probe_stats = getHashTablesStatistics<HashJoinProbeEntry>().getCacheStats())
-    {
-        res.entries += hash_join_probe_stats->entries;
-        res.hits += hash_join_probe_stats->hits;
-        res.misses += hash_join_probe_stats->misses;
     }
     if (auto radix_uniq_exact_stats = getHashTablesStatistics<RadixUniqExactEntry>().getCacheStats())
     {
@@ -182,16 +183,8 @@ std::optional<HashJoinMatchEntry> getHashJoinMatchHint(const DB::StatsCollecting
     return std::nullopt;
 }
 
-std::optional<HashJoinProbeEntry> getHashJoinProbeHint(const DB::StatsCollectingParams & stats_collecting_params)
-{
-    if (stats_collecting_params.isCollectionAndUseEnabled())
-        return DB::getHashTablesStatistics<HashJoinProbeEntry>().getSizeHint(stats_collecting_params);
-    return std::nullopt;
-}
-
 template class HashTablesStatistics<AggregationEntry>;
 template class HashTablesStatistics<HashJoinEntry>;
 template class HashTablesStatistics<HashJoinMatchEntry>;
-template class HashTablesStatistics<HashJoinProbeEntry>;
 template class HashTablesStatistics<RadixUniqExactEntry>;
 }

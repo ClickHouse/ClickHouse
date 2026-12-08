@@ -50,10 +50,13 @@ large remote probe, after the small one	4	1
 remote probe of two copies, next run	4	1
 remote probe of one copy, next run	2	1
 remote probe of one copy, after two copies	2	1
-spilled probe, first run	2	1
-2000	1000
-spilled probe, next run	4	1
-2000	1000
+spilled probe, before its run	4	1
+299970000	299970000	7638480
+spilled probe, after its run	1	1
+spilled probe, after its run, smaller blocks	4	1
+05895_spilled_probe	1	1
+05895_known_matches	0	1
+05895_estimated_matches	0	0
 1000	6879937819667658287
 1000	6879937819667658287
 1000	1080294199748678623

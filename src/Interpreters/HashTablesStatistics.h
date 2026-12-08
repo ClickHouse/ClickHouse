@@ -124,27 +124,38 @@ struct HashJoinEntry
     size_t source_rows; // the number of rows in the source table
 };
 
+/// The last complete probe of a hash join: the rows and nonempty blocks it read, and its hash-table matches.
 struct HashJoinMatchEntry
 {
-    [[nodiscard]] bool shouldBeUpdated(const HashJoinMatchEntry & new_entry) const { return new_entry.matches * 2 < matches || new_entry.matches > matches * 2; }
-
-    [[nodiscard]] std::string dump() const { return fmt::format("matches={}", matches); }
-
-    size_t matches; // number of hash-table matches for a specific hash join.
-};
-
-/// The rows and blocks that the probe side of a hash join processed on its last run that read the whole probe side.
-struct HashJoinProbeEntry
-{
-    [[nodiscard]] bool shouldBeUpdated(const HashJoinProbeEntry & new_entry) const
+    [[nodiscard]] bool shouldBeUpdated(const HashJoinMatchEntry & new_entry) const
     {
-        return rows != new_entry.rows || blocks != new_entry.blocks;
+        return probe_rows != new_entry.probe_rows || probe_blocks != new_entry.probe_blocks || matchesShouldBeUpdated(new_entry);
     }
 
-    [[nodiscard]] std::string dump() const { return fmt::format("rows={}, blocks={}", rows, blocks); }
+    /// The probe of `new_entry`, with the matches of this entry unless `new_entry` measured matches that should replace them.
+    [[nodiscard]] HashJoinMatchEntry merge(const HashJoinMatchEntry & new_entry) const
+    {
+        HashJoinMatchEntry entry = new_entry;
+        if (!matchesShouldBeUpdated(new_entry))
+            entry.matches = matches;
+        return entry;
+    }
 
-    size_t rows;
-    size_t blocks;
+    [[nodiscard]] std::string dump() const
+    {
+        return fmt::format(
+            "matches={}, probe_rows={}, probe_blocks={}", matches ? std::to_string(*matches) : "unknown", probe_rows, probe_blocks);
+    }
+
+    std::optional<size_t> matches; // number of hash-table matches for a specific hash join, unknown if the probe did not count them.
+    size_t probe_rows = 0;
+    size_t probe_blocks = 0;
+
+private:
+    [[nodiscard]] bool matchesShouldBeUpdated(const HashJoinMatchEntry & new_entry) const
+    {
+        return new_entry.matches && (!matches || *new_entry.matches * 2 < *matches || *new_entry.matches > *matches * 2);
+    }
 };
 
 /// The statistics of the radix partitioned `uniqExact` (see `RadixUniqExactTransform.h`).
@@ -189,7 +200,7 @@ public:
     /// Collection and use of the statistics should be enabled.
     std::optional<Entry> getSizeHint(const Params & params);
 
-    /// Collection and use of the statistics should be enabled.
+    /// Collection and use of the statistics should be enabled. An entry with `merge` is merged into the stored one, under one lock.
     void update(const Entry & new_entry, const Params & params);
 
     std::optional<DB::HashTablesCacheStatistics> getCacheStats() const;
@@ -201,6 +212,9 @@ private:
 
     mutable std::mutex mutex;
     CachePtr hash_table_stats TSA_GUARDED_BY(mutex);
+
+    /// Makes the read and the write of `update` one step.
+    std::mutex update_mutex;
 };
 
 template <typename Entry>
@@ -215,5 +229,4 @@ std::optional<HashTablesCacheStatistics> getHashTablesCacheStatistics();
 std::optional<AggregationEntry> getSizeHint(const DB::StatsCollectingParams & stats_collecting_params, size_t tables_cnt);
 std::optional<HashJoinEntry> getSizeHint(const DB::StatsCollectingParams & stats_collecting_params);
 std::optional<HashJoinMatchEntry> getHashJoinMatchHint(const DB::StatsCollectingParams & stats_collecting_params);
-std::optional<HashJoinProbeEntry> getHashJoinProbeHint(const DB::StatsCollectingParams & stats_collecting_params);
 }

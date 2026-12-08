@@ -30,7 +30,8 @@ DROP TABLE IF EXISTS t_probe_width_grown;
 DROP TABLE IF EXISTS t_probe_width_one_block;
 DROP TABLE IF EXISTS t_probe_width_facts;
 DROP TABLE IF EXISTS t_probe_width_facts_small;
-DROP TABLE IF EXISTS t_probe_width_spilled;
+DROP TABLE IF EXISTS t_probe_width_spill_dim;
+DROP TABLE IF EXISTS t_probe_width_spill_probe;
 DROP TABLE IF EXISTS t_probe_width_facts_one_block;
 
 -- 1000 rows with an estimate, below the threshold: the layout is serial.
@@ -248,15 +249,33 @@ SELECT 'remote probe of one copy, after two copies', countIf(explain LIKE '%"Joi
 FROM (EXPLAIN PIPELINE graph = 1, compact = 0 SELECT count() FROM (SELECT * FROM remote('127.0.0.1,127.0.0.2:1', currentDatabase(), t_probe_width_facts_one_block)) AS l JOIN t_probe_width_dim AS r ON l.k = r.k);
 SET skip_unavailable_shards = 0;
 
--- A run that spilled to the grace hash join records its probe too.
-CREATE TABLE t_probe_width_spilled (k UInt64, v String) ENGINE = MergeTree ORDER BY k;
-INSERT INTO t_probe_width_spilled SELECT number, repeat('a', 1000) FROM numbers(1000);
-SELECT 'spilled probe, first run', countIf(explain LIKE '%"JoiningTransform%'), countIf(explain LIKE '%"FillingRightJoinSide%')
-FROM (EXPLAIN PIPELINE graph = 1, compact = 0 SELECT count(), length(max(r.v)) FROM (SELECT number FROM numbers(500000) UNION ALL SELECT number FROM numbers(500000)) AS l JOIN t_probe_width_spilled AS r ON l.number = r.k SETTINGS max_bytes_before_external_join = 100000);
-SELECT count(), length(max(r.v)) FROM (SELECT number FROM numbers(500000) UNION ALL SELECT number FROM numbers(500000)) AS l JOIN t_probe_width_spilled AS r ON l.number = r.k SETTINGS max_bytes_before_external_join = 100000;
-SELECT 'spilled probe, next run', countIf(explain LIKE '%"JoiningTransform%'), countIf(explain LIKE '%"FillingRightJoinSide%')
-FROM (EXPLAIN PIPELINE graph = 1, compact = 0 SELECT count(), length(max(r.v)) FROM (SELECT number FROM numbers(500000) UNION ALL SELECT number FROM numbers(500000)) AS l JOIN t_probe_width_spilled AS r ON l.number = r.k SETTINGS max_bytes_before_external_join = 100000);
-SELECT count(), length(max(r.v)) FROM (SELECT number FROM numbers(500000) UNION ALL SELECT number FROM numbers(500000)) AS l JOIN t_probe_width_spilled AS r ON l.number = r.k SETTINGS max_bytes_before_external_join = 100000;
+-- A smaller probe that spilled to the grace hash join replaces the probe of the record, and keeps the known match count.
+CREATE TABLE t_probe_width_spill_dim (k UInt64, v1 Int64, v2 UInt64, v3 UInt8) ENGINE = MergeTree ORDER BY k;
+INSERT INTO t_probe_width_spill_dim SELECT number, number, number, number FROM numbers(10000);
+CREATE TABLE t_probe_width_spill_probe (k UInt64) ENGINE = Memory;
+INSERT INTO t_probe_width_spill_probe SELECT number % 10000 FROM numbers(100000) SETTINGS max_block_size = 1000000, max_insert_block_size = 1000000, min_insert_block_size_rows = 0, min_insert_block_size_bytes = 0;
+SELECT sum(r.v1), sum(r.v2), sum(r.v3) FROM t_probe_width_spill_probe AS l JOIN t_probe_width_spill_dim AS r ON l.k = r.k FORMAT Null;
+SELECT 'spilled probe, before its run', countIf(explain LIKE '%"JoiningTransform%'), countIf(explain LIKE '%"FillingRightJoinSide%')
+FROM (EXPLAIN PIPELINE graph = 1, compact = 0 SELECT sum(r.v1), sum(r.v2), sum(r.v3) FROM t_probe_width_spill_probe AS l JOIN t_probe_width_spill_dim AS r ON l.k = r.k);
+TRUNCATE TABLE t_probe_width_spill_probe;
+INSERT INTO t_probe_width_spill_probe SELECT number % 10000 FROM numbers(60000) SETTINGS max_block_size = 1000000, max_insert_block_size = 1000000, min_insert_block_size_rows = 0, min_insert_block_size_bytes = 0;
+SELECT sum(r.v1), sum(r.v2), sum(r.v3) FROM t_probe_width_spill_probe AS l JOIN t_probe_width_spill_dim AS r ON l.k = r.k
+SETTINGS max_bytes_before_external_join = 100000, log_comment = '05895_spilled_probe';
+SELECT 'spilled probe, after its run', countIf(explain LIKE '%"JoiningTransform%'), countIf(explain LIKE '%"FillingRightJoinSide%')
+FROM (EXPLAIN PIPELINE graph = 1, compact = 0 SELECT sum(r.v1), sum(r.v2), sum(r.v3) FROM t_probe_width_spill_probe AS l JOIN t_probe_width_spill_dim AS r ON l.k = r.k);
+SELECT 'spilled probe, after its run, smaller blocks', countIf(explain LIKE '%"JoiningTransform%'), countIf(explain LIKE '%"FillingRightJoinSide%')
+FROM (EXPLAIN PIPELINE graph = 1, compact = 0 SELECT sum(r.v1), sum(r.v2), sum(r.v3) FROM t_probe_width_spill_probe AS l JOIN t_probe_width_spill_dim AS r ON l.k = r.k SETTINGS max_block_size = 50000);
+-- The row store needs 8 matches per right row: the 100000 of the first run, not the estimate.
+SELECT sum(r.v1), sum(r.v2), sum(r.v3) FROM t_probe_width_spill_probe AS l JOIN t_probe_width_spill_dim AS r ON l.k = r.k FORMAT Null
+SETTINGS min_rows_ratio_for_hash_join_row_store = 8, use_statistics = 0, log_comment = '05895_known_matches';
+SELECT sum(r.v1), sum(r.v2), sum(r.v3) FROM t_probe_width_spill_probe AS l JOIN t_probe_width_spill_dim AS r ON l.k = r.k FORMAT Null
+SETTINGS min_rows_ratio_for_hash_join_row_store = 8, use_statistics = 0, collect_hash_table_stats_during_joins = 0, log_comment = '05895_estimated_matches';
+SYSTEM FLUSH LOGS query_log;
+SELECT log_comment, ProfileEvents['JoinSpillingHashJoinSwitchedToGraceJoin'], ProfileEvents['JoinBuildRowStoreMicroseconds'] > 0
+FROM system.query_log
+WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND event_date >= yesterday()
+  AND log_comment IN ('05895_spilled_probe', '05895_known_matches', '05895_estimated_matches')
+ORDER BY log_comment DESC;
 SET collect_hash_table_stats_during_joins = 0, use_hash_table_stats_for_join_reordering = 0;
 
 -- Results do not change, and RIGHT and FULL joins emit each unmatched right row once.
@@ -276,5 +295,6 @@ DROP TABLE t_probe_width_grown;
 DROP TABLE t_probe_width_one_block;
 DROP TABLE t_probe_width_facts;
 DROP TABLE t_probe_width_facts_small;
-DROP TABLE t_probe_width_spilled;
+DROP TABLE t_probe_width_spill_dim;
+DROP TABLE t_probe_width_spill_probe;
 DROP TABLE t_probe_width_facts_one_block;

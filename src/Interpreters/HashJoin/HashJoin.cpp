@@ -1562,11 +1562,7 @@ JoinResultPtr HashJoin::joinBlock(Block block)
     if (!data)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot join after data has been released");
 
-    if (stats_collecting_params.match.isCollectionAndUseEnabled() && block.rows() != 0)
-    {
-        probe_rows.fetch_add(block.rows(), std::memory_order_relaxed);
-        probe_blocks.fetch_add(1, std::memory_order_relaxed);
-    }
+    countProbeBlock(block.rows());
 
     for (const auto & onexpr : table_join->getClauses())
     {
@@ -1580,13 +1576,23 @@ JoinResultPtr HashJoin::joinBlock(Block block)
     return std::make_unique<ContinuationResult>(*this, ScatteredBlock(std::move(block)));
 }
 
-bool HashJoin::resizeProbeSideToMaxStreams(size_t num_streams, size_t max_block_size) const
+void HashJoin::countProbeBlock(size_t rows)
 {
-    if (!build_layout.widen_probe)
-        return false;
-    if (const auto & probe = build_layout.previous_probe)
-        return probe->rows > max_block_size || probe->blocks > num_streams;
-    return num_streams == 1;
+    if (stats_collecting_params.match.isCollectionAndUseEnabled() && rows != 0)
+    {
+        probe_rows.fetch_add(rows, std::memory_order_relaxed);
+        probe_blocks.fetch_add(1, std::memory_order_relaxed);
+    }
+}
+
+void HashJoin::onProbePhaseFinish(std::optional<size_t> matched_right_rows)
+{
+    if (stats_collecting_params.match.isCollectionAndUseEnabled())
+        getHashTablesStatistics<HashJoinMatchEntry>().update(
+            {.matches = matched_right_rows,
+             .probe_rows = probe_rows.load(std::memory_order_relaxed),
+             .probe_blocks = probe_blocks.load(std::memory_order_relaxed)},
+            stats_collecting_params.match);
 }
 
 HashJoin::~HashJoin()
@@ -1609,14 +1615,6 @@ HashJoin::~HashJoin()
                     getHashTablesStatistics<HashJoinEntry>().update(
                         {.ht_size = ht_size, .source_rows = data->rows_to_join}, stats_collecting_params.build);
             }
-
-            if (stats_collecting_params.match.isCollectionAndUseEnabled() && probe_phase_finished && hash_table_matches.has_value())
-                getHashTablesStatistics<HashJoinMatchEntry>().update({.matches = *hash_table_matches}, stats_collecting_params.match);
-
-            if (stats_collecting_params.match.isCollectionAndUseEnabled() && probe_phase_finished)
-                getHashTablesStatistics<HashJoinProbeEntry>().update(
-                    {.rows = probe_rows.load(std::memory_order_relaxed), .blocks = probe_blocks.load(std::memory_order_relaxed)},
-                    stats_collecting_params.match);
         }
     }
     catch (...)
