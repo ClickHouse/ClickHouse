@@ -21,6 +21,7 @@
 #include <Interpreters/NormalizeSelectWithUnionQueryVisitor.h>
 #include <Interpreters/SelectIntersectExceptQueryVisitor.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/getEffectiveMaxThreads.h>
 
 #include <Parsers/ExpressionListParsers.h>
 #include <Parsers/parseQuery.h>
@@ -37,6 +38,8 @@
 
 #include <stack>
 #include <Common/StackWithMemoryTracking.h>
+#include <Common/AsyncCallback.h>
+#include <Common/NaNUtils.h>
 
 namespace DB
 {
@@ -47,7 +50,9 @@ namespace Setting
     extern const SettingsUInt64 max_parser_depth;
     extern const SettingsUInt64 max_parser_backtracks;
     extern const SettingsNonZeroUInt64 max_block_size;
-    extern const SettingsMaxThreads max_threads;
+    extern const SettingsBool async_socket_for_remote;
+    extern const SettingsNonZeroUInt64 max_distributed_connections;
+    extern const SettingsFloat max_streams_to_max_threads_ratio;
     extern const SettingsSetOperationMode except_default_mode;
     extern const SettingsSetOperationMode intersect_default_mode;
     extern const SettingsSetOperationMode union_default_mode;
@@ -57,6 +62,7 @@ namespace Setting
 namespace ErrorCodes
 {
     extern const int INCORRECT_DATA;
+    extern const int PARAMETER_OUT_OF_BOUND;
     extern const int UNKNOWN_TABLE;
     extern const int CANNOT_PARSE_TEXT;
 }
@@ -378,6 +384,32 @@ static QueryPlanResourceHolder replaceReadingFromTable(
         if (storage_id_to_check && !expected_identities)
             checkAccessRights(storage, *storage_id_to_check, snapshot, column_names, context);
 
+        const auto & settings = context->getSettingsRef();
+        const ReadFromTableStep::ReadShape read_shape = reading_from_table ? reading_from_table->getReadShape() : ReadFromTableStep::ReadShape{};
+
+        /// The same block size and number of streams as `PlannerJoinTree` chooses for the read.
+        const UInt64 max_block_size = read_shape.max_block_size ? read_shape.max_block_size : UInt64(settings[Setting::max_block_size]);
+        size_t max_streams = getEffectiveMaxThreads(*context);
+        const bool is_sync_remote = storage->isRemote() && !(can_resume_async_tasks_on_another_thread && settings[Setting::async_socket_for_remote]);
+        if (is_sync_remote)
+            max_streams = settings[Setting::max_distributed_connections];
+        if (read_shape.single_stream)
+            max_streams = 1;
+
+        if (max_streams > 1 && !is_sync_remote)
+        {
+            const double streams_with_ratio = static_cast<double>(max_streams) * static_cast<double>(settings[Setting::max_streams_to_max_threads_ratio]);
+            if (!canConvertTo<size_t>(streams_with_ratio))
+                throw Exception(ErrorCodes::PARAMETER_OUT_OF_BOUND,
+                    "Exceeded limit for `max_streams` with `max_streams_to_max_threads_ratio`. "
+                    "Make sure that `max_streams * max_streams_to_max_threads_ratio` is in some reasonable boundaries, current value: {}",
+                    streams_with_ratio);
+            max_streams = static_cast<size_t>(streams_with_ratio);
+        }
+
+        if (max_streams == 0)
+            max_streams = 1;
+
         storage->read(
             reading_plan,
             column_names,
@@ -385,9 +417,8 @@ static QueryPlanResourceHolder replaceReadingFromTable(
             select_query_info,
             mutable_context,
             QueryProcessingStage::FetchColumns,
-            context->getSettingsRef()[Setting::max_block_size],
-            context->getSettingsRef()[Setting::max_threads]
-        );
+            max_block_size,
+            max_streams);
 
         /// Reads of a serialized plan bypass the planner, which records what a read accesses.
         if (context->hasQueryContext())

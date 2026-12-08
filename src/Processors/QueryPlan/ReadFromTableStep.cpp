@@ -57,6 +57,9 @@ void ReadFromTableStep::serialize(Serialization & ctx) const
                 DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_READ_FROM_TABLE_ROW_LEVEL_FILTER);
         flags |= 16;
     }
+    /// A read shape that cannot be serialized is dropped: the read then follows the settings, as before version 1.
+    if (!read_shape.isDefault() && ctx.step_version >= 1)
+        flags |= 32;
 
     writeIntBinary(flags, ctx.out);
     if (table_expression_modifiers.hasSampleSizeRatio())
@@ -70,6 +73,12 @@ void ReadFromTableStep::serialize(Serialization & ctx) const
 
     if (row_level_filter)
         row_level_filter->serialize(ctx);
+
+    if (flags & 32)
+    {
+        writeVarUInt(read_shape.max_block_size, ctx.out);
+        writeBinary(read_shape.single_stream, ctx.out);
+    }
 }
 
 QueryPlanStepPtr ReadFromTableStep::deserialize(Deserialization & ctx)
@@ -80,7 +89,7 @@ QueryPlanStepPtr ReadFromTableStep::deserialize(Deserialization & ctx)
     UInt8 flags = 0;
     readIntBinary(flags, ctx.in);
 
-    const UInt8 known_flags = ctx.step_version >= 1 ? 31 : 15;
+    const UInt8 known_flags = ctx.step_version >= 1 ? 63 : 15;
     if (flags & ~known_flags)
         throw Exception(ErrorCodes::INCORRECT_DATA, "Unknown flags {} of the `ReadFromTable` step at serialization version {}",
             static_cast<UInt32>(flags), ctx.step_version);
@@ -106,9 +115,17 @@ QueryPlanStepPtr ReadFromTableStep::deserialize(Deserialization & ctx)
     if (flags & 16)
         row_level_filter = std::make_shared<FilterDAGInfo>(FilterDAGInfo::deserialize(ctx));
 
+    ReadShape read_shape;
+    if (flags & 32)
+    {
+        readVarUInt(read_shape.max_block_size, ctx.in);
+        readBinary(read_shape.single_stream, ctx.in);
+    }
+
     TableExpressionModifiers table_expression_modifiers(has_final, sample_size_ratio, sample_offset_ratio);
     auto step = std::make_unique<ReadFromTableStep>(ctx.output_header, table_name, table_expression_modifiers, use_parallel_replicas);
     step->setRowLevelFilter(std::move(row_level_filter));
+    step->setReadShape(read_shape);
     return step;
 }
 
@@ -116,6 +133,7 @@ QueryPlanStepPtr ReadFromTableStep::clone() const
 {
     auto cloned = std::make_unique<ReadFromTableStep>(getOutputHeader(), table_name, table_expression_modifiers, use_parallel_replicas);
     cloned->setReadsOnlyInjectedColumn(reads_only_injected_column);
+    cloned->setReadShape(read_shape);
     if (row_level_filter)
         cloned->setRowLevelFilter(std::make_shared<FilterDAGInfo>(
             FilterDAGInfo{row_level_filter->actions.clone(), row_level_filter->column_name, row_level_filter->do_remove_column}));
@@ -125,7 +143,7 @@ QueryPlanStepPtr ReadFromTableStep::clone() const
 void registerReadFromTableStep(QueryPlanStepRegistry & registry);
 void registerReadFromTableStep(QueryPlanStepRegistry & registry)
 {
-    /// Version 1 adds the row-level filter (flag `16`) of a plan built for the query plan cache.
+    /// Version 1 adds the row-level filter (flag `16`) of a plan built for the query plan cache and the read shape (flag `32`).
     const QueryPlanStepRegistry::StepVersions versions{{0, 0}, {1, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_READ_FROM_TABLE_ROW_LEVEL_FILTER}};
     registry.registerStep("ReadFromTable", &ReadFromTableStep::deserialize, versions);
 }

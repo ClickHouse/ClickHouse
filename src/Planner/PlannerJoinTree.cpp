@@ -2123,6 +2123,8 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
         }
 
         UInt64 max_block_size = settings[Setting::max_block_size];
+        /// Set when the LIMIT below reads the table in one stream, regardless of `max_threads`.
+        bool single_stream_by_limit = false;
         UInt64 max_block_size_limited = 0;
         /// LIMIT + OFFSET as the most rows the source has to produce, when that holds.
         UInt64 max_source_rows = 0;
@@ -2164,6 +2166,7 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
                     {
                         max_streams = 1;
                         max_threads_execute_query = 1;
+                        single_stream_by_limit = true;
                     }
 
                     if (select_query_info.local_storage_limits.local_limits.size_limits.max_rows != 0)
@@ -3056,6 +3059,12 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
                             if (access_checked_columns_set.insert(column_name).second)
                                 access_checked_columns.push_back(column_name);
                         reading_from_table->setAccessCheckedColumns(std::move(access_checked_columns));
+                        /// The materialized read cannot see the query, so it reproduces the shape chosen above from
+                        /// the step (see `ReadFromTableStep::getReadShape`). The number of streams is not stored: it
+                        /// follows `max_threads` at execution, which the query plan cache does not key on.
+                        reading_from_table->setReadShape(ReadFromTableStep::ReadShape{
+                            .max_block_size = max_block_size == settings[Setting::max_block_size] ? 0 : max_block_size,
+                            .single_stream = single_stream_by_limit});
 
                         if (row_policy_filter_before_aliases && row_policy_filter_into_read)
                         {

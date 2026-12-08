@@ -64,6 +64,23 @@ public:
     [[nodiscard]] const FilterDAGInfoPtr & getRowLevelFilter() const { return row_level_filter; }
     void setRowLevelFilter(FilterDAGInfoPtr value) { row_level_filter = std::move(value); }
 
+    /** The shape of the read chosen by the planner from the query itself, which a direct read of the
+      * materialized plan has to reproduce (see `QueryPlan::resolveStorages`). With a small `LIMIT` and
+      * no filters the planner reads blocks of `LIMIT + OFFSET` rows in a single stream; the number of
+      * streams otherwise follows `max_threads`, which is decided when the plan is executed.
+      * `max_block_size` is 0 when the read uses the `max_block_size` setting.
+      */
+    struct ReadShape
+    {
+        UInt64 max_block_size = 0;
+        bool single_stream = false;
+
+        bool isDefault() const { return max_block_size == 0 && !single_stream; }
+    };
+
+    [[nodiscard]] const ReadShape & getReadShape() const { return read_shape; }
+    void setReadShape(ReadShape value) { read_shape = value; }
+
     [[nodiscard]] QueryPlanStepPtr clone() const override;
 private:
     String table_name;
@@ -72,6 +89,7 @@ private:
     bool reads_only_injected_column = false;
     Names access_checked_columns;
     FilterDAGInfoPtr row_level_filter;
+    ReadShape read_shape;
 };
 
 }
