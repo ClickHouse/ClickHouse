@@ -289,6 +289,17 @@ PR_ATTRIBUTION_RE = re.compile(
     r"\[#(\d+)\]\(https://github\.com/[^/)]+/[^/)]+/pull/\d+\) \(\["
 )
 
+# The attribution of a pull request of an AI agent also says who merged it:
+# `[#N](.../pull/N) ([Agent](...), merged by [Name](...), [Name](...))`, see
+# `choose_merged_by` in `ci/tools/changelog.py`. The generator asks GitHub for
+# it when it writes the raw entry and nothing asks again, so an edit that
+# drops it loses it.
+_CITED_LINK = r"\[[^\]]*\]\([^)]*\)"
+MERGED_BY_RE = re.compile(
+    r"\[#(\d+)\]\(https://github\.com/[^/)]+/[^/)]+/pull/\d+\) "
+    rf"\({_CITED_LINK}(, merged by {_CITED_LINK}(?:, {_CITED_LINK})*)\)"
+)
+
 # Categories whose raw entries the editing agent must carry into the edited
 # section (possibly rewritten, merged, or under another category — the PR
 # link must survive). The skill legitimately prunes the other sections
@@ -1743,6 +1754,7 @@ Task:
 4. A revert of a revert re-applies the change (skill section 2.5): keep the original entry, append the link of the pull request that re-applied it, and delete only the intervening revert. Check for this case before concluding that a change landed and was reverted — all three pull requests can sit in the same range, and when they do not, the entries to bring back are listed at the end of this task.
 5. Delete the marker blocks, including the marker lines themselves, after integrating them.
 6. Do not commit. Do not modify any file other than {CHANGELOG_FILE}. Do not touch the sections of already-released versions or anything below them. Keep the `FIXME` placeholders in the header and table of contents — the release manager fills in the date and links at release time.
+7. The citation in parentheses after the link of a pull request belongs to that link: `[#N](...) ([Author](...))`, and for a pull request of an AI agent `[#N](...) ([Agent](...), merged by [Name](...))`, which names the people who approved or merged it. Carry it over character by character wherever the link goes — into a rewritten, moved or merged entry (skill sections 5-8) and onto an entry the pull request re-applied (point 4). Do not shorten it to `([Agent](...))`, do not move `merged by` into the text of the entry, and do not join the citations of two pull requests into one. Nothing writes it again once it is lost, so an edit that changes it fails this job.
 
 The `gh` CLI is authenticated; use `gh pr view <N> --json title,body` when the skill requires consulting a pull request (reverts, unclear entries).
 {restore}{amend}{own}{outside}{retry}"""
@@ -1791,6 +1803,32 @@ def disappeared_entries(old_text, text, anchor, exempt=(), brought_back=None):
     _, strict_prs, _ = raw_prs_and_reverts(old_text)
     lost = removed | {pr for pr in strict_prs if not is_attributed(text, pr)}
     return lost - set(exempt)
+
+
+def lost_merged_by(old_text, text, anchor):
+    """The pull requests of AI agents whose attribution said who merged them
+    before the edit, and does not say the same everywhere in the in-progress
+    section after it, see `MERGED_BY_RE`.
+
+    "Before the edit" is everything above the released sections: the raw blocks
+    of this run and the entries the previous runs have integrated. Every
+    attribution such a pull request has in the section is held to it, its own
+    entry and its link on an entry it re-applied alike. A pull request the edit
+    removed altogether has no attribution left to check: whether it could go is
+    the business of `disappeared_entries`."""
+    old_head, _ = split_at_first_released_section(old_text, anchor)
+    section = extract_in_progress_section(text, anchor) or ""
+    before = {}
+    for pr, merged_by in MERGED_BY_RE.findall(old_head):
+        before.setdefault(pr, set()).add(merged_by)
+    attributed = attribution_counts(section)
+    kept = {}
+    for pr, merged_by in MERGED_BY_RE.findall(section):
+        if merged_by in before.get(pr, ()):
+            kept[pr] = kept.get(pr, 0) + 1
+    return sorted(
+        (pr for pr in before if attributed.get(pr, 0) != kept.get(pr, 0)), key=int
+    )
 
 
 def revert_licensed_deletions(
@@ -2099,6 +2137,19 @@ def verify_edit(version, base_sha, reverts, pre_untracked=frozenset()):
             f"Reverts of changes of this release still have entries of their "
             f"own ({sorted(lingering)}); the change and its undoing cancel "
             f"out, so neither is in the changelog"
+        )
+    # The citation of a pull request of an AI agent names the people who let
+    # the change in. An edit that rewrites the entry around it tends to
+    # normalize it to the bare `([Agent](...))`, and the generation point has
+    # moved on, so the next run will not write it again.
+    unnamed = [f"#{pr}" for pr in lost_merged_by(old_text, text, anchor)]
+    if unnamed:
+        return (
+            f"Attributions of pull requests of AI agents no longer say who "
+            f"merged them, or say something else ({unnamed}); the citation "
+            f"after the link of the pull request, `([Agent](...), merged by "
+            f"[Name](...))`, stays as the generator wrote it wherever the "
+            f"link goes"
         )
     _, old_tail = split_at_first_released_section(old_text, anchor)
     _, new_tail = split_at_first_released_section(text, anchor)
