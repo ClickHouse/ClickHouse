@@ -1,4 +1,3 @@
-#include <base/pathToString.h>
 #include <Disks/DiskObjectStorage/Replication/ClusterConfiguration.h>
 #include <Disks/DiskObjectStorage/MetadataStorages/IMetadataStorage.h>
 #include <Disks/DiskObjectStorage/DiskObjectStorageTransaction.h>
@@ -25,7 +24,6 @@
 #include <Common/FailPoint.h>
 #include <Common/ProfileEvents.h>
 #include <Common/setThreadName.h>
-#include <Common/ThreadStatus.h>
 #include <Common/threadPoolCallbackRunner.h>
 #include <base/defines.h>
 
@@ -55,12 +53,12 @@ namespace ErrorCodes
     extern const int FAULT_INJECTED;
 }
 
-void DiskObjectStorageTransaction::waitBlobRemoval(const StoredObjects & blobs, const BatchIds & batches) const
+void DiskObjectStorageTransaction::waitBlobRemoval(const StoredObjects & blobs) const
 {
     try
     {
         ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::DiskObjectStorageWaitBlobRemovalMicroseconds);
-        for (size_t i = 0; i < 100 && (metadata_storage->hasPendingRemovalBlobs(blobs) || metadata_storage->hasPendingRemovalBatches(batches)); ++i)
+        for (size_t i = 0; i < 100 && metadata_storage->hasPendingRemovalBlobs(blobs); ++i)
             blob_killer->triggerAndWait();
 
         if (watch.elapsed() > 100'000)
@@ -250,12 +248,7 @@ void DiskObjectStorageTransaction::removeSharedFiles(const RemoveBatchRequest & 
 {
     for (const auto & [path, if_exists] : files)
     {
-        /// `path` is a logical `IDisk` path, `/`-separated on every platform, so take its last component
-        /// as a string rather than through `std::filesystem`: on Windows that would decode the name
-        /// through the active code page and split it at `\` as well.
-        const size_t last_slash = path.rfind('/');
-        const std::string file_name = last_slash == std::string::npos ? path : path.substr(last_slash + 1);
-        const bool should_remove_objects = !keep_all_batch_data && !file_names_remove_metadata_only.contains(file_name);
+        const bool should_remove_objects = !keep_all_batch_data && !file_names_remove_metadata_only.contains(fs::path(path).filename());
         addOperation([path, if_exists, should_remove_objects](MetadataTransactionPtr tx)
         {
             tx->unlinkFile(path, if_exists, should_remove_objects);
@@ -516,6 +509,14 @@ void DiskObjectStorageTransaction::setLastModified(const std::string & path, con
     });
 }
 
+void DiskObjectStorageTransaction::chmod(const String & path, mode_t mode)
+{
+    addOperation([path, mode](MetadataTransactionPtr tx)
+    {
+        tx->chmod(path, mode);
+    });
+}
+
 void DiskObjectStorageTransaction::createFile(const std::string & path)
 {
     if (metadata_storage->supportsEmptyFilesWithoutBlobs())
@@ -663,7 +664,7 @@ void DiskObjectStorageTransaction::commit()
     }
 
     if (wait_blob_removal)
-        waitBlobRemoval(metadata_transaction->getSubmittedForRemovalBlobs(), metadata_transaction->getSubmittedForRemovalBatches());
+        waitBlobRemoval(metadata_transaction->getSubmittedForRemovalBlobs());
 
     operations_to_execute.clear();
     written_blobs.clear();
@@ -738,7 +739,7 @@ TransactionCommitOutcomeVariant DiskObjectStorageTransaction::tryCommit(const Tr
     }
 
     if (wait_blob_removal)
-        waitBlobRemoval(metadata_transaction->getSubmittedForRemovalBlobs(), metadata_transaction->getSubmittedForRemovalBatches());
+        waitBlobRemoval(metadata_transaction->getSubmittedForRemovalBlobs());
 
     operations_to_execute.clear();
     written_blobs.clear();
@@ -749,36 +750,15 @@ TransactionCommitOutcomeVariant DiskObjectStorageTransaction::tryCommit(const Tr
 
 void DiskObjectStorageTransaction::undo() noexcept
 {
-    /// Keep the retries of this cleanup when the query or merge is cancelled: nothing removes orphaned blobs later.
-    ThreadStatus::QueryCancellationBlocker cancellation_blocker;
-
     for (const auto & [location, blobs] : written_blobs)
     {
-        /// A decorator such as `CachedObjectStorage` removes only its own state for the blobs (the cache entries),
-        /// so remove them through every layer down to the base object storage, which deletes them.
-        /// Each layer is tried separately, so that a failure in a decorator does not leave the blobs in the base storage.
-        ObjectStoragePtr object_storage;
         try
         {
-            object_storage = object_storages->takePointingTo(location);
+            object_storages->takePointingTo(location)->removeObjectsIfExist(blobs);
         }
         catch (...)
         {
             tryLogCurrentException(getLogger("DiskObjectStorageTransaction"), fmt::format("An error occurred during transaction cleanup from location '{}'", location));
-        }
-
-        for (; object_storage; object_storage = object_storage->getUnderlying())
-        {
-            try
-            {
-                object_storage->removeObjectsIfExist(blobs);
-            }
-            catch (...)
-            {
-                tryLogCurrentException(
-                    getLogger("DiskObjectStorageTransaction"),
-                    fmt::format("An error occurred during transaction cleanup from location '{}' in `{}`", location, object_storage->getName()));
-            }
         }
     }
 

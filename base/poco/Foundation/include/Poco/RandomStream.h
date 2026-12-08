@@ -28,8 +28,12 @@ namespace Poco
 
 
 class Foundation_API RandomBuf : public BufferedStreamBuf
-/// This streambuf generates random data with `getrandom` on Linux and `getentropy` elsewhere.
-/// It throws SystemException if the operating system cannot provide random data.
+/// This streambuf generates random data.
+/// On Windows NT, the cryptographic API is used.
+/// On Unix, /dev/random is used, if available.
+/// Otherwise, a random number generator, some
+/// more-or-less random data and a SHA-1 digest
+/// is used to generate random data.
 {
 public:
     RandomBuf();

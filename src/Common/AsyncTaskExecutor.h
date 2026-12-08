@@ -2,15 +2,7 @@
 
 #include <atomic>
 #include <mutex>
-#include <optional>
 #include <base/types.h>
-#include <Common/AsyncCallback.h>
-
-/// The executor is fiber-based, and fibers are not built on Windows - `FiberStack` rests on
-/// `getrlimit` and mmap guard pages, and the async event loop that drives all of this is left out
-/// there as well (see docs/en/development/build-cross-windows.md). The callback vocabulary above
-/// stays available to everyone.
-#if !defined(OS_WINDOWS)
 #include <Common/Epoll.h>
 #include <Common/StackfulCoroutine.h>
 #include <Common/CoroutineStack.h>
@@ -25,6 +17,15 @@
 namespace DB
 {
 
+enum class AsyncEventTimeoutType : uint8_t
+{
+    CONNECT,
+    RECEIVE,
+    SEND,
+    NONE,
+};
+
+using AsyncCallback = std::function<void(int, Poco::Timespan, AsyncEventTimeoutType, const std::string &, uint32_t)>;
 using SuspendCallback = std::function<void()>;
 
 struct CoroutineInfo
@@ -49,13 +50,8 @@ public:
 class AsyncTaskExecutor
 {
 public:
-    /// operation_name_ is used as the name of the OpenTelemetry span covering one execution of the task.
-    /// With external_trace_context_ the task runs inside a span owned and finished by the caller instead:
-    /// that context is installed for the duration of every execution and no span is opened here.
-    AsyncTaskExecutor(
-        std::unique_ptr<AsyncTask> task_,
-        String operation_name_,
-        std::optional<OpenTelemetry::TracingContextOnThread> external_trace_context_ = std::nullopt);
+    /// operation_name_ is used as the name of the OpenTelemetry span covering one execution of the task
+    AsyncTaskExecutor(std::unique_ptr<AsyncTask> task_, String operation_name_);
 
     /// Resume task execution. This method returns when task is completed or suspended.
     void resume();
@@ -73,9 +69,24 @@ public:
     virtual ~AsyncTaskExecutor() = default;
 
 
-    /// Kept as a member alias so that `AsyncEvent::READ` keeps resolving; the
-    /// values live in <Common/AsyncCallback.h>, which does not depend on fibers.
-    using Event = AsyncEvent;
+#if defined(OS_LINUX) || defined(OS_DARWIN)
+    /// EPOLLIN/EPOLLOUT/EPOLLERR come from <sys/epoll.h> on Linux and from the kqueue
+    /// compatibility shim in <Common/Epoll.h> on macOS, so the values match the `Epoll` flags
+    /// on both platforms.
+    enum Event
+    {
+        READ = EPOLLIN,
+        WRITE = EPOLLOUT,
+        ERROR = EPOLLERR,
+    };
+#else
+    enum Event
+    {
+        READ = 1,
+        WRITE = 2,
+        ERROR = 4,
+    };
+#endif
 
 protected:
     /// Method that is called in resume() before actual coroutine resuming.
@@ -123,13 +134,8 @@ private:
 
     /// Spans created inside the task belong to the query trace.
     const OpenTelemetry::TracingContextOnThread parent_trace_context;
-
-    /// The context of the caller-owned span the task runs in, if any (see the constructor).
-    const std::optional<OpenTelemetry::TracingContextOnThread> external_trace_context;
 };
 
 String getSocketTimeoutExceededMessageByTimeoutType(AsyncEventTimeoutType type, Poco::Timespan timeout, const String & socket_description);
 
 }
-
-#endif

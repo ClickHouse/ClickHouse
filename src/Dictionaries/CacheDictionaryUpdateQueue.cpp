@@ -1,6 +1,14 @@
 #include <Dictionaries/CacheDictionaryUpdateQueue.h>
 
+#include <Common/CurrentMetrics.h>
 #include <Common/setThreadName.h>
+
+namespace CurrentMetrics
+{
+    extern const Metric CacheDictionaryThreads;
+    extern const Metric CacheDictionaryThreadsActive;
+    extern const Metric CacheDictionaryThreadsScheduled;
+}
 
 namespace DB
 {
@@ -8,22 +16,8 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int CACHE_DICTIONARY_UPDATE_FAIL;
-    extern const int CANNOT_SCHEDULE_TASK;
     extern const int UNSUPPORTED_METHOD;
     extern const int TIMEOUT_EXCEEDED;
-}
-
-namespace
-{
-
-Exception noFreeThreadException(const String & dictionary_name)
-{
-    return Exception(ErrorCodes::CANNOT_SCHEDULE_TASK,
-        "Cannot start an update of dictionary {}: no free thread in the pool for updates of cache dictionaries, "
-        "see the server setting `max_cache_dictionary_update_thread_pool_size`",
-        dictionary_name);
-}
-
 }
 
 template class CacheDictionaryUpdateUnit<DictionaryKeyType::Simple>;
@@ -33,14 +27,23 @@ template <DictionaryKeyType dictionary_key_type>
 CacheDictionaryUpdateQueue<dictionary_key_type>::CacheDictionaryUpdateQueue(
     String dictionary_name_for_logs_,
     CacheDictionaryUpdateQueueConfiguration configuration_,
-    ThreadPool & update_pool_,
     UpdateFunction && update_func_)
     : dictionary_name_for_logs(std::move(dictionary_name_for_logs_))
     , configuration(configuration_)
     , update_func(std::move(update_func_))
     , update_queue(configuration.max_update_queue_size)
-    , update_pool(update_pool_)
+    , update_pool(CurrentMetrics::CacheDictionaryThreads, CurrentMetrics::CacheDictionaryThreadsActive, CurrentMetrics::CacheDictionaryThreadsScheduled, configuration.max_threads_for_updates)
 {
+    try
+    {
+        for (size_t i = 0; i < configuration.max_threads_for_updates; ++i)
+            update_pool.scheduleOrThrowOnError([this] { updateThreadFunction(); });
+    }
+    catch (...)
+    {
+        stopAndWait();
+        throw;
+    }
 }
 
 template <DictionaryKeyType dictionary_key_type>
@@ -71,38 +74,6 @@ void CacheDictionaryUpdateQueue<dictionary_key_type>::tryPushToUpdateQueueOrThro
             dictionary_name_for_logs,
             std::to_string(configuration.update_queue_push_timeout_milliseconds),
             std::to_string(update_queue.size()));
-
-    std::lock_guard lock(workers_mutex);
-
-    /// `stopAndWait` discards the requests of a finished queue.
-    if (update_queue.isFinished())
-        return;
-
-    /// A worker that has just left still holds its thread for a moment. So a dictionary without a worker waits a little for a thread.
-    Int64 wait_microseconds = running_workers == 0 ? configuration.update_queue_push_timeout_milliseconds * 1000 : 0;
-
-    if (running_workers < configuration.max_threads_for_updates
-        && update_pool.trySchedule([this] { updateThreadFunction(); }, {}, wait_microseconds))
-    {
-        ++running_workers;
-        return;
-    }
-
-    /// A running worker takes the request later.
-    if (running_workers != 0)
-        return;
-
-    /// No worker runs and the pool gave no thread, so nothing will take the pending requests: refuse them.
-    for (auto & unit : update_queue.drainAll())
-    {
-        {
-            std::lock_guard unit_lock(unit->update_mutex);
-            unit->is_refused = true;
-        }
-        unit->is_update_finished.notify_all();
-    }
-
-    throw noFreeThreadException(dictionary_name_for_logs);
 }
 
 template <DictionaryKeyType dictionary_key_type>
@@ -118,7 +89,7 @@ void CacheDictionaryUpdateQueue<dictionary_key_type>::waitForCurrentUpdateFinish
         std::chrono::milliseconds(configuration.query_wait_timeout_milliseconds),
         [&]
         {
-            return update_unit_ptr->is_done || update_unit_ptr->current_exception || update_unit_ptr->is_discarded || update_unit_ptr->is_refused;
+            return update_unit_ptr->is_done || update_unit_ptr->current_exception;
         });
 
     if (!result)
@@ -129,12 +100,6 @@ void CacheDictionaryUpdateQueue<dictionary_key_type>::waitForCurrentUpdateFinish
             dictionary_name_for_logs,
             toString(configuration.query_wait_timeout_milliseconds));
     }
-
-    if (update_unit_ptr->is_discarded)
-        throw Exception(ErrorCodes::UNSUPPORTED_METHOD, "CacheDictionaryUpdateQueue finished");
-
-    if (update_unit_ptr->is_refused)
-        throw noFreeThreadException(dictionary_name_for_logs);
 
     if (update_unit_ptr->current_exception)
     {
@@ -159,20 +124,11 @@ void CacheDictionaryUpdateQueue<dictionary_key_type>::waitForCurrentUpdateFinish
 template <DictionaryKeyType dictionary_key_type>
 void CacheDictionaryUpdateQueue<dictionary_key_type>::stopAndWait()
 {
-    update_queue.finish();
+    if (update_queue.isFinished())
+        throw Exception(ErrorCodes::UNSUPPORTED_METHOD, "CacheDictionaryUpdateQueue finished");
 
-    /// A lookup may still be waiting for a request that no thread will run. Must not throw before the join.
-    for (auto & unit : update_queue.drainAll())
-    {
-        {
-            std::lock_guard lock(unit->update_mutex);
-            unit->is_discarded = true;
-        }
-        unit->is_update_finished.notify_all();
-    }
-
-    std::unique_lock lock(workers_mutex);
-    workers_finished.wait(lock, [this] { return running_workers == 0; });
+    update_queue.clearAndFinish();
+    update_pool.wait();
 }
 
 template <DictionaryKeyType dictionary_key_type>
@@ -180,27 +136,14 @@ void CacheDictionaryUpdateQueue<dictionary_key_type>::updateThreadFunction()
 {
     setThreadName(ThreadName::CACHE_DICTIONARY_UPDATE_QUEUE);
 
-    while (true)
+    while (!update_queue.isFinished())
     {
         CacheDictionaryUpdateUnitPtr<dictionary_key_type> unit_to_update;
-        {
-            /// The check of the queue and the exit are one step under the mutex.
-            /// So a concurrent push either is seen here, or sees the decremented counter and starts a worker.
-            std::lock_guard lock(workers_mutex);
-            if (!update_queue.tryPop(unit_to_update))
-            {
-                --running_workers;
-                workers_finished.notify_all();
-                return;
-            }
-        }
+        if (!update_queue.pop(unit_to_update))
+            break;
 
         try
         {
-            /// Popped after `stopAndWait` finished the queue: fail it instead of starting it.
-            if (update_queue.isFinished())
-                throw Exception(ErrorCodes::UNSUPPORTED_METHOD, "CacheDictionaryUpdateQueue finished");
-
             /// Update
             update_func(unit_to_update);
 
