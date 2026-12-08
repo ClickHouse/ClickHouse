@@ -122,7 +122,7 @@ public:
     /// case-sensitive one (`isASCII` -> `isValidASCII`), which `getCanonicalNameIfAny` leaves
     /// untouched because it only knows the case-insensitive mapping. Returns `name` unchanged
     /// when nothing is registered under it.
-    String resolveNameOrAlias(const String & name) const
+    [[nodiscard]] String resolveNameOrAlias(const String & name) const
     {
         const String & canonical_name = getCanonicalNameIfAny(name);
         if (!isAlias(canonical_name))

@@ -135,9 +135,9 @@ namespace
                     key,
                     prefix);
 
-            function_elements_text_size += count_non_whitespace(config.getRawString(prefix + "." + key, ""));
-
             const String element_text = config.getString(prefix + "." + key);
+            function_elements_text_size += count_non_whitespace(element_text);
+
             const std::string_view name = trimWhitespace(element_text);
             if (!name.empty())
                 names.emplace_back(name);
@@ -147,7 +147,7 @@ namespace
         /// `hex <function>decrypt</function>`, would be dropped and `hex` left unprotected. The text
         /// of an element includes the text of all its children, so any text that is not accounted
         /// for by the <function> elements sits directly in the section.
-        if (count_non_whitespace(config.getRawString(prefix, "")) != function_elements_text_size)
+        if (count_non_whitespace(config.getString(prefix, "")) != function_elements_text_size)
             throw Exception(
                 ErrorCodes::UNKNOWN_ELEMENT_IN_CONFIG,
                 "Function names in {} must be listed as <function> elements, found text outside of them",
