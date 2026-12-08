@@ -114,6 +114,13 @@ ${CLICKHOUSE_CLIENT} -q "
     SELECT ''"
 describe commits
 
+echo "The commits are ordered by their requested time as a string, as in Hudi"
+# A requested time has 14 digits, to the second, or 17 digits, to the millisecond.
+created mixed_times ""
+put_commit mixed_times/.hoodie/20260101000000.commit JSONEachRow "$(schema "$ID" "$NAME")"
+put_commit mixed_times/.hoodie/20250101000000000.commit JSONEachRow "$(schema "$ID")"
+describe mixed_times
+
 echo "A named type is defined once and can be referenced"
 COLOR='{"name":"color","type":{"type":"enum","name":"color","symbols":["RED","GREEN"]}}'
 DIGEST='{"name":"digest","type":{"type":"fixed","name":"md5","size":16}}'

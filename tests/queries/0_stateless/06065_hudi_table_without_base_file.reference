@@ -25,6 +25,9 @@ name	Nullable(String)
 The schema is the one of the latest completed commit that has one
 id	Nullable(Int64)
 name	Nullable(String)
+The commits are ordered by their requested time as a string, as in Hudi
+id	Nullable(Int64)
+name	Nullable(String)
 A named type is defined once and can be referenced
 color	String
 digest	FixedString(16)

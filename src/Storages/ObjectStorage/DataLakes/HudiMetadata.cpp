@@ -1335,8 +1335,9 @@ HudiMetadata::getTableSchemaForFormatSettings(ContextPtr local_context, const st
     if (Poco::toLower(base_file_format) != "parquet" || Poco::toLower(format) != "parquet")
         return {};
 
-    /// Requested time -> completed commit, the latest first.
-    std::map<UInt64, RelativePathWithMetadata *, std::greater<>> commits;
+    /// Requested time -> completed commit, the latest first. Hudi compares the requested times as strings. A time has 14
+    /// digits, to the second, or 17 digits, to the millisecond.
+    std::map<String, RelativePathWithMetadata *, std::greater<>> commits;
     for (auto & instant : instants)
     {
         if (directoryInTable(instant.relative_path, table_path) != timeline->directory)
@@ -1345,8 +1346,7 @@ HudiMetadata::getTableSchemaForFormatSettings(ContextPtr local_context, const st
         auto completed = parseCompletedInstantName(file_name, timeline->layout_2);
         if (!completed || (completed->action != "commit" && completed->action != "deltacommit" && completed->action != "replacecommit"))
             continue;
-        if (UInt64 requested = 0; tryParse(requested, completed->requested))
-            commits.emplace(requested, &instant);
+        commits.emplace(String(completed->requested), &instant);
     }
 
     String schema;
