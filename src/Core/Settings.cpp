@@ -8512,7 +8512,7 @@ This is an expert-level setting which should only be used for debugging by devel
         {"26.10", false, true, "Enable query_plan_lower_array_join_function by default."}, \
         {"26.9", false, false, "New optimization to lower an arrayJoin function into a real ARRAY JOIN step; disabled by default."}) \
     DECLARE(Bool, legacy_array_join_function_nondeterministic_evaluation, false, R"(
-How non-deterministic and block-dependent functions next to the `arrayJoin` function are evaluated. By default `rand()` gives a different value on every output row and `runningDifference` or `neighbor` see the blocks of the expansion, like with the `ARRAY JOIN` clause. Enable to get the behavior of older versions.
+How non-deterministic and block-dependent functions next to the `arrayJoin` function are evaluated. By default `rand()` gives a different value on every output row and `runningDifference` or `neighbor` see the blocks of the expansion, like with the `ARRAY JOIN` clause. Enable to get the behavior of older versions: the `arrayJoin` function is then not planned as an `ARRAY JOIN` step, as with `query_plan_lower_array_join_function = 0`.
 )", 0, \
         {"26.10", true, false, "Non-deterministic and block-dependent functions next to the `arrayJoin` function are evaluated like with the `ARRAY JOIN` clause."}) \
     DECLARE(Bool, query_plan_filter_push_down, true, R"(
@@ -11616,6 +11616,10 @@ Enable experimental functions for natural language processing.
     DECLARE(Bool, allow_experimental_hash_functions, false, R"(
 Has no effect. No hash function currently requires this setting. It is kept so that queries and settings profiles that set it continue to work.
 )", EXPERIMENTAL) \
+    DECLARE(Bool, enable_keyed_recursive_cte, false, R"(
+Enables the experimental `USING KEY` modifier of a recursive common table expression (`WITH RECURSIVE name USING KEY (columns) AS (...)`), which switches the recursion to keyed (semi-naive) evaluation.
+)", EXPERIMENTAL, \
+        {"26.12", false, false, "New setting gating the experimental `USING KEY` modifier of a recursive CTE."}) \
     DECLARE(Bool, enable_ipcrypt, false, R"(
 Enable experimental IP address encryption functions (`ipcryptEncrypt`, `ipcryptDecrypt`, `ipcryptPrefixEncrypt`, `ipcryptPrefixDecrypt`).
 )", EXPERIMENTAL, \
@@ -12296,6 +12300,8 @@ Use hash table size statistics collected from previous executions to size the JO
         {"26.7", false, true, "Use hash table size statistics collected from previous executions to size the JOIN runtime filter. When disabled, fall back to the fixed `join_runtime_bloom_filter_bytes`."}) \
     DECLARE(Bool, rewrite_in_to_join, false, R"(
 Rewrite expressions like 'x IN subquery' to JOIN. This might be useful for optimizing the whole query with join reordering.
+
+The subquery then becomes part of the query plan like a joined table: the `IN` takes no part in primary key analysis and in reading in order, and the order of rows is not preserved.
 )", EXPERIMENTAL, \
         {"25.10", false, false, "New experimental setting"}) \
     \
