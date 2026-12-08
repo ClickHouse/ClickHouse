@@ -634,10 +634,63 @@ namespace
         return makeASTForLogicalAnd(std::move(asts));
     }
 
+    /// Whether the filter uses no columns of the source table but `metric_name` and `tags`, which the tags table has too.
+    bool usesOnlyTagsTableColumns(const IAST & ast)
+    {
+        if (ast.as<ASTSubquery>() || ast.as<ASTSelectWithUnionQuery>())
+            return false;
+        if (const auto * identifier = ast.as<ASTIdentifier>())
+            return identifier->name() == TimeSeriesColumnNames::MetricName || identifier->name() == TimeSeriesColumnNames::Tags;
+        for (const auto & child : ast.children)
+            if (!usesOnlyTagsTableColumns(*child))
+                return false;
+        return true;
+    }
+
+    /// Replaces the identifiers `tags` with `outer_tags`.
+    void replaceTagsIdentifiers(ASTPtr & ast, const ASTPtr & outer_tags)
+    {
+        if (const auto * identifier = ast->as<ASTIdentifier>(); identifier && identifier->name() == TimeSeriesColumnNames::Tags)
+        {
+            ast = outer_tags->clone();
+            return;
+        }
+        for (auto & child : ast->children)
+            replaceTagsIdentifiers(child, outer_tags);
+    }
+
+    /// Makes `<outer_tags> IN (SELECT tags FROM <source table>)`. The read of the source table applies its row policy and
+    /// its `additional_table_filters` entries like any `SELECT` from it does.
+    ASTPtr makeInSourceTableCondition(const StorageID & source_table_id, ASTPtr outer_tags)
+    {
+        auto select_query = make_intrusive<ASTSelectQuery>();
+
+        auto select_list_exp = make_intrusive<ASTExpressionList>();
+        select_list_exp->children.push_back(make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Tags));
+        select_query->setExpression(ASTSelectQuery::Expression::SELECT, select_list_exp);
+
+        auto table_exp = make_intrusive<ASTTableExpression>();
+        table_exp->database_and_table_name = make_intrusive<ASTTableIdentifier>(source_table_id);
+        table_exp->children.emplace_back(table_exp->database_and_table_name);
+        auto table = make_intrusive<ASTTablesInSelectQueryElement>();
+        table->table_expression = table_exp;
+        auto tables = make_intrusive<ASTTablesInSelectQuery>();
+        tables->children.push_back(table);
+        select_query->setExpression(ASTSelectQuery::Expression::TABLES, tables);
+
+        auto subquery = make_intrusive<ASTSubquery>(wrapIntoSelectWithUnionQuery(select_query));
+        return makeASTFunction("in", std::move(outer_tags), std::move(subquery));
+    }
+
     /// The source table's row policy and its `additional_table_filters` entries: the selector reads the source table's
     /// target tables directly, so without these the series hidden from the user stay readable through it.
+    /// The condition is for the tags table, where the outer `tags` of the source table are `timeSeriesTagsToMap(...)`.
+    /// A filter over other columns of the source table (`samples`, `type`, ...) is applied by a read of the source table.
     ASTPtr makeSourceTableFilter(
-        const StorageID & source_table_id, const StorageTimeSeries & source_storage, const ContextPtr & context)
+        const StorageID & source_table_id,
+        const StorageTimeSeries & source_storage,
+        const std::unordered_map<String, String> & column_name_by_tag_name,
+        const ContextPtr & context)
     {
         ASTs conditions;
 
@@ -649,7 +702,7 @@ namespace
                 for (const auto & row_policy : row_policy_filter->policies)
                     context->getQueryContext()->addUsedRowPolicy(row_policy->getFullName().toString());
             }
-            conditions.push_back(row_policy_filter->expression);
+            conditions.push_back(row_policy_filter->expression->clone());
         }
 
         /// Mirrors the planner's parseAdditionalFilterConditionForTable, which matches the entry by the table being read
@@ -681,7 +734,23 @@ namespace
 
         if (conditions.empty())
             return nullptr;
-        return makeASTForLogicalAnd(std::move(conditions));
+
+        ASTs outer_tags_args;
+        outer_tags_args.push_back(make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Tags));
+        outer_tags_args.push_back(make_intrusive<ASTLiteral>(TimeSeriesTagNames::MetricName));
+        outer_tags_args.push_back(make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::MetricName));
+        for (const auto & [tag_name, column_name] : column_name_by_tag_name)
+        {
+            outer_tags_args.push_back(make_intrusive<ASTLiteral>(tag_name));
+            outer_tags_args.push_back(make_intrusive<ASTIdentifier>(column_name));
+        }
+        auto outer_tags = makeASTFunction("timeSeriesTagsToMap", std::move(outer_tags_args));
+
+        auto filter = makeASTForLogicalAnd(std::move(conditions));
+        if (!usesOnlyTagsTableColumns(*filter))
+            return makeInSourceTableCondition(source_table_id, std::move(outer_tags));
+        replaceTagsIdentifiers(filter, outer_tags);
+        return filter;
     }
 
     /// Makes `SELECT id FROM null('id <type>')`: a query returning no ids, with the result type of `makeSelectQueryFromTagsTable`.
@@ -1327,6 +1396,9 @@ ASTPtr StorageTimeSeriesSelector::makeSelectIDsQuery(
     UInt32 time_scale,
     const ContextPtr & context)
 {
+    /// The query reads the target tables directly.
+    context->checkAccess(AccessType::SELECT, time_series_storage.getStorageID());
+
     /// If the time range contains no timestamp of the table, no series can have samples in it: the tags table isn't read.
     const StorageID time_ranges_table_id = time_series_storage.hasTarget(ViewTarget::TimeRanges)
         ? time_series_storage.getTargetTableID(ViewTarget::TimeRanges, context)
@@ -1343,10 +1415,11 @@ ASTPtr StorageTimeSeriesSelector::makeSelectIDsQuery(
         auto tags_table_metadata = time_series_storage.getTargetTable(ViewTarget::Tags, context)->getInMemoryMetadataPtr(context, false);
         const auto metric_id_ranges = tryGetTimeSeriesIDRanges(
             matchers, getIDGenerator(time_series_settings, tags_table_metadata->getColumns(), table_id_type), table_id_type);
+        const auto column_name_by_tag_name = makeColumnNameByTagNameMap(time_series_settings);
         select_query = makeSelectQueryFromTagsTable(
-            tags_table_id, matchers, makeColumnNameByTagNameMap(time_series_settings), time_ranges_table_id, time_range_to_filter_ids,
+            tags_table_id, matchers, column_name_by_tag_name, time_ranges_table_id, time_range_to_filter_ids,
             metric_id_ranges, table_timestamp_type,
-            makeSourceTableFilter(time_series_storage.getStorageID(), time_series_storage, context));
+            makeSourceTableFilter(time_series_storage.getStorageID(), time_series_storage, column_name_by_tag_name, context));
     }
 
     /// Alias the returned expression (`timeSeriesStoreTags(...)`, which returns `id`) so callers can reference the column by a fixed name.
@@ -1476,7 +1549,8 @@ void StorageTimeSeriesSelector::readImpl(
 
     ASTPtr select_query_from_tags_table = makeSelectQueryFromTagsTable(
         tags_table_id, matchers, column_name_by_tag_name, time_ranges_table_id, time_range_to_filter_ids, metric_id_ranges,
-        config.table_timestamp_type, makeSourceTableFilter(config.time_series_storage_id, *time_series_storage, context));
+        config.table_timestamp_type,
+        makeSourceTableFilter(config.time_series_storage_id, *time_series_storage, column_name_by_tag_name, context));
 
     if (whole_metric_id_range_condition)
     {

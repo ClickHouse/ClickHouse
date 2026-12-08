@@ -121,6 +121,7 @@ ${CLICKHOUSE_CLIENT} --allow_experimental_time_series_table 1 -q "
         ('visible_policy', {'job': 'pol'}, [(toDateTime64(100, 3), 1)]),
         ('hidden_policy', {'job': 'pol'}, [(toDateTime64(100, 3), 2)]);
     CREATE ROW POLICY hide_policy ON ${db}.ts_policy USING metric_name != 'hidden_policy' TO ${user};
+    CREATE ROW POLICY admin_policy ON ${db}.ts_policy USING 1 TO CURRENT_USER;
     GRANT SELECT ON ${db}.ts_policy TO ${user};
 "
 # A plain SELECT from a TimeSeries table reads its inner tables with the rights of the user.
@@ -135,6 +136,37 @@ function read_count()
 read_count "plain SELECT" "SELECT count() FROM ${db}.ts_policy"
 read_count "timeSeriesSelector" "SELECT count() FROM timeSeriesSelector(${db}.ts_policy, '${policy_selector}', 0, 200, 'samples')"
 read_count "prometheusQuery" "SELECT count() FROM prometheusQuery(${db}.ts_policy, '${policy_selector}', 200) SETTINGS enable_time_series_aggregate_functions = 1"
+
+# A policy over `tags`, which includes the metric name, and over `samples`, which the tags table doesn't have.
+function read_counts()
+{
+    read_count "${1}, plain SELECT" "SELECT count() FROM ${db}.ts_policy"
+    read_count "${1}, timeSeriesSelector" "SELECT count() FROM timeSeriesSelector(${db}.ts_policy, '${policy_selector}', 0, 200, 'samples')"
+}
+${CLICKHOUSE_CLIENT} -q "ALTER ROW POLICY hide_policy ON ${db}.ts_policy USING tags['job'] = 'pol' AND tags['__name__'] != 'hidden_policy'"
+read_counts "policy on tags"
+${CLICKHOUSE_CLIENT} -q "ALTER ROW POLICY hide_policy ON ${db}.ts_policy USING arrayExists(s -> s.2 = 1, samples)"
+read_counts "policy on samples"
+${CLICKHOUSE_CLIENT} -q "
+    DROP ROW POLICY hide_policy ON ${db}.ts_policy;
+    DROP ROW POLICY admin_policy ON ${db}.ts_policy;
+    DROP TABLE ${db}.ts_policy;
+"
+
+echo "-- a policy over the tags of a tag with its own column:"
+${CLICKHOUSE_CLIENT} --allow_experimental_time_series_table 1 -q "
+    CREATE TABLE ${db}.ts_policy ENGINE = TimeSeries SETTINGS tags_to_columns = {'job': 'job'};
+    INSERT INTO ${db}.ts_policy (metric_name, tags, samples) VALUES
+        ('visible_policy', {'job': 'pol'}, [(toDateTime64(100, 3), 1)]),
+        ('hidden_policy', {'job': 'pol_hidden'}, [(toDateTime64(100, 3), 2)]);
+    CREATE ROW POLICY hide_policy ON ${db}.ts_policy USING tags['job'] = 'pol' TO ${user};
+    GRANT SELECT ON ${db}.ts_policy TO ${user};
+"
+for target in $(${CLICKHOUSE_CLIENT} -q "SELECT name FROM system.tables WHERE database = '${db}' AND name LIKE '.inner_id.%'"); do
+    ${CLICKHOUSE_CLIENT} -q "GRANT SELECT ON ${db}.\`${target}\` TO ${user}"
+done
+policy_selector='{job=~"pol.*"}'
+read_counts "tags_to_columns"
 ${CLICKHOUSE_CLIENT} -q "
     DROP ROW POLICY hide_policy ON ${db}.ts_policy;
     DROP TABLE ${db}.ts_policy;

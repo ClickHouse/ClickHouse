@@ -48,3 +48,10 @@ admin sees: 2
 plain SELECT: 1
 timeSeriesSelector: 1
 prometheusQuery: 1
+policy on tags, plain SELECT: 1
+policy on tags, timeSeriesSelector: 1
+policy on samples, plain SELECT: 1
+policy on samples, timeSeriesSelector: 1
+-- a policy over the tags of a tag with its own column:
+tags_to_columns, plain SELECT: 1
+tags_to_columns, timeSeriesSelector: 1
