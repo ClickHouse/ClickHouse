@@ -86,6 +86,14 @@ SETTINGS max_block_size = 65536, query_plan_join_swap_table = 'false';
 SELECT count(), sum(x) FROM (SELECT intDiv(number, 2) % 5000 AS x FROM numbers(100000) EXCEPT ALL SELECT number % 6000 FROM numbers(30000))
 SETTINGS max_block_size = 65536, query_plan_join_swap_table = 'false';
 
+SELECT '-- Probe keys outside the range of the build keys, with a direct-addressed map.';
+SELECT count() FROM (SELECT number FROM numbers(100) INTERSECT ALL SELECT intDiv(number, 2) FROM numbers(40, 120))
+SETTINGS hash_join_layout = 'serial', query_plan_join_swap_table = 'false';
+SELECT count() FROM (SELECT number FROM numbers(100) EXCEPT ALL SELECT intDiv(number, 2) FROM numbers(40, 120))
+SETTINGS hash_join_layout = 'serial', query_plan_join_swap_table = 'false';
+SELECT count() FROM (SELECT intDiv(number, 2) FROM numbers(40, 120) EXCEPT ALL SELECT number FROM numbers(100))
+SETTINGS hash_join_layout = 'serial', query_plan_join_swap_table = 'true';
+
 SELECT '-- Repeated rows with lazy output, which a small LIMIT above the join turns on.';
 SELECT count(), sum(a), sum(b), countIf(c = '1') FROM (
     SELECT * FROM (SELECT number % 10 AS a, number % 3 AS b, toString(number % 2) AS c FROM numbers(10000)

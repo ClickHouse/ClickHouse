@@ -28,7 +28,6 @@ namespace DB
 
 namespace ErrorCodes
 {
-extern const int LOGICAL_ERROR;
 extern const int NOT_IMPLEMENTED;
 }
 
@@ -64,6 +63,16 @@ struct SetOperationPreAggregationTable final : public SetOperationProbeState::Pr
             map.clear();
     }
 };
+
+/// The hash of a direct-addressed map is the key itself, so the pre-aggregation table places those keys by a mix of it.
+template <typename Map>
+size_t preAggregationHash(size_t map_hash)
+{
+    if constexpr (is_partitioned_fixed_table<Map>)
+        return intHash64(map_hash);
+    else
+        return map_hash;
+}
 
 /// The probe of `INTERSECT ALL` and `EXCEPT ALL`. Each row of `selector` takes one of the right rows of its key that are not
 /// used up yet, if one is left. The rows are looked up in groups of rows with one key. For each group, in the order of their
@@ -159,7 +168,7 @@ void lookupWithCounting(
         auto evict_table_groups = [&]() ALWAYS_INLINE
         {
             for (size_t g = first_group_in_table; g < num_groups; ++g)
-                groups[g].num_rows = table.map.find(groups[g].key, groups[g].hash)->getMapped();
+                groups[g].num_rows = table.map.find(groups[g].key, preAggregationHash<Map>(groups[g].hash))->getMapped();
             first_group_in_table = num_groups;
             table.reset();
         };
@@ -178,7 +187,7 @@ void lookupWithCounting(
 
                     typename Table::Map::LookupResult cell = nullptr;
                     bool inserted = false;
-                    table.map.emplace(key, cell, inserted, hash);
+                    table.map.emplace(key, cell, inserted, preAggregationHash<Map>(hash));
                     if (inserted)
                     {
                         cell->getMapped() = 1;
@@ -252,7 +261,7 @@ void lookupWithCounting(
                 const UInt32 g = groups_by_bucket[k];
                 auto & group = groups[g];
                 UInt32 matches = 0;
-                if (const auto * cell = map.find(group.key, group.hash))
+                if (const auto * cell = findKeyWithHash(key_getter, map, group.key, group.hash))
                 {
                     auto & remaining = cell->getMapped().remaining;
                     matches = static_cast<UInt32>(std::min<Int64>(remaining, group.num_rows));

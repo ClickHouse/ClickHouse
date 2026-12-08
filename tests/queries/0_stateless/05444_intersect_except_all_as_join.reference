@@ -41,6 +41,10 @@ a	String
 -- A block with more keys than the probe pre-aggregation table holds.
 25000	62487500
 75000	187462500
+-- Probe keys outside the range of the build keys, with a direct-addressed map.
+60
+40
+60
 -- Repeated rows with lazy output, which a small LIMIT above the join turns on.
 1000	2495	998	499
 1000	167	999	167
