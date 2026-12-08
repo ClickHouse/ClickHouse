@@ -1508,18 +1508,19 @@ DataLakeMetadataPtr IcebergMetadata::create(
 
     auto log = getLogger("IcebergMetadata");
 
-    /// Fetch the cache pointer unconditionally so it is stored in `persistent_components` for
-    /// the lifetime of this `IcebergMetadata` object: subsequent queries gate its use on their
-    /// own `use_iceberg_metadata_files_cache` setting (see `getRelevantState`, `getState`, etc.),
-    /// so a disabled setting on this first call must not permanently null out the stored cache.
-    IcebergMetadataFilesCachePtr cache_ptr = local_context->getIcebergMetadataFilesCache();
-    IcebergMetadataFilesCachePtr cache_ptr_for_init = nullptr;
+    /// Store the cache only when this initialization is allowed to use it. Several consumers read
+    /// `persistent_components.metadata_cache` without consulting the setting themselves (the
+    /// in-order read's `isDataSortedBySortingKey`, `getMetadataLogEntries`, truncate, ...), and the
+    /// cache is server-global with no TTL, so storing one here would let a query that disabled the
+    /// setting read metadata this query must not see. A query that wants the cache anyway gets it
+    /// from `getRelevantState`, `getState` and friends, which gate on their own setting.
+    IcebergMetadataFilesCachePtr cache_ptr = nullptr;
     if (local_context->getSettingsRef()[Setting::use_iceberg_metadata_files_cache])
-        cache_ptr_for_init = cache_ptr;
+        cache_ptr = local_context->getIcebergMetadataFilesCache();
     else
         LOG_TRACE(
             log, "Not using in-memory cache for iceberg metadata files, because the setting use_iceberg_metadata_files_cache is false.");
-    auto [persistent_components, latest_metadata] = initializePersistentTableComponents(object_storage, configuration_ptr, cache_ptr_for_init, local_context, log);
+    auto [persistent_components, latest_metadata] = initializePersistentTableComponents(object_storage, configuration_ptr, cache_ptr, local_context, log);
     persistent_components.metadata_cache = cache_ptr;
     return std::make_unique<IcebergMetadata>(object_storage, configuration_ptr, std::move(persistent_components), local_context, latest_metadata);
 }
