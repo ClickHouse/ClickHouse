@@ -13,6 +13,7 @@
 #include <Interpreters/TransactionsInfoLog.h>
 #include <Storages/MergeTree/IMergeTreeDataPart.h>
 #include <Storages/MergeTree/MergeTreeData.h>
+#include <Storages/MergeTree/retryTransientStoreError.h>
 #if CLICKHOUSE_CLOUD
 #include <Storages/StorageSharedMergeTree.h>
 #endif
@@ -47,6 +48,7 @@ namespace ErrorCodes
 namespace FailPoints
 {
     extern const char transaction_after_commit_pause[];
+    extern const char transaction_pause_before_mutation_csn_store[];
     extern const char transaction_rollback_pause_after_mark[];
     extern const char transaction_rollback_reset_removal_tid_fail[];
 }
@@ -484,6 +486,8 @@ void MergeTreeTransaction::afterCommit(CSN assigned_csn) noexcept
 {
     auto blocker = CannotAllocateThreadFaultInjector::blockFaultInjections();
     LockMemoryExceptionInThread memory_tracker_lock(VariableContext::Global);
+    /// The metadata writes below retry a transient storage error: no caller is left to report it to.
+    TransientStoreRetryScope retry_scope;
     /// A cancelled query or merge must not interrupt this: an escaping exception terminates the server.
     ThreadStatus::QueryCancellationBlocker cancellation_blocker;
 
@@ -525,6 +529,9 @@ void MergeTreeTransaction::afterCommit(CSN assigned_csn) noexcept
         removed.part->version->setAndStoreRemovalCSN(assigned_csn);
     }
 
+    /// Test-only pause point: lets `KILL MUTATION` erase a committed mutation before its CSN is stored.
+    FailPointInjection::pauseFailPoint(FailPoints::transaction_pause_before_mutation_csn_store);
+
     for (const auto & storage_and_mutation : committed_mutations)
         storage_and_mutation.first->setMutationCSN(storage_and_mutation.second, assigned_csn);
 
@@ -554,6 +561,8 @@ MergeTreeTransaction::RollbackResult MergeTreeTransaction::rollback() noexcept
 {
     auto blocker = CannotAllocateThreadFaultInjector::blockFaultInjections();
     LockMemoryExceptionInThread memory_tracker_lock(VariableContext::Global);
+    /// The metadata writes below retry a transient storage error: no caller is left to report it to.
+    TransientStoreRetryScope retry_scope;
     /// A cancelled query or merge must not interrupt this: an escaping exception terminates the server.
     ThreadStatus::QueryCancellationBlocker cancellation_blocker;
     /// Exclusive like `beforeCommit`: a background merge holds the gate across both its commit `multi`
@@ -613,6 +622,21 @@ MergeTreeTransaction::RollbackResult MergeTreeTransaction::rollback() noexcept
 
     /// Discard changes in active parts set
     /// Remove parts that were created, restore parts that were removed (except parts that were created by this transaction too)
+
+    /// Before the parts read as rolled back: a UNIQUE KEY INSERT is refused while a part of its partition has no
+    /// creation csn, so its retry finds the entries already gone.
+    for (const auto & part : parts_to_remove)
+    {
+        try
+        {
+            const_cast<MergeTreeData &>(part->storage).dropDeduplicationOfRolledBackPart(*part);
+        }
+        catch (...)
+        {
+            tryLogCurrentException(part->version->getLogger(),
+                fmt::format("Failed to drop the deduplication entries of part {} during rollback", part->name));
+        }
+    }
 
     /// Any best-effort Keeper failure below sets `any_failed`; the caller invalidates the TID once
     /// so peers' `isTIDInvalid` can detect the rolled-back part without waiting for restart.
