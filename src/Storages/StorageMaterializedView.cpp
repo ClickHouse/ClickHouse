@@ -256,8 +256,6 @@ namespace
                     "The setting `{}` = 'break' is not supported in the query of an incremental refresh, "
                     "because a partial result would lose the rows of the source", name);
         };
-        check_overflow_mode("read_overflow_mode", query_settings[Setting::read_overflow_mode]);
-        check_overflow_mode("read_overflow_mode_leaf", query_settings[Setting::read_overflow_mode_leaf]);
         check_overflow_mode("group_by_overflow_mode", query_settings[Setting::group_by_overflow_mode]);
         check_overflow_mode("sort_overflow_mode", query_settings[Setting::sort_overflow_mode]);
         check_overflow_mode("result_overflow_mode", query_settings[Setting::result_overflow_mode]);
@@ -268,12 +266,28 @@ namespace
         check_overflow_mode("transfer_overflow_mode", query_settings[Setting::transfer_overflow_mode]);
         check_overflow_mode("distinct_overflow_mode", query_settings[Setting::distinct_overflow_mode]);
 
+        /// A streaming read of `MergeTree` applies `max_rows_to_read` and `max_bytes_to_read` (also the `_leaf` ones)
+        /// to whole parts before it reads them, and reports the cursor after the parts that it has read, so with
+        /// the mode `break` the refresh appends the rows up to the limit and the next refresh continues from there.
+        /// Other engines would stop the read in the middle and report the cursor after all the rows of the bounded stream.
+        auto check_read_overflow_mode = [&]
+        {
+            check_overflow_mode("read_overflow_mode", query_settings[Setting::read_overflow_mode]);
+            check_overflow_mode("read_overflow_mode_leaf", query_settings[Setting::read_overflow_mode_leaf]);
+        };
+
         const auto * identifier = source_table_expr.database_and_table_name->as<ASTTableIdentifier>();
         if (!identifier)
+        {
+            check_read_overflow_mode();
             return;
+        }
         auto source = DatabaseCatalog::instance().tryGetTable(context->tryResolveStorageID(identifier->getTableId()), context);
         if (!source)
+        {
+            check_read_overflow_mode();
             return;
+        }
 
         /// The source engine must support STREAM, otherwise every refresh would re-scan and re-append the whole source.
         if (!source->supportsStreaming())
@@ -291,6 +305,8 @@ namespace
 
         /// The cursor is expressed in _block_number/_block_offset, stable across merges only when these are persisted.
         const auto * merge_tree = castStorage<MergeTreeData>(source, DeferredTable::Load).get();
+        if (!merge_tree)
+            check_read_overflow_mode();
         if (merge_tree)
         {
             if (merge_tree->merging_params.mode != MergeTreeData::MergingParams::Ordinary)
