@@ -553,9 +553,6 @@ String getRunningAvailabilityZone(AZFacilities az_facility)
 {
     LOG_INFO(getLogger("Application"), "Trying to detect the availability zone.");
 
-    /// The instance metadata services are not subject to `remote_url_allow_hosts`.
-    DB::NameResolutionFilter::InternalScope internal_scope;
-
     using AZGetter = std::function<String()>;
 
     VectorWithMemoryTracking<std::pair<bool /* used if AWS_ZONE_NAME_THEN_GCP_ZONE */, AZGetter>> az_getters =
