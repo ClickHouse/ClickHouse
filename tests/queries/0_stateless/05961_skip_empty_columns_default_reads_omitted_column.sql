@@ -48,7 +48,9 @@ SYSTEM STOP MERGES t_two_parts;
 INSERT INTO t_two_parts VALUES (1, 0);
 INSERT INTO t_two_parts VALUES (2, 3);
 SELECT uniqExact(name), countIf(column = 'x') FROM system.parts_columns WHERE database = currentDatabase() AND table = 't_two_parts' AND active;
-ALTER TABLE t_two_parts MODIFY COLUMN x UInt64 DEFAULT 5;
+-- Merges are stopped, so the mutation that freezes the previous default of `x` (see `freeze_column_defaults_on_alter`)
+-- stays pending and is applied on the fly; do not wait for it.
+ALTER TABLE t_two_parts MODIFY COLUMN x UInt64 DEFAULT 5 SETTINGS alter_sync = 0, mutations_sync = 0;
 ALTER TABLE t_two_parts ADD COLUMN d UInt64 DEFAULT x * 10 + 1;
 SELECT a, d FROM t_two_parts ORDER BY a;
 
