@@ -279,7 +279,7 @@ ColumnPtr convertToFullColumnArrayImpl(const ColumnArray & src, const PaddedPODA
     for (size_t i = 0; i < num_rows; ++i)
     {
         ssize_t row = row_indexes[i];
-        /// src_offsets[row] == ColumnArray::sizeAt(row) and src_offsets[row -1] == ColumnArray::OffsetAt(row)
+        /// src_offsets[row] == ColumnArray::sizeAt(row) and src_offsets[row - 1] == ColumnArray::OffsetAt(row)
         total_elements += src_offsets[row] - src_offsets[row - 1];
         res_offsets[i] = total_elements;
     }
@@ -478,7 +478,7 @@ void ColumnReplicated::popBack(size_t n)
     indexes.popBack(n);
 }
 
-ColumnPtr ColumnReplicated::filter(const Filter & filt, ssize_t result_size_hint) const
+ColumnPtr ColumnReplicated::filter(FilterView filt, ssize_t result_size_hint) const
 {
     if (size() != filt.size())
         throw Exception(ErrorCodes::SIZES_OF_COLUMNS_DOESNT_MATCH, "Size of filter ({}) doesn't match size of column ({})", filt.size(), size());
@@ -487,7 +487,7 @@ ColumnPtr ColumnReplicated::filter(const Filter & filt, ssize_t result_size_hint
     return create(nested_column, std::move(filtered_indexes));
 }
 
-void ColumnReplicated::filter(const Filter & filt)
+void ColumnReplicated::filter(FilterView filt)
 {
     if (size() != filt.size())
         throw Exception(ErrorCodes::SIZES_OF_COLUMNS_DOESNT_MATCH, "Size of filter ({}) doesn't match size of column ({})", filt.size(), size());
@@ -496,12 +496,12 @@ void ColumnReplicated::filter(const Filter & filt)
     dropInsertionCache();
 }
 
-void ColumnReplicated::expand(const Filter & mask, bool inverted)
+void ColumnReplicated::expand(FilterView mask, bool inverted)
 {
     indexes.expand(mask, inverted);
 }
 
-ColumnPtr ColumnReplicated::permute(const Permutation & perm, size_t limit) const
+ColumnPtr ColumnReplicated::permute(PermutationView perm, size_t limit) const
 {
     /// Do not require perm.size() == size(): the general IColumn::permute contract
     /// (see getLimitForPermutation) allows a shorter permutation when limit is set.
@@ -685,7 +685,7 @@ void ColumnReplicated::protect()
     nested_column->protect();
 }
 
-ColumnPtr ColumnReplicated::replicate(const Offsets & offsets) const
+ColumnPtr ColumnReplicated::replicate(OffsetsView offsets) const
 {
     auto replicated_indexes = ColumnIndex(indexes.getIndexes()->replicate(offsets));
     return create(nested_column, std::move(replicated_indexes));
@@ -862,19 +862,19 @@ namespace
 {
 
 template <typename T>
-ColumnPtr convertOffsetsToIndexesImpl(const IColumn::Offsets & offsets)
+ColumnPtr convertOffsetsToIndexesImpl(IColumn::OffsetsView offsets)
 {
     auto result = ColumnVector<T>::create();
     auto & data = result->getData();
     data.reserve_exact(offsets.back());
     for (size_t i = 0; i != offsets.size(); ++i)
-        data.resize_fill(data.size() + offsets[i] - offsets[i - 1], static_cast<T>(i));
+        data.resize_fill(data.size() + offsets[i] - offsets[static_cast<ssize_t>(i) - 1], static_cast<T>(i));
     return result;
 }
 
 }
 
-ColumnPtr convertOffsetsToIndexes(const IColumn::Offsets & offsets)
+ColumnPtr convertOffsetsToIndexes(IColumn::OffsetsView offsets)
 {
     size_t max_index = offsets.size();
     if (max_index <= std::numeric_limits<UInt8>::max())
