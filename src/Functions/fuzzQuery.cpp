@@ -58,6 +58,14 @@ public:
     [[nodiscard]] bool isDeterministicInScopeOfQuery() const override { return false; }
     [[nodiscard]] bool useDefaultImplementationForConstants() const override { return false; }
 
+    /// A dry run computes the type only: it must not parse the query or touch the process-global fuzzer.
+    [[nodiscard]] ColumnPtr executeImplDryRun(const ColumnsWithTypeAndName &, const DataTypePtr &, size_t input_rows_count) const override
+    {
+        auto col_res = ColumnString::create();
+        col_res->insertManyDefaults(input_rows_count);
+        return col_res;
+    }
+
     [[nodiscard]] String getSignatureString() const override
     {
         return "(String) -> String";
@@ -114,8 +122,8 @@ public:
 
 private:
     void fuzzVector(
-        const ColumnString::Chars & data,
-        const ColumnString::Offsets & offsets,
+        ColumnString::CharsView data,
+        ColumnString::OffsetsView offsets,
         ColumnString & col_res,
         size_t input_rows_count) const
     {
