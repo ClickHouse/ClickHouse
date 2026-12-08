@@ -17,6 +17,8 @@
 #include <Common/PerCPUMemory.h>
 
 #include <csignal>
+#if !defined(OS_WINDOWS)
+#endif
 #include <unordered_map>
 
 

@@ -43,7 +43,7 @@ static MutableColumnPtr createColumn(size_t n)
     return column;
 }
 
-static bool checkFilter(const PaddedPODArray<UInt8> & flit, const IColumn & src, const IColumn & dst)
+static bool checkFilter(PaddedSpan<const UInt8> flit, const IColumn & src, const IColumn & dst)
 {
     size_t n = flit.size();
     size_t dst_size = dst.size();
@@ -159,6 +159,8 @@ TEST(ColumnVector, Filter)
     testFilter<Int64>();
     testFilter<UInt128>();
     testFilter<Int256>();
+    testFilter<UInt512>();
+    testFilter<Int512>();
     testFilter<BFloat16>();
     testFilter<Float32>();
     testFilter<Float64>();

@@ -315,6 +315,11 @@ void PipelineExecutor::setStepProfiler(StepProfilerPtr step_profiler_)
     step_profiler = std::move(step_profiler_);
 }
 
+void PipelineExecutor::setRemovedProcessorProfiles(RemovedProcessorProfilesPtr profiles)
+{
+    graph->setRemovedProcessorProfiles(std::move(profiles));
+}
+
 void PipelineExecutor::setExceptionCallback(std::function<void()> callback)
 {
     exception_callback = std::move(callback);

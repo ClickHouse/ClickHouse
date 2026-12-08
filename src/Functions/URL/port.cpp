@@ -55,7 +55,7 @@ struct FunctionPortImpl : public IFunction
 }
 
 private:
-    static void vector(UInt16 default_port, const ColumnString::Chars & data, const ColumnString::Offsets & offsets, PaddedPODArray<UInt16> & res, size_t input_rows_count)
+    static void vector(UInt16 default_port, ColumnString::CharsView data, ColumnString::OffsetsView offsets, PaddedPODArray<UInt16> & res, size_t input_rows_count)
     {
         ColumnString::Offset prev_offset = 0;
         for (size_t i = 0; i < input_rows_count; ++i)
@@ -65,7 +65,7 @@ private:
         }
 }
 
-    static UInt16 extractPort(UInt16 default_port, const ColumnString::Chars & buf, size_t offset, size_t size)
+    static UInt16 extractPort(UInt16 default_port, ColumnString::CharsView buf, size_t offset, size_t size)
     {
         const char * p = reinterpret_cast<const char *>(buf.data()) + offset;
         const char * end = p + size;

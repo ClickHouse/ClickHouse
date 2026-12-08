@@ -215,7 +215,7 @@ private:
 };
 
 template <typename Value, typename CumulativeHistogramValue>
-using FuncQuantilePrometheusHistogram = AggregateFunctionQuantile<
+using FuncQuantilePrometheusHistogram = AggregateFunctionQuantileCreator<
     Value,
     QuantilePrometheusHistogram<Value, CumulativeHistogramValue>,
     NameQuantilePrometheusHistogram,
@@ -224,7 +224,7 @@ using FuncQuantilePrometheusHistogram = AggregateFunctionQuantile<
     false,
     false>;
 template <typename Value, typename CumulativeHistogramValue>
-using FuncQuantilesPrometheusHistogram = AggregateFunctionQuantile<
+using FuncQuantilesPrometheusHistogram = AggregateFunctionQuantileCreator<
     Value,
     QuantilePrometheusHistogram<Value, CumulativeHistogramValue>,
     NameQuantilesPrometheusHistogram,
@@ -247,9 +247,9 @@ AggregateFunctionPtr createAggregateFunctionQuantile(
     if (which_upper_bound.idx == TypeIndex::Float32)
     {
         if (isFloat(which_cumulative_histogram_value.idx))
-            return std::make_shared<Function<Float32, Float64>>(argument_types, params);
+            return Function<Float32, Float64>::create(argument_types, params);
         else if (isUInt(which_cumulative_histogram_value.idx))
-            return std::make_shared<Function<Float32, UInt64>>(argument_types, params);
+            return Function<Float32, UInt64>::create(argument_types, params);
         else
             throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Illegal type {} of argument for aggregate function {}",
                         cumulative_histogram_value_argument_type->getName(), name);
@@ -257,9 +257,9 @@ AggregateFunctionPtr createAggregateFunctionQuantile(
     else if (which_upper_bound.idx == TypeIndex::Float64)
     {
         if (isFloat(which_cumulative_histogram_value.idx))
-            return std::make_shared<Function<Float64, Float64>>(argument_types, params);
+            return Function<Float64, Float64>::create(argument_types, params);
         else if (isUInt(which_cumulative_histogram_value.idx))
-            return std::make_shared<Function<Float64, UInt64>>(argument_types, params);
+            return Function<Float64, UInt64>::create(argument_types, params);
         else
             throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Illegal type {} of argument for aggregate function {}",
                     cumulative_histogram_value_argument_type->getName(), name);

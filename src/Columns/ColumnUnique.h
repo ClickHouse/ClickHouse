@@ -732,6 +732,9 @@ int ColumnUnique<ColumnType>::compareAt(size_t n, size_t m, const IColumn & rhs,
 int ColumnUnique<ColumnType>::doCompareAt(size_t n, size_t m, const IColumn & rhs, int nan_direction_hint) const
 #endif
 {
+    const auto & rhs_unique = assert_cast<const ColumnUnique<ColumnType> &>(rhs);
+    chassert(is_nullable == rhs_unique.is_nullable);
+
     if (is_nullable)
     {
         /// See ColumnNullable::compareAt
@@ -746,8 +749,8 @@ int ColumnUnique<ColumnType>::doCompareAt(size_t n, size_t m, const IColumn & rh
         }
     }
 
-    const auto & column_unique = static_cast<const IColumnUnique &>(rhs);
-    return getNestedColumn()->compareAt(n, m, *column_unique.getNestedColumn(), nan_direction_hint);
+    /// A nullable dictionary keeps NULL only at index 0, so the other indexes compare as the values of `column_holder`.
+    return getRawColumnPtr()->compareAt(n, m, *rhs_unique.getRawColumnPtr(), nan_direction_hint);
 }
 
 template <typename IndexType>
@@ -980,6 +983,8 @@ extern template class ColumnUnique<ColumnInt128>;
 extern template class ColumnUnique<ColumnUInt128>;
 extern template class ColumnUnique<ColumnInt256>;
 extern template class ColumnUnique<ColumnUInt256>;
+extern template class ColumnUnique<ColumnInt512>;
+extern template class ColumnUnique<ColumnUInt512>;
 extern template class ColumnUnique<ColumnBFloat16>;
 extern template class ColumnUnique<ColumnFloat32>;
 extern template class ColumnUnique<ColumnFloat64>;
@@ -994,5 +999,6 @@ extern template class ColumnUnique<ColumnDecimal<Decimal32>>;
 extern template class ColumnUnique<ColumnDecimal<Decimal64>>;
 extern template class ColumnUnique<ColumnDecimal<Decimal128>>;
 extern template class ColumnUnique<ColumnDecimal<Decimal256>>;
+extern template class ColumnUnique<ColumnDecimal<Decimal512>>;
 
 }

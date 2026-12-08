@@ -8,6 +8,7 @@
 #include <Core/AccurateComparison.h>
 #include <Core/PlainRanges.h>
 #include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
+#include <DataTypes/DataTypeDateTime.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypeEnum.h>
 #include <DataTypes/DataTypeTime64.h>
@@ -3021,10 +3022,13 @@ static bool fieldsHoldTheSameValue(const Field & left, const Field & right)
             case Field::Types::Int128:
             case Field::Types::UInt256:
             case Field::Types::Int256:
+            case Field::Types::UInt512:
+            case Field::Types::Int512:
             case Field::Types::Decimal32:
             case Field::Types::Decimal64:
             case Field::Types::Decimal128:
             case Field::Types::Decimal256:
+            case Field::Types::Decimal512:
             case Field::Types::Bool:
                 return true;
             default:
@@ -3717,8 +3721,9 @@ std::optional<KeyCondition::SetIndexAnalysisResult> KeyCondition::tryAnalyzePred
     return result;
 }
 
-/// Whether the chain ends by rendering a native integer (or a `Date`) as text that the cast into `element_type` parses back to the
-/// same value, as an element renders. A custom serialization (`Bool`, also in `SimpleAggregateFunction`) breaks that.
+/// Whether the chain ends by rendering a native integer, `Date`, or a supported `DateTime` as text that the cast into
+/// `element_type` parses back to the same value, as an element renders. A custom serialization (`Bool`, also in
+/// `SimpleAggregateFunction`) breaks that.
 static bool isTextOfElementValues(const std::vector<FunctionBasePtr> & chain, const DataTypePtr & element_type)
 {
     if (chain.empty())
@@ -3735,7 +3740,21 @@ static bool isTextOfElementValues(const std::vector<FunctionBasePtr> & chain, co
     if (source_type->getCustomSerialization() || element_type->getCustomSerialization())
         return false;
 
-    return (isNativeInteger(source_type) && isNativeInteger(element_type)) || (isDate(source_type) && isDate(element_type));
+    if ((isNativeInteger(source_type) && isNativeInteger(element_type)) || (isDate(source_type) && isDate(element_type)))
+        return true;
+
+    if (name != "toString")
+        return false;
+
+    /// For a plain `DateTime`, both `toString` and the index-side cast use `writeDateTimeText` regardless of
+    /// `date_time_output_format`. Require matching explicit fixed-offset zones for an unambiguous round trip,
+    /// since `DataTypeDateTime::equals` ignores the time zone.
+    const auto * source_date_time = typeid_cast<const DataTypeDateTime *>(source_type.get());
+    const auto * element_date_time = typeid_cast<const DataTypeDateTime *>(element_type.get());
+    return source_date_time && element_date_time
+        && source_date_time->hasExplicitTimeZone() && element_date_time->hasExplicitTimeZone()
+        && source_date_time->getTimeZone().getTimeZone() == element_date_time->getTimeZone().getTimeZone()
+        && source_date_time->getTimeZone().hasFixedOffset();
 }
 
 bool KeyCondition::tryPrepareSetColumnsForIndex(
@@ -3825,7 +3844,6 @@ bool KeyCondition::tryPrepareSetColumnsForIndex(
         /// `JSON` accepts only objects, a `Variant` infers an alternative from the spelling (`CAST('42',
         /// 'Variant(Date)')` throws), and a `Dynamic` does so under `cast_string_to_dynamic_use_inference` -
         /// so the full scan may match another spelling or raise a conversion error that pruning would hide.
-        /// A string the key chain computes as the text of an integer (or a `Date`) holds no other spelling, so such a set keeps the index.
         if (membership_compares_carriers)
         {
             const DataTypePtr predicate_column_type
@@ -7739,6 +7757,9 @@ std::optional<Range> KeyCondition::applyMonotonicFunctionsChainToRange(
 
             if (!integer_cast)
             {
+                ColumnsWithTypeAndName * left_input_columns = nullptr;
+                size_t left_input_column_idx = 0;
+
                 /// If we apply function to open interval, we can get empty intervals in result.
                 /// E.g. for ('2020-01-03', '2020-01-20') after applying 'toYYYYMM' we will get ('202001', '202001').
                 /// To avoid this we make range left and right included.
@@ -7746,6 +7767,8 @@ std::optional<Range> KeyCondition::applyMonotonicFunctionsChainToRange(
                 /// argument leaves a bound with no position in the `Range` order, so the range cannot be analyzed.
                 if (!key_range.left.isNull())
                 {
+                    left_input_columns = key_range.left.columns;
+                    left_input_column_idx = key_range.left.column_idx;
                     auto transformed = applyFunction(func, function_number, *current_type, key_range.left);
                     if (!transformed || transformed->isNull())
                     {
@@ -7758,7 +7781,13 @@ std::optional<Range> KeyCondition::applyMonotonicFunctionsChainToRange(
 
                 if (!key_range.right.isNull())
                 {
-                    auto transformed = applyFunction(func, function_number, *current_type, key_range.right);
+                    /// A bound in the same index column as the left one has its result in the column just found for the left one.
+                    std::optional<FieldRef> transformed;
+                    if (left_input_columns && key_range.right.columns == left_input_columns
+                        && key_range.right.column_idx == left_input_column_idx)
+                        transformed.emplace(key_range.left.columns, key_range.right.row_idx, key_range.left.column_idx);
+                    else
+                        transformed = applyFunction(func, function_number, *current_type, key_range.right);
                     if (!transformed || transformed->isNull())
                     {
                         ++num_unevaluable_chain_applications;

@@ -30,6 +30,7 @@
 #include <Interpreters/AggregatedDataVariants.h>
 #include <Interpreters/AggregationMethod.h>
 #include <Interpreters/HashTablesStatistics.h>
+#include <Common/PaddedSpan.h>
 
 namespace DB
 {
@@ -144,6 +145,9 @@ public:
         /// 0 - the corresponding threshold is not specified.
         size_t group_by_two_level_threshold = 0;
         size_t group_by_two_level_threshold_bytes = 0;
+        /// A partial aggregation whose settings disable two-level aggregation: another server merges the partial results
+        /// by bucket number and may number buckets differently, so a memory scheduler does not spill a single-level table.
+        bool spill_keeps_single_level = false;
 
         /// Settings to flush temporary data to the filesystem (external aggregation).
         /// 0 - do not use external aggregation.
@@ -776,8 +780,11 @@ public:
     /// writes out, for the caller to put back into the emptied table (see `keepsKeysAcrossSpills`).
     void writeToTemporaryFile(AggregatedDataVariants & data_variants, size_t max_temp_file_size = 0, bool capture_kept_keys_seed = false) const;
 
+    /// Whether `spill` may write out the table: a two-level one, or a convertible one unless `spill_keeps_single_level`.
+    bool canSpill(const AggregatedDataVariants & variants) const;
+
     /// Flushes the table on request of the memory scheduler; returns the released bytes.
-    /// Requires a two-level or convertible table and temporary data storage.
+    /// Releases nothing from a table that `canSpill` rejects. Requires temporary data storage.
     size_t spill(AggregatedDataVariants & data_variants, bool no_more_keys) const;
 
     bool hasTemporaryData() const;
@@ -986,7 +993,24 @@ private:
 
     /// Process one data block, aggregate the data into a hash table.
     template <bool for_sub_range, typename Method>
+    requires (!MergeBlocksOnlyAggregationMethod<Method>)
     void executeImpl(
+        Method & method,
+        Arena * aggregates_pool,
+        size_t row_begin,
+        size_t row_end,
+        ColumnRawPtrs & key_columns,
+        AggregateFunctionInstruction * aggregate_instructions,
+        LastElementCacheStats & consecutive_keys_cache_stats,
+        bool no_more_keys,
+        bool all_keys_are_const,
+        AggregateDataPtr overflow_row,
+        AdaptiveDistinctKeyCounter * distinct_key_counter) const;
+
+    /// A method that only `mergeBlocks` builds aggregates no source rows, so it gets no aggregation loops.
+    template <bool for_sub_range, typename Method>
+    requires MergeBlocksOnlyAggregationMethod<Method>
+    [[noreturn]] void executeImpl(
         Method & method,
         Arena * aggregates_pool,
         size_t row_begin,
@@ -1165,7 +1189,7 @@ private:
     /// and `group` are working memory.
     void mergeSourceStates(
         PaddedPODArray<AggregateDataPtr> & places,
-        const PaddedPODArray<AggregateDataPtr *> & source_slots,
+        PaddedSpan<AggregateDataPtr * const> source_slots,
         const ParallelMergeThreshold & parallel_merge,
         PaddedPODArray<UInt32> & order,
         AggregateDataPtrs & group,
@@ -1209,6 +1233,33 @@ private:
         AdaptiveAggregationProducer & adaptive,
         bool all_keys_are_const,
         MemoryTracker * local_memory_tracker) const;
+
+    /// Stages a frozen block without the frozen kernel when every row misses: the probe is bypassed and the
+    /// tails are closed. Only for a key-only aggregation or a lone `count` by a fixed-width key without a
+    /// slot for the `NULL` key, whose rows then do nothing but stage. The block gets the records of an
+    /// `AdaptiveRunCombiner` and the counters of the closed-tails pass of `combineRowMisses` (see
+    /// `AdaptiveBypassedRunCombiner`). It runs outside the kernels because measurements showed that a branch
+    /// to it inside `combineRowMisses` slows their loops. Returns whether it staged the block.
+    bool tryStageFrozenBlockDirectly(
+        const Columns & columns,
+        size_t row_begin,
+        size_t row_end,
+        AggregatedDataVariants & result,
+        ColumnRawPtrs & key_columns,
+        AggregateFunctionInstruction * aggregate_instructions,
+        AdaptiveAggregationProducer & adaptive,
+        bool all_keys_are_const) const;
+
+    template <typename LocalMethod, typename SharedMethod>
+    bool tryStageFrozenBlockDirectlyImpl(
+        LocalMethod & local_method,
+        std::type_identity<SharedMethod>,
+        const Columns & columns,
+        size_t row_begin,
+        size_t row_end,
+        ColumnRawPtrs & key_columns,
+        AggregateFunctionInstruction * aggregate_instructions,
+        AdaptiveAggregationProducer & adaptive) const;
 
     template <typename LocalMethod, typename SharedMethod>
     requires MapAggregationMethod<LocalMethod>

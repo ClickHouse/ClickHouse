@@ -104,7 +104,7 @@ static void insertRangesIntoColumn(VectorWithMemoryTracking<VectorWithMemoryTrac
     }
 }
 
-static void assertPermutationsWithLimit(const IColumn::Permutation & lhs, const IColumn::Permutation & rhs, size_t limit)
+static void assertPermutationsWithLimit(IColumn::PermutationView lhs, IColumn::PermutationView rhs, size_t limit)
 {
     if (limit == 0)
     {

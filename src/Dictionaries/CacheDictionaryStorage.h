@@ -10,6 +10,7 @@
 #include <Common/ArenaUtils.h>
 #include <Dictionaries/DictionaryStructure.h>
 #include <Dictionaries/ICacheDictionaryStorage.h>
+#include <Common/PaddedSpan.h>
 
 
 namespace DB
@@ -68,7 +69,7 @@ public:
     [[nodiscard]] bool supportsSimpleKeys() const override { return dictionary_key_type == DictionaryKeyType::Simple; }
 
     SimpleKeysStorageFetchResult fetchColumnsForKeys(
-        const PaddedPODArray<UInt64> & keys,
+        PaddedSpan<const UInt64> keys,
         const DictionaryStorageFetchRequest & fetch_request,
         IColumn::Filter * const default_mask) override
     {
@@ -78,7 +79,7 @@ public:
             throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Method fetchColumnsForKeys is not supported for complex key storage");
     }
 
-    void insertColumnsForKeys(const PaddedPODArray<UInt64> & keys, Columns columns) override
+    void insertColumnsForKeys(PaddedSpan<const UInt64> keys, Columns columns) override
     {
         if constexpr (dictionary_key_type == DictionaryKeyType::Simple)
             insertColumnsForKeysImpl(keys, columns);
@@ -86,7 +87,7 @@ public:
             throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Method insertColumnsForKeys is not supported for complex key storage");
     }
 
-    void insertDefaultKeys(const PaddedPODArray<UInt64> & keys) override
+    void insertDefaultKeys(PaddedSpan<const UInt64> keys) override
     {
         if constexpr (dictionary_key_type == DictionaryKeyType::Simple)
             insertDefaultKeysImpl(keys);
@@ -105,7 +106,7 @@ public:
     [[nodiscard]] bool supportsComplexKeys() const override { return dictionary_key_type == DictionaryKeyType::Complex; }
 
     ComplexKeysStorageFetchResult fetchColumnsForKeys(
-        const PaddedPODArray<std::string_view> & keys,
+        PaddedSpan<const std::string_view> keys,
         const DictionaryStorageFetchRequest & column_fetch_requests,
         IColumn::Filter * const default_mask) override
     {
@@ -115,7 +116,7 @@ public:
             throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Method fetchColumnsForKeys is not supported for simple key storage");
     }
 
-    void insertColumnsForKeys(const PaddedPODArray<std::string_view> & keys, Columns columns) override
+    void insertColumnsForKeys(PaddedSpan<const std::string_view> keys, Columns columns) override
     {
         if constexpr (dictionary_key_type == DictionaryKeyType::Complex)
             insertColumnsForKeysImpl(keys, columns);
@@ -123,7 +124,7 @@ public:
             throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Method insertColumnsForKeys is not supported for simple key storage");
     }
 
-    void insertDefaultKeys(const PaddedPODArray<std::string_view> & keys) override
+    void insertDefaultKeys(PaddedSpan<const std::string_view> keys) override
     {
         if constexpr (dictionary_key_type == DictionaryKeyType::Complex)
             insertDefaultKeysImpl(keys);
@@ -174,7 +175,7 @@ private:
 
     template <typename KeysStorageFetchResult>
     KeysStorageFetchResult fetchColumnsForKeysImpl(
-        const PaddedPODArray<KeyType> & keys,
+        PaddedSpan<const KeyType> keys,
         const DictionaryStorageFetchRequest & fetch_request,
         IColumn::Filter * const default_mask)
     {
@@ -384,7 +385,7 @@ private:
         return result;
     }
 
-    void insertColumnsForKeysImpl(const PaddedPODArray<KeyType> & keys, Columns columns)
+    void insertColumnsForKeysImpl(PaddedSpan<const KeyType> keys, Columns columns)
     {
         const auto now = std::chrono::system_clock::now();
 
@@ -497,7 +498,7 @@ private:
         }
     }
 
-    void insertDefaultKeysImpl(const PaddedPODArray<KeyType> & keys)
+    void insertDefaultKeysImpl(PaddedSpan<const KeyType> keys)
     {
         const auto now = std::chrono::system_clock::now();
 
@@ -639,16 +640,19 @@ private:
             ContainerType<UInt64>,
             ContainerType<UInt128>,
             ContainerType<UInt256>,
+            ContainerType<UInt512>,
             ContainerType<Int8>,
             ContainerType<Int16>,
             ContainerType<Int32>,
             ContainerType<Int64>,
             ContainerType<Int128>,
             ContainerType<Int256>,
+            ContainerType<Int512>,
             ContainerType<Decimal32>,
             ContainerType<Decimal64>,
             ContainerType<Decimal128>,
             ContainerType<Decimal256>,
+            ContainerType<Decimal512>,
             ContainerType<DateTime64>,
             ContainerType<Float32>,
             ContainerType<Float64>,

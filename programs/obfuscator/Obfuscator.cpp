@@ -185,6 +185,8 @@ try
     auto context = Context::createGlobal(shared_context.get());
     auto context_const = WithContext(context).getContext();
     context->makeGlobalContext();
+    /// The input is the data of the user who runs the tool.
+    context->allowExpressionsInInputData();
 
     Block header;
 

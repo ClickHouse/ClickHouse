@@ -42,6 +42,7 @@ template <> struct ConstructDecInt<4> { using Type = Int32; };
 template <> struct ConstructDecInt<8> { using Type = Int64; };
 template <> struct ConstructDecInt<16> { using Type = Int128; };
 template <> struct ConstructDecInt<32> { using Type = Int256; };
+template <> struct ConstructDecInt<64> { using Type = Int512; };
 
 template <typename T, typename U>
 struct DecCompareInt
@@ -50,6 +51,38 @@ struct DecCompareInt
     using TypeA = Type;
     using TypeB = Type;
 };
+
+/** Compares a 512-bit integer with the decimal `decimal_value / scale_multiplier`: the result is negative if
+  * the integer is less, zero if they are equal, and positive if the integer is greater.
+  * The decimal is split into its integer part and the rest, which has the same sign and is less than one
+  * in absolute value. The integer is compared with the integer part, and if they are equal, with the rest.
+  * Nothing is multiplied, so there is no overflow, and it does not matter that half of the values of `UInt512`
+  * are above the maximum of `Int512`: the comparison is exact for every pair of values.
+  */
+template <typename Integer>
+requires (std::is_same_v<Integer, Int512> || std::is_same_v<Integer, UInt512>)
+int compare512BitIntegerWithDecimal(const Integer & integer, const Int512 & decimal_value, const Int512 & scale_multiplier)
+{
+    const Int512 integer_part = decimal_value / scale_multiplier;
+    const Int512 rest = decimal_value - integer_part * scale_multiplier;
+
+    if constexpr (std::is_same_v<Integer, UInt512>)
+    {
+        if (integer_part < 0)
+            return 1;
+
+        const UInt512 unsigned_integer_part = static_cast<UInt512>(integer_part);
+        if (integer != unsigned_integer_part)
+            return integer < unsigned_integer_part ? -1 : 1;
+    }
+    else
+    {
+        if (integer != integer_part)
+            return integer < integer_part ? -1 : 1;
+    }
+
+    return rest > 0 ? -1 : (rest < 0 ? 1 : 0);
+}
 
 /// A comparison with a decimal is done in two steps. Both arguments are brought to the common integer type
 /// (`DecCompareInt`), without the scale: a column of a type with the same representation is used as it is,
@@ -333,6 +366,7 @@ struct DecimalComparisonKernels
     Compare<Int64> compare_int64;
     Compare<Int128> compare_int128;
     Compare<Int256> compare_int256;
+    Compare<Int512> compare_int512;
 };
 
 template <template <typename, typename> typename Operation>
@@ -342,6 +376,7 @@ inline constexpr DecimalComparisonKernels decimal_comparison_kernels
     .compare_int64 = &DecimalComparisonHelper::compareValues<Int64, Operation<Int64, Int64>>,
     .compare_int128 = &DecimalComparisonHelper::compareValues<Int128, Operation<Int128, Int128>>,
     .compare_int256 = &DecimalComparisonHelper::compareValues<Int256, Operation<Int256, Int256>>,
+    .compare_int512 = &DecimalComparisonHelper::compareValues<Int512, Operation<Int512, Int512>>,
 };
 
 /// Compares two columns, at least one of which is a decimal (`Decimal`, `DateTime64`, `Time64`), and another one
@@ -364,7 +399,9 @@ public:
 
     static bool compare(A a, B b, UInt32 scale_a, UInt32 scale_b, bool check_overflow)
     {
-        static const UInt32 max_scale = DecimalUtils::max_precision<Decimal256>;
+        static const UInt32 max_scale = (sizeof(A) > sizeof(Int256) || sizeof(B) > sizeof(Int256))
+            ? DecimalUtils::max_precision<Decimal512>
+            : DecimalUtils::max_precision<Decimal256>;
         if (scale_a > max_scale || scale_b > max_scale)
             throw Exception(ErrorCodes::DECIMAL_OVERFLOW, "Bad scale of decimal field");
 

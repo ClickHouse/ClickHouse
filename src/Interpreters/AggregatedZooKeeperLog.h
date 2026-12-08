@@ -1,6 +1,6 @@
 #pragma once
 
-#include <filesystem>
+#include <string_view>
 #include <Interpreters/PeriodicLog.h>
 #include <Common/ZooKeeper/ErrorCounter.h>
 #include <Common/StaticString.h>
@@ -41,7 +41,7 @@ public:
     void observe(
         Int64 session_id,
         Int32 operation,
-        const std::filesystem::path & path,
+        std::string_view path,
         UInt64 latency_microseconds,
         Coordination::Error error,
         StaticString component,

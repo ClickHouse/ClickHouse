@@ -360,8 +360,8 @@ struct ReplaceRegexpImpl
     }
 
     static void vectorConstantConstant(
-        const ColumnString::Chars & haystack_data,
-        const ColumnString::Offsets & haystack_offsets,
+        ColumnString::CharsView haystack_data,
+        ColumnString::OffsetsView haystack_offsets,
         const String & needle,
         const String & replacement,
         ColumnString::Chars & res_data,
@@ -374,8 +374,8 @@ struct ReplaceRegexpImpl
 
         if (needle.empty())
         {
-            res_data.assign(haystack_data);
-            res_offsets.assign(haystack_offsets);
+            res_data.assign(haystack_data.begin(), haystack_data.end());
+            res_offsets.assign(haystack_offsets.begin(), haystack_offsets.end());
             return;
         }
 
@@ -442,10 +442,10 @@ struct ReplaceRegexpImpl
     }
 
     static void vectorVectorConstant(
-        const ColumnString::Chars & haystack_data,
-        const ColumnString::Offsets & haystack_offsets,
-        const ColumnString::Chars & needle_data,
-        const ColumnString::Offsets & needle_offsets,
+        ColumnString::CharsView haystack_data,
+        ColumnString::OffsetsView haystack_offsets,
+        ColumnString::CharsView needle_data,
+        ColumnString::OffsetsView needle_offsets,
         const String & replacement,
         ColumnString::Chars & res_data,
         ColumnString::Offsets & res_offsets,
@@ -501,11 +501,11 @@ struct ReplaceRegexpImpl
     }
 
     static void vectorConstantVector(
-        const ColumnString::Chars & haystack_data,
-        const ColumnString::Offsets & haystack_offsets,
+        ColumnString::CharsView haystack_data,
+        ColumnString::OffsetsView haystack_offsets,
         const String & needle,
-        const ColumnString::Chars & replacement_data,
-        const ColumnString::Offsets & replacement_offsets,
+        ColumnString::CharsView replacement_data,
+        ColumnString::OffsetsView replacement_offsets,
         ColumnString::Chars & res_data,
         ColumnString::Offsets & res_offsets,
         size_t input_rows_count,
@@ -517,8 +517,8 @@ struct ReplaceRegexpImpl
 
         if (needle.empty())
         {
-            res_data.assign(haystack_data);
-            res_offsets.assign(haystack_offsets);
+            res_data.assign(haystack_data.begin(), haystack_data.end());
+            res_offsets.assign(haystack_offsets.begin(), haystack_offsets.end());
             return;
         }
 
@@ -556,12 +556,12 @@ struct ReplaceRegexpImpl
     }
 
     static void vectorVectorVector(
-        const ColumnString::Chars & haystack_data,
-        const ColumnString::Offsets & haystack_offsets,
-        const ColumnString::Chars & needle_data,
-        const ColumnString::Offsets & needle_offsets,
-        const ColumnString::Chars & replacement_data,
-        const ColumnString::Offsets & replacement_offsets,
+        ColumnString::CharsView haystack_data,
+        ColumnString::OffsetsView haystack_offsets,
+        ColumnString::CharsView needle_data,
+        ColumnString::OffsetsView needle_offsets,
+        ColumnString::CharsView replacement_data,
+        ColumnString::OffsetsView replacement_offsets,
         ColumnString::Chars & res_data,
         ColumnString::Offsets & res_offsets,
         size_t input_rows_count,
@@ -622,7 +622,7 @@ struct ReplaceRegexpImpl
     }
 
     static void vectorFixedConstantConstant(
-        const ColumnString::Chars & haystack_data,
+        ColumnString::CharsView haystack_data,
         size_t n,
         const String & needle,
         const String & replacement,

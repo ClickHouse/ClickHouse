@@ -51,8 +51,8 @@ struct TranslateImpl
     }
 
     static void vector(
-        const ColumnString::Chars & data,
-        const ColumnString::Offsets & offsets,
+        ColumnString::CharsView data,
+        ColumnString::OffsetsView offsets,
         const std::string & map_from,
         const std::string & map_to,
         ColumnString::Chars & res_data,
@@ -98,7 +98,7 @@ struct TranslateImpl
     }
 
     static void vectorFixed(
-        const ColumnString::Chars & data,
+        ColumnString::CharsView data,
         size_t /*n*/,
         const std::string & map_from,
         const std::string & map_to,
@@ -193,8 +193,8 @@ struct TranslateUTF8Impl
     }
 
     static void vector(
-        const ColumnString::Chars & data,
-        const ColumnString::Offsets & offsets,
+        ColumnString::CharsView data,
+        ColumnString::OffsetsView offsets,
         const std::string & map_from,
         const std::string & map_to,
         ColumnString::Chars & res_data,
@@ -285,7 +285,7 @@ struct TranslateUTF8Impl
     }
 
     [[noreturn]] static void vectorFixed(
-        const ColumnString::Chars & /*data*/,
+        ColumnString::CharsView /*data*/,
         size_t /*n*/,
         const std::string & /*map_from*/,
         const std::string & /*map_to*/,

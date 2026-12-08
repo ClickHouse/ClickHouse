@@ -1,3 +1,4 @@
+#include <base/pathToString.h>
 #include <Processors/Formats/InputFormatErrorsLogger.h>
 #include <IO/WriteBufferFromFile.h>
 #include <Processors/Formats/IOutputFormat.h>
@@ -47,7 +48,7 @@ InputFormatErrorsLogger::InputFormatErrorsLogger(const ContextPtr & context) : m
     if (context->getApplicationType() == Context::ApplicationType::SERVER)
     {
         auto user_files_path = context->getUserFilesPath();
-        errors_file_path = fs::path(user_files_path) / path_in_setting;
+        errors_file_path = pathToGenericString(pathFromString(user_files_path) / pathFromString(path_in_setting));
         if (!fileOrSymlinkPathStartsWith(errors_file_path, user_files_path))
             throw Exception(ErrorCodes::DATABASE_ACCESS_DENIED,
                             "Cannot log errors in path `{}`, because it is not inside `{}`",
@@ -58,7 +59,10 @@ InputFormatErrorsLogger::InputFormatErrorsLogger(const ContextPtr & context) : m
         errors_file_path = path_in_setting;
     }
 
-    while (fs::exists(errors_file_path))
+    /// Through `pathFromString`: the narrow `fs::path` constructor decodes through the active code
+    /// page on Windows, so it would probe another name than the one `WriteBufferFromFile` opens - and
+    /// truncate an existing log instead of writing next to it.
+    while (fs::exists(pathFromString(errors_file_path)))
     {
         errors_file_path += "_new";
     }

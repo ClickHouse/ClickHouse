@@ -1,4 +1,6 @@
+#if !defined(OS_WINDOWS)
 #include <sys/mman.h>
+#endif
 
 #include <Common/Exception.h>
 #include <Common/filesystemHelpers.h>

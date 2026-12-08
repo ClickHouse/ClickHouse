@@ -1,3 +1,7 @@
+#include "config.h"
+
+#if USE_NURAFT
+
 #include <gtest/gtest.h>
 #include <Common/GroupVarint.h>
 
@@ -184,3 +188,5 @@ TEST(KeeperStorageNode, TombstoneRoundTrip)
 }
 
 }
+
+#endif

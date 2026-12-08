@@ -48,7 +48,7 @@ private:
     template <typename T>
     static bool executeNumber(
         const IColumn & src_data,
-        const ColumnArray::Offsets & src_offsets,
+        ColumnArray::OffsetsView src_offsets,
         IColumn & res_data_col,
         ColumnArray::Offsets & res_offsets,
         const ColumnNullable * nullable_col);
@@ -58,20 +58,20 @@ private:
     NO_INLINE static void executeNumberImpl(
         const T * values,
         const UInt8 * null_map,
-        const ColumnArray::Offsets & src_offsets,
+        ColumnArray::OffsetsView src_offsets,
         PaddedPODArray<T> & res_data,
         ColumnArray::Offsets & res_offsets);
 
     static bool executeString(
         const IColumn & src_data,
-        const ColumnArray::Offsets & src_offsets,
+        ColumnArray::OffsetsView src_offsets,
         IColumn & res_data_col,
         ColumnArray::Offsets & res_offsets,
         const ColumnNullable * nullable_col);
 
     static void executeHashed(
         const IColumn & src_data,
-        const ColumnArray::Offsets & src_offsets,
+        ColumnArray::OffsetsView src_offsets,
         IColumn & res_data_col,
         ColumnArray::Offsets & res_offsets,
         const ColumnNullable * nullable_col);
@@ -130,7 +130,7 @@ ColumnPtr FunctionArrayDistinct::executeImpl(const ColumnsWithTypeAndName & argu
 template <typename T>
 bool FunctionArrayDistinct::executeNumber(
     const IColumn & src_data,
-    const ColumnArray::Offsets & src_offsets,
+    ColumnArray::OffsetsView src_offsets,
     IColumn & res_data_col,
     ColumnArray::Offsets & res_offsets,
     const ColumnNullable * nullable_col)
@@ -158,7 +158,7 @@ template <typename T, bool has_null_map>
 void FunctionArrayDistinct::executeNumberImpl(
     const T * values,
     const UInt8 * null_map,
-    const ColumnArray::Offsets & src_offsets,
+    ColumnArray::OffsetsView src_offsets,
     PaddedPODArray<T> & res_data,
     ColumnArray::Offsets & res_offsets)
 {
@@ -193,7 +193,7 @@ void FunctionArrayDistinct::executeNumberImpl(
 
 bool FunctionArrayDistinct::executeString(
     const IColumn & src_data,
-    const ColumnArray::Offsets & src_offsets,
+    ColumnArray::OffsetsView src_offsets,
     IColumn & res_data_col,
     ColumnArray::Offsets & res_offsets,
     const ColumnNullable * nullable_col)
@@ -243,7 +243,7 @@ bool FunctionArrayDistinct::executeString(
 
 void FunctionArrayDistinct::executeHashed(
     const IColumn & src_data,
-    const ColumnArray::Offsets & src_offsets,
+    ColumnArray::OffsetsView src_offsets,
     IColumn & res_data_col,
     ColumnArray::Offsets & res_offsets,
     const ColumnNullable * nullable_col)
