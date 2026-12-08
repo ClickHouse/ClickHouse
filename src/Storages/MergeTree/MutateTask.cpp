@@ -1852,7 +1852,7 @@ getColumnsForNewDataPart(
                 column = NameAndTypePair{column.name, getTypeForNewDataPart(column.type, storage_type->second)};
         }
         auto live_source_names = get_live_source_names(new_columns);
-        return {new_columns, new_serialization_infos, {}, std::move(live_source_names)};
+        return {new_columns, new_serialization_infos, ColumnsSubstreams{}, std::move(live_source_names)};
     }
 
     const auto & source_columns = source_part->getColumns();
