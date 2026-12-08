@@ -228,6 +228,17 @@ SELECT 'mutate_materialize',
     arrayExists(k -> abs(reinterpretAsFloat32(substring(cb, k * 16 + 1, 4))) < 50, range(16)),
     arrayExists(k -> reinterpretAsFloat32(substring(cb, k * 16 + 1, 4)) > 50, range(16));
 
+-- A default that is not a vector of the codec's dimensions gives no training sample: the UPDATE trains on what it writes.
+DROP TABLE IF EXISTS pq_update_cleared;
+CREATE TABLE pq_update_cleared (id UInt32, vec Array(Float32) DEFAULT [] CODEC(Quantized('product', 4, 2, 1)))
+ENGINE = MergeTree ORDER BY id SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+
+INSERT INTO pq_update_cleared VALUES (1, [1, 1, 1, 1]);
+ALTER TABLE pq_update_cleared CLEAR COLUMN vec;
+ALTER TABLE pq_update_cleared UPDATE vec = [2., 2., 2., 2.] WHERE 1;
+
+SELECT 'mutate_update_cleared', id, vec FROM pq_update_cleared;
+
 -- A merge reads a cleared part as the default too: with a smaller part that has vectors it trains on both, instead of
 -- keeping the codebook of the smaller part (cluster 1 only).
 DROP TABLE IF EXISTS pq_merge_default;
@@ -266,4 +277,5 @@ DROP TABLE pq_mutate_codebook;
 DROP TABLE pq_mutate_rename;
 DROP TABLE pq_mutate_rename_codebook;
 DROP TABLE pq_materialize;
+DROP TABLE pq_update_cleared;
 DROP TABLE pq_merge_default;

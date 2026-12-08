@@ -77,8 +77,9 @@ public:
     /// The number of vectors a codebook is trained on, if available: 16384, at most `getMaxTrainingVectors`.
     size_t getTrainingSampleSize() const;
 
-    /// Append the `dimensions` floats of the vector at `row` of `column`, converted as for encoding.
-    void appendTrainingVector(const IColumn & column, size_t row, VectorWithMemoryTracking<float> & out) const;
+    /// Append the `dimensions` floats of the vector at `row` of `column`, converted as for encoding, if it has that many
+    /// elements. Returns its number of elements.
+    size_t appendTrainingVector(const IColumn & column, size_t row, VectorWithMemoryTracking<float> & out) const;
 
     VectorWithMemoryTracking<float> trainCodebook(const float * vectors, size_t n, const std::function<void()> & check_cancelled) const;
 

@@ -400,7 +400,7 @@ size_t SerializationQuantizedVector::getTrainingSampleSize() const
     return std::min(getMaxTrainingVectors(), PRODUCT_QUANTIZATION_TRAINING_SAMPLE_SIZE);
 }
 
-void SerializationQuantizedVector::appendTrainingVector(const IColumn & column, size_t row, VectorWithMemoryTracking<float> & out) const
+size_t SerializationQuantizedVector::appendTrainingVector(const IColumn & column, size_t row, VectorWithMemoryTracking<float> & out) const
 {
     /// A constant vector expression (e.g. `INSERT INTO t SELECT [1., ...] FROM numbers(N)`) could reach the serializer as
     /// a `ColumnConst`: all its rows are the one value of its nested column.
@@ -418,11 +418,9 @@ void SerializationQuantizedVector::appendTrainingVector(const IColumn & column, 
     std::vector<float> buf;
     const float uint8_shift = quantizedCodecShiftsUInt8(params.method) ? QUANTIZED_CODEC_UINT8_SHIFT : 0.0f;
     readVectorRow(*col_arr, data_row, uint8_shift, buf);
-    if (buf.size() != params.dimensions)
-        throw Exception(ErrorCodes::SIZES_OF_ARRAYS_DONT_MATCH,
-            "Vector at row {} has {} elements but the Quantize codec was declared with {} dimensions",
-            row, buf.size(), params.dimensions);
-    out.insert(out.end(), buf.begin(), buf.end());
+    if (buf.size() == params.dimensions)
+        out.insert(out.end(), buf.begin(), buf.end());
+    return buf.size();
 }
 
 VectorWithMemoryTracking<float> SerializationQuantizedVector::trainCodebook(const float * vectors, size_t n, const std::function<void()> & check_cancelled) const
@@ -436,7 +434,13 @@ VectorWithMemoryTracking<float> SerializationQuantizedVector::trainCodebook(cons
     VectorWithMemoryTracking<float> flat;
     flat.reserve(n * params.dimensions);
     for (size_t i = 0; i < n; ++i)
-        appendTrainingVector(column, offset + i * rows / n, flat);
+    {
+        const size_t row = offset + i * rows / n;
+        if (const size_t size = appendTrainingVector(column, row, flat); size != params.dimensions)
+            throw Exception(ErrorCodes::SIZES_OF_ARRAYS_DONT_MATCH,
+                "Vector at row {} has {} elements but the Quantize codec was declared with {} dimensions",
+                row, size, params.dimensions);
+    }
     return trainCodebook(flat.data(), n, [] { CurrentThread::checkIfNotCancelled(); });
 }
 

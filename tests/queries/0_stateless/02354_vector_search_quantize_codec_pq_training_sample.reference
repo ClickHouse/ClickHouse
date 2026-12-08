@@ -11,4 +11,5 @@ merge_algorithm	pq_merge_vertical	Vertical
 mutate	1	1	1
 mutate_rename	1755	1
 mutate_materialize	2048	1	1
+mutate_update_cleared	1	[2,2,2,2]
 merge_default	1	1	1

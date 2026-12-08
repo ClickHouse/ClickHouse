@@ -42,19 +42,13 @@ const SerializationQuantizedVector * getProductQuantizationSerialization(const D
     return serialization && serialization->isProductQuantization() ? serialization : nullptr;
 }
 
-/// A source part with rows whose column `physical_name` holds the vectors of the column being written.
+/// A source part with rows of the column being written, stored as `physical_name` or read as its default.
 struct LivePart
 {
     MergeTreeDataPartPtr part;
     size_t index; /// in the source parts
     String physical_name;
 };
-
-/// A part that does not hold the column (e.g. after `CLEAR COLUMN`) is read as its default: a vector only for an expression.
-bool isDefaultReadable(const StorageSnapshotPtr & storage_snapshot, const String & column_name)
-{
-    return storage_snapshot->metadata->getColumns().getDefault(column_name).has_value();
-}
 
 /// The codebook stream of `physical_name` in `part` if it holds a codebook of the shape `serialization` encodes with: the
 /// size of the codebook stream fixes `nbits` (for these dimensions), the size of the codes stream `m`.
@@ -105,8 +99,9 @@ VectorWithMemoryTracking<float> readCodebook(const IMergeTreeDataPart & part, co
 }
 
 /// Train on up to `getTrainingSampleSize` vectors, taken evenly from about `getMaxTrainingVectors` rows of granules spread
-/// evenly over the rows of all live parts (and at least one granule of each).
-VectorWithMemoryTracking<float> trainOnSample(
+/// evenly over the rows of all live parts (and at least one granule of each). Nothing if one of them does not have the
+/// codec's dimensions, e.g. the default `[]` of a cleared column.
+std::optional<VectorWithMemoryTracking<float>> trainOnSample(
     const MergeTreeData & data,
     const StorageSnapshotPtr & storage_snapshot,
     const VectorWithMemoryTracking<LivePart> & live_parts,
@@ -210,7 +205,8 @@ VectorWithMemoryTracking<float> trainOnSample(
                 const size_t row = next_sample * rows_to_read / sample_size;
                 if (row >= rows_read + column.size())
                     break;
-                serialization.appendTrainingVector(column, row - rows_read, vectors);
+                if (serialization.appendTrainingVector(column, row - rows_read, vectors) != serialization.getDimensions())
+                    return {};
             }
             rows_read += column.size();
         }
@@ -245,15 +241,13 @@ ProductQuantizationCodebooksPtr getProductQuantizationCodebooksForMerge(
         if (!serialization)
             continue;
 
-        /// As a reader of the part resolves the column (see `injectRequiredColumnsRecursively`).
-        const bool default_readable = isDefaultReadable(storage_snapshot, column.name);
+        /// A part that does not hold the column (e.g. after `CLEAR COLUMN`) is read as its default.
         VectorWithMemoryTracking<LivePart> live_parts;
         for (size_t i = 0; i < parts.size(); ++i)
         {
             const auto & conversions = alter_conversions[i];
             String physical_name = conversions && conversions->isColumnRenamed(column.name) ? conversions->getColumnOldName(column.name) : column.name;
-            if (parts[i]->rows_count == 0 || (!default_readable && !parts[i]->getColumnsDescription().tryGetPhysical(physical_name))
-                || (conversions && conversions->isColumnDropped(physical_name, share_nested_offsets)))
+            if (parts[i]->rows_count == 0 || (conversions && conversions->isColumnDropped(physical_name, share_nested_offsets)))
                 continue;
             live_parts.push_back({parts[i], i, std::move(physical_name)});
         }
@@ -281,10 +275,12 @@ ProductQuantizationCodebooksPtr getProductQuantizationCodebooksForMerge(
             : trainOnSample(
                 data, storage_snapshot, live_parts, alter_conversions, column.name, *serialization,
                 MergeTreeSequentialSourceType::Merge, check_cancelled);
+        if (!codebook)
+            continue;
 
         if (!codebooks)
             codebooks = std::make_shared<ProductQuantizationCodebooks>();
-        codebooks->emplace(column.name, std::move(codebook));
+        codebooks->emplace(column.name, std::move(*codebook));
     }
     return codebooks;
 }
@@ -312,20 +308,20 @@ ProductQuantizationCodebooksPtr getProductQuantizationCodebooksForMutation(
         auto source = live_source_names.find(column.name);
         if (source != live_source_names.end())
             codebook_stream = getInheritableCodebookStream(*part, source->second, *serialization);
-        else if (!isDefaultReadable(storage_snapshot, column.name))
-            continue;
 
-        VectorWithMemoryTracking<float> codebook;
+        std::optional<VectorWithMemoryTracking<float>> codebook;
         if (codebook_stream)
             codebook = readCodebook(*part, *codebook_stream, *serialization);
         else
             codebook = trainOnSample(
                 data, storage_snapshot, {LivePart{part, 0, column.name}}, {alter_conversions}, column.name, *serialization,
                 MergeTreeSequentialSourceType::Mutation, check_cancelled);
+        if (!codebook)
+            continue;
 
         if (!codebooks)
             codebooks = std::make_shared<ProductQuantizationCodebooks>();
-        codebooks->emplace(column.name, std::move(codebook));
+        codebooks->emplace(column.name, std::move(*codebook));
     }
     return codebooks;
 }
