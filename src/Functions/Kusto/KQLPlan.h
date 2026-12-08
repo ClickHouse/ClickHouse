@@ -202,12 +202,13 @@ public:
     }
 
     /// Appends a step converting an `Int64` slot counting ticks of a fixed-length interval kind
-    /// into nanoseconds. The product is `Int128`: a timespan of a coarser kind can count more
-    /// nanoseconds than `Int64` holds, and a wrapped product would flip the value's sign.
+    /// into nanoseconds. The result is `Int128`: a timespan of a coarser kind can count more
+    /// nanoseconds than `Int64` holds, and a wrapped product would flip the value's sign. Nanosecond
+    /// ticks are widened too, so that arithmetic between them cannot wrap either.
     size_t toNanoseconds(size_t slot, const IntervalKind & kind)
     {
         if (kind.toAvgNanoseconds() == 1)
-            return slot;
+            return widenToInt128(slot);
         const size_t ticks = constant(std::make_shared<DataTypeInt128>(), Field(Int128(kind.toAvgNanoseconds())));
         return step("multiply", {slot, ticks});
     }

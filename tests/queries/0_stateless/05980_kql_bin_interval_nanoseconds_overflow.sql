@@ -23,3 +23,6 @@ SELECT kqlParameterCast(toIntervalSecond(10000000000), 'timespan', 'x'); -- { se
 
 SELECT kqlBin(toIntervalNanosecond(-9223372036854775807), toIntervalNanosecond(10)); -- { serverError CANNOT_CONVERT_TYPE }
 SELECT kqlBinAt(toIntervalNanosecond(9223372036854775807), toIntervalNanosecond(10), toIntervalNanosecond(-9223372036854775807));
+
+SELECT kqlBinAt(toIntervalNanosecond(-9223372036854775807), toIntervalMicrosecond(1), toIntervalNanosecond(9223372036854775807)); -- { serverError CANNOT_CONVERT_TYPE }
+SELECT kqlBinAt(toIntervalNanosecond(9223372036854775807), toIntervalMicrosecond(1), toIntervalNanosecond(-9223372036854775807));
