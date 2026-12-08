@@ -43,7 +43,7 @@ struct TimeSlotsImpl
 {
     /// The following three methods process DateTime type
     static void vectorVector(
-        const PaddedPODArray<UInt32> & starts, const PaddedPODArray<UInt32> & durations, UInt32 time_slot_size,
+        PaddedSpan<const UInt32> starts, PaddedSpan<const UInt32> durations, UInt32 time_slot_size,
         PaddedPODArray<UInt32> & result_values, ColumnArray::Offsets & result_offsets,
         size_t input_rows_count)
     {
@@ -69,7 +69,7 @@ struct TimeSlotsImpl
     }
 
     static void vectorConstant(
-        const PaddedPODArray<UInt32> & starts, UInt32 duration, UInt32 time_slot_size,
+        PaddedSpan<const UInt32> starts, UInt32 duration, UInt32 time_slot_size,
         PaddedPODArray<UInt32> & result_values, ColumnArray::Offsets & result_offsets,
         size_t input_rows_count)
     {
@@ -95,7 +95,7 @@ struct TimeSlotsImpl
     }
 
     static void constantVector(
-        UInt32 start, const PaddedPODArray<UInt32> & durations, UInt32 time_slot_size,
+        UInt32 start, PaddedSpan<const UInt32> durations, UInt32 time_slot_size,
         PaddedPODArray<UInt32> & result_values, ColumnArray::Offsets & result_offsets,
         size_t input_rows_count)
     {
@@ -125,8 +125,8 @@ struct TimeSlotsImpl
     Adjusting different scales can cause overflow -- it is OK for us. Don't use scales that differ a lot :)
     */
     static NO_SANITIZE_UNDEFINED void vectorVector(
-        const PaddedPODArray<DateTime64> & starts,
-        const PaddedPODArray<Decimal64> & durations,
+        PaddedSpan<const DateTime64> starts,
+        PaddedSpan<const Decimal64> durations,
         Decimal64 time_slot_size,
         PaddedPODArray<DateTime64> & result_values,
         ColumnArray::Offsets & result_offsets,
@@ -162,7 +162,7 @@ struct TimeSlotsImpl
     }
 
     static NO_SANITIZE_UNDEFINED void vectorConstant(
-        const PaddedPODArray<DateTime64> & starts, Decimal64 duration, Decimal64 time_slot_size,
+        PaddedSpan<const DateTime64> starts, Decimal64 duration, Decimal64 time_slot_size,
         PaddedPODArray<DateTime64> & result_values, ColumnArray::Offsets & result_offsets, UInt16 dt_scale, UInt16 duration_scale, UInt16 time_slot_scale,
         size_t input_rows_count)
     {
@@ -194,7 +194,7 @@ struct TimeSlotsImpl
     }
 
     static NO_SANITIZE_UNDEFINED void constantVector(
-        DateTime64 start, const PaddedPODArray<Decimal64> & durations, Decimal64 time_slot_size,
+        DateTime64 start, PaddedSpan<const Decimal64> durations, Decimal64 time_slot_size,
         PaddedPODArray<DateTime64> & result_values, ColumnArray::Offsets & result_offsets, UInt16 dt_scale, UInt16 duration_scale, UInt16 time_slot_scale,
         size_t input_rows_count)
     {

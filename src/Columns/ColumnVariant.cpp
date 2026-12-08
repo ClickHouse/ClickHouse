@@ -1034,7 +1034,7 @@ void ColumnVariant::updateHashFast(SipHash & hash) const
         variant->updateHashFast(hash);
 }
 
-ColumnPtr ColumnVariant::filter(const Filter & filt, ssize_t result_size_hint) const
+ColumnPtr ColumnVariant::filter(FilterView filt, ssize_t result_size_hint) const
 {
     if (size() != filt.size())
         throw Exception(ErrorCodes::SIZES_OF_COLUMNS_DOESNT_MATCH, "Size of filter ({}) doesn't match size of column ({})", filt.size(), size());
@@ -1110,7 +1110,7 @@ ColumnPtr ColumnVariant::filter(const Filter & filt, ssize_t result_size_hint) c
     return ColumnVariant::create(local_discriminators->filter(filt, result_size_hint), new_variants, local_to_global_discriminators);
 }
 
-void ColumnVariant::filter(const Filter & filt)
+void ColumnVariant::filter(FilterView filt)
 {
     if (size() != filt.size())
         throw Exception(ErrorCodes::SIZES_OF_COLUMNS_DOESNT_MATCH, "Size of filter ({}) doesn't match size of column ({})", filt.size(), size());
@@ -1174,14 +1174,14 @@ void ColumnVariant::filter(const Filter & filt)
     constructOffsetsFromDiscriminators();
 }
 
-void ColumnVariant::expand(const Filter & mask, bool inverted)
+void ColumnVariant::expand(FilterView mask, bool inverted)
 {
     /// Expand local_discriminators using NULL_DISCRIMINATOR for 0-rows.
     expandDataByMask(getLocalDiscriminators(), mask, inverted, NULL_DISCRIMINATOR);
     expandDataByMask(getOffsets(), mask, inverted);
 }
 
-ColumnPtr ColumnVariant::permute(const Permutation & perm, size_t limit) const
+ColumnPtr ColumnVariant::permute(PermutationView perm, size_t limit) const
 {
     /// If we have only NULLs, permutation will take no effect, just return resized column.
     if (hasOnlyNulls())
@@ -1258,7 +1258,7 @@ ColumnPtr ColumnVariant::index(const IColumn & indexes, size_t limit) const
 }
 
 template <typename Type>
-ColumnPtr ColumnVariant::indexImpl(const PaddedPODArray<Type> & indexes, size_t limit) const
+ColumnPtr ColumnVariant::indexImpl(PaddedSpan<const Type> indexes, size_t limit) const
 {
     chassert(limit <= indexes.size());
     if (limit == 0)
@@ -1298,7 +1298,7 @@ ColumnPtr ColumnVariant::indexImpl(const PaddedPODArray<Type> & indexes, size_t 
     return ColumnVariant::create(new_local_discriminators, new_variants, local_to_global_discriminators);
 }
 
-ColumnPtr ColumnVariant::replicate(const Offsets & replicate_offsets) const
+ColumnPtr ColumnVariant::replicate(OffsetsView replicate_offsets) const
 {
     if (size() != replicate_offsets.size())
         throw Exception(ErrorCodes::SIZES_OF_COLUMNS_DOESNT_MATCH, "Size of offsets {} doesn't match size of column {}", replicate_offsets.size(), size());
@@ -1377,7 +1377,7 @@ ColumnPtr ColumnVariant::replicate(const Offsets & replicate_offsets) const
     return ColumnVariant::create(new_local_discriminators, new_variants, local_to_global_discriminators);
 }
 
-VectorWithMemoryTracking<MutableColumnPtr> ColumnVariant::scatter(size_t num_columns, const Selector & selector) const
+VectorWithMemoryTracking<MutableColumnPtr> ColumnVariant::scatter(size_t num_columns, SelectorView selector) const
 {
     const size_t num_variants = variants.size();
 
@@ -1813,12 +1813,12 @@ std::optional<ColumnVariant::Discriminator> ColumnVariant::getGlobalDiscriminato
     return discr;
 }
 
-void ColumnVariant::applyNullMap(const ColumnVector<UInt8>::Container & null_map)
+void ColumnVariant::applyNullMap(ColumnVector<UInt8>::ContainerView null_map)
 {
     applyNullMapImpl<false>(null_map);
 }
 
-void ColumnVariant::applyNegatedNullMap(const ColumnVector<UInt8>::Container & null_map, size_t offset)
+void ColumnVariant::applyNegatedNullMap(ColumnVector<UInt8>::ContainerView null_map, size_t offset)
 {
     applyNullMapImpl<true>(null_map, offset);
 }
@@ -1834,7 +1834,7 @@ ColumnPtr ColumnVariant::createNullMap() const
 }
 
 template <bool inverted>
-void ColumnVariant::applyNullMapImpl(const ColumnVector<UInt8>::Container & null_map, size_t offset)
+void ColumnVariant::applyNullMapImpl(ColumnVector<UInt8>::ContainerView null_map, size_t offset)
 {
     if (offset + null_map.size() != size())
         throw Exception(
