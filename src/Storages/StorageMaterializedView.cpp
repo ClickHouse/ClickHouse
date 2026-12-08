@@ -248,7 +248,7 @@ namespace
         /// With the overflow mode `break`, a query that reaches a limit finishes successfully with a partial result,
         /// while the read reports the cursor after all the rows of the bounded stream: the rows that were not read
         /// (or not passed further) would never be appended. Only the mode `throw` is allowed: the refresh fails
-        /// and the cursor stays in place.
+        /// and the cursor stays in place. The read limits are an exception for a `MergeTree` source, see below.
         auto check_overflow_mode = [](const char * name, OverflowMode mode)
         {
             if (mode == OverflowMode::BREAK)
@@ -256,8 +256,6 @@ namespace
                     "The setting `{}` = 'break' is not supported in the query of an incremental refresh, "
                     "because a partial result would lose the rows of the source", name);
         };
-        check_overflow_mode("read_overflow_mode", query_settings[Setting::read_overflow_mode]);
-        check_overflow_mode("read_overflow_mode_leaf", query_settings[Setting::read_overflow_mode_leaf]);
         check_overflow_mode("group_by_overflow_mode", query_settings[Setting::group_by_overflow_mode]);
         check_overflow_mode("sort_overflow_mode", query_settings[Setting::sort_overflow_mode]);
         check_overflow_mode("result_overflow_mode", query_settings[Setting::result_overflow_mode]);
@@ -268,12 +266,29 @@ namespace
         check_overflow_mode("transfer_overflow_mode", query_settings[Setting::transfer_overflow_mode]);
         check_overflow_mode("distinct_overflow_mode", query_settings[Setting::distinct_overflow_mode]);
 
+        /// A streaming read of a `MergeTree` source counts whole parts against `max_rows_to_read` and `max_bytes_to_read`
+        /// (and their `_leaf` variants) before it reads them, stops at the limit, and reports the cursor after the parts
+        /// that it has read (see `ReadBudget`): the next refresh continues from there. So the overflow mode `break` of
+        /// the read limits caps the rows of one refresh without losing any. The read of another engine stops at the
+        /// limit in the middle of the stream, so it is rejected there.
+        auto check_read_overflow_modes = [&]
+        {
+            check_overflow_mode("read_overflow_mode", query_settings[Setting::read_overflow_mode]);
+            check_overflow_mode("read_overflow_mode_leaf", query_settings[Setting::read_overflow_mode_leaf]);
+        };
+
         const auto * identifier = source_table_expr.database_and_table_name->as<ASTTableIdentifier>();
         if (!identifier)
+        {
+            check_read_overflow_modes();
             return;
+        }
         auto source = DatabaseCatalog::instance().tryGetTable(context->tryResolveStorageID(identifier->getTableId()), context);
         if (!source)
+        {
+            check_read_overflow_modes();
             return;
+        }
 
         /// The source engine must support STREAM, otherwise every refresh would re-scan and re-append the whole source.
         if (!source->supportsStreaming())
@@ -291,7 +306,9 @@ namespace
 
         /// The cursor is expressed in _block_number/_block_offset, stable across merges only when these are persisted.
         const auto * merge_tree = castStorage<MergeTreeData>(source, DeferredTable::Load).get();
-        if (merge_tree)
+        if (!merge_tree)
+            check_read_overflow_modes();
+        else
         {
             if (merge_tree->merging_params.mode != MergeTreeData::MergingParams::Ordinary)
                 throw Exception(ErrorCodes::NOT_IMPLEMENTED,
