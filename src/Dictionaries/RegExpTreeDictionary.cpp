@@ -225,6 +225,13 @@ void RegExpTreeDictionary::initRegexNodes(Block & block)
 
         Array keys = (*keys_column)[i].safeGet<Array>();
         Array values = (*values_column)[i].safeGet<Array>();
+
+        /// Unlike the YAML source, a source table does not guarantee that every key has a value.
+        if (keys.size() != values.size())
+            throw Exception(ErrorCodes::INCORRECT_DICTIONARY_DEFINITION,
+                "The sizes of `keys` ({}) and `values` ({}) are different for the regexp tree node with id {}",
+                keys.size(), values.size(), id);
+
         size_t keys_size = keys.size();
         for (size_t j = 0; j < keys_size; j++)
         {
@@ -683,8 +690,8 @@ struct MatchContext
 };
 
 UnorderedMapWithMemoryTracking<String, ColumnPtr> RegExpTreeDictionary::match(
-    const ColumnString::Chars & keys_data,
-    const ColumnString::Offsets & keys_offsets,
+    ColumnString::CharsView keys_data,
+    ColumnString::OffsetsView keys_offsets,
     const UnorderedMapWithMemoryTracking<String, const DictionaryAttribute &> & attributes,
     DefaultMapOrFilter default_or_filter,
     std::optional<size_t> collect_values_limit) const
@@ -1189,7 +1196,7 @@ The schema of dumped file is:
 - `parent_id UInt64`: the id of the parent of a node.
 - `regexp String`: the regular expression string.
 - `keys Array(String)`: the names of user-defined attributes.
-- `values Array(String)`: the values of user-defined attributes.
+- `values Array(String)`: the values of user-defined attributes, in the same order as `keys`. Both arrays must have the same size.
 
 To create the dictionary in ClickHouse Cloud, first create a table `regexp_dictionary_source_table` with below table structure:
 

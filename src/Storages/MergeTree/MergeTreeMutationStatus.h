@@ -77,6 +77,8 @@ struct MergeTreeMutationStatus
     /// FIXME: currently unused, but would be much better to report killed mutations with this flag.
     bool is_killed = false;
 
+    /// The number of rows affected by the command.
+    UInt64 affected_rows = 0;
     /// The on-disk bytes of `parts_to_do_names`. Derived on read, like `parts_to_do`.
     UInt64 bytes_to_do = 0;
     /// Estimated finished fraction, from 0 to 1, byte-weighted against the parts to rewrite.

@@ -47,6 +47,9 @@ struct MergeTreeMutationEntry
     /// before the table was loaded (e.g. before a server restart).
     time_t finish_time = 0;
 
+    /// The number of rows affected by each command of the mutation in the parts mutated so far.
+    VectorWithMemoryTracking<UInt64> affected_rows_by_command;
+
     UInt64 block_number = 0;
 
     /// On-disk bytes the mutation's remaining parts had when this entry was created or loaded
