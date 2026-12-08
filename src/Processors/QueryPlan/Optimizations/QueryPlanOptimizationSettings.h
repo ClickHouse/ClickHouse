@@ -331,7 +331,6 @@ struct QueryPlanOptimizationSettings
     /// of a read task for every thread of every replica and the automatic
     /// `automatic_parallel_replicas_min_bytes_per_replica`. A threshold set explicitly still applies.
     bool automatic_parallel_replicas_ignore_thresholds;
-    bool automatic_parallel_replicas_require_read_task_per_thread;
     bool automatic_parallel_replicas_estimate_groups_per_replica;
     /// The threshold in force, 0 if there is none. The automatic one is
     /// `automatic_parallel_replicas_min_bytes_per_replica_thread` for each of `max_threads`.

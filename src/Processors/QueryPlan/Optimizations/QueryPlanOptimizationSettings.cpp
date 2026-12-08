@@ -157,7 +157,6 @@ namespace Setting
     extern const SettingsUInt64 automatic_parallel_replicas_mode;
     extern const SettingsBool automatic_parallel_replicas_ignore_thresholds;
     extern const SettingsUInt64 automatic_parallel_replicas_min_bytes_per_replica_thread;
-    extern const SettingsBool automatic_parallel_replicas_require_read_task_per_thread;
     extern const SettingsBool automatic_parallel_replicas_estimate_groups_per_replica;
     extern const SettingsString cluster_for_parallel_replicas;
     extern const SettingsUInt64 distributed_plan_default_reader_bucket_count;
@@ -503,8 +502,6 @@ QueryPlanOptimizationSettings::QueryPlanOptimizationSettings(
 
     automatic_parallel_replicas_mode = Context::getAutomaticParallelReplicasMode(from);
     automatic_parallel_replicas_ignore_thresholds = from[Setting::automatic_parallel_replicas_ignore_thresholds];
-    automatic_parallel_replicas_require_read_task_per_thread
-        = from[Setting::automatic_parallel_replicas_require_read_task_per_thread];
     automatic_parallel_replicas_estimate_groups_per_replica
         = from[Setting::automatic_parallel_replicas_estimate_groups_per_replica];
     const auto & min_bytes_per_replica = from[Setting::automatic_parallel_replicas_min_bytes_per_replica];

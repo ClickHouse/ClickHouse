@@ -1472,7 +1472,6 @@ static bool decideAtBoundary(
             const size_t marks_in_tasks = source_reading_step->getMarksInTasksForParallelReplicas(analysis->parts_with_ranges, streams);
             const size_t tasks = marks_in_tasks / min_marks_per_task;
             const bool enough_tasks = optimization_settings.automatic_parallel_replicas_ignore_thresholds
-                || !optimization_settings.automatic_parallel_replicas_require_read_task_per_thread
                 || tasks >= num_replicas * streams;
             /// Dividing `output_bytes` by `num_replicas` assumes the replicas partition the output
             /// between them, as they do for `Aggregating` or a plain `Sorting`. A boundary that keeps a
