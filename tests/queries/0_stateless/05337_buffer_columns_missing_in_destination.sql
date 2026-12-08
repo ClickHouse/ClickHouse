@@ -209,12 +209,15 @@ CREATE TABLE buf_l
     t Tuple(a Array(UInt8)),
     f UInt64 DEFAULT arraySum(arrayMap(t -> t.a + 1, CAST([tuple(1), tuple(2)], 'Array(Tuple(a UInt8))'))),
     e UInt64 DEFAULT length(t.a) + length((CAST(tuple([1, 2]), 'Tuple(a Array(UInt8))') AS t).a),
-    g UInt64 DEFAULT length(arr) + length([1, 2, 3] AS arr)
+    g UInt64 DEFAULT length(arr) + length([1, 2, 3] AS arr),
+    h UInt64 DEFAULT arraySum(arrayMap(v -> length(arr) + length([1, 2] AS arr), [1]))
 )
 ENGINE = Buffer(currentDatabase(), dst_l, 1, 100000, 100000, 1000000, 1000000, 1000000000, 1000000000);
 SELECT k, l FROM buf_l SETTINGS query_plan_enable_optimizations = 0;
 SELECT k, f FROM buf_l SETTINGS query_plan_enable_optimizations = 0;
 SELECT k, e, g FROM buf_l SETTINGS query_plan_enable_optimizations = 0;
+-- With `prefer_column_name_to_alias = 1` the alias `arr` in the lambda body still comes before the column `arr`.
+SELECT k, h FROM buf_l SETTINGS prefer_column_name_to_alias = 1, query_plan_enable_optimizations = 0;
 
 -- With `analyzer_compatibility_allow_compound_identifiers_in_unflatten_nested = 0` the `Nested` group `n` has no member
 -- `deep.a`, so the default does not read the column `n.deep.a`, which fails to convert.

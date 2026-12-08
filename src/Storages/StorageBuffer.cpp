@@ -358,8 +358,7 @@ void collectExpressionNames(const ASTPtr & ast, NameSet & names)
 
 /// Collects the identifiers of `ast` the analyzer reads from the table. One whose first part is a lambda argument, or an alias
 /// of an expression that does not contain the identifier, is resolved through that argument or alias instead.
-void collectColumnIdentifiers(
-    const ASTPtr & ast, bool aliases_bind, std::vector<ExpressionScope> & scopes, Names & enclosing_aliases, NameSet & names)
+void collectColumnIdentifiers(const ASTPtr & ast, std::vector<ExpressionScope> & scopes, Names & enclosing_aliases, NameSet & names)
 {
     if (ast->as<ASTSubquery>())
         return;
@@ -386,16 +385,15 @@ void collectColumnIdentifiers(
         for (auto & argument : RequiredSourceColumnsMatcher::extractNamesFromLambda(*function))
             scope.arguments.insert(std::move(argument));
         const auto & body = function->arguments->children[1];
-        if (aliases_bind)
-            collectScopeAliases(body, scope.aliases);
+        collectScopeAliases(body, scope.aliases);
         scopes.push_back(std::move(scope));
-        collectColumnIdentifiers(body, aliases_bind, scopes, enclosing_aliases, names);
+        collectColumnIdentifiers(body, scopes, enclosing_aliases, names);
         scopes.pop_back();
     }
     else
     {
         for (const auto & child : ast->children)
-            collectColumnIdentifiers(child, aliases_bind, scopes, enclosing_aliases, names);
+            collectColumnIdentifiers(child, scopes, enclosing_aliases, names);
     }
     if (!alias.empty())
         enclosing_aliases.pop_back();
@@ -429,13 +427,14 @@ void collectDefaultInputs(
     if (!column_default)
         return;
 
-    /// With `prefer_column_name_to_alias` the analyzer resolves a name through an alias only when no column has it.
+    /// With `prefer_column_name_to_alias` the analyzer resolves a name through an alias of the table's scope only when no
+    /// column has it. A lambda has no table, so the aliases of its body still come first.
     NameSet required_names;
     std::vector<ExpressionScope> scopes(1);
     if (!prefer_column_name_to_alias)
         collectScopeAliases(column_default->expression, scopes.back().aliases);
     Names enclosing_aliases;
-    collectColumnIdentifiers(column_default->expression, !prefer_column_name_to_alias, scopes, enclosing_aliases, required_names);
+    collectColumnIdentifiers(column_default->expression, scopes, enclosing_aliases, required_names);
 
     /// A dotted name can be a subcolumn in one table and a column in the other, so both must read the same column.
     auto is_physical_in_both = [&](const String & name)

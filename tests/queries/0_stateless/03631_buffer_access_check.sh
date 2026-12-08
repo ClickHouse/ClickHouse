@@ -128,13 +128,16 @@ CREATE TABLE $db.test_table_10 (k UInt32, t Tuple(a String)) ENGINE = MergeTree 
 INSERT INTO $db.test_table_10 VALUES (1, tuple('secret'));
 CREATE TABLE $db.test_buffer_10 (k UInt32, t Tuple(a String),
     x UInt64 DEFAULT arraySum(arrayMap(t -> t.a + 1, CAST([tuple(1), tuple(2)], 'Array(Tuple(a UInt8))'))),
-    y UInt64 DEFAULT length((CAST(tuple([1, 2]), 'Tuple(a Array(UInt8))') AS t).a) + length(t.a))
+    y UInt64 DEFAULT length((CAST(tuple([1, 2]), 'Tuple(a Array(UInt8))') AS t).a) + length(t.a),
+    z UInt64 DEFAULT arraySum(arrayMap(v -> length(t) + length([1, 2] AS t), [1])))
     ENGINE = Buffer($db, test_table_10, 1, 100000, 100000, 1000000, 1000000, 1000000000, 1000000000);
 GRANT SELECT ON $db.test_buffer_10 TO $user;
-GRANT SELECT(k, x, y) ON $db.test_table_10 TO $user;
+GRANT SELECT(k, x, y, z) ON $db.test_table_10 TO $user;
 EOF
 # `t.a` in the defaults is the field of the lambda argument `t` or of the alias `t`, not the column the user may not read.
 ${CLICKHOUSE_CLIENT} --user $user --send_logs_level=error --query "SELECT k, x FROM $db.test_buffer_10"
 ${CLICKHOUSE_CLIENT} --user $user --send_logs_level=error --query "SELECT k, y FROM $db.test_buffer_10"
+# With prefer_column_name_to_alias = 1 the alias `t` in the lambda body still comes before the column `t`.
+${CLICKHOUSE_CLIENT} --user $user --send_logs_level=error --query "SELECT k, z FROM $db.test_buffer_10 SETTINGS prefer_column_name_to_alias = 1"
 
 ${CLICKHOUSE_CLIENT} --query "DROP USER IF EXISTS $user"
