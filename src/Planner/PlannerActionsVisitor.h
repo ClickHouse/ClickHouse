@@ -2,6 +2,8 @@
 
 #include <Core/Names.h>
 
+#include <Common/VectorWithMemoryTracking.h>
+
 #include <Interpreters/Context_fwd.h>
 
 #include <Analyzer/ConstantNode.h>
@@ -49,6 +51,12 @@ public:
       * Returns query tree expression node actions dag nodes.
       */
     std::pair<ActionsDAG::NodeRawConstPtrs, CorrelatedSubtrees> visit(ActionsDAG & actions_dag, QueryTreeNodePtr expression_node);
+
+    /** Same as calling `visit` for each expression in order, but the nodes of `actions_dag` are indexed once
+      * instead of once per expression. Returns the result of each expression.
+      */
+    VectorWithMemoryTracking<std::pair<ActionsDAG::NodeRawConstPtrs, CorrelatedSubtrees>>
+    visitEach(ActionsDAG & actions_dag, const QueryTreeNodes & expression_nodes);
 
 private:
     const PlannerContextPtr planner_context;
