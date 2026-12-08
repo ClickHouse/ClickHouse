@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest
+# Tags: no-fasttest, no-replicated-database
 # Tag no-fasttest: HDFS and Iceberg are not in the fast test build
+# Tag no-replicated-database: a named collection exists only on the server that created it, so other replicas cannot create the tables
 
 # A key-value argument that the HDFS or Local configuration does not read is rejected in the named collection form,
 # unless `throw_on_unknown_storage_setting` is disabled.
