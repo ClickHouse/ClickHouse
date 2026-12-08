@@ -718,10 +718,11 @@ const ColumnsCache::MappedPtr & MergeTreeReaderWide::cachedEntryFor(size_t pos, 
     static const ColumnsCache::MappedPtr no_entry;
     if (pos >= cached_entries.size())
         return no_entry;
-    const size_t index = stripes.stripeOf(mark) - range_first_stripe;
-    if (index >= cached_entries[pos].size())
+    /// The entries are of the stripes of the range being read; a stripe outside of it, before or after, has none.
+    const size_t stripe = stripes.stripeOf(mark);
+    if (stripe < range_first_stripe || stripe - range_first_stripe >= cached_entries[pos].size())
         return no_entry;
-    return cached_entries[pos][index];
+    return cached_entries[pos][stripe - range_first_stripe];
 }
 
 bool MergeTreeReaderWide::isGranuleColumnCached(size_t pos, size_t mark) const
