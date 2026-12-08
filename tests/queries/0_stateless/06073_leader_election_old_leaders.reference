@@ -1,0 +1,9 @@
+-- no leader_election node at all: there is nothing to check, the replica starts
+OK
+0
+0
+-- a leader of a version before 20.6 holds the election: the replica refuses to start
+POCO_EXCEPTION
+-- the transaction fails with a code the function does not retry on: it is reported
+KEEPER_EXCEPTION
+0
