@@ -5,6 +5,7 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/DistributedQueryStatusSource.h>
 #include <Common/Exception.h>
+#include <Common/ZooKeeper/ZooKeeperPathUtils.h>
 #include <Common/ZooKeeper/ZooKeeper.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Databases/DatabaseReplicated.h>
@@ -81,7 +82,7 @@ NameSet DistributedQueryStatusSource::getOfflineHosts(const NameSet & hosts_to_w
     for (const auto & host : hosts_to_wait)
     {
         hosts_array.push_back(host);
-        paths.push_back(fs::path(replicas_path) / host / "active");
+        paths.push_back(zkutil::joinZooKeeperPath(replicas_path, host, "active"));
     }
 
     NameSet offline;
@@ -135,7 +136,7 @@ Strings DistributedQueryStatusSource::getNewAndUpdate(const Strings & current_fi
 }
 
 
-ExecutionStatus DistributedQueryStatusSource::getExecutionStatus(const fs::path & status_path, bool * node_exists)
+ExecutionStatus DistributedQueryStatusSource::getExecutionStatus(const String & status_path, bool * node_exists)
 {
     ExecutionStatus status(-1, "Cannot obtain error message");
 
@@ -215,6 +216,8 @@ Chunk DistributedQueryStatusSource::generate()
         bool node_exists = false;
         Strings tmp_hosts;
         Strings tmp_active_hosts;
+        std::map<String, String> tmp_finished_data;
+        bool tmp_finished_data_available = false;
 
         auto component_guard = Coordination::setCurrentComponent("DistributedQueryStatusSource::generate");
         {
@@ -224,7 +227,18 @@ Chunk DistributedQueryStatusSource::generate()
                 {
                     auto zookeeper = context->getDefaultOrAuxiliaryZooKeeper(zookeeper_name);
                     Strings paths = getNodesToWait();
-                    auto res = zookeeper->tryGetChildren(paths);
+                    /// Ask for the finished nodes' data in the same listing when the subclass needs it and the
+                    /// Keeper supports it, so a finished node's status is read atomically with the listing instead
+                    /// of a separate get that could race the cleaner. Otherwise keep the plain listing.
+                    /// `ZooKeeperImpl::list` rejects `with_data` unless both `LIST_WITH_STAT_AND_DATA` and
+                    /// `FILTERED_LIST` are enabled, so require both or keep the plain listing. `MULTI_READ` is not
+                    /// needed: without it `tryGetChildren` sends a separate list request per path, and the
+                    /// names and the data of the finished nodes still come from one list request, atomically.
+                    const bool with_data = wantsFinishedNodeData()
+                        && zookeeper->isFeatureEnabled(DB::KeeperFeatureFlag::LIST_WITH_STAT_AND_DATA)
+                        && zookeeper->isFeatureEnabled(DB::KeeperFeatureFlag::FILTERED_LIST);
+                    auto res = zookeeper->tryGetChildren(
+                        paths, Coordination::ListRequestType::ALL, /* with_stat = */ false, /* with_data = */ with_data);
                     for (size_t i = 0; i < res.size(); ++i)
                         if (res[i].error != Coordination::Error::ZOK && res[i].error != Coordination::Error::ZNONODE)
                             throw Coordination::Exception::fromPath(res[i].error, paths[i]);
@@ -236,10 +250,19 @@ Chunk DistributedQueryStatusSource::generate()
                     tmp_hosts = res[0].names;
                     tmp_active_hosts = res[1].names;
 
+                    tmp_finished_data.clear();
+                    tmp_finished_data_available = with_data && res[0].error == Coordination::Error::ZOK;
+                    if (tmp_finished_data_available)
+                        for (size_t i = 0; i < res[0].names.size() && i < res[0].data.size(); ++i)
+                            tmp_finished_data.emplace(res[0].names[i], res[0].data[i]);
+
                     if (only_running_hosts)
                         offline_hosts = getOfflineHosts(waiting_hosts, zookeeper);
                 });
         }
+
+        finished_node_data = std::move(tmp_finished_data);
+        finished_node_data_available = tmp_finished_data_available;
 
         if (!node_exists)
         {
