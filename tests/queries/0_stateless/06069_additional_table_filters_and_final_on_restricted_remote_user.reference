@@ -4,6 +4,11 @@
 -- a readonly remote user: the query fails instead of ignoring them
 Cannot modify 'additional_table_filters' setting in readonly mode
 Cannot modify 'final' setting in readonly mode
+Cannot modify 'apply_deleted_mask' setting in readonly mode
+Cannot modify 'apply_mutations_on_fly' setting in readonly mode
+Cannot modify 'apply_patch_parts' setting in readonly mode
+-- the same through the Remote table engine
+Cannot modify 'additional_table_filters' setting in readonly mode
 -- a CONST constraint on the remote user: the same
 Setting additional_table_filters should not be changed
 -- a passed value equal to the current one is not a change

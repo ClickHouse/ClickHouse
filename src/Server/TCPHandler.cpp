@@ -3020,8 +3020,10 @@ void TCPHandler::processQuery(std::shared_ptr<QueryState> & state)
     else
     {
         /// Settings that choose the rows to read are checked, not clamped: dropping them would silently change the result.
+        static constexpr std::array<std::string_view, 5> row_choosing_settings
+            = {"additional_table_filters", "final", "apply_deleted_mask", "apply_mutations_on_fly", "apply_patch_parts"};
         for (const auto & change : settings_changes)
-            if (change.name == "additional_table_filters" || change.name == "final")
+            if (std::ranges::contains(row_choosing_settings, std::string_view{change.name}))
                 state->query_context->checkSettingsConstraints(change, SettingSource::QUERY);
 
         /// Quietly clamp to the constraints if it's not an initial query.

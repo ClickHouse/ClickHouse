@@ -29,7 +29,13 @@ $CLICKHOUSE_CLIENT -q "SELECT v FROM remote('127.0.0.2', $db.r) SETTINGS seriali
 
 echo "-- a readonly remote user: the query fails instead of ignoring them"
 $CLICKHOUSE_CLIENT -q "SELECT k FROM remote('127.0.0.2', $db.t, '$ro', '') SETTINGS serialize_query_plan = 0, additional_table_filters = {'$db.t': 'k = 1'}" 2>&1 | grep -o -m1 "Cannot modify 'additional_table_filters' setting in readonly mode"
-$CLICKHOUSE_CLIENT -q "SELECT v FROM remote('127.0.0.2', $db.r, '$ro', '') SETTINGS serialize_query_plan = 0, final = 1" 2>&1 | grep -o -m1 "Cannot modify 'final' setting in readonly mode"
+for setting in "final = 1" "apply_deleted_mask = 0" "apply_mutations_on_fly = 1" "apply_patch_parts = 0"; do
+    $CLICKHOUSE_CLIENT -q "SELECT v FROM remote('127.0.0.2', $db.r, '$ro', '') SETTINGS serialize_query_plan = 0, $setting" 2>&1 | grep -o -m1 "Cannot modify '[a-z_]*' setting in readonly mode"
+done
+
+echo "-- the same through the Remote table engine"
+$CLICKHOUSE_CLIENT -q "CREATE TABLE rt ENGINE = Remote('127.0.0.2', $db, t, '$ro', '')"
+$CLICKHOUSE_CLIENT -q "SELECT k FROM rt SETTINGS serialize_query_plan = 0, additional_table_filters = {'$db.t': 'k = 1'}" 2>&1 | grep -o -m1 "Cannot modify 'additional_table_filters' setting in readonly mode"
 
 echo "-- a CONST constraint on the remote user: the same"
 $CLICKHOUSE_CLIENT -q "SELECT k FROM remote('127.0.0.2', $db.t, '$pinned', '') SETTINGS serialize_query_plan = 0, additional_table_filters = {'$db.t': 'k = 1'}" 2>&1 | grep -o -m1 "Setting additional_table_filters should not be changed"
