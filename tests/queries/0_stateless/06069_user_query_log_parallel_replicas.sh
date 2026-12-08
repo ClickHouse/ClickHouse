@@ -42,3 +42,21 @@ ${CLICKHOUSE_CLIENT} --query "
     SELECT count()
     FROM system.query_log
     WHERE event_date >= yesterday() AND initial_query_id = '${read_query_id}' AND NOT is_initial_query"
+
+# A plan-based read is distributed: the replicas execute the plan built with the full access of the internal query.
+# Without a local plan the initiator reads nothing itself, so the replicas always receive a query.
+plan_read_query_id="06069_plan_read_${CLICKHOUSE_DATABASE}"
+${CLICKHOUSE_CLIENT} --user "${user}" --query_id "${plan_read_query_id}" --query "
+    SELECT count()
+    FROM system.user_query_log
+    WHERE event_date >= yesterday() AND current_database = currentDatabase() AND query_id = '${query_id}' AND type = 'QueryFinish'
+    SETTINGS enable_parallel_replicas = 1, max_parallel_replicas = 3, parallel_replicas_for_non_replicated_merge_tree = 1,
+        cluster_for_parallel_replicas = 'test_cluster_one_shard_three_replicas_localhost',
+        parallel_replicas_plan_based = 1, parallel_replicas_local_plan = 0, automatic_parallel_replicas_mode = 0"
+
+${CLICKHOUSE_CLIENT} --query "SYSTEM FLUSH LOGS query_log"
+
+${CLICKHOUSE_CLIENT} --query "
+    SELECT count() > 0
+    FROM system.query_log
+    WHERE event_date >= yesterday() AND initial_query_id = '${plan_read_query_id}' AND NOT is_initial_query"
