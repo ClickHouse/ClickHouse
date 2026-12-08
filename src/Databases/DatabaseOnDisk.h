@@ -7,7 +7,6 @@
 #include <Disks/IDisk.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Storages/IStorage.h>
-#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/escapeForFileName.h>
 #include <Common/quoteString.h>
 
@@ -140,10 +139,6 @@ protected:
 
     /// Limit on the number of tables in the database (`max_tables` setting). 0 means unlimited.
     std::atomic<UInt64> max_tables = 0;
-
-    /// Tables whose `.detached` marker removal is not synced yet, e.g. the sync failed: their next removal syncs the directory.
-    std::mutex unsynced_detached_flag_removals_mutex;
-    UnorderedSetWithMemoryTracking<String> unsynced_detached_flag_removals TSA_GUARDED_BY(unsynced_detached_flag_removals_mutex);
 };
 
 }

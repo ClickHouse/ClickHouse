@@ -335,32 +335,13 @@ void DatabaseOnDisk::removeDetachedPermanentlyFlag(ContextPtr local_context, con
     {
         fs::path detached_permanently_flag(table_metadata_path + detached_suffix);
 
-        auto removal_not_synced = [&]
-        {
-            std::lock_guard lock(unsynced_detached_flag_removals_mutex);
-            return unsynced_detached_flag_removals.contains(table_name);
-        };
-
-        /// The unlink is durable only once the directory is synced; sync explicitly, since the guard's destructor
-        /// only logs a failure. Skipped without a marker or an unsynced earlier removal: every CREATE TABLE calls this.
+        /// The guard fsyncs the parent directory on destruction, so the unlink survives a power loss.
+        /// Only when a marker exists: createTable calls this on every CREATE TABLE.
         SyncGuardPtr dir_sync_guard;
-        if (local_context->getSettingsRef()[Setting::fsync_metadata]
-            && (db_disk->existsFile(pathToGenericString(detached_permanently_flag)) || removal_not_synced()))
+        if (local_context->getSettingsRef()[Setting::fsync_metadata] && db_disk->existsFile(pathToGenericString(detached_permanently_flag)))
             dir_sync_guard = db_disk->getDirectorySyncGuard(getMetadataPath());
 
-        if (dir_sync_guard)
-        {
-            std::lock_guard lock(unsynced_detached_flag_removals_mutex);
-            unsynced_detached_flag_removals.insert(table_name);
-        }
-
         db_disk->removeFileIfExists(pathToGenericString(detached_permanently_flag));
-        if (dir_sync_guard)
-        {
-            dir_sync_guard->sync();
-            std::lock_guard lock(unsynced_detached_flag_removals_mutex);
-            unsynced_detached_flag_removals.erase(table_name);
-        }
     }
     catch (Exception & e)
     {
@@ -416,26 +397,22 @@ void DatabaseOnDisk::detachTablePermanently(ContextPtr query_context, const Stri
     {
         auto db_disk = getDisk();
 
-        /// The marker is an empty file, so only its directory entry has to be synced.
+        /// The guard fsyncs the parent directory on destruction, so the marker survives a power loss.
+        /// The marker is an empty file, so only its directory entry matters.
         SyncGuardPtr dir_sync_guard;
         if (query_context->getSettingsRef()[Setting::fsync_metadata])
             dir_sync_guard = db_disk->getDirectorySyncGuard(getMetadataPath());
 
         db_disk->createFile(pathToGenericString(detached_permanently_flag));
 
+        std::lock_guard lock(mutex);
+        const auto it = snapshot_detached_tables.find(table_name);
+        if (it == snapshot_detached_tables.end())
         {
-            std::lock_guard lock(mutex);
-            const auto it = snapshot_detached_tables.find(table_name);
-            if (it == snapshot_detached_tables.end())
-            {
-                throw Exception(ErrorCodes::LOGICAL_ERROR, "Snapshot doesn't contain info about detached table `{}`", table_name);
-            }
-
-            it->second.is_permanently = true;
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Snapshot doesn't contain info about detached table `{}`", table_name);
         }
 
-        if (dir_sync_guard)
-            dir_sync_guard->sync();
+        it->second.is_permanently = true;
     }
     catch (Exception & e)
     {
