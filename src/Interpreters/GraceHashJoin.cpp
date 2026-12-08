@@ -452,8 +452,8 @@ bool GraceHashJoin::checkSizeLimits() const
 
 bool GraceHashJoin::hasMemoryOverflow(size_t total_rows, size_t total_bytes) const
 {
-    /// A split that cannot separate the rows would repeat on every block.
-    if (!inMemoryRowsCanSplit())
+    /// A split that cannot separate the rows would repeat on every block, and one past `max_num_buckets` would fail the query.
+    if (!inMemoryRowsCanSplit() || getNumBuckets() * 2 > max_num_buckets)
         return false;
     bool has_overflow = spill_budget && spill_budget->exhausted();
 
