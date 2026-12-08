@@ -6,6 +6,8 @@
 
 SELECT * FROM s3('http://usr:pw@localhost:11111/test/a.csv', 'CSV', 'a String'); -- { serverError BAD_ARGUMENTS }
 SELECT * FROM s3('http://usr@localhost:11111/test/a.csv', 'CSV', 'a String'); -- { serverError BAD_ARGUMENTS }
+SELECT * FROM s3('http://usr:pw@@localhost:11111/test/a.csv', 'CSV', 'a String'); -- { serverError BAD_ARGUMENTS }
+SELECT * FROM s3('http://@localhost:11111/test/a.csv', 'CSV', 'a String'); -- { serverError BAD_ARGUMENTS }
 SELECT * FROM s3('test/a.csv', 'CSV', 'a String') SETTINGS s3_base = 'http://usr:pw@localhost:11111/'; -- { serverError BAD_ARGUMENTS }
 SELECT * FROM s3Cluster('test_shard_localhost', 'http://usr:pw@localhost:11111/test/a.csv', 'CSV', 'a String'); -- { serverError BAD_ARGUMENTS }
 CREATE TABLE t_s3 (a String) ENGINE = S3('http://usr:pw@localhost:11111/test/a.csv', 'CSV'); -- { serverError BAD_ARGUMENTS }

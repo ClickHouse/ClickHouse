@@ -261,7 +261,8 @@ S3::URI S3StorageParsedArguments::parseURI(const String & url_str, const Setting
         if (Poco::toLower(origin.getScheme()) == "https" && (port == 0 || port == 443)
             && host.size() > default_host_suffix.size() && host.ends_with(default_host_suffix))
         {
-            const bool has_user_info = !origin.getUserInfo().empty();
+            /// Also an empty user information, which `Poco::URI` does not keep: any '@' in the authority.
+            const bool has_user_info = std::string_view(mapped_url).substr(scheme_end + 3, path_begin - scheme_end - 3).contains('@');
             if (has_user_info && reject_user_info)
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "User information is not supported in a GCS URL");
 

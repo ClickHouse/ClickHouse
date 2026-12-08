@@ -93,6 +93,13 @@ String maskedQuotedString(String value)
     return quoteString(value);
 }
 
+/// `Poco::URI` gives an empty user information for `http://@host` and `http://user@@host`, but the authority has '@'.
+bool authorityHasAt(std::string_view url)
+{
+    const size_t begin = findURIAuthority(url);
+    return begin != std::string_view::npos && url.substr(begin, url.find_first_of(URI_AUTHORITY_TERMINATORS, begin) - begin).contains('@');
+}
+
 }
 
 URI::URI(
@@ -117,7 +124,7 @@ URI::URI(
     /// Keep a copy of how Poco parsed the original string before any mapping
     Poco::URI original_uri{String(uri_str)};
     /// Examined again below, after the encoding of '?'.
-    bool has_user_info = !original_uri.getUserInfo().empty();
+    bool has_user_info = !original_uri.getUserInfo().empty() || authorityHasAt(uri_str);
     bool looks_like_presigned = false;
     for (const auto & [qk, qv] : getURIQueryParameters(original_uri))
     {
@@ -158,7 +165,7 @@ URI::URI(
         String uri_with_question_mark_encode;
         Poco::URI::encode(uri_, "?", uri_with_question_mark_encode);
         uri = parseURI(uri_with_question_mark_encode);
-        has_user_info = has_user_info || !uri.getUserInfo().empty();
+        has_user_info = has_user_info || !uri.getUserInfo().empty() || authorityHasAt(uri_with_question_mark_encode);
         if (!mapper.empty())
             URIConverter::modifyURI(uri, mapper);
     }
