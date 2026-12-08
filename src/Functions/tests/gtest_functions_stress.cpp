@@ -288,7 +288,6 @@ const std::unordered_set<int> late_typecheck_errors = {
 
 const std::unordered_set<std::string_view> excluded_functions = {
     /// Avoid depending on environment (e.g. current query, configuration, settings).
-    "synonyms",
     "aiGenerate",
     "aiClassify",
     "aiFilter",
@@ -361,6 +360,7 @@ const std::unordered_set<std::string_view> excluded_functions = {
     /// Avoid aggregate functions (for no strong reason).
     "initializeAggregation",
     "finalizeAggregation",
+    "intersectAggregations",
     "arrayReduce",
     "arrayReduceInRanges",
 
@@ -1002,9 +1002,6 @@ String reportResults(const std::vector<FunctionStats> & function_stats, size_t s
             function_lists["no valid overload found"].push_back(name);
         else if (stats.get(S_EXEC_ROW_OK) == 0)
             function_lists["no successful execution"].push_back(name);
-
-        //if (stats.get(S_NONDEFAULT_NULL) != 0)
-        //    function_lists["nondefault values behind NULLs"].push_back(name);
 
         by_time_max.emplace_back(stats.get(S_TIME_MAX_NS), name);
         by_time_total.emplace_back(stats.get(S_TIME_TOTAL_NS), name);
@@ -2172,7 +2169,13 @@ struct FunctionsStressTestThread
             /// Skip isInjective mismatch for Dynamic/Variant/Object types: the adaptors intentionally
             /// return false (conservative) because injectivity of the underlying function does not hold
             /// on the mixed-type domain, and the resolver lacks full type information before build().
-            if (!isAnyArgumentDynamicallyTyped(valid_args))
+            /// A result type admitting at most one value is skipped for the same reason: it is known
+            /// only after build(), so the resolver can still claim what the built function declines.
+            /// So is a built function declining over an argument that can be NULL: the default implementation
+            /// for NULLs maps such rows to NULL or to `f(default)`, which only the built function sees.
+            bool built_declines_over_null = resolver_injective && !injective
+                && std::ranges::any_of(valid_args, [](const auto & arg) { return isNullableOrLowCardinalityNullable(arg.type); });
+            if (!isAnyArgumentDynamicallyTyped(valid_args) && !isNothing(removeNullable(result_type)) && !built_declines_over_null)
             {
                 stats.reportProblem(P_UNEXPECTED_ERROR, fmt::format("isInjective mismatch between IFunctionOverloadResolver ({}) and IFunctionBase ({}); {}", resolver_injective, injective, operation.describe()));
             }

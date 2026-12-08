@@ -49,8 +49,6 @@
 #include <Analyzer/JoinNode.h>
 #include <Analyzer/UnionNode.h>
 
-#include <AggregateFunctions/AggregateFunctionGroupConcat.h>
-
 #include <Core/Settings.h>
 
 #include <Databases/IDatabase.h>
@@ -72,6 +70,7 @@ namespace Setting
     extern const SettingsUInt64 max_query_size;
     extern const SettingsUInt64 max_parser_depth;
     extern const SettingsUInt64 max_parser_backtracks;
+    extern const SettingsBool enable_keyed_recursive_cte;
 }
 
 
@@ -83,7 +82,6 @@ namespace ErrorCodes
     extern const int NOT_IMPLEMENTED;
     extern const int BAD_ARGUMENTS;
     extern const int UNKNOWN_QUERY_PARAMETER;
-    extern const int ILLEGAL_TYPE_OF_ARGUMENT;
     extern const int SUPPORT_IS_DISABLED;
 }
 
@@ -135,6 +133,7 @@ private:
     {
         std::string_view cte_name;
         bool is_materialized = false;
+        Names key_columns = {}; /// WITH RECURSIVE name USING KEY (a, b) AS (...)
     };
 
     [[nodiscard]] QueryTreeNodePtr buildSelectOrUnionExpression(
@@ -180,8 +179,6 @@ private:
     [[nodiscard]] QueryTreeNodePtr buildJoinTree(bool is_subquery, const ASTSelectQuery & select_query, const ContextPtr & context) const;
 
     [[nodiscard]] ColumnTransformersNodes buildColumnTransformers(const ASTPtr & matcher_expression, const ContextPtr & context) const;
-
-    QueryTreeNodePtr setSecondArgumentAsParameter(const ASTFunction * function, const ContextPtr & context) const;
 };
 
 QueryTreeNodePtr QueryTreeBuilder::buildQueryTreeNode(ASTPtr query_, ContextPtr context_)
@@ -347,6 +344,7 @@ QueryTreeNodePtr QueryTreeBuilder::buildSelectWithUnionExpression(
     union_node->setIsCTE(!cte_data.cte_name.empty());
     union_node->setCTEName(std::string(cte_data.cte_name));
     union_node->setIsMaterialized(cte_data.is_materialized);
+    union_node->setRecursiveCTEKeyColumns(cte_data.key_columns);
     union_node->setOriginalAST(select_with_union_query);
 
     auto union_context = union_node->getContext();
@@ -414,6 +412,7 @@ QueryTreeNodePtr QueryTreeBuilder::buildSelectIntersectExceptQuery(
     union_node->setIsCTE(!cte_data.cte_name.empty());
     union_node->setCTEName(std::string(cte_data.cte_name));
     union_node->setIsMaterialized(cte_data.is_materialized);
+    union_node->setRecursiveCTEKeyColumns(cte_data.key_columns);
     union_node->setOriginalAST(select_intersect_except_query);
 
     auto union_context = union_node->getContext();
@@ -820,44 +819,33 @@ QueryTreeNodePtr QueryTreeBuilder::buildExpression(const ASTPtr & expression, co
         }
         else
         {
-            const auto & group_concat_aliases = GroupConcatImpl<false>::getNameAndAliases();
-            if (!function->name.empty() && std::any_of(
-                    group_concat_aliases.begin(), group_concat_aliases.end(),
-                    [&](const std::string &s) { return Poco::toLower(s) == Poco::toLower(function->name); })
-                && function->arguments && function->arguments->children.size() == 2)
+            auto function_node = std::make_shared<FunctionNode>(function->name);
+            function_node->setNullsAction(function->getNullsAction());
+            function_node->markAsOperator(function->isOperator());
+
+            if (function->parameters)
             {
-                result = setSecondArgumentAsParameter(function, context);
+                const auto & function_parameters_list = function->parameters->as<ASTExpressionList>()->children;
+                for (const auto & argument : function_parameters_list)
+                    function_node->getParameters().getNodes().push_back(buildExpression(argument, context));
             }
-            else
+
+            if (function->arguments)
             {
-                auto function_node = std::make_shared<FunctionNode>(function->name);
-                function_node->setNullsAction(function->getNullsAction());
-                function_node->markAsOperator(function->isOperator());
-
-                if (function->parameters)
-                {
-                    const auto & function_parameters_list = function->parameters->as<ASTExpressionList>()->children;
-                    for (const auto & argument : function_parameters_list)
-                        function_node->getParameters().getNodes().push_back(buildExpression(argument, context));
-                }
-
-                if (function->arguments)
-                {
-                    const auto & function_arguments_list = function->arguments->as<ASTExpressionList>()->children;
-                    for (const auto & argument : function_arguments_list)
-                        function_node->getArguments().getNodes().push_back(buildExpression(argument, context));
-                }
-
-                if (function->isWindowFunction())
-                {
-                    if (function->window_definition)
-                        function_node->getWindowNode() = buildWindow(function->window_definition, context);
-                    else
-                        function_node->getWindowNode() = std::make_shared<IdentifierNode>(Identifier(function->window_name));
-                }
-
-                result = std::move(function_node);
+                const auto & function_arguments_list = function->arguments->as<ASTExpressionList>()->children;
+                for (const auto & argument : function_arguments_list)
+                    function_node->getArguments().getNodes().push_back(buildExpression(argument, context));
             }
+
+            if (function->isWindowFunction())
+            {
+                if (function->window_definition)
+                    function_node->getWindowNode() = buildWindow(function->window_definition, context);
+                else
+                    function_node->getWindowNode() = std::make_shared<IdentifierNode>(Identifier(function->window_name));
+            }
+
+            result = std::move(function_node);
         }
     }
     else if (const auto * subquery = expression->as<ASTSubquery>())
@@ -878,8 +866,25 @@ QueryTreeNodePtr QueryTreeBuilder::buildExpression(const ASTPtr & expression, co
         CommonTableExpressionData cte_data = {
             .cte_name = with_element->name,
             .is_materialized = with_element->is_materialized,
+            .key_columns = {},
         };
+
+        if (with_element->key_columns)
+        {
+            if (!context->getSettingsRef()[Setting::enable_keyed_recursive_cte])
+                throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+                    "Keyed recursive common table expressions (USING KEY) are experimental. "
+                    "Set enable_keyed_recursive_cte = 1 to enable them");
+
+            for (const auto & key_column : with_element->key_columns->children)
+                cte_data.key_columns.push_back(key_column->as<ASTIdentifier &>().name());
+        }
+
         auto query_node = buildSelectWithUnionExpression(with_element_subquery, true /*is_subquery*/, cte_data /*cte_data*/, with_element->aliases /*aliases*/, context);
+
+        if (!cte_data.key_columns.empty() && query_node->getNodeType() != QueryTreeNodeType::UNION)
+            throw Exception(ErrorCodes::UNSUPPORTED_METHOD,
+                "USING KEY is supported only for recursive UNION common table expressions");
 
         result = std::move(query_node);
     }
@@ -1400,57 +1405,6 @@ std::shared_ptr<TableFunctionNode> buildTableFunctionQueryTree(ASTPtr query, Con
 {
     QueryTreeBuilder builder;
     return builder.buildTableFunction(query, context);
-}
-
-QueryTreeNodePtr QueryTreeBuilder::setSecondArgumentAsParameter(const ASTFunction * function, const ContextPtr & context) const
-{
-    const auto * second_arg_ast = function->arguments->children[1].get();
-    const auto * second_arg_literal = second_arg_ast->as<ASTLiteral>();
-
-    if (!second_arg_literal)
-    {
-        throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
-            "If groupConcat is used with two arguments, the second argument must be a constant String");
-    }
-
-    if (second_arg_literal->value.getType() != Field::Types::String)
-    {
-        throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
-            "If groupConcat is used with two arguments, the second argument must be a constant String");
-    }
-
-    ASTPtr first_arg = function->arguments->children[0]->clone();
-
-    auto function_node = std::make_shared<FunctionNode>(function->name);
-    function_node->setNullsAction(function->getNullsAction());
-
-    /// Keep existing parameters (the optional limit)
-    ///  the second argument overrides the delimiter at slot 0
-    auto & parameters = function_node->getParameters().getNodes();
-    if (function->parameters)
-    {
-        const auto & function_parameters_list = function->parameters->as<ASTExpressionList>()->children;
-        for (const auto & parameter : function_parameters_list)
-            parameters.push_back(buildExpression(parameter, context));
-    }
-
-    auto delimiter_node = buildExpression(function->arguments->children[1], context); // Separator
-    if (parameters.empty())
-        parameters.push_back(std::move(delimiter_node));
-    else
-        parameters[0] = std::move(delimiter_node);
-
-    function_node->getArguments().getNodes().push_back(buildExpression(first_arg, context)); // Column to concatenate
-
-    if (function->isWindowFunction())
-    {
-        if (function->window_definition)
-            function_node->getWindowNode() = buildWindow(function->window_definition, context);
-        else
-            function_node->getWindowNode() = std::make_shared<IdentifierNode>(Identifier(function->window_name));
-    }
-
-    return std::move(function_node);
 }
 
 }
