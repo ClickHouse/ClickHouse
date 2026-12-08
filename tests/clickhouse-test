@@ -2280,10 +2280,8 @@ class SettingsRandomizer:
             # deliberately unreachable one, whose connection warnings fail the tests. The ParallelReplicas job covers them.
             random_settings["parallel_replicas_for_cluster_engines"] = 0
         if args.no_parallel_replicas:
-            # With `parallel_replicas_local_plan = 0` the local replica is queried like a remote one, so plan- and
-            # log-based assertions of ~100 tests break under the `ParallelReplicas` configuration without finding
-            # anything about the default setup. Other configurations keep randomizing it.
-            random_settings["parallel_replicas_local_plan"] = 1
+            # TEST PR, DO NOT MERGE: every read goes to a remote replica, to find the queries that fail there.
+            random_settings["parallel_replicas_local_plan"] = 0
             # `automatic_parallel_replicas_mode = 2` only collects statistics and never switches to parallel replicas,
             # so the `ParallelReplicas` configuration would run such a test without them.
             random_settings["automatic_parallel_replicas_mode"] = 0

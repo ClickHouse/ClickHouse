@@ -5,6 +5,8 @@
             <max_parallel_replicas>10</max_parallel_replicas>
             <cluster_for_parallel_replicas>default_parallel_replicas</cluster_for_parallel_replicas>
             <parallel_replicas_for_non_replicated_merge_tree>1</parallel_replicas_for_non_replicated_merge_tree>
+            <!-- TEST PR, DO NOT MERGE: every read goes to a remote replica. -->
+            <parallel_replicas_local_plan>0</parallel_replicas_local_plan>
         </default>
     </profiles>
 </clickhouse>

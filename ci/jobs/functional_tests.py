@@ -313,7 +313,8 @@ def parallel_replicas_job_runs_autopr(sha):
     # `_Environment.from_env` sets the SHA to "TEST" when the job runs without a CI environment.
     if not sha or sha == "TEST":
         return False
-    return int(sha[:8], 16) % 2 == 1
+    # TEST PR, DO NOT MERGE: the automatic mode needs the local plan, which this PR disables.
+    return False
 
 
 def allow_oversubscription(options, test_options, is_flaky_check, is_targeted_check):
