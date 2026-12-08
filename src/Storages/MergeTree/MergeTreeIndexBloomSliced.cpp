@@ -1472,7 +1472,10 @@ void MergeTreeIndexGranuleBloomSliced::deserializeBinaryWithMultipleStreams(
 MergeTreeIndexAggregatorBloomSliced::MergeTreeIndexAggregatorBloomSliced(
     MergeTreeIndexBloomSlicedParams params_, const ITokenizer * tokenizer_, MergeTreeIndexTextPreprocessorPtr preprocessor_)
     : params(params_)
-    , tokenizer(tokenizer_)
+    , owned_tokenizer(tokenizer_ && tokenizer_->isStateful() ? std::shared_ptr<const ITokenizer>(tokenizer_->clone()) : nullptr)
+    , tokenizer(owned_tokenizer ? owned_tokenizer.get() : tokenizer_)
+    , owned_probe_tokenizer(tokenizer_ && tokenizer_->isStateful() ? std::shared_ptr<const ITokenizer>(tokenizer_->clone()) : nullptr)
+    , probe_tokenizer(owned_probe_tokenizer ? owned_probe_tokenizer.get() : tokenizer_)
     , preprocessor(std::move(preprocessor_))
     /// Freeze the buffering mode for the whole lifetime of the aggregator, before any row is consumed.
     /// In inference mode the token frequency statistics of the first chunk are needed to size the
@@ -1557,7 +1560,7 @@ void MergeTreeIndexAggregatorBloomSliced::collectTombstoneTokensForRow(
             }
             else
             {
-                uncached_probe_tokens = probeTokensForRawToken(*tokenizer, *preprocessor, raw_token);
+                uncached_probe_tokens = probeTokensForRawToken(*probe_tokenizer, *preprocessor, raw_token);
                 if (chunk_probe_tokens_cache.size() < MAX_PROBE_TOKENS_CACHE_SIZE)
                     probe_tokens = &chunk_probe_tokens_cache.emplace(std::move(raw_token), std::move(uncached_probe_tokens)).first->second;
                 else
@@ -1958,7 +1961,8 @@ MergeTreeIndexConditionBloomSliced::MergeTreeIndexConditionBloomSliced(
     : index_column_name(index_description.column_names.at(0))
     , query_context(context)
     , params(params_)
-    , tokenizer(tokenizer_)
+    , owned_tokenizer(tokenizer_ && tokenizer_->isStateful() ? std::shared_ptr<const ITokenizer>(tokenizer_->clone()) : nullptr)
+    , tokenizer(owned_tokenizer ? owned_tokenizer.get() : tokenizer_)
     , preprocessor(std::move(preprocessor_))
 {
     if (!predicate)
@@ -2028,6 +2032,31 @@ std::vector<String> MergeTreeIndexConditionBloomSliced::substringToTokens(const 
 
     VectorWithMemoryTracking<String> tokens;
     tokenizer->substringToTokens(value.data(), value.size(), tokens, is_prefix, is_suffix);
+    return compactBloomSlicedTokens(*tokenizer, tokens);
+}
+
+std::vector<String> MergeTreeIndexConditionBloomSliced::wordsToTokens(const String & needle, bool preprocess) const
+{
+    /// With the same tokenizer as the functions use, a word is a token of every matching value.
+    if (tokenizer->getType() == ITokenizer::Type::SplitByNonAlpha)
+        return stringToTokens(Field(needle), preprocess);
+
+    /// Otherwise the index splits values at other boundaries, so a word is not necessarily a token
+    /// of the index (`splitByString(['|'])` keeps `hello world` whole), and the needle tokenized as a
+    /// whole requires tokens spanning the word separators (`ngrams(3)` of `foo bar` contains `o b`),
+    /// while the functions accept the words anywhere in the value. Only the tokens of a substring are
+    /// guaranteed: every matching value contains each word as a substring.
+    const SplitByNonAlphaTokenizer split_by_non_alpha;
+    const ITokenizer & word_tokenizer = split_by_non_alpha;
+    VectorWithMemoryTracking<String> words;
+    word_tokenizer.stringToTokens(needle.data(), needle.size(), words);
+
+    VectorWithMemoryTracking<String> tokens;
+    for (const auto & word : words)
+    {
+        auto word_tokens = substringToTokens(word, /*is_prefix=*/false, /*is_suffix=*/false, preprocess);
+        tokens.insert(tokens.end(), word_tokens.begin(), word_tokens.end());
+    }
     return compactBloomSlicedTokens(*tokenizer, tokens);
 }
 
@@ -2202,13 +2231,15 @@ MergeTreeIndexConditionBloomSliced::predicateFromFunctionNode(const RPNBuilderFu
         if (std::ranges::any_of(needle_value, [](unsigned char c) { return isASCII(c) && !isAlphaNumericASCII(c); }))
             return std::nullopt;
 
-        tokens = stringToTokens(const_value, /*preprocess=*/!lossy_preprocessor);
+        tokens = wordsToTokens(needle_value, /*preprocess=*/!lossy_preprocessor);
     }
     else if (function_name == "hasAllTokens")
     {
+        /// The two-argument `hasAllTokens` splits the needle and the value with `splitByNonAlpha`,
+        /// regardless of the index tokenizer.
         if (const_value.getType() != Field::Types::String)
             return std::nullopt;
-        tokens = stringToTokens(const_value, /*preprocess=*/!lossy_preprocessor);
+        tokens = wordsToTokens(const_value.safeGet<String>(), /*preprocess=*/!lossy_preprocessor);
     }
     else if (function_name == "hasTokenCaseInsensitive")
     {
@@ -2219,7 +2250,7 @@ MergeTreeIndexConditionBloomSliced::predicateFromFunctionNode(const RPNBuilderFu
         if (std::ranges::any_of(needle_value, [](unsigned char c) { return isASCII(c) && !isAlphaNumericASCII(c); }))
             return std::nullopt;
 
-        tokens = stringToTokens(const_value, /*preprocess=*/true);
+        tokens = wordsToTokens(needle_value, /*preprocess=*/true);
     }
     else if (function_name == "like")
     {

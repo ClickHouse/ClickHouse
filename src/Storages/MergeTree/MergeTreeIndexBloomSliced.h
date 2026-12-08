@@ -183,7 +183,13 @@ struct MergeTreeIndexAggregatorBloomSliced final : IMergeTreeIndexAggregator
     void finishTombstoneBloomForChunk(BloomSlicedChunkMetadata & chunk);
 
     MergeTreeIndexBloomSlicedParams params;
+    /// A stateful tokenizer (`sparseGrams`) keeps a mutable iterator, so it must not be shared with other
+    /// aggregators or conditions: own a clone of it. The probe mapping of a raw token is computed while
+    /// the raw row is still being tokenized, so it needs yet another instance (`probe_tokenizer`).
+    std::shared_ptr<const ITokenizer> owned_tokenizer;
     const ITokenizer * tokenizer;
+    std::shared_ptr<const ITokenizer> owned_probe_tokenizer;
+    const ITokenizer * probe_tokenizer;
     MergeTreeIndexTextPreprocessorPtr preprocessor;
     /// Whether tokens are buffered per group for variable-hash processing. Frozen at construction
     /// (before any row is consumed) so that a parameter inference at the first chunk flush cannot
@@ -255,11 +261,16 @@ private:
     [[nodiscard]] std::vector<String> substringToTokens(const Field & field, bool is_prefix, bool is_suffix, bool preprocess) const;
     [[nodiscard]] std::vector<String> substringToTokens(const String & value, bool is_prefix, bool is_suffix, bool preprocess) const;
     [[nodiscard]] std::optional<std::vector<String>> regexpToTokens(const String & regexp, bool preprocess) const;
+    /// Index tokens which every value containing each `splitByNonAlpha` word of `needle` as a whole token contains,
+    /// as required by `hasToken`, `hasTokenCaseInsensitive` and the two-argument `hasAllTokens`.
+    [[nodiscard]] std::vector<String> wordsToTokens(const String & needle, bool preprocess) const;
     [[nodiscard]] std::vector<BloomSlicedTokenGroup> makeTokenGroups(std::vector<String> raw_tokens) const;
 
     String index_column_name;
     ContextPtr query_context;
     MergeTreeIndexBloomSlicedParams params;
+    /// An own clone of a stateful tokenizer, see `MergeTreeIndexAggregatorBloomSliced::owned_tokenizer`.
+    std::shared_ptr<const ITokenizer> owned_tokenizer;
     const ITokenizer * tokenizer;
     MergeTreeIndexTextPreprocessorPtr preprocessor;
     std::vector<RPNElement> rpn;
