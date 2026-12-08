@@ -345,6 +345,17 @@ void collectScopeAliases(const ASTPtr & ast, NameSet & aliases)
         collectScopeAliases(child, aliases);
 }
 
+/// Collects every name an expression may resolve: the first part of each identifier and each alias.
+void collectExpressionNames(const ASTPtr & ast, NameSet & names)
+{
+    if (const auto * identifier = ast->as<ASTIdentifier>(); identifier && !identifier->name_parts.empty())
+        names.insert(identifier->name_parts.front());
+    if (auto alias = ast->tryGetAlias(); !alias.empty())
+        names.insert(std::move(alias));
+    for (const auto & child : ast->children)
+        collectExpressionNames(child, names);
+}
+
 /// Collects the identifiers of `ast` the analyzer reads from the table. One whose first part is a lambda argument, or an alias
 /// of an expression that does not contain the identifier, is resolved through that argument or alias instead.
 void collectColumnIdentifiers(
@@ -899,12 +910,16 @@ void StorageBuffer::read(
                             local_context);
 
                     /// The row-count column is read only for its number of rows, so no default may resolve its name to it:
-                    /// the name is neither a column nor the `Nested` group of the columns named `<name>.<member>`.
+                    /// the name is not a column, the `Nested` group of the columns named `<name>.<member>` or a name a default uses.
                     if (!row_count_column.empty())
                     {
                         NameSet taken_names;
-                        for (const auto & column : metadata_snapshot->getColumns().getAll())
+                        for (const auto & column : metadata_snapshot->getColumns())
+                        {
                             taken_names.insert(Nested::extractTableName(column.name));
+                            if (column.default_desc.expression)
+                                collectExpressionNames(column.default_desc.expression, taken_names);
+                        }
                         String row_count_alias = "__buffer_row_count";
                         for (size_t i = 0; taken_names.contains(row_count_alias); ++i)
                             row_count_alias = "__buffer_row_count_" + std::to_string(i);

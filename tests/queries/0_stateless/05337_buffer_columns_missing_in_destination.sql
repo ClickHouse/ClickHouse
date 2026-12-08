@@ -66,7 +66,15 @@ ENGINE = Buffer(currentDatabase(), dst_t, 1, 100000, 100000, 1000000, 1000000, 1
 INSERT INTO buf_t (k, t) VALUES (1, (7, 8));
 
 CREATE TABLE dst_a (k String, a UInt8) ENGINE = MergeTree ORDER BY tuple();
-CREATE TABLE buf_a (k String, a UInt8 ALIAS 9, x UInt8 DEFAULT a, `__buffer_row_count.m` Array(UInt8), g UInt64 DEFAULT length(__buffer_row_count))
+CREATE TABLE buf_a
+(
+    k String,
+    a UInt8 ALIAS 9,
+    x UInt8 DEFAULT a,
+    `__buffer_row_count.m` Array(UInt8),
+    g UInt64 DEFAULT length(__buffer_row_count),
+    y UInt64 DEFAULT (7 AS __buffer_row_count_0) + __buffer_row_count_0
+)
 ENGINE = Buffer(currentDatabase(), dst_a, 1, 100000, 100000, 1000000, 1000000, 1000000000, 1000000000);
 INSERT INTO buf_a (k) VALUES ('row');
 
@@ -124,6 +132,7 @@ SELECT k, y FROM buf_t ORDER BY k;
 SELECT x FROM buf_a;
 SELECT k, x FROM buf_a;
 SELECT g FROM buf_a;
+SELECT y FROM buf_a SETTINGS prefer_column_name_to_alias = 1;
 SELECT e FROM buf_p;
 SELECT f FROM buf_p;
 SELECT k, e, f FROM buf_p;
@@ -177,6 +186,7 @@ SELECT k, y FROM buf_t ORDER BY k;
 SELECT x FROM buf_a;
 SELECT k, x FROM buf_a;
 SELECT g FROM buf_a;
+SELECT y FROM buf_a SETTINGS prefer_column_name_to_alias = 1;
 SELECT e FROM buf_p;
 SELECT f FROM buf_p;
 SELECT k, e, f FROM buf_p;
