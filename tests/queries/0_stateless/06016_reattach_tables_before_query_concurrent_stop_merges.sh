@@ -10,6 +10,8 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
+HOOK_OUT="${CLICKHOUSE_TMP}/${CLICKHOUSE_TEST_UNIQUE_NAME}_hook.out"
+
 FP=reattach_tables_pause_before_detach
 
 function cleanup()
@@ -27,16 +29,40 @@ $CLICKHOUSE_CLIENT -q "
 $CLICKHOUSE_CLIENT -q "SYSTEM ENABLE FAILPOINT $FP"
 
 # The hook pauses after checking `t`, before detaching it.
-$CLICKHOUSE_CLIENT --reattach_tables_before_query_execution_probability 1 -q "SELECT 'query'" &
-query_pid=$!
+function run_hook()
+{
+    $CLICKHOUSE_CLIENT --reattach_tables_before_query_execution_probability 1 -q "SELECT 'query'" > "$HOOK_OUT"
+}
 
-timeout 60 $CLICKHOUSE_CLIENT -q "SYSTEM WAIT FAILPOINT $FP PAUSE"
+# The hook skips a table which it finds in use (e.g. by a background task of the server), and then it does not
+# reach the failpoint and finishes at once. Repeat the query until it pauses at the failpoint.
+# Sets `hook_pid` to the process of the paused query.
+function start_paused_hook()
+{
+    timeout 120 $CLICKHOUSE_CLIENT -q "SYSTEM WAIT FAILPOINT $FP PAUSE" &
+    local wait_pid=$!
+    for _ in {1..100}
+    do
+        run_hook &
+        hook_pid=$!
+        while kill -0 $hook_pid 2>/dev/null && kill -0 $wait_pid 2>/dev/null
+        do
+            sleep 0.1
+        done
+        kill -0 $wait_pid 2>/dev/null || break
+        wait $hook_pid
+    done
+    wait $wait_pid
+}
+
+start_paused_hook
 
 $CLICKHOUSE_CLIENT -q "SYSTEM STOP MERGES t"
 
 $CLICKHOUSE_CLIENT -q "SYSTEM DISABLE FAILPOINT $FP"
 
-wait $query_pid
+wait $hook_pid
+cat "$HOOK_OUT"
 
 # The merges are still stopped.
 $CLICKHOUSE_CLIENT -q "OPTIMIZE TABLE t FINAL SETTINGS optimize_throw_if_noop = 1" 2>&1 | grep -o -m1 "ABORTED"

@@ -30,10 +30,33 @@ $CLICKHOUSE_CLIENT -q "
 $CLICKHOUSE_CLIENT -q "SYSTEM ENABLE FAILPOINT $FP"
 
 # The hook pauses after checking `t` (it is idle), before detaching it.
-$CLICKHOUSE_CLIENT --query_id "$HOOK_QUERY_ID" --reattach_tables_before_query_execution_probability 1 -q "SELECT 'query'" >/dev/null 2>&1 &
-hook_pid=$!
+function run_hook()
+{
+    $CLICKHOUSE_CLIENT --query_id "$HOOK_QUERY_ID" --reattach_tables_before_query_execution_probability 1 -q "SELECT 'query'" >/dev/null 2>&1
+}
 
-timeout 60 $CLICKHOUSE_CLIENT -q "SYSTEM WAIT FAILPOINT $FP PAUSE"
+# The hook skips a table which it finds in use (e.g. by a background task of the server), and then it does not
+# reach the failpoint and finishes at once. Repeat the query until it pauses at the failpoint.
+# Sets `hook_pid` to the process of the paused query.
+function start_paused_hook()
+{
+    timeout 120 $CLICKHOUSE_CLIENT -q "SYSTEM WAIT FAILPOINT $FP PAUSE" &
+    local wait_pid=$!
+    for _ in {1..100}
+    do
+        run_hook &
+        hook_pid=$!
+        while kill -0 $hook_pid 2>/dev/null && kill -0 $wait_pid 2>/dev/null
+        do
+            sleep 0.1
+        done
+        kill -0 $wait_pid 2>/dev/null || break
+        wait $hook_pid
+    done
+    wait $wait_pid
+}
+
+start_paused_hook
 
 # A slow reader starts using `t` after the check, so the hook has to wait for it after `DETACH`.
 # `sleepEachRow` is inside the aggregate, so that the query is not answered from the column statistics without reading `t`.
