@@ -42,9 +42,8 @@ public:
         size_t key_position;
     };
 
-    /// `insert` takes one mutex per partition, so threads that write different partitions run in parallel. A
-    /// `SplitBlockBloomFilter` picks a block by scaling the high 32 bits of the hash to the block count. When the block
-    /// count is a multiple of `PARTITIONS`, the top 8 bits of the hash pick a partition with its own range of blocks.
+    /// The high byte of the hash selects the mutex of `insert`. A `SplitBlockBloomFilter` picks a block from the high bits
+    /// of the hash, so with a block count divisible by `PARTITIONS`, the blocks of one mutex are a range of their own.
     static constexpr size_t PARTITIONS = 256;
 
     RuntimeBloomFiltersOfKeyColumns(RuntimeFilterLookupPtr lookup_, VectorWithMemoryTracking<size_t> key_positions_);
@@ -93,7 +92,7 @@ public:
 
     /// `found_keys` counts input rows whose key was present in the table.
     void onProbedBlock(size_t rows, size_t found_keys);
-    /// Whether the probe should count found keys for `onProbedBlock`.
+    /// Whether the probe counts found keys. Probe threads call `onProbedBlock` after that too, to help build the filter.
     [[nodiscard]] bool isDeciding() const { return state.load(std::memory_order_relaxed) == State::Deciding; }
 
 private:

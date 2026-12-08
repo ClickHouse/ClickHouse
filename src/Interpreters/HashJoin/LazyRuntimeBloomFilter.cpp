@@ -258,27 +258,26 @@ void RuntimeBloomFiltersOfKeyColumns::allocate(size_t bytes)
 void RuntimeBloomFiltersOfKeyColumns::insert(
     std::span<const PaddedPODArray<UInt64>> hashes, std::span<PaddedPODArray<UInt64>> sorted, size_t first_partition)
 {
-    constexpr size_t partitions = PARTITIONS;
-    VectorWithMemoryTracking<std::array<size_t, partitions + 1>> starts(filters.size());
+    VectorWithMemoryTracking<std::array<size_t, PARTITIONS + 1>> starts(filters.size());
     for (size_t column = 0; column < filters.size(); ++column)
     {
         auto & column_starts = starts[column];
         column_starts.fill(0);
         for (UInt64 hash : hashes[column])
             ++column_starts[partitionOfHash(hash) + 1];
-        for (size_t partition = 0; partition < partitions; ++partition)
+        for (size_t partition = 0; partition < PARTITIONS; ++partition)
             column_starts[partition + 1] += column_starts[partition];
 
         sorted[column].resize(hashes[column].size());
-        std::array<size_t, partitions> positions{};
-        std::copy_n(column_starts.begin(), partitions, positions.begin());
+        std::array<size_t, PARTITIONS> positions{};
+        std::copy_n(column_starts.begin(), PARTITIONS, positions.begin());
         for (UInt64 hash : hashes[column])
             sorted[column][positions[partitionOfHash(hash)]++] = hash;
     }
 
-    for (size_t i = 0; i < partitions; ++i)
+    for (size_t i = 0; i < PARTITIONS; ++i)
     {
-        const size_t partition = (first_partition + i) % partitions;
+        const size_t partition = (first_partition + i) % PARTITIONS;
         auto count = [&](size_t column) { return starts[column][partition + 1] - starts[column][partition]; };
         if (std::ranges::none_of(std::views::iota(size_t{0}, filters.size()), count))
             continue;

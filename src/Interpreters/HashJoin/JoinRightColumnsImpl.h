@@ -353,14 +353,14 @@ public:
     template <typename WordOfKey>
     ALWAYS_INLINE void addFound(size_t i, size_t key_offset [[maybe_unused]], WordOfKey && word_of_key)
     {
-        if constexpr (counts_found_keys_in_pass)
+        if constexpr (counts_all_found_keys_in_pass)
             ++found_keys_in_pass;
         if constexpr (Handling::used_flag_action == UsedFlagAction::SetUsedOnce)
         {
             if (!JoinStuff::JoinUsedFlags::setUsedOnceAt(offset_flags, key_offset))
             {
                 /// The output shows this row as a miss, but its key is in the table.
-                if constexpr (!counts_found_keys_in_pass)
+                if constexpr (output_shows_found_keys)
                     ++found_keys_in_pass;
                 return addMiss(i);
             }
@@ -373,7 +373,7 @@ public:
             const RowRef * row = reinterpret_cast<SortedLookupVectorBase *>(word_of_key())->findAsof(*asof_key, first_row + i);
             if (!row)
             {
-                if constexpr (!counts_found_keys_in_pass)
+                if constexpr (output_shows_found_keys)
                     ++found_keys_in_pass;
                 return addMiss(i);
             }
@@ -445,18 +445,21 @@ public:
 private:
     static constexpr bool maps_all = std::is_same_v<typename Handling::Maps, HashJoin::MapsAll>;
 
-    /// A join kind whose filter or replication offsets do not show the rows with a match counts them during the pass. A
-    /// row without a match also moves the offsets of a join that adds missing rows.
-    static constexpr bool counts_found_keys_in_pass
-        = !(Handling::filters_always && (Handling::sets_filter_on_match || Handling::keeps_rows_without_match))
-        && !(Handling::need_replication && !Handling::add_missing);
+    /// The filter or the replication offsets show the rows with a match. A default row moves the offsets like a match.
+    static constexpr bool output_shows_found_keys
+        = (Handling::filters_always && (Handling::sets_filter_on_match || Handling::keeps_rows_without_match))
+        || (Handling::need_replication && !Handling::add_missing);
+    /// `RIGHT ANTI` outputs nothing per row, so its pass counts every found row. A `LEFT` or `FULL` join has no lazy filter
+    /// and counts nothing.
+    static constexpr bool counts_all_found_keys_in_pass = Handling::filters_always && !output_shows_found_keys;
 
-    /// Counts the rows whose key is in the table from the output of the pass.
     [[nodiscard]] size_t countFoundKeys() const
     {
-        size_t found = found_keys_in_pass;
-        if constexpr (!counts_found_keys_in_pass)
+        if constexpr (counts_all_found_keys_in_pass)
+            return found_keys_in_pass;
+        else if constexpr (output_shows_found_keys)
         {
+            size_t found = found_keys_in_pass;
             if (needFilter())
                 found += Handling::keeps_rows_without_match ? data.batch_rows - matched_count : matched_count;
             else if constexpr (Handling::need_replication)
@@ -468,8 +471,10 @@ private:
                     previous = offsets[i];
                 }
             }
+            return found;
         }
-        return found;
+        else
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "A join that adds missing rows does not count its found keys");
     }
 
     [[nodiscard]] ALWAYS_INLINE bool needFilter() const
@@ -728,7 +733,6 @@ NO_INLINE size_t addMatchesWithAdditionalFilter(JoinRightColumnsData & data)
 
     if (added_columns.count_found_keys)
     {
-        /// A row found its key when one of its disjuncts has a match word.
         const MatchWord * words = data.matchWordsOf(0);
         size_t found_keys = 0;
         for (size_t i = 0; i < row_replicate_offset.size(); ++i)
