@@ -17,6 +17,7 @@
 #include <charconv>
 #include <csignal>
 #include <cstring>
+#include <ctime>
 #include <filesystem>
 #include <functional>
 #include <fstream>
@@ -56,6 +57,7 @@
 #include <fcntl.h>
 #include <grp.h>
 #include <pwd.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/wait.h>
@@ -95,6 +97,63 @@ std::string getEnv(const char * name, const std::string & default_value = "")
 {
     const char * val = std::getenv(name); // NOLINT(concurrency-mt-unsafe)
     return (val && *val) ? std::string(val) : default_value;
+}
+
+#if defined(OS_LINUX)
+/// Set a resource limit. Returns false if this process is not permitted to, e.g. it raises a hard limit without
+/// the `SYS_RESOURCE` capability: then the limit stays as it is.
+bool trySetResourceLimit(int resource, rlim_t soft, rlim_t hard)
+{
+    const struct rlimit limit{.rlim_cur = soft, .rlim_max = hard};
+    return setrlimit(resource, &limit) == 0;
+}
+#endif
+
+/// The server adjusts some of its resource limits by itself, but it runs as an unprivileged user, which can only raise
+/// a soft limit up to the hard one. Raising a hard limit requires the `SYS_RESOURCE` capability (e.g. `docker run
+/// --cap-add=SYS_RESOURCE`), and the server does not have it after `clickhouse su` switches the user, even if the
+/// container does. The limits are inherited, so they are raised here, as far as this process is permitted to: without
+/// the capability the hard limits stay as they are. The same as `raise_resource_limits` in entrypoint.sh.
+/// `has_max_open_files` tells if `max_open_files` is set in the configuration or in the arguments of the server.
+void raiseResourceLimits([[maybe_unused]] bool has_max_open_files)
+{
+#if defined(OS_LINUX)
+    struct rlimit limit{};
+
+    /// Pending signals (`ulimit -i`). The query profiler keeps a couple of timers for every thread of the server, and
+    /// every timer takes a slot in the queue of pending signals of the user, which is shared by all the processes of
+    /// the user on the host, including the ones in other containers. When the queue is full, the server cannot create
+    /// the timers: it logs `CANNOT_CREATE_TIMER` and does not profile the affected threads. The server raises this
+    /// limit only if `pending_signals` is configured, so the soft limit is raised here as well.
+    if (!trySetResourceLimit(RLIMIT_SIGPENDING, RLIM_INFINITY, RLIM_INFINITY)
+        && getrlimit(RLIMIT_SIGPENDING, &limit) == 0 && limit.rlim_cur < limit.rlim_max
+        && !trySetResourceLimit(RLIMIT_SIGPENDING, limit.rlim_max, limit.rlim_max))
+    {
+        /// The profiler is optional: the server starts even if a sandbox does not let it change the limit.
+        std::cerr << "docker-init: warning: cannot raise the limit of pending signals: " << strerror(errno) << "\n"; // NOLINT(concurrency-mt-unsafe)
+    }
+
+    /// Threads (`ulimit -u`), counted for the user on the whole host as well. The server raises the soft limit up to
+    /// the hard one and warns if it is lower than 30000.
+    trySetResourceLimit(RLIMIT_NPROC, RLIM_INFINITY, RLIM_INFINITY);
+
+    /// The size of a core dump (`ulimit -c`). The server sets the soft limit to `core_dump.size_limit`, so only the
+    /// hard one is lifted.
+    if (getrlimit(RLIMIT_CORE, &limit) == 0)
+        trySetResourceLimit(RLIMIT_CORE, limit.rlim_cur, RLIM_INFINITY);
+
+    /// Open files (`ulimit -n`). The server raises the soft limit to `max_open_files`, or up to the hard limit if it
+    /// is not set. So the hard limit is lifted only if `max_open_files` is set, and it is lifted up to the system
+    /// maximum: the value is for the server to parse (e.g. `100K`). Without `max_open_files` the server would raise
+    /// its soft limit up to that maximum as well, and the maximum can be two billion.
+    if (has_max_open_files && getrlimit(RLIMIT_NOFILE, &limit) == 0)
+    {
+        rlim_t system_maximum = 0;
+        std::ifstream nr_open("/proc/sys/fs/nr_open");
+        if (nr_open >> system_maximum && system_maximum > limit.rlim_max)
+            trySetResourceLimit(RLIMIT_NOFILE, limit.rlim_cur, system_maximum);
+    }
+#endif
 }
 
 /// Build an execvp-compatible argv array from a vector of strings.
@@ -385,7 +444,7 @@ void appendConfigProperties(
             continue;
         std::string key = prefix.empty() ? child : prefix + "." + child;
         if (config.has(key))
-            out.push_back("--" + key + "=" + config.getRawString(key));
+            out.push_back("--" + key + "=" + config.getString(key));
         appendConfigProperties(config, key, keep, out);
     }
 }
@@ -407,9 +466,7 @@ std::vector<std::string> extractConfigValues(const std::string & config_file, co
 std::string getEffectiveConfigValue(
     const std::vector<std::string> & server_args, const std::string & config_file, const std::string & key)
 {
-    /// One configuration of both, as the server has it: the properties of the arguments in a layer over the loaded file,
-    /// so that `${...}` references are expanded the same way, e.g. `<path>${macros.data_path}</path>` with
-    /// `-- --macros.data_path=/mnt/clickhouse/`.
+    /// One configuration of both, as the server has it: the properties of the arguments in a layer over the loaded file.
     DB::ConfigProcessor processor(config_file, /* throw_on_bad_incl = */ false, /* log_to_console = */ false);
     auto loaded = processor.loadConfig(/* allow_zk_includes = */ true);
     Poco::AutoPtr<Poco::Util::LayeredConfiguration> config = new Poco::Util::LayeredConfiguration;
@@ -548,23 +605,11 @@ std::string getUsersConfigFile(const std::string & config_file, const std::vecto
     argsToConfig(Poco::Util::Application::ArgVec(server_args.begin(), server_args.end()), *layered, /* priority = */ -100);
     const auto & config = *layered;
 
-    /// A selector can refer to another property (`${macros.users_file}`), which the server reads only after it resolves
-    /// the elements included from ZooKeeper, and those can be anywhere: its value is not known without ZooKeeper.
-    auto get_selector = [&](const std::string & key)
-    {
-        std::string raw = config.getRawString(key, "");
-        if (loaded.has_zk_includes && raw.contains("${"))
-            throw Poco::Exception("the users configuration file is selected by `" + key + "` = `" + raw
-                + "`, which refers to other properties, and the configuration has elements included from ZooKeeper "
-                "(`from_zk`), so it cannot be found without ZooKeeper");
-        return config.getString(key, "");
-    };
-
     /// Every users configuration file the server loads: `users_config` (or the main configuration itself without
     /// `user_directories`), and the storages of the `users_xml` type in `user_directories` under any of their names,
     /// possibly repeated (`users_xml[1]`), as `AccessControl::addStoragesFromUserDirectoriesConfig` reads them.
     std::vector<std::string> users_files;
-    if (std::string path = get_selector("users_config"); !path.empty())
+    if (std::string path = config.getString("users_config", ""); !path.empty())
         users_files.push_back(resolve(path));
     else if (!config.has("user_directories"))
         users_files.push_back(config_file);
@@ -575,7 +620,7 @@ std::string getUsersConfigFile(const std::string & config_file, const std::vecto
     {
         std::string type = storage.substr(0, storage.find('['));
         if (type == "users_xml" || type == "users.xml" || type == "users_config")
-            users_files.push_back(resolve(get_selector("user_directories." + storage + ".path")));
+            users_files.push_back(resolve(config.getString("user_directories." + storage + ".path", "")));
     }
 
     /// The same file referenced twice (e.g. the legacy `users_config` and the `users_xml` storage both naming
@@ -1169,7 +1214,10 @@ bool initClickHouseDB(
         else
         {
             --tries;
-            sleep(1); // NOLINT(concurrency-mt-unsafe) -- Wait between health-check retries — not a race condition fix.
+            /// Wait between health-check retries (not a race condition fix). It is a single call, so that
+            /// a signal interrupts the wait and the loop notices `g_shutdown_requested` right away.
+            const timespec retry_interval{.tv_sec = 1, .tv_nsec = 0};
+            nanosleep(&retry_interval, nullptr);
         }
     }
 
@@ -1355,7 +1403,11 @@ int mainImpl(int argc, char ** argv)
             /// Default to the `clickhouse` system user if it exists, otherwise fall back to UID 101.
             uid_t default_uid = 101;
             gid_t default_gid = 101;
-            const passwd * pw = getpwnam("clickhouse"); // NOLINT(concurrency-mt-unsafe)
+            passwd pw_storage{};
+            char pw_buffer[4096];
+            passwd * pw = nullptr;
+            if (0 != getpwnam_r("clickhouse", &pw_storage, pw_buffer, sizeof(pw_buffer), &pw))
+                pw = nullptr;
             if (pw)
             {
                 default_uid = pw->pw_uid;
@@ -1456,6 +1508,9 @@ int mainImpl(int argc, char ** argv)
         server_args.insert(server_args.end(), extra_args.begin(), extra_args.end());
         config_file = getOverriddenConfigValue(server_args, "config-file");
     }
+
+    /// First of all: everything started below inherits the limits, including the temporary server of the initialization.
+    raiseResourceLimits(!getEffectiveConfigValue(extra_args, config_file, "max_open_files").empty());
 
     /// Extract all relevant paths as the server takes them: from the server arguments if they set them (e.g.
     /// `-- --path=/mnt/clickhouse/`), else from the configuration file. The data path also decides whether the

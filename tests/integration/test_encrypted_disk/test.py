@@ -508,7 +508,9 @@ def test_backup_restore(
             data String
         ) ENGINE=MergeTree()
         ORDER BY id
-        SETTINGS storage_policy='{old_storage_policy}'
+        -- min_bytes_for_full_part_storage=0: the test reads `data.bin` from the backup, and on object
+        -- storage a small part is in packed storage by default, with no separate `data.bin`.
+        SETTINGS storage_policy='{old_storage_policy}', min_bytes_for_full_part_storage=0
         """
     )
 
