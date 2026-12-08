@@ -33,12 +33,10 @@ bool startsWithKeywordRejectedAfterModifyTTL(std::string_view text)
     while (word_size < text.size() && (isWordCharASCII(text[word_size]) || text[word_size] == '$'))
         ++word_size;
 
+    const std::string_view word = text.substr(0, word_size);
     for (Keyword keyword : {Keyword::MATERIALIZE, Keyword::REMOVE, Keyword::MODIFY})
-    {
-        const std::string_view name = toStringView(keyword);
-        if (word_size == name.size() && 0 == strncasecmp(text.data(), name.data(), word_size))
+        if (equalsCaseInsensitive(word, toStringView(keyword)))
             return true;
-    }
     return false;
 }
 
