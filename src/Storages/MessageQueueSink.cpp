@@ -101,6 +101,14 @@ void MessageQueueSink::onFinish()
         producer->finish();
 }
 
+void MessageQueueSink::onCancel() noexcept
+{
+    /// From the thread that cancels the query. The thread of the sink can be waiting for the broker
+    /// inside the producer at this moment.
+    if (producer)
+        producer->interrupt();
+}
+
 void MessageQueueSink::onException(std::exception_ptr /* exception */)
 {
     cancelProducing();

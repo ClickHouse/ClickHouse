@@ -96,6 +96,12 @@ struct AggregateFunctionTimeseriesLinearRegressionTraits
         /// Chan's parallel merge of two centered-moment aggregates.
         void merge(const Summary & other)
         {
+            if (count == 0)
+            {
+                *this = other;
+                return;
+            }
+
             if (other.count == 0)
                 return;
 

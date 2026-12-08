@@ -36,12 +36,6 @@ LoggerPtr getMergeTreeReadersChainLogger();
 
 class MergeTreeReadersChain
 {
-    using DataflowCacheUpdateCallback = std::function<void(
-        const ColumnsWithTypeAndName & columns,
-        const NameSet & partially_read_columns,
-        size_t read_bytes,
-        std::optional<bool> & should_continue_sampling)>;
-
 public:
     MergeTreeReadersChain() = default;
     MergeTreeReadersChain(RangeReaders range_readers_, MergeTreePatchReaders patch_readers_);
@@ -50,8 +44,7 @@ public:
     using ReadResult = MergeTreeRangeReader::ReadResult;
 
     ReadResult
-    read(size_t max_rows, MarkRanges & ranges, std::vector<MarkRanges> & patch_ranges, const DataflowCacheUpdateCallback & update_cb = {},
-         size_t max_block_size_rows = 0);
+    read(size_t max_rows, MarkRanges & ranges, std::vector<MarkRanges> & patch_ranges, size_t max_stripe_block_rows = 0);
 
     [[nodiscard]] size_t numReadRowsInCurrentGranule() const;
     [[nodiscard]] size_t numPendingRowsInCurrentGranule() const;
@@ -60,6 +53,9 @@ public:
 
     [[nodiscard]] const Block & getSampleBlock() const;
     [[nodiscard]] bool isCurrentRangeFinished() const;
+
+    /// Marks of the granules counted in `GranulesSkippedByPrewhereReaders` since the previous call.
+    [[nodiscard]] MarkRanges takePrewhereDroppedMarks() { return std::exchange(prewhere_dropped_marks, {}); }
 
 private:
     /// Executes actions required before PREWHERE, such as alter conversions and filling defaults.
@@ -160,6 +156,8 @@ private:
     bool prewhere_pending_read = false;
     bool prewhere_pending_survived = false;
     bool prewhere_pending_contaminated = false;
+    bool collect_prewhere_dropped_marks = false;
+    MarkRanges prewhere_dropped_marks;
 
     bool is_initialized = false;
     LoggerPtr log = getMergeTreeReadersChainLogger();
