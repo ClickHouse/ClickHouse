@@ -1114,14 +1114,17 @@ def test_odbc_dictionary_query_must_be_unambiguous_select(started_cluster):
             ("SELECT x AS id, y AS value FROM t1 QUALIFY EXEC(''DROP TABLE t1'')", "can contain only standard SQL keywords"),
             ("SELECT x AS id, y AS value FROM t1 PREWHERE EXEC(''DROP TABLE t1'')", "can contain only standard SQL keywords"),
             ("SELECT x AS id, y DIV EXEC(''DROP TABLE t1'') AS value FROM t1", "can contain only standard SQL keywords"),
-            # A column named as the keyword does not hide it, and neither does the name of the function made from `ilike`.
+            # A column named as the keyword does not hide it, and `ilike` after an expression is not reserved either.
             ("SELECT QUALIFY AS id, y AS value FROM t1 QUALIFY EXEC(''DROP TABLE t1'')", "can contain only standard SQL keywords"),
             ("SELECT 1 AS id, y ilike (EXEC(''DROP TABLE t1'')) AS value FROM t1", "can contain only standard SQL keywords"),
-            # A keyword before `(` is not the name of a function.
+            # A keyword after an expression is checked also before `(`.
             ("SELECT x AS id, y AS value FROM t1 QUALIFY(EXEC(''DROP TABLE t1''))", "can contain only standard SQL keywords"),
-            # A word in the place of a unit that is not a unit is a column, which does not hide the keyword either.
+            # A word in the place of a unit does not hide the keyword after an expression either.
             ("SELECT extract(QUALIFY, ''a'') AS id, y AS value FROM t1 QUALIFY EXEC(''DROP TABLE t1'')", "can contain only standard SQL keywords"),
             ("SELECT x AS id, DATEDIFF(QUALIFY, x, x) AS value FROM t1 QUALIFY EXEC(''DROP TABLE t1'')", "can contain only standard SQL keywords"),
+            # `BETWEEN` repeats its operand in the AST, which does not hide the keyword either.
+            ("SELECT 1 AS id, CASE WHEN QUALIFY BETWEEN 1 AND 2 THEN ''a'' END AS value FROM (SELECT 1 AS QUALIFY) QUALIFY EXEC(''DROP TABLE t1'')", "can contain only standard SQL keywords"),
+            ("SELECT 1 AS id, CASE WHEN QUALIFY NOT BETWEEN 1 AND 2 THEN ''a'' END AS value FROM (SELECT 1 AS QUALIFY) QUALIFY EXEC(''DROP TABLE t1'')", "can contain only standard SQL keywords"),
         ]:
             create(query)
             error = node1.query_and_get_error("SYSTEM RELOAD DICTIONARY odbc_dict_select")
@@ -1130,16 +1133,20 @@ def test_odbc_dictionary_query_must_be_unambiguous_select(started_cluster):
         for query in [
             "SELECT x AS id, y AS value FROM t1",
             "SELECT t1.x AS id, max(y) AS value FROM t1 WHERE x IS NOT NULL AND y LIKE ''%'' GROUP BY t1.x ORDER BY id DESC",
-            # The parser renames `TRIM` to `trimBoth`.
             "SELECT x AS id, TRIM(y) AS value FROM t1",
+            # A word after an expression is checked, a word elsewhere is a name, even if ClickHouse has such a keyword.
+            "SELECT QUALIFY AS id, y AS value FROM (SELECT x AS QUALIFY, y FROM t1) AS s",
+            "SELECT a.x AS id, CASE WHEN b.y IS NULL THEN ''n'' ELSE b.y END AS value FROM t1 AS a LEFT JOIN t1 AS b ON a.x = b.x WHERE a.x IN (SELECT x FROM t1)",
         ]:
             create(query)
             node1.query("SYSTEM RELOAD DICTIONARY odbc_dict_select")
 
-        # Functions of SQL Server with a unit written as a word pass the check. SQLite does not have them, so the load fails there.
+        # Syntax of SQL Server passes the check. SQLite does not have it, so the load fails there.
         for query in [
             "SELECT x AS id, DATEADD(day, 1, y) AS value FROM t1",
             "SELECT x AS id, EXTRACT(YEAR FROM y) AS value FROM t1",
+            "SELECT TOP 1 x AS id, y AS value FROM t1",
+            "SELECT TOP (1) x AS id, y AS value FROM t1",
         ]:
             create(query)
             error = node1.query_and_get_error("SYSTEM RELOAD DICTIONARY odbc_dict_select")
