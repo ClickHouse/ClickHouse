@@ -38,6 +38,14 @@ dump rc=0
 replay rc=0
 re-dump equal
 cyclic dependencies: 0
+CREATE DATABASE d_e
+CREATE TABLE d_e.base
+CREATE VIEW d_e.zzz_src
+CREATE MATERIALIZED VIEW d_e.aaa
+dump rc=0
+replay rc=0
+re-dump equal
+cyclic dependencies: 0
 CREATE DATABASE d_t
 CREATE TABLE d_t.base
 CREATE VIEW d_t.zzz_src
