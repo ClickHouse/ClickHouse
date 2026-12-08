@@ -462,8 +462,7 @@ static bool canComputeJoinKeyTwice(const JoinActionRef & key)
             && node.type != ActionsDAG::ActionType::ALIAS)
             return false;
 
-        /// A lambda keeps its body in an inner DAG that this loop does not see, so a key with a lambda is declined.
-        if (WhichDataType(node.result_type).isFunction())
+        if (ActionsDAG::hasUnsafeHiddenLambdaBody(node, changes_between_evaluations))
             return false;
     }
     return true;
