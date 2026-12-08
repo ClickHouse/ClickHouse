@@ -58,8 +58,8 @@ void checkExternalDictionaryQueryConditionPlaceholder(const String & query, cons
 
 /// For an ODBC source, whose database and its dialect are unknown, rejects what SQL Server can read as several statements while
 /// ClickHouse reads one `SELECT`: square brackets (`[']` is an identifier in brackets for SQL Server, an array of a string for
-/// ClickHouse), an alias written without `AS` (`SELECT 1 SHUTDOWN` is `SELECT 1` and `SHUTDOWN` for SQL Server), and a keyword
-/// that SQL Server does not reserve (`FROM t QUALIFY EXEC('...')` is a table with the alias `QUALIFY` and `EXEC` for SQL Server).
+/// ClickHouse), an alias written without `AS` (`SELECT 1 SHUTDOWN` is `SELECT 1` and `SHUTDOWN` for SQL Server), and a word after
+/// an expression that SQL Server does not reserve (`FROM t QUALIFY EXEC('...')` is a table with the alias `QUALIFY` and `EXEC` for SQL Server).
 /// Curly braces are rejected too, because the ODBC driver can read them as an escape sequence, and so is whitespace other than
 /// ASCII. It is called together with `checkExternalDictionaryQueryIsSelect` or `checkExternalDictionaryLoadQueryIsSelect`, after them.
 void checkExternalDictionaryODBCQueryIsUnambiguous(const String & query, const String & source_description);
