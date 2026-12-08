@@ -445,6 +445,16 @@ void QueryNode::updateTreeHashImpl(HashState & state, CompareOptions options) co
         projection_column.type->updateHash(state);
     }
 
+    /// A resolved node has already applied these aliases to `projection_columns`.
+    if (!isResolved())
+    {
+        for (const auto & projection_alias : projection_aliases_to_override)
+        {
+            state.update(projection_alias.size());
+            state.update(projection_alias);
+        }
+    }
+
     state.update(is_materialized);
     state.update(is_recursive_with);
     state.update(is_distinct);
