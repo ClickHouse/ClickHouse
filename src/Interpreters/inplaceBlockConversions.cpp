@@ -163,12 +163,15 @@ void addDefaultRequiredExpressionsRecursively(
     }
 }
 
+/// An alias defined inside a lambda is visible in that lambda only.
 void collectAliases(const IAST & ast, NameSet & aliases)
 {
     checkStackSize();
 
     if (auto alias = ast.tryGetAlias(); !alias.empty())
         aliases.insert(std::move(alias));
+    if (const auto * function = ast.as<ASTFunction>(); function && function->name == "lambda")
+        return;
     for (const auto & child : ast.children)
         collectAliases(*child, aliases);
 }
@@ -176,14 +179,14 @@ void collectAliases(const IAST & ast, NameSet & aliases)
 /// The analyzer looks a compound identifier up among aliases by its first part only, so a reference to a column with a
 /// compound name that the list provides as an alias gets that name as its first part. A lambda argument or an alias
 /// that the same expression defines shadows it.
-void bindCompoundNamesToAliases(IAST & ast, const NameSet & compound_aliases, NameSet & lambda_arguments)
+void bindCompoundNamesToAliases(IAST & ast, const NameSet & compound_aliases, NameSet & shadowing_names)
 {
     checkStackSize();
 
     if (auto * identifier = ast.as<ASTIdentifier>())
     {
         auto & parts = identifier->name_parts;
-        if (parts.size() < 2 || lambda_arguments.contains(parts.front()))
+        if (parts.size() < 2 || shadowing_names.contains(parts.front()))
             return;
 
         String prefix = parts.front();
@@ -210,20 +213,26 @@ void bindCompoundNamesToAliases(IAST & ast, const NameSet & compound_aliases, Na
 
     if (const auto * function = ast.as<ASTFunction>(); function && function->name == "lambda")
     {
-        Names added;
+        const auto & body = function->arguments->children[1];
+        NameSet lambda_names;
         for (const auto & name : RequiredSourceColumnsMatcher::extractNamesFromLambda(*function))
-            if (lambda_arguments.insert(name).second)
+            lambda_names.insert(name);
+        collectAliases(*body, lambda_names);
+
+        Names added;
+        for (const auto & name : lambda_names)
+            if (shadowing_names.insert(name).second)
                 added.push_back(name);
 
-        bindCompoundNamesToAliases(*function->arguments->children[1], compound_aliases, lambda_arguments);
+        bindCompoundNamesToAliases(*body, compound_aliases, shadowing_names);
 
         for (const auto & name : added)
-            lambda_arguments.erase(name);
+            shadowing_names.erase(name);
         return;
     }
 
     for (const auto & child : ast.children)
-        bindCompoundNamesToAliases(*child, compound_aliases, lambda_arguments);
+        bindCompoundNamesToAliases(*child, compound_aliases, shadowing_names);
 }
 
 

@@ -137,12 +137,15 @@ CREATE TABLE t_default_missing_shadow (k UInt64) ENGINE = MergeTree ORDER BY k;
 INSERT INTO t_default_missing_shadow VALUES (1);
 ALTER TABLE t_default_missing_shadow ADD COLUMN `p.r` UInt64 DEFAULT k * 100;
 ALTER TABLE t_default_missing_shadow
-    ADD COLUMN h UInt64 DEFAULT p.r + 1, ADD COLUMN w UInt64 DEFAULT tupleElement(CAST(tuple(5), 'Tuple(r UInt64)') AS p, 'r') + p.r;
+    ADD COLUMN h UInt64 DEFAULT p.r + 1, ADD COLUMN w UInt64 DEFAULT tupleElement(CAST(tuple(5), 'Tuple(r UInt64)') AS p, 'r') + p.r,
+    ADD COLUMN v UInt64 DEFAULT arrayMap(x -> (x AS p), [1])[1] + p.r;
 SELECT w FROM t_default_missing_shadow;
+-- An alias defined in a lambda is visible in the lambda only.
+SELECT v FROM t_default_missing_shadow;
 SELECT h, w FROM t_default_missing_shadow;
 INSERT INTO t_default_missing_shadow (k) VALUES (2);
 OPTIMIZE TABLE t_default_missing_shadow FINAL;
-SELECT k, h, w FROM t_default_missing_shadow ORDER BY k;
+SELECT k, h, w, v FROM t_default_missing_shadow ORDER BY k;
 DROP TABLE t_default_missing_shadow;
 
 -- A DEFAULT that reads a subcolumn of an EPHEMERAL column, whose own DEFAULT reads a stored column.
