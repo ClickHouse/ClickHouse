@@ -1225,7 +1225,7 @@ public:
 
     [[nodiscard]] bool isVariadic() const override { return true; }
     [[nodiscard]] size_t getNumberOfArguments() const override { return 0; }
-    /// Throws for some row values: parsing a String date, a delta that does not fit `Int64`, or scaling the delta to ticks.
+    /// True if the function throws for some row values: parsing a String date, a delta that does not fit `Int64`, or scaling the delta to ticks.
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & arguments) const override
     {
         /// A NULL argument returns NULL before `getReturnTypeImpl` checks the arity.
@@ -1244,7 +1244,14 @@ public:
         return (sub_second && (from_ticks || isInt64(delta_type))) || (seconds && from_ticks);
     }
 
-    [[nodiscard]] bool canBeExecutedOnDefaultArguments() const override { return false; }
+    /// An input that can throw for some rows can throw for the default values too.
+    [[nodiscard]] bool canBeExecutedOnDefaultArguments(const ColumnsWithTypeAndName & arguments) const override
+    {
+        DataTypesWithConstInfo types;
+        for (const auto & argument : arguments)
+            types.push_back({argument.type, argument.column && isColumnConst(*argument.column)});
+        return !isSuitableForShortCircuitArgumentsExecution(types);
+    }
 
     /// Documentation-only — adds/subtracts the integer/float `delta` of the
     /// given interval unit (encoded in `Transform`) to/from a date or

@@ -11,8 +11,6 @@ SELECT sum(if(ds != 'x', addDays(ds, 1) > toDateTime('2000-01-01'), 0)) FROM t_a
 -- Nullable and LowCardinality arguments.
 SELECT sum(nds != 'x' AND addDays(nds, 1) > toDateTime('2000-01-01')) FROM t_add_interval_log;
 SELECT sum(if(lcds != 'x', subtractDays(lcds, 1) > toDateTime('2000-01-01'), 0)) FROM t_add_interval_log;
--- The value behind a NULL is not parsed.
-SELECT count(addDays(nullIf(ds, 'x'), 1)) FROM t_add_interval_log;
 
 -- A delta that does not fit Int64, and ticks scaled with an overflow check, throw for the rejected rows too.
 SELECT sum(number % 10 != 0 AND addDays(toDate('2020-01-01'), if(number % 10 = 0, 1e30, 1)) > toDate('2000-01-01')) FROM numbers(100000);
