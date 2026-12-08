@@ -102,6 +102,7 @@ namespace ErrorCodes
     extern const int INVALID_JOIN_ON_EXPRESSION;
     extern const int INCORRECT_DATA;
     extern const int ILLEGAL_COLUMN;
+    extern const int SUPPORT_IS_DISABLED;
 }
 
 static std::optional<ASOFJoinInequality> operatorToAsofInequality(JoinConditionOperator op)
@@ -3183,6 +3184,11 @@ static void serializeNodeList(
     }
 }
 
+static bool inputsShareColumnName(const Block & left_header, const Block & right_header)
+{
+    return std::ranges::any_of(left_header, [&right_header](const auto & column) { return right_header.has(column.name); });
+}
+
 /// Bits of the flags byte written by `JoinStepLogical::serialize`. A reader that does not know a bit
 /// ignores it, so adding one keeps both directions of the wire compatible.
 static constexpr UInt8 JOIN_LOGICAL_FLAG_DISJUNCTIONS_OPTIMIZATION_APPLIED = 1 << 0;
@@ -3212,6 +3218,11 @@ void JoinStepLogical::serialize(Serialization & ctx) const
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "Input {} of the join has no single source side", input->result_name);
         }
     }
+    else if (inputsShareColumnName(*input_headers.front(), *input_headers.back()))
+        throw Exception(
+            ErrorCodes::SUPPORT_IS_DISABLED,
+            "Serializing a join whose two inputs share a column name requires query plan serialization version >= {}",
+            DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_JOIN_INPUT_SIDES);
 
     join_operator.serialize(ctx.out, actions_dag.get(), ctx.step_version);
     serializeNodeList(ctx.out, actions_dag->getNodeToIdMap(), actions_after_join);
@@ -3306,7 +3317,14 @@ QueryPlanStepPtr JoinStepLogical::deserialize(Deserialization & ctx)
         expression_actions = JoinExpressionActions(*left_header, *right_header, std::move(actions_dag), input_sides);
     }
     else
+    {
+        if (inputsShareColumnName(*left_header, *right_header))
+            throw Exception(
+                ErrorCodes::SUPPORT_IS_DISABLED,
+                "Deserializing a join whose two inputs share a column name requires query plan serialization version >= {}",
+                DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_JOIN_INPUT_SIDES);
         expression_actions = JoinExpressionActions(*left_header, *right_header, std::move(actions_dag));
+    }
 
     auto join_operator = JoinOperator::deserialize(ctx.in, expression_actions, ctx.step_version);
     auto actions_after_join = deserializeNodeList(ctx.in, id_to_node);
