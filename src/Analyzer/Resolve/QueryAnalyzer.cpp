@@ -3256,6 +3256,7 @@ static bool lambdaBodyMayUseArgument(const QueryTreeNodePtr & node, const std::s
 
 /** Whether the value of the unresolved lambda body `node` may depend on the lambda argument `argument_name`.
   * Unlike `lambdaBodyMayUseArgument`, the aliased subexpressions are looked into. A matcher is conservatively treated as a use.
+  * A nested lambda with an equally named argument shadows it, as the inner `x` in `x -> arrayMap(x -> x, [0])`.
   */
 static bool lambdaBodyMayDependOnArgument(const QueryTreeNodePtr & node, const std::string & argument_name)
 {
@@ -3267,6 +3268,13 @@ static bool lambdaBodyMayDependOnArgument(const QueryTreeNodePtr & node, const s
 
     if (node->as<MatcherNode>())
         return true;
+
+    if (const auto * lambda_node = node->as<LambdaNode>())
+    {
+        const auto & nested_argument_names = lambda_node->getArguments().getNames();
+        if (std::find(nested_argument_names.begin(), nested_argument_names.end(), argument_name) != nested_argument_names.end())
+            return false;
+    }
 
     for (const auto & child : node->getChildren())
     {
@@ -10041,24 +10049,36 @@ void QueryAnalyzer::resolveQuery(const QueryTreeNodePtr & query_node, Identifier
               * `WITH (x -> identity(* REPLACE (1 AS c))) AS cond SELECT * FROM (SELECT ... WHERE cond(1) GROUP BY c)`.
               * A function name refers only to a lambda alias or to a SQL user defined function, and never to an expression alias:
               * `abs(1)` calls the builtin function even with `WITH ... AS abs`.
+              * The nearest scope that defines the name shadows the definitions of the parent scopes, which are not followed,
+              * and a lambda alias shadows a SQL user defined function, as in `resolveFunction`.
               */
             std::unordered_set<const IQueryTreeNode *> processed_alias_expressions;
             auto process_alias = [&](const std::string & alias_name, bool is_function_name)
             {
                 for (const auto * alias_scope = &scope; alias_scope; alias_scope = alias_scope->parent_scope)
                 {
+                    bool is_defined_in_scope = false;
                     if (!is_function_name)
                     {
                         auto alias_it = alias_scope->aliases.alias_name_to_expression_node.find(alias_name);
-                        if (alias_it != alias_scope->aliases.alias_name_to_expression_node.end() && alias_it->second
-                            && processed_alias_expressions.insert(alias_it->second.get()).second)
-                            nodes_to_process.push_back({alias_it->second.get(), false, true});
+                        if (alias_it != alias_scope->aliases.alias_name_to_expression_node.end() && alias_it->second)
+                        {
+                            is_defined_in_scope = true;
+                            if (processed_alias_expressions.insert(alias_it->second.get()).second)
+                                nodes_to_process.push_back({alias_it->second.get(), false, true});
+                        }
                     }
 
                     auto lambda_alias_it = alias_scope->aliases.alias_name_to_lambda_node.find(alias_name);
-                    if (lambda_alias_it != alias_scope->aliases.alias_name_to_lambda_node.end() && lambda_alias_it->second
-                        && processed_alias_expressions.insert(lambda_alias_it->second.get()).second)
-                        nodes_to_process.push_back({lambda_alias_it->second.get(), false, true});
+                    if (lambda_alias_it != alias_scope->aliases.alias_name_to_lambda_node.end() && lambda_alias_it->second)
+                    {
+                        is_defined_in_scope = true;
+                        if (processed_alias_expressions.insert(lambda_alias_it->second.get()).second)
+                            nodes_to_process.push_back({lambda_alias_it->second.get(), false, true});
+                    }
+
+                    if (is_defined_in_scope)
+                        return;
                 }
 
                 if (is_function_name)
