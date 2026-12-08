@@ -247,6 +247,7 @@ DictionaryPtr createCacheDictionaryLayout(
         std::move(source_ptr),
         std::move(storage),
         update_queue_configuration,
+        global_context->getCacheDictionaryUpdateThreadPool(),
         configuration);
 
     return dictionary;
@@ -278,6 +279,8 @@ The dictionary key has the [UInt64](/reference/data-types/int-uint) type.
 When searching for a dictionary, the cache is searched first. For each block of data, all keys that are not found in the cache or are outdated are requested from the source using `SELECT attrs... FROM db.table WHERE id IN (k1, k2, ...)`. The received data is then written to the cache.
 
 If keys are not found in dictionary, then update cache task is created and added into update queue. Update queue properties can be controlled with settings `max_update_queue_size`, `update_queue_push_timeout_milliseconds`, `query_wait_timeout_milliseconds`, `max_threads_for_updates`.
+
+The setting `max_threads_for_updates` limits how many updates of one dictionary run at the same time. The update threads of all cache dictionaries come from one pool, and the server setting `max_cache_dictionary_update_thread_pool_size` limits their total number. A dictionary uses a thread only while it has keys to request from the source.
 
 For cache dictionaries, the expiration [lifetime](/reference/statements/create/dictionary/lifetime) of data in the cache can be set. If more time than `lifetime` has passed since loading the data in a cell, the cell's value is not used and key becomes expired. The key is re-requested the next time it needs to be used. This behaviour can be configured with setting `allow_read_expired_keys`.
 
@@ -314,7 +317,7 @@ LAYOUT(CACHE(SIZE_IN_CELLS 1000000000))
         <update_queue_push_timeout_milliseconds>10</update_queue_push_timeout_milliseconds>
         <!-- Max wait timeout in milliseconds for update task to complete. -->
         <query_wait_timeout_milliseconds>60000</query_wait_timeout_milliseconds>
-        <!-- Max threads for cache dictionary update. -->
+        <!-- Max number of updates of this dictionary that run at the same time. -->
         <max_threads_for_updates>4</max_threads_for_updates>
     </cache>
 </layout>
