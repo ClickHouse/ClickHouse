@@ -45,8 +45,13 @@ read full	10	0
 read full	20	-0
 read any	20	-0
 read semi	20	-0
+read anti	20	-0
+read right semi	10	0
+read right semi	20	-0
 read Float32	10	0
 read Float32	20	-0
+read BFloat16	10	0
+read BFloat16	20	-0
 read Nullable	10	0
 read Nullable	20	-0
 read join_use_nulls	10	0

@@ -50,7 +50,7 @@ DROP TABLE t_negative_zero_keys;
 -- the table or joining with it must return the stored keys.
 SELECT 'Join engine';
 DROP TABLE IF EXISTS t_nzk_je_l, t_nzk_je_inner, t_nzk_je_left, t_nzk_je_right, t_nzk_je_full, t_nzk_je_any, t_nzk_je_semi, t_nzk_je_anti,
-    t_nzk_je_rsemi, t_nzk_je_f32, t_nzk_je_nullable, t_nzk_je_nulls, t_nzk_je_two, t_nzk_je_nl, t_nzk_je_nfull, t_nzk_je_packed,
+    t_nzk_je_rsemi, t_nzk_je_f32, t_nzk_je_bf16, t_nzk_je_nullable, t_nzk_je_nulls, t_nzk_je_two, t_nzk_je_nl, t_nzk_je_nfull, t_nzk_je_packed,
     t_nzk_je_mixed;
 
 CREATE TABLE t_nzk_je_l (id UInt8, x Float64) ENGINE = Memory;
@@ -65,6 +65,7 @@ CREATE TABLE t_nzk_je_semi (y Float64, id UInt8) ENGINE = Join(SEMI, LEFT, y);
 CREATE TABLE t_nzk_je_anti (y Float64, id UInt8) ENGINE = Join(ANTI, LEFT, y);
 CREATE TABLE t_nzk_je_rsemi (y Float64, id UInt8) ENGINE = Join(SEMI, RIGHT, y);
 CREATE TABLE t_nzk_je_f32 (y Float32, id UInt8) ENGINE = Join(ALL, INNER, y);
+CREATE TABLE t_nzk_je_bf16 (y BFloat16, id UInt8) ENGINE = Join(ALL, INNER, y);
 CREATE TABLE t_nzk_je_nullable (y Nullable(Float64), id UInt8) ENGINE = Join(ALL, INNER, y);
 CREATE TABLE t_nzk_je_nulls (y Float64, id UInt8) ENGINE = Join(ALL, LEFT, y) SETTINGS join_use_nulls = 1;
 CREATE TABLE t_nzk_je_two (y Float64, s String, id UInt8) ENGINE = Join(ALL, INNER, y, s);
@@ -78,6 +79,7 @@ INSERT INTO t_nzk_je_semi VALUES (-0., 20);
 INSERT INTO t_nzk_je_anti VALUES (-0., 20);
 INSERT INTO t_nzk_je_rsemi VALUES (0., 10), (-0., 20);
 INSERT INTO t_nzk_je_f32 VALUES (0., 10), (-0., 20);
+INSERT INTO t_nzk_je_bf16 VALUES (0., 10), (-0., 20);
 INSERT INTO t_nzk_je_nullable VALUES (0., 10), (-0., 20);
 INSERT INTO t_nzk_je_nulls VALUES (0., 10), (-0., 20);
 INSERT INTO t_nzk_je_two VALUES (0., 'a', 10), (-0., 'a', 20);
@@ -88,7 +90,10 @@ SELECT 'read right', id, toString(y) FROM t_nzk_je_right ORDER BY id;
 SELECT 'read full', id, toString(y) FROM t_nzk_je_full ORDER BY id;
 SELECT 'read any', id, toString(y) FROM t_nzk_je_any ORDER BY id;
 SELECT 'read semi', id, toString(y) FROM t_nzk_je_semi ORDER BY id;
+SELECT 'read anti', id, toString(y) FROM t_nzk_je_anti ORDER BY id;
+SELECT 'read right semi', id, toString(y) FROM t_nzk_je_rsemi ORDER BY id;
 SELECT 'read Float32', id, toString(y) FROM t_nzk_je_f32 ORDER BY id;
+SELECT 'read BFloat16', id, toString(y) FROM t_nzk_je_bf16 ORDER BY id;
 SELECT 'read Nullable', id, toString(y) FROM t_nzk_je_nullable ORDER BY id;
 SELECT 'read join_use_nulls', id, toString(y) FROM t_nzk_je_nulls ORDER BY id;
 
@@ -132,5 +137,5 @@ SELECT 'read mixed', countIf(toString(y) = '-0' AND z % 3 = 0), countIf(toString
 SELECT 'read mixed by 7', countIf(toString(y) = '-0' AND z % 3 = 0), countIf(toString(y) = toString(z)), count() FROM t_nzk_je_mixed SETTINGS max_block_size = 7;
 
 DROP TABLE t_nzk_je_l, t_nzk_je_inner, t_nzk_je_left, t_nzk_je_right, t_nzk_je_full, t_nzk_je_any, t_nzk_je_semi, t_nzk_je_anti,
-    t_nzk_je_rsemi, t_nzk_je_f32, t_nzk_je_nullable, t_nzk_je_nulls, t_nzk_je_two, t_nzk_je_nl, t_nzk_je_nfull, t_nzk_je_packed,
+    t_nzk_je_rsemi, t_nzk_je_f32, t_nzk_je_bf16, t_nzk_je_nullable, t_nzk_je_nulls, t_nzk_je_two, t_nzk_je_nl, t_nzk_je_nfull, t_nzk_je_packed,
     t_nzk_je_mixed;
