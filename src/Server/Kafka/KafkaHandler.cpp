@@ -25,7 +25,13 @@
 #include <Common/setThreadName.h>
 #include <base/scope_guard.h>
 
+#if defined(OS_WINDOWS)
+/// Declares `WSAPOLLFD`, the `POLL*` flags and `WSAPoll`. There is no <poll.h>.
+#include <Poco/UnWindows.h>
+#include <winsock2.h>
+#else
 #include <poll.h>
+#endif
 
 #include <chrono>
 
@@ -885,13 +891,23 @@ void KafkaHandler::fetch(const RequestHeader & header, Reader & request, Writer 
             if (now >= deadline || isCancelled())
                 break;
 
+#if defined(OS_WINDOWS)
+            /// On Windows a `WakeupFd` is a loopback socket pair (see `WakeupFd.h`), and the `int` it hands out
+            /// is `Socket::toDescriptor` of the handle, undone here.
+            std::vector<WSAPOLLFD> fds;
+#else
             std::vector<pollfd> fds;
+#endif
             std::vector<TopicRequest *> fd_topics;
             for (auto & topic : topics)
             {
                 if (topic.subscription)
                 {
-                    fds.push_back({topic.subscription->fd(), POLLIN, 0});
+#if defined(OS_WINDOWS)
+                    fds.push_back({.fd = static_cast<SOCKET>(static_cast<unsigned int>(topic.subscription->fd())), .events = POLLIN, .revents = 0});
+#else
+                    fds.push_back({.fd = topic.subscription->fd(), .events = POLLIN, .revents = 0});
+#endif
                     fd_topics.push_back(&topic);
                 }
             }
@@ -899,13 +915,19 @@ void KafkaHandler::fetch(const RequestHeader & header, Reader & request, Writer 
                 break;
 
             auto timeout = std::min(std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now), std::chrono::milliseconds(1000));
-            int res = ::poll(fds.data(), static_cast<nfds_t>(fds.size()), static_cast<int>(std::max<Int64>(timeout.count(), 1)));
+            int timeout_ms = static_cast<int>(std::max<Int64>(timeout.count(), 1));
+#if defined(OS_WINDOWS)
+            if (WSAPoll(fds.data(), static_cast<ULONG>(fds.size()), timeout_ms) == SOCKET_ERROR)
+                throw Exception(ErrorCodes::CANNOT_POLL, "Cannot poll the streaming subscriptions (WSAPoll), error code: {}", WSAGetLastError());
+#else
+            int res = ::poll(fds.data(), static_cast<nfds_t>(fds.size()), timeout_ms);
             if (res < 0)
             {
                 if (errno == EINTR)
                     continue;
                 throw ErrnoException(ErrorCodes::CANNOT_POLL, "Cannot poll the streaming subscriptions");
             }
+#endif
 
             for (size_t i = 0; i < fds.size(); ++i)
             {
