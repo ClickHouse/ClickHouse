@@ -9,6 +9,7 @@
 #include <Common/Macros.h>
 #include <Core/Block.h>
 #include <Core/Field.h>
+#include <Core/Settings.h>
 
 
 namespace DB
@@ -16,6 +17,11 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int ILLEGAL_TYPE_OF_ARGUMENT;
+}
+
+namespace Setting
+{
+    extern const SettingsBool serialize_query_plan;
 }
 
 namespace
@@ -168,6 +174,7 @@ public:
         scalar = std::move(resolved_scalar.column);
         scalar_resolved = resolved_scalar.resolved;
         is_distributed = context_->isDistributed();
+        serialize_query_plan = context_->getSettingsRef()[Setting::serialize_query_plan];
     }
 
     [[nodiscard]] String getName() const override
@@ -179,10 +186,18 @@ public:
 
     [[nodiscard]] bool isServerConstant() const override { return true; }
 
-    /// A per-shard plan is copied from a distributed query, so `is_distributed` stays set, while
-    /// `buildContext` has already installed `_shard_num` / `_shard_count`. Fold in that case so the
-    /// index is stored on the DAG node and survives serialization onto a worker that has no scalar.
-    [[nodiscard]] bool isSuitableForConstantFolding() const override { return scalar_resolved || !is_distributed; }
+    /// A non-distributed query folds, including the placeholder `0`.
+    /// A distributed query folds a resolved scalar only when `serialize_query_plan` is on: the
+    /// per-shard plan is built after `_shard_num` / `_shard_count` are installed, and the constant
+    /// has to sit on the DAG node so a worker that has no scalar still returns that shard index.
+    /// With serialization off, each shard plans the original query itself. Folding here would bake
+    /// an outer hop's shard index into every inner shard.
+    [[nodiscard]] bool isSuitableForConstantFolding() const override
+    {
+        if (!is_distributed)
+            return true;
+        return scalar_resolved && serialize_query_plan;
+    }
 
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
 
@@ -217,6 +232,7 @@ private:
     ColumnWithTypeAndName scalar;
     bool scalar_resolved = false;
     bool is_distributed = false;
+    bool serialize_query_plan = false;
     const char * function_name;
 };
 
