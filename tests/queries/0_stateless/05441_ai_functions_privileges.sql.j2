@@ -78,7 +78,7 @@ SELECT JSONHas(explain, 1, 'fragments'), JSONExtractString(explain, 1, 'fallback
 FROM (EXPLAIN fragments = 1, json = 1 SELECT {{ f }}({{ args }}) FROM (SELECT '' AS x WHERE 0) SETTINGS make_distributed_plan = 1);
 {% endfor %}
 
--- A worker computes a column default for the parts that lack the column, also under a view of another definer.
+-- A worker computes a column default for the parts that lack the column, also under a view or a materialized view of another definer.
 CREATE TABLE t_05441 (x String, d String DEFAULT aiGenerate(x, map('credentials', 'nc_05441', 'model', 'm'))) ENGINE = MergeTree ORDER BY x;
 INSERT INTO t_05441 (x, d) VALUES ('a', 'b');
 GRANT SELECT ON t_05441 TO definer_05441;
@@ -87,10 +87,18 @@ SELECT JSONHas(explain, 1, 'fragments'), replace(JSONExtractString(explain, 1, '
 FROM (EXPLAIN fragments = 1, json = 1 SELECT d FROM t_05441 SETTINGS make_distributed_plan = 1);
 SELECT JSONHas(explain, 1, 'fragments'), replace(JSONExtractString(explain, 1, 'fallbackReason'), currentDatabase(), 'db')
 FROM (EXPLAIN fragments = 1, json = 1 SELECT d FROM v_table SETTINGS make_distributed_plan = 1);
+CREATE TABLE src_05441 (x String, d String) ENGINE = Null;
+GRANT SELECT ON src_05441 TO definer_05441;
+CREATE MATERIALIZED VIEW mv_05441 TO t_05441 DEFINER = definer_05441 SQL SECURITY DEFINER AS SELECT x, d FROM src_05441;
+SELECT JSONHas(explain, 1, 'fragments'), replace(JSONExtractString(explain, 1, 'fallbackReason'), currentDatabase(), 'db')
+FROM (EXPLAIN fragments = 1, json = 1 SELECT d FROM mv_05441 SETTINGS make_distributed_plan = 1);
+SELECT d FROM mv_05441 SETTINGS make_distributed_plan = 1;
 
 DROP VIEW v_definer;
 DROP VIEW v_invoker;
 DROP VIEW v_table;
+DROP VIEW mv_05441;
+DROP TABLE src_05441;
 DROP TABLE t_05441;
 DROP FUNCTION udf_05441;
 DROP USER u_05441, definer_05441;

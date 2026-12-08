@@ -572,6 +572,8 @@ void StorageMaterializedView::readImpl(
 {
     auto view_metadata = getInMemoryMetadataPtr(local_context, false);
     auto context = view_metadata->getSQLSecurityOverriddenContext(local_context);
+    /// The target read is a part of the outer plan, whose fallback decision reads the outer query's record.
+    context->shareDistributedPlanLocalObject(*local_context);
 
     StoragePtr storage;
     TableLockHolder lock;
