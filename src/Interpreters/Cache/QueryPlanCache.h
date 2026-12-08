@@ -90,6 +90,9 @@ struct QueryPlanCacheStorageDependency
     String primary_key;
     String sampling_key;
     std::vector<bool> sorting_key_reverse_flags;
+    /// Table constraints (`CHECK` and `ASSUME`): with `optimize_using_constraints` the analyzer removes
+    /// predicates implied by them and substitutes columns, so a cached plan depends on them.
+    String constraints;
 
     bool operator==(const QueryPlanCacheStorageDependency & other) const = default;
 };
@@ -163,6 +166,7 @@ struct QueryPlanCacheEntryWeight
             weight += dependency.primary_key.size();
             weight += dependency.sampling_key.size();
             weight += dependency.sorting_key_reverse_flags.size();
+            weight += dependency.constraints.size();
             for (const auto & [name, _] : dependency.table_columns)
                 weight += name.size();
             for (const auto & column : dependency.columns)

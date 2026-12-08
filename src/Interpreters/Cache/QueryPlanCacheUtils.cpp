@@ -217,6 +217,7 @@ std::optional<QueryPlanCacheStorageDependency> buildStorageDependency(
     dependency.primary_key = formatKeyExpression(metadata->primary_key.expression_list_ast);
     dependency.sampling_key = formatKeyExpression(metadata->sampling_key.expression_list_ast);
     dependency.sorting_key_reverse_flags = metadata->sorting_key.reverse_flags;
+    dependency.constraints = metadata->constraints.toString();
 
     for (const auto & column : metadata->columns)
     {
