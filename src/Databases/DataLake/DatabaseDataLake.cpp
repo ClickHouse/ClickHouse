@@ -646,6 +646,10 @@ std::shared_ptr<DataLake::ICatalog> DatabaseDataLake::createCatalog(const Databa
 #endif
         }
     }
+
+    if (auto rest_catalog = std::dynamic_pointer_cast<DataLake::RestCatalog>(catalog))
+        rest_catalog->setVendedCredentials(settings[DatabaseDataLakeSetting::vended_credentials].value);
+
     return catalog;
 }
 
