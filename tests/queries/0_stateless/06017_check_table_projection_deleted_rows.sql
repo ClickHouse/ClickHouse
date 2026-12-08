@@ -323,6 +323,42 @@ CHECK TABLE t_check_proj_state SETTINGS check_query_single_value_result = 1, che
 SELECT name, is_broken FROM system.projection_parts WHERE database = currentDatabase() AND table = 't_check_proj_state' AND active;
 DROP TABLE t_check_proj_state;
 
+-- `quantile` samples its input, so its result can differ for the same rows in another order, also for a `Date`.
+SELECT 'sampling aggregate functions';
+
+DROP TABLE IF EXISTS t_check_proj_quantile;
+CREATE TABLE t_check_proj_quantile (k UInt64, d Date, PROJECTION p (SELECT quantile(d)))
+ENGINE = MergeTree ORDER BY k
+SETTINGS min_bytes_for_wide_part = 0, index_granularity = 32768, lightweight_mutation_projection_mode = 'rebuild';
+INSERT INTO t_check_proj_quantile SELECT number, toDate(20000 + intHash64(number + 8000000) % 2) FROM numbers(100000);
+DELETE FROM t_check_proj_quantile WHERE k % 3 = 0;
+CHECK TABLE t_check_proj_quantile SETTINGS check_query_single_value_result = 1, check_query_verify_projection_deleted_rows = 1;
+SELECT name, is_broken FROM system.projection_parts WHERE database = currentDatabase() AND table = 't_check_proj_quantile' AND active;
+DROP TABLE t_check_proj_quantile;
+
+-- The exact aggregate functions are found also by a name in another case, by an alias, and with a combinator.
+SELECT 'exact aggregate functions';
+
+DROP TABLE IF EXISTS t_check_proj_exact;
+CREATE TABLE t_check_proj_exact
+(
+    k UInt64,
+    g UInt32,
+    v UInt64,
+    PROJECTION p_sum (SELECT g, SUM(v) GROUP BY g),
+    PROJECTION p_count_if (SELECT g, countIf(v % 2 = 0) GROUP BY g),
+    PROJECTION p_bool_and (SELECT g, bool_and(v > 0) GROUP BY g)
+)
+ENGINE = MergeTree ORDER BY k
+SETTINGS min_bytes_for_wide_part = 0, lightweight_mutation_projection_mode = 'rebuild', index_granularity = 128;
+INSERT INTO t_check_proj_exact SELECT number, number % 4, number FROM numbers(1000);
+SYSTEM ENABLE FAILPOINT projection_calculation_ignore_lightweight_delete_mask;
+DELETE FROM t_check_proj_exact WHERE k % 3 = 0;
+SYSTEM DISABLE FAILPOINT projection_calculation_ignore_lightweight_delete_mask;
+CHECK TABLE t_check_proj_exact SETTINGS check_query_single_value_result = 1, check_query_verify_projection_deleted_rows = 1;
+SELECT name, is_broken FROM system.projection_parts WHERE database = currentDatabase() AND table = 't_check_proj_exact' AND active ORDER BY name;
+DROP TABLE t_check_proj_exact;
+
 -- The names of the parts of a `ReplicatedMergeTree` table depend on the block numbers it allocates, so they are not shown.
 SELECT 'replicated';
 

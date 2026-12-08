@@ -22,7 +22,6 @@
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>
 #include <Parsers/ASTSubquery.h>
-#include <Parsers/NullsAction.h>
 #include <Processors/Executors/PullingPipelineExecutor.h>
 #include <QueryPipeline/Pipe.h>
 #include <QueryPipeline/QueryPipeline.h>
@@ -33,6 +32,9 @@
 #include <Storages/MergeTree/checkDataPart.h>
 #include <Storages/ProjectionsDescription.h>
 #include <Storages/StorageSnapshot.h>
+
+#include <array>
+#include <unordered_set>
 
 
 namespace DB
@@ -81,22 +83,37 @@ bool dependsOnOrderOfRows(const DataTypePtr & type)
     return which.isVariant() || which.isDynamic() || which.isObject();
 }
 
-/// Whether the finalized result of the aggregate function with these states is the same for the same rows in any order.
+/// Whether the finalized result of the aggregate function with these states is the same for the same rows in any order. Only
+/// the functions known to be exact count, with the combinators which keep it: others can depend on the order (`any`,
+/// `groupArray`), sample their input (`quantile`), approximate (`uniq`), or round (`avg`, `sum` of floating-point numbers),
+/// and not all of them are marked as order-dependent.
 bool isExactResult(const DataTypeAggregateFunction & state_type)
 {
-    const auto properties = AggregateFunctionFactory::instance().tryGetProperties(
-        state_type.getFunctionName(), NullsAction::EMPTY, state_type.getArgumentsDataTypes());
-    if (!properties || properties->is_order_dependent)
-        return false;
-    return !dependsOnOrderOfRows(state_type.getReturnType());
+    static const std::unordered_set<std::string_view> exact_functions{
+        "count", "sum", "sumWithOverflow", "min", "max", "uniqExact", "groupBitAnd", "groupBitOr", "groupBitXor"};
+    static const std::array<std::string_view, 4> exact_combinators{"If", "OrNull", "OrDefault", "Distinct"};
+
+    const auto & factory = AggregateFunctionFactory::instance();
+    String name = state_type.getFunctionName();
+    while (true)
+    {
+        if (exact_functions.contains(factory.getAliasToOrName(factory.getCanonicalNameIfAny(name))))
+            return !dependsOnOrderOfRows(state_type.getReturnType());
+
+        const auto combinator = std::ranges::find_if(
+            exact_combinators, [&](std::string_view suffix) { return name.size() > suffix.size() && name.ends_with(suffix); });
+        if (combinator == exact_combinators.end())
+            return false;
+        name.resize(name.size() - combinator->size());
+    }
 }
 
 /// The digest of the rows of one projection, calculated from blocks of the projection part or of its calculation.
 /// The blocks of an aggregate projection can hold several rows for one key, so they are merged by the key, as the
-/// writer of a projection part merges them, and the states are finalized before the rows are hashed. Some results depend on
-/// the order in which the rows are aggregated, which differs between the projection part and the calculation: floating-point
-/// numbers, the results of order-dependent aggregate functions, and aggregate states. `RowsDigest::sum` leaves them out, and
-/// `RowsDigest::full_sum` hashes whole rows, so that a result stays with its key.
+/// writer of a projection part merges them, and the states are finalized before the rows are hashed. Only some results are
+/// the same for the same rows aggregated in another order, which differs between the projection part and the calculation,
+/// see `isExactResult`. `RowsDigest::sum` leaves the others out, and `RowsDigest::full_sum` hashes whole rows, so that a result
+/// stays with its key.
 class ProjectionDigest
 {
 public:
@@ -509,9 +526,9 @@ ProjectionContentsCheckResult checkProjectionContents(const MergeTreeData::DataP
             /// Lightweight-deleted rows can explain the difference, but so can another order of the rows, so it is not decided.
             /// Marking a projection broken requires a certain cause, see below.
             appendLine(result.note, fmt::format(
-                "Projection {} of part {} could not be verified: its aggregate results which depend on the order of the rows "
-                "(floating-point numbers, order-dependent aggregate functions, aggregate states) differ from the calculation from "
-                "the existing rows of the part, while its keys and its other results match it",
+                "Projection {} of part {} could not be verified: its aggregate results which can differ for the same rows "
+                "(floating-point numbers, sampling, approximate or order-dependent aggregate functions, aggregate states) differ "
+                "from the calculation from the existing rows of the part, while its keys and its exact results match it",
                 description.name, part->name));
             continue;
         }
