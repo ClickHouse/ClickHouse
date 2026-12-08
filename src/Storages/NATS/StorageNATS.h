@@ -31,10 +31,13 @@ public:
         ContextPtr context_,
         const ColumnsDescription & columns_,
         const String & comment,
+        const ASTPtr & sql_security_,
         std::unique_ptr<NATSSettings> nats_settings_,
         LoadingStrictnessLevel mode,
         bool authentication_determined_by_table_,
-        bool fresh_definition_);
+        bool fresh_definition_,
+        const String & collection_name_,
+        bool schema_from_named_collection_);
 
     ~StorageNATS() override;
 
@@ -47,6 +50,10 @@ public:
     void startup() override;
     void shutdown(bool is_drop) override;
     ActionLock getActionLock(StorageActionBlockType action_type) override;
+
+    void checkAlterIsPossible(const AlterCommands & commands, ContextPtr local_context) const override;
+    void alter(const AlterCommands & params, ContextPtr context, AlterLockHolder & alter_lock_holder, DDLGuardPtr & ddl_guard) override;
+    void drop() override;
 
     /// This is a bad way to let storage know in shutdown() that table is going to be dropped. There are some actions which need
     /// to be done only when table is dropped (not when detached). Also connection must be closed only in shutdown, but those
@@ -90,6 +97,9 @@ private:
 
     const String format_name;
     const String schema_name;
+    const String collection_name;
+    /// The schema in use comes from the named collection, so the consumer does not use the definer.
+    const bool schema_from_named_collection;
     size_t num_consumers;
     size_t max_rows_per_message;
 

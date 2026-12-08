@@ -56,8 +56,18 @@ NATSSource::NATSSource(
     const Names & columns,
     size_t max_block_size_,
     StreamingHandleErrorMode handle_error_mode_,
-    std::optional<UInt64> cancel_epoch_)
-    : NATSSource(storage_, storage_snapshot_, getHeaders(storage_snapshot_), context_, columns, max_block_size_, handle_error_mode_, cancel_epoch_)
+    std::optional<UInt64> cancel_epoch_,
+    std::optional<FormatSettings> format_settings_)
+    : NATSSource(
+        storage_,
+        storage_snapshot_,
+        getHeaders(storage_snapshot_),
+        context_,
+        columns,
+        max_block_size_,
+        handle_error_mode_,
+        cancel_epoch_,
+        std::move(format_settings_))
 {
 }
 
@@ -69,7 +79,8 @@ NATSSource::NATSSource(
     const Names & columns,
     size_t max_block_size_,
     StreamingHandleErrorMode handle_error_mode_,
-    std::optional<UInt64> cancel_epoch_)
+    std::optional<UInt64> cancel_epoch_,
+    std::optional<FormatSettings> format_settings_)
     : ISource(std::make_shared<const Block>(getSampleBlock(headers.first, headers.second)))
     , storage(storage_)
     , storage_snapshot(storage_snapshot_)
@@ -78,6 +89,7 @@ NATSSource::NATSSource(
     , column_names(columns)
     , max_block_size(max_block_size_)
     , handle_error_mode(handle_error_mode_)
+    , format_settings(std::move(format_settings_))
     , non_virtual_header(std::move(headers.first))
     , virtual_header(std::move(headers.second))
     , cancel_epoch(cancel_epoch_.value_or(storage_.currentCancelEpoch()))
@@ -194,7 +206,7 @@ Chunk NATSSource::generateImpl(std::unique_lock<std::mutex> & consumer_lock)
             non_virtual_header,
             context,
             max_block_size,
-            std::nullopt,
+            format_settings,
             parser_shared_resources);
     };
     std::optional<String> exception_message;

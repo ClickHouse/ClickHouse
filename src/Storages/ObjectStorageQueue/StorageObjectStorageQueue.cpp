@@ -2,6 +2,7 @@
 #include <array>
 #include <optional>
 
+#include <Access/DefinerDependencies.h>
 #include <Core/BackgroundSchedulePool.h>
 #include <Core/ServerSettings.h>
 #include <Formats/EscapingRuleUtils.h>
@@ -18,6 +19,7 @@
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTInsertQuery.h>
+#include <Parsers/ASTSQLSecurity.h>
 #include <Processors/Executors/CompletedPipelineExecutor.h>
 #include <Processors/Executors/PullingPipelineExecutor.h>
 #include <Processors/ISource.h>
@@ -32,6 +34,7 @@
 #include <Storages/ObjectStorageQueue/ObjectStorageQueueMetadata.h>
 #include <Storages/ObjectStorageQueue/ObjectStorageQueueMoveDestinationAccess.h>
 #include <Storages/ObjectStorageQueue/ObjectStorageQueueOrderedFileMetadata.h>
+#include <Storages/StreamingSQLSecurity.h>
 #include <Storages/StreamingStorageRegistry.h>
 #include <Storages/ObjectStorageQueue/ObjectStorageQueueSettings.h>
 #include <Storages/ObjectStorageQueue/ObjectStorageQueueTableMetadata.h>
@@ -331,6 +334,7 @@ StorageObjectStorageQueue::StorageObjectStorageQueue(
     const ColumnsDescription & columns_,
     const ConstraintsDescription & constraints_,
     const String & comment,
+    const ASTPtr & sql_security_,
     ContextPtr context_,
     bool allow_server_credentials_in_user_queries_,
     std::optional<FormatSettings> format_settings_,
@@ -472,6 +476,8 @@ StorageObjectStorageQueue::StorageObjectStorageQueue(
     if (engine_args->settings)
         storage_metadata.setSettingsChanges(engine_args->settings->ptr());
     storage_metadata.setVirtuals(VirtualColumnUtils::getVirtualsForFileLikeStorage(storage_metadata.columns, context_));
+    if (sql_security_)
+        storage_metadata.setSQLSecurity(sql_security_->as<ASTSQLSecurity &>());
     setInMemoryMetadata(storage_metadata);
 
     Macros::MacroExpansionInfo macro_info;
@@ -542,6 +548,9 @@ StorageObjectStorageQueue::StorageObjectStorageQueue(
         streaming_task_reschedule_intervals_ms.resize(task_count, polling_min_timeout_ms);
     }
     max_files_override.reset();
+
+    if (storage_metadata.sql_security_type == SQLSecurityType::DEFINER)
+        DefinerDependencies::instance().addDependency(*storage_metadata.definer, table_id_);
 }
 
 StorageObjectStorageQueue::~StorageObjectStorageQueue()
@@ -738,6 +747,11 @@ void StorageObjectStorageQueue::renameInMemory(const StorageID & new_table_id)
     /// A running cycle still uses the old name, so a removal here would not be complete.
 }
 
+void StorageObjectStorageQueue::drop()
+{
+    StreamingSQLSecurity::dropDefinerDependency(*this);
+}
+
 bool StorageObjectStorageQueue::supportsSubsetOfColumns(const ContextPtr & context_) const
 {
     return FormatFactory::instance().checkIfFormatSupportsSubsetOfColumns(configuration->format, context_, format_settings);
@@ -879,6 +893,7 @@ void ReadFromObjectStorageQueue::initializePipeline(QueryPipelineBuilder & pipel
         pipes.emplace_back(storage->createSource(
             i /* processor_id */,
             info,
+            storage->format_settings,
             parser_shared_resources,
             progress,
             iterator,
@@ -901,6 +916,7 @@ void ReadFromObjectStorageQueue::initializePipeline(QueryPipelineBuilder & pipel
 std::shared_ptr<ObjectStorageQueueSource> StorageObjectStorageQueue::createSource(
     size_t processor_id,
     const ReadFromFormatInfo & info,
+    const std::optional<FormatSettings> & source_format_settings,
     FormatParserSharedResourcesPtr parser_shared_resources,
     ProcessingProgressPtr progress_,
     std::shared_ptr<StorageObjectStorageQueue::FileIterator> file_iterator,
@@ -933,7 +949,7 @@ std::shared_ptr<ObjectStorageQueueSource> StorageObjectStorageQueue::createSourc
         object_storage,
         progress_,
         info,
-        format_settings,
+        source_format_settings,
         parser_shared_resources,
         commit_settings_copy,
         after_processing_settings_copy,
@@ -1143,6 +1159,9 @@ bool StorageObjectStorageQueue::streamToViews(size_t streaming_tasks_index, UInt
     LOG_TRACE(log, "Using {} processing threads (processing_threads_num: {}, parallel_inserts: {}, async deduplicate: {})",
         threads, processing_threads_num, parallel_inserts, is_deduplication_v2);
 
+    const auto consumer_format_settings = StreamingSQLSecurity::getBackgroundConsumerFormatSettings(
+        *metadata_snapshot, queue_context, /*schema_query_from_named_collection=*/false, format_settings);
+
     while (!shutdown_called && !file_iterator->isFinished() && !stream_control.isCancelRequested(cycle_epoch))
     {
         /// Set for every batch, so that it advances during a long backlog.
@@ -1194,6 +1213,7 @@ bool StorageObjectStorageQueue::streamToViews(size_t streaming_tasks_index, UInt
             auto source = createSource(
                 processor_id,
                 read_from_format_info,
+                consumer_format_settings,
                 parser_shared_resources,
                 processing_progress,
                 file_iterator,
@@ -1708,13 +1728,25 @@ static AlterCommands normalizeAlterCommands(const AlterCommands & alter_commands
 
 void StorageObjectStorageQueue::checkAlterIsPossible(const AlterCommands & commands, ContextPtr local_context) const
 {
+    auto is_sql_security_alter = [](const AlterCommand & command) { return command.type == AlterCommand::MODIFY_SQL_SECURITY; };
+    if (std::ranges::any_of(commands, is_sql_security_alter))
+    {
+        if (!std::ranges::all_of(commands, is_sql_security_alter))
+            throw Exception(
+                ErrorCodes::SUPPORT_IS_DISABLED,
+                "MODIFY SQL SECURITY cannot be combined with other alters for {}, run it in a separate ALTER",
+                getName());
+        StreamingSQLSecurity::checkAlterIsPossible(commands, getName(), /*schema_query_from_named_collection=*/false, /*collection_name=*/"");
+        return;
+    }
+
     for (const auto & command : commands)
     {
         if (command.type != AlterCommand::MODIFY_SETTING && command.type != AlterCommand::RESET_SETTING)
         {
             throw Exception(
                 ErrorCodes::SUPPORT_IS_DISABLED,
-                "Only MODIFY/RESET SETTING alter is allowed for {}", getName());
+                "Only MODIFY/RESET SETTING or MODIFY SQL SECURITY alter is allowed for {}", getName());
         }
     }
 
@@ -2070,6 +2102,8 @@ void StorageObjectStorageQueue::alter(
         DatabaseCatalog::instance().getDatabase(table_id.database_name)->alterTable(local_context, table_id, new_metadata, /*validate_new_create_query=*/true);
         setInMemoryMetadata(new_metadata);
     }
+    else
+        StreamingSQLSecurity::alter(*this, commands, local_context);
 }
 
 zkutil::ZooKeeperPtr StorageObjectStorageQueue::getZooKeeper() const

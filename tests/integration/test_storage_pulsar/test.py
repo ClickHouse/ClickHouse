@@ -2487,3 +2487,69 @@ def test_disable_insertion_keeps_table_idle(pulsar_cluster):
         if is_disabled():
             instance.restart_clickhouse()
         instance.query(f"DROP TABLE IF EXISTS test.{table} SYNC")
+
+
+def test_pulsar_sql_security_definer_format_schema_query(pulsar_cluster):
+    # The background consumer runs the schema query of `format_schema_source = 'query'` as the definer of the table.
+    suffix = uuid.uuid4().hex[:8]
+    topic = f"sql_security_definer_topic_{suffix}"
+    user = f"pulsar_sql_security_reader_{suffix}"
+    # The schema is cached on disk by the hash of the schema query, so the query has to be unique per run.
+    message = f"M_{suffix}"
+    schema = f'syntax = "proto3"; message {message} {{ int64 id = 1; string name = 2; }}'
+    schema_query = f"SELECT schema FROM test.pb_schemas WHERE name = ''{message}''"
+    log = "/var/log/clickhouse-server/clickhouse-server.log"
+
+    def table(name, group, schema_settings):
+        return f"""
+            CREATE TABLE {name} (id Int64, name String) ENGINE = Pulsar
+            SETTINGS pulsar_service_url = 'pulsar://pulsar1:6650',
+                     pulsar_topic_list = '{topic}',
+                     pulsar_group_name = '{group}',
+                     pulsar_format = 'ProtobufSingle',
+                     pulsar_flush_interval_ms = 1000,
+                     format_schema_message_name = '{message}',
+                     {schema_settings}
+        """
+
+    instance.query("CREATE DATABASE IF NOT EXISTS test")
+    instance.query(f"DROP USER IF EXISTS {user}")
+    instance.query(
+        f"""
+        CREATE USER {user};
+        CREATE TABLE test.pb_schemas (name String, schema String) ENGINE = MergeTree ORDER BY name;
+        INSERT INTO test.pb_schemas VALUES ('{message}', '{schema}');
+        GRANT SELECT ON test.pb_schemas TO {user};
+        """
+    )
+    try:
+        instance.query(
+            table("test.pulsar_writer", f"writer_{suffix}", f"format_schema_source = 'string', format_schema = '{schema}'")
+            + WRITER_SETTINGS
+        )
+        instance.query(
+            table("test.pulsar_reader", f"reader_{suffix}", f"format_schema_source = 'query', format_schema = '{schema_query}'")
+        )
+        instance.query("CREATE TABLE test.view (id Int64, name String) ENGINE = MergeTree ORDER BY id")
+        offset = int(instance.exec_in_container(["bash", "-c", f"wc -l < {log}"]).strip())
+        instance.query("CREATE MATERIALIZED VIEW test.consumer TO test.view AS SELECT id, name FROM test.pulsar_reader")
+        instance.query("INSERT INTO test.pulsar_writer SELECT number, toString(number) FROM numbers(10)")
+
+        deadline = time.monotonic() + 120
+        refused = f"tail -n +{offset + 1} {log} | grep -c 'can only be executed on behalf of a user' || true"
+        while int(instance.exec_in_container(["bash", "-c", refused]).strip() or 0) == 0:
+            assert time.monotonic() < deadline, "the consumer did not refuse the schema query"
+            time.sleep(0.5)
+        assert instance.query("SELECT count() FROM test.view") == "0\n"
+
+        instance.query(f"ALTER TABLE test.pulsar_reader MODIFY SQL SECURITY DEFINER DEFINER = {user}")
+        instance.query("INSERT INTO test.pulsar_writer SELECT number, toString(number) FROM numbers(100, 10)")
+        wait_query_result(
+            "\n".join(f"{i}\t{i}" for i in range(100, 110)),
+            "SELECT DISTINCT id, name FROM test.view WHERE id >= 100 ORDER BY id",
+        )
+    finally:
+        instance.query("DROP TABLE IF EXISTS test.consumer SYNC")
+        instance.query("DROP TABLE IF EXISTS test.pulsar_reader SYNC")
+        instance.query("DROP TABLE IF EXISTS test.pb_schemas SYNC")
+        instance.query(f"DROP USER IF EXISTS {user}")

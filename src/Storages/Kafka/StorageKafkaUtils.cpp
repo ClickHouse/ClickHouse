@@ -1,7 +1,6 @@
 #include <Storages/Kafka/StorageKafkaUtils.h>
 
 
-#include <Access/DefinerDependencies.h>
 #include <Core/Settings.h>
 #include <Core/UUID.h>
 #include <DataTypes/DataTypeArray.h>
@@ -12,7 +11,6 @@
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Databases/DatabaseReplicatedHelpers.h>
-#include <Formats/FormatFactory.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/DDLTask.h>
 #include <Interpreters/evaluateConstantExpression.h>
@@ -23,7 +21,6 @@
 #include <Parsers/ASTSetQuery.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTSQLSecurity.h>
-#include <Storages/AlterCommands.h>
 #include <Storages/checkAndGetLiteralArgument.h>
 #include <Storages/IStorage.h>
 #include <Storages/Kafka/KafkaConfigLoader.h>
@@ -34,6 +31,7 @@
 #include <Storages/NamedCollectionsHelpers.h>
 #include <Storages/StorageFactory.h>
 #include <Storages/StorageMaterializedView.h>
+#include <Storages/StreamingSQLSecurity.h>
 #include <base/getFQDNOrHostName.h>
 #include <Poco/Util/AbstractConfiguration.h>
 #include <Common/CurrentMetrics.h>
@@ -69,7 +67,6 @@ namespace DB
 namespace Setting
 {
     extern const SettingsBool allow_kafka_offsets_storage_in_keeper;
-    extern const SettingsString format_schema_source;
     extern const SettingsBool kafka_disable_num_consumers_limit;
 }
 
@@ -108,7 +105,6 @@ using namespace std::chrono_literals;
 namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
-    extern const int NOT_IMPLEMENTED;
     extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
     extern const int SUPPORT_IS_DISABLED;
 }
@@ -129,7 +125,6 @@ void registerStorageKafka(StorageFactory & factory)
 
         auto kafka_settings = std::make_unique<KafkaSettings>();
         String collection_name;
-        bool schema_from_named_collection = false;
         auto named_collection = tryGetNamedCollectionWithOverrides(
             args.engine_args,
             args.getLocalContext(),
@@ -147,11 +142,6 @@ void registerStorageKafka(StorageFactory & factory)
 
             kafka_settings->loadFromNamedCollection(named_collection);
             collection_name = assert_cast<const ASTIdentifier *>(args.engine_args[0].get())->name();
-            /// The schema in use is `format_schema` if set, else `kafka_schema`; a value in the table definition wins over the collection.
-            auto in_definition = [&](const String & key)
-            { return named_collection->isQueryOverridden(key) || (has_settings && args.storage_def->settings->changes.tryGet(key)); };
-            schema_from_named_collection = !in_definition("format_schema")
-                && (named_collection->has("format_schema") || (named_collection->has("kafka_schema") && !in_definition("kafka_schema")));
         }
 
         if (has_settings)
@@ -159,14 +149,8 @@ void registerStorageKafka(StorageFactory & factory)
             kafka_settings->loadFromQuery(*args.storage_def);
         }
 
-        /// Only a schema query runs as the definer. The consumer takes the source from the table or its collection, else from
-        /// the server's settings, and neither changes while the table is loaded.
-        const auto & schema_source = (*kafka_settings)[KafkaSetting::format_schema_source];
-        const String consumer_schema_source = schema_source.changed
-            ? schema_source.value
-            : args.getContext()->getGlobalContext()->getSettingsRef()[Setting::format_schema_source].value;
-        if (consumer_schema_source != FormatSettings::FORMAT_SCHEMA_SOURCE_QUERY)
-            schema_from_named_collection = false;
+        const bool schema_from_named_collection = StreamingSQLSecurity::isSchemaQueryFromNamedCollection(
+            named_collection.get(), *args.storage_def, "kafka_schema", (*kafka_settings)[KafkaSetting::format_schema_source], args.getContext());
 
 // Check arguments and settings
 #define CHECK_KAFKA_STORAGE_ARGUMENT(ARG_NUM, PAR_NAME, EVAL, TYPE) \
@@ -249,8 +233,11 @@ void registerStorageKafka(StorageFactory & factory)
 
         /// A stored definition stays loadable; its consumer just does not use the definer then.
         if (args.query.sql_security)
-            StorageKafkaUtils::checkSQLSecurity(
-                args.query.sql_security->as<const ASTSQLSecurity &>(), schema_from_named_collection && is_fresh_definition, collection_name);
+            StreamingSQLSecurity::checkSQLSecurity(
+                args.query.sql_security->as<const ASTSQLSecurity &>(),
+                args.engine_name,
+                schema_from_named_collection && is_fresh_definition,
+                collection_name);
 
         if (is_fresh_definition
             && !args.getLocalContext()->getSettingsRef()[Setting::kafka_disable_num_consumers_limit] && num_consumers > max_consumers)
@@ -1377,54 +1364,6 @@ SettingsChanges createSettingsAdjustments(KafkaSettings & kafka_settings, const 
     result.setSetting("input_format_custom_detect_header", false);
 
     return result;
-}
-
-void checkSQLSecurity(const ASTSQLSecurity & sql_security, bool schema_from_named_collection, const String & collection_name)
-{
-    if (sql_security.type == SQLSecurityType::NONE)
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "SQL SECURITY NONE is not supported by the Kafka engine");
-
-    if (sql_security.type == SQLSecurityType::DEFINER && schema_from_named_collection)
-        throw Exception(
-            ErrorCodes::BAD_ARGUMENTS,
-            "SQL SECURITY DEFINER cannot be used with a schema from the named collection `{}`: "
-            "set the schema in the table's SETTINGS, not in the named collection",
-            collection_name);
-}
-
-void checkAlterIsPossible(
-    const AlterCommands & commands, const String & storage_name, bool schema_from_named_collection, const String & collection_name)
-{
-    for (const auto & command : commands)
-    {
-        if (command.type == AlterCommand::MODIFY_SQL_SECURITY)
-            checkSQLSecurity(command.sql_security->as<const ASTSQLSecurity &>(), schema_from_named_collection, collection_name);
-        else if (!command.isCommentAlter())
-            throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Alter of type '{}' is not supported by storage {}", command.type, storage_name);
-    }
-}
-
-void updateDefinerDependency(const StorageInMemoryMetadata & metadata, const StorageID & table_id)
-{
-    auto & instance = DefinerDependencies::instance();
-    if (metadata.sql_security_type == SQLSecurityType::DEFINER)
-        instance.addDependency(*metadata.definer, table_id);
-    else
-        instance.removeDependencies(table_id);
-}
-
-std::optional<FormatSettings> getBackgroundConsumerFormatSettings(
-    const StorageInMemoryMetadata & metadata, const ContextPtr & consumer_context, bool schema_from_named_collection)
-{
-    if (metadata.sql_security_type != SQLSecurityType::DEFINER || schema_from_named_collection)
-        return std::nullopt;
-
-    auto format_settings = getFormatSettings(consumer_context);
-    if (format_settings.schema.format_schema_source != FormatSettings::FORMAT_SCHEMA_SOURCE_QUERY)
-        return std::nullopt;
-
-    format_settings.schema.definer_context = metadata.getSQLSecurityOverriddenContext(consumer_context);
-    return format_settings;
 }
 
 bool checkDependencies(const StorageID & table_id, const ContextPtr & context)

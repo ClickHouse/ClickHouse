@@ -1,3 +1,4 @@
+#include <Access/DefinerDependencies.h>
 #include <Core/BackgroundSchedulePool.h>
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeLowCardinality.h>
@@ -14,6 +15,7 @@
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTInsertQuery.h>
+#include <Parsers/ASTSQLSecurity.h>
 #include <Storages/RabbitMQ/RabbitMQ_fwd.h>
 #include <Processors/Executors/CompletedPipelineExecutor.h>
 #include <Processors/Executors/PushingPipelineExecutor.h>
@@ -29,6 +31,7 @@
 #include <Storages/RabbitMQ/StorageRabbitMQ.h>
 #include <Storages/StorageFactory.h>
 #include <Storages/StorageMaterializedView.h>
+#include <Storages/StreamingSQLSecurity.h>
 #include <Storages/StreamingStorageRegistry.h>
 #include <boost/algorithm/string/split.hpp>
 #include <boost/algorithm/string/trim.hpp>
@@ -36,6 +39,7 @@
 #include <Common/Macros.h>
 #include <Common/RemoteHostFilter.h>
 #include <Common/Stopwatch.h>
+#include <Common/assert_cast.h>
 #include <Common/logger_useful.h>
 #include <Common/parseAddress.h>
 
@@ -58,6 +62,7 @@ namespace Setting
 
 namespace RabbitMQSetting
 {
+    extern const RabbitMQSettingsString format_schema_source;
     extern const RabbitMQSettingsSecretString rabbitmq_address;
     extern const RabbitMQSettingsBool rabbitmq_commit_on_select;
     extern const RabbitMQSettingsUInt64 rabbitmq_empty_queue_backoff_end_ms;
@@ -123,8 +128,11 @@ StorageRabbitMQ::StorageRabbitMQ(
         ContextPtr context_,
         const ColumnsDescription & columns_,
         const String & comment,
+        const ASTPtr & sql_security_,
         std::unique_ptr<RabbitMQSettings> rabbitmq_settings_,
-        LoadingStrictnessLevel mode)
+        LoadingStrictnessLevel mode,
+        const String & collection_name_,
+        bool schema_from_named_collection_)
         : IStreamingStorage(table_id_)
         , WithContext(context_->getGlobalContext())
         , rabbitmq_settings(std::move(rabbitmq_settings_))
@@ -133,6 +141,8 @@ StorageRabbitMQ::StorageRabbitMQ(
         , exchange_type(defineExchangeType(getContext()->getMacros()->expand((*rabbitmq_settings)[RabbitMQSetting::rabbitmq_exchange_type])))
         , routing_keys(parseSettings(getContext()->getMacros()->expand((*rabbitmq_settings)[RabbitMQSetting::rabbitmq_routing_key_list])))
         , schema_name(getContext()->getMacros()->expand((*rabbitmq_settings)[RabbitMQSetting::rabbitmq_schema]))
+        , collection_name(collection_name_)
+        , schema_from_named_collection(schema_from_named_collection_)
         , num_consumers((*rabbitmq_settings)[RabbitMQSetting::rabbitmq_num_consumers].value)
         , num_queues((*rabbitmq_settings)[RabbitMQSetting::rabbitmq_num_queues].value)
         , queue_base(getContext()->getMacros()->expand((*rabbitmq_settings)[RabbitMQSetting::rabbitmq_queue_base]))
@@ -257,6 +267,8 @@ StorageRabbitMQ::StorageRabbitMQ(
     storage_metadata.setColumns(columns_);
     storage_metadata.setComment(comment);
     storage_metadata.setVirtuals(createVirtuals((*rabbitmq_settings)[RabbitMQSetting::rabbitmq_handle_error_mode]));
+    if (sql_security_)
+        storage_metadata.setSQLSecurity(sql_security_->as<ASTSQLSecurity &>());
     setInMemoryMetadata(storage_metadata);
 
     rabbitmq_context = addSettings(getContext());
@@ -308,6 +320,9 @@ StorageRabbitMQ::StorageRabbitMQ(
     publisher_cleanup_task = getContext()->getMessageBrokerSchedulePool()->createTask(
         getStorageID(), "RabbitMQPublisherCleanupTask", [this]{ publisherCleanupFunc(); });
     publisher_cleanup_task->deactivate();
+
+    if (storage_metadata.sql_security_type == SQLSecurityType::DEFINER)
+        DefinerDependencies::instance().addDependency(*storage_metadata.definer, table_id_);
 }
 
 StorageRabbitMQ::~StorageRabbitMQ() = default;
@@ -902,6 +917,21 @@ void StorageRabbitMQ::renameInMemory(const StorageID & new_table_id)
     StreamingStorageRegistry::instance().renameTable(prev_storage_id, getStorageID(), /* if_exists */ true);
 }
 
+void StorageRabbitMQ::checkAlterIsPossible(const AlterCommands & commands, ContextPtr /*local_context*/) const
+{
+    StreamingSQLSecurity::checkAlterIsPossible(commands, getName(), schema_from_named_collection, collection_name);
+}
+
+void StorageRabbitMQ::alter(const AlterCommands & params, ContextPtr local_context, AlterLockHolder &, DDLGuardPtr &)
+{
+    StreamingSQLSecurity::alter(*this, params, local_context);
+}
+
+void StorageRabbitMQ::drop()
+{
+    StreamingSQLSecurity::dropDefinerDependency(*this);
+}
+
 
 /// The only thing publishers are supposed to be aware of is _exchanges_ and queues are a responsibility of a consumer.
 /// Therefore, if a table is dropped, a clean up is needed.
@@ -1099,6 +1129,8 @@ bool StorageRabbitMQ::streamToViews(UInt64 cycle_epoch, bool wait_on_worker)
     /// Create a fresh query context from rabbitmq_context, discarding any caches attached to the previous context to
     /// ensure no stale state is reused.
     new_context->makeQueryContext();
+    const auto format_settings
+        = StreamingSQLSecurity::getBackgroundConsumerFormatSettings(*metadata_snapshot, new_context, schema_from_named_collection);
 
     for (size_t i = 0; i < num_created_consumers; ++i)
     {
@@ -1106,7 +1138,7 @@ bool StorageRabbitMQ::streamToViews(UInt64 cycle_epoch, bool wait_on_worker)
             *this, storage_snapshot, new_context, Names{}, block_size,
             max_execution_time_ms, (*rabbitmq_settings)[RabbitMQSetting::rabbitmq_handle_error_mode],
             reject_unhandled_messages, /* ack_in_suffix */false, log, cycle_epoch,
-            /* wait_on_worker */wait_on_worker);
+            /* wait_on_worker */wait_on_worker, format_settings);
 
         sources.emplace_back(source);
         pipes.emplace_back(source);
@@ -1233,20 +1265,32 @@ void registerStorageRabbitMQ(StorageFactory & factory)
     auto creator_fn = [](const StorageFactory::Arguments & args)
     {
         auto rabbitmq_settings = std::make_unique<RabbitMQSettings>();
+        String collection_name;
 
-        if (auto named_collection = tryGetNamedCollectionWithOverrides(
+        auto named_collection = tryGetNamedCollectionWithOverrides(
             args.engine_args,
             args.getLocalContext(),
             /*throw_unknown_collection=*/ true,
             /*complex_args=*/ nullptr,
             &args.table_id,
-            args.storage_def->settings))
+            args.storage_def->settings);
+        if (named_collection)
+        {
             rabbitmq_settings->loadFromNamedCollection(named_collection);
+            collection_name = assert_cast<const ASTIdentifier *>(args.engine_args[0].get())->name();
+        }
         else if (!args.storage_def->settings)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "RabbitMQ engine must have settings");
 
         if (args.storage_def->settings)
             rabbitmq_settings->loadFromQuery(*args.storage_def);
+
+        const bool schema_from_named_collection = StreamingSQLSecurity::isSchemaQueryFromNamedCollection(
+            named_collection.get(),
+            *args.storage_def,
+            "rabbitmq_schema",
+            (*rabbitmq_settings)[RabbitMQSetting::format_schema_source],
+            args.getContext());
 
         if (!(*rabbitmq_settings)[RabbitMQSetting::rabbitmq_host_port].changed
            && !(*rabbitmq_settings)[RabbitMQSetting::rabbitmq_address].changed)
@@ -1267,7 +1311,23 @@ void registerStorageRabbitMQ(StorageFactory & factory)
                 std::numeric_limits<int>::max(),
                 num_consumers);
 
-        return std::make_shared<StorageRabbitMQ>(args.table_id, args.getContext(), args.columns, args.comment, std::move(rabbitmq_settings), args.mode);
+        if (args.query.sql_security)
+            StreamingSQLSecurity::checkSQLSecurity(
+                args.query.sql_security->as<const ASTSQLSecurity &>(),
+                args.engine_name,
+                schema_from_named_collection && is_fresh_definition,
+                collection_name);
+
+        return std::make_shared<StorageRabbitMQ>(
+            args.table_id,
+            args.getContext(),
+            args.columns,
+            args.comment,
+            args.query.sql_security,
+            std::move(rabbitmq_settings),
+            args.mode,
+            collection_name,
+            schema_from_named_collection);
     };
 
     factory.registerStorage(
@@ -1281,6 +1341,7 @@ void registerStorageRabbitMQ(StorageFactory & factory)
         },
         StorageFactory::StorageFeatures{
             .supports_settings = true,
+            .supports_sql_security = true,
             .source_access_type = AccessTypeObjects::Source::RABBITMQ,
             .has_builtin_setting_fn = RabbitMQSettings::hasBuiltin,
         },
@@ -1326,6 +1387,7 @@ CREATE TABLE [IF NOT EXISTS] [db.]table_name [ON CLUSTER cluster]
     [rabbitmq_max_rows_per_message = 1,]
     [rabbitmq_max_idle_producer_connections = 0,]
     [rabbitmq_handle_error_mode = 'default']
+[DEFINER = user SQL SECURITY DEFINER]
 ```
 
 Required parameters:
@@ -1490,6 +1552,18 @@ The number of rows in one RabbitMQ message depends on whether the format is row-
 
 - For row-based formats the number of rows in one RabbitMQ message can be controlled by setting `rabbitmq_max_rows_per_message`.
 - For block-based formats we cannot divide block into smaller parts, but the number of rows in one block can be controlled by general setting [max_block_size](/reference/settings/session-settings/max#max_block_size).
+
+## SQL security {#sql-security}
+
+With [`format_schema_source`](/reference/settings/formats/format-schema#format_schema_source) set to `query`, the schema of a format like `Protobuf` comes from a query.
+That query runs on behalf of a user, and the background consumer has none.
+`DEFINER = user SQL SECURITY DEFINER` names the user that runs it. For an existing table:
+
+```sql
+ALTER TABLE queue MODIFY SQL SECURITY DEFINER DEFINER = alice;
+```
+
+It works as for [`Kafka`](/reference/engines/table-engines/integrations/kafka#sql-security), with `rabbitmq_schema` in place of `kafka_schema`.
 
 ## Data durability on power loss {#data-durability}
 

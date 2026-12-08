@@ -1,7 +1,6 @@
 #include <Storages/Kafka/StorageKafka.h>
 
 #include <Access/DefinerDependencies.h>
-#include <Databases/IDatabase.h>
 #include <Formats/FormatFactory.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
@@ -20,7 +19,6 @@
 #include <QueryPipeline/Pipe.h>
 #include <QueryPipeline/QueryPipeline.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
-#include <Storages/AlterCommands.h>
 #include <Storages/Kafka/KafkaConfigLoader.h>
 #include <Storages/Kafka/KafkaProducer.h>
 #include <Storages/Kafka/KafkaSettings.h>
@@ -30,11 +28,11 @@
 #include <Storages/NamedCollectionsHelpers.h>
 #include <Storages/StorageFactory.h>
 #include <Storages/StorageMaterializedView.h>
+#include <Storages/StreamingSQLSecurity.h>
 #include <Storages/StreamingStorageRegistry.h>
 #include <cppkafka/configuration.h>
 #include <librdkafka/rdkafka.h>
 #include <Poco/Util/AbstractConfiguration.h>
-#include <Common/CurrentThread.h>
 #include <Common/Exception.h>
 #include <Common/Macros.h>
 #include <Common/NamedCollections/NamedCollectionsFactory.h>
@@ -381,25 +379,17 @@ void StorageKafka::renameInMemory(const StorageID & new_table_id)
 
 void StorageKafka::checkAlterIsPossible(const AlterCommands & commands, ContextPtr /*local_context*/) const
 {
-    StorageKafkaUtils::checkAlterIsPossible(commands, getName(), schema_from_named_collection, collection_name);
+    StreamingSQLSecurity::checkAlterIsPossible(commands, getName(), schema_from_named_collection, collection_name);
 }
 
 void StorageKafka::alter(const AlterCommands & params, ContextPtr local_context, AlterLockHolder &, DDLGuardPtr &)
 {
-    auto table_id = getStorageID();
-    auto metadata_snapshot = getInMemoryMetadataPtr(local_context, false);
-    StorageInMemoryMetadata new_metadata = *metadata_snapshot;
-    params.apply(new_metadata, local_context);
-    DatabaseCatalog::instance().getDatabase(table_id.database_name)->alterTable(local_context, table_id, new_metadata, /*validate_new_create_query=*/true);
-    StorageKafkaUtils::updateDefinerDependency(new_metadata, table_id);
-    setInMemoryMetadata(new_metadata);
+    StreamingSQLSecurity::alter(*this, params, local_context);
 }
 
 void StorageKafka::drop()
 {
-    auto metadata_snapshot = getInMemoryMetadataPtr(CurrentThread::tryGetQueryContext(), false);
-    if (metadata_snapshot->sql_security_type == SQLSecurityType::DEFINER)
-        DefinerDependencies::instance().removeDependencies(getStorageID());
+    StreamingSQLSecurity::dropDefinerDependency(*this);
 }
 
 void StorageKafka::cleanConsumers()
@@ -752,7 +742,7 @@ bool StorageKafka::streamToViews(UInt64 cycle_epoch)
     kafka_context->makeQueryContext();
     kafka_context->applySettingsChanges(settings_adjustments);
     const auto format_settings
-        = StorageKafkaUtils::getBackgroundConsumerFormatSettings(*metadata_snapshot, kafka_context, schema_from_named_collection);
+        = StreamingSQLSecurity::getBackgroundConsumerFormatSettings(*metadata_snapshot, kafka_context, schema_from_named_collection);
 
     // Create a stream for each consumer and join them in a union stream
     // Only insert into dependent views and expect that input blocks contain virtual columns

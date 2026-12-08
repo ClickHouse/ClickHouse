@@ -64,7 +64,8 @@ PulsarSource::PulsarSource(
     bool commit_in_suffix_,
     std::optional<UInt64> cancel_epoch_,
     bool direct_reader_,
-    std::function<bool()> views_changed_)
+    std::function<bool()> views_changed_,
+    std::optional<FormatSettings> format_settings_)
     : ISource(std::make_shared<const Block>(storage_snapshot_->getSampleBlockForColumns(columns_)))
     , storage(storage_)
     , storage_snapshot(storage_snapshot_)
@@ -79,6 +80,7 @@ PulsarSource::PulsarSource(
     , direct_reader(direct_reader_)
     , cancel_epoch(cancel_epoch_.value_or(storage_.currentCancelEpoch()))
     , views_changed(std::move(views_changed_))
+    , format_settings(std::move(format_settings_))
     , non_virtual_header(storage_snapshot->metadata->getSampleBlockNonMaterialized())
     , virtual_header(storage_snapshot->metadata->virtuals.getSampleBlock(VirtualsKind::All, VirtualsMaterializationPlace::Reader))
 {
@@ -156,7 +158,7 @@ Chunk PulsarSource::generateImpl()
             non_virtual_header,
             context,
             max_block_size,
-            std::nullopt,
+            format_settings,
             parser_shared_resources);
     };
 

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Core/StreamingHandleErrorMode.h>
+#include <Formats/FormatSettings.h>
 #include <Processors/ISource.h>
 #include <Storages/NATS/INATSConsumer.h>
 #include <Storages/NATS/StorageNATS.h>
@@ -22,7 +23,8 @@ public:
         const Names & columns,
         size_t max_block_size_,
         StreamingHandleErrorMode handle_error_mode_,
-        std::optional<UInt64> cancel_epoch_ = {});
+        std::optional<UInt64> cancel_epoch_ = {},
+        std::optional<FormatSettings> format_settings_ = {});
 
     ~NATSSource() override;
 
@@ -64,6 +66,7 @@ private:
     Names column_names;
     const size_t max_block_size;
     StreamingHandleErrorMode handle_error_mode;
+    const std::optional<FormatSettings> format_settings;
 
     bool is_finished = false;
     bool consumption_aborted = false;
@@ -92,7 +95,8 @@ private:
         const Names & columns,
         size_t max_block_size_,
         StreamingHandleErrorMode handle_error_mode_,
-        std::optional<UInt64> cancel_epoch_ = {});
+        std::optional<UInt64> cancel_epoch_ = {},
+        std::optional<FormatSettings> format_settings_ = {});
 };
 
 }

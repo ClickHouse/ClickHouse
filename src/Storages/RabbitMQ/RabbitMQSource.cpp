@@ -64,7 +64,8 @@ RabbitMQSource::RabbitMQSource(
     bool ack_in_suffix_,
     LoggerPtr log_,
     std::optional<UInt64> cancel_epoch_,
-    bool wait_on_worker_)
+    bool wait_on_worker_,
+    std::optional<FormatSettings> format_settings_)
     : RabbitMQSource(
         storage_,
         storage_snapshot_,
@@ -78,7 +79,8 @@ RabbitMQSource::RabbitMQSource(
         ack_in_suffix_,
         log_,
         cancel_epoch_,
-        wait_on_worker_)
+        wait_on_worker_,
+        std::move(format_settings_))
 {
 }
 
@@ -95,7 +97,8 @@ RabbitMQSource::RabbitMQSource(
     bool ack_in_suffix_,
     LoggerPtr log_,
     std::optional<UInt64> cancel_epoch_,
-    bool wait_on_worker_)
+    bool wait_on_worker_,
+    std::optional<FormatSettings> format_settings_)
     : ISource(std::make_shared<const Block>(getSampleBlock(headers.first, headers.second)))
     , storage(storage_)
     , storage_snapshot(storage_snapshot_)
@@ -105,6 +108,7 @@ RabbitMQSource::RabbitMQSource(
     , handle_error_mode(handle_error_mode_)
     , ack_in_suffix(ack_in_suffix_)
     , nack_broken_messages(nack_broken_messages_)
+    , format_settings(std::move(format_settings_))
     , wait_on_worker(wait_on_worker_)
     , non_virtual_header(std::move(headers.first))
     , virtual_header(std::move(headers.second))
@@ -233,7 +237,7 @@ Chunk RabbitMQSource::generateImpl()
             non_virtual_header,
             context,
             max_block_size,
-            std::nullopt,
+            format_settings,
             parser_shared_resources);
     };
 

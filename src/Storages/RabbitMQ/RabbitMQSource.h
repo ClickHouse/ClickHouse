@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Core/StreamingHandleErrorMode.h>
+#include <Formats/FormatSettings.h>
 #include <Processors/ISource.h>
 #include <Storages/RabbitMQ/RabbitMQConsumer.h>
 #include <Storages/RabbitMQ/StorageRabbitMQ.h>
@@ -27,7 +28,8 @@ public:
             bool ack_in_suffix,
             LoggerPtr log_,
             std::optional<UInt64> cancel_epoch_ = {},
-            bool wait_on_worker_ = false);
+            bool wait_on_worker_ = false,
+            std::optional<FormatSettings> format_settings_ = {});
 
     ~RabbitMQSource() override;
 
@@ -53,6 +55,7 @@ private:
     const StreamingHandleErrorMode handle_error_mode;
     const bool ack_in_suffix;
     const bool nack_broken_messages;
+    const std::optional<FormatSettings> format_settings;
 
     bool is_finished = false;
     bool consumption_aborted = false;
@@ -85,7 +88,8 @@ private:
         bool ack_in_suffix,
         LoggerPtr log_,
         std::optional<UInt64> cancel_epoch_ = {},
-        bool wait_on_worker_ = false);
+        bool wait_on_worker_ = false,
+        std::optional<FormatSettings> format_settings_ = {});
 
     Chunk generateImpl();
 
