@@ -2620,6 +2620,16 @@ void writeColumnChunkBody(
         case TypeIndex::Int256:  F(Int256); break;
         #undef F
 
+        /// See `preparePrimitiveColumn`: the 512-bit integers are always raw bytes.
+        case TypeIndex::UInt512:
+            writeColumnImpl<FLBAType>(
+                s, options, out, ConverterNumberAsFixedString<UInt512>(s.primitive_column));
+            break;
+        case TypeIndex::Int512:
+            writeColumnImpl<FLBAType>(
+                s, options, out, ConverterNumberAsFixedString<Int512>(s.primitive_column));
+            break;
+
         case TypeIndex::IPv6:
             writeColumnImpl<FLBAType>(
                 s, options, out, ConverterNumberAsFixedString<IPv6>(s.primitive_column));
@@ -2657,6 +2667,7 @@ void writeColumnChunkBody(
                     s, options, out, ConverterDecimal<source_type>(s.primitive_column))
         case TypeIndex::Decimal128: D(Decimal128); break;
         case TypeIndex::Decimal256: D(Decimal256); break;
+        case TypeIndex::Decimal512: D(Decimal512); break;
         #undef D
 
         default:
