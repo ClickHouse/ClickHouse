@@ -78,19 +78,20 @@ OPTIMIZE TABLE pq_below_sample FINAL;
 SELECT 'merge_below_sample', count(), uniqExact(_part), hex(any(vec.product_quantization_codebook)) = (SELECT cb FROM pq_below_sample_codebook)
 FROM pq_below_sample;
 
--- Two parts of fewer rows than the training sample, merged horizontally: the codebook is trained on both, not on the
--- first granule of the merged part (cluster 1 only).
+-- Two parts of 12000 rows, fewer than the training sample, merged horizontally in blocks of 8192 rows: the codebook is
+-- trained on both, not on the first block of the merged part (cluster 1 only).
 DROP TABLE IF EXISTS pq_merge_horizontal;
 CREATE TABLE pq_merge_horizontal (c UInt8, id UInt32, vec Array(Float32) CODEC(Quantized('product', 16, 4, 4)))
 ENGINE = MergeTree ORDER BY (c, id)
-SETTINGS index_granularity = 256, index_granularity_bytes = 0, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, enable_vertical_merge_algorithm = 0;
+SETTINGS index_granularity = 256, index_granularity_bytes = 0, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, enable_vertical_merge_algorithm = 0,
+    merge_max_block_size = 8192;
 
 INSERT INTO pq_merge_horizontal
 SELECT c, id, arrayMap(j -> toFloat32([-101., 0., 100.][c + 1] + (sipHash64(id, j) % 1000) / 1000.), range(16))
-FROM (SELECT 2 AS c, number AS id FROM numbers(1024));
+FROM (SELECT 2 AS c, number AS id FROM numbers(12000));
 INSERT INTO pq_merge_horizontal
 SELECT c, id, arrayMap(j -> toFloat32([-101., 0., 100.][c + 1] + (sipHash64(id, j) % 1000) / 1000.), range(16))
-FROM (SELECT 1 AS c, 10000 + number AS id FROM numbers(1024));
+FROM (SELECT 1 AS c, 100000 + number AS id FROM numbers(12000));
 
 OPTIMIZE TABLE pq_merge_horizontal FINAL;
 
@@ -108,6 +109,8 @@ ENGINE = MergeTree ORDER BY (c, id)
 SETTINGS index_granularity = 256, index_granularity_bytes = 0, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0,
     enable_vertical_merge_algorithm = 1, vertical_merge_algorithm_min_rows_to_activate = 1, vertical_merge_algorithm_min_columns_to_activate = 1;
 
+-- A background merge of two of the parts would leave a part with two thirds of the rows.
+SYSTEM STOP MERGES pq_merge_vertical;
 INSERT INTO pq_merge_vertical
 SELECT c, id, arrayMap(j -> toFloat32([-101., 0., 100.][c + 1] + (sipHash64(id, j) % 1000) / 1000.), range(16))
 FROM (SELECT 0 AS c, number AS id FROM numbers(40000));
@@ -118,6 +121,7 @@ INSERT INTO pq_merge_vertical
 SELECT c, id, arrayMap(j -> toFloat32([-101., 0., 100.][c + 1] + (sipHash64(id, j) % 1000) / 1000.), range(16))
 FROM (SELECT 2 AS c, 200000 + number AS id FROM numbers(40000));
 
+SYSTEM START MERGES pq_merge_vertical;
 OPTIMIZE TABLE pq_merge_vertical FINAL;
 
 WITH (SELECT any(vec.product_quantization_codebook) FROM pq_merge_vertical) AS cb
