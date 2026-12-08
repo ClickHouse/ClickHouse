@@ -67,6 +67,7 @@ namespace ErrorCodes
 {
     extern const int LOGICAL_ERROR;
     extern const int BAD_ARGUMENTS;
+    extern const int NOT_IMPLEMENTED;
 }
 
 namespace
@@ -304,7 +305,18 @@ void renameLambdaParameterReferences(
     if (const auto * identifier = ast->as<ASTIdentifier>())
     {
         if (!rename_identifiers)
+        {
+            /// The alias `g` of the short identifier `old_name` (`(old_name AS g) + g(-2)`) refers to the binding of
+            /// `old_name` in the nested lambda as a value, but to the callable alias `old_name` of the outer lambda
+            /// as a function, see `QueryExpressionsAliasVisitor::updateAliasesIfNeeded`. Only the second one is
+            /// renamed, and one alias cannot keep both, so refuse instead of calling another function.
+            if (rename_calls && !identifier->compound() && identifier->name() == old_name && !ast->tryGetAlias().empty())
+                throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                    "Cannot rewrite the default expression that reads a subcolumn of a calculated column: "
+                    "the alias {} of the identifier {} refers to both a value and the callable alias {} of an outer lambda",
+                    backQuote(ast->tryGetAlias()), backQuote(old_name), backQuote(old_name));
             return;
+        }
 
         /// With the parameters `p.x` of this lambda and `p` of a nested one,
         /// the unquoted `p.x` is an element of the nested parameter.
