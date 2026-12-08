@@ -39,6 +39,7 @@
 #include <Core/Defines.h>
 #include <Core/SortDescription.h>
 #include <Planner/PlannerActionsVisitor.h>
+#include <Processors/QueryPlan/FilterStep.h>
 
 #include <algorithm>
 #include <stack>
@@ -4203,20 +4204,38 @@ ActionsDAG::ActionsForJOINFilterPushDown ActionsDAG::splitActionsForJOINFilterPu
     auto right_stream_push_down_conjunctions = getConjunctionNodes(predicate, inputs, right_stream_allowed_nodes, false);
     auto both_streams_push_down_conjunctions = getConjunctionNodes(predicate, inputs, both_streams_allowed_nodes, false);
 
+    auto conjunction_atoms = extractConjunctionAtomsInWrittenOrder(predicate);
+
     /// Pushing a conjunct rebuilds it with names spelled out per path, so one too big to write out stays above the join.
-    auto keep_too_big_above_join = [&](ConjunctionNodes & conjunctions)
+    /// `and` evaluates a later conjunct only on the rows the big one passes, so the later ones that cannot be evaluated first stay too.
+    std::unordered_set<const Node *> kept_above_join;
+    for (const auto * conjunctions :
+         {&left_stream_push_down_conjunctions, &right_stream_push_down_conjunctions, &both_streams_push_down_conjunctions})
+        for (const auto * conjunct : conjunctions->allowed)
+            if (!kept_above_join.contains(conjunct) && isExpandedSizeAbove(conjunct, max_expanded_conjunct_size))
+                kept_above_join.insert(conjunct);
+
+    if (!kept_above_join.empty())
+    {
+        auto it = std::ranges::find_if(conjunction_atoms, [&](const Node * atom) { return kept_above_join.contains(atom); });
+        for (; it != conjunction_atoms.end(); ++it)
+            if (!canBeMovedToTheFrontOfAndChain(*it))
+                kept_above_join.insert(*it);
+    }
+
+    auto keep_above_join = [&](ConjunctionNodes & conjunctions)
     {
         std::erase_if(conjunctions.allowed, [&](const Node * conjunct)
         {
-            if (!isExpandedSizeAbove(conjunct, max_expanded_conjunct_size))
+            if (!kept_above_join.contains(conjunct))
                 return false;
             conjunctions.rejected.push_back(conjunct);
             return true;
         });
     };
-    keep_too_big_above_join(left_stream_push_down_conjunctions);
-    keep_too_big_above_join(right_stream_push_down_conjunctions);
-    keep_too_big_above_join(both_streams_push_down_conjunctions);
+    keep_above_join(left_stream_push_down_conjunctions);
+    keep_above_join(right_stream_push_down_conjunctions);
+    keep_above_join(both_streams_push_down_conjunctions);
 
     /// A cross-type equivalent input is replaced below by a cast of the opposite side's key rather than
     /// renamed to an equal-typed column, so it can be constant where the input is not and is computed a
@@ -4304,8 +4323,6 @@ ActionsDAG::ActionsForJOINFilterPushDown ActionsDAG::splitActionsForJOINFilterPu
         if (!left_stream_push_down_enabled || !right_stream_push_down_enabled)
             keep_conjuncts_depending_on_allowed_input(both_streams_push_down_conjunctions, both_streams_allowed_nodes);
     }
-
-    auto conjunction_atoms = extractConjunctionAtomsInWrittenOrder(predicate);
 
     /// Two copies of a runtime filter may pass different rows, and a match removed from the side an OUTER or ANTI
     /// join only matches against makes that join emit a row it would not, so no equivalent copy is pushed there.
