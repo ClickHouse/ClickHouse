@@ -247,6 +247,7 @@ DictionaryPtr createCacheDictionaryLayout(
         std::move(source_ptr),
         std::move(storage),
         update_queue_configuration,
+        global_context->getCacheDictionaryUpdateThreadPool(),
         configuration);
 
     return dictionary;
