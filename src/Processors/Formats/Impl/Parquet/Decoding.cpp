@@ -408,7 +408,7 @@ struct BitPackedRLEDecoder : public PageDecoder
         {
             const size_t byte_width = (bit_width + 7) / 8;
             chassert(byte_width <= sizeof(T));
-            const T value_mask = T((1ul << bit_width) - 1);
+            const T value_mask = T((UInt64{1} << bit_width) - 1);
 
             run_length = len >> 1;
             requireRemainingBytes(byte_width);
@@ -453,7 +453,7 @@ struct BitPackedRLEDecoder : public PageDecoder
         [[maybe_unused]] size_t zeros_acc = 0;
         [[maybe_unused]] size_t filter_pos = 0;
 
-        const T value_mask = T((1ul << bit_width) - 1);
+        const T value_mask = T((UInt64{1} << bit_width) - 1);
 
         /// (Some stats from hits.parquet, in case it helps with optimization:
         ///  bit-packed runs: 64879089, total 2548822304 values (~39 values/run),
@@ -920,7 +920,7 @@ struct PlainStringDecoder : public PageDecoder
 };
 
 template <typename T>
-static T identity(T x) { return x; }
+constexpr auto identity = [](T x) { return x; };
 
 struct DeltaBinaryPackedDecoder : public PageDecoder
 {
@@ -1363,18 +1363,21 @@ struct DeltaByteArrayDecoder : public PageDecoder
         , fixed_size_converter(fixed_size_converter_)
         , value_filter(value_filter_)
     {
-        for (auto * lengths : {&prefixes, &suffixes})
-        {
-            DeltaBinaryPackedDecoder decoder(std::span(data, end - data), nullptr, max_values);
-            lengths->resize(decoder.total_values_remaining);
-            decoder.decodeImpl<UInt64>(
-                decoder.total_values_remaining, reinterpret_cast<char *>(lengths->data()),
-                identity<UInt64>);
-            data = decoder.data;
-        }
+        /// Not a loop over `{&prefixes, &suffixes}`: with `-fstrict-vtable-pointers`, clang deletes the second iteration
+        /// of such a loop, see https://github.com/llvm/llvm-project/issues/247718
+        decodeLengths(prefixes, max_values);
+        decodeLengths(suffixes, max_values);
 
         if (prefixes.size() != suffixes.size())
             throw Exception(ErrorCodes::INCORRECT_DATA, "Value count mismatch in DELTA_BYTE_ARRAY headers");
+    }
+
+    void decodeLengths(PaddedPODArray<UInt64> & lengths, size_t max_values)
+    {
+        DeltaBinaryPackedDecoder decoder(std::span(data, end - data), nullptr, max_values);
+        lengths.resize(decoder.total_values_remaining);
+        decoder.decodeImpl<UInt64>(decoder.total_values_remaining, reinterpret_cast<char *>(lengths.data()), identity<UInt64>);
+        data = decoder.data;
     }
 
     void skip(size_t num_values) override
@@ -1829,8 +1832,8 @@ double Dictionary::getAverageValueSize() const
     switch (mode)
     {
         case Mode::FixedSize: return static_cast<double>(value_size);
-        case Mode::StringPlain: return std::max(0., double(data.size()) / static_cast<double>(std::max(offsets.size(), 1ul)) - 4);
-        case Mode::Column: return double(col->byteSize()) / static_cast<double>(std::max(col->size(), 1ul));
+        case Mode::StringPlain: return std::max(0., double(data.size()) / static_cast<double>(std::max(offsets.size(), 1uz)) - 4);
+        case Mode::Column: return double(col->byteSize()) / static_cast<double>(std::max(col->size(), 1uz));
         case Mode::Uninitialized: break;
     }
     chassert(false);
@@ -2340,7 +2343,7 @@ std::optional<Field> IntConverter::convertField(std::span<const char> data, bool
 
     /// Sign-extend.
     if (input_signed && input_size < 8 && (val >> (input_size * 8 - 1)) != 0)
-        val |= common::negateIgnoreOverflow(1ul << (input_size * 8));
+        val |= common::negateIgnoreOverflow(UInt64{1} << (input_size * 8));
 
     /// A day outside the requested date type's window is saturated or rejected by the read: the former bounds
     /// nothing, the latter makes the chunk unreadable. Before the sign check, as a negative day is outside `Date` too.
@@ -2535,13 +2538,26 @@ T byteswap(T x)
         {
             std::swap(x.items[0], x.items[1]);
         }
-        else
+        else if constexpr (sizeof(T) == 32)
         {
-            static_assert(sizeof(T) == 32);
             x.items[2] = std::byteswap(x.items[2]);
             x.items[3] = std::byteswap(x.items[3]);
             std::swap(x.items[0], x.items[3]);
             std::swap(x.items[1], x.items[2]);
+        }
+        else
+        {
+            static_assert(sizeof(T) == 64);
+            x.items[2] = std::byteswap(x.items[2]);
+            x.items[3] = std::byteswap(x.items[3]);
+            x.items[4] = std::byteswap(x.items[4]);
+            x.items[5] = std::byteswap(x.items[5]);
+            x.items[6] = std::byteswap(x.items[6]);
+            x.items[7] = std::byteswap(x.items[7]);
+            std::swap(x.items[0], x.items[7]);
+            std::swap(x.items[1], x.items[6]);
+            std::swap(x.items[2], x.items[5]);
+            std::swap(x.items[3], x.items[4]);
         }
     }
     return x;
@@ -2599,6 +2615,7 @@ template struct BigEndianHelper<Int32>;
 template struct BigEndianHelper<Int64>;
 template struct BigEndianHelper<Int128>;
 template struct BigEndianHelper<Int256>;
+template struct BigEndianHelper<Int512>;
 
 template <typename T>
 void BigEndianDecimalFixedSizeConverter<T>::convertColumn(std::span<const char> data, size_t num_values, IColumn & col) const
@@ -2637,6 +2654,7 @@ template struct BigEndianDecimalFixedSizeConverter<Int32>;
 template struct BigEndianDecimalFixedSizeConverter<Int64>;
 template struct BigEndianDecimalFixedSizeConverter<Int128>;
 template struct BigEndianDecimalFixedSizeConverter<Int256>;
+template struct BigEndianDecimalFixedSizeConverter<Int512>;
 
 template <typename T>
 static T convertBigEndianDecimalWideInteger(std::span<const char> data)
@@ -2644,7 +2662,7 @@ static T convertBigEndianDecimalWideInteger(std::span<const char> data)
     if (data.empty())
         throw Exception(ErrorCodes::CANNOT_PARSE_NUMBER, "Unexpected empty wide-integer Decimal value");
 
-    using Unsigned = std::conditional_t<sizeof(T) == sizeof(UInt128), UInt128, UInt256>;
+    using Unsigned = make_unsigned_t<T>;
     constexpr bool is_signed = std::numeric_limits<T>::is_signed;
     const bool negative = static_cast<uint8_t>(data.front()) >= 0x80;
 
@@ -2729,6 +2747,8 @@ template struct BigEndianDecimalWideIntegerConverter<Int128>;
 template struct BigEndianDecimalWideIntegerConverter<UInt128>;
 template struct BigEndianDecimalWideIntegerConverter<Int256>;
 template struct BigEndianDecimalWideIntegerConverter<UInt256>;
+template struct BigEndianDecimalWideIntegerConverter<Int512>;
+template struct BigEndianDecimalWideIntegerConverter<UInt512>;
 
 template <typename T>
 void BigEndianDecimalWideIntegerStringConverter<T>::convertColumn(
@@ -2760,6 +2780,8 @@ template struct BigEndianDecimalWideIntegerStringConverter<Int128>;
 template struct BigEndianDecimalWideIntegerStringConverter<UInt128>;
 template struct BigEndianDecimalWideIntegerStringConverter<Int256>;
 template struct BigEndianDecimalWideIntegerStringConverter<UInt256>;
+template struct BigEndianDecimalWideIntegerStringConverter<Int512>;
+template struct BigEndianDecimalWideIntegerStringConverter<UInt512>;
 
 template <typename T>
 void BigEndianDecimalStringConverter<T>::convertColumn(std::span<const char> chars, const UInt64 * offsets, size_t separator_bytes, size_t num_values, IColumn & col) const
@@ -2793,6 +2815,7 @@ template struct BigEndianDecimalStringConverter<Int32>;
 template struct BigEndianDecimalStringConverter<Int64>;
 template struct BigEndianDecimalStringConverter<Int128>;
 template struct BigEndianDecimalStringConverter<Int256>;
+template struct BigEndianDecimalStringConverter<Int512>;
 
 Int96Converter::Int96Converter()
 {
