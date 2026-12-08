@@ -21,11 +21,19 @@ key64	1	1	1	1	1	1000
 Aggregating	0	0	0	1	100000	1000
 Aggregating	0	0	0	1	100000	1000
 MergingAggregated	1	1	1	1	2000	1000
+-- distributed memory efficient
+key64_hash64	1	1	1000
+-- radix external
+radix_uniq_exact	1	1	1	1	1	1
+-- uniqExact in order
+1		['uniqExact']	1	100000	1
 -- in subquery
 2	2	['key64','without_key']	[1,100000]
 -- scalar subquery
 without_key	[]	['sum']	100000	1
 -- exception
 ExceptionWhileProcessing	158	
+-- exception before start
+ExceptionBeforeStart	46	without_key	['sum']	1
 -- disabled
 0

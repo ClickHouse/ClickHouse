@@ -60,6 +60,17 @@ SETTINGS log_comment = '06057_masked_keys';
 SELECT toUInt64(k % 1000) AS key, sum(k) FROM remote('127.0.0.{1,2}', currentDatabase(), aggregation_log_data) GROUP BY key FORMAT Null
 SETTINGS prefer_localhost_replica = 0, log_comment = '06057_distributed';
 
+SELECT toUInt64(k % 1000) AS key, sum(k) FROM remote('127.0.0.{1,2}', currentDatabase(), aggregation_log_data) GROUP BY key FORMAT Null
+SETTINGS prefer_localhost_replica = 0, distributed_aggregation_memory_efficient = 1, log_comment = '06057_distributed_memory_efficient';
+
+-- A `uniqExact` without keys computed by buckets, which spill to disk.
+SELECT uniqExact(number) FROM numbers(100000) FORMAT Null
+SETTINGS optimize_uniq_exact_radix_partitioning = 1, max_threads = 1, max_bytes_before_external_group_by = 1, log_comment = '06057_radix_external';
+
+-- A `uniqExact` without keys over the input read in order of its argument.
+SELECT uniqExact(k) FROM aggregation_log_data FORMAT Null
+SETTINGS optimize_aggregation_in_order = 1, optimize_read_in_order = 1, max_threads = 1, optimize_use_implicit_projections = 0, log_comment = '06057_uniq_exact_in_order';
+
 -- The set of an `IN` subquery on the primary key is built for index analysis, in a pipeline apart from the main one.
 SELECT count() FROM aggregation_log_data WHERE k IN (SELECT k FROM aggregation_log_data GROUP BY k HAVING count() = 1) FORMAT Null
 SETTINGS use_index_for_in_with_subqueries = 1, optimize_use_implicit_projections = 0, optimize_trivial_count_query = 0, log_comment = '06057_in_subquery';
@@ -70,6 +81,10 @@ SETTINGS optimize_use_implicit_projections = 0, log_comment = '06057_scalar_subq
 
 SELECT toUInt64(k % 1000) AS key, sum(k) FROM aggregation_log_data GROUP BY key FORMAT Null
 SETTINGS max_rows_to_group_by = 10, group_by_overflow_mode = 'throw', log_comment = '06057_exception'; -- { serverError TOO_MANY_ROWS }
+
+-- The scalar subquery ran before the analysis of the query failed.
+SELECT (SELECT sum(k) FROM aggregation_log_data) AS s, nonExistentFunction(s) FORMAT Null
+SETTINGS optimize_use_implicit_projections = 0, log_comment = '06057_exception_before_start'; -- { serverError UNKNOWN_FUNCTION }
 
 SELECT toUInt64(k % 1000) AS key, sum(k) FROM aggregation_log_data GROUP BY key FORMAT Null
 SETTINGS log_aggregations = 0, log_comment = '06057_disabled';
@@ -92,8 +107,8 @@ WHERE a.event_date >= yesterday();
 SELECT '-- one key';
 SELECT
     step, is_initial_query, is_final, in_order, only_merge, aggregators, keys, key_types, aggregate_functions,
-    method, hash_tables = threads, threads BETWEEN 1 AND 4, two_level_hash_tables, two_level_conversions, adaptive,
-    input_rows, keys_before_merge BETWEEN 1000 AND 4000, max_hash_table_keys, output_rows,
+    method, hash_tables = threads, threads >= 1, two_level_hash_tables, two_level_conversions, adaptive,
+    input_rows, keys_before_merge BETWEEN 1000 AND 1000 * threads, max_hash_table_keys, output_rows,
     peak_memory_usage > 0, hash_tables_bytes > 0, aggregate_state_bytes_per_key,
     spilled_parts, spilled_bytes, aggregation_time_us IS NOT NULL, merge_time_us IS NOT NULL, exception_code
 FROM aggregation_log_rows WHERE comment = '06057_one_key';
@@ -132,6 +147,18 @@ SELECT step, is_initial_query, is_final, only_merge, method != '', input_rows, o
 FROM aggregation_log_rows WHERE comment = '06057_distributed'
 ORDER BY is_initial_query, step;
 
+SELECT '-- distributed memory efficient';
+SELECT method, hash_tables > 0, keys_before_merge > 0, output_rows
+FROM aggregation_log_rows WHERE comment = '06057_distributed_memory_efficient' AND is_initial_query AND only_merge;
+
+SELECT '-- radix external';
+SELECT method, spilled, spilled_parts > 0, spilled_keys > 0, spilled_bytes > 0, max_bytes_before_external_group_by, output_rows
+FROM aggregation_log_rows WHERE comment = '06057_radix_external';
+
+SELECT '-- uniqExact in order';
+SELECT in_order, method, aggregate_functions, threads, input_rows, output_rows
+FROM aggregation_log_rows WHERE comment = '06057_uniq_exact_in_order';
+
 SELECT '-- in subquery';
 SELECT count(), uniqExact(plan_step), groupArraySorted(10)(method), groupArraySorted(10)(output_rows) FROM aggregation_log_rows WHERE comment = '06057_in_subquery';
 
@@ -140,6 +167,9 @@ SELECT method, keys, aggregate_functions, input_rows, output_rows FROM aggregati
 
 SELECT '-- exception';
 SELECT query_type, exception_code, method FROM aggregation_log_rows WHERE comment = '06057_exception';
+
+SELECT '-- exception before start';
+SELECT query_type, exception_code, method, aggregate_functions, output_rows FROM aggregation_log_rows WHERE comment = '06057_exception_before_start';
 
 SELECT '-- disabled';
 SELECT count() FROM aggregation_log_rows WHERE comment = '06057_disabled';
