@@ -16,6 +16,7 @@
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypesBinaryEncoding.h>
+#include <DataTypes/hasNullable.h>
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnSet.h>
 #include <Columns/validateColumnType.h>
@@ -4251,8 +4252,8 @@ ActionsDAG::ActionsForJOINFilterPushDown ActionsDAG::splitActionsForJOINFilterPu
     auto is_runtime_filter = [](const Node * conjunct)
     { return anyReachableNode({conjunct}, [](const Node * node) { return node->is_runtime_filter_id; }); };
 
-    /// A copy also runs on the other side's rows that cannot match, among them the rows with a NULL key, so it is
-    /// not copied if a function in it that is executed on a value computed from such a NULL can throw.
+    /// A copy also runs on the other side's rows that cannot match, among them the rows with a NULL key or a NULL in it,
+    /// so it is not copied if a function in it that is executed on a value computed from such a NULL can throw.
     enum class OnNullKey : uint8_t { None, Null, Other };
     auto may_throw_on_null_key = [&](const Node * conjunct)
     {
@@ -4265,7 +4266,7 @@ ActionsDAG::ActionsForJOINFilterPushDown ActionsDAG::splitActionsForJOINFilterPu
             if (isNullableOrLowCardinalityNullable(leaf->result_type))
                 values.emplace(leaf, OnNullKey::Null);
             else
-                values.emplace(leaf, canContainNull(*leaf->result_type) ? OnNullKey::Other : OnNullKey::None);
+                values.emplace(leaf, hasTypeThatCanContainNulls(leaf->result_type) ? OnNullKey::Other : OnNullKey::None);
         }
 
         bool may_throw = false;
