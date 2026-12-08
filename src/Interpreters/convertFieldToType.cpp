@@ -699,7 +699,11 @@ enum class IntegerSourceKind : uint8_t
     /// and the one of a `Variant` constant does not carry its discriminator, so `Variant(Int64, Date32)` is ambiguous.
     /// The callers that know the constant's column resolve the active alternative before getting here (see
     /// `resolveActiveAlternativeType` in `convertColumnToType`), but the `INSERT ... VALUES` expression fallback
-    /// passes only the `Field` and an element of a composite has no column of its own.
+    /// passes only the `Field` and an element of a composite has no column of its own. Being within the range of the
+    /// target type does not make the two readings agree - the day number `10957` of `2000-01-01` is a valid `DateTime`
+    /// timestamp in 1970 - so neither reading can be chosen to store a clamped or reinterpreted value. Such an integer
+    /// is rejected (Null) when it is outside the range of the target type (see `integerFitsDateOrTimeAsIs`), and keeps
+    /// the conversion of the default `ignore` mode otherwise, as a `Typed` one.
     Ambiguous,
 };
 
@@ -737,12 +741,10 @@ IntegerSourceKind classifyIntegerSourceHint(const IDataType * from_type_hint)
     return IntegerSourceKind::Typed;
 }
 
-/// Whether an integer is stored as is into a `Date`, `Date32`, `DateTime` or `Time` column by
-/// `materializeIntegerAsDateOrTime`: it is within the range of the type, and for a `Date` / `Date32` it is a day
-/// number rather than a unix timestamp. Only such an integer is stored from an `IntegerSourceKind::Ambiguous` source:
-/// both of its readings then agree with what the default `ignore` mode stores, while for any other integer a typed
-/// reading and a plain reading would store different values (an out-of-range `Int64` clamped by `saturate`, or the
-/// day number of a `Date32` read as a unix timestamp), and choosing one of them could store a wrong value.
+/// Whether an integer is within the range of a `Date`, `Date32`, `DateTime` or `Time` column, as a day number for a
+/// `Date` / `Date32`. An `IntegerSourceKind::Ambiguous` integer outside it is rejected under `throw` and `saturate`:
+/// it can be neither clamped nor reinterpreted as a unix timestamp, and the default `ignore` mode would store a raw
+/// `Time` that no `Time` can hold.
 template <typename T>
 bool integerFitsDateOrTimeAsIs(T value, const WhichDataType & which_type)
 {
@@ -767,6 +769,19 @@ const CompositeType * compositeSourceHint(const IDataType * from_type_hint, bool
     if (strict || !convert_inexact_floats || !from_type_hint)
         return nullptr;
     return typeid_cast<const CompositeType *>(from_type_hint);
+}
+
+/// The hint for the elements of a composite constant whose source type is known but is not the matching composite type
+/// (`compositeSourceHint` gives nothing for it): the active alternative of a `Variant` or a `Dynamic` constant, such as
+/// `CAST([toDate32('2200-01-01')] AS Variant(Array(Date32), String))`. The type of its elements is not known, so they
+/// get the `Dynamic` hint, which makes their integers `IntegerSourceKind::Ambiguous` instead of plain numbers. Without
+/// a source type at all, or for an exact caller, the elements get no hint, as before.
+const IDataType * unknownElementSourceHint(const IDataType * from_type_hint, bool strict, bool convert_inexact_floats)
+{
+    if (strict || !convert_inexact_floats || !from_type_hint)
+        return nullptr;
+    static const DataTypePtr unknown_element_type = std::make_shared<DataTypeDynamic>();
+    return unknown_element_type.get();
 }
 
 Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const IDataType * from_type_hint, const FormatSettings & format_settings, bool strict, bool convert_inexact_floats)
@@ -1291,18 +1306,15 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
             && (src.getType() == Field::Types::UInt64 || src.getType() == Field::Types::Int64))
         {
             /// A materialization caller that asked for `throw` or `saturate`, see `materializeIntegerAsDateOrTime`.
+            /// A `Typed` source, and an `Ambiguous` one within the range of the type, keep the conversion of the default
+            /// `ignore` mode below.
             const IntegerSourceKind source_kind = classifyIntegerSourceHint(from_type_hint);
             const auto materialize = [&](auto value) -> std::optional<Field>
             {
                 if (source_kind == IntegerSourceKind::Plain)
                     return materializeIntegerAsDateOrTime(value, which_type, type, format_settings.date_time_overflow_behavior);
-                if (source_kind == IntegerSourceKind::Ambiguous)
-                {
-                    /// Not a value to store: neither reading of the integer is known to be the right one.
-                    if (!integerFitsDateOrTimeAsIs(value, which_type))
-                        return Field{};
-                    return materializeIntegerAsDateOrTime(value, which_type, type, format_settings.date_time_overflow_behavior);
-                }
+                if (source_kind == IntegerSourceKind::Ambiguous && !integerFitsDateOrTimeAsIs(value, which_type))
+                    return Field{};
                 return std::nullopt;
             };
             std::optional<Field> materialized = src.getType() == Field::Types::UInt64
@@ -1472,7 +1484,9 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
 
             const auto & element_type = *(type_array->getNestedType());
             const auto * array_hint = compositeSourceHint<DataTypeArray>(from_type_hint, strict, convert_inexact_floats);
-            const IDataType * element_hint = array_hint ? array_hint->getNestedType().get() : nullptr;
+            const IDataType * element_hint = array_hint
+                ? array_hint->getNestedType().get()
+                : unknownElementSourceHint(from_type_hint, strict, convert_inexact_floats);
             bool have_unconvertible_element = false;
             Array res(src_arr_size);
             for (size_t i = 0; i < src_arr_size; ++i)
@@ -1514,7 +1528,9 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
             for (size_t i = 0; i < dst_tuple_size; ++i)
             {
                 const auto & element_type = *(type_tuple->getElements()[i]);
-                const IDataType * element_hint = tuple_hint ? tuple_hint->getElements()[i].get() : nullptr;
+                const IDataType * element_hint = tuple_hint
+                    ? tuple_hint->getElements()[i].get()
+                    : unknownElementSourceHint(from_type_hint, strict, convert_inexact_floats);
                 res[i] = convertFieldToType(src_tuple[i], element_type, element_hint, format_settings, strict, convert_inexact_floats);
                 if (res[i].isNull() && (!canContainNull(element_type) || (strict && !src_tuple[i].isNull())))
                 {
@@ -1695,8 +1711,12 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
             size_t map_size = map.size();
 
             const auto * map_hint = compositeSourceHint<DataTypeMap>(from_type_hint, strict, convert_inexact_floats);
-            const IDataType * key_hint = map_hint ? map_hint->getKeyType().get() : nullptr;
-            const IDataType * value_hint = map_hint ? map_hint->getValueType().get() : nullptr;
+            const IDataType * key_hint = map_hint
+                ? map_hint->getKeyType().get()
+                : unknownElementSourceHint(from_type_hint, strict, convert_inexact_floats);
+            const IDataType * value_hint = map_hint
+                ? map_hint->getValueType().get()
+                : unknownElementSourceHint(from_type_hint, strict, convert_inexact_floats);
 
             Map res(map_size);
 

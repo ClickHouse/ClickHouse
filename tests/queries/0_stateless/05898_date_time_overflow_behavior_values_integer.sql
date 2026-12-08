@@ -151,6 +151,24 @@ SELECT a FROM t_overflow_values_dynamic_date;
 DROP TABLE t_overflow_values_dynamic_date;
 -- A scalar `values` constant knows its active alternative and follows the setting like `CAST`.
 SELECT a, a = CAST(toDate32('2200-01-01') AS Date) FROM values('a Date', CAST(toDate32('2200-01-01') AS Dynamic));
+-- An in-range integer of `Dynamic` / `Variant` is not reinterpreted either: the day number of `2000-01-01` is not
+-- stored as a `DateTime` in 1970, it keeps the conversion of the default `ignore` mode.
+SET date_time_overflow_behavior = 'throw';
+SELECT a FROM values('a Array(DateTime)', [CAST(toDate32('2000-01-01') AS Dynamic)]); -- { serverError TYPE_MISMATCH }
+SELECT a FROM values('a Array(DateTime)', [CAST(toDate32('2000-01-01') AS Variant(Date32, Int64))]); -- { serverError TYPE_MISMATCH }
+CREATE TABLE t_overflow_values_dynamic_dt (a DateTime('UTC')) ENGINE = Memory;
+INSERT INTO t_overflow_values_dynamic_dt SETTINGS input_format_null_as_default = 0 VALUES (CAST(toDate32('2000-01-01') AS Dynamic)); -- { error TYPE_MISMATCH }
+SELECT count() FROM t_overflow_values_dynamic_dt;
+DROP TABLE t_overflow_values_dynamic_dt;
+-- The elements of a composite wrapped in `Variant` / `Dynamic` have no known type either.
+CREATE TABLE t_overflow_values_variant_array (a Array(Date)) ENGINE = Memory;
+INSERT INTO t_overflow_values_variant_array SETTINGS input_format_null_as_default = 0 VALUES (CAST([toDate32('2200-01-01')] AS Variant(Array(Date32), String))); -- { error TYPE_MISMATCH }
+INSERT INTO t_overflow_values_variant_array VALUES (CAST([toDate32('2000-01-01')] AS Variant(Array(Date32), String)));
+SELECT * FROM t_overflow_values_variant_array;
+DROP TABLE t_overflow_values_variant_array;
+SELECT a FROM values('a Array(Array(Date))', [CAST([toDate32('2200-01-01')] AS Dynamic)]); -- { serverError ARGUMENT_OUT_OF_BOUND }
+SET date_time_overflow_behavior = 'saturate';
+SELECT a FROM values('a Array(Array(Date))', [CAST([toDate32('2200-01-01')] AS Dynamic)]); -- { serverError ARGUMENT_OUT_OF_BOUND }
 
 SELECT '-- under the default ignore, a Date32 element outside the DateTime range is rejected, not wrapped';
 SET date_time_overflow_behavior = 'ignore';

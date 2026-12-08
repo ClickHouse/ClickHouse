@@ -65,6 +65,8 @@
 [100]
 2000-01-01
 2149-06-06	1
+0
+['2000-01-01']
 -- under the default ignore, a Date32 element outside the DateTime range is rejected, not wrapped
 ['2000-01-01 00:00:00']	('2000-01-01 00:00:00')
 ['2000-01-01 00:00:00']
