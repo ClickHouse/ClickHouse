@@ -128,6 +128,12 @@ public:
     /// should attempt to emit a preview (under `emit_mutex`).
     bool accountAndCheckThresholds(UInt64 rows, UInt64 bytes);
 
+    /// Checks the frequency thresholds again without accounting anything. The emitter calls it after
+    /// taking `emit_mutex`: several participants may pass `accountAndCheckThresholds` against the same
+    /// counters, and only the first of them to take the lock must emit, because it resets the counters
+    /// with `startNextRound`.
+    bool recheckThresholds() const;
+
     /// Resets the frequency counters; called by the emitter of a round under `emit_mutex`.
     void startNextRound();
 
@@ -145,6 +151,8 @@ private:
     std::atomic<UInt64> bytes_since_last_preview{0};
     std::atomic<UInt64> last_preview_ns{0};
     VectorWithMemoryTracking<std::unique_ptr<std::mutex>> participant_mutexes;
+
+    bool thresholdsPassed(UInt64 total_rows, UInt64 total_bytes) const;
 
     static UInt64 clockNanoseconds();
 };

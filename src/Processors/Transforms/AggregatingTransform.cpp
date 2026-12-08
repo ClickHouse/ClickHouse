@@ -1999,7 +1999,8 @@ void AggregatingTransform::tryEmitQueryResultPreview(UInt64 num_rows, UInt64 num
     if (!emit_lock.owns_lock())
         return;
 
-    if (control.isDisabled())
+    /// Another transform may have emitted a preview after this one passed the check above.
+    if (control.isDisabled() || !control.recheckThresholds())
         return;
 
     const auto & preview_settings = control.settings;

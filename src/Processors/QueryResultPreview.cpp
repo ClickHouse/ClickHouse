@@ -119,6 +119,17 @@ bool QueryResultPreviewsControl::accountAndCheckThresholds(UInt64 rows, UInt64 b
 
     UInt64 total_rows = rows_since_last_preview.fetch_add(rows, std::memory_order_relaxed) + rows;
     UInt64 total_bytes = bytes_since_last_preview.fetch_add(bytes, std::memory_order_relaxed) + bytes;
+    return thresholdsPassed(total_rows, total_bytes);
+}
+
+bool QueryResultPreviewsControl::recheckThresholds() const
+{
+    return thresholdsPassed(
+        rows_since_last_preview.load(std::memory_order_relaxed), bytes_since_last_preview.load(std::memory_order_relaxed));
+}
+
+bool QueryResultPreviewsControl::thresholdsPassed(UInt64 total_rows, UInt64 total_bytes) const
+{
     if (total_rows < settings.min_rows || total_bytes < settings.min_bytes)
         return false;
 

@@ -210,7 +210,8 @@ void MergeSortingTransform::tryEmitQueryResultPreview(UInt64 num_rows, UInt64 nu
     if (!emit_lock.owns_lock())
         return;
 
-    if (control.isDisabled())
+    /// Another transform may have emitted a preview after this one passed the check above.
+    if (control.isDisabled() || !control.recheckThresholds())
         return;
 
     /// The preview is best-effort: an error while building it (for example, `MEMORY_LIMIT_EXCEEDED`
