@@ -6469,11 +6469,8 @@ void MergeTreeData::checkStoredExpressions(const StorageInMemoryMetadata & metad
 NameSet MergeTreeData::getStorageColumnsFixedInPart(const StorageInMemoryMetadata & metadata) const
 {
     NameSet result = metadata.getStorageColumnsRequiredForKeys();
-    for (const auto & name : {merging_params.sign_column, merging_params.version_column})
+    if (const auto & name = merging_params.sign_column; !name.empty())
     {
-        if (name.empty())
-            continue;
-
         auto column = metadata.getColumns().tryGetColumnOrSubcolumn(GetColumnsOptions::All, name);
         result.insert(column ? column->getNameInStorage() : name);
     }

@@ -1,6 +1,6 @@
--- A MATERIALIZED column that is part of a key, or is the engine's version column, cannot be recalculated in an
--- existing part: the sort order, the partition id and the merge semantics are fixed when the part is written. So
--- a type change of a column it is computed from is rejected, even one that keeps the values of the source.
+-- A MATERIALIZED column that is part of a key cannot be recalculated in an existing part: the sort order and the
+-- partition id are fixed when the part is written. So a type change of a column it is computed from is rejected,
+-- even one that keeps the values of the source.
 
 -- Case 1: the key is a subcolumn of the MATERIALIZED column (`ORDER BY m.a`).
 DROP TABLE IF EXISTS t_materialized_subcolumn_key;
@@ -17,17 +17,18 @@ SELECT count() FROM t_materialized_subcolumn_key WHERE m.a >= toInt64(3000000000
 
 DROP TABLE t_materialized_subcolumn_key;
 
--- Case 2: the MATERIALIZED column is the version column, which is not part of the key.
+-- Case 2: the version column is not part of the key and can be updated, so a MATERIALIZED version column is
+-- recalculated like any other.
 DROP TABLE IF EXISTS t_materialized_version;
 CREATE TABLE t_materialized_version (d Int64, x Int64, v UInt64 MATERIALIZED toUInt64(x))
 ENGINE = ReplacingMergeTree(v) ORDER BY d
 SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
 
-INSERT INTO t_materialized_version (d, x) SELECT number, number FROM numbers(4);
+INSERT INTO t_materialized_version (d, x) VALUES (1, 4294967297);
 
-ALTER TABLE t_materialized_version MODIFY COLUMN x Int32 SETTINGS mutations_sync = 2; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+ALTER TABLE t_materialized_version MODIFY COLUMN x Int32 SETTINGS mutations_sync = 2;
 
-SELECT count() FROM t_materialized_version;
+SELECT x, v FROM t_materialized_version;
 
 DROP TABLE t_materialized_version;
 
@@ -39,7 +40,7 @@ SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
 
 INSERT INTO t_materialized_version_subcolumn (id, x) VALUES (1, 4294967297);
 
-ALTER TABLE t_materialized_version_subcolumn MODIFY COLUMN x UInt32 SETTINGS mutations_sync = 2; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+ALTER TABLE t_materialized_version_subcolumn MODIFY COLUMN x UInt32 SETTINGS mutations_sync = 2;
 
 SELECT x, m.v FROM t_materialized_version_subcolumn;
 

@@ -1254,7 +1254,7 @@ public:
     void checkAlterEligibility(const AlterCommands & commands, ContextPtr context) const;
 
     /// Stored columns whose values a mutation cannot recompute in an existing part: those of the keys and the
-    /// sign and version columns (or the columns they are subcolumns of).
+    /// sign column (or the column it is a subcolumn of).
     NameSet getStorageColumnsFixedInPart(const StorageInMemoryMetadata & metadata) const;
 
     /// Throws if a column TTL is set on a column that a key reads, directly or through a subcolumn.
