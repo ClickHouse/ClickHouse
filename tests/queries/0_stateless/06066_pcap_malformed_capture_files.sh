@@ -14,7 +14,7 @@ rm -rf "$DATA_DIR"
 mkdir -p "$DATA_DIR"
 python3 "$CUR_DIR/data_pcap/generate.py" "$DATA_DIR"
 
-find "$DATA_DIR/malformed" -type f -printf '%f\n' | LC_ALL=C sort | while read -r f; do
+find "$DATA_DIR/malformed" -type f | sed 's|.*/||' | LC_ALL=C sort | while read -r f; do
     echo "$f: $($CLICKHOUSE_LOCAL -q "SELECT count() FROM file('$DATA_DIR/malformed/$f', PCAP) FORMAT TSV" 2>&1 \
         | grep -o -m1 -E 'CANNOT_READ_ALL_DATA|INCORRECT_DATA|UNKNOWN_FORMAT_VERSION')"
 done
