@@ -180,6 +180,24 @@ bool S3TablesCatalog::tryGetTableMetadata(
     if (!RestCatalog::tryGetTableMetadata(namespace_name, table_name, result))
         return false;
 
+    completeTableMetadata(namespace_name, table_name, result);
+    return true;
+}
+
+bool S3TablesCatalog::tryGetTableDefinition(
+    const std::string & namespace_name, const std::string & table_name,
+    TableDefinition & result, DB::ContextPtr context, const String & timezone_for_timestamptz) const
+{
+    if (!RestCatalog::tryGetTableDefinition(namespace_name, table_name, result, context, timezone_for_timestamptz))
+        return false;
+
+    completeTableMetadata(namespace_name, table_name, result.metadata);
+    return true;
+}
+
+void S3TablesCatalog::completeTableMetadata(
+    const std::string & namespace_name, const std::string & table_name, TableMetadata & result) const
+{
     /// For S3 Tables the catalog and the underlying data live in AWS S3 under the same
     /// AWS principal, so endpoint/metadata-location normalization and fallback IAM
     /// credential injection must always run - even when the engine was created with
@@ -231,8 +249,6 @@ bool S3TablesCatalog::tryGetTableMetadata(
         }
         result.setDataLakeSpecificProperties(std::move(props));
     }
-
-    return true;
 }
 
 void S3TablesCatalog::dropTable(const String & namespace_name, const String & table_name, bool delete_data) const

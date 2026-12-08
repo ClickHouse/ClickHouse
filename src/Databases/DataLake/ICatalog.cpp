@@ -512,6 +512,13 @@ CatalogTables ICatalog::getTables(const TableNameFilter & filter) const
     return {};
 }
 
+bool ICatalog::tryGetTableDefinition(
+    const std::string & namespace_name, const std::string & table_name,
+    TableDefinition & result, DB::ContextPtr /*context*/, const String & /*timezone_for_timestamptz*/) const
+{
+    return tryGetTableMetadata(namespace_name, table_name, result.metadata);
+}
+
 std::optional<std::string> ICatalog::getDefaultTableLocation(const std::string & /*namespace_name*/, const std::string & /*table_name*/) const
 {
     return std::nullopt;

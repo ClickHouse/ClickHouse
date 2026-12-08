@@ -46,6 +46,10 @@ public:
         const std::string & table_name,
         TableMetadata & result) const override;
 
+    bool tryGetTableDefinition(
+        const std::string & namespace_name, const std::string & table_name,
+        TableDefinition & result, DB::ContextPtr context, const String & timezone_for_timestamptz) const override;
+
     void dropTable(const String & namespace_name, const String & table_name, bool delete_data) const override;
 
 protected:
@@ -69,6 +73,9 @@ protected:
         bool allow_retries) const override;
 
 private:
+    void completeTableMetadata(
+        const std::string & namespace_name, const std::string & table_name, TableMetadata & result) const;
+
     const String region;
     const String storage_endpoint;
     const String signing_service;

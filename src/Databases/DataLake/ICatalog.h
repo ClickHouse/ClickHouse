@@ -10,6 +10,8 @@
 #include <Storages/ObjectStorage/StorageObjectStorageSettings.h>
 #include <Databases/DataLake/DatabaseDataLakeStorageType.h>
 #include <Poco/JSON/Object.h>
+#include <Parsers/IAST_fwd.h>
+#include <Interpreters/Context_fwd.h>
 
 #include <functional>
 #include <memory>
@@ -169,6 +171,23 @@ private:
 };
 
 
+/// Temporary output for rendering a table definition, without retaining catalog JSON.
+struct TableDefinition
+{
+    TableMetadata metadata;
+
+    struct Keys
+    {
+        DB::ASTPtr partition_by;
+        DB::ASTPtr order_by;
+        bool representable = false;
+    };
+
+    /// Absent when the catalog only supplies a metadata-file pointer.
+    /// Empty ASTs represent valid empty keys when `representable` is true.
+    std::optional<Keys> keys;
+};
+
 /// A table as returned by a catalog's bulk listing, without a per-table metadata fetch.
 struct CatalogTable
 {
@@ -267,6 +286,11 @@ public:
         const std::string & namespace_name,
         const std::string & table_name,
         TableMetadata & result) const = 0;
+
+    /// Resolve all catalog-provided definition fields in one operation.
+    virtual bool tryGetTableDefinition(
+        const std::string & namespace_name, const std::string & table_name,
+        TableDefinition & result, DB::ContextPtr context, const String & timezone_for_timestamptz) const;
 
     /// Get storage type, where Iceberg tables' data is stored.
     /// E.g. one of S3, Azure, Local, HDFS.

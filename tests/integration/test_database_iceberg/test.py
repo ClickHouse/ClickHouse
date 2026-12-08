@@ -2227,7 +2227,10 @@ def test_show_create_replaced_table(started_cluster):
             f"http://localhost:{started_cluster.iceberg_rest_catalog_port}/v1/namespaces/{namespace}/tables/{column}"
         )
         response.raise_for_status()
-        responses.append(response.json())
+        metadata_response = response.json()
+        # Rendering uses the complete `LoadTable` response even when its metadata file is unavailable.
+        metadata_response["metadata-location"] += ".unavailable"
+        responses.append(metadata_response)
 
     # Each `LoadTable` resolves a different table, making a repeated lookup observable.
     port = 8182
@@ -2893,7 +2896,7 @@ def test_system_tables_metadata_unresolvable_does_not_abort_scan(started_cluster
     node.query(f"DROP DATABASE IF EXISTS {CATALOG_NAME}")
 
 
-def test_system_tables_metadata_file_access_failure_does_not_abort_scan(started_cluster):
+def test_show_create_uses_catalog_metadata_without_storage_access(started_cluster):
     node = started_cluster.instances["node1"]
     catalog = load_catalog_impl(started_cluster)
     namespace = f"show_definition_isolation_{uuid.uuid4().hex}"
@@ -2931,17 +2934,19 @@ def test_system_tables_metadata_file_access_failure_does_not_abort_scan(started_
             assert "PARTITION BY icebergDay(datetime)" in healthy["create_table_query"]
             assert "ORDER BY symbol" in healthy["create_table_query"]
             assert healthy["engine_full"]
-            # A nonempty engine proves the iterator returned a storage; rendering fails later.
             assert broken["engine"]
-            assert broken["create_table_query"] == ""
-            assert broken["engine_full"] == ""
+            assert broken["create_table_query"].startswith("CREATE TABLE")
+            assert "PARTITION BY icebergDay(datetime)" in broken["create_table_query"]
+            assert "ORDER BY symbol" in broken["create_table_query"]
+            assert broken["engine_full"]
             assert broken["as_select"] == ""
-            error = node.query_and_get_error(
-                f"SHOW CREATE TABLE {broken_database}.`{namespace}.keys`",
+            definition = node.query(
+                f"SHOW CREATE TABLE {broken_database}.`{namespace}.keys` FORMAT TSVRaw",
                 settings=settings,
-            )
-            assert "S3_ERROR" in error
-            assert "ACCESS_DENIED" in error
+            ).strip()
+            assert definition == broken["create_table_query"]
+            assert "invalid-secret" not in definition
+            assert "[HIDDEN]" in definition
         # Reading data still requires valid backing-storage credentials.
         error = node.query_and_get_error(f"SELECT * FROM {broken_database}.`{namespace}.keys`")
         assert "S3_ERROR" in error

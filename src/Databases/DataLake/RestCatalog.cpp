@@ -1789,9 +1789,42 @@ bool RestCatalog::tryGetTableMetadata(
     const std::string & table_name,
     TableMetadata & result) const
 {
+    auto response = tryLoadTable(namespace_name, table_name, result.requiresCredentials());
+    if (!response)
+        return false;
+    parseTableMetadata(response, table_name, result);
+    return true;
+}
+
+bool RestCatalog::tryGetTableDefinition(
+    const std::string & namespace_name, const std::string & table_name,
+    TableDefinition & result, DB::ContextPtr context, const String & timezone_for_timestamptz) const
+{
+    auto response = tryLoadTable(namespace_name, table_name, result.metadata.requiresCredentials());
+    if (!response)
+        return false;
+    parseTableMetadata(response, table_name, result.metadata);
+
+    auto metadata = response->getObject("metadata");
+    result.metadata.setSchema(DB::IcebergMetadata::getTableSchema(metadata, context, timezone_for_timestamptz));
+    auto partition_by = DB::IcebergMetadata::getPartitionKeyAST(metadata);
+    auto order_by = DB::IcebergMetadata::getSortingKeyAST(metadata);
+    result.keys.emplace();
+    if (partition_by && order_by)
+    {
+        result.keys->partition_by = *partition_by;
+        result.keys->order_by = *order_by;
+        result.keys->representable = true;
+    }
+    return true;
+}
+
+Poco::JSON::Object::Ptr RestCatalog::tryLoadTable(
+    const std::string & namespace_name, const std::string & table_name, bool request_credentials) const
+{
     try
     {
-        return getTableMetadataImpl(namespace_name, table_name, result);
+        return loadTable(namespace_name, table_name, request_credentials);
     }
     catch (const DB::HTTPException & ex)
     {
@@ -1802,7 +1835,7 @@ bool RestCatalog::tryGetTableMetadata(
         if (ex.getHTTPStatus() == Poco::Net::HTTPResponse::HTTPStatus::HTTP_NOT_FOUND)
         {
             LOG_DEBUG(log, "Table {}.{} does not exist: {}", namespace_name, table_name, ex.displayText());
-            return false;
+            return {};
         }
         throw;
     }
@@ -1813,19 +1846,19 @@ void RestCatalog::getTableMetadata(
     const std::string & table_name,
     TableMetadata & result) const
 {
-    if (!getTableMetadataImpl(namespace_name, table_name, result))
+    auto response = loadTable(namespace_name, table_name, result.requiresCredentials());
+    if (!response)
         throw DB::Exception(DB::ErrorCodes::DATALAKE_DATABASE_ERROR, "No response from iceberg catalog");
+    parseTableMetadata(response, table_name, result);
 }
 
-bool RestCatalog::getTableMetadataImpl(
-    const std::string & namespace_name,
-    const std::string & table_name,
-    TableMetadata & result) const
+Poco::JSON::Object::Ptr RestCatalog::loadTable(
+    const std::string & namespace_name, const std::string & table_name, bool request_credentials) const
 {
     LOG_DEBUG(log, "Checking table {} in namespace {}", table_name, namespace_name);
 
     DB::HTTPHeaderEntries headers;
-    if (result.requiresCredentials())
+    if (request_credentials)
     {
         /// Header `X-Iceberg-Access-Delegation` tells catalog to include storage credentials in LoadTableResponse.
         /// Value can be one of the two:
@@ -1843,7 +1876,7 @@ bool RestCatalog::getTableMetadataImpl(
     if (buf->eof())
     {
         LOG_DEBUG(log, "Table doesn't exist (endpoint: {})", endpoint);
-        return false;
+        return {};
     }
 
     String json_str;
@@ -1859,6 +1892,14 @@ bool RestCatalog::getTableMetadataImpl(
     Poco::Dynamic::Var json = parser.parse(json_str);
     const Poco::JSON::Object::Ptr & object = json.extract<Poco::JSON::Object::Ptr>();
 
+    if (!object)
+        throw DB::Exception(DB::ErrorCodes::LOGICAL_ERROR, "Cannot parse LoadTable response");
+    return object;
+}
+
+void RestCatalog::parseTableMetadata(
+    const Poco::JSON::Object::Ptr & object, const std::string & table_name, TableMetadata & result) const
+{
     auto metadata_object = object->get("metadata").extract<Poco::JSON::Object::Ptr>();
     if (!metadata_object)
         throw DB::Exception(DB::ErrorCodes::LOGICAL_ERROR, "Cannot parse result");
@@ -1912,8 +1953,6 @@ bool RestCatalog::getTableMetadataImpl(
 
     if (metadata_object->has("table-uuid"))
         result.setTableUUID(metadata_object->get("table-uuid").extract<String>());
-
-    return true;
 }
 
 String RestCatalog::sendRequest(const CatalogState & catalog_state, const String & endpoint, Poco::JSON::Object::Ptr request_body, const String & method, bool ignore_result, bool allow_retries) const

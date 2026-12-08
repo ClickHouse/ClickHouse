@@ -2235,7 +2235,9 @@ ASTPtr DatabaseDataLake::getCreateTableQueryImpl(
     const DatabaseDataLakeSettings & settings = *settings_version;
 
     auto catalog = getCatalog();
-    auto table_metadata = DataLake::TableMetadata().withLocation().withSchema().withDataLakeSpecificProperties();
+    DataLake::TableDefinition definition;
+    auto & table_metadata = definition.metadata;
+    table_metadata.withLocation().withSchema().withDataLakeSpecificProperties();
     if (settings[DatabaseDataLakeSetting::force_add_bucket])
         table_metadata.withForceAddBucket();
     if (settings[DatabaseDataLakeSetting::vended_credentials])
@@ -2243,7 +2245,8 @@ ASTPtr DatabaseDataLake::getCreateTableQueryImpl(
 
     const auto [namespace_name, table_name] = DataLake::parseTableName(name);
 
-    if (!catalog->tryGetTableMetadata(namespace_name, table_name, table_metadata))
+    if (!catalog->tryGetTableDefinition(
+            namespace_name, table_name, definition, context_, settings[DatabaseDataLakeSetting::iceberg_timezone_for_timestamptz]))
     {
         if (throw_on_error)
             throw Exception(ErrorCodes::CANNOT_GET_CREATE_TABLE_QUERY, "Table `{}` doesn't exist", name);
@@ -2277,16 +2280,27 @@ ASTPtr DatabaseDataLake::getCreateTableQueryImpl(
     auto columns = getTableSchema(*catalog, table_metadata, settings);
     if (table_metadata.isDefaultReadableTable() && catalog->getTableFormat(table_metadata) == DataLake::DataLakeTableFormat::ICEBERG)
     {
-        /// Read the file pointer from this catalog response without resolving the table name again.
-        auto metadata_object = getIcebergMetadata(name, context_, table_metadata, catalog, settings)->getCurrentMetadataJSON(context_);
-        columns = IcebergMetadata::getTableSchema(
-            metadata_object, context_, settings[DatabaseDataLakeSetting::iceberg_timezone_for_timestamptz]);
-        auto partition_by = IcebergMetadata::getPartitionKeyAST(metadata_object);
-        auto order_by = IcebergMetadata::getSortingKeyAST(metadata_object);
-        if (partition_by && order_by)
+        if (definition.keys)
         {
-            storage->set(storage->partition_by, *partition_by);
-            storage->set(storage->order_by, *order_by);
+            if (definition.keys->representable)
+            {
+                storage->set(storage->partition_by, definition.keys->partition_by);
+                storage->set(storage->order_by, definition.keys->order_by);
+            }
+        }
+        else
+        {
+            /// This catalog supplies only a file pointer; keep it tied to the same resolved table.
+            auto metadata_object = getIcebergMetadata(name, context_, table_metadata, catalog, settings)->getCurrentMetadataJSON(context_);
+            columns = IcebergMetadata::getTableSchema(
+                metadata_object, context_, settings[DatabaseDataLakeSetting::iceberg_timezone_for_timestamptz]);
+            auto partition_by = IcebergMetadata::getPartitionKeyAST(metadata_object);
+            auto order_by = IcebergMetadata::getSortingKeyAST(metadata_object);
+            if (partition_by && order_by)
+            {
+                storage->set(storage->partition_by, *partition_by);
+                storage->set(storage->order_by, *order_by);
+            }
         }
     }
     else if (columns.empty() && table_metadata.isDefaultReadableTable())
