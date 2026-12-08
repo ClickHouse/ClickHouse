@@ -3761,15 +3761,16 @@ static bool isTextOfElementValues(const std::vector<FunctionBasePtr> & chain, co
 /// longer one, so an element that does not end in a zero byte is matched by exactly its own bytes.
 static bool fixedStringElementsMatchOneString(const ColumnPtr & set_column)
 {
-    ColumnPtr column = set_column->convertToFullIfWrapped()->convertToFullColumnIfLowCardinality();
+    const ColumnPtr full_column = set_column->convertToFullIfWrapped()->convertToFullColumnIfLowCardinality();
+    const IColumn * column = full_column.get();
     const NullMap * null_map = nullptr;
-    if (const auto * nullable_column = typeid_cast<const ColumnNullable *>(column.get()))
+    if (const auto * nullable_column = typeid_cast<const ColumnNullable *>(column))
     {
         null_map = &nullable_column->getNullMapData();
-        column = nullable_column->getNestedColumnPtr();
+        column = &nullable_column->getNestedColumn();
     }
 
-    const auto * fixed_string_column = typeid_cast<const ColumnFixedString *>(column.get());
+    const auto * fixed_string_column = typeid_cast<const ColumnFixedString *>(column);
     if (!fixed_string_column || fixed_string_column->getN() == 0)
         return false;
 
@@ -3869,11 +3870,12 @@ bool KeyCondition::tryPrepareSetColumnsForIndex(
         /// `JSON` accepts only objects, a `Variant` infers an alternative from the spelling (`CAST('42',
         /// 'Variant(Date)')` throws), and a `Dynamic` does so under `cast_string_to_dynamic_use_inference` -
         /// so the full scan may match another spelling or raise a conversion error that pruning would hide.
-        if (membership_compares_carriers
-            && !(!mapping.set_transform && mapping.index_mapping.functions.empty()
-                 && isString(removeLowCardinalityAndNullable(key_column_type))
-                 && isFixedString(removeLowCardinalityAndNullable(set_element_type))
-                 && fixedStringElementsMatchOneString(set_column)))
+        const bool fixed_string_set_matches_string_key = membership_compares_carriers && !mapping.set_transform
+            && mapping.index_mapping.functions.empty()
+            && isString(removeLowCardinalityAndNullable(key_column_type))
+            && isFixedString(removeLowCardinalityAndNullable(set_element_type))
+            && fixedStringElementsMatchOneString(set_column);
+        if (membership_compares_carriers && !fixed_string_set_matches_string_key)
         {
             const DataTypePtr predicate_column_type
                 = removeLowCardinalityAndNullable(mapping.set_transform ? mapping.set_transform->input_type : key_column_type);
