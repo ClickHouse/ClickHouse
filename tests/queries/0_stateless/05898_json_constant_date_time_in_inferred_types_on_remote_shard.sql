@@ -5,7 +5,7 @@
 SELECT 'typed Variant';
 SELECT count() FROM remote('127.0.0.1', system.one)
 WHERE variantType(materialize('{"x":"2020-01-01 00:00:00"}'::JSON(x Variant(DateTime('UTC'), UInt64))).x) = 'DateTime(\'UTC\')'
-    AND materialize('{"x":"2020-01-01 00:00:00"}'::JSON(x Variant(DateTime('UTC'), UInt64))).x.`DateTime('UTC')` = toDateTime('2020-01-01 00:00:00', 'UTC')
+    AND variantElement(materialize('{"x":"2020-01-01 00:00:00"}'::JSON(x Variant(DateTime('UTC'), UInt64))).x, 'DateTime(\'UTC\')') = toDateTime('2020-01-01 00:00:00', 'UTC')
 SETTINGS prefer_localhost_replica = 0, serialize_query_plan = 0;
 
 SELECT 'typed Array(Variant)';
