@@ -66,6 +66,11 @@ victim=$(find "${disk_root}" -type f | sort | head -1)
 rm "${victim}"
 mkdir "${victim}"
 
+# A disk is unregistered together with the last table using it, so an empty table on the same disk keeps it
+# registered past the drop of `broken`, for `SYSTEM WAIT BLOBS CLEANUP` below. It is created only now, so
+# that the planted blob is one of `broken`.
+${CLICKHOUSE_CLIENT} -q "CREATE TABLE holder (a Int32) ENGINE = MergeTree ORDER BY a SETTINGS disk = ${disk_definition}"
+
 ${CLICKHOUSE_CLIENT} --enable_blob_storage_log 1 -q "DROP TABLE broken SYNC"
 
 ${CLICKHOUSE_CLIENT} -q "
@@ -85,4 +90,4 @@ ${CLICKHOUSE_CLIENT} -q "
 # Nothing is asserted from here on: let the directory go again and wait for the retried removal, so that the
 # disk is left empty and the background removal has nothing left to retry.
 rmdir "${victim}"
-${CLICKHOUSE_CLIENT} -q "SYSTEM WAIT BLOBS CLEANUP '${disk_name}'"
+${CLICKHOUSE_CLIENT} -q "SYSTEM WAIT BLOBS CLEANUP '${disk_name}'; DROP TABLE holder SYNC"

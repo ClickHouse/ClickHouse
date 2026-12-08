@@ -73,11 +73,11 @@ python3 "$PY" > "$FIFO" 2>/dev/null &
 GCS_PID=$!
 # The fixture has to be gone, and every dead blob of it removed, while the fake GCS still answers: a
 # table left behind would send the background removal of its blobs to a dead endpoint over and over.
+# The disks set `wait_for_blob_removal`, so a drop returns once the blobs it removes are gone; `SYSTEM WAIT
+# BLOBS CLEANUP` cannot be used, because a disk is unregistered together with the last table using it.
 cleanup() {
     $CLICKHOUSE_CLIENT --query "
-        DROP TABLE IF EXISTS uk_ok SYNC; DROP TABLE IF EXISTS uk_unavailable SYNC;
-        SYSTEM WAIT BLOBS CLEANUP '${CLICKHOUSE_DATABASE}_ok';
-        SYSTEM WAIT BLOBS CLEANUP '${CLICKHOUSE_DATABASE}_unavailable';" > /dev/null 2>&1
+        DROP TABLE IF EXISTS uk_ok SYNC; DROP TABLE IF EXISTS uk_unavailable SYNC;" > /dev/null 2>&1
     kill $GCS_PID 2>/dev/null; wait $GCS_PID 2>/dev/null; rm -f "$FIFO" "$PY"
 }
 trap cleanup EXIT
@@ -92,7 +92,8 @@ for BUCKET in ok unavailable; do
         ENGINE = MergeTree ORDER BY id UNIQUE KEY (id)
         SETTINGS disk = disk(name = '${CLICKHOUSE_DATABASE}_$BUCKET', type = gcs,
             endpoint = 'http://127.0.0.1:$PORT/$BUCKET/p/',
-            use_environment_credentials = 0, skip_access_check = 1, retry_attempts = 0);
+            use_environment_credentials = 0, skip_access_check = 1, retry_attempts = 0,
+            wait_for_blob_removal = 1);
         SYSTEM STOP MERGES uk_$BUCKET;
         INSERT INTO uk_$BUCKET SELECT number, 'v' FROM numbers(2);"
 done
