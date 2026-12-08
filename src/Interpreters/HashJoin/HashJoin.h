@@ -8,6 +8,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <variant>
 #include <vector>
 
@@ -873,10 +874,12 @@ private:
     void selectAutoFingerprints(const ScatteredBlock & block, bool has_stream_history);
     bool fingerprintIndexFits(size_t bytes, const ScatteredBlock & block, bool adopt_wrapper = true) const;
     void selectPartitionedFingerprints(const ScatteredBlock & block, bool use_current_block);
-    bool monitorPartitionedFingerprints(const ScatteredBlock & block);
+    bool monitorPartitionedFingerprints(const ScatteredBlock & block, std::span<const size_t> positions);
     void disableFingerprintBucket(size_t bucket);
     /// Whether this probe block can use the fused lookup on the original cells.
-    bool monitorAutoFingerprints(const ScatteredBlock & block);
+    bool monitorAutoFingerprints(const ScatteredBlock & block, FingerprintProbeHistory * stream);
+    /// Callers without a probe-stream history share a sampling position.
+    std::atomic<size_t> shared_monitor_rows{0};
     std::optional<TypeIndex> asof_type;
     const ASOFJoinInequality asof_inequality;
 

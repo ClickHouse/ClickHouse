@@ -16,7 +16,7 @@ CREATE TABLE fp_monitor_probe (seq UInt64, later_misses Nullable(UInt64), later_
 INSERT INTO fp_monitor_build SELECT number, 1 FROM numbers(512);
 -- Each insert supplies one block. Distinct misses justify preparation in both queries.
 INSERT INTO fp_monitor_probe SELECT number, number + 512, number + 512 FROM numbers(8192);
--- All 128 positions are sampled, but just one row probes the map.
+-- Only one row in the short block probes the map. Sampling it must not retire the index.
 INSERT INTO fp_monitor_probe SELECT 8192 + number, if(number = 0, 0, NULL), if(number = 0, 0, NULL) FROM numbers(128);
 INSERT INTO fp_monitor_probe SELECT 8320 + number, 8704 + number, intHash64(number) % 512 FROM numbers(8192);
 
@@ -29,7 +29,7 @@ SYSTEM FLUSH LOGS query_log;
 WITH (SELECT lower(value) IN ('aarch64', 'arm64') FROM system.build_options WHERE name = 'SYSTEM_PROCESSOR') AS is_arm
 SELECT log_comment,
        ProfileEvents['HashJoinAutoFingerprintSelected'] = is_arm,
-       ProfileEvents['HashJoinAutoFingerprintSampleRows'] = if(is_arm, 4096 + 1 + 128, 0),
+       if(is_arm, ProfileEvents['HashJoinAutoFingerprintSampleRows'] BETWEEN 4096 + 128 AND 4096 + 129, ProfileEvents['HashJoinAutoFingerprintSampleRows'] = 0),
        ProfileEvents['HashJoinAutoFingerprintDisabled'] = (is_arm AND log_comment = 'fp_monitor_sparse_then_hits')
 FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish'

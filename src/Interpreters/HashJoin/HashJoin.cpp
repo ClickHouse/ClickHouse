@@ -1727,10 +1727,46 @@ struct FingerprintSample
     }
 };
 
+constexpr size_t fingerprint_sample_stride = LateFingerprintAdmission::volume / AutoFingerprintPolicy::initial_sample_rows;
+static_assert(std::has_single_bit(fingerprint_sample_stride));
+
+/// Pick one position in each power-of-two group of source rows, including groups split across blocks.
+/// The caller reserves space for the groups intersecting this block, including its partial ends.
+std::span<const size_t>
+fingerprintSamplePositions(std::span<size_t> positions, size_t rows, size_t preceding_rows, size_t stride, UInt64 seed)
+{
+    size_t group = preceding_rows / stride;
+    size_t offset = preceding_rows % stride;
+    size_t sampled = 0;
+    for (size_t first = 0; first < rows; ++group)
+    {
+        const size_t length = std::min(rows - first, stride - offset);
+        const size_t position = intHash64(group ^ seed) & (stride - 1);
+        if (position >= offset && position - offset < length)
+            positions[sampled++] = first + (position - offset);
+        first += length;
+        offset = 0;
+    }
+
+    return positions.first(sampled);
+}
+
 template <typename Callback>
-size_t visitFingerprintSample(const ScatteredBlock & block, const FingerprintProbeKeys & keys, size_t max_size, Callback && visit)
+size_t visitFingerprintSample(
+    const ScatteredBlock & block, const FingerprintProbeKeys & keys, size_t max_size, std::span<const size_t> positions, Callback && visit)
 {
     const size_t rows = block.rows();
+    const auto visit_row = [&](size_t row)
+    {
+        if (auto value_row = keys.eligibleValueRow(block.getSelector()[row]))
+            visit(keys.key(*value_row));
+    };
+    if (!positions.empty())
+    {
+        for (size_t row : positions)
+            visit_row(row);
+        return positions.size();
+    }
     const size_t target = std::min(rows, max_size);
     if (!target)
         return 0;
@@ -1746,9 +1782,7 @@ size_t visitFingerprintSample(const ScatteredBlock & block, const FingerprintPro
         if (row < rows)
         {
             ++sampled;
-            const size_t source_row = block.getSelector()[row];
-            if (auto value_row = keys.eligibleValueRow(source_row))
-                visit(keys.key(*value_row));
+            visit_row(row);
         }
         position = (position + 0x9e3779b97f4a7c15ULL) & mask;
     }
@@ -1768,22 +1802,27 @@ FingerprintSample summarizeFingerprintKeys(const HashJoinTable & table, std::spa
 }
 
 FingerprintSample sampleFingerprintKeys(
-    const ScatteredBlock & block, const FingerprintProbeKeys & keys, const HashJoinTable & table, std::span<UInt64> buffer)
+    const ScatteredBlock & block,
+    const FingerprintProbeKeys & keys,
+    const HashJoinTable & table,
+    std::span<UInt64> buffer,
+    std::span<const size_t> positions = {})
 {
     size_t eligible = 0;
-    const size_t source = visitFingerprintSample(block, keys, buffer.size(), [&](UInt64 key) { buffer[eligible++] = key; });
+    const size_t source = visitFingerprintSample(block, keys, buffer.size(), positions, [&](UInt64 key) { buffer[eligible++] = key; });
     return summarizeFingerprintKeys(table, buffer.first(eligible), source);
 }
 
 /// Count-sort a single bounded source sample. Each eligible key belongs to exactly one physical bucket.
 template <size_t SampleSize, typename Callback>
-size_t visitPartitionSamples(const ScatteredBlock & block, const FingerprintProbeKeys & keys, Callback && visit)
+size_t
+visitPartitionSamples(const ScatteredBlock & block, const FingerprintProbeKeys & keys, std::span<const size_t> positions, Callback && visit)
 {
     std::array<UInt64, SampleSize> values; // NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init) - only the filled sample prefix is partitioned
     std::array<UInt8, SampleSize> buckets; // NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init) - only the filled sample prefix is partitioned
     std::array<size_t, NUM_HASH_TABLE_BUCKETS + 1> offsets{};
     size_t eligible = 0;
-    const size_t source = visitFingerprintSample(block, keys, SampleSize, [&](UInt64 key)
+    const size_t source = visitFingerprintSample(block, keys, SampleSize, positions, [&](UInt64 key)
     {
         const auto bucket = static_cast<UInt8>(keys.bucket(key));
         values[eligible] = key;
@@ -2011,27 +2050,13 @@ FingerprintProbeCounts HashJoin::observeFingerprintProbe(const ScatteredBlock & 
 {
     /// Spread one admission sample across the minimum probe volume. Carry the position across blocks
     /// so splitting a stream into tiny blocks does not increase the sampling rate.
-    constexpr size_t min_stride = LateFingerprintAdmission::volume / AutoFingerprintPolicy::initial_sample_rows;
-    static_assert(std::has_single_bit(min_stride));
     constexpr size_t limit = AutoFingerprintPolicy::monitor_sample_rows;
     const size_t rows = block.rows();
-    const size_t stride = std::max(min_stride, std::bit_ceil(1 + (rows - 1) / limit));
-    size_t group = stream.completed_rows / stride;
-    size_t offset = stream.completed_rows % stride;
-    /// A block can cover partial groups at both ends. At most limit + 1 groups intersect it.
-    std::array<size_t, limit + 1> positions; // NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init) - filled below
-    size_t sampled = 0;
-    for (size_t first = 0; first < rows; ++group)
-    {
-        const size_t length = std::min(rows - first, stride - offset);
-        const size_t position = intHash64(group ^ stream.sample_seed) & (stride - 1);
-        if (position >= offset && position - offset < length)
-            positions[sampled++] = first + (position - offset);
-        first += length;
-        offset = 0;
-    }
-
-    if (!sampled)
+    const size_t stride = std::max(fingerprint_sample_stride, std::bit_ceil(1 + (rows - 1) / limit));
+    std::array<size_t, limit + 1>
+        positions; // NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init) - filled by fingerprintSamplePositions
+    const auto sample = fingerprintSamplePositions(positions, rows, stream.completed_rows, stride, stream.sample_seed);
+    if (sample.empty())
         return {rows, 0, 0};
     auto keys = fingerprintProbeKeys(block, *table_join, keyType());
     if (!keys)
@@ -2039,7 +2064,7 @@ FingerprintProbeCounts HashJoin::observeFingerprintProbe(const ScatteredBlock & 
 
     std::array<UInt64, limit + 1> buffer; // NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init) - filled below
     size_t eligible = 0;
-    for (size_t position : std::span(positions).first(sampled))
+    for (size_t position : sample)
         if (auto value_row = keys->eligibleValueRow(block.getSelector()[position]))
             buffer[eligible++] = keys->key(*value_row);
     const size_t hits = data->tables.front()->countFingerprintSampleHits(std::span(buffer).first(eligible));
@@ -2142,7 +2167,7 @@ void HashJoin::selectPartitionedFingerprints(const ScatteredBlock & block, bool 
     /// One probe stream can alternate among all buckets. Charge the combined cell buffers when checking cache fit.
     const bool cells_fit_in_l2 = table.bufferBytes() <= getMinBytesForPrefetchInJoin();
     ProfileEvents::increment(ProfileEvents::HashJoinAutoFingerprintCapacity, table.bufferSizeInCells());
-    visitPartitionSamples<AutoFingerprintPolicy::initial_sample_rows>(block, *keys, [&](size_t i, std::span<UInt64> values, size_t source)
+    visitPartitionSamples<AutoFingerprintPolicy::initial_sample_rows>(block, *keys, {}, [&](size_t i, std::span<UInt64> values, size_t source)
     {
         const auto [build_keys, capacity] = geometry[i];
         if (!geometry[i].canPrepare())
@@ -2187,7 +2212,7 @@ void HashJoin::disableFingerprintBucket(size_t bucket)
         fingerprint_decision.store("disabled after probe pattern changed", std::memory_order_relaxed);
 }
 
-bool HashJoin::monitorPartitionedFingerprints(const ScatteredBlock & block)
+bool HashJoin::monitorPartitionedFingerprints(const ScatteredBlock & block, std::span<const size_t> positions)
 {
     auto & table = *data->tables.front();
     auto keys = fingerprintProbeKeys(block, *table_join, keyType());
@@ -2200,7 +2225,7 @@ bool HashJoin::monitorPartitionedFingerprints(const ScatteredBlock & block)
     }
     size_t inactive_bucket_rows = 0;
     constexpr auto rows = AutoFingerprintPolicy::monitor_sample_rows;
-    const size_t eligible = visitPartitionSamples<rows>(block, *keys, [&](size_t i, std::span<UInt64> values, size_t source)
+    const size_t eligible = visitPartitionSamples<rows>(block, *keys, positions, [&](size_t i, std::span<UInt64> values, size_t source)
     {
         if (table.fingerprintsEnabled(i))
         {
@@ -2215,17 +2240,42 @@ bool HashJoin::monitorPartitionedFingerprints(const ScatteredBlock & block)
         inactive_bucket_rows += values.size();
     });
     /// Use the ordinary probe when every sampled key visits an inactive bucket. Skipped `NULL` and masked rows need no lookup.
-    /// Unsampled keys still go through their normal equality check. Later blocks can use the indexes.
-    return inactive_bucket_rows == eligible;
+    /// Keep per-bucket routing for sparse samples from short blocks.
+    return positions.empty() && inactive_bucket_rows == eligible;
 }
 
-bool HashJoin::monitorAutoFingerprints(const ScatteredBlock & block)
+bool HashJoin::monitorAutoFingerprints(const ScatteredBlock & block, FingerprintProbeHistory * stream)
 {
     auto & table = *data->tables.front();
     if (!table.activeFingerprintBuckets())
         return false;
+    /// On short blocks, checking 128 keys per block can duplicate every lookup. Use the same
+    /// row density as standby admission and carry the position across short blocks.
+    constexpr size_t short_block = AutoFingerprintPolicy::initial_sample_rows;
+    constexpr size_t max_positions = short_block / fingerprint_sample_stride + 1;
+    static_assert(max_positions <= AutoFingerprintPolicy::monitor_sample_rows);
+    std::array<size_t, max_positions>
+        buffer_positions; // NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init) - filled by fingerprintSamplePositions
+    std::span<const size_t> positions;
+    if (block.rows() < short_block)
+    {
+        size_t preceding_rows;
+        if (stream)
+        {
+            preceding_rows = stream->monitored_short_rows;
+            if (!preceding_rows && !stream->completed_rows)
+                stream->sample_seed = intHash64(late_admission.nextStreamNumber() + 1);
+            stream->monitored_short_rows += block.rows();
+        }
+        else
+            preceding_rows = shared_monitor_rows.fetch_add(block.rows(), std::memory_order_relaxed);
+        positions = fingerprintSamplePositions(
+            buffer_positions, block.rows(), preceding_rows, fingerprint_sample_stride, stream ? stream->sample_seed : 0);
+        if (positions.empty())
+            return false;
+    }
     if (build_layout.two_level)
-        return monitorPartitionedFingerprints(block);
+        return monitorPartitionedFingerprints(block, positions);
     auto keys = fingerprintProbeKeys(block, *table_join, keyType());
     if (!keys)
     {
@@ -2234,11 +2284,11 @@ bool HashJoin::monitorAutoFingerprints(const ScatteredBlock & block)
     }
     constexpr size_t rows = AutoFingerprintPolicy::monitor_sample_rows;
     std::array<UInt64, rows> buffer; // NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init) - `sampleFingerprintKeys` fills the eligible prefix before lookup
-    const auto sample = sampleFingerprintKeys(block, *keys, table, buffer);
+    const auto sample = sampleFingerprintKeys(block, *keys, table, buffer, positions);
     /// A block of `NULL` or masked keys has no tag comparisons to make. Keep the index for the next block.
-    /// The ordinary probe also finds any eligible keys outside this sample.
+    /// A sparse sample from a short block has too little evidence to switch lookup for the whole block.
     if (!sample.eligible)
-        return true;
+        return positions.empty();
     const bool frequent_hits = table.shouldDisableFingerprintBucket(0, sample.eligible, sample.hits, /*repeats=*/0);
     const bool repeated_keys = block.rows() >= AutoFingerprintPolicy::min_monitor_rows_for_reuse && sample.eligible >= rows / 2
         && AutoFingerprintPolicy::hasFrequentKeyReuse(sample.distinct, sample.eligible);
@@ -2351,7 +2401,7 @@ JoinResultPtr HashJoin::runJoinDispatch(
                     stream->sample_seed = intHash64(late_admission.nextStreamNumber() + 1);
                 observation = observeFingerprintProbe(block, *stream);
             }
-            left_block_state.use_ordinary_fingerprint_lookup = !initialized_here && !admitted && monitorAutoFingerprints(block);
+            left_block_state.use_ordinary_fingerprint_lookup = !initialized_here && !admitted && monitorAutoFingerprints(block, stream);
         }
     }
 

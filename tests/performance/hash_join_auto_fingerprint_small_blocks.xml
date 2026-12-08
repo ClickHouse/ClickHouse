@@ -20,6 +20,10 @@
     </settings>
     <create_query>CREATE TABLE fp_block_build (k UInt64, v UInt64) ENGINE = Memory</create_query>
     <fill_query>INSERT INTO fp_block_build SELECT intHash64(number), number FROM numbers(131072)</fill_query>
+    <create_query>CREATE TABLE fp_active_block_probe (k UInt64) ENGINE = Memory</create_query>
+    <fill_query>INSERT INTO fp_active_block_probe SELECT intHash64(131072 + number) FROM numbers(65536)</fill_query>
+    <fill_query>INSERT INTO fp_active_block_probe SELECT intHash64(196608 + number) FROM numbers(2097152) SETTINGS max_block_size = 128, min_insert_block_size_rows = 0, min_insert_block_size_bytes = 0, max_insert_threads = 1</fill_query>
+    <drop_query>DROP TABLE IF EXISTS fp_active_block_probe</drop_query>
     <drop_query>DROP TABLE IF EXISTS fp_block_build</drop_query>
     <query>
         SELECT count(), sum(b.v)
@@ -27,4 +31,6 @@
         ALL INNER JOIN fp_block_build AS b USING (k)
         SETTINGS max_block_size = 128
     </query>
+    <!-- One full miss block permits admission before the stream fragments into 128-row blocks. -->
+    <query>SELECT count(), sum(b.v) FROM fp_active_block_probe AS p ALL INNER JOIN fp_block_build AS b USING (k)</query>
 </test>
