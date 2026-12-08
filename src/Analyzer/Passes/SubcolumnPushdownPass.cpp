@@ -226,6 +226,12 @@ bool partsResolveToSubcolumn(const StorageSnapshotPtr & storage_snapshot, const 
 /// part of a `MergeTree` stores the column under exactly the type of the table metadata. For a column with dynamic
 /// subcolumns (`JSON`, `Dynamic`), other storages that can hide such parts behind them (`Distributed`, `Merge`,
 /// `Buffer`, ...) are not accepted; they are rejected by `storageReadsItsOwnData` anyway.
+/// A part that lacks the column (added by `ALTER TABLE t ADD COLUMN` after the part was written) is rejected too:
+/// the reader fills a missing column from its default expression separately for each read step, so with a
+/// nondeterministic default (`DEFAULT arrayMap(x -> tuple(x, x), [rand64()])[1]`) `tup.a` read in `PREWHERE` and
+/// `tup.b` read later are computed from different values, while reading the whole tuple computes it once (see
+/// https://github.com/ClickHouse/ClickHouse/issues/138768). This is the same rule as in
+/// `ReadFromMergeTree::canReadColumnsAhead`.
 bool storageReadsSubcolumnWithoutConversion(const StorageSnapshotPtr & storage_snapshot, const NameAndTypePair & column_in_table)
 {
     const auto & type_in_storage = column_in_table.getTypeInStorage();
@@ -248,7 +254,7 @@ bool storageReadsSubcolumnWithoutConversion(const StorageSnapshotPtr & storage_s
     for (const auto & part : *snapshot_data->parts)
     {
         auto column_in_part = part.data_part->getColumns().tryGetByName(name_in_storage);
-        if (column_in_part && !column_in_part->type->equals(*type_in_storage))
+        if (!column_in_part || !column_in_part->type->equals(*type_in_storage))
             return false;
     }
 
