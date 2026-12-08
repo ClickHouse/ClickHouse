@@ -298,3 +298,54 @@ def test_every_attribution_has_to_keep_merged_by():
         f"* Integrated before. {_link(2)} {BY_ALICE_AND_BOB}. {_link(1)} {AGENT}.",
     )
     assert cn.lost_merged_by(OLD, edited, "2612") == ["1"]
+
+
+def _shell(commands, script_ok=True, changed=True):
+    """`Shell.check` of the nightly job: records the commands, and answers for
+    the script and for `git diff --quiet`."""
+
+    def check(command, **_):
+        commands.append(command)
+        if "changelog.py" in command:
+            return script_ok
+        if command.startswith("git diff --quiet"):
+            return not changed
+        return True
+
+    return mock.patch.object(cn.Shell, "check", side_effect=check)
+
+
+def test_nightly_job_adds_merged_by_where_it_is_missing():
+    commands = []
+    with mock.patch.object(cn, "refresh_gh_token") as refresh, _shell(commands):
+        assert cn.add_merged_by("26.12").startswith("Added")
+    refresh.assert_called_once()
+    assert commands[1] == (
+        'GH_TOKEN="$(gh auth token)" '
+        'docker run --rm -u "$(id -u):$(id -g)" -e PYTHONUNBUFFERED=1 -e CI=1 '
+        "-e GH_TOKEN --network=host --volume=$(pwd):/wd --workdir=/wd "
+        "clickhouse/style-test:latest sh -c "
+        "'./ci/tools/changelog.py -v --gh-user-or-token \"$GH_TOKEN\" "
+        "--add-merged-by CHANGELOG.md'"
+    )
+    assert commands[-2] == "git add CHANGELOG.md"
+    assert commands[-1].startswith(
+        "git commit -m 'Update changelog for 26.12: say who merged"
+    )
+    # The commit is not a generation: it does not move the generation point
+    assert cn.STATE_TRAILER not in commands[-1]
+
+
+def test_nightly_job_commits_nothing_when_nothing_is_missing():
+    commands = []
+    with mock.patch.object(cn, "refresh_gh_token"), _shell(commands, changed=False):
+        assert cn.add_merged_by("26.12").startswith("No attribution")
+    assert not [c for c in commands if c.startswith(("git add", "git commit"))]
+
+
+def test_nightly_job_reports_a_failure_of_the_script():
+    commands = []
+    with mock.patch.object(cn, "refresh_gh_token"), _shell(commands, script_ok=False):
+        with pytest.raises(RuntimeError, match="--add-merged-by failed"):
+            cn.add_merged_by("26.12")
+    assert not [c for c in commands if c.startswith("git")]

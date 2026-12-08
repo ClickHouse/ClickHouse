@@ -755,10 +755,10 @@ Copy the whole citation character by character when you move, rewrite or
 merge the entry, or append its link to another bullet. Don't shorten it to
 `([Groene AI](...))`, don't move `merged by` into the prose, and don't
 fold the citations of two PRs into one — `merged by` says who answers for
-*that* PR. The generator asks GitHub for it once, so a dropped one is not
-written again; the `NightlyChangelog` job rejects an edit that changes it.
+*that* PR. The `NightlyChangelog` job rejects an edit that changes it.
 If an entry of an agent's PR has no `merged by` (written before the rule,
-or lost), `ci/tools/changelog.py --add-merged-by CHANGELOG.md` adds it.
+or lost), `ci/tools/changelog.py --add-merged-by CHANGELOG.md` adds it;
+the nightly job runs that on its branch before every generation.
 
 When in doubt, leave them as separate bullets — over-merging makes
 attribution confusing.
