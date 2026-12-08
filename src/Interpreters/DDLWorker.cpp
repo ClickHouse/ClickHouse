@@ -1517,6 +1517,7 @@ void DDLWorker::markReplicasActive(bool reinitialized)
         }
     }
 
+    bool skipped_by_recheck = false;
     for (const auto & host_id : local_host_ids)
     {
         auto it = active_node_holders.find(host_id);
@@ -1572,7 +1573,10 @@ void DDLWorker::markReplicasActive(bool reinitialized)
             if (auto removed = zookeeper->tryDeleteEphemeralNodeIfContentMatches(active_path, active_id); !removed)
             {
                 if (!is_still_local())
+                {
+                    skipped_by_recheck = true;
                     continue;
+                }
                 throw Exception(ErrorCodes::REPLICA_ALREADY_EXISTS, "{}", removed.error());
             }
         }
@@ -1604,6 +1608,10 @@ void DDLWorker::markReplicasActive(bool reinitialized)
         std::lock_guard lock{checked_host_id_set_mutex};
         checked_host_id_set = checking_host_ids;
     }
+
+    /// DNS changed during the wait, so other host IDs may have changed too: classify them again.
+    if (skipped_by_recheck)
+        host_ids_updated = true;
 }
 
 void DDLWorker::cleanupStaleReplicas(Int64 current_time_seconds, const ZooKeeperPtr & zookeeper)
