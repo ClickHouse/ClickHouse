@@ -1193,9 +1193,11 @@ size_t Aggregator::collectAdaptiveTableStatistics(
         /// A `uniqExact` or `uniqExactIf` rank adds the distinct count of the cell: the distinct count of a merged group
         /// is at most the sum of those of the cells and records merged into it, so the bins bound it as they bound a row
         /// count.
-        ColumnUInt64::MutablePtr scratch;
-        if ((bins || max_count_per_bucket || table_threshold) && bucket_top_k_rank == BucketTopKRank::FinalizedResult)
-            scratch = ColumnUInt64::create();
+        MutableColumnPtr scratch;
+        if ((bins || max_count_per_bucket || table_threshold)
+            && (bucket_top_k_rank == BucketTopKRank::FinalizedResult || bucket_top_k_rank == BucketTopKRank::Extremum))
+            scratch = createBucketTopKRankScratch();
+        const bool extremum_bins = bins && bins->isExtremum();
 
         /// The threshold takes its lock for every offer, so the ranks reach it a batch at a time.
         std::array<UInt64, 1024> rank_batch{};
@@ -1216,7 +1218,12 @@ size_t Aggregator::collectAdaptiveTableStatistics(
                     {
                         const UInt64 count = bucketTopKRank(mapped, scratch.get(), arena);
                         if (bins)
-                            bins->add(hash_of(), count);
+                        {
+                            if (extremum_bins)
+                                bins->addExtreme(hash_of(), count);
+                            else
+                                bins->add(hash_of(), count);
+                        }
                         if (max_count_per_bucket)
                         {
                             UInt64 & maximum = (*max_count_per_bucket)[adaptiveCountBin(hash_of()) / adaptive_count_bins_per_bucket];
@@ -1266,9 +1273,9 @@ std::optional<UInt64> Aggregator::adaptiveNullKeyRank(AggregatedDataVariants & v
         {
             if (!method.data.hasNullKeyData())
                 return;
-            ColumnUInt64::MutablePtr scratch;
-            if (bucket_top_k_rank == BucketTopKRank::FinalizedResult)
-                scratch = ColumnUInt64::create();
+            MutableColumnPtr scratch;
+            if (bucket_top_k_rank == BucketTopKRank::FinalizedResult || bucket_top_k_rank == BucketTopKRank::Extremum)
+                scratch = createBucketTopKRankScratch();
             rank = bucketTopKRank(method.data.getNullKeyData(), scratch.get(), variants.aggregates_pool);
         }
     };
@@ -1299,19 +1306,26 @@ void NO_INLINE Aggregator::addMergeCountedTablesToBounds(
 {
     if constexpr (MapAggregationMethod<Method>)
     {
-        ColumnUInt64::MutablePtr scratch;
+        MutableColumnPtr scratch;
+        const bool extremum = pruning.isExtremum();
         for (size_t i = 1; i < data.size(); ++i)
         {
             if (!pruning.isMergeCounted(*data[i]))
                 continue;
-            if (!scratch && bucket_top_k_rank == BucketTopKRank::FinalizedResult)
-                scratch = ColumnUInt64::create();
+            if (!scratch && (bucket_top_k_rank == BucketTopKRank::FinalizedResult || bucket_top_k_rank == BucketTopKRank::Extremum))
+                scratch = createBucketTopKRankScratch();
             forEachCellOfSourceBucket<Method>(
                 *data[i],
                 layout,
                 bucket,
                 [&](const auto &, AggregateDataPtr & mapped, size_t hash)
-                { AdaptiveTopKPruning::addToBounds(bounds, hash, bucketTopKRank(mapped, scratch.get(), arena)); });
+                {
+                    const UInt64 rank = bucketTopKRank(mapped, scratch.get(), arena);
+                    if (extremum)
+                        AdaptiveTopKPruning::raiseBound(bounds, hash, rank);
+                    else
+                        AdaptiveTopKPruning::addToBounds(bounds, hash, rank);
+                });
         }
     }
 }
@@ -1636,7 +1650,8 @@ Aggregator::AggregatedChunks Aggregator::mergeAndConvertAdaptiveBucketImpl(
         /// other unit outputs its groups.
         if (threshold)
         {
-            std::span<const UInt64> ranks = bucketTopKRanks(chunk.chunk);
+            PaddedPODArray<UInt64> rank_keys;
+            std::span<const UInt64> ranks = bucketTopKRanks(chunk.chunk, rank_keys);
             /// The conversion outputs a kept NULL key first (see `convertOneBucketToChunkTopKImpl`). When the
             /// threshold took a rank of it before the merge, its exact rank replaces that one instead of
             /// being offered again, because an offer counts a group once.
