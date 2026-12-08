@@ -72,19 +72,25 @@ struct CancelDelivery
     const FrontendContext * ctx;
     Backend * backend;
     const String * packet;
-    std::chrono::steady_clock::time_point deadline;   /// Of the whole broadcast.
+    /// Of the whole broadcast. None if it has no time budget (`handshake_timeout_ms` is zero).
+    std::optional<std::chrono::steady_clock::time_point> deadline;
     std::atomic<size_t> * delivered;
 };
 
-/// The time left for one step of a delivery, in milliseconds. Zero if the broadcast is over:
-/// its time budget is used up, or the proxy is shutting down.
-UInt64 remainingForDelivery(const CancelDelivery & task)
+/// The timeout of one step of a delivery, in milliseconds, zero meaning no timeout (as for the socket timeouts).
+/// None if the broadcast is over: its time budget is used up, or the proxy is shutting down.
+std::optional<UInt64> remainingForDelivery(const CancelDelivery & task)
 {
     if (relaysAborted())
-        return 0;
+        return {};
+    const UInt64 connect_timeout_ms = task.ctx->config.connect_timeout_ms;
+    if (!task.deadline)
+        return connect_timeout_ms;
     const auto remaining_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
-        task.deadline - std::chrono::steady_clock::now()).count();
-    return remaining_ms > 0 ? std::min<UInt64>(task.ctx->config.connect_timeout_ms, remaining_ms) : 0;
+        *task.deadline - std::chrono::steady_clock::now()).count();
+    if (remaining_ms <= 0)
+        return {};
+    return connect_timeout_ms ? std::min<UInt64>(connect_timeout_ms, remaining_ms) : static_cast<UInt64>(remaining_ms);
 }
 
 int deliverCancelRequest(CancelDelivery * task) noexcept
@@ -113,9 +119,10 @@ int deliverCancelRequest(CancelDelivery * task) noexcept
         }
 
         /// The connection has what is left of the budget after the resolution.
-        const UInt64 timeout_ms = remainingForDelivery(*task);
-        if (!timeout_ms)
+        const std::optional<UInt64> remaining_ms = remainingForDelivery(*task);
+        if (!remaining_ms)
             return 0;
+        const UInt64 timeout_ms = *remaining_ms;
         FiberSocket socket = FiberSocket::connect(address, timeout_ms);
         socket.setTimeouts(timeout_ms, timeout_ms);
         socket.sendAll(task->packet->data(), task->packet->size());
@@ -155,13 +162,15 @@ void broadcastCancelRequest(const String & packet, const FrontendContext & ctx)
         return backend->isAlive(backendPortFor(ListenerProtocol::PostgreSQL, backend->config(), ctx.listener.port));
     });
 
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(ctx.config.handshake_timeout_ms);
+    /// Zero `handshake_timeout_ms` means no timeout, as for the handshake itself (see `armHandshakeDeadline`).
+    std::optional<std::chrono::steady_clock::time_point> deadline;
+    if (ctx.config.handshake_timeout_ms)
+        deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(ctx.config.handshake_timeout_ms);
     std::atomic<size_t> delivered = 0;
     size_t attempted = 0;
     while (attempted < backends.size())
     {
-        const auto remaining_ms = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now()).count();
-        if (remaining_ms <= 0 || relaysAborted())
+        if (relaysAborted() || (deadline && *deadline <= std::chrono::steady_clock::now()))
             break;
         const size_t batch_size = std::min(backends.size() - attempted, max_concurrent_deliveries);
         std::vector<silk::FiberFuture> futures(batch_size);
