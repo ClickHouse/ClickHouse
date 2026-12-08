@@ -1,3 +1,4 @@
+-- Tags: no-replicated-database
 -- CLEAR COLUMN keeps the column, so later commands of the same ALTER must still see it.
 DROP TABLE IF EXISTS t_clear_modify;
 CREATE TABLE t_clear_modify (x UInt8, y String DEFAULT 'Hello') ENGINE = MergeTree ORDER BY x;
