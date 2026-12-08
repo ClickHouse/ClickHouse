@@ -11,8 +11,10 @@ INSERT INTO keys_alias_create_no_read VALUES (NULL), (1), (2);
 
 CREATE TABLE t_alias_create_no_read (p Nullable(UInt64), f Nullable(UInt8) ALIAS p IN keys_alias_create_no_read) ENGINE = MergeTree ORDER BY tuple();
 
+-- Count the selected parts rather than `read_rows`: in a `Replicated` database the initiator of `CREATE TABLE`
+-- also reads the rows of the DDL status of the replicas, which are not a read of a table.
 SYSTEM FLUSH LOGS query_log;
-SELECT read_rows, ProfileEvents['SelectedRows'] FROM system.query_log
+SELECT ProfileEvents['SelectedParts'] FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND query LIKE 'CREATE TABLE t_alias_create_no_read %';
 
 INSERT INTO t_alias_create_no_read VALUES (1), (5), (NULL);
