@@ -138,7 +138,7 @@ TEST(QueryPlanSerialization, ReadFromTableWireFormatKeepsLegacyLayout)
     /// because readers of older versions consume it whenever the flag is set.
     for (bool use_parallel_replicas : {false, true})
     {
-        for (size_t version : {size_t{0}, size_t{DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_STEP_VERSIONS}, size_t{DBMS_QUERY_PLAN_SERIALIZATION_VERSION}})
+        for (size_t version : {size_t{DBMS_MIN_SUPPORTED_QUERY_PLAN_SERIALIZATION_VERSION}, size_t{DBMS_QUERY_PLAN_SERIALIZATION_VERSION}})
         {
             const auto with_mapping = serializePlan(makeReadFromTablePlan(use_parallel_replicas, true), version);
             const auto without_mapping = serializePlan(makeReadFromTablePlan(use_parallel_replicas, false), version);

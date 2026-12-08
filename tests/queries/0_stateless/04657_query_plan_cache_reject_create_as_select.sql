@@ -15,8 +15,8 @@ SET log_comment = 'qpc_ctas_second';
 CREATE TABLE qpc_ctas_second ENGINE = MergeTree ORDER BY a AS SELECT a FROM qpc_ctas_source;
 SET log_comment = '';
 
-SELECT groupArray(a) FROM qpc_ctas_first;
-SELECT groupArray(a) FROM qpc_ctas_second;
+SELECT arraySort(groupArray(a)) FROM qpc_ctas_first;
+SELECT arraySort(groupArray(a)) FROM qpc_ctas_second;
 
 SYSTEM FLUSH LOGS query_log;
 SELECT
