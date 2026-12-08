@@ -9,6 +9,7 @@
 #include <Storages/ObjectStorage/StorageObjectStorage.h>
 #include <Storages/ColumnsDescription.h>
 #include <Common/getNumberOfCPUCoresToUse.h>
+#include <Common/SipHash.h>
 
 
 namespace DB
@@ -63,7 +64,8 @@ namespace
 ObjectStorageQueueTableMetadata::ObjectStorageQueueTableMetadata(
     const ObjectStorageQueueSettings & engine_settings,
     const ColumnsDescription & columns_,
-    const std::string & format_)
+    const std::string & format_,
+    const Source & source)
     : format_name(format_)
     , columns(columns_.toString(true))
     , mode(engine_settings[ObjectStorageQueueSetting::mode].toString())
@@ -81,6 +83,7 @@ ObjectStorageQueueTableMetadata::ObjectStorageQueueTableMetadata(
     , tracked_files_ttl_sec(engine_settings[ObjectStorageQueueSetting::tracked_file_ttl_sec])
     , failed_files_ttl_sec(engine_settings[ObjectStorageQueueSetting::failed_files_ttl_sec])
     , buckets(engine_settings[ObjectStorageQueueSetting::buckets])
+    , source_hash(source.getHash())
 {
     processing_threads_num_changed = engine_settings[ObjectStorageQueueSetting::processing_threads_num].changed;
     if (!processing_threads_num_changed && engine_settings[ObjectStorageQueueSetting::processing_threads_num] <= 1)
@@ -126,6 +129,7 @@ String ObjectStorageQueueTableMetadata::toString() const
     json.set("partitioning_mode", partitioning_mode);
     json.set("partition_regex", partition_regex);
     json.set("partition_component", partition_component);
+    json.set("source_hash", source_hash);
 
     std::ostringstream oss; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
     oss.exceptions(std::ios::failbit);
@@ -217,6 +221,7 @@ ObjectStorageQueueTableMetadata::ObjectStorageQueueTableMetadata(const Poco::JSO
     , tracked_files_limit(getOrDefault(json, "tracked_files_limit", "s3queue_", 0ULL))
     , tracked_files_ttl_sec(getOrDefault(json, "tracked_files_ttl_sec", "", getOrDefault(json, "tracked_file_ttl_sec", "s3queue_", 0ULL)))
     , buckets(getOrDefault(json, "buckets", "", 0ULL))
+    , source_hash(getOrDefault<String>(json, "source_hash", "", ""))
 {
     validateMode(mode);
 
@@ -238,11 +243,26 @@ ObjectStorageQueueTableMetadata ObjectStorageQueueTableMetadata::parse(const Str
     return ObjectStorageQueueTableMetadata(json);
 }
 
+String ObjectStorageQueueTableMetadata::Source::getHash() const
+{
+    if (empty())
+        return {};
+
+    /// With the lengths, bucket `ab` with path `c/*` and bucket `a` with path `bc/*` have different hashes.
+    SipHash hash;
+    for (const auto & part : {type, endpoint, bucket, path_pattern})
+    {
+        hash.update(part.size());
+        hash.update(part);
+    }
+    return getHexUIntLowercase(hash.get128());
+}
+
 void ObjectStorageQueueTableMetadata::adjustFromKeeper(const ObjectStorageQueueTableMetadata & from_zk)
 {
+    auto log = getLogger("ObjectStorageQueueTableMetadata");
     if (processing_threads_num != from_zk.processing_threads_num)
     {
-        auto log = getLogger("ObjectStorageQueueTableMetadata");
         const auto message = PreformattedMessage::create(
             "Using `processing_threads_num` from keeper: {} (local: {})",
             from_zk.processing_threads_num.load(), processing_threads_num.load());
@@ -266,6 +286,14 @@ void ObjectStorageQueueTableMetadata::adjustFromKeeper(const ObjectStorageQueueT
             failed_files_ttl_sec = from_zk.failed_files_ttl_sec.load();
         }
         /// else: user explicitly set it locally, let checkImmutableFieldsEquals throw METADATA_MISMATCH
+    }
+
+    /// `ALTER TABLE ... MODIFY SETTING buckets` of any table on the `keeper_path` migrates a queue with at most one
+    /// bucket in Keeper, so the definition of such a queue may lag the `buckets` stored in Keeper.
+    if (modeFromString(mode) == ObjectStorageQueueMode::ORDERED && buckets != from_zk.buckets && getBucketsNum() <= 1)
+    {
+        LOG_WARNING(log, "Using `buckets` from keeper: {} (local: {})", from_zk.buckets.load(), buckets.load());
+        buckets = from_zk.buckets.load();
     }
 }
 
@@ -291,6 +319,11 @@ void ObjectStorageQueueTableMetadata::checkImmutableFieldsEquals(const ObjectSto
             "Stored in ZooKeeper: {}, local: {}",
             from_zk.mode,
             mode);
+
+    if (!from_zk.source_hash.empty() && source_hash != from_zk.source_hash)
+        throw Exception(
+            ErrorCodes::METADATA_MISMATCH,
+            "Existing table metadata in ZooKeeper differs in source (storage type, endpoint, bucket or path)");
 
     if (bucketing_mode != from_zk.bucketing_mode)
         throw Exception(

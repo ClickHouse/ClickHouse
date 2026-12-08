@@ -6,7 +6,9 @@ message (STATUS "compiler C   = ${CMAKE_C_COMPILER} ${FULL_C_FLAGS}")
 message (STATUS "compiler CXX = ${CMAKE_CXX_COMPILER} ${FULL_CXX_FLAGS}")
 message (STATUS "LINKER_FLAGS = ${FULL_EXE_LINKER_FLAGS}")
 
-# Reproducible builds
-string (REPLACE "${PROJECT_SOURCE_DIR}" "." FULL_C_FLAGS_NORMALIZED "${FULL_C_FLAGS}")
-string (REPLACE "${PROJECT_SOURCE_DIR}" "." FULL_CXX_FLAGS_NORMALIZED "${FULL_CXX_FLAGS}")
-string (REPLACE "${PROJECT_SOURCE_DIR}" "." FULL_EXE_LINKER_FLAGS_NORMALIZED "${FULL_EXE_LINKER_FLAGS}")
+# Reproducible builds: the build directory (first, as it is usually in the source directory) is written as `./build`, and the
+# source directory as `.`.
+foreach (_flags FULL_C_FLAGS FULL_CXX_FLAGS FULL_EXE_LINKER_FLAGS)
+    string (REPLACE "${CMAKE_BINARY_DIR}" "./build" ${_flags}_NORMALIZED "${${_flags}}")
+    string (REPLACE "${PROJECT_SOURCE_DIR}" "." ${_flags}_NORMALIZED "${${_flags}_NORMALIZED}")
+endforeach ()
