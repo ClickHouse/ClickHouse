@@ -206,7 +206,7 @@ write_pcap(out_dir / "raw_ip.pcap", [(packet, len(packet)) for packet in raw_ip]
 write_pcap(out_dir / "ipv4.pcap", [(ipv4(17, udp), len(ipv4(17, udp)))], linktype=228)
 write_pcap(out_dir / "ipv6.pcap", [(ipv6(6, tcp), len(ipv6(6, tcp)))], linktype=229)
 
-# Link types dissected by `libtins` other than Ethernet. BSD loopback
+# Link types that are dissected other than Ethernet. BSD loopback
 # (`LINKTYPE_NULL`, 0) prefixes the packet with a 4-byte address family in the
 # byte order of the capturing host, here little-endian `AF_INET` (2). Linux
 # cooked capture (`LINKTYPE_LINUX_SLL`, 113) prefixes it with a 16-byte header:
@@ -479,3 +479,220 @@ mpls_multicast = [
 write_pcap(out_dir / "mpls_multicast.pcap", mpls_multicast)
 sll_mpls_multicast = struct.pack(">HHH", 0, 1, 6) + bytes.fromhex("0011223344550000") + struct.pack(">H", 0x8848) + mpls_labels + ipv4(17, udp)
 write_pcap(out_dir / "sll_mpls_multicast.pcap", [(sll_mpls_multicast, len(sll_mpls_multicast))], linktype=113)
+
+
+# The variants of the classic pcap container: timestamps in nanoseconds (the
+# magic number 0xA1B23C4D), a file written by a big-endian host, both at once,
+# the modified format (the magic number 0xA1B2CD34), whose record header has
+# eight more bytes, and the version 2.2, whose record header has the original
+# length before the captured one. The records are the first two packets of
+# `packets.pcap`, the second one cut to 34 bytes.
+def write_pcap_variant(path, byte_order, magic, version=(2, 4), nanoseconds=False, record_extra=b"", original_length_first=False):
+    records = [(packets[0], len(packets[0])), (packets[1][:34], len(packets[1]))]
+    with path.open("wb") as file:
+        file.write(struct.pack(byte_order + "IHHIIII", magic, version[0], version[1], 0, 0, 65535, 1))
+        for number, (packet, wire_length) in enumerate(records):
+            fraction = 123456789 + number if nanoseconds else 123456 + number
+            lengths = (wire_length, len(packet)) if original_length_first else (len(packet), wire_length)
+            file.write(struct.pack(byte_order + "IIII", 1_700_000_000 + number, fraction, *lengths))
+            file.write(record_extra)
+            file.write(packet)
+
+
+write_pcap_variant(out_dir / "nanosecond.pcap", "<", 0xA1B23C4D, nanoseconds=True)
+write_pcap_variant(out_dir / "big_endian.pcap", ">", 0xA1B2C3D4)
+write_pcap_variant(out_dir / "big_endian_nanosecond.pcap", ">", 0xA1B23C4D, nanoseconds=True)
+write_pcap_variant(out_dir / "modified.pcap", "<", 0xA1B2CD34, record_extra=struct.pack("<IHBB", 2, 0x0800, 0, 0))
+write_pcap_variant(out_dir / "version_2_2.pcap", "<", 0xA1B2C3D4, version=(2, 2), original_length_first=True)
+
+
+# The blocks of the pcapng container. `byte_order` is the byte order of the
+# section, `<` or `>`.
+def pcapng_block(byte_order, block_type, body):
+    body += b"\0" * (-len(body) % 4)
+    total_length = len(body) + 12
+    return struct.pack(byte_order + "II", block_type, total_length) + body + struct.pack(byte_order + "I", total_length)
+
+
+def pcapng_option(byte_order, code, value):
+    return struct.pack(byte_order + "HH", code, len(value)) + value + b"\0" * (-len(value) % 4)
+
+
+def pcapng_section_header(byte_order, options=b"", version=(1, 0)):
+    return pcapng_block(byte_order, 0x0A0D0D0A, struct.pack(byte_order + "IHHq", 0x1A2B3C4D, version[0], version[1], -1) + options)
+
+
+def pcapng_interface(byte_order, linktype, snaplen=0, options=b""):
+    return pcapng_block(byte_order, 1, struct.pack(byte_order + "HHI", linktype, 0, snaplen) + options)
+
+
+def pcapng_enhanced_packet(byte_order, interface, timestamp, packet, wire_length=None, options=b""):
+    wire_length = len(packet) if wire_length is None else wire_length
+    return pcapng_block(
+        byte_order,
+        6,
+        struct.pack(byte_order + "IIIII", interface, timestamp >> 32, timestamp & 0xFFFFFFFF, len(packet), wire_length)
+        + packet
+        + b"\0" * (-len(packet) % 4)
+        + options,
+    )
+
+
+# A pcapng file with everything that is read from the container:
+# - A section with three interfaces of different link types, with different
+#   units of the timestamps: Ethernet with a snapshot length of 60 bytes and the
+#   default unit, a microsecond; raw IP with nanoseconds (`if_tsresol` 9) and an
+#   offset of 1700000000 seconds (`if_tsoffset`); Linux cooked capture with
+#   1/1024 of a second (`if_tsresol` 0x8A, a power of two).
+# - An Enhanced Packet Block of every interface, the last one with an option
+#   after the packet.
+# - A Simple Packet Block, which is a packet of the first interface without a
+#   timestamp and without a captured length: it is the original length cut to
+#   the snapshot length of the interface.
+# - An obsolete Packet Block, with a 16-bit interface number.
+# - The blocks that are skipped: Name Resolution, Interface Statistics, and a
+#   Custom Block.
+# - A second section in the other byte order, whose interfaces are numbered from
+#   zero again: one interface, raw IPv6, in milliseconds (`if_tsresol` 3).
+pcapng_end_of_options = bytes(4)
+interfaces_pcapng = pcapng_section_header("<", pcapng_option("<", 4, b"generate.py") + pcapng_end_of_options)
+interfaces_pcapng += pcapng_interface("<", 1, 60, pcapng_option("<", 2, b"eth0") + pcapng_end_of_options)
+interfaces_pcapng += pcapng_interface(
+    "<", 101, 0, pcapng_option("<", 9, bytes([9])) + pcapng_option("<", 14, struct.pack("<q", 1_700_000_000)) + pcapng_end_of_options
+)
+interfaces_pcapng += pcapng_interface("<", 113, 0, pcapng_option("<", 9, bytes([0x8A])))
+interfaces_pcapng += pcapng_block("<", 4, struct.pack("<HH", 0, 0))
+interfaces_pcapng += pcapng_enhanced_packet("<", 0, 1_700_000_000_123_456, packets[1])
+interfaces_pcapng += pcapng_enhanced_packet("<", 1, 1_123_456_789, ipv4(17, udp))
+interfaces_pcapng += pcapng_enhanced_packet(
+    "<", 2, 1_700_000_002 * 1024 + 512, sll, options=pcapng_option("<", 2, struct.pack("<I", 1)) + pcapng_end_of_options
+)
+interfaces_pcapng += pcapng_block("<", 3, struct.pack("<I", len(packets[0])) + packets[0][:60])
+interfaces_pcapng += pcapng_block(
+    "<", 2, struct.pack("<HHIIII", 1, 0, 0, 2_000_000_001, len(ipv4(6, tcp)), len(ipv4(6, tcp))) + ipv4(6, tcp)
+)
+interfaces_pcapng += pcapng_block("<", 5, struct.pack("<III", 0, 0, 0))
+interfaces_pcapng += pcapng_block("<", 0x00000BAD, struct.pack("<I", 32473) + b"skipped")
+interfaces_pcapng += pcapng_section_header(">")
+interfaces_pcapng += pcapng_interface(">", 229, 0, pcapng_option(">", 9, bytes([3])) + pcapng_end_of_options)
+interfaces_pcapng += pcapng_enhanced_packet(">", 0, 1_700_000_003_250, ipv6(17, udp))
+(out_dir / "interfaces.pcapng").write_bytes(interfaces_pcapng)
+
+# Files that are not valid captures; reading any of them is an error. They are
+# in a directory of their own, with a name for what is wrong with each.
+packets_pcap = (out_dir / "packets.pcap").read_bytes()
+packets_pcapng = (out_dir / "packets.pcapng").read_bytes()
+pcap_header = struct.pack("<IHHIIII", 0xA1B2C3D4, 2, 4, 0, 0, 65535, 1)
+pcapng_header = pcapng_section_header("<") + pcapng_interface("<", 1)
+malformed = {
+    # Neither of the two formats, and a file shorter than the magic number.
+    "not_a_capture.pcap": b"this is not a capture file",
+    "shorter_than_magic.pcap": b"\xd4\xc3",
+    # The file ends inside the file header, inside the header of a record, and
+    # inside the bytes of a packet.
+    "cut_file_header.pcap": packets_pcap[:10],
+    "cut_record_header.pcap": packets_pcap[:24 + 8],
+    "cut_packet.pcap": packets_pcap[:-5],
+    "unsupported_version.pcap": struct.pack("<IHHIIII", 0xA1B2C3D4, 3, 0, 0, 0, 65535, 1),
+    # A record that claims two gigabytes of captured bytes.
+    "huge_packet.pcap": pcap_header + struct.pack("<IIII", 0, 0, 0x7FFFFFFF, 0x7FFFFFFF) + bytes(64),
+    # The file ends inside a block, and inside the header of a block.
+    "cut_block.pcapng": packets_pcapng[:-6],
+    "cut_block_header.pcapng": pcapng_header + struct.pack("<I", 6),
+    # The length at the end of a block differs from the length at its start.
+    "length_mismatch.pcapng": packets_pcapng[:-4] + struct.pack("<I", 12),
+    # A packet of an interface that the section does not have.
+    "unknown_interface.pcapng": pcapng_header + pcapng_enhanced_packet("<", 5, 0, packets[0]),
+    # A block shorter than its type and its two lengths.
+    "invalid_block_length.pcapng": pcapng_header + struct.pack("<II", 6, 10) + bytes(8),
+    "invalid_byte_order_magic.pcapng": struct.pack("<IIIHHqI", 0x0A0D0D0A, 28, 0x11223344, 1, 0, -1, 28),
+    "unsupported_version.pcapng": pcapng_section_header("<", version=(2, 0)),
+    # A packet whose captured length is more than its block has.
+    "packet_past_block.pcapng": pcapng_header + pcapng_block("<", 6, struct.pack("<IIIII", 0, 0, 0, 100, 100) + bytes(8)),
+    # An option of an interface that is longer than the rest of its block.
+    "cut_option.pcapng": pcapng_section_header("<") + pcapng_interface("<", 1, 0, struct.pack("<HH", 2, 100) + b"eth0"),
+    # A unit of the timestamps of 10^-20 of a second does not fit into 64 bits.
+    "invalid_timestamp_resolution.pcapng": pcapng_section_header("<") + pcapng_interface("<", 1, 0, pcapng_option("<", 9, bytes([20]))),
+}
+(out_dir / "malformed").mkdir(exist_ok=True)
+for name, contents in malformed.items():
+    (out_dir / "malformed" / name).write_bytes(contents)
+
+
+# Layers besides Ethernet, IP, TCP and UDP, and headers that are cut or not
+# valid, in a pcapng file with an interface of every link type that is needed:
+# Ethernet (0), IEEE 802.11 with a radiotap header (1), and IEEE 802.11 (2).
+def tcp_with_options(options):
+    assert len(options) % 4 == 0
+    return struct.pack(">HHIIBBHHH", 12345, 80, 1, 0, (5 + len(options) // 4) << 4, 0x18, 1024, 0, 0) + options + b"ping"
+
+
+dot11_addresses = bytes.fromhex("001122334455" "66778899aabb" "ccddeeff0011")
+dot11_data_header = bytes.fromhex("0802") + struct.pack("<H", 0) + dot11_addresses + struct.pack("<H", 0x10)
+dot11_management_header = struct.pack("<H", 0) + dot11_addresses + struct.pack("<H", 0x10)
+snap_ip_header = bytes.fromhex("aaaa03000000") + struct.pack(">H", 0x0800)
+neighbor_solicitation = (
+    bytes([135, 0, 0, 0]) + bytes(4) + bytes.fromhex("20010db8000000000000000000000002") + bytes.fromhex("0101001122334455")
+)
+zero_payload_length = ipv6(6, tcp)[:4] + bytes(2) + ipv6(6, tcp)[6:]
+
+layers = [
+    # An ARP request in a frame padded to 60 bytes: the padding is raw.
+    (0, ethernet(bytes.fromhex("0001080006040001" "001122334455" "c0000201" "000000000000" "c0000202") + bytes(18), ether_type=0x0806)),
+    # A PPPoE session packet, which carries a PPP frame, and a PPPoE discovery
+    # packet, which is a list of tags. Neither is dissected past the header.
+    (0, ethernet(struct.pack(">BBHH", 0x11, 0, 1, 30) + bytes.fromhex("0021") + ipv4(17, udp), ether_type=0x8864)),
+    (0, ethernet(struct.pack(">BBHH", 0x11, 9, 0, 4) + bytes.fromhex("01010000"), ether_type=0x8863)),
+    # An EAPOL Start packet.
+    (0, ethernet(bytes.fromhex("01010000"), ether_type=0x888E)),
+    # An ICMP echo request with data, which is raw.
+    (0, ethernet(ipv4(1, icmp + b"ping"))),
+    # An ICMPv6 Neighbor Solicitation with an option, which is a part of the
+    # message, and an echo request with data, which is raw.
+    (0, ethernet(ipv6(58, neighbor_solicitation), ether_type=0x86DD)),
+    (0, ethernet(ipv6(58, bytes([128, 0, 0, 0, 0, 1, 0, 1]) + b"ping"), ether_type=0x86DD)),
+    # IPsec inside IPv4: an Authentication Header before TCP, and an
+    # Encapsulating Security Payload, whose data is encrypted.
+    (0, ethernet(ipv4(51, authentication_header + tcp))),
+    (0, ethernet(ipv4(50, struct.pack(">II", 0x1000, 1) + bytes(16)))),
+    # A TCP header with an option whose length is zero, and an IPv4 header with
+    # such an option: the options are not validated.
+    (0, ethernet(ipv4(6, tcp_with_options(bytes.fromhex("02000000"))))),
+    (0, ethernet(ipv4_with_options(6, bytes.fromhex("07000000"), tcp_with_options(b"")))),
+    # A first IPv6 fragment whose Fragment header has a reserved byte that is
+    # not zero: the header is eight bytes in any case.
+    (0, ethernet(ipv6(44, bytes([17, 0x17]) + struct.pack(">HI", 1, 0x12345678) + udp_ping), ether_type=0x86DD)),
+    # An IPv6 packet with a payload length of zero, as it is captured with TCP
+    # segmentation offload: the length does not bound anything.
+    (0, ethernet(zero_payload_length, ether_type=0x86DD)),
+    # An IEEE 802.3 frame with a BPDU that was cut: the LLC header is kept.
+    (0, dot3(bytes.fromhex("424203") + bytes(35))[:14 + 3 + 10]),
+    # An IPv4 packet of an unknown protocol without data, in a frame padded to
+    # 60 bytes: the padding is not a layer.
+    (0, ethernet(ipv4(253, b"") + bytes(26))),
+    # A beacon and a disassociation frame behind a radiotap header.
+    (1, radiotap_frame(0, bytes.fromhex("8000") + dot11_management_header + bytes(12) + bytes.fromhex("000474657374"))),
+    (1, radiotap_frame(0, bytes.fromhex("a000") + dot11_management_header + struct.pack("<H", 3))),
+    # A data frame cut inside the 802.11 header, and a QoS data frame cut inside
+    # the IPv4 header.
+    (1, radiotap_frame(0, dot11_data_header[:20])),
+    (1, radiotap_frame(0, dot11_data("8802", 0, qos=True)[: 26 + 8 + 16])),
+    # The radiotap flag of a frame check sequence at the end of the frame
+    # (0x10): an acknowledgement and the four bytes of the sequence, which are
+    # not a layer; a data frame that has only an LLC header before them; the
+    # same frame without the flag, where the four bytes are raw; and a frame
+    # that failed the check (0x40).
+    (1, radiotap_frame(0x10, bytes.fromhex("d400") + struct.pack("<H", 0) + bytes.fromhex("001122334455") + bytes(4))),
+    (1, radiotap_frame(0x10, dot11_data_header + bytes.fromhex("f0f003") + bytes(4))),
+    (1, radiotap_frame(0, dot11_data_header + bytes.fromhex("f0f003") + bytes(4))),
+    (1, radiotap_frame(0x50, dot11_data("0802", 0) + bytes(4))),
+    # An encrypted data frame: the Protected flag of the frame control.
+    (1, radiotap_frame(0, bytes.fromhex("0842") + dot11_data_header[2:] + bytes(32))),
+    # A data frame whose LLC header is not SNAP: a BPDU. A request to send.
+    (2, dot11_data_header + bytes.fromhex("424203") + bytes(35)),
+    (2, bytes.fromhex("b400") + struct.pack("<H", 0) + bytes.fromhex("001122334455" "66778899aabb")),
+]
+layers_pcapng = pcapng_section_header("<") + pcapng_interface("<", 1) + pcapng_interface("<", 127) + pcapng_interface("<", 105)
+for number, (interface, packet) in enumerate(layers):
+    layers_pcapng += pcapng_enhanced_packet("<", interface, (1_700_000_000 + number) * 1_000_000, packet)
+(out_dir / "layers.pcapng").write_bytes(layers_pcapng)

@@ -1,11 +1,9 @@
 # PCAP test captures
 
-`generate.py <output directory>` creates the captures used by
-`04498_pcap_input_format.sh`, `05898_pcap_nested_layers.sh` and
-`05899_pcap_radiotap_data_padding.sh` from self-authored Ethernet, IPv4, IPv6, TCP, UDP,
-and ICMP packets. It uses only the Python standard library. The test generates them
-into its own temporary directory, so that concurrent runs of the test do not
-rewrite each other's files.
+`generate.py <output directory>` creates the captures used by the `*_pcap_*`
+tests from self-authored packets. It uses only the Python standard library. Every
+test generates them into its own temporary directory, so that concurrent runs of
+the tests do not rewrite each other's files.
 
 - `packets.pcap` — classic `pcap`, full packets: TCP, UDP, ICMP, a VLAN-tagged
   TCP packet, a non-first IPv4 fragment, native IPv6 TCP and UDP, and IPv6
@@ -32,7 +30,7 @@ rewrite each other's files.
   link layer and not the tunneled frame.
 - `null.pcap`, `sll.pcap` — an IPv4 TCP packet behind a BSD loopback header
   (`LINKTYPE_NULL`) and an IPv4 UDP packet behind a Linux cooked capture header
-  (`LINKTYPE_LINUX_SLL`), link types that are dissected by `libtins`.
+  (`LINKTYPE_LINUX_SLL`), link types that are dissected besides Ethernet.
 - `truncated_null.pcap`, `truncated_sll.pcap`, `ppi.pcap` — the `null.pcap` and
   `sll.pcap` packets cut inside the IPv4 header, and an Ethernet frame behind a
   PPI header (`LINKTYPE_PPI`) in full and cut inside the IPv4 header, so the
@@ -85,3 +83,25 @@ rewrite each other's files.
   (EtherType `0x8848`) with two labels in front of an IPv4 packet: complete,
   behind an 802.1Q tag, cut inside the IPv4 header, and in a Linux cooked
   capture. They are dissected like the unicast MPLS frames.
+- `nanosecond.pcap`, `big_endian.pcap`, `big_endian_nanosecond.pcap`,
+  `modified.pcap`, `version_2_2.pcap` — the variants of the classic `pcap`
+  container: timestamps in nanoseconds, a file of a big-endian host, both at
+  once, the modified format with a longer record header, and the version 2.2
+  with the original length before the captured one. Each has the first two
+  packets of `packets.pcap`, the second one cut to 34 bytes.
+- `interfaces.pcapng` — a `pcapng` file with everything that is read from the
+  container: three interfaces with different link types, units of the
+  timestamps (`if_tsresol`) and an offset (`if_tsoffset`), Enhanced Packet
+  Blocks, a Simple Packet Block, an obsolete Packet Block, blocks that are
+  skipped, and a second section in the other byte order.
+- `malformed/` — files that are not valid captures, named by what is wrong with
+  them: not a capture at all, cut in the middle of a header, of a record or of a
+  block, an unknown version, and lengths that contradict each other or the size
+  of the file. Reading any of them is an error.
+- `layers.pcapng` — the layers besides Ethernet, IP, TCP and UDP, and headers
+  that are cut or not valid, in a capture of three interfaces (Ethernet, IEEE
+  802.11 with a radiotap header, IEEE 802.11): ARP, PPPoE, EAPOL, ICMP and ICMPv6
+  messages, IPsec headers, TCP and IPv4 options with a zero length, an IPv6
+  Fragment header with a reserved byte that is not zero, an IPv6 header with a
+  payload length of zero, a cut BPDU, and IEEE 802.11 management, control and
+  data frames with the radiotap flags of a frame check sequence.
