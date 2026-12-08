@@ -76,13 +76,15 @@ with Client(host, port) as admin, Client(host, port, user, "password") as client
 EOF
 
 # The other users see all rows, even if `users_without_row_policies_can_read_rows` is disabled (as in the fast test):
-# the permissive policy for them is created before the restrictive one and dropped after it.
+# the permissive policy for all users is created before the restrictive one for the test user and dropped after it.
+# The permissive policy is not `TO ALL EXCEPT` the test user: the same test running concurrently creates its own
+# policies on this shared table, and a permissive policy of another run would apply to the test user of this one.
 $CLICKHOUSE_CLIENT -q "
     GRANT SELECT ON default.__consumer_offsets TO ${USER_NAME};
     DROP ROW POLICY IF EXISTS ${POLICY_NAME} ON default.__consumer_offsets;
     DROP ROW POLICY IF EXISTS ${POLICY_NAME}_others ON default.__consumer_offsets;
-    CREATE ROW POLICY ${POLICY_NAME}_others ON default.__consumer_offsets USING 1 TO ALL EXCEPT ${USER_NAME};
-    CREATE ROW POLICY ${POLICY_NAME} ON default.__consumer_offsets USING group_id = '${CLICKHOUSE_DATABASE}_visible' TO ${USER_NAME};
+    CREATE ROW POLICY ${POLICY_NAME}_others ON default.__consumer_offsets USING 1 TO ALL;
+    CREATE ROW POLICY ${POLICY_NAME} ON default.__consumer_offsets AS RESTRICTIVE USING group_id = '${CLICKHOUSE_DATABASE}_visible' TO ${USER_NAME};
 "
 
 PYTHONPATH="$CUR_DIR/helpers" python3 - "${CLICKHOUSE_HOST}" "${CLICKHOUSE_PORT_KAFKA}" "${CLICKHOUSE_DATABASE}" "${USER_NAME}" <<'EOF'
