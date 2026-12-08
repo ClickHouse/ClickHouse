@@ -55,6 +55,13 @@ $CLICKHOUSE_CLIENT -q "
     -- Nothing has been written through the proxy.
     SELECT count() FROM t_05507_dst WHERE n >= 1000;
 
+    -- The check of the write through the proxy is enforced only when it writes into the local shard, so the rejection
+    -- of that branch fails the INSERT but does not undo a sibling branch: an INSERT through several materialized views
+    -- is not atomic. With \`parallel_view_processing = 0\` the views run in a fixed order: the direct branch running
+    -- after the rejected one never starts (1), the one running before it keeps its part (2). The order of the parallel
+    -- branches (3, 4) is not deterministic.
+    SELECT n FROM t_05507_dst WHERE n NOT IN (3, 4) ORDER BY n;
+
     DROP TABLE t_05507_mv_a;
     DROP TABLE t_05507_mv_b;
     DROP TABLE t_05507_mv_c;

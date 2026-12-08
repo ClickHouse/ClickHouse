@@ -72,6 +72,13 @@ INSERT INTO t_05449_src_4 SETTINGS parts_to_throw_insert = 1000, parallel_view_p
 -- Nothing has been written through the buffers.
 SELECT count() FROM t_05449_dst WHERE n >= 1000;
 
+-- The check of the write through a buffer is enforced only when the buffer writes (it may only keep the rows in
+-- memory), so the rejection of that branch fails the INSERT but does not undo a sibling branch: an INSERT through
+-- several materialized views is not atomic. With `parallel_view_processing = 0` the views run in a fixed order: a
+-- direct branch running after the rejected one never starts (1, 5), one running before it keeps its part (2, 6).
+-- The order of the parallel branches (3, 4, 7, 8) is not deterministic.
+SELECT n FROM t_05449_dst WHERE n NOT IN (3, 4, 7, 8) ORDER BY n;
+
 DROP TABLE t_05449_mv_a;
 DROP TABLE t_05449_mv_b;
 DROP TABLE t_05449_mv_c;
