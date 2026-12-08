@@ -1,4 +1,5 @@
--- Tags: stateful
+-- Tags: stateful, no-parallel
+-- Tag no-parallel: `POPULATE` takes an exclusive lock on the shared `test.visits`, so concurrent copies wait for each other
 -- Random settings limits: aggregation_in_order_max_block_bytes=(1048576, None)
 DROP TABLE IF EXISTS basic_00040;
 
