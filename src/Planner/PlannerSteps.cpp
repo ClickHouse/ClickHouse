@@ -1168,6 +1168,11 @@ void addClusterMergingStepIfNeeded(QueryPlan & query_plan,
         settings,
         true /*aggregate_descriptions_remove_arguments*/);
 
+    /// The adaptive aggregation still runs in the `AggregatingStep` before this step, which aggregates the
+    /// rows. This step only merges the resulting states of nearby keys, and its aggregates carry no argument
+    /// names, which the adaptive setup in the `Aggregator` constructor needs (as in `RollupStep`).
+    aggregator_params.enable_adaptive_aggregator = false;
+
     const auto & cluster_info = *aggregation_analysis_result.cluster_key_info;
 
     auto transform_params = std::make_shared<AggregatingTransformParams>(
