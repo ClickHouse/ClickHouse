@@ -15,6 +15,7 @@
 #include <Common/NaNUtils.h>
 #include <Common/RadixSort.h>
 #include <Common/assert_cast.h>
+#include <Common/checkStackSize.h>
 
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
@@ -23,7 +24,12 @@
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/TypeTree.h>
 #include <Columns/ColumnArray.h>
+#include <Columns/ColumnDynamic.h>
+#include <Columns/ColumnMap.h>
+#include <Columns/ColumnNullable.h>
 #include <Columns/ColumnString.h>
+#include <Columns/ColumnTuple.h>
+#include <Columns/ColumnVariant.h>
 #include <Columns/ColumnVector.h>
 
 #include <Columns/IColumn.h>
@@ -525,8 +531,9 @@ public:
     bool allocatesMemoryInArena() const override { return false; }
 
 private:
-    /// Like the comparison of fields, where `Null` is the smallest value and `NaN` is greater than any other number,
-    /// put `NULL` first and `NaN` last. The columns use the same hint for both, so `NULL` is checked separately.
+    /// The comparison of the columns uses the same hint for `NaN` and for `NULL`, but in the comparison of fields
+    /// `Null` is the smallest value and `NaN` is greater than any other number. So the leaves are compared with
+    /// the hint that puts `NaN` last, and `NULL` is checked separately at every level of nesting (see `compareValues`).
     static constexpr int nan_direction_hint = 1;
     static constexpr size_t min_values_to_limit = 128;
 
@@ -542,13 +549,93 @@ private:
         return values;
     }
 
+    /// Compares the values like the comparison of fields: `NULL` is the smallest value, also inside a `Tuple`, an `Array`,
+    /// a `Map`, a `Variant` or a `Dynamic`, and `NaN` is greater than any other number.
     static int compareValues(const IColumn & lhs, size_t lhs_row, const IColumn & rhs, size_t rhs_row)
     {
+        checkStackSize();
+
         const bool lhs_is_null = lhs.isNullAt(lhs_row);
         const bool rhs_is_null = rhs.isNullAt(rhs_row);
         if (lhs_is_null || rhs_is_null)
             return static_cast<int>(rhs_is_null) - static_cast<int>(lhs_is_null);
+
+        if (const auto * lhs_nullable = typeid_cast<const ColumnNullable *>(&lhs))
+        {
+            const auto & rhs_nullable = assert_cast<const ColumnNullable &>(rhs);
+            return compareValues(lhs_nullable->getNestedColumn(), lhs_row, rhs_nullable.getNestedColumn(), rhs_row);
+        }
+
+        if (const auto * lhs_tuple = typeid_cast<const ColumnTuple *>(&lhs))
+        {
+            const auto & rhs_tuple = assert_cast<const ColumnTuple &>(rhs);
+            for (size_t i = 0; i < lhs_tuple->tupleSize(); ++i)
+                if (int res = compareValues(lhs_tuple->getColumn(i), lhs_row, rhs_tuple.getColumn(i), rhs_row))
+                    return res;
+            return 0;
+        }
+
+        if (const auto * lhs_array = typeid_cast<const ColumnArray *>(&lhs))
+        {
+            const auto & rhs_array = assert_cast<const ColumnArray &>(rhs);
+            return compareArrays(*lhs_array, lhs_row, rhs_array, rhs_row);
+        }
+
+        if (const auto * lhs_map = typeid_cast<const ColumnMap *>(&lhs))
+        {
+            const auto & rhs_map = assert_cast<const ColumnMap &>(rhs);
+            return compareArrays(lhs_map->getNestedColumn(), lhs_row, rhs_map.getNestedColumn(), rhs_row);
+        }
+
+        if (const auto * lhs_variant = typeid_cast<const ColumnVariant *>(&lhs))
+        {
+            /// The columns have the same `Variant` type, so the global discriminators match.
+            const auto & rhs_variant = assert_cast<const ColumnVariant &>(rhs);
+            const auto lhs_discriminator = lhs_variant->globalDiscriminatorAt(lhs_row);
+            if (lhs_discriminator == rhs_variant.globalDiscriminatorAt(rhs_row))
+                return compareValues(
+                    lhs_variant->getVariantByGlobalDiscriminator(lhs_discriminator),
+                    lhs_variant->offsetAt(lhs_row),
+                    rhs_variant.getVariantByGlobalDiscriminator(lhs_discriminator),
+                    rhs_variant.offsetAt(rhs_row));
+            return lhs.compareAt(lhs_row, rhs_row, rhs, nan_direction_hint);
+        }
+
+        if (const auto * lhs_dynamic = typeid_cast<const ColumnDynamic *>(&lhs))
+        {
+            /// The two columns can have different sets of types, so the values of the same type are found by its name.
+            /// The values in the shared variant are compared by `compareAt`.
+            const auto & rhs_dynamic = assert_cast<const ColumnDynamic &>(rhs);
+            const auto & lhs_variant_column = lhs_dynamic->getVariantColumn();
+            const auto & rhs_variant_column = rhs_dynamic.getVariantColumn();
+            const auto lhs_discriminator = lhs_variant_column.globalDiscriminatorAt(lhs_row);
+            const auto rhs_discriminator = rhs_variant_column.globalDiscriminatorAt(rhs_row);
+            if (lhs_discriminator != lhs_dynamic->getSharedVariantDiscriminator()
+                && rhs_discriminator != rhs_dynamic.getSharedVariantDiscriminator()
+                && lhs_dynamic->getVariantInfo().variant_names[lhs_discriminator]
+                    == rhs_dynamic.getVariantInfo().variant_names[rhs_discriminator])
+                return compareValues(
+                    lhs_variant_column.getVariantByGlobalDiscriminator(lhs_discriminator),
+                    lhs_variant_column.offsetAt(lhs_row),
+                    rhs_variant_column.getVariantByGlobalDiscriminator(rhs_discriminator),
+                    rhs_variant_column.offsetAt(rhs_row));
+            return lhs.compareAt(lhs_row, rhs_row, rhs, nan_direction_hint);
+        }
+
         return lhs.compareAt(lhs_row, rhs_row, rhs, nan_direction_hint);
+    }
+
+    /// Like the comparison of arrays of fields: element by element, then a shorter array is less.
+    static int compareArrays(const ColumnArray & lhs, size_t lhs_row, const ColumnArray & rhs, size_t rhs_row)
+    {
+        const size_t lhs_begin = lhs.getOffset(lhs_row);
+        const size_t lhs_size = lhs.getSize(lhs_row);
+        const size_t rhs_begin = rhs.getOffset(rhs_row);
+        const size_t rhs_size = rhs.getSize(rhs_row);
+        for (size_t i = 0; i < std::min(lhs_size, rhs_size); ++i)
+            if (int res = compareValues(lhs.getData(), lhs_begin + i, rhs.getData(), rhs_begin + i))
+                return res;
+        return lhs_size < rhs_size ? -1 : (lhs_size == rhs_size ? 0 : 1);
     }
 
     /// Returns the number of the first values in ascending order, which are the first in `permutation`.
@@ -557,20 +644,14 @@ private:
         if (!values || values->empty())
             return 0;
 
-        size_t size = std::min<size_t>(values->size(), max_elements);
-        IColumn::Permutation sorted;
-        values->getPermutation(
-            IColumn::PermutationSortDirection::Ascending, IColumn::PermutationSortStability::Unstable, size, nan_direction_hint, sorted);
+        const size_t size = std::min<size_t>(values->size(), max_elements);
+        permutation.resize(values->size());
+        for (size_t i = 0; i < permutation.size(); ++i)
+            permutation[i] = i;
 
-        /// `NULL` values are the last in `sorted`, so move them to the front.
+        const auto less = [&](size_t lhs, size_t rhs) { return compareValues(*values, lhs, *values, rhs) < 0; };
+        ::partial_sort(permutation.begin(), permutation.begin() + size, permutation.end(), less);
         permutation.resize(size);
-        size_t pos = 0;
-        for (size_t row = 0; row < values->size() && pos < size; ++row)
-            if (values->isNullAt(row))
-                permutation[pos++] = row;
-        for (size_t i = 0; i < size && pos < size; ++i)
-            if (!values->isNullAt(sorted[i]))
-                permutation[pos++] = sorted[i];
         return size;
     }
 
