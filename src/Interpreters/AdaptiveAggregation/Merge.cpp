@@ -758,6 +758,10 @@ size_t NO_INLINE Aggregator::drainAdaptivePartition(
                         createAggregateStates(place, use_compiled_functions);
                         it->getMapped() = place;
                     }
+                    /// Every aggregate takes any one row of its group, and the key has one already, from the
+                    /// record that created it here or from its source cell, so this record changes nothing.
+                    else if (adaptive_aggregates_take_any_row)
+                        return;
                     if (format.slots.mask(record))
                         diverged_records.push_back(static_cast<UInt32>(records.size()));
                     places.push_back(it->getMapped());

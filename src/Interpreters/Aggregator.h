@@ -835,6 +835,10 @@ private:
     /// Set with the layout when every aggregate depends on only some rows of its group, so the misses of a
     /// key combine into one record (see `AdaptiveRowSelection`).
     std::unique_ptr<const AdaptiveRowSelection> adaptive_row_selection;
+    /// Whether every aggregate takes any one row of its group, as `any` does (see
+    /// `AggregateFunctionRowSelection::Kind::AnyRow`). The drain then applies only the record that creates
+    /// a key (see `drainAdaptivePartition`).
+    bool adaptive_aggregates_take_any_row = false;
     /// The sum of `key_sizes`, from which the staged records take the stored width of a packed key (see
     /// `stagedFixedKeyBytes`).
     size_t adaptive_packed_key_bytes = 0;

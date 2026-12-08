@@ -1070,6 +1070,10 @@ Aggregator::Aggregator(const Block & header_, const Params & params_)
         chassert(
             !adaptive_row_selection || !params.bucket_top_k || adaptive_row_selection->countsRows()
             || adaptive_row_selection->compares(params.bucket_top_k_rank_index));
+        adaptive_aggregates_take_any_row = std::ranges::all_of(
+            aggregate_functions,
+            [](const IAggregateFunction * function)
+            { return function->getRowSelection().kind == AggregateFunctionRowSelection::Kind::AnyRow; });
         /// A record of several ordering groups keeps a row per group, and the layout gives the arguments that
         /// the aggregates of the further groups read from theirs. The slot of group 0 is a base, so the slots
         /// of the other groups fit the bits of the divergence byte.
