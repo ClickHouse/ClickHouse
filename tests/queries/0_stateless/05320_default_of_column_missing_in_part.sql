@@ -2,7 +2,8 @@
 -- must see that column's own value: its DEFAULT, else its type's default, with the column's type.
 
 DROP TABLE IF EXISTS t_default_missing;
-CREATE TABLE t_default_missing (k UInt64) ENGINE = MergeTree ORDER BY k;
+CREATE TABLE t_default_missing (k UInt64) ENGINE = MergeTree ORDER BY k SETTINGS enable_vertical_merge_algorithm = 0;
+SYSTEM STOP MERGES t_default_missing;
 INSERT INTO t_default_missing VALUES (1);
 ALTER TABLE t_default_missing
     ADD COLUMN e Enum8('a' = 1, 'b' = 2), ADD COLUMN d Date, ADD COLUMN fs FixedString(3), ADD COLUMN dt DateTime('UTC'),
@@ -33,8 +34,13 @@ SELECT k FROM t_default_missing PREWHERE s_e = 'a' AND s_x = 1;
 -- An INSERT that omits the columns the defaults name.
 INSERT INTO t_default_missing (k) VALUES (2);
 
+SYSTEM START MERGES t_default_missing;
 OPTIMIZE TABLE t_default_missing FINAL;
 SELECT k, e, s_e, s_d, s_fs, s_dt, s_lc, s_q, s_x, s_tp, s_j FROM t_default_missing ORDER BY k;
+SYSTEM FLUSH LOGS part_log;
+SELECT merge_algorithm FROM system.part_log
+WHERE database = currentDatabase() AND table = 't_default_missing' AND event_type = 'MergeParts'
+    AND part_name IN (SELECT name FROM system.parts WHERE database = currentDatabase() AND table = 't_default_missing' AND active);
 DROP TABLE t_default_missing;
 
 DROP TABLE IF EXISTS t_default_missing_vertical;
@@ -124,3 +130,14 @@ SELECT k, n.b, n.e, c, f, g, h, m FROM t_default_missing_compound ORDER BY k;
 OPTIMIZE TABLE t_default_missing_compound FINAL;
 SELECT k, n.b, n.e, c, f, g, h, m FROM t_default_missing_compound ORDER BY k;
 DROP TABLE t_default_missing_compound;
+
+-- A DEFAULT that reads a subcolumn of an EPHEMERAL column, whose own DEFAULT reads a stored column.
+DROP TABLE IF EXISTS t_default_missing_ephemeral;
+CREATE TABLE t_default_missing_ephemeral (k UInt64, x UInt64) ENGINE = MergeTree ORDER BY k;
+INSERT INTO t_default_missing_ephemeral VALUES (1, 7);
+ALTER TABLE t_default_missing_ephemeral ADD COLUMN a Tuple(v UInt64) EPHEMERAL tuple(x), ADD COLUMN d UInt64 DEFAULT a.v;
+SELECT d FROM t_default_missing_ephemeral;
+INSERT INTO t_default_missing_ephemeral (k, x) VALUES (2, 8);
+OPTIMIZE TABLE t_default_missing_ephemeral FINAL;
+SELECT k, d FROM t_default_missing_ephemeral ORDER BY k;
+DROP TABLE t_default_missing_ephemeral;
