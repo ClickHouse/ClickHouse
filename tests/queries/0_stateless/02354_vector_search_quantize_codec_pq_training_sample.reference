@@ -1,6 +1,6 @@
 insert	1	1
 insert_strided	1	1
-merge_inherit	120512	1	1
+merge_inherit	30512	1	1
 merge_sample_horizontal	1	1	1
 merge_sample_vertical	1	1	1	1
 merge_algorithm	pq_inherit	Vertical

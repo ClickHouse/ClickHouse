@@ -1,8 +1,8 @@
 -- The `product` method of the `Quantized(...)` codec trains one codebook per part. On a table sorted by a column that
 -- groups similar vectors (here a cluster id `c`), the first granule of a part holds one cluster only. An INSERT trains
 -- on rows spread over the whole inserted block. A merge reuses the codebook of its largest source part if that part has
--- at least 100000 rows (the maximum number of training vectors here), otherwise it trains on granules spread over all
--- source parts. A mutation reuses the codebook of its source part.
+-- at least 16384 rows (the training sample) and at least half of the merged rows, otherwise it trains on granules spread
+-- over all source parts. A mutation reuses the codebook of its source part.
 
 SET enable_quantized_codec = 1;
 SET mutations_sync = 2;
@@ -26,8 +26,8 @@ SELECT 'insert',
     arrayExists(k -> abs(reinterpretAsFloat32(substring(cb, k * 16 + 1, 4))) < 50, range(16)),
     arrayExists(k -> reinterpretAsFloat32(substring(cb, k * 16 + 1, 4)) > 50, range(16));
 
--- A part of 120000 rows, more than the training sample (4096 = 256 vectors per centroid) and than 100000: the INSERT
--- trains on a strided sample, and a merge with a smaller part reuses its codebook.
+-- A part of 30000 rows, more than the training sample (16384) but less than the maximum number of training vectors
+-- (100000): the INSERT trains on a strided sample, and a merge with a smaller part reuses its codebook.
 DROP TABLE IF EXISTS pq_inherit;
 CREATE TABLE pq_inherit (c UInt8, id UInt32, vec Array(Float32) CODEC(Quantized('product', 16, 4, 4)))
 ENGINE = MergeTree ORDER BY (c, id)
@@ -36,7 +36,7 @@ SETTINGS index_granularity = 256, index_granularity_bytes = 0, min_bytes_for_wid
 
 INSERT INTO pq_inherit
 SELECT c, id, arrayMap(j -> toFloat32([-101., 0., 100.][c + 1] + (sipHash64(id, j) % 1000) / 1000.), range(16))
-FROM (SELECT 1 + intDiv(number, 60000) AS c, number AS id FROM numbers(120000));
+FROM (SELECT 1 + intDiv(number, 15000) AS c, number AS id FROM numbers(30000));
 
 WITH (SELECT any(vec.product_quantization_codebook) FROM pq_inherit) AS cb
 SELECT 'insert_strided',
@@ -79,8 +79,8 @@ SELECT 'merge_sample_horizontal',
     arrayExists(k -> abs(reinterpretAsFloat32(substring(cb, k * 16 + 1, 4))) < 50, range(16)),
     arrayExists(k -> reinterpretAsFloat32(substring(cb, k * 16 + 1, 4)) > 50, range(16));
 
--- Three parts of 40000 rows (120000 in total, more than 100000), one cluster each, merged vertically: the codebook is
--- trained on granules spread over all of them.
+-- Three parts of 40000 rows, one cluster each, merged vertically: each has more rows than the training sample but less
+-- than half of the merged rows, so the codebook is trained on granules spread over all of them.
 DROP TABLE IF EXISTS pq_merge_vertical;
 CREATE TABLE pq_merge_vertical (c UInt8, id UInt32, vec Array(Float32) CODEC(Quantized('product', 16, 4, 4)))
 ENGINE = MergeTree ORDER BY (c, id)

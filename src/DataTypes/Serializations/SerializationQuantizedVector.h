@@ -74,7 +74,7 @@ public:
     /// The maximum number of training vectors (by count and by bytes).
     size_t getMaxTrainingVectors() const;
 
-    /// The number of vectors a codebook is trained on, if available: at most `getMaxTrainingVectors`, by the number of centroids.
+    /// The number of vectors a codebook is trained on, if available: 16384, at most `getMaxTrainingVectors`.
     size_t getTrainingSampleSize() const;
 
     /// Append the `dimensions` floats of the vector at `row` of `column`, converted as for encoding.

@@ -80,8 +80,8 @@ constexpr size_t PRODUCT_QUANTIZATION_MAX_TRAINING_VECTORS = 100'000;
 /// Maximum number of training sample by a byte budget
 constexpr size_t PRODUCT_QUANTIZATION_MAX_TRAINING_BYTES = 256 * 1024 * 1024;
 
-/// k-means gains little from more training vectors per centroid than this.
-constexpr size_t PRODUCT_QUANTIZATION_TRAINING_VECTORS_PER_CENTROID = 256;
+/// Number of vectors a codebook is trained on, within the caps above: a larger sample costs k-means time for little recall.
+constexpr size_t PRODUCT_QUANTIZATION_TRAINING_SAMPLE_SIZE = 16'384;
 
 /// Write state for the `product` method: the codebook is trained from the first block (or passed by a merge or a
 /// mutation) and reused for the whole part, then written once at the suffix.
@@ -397,7 +397,7 @@ size_t SerializationQuantizedVector::getMaxTrainingVectors() const
 
 size_t SerializationQuantizedVector::getTrainingSampleSize() const
 {
-    return std::min(getMaxTrainingVectors(), PRODUCT_QUANTIZATION_TRAINING_VECTORS_PER_CENTROID * ProductQuantizer::numCentroids(params.bits));
+    return std::min(getMaxTrainingVectors(), PRODUCT_QUANTIZATION_TRAINING_SAMPLE_SIZE);
 }
 
 void SerializationQuantizedVector::appendTrainingVector(const IColumn & column, size_t row, VectorWithMemoryTracking<float> & out) const

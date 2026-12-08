@@ -246,12 +246,18 @@ ProductQuantizationCodebooksPtr getProductQuantizationCodebooksForMerge(
 
         /// The first of the largest parts, so that every replica chooses the same one.
         const LivePart * largest = &live_parts.front();
+        size_t merged_rows = 0;
         for (const auto & live : live_parts)
+        {
             if (live.part->rows_count > largest->part->rows_count)
                 largest = &live;
+            merged_rows += live.part->rows_count;
+        }
 
+        /// A codebook is kept only while its part holds at least half of the rows that use it.
         std::optional<String> codebook_stream;
-        if (largest->part->rows_count >= serialization->getMaxTrainingVectors())
+        const size_t largest_rows = largest->part->rows_count;
+        if (largest_rows >= serialization->getTrainingSampleSize() && 2 * largest_rows >= merged_rows)
             codebook_stream = getInheritableCodebookStream(*largest->part, largest->physical_name, *serialization);
 
         auto codebook = codebook_stream
@@ -266,9 +272,13 @@ ProductQuantizationCodebooksPtr getProductQuantizationCodebooksForMerge(
 }
 
 ProductQuantizationCodebooksPtr getProductQuantizationCodebooksForMutation(
+    const MergeTreeData & data,
+    const StorageSnapshotPtr & storage_snapshot,
     const MergeTreeDataPartPtr & part,
+    const AlterConversionsPtr & alter_conversions,
     const NamesAndTypesList & columns,
-    const NameToNameMap & live_source_names)
+    const NameToNameMap & live_source_names,
+    const std::function<void()> & check_cancelled)
 {
     if (part->rows_count == 0)
         return nullptr;
@@ -285,12 +295,16 @@ ProductQuantizationCodebooksPtr getProductQuantizationCodebooksForMutation(
             continue;
 
         auto codebook_stream = getInheritableCodebookStream(*part, source->second, *serialization);
-        if (!codebook_stream)
-            continue;
+        VectorWithMemoryTracking<float> codebook;
+        if (codebook_stream)
+            codebook = readCodebook(*part, *codebook_stream, *serialization);
+        else
+            codebook = trainOnSample(
+                data, storage_snapshot, {LivePart{part, 0, source->second}}, {alter_conversions}, column.name, *serialization, check_cancelled);
 
         if (!codebooks)
             codebooks = std::make_shared<ProductQuantizationCodebooks>();
-        codebooks->emplace(column.name, readCodebook(*part, *codebook_stream, *serialization));
+        codebooks->emplace(column.name, std::move(codebook));
     }
     return codebooks;
 }

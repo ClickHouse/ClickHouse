@@ -5808,7 +5808,14 @@ bool MutateTask::prepare()
         for (const auto & column : new_columns)
             if (rewrites_all_columns || ctx->updated_header.has(column.name))
                 columns_to_write.push_back(column);
-        ctx->product_quantization_codebooks = getProductQuantizationCodebooksForMutation(ctx->source_part, columns_to_write, live_source_names);
+        ctx->product_quantization_codebooks = getProductQuantizationCodebooksForMutation(
+            *ctx->data,
+            ctx->storage_snapshot,
+            ctx->source_part,
+            alter_conversions,
+            columns_to_write,
+            live_source_names,
+            [&my_ctx = *ctx] { my_ctx.checkOperationIsNotCanceled(); });
     }
 
     /// Re-home the part-lifetime metadata assigned above (partition, ttl_infos) into the dedicated
