@@ -100,7 +100,6 @@ size_t findKeysOfDisjunct(JoinRightColumnsData & data, size_t k)
         {.table = *data.tables[k],
          .disjunct = disjunct,
          .rows = rowsToProbe(data, k),
-         .call_rows = {.first = data.first_row, .size = data.rows},
          .enable_prefetch = data.added_columns.enable_prefetch,
          .base = data.batch_first_row,
          .words = data.matchWordsOf(k),

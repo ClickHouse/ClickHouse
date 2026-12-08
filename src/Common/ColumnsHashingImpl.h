@@ -146,30 +146,27 @@ inline bool asksAboutFewRows(size_t asked_rows, size_t rows)
 /// Calls `run.template operator()<S>(asks_few_rows)` with the state type `S` for a caller that asks about the `rows` of
 /// its block, or, if it skips rows, about the `count_asked_rows()` of them. `asks_few_rows` is whether that is fewer than
 /// one row in `max_rows_per_asked_row`, for `RowRange::asks_few_rows`. `S` is `SparseState<State>` for few rows, else
-/// `ChunkedState<State>` when the keys outgrow the cache, else `State`.
+/// `ChunkedState<State>` when the keys outgrow the cache, else `State`. The rows are counted only for those two.
 template <typename State, typename CountAskedRows, typename Run>
 ALWAYS_INLINE void withStateForAskedRows(size_t rows, bool skips_rows, CountAskedRows && count_asked_rows, Run && run)
 {
     constexpr bool has_sparse_state = !std::is_same_v<SparseState<State>, State>;
     constexpr bool has_chunked_state = !std::is_same_v<ChunkedState<State>, State>;
-    if constexpr (has_sparse_state || has_chunked_state)
+    static_assert(!(has_sparse_state && has_chunked_state));
+    if constexpr (has_sparse_state)
     {
-        const bool asks_few_rows = skips_rows && asksAboutFewRows(count_asked_rows(), rows);
-        if constexpr (has_sparse_state)
+        if (skips_rows && asksAboutFewRows(count_asked_rows(), rows))
         {
-            if (asks_few_rows)
-            {
-                run.template operator()<SparseState<State>>(true);
-                return;
-            }
+            run.template operator()<SparseState<State>>(true);
+            return;
         }
-        if constexpr (has_chunked_state)
+    }
+    if constexpr (has_chunked_state)
+    {
+        if (keysOutgrowCache<State>(rows))
         {
-            if (keysOutgrowCache<State>(rows))
-            {
-                run.template operator()<ChunkedState<State>>(asks_few_rows);
-                return;
-            }
+            run.template operator()<ChunkedState<State>>(skips_rows && asksAboutFewRows(count_asked_rows(), rows));
+            return;
         }
     }
     run.template operator()<State>(false);

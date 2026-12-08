@@ -866,7 +866,6 @@ NO_INLINE size_t findKeysAndAddMatches(JoinRightColumnsData & data)
             {.table = *data.tables[0],
              .disjunct = data.left_block_state.disjuncts[0],
              .rows = {.first = first, .rows = nullptr, .size = size},
-             .call_rows = {.first = data.first_row, .size = data.rows},
              .enable_prefetch = data.added_columns.enable_prefetch},
             [&](size_t i, size_t, const auto & result) ALWAYS_INLINE
             {

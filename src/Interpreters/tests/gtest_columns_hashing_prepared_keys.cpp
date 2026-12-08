@@ -1014,6 +1014,19 @@ TEST(ColumnsHashingPreparedKeys, StateForAskedRows)
     EXPECT_EQ(picked.template operator()<NullableWholeBlockState256>(small, true, small / 100), "SparseState, few rows");
     EXPECT_EQ(picked.template operator()<NullableWholeBlockState256>(small, true, small / 2), "State");
     EXPECT_EQ(picked.template operator()<NullableWholeBlockState256>(small, false, 0), "State");
+
+    /// The asked rows are counted only for a state that reads the count.
+    const auto counts = [&]<typename State>(size_t rows)
+    {
+        size_t calls = 0;
+        ColumnsHashing::withStateForAskedRows<State>(
+            rows, true, [&] { ++calls; return size_t{0}; }, [&]<typename S>(bool) {});
+        return calls;
+    };
+    EXPECT_EQ(counts.template operator()<WholeBlockState>(small), 0);
+    EXPECT_EQ(counts.template operator()<WholeBlockState>(large), 1);
+    EXPECT_EQ(counts.template operator()<WholeBlockState64>(small), 0);
+    EXPECT_EQ(counts.template operator()<NullableWholeBlockState256>(small), 1);
 }
 
 TEST(ColumnsHashingPreparedKeys, SparseStateTypes)
