@@ -1011,6 +1011,17 @@ public:
 
     size_t numBuckets() const override { return num_buckets; }
 
+    SpillStatistics getSpillStatistics() const override
+    {
+        if (!spill_scope)
+            return {};
+        return {
+            .max_bytes = max_bytes_before_spill,
+            .parts = num_spilled_parts.load(std::memory_order_relaxed),
+            .keys = num_spilled_keys.load(std::memory_order_relaxed),
+            .bytes = spill_scope->getSpilledBytes()};
+    }
+
     /// The memory that the sets of the streams take from the start with the hint: only the streams that start in
     /// `UnboundedSet` allocate a set for their keys.
     static size_t startSetBytes(const RadixUniqExactEntry & entry, size_t num_streams)
@@ -1522,6 +1533,8 @@ private:
             stream.spilled_keys.resize(num_buckets);
         }
         writeSpillFrames(stream);
+        num_spilled_parts.fetch_add(1, std::memory_order_relaxed);
+        num_spilled_keys.fetch_add(stream.num_buffered, std::memory_order_relaxed);
 
         LOG_TRACE(
             getLogger("RadixUniqExactTransform"),
@@ -1680,6 +1693,8 @@ private:
     /// The scope of the files of the streams. Null if the keys are not spilled.
     TemporaryDataOnDiskScopePtr spill_scope;
     std::atomic<bool> has_spilled{false};
+    std::atomic<size_t> num_spilled_parts{0};
+    std::atomic<size_t> num_spilled_keys{0};
 };
 
 /// The keys of up to 8 bytes are the values themselves, zero-extended to `UInt32` or `UInt64`. They are compared by

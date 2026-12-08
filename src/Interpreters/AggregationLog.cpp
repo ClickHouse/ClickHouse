@@ -25,6 +25,7 @@
 #include <Processors/Transforms/MergingAggregatedMemoryEfficientTransform.h>
 #include <Processors/Transforms/MergingAggregatedTransform.h>
 #include <Processors/Transforms/RadixUniqExactTransform.h>
+#include <Processors/Transforms/UniqExactInOrderTransform.h>
 #include <QueryPipeline/QueryPipeline.h>
 #include <base/getFQDNOrHostName.h>
 #include <Common/DateLUT.h>
@@ -107,6 +108,8 @@ struct StepAggregation
     bool in_order = false;
     bool merges_partial_results = false;
     const IRadixUniqExactState * radix_state = nullptr;
+    /// A `uniqExact` without keys over the input read in order of its argument, which needs no aggregator.
+    bool uniq_exact_in_order = false;
 
     void addParams(const AggregatingTransformParams & transform_params)
     {
@@ -213,8 +216,8 @@ ColumnsDescription AggregationLogElement::getColumnsDescription()
         {"aggregate_state_bytes_per_key", uint64, "Size of the aggregate states of one key, without the memory that the states allocate on their own, as `uniqExact` or `groupArray` do."},
 
         {"max_bytes_before_external_group_by", uint64, "The memory threshold for writing the aggregation to disk that applied to it, from `max_bytes_before_external_group_by` or `max_bytes_ratio_before_external_group_by`. 0 if the aggregation could not write to disk."},
-        {"spilled_parts", uint64, "Number of parts of hash tables written to temporary files. The aggregation was external if it is not 0."},
-        {"spilled_keys", uint64, "Keys of the parts of hash tables written to temporary files."},
+        {"spilled_parts", uint64, "Number of parts of hash tables written to temporary files, for `radix_uniq_exact` the spills of the buffered keys of its streams. The aggregation was external if it is not 0."},
+        {"spilled_keys", uint64, "Keys of the parts of hash tables written to temporary files, for `radix_uniq_exact` the buffered keys, which may repeat."},
         {"spilled_bytes", uint64, "Compressed bytes the aggregation wrote to temporary files, including the rows the adaptive aggregation staged."},
 
         {"aggregation_time_us", nullable_uint64, "Time the threads of the query spent aggregating the input into the hash tables, in microseconds, summed over the threads. NULL when `log_processors_profiles` is disabled."},
@@ -333,6 +336,12 @@ AggregationLogElements AggregationLog::collect(const Processors & processors, co
             step.aggregating_processors.push_back(processor);
             step.radix_state = &radix_route->getState();
         }
+        else if (typeid_cast<const UniqExactInOrderTransform *>(processor))
+        {
+            step.in_order = true;
+            step.uniq_exact_in_order = true;
+            step.aggregating_processors.push_back(processor);
+        }
     }
 
     /// The executor measures the time of every processor only when it writes `system.processors_profile_log`,
@@ -354,7 +363,7 @@ AggregationLogElements AggregationLog::collect(const Processors & processors, co
     AggregationLogElements result;
     for (const auto & [step_index, step] : steps)
     {
-        if (step.params.empty() && !step.radix_state)
+        if (step.params.empty() && !step.radix_state && !step.uniq_exact_in_order)
             continue;
 
         AggregationLogElement element;
@@ -400,9 +409,10 @@ AggregationLogElements AggregationLog::collect(const Processors & processors, co
         }
         else
         {
-            /// A `uniqExact` without keys that is computed by buckets has no aggregator.
+            /// A `uniqExact` without keys that is computed by buckets or over the input in order has no aggregator.
             element.is_final = true;
-            element.method = "radix_uniq_exact";
+            if (step.radix_state)
+                element.method = "radix_uniq_exact";
             element.aggregate_functions.push_back("uniqExact");
         }
 
@@ -433,8 +443,15 @@ AggregationLogElements AggregationLog::collect(const Processors & processors, co
                 peak_memory_usage = peak_memory_usage.value_or(0) + *peak;
         }
         if (step.radix_state)
+        {
             if (auto peak = step.radix_state->getPeakMemoryUsage())
                 peak_memory_usage = peak_memory_usage.value_or(0) + *peak;
+            const auto spill = step.radix_state->getSpillStatistics();
+            element.max_bytes_before_external_group_by = spill.max_bytes;
+            element.spilled_parts += spill.parts;
+            element.spilled_keys += spill.keys;
+            element.spilled_bytes += spill.bytes;
+        }
 
         element.hash_tables = static_cast<UInt32>(hash_tables);
         element.two_level_hash_tables = static_cast<UInt32>(two_level_hash_tables);
