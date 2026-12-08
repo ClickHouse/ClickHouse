@@ -179,7 +179,13 @@ digits it is a timestamp.
   nulls at the start: `maxs 0N 5` is `-0W 5`. For the integer columns of a table, whose type of ClickHouse can be
   unsigned, they stay nulls.
 - A conditional `$[c;a;b]` evaluates only the branch that it selects when its condition is a constant. Otherwise it is
-  compiled into `multiIf`, which computes every branch, so an assignment in a branch is not supported then.
+  compiled into `multiIf`, which computes every branch, so an assignment in a branch is not supported then, also
+  one of a global variable (`::`) in a function that the branch calls.
+- The function of an iterator (each, over, scan, each-prior) is compiled once for all the items, so it cannot assign
+  a variable that the rest of the program sees, like `a::a+1`: that is not supported.
+- `distinct` and `union` keep a null as an item: `distinct 0N 1 0N` is `0N 1`.
+- `wsum` is a floating point sum, as `wavg`, so it does not overflow for large integers.
+- `deltas` of dates and of months are the differences of their counts of days and of months, as `-` of two of them.
 - Each-left (`\:`) and each-right (`/:`) of two columns take the other column as a whole: `x +\: y` is the column
   `y` added to every item of `x`.
 - A null is the minimum of its window in `mmin`, so `2 mmin 1 0N 3` is `1 0N 0N`; `mmax` skips the nulls, like `max`.
