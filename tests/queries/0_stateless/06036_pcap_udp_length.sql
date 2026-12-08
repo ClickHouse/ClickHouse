@@ -1,6 +1,3 @@
--- Tags: no-fasttest
--- no-fasttest: the PCAP format requires libtins/libpcap, which are not built in fasttest (ENABLE_LIBRARIES=0).
-
 -- The UDP payload ends at the UDP length, not at the end of the IP packet.
 -- The IPv4 packet carries a UDP datagram of 12 bytes (`ping`) followed by 7 more bytes (`PADDING`).
 SELECT payload_length, payload

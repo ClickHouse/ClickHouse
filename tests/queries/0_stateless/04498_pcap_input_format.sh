@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
-# Tags: long, no-fasttest
-# no-fasttest: the PCAP format requires libtins/libpcap, which are not built in fasttest (ENABLE_LIBRARIES=0).
+# Tags: long
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -190,8 +189,8 @@ echo "--- subset of columns (only number, dst_port) ---"
 $CLICKHOUSE_LOCAL -q "
 SELECT number, dst_port FROM file('$DATA_DIR/packets.pcap', PCAP) ORDER BY number FORMAT TSV"
 
-# A capture that does not come from a plain local file is read by libpcap
-# through a stream over the input buffer, without being spooled anywhere.
+# A capture is read strictly sequentially from the input buffer, so one that does not
+# come from a plain local file is read without being spooled anywhere.
 echo "--- from a stream: standard input ---"
 $CLICKHOUSE_LOCAL --input-format PCAP -q "SELECT count(), countIf(ip_protocol = 'TCP') FROM table FORMAT TSV" < "$DATA_DIR/packets.pcap"
 

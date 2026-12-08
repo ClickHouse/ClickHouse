@@ -851,10 +851,6 @@ if (TARGET ch_contrib::avrocpp)
     target_link_libraries(dbms PRIVATE ch_contrib::avrocpp)
 endif ()
 
-if (TARGET ch_contrib::tins)
-    target_link_libraries(dbms PRIVATE ch_contrib::tins)
-endif ()
-
 if (TARGET ch_rust::dwarf)
     target_link_libraries(dbms PRIVATE ch_rust::dwarf)
     set_source_files_properties(
