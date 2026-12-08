@@ -6,6 +6,7 @@
 #include <Analyzer/UnionNode.h>
 #include <Analyzer/createUniqueAliasesIfNecessary.h>
 #include <base/scope_guard.h>
+#include <Client/SecondaryQuerySettings.h>
 #include <Columns/ColumnConst.h>
 #include <Common/FailPoint.h>
 #include <Common/ProfileEvents.h>
@@ -811,6 +812,13 @@ bool hasForeignShardScope(const ContextPtr & context)
     return true;
 }
 
+/// Decided once by the initiator for the whole coordinated read; a nested clause in the shipped text must not change them on a replica.
+static constexpr std::array parallel_replicas_topology_settings{
+    std::string_view{"parallel_replicas_local_plan"},
+    std::string_view{"parallel_replicas_prefer_local_replica"},
+    std::string_view{"parallel_replicas_support_projection"},
+    std::string_view{"parallel_replicas_index_analysis_only_on_coordinator"}};
+
 static ContextMutablePtr updateContextForParallelReplicas(const LoggerPtr & logger, const ContextPtr & context, const UInt64 & shard_num)
 {
     const auto & settings = context->getSettingsRef();
@@ -876,6 +884,7 @@ static ContextMutablePtr updateContextForParallelReplicas(const LoggerPtr & logg
     {
         Settings new_settings = context_mutable->getSettingsCopy();
         stripInitiatorOnlySettings(new_settings);
+        markParallelReplicasFollowerSettingsChanged(new_settings);
         context_mutable->setSettings(new_settings);
     }
 
@@ -1196,6 +1205,7 @@ void executeQueryWithParallelReplicas(
     /// (`QueryNode::toAST`). The per-replica context packet is stripped in `updateContextForParallelReplicas`.
     auto forwarded_query_ast = query_ast->clone();
     stripInitiatorOnlySettingsFromQuery(forwarded_query_ast);
+    removeSettingsFromQuery(forwarded_query_ast, parallel_replicas_topology_settings);
 
     auto [cluster, shard_num] = prepareClusterForParallelReplicas(logger, context);
     auto new_context = updateContextForParallelReplicas(logger, context, shard_num);
@@ -1799,6 +1809,7 @@ std::optional<QueryPipeline> executeInsertSelectWithParallelReplicas(
         static constexpr std::array settings_pinned_by_initiator{
             std::string_view{"parallel_replicas_plan_based"}, std::string_view{"automatic_parallel_replicas_mode"}};
         removeSettingsFromQueryTopLevel(new_query_ast, settings_pinned_by_initiator);
+        removeSettingsFromQuery(new_query_ast, parallel_replicas_topology_settings);
 
         /// When a leaf timeout is set, drop 'max_execution_time' / 'timeout_overflow_mode' from the top-level
         /// SETTINGS of the query text (both on the INSERT itself and on the top-level SELECT) so that the leaf

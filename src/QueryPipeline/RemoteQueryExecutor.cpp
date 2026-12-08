@@ -783,6 +783,8 @@ void RemoteQueryExecutor::sendQueryUnlocked(ClientInfo::QueryKind query_kind, As
 
     /// Never inherited: a stale `true` would point the remote at a coordinator this connection lacks.
     modified_client_info.collaborate_with_initiator = extension.has_value();
+    modified_client_info.count_participating_replicas = extension && extension->parallel_reading_coordinator
+        ? extension->parallel_reading_coordinator->getReplicasCount() : 0;
 
     // Collect all roles granted on this node and pass those to the remote node
     Strings local_granted_roles;

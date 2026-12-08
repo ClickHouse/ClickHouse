@@ -76,7 +76,7 @@ String makeFullClientInfoWire(
     writeVarUInt(client_version_patch, buf);                   /// client_version_patch (TCP, >= 54401)
     writeBinary(static_cast<UInt8>(0), buf);                   /// have OpenTelemetry trace id = no (>= 54442)
     writeVarUInt(static_cast<UInt64>(0), buf);                 /// collaborate_with_initiator (>= 54453)
-    writeVarUInt(static_cast<UInt64>(0), buf);                 /// obsolete_count_participating_replicas
+    writeVarUInt(static_cast<UInt64>(0), buf);                 /// count_participating_replicas
     writeVarUInt(static_cast<UInt64>(0), buf);                 /// number_of_current_replica
     writeVarUInt(static_cast<UInt64>(0), buf);                 /// script_query_number (>= 54475)
     writeVarUInt(static_cast<UInt64>(0), buf);                 /// script_line_number
@@ -426,6 +426,43 @@ TEST(ClientInfoRead, HTTPHostAndTLSSNIAreGatedByRevision)
         EXPECT_TRUE(older.http_host.empty()) << "interface: " << static_cast<int>(interface);
         EXPECT_TRUE(older.tls_sni.empty()) << "interface: " << static_cast<int>(interface);
     }
+}
+
+/// `count_participating_replicas` says from revision 54500 that the initiator coordinates a parallel replicas read: an older peer
+/// is not sent it, and what it sends is not taken.
+TEST(ClientInfoRead, CountParticipatingReplicasIsGatedByRevision)
+{
+    ClientInfo out;
+    out.query_kind = ClientInfo::QueryKind::SECONDARY_QUERY;
+    out.initial_user = "default";
+    out.initial_query_id = "query-id";
+    out.initial_address = std::make_optional<Poco::Net::SocketAddress>("127.0.0.1:9000");
+    out.interface = ClientInfo::Interface::TCP;
+    out.collaborate_with_initiator = true;
+    out.count_participating_replicas = 3;
+    out.number_of_current_replica = 1;
+
+    auto round_trip = [&](UInt64 write_revision, UInt64 read_revision)
+    {
+        WriteBufferFromOwnString buf;
+        out.write(buf, write_revision);
+        buf.finalize();
+
+        ClientInfo in_info;
+        ReadBufferFromString in(buf.str());
+        in_info.read(in, read_revision);
+        EXPECT_TRUE(in.eof()) << "write revision: " << write_revision << ", read revision: " << read_revision;
+        EXPECT_TRUE(in_info.collaborate_with_initiator);
+        EXPECT_EQ(in_info.number_of_current_replica, 1);
+        return in_info.count_participating_replicas;
+    };
+
+    constexpr UInt64 revision = DBMS_MIN_REVISION_WITH_PARALLEL_REPLICAS_COORDINATOR_IN_CLIENT_INFO;
+    EXPECT_EQ(round_trip(revision, revision), 3);
+    /// Not sent to an older peer.
+    EXPECT_EQ(round_trip(revision - 1, revision - 1), 0);
+    /// Not taken from an older peer, which may forward a value that it received. The layout is the same at both revisions.
+    EXPECT_EQ(round_trip(revision, revision - 1), 0);
 }
 
 /// A full `ClientInfo` wire payload whose `current_roles` declares `declared_roles` names, the first of

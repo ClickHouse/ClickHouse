@@ -450,6 +450,9 @@ static constexpr auto DBMS_MIN_REVISION_WITH_COLUMN_LESS_BLOCK_ROW_COUNT = 54498
 /// of the connection that the initial query came through, in `ClientInfo`.
 static constexpr auto DBMS_MIN_REVISION_WITH_HTTP_HOST_AND_TLS_SNI_IN_CLIENT_INFO = 54499;
 
+/// `count_participating_replicas` in `ClientInfo` says that the initiator coordinates a parallel replicas read.
+static constexpr auto DBMS_MIN_REVISION_WITH_PARALLEL_REPLICAS_COORDINATOR_IN_CLIENT_INFO = 54500;
+
 
 /// Version of ClickHouse TCP protocol.
 ///
@@ -458,5 +461,5 @@ static constexpr auto DBMS_MIN_REVISION_WITH_HTTP_HOST_AND_TLS_SNI_IN_CLIENT_INF
 /// NOTE: DBMS_TCP_PROTOCOL_VERSION has nothing common with VERSION_REVISION,
 /// later is just a number for server version (one number instead of commit SHA)
 /// for simplicity (sometimes it may be more convenient in some use cases).
-static constexpr auto DBMS_TCP_PROTOCOL_VERSION = 54499;
+static constexpr auto DBMS_TCP_PROTOCOL_VERSION = 54500;
 }

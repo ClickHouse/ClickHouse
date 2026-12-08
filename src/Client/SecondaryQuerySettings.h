@@ -1,5 +1,8 @@
 #pragma once
 
+#include <string_view>
+#include <vector>
+
 
 namespace DB
 {
@@ -55,5 +58,22 @@ bool aggregationMethodSettingsDifferFromInitiator(const Settings & initiator_set
 /// or the profile of the remote user enables `optimize_trivial_group_by_limit_query`. A value that the
 /// constraints changed is not restored.
 bool explicitGroupByOverflowModeIsLost(const Settings & initiator_settings, const Settings & settings);
+
+/// Marks the settings with which a server plans its part of a task-based parallel replicas read as changed, with their
+/// effective values (see `lostParallelReplicasFollowerSettings` for the list). For the context that a parallel replicas
+/// initiator sends to its replicas (`ClusterProxy::updateContextForParallelReplicas`). A replica that plans its part with other
+/// values reads data that the coordinator gives to another replica, or skips what it leaves to the initiator, so it must have
+/// the initiator's values, even when they are defaults, which `Connection::sendQuery` would not send otherwise.
+void markParallelReplicasFollowerSettingsChanged(Settings & settings);
+
+/// The receiving side of `markParallelReplicasFollowerSettingsChanged`, for the server of a secondary query whose initiator
+/// coordinates a parallel replicas read. Returns the names of the settings in which `settings`, the settings of the query after
+/// the server applied its settings constraints, differ from `initiator_settings`: `enable_parallel_replicas` (compared as
+/// enabled or not), `max_parallel_replicas` (compared as more than one or not), `parallel_replicas_mode`,
+/// `parallel_replicas_prefer_local_replica`, `parallel_replicas_for_non_replicated_merge_tree`,
+/// `parallel_replicas_for_queries_with_multiple_tables`, `parallel_replicas_allow_view_over_mergetree`,
+/// `parallel_replicas_allow_materialized_views`, `parallel_replicas_allow_in_with_subquery`, `parallel_replicas_local_plan`,
+/// `parallel_replicas_support_projection`, `parallel_replicas_index_analysis_only_on_coordinator`. Empty when they agree.
+std::vector<std::string_view> lostParallelReplicasFollowerSettings(const Settings & initiator_settings, const Settings & settings);
 
 }

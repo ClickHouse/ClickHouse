@@ -188,7 +188,9 @@ public:
 
     /// For parallel processing on replicas
     bool collaborate_with_initiator{false};
-    UInt64 obsolete_count_participating_replicas{0};
+    /// Set by an initiator that coordinates a parallel replicas read: the number of its replicas. 0 otherwise, e.g. for the task
+    /// iterator of a cluster table function (see `RemoteQueryExecutor::sendQueryUnlocked`).
+    UInt64 count_participating_replicas{0};
     UInt64 number_of_current_replica{0};
 
     bool empty() const { return query_kind == QueryKind::NO_QUERY; }
