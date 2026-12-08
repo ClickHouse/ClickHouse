@@ -257,12 +257,21 @@ void CSVFormatReader::skipRow()
             if (pos > istr.buffer().end())
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "Position in buffer is out of bounds. There must be a bug.");
 
-            const size_t bom_bytes = bomBytesInSpan(bom, span_start, pos, pos == istr.buffer().end(), quote_start);
+            const bool bom_was_active = bom.active;
+            const size_t bom_bytes = bom_was_active
+                ? bomBytesInSpan(bom, span_start, pos, pos == istr.buffer().end(), quote_start)
+                : 0;
             /// A span that ends at `\n` ends the row, so the quote-start state is not needed any more.
             if (pos == istr.buffer().end() || *pos != '\n')
-                quote_start = updateQuoteStart(
-                    span_start, pos, quote_start, bom_bytes,
-                    format_settings.csv.delimiter, format_settings.csv.tuple_delimiter, whitespace_is_skipped);
+            {
+                /// Fast path, same result as updateQuoteStart: a span that ends right after a delimiter is a field start.
+                if (!bom_was_active && pos > span_start && *(pos - 1) == format_settings.csv.delimiter)
+                    quote_start = QuoteStart::Yes;
+                else
+                    quote_start = updateQuoteStart(
+                        span_start, pos, quote_start, bom_bytes,
+                        format_settings.csv.delimiter, format_settings.csv.tuple_delimiter, whitespace_is_skipped);
+            }
 
             if (pos == istr.buffer().end())
                 continue;
@@ -998,7 +1007,9 @@ std::pair<bool, size_t> fileSegmentationEngineCSVImpl(ReadBuffer & in, DB::Memor
             if (pos > in.buffer().end())
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "Position in buffer is out of bounds. There must be a bug.");
 
-            const size_t bom_bytes = bomBytesInSpan(bom, span_start, pos, pos == in.buffer().end(), quote_start);
+            const size_t bom_bytes = bom.active
+                ? bomBytesInSpan(bom, span_start, pos, pos == in.buffer().end(), quote_start)
+                : 0;
             /// A span that ends at `\n` ends the row, and the row end resets the state below.
             if (pos == in.buffer().end() || *pos != '\n')
                 quote_start = updateQuoteStart(
