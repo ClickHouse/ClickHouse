@@ -105,8 +105,8 @@ public:
     /// positional argument list, e.g. `postgresql('host:port', 'db', 'table', 'user', 'password',
     /// sslmode = 'verify-full', sslrootcert_pem = '...')`. A certificate or key path there is
     /// rejected: it is only accepted from the server configuration file. The extracted arguments
-    /// are removed from `arguments`. If `store_values`, an expression in an extracted argument is replaced by the literal it
-    /// evaluated to.
+    /// are removed from `arguments`.
+    /// If `store_values`, an expression in an extracted argument is replaced by the literal it evaluated to.
     static postgres::ConnectionSSLParams extractSSLParamsFromArguments(ASTs & arguments, ContextPtr context_, bool store_values = false);
 
     static ColumnsDescription getTableStructureFromData(
