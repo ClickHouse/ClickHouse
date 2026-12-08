@@ -81,6 +81,17 @@ private:
         bool keep_intermediates,
         NameSet * columns_evaluated_before_patches = nullptr) const;
 
+    /// Fills with placeholders the missing `DEFAULT` columns of `read_columns` that a patch applied after the `DEFAULT` pass
+    /// may overwrite, and the missing columns reading them, so that the pass does not evaluate them. Returns their names.
+    /// `reevaluateDefaultsOfStep` evaluates them in the rows the patches did not overwrite.
+    static NameSet deferDefaultsOverwrittenByPatches(
+        const IMergeTreeReader & reader,
+        const ReadResult & result,
+        const Block & result_header,
+        const Block & previous_header,
+        const ColumnsForPatches & columns_for_patches,
+        Columns & read_columns);
+
     /// Evaluates again, after the patches applied by the step `range_reader` once its defaults were evaluated, the `DEFAULT`
     /// columns of the step that read a column patched there (`columns_patched_after_defaults`), and the ones the first
     /// evaluation evaluated from values of the previous steps before patches (`columns_evaluated_before_patches`).

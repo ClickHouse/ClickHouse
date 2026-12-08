@@ -748,6 +748,9 @@ void MergeTreeReadersChain::executeActionsBeforePrewhere(
     /// The columns the pass below evaluated from values of the previous steps before patches, see `ReadResult::values_before_patches`.
     NameSet columns_evaluated_before_patches;
 
+    /// The columns the pass below does not evaluate, as a patch may overwrite them, see `deferDefaultsOverwrittenByPatches`.
+    NameSet columns_deferred_after_patches;
+
     if (!result.columns_filled_by_defaults.empty())
     {
         for (size_t pos = 0; pos < read_columns.size(); ++pos)
@@ -766,6 +769,10 @@ void MergeTreeReadersChain::executeActionsBeforePrewhere(
             if (!read_columns[pos])
                 positions_filled_by_defaults.push_back(pos);
         }
+
+        if (mayReevaluateDefaultsAfterPatches())
+            columns_deferred_after_patches = deferDefaultsOverwrittenByPatches(
+                *merge_tree_reader, result, result_header, previous_header, columns_for_patches, read_columns);
 
         evaluateMissingDefaults(
             range_reader, result, previous_header, read_columns, mayReevaluateDefaultsAfterPatches(), &columns_evaluated_before_patches);
@@ -787,7 +794,8 @@ void MergeTreeReadersChain::executeActionsBeforePrewhere(
     {
         for (size_t pos : positions_filled_by_defaults)
         {
-            if (read_columns[pos] && !result.values_before_patches.has(result_header.getByPosition(pos).name))
+            const auto & name = result_header.getByPosition(pos).name;
+            if (read_columns[pos] && !columns_deferred_after_patches.contains(name) && !result.values_before_patches.has(name))
                 values_before_patches.emplace_back(pos, read_columns[pos]);
         }
     }
@@ -795,7 +803,13 @@ void MergeTreeReadersChain::executeActionsBeforePrewhere(
     auto columns_patched_after_defaults = apply_patches(ColumnForPatch::Order::AfterEvaluatingDefaults);
 
     if (may_reevaluate_defaults)
+    {
+        /// The deferred columns hold placeholders, so they are evaluated in the rows the patches left to their `DEFAULT`.
+        for (const auto & name : columns_deferred_after_patches)
+            columns_evaluated_before_patches.insert(name);
+
         reevaluateDefaultsOfStep(range_reader, result, previous_header, read_columns, positions_filled_by_defaults, columns_patched_after_defaults, columns_evaluated_before_patches);
+    }
 
     for (const auto & [pos, column] : values_before_patches)
     {
@@ -803,6 +817,124 @@ void MergeTreeReadersChain::executeActionsBeforePrewhere(
         if (read_columns[pos] != column && !result.values_before_patches.has(column_in_header.name))
             result.values_before_patches.insert({column, column_in_header.type, column_in_header.name});
     }
+}
+
+NameSet MergeTreeReadersChain::deferDefaultsOverwrittenByPatches(
+    const IMergeTreeReader & reader,
+    const ReadResult & result,
+    const Block & result_header,
+    const Block & previous_header,
+    const ColumnsForPatches & columns_for_patches,
+    Columns & read_columns)
+{
+    /** A `DEFAULT` column the part does not store that a patch part also writes may get its value from the patch in
+      * some rows. Its expression must not be executed in those rows: it reads the columns already patched above, and
+      * may throw on values its result is never used for. For `a UInt32, z UInt32 DEFAULT intDiv(100, 1 - a)` and
+      * `UPDATE t SET a = 1, z = 999 WHERE id = 0`, evaluating `z` in the row `id = 0` divides by zero, while
+      * `ALTER TABLE ... UPDATE` evaluates it from `a = 0` there and then writes `999`.
+      *
+      * Such a column is not evaluated by the `DEFAULT` pass. It is filled with the default of its type as a placeholder,
+      * the patches are applied to it after the pass, and then its expression is executed in the rows the patches did
+      * not overwrite (see `reevaluateDefaultsOfStep`). The missing columns reading it would read the placeholder in the pass,
+      * so they are deferred too, and evaluated after it.
+      *
+      * A column is not deferred if it is a subcolumn or a `Nested` field, or if another requested column shares its column
+      * in storage: their values are taken from their parent. It is not deferred if a missing sort-key column reads it
+      * or if it is one itself: the sort-key columns keep the values their `DEFAULT` gave in the pass, as the rows of the part
+      * are sorted by them (see `IMergeTreeReader::getDefaultsDependingOn`). Nor is it deferred if the expressions of the
+      * deferred columns read another missing `DEFAULT` column, e.g. `b DEFAULT tuple(rand64(), rand64())`, that is not
+      * available as a column: the pass keeps the value of such a column it evaluated for the other columns reading it
+      * (see `ReadResult::default_intermediates`), and the deferred columns must read the same value.
+      */
+    NameSet deferred;
+
+    NameSet patched_after_defaults;
+    for (const auto & columns_for_patch : columns_for_patches)
+    {
+        for (const auto & column : columns_for_patch)
+        {
+            if (column.order == ColumnForPatch::Order::AfterEvaluatingDefaults)
+                patched_after_defaults.insert(column.column_name);
+        }
+    }
+
+    if (patched_after_defaults.empty())
+        return deferred;
+
+    const auto & requested_columns = reader.getOriginalRequestedColumns();
+    chassert(requested_columns.size() == read_columns.size());
+
+    std::unordered_map<String, size_t> num_columns_in_storage;
+    for (const auto & column : requested_columns)
+        ++num_columns_in_storage[column.getNameInStorage()];
+
+    NameSet missing;
+    std::unordered_map<String, std::pair<size_t, DataTypePtr>> deferrable;
+    size_t pos = 0;
+    for (const auto & column : requested_columns)
+    {
+        if (!read_columns[pos])
+        {
+            missing.insert(column.name);
+            if (!column.isSubcolumn() && column.name == column.getNameInStorage() && !column.name.contains('.')
+                && num_columns_in_storage[column.name] == 1
+                && !reader.isSortingKeyColumn(column.name) && !reader.isReadByMissingSortingKeyDefault(column.name))
+                deferrable.emplace(column.name, std::make_pair(pos, column.type));
+        }
+        ++pos;
+    }
+
+    if (deferrable.empty())
+        return deferred;
+
+    /// The columns available to the expressions without evaluating another `DEFAULT`: the ones read by this step
+    /// and the earlier ones, and the columns of `deferrable`, which hold placeholders. Only the names matter.
+    Block available;
+    auto add_available = [&](const String & name, const DataTypePtr & type)
+    {
+        if (!available.has(name))
+            available.insert({nullptr, type, name});
+    };
+
+    size_t header_pos = 0;
+    for (const auto & column : result_header)
+    {
+        if (read_columns[header_pos] || deferrable.contains(column.name))
+            add_available(column.name, column.type);
+        ++header_pos;
+    }
+    for (const auto & column : previous_header)
+        add_available(column.name, column.type);
+    for (const auto & column : result.additional_columns)
+        add_available(column.name, column.type);
+
+    for (const auto & name : patched_after_defaults)
+    {
+        if (!deferrable.contains(name) || deferred.contains(name))
+            continue;
+
+        auto group = reader.getDefaultsDependingOn(missing, {name});
+        group.insert(name);
+        if (!std::ranges::all_of(group, [&](const String & member) { return deferrable.contains(member); }))
+            continue;
+
+        NamesAndTypesList group_columns;
+        for (const auto & member : group)
+            group_columns.emplace_back(member, deferrable.at(member).second);
+
+        if (!reader.getMissingDefaultInputs(group_columns, available).empty())
+            continue;
+
+        deferred.insert(group.begin(), group.end());
+    }
+
+    for (const auto & name : deferred)
+    {
+        const auto & [column_pos, type] = deferrable.at(name);
+        read_columns[column_pos] = type->createColumnConstWithDefaultValue(result.num_rows)->convertToFullColumnIfConst();
+    }
+
+    return deferred;
 }
 
 void MergeTreeReadersChain::reevaluateDefaultsOfStep(
