@@ -14,6 +14,7 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
+    extern const int LOGICAL_ERROR;
     extern const int TOO_LARGE_ARRAY_SIZE;
 }
 
@@ -347,6 +348,9 @@ bool lineSubstring(const GeometryView & line, Float64 from, Float64 to, Geometry
     }
 
     /// The fractions are of the total length of the lines; every line takes its share of them.
+    /// The bounds of a line are the sums of the lengths before and up to its end divided by the total length.
+    /// They are computed in the same order as the total length, so they never decrease, and the bound after the last line
+    /// with a length is exactly 1: the sum of the rounded shares could be more or less than 1 instead.
     Float64 total = 0;
     size_t last_nonzero_part = 0;
     for (size_t i = 0; i < line.parts.size(); ++i)
@@ -358,10 +362,65 @@ bool lineSubstring(const GeometryView & line, Float64 from, Float64 to, Geometry
             last_nonzero_part = i;
     }
 
+    const auto line_fraction = [](Float64 fraction, Float64 line_begin, Float64 line_end)
+    {
+        /// The ends of the line are taken exactly, so that the rounding does not move them.
+        if (fraction <= line_begin)
+            return 0.0;
+        if (fraction >= line_end)
+            return 1.0;
+        return std::clamp((fraction - line_begin) / (line_end - line_begin), 0.0, 1.0);
+    };
+
+    if (from == to)
+    {
+        /// Equal fractions are a point. The fraction 1 is the end of the last line with a length, even if the bounds
+        /// of the lines after the rounding make it also the end of a previous line or the whole of a very short last line.
+        /// Any other fraction is taken on the first line that reaches it.
+        result.type = GeometryType::Point;
+        Float64 length_before = 0;
+        for (size_t part_index = 0; part_index < line.parts.size(); ++part_index)
+        {
+            checkInterrupt();
+            const Part & part = line.parts[part_index];
+            if (part.size == 0)
+                continue;
+
+            const PointsView points = part.points();
+            if (total == 0)
+            {
+                result.add(points.front());
+                return true;
+            }
+
+            const Float64 length = lineLength(points);
+            const Float64 line_begin = length_before / total;
+            length_before += length;
+            const Float64 line_end = length_before / total;
+
+            if (from >= 1)
+            {
+                if (part_index == last_nonzero_part)
+                {
+                    result.add(points.back());
+                    return true;
+                }
+                continue;
+            }
+
+            if (from <= line_end)
+            {
+                result.add(length == 0 ? points.front() : LineWalker(points).at(line_fraction(from, line_begin, line_end)));
+                return true;
+            }
+        }
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "lineSubstring: no line of a non-empty MultiLineString contains the fraction {}", from);
+    }
+
     result.type = GeometryType::MultiLineString;
     bool has_point = false;
     Point first_point;
-    Float64 passed = 0;
+    Float64 length_before = 0;
     for (size_t part_index = 0; part_index < line.parts.size(); ++part_index)
     {
         checkInterrupt();
@@ -370,25 +429,22 @@ bool lineSubstring(const GeometryView & line, Float64 from, Float64 to, Geometry
             continue;
 
         const PointsView points = part.points();
-        const Float64 share = total == 0 ? 0 : lineLength(points) / total;
-        const Float64 line_begin = passed;
-        /// The sum of the rounded shares can be slightly less than 1, so the last line with a length ends exactly at 1:
-        /// otherwise the fraction 1 would miss every line.
-        const Float64 line_end = (total != 0 && part_index == last_nonzero_part) ? 1.0 : passed + share;
-        passed = line_end;
+        const Float64 length = lineLength(points);
+        const Float64 line_begin = total == 0 ? 0 : length_before / total;
+        length_before += length;
+        const Float64 line_end = total == 0 ? 0 : length_before / total;
 
         if (total != 0 && (to < line_begin || from > line_end))
             continue;
 
         const size_t start = result.points.size();
         size_t count = 1;
-        if (share == 0)
+        if (length == 0)
             result.add(points.front());
         else
         {
-            /// The ends of the line are taken exactly, so that the rounding does not move them.
-            const Float64 line_from = from <= line_begin ? 0.0 : (from >= line_end ? 1.0 : std::clamp((from - line_begin) / share, 0.0, 1.0));
-            const Float64 line_to = to >= line_end ? 1.0 : (to <= line_begin ? 0.0 : std::clamp((to - line_begin) / share, 0.0, 1.0));
+            const Float64 line_from = line_fraction(from, line_begin, line_end);
+            const Float64 line_to = line_fraction(to, line_begin, line_end);
             if (line_from == line_to)
                 result.add(LineWalker(points).at(line_from));
             else
