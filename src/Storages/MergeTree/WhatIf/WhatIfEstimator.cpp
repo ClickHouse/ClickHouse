@@ -288,7 +288,7 @@ WhatIfCandidateResult evaluateIndex(
             index_helper->getColumnsRequiredForIndexCalc(), context, storage_id));
 
     /// The estimate (skip ratio) is derived from every row, including the rows a row policy hides
-    if (getEffectiveRowPolicyFilter(data, context))
+    if (getEffectiveRowPolicyFilter(data, read_step->getResolvedStorageID(), context))
         throw Exception(ErrorCodes::ACCESS_DENIED,
             "Cannot use `EXPLAIN WHATIF` because a row policy is applied on table {}. "
             "The index estimate is derived from all rows, so it could violate the row policy",

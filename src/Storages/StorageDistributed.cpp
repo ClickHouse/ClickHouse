@@ -1149,9 +1149,9 @@ QueryTreeNodePtr buildQueryTreeDistributed(SelectQueryInfo & query_info,
 
             StorageID fake_storage_id = StorageID::createEmpty();
             if (auto * table_node = query_info.table_expression->as<TableNode>())
-                fake_storage_id = table_node->getStorage()->getStorageID();
+                fake_storage_id = table_node->getStorageID();
             else if (auto * original_table_function_node = query_info.table_expression->as<TableFunctionNode>())
-                fake_storage_id = original_table_function_node->getStorage()->getStorageID();
+                fake_storage_id = original_table_function_node->getStorageID();
 
             auto storage = std::make_shared<StorageDummy>(fake_storage_id, ColumnsDescription{column_names_and_types});
 
@@ -1752,6 +1752,7 @@ std::optional<QueryPipeline> StorageDistributed::distributedWrite(const ASTInser
     auto & select = query.select->as<ASTSelectWithUnionQuery &>();
 
     StoragePtr src_storage;
+    StorageID src_id = StorageID::createEmpty();
     bool src_is_table_function = false;
 
     /// Distributed write only works in the most trivial case INSERT ... SELECT
@@ -1769,6 +1770,7 @@ std::optional<QueryPipeline> StorageDistributed::distributedWrite(const ASTInser
             if (joined_tables.tablesCount() == 1)
             {
                 src_storage = joined_tables.getLeftTableStorage();
+                src_id = joined_tables.getLeftTableID();
                 src_is_table_function = joined_tables.isLeftTableFunction();
             }
         }
@@ -1779,11 +1781,12 @@ std::optional<QueryPipeline> StorageDistributed::distributedWrite(const ASTInser
 
     /// This is the only place source SELECT access is enforced in this case
     /// (table functions have been already checked in ITableFunction::execute)
-    const auto src_id = src_storage->getStorageID();
+    if (src_id.empty())
+        src_id = src_storage->getStorageID();
     if (!src_is_table_function
         && !local_context->getAccess()->isGranted(AccessType::SELECT, src_id.database_name, src_id.table_name))
         return {};
-    if (getEffectiveRowPolicyFilter(*src_storage, local_context))
+    if (getEffectiveRowPolicyFilter(*src_storage, src_id, local_context))
         return {};
     /// It is not easy to match this table only, analyzer also do not do it
     if (!settings[Setting::additional_table_filters].value.empty())

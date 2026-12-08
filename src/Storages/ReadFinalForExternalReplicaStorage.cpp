@@ -64,6 +64,7 @@ void readFinalFromNestedStorage(
     }
 
     auto nested_snapshot = nested_storage->getStorageSnapshot(nested_metadata, context);
+    query_info.storage_id = nested_storage->getStorageID();
     nested_storage->read(
         query_plan, require_columns_name, nested_snapshot, query_info, context, processed_stage, max_block_size, num_streams);
 

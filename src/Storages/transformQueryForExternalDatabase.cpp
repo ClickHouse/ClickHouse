@@ -1497,10 +1497,9 @@ bool hasLocalFilterAppliedBeforeLimit(const SelectQueryInfo & query_info, const 
     if (query_info.table_expression)
     {
         const auto * table_node = query_info.table_expression->as<TableNode>();
-        const auto & storage = table_node ? table_node->getStorage() : nullptr;
-        if (storage)
+        if (table_node && table_node->getStorage())
         {
-            const auto storage_id = storage->getStorageID();
+            const auto storage_id = table_node->getStorageID();
             if (storage_id.hasDatabase())
             {
                 auto row_policy_filter = context->getRowPolicyFilter(

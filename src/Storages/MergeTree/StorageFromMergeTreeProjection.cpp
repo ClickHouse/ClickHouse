@@ -49,7 +49,7 @@ void StorageFromMergeTreeProjection::read(
     context->checkAccess(AccessType::SELECT, parent_storage->getStorageID());
 
     const auto parent_storage_id = parent_storage->getStorageID();
-    auto row_policy_filter = getRowPolicyFilterForStorage(*parent_storage, context);
+    auto row_policy_filter = getRowPolicyFilterForStorage(*parent_storage, parent_storage_id, context);
 
     const bool has_row_policy = row_policy_filter && !row_policy_filter->isAlwaysTrue();
 
@@ -163,6 +163,8 @@ void StorageFromMergeTreeProjection::read(
         }
     }
 
+    /// The read step reads the data of the parent table.
+    query_info.storage_id = parent_storage_id;
     auto step = MergeTreeDataSelectExecutor(merge_tree, projection)
                     .readFromParts(
                         std::make_shared<RangesInDataParts>(projection_parts),

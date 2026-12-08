@@ -378,6 +378,8 @@ void StorageAlias::read(
 
     auto target_snapshot = target_storage->getStorageSnapshot(target_metadata, local_context);
 
+    /// The target is read by the name in the definition of the alias.
+    query_info.storage_id = StorageID(target_database, target_table);
     target_storage->read(
         query_plan,
         column_names,

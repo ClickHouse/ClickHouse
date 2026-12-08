@@ -493,9 +493,9 @@ static const ColumnNode * getColumnNode(const QueryTreeNodePtr & node, const Joi
         return {};
 
     // Skip columns from other tables in JOIN queries.
-    if (table && table->getStorage()->getStorageID() != storage_id)
+    if (table && table->getStorageID() != storage_id)
         return {};
-    if (table_function && table_function->getStorage()->getStorageID() != storage_id)
+    if (table_function && table_function->getStorageID() != storage_id)
         return {};
     if (join_node && column->getColumnSource().get() != join_node->getLeftTableExpressionNode().get())
         return {};

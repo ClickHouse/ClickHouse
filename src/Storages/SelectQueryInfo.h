@@ -7,6 +7,7 @@
 #include <Core/SortDescription.h>
 #include <Interpreters/ActionsDAG.h>
 #include <Interpreters/DatabaseAndTableWithAlias.h>
+#include <Interpreters/StorageID.h>
 #include <QueryPipeline/StreamLocalLimits.h>
 
 #include <memory>
@@ -14,6 +15,7 @@
 namespace DB
 {
 
+class IStorage;
 struct QueryPlanStepSerialization;
 struct QueryPlanStepDeserialization;
 
@@ -228,6 +230,15 @@ struct SelectQueryInfo
     std::vector<UInt8> columns_mask;
 
     [[nodiscard]] bool isFinal() const;
+
+    /// The name the query found the storage being read by. Whoever calls `IStorage::read` sets it, and a storage that passes
+    /// the read on to another storage sets the name it found that one by: a concurrent `EXCHANGE TABLES` or `RENAME TABLE`
+    /// can change the current name of a storage while the query reads it. Empty if no such name is known.
+    StorageID storage_id = StorageID::createEmpty();
+
+    /// `storage_id` for `storage`, or the current name of `storage` if `storage_id` is empty.
+    /// Throws if `storage_id` is the name of another table, i.e. a storage passed the read on and did not set it.
+    [[nodiscard]] StorageID getStorageIDFor(const IStorage & storage) const;
 
     /// Whether the table expression has the STREAM modifier.
     [[nodiscard]] bool isStream() const;

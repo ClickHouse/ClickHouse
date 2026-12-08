@@ -777,7 +777,8 @@ std::optional<UInt64> StorageObjectStorage::totalBytes(ContextPtr query_context)
     return configuration->totalBytes(query_context);
 }
 
-StoragePtr StorageObjectStorage::getStorageForParallelReplicasRead(const StorageSnapshotPtr & storage_snapshot, const ContextPtr & context) const
+StoragePtr StorageObjectStorage::getStorageForParallelReplicasRead(
+    const StorageSnapshotPtr & storage_snapshot, const StorageID & table_id, const ContextPtr & context) const
 {
     if (!has_cluster_variant || is_table_function || distributed_processing)
         return nullptr;
@@ -803,11 +804,11 @@ StoragePtr StorageObjectStorage::getStorageForParallelReplicasRead(const Storage
         return nullptr;
 
     /// A row policy is not applied to a remote read.
-    if (getEffectiveRowPolicyFilter(*this, context))
+    if (getEffectiveRowPolicyFilter(*this, table_id, context))
         return nullptr;
 
     /// Server-internal tables are different on every server.
-    if (getStorageID().database_name == DatabaseCatalog::SYSTEM_DATABASE)
+    if (table_id.database_name == DatabaseCatalog::SYSTEM_DATABASE)
         return nullptr;
 
     if (configuration->partition_strategy && configuration->partition_strategy_type != PartitionStrategyFactory::StrategyType::HIVE)
@@ -820,7 +821,7 @@ StoragePtr StorageObjectStorage::getStorageForParallelReplicasRead(const Storage
         settings[Setting::cluster_for_parallel_replicas].value,
         configuration,
         object_storage,
-        getStorageID(),
+        table_id,
         storage_snapshot->metadata,
         hive_partitioning_columns.get()->hive_partition_columns_to_read_from_file_path,
         format_settings,

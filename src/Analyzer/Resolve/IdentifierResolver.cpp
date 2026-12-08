@@ -460,6 +460,12 @@ std::shared_ptr<TableNode> IdentifierResolver::tryResolveTableIdentifier(
     if (!storage)
         return {};
 
+    /// The table the query got can have another UUID than the one `resolveStorageID` found for the name: a concurrent
+    /// `EXCHANGE TABLES` can happen in between, and the per-query storage cache returns the table it pinned to the name
+    /// earlier in the query. Keep the name the query used, with the UUID of the table it got.
+    if (const auto uuid = storage->getStorageID().uuid; uuid != UUIDHelpers::Nil)
+        storage_id.uuid = uuid;
+
     if (!storage_lock)
         storage_lock = storage->lockForShare(context->getInitialQueryId(), context->getSettingsRef()[Setting::lock_acquire_timeout]);
     storage->updateExternalDynamicMetadataIfExists(context);
