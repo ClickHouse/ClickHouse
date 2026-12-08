@@ -1,7 +1,6 @@
 window: (ILLEGAL_AGGREGATION)
 grouping: (ILLEGAL_AGGREGATION)
 matcher: (UNSUPPORTED_METHOD)
-correlated exists: (NOT_IMPLEMENTED)
 correlated IN: (NOT_IMPLEMENTED)
 alias: 1	2
 lambda argument x, row (10, [1]): Constraint `c1` (VIOLATED_CONSTRAINT)

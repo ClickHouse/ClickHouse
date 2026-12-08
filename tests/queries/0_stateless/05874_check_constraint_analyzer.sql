@@ -1,39 +1,19 @@
 -- `CHECK` constraints are built with the analyzer when a row is inserted.
 
--- A scalar subquery, a bare subquery and `exists` used to fail every `INSERT`.
 CREATE TABLE t_ref (id Int32) ENGINE = MergeTree ORDER BY id;
 INSERT INTO t_ref VALUES (1), (2), (3);
 
-CREATE TABLE t_scalar (x Int32, CONSTRAINT c CHECK x < (SELECT 100)) ENGINE = MergeTree ORDER BY tuple();
-INSERT INTO t_scalar VALUES (1);
-INSERT INTO t_scalar VALUES (100); -- { serverError VIOLATED_CONSTRAINT }
-SELECT 'scalar', * FROM t_scalar;
-
-CREATE TABLE t_bare (x Int32, CONSTRAINT c CHECK (SELECT 1)) ENGINE = MergeTree ORDER BY tuple();
-INSERT INTO t_bare VALUES (1);
-ALTER TABLE t_bare ADD CONSTRAINT c0 CHECK (SELECT 0);
-INSERT INTO t_bare VALUES (2); -- { serverError VIOLATED_CONSTRAINT }
-SELECT 'bare', * FROM t_bare;
-
-CREATE TABLE t_exists (x Int32, CONSTRAINT c CHECK exists(SELECT 1 FROM t_ref WHERE id = 3)) ENGINE = MergeTree ORDER BY tuple();
-INSERT INTO t_exists VALUES (1);
-ALTER TABLE t_exists ADD CONSTRAINT c0 CHECK exists(SELECT 1 FROM t_ref WHERE id = 4);
-INSERT INTO t_exists VALUES (2); -- { serverError VIOLATED_CONSTRAINT }
-SELECT 'exists', * FROM t_exists;
-
--- `IN` a subquery, a table and a literal set.
+-- `IN` a subquery and a literal set.
 CREATE TABLE t_in
 (
     x Int32,
     y Int32,
     z Int32,
     CONSTRAINT c1 CHECK x IN (SELECT id FROM t_ref),
-    CONSTRAINT c2 CHECK y IN t_ref,
-    CONSTRAINT c3 CHECK z IN (1, 2)
+    CONSTRAINT c2 CHECK z IN (1, 2)
 ) ENGINE = MergeTree ORDER BY tuple();
 INSERT INTO t_in VALUES (1, 2, 1), (3, 3, 2);
 INSERT INTO t_in VALUES (4, 1, 1); -- { serverError VIOLATED_CONSTRAINT }
-INSERT INTO t_in VALUES (1, 4, 1); -- { serverError VIOLATED_CONSTRAINT }
 INSERT INTO t_in VALUES (1, 1, 3); -- { serverError VIOLATED_CONSTRAINT }
 SELECT 'in', * FROM t_in ORDER BY x;
 

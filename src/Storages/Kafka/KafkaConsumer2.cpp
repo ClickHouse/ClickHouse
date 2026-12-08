@@ -13,6 +13,7 @@
 #include <Common/DateLUT.h>
 #include <Common/ProfileEvents.h>
 #include <Common/SipHash.h>
+#include <Common/maskURIPassword.h>
 #include <Common/StackTrace.h>
 #include <Common/logger_useful.h>
 
@@ -326,7 +327,7 @@ void KafkaConsumer2::commit(const TopicPartitionOffset & topic_partition_offset)
             // replicas available for the __consumer_offsets topic. also some other temporary issues like client-server
             // connectivity problems are possible
 
-            consumer->commit(topic_partition_list);
+            consumer->commit(topic_partition_list, StorageKafkaUtils::COMMIT_TIMEOUT_MS);
             committed = true;
             LOG_INFO(
                 log,
@@ -435,6 +436,8 @@ KafkaConsumer2::Stat KafkaConsumer2::getStat() const
 void KafkaConsumer2::setExceptionInfo(const std::string & text, bool with_stacktrace)
 {
     std::string enriched_text = text;
+    /// Errors of librdkafka do not come through `DB::Exception`, which masks credentials.
+    maskSecretsInText(enriched_text);
 
     if (with_stacktrace)
     {

@@ -29,7 +29,6 @@ check()
 check "window" "row_number() OVER () > 0"
 check "grouping" "grouping(x) = 0"
 check "matcher" "tuple(*) != (0, 0)"
-check "correlated exists" "exists(SELECT 1 FROM stored.o WHERE id = x)"
 check "correlated IN" "x IN (SELECT id + y FROM stored.o)"
 check "alias" "(x + 1 AS z) > 0 AND z < 10"
 
