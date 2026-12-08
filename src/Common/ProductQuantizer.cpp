@@ -204,6 +204,9 @@ VectorWithMemoryTracking<float> ProductQuantizer::trainCodebook(
     std::vector<size_t> counts(k);
     std::vector<size_t> assign(n);
 
+    /// About 2^20 centroid coordinates are compared between two cancellation checks.
+    const size_t vectors_between_checks = std::max<size_t>(1, (size_t{1} << 20) / (k * d_sub));
+
     for (size_t mm = 0; mm < m; ++mm)
     {
         const size_t off = mm * d_sub;
@@ -220,7 +223,7 @@ VectorWithMemoryTracking<float> ProductQuantizer::trainCodebook(
             /// Assignment step in scalar double (off the hot path; keeps the codebook bit-faithful to the original).
             for (size_t i = 0; i < n; ++i)
             {
-                if (check_cancelled && (i & 1023) == 0)
+                if (check_cancelled && i % vectors_between_checks == 0)
                     check_cancelled();
                 assign[i] = nearestCentroidScalar(centroids.data(), k, d_sub, vectors + i * dimensions + off);
             }

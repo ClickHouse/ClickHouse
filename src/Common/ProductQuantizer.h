@@ -33,7 +33,7 @@ struct ProductQuantizer
     /// Train `m` per-subspace codebooks (k = 2^nbits centroids of d_sub = dimensions/m coordinates each) from `n` sample
     /// vectors via Lloyd k-means. Returns the flat codebook of `codebookFloats` entries, laid out subspace-major:
     /// centroid k of subspace mm, coordinate i, is at `out[(mm * k_count + k) * d_sub + i]`.
-    /// `check_cancelled` (if set) is called every 1024 vectors of each assignment pass.
+    /// `check_cancelled` (if set) is called during each assignment pass, about every 2^20 compared centroid coordinates.
     static VectorWithMemoryTracking<float> trainCodebook(
         const float * vectors, size_t n, size_t dimensions, size_t m, size_t nbits, UInt64 seed = 0,
         const std::function<void()> & check_cancelled = {});
