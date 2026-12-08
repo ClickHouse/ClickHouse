@@ -1,0 +1,93 @@
+optimize_time_filter_with_preimage = 0
+HAVING
+2020	3
+SELECT
+2020-03-23	1	1
+2020-06-29	0	1
+ORDER BY
+2020	3
+2019	3
+2021	4
+QUALIFY
+2020	3
+2021	4
+LIMIT BY
+2019	3
+2020	3
+window
+2019	6
+2020	6
+2021	4
+ROLLUP
+2020	1970-01-01	1	3
+2020	2020-03-27	1	1
+2020	2020-07-05	1	1
+2020	2020-10-13	1	1
+GROUPING SETS
+2020	1970-01-01	3
+group_by_use_nulls
+2020	3
+a comparison of a key that is a key
+0	0	10
+2019	0	3
+2019	0	3
+2020	0	3
+2020	1	3
+2021	0	4
+2021	0	4
+an alias used before and after aggregation
+2020	3
+2021	4
+Distributed
+2020	6
+optimize_time_filter_with_preimage = 1
+HAVING
+2020	3
+SELECT
+2020-03-23	1	1
+2020-06-29	0	1
+ORDER BY
+2020	3
+2019	3
+2021	4
+QUALIFY
+2020	3
+2021	4
+LIMIT BY
+2019	3
+2020	3
+window
+2019	6
+2020	6
+2021	4
+ROLLUP
+2020	1970-01-01	1	3
+2020	2020-03-27	1	1
+2020	2020-07-05	1	1
+2020	2020-10-13	1	1
+GROUPING SETS
+2020	1970-01-01	3
+group_by_use_nulls
+2020	3
+a comparison of a key that is a key
+0	0	10
+2019	0	3
+2019	0	3
+2020	0	3
+2020	1	3
+2021	0	4
+2021	0	4
+an alias used before and after aggregation
+2020	3
+2021	4
+Distributed
+2020	6
+PREWHERE, WHERE and aggregate function arguments
+SELECT
+    toYear(__table1.d) AS y,
+    countIf(and(greaterOrEquals(__table1.d, '2020-01-01'), less(__table1.d, '2021-01-01'))) AS `countIf(equals(y, 2020))`
+FROM default.dates AS __table1
+PREWHERE and(greaterOrEquals(__table1.d, '2020-01-01'), less(__table1.d, '2021-01-01'))
+WHERE and(greaterOrEquals(__table1.d, '2020-01-01'), less(__table1.d, '2021-01-01'))
+GROUP BY toYear(__table1.d)
+HAVING equals(toYear(__table1.d), 2020)
