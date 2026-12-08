@@ -17,6 +17,8 @@ SET parallel_replicas_local_plan = 1;
 SET enable_parallel_replicas = 0;
 SET max_threads = 4;
 SET optimize_read_in_order = 1;
+-- The parallel `LIMIT BY` would partition these sortings by the `LIMIT BY` keys instead.
+SET allow_parallel_limit_by = 0;
 
 DROP TABLE IF EXISTS t_prefetching_concat;
 

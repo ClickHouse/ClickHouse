@@ -7,6 +7,9 @@
 -- truncates input rows BEFORE `arrayJoin` expansion, silently dropping rows
 -- that should have produced output.
 
+-- The parallel `LIMIT BY` would partition these sortings by the `LIMIT BY` keys instead.
+SET allow_parallel_limit_by = 0;
+
 DROP TABLE IF EXISTS t;
 CREATE TABLE t (id UInt32, pos UInt32, a Array(UInt32)) ENGINE = MergeTree ORDER BY tuple();
 
