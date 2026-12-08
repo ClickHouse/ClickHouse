@@ -1577,7 +1577,7 @@ std::vector<ReadFromMerge::ChildPlan> ReadFromMerge::createChildrenPlans(SelectQ
                 throw Exception(ErrorCodes::SAMPLING_NOT_SUPPORTED, "Illegal SAMPLE: table {} doesn't support sampling", storage->getStorageID().getNameForLogs());
 
             Aliases aliases;
-            std::unordered_map<String, QueryTreeNodePtr> missing_column_defaults;
+            UnorderedMapWithMemoryTracking<String, QueryTreeNodePtr> missing_column_defaults;
             std::unordered_map<String, QueryTreeNodePtr> column_conversions;
             RowPolicyDataOpt row_policy_data_opt;
             StorageMetadataPtr storage_metadata_snapshot = std::get<StorageMetadataPtr>(table);
@@ -1906,7 +1906,7 @@ private:
 void replaceMissingColumnsWithDefaults(
     QueryTreeNodePtr & node,
     const QueryTreeNodePtr & table_expression,
-    const std::unordered_map<String, QueryTreeNodePtr> & defaults,
+    const UnorderedMapWithMemoryTracking<String, QueryTreeNodePtr> & defaults,
     const ContextPtr & context,
     bool wrap = true)
 {
@@ -2127,7 +2127,7 @@ SelectQueryInfo ReadFromMerge::getModifiedQueryInfo(const ContextMutablePtr & mo
     bool & is_smallest_column_requested,
     Aliases & aliases,
     bool cast_drifted_columns,
-    std::unordered_map<String, QueryTreeNodePtr> & missing_column_defaults,
+    UnorderedMapWithMemoryTracking<String, QueryTreeNodePtr> & missing_column_defaults,
     std::unordered_map<String, QueryTreeNodePtr> & column_conversions) const
 {
     const auto & [database_name, storage, storage_lock, table_name, _] = storage_with_lock_and_name;
@@ -3169,7 +3169,7 @@ void ReadFromMerge::convertAndFilterSourceStream(
     const StorageSnapshotPtr & snapshot,
     const ColumnsDescription & merge_columns,
     const Aliases & aliases,
-    const std::unordered_map<String, QueryTreeNodePtr> & missing_column_defaults,
+    const UnorderedMapWithMemoryTracking<String, QueryTreeNodePtr> & missing_column_defaults,
     const std::unordered_map<String, QueryTreeNodePtr> & column_conversions,
     const RowPolicyDataOpt & row_policy_data_opt,
     ContextPtr local_context,
