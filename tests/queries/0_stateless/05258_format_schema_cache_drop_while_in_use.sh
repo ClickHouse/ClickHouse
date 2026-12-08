@@ -1,127 +1,128 @@
 #!/usr/bin/env bash
 # Tags: no-fasttest, no-parallel
-# Tag no-fasttest: needs Protobuf support
-# Tag no-parallel: enables a server-wide failpoint and clears the server-wide schema cache
+# Tag no-fasttest: needs Protobuf and CapnProto support
+# Tag no-parallel: enables server-wide failpoints and clears the server-wide schema cache
 #
-# A schema given by `format_schema_source` is published into the on-disk schema cache and read back
-# from there by the Protobuf importer. `SYSTEM CLEAR FORMAT SCHEMA CACHE` must keep a file that a
-# query has published and not read back yet, and must still remove it once the query is over. It must
-# equally keep the staging file of a publish that has not renamed it into place yet.
+# A schema given by `format_schema_source` 'string' or 'query' is looked up once and handed to the
+# Protobuf and CapnProto importers from memory. `SYSTEM CLEAR FORMAT SCHEMA CACHE` between the lookup
+# and the import must not fail the query, must still remove every cache entry, and the next lookup of a
+# 'query' schema must use the new result of the schema query. A staging file of a publish in progress
+# is not a cache entry, so the clear keeps it.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
-FAILPOINT=format_schema_cache_pause_before_read
+FAILPOINT_LOOKUP=format_schema_cache_pause_after_lookup
 FAILPOINT_PUBLISH=format_schema_cache_pause_before_publish
-# Unique per run, so the schema is not cached already and really has to be published.
-MESSAGE="M05258_${CLICKHOUSE_DATABASE}"
 CACHE_DIR="$CLICKHOUSE_SCHEMA_FILES/__cache__"
+ERR="${CLICKHOUSE_TMP}/${CLICKHOUSE_TEST_UNIQUE_NAME}.err"
 
 count_cached() { ls -1 "$CACHE_DIR" 2>/dev/null | wc -l; }
 # Counts staging files only, so a published schema cannot satisfy the assert on its own.
 count_temp() { ls -1 "$CACHE_DIR"/*.tmp 2>/dev/null | wc -l; }
 
-# Defense-in-depth: an early failure must not leave a server-wide failpoint enabled for the tests
-# that run after this one.
+# An early failure must not leave a server-wide failpoint enabled for the tests that run after this one.
 disable_failpoints() {
-    ${CLICKHOUSE_CLIENT} --query "SYSTEM DISABLE FAILPOINT ${FAILPOINT}" 2>/dev/null
+    ${CLICKHOUSE_CLIENT} --query "SYSTEM DISABLE FAILPOINT ${FAILPOINT_LOOKUP}" 2>/dev/null
     ${CLICKHOUSE_CLIENT} --query "SYSTEM DISABLE FAILPOINT ${FAILPOINT_PUBLISH}" 2>/dev/null
+    rm -f "$ERR"
 }
 trap disable_failpoints EXIT
 
-# The schema is resolved on the server, so the format has to run there: a client-side
-# `SELECT ... FORMAT Protobuf` would publish into the client's own working directory instead.
+# Starts the statement in the background and returns once it is paused at the failpoint.
+pause_at() {
+    ${CLICKHOUSE_CLIENT} --query "SYSTEM ENABLE FAILPOINT $1"
+    ${CLICKHOUSE_CLIENT} --query "$2" 2> "$ERR" &
+    paused_pid=$!
+    ${CLICKHOUSE_CLIENT} --query "SYSTEM WAIT FAILPOINT $1 PAUSE"
+}
+
+# Resumes the paused statement and sets `ok` to 1 if it succeeded.
+resume() {
+    ${CLICKHOUSE_CLIENT} --query "SYSTEM DISABLE FAILPOINT $1"
+    if wait "$paused_pid"; then ok=1; else ok=0; fi
+}
+
+# The schemas are resolved on the server, so the formats run in `File` tables there: a client-side
+# `SELECT ... FORMAT Protobuf` would use the client's own working directory instead. Every schema is
+# unique to the test database, so it is not cached already.
+
+# 'query': the schema query result changes while a query that looked up the old result is paused.
+MESSAGE_Q="Mq_${CLICKHOUSE_DATABASE}"
+${CLICKHOUSE_CLIENT} --query "CREATE TABLE schema_05258 (s String) ENGINE = Memory"
+${CLICKHOUSE_CLIENT} --query "INSERT INTO schema_05258 VALUES ('syntax = \"proto3\"; message ${MESSAGE_Q} { uint64 a = 1; }')"
+for column in a b; do
+    ${CLICKHOUSE_CLIENT} --query "
+    CREATE TABLE dest_q_${column} (${column} UInt64) ENGINE = File(Protobuf)
+    SETTINGS format_schema_source = 'query',
+             format_schema = 'SELECT s FROM ${CLICKHOUSE_DATABASE}.schema_05258',
+             format_schema_message_name = '${MESSAGE_Q}'"
+done
+
+${CLICKHOUSE_CLIENT} --query "SYSTEM CLEAR FORMAT SCHEMA CACHE"
+pause_at "$FAILPOINT_LOOKUP" "INSERT INTO dest_q_a SETTINGS async_insert = 0 VALUES (1)"
+${CLICKHOUSE_CLIENT} --query "TRUNCATE TABLE schema_05258"
+${CLICKHOUSE_CLIENT} --query "INSERT INTO schema_05258 VALUES ('syntax = \"proto3\"; message ${MESSAGE_Q} { uint64 b = 1; }')"
+${CLICKHOUSE_CLIENT} --query "SYSTEM CLEAR FORMAT SCHEMA CACHE"
+echo "query: cached files after a clear during a query: $(count_cached)"
+resume "$FAILPOINT_LOOKUP"
+echo "query: query that looked up the old schema succeeded: $ok"
+if ${CLICKHOUSE_CLIENT} --query "INSERT INTO dest_q_b SETTINGS async_insert = 0 VALUES (2)" 2> "$ERR"; then ok=1; else ok=0; fi
+echo "query: query after the clear uses the new schema: $ok"
+
+# 'string', Protobuf.
+MESSAGE_S="Ms_${CLICKHOUSE_DATABASE}"
 ${CLICKHOUSE_CLIENT} --query "
-CREATE TABLE dest (s String) ENGINE = File(ProtobufSingle)
+CREATE TABLE dest_s (s String) ENGINE = File(ProtobufSingle)
 SETTINGS format_schema_source = 'string',
-         format_schema = 'syntax = \"proto3\"; message ${MESSAGE} { string s = 1; }',
-         format_schema_message_name = '${MESSAGE}';
-"
+         format_schema = 'syntax = \"proto3\"; message ${MESSAGE_S} { string s = 1; }',
+         format_schema_message_name = '${MESSAGE_S}'"
 
+pause_at "$FAILPOINT_LOOKUP" "INSERT INTO dest_s SETTINGS async_insert = 0 VALUES ('hello')"
 ${CLICKHOUSE_CLIENT} --query "SYSTEM CLEAR FORMAT SCHEMA CACHE"
-echo "cached files at start: $(count_cached)"
+echo "string: cached files after a clear during a query: $(count_cached)"
+resume "$FAILPOINT_LOOKUP"
+echo "string: query succeeded: $ok"
 
-${CLICKHOUSE_CLIENT} --query "SYSTEM ENABLE FAILPOINT ${FAILPOINT}"
-
-# Publishes the schema file, then pauses before the importer reads it back.
-${CLICKHOUSE_CLIENT} --query "INSERT INTO dest VALUES ('hello')" &
-query_pid=$!
-
-${CLICKHOUSE_CLIENT} --query "SYSTEM WAIT FAILPOINT ${FAILPOINT} PAUSE"
-
-${CLICKHOUSE_CLIENT} --query "SYSTEM CLEAR FORMAT SCHEMA CACHE"
-echo "cached files kept while in use: $(count_cached)"
-
-${CLICKHOUSE_CLIENT} --query "SYSTEM DISABLE FAILPOINT ${FAILPOINT}"
-if wait "$query_pid"; then
-    echo "query succeeded: 1"
-else
-    echo "query succeeded: 0"
-fi
-
-${CLICKHOUSE_CLIENT} --query "SYSTEM CLEAR FORMAT SCHEMA CACHE"
-echo "cached files after the query: $(count_cached)"
-
-# The drop must also keep the staging file that a publish is about to rename into place. A schema of
-# its own gives this arm a cache file that has never existed, so the insert publishes whatever the
-# drops above did or did not remove.
-MESSAGE_PUBLISH="M05258p_${CLICKHOUSE_DATABASE}"
+# 'string', CapnProto. The comment makes the schema, and so its cache file, unique to the test database.
 ${CLICKHOUSE_CLIENT} --query "
-CREATE TABLE dest_publish (s String) ENGINE = File(ProtobufSingle)
+CREATE TABLE dest_c (s String) ENGINE = File(CapnProto)
 SETTINGS format_schema_source = 'string',
-         format_schema = 'syntax = \"proto3\"; message ${MESSAGE_PUBLISH} { string s = 1; }',
-         format_schema_message_name = '${MESSAGE_PUBLISH}';
-"
+         format_schema = '@0xd9c8f3e4b5a6c7d8; # ${CLICKHOUSE_DATABASE}\nstruct M { s @0 :Text; }',
+         format_schema_message_name = 'M'"
 
-${CLICKHOUSE_CLIENT} --query "SYSTEM ENABLE FAILPOINT ${FAILPOINT_PUBLISH}"
-
-# Writes the staging file in full, then pauses before it becomes reachable under its final name.
-${CLICKHOUSE_CLIENT} --query "INSERT INTO dest_publish VALUES ('world')" &
-publish_pid=$!
-
-${CLICKHOUSE_CLIENT} --query "SYSTEM WAIT FAILPOINT ${FAILPOINT_PUBLISH} PAUSE"
-
+pause_at "$FAILPOINT_LOOKUP" "INSERT INTO dest_c SETTINGS async_insert = 0 VALUES ('hello')"
 ${CLICKHOUSE_CLIENT} --query "SYSTEM CLEAR FORMAT SCHEMA CACHE"
-echo "staged files kept while publishing: $(count_temp)"
+echo "capnp: cached files after a clear during a query: $(count_cached)"
+resume "$FAILPOINT_LOOKUP"
+echo "capnp: query succeeded: $ok"
 
-${CLICKHOUSE_CLIENT} --query "SYSTEM DISABLE FAILPOINT ${FAILPOINT_PUBLISH}"
-if wait "$publish_pid"; then
-    echo "publish succeeded: 1"
-else
-    echo "publish succeeded: 0"
-fi
-
-# A schema given by a query is resolved through a code path of its own, keyed by the querying user, so
-# it is kept in use independently of a schema given as a string. The drop above leaves the arm before
-# this one published, so the cache has to be emptied before this arm counts it.
-${CLICKHOUSE_CLIENT} --query "SYSTEM CLEAR FORMAT SCHEMA CACHE"
-
-MESSAGE_QUERY="M05258q_${CLICKHOUSE_DATABASE}"
+# 'string', CapnProto, nested deeper than the parser depth limit: the depth check reads the schema the
+# parser gets, not the deleted file.
+DEEP_TYPE=$(python3 -c "print('List(' * 1100 + 'Int32' + ')' * 1100)")
 ${CLICKHOUSE_CLIENT} --query "
-CREATE TABLE dest_query (s String) ENGINE = File(ProtobufSingle)
-SETTINGS format_schema_source = 'query',
-         format_schema = 'SELECT ''syntax = \"proto3\"; message ${MESSAGE_QUERY} { string s = 1; }''',
-         format_schema_message_name = '${MESSAGE_QUERY}';
-"
+CREATE TABLE dest_d (data Array(Int32)) ENGINE = File(CapnProto)
+SETTINGS format_schema_source = 'string',
+         format_schema = '@0xd9c8f3e4b5a6c7d9; # ${CLICKHOUSE_DATABASE}\nstruct M { data @0 :${DEEP_TYPE}; }',
+         format_schema_message_name = 'M'"
 
-${CLICKHOUSE_CLIENT} --query "SYSTEM ENABLE FAILPOINT ${FAILPOINT}"
-
-# Publishes the schema file, then pauses before the importer reads it back.
-${CLICKHOUSE_CLIENT} --query "INSERT INTO dest_query VALUES ('hello')" &
-query_source_pid=$!
-
-${CLICKHOUSE_CLIENT} --query "SYSTEM WAIT FAILPOINT ${FAILPOINT} PAUSE"
-
+pause_at "$FAILPOINT_LOOKUP" "INSERT INTO dest_d SETTINGS async_insert = 0 VALUES ([1])"
 ${CLICKHOUSE_CLIENT} --query "SYSTEM CLEAR FORMAT SCHEMA CACHE"
-echo "query-source cached files kept while in use: $(count_cached)"
+resume "$FAILPOINT_LOOKUP"
+if grep -q 'nested too deeply: the limit is' "$ERR"; then fired=1; else fired=0; fi
+echo "capnp deep: depth guard fired after a clear: $fired"
 
-${CLICKHOUSE_CLIENT} --query "SYSTEM DISABLE FAILPOINT ${FAILPOINT}"
-if wait "$query_source_pid"; then
-    echo "query-source query succeeded: 1"
-else
-    echo "query-source query succeeded: 0"
-fi
+# A staging file that a publish is about to rename into place.
+MESSAGE_T="Mt_${CLICKHOUSE_DATABASE}"
+${CLICKHOUSE_CLIENT} --query "
+CREATE TABLE dest_t (s String) ENGINE = File(ProtobufSingle)
+SETTINGS format_schema_source = 'string',
+         format_schema = 'syntax = \"proto3\"; message ${MESSAGE_T} { string s = 1; }',
+         format_schema_message_name = '${MESSAGE_T}'"
 
+pause_at "$FAILPOINT_PUBLISH" "INSERT INTO dest_t SETTINGS async_insert = 0 VALUES ('world')"
 ${CLICKHOUSE_CLIENT} --query "SYSTEM CLEAR FORMAT SCHEMA CACHE"
-echo "query-source cached files after the query: $(count_cached)"
+echo "staging: staged files kept while publishing: $(count_temp)"
+resume "$FAILPOINT_PUBLISH"
+echo "staging: publish succeeded: $ok"

@@ -217,11 +217,13 @@ message MessageTmp {
     )
 
     instance.query("SYSTEM CLEAR FORMAT SCHEMA CACHE FOR Files")
-    # After clearing, not work with new schema
-    with pytest.raises(Exception):
+    # After clearing the files, the changed schema is used.
+    assert (
         instance.http_query(
-            f"SELECT * FROM test.simple SETTINGS format_schema_source='query', format_schema='{format_schema}', format_schema_message_name='MessageTmp' FORMAT Protobuf"
+            f"SELECT key AS key2, value AS value2 FROM test.simple SETTINGS format_schema_source='query', format_schema='{format_schema}', format_schema_message_name='MessageTmp' FORMAT Protobuf"
         )
+        == "\x07\x08\x01\x12\x03abc\x07\x08\x02\x12\x03def"
+    )
 
     instance.query("DROP DATABASE IF EXISTS test SYNC")
 

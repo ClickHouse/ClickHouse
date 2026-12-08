@@ -9,6 +9,8 @@
 #include <Core/Block.h>
 #include <Disks/IO/WriteBufferFromTemporaryFile.h>
 #include <Formats/FormatSettings.h>
+#include <IO/ReadBufferFromFile.h>
+#include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
@@ -29,22 +31,19 @@
 #include <Common/filesystemHelpers.h>
 #include <Common/getRandomASCIIString.h>
 #include <Common/logger_useful.h>
-#include <Common/MapWithMemoryTracking.h>
-
-#include <mutex>
-
 namespace DB
 {
 namespace ErrorCodes
 {
     extern const int ACCESS_DENIED;
     extern const int BAD_ARGUMENTS;
+    extern const int FILE_DOESNT_EXIST;
 }
 
 namespace FailPoints
 {
     extern const char format_schema_cache_pause_before_publish[];
-    extern const char format_schema_cache_pause_before_read[];
+    extern const char format_schema_cache_pause_after_lookup[];
 }
 
 
@@ -59,53 +58,22 @@ namespace
         return "";
     }
 
-    /// The schema cache directory is process-wide, so the file name identifies the file.
-    std::mutex cached_schema_files_mutex;
-    MapWithMemoryTracking<String, size_t> cached_schema_files_in_use TSA_GUARDED_BY(cached_schema_files_mutex);
-}
-
-
-FormatSchemaInfo::CachedSchemaFileInUse::CachedSchemaFileInUse(const String & file_name_) : file_name(file_name_)
-{
-    std::lock_guard lock(cached_schema_files_mutex);
-    ++cached_schema_files_in_use[file_name];
-}
-
-FormatSchemaInfo::CachedSchemaFileInUse::~CachedSchemaFileInUse()
-{
-    std::lock_guard lock(cached_schema_files_mutex);
-    auto it = cached_schema_files_in_use.find(file_name);
-    if (it != cached_schema_files_in_use.end() && --it->second == 0)
-        cached_schema_files_in_use.erase(it);
-}
-
-std::pair<size_t, size_t> FormatSchemaInfo::removeCachedSchemaFiles(const fs::path & cache_directory)
-{
-    if (!fs::exists(cache_directory))
-        return {0, 0};
-
-    size_t removed = 0;
-    size_t kept = 0;
-    std::lock_guard lock(cached_schema_files_mutex);
-    for (const auto & entry : fs::directory_iterator(cache_directory))
+    std::optional<String> tryReadSchemaFile(const fs::path & file_path)
     {
-        if (!entry.is_regular_file())
-            continue;
-        if (cached_schema_files_in_use.contains(pathToGenericString(entry.path().filename())))
+        try
         {
-            ++kept;
-            continue;
+            ReadBufferFromFile in(pathToGenericString(file_path));
+            String content;
+            readStringUntilEOF(content, in);
+            return content;
         }
-        fs::remove(entry.path());
-        ++removed;
+        catch (const Exception & e)
+        {
+            if (e.code() == ErrorCodes::FILE_DOESNT_EXIST)
+                return std::nullopt;
+            throw;
+        }
     }
-    return {removed, kept};
-}
-
-bool FormatSchemaInfo::useCachedSchemaFile(const fs::path & file_path)
-{
-    cache_file_in_use.emplace(pathToGenericString(file_path.filename()));
-    return !fs::exists(file_path);
 }
 
 
@@ -247,15 +215,17 @@ void FormatSchemaInfo::handleSchemaContent(const String & content, const String 
     auto file_name = generateSchemaFileName(content, default_file_extension);
     auto cached_file_path = pathFromString(CACHE_DIR_NAME) / pathFromString(file_name);
     auto file_path = pathFromString(format_schema_path) / cached_file_path;
-    if (useCachedSchemaFile(file_path))
-    {
-        storeSchemaOnDisk(/*file_path=*/file_path, /*content=*/content);
-    }
-    else
+    if (fs::exists(file_path))
     {
         LOG_DEBUG(log, "Cached file exists '{}', skip storing schema file", file_path.string());
     }
+    else
+    {
+        storeSchemaOnDisk(/*file_path=*/file_path, /*content=*/content);
+    }
     processSchemaFile(cached_file_path, default_file_extension, is_server, format_schema_path);
+    schema_content = content;
+    FailPointInjection::pauseFailPoint(FailPoints::format_schema_cache_pause_after_lookup);
 }
 
 void FormatSchemaInfo::handleSchemaSourceQuery(
@@ -293,16 +263,18 @@ void FormatSchemaInfo::handleSchemaSourceQuery(
     auto file_name = generateSchemaFileName(format_schema, default_file_extension, toString(*user_id));
     auto cached_file_path = pathFromString(CACHE_DIR_NAME) / pathFromString(file_name);
     auto file_path = pathFromString(format_schema_path) / cached_file_path;
-    if (useCachedSchemaFile(file_path))
-    {
-        auto content = querySchema(format_schema, query_context);
-        storeSchemaOnDisk(/*file_path=*/file_path, /*content=*/content);
-    }
-    else
+    schema_content = tryReadSchemaFile(file_path);
+    if (schema_content)
     {
         LOG_DEBUG(log, "Cached file exists '{}' for query '{}', skip querying schema", file_path.string(), format_schema);
     }
+    else
+    {
+        schema_content = querySchema(format_schema, query_context);
+        storeSchemaOnDisk(/*file_path=*/file_path, /*content=*/*schema_content);
+    }
     processSchemaFile(cached_file_path, default_file_extension, is_server, format_schema_path);
+    FailPointInjection::pauseFailPoint(FailPoints::format_schema_cache_pause_after_lookup);
 }
 
 String FormatSchemaInfo::querySchema(const String & query, const ContextPtr & current_query_context)
@@ -376,9 +348,7 @@ void FormatSchemaInfo::storeSchemaOnDisk(const fs::path & file_path, const Strin
     /// The final file name is a hash of the schema source, so every writer of one schema targets
     /// the same path; a shared temporary name would let them overwrite and delete each other's files.
     auto temp_path = file_path;
-    temp_path += "." + getRandomASCIIString(8) + ".tmp";
-
-    CachedSchemaFileInUse temp_file_in_use(pathToGenericString(temp_path.filename()));
+    temp_path += "." + getRandomASCIIString(8) + CACHE_STAGING_FILE_EXTENSION;
 
     try
     {
@@ -440,11 +410,6 @@ void FormatSchemaInfo::processSchemaFile(
         schema_path = pathToGenericString(path);
         schema_directory = format_schema_path;
     }
-
-    /// The pause is gated on a cached schema, the only kind that lives in the directory
-    /// `removeCachedSchemaFiles` empties.
-    if (cache_file_in_use)
-        FailPointInjection::pauseFailPoint(FailPoints::format_schema_cache_pause_before_read);
 }
 
 String FormatSchemaInfo::generateSchemaFileName(const String & hashing_content, const String & file_extention, const String & key_salt)
