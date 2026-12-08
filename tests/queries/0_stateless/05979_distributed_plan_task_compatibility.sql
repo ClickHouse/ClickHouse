@@ -16,6 +16,8 @@ SELECT sum(k) FROM t SETTINGS log_comment = '05979_release';
 SELECT sum(k) FROM t SETTINGS compatibility = '26.11', log_comment = '05979_user_compatibility';
 
 SYSTEM FLUSH LOGS query_log;
+-- Read `system.query_log` locally: a merge of it can remove a part that the coordinator gave to a worker.
+SET make_distributed_plan = 0;
 
 SELECT '-- release: the tasks ran and carry the release of this server, the initiator itself has no compatibility.';
 SELECT '-- user_compatibility: the tasks ran and carry the compatibility of the query, 26.11.';
