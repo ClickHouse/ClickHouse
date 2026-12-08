@@ -390,8 +390,9 @@ public:
         std::shared_ptr<const ActionsDAG> * uncompiled_actions_dag = nullptr);
     /// The functions `compileExpressions` compiled into `function`, or nullptr if it is not a compiled expression.
     static const std::vector<FunctionBasePtr> * getCompiledFunctions(const IFunctionBase & function);
-    /// For a node compiled from an `and` chain: its children that are conjuncts of that chain. Empty for any other node.
-    static NodeRawConstPtrs getCompiledConjuncts(const Node & node);
+    /// For a node compiled by `compileExpressions`: whether its compiled `and`/`or` make it always false, given `is_always_false`
+    /// for its children (`and` needs one argument, `or` all). Any other compiled function is not always false.
+    static bool isCompiledAlwaysFalse(const Node & node, const std::function<bool(const Node *)> & is_always_false);
 #endif
 
     using NodeMapping = UnorderedMapWithMemoryTracking<const Node *, const Node *>;
@@ -403,6 +404,9 @@ public:
 
     /// Replace each node listed in `substitutions` (a node of this DAG) with a constant COLUMN node.
     void substitute(const std::unordered_map<const Node *, ColumnWithTypeAndName> & substitutions);
+
+    /// turns node into an alias of source in place, so its readers read source
+    void replaceWithAlias(const Node * node, const Node & source);
 
     /// Rewire consumers of the input named `input_name` to a constant. The input node and the output
     /// list are unchanged, so an output that IS that input keeps the value supplied for it; an output
