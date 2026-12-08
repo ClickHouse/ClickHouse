@@ -8,7 +8,6 @@
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Interpreters/misc.h>
 #include <Parsers/ASTAlterQuery.h>
-#include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTColumnDeclaration.h>
 #include <Parsers/ASTConstraintDeclaration.h>
 #include <Parsers/ASTCreateQuery.h>
@@ -18,14 +17,10 @@
 #include <Parsers/ASTProjectionDeclaration.h>
 #include <Parsers/ASTTTLElement.h>
 #include <Parsers/ASTViewTargets.h>
+#include <Storages/checkAndGetLiteralArgument.h>
 
 namespace DB
 {
-
-namespace ErrorCodes
-{
-    extern const int ILLEGAL_TYPE_OF_ARGUMENT;
-}
 
 namespace
 {
@@ -43,11 +38,9 @@ void checkObjectArgumentAccess(const ASTFunction & function, const String & name
         return;
 
     /// The function requires a constant name. It is evaluated with the user's context, so the functions computing it are checked too.
-    const auto name_literal = evaluateConstantExpressionOrIdentifierAsLiteral(function.arguments->children[0]->clone(), context);
-    const auto & name_value = name_literal->as<const ASTLiteral &>().value;
-    if (name_value.getType() != Field::Types::String)
-        throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "The first argument of function {} must be a constant string", name);
-    const auto & object_name = name_value.safeGet<String>();
+    const auto object_name = checkAndGetLiteralArgument<String>(
+        evaluateConstantExpressionOrIdentifierAsLiteral(function.arguments->children[0]->clone(), context),
+        fmt::format("first argument of {}", name));
 
     if (is_dictionary_function)
     {
@@ -58,10 +51,8 @@ void checkObjectArgumentAccess(const ASTFunction & function, const String & name
     /// `joinGet` reads the key columns of the `Join` table, which can differ between the hosts of `ON CLUSTER`.
     /// `SELECT` on the whole table covers any of them.
     /// Check by name: the database may exist only on the hosts.
-    auto qualified_name = QualifiedTableName::parseFromString(object_name);
-    if (qualified_name.database.empty())
-        qualified_name.database = context->getCurrentDatabase();
-    context->checkAccess(AccessType::SELECT, qualified_name.database, qualified_name.table);
+    const auto qualified_name = QualifiedTableName::parseFromString(object_name);
+    context->checkAccess(AccessType::SELECT, context->resolveDatabase(qualified_name.database), qualified_name.table);
 }
 
 void checkExpression(const IAST * ast, const ContextPtr & context)
