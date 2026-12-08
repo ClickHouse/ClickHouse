@@ -282,8 +282,10 @@ private:
     /// Applies the rules of S3 for the endpoint: the host and the path for the bucket (as a part of the name
     /// of the host or as the first segment of the path), and the region and the service of the signature.
     /// `uri_override` is the endpoint that was learned for the bucket, instead of the one of the client.
+    /// `without_s3express_session`: a request to a directory bucket is signed with the credentials of the client,
+    /// not with the credentials of a session, see `is_signed_without_s3express_session`.
     Outcome<RequestTarget> resolveRequestTarget(
-        const String & bucket, const String & region_override, const S3::URI * uri_override, bool is_create_session) const;
+        const String & bucket, const String & region_override, const S3::URI * uri_override, bool without_s3express_session) const;
 
     /// Completes the HTTP request that a request of S3 made of itself: the host and the path, with the bucket
     /// and the key (nullptr if the request has no key) percent-encoded once, the additional headers,

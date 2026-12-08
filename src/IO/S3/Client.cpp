@@ -478,6 +478,13 @@ const String * getKeyOfRequest(const RequestType & request)
 template <typename RequestType>
 constexpr bool is_body_checksum_required = std::is_same_v<RequestType, PutObjectTaggingRequest> || std::is_same_v<RequestType, DeleteObjectsRequest>;
 
+/// The requests to a directory bucket of S3 Express One Zone that are signed with the credentials of the client instead of
+/// the credentials of a session: the one that creates a session, and the copies, which S3 does not accept with a session
+/// (the AWS SDK set `DisableS3ExpressSessionAuth` for them). See https://docs.aws.amazon.com/AmazonS3/latest/API/API_CopyObject.html
+template <typename RequestType>
+constexpr bool is_signed_without_s3express_session = std::is_same_v<RequestType, CreateSessionRequest>
+    || std::is_same_v<RequestType, CopyObjectRequest> || std::is_same_v<RequestType, UploadPartCopyRequest>;
+
 }
 
 std::unique_ptr<Client> Client::create(
@@ -683,7 +690,7 @@ template void Client::setKMSHeaders<PutObjectRequest>(PutObjectRequest & request
 
 
 Outcome<Client::RequestTarget> Client::resolveRequestTarget(
-    const String & bucket, const String & region_override, const S3::URI * uri_override, bool is_create_session) const
+    const String & bucket, const String & region_override, const S3::URI * uri_override, bool without_s3express_session) const
 {
     const String & region = region_override.empty() ? explicit_region : region_override;
     const String & endpoint = uri_override ? uri_override->endpoint : initial_endpoint;
@@ -703,10 +710,10 @@ Outcome<Client::RequestTarget> Client::resolveRequestTarget(
     if (isS3ExpressBucketName(bucket))
     {
         /// A directory bucket is always addressed by the name of the host, whatever the addressing style is,
-        /// and its requests are signed with the credentials of a session, except for the request that creates it.
+        /// and its requests are signed with the credentials of a session, except for the ones that cannot be.
         target.signing.service = "s3express";
         target.signing.region = region;
-        if (!is_create_session)
+        if (!without_s3express_session)
         {
             target.s3express_session = true;
             target.signing.session_token_header = "x-amz-s3session-token";
@@ -1105,7 +1112,7 @@ Outcome<AWS::HTTPResponse> Client::sendRequest(const RequestType & request) cons
         request.bucket,
         request.getRegionOverride(),
         uri_override ? &*uri_override : nullptr,
-        /*is_create_session*/ std::is_same_v<RequestType, CreateSessionRequest>);
+        /*without_s3express_session*/ is_signed_without_s3express_session<RequestType>);
     if (!target)
         return std::unexpected(std::move(target.error()));
 
@@ -1135,7 +1142,7 @@ AWS::HTTPRequest Client::buildHTTPRequest(const RequestType & request) const
         request.bucket,
         request.getRegionOverride(),
         uri_override ? &*uri_override : nullptr,
-        /*is_create_session*/ std::is_same_v<RequestType, CreateSessionRequest>);
+        /*without_s3express_session*/ is_signed_without_s3express_session<RequestType>);
     if (!target)
         throw Exception(
             ErrorCodes::BAD_ARGUMENTS, "Cannot resolve the endpoint for bucket {}: {}", request.bucket, target.error().message);
@@ -1245,7 +1252,7 @@ std::optional<S3::URI> Client::getURIForRequest(const Request & request) const
     const Poco::URI regional_endpoint(regional_uri->endpoint);
     if (!remote_host_filter.isBucketAllowed(regional_endpoint.getHost(), regional_endpoint.getPort(), bucket))
     {
-        auto target = resolveRequestTarget(bucket, request.getRegionOverride(), &*regional_uri, /*is_create_session*/ false);
+        auto target = resolveRequestTarget(bucket, request.getRegionOverride(), &*regional_uri, /*without_s3express_session*/ false);
         if (!target)
         {
             LOG_DEBUG(log, "Sending requests for bucket {} to the global endpoint: cannot resolve the regional endpoint: {}",

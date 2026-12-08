@@ -874,7 +874,9 @@ void CreateSessionRequest::toHTTPRequest(AWS::HTTPRequest & http_request) const
 {
     http_request.method = AWS::HTTPMethod::Get;
     http_request.query["session"] = std::nullopt;
-    http_request.headers["x-amz-create-session-mode"] = "ReadWrite";
+    /// `x-amz-create-session-mode` is not sent, as the AWS SDK did not send it: without it, S3 creates a `ReadWrite`
+    /// session, and a `ReadOnly` one for an identity that is not allowed to create a `ReadWrite` session.
+    /// An explicit `ReadWrite` would fail the reads of such an identity.
 }
 
 Outcome<CreateSessionResult> CreateSessionResult::parse(AWS::HTTPResponse & response)
