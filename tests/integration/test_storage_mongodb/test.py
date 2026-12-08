@@ -1755,7 +1755,7 @@ def test_integer_reader_double_bounds(
             for source in (collection_name, f"mongodb({arguments}, '{structure}')"):
                 for suffix in ("", " WHERE n = 0"):
                     error = node.query_and_get_error(f"SELECT n FROM {source}{suffix}")
-                    assert "CANNOT_CONVERT_TYPE" in error, (column_type, value, error)
+                    assert "VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE" in error, (column_type, value, error)
         collection.delete_many({})
         collection.insert_many([{"n": value} for value in valid])
         assert node.query(f"SELECT n FROM {collection_name} ORDER BY n") == expected
@@ -2448,7 +2448,7 @@ def test_password_masking(started_cluster):
                 WHERE table = 'mongodb_uri_password_masking' AND database = currentDatabase();
                 """
         )
-        == "CREATE TABLE default.mongodb_uri_password_masking (`_id` String) ENGINE = MongoDB(\\'mongodb://testuser:[HIDDEN]@127.0.0.1:27017/example\\', \\'test_clickhouse\\')\n"
+        == "CREATE TABLE default.mongodb_uri_password_masking (`_id` String) ENGINE = MongoDB(\\'mongodb://[HIDDEN]@127.0.0.1:27017/example\\', \\'test_clickhouse\\')\n"
     )
     assert (
         node.query(
@@ -2457,7 +2457,7 @@ def test_password_masking(started_cluster):
         WHERE table = 'mongodb_uri_password_masking' AND database = currentDatabase();
         """
         )
-        == "MongoDB(\\'mongodb://testuser:[HIDDEN]@127.0.0.1:27017/example\\', \\'test_clickhouse\\')\n"
+        == "MongoDB(\\'mongodb://[HIDDEN]@127.0.0.1:27017/example\\', \\'test_clickhouse\\')\n"
     )
     node.query("DROP TABLE IF EXISTS mongodb_uri_password_masking;")
 
@@ -2476,7 +2476,7 @@ def test_password_masking(started_cluster):
         SELECT replaceAll(create_table_query, currentDatabase(), 'default') FROM system.tables
         WHERE table = 'mongodb_dictionary_uri_password_masking' AND database = currentDatabase();"""
         )
-        == "CREATE DICTIONARY default.mongodb_dictionary_uri_password_masking (`_id` String) PRIMARY KEY _id SOURCE(MONGODB(URI \\'mongodb://testuser:[HIDDEN]@127.0.0.1:27017/example\\' COLLECTION \\'test_clickhouse\\')) LIFETIME(MIN 0 MAX 0) LAYOUT(FLAT())\n"
+        == "CREATE DICTIONARY default.mongodb_dictionary_uri_password_masking (`_id` String) PRIMARY KEY _id SOURCE(MONGODB(URI \\'mongodb://[HIDDEN]@127.0.0.1:27017/example\\' COLLECTION \\'test_clickhouse\\')) LIFETIME(MIN 0 MAX 0) LAYOUT(FLAT())\n"
     )
     node.query("DROP DICTIONARY IF EXISTS mongodb_dictionary_uri_password_masking;")
 
@@ -2751,8 +2751,8 @@ def test_url_validation(started_cluster):
 
 
 def test_handshake_metadata(started_cluster):
-    # ClickHouse identifies itself in the MongoDB connection handshake as a wrapping library
-    # (https://github.com/mongodb/specifications/blob/master/source/mongodb-handshake/handshake.md#wrapping-libraries),
+    # ClickHouse identifies itself in the MongoDB connection handshake as the driver
+    # (https://github.com/mongodb/specifications/blob/master/source/mongodb-handshake/handshake.md),
     # so that MongoDB server operators can tell ClickHouse connections apart in mongod/mongos logs.
     mongo_connection = get_mongo_connection(started_cluster)
     db = mongo_connection["test"]
@@ -2785,7 +2785,7 @@ def test_handshake_metadata(started_cluster):
                 continue
             driver = json.loads(line)["attr"]["doc"]["driver"]
             # Connections from other clients (e.g. pymongo) are logged too.
-            if driver["name"] == "mongoc / mongocxx / ClickHouse":
+            if driver["name"] == "ClickHouse":
                 drivers.append(driver)
         return drivers
 
@@ -2797,9 +2797,7 @@ def test_handshake_metadata(started_cluster):
         max_attempts=50,
         delay=0.2,
     )
-    assert all(
-        driver["version"].endswith(f" / {clickhouse_version}") for driver in drivers
-    ), drivers
+    assert all(driver["version"] == clickhouse_version for driver in drivers), drivers
 
     node.query("DROP TABLE handshake_metadata_table")
     handshake_metadata_table.drop()

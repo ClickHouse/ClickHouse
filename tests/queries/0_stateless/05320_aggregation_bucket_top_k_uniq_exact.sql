@@ -1,7 +1,7 @@
 -- The bucket top-K plan optimization ranks the groups of each two-level bucket by a count it reads from their states
 -- without converting them: a lone `count()`, or the exact distinct count of `uniqExact`, which `COUNT(DISTINCT)`
 -- resolves to, also as `uniqExactIf`. The first cells check the plan flag in `EXPLAIN actions = 1`; the estimate of
--- `uniq` stays on the ordinary conversion.
+-- `uniq` is not a count of rows, so it takes the selection by its finalized result instead (see 05909).
 --
 -- The other cells run the classic two-level conversion and print the top. Group k of the source has 100 rows with
 -- j = 0..99 and the distinct values j % (k + 1) for k < 10, j % (k - 19900) for k >= 19990, and j % 50 otherwise, so
@@ -12,8 +12,6 @@
 -- table. The cells cover the distinct count alone, next to other aggregates, with a Nullable argument, with a
 -- condition, with two arguments, an ascending order, an offset, and a String key.
 
--- The bucket top-K pass refuses a serialized plan, so pin the setting for the distributed-plan suite.
-SET serialize_query_plan = 0;
 SET query_plan_enable_optimizations = 1, query_plan_push_down_limit = 1, query_plan_aggregation_bucket_top_k = 1;
 SET count_distinct_implementation = 'uniqExact';
 SET enable_adaptive_aggregator = 0, max_threads = 4, group_by_two_level_threshold = 100, group_by_two_level_threshold_bytes = 0;
@@ -27,7 +25,7 @@ WHERE explain LIKE '%Bucket top-K: 10 descending%';
 SELECT count() FROM (EXPLAIN actions = 1 SELECT number % 1000 AS k, uniqExactIf(number, number % 3 = 0) AS u FROM numbers(100000) GROUP BY k ORDER BY u DESC LIMIT 10)
 WHERE explain LIKE '%Bucket top-K: 10 descending%';
 SELECT count() FROM (EXPLAIN actions = 1 SELECT number % 1000 AS k, uniq(number) AS u FROM numbers(100000) GROUP BY k ORDER BY u DESC LIMIT 10)
-WHERE explain LIKE '%Bucket top-K%';
+WHERE explain LIKE '%Bucket top-K: %';
 
 SELECT 'distinct count', arraySort(groupArray((u, k))) FROM (
     WITH intDiv(number, 20000) AS j

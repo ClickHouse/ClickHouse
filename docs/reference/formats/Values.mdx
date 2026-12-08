@@ -81,6 +81,21 @@ SELECT * FROM prices ORDER BY total;
 └───────┴───────┘
 ```
 
+An expression is evaluated with the access rights of the user who runs the query,
+the same way as if it were written in the query itself. For example, a subquery in
+the data can read only the tables which that user can read.
+
+A streaming table engine ([Kafka](/reference/engines/table-engines/integrations/kafka),
+[RabbitMQ](/reference/engines/table-engines/integrations/rabbitmq),
+[NATS](/reference/engines/table-engines/integrations/nats),
+[S3Queue](/reference/engines/table-engines/integrations/s3queue),
+[FileLog](/reference/engines/table-engines/special/filelog) and the like) consumes the
+data on its own when it feeds materialized views, and there is no user whose access rights
+could apply. The same is true for the source of a [dictionary](/reference/statements/create/dictionary)
+(a file, a response of an HTTP server, the output of a command). Expressions are never
+interpreted in such data, regardless of the settings: only literals are accepted, and a
+value that is not a literal is a parsing error.
+
 ### Selecting data {#selecting-data}
 
 The `Values` format can also be used to format query results. Numbers are
