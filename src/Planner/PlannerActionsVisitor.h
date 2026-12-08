@@ -52,9 +52,7 @@ public:
       */
     std::pair<ActionsDAG::NodeRawConstPtrs, CorrelatedSubtrees> visit(ActionsDAG & actions_dag, QueryTreeNodePtr expression_node);
 
-    /** Same as calling `visit` for each expression in order, but the nodes of `actions_dag` are indexed once
-      * instead of once per expression. Returns the result of each expression.
-      */
+    /// Same as calling `visit` for each expression in order, but indexes the nodes of `actions_dag` only once.
     VectorWithMemoryTracking<std::pair<ActionsDAG::NodeRawConstPtrs, CorrelatedSubtrees>>
     visitEach(ActionsDAG & actions_dag, const QueryTreeNodes & expression_nodes);
 
