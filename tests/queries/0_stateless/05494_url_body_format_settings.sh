@@ -6,13 +6,13 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 set -e
 
-# A file in `CLICKHOUSE_TMP` rather than `mktemp` in the current directory: the latter never got the port on macOS.
 PORT_FILE="${CLICKHOUSE_TMP}/${CLICKHOUSE_TEST_UNIQUE_NAME}.port"
 rm -f "$PORT_FILE"
 python3 -u - "$PORT_FILE" <<'PY' &
 import json
 import sys
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from socketserver import TCPServer
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -43,7 +43,15 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(response)
 
 
-server = HTTPServer(("127.0.0.1", 0), Handler)
+class Server(HTTPServer):
+    # Without the lookup of the name of the host that HTTPServer does here: on macOS in CI it takes
+    # 35 seconds, longer than the test waits for the port.
+    def server_bind(self):
+        TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+
+
+server = Server(("127.0.0.1", 0), Handler)
 with open(sys.argv[1], "w") as port_file:
     port_file.write(str(server.server_port))
 server.serve_forever()
