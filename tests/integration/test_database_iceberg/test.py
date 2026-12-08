@@ -2097,6 +2097,45 @@ def test_drop_table_purge_query_setting(started_cluster):
         assert list_s3_objects(started_cluster.minio_client, "warehouse-rest", f"{table_name}/") == ([] if purge else files)
 
 
+def test_drop_table_keeps_table_at_same_location(started_cluster):
+    # Dropping a catalog table must not delete the files of another table at the same location.
+    node1 = started_cluster.instances["node1"]
+    node2 = started_cluster.instances["node2"]
+
+    test_ref = f"test_drop_table_keeps_table_at_same_location_{uuid.uuid4()}"
+    namespace = f"{test_ref}_namespace"
+    table_name = f"{test_ref}_table"
+    table_name_2 = f"{test_ref}_table_2"
+    catalog = load_catalog_impl(started_cluster)
+    catalog.create_namespace(namespace)
+
+    for name, symbol in ((table_name, "aaa"), (table_name_2, "bbb")):
+        table = catalog.create_table(
+            identifier=f"{namespace}.{name}",
+            schema=DEFAULT_SCHEMA,
+            location=f"s3://warehouse-rest/{test_ref}",
+            partition_spec=DEFAULT_PARTITION_SPEC,
+            sort_order=DEFAULT_SORT_ORDER,
+        )
+        table.append(pa.Table.from_pylist([{**generate_record(), "symbol": symbol} for _ in range(3)]))
+
+    create_clickhouse_iceberg_database(started_cluster, node1, CATALOG_NAME)
+    create_clickhouse_iceberg_database(started_cluster, node2, CATALOG_NAME)
+
+    # With parallel replicas the table is a cluster storage, which loads its metadata before the drop.
+    node1.query(
+        f"DROP TABLE {CATALOG_NAME}.`{namespace}.{table_name}`",
+        settings={
+            "iceberg_delete_data_on_drop": 1,
+            "parallel_replicas_for_cluster_engines": 1,
+            "enable_parallel_replicas": 2,
+            "cluster_for_parallel_replicas": "cluster_simple",
+        },
+    )
+    assert not catalog.table_exists(f"{namespace}.{table_name}")
+    assert node1.query(f"SELECT symbol FROM {CATALOG_NAME}.`{namespace}.{table_name_2}`") == "bbb\nbbb\nbbb\n"
+
+
 def test_create_table_order_by(started_cluster):
     # `ORDER BY` must reach the catalog as the table's write order.
     node = started_cluster.instances["node1"]
