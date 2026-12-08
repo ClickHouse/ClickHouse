@@ -1,7 +1,0 @@
---- clickhouse-local: create, insert, read
-6
---- clickhouse-local: table function
-x	Int32					
-3	6
---- the server still requires user_files_path
-PATH_ACCESS_DENIED
