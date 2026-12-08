@@ -658,8 +658,9 @@ private:
         Columns result_columns;
         result_columns.reserve(accumulated_columns.size());
         ssize_t result_size_hint = static_cast<ssize_t>(accumulated_live.size() - accumulated_dead);
+        /// `filter` may share sub-columns (e.g. a `LowCardinality` dictionary); `IColumn::mutate` copies them.
         for (const auto & accumulated_column : accumulated_columns)
-            result_columns.push_back(accumulated_column->filter(accumulated_live, result_size_hint));
+            result_columns.push_back(IColumn::mutate(accumulated_column->filter(accumulated_live, result_size_hint)));
         return header->cloneWithColumns(result_columns);
     }
 
