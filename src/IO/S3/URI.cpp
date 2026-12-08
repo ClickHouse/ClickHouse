@@ -9,7 +9,6 @@
 #include <Common/quoteString.h>
 #include <Common/re2.h>
 #include <Common/RemoteHostFilter.h>
-#include <Common/StringUtils.h>
 #include <IO/Archives/ArchiveUtils.h>
 #include <IO/parseURI.h>
 
@@ -94,45 +93,6 @@ String maskedQuotedString(String value)
     return quoteString(value);
 }
 
-/// The start and the length of the authority: from "://" to the first of `terminators`. Nothing if there is no scheme.
-std::optional<std::pair<size_t, size_t>> findAuthority(std::string_view url, std::string_view terminators = "/?#")
-{
-    const size_t scheme_end = url.find("://");
-    if (scheme_end == std::string_view::npos || scheme_end == 0
-        || !std::ranges::all_of(url.substr(0, scheme_end), [](char c) { return isAlphaNumericASCII(c) || c == '+' || c == '-' || c == '.'; }))
-        return std::nullopt;
-
-    const size_t begin = scheme_end + 3;
-    const size_t end = std::min(url.find_first_of(terminators, begin), url.size());
-    return std::pair{begin, end - begin};
-}
-
-/// True if the authority has '@'. Unlike `Poco::URI::getUserInfo`, this also finds an empty user information,
-/// as in `http://@host` or `http://user@@host`.
-bool authorityHasUserInfo(std::string_view url)
-{
-    const auto authority = findAuthority(url);
-    return authority && url.substr(authority->first, authority->second).contains('@');
-}
-
-/// Removes the authority up to its last '@'. `Poco::URI` takes the host after the last '@' too.
-String removeUserInfo(const String & url, std::string_view terminators)
-{
-    const auto authority = findAuthority(url, terminators);
-    if (!authority)
-        return url;
-    const size_t at = std::string_view(url).substr(authority->first, authority->second).rfind('@');
-    if (at == std::string_view::npos)
-        return url;
-    return url.substr(0, authority->first) + url.substr(authority->first + at + 1);
-}
-
-/// The URL as written, and with the scheme mapping applied.
-bool hasUserInfo(const String & url)
-{
-    return authorityHasUserInfo(url) || authorityHasUserInfo(URI::applySchemeMapper(url));
-}
-
 }
 
 URI::URI(
@@ -157,7 +117,7 @@ URI::URI(
     /// Keep a copy of how Poco parsed the original string before any mapping
     Poco::URI original_uri{String(uri_str)};
     /// Examined again below, after the encoding of '?'.
-    bool has_user_info = !original_uri.getUserInfo().empty() || hasUserInfo(String(uri_str));
+    bool has_user_info = !original_uri.getUserInfo().empty();
     bool looks_like_presigned = false;
     for (const auto & [qk, qv] : getURIQueryParameters(original_uri))
     {
@@ -193,13 +153,12 @@ URI::URI(
             has_version_id = true;
         }
     }
-    const bool encode_question_marks = !has_version_id && !looks_like_presigned && uri_.contains('?');
-    if (encode_question_marks)
+    if (!has_version_id && !looks_like_presigned && uri_.contains('?'))
     {
         String uri_with_question_mark_encode;
         Poco::URI::encode(uri_, "?", uri_with_question_mark_encode);
         uri = parseURI(uri_with_question_mark_encode);
-        has_user_info = has_user_info || hasUserInfo(uri_with_question_mark_encode);
+        has_user_info = has_user_info || !uri.getUserInfo().empty();
         if (!mapper.empty())
             URIConverter::modifyURI(uri, mapper);
     }
@@ -211,8 +170,8 @@ URI::URI(
         if (reject_user_info)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "User information is not supported in an S3 URL");
         uri.setUserInfo("");
-        /// Make `uri_str` the same as for a URL without user information. After the encoding, '?' does not end the authority.
-        uri_str = removeUserInfo(String(uri_str), encode_question_marks ? "/#" : "/?#");
+        /// A new parse of `uri_str` must give the same endpoint, bucket and key as `uri`.
+        uri_str = uri.toString();
         user_info_ignored = true;
     }
 

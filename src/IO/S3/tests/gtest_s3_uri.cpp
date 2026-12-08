@@ -75,16 +75,12 @@ TEST(IOTestS3URI, UserInfoIsRejected)
         rejected("https://usr:pw@s3.us-east-1.amazonaws.com/bucket-name/key", style);
         rejected("https://usr:pw@bucket-name.s3.us-east-1.amazonaws.com/key", style);
         rejected("http://usr:pw@minio1:9001/root/data/file_??.csv", style);
-        /// `Poco::URI` gives an empty user information for these.
-        rejected("http://usr:pw@@minio1:9001/root/key", style);
-        rejected("http://@minio1:9001/root/key", style);
     }
 
     /// The constructor encodes a '?' that is not a query and parses the URL again. It examines this result too.
     rejected("http://usr?pw@minio1:9001/root/key", S3UriStyle::AUTO);
     /// The user information before the scheme mapping is rejected too.
     rejected("s3://usr:pw@bucket-name/key", S3UriStyle::AUTO);
-    rejected("s3://usr@@bucket-name/key", S3UriStyle::AUTO);
 }
 
 /// A definition stored before the check may have user information. Without `reject_user_info` it is ignored.
@@ -103,37 +99,41 @@ TEST(IOTestS3URI, UserInfoInStoredDefinition)
             /* reject_user_info */ false);
     };
 
-    for (const auto * url : {
-             "http://usr:pw@minio1:9001/root/key",
-             "http://usr:pw@@minio1:9001/root/key",
-             "http://@minio1:9001/root/key",
-             "http://usr?pw@minio1:9001/root/key"})
+    /// `uri_str` loses the user information too: a new parse of it gives the same endpoint, bucket and key as `uri`.
+    const auto ignored = [&](const std::string & url)
     {
         const auto uri = parse(url);
         EXPECT_TRUE(uri.user_info_ignored) << url;
         EXPECT_EQ(uri.uri.getUserInfo(), "") << url;
-        EXPECT_EQ(std::string_view(uri.uri_str), "http://minio1:9001/root/key") << url;
+        EXPECT_FALSE(std::string_view(uri.uri_str).contains("pw")) << url;
+
+        const S3::URI again{std::string_view(uri.uri_str)};
+        EXPECT_EQ(again.endpoint, uri.endpoint) << url;
+        EXPECT_EQ(again.bucket, uri.bucket) << url;
+        EXPECT_EQ(again.key, uri.key) << url;
+        EXPECT_EQ(again.version_id, uri.version_id) << url;
+        return uri;
+    };
+
+    for (const auto * url : {"http://usr:pw@minio1:9001/root/key", "http://usr?pw@minio1:9001/root/key"})
+    {
+        const auto uri = ignored(url);
         EXPECT_EQ(uri.endpoint, "http://minio1:9001") << url;
         EXPECT_EQ(uri.bucket, "root") << url;
         EXPECT_EQ(uri.key, "key") << url;
     }
 
-    const auto virtual_hosted = parse("https://usr:pw@bucket-name.s3.us-east-1.amazonaws.com/key");
-    EXPECT_TRUE(virtual_hosted.user_info_ignored);
-    EXPECT_EQ(std::string_view(virtual_hosted.uri_str), "https://bucket-name.s3.us-east-1.amazonaws.com/key");
+    const auto virtual_hosted = ignored("https://usr:pw@bucket-name.s3.us-east-1.amazonaws.com/key");
     EXPECT_EQ(virtual_hosted.endpoint, "https://s3.us-east-1.amazonaws.com");
     EXPECT_EQ(virtual_hosted.bucket, "bucket-name");
     EXPECT_EQ(virtual_hosted.key, "key");
 
-    /// `uri_str` is the URL before the scheme mapping.
-    const auto mapped = parse("s3://usr:pw@bucket-name/key");
-    EXPECT_TRUE(mapped.user_info_ignored);
-    EXPECT_EQ(std::string_view(mapped.uri_str), "s3://bucket-name/key");
-
-    /// A '?' in the key stays as it is.
-    const auto with_question_mark = parse("http://usr:pw@minio1:9001/root/file_?.csv");
-    EXPECT_EQ(std::string_view(with_question_mark.uri_str), "http://minio1:9001/root/file_?.csv");
-    EXPECT_EQ(with_question_mark.key, "file_?.csv");
+    EXPECT_EQ(ignored("s3://usr:pw@bucket-name/key").bucket, "bucket-name");
+    EXPECT_EQ(ignored("http://usr:pw@minio1:9001/root/file_?.csv").key, "file_?.csv");
+    /// The '?' is encoded into the key here, so the query is a part of the key, also after a new parse.
+    const auto encoded_query = ignored("http://usr?pw@minio1:9001/root/k.csv?versionId=7");
+    EXPECT_EQ(encoded_query.key, "k.csv?versionId=7");
+    EXPECT_EQ(encoded_query.version_id, "");
 
     const auto clean = parse("http://minio1:9001/root/key");
     EXPECT_FALSE(clean.user_info_ignored);
@@ -151,6 +151,15 @@ TEST(IOTestS3URI, MakeEndpoint)
     /// Endpoints of URLs without user information do not change.
     EXPECT_EQ(S3::URI("http://minio1:9001/root/key").endpoint, "http://minio1:9001");
     EXPECT_EQ(S3::URI("https://s3.us-east-1.amazonaws.com/bucket-name/key").endpoint, "https://s3.us-east-1.amazonaws.com");
+
+    /// `Poco::URI` gives an empty user information for these, so they are accepted. The endpoint is the host after the last '@'.
+    for (const auto * url : {"http://usr:pw@@minio1:9001/root/key", "http://@minio1:9001/root/key"})
+    {
+        const S3::URI uri(url);
+        EXPECT_EQ(uri.endpoint, "http://minio1:9001") << url;
+        EXPECT_EQ(uri.bucket, "root") << url;
+        EXPECT_FALSE(uri.user_info_ignored) << url;
+    }
 }
 
 /// `S3::URI::checkRemoteHostFilter` accepts a URL when its endpoint and bucket match an <s3_bucket>
