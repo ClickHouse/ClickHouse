@@ -1,0 +1,10 @@
+-- the remote user can change the settings: they apply
+1
+2
+-- a readonly remote user: the query fails instead of ignoring them
+Cannot modify 'additional_table_filters' setting in readonly mode
+Cannot modify 'final' setting in readonly mode
+-- a CONST constraint on the remote user: the same
+Setting additional_table_filters should not be changed
+-- a passed value equal to the current one is not a change
+3

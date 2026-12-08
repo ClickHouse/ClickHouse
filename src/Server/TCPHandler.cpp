@@ -3019,7 +3019,13 @@ void TCPHandler::processQuery(std::shared_ptr<QueryState> & state)
     }
     else
     {
-        /// Quietly clamp to the constraints if it's not an initial query.
+        /// These settings choose the rows that the query reads, so a value that the constraints do not allow fails the query
+        /// as for an initial query, instead of being dropped.
+        for (const auto & change : settings_changes)
+            if (change.name == "additional_table_filters" || change.name == "final")
+                state->query_context->checkSettingsConstraints(change, SettingSource::QUERY);
+
+        /// Quietly clamp the other settings to the constraints if it's not an initial query.
         state->query_context->clampToSettingsConstraints(settings_changes, SettingSource::QUERY);
     }
     state->query_context->applySettingsChanges(settings_changes);
