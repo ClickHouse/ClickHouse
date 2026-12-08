@@ -6,6 +6,7 @@
 #include <Common/CurrentThread.h>
 #include <Common/Scheduler/CPULeaseAllocation.h>
 #include <Common/Scheduler/CPUSlotsAllocation.h>
+#include <Common/Scheduler/CostUnit.h>
 #include <Common/Scheduler/IResourceManager.h>
 #include <Common/Scheduler/Workload/IWorkloadEntityStorage.h>
 
@@ -68,6 +69,11 @@ SlotAllocationPtr allocateCPUSlots(size_t num_threads, bool lazy_allocation, boo
             if (!worker_thread_resource_name.empty())
                 worker_thread_link = query_context->getWorkloadClassifier()->get(worker_thread_resource_name);
             workload_cpu_scheduling_is_enabled = !master_thread_resource_name.empty() || !worker_thread_resource_name.empty();
+            // A link of another unit comes from a resource being recreated with another cost unit: it is not scheduled
+            if (master_thread_link.unit != CostUnit::CPUNanosecond)
+                master_thread_link.reset();
+            if (worker_thread_link.unit != CostUnit::CPUNanosecond)
+                worker_thread_link.reset();
         }
     }
 

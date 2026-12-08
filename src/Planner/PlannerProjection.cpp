@@ -12,6 +12,7 @@
 #include <Analyzer/createUniqueAliasesIfNecessary.h>
 #include <Core/Settings.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/parseColumnsListForTableFunction.h>
 #include <Interpreters/PreparedSets.h>
 #include <Interpreters/SelectQueryOptions.h>
 #include <Interpreters/getEffectiveMaxThreads.h>
@@ -160,8 +161,18 @@ ProjectionPlanner::ProjectionPlanner(const ASTPtr & query_ast, const ColumnsDesc
     query_context->setSetting("enable_positional_arguments", false);
     query_context->setSetting("rewrite_in_to_join", false);
     query_context->setSetting("rewrite_count_distinct_if_with_count_distinct_implementation", false);
+    query_context->setSetting("optimize_redundant_distinct_in_aggregate_functions", false);
+    /// The parts store the states of the aggregate functions as they are written in the stored query, so the meaning of
+    /// a function must not depend on the settings of an insert, a merge or a query: a state passed to a function of the
+    /// same name is an ordinary value, as when the projection was created. States are merged with -Merge or `merge`.
+    query_context->setSetting("implicit_merge_of_aggregate_function_states", false);
+
     /// A projection is stored SQL: read table names in it as written.
     query_context->setAllowCompoundTableIdentifierQualification(false);
+    /// The stored query was checked against the settings of the query that defined it, so the aggregates in it are not
+    /// checked again against the settings of an insert, a merge or a query that only calculates or reads the projection
+    /// (`IAggregateFunction::checkAllowedBySettings`).
+    markContextForStoredDefinition(query_context);
 
     auto source = std::make_shared<StorageDummy>(StorageID{"dummy", "dummy"}, source_columns);
     query_tree = buildProjectionQueryTree(query_ast, source, query_context);
