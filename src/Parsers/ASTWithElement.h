@@ -17,17 +17,10 @@ public:
 
     bool is_materialized = false; /// WITH t AS MATERIALIZED (subquery)
 
-    /// WITH RECURSIVE t USING KEY (a, b) AS (subquery) — keyed recursive CTE:
-    /// the recursion accumulates one row per key (new rows replace same-key rows)
-    /// and each step's working table contains only the changed rows.
-    ASTPtr key_columns;
-
     /** Get the text that identifies this element. */
     String getID(char) const override { return "WithElement"; }
 
     ASTPtr clone() const override;
-
-    void updateTreeHashImpl(SipHash & hash_state, bool ignore_aliases) const override;
 
     void writeJSON(WriteBuffer & out) const override;
     void readJSON(const Poco::JSON::Object & json) override;

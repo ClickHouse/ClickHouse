@@ -26,7 +26,7 @@ function cleanup()
 }
 trap cleanup EXIT
 
-client="$CLICKHOUSE_CLIENT --allow_kafka_offsets_storage_in_keeper=1"
+client="$CLICKHOUSE_CLIENT --allow_experimental_kafka_offsets_storage_in_keeper=1"
 common="kafka_broker_list = '127.0.0.1:1', kafka_topic_list = 'topic', kafka_group_name = 'group', kafka_format = 'JSONEachRow'"
 
 $client -q "
