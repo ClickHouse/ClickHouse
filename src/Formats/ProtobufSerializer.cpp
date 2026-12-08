@@ -2388,7 +2388,12 @@ namespace
         {
             auto & column_nullable = assert_cast<ColumnNullable &>(borrowColumnRef(column));
             if (row_num < column_nullable.size())
-                return;
+            {
+                /// NULL here means an earlier occurrence of the parent message did not have the wrapper.
+                if (row_num != column_nullable.size() - 1 || !column_nullable.isNullAt(row_num))
+                    return;
+                popBackBorrowed(column_nullable, 1);
+            }
             auto & nested_column = borrowColumnRef(column_nullable.getNestedColumnPtr());
             /// A `String` gets the text of the wrapper's default value, as without `Nullable`: formatting it cannot fail.
             if (isString(nested_type))
