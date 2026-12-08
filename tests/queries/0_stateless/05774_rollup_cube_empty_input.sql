@@ -33,6 +33,9 @@ SELECT c0, grouping(c0), count() FROM t_empty_rollup GROUP BY CUBE(c0);
 SELECT count() FROM (SELECT c0, count() AS n FROM t_empty_rollup GROUP BY GROUPING SETS ((c0), ()));
 SET empty_result_for_aggregation_by_empty_set = 0;
 
+-- WITH TOTALS: the empty set is the totals row and the main result stays empty.
+SELECT 'x', count() FROM t_empty_rollup GROUP BY ROLLUP(c0) WITH TOTALS;
+
 -- Sanity check: non-empty input output is unchanged (finest level + grand total).
 INSERT INTO t_empty_rollup VALUES (1, 10), (2, 20), (3, NULL);
 SELECT c0, grouping(c0), count() FROM t_empty_rollup GROUP BY ROLLUP(c0) ORDER BY grouping(c0), c0 NULLS FIRST;

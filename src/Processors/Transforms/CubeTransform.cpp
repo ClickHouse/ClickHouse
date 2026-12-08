@@ -69,8 +69,10 @@ Chunk CubeTransform::generate()
         keyless_row_merged = true;
         gen_chunk = merge(std::move(chunks), !use_nulls, false);
     }
+    /// With WITH TOTALS the empty set is the totals row, so the main result stays empty.
     else if (!gen_chunk.hasRows() && !saw_input && !keys.empty()
-             && !params->params.empty_result_for_aggregation_by_empty_set && !synthesis_done)
+             && !params->params.empty_result_for_aggregation_by_empty_set
+             && !params->params.overflow_row && !synthesis_done)
     {
         /// Aggregation over an empty input yields no rows to roll up, while the equivalent
         /// `GROUPING SETS` still reports one row per grouping set that aggregates without
