@@ -22,8 +22,7 @@ namespace DB
 /// back until it is complete.
 ///
 /// With `keep_sgr`, a complete SGR sequence (see `UTF8::matchSGRSequence`) is written as is, and
-/// any other `ESC` is replaced alone, the bytes after it being text. The `Pretty*` and `Vertical`
-/// formats use it for `output_format_pretty_display_control_characters`.
+/// any other `ESC` is replaced alone, the bytes after it being text.
 ///
 /// Without it, nothing is kept. That is for the output of the queries the AI agent of the client
 /// runs without asking the user: their result is chosen by the model, which can be prompt-injected
@@ -46,8 +45,7 @@ private:
     const bool keep_sgr;
     const bool flush_out;
 
-    /// The beginning of a multi-byte sequence or of an SGR sequence that the last chunk ended in
-    /// the middle of.
+    /// The beginning of a UTF-8 or SGR sequence that the last chunk ended in the middle of.
     char pending[UTF8::max_sgr_sequence_size]{};
     size_t pending_size = 0;
     /// The pending bytes followed by the next chunk.
@@ -58,8 +56,7 @@ private:
 /// `text` is all that is written to it.
 String sanitizeTerminalOutput(std::string_view text, bool keep_sgr = false);
 
-/// False if both modes keep `text` as it is: it has no C0 control except the tab and the line feed,
-/// no DEL, no C1 control and no byte that is not UTF-8.
+/// False if both modes keep `text` as it is: it is UTF-8 with no control except the tab and the line feed.
 bool needsSanitizingForTerminal(std::string_view text);
 
 }

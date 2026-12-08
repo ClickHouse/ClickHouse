@@ -87,7 +87,6 @@ size_t writeSanitized(std::string_view text, WriteBuffer & out, bool keep_sgr)
                 }
                 if (sgr == UTF8::SGRSequence::Incomplete)
                 {
-                    /// The text ends before it is known whether this is an SGR sequence.
                     flush_run(pos);
                     return pos - begin;
                 }
@@ -148,9 +147,8 @@ size_t writeSanitized(std::string_view text, WriteBuffer & out, bool keep_sgr)
     return text.size();
 }
 
-/// Writes a sequence that the text ends in the middle of, when nothing can complete it: an SGR
-/// sequence that is not complete is not one, so only its `ESC` is replaced, and a part of a UTF-8
-/// sequence is not UTF-8.
+/// Writes a sequence that nothing can complete any more: an incomplete SGR sequence is not one, so
+/// only its `ESC` is replaced, and a part of a UTF-8 sequence becomes U+FFFD.
 void writeIncompleteSequence(std::string_view sequence, WriteBuffer & out)
 {
     if (sequence.empty())
@@ -243,7 +241,6 @@ void WriteBufferSanitizingTerminalOutput::nextImpl()
 
     if (pending_size)
     {
-        /// The held back sequence is judged together with the bytes that follow it.
         carry.assign(pending, pending_size);
         carry.append(begin, end);
         pending_size = 0;
@@ -261,7 +258,6 @@ void WriteBufferSanitizingTerminalOutput::nextImpl()
 void WriteBufferSanitizingTerminalOutput::finalizeImpl()
 {
     next();
-    /// The output ended in the middle of a sequence.
     writeIncompleteSequence({pending, pending_size}, out);
     pending_size = 0;
     if (flush_out)
