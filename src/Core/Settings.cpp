@@ -10249,7 +10249,7 @@ Possible values:
 
 The value that the user who reads the view sets is ignored. The setting works only in the settings of the definer of the view, or in the default profile for a `SQL SECURITY NONE` view.
 )", 0, \
-        {"26.12", "opaque", "opaque", "New setting"}) \
+        {"26.11", "opaque", "opaque", "New setting"}) \
     DECLARE(Bool, distributed_index_analysis, false, R"(
 Index analysis will be distributed across replicas.
 Beneficial for shared storage and huge amount of data in cluster.
