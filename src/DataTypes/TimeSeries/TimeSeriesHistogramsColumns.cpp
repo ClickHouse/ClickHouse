@@ -151,7 +151,7 @@ const std::vector<TimeSeriesHistogramsCodecDeclaration> & getCodecDeclarations()
     {
         std::vector<TimeSeriesHistogramsCodecDeclaration> result;
         result.push_back({String{getTimestampName()}, getTimestampCodec()});
-        for (const auto column : getAll())
+        for (const auto column : getPayloadElements())
         {
             if (isPairs(column))
             {
@@ -173,8 +173,8 @@ const DataTypePtr & getDataType(TimeSeriesHistogramsColumn column)
 {
     static const auto data_types = []
     {
-        std::array<DataTypePtr, getAll().size()> result;
-        for (auto payload_column : getAll())
+        std::array<DataTypePtr, getPayloadElements().size()> result;
+        for (auto payload_column : getPayloadElements())
             result[static_cast<size_t>(payload_column)] = DataTypeFactory::instance().get(String{getType(payload_column)});
         return result;
     }();
@@ -185,8 +185,8 @@ const IColumn & getEmptyColumn(TimeSeriesHistogramsColumn column)
 {
     static const auto columns = []
     {
-        std::array<ColumnPtr, getAll().size()> result;
-        for (auto payload_column : getAll())
+        std::array<ColumnPtr, getPayloadElements().size()> result;
+        for (auto payload_column : getPayloadElements())
             result[static_cast<size_t>(payload_column)] = getDataType(payload_column)->createColumn();
         return result;
     }();
@@ -197,7 +197,7 @@ DataTypePtr makeHistogramsArrayType(const DataTypePtr & timestamp_type)
 {
     DataTypes element_types{timestamp_type};
     Strings element_names{String{getTimestampName()}};
-    for (auto column : getAll())
+    for (auto column : getPayloadElements())
     {
         element_types.push_back(getDataType(column));
         element_names.emplace_back(getName(column));
@@ -205,12 +205,28 @@ DataTypePtr makeHistogramsArrayType(const DataTypePtr & timestamp_type)
     return std::make_shared<DataTypeArray>(std::make_shared<DataTypeTuple>(std::move(element_types), std::move(element_names)));
 }
 
+const DataTypePtr & getPayloadTupleType()
+{
+    static const DataTypePtr type = []
+    {
+        DataTypes element_types;
+        Strings element_names;
+        for (const auto column : getPayloadElements())
+        {
+            element_types.push_back(getDataType(column));
+            element_names.emplace_back(getName(column));
+        }
+        return std::make_shared<DataTypeTuple>(std::move(element_types), std::move(element_names));
+    }();
+    return type;
+}
+
 DataTypePtr tryGetTimestampType(const DataTypePtr & type)
 {
     /// A type wrapped in `SimpleAggregateFunction` is the nested type with a custom name, so no unwrapping is needed.
     const auto * array_type = typeid_cast<const DataTypeArray *>(type.get());
     const auto * tuple_type = array_type ? typeid_cast<const DataTypeTuple *>(array_type->getNestedType().get()) : nullptr;
-    if (!tuple_type || (tuple_type->getElements().size() != getAll().size() + 1))
+    if (!tuple_type || (tuple_type->getElements().size() != getPayloadElements().size() + 1))
         return nullptr;
 
     const auto & timestamp_type = tuple_type->getElements()[getTimestampPosition()];
@@ -229,7 +245,7 @@ String describeHistogramsElementsForDocs()
 {
     String result = fmt::format("| `{}` | `{}` by default | The timestamp of the histogram sample, of the type of the timestamps of `samples` |\n",
         getTimestampName(), getDefaultTimestampType()->getName());
-    for (const auto column : getAll())
+    for (const auto column : getPayloadElements())
         result += fmt::format("| `{}` | `{}` | {} |\n", getName(column), getType(column), getDescription(column));
     return result;
 }

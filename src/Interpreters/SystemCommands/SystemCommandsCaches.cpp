@@ -78,6 +78,7 @@ namespace Setting
 namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
+    extern const int NOT_IMPLEMENTED;
     extern const int SUPPORT_IS_DISABLED;
 }
 
@@ -168,7 +169,13 @@ void registerSystemCommandsCaches(SystemCommandFactory & factory)
     factory.registerSimpleCommand(Type::SYNC_FILE_CACHE, AccessType::SYSTEM_SYNC_FILE_CACHE, [](ASTSystemQuery &, SystemCommandContext & context)
     {
         LOG_DEBUG(context.log, "Will perform 'sync' syscall (it can take time).");
+#if defined(OS_WINDOWS)
+        /// Windows has no `sync`: there is no call that flushes every filesystem, only
+        /// `FlushFileBuffers` per handle. `SYSTEM SYNC FILE CACHE` has nothing to ask for here.
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "SYSTEM SYNC FILE CACHE is not implemented on Windows");
+#else
         sync();
+#endif
     });
 
     factory.registerSimpleCommand(Type::CLEAR_DNS_CACHE, AccessType::SYSTEM_DROP_DNS_CACHE, [](ASTSystemQuery &, SystemCommandContext & context)
