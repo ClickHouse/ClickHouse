@@ -327,10 +327,22 @@ namespace
             return;
         }
 
-        if (const auto * identifier = dynamic_cast<const ASTIdentifier *>(arg.get()))
+        if (auto * identifier = dynamic_cast<ASTIdentifier *>(arg.get()))
         {
             /// ASTIdentifier or ASTTableIdentifier
             auto table_identifier = identifier->createTable();
+            /// A path `db.ns.t` (`enable_table_namespaces`) names table `ns.t` of database `db` and keeps its written form.
+            if (!table_identifier && !identifier->isParam() && identifier->name_parts.size() > 2)
+            {
+                const auto & parts = identifier->name_parts;
+                QualifiedTableName qualified_name{parts[0], fmt::format("{}", fmt::join(parts.begin() + 1, parts.end(), "."))};
+                auto new_qualified_name = data.renaming_map.getNewTableName(qualified_name);
+                if (new_qualified_name.table != qualified_name.table)
+                    arg = make_intrusive<ASTTableIdentifier>(new_qualified_name.database, new_qualified_name.table);
+                else if (new_qualified_name.database != qualified_name.database)
+                    identifier->setNamePart(0, new_qualified_name.database);
+                return;
+            }
             /// Just return if table identified is invalid
             if (!table_identifier)
                 return;
@@ -850,6 +862,13 @@ void DatabaseRenamingInViewDefinition::collectIdentifier(ASTIdentifier & identif
             addName(Strings(parts.begin() + 1, parts.end()), /*multi_component=*/ true);
             return;
         }
+    }
+
+    /// A path `database.namespace.table`: the database part is renamed with the table reference.
+    if (position == NamePosition::Table)
+    {
+        addName(Strings(parts.begin() + 1, parts.end()));
+        return;
     }
 
     addName(parts);

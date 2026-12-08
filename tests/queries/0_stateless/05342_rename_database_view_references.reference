@@ -17,6 +17,7 @@ _ext.tgt: 5
 _ext.cte_tgt: 5
 _dst.tgt3: 2
 _ext.v: 5
+_ext.ns_in_v: 4
 _mem.v: 5
 _ext.merge_v: 5
 _ext.param_call_v: 5
@@ -50,6 +51,7 @@ _ext.tgt: 10
 _ext.cte_tgt: 10
 _dst.tgt3: 4
 _ext.v: 10
+_ext.ns_in_v: 8
 _mem.v: 10
 _ext.merge_v: 10
 _ext.param_call_v: 10

@@ -50,6 +50,8 @@ ${CLICKHOUSE_CLIENT} -q "
     CREATE TABLE ${SRC}.excluded (a UInt64) ENGINE = MergeTree ORDER BY a;
     INSERT INTO ${SRC}.other SELECT number, toString(number) FROM numbers(3);
     INSERT INTO ${SRC}.excluded VALUES (100);
+    CREATE TABLE ${SRC}.ns.excluded (a UInt64) ENGINE = MergeTree ORDER BY a;
+    INSERT INTO ${SRC}.ns.excluded VALUES (1);
 
     CREATE MATERIALIZED VIEW ${SRC}.inline_mv ENGINE = MergeTree ORDER BY a AS SELECT a FROM ${SRC}.sample;
     CREATE TABLE ${SRC}.tgt (a UInt64) ENGINE = MergeTree ORDER BY a;
@@ -82,6 +84,7 @@ ${CLICKHOUSE_CLIENT} -q "
     CREATE TABLE ${SRC}.tgt3 (a UInt64) ENGINE = MergeTree ORDER BY a;
     CREATE MATERIALIZED VIEW ${EXT}.mv2 TO ${SRC}.tgt3 AS SELECT a FROM ${EXT}.s;
     CREATE VIEW ${EXT}.v AS SELECT a FROM ${SRC}.sample;
+    CREATE VIEW ${EXT}.ns_in_v AS SELECT a FROM ${SRC}.sample WHERE a NOT IN ${SRC}.ns.excluded SETTINGS enable_table_namespaces = 1;
     CREATE VIEW ${MEM}.v AS SELECT a FROM ${SRC}.sample;
     CREATE VIEW ${EXT}.merge_v AS SELECT a FROM merge('${SRC}', '^sample$');
     CREATE VIEW ${EXT}.remote_v (a UInt64) AS SELECT a FROM ${SRC}.sample
@@ -122,7 +125,7 @@ function check()
 {
     ${CLICKHOUSE_CLIENT} -q "INSERT INTO ${DST}.sample SELECT number FROM numbers(5); INSERT INTO ${EXT}.s SELECT number FROM numbers(2)"
     rows ${DST}.inline_mv ${DST}.tgt ${DST}.pv ${DST}.not_in_v ${DST}.tgt2 ${DST}.qualified_v ${DST}.regexp_v ${DST}.list_v ${DST}.join_v \
-        ${DST}.intersect_v ${DST}.except_v ${DST}.literal_v ${DST}.tgt4 ${EXT}.tgt ${EXT}.cte_tgt ${DST}.tgt3 ${EXT}.v ${MEM}.v ${EXT}.merge_v ${EXT}.param_call_v ${EXT}.literal_arg_v \
+        ${DST}.intersect_v ${DST}.except_v ${DST}.literal_v ${DST}.tgt4 ${EXT}.tgt ${EXT}.cte_tgt ${DST}.tgt3 ${EXT}.v ${EXT}.ns_in_v ${MEM}.v ${EXT}.merge_v ${EXT}.param_call_v ${EXT}.literal_arg_v \
         ${EXT}.remote_local_v ${EXT}.remote_key_v ${EXT}.remote_nc_v
 }
 
@@ -130,7 +133,7 @@ echo "-- after the rename"
 check
 echo "occurrences of the old name: $(occurrences "${SRC}" ${DST}.inline_mv ${DST}.to_mv ${DST}.pv ${DST}.not_in_v ${DST}.qualified_mv \
     ${DST}.qualified_v ${DST}.regexp_v ${DST}.list_v ${DST}.join_v ${DST}.intersect_v ${DST}.except_v ${DST}.union_mv ${DST}.union_rmv ${EXT}.mv ${EXT}.cte_mv ${EXT}.mv2 \
-    ${EXT}.v ${MEM}.v ${DST}.rmv ${EXT}.rmv ${EXT}.merge_v ${DST}.param_v ${EXT}.param_call_v ${EXT}.param_rmv ${EXT}.remote_local_v ${EXT}.remote_key_v ${EXT}.remote_nc_v)"
+    ${EXT}.v ${EXT}.ns_in_v ${MEM}.v ${DST}.rmv ${EXT}.rmv ${EXT}.merge_v ${DST}.param_v ${EXT}.param_call_v ${EXT}.param_rmv ${EXT}.remote_local_v ${EXT}.remote_key_v ${EXT}.remote_nc_v)"
 
 ${CLICKHOUSE_CLIENT} -q "
     SYSTEM REFRESH VIEW ${DST}.rmv; SYSTEM WAIT VIEW ${DST}.rmv; SYSTEM REFRESH VIEW ${EXT}.rmv; SYSTEM WAIT VIEW ${EXT}.rmv;
