@@ -125,6 +125,23 @@ SELECT count() FROM (EXPLAIN SELECT k FROM t_lazy_final_filter_default FINAL PRE
 WHERE explain LIKE '%Newest rows that pass the predicates%';
 DROP TABLE t_lazy_final_filter_default;
 
+-- The parts have the column with the old type: the mutation of `MODIFY COLUMN` did not finish.
+-- The read converts the column to the new type, and the conversion can throw an exception.
+SELECT 'Column with an old type in the parts';
+DROP TABLE IF EXISTS t_lazy_final_filter_old_type;
+CREATE TABLE t_lazy_final_filter_old_type (k UInt8, ver UInt8, keep UInt8, x String) ENGINE = ReplacingMergeTree(ver) ORDER BY k;
+SYSTEM STOP MERGES t_lazy_final_filter_old_type;
+INSERT INTO t_lazy_final_filter_old_type VALUES (1, 1, 0, 'bad');
+INSERT INTO t_lazy_final_filter_old_type VALUES (1, 2, 1, '1');
+ALTER TABLE t_lazy_final_filter_old_type MODIFY COLUMN x UInt8 SETTINGS mutations_sync = 0, alter_sync = 0;
+KILL MUTATION WHERE database = currentDatabase() AND table = 't_lazy_final_filter_old_type' FORMAT Null;
+SELECT count() FROM t_lazy_final_filter_old_type FINAL PREWHERE keep WHERE x = 1 SETTINGS query_plan_optimize_lazy_final = 1;
+SELECT count() FROM (EXPLAIN SELECT k FROM t_lazy_final_filter_old_type FINAL PREWHERE keep WHERE x = 1 SETTINGS query_plan_optimize_lazy_final = 1)
+WHERE explain LIKE '%LazyReadReplacingFinal%';
+SELECT count() FROM (EXPLAIN SELECT k FROM t_lazy_final_filter_old_type FINAL PREWHERE keep WHERE x = 1 SETTINGS query_plan_optimize_lazy_final = 1)
+WHERE explain LIKE '%Newest rows that pass the predicates%';
+DROP TABLE t_lazy_final_filter_old_type;
+
 -- The read that builds the set of keys can calculate the parts of `WHERE` in separate steps of `PREWHERE`.
 -- Without short-circuit evaluation, `and` does not keep this.
 SELECT 'One predicate without short-circuit evaluation';

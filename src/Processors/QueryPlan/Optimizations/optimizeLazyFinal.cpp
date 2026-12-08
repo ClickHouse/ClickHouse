@@ -455,8 +455,12 @@ static SplitResult trySplitNonIntersectingParts(
 /// One conjunction of the stages does not keep it, e.g. `and` does not stop on NULL.
 ///
 /// The read also does not fill a column of a later stage for such a row, but the read of the sorting key gets
-/// all columns of the filter for all rows. So a column that only a later stage uses must not have a default
-/// expression: the read calculates it for a part without this column, and it can throw an exception.
+/// all columns of the filter for all rows. So the read of a column that only a later stage uses must not
+/// calculate anything, because a calculation can throw an exception:
+/// - the column must not have a default expression (the read calculates it for a part without this column);
+/// - each part of `parts` must have the column with the type of the table, or not have it (the read converts
+///   a column that still has an old type, e.g. after `ALTER MODIFY COLUMN` with a mutation that did not finish);
+/// - there must be no mutations and patch parts that the read applies on the fly.
 ///
 /// The step that calculates several stages is not an `ExpressionStep`, so the aggregation over the sorting key
 /// cannot use the order of the read through it. With `optimize_aggregation_in_order`, several stages are not used.
@@ -468,6 +472,7 @@ static std::shared_ptr<const LazyFinalFilter> buildFilterForNewestRows(
     const FilterStep * filter_step,
     const NameSet & filter_derived_inputs,
     const std::function<bool(const String &)> & is_storage_column,
+    const RangesInDataParts & parts,
     bool short_circuit_function_evaluation_disabled,
     bool aggregation_in_order,
     const ContextPtr & context)
@@ -481,6 +486,29 @@ static std::shared_ptr<const LazyFinalFilter> buildFilterForNewestRows(
     /// The columns that the stages added up to now calculate, and the storage columns that they read.
     NameSet calculated_columns;
     NameSet storage_columns;
+
+    /// Returns true if the read of the column only takes the values from the parts.
+    auto is_read_without_calculation = [&](const String & name)
+    {
+        const auto column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, name);
+        if (!column || columns.hasDefault(column->getNameInStorage()))
+            return false;
+
+        const auto mutations_snapshot = reading_step.getMutationsSnapshot();
+        if (mutations_snapshot
+            && (mutations_snapshot->hasDataMutations() || mutations_snapshot->hasMetadataMutations()
+                || mutations_snapshot->hasPatchParts()))
+            return false;
+
+        for (const auto & part : parts)
+        {
+            const auto column_in_part = part.data_part->tryGetColumn(column->getNameInStorage());
+            if (column_in_part && !column_in_part->type->equals(*column->getTypeInStorage()))
+                return false;
+        }
+
+        return true;
+    };
 
     /// `used_later` has the inputs of the next stages.
     auto add_stage = [&](ActionsDAG dag, const String & filter_column_name, const NameSet & used_later)
@@ -538,12 +566,8 @@ static std::shared_ptr<const LazyFinalFilter> buildFilterForNewestRows(
 
                 if (storage_columns.insert(name).second)
                 {
-                    if (!is_first_stage)
-                    {
-                        const auto column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, name);
-                        if (!column || columns.hasDefault(column->getNameInStorage()))
-                            return false;
-                    }
+                    if (!is_first_stage && !is_read_without_calculation(name))
+                        return false;
 
                     filter->storage_columns.push_back(name);
                 }
@@ -985,7 +1009,7 @@ void optimizeLazyFinal(const Stack & stack, QueryPlan & query_plan, QueryPlan::N
     /// Shared state between LazyFinalKeyAnalysisTransform and LazyReadReplacingFinalSource.
     auto shared_state = std::make_shared<LazyFinalSharedState>();
     shared_state->filter = buildFilterForNewestRows(
-        *reading_step, filter_step, filter_derived_inputs, is_storage_column,
+        *reading_step, filter_step, filter_derived_inputs, is_storage_column, *parts_for_set,
         optimization_settings.short_circuit_function_evaluation_disabled, optimization_settings.aggregation_in_order, context);
 
     /// Builds the ReadFromMergeTree step with IN-set filter, runs index analysis,

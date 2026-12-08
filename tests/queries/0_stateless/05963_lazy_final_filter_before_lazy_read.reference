@@ -40,6 +40,10 @@ Column with a DEFAULT expression that can throw
 1
 1
 0
+Column with an old type in the parts
+1
+1
+0
 One predicate without short-circuit evaluation
 1
 0
