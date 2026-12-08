@@ -26,6 +26,9 @@ DROP TABLE IF EXISTS buf_q;
 DROP TABLE IF EXISTS dst_q;
 DROP TABLE IF EXISTS buf_r;
 DROP TABLE IF EXISTS dst_r;
+DROP TABLE IF EXISTS buf_e;
+DROP TABLE IF EXISTS buf_f;
+DROP TABLE IF EXISTS dst_e;
 
 CREATE TABLE dst_s (k UInt32, arr Array(UInt8), `n.a` Array(UInt8)) ENGINE = MergeTree ORDER BY k;
 CREATE TABLE buf_s
@@ -259,6 +262,21 @@ ENGINE = Buffer(currentDatabase(), dst_r, 1, 100000, 100000, 1000000, 1000000, 1
 INSERT INTO buf_r (k, `n.a`, `t.a`) VALUES (2, [4, 5], 'de');
 SELECT k, x, y FROM buf_r ORDER BY k;
 
+-- A default may use an alias that another default declares: like an insert, the fill computes them together.
+CREATE TABLE dst_e (k UInt32, s String) ENGINE = MergeTree ORDER BY k;
+INSERT INTO dst_e VALUES (1, '3');
+CREATE TABLE buf_e (k UInt32, s UInt8, x UInt64 DEFAULT k + (s * 2 AS a), y UInt64 DEFAULT a + 1)
+ENGINE = Buffer(currentDatabase(), dst_e, 1, 100000, 100000, 1000000, 1000000, 1000000000, 1000000000);
+INSERT INTO buf_e (k, s) VALUES (2, 4);
+SELECT k, x, y FROM buf_e ORDER BY k;
+SELECT k, y FROM buf_e ORDER BY k;
+
+-- A column named like the alias does not hide it, unless `prefer_column_name_to_alias = 1`.
+CREATE TABLE buf_f (k UInt32, s UInt8, a UInt64, x UInt64 DEFAULT k + (s * 2 AS a), y UInt64 DEFAULT a + 1)
+ENGINE = Buffer(currentDatabase(), dst_e, 1, 100000, 100000, 1000000, 1000000, 1000000000, 1000000000);
+SELECT k, y FROM buf_f;
+SELECT k, y FROM buf_f SETTINGS prefer_column_name_to_alias = 1;
+
 DROP TABLE buf_s;
 DROP TABLE dst_s;
 DROP TABLE buf_m;
@@ -282,3 +300,6 @@ DROP TABLE buf_q;
 DROP TABLE dst_q;
 DROP TABLE buf_r;
 DROP TABLE dst_r;
+DROP TABLE buf_e;
+DROP TABLE buf_f;
+DROP TABLE dst_e;

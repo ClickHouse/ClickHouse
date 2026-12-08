@@ -5,6 +5,7 @@
 #include <Columns/ColumnConst.h>
 #include <Analyzer/ColumnNode.h>
 #include <Analyzer/FunctionNode.h>
+#include <Analyzer/ListNode.h>
 #include <Analyzer/QueryTreeBuilder.h>
 #include <Analyzer/Resolve/QueryAnalyzer.h>
 #include <Analyzer/TableNode.h>
@@ -324,15 +325,15 @@ bool StorageBuffer::readRequiresAnalyzedQuery() const
 namespace
 {
 
-/// Collects every name an expression may resolve: the first part of each identifier and each alias.
-void collectExpressionNames(const ASTPtr & ast, NameSet & names)
+/// Collects the first part of each identifier of an expression and the aliases it declares.
+void collectExpressionNames(const ASTPtr & ast, NameSet & identifiers, NameSet & aliases)
 {
     if (const auto * identifier = ast->as<ASTIdentifier>(); identifier && !identifier->name_parts.empty())
-        names.insert(identifier->name_parts.front());
+        identifiers.insert(identifier->name_parts.front());
     if (auto alias = ast->tryGetAlias(); !alias.empty())
-        names.insert(std::move(alias));
+        aliases.insert(std::move(alias));
     for (const auto & child : ast->children)
-        collectExpressionNames(child, names);
+        collectExpressionNames(child, identifiers, aliases);
 }
 
 /// Collects the columns of `table` that `node` reads, and in `group_members` those it reads through the name of their `Nested` group.
@@ -383,12 +384,57 @@ void collectDefaultInputs(
 
     auto expression_list = make_intrusive<ASTExpressionList>();
     expression_list->children.push_back(column_default->expression);
+    /// The fill computes the defaults in one list, so a physical column's default that declares an alias this one uses is
+    /// resolved and filled with it.
+    NameSet identifiers;
+    NameSet aliases;
+    collectExpressionNames(column_default->expression, identifiers, aliases);
+    Names alias_sources;
+    NameSet source_aliases;
+    for (bool added = true; added;)
+    {
+        added = false;
+        for (const auto & column : our_snapshot->metadata->getColumns())
+        {
+            const auto kind = column.default_desc.kind;
+            if (column.name == column_name || !column.default_desc.expression
+                || (kind != ColumnDefaultKind::Default && kind != ColumnDefaultKind::Materialized)
+                || std::ranges::find(alias_sources, column.name) != alias_sources.end())
+                continue;
+
+            NameSet column_identifiers;
+            NameSet column_aliases;
+            collectExpressionNames(column.default_desc.expression, column_identifiers, column_aliases);
+            if (std::ranges::none_of(column_aliases, [&](const String & alias) { return identifiers.contains(alias) && !aliases.contains(alias); }))
+                continue;
+
+            alias_sources.push_back(column.name);
+            expression_list->children.push_back(column.default_desc.expression);
+            source_aliases.insert(column_aliases.begin(), column_aliases.end());
+            identifiers.merge(column_identifiers);
+            aliases.merge(column_aliases);
+            added = true;
+        }
+    }
+
     auto expression = buildQueryTree(expression_list, context);
     QueryAnalyzer(/*only_analyze=*/ true).resolve(expression, table, context);
 
     NameSet input_names;
     NameSet group_members;
-    collectTableColumns(expression, table.get(), input_names, group_members);
+    collectTableColumns(expression->as<ListNode &>().getNodes().front(), table.get(), input_names, group_members);
+
+    /// The fill gives a column without a default that its input lacks the type default under the column's name, which would
+    /// shadow an alias of that name, so such a column is filled with this one.
+    for (const String & alias : source_aliases)
+        if (our_snapshot->tryGetColumn(GetColumnsOptions::AllPhysical, alias) && !our_snapshot->metadata->getColumns().hasDefault(alias))
+            alias_sources.push_back(alias);
+    for (const String & source : alias_sources)
+    {
+        fill_dependencies[column_name].push_back(source);
+        if (std::ranges::find(fill_closure, source) == fill_closure.end())
+            fill_closure.push_back(source);
+    }
 
     /// A dotted name can be a subcolumn in one table and a column in the other, so both must read the same column.
     auto is_physical_in_both = [&](const String & name)
@@ -856,7 +902,7 @@ void StorageBuffer::read(
                         {
                             taken_names.insert(Nested::extractTableName(column.name));
                             if (column.default_desc.expression)
-                                collectExpressionNames(column.default_desc.expression, taken_names);
+                                collectExpressionNames(column.default_desc.expression, taken_names, taken_names);
                         }
                         String row_count_alias = "__buffer_row_count";
                         for (size_t i = 0; taken_names.contains(row_count_alias); ++i)
