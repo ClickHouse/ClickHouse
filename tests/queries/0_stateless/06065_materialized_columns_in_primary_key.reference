@@ -1,0 +1,12 @@
+Condition: (length(name) in (-Inf, 4])
+John
+Condition: and((length(name) in [5, 5]), (name in [\'Alice\', \'Alice\']))
+3
+2
+3
+Condition: (name_len in [6, 6])
+2
+Condition: true
+Condition: true
+Condition: and((toDate(ts) in (-Inf, 19727]), (toDate(ts) in [19727, +Inf)))
+4	62

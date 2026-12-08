@@ -2323,6 +2323,12 @@ Possible values:
 - 1 — Enabled.
 )", 0, \
         {"26.1", true, true, "New setting controlling whether MergeTree uses the primary key for granule-level pruning."}) \
+    DECLARE(Bool, optimize_use_materialized_columns_in_primary_key, false, R"(
+Analyze a primary key column that is a `MATERIALIZED` column as its expression, as if the expression were written in `ORDER BY`. A condition on the expression, or on its source columns through the expression, can then use the primary key: for example `WHERE length(name) < 5` with `name_len UInt64 MATERIALIZED length(name)` in `ORDER BY (name_len, name)`, or `WHERE ts >= ...` with `d Date MATERIALIZED toDate(ts)` in `ORDER BY (d, ...)`.
+
+Applies only to a key column whose expression is deterministic, reads only stored columns and returns exactly the column's type. It assumes that the stored values equal the current expression. Rows inserted with explicit values (`insert_allow_materialized_columns`) or written before `ALTER TABLE ... MODIFY COLUMN` changed the expression break this assumption, and a filter can then skip them incorrectly.
+)", 0, \
+        {"26.12", false, false, "New setting to analyze MATERIALIZED primary key columns as their expressions."}) \
     DECLARE(Bool, optimize_mutations_with_partition_pruning, true, R"(
 When enabled, ClickHouse automatically detects partition key conditions in the WHERE clause of `ALTER TABLE UPDATE`/`DELETE` mutations and lightweight `UPDATE`/`DELETE` statements on tables of the `ReplicatedMergeTree` family and only processes the affected partitions instead of all partitions.
 

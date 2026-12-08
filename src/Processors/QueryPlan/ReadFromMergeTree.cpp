@@ -397,6 +397,7 @@ namespace Setting
     extern const SettingsBool split_intersecting_parts_ranges_into_layers_final;
     extern const SettingsBool use_constant_folding_in_index_analysis;
     extern const SettingsBool use_primary_key;
+    extern const SettingsBool optimize_use_materialized_columns_in_primary_key;
     extern const SettingsBool use_partition_pruning;
     extern const SettingsBool use_statistics;
     extern const SettingsBool use_skip_indexes;
@@ -3689,15 +3690,104 @@ ReadFromMergeTree::IndexAnalysisFilter ReadFromMergeTree::prepareIndexAnalysisFi
     return {std::move(dag), skip_constant_folding};
 }
 
+/// A MATERIALIZED column stores the value of its expression, so a primary key column that is one can be
+/// analyzed as that expression, as if it were written in ORDER BY: a condition on `length(name)`, or on `name`
+/// through the key function, can then use the key column `name_len UInt64 MATERIALIZED length(name)`.
+/// Returns the primary key with such columns replaced by their expressions, or nothing if there are none.
+/// Only for expressions that are deterministic, read stored columns and return the column type, because the
+/// stored value is the expression converted to the column type. The caller assumes that stored values match
+/// the current expression (see the setting `optimize_use_materialized_columns_in_primary_key`).
+struct PrimaryKeyWithMaterializedExpressions
+{
+    KeyDescription key;
+    /// The replaced columns. A condition on one of them needs the original key.
+    NameSet columns;
+};
+
+static std::optional<PrimaryKeyWithMaterializedExpressions> substituteMaterializedColumnsInPrimaryKey(
+    const StorageMetadataPtr & metadata_snapshot, const ContextPtr & query_context)
+{
+    const auto & primary_key = metadata_snapshot->getPrimaryKey();
+    const auto & columns = metadata_snapshot->getColumns();
+    if (!primary_key.expression_list_ast)
+        return {};
+
+    std::vector<size_t> positions;
+    for (size_t i = 0; i < primary_key.expression_list_ast->children.size(); ++i)
+    {
+        const auto * identifier = primary_key.expression_list_ast->children[i]->as<ASTIdentifier>();
+        const auto * column = identifier ? columns.tryGet(identifier->name()) : nullptr;
+        if (column && column->default_desc.kind == ColumnDefaultKind::Materialized && column->default_desc.expression)
+            positions.push_back(i);
+    }
+
+    /// Two rounds at most: the second one is without the expressions whose type differs from the column type.
+    while (!positions.empty())
+    {
+        auto expression_list = primary_key.expression_list_ast->clone();
+        for (size_t i : positions)
+        {
+            const auto & name = expression_list->children[i]->as<const ASTIdentifier &>().name();
+            expression_list->children[i] = columns.get(name).default_desc.expression->clone();
+        }
+
+        KeyDescription key;
+        try
+        {
+            auto definition = make_intrusive<ASTFunction>();
+            definition->name = "tuple";
+            definition->arguments = expression_list;
+            definition->children.push_back(definition->arguments);
+            key = KeyDescription::getKeyFromAST(definition, columns, VirtualColumnsDescription{}, query_context);
+        }
+        catch (const Exception &)
+        {
+            return {};
+        }
+
+        if (key.data_types.size() != primary_key.data_types.size())
+            return {};
+
+        if (std::erase_if(positions, [&](size_t i) { return !key.data_types[i]->equals(*primary_key.data_types[i]); }))
+            continue; /// Build the key again without the expressions of another type.
+
+        for (const auto & node : key.expression->getActionsDAG().getNodes())
+            if (node.type == ActionsDAG::ActionType::FUNCTION && (!node.function_base || !node.function_base->isDeterministic()))
+                return {};
+
+        for (const auto & name : key.expression->getRequiredColumns())
+            if (!columns.tryGetPhysical(name))
+                return {};
+
+        key.reverse_flags = primary_key.reverse_flags;
+        PrimaryKeyWithMaterializedExpressions result{std::move(key), {}};
+        for (size_t i : positions)
+            result.columns.insert(primary_key.column_names[i]);
+        return result;
+    }
+
+    return {};
+}
+
 ConditionTemplate<KeyCondition>::Ptr ReadFromMergeTree::buildPrimaryKeyCondition(
     const IndexAnalysisFilter & filter,
     const StorageMetadataPtr & metadata_snapshot,
     const ContextPtr & query_context)
 {
-    auto key_condition_factory = [query_context, metadata_snapshot](const ActionsDAG *, const ActionsDAG::Node * predicate)
+    std::shared_ptr<const PrimaryKeyWithMaterializedExpressions> substituted;
+    if (query_context->getSettingsRef()[Setting::optimize_use_materialized_columns_in_primary_key])
+        if (auto key = substituteMaterializedColumnsInPrimaryKey(metadata_snapshot, query_context))
+            substituted = std::make_shared<const PrimaryKeyWithMaterializedExpressions>(std::move(*key));
+
+    auto key_condition_factory = [query_context, metadata_snapshot, substituted](const ActionsDAG *, const ActionsDAG::Node * predicate)
     {
         ActionsDAGWithInversionPushDown wrapped(predicate, query_context, /* boolean_context */ false);
-        return KeyCondition{wrapped, query_context, metadata_snapshot->getPrimaryKey(), /* single_point_ = */ false, !query_context->getSettingsRef()[Setting::use_primary_key]};
+        const auto * primary_key = &metadata_snapshot->getPrimaryKey();
+        if (substituted && wrapped.dag
+            && std::ranges::none_of(wrapped.dag->getNodes(), [&](const auto & node)
+                { return node.type == ActionsDAG::ActionType::INPUT && substituted->columns.contains(node.result_name); }))
+            primary_key = &substituted->key;
+        return KeyCondition{wrapped, query_context, *primary_key, /* single_point_ = */ false, !query_context->getSettingsRef()[Setting::use_primary_key]};
     };
     return std::make_shared<ConditionTemplate<KeyCondition>>(
         filter.dag, std::move(key_condition_factory), metadata_snapshot, query_context, filter.skip_constant_folding);
