@@ -1,5 +1,7 @@
 -- Tags: no-fasttest
 -- no-fasttest: Parquet
+-- Random settings limits: force_primary_key_reverse_order=(0, 0)
+-- force_primary_key_reverse_order: the `EXPLAIN` rows count the granules of an ascending key.
 
 -- `FixedString(N)` compares with a `String` as if zero-padded, so `t = 'V0\0\0'` is true for a `FixedString(3)` value 'V0'.
 -- Index analysis must agree. Each row prints the full-scan count, then the count of the same predicate in `WHERE`.
