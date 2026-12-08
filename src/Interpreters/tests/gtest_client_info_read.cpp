@@ -459,9 +459,10 @@ TEST(ClientInfoRead, CountParticipatingReplicasIsGatedByRevision)
 
     constexpr UInt64 revision = DBMS_MIN_REVISION_WITH_PARALLEL_REPLICAS_COORDINATOR_IN_CLIENT_INFO;
     EXPECT_EQ(round_trip(revision, revision), 3);
-    /// Not sent to an older peer.
     EXPECT_EQ(round_trip(revision - 1, revision - 1), 0);
-    /// Not taken from an older peer, which may forward a value that it received. The layout is the same at both revisions.
+    /// The layout is the same at both revisions, so each side is checked alone: the value is not sent to an older peer,
+    /// and it is not taken from an older peer, which may forward a value that it received.
+    EXPECT_EQ(round_trip(revision - 1, revision), 0);
     EXPECT_EQ(round_trip(revision, revision - 1), 0);
 }
 

@@ -1,0 +1,139 @@
+# A replica of a parallel replicas read must plan its part with the parallel replicas settings of the initiator. When the
+# settings constraints of its user do not allow them, it fails the query instead of reading with other settings.
+# The replicas of every cluster are this server itself, reached as 127.0.0.2 and 127.0.0.3 by another user.
+
+import pytest
+
+from helpers.cluster import ClickHouseCluster
+
+cluster = ClickHouseCluster(__file__)
+node = cluster.add_instance("node", main_configs=["configs/remote_servers.xml"])
+
+USERS = {
+    "rw_user": "",
+    "ro_user": "SETTINGS readonly = 1",
+    "const_user": "SETTINGS enable_parallel_replicas = 0 CONST",
+    "max1_user": "SETTINGS max_parallel_replicas = 1",
+    "lp_user": "SETTINGS parallel_replicas_local_plan = 1 CONST",
+    "inq_user": "SETTINGS parallel_replicas_allow_in_with_subquery = 0 CONST",
+}
+
+PARALLEL_REPLICAS = {
+    "enable_parallel_replicas": 1,
+    "parallel_replicas_for_non_replicated_merge_tree": 1,
+    "parallel_replicas_mode": "read_tasks",
+    "parallel_replicas_local_plan": 0,
+}
+
+COUNT_AND_SUM = "SELECT count(), sum(k) FROM t"
+IN_SUBQUERY = "SELECT count(), sum(k) FROM t WHERE k IN (SELECT number FROM numbers(500))"
+
+
+@pytest.fixture(scope="module", autouse=True)
+def start_cluster():
+    try:
+        cluster.start()
+        node.query("CREATE TABLE t (k UInt64) ENGINE = MergeTree ORDER BY k")
+        node.query("INSERT INTO t SELECT number FROM numbers(1000)")
+        node.query("CREATE TABLE ice (c1 Int64) ENGINE = IcebergLocal('/var/lib/clickhouse/user_files/ice/')")
+        for first in (0, 100):
+            node.query(f"INSERT INTO ice SELECT number + {first} FROM numbers(100)", settings={"allow_insert_into_iceberg": 1})
+        for user, settings in USERS.items():
+            node.query(f"CREATE USER {user} IDENTIFIED WITH no_password {settings}")
+        node.query(f"GRANT SELECT ON default.* TO {', '.join(USERS)}")
+        yield cluster
+    finally:
+        cluster.shutdown()
+
+
+def run(query, cluster_name, **settings):
+    return node.query(
+        query, settings={**PARALLEL_REPLICAS, "max_parallel_replicas": 2, "cluster_for_parallel_replicas": cluster_name, **settings}
+    )
+
+
+def assert_refused(query, cluster_name, user, lost_settings, **settings):
+    error = node.query_and_get_error(
+        query, settings={**PARALLEL_REPLICAS, "max_parallel_replicas": 2, "cluster_for_parallel_replicas": cluster_name, **settings}
+    )
+    assert "SETTING_CONSTRAINT_VIOLATION" in error, error
+    assert f"user '{user}' on this server do not allow the parallel replicas settings {lost_settings} that" in error, error
+
+
+@pytest.mark.parametrize("plan_based", [0, 1])
+def test_readonly_replica_user(plan_based):
+    assert_refused(
+        COUNT_AND_SUM,
+        "ro_pr",
+        "ro_user",
+        "enable_parallel_replicas, parallel_replicas_for_non_replicated_merge_tree, parallel_replicas_local_plan",
+        parallel_replicas_plan_based=plan_based,
+    )
+
+
+@pytest.mark.parametrize("plan_based", [0, 1])
+def test_const_disabled_replica_user(plan_based):
+    assert_refused(COUNT_AND_SUM, "const_pr", "const_user", "enable_parallel_replicas", parallel_replicas_plan_based=plan_based)
+
+
+def test_const_local_plan_replica_user():
+    # The replica would leave the answer from the column statistics to a local plan of the initiator that does not exist.
+    assert_refused(COUNT_AND_SUM, "lp_pr", "lp_user", "parallel_replicas_local_plan")
+    assert_refused("SELECT min(k), max(k), count() FROM t", "lp_pr", "lp_user", "parallel_replicas_local_plan")
+
+
+def test_const_in_with_subquery_replica_user():
+    assert_refused(IN_SUBQUERY, "inq_pr", "inq_user", "parallel_replicas_allow_in_with_subquery")
+
+
+def test_readonly_replica_user_with_local_plan():
+    error = node.query_and_get_error(
+        COUNT_AND_SUM,
+        settings={
+            "enable_parallel_replicas": 1,
+            "parallel_replicas_for_non_replicated_merge_tree": 1,
+            "max_parallel_replicas": 3,
+            "cluster_for_parallel_replicas": "ro_lp",
+        },
+    )
+    assert "SETTING_CONSTRAINT_VIOLATION" in error, error
+    assert (
+        "user 'ro_user' on this server do not allow the parallel replicas settings "
+        "enable_parallel_replicas, parallel_replicas_for_non_replicated_merge_tree that" in error
+    ), error
+
+
+def test_replica_takes_initiator_defaults():
+    # The initiator does not change `max_parallel_replicas`, the profile of the replica user does.
+    assert node.query(COUNT_AND_SUM, settings={**PARALLEL_REPLICAS, "cluster_for_parallel_replicas": "max1_pr"}) == "1000\t499500\n"
+
+
+def test_nested_settings_do_not_change_topology():
+    assert run("SELECT count(), sum(k) FROM (SELECT k FROM t SETTINGS parallel_replicas_local_plan = 1)", "rw_pr") == "1000\t499500\n"
+
+
+@pytest.mark.parametrize("plan_based", [0, 1])
+def test_plain_replica_user(plan_based):
+    assert run(COUNT_AND_SUM, "rw_pr", parallel_replicas_plan_based=plan_based) == "1000\t499500\n"
+    assert run(IN_SUBQUERY, "rw_pr", parallel_replicas_plan_based=plan_based) == "500\t124750\n"
+
+
+def test_readonly_replica_user_without_parallel_replicas():
+    assert run(COUNT_AND_SUM, "ro_pr", enable_parallel_replicas=0) == "1000\t499500\n"
+
+
+def test_readonly_replica_user_reads_object_storage_tasks():
+    # The replicas of a cluster table function take tasks from the initiator, not from a coordinator: they are not checked.
+    assert (
+        node.query(
+            "SELECT count(), sum(c1) FROM ice",
+            settings={
+                "enable_parallel_replicas": 1,
+                "max_parallel_replicas": 2,
+                "parallel_replicas_mode": "read_tasks",
+                "parallel_replicas_local_plan": 0,
+                "cluster_for_parallel_replicas": "ro_pr",
+            },
+        )
+        == "200\t19900\n"
+    )
