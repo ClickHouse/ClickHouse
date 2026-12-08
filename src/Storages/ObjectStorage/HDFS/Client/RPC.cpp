@@ -1,6 +1,5 @@
 #include <Storages/ObjectStorage/HDFS/Client/RPC.h>
 #include <Storages/ObjectStorage/HDFS/Client/DataTransfer.h>
-#include <Storages/ObjectStorage/HDFS/Client/Config.h>
 
 #include <Common/Base64.h>
 #include <Common/DNSResolver.h>
@@ -29,6 +28,8 @@
 
 #include <atomic>
 #include <random>
+
+#include "config.h"
 
 #if USE_KRB5
 #    include <gssapi/gssapi.h>
