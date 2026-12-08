@@ -514,7 +514,7 @@ void ObjectStorageQueueMetadata::alterSettings(const SettingsChanges & changes, 
         else if (change.name == "failed_files_ttl_sec")
         {
             const auto value = change.value.safeGet<UInt64>();
-            if (table_metadata.failed_files_ttl_sec == value)
+            if (new_table_metadata.failed_files_ttl_sec == value)
             {
                 LOG_TRACE(log, "Setting `failed_files_ttl_sec` already equals {}. "
                         "Will do nothing", value);
