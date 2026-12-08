@@ -54,6 +54,8 @@ void setTransformerAlias(ASTPtr & node, const String & alias)
 
 void applyColumnsApplyTransformer(const ASTColumnsApplyTransformer & transformer, ASTs & nodes)
 {
+    const String lambda_argument_name = transformer.getLambdaArgumentName();
+
     for (auto & column : nodes)
     {
         String name;
@@ -78,7 +80,7 @@ void applyColumnsApplyTransformer(const ASTColumnsApplyTransformer & transformer
                 stack.pop();
                 for (auto & child : ast->children)
                 {
-                    if (auto arg_name = tryGetIdentifierName(child); arg_name && arg_name == transformer.lambda_arg)
+                    if (auto arg_name = tryGetIdentifierName(child); arg_name && arg_name == lambda_argument_name)
                     {
                         child = column->clone();
                         continue;

@@ -1,0 +1,149 @@
+---
+title: 'Nightingale 与 ClickHouse'
+sidebarTitle: 'Nightingale'
+slug: /integrations/nightingale
+description: '在 Nightingale 中针对 ClickHouse 运行定时执行的 SQL 阈值告警。'
+doc_type: 'guide'
+keywords: ['Nightingale', 'n9e', '告警', 'ClickHouse']
+---
+
+import { CommunityMaintainedBadge } from '/snippets/zh/components/CommunityMaintainedBadge/CommunityMaintainedBadge.jsx';
+
+<CommunityMaintainedBadge />
+
+[Nightingale](https://github.com/ccfos/nightingale) 是一款自托管的告警引擎。其 ClickHouse 数据源可定时执行 SQL 查询，让您能够针对已存储在 ClickHouse 中的数据设置阈值告警。
+
+## 前置条件 {#prerequisites}
+
+* [Nightingale v9.3.0](https://github.com/ccfos/nightingale/releases/tag/v9.3.0)，且具备在业务组中添加数据源和创建告警规则的权限。
+* 一个 ClickHouse 服务，需可从 Nightingale 服务器访问；如果由边缘告警引擎运行该规则，则还需可从该引擎访问。
+* 一个对规则所读取的表具有 `SELECT` 权限的 ClickHouse 用户。运行本示例时，还需要另一个能够创建表并插入样本数据的账户。
+
+| Nightingale          | ClickHouse Cloud                                                  | 自管理 ClickHouse             |
+| -------------------- | ----------------------------------------------------------------- | -------------------------- |
+| v9.3.0 (Linux ARM64) | 已在 `26.6.1.2455` 上验证，通过端口 `8443` 使用基于 TLS 的 **HTTP**，并已启用服务器证书验证。 | 仅供配置参考。暂无历史测试版本及 TLS 设置信息。 |
+
+端口 `9440` 上的原生 TLS 仅作为配置参考提供。
+
+## 身份验证和特权 {#authentication-and-privileges}
+
+请使用专用的数据库用户，通过 TLS 以密码进行身份验证，并对规则所使用的表或视图授予 `SELECT` 特权。如需运行本示例，请先[准备样本数据](#prepare-the-sample-data)，然后以 ClickHouse 管理员身份运行以下语句。运行前，请先替换示例密码。
+
+```sql
+CREATE USER nightingale_reader IDENTIFIED WITH sha256_password BY 'replace-with-a-strong-password';
+GRANT SELECT ON n9e_demo.requests TO nightingale_reader;
+```
+
+在数据源中使用 `nightingale_reader`。示例中的 `CREATE` 和 `INSERT` 语句请使用另一个具有特权的账户运行。
+
+## 将 Nightingale 连接到 ClickHouse {#connect-nightingale-to-clickhouse}
+
+在 Nightingale 中，依次打开 **Integrations** → **Data sources** → **Add**，然后选择 **ClickHouse**。输入名称，并填写只读账户的 ClickHouse **User** 和 **Password**。在 **Nodes** 中填写一个 `host:port`，不要包含 URL 协议或路径。在 **Associated alerting engine cluster** 中，选择运行该规则的集群。如果是采用默认配置的单引擎安装，请使用 `default`。
+
+<Tabs>
+  <Tab title="ClickHouse Cloud" id="clickhouse-cloud">
+    在 Cloud 控制台中打开您的服务，然后选择 **Connect**。复制服务主机名，并使用所选协议对应的端口。开启 **Secure connection (SSL/TLS)**，并保持 **Skip SSL verify** 处于关闭状态。
+
+    | Nightingale 中的协议 | 端口              |
+    | ---------------- | --------------- |
+    | **Native**       | `9440`          |
+    | **HTTP**         | `8443` (HTTPS)  |
+
+    如果该服务限制了入站连接，请将 Nightingale 服务器或告警引擎的出口 IP 加入允许列表。请使用该服务的数据库凭证。[Cloud 连接详情](/zh/cloud/guides/sql-console/gather-connection-details) · [IP 过滤器](/zh/cloud/security/setting-ip-filters)
+  </Tab>
+
+  <Tab title="自管理 ClickHouse" id="self-managed-clickhouse">
+    确保协议、端口和 TLS 设置与服务器监听器一致。对于加密连接，请开启 **Secure connection (SSL/TLS)**，并保持 **Skip SSL verify** 处于关闭状态。请使用证书中的主机名。如果您的服务器使用私有 CA，请将其 CA 证书添加到每个连接 ClickHouse 的 Nightingale 进程的信任库中。
+
+    | Nightingale 中的协议 | 启用 TLS 时的常用端口   | 不使用 TLS 时的默认端口 |
+    | ---------------- | --------------- | -------------- |
+    | **Native**       | `9440`          | `9000`         |
+    | **HTTP**         | `8443` (HTTPS)  | `8123`         |
+
+    如果实际监听器端口与上表不同，请以实际端口为准。[网络端口](/zh/guides/sre/network-ports) · [配置 TLS](/zh/guides/sre/tls/configuring-tls)
+  </Tab>
+</Tabs>
+
+点击 **Save &amp; test**，运行 `SHOW DATABASES` 连接检查。然后使用规则编辑器中的 **预览**，确认该账户能够读取 target table 并返回预期的列。
+
+## 针对近期 HTTP 错误设置告警 {#alert-on-recent-http-errors}
+
+### 准备样本数据 {#prepare-the-sample-data}
+
+创建一个表并添加基线数据。12 条较早的错误位于该规则的一分钟窗口之外。最近的 `200` 响应虽然位于窗口之内，但不计为错误。
+
+```sql
+CREATE DATABASE n9e_demo;
+
+CREATE TABLE n9e_demo.requests
+(
+    event_time DateTime,
+    service LowCardinality(String),
+    status UInt16
+)
+ENGINE = MergeTree
+ORDER BY (service, event_time);
+
+INSERT INTO n9e_demo.requests
+SELECT now() - INTERVAL 2 MINUTE, 'checkout', 503 FROM numbers(12);
+
+INSERT INTO n9e_demo.requests VALUES (now(), 'checkout', 200);
+```
+
+创建规则之前，请先创建[只读用户](#authentication-and-privileges)并[保存其数据源](#connect-nightingale-to-clickhouse)。
+
+### 创建并预览规则 {#build-and-preview-the-rule}
+
+在 **Alerts &amp; Notifications** → **Alert rules** 中，在你的业务组下添加一条规则。将数据源类型设为 **ClickHouse**，然后选择你之前保存的数据源。将以下 SQL 粘贴为查询 `A`。
+
+```sql
+SELECT
+    'checkout' AS service,
+    countIf(status >= 500) AS error_count
+FROM n9e_demo.requests AS requests
+WHERE requests.service = 'checkout'
+  AND event_time >= now() - INTERVAL 1 MINUTE
+  AND event_time <= now()
+```
+
+在查询的辅助设置中，将 **数值字段** 设为 `error_count`，将 **Label field** 设为 `service`。点击 **预览**，确认查询 `A` 返回 `0`，且带有标签 `service=checkout`。
+
+将触发表达式设为 `$A.error_count >= 10`，并选择严重级别。将评估时间间隔设为 15 秒，触发延迟和恢复延迟均设为零，并保留默认的恢复行为。该时间间隔决定 Nightingale 何时运行查询，而 `WHERE` 子句则设定了一分钟的回溯窗口。
+
+### 验证告警触发与恢复 {#verify-firing-and-recovery}
+
+启用该规则，等待出现一条值为 `0` 的评估记录。
+
+使用具有特权的账户插入十二条近期错误。
+
+```sql
+INSERT INTO n9e_demo.requests
+SELECT now(), 'checkout', 503 FROM numbers(12);
+```
+
+在下一次评估时，查询应返回 `12`，规则应创建一条带有 `service=checkout` 的当前事件。停止插入错误，并等待窗口时间过去。此时同一查询返回 `0`，因此规则应在下一次评估时恢复，并将该恢复记录到历史事件中。即使窗口为空，聚合仍会返回一行带有相同标签的结果。查看这些事件无需配置通知渠道。
+
+在 Cloud 测试中，Nightingale 在保存数据源时对其进行了验证。按调度计划执行的规则对包含 25 行的测试数据进行评估，结果从 `0` 变为 `12`，再回到 `0`。触发记录和恢复记录对应同一规则、同一 `service=checkout` 标签以及同一事件哈希。
+
+完成后，请禁用或删除该演示规则。有关规则设置，请参阅 [Nightingale 基于 SQL 的规则指南](https://n9e.io/docs/alerting/sql-rules)。
+
+## 控制调度查询的范围 {#keep-scheduled-queries-bounded}
+
+* 尽可能按排序键或分区键进行过滤。在示例中，`WHERE` 子句同时限定了 `service` 和 `event_time`，以与该表的 `ORDER BY` 键保持一致。
+* 将结果聚合为每个待评估标签集合一行，并返回规则所需的数值和标签列。
+* 在确定评估时间间隔之前，请使用相同的账户和具有代表性的时间窗口测量查询耗时。对于开销较大且需要频繁评估的查询，请将规则指向预聚合表。
+
+## 已知限制 {#known-limits}
+
+* 在开源版中，ClickHouse 数据源仅可在 SQL 告警规则编辑器中使用。
+* Nightingale 只使用 **Nodes** 中的第一个条目。如果您的部署需要故障转移，请将其指向服务端点。
+* 数据源表单仅支持密码认证。
+* 数值字段请使用有限值的标量数字。array、元组或 Map 等复杂值无法直接比较，请在 SQL 中对其进行聚合或从中提取数字。值会被转换为 `Float64`，因此极大的整数可能会丢失精度。
+* 默认的结果行数上限为 500 行。Nightingale 会先在子查询中统计行数，并拒绝超出所配置上限的结果。在 Cloud 上的检查中，500 行的查询返回了 500 个点，而 501 行的查询则被拒绝。请使用 SQL 谓词来限定 ClickHouse 读取的数据量。
+
+## 故障排查 {#troubleshooting}
+
+* **连接或 TLS 测试失败。** 请检查协议和监听器端口、从 Nightingale 出发的网络路径，以及所有 Cloud IP 过滤器。如遇证书错误，请检查主机名和信任链。请勿关闭证书验证。
+* **连接测试成功，但查询失败。** 请检查表的授权，使用完全限定名称 (例如 `n9e_demo.requests`) ，并使用同一只读账户验证 SQL。
+* **预览成功，但规则没有评估记录。** 请确认规则已启用，且该数据源已关联到运行中的告警引擎集群。
+* **规则未按预期触发或恢复。** 请查看规则的评估记录，核对其中的查询值和标签。检查时间窗口、**数值字段**中填写的别名是否完全一致，以及表达式引用是否正确。当某个分组不存在时，已分组的查询可能会丢失相应标签。如果此时告警应保持触发状态，请在**恢复配置**中选择要求存在数据且触发条件不再满足的选项。
