@@ -67,8 +67,6 @@ size_t estimateRunReadMemory(size_t max_block_bytes, size_t buffer_size)
 
 using IntegerColumns = TypeList<ColumnUInt8, ColumnUInt16, ColumnUInt32, ColumnUInt64, ColumnInt8, ColumnInt16, ColumnInt32, ColumnInt64>;
 
-/// Sorts `data`, whose smallest and largest values are given, as offsets from the smallest value in `Narrow` when
-/// they fit. Returns false, leaving `data` unchanged, otherwise.
 template <typename Narrow, typename T>
 bool NO_SANITIZE_UNSIGNED_OVERFLOW trySortAsNarrowOffsets(PaddedPODArray<T> & data, T min_value, T max_value)
 {
@@ -86,8 +84,6 @@ bool NO_SANITIZE_UNSIGNED_OVERFLOW trySortAsNarrowOffsets(PaddedPODArray<T> & da
     return true;
 }
 
-/// Radix-sorts integers. Keys often span much less than their type, so values that fit a narrower range
-/// are sorted as offsets from the minimum: fewer passes over fewer bytes, with the same extra memory.
 template <typename T>
 void sortIntegers(PaddedPODArray<T> & data)
 {
@@ -104,9 +100,8 @@ void sortIntegers(PaddedPODArray<T> & data)
     radixSortLSD(data.data(), data.size());
 }
 
-/// Whether the chunks of a seen run are sorted together, by `sortSeenKeys`, rather than one by one. With the window
-/// end 1, every seen count is 1 (see `GroupLimitSpillLayout::getSeenRunSortDescription`), so a run with a single
-/// key column is determined by its sorted keys, and native integers sort as their values.
+/// With the window end 1, every seen count is 1 and a seen run is ordered by its key alone (see
+/// `GroupLimitSpillLayout::getSeenRunSortDescription`), in which native integers sort as their values.
 bool sortsSeenKeysTogether(const Block & seen_run_header, UInt64 group_limit_end)
 {
     if (group_limit_end != 1 || seen_run_header.columns() != 2)
@@ -115,9 +110,6 @@ bool sortsSeenKeysTogether(const Block & seen_run_header, UInt64 group_limit_end
     return castTypeToEither(IntegerColumns{}, keys.get(), [](const auto &) { return true; });
 }
 
-/// Concatenates the integer keys of a seen run and radix-sorts them in place. The extractor returns keys in
-/// hash-table order, so they interleave across the chunks of a run: chunks sorted one by one would leave the run
-/// writer a merge that compares almost every row. Every seen count of the run is 1.
 Chunk sortSeenKeys(Chunks chunks, const Block & seen_run_header)
 {
     chassert(!chunks.empty());
@@ -803,8 +795,7 @@ void ExternalGroupLimitTransform<Traits>::extractSeenRun(ExtractingSeenGroups & 
             countKeys(chunk, seen_run_header);
         if (sort_keys_together)
         {
-            /// The keys are sorted with the rest of the run below. Without the slack of column growth, the chunk
-            /// takes the memory of the sorted copy that it replaces.
+            /// Shrunk to the size of the sorted copy kept below, so a run holds as many keys on both paths.
             const auto rows = chunk.getNumRows();
             auto columns = chunk.detachColumns();
             auto keys = IColumn::mutate(std::move(columns.front()));
