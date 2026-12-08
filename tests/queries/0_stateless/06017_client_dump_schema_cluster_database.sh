@@ -56,3 +56,19 @@ $CLICKHOUSE_CLIENT --dump-schema="$dbs" > "$WORK/merge.sql" 2>/dev/null
 heads "$WORK/merge.sql"
 round_trip "$dbs"
 drop "${D}_a" "${D}_m" "${D}_z"
+
+# `merge` over a `Remote` database of a `Remote` database reads the tables at the end of the chain.
+run "
+CREATE DATABASE ${D}_d;
+CREATE TABLE ${D}_d.base (id UInt64) ENGINE = Memory;
+CREATE VIEW ${D}_d.zzz_src AS SELECT id FROM ${D}_d.base;
+CREATE DATABASE ${D}_p1 ENGINE = Remote('127.0.0.1:${CLICKHOUSE_PORT_TCP}', '${D}_d');
+CREATE DATABASE ${D}_p2 ENGINE = Remote('127.0.0.1:${CLICKHOUSE_PORT_TCP}', '${D}_p1');
+CREATE MATERIALIZED VIEW ${D}_d.aaa ENGINE = Memory AS
+SELECT b.id AS id FROM ${D}_d.base AS b INNER JOIN merge('${D}_p2', '^zzz_src\$') AS m ON b.id = m.id;
+"
+dbs="${D}_d,${D}_p1,${D}_p2"
+$CLICKHOUSE_CLIENT --dump-schema="$dbs" > "$WORK/chain.sql" 2>/dev/null
+heads "$WORK/chain.sql"
+round_trip "$dbs"
+drop "${D}_d" "${D}_p1" "${D}_p2"

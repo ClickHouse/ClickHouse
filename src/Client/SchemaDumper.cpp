@@ -758,13 +758,32 @@ private:
                 for (const auto & table : tables)
                     if (table_matches(table))
                         added->emplace(db, table);
-        for (const auto & [reader, sources] : read_sources)
-            if (database_matches(reader))
-                for (const auto & source : sources)
+        /// The sources of a reader can be readers themselves, e.g. a `Remote` database of a `Remote` database.
+        for (const auto & [reader, _] : read_sources)
+        {
+            if (!database_matches(reader))
+                continue;
+            std::set<String> through{reader};
+            VectorWithMemoryTracking<String> pending;
+            pending.push_back(reader);
+            while (!pending.empty())
+            {
+                const auto sources = read_sources.find(pending.back());
+                pending.pop_back();
+                if (sources == read_sources.end())
+                    continue;
+                for (const auto & source : sources->second)
+                {
+                    if (!through.insert(source).second)
+                        continue;
+                    pending.push_back(source);
                     if (auto tables = emitted.find(source); tables != emitted.end())
                         for (const auto & table : tables->second)
                             if (table_matches(table))
                                 added->emplace(reader, table);
+                }
+            }
+        }
         /// A hidden helper table is read through the object that creates it.
         for (const auto & [helper, owner] : inner_owner)
             if (database_matches(helper.first) && table_matches(helper.second))
