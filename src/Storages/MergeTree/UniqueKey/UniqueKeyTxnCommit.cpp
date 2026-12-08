@@ -476,9 +476,10 @@ std::vector<std::string> UniqueKeyTxnCommit::InsertCommit::run()
     }
     catch (...)
     {
-        /// The wait for a lost commit reply ended unresolved. The entry stays: the transaction may still commit,
-        /// and its rollback drops the entry otherwise.
-        if (allocation && transaction.getTransaction()->getState() == MergeTreeTransaction::COMMITTING)
+        /// The deduplication entry stays while the transaction is committing or committed, so a replay of the block
+        /// stays deduplicated. Otherwise the transaction rolled back, and the entry is dropped with the allocation.
+        const auto state = transaction.getTransaction()->getState();
+        if (allocation && (state == MergeTreeTransaction::COMMITTING || state == MergeTreeTransaction::COMMITTED))
             allocation->commit();
         throw;
     }

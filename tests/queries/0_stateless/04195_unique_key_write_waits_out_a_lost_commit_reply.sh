@@ -91,7 +91,8 @@ wait "$NEXT_PID" && echo "next_committed 1" || echo "next_committed 0"
 $CLICKHOUSE_CLIENT --query "SELECT 'next_writer', id, v FROM uk_next_writer ORDER BY id"
 $CLICKHOUSE_CLIENT --query "DROP TABLE uk_next_writer"
 
-# 3. killed: red if the KILL times out, the next INSERT probes beside the undetermined one, or the retry fails.
+# 3. killed: red if the KILL times out, the next INSERT of the same key is not refused while the killed one
+# is unresolved, or the retry fails.
 $CLICKHOUSE_CLIENT --query "DROP TABLE IF EXISTS uk_killed"
 $CLICKHOUSE_CLIENT --query "
     CREATE TABLE uk_killed (id UInt64, v String)
