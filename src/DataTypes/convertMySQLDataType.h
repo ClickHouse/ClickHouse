@@ -4,7 +4,7 @@
 
 #include <string>
 #include <Core/MultiEnum.h>
-#include <DataTypes/IDataType.h>
+#include <DataTypes/IDataType_fwd.h>
 
 #if USE_MYSQL
 #include <mysqlxx/Types.h>

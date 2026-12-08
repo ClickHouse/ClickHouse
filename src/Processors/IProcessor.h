@@ -8,11 +8,17 @@
 #include <Common/ListWithMemoryTracking.h>
 #include <memory>
 #include <span>
-#include <vector>
-#include <Processors/ProcessorsProfileLogInfo.h>
 #include <Processors/IProcessor_fwd.h>
 #include <Processors/QueryPlan/PlanStepIndex.h>
 #include <fmt/format.h>
+
+namespace DB
+{
+
+struct ProcessorsProfileLogInfo;
+
+}
+
 
 class EventCounter;
 

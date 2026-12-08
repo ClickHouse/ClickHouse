@@ -1,9 +1,6 @@
 #include <Storages/MergeTree/MergeTreeReaderCompactSingleBuffer.h>
 #include <Storages/MergeTree/MergeTreeDataPartCompact.h>
 #include <Storages/MergeTree/checkDataPart.h>
-#include <DataTypes/DataTypeArray.h>
-#include <DataTypes/NestedUtils.h>
-#include <Compression/CachedCompressedReadBuffer.h>
 #include <Common/ElapsedTimeProfileEventIncrement.h>
 
 #include <algorithm>

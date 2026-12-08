@@ -1,10 +1,18 @@
 #pragma once
 
-#include <Core/BackgroundSchedulePoolTaskHolder.h>
-#include <IO/ReadBuffer.h>
+#include <Interpreters/Context_fwd.h>
 #include <Storages/FileLog/StorageFileLog.h>
+#include <IO/ReadBuffer.h>
 #include <Common/AllocatorWithMemoryTracking.h>
 #include <Common/StringWithMemoryTracking.h>
+
+namespace DB
+{
+
+class BackgroundSchedulePoolTaskHolder;
+
+}
+
 
 namespace DB
 {

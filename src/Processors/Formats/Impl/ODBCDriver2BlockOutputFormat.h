@@ -3,8 +3,6 @@
 #include <Processors/Formats/IOutputFormat.h>
 #include <Formats/FormatSettings.h>
 
-#include <string>
-
 namespace DB
 {
 class Block;

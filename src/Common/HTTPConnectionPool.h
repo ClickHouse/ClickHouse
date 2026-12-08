@@ -1,24 +1,26 @@
 #pragma once
 
+#include <Common/ProfileEvents.h>
 #include <IO/ConnectionTimeouts.h>
 
-#include <Common/ProfileEvents.h>
 #include <Common/CurrentMetrics.h>
-#include <Common/ProxyConfiguration.h>
-#include <Common/logger_useful.h>
 
-#include <base/defines.h>
-
-#include <Poco/Timespan.h>
 #include <Poco/Net/HTTPClientSession.h>
 #include <Poco/Net/HTTPRequest.h>
 
 #include <chrono>
 #include <cstdint>
-#include <mutex>
 #include <memory>
 #include <optional>
 #include <vector>
+
+namespace DB
+{
+
+struct ProxyConfiguration;
+
+}
+
 
 namespace DB
 {

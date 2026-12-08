@@ -1,7 +1,6 @@
 #pragma once
 
 #include <Common/ListWithMemoryTracking.h>
-#include <array>
 #include <atomic>
 #include <functional>
 #include <memory>
@@ -24,10 +23,7 @@
 #include <QueryPipeline/SizeLimits.h>
 
 #include <Interpreters/AggregateDescription.h>
-#include <Interpreters/JIT/compileFunction.h>
 #include <Interpreters/TemporaryDataOnDisk.h>
-
-#include <Parsers/IAST_fwd.h>
 
 #include <Interpreters/AdaptiveAggregation/AdaptiveAggregation.h>
 #include <Interpreters/AggregatedData.h>

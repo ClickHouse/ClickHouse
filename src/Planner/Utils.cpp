@@ -8,8 +8,6 @@
 #include <Parsers/parseQuery.h>
 
 #include <DataTypes/DataTypesNumber.h>
-#include <DataTypes/DataTypeLowCardinality.h>
-#include <DataTypes/DataTypeNullable.h>
 
 #include <Columns/getLeastSuperColumn.h>
 #include <Columns/ColumnConst.h>
@@ -35,7 +33,6 @@
 
 #include <Analyzer/Utils.h>
 #include <Analyzer/traverseQueryTree.h>
-#include <Analyzer/ConstantNode.h>
 #include <Analyzer/ColumnNode.h>
 #include <Analyzer/FunctionNode.h>
 #include <Analyzer/QueryNode.h>

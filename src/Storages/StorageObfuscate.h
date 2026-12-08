@@ -1,7 +1,6 @@
 #pragma once
 
 #include <Parsers/ASTSelectQuery.h>
-#include <Parsers/IAST_fwd.h>
 #include <Storages/IStorage.h>
 
 

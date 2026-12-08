@@ -1,7 +1,7 @@
 #pragma once
 #if defined(OS_LINUX)
 
-#include <linux/capability.h>
+#include <linux/capability.h> // IWYU pragma: keep
 
 #include <cstdint>
 #include <string>

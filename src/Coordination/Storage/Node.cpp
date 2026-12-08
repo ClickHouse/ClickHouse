@@ -1,4 +1,5 @@
 #include <Coordination/Storage/Node.h>
+#include <Common/GroupVarint.h>
 
 #include <Common/Exception.h>
 #include <Common/SipHash.h>
@@ -8,7 +9,6 @@
 #include <algorithm>
 #include <cstring>
 #include <limits>
-#include <new>
 
 namespace DB::ErrorCodes
 {

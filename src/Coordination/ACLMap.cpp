@@ -1,4 +1,6 @@
 #include <Coordination/ACLMap.h>
+#include <Common/ZooKeeper/ZooKeeperCommon.h>
+
 #include <Common/SipHash.h>
 #include <base/sanitizer_defs.h>
 

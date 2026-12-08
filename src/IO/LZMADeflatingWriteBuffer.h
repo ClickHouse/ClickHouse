@@ -1,8 +1,6 @@
 #pragma once
 
-#include <IO/BufferWithOwnMemory.h>
 #include <IO/LZMA/LZMA.h>
-#include <IO/WriteBuffer.h>
 #include <IO/WriteBufferDecorator.h>
 
 

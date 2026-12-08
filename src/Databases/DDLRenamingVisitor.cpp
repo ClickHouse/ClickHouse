@@ -1,12 +1,10 @@
 #include <Poco/Util/AbstractConfiguration.h>
+#include <Parsers/ASTFunctionWithKeyValueArguments.h>
 #include <Databases/DDLRenamingVisitor.h>
 #include <Dictionaries/getDictionaryConfigurationFromAST.h>
 #include <Interpreters/DatabaseCatalog.h>
-#include <Interpreters/InDepthNodeVisitor.h>
 #include <Interpreters/evaluateConstantExpression.h>
-#include <Interpreters/Context.h>
 #include <Interpreters/misc.h>
-#include <Common/isLocalAddress.h>
 #include <Common/quoteString.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTFunction.h>
@@ -14,8 +12,7 @@
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTRefreshStrategy.h>
 #include <Parsers/ASTTablesInSelectQuery.h>
-#include <TableFunctions/TableFunctionFactory.h>
-#include <Poco/Net/NetException.h>
+#include <Poco/String.h>
 
 
 namespace DB

@@ -1,7 +1,6 @@
 #pragma once
 
 #include <Processors/QueryPlan/QueryPlan.h>
-#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Processors/QueryPlan/IQueryPlanStep.h>
 
 namespace DB

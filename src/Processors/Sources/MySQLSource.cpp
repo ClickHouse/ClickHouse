@@ -28,8 +28,8 @@
 #include <Common/logger_useful.h>
 #include <Common/ThreadStatus.h>
 #include <Processors/Sources/MySQLSource.h>
-#include <boost/algorithm/string.hpp>
 
+#include <boost/algorithm/string/split.hpp>
 #include <fmt/ranges.h>
 
 

@@ -1,12 +1,12 @@
 #pragma once
 
 #include <IO/HTTPCommon.h>
+#include <Interpreters/Context_fwd.h>
 #include <IO/ReadWriteBufferFromHTTP.h>
 #include <Common/SecretString.h>
 #include <functional>
 #include <chrono>
 #include <optional>
-#include <Poco/JSON/Parser.h>
 #include <Poco/Net/HTTPResponse.h>
 
 namespace DataLake

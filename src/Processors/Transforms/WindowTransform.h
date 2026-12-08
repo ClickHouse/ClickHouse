@@ -1,9 +1,6 @@
 #pragma once
 
-#include <Interpreters/WindowDescription.h>
-
 #include <WindowFunctions/Common/WindowBounds.h>
-#include <WindowFunctions/Common/WindowFunctionRequirements.h>
 #include <WindowFunctions/IAggregateWindowFunction.h>
 #include <WindowFunctions/IGeneralWindowFunction_fwd.h>
 
@@ -21,9 +18,16 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/DequeWithMemoryTracking.h>
 
-#include <Core/Block.h>
-
 #include <optional>
+
+namespace DB
+{
+
+struct WindowDescription;
+struct WindowFunctionDescription;
+
+}
+
 
 namespace DB
 {

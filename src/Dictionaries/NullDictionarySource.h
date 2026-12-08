@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Core/Block_fwd.h>
+#include <QueryPipeline/BlockIO.h>
 #include <Dictionaries/IDictionarySource.h>
 #include <Common/Exception.h>
 

@@ -1,9 +1,10 @@
 #include <IO/DiskCacheProvider.h>
 
+
+#include <Disks/DiskObjectStorage/ObjectStorages/StoredObject.h>
+
 #include <Disks/IO/createReadBufferFromFileBase.h>
 #include <Interpreters/FileCache/FileSegment.h>
-#include <IO/ReadBufferFromFile.h>
-#include <Common/AllocatorWithMemoryTracking.h>
 #include <Common/ErrnoException.h>
 #include <Common/Exception.h>
 #include <Common/logger_useful.h>

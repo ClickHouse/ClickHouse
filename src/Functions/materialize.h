@@ -1,7 +1,5 @@
 #pragma once
 #include <Functions/IFunction.h>
-#include <Functions/FunctionFactory.h>
-#include <Columns/ColumnLowCardinality.h>
 #include <Columns/ColumnSparse.h>
 #include <DataTypes/IDataType.h>
 

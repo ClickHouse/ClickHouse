@@ -1,4 +1,5 @@
 #include <Processors/Transforms/Window/SlidingArguments.h>
+#include <Interpreters/WindowDescription.h>
 
 #include <Columns/IColumn.h>
 

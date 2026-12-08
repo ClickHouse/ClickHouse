@@ -1,10 +1,10 @@
 #pragma once
 #include <Interpreters/FileCache/IFileCachePriority.h>
+#include <Common/Exception.h>
 #include <Interpreters/FileCache/CacheUsage.h>
 #include <Interpreters/FileCache/FileCacheOriginInfo.h>
 #include <absl/container/flat_hash_map.h>
 #include <absl/container/flat_hash_set.h>
-#include <deque>
 
 namespace DB
 {

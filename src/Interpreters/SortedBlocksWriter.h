@@ -5,10 +5,16 @@
 #include <condition_variable>
 
 #include <Core/Block.h>
-#include <Core/SortDescription.h>
 #include <Interpreters/TemporaryDataOnDisk.h>
-#include <QueryPipeline/SizeLimits.h>
-#include <Common/filesystemHelpers.h>
+
+namespace DB
+{
+
+class SortDescription;
+struct SizeLimits;
+
+}
+
 
 namespace DB
 {

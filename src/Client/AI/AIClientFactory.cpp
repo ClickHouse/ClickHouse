@@ -11,6 +11,10 @@
 #endif
 
 #include <Common/ErrnoException.h>
+
+
+#include <Client/AI/AIConfiguration.h>
+
 #include <Common/Exception.h>
 #include <Common/ShellCommand.h>
 #include <Common/StringUtils.h>

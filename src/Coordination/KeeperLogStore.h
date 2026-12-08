@@ -1,6 +1,5 @@
 #pragma once
 #include <libnuraft/log_store.hxx>
-#include <Core/Types.h>
 #include <Common/SharedMutex.h>
 #include <Coordination/Changelog.h>
 #include <Coordination/KeeperContext.h>

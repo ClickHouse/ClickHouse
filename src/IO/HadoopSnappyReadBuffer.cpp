@@ -1,10 +1,7 @@
 #include "config.h"
 
 #if USE_SNAPPY
-#include <fcntl.h>
-#include <sys/types.h>
 #include <memory>
-#include <string>
 #include <cstring>
 
 #include <snappy-c.h>

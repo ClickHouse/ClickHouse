@@ -2,7 +2,7 @@
 #include "config.h"
 
 #if USE_DELTA_KERNEL_RS
-#include <DataTypes/IDataType.h>
+#include <DataTypes/IDataType_fwd.h>
 
 namespace DB
 {

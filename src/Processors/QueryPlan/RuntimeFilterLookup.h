@@ -1,6 +1,5 @@
 #pragma once
 
-#include <Core/ColumnWithTypeAndName.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Core/Range.h>
 #include <Functions/IFunction.h>
@@ -9,7 +8,6 @@
 #include <Interpreters/Context_fwd.h>
 #include <Interpreters/Set.h>
 #include <Interpreters/SplitBlockBloomFilter.h>
-#include <Processors/QueryPlan/RuntimeFilterGeometry.h>
 #include <Common/SharedLockGuard.h>
 #include <Common/SharedMutex.h>
 
@@ -26,7 +24,15 @@
 #include <vector>
 #include <base/defines.h>
 #include <base/types.h>
-#include <boost/noncopyable.hpp>
+
+namespace DB
+{
+
+struct ColumnWithTypeAndName;
+struct RuntimeFilterGeometry;
+
+}
+
 
 namespace DB
 {

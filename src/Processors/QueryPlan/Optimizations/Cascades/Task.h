@@ -1,7 +1,6 @@
 #pragma once
 
 #include <Processors/QueryPlan/Optimizations/Cascades/GroupExpression.h>
-#include <Common/VectorWithMemoryTracking.h>
 #include <Processors/QueryPlan/Optimizations/Cascades/Group.h>
 #include <Processors/QueryPlan/Optimizations/Cascades/Cost.h>
 #include <Processors/QueryPlan/Optimizations/Cascades/Properties.h>

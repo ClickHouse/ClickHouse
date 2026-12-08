@@ -1,4 +1,8 @@
 #include <cstddef>
+#include <Storages/IStorage.h>
+
+#include <IO/Operators.h>
+#include <Storages/MergeTree/MergeTreeBackgroundExecutor.h>
 #include <limits>
 #include <utility>
 #include <Storages/MergeTree/Compaction/CompactionStatistics.h>
@@ -9,7 +13,6 @@
 #include <Common/ElapsedTimeProfileEventIncrement.h>
 #include <Common/ThreadStatus.h>
 #include <Common/quoteString.h>
-#include <Common/WeightedRandomSampling.h>
 #include <Common/formatReadable.h>
 
 #include <Interpreters/Context.h>

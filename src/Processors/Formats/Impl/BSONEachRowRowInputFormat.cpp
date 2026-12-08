@@ -1,6 +1,9 @@
-#include <IO/ReadBufferFromString.h>
+
 
 #include <Common/checkStackSize.h>
+#include <base/find_symbols.h>
+#include <Formats/SchemaInferenceUtils.h>
+
 #include <Core/CaseAwareBlockNameMap.h>
 
 #include <Formats/FormatFactory.h>

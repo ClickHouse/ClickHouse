@@ -2,8 +2,6 @@
 #include <Common/MatchGenerator.h>
 #include <Common/re2.h>
 
-#include <fmt/format.h>
-
 #include <filesystem>
 
 namespace

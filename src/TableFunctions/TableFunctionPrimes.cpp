@@ -10,7 +10,6 @@
 #include <TableFunctions/TableFunctionFactory.h>
 #include <TableFunctions/registerTableFunctions.h>
 #include <Common/FieldVisitorToString.h>
-#include <Common/typeid_cast.h>
 
 namespace DB
 {

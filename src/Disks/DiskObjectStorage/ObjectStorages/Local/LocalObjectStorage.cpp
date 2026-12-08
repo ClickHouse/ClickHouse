@@ -9,8 +9,6 @@
 #include <sys/file.h>
 #include <sys/stat.h>
 #include <unistd.h>
-#include <Disks/IO/AsynchronousBoundedReadBuffer.h>
-#include <Disks/IO/ReadBufferFromRemoteFSGather.h>
 #include <Disks/IO/createReadBufferFromFileBase.h>
 #include <IO/PlatformFileIO.h>
 #include <IO/ReadBufferFromFile.h>
@@ -25,7 +23,6 @@
 #include <base/sleep.h>
 #include <Common/BlobStorageLogWriter.h>
 #include <Common/ObjectStorageKeyGenerator.h>
-#include <Common/StackTrace.h>
 #include <Common/Stopwatch.h>
 #include <Common/filesystemHelpers.h>
 #include <Common/randomSeed.h>

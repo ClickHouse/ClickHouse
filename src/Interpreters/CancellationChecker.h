@@ -1,5 +1,6 @@
 #pragma once
 
+#include <memory>
 #include <QueryPipeline/SizeLimits.h>
 #include <chrono>
 #include <set>

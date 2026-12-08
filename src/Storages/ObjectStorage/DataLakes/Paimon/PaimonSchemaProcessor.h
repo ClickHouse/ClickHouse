@@ -8,7 +8,6 @@
 #include <unordered_map>
 #include <Core/NamesAndTypes.h>
 #include <Common/SharedMutex.h>
-#include <Common/SharedLockGuard.h>
 #include <Storages/ObjectStorage/DataLakes/Paimon/PaimonTableSchema.h>
 
 namespace DB

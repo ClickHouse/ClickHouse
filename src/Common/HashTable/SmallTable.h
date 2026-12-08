@@ -1,6 +1,6 @@
 #pragma once
 
-#include <Common/HashTable/HashMap.h>
+#include <Common/HashTable/HashTable.h>
 
 
 namespace DB

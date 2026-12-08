@@ -1,6 +1,5 @@
 #pragma once
 
-#include <Interpreters/JoinExpressionActions.h>
 #include <Processors/QueryPlan/Optimizations/joinOrderCommon.h>
 #include <Common/logger_useful.h>
 
@@ -8,8 +7,15 @@
 #include <array>
 #include <bit>
 #include <limits>
-#include <vector>
 #include <Common/VectorWithMemoryTracking.h>
+
+namespace DB
+{
+
+class JoinActionRef;
+
+}
+
 
 namespace DB
 {

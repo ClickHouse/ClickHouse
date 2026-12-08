@@ -1,4 +1,6 @@
 #include <Storages/VirtualColumnUtils.h>
+#include <IO/Progress.h>
+#include <Storages/ObjectStorage/DataLakes/DataLakeObjectMetadata.h>
 #include <Storages/ObjectStorage/IObjectIterator.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/Cache/QueryConditionCache.h>
@@ -6,10 +8,8 @@
 #include <Formats/FormatFilterInfo.h>
 #include <Interpreters/Context.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/IObjectStorage.h>
-#include <IO/ReadBufferFromFileBase.h>
 #include <IO/Archives/ArchiveEntryPositions.h>
 #include <Core/Settings.h>
-#include <Core/Defines.h>
 #include <Storages/ObjectStorage/Utils.h>
 #include <Storages/ObjectStorage/StorageObjectStorageSource.h>
 #include <Processors/Formats/IInputFormat.h>

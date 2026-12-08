@@ -1,4 +1,7 @@
 #include <memory>
+
+
+#include <Common/LockMemoryExceptionInThread.h>
 #include <mutex>
 #include <Common/OSThreadNiceValue.h>
 #include <Common/Jemalloc.h>
@@ -7,13 +10,10 @@
 #include <Core/ServerSettings.h>
 #include <Core/Settings.h>
 #include <Interpreters/Context.h>
-#include <Interpreters/OpenTelemetrySpanLog.h>
 #include <Interpreters/ProcessList.h>
 #include <Interpreters/QueryThreadLog.h>
 #include <Interpreters/QueryViewsLog.h>
-#include <Interpreters/TraceCollector.h>
 #include <Parsers/queryNormalization.h>
-#include <base/errnoToString.h>
 #include <Common/CurrentThread.h>
 #include <Common/DateLUT.h>
 #include <Common/Exception.h>
@@ -22,12 +22,10 @@
 #include <Common/formatReadable.h>
 #include <Common/ProfileEvents.h>
 #include <Common/QueryProfiler.h>
-#include <Common/SensitiveDataMasker.h>
 #include <Common/SignalUnsafeMutationGuard.h>
 #include <Common/ThreadProfileEvents.h>
 #include <Common/VariableContext.h>
 #include <Common/logger_useful.h>
-#include <Common/noexcept_scope.h>
 #include <Common/setThreadName.h>
 
 #if defined(OS_LINUX)

@@ -21,7 +21,6 @@
 #include <Core/DecimalFunctions.h>
 #include <DataTypes/DataTypeAggregateFunction.h>
 #include <DataTypes/DataTypeArray.h>
-#include <DataTypes/DataTypeDate.h>
 #include <DataTypes/DataTypeDateTime.h>
 #include <DataTypes/DataTypeDateTime64.h>
 #include <DataTypes/DataTypeTime.h>
@@ -51,9 +50,7 @@
 #include <Interpreters/Context_fwd.h>
 #include <Interpreters/castColumn.h>
 #include <base/TypeList.h>
-#include <base/TypeLists.h>
 #include <base/types.h>
-#include <base/wide_integer_to_string.h>
 #include <Common/Arena.h>
 #include <Core/AccurateComparison.h>
 #include <Common/FieldAccurateComparison.h>
@@ -67,6 +64,14 @@
 #endif
 
 #include <ranges>
+
+namespace DB
+{
+
+class DataTypeDate;
+
+}
+
 
 namespace DB
 {

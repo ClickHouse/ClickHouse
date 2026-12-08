@@ -1,7 +1,7 @@
 #pragma once
 
 #include <base/types.h>
-#include <Common/AllocationTrace.h>
+struct AllocationTrace;
 
 /// Convenience methods, that use current thread's memory_tracker if it is available.
 struct CurrentMemoryTracker

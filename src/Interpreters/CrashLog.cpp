@@ -1,4 +1,5 @@
 #include <DataTypes/DataTypeArray.h>
+#include <Storages/ColumnsDescription.h>
 #include <DataTypes/DataTypeDate.h>
 #include <DataTypes/DataTypeDateTime.h>
 #include <DataTypes/DataTypeLowCardinality.h>

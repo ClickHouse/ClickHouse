@@ -1,11 +1,14 @@
 #include <base/pathToString.h>
 #include <base/phdr_cache.h>
 #include <base/safeExit.h>
+#include <fcntl.h>
+#include <sched.h>
+#include <sys/resource.h>
 #include <base/scope_guard.h>
-#include <base/defines.h>
 #include <base/sanitizer_options.h>
 
 #include <Common/EnvironmentChecks.h>
+
 #include <Common/Exception.h>
 #include <Common/StringUtils.h>
 #include <Common/getHashOfLoadedBinary.h>
@@ -15,10 +18,8 @@
 #include "config.h"
 #include "config_tools.h"
 
-#include <fcntl.h>
 #include <unistd.h>
 #if !defined(OS_WINDOWS)
-#include <sched.h>
 #include <sys/resource.h>
 #endif
 
@@ -30,7 +31,6 @@
 
 #include <algorithm>
 #include <cctype>
-#include <charconv>
 #include <cstdlib>
 #include <filesystem>
 #include <iostream>

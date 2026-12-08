@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Interpreters/Context_fwd.h>
+#include <Core/Joins.h>
 #include <Interpreters/IJoin.h>
 #include <Interpreters/TemporaryDataOnDisk.h>
 #include <Processors/SpillableAdapter.h>
@@ -9,10 +10,8 @@
 #include <Core/Block.h>
 #include <Core/Block_fwd.h>
 
-#include <Common/MultiVersion.h>
 #include <Common/SharedMutex.h>
 #include <Common/VectorWithMemoryTracking.h>
-#include <base/defines.h>
 
 #include <mutex>
 

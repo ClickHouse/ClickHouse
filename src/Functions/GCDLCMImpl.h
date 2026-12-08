@@ -4,7 +4,6 @@
 #include <Common/Exception.h>
 #include <base/extended_types.h>
 #include <limits>
-#include <type_traits>
 
 #include "config.h"
 

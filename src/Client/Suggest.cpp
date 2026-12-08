@@ -8,11 +8,9 @@
 #include <Common/QueryScope.h>
 #include <Common/setThreadName.h>
 #include <Common/typeid_cast.h>
-#include <Common/Macros.h>
 #include <Core/Protocol.h>
 #include <IO/WriteBufferFromFileDescriptor.h>
 #include <IO/Operators.h>
-#include <Functions/FunctionFactory.h>
 #include <TableFunctions/TableFunctionFactory.h>
 #include <Interpreters/Context.h>
 #include <Client/ClientBaseHelpers.h>

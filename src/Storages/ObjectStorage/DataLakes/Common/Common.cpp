@@ -4,7 +4,6 @@
 #include <IO/WriteBufferFromString.h>
 #include <IO/WriteHelpers.h>
 #include <Storages/ObjectStorage/DataLakes/Common/Common.h>
-#include <Storages/ObjectStorage/StorageObjectStorage.h>
 #include <Common/DateLUT.h>
 #include <Common/Exception.h>
 #include <Common/ObjectStorageKey.h>

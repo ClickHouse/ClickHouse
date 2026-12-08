@@ -1,8 +1,8 @@
 #pragma once
 
-#include <DataTypes/IDataType.h>
+#include <DataTypes/IDataType_fwd.h>
+#include <base/Decimal.h>
 #include <Interpreters/StorageID.h>
-#include <Parsers/Prometheus/PrometheusQueryTree.h>
 #include <Parsers/Prometheus/TimeSeriesVersion.h>
 
 

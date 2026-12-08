@@ -1,7 +1,7 @@
 #pragma once
 #include <Storages/IStorageCluster.h>
-#include <Storages/ObjectStorage/StorageObjectStorage.h>
-#include <Storages/ObjectStorage/StorageObjectStorageSource.h>
+#include <Storages/ObjectStorage/StorageObjectStorageConfiguration.h>
+
 #include <Interpreters/Context_fwd.h>
 
 namespace DB

@@ -6,8 +6,6 @@
 #include <Common/NaNUtils.h>
 #include <base/arithmeticOverflow.h>
 
-#include <numeric>
-
 
 namespace DB
 {

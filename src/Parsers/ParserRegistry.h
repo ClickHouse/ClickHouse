@@ -5,7 +5,7 @@
 #include <memory>
 #include <unordered_set>
 
-#include <boost/noncopyable.hpp>
+#include <boost/core/noncopyable.hpp>
 
 
 namespace DB

@@ -1,10 +1,16 @@
 #pragma once
 
 #include <Processors/Formats/IInputFormat.h>
-#include <Processors/ISimpleTransform.h>
-#include <IO/EmptyReadBuffer.h>
 
 #include <optional>
+
+namespace DB
+{
+
+class ISimpleTransform;
+
+}
+
 
 namespace DB
 {

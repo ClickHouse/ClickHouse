@@ -1,6 +1,6 @@
 #include <Storages/ObjectStorage/Utils.h>
+#include <Storages/ObjectStorage/DataLakes/DataLakeObjectMetadata.h>
 #include <boost/algorithm/string/case_conv.hpp>
-#include <Common/logger_useful.h>
 #include "config.h"
 
 #if USE_AVRO
@@ -11,9 +11,7 @@
 #include <Core/Settings.h>
 #include <Formats/FormatFactory.h>
 #include <Formats/FormatParserSharedResources.h>
-#include <Formats/ReadSchemaUtils.h>
 #include <IO/CompressionMethod.h>
-#include <IO/ReadBufferFromFileBase.h>
 #include <Interpreters/ActionsDAG.h>
 #include <Interpreters/Context.h>
 #include <Planner/AnalyzeExpression.h>
@@ -21,11 +19,10 @@
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
 #include <Processors/Formats/ISchemaReader.h>
-#include <Storages/ObjectStorage/DataLakes/Iceberg/ManifestFile.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/Constant.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergDeletionVectorReader.h>
 #include <Storages/ObjectStorage/DataLakes/DeletionVectorTransform.h>
-#include <Storages/ObjectStorage/StorageObjectStorageSource.h>
+#include <Processors/Formats/IInputFormat.h>
 
 namespace DB::Setting
 {

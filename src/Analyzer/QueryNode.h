@@ -1,7 +1,6 @@
 #pragma once
 
 #include <Common/SettingsChanges.h>
-#include <Common/assert_cast.h>
 
 #include <Core/NamesAndTypes.h>
 

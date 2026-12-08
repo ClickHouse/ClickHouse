@@ -3,7 +3,6 @@
 #include <IO/ConcatReadBuffer.h>
 #include <IO/ReadBufferFromMemory.h>
 #include <IO/readIntText.h>
-#include <iostream>
 
 
 namespace DB::ErrorCodes

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <base/types.h>
+#include <Core/Types.h>
 #include <Common/ZooKeeper/Common.h>
 #include <Common/ZooKeeperNodeVersion.h>
 

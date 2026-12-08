@@ -1,28 +1,25 @@
 #include <Processors/QueryPlan/IQueryPlanStep.h>
+#include <QueryPipeline/Chain.h>
+
 #include <QueryPipeline/QueryPipelineBuilder.h>
 
-#include <Columns/ColumnConst.h>
 #include <Core/SortDescription.h>
-#include <Core/UUID.h>
 #include <IO/WriteHelpers.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/IJoin.h>
 #include <Interpreters/MaterializedCTE.h>
 #include <Interpreters/TableJoin.h>
-#include <Processors/ConcatProcessor.h>
 #include <Processors/DelayedPortsProcessor.h>
 #include <Processors/Formats/IOutputFormat.h>
-#include <Processors/LimitTransform.h>
 #include <Processors/Merges/MergingSortedTransform.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/ResizeProcessor.h>
-#include <Processors/RowsBeforeStepCounter.h>
 #include <Processors/Sources/NullSource.h>
 #include <Processors/Sources/RemoteSource.h>
 #include <Processors/Sources/SourceFromSingleChunk.h>
-#include <Processors/Transforms/BuildRuntimeFilterTransform.h>
+#include <Processors/QueryPlan/RuntimeFilterLookup.h>
 #include <Processors/Transforms/CreatingSetsTransform.h>
 #include <Processors/Transforms/DroppingTransform.h>
 #include <Processors/Transforms/InputSelectorTransform.h>
@@ -32,7 +29,6 @@
 #include <Processors/Transforms/MaterializingCTETransform.h>
 #include <Processors/Transforms/MergeJoinTransform.h>
 #include <Processors/Transforms/MergingAggregatedMemoryEfficientTransform.h>
-#include <Processors/Transforms/PartialSortingTransform.h>
 #include <Processors/Transforms/PasteJoinTransform.h>
 #include <Processors/Transforms/SquashingTransform.h>
 #include <Processors/Transforms/TotalsHavingTransform.h>

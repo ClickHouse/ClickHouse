@@ -1,4 +1,5 @@
 #include <Core/BaseSettings.h>
+#include <Formats/FormatSettings.h>
 #include <Core/FormatFactorySettings.h>
 #include <Core/SettingsEnums.h>
 

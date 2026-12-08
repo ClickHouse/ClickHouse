@@ -5,7 +5,7 @@
 #include <mutex>
 #include <vector>
 #include <atomic>
-#include <boost/noncopyable.hpp>
+#include <boost/core/noncopyable.hpp>
 
 namespace DB
 {

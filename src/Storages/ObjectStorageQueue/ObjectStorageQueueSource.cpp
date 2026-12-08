@@ -1,4 +1,11 @@
-#include "config.h"
+
+
+#include <fmt/ranges.h>
+#include <Disks/DiskObjectStorage/ObjectStorages/IObjectStorage_fwd.h>
+#include <Storages/ObjectStorage/DataLakes/DataLakeObjectMetadata.h>
+#include <Common/ZooKeeper/KeeperException.h>
+#include <Interpreters/Context_fwd.h>
+#include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <base/sleep.h>
 #include <Common/CurrentThread.h>
 
@@ -7,12 +14,10 @@
 #include <Common/ProfileEvents.h>
 #include <Common/DimensionalMetrics.h>
 #include <Common/FailPoint.h>
-#include <Common/CurrentMetrics.h>
 #include <Common/ZooKeeper/ZooKeeper.h>
 #include <Common/logger_useful.h>
 #include <Common/parseGlobs.h>
 #include <Common/ZooKeeper/ZooKeeperWithFaultInjection.h>
-#include <Core/ServerSettings.h>
 #include <Core/Settings.h>
 #include <Formats/FormatParserSharedResources.h>
 #include <Interpreters/ExpressionActions.h>

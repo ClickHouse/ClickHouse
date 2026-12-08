@@ -6,13 +6,8 @@
 
 #include <IO/HTTPCommon.h>  // Add this include at the top
 #include <Common/NetException.h>
-#include <Common/Throttler.h>
-#include <Common/VectorWithMemoryTracking.h>
-#include <Common/logger_useful.h>
 #include <Common/FailPoint.h>
 #include <Common/HTTPConnectionInfo.h>
-#include <IO/WriteBufferFromString.h>
-#include <IO/Operators.h>
 #include <IO/ConnectionTimeouts.h>
 #include <Poco/Net/HTTPRequest.h>
 #include <Poco/Net/HTTPResponse.h>
@@ -22,7 +17,6 @@
 #include <Poco/URI.h>
 #include <azure/core/http/http.hpp>
 #include <azure/core/http/policies/policy.hpp>
-#include <azure/storage/common/storage_exception.hpp>
 #include <azure/core/credentials/credentials.hpp>
 
 

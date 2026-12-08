@@ -1,6 +1,9 @@
 #include <Storages/MergeTree/MergeTreeSplitPrewhereIntoReadSteps.h>
+#include <Interpreters/ExpressionActions.h>
+#include <Functions/IFunctionAdaptors.h>
+#include <Functions/FunctionsLogical.h>
 
-#include <Columns/ColumnConst.h>
+
 #include <DataTypes/DataTypeNullable.h>
 #include <Functions/FunctionsMiscellaneous.h>
 #include <Interpreters/ActionsDAGTraversal.h>

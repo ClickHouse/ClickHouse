@@ -2,6 +2,8 @@
 
 #include <Poco/Net/StreamSocket.h>
 
+#include <Common/Logger.h>
+
 #include <functional>
 #include <memory>
 
@@ -10,21 +12,30 @@
 #include <Common/SSHWrapper.h>
 #include <Common/SettingsChanges.h>
 #include <Client/IServerConnection.h>
-#include <Core/Defines.h>
 
 #include <IO/ReadBufferFromPocoSocketChunked.h>
 #include <IO/WriteBufferFromPocoSocketChunked.h>
 
-#include <Interpreters/TablesStatus.h>
 #include <Interpreters/Context_fwd.h>
 
 #include <Compression/ICompressionCodec.h>
 
-#include <Storages/MergeTree/RequestResponse.h>
-
 #include <optional>
 
 #include "config.h"
+
+namespace DB
+{
+
+struct TablesStatusRequest;
+struct TablesStatusResponse;
+struct InitialAllRangesAnnouncement;
+struct InitialAllRangesAnnouncementResponse;
+struct ParallelReadRequest;
+struct ParallelReadResponse;
+
+}
+
 
 namespace DB
 {

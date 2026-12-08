@@ -1,5 +1,8 @@
 #include "config.h"
 
+
+#include <Databases/DataLake/StorageCredentials.h>
+
 #if USE_AVRO && USE_SSL && USE_AWS_S3
 
 #include <Databases/DataLake/S3TablesCatalog.h>
@@ -22,7 +25,6 @@
 #include <IO/parseURI.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergWrites.h>
 #include <Poco/JSON/Object.h>
-#include <Poco/JSON/Stringifier.h>
 #include <Poco/Net/HTTPRequest.h>
 #include <Poco/String.h>
 #include <Poco/URI.h>

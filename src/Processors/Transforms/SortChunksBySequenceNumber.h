@@ -1,10 +1,17 @@
 #pragma once
 
-#include <Core/Block.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Processors/Chunk.h>
 #include <Processors/ISimpleTransform.h>
 #include <Processors/Port.h>
+
+namespace DB
+{
+
+class Block;
+
+}
+
 
 namespace DB
 {

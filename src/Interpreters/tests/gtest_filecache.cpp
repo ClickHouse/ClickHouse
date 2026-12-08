@@ -11,8 +11,6 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
-#include <chrono>
-#include <future>
 #include <mutex>
 #include <thread>
 
@@ -37,15 +35,12 @@
 #include <Common/HistogramMetrics.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/TemporaryDataOnDisk.h>
-#include <Common/Hex.h>
 #include <base/sleep.h>
 #include <Poco/DOM/DOMParser.h>
 #include <Poco/Util/XMLConfiguration.h>
 #include <Common/CurrentThread.h>
 #include <Common/FailPoint.h>
 #include <Common/QueryScope.h>
-#include <Common/SipHash.h>
-#include <Common/filesystemHelpers.h>
 #include <Common/scope_guard_safe.h>
 #include <Common/tests/gtest_global_context.h>
 

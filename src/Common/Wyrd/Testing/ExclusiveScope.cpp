@@ -2,8 +2,6 @@
 #include <Common/Wyrd/Facade/Log.h>
 #include <Common/Wyrd/Facade/Invariants.h>
 
-#include <fmt/format.h>
-
 namespace DB::Wyrd
 {
 

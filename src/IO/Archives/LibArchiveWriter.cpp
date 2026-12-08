@@ -1,9 +1,9 @@
 #include <IO/Archives/LibArchiveWriter.h>
+#include <base/defines.h>
 
-#include <filesystem>
+
 #include <IO/WriteBufferFromFileBase.h>
 #include <Common/quoteString.h>
-#include <Common/scope_guard_safe.h>
 
 #include <mutex>
 

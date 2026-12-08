@@ -4,6 +4,8 @@
 
 #include <algorithm>
 #include <memory>
+#include <Storages/ObjectStorage/DataLakes/DataLakeObjectMetadata.h>
+#include <Interpreters/Context_fwd.h>
 #include <optional>
 #include <unordered_set>
 #include <Columns/ColumnConst.h>
@@ -14,7 +16,6 @@
 #include <Core/Settings.h>
 #include <Common/logger_useful.h>
 #include <Common/setThreadName.h>
-#include <Disks/IO/CachedOnDiskReadBufferFromFile.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/IObjectStorage.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/ObjectStorageIterator.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/ObjectStorageParallelListingIterator.h>
@@ -29,10 +30,7 @@
 #include <IO/IReadBufferMetadataProvider.h>
 #include <IO/EmptyReadBuffer.h>
 #include <IO/ReadBufferFromFileBase.h>
-#include <IO/ReadWriteBufferFromHTTP.h>
-#include <Disks/IO/ReadBufferFromWebServer.h>
 #include <IO/ReadPipeline.h>
-#include <IO/CachedInMemoryReadBufferFromFile.h>
 #include <Interpreters/FileCache/FileCache.h>
 #include <Interpreters/FileCache/FileCacheFactory.h>
 #include <Interpreters/FileCache/FileCacheKey.h>
@@ -42,7 +40,6 @@
 #include <Interpreters/convertFieldToType.h>
 #include <Interpreters/createSubcolumnsExtractionActions.h>
 #include <Processors/Executors/PullingPipelineExecutor.h>
-#include <Processors/Formats/Impl/ParquetMetadataCache.h>
 #include <Processors/QueryPlan/LazilyReadFromObjectStorage.h>
 #include <Processors/Sources/ConstChunkGenerator.h>
 #include <Processors/TopKThresholdTracker.h>
@@ -65,7 +62,6 @@
 #include <Storages/ObjectStorage/Utils.h>
 #include <Storages/VirtualColumnUtils.h>
 #include <boost/algorithm/string/predicate.hpp>
-#include <boost/operators.hpp>
 #include <boost/functional/hash.hpp>
 #include <Common/FailPoint.h>
 #include <Poco/String.h>
@@ -85,11 +81,8 @@
 #include <DistributedCache/DistributedCacheCommon.h>
 #endif
 
-#include <fmt/ranges.h>
-#include <base/sleep.h>
 #include <Common/ElapsedTimeProfileEventIncrement.h>
 #include <Common/ProfileEvents.h>
-#include <Core/SettingsEnums.h>
 #include <Core/Field.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>

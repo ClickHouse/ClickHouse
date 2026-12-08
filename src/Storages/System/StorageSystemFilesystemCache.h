@@ -1,7 +1,6 @@
 #pragma once
 
 #include <Storages/StorageWithCommonVirtualColumns.h>
-#include <Interpreters/FileCache/FileCache_fwd_internal.h>
 
 namespace DB
 {

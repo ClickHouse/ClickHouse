@@ -3,8 +3,8 @@
 
 #if USE_AZURE_BLOB_STORAGE
 
-#include <azure/storage/blobs.hpp>
 #include <azure/core/etag.hpp>
+#include <azure/storage/blobs.hpp> // IWYU pragma: keep
 #include <azure/core/response.hpp>
 #include <azure/storage/blobs/blob_client.hpp>
 #include <azure/storage/blobs/blob_options.hpp>

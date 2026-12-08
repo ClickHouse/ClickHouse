@@ -5,14 +5,11 @@
 #if USE_DELTA_KERNEL_RS
 
 #include <Core/Types.h>
-#include <IO/S3/URI.h>
 #include <Common/Logger.h>
-#include <Storages/ObjectStorage/StorageObjectStorage.h>
 #include <Storages/ObjectStorage/IObjectIterator.h>
 #include <Storages/ObjectStorage/DataLakes/IDataLakeMetadata.h>
 #include <Storages/ObjectStorage/DataLakes/DeltaLake/KernelPointerWrapper.h>
 #include <Storages/ObjectStorage/DataLakes/DeltaLake/KernelHelper.h>
-#include <boost/noncopyable.hpp>
 #include <Poco/JSON/Array.h>
 #include <unordered_set>
 #include "delta_kernel_ffi.hpp"

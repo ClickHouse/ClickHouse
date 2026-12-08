@@ -4,9 +4,16 @@
 #include <Poco/Net/TCPServerConnection.h>
 #include <Server/ProxyV1Handler.h>
 #include <Common/logger_useful.h>
-#include <Server/IServer.h>
 #include <Server/TCPServer.h>
 #include <Server/TCPProtocolStackData.h>
+
+
+namespace DB
+{
+
+class IServer;
+
+}
 
 
 namespace DB

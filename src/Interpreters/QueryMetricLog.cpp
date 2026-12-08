@@ -15,7 +15,6 @@
 #include <DataTypes/DataTypesNumber.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/QueryMetricLog.h>
-#include <Interpreters/PeriodicLog.h>
 #include <Interpreters/ProcessList.h>
 #include <Parsers/ExpressionElementParsers.h>
 #include <Parsers/parseQuery.h>

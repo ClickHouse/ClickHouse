@@ -1,8 +1,6 @@
 #pragma once
 
-#include <limits>
 #include <algorithm>
-#include <climits>
 #include <AggregateFunctions/ReservoirSampler.h>
 #include <base/types.h>
 #include <base/sort.h>

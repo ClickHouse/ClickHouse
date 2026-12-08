@@ -3,21 +3,27 @@
 #include <Access/Common/SQLSecurityDefs.h>
 
 #include <optional>
+#include <Server/HTTP/HTMLForm.h>
 #include <string>
 #include <unordered_map>
 #include <Core/Names.h>
-#include <Server/HTTP/HTMLForm.h>
 #include <Server/HTTP/HTTPRequestHandler.h>
-#include <Server/HTTP/WriteBufferFromHTTPServerResponse.h>
 #include <Server/HTTPPathHints.h>
 #include <Common/CurrentMetrics.h>
-#include <Common/QueryScope.h>
-#include <IO/CascadeWriteBuffer.h>
-#include <Compression/CompressedWriteBuffer.h>
 #include <Common/re2.h>
 #include <Access/Credentials.h>
 
 #include <Server/HTTPResponseHeaderWriter.h>
+
+namespace DB
+{
+
+class QueryScope;
+class CascadeWriteBuffer;
+class CompressedWriteBuffer;
+
+}
+
 
 namespace CurrentMetrics
 {

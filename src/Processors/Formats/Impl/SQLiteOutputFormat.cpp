@@ -15,7 +15,6 @@
 #    include <IO/WriteHelpers.h>
 #    include <Processors/Formats/IOutputFormat.h>
 #    include <Processors/Formats/Impl/SQLiteCommon.h>
-#    include <Common/NaNUtils.h>
 
 #    include <sys/stat.h>
 

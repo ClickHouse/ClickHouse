@@ -5,14 +5,12 @@
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnsNumber.h>
 #include <DataTypes/IDataType.h>
-#include <DataTypes/NumberTraits.h>
 #include <Common/Exception.h>
 #include <Common/HashTable/HashSet.h>
 #include <Common/HashTable/HashMap.h>
 #include <Common/assert_cast.h>
 #include <base/types.h>
 #include <base/sort.h>
-#include <base/scope_guard.h>
 
 
 namespace DB

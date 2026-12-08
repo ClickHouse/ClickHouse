@@ -4,7 +4,6 @@
 #include <Analyzer/InDepthQueryTreeVisitor.h>
 
 #include <Core/Settings.h>
-#include <DataTypes/IDataType.h>
 #include <Functions/FunctionFactory.h>
 
 namespace DB

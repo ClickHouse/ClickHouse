@@ -2,7 +2,6 @@
 
 #include <string>
 
-#include <DataTypes/IDataType.h>
 #include <Interpreters/IExternalLoadable.h>
 #include <Processors/Sources/ShellCommandSource.h>
 #include <Common/VectorWithMemoryTracking.h>

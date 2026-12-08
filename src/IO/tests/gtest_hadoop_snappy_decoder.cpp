@@ -1,18 +1,14 @@
-#include <snappy.h>
+
 #include <IO/HadoopSnappyReadBuffer.h>
 #include <gtest/gtest.h>
 
 #include <IO/ReadBufferFromFile.h>
-#include <IO/ReadBufferFromString.h>
 #include <IO/WriteBufferFromFile.h>
 #include <IO/WriteBufferFromString.h>
-#include <IO/WriteHelpers.h>
 #include <IO/copyData.h>
 #include <Poco/Base64Decoder.h>
-#include <Poco/Base64Encoder.h>
 #include <Poco/MemoryStream.h>
 #include <Poco/StreamCopier.h>
-#include <Poco/String.h>
 #include <Common/SipHash.h>
 #include <Common/Hex.h>
 using namespace DB;

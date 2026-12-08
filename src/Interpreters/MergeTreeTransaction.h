@@ -1,9 +1,7 @@
 #pragma once
 #include <Interpreters/MergeTreeTransaction/VersionMetadata.h>
 #include <Storages/IStorage_fwd.h>
-#include <Storages/TableLockHolder.h>
 #include <base/scope_guard.h>
-#include <boost/noncopyable.hpp>
 #include <Common/Stopwatch.h>
 #include <Common/TransactionID.h>
 #include <Common/ZooKeeper/IKeeper.h>

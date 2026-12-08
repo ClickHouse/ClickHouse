@@ -2,7 +2,7 @@
 
 #if defined(OS_LINUX) || defined(OS_DARWIN)
 
-#include <Poco/Net/StreamSocket.h>
+#include <Poco/Net/StreamSocket.h> // IWYU pragma: keep
 #include <Common/EventFD.h>
 #include <Common/Logger.h>
 #include <atomic>

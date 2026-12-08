@@ -6,10 +6,7 @@
 #include <Core/Field.h>
 #include <Core/Names.h>
 #include <Core/SortDescription.h>
-#include <Core/Types.h>
 #include <Common/IntervalKind.h>
-#include <DataTypes/IDataType.h>
-#include <Parsers/IAST_fwd.h>
 
 #include <memory>
 

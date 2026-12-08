@@ -3,7 +3,6 @@
 #if USE_SNAPPY
 #include <memory>
 #include <fcntl.h>
-#include <sys/types.h>
 
 #include <snappy.h>
 

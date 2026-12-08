@@ -5,7 +5,6 @@
 #include <DataTypes/DataTypesNumber.h>
 #include <Interpreters/Cache/QueryConditionCache.h>
 #include <Interpreters/Context.h>
-#include <IO/WriteHelpers.h>
 
 #include <shared_mutex>
 

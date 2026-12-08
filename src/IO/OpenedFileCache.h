@@ -5,7 +5,6 @@
 #include <map>
 #include <mutex>
 
-#include <Core/Types.h>
 #include <IO/OpenedFile.h>
 #include <Common/ElapsedTimeProfileEventIncrement.h>
 #include <Common/ProfileEvents.h>

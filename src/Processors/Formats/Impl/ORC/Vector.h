@@ -1,9 +1,9 @@
 #pragma once
 
-#include <Processors/Formats/Impl/ORC/Type.h>
-#include <Columns/ColumnString.h>
-#include <Columns/ColumnsNumber.h>
-#include <Common/PODArray.h>
+#include <Common/PODArray_fwd.h>
+
+#include <Columns/IColumn_fwd.h>
+#include <Columns/ColumnVector.h>
 #include <Common/assert_cast.h>
 #include <Common/VectorWithMemoryTracking.h>
 
@@ -13,6 +13,21 @@
 /// directly into ClickHouse columns, which the conversion to the requested types takes without
 /// copying. The structure follows the reference implementation: a batch has the null mask of its
 /// values, and the batches of the compound types have the batches of their children.
+
+namespace DB::ORC
+{
+
+class Type;
+
+}
+
+namespace DB
+{
+
+class ColumnString;
+
+}
+
 
 namespace DB::ORC
 {

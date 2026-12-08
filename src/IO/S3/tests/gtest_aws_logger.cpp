@@ -12,8 +12,6 @@
 #include <Poco/AutoPtr.h>
 #include <Poco/StreamChannel.h>
 
-#include <Common/logger_useful.h>
-
 #include <IO/Expect404ResponseScope.h>
 #include <IO/S3/AWSLogger.h>
 

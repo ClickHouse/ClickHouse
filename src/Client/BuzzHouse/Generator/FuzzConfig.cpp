@@ -3,6 +3,7 @@
 
 #include <ranges>
 #include <Core/Settings.h>
+#include <IO/ReadBufferFromFile.h>
 #include <IO/copyData.h>
 #include <fmt/ranges.h>
 #include <Common/Base64.h>

@@ -8,16 +8,10 @@
 #include <unordered_set>
 
 #include <Poco/JSON/Array.h>
-#include <Poco/JSON/Object.h>
-#include <Poco/JSON/Parser.h>
 
 #include <Core/Block_fwd.h>
 #include <Core/Range.h>
 #include <Processors/Chunk.h>
-
-#include <IO/Progress.h>
-#include <Processors/Transforms/ExceptionKeepingTransform.h>
-#include <Access/EnabledQuota.h>
 
 namespace DB
 {

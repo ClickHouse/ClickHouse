@@ -1,6 +1,5 @@
 #pragma once
 
-#include <Core/Block.h>
 #include <Interpreters/Context_fwd.h>
 #include <Interpreters/PreparedSets.h>
 #include <Processors/IProcessor.h>

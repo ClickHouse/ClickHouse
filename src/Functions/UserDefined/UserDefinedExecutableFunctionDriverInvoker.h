@@ -1,11 +1,16 @@
 #pragma once
 
-#include <Functions/UserDefined/UserDefinedExecutableFunctionDriver.h>
-#include <Parsers/IAST_fwd.h>
-
 #include <base/types.h>
 #include <utility>
 #include <vector>
+
+
+namespace DB
+{
+
+struct UserDefinedExecutableFunctionDriver;
+
+}
 
 
 namespace DB

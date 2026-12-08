@@ -1,5 +1,6 @@
 #include <Storages/Pulsar/PulsarSource.h>
 
+#include <Columns/IColumn.h>
 #include <Core/Settings.h>
 #include <Formats/FormatFactory.h>
 #include <Formats/FormatParserSharedResources.h>

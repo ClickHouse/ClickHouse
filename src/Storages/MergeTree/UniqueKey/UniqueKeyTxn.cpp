@@ -1,4 +1,5 @@
 #include <Storages/MergeTree/UniqueKey/UniqueKeyTxn.h>
+#include <IO/WriteHelpers.h>
 
 #include <Storages/MergeTree/IMergeTreeDataPart.h>
 #include <Interpreters/MergeTreeTransaction/VersionMetadata.h>
@@ -7,12 +8,10 @@
 #include <Interpreters/Context.h>
 #include <Storages/MergeTree/IDataPartStorage.h>
 #include <Storages/MergeTree/MergeTreeData.h>
-#include <Storages/MergeTree/UniqueKey/DeleteBitmapFileOps.h>
 #include <Storages/MergeTree/UniqueKey/DeleteBitmapStore.h>
 
 #include <Common/ElapsedTimeProfileEventIncrement.h>
 #include <Common/Exception.h>
-#include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Common/ProfileEvents.h>
 #include <Common/logger_useful.h>
 

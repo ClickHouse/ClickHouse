@@ -1,4 +1,5 @@
 #include <Backups/BackupSettings.h>
+#include <Backups/resolveDefaultedSettings.h>
 #include <Backups/RestoreSettings.h>
 #include <Core/Settings.h>
 #include <Databases/DatabaseFactory.h>

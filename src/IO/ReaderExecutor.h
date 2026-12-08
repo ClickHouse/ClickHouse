@@ -1,7 +1,6 @@
 #pragma once
 
 #include <IO/OffsetMap.h>
-#include <IO/IFileBasedSourceReader.h>
 #include <IO/ByteRangeSet.h>
 #include <IO/ChainedBuffers.h>
 #include <IO/ReadContinuityTracker.h>
@@ -13,7 +12,6 @@
 #include <Common/Logger.h>
 #include <Common/SecretString.h>
 #include <Common/Stopwatch.h>
-#include <Common/VectorWithMemoryTracking.h>
 #include <base/types.h>
 #include <Core/Defines.h>
 
@@ -26,6 +24,14 @@
 #if USE_SSL
 #include <IO/ReaderExecutorDecryptor.h>
 #endif
+
+namespace DB
+{
+
+class IFileBasedSourceReader;
+
+}
+
 
 namespace DB
 {

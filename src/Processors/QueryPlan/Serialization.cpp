@@ -1,4 +1,6 @@
 #include <Processors/QueryPlan/Serialization.h>
+#include <Processors/QueryPlan/BuildQueryPipelineSettings.h>
+#include <Core/Block.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/QueryPlanSerializationSettings.h>
 #include <Processors/QueryPlan/QueryPlanStepRegistry.h>
@@ -17,7 +19,6 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/checkStackSize.h>
 
-#include <stack>
 #include <Common/StackWithMemoryTracking.h>
 
 namespace DB

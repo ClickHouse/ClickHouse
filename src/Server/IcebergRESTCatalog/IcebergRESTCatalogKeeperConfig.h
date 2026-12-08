@@ -1,7 +1,7 @@
 #pragma once
 
 #include <base/types.h>
-#include <Common/ZooKeeper/Common.h>
+#include <Common/ZooKeeper/Common.h> // IWYU pragma: keep
 #include <Interpreters/Context_fwd.h>
 
 namespace DB

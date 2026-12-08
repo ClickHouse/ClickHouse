@@ -13,8 +13,6 @@
 #include <Parsers/ASTSubquery.h>
 #include <Parsers/ASTTablesInSelectQuery.h>
 #include <Parsers/ASTWithElement.h>
-#include <Parsers/ASTLiteral.h>
-#include <Common/SettingSource.h>
 #include <Common/checkStackSize.h>
 #include <Core/Settings.h>
 

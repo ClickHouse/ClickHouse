@@ -6,7 +6,6 @@
 #endif
 #include <atomic>
 #include <cerrno>
-#include <Common/Exception.h>
 #include <Common/ErrnoException.h>
 #include <Common/PipeFDs.h>
 #include <Common/memory.h>

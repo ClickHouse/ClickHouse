@@ -1,5 +1,6 @@
 #include <DataTypes/DataTypesBinaryEncoding.h>
-#include <Formats/FormatSettings.h>
+#include <Processors/QueryPlan/BuildQueryPipelineSettings.h>
+
 #include <IO/Operators.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>

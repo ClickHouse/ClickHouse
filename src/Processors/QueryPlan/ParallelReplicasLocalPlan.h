@@ -2,7 +2,6 @@
 
 #include <Core/QueryProcessingStage.h>
 #include <Common/VectorWithMemoryTracking.h>
-#include <Parsers/IAST_fwd.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Storages/MergeTree/ParallelReplicasReadingCoordinator.h>
 #include <Client/ConnectionPool_fwd.h>

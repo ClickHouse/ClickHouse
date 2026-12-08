@@ -1,10 +1,9 @@
 #pragma once
 
-#include <Interpreters/BloomFilter.h>
 #include <Storages/MergeTree/MergeTreeIndexText.h>
+#include <Common/SipHash.h>
+#include <absl/container/flat_hash_set.h>
 #include <Storages/MergeTree/PostingListSegment.h>
-
-#include <absl/container/flat_hash_map.h>
 
 #include <utility>
 #include <variant>

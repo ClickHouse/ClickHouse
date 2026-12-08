@@ -1,7 +1,5 @@
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnFunction.h>
-#include <Columns/ColumnLowCardinality.h>
-#include <Columns/ColumnNothing.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnsCommon.h>
 #include <Columns/MaskOperations.h>

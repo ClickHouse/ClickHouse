@@ -6,7 +6,6 @@
 #include <optional>
 #include <Common/Logger.h>
 #include <Common/WakeupFd.h>
-#include <IO/ReadBufferFromPocoSocket.h>
 #include <Processors/ISource.h>
 #include <Columns/ColumnString.h>
 #include <Server/DistributedQuery/StreamingExchangeProtocol.h>

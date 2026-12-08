@@ -17,8 +17,6 @@
 #include <Core/Types.h>
 #include <IO/ReadSettings.h>
 #include <IO/WriteSettings.h>
-#include <Parsers/IAST_fwd.h>
-#include <boost/noncopyable.hpp>
 
 
 namespace DB

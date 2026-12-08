@@ -1,6 +1,5 @@
 #include "config.h"
 
-#include <Core/FormatFactorySettings.h>
 #include <Core/BaseSettings.h>
 #include <Core/Settings.h>
 #include <Core/UUID.h>

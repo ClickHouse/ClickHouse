@@ -1,5 +1,8 @@
 #include <Storages/StorageBuffer.h>
 
+
+#include <Common/LockMemoryExceptionInThread.h>
+
 #include <Access/Common/AccessFlags.h>
 #include <Access/ContextAccess.h>
 #include <Columns/ColumnConst.h>
@@ -34,7 +37,6 @@
 #include <Processors/Transforms/ExpressionTransform.h>
 #include <Processors/Transforms/FilterTransform.h>
 #include <Processors/Transforms/PartialSortingTransform.h>
-#include <Processors/Transforms/ReverseTransform.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/Serializations/SerializationQuantizedVector.h>

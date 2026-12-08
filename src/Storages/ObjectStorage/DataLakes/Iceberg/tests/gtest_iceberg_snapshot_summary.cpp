@@ -12,7 +12,6 @@
 #endif
 
 #include <Poco/JSON/Object.h>
-#include <Poco/JSON/Parser.h>
 
 namespace
 {

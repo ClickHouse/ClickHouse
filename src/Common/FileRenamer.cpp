@@ -8,7 +8,6 @@
 #include <chrono>
 #include <map>
 
-#include <boost/algorithm/string.hpp>
 #include <boost/algorithm/string/replace.hpp>
 
 namespace DB

@@ -1,16 +1,21 @@
 #pragma once
 
-#include <IO/BufferWithOwnMemory.h>
 #include <IO/CompressionMethod.h>
+#include <Interpreters/Context_fwd.h>
 #include <IO/HTTPCommon.h>
 #include <IO/Progress.h>
-#include <IO/WriteBuffer.h>
 #include <Server/HTTP/HTTPServerResponse.h>
-#include <Poco/Net/StreamSocket.h>
-#include <Common/NetException.h>
 #include <Common/Stopwatch.h>
 
 #include <mutex>
+
+
+namespace DB
+{
+
+class WriteBuffer;
+
+}
 
 
 namespace DB

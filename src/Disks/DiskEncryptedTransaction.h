@@ -7,9 +7,9 @@
 #include <Disks/IDiskTransaction.h>
 #include <Disks/IDisk.h>
 #include <Disks/DiskCommitTransactionOptions.h>
-#include <IO/ReadBufferFromFile.h>
-#include <IO/WriteBufferFromFile.h>
 #include <IO/FileEncryptionKeys.h>
+
+#include <IO/WriteBufferFromFileBase.h>
 #include <Common/logger_useful.h>
 
 namespace DB

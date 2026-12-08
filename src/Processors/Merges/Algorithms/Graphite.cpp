@@ -1,4 +1,5 @@
 #include <Common/VectorWithMemoryTracking.h>
+#include <Common/OptimizedRegularExpression.h>
 #include <AggregateFunctions/AggregateFunctionFactory.h>
 #include <AggregateFunctions/IAggregateFunction.h>
 #include <AggregateFunctions/parseAggregateFunctionParameters.h>

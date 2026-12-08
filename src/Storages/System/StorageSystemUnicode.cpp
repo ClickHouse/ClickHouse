@@ -1,4 +1,5 @@
 #include <Columns/ColumnArray.h>
+#include <Common/Hex.h>
 #include <Storages/System/SystemTableSourceRegistry.h>
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnVector.h>
@@ -18,13 +19,10 @@
 #include <Storages/System/StorageSystemUnicode.h>
 #include <Storages/VirtualColumnUtils.h>
 #include <base/types.h>
-#include <fmt/format.h>
-#include <unicode/errorcode.h>
 #include <unicode/uchar.h>
 #include <unicode/umachine.h>
 #include <unicode/uniset.h>
 #include <unicode/unistr.h>
-#include <unicode/unorm2.h>
 #include <unicode/uscript.h>
 #include <unicode/usetiter.h>
 #include <unicode/ustring.h>

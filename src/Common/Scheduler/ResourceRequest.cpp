@@ -1,8 +1,6 @@
 #include <Common/Scheduler/ResourceRequest.h>
 #include <Common/Scheduler/ISchedulerConstraint.h>
 
-#include <Common/Exception.h>
-
 #include <ranges>
 
 namespace DB

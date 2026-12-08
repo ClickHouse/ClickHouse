@@ -15,7 +15,6 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <sys/stat.h>
-#include <sys/types.h>
 #include <IO/PlatformFileIO.h>
 #include <IO/ReadBufferFromFile.h>
 #include <IO/Operators.h>
@@ -25,7 +24,6 @@
 #include <Common/ErrnoException.h>
 #include <Common/ProfileEvents.h>
 #include <Common/logger_useful.h>
-#include <Disks/IDisk.h>
 
 namespace fs = std::filesystem;
 

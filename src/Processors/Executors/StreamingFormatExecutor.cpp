@@ -1,4 +1,5 @@
 #include <Columns/IColumn.h>
+#include <Processors/ISimpleTransform.h>
 #include <Processors/Executors/StreamingFormatExecutor.h>
 
 #include <base/scope_guard.h>

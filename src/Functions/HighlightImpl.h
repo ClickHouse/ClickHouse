@@ -1,7 +1,6 @@
 #pragma once
 
 #include <algorithm>
-#include <vector>
 
 #include <base/types.h>
 #include <Common/Exception.h>

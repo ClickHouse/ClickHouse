@@ -1,7 +1,6 @@
 #pragma once
 
 #include <Common/HashTable/HashSet.h>
-#include <base/types.h>
 
 #include <optional>
 #include <string>

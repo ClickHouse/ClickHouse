@@ -2,7 +2,6 @@
 
 #include <Core/UUID.h>
 #include <Parsers/ASTIdentifier_fwd.h>
-#include <Parsers/ASTQueryParameter.h>
 #include <Parsers/ASTWithAlias.h>
 #include <Parsers/IAST_fwd.h>
 

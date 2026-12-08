@@ -1,7 +1,7 @@
 #pragma once
 
 #include <Storages/MergeTree/MergeTreeDataPartType.h>
-#include <Storages/MergeTree/DataPartStorageOnDiskFull.h>
+#include <Storages/MergeTree/DataPartStorageOnDiskBase.h>
 #include <IO/PackedFilesWriter.h>
 #include <IO/PackedFilesReader.h>
 #include <IO/ReadPipeline.h>

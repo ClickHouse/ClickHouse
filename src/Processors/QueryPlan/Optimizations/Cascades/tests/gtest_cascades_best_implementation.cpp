@@ -1,6 +1,5 @@
 #include <gtest/gtest.h>
 
-#include <Columns/ColumnsNumber.h>
 #include <Core/Block.h>
 #include <Core/SortDescription.h>
 #include <DataTypes/DataTypesNumber.h>

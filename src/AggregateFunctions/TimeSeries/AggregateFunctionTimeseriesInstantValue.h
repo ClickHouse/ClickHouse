@@ -3,13 +3,7 @@
 #include <cstddef>
 #include <cstring>
 #include <optional>
-#include <type_traits>
 
-
-#include <DataTypes/DataTypesDecimal.h>
-#include <Columns/ColumnVector.h>
-#include <Columns/ColumnArray.h>
-#include <Columns/ColumnNullable.h>
 
 #include <AggregateFunctions/TimeSeries/AggregateFunctionLast2Samples.h>
 #include <AggregateFunctions/TimeSeries/AggregateFunctionTimeseriesBase.h>

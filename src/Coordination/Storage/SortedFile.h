@@ -3,12 +3,19 @@
 #include <Coordination/Storage/Common.h>
 #include <Coordination/KeeperCommon.h>
 #include <Common/Arena.h>
-#include <IO/ReadBufferFromFileBase.h>
 #include <Interpreters/BloomFilter.h>
 
 #include <deque>
 #include <mutex>
 #include <vector>
+
+namespace DB
+{
+
+class ReadBufferFromFileBase;
+
+}
+
 
 namespace Coordination::Storage
 {

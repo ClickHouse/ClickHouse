@@ -1,7 +1,10 @@
 #pragma once
 
-#include <Processors/QueryPlan/Optimizations/joinOrderBitSet.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <Interpreters/JoinExpressionActions.h>
+#include <Common/Logger.h>
+#include <Processors/QueryPlan/Optimizations/joinOrder.h>
+#include <Processors/QueryPlan/Optimizations/joinOrderCommon.h>
 
 namespace DB
 {

@@ -1,4 +1,5 @@
 #include <gtest/gtest.h>
+#include <Storages/MergeTree/MergeTreeDataPartChecksum.h>
 
 #include "config.h"
 
@@ -24,7 +25,6 @@
 #include <Interpreters/Context.h>
 #include <Core/Block.h>
 #include <DataTypes/DataTypeNullable.h>
-#include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypesNumber.h>
 
 #include <rocksdb/filter_policy.h>

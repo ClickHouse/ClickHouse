@@ -4,7 +4,6 @@
 #include <Common/PODArray_fwd.h>
 #include <Common/PaddedSpan.h>
 #include <DataTypes/Serializations/SimpleTextSerialization.h>
-#include <base/TypeName.h>
 
 namespace DB
 {

@@ -1,6 +1,9 @@
 #pragma once
 
-#include <Storages/StorageSnapshot.h>
+#include <base/types.h>
+#include <optional>
+#include <IO/WriteBuffer.h>
+#include <IO/ReadBuffer.h>
 
 namespace DB
 {

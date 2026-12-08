@@ -5,12 +5,9 @@
 #include <Access/Credentials.h>
 #include <Common/Logger.h>
 #include <base/types.h>
-#include <memory>
 
 #if USE_KRB5
 #   include <gssapi/gssapi.h>
-#   include <gssapi/gssapi_ext.h>
-#   include <gssapi/gssapi_krb5.h>
 #   define MAYBE_NORETURN
 #else
 #   define MAYBE_NORETURN [[noreturn]]

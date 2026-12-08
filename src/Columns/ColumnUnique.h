@@ -3,6 +3,7 @@
 #include <utility>
 
 #include <Columns/IColumnUnique.h>
+#include <base/demangle.h>
 #include <Columns/ReverseIndex.h>
 
 #include <Columns/ColumnVector.h>
@@ -21,7 +22,6 @@
 #include <Columns/ColumnsDateTime.h>
 #include <Columns/ColumnsNumber.h>
 
-#include <base/range.h>
 #include <base/unaligned.h>
 
 

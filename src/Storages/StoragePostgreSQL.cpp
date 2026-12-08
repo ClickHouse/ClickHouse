@@ -3,8 +3,6 @@
 #if USE_LIBPQXX
 #include <Processors/Sources/PostgreSQLSource.h>
 
-#include <Common/parseAddress.h>
-#include <Common/assert_cast.h>
 #include <Common/parseRemoteDescription.h>
 #include <Common/logger_useful.h>
 #include <Common/NamedCollections/NamedCollections.h>

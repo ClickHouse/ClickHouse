@@ -1,5 +1,9 @@
 #include <gtest/gtest.h>
 
+#include <IO/Operators.h>
+#include <Core/SortCursor.h>
+
+
 #include <pcg_random.hpp>
 #include <random>
 #include <Poco/ConsoleChannel.h>
@@ -15,9 +19,7 @@
 
 #include <Interpreters/TableJoin.h>
 
-#include <Processors/Executors/Runtime/V1/PipelineExecutor.h>
 #include <Processors/Executors/PullingPipelineExecutor.h>
-#include <Processors/Sinks/NullSink.h>
 #include <Processors/Sources/SourceFromChunks.h>
 #include <Processors/Transforms/MergeJoinTransform.h>
 #include <Processors/Executors/CompletedPipelineExecutor.h>

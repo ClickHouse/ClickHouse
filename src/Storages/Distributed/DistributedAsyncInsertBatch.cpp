@@ -1,5 +1,11 @@
 #include <base/pathToString.h>
 #include <Storages/Distributed/DistributedAsyncInsertBatch.h>
+#include <Disks/IDisk.h>
+
+#include <IO/ReadBufferFromFile.h>
+
+#include <string>
+
 #include <Storages/Distributed/DistributedAsyncInsertHelpers.h>
 #include <Storages/Distributed/DistributedAsyncInsertHeader.h>
 #include <Storages/Distributed/DistributedAsyncInsertDirectoryQueue.h>
@@ -14,8 +20,6 @@
 #include <Common/formatReadable.h>
 #include <Common/quoteString.h>
 #include <Core/Settings.h>
-#include <Disks/IDisk.h>
-#include <base/defines.h>
 #include <Interpreters/Context.h>
 #include <IO/Operators.h>
 #include <IO/WriteBufferFromFile.h>

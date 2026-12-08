@@ -1,5 +1,9 @@
 #include <base/pathToString.h>
 #include <Common/PoolId.h>
+#include <Storages/IStorage.h>
+
+
+#include <Common/quoteString.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Common/thread_local_rng.h>
 #include <Common/CurrentThread.h>
@@ -16,7 +20,7 @@
 #include <Interpreters/executeQuery.h>
 #include <Interpreters/loadMetadata.h>
 
-#include <Databases/DatabaseOrdinary.h>
+#include <Databases/DatabasesCommon.h>
 #include <Databases/TablesLoader.h>
 #include <Storages/StorageMaterializedView.h>
 
@@ -25,7 +29,6 @@
 #include <Core/UUID.h>
 #include <Common/escapeForFileName.h>
 #include <Common/logger_useful.h>
-#include <Common/typeid_cast.h>
 #include <IO/ReadSettings.h>
 
 #include <filesystem>

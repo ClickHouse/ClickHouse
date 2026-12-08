@@ -1,9 +1,9 @@
 #pragma once
 
 #include <AggregateFunctions/AggregateFunctionFactory.h>
-#include <AggregateFunctions/Helpers.h>
+#include <AggregateFunctions/UniqCombinedBiasData.h> // IWYU pragma: keep
+#include <Common/HyperLogLogBiasEstimator.h>
 
-#include <Common/FieldVisitorConvertToNumber.h>
 
 #include <DataTypes/DataTypeDate.h>
 #include <DataTypes/DataTypeDate32.h>
@@ -24,15 +24,12 @@
 
 #include <AggregateFunctions/IAggregateFunction.h>
 #include <AggregateFunctions/UniqBatch.h>
-#include <AggregateFunctions/UniqCombinedBiasData.h>
 #include <AggregateFunctions/UniqVariadicHash.h>
 
 #include <Columns/ColumnFixedString.h>
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnVector.h>
 #include <Columns/ColumnsNumber.h>
-
-#include <functional>
 
 
 namespace DB

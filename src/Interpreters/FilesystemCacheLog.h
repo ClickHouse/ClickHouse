@@ -1,10 +1,16 @@
 #pragma once
 
 #include <Core/NamesAndAliases.h>
-#include <DataTypes/DataTypeNumberBase.h>
-#include <DataTypes/DataTypeTuple.h>
+#include <Columns/IColumn_fwd.h>
 #include <Interpreters/SystemLog.h>
-#include <Storages/ColumnsDescription.h>
+
+namespace DB
+{
+
+class ColumnsDescription;
+
+}
+
 
 namespace DB
 {

@@ -7,7 +7,6 @@
 #    include <mutex>
 #    include <Coordination/CoordinationSettings.h>
 #    include <Coordination/FourLetterCommand.h>
-#    include <Core/Types.h>
 #    include <IO/CompressionMethod.h>
 #    include <IO/ReadBufferFromFileDescriptor.h>
 #    include <IO/ReadBufferFromPocoSocket.h>
@@ -15,10 +14,7 @@
 #    include <IO/LimitReadBuffer.h>
 #    include <base/defines.h>
 #    include <Common/Hex.h>
-#    include <Poco/Net/NetException.h>
 #    include <Poco/Util/AbstractConfiguration.h>
-#    include <Common/CurrentThread.h>
-#    include <Common/NetException.h>
 #    include <Common/PipeFDs.h>
 #    include <Common/Stopwatch.h>
 #    include <Common/ZooKeeper/ZooKeeperCommon.h>
@@ -26,7 +22,6 @@
 #    include <Common/ZooKeeper/ZooKeeperIO.h>
 #    include <Common/logger_useful.h>
 #    include <Common/setThreadName.h>
-#    include <Common/HistogramMetrics.h>
 #    include <Common/OpenTelemetryTracingContext.h>
 #    include <Coordination/KeeperCommon.h>
 #    include <Common/ZooKeeper/KeeperSpans.h>

@@ -1,6 +1,5 @@
 #pragma once
 
-#include <Core/Types.h>
 #include <Formats/FormatSettings.h>
 #include <IO/Progress.h>
 #include <IO/WriteBufferFromString.h>

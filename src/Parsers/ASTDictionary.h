@@ -1,12 +1,17 @@
 #pragma once
 
 #include <Parsers/IAST.h>
-#include <Parsers/ASTFunctionWithKeyValueArguments.h>
-#include <Parsers/ASTExpressionList.h>
 
 #include <Parsers/ASTSetQuery.h>
 
-#include <Parsers/ParserSetQuery.h>
+namespace DB
+{
+
+class ASTFunctionWithKeyValueArguments;
+class ASTExpressionList;
+
+}
+
 
 namespace Poco::JSON { class Object; }
 

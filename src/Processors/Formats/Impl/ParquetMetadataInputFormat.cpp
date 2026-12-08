@@ -1,4 +1,4 @@
-#include <span>
+
 #include <Processors/Formats/Impl/ParquetMetadataInputFormat.h>
 
 #if USE_PARQUET

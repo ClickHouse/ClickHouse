@@ -1,9 +1,10 @@
 #pragma once
 
 #include <Interpreters/FileCache/FileCache_fwd.h>
+#include <Interpreters/Context_fwd.h>
 #include <Interpreters/FileCache/FileCacheSettings.h>
 
-#include <boost/noncopyable.hpp>
+#include <boost/core/noncopyable.hpp>
 #include <unordered_map>
 #include <unordered_set>
 #include <mutex>

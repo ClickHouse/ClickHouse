@@ -1,8 +1,8 @@
 #include <Columns/ColumnString.h>
+#include <IO/DoubleConverter.h>
 #include <Columns/ColumnsNumber.h>
 #include <DataTypes/DataTypeString.h>
 #include <Functions/FunctionFactory.h>
-#include <IO/DoubleConverter.h>
 
 #include <algorithm>
 #include <array>

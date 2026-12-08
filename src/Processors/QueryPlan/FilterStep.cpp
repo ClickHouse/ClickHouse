@@ -1,17 +1,16 @@
 #include <Processors/QueryPlan/FilterStep.h>
-#include <Formats/FormatSettings.h>
 #include <Interpreters/SetSerialization.h>
+#include <Interpreters/ActionsDAGTraversal.h>
+#include <Processors/QueryPlan/BuildQueryPipelineSettings.h>
+#include <Processors/QueryPlan/RuntimeFilterLookup.h>
+
 #include <boost/functional/hash.hpp>
 
 #include <limits>
 #include <optional>
-#include <ranges>
-#include <stack>
 #include <unordered_map>
 #include <unordered_set>
 #include <DataTypes/DataTypeFactory.h>
-#include <DataTypes/DataTypeLowCardinality.h>
-#include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Functions/IFunction.h>
 #include <IO/Operators.h>

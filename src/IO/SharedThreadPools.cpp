@@ -3,7 +3,6 @@
 #include <Common/Exception.h>
 #include <Common/ThreadPool.h>
 #include <Common/getNumberOfCPUCoresToUse.h>
-#include <Core/Field.h>
 
 namespace CurrentMetrics
 {

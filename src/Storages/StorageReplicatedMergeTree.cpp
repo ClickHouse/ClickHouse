@@ -1,6 +1,14 @@
 #include <Common/timespanFromSeconds.h>
 #include <base/pathToString.h>
-#include <Core/Defines.h>
+
+#include <Common/Throttler.h>
+#include <Common/ZooKeeper/ZooKeeperCommon.h>
+#include <Storages/MergeTree/MergeTreeDataSelectExecutor.h>
+#include <fmt/ranges.h>
+#include <Core/Types.h>
+#include <Interpreters/Context_fwd.h>
+#include <Common/ZooKeeper/ZooKeeperPathUtils.h>
+
 
 #include <atomic>
 #include <mutex>
@@ -27,7 +35,6 @@
 #include <Common/randomDelay.h>
 #include <Common/saturatedDuration.h>
 #include <Common/thread_local_rng.h>
-#include <Common/typeid_cast.h>
 #include <Common/threadPoolCallbackRunner.h>
 #include <Common/ThreadStatus.h>
 
@@ -48,11 +55,8 @@
 #include <Storages/ColumnsDescription.h>
 #include <Storages/Freeze.h>
 #include <Storages/MergeTree/checkDataPart.h>
-#include <Storages/MergeTree/StatisticsCache.h>
-#include <Storages/MergeTree/DataPartStorageOnDiskFull.h>
 #include <Storages/MergeTree/IMergeTreeDataPart.h>
 #include <Storages/MergeTree/LeaderElection.h>
-#include <Storages/MergeTree/MergedBlockOutputStream.h>
 #include <Storages/MergeTree/MergeFromLogEntryTask.h>
 #include <Storages/MergeTree/MergeTreeBackgroundExecutor.h>
 #include <Storages/MergeTree/MergeTreeDataFormatVersion.h>
@@ -90,24 +94,17 @@
 #include <Databases/DatabaseOnDisk.h>
 #include <Databases/DatabaseReplicated.h>
 
-#include <Parsers/parseQuery.h>
 #include <Parsers/ASTAlterQuery.h>
-#include <Parsers/ASTInsertQuery.h>
-#include <Parsers/ASTFunction.h>
 #include <Parsers/ASTPartition.h>
 #include <Parsers/ASTLiteral.h>
-#include <Parsers/ASTSelectWithUnionQuery.h>
 
 #include <Processors/QueryPlan/QueryPlan.h>
-#include <Processors/Sources/RemoteSource.h>
 #include <Processors/QueryPlan/BuildQueryPipelineSettings.h>
 #include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
-#include <Processors/Sinks/EmptySink.h>
 
 #include <Planner/Utils.h>
 
 #include <IO/ReadBufferFromString.h>
-#include <IO/Operators.h>
 #include <IO/ConnectionTimeouts.h>
 #include <IO/Expect404ResponseScope.h>
 
@@ -124,7 +121,6 @@
 #include <Interpreters/MergeTreeTransaction/VersionMetadata.h>
 #include <Interpreters/MutationsInterpreter.h>
 #include <Interpreters/PartLog.h>
-#include <Interpreters/SelectQueryOptions.h>
 
 
 #include <Backups/BackupEntriesCollector.h>

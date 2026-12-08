@@ -1,6 +1,5 @@
 #include <IO/WriteHelpers.h>
 #include <Formats/FormatSettings.h>
-#include <base/DecomposedFloat.h>
 #include <Common/Hex.h>
 #include <Common/formatIPv6.h>
 #include <Common/NaNUtils.h>

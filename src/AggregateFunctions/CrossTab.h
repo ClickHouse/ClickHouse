@@ -7,7 +7,6 @@
 #include <Common/Exception.h>
 #include <Common/HashTable/HashMap.h>
 #include <Common/VectorWithMemoryTracking.h>
-#include <Common/assert_cast.h>
 
 
 /** Aggregate function that calculates statistics on top of cross-tab:

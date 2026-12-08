@@ -1,9 +1,10 @@
 #include <Functions/array/arrayResize.h>
+#include <Functions/GatherUtils/IArraySink.h>
+#include <Functions/GatherUtils/IValueSource.h>
 #include <Functions/FunctionHelpers.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/GatherUtils/GatherUtils.h>
 #include <DataTypes/DataTypeArray.h>
-#include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/getLeastSupertype.h>
 #include <Columns/ColumnArray.h>

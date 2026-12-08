@@ -7,7 +7,6 @@
 #include <atomic>
 #include <cstddef>
 #include <memory>
-#include <string>
 
 #if USE_ROCKSDB
 #include <rocksdb/advanced_cache.h>

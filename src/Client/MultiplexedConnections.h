@@ -3,9 +3,8 @@
 #include <atomic>
 #include <limits>
 #include <mutex>
-#include <Common/Throttler.h>
 #include <Client/Connection.h>
-#include <Client/ConnectionPoolWithFailover.h>
+#include <Client/ConnectionPool.h>
 #include <IO/ConnectionTimeouts.h>
 #include <Client/IConnections.h>
 

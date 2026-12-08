@@ -1,11 +1,9 @@
 #include <Common/CurrentThread.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
-#include <Formats/FormatSettings.h>
 #include <Common/UTF8Helpers.h>
 #include <Common/ThreadStatus.h>
 #include <IO/Operators.h>
-#include <IO/WriteBufferFromString.h>
 #include <Columns/ColumnConst.h>
 #include <DataTypes/NestedUtils.h>
 #include <Interpreters/ActionsDAG.h>
@@ -22,7 +20,6 @@
 #include <algorithm>
 #include <ranges>
 #include <unordered_map>
-#include <unordered_set>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 
 namespace DB

@@ -1,4 +1,5 @@
 #include <Columns/ColumnString.h>
+#include <Common/SipHash.h>
 #include <DataTypes/DataTypeString.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/IFunction.h>

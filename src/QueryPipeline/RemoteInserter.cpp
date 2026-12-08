@@ -1,8 +1,8 @@
 #include <QueryPipeline/RemoteInserter.h>
+#include <Core/QueryProcessingStage.h>
 
 #include <Client/Connection.h>
 #include <Client/SecondaryQuerySettings.h>
-#include <Common/logger_useful.h>
 
 #include <Common/NetException.h>
 #include <Common/CurrentThread.h>

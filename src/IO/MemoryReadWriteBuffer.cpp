@@ -1,6 +1,5 @@
 #include <IO/MemoryReadWriteBuffer.h>
 #include <base/scope_guard.h>
-#include <boost/noncopyable.hpp>
 
 
 namespace DB

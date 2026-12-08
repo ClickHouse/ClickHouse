@@ -4,7 +4,6 @@
 #include <Columns/ColumnsCommon.h>
 #include <Columns/validateColumnType.h>
 #include <Common/HashTable/Hash.h>
-#include <Common/PODArray.h>
 #include <Common/SipHash.h>
 #include <Common/ProfileEvents.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>

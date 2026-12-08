@@ -1,4 +1,5 @@
 #include <Formats/ReadSchemaUtils.h>
+#include <Formats/FormatSettings.h>
 
 #include <Core/Block_fwd.h>
 #include <Core/Settings.h>
@@ -8,8 +9,6 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Interpreters/parseColumnsListForTableFunction.h>
-
-#include <Parsers/ASTLiteral.h>
 
 #include <Processors/Executors/PullingPipelineExecutor.h>
 #include <Processors/Formats/IInputFormat.h>

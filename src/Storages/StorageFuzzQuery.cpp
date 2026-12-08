@@ -1,4 +1,5 @@
 #include <Storages/StorageFuzzQuery.h>
+#include <Core/Block.h>
 
 #include <Columns/ColumnString.h>
 #include <DataTypes/DataTypeLowCardinality.h>

@@ -1,7 +1,6 @@
 #pragma once
 
 #include <variant>
-#include <vector>
 
 #include <IO/ReadBuffer.h>
 #include <Common/Geometry/Types.h>

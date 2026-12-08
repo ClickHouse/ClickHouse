@@ -1,6 +1,8 @@
 #pragma once
 
 #include <Processors/Formats/Impl/ORC/Type.h>
+#include <base/extended_types.h>
+#include <Processors/Formats/Impl/ORC/Proto.h>
 
 #include <optional>
 #include <string>

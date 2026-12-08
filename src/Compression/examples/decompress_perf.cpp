@@ -10,6 +10,7 @@
 #include <IO/HashingWriteBuffer.h>
 #include <IO/BufferWithOwnMemory.h>
 #include <Compression/CompressionInfo.h>
+#include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
 #include <Compression/LZ4_decompress_faster.h>
 #include <Common/PODArray.h>

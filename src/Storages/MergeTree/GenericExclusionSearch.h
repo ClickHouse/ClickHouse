@@ -1,6 +1,6 @@
 #pragma once
 
-#include <Storages/MergeTree/BoolMask.h>
+struct BoolMask;
 #include <Storages/MergeTree/MarkRange.h>
 
 #include <functional>

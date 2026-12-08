@@ -1,6 +1,10 @@
 #pragma once
 
 #include <atomic>
+#include <DataTypes/DataTypeEnum.h> // IWYU pragma: keep
+#include <QueryPipeline/QueryPipelineBuilder.h> // IWYU pragma: keep
+
+
 #include <memory>
 #include <variant>
 #include <optional>

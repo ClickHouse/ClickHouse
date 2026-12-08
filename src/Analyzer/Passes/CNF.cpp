@@ -1,6 +1,5 @@
 #include <Analyzer/Passes/CNF.h>
 
-#include <Analyzer/InDepthQueryTreeVisitor.h>
 #include <Analyzer/FunctionNode.h>
 #include <Analyzer/ConstantNode.h>
 

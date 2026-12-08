@@ -1,16 +1,15 @@
 #include <Server/KeeperHTTPStorageHandler.h>
+#include <Server/HTTP/HTTPServerRequest.h>
 
 #if USE_NURAFT
 
 #include <Poco/JSON/Object.h>
 #include <Poco/JSON/Stringifier.h>
-#include <Poco/Net/HTTPServerResponse.h>
 
 #include <IO/HTTPCommon.h>
 #include <IO/LimitReadBuffer.h>
 #include <IO/Operators.h>
 #include <IO/ReadHelpers.h>
-#include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Coordination/CoordinationSettings.h>
 
 namespace DB

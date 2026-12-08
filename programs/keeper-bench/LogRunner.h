@@ -3,7 +3,6 @@
 #include <Common/Config/ConfigProcessor.h>
 #include <Common/Stopwatch.h>
 #include <Common/ThreadPool.h>
-#include <Common/ZooKeeper/ZooKeeperImpl.h>
 #include <Interpreters/Context.h>
 
 #include <NodesSetup.h>

@@ -1,10 +1,10 @@
 #include <base/pathToString.h>
 #include <Poco/Logger.h>
+#include <IO/ReadHelpers.h>
+
+#include <fmt/ranges.h>
 #include <optional>
 
-#include <Poco/DirectoryIterator.h>
-
-#include <Storages/MergeTree/MergeTreeIndexGranularity.h>
 #include <Storages/MergeTree/checkDataPart.h>
 #include <Storages/MergeTree/MergeTreeDataPartCompact.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
@@ -18,7 +18,6 @@
 #include <IO/S3Common.h>
 #include <Common/CurrentMetrics.h>
 #include <Common/NetException.h>
-#include <Common/SipHash.h>
 #include <Common/ZooKeeper/IKeeper.h>
 #include <Common/ErrnoException.h>
 #include <Common/FailPoint.h>

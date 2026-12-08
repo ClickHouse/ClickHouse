@@ -1,4 +1,4 @@
-#include <algorithm>
+
 #include <Common/StringUtils.h>
 #include <Access/Common/RowPolicyDefs.h>
 #include <Common/Exception.h>

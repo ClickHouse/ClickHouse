@@ -1,7 +1,6 @@
 #include <IO/ReadSettings.h>
 #include <Common/CurrentThread.h>
 #include <Interpreters/Context.h>
-#include <Core/Settings.h>
 
 namespace
 {

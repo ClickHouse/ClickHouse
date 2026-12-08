@@ -8,8 +8,6 @@ namespace DB::ErrorCodes
 
 #if defined(OS_LINUX)
 
-#    include <Common/Exception.h>
-
 #    include <sys/syscall.h>
 #    include <unistd.h>
 #    include <utility>

@@ -1,6 +1,5 @@
 #pragma once
 
-#include <Common/Exception.h>
 #include <Common/ErrnoException.h>
 
 #if defined(OS_WINDOWS)

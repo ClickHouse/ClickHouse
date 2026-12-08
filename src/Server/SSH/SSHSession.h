@@ -4,7 +4,7 @@
 
 #if USE_SSH && defined(OS_LINUX)
 
-#include <memory>
+#include <memory> // IWYU pragma: keep
 #include <mutex>
 #include <base/types.h>
 

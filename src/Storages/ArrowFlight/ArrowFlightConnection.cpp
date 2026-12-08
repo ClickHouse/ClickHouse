@@ -5,7 +5,6 @@
 #include <limits>
 #include <Common/Base64.h>
 #include <Poco/String.h>
-#include <Common/logger_useful.h>
 #include <IO/ReadBufferFromFile.h>
 #include <IO/ReadHelpers.h>
 

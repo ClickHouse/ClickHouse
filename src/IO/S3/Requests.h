@@ -4,7 +4,6 @@
 
 #if USE_AWS_S3
 
-#include <IO/HTTPHeaderEntries.h>
 #include <IO/S3/URI.h>
 #include <IO/S3/ProviderType.h>
 #include <IO/S3/ChecksumAlgorithm.h>
@@ -27,7 +26,6 @@
 #include <aws/s3/model/DeleteObjectRequest.h>
 #include <aws/s3/model/DeleteObjectsRequest.h>
 #include <aws/s3/model/ChecksumAlgorithm.h>
-#include <aws/s3/model/CompletedPart.h>
 #include <aws/core/utils/HashingUtils.h>
 
 #include <base/defines.h>

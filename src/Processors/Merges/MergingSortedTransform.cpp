@@ -2,8 +2,6 @@
 #include <Processors/Merges/MergingSortedTransform.h>
 #include <Processors/Port.h>
 #include <Processors/TopKThresholdTracker.h>
-#include <Processors/Transforms/ColumnGathererTransform.h>
-#include <Common/logger_useful.h>
 
 namespace ProfileEvents
 {

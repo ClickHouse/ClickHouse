@@ -1,6 +1,5 @@
 #pragma once
 
-#include <IO/ReadBuffer.h>
 #include <IO/ReadBufferFromPocoSocket.h>
 
 /*

@@ -2,6 +2,10 @@
 
 #include <string>
 #include <base/pathToString.h>
+#include <Storages/ObjectStorage/DataLakes/DataLakeObjectMetadata.h> // IWYU pragma: keep
+#include <Disks/DiskObjectStorage/ObjectStorages/IObjectStorage_fwd.h>
+
+
 #include <map>
 #include <mutex>
 #include <optional>
@@ -11,11 +15,8 @@
 #include <Poco/Timestamp.h>
 #include <Poco/Util/AbstractConfiguration.h>
 #include <Core/Defines.h>
-#include <IO/ReadSettings.h>
 #include <IO/WriteSettings.h>
-#include <IO/copyData.h>
 
-#include <Core/Types.h>
 #include <Core/UUID.h>
 #include <Common/Exception.h>
 #include <Common/ObjectStorageKey.h>
@@ -24,15 +25,17 @@
 #include <Common/StringUtils.h>
 #include <Common/ThreadPool_fwd.h>
 
-#include <Disks/DirectoryIterator.h>
 #include <Disks/DiskType.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/StoredObject.h>
 #include <Disks/WriteMode.h>
 
-#include <Storages/ObjectStorage/DataLakes/DataLakeObjectMetadata.h>
-
 #include <Interpreters/Context_fwd.h>
 #include "config.h"
+
+namespace DB
+{
+struct ReadSettings;
+}
 
 #if USE_AZURE_BLOB_STORAGE
 

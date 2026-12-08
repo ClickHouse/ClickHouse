@@ -1,5 +1,6 @@
 #include <Common/DateLUT.h>
-#include <Common/SipHash.h>
+#include <DataTypes/DataTypeDateTime.h>
+class SipHash;
 #include <DataTypes/DataTypeDateTime64.h>
 #include <DataTypes/Serializations/SerializationDateTime64.h>
 #include <IO/Operators.h>

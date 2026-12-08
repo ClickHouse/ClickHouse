@@ -1,10 +1,11 @@
 #include "config.h"
+#include <Columns/ColumnConst.h>
+
 
 #if USE_MONGODB
 #include <Processors/Sources/MongoDBSource.h>
 
 #include <Columns/ColumnArray.h>
-#include <Columns/ColumnConst.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnDecimal.h>
 #include <Columns/ColumnString.h>

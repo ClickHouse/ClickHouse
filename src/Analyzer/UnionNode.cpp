@@ -2,7 +2,6 @@
 
 #include <Common/assert_cast.h>
 #include <Common/SipHash.h>
-#include <Common/FieldVisitorToString.h>
 #include <Common/quoteString.h>
 
 #include <IO/WriteBuffer.h>

@@ -1,4 +1,6 @@
 #include "config.h"
+#include <Columns/IColumn.h>
+#include <Core/Block.h>
 
 #if USE_LIBSTEMMER
 

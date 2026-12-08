@@ -1,6 +1,12 @@
 #pragma once
 
-#include <Interpreters/SecretArgumentsSpec.h>
+namespace DB
+{
+
+struct SecretArgumentsSpec;
+
+}
+
 
 namespace DB
 {

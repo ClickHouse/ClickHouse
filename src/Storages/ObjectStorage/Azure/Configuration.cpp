@@ -1,4 +1,7 @@
 #include "config.h"
+
+
+#include <Interpreters/Context_fwd.h>
 #include <Poco/URI.h>
 #include <Disks/IDisk.h>
 
@@ -9,16 +12,12 @@
 #include <Storages/ObjectStorage/Azure/Configuration.h>
 #include <azure/storage/common/storage_credential.hpp>
 #include <Storages/NamedCollectionsHelpers.h>
-#include <Disks/IO/ReadBufferFromAzureBlobStorage.h>
-#include <Disks/IO/WriteBufferFromAzureBlobStorage.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/AzureBlobStorage/AzureObjectStorage.h>
 #include <Storages/checkAndGetLiteralArgument.h>
 #include <Formats/FormatFactory.h>
 #include <IO/parseURI.h>
-#include <azure/storage/blobs.hpp>
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Interpreters/Context.h>
-#include <azure/identity/managed_identity_credential.hpp>
 #include <azure/identity/workload_identity_credential.hpp>
 #include <azure/identity/client_secret_credential.hpp>
 #include <Core/ServerSettings.h>

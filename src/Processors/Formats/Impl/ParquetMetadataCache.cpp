@@ -3,7 +3,7 @@
 #if USE_PARQUET
 
 #include <Common/ServerOwnedMemory.h>
-#include <IO/UncompressedCache.h>
+#include <base/StringViewHash.h>
 #include <Processors/Formats/Impl/Parquet/ThriftUtil.h>
 
 namespace CurrentMetrics

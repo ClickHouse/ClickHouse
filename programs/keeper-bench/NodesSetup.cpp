@@ -1,4 +1,5 @@
 #include <NodesSetup.h>
+#include <Common/ZooKeeper/ZooKeeperImpl.h>
 
 #include <fmt/ranges.h>
 #include <deque>

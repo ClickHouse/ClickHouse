@@ -1,4 +1,6 @@
 #include <Storages/TimeSeries/PrometheusRemoteReadProtocol.h>
+#include <QueryPipeline/BlockIO.h>
+
 
 #if USE_PROMETHEUS_PROTOBUFS
 

@@ -1,5 +1,9 @@
 #include "config.h"
 
+#include <IO/WriteBuffer.h>
+#include <Common/ProfileEvents.h>
+
+
 #if USE_AZURE_BLOB_STORAGE
 
 #include <base/sleep.h>

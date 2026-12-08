@@ -4,14 +4,10 @@
 #include <IO/SeekableReadBuffer.h>
 #include <IO/WithFileName.h>
 #include <Interpreters/Context_fwd.h>
-#include <base/time.h>
+#include <base/time.h> // IWYU pragma: keep
 
 #include <functional>
-#include <utility>
-#include <string>
 
-#include <sys/stat.h>
-#include <sys/types.h>
 #include <fcntl.h>
 
 #ifndef O_DIRECT

@@ -2,6 +2,7 @@
 
 
 #include <Core/Block.h>
+#include <Common/Exception.h>
 #include <Interpreters/Context_fwd.h>
 
 #include <Dictionaries/IDictionarySource.h>

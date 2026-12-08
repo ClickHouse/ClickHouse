@@ -1,21 +1,24 @@
 #pragma once
 
-#include <Access/Credentials.h>
 #include <Access/GSSAcceptor.h>
 #include <Access/HTTPAuthClient.h>
 #include <Access/LDAPClient.h>
-#include <Interpreters/ClientInfo.h>
 #include <base/defines.h>
-#include <base/extended_types.h>
 #include <base/types.h>
-
-#include <Poco/URI.h>
 
 #include <chrono>
 #include <map>
 #include <mutex>
 #include <optional>
 #include <unordered_map>
+
+namespace DB
+{
+
+class BasicCredentials;
+class ClientInfo;
+
+}
 
 
 namespace Poco

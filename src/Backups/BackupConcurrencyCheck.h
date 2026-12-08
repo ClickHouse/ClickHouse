@@ -1,7 +1,6 @@
 #pragma once
 
 #include <base/defines.h>
-#include <base/scope_guard.h>
 #include <base/types.h>
 #include <mutex>
 #include <unordered_map>

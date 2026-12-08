@@ -2,7 +2,7 @@
 #include <IO/Archives/LibArchiveReader.h>
 #include <IO/ReadBufferFromFileBase.h>
 #include <Common/quoteString.h>
-#include <Common/scope_guard_safe.h>
+#include <base/scope_guard.h>
 
 
 namespace DB

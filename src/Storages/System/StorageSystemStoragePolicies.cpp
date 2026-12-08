@@ -1,15 +1,18 @@
 #include <Storages/System/StorageSystemStoragePolicies.h>
+#include <Columns/ColumnsNumber.h>
+#include <boost/smart_ptr/intrusive_ptr.hpp>
+
+
+#include <Disks/IStoragePolicy.h>
 #include <Storages/System/SystemTableSourceRegistry.h>
 #include <DataTypes/DataTypesNumber.h>
 
 #include <Columns/ColumnArray.h>
-#include <Columns/ColumnNullable.h>
 #include <Columns/ColumnString.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeEnum.h>
-#include <DataTypes/DataTypeNullable.h>
 #include <Disks/IVolume.h>
 #include <Processors/Sources/SourceFromSingleChunk.h>
 #include <Interpreters/Context.h>

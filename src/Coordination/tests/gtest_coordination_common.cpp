@@ -1,4 +1,8 @@
 #include <Coordination/tests/gtest_coordination_common.h>
+#include <Interpreters/Context_fwd.h>
+
+#include <Common/thread_local_rng.h>
+
 
 #if USE_NURAFT
 

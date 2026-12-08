@@ -2,7 +2,6 @@
 
 #include <optional>
 #include <Common/UnorderedMapWithMemoryTracking.h>
-#include <unordered_map>
 #include <Processors/QueryPlan/Profiling/Analysis/PlanAnalysisSnapshot.h>
 #include <base/types.h>
 

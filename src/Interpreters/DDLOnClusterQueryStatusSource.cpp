@@ -1,15 +1,13 @@
-#include <unordered_set>
+
+#include <Common/logger_useful.h>
+
 #include <Core/Settings.h>
-#include <DataTypes/DataTypeEnum.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypesNumber.h>
-#include <Databases/DatabaseReplicated.h>
 #include <Interpreters/DDLOnClusterQueryStatusSource.h>
 #include <Interpreters/Context.h>
-#include <Common/DNSResolver.h>
 #include <Common/ZooKeeper/ZooKeeperPathUtils.h>
-#include <Common/isLocalAddress.h>
 
 namespace DB
 {

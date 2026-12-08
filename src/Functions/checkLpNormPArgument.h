@@ -2,7 +2,6 @@
 
 #include <cmath>
 #include <base/types.h>
-#include <Columns/ColumnConst.h>
 #include <Columns/IColumn.h>
 #include <Common/Exception.h>
 #include <Core/ColumnWithTypeAndName.h>

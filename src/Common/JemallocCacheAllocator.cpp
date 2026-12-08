@@ -1,4 +1,5 @@
 #include "config.h"
+#include <Common/AllocationTrace.h>
 
 #if USE_JEMALLOC
 
@@ -10,7 +11,6 @@
 
 #include <jemalloc/jemalloc.h>
 
-#include <algorithm>
 #include <cstring>
 
 static constexpr size_t MALLOC_MIN_ALIGNMENT = alignof(std::max_align_t);

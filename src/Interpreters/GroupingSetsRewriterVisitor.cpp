@@ -1,6 +1,5 @@
 #include <Interpreters/GroupingSetsRewriterVisitor.h>
 #include <Parsers/ASTSelectQuery.h>
-#include <Parsers/ASTExpressionList.h>
 
 
 namespace DB

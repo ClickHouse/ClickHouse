@@ -1,4 +1,5 @@
 #include <Storages/TimeSeries/checkTimeSeriesVersion.h>
+#include <Parsers/Prometheus/TimeSeriesVersion.h>
 
 #include <Common/Exception.h>
 #include <Interpreters/StorageID.h>

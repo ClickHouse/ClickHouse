@@ -1,7 +1,6 @@
 #include <Interpreters/replaceAliasColumnsInQuery.h>
 #include <Interpreters/ColumnAliasesVisitor.h>
 #include <Storages/ColumnsDescription.h>
-#include <Parsers/ASTSelectQuery.h>
 
 namespace DB
 {

@@ -6,7 +6,6 @@
 #include <pcg_random.hpp>
 
 #include <Common/randomSeed.h>
-#include <Common/Arena.h>
 #include <Common/ArenaWithFreeLists.h>
 #include <Common/ArenaUtils.h>
 #include <Dictionaries/DictionaryStructure.h>

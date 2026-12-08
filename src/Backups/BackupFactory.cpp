@@ -4,8 +4,6 @@
 #include <TableFunctions/ITableFunction.h>
 #include <Common/Exception.h>
 
-#include <fmt/format.h>
-
 #include <iterator>
 
 

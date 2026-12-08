@@ -1,4 +1,5 @@
 #include <Storages/StorageFuzzJSON.h>
+#include <Common/JSONParsers/RapidJSONParser.h>
 
 #if USE_SIMDJSON || USE_RAPIDJSON
 
@@ -22,7 +23,6 @@
 #include <Processors/ISource.h>
 #include <QueryPipeline/Pipe.h>
 #if USE_RAPIDJSON
-#include <Common/JSONParsers/RapidJSONParser.h>
 #endif
 
 namespace DB

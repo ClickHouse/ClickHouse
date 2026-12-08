@@ -6,7 +6,7 @@
 #include <Common/LocalDateTime.h>
 #include <Common/LocalTime.h>
 
-#include <Core/Types.h>
+#include <base/Decimal_fwd.h>
 #include <base/IPv4andIPv6.h>
 
 namespace DB

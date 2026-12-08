@@ -2,9 +2,7 @@
 #include <Functions/FunctionHelpers.h>
 #include <Functions/IFunction.h>
 #include <Columns/ColumnArray.h>
-#include <Columns/ColumnsNumber.h>
 #include <DataTypes/DataTypeArray.h>
-#include <DataTypes/DataTypesNumber.h>
 #include <Common/FunctionDocumentation.h>
 #include <Common/HadamardTransform.h>
 #include <Common/PODArray.h>
@@ -12,7 +10,6 @@
 
 #include <bit>
 #include <cmath>
-#include <vector>
 
 /** randomHadamardTransform(vector [, seed] [, output_dims])
   *

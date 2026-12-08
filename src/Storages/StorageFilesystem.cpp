@@ -5,7 +5,6 @@
 #include <base/types.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnString.h>
-#include <Core/DecimalFunctions.h>
 #include <Common/ConcurrentBoundedQueue.h>
 #include <Common/assert_cast.h>
 #include <Common/filesystemHelpers.h>

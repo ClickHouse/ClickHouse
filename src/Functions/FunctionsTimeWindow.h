@@ -1,8 +1,7 @@
 #pragma once
 
 #include <Core/DecimalFunctions.h>
-#include <DataTypes/DataTypeInterval.h>
-#include <Functions/IFunction.h>
+#include <Common/IntervalKind.h>
 #include <Common/DateLUT.h>
 #include <Common/DateLUTImpl.h>
 

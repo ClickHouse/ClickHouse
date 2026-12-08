@@ -1,8 +1,9 @@
 #include <Backups/getBackupDataFileName.h>
+#include <Backups/BackupFileInfo.h>
+
 
 #include <Backups/BackupPathUtils.h>
 
-#include <Common/ErrorCodes.h>
 #include <Common/Exception.h>
 
 #include <base/defines.h>

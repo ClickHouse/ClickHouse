@@ -1,4 +1,5 @@
 #include <Functions/IFunction.h>
+#include <Common/NaNUtils.h>
 #include <Functions/FunctionFactory.h>
 #include <DataTypes/DataTypeString.h>
 #include <Columns/ColumnString.h>

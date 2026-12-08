@@ -2,7 +2,6 @@
 
 #include <concepts>
 #include <functional>
-#include <vector>
 #include <Core/Joins.h>
 #include <Core/Names.h>
 #include <Interpreters/JoinExpressionActions.h>
@@ -10,7 +9,6 @@
 #include <Processors/QueryPlan/Optimizations/RelationStatistics.h>
 #include <base/types.h>
 #include <Common/EquivalenceClasses.h>
-#include <Common/logger_useful.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 

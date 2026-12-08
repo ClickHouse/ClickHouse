@@ -1,7 +1,6 @@
 #pragma once
 
 #include <Interpreters/FileCache/LRUFileCachePriority.h>
-#include <Common/logger_useful.h>
 
 
 namespace DB

@@ -6,11 +6,19 @@
 #include <Core/Field.h>
 #include <Processors/Chunk.h>
 #include <Processors/IProcessor.h>
-#include <Processors/Port.h>
 
 #include <Common/DequeWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
+
+namespace DB
+{
+
+class InputPort;
+class OutputPort;
+
+}
+
 
 namespace DB
 {

@@ -16,7 +16,6 @@
 #include <QueryPipeline/Pipe.h>
 #include <Common/MapWithMemoryTracking.h>
 #include <Common/StringUtils.h>
-#include <Common/UTF8Helpers.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/logger_useful.h>
 

@@ -1,7 +1,6 @@
 #pragma once
 #include <Storages/ObjectStorageQueue/ObjectStorageQueueIFileMetadata.h>
 #include <filesystem>
-#include <Common/logger_useful.h>
 
 namespace DB
 {

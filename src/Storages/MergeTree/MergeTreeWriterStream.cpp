@@ -1,9 +1,10 @@
 #include <Storages/MergeTree/MergeTreeWriterStream.h>
+#include <Formats/MarkInCompressedFile.h>
+#include <Storages/MergeTree/MergeTreeDataPartChecksum.h>
 #include <Storages/MergeTree/IDataPartStorage.h>
 #include <Storages/MergeTree/MergeTreeIndexGranularityInfo.h>
 #include <IO/PackedFilesWriter.h>
 #include <IO/WriteSettings.h>
-#include <Common/PODArray.h>
 #include <Common/Exception.h>
 
 #include <cstring>

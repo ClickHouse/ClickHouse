@@ -7,8 +7,6 @@
 #include <Columns/ColumnsCommon.h>
 #include <Columns/ColumnsNumber.h>
 #include <Core/Settings.h>
-#include <DataTypes/DataTypeDynamic.h>
-#include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/IDataType.h>
 #include <DataTypes/TypeTree.h>
@@ -20,7 +18,8 @@
 #include <Processors/Chunk.h>
 #include <Processors/Formats/IInputFormat.h>
 #include <Storages/MergeTree/MarkRange.h>
-#include <Processors/Merges/Algorithms/ReplacingSortedAlgorithm.h>
+#include <Common/ProfileEvents.h>
+#include <Columns/FilterDescription.h>
 #include <Processors/Merges/Algorithms/MergeTreeReadInfo.h>
 #include <Interpreters/ActionsDAG.h>
 #include <Functions/IFunction.h>

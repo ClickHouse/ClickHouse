@@ -1,8 +1,8 @@
 #pragma once
 
 #include <Disks/DiskObjectStorage/ObjectStorages/IObjectStorage.h>
-#include <IO/AsynchronousReader.h>
-#include <IO/ReadBufferFromFile.h>
+
+#include <IO/ReadBufferFromFileBase.h>
 
 namespace Poco { class Logger; }
 

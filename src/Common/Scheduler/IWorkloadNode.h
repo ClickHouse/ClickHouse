@@ -1,8 +1,8 @@
 #pragma once
 
 #include <Common/Scheduler/ISchedulerNode.h>
-#include <Common/Scheduler/WorkloadSettings.h>
 #include <Common/Scheduler/ResourceLink.h>
+#include <Common/Scheduler/WorkloadSettings.h>
 #include <Common/Scheduler/CostUnit.h>
 
 #include <memory>

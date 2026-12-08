@@ -1,7 +1,7 @@
 #pragma once
-#include <Compression/CompressedReadBufferFromFile.h>
-#include <IO/ReadBuffer.h>
 #include <Storages/MergeTree/MarkRange.h>
+#include <IO/ReadBufferFromFileBase.h>
+#include <Compression/CompressedReadBufferBase.h>
 #include <Storages/MergeTree/MergeTreeIOSettings.h>
 #include <Storages/MergeTree/MergeTreeMarksLoader.h>
 #include <base/defines.h>
@@ -14,6 +14,14 @@
 #include <mutex>
 #include <optional>
 #include <span>
+
+
+namespace DB
+{
+
+class ReadBuffer;
+
+}
 
 
 namespace DB

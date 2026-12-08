@@ -17,8 +17,6 @@
 #include <Storages/KeyDescription.h>
 #include <base/range.h>
 
-#include <fmt/ranges.h>
-
 namespace DB
 {
 

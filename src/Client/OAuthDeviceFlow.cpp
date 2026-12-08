@@ -1,7 +1,6 @@
 #include <Client/OAuthDeviceFlow.h>
 
 #include <Common/Exception.h>
-#include <Common/ErrorCodes.h>
 #include <Common/StringUtils.h>
 
 #include <Poco/Dynamic/Var.h>

@@ -1,12 +1,10 @@
 #pragma once
 
-#include "config.h"
-
 #include <atomic>
 #include <exception>
 #include <mutex>
 
-#include <Processors/Chunk.h>
+#include <Common/Exception.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/IObjectStorage_fwd.h>
 #include <Interpreters/Context_fwd.h>
 #include <Processors/QueryPlan/QueryPlan.h>

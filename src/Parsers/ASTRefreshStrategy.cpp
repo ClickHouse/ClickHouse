@@ -1,4 +1,6 @@
 #include <Parsers/ASTRefreshStrategy.h>
+#include <Parsers/ASTTimeInterval.h>
+#include <Parsers/ASTSetQuery.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTJSONHelpers.h>
 #include <Parsers/ASTJSONReadHelpers.h>

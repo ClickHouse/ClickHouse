@@ -3,7 +3,6 @@
 #if HAS_MEMORY_STATISTICS_OS
 
 #include <sys/types.h>
-#include <sys/stat.h>
 #if defined(OS_FREEBSD)
 #include <sys/sysctl.h>
 #include <sys/user.h>
@@ -17,7 +16,6 @@
 #include <fcntl.h>
 #include <unistd.h>
 
-#include <Common/logger_useful.h>
 #include <base/getPageSize.h>
 #include <Common/Exception.h>
 #include <Common/ErrnoException.h>

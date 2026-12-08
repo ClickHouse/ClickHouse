@@ -1,7 +1,8 @@
 #include <Storages/MergeTree/MergeProjectionPartsTask.h>
-#include <Storages/MergeTree/MergeList.h>
+#include <Storages/MergeTree/MergeTreeDataMergerMutator.h>
 
-#include <Disks/IDiskTransaction.h>
+
+#include <Storages/MergeTree/MergeList.h>
 
 namespace DB
 {

@@ -1,13 +1,25 @@
 #pragma once
 
-#include <QueryPipeline/BlockIO.h>
-#include <IO/ReadBuffer.h>
 #include <Interpreters/IInterpreter.h>
-#include <Interpreters/ClusterProxy/executeQuery.h>
-#include <Parsers/ASTInsertQuery.h>
 #include <Storages/StorageInMemoryMetadata.h>
 #include <Storages/TableLockHolder.h>
 #include <QueryPipeline/QueryPipeline.h>
+
+namespace DB
+{
+
+struct BlockIO;
+class ASTInsertQuery;
+
+}
+
+namespace DB::ClusterProxy
+{
+
+struct LocalPlanParallelReplicasInfo;
+
+}
+
 
 namespace DB
 {

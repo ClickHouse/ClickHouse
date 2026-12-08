@@ -1,4 +1,5 @@
 #include <IO/SwapHelper.h>
+#include <IO/BufferBase.h>
 
 namespace DB
 {

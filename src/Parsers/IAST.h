@@ -3,7 +3,6 @@
 #include <Common/Exception.h>
 #include <Common/TypePromotion.h>
 
-#include <Parsers/IASTFormatState.h>
 #include <Parsers/IASTHash.h>
 #include <Parsers/IAST_fwd.h>
 #include <Parsers/IdentifierQuotingStyle.h>
@@ -399,7 +398,8 @@ public:
         void checkIdentifier(const String & name) const;
     };
 
-    using FormatState = IASTFormatState;
+    /// Defined in Parsers/IASTFormatState.h.
+    struct FormatState;
 
     /// The state that is copied when each node is formatted. For example, nesting level.
     struct FormatStateStacked

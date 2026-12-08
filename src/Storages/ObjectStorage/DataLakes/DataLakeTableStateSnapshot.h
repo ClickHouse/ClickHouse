@@ -11,6 +11,14 @@
 #include <Storages/ObjectStorage/DataLakes/Paimon/PaimonTableStateSnapshot.h>
 #endif
 
+namespace DB::Iceberg
+{
+
+struct TableStateSnapshot;
+
+}
+
+
 namespace DB
 {
 

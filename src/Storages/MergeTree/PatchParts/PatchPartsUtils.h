@@ -1,13 +1,20 @@
 #pragma once
 
-#include <Core/Block.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Storages/MergeTree/PatchParts/PatchPartInfo.h>
-#include <Storages/MergeTree/MergeTreePartInfo.h>
 #include <Storages/StorageInMemoryMetadata.h>
 #include <Storages/MergeTree/Compaction/PartProperties.h>
 #include <Storages/MergeTree/MergeTreeCommittingBlock.h>
 #include <Common/PaddedSpan.h>
+
+namespace DB
+{
+
+class Block;
+struct MergeTreePartInfo;
+
+}
+
 
 namespace DB
 {

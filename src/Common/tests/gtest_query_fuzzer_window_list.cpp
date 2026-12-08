@@ -1,7 +1,6 @@
 #include <gtest/gtest.h>
 
 #include <Common/QueryFuzzer.h>
-#include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTSelectQuery.h>
 #include <Parsers/ASTWindowDefinition.h>
 #include <Parsers/IAST.h>

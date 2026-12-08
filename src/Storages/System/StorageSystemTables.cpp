@@ -37,13 +37,11 @@
 #include <Storages/StorageAlias.h>
 #include <Storages/StorageDictionary.h>
 #include <Storages/StorageMaterializedView.h>
-#include <Storages/StorageView.h>
 #include <Storages/System/extractTablesFilter.h>
 #include <Storages/System/getQueriedColumnsMaskAndHeader.h>
 #include <Storages/VirtualColumnUtils.h>
 #include <Storages/tryGetOwnerTable.h>
 #include <Storages/StorageProxy.h>
-#include <Common/StringUtils.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 
 #include <boost/range/adaptor/map.hpp>

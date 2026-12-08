@@ -1,4 +1,9 @@
 #include <random>
+#include <QueryPipeline/BlockIO.h>
+
+
+#include <Parsers/ASTInsertQuery.h>
+
 #include <base/sort.h>
 
 #include <Core/Settings.h>
@@ -27,7 +32,6 @@
 #include <Interpreters/InterpreterInsertQuery.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/Context.h>
-#include <Databases/DatabaseOnDisk.h>
 
 #include <boost/algorithm/string/join.hpp>
 #include <boost/algorithm/string/replace.hpp>

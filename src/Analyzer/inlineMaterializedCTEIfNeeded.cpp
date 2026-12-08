@@ -9,7 +9,6 @@
 #include <Analyzer/Utils.h>
 
 #include <Common/SipHash.h>
-#include <Interpreters/Context.h>
 #include <Interpreters/MaterializedCTE.h>
 
 namespace DB

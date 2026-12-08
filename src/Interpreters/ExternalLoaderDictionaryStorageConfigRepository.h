@@ -1,7 +1,6 @@
 #pragma once
 
 #include <Interpreters/IExternalLoaderConfigRepository.h>
-#include <Databases/IDatabase.h>
 
 namespace DB
 {

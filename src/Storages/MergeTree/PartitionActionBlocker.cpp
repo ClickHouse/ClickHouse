@@ -1,7 +1,6 @@
 #include <Storages/MergeTree/PartitionActionBlocker.h>
 
 #include <IO/WriteBufferFromString.h>
-#include <IO/WriteHelpers.h>
 #include <IO/Operators.h>
 
 #include <shared_mutex>

@@ -1,12 +1,16 @@
 #pragma once
 
-#include <WindowFunctions/Common/WindowFunctionRequirements.h>
-#include <WindowFunctions/IGeneralWindowFunction_fwd.h>
-
-#include <Interpreters/WindowDescription.h>
-
 #include <Core/Field.h>
 #include <Core/IResolvedFunction.h>
+
+namespace DB
+{
+
+struct WindowDescription;
+struct WindowFunctionRequirements;
+
+}
+
 
 namespace DB
 {

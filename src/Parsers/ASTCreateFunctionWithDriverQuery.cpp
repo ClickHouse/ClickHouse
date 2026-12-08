@@ -1,9 +1,7 @@
 #include <Parsers/ASTCreateFunctionWithDriverQuery.h>
 
-#include <Parsers/ASTIdentifier.h>
-#include <Parsers/ASTLiteral.h>
-#include <Parsers/ASTExpressionList.h>
-#include <Parsers/ASTNameTypePair.h>
+#include <Parsers/ASTIdentifier_fwd.h>
+
 
 #include <Common/quoteString.h>
 #include <IO/Operators.h>

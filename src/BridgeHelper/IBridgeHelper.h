@@ -3,7 +3,7 @@
 #include <Interpreters/Context_fwd.h>
 #include <Common/ShellCommand.h>
 
-#include <Poco/Logger.h>
+#include <Poco/Logger.h> // IWYU pragma: keep
 #include <Poco/Net/HTTPRequest.h>
 #include <Poco/URI.h>
 #include <Poco/Util/AbstractConfiguration.h>

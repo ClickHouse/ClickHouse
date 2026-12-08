@@ -4,7 +4,7 @@
 #pragma once
 
 
-#include "antlr4-runtime.h"
+#include "antlr4-runtime.h" // IWYU pragma: keep
 
 
 namespace antlr4_grammars {

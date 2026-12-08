@@ -1,7 +1,6 @@
-#include <IO/ReadBufferFromFile.h>
-#include <Interpreters/Context.h>
+#include <IO/ReadBufferFromFileBase.h>
+#include <IO/ReadSettings.h>
 #include <Storages/MergeTree/UniqueKey/DeleteBitmap.h>
-#include <Common/TerminalSize.h>
 #include <ICommand.h>
 
 #include <iostream>

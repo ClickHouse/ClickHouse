@@ -1,8 +1,15 @@
 #pragma once
 
-#include <Common/MemoryTracker.h>
+namespace DB
+{
+
+struct StatsCollectingParams;
+
+}
+
+
+class MemoryTracker;
 #include <Common/MemoryTrackerUtils.h>
-#include <Interpreters/HashTablesStatistics.h>
 #include <Interpreters/TemporaryDataOnDisk.h>
 #include <Processors/IAccumulatingTransform.h>
 #include <Processors/IProcessor.h>

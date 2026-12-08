@@ -1,4 +1,5 @@
 #include <Core/SortCursor.h>
+#include <QueryPipeline/SizeLimits.h>
 #include <Interpreters/SortedBlocksWriter.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
 #include <Processors/Executors/PullingPipelineExecutor.h>

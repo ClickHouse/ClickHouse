@@ -2,7 +2,6 @@
 
 #include <IO/WriteBufferFromString.h>
 #include <IO/WriteHelpers.h>
-#include <base/defines.h>
 #include <Common/Exception.h>
 
 using namespace DB;

@@ -14,7 +14,6 @@
 #include <io.h>
 #include <Poco/UnWindows.h>
 #else
-#include <unistd.h>
 #include <poll.h>
 #endif
 

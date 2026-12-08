@@ -1,4 +1,7 @@
 #include <Compression/getCompressionCodecForFile.h>
+#include <Storages/MergeTree/MergeTreeDataPartChecksum.h>
+#include <IO/ReadSettings.h>
+
 #include <Compression/CompressionInfo.h>
 #include <Compression/CompressionFactory.h>
 #include <Compression/CompressionCodecMultiple.h>
@@ -94,7 +97,7 @@ getCompressionCodecForFile(ReadBuffer & read_buffer, UInt32 & size_compressed, U
 
 CompressionCodecPtr getCompressionCodecForFile(const IDataPartStorage & data_part_storage, const String & relative_path)
 {
-    auto read_buffer = data_part_storage.readFile(relative_path, {}, std::nullopt);
+    auto read_buffer = data_part_storage.readFile(relative_path, ReadSettings{}, std::nullopt);
     UInt32 size_compressed = 0;
     UInt32 size_decompressed = 0;
     return getCompressionCodecForFile(*read_buffer, size_compressed, size_decompressed, false);

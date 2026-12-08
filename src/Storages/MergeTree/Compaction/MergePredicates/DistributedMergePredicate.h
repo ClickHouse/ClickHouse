@@ -1,14 +1,15 @@
 #pragma once
 
 #include <Storages/MergeTree/Compaction/MergePredicates/IMergePredicate.h>
+#include <fmt/ranges.h> // IWYU pragma: keep
+
+
 #include <Storages/MergeTree/MergeTreeCommittingBlock.h>
 #include <Storages/MergeTree/MergeTreePartInfo.h>
 #include <Storages/MergeTree/PatchParts/PatchPartsUtils.h>
 #include <Common/ZooKeeper/ZooKeeper.h>
 
 #include <base/defines.h>
-
-#include <fmt/ranges.h>
 
 namespace DB
 {

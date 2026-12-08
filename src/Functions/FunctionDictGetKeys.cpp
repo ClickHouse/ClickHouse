@@ -29,7 +29,6 @@
 #include <Processors/Executors/PullingPipelineExecutor.h>
 #include <Processors/ISink.h>
 #include <Processors/Port.h>
-#include <Processors/Sinks/NullSink.h>
 
 #include <QueryPipeline/Pipe.h>
 #include <QueryPipeline/QueryPipeline.h>

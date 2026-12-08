@@ -10,7 +10,6 @@
 #include <Storages/NamedCollectionsHelpers.h>
 #include <Dictionaries/DictionarySourceHelpers.h>
 #include <Core/Settings.h>
-#include <Common/parseRemoteDescription.h>
 #include <Common/Throttler.h>
 
 #include <boost/algorithm/string/split.hpp>

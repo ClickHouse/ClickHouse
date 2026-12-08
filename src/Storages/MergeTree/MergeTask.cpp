@@ -1,6 +1,7 @@
 #include <base/pathToString.h>
 #include <Storages/MergeTree/IDataPartStorage.h>
-#include <Storages/MergeTree/MergeTreeDataPartWriterWide.h>
+#include <Common/ElapsedTimeProfileEventIncrement.h>
+
 #include <Storages/MergeTree/MergeTreeVirtualColumns.h>
 #include <Storages/Statistics/Statistics.h>
 #include <Storages/MergeTree/MergeTask.h>
@@ -8,10 +9,8 @@
 #include <Storages/ColumnsDescription.h>
 
 #include <memory>
-#include <fmt/format.h>
 
 #include <Core/Settings.h>
-#include <Core/ServerSettings.h>
 #include <DataTypes/NestedUtils.h>
 #include <DataTypes/Serializations/SerializationInfo.h>
 #include <Disks/SingleDiskVolume.h>
@@ -34,12 +33,10 @@
 #include <Interpreters/ProcessList.h>
 #include <Processors/QueryPlan/DistinctStep.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
-#include <Processors/QueryPlan/ExtractColumnsStep.h>
 #include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/UnionStep.h>
 #include <Processors/Transforms/FilterTransform.h>
-#include <Processors/Transforms/MaterializingTransform.h>
 #include <Processors/Transforms/TTLTransform.h>
 #include <Processors/Transforms/ExpressionTransform.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
@@ -76,9 +73,6 @@
     #include <Interpreters/FileCache/FileCacheFactory.h>
     #include <Disks/DiskObjectStorage/DiskObjectStorage.h>
 #endif
-#include <Storages/MergeTree/DataPartStorageOnDiskPacked.h>
-#include <Storages/MergeTree/MergeTreeDataPartCompact.h>
-#include <Common/VectorWithMemoryTracking.h>
 
 
 namespace ProfileEvents

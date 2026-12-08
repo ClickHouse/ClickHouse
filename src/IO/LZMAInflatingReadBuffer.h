@@ -2,7 +2,14 @@
 
 #include <IO/CompressedReadBufferWrapper.h>
 #include <IO/LZMA/LZMA.h>
-#include <IO/ReadBuffer.h>
+
+namespace DB
+{
+
+class ReadBuffer;
+
+}
+
 
 namespace DB
 {

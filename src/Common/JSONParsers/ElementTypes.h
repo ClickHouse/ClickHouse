@@ -1,5 +1,7 @@
 #pragma once
 
+#include <cstdint>
+
 namespace DB
 {
 // Enum values match simdjson's for fast conversion

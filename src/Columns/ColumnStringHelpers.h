@@ -3,7 +3,6 @@
 #include <cstring>
 
 #include <Common/Exception.h>
-#include <Columns/ColumnString.h>
 #include <Columns/ColumnFixedString.h>
 #include <IO/WriteBufferFromVector.h>
 

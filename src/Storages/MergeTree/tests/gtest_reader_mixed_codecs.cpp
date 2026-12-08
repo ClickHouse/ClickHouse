@@ -9,7 +9,6 @@
 #include <Storages/MergeTree/DataPartStorageOnDiskFull.h>
 #include <Storages/MergeTree/MergeTreeIOSettings.h>
 #include <Storages/MergeTree/MergeTreeReaderStream.h>
-#include <Common/Exception.h>
 
 #include <gtest/gtest.h>
 
@@ -18,6 +17,14 @@
 
 /// The MergeTree reader uses `allow_different_codecs = true` by default, so one stream may hold blocks written with different codecs.
 /// This drives `MergeTreeReaderStreamSingleColumnWholePart` over a`.bin` whose blocks use NONE then LZ4. The reader must work.
+
+namespace DB
+{
+
+class Exception;
+
+}
+
 
 namespace DB::ErrorCodes
 {

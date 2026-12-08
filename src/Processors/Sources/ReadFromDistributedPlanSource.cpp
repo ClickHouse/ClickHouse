@@ -1,7 +1,5 @@
 #include <Processors/Sources/ReadFromDistributedPlanSource.h>
-#include <Processors/QueryPlan/QueryPlan.h>
 #include <QueryPipeline/DistributedPlanExecutor.h>
-#include <Interpreters/Context.h>
 #include <Processors/Chunk.h>
 #include <Common/CurrentThread.h>
 #include <Common/Exception.h>

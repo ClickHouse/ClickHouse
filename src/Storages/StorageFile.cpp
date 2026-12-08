@@ -1,5 +1,6 @@
 #include <base/pathToString.h>
 #include <Storages/StorageFile.h>
+#include <Processors/QueryPlan/BuildQueryPipelineSettings.h>
 #include <Storages/StorageFactory.h>
 #include <Storages/ColumnsDescription.h>
 #include <Storages/StorageInMemoryMetadata.h>
@@ -63,7 +64,6 @@
 #include <Processors/TopKThresholdTracker.h>
 #include <Processors/Transforms/AddingDefaultsTransform.h>
 #include <Processors/Transforms/ExtractColumnsTransform.h>
-#include <Processors/Formats/ISchemaReader.h>
 #include <Processors/Sources/NullSource.h>
 #include <Processors/Sources/ConstChunkGenerator.h>
 #include <Processors/Executors/PullingPipelineExecutor.h>
@@ -89,7 +89,6 @@
 #include <Formats/SchemaInferenceUtils.h>
 #include <base/defines.h>
 
-#include <Core/FormatFactorySettings.h>
 #include <Core/Settings.h>
 #include <Core/SettingsQuirks.h>
 
@@ -99,7 +98,6 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <filesystem>
-#include <shared_mutex>
 #include <algorithm>
 #include <limits>
 #include <optional>
@@ -109,7 +107,6 @@
 #include <Poco/String.h>
 
 #include <Columns/ColumnsNumber.h>
-#include <DataTypes/DataTypeLowCardinality.h>
 
 namespace ProfileEvents
 {

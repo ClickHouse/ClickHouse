@@ -1,10 +1,17 @@
 #pragma once
 #include <Processors/ISimpleTransform.h>
-#include <Columns/FilterDescription.h>
 #include <Storages/MergeTree/MarkRange.h>
 #include <Interpreters/SetSpillable.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <utility>
+
+namespace DB
+{
+
+struct IFilterDescription;
+
+}
+
 
 namespace DB
 {

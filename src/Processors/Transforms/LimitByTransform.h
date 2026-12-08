@@ -1,6 +1,5 @@
 #pragma once
 
-#include <Columns/IColumn.h>
 #include <Core/Names.h>
 #include <Core/SortDescription.h>
 #include <Processors/ISimpleTransform.h>

@@ -1,6 +1,9 @@
-#include <list>
 
-#include <Columns/ColumnSet.h>
+#include <Processors/QueryPlan/RuntimeFilterBloomSizing.h>
+#include <Processors/QueryPlan/BuildQueryPipelineSettings.h>
+#include <Core/Block.h>
+
+
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnsNumber.h>
 #include <Core/ProtocolDefines.h>

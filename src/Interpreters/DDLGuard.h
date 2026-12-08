@@ -1,5 +1,6 @@
 #pragma once
 
+#include <map>
 #include <Common/SharedMutex.h>
 #include <chrono>
 #include <mutex>

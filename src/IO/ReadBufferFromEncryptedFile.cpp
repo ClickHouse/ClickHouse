@@ -1,4 +1,6 @@
 #include <IO/ReadBufferFromEncryptedFile.h>
+#include <base/defines.h>
+
 
 #if USE_SSL
 #include <Common/logger_useful.h>

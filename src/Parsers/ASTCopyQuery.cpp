@@ -1,6 +1,5 @@
 #include <IO/Operators.h>
 #include <Parsers/ASTCopyQuery.h>
-#include <Common/Exception.h>
 
 namespace DB
 {

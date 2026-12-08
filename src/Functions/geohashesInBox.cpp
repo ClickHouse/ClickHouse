@@ -6,7 +6,6 @@
 
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnString.h>
-#include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeString.h>
 
 #include <memory>

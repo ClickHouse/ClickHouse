@@ -1,6 +1,5 @@
 #pragma once
 
-#include <DataTypes/IDataType.h>
 #include <DataTypes/DataTypesBinaryEncoding.h>
 #include <Interpreters/Context_fwd.h>
 

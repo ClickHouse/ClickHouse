@@ -3,13 +3,10 @@
 #include <Disks/DiskType.h>
 #include <Disks/IDisk.h>
 #include <Disks/DiskObjectStorage/MetadataStorages/IMetadataStorage.h>
-#include <Disks/DiskObjectStorage/MetadataStorages/MetadataOperationsHolder.h>
-#include <Disks/DiskObjectStorage/MetadataStorages/MetadataStorageTransactionState.h>
 
 #include <Core/Types.h>
 
 #include <Common/CacheBase.h>
-#include <Common/ObjectStorageKeyGenerator.h>
 
 namespace DB
 {

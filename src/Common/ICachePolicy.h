@@ -1,5 +1,6 @@
 #pragma once
 
+#include <vector>
 #include <Common/ICachePolicyUserQuota.h>
 #include <base/UUID.h>
 

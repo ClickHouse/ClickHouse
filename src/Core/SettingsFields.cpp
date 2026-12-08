@@ -1,4 +1,4 @@
-#include <Core/ProtocolDefines.h>
+
 #include <Formats/FormatSettings.h>
 #include <Columns/IColumn.h>
 #include <Core/AccurateComparison.h>
@@ -14,7 +14,6 @@
 #include <DataTypes/Serializations/ISerialization.h>
 #include <Common/DateLUTImpl.h>
 #include <Common/getNumberOfCPUCoresToUse.h>
-#include <Common/logger_useful.h>
 
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wimplicit-int-conversion"

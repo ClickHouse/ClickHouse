@@ -1,6 +1,9 @@
 #pragma once
 
 #include <Functions/JSONPath/Generator/IGenerator.h>
+#include <Functions/JSONPath/ASTs/ASTJSONPathStar.h>
+#include <Functions/JSONPath/ASTs/ASTJSONPathRoot.h>
+#include <Functions/JSONPath/ASTs/ASTJSONPathQuery.h>
 #include <Functions/JSONPath/Generator/VisitorJSONPathMemberAccess.h>
 #include <Functions/JSONPath/Generator/VisitorJSONPathRange.h>
 #include <Functions/JSONPath/Generator/VisitorJSONPathRoot.h>

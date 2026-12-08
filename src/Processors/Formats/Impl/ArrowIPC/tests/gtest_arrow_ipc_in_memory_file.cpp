@@ -3,7 +3,6 @@
 #if USE_ARROW
 
 #include <IO/ReadHelpers.h>
-#include <IO/SeekableReadBuffer.h>
 #include <Processors/Formats/Impl/ArrowIPC/MessageReader.h>
 
 using namespace DB;

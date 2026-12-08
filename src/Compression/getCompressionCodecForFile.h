@@ -1,7 +1,6 @@
 #pragma once
 
 #include <Compression/ICompressionCodec.h>
-#include <Disks/IDisk.h>
 #include <Storages/MergeTree/IDataPartStorage.h>
 
 namespace DB

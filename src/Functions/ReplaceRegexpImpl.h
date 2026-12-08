@@ -1,9 +1,9 @@
 #pragma once
 
 #include <Columns/ColumnString.h>
+#include <Interpreters/JIT/callJITFunction.h>
 #include <Common/OptimizedRegularExpression.h>
 #include <Common/VectorWithMemoryTracking.h>
-#include <Common/re2.h>
 #include <Functions/Regexps.h>
 #include <Functions/ReplaceStringImpl.h>
 #include <Interpreters/JIT/CompileRegexp.h>
@@ -11,7 +11,6 @@
 
 #include <functional>
 #include <limits>
-#include <vector>
 
 namespace DB
 {

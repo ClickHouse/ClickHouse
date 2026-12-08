@@ -13,7 +13,6 @@
 #include <Interpreters/ActionsDAG.h>
 #include <Interpreters/Aggregator.h>
 #include <Interpreters/PreparedSets.h>
-#include <Functions/FunctionHelpers.h>
 #include <Parsers/ExpressionOperatorPrettyLookup.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
@@ -38,7 +37,6 @@
 #include <fmt/ranges.h>
 #include <optional>
 #include <string_view>
-#include <unordered_set>
 #include <variant>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 

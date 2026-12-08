@@ -2,7 +2,14 @@
 
 #include <DataTypes/IDataType_fwd.h>
 #include <DataTypes/Serializations/SimpleTextSerialization.h>
-#include <DataTypes/Serializations/SerializationNamed.h>
+
+namespace DB
+{
+
+class SerializationNamed;
+
+}
+
 
 namespace DB
 {

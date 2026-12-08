@@ -1,5 +1,8 @@
 #include <Server/TLSHandler.h>
 
+
+#include <Server/TCPProtocolStackData.h>
+
 #include <Common/Exception.h>
 #include <Common/logger_useful.h>
 

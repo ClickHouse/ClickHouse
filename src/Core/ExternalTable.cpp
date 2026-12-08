@@ -3,7 +3,6 @@
 #include <Core/ColumnsWithTypeAndName.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <Processors/Executors/PullingPipelineExecutor.h>
-#include <Processors/Sources/SourceFromSingleChunk.h>
 #include <boost/program_options.hpp>
 #include <DataTypes/DataTypeFactory.h>
 #include <Storages/IStorage.h>

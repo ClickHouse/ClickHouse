@@ -4,7 +4,6 @@
 #include <optional>
 #include <string>
 
-#include <base/types.h>
 #include <Common/re2.h>
 #include <Common/Logger.h>
 

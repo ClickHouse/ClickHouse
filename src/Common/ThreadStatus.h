@@ -14,8 +14,6 @@
 #include <Common/Scheduler/ResourceLink.h>
 #include <Common/UntrackedMemoryRegistry.h>
 
-#include <boost/noncopyable.hpp>
-
 #include <atomic>
 #include <functional>
 #include <mutex>

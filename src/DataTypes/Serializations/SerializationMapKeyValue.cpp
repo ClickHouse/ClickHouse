@@ -1,9 +1,9 @@
 #include <DataTypes/Serializations/SerializationMapKeyValue.h>
 #include <DataTypes/Serializations/SerializationMap.h>
 
-#include <Columns/ColumnArray.h>
+#include <Common/assert_cast.h>
 #include <Columns/ColumnMap.h>
-#include <DataTypes/DataTypeMap.h>
+#include <DataTypes/IDataType.h>
 #include <DataTypes/DataTypeMapHelpers.h>
 #include <Common/Exception.h>
 

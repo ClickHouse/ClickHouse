@@ -9,7 +9,6 @@
 #include <Common/assert_cast.h>
 #include <Common/StringUtils.h>
 #include <cctype>
-#include <ranges>
 
 #include <Poco/JSON/Array.h>
 #include <Poco/JSON/Object.h>

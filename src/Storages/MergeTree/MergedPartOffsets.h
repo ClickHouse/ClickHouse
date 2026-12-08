@@ -1,7 +1,6 @@
 #pragma once
 
 #include <base/types.h>
-#include <Common/Allocator.h>
 #include <Common/Arena.h>
 #include <Common/BitHelpers.h>
 #include <Common/PODArray.h>

@@ -4,7 +4,6 @@
 
 #if USE_AWS_S3
 
-#include <mutex>
 #include <Common/SecretString.h>
 #include <Databases/IDatabase.h>
 #include <Parsers/IAST_fwd.h>

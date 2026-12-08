@@ -3,7 +3,6 @@
 #include <Databases/IDatabase.h>
 
 #include <Interpreters/DatabaseCatalog.h>
-#include <Storages/IStorage.h>
 #include <Storages/System/SystemTableSourceRegistry.h>
 #include <Core/UUID.h>
 

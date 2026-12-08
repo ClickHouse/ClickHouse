@@ -1,9 +1,7 @@
 #include <Columns/ColumnTuple.h>
 
 #include <Columns/ColumnCompressed.h>
-#include <Columns/IColumnImpl.h>
 #include <Core/Field.h>
-#include <Processors/Transforms/ColumnGathererTransform.h>
 #include <IO/Operators.h>
 #include <IO/WriteBufferFromString.h>
 #include <Common/Arena.h>
@@ -12,8 +10,6 @@
 #include <Common/iota.h>
 #include <Common/typeid_cast.h>
 #include <Columns/ColumnsCommon.h>
-#include <DataTypes/Serializations/SerializationInfoTuple.h>
-#include <base/sort.h>
 
 
 namespace DB

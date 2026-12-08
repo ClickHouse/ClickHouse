@@ -4,8 +4,6 @@
 #include <IO/ReadBuffer.h>
 #include <Storages/Kafka/IKafkaExceptionInfoSink.h>
 #include <Storages/Kafka/StorageKafkaUtils.h>
-#include <boost/circular_buffer.hpp>
-#include <cppkafka/cppkafka.h>
 #include <Common/CurrentMetrics.h>
 #include <Common/DateLUT.h>
 

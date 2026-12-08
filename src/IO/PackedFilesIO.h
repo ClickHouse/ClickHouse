@@ -1,7 +1,6 @@
 #pragma once
 #include <Common/MapWithMemoryTracking.h>
 #include <base/types.h>
-#include <map>
 
 namespace DB
 {

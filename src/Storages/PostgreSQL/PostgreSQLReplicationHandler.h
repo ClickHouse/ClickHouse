@@ -1,10 +1,9 @@
 #pragma once
 
 #include <Storages/PostgreSQL/MaterializedPostgreSQLConsumer.h>
+#include <Core/BackgroundSchedulePoolTaskHolder.h>
 #include <Databases/PostgreSQL/fetchPostgreSQLTableStructure.h>
 #include <Core/BackgroundSchedulePool.h>
-#include <Core/PostgreSQL/Utils.h>
-#include <Parsers/ASTCreateQuery.h>
 
 
 namespace DB

@@ -1,6 +1,6 @@
 #pragma once
 
-#include <sys/types.h>
+#include <fcntl.h>
 
 #include <Common/CurrentMetrics.h>
 #include <Common/IThrottler.h>

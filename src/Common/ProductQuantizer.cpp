@@ -1,9 +1,6 @@
 #include <Common/ProductQuantizer.h>
 
-#include <Common/Exception.h>
-
 #include <DataTypes/DataTypeFixedString.h>
-#include <base/defines.h>
 
 #include <algorithm>
 #include <cmath>

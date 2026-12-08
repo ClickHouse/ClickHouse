@@ -4,12 +4,10 @@
 
 #if USE_EMBEDDED_COMPILER
 
-#    include <base/sanitizer_defs.h>
 #    include <AggregateFunctions/IAggregateFunction_fwd.h>
 #    include <Core/SortDescription.h>
 #    include <Functions/IFunction.h>
 #    include <Interpreters/JIT/CHJIT.h>
-#    include <Interpreters/JIT/callJITFunction.h>
 
 
 namespace DB

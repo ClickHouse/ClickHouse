@@ -1,7 +1,5 @@
 #include <Analyzer/Passes/UniqInjectiveFunctionsEliminationPass.h>
 
-#include <Functions/IFunction.h>
-
 #include <AggregateFunctions/AggregateFunctionFactory.h>
 #include <AggregateFunctions/IAggregateFunction.h>
 
@@ -12,7 +10,6 @@
 #include <Core/Settings.h>
 
 #include <DataTypes/DataTypeNullable.h>
-#include <DataTypes/IDataType.h>
 
 
 namespace DB

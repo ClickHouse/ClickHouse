@@ -14,7 +14,6 @@
 #include <vector>
 #include <ranges>
 #include <base/types.h>
-#include <Common/Exception.h>
 #include <Common/scope_guard_safe.h>
 #include <Common/ErrnoException.h>
 #include <Common/levenshteinDistance.h>

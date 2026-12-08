@@ -5,7 +5,6 @@
 #include <Interpreters/IdentifierSemantic.h>
 
 #include <Common/typeid_cast.h>
-#include <Common/StringUtils.h>
 #include <DataTypes/DataTypeTuple.h>
 
 #include <Parsers/ASTIdentifier.h>
@@ -18,8 +17,6 @@
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTColumnsMatcher.h>
-#include <Parsers/ASTColumnsTransformers.h>
-#include <Storages/StorageView.h>
 #include <Common/re2.h>
 #include <AggregateFunctions/Combinators/AggregateFunctionCombinatorFactory.h>
 

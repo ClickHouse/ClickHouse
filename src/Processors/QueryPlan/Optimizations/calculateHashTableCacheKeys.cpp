@@ -3,6 +3,9 @@
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/ListWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <Processors/QueryPlan/JoinStep.h>
+
+
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
 
 #include <Analyzer/TableFunctionNode.h>

@@ -1,9 +1,7 @@
 #pragma once
 
-#include <Poco/Logger.h>
 #include <Poco/Net/TCPServerConnection.h>
 #include <Poco/Net/NetException.h>
-#include <Poco/Util/LayeredConfiguration.h>
 #include <Server/TLSHandler.h>
 #include <Server/IServer.h>
 #include <Server/TCPServer.h>

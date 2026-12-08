@@ -6,7 +6,6 @@
 #include <base/defines.h>
 #include <base/scope_guard.h>
 #include <fmt/format.h>
-#include <Common/ErrorCodes.h>
 #include <Common/MemoryTracker.h>
 #include <Common/Exception.h>
 #include <Common/ProfileEvents.h>

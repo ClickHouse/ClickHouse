@@ -1,5 +1,4 @@
 #include <QueryPipeline/QueryPlanResourceHolder.h>
-#include <Processors/QueryPlan/QueryPlan.h>
 
 namespace DB
 {

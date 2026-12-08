@@ -1,13 +1,18 @@
 #pragma once
 
 #include <atomic>
-#include <Core/Block.h>
 
 #include <Common/Geometry/Float32Types.h>
 #include <Dictionaries/DictionaryStructure.h>
 #include <Dictionaries/IDictionary.h>
 #include <Dictionaries/IDictionarySource.h>
-#include <Dictionaries/DictionaryHelpers.h>
+
+namespace DB
+{
+
+class Block;
+
+}
 
 
 namespace DB

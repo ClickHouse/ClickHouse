@@ -3,7 +3,6 @@
 #include <Access/IAccessEntity.h>
 #include <Access/RolesOrUsersSet.h>
 #include <Access/Common/RowPolicyDefs.h>
-#include <Core/Types.h>
 #include <Parsers/IAST_fwd.h>
 #include <array>
 

@@ -1,11 +1,11 @@
 #pragma once
 
 #include <DataTypes/IDataType.h>
-#include <base/defines.h>
+#include <Core/Types.h>
+#include <base/Decimal.h>
 #include <base/types.h>
 #include <Common/Concepts.h>
 
-#include <algorithm>
 #include <optional>
 
 namespace DB

@@ -1,5 +1,5 @@
 #pragma once
-#include <Common/ZooKeeper/ZooKeeperCommon.h>
+#include <Common/SharedMutex.h>
 #include <Common/ZooKeeper/IKeeper.h>
 #include <unordered_map>
 #include <base/sanitizer_defs.h>

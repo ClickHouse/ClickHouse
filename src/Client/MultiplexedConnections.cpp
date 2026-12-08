@@ -10,8 +10,6 @@
 #include <IO/ConnectionTimeouts.h>
 #include <IO/Operators.h>
 #include <Interpreters/ClientInfo.h>
-#include <base/getThreadId.h>
-#include <Common/Hex.h>
 
 namespace DB
 {

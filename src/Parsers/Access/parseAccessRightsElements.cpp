@@ -1,4 +1,5 @@
 #include <Common/StringUtils.h>
+#include <Parsers/ExpressionElementParsers.h>
 #include <Parsers/Access/parseAccessRightsElements.h>
 
 #include <Access/Common/AccessRightsElement.h>

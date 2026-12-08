@@ -1,8 +1,9 @@
 #pragma once
 
-#include <Common/PODArray.h>
 #include <Storages/MergeTree/TextIndexBlockedPositionsCodec.h>
 #include <Storages/MergeTree/TextIndexPostingsRankCursor.h>
+#include <base/types.h>
+#include <Common/PODArray_fwd.h>
 
 #include <absl/container/flat_hash_map.h>
 

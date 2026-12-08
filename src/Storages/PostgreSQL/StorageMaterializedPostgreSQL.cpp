@@ -1,13 +1,14 @@
 #include <Storages/PostgreSQL/StorageMaterializedPostgreSQL.h>
+
+
+#include <Core/PostgreSQL/Utils.h>
+
+
 #include <Storages/PostgreSQL/MaterializedPostgreSQLSettings.h>
 #include <Core/UUID.h>
 
 #if USE_LIBPQXX
 #include <Common/logger_useful.h>
-
-#include <Common/Macros.h>
-#include <Common/parseAddress.h>
-#include <Common/assert_cast.h>
 
 #include <Core/Settings.h>
 #include <Core/PostgreSQL/Connection.h>
@@ -16,7 +17,6 @@
 #include <DataTypes/DataTypesNumber.h>
 
 #include <Formats/FormatFactory.h>
-#include <Formats/FormatSettings.h>
 
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/ReadFromPreparedSource.h>
@@ -25,7 +25,6 @@
 #include <Parsers/ASTDataType.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
-#include <Parsers/ASTTablesInSelectQuery.h>
 #include <Parsers/ExpressionListParsers.h>
 
 #include <Databases/LoadingStrictnessLevel.h>
@@ -39,7 +38,6 @@
 #include <Storages/ReadFinalForExternalReplicaStorage.h>
 #include <Storages/StoragePostgreSQL.h>
 
-#include <QueryPipeline/Pipe.h>
 #include <Storages/NamedCollectionsHelpers.h>
 
 

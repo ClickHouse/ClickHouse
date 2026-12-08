@@ -1,8 +1,8 @@
 #pragma once
 
 #include <Processors/QueryPlan/Optimizations/Cascades/Statistics.h>
+#include <Interpreters/ActionsDAG.h>
 #include <Processors/QueryPlan/Optimizations/Cascades/Group.h>
-#include <Processors/QueryPlan/Optimizations/Cascades/GroupExpression.h>
 #include <Core/Joins.h>
 #include <Common/Logger.h>
 #include <Common/VectorWithMemoryTracking.h>

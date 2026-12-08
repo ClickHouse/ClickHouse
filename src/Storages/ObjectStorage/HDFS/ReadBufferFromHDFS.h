@@ -3,8 +3,6 @@
 #include "config.h"
 
 #if USE_HDFS
-#include <IO/ReadBuffer.h>
-#include <IO/BufferWithOwnMemory.h>
 #include <memory>
 #include <base/types.h>
 #include <IO/ReadBufferFromFileBase.h>

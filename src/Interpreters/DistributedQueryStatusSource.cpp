@@ -1,4 +1,8 @@
 #include <Core/Block.h>
+
+#include <fmt/ranges.h>
+
+#include <Common/ZooKeeper/ZooKeeperRetries.h>
 #include <Core/Settings.h>
 #include <Core/SettingsEnums.h>
 #include <DataTypes/DataTypeEnum.h>

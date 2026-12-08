@@ -1,8 +1,8 @@
 #pragma once
 
-#include <base/types.h>
 #include <Common/ProfileEvents.h>
-#include <Common/Throttler.h>
+
+#include <Common/IThrottler.h>
 
 
 namespace DB

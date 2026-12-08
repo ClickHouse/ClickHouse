@@ -10,8 +10,6 @@
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeFixedString.h>
 #include <DataTypes/DataTypeString.h>
-#include <DataTypes/DataTypesDecimal.h>
-#include <DataTypes/DataTypeIPv4andIPv6.h>
 #include <Poco/ByteOrder.h>
 #include <Common/formatIPv6.h>
 #include <Interpreters/Context.h>
@@ -23,11 +21,9 @@
 #include <Dictionaries/DictionarySourceHelpers.h>
 #include <Dictionaries/DictionaryPipelineExecutor.h>
 #include <Dictionaries/DictionaryFactory.h>
-#include <Functions/FunctionHelpers.h>
 
 #include <charconv>
 #include <ranges>
-#include <stack>
 
 
 namespace DB

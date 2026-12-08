@@ -1,8 +1,6 @@
 #include <Processors/Formats/ISchemaReader.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Formats/SchemaInferenceUtils.h>
-#include <DataTypes/DataTypeString.h>
-#include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/getLeastSupertype.h>
 #include <Common/logger_useful.h>
 #include <Interpreters/parseColumnsListForTableFunction.h>

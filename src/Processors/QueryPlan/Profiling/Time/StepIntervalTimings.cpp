@@ -1,7 +1,5 @@
-#include <Core/Types.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
-#include <Common/DequeWithMemoryTracking.h>
 #include <base/defines.h>
 #include <Processors/QueryPlan/Profiling/Time/StepIntervalTimings.h>
 #include <Processors/QueryPlan/Profiling/Time/TimeIntervals.h>

@@ -1,4 +1,8 @@
 #include <Server/StatelessWorker/StatelessWorkersProviderRegistry.h>
+#include <Common/logger_useful.h>
+#include <string>
+
+
 #include <Server/StatelessWorker/StatelessWorkersProviderFactory.h>
 #include <Interpreters/Context.h>
 #include <Common/Exception.h>

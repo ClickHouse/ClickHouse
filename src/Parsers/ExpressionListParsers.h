@@ -1,13 +1,9 @@
 #pragma once
 
-#include <list>
-
 #include <Parsers/IParserBase.h>
 #include <Parsers/CommonParsers.h>
 
-#include <Parsers/ExpressionElementParsers.h>
 #include <Parsers/SelectUnionMode.h>
-#include <Common/IntervalKind.h>
 
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wc99-extensions"

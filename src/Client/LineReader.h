@@ -3,9 +3,7 @@
 #include <iostream>
 #include <unistd.h>
 #include <mutex>
-#include <atomic>
 #include <vector>
-#include <optional>
 #include <string_view>
 #include <unordered_set>
 #include <replxx.hxx>

@@ -4,9 +4,7 @@
 #include <Parsers/IAST_fwd.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTFunction.h>
-#include <Parsers/ASTConstraintDeclaration.h>
 #include <Storages/StorageInMemoryMetadata.h>
-#include <Parsers/ASTSelectQuery.h>
 
 namespace DB
 {

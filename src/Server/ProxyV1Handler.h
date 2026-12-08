@@ -2,8 +2,14 @@
 
 #include <Common/Logger.h>
 #include <Poco/Net/TCPServerConnection.h>
-#include <Server/IServer.h>
-#include <Server/TCPProtocolStackData.h>
+
+namespace DB
+{
+
+class IServer;
+struct TCPProtocolStackData;
+
+}
 
 
 namespace DB

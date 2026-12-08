@@ -4,9 +4,16 @@
 #include <optional>
 #include <string_view>
 
-#include <Core/Block.h>
-#include <Core/Field.h>
 #include <DataTypes/IDataType.h>
+
+namespace DB
+{
+
+class Block;
+class Field;
+
+}
+
 
 namespace DB
 {

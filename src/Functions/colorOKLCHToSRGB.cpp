@@ -1,10 +1,7 @@
-#include <Columns/ColumnVector.h>
-#include <Columns/ColumnsNumber.h>
-#include <Core/Field.h>
-#include <DataTypes/DataTypesNumber.h>
+
+
 #include <Functions/ColorConversion.h>
 #include <Functions/FunctionFactory.h>
-#include <Functions/ITupleFunction.h>
 #include <Common/sinCos.h>
 
 namespace DB

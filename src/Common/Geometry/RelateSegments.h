@@ -1,14 +1,14 @@
 #pragma once
 
 #include <Common/Geometry/Math.h>
-#include <Common/Geometry/OverlayTypes.h>
+#include <Common/Geometry/OverlayTypes.h> // IWYU pragma: keep
 #include <Common/Geometry/Partition.h>
 #include <Common/Geometry/PointInGeometry.h>
 #include <Common/Geometry/Sections.h>
-#include <Common/Geometry/SegmentEnvelope.h>
+#include <Common/Geometry/SegmentEnvelope.h> // IWYU pragma: keep
 #include <Common/Geometry/SegmentIntersection.h>
-#include <Common/Geometry/SphericalSegmentEnvelope.h>
-#include <Common/Geometry/SphericalSegmentIntersection.h>
+#include <Common/Geometry/SphericalSegmentEnvelope.h> // IWYU pragma: keep
+#include <Common/Geometry/SphericalSegmentIntersection.h> // IWYU pragma: keep
 #include <Common/Geometry/Types.h>
 
 #include <base/defines.h>

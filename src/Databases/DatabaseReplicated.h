@@ -7,12 +7,18 @@
 #include <Databases/DatabaseAtomic.h>
 #include <Databases/DatabaseReplicatedSettings.h>
 #include <Interpreters/Context_fwd.h>
-#include <Interpreters/QueryFlags.h>
 #include <Parsers/SyncReplicaMode.h>
 #include <QueryPipeline/BlockIO.h>
 #include <base/defines.h>
 #include <Common/SecretString.h>
 #include <Common/ZooKeeper/IKeeper.h>
+
+namespace DB
+{
+
+struct QueryFlags;
+
+}
 
 
 namespace zkutil

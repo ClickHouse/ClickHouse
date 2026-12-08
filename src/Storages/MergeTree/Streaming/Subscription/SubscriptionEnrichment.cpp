@@ -1,4 +1,6 @@
 #include <Storages/MergeTree/Streaming/Subscription/SubscriptionEnrichment.h>
+#include <Storages/MergeTree/Streaming/Subscription/MergeTreeBoundsSubscription.h>
+#include <Storages/MergeTree/MergeTreePartInfo.h>
 
 namespace DB
 {

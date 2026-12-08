@@ -39,7 +39,6 @@
 
 #include <algorithm>
 #include <memory>
-#include <string>
 
 
 namespace ProfileEvents

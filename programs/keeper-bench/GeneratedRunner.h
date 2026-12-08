@@ -4,9 +4,16 @@
 #include <Common/Config/ConfigProcessor.h>
 #include <Common/Stopwatch.h>
 #include <Common/ThreadPool.h>
-#include <Common/ZooKeeper/ZooKeeperImpl.h>
 
-#include <Generator.h>
+namespace Coordination
+{
+
+class ZooKeeper;
+
+}
+
+
+class Generator;
 #include <NodesSetup.h>
 #include <RunnerCommon.h>
 #include <Stats.h>

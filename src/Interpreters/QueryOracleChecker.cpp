@@ -1,4 +1,5 @@
 #include <Interpreters/QueryOracleChecker.h>
+#include <Parsers/ASTQueryParameter.h>
 
 #include <Access/EnabledRowPolicies.h>
 #include <AggregateFunctions/AggregateFunctionFactory.h>
@@ -8,7 +9,7 @@
 #include <Common/ThreadStatus.h>
 #include <Core/Settings.h>
 #include <Interpreters/Context.h>
-#include <Interpreters/GetAggregatesVisitor.h>
+#include <Parsers/ASTSubquery.h>
 #include <Interpreters/executeQuery.h>
 #include <Interpreters/misc.h>
 #include <Parsers/ASTExpressionList.h>
@@ -49,7 +50,6 @@
 #include <IO/WriteBufferFromString.h>
 #include <IO/ReadBufferFromString.h>
 #include <Common/QueryFuzzer.h>
-#include <Common/quoteString.h>
 #include <Common/thread_local_rng.h>
 #include <Poco/String.h>
 

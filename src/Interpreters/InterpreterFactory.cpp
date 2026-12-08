@@ -65,13 +65,10 @@
 #include <Parsers/ASTDescribeCacheQuery.h>
 
 #include <Interpreters/InterpreterFactory.h>
-#include <Interpreters/InterpreterSelectQueryAnalyzer.h>
-#include <Interpreters/OpenTelemetrySpanLog.h>
 #include <Interpreters/Context.h>
 
 #include <Parsers/ASTSystemQuery.h>
 #include <Common/ProfileEvents.h>
-#include <Common/typeid_cast.h>
 #include <Core/Settings.h>
 
 

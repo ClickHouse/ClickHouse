@@ -1,4 +1,5 @@
 #include <Columns/ColumnConst.h>
+#include <IO/PeekableReadBuffer.h>
 #include <Formats/FormatFactory.h>
 #include <Processors/Formats/Impl/JSONAsStringRowInputFormat.h>
 #include <Formats/JSONUtils.h>

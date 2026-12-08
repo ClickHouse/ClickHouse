@@ -12,7 +12,6 @@
 #include <Functions/h3GeometryToCells.h>
 #include <Functions/IFunction.h>
 
-
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/IDataType.h>

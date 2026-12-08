@@ -2,7 +2,6 @@
 #include <DataTypes/DataTypeDateTime.h>
 
 #include <Functions/IFunction.h>
-#include <Core/DecimalFunctions.h>
 #include <Functions/FunctionFactory.h>
 #include <Core/Field.h>
 

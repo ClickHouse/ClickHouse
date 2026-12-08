@@ -5,7 +5,6 @@
 #include <Coordination/KeeperStorage_fwd.h>
 
 #include <algorithm>
-#include <limits>
 #include <ranges>
 #include <shared_mutex>
 
@@ -14,7 +13,6 @@
 #include <Common/ProfileEvents.h>
 #include <Common/Stopwatch.h>
 #include <Common/StringHashForHeterogeneousLookup.h>
-#include <Common/StringUtils.h>
 #include <Common/ZooKeeper/IKeeper.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Common/ZooKeeper/ZooKeeperConstants.h>

@@ -4,6 +4,8 @@
 #include <Coordination/tests/gtest_coordination_common.h>
 
 #include <Coordination/KeeperSnapshotManager.h>
+#include <Coordination/KeeperMemNodesStorage.h>
+#include <Coordination/KeeperStorageImpl.h>
 #include <Coordination/ZooKeeperDataReader.h>
 
 #include <Common/ZooKeeper/ZooKeeperIO.h>

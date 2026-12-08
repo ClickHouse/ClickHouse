@@ -4,8 +4,8 @@
 #include <Processors/QueryPlan/Serialization.h>
 #include <Processors/QueryPlan/IParameterLookup.h>
 #include <Processors/QueryPlan/ExchangeLookup.h>
-#include <Processors/QueryPlan/LogicalExchangeStep.h>
 #include <Processors/Transforms/SquashingTransform.h>
+#include <Processors/QueryPlan/BuildQueryPipelineSettings.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
 #include <QueryPipeline/Pipe.h>
 #include <QueryPipeline/scatterByPartition.h>

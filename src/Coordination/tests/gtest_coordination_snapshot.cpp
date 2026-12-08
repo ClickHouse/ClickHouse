@@ -1,7 +1,11 @@
 #include "config.h"
+#include <Interpreters/Context_fwd.h>
 
 #if USE_NURAFT
 #include <Coordination/tests/gtest_coordination_common.h>
+#include <Coordination/KeeperStorageImpl.h>
+#include <Coordination/KeeperMemNodesStorage.h>
+#include <Coordination/KeeperStorage_fwd.h>
 
 #include <Coordination/KeeperCommon.h>
 #include <Coordination/KeeperLogStore.h>

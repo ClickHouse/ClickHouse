@@ -6,7 +6,6 @@
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnConst.h>
 #include <DataTypes/DataTypesNumber.h>
-#include <Storages/IStorage.h>
 #include <Storages/StorageAlias.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>

@@ -1,4 +1,8 @@
 #include <Common/Scheduler/WorkloadResourceManager.h>
+
+
+#include <Common/Scheduler/Workload/IWorkloadEntityStorage.h>
+#include <Common/Scheduler/ResourceRequest.h>
 #include <Common/Scheduler/ResourceSchedulingContext.h>
 #include <Common/Stopwatch.h>
 

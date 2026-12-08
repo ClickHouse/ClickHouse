@@ -1,7 +1,8 @@
 #include <base/pathToString.h>
 #include <Processors/Formats/InputFormatErrorsLogger.h>
-#include <Processors/Formats/IRowOutputFormat.h>
-#include <Processors/Port.h>
+#include <IO/WriteBufferFromFile.h>
+#include <Processors/Formats/IOutputFormat.h>
+
 #include <Interpreters/Context.h>
 #include <DataTypes/DataTypeDateTime.h>
 #include <DataTypes/DataTypeNullable.h>

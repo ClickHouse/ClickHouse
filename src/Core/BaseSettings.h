@@ -8,12 +8,10 @@
 #include <Common/FieldVisitorToString.h>
 #include <Common/SettingsChanges.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
-#include <Common/VectorWithMemoryTracking.h>
 
 #include <optional>
 #include <string_view>
 #include <type_traits>
-#include <unordered_map>
 
 #include <boost/blank.hpp>
 

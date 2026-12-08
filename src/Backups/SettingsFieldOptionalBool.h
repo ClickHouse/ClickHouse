@@ -1,7 +1,7 @@
 #pragma once
 
 #include <optional>
-#include <Core/SettingsFields.h>
+#include <Core/Field.h>
 
 namespace DB
 {

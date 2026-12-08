@@ -1,10 +1,9 @@
-#include <Storages/MergeTree/ReplicatedMergeTreeSink.h>
+
 #include <Interpreters/InsertDeduplication.h>
 #include <Processors/Chunk.h>
 #include <Columns/IColumn.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypeString.h>
-#include <Common/PODArray.h>
 #include <base/defines.h>
 
 #include <cstddef>

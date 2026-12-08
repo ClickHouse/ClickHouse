@@ -3,8 +3,6 @@
 #include <bit>
 #include <Common/VectorWithMemoryTracking.h>
 #include <concepts>
-#include <optional>
-#include <vector>
 #include <Common/logger_useful.h>
 #include <base/types.h>
 #include <base/sanitizer_defs.h>

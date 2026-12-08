@@ -1,6 +1,11 @@
 #include <base/pathToString.h>
 #include <Storages/MergeTree/MergeTreeDataPartCompact.h>
-#include <DataTypes/NestedUtils.h>
+#include <IO/ReadHelpers.h>
+#include <IO/WriteHelpers.h>
+#include <Compression/CompressedReadBufferFromFile.h>
+
+#include <IO/PackedFilesWriter.h>
+
 #include <Storages/MergeTree/MergeTreeReaderCompactSingleBuffer.h>
 #include <Storages/MergeTree/MergeTreeDataPartWriterCompact.h>
 #include <Storages/MergeTree/LoadedMergeTreeDataPartInfoForReader.h>

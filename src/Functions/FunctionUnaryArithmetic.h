@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Functions/FunctionFactory.h>
 #include <Columns/ColumnDecimal.h>
 #include <Columns/ColumnFixedString.h>
 #include <Columns/ColumnString.h>

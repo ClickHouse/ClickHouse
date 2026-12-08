@@ -2,7 +2,6 @@
 #include <Parsers/Access/ASTShowGrantsQuery.h>
 #include <Parsers/Access/ASTRolesOrUsersSet.h>
 #include <Parsers/Access/ParserRolesOrUsersSet.h>
-#include <Parsers/Access/parseUserName.h>
 #include <Parsers/CommonParsers.h>
 
 

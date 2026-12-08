@@ -1,11 +1,10 @@
 #include <base/sanitizer_defs.h>
+#include <Common/TargetSpecific.h>
 #include <Common/VectorQuantizer.h>
 
 #include <Common/Exception.h>
 #include <Common/HadamardTransform.h>
-#include <Common/HashTable/HashMap.h>
 #include <Common/LloydMaxQuantizer.h>
-#include <Common/TargetSpecific.h>
 
 #include <algorithm>
 #include <bit>

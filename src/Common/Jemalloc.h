@@ -27,7 +27,7 @@ constexpr auto config_profiler_sampling_rate = "jemalloc_profiler_sampling_rate"
 
 #include <string_view>
 #include <base/defines.h>
-#include <Common/logger_useful.h>
+#include <base/EnumReflection.h> // IWYU pragma: keep
 #include <jemalloc/jemalloc.h>
 
 namespace DB

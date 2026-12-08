@@ -2,7 +2,7 @@
 
 #include <Interpreters/Context_fwd.h>
 #include <Storages/BigQuery/BigQueryConfiguration.h>
-#include <Common/logger_useful.h>
+#include <Common/Logger.h>
 
 #include <Poco/JSON/Array.h>
 #include <Poco/JSON/Object.h>

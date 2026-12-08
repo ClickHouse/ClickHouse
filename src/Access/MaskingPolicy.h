@@ -2,7 +2,6 @@
 
 #include <Access/IAccessEntity.h>
 #include <Access/RolesOrUsersSet.h>
-#include <Core/Types.h>
 #include <Parsers/IAST_fwd.h>
 #include <memory>
 

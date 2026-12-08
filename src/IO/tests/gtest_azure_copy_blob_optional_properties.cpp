@@ -10,7 +10,6 @@
 #include <Disks/DiskObjectStorage/ObjectStorages/AzureBlobStorage/AzureBlobStorageCommon.h>
 #include <IO/AzureBlobStorage/copyAzureBlobStorageFile.h>
 #include <IO/ReadSettings.h>
-#include <Common/logger_useful.h>
 
 #include <azure/core/http/raw_response.hpp>
 #include <azure/core/http/transport.hpp>
@@ -18,6 +17,7 @@
 #include <azure/storage/blobs/blob_container_client.hpp>
 
 #include <gtest/gtest.h>
+#include <Common/Logger.h>
 
 namespace
 {

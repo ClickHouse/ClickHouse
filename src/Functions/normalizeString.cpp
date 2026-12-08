@@ -3,14 +3,10 @@
 #if USE_ICU
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionStringToString.h>
-#include <unicode/rep.h>
-#include <unicode/unistr.h>
 #include <unicode/unorm2.h>
 #include <unicode/ustring.h>
 #include <unicode/utypes.h>
-#include <Common/logger_useful.h>
 #include <Columns/ColumnString.h>
-#include <Parsers/IAST_fwd.h>
 
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdisabled-macro-expansion"

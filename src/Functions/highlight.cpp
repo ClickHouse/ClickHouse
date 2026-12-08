@@ -4,7 +4,6 @@
 #include <Columns/ColumnString.h>
 #include <Common/FunctionDocumentation.h>
 #include <Core/Settings.h>
-#include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeString.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionHelpers.h>

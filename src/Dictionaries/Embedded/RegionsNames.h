@@ -1,10 +1,10 @@
 #pragma once
 
 #include <string>
+#include <Dictionaries/Embedded/GeodataProviders/Types.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Poco/Exception.h>
 #include <base/StringViewHash.h>
-#include <base/types.h>
 #include <Dictionaries/Embedded/GeodataProviders/INamesProvider.h>
 
 namespace DB

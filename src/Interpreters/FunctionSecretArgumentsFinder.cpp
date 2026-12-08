@@ -1,6 +1,6 @@
 #include <Interpreters/FunctionSecretArgumentsFinder.h>
+#include <Interpreters/SecretArgumentsSpec.h>
 
-#include <algorithm>
 
 #include <Core/Field.h>
 #include <Common/HiddenSecret.h>

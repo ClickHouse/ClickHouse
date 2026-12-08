@@ -1,6 +1,5 @@
 #include <Interpreters/ExternalLoaderDictionaryStorageConfigRepository.h>
 
-#include <Interpreters/Context.h>
 #include <Storages/StorageDictionary.h>
 
 namespace DB

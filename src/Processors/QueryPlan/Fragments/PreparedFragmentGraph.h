@@ -1,11 +1,9 @@
 #pragma once
 
-#include <Core/Types.h>
 #include <Processors/QueryPlan/Fragments/FragmentGraph.h>
 #include <Processors/QueryPlan/QueryPlanFormat.h>
 
 #include <string_view>
-#include <vector>
 #include <Common/VectorWithMemoryTracking.h>
 
 namespace DB

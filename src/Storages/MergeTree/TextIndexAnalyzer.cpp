@@ -2,7 +2,6 @@
 #include <Columns/ColumnString.h>
 #include <Common/ProfileEvents.h>
 #include <Common/StringUtils.h>
-#include <Common/typeid_cast.h>
 #include <algorithm>
 #include <cmath>
 

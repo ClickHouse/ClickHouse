@@ -1,9 +1,16 @@
 #pragma once
 
-#include <QueryPipeline/BlockIO.h>
 #include <Interpreters/Context_fwd.h>
 #include <Parsers/IAST_fwd.h>
 #include <Storages//IStorage_fwd.h>
+
+namespace DB
+{
+
+struct BlockIO;
+
+}
+
 
 namespace DB
 {

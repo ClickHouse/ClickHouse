@@ -2,9 +2,7 @@
 
 #include <Formats/IndexForNativeFormat.h>
 #include <Formats/NativeReaderTypeCache.h>
-#include <Formats/MarkInCompressedFile.h>
 #include <Core/Block.h>
-#include <Core/BlockMissingValues.h>
 #include <DataTypes/Serializations/ISerialization.h>
 
 #include <memory>
@@ -13,6 +11,7 @@
 namespace DB
 {
 
+class BlockMissingValues;
 class CompressedReadBufferFromFile;
 struct FormatSettings;
 

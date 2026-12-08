@@ -1,6 +1,7 @@
 #pragma once
 
 #include <memory>
+#include <Processors/Chunk.h>
 #include <mutex>
 
 #include <Columns/ColumnConst.h>
@@ -23,6 +24,8 @@
 
 namespace DB
 {
+
+class Pipe;
 
 namespace ErrorCodes
 {

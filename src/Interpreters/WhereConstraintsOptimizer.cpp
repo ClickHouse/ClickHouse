@@ -7,7 +7,6 @@
 #include <Storages/StorageInMemoryMetadata.h>
 #include <Interpreters/AddIndexConstraintsOptimizer.h>
 #include <Parsers/ASTSelectQuery.h>
-#include <Poco/Logger.h>
 
 
 namespace DB

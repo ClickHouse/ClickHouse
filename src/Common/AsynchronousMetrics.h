@@ -2,7 +2,6 @@
 
 #include <Server/ServerType.h>
 #include <Common/AsynchronousMetricsKeyValuesMode.h>
-#include <Common/CgroupsMemoryUsageObserver.h>
 #include <Common/MemoryStatisticsOS.h>
 #include <Common/MemoryWorker.h>
 #include <Common/ThreadPool.h>

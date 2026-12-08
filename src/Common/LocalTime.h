@@ -5,7 +5,6 @@
 #include <stdexcept>
 #include <Common/DateLUT.h>
 #include <Common/DateLUTImpl.h>
-#include <Common/LocalDate.h>
 
 /**
  * Stores time in a broken-down format (hours, minutes, seconds).

@@ -4,7 +4,6 @@
 #include <Common/PODArray.h>
 #include <Common/HashTable/ClearableHashSet.h>
 #include <Common/HashTable/HashMap.h>
-#include <Common/HashTable/HashSet.h>
 
 #include <Columns/IColumn_fwd.h>
 

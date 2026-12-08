@@ -1,5 +1,6 @@
 #include <Interpreters/RequiredSourceColumnsVisitor.h>
-#include <Common/typeid_cast.h>
+#include <Interpreters/RequiredSourceColumnsData.h>
+
 #include <Core/Names.h>
 #include <Parsers/IAST.h>
 #include <Parsers/ASTIdentifier.h>

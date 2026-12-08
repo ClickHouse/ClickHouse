@@ -1,12 +1,17 @@
 #pragma once
 
 #include <Processors/Formats/IOutputFormat.h>
-#include <Processors/Formats/IRowOutputFormat.h>
 
 #include <IO/WriteBuffer.h>
 #include <IO/WriteBufferValidUTF8.h>
 
-#include <Common/logger_useful.h>
+namespace DB
+{
+
+class IRowOutputFormat;
+
+}
+
 
 namespace DB
 {

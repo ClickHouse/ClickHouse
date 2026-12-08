@@ -1,7 +1,15 @@
 #pragma once
 
-#include <Disks/DiskObjectStorage/MetadataStorages/PlainRewritable/Metadata/FsSnapshot.h>
 #include <Disks/DiskObjectStorage/MetadataStorages/PlainRewritable/Transactions/Preconditions.h>
+
+namespace DB
+{
+
+struct DirectoryRemoteInfo;
+class FsSnapshot;
+
+}
+
 
 namespace DB
 {

@@ -2,7 +2,6 @@
 
 #include <base/types.h>
 #include <unordered_set>
-#include <vector>
 
 #include <Common/VectorWithMemoryTracking.h>
 
@@ -16,6 +15,7 @@ class IQueryTreeNode;
 using QueryTreeNodePtr = std::shared_ptr<IQueryTreeNode>;
 
 class Identifier;
+class ITableExpressionNode;
 struct IdentifierResolveScope;
 struct AnalysisTableExpressionData;
 

@@ -1,12 +1,19 @@
 #pragma once
 
 #include <DataTypes/IDataType.h>
-#include <Columns/ColumnObject.h>
 #include <Common/PODArray.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Core/MergeTreeSerializationEnums.h>
 #include <DataTypes/Serializations/ISerialization.h>
-#include <Formats/MarkInCompressedFile.h>
+
+namespace DB
+{
+
+class ColumnObject;
+struct MarkInCompressedFile;
+
+}
+
 
 namespace DB
 {

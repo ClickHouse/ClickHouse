@@ -1,9 +1,8 @@
 #include <Core/Settings.h>
+#include <Storages/ObjectStorage/DataLakes/DataLakeObjectMetadata.h>
 #include <Storages/System/SystemTableSourceRegistry.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypesNumber.h>
-#include <DataTypes/DataTypeNullable.h>
-#include <Parsers/ASTSetQuery.h>
 #include <Interpreters/Context.h>
 #include <Access/ContextAccess.h>
 #include <Interpreters/DatabaseCatalog.h>

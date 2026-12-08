@@ -5,15 +5,21 @@
 #include <Interpreters/Context_fwd.h>
 
 #include <base/types.h>
-#include <Core/Block.h>
 #include <Core/Names.h>
 #include <Columns/IColumn.h>
-#include <Storages/MergeTree/MergeTreeDataPartChecksum.h>
 
 #include <memory>
-#include <string>
 #include <string_view>
 #include <vector>
+
+
+namespace DB
+{
+
+class Block;
+struct MergeTreeDataPartChecksums;
+
+}
 
 
 namespace DB

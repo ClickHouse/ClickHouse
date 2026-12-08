@@ -1,7 +1,14 @@
 #pragma once
 
 #include <Backups/IBackupEntry.h>
-#include <IO/SeekableReadBuffer.h>
+
+namespace DB
+{
+
+class SeekableReadBuffer;
+
+}
+
 
 namespace DB
 {

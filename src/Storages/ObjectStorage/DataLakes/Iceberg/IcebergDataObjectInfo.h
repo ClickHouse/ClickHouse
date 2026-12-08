@@ -1,7 +1,6 @@
 #pragma once
 #include "config.h"
 
-#include <Disks/DiskObjectStorage/ObjectStorages/IObjectStorage.h>
 #include <Interpreters/Context_fwd.h>
 #include <Storages/ObjectStorage/IObjectIterator.h>
 
@@ -12,6 +11,13 @@
 #include <Core/Field.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergPath.h>
 #include <base/types.h>
+
+namespace DB
+{
+
+struct RelativePathWithMetadata;
+
+}
 
 
 namespace DB::Iceberg
@@ -52,7 +58,6 @@ private:
 #if USE_AVRO
 
 #include <Storages/ObjectStorage/DataLakes/Iceberg/ManifestFile.h>
-#include <base/defines.h>
 
 
 namespace DB

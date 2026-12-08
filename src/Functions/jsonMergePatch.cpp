@@ -3,9 +3,6 @@
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionHelpers.h>
 #include <Functions/IFunction.h>
-#include <Interpreters/Context.h>
-#include <IO/ReadBufferFromString.h>
-#include <Common/FieldVisitorToString.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include "config.h"
 

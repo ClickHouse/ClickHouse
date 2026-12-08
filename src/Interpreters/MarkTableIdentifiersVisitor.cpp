@@ -1,6 +1,5 @@
 #include <Interpreters/MarkTableIdentifiersVisitor.h>
 
-#include <IO/WriteBufferFromOStream.h>
 #include <Interpreters/IdentifierSemantic.h>
 #include <Interpreters/misc.h>
 #include <Parsers/ASTFunction.h>

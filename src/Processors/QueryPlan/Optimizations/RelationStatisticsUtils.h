@@ -2,7 +2,14 @@
 
 #include <Core/Block_fwd.h>
 #include <Interpreters/Context_fwd.h>
-#include <Processors/QueryPlan/Optimizations/RelationStatistics.h>
+
+namespace DB
+{
+
+struct RelationStats;
+
+}
+
 
 namespace DB
 {

@@ -1,4 +1,5 @@
 #include <IO/PageCacheProvider.h>
+#include <Disks/DiskObjectStorage/ObjectStorages/StoredObject.h>
 #include <IO/ChainedBuffers.h>
 #include <Common/PageCache.h>
 

@@ -1,5 +1,4 @@
 #include <base/types.h>
-#include <AggregateFunctions/DDSketch.h>
 #include <AggregateFunctions/AggregateFunctionFactory.h>
 #include <AggregateFunctions/IAggregateFunction.h>
 #include <Columns/ColumnAggregateFunction.h>
@@ -7,11 +6,7 @@
 #include <DataTypes/DataTypeAggregateFunction.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypesNumber.h>
-#include <IO/ReadBufferFromMemory.h>
-#include <IO/ReadBufferFromString.h>
-#include <IO/WriteBufferFromVector.h>
 #include <Common/Arena.h>
-#include <Common/Base64.h>
 #include <Common/assert_cast.h>
 #include <Common/FailPoint.h>
 #include <Common/tests/gtest_global_register.h>

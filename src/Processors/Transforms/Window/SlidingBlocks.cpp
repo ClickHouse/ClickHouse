@@ -1,4 +1,5 @@
 #include <Processors/Transforms/Window/SlidingBlocks.h>
+#include <Processors/Chunk.h>
 
 namespace DB
 {

@@ -2,7 +2,6 @@
 
 #include <Common/SipHash.h>
 #include <IO/Operators.h>
-#include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTJSONHelpers.h>
 #include <Parsers/ASTJSONReadHelpers.h>

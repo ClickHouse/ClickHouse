@@ -1,8 +1,6 @@
 #include <Storages/RedisCommon.h>
 #include <Common/DNSResolver.h>
 #include <Common/Exception.h>
-#include <Common/parseAddress.h>
-#include <Interpreters/evaluateConstantExpression.h>
 
 namespace DB
 {

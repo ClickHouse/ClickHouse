@@ -1,13 +1,20 @@
 #pragma once
 
 #include <Core/Names.h>
-#include <Core/NamesAndTypes.h>
 #include <Core/Range.h>
 #include <base/DayNum.h>
 
 #include <memory>
 #include <optional>
 #include <vector>
+
+namespace DB
+{
+
+class NamesAndTypesList;
+
+}
+
 
 namespace DB
 {

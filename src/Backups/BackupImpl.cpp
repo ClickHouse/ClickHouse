@@ -1,10 +1,12 @@
 #include <Backups/BackupImpl.h>
+
+
+#include <Interpreters/Context_fwd.h>
 #include <Backups/BackupFactory.h>
 #include <Backups/BackupFileInfo.h>
 #include <Backups/BackupMetadataHandler.h>
 #include <Backups/BackupIO.h>
 #include <Backups/IBackupEntry.h>
-#include <Backups/BackupIO_S3.h>
 #include <Backups/findCharacterNotPreservedByXML.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/TemporaryDataOnDisk.h>
@@ -15,7 +17,6 @@
 #include <Common/ProfileEvents.h>
 #include <Common/FailPoint.h>
 #include <Common/StackTrace.h>
-#include <Common/StringUtils.h>
 #include <Common/Hex.h>
 #include <base/pathToString.h>
 #include <Common/logger_useful.h>
@@ -39,7 +40,6 @@
 #include <IO/WriteHelpers.h>
 #include <IO/Operators.h>
 #include <IO/copyData.h>
-#include <Poco/Util/XMLConfiguration.h>
 #if CLICKHOUSE_CLOUD && USE_SSL
 #include <Backups/BackupEncryptionSidecar.h>
 #endif

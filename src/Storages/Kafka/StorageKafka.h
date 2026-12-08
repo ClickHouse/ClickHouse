@@ -10,13 +10,10 @@
 #include <Common/SettingsChanges.h>
 #include <Common/ThreadPool_fwd.h>
 
-#include <Poco/Semaphore.h>
-
 #include <condition_variable>
 #include <mutex>
 #include <list>
 #include <atomic>
-#include <cppkafka/cppkafka.h>
 
 namespace DB
 {

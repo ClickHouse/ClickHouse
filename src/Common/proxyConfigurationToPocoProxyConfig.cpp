@@ -1,4 +1,5 @@
 #include <Common/proxyConfigurationToPocoProxyConfig.h>
+#include <Common/ProxyConfiguration.h>
 #include <Common/StringUtils.h>
 #include <Common/re2.h>
 #include <base/find_symbols.h>

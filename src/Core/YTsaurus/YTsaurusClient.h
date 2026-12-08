@@ -1,21 +1,17 @@
 #pragma once
 #include "config.h"
+#include <Core/Block.h>
 
 #if USE_YTSAURUS
 
 #include <Core/YTsaurus/YTsaurusQueries.h>
 #include <Core/Block_fwd.h>
 #include <Poco/JSON/Object.h>
-#include <Storages/ColumnsDescription.h>
-#include <Core/Types.h>
 #include <IO/ReadBuffer.h>
 #include <Common/Logger.h>
 #include <Common/SecretString.h>
-#include <Common/logger_useful.h>
 #include <Interpreters/Context_fwd.h>
 #include <Poco/URI.h>
-#include <Poco/JSON/JSON.h>
-#include <Poco/JSON/Parser.h>
 #include <IO/ReadWriteBufferFromHTTP.h>
 
 #include <Common/UnorderedMapWithMemoryTracking.h>
@@ -23,10 +19,7 @@
 
 #include <atomic>
 #include <memory>
-#include <unordered_map>
 #include <utility>
-
-#include <boost/noncopyable.hpp>
 
 namespace Poco
 {

@@ -1,4 +1,5 @@
 #include <Server/HTTPRequestHandlerFactoryMain.h>
+#include <Server/HTTP/HTTPServerRequest.h>
 #include <Server/NotFoundHandler.h>
 
 #include <Common/logger_useful.h>

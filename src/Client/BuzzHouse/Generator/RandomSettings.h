@@ -1,5 +1,9 @@
 #pragma once
 
+#include "config.h"
+
+#if USE_BUZZHOUSE
+
 #include <Client/BuzzHouse/AST/SQLProtoStr.h>
 #include <Client/BuzzHouse/Generator/FuzzConfig.h>
 #include <Client/BuzzHouse/Generator/RandomGenerator.h>
@@ -124,3 +128,5 @@ void loadFuzzerTableSettings(const FuzzConfig & fc, bool has_cloud_features);
 void loadSystemTables(FuzzConfig & fc);
 
 }
+
+#endif

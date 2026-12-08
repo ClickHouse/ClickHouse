@@ -3,9 +3,7 @@
 #include <Common/SipHash.h>
 #include <IO/Operators.h>
 #include <base/EnumReflection.h>
-#include <Interpreters/StorageID.h>
 #include <Parsers/ASTFunction.h>
-#include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTOrderByElement.h>
 #include <Parsers/ASTProjectionSelectQuery.h>
 #include <Parsers/ASTSelectQuery.h>
@@ -14,7 +12,6 @@
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTJSONHelpers.h>
 #include <Parsers/ASTJSONReadHelpers.h>
-#include <Common/typeid_cast.h>
 
 
 namespace DB

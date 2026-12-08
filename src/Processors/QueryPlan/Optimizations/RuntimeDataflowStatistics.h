@@ -3,9 +3,7 @@
 #include <Columns/IColumn.h>
 #include <Core/Block.h>
 #include <Core/ColumnNumbers.h>
-#include <Core/ColumnWithTypeAndName.h>
 #include <Core/ColumnsWithTypeAndName.h>
-#include <Core/Names.h>
 #include <Core/NamesAndTypes.h>
 #include <Processors/Chunk.h>
 #include <Processors/ISimpleTransform.h>
@@ -19,6 +17,14 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+
+namespace DB
+{
+
+struct ColumnSize;
+
+}
+
 
 namespace DB
 {

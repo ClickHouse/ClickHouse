@@ -5,8 +5,6 @@
 #include <Disks/DiskObjectStorage/DiskObjectStorage.h>
 
 
-#include <Common/assert_cast.h>
-
 namespace DB
 {
 

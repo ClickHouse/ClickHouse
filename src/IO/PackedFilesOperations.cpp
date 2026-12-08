@@ -1,5 +1,6 @@
 #include <IO/PackedFilesOperations.h>
 #include <base/pathToString.h>
+#include <IO/ReadSettings.h>
 #include <IO/PackedFilesReader.h>
 #include <IO/PackedFilesWriter.h>
 #include <IO/ReadBufferFromFileBase.h>

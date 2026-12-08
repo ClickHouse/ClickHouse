@@ -2,7 +2,6 @@
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnString.h>
-#include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeString.h>
 #include <Functions/FunctionHelpers.h>
 #include <Functions/IFunction.h>
@@ -12,7 +11,6 @@
 
 #include <memory>
 #include <string>
-#include <vector>
 
 
 namespace DB

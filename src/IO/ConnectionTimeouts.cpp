@@ -2,8 +2,6 @@
 #include <Core/Settings.h>
 #include <IO/ConnectionTimeouts.h>
 
-#include <Poco/Util/AbstractConfiguration.h>
-
 namespace DB
 {
 namespace Setting

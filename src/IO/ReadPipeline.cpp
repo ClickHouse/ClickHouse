@@ -1,4 +1,6 @@
 #include <IO/ReadPipeline.h>
+#include <Common/logger_useful.h>
+
 
 #include <Backups/IBackup.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/IObjectStorage.h>

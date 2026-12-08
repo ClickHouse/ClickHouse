@@ -4,15 +4,15 @@
 
 #include <base/BorrowedObjectPool.h>
 
-#include <Common/ShellCommand.h>
 #include <Common/ShellCommandSettings.h>
-#include <Common/ThreadPool.h>
 #include <Common/VectorWithMemoryTracking.h>
 
-#include <Processors/ISimpleTransform.h>
-#include <Processors/ISource.h>
-#include <Processors/Formats/IInputFormat.h>
-#include <QueryPipeline/QueryPipelineBuilder.h>
+#include <Core/Defines.h>
+#include <Core/Block.h>
+
+
+#include <QueryPipeline/Pipe.h>
+#include <Interpreters/Context_fwd.h>
 #include <Processors/Executors/PullingPipelineExecutor.h>
 
 

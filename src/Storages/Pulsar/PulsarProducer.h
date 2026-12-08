@@ -1,7 +1,6 @@
 #pragma once
 
 #include <atomic>
-#include <chrono>
 #include <string>
 #include <Storages/IMessageProducer.h>
 #include <Storages/Pulsar/Client/Producer.h>

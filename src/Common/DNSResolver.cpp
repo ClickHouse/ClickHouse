@@ -21,8 +21,6 @@
 #include <Common/Silk/FiberMutex.h>
 #include <Common/Silk/FiberScheduler.h>
 
-#include "config.h"
-
 namespace ProfileEvents
 {
     extern const Event DNSError;

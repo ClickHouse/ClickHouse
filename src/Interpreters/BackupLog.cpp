@@ -1,4 +1,7 @@
 #include <Interpreters/BackupLog.h>
+#include <DataTypes/DataTypeDateTime.h>
+
+#include <Storages/ColumnsDescription.h>
 
 #include <base/getFQDNOrHostName.h>
 #include <Common/config_version.h>

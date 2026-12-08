@@ -1,9 +1,16 @@
 #pragma once
 
-#include <Columns/IColumn.h>
 #include <Storages/BigQuery/BigQuerySchema.h>
 
 #include <Poco/Dynamic/Var.h>
+
+namespace DB
+{
+
+class IColumn;
+
+}
+
 
 namespace DB
 {

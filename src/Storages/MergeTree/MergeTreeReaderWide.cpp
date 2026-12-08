@@ -1,23 +1,18 @@
 #include <Storages/MergeTree/MergeTreeReaderWide.h>
+#include <Storages/MergeTree/StreamWithSizeHint.h>
 #include <Storages/MergeTree/ColumnsCache.h>
 
-#include <Columns/ColumnArray.h>
-#include <DataTypes/DataTypeArray.h>
 #include <DataTypes/NestedUtils.h>
-#include <DataTypes/DataTypeNested.h>
 #include <Interpreters/inplaceBlockConversions.h>
 #include <Interpreters/Context.h>
 #include <Storages/MergeTree/DeserializationPrefixesCache.h>
 #include <Storages/MergeTree/IMergeTreeReader.h>
 #include <Storages/MergeTree/MergeTreeDataPartWide.h>
 #include <Storages/MergeTree/checkDataPart.h>
-#include <Common/escapeForFileName.h>
 #include <Common/FailPoint.h>
 #include <Common/ElapsedTimeProfileEventIncrement.h>
 #include <Common/ProfileEvents.h>
-#include <Core/UUID.h>
 #include <IO/SharedThreadPools.h>
-#include <Compression/CachedCompressedReadBuffer.h>
 
 #include <algorithm>
 

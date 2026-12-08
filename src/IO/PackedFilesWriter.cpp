@@ -1,5 +1,4 @@
 #include <Common/UnorderedSetWithMemoryTracking.h>
-#include <IO/ReadBuffer.h>
 #include <IO/WriteSettings.h>
 #include <IO/WriteHelpers.h>
 #include <IO/PackedFilesWriter.h>

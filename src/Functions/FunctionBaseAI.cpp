@@ -1,5 +1,8 @@
 #include <Common/timespanFromSeconds.h>
 #include <Functions/FunctionBaseAI.h>
+#include <string>
+#include <Functions/AI/AIRequestExecutor.h>
+#include <Functions/AI/AIQuotaTracker.h>
 
 #include <Access/Common/AccessType.h>
 #include <Access/ContextAccess.h>
@@ -10,7 +13,6 @@
 #include <Common/ProfileEvents.h>
 #include <Common/RemoteHostFilter.h>
 #include <Common/StringUtils.h>
-#include <Common/logger_useful.h>
 #include <Common/scope_guard_safe.h>
 #include <Core/ServerSettings.h>
 #include <Core/Settings.h>

@@ -1,6 +1,6 @@
 #pragma once
 
-#include <Core/UUID.h>
+#include <Core/Types_fwd.h>
 #include <Common/Logger.h>
 #include <filesystem>
 

@@ -1,20 +1,16 @@
 #pragma once
 
-#include <deque>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
 #include <Coordination/KeeperDelta.h>
 #include <Coordination/ACLMap.h>
 #include <Coordination/SessionExpiryQueue.h>
-#include <Coordination/SnapshotableHashTable.h>
 #include <Coordination/KeeperCommon.h>
 #include <Coordination/KeeperNodesStorage.h>
 #include <Coordination/KeeperReadThreadPool.h>
-#include <Coordination/KeeperStorage_fwd.h>
 #include <Common/StringHashForHeterogeneousLookup.h>
 #include <Common/SharedMutex.h>
-#include <Common/Concepts.h>
 
 #include <base/defines.h>
 #include <memory>

@@ -6,7 +6,6 @@
 #include <Core/DecimalFunctions.h>
 #include <Core/DecimalScaleBounds.h>
 #include <DataTypes/DataTypeFactory.h>
-#include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
 #include <IO/readDecimalText.h>
 #include <Parsers/ASTLiteral.h>

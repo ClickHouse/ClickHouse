@@ -1,13 +1,20 @@
 #pragma once
 
 #include <Columns/IColumn.h>
-#include <IO/ReadBuffer.h>
-#include <IO/WriteBuffer.h>
 #include <Core/Block.h>
 #include <Common/Exception.h>
 #include <Common/quoteString.h>
 
 #include <Common/Obfuscator/Models.h>
+
+namespace DB
+{
+
+class ReadBuffer;
+class WriteBuffer;
+
+}
+
 
 namespace DB
 {

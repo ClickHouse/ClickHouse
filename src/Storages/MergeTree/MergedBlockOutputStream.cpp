@@ -1,4 +1,5 @@
 #include <Storages/MergeTree/IMergedBlockOutputStream.h>
+#include <IO/WriteHelpers.h>
 #include <Storages/MergeTree/MergedBlockOutputStream.h>
 
 #include <Core/Settings.h>

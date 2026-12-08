@@ -1,7 +1,7 @@
 #pragma once
 
+#include <Storages/MergeTree/Compaction/MergeSelectors/IMergeSelector.h>
 #include <Storages/MergeTree/Compaction/MergeSelectorApplier.h>
-#include <Storages/MergeTree/Compaction/MergeSelectors/TTLMergeSelector.h>
 #include <Storages/MergeTree/Compaction/PartProperties.h>
 #include <Storages/MergeTree/Compaction/PartsCollectors/IPartsCollector.h>
 #include <Storages/MergeTree/Compaction/MergePredicates/IMergePredicate.h>

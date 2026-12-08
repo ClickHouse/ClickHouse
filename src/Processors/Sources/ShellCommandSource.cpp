@@ -39,6 +39,11 @@ Pipe ShellCommandSourceCoordinator::createPipe(
 #else
 
 #include <Processors/Sources/ShellCommandSource.h>
+#include <QueryPipeline/QueryPipeline.h>
+#include <Processors/Formats/IInputFormat.h>
+#include <Common/ThreadPool.h>
+#include <Common/ShellCommand.h>
+
 
 #include <poll.h>
 

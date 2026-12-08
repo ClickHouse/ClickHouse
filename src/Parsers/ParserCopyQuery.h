@@ -1,7 +1,13 @@
 #pragma once
 
 #include <Parsers/IParserBase.h>
-#include <Parsers/ASTCopyQuery.h>
+
+namespace DB
+{
+
+class ASTCopyQuery;
+
+}
 
 
 namespace DB

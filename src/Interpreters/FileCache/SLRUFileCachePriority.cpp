@@ -3,7 +3,6 @@
 #include <Interpreters/FileCache/FileCache.h>
 #include <Interpreters/FileCache/EvictionCandidates.h>
 #include <base/scope_guard.h>
-#include <Common/CurrentMetrics.h>
 #include <Common/Exception.h>
 #include <Common/thread_local_rng.h>
 #include <Common/logger_useful.h>

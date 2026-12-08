@@ -1,8 +1,8 @@
 #include <Common/Exception.h>
-#include <Interpreters/QueryLog.h>
+#include <Storages/ColumnsDescription.h>
+#include <Interpreters/QueryLogElement.h>
 
 #include <Columns/ColumnArray.h>
-#include <Columns/ColumnFixedString.h>
 #include <Columns/ColumnLowCardinality.h>
 #include <Columns/ColumnMap.h>
 #include <Columns/ColumnString.h>
@@ -22,7 +22,6 @@
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Formats/FormatSettings.h>
-#include <IO/AsyncReadCounters.h>
 #include <IO/ReadBufferFromString.h>
 #include <Interpreters/MergeTreeTransaction/VersionMetadata.h>
 #include <Interpreters/ProfileEventsExt.h>
@@ -31,10 +30,8 @@
 #include <Common/ClickHouseRevision.h>
 #include <Common/DateLUTImpl.h>
 #include <Common/IPv6ToBinary.h>
-#include <Common/ProfileEvents.h>
 #include <Common/typeid_cast.h>
 
-#include <Poco/Net/IPAddress.h>
 #include <Poco/Net/SocketAddress.h>
 
 #include <array>

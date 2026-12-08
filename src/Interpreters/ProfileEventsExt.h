@@ -4,7 +4,14 @@
 #include <Common/ProfileEvents.h>
 #include <DataTypes/DataTypeEnum.h>
 #include <Columns/IColumn_fwd.h>
-#include <Core/Block.h>
+
+namespace DB
+{
+
+class Block;
+
+}
+
 
 namespace DB
 {

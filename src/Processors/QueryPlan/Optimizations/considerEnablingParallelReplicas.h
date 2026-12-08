@@ -1,7 +1,14 @@
 #pragma once
 
 #include <Processors/QueryPlan/QueryPlan.h>
-#include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
+
+namespace DB
+{
+
+struct QueryPlanOptimizationSettings;
+
+}
+
 
 namespace DB
 {

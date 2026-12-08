@@ -1,4 +1,5 @@
 #include <Columns/getLeastSuperColumn.h>
+#include <DataTypes/IDataType.h>
 #include <Columns/IColumn.h>
 #include <Common/Exception.h>
 #include <Columns/ColumnAggregateFunction.h>

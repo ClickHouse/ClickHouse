@@ -1,4 +1,5 @@
 #include <Common/Exception.h>
+#include <Common/Priority.h>
 #include <Storages/MergeTree/IExecutableTask.h>
 
 namespace DB

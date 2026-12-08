@@ -3,14 +3,10 @@
 #include <Common/Logger.h>
 
 #include <list>
-#include <memory>
 #include <mutex>
 #include <atomic>
 
-#include <Poco/Exception.h>
-#include <Poco/Logger.h>
 #include <Poco/Util/Application.h>
-
 #include <mysqlxx/Connection.h>
 #include <mysqlxx/SSLParams.h>
 

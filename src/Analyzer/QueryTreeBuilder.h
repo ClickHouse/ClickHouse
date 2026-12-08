@@ -1,10 +1,8 @@
 #pragma once
 
 #include <Parsers/IAST_fwd.h>
-#include <Storages/IStorage_fwd.h>
 #include <Interpreters/Context_fwd.h>
 #include <Analyzer/IQueryTreeNode.h>
-#include <Analyzer/ColumnTransformers.h>
 
 namespace DB
 {

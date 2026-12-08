@@ -4,9 +4,7 @@
 #include <Core/BaseSettingsFwdMacrosImpl.h>
 #include <Databases/DatabaseReplicatedSettings.h>
 #include <Parsers/ASTCreateQuery.h>
-#include <Parsers/ASTFunction.h>
 #include <Poco/Util/AbstractConfiguration.h>
-#include <Poco/Util/Application.h>
 
 namespace DB
 {

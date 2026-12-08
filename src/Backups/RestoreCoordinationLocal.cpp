@@ -2,7 +2,6 @@
 
 #include <Parsers/ASTCreateQuery.h>
 #include <Common/ZooKeeper/ZooKeeperRetries.h>
-#include <Common/logger_useful.h>
 
 #include <algorithm>
 

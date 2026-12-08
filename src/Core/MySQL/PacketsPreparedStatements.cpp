@@ -1,6 +1,5 @@
 #include <Core/MySQL/PacketsPreparedStatements.h>
-#include <IO/WriteHelpers.h>
-#include <Common/logger_useful.h>
+#include <IO/WriteBuffer.h>
 
 
 namespace DB

@@ -1,9 +1,8 @@
-#include <Columns/ColumnVector.h>
+
 #include <Columns/ColumnsDateTime.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionHelpers.h>
 #include <Functions/IFunction.h>
-#include <Functions/extractTimeZoneFromFunctionArguments.h>
 #include <Functions/nowSubsecond.h>
 #include <Interpreters/Context.h>
 

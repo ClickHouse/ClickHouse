@@ -1,15 +1,12 @@
 #include <Common/StackTrace.h>
 
 #include <base/FnTraits.h>
-#include <base/constexpr_helpers.h>
 #include <base/demangle.h>
 
 #include <base/MemorySanitizer.h>
 #include <Common/Dwarf.h>
-#include <Common/Elf.h>
 #include <Common/SharedMutex.h>
 #include <Common/SymbolIndex.h>
-#include <Common/scope_guard_safe.h>
 
 #include <IO/WriteBufferFromString.h>
 #include <IO/WriteHelpers.h>
@@ -28,8 +25,6 @@
 #include <libunwind.h>
 #endif
 #include <fmt/format.h>
-
-#include <boost/algorithm/string/split.hpp>
 
 #if defined(THREAD_SANITIZER)
 #include <absl/debugging/stacktrace.h>

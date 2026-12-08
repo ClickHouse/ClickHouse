@@ -10,7 +10,7 @@
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/Serializations/SerializationQBit.h>
 
-#include <Functions/FunctionFactory.h>
+#include <Functions/IFunction.h>
 #include <Functions/FunctionHelpers.h>
 #include <Common/LloydMaxQuantizer.h>
 

@@ -9,6 +9,7 @@
 #include <IO/ReadHelpers.h>
 
 #include <Storages/MergeTree/IMergeTreeDataPart.h>
+#include <Storages/MergeTree/PatchParts/PatchPartsUtils.h>
 
 namespace DB
 {

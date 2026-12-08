@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Columns/ColumnArray.h>
+#include <Functions/IFunctionAdaptors.h>
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnVector.h>
@@ -10,13 +11,11 @@
 #include <DataTypes/getLeastSupertype.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypesNumber.h>
-#include <DataTypes/NumberTraits.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/castColumn.h>
 #include <Core/Settings.h>
 #include <Functions/castTypeToEither.h>
 #include <Functions/IFunction.h>
-#include <Functions/FunctionFactory.h>
 
 #include <span>
 

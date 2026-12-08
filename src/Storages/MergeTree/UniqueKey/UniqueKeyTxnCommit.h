@@ -1,15 +1,20 @@
 #pragma once
 
-#include <Interpreters/InsertDeduplication.h>
 #include <Storages/MergeTree/MergeTreeData.h>
-#include <Storages/MergeTree/MergeTreeDataWriter.h>
 #include <Storages/MergeTree/UniqueKey/DeleteBitmap.h>
 #include <Storages/MergeTree/UniqueKey/UniqueKeyTxn.h>
 
-#include <base/scope_guard.h>
-
 #include <string>
 #include <vector>
+
+namespace DB
+{
+
+struct DeduplicationHash;
+struct MergeTreeTemporaryPart;
+
+}
+
 
 namespace DB
 {

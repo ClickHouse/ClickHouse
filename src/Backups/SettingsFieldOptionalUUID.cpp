@@ -1,6 +1,4 @@
 #include <Backups/SettingsFieldOptionalUUID.h>
-#include <Common/ErrorCodes.h>
-#include <Core/SettingsFields.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
 

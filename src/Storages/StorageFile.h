@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Common/VectorWithMemoryTracking.h>
+#include <sys/stat.h>
 #include <Formats/FormatFilterInfo.h>
 #include <Formats/FormatSettings.h>
 #include <IO/Archives/ArchiveEntryPositions.h>
@@ -20,7 +21,6 @@
 #include <mutex>
 #include <unordered_map>
 #include <unordered_set>
-#include <sys/stat.h>
 
 namespace DB
 {

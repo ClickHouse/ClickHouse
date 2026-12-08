@@ -14,8 +14,6 @@
 #include <Common/VectorWithMemoryTracking.h>
 
 #include <mutex>
-#include <vector>
-
 namespace DB
 {
 

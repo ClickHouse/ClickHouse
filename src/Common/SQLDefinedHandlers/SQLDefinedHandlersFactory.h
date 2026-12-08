@@ -1,12 +1,19 @@
 #pragma once
 
 #include <Common/SQLDefinedHandlers/SQLDefinedHandler.h>
-#include <Common/SQLDefinedHandlers/SQLDefinedHandlersMetadataStorage.h>
-#include <Common/logger_useful.h>
+#include <Common/Logger.h>
 #include <Core/BackgroundSchedulePoolTaskHolder.h>
 
-#include <boost/noncopyable.hpp>
+#include <boost/core/noncopyable.hpp>
 #include <mutex>
+
+
+namespace DB
+{
+
+class SQLDefinedHandlersMetadataStorage;
+
+}
 
 
 namespace DB

@@ -1,7 +1,6 @@
 #include <Client/ProgressTable.h>
 #include <base/sort.h>
 #include <Common/ProfileEvents.h>
-#include <base/defines.h>
 
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnsNumber.h>
@@ -9,7 +8,6 @@
 #include <IO/Operators.h>
 #include <IO/WriteBufferFromFileDescriptor.h>
 #include <Interpreters/ProfileEventsExt.h>
-#include <base/terminalColors.h>
 #include <Common/TerminalSize.h>
 #include <Common/formatReadable.h>
 

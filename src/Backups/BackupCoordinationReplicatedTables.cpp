@@ -1,6 +1,9 @@
 #include <Backups/BackupCoordinationReplicatedTables.h>
+#include <Common/Hex.h>
 #include <Storages/MergeTree/MergeTreePartInfo.h>
-#include <Storages/MergeTree/ReplicatedMergeTreeMutationEntry.h>
+
+#include "config.h"
+
 #if CLICKHOUSE_CLOUD
     #include <Storages/SharedMergeTree/SharedMergeTreeMutationEntry.h>
 #endif

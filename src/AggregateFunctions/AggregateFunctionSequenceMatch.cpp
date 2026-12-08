@@ -23,7 +23,6 @@
 #include <bitset>
 #include <cstddef>
 #include <iterator>
-#include <stack>
 #include <vector>
 
 

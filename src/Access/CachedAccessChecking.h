@@ -1,8 +1,15 @@
 #pragma once
 
 #include <Access/Common/AccessRightsElement.h>
-#include <Access/ContextAccess.h>
 #include <memory>
+
+
+namespace DB
+{
+
+class ContextAccessWrapper;
+
+}
 
 
 namespace DB

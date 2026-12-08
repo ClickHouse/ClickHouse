@@ -1,18 +1,24 @@
 #pragma once
 
 #include <Common/Stopwatch.h>
-#include <Coordination/InMemoryLogStore.h>
 #include <Coordination/KeeperStateMachine.h>
 #include <Coordination/KeeperStateManager.h>
 #include <libnuraft/raft_params.hxx>
 #include <libnuraft/raft_server.hxx>
-#include <libnuraft/timer_task.hxx>
 #include <Poco/Util/AbstractConfiguration.h>
-#include <Coordination/Keeper4LWInfo.h>
-#include <Coordination/KeeperContext.h>
 #include <Coordination/RaftServerConfig.h>
 
 #include <cstdint>
+
+namespace DB
+{
+
+struct Keeper4LWInfo;
+struct KeeperClusterMemberInfo;
+struct KeeperLogInfo;
+
+}
+
 
 namespace DB
 {

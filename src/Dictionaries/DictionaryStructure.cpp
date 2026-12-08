@@ -1,4 +1,5 @@
 #include <Dictionaries/DictionaryStructure.h>
+#include <IO/ReadBufferFromString.h>
 
 #include <IO/WriteHelpers.h>
 #include <IO/Operators.h>
@@ -11,9 +12,7 @@
 #include <Columns/IColumn.h>
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypeNullable.h>
-#include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypesNumber.h>
-#include <Functions/FunctionHelpers.h>
 
 
 namespace DB

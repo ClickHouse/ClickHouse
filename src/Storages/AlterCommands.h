@@ -3,9 +3,17 @@
 #include <optional>
 #include <Storages/IStorage_fwd.h>
 #include <Storages/StorageInMemoryMetadata.h>
-#include <Storages/MutationCommands.h>
-#include <Storages/ColumnsDescription.h>
 #include <Common/SettingsChanges.h>
+
+
+namespace DB
+{
+
+struct MutationCommand;
+class MutationCommands;
+class ColumnsDescription;
+
+}
 
 
 namespace DB

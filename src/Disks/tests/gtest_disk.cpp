@@ -1,4 +1,9 @@
 #include <gtest/gtest.h>
+#include <Disks/DiskLocal.h>
+
+
+#include <IO/ReadSettings.h>
+#include <IO/WriteBufferFromFileBase.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
 #include <Disks/tests/gtest_disk.h>

@@ -1,12 +1,18 @@
 #pragma once
 
-#include <Storages/SelectQueryInfo.h>
-
 #include <Interpreters/SelectQueryOptions.h>
 
 #include <Processors/QueryPlan/QueryPlan.h>
 
 #include <Planner/PlannerContext.h>
+
+namespace DB
+{
+
+struct SelectQueryInfo;
+
+}
+
 
 namespace DB
 {

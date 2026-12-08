@@ -10,8 +10,6 @@
 #include <IO/WriteHelpers.h>
 #include <IO/PeekableReadBuffer.h>
 
-#include <unordered_set>
-
 namespace DB
 {
 

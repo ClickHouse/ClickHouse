@@ -1,13 +1,19 @@
 #pragma once
 
 #include <Interpreters/ActionsDAG.h>
-#include <Interpreters/ActionsDAGTraversal.h>
-#include <Processors/QueryPlan/RuntimeFilterLookup.h>
 
 #include <limits>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
+
+namespace DB
+{
+
+struct RuntimeFilterIndexAnalysisDescriptor;
+
+}
+
 
 namespace DB
 {

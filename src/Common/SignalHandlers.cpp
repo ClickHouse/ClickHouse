@@ -12,6 +12,8 @@ bool isCrashed()
 
 #else
 
+#include <base/getThreadId.h>
+
 #include <Common/config_version.h>
 #include <Common/getHashOfLoadedBinary.h>
 #include <Common/ShellCommandsHolder.h>
@@ -35,7 +37,6 @@ bool isCrashed()
 #include <Poco/Environment.h>
 
 #include <algorithm>
-#include <thread>
 #include <unistd.h>
 
 #pragma clang diagnostic push

@@ -1,6 +1,7 @@
 #include <base/pathToString.h>
 #include <string_view>
 #include <Backups/BackupPathUtils.h>
+#include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Backups/BackupEntryFromImmutableFile.h>
 #include <Backups/BackupEntryWrappedWith.h>
 #include <Backups/BackupSettings.h>

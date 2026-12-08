@@ -1,6 +1,6 @@
 #pragma once
 
-#include <Common/Geometry/Math.h>
+#include <Common/Geometry/Math.h> // IWYU pragma: keep
 #include <Common/Geometry/Sections.h>
 #include <Common/Geometry/SegmentEnvelope.h>
 #include <Common/Geometry/SphericalLongitude.h>
@@ -8,7 +8,7 @@
 
 #include <base/defines.h>
 
-#include <cmath>
+#include <cmath> // IWYU pragma: keep
 
 /** Bounding boxes on the sphere, and the directions of arcs, as the sections of rings need them.
   *

@@ -1,4 +1,5 @@
 #include <Formats/StructureToFormatSchemaUtils.h>
+#include <DataTypes/DataTypeTuple.h>
 #include <IO/WriteHelpers.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 

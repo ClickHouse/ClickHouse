@@ -1,12 +1,11 @@
 #pragma once
 
 #include <Core/Names.h>
+#include <cppkafka/cppkafka.h> // IWYU pragma: keep
 #include <IO/ReadBuffer.h>
 #include <Storages/Kafka/StorageKafkaUtils.h>
 #include <Storages/Kafka/IKafkaExceptionInfoSink.h>
 #include <base/types.h>
-#include <cppkafka/cppkafka.h>
-#include <cppkafka/topic_partition.h>
 #include <cppkafka/topic_partition_list.h>
 #include <Common/CurrentMetrics.h>
 

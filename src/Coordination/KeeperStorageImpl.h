@@ -1,6 +1,6 @@
 #pragma once
 
-#include <Coordination/CompactChildrenSet.h>
+#include <Coordination/KeeperStorage.h>
 
 namespace DB
 {

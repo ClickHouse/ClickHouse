@@ -1,4 +1,8 @@
 #include <algorithm>
+
+#include <Storages/MergeTree/MergeTreeBackgroundExecutor.h>
+
+#include <fmt/ranges.h>
 #include <optional>
 #include <numeric>
 #include <ranges>
@@ -45,18 +49,12 @@
 #include <Interpreters/Cache/QueryConditionCacheTimeConditions.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
-#include <Processors/QueryPlan/UnionStep.h>
-#include <Processors/QueryPlan/SortingStep.h>
 #include <Processors/QueryPlan/Optimizations/actionsDAGUtils.h>
-#include <Processors/Transforms/AggregatingTransform.h>
 
 #include <Columns/ColumnConst.h>
 #include <Columns/FilterDescription.h>
 #include <Common/SipHash.h>
 #include <Core/Settings.h>
-#include <Core/UUID.h>
-#include <DataTypes/DataTypeArray.h>
-#include <DataTypes/DataTypeDate.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Functions/FunctionFactory.h>
@@ -73,7 +71,6 @@
 #include <Common/ThreadPool.h>
 #include <Interpreters/allocateCPUSlots.h>
 #include <Common/Scheduler/CurrentCPULease.h>
-#include <Common/scope_guard_safe.h>
 #include <base/sleep.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Common/VectorWithMemoryTracking.h>

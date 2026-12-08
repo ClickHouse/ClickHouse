@@ -4,17 +4,14 @@
 #include <IO/BitHelpers.h>
 
 #include <base/types.h>
-#include <IO/MemoryReadWriteBuffer.h>
 #include <IO/ReadBufferFromMemory.h>
 #include <Common/BitHelpers.h>
 #include <Common/PODArray.h>
 
 #include <cmath>
-#include <memory>
 #include <bitset>
 #include <string>
 #include <vector>
-#include <typeinfo>
 #include <iostream>
 #include <gtest/gtest.h>
 

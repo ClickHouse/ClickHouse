@@ -1,12 +1,19 @@
 #pragma once
 
-#include <ai/ai.h>
+#include <ai/ai.h> // IWYU pragma: keep
 #include <Poco/Util/AbstractConfiguration.h>
 
-#include <Client/AI/AIConfiguration.h>
 #include <Common/VectorWithMemoryTracking.h>
 
 #include <string_view>
+
+namespace DB
+{
+
+struct AIConfiguration;
+
+}
+
 
 namespace DB
 {

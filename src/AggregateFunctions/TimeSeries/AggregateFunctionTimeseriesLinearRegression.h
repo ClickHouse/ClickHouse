@@ -1,18 +1,12 @@
 #pragma once
 
 #include <algorithm>
-#include <cmath>
 #include <cstddef>
 #include <cstring>
 #include <limits>
 #include <optional>
 #include <type_traits>
 #include <utility>
-
-#include <DataTypes/DataTypesDecimal.h>
-#include <Columns/ColumnVector.h>
-#include <Columns/ColumnArray.h>
-#include <Columns/ColumnNullable.h>
 
 #include <AggregateFunctions/TimeSeries/AggregateFunctionTimeseriesBase.h>
 #include <AggregateFunctions/TimeSeries/AggregateFunctionTimeseriesSamples.h>

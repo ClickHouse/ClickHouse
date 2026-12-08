@@ -1,8 +1,6 @@
 #pragma once
 
 #include <Parsers/IParserBase.h>
-#include <Parsers/CommonParsers.h>
-#include <Parsers/ASTQueryWithOutput.h>
 
 namespace DB
 {

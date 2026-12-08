@@ -6,8 +6,6 @@
 #include <Common/Exception.h>
 
 #include <Client/CloudJWTProvider.h>
-#include <Common/StringUtils.h>
-#include <Common/ErrorCodes.h>
 #include <Client/ClientBaseHelpers.h>
 
 #include <Poco/Net/HTTPBasicCredentials.h>
@@ -15,7 +13,7 @@
 #include <Poco/Net/HTTPResponse.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
-#include <IO/HTTPCommon.h>
+#include <IO/HTTP/HTTPClientIO.h>
 #include <Poco/URI.h>
 #include <Poco/JSON/Parser.h>
 #include <Poco/JSON/Object.h>

@@ -1,8 +1,5 @@
 #include <Analyzer/Passes/OptimizeRedundantFunctionsInOrderByPass.h>
 
-#include <Functions/IFunction.h>
-
-#include <Analyzer/ColumnNode.h>
 #include <Analyzer/FunctionNode.h>
 #include <Analyzer/HashUtils.h>
 #include <Analyzer/InDepthQueryTreeVisitor.h>

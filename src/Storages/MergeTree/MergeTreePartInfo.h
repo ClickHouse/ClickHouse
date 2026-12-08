@@ -7,10 +7,17 @@
 #include <array>
 #include <base/types.h>
 #include <base/DayNum.h>
-#include <IO/ReadBuffer.h>
-#include <IO/WriteBuffer.h>
 #include <Parsers/IAST_fwd.h>
 #include <Storages/MergeTree/MergeTreeDataFormatVersion.h>
+
+
+namespace DB
+{
+
+class ReadBuffer;
+class WriteBuffer;
+
+}
 
 
 namespace DB

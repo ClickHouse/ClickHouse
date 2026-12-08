@@ -1,16 +1,24 @@
 #pragma once
 
 #include <Core/BaseSettingsFwdMacros.h>
-#include <Core/Field.h>
 #include <Core/SettingsEnums.h>
 #include <Core/SettingsFields.h>
 #include <Core/SettingsTierType.h>
 #include <base/types.h>
-#include <Common/SettingsChanges.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Columns/IColumn_fwd.h>
 
 #include <optional>
+
+namespace DB
+{
+
+class Field;
+struct SettingChange;
+class SettingsChanges;
+
+}
+
 
 namespace boost
 {

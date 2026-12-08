@@ -2,12 +2,13 @@
 
 #include <optional>
 #include <unordered_map>
+
+#include <Core/Block.h>
 #include <unordered_set>
 #include <Analyzer/TableNode.h>
 #include <Interpreters/Context_fwd.h>
 #include <Analyzer/HashUtils.h>
 #include <Analyzer/IQueryTreeNode.h>
-#include <Analyzer/Resolve/IdentifierLookup.h>
 #include <Analyzer/Resolve/IdentifierResolver.h>
 
 #include <Core/Joins.h>
@@ -16,6 +17,16 @@
 #include <Parsers/NullsAction.h>
 #include <Functions/IFunction.h>
 #include <base/sanitizer_defs.h>
+
+namespace DB
+{
+
+struct IdentifierLookup;
+struct IdentifierResolveContext;
+struct IdentifierResolveResult;
+
+}
+
 
 namespace DB
 {

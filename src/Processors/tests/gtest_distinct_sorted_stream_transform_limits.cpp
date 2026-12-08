@@ -15,7 +15,14 @@
 #include <QueryPipeline/QueryPipeline.h>
 #include <QueryPipeline/QueryPlanResourceHolder.h>
 #include <QueryPipeline/SizeLimits.h>
-#include <Common/Exception.h>
+
+namespace DB
+{
+
+class Exception;
+
+}
+
 
 using namespace DB;
 

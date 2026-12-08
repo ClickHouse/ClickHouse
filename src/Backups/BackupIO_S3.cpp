@@ -1,11 +1,13 @@
 #include <Backups/BackupIO_S3.h>
 
+
+#include <Interpreters/Context_fwd.h>
+
 #if USE_AWS_S3
 #include <Core/Settings.h>
 #include <Core/ServerSettings.h>
 #include <Common/HTTPHeaderFilter.h>
 #include <Common/RemoteHostFilter.h>
-#include <Common/Throttler.h>
 #include <Common/threadPoolCallbackRunner.h>
 #include <Interpreters/Context.h>
 #include <IO/SharedThreadPools.h>

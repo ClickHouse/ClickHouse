@@ -29,11 +29,9 @@
 #include <Analyzer/Passes/QueryAnalysisPass.h>
 
 #include <Access/Common/AccessFlags.h>
-#include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Storages/StorageProxy.h>
 #include <Storages/StorageSet.h>
-
 namespace DB
 {
 namespace ErrorCodes

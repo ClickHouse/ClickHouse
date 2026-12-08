@@ -1,7 +1,7 @@
 #include <Parsers/ParserDropHandlerQuery.h>
 
 #include <Parsers/ASTDropHandlerQuery.h>
-#include <Parsers/ASTIdentifier.h>
+#include <Parsers/ASTIdentifier_fwd.h>
 #include <Parsers/CommonParsers.h>
 #include <Parsers/ExpressionElementParsers.h>
 #include <Parsers/ASTQueryWithOnCluster.h>

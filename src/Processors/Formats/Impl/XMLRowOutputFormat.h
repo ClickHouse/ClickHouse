@@ -3,9 +3,16 @@
 #include <Core/NamesAndTypes.h>
 #include <Formats/FormatSettings.h>
 #include <IO/Progress.h>
-#include <IO/WriteBuffer.h>
 #include <Processors/Formats/OutputFormatWithUTF8ValidationAdaptor.h>
 #include <Processors/Formats/RowOutputFormatWithExceptionHandlerAdaptor.h>
+
+
+namespace DB
+{
+
+class WriteBuffer;
+
+}
 
 
 namespace DB

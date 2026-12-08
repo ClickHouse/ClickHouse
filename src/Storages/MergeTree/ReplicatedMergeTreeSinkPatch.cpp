@@ -1,4 +1,11 @@
 #include <Storages/MergeTree/ReplicatedMergeTreeSinkPatch.h>
+
+#include <Core/Types.h>
+#include <string>
+#include <Common/ZooKeeper/ZooKeeperCommon.h>
+
+#include <Common/ZooKeeper/ZooKeeperWithFaultInjection.h>
+
 #include <Storages/StorageReplicatedMergeTree.h>
 #include <Storages/MergeTree/MergeTreeDataWriter.h>
 #include <Storages/MergeTree/PatchParts/PatchPartIndex.h>

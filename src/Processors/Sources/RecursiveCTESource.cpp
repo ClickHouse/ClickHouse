@@ -1,9 +1,11 @@
 #include <Common/VectorWithMemoryTracking.h>
+#include <Processors/Sinks/SinkToStorage.h>
+
+#include <Interpreters/DatabaseCatalog.h>
 #include <Processors/Sources/RecursiveCTESource.h>
 
 #include <Storages/IStorage.h>
 
-#include <Processors/Sinks/SinkToStorage.h>
 #include <Processors/Transforms/ExpressionTransform.h>
 #include <Processors/Transforms/MaterializingTransform.h>
 #include <Processors/Transforms/SquashingTransform.h>

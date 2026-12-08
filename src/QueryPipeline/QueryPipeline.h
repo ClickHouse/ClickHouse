@@ -2,8 +2,6 @@
 
 #include <Core/Block_fwd.h>
 #include <QueryPipeline/QueryPlanResourceHolder.h>
-#include <QueryPipeline/SizeLimits.h>
-#include <QueryPipeline/StreamLocalLimits.h>
 #include <Interpreters/Context_fwd.h>
 #include <Common/VectorWithMemoryTracking.h>
 

@@ -1,7 +1,14 @@
 #pragma once
 
 #include <Interpreters/Context_fwd.h>
-#include <Common/Scheduler/Workload/IWorkloadEntityStorage.h>
+
+namespace DB
+{
+
+class IWorkloadEntityStorage;
+
+}
+
 
 namespace DB
 {

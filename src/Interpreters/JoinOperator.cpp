@@ -8,7 +8,6 @@
 #include <Columns/IColumn.h>
 #include <Common/MemoryTrackerUtils.h>
 #include <Common/formatReadable.h>
-#include <Common/logger_useful.h>
 #include <Core/Settings.h>
 #include <Core/SettingsQuirks.h>
 #include <DataTypes/IDataType.h>

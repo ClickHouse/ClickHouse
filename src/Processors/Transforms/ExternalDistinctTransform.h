@@ -3,6 +3,7 @@
 #include <Processors/Transforms/DistinctSetFilter.h>
 #include <Processors/Transforms/ExternalGroupLimitTransform.h>
 #include <Common/ProfileEvents.h>
+#include <Common/Logger.h>
 
 namespace ProfileEvents
 {

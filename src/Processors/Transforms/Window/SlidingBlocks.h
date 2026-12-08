@@ -3,10 +3,17 @@
 #include <Columns/IColumn_fwd.h>
 #include <Common/DevectorWithMemoryTracking.h>
 
-#include <Processors/Chunk.h>
 #include <Processors/Transforms/Window/SlidingIndexes.h>
 
 #include <cstdint>
+
+namespace DB
+{
+
+class Chunk;
+
+}
+
 
 namespace DB
 {

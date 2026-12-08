@@ -1,6 +1,5 @@
 #pragma once
 
-#include <Storages/Cache/SchemaCache.h>
 #include <Storages/System/IStorageSystemOneBlock.h>
 
 namespace DB

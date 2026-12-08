@@ -4,10 +4,8 @@
 #include <WindowFunctions/WindowFunctionFactory.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTSelectQuery.h>
-#include <Parsers/ASTSetQuery.h>
 #include <Parsers/ASTTablesInSelectQuery.h>
 #include <Parsers/ASTOrderByElement.h>
-#include <Common/typeid_cast.h>
 
 
 namespace DB

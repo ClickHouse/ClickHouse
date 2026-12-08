@@ -4,7 +4,6 @@
 #include <span>
 
 #include <Client/LineReader.h>
-#include <base/strong_typedef.h>
 #include <replxx.hxx>
 
 namespace DB

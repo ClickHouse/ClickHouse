@@ -5,7 +5,6 @@
 #include <Processors/Merges/Algorithms/MergedData.h>
 #include <Core/SortDescription.h>
 #include <Core/Block_fwd.h>
-#include <Common/ThreadPool.h>
 
 namespace DB
 {

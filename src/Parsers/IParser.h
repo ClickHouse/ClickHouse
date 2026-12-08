@@ -4,11 +4,9 @@
 #include <memory>
 #include <set>
 
-#include <Core/Defines.h>
 #include <Parsers/IAST_fwd.h>
 #include <Parsers/InlineVector.h>
 #include <Parsers/TokenIterator.h>
-#include <base/types.h>
 #include <Common/Exception.h>
 #include <Common/checkStackSize.h>
 

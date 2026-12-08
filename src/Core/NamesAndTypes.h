@@ -8,7 +8,6 @@
 #include <Common/VectorWithMemoryTracking.h>
 
 #include <initializer_list>
-#include <list>
 #include <optional>
 #include <string>
 

@@ -4,7 +4,6 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <Core/Names.h>
 #include <Core/NamesAndTypes.h>
-#include <DataTypes/getLeastSupertype.h>
 #include <Interpreters/IJoin.h>
 #include <Interpreters/IKeyValueEntity.h>
 #include <Interpreters/JoinUtils.h>
@@ -16,7 +15,6 @@
 
 #include <base/types.h>
 
-#include <algorithm>
 #include <cstddef>
 #include <memory>
 #include <optional>

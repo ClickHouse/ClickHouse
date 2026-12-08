@@ -3,11 +3,9 @@
 #include <Core/Block_fwd.h>
 
 #include <AggregateFunctions/IAggregateFunction_fwd.h>
-#include <Core/ColumnNumbers.h>
 #include <Core/ColumnsWithTypeAndName.h>
 #include <Core/Field.h>
 #include <Core/Names.h>
-#include <Core/Types.h>
 
 namespace DB
 {

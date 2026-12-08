@@ -1,4 +1,6 @@
 #include <Dictionaries/PostgreSQLDictionarySource.h>
+#include <QueryPipeline/BlockIO.h>
+
 
 #include <Poco/Util/AbstractConfiguration.h>
 #include <Core/QualifiedTableName.h>
@@ -6,7 +8,6 @@
 #include <Dictionaries/DictionarySourceFactory.h>
 #include <Dictionaries/DictionarySourceHelpers.h>
 #include <Storages/NamedCollectionsHelpers.h>
-#include <Dictionaries/registerDictionaries.h>
 
 #if USE_LIBPQXX
 #include <Columns/ColumnString.h>

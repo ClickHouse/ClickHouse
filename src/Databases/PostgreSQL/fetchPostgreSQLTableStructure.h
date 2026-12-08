@@ -5,7 +5,6 @@
 #if USE_LIBPQXX
 #include <Core/PostgreSQL/ConnectionHolder.h>
 #include <Core/NamesAndTypes.h>
-#include <DataTypes/IDataType.h>
 
 #include <functional>
 

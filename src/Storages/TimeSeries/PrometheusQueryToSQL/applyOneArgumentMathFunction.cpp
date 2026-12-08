@@ -6,8 +6,6 @@
 #include <Storages/TimeSeries/PrometheusQueryToSQL/checkArguments.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/dropMetricName.h>
 #include <Storages/TimeSeries/timeSeriesTypesToAST.h>
-#include <boost/math/special_functions/sign.hpp>
-#include <numbers>
 #include <unordered_map>
 
 

@@ -1,6 +1,7 @@
 #pragma once
 
-#include <base/types.h>
+#include <cstdint>
+#include <type_traits>
 
 namespace DB
 {

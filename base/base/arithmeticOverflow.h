@@ -1,7 +1,6 @@
 #pragma once
 
 #include <base/extended_types.h>
-#include <base/defines.h>
 #include <base/sanitizer_defs.h>
 
 // NOLINTBEGIN(google-runtime-int)

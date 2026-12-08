@@ -1,4 +1,5 @@
 #include <Interpreters/TokenizerFactory.h>
+#include <Parsers/ExpressionElementParsers.h>
 
 #include "config.h"
 

@@ -1,7 +1,5 @@
 #pragma once
 
-#include "config.h"
-
 #include <Common/parseRemoteDescription.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/Web/WebObjectStorage.h>
 #include <Storages/ObjectStorage/Common.h>

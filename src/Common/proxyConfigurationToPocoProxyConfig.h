@@ -1,7 +1,14 @@
 #pragma once
 
 #include <Poco/Net/HTTPClientSession.h>
-#include <Common/ProxyConfiguration.h>
+
+namespace DB
+{
+
+struct ProxyConfiguration;
+
+}
+
 
 namespace DB
 {

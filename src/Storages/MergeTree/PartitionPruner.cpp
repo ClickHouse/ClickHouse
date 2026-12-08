@@ -1,4 +1,7 @@
 #include <Storages/MergeTree/PartitionPruner.h>
+
+
+#include <Storages/MergeTree/IMergeTreeDataPart.h>
 #include <Common/logger_useful.h>
 
 namespace DB

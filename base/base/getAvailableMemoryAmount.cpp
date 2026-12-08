@@ -1,5 +1,4 @@
 #include <stdexcept>
-#include <fstream>
 #include <base/getAvailableMemoryAmount.h>
 #include <base/getPageSize.h>
 
@@ -7,8 +6,6 @@
 #include <Poco/UnWindows.h>
 #else
 #include <unistd.h>
-#include <sys/types.h>
-#include <sys/param.h>
 #endif
 #if defined(BSD)
 #include <sys/sysctl.h>

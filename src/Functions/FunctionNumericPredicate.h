@@ -6,7 +6,6 @@
 #include <Columns/ColumnsNumber.h>
 #include <Interpreters/Context_fwd.h>
 #include <base/TypeList.h>
-#include <base/range.h>
 
 
 namespace DB

@@ -2,7 +2,6 @@
 
 #include <Processors/Formats/RowInputFormatWithNamesAndTypes.h>
 #include <Common/VectorWithMemoryTracking.h>
-#include <Formats/ParsedTemplateFormatString.h>
 #include <Formats/SchemaInferenceUtils.h>
 #include <IO/PeekableReadBuffer.h>
 #include <IO/ReadHelpers.h>

@@ -6,7 +6,6 @@
 #include <Common/ThreadPool.h>
 #include <Common/threadPoolCallbackRunner.h>
 #include <Common/setThreadName.h>
-#include <Poco/Logger.h>
 
 #include <array>
 #include <cmath>

@@ -1,6 +1,5 @@
 #include <Common/CaresPTRResolver.h>
 #include <Common/Exception.h>
-#include <Common/logger_useful.h>
 
 #include <cstdlib>
 #if defined(OS_WINDOWS)
@@ -11,7 +10,6 @@
 #else
 #include <arpa/inet.h>
 #include <netdb.h>
-#include <sys/select.h>
 #endif
 
 #include <ares.h>

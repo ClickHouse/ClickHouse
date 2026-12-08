@@ -1,9 +1,10 @@
 #pragma once
 
 #include <base/types.h>
+#include <fmt/format.h> // IWYU pragma: keep
 #include <base/getThreadId.h>
 #include <base/defines.h>
-#include <Common/Exception.h>
+#include <vector>
 #include <Common/ProfileEvents.h>
 #include <limits>
 #if defined(OS_WINDOWS)
@@ -20,11 +21,10 @@ struct rusage
     long ru_majflt;    /// Hard page faults.
 };
 #else
-#include <sys/time.h>
 #include <sys/resource.h>
 #endif
-#include <pthread.h>
-#include <boost/noncopyable.hpp>
+
+#include <boost/core/noncopyable.hpp>
 
 
 #if defined(OS_LINUX)
@@ -34,6 +34,7 @@ struct taskstats {};
 #endif
 
 #if defined(OS_DARWIN)
+#include <pthread.h>
 #include <mach/mach.h>
 #include <mach/thread_act.h>
 #endif

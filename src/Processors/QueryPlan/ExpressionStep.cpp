@@ -1,14 +1,14 @@
 #include <Processors/QueryPlan/ExpressionStep.h>
+#include <Interpreters/ActionsDAGTraversal.h>
+#include <Processors/QueryPlan/BuildQueryPipelineSettings.h>
+
 #include <Processors/QueryPlan/Optimizations/actionsDAGUtils.h>
 #include <Processors/QueryPlan/QueryPlanFormat.h>
 #include <Processors/QueryPlan/Serialization.h>
 #include <Processors/QueryPlan/QueryPlanStepRegistry.h>
 #include <Processors/Transforms/ExpressionTransform.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
-#include <Processors/Transforms/JoiningTransform.h>
 #include <Interpreters/ExpressionActions.h>
-#include <IO/Operators.h>
-#include <Interpreters/JoinSwitcher.h>
 #include <Common/JSONBuilder.h>
 #include <Interpreters/ActionsDAG.h>
 

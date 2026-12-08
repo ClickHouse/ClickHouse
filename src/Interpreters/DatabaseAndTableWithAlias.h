@@ -5,7 +5,6 @@
 #include <Core/NamesAndTypes.h>
 #include <Parsers/IAST_fwd.h>
 
-#include <memory>
 #include <optional>
 #include <Core/UUID.h>
 

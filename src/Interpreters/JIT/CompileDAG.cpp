@@ -2,16 +2,12 @@
 
 #if USE_EMBEDDED_COMPILER
 
-#include <llvm/IR/BasicBlock.h>
-#include <llvm/IR/Function.h>
 #include <llvm/IR/IRBuilder.h>
 
 #include <Common/SipHash.h>
 #include <Common/FieldVisitorToString.h>
 #include <Columns/ColumnConst.h>
 #include <DataTypes/Native.h>
-#include <IO/WriteBufferFromString.h>
-#include <IO/Operators.h>
 
 namespace DB
 {

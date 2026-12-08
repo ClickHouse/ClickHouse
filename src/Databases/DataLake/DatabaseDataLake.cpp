@@ -1,6 +1,12 @@
 #include "config.h"
+#include <Databases/DatabasesCommon.h>
+#include <Storages/ObjectStorage/StorageObjectStorage.h>
 
-#include <algorithm>
+#include <Common/ThreadPool.h>
+
+
+#include <Databases/DataLake/StorageCredentials.h>
+
 #include <array>
 #include <memory>
 #include <Databases/DataLake/DatabaseDataLake.h>
@@ -20,10 +26,7 @@
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/IObjectStorage.h>
 #include <Disks/DiskFromAST.h>
-#include <IO/ReadBufferFromFile.h>
-#include <IO/ReadBuffer.h>
 #include <IO/ReadHelpers.h>
-#include <Poco/JSON/Parser.h>
 #include <Poco/JSON/Object.h>
 
 
@@ -44,14 +47,12 @@
 #include <DataTypes/DataTypeDateTime64.h>
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeNullable.h>
-#include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeTuple.h>
 
 #include <Storages/ObjectStorage/S3/Configuration.h>
 #include <Storages/ObjectStorage/S3/S3SecretArguments.h>
 #include <Storages/ConstraintsDescription.h>
 #include <Storages/StorageFactory.h>
-#include <Storages/StorageNull.h>
 #include <TableFunctions/ITableFunction.h>
 #include <Storages/ObjectStorage/DataLakes/DataLakeConfiguration.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/Utils.h>

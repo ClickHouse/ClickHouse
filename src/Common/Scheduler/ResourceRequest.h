@@ -5,7 +5,7 @@
 
 #include <base/types.h>
 #include <boost/intrusive/list.hpp>
-#include <boost/intrusive/set.hpp>
+#include <boost/intrusive/set.hpp> // IWYU pragma: keep
 #include <array>
 #include <exception>
 #include <utility>

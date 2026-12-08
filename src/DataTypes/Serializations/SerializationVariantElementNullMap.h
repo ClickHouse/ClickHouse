@@ -2,7 +2,6 @@
 
 #include <Columns/ColumnVariant.h>
 #include <Common/Exception.h>
-#include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/Serializations/SimpleTextSerialization.h>
 
 namespace DB

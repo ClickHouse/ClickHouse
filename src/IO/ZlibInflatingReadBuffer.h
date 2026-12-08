@@ -1,6 +1,5 @@
 #pragma once
 
-#include <IO/ReadBuffer.h>
 #include <IO/CompressedReadBufferWrapper.h>
 #include <IO/CompressionMethod.h>
 #include <IO/Deflate/Decompressor.h>

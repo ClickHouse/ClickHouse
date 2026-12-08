@@ -16,7 +16,6 @@
 #include <Functions/FunctionHelpers.h>
 #include <Functions/IFunction.h>
 #include <Interpreters/Context.h>
-#include <Interpreters/castColumn.h>
 #include <Common/HashTable/HashSet.h>
 #include <Common/assert_cast.h>
 

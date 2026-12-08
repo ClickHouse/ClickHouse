@@ -1,4 +1,5 @@
 #include <mysqlxx/PacketChannel.h>
+#include <mysqlxx/Protocol.h>
 
 #include <IO/ReadBufferFromMemory.h>
 #include <IO/WriteBufferFromVector.h>

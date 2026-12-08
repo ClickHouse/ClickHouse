@@ -1,4 +1,6 @@
 #include <Server/HTTP/HTTPRequestHandler.h>
+#include <Poco/Util/LayeredConfiguration.h>
+#include <Server/HTTPRequestHandlerFactoryMain.h>
 #include <Server/HTTPHandler.h>
 #include <Server/HTTPHandlerFactory.h>
 #include <Server/HTTPQueryConstructor.h>
@@ -27,7 +29,6 @@
 #include <Poco/Util/AbstractConfiguration.h>
 
 #include <Common/SQLDefinedHandlers/SQLDefinedHandlersFactory.h>
-#include <Common/SQLDefinedHandlers/SQLDefinedHandler.h>
 #include <base/find_symbols.h>
 
 

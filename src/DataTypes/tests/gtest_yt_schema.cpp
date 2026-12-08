@@ -1,21 +1,11 @@
 #include <memory>
 #include <DataTypes/convertYTsaurusDataType.h>
-#include <Storages/ColumnsDescription.h>
 #include <gtest/gtest.h>
 #include <Poco/JSON/Object.h>
 #include <Poco/JSON/Parser.h>
 #include <Poco/Dynamic/Var.h>
-#include <DataTypes/DataTypeNullable.h>
-#include <DataTypes/DataTypesNumber.h>
-#include <DataTypes/DataTypeNothing.h>
-#include <DataTypes/DataTypesDecimal.h>
-#include <DataTypes/DataTypeObject.h>
-#include <DataTypes/DataTypeUUID.h>
-#include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeTuple.h>
-#include <DataTypes/DataTypeVariant.h>
 #include <DataTypes/DataTypeFactory.h>
-#include <Common/IntervalKind.h>
 #include <Common/Exception.h>
 #include <fmt/format.h>
 
@@ -283,10 +273,10 @@ TEST(YTDataType, CheckVariant) {
     }
 }
 TEST(YTDataType, CheckTagged) {
-    
+
     { // Tagged
-        
         /// Builds the schema `{"type_v3": {"type_name": "tagged", "tag": "image/svg", "item": "string"}}`.
+
 
         Poco::JSON::Object::Ptr json(new Poco::JSON::Object());
         Poco::JSON::Object::Ptr tagged(new Poco::JSON::Object());

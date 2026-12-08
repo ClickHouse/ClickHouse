@@ -1,7 +1,6 @@
 #pragma once
 
 
-#include <boost/noncopyable.hpp>
 #include <base/isSharedPtrUnique.h>
 #include <Interpreters/FileCache/Guards.h>
 #include <Interpreters/FileCache/IFileCachePriority.h>
@@ -16,6 +15,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <variant>
 
 namespace DB
 {

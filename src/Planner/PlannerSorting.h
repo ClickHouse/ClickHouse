@@ -1,8 +1,14 @@
 #pragma once
 
-#include <Core/SortDescription.h>
-
 #include <Planner/PlannerContext.h>
+
+namespace DB
+{
+
+class SortDescription;
+
+}
+
 
 namespace DB
 {

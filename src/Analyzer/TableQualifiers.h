@@ -3,9 +3,16 @@
 #include <base/types.h>
 
 #include <Core/Block_fwd.h>
-#include <IO/WriteBuffer.h>
 
 #include <unordered_set>
+
+namespace DB
+{
+
+class WriteBuffer;
+
+}
+
 
 namespace DB
 {

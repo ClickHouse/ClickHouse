@@ -1,6 +1,8 @@
 #pragma once
 
 #include "config.h"
+#include <QueryPipeline/BlockIO.h>
+
 
 #if USE_YTSAURUS
 #include <Dictionaries/DictionaryStructure.h>

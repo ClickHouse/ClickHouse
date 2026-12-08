@@ -2,12 +2,19 @@
 
 #include <Core/Field.h>
 
-#include <Common/ClickHouseVersion.h>
 #include <Common/MapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 
 #include <initializer_list>
 #include <string_view>
+
+namespace DB
+{
+
+class ClickHouseVersion;
+
+}
+
 
 namespace DB
 {

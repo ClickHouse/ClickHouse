@@ -9,7 +9,6 @@
 #include <Parsers/ASTSelectQuery.h>
 #include <Parsers/ASTTablesInSelectQuery.h>
 #include <Parsers/ASTFunction.h>
-#include <Common/typeid_cast.h>
 #include <Common/checkStackSize.h>
 #include <Core/Settings.h>
 

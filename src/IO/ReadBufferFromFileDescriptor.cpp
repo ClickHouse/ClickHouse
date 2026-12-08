@@ -10,7 +10,6 @@
 #include <Common/ErrnoException.h>
 #include <Common/CurrentMetrics.h>
 #include <Common/FailPoint.h>
-#include <Common/Throttler.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <IO/ReadBufferFromFileDescriptor.h>
 #include <IO/PlatformFileIO.h>
@@ -24,7 +23,6 @@
 #include <poll.h>
 #endif
 #include <sys/stat.h>
-#include <Interpreters/Context.h>
 #include <base/arithmeticOverflow.h>
 
 

@@ -2,11 +2,20 @@
 
 #include <Common/VectorWithMemoryTracking.h>
 #include <optional>
+#include <DataTypes/IDataType.h>
+#include <Storages/MergeTree/MergeTreeRangeReader.h>
 
 #include <Interpreters/Context_fwd.h>
 #include <QueryPipeline/Pipe.h>
-#include <Storages/KeyDescription.h>
 #include <Storages/MergeTree/RangesInDataPart.h>
+
+namespace DB
+{
+
+struct KeyDescription;
+
+}
+
 
 namespace DB
 {

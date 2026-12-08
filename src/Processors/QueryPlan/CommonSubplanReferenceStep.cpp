@@ -1,7 +1,6 @@
 #include <Common/Exception.h>
 #include <Processors/QueryPlan/CommonSubplanReferenceStep.h>
 
-#include <QueryPipeline/Pipe.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
 
 namespace DB

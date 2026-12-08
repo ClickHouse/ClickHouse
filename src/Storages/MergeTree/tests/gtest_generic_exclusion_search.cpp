@@ -1,4 +1,5 @@
 #include <gtest/gtest.h>
+#include <Storages/MergeTree/BoolMask.h>
 
 #include <Storages/MergeTree/GenericExclusionSearch.h>
 

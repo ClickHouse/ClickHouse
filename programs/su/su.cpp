@@ -1,12 +1,10 @@
 #include <Common/Exception.h>
 #include <Common/ErrnoException.h>
 #include <IO/ReadHelpers.h>
-#include <fmt/format.h>
 
 #include <iostream>
 #include <vector>
 
-#include <sys/types.h>
 #include <unistd.h>
 #include <pwd.h>
 #include <grp.h>

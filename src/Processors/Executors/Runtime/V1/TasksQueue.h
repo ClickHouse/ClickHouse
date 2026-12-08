@@ -1,7 +1,6 @@
 #pragma once
 #include <Common/QueueWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
-#include <queue>
 #include <Common/Exception.h>
 
 namespace DB

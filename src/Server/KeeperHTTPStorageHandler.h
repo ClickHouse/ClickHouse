@@ -9,7 +9,6 @@
 #include <mutex>
 
 #include <Common/ZooKeeper/ZooKeeper.h>
-#include <Common/logger_useful.h>
 #include <Server/HTTP/HTTPRequestHandler.h>
 #include <Coordination/KeeperContext.h>
 

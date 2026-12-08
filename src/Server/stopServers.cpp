@@ -1,4 +1,6 @@
 #include <Server/stopServers.h>
+#include <Common/logger_useful.h>
+
 
 #include <Server/ProtocolServerAdapter.h>
 #include <Server/ServerType.h>

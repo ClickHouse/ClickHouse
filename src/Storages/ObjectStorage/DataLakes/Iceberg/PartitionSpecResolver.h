@@ -4,7 +4,6 @@
 
 #if USE_AVRO
 
-#include <DataTypes/IDataType.h>
 #include <Interpreters/Context_fwd.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/SchemaProcessor.h>
 

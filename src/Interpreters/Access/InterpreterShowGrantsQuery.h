@@ -1,7 +1,7 @@
 #pragma once
 
-#include <Core/UUID.h>
 #include <Interpreters/IInterpreter.h>
+#include <QueryPipeline/BlockIO.h>
 #include <Parsers/IAST_fwd.h>
 
 

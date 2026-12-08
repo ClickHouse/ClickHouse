@@ -4,8 +4,6 @@
 #include <base/types.h>
 #include <base/unaligned.h>
 
-#include <bit>
-
 
 /// Definitions of the DEFLATE format (RFC 1951) that are common to the compressor and the decompressor.
 namespace DB::Deflate

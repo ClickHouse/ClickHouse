@@ -9,10 +9,10 @@
 #endif
 
 #if !defined(OS_DARWIN) && !defined(OS_FREEBSD)
-#include <malloc.h>
+#include <malloc.h> // IWYU pragma: keep
 #endif
 
-#include <Core/Defines.h>
+#include <cstddef>
 #include <Common/Allocator_fwd.h>
 #include <cstdlib>
 

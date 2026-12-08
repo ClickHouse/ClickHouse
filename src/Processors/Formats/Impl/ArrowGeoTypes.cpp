@@ -1,6 +1,7 @@
 #include <Processors/Formats/Impl/ArrowGeoTypes.h>
+#include <Poco/JSON/Parser.h>
 
-#include <bit>
+
 #include <cstring>
 #include <IO/ReadBuffer.h>
 #include <IO/ReadHelpers.h>
@@ -9,8 +10,6 @@
 #include <Functions/geometryConverters.h>
 #include <boost/algorithm/string/predicate.hpp>
 
-#include <DataTypes/DataTypeArray.h>
-#include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypeFactory.h>
 #include <Columns/ColumnVariant.h>

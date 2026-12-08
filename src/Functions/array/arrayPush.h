@@ -1,8 +1,9 @@
 #pragma once
 #include <Functions/IFunction.h>
+#include <Functions/GatherUtils/IArraySink.h> // IWYU pragma: keep
+#include <Functions/GatherUtils/IValueSource.h>
 #include <Functions/GatherUtils/GatherUtils.h>
 #include <DataTypes/DataTypeArray.h>
-#include <DataTypes/getLeastSupertype.h>
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnConst.h>
 #include <Interpreters/castColumn.h>

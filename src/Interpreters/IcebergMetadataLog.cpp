@@ -1,4 +1,5 @@
 #include <Access/ContextAccess.h>
+#include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergPath.h>
 #include <Core/Settings.h>
 #include <Core/SettingsTierType.h>
 #include <DataTypes/DataTypeDate.h>

@@ -1,4 +1,8 @@
 #include <TableFunctions/TableFunctionURLCluster.h>
+#include <Storages/StorageURLCluster.h>
+#include <Common/FunctionDocumentation.h>
+
+
 #include <TableFunctions/TableFunctionFactory.h>
 
 #include <Common/Exception.h>

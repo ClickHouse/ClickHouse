@@ -1,6 +1,5 @@
 #include <iostream>
 #include <optional>
-#include <boost/program_options.hpp>
 #include <boost/algorithm/string/join.hpp>
 
 #include <Common/Exception.h>
@@ -13,7 +12,6 @@
 #include <Compression/CompressedReadBuffer.h>
 #include <Compression/CompressedReadBufferFromFile.h>
 #include <Compression/getCompressionCodecForFile.h>
-#include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
 #include <IO/copyData.h>
 #include <Parsers/IAST.h>

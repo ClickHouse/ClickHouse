@@ -1,8 +1,6 @@
 #include <Storages/System/StorageSystemFailPoints.h>
 #include <Storages/System/SystemTableSourceRegistry.h>
 
-#include <Columns/ColumnString.h>
-#include <Columns/ColumnsNumber.h>
 #include <DataTypes/DataTypeEnum.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypeString.h>

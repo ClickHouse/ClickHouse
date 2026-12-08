@@ -1,6 +1,5 @@
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionUnaryArithmetic.h>
-#include <DataTypes/NumberTraits.h>
 #include <Common/FieldVisitorConvertToNumber.h>
 
 namespace DB

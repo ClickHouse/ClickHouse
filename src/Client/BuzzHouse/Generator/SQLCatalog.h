@@ -1,5 +1,9 @@
 #pragma once
 
+#include "config.h"
+
+#if USE_BUZZHOUSE
+
 #include <Client/BuzzHouse/Generator/FuzzConfig.h>
 #include <Client/BuzzHouse/Generator/RandomGenerator.h>
 #include <Client/BuzzHouse/Generator/SQLTypes.h>
@@ -556,3 +560,5 @@ public:
 };
 
 }
+
+#endif

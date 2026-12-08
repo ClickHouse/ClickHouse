@@ -1,12 +1,18 @@
 #pragma once
 
-#include <Columns/IColumn.h>
-#include <Core/Names.h>
 #include <base/types.h>
 
 #include <functional>
 #include <optional>
 #include <utility>
+
+namespace DB
+{
+
+class IColumn;
+
+}
+
 
 namespace DB
 {

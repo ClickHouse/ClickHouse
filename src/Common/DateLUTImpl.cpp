@@ -1,4 +1,4 @@
-#include <Core/DecimalFunctions.h>
+#include <base/Decimal.h>
 #include <Common/DateLUTImpl.h>
 #include <Common/Exception.h>
 #include <Common/StringUtils.h>

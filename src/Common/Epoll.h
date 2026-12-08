@@ -2,7 +2,7 @@
 #if defined(OS_LINUX) || defined(OS_DARWIN)
 
 #if defined(OS_LINUX)
-#include <sys/epoll.h>
+#include <sys/epoll.h> // IWYU pragma: export
 #else
 /// macOS has no epoll. We provide a minimal `epoll_event` / `EPOLL*` compatibility
 /// surface here and implement `Epoll` on top of kqueue in Epoll.cpp, so that the
@@ -42,8 +42,8 @@ enum EpollFlags : uint32_t
 #include <mutex>
 #include <unordered_set>
 #endif
-#include <boost/noncopyable.hpp>
-#include <Poco/Logger.h>
+#include <boost/noncopyable.hpp> // IWYU pragma: keep
+#include <Poco/Logger.h> // IWYU pragma: keep
 
 namespace DB
 {

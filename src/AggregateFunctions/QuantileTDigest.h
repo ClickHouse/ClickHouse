@@ -5,9 +5,16 @@
 #include <Common/RadixSort.h>
 #include <Common/PODArray.h>
 #include <Core/AccurateComparison.h>
-#include <IO/WriteBuffer.h>
 #include <IO/ReadBuffer.h>
 #include <IO/VarInt.h>
+
+
+namespace DB
+{
+
+class WriteBuffer;
+
+}
 
 
 namespace DB

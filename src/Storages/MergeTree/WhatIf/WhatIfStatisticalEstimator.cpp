@@ -1,9 +1,9 @@
 #include <Storages/MergeTree/WhatIf/WhatIfStatisticalEstimator.h>
+#include <Storages/Statistics/RelationProfile.h>
+
 
 #include <Storages/MergeTree/WhatIf/WhatIfFilterAnalysis.h>
 #include <Storages/Statistics/ConditionSelectivityEstimator.h>
-#include <Storages/MergeTree/IMergeTreeDataPart.h>
-#include <Storages/MergeTree/StatisticsCache.h>
 #include <Interpreters/Context.h>
 
 namespace DB

@@ -2,11 +2,9 @@
 #include <functional>
 #include <memory>
 #include <numeric>
-#include <vector>
 
 #include <Columns/ColumnArray.h>
 #include <Core/Settings.h>
-#include <Core/Types.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/IDataType.h>
 #include <Interpreters/CancellationBudget.h>

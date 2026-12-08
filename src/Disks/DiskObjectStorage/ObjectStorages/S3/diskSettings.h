@@ -4,13 +4,11 @@
 
 #if USE_AWS_S3
 
-#include <Poco/Util/AbstractConfiguration.h>
 #include <Interpreters/Context_fwd.h>
 #include <IO/S3Settings.h>
 
 #include <IO/S3/Client.h>
 #include <Databases/DataLake/StorageCredentials.h>
-#include <Interpreters/StorageID.h>
 
 namespace DB
 {

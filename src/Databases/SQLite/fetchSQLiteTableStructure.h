@@ -5,7 +5,6 @@
 #if USE_SQLITE
 
 #include <Storages/ColumnsDescription.h>
-#include <DataTypes/IDataType.h>
 #include <sqlite3.h>
 
 #include <optional>

@@ -3,7 +3,6 @@
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTFunction.h>
 #include <Storages/checkAndGetLiteralArgument.h>
-#include <Common/typeid_cast.h>
 
 #include <Interpreters/getClusterName.h>
 

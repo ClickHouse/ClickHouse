@@ -1,4 +1,5 @@
 #include <Parsers/Prometheus/stepsInTimeSeriesRange.h>
+#include <Storages/TimeSeries/PrometheusQueryToSQL/ConverterDefs.h>
 #include <Common/Exception.h>
 
 

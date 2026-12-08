@@ -2,8 +2,6 @@
 
 #include <Common/DNSPTRResolver.h>
 
-#include <span>
-#include <mutex>
 #include <ares.h>
 #if defined(OS_WINDOWS)
 /// Declares `struct pollfd` (with a `SOCKET fd`) and the `POLL*` flags, plus `WSAPoll`, the

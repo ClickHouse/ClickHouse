@@ -10,7 +10,6 @@
 #include <Common/Stopwatch.h>
 #include <Common/ZooKeeper/ZooKeeperConstants.h>
 #include <Common/OSThreadNiceValue.h>
-#include <Compression/CompressedReadBuffer.h>
 #include <Compression/CompressedWriteBuffer.h>
 #include <Compression/CompressionFactory.h>
 #include <Coordination/KeeperCommon.h>
@@ -50,11 +49,10 @@
 
 #include <Poco/Net/NetException.h>
 #include <Poco/Net/SocketDefs.h>
-#include <Poco/Net/DNS.h>
-#include <Poco/Util/AbstractConfiguration.h>
 
 #include <Coordination/KeeperConstants.h>
 #include <Interpreters/AggregatedZooKeeperLog.h>
+#include <Interpreters/ZooKeeperLog.h>
 #include <Common/ZooKeeper/KeeperSpans.h>
 #include "config.h"
 

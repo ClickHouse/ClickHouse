@@ -1,4 +1,4 @@
-#include <Common/typeid_cast.h>
+
 #include <Interpreters/RequiredSourceColumnsData.h>
 #include <Interpreters/IdentifierSemantic.h>
 #include <DataTypes/NestedUtils.h>
@@ -7,7 +7,7 @@
 namespace DB
 {
 
-bool RequiredSourceColumnsData::addColumnAliasIfAny(const IAST & ast)
+bool RequiredSourceColumnsMatcher::Data::addColumnAliasIfAny(const IAST & ast)
 {
     String alias = ast.tryGetAlias();
     if (alias.empty())
@@ -20,7 +20,7 @@ bool RequiredSourceColumnsData::addColumnAliasIfAny(const IAST & ast)
     return true;
 }
 
-void RequiredSourceColumnsData::addColumnIdentifier(const ASTIdentifier & node)
+void RequiredSourceColumnsMatcher::Data::addColumnIdentifier(const ASTIdentifier & node)
 {
     if (!IdentifierSemantic::getColumnName(node))
         return;
@@ -30,7 +30,7 @@ void RequiredSourceColumnsData::addColumnIdentifier(const ASTIdentifier & node)
     required_names[node.name()].addInclusion(alias);
 }
 
-bool RequiredSourceColumnsData::addArrayJoinAliasIfAny(const IAST & ast)
+bool RequiredSourceColumnsMatcher::Data::addArrayJoinAliasIfAny(const IAST & ast)
 {
     String alias = ast.tryGetAlias();
     if (alias.empty())
@@ -40,12 +40,12 @@ bool RequiredSourceColumnsData::addArrayJoinAliasIfAny(const IAST & ast)
     return true;
 }
 
-void RequiredSourceColumnsData::addArrayJoinIdentifier(const ASTIdentifier & node)
+void RequiredSourceColumnsMatcher::Data::addArrayJoinIdentifier(const ASTIdentifier & node)
 {
     array_join_columns.insert(node.name());
 }
 
-size_t RequiredSourceColumnsData::nameInclusion(const String & name) const
+size_t RequiredSourceColumnsMatcher::Data::nameInclusion(const String & name) const
 {
     auto it = required_names.find(name);
     if (it != required_names.end())
@@ -53,7 +53,7 @@ size_t RequiredSourceColumnsData::nameInclusion(const String & name) const
     return 0;
 }
 
-NameSet RequiredSourceColumnsData::requiredColumns() const
+NameSet RequiredSourceColumnsMatcher::Data::requiredColumns() const
 {
     NameSet required;
     for (const auto & pr : required_names)
@@ -71,7 +71,7 @@ NameSet RequiredSourceColumnsData::requiredColumns() const
     return required;
 }
 
-std::ostream & operator << (std::ostream & os, const RequiredSourceColumnsData & cols)
+std::ostream & operator << (std::ostream & os, const RequiredSourceColumnsMatcher::Data & cols)
 {
     os << "required_names: ";
     for (const auto & pr : cols.required_names)

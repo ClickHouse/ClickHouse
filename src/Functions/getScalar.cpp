@@ -2,11 +2,8 @@
 #include <Functions/IFunctionAdaptors.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionHelpers.h>
-#include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypesNumber.h>
-#include <Columns/ColumnString.h>
 #include <Interpreters/Context.h>
-#include <Common/Macros.h>
 #include <Core/Block.h>
 #include <Core/Field.h>
 

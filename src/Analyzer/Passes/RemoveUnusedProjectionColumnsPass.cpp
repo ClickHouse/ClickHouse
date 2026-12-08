@@ -1,12 +1,8 @@
 #include <Analyzer/Passes/RemoveUnusedProjectionColumnsPass.h>
 
-#include <Functions/FunctionFactory.h>
-
 #include <Analyzer/AggregationUtils.h>
 #include <Analyzer/ColumnNode.h>
-#include <Analyzer/FunctionNode.h>
 #include <Analyzer/QueryNode.h>
-#include <Analyzer/SortNode.h>
 #include <Analyzer/UnionNode.h>
 #include <Analyzer/Utils.h>
 

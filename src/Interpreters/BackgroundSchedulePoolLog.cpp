@@ -1,4 +1,5 @@
 #include <Interpreters/BackgroundSchedulePoolLog.h>
+#include <Storages/ColumnsDescription.h>
 
 #include <base/getFQDNOrHostName.h>
 #include <Common/config_version.h>

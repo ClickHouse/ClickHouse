@@ -3,7 +3,6 @@
 #include <Interpreters/Context_fwd.h>
 #include <Interpreters/IKeyValueEntity.h>
 
-#include <QueryPipeline/Pipe.h>
 #include <Storages/StorageWithCommonVirtualColumns.h>
 #include <Storages/StorageInMemoryMetadata.h>
 #include <Common/PODArray_fwd.h>

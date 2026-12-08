@@ -2,7 +2,6 @@
 
 #include <Processors/ISimpleTransform.h>
 #include <Common/VectorWithMemoryTracking.h>
-#include <Interpreters/Context_fwd.h>
 
 namespace DB
 {

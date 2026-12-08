@@ -1,4 +1,5 @@
 #include <Common/NamedCollections/NamedCollections.h>
+#include <Parsers/ASTAlterNamedCollectionQuery.h>
 
 #include <Interpreters/Context.h>
 #include <IO/WriteBufferFromString.h>

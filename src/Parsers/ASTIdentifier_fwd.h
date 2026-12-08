@@ -4,7 +4,6 @@
 #include <base/types.h>
 
 #include <optional>
-#include <vector>
 
 namespace DB
 {

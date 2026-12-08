@@ -1,11 +1,9 @@
 #pragma once
 
-#include <Core/Types.h>
-#include <optional>
 #include <memory>
 #include <future>
-#include <boost/noncopyable.hpp>
-#include <Common/Stopwatch.h>
+#include <boost/core/noncopyable.hpp>
+class Stopwatch;
 #include <Common/Priority.h>
 
 

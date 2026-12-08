@@ -1,15 +1,19 @@
 #pragma once
 
-#include <Core/Joins.h>
 
-#include <Interpreters/ActionsDAG.h>
-#include <Interpreters/TableJoin.h>
-#include <Interpreters/IJoin.h>
-#include <Interpreters/JoinOperator.h>
-#include <Processors/QueryPlan/QueryPlan.h>
-#include <Processors/QueryPlan/JoinStepLogical.h>
-#include <Analyzer/IQueryTreeNode.h>
+#include <Core/Block_fwd.h>
+#include <Core/Names.h>
+
 #include <Analyzer/JoinNode.h>
+
+namespace DB
+{
+
+class JoinStepLogical;
+struct PreparedJoinStorage;
+
+}
+
 
 namespace DB
 {

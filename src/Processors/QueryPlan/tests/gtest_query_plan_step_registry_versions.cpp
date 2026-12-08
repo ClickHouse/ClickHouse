@@ -1,6 +1,5 @@
 #include <gtest/gtest.h>
 
-#include <Common/Exception.h>
 #include <Common/tests/gtest_global_context.h>
 #include <Core/Block.h>
 #include <Core/ProtocolDefines.h>
@@ -13,7 +12,15 @@
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/QueryPlanStepRegistry.h>
 #include <Processors/QueryPlan/Serialization.h>
-#include <QueryPipeline/QueryPipelineBuilder.h>
+
+namespace DB
+{
+
+class Exception;
+class QueryPipelineBuilder;
+
+}
+
 
 using namespace DB;
 

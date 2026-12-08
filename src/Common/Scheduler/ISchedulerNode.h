@@ -1,14 +1,12 @@
 #pragma once
 
-#include <Common/Scheduler/ResourceRequest.h>
 #include <Common/Scheduler/WorkloadSettings.h>
 
 #include <Common/Priority.h>
 
-#include <base/defines.h>
 #include <base/types.h>
 
-#include <boost/noncopyable.hpp>
+#include <boost/core/noncopyable.hpp>
 #include <boost/intrusive/list.hpp>
 
 #include <memory>

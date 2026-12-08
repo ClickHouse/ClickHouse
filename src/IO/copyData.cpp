@@ -1,5 +1,5 @@
 #include <Common/Exception.h>
-#include <Common/Throttler.h>
+#include <Common/IThrottler.h>
 #include <IO/ReadBuffer.h>
 #include <IO/WriteBuffer.h>
 #include <IO/copyData.h>

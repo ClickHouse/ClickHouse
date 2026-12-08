@@ -7,8 +7,8 @@
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wreserved-macro-identifier"
 
-#include <archive.h>
-#include <archive_entry.h>
+#include <archive.h> // IWYU pragma: export
+#include <archive_entry.h> // IWYU pragma: export
 #pragma clang diagnostic pop
 #endif
 

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Poco/Net/NetException.h>
+#include <base/getFQDNOrHostName.h>
 #include <Poco/Util/LayeredConfiguration.h>
 #include <Common/logger_useful.h>
 #include <Server/TCPProtocolStackData.h>

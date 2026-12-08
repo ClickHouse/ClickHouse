@@ -4,10 +4,7 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <Core/Defines.h>
 #include <base/BorrowedObjectPool.h>
-#include <Core/Names.h>
-#include <Storages/ColumnsDescription.h>
 #include <Storages/RedisClient.h>
-#include <Storages/StorageFactory.h>
 
 namespace DB
 {

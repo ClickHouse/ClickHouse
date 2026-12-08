@@ -1,4 +1,5 @@
 #include <base/getFQDNOrHostName.h>
+#include <Storages/ColumnsDescription.h>
 #include <Common/config_version.h>
 #include <Common/DateLUTImpl.h>
 #include <DataTypes/DataTypeDate.h>
@@ -7,8 +8,6 @@
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypeNullable.h>
-#include <DataTypes/DataTypeMap.h>
-#include <Interpreters/ProfileEventsExt.h>
 #include <DataTypes/DataTypeEnum.h>
 #include <Interpreters/ObjectStorageQueueLog.h>
 

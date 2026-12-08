@@ -1,12 +1,17 @@
 #pragma once
 
-#include <Interpreters/StorageID.h>
 #include <Storages/MergeTree/MergeProjectionsIndexesTask.h>
 #include <Storages/MergeTree/MergeTreeData.h>
-#include <Storages/MergeTree/MergeTreeDataMergerMutator.h>
-#include <Storages/MergeTree/MergeProgress.h>
 #include <Storages/MergeTree/FutureMergedMutatedPart.h>
 #include <Storages/ProjectionsDescription.h>
+
+namespace DB
+{
+
+class MergeTreeDataMergerMutator;
+
+}
+
 
 namespace DB
 {

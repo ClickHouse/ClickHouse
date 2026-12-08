@@ -1,9 +1,10 @@
 #include <Storages/MergeTree/MergeTreeSelectProcessor.h>
 
-#include <Columns/ColumnLazy.h>
+
+#include <IO/Operators.h>
+
+
 #include <Columns/FilterDescription.h>
-#include <DataTypes/DataTypeArray.h>
-#include <DataTypes/DataTypeUUID.h>
 #include <Common/CurrentThread.h>
 #include <Common/DateLUT.h>
 #include <city.h>
@@ -16,13 +17,11 @@
 #include <Processors/Chunk.h>
 #include <Processors/Merges/Algorithms/MergeTreeReadInfo.h>
 #include <Processors/QueryPlan/SourceStepWithFilter.h>
-#include <Processors/Transforms/AggregatingTransform.h>
 #include <Storages/MergeTree/IMergeTreeDataPart.h>
 #include <Storages/MergeTree/IMergeTreeReader.h>
 #include <Storages/MergeTree/MergeTreeBlockReadUtils.h>
 #include <Storages/MergeTree/MergeTreeIndexReadResultPool.h>
 #include <Storages/MergeTree/MergeTreeRangeReader.h>
-#include <Storages/MergeTree/MergeTreeVirtualColumns.h>
 #include <Storages/VirtualColumnUtils.h>
 #include <Common/ElapsedTimeProfileEventIncrement.h>
 

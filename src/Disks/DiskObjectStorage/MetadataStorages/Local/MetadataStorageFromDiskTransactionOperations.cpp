@@ -1,7 +1,8 @@
 #include <base/pathToString.h>
 #include <Disks/DiskObjectStorage/MetadataStorages/DiskObjectStorageMetadata.h>
+#include <IO/WriteBufferFromFileBase.h>
+#include <IO/ReadSettings.h>
 #include <Disks/DiskObjectStorage/MetadataStorages/Local/MetadataStorageFromDiskTransactionOperations.h>
-#include <Disks/DiskObjectStorage/MetadataStorages/Local/MetadataStorageFromDisk.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/StoredObject.h>
 #include <Disks/IDisk.h>
 
@@ -13,11 +14,7 @@
 
 #include <Common/Exception.h>
 #include <Common/FailPoint.h>
-#include <Common/ObjectStorageKey.h>
-#include <Common/logger_useful.h>
 #include <Common/getRandomASCIIString.h>
-
-#include <base/defines.h>
 
 #include <memory>
 #include <optional>

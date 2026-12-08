@@ -1,5 +1,6 @@
 #include <Processors/Formats/Impl/ORC/Reader.h>
 #include <Processors/Formats/Impl/ORC/Timezone.h>
+#include <Processors/Formats/Impl/ORC/Type.h>
 
 #include <base/arithmeticOverflow.h>
 #include <Common/DateLUT.h>

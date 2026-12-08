@@ -17,8 +17,6 @@
 #include <Common/Jemalloc.h>
 #include <Common/JemallocMergeTreeArena.h>
 #include <Common/ServerOwnedMemory.h>
-#include <Common/StringUtils.h>
-#include <Common/escapeForFileName.h>
 #include <Common/logger_useful.h>
 #include <Columns/IColumn.h>
 #include <Compression/Adaptive/CompressionCodecAdaptive.h>
@@ -26,7 +24,6 @@
 #include <IO/HashingWriteBuffer.h>
 #include <IO/NullWriteBuffer.h>
 #include <IO/PackedFilesWriter.h>
-#include <base/find_symbols.h>
 
 namespace ProfileEvents
 {

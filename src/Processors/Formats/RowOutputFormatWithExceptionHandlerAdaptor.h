@@ -2,7 +2,6 @@
 
 #include <Processors/Formats/IOutputFormat.h>
 #include <Processors/Formats/IRowOutputFormat.h>
-#include <Processors/Formats/OutputFormatWithUTF8ValidationAdaptor.h>
 
 #include <IO/WriteBuffer.h>
 #include <IO/PeekableWriteBuffer.h>

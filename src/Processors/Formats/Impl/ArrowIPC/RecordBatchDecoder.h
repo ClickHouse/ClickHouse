@@ -4,7 +4,6 @@
 
 #if USE_ARROW
 
-#include <Processors/Formats/Impl/ArrowIPC/FlatBuffersCommon.h>
 #include <Processors/Formats/Impl/ArrowIPC/SchemaConverter.h>
 #include <Columns/ColumnFixedString.h>
 #include <Columns/ColumnNullable.h>

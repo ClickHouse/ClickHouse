@@ -1,4 +1,5 @@
 #include <gtest/gtest.h>
+#include <IO/WriteBufferFromFileBase.h>
 #include <cstdlib>
 #include <exception>
 #include <filesystem>
@@ -9,19 +10,12 @@
 #include <Disks/DiskLocal.h>
 #include <Disks/DiskObjectStorage/MetadataStorages/Local/MetadataStorageFromDisk.h>
 #include <Common/ObjectStorageKeyGenerator.h>
-#include <Common/tests/gtest_global_context.h>
-#include <Common/tests/gtest_global_register.h>
 #include <Common/ObjectStorageKey.h>
-#include <Common/ThreadStatus.h>
 #include <Common/getRandomASCIIString.h>
 #include <Common/Exception.h>
 #include <Common/LockMemoryExceptionInThread.h>
 #include <Interpreters/Context.h>
-#include <IO/WriteBufferFromString.h>
-#include <IO/WriteBufferFromFile.h>
-#include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
-#include <base/sleep.h>
 
 namespace fs = std::filesystem;
 

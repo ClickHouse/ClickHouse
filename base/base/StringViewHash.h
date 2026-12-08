@@ -2,11 +2,9 @@
 
 #include <cassert>
 
-#include <string>
 #include <vector>
 
 #include <base/defines.h>
-#include <base/simd.h>
 #include <base/types.h>
 #include <base/unaligned.h>
 
@@ -29,6 +27,7 @@
 
 #if defined(__aarch64__) && defined(__ARM_NEON)
     #include <arm_neon.h>
+    #include <base/simd.h>
     #pragma clang diagnostic ignored "-Wreserved-identifier"
 #endif
 

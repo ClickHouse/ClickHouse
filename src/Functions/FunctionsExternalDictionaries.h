@@ -1,16 +1,17 @@
 #pragma once
 
 #include <DataTypes/DataTypesNumber.h>
-#include <DataTypes/DataTypesDecimal.h>
-#include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypesDecimal.h> // IWYU pragma: keep
+
+
 #include <DataTypes/DataTypeString.h>
-#include <DataTypes/DataTypeDate.h>
+
+#include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeDateTime.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeUUID.h>
 #include <DataTypes/DataTypeIPv4andIPv6.h>
 #include <DataTypes/DataTypeNullable.h>
-#include <DataTypes/DataTypeLowCardinality.h>
 
 #include <Common/typeid_cast.h>
 #include <Common/assert_cast.h>
@@ -34,8 +35,15 @@
 
 #include <Functions/IFunction.h>
 #include <Functions/FunctionHelpers.h>
-#include <base/range.h>
 #include <base/defines.h>
+
+namespace DB
+{
+
+class DataTypeDate;
+
+}
+
 
 namespace DB
 {

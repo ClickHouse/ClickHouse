@@ -3,9 +3,9 @@
 #include <Common/Geometry/Math.h>
 #include <Common/Geometry/OverlayTypes.h>
 #include <Common/Geometry/Side.h>
-#include <Common/Geometry/SphericalTraverseStrategies.h>
+#include <Common/Geometry/SphericalTraverseStrategies.h> // IWYU pragma: keep
 #include <Common/Geometry/SphericalTrig.h>
-#include <Common/Geometry/TraverseStrategies.h>
+#include <Common/Geometry/TraverseStrategies.h> // IWYU pragma: keep
 #include <Common/Geometry/Types.h>
 
 #include <cmath>

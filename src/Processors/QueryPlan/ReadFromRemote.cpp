@@ -3,6 +3,8 @@
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/SetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <fmt/ranges.h>
+
 #include <DataTypes/DataTypeString.h>
 
 #include <Analyzer/QueryNode.h>

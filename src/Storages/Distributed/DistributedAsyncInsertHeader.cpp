@@ -1,4 +1,7 @@
 #include <Storages/Distributed/DistributedAsyncInsertHeader.h>
+
+
+#include <Interpreters/Context_fwd.h>
 #include <Storages/Distributed/Defines.h>
 #include <IO/ReadBufferFromFile.h>
 #include <IO/ReadBufferFromString.h>

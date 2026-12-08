@@ -1,4 +1,5 @@
 #include <Disks/DiskObjectStorage/MetadataStorages/IMetadataStorage.h>
+#include <IO/WriteBufferFromFileBase.h>
 #include <Disks/DiskObjectStorage/MetadataStorages/Plain/MetadataStorageFromPlainObjectStorage.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/IObjectStorage.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/Local/LocalObjectStorage.h>
@@ -6,7 +7,6 @@
 #include <Disks/DiskCommitTransactionOptions.h>
 #include <Disks/WriteMode.h>
 
-#include <Common/Exception.h>
 #include <Common/ObjectStorageKey.h>
 
 #include <gtest/gtest.h>

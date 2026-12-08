@@ -1,6 +1,6 @@
 #pragma once
 
-#include <Core/SettingsFields.h>
+#include <Core/SettingsFields.h> // IWYU pragma: keep
 #include <Parsers/ASTFunction.h>
 
 

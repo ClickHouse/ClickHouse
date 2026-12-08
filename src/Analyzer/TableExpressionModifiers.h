@@ -3,7 +3,6 @@
 #include <Parsers/ASTSampleRatio.h>
 #include <Parsers/IAST.h>
 
-#include <Core/Streaming/CursorTree.h>
 #include <Core/Streaming/Settings.h>
 
 namespace DB

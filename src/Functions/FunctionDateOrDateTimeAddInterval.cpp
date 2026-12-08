@@ -1,6 +1,7 @@
 #include <Functions/FunctionDateOrDateTimeAddInterval.h>
 
 #include <Common/NaNUtils.h>
+#include <Columns/ColumnsNumber.h>
 #include <Common/assert_cast.h>
 #include <Core/AccurateComparison.h>
 #include <Functions/castTypeToEither.h>

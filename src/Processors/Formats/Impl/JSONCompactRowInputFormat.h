@@ -1,7 +1,6 @@
 #pragma once
 
 #include <Processors/Formats/Impl/JSONCompactEachRowRowInputFormat.h>
-#include <Processors/Formats/ISchemaReader.h>
 
 namespace DB
 {

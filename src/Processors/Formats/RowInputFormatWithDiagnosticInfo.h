@@ -1,8 +1,15 @@
 #pragma once
 
 #include <Processors/Formats/IRowInputFormat.h>
-#include <IO/ReadBuffer.h>
 #include <limits>
+
+
+namespace DB
+{
+
+class ReadBuffer;
+
+}
 
 
 namespace DB

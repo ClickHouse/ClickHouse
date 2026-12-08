@@ -4,9 +4,6 @@
 #include <Common/Scheduler/ResourceGuard.h>
 #include <Common/BlobStorageLogWriter.h>
 #include <Common/Stopwatch.h>
-#include <IO/Progress.h>
-#include <Common/Throttler.h>
-#include <Common/logger_useful.h>
 #include <IO/ReadSettings.h>
 
 

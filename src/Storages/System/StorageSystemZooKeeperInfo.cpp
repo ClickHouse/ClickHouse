@@ -13,7 +13,6 @@
 #include <Common/logger_useful.h>
 #include <base/find_symbols.h>
 #include <Common/DNSResolver.h>
-#include <Common/isLocalAddress.h>
 #include <IO/WriteBufferFromPocoSocket.h>
 #include <IO/ReadBufferFromPocoSocket.h>
 #include <IO/ReadHelpers.h>

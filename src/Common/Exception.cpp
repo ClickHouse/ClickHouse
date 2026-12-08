@@ -1,6 +1,7 @@
-#include <base/MemorySanitizer.h>
 #include <base/pathToString.h>
+
 #include <IO/Operators.h>
+#include <base/defines.h>
 #include <IO/ReadBufferFromFile.h>
 #include <IO/ReadBufferFromString.h>
 #include <IO/ReadHelpers.h>

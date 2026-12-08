@@ -6,6 +6,7 @@
 #if !defined(OS_WINDOWS)
 
 #include <Common/QueryProfiler.h>
+#include <Common/setThreadName.h>
 
 #include <IO/WriteHelpers.h>
 #include <base/defines.h>
@@ -20,7 +21,6 @@
 #include <Common/TraceSender.h>
 #include <Common/logger_useful.h>
 #include <Common/thread_local_rng.h>
-#include <Common/setThreadName.h>
 #include <Common/StackTraceServiceSignal.h>
 #include <csignal>
 
@@ -38,8 +38,6 @@
 #include <algorithm>
 #include <cstring>
 #endif
-
-#include "config.h"
 
 
 namespace CurrentMetrics

@@ -1,6 +1,7 @@
 #pragma once
 
-#include <base/defines.h>
+#include <base/sanitizer_defs.h>
+#include <limits>
 
 #include <cstdint>
 

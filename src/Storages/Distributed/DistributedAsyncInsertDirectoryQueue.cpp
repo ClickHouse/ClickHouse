@@ -9,10 +9,8 @@
 #include <Storages/StorageDistributed.h>
 #include <QueryPipeline/RemoteInserter.h>
 #include <Formats/NativeReader.h>
-#include <Processors/ISource.h>
 #include <Interpreters/Context.h>
 #include <IO/ReadBufferFromFile.h>
-#include <IO/WriteBufferFromFile.h>
 #include <IO/ConnectionTimeouts.h>
 #include <Compression/CompressedReadBuffer.h>
 #include <Core/Settings.h>
@@ -21,15 +19,12 @@
 #include <Common/CurrentMetrics.h>
 #include <Common/StringUtils.h>
 #include <Common/SipHash.h>
-#include <Common/quoteString.h>
 #include <Common/ProfileEvents.h>
 #include <Common/ActionBlocker.h>
 #include <Common/formatReadable.h>
 #include <Common/Stopwatch.h>
 #include <Common/logger_useful.h>
 #include <base/scope_guard.h>
-#include <Compression/CheckingCompressedReadBuffer.h>
-#include <IO/Operators.h>
 #include <IO/ReadHelpers.h>
 #include <filesystem>
 

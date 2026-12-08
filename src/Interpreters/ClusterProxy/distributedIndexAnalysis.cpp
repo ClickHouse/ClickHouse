@@ -1,5 +1,4 @@
 #include <algorithm>
-#include <Common/VectorWithMemoryTracking.h>
 #include <Common/AsyncTaskExecutor.h>
 #include <Common/CurrentThread.h>
 #include <unordered_map>
@@ -31,10 +30,7 @@
 #include <Common/setThreadName.h>
 #include <IO/ConnectionTimeouts.h>
 #include <Columns/ColumnString.h>
-#include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTSelectQuery.h>
-#include <Parsers/ASTSelectWithUnionQuery.h>
-#include <Parsers/ASTSubquery.h>
 #include <Parsers/makeASTForLogicalFunction.h>
 #include <Processors/Executors/PullingPipelineExecutor.h>
 #include <Processors/QueryPlan/ReadFromRemote.h>

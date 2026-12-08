@@ -1,11 +1,17 @@
 #include <Dictionaries/NullDictionarySource.h>
-#include <Interpreters/Context.h>
+#include <string>
+
 #include <Processors/Sources/NullSource.h>
 #include <Common/logger_useful.h>
 #include <Dictionaries/DictionarySourceFactory.h>
 #include <Dictionaries/DictionarySourceHelpers.h>
-#include <Dictionaries/DictionaryStructure.h>
-#include <Dictionaries/registerDictionaries.h>
+
+namespace DB
+{
+
+struct DictionaryStructure;
+
+}
 
 
 namespace DB

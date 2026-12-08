@@ -5,11 +5,6 @@
 
 #include <base/bit_cast.h>
 
-#include <DataTypes/DataTypesDecimal.h>
-#include <Columns/ColumnVector.h>
-#include <Columns/ColumnArray.h>
-#include <Columns/ColumnNullable.h>
-
 #include <optional>
 
 #include <AggregateFunctions/TimeSeries/AggregateFunctionTimeseriesBase.h>

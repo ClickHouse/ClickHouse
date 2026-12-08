@@ -6,7 +6,6 @@
 #include <Common/typeid_cast.h>
 #include <Common/Exception.h>
 #include <memory>
-#include <vector>
 
 namespace DB
 {

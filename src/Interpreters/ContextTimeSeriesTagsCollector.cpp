@@ -1,7 +1,5 @@
 #include <Interpreters/ContextTimeSeriesTagsCollector.h>
 
-#include <Common/PODArray.h>
-
 #include <Columns/ColumnFixedString.h>
 #include <Columns/ColumnLowCardinality.h>
 #include <Columns/ColumnNullable.h>

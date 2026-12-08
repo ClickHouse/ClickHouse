@@ -1,12 +1,10 @@
 #pragma once
 
-#include <base/defines.h>
 #include <base/types.h>
 #include <Common/SharedMutex.h>
 
 #include <atomic>
 #include <memory>
-#include <mutex>
 #include <shared_mutex>
 #include <unordered_map>
 #include <vector>

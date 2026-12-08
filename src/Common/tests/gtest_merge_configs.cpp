@@ -3,7 +3,7 @@
 #include <filesystem>
 
 #include <base/scope_guard.h>
-#include <Common/filesystemHelpers.h>
+#include <Poco/File.h>
 #include <IO/WriteBufferFromFile.h>
 #include <IO/WriteHelpers.h>
 #include <Common/Config/ConfigProcessor.h>

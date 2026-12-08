@@ -4,8 +4,6 @@
 
 #include <base/types.h>
 
-#include <boost/noncopyable.hpp>
-
 #include <atomic>
 #include <chrono>
 #include <deque>

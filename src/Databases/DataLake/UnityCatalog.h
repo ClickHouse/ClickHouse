@@ -1,16 +1,21 @@
 #pragma once
-#include <Interpreters/StorageID.h>
 #include "config.h"
 
 #if USE_PARQUET
 
 #include <Databases/DataLake/ICatalog.h>
-#include <Poco/Net/HTTPBasicCredentials.h>
-#include <IO/HTTPHeaderEntries.h>
 #include <Interpreters/Context_fwd.h>
 #include <filesystem>
 #include <Poco/JSON/Object.h>
-#include <Databases/DataLake/HTTPBasedCatalogUtils.h>
+#include <Common/Logger.h>
+
+namespace DB
+{
+
+struct StorageID;
+
+}
+
 
 namespace DataLake
 {

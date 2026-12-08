@@ -1,7 +1,14 @@
 #pragma once
 
-#include <Common/Scheduler/ResourceAllocation.h>
 #include <Common/Scheduler/ISpaceSharedNode.h>
+
+namespace DB
+{
+
+class ResourceAllocation;
+
+}
+
 
 namespace DB
 {

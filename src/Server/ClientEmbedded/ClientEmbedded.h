@@ -1,7 +1,8 @@
 #pragma once
 
 #include <Client/ClientBase.h>
-#include <Client/LocalConnection.h>
+#include <Interpreters/Session.h>
+
 
 #include <Common/Config/ConfigProcessor.h>
 

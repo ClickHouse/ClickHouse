@@ -29,7 +29,6 @@
 #include <Common/CurrentThread.h>
 #include <Common/DateLUT.h>
 #include <Common/Exception.h>
-#include <Common/LoggingHelpers.h>
 #include <Common/QueryScope.h>
 #include <Common/SettingsChanges.h>
 #include <Common/Stopwatch.h>

@@ -1,8 +1,8 @@
 #pragma once
 
 #include <base/types.h>
+#include <Disks/DiskObjectStorage/ObjectStorages/IObjectStorage_fwd.h> // IWYU pragma: keep
 #include <Core/Types.h>
-#include <Disks/DiskObjectStorage/ObjectStorages/IObjectStorage_fwd.h>
 
 #include <functional>
 #include <limits>

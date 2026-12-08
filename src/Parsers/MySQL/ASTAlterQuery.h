@@ -3,7 +3,6 @@
 #include <Parsers/IParserBase.h>
 #include <Parsers/MySQL/ASTDeclareIndex.h>
 #include <Parsers/MySQL/ASTDeclareColumn.h>
-#include <Parsers/MySQL/ASTDeclareTableOptions.h>
 
 namespace DB
 {

@@ -3,7 +3,7 @@
 #include <future>
 #include <city.h>
 #include <Parsers/IAST_fwd.h>
-#include <DataTypes/IDataType.h>
+#include <DataTypes/IDataType_fwd.h>
 #include <exception>
 #include <memory>
 #include <unordered_map>
@@ -15,10 +15,17 @@
 #include <Interpreters/SetKeys.h>
 #include <Interpreters/SetSpillable.h>
 #include <Interpreters/StorageID.h>
-#include <QueryPipeline/SizeLimits.h>
 #include <Storages/IStorage_fwd.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/callOnce.h>
+
+namespace DB
+{
+
+struct SizeLimits;
+
+}
+
 
 namespace DB
 {

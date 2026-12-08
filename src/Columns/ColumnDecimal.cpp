@@ -24,8 +24,6 @@
 #include <Columns/RadixSortHelper.h>
 
 
-#include <Processors/Transforms/ColumnGathererTransform.h>
-
 #include <base/TypeName.h>
 #include <base/sort.h>
 

@@ -1,5 +1,4 @@
 #include <Common/HistogramMetrics.h>
-#include <Common/SipHash.h>
 
 #include <algorithm>
 #include <mutex>

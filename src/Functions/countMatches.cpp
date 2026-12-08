@@ -1,4 +1,5 @@
 #include <Core/Settings.h>
+#include <Common/SipHash.h>
 #include <Functions/IFunction.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionHelpers.h>

@@ -1,6 +1,5 @@
 #include <Columns/ColumnArray.h>
 
-#include <Formats/FormatSettings.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/Serializations/SerializationArray.h>
@@ -13,7 +12,6 @@
 #include <Common/assert_cast.h>
 
 #include <Core/NamesAndTypes.h>
-#include <Columns/ColumnConst.h>
 
 #include <IO/WriteHelpers.h>
 #include <IO/Operators.h>

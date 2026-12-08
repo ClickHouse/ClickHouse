@@ -1,4 +1,4 @@
-#include <Columns/ColumnConst.h>
+
 #include <Columns/FilterDescription.h>
 #include <Interpreters/ActionsDAG.h>
 #include <Common/MapWithMemoryTracking.h>
@@ -8,7 +8,6 @@
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/FilterStep.h>
 #include <base/types.h>
-#include <vector>
 
 
 namespace DB

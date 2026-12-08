@@ -1,11 +1,7 @@
 #pragma once
 
-#include <Databases/DatabasesCommon.h>
 #include <Databases/IDatabase.h>
 #include <Storages/IStorage_fwd.h>
-
-#include <mutex>
-#include <unordered_set>
 
 
 namespace Poco

@@ -1,13 +1,12 @@
 #pragma once
 
 #include <memory>
+#include <Interpreters/HashJoin/ScatteredBlock.h>
 #include <optional>
 #include <string>
 
 #include <Core/Block.h>
 #include <Core/Block_fwd.h>
-#include <Core/Joins.h>
-#include <Interpreters/HashJoin/ScatteredBlock.h>
 #include <Processors/QueryPlan/Profiling/Metrics/StepAnalyzeInfo.h>
 #include <Common/Exception.h>
 

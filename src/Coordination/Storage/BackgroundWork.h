@@ -9,7 +9,6 @@
 #include <mutex>
 #include <semaphore>
 #include <set>
-#include <string>
 #include <vector>
 
 namespace Coordination::Storage

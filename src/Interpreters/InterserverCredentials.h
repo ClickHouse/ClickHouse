@@ -3,8 +3,6 @@
 #include <Common/SecretString.h>
 #include <Poco/Util/AbstractConfiguration.h>
 
-#include <unordered_set>
-
 namespace DB
 {
 

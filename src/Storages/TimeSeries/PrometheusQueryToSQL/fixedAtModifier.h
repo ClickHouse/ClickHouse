@@ -1,7 +1,14 @@
 #pragma once
 
-#include <Storages/TimeSeries/PrometheusQueryToSQL/NodeEvaluationRange.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/SQLQueryPiece.h>
+
+
+namespace DB::PrometheusQueryToSQL
+{
+
+struct NodeEvaluationRange;
+
+}
 
 
 namespace DB::PrometheusQueryToSQL

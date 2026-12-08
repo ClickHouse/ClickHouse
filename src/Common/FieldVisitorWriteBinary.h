@@ -1,6 +1,8 @@
 #pragma once
 
-#include <Common/FieldVisitors.h>
+#include <Core/Types.h>
+#include <IO/WriteBuffer.h>
+#include <Core/Field.h>
 
 #include <cstddef>
 

@@ -2,7 +2,6 @@
 
 #include <atomic>
 #include <chrono>
-#include <base/types.h>
 
 namespace DB
 {

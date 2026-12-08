@@ -1,6 +1,5 @@
 #include <Parsers/MySQL/ASTDeclareTableOptions.h>
 
-#include <IO/ReadBufferFromMemory.h>
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ExpressionListParsers.h>

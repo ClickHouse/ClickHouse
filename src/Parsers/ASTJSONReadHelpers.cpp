@@ -12,7 +12,6 @@
 #include <Parsers/ASTSelectWithUnionQuery.h>
 #include <Parsers/ASTTTLElement.h>
 #include <Common/checkStackSize.h>
-#include <IO/ReadHelpers.h>
 
 #include <algorithm>
 #include <limits>

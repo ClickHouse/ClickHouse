@@ -1,4 +1,5 @@
 #include <Columns/ColumnLowCardinality.h>
+#include <Storages/ColumnsDescription.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnsDateTime.h>

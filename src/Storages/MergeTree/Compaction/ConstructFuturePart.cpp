@@ -1,4 +1,5 @@
 #include <Storages/MergeTree/Compaction/ConstructFuturePart.h>
+#include <Storages/MergeTree/Compaction/MergeSelectorApplier.h>
 #include <Storages/MergeTree/FutureMergedMutatedPart.h>
 
 namespace DB

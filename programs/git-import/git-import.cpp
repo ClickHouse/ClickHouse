@@ -11,8 +11,6 @@
 #include <thread>
 #include <filesystem>
 
-#include <boost/program_options.hpp>
-
 #include <Common/TerminalSize.h>
 #include <Common/Exception.h>
 #include <Common/SipHash.h>
@@ -25,7 +23,6 @@
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
 #include <IO/WriteBufferFromFile.h>
-#include <IO/WriteBufferFromFileDescriptor.h>
 
 static constexpr auto documentation = R"(
 A tool to extract information from Git repository for analytics.

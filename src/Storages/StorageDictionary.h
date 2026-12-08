@@ -1,7 +1,5 @@
 #pragma once
 
-#include <atomic>
-
 #include <Storages/StorageWithCommonVirtualColumns.h>
 #include <Interpreters/IExternalLoaderConfigRepository.h>
 #include <base/scope_guard.h>

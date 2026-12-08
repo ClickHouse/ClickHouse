@@ -3,8 +3,6 @@
 #include <Common/ZooKeeper/ZooKeeperConstants.h>
 #include <Common/CacheLine.h>
 #include <Common/SharedMutex.h>
-#include <IO/WriteBufferFromString.h>
-#include <base/defines.h>
 
 #include <Poco/Util/AbstractConfiguration.h>
 
@@ -13,6 +11,14 @@
 #include <cstdint>
 #include <memory>
 #include <variant>
+
+namespace DB
+{
+
+class WriteBufferFromOwnString;
+
+}
+
 
 namespace DB
 {

@@ -7,7 +7,6 @@
 #include <Common/Stopwatch.h>
 
 #include <Poco/Net/StreamSocket.h>
-#include <Poco/Timespan.h>
 
 #include <chrono>
 #include <memory>

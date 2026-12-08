@@ -2,8 +2,6 @@
 
 #include <base/types.h>
 
-#include <memory>
-
 namespace DB
 {
     /// Joins two parts of an object storage key with a single `/`.

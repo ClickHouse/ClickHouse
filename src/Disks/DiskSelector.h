@@ -3,8 +3,6 @@
 #include <Disks/DiskFactory.h>
 #include <Disks/IDisk.h>
 
-#include <map>
-
 namespace Poco::Util
 {
     class AbstractConfiguration;

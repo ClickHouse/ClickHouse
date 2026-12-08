@@ -1,6 +1,9 @@
 #include <Common/checkStackSize.h>
 
+
 #include <base/defines.h> /// THREAD_SANITIZER
+#include <sys/resource.h>
+#include <base/getThreadId.h>
 #include <base/scope_guard.h>
 #include <Common/CoroutineStack.h>
 #include <Common/Exception.h>
@@ -11,7 +14,6 @@
 #include "config.h"
 
 #if USE_SILK
-#include <silk/fibers/fiber.h>
 #endif
 
 #if defined(OS_WINDOWS)

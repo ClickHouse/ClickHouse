@@ -2,7 +2,6 @@
 
 #include <Storages/StorageWithCommonVirtualColumns.h>
 #include <Storages/MergeTree/MergeTreeData.h>
-#include <Processors/QueryPlan/SourceStepWithFilter.h>
 
 
 namespace DB

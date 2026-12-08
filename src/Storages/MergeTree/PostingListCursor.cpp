@@ -4,14 +4,10 @@
 #include <Storages/MergeTree/MergeTreeReaderStream.h>
 #include <Storages/MergeTree/MergeTreeIndexTextPostingListCodec.h>
 #include <Storages/MergeTree/PostingListBlockCodec.h>
-#include <Formats/MarkInCompressedFile.h>
 #include <Common/ProfileEvents.h>
 #include <Columns/ColumnsNumber.h>
-#include <IO/ReadHelpers.h>
 #include <algorithm>
-#include <array>
 #include <cstring>
-#include <numeric>
 
 namespace ProfileEvents
 {

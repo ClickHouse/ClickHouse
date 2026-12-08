@@ -1,9 +1,10 @@
 #pragma once
 #include "config.h"
 
+#include <Common/Logger_fwd.h>
+
 #if USE_AWS_S3 && USE_AVRO
 
-#include <aws/core/auth/AWSCredentials.h>
 #include <aws/glue/model/Column.h>
 #include <aws/glue/model/Table.h>
 #include <aws/glue/model/TableInput.h>
@@ -12,7 +13,6 @@
 #include <Poco/JSON/Object.h>
 
 #include <Common/SecretString.h>
-#include <Databases/DataLake/DatabaseDataLakeSettings.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/IObjectStorage_fwd.h>
 
 namespace Aws::Glue

@@ -15,7 +15,6 @@
 #    include <limits>
 #    include <Columns/ColumnArray.h>
 #    include <Columns/ColumnsNumber.h>
-#    include <DataTypes/DataTypeArray.h>
 #    include <DataTypes/DataTypesNumber.h>
 #    include <Functions/FunctionFactory.h>
 #    include <Functions/FunctionHelpers.h>

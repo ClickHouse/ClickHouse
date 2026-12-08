@@ -4,7 +4,6 @@
 #include <memory>
 #include <list>
 #include <mutex>
-#include <atomic>
 
 namespace DB
 {

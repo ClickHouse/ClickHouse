@@ -2,7 +2,6 @@
 #include <Parsers/ASTJSONHelpers.h>
 #include <Parsers/ASTJSONReadHelpers.h>
 #include <IO/WriteHelpers.h>
-#include <Common/quoteString.h>
 #include <IO/Operators.h>
 
 

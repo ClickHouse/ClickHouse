@@ -6,7 +6,6 @@
 #include <string_view>
 #include <unordered_set>
 #include <Core/Block.h>
-#include <boost/noncopyable.hpp>
 #include <Functions/isNotDistinctFrom.h>
 #include <Common/HashTable/Hash.h>
 
@@ -14,7 +13,6 @@
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionsLogical.h>
 #include <Functions/ComparisonNames.h>
-#include <Common/logger_useful.h>
 #include <fmt/ranges.h>
 
 #include <Interpreters/ActionsDAG.h>

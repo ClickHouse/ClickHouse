@@ -4,7 +4,6 @@
 #include <Common/CollectionOfDerived.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Core/ColumnNumbers.h>
-#include <Core/Types_fwd.h>
 
 #include <memory>
 

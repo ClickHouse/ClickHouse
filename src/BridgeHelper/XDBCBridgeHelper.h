@@ -5,17 +5,21 @@
 #include <Interpreters/Context.h>
 #include <Access/Common/AccessType.h>
 #include <Parsers/IdentifierQuotingStyle.h>
-#include <Poco/Logger.h>
-#include <Poco/Net/HTTPRequest.h>
 #include <Poco/URI.h>
 #include <Poco/Util/AbstractConfiguration.h>
 #include <Common/BridgeProtocolVersion.h>
 #include <Common/SecretString.h>
-#include <Common/ShellCommand.h>
 #include <Common/ShellCommandsHolder.h>
 #include <IO/ConnectionTimeouts.h>
-#include <base/range.h>
 #include <BridgeHelper/IBridgeHelper.h>
+
+namespace DB
+{
+
+class ShellCommand;
+
+}
+
 
 namespace DB
 {

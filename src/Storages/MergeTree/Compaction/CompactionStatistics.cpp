@@ -1,4 +1,7 @@
 #include <Interpreters/Context.h>
+#include <Storages/MergeTree/MergeTreeBackgroundExecutor.h>
+
+
 #include <Storages/MergeTree/MergeTreeSettings.h>
 #include <Storages/MergeTree/Compaction/CompactionStatistics.h>
 

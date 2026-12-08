@@ -5,7 +5,6 @@
 #include <Storages/ObjectStorage/HDFS/WriteBufferFromHDFS.h>
 #include <Common/Scheduler/ResourceGuard.h>
 #include <Common/Stopwatch.h>
-#include <Common/Throttler.h>
 #include <Common/logger_useful.h>
 #include <Interpreters/BlobStorageLog.h>
 

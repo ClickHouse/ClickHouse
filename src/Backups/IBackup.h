@@ -5,12 +5,10 @@
 #include <ctime>
 #include <map>
 #include <memory>
-#include <optional>
 
 #include <Common/VectorWithMemoryTracking.h>
 #include <Core/Types.h>
 #include <Disks/WriteMode.h>
-#include <IO/WriteSettings.h>
 
 
 namespace DB

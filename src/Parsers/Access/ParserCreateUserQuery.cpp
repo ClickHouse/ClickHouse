@@ -1,4 +1,5 @@
 #include <Access/IAccessStorage.h>
+#include <Parsers/ASTDatabaseOrNone.h>
 #include <Parsers/Access/ParserCreateUserQuery.h>
 #include <Parsers/Access/ASTCreateUserQuery.h>
 #include <Parsers/Access/ASTRolesOrUsersSet.h>
@@ -18,12 +19,8 @@
 #include <Parsers/ExpressionListParsers.h>
 #include <Parsers/ParserDatabaseOrNone.h>
 #include <Parsers/ParserStringAndSubstitution.h>
-#include <Parsers/parseIdentifierOrStringLiteral.h>
 
 #include <base/range.h>
-#include <base/insertAtEnd.h>
-
-#include "config.h"
 
 
 namespace DB

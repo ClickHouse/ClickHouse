@@ -2,7 +2,7 @@
 #include "config.h"
 
 #if USE_AZURE_BLOB_STORAGE
-#include <azure/core/http/http.hpp>
+#include <azure/core/http/http.hpp> // IWYU pragma: keep
 #include <base/types.h>
 
 namespace DB

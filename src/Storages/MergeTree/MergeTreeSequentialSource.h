@@ -1,9 +1,14 @@
 #pragma once
-#include <Processors/ISource.h>
 #include <Storages/MergeTree/MergeTreeData.h>
-#include <Storages/MergeTree/IMergeTreeReader.h>
-#include <Storages/MergeTree/MarkRange.h>
 #include <memory>
+
+namespace DB
+{
+
+struct MarkRanges;
+
+}
+
 
 namespace DB
 {

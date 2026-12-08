@@ -7,7 +7,6 @@
 
 #include <base/scope_guard.h>
 
-#include <Common/Exception.h>
 #include <Common/Scheduler/MemoryReservation.h>
 #include <Common/ThreadStatus.h>
 #include <Common/tests/gtest_global_context.h>
@@ -19,6 +18,14 @@
 #include <Parsers/IAST.h>
 #include <QueryPipeline/ExecutionSpeedLimits.h>
 #include <QueryPipeline/SizeLimits.h>
+
+namespace DB
+{
+
+class Exception;
+
+}
+
 
 using namespace DB;
 

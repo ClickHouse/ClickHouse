@@ -1,8 +1,15 @@
 #pragma once
 
-#include <Core/NamesAndTypes.h>
 #include <Interpreters/Context_fwd.h>
 #include <Interpreters/DatabaseAndTableWithAlias.h>
+
+namespace DB
+{
+
+class NamesAndTypesList;
+
+}
+
 
 namespace DB
 {

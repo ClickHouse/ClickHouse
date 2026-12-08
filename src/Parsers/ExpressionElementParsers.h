@@ -5,7 +5,6 @@
 #include <Parsers/IParserBase.h>
 
 #include <optional>
-#include <string_view>
 
 
 namespace DB

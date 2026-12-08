@@ -1,4 +1,9 @@
 #include <Storages/MergeTree/ReplicatedMergeTreeCleanupThread.h>
+#include <base/sort.h>
+#include <Storages/MergeTree/ReplicatedMergeTreeQuorumAddedParts.h>
+
+#include <random>
+
 
 #include <Storages/MergeTree/MergeTreeSettings.h>
 #include <Storages/StorageReplicatedMergeTree.h>

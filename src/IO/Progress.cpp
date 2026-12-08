@@ -1,10 +1,16 @@
 #include <IO/Progress.h>
 
-#include <IO/ReadBuffer.h>
 #include <IO/WriteBuffer.h>
-#include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
 #include <Core/ProtocolDefines.h>
+
+
+namespace DB
+{
+
+class ReadBuffer;
+
+}
 
 
 namespace DB

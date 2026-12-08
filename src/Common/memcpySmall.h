@@ -3,7 +3,7 @@
 #include <base/MemorySanitizer.h>
 
 #include <cstring>
-#include <sys/types.h> /// ssize_t
+#include <sys/types.h> // IWYU pragma: keep /// ssize_t
 
 #ifdef __SSE2__
 #    include <emmintrin.h>

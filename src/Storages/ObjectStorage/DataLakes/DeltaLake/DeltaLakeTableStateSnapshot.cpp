@@ -2,8 +2,8 @@
 
 #if USE_PARQUET && USE_DELTA_KERNEL_RS
 
-#include <IO/ReadHelpers.h>
-#include <IO/WriteHelpers.h>
+#include <IO/VarInt.h>
+
 
 namespace DeltaLake
 {

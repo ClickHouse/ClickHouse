@@ -1,5 +1,10 @@
 #include <base/pathToString.h>
 #include <Interpreters/MaterializedColumnDependencies.h>
+
+#include <Common/ElapsedTimeProfileEventIncrement.h>
+
+#include <Interpreters/ExpressionActions.h>
+#include <fmt/ranges.h>
 #include <Interpreters/TreeRewriter.h>
 
 #include <Parsers/ASTAlterQuery.h>
@@ -17,7 +22,6 @@
 
 #include <Columns/ColumnsNumber.h>
 #include <Columns/ColumnConst.h>
-#include <Core/ColumnsWithTypeAndName.h>
 #include <Core/Defines.h>
 #include <Core/Settings.h>
 #include <Core/UUID.h>
@@ -40,13 +44,10 @@
 #include <Processors/Executors/PullingPipelineExecutor.h>
 #include <Processors/QueryPlan/CreatingSetsStep.h>
 #include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
-#include <Processors/Sources/SourceFromSingleChunk.h>
-#include <Processors/Transforms/ColumnGathererTransform.h>
 #include <Processors/Transforms/ExpressionTransform.h>
 #include <Processors/Transforms/MaterializingTransform.h>
 #include <Processors/Transforms/TTLCalcTransform.h>
 #include <Processors/Transforms/TTLTransform.h>
-#include <Storages/MergeTree/DataPartStorageOnDiskFull.h>
 #include <Storages/MergeTree/MergeProjectionPartsTask.h>
 #include <Storages/MergeTree/MergeTreeDataMergerMutator.h>
 #include <Storages/MergeTree/MergeTreeDataWriter.h>
@@ -55,7 +56,7 @@
 #include <Storages/MergeTree/MergeTreeSettings.h>
 #include <Storages/MergeTree/MergeTreeVirtualColumns.h>
 #include <Storages/MergeTree/StatisticsSerialization.h>
-#include <Storages/MergeTree/StorageFromMergeTreeDataPart.h>
+#include <QueryPipeline/QueryPipelineBuilder.h>
 #include <Storages/MergeTree/TextIndexUtils.h>
 #include <Storages/MutationCommands.h>
 #include <Storages/Statistics/Statistics.h>
@@ -67,7 +68,6 @@
 #include <Common/thread_local_rng.h>
 #include <base/sleep.h>
 #include <Common/JemallocMergeTreeArena.h>
-#include <Common/ProfileEventsScope.h>
 #include <Common/escapeForFileName.h>
 #include <Common/logger_useful.h>
 

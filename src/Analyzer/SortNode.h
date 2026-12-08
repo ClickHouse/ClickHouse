@@ -1,9 +1,8 @@
 #pragma once
 
-#include <Columns/Collator.h>
+class Collator;
 
 #include <Analyzer/IQueryTreeNode.h>
-#include <Analyzer/ListNode.h>
 
 namespace DB
 {

@@ -5,7 +5,6 @@
 #include <AggregateFunctions/KeyHolderHelpers.h>
 #include <Columns/ColumnsNumber.h>
 #include <IO/ReadHelpersArena.h>
-#include <Common/HashTable/HashMap.h>
 #include <Common/HashTable/HashSet.h>
 #include <Common/assert_cast.h>
 #include <base/scope_guard.h>

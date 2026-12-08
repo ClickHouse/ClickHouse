@@ -1,12 +1,10 @@
 #pragma once
 
 #include <Core/Block_fwd.h>
-#include <Core/SortDescription.h>
 
 #include <Parsers/IAST_fwd.h>
 #include <Parsers/SelectUnionMode.h>
 
-#include <Interpreters/SelectQueryOptions.h>
 #include <Interpreters/ActionsDAG.h>
 
 #include <Analyzer/HashUtils.h>
@@ -14,15 +12,22 @@
 
 #include <Processors/QueryPlan/QueryPlan.h>
 
-#include <QueryPipeline/StreamLocalLimits.h>
-
 #include <Planner/PlannerContext.h>
 #include <Planner/PlannerCorrelatedSubqueries.h>
 
 #include <Storages/SelectQueryInfo.h>
 
-#include <Interpreters/WindowDescription.h>
 #include <Common/VectorWithMemoryTracking.h>
+
+namespace DB
+{
+
+class SortDescription;
+struct SelectQueryOptions;
+struct StorageLimits;
+
+}
+
 
 namespace DB
 {

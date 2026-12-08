@@ -1,5 +1,8 @@
 #include <Functions/UserDefined/UserDefinedExecutableFunctionDriverInvoker.h>
 
+
+#include <Functions/UserDefined/UserDefinedExecutableFunctionDriver.h>
+
 #include <Common/CurrentMetrics.h>
 #include <Common/ErrnoException.h>
 #include <Common/Exception.h>

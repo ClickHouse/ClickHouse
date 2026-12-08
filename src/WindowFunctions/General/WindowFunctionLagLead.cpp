@@ -1,3 +1,5 @@
+#include <WindowFunctions/Common/WindowFunctionRequirements.h>
+#include <Interpreters/WindowDescription.h>
 #include <Columns/IColumn.h>
 #include <DataTypes/getLeastSupertype.h>
 #include <WindowFunctions/Common/WindowArguments.h>

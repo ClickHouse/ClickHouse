@@ -1,5 +1,7 @@
 #include <Backups/BackupCoordinationCleaner.h>
 
+#include <Common/ZooKeeper/ZooKeeperCommon.h>
+
 
 namespace DB
 {

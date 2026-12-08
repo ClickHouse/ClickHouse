@@ -1,11 +1,11 @@
 #pragma once
 
 #include <algorithm>
-#include <vector>
-#include <stdint.h>
+#include <Common/TargetSpecific.h>
+
+
 #include <string.h>
 #include <base/types.h>
-#include <Poco/Unicode.h>
 #include <Common/StringSearcher.h>
 #include <Common/StringUtils.h>
 #include <Common/UTF8Helpers.h>

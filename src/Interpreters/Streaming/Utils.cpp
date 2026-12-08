@@ -1,4 +1,5 @@
 #include <Interpreters/Streaming/Utils.h>
+#include <Interpreters/SelectQueryOptions.h>
 #include <Interpreters/ActionsDAG.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/StorageID.h>

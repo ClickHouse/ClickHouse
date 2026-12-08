@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Parsers/IAST.h>
+#include <Core/Types_fwd.h>
 #include <Parsers/ASTQueryWithOnCluster.h>
 #include <Access/Common/AccessEntityType.h>
 

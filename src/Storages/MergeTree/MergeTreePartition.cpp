@@ -1,4 +1,7 @@
 #include <Storages/MergeTree/MergeTreePartition.h>
+#include <IO/ReadHelpers.h>
+
+#include <IO/WriteHelpers.h>
 #include <Formats/FormatSettings.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/MergeTree/IMergeTreeDataPart.h>

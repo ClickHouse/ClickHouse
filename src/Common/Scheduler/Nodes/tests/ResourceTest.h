@@ -2,13 +2,8 @@
 
 #include <gtest/gtest.h>
 
-#include <Common/Scheduler/WorkloadSettings.h>
 #include <Common/Scheduler/IResourceManager.h>
 #include <Common/Scheduler/ResourceGuard.h>
-#include <Common/Scheduler/Nodes/TimeShared/PriorityPolicy.h>
-#include <Common/Scheduler/Nodes/TimeShared/RequestQueue.h>
-#include <Common/Scheduler/Nodes/TimeShared/SemaphoreConstraint.h>
-#include <Common/Scheduler/Nodes/TimeShared/ThrottlerConstraint.h>
 #include <Common/Scheduler/Nodes/WorkloadNode.h>
 
 #include <Common/ThreadPool.h>
@@ -20,8 +15,15 @@
 #include <memory>
 #include <unordered_map>
 #include <mutex>
-#include <sstream>
 #include <utility>
+
+namespace DB
+{
+
+struct WorkloadSettings;
+
+}
+
 
 namespace DB
 {

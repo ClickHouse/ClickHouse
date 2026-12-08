@@ -1,10 +1,16 @@
-#include <DataTypes/DataTypeTime.h>
-#include <Common/Exception.h>
+
 #include <DataTypes/Serializations/SerializationDateTime.h>
 
-#include <Common/SipHash.h>
-#include <IO/Operators.h>
-#include <IO/WriteBufferFromString.h>
+namespace DB
+{
+
+class DataTypeTime;
+
+}
+
+
+class SipHash;
+
 
 namespace DB
 {

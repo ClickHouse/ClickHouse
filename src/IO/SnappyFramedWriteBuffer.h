@@ -3,8 +3,6 @@
 #include "config.h"
 
 #if USE_SNAPPY
-#include <IO/BufferWithOwnMemory.h>
-#include <IO/WriteBuffer.h>
 #include <IO/WriteBufferDecorator.h>
 
 namespace DB

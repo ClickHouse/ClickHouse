@@ -1,6 +1,5 @@
 #include <Server/IcebergRESTCatalog/IcebergRESTCatalogHandler.h>
 
-#include <Access/Credentials.h>
 #include <IO/HTTPCommon.h>
 #include <IO/LimitReadBuffer.h>
 #include <IO/Operators.h>
@@ -16,6 +15,14 @@
 #include <Server/IServer.h>
 
 #include <base/unit.h>
+
+namespace DB
+{
+
+class Credentials;
+
+}
+
 
 namespace DB
 {

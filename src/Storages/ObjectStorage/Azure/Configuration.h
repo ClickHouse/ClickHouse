@@ -3,8 +3,8 @@
 #include "config.h"
 
 #if USE_AZURE_BLOB_STORAGE
-#include <Disks/DiskObjectStorage/ObjectStorages/AzureBlobStorage/AzureObjectStorage.h>
-#include <Storages/ObjectStorage/StorageObjectStorage.h>
+#include <Disks/DiskObjectStorage/ObjectStorages/AzureBlobStorage/AzureBlobStorageCommon.h>
+#include <Storages/ObjectStorage/StorageObjectStorageConfiguration.h>
 #include <filesystem>
 #include <Interpreters/Context_fwd.h>
 #include <Storages/ObjectStorage/Common.h>

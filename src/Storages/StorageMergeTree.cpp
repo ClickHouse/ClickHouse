@@ -1,5 +1,9 @@
 #include <base/pathToString.h>
 #include <Storages/StorageMergeTree.h>
+#include <Storages/MergeTree/MergeTreeBackgroundExecutor.h>
+
+#include <Core/Block.h>
+
 #include <Storages/StorageProxy.h>
 
 #include <optional>
@@ -20,7 +24,6 @@
 #include <Databases/IDatabase.h>
 #include <Disks/supportWritingWithAppend.h>
 #include <IO/SharedThreadPools.h>
-#include <IO/copyData.h>
 #include <Interpreters/ClusterProxy/SelectStreamFactory.h>
 #include <Interpreters/ClusterProxy/executeQuery.h>
 #include <Interpreters/Context.h>
@@ -31,10 +34,10 @@
 #include <Interpreters/ProcessList.h>
 #include <Interpreters/TransactionManager.h>
 #include <Parsers/ASTAlterQuery.h>
-#include <Parsers/ASTCheckQuery.h>
-#include <Parsers/ASTFunction.h>
+#include <Common/quoteString.h>
+
 #include <Parsers/ASTPartition.h>
-#include <Planner/Utils.h>
+#include <Planner/TableExpressionData.h>
 #include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Storages/AlterCommands.h>
@@ -75,10 +78,8 @@
 #include <Common/MemoryTracker.h>
 #include <Common/ProfileEventsScope.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
-#include <Common/escapeForFileName.h>
 #include <Common/Jemalloc.h>
 #include <Common/JemallocMergeTreeArena.h>
-#include <Common/scope_guard_safe.h>
 #include <Common/setThreadName.h>
 #include <Common/threadPoolCallbackRunner.h>
 

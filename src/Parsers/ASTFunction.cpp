@@ -1,4 +1,5 @@
 #include <Common/StringUtils.h>
+#include <Parsers/IASTFormatState.h>
 #include <algorithm>
 #include <string_view>
 
@@ -11,11 +12,8 @@
 #include <Common/HiddenSecret.h>
 #include <Common/quoteString.h>
 #include <Common/checkStackSize.h>
-#include <Common/FieldVisitorToString.h>
-#include <Common/KnownObjectNames.h>
 #include <Common/SipHash.h>
 #include <IO/Operators.h>
-#include <IO/WriteBufferFromString.h>
 #include <IO/WriteHelpers.h>
 #include <Parsers/ASTAsterisk.h>
 #include <Parsers/ASTExpressionList.h>

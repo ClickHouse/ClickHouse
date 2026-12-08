@@ -12,7 +12,6 @@
 #include <IO/S3RequestSettings.h>
 #include <Common/BlobStorageLogWriter.h>
 #include <Common/HTTPConnectionInfo.h>
-#include <Interpreters/Context.h>
 #include <IO/LimitSeekableReadBuffer.h>
 #include <IO/S3/getObjectInfo.h>
 #include <IO/S3Common.h>

@@ -1,12 +1,19 @@
 #pragma once
 
-#include <Common/SensitiveDataMasker.h>
 #include <Interpreters/Context_fwd.h>
 #include <Parsers/IAST_fwd.h>
 #include <Parsers/IdentifierQuotingStyle.h>
 #include <base/types.h>
 
 #include <memory>
+
+namespace DB
+{
+
+class SensitiveDataMasker;
+
+}
+
 
 namespace DB
 {

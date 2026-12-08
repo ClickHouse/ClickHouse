@@ -15,10 +15,8 @@
 #include <Formats/SchemaInferenceUtils.h>
 #include <IO/ReadBuffer.h>
 #include <IO/SeekableReadBuffer.h>
-#include <IO/ReadHelpers.h>
 #include <IO/WithFileSize.h>
 #include <IO/copyData.h>
-#include <Common/assert_cast.h>
 #include <Common/typeid_cast.h>
 
 #include <limits>

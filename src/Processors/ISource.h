@@ -1,12 +1,19 @@
 #pragma once
 
 #include <Core/Block_fwd.h>
-#include <Processors/Chunk.h>
 #include <Processors/IProcessor.h>
 #include <Processors/Port.h>
 
 #include <atomic>
 #include <mutex>
+
+
+namespace DB
+{
+
+class Chunk;
+
+}
 
 
 namespace DB

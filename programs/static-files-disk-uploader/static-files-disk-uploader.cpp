@@ -4,8 +4,6 @@
 #include <Common/filesystemHelpers.h>
 #include <Common/re2.h>
 
-#include <IO/ReadHelpers.h>
-#include <IO/ReadBufferFromFile.h>
 #include <IO/ReadSettings.h>
 #include <IO/WriteHelpers.h>
 #include <IO/WriteBufferFromHTTP.h>
@@ -15,7 +13,6 @@
 
 #include <Poco/URI.h>
 
-#include <boost/program_options.hpp>
 #include <filesystem>
 #include <iostream>
 

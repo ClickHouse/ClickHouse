@@ -4,8 +4,6 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <Processors/ISimpleTransform.h>
 
-#include <vector>
-
 namespace DB
 {
 

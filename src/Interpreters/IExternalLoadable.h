@@ -2,7 +2,7 @@
 
 #include <string>
 #include <memory>
-#include <boost/noncopyable.hpp>
+#include <boost/core/noncopyable.hpp>
 #include <pcg_random.hpp>
 #include <base/types.h>
 

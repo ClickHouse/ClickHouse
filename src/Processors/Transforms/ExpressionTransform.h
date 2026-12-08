@@ -5,8 +5,6 @@
 #include <Core/Block_fwd.h>
 #include <Interpreters/SetSpillable.h>
 
-#include <vector>
-
 namespace DB
 {
 

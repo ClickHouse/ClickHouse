@@ -1,5 +1,8 @@
 #include <config.h>
 
+#include <Storages/ObjectStorage/DataLakes/DataLakeObjectMetadata.h>
+
+
 #if USE_AVRO
 
 #include <Storages/ObjectStorage/DataLakes/Paimon/PartitionPruner.h>
@@ -7,8 +10,6 @@
 #include <Storages/ObjectStorage/DataLakes/Paimon/Utils.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
-#include <Poco/Logger.h>
-#include <Common/logger_useful.h>
 #include <DataTypes/DataTypeNullable.h>
 
 namespace DB

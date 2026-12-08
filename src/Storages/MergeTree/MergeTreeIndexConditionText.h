@@ -7,9 +7,16 @@
 #include <Storages/MergeTree/MergeTreeIndexJSONSubcolumnHelper.h>
 #include <Storages/MergeTree/MergeTreeIndices.h>
 #include <Storages/MergeTree/RPNBuilder.h>
-#include <Storages/MergeTree/TextIndexDictionaryDFA.h>
 #include <Common/OptimizedRegularExpression.h>
 #include <Common/VectorWithMemoryTracking.h>
+
+namespace DB
+{
+
+class TextIndexDictionaryDFA;
+
+}
+
 
 namespace DB
 {

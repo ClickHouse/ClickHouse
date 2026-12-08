@@ -3,7 +3,6 @@
 #include <Analyzer/IQueryTreeNode.h>
 
 #include <optional>
-#include <typeinfo>
 #include <unordered_map>
 
 #include <Common/CurrentThread.h>
@@ -14,7 +13,6 @@
 
 #include <IO/WriteBuffer.h>
 #include <IO/WriteHelpers.h>
-#include <IO/Operators.h>
 
 #include <Parsers/ASTWithAlias.h>
 #include <Parsers/IAST.h>

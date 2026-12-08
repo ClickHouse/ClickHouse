@@ -4,7 +4,6 @@
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/IDataType.h>
-#include <Poco/Logger.h>
 #include <Common/HashTable/HashTableTraits.h>
 #include <Common/MemoryTracker.h>
 #include <Common/logger_useful.h>

@@ -1,6 +1,7 @@
 #include <Parsers/LogsQL/LogsQLUtils.h>
+#include <Core/Field.h>
 
-#include <base/arithmeticOverflow.h>
+
 #include <Common/StringUtils.h>
 
 #include <fmt/format.h>

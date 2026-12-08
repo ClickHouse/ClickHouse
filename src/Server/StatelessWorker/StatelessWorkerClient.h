@@ -1,8 +1,16 @@
 #pragma once
 
 #include <Interpreters/Context_fwd.h>
-#include <Server/StatelessWorker/StatelessWorkerProtocol.h>
 #include <base/types.h>
+
+namespace DB
+{
+
+struct DistributedQueryTaskStatus;
+struct TaskCollectors;
+
+}
+
 
 namespace DB
 {

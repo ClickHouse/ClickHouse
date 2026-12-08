@@ -1,7 +1,7 @@
 #pragma once
 
 #include <Parsers/IAST.h>
-#include <IO/Operators.h>
+#include <IO/Operators.h> // IWYU pragma: keep
 #include <Parsers/IAST_fwd.h>
 
 #include <array>

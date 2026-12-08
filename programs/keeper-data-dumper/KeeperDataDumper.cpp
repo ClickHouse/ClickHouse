@@ -1,16 +1,17 @@
 // NOLINTBEGIN(clang-analyzer-optin.core.EnumCastOutOfRange)
 
 #include <Poco/ConsoleChannel.h>
+#include <Common/ZooKeeper/ZooKeeperCommon.h>
+#include <Interpreters/ZooKeeperLog.h>
+#include <Interpreters/Context_fwd.h>
+
+
+#include <queue>
 #include <Poco/Logger.h>
 #include <Coordination/CoordinationSettings.h>
 #include <Coordination/KeeperStateMachine.h>
 #include <Coordination/KeeperStorage.h>
-#include <Coordination/KeeperStorageImpl.h>
-#include <Common/assert_cast.h>
-#include <Common/ZooKeeper/ZooKeeperCommon.h>
-#include <Common/ZooKeeper/ZooKeeperIO.h>
 #include <Common/Exception.h>
-#include <libnuraft/nuraft.hxx>
 #include <Coordination/KeeperLogStore.h>
 #include <Coordination/Changelog.h>
 #include <Common/logger_useful.h>

@@ -1,4 +1,8 @@
 #include <Storages/ObjectStorage/StorageObjectStorage.h>
+#include <Disks/DiskObjectStorage/ObjectStorages/IObjectStorage_fwd.h>
+#include <Databases/DataLake/StorageCredentials.h>
+
+#include <Core/Block.h>
 
 #include <Analyzer/ArrayJoinNode.h>
 #include <Analyzer/QueryNode.h>

@@ -1,4 +1,6 @@
 #include <Storages/MergeTree/MergeTreeSettings.h>
+#include <Access/SettingsConstraints.h>
+#include <Common/ClickHouseVersion.h>
 #include <Storages/MergeTree/MergeTreeSettingsDisks.h>
 
 #include <Columns/IColumn.h>
@@ -16,14 +18,11 @@
 #include <Storages/System/MutableColumnsAndConstraints.h>
 #include <Common/Exception.h>
 #include <Common/FieldVisitorToString.h>
-#include <Common/NamePrompter.h>
 #include <Common/ZooKeeper/ZooKeeper.h>
 
 #include <cmath>
-#include <boost/program_options.hpp>
 #include <fmt/ranges.h>
 #include <Poco/Util/AbstractConfiguration.h>
-#include <Poco/Util/Application.h>
 
 #include <Interpreters/DatabaseCatalog.h>
 

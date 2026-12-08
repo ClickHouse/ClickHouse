@@ -1,6 +1,5 @@
 #pragma once
 
-#include <IO/WriteBufferFromFileDecorator.h>
 #include <Interpreters/FileCache/FileSegment.h>
 #include <IO/IReadableWriteBuffer.h>
 #include <Disks/IO/CachedOnDiskWriteBufferFromFile.h>

@@ -1,5 +1,4 @@
 #include <Core/ProtocolDefines.h>
-#include "config.h"
 
 #include <IO/ReadHelpers.h>
 #include <IO/VarInt.h>

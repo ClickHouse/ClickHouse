@@ -30,12 +30,9 @@
 #include <IO/WriteBufferFromString.h>
 #include <fmt/format.h>
 #include <algorithm>
-#include <exception>
 #include <memory>
 #include <optional>
-#include <unordered_set>
 #include <utility>
-#include <vector>
 
 namespace DB
 {

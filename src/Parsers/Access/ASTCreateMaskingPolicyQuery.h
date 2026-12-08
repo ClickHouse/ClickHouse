@@ -1,10 +1,17 @@
 #pragma once
 
 #include <Parsers/ASTQueryWithOnCluster.h>
-#include <Parsers/Access/ASTRolesOrUsersSet.h>
 #include <Parsers/IAST.h>
 
 #include <optional>
+
+namespace DB
+{
+
+class ASTRolesOrUsersSet;
+
+}
+
 
 namespace DB
 {

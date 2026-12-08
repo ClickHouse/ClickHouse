@@ -4,7 +4,6 @@
 #include <Server/TCPServerConnectionFactory.h>
 #include <Poco/Net/NetException.h>
 #include <Common/logger_useful.h>
-#include <Server/IServer.h>
 #include <string>
 
 namespace DB

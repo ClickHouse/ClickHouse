@@ -1,8 +1,6 @@
 #include <Access/MemoryAccessStorage.h>
 #include <Access/AccessChangesNotifier.h>
-#include <base/scope_guard.h>
 #include <boost/container/flat_set.hpp>
-#include <boost/range/adaptor/map.hpp>
 
 
 namespace DB

@@ -1,4 +1,5 @@
 #include <Parsers/ParserDescribeCacheQuery.h>
+#include <Parsers/ExpressionElementParsers.h>
 #include <Parsers/ASTDescribeCacheQuery.h>
 #include <Parsers/CommonParsers.h>
 #include <Parsers/ASTLiteral.h>

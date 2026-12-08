@@ -6,10 +6,8 @@
 
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnFunction.h>
-#include <Common/assert_cast.h>
 #include <Core/Joins.h>
 
-#include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypeDynamic.h>
 #include <DataTypes/getLeastSupertype.h>

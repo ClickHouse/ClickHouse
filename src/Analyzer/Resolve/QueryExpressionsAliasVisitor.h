@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Analyzer/InDepthQueryTreeVisitor.h>
+#include <Analyzer/IdentifierNode.h>
 #include <Analyzer/Resolve/ScopeAliases.h>
 #include <Analyzer/LambdaNode.h>
 #include <Analyzer/FunctionNode.h>

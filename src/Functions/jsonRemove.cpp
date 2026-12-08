@@ -1,4 +1,6 @@
 #include <Columns/ColumnConst.h>
+#include <Functions/JSONPath/ASTs/ASTJSONPathQuery.h>
+#include <Common/SipHash.h>
 #include <Columns/ColumnString.h>
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeString.h>
@@ -11,7 +13,6 @@
 #include <Functions/JSONPath/ASTs/ASTJSONPathRoot.h>
 #include <Functions/JSONPath/Parsers/ParserJSONPath.h>
 #include <Interpreters/Context.h>
-#include <Parsers/Lexer.h>
 #include <Common/JSONParsers/RapidJSONMemoryTrackerAllocator.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>

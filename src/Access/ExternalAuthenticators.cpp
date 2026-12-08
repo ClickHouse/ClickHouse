@@ -2,18 +2,23 @@
 #include <Access/ExternalAuthenticators.h>
 #include <Access/LDAPClient.h>
 #include <Access/SettingsAuthResponseParser.h>
-#include <Access/resolveSetting.h>
 #include <Common/Exception.h>
-#include <Common/SettingsChanges.h>
 #include <Common/SipHash.h>
 #include <Common/quoteString.h>
-#include <Common/typeid_cast.h>
 #include <Interpreters/ClientInfo.h>
 
 #include <Poco/Util/AbstractConfiguration.h>
 
 #include <optional>
 #include <utility>
+
+namespace DB
+{
+
+class SettingsChanges;
+
+}
+
 
 namespace DB
 {

@@ -1,7 +1,8 @@
 #pragma once
 
+#include <Common/Exception.h>
+#include <Columns/ColumnsNumber.h>
 #include <Columns/ColumnString.h>
-#include <Common/StringSearcher.h>
 #include <Common/StringUtils.h>
 #include <Core/ColumnNumbers.h>
 

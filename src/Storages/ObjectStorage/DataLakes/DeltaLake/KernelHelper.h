@@ -4,7 +4,7 @@
 #if USE_DELTA_KERNEL_RS
 #include <Core/Types.h>
 #include <Interpreters/Context_fwd.h>
-#include <Storages/ObjectStorage/StorageObjectStorage.h>
+#include <Storages/ObjectStorage/DataLakes/IDataLakeMetadata.h>
 
 #include <string>
 #include <utility>

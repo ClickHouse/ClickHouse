@@ -1,13 +1,18 @@
 #pragma once
 
-#include <Core/Names.h>
-#include <Core/NamesAndTypes.h>
-
 #include <Interpreters/Context_fwd.h>
 #include <Interpreters/PreparedSets.h>
 
 #include <Planner/TableExpressionData.h>
-#include <Interpreters/SelectQueryOptions.h>
+
+namespace DB
+{
+
+struct NameAndTypePair;
+struct SelectQueryOptions;
+
+}
+
 
 namespace DB
 {

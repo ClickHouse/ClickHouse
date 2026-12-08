@@ -4,11 +4,16 @@
 #include <Interpreters/InstrumentationManager.h>
 #include <Interpreters/SystemLog.h>
 #include <Common/setThreadName.h>
-#include <Common/QueryProfiler.h>
 #include <Common/ProfileEvents.h>
 #include <Common/TraceSender.h>
 #include <Core/NamesAndAliases.h>
-#include <Storages/ColumnsDescription.h>
+
+namespace DB
+{
+
+class ColumnsDescription;
+
+}
 
 
 namespace DB

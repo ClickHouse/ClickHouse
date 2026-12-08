@@ -1,4 +1,4 @@
-#include <atomic>
+
 #include <Processors/Formats/Impl/AvroRowInputFormat.h>
 #if USE_AVRO
 

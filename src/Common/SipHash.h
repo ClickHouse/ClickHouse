@@ -13,7 +13,6 @@
   * (~ 700 MB/sec, 15 million strings per second)
   */
 
-#include <Core/Defines.h>
 #include <base/extended_types.h>
 #include <base/types.h>
 #include <base/unaligned.h>

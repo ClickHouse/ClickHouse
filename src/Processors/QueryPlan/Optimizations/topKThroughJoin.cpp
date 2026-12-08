@@ -5,7 +5,6 @@
 #include <Interpreters/IJoin.h>
 #include <Interpreters/JoinOperator.h>
 #include <Interpreters/TableJoin.h>
-#include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/JoinStep.h>
 #include <Processors/QueryPlan/JoinStepLogical.h>
 #include <Processors/QueryPlan/LimitStep.h>
@@ -15,8 +14,6 @@
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
 #include <Processors/QueryPlan/SortingStep.h>
-#include <Interpreters/Context.h>
-#include <Storages/StorageInMemoryMetadata.h>
 #include <Storages/StorageMerge.h>
 #include <Common/typeid_cast.h>
 #include <base/scope_guard.h>

@@ -3,9 +3,14 @@
 #include <DataTypes/IDataType.h>
 #include <Common/DateLUTImpl.h>
 #include <Common/VectorWithMemoryTracking.h>
-#include <IO/ReadBuffer.h>
 
-#include <vector>
+namespace DB
+{
+
+class ReadBuffer;
+
+}
+
 
 namespace DB
 {

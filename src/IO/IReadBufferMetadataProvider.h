@@ -1,8 +1,15 @@
 #pragma once
 
 #include <optional>
-#include <Core/Field.h>
 #include <base/types.h>
+
+namespace DB
+{
+
+class Field;
+
+}
+
 
 namespace DB
 {

@@ -1,5 +1,8 @@
 #include <Coordination/Storage/StorageState.h>
 
+
+#include <Coordination/Storage/BlockCache.h>
+
 #include <Coordination/Storage/BackgroundWork.h>
 #include <Coordination/Storage/Node.h>
 #include <Coordination/CoordinationSettings.h>

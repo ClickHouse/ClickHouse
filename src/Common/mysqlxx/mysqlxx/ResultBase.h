@@ -2,6 +2,7 @@
 
 #include <Common/VectorWithMemoryTracking.h>
 #include <mysqlxx/Types.h>
+#include <string>
 
 namespace mysqlxx
 {

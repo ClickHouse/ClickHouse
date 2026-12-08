@@ -1,5 +1,6 @@
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnMap.h>
+#include <Columns/IColumn.h>
 #include <Core/Field.h>
 #include <Core/MergeTreeSerializationEnums.h>
 #include <DataTypes/IDataType.h>

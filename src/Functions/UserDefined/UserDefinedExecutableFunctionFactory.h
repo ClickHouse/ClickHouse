@@ -1,13 +1,9 @@
 #pragma once
 
 #include <functional>
-#include <memory>
 #include <optional>
-#include <string>
-#include <unordered_map>
 
 #include <Core/Field.h>
-#include <Core/Types.h>
 #include <Functions/IFunction.h>
 #include <Interpreters/Context_fwd.h>
 #include <Common/VectorWithMemoryTracking.h>

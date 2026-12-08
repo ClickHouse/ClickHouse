@@ -1,5 +1,6 @@
 #pragma once
 
+#include <DataTypes/DataTypesNumber.h>
 #include <base/types.h>
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnString.h>
@@ -9,7 +10,7 @@
 #include "config.h"
 
 #if USE_VECTORSCAN
-#    include <hs.h>
+#    include <hs.h> // IWYU pragma: keep
 #endif
 
 

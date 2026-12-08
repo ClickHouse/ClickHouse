@@ -2,7 +2,7 @@
 
 #include <AggregateFunctions/IAggregateFunction.h>
 #include <Columns/ColumnAggregateFunction.h>
-#include <DataTypes/IDataType.h>
+#include <DataTypes/IDataType.h> // IWYU pragma: keep
 #include <Common/Exception.h>
 
 #include <string_view>

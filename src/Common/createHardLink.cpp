@@ -3,7 +3,6 @@
 #if defined(OS_WINDOWS)
 #include <Poco/UnWindows.h>
 #endif
-#include <Common/Exception.h>
 #include <Common/ErrnoException.h>
 #include <cerrno>
 #include <unistd.h>

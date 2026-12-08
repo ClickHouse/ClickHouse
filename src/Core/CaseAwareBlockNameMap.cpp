@@ -3,12 +3,10 @@
 #include <cctype>
 #include <memory>
 #include <string_view>
-#include <unordered_set>
 #include <Core/Block.h>
 #include <Formats/FormatSettings.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <base/StringViewHash.h>
-#include <base/defines.h>
 #include <sparsehash/dense_hash_map>
 #include <Poco/String.h>
 #include <Common/Exception.h>

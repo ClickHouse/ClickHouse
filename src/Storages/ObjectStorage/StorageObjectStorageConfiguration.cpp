@@ -3,7 +3,7 @@
 #include <Storages/NamedCollectionsHelpers.h>
 #include <Formats/FormatFactory.h>
 #include <Formats/ReadSchemaUtils.h>
-#include <Storages/ObjectStorage/StorageObjectStorageSink.h>
+#include <Storages/PartitionedSink.h>
 #include <Interpreters/Context.h>
 #include <Common/logger_useful.h>
 #include <Common/SharedLockGuard.h>

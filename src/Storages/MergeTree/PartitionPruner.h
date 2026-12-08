@@ -3,8 +3,15 @@
 #include <unordered_map>
 
 #include <Storages/KeyDescription.h>
-#include <Storages/MergeTree/IMergeTreeDataPart.h>
 #include <Storages/MergeTree/KeyCondition.h>
+
+namespace DB
+{
+
+class IMergeTreeDataPart;
+
+}
+
 
 namespace DB
 {

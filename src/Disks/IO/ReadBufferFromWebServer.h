@@ -2,7 +2,6 @@
 
 #include <atomic>
 #include <IO/ReadBufferFromFileBase.h>
-#include <IO/BufferWithOwnMemory.h>
 #include <IO/ReadSettings.h>
 #include <IO/HTTPHeaderEntries.h>
 #include <IO/IReadBufferMetadataProvider.h>

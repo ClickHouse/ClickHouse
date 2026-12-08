@@ -3,7 +3,6 @@
 #include <vector>
 #include <base/types.h>
 #include <Common/ZooKeeper/ZooKeeper.h>
-#include <Core/UUID.h>
 #include <Core/BackgroundSchedulePoolTaskHolder.h>
 #include <IO/WriteHelpers.h>
 #include <Interpreters/CancellationCode.h>

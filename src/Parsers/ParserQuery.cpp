@@ -1,4 +1,4 @@
-#include <Parsers/ParserAlterQuery.h>
+
 #include <Parsers/ParserCreateFunctionQuery.h>
 #include <Parsers/ParserCreateWorkloadQuery.h>
 #include <Parsers/ParserCreateResourceQuery.h>
@@ -12,14 +12,11 @@
 #include <Parsers/ParserAlterNamedCollectionQuery.h>
 #include <Parsers/ParserCreateHandlerQuery.h>
 #include <Parsers/ParserDropHandlerQuery.h>
-#include <Parsers/ParserDropQuery.h>
 #include <Parsers/ParserParallelWithQuery.h>
 #include <Parsers/WhatIf/ParserHypotheticalObjectQuery.h>
 #include <Parsers/ParserInsertQuery.h>
-#include <Parsers/ParserOptimizeQuery.h>
 #include <Parsers/ParserQuery.h>
 #include <Parsers/ParserQueryWithOutput.h>
-#include <Parsers/ParserRenameQuery.h>
 #include <Parsers/ParserSetQuery.h>
 #include <Parsers/ParserSystemQuery.h>
 #include <Parsers/ParserUseQuery.h>

@@ -22,8 +22,6 @@
 #include <Storages/System/getQueriedColumnsMaskAndHeader.h>
 #include <Storages/VirtualColumnUtils.h>
 
-#include <boost/range/adaptor/map.hpp>
-
 
 namespace DB
 {

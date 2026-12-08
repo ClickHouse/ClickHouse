@@ -1,9 +1,7 @@
 #pragma once
 
 #include <QueryPipeline/SizeLimits.h>
-#include <Interpreters/Context_fwd.h>
 #include <Processors/IAccumulatingTransform.h>
-#include <QueryPipeline/Chain.h>
 #include <QueryPipeline/QueryPipeline.h>
 #include <Interpreters/PreparedSets.h>
 #include <Interpreters/Set.h>

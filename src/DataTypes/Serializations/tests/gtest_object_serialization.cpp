@@ -3,18 +3,24 @@
 #include <Core/MergeTreeSerializationEnums.h>
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypeObject.h>
-#include <DataTypes/Serializations/SerializationObject.h>
 #include <DataTypes/Serializations/SerializationObjectHelpers.h>
 #include <DataTypes/Serializations/SerializationObjectSharedData.h>
 #include <IO/ReadBufferFromString.h>
 #include <IO/VarInt.h>
 #include <IO/WriteBufferFromString.h>
 #include <IO/WriteHelpers.h>
-#include <Common/Exception.h>
 
 #include <gtest/gtest.h>
 
 #include <limits>
+
+namespace DB
+{
+
+class Exception;
+
+}
+
 
 using namespace DB;
 

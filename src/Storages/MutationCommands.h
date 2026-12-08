@@ -9,7 +9,6 @@
 #include <Core/Names.h>
 #include <Interpreters/ActionsDAG.h>
 #include <Parsers/ASTExpressionList.h>
-#include <Storages/IStorage_fwd.h>
 
 namespace DB
 {

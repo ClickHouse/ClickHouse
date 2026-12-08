@@ -7,27 +7,31 @@
 #include <AggregateFunctions/IAggregateFunction_fwd.h>
 #include <AggregateFunctions/SingleValueData.h>
 #include <Columns/ColumnsNumber.h>
-#include <Columns/IColumn.h>
 #include <Columns/IColumn_fwd.h>
 #include <Compression/CompressedSizeCalculator.h>
 #include <Compression/CompressionFactory.h>
-#include <Compression/ICompressionCodec.h>
 #include <Core/Defines.h>
 #include <Core/TypeId.h>
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/Serializations/ISerialization.h>
-#include <IO/ReadBuffer.h>
 #include <IO/VarInt.h>
 #include <IO/WriteBuffer.h>
 #include <IO/WriteHelpers.h>
 #include <Parsers/ExpressionElementParsers.h>
 #include <Parsers/parseQuery.h>
-#include <base/defines.h>
 #include <base/types.h>
-#include <Common/Arena.h>
 #include <Common/Exception.h>
 #include <Common/assert_cast.h>
+
+namespace DB
+{
+
+class ReadBuffer;
+class Arena;
+
+}
+
 
 namespace DB
 {

@@ -1,7 +1,6 @@
 #pragma once
 
 #include <Parsers/ASTFunction.h>
-#include <Parsers/ASTDataType.h>
 #include <Parsers/ASTColumnDeclaration.h>
 #include <Parsers/ASTIdentifier_fwd.h>
 #include <Parsers/ASTLiteral.h>
@@ -12,7 +11,6 @@
 #include <Parsers/IParserBase.h>
 #include <Parsers/ParserDataType.h>
 #include <Parsers/ParserSetQuery.h>
-#include <Poco/String.h>
 
 
 namespace DB

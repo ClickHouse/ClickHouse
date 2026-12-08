@@ -1,12 +1,19 @@
 #pragma once
 
-#include <Interpreters/StorageID.h>
 #include <Interpreters/Context_fwd.h>
 #include <Common/SecretString.h>
-#include <Interpreters/SecretArgumentsSpec.h>
 #include <IO/HTTPHeaderEntries.h>
 #include <Parsers/IAST_fwd.h>
 #include <base/types.h>
+
+namespace DB
+{
+
+struct StorageID;
+struct SecretArgumentsSpec;
+
+}
+
 
 namespace DB
 {

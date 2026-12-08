@@ -2,7 +2,6 @@
 
 #include <Access/AuthenticationData.h>
 #include <Common/Exception.h>
-#include <Parsers/Access/ASTAuthenticationData.h>
 #include <Parsers/Access/ASTCreateUserQuery.h>
 #include <Parsers/Access/ParserCreateUserQuery.h>
 #include <Parsers/parseQuery.h>

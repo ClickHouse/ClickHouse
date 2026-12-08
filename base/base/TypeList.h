@@ -1,9 +1,6 @@
 #pragma once
 
 #include <cstddef>
-#include <type_traits>
-#include <utility>
-#include "defines.h"
 
 /// General-purpose typelist. Easy on compilation times as it does not use recursion.
 template <typename ...Args>

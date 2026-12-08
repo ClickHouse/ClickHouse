@@ -1,8 +1,6 @@
 #pragma once
 
 #include <Analyzer/IQueryTreePass.h>
-#include <Storages/IStorage_fwd.h>
-#include <Analyzer/TableNode.h>
 
 namespace DB
 {

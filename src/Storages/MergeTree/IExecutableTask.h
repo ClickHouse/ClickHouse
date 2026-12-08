@@ -3,9 +3,9 @@
 #include <memory>
 #include <functional>
 
-#include <boost/noncopyable.hpp>
+#include <boost/core/noncopyable.hpp>
 #include <Interpreters/StorageID.h>
-#include <Common/Priority.h>
+struct Priority;
 
 namespace DB
 {

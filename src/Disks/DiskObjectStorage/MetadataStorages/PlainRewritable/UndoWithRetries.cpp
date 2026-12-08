@@ -3,7 +3,6 @@
 #include <Common/DynamicDelay.h>
 #include <Common/Exception.h>
 #include <Common/ProfileEvents.h>
-#include <Common/logger_useful.h>
 
 #include <base/sleep.h>
 #include <base/types.h>

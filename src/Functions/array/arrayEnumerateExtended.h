@@ -9,7 +9,7 @@
 #include <Columns/ColumnString.h>
 #include <Interpreters/Context_fwd.h>
 #include <Common/HashTable/ClearableHashMap.h>
-#include <Common/ColumnsHashing.h>
+#include <Common/ColumnsHashing/HashMethod.h>
 
 
 namespace DB

@@ -5,7 +5,6 @@
 #include <Compression/CompressionFactory.h>
 #include <DataTypes/IDataType.h>
 #include <DataTypes/Serializations/ISerialization.h>
-#include <Compression/ICompressionCodec.h>
 
 #include <Common/quoteString.h>
 

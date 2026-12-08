@@ -1,6 +1,6 @@
 #pragma once
 
-#include <Interpreters/IInterpreter.h>
+#include <Interpreters/Context_fwd.h>
 #include <Parsers/ASTQueryWithOnCluster.h>
 #include <Parsers/IAST_fwd.h>
 

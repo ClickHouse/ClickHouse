@@ -1,9 +1,9 @@
 #include <Planner/PlannerContext.h>
+#include <Interpreters/SelectQueryOptions.h>
 
 #include <Analyzer/ColumnNode.h>
 #include <Analyzer/ConstantNode.h>
 #include <Analyzer/QueryNode.h>
-#include <Analyzer/TableNode.h>
 #include <Analyzer/UnionNode.h>
 #include <Common/quoteString.h>
 #include <Core/Settings.h>

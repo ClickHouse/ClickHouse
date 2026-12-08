@@ -18,7 +18,6 @@
 #include <Common/Jemalloc.h>
 #include <Common/JemallocMergeTreeArena.h>
 #include <Common/MemoryTrackerUtils.h>
-#include <Common/StringUtils.h>
 #include <Common/logger_useful.h>
 #include <Core/Settings.h>
 #include <IO/WriteHelpers.h>

@@ -1,6 +1,4 @@
 #include <Common/MatchGenerator.h>
-#include <Common/ObjectStorageKeyGenerator.h>
-#include <Common/Stopwatch.h>
 #include <Common/Exception.h>
 
 #include <gtest/gtest.h>

@@ -1,6 +1,6 @@
 #pragma once
 
-#include <Common/Obfuscator/Obfuscator.h>
+#include <Common/Obfuscator/Models.h>
 #include <Core/Names.h>
 #include <Interpreters/Context_fwd.h>
 #include <Parsers/IAST_fwd.h>

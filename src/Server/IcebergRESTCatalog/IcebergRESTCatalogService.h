@@ -5,7 +5,6 @@
 #include <Server/IcebergRESTCatalog/IcebergRESTCatalogRouter.h>
 #include <Server/IcebergRESTCatalog/IcebergRESTCatalogWarehouseRegistry.h>
 #include <Server/IcebergRESTCatalog/KeeperIcebergRESTCatalogStore.h>
-#include <Common/logger_useful.h>
 
 #include <Poco/JSON/Object.h>
 #include <Poco/Net/HTTPResponse.h>

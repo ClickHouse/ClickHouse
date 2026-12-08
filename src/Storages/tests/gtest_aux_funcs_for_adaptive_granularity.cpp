@@ -1,6 +1,5 @@
 #include <gtest/gtest.h>
 #include <Core/Block.h>
-#include <Columns/ColumnVector.h>
 #include <DataTypes/DataTypesNumber.h>
 
 // I know that inclusion of .cpp is not good at all

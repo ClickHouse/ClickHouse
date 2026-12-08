@@ -1,4 +1,5 @@
 #include <Server/StatelessWorker/StatelessWorkerClient.h>
+#include <Server/StatelessWorker/StatelessWorkerProtocol.h>
 #include <Server/StatelessWorker/StatelessWorkerTaskSerialization.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/InterserverCredentials.h>

@@ -1,6 +1,5 @@
 #pragma once
 
-#include <Disks/DiskLocal.h>
 #include <Disks/IDisk.h>
 
 /// Creates a `DiskLocal` over a fresh directory under the system temporary directory. `name` only

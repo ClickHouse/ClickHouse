@@ -6,14 +6,12 @@
 #include <Core/ProtocolDefines.h>
 #include <DataTypes/DataTypesBinaryEncoding.h>
 #include <Common/Exception.h>
-#include <Common/logger_useful.h>
 #include <IO/WriteHelpers.h>
 #include <IO/ReadHelpers.h>
 #include <Interpreters/ActionsDAG.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergDataObjectInfo.h>
-#include <Storages/ObjectStorage/StorageObjectStorageSource.h>
+#include <Processors/Formats/IInputFormat.h>
 #include <Formats/FormatFactory.h>
-#include <Processors/Formats/Impl/ParquetV3BlockInputFormat.h>
 
 namespace DB
 {

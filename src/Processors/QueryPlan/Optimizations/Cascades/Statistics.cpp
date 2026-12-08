@@ -3,7 +3,6 @@
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <optional>
 #include <unordered_map>
-#include <unordered_set>
 #include <AggregateFunctions/IAggregateFunction.h>
 #include <DataTypes/DataTypeAggregateFunction.h>
 #include <DataTypes/IDataType.h>
@@ -20,7 +19,6 @@
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
 #include <Processors/QueryPlan/ReadFromObjectStorageStep.h>
 #include <base/defines.h>
-#include <boost/algorithm/string/split.hpp>
 
 
 namespace DB

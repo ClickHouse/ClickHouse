@@ -3,8 +3,6 @@
 #if USE_HIVE
 
 #include <Storages/Cache/RemoteFileMetadataFactory.h>
-#include <Common/Exception.h>
-#include <Poco/JSON/JSON.h>
 #include <Poco/JSON/Parser.h>
 
 namespace DB

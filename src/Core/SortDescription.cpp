@@ -10,7 +10,6 @@
 #include <Common/FieldAccurateComparison.h>
 #include <Common/SipHash.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
-#include <Common/typeid_cast.h>
 #include <Common/logger_useful.h>
 #include <Common/IntervalKind.h>
 #include <Core/Field.h>

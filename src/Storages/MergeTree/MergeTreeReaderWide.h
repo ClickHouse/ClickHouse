@@ -1,15 +1,21 @@
 #pragma once
 
-#include <cstdint>
 #include <functional>
 #include <optional>
 #include <span>
 
-#include <Core/NamesAndTypes.h>
 #include <Storages/MergeTree/ColumnsCache.h>
 #include <Storages/MergeTree/IMergeTreeReader.h>
-#include <Storages/MergeTree/StreamWithSizeHint.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
+
+namespace DB
+{
+
+struct NameAndTypePair;
+class NamesAndTypesList;
+struct StreamWithSizeHint;
+
+}
 
 
 namespace DB

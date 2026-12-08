@@ -10,8 +10,6 @@
 #include <Processors/QueryPlan/SourceStepWithFilter.h>
 #include <Processors/QueryPlan/ObjectFilterStep.h>
 
-#include <list>
-
 namespace DB::QueryPlanOptimizations
 {
 

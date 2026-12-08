@@ -7,6 +7,7 @@
 #endif
 
 #include "TypeList.h"
+#include <type_traits>
 
 namespace detail
 {

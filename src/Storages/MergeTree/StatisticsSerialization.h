@@ -1,7 +1,6 @@
 #pragma once
 
 #include <Storages/Statistics/Statistics.h>
-#include <IO/WriteBuffer.h>
 
 namespace DB
 {

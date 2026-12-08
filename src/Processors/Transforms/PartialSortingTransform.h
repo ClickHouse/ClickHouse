@@ -1,4 +1,5 @@
 #pragma once
+#include <Columns/IColumn.h>
 #include <Core/SortDescription.h>
 #include <Processors/ISimpleTransform.h>
 #include <Processors/RowsBeforeStepCounter.h>

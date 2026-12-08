@@ -10,12 +10,11 @@
 #if defined(OS_LINUX)
 #include <sys/auxv.h>
 #endif
-#include <boost/noncopyable.hpp>
+#include <boost/core/noncopyable.hpp>
 
 #include <llvm/Analysis/CGSCCPassManager.h>
 #include <llvm/Analysis/LoopAnalysisManager.h>
 #include <llvm/Passes/PassBuilder.h>
-#include <llvm/IR/IRBuilder.h>
 #include <llvm/IR/Mangler.h>
 #include <llvm/IR/Type.h>
 #include <llvm/IR/LegacyPassManager.h>
@@ -35,7 +34,6 @@
 #include <Common/Jemalloc.h>
 #include <Common/JemallocJITArena.h>
 #include <Common/formatReadable.h>
-#include <Core/Types.h>
 
 
 #if USE_GPU

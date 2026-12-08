@@ -4,8 +4,6 @@
 #include <functional>
 #include <base/types.h>
 
-#include <Core/Defines.h>
-
 namespace DB
 {
 

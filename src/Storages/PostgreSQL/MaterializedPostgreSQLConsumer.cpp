@@ -1,8 +1,13 @@
 #include <Storages/PostgreSQL/MaterializedPostgreSQLConsumer.h>
+#include <Storages/IStorage.h>
+#include <QueryPipeline/BlockIO.h>
+
+
+#include <Parsers/ASTInsertQuery.h>
+
 
 #include <Common/CurrentThread.h>
 #include <Common/quoteString.h>
-#include <Storages/PostgreSQL/StorageMaterializedPostgreSQL.h>
 #include <Columns/ColumnNullable.h>
 #include <Common/logger_useful.h>
 #include <Common/Hex.h>

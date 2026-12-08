@@ -1,8 +1,8 @@
 #pragma once
 
 #include <Core/NamesAndAliases.h>
-#include <Interpreters/SystemLog.h>
 #include <Storages/ColumnsDescription.h>
+#include <Interpreters/SystemLog.h>
 
 namespace DB
 {

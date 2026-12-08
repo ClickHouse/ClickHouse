@@ -3,9 +3,8 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <Interpreters/ActionsDAG.h>
 #include <ranges>
-#include <boost/dynamic_bitset.hpp>
-#include <Core/Joins.h>
-#include <Functions/IFunctionAdaptors.h>
+#include <boost/dynamic_bitset.hpp> // IWYU pragma: keep
+#include <Functions/IFunction.h>
 #include <base/types.h>
 
 namespace DB

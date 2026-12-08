@@ -1,4 +1,6 @@
 #include <Storages/MergeTree/MutateFromLogEntryTask.h>
+#include <fmt/ranges.h>
+
 
 #include <Core/BackgroundSchedulePool.h>
 #include <Common/logger_useful.h>

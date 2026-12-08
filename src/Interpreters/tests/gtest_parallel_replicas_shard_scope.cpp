@@ -1,6 +1,5 @@
 #include <Columns/ColumnConst.h>
 #include <Core/Block.h>
-#include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Interpreters/Cluster.h>
 #include <Interpreters/ClusterProxy/executeQuery.h>

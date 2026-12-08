@@ -6,7 +6,6 @@
 #include <Functions/FunctionFactory.h>
 #include <Functions/IFunction.h>
 #include <Functions/Kusto/KQLPlan.h>
-#include <Interpreters/Context.h>
 
 
 namespace DB

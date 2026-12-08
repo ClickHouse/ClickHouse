@@ -5,6 +5,7 @@
 #if USE_GOOGLE_CLOUD
 
 #include <memory>
+#include <Common/Logger.h>
 #include <optional>
 #include <base/types.h>
 #include <IO/WriteBufferFromFileBase.h>
@@ -12,7 +13,6 @@
 #include <Disks/DiskObjectStorage/ObjectStorages/IObjectStorage.h>
 #include <Common/BlobStorageLogWriter.h>
 #include <Common/StringWithMemoryTracking.h>
-#include <Common/logger_useful.h>
 
 #include <google/cloud/storage/client.h>
 

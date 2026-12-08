@@ -1,4 +1,5 @@
 #include <Common/SipHash.h>
+#include <Parsers/IASTFormatState.h>
 #include <Common/checkStackSize.h>
 #include <Common/FieldVisitorDump.h>
 #include <Common/FieldVisitorToString.h>

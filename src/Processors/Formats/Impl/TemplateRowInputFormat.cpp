@@ -1,4 +1,5 @@
 #include <Processors/Formats/Impl/TemplateRowInputFormat.h>
+#include <Formats/FormatSchemaInfo.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Formats/FormatFactory.h>
 #include <Formats/verbosePrintString.h>
@@ -6,7 +7,6 @@
 #include <Formats/SchemaInferenceUtils.h>
 #include <IO/Operators.h>
 #include <DataTypes/DataTypeNothing.h>
-#include <DataTypes/Serializations/SerializationNullable.h>
 
 namespace DB
 {

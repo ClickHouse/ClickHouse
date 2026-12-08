@@ -8,7 +8,6 @@
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <Columns/ColumnString.h>
-#include <Columns/ColumnLowCardinality.h>
 #include <Columns/ColumnConst.h>
 
 using namespace DB;

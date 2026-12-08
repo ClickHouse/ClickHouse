@@ -1,5 +1,8 @@
 #include <atomic>
-#include <IO/ReadBufferFromFile.h>
+
+
+#include <base/defines.h>
+
 #include <IO/ReadHelpers.h>
 #include <IO/S3/Credentials.h>
 #include <IO/S3/getAvailabilityZone.h>
@@ -40,8 +43,6 @@ namespace S3
 
 #if USE_AWS_S3
 
-#    include <fmt/format.h>
-
 #    include <aws/core/Region.h>
 #    include <aws/core/client/ClientConfiguration.h>
 #    include <aws/s3/S3ErrorMarshaller.h>
@@ -49,9 +50,7 @@ namespace S3
 #    include <aws/core/utils/xml/XmlSerializer.h>
 #    include <aws/core/Version.h>
 #    include <aws/core/platform/OSVersionInfo.h>
-#    include <aws/core/auth/STSCredentialsProvider.h>
 #    include <aws/core/platform/Environment.h>
-#    include <aws/core/client/SpecifiedRetryableErrorsRetryStrategy.h>
 #    include <aws/core/utils/json/JsonSerializer.h>
 #    include <aws/core/utils/logging/LogMacros.h>
 #    include <aws/core/utils/UUID.h>
@@ -76,7 +75,6 @@ namespace S3
 
 #    include <boost/algorithm/string/split.hpp>
 #    include <boost/algorithm/string/classification.hpp>
-#    include <Poco/Exception.h>
 #    include <Poco/URI.h>
 #    include <Poco/Net/HTTPClientSession.h>
 #    include <Poco/Net/HTTPRequest.h>

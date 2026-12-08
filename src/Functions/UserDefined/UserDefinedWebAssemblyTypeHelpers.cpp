@@ -1,4 +1,5 @@
 #include <Functions/UserDefined/UserDefinedWebAssemblyTypeHelpers.h>
+#include <DataTypes/DataTypesNumber.h>
 
 namespace DB::WebAssembly
 {

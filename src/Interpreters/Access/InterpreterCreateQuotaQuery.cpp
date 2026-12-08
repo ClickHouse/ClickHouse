@@ -11,7 +11,6 @@
 #include <Parsers/Access/ASTRolesOrUsersSet.h>
 #include <base/range.h>
 #include <boost/range/algorithm/find_if.hpp>
-#include <boost/range/algorithm/sort.hpp>
 #include <boost/range/algorithm/upper_bound.hpp>
 
 namespace DB

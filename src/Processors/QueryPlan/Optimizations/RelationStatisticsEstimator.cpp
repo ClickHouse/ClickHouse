@@ -1,6 +1,9 @@
 #include <Processors/QueryPlan/Optimizations/RelationStatisticsEstimator.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 
+
+#include <Storages/ObjectStorage/DataLakes/DataLakeObjectMetadata.h>
+
 #include <algorithm>
 
 #include <Core/Settings.h>

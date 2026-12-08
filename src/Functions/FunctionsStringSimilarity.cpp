@@ -1,19 +1,15 @@
 #include <base/MemorySanitizer.h>
 #include <Functions/FunctionFactory.h>
-#include <Functions/FunctionsHashing.h>
+#include <DataTypes/DataTypesNumber.h>
 #include <Functions/FunctionsStringSimilarity.h>
-#include <Common/HashTable/ClearableHashMap.h>
 #include <Common/HashTable/Hash.h>
 #include <Common/UTF8Helpers.h>
-
-#include <Core/Defines.h>
 
 #include <base/unaligned.h>
 
 #include <algorithm>
 #include <climits>
 #include <cstring>
-#include <limits>
 #include <memory>
 #include <utility>
 

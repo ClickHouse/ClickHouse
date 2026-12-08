@@ -14,7 +14,6 @@
 #include <base/defines.h>
 #include <Poco/JSON/Array.h>
 #include <Poco/JSON/Object.h>
-#include <Poco/JSON/Stringifier.h>
 #include <Poco/SharedPtr.h>
 #include <Common/Exception.h>
 #include <Common/assert_cast.h>

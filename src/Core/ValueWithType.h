@@ -1,5 +1,7 @@
 #pragma once
 
+#include <memory>
+
 namespace llvm
 {
     class Value;

@@ -1,7 +1,7 @@
 #include <Columns/ColumnNullable.h>
+#include <Common/SipHash.h>
 #include <Columns/ColumnString.h>
 #include <Core/Settings.h>
-#include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionHelpers.h>

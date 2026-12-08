@@ -1,21 +1,14 @@
 #pragma once
 
-#include <sys/types.h>
-#include <unistd.h>
 #include <memory>
 #include <functional>
 #include <optional>
-#include <mutex>
-#include <condition_variable>
 #include <atomic>
 #include <chrono>
-#include <Poco/Process.h>
 #include <Poco/Thread.h>
 #include <Poco/Util/Application.h>
 #include <Poco/Util/ServerApplication.h>
-#include <Poco/Net/SocketAddress.h>
 #include <base/types.h>
-#include <base/getThreadId.h>
 #include <Daemon/GraphiteWriter.h>
 #include <Common/Config/ConfigProcessor.h>
 #include <Common/MapWithMemoryTracking.h>

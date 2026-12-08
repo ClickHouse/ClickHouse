@@ -1,6 +1,7 @@
-#include <Databases/DatabaseReplicatedHelpers.h>
+
+#include <Storages/MergeTree/MergeTreeBackgroundExecutor.h>
+
 #include <Databases/LoadingStrictnessLevel.h>
-#include <Storages/MergeTree/MergeTreeIndexMinMax.h>
 #include <Storages/MergeTree/MergeTreeIndices.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
 #include <Storages/MergeTree/extractZooKeeperPathFromReplicatedTableDef.h>
@@ -16,10 +17,8 @@
 #include <Common/Jemalloc.h>
 #include <Common/JemallocMergeTreeArena.h>
 #include <Common/Macros.h>
-#include <Common/OptimizedRegularExpression.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Common/ZooKeeper/ZooKeeperRetries.h>
-#include <Common/typeid_cast.h>
 #include <Common/logger_useful.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/MergeTree/MergeTreeVirtualColumns.h>
@@ -34,9 +33,7 @@
 
 #include <AggregateFunctions/AggregateFunctionFactory.h>
 
-#include <Disks/DiskType.h>
 #include <Disks/IDisk.h>
-#include <Disks/StoragePolicy.h>
 
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>

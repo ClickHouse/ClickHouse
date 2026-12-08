@@ -7,7 +7,7 @@
 #include <base/defines.h>
 
 #include <limits>
-#include <new>
+#include <new> // IWYU pragma: keep
 
 /** Sections: the rings of a geometry cut into chains of consecutive segments that go in one direction
   * in both dimensions (monotonic chains), each with its bounding box.

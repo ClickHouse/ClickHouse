@@ -1,4 +1,9 @@
 #include <Storages/StorageTimeSeriesSelector.h>
+#include <QueryPipeline/BlockIO.h>
+#include <Core/Types.h>
+
+
+#include <Core/SettingFieldASTFunction.h>
 
 #include <Access/Common/AccessFlags.h>
 #include <Common/DateLUTImpl.h>

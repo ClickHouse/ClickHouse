@@ -8,7 +8,6 @@
 #include <Common/logger_useful.h>
 #include <Common/ZooKeeper/KeeperException.h>
 #include <Common/ZooKeeper/KeeperOverDispatcher.h>
-#include <Common/ZooKeeper/KeeperSpans.h>
 #include <Coordination/KeeperContext.h>
 
 namespace DB::ErrorCodes

@@ -6,7 +6,6 @@
 #include <IO/S3Defines.h>
 #include <IO/S3Common.h>
 #include <Common/Config/ConfigurationWithUsageTracking.h>
-#include <Common/Exception.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
 

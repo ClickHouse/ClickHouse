@@ -5,7 +5,6 @@
 #include <atomic>
 #include <chrono>
 
-#include <Poco/Timespan.h>
 #include <Common/ZooKeeper/IKeeper.h>
 #include <Common/ZooKeeper/ZooKeeperArgs.h>
 #include <Common/ThreadPool.h>

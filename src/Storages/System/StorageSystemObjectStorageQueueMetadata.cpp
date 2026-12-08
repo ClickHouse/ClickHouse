@@ -19,7 +19,6 @@
 #include <Common/ZooKeeper/ZooKeeperPathUtils.h>
 #include <Common/ZooKeeper/ZooKeeperWithFaultInjection.h>
 #include <Common/assert_cast.h>
-#include <Common/logger_useful.h>
 
 
 namespace DB

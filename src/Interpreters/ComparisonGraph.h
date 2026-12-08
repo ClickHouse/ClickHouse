@@ -1,12 +1,9 @@
 #pragma once
 
-#include <Core/Field.h>
 #include <Parsers/IAST_fwd.h>
 #include <Parsers/IASTHash.h>
 #include <Interpreters/Context_fwd.h>
-#include <Interpreters/CNFQueryAtomicFormula.h>
 
-#include <Analyzer/Passes/CNFAtomicFormula.h>
 #include <Analyzer/HashUtils.h>
 #include <Analyzer/IQueryTreeNode.h>
 
@@ -14,6 +11,22 @@
 #include <set>
 #include <unordered_map>
 #include <vector>
+
+namespace DB
+{
+
+class Field;
+struct CNFQueryAtomicFormula;
+
+}
+
+namespace DB::Analyzer
+{
+
+struct CNFAtomicFormula;
+
+}
+
 
 namespace DB
 {

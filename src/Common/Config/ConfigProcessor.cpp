@@ -1,5 +1,6 @@
 #include <base/pathToString.h>
 #include "config.h"
+#include <Poco/ConsoleChannel.h>
 #include <Common/Config/ConfigProcessor.h>
 #include <Common/Config/YAMLParser.h>
 
@@ -25,7 +26,6 @@
 #include <Common/Exception.h>
 #include <Common/XMLUtils.h>
 #include <Common/logger_useful.h>
-#include <base/errnoToString.h>
 #include <base/sort.h>
 #include <IO/ReadBufferFromFile.h>
 #include <IO/ReadHelpers.h>
@@ -37,7 +37,6 @@
 
 #if USE_SSL
 #include <IO/BufferWithOwnMemory.h>
-#include <Compression/ICompressionCodec.h>
 #include <Compression/CompressionCodecEncrypted.h>
 #include <boost/algorithm/hex.hpp>
 #endif

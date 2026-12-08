@@ -1,4 +1,5 @@
 #include <Formats/CapnProtoSchema.h>
+#include <Core/NamesAndTypes.h>
 
 #if USE_CAPNP
 

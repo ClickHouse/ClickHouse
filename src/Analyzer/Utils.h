@@ -5,7 +5,6 @@
 
 #include <Interpreters/Context_fwd.h>
 
-#include <Core/Field.h>
 #include <Core/Names.h>
 #include <Core/NamesAndTypes.h>
 
@@ -14,6 +13,14 @@
 #include <Common/VectorWithMemoryTracking.h>
 
 #include <unordered_map>
+
+namespace DB
+{
+
+class Field;
+
+}
+
 
 namespace DB
 {

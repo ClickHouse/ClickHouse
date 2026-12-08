@@ -89,7 +89,6 @@ UInt64 ShellCommand::getChildSystemTimeMicroseconds() const noexcept
 #if !defined(OS_WINDOWS)
 #include <sys/resource.h>
 #endif
-#include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
 

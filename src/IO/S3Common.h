@@ -3,13 +3,19 @@
 #include <map>
 
 #include <IO/HTTPHeaderEntries.h>
-#include <IO/S3/Client.h>
-#include <base/types.h>
 #include <Common/Exception.h>
 #include <Core/Field.h>
 #include <Poco/Util/AbstractConfiguration.h>
 
 #include "config.h"
+
+namespace DB::S3
+{
+
+struct ServerSideEncryptionKMSConfig;
+
+}
+
 
 namespace DB
 {
@@ -20,9 +26,6 @@ using ObjectAttributes = std::map<std::string, std::string>; // STYLE_CHECK_ALLO
 
 #if USE_AWS_S3
 
-#include <IO/S3/URI.h>
-#include <IO/S3/Credentials.h>
-#include <aws/core/Aws.h>
 #include <aws/core/utils/memory/stl/AWSMap.h>
 #include <aws/s3/S3Errors.h>
 

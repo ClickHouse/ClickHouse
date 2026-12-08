@@ -3,8 +3,6 @@
 #include <IO/ReadBufferFromMemory.h>
 #include <IO/ReadHelpers.h>
 
-#include <base/defines.h>
-
 #include <gtest/gtest.h>
 
 #include <csignal>

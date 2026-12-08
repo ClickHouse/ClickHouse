@@ -6,7 +6,6 @@
 #include <Parsers/ASTHelpers.h>
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTFunction.h>
-#include <Common/typeid_cast.h>
 #include <Parsers/ASTQueryParameter.h>
 
 

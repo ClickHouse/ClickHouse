@@ -1,4 +1,5 @@
 #include <Access/Credentials.h>
+#include <Server/HTTPRequestHandlerFactoryMain.h>
 #include <Server/PrometheusRequestHandlerFactory.h>
 
 #include <Core/Types_fwd.h>

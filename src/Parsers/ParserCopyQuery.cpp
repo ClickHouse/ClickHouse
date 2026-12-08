@@ -1,29 +1,12 @@
 #include <Parsers/ParserCopyQuery.h>
 
-#include <Parsers/ASTAsterisk.h>
 #include <Parsers/ASTCopyQuery.h>
-#include <Parsers/ASTExpressionList.h>
-#include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
-#include <Parsers/ASTInsertQuery.h>
-#include <Parsers/ASTInterpolateElement.h>
-#include <Parsers/ASTLiteral.h>
-#include <Parsers/ASTOrderByElement.h>
-#include <Parsers/ASTSelectQuery.h>
-#include <Parsers/ASTSelectWithUnionQuery.h>
 #include <Parsers/ASTSubquery.h>
-#include <Parsers/ASTTablesInSelectQuery.h>
-#include <Parsers/ASTWithElement.h>
 #include <Parsers/CommonParsers.h>
 #include <Parsers/ExpressionElementParsers.h>
 #include <Parsers/ExpressionListParsers.h>
 #include <Parsers/IAST_fwd.h>
-#include <Parsers/IParserBase.h>
-#include <Parsers/ParserSampleRatio.h>
-#include <Parsers/ParserSelectQuery.h>
-#include <Parsers/ParserSetQuery.h>
-#include <Parsers/ParserTablesInSelectQuery.h>
-#include <Parsers/ParserWithElement.h>
 
 #include <Common/quoteString.h>
 

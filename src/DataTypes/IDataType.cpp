@@ -4,14 +4,13 @@
 
 #include <Common/checkStackSize.h>
 #include <Common/Exception.h>
-#include <Common/quoteString.h>
 #include <Common/SipHash.h>
 
 #include <IO/WriteHelpers.h>
 
 #include <DataTypes/IDataType.h>
 #include <DataTypes/DataTypeCustom.h>
-#include <DataTypes/NestedUtils.h>
+#include <Core/NamesAndTypes.h>
 #include <DataTypes/Serializations/SerializationArray.h>
 #include <DataTypes/Serializations/SerializationSparse.h>
 #include <DataTypes/Serializations/SerializationReplicated.h>

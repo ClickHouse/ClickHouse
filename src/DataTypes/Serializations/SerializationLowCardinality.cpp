@@ -6,11 +6,8 @@
 
 #include <Columns/ColumnLowCardinality.h>
 #include <Columns/ColumnUnique.h>
-#include <Columns/ColumnFixedString.h>
-#include <Columns/ColumnsCommon.h>
 #include <Common/HashTable/HashMap.h>
 #include <Common/typeid_cast.h>
-#include <Common/assert_cast.h>
 #include <Common/SipHash.h>
 #include <Core/Field.h>
 

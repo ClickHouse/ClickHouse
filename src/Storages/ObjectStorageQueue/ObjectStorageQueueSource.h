@@ -9,7 +9,6 @@
 #include <Storages/ObjectStorageQueue/ObjectStorageQueueSettings.h>
 #include <base/defines.h>
 #include <Common/Stopwatch.h>
-#include <Common/ZooKeeper/ZooKeeper.h>
 
 
 namespace Poco { class Logger; }

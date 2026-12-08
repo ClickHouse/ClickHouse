@@ -1,4 +1,5 @@
 #include <Storages/MergeTree/ReplicatedMergeMutateTaskBase.h>
+#include <thread>
 
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>

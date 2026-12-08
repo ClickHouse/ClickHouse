@@ -1,4 +1,5 @@
 #include <gtest/gtest.h>
+#include <Parsers/IASTFormatState.h>
 
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/LiteralEscapingStyle.h>

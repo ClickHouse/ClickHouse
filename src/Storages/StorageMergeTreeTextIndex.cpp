@@ -1,5 +1,7 @@
 
 #include <Storages/StorageProxy.h>
+#include <Storages/MergeTree/MergeTreeData.h>
+#include <Core/Block.h>
 #include <Storages/StorageMergeTreeTextIndex.h>
 
 #include <Columns/ColumnArray.h>
@@ -10,7 +12,6 @@
 #include <Compression/CompressedReadBufferFromFile.h>
 #include <Core/Range.h>
 #include <DataTypes/DataTypeArray.h>
-#include <DataTypes/DataTypeEnum.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypesNumber.h>

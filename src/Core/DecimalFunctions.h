@@ -2,6 +2,7 @@
 
 #include <Core/Types.h>
 #include <Core/AccurateComparison.h>
+#include <base/Decimal.h>
 #include <Common/Exception.h>
 #include <Common/intExp.h>
 #include <base/arithmeticOverflow.h>

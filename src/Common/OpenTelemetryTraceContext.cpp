@@ -1,4 +1,5 @@
 #include <Interpreters/OpenTelemetrySpanLog.h>
+#include <Interpreters/Context_fwd.h>
 
 #include <random>
 #include <base/getThreadId.h>

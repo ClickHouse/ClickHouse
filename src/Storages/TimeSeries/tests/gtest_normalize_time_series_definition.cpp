@@ -1,6 +1,5 @@
 #include <Storages/TimeSeries/normalizeTimeSeriesDefinitionImpl.h>
 
-#include <Common/Exception.h>
 #include <Common/tests/gtest_global_register.h>
 #include <Core/Defines.h>
 #include <Core/Settings.h>
@@ -19,6 +18,14 @@
 #include <functional>
 #include <utility>
 #include <vector>
+
+namespace DB
+{
+
+class Exception;
+
+}
+
 
 using namespace DB;
 

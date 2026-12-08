@@ -1,6 +1,6 @@
 #pragma once
 #include <Storages/Cache/IRemoteFileMetadata.h>
-#include <memory>
+#include <boost/core/noncopyable.hpp>
 #include <functional>
 #include <unordered_map>
 namespace DB

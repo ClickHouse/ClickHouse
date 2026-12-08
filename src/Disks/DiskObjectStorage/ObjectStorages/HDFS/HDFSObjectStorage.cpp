@@ -1,16 +1,17 @@
 #include <Disks/DiskObjectStorage/ObjectStorages/HDFS/HDFSObjectStorage.h>
 
+
+#include <IO/ReadSettings.h>
+
 #include <IO/copyData.h>
 #include <Storages/ObjectStorage/HDFS/WriteBufferFromHDFS.h>
 #include <Storages/ObjectStorage/HDFS/HDFSCommon.h>
 
-#include <Disks/IO/ReadBufferFromRemoteFSGather.h>
 #include <Storages/ObjectStorage/HDFS/ReadBufferFromHDFS.h>
 #include <Common/BlobStorageLogWriter.h>
 #include <Common/ObjectStorageKeyGenerator.h>
 #include <Common/RemoteHostFilter.h>
 #include <Common/Stopwatch.h>
-#include <Common/getRandomASCIIString.h>
 #include <Common/logger_useful.h>
 #include <Interpreters/BlobStorageLog.h>
 

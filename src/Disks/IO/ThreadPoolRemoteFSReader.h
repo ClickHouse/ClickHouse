@@ -1,9 +1,16 @@
 #pragma once
 
 #include <IO/AsynchronousReader.h>
-#include <IO/SeekableReadBuffer.h>
 #include <Common/ThreadPool_fwd.h>
-#include <Common/threadPoolCallbackRunner.h>
+#include <Common/ThreadPool.h>
+
+namespace DB
+{
+
+class SeekableReadBuffer;
+
+}
+
 
 namespace DB
 {

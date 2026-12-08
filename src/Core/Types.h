@@ -1,16 +1,10 @@
 #pragma once
 
 #include <Core/TypeId.h>
+#include <string> // IWYU pragma: keep
 #include <cstdint>
-#include <string>
 #include <vector>
-#include <unordered_set>
-#include <base/strong_typedef.h>
-#include <base/Decimal.h>
-#include <base/defines.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
-#include <base/UUID.h>
-#include <base/IPv4andIPv6.h>
 
 
 namespace DB

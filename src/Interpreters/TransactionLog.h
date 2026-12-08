@@ -14,7 +14,6 @@
 #include <base/types.h>
 #include <Common/TransactionID.h>
 #include <Common/ZooKeeper/ZooKeeper.h>
-#include <Common/logger_useful.h>
 
 namespace DB
 {

@@ -1,7 +1,6 @@
 #include <Processors/Transforms/LimitByTransform.h>
 
 #include <Columns/ColumnSparse.h>
-#include <Core/Block.h>
 #include <Core/SortCursor.h>
 #include <DataTypes/IDataType.h>
 #include <Common/FailPoint.h>

@@ -1,4 +1,5 @@
 #include <Interpreters/Access/InterpreterCheckGrantQuery.h>
+#include <QueryPipeline/BlockIO.h>
 
 #include <Access/ContextAccess.h>
 #include <Columns/ColumnsNumber.h>

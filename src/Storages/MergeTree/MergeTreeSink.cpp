@@ -1,4 +1,6 @@
 #include <Storages/MergeTree/MergeTreeSink.h>
+#include <fmt/ranges.h>
+
 #include <Storages/StorageMergeTree.h>
 #include <Storages/MergeTree/MergeTreeDataWriter.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>

@@ -1,4 +1,5 @@
 #include <Storages/TimeSeries/TimeSeriesIDGenerator.h>
+#include <Interpreters/StorageID.h>
 
 #include <Common/typeid_cast.h>
 #include <DataTypes/DataTypeFixedString.h>

@@ -2,7 +2,6 @@
 
 #include <Databases/DatabaseMetadataDiskSettings.h>
 #include <Databases/DatabaseOrdinary.h>
-#include <Databases/DatabasesCommon.h>
 #include <Storages/IStorage_fwd.h>
 
 

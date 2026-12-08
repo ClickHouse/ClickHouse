@@ -1,4 +1,5 @@
 #include <base/getFQDNOrHostName.h>
+#include <DataTypes/DataTypeTuple.h>
 #include <Common/config_version.h>
 #include <Common/DateLUTImpl.h>
 #include <DataTypes/DataTypeDate.h>
@@ -6,8 +7,6 @@
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypesNumber.h>
-#include <DataTypes/DataTypeMap.h>
-#include <Interpreters/ProfileEventsExt.h>
 #include <Interpreters/FilesystemCacheLog.h>
 #include <Storages/ColumnsDescription.h>
 

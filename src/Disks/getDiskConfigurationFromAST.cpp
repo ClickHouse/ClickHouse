@@ -1,4 +1,6 @@
 #include <Disks/getDiskConfigurationFromAST.h>
+#include <Poco/Util/XMLConfiguration.h>
+
 
 #include "config.h"
 
@@ -7,7 +9,6 @@
 #include <Common/logger_useful.h>
 #include <Core/Settings.h>
 #include <Core/ServerSettings.h>
-#include <Disks/DiskFactory.h>
 #include <Disks/DiskObjectStorage/DiskObjectStorage.h>
 #include <Disks/ReadOnlyDiskWrapper.h>
 #include <Interpreters/Context.h>
@@ -16,7 +17,6 @@
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
-#include <Parsers/ASTFunctionWithKeyValueArguments.h>
 #include <Storages/checkAndGetLiteralArgument.h>
 #include <Poco/DOM/Document.h>
 #include <Poco/DOM/Element.h>

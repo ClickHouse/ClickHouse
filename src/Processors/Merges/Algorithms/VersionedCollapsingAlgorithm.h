@@ -1,7 +1,6 @@
 #pragma once
 #include <Common/QueueWithMemoryTracking.h>
 #include <Processors/Merges/Algorithms/IMergingAlgorithmWithSharedChunks.h>
-#include <Processors/Merges/Algorithms/MergedData.h>
 #include <Processors/Merges/Algorithms/FixedSizeDequeWithGaps.h>
 #include <Processors/Transforms/ColumnGathererTransform.h>
 

@@ -1,4 +1,7 @@
 #include <Processors/Formats/Impl/FreeformRowInputFormat.h>
+
+
+#include <IO/PeekableReadBuffer.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <DataTypes/DataTypeString.h>
 #include <IO/ReadBufferFromString.h>
@@ -15,7 +18,6 @@
 #include <Common/logger_useful.h>
 #include <Core/NamesAndTypes.h>
 #include <DataTypes/DataTypeNullable.h>
-#include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/IDataType.h>
 #include <DataTypes/Serializations/ISerialization.h>
 #include <DataTypes/Serializations/SerializationNullable.h>

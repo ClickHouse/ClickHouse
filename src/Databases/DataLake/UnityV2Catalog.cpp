@@ -1,4 +1,8 @@
 #include <Databases/DataLake/UnityV2Catalog.h>
+#include <Common/logger_useful.h>
+
+
+#include <Databases/DataLake/StorageCredentials.h>
 
 #if USE_AVRO && USE_PARQUET
 
@@ -14,8 +18,6 @@
 #include <Poco/Net/HTTPRequest.h>
 #include <Poco/Net/HTTPResponse.h>
 #include <Common/Exception.h>
-#include <Common/checkStackSize.h>
-#include <IO/Operators.h>
 #include <IO/WriteHelpers.h>
 #include <IO/parseURI.h>
 #include <sstream>

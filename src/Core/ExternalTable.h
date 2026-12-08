@@ -1,16 +1,20 @@
 #pragma once
 
-#include <Client/Connection.h>
+#include <Client/IServerConnection.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Core/Block.h>
 #include <Interpreters/Context_fwd.h>
-#include <IO/ReadBuffer.h>
 #include <Server/HTTP/HTMLForm.h>
 
-#include <iosfwd>
 #include <memory>
 #include <string>
-#include <vector>
+
+namespace DB
+{
+
+class ReadBuffer;
+
+}
 
 
 namespace Poco::Net

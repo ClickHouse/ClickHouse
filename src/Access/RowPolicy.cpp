@@ -1,6 +1,6 @@
 #include <Access/RowPolicy.h>
-#include <Common/Exception.h>
 #include <Common/quoteString.h>
+#include <Common/Exception.h>
 #include <Core/Defines.h>
 #include <Interpreters/ExpressionContainsArrayJoin.h>
 #include <Interpreters/ExpressionContainsColumnMatcher.h>

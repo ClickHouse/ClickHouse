@@ -8,7 +8,6 @@
 #include <Common/ThreadPool_fwd.h>
 #include <Common/ZooKeeper/ZooKeeperRetries.h>
 
-#include <filesystem>
 #include <unordered_set>
 
 

@@ -1,8 +1,14 @@
 #pragma once
 
-#include <Core/NamesAndTypes.h>
 #include <Parsers/IAST_fwd.h>
-#include <base/types.h>
+
+namespace DB
+{
+
+class NamesAndTypesList;
+
+}
+
 
 namespace DB
 {

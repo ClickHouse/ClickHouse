@@ -4,11 +4,9 @@
 #include <Disks/DiskFromAST.h>
 #include <Parsers/isDiskFunction.h>
 #include <Parsers/FieldFromAST.h>
-#include <Disks/IDisk.h>
 #include <Interpreters/Context.h>
 #include <Core/BaseSettings.h>
 #include <Core/BaseSettingsFwdMacrosImpl.h>
-#include <Parsers/ASTFunction.h>
 
 namespace DB
 {

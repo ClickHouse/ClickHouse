@@ -16,7 +16,6 @@
 #include <Columns/ColumnsNumber.h>
 #include <Common/HashTable/Hash.h>
 #include <Common/MapToRange.h>
-#include <Common/PODArray.h>
 
 #include <benchmark/benchmark.h>
 

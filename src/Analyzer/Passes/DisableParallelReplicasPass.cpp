@@ -5,7 +5,6 @@
 #include <Analyzer/TableFunctionNode.h>
 #include <Analyzer/TableNode.h>
 #include <Analyzer/UnionNode.h>
-#include <Analyzer/Utils.h>
 
 #include <Core/Settings.h>
 #include <Storages/IStorage.h>

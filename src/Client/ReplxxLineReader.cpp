@@ -23,7 +23,6 @@
 #include <functional>
 #include <limits>
 #include <csignal>
-#include <sys/types.h>
 #if !defined(OS_WINDOWS)
 #include <unistd.h>
 #include <sys/file.h>
@@ -34,7 +33,6 @@
 #endif
 #include <fcntl.h>
 #include <fstream>
-#include <filesystem>
 #include <fmt/format.h>
 #include <Common/Exception.h>
 #include <Common/quoteString.h>

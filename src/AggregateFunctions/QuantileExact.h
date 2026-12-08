@@ -1,6 +1,8 @@
 #pragma once
 
 #include <IO/ReadBuffer.h>
+#include <Common/Exception.h>
+#include <base/defines.h>
 #include <IO/VarInt.h>
 #include <IO/WriteBuffer.h>
 #include <Common/NaNUtils.h>

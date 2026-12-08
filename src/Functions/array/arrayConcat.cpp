@@ -1,7 +1,7 @@
 #include <Functions/array/arrayConcat.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/GatherUtils/GatherUtils.h>
-#include <DataTypes/DataTypeArray.h>
+#include <DataTypes/IDataType.h>
 #include <Interpreters/castColumn.h>
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnConst.h>

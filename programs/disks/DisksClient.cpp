@@ -1,19 +1,19 @@
 #include <base/pathToString.h>
 #include <DisksClient.h>
+#include <Common/logger_useful.h>
+
+
 #include <optional>
-#include <Client/ClientBase.h>
+#include <Interpreters/Context.h>
 #include <Disks/DiskFactory.h>
 #include <Disks/DiskLocal.h>
-#include <Disks/registerDisks.h>
 #include <Common/Config/ConfigProcessor.h>
 #include <Common/StringUtils.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Disks/IDisk.h>
 #include <base/types.h>
 
-#include <Formats/registerFormats.h>
 #include <Poco/Util/AbstractConfiguration.h>
-#include <Poco/Util/LayeredConfiguration.h>
 
 namespace DB::ErrorCodes
 {

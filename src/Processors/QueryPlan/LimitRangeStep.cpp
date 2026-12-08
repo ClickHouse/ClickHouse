@@ -1,5 +1,4 @@
 #include <Processors/QueryPlan/LimitRangeStep.h>
-#include <Formats/FormatSettings.h>
 #include <Interpreters/SetSerialization.h>
 #include <Processors/QueryPlan/QueryPlanFormat.h>
 #include <Processors/QueryPlan/QueryPlanStepRegistry.h>

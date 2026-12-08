@@ -1,4 +1,7 @@
 #include <Interpreters/WebAssembly/WasmTimeRuntime.h>
+
+
+#include <map>
 #include "config.h"
 
 #include <Common/Exception.h>

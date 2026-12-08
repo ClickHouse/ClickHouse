@@ -1,6 +1,8 @@
 #pragma once
 
-#include <Core/Types.h>
+#include <vector>
+
+#include <Core/Types_fwd.h>
 
 /**
  * Implementation Details

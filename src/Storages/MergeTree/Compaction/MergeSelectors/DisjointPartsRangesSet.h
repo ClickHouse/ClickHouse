@@ -1,6 +1,5 @@
 #pragma once
 
-#include <Storages/MergeTree/Compaction/MergeSelectors/IMergeSelector.h>
 #include <Storages/MergeTree/Compaction/PartProperties.h>
 
 namespace DB

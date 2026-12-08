@@ -1,9 +1,9 @@
 #include "config.h"
+#include <Common/Exception.h>
 
 #if USE_NURAFT
 
 #include <gtest/gtest.h>
-#include <Common/Exception.h>
 #include <Coordination/CompactChildrenSet.h>
 #include <string_view>
 

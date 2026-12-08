@@ -1,7 +1,9 @@
 #pragma once
 
+#include <Interpreters/HashJoin/JoinFeatures.h>
+#include <Interpreters/HashJoin/KeyGetter.h>
 #include <Interpreters/HashJoin/AddedColumns.h>
-#include <Interpreters/HashJoin/HashJoinMethods.h>
+#include <Interpreters/HashJoin/HashJoinMethods.h> // IWYU pragma: export
 #include <Interpreters/HashJoin/HashJoinResult.h>
 #include <Interpreters/HashJoin/JoinRightColumnsImpl.h>
 #include <Interpreters/HashJoin/MatchedRowsStats.h>

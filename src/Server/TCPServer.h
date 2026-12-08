@@ -12,7 +12,6 @@
 #include <Common/ThreadPool.h>
 #include <Common/ThreadOutsideGlobalPool.h>
 #include <Server/TCPServerConnectionFactory.h>
-#include <Core/ServerSettings.h>
 
 #include <atomic>
 #include <deque>

@@ -1,4 +1,5 @@
 #include <Interpreters/TableOverrideUtils.h>
+#include <Interpreters/RequiredSourceColumnsData.h>
 
 #include <Common/quoteString.h>
 #include <DataTypes/IDataType.h>
@@ -29,7 +30,7 @@ class MaybeNullableColumnsMatcher
 {
 public:
     using Visitor = ConstInDepthNodeVisitor<MaybeNullableColumnsMatcher, false>;
-    using Data = RequiredSourceColumnsData;
+    using Data = RequiredSourceColumnsMatcher::Data;
 
     static bool needChildVisit(const ASTPtr & node, const ASTPtr & child)
     {
@@ -52,7 +53,7 @@ static void checkRequiredColumns(const IAST * ast, const NameToTypeMap & existin
 {
     if (!ast)
         return;
-    RequiredSourceColumnsData columns_data;
+    RequiredSourceColumnsMatcher::Data columns_data;
     RequiredSourceColumnsVisitor(columns_data).visit(ast->clone());
     auto required_columns = columns_data.requiredColumns();
     for (const auto & column : required_columns)
@@ -63,7 +64,7 @@ static void checkRequiredColumns(const IAST * ast, const NameToTypeMap & existin
     }
     if (!allow_nulls)
     {
-        RequiredSourceColumnsData nullable_data;
+        RequiredSourceColumnsMatcher::Data nullable_data;
         MaybeNullableColumnsVisitor(nullable_data).visit(ast->clone());
         for (const auto & column : nullable_data.requiredColumns())
         {

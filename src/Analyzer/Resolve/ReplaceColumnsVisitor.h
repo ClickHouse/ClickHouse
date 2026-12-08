@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Analyzer/FunctionNode.h>
 #include <Analyzer/InDepthQueryTreeVisitor.h>
 #include <Analyzer/Utils.h>
 #include <fmt/ranges.h>

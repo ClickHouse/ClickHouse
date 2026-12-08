@@ -9,7 +9,6 @@
 #include <Analyzer/QueryTreeBuilder.h>
 #include <Analyzer/Utils.h>
 #include <Common/tests/gtest_global_context.h>
-#include <Common/tests/gtest_global_register.h>
 #include <Parsers/parseQuery.h>
 #include <Parsers/ExpressionListParsers.h>
 

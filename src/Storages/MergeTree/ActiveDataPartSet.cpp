@@ -1,6 +1,5 @@
 #include <Storages/MergeTree/ActiveDataPartSet.h>
 #include <Common/Exception.h>
-#include <Common/logger_useful.h>
 #include <algorithm>
 
 

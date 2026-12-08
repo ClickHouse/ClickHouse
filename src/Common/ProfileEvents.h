@@ -3,7 +3,6 @@
 #include <Common/VariableContext.h>
 #include <Common/Stopwatch.h>
 #include <Common/CacheLine.h>
-#include <Interpreters/Context_fwd.h>
 #include <base/types.h>
 #include <base/strong_typedef.h>
 #include <base/sanitizer_defs.h>

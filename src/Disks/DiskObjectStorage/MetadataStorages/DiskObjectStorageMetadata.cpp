@@ -1,4 +1,5 @@
 #include <Disks/DiskObjectStorage/MetadataStorages/DiskObjectStorageMetadata.h>
+#include <Common/ObjectStorageKey.h>
 
 #include <IO/ReadBufferFromString.h>
 #include <IO/ReadHelpers.h>

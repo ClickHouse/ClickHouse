@@ -1,4 +1,5 @@
 #include <Processors/QueryPlan/resolveStorages.h>
+#include <Parsers/ExpressionElementParsers.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/ReadFromTableStep.h>
 #include <Processors/QueryPlan/ReadFromTableFunctionStep.h>
@@ -31,7 +32,6 @@
 #include <Planner/Utils.h>
 #include <Core/Settings.h>
 
-#include <stack>
 #include <Common/StackWithMemoryTracking.h>
 
 namespace DB

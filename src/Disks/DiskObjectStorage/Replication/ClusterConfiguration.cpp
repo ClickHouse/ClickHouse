@@ -1,6 +1,5 @@
 #include <Disks/DiskObjectStorage/Replication/ClusterConfiguration.h>
 #include <Disks/DiskObjectStorage/Replication/Location.h>
-#include <Disks/DiskObjectStorage/ObjectStorages/StoredObject.h>
 
 #include <Common/Exception.h>
 #include <Common/Logger.h>

@@ -2,11 +2,8 @@
 
 #include <functional>
 
-#include <Core/Names.h>
-
 #include <Storages/MergeTree/IExecutableTask.h>
 #include <Storages/MergeTree/MutateTask.h>
-#include <Storages/MutationCommands.h>
 #include <Storages/MergeTree/MergeMutateSelectedEntry.h>
 
 

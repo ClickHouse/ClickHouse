@@ -2,7 +2,8 @@
 #include <base/sanitizer_defs.h>
 
 #if USE_PROTOBUF
-#   include <IO/WriteHelpers.h>
+
+#include <IO/VarInt.h>
 
 
 namespace DB

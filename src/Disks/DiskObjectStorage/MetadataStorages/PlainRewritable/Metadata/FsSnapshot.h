@@ -1,9 +1,6 @@
 #pragma once
 
 #include <Disks/DiskObjectStorage/MetadataStorages/PlainRewritable/Metadata/FsDirectoryEntries.h>
-#include <Disks/DiskObjectStorage/MetadataStorages/NormalizedPath.h>
-
-#include <Common/CurrentMetrics.h>
 
 #include <base/defines.h>
 

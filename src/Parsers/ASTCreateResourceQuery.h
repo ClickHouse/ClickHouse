@@ -1,7 +1,5 @@
 #pragma once
 
-#include <string_view>
-
 #include <Parsers/IAST.h>
 #include <Parsers/ASTQueryWithOnCluster.h>
 

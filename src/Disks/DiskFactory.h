@@ -5,7 +5,6 @@
 #include <Common/Documentation.h>
 #include <base/types.h>
 
-#include <boost/noncopyable.hpp>
 #include <Poco/Util/AbstractConfiguration.h>
 
 #include <functional>

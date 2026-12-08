@@ -1,4 +1,4 @@
-#include <Common/typeid_cast.h>
+
 #include <Interpreters/QueryAliasesVisitor.h>
 #include <Parsers/ASTTablesInSelectQuery.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>

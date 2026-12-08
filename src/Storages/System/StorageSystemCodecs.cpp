@@ -1,16 +1,10 @@
 
 #include <Storages/System/StorageSystemCodecs.h>
 #include <Storages/System/SystemTableSourceRegistry.h>
-#include <Core/ColumnsWithTypeAndName.h>
 #include <DataTypes/DataTypeString.h>
-#include <Core/NamesAndTypes.h>
 #include <Core/SettingsTierType.h>
 #include <DataTypes/DataTypeEnum.h>
 #include <DataTypes/DataTypesNumber.h>
-#include <Storages/MergeTree/MergeTreeData.h>
-#include <Columns/ColumnsNumber.h>
-#include <Columns/ColumnString.h>
-#include <Columns/ColumnNullable.h>
 #include <Compression/CompressionFactory.h>
 
 

@@ -1,4 +1,6 @@
 #include <Dictionaries/Embedded/GeoDictionariesLoader.h>
+#include <Dictionaries/Embedded/RegionsNames.h>
+#include <Dictionaries/Embedded/RegionsHierarchies.h>
 
 #include <Poco/Util/AbstractConfiguration.h>
 #include <Dictionaries/Embedded/GeodataProviders/HierarchiesProvider.h>

@@ -1,12 +1,7 @@
 #include <Processors/QueryPlan/Optimizations/Cascades/Rule.h>
 #include <Common/VectorWithMemoryTracking.h>
-#include <Processors/QueryPlan/Optimizations/Cascades/RuleUtils.h>
-#include <Processors/QueryPlan/BuildRuntimeFilterStep.h>
-#include <Processors/QueryPlan/FilterStep.h>
-#include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/Optimizations/Cascades/GroupExpression.h>
 #include <Processors/QueryPlan/Optimizations/Cascades/Memo.h>
-#include <Processors/QueryPlan/SortingStep.h>
 #include <algorithm>
 
 namespace DB

@@ -1,6 +1,7 @@
 #include <Disks/DiskObjectStorage/Replication/BlobKillerThread.h>
+#include <Common/ZooKeeper/ZooKeeperCommon.h>
+#include <Interpreters/Context_fwd.h>
 #include <Disks/DiskObjectStorage/MetadataStorages/IMetadataStorage.h>
-#include <Disks/DiskObjectStorage/ObjectStorages/IObjectStorage.h>
 #include <Disks/DiskObjectStorage/Replication/ClusterConfiguration.h>
 #include <Disks/DiskObjectStorage/Replication/ObjectStorageRouter.h>
 

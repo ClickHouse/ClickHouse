@@ -1,9 +1,16 @@
 #pragma once
 
-#include <Access/AuthenticationData.h>
 #include <Common/Exception.h>
-#include <Interpreters/ClientInfo.h>
 #include <base/types.h>
+
+
+namespace DB
+{
+
+class AuthenticationData;
+class ClientInfo;
+
+}
 
 
 namespace DB

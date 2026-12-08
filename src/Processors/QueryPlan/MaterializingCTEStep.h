@@ -7,8 +7,6 @@
 #include <Processors/QueryPlan/ITransformingStep.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 
-#include <unordered_set>
-
 namespace DB
 {
 

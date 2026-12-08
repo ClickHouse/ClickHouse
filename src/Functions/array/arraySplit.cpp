@@ -1,5 +1,4 @@
 #include <Columns/ColumnsNumber.h>
-#include <DataTypes/DataTypesNumber.h>
 #include <Functions/FunctionFactory.h>
 
 #include <Functions/array/FunctionArrayMapped.h>

@@ -3,12 +3,14 @@
 #include <Formats/FormatSettings.h>
 #include <Processors/ISource.h>
 
+
+#include <Poco/Timespan.h>
+
 #include <Storages/Kafka/StorageKafka.h>
 #include <Storages/Kafka/KafkaConsumer.h>
 #include <Common/Stopwatch.h>
 
 #include <optional>
-#include <Poco/Timespan.h>
 
 
 namespace Poco

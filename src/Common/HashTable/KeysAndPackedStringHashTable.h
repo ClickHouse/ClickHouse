@@ -9,8 +9,6 @@
 
 #include <base/arithmeticOverflow.h>
 
-#include <boost/noncopyable.hpp>
-
 #include <limits>
 #include <tuple>
 #include <type_traits>

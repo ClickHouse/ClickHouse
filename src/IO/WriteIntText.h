@@ -1,6 +1,5 @@
 #pragma once
 
-#include <Core/Defines.h>
 #include <IO/WriteBuffer.h>
 #include <base/itoa.h>
 

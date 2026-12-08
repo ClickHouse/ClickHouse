@@ -1,4 +1,5 @@
 #include <Dictionaries/MySQLDictionarySource.h>
+#include <QueryPipeline/BlockIO.h>
 
 
 #if USE_MYSQL
@@ -9,12 +10,10 @@
 #include <Dictionaries/DictionarySourceFactory.h>
 #include <Dictionaries/DictionarySourceHelpers.h>
 #include <Dictionaries/DictionaryStructure.h>
-#include <Dictionaries/registerDictionaries.h>
 #include <Core/Settings.h>
 #include <Common/DateLUTImpl.h>
 #include <Common/RemoteHostFilter.h>
 #include <Interpreters/Context.h>
-#include <QueryPipeline/Pipe.h>
 #include <QueryPipeline/QueryPipeline.h>
 #include <Storages/MySQL/MySQLHelpers.h>
 #include <Storages/MySQL/MySQLSettings.h>
@@ -23,7 +22,6 @@
 #include <DataTypes/DataTypeString.h>
 #include <IO/WriteBufferFromString.h>
 #include <IO/WriteHelpers.h>
-#include <Common/LocalDateTime.h>
 #include <Common/parseRemoteDescription.h>
 #include <Common/logger_useful.h>
 #include <Dictionaries/readInvalidateQuery.h>

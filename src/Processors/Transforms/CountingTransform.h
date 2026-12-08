@@ -2,7 +2,13 @@
 
 #include <IO/Progress.h>
 #include <Processors/Transforms/ExceptionKeepingTransform.h>
-#include <Access/EnabledQuota.h>
+
+namespace DB
+{
+
+class EnabledQuota;
+
+}
 
 
 namespace DB

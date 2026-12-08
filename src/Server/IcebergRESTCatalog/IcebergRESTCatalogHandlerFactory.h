@@ -2,7 +2,6 @@
 
 #include <Server/HTTP/HTTPRequestHandlerFactory.h>
 #include <Server/IcebergRESTCatalog/IcebergRESTCatalogService.h>
-#include <Common/logger_useful.h>
 
 namespace DB
 {

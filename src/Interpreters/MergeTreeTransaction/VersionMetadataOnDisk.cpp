@@ -2,12 +2,8 @@
 #include <Interpreters/MergeTreeTransaction/VersionInfo.h>
 #include <Interpreters/MergeTreeTransaction/VersionMetadataOnDisk.h>
 
-#include <DataTypes/DataTypeTuple.h>
-#include <DataTypes/DataTypeUUID.h>
 #include <DataTypes/DataTypesNumber.h>
-#include <IO/ReadBufferFromString.h>
 #include <IO/ReadHelpers.h>
-#include <IO/WriteBufferFromString.h>
 #include <IO/WriteHelpers.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/TransactionManager.h>

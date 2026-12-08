@@ -20,8 +20,6 @@
 #include <unordered_map>
 #include <vector>
 
-#include <Poco/Util/Application.h>
-#include <Poco/Util/LayeredConfiguration.h>
 #include <base/demangle.h>
 
 namespace DB

@@ -2,10 +2,7 @@
 #include <IO/PlatformFileIO.h>
 #include <cerrno>
 #include <sys/stat.h>
-#include <algorithm>
 
-#include <Common/Throttler.h>
-#include <Common/Exception.h>
 #include <Common/ErrnoException.h>
 #include <Common/ProfileEvents.h>
 #include <Common/CurrentMetrics.h>

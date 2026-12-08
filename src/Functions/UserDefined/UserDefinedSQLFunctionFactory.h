@@ -1,8 +1,7 @@
 #pragma once
 
-#include <Core/Types.h>
 #include <Common/NamePrompter.h>
-#include <Parsers/ASTCreateSQLFunctionQuery.h>
+#include <Parsers/IAST_fwd.h>
 #include <Interpreters/Context_fwd.h>
 
 

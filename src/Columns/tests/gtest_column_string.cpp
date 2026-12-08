@@ -4,7 +4,6 @@
 
 #include <Common/Exception.h>
 #include <Common/randomSeed.h>
-#include <Common/thread_local_rng.h>
 
 namespace DB::ErrorCodes
 {

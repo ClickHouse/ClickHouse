@@ -1,6 +1,7 @@
 #pragma once
 
 #include <base/types.h>
+#include <Core/Block.h>
 
 #include <vector>
 #include <Core/Field.h>

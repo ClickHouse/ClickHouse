@@ -1,6 +1,7 @@
 #pragma once
 
 #include <atomic>
+#include <Core/BackgroundSchedulePoolTaskHolder.h>
 #include <condition_variable>
 #include <functional>
 #include <map>
@@ -9,17 +10,17 @@
 #include <vector>
 #include <Interpreters/StorageID.h>
 #include <base/defines.h>
-#include <boost/noncopyable.hpp>
-#include <Poco/Notification.h>
-#include <Poco/NotificationQueue.h>
+#include <boost/core/noncopyable.hpp>
+#include <deque>
 #include <Poco/Timestamp.h>
 #include <Common/CurrentMetrics.h>
 #include <Common/Stopwatch.h>
 #include <Common/ThreadPool_fwd.h>
-#include <Common/ZooKeeper/Types.h>
+#include <Common/ZooKeeper/KeeperFeatureFlags.h>
+
+#include <Common/ZooKeeper/IKeeper.h>
 #include <Common/callOnce.h>
 #include <Common/setThreadName.h>
-#include <Core/BackgroundSchedulePoolTaskHolder.h>
 
 namespace DB
 {

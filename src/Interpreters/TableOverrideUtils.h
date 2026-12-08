@@ -1,7 +1,6 @@
 #pragma once
 
 #include <Common/assert_cast.h>
-#include <Core/Names.h>
 #include <Core/NamesAndTypes.h>
 #include <Parsers/ASTTableOverrides.h>
 

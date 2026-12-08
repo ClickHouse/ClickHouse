@@ -1,8 +1,7 @@
 #include <Analyzer/InterpolateNode.h>
+#include <Analyzer/IdentifierNode.h>
 
-#include <Common/SipHash.h>
 
-#include <IO/WriteBufferFromString.h>
 #include <IO/Operators.h>
 
 #include <Parsers/ASTInterpolateElement.h>

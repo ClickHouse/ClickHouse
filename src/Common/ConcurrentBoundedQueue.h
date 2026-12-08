@@ -6,7 +6,6 @@
 #include <optional>
 
 #include <base/MoveOrCopyIfThrow.h>
-#include <base/defines.h>
 #include <Common/saturatedDuration.h>
 
 /** A very simple thread-safe queue of limited size.

@@ -8,7 +8,6 @@
 #include <IO/WriteHelpers.h>
 #include <IO/Operators.h>
 
-#include <Storages/IStorage.h>
 #include <Storages/StorageView.h>
 
 #include <TableFunctions/ITableFunction.h>

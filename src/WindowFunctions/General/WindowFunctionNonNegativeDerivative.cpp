@@ -1,3 +1,4 @@
+#include <WindowFunctions/Common/WindowFunctionRequirements.h>
 #include <Columns/ColumnsNumber.h>
 #include <Core/DecimalFunctions.h>
 #include <DataTypes/DataTypeDateTime64.h>

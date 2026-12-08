@@ -1,7 +1,5 @@
 #pragma once
 
-#include <Core/NamesAndTypes.h>
-#include <Interpreters/ActionsDAG.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Parsers/IAST_fwd.h>
 
@@ -9,6 +7,8 @@ namespace DB
 {
 
 struct IndexDescription;
+class NamesAndTypesList;
+class ActionsDAG;
 
 /// Replaces all AST subtrees whose canonical name equals `expression_name` with a plain identifier
 /// `identifier_name`. Works for both plain identifiers and function-expression nodes.

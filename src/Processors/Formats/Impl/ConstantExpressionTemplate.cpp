@@ -1,4 +1,5 @@
 #include <Columns/ColumnConst.h>
+#include <Parsers/LiteralTokenInfo.h>
 #include <Columns/ColumnTuple.h>
 #include <Columns/ColumnMap.h>
 #include <Columns/ColumnsNumber.h>
@@ -24,12 +25,10 @@
 #include <Interpreters/castColumn.h>
 #include <IO/Operators.h>
 #include <IO/ReadHelpers.h>
-#include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTQueryParameter.h>
-#include <Parsers/CommonParsers.h>
 #include <Processors/Formats/Impl/ConstantExpressionTemplate.h>
 #include <Parsers/ExpressionElementParsers.h>
 #include <boost/functional/hash.hpp>

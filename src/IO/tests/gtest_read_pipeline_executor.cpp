@@ -3,7 +3,6 @@
 #include <IO/ReadPipeline.h>
 #include <IO/PipelineReadBuffer.h>
 #include <IO/ReadSettings.h>
-#include <IO/ReadBufferFromFileBase.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/Local/LocalObjectStorage.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/StoredObject.h>
 
@@ -12,6 +11,14 @@
 #include <fstream>
 #include <string>
 #include <vector>
+
+namespace DB
+{
+
+class ReadBufferFromFileBase;
+
+}
+
 
 namespace fs = std::filesystem;
 using namespace DB;

@@ -4,8 +4,6 @@
 #include <Common/VectorWithMemoryTracking.h>
 
 #include <Storages/IStorage_fwd.h>
-#include <Storages/TableLockHolder.h>
-#include <Storages/StorageSnapshot.h>
 
 #include <Interpreters/Context_fwd.h>
 #include <Interpreters/StorageID.h>

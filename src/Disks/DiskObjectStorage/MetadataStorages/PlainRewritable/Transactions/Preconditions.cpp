@@ -3,8 +3,6 @@
 
 #include <Common/Exception.h>
 
-#include <fmt/format.h>
-
 namespace DB
 {
 

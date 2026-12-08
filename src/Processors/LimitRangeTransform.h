@@ -2,14 +2,19 @@
 
 #include <Common/VectorWithMemoryTracking.h>
 #include <optional>
-#include <vector>
 
-#include <Columns/IColumn.h>
-#include <Interpreters/ActionsDAG.h>
-#include <Interpreters/ExpressionActionsSettings.h>
 #include <Processors/ISimpleTransform.h>
 #include <Processors/RowsBeforeStepCounter.h>
 #include <Processors/Transforms/ChunkRowRange.h>
+
+namespace DB
+{
+
+class ActionsDAG;
+struct ExpressionActionsSettings;
+
+}
+
 
 namespace DB
 {

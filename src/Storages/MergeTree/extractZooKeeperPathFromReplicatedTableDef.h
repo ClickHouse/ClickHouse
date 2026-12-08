@@ -1,10 +1,17 @@
 #pragma once
 
 #include <Databases/LoadingStrictnessLevel.h>
-#include <Storages/TableZnodeInfo.h>
 #include <base/types.h>
 #include <memory>
 #include <optional>
+
+
+namespace DB
+{
+
+struct TableZnodeInfo;
+
+}
 
 
 namespace DB

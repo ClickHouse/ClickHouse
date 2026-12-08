@@ -1,6 +1,5 @@
 #include <Storages/TimeSeries/makeASTSelectFromTimeSeries.h>
 
-#include <Access/Common/RowPolicyDefs.h>
 #include <Storages/getEffectiveRowPolicyFilter.h>
 #include <Analyzer/ColumnNode.h>
 #include <Analyzer/ConstantNode.h>

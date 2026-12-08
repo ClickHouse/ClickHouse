@@ -1,5 +1,6 @@
 #include <Storages/MergeTree/Streaming/Cursors/CursorUtils.h>
-#include <Storages/MergeTree/MergeTreeVirtualColumns.h>
+#include <Storages/SelectQueryInfo.h>
+#include <Core/Block.h>
 
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypesNumber.h>

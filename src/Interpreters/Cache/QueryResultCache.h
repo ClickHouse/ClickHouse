@@ -1,14 +1,12 @@
 #pragma once
 
 #include <Common/CacheBase.h>
-#include <Common/logger_useful.h>
+#include <Common/Logger.h>
 #include <Core/ResultColumnOrigin.h>
-#include <Interpreters/Cache/QueryResultCacheUsage.h>
 #include <Interpreters/Context_fwd.h>
 #include <Parsers/IASTHash.h>
 #include <Processors/Chunk.h>
 #include <Processors/Sources/SourceFromChunks.h>
-#include <QueryPipeline/Pipe.h>
 #include <Parsers/IAST_fwd.h>
 #include <base/UUID.h>
 

@@ -4,7 +4,6 @@
 #include <Common/tests/gtest_global_register.h>
 
 #include <Columns/ColumnConst.h>
-#include <Columns/ColumnString.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypesNumber.h>

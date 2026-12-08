@@ -1,6 +1,5 @@
 #include <Processors/Transforms/MergeSortingTransform.h>
 
-#include <algorithm>
 
 #include <Processors/Sources/ExternalMergeSource.h>
 #include <Processors/Transforms/BufferingFileTransforms.h>

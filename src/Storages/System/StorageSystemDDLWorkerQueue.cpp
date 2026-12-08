@@ -1,4 +1,6 @@
 #include <Storages/System/StorageSystemDDLWorkerQueue.h>
+#include <Interpreters/DDLWorker.h>
+
 #include <Storages/System/SystemTableSourceRegistry.h>
 #include <Interpreters/DDLTask.h>
 #include <DataTypes/DataTypeDateTime.h>

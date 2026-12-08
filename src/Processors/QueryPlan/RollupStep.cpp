@@ -4,7 +4,6 @@
 #include <IO/WriteHelpers.h>
 #include <Interpreters/AggregateDescription.h>
 #include <Interpreters/Context.h>
-#include <Processors/Port.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
 #include <Processors/QueryPlan/QueryPlanSerializationSettings.h>
 #include <Processors/QueryPlan/QueryPlanStepRegistry.h>

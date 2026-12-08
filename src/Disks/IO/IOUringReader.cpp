@@ -9,10 +9,9 @@
 #    include <base/errnoToString.h>
 #    include <Common/CurrentMetrics.h>
 #    include <Common/CurrentMemoryTracker.h>
-#    include <Common/MemoryTracker.h>
+#include <Common/AllocationTrace.h>
 #    include <Common/ServerOwnedMemory.h>
 #    include <Common/ProfileEvents.h>
-#    include <Common/Stopwatch.h>
 #    include <Common/ThreadPool.h>
 #    include <Common/assert_cast.h>
 #    include <Common/logger_useful.h>

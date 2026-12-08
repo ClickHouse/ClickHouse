@@ -1,10 +1,7 @@
 #include <iostream>
 
 #include <boost/program_options.hpp>
-#include <boost/algorithm/string/predicate.hpp>
 
-#include <Compression/CompressedWriteBuffer.h>
-#include <Compression/CompressedReadBuffer.h>
 #include <IO/WriteHelpers.h>
 #include <IO/Operators.h>
 #include <IO/ReadBufferFromFile.h>

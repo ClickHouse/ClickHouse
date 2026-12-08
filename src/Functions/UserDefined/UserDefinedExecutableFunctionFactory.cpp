@@ -1,4 +1,8 @@
 #include <Functions/UserDefined/UserDefinedExecutableFunctionFactory.h>
+#include <QueryPipeline/QueryPipeline.h>
+
+
+#include <Functions/UserDefined/UserDefinedExecutableFunction.h>
 
 #include <Core/Settings.h>
 #include <DataTypes/FieldToDataType.h>

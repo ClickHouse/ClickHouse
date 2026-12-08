@@ -3,7 +3,14 @@
 #include <Core/BaseSettingsFwdMacros.h>
 #include <Core/SettingsFields.h>
 #include <Parsers/IAST_fwd.h>
-#include <Common/SettingsChanges.h>
+
+namespace DB
+{
+
+class SettingsChanges;
+
+}
+
 
 namespace DB
 {

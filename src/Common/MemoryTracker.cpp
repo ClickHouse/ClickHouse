@@ -15,7 +15,6 @@
 #include <Common/PageCache.h>
 #include <Common/IMemoryReleasableCache.h>
 #include <Common/ProfileEvents.h>
-#include <Common/Stopwatch.h>
 #if !defined(OS_WINDOWS)
 /// The memory profiler's samples travel to `trace_log` through `TraceSender`, which rides on the
 /// signal-handler pipe and is not built on Windows. There is nothing to send them to there, so
@@ -34,7 +33,6 @@
 #include "config.h"
 
 #if USE_JEMALLOC
-#    include <jemalloc/jemalloc.h>
 
 #endif
 

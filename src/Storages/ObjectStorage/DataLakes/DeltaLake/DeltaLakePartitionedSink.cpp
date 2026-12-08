@@ -1,4 +1,6 @@
 #include <Storages/ObjectStorage/DataLakes/DeltaLake/DeltaLakePartitionedSink.h>
+#include <Disks/DiskObjectStorage/ObjectStorages/IObjectStorage_fwd.h>
+
 
 #if USE_DELTA_KERNEL_RS
 #include <Common/logger_useful.h>
@@ -7,28 +9,21 @@
 #include <Common/FailPoint.h>
 #include <Common/LockMemoryExceptionInThread.h>
 #include <Common/ArenaUtils.h>
-#include <Common/Arena.h>
-#include <Common/PODArray.h>
 #include <Common/Hex.h>
 #include <Common/isValidUTF8.h>
-#include <Core/UUID.h>
 #include <Core/Settings.h>
 
 #include <Formats/FormatFactory.h>
 #include <Processors/Formats/IOutputFormat.h>
 #include <Interpreters/Context.h>
 
-#include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTLiteral.h>
 
-#include <Storages/ObjectStorage/DataLakes/DeltaLakeMetadataDeltaKernel.h>
 #include <Storages/ObjectStorage/DataLakes/DeltaLake/WriteTransaction.h>
 #include <Storages/ObjectStorage/DataLakes/DeltaLake/KernelUtils.h>
 #include <Storages/ObjectStorage/StorageObjectStorageSink.h>
-
-#include <fmt/ranges.h>
 
 namespace DB
 {

@@ -9,7 +9,6 @@
 #include <Processors/Transforms/BlockNestedLoopJoinData.h>
 #include <Processors/Transforms/JoiningTransform.h>
 
-#include <deque>
 #include <optional>
 
 namespace DB

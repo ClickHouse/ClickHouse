@@ -3,17 +3,11 @@
 #include <Processors/Formats/Impl/Parquet/ALPEncoding.h>
 #include <lz4.h>
 #include <variant>
-#include <Poco/JSON/JSON.h>
 #include <Poco/JSON/Object.h>
 #include <xxhash.h>
-#include <DataTypes/DataTypeObject.h>
-#include <Columns/MaskOperations.h>
 #include <Columns/ColumnFixedString.h>
 #include <Columns/ColumnString.h>
-#include <Columns/ColumnArray.h>
 #include <Columns/ColumnDecimal.h>
-#include <Columns/ColumnTuple.h>
-#include <Columns/ColumnMap.h>
 #include <Columns/ColumnObject.h>
 #include <IO/WriteHelpers.h>
 #include <IO/Deflate/Checksums.h>
@@ -31,7 +25,6 @@
 #include <bit>
 #include <cmath>
 #include <limits>
-#include <set>
 #include <DataTypes/DataTypeEnum.h>
 #include <DataTypes/DataTypesDecimal.h>
 #include <Core/Block.h>

@@ -2,7 +2,6 @@
 
 #include <atomic>
 #include <optional>
-#include <Core/Names.h>
 #include <Storages/NATS/NATSConnection.h>
 #include <Storages/IMessageProducer.h>
 #include <Common/ConcurrentBoundedQueue.h>

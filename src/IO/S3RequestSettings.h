@@ -1,7 +1,8 @@
 #pragma once
 
 #include <Core/BaseSettingsFwdMacros.h>
-#include <Core/SettingsEnums.h>
+#include <Interpreters/Context_fwd.h>
+
 #include <Core/SettingsFields.h>
 #include <IO/HTTPRequestThrottler.h>
 

@@ -4,7 +4,7 @@
 
 #if USE_PARQUET
 
-#include <Processors/Formats/Impl/Parquet/ThriftUtil.h>
+#include <Processors/Formats/Impl/Parquet/ThriftUtil.h> // IWYU pragma: keep
 #include <Common/VectorWithMemoryTracking.h>
 
 #include <atomic>

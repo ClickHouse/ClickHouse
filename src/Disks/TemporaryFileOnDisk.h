@@ -1,6 +1,5 @@
 #pragma once
 
-#include <Core/Types.h>
 #include <memory>
 #include <Disks/IDisk.h>
 #include <Common/CurrentMetrics.h>

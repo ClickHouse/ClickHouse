@@ -1,5 +1,11 @@
 #include <base/pathToString.h>
 #include <Storages/StorageLog.h>
+
+#include <fmt/ranges.h>
+
+
+#include <Storages/CheckResults.h>
+#include <Core/Block.h>
 #include <Storages/StorageFactory.h>
 #include <Storages/StorageLogSettings.h>
 #include <Storages/StorageWithCommonVirtualColumns.h>
@@ -15,8 +21,6 @@
 #include <Core/Settings.h>
 
 #include <Interpreters/evaluateConstantExpression.h>
-
-#include <Parsers/ASTCheckQuery.h>
 
 #include <Compression/CompressedReadBuffer.h>
 #include <Compression/CompressedWriteBuffer.h>

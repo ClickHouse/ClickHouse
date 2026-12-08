@@ -1,11 +1,18 @@
 #pragma once
 
 #include <IO/WriteBufferFromFileDecorator.h>
-#include <IO/WriteSettings.h>
 #include <Interpreters/FileCache/FileCache_fwd.h>
 #include <Interpreters/FileCache/FileCacheKey.h>
 #include <Interpreters/FileCache/FileSegment.h>
-#include <Interpreters/FilesystemCacheLog.h>
+
+namespace DB
+{
+
+struct WriteSettings;
+class FilesystemCacheLog;
+
+}
+
 
 namespace Poco
 {

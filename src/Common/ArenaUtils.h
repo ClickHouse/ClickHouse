@@ -1,7 +1,7 @@
 #pragma once
 
 #include <string.h>
-#include <string>
+#include <string_view>
 
 /** Copy string value into Arena.
   * Arena should support method:

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Common/HashTable/FixedHashTable.h>
+#include <Common/HashTable/HashTableAllocator.h>
 
 template <
     typename Key,

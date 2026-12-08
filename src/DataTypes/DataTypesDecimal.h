@@ -1,15 +1,15 @@
 #pragma once
 
-#include <base/arithmeticOverflow.h>
 #include <base/extended_types.h>
+#include <DataTypes/DataTypeDateTime.h> // IWYU pragma: keep (used by the macro `FOR_EACH_ARITHMETIC_TYPE`)
 #include <Common/typeid_cast.h>
 #include <base/Decimal.h>
 #include <DataTypes/IDataType.h>
-#include <DataTypes/DataTypeDate.h>
-#include <DataTypes/DataTypeDate32.h>
+#include <DataTypes/DataTypeDate.h> // IWYU pragma: keep (used by the macro `FOR_EACH_ARITHMETIC_TYPE`)
+#include <DataTypes/DataTypeDate32.h> // IWYU pragma: keep (used by the macro `FOR_EACH_ARITHMETIC_TYPE`)
 #include <DataTypes/DataTypeDecimalBase.h>
 #include <DataTypes/DataTypeDateTime64.h>
-#include <DataTypes/DataTypeTime.h>
+#include <DataTypes/DataTypeTime.h> // IWYU pragma: keep (used by the macro `FOR_EACH_ARITHMETIC_TYPE`)
 #include <DataTypes/DataTypeTime64.h>
 
 

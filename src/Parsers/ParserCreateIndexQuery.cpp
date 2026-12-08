@@ -1,10 +1,10 @@
 #include <Parsers/ParserCreateIndexQuery.h>
+#include <Parsers/ExpressionElementParsers.h>
 
 #include <Parsers/ASTCreateIndexQuery.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTIndexDeclaration.h>
-#include <Parsers/ASTLiteral.h>
 #include <Parsers/CommonParsers.h>
 #include <Parsers/ExpressionListParsers.h>
 #include <Parsers/parseDatabaseAndTableName.h>

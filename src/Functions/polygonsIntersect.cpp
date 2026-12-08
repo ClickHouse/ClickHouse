@@ -3,9 +3,6 @@
 
 #include <Common/Geometry/Relate.h>
 
-
-#include <Columns/ColumnConst.h>
-#include <Columns/ColumnTuple.h>
 #include <Columns/ColumnsNumber.h>
 #include <DataTypes/DataTypesNumber.h>
 

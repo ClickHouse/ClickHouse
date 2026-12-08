@@ -1,4 +1,6 @@
 #include <Processors/Formats/Impl/ORC/Vector.h>
+#include <Columns/ColumnString.h>
+#include <Processors/Formats/Impl/ORC/Type.h>
 
 #include <Common/Exception.h>
 #include <Common/checkStackSize.h>

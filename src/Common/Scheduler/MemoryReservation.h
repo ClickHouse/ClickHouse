@@ -1,14 +1,20 @@
 #pragma once
 
 #include <Common/Scheduler/ResourceAllocation.h>
-#include <Common/Scheduler/ResourceLink.h>
 #include <Common/CurrentMetrics.h>
 
 #include <chrono>
 #include <memory>
 #include <mutex>
 #include <boost/intrusive/slist.hpp>
-#include <base/defines.h>
+
+namespace DB
+{
+
+struct ResourceLink;
+
+}
+
 
 class MemoryTracker;
 

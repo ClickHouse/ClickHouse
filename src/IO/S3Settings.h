@@ -1,16 +1,13 @@
 #pragma once
 
-#include <map>
 #include <mutex>
 #include <optional>
 #include <base/types.h>
 #include <Interpreters/Context_fwd.h>
-#include <Common/IThrottler.h>
 #include <Common/MapWithMemoryTracking.h>
 
 #include <IO/S3Common.h>
 #include <IO/S3AuthSettings.h>
-#include <IO/S3Defines.h>
 #include <IO/S3RequestSettings.h>
 
 namespace Poco::Util { class AbstractConfiguration; }

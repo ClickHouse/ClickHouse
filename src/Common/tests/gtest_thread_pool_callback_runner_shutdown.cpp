@@ -7,7 +7,6 @@
 #include <Common/ThreadGroupSwitcher.h>
 #include <Common/ThreadStatus.h>
 #include <Common/tests/gtest_global_context.h>
-#include <Interpreters/Context.h>
 #include <base/scope_guard.h>
 
 #include <functional>

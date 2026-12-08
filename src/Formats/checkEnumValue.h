@@ -3,7 +3,7 @@
 #include <Common/Exception.h>
 #include <Common/assert_cast.h>
 #include <Core/AccurateComparison.h>
-#include <DataTypes/DataTypeEnum.h>
+#include <DataTypes/IDataType.h>
 
 
 namespace DB

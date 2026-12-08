@@ -1,9 +1,15 @@
 #pragma once
 
-#include <Core/ColumnWithTypeAndName.h>
-
 #include <Interpreters/Context_fwd.h>
 #include <Interpreters/ActionsDAG.h>
+
+namespace DB
+{
+
+struct ColumnWithTypeAndName;
+
+}
+
 
 namespace DB
 {

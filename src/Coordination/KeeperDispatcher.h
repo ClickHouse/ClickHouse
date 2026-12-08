@@ -4,7 +4,6 @@
 
 #if USE_NURAFT
 
-#include <Interpreters/OpenTelemetrySpanLog.h>
 #include <Common/ThreadPool.h>
 #include <Common/ConcurrentBoundedQueue.h>
 #include <Poco/Util/AbstractConfiguration.h>
@@ -12,7 +11,6 @@
 #include <condition_variable>
 #include <functional>
 #include <mutex>
-#include <unordered_set>
 #include <Coordination/KeeperServer.h>
 #include <Coordination/Keeper4LWInfo.h>
 #include <Coordination/KeeperConnectionStats.h>

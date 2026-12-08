@@ -3,7 +3,6 @@
 #include <Interpreters/Context_fwd.h>
 #include <Server/HTTP/HTTPRequestHandler.h>
 #include <Server/IcebergRESTCatalog/IcebergRESTCatalogService.h>
-#include <Common/logger_useful.h>
 
 #include <optional>
 

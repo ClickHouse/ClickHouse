@@ -1,11 +1,8 @@
 #include <Processors/QueryPlan/Fragments/FragmentGraphExplain.h>
 
-#include <Processors/QueryPlan/BroadcastReceiveStep.h>
 #include <Processors/QueryPlan/BroadcastSendStep.h>
 #include <Processors/QueryPlan/Fragments/PreparedFragmentGraph.h>
-#include <Processors/QueryPlan/GatherReceiveStep.h>
 #include <Processors/QueryPlan/GatherSendStep.h>
-#include <Processors/QueryPlan/ShuffleReceiveStep.h>
 #include <Processors/QueryPlan/ShuffleSendStep.h>
 #include <Common/Exception.h>
 #include <Common/JSONBuilder.h>

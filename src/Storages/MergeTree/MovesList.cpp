@@ -1,5 +1,4 @@
 #include <Storages/MergeTree/MovesList.h>
-#include <Common/CurrentMetrics.h>
 #include <base/getThreadId.h>
 
 namespace DB

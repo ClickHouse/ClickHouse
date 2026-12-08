@@ -1,11 +1,11 @@
 #include <Databases/DataLake/HTTPBasedCatalogUtils.h>
+#include <Poco/JSON/Parser.h>
 
 #include <Interpreters/Context.h>
 #include <IO/HTTP/HTTPClientIO.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
 #include <IO/parseURI.h>
-#include <Core/Types.h>
 #include <Common/FailPoint.h>
 #include <Common/HTTPHeaderFilter.h>
 #include <Common/RemoteHostFilter.h>

@@ -1,10 +1,7 @@
 #include <Access/Common/SQLSecurityDefs.h>
 #include <Core/SettingsEnums.h>
 #include <base/EnumReflection.h>
-#include <Common/Exception.h>
 #include <Formats/FormatSettings.h>
-
-#include <boost/range/adaptor/map.hpp>
 
 
 namespace DB

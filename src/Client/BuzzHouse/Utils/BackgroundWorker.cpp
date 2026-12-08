@@ -1,6 +1,7 @@
 #include <Client/BuzzHouse/Utils/BackgroundWorker.h>
 
 #include <Common/Exception.h>
+#include <Common/logger_useful.h>
 
 namespace BuzzHouse
 {

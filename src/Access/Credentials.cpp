@@ -1,6 +1,5 @@
 #include <Access/Credentials.h>
 #include <Common/Exception.h>
-#include <Poco/Net/HTTPRequest.h>
 #include <Common/Crypto/X509Certificate.h>
 
 namespace DB

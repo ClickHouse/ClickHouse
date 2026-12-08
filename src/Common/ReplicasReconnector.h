@@ -1,8 +1,10 @@
 #pragma once
 
+#include <atomic>
+#include <Common/Logger.h>
 #include <Core/BackgroundSchedulePoolTaskHolder.h>
 #include <Interpreters/Context_fwd.h>
-#include <boost/noncopyable.hpp>
+#include <boost/noncopyable.hpp> // IWYU pragma: keep
 #include <list>
 #include <functional>
 #include <mutex>

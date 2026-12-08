@@ -2,7 +2,7 @@
 
 #include <Compression/ICompressionCodec.h>
 #include <base/types.h>
-#include <Poco/Util/LayeredConfiguration.h>
+#include <Poco/Util/LayeredConfiguration.h> // IWYU pragma: keep
 #include <Common/MultiVersion.h>
 #include <Common/SecretString.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>

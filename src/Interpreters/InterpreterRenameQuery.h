@@ -1,10 +1,17 @@
 #pragma once
 
 #include <Interpreters/IInterpreter.h>
-#include <Interpreters/StorageID.h>
 #include <Parsers/ASTRenameQuery.h>
 
 #include <functional>
+
+
+namespace DB
+{
+
+struct StorageID;
+
+}
 
 
 namespace DB

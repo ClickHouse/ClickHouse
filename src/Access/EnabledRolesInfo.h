@@ -2,7 +2,6 @@
 
 #include <Access/AccessRights.h>
 #include <Access/SettingsProfileElement.h>
-#include <Core/UUID.h>
 #include <boost/container/flat_set.hpp>
 #include <unordered_map>
 

@@ -2,7 +2,6 @@
 
 #include <Access/Common/AccessType.h>
 #include <Access/ContextAccess.h>
-#include <Columns/ColumnArray.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>

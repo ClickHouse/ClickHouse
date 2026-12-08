@@ -1,6 +1,7 @@
 #include <base/safeExit.h>
 #include <base/pathToString.h>
 #include <Client.h>
+#include <Common/Throttler.h>
 #include <base/defines.h>
 #include <Client/ConnectionString.h>
 #include <Core/Protocol.h>
@@ -9,7 +10,6 @@
 /// musl defines stderr as (stderr) which is a self-referential macro
 #pragma clang diagnostic ignored "-Wdisabled-macro-expansion"
 #include <boost/algorithm/string/replace.hpp>
-#include <boost/program_options.hpp>
 #include <Common/Config/parseConnectionCredentials.h>
 #include <Common/ThreadPool.h>
 #include <Common/ThreadStatus.h>
@@ -30,12 +30,10 @@
 #include <Common/Exception.h>
 #include <Common/TerminalSize.h>
 #include <Common/config_version.h>
-#include <Common/formatReadable.h>
 
 #include <IO/ReadBufferFromString.h>
 #include <IO/ReadHelpers.h>
 #include <IO/SharedThreadPools.h>
-#include <IO/WriteBufferFromOStream.h>
 #include <IO/WriteHelpers.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/SecretArgumentsRegistry.h>

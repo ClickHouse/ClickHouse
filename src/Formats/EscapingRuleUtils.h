@@ -2,11 +2,17 @@
 
 #include <span>
 #include <Formats/FormatSettings.h>
-#include <Formats/SchemaInferenceUtils.h>
 #include <DataTypes/IDataType.h>
 #include <DataTypes/Serializations/ISerialization.h>
-#include <IO/ReadBuffer.h>
-#include <Interpreters/Context_fwd.h>
+
+namespace DB
+{
+
+struct JSONInferenceInfo;
+class ReadBuffer;
+
+}
+
 
 namespace DB
 {

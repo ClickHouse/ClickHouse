@@ -1,6 +1,8 @@
 #pragma once
 
 #include <AggregateFunctions/IAggregateFunction.h>
+#include <Common/Exception.h>
+
 #include <Columns/ColumnArray.h>
 #include <DataTypes/DataTypeArray.h>
 #include <Common/FailPoint.h>

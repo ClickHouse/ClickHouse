@@ -1,6 +1,7 @@
 #pragma once
 
 #include <map>
+#include <base/Decimal.h>
 #include <memory>
 #include <optional>
 #include <time.h>

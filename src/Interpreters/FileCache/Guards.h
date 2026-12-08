@@ -1,10 +1,8 @@
 #pragma once
 #include <mutex>
-#include <boost/noncopyable.hpp>
+#include <boost/core/noncopyable.hpp>
 #include <Common/ProfiledLocks.h>
 #include <Common/SharedMutex.h>
-#include <Common/SharedLockGuard.h>
-#include <absl/synchronization/mutex.h>
 
 namespace ProfileEvents
 {

@@ -2,7 +2,7 @@
 
 #if defined(OS_LINUX) || defined(OS_DARWIN)
 
-#include <Common/StackTraceServiceSignal.h>
+#include <Common/StackTraceServiceSignal.h> // IWYU pragma: keep
 #include <Storages/StorageWithCommonVirtualColumns.h>
 #include <csignal>
 

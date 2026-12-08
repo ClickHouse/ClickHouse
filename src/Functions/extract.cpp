@@ -1,4 +1,5 @@
 #include <Functions/FunctionsStringSearchToString.h>
+#include <Interpreters/JIT/callJITFunction.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/Regexps.h>
 #include <Common/OptimizedRegularExpression.h>

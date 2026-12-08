@@ -1,7 +1,6 @@
 #pragma once
 #include "config.h"
 
-#include <TableFunctions/ITableFunction.h>
 #include <TableFunctions/ITableFunctionCluster.h>
 #include <TableFunctions/TableFunctionObjectStorage.h>
 #include <Storages/ObjectStorage/StorageObjectStorageDefinitions.h>

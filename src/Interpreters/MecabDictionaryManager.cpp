@@ -1,4 +1,6 @@
 #include <Interpreters/MecabDictionaryManager.h>
+#include <string>
+
 
 #if USE_MECAB
 
@@ -21,7 +23,6 @@
 #include <IO/S3/URI.h>
 #include <IO/S3AuthSettings.h>
 #include <IO/S3RequestSettings.h>
-#include <aws/core/auth/AWSCredentials.h>
 #endif
 
 #include <Poco/String.h>

@@ -2,16 +2,20 @@
 
 
 #include <Core/Block.h>
+#include <Core/Joins.h>
 
 #include <Interpreters/IJoin.h>
-#include <Interpreters/TableJoin.h>
 
 #include <atomic>
 
-#include <QueryPipeline/SizeLimits.h>
+namespace DB
+{
 
-#include <Interpreters/IKeyValueEntity.h>
-#include <Storages/IStorage_fwd.h>
+class TableJoin;
+class IKeyValueEntity;
+
+}
+
 
 namespace DB
 {

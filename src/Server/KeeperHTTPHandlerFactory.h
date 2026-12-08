@@ -4,8 +4,6 @@
 
 #if USE_NURAFT
 
-#include <Common/ZooKeeper/KeeperOverDispatcher.h>
-#include <Common/ZooKeeper/ZooKeeper.h>
 #include <Coordination/KeeperDispatcher.h>
 #include <Server/HTTP/HTTPRequestHandler.h>
 #include <Server/HTTP/HTTPRequestHandlerFactory.h>

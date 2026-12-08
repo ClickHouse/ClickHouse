@@ -1,7 +1,7 @@
 #pragma once
 
 #include <Storages/MergeTree/Compaction/PartProperties.h>
-#include <Common/LoggingFormatStringHelpers.h>
+struct PreformattedMessage;
 
 #include <expected>
 #include <memory>

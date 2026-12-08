@@ -2,7 +2,6 @@
 
 #include <Common/RemoteProxyConfigurationResolver.h>
 #include <Poco/URI.h>
-#include <IO/ConnectionTimeouts.h>
 #include <base/sleep.h>
 
 #include "config.h"
@@ -22,6 +21,14 @@
 #include <thread>
 #include <vector>
 #endif
+
+namespace DB
+{
+
+struct ConnectionTimeouts;
+
+}
+
 
 namespace
 {

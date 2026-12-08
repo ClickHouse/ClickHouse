@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Access/IAccessEntity.h>
+#include <Core/UUID.h>
 #include <Access/AuthenticationData.h>
 #include <Core/Types.h>
 #include <Common/SettingsChanges.h>
@@ -12,7 +13,7 @@
 #include <unordered_set>
 #include <vector>
 
-#include <boost/noncopyable.hpp>
+#include <boost/core/noncopyable.hpp>
 
 
 namespace Poco { class Logger; }

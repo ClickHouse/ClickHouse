@@ -2,8 +2,6 @@
 
 #include <Parsers/ASTFunction.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/Converter.h>
-#include <Storages/TimeSeries/TimeSeriesColumnNames.h>
-#include <TableFunctions/TableFunctionFactory.h>
 
 
 namespace DB

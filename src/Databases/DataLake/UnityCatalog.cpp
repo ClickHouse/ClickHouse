@@ -1,4 +1,8 @@
 #include <Databases/DataLake/UnityCatalog.h>
+#include <Common/logger_useful.h>
+#include <Databases/DataLake/HTTPBasedCatalogUtils.h>
+
+
 #include <Interpreters/StorageID.h>
 #include <Core/UUID.h>
 
@@ -8,11 +12,8 @@
 #include <Poco/URI.h>
 #include <Poco/JSON/Array.h>
 #include <Poco/JSON/Parser.h>
-#include <Common/checkStackSize.h>
 #include <IO/HTTPCommon.h>
-#include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
-#include <IO/Operators.h>
 #include <sstream>
 #include <Core/NamesAndTypes.h>
 #include <Storages/ObjectStorage/DataLakes/DeltaLake/DeltaSchemaJSON.h>

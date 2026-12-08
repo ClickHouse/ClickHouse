@@ -1,15 +1,10 @@
 #pragma once
 
+#include <QueryPipeline/ReadProgressCallback.h>
 #include <Client/IConnections.h>
 #include <Common/VectorWithMemoryTracking.h>
-#include <Core/QueryProcessingStage.h>
-#include <Core/UUID.h>
 #include <Interpreters/ClusterProxy/SelectStreamFactory.h>
-#include <Interpreters/StorageID.h>
 #include <Processors/QueryPlan/ISourceStep.h>
-#include <Processors/QueryPlan/SourceStepWithFilter.h>
-#include <Storages/IStorage_fwd.h>
-#include <Common/GetPriorityForLoadBalancing.h>
 
 namespace DB
 {

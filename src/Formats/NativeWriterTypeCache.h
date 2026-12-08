@@ -3,8 +3,6 @@
 #include <base/types.h>
 #include <DataTypes/IDataType.h>
 
-#include <unordered_map>
-#include <vector>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 

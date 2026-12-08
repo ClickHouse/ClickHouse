@@ -1,7 +1,7 @@
 #pragma once
 
 #include <functional>
-#include <Common/LoggingFormatStringHelpers.h>
+struct PreformattedMessage;
 
 namespace DB
 {

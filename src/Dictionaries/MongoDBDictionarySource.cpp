@@ -9,7 +9,6 @@
 #include <Dictionaries/DictionaryStructure.h>
 
 #include <Columns/IColumn.h>
-#include <Common/logger_useful.h>
 #include <Interpreters/Context.h>
 #include <Processors/Sources/MongoDBSource.h>
 #include <Storages/NamedCollectionsHelpers.h>

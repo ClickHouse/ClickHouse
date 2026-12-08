@@ -1,12 +1,7 @@
 #include <Processors/QueryPlan/Profiling/Metrics/StepAnalyzeInfo.h>
 #include <Processors/QueryPlan/Profiling/Analysis/StepStatsAnalyzer.h>
-#include <Processors/QueryPlan/Profiling/Analysis/JoinStatsAnalyzer.h>
-#include <Processors/QueryPlan/BlockNestedLoopJoinStep.h>
-#include <Processors/QueryPlan/IQueryPlanStep.h>
-#include <Processors/QueryPlan/JoinStep.h>
 #include <Processors/QueryPlan/Profiling/Analysis/StepStatsModel.h>
 #include <base/types.h>
-#include <Common/typeid_cast.h>
 #include <algorithm>
 #include <optional>
 #include <variant>

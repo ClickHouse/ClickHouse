@@ -3,7 +3,6 @@
 #include <Processors/ISimpleTransform.h>
 #include <Interpreters/Context_fwd.h>
 #include <Interpreters/StorageIDMaybeEmpty.h>
-#include <Core/SettingsEnums.h>
 
 
 namespace DB

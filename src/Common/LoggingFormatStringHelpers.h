@@ -1,6 +1,6 @@
 #pragma once
 
-#include <base/EnumReflection.h>
+#include <base/EnumReflection.h> // IWYU pragma: keep
 #include <base/defines.h>
 #include <fmt/base.h>
 

@@ -1,9 +1,16 @@
 #pragma once
 
 #include <Interpreters/MaterializedCTE.h>
-#include <Processors/Executors/PushingPipelineExecutor.h>
 #include <Processors/IAccumulatingTransform.h>
 #include <QueryPipeline/QueryPipeline.h>
+
+namespace DB
+{
+
+class PushingPipelineExecutor;
+
+}
+
 
 namespace DB
 {

@@ -1,5 +1,11 @@
 #include <base/pathToString.h>
 #include <Storages/MergeTree/IMergedBlockOutputStream.h>
+#include <IO/ReadHelpers.h>
+#include <IO/WriteHelpers.h>
+#include <Compression/CompressedReadBufferFromFile.h>
+
+#include <Storages/MergeTree/StreamWithSizeHint.h>
+#include <IO/PackedFilesWriter.h>
 #include <Storages/MergeTree/MergeTreeDataPartWide.h>
 #include <Storages/MergeTree/MergeTreeReaderWide.h>
 #include <Storages/MergeTree/MergeTreeDataPartWriterWide.h>
@@ -9,7 +15,6 @@
 #include <Storages/MergeTree/MergeTreeIndicesSerialization.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
 #include <DataTypes/DataTypeNullable.h>
-#include <DataTypes/NestedUtils.h>
 #include <Common/escapeForFileName.h>
 #include <Common/quoteString.h>
 #include <Core/NamesAndTypes.h>

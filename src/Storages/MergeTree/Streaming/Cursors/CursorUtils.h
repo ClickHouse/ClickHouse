@@ -1,13 +1,19 @@
 #pragma once
 
-#include <Core/Block.h>
 #include <Core/Streaming/CursorTree.h>
 
 #include <Interpreters/Context_fwd.h>
 
-#include <Storages/SelectQueryInfo.h>
-
 #include <map>
+
+namespace DB
+{
+
+class Block;
+struct FilterDAGInfo;
+
+}
+
 
 namespace DB
 {

@@ -1,8 +1,6 @@
 #include <Planner/PlannerSteps.h>
 
-#include <Planner/CollectColumnIdentifiers.h>
 #include <Planner/CollectSets.h>
-#include <Planner/CollectTableExpressionData.h>
 #include <Planner/Planner.h>
 #include <Planner/PlannerActionsVisitor.h>
 #include <Planner/PlannerAggregation.h>
@@ -17,9 +15,7 @@
 #include <Planner/QueryAnalysisResult.h>
 #include <Planner/Utils.h>
 
-#include <Analyzer/AggregationUtils.h>
 #include <Analyzer/ColumnNode.h>
-#include <Analyzer/ConstantNode.h>
 #include <Analyzer/FunctionNode.h>
 #include <Analyzer/IQueryTreeNode.h>
 #include <Analyzer/InterpolateNode.h>
@@ -28,7 +24,6 @@
 #include <Analyzer/TableNode.h>
 #include <Analyzer/UnionNode.h>
 #include <Analyzer/Utils.h>
-#include <Analyzer/WindowFunctionsUtils.h>
 #include <Analyzer/traverseQueryTree.h>
 
 #include <Processors/QueryPlan/AggregatingStep.h>
@@ -76,7 +71,6 @@
 
 #include <Interpreters/ClusterProxy/executeQuery.h>
 #include <Interpreters/Context.h>
-#include <Interpreters/HashTablesStatistics.h>
 #include <Interpreters/StorageID.h>
 #include <Interpreters/getEffectiveMaxThreads.h>
 
@@ -85,15 +79,12 @@
 #include <Columns/IColumn.h>
 
 #include <Core/Names.h>
-#include <Core/ProtocolDefines.h>
 #include <Core/Settings.h>
 
 #include <Common/Exception.h>
-#include <Common/FieldVisitors.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/logger_useful.h>
 
-#include <base/scope_guard.h>
 #include <base/types.h>
 
 namespace DB

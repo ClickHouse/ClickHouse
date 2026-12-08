@@ -1,7 +1,6 @@
 #include <Storages/StorageExecutable.h>
+#include <QueryPipeline/QueryPipelineBuilder.h>
 
-#include <filesystem>
-#include <unistd.h>
 
 #include <boost/algorithm/string/split.hpp>
 
@@ -13,7 +12,6 @@
 #include <Core/Block.h>
 #include <Core/Settings.h>
 
-#include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>
 #include <Parsers/ASTCreateQuery.h>
 

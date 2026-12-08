@@ -1,5 +1,6 @@
 #include <Common/timespanFromSeconds.h>
 #include <Databases/DatabaseReplicatedWorker.h>
+#include <Interpreters/QueryFlags.h>
 #include <base/scope_guard.h>
 #include <base/sleep.h>
 
@@ -21,7 +22,6 @@
 #include <Common/thread_local_rng.h>
 #include <Parsers/ASTRenameQuery.h>
 
-#include <algorithm>
 #include <IO/ReadHelpers.h>
 
 namespace DB

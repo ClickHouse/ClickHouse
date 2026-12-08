@@ -14,7 +14,6 @@
 #include <Processors/Formats/ISchemaReader.h>
 #include <DataFile.hh>
 #include <Decoder.hh>
-#include <Schema.hh>
 #include <ValidSchema.hh>
 
 namespace DB

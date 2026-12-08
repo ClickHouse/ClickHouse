@@ -1,9 +1,9 @@
 #include <Storages/NATS/INATSProducer.h>
 
+#include <thread>
+
 #include <Common/Exception.h>
 #include <Common/logger_useful.h>
-
-#include <thread>
 
 
 namespace DB

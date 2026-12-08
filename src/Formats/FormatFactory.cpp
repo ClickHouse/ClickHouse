@@ -1,4 +1,5 @@
 #include <Formats/FormatFactory.h>
+#include <string>
 
 #include <unistd.h>
 #include <Common/DateLUT.h>

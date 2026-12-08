@@ -1,10 +1,10 @@
 #include <Columns/IColumn.h>
+#include <Common/NaNUtils.h>
 #include <Formats/FormatSettings.h>
 #include <Formats/PrettyFormatHelpers.h>
 #include <IO/WriteBuffer.h>
 #include <IO/WriteBufferSanitizingTerminalOutput.h>
 #include <IO/WriteHelpers.h>
-#include <Processors/Chunk.h>
 #include <Common/formatReadable.h>
 #include <Common/UTF8Helpers.h>
 

@@ -1,4 +1,6 @@
 #include <Storages/MergeTree/MergeTreeIndexMinMax.h>
+#include <Storages/MergeTree/MergeTreeData.h>
+
 #include <DataTypes/TypeTree.h>
 
 #include <Interpreters/ExpressionAnalyzer.h>

@@ -1,10 +1,17 @@
 #pragma once
 
 #include <Common/VectorWithMemoryTracking.h>
-#include <Core/ColumnWithTypeAndName.h>
 #include <Core/ColumnsWithTypeAndName.h>
 
 #include <functional>
+
+
+namespace DB
+{
+
+struct ColumnWithTypeAndName;
+
+}
 
 
 namespace DB

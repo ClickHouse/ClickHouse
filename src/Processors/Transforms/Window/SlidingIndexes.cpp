@@ -1,4 +1,5 @@
 #include <Processors/Transforms/Window/SlidingIndexes.h>
+#include <Processors/Transforms/Window/WindowTransformParams.h>
 
 #include <Columns/findEqualRangeEndAssumeSorted.h>
 

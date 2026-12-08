@@ -1,20 +1,20 @@
 #include "config.h"
 
+#include <base/defines.h>
+
+
 #if USE_AZURE_BLOB_STORAGE
 
 #include <Disks/IO/ReadBufferFromAzureBlobStorage.h>
 #include <Common/BlobStorageLogWriter.h>
 #include <Common/ElapsedTimeProfileEventIncrement.h>
 #include <IO/AzureBlobStorage/isRetryableAzureException.h>
-#include <IO/ReadBufferFromString.h>
 #include <IO/AzureBlobStorage/PocoHTTPClient.h>
 #include <Common/logger_useful.h>
 #include <Common/Stopwatch.h>
-#include <Common/Throttler.h>
 #include <Common/Scheduler/ResourceGuard.h>
 #include <Common/ProfileEvents.h>
 #include <Common/HTTPConnectionInfo.h>
-#include <IO/SeekableReadBuffer.h>
 #include <base/sleep.h>
 
 #include <algorithm>

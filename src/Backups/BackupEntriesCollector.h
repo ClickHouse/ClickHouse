@@ -1,5 +1,6 @@
 #pragma once
 
+#include <IO/ReadSettings.h>
 #include <queue>
 #include <Backups/BackupSettings.h>
 #include <Core/QualifiedTableName.h>

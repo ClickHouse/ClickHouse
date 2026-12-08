@@ -1,8 +1,14 @@
 #pragma once
 
 #include <Poco/SharedPtr.h>
-#include <Server/TCPProtocolStackData.h>
 #include <Common/SignalHandlers.h>
+
+namespace DB
+{
+
+struct TCPProtocolStackData;
+
+}
 
 
 namespace Poco

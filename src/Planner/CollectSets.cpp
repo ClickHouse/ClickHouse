@@ -15,7 +15,6 @@
 #include <Analyzer/Utils.h>
 #include <Core/Settings.h>
 #include <Interpreters/misc.h>
-#include <DataTypes/DataTypeTuple.h>
 #include <Interpreters/Set.h>
 #include <Planner/Planner.h>
 #include <Planner/PlannerContext.h>

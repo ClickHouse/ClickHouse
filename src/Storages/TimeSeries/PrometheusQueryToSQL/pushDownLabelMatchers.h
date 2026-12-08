@@ -1,6 +1,7 @@
 #pragma once
 
-#include <Storages/TimeSeries/PrometheusQueryToSQL/ConverterDefs.h>
+#include <memory>
+#include <Parsers/Prometheus/PrometheusQueryTree.h>
 
 
 namespace DB::PrometheusQueryToSQL

@@ -1,11 +1,11 @@
 #include <Processors/Formats/Impl/ORC/Writer.h>
+#include <Processors/Formats/Impl/ORC/Statistics.h>
 #include <Processors/Formats/Impl/ORC/RLE.h>
 #include <Processors/Formats/Impl/ORC/Timezone.h>
 
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnsDateTime.h>
-#include <Columns/ColumnFixedString.h>
 #include <Columns/ColumnMap.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnString.h>

@@ -1,6 +1,5 @@
 #pragma once
 
-#include <vector>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Core/Block.h>
 

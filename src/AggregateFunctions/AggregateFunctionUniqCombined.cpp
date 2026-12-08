@@ -1,4 +1,5 @@
 #include <AggregateFunctions/AggregateFunctionUniqCombined.h>
+#include <Common/FieldVisitorConvertToNumber.h>
 
 namespace DB
 {

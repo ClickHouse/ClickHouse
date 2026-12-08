@@ -6,7 +6,6 @@
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <DataTypes/Serializations/SimpleTextSerialization.h>
-#include <boost/algorithm/string/join.hpp>
 
 #include <map>
 

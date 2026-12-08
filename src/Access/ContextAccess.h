@@ -10,10 +10,8 @@
 #include <Access/ContextAccessParams.h>
 #include <Access/EnabledRowPolicies.h>
 #include <Access/QuotaUsage.h>
-#include <Core/UUID.h>
 #include <base/scope_guard.h>
 #include <Common/SettingsChanges.h>
-#include <Parsers/IAST_fwd.h>
 
 
 namespace Poco { class Logger; }

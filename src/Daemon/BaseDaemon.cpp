@@ -3,6 +3,9 @@
 #include <base/time.h>
 #include <base/pathToString.h>
 #include <base/defines.h>
+#include <base/getThreadId.h>
+
+#include <Poco/ConsoleChannel.h>
 #include <base/errnoToString.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Core/Settings.h>
@@ -26,7 +29,6 @@
 #include <sstream>
 #include <unistd.h>
 
-#include <Poco/Message.h>
 #include <Poco/Util/Application.h>
 #include <Poco/Exception.h>
 #include <Poco/ErrorHandler.h>
@@ -37,8 +39,6 @@
 #include <base/coverage.h>
 #include <base/scope_guard.h>
 
-#include <IO/WriteBufferFromFileDescriptorDiscardOnFailure.h>
-#include <IO/ReadHelpers.h>
 #include <Common/Exception.h>
 #include <Common/ErrnoException.h>
 #include <Common/FilesystemIsolation.h>
@@ -53,11 +53,9 @@
 #include <Common/Elf.h>
 #include <Common/setThreadName.h>
 #include <Common/logger_useful.h>
-#include <Interpreters/Context.h>
 #include <filesystem>
 
 #include <Loggers/OwnFormattingChannel.h>
-#include <Loggers/OwnJSONPatternFormatter.h>
 #include <Loggers/OwnPatternFormatter.h>
 #include <Loggers/OwnSplitChannel.h>
 
@@ -69,7 +67,6 @@
 #   define _XOPEN_SOURCE 700  // ucontext is not available without _XOPEN_SOURCE
 #endif
 #if !defined(OS_WINDOWS)
-#include <ucontext.h>
 #endif
 
 namespace fs = std::filesystem;

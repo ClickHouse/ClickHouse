@@ -2,14 +2,12 @@
 
 #include <Parsers/ASTDataType.h>
 #include <Parsers/ASTExpressionList.h>
-#include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTJSONHelpers.h>
 #include <Parsers/ASTJSONReadHelpers.h>
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTNameTypePair.h>
 
-#include <Common/quoteString.h>
 #include <DataTypes/DataTypeFactory.h>
 #include <Functions/UserDefined/UserDefinedWebAssembly.h>
 #include <IO/Operators.h>

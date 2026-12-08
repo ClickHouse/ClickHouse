@@ -1,6 +1,6 @@
 #pragma once
 
-#include <DataTypes/Serializations/SerializationNumber.h>
+#include <DataTypes/Serializations/SimpleTextSerialization.h>
 
 namespace DB
 {

@@ -1,6 +1,5 @@
 #include <Processors/Transforms/ChunkRowRange.h>
 
-#include <Columns/ColumnConst.h>
 #include <Columns/ColumnsCommon.h>
 #include <base/defines.h>
 

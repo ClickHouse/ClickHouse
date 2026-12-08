@@ -6,7 +6,7 @@
 #define ZCONF_H
 
 #include <stddef.h>
-#include <sys/types.h>
+#include <sys/types.h> // IWYU pragma: keep
 
 /* The maximum values of the parameters of deflateInit2: 32 KiB of the window, and the memory level (which is ignored). */
 #define MAX_MEM_LEVEL 9

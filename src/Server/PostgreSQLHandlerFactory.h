@@ -1,12 +1,18 @@
 #pragma once
 
-#include <atomic>
 #include <memory>
-#include <Server/IServer.h>
 #include <Server/TCPServerConnectionFactory.h>
 #include <Core/PostgreSQLProtocol.h>
 #include <Common/ProfileEvents.h>
 #include "config.h"
+
+namespace DB
+{
+
+class IServer;
+
+}
+
 
 namespace DB
 {

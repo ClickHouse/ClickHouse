@@ -1,6 +1,6 @@
 #pragma once
-#include <Core/Types.h>
-#include <boost/noncopyable.hpp>
+#include <utility>
+#include <boost/core/noncopyable.hpp>
 
 namespace DeltaLake
 {

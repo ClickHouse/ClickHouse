@@ -2,11 +2,7 @@
 
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnVector.h>
-#include <DataTypes/DataTypesNumber.h>
 #include <Functions/IFunction.h>
-#include <Common/BitHelpers.h>
-
-#include <cmath>
 
 namespace DB
 {

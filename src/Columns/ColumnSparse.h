@@ -1,8 +1,8 @@
 #pragma once
 
 #include <Columns/IColumn.h>
-#include <Columns/ColumnsNumber.h>
-#include <Common/assert_cast.h>
+#include <Common/PODArray.h>
+
 
 class Collator;
 

@@ -5,9 +5,8 @@
 #include <Core/ColumnWithTypeAndName.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypesNumber.h>
-#include <Poco/Logger.h>
-#include <Common/logger_useful.h>
 #include <Dictionaries/DictionaryStructure.h>
+#include <Common/Logger.h>
 
 namespace DB
 {

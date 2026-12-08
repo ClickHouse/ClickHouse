@@ -2,6 +2,8 @@
 
 #include <Processors/QueryPlan/Optimizations/Cascades/Cost.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <Processors/QueryPlan/Optimizations/Cascades/Statistics.h>
+
 #include <Processors/QueryPlan/Optimizations/Cascades/Group.h>
 #include <Processors/QueryPlan/Optimizations/Cascades/Memo.h>
 #include <Processors/QueryPlan/Optimizations/Cascades/Properties.h>
@@ -9,7 +11,6 @@
 #include <Processors/QueryPlan/Optimizations/Cascades/Task.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Common/Logger.h>
-#include <stack>
 #include <utility>
 #include <Common/StackWithMemoryTracking.h>
 

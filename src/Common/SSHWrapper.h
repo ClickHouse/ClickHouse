@@ -1,7 +1,5 @@
 #pragma once
 
-#include <Common/Exception.h>
-
 #include <functional>
 #include <optional>
 #include <string_view>
@@ -9,6 +7,10 @@
 #include <base/types.h>
 
 #include "config.h"
+
+#if !USE_SSH
+#include <exception>
+#endif
 
 #if USE_SSH
 using ssh_key = struct ssh_key_struct *;

@@ -2,10 +2,8 @@
 
 #include <Common/DequeWithMemoryTracking.h>
 #include <Interpreters/Squashing.h>
-#include <Processors/ISimpleTransform.h>
 #include <Processors/IInflatingTransform.h>
-#include <Processors/Sinks/SinkToStorage.h>
-#include <Processors/Transforms/ApplySquashingTransform.h>
+#include <Processors/Transforms/ExceptionKeepingTransform.h>
 
 namespace DB
 {

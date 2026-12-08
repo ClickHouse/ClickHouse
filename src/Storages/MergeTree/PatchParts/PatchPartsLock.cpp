@@ -8,8 +8,6 @@
 #include <Interpreters/MutationsInterpreter.h>
 #include <Parsers/ASTAlterQuery.h>
 #include <Parsers/ASTAssignment.h>
-#include <Parsers/parseIdentifierOrStringLiteral.h>
-#include <boost/algorithm/string/join.hpp>
 #include <IO/WriteBufferFromString.h>
 #include <IO/Operators.h>
 #include <IO/ReadBufferFromString.h>
@@ -18,7 +16,6 @@
 #include <Common/ElapsedTimeProfileEventIncrement.h>
 #include <Common/FailPoint.h>
 #include <Common/Stopwatch.h>
-#include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Interpreters/ProcessList.h>
 #include <thread>
 

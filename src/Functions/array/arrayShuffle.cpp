@@ -1,5 +1,4 @@
 #include <Columns/ColumnArray.h>
-#include <Columns/ColumnString.h>
 #include <DataTypes/DataTypeArray.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionHelpers.h>
@@ -7,11 +6,8 @@
 #include <Common/iota.h>
 #include <Common/randomSeed.h>
 #include <Common/shuffle.h>
-#include <Common/typeid_cast.h>
 
 #include <pcg_random.hpp>
-
-#include <numeric>
 
 
 namespace DB

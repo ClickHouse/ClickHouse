@@ -1,7 +1,6 @@
 #pragma once
 
 #include <base/types.h>
-#include <Columns/ColumnArray.h>
 #include <Columns/ColumnString.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypeArray.h>
@@ -11,8 +10,15 @@
 #include "config.h"
 
 #if USE_VECTORSCAN
-#    include <hs.h>
 #endif
+
+
+namespace DB
+{
+
+class ColumnArray;
+
+}
 
 
 namespace DB

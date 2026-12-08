@@ -1,5 +1,4 @@
 #include <Interpreters/ITokenizer.h>
-#include <Storages/MergeTree/MergeTreeIndexBloomFilterText.h>
 
 #include <Common/PODArray.h>
 

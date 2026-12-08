@@ -1,6 +1,5 @@
 #pragma once
 
-#include <iomanip>
 #include <Parsers/IAST.h>
 #include <Parsers/ASTQueryWithOutput.h>
 

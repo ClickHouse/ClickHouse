@@ -7,8 +7,15 @@
 #include <Core/Names.h>
 #include <Interpreters/Context_fwd.h>
 #include <Parsers/IAST_fwd.h>
-#include <Storages/MergeTree/MarkRange.h>
 #include <Storages/MergeTree/VectorSearchUtils.h>
+
+namespace DB
+{
+
+struct MarkRanges;
+
+}
+
 
 namespace DB
 {

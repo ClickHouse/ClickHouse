@@ -2,7 +2,6 @@
 
 #if USE_ARROW
 
-#include <Processors/Formats/Impl/ArrowBatchRowLimit.h>
 #include <Columns/ColumnVector.h>
 #include <Columns/ColumnsCommon.h>
 #include <Columns/ColumnDecimal.h>
@@ -12,7 +11,6 @@
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnTuple.h>
 #include <Columns/ColumnMap.h>
-#include <Columns/ColumnConst.h>
 #include <Columns/ColumnVariant.h>
 #include <Columns/ColumnsNumber.h>
 #include <DataTypes/DataTypeArray.h>
@@ -29,7 +27,6 @@
 #include <IO/WriteBufferFromString.h>
 #include <IO/WriteBufferFromVector.h>
 #include <Processors/Formats/Impl/ArrowOpaqueColumn.h>
-#include <Core/UUID.h>
 #include <Common/assert_cast.h>
 #include <base/arithmeticOverflow.h>
 

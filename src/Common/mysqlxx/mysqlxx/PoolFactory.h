@@ -1,8 +1,6 @@
 #pragma once
 
-#include <mutex>
 #include <memory>
-#include <boost/noncopyable.hpp>
 
 #include <mysqlxx/PoolWithFailover.h>
 

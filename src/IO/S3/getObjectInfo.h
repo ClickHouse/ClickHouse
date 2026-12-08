@@ -3,7 +3,7 @@
 #include "config.h"
 
 #if USE_AWS_S3
-#include <IO/S3Settings.h>
+#include <IO/S3Common.h>
 #include <base/types.h>
 #include <IO/S3/Client.h>
 

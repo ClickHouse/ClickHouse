@@ -8,7 +8,7 @@
 #include <base/types.h>
 #include <base/scope_guard.h>
 #include <base/sort.h>
-#include <Common/PoolBase.h>
+#include <Common/PoolBase.h> // IWYU pragma: keep
 #include <Common/ProfileEvents.h>
 #include <Common/NetException.h>
 #include <Common/Exception.h>

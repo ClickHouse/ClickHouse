@@ -1,5 +1,4 @@
 #include <utility>
-#include <Disks/IDisk.h>
 #include <Disks/LocalDirectorySyncGuard.h>
 #include <IO/PlatformFileIO.h>
 #include <base/scope_guard.h>

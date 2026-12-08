@@ -1,6 +1,6 @@
 #include <gtest/gtest.h>
 #include <Parsers/parseQuery.h>
-#include <Parsers/ASTFunction.h>
+#include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/MySQL/ASTCreateQuery.h>
 #include <Parsers/MySQL/ASTDeclareOption.h>

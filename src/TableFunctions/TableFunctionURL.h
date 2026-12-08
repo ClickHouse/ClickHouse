@@ -2,7 +2,6 @@
 
 #include <TableFunctions/ITableFunctionFileLike.h>
 #include <Storages/StorageURL.h>
-#include <IO/ReadWriteBufferFromHTTP.h>
 #include <Storages/NamedCollectionsHelpers.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>

@@ -1,4 +1,5 @@
 #include <IO/S3Settings.h>
+#include <IO/S3Defines.h>
 
 #include <Core/Settings.h>
 #include <IO/S3Common.h>

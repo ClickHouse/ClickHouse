@@ -16,7 +16,6 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/convertFieldToType.h>
 #include <Processors/TopKThresholdTracker.h>
-#include <Common/logger_useful.h>
 
 namespace DB
 {

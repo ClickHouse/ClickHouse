@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Core/Block.h>
+#include <QueryPipeline/QueryPipeline.h>
 #include <IO/ConnectionTimeouts.h>
 #include <Poco/URI.h>
 #include <BridgeHelper/XDBCBridgeHelper.h>

@@ -1,6 +1,5 @@
 #pragma once
 
-#include <Interpreters/StorageID.h>
 #include <Storages/StoragePrometheusQuery.h>
 #include <TableFunctions/ITableFunction.h>
 

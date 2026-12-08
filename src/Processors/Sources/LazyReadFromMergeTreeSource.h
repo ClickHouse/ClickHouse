@@ -1,13 +1,13 @@
 #pragma once
 
 #include <Common/VectorWithMemoryTracking.h>
+#include <Interpreters/ExpressionActionsSettings.h>
+
 #include <Common/ListWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Processors/IProcessor.h>
-#include <Processors/QueryPlan/ISourceStep.h>
 #include <Storages/MergeTree/MergeTreeIOSettings.h>
 #include <Storages/MergeTree/MergeTreeData.h>
-#include <unordered_map>
 
 namespace DB
 {

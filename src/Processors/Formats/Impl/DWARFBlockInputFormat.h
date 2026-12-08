@@ -6,7 +6,6 @@
 #include <Processors/Formats/ISchemaReader.h>
 #include <Formats/FormatSettings.h>
 #include <Common/threadPoolCallbackRunner.h>
-#include <Columns/ColumnVector.h>
 #include <Columns/IColumn.h>
 #include <Common/PODArray.h>
 #include <IO/MMappedFile.h>

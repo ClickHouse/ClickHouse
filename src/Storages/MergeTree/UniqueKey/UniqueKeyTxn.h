@@ -2,7 +2,6 @@
 
 #include <Storages/MergeTree/UniqueKey/DeleteBitmapStore.h>
 #include <Interpreters/MergeTreeTransaction.h>
-#include <Interpreters/MergeTreeTransactionHolder.h>
 #include <Interpreters/Context_fwd.h>
 #include <Common/Logger.h>
 
@@ -12,6 +11,14 @@
 #include <optional>
 #include <string_view>
 #include <vector>
+
+namespace DB
+{
+
+class MergeTreeTransactionHolder;
+
+}
+
 
 namespace DB
 {

@@ -3,10 +3,17 @@
 #include <Core/Block_fwd.h>
 #include <Core/Range.h>
 #include <Interpreters/Context_fwd.h>
-#include <Storages/SelectQueryInfo.h>
 
 #include <cstddef>
 #include <optional>
+
+namespace DB
+{
+
+struct SelectQueryInfo;
+
+}
+
 
 namespace DB
 {

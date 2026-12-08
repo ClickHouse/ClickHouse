@@ -1,7 +1,14 @@
 #pragma once
 
-#include <Access/Common/AccessRightsElement.h>
 #include <Parsers/IParserBase.h>
+
+
+namespace DB
+{
+
+class AccessRightsElements;
+
+}
 
 
 namespace DB

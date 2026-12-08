@@ -5,7 +5,6 @@
 #include <optional>
 #include <vector>
 
-#include <Columns/ColumnNullable.h>
 #include <Columns/ColumnsNumber.h>
 #include <Core/Block.h>
 #include <DataTypes/DataTypeNullable.h>
@@ -24,7 +23,6 @@
 #include <Processors/Sources/SourceFromChunks.h>
 #include <Processors/Transforms/BlockNestedLoopJoinTransform.h>
 #include <QueryPipeline/QueryPipeline.h>
-#include <Common/assert_cast.h>
 #include <Common/tests/gtest_global_context.h>
 #include <Common/tests/gtest_global_register.h>
 
