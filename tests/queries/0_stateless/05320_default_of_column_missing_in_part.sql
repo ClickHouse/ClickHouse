@@ -41,6 +41,7 @@ DROP TABLE IF EXISTS t_default_missing_vertical;
 CREATE TABLE t_default_missing_vertical (k UInt64) ENGINE = MergeTree ORDER BY k
     SETTINGS vertical_merge_algorithm_min_rows_to_activate = 1, vertical_merge_algorithm_min_columns_to_activate = 1,
              min_bytes_for_wide_part = 0, min_bytes_for_full_part_storage = 0;
+SYSTEM STOP MERGES t_default_missing_vertical;
 INSERT INTO t_default_missing_vertical VALUES (1);
 INSERT INTO t_default_missing_vertical VALUES (2);
 ALTER TABLE t_default_missing_vertical
@@ -51,8 +52,13 @@ SELECT c FROM t_default_missing_vertical ORDER BY k;
 SELECT t, c FROM t_default_missing_vertical ORDER BY k;
 
 -- The merge stores the values the parts read.
+SYSTEM START MERGES t_default_missing_vertical;
 OPTIMIZE TABLE t_default_missing_vertical FINAL;
 SELECT k, e, s, t, c FROM t_default_missing_vertical ORDER BY k;
+SYSTEM FLUSH LOGS part_log;
+SELECT merge_algorithm FROM system.part_log
+WHERE database = currentDatabase() AND table = 't_default_missing_vertical' AND event_type = 'MergeParts'
+    AND part_name IN (SELECT name FROM system.parts WHERE database = currentDatabase() AND table = 't_default_missing_vertical' AND active);
 DROP TABLE t_default_missing_vertical;
 
 -- A column with a compound name (a Nested member) that the part lacks.
@@ -60,6 +66,7 @@ DROP TABLE IF EXISTS t_default_missing_nested;
 CREATE TABLE t_default_missing_nested (k UInt64, n Nested(a UInt64)) ENGINE = MergeTree ORDER BY k
     SETTINGS vertical_merge_algorithm_min_rows_to_activate = 1, vertical_merge_algorithm_min_columns_to_activate = 1,
              min_bytes_for_wide_part = 0, min_bytes_for_full_part_storage = 0;
+SYSTEM STOP MERGES t_default_missing_nested;
 INSERT INTO t_default_missing_nested VALUES (1, [10, 20]);
 INSERT INTO t_default_missing_nested VALUES (2, [30]);
 ALTER TABLE t_default_missing_nested ADD COLUMN n.b Array(UInt64), ADD COLUMN `p.q` UInt64;
@@ -70,9 +77,30 @@ SELECT c FROM t_default_missing_nested ORDER BY k;
 SELECT d FROM t_default_missing_nested ORDER BY k;
 SELECT r FROM t_default_missing_nested ORDER BY k;
 SELECT n.a, c, d FROM t_default_missing_nested ORDER BY k;
+SYSTEM START MERGES t_default_missing_nested;
 OPTIMIZE TABLE t_default_missing_nested FINAL;
 SELECT k, n.a, n.b, c, d, r FROM t_default_missing_nested ORDER BY k;
+SYSTEM FLUSH LOGS part_log;
+SELECT merge_algorithm FROM system.part_log
+WHERE database = currentDatabase() AND table = 't_default_missing_nested' AND event_type = 'MergeParts'
+    AND part_name IN (SELECT name FROM system.parts WHERE database = currentDatabase() AND table = 't_default_missing_nested' AND active);
 DROP TABLE t_default_missing_nested;
+
+-- The same subcolumn of a Nested member on Compact parts.
+DROP TABLE IF EXISTS t_default_missing_nested_compact;
+CREATE TABLE t_default_missing_nested_compact (k UInt64, n Nested(a UInt64)) ENGINE = MergeTree ORDER BY k
+    SETTINGS min_bytes_for_wide_part = '10G', min_rows_for_wide_part = 1000000000;
+SYSTEM STOP MERGES t_default_missing_nested_compact;
+INSERT INTO t_default_missing_nested_compact VALUES (1, [10, 20]);
+INSERT INTO t_default_missing_nested_compact VALUES (2, [30]);
+ALTER TABLE t_default_missing_nested_compact ADD COLUMN n.b Array(UInt64);
+ALTER TABLE t_default_missing_nested_compact ADD COLUMN d UInt64 DEFAULT n.b.size0;
+SELECT d FROM t_default_missing_nested_compact ORDER BY k;
+SELECT part_type FROM system.parts WHERE database = currentDatabase() AND table = 't_default_missing_nested_compact' AND active;
+SYSTEM START MERGES t_default_missing_nested_compact;
+OPTIMIZE TABLE t_default_missing_nested_compact FINAL;
+SELECT k, n.a, n.b, d FROM t_default_missing_nested_compact ORDER BY k;
+DROP TABLE t_default_missing_nested_compact;
 
 -- A column with a compound name that has a DEFAULT of its own, read by another DEFAULT, on a part that lacks both.
 DROP TABLE IF EXISTS t_default_missing_compound;
