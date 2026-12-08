@@ -13,6 +13,8 @@ CREATE TEMPORARY TABLE t_temporary (vec Array(Float32) CODEC(Quantized('int8', 8
 CREATE TABLE t_memory (id UInt32, vec Array(Float32)) ENGINE = Memory;
 ALTER TABLE t_memory MODIFY COLUMN vec CODEC(Quantized('int8', 8)); -- { serverError ILLEGAL_COLUMN }
 ALTER TABLE t_memory ADD COLUMN vec2 Array(Float32) CODEC(Quantized('int8', 8)); -- { serverError ILLEGAL_COLUMN }
+CREATE MATERIALIZED VIEW t_mv_to_memory TO t_memory (id UInt32, vec Array(Float32) CODEC(Quantized('product', 8, 2, 4))) AS SELECT id, vec FROM t_mt; -- { serverError ILLEGAL_COLUMN }
+CREATE MATERIALIZED VIEW t_rmv_to_memory REFRESH EVERY 1 YEAR APPEND TO t_memory (id UInt32, vec Array(Float32) CODEC(Quantized('product', 8, 2, 4))) EMPTY AS SELECT id, vec FROM t_mt; -- { serverError ILLEGAL_COLUMN }
 
 -- These tables read the codes from a MergeTree table.
 CREATE TABLE t_distributed AS t_mt ENGINE = Distributed(test_shard_localhost, currentDatabase(), t_mt);
