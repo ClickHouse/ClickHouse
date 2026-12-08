@@ -1,7 +1,6 @@
 #include <array>
 #include <bit>
 #include <cstring>
-#include <utility>
 #include <Compression/CompressionCodecT64Transpose.h>
 #include <Compression/CompressionFactory.h>
 #include <Compression/ICompressionCodec.h>
