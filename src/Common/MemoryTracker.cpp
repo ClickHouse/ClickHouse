@@ -968,22 +968,47 @@ AllocationTrace MemoryTracker::free(Int64 size, double _sample_probability)
 }
 
 
-bool MemoryTracker::setReleasableMemory(DB::IReleasableMemory * memory) noexcept
+void MemoryTracker::lockReleasableMemory() noexcept
 {
-    DB::IReleasableMemory * expected = nullptr;
-    return releasable_memory.compare_exchange_strong(expected, memory);
+    while (releasable_memory_lock.exchange(true, std::memory_order_acquire))
+        while (releasable_memory_lock.load(std::memory_order_relaxed))
+            std::this_thread::yield();
 }
 
-void MemoryTracker::resetReleasableMemory(DB::IReleasableMemory * memory) noexcept
+void MemoryTracker::unlockReleasableMemory() noexcept
 {
-    DB::IReleasableMemory * expected = memory;
-    if (!releasable_memory.compare_exchange_strong(expected, nullptr))
-        return;
+    releasable_memory_lock.store(false, std::memory_order_release);
+}
 
-    /// A thread that read the pointer before the reset may still be releasing the memory, which must outlive that. Sequentially
-    /// consistent, like the reads in `releaseMemoryOfCurrentThread`: a thread that this does not count reads the reset pointer.
-    while (releasable_memory_users.load() != 0)
-        std::this_thread::yield();
+void MemoryTracker::addReleasableMemory(DB::IReleasableMemory & memory) noexcept
+{
+    lockReleasableMemory();
+    memory.next_releasable_memory = releasable_memory.load(std::memory_order_relaxed);
+    releasable_memory.store(&memory, std::memory_order_relaxed);
+    unlockReleasableMemory();
+}
+
+void MemoryTracker::removeReleasableMemory(DB::IReleasableMemory & memory) noexcept
+{
+    /// A release walks the list under the lock, so this waits for the one that has started.
+    lockReleasableMemory();
+    if (releasable_memory.load(std::memory_order_relaxed) == &memory)
+    {
+        releasable_memory.store(memory.next_releasable_memory, std::memory_order_relaxed);
+    }
+    else
+    {
+        for (auto * previous = releasable_memory.load(std::memory_order_relaxed); previous; previous = previous->next_releasable_memory)
+        {
+            if (previous->next_releasable_memory == &memory)
+            {
+                previous->next_releasable_memory = memory.next_releasable_memory;
+                break;
+            }
+        }
+    }
+    memory.next_releasable_memory = nullptr;
+    unlockReleasableMemory();
 }
 
 bool MemoryTracker::releaseMemoryOfCurrentThread()
@@ -995,8 +1020,8 @@ bool MemoryTracker::releaseMemoryOfCurrentThread()
 
     MemoryTracker * const thread_tracker = DB::CurrentThread::getMemoryTracker();
 
-    /// Only the memory charged to this tracker lowers its usage: that of the trackers between the thread and this one. A tracker
-    /// that the current thread is not charged to at all, like one of a merge, gets nothing.
+    /// The memory of the current thread lowers the usage of this tracker only if the thread is charged to it. A tracker that it is
+    /// not charged to at all, like one of a merge, gets nothing.
     bool is_charged = false;
     for (auto * tracker = thread_tracker; tracker && !is_charged; tracker = tracker->parent.load(std::memory_order_acquire))
         is_charged = tracker == this;
@@ -1004,22 +1029,22 @@ bool MemoryTracker::releaseMemoryOfCurrentThread()
     if (!is_charged)
         return false;
 
+    /// All the trackers of the thread, not only those up to this one: the memory of a query is added to the tracker of the
+    /// query, above the trackers of its nested thread groups, whichever of them it is charged through.
     bool released = false;
     for (auto * tracker = thread_tracker; tracker; tracker = tracker->parent.load(std::memory_order_acquire))
     {
-        if (tracker->releasable_memory.load(std::memory_order_relaxed))
-        {
-            tracker->releasable_memory_users.fetch_add(1);
-            if (auto * memory = tracker->releasable_memory.load())
-            {
-                memory->releaseMemory();
-                released = true;
-            }
-            tracker->releasable_memory_users.fetch_sub(1);
-        }
+        if (!tracker->releasable_memory.load(std::memory_order_relaxed))
+            continue;
 
-        if (tracker == this)
-            break;
+        /// Held while the memory is released: nothing here allocates, and a removal waits for it.
+        tracker->lockReleasableMemory();
+        for (auto * memory = tracker->releasable_memory.load(std::memory_order_relaxed); memory; memory = memory->next_releasable_memory)
+        {
+            memory->releaseMemory();
+            released = true;
+        }
+        tracker->unlockReleasableMemory();
     }
 
     /// The frees went to the untracked memory of the thread. They reach the trackers now, so that the check that follows sees them.

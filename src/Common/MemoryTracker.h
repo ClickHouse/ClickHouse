@@ -134,10 +134,11 @@ private:
 
         std::atomic<DB::PageCache *> page_cache = nullptr;
 
-        /// See `setReleasableMemory`.
+        /// The first of the memory that `addReleasableMemory` added, linked through the objects. Changed and walked under
+        /// `releasable_memory_lock`, a spin lock: it is taken only to change the list and on the path of an allocation over a
+        /// limit. Atomic for the check whether the list is empty, without the lock.
         std::atomic<DB::IReleasableMemory *> releasable_memory = nullptr;
-        /// The threads that may be calling `releasable_memory`, so that `resetReleasableMemory` can wait for them.
-        std::atomic<UInt32> releasable_memory_users = 0;
+        std::atomic<bool> releasable_memory_lock = false;
 
         /// The sizes of the allocations over the hard limit that are being refused: they are in `amount` until they are
         /// reverted, so the peak of an allocation that exceeded the limit without a check does not count them.
@@ -197,9 +198,12 @@ private:
     [[nodiscard]] AllocationTrace allocImpl(Int64 size, bool enforce_memory_limit, MemoryTracker * query_tracker = nullptr, double _sample_probability = -1.0);
     [[nodiscard]] AllocationTrace free(Int64 size, double _sample_probability = -1.0);
 
-    /// Releases the `releasable_memory` of the trackers of the current thread, from the tracker of the thread up to this one, for
-    /// an allocation over the limit of this one. True if there was any.
+    /// Releases the `releasable_memory` of all the trackers of the current thread, for an allocation over the limit of this one,
+    /// which must be one of them. True if there was any.
     bool releaseMemoryOfCurrentThread();
+
+    void lockReleasableMemory() noexcept;
+    void unlockReleasableMemory() noexcept;
 public:
 
     static constexpr auto USAGE_EVENT_NAME = "MemoryTrackerUsage";
@@ -411,12 +415,11 @@ public:
     }
 
     /// Memory that the threads charged to this tracker can do without, see `IReleasableMemory`. When an allocation of one of
-    /// them is about to exceed the limit of this tracker or of one above it, the memory is released first, and the allocation
-    /// fails only if it still does not fit. One at a time: false if another one is set. Whoever sets it resets it before it is
-    /// destroyed.
-    bool setReleasableMemory(DB::IReleasableMemory * memory) noexcept;
-    /// Resets `memory`, if it is the one that is set, and waits for the releases of it that have already started.
-    void resetReleasableMemory(DB::IReleasableMemory * memory) noexcept;
+    /// them is about to exceed a memory limit, all such memory is released first, and the allocation fails only if it still does
+    /// not fit. Whoever adds it removes it before it is destroyed.
+    void addReleasableMemory(DB::IReleasableMemory & memory) noexcept;
+    /// Removes `memory`, after a release of it that has already started.
+    void removeReleasableMemory(DB::IReleasableMemory & memory) noexcept;
 
     /// Reset the accumulated data
     void resetCounters();

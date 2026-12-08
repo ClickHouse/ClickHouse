@@ -39,20 +39,29 @@ StepProfiler::StepProfiler(const PlanWalk & walk, bool collect_work_intervals_)
     , plan_snapshot(PlanAnalysisSnapshot::capture(walk))
     , clocks(collectWallClocksForPlanSteps(plan_snapshot))
 {
-    /// The memory tracker of the thread group of the query gives the work intervals back before an allocation of the query fails at
-    /// a memory limit. It is the group of the pipeline: its executor threads join the group of the thread that builds it. Another
-    /// profiler of the same group may have taken the place already; the intervals of this one are then dropped only when their own
-    /// growth hits the limit.
+    /// The memory tracker of the query gives the work intervals back before an allocation of the query fails at a memory limit.
+    /// The executor threads of the pipeline join the thread group of the thread that builds it, which may be nested in the group of
+    /// the query, like the one of `EXPLAIN ANALYZE`. All the profilers of a query are added to the tracker of the outermost group
+    /// that the memory is charged to, so that the query gives back the intervals of all of them, whichever thread hits the limit.
     if (collect_work_intervals)
-        if (auto thread_group = CurrentThread::getGroup(); thread_group && thread_group->memory_tracker.setReleasableMemory(this))
+    {
+        if (auto thread_group = CurrentThread::getGroup())
+        {
+            for (auto parent = thread_group->getParent(); parent && thread_group->memory_tracker.getParent() == &parent->memory_tracker;
+                 parent = thread_group->getParent())
+                thread_group = parent;
+
+            thread_group->memory_tracker.addReleasableMemory(*this);
             releasing_thread_group = thread_group;
+        }
+    }
 }
 
 StepProfiler::~StepProfiler()
 {
     /// First: a release that has already started finishes before anything is destroyed.
     if (auto thread_group = releasing_thread_group.lock())
-        thread_group->memory_tracker.resetReleasableMemory(this);
+        thread_group->memory_tracker.removeReleasableMemory(*this);
 
     for (auto * slot = work_intervals_slots.load(std::memory_order_acquire); slot;)
     {
