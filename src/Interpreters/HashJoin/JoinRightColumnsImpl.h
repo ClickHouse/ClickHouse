@@ -913,18 +913,26 @@ struct ProbePeriodCandidate
             if (other == end)
                 break;
             ++next_candidate;
-            if (anchor && other[-1] != keys[anchor - 1])
+            /// A recurring anchor usually has the same predecessor. At a segment boundary the
+            /// predecessor belongs to the old sequence, so use the next key to recognize the new one.
+            if (anchor && other[-1] != keys[anchor - 1] && other + 1 < keys + total_rows && other[1] != keys[anchor + 1])
                 continue;
             const size_t distance = static_cast<size_t>(other - (keys + anchor));
             /// Overlap is valid: each equal key extends the prefix of known misses by one row.
             const size_t matched = equalPrefix(keys + processed, keys + processed - distance, total_rows - processed);
             processed += matched;
-            if (matched >= std::max(distance, sample_rows) && total_rows - processed >= sample_rows)
+            if (matched >= sample_rows && total_rows - processed >= sample_rows)
             {
-                /// A long match ended here. Probe this key and use it to find the next repetition.
-                /// Since matched >= distance, the candidate cursor only moves forward.
+                /// Start searching again at the first key that did not match.
                 anchor = processed;
                 next_candidate = anchor + 1;
+                break;
+            }
+            if (processed - distance < anchor)
+            {
+                /// The mismatch was compared with a key before the anchor. Keep the candidate until
+                /// its source reaches the new segment: only then can a mismatch disprove this period.
+                next_candidate = static_cast<size_t>(other - keys);
                 break;
             }
         }
