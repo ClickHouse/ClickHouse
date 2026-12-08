@@ -1417,7 +1417,7 @@ WhatIfCandidateResult evaluateProjection(
     const bool aggregate = projection->type == ProjectionDescription::Type::Aggregate;
 
     /// Same as for indexes: building the projection reads every row, including the rows a row policy hides
-    if (getEffectiveRowPolicyFilter(data, context))
+    if (getEffectiveRowPolicyFilter(data, read_step->getResolvedStorageID(), context))
         throw Exception(ErrorCodes::ACCESS_DENIED,
             "Cannot use `EXPLAIN WHATIF` because a row policy is applied on table {}. "
             "The projection estimate is derived from all rows, so it could violate the row policy",

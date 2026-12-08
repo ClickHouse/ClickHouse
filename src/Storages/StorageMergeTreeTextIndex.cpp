@@ -840,7 +840,7 @@ void StorageMergeTreeTextIndex::checkAccess(
 
     /// The index is built over all rows of a part, so it contains tokens of the rows a row policy hides,
     /// regardless of which columns the policy filters on. The policy cannot be applied to the dictionary.
-    if (getEffectiveRowPolicyFilter(source_table, context))
+    if (getEffectiveRowPolicyFilter(source_table, source_table.getStorageID(), context))
         throw Exception(ErrorCodes::ACCESS_DENIED,
             "Cannot read from `mergeTreeTextIndex` because a row policy is applied on table {}. "
             "The text index covers all rows of the table, so reading its tokens would violate the row policy",

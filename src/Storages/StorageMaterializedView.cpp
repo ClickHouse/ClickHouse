@@ -654,6 +654,9 @@ void StorageMaterializedView::readImpl(
         context->getQueryContext()->addQueryAccessInfo(storage_id, column_names);
     }
 
+    /// The target is read by the name in the definition of the view.
+    const auto target_id = getTargetTableId();
+    src_table_query_info.storage_id = StorageID(target_id.database_name, target_id.table_name);
     storage->read(query_plan, column_names, target_storage_snapshot, src_table_query_info, context, processed_stage, max_block_size, num_streams);
 
     if (query_plan.isInitialized())
@@ -1365,7 +1368,7 @@ static std::optional<bool> keepsDataOnlyInMemory(
             continue;
         }
         auto underlying = table->getUnderlyingStorages();
-        table = underlying.size() == 1 ? underlying.front() : nullptr;
+        table = underlying.size() == 1 ? underlying.front().storage : nullptr;
     }
     if (unknown)
         return std::nullopt;

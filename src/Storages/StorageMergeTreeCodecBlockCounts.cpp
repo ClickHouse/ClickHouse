@@ -350,7 +350,7 @@ void StorageMergeTreeCodecBlockCounts::read(
 
     /// Every column describes whole parts, including the rows a row policy hides: the part name contains the partition ID,
     /// and the sizes, substreams and codec counts depend on the values of those rows. The policy cannot be applied to them.
-    if (getEffectiveRowPolicyFilter(*merge_tree, context))
+    if (getEffectiveRowPolicyFilter(*merge_tree, merge_tree->getStorageID(), context))
         throw Exception(
             ErrorCodes::ACCESS_DENIED,
             "Cannot read from `mergeTreeCodecBlockCounts` because a row policy is applied on table {}. "
