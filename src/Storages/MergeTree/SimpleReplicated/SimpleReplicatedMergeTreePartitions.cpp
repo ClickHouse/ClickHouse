@@ -793,7 +793,7 @@ void StorageSimpleReplicatedMergeTree::waitForQuorum(
 
         checkCanContinueWaiting(query_context);
 
-        bool satisfied = false;
+        QuorumStatus status = QuorumStatus::NotReached;
 
         try
         {
@@ -803,15 +803,20 @@ void StorageSimpleReplicatedMergeTree::waitForQuorum(
                     "Injected fault: the connection with Keeper is lost while the INSERT is waiting for the quorum");
             });
 
-            satisfied = isQuorumReached(zookeeper, infos, quorum);
+            status = isQuorumReached(zookeeper, infos, quorum);
         }
         catch (const Coordination::Exception & e)
         {
             throw unknown_status(e.message());
         }
 
-        if (satisfied)
+        if (status == QuorumStatus::Reached)
             return;
+
+        /// The removal (`DROP PARTITION`, `DROP PART`, `TRUNCATE`) does not tell whether the parts were on enough replicas,
+        /// so the INSERT is not reported as successful.
+        if (status == QuorumStatus::PartRemoved)
+            throw unknown_status("the inserted parts were removed before the quorum was reached");
 
         if (watch.elapsedMilliseconds() >= timeout_ms)
         {
@@ -825,7 +830,7 @@ void StorageSimpleReplicatedMergeTree::waitForQuorum(
     }
 }
 
-bool StorageSimpleReplicatedMergeTree::isQuorumReached(
+StorageSimpleReplicatedMergeTree::QuorumStatus StorageSimpleReplicatedMergeTree::isQuorumReached(
     const zkutil::ZooKeeperPtr & zookeeper, const std::vector<MergeTreePartInfo> & infos, size_t quorum) const
 {
     bool satisfied = true;
@@ -856,7 +861,7 @@ bool StorageSimpleReplicatedMergeTree::isQuorumReached(
 
         /// The part was removed.
         if (containing_part.empty())
-            continue;
+            return QuorumStatus::PartRemoved;
 
         String data;
         if (!zookeeper->tryGet(zkutil::joinZooKeeperPath(partition_path, containing_part), data))
@@ -867,7 +872,7 @@ bool StorageSimpleReplicatedMergeTree::isQuorumReached(
 
         auto entry = PartEntry::parse(data);
         if (entry.type == PartEntry::Type::Drop)
-            continue;
+            return QuorumStatus::PartRemoved;
 
         /// If the inserted part was merged or mutated in the meantime, the replicas that had it at that moment are counted as well:
         /// they have the inserted rows even if they do not have the result of the merge yet, and even if they cannot produce it,
@@ -884,7 +889,7 @@ bool StorageSimpleReplicatedMergeTree::isQuorumReached(
             satisfied = false;
     }
 
-    return satisfied;
+    return satisfied ? QuorumStatus::Reached : QuorumStatus::NotReached;
 }
 
 void StorageSimpleReplicatedMergeTree::attachRestoredParts(
