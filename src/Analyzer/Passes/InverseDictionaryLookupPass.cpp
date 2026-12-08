@@ -517,6 +517,10 @@ public:
         if (!node_function)
             return;
 
+        /// The comparison reads `dictGet` as a `GROUP BY` key from the aggregation result, which does not have the dictionary key.
+        if (readsGroupByKey(node))
+            return;
+
         const String & function_name = node_function->getFunctionName();
         /// `transform_null_in` renames user-written `in` / `notIn` to `nullIn` / `notNullIn` during resolution.
         /// `rewriteIn` requires a non-`Nullable` left-hand side and a constant without `NULL`, where both spellings agree.

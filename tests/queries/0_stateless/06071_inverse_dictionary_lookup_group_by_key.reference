@@ -1,0 +1,35 @@
+optimize_inverse_dictionary_lookup = 0
+HAVING
+b	2
+SELECT, ORDER BY
+b	1	2
+a	0	2
+c	0	2
+IN
+a	2
+b	2
+ROLLUP
+b	0	2
+b	1	1
+b	4	1
+group_by_use_nulls
+b	2
+optimize_inverse_dictionary_lookup = 1
+HAVING
+b	2
+SELECT, ORDER BY
+b	1	2
+a	0	2
+c	0	2
+IN
+a	2
+b	2
+ROLLUP
+b	0	2
+b	1	1
+b	4	1
+group_by_use_nulls
+b	2
+WHERE
+b	2
+1

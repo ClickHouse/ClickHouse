@@ -1,0 +1,38 @@
+-- Tags: no-replicated-database, no-parallel-replicas
+-- no-replicated-database, no-parallel-replicas: the dictionary is not created there.
+
+-- A comparison of a `dictGet` that is a `GROUP BY` key reads the key after aggregation, not the argument of `dictGet`.
+
+DROP DICTIONARY IF EXISTS dict;
+CREATE DICTIONARY dict (id UInt64, name String) PRIMARY KEY id
+SOURCE(CLICKHOUSE(QUERY 'SELECT number AS id, [''a'', ''b'', ''c''][number % 3 + 1] AS name FROM numbers(6)'))
+LAYOUT(FLAT()) LIFETIME(0);
+
+{% for rewrite in [0, 1] -%}
+SET optimize_inverse_dictionary_lookup = {{ rewrite }};
+SELECT 'optimize_inverse_dictionary_lookup = {{ rewrite }}';
+
+SELECT 'HAVING';
+SELECT dictGet(dict, 'name', number) AS v, count() FROM numbers(6) GROUP BY v HAVING v = 'b';
+
+SELECT 'SELECT, ORDER BY';
+SELECT dictGet(dict, 'name', number) AS v, v = 'b', count() FROM numbers(6) GROUP BY v ORDER BY v != 'b', v;
+
+SELECT 'IN';
+SELECT dictGet(dict, 'name', number) AS v, count() FROM numbers(6) GROUP BY v HAVING v IN ('a', 'b') ORDER BY v;
+
+SELECT 'ROLLUP';
+SELECT dictGet(dict, 'name', number) AS v, number, count() FROM numbers(6) GROUP BY ROLLUP(v, number) HAVING v = 'b' ORDER BY ALL;
+
+SELECT 'group_by_use_nulls';
+SELECT dictGet(dict, 'name', number) AS v, count() FROM numbers(6) GROUP BY v WITH ROLLUP HAVING v = 'b' SETTINGS group_by_use_nulls = 1;
+
+{% endfor -%}
+
+-- Before aggregation the comparison is still rewritten to a lookup of the dictionary keys.
+SET optimize_inverse_dictionary_lookup = 1;
+SELECT 'WHERE';
+SELECT dictGet(dict, 'name', number) AS v, count() FROM numbers(6) WHERE v = 'b' GROUP BY v HAVING v = 'b';
+SELECT count() FROM (EXPLAIN QUERY TREE run_passes = 1 SELECT dictGet(dict, 'name', number) AS v, count() FROM numbers(6) WHERE v = 'b' GROUP BY v HAVING v = 'b') WHERE explain LIKE '%function_name: in,%';
+
+DROP DICTIONARY dict;
