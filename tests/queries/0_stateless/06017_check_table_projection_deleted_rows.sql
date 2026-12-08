@@ -256,6 +256,44 @@ SELECT name, rows, is_broken FROM system.projection_parts WHERE database = curre
 
 DROP TABLE t_check_proj_session;
 
+-- Floating-point aggregate results depend on the order in which the rows are added up, which differs between the projection part
+-- and the check, so they are compared with a tolerance and never prove lightweight-deleted rows by themselves.
+SELECT 'floating-point aggregates';
+
+DROP TABLE IF EXISTS t_check_proj_float_healthy;
+DROP TABLE IF EXISTS t_check_proj_float_stale;
+
+-- A healthy projection whose sum rounds differently in the check: the sum of all rows rounds to the sum the projection part
+-- stores, the sum of the existing rows does not.
+CREATE TABLE t_check_proj_float_healthy (k UInt64, v Float64, PROJECTION p (SELECT sum(v)))
+ENGINE = MergeTree ORDER BY k
+SETTINGS index_granularity = 2, min_bytes_for_wide_part = 0, lightweight_mutation_projection_mode = 'rebuild';
+INSERT INTO t_check_proj_float_healthy VALUES (0, 0), (1, 0), (2, 1), (3, 1), (4, 1), (5, 1e16);
+DELETE FROM t_check_proj_float_healthy WHERE k = 2;
+CHECK TABLE t_check_proj_float_healthy SETTINGS check_query_verify_projection_deleted_rows = 1;
+SELECT name, is_broken FROM system.projection_parts WHERE database = currentDatabase() AND table = 't_check_proj_float_healthy' AND active;
+
+-- Stale projections: with `count` the lightweight-deleted rows are certain, with only a floating-point sum they are not.
+CREATE TABLE t_check_proj_float_stale
+(
+    k UInt64,
+    g UInt32,
+    f Float64,
+    PROJECTION p_float (SELECT g, sum(f) GROUP BY g),
+    PROJECTION p_float_count (SELECT g, sum(f), count() GROUP BY g)
+)
+ENGINE = MergeTree ORDER BY k
+SETTINGS min_bytes_for_wide_part = 0, lightweight_mutation_projection_mode = 'rebuild', index_granularity = 128;
+INSERT INTO t_check_proj_float_stale SELECT number, number % 4, number / 7 FROM numbers(1000);
+SYSTEM ENABLE FAILPOINT projection_calculation_ignore_lightweight_delete_mask;
+DELETE FROM t_check_proj_float_stale WHERE k % 3 = 0;
+SYSTEM DISABLE FAILPOINT projection_calculation_ignore_lightweight_delete_mask;
+CHECK TABLE t_check_proj_float_stale SETTINGS check_query_verify_projection_deleted_rows = 1;
+SELECT name, is_broken FROM system.projection_parts WHERE database = currentDatabase() AND table = 't_check_proj_float_stale' AND active ORDER BY name;
+
+DROP TABLE t_check_proj_float_healthy;
+DROP TABLE t_check_proj_float_stale;
+
 -- The names of the parts of a `ReplicatedMergeTree` table depend on the block numbers it allocates, so they are not shown.
 SELECT 'replicated';
 

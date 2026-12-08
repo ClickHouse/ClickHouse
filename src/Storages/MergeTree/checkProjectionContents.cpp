@@ -8,8 +8,15 @@
 #include <Common/ThreadStatus.h>
 #include <Core/Block.h>
 #include <Core/Settings.h>
+#include <DataTypes/DataTypeAggregateFunction.h>
+#include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/DataTypeMap.h>
+#include <DataTypes/DataTypeNullable.h>
+#include <DataTypes/DataTypeTuple.h>
 #include <Functions/FunctionFactory.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/ProcessList.h>
 #include <Interpreters/misc.h>
 #include <Interpreters/sortBlock.h>
 #include <Parsers/ASTFunction.h>
@@ -53,9 +60,29 @@ struct RowsDigest
     bool operator==(const RowsDigest & other) const { return rows == other.rows && sum == other.sum; }
 };
 
+/// Whether the values of a type can hold floating-point numbers.
+bool hasFloatingPoint(const DataTypePtr & type)
+{
+    const auto nested = removeLowCardinalityAndNullable(type);
+    if (isFloat(nested))
+        return true;
+    if (const auto * array = typeid_cast<const DataTypeArray *>(nested.get()))
+        return hasFloatingPoint(array->getNestedType());
+    if (const auto * tuple = typeid_cast<const DataTypeTuple *>(nested.get()))
+        return std::ranges::any_of(tuple->getElements(), [](const DataTypePtr & element) { return hasFloatingPoint(element); });
+    if (const auto * map = typeid_cast<const DataTypeMap *>(nested.get()))
+        return hasFloatingPoint(map->getNestedType());
+    /// The types of the values of these types are not known in advance.
+    const WhichDataType which(nested);
+    return which.isVariant() || which.isDynamic() || which.isObject();
+}
+
 /// The digest of the rows of one projection, calculated from blocks of the projection part or of its calculation.
 /// The blocks of an aggregate projection can hold several rows for one key, so they are merged by the key, as the
-/// writer of a projection part merges them, and the states are finalized before the rows are hashed.
+/// writer of a projection part merges them, and the states are finalized before the rows are hashed. The results of the
+/// aggregate functions which can hold floating-point numbers depend on the order of the rows, which differs between the
+/// projection part and the calculation, so they are not hashed: they are kept, sorted by the key, to be compared with a
+/// tolerance, see `equalUpToRounding`.
 class ProjectionDigest
 {
 public:
@@ -71,7 +98,7 @@ public:
 
         if (projection.type != ProjectionDescription::Type::Aggregate)
         {
-            addRows(block);
+            addRows(block, column_names);
             return;
         }
 
@@ -92,21 +119,39 @@ public:
             mergePending();
             if (merged.rows() != 0)
             {
-                for (auto & column : merged)
+                Names exact_columns;
+                for (const auto & name : column_names)
+                {
+                    auto & column = merged.getByName(name);
                     if (typeid_cast<const ColumnAggregateFunction *>(column.column.get()))
+                    {
                         column.column = ColumnAggregateFunction::convertToValues(IColumn::mutate(std::move(column.column)));
-                addRows(merged);
+                        column.type = assert_cast<const DataTypeAggregateFunction &>(*column.type).getReturnType();
+                        if (hasFloatingPoint(column.type))
+                        {
+                            inexact_columns.push_back(name);
+                            continue;
+                        }
+                    }
+                    exact_columns.push_back(name);
+                }
+                addRows(merged, exact_columns);
             }
         }
         return digest;
     }
 
+    /// The finalized groups of an aggregate projection, sorted by the key. Empty for a normal projection.
+    [[nodiscard]] const Block & getFinalized() const { return merged; }
+    /// The results of the aggregate functions which are not in the digest, see `finish`.
+    [[nodiscard]] const Names & getInexactColumns() const { return inexact_columns; }
+
 private:
-    void addRows(const Block & block)
+    void addRows(const Block & block, const Names & names)
     {
         std::vector<ColumnPtr> columns;
-        columns.reserve(column_names.size());
-        for (const auto & name : column_names)
+        columns.reserve(names.size());
+        for (const auto & name : names)
             columns.push_back(block.getByName(name).column->convertToFullIfWrapped()->convertToFullColumnIfLowCardinality());
 
         for (size_t row = 0; row < block.rows(); ++row)
@@ -178,19 +223,77 @@ private:
     const ProjectionDescription & projection;
     Names column_names;
     RowsDigest digest;
+    Names inexact_columns;
 
     Blocks pending;
     size_t pending_rows = 0;
     Block merged;
 };
 
+/// Whether the results of the aggregate functions which can hold floating-point numbers are equal up to rounding, in two
+/// finalized aggregate projections whose keys and other results are equal, so their groups are in the same order.
+bool equalUpToRounding(const Block & left, const Block & right, const Names & columns)
+{
+    if (left.rows() != right.rows())
+        return false;
+
+    for (const auto & name : columns)
+    {
+        const auto & left_column = left.getByName(name);
+        const auto & right_column = *right.getByName(name).column;
+        const auto type = removeNullable(left_column.type);
+
+        if (!isFloat(type))
+        {
+            /// A composite value with floating-point numbers inside, which are compared as they are.
+            for (size_t row = 0; row < left.rows(); ++row)
+                if (left_column.column->compareAt(row, row, right_column, 1) != 0)
+                    return false;
+            continue;
+        }
+
+        /// The relative difference which rounding can explain: a sum over the values in another order differs in the last bits.
+        const double tolerance = type->getSizeOfValueInMemory() < sizeof(Float64) ? 1e-3 : 1e-9;
+        for (size_t row = 0; row < left.rows(); ++row)
+        {
+            const bool left_null = left_column.column->isNullAt(row);
+            const bool right_null = right_column.isNullAt(row);
+            if (left_null || right_null)
+            {
+                if (left_null != right_null)
+                    return false;
+                continue;
+            }
+
+            const Float64 left_value = left_column.column->getFloat64(row);
+            const Float64 right_value = right_column.getFloat64(row);
+            if (left_value == right_value || (std::isnan(left_value) && std::isnan(right_value)))
+                continue;
+            if (!(std::abs(left_value - right_value) <= tolerance * std::max(std::abs(left_value), std::abs(right_value))))
+                return false;
+        }
+    }
+    return true;
+}
+
+void throwIfQueryKilled(const ContextPtr & context)
+{
+    if (auto process_list_element = context->getProcessListElement())
+        process_list_element->throwIfKilled();
+}
+
 /// Reads the columns of a part as they are stored, which is what the projection parts of the part were calculated from. So no
 /// patch parts and no mutations are applied on the fly: they are in neither the part nor its projection parts. The columns which
 /// projections use cannot be renamed, see `MergeTreeData::checkAlterIsPossible`.
+/// The pipeline belongs to the process of the query, so `KILL QUERY` and the time limits of the query stop it.
 QueryPipeline readPart(
-    const MergeTreeData & storage, const StorageMetadataPtr & metadata, const MergeTreeData::DataPartPtr & part, Names columns)
+    const MergeTreeData & storage,
+    const StorageMetadataPtr & metadata,
+    const MergeTreeData::DataPartPtr & part,
+    Names columns,
+    const ContextPtr & context)
 {
-    return QueryPipeline(createMergeTreeSequentialSource(
+    QueryPipeline pipeline(createMergeTreeSequentialSource(
         MergeTreeSequentialSourceType::Merge,
         storage,
         std::make_shared<StorageSnapshot>(storage, metadata),
@@ -203,6 +306,8 @@ QueryPipeline readPart(
         /*apply_deleted_mask=*/ false,
         /*read_with_direct_io=*/ false,
         /*allow_remote_fs_prefetch=*/ false));
+    pipeline.setProcessListElement(context->getProcessListElement());
+    return pipeline;
 }
 
 /// Returns why the query of a projection cannot be calculated again with the same result, or an empty optional if it can.
@@ -380,12 +485,13 @@ ProjectionContentsCheckResult checkProjectionContents(const MergeTreeData::DataP
             calculation_thread_group = ThreadGroup::createWithQueryContext(calculation_context, std::move(query_thread_group));
         ThreadGroupSwitcher switcher(std::move(calculation_thread_group), ThreadName::UNKNOWN, /*allow_existing_group=*/ true);
 
-        auto pipeline = readPart(storage, metadata_snapshot, part, Names(columns_to_read.begin(), columns_to_read.end()));
+        auto pipeline = readPart(storage, metadata_snapshot, part, Names(columns_to_read.begin(), columns_to_read.end()), context);
         PullingPipelineExecutor executor(pipeline);
         Block block;
         UInt64 starting_offset = 0;
         while (executor.pull(block))
         {
+            throwIfQueryKilled(context);
             if (block.rows() == 0)
                 continue;
 
@@ -407,13 +513,14 @@ ProjectionContentsCheckResult checkProjectionContents(const MergeTreeData::DataP
 
         ProjectionDigest stored(description, projection.columns_to_compare);
         {
-            auto pipeline = readPart(storage, description.metadata, projection.projection_part, projection.columns_to_compare);
+            auto pipeline = readPart(storage, description.metadata, projection.projection_part, projection.columns_to_compare, context);
             PullingPipelineExecutor executor(pipeline);
             while (true)
             {
                 Block block;
                 if (!executor.pull(block))
                     break;
+                throwIfQueryKilled(context);
                 stored.add(std::move(block));
             }
         }
@@ -423,7 +530,21 @@ ProjectionContentsCheckResult checkProjectionContents(const MergeTreeData::DataP
         const RowsDigest with_all_rows = projection.with_all_rows.finish();
 
         if (stored_digest == with_existing_rows)
+        {
+            if (equalUpToRounding(stored.getFinalized(), projection.with_existing_rows.getFinalized(), stored.getInexactColumns()))
+                continue;
+
+            /// Lightweight-deleted rows can explain the difference, but only in floating-point results, which can also differ by
+            /// rounding: marking a projection broken requires a certain cause, see below.
+            appendLine(result.note, fmt::format(
+                "Projection {} of part {} could not be verified: its floating-point aggregate results differ from the calculation "
+                "from the existing rows of the part by more than rounding explains, while its keys and its other results match it",
+                description.name, part->name));
             continue;
+        }
+
+        /// The digests do not include floating-point aggregate results, so a projection part is found to hold lightweight-deleted
+        /// rows only by exact values, which rounding cannot change: keys, counts, and so on.
 
         if (stored_digest == with_all_rows)
         {
@@ -467,7 +588,7 @@ CheckResult addProjectionContentsCheck(const MergeTreeData::DataPartPtr & part, 
     }
     catch (...)
     {
-        if (isRetryableException(std::current_exception()))
+        if (isRetryableException(std::current_exception()) || isQueryCancellation(std::current_exception()))
             throw;
         projections.error = getCurrentExceptionMessage(false);
     }
