@@ -148,6 +148,30 @@ SELECT JSON_QUERY(CAST('{"a":[1,{"b":2}]}', 'JSON'), '$.a[1].b') FROM numbers(3)
 SELECT JSON_QUERY(CAST('{"a":[1,{"b":2}]}', 'JSON'), '$.a[1].b', number) FROM numbers(3);
 DROP TABLE t_types;
 
+-- 512-bit numbers in typed paths, also inside Array, Variant, Map, Tuple and Nullable.
+SELECT '512-bit numbers';
+DROP TABLE IF EXISTS t_512;
+CREATE TABLE t_512
+(
+    id UInt32,
+    j JSON(i Int512, u UInt512, d Decimal(153, 1), dh Decimal(153, 150), a Array(Int512), v Variant(Int512, String),
+        m Map(String, UInt512), t Tuple(x Decimal(153, 2), y Int512), n Nullable(Int512))
+)
+ENGINE = Memory;
+INSERT INTO t_512 SELECT id, s FROM VALUES('id UInt32, s String',
+    (1, '{"i":-18446744073709551616,"u":115792089237316195423570985008687907853269984665640564039457584007913129639936,"d":-1.5,"dh":0.125,"a":[1,-57896044618658097711785492504343953926634992332820282019728792003956564819969],"v":-18446744073709551617,"m":{"k":18446744073709551616},"t":{"x":2.25,"y":-1},"n":5}'),
+    (2, '{"i":-6703903964971298549787012499102923063739682910296196688861780721860882015036773488400937149083451713845015929093243025426876941405973284973216824503042048,"u":13407807929942597099574024998205846127479365820592393377723561443721764030073546976801874298166903427690031858186486050853753882811946569946433649006084095,"d":"12345678901234567890123456789012345678901234567890123456789012345678901234567890.5","dh":-1.333,"a":[],"v":"text","m":{},"t":{"x":-0.01,"y":0},"n":null}'),
+    (3, '{}'));
+WITH ['$', '$.i', '$.u', '$.d', '$.dh', '$.a', '$.a[0]', '$.a[1]', '$.a[*]', '$.v', '$.m', '$.m.k', '$.t', '$.t.x', '$.t.y', '$.n', '$.z'] AS P
+SELECT id,
+    arrayFilter((p, x, y) -> x != y, P, JSON_EXISTS(j, P), JSON_EXISTS(j::String, P)),
+    arrayFilter((p, x, y) -> x != y, P, JSON_VALUE(j, P), JSON_VALUE(j::String, P)),
+    arrayFilter((p, x, y) -> x != y, P, JSON_QUERY(j, P), JSON_QUERY(j::String, P)),
+    length(arrayFilter(x -> x != '', JSON_QUERY(j, P)))
+FROM t_512 ORDER BY id;
+SELECT id, JSON_QUERY(j, '$') FROM t_512 ORDER BY id;
+DROP TABLE t_512;
+
 SELECT 'escaped dots';
 DROP TABLE t;
 CREATE TABLE t (id UInt32, j JSON) ENGINE = Memory;
