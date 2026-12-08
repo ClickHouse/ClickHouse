@@ -638,6 +638,9 @@ void listFilesWithRegexpMatchingImpl(
         (void)fs::canonical(pathFromString(candidate), canon_ec);
         if (canon_ec)
         {
+            /// A directory the walk entered but cannot search is skipped, as listing it does below.
+            if (canon_ec == std::errc::permission_denied && 0 != ::access(path_for_ls.c_str(), X_OK))
+                return;
             skipUnresolvableOrThrow(canon_ec, candidate);
             notePathLimitSkip(canon_ec, candidate, nullptr, pruning, SkippedYield::Match, SkippedYield::Match);
             return;
