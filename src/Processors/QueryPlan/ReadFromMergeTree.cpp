@@ -3822,7 +3822,7 @@ std::optional<PrimaryKeyWithMaterializedExpressions> substituteMaterializedColum
             return {};
 
     key.reverse_flags = primary_key.reverse_flags;
-    PrimaryKeyWithMaterializedExpressions result{defaults_context, std::move(key), {}};
+    PrimaryKeyWithMaterializedExpressions result{defaults_context, key, {}};
     for (size_t i : positions)
         result.columns.insert(primary_key.column_names[i]);
     return result;
@@ -3841,7 +3841,7 @@ ConditionTemplate<KeyCondition>::Ptr ReadFromMergeTree::buildPrimaryKeyCondition
     std::shared_ptr<const PrimaryKeyWithMaterializedExpressions> substituted;
     if (filter.dag && filter.dag->dag && query_context->getSettingsRef()[Setting::optimize_use_materialized_columns_in_primary_key])
         if (auto key = substituteMaterializedColumnsInPrimaryKey(metadata_snapshot, data, query_context))
-            substituted = std::make_shared<const PrimaryKeyWithMaterializedExpressions>(std::move(*key));
+            substituted = std::make_shared<const PrimaryKeyWithMaterializedExpressions>(*key);
     uses_materialized_expressions = substituted != nullptr;
     if (substituted)
         materialized_expressions_required_columns = substituted->key.expression->getRequiredColumns();
