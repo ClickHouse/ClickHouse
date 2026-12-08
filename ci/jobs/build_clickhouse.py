@@ -44,7 +44,7 @@ BUILD_TYPE_TO_CMAKE = {
     BuildTypes.ARM_TIDY: f"     cmake --debug-trycompile -DCMAKE_VERBOSE_MAKEFILE=1 -LA -DCMAKE_BUILD_TYPE=Debug -DENABLE_THINLTO=0 -DSANITIZE=          -DENABLE_CHECK_HEAVY_BUILDS=1 -DBUILD_STRIPPED_BINARY=1 -DENABLE_CLICKHOUSE_SELF_EXTRACTING=1 -DCMAKE_C_COMPILER={ToolSet.COMPILER_C} -DCMAKE_CXX_COMPILER={ToolSet.COMPILER_CPP} -DCOMPILER_CACHE={ToolSet.COMPILER_CACHE_LEGACY} -DCMAKE_TOOLCHAIN_FILE={repo_path_normalized}/cmake/linux/toolchain-aarch64.cmake -DENABLE_BUILD_PROFILING=0 -DENABLE_TESTS=1 -DENABLE_LEXER_TEST=1 -DENABLE_UTILS=1 -DCMAKE_FIND_PACKAGE_NO_PACKAGE_REGISTRY=ON -DENABLE_CLANG_TIDY=1 -DENABLE_EXAMPLES=1 -DENABLE_BUZZHOUSE=1",
     BuildTypes.AMD_DARWIN: f"   cmake --debug-trycompile -DCMAKE_VERBOSE_MAKEFILE=1 -LA -DCMAKE_BUILD_TYPE=None  -DENABLE_THINLTO=0 -DSANITIZE=          -DENABLE_CHECK_HEAVY_BUILDS=1 -DBUILD_STRIPPED_BINARY=1 -DENABLE_CLICKHOUSE_SELF_EXTRACTING=1 -DCMAKE_C_COMPILER={ToolSet.COMPILER_C} -DCMAKE_CXX_COMPILER={ToolSet.COMPILER_CPP} -DCOMPILER_CACHE={ToolSet.COMPILER_CACHE_LEGACY} -DCMAKE_TOOLCHAIN_FILE={repo_path_normalized}/cmake/darwin/toolchain-x86_64.cmake -DENABLE_BUILD_PROFILING=1 -DENABLE_TESTS=0 -DENABLE_LEXER_TEST=0 -DENABLE_UTILS=0 -DCMAKE_FIND_PACKAGE_NO_PACKAGE_REGISTRY=ON -DCMAKE_AR:FILEPATH=/cctools/bin/x86_64-apple-darwin-ar -DCMAKE_INSTALL_NAME_TOOL=/cctools/bin/x86_64-apple-darwin-install_name_tool -DCMAKE_RANLIB:FILEPATH=/cctools/bin/x86_64-apple-darwin-ranlib -DLINKER_NAME=/cctools/bin/x86_64-apple-darwin-ld",
     BuildTypes.ARM_DARWIN: f"   cmake --debug-trycompile -DCMAKE_VERBOSE_MAKEFILE=1 -LA -DCMAKE_BUILD_TYPE=None  -DENABLE_THINLTO=0 -DSANITIZE=          -DENABLE_CHECK_HEAVY_BUILDS=1 -DBUILD_STRIPPED_BINARY=1 -DENABLE_CLICKHOUSE_SELF_EXTRACTING=1 -DCMAKE_C_COMPILER={ToolSet.COMPILER_C} -DCMAKE_CXX_COMPILER={ToolSet.COMPILER_CPP} -DCOMPILER_CACHE={ToolSet.COMPILER_CACHE_LEGACY} -DCMAKE_TOOLCHAIN_FILE={repo_path_normalized}/cmake/darwin/toolchain-aarch64.cmake -DENABLE_BUILD_PROFILING=1 -DENABLE_TESTS=1 -DENABLE_LEXER_TEST=0 -DENABLE_UTILS=0 -DCMAKE_FIND_PACKAGE_NO_PACKAGE_REGISTRY=ON -DCMAKE_AR:FILEPATH=/cctools/bin/aarch64-apple-darwin-ar -DCMAKE_INSTALL_NAME_TOOL=/cctools/bin/aarch64-apple-darwin-install_name_tool -DCMAKE_RANLIB:FILEPATH=/cctools/bin/aarch64-apple-darwin-ranlib -DLINKER_NAME=/cctools/bin/aarch64-apple-darwin-ld",
-    BuildTypes.AMD_WINDOWS: f"  cmake --debug-trycompile -DCMAKE_VERBOSE_MAKEFILE=1 -LA -DCMAKE_BUILD_TYPE=None  -DENABLE_THINLTO=0 -DSANITIZE=          -DENABLE_CHECK_HEAVY_BUILDS=1 -DBUILD_STRIPPED_BINARY=1 -DENABLE_CLICKHOUSE_SELF_EXTRACTING=0 -DCMAKE_C_COMPILER={ToolSet.COMPILER_C} -DCMAKE_CXX_COMPILER={ToolSet.COMPILER_CPP} -DCOMPILER_CACHE={ToolSet.COMPILER_CACHE_LEGACY} -DCMAKE_TOOLCHAIN_FILE={repo_path_normalized}/cmake/windows/toolchain-x86_64.cmake -DENABLE_BUILD_PROFILING=1 -DENABLE_LIBRARIES=OFF -DENABLE_TESTS=0 -DENABLE_LEXER_TEST=0 -DENABLE_UTILS=0 -DENABLE_CLICKHOUSE_ALL=0 -DCMAKE_FIND_PACKAGE_NO_PACKAGE_REGISTRY=ON",
+    BuildTypes.AMD_WINDOWS: f"  cmake --debug-trycompile -DCMAKE_VERBOSE_MAKEFILE=1 -LA -DCMAKE_BUILD_TYPE=None  -DENABLE_THINLTO=0 -DSANITIZE=          -DENABLE_CHECK_HEAVY_BUILDS=1 -DBUILD_STRIPPED_BINARY=1 -DENABLE_CLICKHOUSE_SELF_EXTRACTING=1 -DCMAKE_C_COMPILER={ToolSet.COMPILER_C} -DCMAKE_CXX_COMPILER={ToolSet.COMPILER_CPP} -DCOMPILER_CACHE={ToolSet.COMPILER_CACHE_LEGACY} -DCMAKE_TOOLCHAIN_FILE={repo_path_normalized}/cmake/windows/toolchain-x86_64.cmake -DENABLE_BUILD_PROFILING=1 -DENABLE_LIBRARIES=OFF -DENABLE_TESTS=0 -DENABLE_LEXER_TEST=0 -DENABLE_UTILS=0 -DENABLE_CLICKHOUSE_ALL=0 -DCMAKE_FIND_PACKAGE_NO_PACKAGE_REGISTRY=ON",
     BuildTypes.ARM_V80COMPAT: f"cmake --debug-trycompile -DCMAKE_VERBOSE_MAKEFILE=1 -LA -DCMAKE_BUILD_TYPE=None  -DENABLE_THINLTO=0 -DSANITIZE=          -DENABLE_CHECK_HEAVY_BUILDS=1 -DBUILD_STRIPPED_BINARY=1 -DENABLE_CLICKHOUSE_SELF_EXTRACTING=1 -DCMAKE_C_COMPILER={ToolSet.COMPILER_C} -DCMAKE_CXX_COMPILER={ToolSet.COMPILER_CPP} -DCOMPILER_CACHE={ToolSet.COMPILER_CACHE}        -DCMAKE_TOOLCHAIN_FILE={repo_path_normalized}/cmake/linux/toolchain-aarch64.cmake -DNO_ARMV81_OR_HIGHER=1 -DENABLE_BUILD_PROFILING=1 -DENABLE_TESTS=0 -DENABLE_LEXER_TEST=0 -DENABLE_UTILS=0 -DCMAKE_FIND_PACKAGE_NO_PACKAGE_REGISTRY=ON",
     BuildTypes.AMD_FREEBSD: f"  cmake --debug-trycompile -DCMAKE_VERBOSE_MAKEFILE=1 -LA -DCMAKE_BUILD_TYPE=None  -DENABLE_THINLTO=0 -DSANITIZE=          -DENABLE_CHECK_HEAVY_BUILDS=1 -DBUILD_STRIPPED_BINARY=1 -DENABLE_CLICKHOUSE_SELF_EXTRACTING=1 -DCMAKE_C_COMPILER={ToolSet.COMPILER_C} -DCMAKE_CXX_COMPILER={ToolSet.COMPILER_CPP} -DCOMPILER_CACHE={ToolSet.COMPILER_CACHE_LEGACY} -DCMAKE_TOOLCHAIN_FILE={repo_path_normalized}/cmake/freebsd/toolchain-x86_64.cmake -DENABLE_BUILD_PROFILING=1 -DENABLE_TESTS=0 -DENABLE_LEXER_TEST=0 -DENABLE_UTILS=0 -DCMAKE_FIND_PACKAGE_NO_PACKAGE_REGISTRY=ON",
     BuildTypes.AMD_ILLUMOS: f"  cmake --debug-trycompile -DCMAKE_VERBOSE_MAKEFILE=1 -LA -DCMAKE_BUILD_TYPE=None  -DENABLE_THINLTO=0 -DSANITIZE=          -DENABLE_CHECK_HEAVY_BUILDS=1 -DBUILD_STRIPPED_BINARY=1 -DSPLIT_DEBUG_SYMBOLS=ON -DENABLE_CLICKHOUSE_SELF_EXTRACTING=1 -DCMAKE_C_COMPILER={ToolSet.COMPILER_C} -DCMAKE_CXX_COMPILER={ToolSet.COMPILER_CPP} -DCOMPILER_CACHE={ToolSet.COMPILER_CACHE_LEGACY} -DCMAKE_TOOLCHAIN_FILE={repo_path_normalized}/cmake/sunos/toolchain-x86_64.cmake -DENABLE_BUILD_PROFILING=1 -DENABLE_TESTS=0 -DENABLE_LEXER_TEST=0 -DENABLE_UTILS=0 -DCMAKE_FIND_PACKAGE_NO_PACKAGE_REGISTRY=ON",
@@ -746,18 +746,20 @@ def main():
         ):
             targets = "-k0 all"
         elif build_type == BuildTypes.AMD_WINDOWS:
-            # `clickhouse` rather than `clickhouse-bundle`: the bundle pulls in the symlinks,
-            # `clickhouse-keeper` and the self-extracting wrapper, none of which the Windows
-            # port has. It covers everything the port builds - the C++ runtime, the
-            # third-party libraries, Poco, all of `src` and `programs` - so a change to any of
-            # them that does not compile for Windows fails here rather than being found the
-            # next time someone cross-builds by hand.
+            # `clickhouse` rather than `clickhouse-bundle`: the bundle pulls in the symlinks
+            # and `clickhouse-keeper`, neither of which the Windows port has. It covers
+            # everything the port builds - the C++ runtime, the third-party libraries, Poco,
+            # all of `src` and `programs` - so a change to any of them that does not compile
+            # for Windows fails here rather than being found the next time someone
+            # cross-builds by hand.
             # `clickhouse-windows-ported` is built alongside it because it is derived from the
             # contrib list rather than from what the binary happens to link, so it keeps a
             # newly added third-party library covered even when nothing depends on it yet.
             # `clickhouse-windows-selftest` carries the runtime checks that answering a query
             # does not reach; it is named here because `ENABLE_UTILS` is off in this build.
-            targets = "clickhouse clickhouse-windows-ported clickhouse-windows-selftest"
+            # `self-extracting` is the published artifact: `clickhouse.exe` compressed, behind
+            # the decompressor of `utils/self-extracting-executable/decompressor_windows.cpp`.
+            targets = "clickhouse clickhouse-windows-ported clickhouse-windows-selftest self-extracting"
         else:
             targets = "clickhouse-bundle"
 
@@ -879,6 +881,7 @@ def main():
             unicode_dir = f"{Utils.cwd()}/ci/tmp/windows-unicode-files"
             plain_rewritable_dir = f"{Utils.cwd()}/ci/tmp/windows-plain-rewritable"
             cache_dir = f"{Utils.cwd()}/ci/tmp/windows-cache"
+            self_extracting_dir = f"{Utils.cwd()}/ci/tmp/windows-self-extracting"
             # A check of the output takes it with `out="$(...)" && test "$out" = ...` rather than
             # `test "$(...)" = ...`: the status of a command substitution inside an argument is
             # discarded, so a process that prints the expected result and then fails would pass.
@@ -888,6 +891,24 @@ def main():
                 (
                     "clickhouse.exe local --query \"SELECT 1\"",
                     f'{wine_env} wine {build_dir}/programs/clickhouse.exe local --query "SELECT 1"',
+                ),
+                # The published artifact is the self-extracting executable. The check runs a
+                # copy of it, because the first run replaces the file with the program: the
+                # copy must become identical to `programs/clickhouse.exe`, and the query must
+                # be answered by that very run. What remains of the self-extracting executable,
+                # `clickhouse.exe.compressed`, cannot be deleted during that run, so the program
+                # deletes it when it starts the next time: nothing else must be left after the
+                # second run. See `utils/self-extracting-executable/decompressor_windows.cpp`.
+                (
+                    "Self-extracting clickhouse.exe",
+                    f"rm -rf {self_extracting_dir} && mkdir -p {self_extracting_dir}"
+                    f" && cp {build_dir}/programs/self-extracting/clickhouse.exe {self_extracting_dir}/clickhouse.exe"
+                    f" && out=\"$({wine_env} wine {self_extracting_dir}/clickhouse.exe local --query \"SELECT 1\")\""
+                    f" && test \"$out\" = 1"
+                    f" && cmp {self_extracting_dir}/clickhouse.exe {build_dir}/programs/clickhouse.exe"
+                    f" && out=\"$({wine_env} wine {self_extracting_dir}/clickhouse.exe local --query \"SELECT 2\")\""
+                    f" && test \"$out\" = 2"
+                    f" && ls -l {self_extracting_dir} && test \"$(ls {self_extracting_dir})\" = clickhouse.exe",
                 ),
                 # Answering a query leaves the rest of the port untested: the emulation
                 # of socket flags Winsock does not have, and the memory limit a job
