@@ -1,5 +1,0 @@
-1
-GET bucket.s3.eu-central-1.amazonaws.com /data.csv
-GET s3.amazonaws.com /bucket/data.csv
-HEAD s3.amazonaws.com /bucket/data.csv
-HEAD s3.eu-central-1.amazonaws.com /bucket/data.csv

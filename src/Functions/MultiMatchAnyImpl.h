@@ -3,6 +3,7 @@
 #include <base/types.h>
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnString.h>
+#include <DataTypes/DataTypesNumber.h>
 #include <Functions/checkHyperscanRegexp.h>
 #include <Functions/Regexps.h>
 
@@ -54,8 +55,8 @@ struct MultiMatchAnyImpl
     }
 
     static void vectorConstant(
-        ColumnString::CharsView haystack_data,
-        ColumnString::OffsetsView haystack_offsets,
+        const ColumnString::Chars & haystack_data,
+        const ColumnString::Offsets & haystack_offsets,
         const Array & needles_arr,
         PaddedPODArray<ResultType> & res,
         PaddedPODArray<UInt64> & offsets,
@@ -69,8 +70,8 @@ struct MultiMatchAnyImpl
     }
 
     static void vectorConstant(
-        [[maybe_unused]] ColumnString::CharsView haystack_data,
-        [[maybe_unused]] ColumnString::OffsetsView haystack_offsets,
+        [[maybe_unused]] const ColumnString::Chars & haystack_data,
+        [[maybe_unused]] const ColumnString::Offsets & haystack_offsets,
         [[maybe_unused]] const Array & needles_arr,
         [[maybe_unused]] PaddedPODArray<ResultType> & res,
         [[maybe_unused]] PaddedPODArray<UInt64> & /*offsets*/,
@@ -84,12 +85,23 @@ struct MultiMatchAnyImpl
 #if !USE_VECTORSCAN
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "ClickHouse has been built without Hyperscan functions");
 #else
-        VectorWithMemoryTracking<std::string_view> needles;
+        if (!allow_hyperscan)
+            throw Exception(ErrorCodes::FUNCTION_NOT_ALLOWED, "Hyperscan functions are disabled, because setting 'allow_hyperscan' is set to 0");
+
+        std::vector<std::string_view> needles;
         needles.reserve(needles_arr.size());
         for (const auto & needle : needles_arr)
             needles.emplace_back(needle.safeGet<String>());
 
-        checkHyperscanFunctionArguments(needles, allow_hyperscan, max_hyperscan_regexp_length, max_hyperscan_regexp_total_length, reject_expensive_hyperscan_regexps);
+        checkHyperscanRegexp(needles, max_hyperscan_regexp_length, max_hyperscan_regexp_total_length);
+
+        if (reject_expensive_hyperscan_regexps)
+        {
+            SlowWithHyperscanChecker checker;
+            for (auto needle : needles)
+                if (checker.isSlow(needle))
+                    throw Exception(ErrorCodes::HYPERSCAN_CANNOT_SCAN_TEXT, "Regular expression evaluation in vectorscan will be too slow. To ignore this error, disable setting 'reject_expensive_hyperscan_regexps'.");
+        }
 
         res.resize(input_rows_count);
 
@@ -148,10 +160,10 @@ struct MultiMatchAnyImpl
     }
 
     static void vectorVector(
-        ColumnString::CharsView haystack_data,
-        ColumnString::OffsetsView haystack_offsets,
+        const ColumnString::Chars & haystack_data,
+        const ColumnString::Offsets & haystack_offsets,
         const IColumn & needles_data,
-        ColumnArray::OffsetsView needles_offsets,
+        const ColumnArray::Offsets & needles_offsets,
         PaddedPODArray<ResultType> & res,
         PaddedPODArray<UInt64> & offsets,
         bool allow_hyperscan,
@@ -164,10 +176,10 @@ struct MultiMatchAnyImpl
     }
 
     static void vectorVector(
-        [[maybe_unused]] ColumnString::CharsView haystack_data,
-        [[maybe_unused]] ColumnString::OffsetsView haystack_offsets,
+        [[maybe_unused]] const ColumnString::Chars & haystack_data,
+        [[maybe_unused]] const ColumnString::Offsets & haystack_offsets,
         [[maybe_unused]] const IColumn & needles_data,
-        [[maybe_unused]] ColumnArray::OffsetsView needles_offsets,
+        [[maybe_unused]] const ColumnArray::Offsets & needles_offsets,
         [[maybe_unused]] PaddedPODArray<ResultType> & res,
         [[maybe_unused]] PaddedPODArray<UInt64> & /*offsets*/,
         [[maybe_unused]] std::optional<UInt32> edit_distance,
@@ -190,8 +202,7 @@ struct MultiMatchAnyImpl
 
         const ColumnString & needles_data_string = checkAndGetColumn<ColumnString>(needles_data);
 
-        VectorWithMemoryTracking<std::string_view> needles;
-        MultiRegexps::GlobalCacheCounters cache_counters;
+        std::vector<std::string_view> needles;
 
         for (size_t i = 0; i < input_rows_count; ++i)
         {
@@ -218,7 +229,7 @@ struct MultiMatchAnyImpl
                         throw Exception(ErrorCodes::HYPERSCAN_CANNOT_SCAN_TEXT, "Regular expression evaluation in vectorscan will be too slow. To ignore this error, disable setting 'reject_expensive_hyperscan_regexps'.");
             }
 
-            MultiRegexps::DeferredConstructedRegexpsPtr deferred_constructed_regexps = MultiRegexps::getOrSet</*SaveIndices*/ FindAnyIndex, WithEditDistance>(needles, edit_distance, cache_counters);
+            MultiRegexps::DeferredConstructedRegexpsPtr deferred_constructed_regexps = MultiRegexps::getOrSet</*SaveIndices*/ FindAnyIndex, WithEditDistance>(needles, edit_distance);
             MultiRegexps::Regexps * regexps = deferred_constructed_regexps->get();
             hs_scratch_t * scratch = nullptr;
             hs_error_t err = hs_clone_scratch(regexps->getScratch(), &scratch);
