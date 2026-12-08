@@ -105,7 +105,6 @@ static Optimization::ExtraSettings makeExtraSettings(const QueryPlanOptimization
         optimization_settings.enable_parallel_replicas,
         optimization_settings.short_circuit_function_evaluation_disabled,
         optimization_settings.lower_array_join_function,
-        optimization_settings.legacy_array_join_function_nondeterministic_evaluation,
         optimization_settings.enable_lazy_columns_replication,
         optimization_settings.filter_push_down_below_limit_by,
     };
@@ -263,6 +262,14 @@ void optimizeTreeFirstPass(
 
     if (!apply_local_optimizations(/*remove_unused_columns_locally=*/false))
         return;
+
+    /// a pass over the whole plan, so the local optimizations run again after it
+    if (optimization_settings.remove_unused_subcolumns && !limit_reached() && removeUnusedSubcolumns(root))
+    {
+        ++total_applied_optimizations;
+        if (!apply_local_optimizations(/*remove_unused_columns_locally=*/false))
+            return;
+    }
 
     if (!optimization_settings.remove_unused_columns)
         return;

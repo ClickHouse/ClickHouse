@@ -1074,9 +1074,12 @@ public:
     void removePartsFromWorkingSet(MergeTreeTransaction * txn, const DataPartsVector & remove, bool clear_without_timeout);
     void removePartsFromWorkingSet(MergeTreeTransaction * txn, const DataPartsVector & remove, bool clear_without_timeout, DataPartsLock & acquired_lock);
 
-    /// Removes all parts covered by drop_range from the working set parts.
+    /// Forgets the deduplication entries of a part whose transaction rolled back, so a retry of its INSERT is not a duplicate.
+    virtual void dropDeduplicationOfRolledBackPart(const IMergeTreeDataPart & /*part*/) {}
+
+    /// Removes all parts covered by drop_range from the working set parts and returns the ones that were active.
     /// Used in REPLACE PARTITION command.
-    void removePartsInRangeFromWorkingSet(
+    DataPartsVector removePartsInRangeFromWorkingSet(
         MergeTreeTransaction * txn, const MergeTreePartInfo & drop_range, DataPartsLock & lock, bool clear_without_timeout);
 
     DataPartsVector grabActivePartsToRemoveForDropRange(
@@ -1840,11 +1843,17 @@ public:
 
     static MergingParams getMergingParamsForPatchParts();
 
-    /// Whether a new lightweight update can run: `supportsPatchParts` and no column is named like a patch part virtual column.
+    /// Whether a new lightweight update can be executed. In addition to `supportsPatchParts`, it requires
+    /// `enable_block_number_column` and `enable_block_offset_column` to be enabled in the definition of the table
+    /// and not only by the server configuration: only then it is known that all parts were written with them.
+    /// It also requires that no column is named like a patch part virtual column.
     std::expected<void, PreformattedMessage> supportsLightweightUpdate() const override;
 
     /// Whether the table may have patch parts, according to the settings in effect.
     std::expected<void, PreformattedMessage> supportsPatchParts() const;
+
+    /// Whether the setting is enabled in the definition of the table (the SETTINGS clause), under any of its names.
+    static bool isSettingEnabledInDefinition(const StorageInMemoryMetadata & metadata, std::string_view setting_name);
 
     /// Whether a lightweight update may change @updated_columns: it does not recalculate the TTL infos
     /// of the parts it patches, so it must not change a column that a TTL expression depends on.

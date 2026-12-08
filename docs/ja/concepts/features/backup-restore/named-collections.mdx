@@ -1,5 +1,5 @@
 ---
-description: 'BACKUP および RESTORE における SQL で作成された名前付きコレクションの扱いと、それを制御する設定および権限について説明します。'
+description: 'BACKUP および RESTORE における DDL で作成された名前付きコレクションの扱いと、それを制御する設定および権限について説明します。'
 sidebarTitle: '名前付きコレクション'
 slug: /operations/backup/named-collections
 title: '名前付きコレクションのバックアップと復元'
@@ -7,7 +7,7 @@ keywords: ['backup', 'restore', 'named collections', 'backup_named_collections',
 doc_type: 'reference'
 ---
 
-SQL で作成された[名前付きコレクション](/ja/concepts/features/configuration/server-config/named-collections)は、
+DDL で作成された[名前付きコレクション](/ja/concepts/features/configuration/server-config/named-collections)は、
 `system.named_collections` テーブルを介してバックアップにエクスポートし、そこから復元できます。
 エクスポートされたコレクションには、シークレット値を含むすべての値が含まれます。そのため、コレクションのバックアップと
 復元は専用の権限と設定によって制御されます。これらについては本ページで説明します。
