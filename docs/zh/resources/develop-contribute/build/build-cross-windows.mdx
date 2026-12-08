@@ -13,8 +13,8 @@ doc_type: 'guide'
 :::note
 Windows 移植**尚未完成**。CI 会针对每个提交到 `master` 的拉取请求链接 `clickhouse.exe`
 (提交到发布分支的回移拉取请求除外) ，然后在 Wine 下执行它
-(参见 [CI](#ci)) ——即用 `clickhouse-local` 运行一个简单查询，这也是该移植目前
-实际运行到的程度。尚未在真实的 Windows 机器上运行过任何内容，也没有任何测试套件
+(参见 [CI](#ci)) ——即用 `clickhouse-local` 运行一个简单查询。在 Windows 系统上，该二进制文件
+仅经过手动试用 (参见[在 Windows 上试用](#try-it-on-windows)) ，也没有任何测试套件
 针对它运行。[剩余工作](#remaining-work)按子系统列出了尚待完成的内容。
 :::
 
@@ -83,6 +83,45 @@ Windows 机器，可以使用 Wine 进行测试——但请注意，`x86_64` PE 
 wine build-windows/programs/clickhouse.exe local --query "SELECT 1"
 ```
 
+## 在 Windows 上试用 {#try-it-on-windows}
+
+试用此移植版本无需交叉构建：CI 会发布 `master` 分支最新提交的二进制文件 (参见 [CI](#ci)) ，安装脚本会自动下载该文件。在命令提示符或
+PowerShell 中运行：
+
+```powershell
+curl.exe https://clickhouse.com/ | cmd
+```
+
+在 Git Bash、MSYS2 或 Cygwin 中，命令与 Linux 上相同，为 `curl https://clickhouse.com/ | sh`。两种方式都会
+将 `clickhouse.exe` 下载到当前目录。该二进制文件需要支持 AVX2 的 x86-64 处理器，
+ARM64 上的 Windows 11 则通过模拟方式运行它。
+
+下载得到的是一个自解压可执行程序。首次运行时，它会输出
+`Decompressing the binary`，用同名程序替换自身，并以相同参数运行该
+程序。此后，`clickhouse.exe` 就是程序本身。在其旁边生成的文件
+`clickhouse.exe.compressed` 会在再次启动 `clickhouse.exe` 时被删除。
+参见[自解压可执行程序](#the-self-extracting-executable)。
+
+该脚本为 `docs/_includes/install/universal.sh`，两种解释器共用这一个文件：其开头
+几行对 `cmd` 而言是批处理文件，对 shell 而言则是 here-document。脚本中的注释
+解释了具体细节，修改这些行之前请先阅读。
+
+截至目前，该二进制文件在 Windows 上的运行情况如下，均为手动测试，测试系统为 Windows Server 2022、
+Windows Server 2025 以及 ARM64 上的 Windows 11：在命令提示符、Windows
+PowerShell、PowerShell 7、Git Bash 和 MSYS2 中运行安装脚本；运行 `clickhouse.exe local`，查询分别来自
+命令行和标准输入，数据分别来自管道、本地文件以及通过 HTTPS 访问的
+`url` 表函数，并在伪控制台中以交互式方式使用；
+运行 `clickhouse.exe client`，通过 TLS 向远程服务器发送一条查询。以上测试均运行正常，
+除此之外尚未测试其他场景。
+
+自解压可执行程序的首次运行同样在上述系统上进行了测试：
+参数、标准输入和退出码均能正确传递；从包含空格和
+非 ASCII 字符的路径运行；通过 `PATH` 按名称运行；从同一文件同时启动四个进程；
+在程序运行期间终止解压器；首次运行期间按下 Ctrl+C；首次运行期间
+关闭控制台 (在三个系统中的两个上测试) ；在设置了内存限制的作业中
+进行首次运行；文件已截断或已损坏的情况，此时会报告错误并保留文件原样；
+以及在伪控制台中以交互式方式使用 `clickhouse.exe local`。
+
 ## 当前状态 {#current-state}
 
 目前已可在 Windows 上构建的内容：
@@ -119,10 +158,11 @@ wine build-windows/programs/clickhouse.exe local --query "SELECT 1"
 
 **运行更多部分。** CI 会在每个
 拉取请求上通过 Wine 执行 `clickhouse.exe local --query "SELECT 1"` (覆盖启动路径和一条管道) ，此外还会运行
-`utils/windows-selftest` 中的针对性检查。除此之外的部分都尚未实际运行过：客户端连接真实
-服务器、`clickhouse-local` 处理实际文件、任何测试套件，以及在真实
-Windows 机器上 (而非 Wine 中) 运行该二进制文件。Wine 对平台的许多部分只做了桩实现，因此某些行为
-在其中根本无法检查 (参见 [CI](#ci)) 。如果开发主机不是 `x86_64`，请注意：`x86_64` PE 需要 `x86_64` 主机，或者 FEX 之类的模拟器，而 ARM 上的 Wine
+`utils/windows-selftest` 中的针对性检查。除此之外，仅在 Windows 上做过少数几次手动运行，列于
+[在 Windows 上试用](#try-it-on-windows) 中。目前尚未运行过任何测试套件：既没有在 Wine 上运行过 (Wine
+对平台的许多部分只做了桩实现，因此某些行为在其中根本无法检查，参见
+[CI](#ci)) ，也没有在 Windows 上运行过，而在 Windows 上，CI 发布的二进制文件无需
+交叉构建即可直接运行。如果开发主机不是 `x86_64`，请注意：`x86_64` PE 需要 `x86_64` 主机，或者 FEX 之类的模拟器，而 ARM 上的 Wine
 并不附带此类模拟器。
 
 **调试信息。** 在 Windows 上，构建会传入 `-g0`。PE 映像不能超过 4 GiB，而该二进制文件的 DWARF
@@ -177,17 +217,62 @@ Windows 下的设计方案，而不是简单地做个桩实现。
 `ERROR_INVALID_HANDLE` 失败。`_isatty` 也不能用来检测“是否为控制台”：对于所有字符设备 (包括 `NUL` 和控制台输入句柄) ，它都返回 true，
 因此唯一可用的谓词就是控制台调用本身能否成功。预计还会遇到更多此类情形：代码能编译通过，与 POSIX 代码如出一辙，却是错的。
 
+## 自解压可执行程序 {#the-self-extracting-executable}
+
+CI 为其他平台发布的二进制文件都是自解压可执行程序：由一个小型解压器加上使用 zstd 压缩的程序组成。Windows 版本采用相同的
+布局，并由同一个压缩器生成，该压缩器在构建主机上运行。它的解压器是一个
+单独的程序 `utils/self-extracting-executable/decompressor_windows.cpp`，因为
+POSIX 版本依赖于 Windows 所不具备的两项功能：
+
+* 没有 `exec`。解压器以子进程的方式启动程序，为其提供独立的
+  命令行和标准句柄，等待其结束，并返回其退出码。子进程位于一个
+  作业对象中，因此会与解压器一同终止。程序会向其所在作业查询
+  内存限制，而它只能查询最内层的作业，因此如果解压器本身位于一个
+  设有内存限制的作业中 (例如容器的作业) ，新作业会沿用该限制。
+  控制台事件交由程序处理：解压器会忽略 Ctrl+C；控制台
+  关闭时，解压器会等待程序结束，程序可用于收尾的时间与直接运行时相同。
+* 正在运行的程序文件可以重命名，但不能删除或覆盖。
+  解压器将程序写入 `clickhouse.exe.decompressed`，将自身文件重命名为
+  `clickhouse.exe.compressed`，再将程序重命名为 `clickhouse.exe`。文件
+  `clickhouse.exe.compressed` 只能在解压器退出后删除，而解压器要等到程序结束后才会退出。
+  因此该文件在首次运行后会保留下来，由程序在下次启动时删除
+  (参见 `programs/main.cpp` 中的 `removeSelfExtractingExecutable`) 。
+  在 ARM64 版 Windows 上，解压器退出后该文件仍会被占用约 100 ms，
+  占用者似乎是 x86-64 模拟服务；在此期间启动的程序会将该文件留给下一次启动来删除。
+  最初尝试过使用一个进程，等待解压器退出后立即删除该文件，但出于同样的原因，该方法仅在 x86-64 上有效。
+
+以上所有操作仅在首次运行时发生。如果同时从同一文件启动多个进程，
+其中一个进程负责解压，其余进程等待解压完成后再运行程序。
+
+Windows 二进制文件没有去除符号的变体。它不包含调试信息，其中约四分之一
+是符号表。
+
 ## CI {#ci}
 
-`Build (amd_windows)` 作业会构建 `clickhouse`、`clickhouse-windows-ported` 和
-`clickhouse-windows-selftest`。该作业
+`Build (amd_windows)` 作业会构建 `clickhouse`、`clickhouse-windows-ported`、
+`clickhouse-windows-selftest` 和 `self-extracting`。该作业
 由 `ci/defs/defs.py` 中的 `BuildTypes.AMD_WINDOWS` 定义，其 cmake 标志位于
 `ci/jobs/build_clickhouse.py` 中，运行在 `clickhouse/binary-builder` 镜像中，该镜像
-安装了 `mingw-w64`。该作业不发布任何制品：`clickhouse.exe` 目前还不能交付
-给任何人使用。
+安装了 `mingw-w64`。
 
-该作业仅属于 `PR` 工作流。`BackportPR` 工作流不会运行它，因此
-cherry-pick 到发布分支的变更可能会破坏 Windows 构建版本，而 CI 不会给出任何提示。
+该作业会将 `clickhouse.exe` 作为制品发布，并在其 CI 报告中提供链接。与其他平台一样，它是一个
+自解压可执行程序 (参见
+[自解压可执行程序](#the-self-extracting-executable)) ，因此可以
+下载到 Windows 机器上直接运行：大小约为 90 MB，而非 440 MB。
+CI 中没有其他环节使用它。与其他平台的二进制文件一样，`master` 中最新提交的二进制文件也可以通过
+固定地址获取：
+
+```text
+https://builds.clickhouse.com/master/windows/clickhouse.exe
+```
+
+安装脚本会从那里下载它 (参见 [在 Windows 上试用](#try-it-on-windows)) 。
+这是一个尚未完成的移植版本的二进制文件 (参见 [剩余工作](#remaining-work)) ：
+发布它是为了让用户无需交叉构建即可试用该移植，而不是作为受支持的构建版本。
+
+该作业属于 `PR` 和 `MasterCI` 工作流。`BackportPR` 和 `ReleaseBranchCI`
+工作流不会运行它，因此 cherry-pick 到发布分支的变更可能会破坏 Windows 构建版本，
+而 CI 不会给出任何提示。
 
 随后，该作业会在 Wine 下**运行**构建产物：`clickhouse.exe --version` 和
 `clickhouse.exe local --query "SELECT 1"`。正因如此，在这里的所有交叉构建中，唯有这一个
@@ -198,11 +283,15 @@ Wine 不附带 `x86` 模拟器——这也是 `binary-builder` 在 `amd64` 上�
 `setThreadName`、回环 `WakeupFd`——都是参照文档编写的，在引入此步骤之前从未
 实际执行过，因此这些假设正是在这里得到检验。
 
+该步骤还会运行已发布的自解压可执行程序的一个副本。首次运行时，它必须
+响应查询，并在副本所在位置留下与 `programs/clickhouse.exe` 完全一致的程序；
+第二次运行则不得在其旁边留下任何其他文件。
+
 响应查询并不能覆盖全部内容，而且交叉构建使用
 `ENABLE_TESTS=0` 进行配置，因此任何 `SELECT` 都不会经过的行为便无处
 检查。`utils/windows-selftest` 正是为此而设：一个仅链接 `_poco_net`
 和 `common` 的小型可执行程序，同一步骤会在运行 `clickhouse.exe` 后紧接着运行它。它覆盖了
-`MSG_DONTWAIT` 的模拟 (Winsock 中没有与之等价的功能) ，以及 job object 施加的内存限制
+`MSG_DONTWAIT` 的模拟 (Winsock 中没有与之等价的功能) ，以及作业对象施加的内存限制
 (Windows 容器正是以此限制进程) 。凡是该移植实现了、但查询无法覆盖的功能，都应在那里添加检查。
 
 该步骤还会运行 `utils/windows-selftest/backup-non-ascii-names.sh`，该脚本让

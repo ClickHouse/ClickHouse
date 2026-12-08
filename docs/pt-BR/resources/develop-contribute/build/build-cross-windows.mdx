@@ -13,8 +13,8 @@ sempre compilados de forma cruzada, assim como acontece com macOS e FreeBSD.
 :::note
 O port para Windows **não está concluído**. A CI faz a linkagem de `clickhouse.exe` em cada pull request para
 `master` (mas não em pull requests de backport para branches de lançamento) e, em seguida, o executa no Wine
-(veja [CI](#ci)): `clickhouse-local` com uma consulta trivial, que é o máximo até onde o port
-já foi executado. Nada foi executado em uma máquina Windows real, e nenhuma suíte de testes
+(veja [CI](#ci)): `clickhouse-local` com uma consulta trivial. No próprio Windows, o binary
+só foi testado manualmente (veja [Experimente no Windows](#try-it-on-windows)), e nenhuma suíte de testes
 é executada nele. [Trabalho restante](#remaining-work) traz um inventário do que ainda falta, por
 subsistema.
 :::
@@ -90,6 +90,46 @@ um emulador como o FEX em ARM:
 wine build-windows/programs/clickhouse.exe local --query "SELECT 1"
 ```
 
+## Experimente no Windows {#try-it-on-windows}
+
+Não é preciso fazer uma compilação cruzada para experimentar o port: o CI publica o binary do commit mais recente em
+`master` (veja [CI](#ci)), e o script de instalação faz o download dele. No Prompt de Comando ou no
+PowerShell:
+
+```powershell
+curl.exe https://clickhouse.com/ | cmd
+```
+
+No Git Bash, MSYS2 ou Cygwin, o comando é `curl https://clickhouse.com/ | sh`, como no Linux. Ambos
+baixam o `clickhouse.exe` para o diretório atual. O binary requer um processador x86-64
+com AVX2, e o Windows 11 em ARM64 o executa por emulação.
+
+O que é baixado é um executável autoextraível. Na primeira execução, ele exibe
+`Decompressing the binary`, substitui a si mesmo pelo programa com o mesmo nome e executa o
+programa com os mesmos argumentos. A partir daí, o `clickhouse.exe` é o próprio programa. O arquivo
+`clickhouse.exe.compressed` que aparece ao lado dele é excluído quando o `clickhouse.exe` é iniciado
+novamente. Consulte [O executável autoextraível](#the-self-extracting-executable).
+
+O script é o `docs/_includes/install/universal.sh`, um único arquivo para os dois interpretadores: suas primeiras
+linhas são um arquivo de lote para o `cmd` e um here-document para o shell. O comentário no arquivo explica
+os detalhes; leia-o antes de alterar essas linhas.
+
+Até agora, o binary foi executado manualmente no Windows Server 2022,
+no Windows Server 2025 e no Windows 11 em ARM64, das seguintes formas: o script de instalação no Prompt de Comando, no Windows
+PowerShell, no PowerShell 7, no Git Bash e no MSYS2; `clickhouse.exe local` com consultas vindas da
+linha de comando e da entrada padrão, com dados vindos de um pipe, de arquivos locais e da
+função de tabela `url` via HTTPS, e de forma interativa em um pseudoconsole;
+`clickhouse.exe client` com uma consulta a um servidor remoto via TLS. Tudo funcionou, e
+nada além disso foi testado.
+
+A primeira execução do executável autoextraível também foi testada nos mesmos sistemas:
+com repasse dos argumentos, da entrada padrão e do código de saída; a partir de um caminho com espaços
+e caracteres não ASCII; pelo nome, por meio do `PATH`; quatro processos iniciados simultaneamente a partir do mesmo
+arquivo; o descompressor interrompido durante a execução do programa; Ctrl+C durante a primeira execução; o
+console fechado durante a primeira execução (em dois dos três sistemas); a primeira execução dentro de um job
+com limite de memória; um arquivo truncado e um arquivo danificado, que são relatados e mantidos como estão;
+e `clickhouse.exe local` usado de forma interativa em um pseudoconsole.
+
 ## Estado atual {#current-state}
 
 O que já compila para Windows hoje:
@@ -128,10 +168,11 @@ O que separa um binary que passa pela linkagem de um que funciona.
 
 **Executar mais código.** A CI executa `clickhouse.exe local --query "SELECT 1"` no Wine a cada
 pull request — o caminho de inicialização e um pipeline —, além das verificações específicas em
-`utils/windows-selftest`. Tudo além disso ainda não foi executado: o cliente contra um
-servidor real, o `clickhouse-local` sobre arquivos reais, qualquer uma das suítes de testes e o binary em uma
-máquina Windows real, e não no Wine, que simula a plataforma apenas o suficiente para que alguns comportamentos
-simplesmente não possam ser verificados nele (consulte [CI](#ci)). Observação para hosts de desenvolvimento que
+`utils/windows-selftest`. Fora isso, há apenas as poucas execuções manuais no Windows listadas em
+[Experimente no Windows](#try-it-on-windows). Nenhuma suíte de testes foi executada, nem no Wine, que
+simula a plataforma apenas o suficiente para que alguns comportamentos simplesmente não possam ser verificados nele (consulte
+[CI](#ci)), nem no Windows, onde o binary publicado pela CI pode ser executado sem uma
+compilação cruzada. Observação para hosts de desenvolvimento que
 não sejam `x86_64`: um PE `x86_64` precisa de um host `x86_64` ou de um emulador como o FEX, que o Wine para
 ARM não inclui.
 
@@ -194,17 +235,65 @@ para qualquer dispositivo de caractere, incluindo `NUL` e o identificador de ent
 utilizável era o próprio sucesso da chamada ao console. Espere mais casos com essa estrutura: o código compila, espelha
 o código POSIX e está errado.
 
+## O executável autoextraível {#the-self-extracting-executable}
+
+Os binaries que a CI publica para as outras plataformas são executáveis autoextraíveis: um pequeno
+descompressor seguido do programa, comprimido com zstd. O do Windows tem o mesmo
+layout e é gerado pelo mesmo compressor, que é executado no host de compilação. Seu descompressor é um
+programa separado, `utils/self-extracting-executable/decompressor_windows.cpp`, porque o
+de POSIX depende de duas coisas que o Windows não tem:
+
+* Não existe `exec`. O descompressor inicia o programa como um processo filho com sua própria
+  linha de comando e identificadores padrão, aguarda sua conclusão e retorna seu código de saída. O processo filho fica em um
+  job object, de modo que é encerrado junto com o descompressor. O programa consulta seu job para obter
+  o limite de memória, e só pode consultar o mais interno; por isso, se o próprio descompressor estiver em um
+  job com limite de memória, como o job de um contêiner, o novo job replica esse limite.
+  Os eventos do console ficam a cargo do programa: o descompressor ignora Ctrl+C e, quando o console
+  é fechado, aguarda o programa, que tem o mesmo tempo para finalizar que teria se fosse executado
+  diretamente.
+* O arquivo de um programa em execução pode ser renomeado, mas não pode ser excluído nem sobrescrito. O
+  descompressor grava o programa em `clickhouse.exe.decompressed`, renomeia seu próprio arquivo para
+  `clickhouse.exe.compressed` e renomeia o programa para `clickhouse.exe`. O arquivo
+  `clickhouse.exe.compressed` só pode ser excluído depois que o descompressor terminar, o que ocorre
+  após a finalização do programa. Assim, ele permanece após a primeira execução, e o programa o exclui
+  na próxima vez que for iniciado (veja `removeSelfExtractingExecutable` em `programs/main.cpp`).
+  No Windows em ARM64, o arquivo continua em uso por cerca de 100 ms após o término do descompressor,
+  aparentemente pelo serviço de emulação x86-64, e uma inicialização dentro desse intervalo deixa a exclusão do
+  arquivo para a inicialização seguinte. A primeira abordagem testada foi um processo que aguarda o término do descompressor e exclui o
+  arquivo imediatamente, mas, pelo mesmo motivo, ela só funciona em x86-64.
+
+Tudo isso acontece apenas na primeira execução. Se vários processos forem iniciados a partir do mesmo arquivo
+ao mesmo tempo, um deles faz a descompressão, e os outros aguardam e depois executam o programa.
+
+Não existe uma variante stripped do binary do Windows. Ele não tem informações de depuração, e cerca de um quarto
+dele é a tabela de símbolos.
+
 ## CI {#ci}
 
-O job `Build (amd_windows)` compila `clickhouse`, `clickhouse-windows-ported` e
-`clickhouse-windows-selftest`. Ele é
+O job `Build (amd_windows)` compila `clickhouse`, `clickhouse-windows-ported`,
+`clickhouse-windows-selftest` e `self-extracting`. Ele é
 definido por `BuildTypes.AMD_WINDOWS` em `ci/defs/defs.py`, suas flags do cmake, em
 `ci/jobs/build_clickhouse.py`, e é executado na imagem `clickhouse/binary-builder`, que
-instala o `mingw-w64`. O job não publica nenhum artefato: o `clickhouse.exe` ainda não é algo para ser entregue
-a ninguém.
+instala o `mingw-w64`.
 
-O job faz parte apenas do fluxo de trabalho `PR`. O fluxo de trabalho `BackportPR` não o executa, portanto um
-cherry-pick para uma branch de lançamento pode quebrar a compilação para Windows sem nenhum sinal da CI.
+O job publica o `clickhouse.exe` como um artefato, com link no seu relatório de CI. Trata-se de um
+executável autoextraível, como nas demais plataformas (veja
+[O executável autoextraível](#the-self-extracting-executable)), para que possa ser
+baixado e executado em uma máquina Windows: cerca de 90 MB em vez de 440 MB.
+Nada mais na CI o utiliza. O binary do commit mais recente em `master` também está disponível em um
+endereço fixo, assim como os binários das demais plataformas:
+
+```text
+https://builds.clickhouse.com/master/windows/clickhouse.exe
+```
+
+O script de instalação baixa o arquivo de lá (veja [Experimente no Windows](#try-it-on-windows)).
+Este é o binary de um port inacabado (veja [Trabalho restante](#remaining-work)): ele é
+publicado para que o port possa ser experimentado sem uma compilação cruzada, e não como uma compilação com suporte oficial.
+
+O job faz parte dos fluxos de trabalho `PR` e `MasterCI`. Os fluxos de trabalho `BackportPR` e `ReleaseBranchCI`
+não o executam, portanto um cherry-pick para uma branch de lançamento pode quebrar a compilação para Windows
+sem nenhum sinal da CI.
 
 Em seguida, o job **executa** o que compilou, sob o Wine: `clickhouse.exe --version` e
 `clickhouse.exe local --query "SELECT 1"`. É por isso que esta compilação cruzada, a única entre as
@@ -215,6 +304,10 @@ diretório de dados temporários, os pools de threads e um pipeline de consulta.
 implementa para Windows - as consultas ao console, os wrappers de socket e de mapeamento de arquivos,
 `setThreadName`, o `WakeupFd` de loopback - foi escrito com base na documentação e nunca havia
 sido executado antes de esta etapa existir; portanto, é aqui que essas suposições são verificadas.
+
+A etapa também executa uma cópia do executável autoextraível publicado. Na primeira execução, ela deve
+responder à consulta e deixar o programa no lugar da cópia, idêntico a
+`programs/clickhouse.exe`; na segunda execução, não deve deixar nenhum outro arquivo ao lado dele.
 
 Responder a uma consulta não exercita tudo isso, e a compilação cruzada é configurada com
 `ENABLE_TESTS=0`; assim, um comportamento que não está em nenhum caminho percorrido por um `SELECT` não tem outro lugar onde ser
@@ -227,11 +320,11 @@ implementa e que uma consulta não exercita.
 A etapa também executa `utils/windows-selftest/backup-non-ascii-names.sh`, que faz o
 `clickhouse.exe local` fazer backup de uma tabela em um destino `Disk` e em um destino `File` com nomes não
 ASCII, restaura ambos e, em seguida, procura os backups no host pelos seus nomes em UTF-8.
-Essa última parte é o que importa: um nome que entra em `std::filesystem::path` pela code page ativa em vez de
+Essa última parte é o que importa: um nome que entra em `std::filesystem::path` pela página de código ativa em vez de
 `pathFromString` ainda é restaurado corretamente, porque as duas direções são
 corrompidas da mesma forma, mas o backup vai parar em um diretório com outro nome.
 
-O `main` do tempo de execução C decodifica a linha de comando pela code page ativa; por isso, o `main` em
+O `main` do tempo de execução C decodifica a linha de comando pela página de código ativa; por isso, o `main` em
 `programs/main.cpp` reconstrói o `argv` a partir de `GetCommandLineW` como UTF-8 antes que qualquer coisa o leia.
 A etapa verifica isso passando um `--query` não ASCII e comparando o `hex` da string que a
 consulta recebeu. Ela executa o Wine sob uma locale UTF-8, sem a qual o próprio Wine decodificaria a

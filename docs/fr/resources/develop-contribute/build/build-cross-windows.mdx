@@ -13,13 +13,13 @@ toujours issus d’une compilation croisée, comme pour macOS et FreeBSD.
 :::note
 Le portage Windows n’est **pas terminé**. L’intégration continue effectue l’édition de liens de `clickhouse.exe` à chaque pull request vers
 `master` (mais pas pour les pull requests de rétroportage vers les branches de publication), puis l’exécute sous Wine
-(voir [intégration continue](#ci)) : `clickhouse-local` sur une requête triviale, ce qui constitue le stade le plus avancé auquel le portage a
-été exécuté. Rien n’a été exécuté sur une véritable machine Windows, et aucune suite de tests
+(voir [intégration continue](#ci)) : `clickhouse-local` sur une requête triviale. Sous Windows même, le binaire n’a
+été testé que manuellement (voir [Essayer sous Windows](#try-it-on-windows)), et aucune suite de tests
 n’est exécutée sur ce portage. La section [Travail restant](#remaining-work) recense ce qu’il reste à faire, par
 sous-système.
 :::
 
-La compilation croisée pour Windows s’appuie sur les [instructions de construction](/fr/resources/develop-contribute/build/build) ;
+La construction croisée pour Windows s’appuie sur les [instructions de construction](/fr/resources/develop-contribute/build/build) ;
 commencez par les suivre.
 
 ## Fonctionnement {#how-it-works}
@@ -90,6 +90,46 @@ un émulateur tel que FEX sur ARM :
 wine build-windows/programs/clickhouse.exe local --query "SELECT 1"
 ```
 
+## Essayer sous Windows {#try-it-on-windows}
+
+Inutile de recourir à une compilation croisée pour essayer le portage : l&#39;intégration continue publie le binaire de la dernière validation sur
+`master` (voir [CI](#ci)), et le script d&#39;installation le télécharge. Dans l&#39;invite de commandes ou dans
+PowerShell :
+
+```powershell
+curl.exe https://clickhouse.com/ | cmd
+```
+
+Dans Git Bash, MSYS2 ou Cygwin, la commande est `curl https://clickhouse.com/ | sh`, comme sous Linux. Dans les deux cas,
+`clickhouse.exe` est téléchargé dans le répertoire courant. Le binaire nécessite un processeur x86-64
+prenant en charge AVX2 ; Windows 11 sur ARM64 l’exécute en émulation.
+
+Le fichier téléchargé est un exécutable auto-extractible. Lors de sa première exécution, il affiche
+`Decompressing the binary`, se remplace par le programme sous le même nom, puis lance le
+programme avec les mêmes arguments. Par la suite, `clickhouse.exe` est le programme lui-même. Le fichier
+`clickhouse.exe.compressed` qui apparaît à côté est supprimé au lancement suivant de `clickhouse.exe`.
+Voir [L’exécutable auto-extractible](#the-self-extracting-executable).
+
+Le script est `docs/_includes/install/universal.sh`, un seul fichier pour les deux interpréteurs : ses premières
+lignes constituent un fichier batch pour `cmd` et un here-document pour l’interpréteur de commandes. Le commentaire qu’il contient détaille
+le fonctionnement ; lisez-le avant de modifier ces lignes.
+
+Voici les conditions dans lesquelles le binaire a été exécuté sous Windows jusqu’à présent, manuellement, sur Windows Server 2022,
+Windows Server 2025 et Windows 11 sur ARM64 : le script d’installation dans l’invite de commandes, Windows
+PowerShell, PowerShell 7, Git Bash et MSYS2 ; `clickhouse.exe local` avec des requêtes passées en
+ligne de commande et via l’entrée standard, avec des données provenant d’un pipe, de fichiers locaux et de
+la fonction de table `url` via HTTPS, ainsi qu’en mode interactif dans une pseudo-console ;
+`clickhouse.exe client` avec une requête vers un serveur distant via TLS. Tout a fonctionné, et
+rien d’autre n’a été testé.
+
+La première exécution de l’exécutable auto-extractible a également été testée sur les mêmes systèmes :
+avec transmission des arguments, de l’entrée standard et du code de sortie ; depuis un chemin contenant des espaces
+et des caractères non ASCII ; par son nom via `PATH` ; quatre processus lancés simultanément à partir du même fichier ;
+le décompresseur interrompu pendant l’exécution du programme ; Ctrl+C pendant la première exécution ; la
+console fermée pendant la première exécution (sur deux des trois systèmes) ; la première exécution au sein d’un job
+avec une limite de mémoire ; un fichier tronqué et un fichier endommagé, qui sont signalés et laissés en l’état ;
+et `clickhouse.exe local` utilisé en mode interactif dans une pseudo-console.
+
 ## État actuel {#current-state}
 
 Ce qui se compile aujourd&#39;hui pour Windows :
@@ -128,10 +168,11 @@ Ce qui sépare un binaire qui se lie d’un binaire qui fonctionne.
 
 **En exécuter davantage.** L’intégration continue exécute `clickhouse.exe local --query "SELECT 1"` sous Wine à chaque
 pull request — le chemin de démarrage et un pipeline — ainsi que les vérifications ciblées de
-`utils/windows-selftest`. Tout le reste n’a encore jamais été exécuté : le client face à un vrai
-serveur, `clickhouse-local` sur de vrais fichiers, l’ensemble des suites de tests, ainsi que le binaire sur une vraie
-machine Windows plutôt que sous Wine, qui simule une part suffisante de la plateforme pour que certains comportements
-ne puissent tout simplement pas y être vérifiés (voir [intégration continue](#ci)). Remarque pour un hôte de développement qui
+`utils/windows-selftest`. Au-delà, il n’y a eu que les quelques exécutions manuelles sous Windows répertoriées dans
+[Essayer sous Windows](#try-it-on-windows). Aucune suite de tests n’a été exécutée, ni sous Wine, qui
+simule une part suffisante de la plateforme pour que certains comportements ne puissent tout simplement pas y être vérifiés (voir
+[intégration continue](#ci)), ni sous Windows, où le binaire publié par l’intégration continue peut être exécuté sans
+compilation croisée. Remarque pour un hôte de développement qui
 n’est pas `x86_64` : un PE `x86_64` nécessite un hôte `x86_64`, ou un émulateur tel que FEX, que Wine sur
 ARM ne fournit pas.
 
@@ -194,20 +235,68 @@ pour tout périphérique en mode caractère, `NUL` et le handle d&#39;entrée de
 prédicat utilisable était la réussite de l&#39;appel console lui-même. Attendez-vous à d&#39;autres cas de cette structure : le code compile, il
 calque le code POSIX, et il est faux.
 
+## L’exécutable auto-extractible {#the-self-extracting-executable}
+
+Les binaires que l’intégration continue publie pour les autres plateformes sont des exécutables auto-extractibles : un petit
+décompresseur suivi du programme, compressé avec zstd. Celui pour Windows a la même
+disposition et est produit par le même compresseur, qui s’exécute sur l’hôte de construction. Son décompresseur est un
+programme distinct, `utils/self-extracting-executable/decompressor_windows.cpp`, car
+celui pour POSIX repose sur deux mécanismes dont Windows ne dispose pas :
+
+* Il n’y a pas d’`exec`. Le décompresseur lance le programme en tant que processus enfant avec sa propre
+  ligne de commande et ses propres handles standard, attend sa fin, puis renvoie son code de sortie. Le processus enfant est placé dans un
+  objet job, de sorte qu’il est arrêté en même temps que le décompresseur. Le programme interroge son job pour connaître
+  la limite de mémoire, et il ne peut interroger que le job le plus interne ; si le décompresseur se trouve donc lui-même dans un
+  job doté d’une limite de mémoire, comme le job d’un conteneur, le nouveau job reprend cette limite.
+  La gestion des événements de console est laissée au programme : le décompresseur ignore Ctrl+C et, lorsque la console
+  est fermée, il attend le programme, qui dispose alors du même délai pour se terminer que lorsqu’il est exécuté
+  directement.
+* Le fichier d’un programme en cours d’exécution peut être renommé, mais il ne peut être ni supprimé ni écrasé. Le
+  décompresseur écrit le programme dans `clickhouse.exe.decompressed`, renomme son propre fichier en
+  `clickhouse.exe.compressed`, puis renomme le programme en `clickhouse.exe`. Le fichier
+  `clickhouse.exe.compressed` ne peut être supprimé qu’une fois le décompresseur terminé, c’est-à-dire
+  après la fin du programme. Il subsiste donc après la première exécution, et le programme le supprime
+  à son démarrage suivant (voir `removeSelfExtractingExecutable` dans `programs/main.cpp`).
+  Sous Windows sur ARM64, le fichier reste en cours d’utilisation pendant environ 100 ms après la fin du décompresseur,
+  apparemment par le service d’émulation x86-64 ; si le programme démarre pendant ce délai, la suppression du
+  fichier est reportée au démarrage suivant. La première approche testée consistait à utiliser un processus qui attendait la fin du décompresseur et supprimait
+  aussitôt le fichier, mais pour la même raison, elle ne fonctionne que sur x86-64.
+
+Tout cela ne se produit qu’à la première exécution. Si plusieurs processus sont lancés simultanément à partir du même fichier,
+l’un d’eux le décompresse, tandis que les autres attendent puis exécutent le programme.
+
+Il n’existe pas de variante allégée (stripped) du binaire Windows. Il ne contient aucune information de débogage, et la table des symboles
+représente environ un quart de sa taille.
+
 ## Intégration continue {#ci}
 
-Le job `Build (amd_windows)` compile `clickhouse`, `clickhouse-windows-ported` et
-`clickhouse-windows-selftest`. Il est
+Le job `Build (amd_windows)` construit `clickhouse`, `clickhouse-windows-ported`,
+`clickhouse-windows-selftest` et `self-extracting`. Il est
 défini par `BuildTypes.AMD_WINDOWS` dans `ci/defs/defs.py`, ses options cmake dans
 `ci/jobs/build_clickhouse.py`, et il s&#39;exécute dans l&#39;image `clickhouse/binary-builder`, qui
-installe `mingw-w64`. Le job ne publie aucun artefact : `clickhouse.exe` n&#39;est pas encore prêt à être
-distribué à qui que ce soit.
+installe `mingw-w64`.
 
-Le job fait uniquement partie du flux de travail `PR`. Le flux de travail `BackportPR` ne l&#39;exécute pas, si bien qu&#39;un
-cherry-pick vers une branche de version peut casser la construction Windows sans que l&#39;intégration continue ne le signale.
+Le job publie `clickhouse.exe` en tant qu&#39;artefact, accessible par un lien dans son rapport d&#39;intégration continue. Il s&#39;agit d&#39;un
+exécutable auto-extractible, comme sur les autres plateformes (voir
+[L&#39;exécutable auto-extractible](#the-self-extracting-executable)), afin de pouvoir être
+téléchargé sur une machine Windows et y être exécuté : environ 90 Mo au lieu de 440 Mo.
+Rien d&#39;autre dans l&#39;intégration continue ne l&#39;utilise. Le binaire de la dernière validation sur `master` est également disponible à une
+adresse fixe, comme les binaires des autres plateformes :
 
-Le job **exécute** ensuite ce qu&#39;il a compilé, sous Wine : `clickhouse.exe --version` et
-`clickhouse.exe local --query "SELECT 1"`. C&#39;est pourquoi cette compilation croisée, la seule parmi celles
+```text
+https://builds.clickhouse.com/master/windows/clickhouse.exe
+```
+
+Le script d&#39;installation le télécharge depuis cet emplacement (voir [Essayer sous Windows](#try-it-on-windows)).
+Il s&#39;agit du binaire d&#39;un portage inachevé (voir [Travail restant](#remaining-work)) : il est
+publié pour permettre d&#39;essayer le portage sans construction croisée, et non en tant que construction prise en charge.
+
+Le job fait partie des flux de travail `PR` et `MasterCI`. Les flux de travail `BackportPR` et `ReleaseBranchCI`
+ne l&#39;exécutent pas, si bien qu&#39;un cherry-pick vers une branche de version peut casser la construction Windows
+sans que l&#39;intégration continue ne le signale.
+
+Le job **exécute** ensuite ce qu&#39;il a construit, sous Wine : `clickhouse.exe --version` et
+`clickhouse.exe local --query "SELECT 1"`. C&#39;est pourquoi cette construction croisée, la seule parmi celles
 présentées ici, s&#39;exécute sur un runner `amd64` - un PE `x86_64` nécessite un hôte `x86_64`, et la version ARM de
 Wine ne fournit aucun émulateur `x86` - et pourquoi `binary-builder` installe `wine64` sur `amd64`.
 Le fait que `clickhouse-local` réponde à une requête triviale couvre tout le chemin de démarrage : la configuration, le
@@ -216,11 +305,15 @@ implémente pour Windows - les requêtes sur la console, les wrappers de socket 
 `setThreadName`, le `WakeupFd` en loopback - a été écrit d&#39;après la documentation et n&#39;avait jamais
 été exécuté avant l&#39;existence de cette étape ; c&#39;est donc ici que ces hypothèses sont vérifiées.
 
-Répondre à une requête ne couvre pas tout, et la compilation croisée est configurée avec
+L&#39;étape exécute également une copie de l&#39;exécutable auto-extractible publié. Sa première exécution doit
+répondre à la requête et laisser à la place de la copie le programme, identique à
+`programs/clickhouse.exe` ; la seconde exécution ne doit laisser aucun autre fichier à côté de celui-ci.
+
+Répondre à une requête ne couvre pas tout, et la construction croisée est configurée avec
 `ENABLE_TESTS=0` ; un comportement situé hors de tout chemin emprunté par un `SELECT` ne peut donc être
 vérifié nulle part ailleurs. C&#39;est le rôle de `utils/windows-selftest` : un petit exécutable, lié uniquement à `_poco_net`
 et `common`, que la même étape exécute juste après `clickhouse.exe`. Il couvre l&#39;émulation de
-`MSG_DONTWAIT`, qui n&#39;a pas d&#39;équivalent dans Winsock, ainsi que la limite de mémoire imposée par un job object,
+`MSG_DONTWAIT`, qui n&#39;a pas d&#39;équivalent dans Winsock, ainsi que la limite de mémoire imposée par un objet job,
 mécanisme par lequel un conteneur Windows plafonne un processus. Ajoutez-y une vérification pour tout ce que le portage
 implémente et qu&#39;aucune requête ne sollicite.
 
