@@ -310,7 +310,7 @@ public:
         variant_column_ptr->updateHashFast(hash);
     }
 
-    ColumnPtr filter(const Filter & filt, ssize_t result_size_hint) const override
+    ColumnPtr filter(FilterView filt, ssize_t result_size_hint) const override
     {
         checkStackSize();
         return create(
@@ -322,20 +322,20 @@ public:
             dynamic_structure_is_fixed);
     }
 
-    void filter(const Filter & filt) override
+    void filter(FilterView filt) override
     {
         checkStackSize();
         variant_column_ptr->filter(filt);
         statistics.reset();
     }
 
-    void expand(const Filter & mask, bool inverted) override
+    void expand(FilterView mask, bool inverted) override
     {
         checkStackSize();
         variant_column_ptr->expand(mask, inverted);
     }
 
-    ColumnPtr permute(const Permutation & perm, size_t limit) const override
+    ColumnPtr permute(PermutationView perm, size_t limit) const override
     {
         checkStackSize();
         return create(
@@ -359,7 +359,7 @@ public:
             dynamic_structure_is_fixed);
     }
 
-    ColumnPtr replicate(const Offsets & replicate_offsets) const override
+    ColumnPtr replicate(OffsetsView replicate_offsets) const override
     {
         checkStackSize();
         return create(
@@ -371,7 +371,7 @@ public:
             dynamic_structure_is_fixed);
     }
 
-    VectorWithMemoryTracking<MutableColumnPtr> scatter(size_t num_columns, const Selector & selector) const override
+    VectorWithMemoryTracking<MutableColumnPtr> scatter(size_t num_columns, SelectorView selector) const override
     {
         checkStackSize();
         VectorWithMemoryTracking<MutableColumnPtr> scattered_variant_columns = variant_column_ptr->scatter(num_columns, selector);
@@ -546,10 +546,10 @@ public:
     }
 
     /// Apply null map to a nested Variant column.
-    void applyNullMap(const ColumnVector<UInt8>::Container & null_map);
+    void applyNullMap(ColumnVector<UInt8>::ContainerView null_map);
     /// When `offset` is given, `null_map` covers the suffix `[offset, size())`: the affected range must end
     /// at the last row. Otherwise `null_map` must cover the whole column.
-    void applyNegatedNullMap(const ColumnVector<UInt8>::Container & null_map, size_t offset = 0);
+    void applyNegatedNullMap(ColumnVector<UInt8>::ContainerView null_map, size_t offset = 0);
 
     const VariantInfo & getVariantInfo() const { return variant_info; }
 
