@@ -1,4 +1,5 @@
 #include <Common/StringUtils.h>
+#include <Common/filesystemHelpers.h>
 #include <Common/ZooKeeper/ZooKeeper.h>
 #include <Parsers/parseQuery.h>
 #include <Common/ZooKeeper/KeeperClientCLI/KeeperClient.h>
@@ -8,7 +9,7 @@
 namespace DB
 {
 
-[[clang::no_destroy]] std::map<String, Command> KeeperClientBase::commands;
+std::map<String, Command> KeeperClientBase::commands;
 
 namespace ErrorCodes
 {
@@ -89,17 +90,18 @@ void KeeperClientBase::askConfirmation(const String & prompt, std::function<void
     confirmation_callback = callback;
 }
 
-String KeeperClientBase::getAbsolutePath(const String & relative) const
+fs::path KeeperClientBase::getAbsolutePath(const String & relative) const
 {
-    /// A ZooKeeper path, not a filesystem one, so it is joined and normalized as a string.
-    /// `weakly_canonical` - which this used to call - stats every prefix against the local
-    /// filesystem and resolves any symlink it finds there, which for a znode path is both wasted
-    /// work and wrong; and `std::filesystem` on Windows treats `\` as a separator and reads the
-    /// path through the active code page. `lexicallyNormalizeZooKeeperPath` leaves no trailing
-    /// separator, so there is nothing to trim afterwards.
+    String result;
     if (relative.starts_with('/'))
-        return zkutil::lexicallyNormalizeZooKeeperPath(relative);
-    return zkutil::lexicallyNormalizeZooKeeperPath(zkutil::joinZooKeeperPath(cwd, relative));
+        result = fs::weakly_canonical(relative);
+    else
+        result = fs::weakly_canonical(cwd / relative);
+
+    if (result.ends_with('/') && result.size() > 1)
+        result.pop_back();
+
+    return result;
 }
 
 void KeeperClientBase::loadCommands(std::vector<Command> && new_commands)
@@ -112,7 +114,7 @@ void KeeperClientBase::loadCommands(std::vector<Command> && new_commands)
     }
 
     for (const auto & command : four_letter_word_commands)
-        registered_commands_and_four_letter_words.push_back(String(command));
+        registered_commands_and_four_letter_words.push_back(command);
 
     std::sort(registered_commands_and_four_letter_words.begin(), registered_commands_and_four_letter_words.end());
 }

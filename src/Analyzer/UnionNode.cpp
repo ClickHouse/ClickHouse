@@ -14,7 +14,6 @@
 #include <Parsers/ASTWithElement.h>
 #include <Parsers/ASTSubquery.h>
 #include <Parsers/ASTSelectQuery.h>
-#include <Parsers/ASTSelectIntersectExceptQuery.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTFunction.h>
@@ -216,13 +215,6 @@ void UnionNode::dumpTreeImpl(WriteBuffer & buffer, FormatState & format_state, s
     if (recursive_cte_table)
         buffer << ", recursive_cte_table: " << recursive_cte_table->storage->getStorageID().getNameForLogs();
 
-    if (!recursive_cte_key_columns.empty())
-    {
-        buffer << ", recursive_cte_key_columns: ";
-        for (size_t i = 0; i < recursive_cte_key_columns.size(); ++i)
-            buffer << (i != 0 ? ", " : "") << recursive_cte_key_columns[i];
-    }
-
     if (!cte_name.empty())
         buffer << ", cte_name: " << cte_name;
 
@@ -263,7 +255,6 @@ bool UnionNode::isEqualImpl(const IQueryTreeNode & rhs, CompareOptions) const
         && is_cte == rhs_typed.is_cte
         && is_materialized == rhs_typed.is_materialized
         && is_recursive_cte == rhs_typed.is_recursive_cte
-        && recursive_cte_key_columns == rhs_typed.recursive_cte_key_columns
         && cte_name == rhs_typed.cte_name
         && union_mode == rhs_typed.union_mode
         && settings_changes == rhs_typed.settings_changes
@@ -283,13 +274,6 @@ void UnionNode::updateTreeHashImpl(HashState & state, CompareOptions) const
         auto full_name = recursive_cte_table->getStorageID().getFullNameNotQuoted();
         state.update(full_name.size());
         state.update(full_name);
-    }
-
-    state.update(recursive_cte_key_columns.size());
-    for (const auto & key_column_name : recursive_cte_key_columns)
-    {
-        state.update(key_column_name.size());
-        state.update(key_column_name);
     }
 
     state.update(cte_name.size());
@@ -334,7 +318,6 @@ QueryTreeNodePtr UnionNode::cloneImpl() const
     result_union_node->is_materialized = is_materialized;
     result_union_node->is_recursive_cte = is_recursive_cte;
     result_union_node->recursive_cte_table = recursive_cte_table;
-    result_union_node->recursive_cte_key_columns = recursive_cte_key_columns;
     result_union_node->cte_name = cte_name;
 
     return result_union_node;
@@ -356,56 +339,6 @@ ASTPtr UnionNode::toASTImpl(const ConvertToASTOptions & options) const
     select_with_union_query->children.push_back(getQueriesNode()->toAST(options));
     select_with_union_query->list_of_selects = select_with_union_query->children.back();
 
-    /// Every `QueryNode` is converted to a `ASTSelectWithUnionQuery` wrapping its `ASTSelectQuery`, which is
-    /// formatted in parentheses, and a parenthesized SELECT keeps its `SETTINGS` clause to itself
-    /// (see `ParserUnionQueryElement`). So if the clause of the last arm is the union's own trailing clause,
-    /// leave the arm bare, so that it is read back as the clause of the whole union.
-    if (hasSettingsChanges())
-    {
-        auto is_own_trailing_clause = [&](const ASTPtr & arm)
-        {
-            const auto * select = arm->as<ASTSelectQuery>();
-            const auto * select_settings = select && select->settings() ? select->settings()->as<ASTSetQuery>() : nullptr;
-            return select_settings
-                && select_settings->changes == settings_changes
-                && select_settings->default_settings == default_settings
-                && select_settings->query_parameters == query_parameters;
-        };
-
-        auto is_intersect = [](SelectUnionMode mode)
-        {
-            return mode == SelectUnionMode::INTERSECT_ALL || mode == SelectUnionMode::INTERSECT_DISTINCT;
-        };
-
-        auto & arms = select_with_union_query->list_of_selects->children;
-        auto * last_arm = arms.empty() ? nullptr : arms.back()->as<ASTSelectWithUnionQuery>();
-        if (last_arm && last_arm->list_of_selects && !last_arm->list_of_selects->children.empty())
-        {
-            auto & last_arm_selects = last_arm->list_of_selects->children;
-            if (last_arm_selects.size() == 1)
-            {
-                if (is_own_trailing_clause(last_arm_selects.front()))
-                {
-                    ASTPtr bare_select = last_arm_selects.front();
-                    arms.back() = std::move(bare_select);
-                }
-            }
-            else if (is_intersect(last_arm->union_mode) && !is_intersect(union_mode) && is_own_trailing_clause(last_arm_selects.back()))
-            {
-                /// The last arm is an `INTERSECT` that got the same clause, as in `A UNION ALL B INTERSECT ALL C SETTINGS ...`:
-                /// its own last arm is already bare. Parenthesized, it would again keep the clause to itself, so emit it
-                /// in the shape the parser gives it: `INTERSECT` binds tighter than `UNION` and `EXCEPT`, so no parentheses
-                /// are needed around it (see `ASTSelectWithUnionQuery::formatQueryImpl`).
-                auto intersect_query = make_intrusive<ASTSelectIntersectExceptQuery>();
-                intersect_query->final_operator = last_arm->union_mode == SelectUnionMode::INTERSECT_ALL
-                    ? ASTSelectIntersectExceptQuery::Operator::INTERSECT_ALL
-                    : ASTSelectIntersectExceptQuery::Operator::INTERSECT_DISTINCT;
-                intersect_query->children = std::move(last_arm_selects);
-                arms.back() = std::move(intersect_query);
-            }
-        }
-    }
-
     ASTPtr result_query = std::move(select_with_union_query);
     bool set_subquery_cte_name = options.set_subquery_cte_name;
 
@@ -416,13 +349,6 @@ ASTPtr UnionNode::toASTImpl(const ConvertToASTOptions & options) const
 
         auto with_element_ast = make_intrusive<ASTWithElement>();
         with_element_ast->name = cte_name;
-        if (!recursive_cte_key_columns.empty())
-        {
-            auto key_columns_list_ast = make_intrusive<ASTExpressionList>();
-            for (const auto & key_column_name : recursive_cte_key_columns)
-                key_columns_list_ast->children.push_back(make_intrusive<ASTIdentifier>(key_column_name));
-            with_element_ast->key_columns = std::move(key_columns_list_ast);
-        }
         with_element_ast->subquery = make_intrusive<ASTSubquery>(std::move(result_query));
         with_element_ast->children.push_back(with_element_ast->subquery);
 

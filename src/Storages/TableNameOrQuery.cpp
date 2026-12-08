@@ -103,7 +103,7 @@ std::optional<String> tryGetQueryFunctionArgument(const ASTPtr & argument, const
 
 static String quoteExternalIdentifier(const String & name, IdentifierQuotingStyle identifier_quoting_style)
 {
-    if (identifier_quoting_style == IdentifierQuotingStyle::BackticksMySQL || identifier_quoting_style == IdentifierQuotingStyle::BackticksMySQLRemote)
+    if (identifier_quoting_style == IdentifierQuotingStyle::BackticksMySQL)
         return backQuoteMySQL(name);
     if (identifier_quoting_style == IdentifierQuotingStyle::DoubleQuotes)
         return doubleQuoteString(name);

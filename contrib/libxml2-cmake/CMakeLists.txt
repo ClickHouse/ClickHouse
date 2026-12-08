@@ -42,11 +42,6 @@ add_library(_libxml2 ${SRCS})
 
 target_link_libraries(_libxml2 PRIVATE ch_contrib::zlib)
 
-# The configuration enables `LIBXML_ICONV_ENABLED`. On Linux `iconv` is a part of the libc, on macOS it is a separate library.
-if (OS_DARWIN)
-    target_link_libraries(_libxml2 PRIVATE iconv)
-endif ()
-
 target_include_directories(_libxml2 BEFORE PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/linux_x86_64/include")
 target_include_directories(_libxml2 BEFORE PUBLIC "${LIBXML2_SOURCE_DIR}/include")
 
