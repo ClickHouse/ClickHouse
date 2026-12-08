@@ -491,7 +491,7 @@ namespace
             /// tryReadDecimalText() has already checked that the scaled value fits Decimal128.
             value *= DecimalUtils::scaleMultiplier<Decimal128>(target_scale);
 
-            if (value.value > std::numeric_limits<typename T::NativeType>::max())
+            if (value.value < std::numeric_limits<typename T::NativeType>::min() || value.value > std::numeric_limits<typename T::NativeType>::max())
             {
                 setErrorMessage(error_message, "Cannot parse {} {}: Overflow, the number is too big", getTypeName<T>(), quoteString(input));
                 setErrorPos(error_pos, 0);
