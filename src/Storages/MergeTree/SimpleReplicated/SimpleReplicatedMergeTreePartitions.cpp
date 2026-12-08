@@ -20,9 +20,6 @@
 #include <Common/scope_guard_safe.h>
 #include <base/sleep.h>
 
-
-
-
 namespace ProfileEvents
 {
     extern const Event QuorumParts;
