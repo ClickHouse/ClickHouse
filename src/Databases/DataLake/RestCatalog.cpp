@@ -1606,6 +1606,12 @@ RestCatalog::Namespaces RestCatalog::parseNamespaces(DB::ReadBuffer & buf, const
                 throw DB::Exception(DB::ErrorCodes::DATALAKE_DATABASE_ERROR, "Iceberg REST catalog listed an empty namespace");
 
             const int idx = static_cast<int>(current_namespace_array->size()) - 1;
+            if (base_namespace.empty() && idx != 0)
+                throw DB::Exception(
+                    DB::ErrorCodes::DATALAKE_DATABASE_ERROR,
+                    "Iceberg REST catalog listed a namespace with {} levels among the top-level namespaces",
+                    idx + 1);
+
             const auto current_namespace = current_namespace_array->get(idx).extract<String>();
             /// An empty name at the root would denote the root itself.
             if (base_namespace.empty() && current_namespace.empty())
