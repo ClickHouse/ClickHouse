@@ -177,7 +177,7 @@ flowchart TD
 
 1. **Size check.** ClickHouse estimates how much the query will read. Under a threshold per replica
    (`automatic_parallel_replicas_min_bytes_per_replica`, by default 16 MiB for each of the `max_threads`
-   threads of a replica), parallel replicas can't pay off, and the query runs on one replica without further work.
+   threads of a replica), the query runs on one replica without further work.
 2. **Statistics.** If there are no statistics for this query yet, it runs on one replica and ClickHouse
    records two numbers: the compressed bytes it reads, and the compressed bytes replicas would have to
    send back.
