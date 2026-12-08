@@ -2,6 +2,7 @@
 
 #include <Common/Exception.h>
 #include <Interpreters/ActionsDAG.h>
+#include <Interpreters/ExpressionActionsSettings.h>
 
 namespace DB
 {
@@ -105,10 +106,17 @@ public:
     /// Dump step
     [[nodiscard]] String dump() const;
 
+    /** Set the settings that the actions of the step are executed with. A node that they execute lazily and that cannot be
+      * executed on all rows instead is not an available output column: a next step reusing it would make it an output.
+      */
+    void setActionsSettings(const ExpressionActionsSettings & actions_settings_);
+
 private:
     void initialize();
 
     ActionsAndProjectInputsFlagPtr actions;
+
+    ExpressionActionsSettings actions_settings;
 
     bool use_actions_nodes_as_output_columns = true;
 
@@ -127,9 +135,17 @@ private:
 class ActionsChain
 {
 public:
+    ActionsChain() = default;
+
+    /// The settings that the actions of the steps are executed with, see `ActionsChainStep::setActionsSettings`.
+    explicit ActionsChain(const ExpressionActionsSettings & actions_settings_)
+        : actions_settings(actions_settings_)
+    {}
+
     /// Add step into actions chain
     void addStep(ActionsChainStepPtr step)
     {
+        step->setActionsSettings(actions_settings);
         steps.emplace_back(std::move(step));
     }
 
@@ -236,6 +252,7 @@ public:
 
 private:
     ActionsChainSteps steps;
+    ExpressionActionsSettings actions_settings;
 };
 
 }

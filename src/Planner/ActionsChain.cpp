@@ -7,6 +7,8 @@
 #include <Core/Field.h>
 #include <DataTypes/IDataType.h>
 
+#include <Interpreters/ExpressionActions.h>
+
 #include <IO/WriteBuffer.h>
 #include <IO/Operators.h>
 
@@ -194,6 +196,12 @@ String ActionsChainStep::dump() const
     return buffer.str();
 }
 
+void ActionsChainStep::setActionsSettings(const ExpressionActionsSettings & actions_settings_)
+{
+    actions_settings = actions_settings_;
+    initialize();
+}
+
 void ActionsChainStep::initialize()
 {
     auto required_columns_names = actions->dag.getRequiredColumnsNames();
@@ -214,8 +222,13 @@ void ActionsChainStep::initialize()
             available_output_columns.emplace_back(output_node->column, output_node->result_type, output_node->result_name);
         }
 
+        auto lazy_executed_nodes = ExpressionActions::findLazyExecutedNodesThatCannotBeExecutedOnMoreRows(actions->dag, actions_settings);
+
         for (const auto & node : actions->dag.getNodes())
         {
+            if (lazy_executed_nodes.contains(&node))
+                continue;
+
             if (!available_output_columns_names.insert(node.result_name).second)
                 continue;
 
