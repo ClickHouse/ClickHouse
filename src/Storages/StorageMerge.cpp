@@ -560,6 +560,38 @@ std::optional<NameSet> StorageMerge::supportedPrewhereColumns() const
 namespace
 {
 
+/// The pairs of a column and its subcolumn that `column_name` may name in the `Merge` table. A name that the `Merge`
+/// table resolves to a subcolumn has only the pair of that resolution: next to a `JSON` column `a` and a `Tuple`
+/// column `a.x`, `a.x.y` is the element `y` of `a.x`, never the path `x.y` of `a` - also in a child that has `a`
+/// but not `a.x`.
+std::vector<std::pair<String, String>> getMergeColumnAndSubcolumnPairs(const String & column_name, const ColumnsDescription & merge_columns)
+{
+    std::vector<std::pair<String, String>> pairs;
+    if (auto merge_column = merge_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, column_name); merge_column && merge_column->isSubcolumn())
+    {
+        pairs.emplace_back(merge_column->getNameInStorage(), merge_column->getSubcolumnName());
+        return pairs;
+    }
+
+    for (auto [name_in_storage, subcolumn_name] : Nested::getAllColumnAndSubcolumnPairs(column_name))
+        pairs.emplace_back(String(name_in_storage), String(subcolumn_name));
+    return pairs;
+}
+
+/// Whether the child resolves `column_name` to a subcolumn of another column than the `Merge` table does. Such a
+/// subcolumn of the child is not the one the query asks for: a child with a `JSON` column `a` but without the
+/// `Tuple` column `a.x` of the `Merge` table offers the path `x.y` of `a` under the name `a.x.y`.
+bool childResolvesSubcolumnToAnotherColumn(
+    const String & column_name, const ColumnsDescription & child_columns, const ColumnsDescription & merge_columns)
+{
+    auto merge_column = merge_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, column_name);
+    if (!merge_column || !merge_column->isSubcolumn())
+        return false;
+
+    auto child_column = child_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, column_name);
+    return child_column && child_column->isSubcolumn() && child_column->getNameInStorage() != merge_column->getNameInStorage();
+}
+
 /// The column a child table should be read through to serve `column_name`, a name the child cannot
 /// resolve on its own. A subcolumn of a column whose type differs between the child and the `Merge`
 /// table exists only in the `Merge` type: `Merge` derives `seed Variant(String, UInt8)` from children
@@ -577,11 +609,11 @@ std::optional<String> getColumnToReadInsteadOfSubcolumn(
     if (merge_columns.has(column_name))
         return {};
 
-    for (auto [name_in_storage, subcolumn_name] : Nested::getAllColumnAndSubcolumnPairs(column_name))
+    for (const auto & [name_in_storage, subcolumn_name] : getMergeColumnAndSubcolumnPairs(column_name, merge_columns))
     {
-        auto merge_column = merge_columns.tryGetColumn(GetColumnsOptions::All, String(name_in_storage));
-        if (merge_column && merge_column->type->tryGetSubcolumnType(subcolumn_name) && child_columns.has(String(name_in_storage)))
-            return String(name_in_storage);
+        auto merge_column = merge_columns.tryGetColumn(GetColumnsOptions::All, name_in_storage);
+        if (merge_column && merge_column->type->tryGetSubcolumnType(subcolumn_name) && child_columns.has(name_in_storage))
+            return name_in_storage;
     }
 
     return {};
@@ -594,7 +626,10 @@ std::optional<String> getColumnToReadInsteadOfSubcolumn(
 std::optional<String> getChildColumnToRead(
     const String & column_name, const ColumnsDescription & child_columns, const ColumnsDescription & merge_columns)
 {
-    if (child_columns.has(column_name) || child_columns.hasSubcolumn(GetColumnsOptions::All, column_name))
+    if (child_columns.has(column_name))
+        return column_name;
+    if (child_columns.hasSubcolumn(GetColumnsOptions::All, column_name)
+        && !childResolvesSubcolumnToAnotherColumn(column_name, child_columns, merge_columns))
         return column_name;
     return getColumnToReadInsteadOfSubcolumn(column_name, child_columns, merge_columns);
 }
@@ -3181,7 +3216,8 @@ void ReadFromMerge::convertAndFilterSourceStream(
                 auto child_column = snapshot->tryGetColumn(
                     GetColumnsOptions(GetColumnsOptions::All).withSubcolumns().withVirtuals(VirtualsKind::All, VirtualsMaterializationPlace::All),
                     required_column.name);
-                if (child_column && child_column->isSubcolumn() && child_header.has(child_column->getNameInStorage()))
+                if (child_column && child_column->isSubcolumn() && child_header.has(child_column->getNameInStorage())
+                    && !childResolvesSubcolumnToAnotherColumn(required_column.name, snapshot->getAllColumnsDescription(), merge_columns))
                 {
                     /// Extracted with the child's type; the converting actions below cast it to the `Merge` type.
                     const String parent_name = child_column->getNameInStorage();
@@ -3203,11 +3239,8 @@ void ReadFromMerge::convertAndFilterSourceStream(
             if (merge_columns.has(required_column.name))
                 continue;
 
-            for (auto [name_in_storage_view, subcolumn_name_view] : Nested::getAllColumnAndSubcolumnPairs(required_column.name))
+            for (const auto & [name_in_storage, subcolumn_name] : getMergeColumnAndSubcolumnPairs(required_column.name, merge_columns))
             {
-                String name_in_storage(name_in_storage_view);
-                String subcolumn_name(subcolumn_name_view);
-
                 if (!child_header.has(name_in_storage))
                     continue;
 
@@ -3371,7 +3404,7 @@ void ReadFromMerge::convertAndFilterSourceStream(
         if (has_subcolumns_of_missing_columns)
         {
             auto extract_subcolumns_dag = createSubcolumnsExtractionActions(
-                Block(adding_missing_defaults_dag.getResultColumns()), header.getNames(), local_context);
+                Block(adding_missing_defaults_dag.getResultColumns()), header.getNames(), local_context, &merge_columns);
             adding_missing_defaults_dag = ActionsDAG::merge(std::move(adding_missing_defaults_dag), std::move(extract_subcolumns_dag));
         }
 
