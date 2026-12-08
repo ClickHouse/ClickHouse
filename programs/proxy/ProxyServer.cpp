@@ -8,6 +8,7 @@
 
 #include <Common/ErrnoException.h>
 #include <Common/Exception.h>
+#include <Common/ThreadPool.h>
 #include <Common/logger_useful.h>
 
 #include <Poco/Net/ServerSocket.h>
@@ -389,6 +390,11 @@ void ProxyServer::start(const Poco::Util::AbstractConfiguration & abstract_confi
 #endif
         frontend_contexts.push_back(std::move(ctx));
     }
+
+    /// Connection handlers parse queries on threads of the global pool (see `classifyWithQuery`). The pool is created
+    /// on its first use, which is not synchronized: if the first uses come from handlers that run concurrently on
+    /// several scheduler threads, they race on creating it. So it is created here, before any handler can run.
+    GlobalThreadPool::instance();
 
     /// Start the fiber scheduler. OpenSSL handshakes run on fiber stacks and need extra room.
     silk::initialize();
