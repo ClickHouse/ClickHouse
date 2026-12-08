@@ -284,6 +284,13 @@ void FileCacheSettings::validate()
     if (!(settings[FileCacheSetting::keep_free_space_elements_ratio] >= 0 && settings[FileCacheSetting::keep_free_space_elements_ratio] <= 1))
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "`keep_free_space_elements_ratio` must be in range [0, 1]");
 
+    if (!(settings[FileCacheSetting::check_cache_probability] >= 0 && settings[FileCacheSetting::check_cache_probability] <= 1))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "`check_cache_probability` must be in range [0, 1]");
+
+    if (settings[FileCacheSetting::use_split_cache]
+        && !(settings[FileCacheSetting::split_cache_ratio] > 0 && settings[FileCacheSetting::split_cache_ratio] < 1))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "`split_cache_ratio` must be in range (0, 1)");
+
     if (settings[FileCacheSetting::overcommit_eviction_evict_step] == 0)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "`overcommit_eviction_evict_step` cannot be zero");
 
@@ -326,6 +333,9 @@ void FileCacheSettings::validate()
     const auto policy = settings[FileCacheSetting::cache_policy].value;
     if (policy == FileCachePolicy::SLRU || policy == FileCachePolicy::SLRU_OVERCOMMIT)
     {
+        if (!(settings[FileCacheSetting::slru_size_ratio] > 0 && settings[FileCacheSetting::slru_size_ratio] < 1))
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "`slru_size_ratio` must be in range (0, 1)");
+
         /// The same rounding as in `SplitFileCachePriority` and `SLRUFileCachePriority`.
         auto get_ratio = [](size_t total, double ratio)
         {
