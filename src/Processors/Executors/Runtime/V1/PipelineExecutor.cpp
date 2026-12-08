@@ -274,7 +274,6 @@ void PipelineExecutor::execute(size_t num_threads, bool concurrency_control)
     {
         executeImpl(num_threads, concurrency_control);
         logAndRethrowException();
-        finalizeExecution();
     }
     catch (...)
     {
@@ -283,37 +282,49 @@ void PipelineExecutor::execute(size_t num_threads, bool concurrency_control)
 #ifndef NDEBUG
         LOG_TRACE(log, "Exception while executing query. Current state:\n{}", graph->dump());
 #endif
-        logProcessorsProfile(getCurrentExceptionCode(), getCurrentExceptionMessage(/*with_stacktrace=*/ false));
+        finalizeExecution(std::current_exception());
         throw;
     }
 
-    logProcessorsProfile(/*exception_code=*/ 0, /*exception=*/ {});
+    try
+    {
+        finalizeExecution();
+    }
+    catch (...)
+    {
+        finalizeExecution(std::current_exception());
+        throw;
+    }
 }
 
 bool PipelineExecutor::executeUntil(std::atomic_bool * yield_flag)
 {
+    if (is_execution_finalized)
+        return false;
+
     const auto uncaught_exceptions = std::uncaught_exceptions();
     SCOPE_EXIT({
         if (tasks.isFinished() || std::uncaught_exceptions() > uncaught_exceptions)
             detachSpillables();
     });
-    if (!is_execution_initialized)
-    {
-        /// In a processor of an outer executor, the thread already runs on a CPU lease, and so does every step here.
-        /// A slot of its own would be a second slot for the same thread: it could wait for the slot that it holds.
-        initializeExecution(1, /*concurrency_control=*/ !getCurrentCPUSlot());
-
-        // Acquire slot until we are done
-        single_thread_cpu_slot = cpu_slots->acquire();
-        tasks.upscale(single_thread_cpu_slot->slot_id);
-        chassert(single_thread_cpu_slot && "Unable to allocate cpu slot for the first thread, but we just allocated at least one slot");
-
-        if (yield_flag && *yield_flag)
-            return true;
-    }
 
     try
     {
+        if (!is_execution_initialized)
+        {
+            /// In a processor of an outer executor, the thread already runs on a CPU lease, and so does every step here.
+            /// A slot of its own would be a second slot for the same thread: it could wait for the slot that it holds.
+            initializeExecution(1, /*concurrency_control=*/ !getCurrentCPUSlot());
+
+            // Acquire slot until we are done
+            single_thread_cpu_slot = cpu_slots->acquire();
+            tasks.upscale(single_thread_cpu_slot->slot_id);
+            chassert(single_thread_cpu_slot && "Unable to allocate cpu slot for the first thread, but we just allocated at least one slot");
+
+            if (yield_flag && *yield_flag)
+                return true;
+        }
+
         executeStepImpl(0, WorkloadResources(single_thread_cpu_slot.get(), process_list_element), yield_flag);
 
         if (!tasks.isFinished())
@@ -325,11 +336,10 @@ bool PipelineExecutor::executeUntil(std::atomic_bool * yield_flag)
     }
     catch (...)
     {
-        logProcessorsProfile(getCurrentExceptionCode(), getCurrentExceptionMessage(/*with_stacktrace=*/ false));
+        finalizeExecution(std::current_exception());
         throw;
     }
 
-    logProcessorsProfile(/*exception_code=*/ 0, /*exception=*/ {});
     return false;
 }
 
@@ -348,8 +358,16 @@ void PipelineExecutor::setExceptionCallback(std::function<void()> callback)
     exception_callback = std::move(callback);
 }
 
-void PipelineExecutor::finalizeExecution()
+void PipelineExecutor::finalizeExecution(std::exception_ptr exception)
 {
+    is_execution_finalized = true;
+
+    if (exception)
+    {
+        logProcessorsProfile(getExceptionErrorCode(exception), getExceptionMessage(exception, /*with_stacktrace=*/ false));
+        return;
+    }
+
     /// Stamped before the epilogue the output formats write in `onPipelineFinished` below, which is
     /// not part of the execution.
     if (step_profiler)
@@ -377,7 +395,10 @@ void PipelineExecutor::finalizeExecution()
 
     const auto reason = cancel_reason.load();
     if (reason != IProcessor::CancelReason::NotCancelled && reason != IProcessor::CancelReason::CancelledByTimeout)
+    {
+        logProcessorsProfile(/*exception_code=*/ 0, /*exception=*/ {});
         return;
+    }
 
     /// `checkTimeLimit` above has not thrown, so with `timeout_overflow_mode = 'break'` the partial result
     /// is returned to the client as a success, and the pipeline has to be finalized as usual - in particular,
@@ -428,6 +449,8 @@ void PipelineExecutor::finalizeExecution()
     /// The whole progress of the query is known at this point, so the output formats can write their epilogue.
     for (const auto & processor : graph->getProcessors())
         processor->onPipelineFinished();
+
+    logProcessorsProfile(/*exception_code=*/ 0, /*exception=*/ {});
 }
 
 void PipelineExecutor::executeSingleThread(size_t thread_num, WorkloadResources && resources)
