@@ -366,7 +366,7 @@ GraceHashJoin::GraceHashJoin(
     , left_sample_block{left_sample_block_}
     , right_sample_block{right_sample_block_}
     , any_take_last_row{any_take_last_row_}
-    , initial_num_buckets(initial_num_buckets_)
+    , initial_num_buckets(roundUpToPowerOfTwoOrZero(std::clamp<size_t>(initial_num_buckets_, 1, max_num_buckets_)))
     , max_num_buckets(max_num_buckets_)
     , external_join_threshold(external_join_threshold_)
     , max_threads(std::max<size_t>(1, max_threads_))
@@ -404,10 +404,7 @@ void GraceHashJoin::initBuckets()
     if (!buckets.empty())
         return;
 
-    size_t initial_rounded_num_buckets = roundUpToPowerOfTwoOrZero(
-        std::clamp<size_t>(initial_num_buckets, 1, max_num_buckets));
-
-    addBuckets(initial_rounded_num_buckets);
+    addBuckets(initial_num_buckets);
 
     if (buckets.empty())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "No buckets created");
@@ -886,8 +883,10 @@ public:
 
         num_rows.fetch_add(block.rows(), std::memory_order_relaxed);
         join.addBlockToJoinImpl(
-            std::move(block), JoinBuildContext::forStream(*stream.build_stream, num_build_streams), /*taken_block=*/nullptr,
-            /*parallel_load=*/true);
+            std::move(block),
+            JoinBuildContext::forStream(*stream.build_stream, num_build_streams),
+            /*taken_block=*/nullptr,
+            RightBlockSource::ParallelBucketFile);
 
         if (--stream.blocks_left == 0)
         {
@@ -1069,7 +1068,7 @@ IBlocksStreamPtr GraceHashJoin::getDelayedBlocks()
         for (Block block = right_reader.read(); !block.empty(); block = right_reader.read())
         {
             num_rows += block.rows();
-            addBlockToJoinImpl(std::move(block), JoinBuildContext::serial());
+            addBlockToJoinImpl(std::move(block), JoinBuildContext::serial(), /*taken_block=*/nullptr, RightBlockSource::BucketFile);
         }
     }
     finishBucketBuild();
@@ -1309,14 +1308,24 @@ void GraceHashJoin::throwIfFailed() const
         throw Exception(failure.code, "Building the bucket in memory failed: {}", failure.message);
 }
 
-void GraceHashJoin::addBlockToJoinImpl(Block block, JoinBuildContext context, HashJoin::TakenStoredBlock * taken_block, bool parallel_load)
+void GraceHashJoin::addBlockToJoinImpl(
+    Block block, JoinBuildContext context, HashJoin::TakenStoredBlock * taken_block, RightBlockSource source)
 {
     throwIfFailed();
     block = prepareRightBlock(block);
     Buckets buckets_snapshot = getCurrentBuckets();
     size_t bucket_index = current_bucket->idx;
+    const bool parallel_load = source == RightBlockSource::ParallelBucketFile;
     Block current_block;
 
+    /// The bucket count only grows. While it is still the initial one, every row in the file of a bucket was scattered there by
+    /// this count, so all rows of a block read back from the file stay in the bucket. A split after the snapshot reroutes the
+    /// block below, under the lock.
+    if (source != RightBlockSource::Input && buckets_snapshot.size() == initial_num_buckets)
+    {
+        current_block = std::move(block);
+    }
+    else
     {
         Blocks blocks = JoinCommon::scatterBlockByHash(right_key_names, std::move(block), buckets_snapshot.size());
         flushBlocksToBuckets<JoinTableSide::Right>(blocks, buckets_snapshot, bucket_index);
