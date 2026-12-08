@@ -31,9 +31,11 @@ cleanup
 $CLIENT -q "CREATE NAMED COLLECTION ${NC_NAME} AS access_key_id = 'key', secret_access_key = 'secret'"
 $CLIENT -q "CREATE USER ${USER_NAME}"
 $CLIENT -q "GRANT CREATE DATABASE ON ${DB_NAME}.* TO ${USER_NAME}"
+$CLIENT -q "GRANT TABLE ENGINE ON DataLakeCatalog TO ${USER_NAME}"
 $CLIENT -q "GRANT NAMED COLLECTION ON ${NC_NAME} TO ${USER_NAME}"
 $CLIENT -q "CREATE USER ${NO_GRANT_USER_NAME}"
 $CLIENT -q "GRANT CREATE DATABASE ON ${DB_NAME}.* TO ${NO_GRANT_USER_NAME}"
+$CLIENT -q "GRANT TABLE ENGINE ON DataLakeCatalog TO ${NO_GRANT_USER_NAME}"
 
 DEFINITION="ENGINE = DataLakeCatalog('http://localhost:1/catalog', ${NC_NAME}) SETTINGS catalog_type = 'rest', warehouse = 'demo'"
 
