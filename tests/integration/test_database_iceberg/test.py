@@ -96,6 +96,9 @@ def load_catalog_impl(started_cluster):
             "s3.endpoint": f"http://{started_cluster.minio_ip}:{started_cluster.minio_port}",
             "s3.access-key-id": minio_access_key,
             "s3.secret-access-key": minio_secret_key,
+            # The REST catalog server closes a keep-alive connection after 30 s idle, and a request sent as it
+            # closes gets no response, so do not reuse connections.
+            "header.Connection": "close",
         },
     )
 
