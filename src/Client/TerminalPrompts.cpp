@@ -1,0 +1,928 @@
+#include <Client/TerminalPrompts.h>
+
+#include <Common/ErrnoException.h>
+#include <Common/StringUtils.h>
+#include <Common/TerminalSize.h>
+#include <Common/UTF8Helpers.h>
+#include <IO/WriteBuffer.h>
+#include <IO/WriteHelpers.h>
+
+#include <fmt/format.h>
+
+#include <base/defines.h>
+
+#include <algorithm>
+#include <cerrno>
+#include <chrono>
+#include <cstdlib>
+
+#if defined(OS_WINDOWS)
+#include <io.h>
+#include <Poco/UnWindows.h>
+#else
+#include <poll.h>
+#include <termios.h>
+#include <unistd.h>
+#endif
+
+namespace DB
+{
+
+namespace ErrorCodes
+{
+extern const int CANNOT_POLL;
+extern const int CANNOT_READ_FROM_FILE_DESCRIPTOR;
+extern const int SYSTEM_ERROR;
+}
+
+namespace
+{
+
+/// A lone Esc and the first byte of the sequence that an arrow key sends are the same byte. The
+/// bytes of a sequence arrive together, so an Esc that nothing follows for this long is the key.
+constexpr int ESCAPE_SEQUENCE_TIMEOUT_MILLISECONDS = 100;
+constexpr size_t MAX_ESCAPE_SEQUENCE_BYTES = 32;
+
+constexpr size_t MAX_MENU_ROWS = 10;
+constexpr size_t MAX_SEARCH_BYTES = 100;
+constexpr size_t MAX_SECRET_BYTES = 4096;
+
+/// The size that is assumed for a terminal that does not tell its size.
+constexpr size_t DEFAULT_TERMINAL_COLUMNS = 80;
+constexpr size_t DEFAULT_TERMINAL_ROWS = 24;
+
+/// A terminal that knows these shows what is between them at once, without flickering: the menu
+/// is erased and drawn anew at every key. Others ignore them.
+constexpr std::string_view BEGIN_UPDATE = "\033[?2026h";
+constexpr std::string_view END_UPDATE = "\033[?2026l";
+
+constexpr std::string_view HIDE_CURSOR = "\033[?25l";
+constexpr std::string_view SHOW_CURSOR = "\033[?25h";
+constexpr std::string_view BOLD = "\033[1m";
+constexpr std::string_view GRAY = "\033[90m";
+constexpr std::string_view RESET = "\033[0m";
+
+#if defined(OS_WINDOWS)
+
+HANDLE toConsoleHandle(int fd)
+{
+    auto * handle = reinterpret_cast<HANDLE>(_get_osfhandle(fd));
+    if (handle == INVALID_HANDLE_VALUE)
+        throw Exception(ErrorCodes::SYSTEM_ERROR, "File descriptor {} is not a valid handle", fd);
+    return handle;
+}
+
+/// The UTF-8 bytes of the characters that were taken from the console but not returned yet: a
+/// console hands over UTF-16 characters, and a character can take several bytes.
+thread_local String console_pending_bytes;
+thread_local wchar_t console_high_surrogate = 0;
+
+/// The counterpart of the POSIX `KeyByKeyMode` below for a Windows console. Without
+/// `ENABLE_LINE_INPUT` and `ENABLE_ECHO_INPUT` the keys are passed on as they are pressed and are
+/// not shown; without `ENABLE_PROCESSED_INPUT` Ctrl+C is a key like the others rather than a
+/// console control event; with `ENABLE_VIRTUAL_TERMINAL_INPUT` the arrows and the other special
+/// keys arrive as the same control sequences as from a POSIX terminal.
+class KeyByKeyMode
+{
+public:
+    explicit KeyByKeyMode(int fd)
+        : handle(toConsoleHandle(fd))
+    {
+        if (!GetConsoleMode(handle, &original))
+            throw Exception(ErrorCodes::SYSTEM_ERROR, "Cannot get the mode of the console (GetConsoleMode)");
+
+        const DWORD mode = (original & ~static_cast<DWORD>(ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT | ENABLE_PROCESSED_INPUT))
+            | ENABLE_VIRTUAL_TERMINAL_INPUT;
+        if (!SetConsoleMode(handle, mode))
+            throw Exception(ErrorCodes::SYSTEM_ERROR, "Cannot change the mode of the console (SetConsoleMode)");
+
+        /// What was typed before is discarded, and not taken for an answer.
+        if (!FlushConsoleInputBuffer(handle))
+        {
+            SetConsoleMode(handle, original);
+            throw Exception(ErrorCodes::SYSTEM_ERROR, "Cannot discard the input of the console (FlushConsoleInputBuffer)");
+        }
+        console_pending_bytes.clear();
+        console_high_surrogate = 0;
+    }
+
+    ~KeyByKeyMode()
+    {
+        /// A console that does not take back the mode it had is gone, and there is nobody to tell.
+        SetConsoleMode(handle, original);
+    }
+
+    KeyByKeyMode(const KeyByKeyMode &) = delete;
+    KeyByKeyMode & operator=(const KeyByKeyMode &) = delete;
+
+private:
+    HANDLE handle;
+    DWORD original = 0;
+};
+
+#else
+
+/// While it lives, the terminal passes the keys on as they are pressed and does not show them,
+/// and the keys that send signals (Ctrl+C, Ctrl+Z) are keys like the others: a signal would end
+/// the client with the terminal left in this mode.
+class KeyByKeyMode
+{
+public:
+    explicit KeyByKeyMode(int fd_)
+        : fd(fd_)
+    {
+        if (0 != tcgetattr(fd, &original))
+            throw ErrnoException(ErrorCodes::SYSTEM_ERROR, "Cannot get the settings of the terminal (tcgetattr)");
+
+        struct termios mode = original;
+        mode.c_lflag &= ~static_cast<tcflag_t>(ICANON | ECHO | ECHONL | ISIG | IEXTEN);
+        mode.c_cc[VMIN] = 1;
+        mode.c_cc[VTIME] = 0;
+
+        /// With `TCSAFLUSH`, what was typed before is discarded, and not taken for an answer.
+        if (0 != tcsetattr(fd, TCSAFLUSH, &mode))
+            throw ErrnoException(ErrorCodes::SYSTEM_ERROR, "Cannot change the settings of the terminal (tcsetattr)");
+    }
+
+    ~KeyByKeyMode()
+    {
+        /// With `TCSADRAIN`, what is typed ahead of the next prompt is kept. A terminal that does
+        /// not take back the settings it had is gone, and there is nobody to tell about it.
+        int result = 0;
+        do
+            result = tcsetattr(fd, TCSADRAIN, &original);
+        while (result == -1 && errno == EINTR);
+    }
+
+    KeyByKeyMode(const KeyByKeyMode &) = delete;
+    KeyByKeyMode & operator=(const KeyByKeyMode &) = delete;
+
+private:
+    const int fd;
+    struct termios original{};
+};
+
+#endif
+
+enum class Key : uint8_t
+{
+    Character,
+    Enter,
+    Up,
+    Down,
+    PageUp,
+    PageDown,
+    Home,
+    End,
+    Backspace,
+    /// Ctrl+U.
+    EraseAll,
+    Escape,
+    /// Ctrl+C.
+    Interrupt,
+    /// Ctrl+D.
+    EndOfFile,
+    /// The terminal is gone.
+    InputEnded,
+    /// A key that means nothing here.
+    Other,
+};
+
+struct KeyPress
+{
+    Key key = Key::Other;
+    /// For `Key::Character`: a byte of the character.
+    char character = 0;
+};
+
+enum class ReadStatus : uint8_t
+{
+    Byte,
+    Timeout,
+    InputEnded,
+};
+
+#if defined(OS_WINDOWS)
+
+void appendUTF8(String & to, uint32_t code_point)
+{
+    if (code_point < 0x80)
+    {
+        to += static_cast<char>(code_point);
+    }
+    else if (code_point < 0x800)
+    {
+        to += static_cast<char>(0xC0 | (code_point >> 6));
+        to += static_cast<char>(0x80 | (code_point & 0x3F));
+    }
+    else if (code_point < 0x10000)
+    {
+        to += static_cast<char>(0xE0 | (code_point >> 12));
+        to += static_cast<char>(0x80 | ((code_point >> 6) & 0x3F));
+        to += static_cast<char>(0x80 | (code_point & 0x3F));
+    }
+    else
+    {
+        to += static_cast<char>(0xF0 | (code_point >> 18));
+        to += static_cast<char>(0x80 | ((code_point >> 12) & 0x3F));
+        to += static_cast<char>(0x80 | ((code_point >> 6) & 0x3F));
+        to += static_cast<char>(0x80 | (code_point & 0x3F));
+    }
+}
+
+/// Read a byte of the input. Waits for it without a limit if `timeout_milliseconds` is negative.
+///
+/// The console input is a queue of records, most of which carry no character - key releases,
+/// focus changes, window resizes, mouse movement - so a plain `ReadFile` could block on them
+/// after the console was signalled. The records are taken one by one until a key press with a
+/// character comes.
+ReadStatus readByte(int fd, int timeout_milliseconds, unsigned char & byte)
+{
+    auto * handle = toConsoleHandle(fd);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(std::max(timeout_milliseconds, 0));
+
+    while (console_pending_bytes.empty())
+    {
+        DWORD wait_milliseconds = INFINITE;
+        if (timeout_milliseconds >= 0)
+        {
+            const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now()).count();
+            wait_milliseconds = static_cast<DWORD>(std::max<int64_t>(left, 0));
+        }
+
+        const DWORD wait_result = WaitForSingleObject(handle, wait_milliseconds);
+        if (wait_result == WAIT_TIMEOUT)
+            return ReadStatus::Timeout;
+        if (wait_result != WAIT_OBJECT_0)
+            throw Exception(ErrorCodes::CANNOT_POLL, "Cannot wait for the input of the console");
+
+        INPUT_RECORD record{};
+        DWORD records_read = 0;
+        if (!ReadConsoleInputW(handle, &record, 1, &records_read))
+            throw Exception(ErrorCodes::CANNOT_READ_FROM_FILE_DESCRIPTOR, "Cannot read from the console");
+        if (records_read == 0)
+            return ReadStatus::InputEnded;
+
+        if (record.EventType != KEY_EVENT || !record.Event.KeyEvent.bKeyDown)
+            continue;
+
+        const wchar_t character = record.Event.KeyEvent.uChar.UnicodeChar;
+        if (character == 0)
+            continue;
+
+        uint32_t code_point = character;
+        if (character >= 0xD800 && character < 0xDC00)
+        {
+            console_high_surrogate = character;
+            continue;
+        }
+        if (character >= 0xDC00 && character < 0xE000)
+        {
+            if (console_high_surrogate == 0)
+                continue;
+            code_point = 0x10000 + ((static_cast<uint32_t>(console_high_surrogate) - 0xD800) << 10) + (character - 0xDC00);
+        }
+        console_high_surrogate = 0;
+
+        for (WORD i = 0; i < std::max<WORD>(record.Event.KeyEvent.wRepeatCount, 1); ++i)
+            appendUTF8(console_pending_bytes, code_point);
+    }
+
+    byte = static_cast<unsigned char>(console_pending_bytes.front());
+    console_pending_bytes.erase(0, 1);
+    return ReadStatus::Byte;
+}
+
+#else
+
+/// Read a byte of the input. Waits for it without a limit if `timeout_milliseconds` is negative.
+ReadStatus readByte(int fd, int timeout_milliseconds, unsigned char & byte)
+{
+    if (timeout_milliseconds >= 0)
+    {
+        struct pollfd descriptor{.fd = fd, .events = POLLIN, .revents = 0};
+        while (true)
+        {
+            const int ready = poll(&descriptor, 1, timeout_milliseconds);
+            if (ready > 0)
+                break;
+            if (ready == 0)
+                return ReadStatus::Timeout;
+            if (errno != EINTR)
+                throw ErrnoException(ErrorCodes::CANNOT_POLL, "Cannot poll the terminal");
+        }
+    }
+
+    while (true)
+    {
+        const ssize_t bytes_read = ::read(fd, &byte, 1);
+        if (bytes_read == 1)
+            return ReadStatus::Byte;
+        /// `EIO` is what reading from a terminal that has hung up may fail with.
+        if (bytes_read == 0 || errno == EIO)
+            return ReadStatus::InputEnded;
+        if (errno != EINTR)
+            throw ErrnoException(ErrorCodes::CANNOT_READ_FROM_FILE_DESCRIPTOR, "Cannot read from the terminal");
+    }
+}
+
+#endif
+
+/// The key of a control sequence with the given parameter bytes and final byte, such as `ESC [ A`
+/// of the Up arrow or `ESC [ 5 ~` of Page Up. A modifier, as in `ESC [ 1 ; 5 A` of Ctrl+Up, is
+/// not looked at.
+Key keyOfControlSequence(std::string_view parameters, unsigned char final_byte)
+{
+    switch (final_byte)
+    {
+        case 'A':
+            return Key::Up;
+        case 'B':
+            return Key::Down;
+        case 'H':
+            return Key::Home;
+        case 'F':
+            return Key::End;
+        case '~':
+            if (parameters == "1" || parameters == "7")
+                return Key::Home;
+            if (parameters == "4" || parameters == "8")
+                return Key::End;
+            if (parameters == "5")
+                return Key::PageUp;
+            if (parameters == "6")
+                return Key::PageDown;
+            return Key::Other;
+        default:
+            return Key::Other;
+    }
+}
+
+/// What follows an Esc byte: the rest of the sequence of a key, or nothing if it is the Esc key.
+/// A sequence is read to its end even when the key means nothing here, so that its bytes are not
+/// taken for typed characters.
+Key readKeyAfterEscape(int fd)
+{
+    unsigned char byte = 0;
+    const auto next = [&] { return readByte(fd, ESCAPE_SEQUENCE_TIMEOUT_MILLISECONDS, byte); };
+
+    switch (next())
+    {
+        case ReadStatus::InputEnded:
+            return Key::InputEnded;
+        case ReadStatus::Timeout:
+            return Key::Escape;
+        case ReadStatus::Byte:
+            break;
+    }
+
+    /// Esc pressed twice.
+    if (byte == 0x1B)
+        return Key::Escape;
+
+    /// `ESC O`: the sequences of the arrows, Home and End in the application mode of the keys.
+    if (byte == 'O')
+        return next() == ReadStatus::Byte ? keyOfControlSequence({}, byte) : Key::Other;
+
+    /// Alt with a key.
+    if (byte != '[')
+        return Key::Other;
+
+    /// `ESC [`: parameter and intermediate bytes, and a final byte.
+    String parameters;
+    for (size_t i = 0; i < MAX_ESCAPE_SEQUENCE_BYTES; ++i)
+    {
+        if (next() != ReadStatus::Byte)
+            return Key::Other;
+        if (byte >= 0x40 && byte <= 0x7E)
+            return keyOfControlSequence(parameters, byte);
+        parameters += static_cast<char>(byte);
+    }
+    return Key::Other;
+}
+
+KeyPress readKey(int fd)
+{
+    unsigned char byte = 0;
+    if (readByte(fd, -1, byte) == ReadStatus::InputEnded)
+        return {.key = Key::InputEnded};
+
+    switch (byte)
+    {
+        case '\r':
+        case '\n':
+            return {.key = Key::Enter};
+        case 0x03:
+            return {.key = Key::Interrupt};
+        case 0x04:
+            return {.key = Key::EndOfFile};
+        case 0x08:
+        case 0x7F:
+            return {.key = Key::Backspace};
+        /// Ctrl+N and Ctrl+P, as in the line editor.
+        case 0x0E:
+            return {.key = Key::Down};
+        case 0x10:
+            return {.key = Key::Up};
+        case 0x15:
+            return {.key = Key::EraseAll};
+        case 0x1B:
+            return {.key = readKeyAfterEscape(fd)};
+        default:
+            break;
+    }
+
+    if (byte < 0x20)
+        return {.key = Key::Other};
+    return {.key = Key::Character, .character = static_cast<char>(byte)};
+}
+
+bool isContinuationByte(char c)
+{
+    return (static_cast<unsigned char>(c) & 0xC0) == 0x80;
+}
+
+size_t widthOf(std::string_view text)
+{
+    return UTF8::computeWidth(reinterpret_cast<const UInt8 *>(text.data()), text.size());
+}
+
+/// The text, cut so that it takes at most `width` columns.
+String fitToWidth(std::string_view text, size_t width, bool unicode)
+{
+    if (widthOf(text) <= width)
+        return String(text);
+
+    const std::string_view ellipsis = unicode ? "…" : "...";
+    const size_t ellipsis_width = widthOf(ellipsis);
+    if (width <= ellipsis_width)
+        return {};
+
+    const size_t bytes = UTF8::computeBytesBeforeWidth(reinterpret_cast<const UInt8 *>(text.data()), text.size(), 0, width - ellipsis_width);
+    return String(text.substr(0, bytes)) + String(ellipsis);
+}
+
+/// The text in lines of at most `width` columns, broken at the spaces. A word that is wider than
+/// a line is cut.
+VectorWithMemoryTracking<String> wrapToWidth(std::string_view text, size_t width)
+{
+    VectorWithMemoryTracking<String> lines;
+    if (!width)
+        return lines;
+
+    String line;
+    const auto end_line = [&]
+    {
+        if (!line.empty())
+            lines.push_back(std::move(line));
+        line.clear();
+    };
+
+    size_t pos = 0;
+    while (pos < text.size())
+    {
+        const size_t space = std::min(text.find(' ', pos), text.size());
+        std::string_view word = text.substr(pos, space - pos);
+        pos = space + 1;
+        if (word.empty())
+            continue;
+
+        if (!line.empty() && widthOf(line) + 1 + widthOf(word) > width)
+            end_line();
+
+        while (widthOf(word) > width)
+        {
+            const size_t bytes = UTF8::computeBytesBeforeWidth(reinterpret_cast<const UInt8 *>(word.data()), word.size(), 0, width);
+            /// A character wider than the whole line: there is nothing to do about it.
+            if (!bytes)
+                return lines;
+            lines.emplace_back(word.substr(0, bytes));
+            word.remove_prefix(bytes);
+        }
+
+        if (!line.empty())
+            line += ' ';
+        line += word;
+    }
+    end_line();
+    return lines;
+}
+
+bool containsWhateverTheCase(std::string_view text, std::string_view part)
+{
+    const auto lower = [](char c) { return isAlphaASCII(c) ? toLowerIfAlphaASCII(c) : c; };
+    const auto same_letter = [&](char lhs, char rhs) { return lower(lhs) == lower(rhs); };
+    return part.empty() || !std::ranges::search(text, part, same_letter).empty();
+}
+
+/// "●" has the East Asian Ambiguous width: a terminal of a Chinese, Japanese or Korean locale may
+/// show it in two columns, and then the columns of the bullets could not be counted.
+bool terminalShowsBulletInOneColumn()
+{
+    if (!terminalSupportsUTF8())
+        return false;
+
+    /// As in `terminalSupportsUTF8`.
+    for (const char * name : {"LC_ALL", "LC_CTYPE", "LANG"})
+    {
+        const char * value = std::getenv(name); /// NOLINT(concurrency-mt-unsafe)
+        if (value && *value)
+        {
+            const std::string_view locale(value);
+            return !locale.starts_with("zh") && !locale.starts_with("ja") && !locale.starts_with("ko");
+        }
+    }
+    return false;
+}
+
+class MenuScreen
+{
+public:
+    MenuScreen(int in_fd_, WriteBuffer & out_, const TerminalMenu & menu_)
+        : in_fd(in_fd_)
+        , out(out_)
+        , menu(menu_)
+        , unicode(terminalSupportsUTF8())
+        , selected_item(std::min(menu.selected, menu.items.size() - 1))
+    {
+    }
+
+    std::optional<size_t> run()
+    {
+        writeString(HIDE_CURSOR, out);
+        updateMatches();
+
+        while (true)
+        {
+            draw();
+
+            const auto press = readKey(in_fd);
+            switch (press.key)
+            {
+                case Key::Enter:
+                    if (matches.empty())
+                        break;
+                    finish(/*chosen=*/ true);
+                    return selected_item;
+
+                case Key::Escape:
+                    /// The first Esc gives the search up, the next one gives the menu up.
+                    if (!search.empty())
+                    {
+                        search.clear();
+                        updateMatches();
+                        break;
+                    }
+                    [[fallthrough]];
+                case Key::Interrupt:
+                case Key::EndOfFile:
+                case Key::InputEnded:
+                    finish(/*chosen=*/ false);
+                    return {};
+
+                case Key::Up:
+                    select(position == 0 ? matches.size() - 1 : position - 1);
+                    break;
+                case Key::Down:
+                    select(position + 1 == matches.size() ? 0 : position + 1);
+                    break;
+                case Key::PageUp:
+                    select(position > visible_rows ? position - visible_rows : 0);
+                    break;
+                case Key::PageDown:
+                    select(position + visible_rows);
+                    break;
+                case Key::Home:
+                    select(0);
+                    break;
+                case Key::End:
+                    select(matches.size());
+                    break;
+
+                case Key::Backspace:
+                    if (!search.empty())
+                    {
+                        search.pop_back();
+                        updateMatches();
+                    }
+                    break;
+                case Key::EraseAll:
+                    if (!search.empty())
+                    {
+                        search.clear();
+                        updateMatches();
+                    }
+                    break;
+                case Key::Character:
+                    if (menu.search && isPrintableASCII(press.character) && search.size() < MAX_SEARCH_BYTES)
+                    {
+                        search += press.character;
+                        updateMatches();
+                    }
+                    break;
+
+                case Key::Other:
+                    break;
+            }
+        }
+    }
+
+    /// The cursor must not stay hidden, nor the screen held back, whatever went wrong.
+    void restoreAfterFailure() noexcept
+    {
+        try
+        {
+            writeString(END_UPDATE, out);
+            writeString(SHOW_CURSOR, out);
+            out.next();
+        }
+        catch (...) /// NOLINT(bugprone-empty-catch)
+        {
+            /// Ok: the failure that brought us here is the one to report, and it is being thrown.
+        }
+    }
+
+private:
+    /// Select the match at `new_position`, or the last one if there are fewer.
+    void select(size_t new_position)
+    {
+        if (matches.empty())
+            return;
+        position = std::min(new_position, matches.size() - 1);
+        selected_item = matches[position];
+    }
+
+    /// The items that have the searched text, with the selection kept on its item if the item is
+    /// still among them.
+    void updateMatches()
+    {
+        matches.clear();
+        for (size_t i = 0; i < menu.items.size(); ++i)
+            if (containsWhateverTheCase(menu.items[i].text, search))
+                matches.push_back(i);
+
+        const auto kept = std::ranges::find(matches, selected_item);
+        select(kept == matches.end() ? 0 : kept - matches.begin());
+    }
+
+    void erase()
+    {
+        if (drawn_rows)
+            writeString(fmt::format("\033[{}A", drawn_rows), out);
+        /// To the start of the line, and erase everything from there to the end of the screen.
+        writeString("\r\033[J", out);
+        drawn_rows = 0;
+    }
+
+    void draw()
+    {
+        writeString(BEGIN_UPDATE, out);
+        erase();
+
+        const auto [terminal_columns, terminal_rows] = getTerminalSize(in_fd);
+        /// The last column is not written to, so that no line of the menu wraps: the cursor is
+        /// moved back over the menu by the count of its lines.
+        const size_t width = (terminal_columns ? terminal_columns : DEFAULT_TERMINAL_COLUMNS) - 1;
+
+        /// The description of the selected item takes as many lines as the longest one of the
+        /// descriptions does, so that the lines under it stay where they are.
+        size_t description_rows = 0;
+        for (const auto & item : menu.items)
+            description_rows = std::max(description_rows, wrapToWidth(item.description, width).size());
+
+        /// A menu taller than the screen would scroll its top away, out of the reach of the
+        /// cursor. Besides the items and the description there are up to six more lines, and the
+        /// line of the cursor.
+        const size_t rows = terminal_rows ? terminal_rows : DEFAULT_TERMINAL_ROWS;
+        const size_t other_rows = description_rows + 7;
+        visible_rows = std::clamp<size_t>(rows > other_rows ? rows - other_rows : 1, 1, MAX_MENU_ROWS);
+
+        /// Scroll so that the selection is on the screen.
+        top = std::min(top, position);
+        if (position >= top + visible_rows)
+            top = position + 1 - visible_rows;
+        if (top + visible_rows > matches.size())
+            top = matches.size() > visible_rows ? matches.size() - visible_rows : 0;
+        const size_t end = std::min(matches.size(), top + visible_rows);
+
+        const auto line = [&](std::string_view style, std::string_view text)
+        {
+            writeString(style, out);
+            writeString(fitToWidth(text, width, unicode), out);
+            if (!style.empty())
+                writeString(RESET, out);
+            writeChar('\n', out);
+            ++drawn_rows;
+        };
+
+        const std::string_view pointer = unicode ? "❯ " : "> ";
+        const std::string_view up = unicode ? "↑" : "^";
+        const std::string_view down = unicode ? "↓" : "v";
+
+        if (top > 0)
+            line(GRAY, fmt::format("  {} {} more", up, top));
+        for (size_t i = top; i < end; ++i)
+        {
+            if (i == position)
+                line(BOLD, String(pointer) + menu.items[matches[i]].text);
+            else
+                line({}, "  " + menu.items[matches[i]].text);
+        }
+        if (end < matches.size())
+            line(GRAY, fmt::format("  {} {} more", down, matches.size() - end));
+        if (matches.empty())
+            line(GRAY, "  Nothing matches.");
+        line({}, {});
+
+        if (description_rows)
+        {
+            VectorWithMemoryTracking<String> description;
+            if (!matches.empty())
+                description = wrapToWidth(menu.items[selected_item].description, width);
+            for (size_t i = 0; i < description_rows; ++i)
+                line({}, i < description.size() ? std::string_view(description[i]) : std::string_view{});
+            line({}, {});
+        }
+
+        const std::string_view arrows = unicode ? "↑/↓" : "Up/Down";
+        if (!menu.search)
+            line(GRAY, fmt::format("{} to move, Enter to choose, Esc to cancel", arrows));
+        else if (search.empty())
+            line(GRAY, fmt::format("{} to move, Enter to choose, Esc to cancel, type to search", arrows));
+        else
+        {
+            line({}, "Search: " + search);
+            line(GRAY, fmt::format("{} to move, Enter to choose, Esc to clear the search", arrows));
+        }
+
+        writeString(END_UPDATE, out);
+        out.next();
+    }
+
+    /// Take the menu off the screen, and leave the line of the chosen item, if one was chosen.
+    void finish(bool chosen)
+    {
+        erase();
+        if (chosen)
+        {
+            const size_t terminal_columns = getTerminalWidth(in_fd);
+            const size_t width = (terminal_columns ? terminal_columns : DEFAULT_TERMINAL_COLUMNS) - 1;
+            writeString(fitToWidth(String(unicode ? "❯ " : "> ") + menu.items[selected_item].text, width, unicode), out);
+            writeChar('\n', out);
+        }
+        writeString(SHOW_CURSOR, out);
+        out.next();
+    }
+
+    const int in_fd;
+    WriteBuffer & out;
+    const TerminalMenu & menu;
+    const bool unicode;
+
+    String search;
+    /// The indices of the items that have the searched text.
+    VectorWithMemoryTracking<size_t> matches;
+    /// The selection: an index in `matches`, and the item at it.
+    size_t position = 0;
+    size_t selected_item = 0;
+    /// The first of `matches` that is on the screen, and how many of them fit.
+    size_t top = 0;
+    size_t visible_rows = MAX_MENU_ROWS;
+    /// The lines of the menu on the screen: the cursor is on the line after them.
+    size_t drawn_rows = 0;
+};
+
+}
+
+std::optional<size_t> chooseInTerminal(int in_fd, WriteBuffer & out, const TerminalMenu & menu)
+{
+    if (menu.items.empty())
+        return {};
+
+    const KeyByKeyMode mode(in_fd);
+    MenuScreen screen(in_fd, out, menu);
+    try
+    {
+        return screen.run();
+    }
+    catch (...)
+    {
+        screen.restoreAfterFailure();
+        throw;
+    }
+}
+
+std::optional<String> readSecretInTerminal(int in_fd, WriteBuffer & out, std::string_view prompt)
+{
+    const std::string_view bullet = terminalShowsBulletInOneColumn() ? "●" : "*";
+
+    const KeyByKeyMode mode(in_fd);
+    writeString(prompt, out);
+    out.next();
+
+    String secret;
+    /// The columns that the prompt and the bullets take, as if they were on one endless line.
+    size_t columns = widthOf(prompt);
+    /// Whether the cursor is at the start of the line under the one where the last bullet is.
+    bool under_last_bullet = false;
+
+    const auto show_bullet = [&]
+    {
+        writeString(bullet, out);
+        ++columns;
+        under_last_bullet = false;
+    };
+
+    const auto erase_bullet = [&]
+    {
+        const size_t last = columns - 1;
+        --columns;
+
+        const size_t terminal_columns = getTerminalWidth(in_fd);
+        if (!terminal_columns)
+        {
+            writeString("\b \b", out);
+            return;
+        }
+
+        /// A backspace does not take the cursor to the line above, so the cursor is put to the
+        /// column of the last bullet by its number. After a character is written to the last
+        /// column of a line, the cursor stays in that column until the next character is
+        /// written. But after the bullet of the first column is erased, the cursor is left there:
+        /// under the bullet that is erased next.
+        const size_t column = last % terminal_columns;
+        if (under_last_bullet)
+            writeString("\033[A", out);
+        under_last_bullet = column == 0;
+        writeString(fmt::format("\033[{}G\033[K", column + 1), out);
+    };
+
+    /// A character is echoed as one bullet, at its first byte, and it is erased as a whole.
+    const auto erase_character = [&]
+    {
+        bool had_bullet = false;
+        while (!secret.empty() && !had_bullet)
+        {
+            had_bullet = !isContinuationByte(secret.back());
+            secret.pop_back();
+        }
+        if (had_bullet)
+            erase_bullet();
+    };
+
+    const auto end_line = [&]
+    {
+        writeChar('\n', out);
+        out.next();
+    };
+
+    while (true)
+    {
+        const auto press = readKey(in_fd);
+        switch (press.key)
+        {
+            case Key::Enter:
+                end_line();
+                return secret;
+
+            case Key::EndOfFile:
+                if (!secret.empty())
+                    break;
+                [[fallthrough]];
+            case Key::Escape:
+            case Key::Interrupt:
+            case Key::InputEnded:
+                end_line();
+                return {};
+
+            case Key::Backspace:
+                erase_character();
+                break;
+            case Key::EraseAll:
+                while (!secret.empty())
+                    erase_character();
+                break;
+
+            case Key::Character:
+                if (secret.size() < MAX_SECRET_BYTES)
+                {
+                    secret += press.character;
+                    if (!isContinuationByte(press.character))
+                        show_bullet();
+                }
+                break;
+
+            case Key::Up:
+            case Key::Down:
+            case Key::PageUp:
+            case Key::PageDown:
+            case Key::Home:
+            case Key::End:
+            case Key::Other:
+                break;
+        }
+        out.next();
+    }
+}
+
+}
