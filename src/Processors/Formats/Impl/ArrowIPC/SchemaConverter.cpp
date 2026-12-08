@@ -498,9 +498,7 @@ int arrowTimeUnitForScale(UInt32 scale)
 /// zone". Normalize only those two intended forms: a full [+|-]HH:MM[:SS] offset (the minute component
 /// is mandatory) and the "fixed" marker. Everything else (misspelled IANA names, bare-hour strings like
 /// "12" or "+05") is passed through unchanged so `DataTypeDateTime64` still rejects genuinely-malformed
-/// producer metadata with "Cannot load time zone" instead of silently masking it. This mirrors
-/// `normalizeArrowTimezone` in the Apache-Arrow-library reader (`ArrowColumnToCHColumn.cpp`), so the
-/// native reader interprets fixed-offset timezones identically.
+/// producer metadata with "Cannot load time zone" instead of silently masking it.
 String normalizeArrowTimezone(const String & timezone)
 {
     if (timezone.empty())
@@ -798,6 +796,11 @@ buildField(
             case TypeIndex::UInt256:
                 type_type = flatbuf::Type_FixedSizeBinary;
                 type_offset = flatbuf::CreateFixedSizeBinary(b, 32).Union();
+                break;
+            case TypeIndex::Int512:
+            case TypeIndex::UInt512:
+                type_type = flatbuf::Type_FixedSizeBinary;
+                type_offset = flatbuf::CreateFixedSizeBinary(b, 64).Union();
                 break;
             case TypeIndex::Interval:
             {
@@ -1206,6 +1209,7 @@ DataTypePtr writerTypeOfUnionChild(const DataTypePtr & inferred, const String & 
     const size_t width = which.isFixedString() ? assert_cast<const DataTypeFixedString &>(*inferred).getN() : 0;
     const bool stored_as = (width == 16 && (name == "UUID" || name == "IPv6" || name == "Int128" || name == "UInt128"))
         || (width == 32 && (name == "Int256" || name == "UInt256"))
+        || (width == 64 && (name == "Int512" || name == "UInt512"))
         || (which.isUInt32() && (name == "IPv4" || name == "DateTime"))
         || (which.isUInt16() && name == "Date");
     return stored_as ? DataTypeFactory::instance().get(name) : nullptr;

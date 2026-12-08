@@ -19,7 +19,7 @@ CREATE TABLE t_bf_signed_zero
     INDEX idx_m mapKeys(m) TYPE bloom_filter GRANULARITY 1
 )
 ENGINE = MergeTree ORDER BY id SETTINGS index_granularity = 1,
-    -- A bucketed `Map` does not find a `-0.0` key by `m[0.0]` yet, see https://github.com/ClickHouse/ClickHouse/pull/125713
+    -- Test the floating keys of a basic `Map` through `mapKeys`.
     map_serialization_version = 'basic', map_serialization_version_for_zero_level_parts = 'basic';
 
 INSERT INTO t_bf_signed_zero VALUES (1, -0.0, -0.0, [-0.0], map(-0.0, 'x')), (2, 0.5, 0.5, [0.5], map(0.5, 'x')), (3, 0.0, 0.0, [0.0], map(0.0, 'x'));
@@ -36,7 +36,7 @@ SELECT 'mapContainsKey(m, 0.0)', arraySort(groupArray(id)), (SELECT arraySort(gr
 SET optimize_functions_to_subcolumns = 1;
 SELECT 'hasAll(mapKeys(m), [0.0])', arraySort(groupArray(id)), (SELECT arraySort(groupArray(id)) FROM t_bf_signed_zero WHERE hasAll(mapKeys(m), [0.0]) SETTINGS use_skip_indexes = 0) FROM t_bf_signed_zero WHERE hasAll(mapKeys(m), [0.0]);
 SELECT 'hasAny(mapKeys(m), [0.0, 0.5])', arraySort(groupArray(id)), (SELECT arraySort(groupArray(id)) FROM t_bf_signed_zero WHERE hasAny(mapKeys(m), [0.0, 0.5]) SETTINGS use_skip_indexes = 0) FROM t_bf_signed_zero WHERE hasAny(mapKeys(m), [0.0, 0.5]);
--- `IN` compares bits, with and without the index.
+-- `IN` matches both zeros; a set containing a float zero does not use the index.
 SELECT 'f IN (0.0)', arraySort(groupArray(id)), (SELECT arraySort(groupArray(id)) FROM t_bf_signed_zero WHERE f IN (0.0) SETTINGS use_skip_indexes = 0) FROM t_bf_signed_zero WHERE f IN (0.0);
 SELECT 'f = 0.5', arraySort(groupArray(id)), (SELECT arraySort(groupArray(id)) FROM t_bf_signed_zero WHERE f = 0.5 SETTINGS use_skip_indexes = 0) FROM t_bf_signed_zero WHERE f = 0.5;
 
@@ -44,7 +44,8 @@ SET optimize_functions_to_subcolumns = DEFAULT;
 
 DROP TABLE t_bf_signed_zero;
 
--- A `mapValues` index: `mapContainsValue` looks up both zeros, `IN` on the value compares bits.
+-- A `mapValues` index: `mapContainsValue` looks up both zeros.
+-- `IN` on the value matches both zeros without using the index.
 DROP TABLE IF EXISTS t_bf_signed_zero_map_values;
 CREATE TABLE t_bf_signed_zero_map_values (id UInt64, mv Map(String, Float64), INDEX idx_mv mapValues(mv) TYPE bloom_filter GRANULARITY 1)
 ENGINE = MergeTree ORDER BY id SETTINGS index_granularity = 1;

@@ -427,6 +427,10 @@ class BuildTypes(metaclass=MetaClasses.WithIter):
     ARM_TIDY_CHANGED_FILES = "arm_tidy_changed_files"
     AMD_DARWIN = "amd_darwin"
     ARM_DARWIN = "arm_darwin"
+    # Cross-build for Windows (mingw-w64). It links a native PE `clickhouse.exe`, which has
+    # not been run yet, so the job builds the binary but publishes no artifact. See
+    # docs/en/development/build-cross-windows.md.
+    AMD_WINDOWS = "amd_windows"
     ARM_V80COMPAT = "arm_v80compat"
     AMD_FREEBSD = "amd_freebsd"
     AMD_ILLUMOS = "amd_illumos"
@@ -582,6 +586,11 @@ class ArtifactNames:
     UNITTEST_AMD_MSAN = "UNITTEST_AMD_MSAN"
     UNITTEST_LLVM_COVERAGE = "UNITTEST_LLVM_COVERAGE"
 
+    WYRD_UNITTEST_ARM_DEBUG = "WYRD_UNITTEST_ARM_DEBUG"
+    WYRD_UNITTEST_ARM_ASAN_UBSAN = "WYRD_UNITTEST_ARM_ASAN_UBSAN"
+    WYRD_UNITTEST_ARM_TSAN = "WYRD_UNITTEST_ARM_TSAN"
+    WYRD_UNITTEST_AMD_MSAN = "WYRD_UNITTEST_AMD_MSAN"
+
     # Packages are built for the release builds only - they are what gets published, and
     # everything else in CI runs from the `CH_*` binary.
     DEB_AMD_RELEASE = "DEB_AMD_RELEASE"
@@ -691,7 +700,6 @@ BINARIES_WITH_LONG_RETENTION = [
     ArtifactNames.CH_AMD_ASAN_UBSAN,
     ArtifactNames.CH_AMD_TSAN,
     ArtifactNames.CH_AMD_MSAN,
-    ArtifactNames.CH_AMD_BINARY,
     ArtifactNames.CH_ARM_RELEASE,
     ArtifactNames.CH_ARM_DEBUG,
     ArtifactNames.CH_ARM_ASAN_UBSAN,
@@ -729,14 +737,12 @@ class ArtifactConfigs:
             ArtifactNames.CH_AMD_ASAN_UBSAN,
             ArtifactNames.CH_AMD_TSAN,
             ArtifactNames.CH_AMD_MSAN,
-            ArtifactNames.CH_AMD_BINARY,
             ArtifactNames.CH_ARM_RELEASE,
             ArtifactNames.CH_ARM_DEBUG,
             ArtifactNames.CH_ARM_ASAN_UBSAN,
             ArtifactNames.CH_ARM_TSAN,
             ArtifactNames.CH_ARM_MSAN,
             ArtifactNames.CH_COV_BIN,
-            ArtifactNames.CH_ARM_BINARY,
             ArtifactNames.CH_TIDY_BIN,
             ArtifactNames.CH_AMD_DARWIN_BIN,
             ArtifactNames.CH_ARM_DARWIN_BIN,
@@ -848,20 +854,35 @@ class ArtifactConfigs:
             ArtifactNames.TGZ_ARM_RELEASE,
         ]
     )
-    unittests_binaries = Artifact.Config(
-        name="...",
-        type=Artifact.Type.S3,
-        path=f"{TEMP_DIR}/build/src/unit_tests_dbms",
-        compress_zst=True,
-    ).parametrize(
-        names=[
-            ArtifactNames.UNITTEST_ARM_DEBUG,
-            ArtifactNames.UNITTEST_ARM_ASAN_UBSAN,
-            ArtifactNames.UNITTEST_ARM_TSAN,
-            ArtifactNames.UNITTEST_AMD_MSAN,
-            ArtifactNames.UNITTEST_LLVM_COVERAGE,
-        ]
-    )
+    unittests_binaries = [
+        *Artifact.Config(
+            name="...",
+            type=Artifact.Type.S3,
+            path=f"{TEMP_DIR}/build/src/unit_tests_dbms",
+            compress_zst=True,
+        ).parametrize(
+            names=[
+                ArtifactNames.UNITTEST_ARM_DEBUG,
+                ArtifactNames.UNITTEST_ARM_ASAN_UBSAN,
+                ArtifactNames.UNITTEST_ARM_TSAN,
+                ArtifactNames.UNITTEST_AMD_MSAN,
+                ArtifactNames.UNITTEST_LLVM_COVERAGE,
+            ]
+        ),
+        *Artifact.Config(
+            name="...",
+            type=Artifact.Type.S3,
+            path=f"{TEMP_DIR}/build/src/unit_tests_wyrd",
+            compress_zst=True,
+        ).parametrize(
+            names=[
+                ArtifactNames.WYRD_UNITTEST_ARM_DEBUG,
+                ArtifactNames.WYRD_UNITTEST_ARM_ASAN_UBSAN,
+                ArtifactNames.WYRD_UNITTEST_ARM_TSAN,
+                ArtifactNames.WYRD_UNITTEST_AMD_MSAN,
+            ]
+        ),
+    ]
     # `emcc` emits a pair: the WebAssembly module and the JavaScript that instantiates it
     # (memory setup, syscalls, the Web Workers backing pthreads).
     clickhouse_wasm = Artifact.Config(

@@ -15,6 +15,7 @@
 #include <Dictionaries/IDictionary.h>
 #include <Dictionaries/IDictionarySource.h>
 #include <Dictionaries/DictionaryHelpers.h>
+#include <Common/PaddedSpan.h>
 
 namespace DB
 {
@@ -179,16 +180,19 @@ private:
             ContainerType<UInt64>,
             ContainerType<UInt128>,
             ContainerType<UInt256>,
+            ContainerType<UInt512>,
             ContainerType<Int8>,
             ContainerType<Int16>,
             ContainerType<Int32>,
             ContainerType<Int64>,
             ContainerType<Int128>,
             ContainerType<Int256>,
+            ContainerType<Int512>,
             ContainerType<Decimal32>,
             ContainerType<Decimal64>,
             ContainerType<Decimal128>,
             ContainerType<Decimal256>,
+            ContainerType<Decimal512>,
             ContainerType<DateTime64>,
             ContainerType<Float32>,
             ContainerType<Float64>,
@@ -223,13 +227,13 @@ private:
     template <typename AttributeType, bool is_nullable, typename ValueSetter, typename DefaultValueExtractor>
     void getItemsImpl(
         const Attribute & attribute,
-        const PaddedPODArray<UInt64> & keys,
+        PaddedSpan<const UInt64> keys,
         ValueSetter && set_value,
         DefaultValueExtractor & default_value_extractor) const;
 
     template <typename AttributeType, bool is_nullable, typename ValueSetter>
     void getItemsShortCircuitImpl(
-        const Attribute & attribute, const PaddedPODArray<UInt64> & keys, ValueSetter && set_value, IColumn::Filter & default_mask) const;
+        const Attribute & attribute, PaddedSpan<const UInt64> keys, ValueSetter && set_value, IColumn::Filter & default_mask) const;
 
     template <typename T>
     void resize(Attribute & attribute, UInt64 key);
