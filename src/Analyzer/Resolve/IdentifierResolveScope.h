@@ -180,6 +180,9 @@ struct IdentifierResolveScope
     /// CTE name to its definitions in declaration order (several only with `analyzer_compatibility_allow_cte_redefinition`)
     std::unordered_map<std::string, QueryTreeNodes> cte_name_to_query_node;
 
+    /// Names of the CTEs of this scope that were referenced.
+    std::unordered_set<std::string> referenced_cte_names;
+
     /// Window name to window node
     std::unordered_map<std::string, QueryTreeNodePtr> window_name_to_window_node;
 

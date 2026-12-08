@@ -21,11 +21,12 @@ CREATE VIEW {CLICKHOUSE_DATABASE:Identifier}.pv_04276 AS
     SELECT k + {n:UInt64} AS x, v
     FROM src_04276;
 
--- A second variant exercising the same code path with extra DDL parts and FINAL,
--- mirroring the original fuzzer query (test_view_01051_d__fuzz_13).
+-- A second variant exercising the same code path with extra DDL parts,
+-- mirroring the original fuzzer query (test_view_01051_d__fuzz_13) without its `FINAL` on the subquery:
+-- the definition is analyzed at `CREATE`, and `FINAL` is not supported for a subquery.
 CREATE VIEW {CLICKHOUSE_DATABASE:Identifier}.pv_04276_fuzz (`key` Nullable(UInt64), `value` LowCardinality(String)) AS
     SELECT k2 + {fuzz_param_0:UInt64} AS key, concat(v2, '_x') AS value
-    FROM (SELECT k + 2 AS k2, concat('_y', v) AS v2 FROM src_04276) FINAL;
+    FROM (SELECT k + 2 AS k2, concat('_y', v) AS v2 FROM src_04276);
 
 SELECT 'create view with param db: ok';
 

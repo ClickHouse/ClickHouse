@@ -8,6 +8,7 @@
 #include <Parsers/ASTSelectQuery.h>
 #include <Parsers/ASTTablesInSelectQuery.h>
 #include <Parsers/ASTStreamSettings.h>
+#include <Parsers/ASTWithElement.h>
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTCreateQuery.h>
@@ -19,7 +20,6 @@
 #include <Access/DefinerDependencies.h>
 #include <Databases/DDLDependencyVisitor.h>
 #include <Databases/IDatabase.h>
-#include <Interpreters/AddDefaultDatabaseVisitor.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/InterpreterCreateQuery.h>
@@ -132,14 +132,23 @@ namespace
                 throw Exception(ErrorCodes::NO_SUCH_COLUMN_IN_TABLE, "Column {} does not exist in the materialized view's inner table", column.name);
     }
 
+    bool declaresCTE(const IAST & ast, const String & name)
+    {
+        if (const auto * with_element = ast.as<ASTWithElement>(); with_element && with_element->name == name)
+            return true;
+        for (const auto & child : ast.children)
+            if (declaresCTE(*child, name))
+                return true;
+        return false;
+    }
+
     bool selectReadsView(const StorageID & view_id, const ASTPtr & select_with_union, const ContextPtr & context)
     {
-        /// Qualified as outside this session, where the name of a temporary table is a table of the view's database.
-        /// No current database: a recursive CTE stays unqualified. No `table_name`: it would be dropped from the result.
-        ASTPtr select_copy = select_with_union->clone();
-        AddDefaultDatabaseVisitor(context->getGlobalContext(), view_id.database_name).visit(select_copy);
+        /// A name without a database is read as a table of the view's database, unless the query declares a CTE
+        /// with the name of the view. No `table_name`: it would be dropped from the result.
+        String database_of_temporary_tables = declaresCTE(*select_with_union, view_id.table_name) ? String{} : view_id.database_name;
         auto referenced_tables = getDependenciesFromCreateQuery(
-            context, /*table_name=*/{}, select_copy, /*current_database=*/"").dependencies;
+            context, /*table_name=*/{}, select_with_union, database_of_temporary_tables).dependencies;
         return referenced_tables.contains(view_id.getQualifiedName());
     }
 
@@ -179,7 +188,19 @@ namespace
         }
 
         auto * table_expr = table_element->table_expression->as<ASTTableExpression>();
-        if (!table_expr || !table_expr->database_and_table_name)
+        bool is_table = table_expr && table_expr->database_and_table_name;
+        /// A name that is declared in `WITH` is a reference to a CTE: a subquery.
+        if (is_table && select->with())
+        {
+            const auto * identifier = table_expr->database_and_table_name->as<ASTTableIdentifier>();
+            for (const auto & child : select->with()->children)
+            {
+                const auto * with_element = child->as<ASTWithElement>();
+                if (with_element && identifier && !identifier->compound() && with_element->name == identifier->name())
+                    is_table = false;
+            }
+        }
+        if (!is_table)
         {
             if (!can_throw)
                 return nullptr;
@@ -849,6 +870,8 @@ ContextMutablePtr StorageMaterializedView::createRefreshContext(const String & l
     }
     refresh_context->setSetting("database_replicated_allow_replicated_engine_arguments", 3);
     refresh_context->setSetting("log_comment", log_comment);
+    /// As when the view is created.
+    refresh_context->setSetting("enable_global_with_statement", Field{true});
     refresh_context->setQueryKind(ClientInfo::QueryKind::INITIAL_QUERY);
     /// The client info is inherited from the table's (global) context and has no client version.
     refresh_context->setInitiatorVersionIfUnset();

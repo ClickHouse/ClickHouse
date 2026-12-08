@@ -18,7 +18,6 @@
 #include <IO/WriteBufferFromFile.h>
 #include <IO/WriteHelpers.h>
 #include <IO/WriteSettings.h>
-#include <Interpreters/ApplyWithSubqueryVisitor.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/InterpreterCreateQuery.h>
@@ -112,9 +111,6 @@ std::pair<String, StoragePtr> createTableFromAST(
         ast_create_query.attach_short_syntax = true;
     }
     ast_create_query.setDatabase(database_name);
-
-    if (ast_create_query.select && ast_create_query.isView())
-        ApplyWithSubqueryVisitor::visit(*ast_create_query.select, /*max_expanded_ast_elements=*/ 0); /// Bounded when it was created.
 
     if (ast_create_query.as_table_function)
     {

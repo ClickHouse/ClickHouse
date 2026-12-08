@@ -3712,6 +3712,8 @@ StoragePtr Context::executeTableFunction(const ASTPtr & table_expression, const 
             auto view_context = view_metadata->getSQLSecurityOverriddenContext(shared_from_this());
             /// The view body is stored SQL: read table names in it as written.
             view_context->setAllowCompoundTableIdentifierQualification(false);
+            /// As in `StorageView::getViewContext`.
+            view_context->setSetting("enable_global_with_statement", Field{true});
             if (hasQueryContext())
                 getQueryContext()->addSQLSecurityOverriddenBody(table->getStorageID(), view_context, query);
             auto sample_block = InterpreterSelectQueryAnalyzer::getSampleBlock(query, view_context);
@@ -4008,6 +4010,8 @@ StoragePtr Context::buildParameterizedViewStorage(const String & database_name, 
     auto view_context = original_view_metadata->getSQLSecurityOverriddenContext(shared_from_this());
     /// The view body is stored SQL: read table names in it as written.
     view_context->setAllowCompoundTableIdentifierQualification(false);
+    /// As in `StorageView::getViewContext`.
+    view_context->setSetting("enable_global_with_statement", Field{true});
     if (hasQueryContext())
         getQueryContext()->addSQLSecurityOverriddenBody(original_view->getStorageID(), view_context, query);
     auto sample_block = InterpreterSelectQueryAnalyzer::getSampleBlock(query, view_context);

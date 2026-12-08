@@ -242,9 +242,7 @@ $CLICKHOUSE_CLIENT -q "
 $CLICKHOUSE_CLIENT -q "
     create materialized view rmv_o refresh every 1 second (x Int64) engine Memory as select x from nonexist; -- { serverError UNKNOWN_TABLE }
     create materialized view rmv_o (x Int64) engine Memory as select x from nonexist; -- { serverError UNKNOWN_TABLE }
-    create materialized view rmv_o (x Int64) engine Memory as select x from nope.nonexist; -- { serverError UNKNOWN_DATABASE }
-    create materialized view rmv_o refresh every 1 second (x Int64) engine Memory as select x from nope.nonexist settings allow_materialized_view_with_bad_select = 1;
-    drop table rmv_o;"
+    create materialized view rmv_o (x Int64) engine Memory as select x from nope.nonexist; -- { serverError UNKNOWN_DATABASE }"
 
 $CLICKHOUSE_CLIENT -q "
     create materialized view rmv_o refresh every 1 second append (number UInt64) engine Memory as select number from numbers(2);

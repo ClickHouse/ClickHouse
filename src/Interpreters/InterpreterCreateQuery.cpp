@@ -85,6 +85,7 @@
 #include <Interpreters/InterpreterInsertQuery.h>
 #include <Interpreters/InterpreterRenameQuery.h>
 #include <Interpreters/AddDefaultDatabaseVisitor.h>
+#include <Interpreters/qualifyTableNamesInViewDefinition.h>
 #include <Interpreters/parseColumnsListForTableFunction.h>
 #include <Interpreters/TemporaryReplaceTableName.h>
 
@@ -116,7 +117,6 @@
 #include <Interpreters/QueryLog.h>
 #include <Interpreters/QueryMetadataCache.h>
 #include <Interpreters/FunctionNameNormalizer.h>
-#include <Interpreters/ApplyWithSubqueryVisitor.h>
 
 #include <TableFunctions/TableFunctionFactory.h>
 #include <Common/NamedCollections/NamedCollectionsFactory.h>
@@ -139,7 +139,6 @@ namespace DB
 {
 namespace Setting
 {
-    extern const SettingsUInt64 max_expanded_ast_elements;
     extern const SettingsBool enable_xgboost;
     extern const SettingsBool enable_database_materialized_postgresql;
     extern const SettingsBool enable_full_text_index;
@@ -1173,6 +1172,73 @@ std::optional<AccessRightsElement> InterpreterCreateQuery::getRequiredAccessOfTa
     return {};
 }
 
+/// Sets the names of `CREATE VIEW v (a, b) AS SELECT ...` as the aliases of the expressions of the `SELECT`.
+/// It can be called again: the same aliases are set.
+static void applyColumnAliasesToSelect(const ASTCreateQuery & create)
+{
+    if (create.aliases_list)
+    {
+        auto & aliases_children = create.aliases_list->children;
+        const auto * select_with_union_query = create.select->as<ASTSelectWithUnionQuery>();
+
+        if (!select_with_union_query)
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Expected ASTSelectWithUnionQuery");
+
+        std::function<void(const ASTPtr &)> apply_aliases = [&](const ASTPtr & node)
+        {
+            /// Must check ASTSelectIntersectExceptQuery before ASTSelectQuery
+            if (const auto * intersect_except = node->as<ASTSelectIntersectExceptQuery>())
+            {
+                for (const auto & child : intersect_except->getListOfSelects())
+                    apply_aliases(child);
+            }
+            else if (const auto * select_query = node->as<ASTSelectQuery>())
+            {
+                auto select_expression_list = select_query->select();
+                if (!select_expression_list)
+                    throw Exception(ErrorCodes::LOGICAL_ERROR, "No select expressions in SELECT query");
+
+                auto & select_expressions = select_expression_list->children;
+
+                /// Check for asterisks and COLUMNS matchers — we cannot set aliases on them at AST level.
+                for (const auto & expr : select_expressions)
+                {
+                    if (expr->as<ASTAsterisk>() || expr->as<ASTQualifiedAsterisk>()
+                        || expr->as<ASTColumnsRegexpMatcher>() || expr->as<ASTColumnsListMatcher>()
+                        || expr->as<ASTQualifiedColumnsRegexpMatcher>() || expr->as<ASTQualifiedColumnsListMatcher>())
+                        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                            "Cannot use column aliases with asterisk (*) or COLUMNS matcher in SELECT list of a view definition. "
+                            "Please list the columns explicitly");
+                }
+
+                if (select_expressions.size() != aliases_children.size())
+                {
+                    throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                        "Number of aliases does not match number of expressions in SELECT list");
+                }
+
+                for (size_t i = 0; i < select_expressions.size(); ++i)
+                {
+                    auto & expr = select_expressions[i];
+                    const auto & alias_ast = aliases_children[i]->as<ASTIdentifier &>();
+                    expr->setAlias(alias_ast.name());
+                }
+            }
+            else if (const auto * nested_union = node->as<ASTSelectWithUnionQuery>())
+            {
+                for (const auto & child : nested_union->list_of_selects->children)
+                    apply_aliases(child);
+            }
+            else
+                throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected AST node inside ASTSelectWithUnionQuery: {}", node->getID());
+        };
+
+        const auto & selects = select_with_union_query->list_of_selects->children;
+        for (const auto & select : selects)
+            apply_aliases(select);
+    }
+}
+
 InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTablePropertiesAndNormalizeCreateQuery(
     ASTCreateQuery & create, LoadingStrictnessLevel mode)
 {
@@ -1436,67 +1502,7 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
         if (create.isParameterizedView())
             return properties;
 
-        if (create.aliases_list)
-        {
-            auto & aliases_children = create.aliases_list->children;
-            const auto * select_with_union_query = create.select->as<ASTSelectWithUnionQuery>();
-
-            if (!select_with_union_query)
-                throw Exception(ErrorCodes::LOGICAL_ERROR, "Expected ASTSelectWithUnionQuery");
-
-            std::function<void(const ASTPtr &)> apply_aliases = [&](const ASTPtr & node)
-            {
-                /// Must check ASTSelectIntersectExceptQuery before ASTSelectQuery
-                if (const auto * intersect_except = node->as<ASTSelectIntersectExceptQuery>())
-                {
-                    for (const auto & child : intersect_except->getListOfSelects())
-                        apply_aliases(child);
-                }
-                else if (const auto * select_query = node->as<ASTSelectQuery>())
-                {
-                    auto select_expression_list = select_query->select();
-                    if (!select_expression_list)
-                        throw Exception(ErrorCodes::LOGICAL_ERROR, "No select expressions in SELECT query");
-
-                    auto & select_expressions = select_expression_list->children;
-
-                    /// Check for asterisks and COLUMNS matchers — we cannot set aliases on them at AST level.
-                    for (const auto & expr : select_expressions)
-                    {
-                        if (expr->as<ASTAsterisk>() || expr->as<ASTQualifiedAsterisk>()
-                            || expr->as<ASTColumnsRegexpMatcher>() || expr->as<ASTColumnsListMatcher>()
-                            || expr->as<ASTQualifiedColumnsRegexpMatcher>() || expr->as<ASTQualifiedColumnsListMatcher>())
-                            throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                                "Cannot use column aliases with asterisk (*) or COLUMNS matcher in SELECT list of a view definition. "
-                                "Please list the columns explicitly");
-                    }
-
-                    if (select_expressions.size() != aliases_children.size())
-                    {
-                        throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                            "Number of aliases does not match number of expressions in SELECT list");
-                    }
-
-                    for (size_t i = 0; i < select_expressions.size(); ++i)
-                    {
-                        auto & expr = select_expressions[i];
-                        const auto & alias_ast = aliases_children[i]->as<ASTIdentifier &>();
-                        expr->setAlias(alias_ast.name());
-                    }
-                }
-                else if (const auto * nested_union = node->as<ASTSelectWithUnionQuery>())
-                {
-                    for (const auto & child : nested_union->list_of_selects->children)
-                        apply_aliases(child);
-                }
-                else
-                    throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected AST node inside ASTSelectWithUnionQuery: {}", node->getID());
-            };
-
-            const auto & selects = select_with_union_query->list_of_selects->children;
-            for (const auto & select : selects)
-                apply_aliases(select);
-        }
+        applyColumnAliasesToSelect(create);
 
         /// For refreshable materialized views, use the MV's database as context for the view's SELECT analysis.
         /// This ensures unqualified table/view references resolve in the MV's database, not the session's database.
@@ -1512,6 +1518,8 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
         {
             auto view_context = Context::createCopy(select_context);
             view_context->setAllowCompoundTableIdentifierQualification(false);
+            /// As when the view is read, see `getViewContext`.
+            view_context->setSetting("enable_global_with_statement", Field{true});
             select_context = view_context;
         }
 
@@ -1693,6 +1701,7 @@ SharedHeader InterpreterCreateQuery::getMaterializedViewSampleBlock(const ASTCre
     auto context = Context::createCopy(getContext());
     context->setQueryKindInitial();
     context->setAllowCompoundTableIdentifierQualification(false);
+    context->setSetting("enable_global_with_statement", Field{true});
 
     /// For refreshable materialized views, use the MV's database as context.
     /// This ensures unqualified references resolve in the MV's database, not session's database.
@@ -2304,8 +2313,7 @@ void checkTableCanBeAddedWithNoCyclicDependencies(const ASTCreateQuery & create,
 {
     QualifiedTableName qualified_name{create.getDatabase(), create.getTable()};
     auto ref_dependencies = getDependenciesFromCreateQuery(
-        context->getGlobalContext(), qualified_name, query_ptr, context->getCurrentDatabase(), /*can_throw*/true,
-        /*validate_current_database*/true, context->getSettingsRef()[Setting::max_expanded_ast_elements]);
+        context->getGlobalContext(), qualified_name, query_ptr, context->getCurrentDatabase(), /*can_throw*/true);
     auto loading_dependencies = getLoadingDependenciesFromCreateQuery(context->getGlobalContext(), qualified_name, query_ptr, /*can_throw*/true);
     DatabaseCatalog::instance().checkTableCanBeAddedWithNoCyclicDependencies(qualified_name, ref_dependencies.dependencies, loading_dependencies);
 }
@@ -2602,20 +2610,20 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
                 "are not supported in a {} definition. Specify them on the query that reads the view instead.",
                 create.is_materialized_view ? "MATERIALIZED VIEW" : "VIEW");
 
-        // Expand CTE before filling default database
-        /// A definition replayed from metadata was bounded when it was created. A full `ATTACH ... AS SELECT`
-        /// and a `RESTORE` are user input, so they are bounded as well, and so is a fresh `CREATE`
-        /// executed on a follower replica of a `Replicated` database: it carries the settings of the initial
-        /// query, and no earlier pass on this replica has expanded it.
-        const bool is_fresh_secondary_create = mode == LoadingStrictnessLevel::SECONDARY_CREATE && is_secondary_query
-            && !is_restore_from_backup && !getContext()->isRecoveryFromStoredMetadata();
-        ApplyWithSubqueryVisitor::visit(
-            *create.select,
-            isFreshDefinition(mode) || is_fresh_secondary_create
-                ? getContext()->getSettingsRef()[Setting::max_expanded_ast_elements].value
-                : 0);
-        AddDefaultDatabaseVisitor visitor(getContext(), current_database);
-        visitor.visit(*create.select);
+        if (mode == LoadingStrictnessLevel::CREATE || mode == LoadingStrictnessLevel::ATTACH_FULL_DEFINITION)
+        {
+            /// Table names get the database of the table they are resolved to; CTE references stay as written.
+            AddDefaultDatabaseVisitor visitor(
+                getContext(), current_database, /*only_replace_current_database_function_=*/ false, /*only_replace_in_join_=*/ false, /*skip_table_identifiers_=*/ true);
+            visitor.visit(*create.select);
+            /// The names of `CREATE VIEW v (a, b) AS SELECT ...` can be referenced in the query.
+            /// Not in a parameterized view: its columns are those of the query.
+            if (!create.isParameterizedView())
+                applyColumnAliasesToSelect(create);
+            create.replace(create.select, qualifyTableNamesInViewDefinition(create.select->ptr(), getContext(), create.isParameterizedView()));
+        }
+        /// Otherwise it is a stored definition (short `ATTACH`, `RESTORE`, a replica of a `Replicated` database):
+        /// its table names have the database already, and a name without one is not a table of the catalog.
     }
 
     if (create.refresh_strategy)
@@ -3908,7 +3916,10 @@ BlockIO InterpreterCreateQuery::fillTableIfNeeded(const ASTCreateQuery & create,
             local_context->setSetting("enable_parallel_replicas", Field{0});
             removeSettingsFromQuery(insert->select, settings_sending_population_to_other_servers);
             if (create.is_materialized_view)
+            {
                 local_context->setAllowCompoundTableIdentifierQualification(false);
+                local_context->setSetting("enable_global_with_statement", Field{true});
+            }
             insert_context = local_context;
         }
         else if (create.is_materialized_view)
@@ -3916,6 +3927,7 @@ BlockIO InterpreterCreateQuery::fillTableIfNeeded(const ASTCreateQuery & create,
             /// The `POPULATE` query is the stored definition of the view.
             insert_context = Context::createCopy(getContext());
             insert_context->setAllowCompoundTableIdentifierQualification(false);
+            insert_context->setSetting("enable_global_with_statement", Field{true});
         }
 
         InterpreterInsertQuery interpreter(
@@ -4247,6 +4259,7 @@ std::optional<BlockIO> InterpreterCreateQuery::fillMaterializedViewAtomicallyImp
     populate_context->setSetting("enable_parallel_replicas", Field{0});
     /// The population runs the stored definition of the view.
     populate_context->setAllowCompoundTableIdentifierQualification(false);
+    populate_context->setSetting("enable_global_with_statement", Field{true});
 
     StorageSnapshotPtr snapshot;
     {

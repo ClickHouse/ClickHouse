@@ -79,6 +79,7 @@ namespace DB
 namespace Setting
 {
     extern const SettingsSetOperationMode except_default_mode;
+    extern const SettingsBool enable_global_with_statement;
     extern const SettingsBool extremes;
     extern const SettingsSetOperationMode intersect_default_mode;
     extern const SettingsUInt64 max_result_rows;
@@ -368,6 +369,9 @@ ContextPtr getViewContext(ContextPtr context, const StorageSnapshotPtr & storage
     view_settings[Setting::max_result_rows] = 0;
     view_settings[Setting::max_result_bytes] = 0;
     view_settings[Setting::extremes] = false;
+    /// A stored definition is resolved at `CREATE` with the setting enabled, and it keeps references to CTEs.
+    if (!view->isQueryTableFunctionArgument())
+        view_settings[Setting::enable_global_with_statement] = true;
     view_context->setSettings(view_settings);
     view_context->setIsViewInnerQuery(true);
     /// The query of a table function such as `view` is a part of the query that calls it, not a stored definition.
@@ -1144,6 +1148,8 @@ ContextPtr StorageView::getViewSubqueryContext(ContextPtr context, const Storage
     view_settings[Setting::max_result_rows] = 0;
     view_settings[Setting::max_result_bytes] = 0;
     view_settings[Setting::extremes] = false;
+    /// As in `getViewContext`.
+    view_settings[Setting::enable_global_with_statement] = true;
     view_context->setSettings(view_settings);
     /// The inlined view body is the inner query of the view, just like in `getViewContext`:
     /// e.g. it must read the table itself, not the inserted block of a materialized view.

@@ -1,0 +1,18 @@
+mv_chain	WITH c2 AS (SELECT x FROM c1), c1 AS (SELECT x FROM default.src) SELECT \'chain\' AS kind, x FROM c2
+mv_materialized	WITH c AS MATERIALIZED (SELECT x FROM default.src) SELECT \'materialized\' AS kind, x FROM c
+mv_plain	WITH c AS (SELECT x FROM default.src) SELECT \'plain\' AS kind, x FROM c
+mv_shadow	WITH other AS (SELECT x FROM default.src) SELECT \'shadow\' AS kind, x FROM other
+after insert
+chain	2
+materialized	2
+plain	2
+shadow	2
+after attach
+chain	2
+chain	3
+materialized	2
+materialized	3
+plain	2
+plain	3
+shadow	2
+shadow	3

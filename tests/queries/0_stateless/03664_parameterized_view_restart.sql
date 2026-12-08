@@ -7,6 +7,7 @@ CREATE TABLE order_attribution
     `order_id` String,
     `brand_id` String,
     `user_id` String,
+    `sp_id` Nullable(String),
     `gmv` Float64,
     `gsv` Float64,
     `po_created_at` DateTime64(9, 'UTC'),
@@ -85,7 +86,7 @@ FROM
         argMax(event_user_id, _version) AS event_user_id,
         argMax(ad_event_id, _version) AS ad_event_id,
         argMax(latest_ad_created_at, _version) AS latest_ad_created_at
-    FROM analytics.order_attribution
+    FROM order_attribution
     WHERE attribution_window <= {attr_window:UInt32}
     GROUP BY
         order_product_event_id,

@@ -1,0 +1,37 @@
+v_alias	WITH t2 AS tbl SELECT x FROM default.t WHERE x IN (default.t2) ORDER BY x ASC
+v_forward	WITH a AS (SELECT x FROM b WHERE x > 1), b AS (SELECT x FROM default.t) SELECT x FROM a ORDER BY x ASC
+v_shadow	WITH t2 AS (SELECT x + 10 AS x FROM default.t) SELECT x FROM t2 WHERE x IN (SELECT x FROM t2 WHERE x > 11) ORDER BY x ASC
+v_tables	SELECT x FROM default.t WHERE (x IN (default.t2)) OR (x IN (SELECT x + 1 FROM default.t2 AS s INNER JOIN default.t USING (x))) ORDER BY x ASC
+v_unused	WITH (SELECT max(x) FROM default.t2) AS unused, 1 IN (default.t2) AS unused_in SELECT x FROM default.t ORDER BY x ASC
+v_tables
+2
+3
+v_forward
+2
+3
+v_shadow
+12
+13
+v_unused
+1
+2
+3
+v_alias
+2
+v_tables
+2
+3
+v_forward
+2
+3
+v_shadow
+12
+13
+v_unused
+1
+2
+3
+v_alias
+2
+two ways
+3	7

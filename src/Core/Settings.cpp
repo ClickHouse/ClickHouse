@@ -4523,7 +4523,7 @@ but the query will fail.
     DECLARE(UInt64, max_expanded_ast_elements, 500000, R"(
 Maximum size of query syntax tree in number of nodes after expansion of aliases and the asterisk.
 
-The same limit also bounds the number of nodes created by substituting `WITH` elements (common table expressions and aliased expressions) into the query. This applies wherever `WITH` elements are substituted, including `SELECT` queries, `CREATE VIEW` and `CREATE MATERIALIZED VIEW`, `ATTACH` with a full definition, `ALTER TABLE ... MODIFY QUERY`, mutation expressions in `ALTER TABLE ... UPDATE/DELETE` and lightweight `UPDATE`, distributed `INSERT ... SELECT`, and the propagation of `WITH` elements to all parts of a `UNION`. If the limit is exceeded, the query fails with the `TOO_BIG_AST` error.
+The same limit also bounds the number of nodes created by substituting `WITH` elements (common table expressions and aliased expressions) into the query. This applies wherever `WITH` elements are substituted, including `SELECT` queries, mutation expressions in `ALTER TABLE ... UPDATE/DELETE` and lightweight `UPDATE`, distributed `INSERT ... SELECT`, and the propagation of `WITH` elements to all parts of a `UNION`. If the limit is exceeded, the query fails with the `TOO_BIG_AST` error.
 )", 0) \
     \
     DECLARE(Float, ast_fuzzer_runs, 0, R"(
@@ -6540,7 +6540,7 @@ Ignore MVs with dropped target table during pushing to views
 )", 0, \
         {"24.1", false, false, "Add new setting to allow to ignore materialized views with dropped target table"}) \
     DECLARE(Bool, allow_materialized_view_with_bad_select, false, R"(
-Allow CREATE MATERIALIZED VIEW with SELECT query that references nonexistent tables or columns. It must still be syntactically valid. Doesn't apply to refreshable MVs. Doesn't apply if the MV schema needs to be inferred from the SELECT query (i.e. if the CREATE has no column list and no TO table). Can be used for creating MV before its source table.
+Allow `CREATE MATERIALIZED VIEW` when the `TO` table does not exist, or when the `SELECT` query outputs a column that the target table does not have (the latter doesn't apply to refreshable materialized views). The `SELECT` query itself is always analyzed: a query that references nonexistent tables or columns is rejected regardless of this setting, so a materialized view cannot be created before its source table.
 )", 0, \
         {"25.4", true, false, "Don't allow creating MVs referencing nonexistent columns or tables"}, \
         {"24.9", true, true, "Support (but not enable yet) stricter validation in CREATE MATERIALIZED VIEW"}) \

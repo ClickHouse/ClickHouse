@@ -3332,6 +3332,8 @@ This query is fully equivalent to using the subquery:
 SELECT a, b, c FROM (SELECT ...)
 ```
 
+The `SELECT` query is analyzed when the view is created, so the tables and columns that it reads must exist at that time. In the stored definition, table names are written with their database, and references to common table expressions are kept as written. For example, a `MATERIALIZED` common table expression of a view is materialized once per query that reads the view.
+
 ## Parameterized View {#parameterized-view}
 
 Parameterized views are similar to normal views, but can be created with parameters which are not resolved immediately.
@@ -3353,6 +3355,8 @@ Also, `DESCRIBE` queries would work only if parameters are provided.
 ```sql
 DESCRIBE view(column1=value1, column2=value2 ...)
 ```
+
+The query of a parameterized view is analyzed when the view is created, like the query of a [normal view](#normal-view). A query parameter has no value at that time and is not a constant, so the view cannot be created if a parameter is used where a constant is required: for example, in `LIMIT {n:UInt64}`, in an argument of a table function such as `numbers({n:UInt64})`, or as the type argument of `CAST`. A parameter of type `Identifier` is supported only as an alias (`expr AS {name:Identifier}`). Views that were created before this check keep working.
 
 ## Materialized View {#materialized-view}
 
@@ -3433,6 +3437,8 @@ When creating a materialized view without `TO [db].[table]`, you must specify `E
 When creating a materialized view with `TO [db].[table]`, you can also use `POPULATE` to backfill the target table from the existing source data (the target table may already contain data, in which case the backfilled rows are appended). `POPULATE` cannot be combined with `REFRESH`: a [refreshable materialized view](#refreshable-materialized-view) is filled by its first refresh, so `POPULATE` would load the initial data twice (use `EMPTY` to skip the first refresh instead).
 
 A materialized view is implemented as follows: when inserting data to the table specified in `SELECT`, part of the inserted data is converted by this `SELECT` query, and the result is inserted in the view.
+
+The `SELECT` query is analyzed when the view is created or changed with `ALTER TABLE ... MODIFY QUERY`, and it is stored in the same way as the query of a [normal view](#normal-view). A query that references nonexistent tables or columns is rejected, also for a [refreshable materialized view](#refreshable-materialized-view) and with the setting `allow_materialized_view_with_bad_select` enabled.
 
 <Note>
 Materialized views in ClickHouse use **column names** instead of column order during insertion into destination table. If some column names are not present in the `SELECT` query result, ClickHouse uses a default value, even if the column is not [Nullable](/reference/data-types/nullable). A safe practice would be to add aliases for every column when using Materialized views.

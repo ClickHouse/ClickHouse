@@ -1311,8 +1311,12 @@ void AlterCommand::apply(
     {
         metadata.select = SelectQueryDescription::getSelectQueryFromASTForMatView(select, metadata.refresh != nullptr, context);
 
+        /// The query of a view is always analyzed with the setting enabled.
+        auto select_context = Context::createCopy(context);
+        select_context->setSetting("enable_global_with_statement", Field{true});
+
         SharedHeader as_select_sample = InterpreterSelectQueryAnalyzer::getSampleBlock(
-            select->clone(), context, SelectQueryOptions().allowCompoundTableIdentifierQualification(false));
+            select->clone(), select_context, SelectQueryOptions().allowCompoundTableIdentifierQualification(false));
 
         /// A comment, unlike the other column attributes, stays valid for any type the new query gives the column.
         ColumnsDescription new_columns;

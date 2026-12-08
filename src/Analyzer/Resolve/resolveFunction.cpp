@@ -14,6 +14,7 @@
 #include <Analyzer/TableNode.h>
 #include <Analyzer/TableFunctionNode.h>
 #include <Analyzer/QueryNode.h>
+#include <Analyzer/QueryParameterPlaceholder.h>
 #include <Analyzer/UnionNode.h>
 #include <Analyzer/WindowNode.h>
 
@@ -1616,6 +1617,10 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
 {
     FunctionNodePtr function_node_ptr = std::static_pointer_cast<FunctionNode>(node);
     auto function_name = function_node_ptr->getFunctionName();
+
+    /// Resolved by the query tree builder.
+    if (isQueryParameterPlaceholder(*function_node_ptr))
+        return {function_name};
 
     /// The parser cannot distinguish the single element array constructor `ARRAY[x]` from subscripting
     /// a column named `ARRAY`, and parses it as a subscript. If there is no such column, it is the constructor.

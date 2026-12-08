@@ -1,0 +1,20 @@
+materialized
+0	1
+1	1
+2	1
+1
+CREATE VIEW default.v_materialized (`k` UInt64, `equal` UInt8) AS WITH c AS MATERIALIZED (SELECT number AS k, rand64() AS r FROM numbers(3)) SELECT a.k, a.r = b.r AS equal FROM c AS a INNER JOIN c AS b ON a.k = b.k ORDER BY a.k ASC
+materialized, after attach
+0	1
+1	1
+2	1
+1
+CREATE VIEW default.v_materialized (`k` UInt64, `equal` UInt8) AS WITH c AS MATERIALIZED (SELECT number AS k, rand64() AS r FROM numbers(3)) SELECT a.k, a.r = b.r AS equal FROM c AS a INNER JOIN c AS b ON a.k = b.k ORDER BY a.k ASC
+plain
+2	2
+3	3
+CREATE VIEW default.v_plain (`x` UInt64, `y` UInt64) AS WITH c AS (SELECT x FROM default.t WHERE x > 1) SELECT a.x, b.x AS y FROM c AS a INNER JOIN c AS b ON a.x = b.x ORDER BY a.x ASC
+plain, after attach
+2	2
+3	3
+CREATE VIEW default.v_plain (`x` UInt64, `y` UInt64) AS WITH c AS (SELECT x FROM default.t WHERE x > 1) SELECT a.x, b.x AS y FROM c AS a INNER JOIN c AS b ON a.x = b.x ORDER BY a.x ASC

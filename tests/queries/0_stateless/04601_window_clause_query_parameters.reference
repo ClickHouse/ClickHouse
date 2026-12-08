@@ -5,7 +5,7 @@
 3
 10
 SELECT 1 FROM system.one WINDOW w1 AS (), w2 AS (PARTITION BY p, \'abc\' ORDER BY p ASC)
-[('frame','UInt8')]
-1
+[('bound','UInt8')]
 3
-12
+3
+10

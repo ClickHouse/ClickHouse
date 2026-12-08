@@ -21,27 +21,111 @@ INSERT INTO uniq_multi_place
 SELECT number % 67, intDiv(number, 67) % arrayElement([1, 16, 17, 128, 129, 256, 513], number % 7 + 1)
 FROM numbers(67 * 1025 + 19);
 
-CREATE VIEW uniq_multi_place_check AS
-SELECT countIf(NOT ok0), countIf(NOT ok1), countIf(NOT ok2), countIf(NOT ok3), countIf(NOT ok4)
-FROM
+SELECT 'UInt64', * FROM
 (
-    SELECT
-        uniq(x) = arrayReduce('uniq', groupArray(x)) AS ok0,
-        hex(uniqCombinedState(x)) = hex(arrayReduce('uniqCombinedState', groupArray(x))) AS ok1,
-        hex(uniqCombined64State(x)) = hex(arrayReduce('uniqCombined64State', groupArray(x))) AS ok2,
-        hex(uniqCombinedState(12)(x)) = hex(arrayReduce('uniqCombinedState(12)', groupArray(x))) AS ok3,
-        hex(uniqCombined64State(12)(x)) = hex(arrayReduce('uniqCombined64State(12)', groupArray(x))) AS ok4
-    FROM (SELECT g, {value:Identifier} AS x FROM uniq_multi_place)
-    GROUP BY g
+    SELECT countIf(NOT ok0), countIf(NOT ok1), countIf(NOT ok2), countIf(NOT ok3), countIf(NOT ok4)
+    FROM
+    (
+        SELECT
+            uniq(x) = arrayReduce('uniq', groupArray(x)) AS ok0,
+            hex(uniqCombinedState(x)) = hex(arrayReduce('uniqCombinedState', groupArray(x))) AS ok1,
+            hex(uniqCombined64State(x)) = hex(arrayReduce('uniqCombined64State', groupArray(x))) AS ok2,
+            hex(uniqCombinedState(12)(x)) = hex(arrayReduce('uniqCombinedState(12)', groupArray(x))) AS ok3,
+            hex(uniqCombined64State(12)(x)) = hex(arrayReduce('uniqCombined64State(12)', groupArray(x))) AS ok4
+        FROM (SELECT g, v AS x FROM uniq_multi_place)
+        GROUP BY g
+    )
 );
-
-SELECT 'UInt64', * FROM uniq_multi_place_check(value = 'v');
-SELECT 'Int64', * FROM uniq_multi_place_check(value = 'i');
-SELECT 'Float64', * FROM uniq_multi_place_check(value = 'f');
-SELECT 'String', * FROM uniq_multi_place_check(value = 's');
-SELECT 'FixedString', * FROM uniq_multi_place_check(value = 'fs');
-SELECT 'UInt128', * FROM uniq_multi_place_check(value = 'u128');
-SELECT 'IPv6', * FROM uniq_multi_place_check(value = 'ip');
+SELECT 'Int64', * FROM
+(
+    SELECT countIf(NOT ok0), countIf(NOT ok1), countIf(NOT ok2), countIf(NOT ok3), countIf(NOT ok4)
+    FROM
+    (
+        SELECT
+            uniq(x) = arrayReduce('uniq', groupArray(x)) AS ok0,
+            hex(uniqCombinedState(x)) = hex(arrayReduce('uniqCombinedState', groupArray(x))) AS ok1,
+            hex(uniqCombined64State(x)) = hex(arrayReduce('uniqCombined64State', groupArray(x))) AS ok2,
+            hex(uniqCombinedState(12)(x)) = hex(arrayReduce('uniqCombinedState(12)', groupArray(x))) AS ok3,
+            hex(uniqCombined64State(12)(x)) = hex(arrayReduce('uniqCombined64State(12)', groupArray(x))) AS ok4
+        FROM (SELECT g, i AS x FROM uniq_multi_place)
+        GROUP BY g
+    )
+);
+SELECT 'Float64', * FROM
+(
+    SELECT countIf(NOT ok0), countIf(NOT ok1), countIf(NOT ok2), countIf(NOT ok3), countIf(NOT ok4)
+    FROM
+    (
+        SELECT
+            uniq(x) = arrayReduce('uniq', groupArray(x)) AS ok0,
+            hex(uniqCombinedState(x)) = hex(arrayReduce('uniqCombinedState', groupArray(x))) AS ok1,
+            hex(uniqCombined64State(x)) = hex(arrayReduce('uniqCombined64State', groupArray(x))) AS ok2,
+            hex(uniqCombinedState(12)(x)) = hex(arrayReduce('uniqCombinedState(12)', groupArray(x))) AS ok3,
+            hex(uniqCombined64State(12)(x)) = hex(arrayReduce('uniqCombined64State(12)', groupArray(x))) AS ok4
+        FROM (SELECT g, f AS x FROM uniq_multi_place)
+        GROUP BY g
+    )
+);
+SELECT 'String', * FROM
+(
+    SELECT countIf(NOT ok0), countIf(NOT ok1), countIf(NOT ok2), countIf(NOT ok3), countIf(NOT ok4)
+    FROM
+    (
+        SELECT
+            uniq(x) = arrayReduce('uniq', groupArray(x)) AS ok0,
+            hex(uniqCombinedState(x)) = hex(arrayReduce('uniqCombinedState', groupArray(x))) AS ok1,
+            hex(uniqCombined64State(x)) = hex(arrayReduce('uniqCombined64State', groupArray(x))) AS ok2,
+            hex(uniqCombinedState(12)(x)) = hex(arrayReduce('uniqCombinedState(12)', groupArray(x))) AS ok3,
+            hex(uniqCombined64State(12)(x)) = hex(arrayReduce('uniqCombined64State(12)', groupArray(x))) AS ok4
+        FROM (SELECT g, s AS x FROM uniq_multi_place)
+        GROUP BY g
+    )
+);
+SELECT 'FixedString', * FROM
+(
+    SELECT countIf(NOT ok0), countIf(NOT ok1), countIf(NOT ok2), countIf(NOT ok3), countIf(NOT ok4)
+    FROM
+    (
+        SELECT
+            uniq(x) = arrayReduce('uniq', groupArray(x)) AS ok0,
+            hex(uniqCombinedState(x)) = hex(arrayReduce('uniqCombinedState', groupArray(x))) AS ok1,
+            hex(uniqCombined64State(x)) = hex(arrayReduce('uniqCombined64State', groupArray(x))) AS ok2,
+            hex(uniqCombinedState(12)(x)) = hex(arrayReduce('uniqCombinedState(12)', groupArray(x))) AS ok3,
+            hex(uniqCombined64State(12)(x)) = hex(arrayReduce('uniqCombined64State(12)', groupArray(x))) AS ok4
+        FROM (SELECT g, fs AS x FROM uniq_multi_place)
+        GROUP BY g
+    )
+);
+SELECT 'UInt128', * FROM
+(
+    SELECT countIf(NOT ok0), countIf(NOT ok1), countIf(NOT ok2), countIf(NOT ok3), countIf(NOT ok4)
+    FROM
+    (
+        SELECT
+            uniq(x) = arrayReduce('uniq', groupArray(x)) AS ok0,
+            hex(uniqCombinedState(x)) = hex(arrayReduce('uniqCombinedState', groupArray(x))) AS ok1,
+            hex(uniqCombined64State(x)) = hex(arrayReduce('uniqCombined64State', groupArray(x))) AS ok2,
+            hex(uniqCombinedState(12)(x)) = hex(arrayReduce('uniqCombinedState(12)', groupArray(x))) AS ok3,
+            hex(uniqCombined64State(12)(x)) = hex(arrayReduce('uniqCombined64State(12)', groupArray(x))) AS ok4
+        FROM (SELECT g, u128 AS x FROM uniq_multi_place)
+        GROUP BY g
+    )
+);
+SELECT 'IPv6', * FROM
+(
+    SELECT countIf(NOT ok0), countIf(NOT ok1), countIf(NOT ok2), countIf(NOT ok3), countIf(NOT ok4)
+    FROM
+    (
+        SELECT
+            uniq(x) = arrayReduce('uniq', groupArray(x)) AS ok0,
+            hex(uniqCombinedState(x)) = hex(arrayReduce('uniqCombinedState', groupArray(x))) AS ok1,
+            hex(uniqCombined64State(x)) = hex(arrayReduce('uniqCombined64State', groupArray(x))) AS ok2,
+            hex(uniqCombinedState(12)(x)) = hex(arrayReduce('uniqCombinedState(12)', groupArray(x))) AS ok3,
+            hex(uniqCombined64State(12)(x)) = hex(arrayReduce('uniqCombined64State(12)', groupArray(x))) AS ok4
+        FROM (SELECT g, ip AS x FROM uniq_multi_place)
+        GROUP BY g
+    )
+);
 
 -- Preserve conditional filtering and the offset of multiple aggregate states.
 SELECT 'If',
@@ -76,9 +160,22 @@ TRUNCATE TABLE uniq_multi_place;
 -- Cross the default HyperLogLog thresholds and the thinning threshold in `uniq`.
 INSERT INTO uniq_multi_place SELECT number % 8, intDiv(number, 8) FROM numbers(8 * 140001);
 
-SELECT 'Large', * FROM uniq_multi_place_check(value = 'v');
+SELECT 'Large', * FROM
+(
+    SELECT countIf(NOT ok0), countIf(NOT ok1), countIf(NOT ok2), countIf(NOT ok3), countIf(NOT ok4)
+    FROM
+    (
+        SELECT
+            uniq(x) = arrayReduce('uniq', groupArray(x)) AS ok0,
+            hex(uniqCombinedState(x)) = hex(arrayReduce('uniqCombinedState', groupArray(x))) AS ok1,
+            hex(uniqCombined64State(x)) = hex(arrayReduce('uniqCombined64State', groupArray(x))) AS ok2,
+            hex(uniqCombinedState(12)(x)) = hex(arrayReduce('uniqCombinedState(12)', groupArray(x))) AS ok3,
+            hex(uniqCombined64State(12)(x)) = hex(arrayReduce('uniqCombined64State(12)', groupArray(x))) AS ok4
+        FROM (SELECT g, v AS x FROM uniq_multi_place)
+        GROUP BY g
+    )
+);
 
-DROP VIEW uniq_multi_place_check;
 DROP TABLE uniq_multi_place;
 
 -- Overflow groups produce null places interleaved with retained groups.

@@ -3,7 +3,7 @@
 -- with UNKNOWN_IDENTIFIER ("Identifier 'default.test_pv.number' cannot be resolved").
 
 DROP VIEW IF EXISTS test_pv;
-CREATE VIEW test_pv AS SELECT number FROM numbers({limit:UInt64});
+CREATE VIEW test_pv AS SELECT number FROM numbers(100) WHERE number < {limit:UInt64};
 
 WITH (SELECT sum(number) FROM test_pv(limit = 10)) AS sm SELECT sm;
 

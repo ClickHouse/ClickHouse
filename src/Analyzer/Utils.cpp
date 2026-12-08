@@ -1,3 +1,4 @@
+#include <Analyzer/QueryParameterPlaceholder.h>
 #include <Analyzer/Utils.h>
 #include <Formats/FormatSettings.h>
 
@@ -1101,6 +1102,9 @@ void rerunFunctionResolve(FunctionNode * function_node, ContextPtr context)
         /// The FunctionNode already carries the correct return type and implementation from the original
         /// resolution, so no re-resolution is needed — same rationale as 'grouping' above.
         if (name == "exists")
+            return;
+        /// Not in `FunctionFactory` either: it is resolved by the query tree builder.
+        if (isQueryParameterPlaceholder(*function_node))
             return;
 
         /// A user defined function, executable or WebAssembly, is not in `FunctionFactory`.

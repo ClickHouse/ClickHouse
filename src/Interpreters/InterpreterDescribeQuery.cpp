@@ -200,6 +200,8 @@ void InterpreterDescribeQuery::fillColumnsFromTableFunction(const ASTTableExpres
             auto view_context = view_metadata->getSQLSecurityOverriddenContext(current_context);
             /// The view body is stored SQL: read table names in it as written.
             view_context->setAllowCompoundTableIdentifierQualification(false);
+            /// As in `StorageView::getViewContext`.
+            view_context->setSetting("enable_global_with_statement", Field{true});
             if (current_context->hasQueryContext())
                 current_context->getQueryContext()->addSQLSecurityOverriddenBody(storage_view->getStorageID(), view_context, query);
             fillColumnsFromSubqueryImpl(query, view_context);

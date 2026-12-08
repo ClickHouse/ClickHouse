@@ -45,6 +45,7 @@
 #include <Analyzer/WindowNode.h>
 #include <Analyzer/TableFunctionNode.h>
 #include <Analyzer/QueryNode.h>
+#include <Analyzer/QueryParameterPlaceholder.h>
 #include <Analyzer/ArrayJoinNode.h>
 #include <Analyzer/JoinNode.h>
 #include <Analyzer/UnionNode.h>
@@ -80,22 +81,13 @@ namespace ErrorCodes
     extern const int EXPECTED_ALL_OR_ANY;
     extern const int NOT_IMPLEMENTED;
     extern const int BAD_ARGUMENTS;
+    extern const int BAD_QUERY_PARAMETER;
     extern const int UNKNOWN_QUERY_PARAMETER;
     extern const int SUPPORT_IS_DISABLED;
 }
 
 namespace
 {
-
-/// An `Identifier` query parameter that was never substituted: an empty name part, with the parameter as a child.
-void throwIfQueryParameter(const ASTIdentifier & identifier)
-{
-    if (!identifier.isParam())
-        return;
-
-    const auto & parameter = static_cast<const IAST &>(identifier).children.front()->as<ASTQueryParameter &>();
-    throw Exception(ErrorCodes::UNKNOWN_QUERY_PARAMETER, "Query parameter {} was not set", backQuote(parameter.name));
-}
 
 /// Column names from the `name (col1, col2, ...)` alias list of a CTE/table expression
 /// Duplicates are rejected, they would collapse columns during identifier resolution
@@ -122,11 +114,37 @@ class QueryTreeBuilder
 {
 public:
 
+    QueryTreeBuilder() = default;
+
+    /// For a view definition: the query is not copied; the query parameters of a parameterized view become typed placeholders.
+    QueryTreeBuilder(bool copy_query_, bool query_parameters_as_placeholders_)
+        : copy_query(copy_query_), query_parameters_as_placeholders(query_parameters_as_placeholders_)
+    {
+    }
+
     QueryTreeNodePtr buildQueryTreeNode(ASTPtr query_, ContextPtr context_);
 
     [[nodiscard]] std::shared_ptr<TableFunctionNode> buildTableFunction(const ASTPtr & table_function, const ContextPtr & context) const;
 
 private:
+
+    const bool copy_query = true;
+    const bool query_parameters_as_placeholders = false;
+
+    /// An `Identifier` query parameter that was never substituted: an empty name part, with the parameter as a child.
+    void throwIfQueryParameter(const ASTIdentifier & identifier) const
+    {
+        if (!identifier.isParam())
+            return;
+
+        const auto & parameter = static_cast<const IAST &>(identifier).children.front()->as<ASTQueryParameter &>();
+        if (query_parameters_as_placeholders)
+            throw Exception(ErrorCodes::BAD_QUERY_PARAMETER,
+                "Query parameter {} of type `Identifier` is not supported in the definition of a parameterized view: "
+                "the names in the definition are resolved when the view is created",
+                backQuote(parameter.name));
+        throw Exception(ErrorCodes::UNKNOWN_QUERY_PARAMETER, "Query parameter {} was not set", backQuote(parameter.name));
+    }
 
     struct CommonTableExpressionData
     {
@@ -181,7 +199,7 @@ private:
 
 QueryTreeNodePtr QueryTreeBuilder::buildQueryTreeNode(ASTPtr query_, ContextPtr context_)
 {
-    auto query = query_->clone();
+    auto query = copy_query ? query_->clone() : query_;
     QueryTreeNodePtr query_tree_node;
 
     if (query->as<ASTSelectWithUnionQuery>() ||
@@ -914,9 +932,12 @@ QueryTreeNodePtr QueryTreeBuilder::buildExpression(const ASTPtr & expression, co
     }
     else if (const auto * query_parameter = expression->as<ASTQueryParameter>())
     {
-        throw Exception(ErrorCodes::UNKNOWN_QUERY_PARAMETER,
-            "Query parameter {} was not set",
-            backQuote(query_parameter->name));
+        if (query_parameters_as_placeholders)
+            result = makeQueryParameterPlaceholder(*query_parameter);
+        else
+            throw Exception(ErrorCodes::UNKNOWN_QUERY_PARAMETER,
+                "Query parameter {} was not set",
+                backQuote(query_parameter->name));
     }
     else
     {
@@ -1093,7 +1114,7 @@ QueryTreeNodePtr QueryTreeBuilder::buildJoinTree(bool is_subquery, const ASTSele
                 auto & subquery_expression = table_expression.subquery->as<ASTSubquery &>();
                 const auto & select_with_union_query = subquery_expression.children[0];
 
-                /// Views store CTE references in FROM as subqueries with cte_name set (ApplyWithSubqueryVisitor).
+                /// `ApplyWithSubqueryVisitor` replaces a CTE reference in FROM with a subquery with `cte_name` set.
                 /// Propagate it so qualified identifiers like `cte_name.column` still bind, as they do when
                 /// a CTE reference is resolved from the WITH section directly.
                 auto node = buildSelectWithUnionExpression(
@@ -1378,6 +1399,12 @@ QueryTreeNodePtr buildQueryTree(ASTPtr query, ContextPtr context)
 {
     QueryTreeBuilder builder;
     return builder.buildQueryTreeNode(std::move(query), context);
+}
+
+QueryTreeNodePtr buildQueryTreeOfViewDefinition(const ASTPtr & query, ContextPtr context, bool is_parameterized_view)
+{
+    QueryTreeBuilder builder(/*copy_query_=*/ false, /*query_parameters_as_placeholders_=*/ is_parameterized_view);
+    return builder.buildQueryTreeNode(query, context);
 }
 
 std::shared_ptr<TableFunctionNode> buildTableFunctionQueryTree(ASTPtr query, ContextPtr context)

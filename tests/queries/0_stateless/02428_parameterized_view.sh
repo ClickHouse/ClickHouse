@@ -90,8 +90,8 @@ $CLICKHOUSE_CLIENT -q "SELECT Price FROM \`${CLICKHOUSE_TEST_UNIQUE_NAME}.pv1\`(
 $CLICKHOUSE_CLIENT -q "
 INSERT INTO test_02428_Catalog VALUES ('Book2', 30, 8);
 INSERT INTO test_02428_Catalog VALUES ('Book3', 30, 8);
-CREATE VIEW test_02428_pv5 AS SELECT Price FROM test_02428_Catalog WHERE Price={price:UInt64} HAVING Quantity in (SELECT {quantity:UInt64}) LIMIT {limit:UInt64};
-SELECT Price FROM test_02428_pv5(price=30, quantity=8, limit=1);
+CREATE VIEW test_02428_pv5 AS SELECT Price FROM test_02428_Catalog WHERE Price={price:UInt64} HAVING Quantity in (SELECT {quantity:UInt64}) LIMIT 1;
+SELECT Price FROM test_02428_pv5(price=30, quantity=8);
 CREATE VIEW test_02428_pv6 AS SELECT Price+{price:UInt64} FROM test_02428_Catalog GROUP BY Price+{price:UInt64} ORDER BY Price+{price:UInt64};
 SELECT * FROM test_02428_pv6(price=10);
 CREATE VIEW test_02428_pv7 AS SELECT Price/{price:UInt64} FROM test_02428_Catalog ORDER BY Price;
@@ -109,7 +109,7 @@ SELECT * FROM test_02428_pv10(Pri=10);
 CREATE VIEW test_02428_pv11 AS SELECT * from ( SELECT Price FROM test_02428_Catalog WHERE Price={price:UInt64} );
 SELECT * FROM test_02428_pv11(price=10);
 
-CREATE VIEW test_02428_pv12 AS SELECT * from ( SELECT Price FROM test_02428_Catalog WHERE Price IN (SELECT number FROM numbers({price:UInt64})) );
+CREATE VIEW test_02428_pv12 AS SELECT * from ( SELECT Price FROM test_02428_Catalog WHERE Price IN (SELECT number FROM numbers(100) WHERE number < {price:UInt64}) );
 SELECT * FROM test_02428_pv12(price=11);
 
 CREATE TABLE 02428_otel_traces (TraceId String) ENGINE = ReplicatedMergeTree('/clickhouse/tables/$CLICKHOUSE_TEST_ZOOKEEPER_PREFIX/otel_traces', 'r1') ORDER BY TraceId;

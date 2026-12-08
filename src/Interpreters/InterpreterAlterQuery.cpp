@@ -18,6 +18,7 @@
 #include <Databases/DatabaseReplicated.h>
 #include <Databases/IDatabase.h>
 #include <Interpreters/AddDefaultDatabaseVisitor.h>
+#include <Interpreters/qualifyTableNamesInViewDefinition.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/ExpandedASTBudget.h>
@@ -46,6 +47,7 @@
 #include <Storages/StorageFactory.h>
 #include <Storages/PartitionCommands.h>
 #include <Storages/ExecuteCommands.h>
+#include <Storages/StorageAlias.h>
 #include <Storages/StorageKeeperMap.h>
 #include <Storages/ColumnsDescription.h>
 #include <Storages/IStorage.h>
@@ -731,6 +733,42 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
 
     checkAddedIndexPermissions(alter, table, getContext());
 
+    /// The new query of a materialized view is analyzed where the user runs the `ALTER`, before it is enqueued
+    /// to a replicated database: a replica gets it as a stored definition.
+    /// An `Alias` forwards the `ALTER` to its target, so the view is looked up at the end of the chain.
+    StorageID modify_query_view_id = table_id;
+    StoragePtr modify_query_view = table;
+    if (const auto * alias = (modify_query && table) ? table->as<StorageAlias>() : nullptr)
+    {
+        const auto chain = alias->getTargetChain();
+        modify_query_view_id = StorageID(chain.back().first, chain.back().second);
+        modify_query_view = resolveStorageProxyLoading(DatabaseCatalog::instance().tryGetTable(modify_query_view_id, getContext()));
+    }
+
+    /// Other storages reject `MODIFY QUERY` in `checkAlterIsPossible`.
+    const bool is_modify_query_of_view = modify_query && modify_query_view && modify_query_view->getName() == "MaterializedView";
+    const bool is_modify_query_stored = getContext()->getClientInfo().is_replicated_database_internal
+        || getContext()->getClientInfo().is_shared_catalog_internal;
+
+    if (is_modify_query_of_view && !is_modify_query_stored)
+    {
+        for (auto & child : alter.command_list->children)
+        {
+            auto & command = child->as<ASTAlterCommand &>();
+            if (command.type != ASTAlterCommand::MODIFY_QUERY)
+                continue;
+
+            AddDefaultDatabaseVisitor visitor_without_table_identifiers(
+                getContext(), modify_query_view_id.getDatabaseName(), /*only_replace_current_database_function_=*/ false, /*only_replace_in_join_=*/ false, /*skip_table_identifiers_=*/ true);
+            visitor_without_table_identifiers.visit(command.select->as<ASTSelectWithUnionQuery &>());
+
+            /// Names are resolved in the database of the view, as the syntactic rewrite does.
+            auto definition_context = Context::createCopy(getContext());
+            definition_context->setCurrentDatabase(modify_query_view_id.getDatabaseName());
+            command.IAST::replace(command.select, qualifyTableNamesInViewDefinition(command.select->ptr(), definition_context));
+        }
+    }
+
     if (database->shouldReplicateQuery(getContext(), query_ptr))
     {
         auto guard = DatabaseCatalog::instance().getDDLGuard(table_id.database_name, table_id.table_name, database.get());
@@ -783,12 +821,6 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
     /// `max_expanded_ast_elements` bounds the whole query rather than each of them separately.
     ExpandedASTBudget expansion_budget(settings[Setting::max_expanded_ast_elements], *query_ptr);
 
-    if (modify_query)
-    {
-        // Expand CTE before filling default database
-        ApplyWithSubqueryVisitor::visit(*modify_query, expansion_budget);
-    }
-
     /// The same for the expressions of the mutation commands, as `InterpreterUpdateQuery` does: the
     /// context makes CTE expansion respect `enable_global_with_statement`, so a CTE name that is not
     /// visible in a subquery is left there as a table name and is qualified below.
@@ -809,8 +841,10 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
 
     /// Add default database to table identifiers that we can encounter in e.g. default expressions, mutation expression, etc.
     AddDefaultDatabaseVisitor visitor(getContext(), table_id.getDatabaseName());
-    ASTPtr command_list_ptr = alter.command_list->ptr();
-    visitor.visit(command_list_ptr);
+    /// The query of `MODIFY QUERY` has been resolved above, or it is a stored definition.
+    for (auto & child : alter.command_list->children)
+        if (child->as<ASTAlterCommand &>().type != ASTAlterCommand::MODIFY_QUERY)
+            visitor.visit(child);
 
     auto segments = parseAlterCommandSegments(alter, table, getContext());
     validateSegmentsCombination(segments);

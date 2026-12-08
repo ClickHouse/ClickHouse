@@ -8,6 +8,8 @@
 namespace DB
 {
 
+struct TableReferenceResolutions;
+
 /** This pass make initial query analysis.
   *
   * 1. All identifiers are resolved. Next passes can expect that there will be no IdentifierNode in query tree.
@@ -78,7 +80,8 @@ public:
         bool positional_arguments_already_resolved_ = false,
         StoragePtr replaced_storage_ = nullptr,
         bool view_source_in_subqueries_ = false,
-        bool allow_compound_table_identifier_qualification_ = true);
+        bool allow_compound_table_identifier_qualification_ = true,
+        TableReferenceResolutions * table_reference_resolutions_ = nullptr);
 
     /** Construct query analysis pass for expression or list of expressions analysis.
       * Available expression columns are extracted from table expression.
@@ -110,6 +113,8 @@ private:
     const StoragePtr replaced_storage;
     const bool view_source_in_subqueries = false;
     const bool allow_compound_table_identifier_qualification = true;
+    /// See `TableReferenceResolutions`. Not owned.
+    TableReferenceResolutions * const table_reference_resolutions = nullptr;
 };
 
 }

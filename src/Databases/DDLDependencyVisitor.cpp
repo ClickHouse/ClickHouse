@@ -2,7 +2,6 @@
 #include <Databases/DDLDependencyVisitor.h>
 #include <Dictionaries/getDictionaryConfigurationFromAST.h>
 #include <Databases/removeWhereConditionPlaceholder.h>
-#include <Interpreters/ApplyWithSubqueryVisitor.h>
 #include <Interpreters/Cluster.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/misc.h>
@@ -20,6 +19,7 @@
 #include <Parsers/ParserSelectWithUnionQuery.h>
 #include <Parsers/parseQuery.h>
 #include <Common/KnownObjectNames.h>
+#include <Common/checkStackSize.h>
 #include <Common/quoteString.h>
 #include <Core/Settings.h>
 #include <Core/UUID.h>
@@ -43,8 +43,8 @@ namespace
     {
         friend void tryVisitNestedSelect(const String & query, DDLDependencyVisitorData & data);
     public:
-        DDLDependencyVisitorData(const ContextPtr & global_context_, const QualifiedTableName & table_name_, const ASTPtr & ast_, const String & current_database_, bool can_throw_, bool validate_current_database_, size_t max_expanded_ast_elements_)
-            : create_query(ast_), table_name(table_name_), default_database(global_context_->getCurrentDatabase()), current_database(current_database_), global_context(global_context_), can_throw(can_throw_), validate_current_database(validate_current_database_), max_expanded_ast_elements(max_expanded_ast_elements_)
+        DDLDependencyVisitorData(const ContextPtr & global_context_, const QualifiedTableName & table_name_, const ASTPtr & ast_, const String & current_database_, bool can_throw_, bool validate_current_database_)
+            : create_query(ast_), table_name(table_name_), default_database(global_context_->getCurrentDatabase()), current_database(current_database_), global_context(global_context_), can_throw(can_throw_), validate_current_database(validate_current_database_)
         {
         }
 
@@ -98,7 +98,9 @@ namespace
         TableNamesSet dependencies;
         bool can_throw;
         bool validate_current_database;
-        size_t max_expanded_ast_elements;
+        /// Inside the `SELECT` of a view the names of tables have the database: it is written when the view is created.
+        /// A name without one is a CTE or a temporary table there, and in the right operand of `IN` also a column or an alias.
+        bool in_view_select = false;
         std::optional<StorageID> mv_to_dependency;
         std::optional<StorageID> mv_from_dependency;
 
@@ -170,13 +172,13 @@ namespace
             {
                 if (create.isView())
                 {
+                    skip_asts.insert(create.select);
+                    in_view_select = true;
+                    visitViewSelect(create.select->ptr());
+                    in_view_select = false;
+
                     if (create.is_materialized_view)
                     {
-                        auto select_copy = create.select->clone();
-                        /// The limit comes from the context of the query creating the view. A definition loaded
-                        /// from metadata was bounded when it was created, so it is not limited here.
-                        ApplyWithSubqueryVisitor::visit(select_copy, max_expanded_ast_elements);
-
                         /// Use the database where the materialized view is created to resolve nested views.
                         /// The database name can be empty when the AST has been mutated by SharedDatabaseCatalog::serializeCreateQuery
                         /// (which strips the database before serialization). In that case, keep the global context's current database.
@@ -189,7 +191,7 @@ namespace
                             else
                                 mv_db_context->setCurrentDatabaseUnchecked(table_name.database);
                         }
-                        auto select_query = SelectQueryDescription::getSelectQueryFromASTForMatView(select_copy, create.refresh_strategy != nullptr /*refresheable*/, mv_db_context);
+                        auto select_query = SelectQueryDescription::getSelectQueryFromASTForMatView(create.select->ptr(), create.refresh_strategy != nullptr /*refresheable*/, mv_db_context);
                         if (!select_query.select_table_id.empty())
                         {
                             mv_from_dependency = select_query.select_table_id;
@@ -203,6 +205,15 @@ namespace
                     skip_asts.insert(create.select);
             }
 
+        }
+
+        void visitViewSelect(const ASTPtr & ast)
+        {
+            checkStackSize();
+            visit(ast);
+            for (const auto & child : ast->children)
+                if (needChildVisit(child))
+                    visitViewSelect(child);
         }
 
         /// The definition of a dictionary: SOURCE(CLICKHOUSE(...)) LAYOUT(...) LIFETIME(...)
@@ -243,6 +254,9 @@ namespace
         /// (for example, CREATE VIEW).
         void visitTableExpression(const ASTTableExpression & expr)
         {
+            if (auto called_view = tryGetNameOfCalledParameterizedView(expr))
+                dependencies.emplace(std::move(*called_view));
+
             if (!expr.database_and_table_name)
                 return;
 
@@ -260,6 +274,8 @@ namespace
 
             if (qualified_name.database.empty())
             {
+                if (in_view_select)
+                    return;
                 /// It can be table/dictionary from default database or XML dictionary, but we cannot distinguish it here.
                 qualified_name.database = current_database;
             }
@@ -326,7 +342,11 @@ namespace
                 /// x IN table_name. A literal, as in x IN ('db.table'), is a set of values, not a table name.
                 /// We set evaluate=false here because we don't want to evaluate a subquery in "x IN subquery".
                 if (function.arguments && function.arguments->children.size() > 1 && !function.arguments->children[1]->as<ASTLiteral>())
-                    addQualifiedNameFromArgument(function, 1, /* evaluate= */ false);
+                {
+                    const auto * identifier = function.arguments->children[1]->as<ASTIdentifier>();
+                    if (!(in_view_select && identifier && !identifier->compound()))
+                        addQualifiedNameFromArgument(function, 1, /* evaluate= */ false);
+                }
             }
             else if (function.name == "dictionary")
             {
@@ -604,9 +624,23 @@ namespace
 }
 
 
-CreateQueryDependencies getDependenciesFromCreateQuery(const ContextPtr & global_global_context, const QualifiedTableName & table_name, const ASTPtr & ast, const String & current_database, bool can_throw, bool validate_current_database, size_t max_expanded_ast_elements)
+std::optional<QualifiedTableName> tryGetNameOfCalledParameterizedView(const ASTTableExpression & table_expression)
 {
-    DDLDependencyVisitor::Data data{global_global_context, table_name, ast, current_database, can_throw, validate_current_database, max_expanded_ast_elements};
+    const auto * function = table_expression.table_function ? table_expression.table_function->as<ASTFunction>() : nullptr;
+    if (!function || !function->isCompoundName())
+        return {};
+
+    /// The parts are kept joined, so only a name with one dot is split for sure.
+    size_t dot = function->name.find('.');
+    if (dot == 0 || dot == String::npos || dot + 1 == function->name.size() || function->name.find('.', dot + 1) != String::npos)
+        return {};
+
+    return QualifiedTableName{function->name.substr(0, dot), function->name.substr(dot + 1)};
+}
+
+CreateQueryDependencies getDependenciesFromCreateQuery(const ContextPtr & global_global_context, const QualifiedTableName & table_name, const ASTPtr & ast, const String & current_database, bool can_throw, bool validate_current_database)
+{
+    DDLDependencyVisitor::Data data{global_global_context, table_name, ast, current_database, can_throw, validate_current_database};
     DDLDependencyVisitor::Visitor visitor{data};
     visitor.visit(ast);
     return {data.getDependencies(), data.getMvToDependency(), data.getMvFromDependency()};
@@ -614,7 +648,7 @@ CreateQueryDependencies getDependenciesFromCreateQuery(const ContextPtr & global
 
 TableNamesSet getDependenciesFromDictionaryNestedSelectQuery(const ContextPtr & global_context, const QualifiedTableName & table_name, const ASTPtr & ast, const String & select_query, const String & current_database, bool can_throw)
 {
-    DDLDependencyVisitor::Data data{global_context, table_name, ast, current_database, can_throw, /*validate_current_database=*/true, /*max_expanded_ast_elements=*/0};
+    DDLDependencyVisitor::Data data{global_context, table_name, ast, current_database, can_throw, /*validate_current_database=*/true};
     tryVisitNestedSelect(select_query, data);
     return std::move(data).getDependencies();
 }

@@ -36,6 +36,7 @@
 #include <Analyzer/Resolve/QueryExpressionsAliasVisitor.h>
 #include <Analyzer/Resolve/ReplaceColumnsVisitor.h>
 #include <Analyzer/Resolve/TableExpressionsAliasVisitor.h>
+#include <Analyzer/Resolve/TableReferenceResolutions.h>
 #include <Analyzer/Resolve/TableFunctionsWithClusterAlternativesVisitor.h>
 #include <Analyzer/Resolve/TypoCorrection.h>
 
@@ -408,14 +409,140 @@ QueryAnalyzer::QueryAnalyzer(
     bool positional_arguments_already_resolved_,
     StoragePtr replaced_storage_,
     bool view_source_in_subqueries_,
-    bool allow_compound_table_identifier_qualification_)
+    bool allow_compound_table_identifier_qualification_,
+    TableReferenceResolutions * table_reference_resolutions_)
     : identifier_resolver(node_to_projection_name)
     , only_analyze(only_analyze_)
     , positional_arguments_already_resolved(positional_arguments_already_resolved_)
     , replaced_storage(std::move(replaced_storage_))
     , view_source_in_subqueries(view_source_in_subqueries_)
     , allow_compound_table_identifier_qualification(allow_compound_table_identifier_qualification_)
+    , table_reference_resolutions(table_reference_resolutions_)
 {}
+
+void QueryAnalyzer::recordTableReferenceResolution(const ASTPtr & original_ast, const QueryTreeNodePtr & resolved_node) const
+{
+    if (!table_reference_resolutions || !original_ast)
+        return;
+
+    TableReferenceResolution resolution;
+    if (const auto * table_node = resolved_node->as<TableNode>())
+    {
+        if (table_node->isMaterializedCTE())
+        {
+            resolution.kind = TableReferenceResolution::Kind::CTE;
+        }
+        else
+        {
+            resolution.kind = table_node->isTemporaryTable()
+                ? TableReferenceResolution::Kind::TemporaryTable
+                : TableReferenceResolution::Kind::CatalogTable;
+            resolution.storage_id = table_node->getStorageID();
+        }
+    }
+    else if (const auto * query_node = resolved_node->as<QueryNode>())
+        resolution.kind = query_node->isCTE() ? TableReferenceResolution::Kind::CTE : TableReferenceResolution::Kind::TableExpression;
+    else if (const auto * union_node = resolved_node->as<UnionNode>())
+        resolution.kind = union_node->isCTE() ? TableReferenceResolution::Kind::CTE : TableReferenceResolution::Kind::TableExpression;
+    else if (resolved_node->as<TableFunctionNode>())
+        resolution.kind = TableReferenceResolution::Kind::TableExpression;
+
+    table_reference_resolutions->add(original_ast, std::move(resolution));
+}
+
+void QueryAnalyzer::resolveUnreferencedCTEs(IdentifierResolveScope & scope)
+{
+    QueryTreeNodes unreferenced;
+    for (const auto & [cte_name, cte_nodes] : scope.cte_name_to_query_node)
+    {
+        if (scope.referenced_cte_names.contains(cte_name))
+            continue;
+
+        /// Otherwise it is the table of a materialized CTE, which is made for a reference.
+        const auto & cte_node = cte_nodes.back();
+        if (cte_node->as<QueryNode>() || cte_node->as<UnionNode>())
+            unreferenced.push_back(cte_node);
+    }
+
+    for (const auto & cte_node : unreferenced)
+    {
+        /// Like a reference from the right operand of `IN`. A recursive CTE stays one, to resolve the reference to itself.
+        auto reference = cte_node->clone();
+        if (auto * query_node = reference->as<QueryNode>())
+            query_node->setIsCTE(false);
+        else if (auto & union_node = reference->as<UnionNode &>(); !union_node.isRecursiveCTE())
+            union_node.setIsCTE(false);
+
+        IdentifierResolveScope & subquery_scope = createIdentifierResolveScope(reference, &scope /*parent_scope*/);
+        subquery_scope.subquery_depth = scope.subquery_depth + 1;
+
+        ctes_in_resolve_process.insert(cte_node);
+        cte_definitions_in_resolve_process.insert(cte_node.get());
+
+        if (reference->as<QueryNode>())
+            resolveQuery(reference, subquery_scope);
+        else
+            resolveUnion(reference, subquery_scope);
+
+        ctes_in_resolve_process.erase(cte_node);
+        cte_definitions_in_resolve_process.erase(cte_node.get());
+    }
+}
+
+/// Whether the expression has a name without a database where a table is allowed: these need a resolution to be stored.
+bool QueryAnalyzer::hasNameOfTableWithoutDatabase(const QueryTreeNodePtr & node)
+{
+    std::vector<std::pair<QueryTreeNodePtr, bool>> nodes_to_check = {{node, false}};
+    while (!nodes_to_check.empty())
+    {
+        auto [current, is_table_expression] = std::move(nodes_to_check.back());
+        nodes_to_check.pop_back();
+
+        if (const auto * identifier_node = current->as<IdentifierNode>())
+        {
+            if (is_table_expression && identifier_node->getIdentifier().isShort())
+                return true;
+            continue;
+        }
+
+        QueryTreeNodes table_expressions;
+        if (const auto * query_node = current->as<QueryNode>())
+            table_expressions = {query_node->getJoinTreeNode()};
+        else if (const auto * join_node = current->as<JoinNode>())
+            table_expressions = {join_node->getLeftTableExpressionNode(), join_node->getRightTableExpressionNode()};
+        else if (const auto * array_join_node = current->as<ArrayJoinNode>())
+            table_expressions = {array_join_node->getTableExpressionNode()};
+        else if (const auto * cross_join_node = current->as<CrossJoinNode>())
+            table_expressions = cross_join_node->getTableExpressions();
+        else if (const auto * function_node = current->as<FunctionNode>(); function_node && isNameOfInFunction(function_node->getFunctionName()))
+        {
+            /// The right operand.
+            const auto & arguments = function_node->getArguments().getNodes();
+            const auto * operand = arguments.size() == 2 ? arguments[1]->as<IdentifierNode>() : nullptr;
+            if (operand && operand->getIdentifier().isShort())
+                return true;
+        }
+
+        for (const auto & child : current->getChildren())
+            if (child)
+                nodes_to_check.emplace_back(child, std::ranges::find(table_expressions, child) != table_expressions.end());
+    }
+    return false;
+}
+
+void QueryAnalyzer::resolveUnusedWithExpressions(
+    const std::vector<std::pair<QueryTreeNodePtr, QueryTreeNodePtr>> & with_expressions, IdentifierResolveScope & scope)
+{
+    for (const auto & [node, alias_expression] : with_expressions)
+    {
+        if (alias_expression && used_alias_expressions.contains(alias_expression))
+            continue;
+
+        /// Like a reference from an expression. The result is not needed.
+        auto reference = node->clone();
+        resolveExpressionNode(reference, scope, false /*allow_lambda_expression*/, false /*allow_table_expression*/);
+    }
+}
 
 QueryAnalyzer::~QueryAnalyzer() = default;
 
@@ -1490,6 +1617,7 @@ IdentifierResolveResult QueryAnalyzer::tryResolveIdentifierFromAliases(const Ide
     }
 
     QueryTreeNodePtr alias_node = *it;
+    const QueryTreeNodePtr alias_expression = table_reference_resolutions ? alias_node : nullptr;
 
     if (!alias_node)
         throw Exception(ErrorCodes::LOGICAL_ERROR,
@@ -1596,6 +1724,8 @@ IdentifierResolveResult QueryAnalyzer::tryResolveIdentifierFromAliases(const Ide
                 identifier_resolve_context.allow_to_check_join_tree /* can_be_not_found */))
             {
                 scope.used_alias_names.insert(identifier_bind_part);
+                if (table_reference_resolutions)
+                    used_alias_expressions.insert(alias_expression);
                 return { .resolved_identifier = resolved_identifier, .resolve_place = IdentifierResolvePlace::ALIASES };
             }
             return {};
@@ -1614,7 +1744,11 @@ IdentifierResolveResult QueryAnalyzer::tryResolveIdentifierFromAliases(const Ide
     /// (used by the check for multiple expressions with the same alias, see resolveQuery).
     /// Tentative lookups that fall back to another resolution path return earlier and are not recorded.
     if (alias_node)
+    {
         scope.used_alias_names.insert(identifier_bind_part);
+        if (table_reference_resolutions)
+            used_alias_expressions.insert(alias_expression);
+    }
 
     return { .resolved_identifier = alias_node, .resolve_place = IdentifierResolvePlace::ALIASES };
 }
@@ -1661,6 +1795,9 @@ IdentifierResolveResult QueryAnalyzer::tryResolveIdentifierFromCTE(
     });
     if (cte_node_it == cte_nodes.rend())
         return {};
+
+    if (table_reference_resolutions)
+        scope.referenced_cte_names.insert(full_name);
 
     auto & cte_node = *cte_node_it;
     auto * query_node = cte_node->as<QueryNode>();
@@ -4364,6 +4501,9 @@ ProjectionNames QueryAnalyzer::resolveExpressionNode(
                 }
             }
 
+            if (resolved_identifier_node && allow_table_expression)
+                recordTableReferenceResolution(identifier_lookup.original_ast_node, resolved_identifier_node);
+
             if (!resolved_identifier_node && allow_lambda_expression)
                 resolved_identifier_node = tryResolveIdentifier({unresolved_identifier, IdentifierLookupContext::FUNCTION}, scope, { .allow_to_resolve_niladic_functions =  allow_niladic_functions }).resolved_identifier;
 
@@ -4373,6 +4513,8 @@ ProjectionNames QueryAnalyzer::resolveExpressionNode(
 
                 if (resolved_identifier_node)
                 {
+                    recordTableReferenceResolution(identifier_lookup.original_ast_node, resolved_identifier_node);
+
                     /// If table identifier is resolved as CTE clone it and resolve
                     auto * subquery_node = resolved_identifier_node->as<QueryNode>();
                     auto * union_node = resolved_identifier_node->as<UnionNode>();
@@ -5972,6 +6114,8 @@ void QueryAnalyzer::initializeQueryJoinTreeNode(QueryTreeNodePtr & join_tree_nod
                         scope.scope_node->formatASTForErrorMessage());
                 }
 
+                recordTableReferenceResolution(table_identifier_lookup.original_ast_node, resolved_identifier);
+
                 resolved_identifier = resolved_identifier->clone();
                 if (table_identifier_lookup.original_ast_node)
                     resolved_identifier->setOriginalAST(table_identifier_lookup.original_ast_node);
@@ -6456,6 +6600,15 @@ void QueryAnalyzer::resolveTableFunction(QueryTreeNodePtr & table_function_node,
             IdentifierResolver::checkAccessToTableMetadata(
                 table_function_node_typed.getStorage(), table_function_node_typed.getStorageID(),
                 table_function_node_typed.getStorageSnapshot(), scope_context);
+
+            /// A call of a parameterized view names a table of the catalog.
+            if (table_reference_resolutions && table_function_node->getOriginalAST())
+            {
+                TableReferenceResolution resolution;
+                resolution.kind = TableReferenceResolution::Kind::CatalogTable;
+                resolution.storage_id = StorageID(database_name, table_name);
+                table_reference_resolutions->add(table_function_node->getOriginalAST(), std::move(resolution));
+            }
             return;
         }
 
@@ -8483,6 +8636,24 @@ void QueryAnalyzer::resolveQuery(const QueryTreeNodePtr & query_node, Identifier
       *
       * Example: WITH 1 AS constant, (x -> x + 1) AS lambda, a AS (SELECT * FROM test_table);
       */
+    /// With the node of the alias table: nested scopes can have its copy, and the node is the same in all of them.
+    std::vector<std::pair<QueryTreeNodePtr, QueryTreeNodePtr>> with_expressions;
+    if (table_reference_resolutions)
+    {
+        for (const auto & node : with_nodes)
+        {
+            const auto * subquery_node = node->as<QueryNode>();
+            const auto * union_node = node->as<UnionNode>();
+            bool is_cte = (subquery_node && subquery_node->isCTE()) || (union_node && union_node->isCTE());
+            /// A lambda is resolved only with its arguments.
+            if (is_cte || node->getNodeType() == QueryTreeNodeType::LAMBDA || !hasNameOfTableWithoutDatabase(node))
+                continue;
+
+            auto it = scope.aliases.alias_name_to_expression_node.find(node->getAlias());
+            with_expressions.emplace_back(node, it != scope.aliases.alias_name_to_expression_node.end() ? it->second : nullptr);
+        }
+    }
+
     query_node_typed.getWith().getNodes().clear();
 
     for (auto & window_node : query_node_typed.getWindow().getNodes())
@@ -8872,6 +9043,13 @@ void QueryAnalyzer::resolveQuery(const QueryTreeNodePtr & query_node, Identifier
                 "Invalid projection column with type {}. In scope {}",
                 column.type->getName(),
                 scope.scope_node->formatASTForErrorMessage());
+    }
+
+    /// Before the aliases are removed: they stop the recursion of an alias that refers to itself.
+    if (table_reference_resolutions)
+    {
+        resolveUnreferencedCTEs(scope);
+        resolveUnusedWithExpressions(with_expressions, scope);
     }
 
     /** WINDOW section can be safely removed, because WINDOW section can only provide window definition to window functions.

@@ -11,10 +11,10 @@ DROP VIEW IF EXISTS 04105_plain_view;
 DROP VIEW IF EXISTS numbers;
 
 CREATE TABLE 04105_join_target (number UInt64) ENGINE = Memory;
-CREATE VIEW 04105_pv AS SELECT number FROM numbers({n:UInt64}) WHERE number > 10;
-CREATE VIEW 04105_pv_multi AS SELECT number FROM numbers({n:UInt64}) WHERE number > {m:UInt64};
-CREATE VIEW 04105_pv_nested_inner AS SELECT number FROM numbers({n:UInt64});
-CREATE VIEW 04105_pv_nested_outer AS SELECT number FROM 04105_pv_nested_inner(n = {n:UInt64}) WHERE number > 0;
+CREATE VIEW 04105_pv AS SELECT number FROM numbers(100) WHERE number < {n:UInt64} AND number > 10;
+CREATE VIEW 04105_pv_multi AS SELECT number FROM numbers(100) WHERE number < {n:UInt64} AND number > {m:UInt64};
+CREATE VIEW 04105_pv_nested_inner AS SELECT number FROM numbers(100) WHERE number < {n:UInt64};
+CREATE VIEW 04105_pv_nested_outer AS SELECT number FROM 04105_pv_nested_inner(n = 5) WHERE number > {m:UInt64};
 CREATE VIEW 04105_plain_view AS SELECT 1 AS x;
 
 -- Basic parameterized view expansion.
@@ -24,7 +24,7 @@ EXPLAIN SYNTAX SELECT * FROM 04105_pv(n = 15);
 EXPLAIN SYNTAX SELECT * FROM 04105_pv_multi(n = 20, m = 5);
 
 -- Nested parameterized views: each level should be expanded.
-EXPLAIN SYNTAX SELECT * FROM 04105_pv_nested_outer(n = 5);
+EXPLAIN SYNTAX SELECT * FROM 04105_pv_nested_outer(m = 0);
 
 -- Plain (non-parameterized) view is unaffected.
 EXPLAIN SYNTAX SELECT * FROM 04105_plain_view;

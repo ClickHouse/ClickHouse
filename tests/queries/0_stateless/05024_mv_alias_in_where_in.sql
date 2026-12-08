@@ -31,9 +31,9 @@ INSERT INTO src VALUES ('foo'), ('baz');
 
 SELECT * FROM dest ORDER BY object;
 
--- An alias from the enclosing query is not visible inside a nested select query
--- (like in `MarkTableIdentifiersVisitor`): the right argument of IN there is still
--- a table name and is qualified with the database.
+-- An alias from the enclosing query is visible inside a nested select query, as in a query
+-- that is not a view: the right argument of IN there is the alias, although a table with this
+-- name exists, and it is not qualified with the database.
 CREATE TABLE objects
 (
     `s` String

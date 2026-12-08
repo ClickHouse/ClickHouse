@@ -2,9 +2,13 @@
 
 #include <Parsers/ASTSelectWithUnionQuery.h>
 #include <Parsers/ASTSelectQuery.h>
+#include <Parsers/ASTIdentifier.h>
+#include <Parsers/ASTWithElement.h>
 #include <Interpreters/getTableExpressions.h>
-#include <Interpreters/AddDefaultDatabaseVisitor.h>
 #include <Interpreters/Context.h>
+
+#include <unordered_map>
+#include <vector>
 
 namespace DB
 {
@@ -58,38 +62,83 @@ ASTSelectQuery * getSimpleSelectQuery(const ASTPtr & operand)
     return nullptr;
 }
 
-StorageID extractDependentTableFromSelectQuery(ASTSelectQuery & query, ContextPtr context, bool add_default_db = true)
+/// The CTEs that a name can refer to at some place of the query: for every name, its declarations
+/// from the outermost `WITH` clause to the innermost one.
+using VisibleCTEs = std::unordered_map<String, std::vector<const ASTWithElement *>>;
+
+VisibleCTEs addDeclaredCTEs(const ASTSelectQuery & query, VisibleCTEs visible)
 {
-    if (add_default_db)
+    if (auto with = query.with())
     {
-        AddDefaultDatabaseVisitor visitor(context, context->getCurrentDatabase());
-        visitor.visit(query);
+        for (const auto & child : with->children)
+            if (const auto * with_element = child->as<ASTWithElement>())
+                visible[with_element->name].push_back(with_element);
+    }
+    return visible;
+}
+
+/// The CTE that the first table expression refers to, if it is a name without a database that is declared as a CTE.
+/// The declaration is removed from `visible`: inside its body the name is an outer CTE or a table.
+const ASTWithElement * tryGetReferencedCTE(const ASTSelectQuery & query, VisibleCTEs & visible)
+{
+    auto db_and_table = getDatabaseAndTable(query, 0);
+    if (!db_and_table || !db_and_table->database.empty())
+        return nullptr;
+
+    auto it = visible.find(db_and_table->table);
+    if (it == visible.end())
+        return nullptr;
+
+    const auto * with_element = it->second.back();
+    it->second.pop_back();
+    if (it->second.empty())
+        visible.erase(it);
+    return with_element;
+}
+
+/// What the first table expression is: the body of a CTE for a reference to it, or as `extractTableExpression`.
+ASTPtr extractFirstTableExpression(const ASTSelectQuery & query, VisibleCTEs & visible)
+{
+    if (const auto * with_element = tryGetReferencedCTE(query, visible))
+        return with_element->subquery->children.at(0);
+    return extractTableExpression(query, 0);
+}
+
+StorageID extractDependentTableFromSelectQuery(const ASTSelectQuery & query, const ContextPtr & context, const VisibleCTEs & enclosing)
+{
+    auto visible = addDeclaredCTEs(query, enclosing);
+
+    auto table_expression = extractFirstTableExpression(query, visible);
+    if (!table_expression)
+        return StorageID::createEmpty();
+
+    if (const auto * identifier = table_expression->as<ASTTableIdentifier>())
+    {
+        /// A stored definition has the database of every table. A name without one is a temporary table,
+        /// or it is a table of the current database in a definition that was not written by the server.
+        auto table_id = identifier->getTableId();
+        bool is_temporary_table = !context->isGlobalContext() && context->getExternalTables().contains(table_id.table_name);
+        if (table_id.database_name.empty() && !is_temporary_table)
+            table_id.database_name = context->getCurrentDatabase();
+        return StorageID(table_id.database_name, table_id.table_name);
     }
 
-    if (auto db_and_table = getDatabaseAndTable(query, 0))
-    {
-        return StorageID(db_and_table->database, db_and_table->table/*, db_and_table->uuid*/);
-    }
-    if (auto subquery = extractTableExpression(query, 0))
-    {
-        auto * ast_select = subquery->as<ASTSelectWithUnionQuery>();
-        if (!ast_select)
-            throw Exception(
-                ErrorCodes::QUERY_IS_NOT_SUPPORTED_IN_MATERIALIZED_VIEW,
-                "StorageMaterializedView cannot be created from table functions ({})",
-                subquery->formatForErrorMessage());
+    auto * ast_select = table_expression->as<ASTSelectWithUnionQuery>();
+    if (!ast_select)
+        throw Exception(
+            ErrorCodes::QUERY_IS_NOT_SUPPORTED_IN_MATERIALIZED_VIEW,
+            "StorageMaterializedView cannot be created from table functions ({})",
+            table_expression->formatForErrorMessage());
 
-        auto * inner_query = getSimpleSelectQuery(ast_select->list_of_selects->children.at(0));
-        if (!inner_query)
-            throw Exception(ErrorCodes::QUERY_IS_NOT_SUPPORTED_IN_MATERIALIZED_VIEW, "MATERIALIZED VIEW support query with multiple simple UNION [ALL] only");
+    auto * inner_query = getSimpleSelectQuery(ast_select->list_of_selects->children.at(0));
+    if (!inner_query)
+        throw Exception(ErrorCodes::QUERY_IS_NOT_SUPPORTED_IN_MATERIALIZED_VIEW, "MATERIALIZED VIEW support query with multiple simple UNION [ALL] only");
 
-        return extractDependentTableFromSelectQuery(*inner_query, context, false);
-    }
-    return StorageID::createEmpty();
+    return extractDependentTableFromSelectQuery(*inner_query, context, visible);
 }
 
 
-void checkAllowedQueries(const ASTSelectWithUnionQuery & select)
+void checkAllowedQueries(const ASTSelectWithUnionQuery & select, const VisibleCTEs & enclosing)
 {
     for (const auto & children : select.list_of_selects->children)
     {
@@ -101,13 +150,14 @@ void checkAllowedQueries(const ASTSelectWithUnionQuery & select)
         if (query->prewhere() || query->final() || query->sampleSize())
             throw Exception(ErrorCodes::QUERY_IS_NOT_SUPPORTED_IN_MATERIALIZED_VIEW, "MATERIALIZED VIEW cannot have PREWHERE, SAMPLE or FINAL.");
 
-        ASTPtr subquery = extractTableExpression(*query, 0);
+        auto visible = addDeclaredCTEs(*query, enclosing);
+        ASTPtr subquery = extractFirstTableExpression(*query, visible);
         if (!subquery)
             return;
 
         if (const auto * ast_select_with_union = subquery->as<ASTSelectWithUnionQuery>())
         {
-            checkAllowedQueries(*ast_select_with_union);
+            checkAllowedQueries(*ast_select_with_union, visible);
         }
     }
 }
@@ -127,11 +177,11 @@ SelectQueryDescription SelectQueryDescription::getSelectQueryFromASTForMatView(c
     if (refreshable)
         return result;
 
-    checkAllowedQueries(query);
+    checkAllowedQueries(query, {});
     /// We trigger only for the first found table
     ASTSelectQuery & new_inner_query = *getSimpleSelectQuery(query.list_of_selects->children.at(0));
-    /// Extracting first found table ID
-    result.select_table_id = extractDependentTableFromSelectQuery(new_inner_query, context);
+    /// Extracting first found table ID. The query is not changed: its table names have the database already.
+    result.select_table_id = extractDependentTableFromSelectQuery(new_inner_query, context, {});
     result.inner_query = new_inner_query.clone();
 
     return result;

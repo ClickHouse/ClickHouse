@@ -22,6 +22,7 @@ namespace DB
 struct GetColumnsOptions;
 struct IdentifierResolveScope;
 struct AnalysisTableExpressionData;
+struct TableReferenceResolutions;
 class QueryExpressionsAliasVisitor ;
 
 class QueryNode;
@@ -126,7 +127,8 @@ public:
         bool positional_arguments_already_resolved_ = false,
         StoragePtr replaced_storage_ = nullptr,
         bool view_source_in_subqueries_ = false,
-        bool allow_compound_table_identifier_qualification_ = true);
+        bool allow_compound_table_identifier_qualification_ = true,
+        TableReferenceResolutions * table_reference_resolutions_ = nullptr);
     ~QueryAnalyzer();
 
     void resolve(QueryTreeNodePtr & node, const TableExpressionNodePtr & table_expression, ContextPtr context);
@@ -225,6 +227,17 @@ private:
     IdentifierResolveResult tryResolveIdentifierFromAliases(const IdentifierLookup & identifier_lookup,
         IdentifierResolveScope & scope,
         IdentifierResolveContext identifier_resolve_context);
+
+    void recordTableReferenceResolution(const ASTPtr & original_ast, const QueryTreeNodePtr & resolved_node) const;
+
+    /// Only when resolutions are recorded: a CTE that nothing references is resolved as well.
+    void resolveUnreferencedCTEs(IdentifierResolveScope & scope);
+
+    /// Only when resolutions are recorded: a `WITH` expression that nothing uses and that names a table is resolved as well.
+    /// A lambda is not: it is resolved only with its arguments.
+    void resolveUnusedWithExpressions(
+        const std::vector<std::pair<QueryTreeNodePtr, QueryTreeNodePtr>> & with_expressions, IdentifierResolveScope & scope);
+    static bool hasNameOfTableWithoutDatabase(const QueryTreeNodePtr & node);
 
     IdentifierResolveResult tryResolveIdentifierFromCTE(
         const IdentifierLookup & identifier_lookup,
@@ -427,6 +440,12 @@ private:
     const bool view_source_in_subqueries;
     /// False for stored SQL: table names in it are read as written.
     const bool allow_compound_table_identifier_qualification;
+
+    /// Not null when the caller wants to know what the table names of the query were resolved to.
+    TableReferenceResolutions * const table_reference_resolutions;
+
+    /// Only when resolutions are recorded: the nodes of the alias tables that an identifier was resolved to.
+    std::unordered_set<QueryTreeNodePtr> used_alias_expressions;
 
     /// True while resolving a cloned AND/OR expression to infer its real result type and detect
     /// semantic carriers. Scalar subqueries are analyzed without execution, and the regular early

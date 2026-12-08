@@ -14,6 +14,7 @@ CREATE TABLE $db.test_table (s String) ENGINE = MergeTree ORDER BY s;
 DROP USER IF EXISTS $user;
 CREATE USER $user;
 GRANT CREATE ON *.* TO $user;
+GRANT SELECT ON $db.test_table TO $user;
 EOF
 
 ${CLICKHOUSE_CLIENT} --user $user --query "

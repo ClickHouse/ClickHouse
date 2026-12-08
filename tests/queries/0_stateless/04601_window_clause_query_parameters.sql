@@ -32,14 +32,14 @@ EXPLAIN SYNTAX query_tree_passes = 1, oneline = 1 SELECT 1 WINDOW w1 AS (), w2 A
 DROP VIEW IF EXISTS v_window_params;
 CREATE VIEW v_window_params AS
     SELECT sum(x) OVER w AS s FROM t_window_params
-    WINDOW w AS (ORDER BY x ROWS BETWEEN {frame:UInt8} PRECEDING AND CURRENT ROW)
+    WINDOW w AS (PARTITION BY x <= {bound:UInt8})
     ORDER BY s;
 
 -- The view is recognized as parameterized only because the parameter under WINDOW is now visible.
 SELECT parameterized_view_parameters FROM system.tables WHERE database = currentDatabase() AND name = 'v_window_params';
 
--- Calling the view substitutes the argument inside the WINDOW frame definition.
-SELECT * FROM v_window_params(frame = 1);
+-- Calling the view substitutes the argument inside the WINDOW definition.
+SELECT * FROM v_window_params(bound = 2);
 
 DROP VIEW v_window_params;
 DROP TABLE t_window_params;

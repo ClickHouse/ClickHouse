@@ -40,46 +40,31 @@ SELECT count() FROM tab WHERE mapContains(map_fixed, toFixedString('K3', 2));
 
 SELECT '-- -- Check that the text index actually gets used (String)';
 
-DROP VIEW IF EXISTS explain_index_mapContains;
-CREATE VIEW explain_index_mapContains AS (
-    SELECT trimLeft(explain) AS explain FROM (
-        EXPLAIN indexes = 1
-        SELECT count() FROM tab WHERE (
-            CASE
-                WHEN {use_idx_fixed:boolean} = 1 THEN mapContains(map_fixed, {filter:FixedString(2)})
-                ELSE mapContains(map, {filter:String})
-            END
-        )
-    )
-    WHERE explain LIKE '%Description:%' OR explain LIKE '%Parts:%' OR explain LIKE '%Granules:%'
-    LIMIT 2, 3
-);
-
 SELECT '-- -- -- key exists only in the first granule';
-SELECT * FROM explain_index_mapContains(use_idx_fixed = 0, filter = 'K0');
+SELECT trimLeft(explain) AS explain FROM (EXPLAIN indexes = 1 SELECT count() FROM tab WHERE mapContains(map, 'K0')) WHERE explain LIKE '%Description:%' OR explain LIKE '%Parts:%' OR explain LIKE '%Granules:%' LIMIT 2, 3;
 
 SELECT '-- -- -- key exists only in the second granule';
-SELECT * FROM explain_index_mapContains(use_idx_fixed = 0, filter = 'K2');
+SELECT trimLeft(explain) AS explain FROM (EXPLAIN indexes = 1 SELECT count() FROM tab WHERE mapContains(map, 'K2')) WHERE explain LIKE '%Description:%' OR explain LIKE '%Parts:%' OR explain LIKE '%Granules:%' LIMIT 2, 3;
 
 SELECT '-- -- -- key exists only in both granules';
-SELECT * FROM explain_index_mapContains(use_idx_fixed = 0, filter = 'K1');
+SELECT trimLeft(explain) AS explain FROM (EXPLAIN indexes = 1 SELECT count() FROM tab WHERE mapContains(map, 'K1')) WHERE explain LIKE '%Description:%' OR explain LIKE '%Parts:%' OR explain LIKE '%Granules:%' LIMIT 2, 3;
 
 SELECT '-- -- -- key does not exist in granules';
-SELECT * FROM explain_index_mapContains(use_idx_fixed = 0, filter = 'K3');
+SELECT trimLeft(explain) AS explain FROM (EXPLAIN indexes = 1 SELECT count() FROM tab WHERE mapContains(map, 'K3')) WHERE explain LIKE '%Description:%' OR explain LIKE '%Parts:%' OR explain LIKE '%Granules:%' LIMIT 2, 3;
 
 SELECT '-- -- Check that the text index actually gets used (FixedString)';
 
 SELECT '-- -- -- key exists only in the first granule';
-SELECT * FROM explain_index_mapContains(use_idx_fixed = 1, filter = toFixedString('K0', 2));
+SELECT trimLeft(explain) AS explain FROM (EXPLAIN indexes = 1 SELECT count() FROM tab WHERE mapContains(map_fixed, toFixedString('K0', 2))) WHERE explain LIKE '%Description:%' OR explain LIKE '%Parts:%' OR explain LIKE '%Granules:%' LIMIT 2, 3;
 
 SELECT '-- -- -- key exists only in the second granule';
-SELECT * FROM explain_index_mapContains(use_idx_fixed = 1, filter = toFixedString('K2', 2));
+SELECT trimLeft(explain) AS explain FROM (EXPLAIN indexes = 1 SELECT count() FROM tab WHERE mapContains(map_fixed, toFixedString('K2', 2))) WHERE explain LIKE '%Description:%' OR explain LIKE '%Parts:%' OR explain LIKE '%Granules:%' LIMIT 2, 3;
 
 SELECT '-- -- -- key exists only in both granules';
-SELECT * FROM explain_index_mapContains(use_idx_fixed = 1, filter = toFixedString('K1', 2));
+SELECT trimLeft(explain) AS explain FROM (EXPLAIN indexes = 1 SELECT count() FROM tab WHERE mapContains(map_fixed, toFixedString('K1', 2))) WHERE explain LIKE '%Description:%' OR explain LIKE '%Parts:%' OR explain LIKE '%Granules:%' LIMIT 2, 3;
 
 SELECT '-- -- -- key does not exist in granules';
-SELECT * FROM explain_index_mapContains(use_idx_fixed = 1, filter = toFixedString('K3', 2));
+SELECT trimLeft(explain) AS explain FROM (EXPLAIN indexes = 1 SELECT count() FROM tab WHERE mapContains(map_fixed, toFixedString('K3', 2))) WHERE explain LIKE '%Description:%' OR explain LIKE '%Parts:%' OR explain LIKE '%Granules:%' LIMIT 2, 3;
 
 SELECT '-- operator[] support';
 
@@ -99,46 +84,31 @@ SELECT count() FROM tab WHERE map_fixed[toFixedString('K3', 2)] = 'V3';
 
 SELECT '-- -- Check that the text index actually gets used (String)';
 
-DROP VIEW IF EXISTS explain_index_equals;
-CREATE VIEW explain_index_equals AS (
-    SELECT trimLeft(explain) AS explain FROM (
-        EXPLAIN indexes = 1
-        SELECT count() FROM tab WHERE (
-            CASE
-                WHEN {use_idx_fixed:boolean} = 1 THEN map_fixed[{filter:FixedString(2)}] = {value:String}
-                ELSE map[{filter:String}] = {value:String}
-            END
-        )
-    )
-    WHERE explain LIKE '%Description:%' OR explain LIKE '%Parts:%' OR explain LIKE '%Granules:%'
-    LIMIT 2, 3
-);
-
 SELECT '-- -- -- key exists only in the first granule';
-SELECT * FROM explain_index_equals(use_idx_fixed = 0, filter = 'K0', value = 'V3');
+SELECT trimLeft(explain) AS explain FROM (EXPLAIN indexes = 1 SELECT count() FROM tab WHERE map['K0'] = 'V3') WHERE explain LIKE '%Description:%' OR explain LIKE '%Parts:%' OR explain LIKE '%Granules:%' LIMIT 2, 3;
 
 SELECT '-- -- -- key exists only in the second granule';
-SELECT * FROM explain_index_equals(use_idx_fixed = 0, filter = 'K2', value = 'V3');
+SELECT trimLeft(explain) AS explain FROM (EXPLAIN indexes = 1 SELECT count() FROM tab WHERE map['K2'] = 'V3') WHERE explain LIKE '%Description:%' OR explain LIKE '%Parts:%' OR explain LIKE '%Granules:%' LIMIT 2, 3;
 
 SELECT '-- -- -- key exists only in both granules';
-SELECT * FROM explain_index_equals(use_idx_fixed = 0, filter = 'K1', value = 'V3');
+SELECT trimLeft(explain) AS explain FROM (EXPLAIN indexes = 1 SELECT count() FROM tab WHERE map['K1'] = 'V3') WHERE explain LIKE '%Description:%' OR explain LIKE '%Parts:%' OR explain LIKE '%Granules:%' LIMIT 2, 3;
 
 SELECT '-- -- -- key does not exist in granules';
-SELECT * FROM explain_index_equals(use_idx_fixed = 0, filter = 'K3', value = 'V3');
+SELECT trimLeft(explain) AS explain FROM (EXPLAIN indexes = 1 SELECT count() FROM tab WHERE map['K3'] = 'V3') WHERE explain LIKE '%Description:%' OR explain LIKE '%Parts:%' OR explain LIKE '%Granules:%' LIMIT 2, 3;
 
 SELECT '-- -- Check that the text index actually gets used (FixedString)';
 
 SELECT '-- -- -- key exists only in the first granule';
-SELECT * FROM explain_index_equals(use_idx_fixed = 1, filter = 'K0', value = 'V3');
+SELECT trimLeft(explain) AS explain FROM (EXPLAIN indexes = 1 SELECT count() FROM tab WHERE map_fixed[CAST('K0', 'FixedString(2)')] = 'V3') WHERE explain LIKE '%Description:%' OR explain LIKE '%Parts:%' OR explain LIKE '%Granules:%' LIMIT 2, 3;
 
 SELECT '-- -- -- key exists only in the second granule';
-SELECT * FROM explain_index_equals(use_idx_fixed = 1, filter = 'K2', value = 'V3');
+SELECT trimLeft(explain) AS explain FROM (EXPLAIN indexes = 1 SELECT count() FROM tab WHERE map_fixed[CAST('K2', 'FixedString(2)')] = 'V3') WHERE explain LIKE '%Description:%' OR explain LIKE '%Parts:%' OR explain LIKE '%Granules:%' LIMIT 2, 3;
 
 SELECT '-- -- -- key exists only in both granules';
-SELECT * FROM explain_index_equals(use_idx_fixed = 1, filter = 'K1', value = 'V3');
+SELECT trimLeft(explain) AS explain FROM (EXPLAIN indexes = 1 SELECT count() FROM tab WHERE map_fixed[CAST('K1', 'FixedString(2)')] = 'V3') WHERE explain LIKE '%Description:%' OR explain LIKE '%Parts:%' OR explain LIKE '%Granules:%' LIMIT 2, 3;
 
 SELECT '-- -- -- key does not exist in granules';
-SELECT * FROM explain_index_equals(use_idx_fixed = 1, filter = 'K3', value = 'V3');
+SELECT trimLeft(explain) AS explain FROM (EXPLAIN indexes = 1 SELECT count() FROM tab WHERE map_fixed[CAST('K3', 'FixedString(2)')] = 'V3') WHERE explain LIKE '%Description:%' OR explain LIKE '%Parts:%' OR explain LIKE '%Granules:%' LIMIT 2, 3;
 
 SELECT '-- has support';
 
@@ -158,46 +128,31 @@ SELECT count() FROM tab WHERE has(map_fixed, toFixedString('K3', 2));
 
 SELECT '-- -- Check that the text index actually gets used (String)';
 
-DROP VIEW IF EXISTS explain_index_has;
-CREATE VIEW explain_index_has AS (
-    SELECT trimLeft(explain) AS explain FROM (
-        EXPLAIN indexes = 1
-        SELECT count() FROM tab WHERE (
-            CASE
-                WHEN {use_idx_fixed:boolean} = 1 THEN has(map_fixed, {filter:FixedString(2)})
-                ELSE has(map, {filter:String})
-            END
-        )
-    )
-    WHERE explain LIKE '%Description:%' OR explain LIKE '%Parts:%' OR explain LIKE '%Granules:%'
-    LIMIT 2, 3
-);
-
 SELECT '-- -- -- key exists only in the first granule';
-SELECT * FROM explain_index_has(use_idx_fixed = 0, filter = 'K0');
+SELECT trimLeft(explain) AS explain FROM (EXPLAIN indexes = 1 SELECT count() FROM tab WHERE has(map, 'K0')) WHERE explain LIKE '%Description:%' OR explain LIKE '%Parts:%' OR explain LIKE '%Granules:%' LIMIT 2, 3;
 
 SELECT '-- -- -- key exists only in the second granule';
-SELECT * FROM explain_index_has(use_idx_fixed = 0, filter = 'K2');
+SELECT trimLeft(explain) AS explain FROM (EXPLAIN indexes = 1 SELECT count() FROM tab WHERE has(map, 'K2')) WHERE explain LIKE '%Description:%' OR explain LIKE '%Parts:%' OR explain LIKE '%Granules:%' LIMIT 2, 3;
 
 SELECT '-- -- -- key exists only in both granules';
-SELECT * FROM explain_index_has(use_idx_fixed = 0, filter = 'K1');
+SELECT trimLeft(explain) AS explain FROM (EXPLAIN indexes = 1 SELECT count() FROM tab WHERE has(map, 'K1')) WHERE explain LIKE '%Description:%' OR explain LIKE '%Parts:%' OR explain LIKE '%Granules:%' LIMIT 2, 3;
 
 SELECT '-- -- -- key does not exist in granules';
-SELECT * FROM explain_index_has(use_idx_fixed = 0, filter = 'K3');
+SELECT trimLeft(explain) AS explain FROM (EXPLAIN indexes = 1 SELECT count() FROM tab WHERE has(map, 'K3')) WHERE explain LIKE '%Description:%' OR explain LIKE '%Parts:%' OR explain LIKE '%Granules:%' LIMIT 2, 3;
 
 SELECT '-- -- Check that the text index actually gets used (FixedString)';
 
 SELECT '-- -- -- key exists only in the first granule';
-SELECT * FROM explain_index_has(use_idx_fixed = 1, filter = toFixedString('K0', 2));
+SELECT trimLeft(explain) AS explain FROM (EXPLAIN indexes = 1 SELECT count() FROM tab WHERE has(map_fixed, toFixedString('K0', 2))) WHERE explain LIKE '%Description:%' OR explain LIKE '%Parts:%' OR explain LIKE '%Granules:%' LIMIT 2, 3;
 
 SELECT '-- -- -- key exists only in the second granule';
-SELECT * FROM explain_index_has(use_idx_fixed = 1, filter = toFixedString('K2', 2));
+SELECT trimLeft(explain) AS explain FROM (EXPLAIN indexes = 1 SELECT count() FROM tab WHERE has(map_fixed, toFixedString('K2', 2))) WHERE explain LIKE '%Description:%' OR explain LIKE '%Parts:%' OR explain LIKE '%Granules:%' LIMIT 2, 3;
 
 SELECT '-- -- -- key exists only in both granules';
-SELECT * FROM explain_index_has(use_idx_fixed = 1, filter = toFixedString('K1', 2));
+SELECT trimLeft(explain) AS explain FROM (EXPLAIN indexes = 1 SELECT count() FROM tab WHERE has(map_fixed, toFixedString('K1', 2))) WHERE explain LIKE '%Description:%' OR explain LIKE '%Parts:%' OR explain LIKE '%Granules:%' LIMIT 2, 3;
 
 SELECT '-- -- -- key does not exist in granules';
-SELECT * FROM explain_index_has(use_idx_fixed = 1, filter = toFixedString('K3', 2));
+SELECT trimLeft(explain) AS explain FROM (EXPLAIN indexes = 1 SELECT count() FROM tab WHERE has(map_fixed, toFixedString('K3', 2))) WHERE explain LIKE '%Description:%' OR explain LIKE '%Parts:%' OR explain LIKE '%Granules:%' LIMIT 2, 3;
 
 SELECT '-- hasAnyTokens support';
 
@@ -215,48 +170,33 @@ SELECT count() FROM tab WHERE hasAnyTokens(mapKeys(map_fixed), 'K1 K2');
 SELECT count() FROM tab WHERE hasAnyTokens(mapKeys(map_fixed), 'K2 K3');
 SELECT count() FROM tab WHERE hasAnyTokens(mapKeys(map_fixed), 'K3 K4');
 
-DROP VIEW IF EXISTS explain_index_has_any_tokens;
-CREATE VIEW explain_index_has_any_tokens AS (
-    SELECT trimLeft(explain) AS explain FROM (
-        EXPLAIN indexes=1
-        SELECT count() FROM tab WHERE (
-            CASE 
-                WHEN {use_idx_fixed:boolean} = 1 THEN hasAnyTokens(mapKeys(map_fixed), {filter:String})
-                ELSE hasAnyTokens(mapKeys(map), {filter:String})
-            END
-        )
-    )
-    WHERE explain LIKE '%Description:%' OR explain LIKE '%Parts:%' OR explain LIKE '%Granules:%'
-    LIMIT 2, 3
-);
-
 SELECT '-- -- Check that the text index actually gets used (String)';
 
 SELECT '-- -- -- keys exist in both granules';
-SELECT * FROM explain_index_has_any_tokens(use_idx_fixed = 0, filter = 'K0 K1');
+SELECT trimLeft(explain) AS explain FROM (EXPLAIN indexes=1 SELECT count() FROM tab WHERE hasAnyTokens(mapKeys(map), 'K0 K1')) WHERE explain LIKE '%Description:%' OR explain LIKE '%Parts:%' OR explain LIKE '%Granules:%' LIMIT 2, 3;
 
 SELECT '-- -- -- keys exist in both granules';
-SELECT * FROM explain_index_has_any_tokens(use_idx_fixed = 0, filter = 'K1 K2');
+SELECT trimLeft(explain) AS explain FROM (EXPLAIN indexes=1 SELECT count() FROM tab WHERE hasAnyTokens(mapKeys(map), 'K1 K2')) WHERE explain LIKE '%Description:%' OR explain LIKE '%Parts:%' OR explain LIKE '%Granules:%' LIMIT 2, 3;
 
 SELECT '-- -- -- keys exist only in the first granule';
-SELECT * FROM explain_index_has_any_tokens(use_idx_fixed = 0, filter = 'K2 K3');
+SELECT trimLeft(explain) AS explain FROM (EXPLAIN indexes=1 SELECT count() FROM tab WHERE hasAnyTokens(mapKeys(map), 'K2 K3')) WHERE explain LIKE '%Description:%' OR explain LIKE '%Parts:%' OR explain LIKE '%Granules:%' LIMIT 2, 3;
 
 SELECT '-- -- -- keys do not exist in granules';
-SELECT * FROM explain_index_has_any_tokens(use_idx_fixed = 0, filter = 'K3 K4');
+SELECT trimLeft(explain) AS explain FROM (EXPLAIN indexes=1 SELECT count() FROM tab WHERE hasAnyTokens(mapKeys(map), 'K3 K4')) WHERE explain LIKE '%Description:%' OR explain LIKE '%Parts:%' OR explain LIKE '%Granules:%' LIMIT 2, 3;
 
 SELECT '-- -- Check that the text index actually gets used (FixedString)';
 
 SELECT '-- -- -- keys exist in both granules';
-SELECT * FROM explain_index_has_any_tokens(use_idx_fixed = 1, filter = 'K0 K1');
+SELECT trimLeft(explain) AS explain FROM (EXPLAIN indexes=1 SELECT count() FROM tab WHERE hasAnyTokens(mapKeys(map_fixed), 'K0 K1')) WHERE explain LIKE '%Description:%' OR explain LIKE '%Parts:%' OR explain LIKE '%Granules:%' LIMIT 2, 3;
 
 SELECT '-- -- -- keys exist in both granules';
-SELECT * FROM explain_index_has_any_tokens(use_idx_fixed = 1, filter = 'K1 K2');
+SELECT trimLeft(explain) AS explain FROM (EXPLAIN indexes=1 SELECT count() FROM tab WHERE hasAnyTokens(mapKeys(map_fixed), 'K1 K2')) WHERE explain LIKE '%Description:%' OR explain LIKE '%Parts:%' OR explain LIKE '%Granules:%' LIMIT 2, 3;
 
 SELECT '-- -- -- keys exist only in the first granule';
-SELECT * FROM explain_index_has_any_tokens(use_idx_fixed = 1, filter = 'K2 K3');
+SELECT trimLeft(explain) AS explain FROM (EXPLAIN indexes=1 SELECT count() FROM tab WHERE hasAnyTokens(mapKeys(map_fixed), 'K2 K3')) WHERE explain LIKE '%Description:%' OR explain LIKE '%Parts:%' OR explain LIKE '%Granules:%' LIMIT 2, 3;
 
 SELECT '-- -- -- keys do not exist in granules';
-SELECT * FROM explain_index_has_any_tokens(use_idx_fixed = 1, filter = 'K3 K4');
+SELECT trimLeft(explain) AS explain FROM (EXPLAIN indexes=1 SELECT count() FROM tab WHERE hasAnyTokens(mapKeys(map_fixed), 'K3 K4')) WHERE explain LIKE '%Description:%' OR explain LIKE '%Parts:%' OR explain LIKE '%Granules:%' LIMIT 2, 3;
 
 SELECT '-- hasAllTokens support';
 
@@ -274,51 +214,34 @@ SELECT count() FROM tab WHERE hasAllTokens(mapKeys(map_fixed), 'K1 K2');
 SELECT count() FROM tab WHERE hasAllTokens(mapKeys(map_fixed), 'K2 K3');
 SELECT count() FROM tab WHERE hasAllTokens(mapKeys(map_fixed), 'K3 K4');
 
-DROP VIEW IF EXISTS explain_index_has_all_tokens;
-CREATE VIEW explain_index_has_all_tokens AS (
-    SELECT trimLeft(explain) AS explain FROM (
-        EXPLAIN indexes=1
-        SELECT count() FROM tab WHERE (
-            CASE 
-                WHEN {use_idx_fixed:boolean} = 1 THEN hasAllTokens(mapKeys(map_fixed), {filter:String})
-                ELSE hasAllTokens(mapKeys(map), {filter:String})
-            END
-        )
-    )
-    WHERE explain LIKE '%Description:%' OR explain LIKE '%Parts:%' OR explain LIKE '%Granules:%'
-    LIMIT 2, 3
-);
-
 SELECT '-- -- Check that the text index actually gets used (String)';
 
 SELECT '-- -- -- keys exist in the first granule';
-SELECT * FROM explain_index_has_all_tokens(use_idx_fixed = 0, filter = 'K0 K1');
+SELECT trimLeft(explain) AS explain FROM (EXPLAIN indexes=1 SELECT count() FROM tab WHERE hasAllTokens(mapKeys(map), 'K0 K1')) WHERE explain LIKE '%Description:%' OR explain LIKE '%Parts:%' OR explain LIKE '%Granules:%' LIMIT 2, 3;
 
 SELECT '-- -- -- keys exist in the second granule';
-SELECT * FROM explain_index_has_all_tokens(use_idx_fixed = 0, filter = 'K1 K2');
+SELECT trimLeft(explain) AS explain FROM (EXPLAIN indexes=1 SELECT count() FROM tab WHERE hasAllTokens(mapKeys(map), 'K1 K2')) WHERE explain LIKE '%Description:%' OR explain LIKE '%Parts:%' OR explain LIKE '%Granules:%' LIMIT 2, 3;
 
 SELECT '-- -- -- keys do not exist in granules';
-SELECT * FROM explain_index_has_all_tokens(use_idx_fixed = 0, filter = 'K2 K3');
+SELECT trimLeft(explain) AS explain FROM (EXPLAIN indexes=1 SELECT count() FROM tab WHERE hasAllTokens(mapKeys(map), 'K2 K3')) WHERE explain LIKE '%Description:%' OR explain LIKE '%Parts:%' OR explain LIKE '%Granules:%' LIMIT 2, 3;
 
 SELECT '-- -- -- keys do not exist in granules';
-SELECT * FROM explain_index_has_all_tokens(use_idx_fixed = 0, filter = 'K3 K4');
+SELECT trimLeft(explain) AS explain FROM (EXPLAIN indexes=1 SELECT count() FROM tab WHERE hasAllTokens(mapKeys(map), 'K3 K4')) WHERE explain LIKE '%Description:%' OR explain LIKE '%Parts:%' OR explain LIKE '%Granules:%' LIMIT 2, 3;
 
 SELECT '-- -- Check that the text index actually gets used (FixedString)';
 
 SELECT '-- -- -- keys exist in the first granule';
-SELECT * FROM explain_index_has_all_tokens(use_idx_fixed = 1, filter = 'K0 K1');
+SELECT trimLeft(explain) AS explain FROM (EXPLAIN indexes=1 SELECT count() FROM tab WHERE hasAllTokens(mapKeys(map_fixed), 'K0 K1')) WHERE explain LIKE '%Description:%' OR explain LIKE '%Parts:%' OR explain LIKE '%Granules:%' LIMIT 2, 3;
 
 SELECT '-- -- -- keys exist in the second granule';
-SELECT * FROM explain_index_has_all_tokens(use_idx_fixed = 1, filter = 'K1 K2');
+SELECT trimLeft(explain) AS explain FROM (EXPLAIN indexes=1 SELECT count() FROM tab WHERE hasAllTokens(mapKeys(map_fixed), 'K1 K2')) WHERE explain LIKE '%Description:%' OR explain LIKE '%Parts:%' OR explain LIKE '%Granules:%' LIMIT 2, 3;
 
 SELECT '-- -- -- keys do not exist in granules';
-SELECT * FROM explain_index_has_all_tokens(use_idx_fixed = 1, filter = 'K2 K3');
+SELECT trimLeft(explain) AS explain FROM (EXPLAIN indexes=1 SELECT count() FROM tab WHERE hasAllTokens(mapKeys(map_fixed), 'K2 K3')) WHERE explain LIKE '%Description:%' OR explain LIKE '%Parts:%' OR explain LIKE '%Granules:%' LIMIT 2, 3;
 
 SELECT '-- -- -- keys do not exist in granules';
-SELECT * FROM explain_index_has_all_tokens(use_idx_fixed = 1, filter = 'K3 K4');
+SELECT trimLeft(explain) AS explain FROM (EXPLAIN indexes=1 SELECT count() FROM tab WHERE hasAllTokens(mapKeys(map_fixed), 'K3 K4')) WHERE explain LIKE '%Description:%' OR explain LIKE '%Parts:%' OR explain LIKE '%Granules:%' LIMIT 2, 3;
 
-DROP VIEW explain_index_has_any_tokens;
-DROP VIEW explain_index_has_all_tokens;
 
 SELECT 'Function mapValues';
 
@@ -357,75 +280,60 @@ SELECT count() FROM tab WHERE map_fixed['K3'] = toFixedString('V3', 2);
 SELECT '-- -- Check that the text index actually gets used (String)';
 
 SELECT '-- -- -- key exists only in the first granule';
-SELECT * FROM explain_index_equals(use_idx_fixed = 0, filter = 'K3', value = 'V0');
+SELECT trimLeft(explain) AS explain FROM (EXPLAIN indexes = 1 SELECT count() FROM tab WHERE map['K3'] = 'V0') WHERE explain LIKE '%Description:%' OR explain LIKE '%Parts:%' OR explain LIKE '%Granules:%' LIMIT 2, 3;
 
 SELECT '-- -- -- key exists only in the second granule';
-SELECT * FROM explain_index_equals(use_idx_fixed = 0, filter = 'K3', value = 'V2');
+SELECT trimLeft(explain) AS explain FROM (EXPLAIN indexes = 1 SELECT count() FROM tab WHERE map['K3'] = 'V2') WHERE explain LIKE '%Description:%' OR explain LIKE '%Parts:%' OR explain LIKE '%Granules:%' LIMIT 2, 3;
 
 SELECT '-- -- -- key exists only in both granules';
-SELECT * FROM explain_index_equals(use_idx_fixed = 0, filter = 'K3', value = 'V1');
+SELECT trimLeft(explain) AS explain FROM (EXPLAIN indexes = 1 SELECT count() FROM tab WHERE map['K3'] = 'V1') WHERE explain LIKE '%Description:%' OR explain LIKE '%Parts:%' OR explain LIKE '%Granules:%' LIMIT 2, 3;
 
 SELECT '-- -- -- key does not exist in granules';
-SELECT * FROM explain_index_equals(use_idx_fixed = 0, filter = 'K3', value = 'V3');
+SELECT trimLeft(explain) AS explain FROM (EXPLAIN indexes = 1 SELECT count() FROM tab WHERE map['K3'] = 'V3') WHERE explain LIKE '%Description:%' OR explain LIKE '%Parts:%' OR explain LIKE '%Granules:%' LIMIT 2, 3;
 
 SELECT '-- -- Check that the text index actually gets used (FixedString)';
 
 SELECT '-- -- -- key exists only in the first granule';
-SELECT * FROM explain_index_equals(use_idx_fixed = 1, filter = 'K3', value = toFixedString('V0', 2));
+SELECT trimLeft(explain) AS explain FROM (EXPLAIN indexes = 1 SELECT count() FROM tab WHERE map_fixed[CAST('K3', 'FixedString(2)')] = CAST(toFixedString('V0', 2), 'String')) WHERE explain LIKE '%Description:%' OR explain LIKE '%Parts:%' OR explain LIKE '%Granules:%' LIMIT 2, 3;
 
 SELECT '-- -- -- key exists only in the second granule';
-SELECT * FROM explain_index_equals(use_idx_fixed = 1, filter = 'K3', value = toFixedString('V2', 2));
+SELECT trimLeft(explain) AS explain FROM (EXPLAIN indexes = 1 SELECT count() FROM tab WHERE map_fixed[CAST('K3', 'FixedString(2)')] = CAST(toFixedString('V2', 2), 'String')) WHERE explain LIKE '%Description:%' OR explain LIKE '%Parts:%' OR explain LIKE '%Granules:%' LIMIT 2, 3;
 
 SELECT '-- -- -- key exists only in both granules';
-SELECT * FROM explain_index_equals(use_idx_fixed = 1, filter = 'K3', value = toFixedString('V1', 2));
+SELECT trimLeft(explain) AS explain FROM (EXPLAIN indexes = 1 SELECT count() FROM tab WHERE map_fixed[CAST('K3', 'FixedString(2)')] = CAST(toFixedString('V1', 2), 'String')) WHERE explain LIKE '%Description:%' OR explain LIKE '%Parts:%' OR explain LIKE '%Granules:%' LIMIT 2, 3;
 
 SELECT '-- -- -- key does not exist in granules';
-SELECT * FROM explain_index_equals(use_idx_fixed = 1, filter = 'K3', value = toFixedString('V3', 2));
-
-DROP VIEW IF EXISTS explain_index_has;
-CREATE VIEW explain_index_has AS (
-    SELECT trimLeft(explain) AS explain FROM (
-        EXPLAIN indexes=1
-        SELECT count() FROM tab WHERE (
-            CASE
-                WHEN {use_idx_fixed:boolean} = 1 THEN has(mapValues(map_fixed), {filter:FixedString(2)})
-                ELSE has(mapValues(map), {filter:String})
-            END
-        )
-    )
-    WHERE explain LIKE '%Description:%' OR explain LIKE '%Parts:%' OR explain LIKE '%Granules:%'
-    LIMIT 2, 3
-);
+SELECT trimLeft(explain) AS explain FROM (EXPLAIN indexes = 1 SELECT count() FROM tab WHERE map_fixed[CAST('K3', 'FixedString(2)')] = CAST(toFixedString('V3', 2), 'String')) WHERE explain LIKE '%Description:%' OR explain LIKE '%Parts:%' OR explain LIKE '%Granules:%' LIMIT 2, 3;
 
 SELECT '-- has support';
 
 SELECT '-- -- Check that the text index actually gets used (String)';
 
 SELECT '-- -- -- key exists only in the first granule';
-SELECT * FROM explain_index_has(use_idx_fixed = 0, filter = 'V0');
+SELECT trimLeft(explain) AS explain FROM (EXPLAIN indexes=1 SELECT count() FROM tab WHERE has(mapValues(map), 'V0')) WHERE explain LIKE '%Description:%' OR explain LIKE '%Parts:%' OR explain LIKE '%Granules:%' LIMIT 2, 3;
 
 SELECT '-- -- -- key exists only in the second granule';
-SELECT * FROM explain_index_has(use_idx_fixed = 0, filter = 'V2');
+SELECT trimLeft(explain) AS explain FROM (EXPLAIN indexes=1 SELECT count() FROM tab WHERE has(mapValues(map), 'V2')) WHERE explain LIKE '%Description:%' OR explain LIKE '%Parts:%' OR explain LIKE '%Granules:%' LIMIT 2, 3;
 
 SELECT '-- -- -- key exists only in both granules';
-SELECT * FROM explain_index_has(use_idx_fixed = 0, filter = 'V1');
+SELECT trimLeft(explain) AS explain FROM (EXPLAIN indexes=1 SELECT count() FROM tab WHERE has(mapValues(map), 'V1')) WHERE explain LIKE '%Description:%' OR explain LIKE '%Parts:%' OR explain LIKE '%Granules:%' LIMIT 2, 3;
 
 SELECT '-- -- -- key does not exist in granules';
-SELECT * FROM explain_index_has(use_idx_fixed = 0, filter = 'V3');
+SELECT trimLeft(explain) AS explain FROM (EXPLAIN indexes=1 SELECT count() FROM tab WHERE has(mapValues(map), 'V3')) WHERE explain LIKE '%Description:%' OR explain LIKE '%Parts:%' OR explain LIKE '%Granules:%' LIMIT 2, 3;
 
 SELECT '-- -- Check that the text index actually gets used (FixedString)';
 
 SELECT '-- -- -- key exists only in the first granule';
-SELECT * FROM explain_index_has(use_idx_fixed = 1, filter = 'V0');
+SELECT trimLeft(explain) AS explain FROM (EXPLAIN indexes=1 SELECT count() FROM tab WHERE has(mapValues(map_fixed), CAST('V0', 'FixedString(2)'))) WHERE explain LIKE '%Description:%' OR explain LIKE '%Parts:%' OR explain LIKE '%Granules:%' LIMIT 2, 3;
 
 SELECT '-- -- -- key exists only in the second granule';
-SELECT * FROM explain_index_has(use_idx_fixed = 1, filter = 'V2');
+SELECT trimLeft(explain) AS explain FROM (EXPLAIN indexes=1 SELECT count() FROM tab WHERE has(mapValues(map_fixed), CAST('V2', 'FixedString(2)'))) WHERE explain LIKE '%Description:%' OR explain LIKE '%Parts:%' OR explain LIKE '%Granules:%' LIMIT 2, 3;
 
 SELECT '-- -- -- key exists only in both granules';
-SELECT * FROM explain_index_has(use_idx_fixed = 1, filter = 'V1');
+SELECT trimLeft(explain) AS explain FROM (EXPLAIN indexes=1 SELECT count() FROM tab WHERE has(mapValues(map_fixed), CAST('V1', 'FixedString(2)'))) WHERE explain LIKE '%Description:%' OR explain LIKE '%Parts:%' OR explain LIKE '%Granules:%' LIMIT 2, 3;
 
 SELECT '-- -- -- key does not exist in granules';
-SELECT * FROM explain_index_has(use_idx_fixed = 1, filter = 'V3');
+SELECT trimLeft(explain) AS explain FROM (EXPLAIN indexes=1 SELECT count() FROM tab WHERE has(mapValues(map_fixed), CAST('V3', 'FixedString(2)'))) WHERE explain LIKE '%Description:%' OR explain LIKE '%Parts:%' OR explain LIKE '%Granules:%' LIMIT 2, 3;
 
 SELECT '-- hasAnyTokens support';
 
@@ -443,48 +351,33 @@ SELECT count() FROM tab WHERE hasAnyTokens(mapValues(map_fixed), 'V1 V2');
 SELECT count() FROM tab WHERE hasAnyTokens(mapValues(map_fixed), 'V2 V3');
 SELECT count() FROM tab WHERE hasAnyTokens(mapValues(map_fixed), 'V3 V4');
 
-DROP VIEW IF EXISTS explain_index_has_any_tokens;
-CREATE VIEW explain_index_has_any_tokens AS (
-    SELECT trimLeft(explain) AS explain FROM (
-        EXPLAIN indexes=1
-        SELECT count() FROM tab WHERE (
-            CASE 
-                WHEN {use_idx_fixed:boolean} = 1 THEN hasAnyTokens(mapValues(map_fixed), {filter:String})
-                ELSE hasAnyTokens(mapValues(map), {filter:String})
-            END
-        )
-    )
-    WHERE explain LIKE '%Description:%' OR explain LIKE '%Parts:%' OR explain LIKE '%Granules:%'
-    LIMIT 2, 3
-);
-
 SELECT '-- -- Check that the text index actually gets used (String)';
 
 SELECT '-- -- -- key exists only in the first granule';
-SELECT * FROM explain_index_has_any_tokens(use_idx_fixed = 0, filter = 'V0');
+SELECT trimLeft(explain) AS explain FROM (EXPLAIN indexes=1 SELECT count() FROM tab WHERE hasAnyTokens(mapValues(map), 'V0')) WHERE explain LIKE '%Description:%' OR explain LIKE '%Parts:%' OR explain LIKE '%Granules:%' LIMIT 2, 3;
 
 SELECT '-- -- -- key exists only in the second granule';
-SELECT * FROM explain_index_has_any_tokens(use_idx_fixed = 0, filter = 'V2');
+SELECT trimLeft(explain) AS explain FROM (EXPLAIN indexes=1 SELECT count() FROM tab WHERE hasAnyTokens(mapValues(map), 'V2')) WHERE explain LIKE '%Description:%' OR explain LIKE '%Parts:%' OR explain LIKE '%Granules:%' LIMIT 2, 3;
 
 SELECT '-- -- -- key exists only in both granules';
-SELECT * FROM explain_index_has_any_tokens(use_idx_fixed = 0, filter = 'V0 V1');
+SELECT trimLeft(explain) AS explain FROM (EXPLAIN indexes=1 SELECT count() FROM tab WHERE hasAnyTokens(mapValues(map), 'V0 V1')) WHERE explain LIKE '%Description:%' OR explain LIKE '%Parts:%' OR explain LIKE '%Granules:%' LIMIT 2, 3;
 
 SELECT '-- -- -- key does not exist in granules';
-SELECT * FROM explain_index_has_any_tokens(use_idx_fixed = 0, filter = 'V3');
+SELECT trimLeft(explain) AS explain FROM (EXPLAIN indexes=1 SELECT count() FROM tab WHERE hasAnyTokens(mapValues(map), 'V3')) WHERE explain LIKE '%Description:%' OR explain LIKE '%Parts:%' OR explain LIKE '%Granules:%' LIMIT 2, 3;
 
 SELECT '-- -- Check that the text index actually gets used (FixedString)';
 
 SELECT '-- -- -- key exists only in the first granule';
-SELECT * FROM explain_index_has_any_tokens(use_idx_fixed = 1, filter = 'V0');
+SELECT trimLeft(explain) AS explain FROM (EXPLAIN indexes=1 SELECT count() FROM tab WHERE hasAnyTokens(mapValues(map_fixed), 'V0')) WHERE explain LIKE '%Description:%' OR explain LIKE '%Parts:%' OR explain LIKE '%Granules:%' LIMIT 2, 3;
 
 SELECT '-- -- -- key exists only in the second granule';
-SELECT * FROM explain_index_has_any_tokens(use_idx_fixed = 1, filter = 'V2');
+SELECT trimLeft(explain) AS explain FROM (EXPLAIN indexes=1 SELECT count() FROM tab WHERE hasAnyTokens(mapValues(map_fixed), 'V2')) WHERE explain LIKE '%Description:%' OR explain LIKE '%Parts:%' OR explain LIKE '%Granules:%' LIMIT 2, 3;
 
 SELECT '-- -- -- key exists only in both granules';
-SELECT * FROM explain_index_has_any_tokens(use_idx_fixed = 1, filter = 'V0 V1');
+SELECT trimLeft(explain) AS explain FROM (EXPLAIN indexes=1 SELECT count() FROM tab WHERE hasAnyTokens(mapValues(map_fixed), 'V0 V1')) WHERE explain LIKE '%Description:%' OR explain LIKE '%Parts:%' OR explain LIKE '%Granules:%' LIMIT 2, 3;
 
 SELECT '-- -- -- key does not exist in granules';
-SELECT * FROM explain_index_has_any_tokens(use_idx_fixed = 1, filter = 'V3');
+SELECT trimLeft(explain) AS explain FROM (EXPLAIN indexes=1 SELECT count() FROM tab WHERE hasAnyTokens(mapValues(map_fixed), 'V3')) WHERE explain LIKE '%Description:%' OR explain LIKE '%Parts:%' OR explain LIKE '%Granules:%' LIMIT 2, 3;
 
 SELECT '-- hasAllTokens support';
 
@@ -502,48 +395,33 @@ SELECT count() FROM tab WHERE hasAllTokens(mapValues(map_fixed), 'V1 V2');
 SELECT count() FROM tab WHERE hasAllTokens(mapValues(map_fixed), 'V2 V3');
 SELECT count() FROM tab WHERE hasAllTokens(mapValues(map_fixed), 'V3 V4');
 
-DROP VIEW IF EXISTS explain_index_has_all_tokens;
-CREATE VIEW explain_index_has_all_tokens AS (
-    SELECT trimLeft(explain) AS explain FROM (
-        EXPLAIN indexes=1
-        SELECT count() FROM tab WHERE (
-            CASE 
-                WHEN {use_idx_fixed:boolean} = 1 THEN hasAllTokens(mapValues(map_fixed), {filter:String})
-                ELSE hasAllTokens(mapValues(map), {filter:String})
-            END
-        )
-    )
-    WHERE explain LIKE '%Description:%' OR explain LIKE '%Parts:%' OR explain LIKE '%Granules:%'
-    LIMIT 2, 3
-);
-
 SELECT '-- -- Check that the text index actually gets used (String)';
 
 SELECT '-- -- -- key exists only in the first granule';
-SELECT * FROM explain_index_has_all_tokens(use_idx_fixed = 0, filter = 'V0');
+SELECT trimLeft(explain) AS explain FROM (EXPLAIN indexes=1 SELECT count() FROM tab WHERE hasAllTokens(mapValues(map), 'V0')) WHERE explain LIKE '%Description:%' OR explain LIKE '%Parts:%' OR explain LIKE '%Granules:%' LIMIT 2, 3;
 
 SELECT '-- -- -- key exists only in the second granule';
-SELECT * FROM explain_index_has_all_tokens(use_idx_fixed = 0, filter = 'V2');
+SELECT trimLeft(explain) AS explain FROM (EXPLAIN indexes=1 SELECT count() FROM tab WHERE hasAllTokens(mapValues(map), 'V2')) WHERE explain LIKE '%Description:%' OR explain LIKE '%Parts:%' OR explain LIKE '%Granules:%' LIMIT 2, 3;
 
 SELECT '-- -- -- key exists only in the first granules';
-SELECT * FROM explain_index_has_all_tokens(use_idx_fixed = 0, filter = 'V0 V1');
+SELECT trimLeft(explain) AS explain FROM (EXPLAIN indexes=1 SELECT count() FROM tab WHERE hasAllTokens(mapValues(map), 'V0 V1')) WHERE explain LIKE '%Description:%' OR explain LIKE '%Parts:%' OR explain LIKE '%Granules:%' LIMIT 2, 3;
 
 SELECT '-- -- -- key does not exist in granules';
-SELECT * FROM explain_index_has_all_tokens(use_idx_fixed = 0, filter = 'V3');
+SELECT trimLeft(explain) AS explain FROM (EXPLAIN indexes=1 SELECT count() FROM tab WHERE hasAllTokens(mapValues(map), 'V3')) WHERE explain LIKE '%Description:%' OR explain LIKE '%Parts:%' OR explain LIKE '%Granules:%' LIMIT 2, 3;
 
 SELECT '-- -- Check that the text index actually gets used (FixedString)';
 
 SELECT '-- -- -- key exists only in the first granule';
-SELECT * FROM explain_index_has_all_tokens(use_idx_fixed = 1, filter = 'V0');
+SELECT trimLeft(explain) AS explain FROM (EXPLAIN indexes=1 SELECT count() FROM tab WHERE hasAllTokens(mapValues(map_fixed), 'V0')) WHERE explain LIKE '%Description:%' OR explain LIKE '%Parts:%' OR explain LIKE '%Granules:%' LIMIT 2, 3;
 
 SELECT '-- -- -- key exists only in the second granule';
-SELECT * FROM explain_index_has_all_tokens(use_idx_fixed = 1, filter = 'V2');
+SELECT trimLeft(explain) AS explain FROM (EXPLAIN indexes=1 SELECT count() FROM tab WHERE hasAllTokens(mapValues(map_fixed), 'V2')) WHERE explain LIKE '%Description:%' OR explain LIKE '%Parts:%' OR explain LIKE '%Granules:%' LIMIT 2, 3;
 
 SELECT '-- -- -- key exists only in the first granules';
-SELECT * FROM explain_index_has_all_tokens(use_idx_fixed = 1, filter = 'V0 V1');
+SELECT trimLeft(explain) AS explain FROM (EXPLAIN indexes=1 SELECT count() FROM tab WHERE hasAllTokens(mapValues(map_fixed), 'V0 V1')) WHERE explain LIKE '%Description:%' OR explain LIKE '%Parts:%' OR explain LIKE '%Granules:%' LIMIT 2, 3;
 
 SELECT '-- -- -- key does not exist in granules';
-SELECT * FROM explain_index_has_all_tokens(use_idx_fixed = 1, filter = 'V3');
+SELECT trimLeft(explain) AS explain FROM (EXPLAIN indexes=1 SELECT count() FROM tab WHERE hasAllTokens(mapValues(map_fixed), 'V3')) WHERE explain LIKE '%Description:%' OR explain LIKE '%Parts:%' OR explain LIKE '%Granules:%' LIMIT 2, 3;
 
 SELECT '-- mapContains*Like support';
 
@@ -585,60 +463,34 @@ SELECT count() from tab WHERE mapContainsValueLike(map_fixed, '% q %');
 
 -- 
 
-DROP VIEW IF EXISTS explain_index_key_like;
-CREATE VIEW explain_index_key_like AS (
-    SELECT trimLeft(explain) AS explain FROM (
-        EXPLAIN indexes=1
-        SELECT count() FROM tab WHERE mapContainsKeyLike({col:Identifier}, {pattern:String})
-    )
-    WHERE explain LIKE '%Description:%' OR explain LIKE '%Parts:%' OR explain LIKE '%Granules:%'
-    LIMIT 2, 3
-);
-DROP VIEW IF EXISTS explain_index_value_like;
-CREATE VIEW explain_index_value_like AS (
-    SELECT trimLeft(explain) AS explain FROM (
-        EXPLAIN indexes=1
-        SELECT count() FROM tab WHERE mapContainsValueLike({col:Identifier}, {pattern:String})
-    )
-    WHERE explain LIKE '%Description:%' OR explain LIKE '%Parts:%' OR explain LIKE '%Granules:%'
-    LIMIT 2, 3
-);
-
 SELECT '-- -- Check that the text index actually gets used (String)';
 
 SELECT '-- -- -- key exists only in the first granule';
-SELECT * FROM explain_index_key_like(col = 'map', pattern = '% b %');
+SELECT trimLeft(explain) AS explain FROM (EXPLAIN indexes=1 SELECT count() FROM tab WHERE mapContainsKeyLike(map, '% b %')) WHERE explain LIKE '%Description:%' OR explain LIKE '%Parts:%' OR explain LIKE '%Granules:%' LIMIT 2, 3;
 SELECT '-- -- -- key exists only in the second granule';
-SELECT * FROM explain_index_key_like(col = 'map', pattern = '% n %');
+SELECT trimLeft(explain) AS explain FROM (EXPLAIN indexes=1 SELECT count() FROM tab WHERE mapContainsKeyLike(map, '% n %')) WHERE explain LIKE '%Description:%' OR explain LIKE '%Parts:%' OR explain LIKE '%Granules:%' LIMIT 2, 3;
 SELECT '-- -- -- key exists in both granules';
-SELECT * FROM explain_index_key_like(col = 'map', pattern = '% h %');
+SELECT trimLeft(explain) AS explain FROM (EXPLAIN indexes=1 SELECT count() FROM tab WHERE mapContainsKeyLike(map, '% h %')) WHERE explain LIKE '%Description:%' OR explain LIKE '%Parts:%' OR explain LIKE '%Granules:%' LIMIT 2, 3;
 SELECT '-- -- -- value exists only in the first granule';
-SELECT * FROM explain_index_value_like(col = 'map', pattern = '% e %');
+SELECT trimLeft(explain) AS explain FROM (EXPLAIN indexes=1 SELECT count() FROM tab WHERE mapContainsValueLike(map, '% e %')) WHERE explain LIKE '%Description:%' OR explain LIKE '%Parts:%' OR explain LIKE '%Granules:%' LIMIT 2, 3;
 SELECT '-- -- -- value exists only in the second granule';
-SELECT * FROM explain_index_value_like(col = 'map', pattern = '% q %');
+SELECT trimLeft(explain) AS explain FROM (EXPLAIN indexes=1 SELECT count() FROM tab WHERE mapContainsValueLike(map, '% q %')) WHERE explain LIKE '%Description:%' OR explain LIKE '%Parts:%' OR explain LIKE '%Granules:%' LIMIT 2, 3;
 SELECT '-- -- -- value exists in both granules';
-SELECT * FROM explain_index_value_like(col = 'map', pattern = '% k %');
+SELECT trimLeft(explain) AS explain FROM (EXPLAIN indexes=1 SELECT count() FROM tab WHERE mapContainsValueLike(map, '% k %')) WHERE explain LIKE '%Description:%' OR explain LIKE '%Parts:%' OR explain LIKE '%Granules:%' LIMIT 2, 3;
 
 SELECT '-- -- Check that the text index actually gets used (FixedString)';
 
 SELECT '-- -- -- key exists only in the first granule';
-SELECT * FROM explain_index_key_like(col = 'map_fixed', pattern = '% b %');
+SELECT trimLeft(explain) AS explain FROM (EXPLAIN indexes=1 SELECT count() FROM tab WHERE mapContainsKeyLike(map_fixed, '% b %')) WHERE explain LIKE '%Description:%' OR explain LIKE '%Parts:%' OR explain LIKE '%Granules:%' LIMIT 2, 3;
 SELECT '-- -- -- key exists only in the second granule';
-SELECT * FROM explain_index_key_like(col = 'map_fixed', pattern = '% n %');
+SELECT trimLeft(explain) AS explain FROM (EXPLAIN indexes=1 SELECT count() FROM tab WHERE mapContainsKeyLike(map_fixed, '% n %')) WHERE explain LIKE '%Description:%' OR explain LIKE '%Parts:%' OR explain LIKE '%Granules:%' LIMIT 2, 3;
 SELECT '-- -- -- key exists in both granules';
-SELECT * FROM explain_index_key_like(col = 'map_fixed', pattern = '% h %');
+SELECT trimLeft(explain) AS explain FROM (EXPLAIN indexes=1 SELECT count() FROM tab WHERE mapContainsKeyLike(map_fixed, '% h %')) WHERE explain LIKE '%Description:%' OR explain LIKE '%Parts:%' OR explain LIKE '%Granules:%' LIMIT 2, 3;
 SELECT '-- -- -- value exists only in the first granule';
-SELECT * FROM explain_index_value_like(col = 'map_fixed', pattern = '% e %');
+SELECT trimLeft(explain) AS explain FROM (EXPLAIN indexes=1 SELECT count() FROM tab WHERE mapContainsValueLike(map_fixed, '% e %')) WHERE explain LIKE '%Description:%' OR explain LIKE '%Parts:%' OR explain LIKE '%Granules:%' LIMIT 2, 3;
 SELECT '-- -- -- value exists only in the second granule';
-SELECT * FROM explain_index_value_like(col = 'map_fixed', pattern = '% q %');
+SELECT trimLeft(explain) AS explain FROM (EXPLAIN indexes=1 SELECT count() FROM tab WHERE mapContainsValueLike(map_fixed, '% q %')) WHERE explain LIKE '%Description:%' OR explain LIKE '%Parts:%' OR explain LIKE '%Granules:%' LIMIT 2, 3;
 SELECT '-- -- -- value exists in both granules';
-SELECT * FROM explain_index_value_like(col = 'map_fixed', pattern = '% k %');
+SELECT trimLeft(explain) AS explain FROM (EXPLAIN indexes=1 SELECT count() FROM tab WHERE mapContainsValueLike(map_fixed, '% k %')) WHERE explain LIKE '%Description:%' OR explain LIKE '%Parts:%' OR explain LIKE '%Granules:%' LIMIT 2, 3;
 
-DROP VIEW explain_index_mapContains;
-DROP VIEW explain_index_equals;
-DROP VIEW explain_index_has;
-DROP VIEW explain_index_has_any_tokens;
-DROP VIEW explain_index_has_all_tokens;
-DROP VIEW explain_index_key_like;
-DROP VIEW explain_index_value_like;
 DROP TABLE tab;

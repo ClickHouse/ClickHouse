@@ -8,7 +8,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # layer, so they accept shapes `SubstringLayer` rejects. DDL normalization renamed them to
 # `substring`, and the persisted definition then did not re-parse.
 FUNC="f_${CLICKHOUSE_DATABASE}"
-VIEWS="v_arity0 v_arity1 v_arity2 v_arity3 v_arity4 v_arity5 v_params v_window v_respect v_ignore v_filter v_all v_mid4 v_byteslice4 v_canonical4 v_sqlstandard"
+VIEWS="v_arity2 v_arity3 v_all v_sqlstandard"
 
 VIEWS_SQL_LIST=$(for v in $VIEWS; do printf "'%s'," "$v"; done | sed 's/,$//')
 
@@ -103,23 +103,13 @@ $CLICKHOUSE_CLIENT -q "SELECT substr(1)('abcdef', 2); -- { serverError FUNCTION_
 drop_views
 # `create_table_query` is produced by re-parsing the metadata file, so a non-empty value proves
 # the persisted definition round-trips. It is empty (not an error) when the parse fails.
-$CLICKHOUSE_CLIENT -q "SELECT '-- view metadata: every shape round-trips, and safe shapes still canonicalize'"
+# The `SELECT` of a view is analyzed at `CREATE`, so a view holds only the shapes the function accepts.
+# The other shapes are stored through a SQL UDF body below.
+$CLICKHOUSE_CLIENT -q "SELECT '-- view metadata: the accepted shapes round-trip and canonicalize'"
 $CLICKHOUSE_CLIENT -q "
-CREATE VIEW v_arity0 (x String) AS SELECT substr() FROM (SELECT 'abc' AS a);
-CREATE VIEW v_arity1 (x String) AS SELECT substr(a) FROM (SELECT 'abc' AS a);
 CREATE VIEW v_arity2 (x String) AS SELECT substr(a, 1) FROM (SELECT 'abc' AS a);
 CREATE VIEW v_arity3 (x String) AS SELECT substr(a, 1, 2) FROM (SELECT 'abc' AS a);
-CREATE VIEW v_arity4 (x String) AS SELECT substr(a, 1, 2, 3) FROM (SELECT 'abc' AS a);
-CREATE VIEW v_arity5 (x String) AS SELECT substr(a, 1, 2, 3, 4) FROM (SELECT 'abc' AS a);
-CREATE VIEW v_params (x String) AS SELECT substr(1)(a, 2) FROM (SELECT 'abc' AS a);
-CREATE VIEW v_window (x String) AS SELECT substr(a, 1) OVER () FROM (SELECT 'abc' AS a);
-CREATE VIEW v_respect (x String) AS SELECT substr(a, 1) RESPECT NULLS FROM (SELECT 'abc' AS a);
-CREATE VIEW v_ignore (x String) AS SELECT substr(a, 1) IGNORE NULLS FROM (SELECT 'abc' AS a);
-CREATE VIEW v_filter (x String) AS SELECT substr(a, 1) FILTER (WHERE 1) FROM (SELECT 'abc' AS a);
 CREATE VIEW v_all (x String) AS SELECT substr(ALL a, 1) FROM (SELECT 'abc' AS a);
-CREATE VIEW v_mid4 (x String) AS SELECT mid(a, 1, 2, 3) FROM (SELECT 'abc' AS a);
-CREATE VIEW v_byteslice4 (x String) AS SELECT byteSlice(a, 1, 2, 3) FROM (SELECT 'abc' AS a);
-CREATE VIEW v_canonical4 (x String) AS SELECT substring(a, 1, 2, 3) FROM (SELECT 'abc' AS a);
 CREATE VIEW v_sqlstandard (x String) AS SELECT substring(a FROM 1 FOR 2) FROM (SELECT 'abc' AS a);
 SELECT name, extract(create_table_query, '(substring|substr|mid|byteSlice|substrIf)\(') AS persisted_name
 FROM system.tables WHERE database = currentDatabase() AND name LIKE 'v\_%' ORDER BY name;
@@ -127,14 +117,10 @@ FROM system.tables WHERE database = currentDatabase() AND name LIKE 'v\_%' ORDER
 
 $CLICKHOUSE_CLIENT -q "SELECT '-- view metadata: ATTACH re-reads the file from disk'"
 $CLICKHOUSE_CLIENT -q "
-DETACH TABLE v_arity0; ATTACH TABLE v_arity0;
-DETACH TABLE v_arity1; ATTACH TABLE v_arity1;
-DETACH TABLE v_arity4; ATTACH TABLE v_arity4;
-DETACH TABLE v_params; ATTACH TABLE v_params;
-DETACH TABLE v_window; ATTACH TABLE v_window;
-DETACH TABLE v_respect; ATTACH TABLE v_respect;
-DETACH TABLE v_ignore; ATTACH TABLE v_ignore;
-DETACH TABLE v_canonical4; ATTACH TABLE v_canonical4;
+DETACH TABLE v_arity2; ATTACH TABLE v_arity2;
+DETACH TABLE v_arity3; ATTACH TABLE v_arity3;
+DETACH TABLE v_all; ATTACH TABLE v_all;
+DETACH TABLE v_sqlstandard; ATTACH TABLE v_sqlstandard;
 SELECT 'attach ok', count() FROM system.tables WHERE database = currentDatabase() AND name LIKE 'v\_%';
 "
 
@@ -156,6 +142,16 @@ CREATE FUNCTION ${FUNC} AS (a) -> substr(a);
 SELECT count(), formatQuerySingleLine(create_query) FROM system.functions WHERE name = '${FUNC}' GROUP BY create_query;
 DROP FUNCTION ${FUNC};
 "
+# The remaining shapes the function rejects: each one is stored under the name that re-parses.
+for body in "substr()" "substr(a, 1, 2, 3, 4)" "substr(1)(a, 2)" "substr(a, 1) OVER ()" "substr(a, 1) RESPECT NULLS" \
+    "substr(a, 1) IGNORE NULLS" "substr(a, 1) FILTER (WHERE 1)" "mid(a, 1, 2, 3)" "byteSlice(a, 1, 2, 3)" "substring(a, 1, 2, 3)"
+do
+    $CLICKHOUSE_CLIENT -q "
+CREATE FUNCTION ${FUNC} AS (a) -> ${body};
+SELECT count(), formatQuerySingleLine(create_query) FROM system.functions WHERE name = '${FUNC}' GROUP BY create_query;
+DROP FUNCTION ${FUNC};
+"
+done
 
 drop_views
 $CLICKHOUSE_CLIENT -q "DROP FUNCTION IF EXISTS ${FUNC}"

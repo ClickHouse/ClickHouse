@@ -42,11 +42,13 @@ public:
         ContextPtr context_,
         const String & database_name_,
         bool only_replace_current_database_function_ = false,
-        bool only_replace_in_join_ = false)
+        bool only_replace_in_join_ = false,
+        bool skip_table_identifiers_ = false)
         : context(context_)
         , database_name(database_name_)
         , only_replace_current_database_function(only_replace_current_database_function_)
         , only_replace_in_join(only_replace_in_join_)
+        , skip_table_identifiers(skip_table_identifiers_)
     {
         if (!context->isGlobalContext())
         {
@@ -149,6 +151,9 @@ private:
 
     bool only_replace_current_database_function = false;
     bool only_replace_in_join = false;
+    /// Table names in the join tree and in the right operand of `IN` are left as written.
+    /// Only the dictionary name of `dictGet` and the database of `merge` are filled in.
+    bool skip_table_identifiers = false;
 
     void visit(ASTSelectWithUnionQuery & select, ASTPtr &) const
     {
@@ -427,6 +432,8 @@ private:
 
     void visit(const ASTTableIdentifier & identifier, ASTPtr & ast) const
     {
+        if (skip_table_identifiers)
+            return;
         /// Already has database.
         if (identifier.compound())
             return;
@@ -488,7 +495,7 @@ private:
                     }
                     else if (is_operator_in && i == 1)
                     {
-                        if (auto * identifier = child->children[i]->as<ASTIdentifier>())
+                        if (auto * identifier = child->children[i]->as<ASTIdentifier>(); identifier && !skip_table_identifiers)
                         {
                             /// The argument may be an alias of an expression defined elsewhere in the query,
                             /// e.g. `SELECT 'foo' AS object WHERE (object IN (('foo', 'bar') AS objects)) AND object IN objects`.

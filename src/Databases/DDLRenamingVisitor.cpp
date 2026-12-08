@@ -1,5 +1,6 @@
 #include <Poco/Util/AbstractConfiguration.h>
 #include <Databases/DDLRenamingVisitor.h>
+#include <Databases/DDLDependencyVisitor.h>
 #include <Dictionaries/getDictionaryConfigurationFromAST.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/InDepthNodeVisitor.h>
@@ -111,6 +112,15 @@ namespace
     /// We'll try to replace database and table name.
     void visitTableExpression(ASTTableExpression & expr, const DDLRenamingVisitor::Data & data)
     {
+        if (auto called_view = tryGetNameOfCalledParameterizedView(expr))
+        {
+            auto new_name = data.renaming_map.getNewTableName(*called_view);
+            /// The parts of the name are kept joined, so a new name with a dot in a part cannot be written.
+            if (new_name != *called_view && !new_name.database.contains('.') && !new_name.table.contains('.'))
+                expr.table_function->as<ASTFunction &>().name = new_name.database + "." + new_name.table;
+            return;
+        }
+
         if (!expr.database_and_table_name)
             return;
 

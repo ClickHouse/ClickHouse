@@ -8,7 +8,7 @@
 -- a parameterized view `TableFunctionNode`. The query fails on the invalid URL '0'.
 DROP NAMED COLLECTION IF EXISTS nc_collect_sets_url_pv;
 CREATE NAMED COLLECTION nc_collect_sets_url_pv AS format = 'CSV';
-CREATE VIEW pv AS SELECT number FROM numbers({n:UInt64});
+CREATE VIEW pv AS SELECT number FROM numbers(10) WHERE number < {n:UInt64};
 
 SELECT * FROM url(nc_collect_sets_url_pv, url = (SELECT toString(number) FROM pv(n=1))) FORMAT Null; -- { serverError BAD_ARGUMENTS }
 

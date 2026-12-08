@@ -22,25 +22,23 @@ SELECT substring(a, 1, 2)
 bcd	bcd	bcd	bcd
 bcd	bcdef	bcdef
 bcdef	bcdef	bcdef
--- view metadata: every shape round-trips, and safe shapes still canonicalize
+-- view metadata: the accepted shapes round-trip and canonicalize
 v_all	substring
-v_arity0	substr
-v_arity1	substr
 v_arity2	substring
 v_arity3	substring
-v_arity4	substring
-v_arity5	substring
-v_byteslice4	substring
-v_canonical4	substring
-v_filter	substrIf
-v_ignore	substr
-v_mid4	substring
-v_params	substr
-v_respect	substr
 v_sqlstandard	substring
-v_window	substr
 -- view metadata: ATTACH re-reads the file from disk
-attach ok	16
+attach ok	4
 -- SQL UDF body: the persisted definition re-parses
 1	CREATE FUNCTION f_default AS a -> substring(a, 1, 2, 3)
 1	CREATE FUNCTION f_default AS a -> substr(a)
+1	CREATE FUNCTION f_default AS a -> substr()
+1	CREATE FUNCTION f_default AS a -> substring(a, 1, 2, 3, 4)
+1	CREATE FUNCTION f_default AS a -> substr(1)(a, 2)
+1	CREATE FUNCTION f_default AS a -> substr(a, 1) OVER ()
+1	CREATE FUNCTION f_default AS a -> substr(a, 1) RESPECT NULLS
+1	CREATE FUNCTION f_default AS a -> substr(a, 1) IGNORE NULLS
+1	CREATE FUNCTION f_default AS a -> substrIf(a, 1, 1)
+1	CREATE FUNCTION f_default AS a -> substring(a, 1, 2, 3)
+1	CREATE FUNCTION f_default AS a -> substring(a, 1, 2, 3)
+1	CREATE FUNCTION f_default AS a -> substring(a, 1, 2, 3)

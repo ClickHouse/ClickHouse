@@ -2,7 +2,7 @@
 
 -- The structure of a parameterized view in such an operand is inferred with the operand's settings.
 DROP TABLE IF EXISTS pv;
-CREATE VIEW pv AS SELECT sum(number) AS x FROM numbers({n:UInt64});
+CREATE VIEW pv AS SELECT sum(number) AS x FROM numbers(10) WHERE number < {n:UInt64};
 
 SELECT CAST(99, 'Nullable(UInt64)') AS x WHERE 0
 UNION ALL

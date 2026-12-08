@@ -1,0 +1,14 @@
+modify query
+WITH a AS (SELECT x + 10 AS x FROM b), b AS (SELECT x FROM default.src2) SELECT x FROM a
+1
+14
+modify query through an alias
+WITH a AS (SELECT x + 100 AS x FROM b), b AS MATERIALIZED (SELECT x FROM default.src1) SELECT x FROM a
+1
+14
+105
+after attach
+1
+14
+105
+107
