@@ -15,9 +15,19 @@
 #include <Analyzer/Utils.h>
 
 #include <Common/SipHash.h>
+#include <Common/typeid_cast.h>
+#include <Functions/FunctionFactory.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/MaterializedCTE.h>
+#include <Parsers/ASTFunction.h>
+#include <Parsers/ASTIdentifier.h>
+#include <Parsers/ASTTablesInSelectQuery.h>
 #include <Storages/IStorage.h>
+#include <Storages/StorageMerge.h>
+#include <Storages/StorageView.h>
+#include <TableFunctions/ITableFunction.h>
+#include <TableFunctions/TableFunctionFactory.h>
 
 namespace DB
 {
@@ -49,20 +59,125 @@ struct MergeKeyHash
 
 using MaterializedCTEUseCount = std::unordered_map<MaterializedCTEPtr, size_t>;
 
-/// Whether the result of the subquery can be different each time it is calculated in one query, e.g. it uses `rand`.
-bool hasNonDeterministicFunctions(const QueryTreeNodePtr & subquery)
+bool isMatchingStorageReadThroughImpl(
+    const IStorage & storage,
+    const ContextPtr & context,
+    const std::function<bool(const IStorage &)> & storage_predicate,
+    const std::function<bool(const IAST &)> & ast_predicate,
+    size_t depth)
 {
+    if (storage_predicate(storage))
+        return true;
+
+    /// A view cannot read itself, so the depth is bounded by the nesting of views and `Merge` tables
+    /// (unless `Merge` tables read each other); the limit only protects the stack.
+    constexpr size_t max_depth = 64;
+    if (depth >= max_depth)
+        return true;
+
+    if (const auto * merge = typeid_cast<const StorageMerge *>(&storage))
+    {
+        return merge->hasChildTable([&](const StoragePtr & table)
+        {
+            return isMatchingStorageReadThroughImpl(*table, context, storage_predicate, ast_predicate, depth + 1);
+        });
+    }
+
+    const auto * view = typeid_cast<const StorageView *>(&storage);
+    if (!view)
+        return false;
+
+    const auto metadata_snapshot = view->getInMemoryMetadataPtr(context, false);
+    const auto inner_query = metadata_snapshot->getSelectQuery().inner_query;
+    if (!inner_query)
+        return false;
+
+    const auto & table_function_factory = TableFunctionFactory::instance();
+    std::vector<const IAST *> asts_to_visit{inner_query.get()};
+    while (!asts_to_visit.empty())
+    {
+        const auto * ast = asts_to_visit.back();
+        asts_to_visit.pop_back();
+
+        if (ast_predicate(*ast))
+            return true;
+
+        if (const auto * table_identifier = ast->as<ASTTableIdentifier>())
+        {
+            auto storage_id = context->tryResolveStorageID(table_identifier->getTableId());
+            if (storage_id)
+                if (auto nested_storage = DatabaseCatalog::instance().tryGetTable(storage_id, context))
+                    if (isMatchingStorageReadThroughImpl(*nested_storage, context, storage_predicate, ast_predicate, depth + 1))
+                        return true;
+        }
+        else if (const auto * table_expression = ast->as<ASTTableExpression>(); table_expression && table_expression->table_function)
+        {
+            /// The query of the table function `view` is visited as a child of its AST.
+            const auto & name = table_expression->table_function->as<ASTFunction &>().name;
+            if (name != "view" && name != "viewIfPermitted")
+            {
+                auto table_function = table_function_factory.tryGet(name, context);
+                if (!table_function || table_function->isClusterFunction()
+                    || name == "merge" || name == "remote" || name == "remoteSecure" || name == "cluster"
+                    || name == "clusterAllReplicas" || name == "loop")
+                    return true;
+            }
+        }
+
+        for (const auto & child : ast->children)
+            asts_to_visit.push_back(child.get());
+    }
+
+    return false;
+}
+
+/// Whether the result of the subquery can be different each time it is calculated in one query, e.g. it uses `rand`,
+/// also in the query of a view that it reads.
+bool hasNonDeterministicFunctions(const QueryTreeNodePtr & subquery, const ContextPtr & context)
+{
+    const auto & function_factory = FunctionFactory::instance();
+    const auto & table_function_factory = TableFunctionFactory::instance();
+    auto is_non_deterministic_ast = [&](const IAST & ast)
+    {
+        const auto * function = ast.as<ASTFunction>();
+        if (!function)
+            return false;
+
+        if (auto resolver = function_factory.tryGet(function->name, context))
+            return !resolver->isDeterministicInScopeOfQuery();
+
+        if (auto table_function = table_function_factory.tryGet(function->name, context))
+            return !table_function->isDeterministicInScopeOfQuery();
+
+        return false;
+    };
+
     bool result = false;
     traverseQueryTree(subquery, Everything{}, [&](const QueryTreeNodePtr & node)
     {
         if (result)
             return;
 
+        StoragePtr storage;
         if (const auto * function_node = node->as<FunctionNode>())
         {
             auto function = function_node->getFunction();
             result = function && !function->isDeterministicInScopeOfQuery();
         }
+        else if (const auto * table_function_node = node->as<TableFunctionNode>())
+        {
+            /// E.g. `generateRandom`.
+            const auto & table_function = table_function_node->getTableFunction();
+            result = table_function && !table_function->isDeterministicInScopeOfQuery();
+            storage = table_function_node->getStorage();
+        }
+        else if (const auto * table_node = node->as<TableNode>())
+        {
+            storage = table_node->getStorage();
+        }
+
+        if (!result && storage)
+            result = isMatchingStorageReadThrough(*storage, context, [](const IStorage &) { return false; }, is_non_deterministic_ast);
     });
     return result;
 }
@@ -114,7 +229,7 @@ MaterializedCTEUseCount mergeDuplicateMaterializedCTEs(const QueryTreeNodePtr & 
         /// with the same name and body in a subquery. Each of them is calculated separately when inlined, so a CTE
         /// with a non-deterministic result is merged only with the references to the same definition.
         const auto & declaration = table_node->getMaterializedCTE()->declaration;
-        const bool is_non_deterministic = hasNonDeterministicFunctions(subquery);
+        const bool is_non_deterministic = hasNonDeterministicFunctions(subquery, context);
 
         MergeKey key{table_node->getMaterializedCTE()->cte_name, subquery->getTreeHash(compare_options)};
 
@@ -255,11 +370,11 @@ bool canPushFilterIntoSubquery(const QueryTreeNodePtr & subquery, size_t column_
 ///   is calculated for all keys;
 /// - a column of the CTE is not used by any reference: it is not calculated in an inlined subquery,
 ///   while a materialized CTE calculates all of its columns;
-/// - a reference is inside a query that reads a remote table (e.g. `Distributed`), directly or from a subquery in `FROM`,
-///   including its subqueries:
+/// - a reference is inside a query that reads a remote table (e.g. `Distributed`), directly, from a subquery in `FROM`
+///   or through a view or a `Merge` table, including its subqueries:
 ///   that query is sent to the shards, where an inlined subquery (e.g. of `IN` or of a local `JOIN`) is calculated
 ///   from the tables of each shard, while a materialized CTE is calculated once on the initiator and sent to the shards.
-void inlineUnsuitableAutomaticMaterializedCTEs(const QueryTreeNodePtr & node, const MaterializedCTEUseCount & use_count)
+void inlineUnsuitableAutomaticMaterializedCTEs(const QueryTreeNodePtr & node, const MaterializedCTEUseCount & use_count, const ContextPtr & context)
 {
     auto is_candidate = [](const MaterializedCTEPtr & materialized_cte)
     {
@@ -303,14 +418,17 @@ void inlineUnsuitableAutomaticMaterializedCTEs(const QueryTreeNodePtr & node, co
         });
     };
 
-    auto is_remote_table_expression = [](const QueryTreeNodePtr & table_expression)
+    /// Also a remote table read through a view, e.g. `SELECT ... FROM view(SELECT * FROM remote(...)) WHERE x IN (...)`.
+    auto is_remote_table_expression = [&](const QueryTreeNodePtr & table_expression)
     {
         StoragePtr storage;
         if (const auto * table_node = table_expression->as<TableNode>())
             storage = table_node->getStorage();
         else if (const auto * table_function_node = table_expression->as<TableFunctionNode>())
             storage = table_function_node->getStorage();
-        return storage && storage->isRemote();
+        return storage
+            && isMatchingStorageReadThrough(
+                *storage, context, [](const IStorage & nested_storage) { return nested_storage.isRemote(); }, [](const IAST &) { return false; });
     };
 
     auto inline_references_inside = [](const QueryTreeNodePtr & query)
@@ -413,6 +531,15 @@ private:
 
 }
 
+bool isMatchingStorageReadThrough(
+    const IStorage & storage,
+    const ContextPtr & context,
+    const std::function<bool(const IStorage &)> & storage_predicate,
+    const std::function<bool(const IAST &)> & ast_predicate)
+{
+    return isMatchingStorageReadThroughImpl(storage, context, storage_predicate, ast_predicate, 0);
+}
+
 void inlineMaterializedCTEIfNeeded(QueryTreeNodePtr & node, ContextPtr context)
 {
     auto use_count = mergeDuplicateMaterializedCTEs(node, context);
@@ -422,7 +549,7 @@ void inlineMaterializedCTEIfNeeded(QueryTreeNodePtr & node, ContextPtr context)
     if (use_count.empty())
         return;
 
-    inlineUnsuitableAutomaticMaterializedCTEs(node, use_count);
+    inlineUnsuitableAutomaticMaterializedCTEs(node, use_count, context);
 
     /// A CTE with a single static reference site is inlined, unless that site is inside a recursive member
     /// of a recursive CTE: `RecursiveCTESource` re-executes the recursive members once per recursion step,

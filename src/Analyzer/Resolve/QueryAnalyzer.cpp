@@ -269,47 +269,19 @@ SettingsChanges getSettingsChangesOfMaterializedCTEReference(const ContextPtr & 
     return settings_changes;
 }
 
-/// Whether a query with `WITH TOTALS` is in the query of a view, or of a view that it reads, as the totals of such a query
-/// can be propagated to the result of the view. The query of a view is not a part of the query tree.
-bool viewQueryHasTotals(const IStorage & storage, const ContextPtr & context, size_t depth = 0)
+/// Whether a query with `WITH TOTALS` is in the query of a view read through `storage` (also through other views and
+/// `Merge` tables), as the totals of such a query can be propagated to the result of the view.
+bool viewQueryHasTotals(const IStorage & storage, const ContextPtr & context)
 {
-    const auto * view = typeid_cast<const StorageView *>(&storage);
-    if (!view)
-        return false;
-
-    const auto metadata_snapshot = view->getInMemoryMetadataPtr(context, false);
-    const auto inner_query = metadata_snapshot->getSelectQuery().inner_query;
-    if (!inner_query)
-        return false;
-
-    /// A view cannot read itself, so the depth is bounded by the nesting of views; the limit only protects the stack.
-    constexpr size_t max_depth = 64;
-    if (depth >= max_depth)
-        return true;
-
-    std::vector<const IAST *> asts_to_visit{inner_query.get()};
-    while (!asts_to_visit.empty())
-    {
-        const auto * ast = asts_to_visit.back();
-        asts_to_visit.pop_back();
-
-        if (const auto * select = ast->as<ASTSelectQuery>(); select && select->group_by_with_totals)
-            return true;
-
-        if (const auto * table_identifier = ast->as<ASTTableIdentifier>())
+    return isMatchingStorageReadThrough(
+        storage,
+        context,
+        [](const IStorage &) { return false; },
+        [](const IAST & ast)
         {
-            auto storage_id = context->tryResolveStorageID(table_identifier->getTableId());
-            if (storage_id)
-                if (auto nested_storage = DatabaseCatalog::instance().tryGetTable(storage_id, context))
-                    if (viewQueryHasTotals(*nested_storage, context, depth + 1))
-                        return true;
-        }
-
-        for (const auto & child : ast->children)
-            asts_to_visit.push_back(child.get());
-    }
-
-    return false;
+            const auto * select = ast.as<ASTSelectQuery>();
+            return select && select->group_by_with_totals;
+        });
 }
 
 /// Called once the subquery of a reference to a materialized CTE is resolved: binds the reference
