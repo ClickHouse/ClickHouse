@@ -11,6 +11,7 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Processors/Executors/StreamingFormatExecutor.h>
+#include <Storages/FileLog/FileLogSettings.h>
 #include <Storages/FileLog/StorageFileLog.h>
 #include <Storages/StorageInMemoryMetadata.h>
 #include <Common/ErrnoException.h>
@@ -43,9 +44,12 @@ extern const int CANNOT_READ_FROM_FILE_DESCRIPTOR;
 namespace
 {
 
-ContextPtr makeFormatContext(const ContextPtr & context)
+/// The same as `configureContext` in `StorageFileLog.cpp`: the format settings of the table apply to the parser,
+/// and the header detection is disabled.
+ContextPtr makeFormatContext(const ContextPtr & context, const FileLogSettings & filelog_settings)
 {
     auto format_context = Context::createCopy(context);
+    format_context->applySettingsChanges(filelog_settings.getFormatSettings());
     format_context->setSetting("input_format_csv_detect_header", false);
     format_context->setSetting("input_format_tsv_detect_header", false);
     format_context->setSetting("input_format_custom_detect_header", false);
@@ -212,7 +216,7 @@ FileLogStreamSource::FileLogStreamSource(
     , storage(storage_)
     , storage_snapshot(storage_snapshot_)
     , context(context_)
-    , format_context(makeFormatContext(context_))
+    , format_context(makeFormatContext(context_, *storage_.getFileLogSettings()))
     , stream_settings(stream_settings_)
     , max_block_size(std::max<size_t>(1, max_block_size_))
     , poll_timeout_ms(poll_timeout_ms_)
