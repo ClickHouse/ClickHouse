@@ -501,7 +501,7 @@ FilterAnalysis analyzeFilter(const SelectQueryInfo & query_info)
     FilterAnalysis res;
 
     const auto * query_node = query_info.query_tree ? query_info.query_tree->as<QueryNode>() : nullptr;
-    if (query_info.syntax_analyzer_result || !query_node)
+    if (!query_node)
     {
         res.unknown = true;
         return res;
