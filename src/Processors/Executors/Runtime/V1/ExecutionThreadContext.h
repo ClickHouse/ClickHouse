@@ -15,6 +15,7 @@ namespace DB
 class ISpillable;
 class ReadProgressCallback;
 class StepProfiler;
+struct WorkIntervalsSlot;
 class QueryStatus;
 
 namespace Runtime::V1
@@ -41,15 +42,10 @@ private:
 
     /// EXPLAIN ANALYZE statistics.
     StepProfiler * step_profiler = nullptr;
-    WorkIntervals work_intervals;
 
-    /// Cleared when the work intervals are dropped, see `StepProfiler::dropWorkIntervals`.
-    bool collect_work_intervals;
-
-    void recordWorkInterval(const WorkInterval & interval);
-    /// Grows `work_intervals` to `capacity`. False if the intervals are dropped instead, because of the memory.
-    bool reserveWorkIntervals(size_t capacity);
-    void stopRecordingWorkIntervals();
+    /// Where this thread records its work intervals, owned by `step_profiler`. Null when they are not recorded, or no more:
+    /// see `StepProfiler::dropWorkIntervals`.
+    WorkIntervalsSlot * work_intervals_slot = nullptr;
 
 public:
 #ifndef NDEBUG
@@ -84,9 +80,6 @@ public:
 
     void setException(std::exception_ptr exception_);
     std::exception_ptr getException();
-
-    /// Hands the recorded intervals to the profiler; called once, after the thread finished.
-    void flushWorkIntervals();
 
     ExecutionThreadContext(size_t thread_number_, bool profile_processors_, bool trace_processors_, ReadProgressCallback * callback,
         StepProfiler * step_profiler_, QueryStatus * process_list_element_);

@@ -14,6 +14,7 @@
 #include <Common/OvercommitTracker.h>
 #include <Common/PageCache.h>
 #include <Common/IMemoryReleasableCache.h>
+#include <Common/IReleasableMemory.h>
 #include <Common/ProfileEvents.h>
 #include <Common/Stopwatch.h>
 #include <Common/TraceSender.h>
@@ -40,6 +41,7 @@
 #include <cstdlib>
 #include <mutex>
 #include <string>
+#include <thread>
 
 
 namespace
@@ -489,9 +491,19 @@ AllocationTrace MemoryTracker::allocImpl(Int64 size, bool enforce_memory_limit, 
 
             OvercommitResult overcommit_result = OvercommitResult::NONE;
 
+            /// First the memory that the query of this thread can do without: giving it back costs no one else anything.
+            if (releaseMemoryOfCurrentThread())
+            {
+                will_be = amount.load(std::memory_order_relaxed);
+                if (level == VariableContext::Global)
+                    will_be_rss = rss.load(std::memory_order_relaxed);
+                if (will_be <= current_hard_limit && (level != VariableContext::Global || will_be_rss <= current_hard_limit))
+                    overcommit_result = OvercommitResult::MEMORY_FREED;
+            }
+
             /// Try to shrink the userspace page cache.
             DB::PageCache * page_cache_ptr = nullptr;
-            if (level == VariableContext::Global)
+            if (overcommit_result == OvercommitResult::NONE && level == VariableContext::Global)
                 page_cache_ptr = page_cache.load(std::memory_order_relaxed);
             if (page_cache_ptr)
             {
@@ -955,6 +967,67 @@ AllocationTrace MemoryTracker::free(Int64 size, double _sample_probability)
     return loaded_next->free(size, _sample_probability);
 }
 
+
+bool MemoryTracker::setReleasableMemory(DB::IReleasableMemory * memory) noexcept
+{
+    DB::IReleasableMemory * expected = nullptr;
+    return releasable_memory.compare_exchange_strong(expected, memory);
+}
+
+void MemoryTracker::resetReleasableMemory(DB::IReleasableMemory * memory) noexcept
+{
+    DB::IReleasableMemory * expected = memory;
+    if (!releasable_memory.compare_exchange_strong(expected, nullptr))
+        return;
+
+    /// A thread that read the pointer before the reset may still be releasing the memory, which must outlive that. Sequentially
+    /// consistent, like the reads in `releaseMemoryOfCurrentThread`: a thread that this does not count reads the reset pointer.
+    while (releasable_memory_users.load() != 0)
+        std::this_thread::yield();
+}
+
+bool MemoryTracker::releaseMemoryOfCurrentThread()
+{
+    /// The memory is freed on this thread. With the tracking blocked at some level, the trackers of that level would keep
+    /// counting what was freed.
+    if (MemoryTrackerBlockerInThread::getLevel() != VariableContext::Max)
+        return false;
+
+    MemoryTracker * const thread_tracker = DB::CurrentThread::getMemoryTracker();
+
+    /// Only the memory charged to this tracker lowers its usage: that of the trackers between the thread and this one. A tracker
+    /// that the current thread is not charged to at all, like one of a merge, gets nothing.
+    bool is_charged = false;
+    for (auto * tracker = thread_tracker; tracker && !is_charged; tracker = tracker->parent.load(std::memory_order_acquire))
+        is_charged = tracker == this;
+
+    if (!is_charged)
+        return false;
+
+    bool released = false;
+    for (auto * tracker = thread_tracker; tracker; tracker = tracker->parent.load(std::memory_order_acquire))
+    {
+        if (tracker->releasable_memory.load(std::memory_order_relaxed))
+        {
+            tracker->releasable_memory_users.fetch_add(1);
+            if (auto * memory = tracker->releasable_memory.load())
+            {
+                memory->releaseMemory();
+                released = true;
+            }
+            tracker->releasable_memory_users.fetch_sub(1);
+        }
+
+        if (tracker == this)
+            break;
+    }
+
+    /// The frees went to the untracked memory of the thread. They reach the trackers now, so that the check that follows sees them.
+    if (released)
+        DB::CurrentThread::flushUntrackedMemory();
+
+    return released;
+}
 
 OvercommitRatio MemoryTracker::getOvercommitRatio()
 {

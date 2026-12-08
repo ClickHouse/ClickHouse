@@ -338,9 +338,6 @@ void PipelineExecutor::finalizeExecution()
         cpu_slots.reset();
     });
 
-    for (size_t thread_num = 0; thread_num < tasks.getNumThreads(); ++thread_num)
-        tasks.getThreadContext(thread_num).flushWorkIntervals();
-
     if (process_list_element)
         process_list_element->checkTimeLimit();
 

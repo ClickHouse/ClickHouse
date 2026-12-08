@@ -49,6 +49,7 @@ struct OvercommitTracker;
 
 namespace DB
 {
+    class IReleasableMemory;
     class PageCache;
 }
 
@@ -133,6 +134,11 @@ private:
 
         std::atomic<DB::PageCache *> page_cache = nullptr;
 
+        /// See `setReleasableMemory`.
+        std::atomic<DB::IReleasableMemory *> releasable_memory = nullptr;
+        /// The threads that may be calling `releasable_memory`, so that `resetReleasableMemory` can wait for them.
+        std::atomic<UInt32> releasable_memory_users = 0;
+
         /// The sizes of the allocations over the hard limit that are being refused: they are in `amount` until they are
         /// reverted, so the peak of an allocation that exceeded the limit without a check does not count them.
         std::atomic<Int64> refusing_amount = 0;
@@ -190,6 +196,10 @@ private:
     friend struct CurrentMemoryTracker;
     [[nodiscard]] AllocationTrace allocImpl(Int64 size, bool enforce_memory_limit, MemoryTracker * query_tracker = nullptr, double _sample_probability = -1.0);
     [[nodiscard]] AllocationTrace free(Int64 size, double _sample_probability = -1.0);
+
+    /// Releases the `releasable_memory` of the trackers of the current thread, from the tracker of the thread up to this one, for
+    /// an allocation over the limit of this one. True if there was any.
+    bool releaseMemoryOfCurrentThread();
 public:
 
     static constexpr auto USAGE_EVENT_NAME = "MemoryTrackerUsage";
@@ -399,6 +409,14 @@ public:
     {
         return page_cache.load(std::memory_order_relaxed);
     }
+
+    /// Memory that the threads charged to this tracker can do without, see `IReleasableMemory`. When an allocation of one of
+    /// them is about to exceed the limit of this tracker or of one above it, the memory is released first, and the allocation
+    /// fails only if it still does not fit. One at a time: false if another one is set. Whoever sets it resets it before it is
+    /// destroyed.
+    bool setReleasableMemory(DB::IReleasableMemory * memory) noexcept;
+    /// Resets `memory`, if it is the one that is set, and waits for the releases of it that have already started.
+    void resetReleasableMemory(DB::IReleasableMemory * memory) noexcept;
 
     /// Reset the accumulated data
     void resetCounters();

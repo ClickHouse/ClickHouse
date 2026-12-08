@@ -2,6 +2,7 @@
 #include <Common/CurrentThread.h>
 #include <Common/Exception.h>
 #include <Common/MemoryTracker.h>
+#include <Common/ThreadStatus.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Processors/QueryPlan/IQueryPlanStep.h>
 
@@ -16,29 +17,8 @@ namespace ErrorCodes
 namespace
 {
 
-/// The work intervals may take a quarter of the memory limit of the query. Most of the limit has to
-/// remain for the query itself: its memory is charged to the tracker in batches of `max_untracked_memory`
-/// per thread, so the allocation that goes over the limit is the one that completes a batch, and it can be
-/// one of the query's own. Catching a failed growth of the intervals alone does not keep the query alive
-/// while they hold most of the limit.
-constexpr UInt64 work_intervals_memory_limit_divisor = 4;
-
-/// A quarter of the smallest hard limit among the trackers of the current thread, of its query and of its
-/// user. The limit of the server is not counted: it is shared by everything the server does. Zero when
-/// there is no limit.
-UInt64 workIntervalsMemoryLimit()
-{
-    Int64 limit = 0;
-    for (auto * tracker = CurrentThread::getMemoryTracker(); tracker && tracker->level != VariableContext::Global;
-         tracker = tracker->getParent())
-    {
-        const Int64 hard_limit = tracker->getHardLimit();
-        if (hard_limit > 0 && (limit == 0 || hard_limit < limit))
-            limit = hard_limit;
-    }
-
-    return static_cast<UInt64>(limit) / work_intervals_memory_limit_divisor;
-}
+/// The capacity that the work intervals of a thread start with. They double from there.
+constexpr size_t initial_work_intervals_capacity = 1024;
 
 /// One clock per stage of every step the snapshot found.
 StepWallClocks collectWallClocksForPlanSteps(const PlanAnalysisSnapshot & plan_snapshot)
@@ -56,10 +36,29 @@ StepWallClocks collectWallClocksForPlanSteps(const PlanAnalysisSnapshot & plan_s
 
 StepProfiler::StepProfiler(const PlanWalk & walk, bool collect_work_intervals_)
     : collect_work_intervals(collect_work_intervals_)
-    , work_intervals_memory_limit(collect_work_intervals ? workIntervalsMemoryLimit() : 0)
     , plan_snapshot(PlanAnalysisSnapshot::capture(walk))
     , clocks(collectWallClocksForPlanSteps(plan_snapshot))
 {
+    /// The memory tracker of the thread group of the query gives the work intervals back before an allocation of the query fails at
+    /// a memory limit. It is the group of the pipeline: its executor threads join the group of the thread that builds it. Another
+    /// profiler of the same group may have taken the place already; the intervals of this one are then dropped only when their own
+    /// growth hits the limit.
+    if (collect_work_intervals)
+        if (auto thread_group = CurrentThread::getGroup(); thread_group && thread_group->memory_tracker.setReleasableMemory(this))
+            releasing_thread_group = thread_group;
+}
+
+StepProfiler::~StepProfiler()
+{
+    /// First: a release that has already started finishes before anything is destroyed.
+    if (auto thread_group = releasing_thread_group.lock())
+        thread_group->memory_tracker.resetReleasableMemory(this);
+
+    for (auto * slot = work_intervals_slots.load(std::memory_order_acquire); slot;)
+    {
+        std::unique_ptr<WorkIntervalsSlot> owned(slot);
+        slot = owned->next;
+    }
 }
 
 StepWallClock * StepProfiler::findClockForStep(UInt64 step_id, size_t group) const
@@ -88,20 +87,109 @@ bool StepProfiler::needCollectWorkIntervals() const
     return collect_work_intervals;
 }
 
-void StepProfiler::addWorkIntervals(WorkIntervals intervals)
+WorkIntervalsSlot * StepProfiler::addWorkIntervalsSlot()
 {
-    if (intervals.empty())
-        return;
+    if (areWorkIntervalsDropped())
+        return nullptr;
+
+    std::unique_ptr<WorkIntervalsSlot> slot;
+    try
+    {
+        slot = std::make_unique<WorkIntervalsSlot>();
+    }
+    catch (const Exception & e)
+    {
+        if (e.code() != ErrorCodes::MEMORY_LIMIT_EXCEEDED)
+            throw;
+
+        dropWorkIntervals();
+        return nullptr;
+    }
+
+    slot->next = work_intervals_slots.load(std::memory_order_relaxed);
+    while (!work_intervals_slots.compare_exchange_weak(slot->next, slot.get(), std::memory_order_release, std::memory_order_relaxed))
+    {
+    }
+
+    return slot.release();
+}
+
+bool StepProfiler::recordWorkInterval(WorkIntervalsSlot & slot, const WorkInterval & interval)
+{
+    size_t capacity = 0;
+    {
+        std::lock_guard lock(slot.mutex);
+
+        /// Checked under the lock: `dropWorkIntervals` sets the flag before it takes the lock to free the intervals.
+        if (areWorkIntervalsDropped())
+            return false;
+
+        if (slot.intervals.size() < slot.intervals.capacity())
+        {
+            /// Within the capacity, so it does not allocate.
+            slot.intervals.push_back(interval);
+            return true;
+        }
+
+        capacity = slot.intervals.capacity();
+    }
+
+    /// Grown outside of the lock: the allocation may go over a memory limit, and the memory tracker then calls `releaseMemory`,
+    /// which takes the lock. If the intervals do not fit even so, they are dropped: running out of memory for them must not fail
+    /// the query.
+    WorkIntervals grown;
+    try
+    {
+        grown.reserve(std::max(2 * capacity, initial_work_intervals_capacity));
+    }
+    catch (const Exception & e)
+    {
+        if (e.code() != ErrorCodes::MEMORY_LIMIT_EXCEEDED)
+            throw;
+
+        dropWorkIntervals();
+        return false;
+    }
+
+    {
+        std::lock_guard lock(slot.mutex);
+
+        if (areWorkIntervalsDropped())
+            return false;
+
+        /// Within the capacity of `grown`, so they do not allocate.
+        grown.insert(grown.end(), slot.intervals.begin(), slot.intervals.end());
+        grown.push_back(interval);
+        slot.intervals.swap(grown);
+    }
+
+    /// The old intervals, now in `grown`, are freed outside of the lock.
+    return true;
+}
+
+WorkIntervalsPerThread StepProfiler::extractWorkIntervals(UInt64 rebase_origin_ns)
+{
+    WorkIntervalsPerThread intervals_per_thread;
 
     try
     {
-        std::lock_guard lock(mutex);
+        for (auto * slot = work_intervals_slots.load(std::memory_order_acquire); slot; slot = slot->next)
+        {
+            WorkIntervals intervals;
+            {
+                std::lock_guard lock(slot->mutex);
+                intervals.swap(slot->intervals);
+            }
 
-        /// Checked under the lock, so that nothing is added after `dropWorkIntervals` has freed the rest.
-        if (areWorkIntervalsDropped())
-            return;
+            if (intervals.empty())
+                continue;
 
-        intervals_per_thread.push_back(std::move(intervals));
+            for (auto & interval : intervals)
+                interval.start_of_interval_ns -= rebase_origin_ns;
+
+            /// Outside of the lock, as it allocates.
+            intervals_per_thread.push_back(std::move(intervals));
+        }
     }
     catch (const Exception & e)
     {
@@ -110,37 +198,28 @@ void StepProfiler::addWorkIntervals(WorkIntervals intervals)
 
         dropWorkIntervals();
     }
-}
 
-WorkIntervalsPerThread StepProfiler::extractWorkIntervals(UInt64 rebase_origin_ns)
-{
-    std::lock_guard lock(mutex);
-
-    for (auto & thread_intervals : intervals_per_thread)
-        for (auto & interval : thread_intervals)
-            interval.start_of_interval_ns -= rebase_origin_ns;
-
-    return std::move(intervals_per_thread);
-}
-
-bool StepProfiler::tryChargeWorkIntervalsMemory(size_t bytes)
-{
+    /// The memory tracker may have dropped the intervals while they were taken out of the slots, the rest of them with it.
     if (areWorkIntervalsDropped())
-        return false;
+        return {};
 
-    const UInt64 total = work_intervals_memory.fetch_add(bytes, std::memory_order_relaxed) + bytes;
-    return work_intervals_memory_limit == 0 || total <= work_intervals_memory_limit;
+    return intervals_per_thread;
 }
 
-void StepProfiler::dropWorkIntervals()
+void StepProfiler::dropWorkIntervals() noexcept
 {
+    std::lock_guard drop_lock(drop_mutex);
+
     work_intervals_dropped.store(true, std::memory_order_relaxed);
 
-    /// Freed when it goes out of scope, outside of the lock.
-    WorkIntervalsPerThread dropped;
+    for (auto * slot = work_intervals_slots.load(std::memory_order_acquire); slot; slot = slot->next)
     {
-        std::lock_guard lock(mutex);
-        dropped.swap(intervals_per_thread);
+        WorkIntervals dropped;
+        {
+            std::lock_guard lock(slot->mutex);
+            dropped.swap(slot->intervals);
+        }
+        /// Freed here, outside of the lock of the slot.
     }
 }
 
