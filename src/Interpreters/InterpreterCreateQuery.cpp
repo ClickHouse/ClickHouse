@@ -1090,6 +1090,16 @@ void throwIfTableFunctionCannotBeUsedToCreateTable(const ASTPtr & table_function
     throwIfNestedTableFunctionDependsOnCurrentUserGrants(table_function_ast, context);
 }
 
+/// Like its column types, the structure of an attached table may keep a state version 0.
+ContextPtr getTableFunctionContext(const ASTCreateQuery & create, const ContextPtr & context)
+{
+    if (!create.attach)
+        return context;
+    auto attach_context = Context::createCopy(context);
+    attach_context->setSetting("allow_suspicious_aggregate_function_version_0", 1);
+    return attach_context;
+}
+
 /// Whether `database_replicated_allow_only_replicated_engine` restricts the table being defined.
 bool isOnlyReplicatedEngineAllowed(LoadingStrictnessLevel mode, const DatabasePtr & database, const ContextPtr & context)
 {
@@ -1217,7 +1227,9 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
     /// A table function inherited by `CREATE TABLE copy AS src` from `src`.
     if (create.as_table_function)
         if (auto access = getRequiredAccessOfTableFunction(
-                create.as_table_function->ptr(), getContext(), isReplayedTableDefinition(mode, create, getContext())))
+                create.as_table_function->ptr(),
+                getTableFunctionContext(create, getContext()),
+                isReplayedTableDefinition(mode, create, getContext())))
             getContext()->checkAccess(*access);
 
     /// If this is a TimeSeries table then we need to normalize list of columns (add missing columns and reorder), and also set inner table engines.
@@ -1736,11 +1748,23 @@ void InterpreterCreateQuery::validateTableStructure(const ASTCreateQuery & creat
     if (isFreshDefinition(mode) && !create.isView())
     {
         DataTypeValidationSettings validation_settings(settings);
+        /// `ATTACH` and a DDL worker pin version 0 on unversioned state type names.
+        if (create.attach || getContext()->isDDLOrOnClusterInternal())
+            validation_settings.allow_suspicious_aggregate_function_version_0 = true;
         for (const auto & name_and_type_pair : properties.columns.getAllPhysical())
         {
             validateDataType(name_and_type_pair.type, validation_settings);
             validateAggregateFunctionTypes(name_and_type_pair.type, settings);
         }
+
+        /// `ALIAS` and `EPHEMERAL` columns are persisted by their type name too.
+        DataTypeValidationSettings version_0_settings;
+        version_0_settings.allow_suspicious_aggregate_function_version_0 = validation_settings.allow_suspicious_aggregate_function_version_0;
+        version_0_settings.validate_nested_types = validation_settings.validate_nested_types;
+        for (const auto & name_and_type_pair : properties.columns.getAliases())
+            validateDataType(name_and_type_pair.type, version_0_settings);
+        for (const auto & name_and_type_pair : properties.columns.getEphemeral())
+            validateDataType(name_and_type_pair.type, version_0_settings);
     }
 }
 
@@ -3375,8 +3399,9 @@ bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "SQL SECURITY is not supported for tables created from a table function");
 
         auto table_function_ast = create.as_table_function->ptr();
+        auto table_function_context = getTableFunctionContext(create, getContext());
         auto table_function = TableFunctionFactory::instance().get(
-            table_function_ast, getContext(), isReplayedTableDefinition(mode, create, getContext()), /* creates_table = */ true);
+            table_function_ast, table_function_context, isReplayedTableDefinition(mode, create, getContext()), /* creates_table = */ true);
 
         /// Already checked in `getTablePropertiesAndNormalizeCreateQuery` when the structure was inferred
         /// from the function; a definition with an explicit column list skips that inference and is
@@ -3392,7 +3417,7 @@ bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
         /// In case of CREATE AS table_function() query we should use global context
         /// in storage creation because there will be no query context on server startup
         /// and because storage lifetime is bigger than query context lifetime.
-        res = table_function->execute(table_function_ast, getContext(), create.getTable(), properties.columns, /*use_global_context=*/true, /*is_insert_query=*/true);
+        res = table_function->execute(table_function_ast, table_function_context, create.getTable(), properties.columns, /*use_global_context=*/true, /*is_insert_query=*/true);
         res->renameInMemory({create.getDatabase(), create.getTable(), create.uuid});
 
         /// A table engine picks the comment up from the arguments the storage factory passes to it,
@@ -4672,7 +4697,7 @@ AccessRightsElements InterpreterCreateQuery::getRequiredAccess() const
     /// Required here, not where the table is built: `ON CLUSTER` and `Replicated` databases build it with full access.
     if (create.as_table_function)
         if (auto access = getRequiredAccessOfTableFunction(
-                create.as_table_function->ptr(), getContext(), /*is_replayed_definition=*/ false))
+                create.as_table_function->ptr(), getTableFunctionContext(create, getContext()), /*is_replayed_definition=*/ false))
             required_access.push_back(std::move(*access));
 
     /// `ATTACH TABLE ... FROM '<path>'` reads a directory in `user_files` as the table data and then moves it to the
