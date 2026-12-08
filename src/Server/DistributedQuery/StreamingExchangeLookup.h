@@ -27,7 +27,9 @@ ExchangeLookupPtr createStreamingExchangeLookup(
     /// Auth token presented when opening the exchange connection; empty leaves the
     /// connection unauthenticated.
     const String & auth_token,
-    CompressionCodecPtr codec);
+    CompressionCodecPtr codec,
+    /// The revision of the blocks of all its streams (see `DistributedPlanFormats`).
+    UInt64 native_revision);
 
 }
 

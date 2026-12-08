@@ -16,7 +16,7 @@ using CompressionCodecPtr = std::shared_ptr<ICompressionCodec>;
 class StreamingExchangeSerializingTransform final : public ISimpleTransform
 {
 public:
-    StreamingExchangeSerializingTransform(SharedHeader input_header, CompressionCodecPtr codec_);
+    StreamingExchangeSerializingTransform(SharedHeader input_header, CompressionCodecPtr codec_, UInt64 native_revision_);
 
     String getName() const override { return "StreamingExchangeSerializingTransform"; }
 
@@ -25,6 +25,7 @@ protected:
 
 private:
     const CompressionCodecPtr codec;
+    const UInt64 native_revision;
     /// What the writer derived from the column types of this transform, for all its packets.
     NativeWriterTypeCache type_cache;
 };

@@ -3,6 +3,7 @@
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/DequeWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <Core/DistributedPlanFormats.h>
 #include <memory>
 #include <ranges>
 #include <stack>
@@ -1236,6 +1237,7 @@ void QueryPlan::convertToDistributed(const QueryPlanOptimizationSettings & optim
             exchange_descriptions,
             task_to_host_map ? ExchangeStreamSources{task_to_host_map->getExchangeStreamSourceHosts()} : ExchangeStreamSources{},
             temporary_files,
+            getDistributedPlanFormats(distributed_plan.formats_version),
             context,
             execute_locally,
             cancellation);

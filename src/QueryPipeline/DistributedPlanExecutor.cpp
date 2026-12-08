@@ -42,6 +42,7 @@
 #include <Processors/Sources/NativeCompressedSource.h>
 #include <Planner/Utils.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/ObjectStorageFactory.h>
+#include <Core/DistributedPlanFormats.h>
 #include <Core/ProtocolDefines.h>
 #include <Common/config_version.h>
 #include <IO/WriteBufferFromString.h>
@@ -196,8 +197,9 @@ private:
 class ExchangeViaTemporaryFiles : public IExchangeLookup
 {
 public:
-    explicit ExchangeViaTemporaryFiles(TemporaryFileLookupPtr temporary_files_)
+    ExchangeViaTemporaryFiles(TemporaryFileLookupPtr temporary_files_, UInt64 native_revision_)
         : temporary_files(std::move(temporary_files_))
+        , native_revision(native_revision_)
     {
     }
 
@@ -211,7 +213,8 @@ public:
                 "Object storage for Persisted exchanges is not configured, exchange stream id: {}",
                 exchange_stream_id.toString());
         auto file_name = exchange_stream_id.toString();
-        return std::make_shared<NativeCompressedSink>(input_header, temporary_files->getTemporaryFileForWriting(file_name), file_name);
+        return std::make_shared<NativeCompressedSink>(
+            input_header, temporary_files->getTemporaryFileForWriting(file_name), file_name, native_revision);
     }
 
     /// `advisory` is ignored: a persisted stream is read only after its producer finished, and a
@@ -229,11 +232,13 @@ public:
 
         auto file_name = exchange_stream_id.toString();
         std::unique_ptr<QueryPipelineBuilder> pipeline_ptr = std::make_unique<QueryPipelineBuilder>();
-        return std::make_shared<NativeCompressedSource>(output_header, temporary_files->getTemporaryFileForReading(file_name), file_name);
+        return std::make_shared<NativeCompressedSource>(
+            output_header, temporary_files->getTemporaryFileForReading(file_name), file_name, native_revision);
     }
 
 private:
     TemporaryFileLookupPtr temporary_files;
+    const UInt64 native_revision;
 };
 
 /// Simple implementation of streaming exchange for local execution.
@@ -728,6 +733,7 @@ ExchangeLookupPtr createExchangeLookup(
     const ExchangeDescriptions & exchanges_,
     const ExchangeStreamSources & exchange_stream_sources,
     TemporaryFileLookupPtr temporary_files_,
+    const DistributedPlanFormats & formats,
     ContextPtr context,
     bool execute_locally,
     DistributedQueryCancellationPtr cancellation)
@@ -738,7 +744,7 @@ ExchangeLookupPtr createExchangeLookup(
         return std::make_shared<ExchangeViaChunks>(query_id);
     }
 
-    auto persisted_exchanges = std::make_shared<ExchangeViaTemporaryFiles>(temporary_files_);
+    auto persisted_exchanges = std::make_shared<ExchangeViaTemporaryFiles>(temporary_files_, formats.native_revision);
 
     bool has_streaming_exchange = false;
     for (const auto & [exchange_id, exchange] : exchanges_)
@@ -787,7 +793,7 @@ ExchangeLookupPtr createExchangeLookup(
     /// the query context (empty when connection authentication is not configured).
     auto streaming_exchanges = createStreamingExchangeLookup(
         query_id, ExchangeConnections::instance(), sources_with_ports, std::move(cancellation), /*auth_token=*/ String{},
-        streamingExchangeCompressionCodec(context->getSettingsRef()));
+        streamingExchangeCompressionCodec(context->getSettingsRef()), formats.native_revision);
     return std::make_shared<AllKindsExchangeLookup>(exchanges_, persisted_exchanges, streaming_exchanges);
 #else
     UNUSED(exchange_stream_sources, context, cancellation);
@@ -974,6 +980,7 @@ void doExecuteTask(const DistributedQueryTaskDescription & task_description, Obj
         task_description.exchanges,
         task_description.exchange_stream_sources,
         temporary_files,
+        pipeline_settings.distributed_plan_formats,
         context,
         execute_locally,
         /*cancellation=*/ nullptr);
@@ -1040,7 +1047,8 @@ void doExecuteTask(const DistributedQueryTaskDescription & task_description, Obj
             descriptor.filter_key,
             descriptor.key_column_type,
             descriptor.geometry,
-            context->getRuntimeFilterLookup());
+            context->getRuntimeFilterLookup(),
+            pipeline_settings.distributed_plan_formats.native_revision);
         if (context->getSettingsRef()[Setting::enable_join_runtime_filters_index_analysis])
             merge->enableIndexAnalysis();
         partials.addTransform(std::move(merge));

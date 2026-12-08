@@ -96,7 +96,8 @@ public:
         const RuntimeFilterGeometry & geometry_,
         String filter_key_,
         String filter_name_,
-        ContextPtr query_context_)
+        ContextPtr query_context_,
+        UInt64 native_revision_)
         : IProcessor({header}, {header, std::move(partials_header)})
         , task_filter(std::move(task_filter_))
         , filter_column_position(header->getPositionByName(filter_column_name_))
@@ -106,6 +107,7 @@ public:
         , filter_name(std::move(filter_name_))
         , geometry(geometry_)
         , query_context(std::move(query_context_))
+        , native_revision(native_revision_)
         , partial(
               std::make_unique<AdaptiveSetRuntimeFilter>(
                   filter_column_target_type,
@@ -211,7 +213,7 @@ public:
 
         /// Serialize first: the filter is moved into the lookup below, where `add` calls `finishInsert`.
         WriteBufferFromOwnString out;
-        task_filter->filter->serialize(out);
+        task_filter->filter->serialize(out, native_revision);
         /// Register the finished filter in this task's lookup for the `__applyFilter` sites of the
         /// same stage. All streams have merged in, so it expects no more merges.
         if (!query_context)
@@ -239,6 +241,8 @@ private:
     const String filter_name;
     const RuntimeFilterGeometry geometry;
     ContextPtr query_context;
+    /// The revision of the exact set in the serialized partial (see `DistributedPlanFormats`).
+    const UInt64 native_revision;
     std::unique_ptr<AdaptiveSetRuntimeFilter> partial;
     Chunk data_chunk;
     Chunk partial_chunk;
@@ -347,7 +351,8 @@ void BuildRuntimeFilterStep::transformPipelineForTransport(QueryPipelineBuilder 
                     build_options.geometry,
                     filter_key,
                     filter_name,
-                    CurrentThread::get().tryGetQueryContext());
+                    CurrentThread::get().tryGetQueryContext(),
+                    settings.distributed_plan_formats.native_revision);
                 connect(*port, builder->getInputs().front());
                 connect(builder->getOutputs().back(), *resize_input++);
                 result.emplace_back(std::move(builder));

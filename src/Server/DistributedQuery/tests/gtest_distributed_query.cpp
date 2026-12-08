@@ -18,6 +18,7 @@
 
 #include <Compression/CompressedWriteBuffer.h>
 #include <Core/Block.h>
+#include <Core/DistributedPlanFormats.h>
 #include <Core/Field.h>
 #include <Core/Names.h>
 #include <Core/ProtocolDefines.h>
@@ -92,9 +93,10 @@ public:
 
     [[nodiscard]] String getName() const override { return "ReadFromFile"; }
 
-    void initializePipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings & /*settings*/) override
+    void initializePipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings & settings) override
     {
-        pipeline.init(Pipe(std::make_shared<NativeCompressedSource>(output_header, std::make_unique<ReadBufferFromFile>(file_name), file_name)));
+        pipeline.init(Pipe(std::make_shared<NativeCompressedSource>(
+            output_header, std::make_unique<ReadBufferFromFile>(file_name), file_name, settings.distributed_plan_formats.native_revision)));
     }
 
     void serialize(Serialization & ctx) const override
@@ -214,7 +216,7 @@ static SharedHeader prepareSourceFileInNativeFormat(const String & file_name, co
 
     {
         auto file_buffer = std::make_unique<WriteBufferFromFile>(file_name);
-        NativeCompressedSink sink(shared_header, *file_buffer, file_name);
+        NativeCompressedSink sink(shared_header, *file_buffer, file_name, DBMS_DISTRIBUTED_PLAN_FORMATS.native_revision);
 
         auto reader = std::make_shared<TabSeparatedRowInputFormat>(
             shared_header, read_buffer, IRowInputFormat::Params{}, true, true, false, FormatSettings{});
@@ -758,8 +760,8 @@ TEST_F(DistributedQueryTest, InMemoryExchangeStreamWithoutColumns)
     /// In-memory exchanges are kept per query id for the whole process, so a fixed id would make a
     /// repeated run read the exchange the previous run already used.
     auto exchange_lookup = createExchangeLookup(
-        toString(UUIDHelpers::generateV4()), ExchangeDescriptions{}, ExchangeStreamSources{}, /*temporary_files_=*/ nullptr, context,
-        /*execute_locally=*/true, /*cancellation=*/ nullptr);
+        toString(UUIDHelpers::generateV4()), ExchangeDescriptions{}, ExchangeStreamSources{}, /*temporary_files_=*/ nullptr,
+        DBMS_DISTRIBUTED_PLAN_FORMATS, context, /*execute_locally=*/true, /*cancellation=*/ nullptr);
 
     auto header = std::make_shared<const Block>();
     const ExchangeStreamId stream_id("test_exchange", 0, 0);

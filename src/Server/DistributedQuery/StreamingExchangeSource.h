@@ -40,12 +40,14 @@ public:
         String host_,
         UInt16 port_,
         DistributedQueryCancellationPtr cancellation_,
+        UInt64 native_revision_,
         String auth_token_ = {},
         bool output_is_serialized_ = false,
         bool advisory_ = false)
         : ISource(output_is_serialized_ ? StreamingExchangeProtocol::packetStreamHeader() : header_)
         , output_is_serialized(output_is_serialized_)
         , advisory(advisory_)
+        , native_revision(native_revision_)
         , host(std::move(host_))
         , port(port_)
         , query_id(std::move(query_id_))
@@ -101,6 +103,8 @@ private:
 
     const bool output_is_serialized;
     const bool advisory;
+    /// The revision of the blocks it reads (see `DistributedPlanFormats`).
+    const UInt64 native_revision;
     const String host;
     const UInt16 port;
     const String query_id;

@@ -31,6 +31,7 @@
 #include <Common/tests/gtest_global_context.h>
 #include <Common/tests/gtest_global_register.h>
 #include <Core/Block.h>
+#include <Core/DistributedPlanFormats.h>
 #include <DataTypes/DataTypeAggregateFunction.h>
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypesNumber.h>
@@ -203,7 +204,7 @@ QueryPipeline makeSendingPipeline(
     builder.init(Pipe::unitePipes(std::move(pipes)));
     builder.addSimpleTransform([](const SharedHeader & stream_header)
     {
-        return std::make_shared<StreamingExchangeSerializingTransform>(stream_header, CompressionCodecFactory::instance().getDefaultCodec());
+        return std::make_shared<StreamingExchangeSerializingTransform>(stream_header, CompressionCodecFactory::instance().getDefaultCodec(), DBMS_DISTRIBUTED_PLAN_FORMATS.native_revision);
     });
     builder.resize(1);
     builder.setSinks([&](const SharedHeader & stream_header, Pipe::StreamType)
@@ -236,6 +237,7 @@ QueryPipeline makeReceivingPipeline(
         "127.0.0.1",
         port,
         /*cancellation_=*/ nullptr,
+        DBMS_DISTRIBUTED_PLAN_FORMATS.native_revision,
         /*auth_token_=*/ String{},
         source_hands_packets,
         advisory);
@@ -245,7 +247,7 @@ QueryPipeline makeReceivingPipeline(
     if (source_hands_packets)
         builder.addSimpleTransform([&](const SharedHeader &)
         {
-            return std::make_shared<StreamingExchangeDeserializingTransform>(header, "exchange");
+            return std::make_shared<StreamingExchangeDeserializingTransform>(header, "exchange", DBMS_DISTRIBUTED_PLAN_FORMATS.native_revision);
         });
     if (limit_rows)
         builder.addTransform(std::make_shared<LimitTransform>(header, *limit_rows, /*offset_=*/ 0));
@@ -536,7 +538,7 @@ TEST(StreamingExchangeTransport, EmptyChunkIsDataOnAColumnlessStream)
         QueryPipelineBuilder builder;
         builder.init(Pipe(std::make_shared<SourceFromChunks>(header, std::move(chunks))));
         builder.addSimpleTransform([](const SharedHeader & stream_header) { return std::make_shared<EmptyOneRowChunks>(stream_header); });
-        builder.addSimpleTransform([](const SharedHeader & stream_header) { return std::make_shared<StreamingExchangeSerializingTransform>(stream_header, CompressionCodecFactory::instance().getDefaultCodec()); });
+        builder.addSimpleTransform([](const SharedHeader & stream_header) { return std::make_shared<StreamingExchangeSerializingTransform>(stream_header, CompressionCodecFactory::instance().getDefaultCodec(), DBMS_DISTRIBUTED_PLAN_FORMATS.native_revision); });
         auto future_connection = exchange.connections->getConnection("query", "stream");
         builder.setSinks([&](const SharedHeader & stream_header, Pipe::StreamType)
         {
@@ -582,7 +584,7 @@ TEST(StreamingExchangeTransport, SenderStallsAtThePendingCapAndResumes)
 
     QueryPipelineBuilder builder;
     builder.init(Pipe(std::make_shared<SourceFromChunks>(header, std::move(input))));
-    builder.addSimpleTransform([](const SharedHeader & stream_header) { return std::make_shared<StreamingExchangeSerializingTransform>(stream_header, CompressionCodecFactory::instance().getDefaultCodec()); });
+    builder.addSimpleTransform([](const SharedHeader & stream_header) { return std::make_shared<StreamingExchangeSerializingTransform>(stream_header, CompressionCodecFactory::instance().getDefaultCodec(), DBMS_DISTRIBUTED_PLAN_FORMATS.native_revision); });
     auto future_connection = exchange.connections->getConnection("query", "stream");
     builder.setSinks([&](const SharedHeader & stream_header, Pipe::StreamType)
     {
@@ -807,7 +809,8 @@ ExchangeLookupPtr makeLookup(ExchangeConnectionsPtr connections, const ExchangeS
         sources,
         /*cancellation=*/ nullptr,
         /*auth_token=*/ String{},
-        CompressionCodecFactory::instance().getDefaultCodec());
+        CompressionCodecFactory::instance().getDefaultCodec(),
+        DBMS_DISTRIBUTED_PLAN_FORMATS.native_revision);
 }
 
 /// Like `receiveFrom`, with the source built as a receive step builds it: by `receiveExchangeStreams`
@@ -875,7 +878,8 @@ TEST(StreamingExchangeTransport, SourceRejectsMalformedPackets)
         {
             WriteBufferFromOwnString packets;
             const auto header = makeHeader();
-            const size_t first = StreamingExchangeProtocol::writeDataPacket(makeChunk(0, 3), header, packets, CompressionCodecFactory::instance().getDefaultCodec());
+            const size_t first = StreamingExchangeProtocol::writeDataPacket(
+                makeChunk(0, 3), header, packets, CompressionCodecFactory::instance().getDefaultCodec(), DBMS_DISTRIBUTED_PLAN_FORMATS.native_revision);
             const size_t marker = StreamingExchangeProtocol::writeEndOfStreamPacket(packets);
             packets.finalize();
             std::string bytes = packets.str();
@@ -991,7 +995,7 @@ TEST(StreamingExchangeTransport, OnlyTheEmptyEndOfStreamMarkerIsAccepted)
     auto packet_of = [](const String & body)
     {
         ReadBufferFromMemory in(body.data(), body.size());
-        return StreamingExchangeProtocol::readDataPacketBody(in, Block{}, "test stream");
+        return StreamingExchangeProtocol::readDataPacketBody(in, Block{}, "test stream", DBMS_DISTRIBUTED_PLAN_FORMATS.native_revision);
     };
     auto expect_rejected = [](auto && read, const char * what, const char * reader)
     {
@@ -1202,7 +1206,7 @@ std::vector<SocketBufferOptions> exchangeSocketBuffers()
     builder.addSimpleTransform([](const SharedHeader & stream_header)
     {
         return std::make_shared<StreamingExchangeSerializingTransform>(
-            stream_header, CompressionCodecFactory::instance().getDefaultCodec());
+            stream_header, CompressionCodecFactory::instance().getDefaultCodec(), DBMS_DISTRIBUTED_PLAN_FORMATS.native_revision);
     });
     if (!hold)
     {
@@ -1421,7 +1425,7 @@ Chunk makePartialChunk(size_t keys)
     filter.boundExactSetByKeyBytes();
     filter.insert(makeChunk(0, keys).getColumns().front());
     WriteBufferFromOwnString out;
-    filter.serialize(out);
+    filter.serialize(out, DBMS_DISTRIBUTED_PLAN_FORMATS.native_revision);
     auto column = ColumnString::create();
     column->insertData(out.str().data(), out.str().size());
     return Chunk(Columns{std::move(column)}, 1);

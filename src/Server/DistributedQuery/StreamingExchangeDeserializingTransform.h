@@ -12,7 +12,7 @@ namespace DB
 class StreamingExchangeDeserializingTransform final : public ISimpleTransform
 {
 public:
-    StreamingExchangeDeserializingTransform(SharedHeader output_header, String exchange_id_);
+    StreamingExchangeDeserializingTransform(SharedHeader output_header, String exchange_id_, UInt64 native_revision_);
 
     String getName() const override { return "StreamingExchangeDeserializingTransform"; }
 
@@ -22,6 +22,7 @@ protected:
 private:
     /// For messages.
     const String exchange_id;
+    const UInt64 native_revision;
     /// The types of the packets that this transform has read, for all its packets.
     NativeReaderTypeCache type_cache;
 };

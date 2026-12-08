@@ -91,12 +91,13 @@ namespace StreamingExchangeProtocol
     /// columns of `header` compressed with `codec`. A chunk without rows or columns is a data packet
     /// too; only `writeEndOfStreamPacket` ends the stream. The body size in the packet header is known
     /// only after the block is serialized; the caller fills it in with `finishDataPacket` once it can
-    /// address the written bytes. Returns the offset of the packet in `out`. A sender passes its own
-    /// `type_cache` with every packet, so that the type name and the serialization of each column type
-    /// are made only once (see `NativeWriterTypeCache`).
+    /// address the written bytes. Returns the offset of the packet in `out`. The block is written at
+    /// `native_revision` (see `DistributedPlanFormats`). A sender passes its own `type_cache` with every
+    /// packet, so that the type name and the serialization of each column type are made only once (see
+    /// `NativeWriterTypeCache`).
     size_t writeDataPacket(
         const Chunk & chunk, const SharedHeader & header, WriteBuffer & out, const CompressionCodecPtr & codec,
-        NativeWriterTypeCache * type_cache = nullptr);
+        UInt64 native_revision, NativeWriterTypeCache * type_cache = nullptr);
 
     /// Appends the end-of-stream packet to `out`: the end-of-stream flag, no rows, no columns and
     /// nothing else. The packet is complete, its header carries the body size. Returns the offset of
@@ -131,10 +132,11 @@ namespace StreamingExchangeProtocol
     /// Parses a Data packet body written by `writeDataPacket`: the flags, the counts, the aggregation
     /// chunk number and the compressed Native block with the columns of `header`. A final packet must
     /// be the empty end-of-stream marker, checked as in `readDataPacketPrefix`. `stream_name` is for
-    /// messages. A receiver passes its own `type_cache` with every packet, so that the column types are
-    /// parsed only once (see `NativeReaderTypeCache`).
+    /// messages. The block is read at `native_revision`. A receiver passes its own `type_cache` with every
+    /// packet, so that the column types are parsed only once (see `NativeReaderTypeCache`).
     DataPacket readDataPacketBody(
-        ReadBuffer & body, const Block & header, const String & stream_name, NativeReaderTypeCache * type_cache = nullptr);
+        ReadBuffer & body, const Block & header, const String & stream_name, UInt64 native_revision,
+        NativeReaderTypeCache * type_cache = nullptr);
 
     /// The peer address for messages; a socket whose peer is gone may not know it anymore.
     String describePeer(const Poco::Net::StreamSocket & socket);
