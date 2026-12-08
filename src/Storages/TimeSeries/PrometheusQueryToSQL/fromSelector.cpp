@@ -238,8 +238,9 @@ SQLQueryPiece fromSelectorSampleTimestamps(
         auto ticks_per_second = makeASTFunction(
             "reinterpretAsInt64",
             makeASTFunction("CAST", make_intrusive<ASTLiteral>(1u), makeASTFunction("toTypeName", timestamp->clone())));
+        /// In Int128: a timestamp minus the start of a long DateTime64(9) range can be more than Int64 holds.
         auto range_start_ticks = makeASTFunction(
-            "toInt64",
+            "toInt128",
             makeASTFunction(
                 "multiply",
                 makeASTFunction(
@@ -248,7 +249,7 @@ SQLQueryPiece fromSelectorSampleTimestamps(
                     make_intrusive<ASTLiteral>(context.result_timestamp_scale)),
                 std::move(ticks_per_second)));
         ASTPtr ticks = makeASTFunction(
-            "minus", makeASTFunction("reinterpretAsInt64", std::move(timestamp)), std::move(range_start_ticks));
+            "minus", makeASTFunction("toInt128", makeASTFunction("reinterpretAsInt64", std::move(timestamp))), std::move(range_start_ticks));
         constexpr UInt64 low_part_size = 1ULL << 26;
         if (timestamp_kind == SampleTimestampKind::TICKS_HIGH)
             ticks = makeASTFunction("intDiv", std::move(ticks), make_intrusive<ASTLiteral>(low_part_size));

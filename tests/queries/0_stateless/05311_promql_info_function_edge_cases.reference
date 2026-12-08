@@ -26,3 +26,6 @@ label values with special characters are matched literally
 a statically empty argument, and a subquery whose inner range has no steps
 0
 0
+a DateTime64(9) range of about 292 years, whose relative timestamps do not fit Int64
+new
+new

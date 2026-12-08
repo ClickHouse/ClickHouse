@@ -122,7 +122,9 @@ namespace
     /// Whether the ticks of the sample timestamps read over `range` may not fit in a Float64 exactly (2^53 ticks), for the finest scale 9.
     bool needsWideTicks(const NodeEvaluationRange & range, const ConverterContext & context)
     {
-        const long double span = static_cast<long double>(range.end_time.value - range.start_time.value + range.window.value);
+        /// In `long double` from the start: the span of a DateTime64(9) range can be more than Int64 holds.
+        const long double span = static_cast<long double>(range.end_time.value) - static_cast<long double>(range.start_time.value)
+            + static_cast<long double>(range.window.value);
         return span * std::pow(10.0L, 9.0L - static_cast<long double>(context.result_timestamp_scale)) >= 9007199254740992.0L;
     }
 

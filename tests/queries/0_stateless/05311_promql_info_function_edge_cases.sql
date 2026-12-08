@@ -70,3 +70,13 @@ INSERT INTO ts_e (metric_name, tags, samples) VALUES ('m', map('job', '1'), [(to
 SELECT count() FROM prometheusQuery(ts_e, 'info(absent(vector(1)))', 110);
 SELECT count() FROM prometheusQuery(ts_e, 'info(m)[1s:15s]', 110);
 DROP TABLE ts_e;
+SELECT 'a DateTime64(9) range of about 292 years, whose relative timestamps do not fit Int64';
+CREATE TABLE ts_ns (samples Array(Tuple(DateTime64(9, 'UTC'), Float64))) ENGINE = TimeSeries;
+INSERT INTO ts_ns (metric_name, tags, samples) VALUES
+    ('metric', map('instance', 'a', 'job', '1'), [(toDateTime64('2192-04-10 23:42:17.854775900', 9, 'UTC'), 7)]),
+    ('target_info', map('instance', 'a', 'job', '1', 'data', 'old'), [(toDateTime64('2192-04-10 23:42:16.854775808', 9, 'UTC'), 1)]),
+    ('target_info', map('instance', 'a', 'job', '1', 'data', 'new'), [(toDateTime64('2192-04-10 23:42:16.854775810', 9, 'UTC'), 1)]);
+SELECT tags['data'] FROM prometheusQuery(ts_ns, 'info(metric)', toDateTime64('2192-04-10 23:42:17.854775900', 9, 'UTC'));
+SELECT tags['data'] FROM prometheusQueryRange(ts_ns, 'info(metric)', toDateTime64('1900-01-01', 9, 'UTC'),
+    toDateTime64('2192-04-10 23:42:17.854775900', 9, 'UTC'), toDecimal64('922337173.785477590', 9));
+DROP TABLE ts_ns;
