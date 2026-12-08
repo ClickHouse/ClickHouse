@@ -13,6 +13,11 @@ A view created before the first base file reads this file
 0
 1	2020-01-02 03:04:05.123456	(7)	0	['a',NULL]
 2	\N	\N	1	[]
+A table of the Hudi engine uses the same format settings before and after its first base file
+hudi_engine_after	Nullable(DateTime64(6, \'UTC\'))
+hudi_engine_before	Nullable(DateTime64(6, \'UTC\'))
+2021-11-18 02:30:00.123456
+2021-11-18 02:30:00.123456
 A table that was never written has the columns of hoodie.table.create.schema
 id	Nullable(Int64)
 name	Nullable(String)

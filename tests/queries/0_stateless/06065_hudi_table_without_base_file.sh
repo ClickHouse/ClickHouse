@@ -77,6 +77,25 @@ ${CLICKHOUSE_CLIENT} -q "
     SELECT id, ts, point, point IS NULL, tags FROM hudi_view ORDER BY id;
     DROP VIEW hudi_view"
 
+echo "A table of the Hudi engine uses the same format settings before and after its first base file"
+# The engine reads with the format settings of the server and of its SETTINGS clause, not with the ones of the session. The
+# base file has a local timestamp: its type and its time of day depend on `input_format_parquet_local_time_as_utc`.
+LOCAL_TIMESTAMP_FILE="${CUR_DIR}/data_delta_lake/kernel_golden/data-reader-timestamp_ntz/delta/tsNtzPartition=2013-07-05 17%3A01%3A00.123456/part-00000-6240e68e-2304-449a-a1e6-0e24866d3508.c000.snappy.parquet"
+LOCAL_TIMESTAMP='{"name":"tsNtz","type":["null",{"type":"long","logicalType":"local-timestamp-micros"}],"default":null}'
+created engine "hoodie.table.create.schema=$(schema "$LOCAL_TIMESTAMP")\n"
+${CLICKHOUSE_CLIENT} --input_format_parquet_local_time_as_utc 0 -q "
+    CREATE TABLE hudi_engine_before ENGINE = Hudi(s3_conn, filename='${TABLE_PATH}/engine/')"
+put_commit engine/.hoodie/20260101000000000.commit JSONEachRow "$(schema "$LOCAL_TIMESTAMP")"
+put engine/a_0-0-0_20260101000000000.parquet < "$LOCAL_TIMESTAMP_FILE"
+${CLICKHOUSE_CLIENT} --input_format_parquet_local_time_as_utc 0 -q "
+    CREATE TABLE hudi_engine_after ENGINE = Hudi(s3_conn, filename='${TABLE_PATH}/engine/');
+    SELECT table, type FROM system.columns
+    WHERE database = currentDatabase() AND table IN ('hudi_engine_before', 'hudi_engine_after') AND name = 'tsNtz' ORDER BY table;
+    SELECT tsNtz FROM hudi_engine_before SETTINGS session_timezone = 'Asia/Tokyo';
+    SELECT tsNtz FROM hudi_engine_after SETTINGS session_timezone = 'Asia/Tokyo';
+    DROP TABLE hudi_engine_before;
+    DROP TABLE hudi_engine_after"
+
 echo "A table that was never written has the columns of hoodie.table.create.schema"
 created never_written "hoodie.table.create.schema=$(schema "$ID" "$NAME")\n"
 describe never_written

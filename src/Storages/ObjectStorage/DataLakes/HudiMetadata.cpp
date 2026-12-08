@@ -763,8 +763,9 @@ void addAvroType(
 }
 
 /// The columns of the Avro schema `avro_schema` of a Hudi table, with the types that the Parquet reader infers from a
-/// Parquet file that has this schema and no row group.
-NamesAndTypesList getColumnsOfAvroSchema(const String & avro_schema, const String & table_path, const ContextPtr & context)
+/// Parquet file that has this schema and no row group, under the format settings that the table reads its files with.
+NamesAndTypesList getColumnsOfAvroSchema(
+    const String & avro_schema, const String & table_path, const std::optional<FormatSettings> & format_settings, const ContextPtr & context)
 {
     ParquetSchemaOfAvro schema{.table_path = table_path, .elements = {}, .named_types = {}, .expanded_references = {}};
     try
@@ -796,7 +797,7 @@ NamesAndTypesList getColumnsOfAvroSchema(const String & avro_schema, const Strin
     file.write("PAR1", 4);
 
     SingleReadBufferIterator iterator(std::make_unique<ReadBufferFromOwnString>(file.str()));
-    return readSchemaFromFormat("Parquet", std::nullopt, iterator, context).getAll();
+    return readSchemaFromFormat("Parquet", format_settings, iterator, context).getAll();
 }
 
 /// As Hudi does, the partition columns that `hoodie.datasource.write.drop.partition.columns` leaves out are added as strings.
@@ -1213,10 +1214,17 @@ HudiMetadata::HudiMetadata(ObjectStoragePtr object_storage_, StorageObjectStorag
 {
 }
 
+NamesAndTypesList HudiMetadata::getTableSchema(ContextPtr local_context) const
+{
+    return getTableSchemaForFormatSettings(local_context, std::nullopt);
+}
+
 /// The structure of a table that has base files is inferred from one of them, so nothing is returned for it. Without a
 /// base file, the schema is the one of the latest completed commit that has one, then `hoodie.table.create.schema`, as in
-/// Hudi. A view created before the first base file reads it with the types of this schema.
-NamesAndTypesList HudiMetadata::getTableSchema(ContextPtr local_context) const
+/// Hudi. A view created before the first base file reads it with the types of this schema. The inference uses
+/// `format_settings`, so that the same format settings apply before and after the first base file is written.
+NamesAndTypesList
+HudiMetadata::getTableSchemaForFormatSettings(ContextPtr local_context, const std::optional<FormatSettings> & format_settings) const
 {
 #if USE_AVRO && USE_PARQUET
     if (!getDataFiles(nullptr, local_context).empty())
@@ -1303,7 +1311,7 @@ NamesAndTypesList HudiMetadata::getTableSchema(ContextPtr local_context) const
     if (has_meta_fields)
         for (const auto & field : meta_fields)
             columns.emplace_back(String(field), std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>()));
-    auto data_columns = getColumnsOfAvroSchema(schema, table_path, local_context);
+    auto data_columns = getColumnsOfAvroSchema(schema, table_path, format_settings, local_context);
     addDroppedPartitionColumns(data_columns, *properties, table_path);
     for (auto & column : data_columns)
         if (!has_meta_fields || !std::ranges::contains(meta_fields, column.name))
@@ -1312,6 +1320,7 @@ NamesAndTypesList HudiMetadata::getTableSchema(ContextPtr local_context) const
 #else
     /// A commit can be an Avro file, and the types of a table are the ones of the Parquet reader.
     UNUSED(local_context);
+    UNUSED(format_settings);
     return {};
 #endif
 }
