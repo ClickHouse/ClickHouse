@@ -30,6 +30,11 @@ repeated blocks, then a new key	1001	1
 repeated blocks, then a new key, grace_hash	1001	1
 one key, any left	1	1
 one key, grace_hash	1000000	499999500000
+UInt16 keys, grace_hash	100	4500450
+UInt16 keys, legacy grace_hash	100	4500450
+UInt16 keys, hash	100	4500450
+UInt16 keys, right join, grace_hash	100000	4999950000	99910
+UInt16 keys, long rows, grace_hash	1700	816084150	170000
 one key, then NULL keys	1000000	499999500000	65409
 NULL keys, then one key	1000000	499999500000	934591
 NULL keys, then one key, left semi	1
@@ -64,6 +69,11 @@ repeated_blocks_grace_fits	0	0
 repeated_blocks_parallel1_fits	0	0
 new_key_after_repeated_blocks	1	1
 new_key_after_repeated_blocks_grace	0	1
+uint16_keys_grace	0	0
+uint16_keys_legacy_grace	0	0
+uint16_keys_hash	1	0
+uint16_keys_right	0	0
+uint16_keys_long_rows	0	1
 one_key_then_nulls	0	1
 nulls_then_one_key	0	1
 nulls_then_one_key_semi	0	0
@@ -78,6 +88,7 @@ full_mixed_cond_spills	1
 full_nullable_keys_spills	1
 duplicate_keys_spills	1
 new_key_after_repeated_blocks	1
+uint16_keys_hash	0
 serial_spills	1
 grace_spills	1
 repeated_blocks_fits	1

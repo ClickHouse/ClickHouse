@@ -328,6 +328,15 @@ bool HashJoin::earlyRoundMayFree() const
 
 bool HashJoin::limitReached() const { return build_state->limit_reached.load(std::memory_order_relaxed); }
 
+bool HashJoin::earlyRoundOverflowed() const { return build_state->early_round_overflowed.load(std::memory_order_relaxed); }
+
+size_t HashJoin::getEmptyTablesBytes() const
+{
+    if (!data || data->tables.empty())
+        return getRawByteCount();
+    return JoinSpillBudget::add(getRawByteCount(), cellFlagsBytes(data->tables.front()->bufferSizeInCells()));
+}
+
 bool HashJoin::checksLimits() const { return build_state->checks_limits.load(std::memory_order_relaxed); }
 
 bool HashJoin::stopStream(size_t stream)

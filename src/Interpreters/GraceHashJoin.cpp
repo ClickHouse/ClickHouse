@@ -384,6 +384,7 @@ GraceHashJoin::GraceHashJoin(
             .spilled_to_disk_operator = "join",
         }, table_join->temporaryFilesBufferSize(), table_join->temporaryFilesCodec()))
     , hash_join(makeInMemoryJoin("grace0"))
+    , empty_join_bytes(hash_join->getEmptyTablesBytes())
     , hash_join_sample_block(hash_join->savedBlockSample())
 {
     if (!GraceHashJoin::isSupported(table_join))
@@ -452,8 +453,9 @@ bool GraceHashJoin::checkSizeLimits() const
 
 bool GraceHashJoin::hasMemoryOverflow(size_t total_rows, size_t total_bytes) const
 {
-    /// A split that cannot separate the rows would repeat on every block, and one past `max_num_buckets` would fail the query.
-    if (!inMemoryRowsCanSplit() || getNumBuckets() * 2 > max_num_buckets)
+    /// A split that cannot separate the rows would repeat on every block, one past `max_num_buckets` would fail the query, and
+    /// one that does not help would only add the write buffers of its files.
+    if (!inMemoryRowsCanSplit() || getNumBuckets() * 2 > max_num_buckets || !splitHelps())
         return false;
     bool has_overflow = spill_budget && spill_budget->exhausted();
 
@@ -1098,6 +1100,7 @@ void GraceHashJoin::startInMemoryJoin(size_t bucket_index, size_t parallel_strea
     /// The empty tables of the new join count against the spill budget, so release the old join first.
     hash_join.reset();
     hash_join = makeInMemoryJoin(fmt::format("grace{}", bucket_index), parallel_streams);
+    empty_join_bytes = hash_join->getEmptyTablesBytes();
     in_memory_hash.store(no_in_memory_rows, std::memory_order_relaxed);
     bucket_wave_workers = 0;
     bucket_sealed = false;
@@ -1118,8 +1121,10 @@ bool GraceHashJoin::canForceRepartition() const
 
 size_t GraceHashJoin::memoryFreedBySplit() const
 {
-    /// A split moves about half of the bucket to disk, and adds as many buckets as there are, each with two files.
-    const size_t moved = JoinSpillBudget::add(hash_join->getRawByteCount(), hash_join->getNextRoundBytes()) / 2;
+    /// A split moves about half of the bucket to disk, but not the empty tables that the new join starts with, and adds as many
+    /// buckets as there are, each with two files.
+    const size_t bytes = JoinSpillBudget::add(hash_join->getRawByteCount(), hash_join->getNextRoundBytes());
+    const size_t moved = (bytes > empty_join_bytes ? bytes - empty_join_bytes : 0) / 2;
     const size_t file_buffers = getTemporaryFileWriteBuffersSize(tmp_data->getSettings().buffer_size);
     const size_t added = JoinSpillBudget::mul(JoinSpillBudget::mul(getNumBuckets(), 2), file_buffers);
     return moved > added ? moved - added : 0;
@@ -1131,6 +1136,15 @@ bool GraceHashJoin::spillBudgetHasRoomFor(const Block & block) const
         return true;
     const size_t needed = JoinSpillBudget::add(block.allocatedBytes(), hash_join->getNextRoundBytes());
     return JoinSpillBudget::add(spill_budget->getUsed(), needed) < spill_budget->getLimit();
+}
+
+bool GraceHashJoin::splitHelps() const
+{
+    /// A split starts the join of the bucket again with the same empty tables, such as the whole table of `UInt16` keys.
+    const size_t max_bytes = table_join->sizeLimits().max_bytes;
+    const bool fits = (!spill_budget || empty_join_bytes < spill_budget->getLimit())
+        && (!table_join->legacyJoinSizeLimitsTriggerSpilling() || !max_bytes || empty_join_bytes < max_bytes);
+    return fits || memoryFreedBySplit();
 }
 
 bool GraceHashJoin::inMemoryRowsCanSplit() const
@@ -1373,8 +1387,9 @@ void GraceHashJoin::addBlockToJoinImpl(
         if (hash_join && hash_join->supportParallelJoin() && buckets_snapshot.size() == getNumBuckets() && !stop_after_current_bucket
             && (in_memory == no_in_memory_rows || in_memory == mixed_in_memory_hashes) && !overflows())
         {
-            const auto spill_check
-                = buckets_snapshot.size() * 2 <= max_num_buckets ? HashJoin::SpillCheck::Refuse : HashJoin::SpillCheck::CountOnly;
+            const auto spill_check = buckets_snapshot.size() * 2 <= max_num_buckets && (!spill_budget || splitHelps())
+                ? HashJoin::SpillCheck::Refuse
+                : HashJoin::SpillCheck::CountOnly;
             if (hash_join->tryAddBlockToJoin(current_block, context.callerChecksLimits(), spill_check) != HashJoin::AddBlockResult::Refused)
             {
                 addInMemoryHash(scatterHashOf(current_block), /*stored=*/true);
@@ -1423,12 +1438,14 @@ void GraceHashJoin::addBlockToJoinImpl(
             return;
         }
 
-        /// A refused block splits the bucket. A split cannot separate rows of one hash, it throws at the bucket limit, and it may
-        /// not free memory: in those cases the block goes in unchecked, and its size after the insert decides.
+        /// A refused block splits the bucket. A split cannot separate rows of one hash, it throws at the bucket limit, it may not
+        /// help with a spill budget that the empty tables fill, and it may not free memory: in those cases the block goes in
+        /// unchecked, and its size after the insert decides.
         const auto block_hash = scatterHashOf(current_block);
         const UInt64 in_memory = in_memory_hash.load(std::memory_order_relaxed);
         const bool split_cannot_separate = block_hash && (in_memory == no_in_memory_rows || in_memory == *block_hash);
-        const bool can_split = !split_cannot_separate && current_buckets.size() * 2 <= max_num_buckets;
+        const bool can_split
+            = !split_cannot_separate && current_buckets.size() * 2 <= max_num_buckets && (!spill_budget || splitHelps());
         const auto spill_check = can_split ? HashJoin::SpillCheck::Refuse : HashJoin::SpillCheck::CountOnly;
         bool refused = false;
         bool stored = addToInMemoryJoin(current_block, context, spill_check, refused);
@@ -1448,9 +1465,10 @@ void GraceHashJoin::addBlockToJoinImpl(
                 stop_after_current_bucket = true;
             else if (freed > 0)
                 stored = addToInMemoryJoin(current_block, context, spill_check, refused);
-            /// The spill budget has room for the block, so the memory limits refused it, and a split that frees no memory
-            /// cannot make room for it.
-            if (refused && !stop_after_current_bucket && !memoryFreedBySplit() && spillBudgetHasRoomFor(current_block))
+            /// A split that frees no memory cannot make room for a block that the memory limits refused while the spill budget
+            /// has room for it, or that a spill budget filled by the empty tables refused.
+            if (refused && !stop_after_current_bucket && !memoryFreedBySplit()
+                && (spillBudgetHasRoomFor(current_block) || !splitHelps()))
                 stored = addToInMemoryJoin(current_block, context, HashJoin::SpillCheck::CountOnly, refused);
         }
         if (stop_after_current_bucket)
@@ -1523,8 +1541,11 @@ size_t GraceHashJoin::beginNextBucketWave()
                     fit = hash_join->closeLastRound();
                 else
                 {
+                    /// A last round goes in unchecked when a split does not help, unless an early round did not fit: only a split
+                    /// rebuilds the maps then.
+                    bucket_wave_refuses = canForceRepartition() && (splitHelps() || hash_join->earlyRoundOverflowed());
                     const auto start
-                        = hash_join->openLastRound(canForceRepartition() ? HashJoin::SpillCheck::Refuse : HashJoin::SpillCheck::CountOnly);
+                        = hash_join->openLastRound(bucket_wave_refuses ? HashJoin::SpillCheck::Refuse : HashJoin::SpillCheck::CountOnly);
                     if (start.status == HashJoin::LastRoundStatus::Opened)
                     {
                         bucket_wave_workers = start.workers;
@@ -1534,7 +1555,7 @@ size_t GraceHashJoin::beginNextBucketWave()
                 }
                 if (hash_join->limitReached())
                     stop_after_current_bucket = true;
-                if (!fit && (!workers || canForceRepartition()))
+                if (!fit && (!workers || (bucket_wave_refuses && canForceRepartition())))
                     repartitionCurrentBucket({}, JoinBuildContext::serial());
                 else if (!workers || (fit && !hash_join->hasWaitingBlocks()))
                     break;

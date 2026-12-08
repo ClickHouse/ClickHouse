@@ -399,6 +399,10 @@ public:
     /// Whether the waiting blocks hold any row. Unlike `hasWaitingBlocks`, safe to call while the streams add blocks.
     bool hasWaitingRows() const;
     bool limitReached() const;
+    /// Whether an early round did not fit. The maps may hold part of its blocks then, and only a new join inserts them.
+    bool earlyRoundOverflowed() const;
+    /// Before the first row: what the empty tables take, with the used flags of their cells that the last round charges.
+    size_t getEmptyTablesBytes() const;
     /// Whether a block came with the limits of the join to check.
     bool checksLimits() const;
     /// Marks build stream `stream` stopped and returns whether it was stopped already.

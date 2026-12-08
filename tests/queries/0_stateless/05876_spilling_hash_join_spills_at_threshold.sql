@@ -199,6 +199,42 @@ FROM (SELECT number AS k FROM numbers(1)) AS l
 INNER JOIN (SELECT number % 1 AS k, number AS v FROM numbers(1000000)) AS r USING (k)
 SETTINGS join_algorithm = 'grace_hash', max_threads = 1, max_bytes_before_external_join = 3000000;
 
+-- The empty table of `UInt16` keys is larger than the threshold, so no split can fit a bucket under it, and a split of these
+-- rows frees less memory than the write buffers of its files take: the bucket keeps its rows and writes nothing to disk.
+SELECT 'UInt16 keys, grace_hash', count(), sum(r.v)
+FROM (SELECT toUInt16(number) AS k FROM numbers(10)) AS l
+INNER JOIN (SELECT toUInt16(number % 10000) AS k, number AS v FROM numbers(100000)) AS r USING (k)
+SETTINGS join_algorithm = 'grace_hash', hash_join_layout = 'serial', max_threads = 1, max_block_size = 8192,
+    max_bytes_before_external_join = 100000, max_memory_usage = 64000000, log_comment = 'spill_at_threshold_uint16_keys_grace';
+
+SELECT 'UInt16 keys, legacy grace_hash', count(), sum(r.v)
+FROM (SELECT toUInt16(number) AS k FROM numbers(10)) AS l
+INNER JOIN (SELECT toUInt16(number % 10000) AS k, number AS v FROM numbers(100000)) AS r USING (k)
+SETTINGS join_algorithm = 'grace_hash', hash_join_layout = 'serial', max_threads = 1, max_block_size = 8192,
+    max_bytes_before_external_join = 0, legacy_join_size_limits_trigger_spilling = 1, max_bytes_in_join = 100000,
+    max_memory_usage = 64000000, log_comment = 'spill_at_threshold_uint16_keys_legacy_grace';
+
+SELECT 'UInt16 keys, hash', count(), sum(r.v)
+FROM (SELECT toUInt16(number) AS k FROM numbers(10)) AS l
+INNER JOIN (SELECT toUInt16(number % 10000) AS k, number AS v FROM numbers(100000)) AS r USING (k)
+SETTINGS hash_join_layout = 'serial', max_threads = 1, max_block_size = 8192, max_bytes_before_external_join = 100000,
+    max_memory_usage = 64000000, log_comment = 'spill_at_threshold_uint16_keys_hash';
+
+-- A `RIGHT JOIN` also counts the used flags of the cells: the table alone is below the threshold, with its flags it is not.
+SELECT 'UInt16 keys, right join, grace_hash', count(), sum(r.v), countIf(l.k = 0)
+FROM (SELECT toUInt16(number) AS k FROM numbers(10)) AS l
+RIGHT JOIN (SELECT toUInt16(number % 10000) AS k, number AS v FROM numbers(100000)) AS r ON l.k = r.k
+SETTINGS join_algorithm = 'grace_hash', hash_join_layout = 'serial', max_threads = 1, max_block_size = 8192,
+    max_bytes_before_external_join = 1100000, max_memory_usage = 64000000, log_comment = 'spill_at_threshold_uint16_keys_right';
+
+-- With long rows a split frees more memory than the write buffers of its files take, so the bucket splits while it does,
+-- and the join finishes under `max_memory_usage`.
+SELECT 'UInt16 keys, long rows, grace_hash', count(), sum(r.v), sum(length(r.s))
+FROM (SELECT toUInt16(number) AS k FROM numbers(100)) AS l
+INNER JOIN (SELECT toUInt16(number % 60000) AS k, number AS v, repeat('x', 100) AS s FROM numbers(1000000)) AS r USING (k)
+SETTINGS join_algorithm = 'grace_hash', hash_join_layout = 'serial', max_threads = 1, max_block_size = 8192,
+    max_bytes_before_external_join = 500000, max_memory_usage = 100000000, log_comment = 'spill_at_threshold_uint16_keys_long_rows';
+
 -- NULL keys after one key, and one key after NULL keys. `RIGHT JOIN` keeps the NULL rows, and they hash apart from the
 -- key, so the bucket splits and writes rows to disk.
 SELECT 'one key, then NULL keys', count(), sum(r.v), countIf(l.k = 0)
@@ -244,7 +280,7 @@ FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment LIKE 'spill\_at\_threshold\_%'
 ORDER BY event_time_microseconds;
 
--- What a join holds when it switches is below its threshold.
+-- What a join holds when it switches is below its threshold, unless its empty table is not (`UInt16` keys).
 SELECT
     replaceOne(log_comment, 'spill_at_threshold_', '') AS query,
     ProfileEvents['JoinSpillingHashJoinBytesAtSwitch'] < toUInt64(Settings['max_bytes_before_external_join']) AS below_threshold

@@ -206,15 +206,18 @@ private:
     /// Split the bucket held in memory in two, half of it onto disk. Caller holds `hash_join_mutex`, and `load_mutex` during a parallel load.
     void repartitionCurrentBucket(Block leftover, JoinBuildContext context);
     bool canForceRepartition() const;
-    /// The memory that a split frees, net of the write buffers of the files of the buckets it adds, or 0.
-    /// Caller holds `hash_join_mutex`.
+    /// The memory that a split frees, net of the empty tables of the new join and of the write buffers of the files of the
+    /// buckets it adds, or 0. Caller holds `hash_join_mutex`, or `load_mutex` during a parallel load.
     size_t memoryFreedBySplit() const;
     /// Estimates whether the spill budget has room for `block` and the next round of the bucket in memory. Caller holds
     /// `hash_join_mutex`.
     bool spillBudgetHasRoomFor(const Block & block) const;
+    /// Whether a split can make room in the bucket: the empty tables of its join leave room under the spill threshold and, in
+    /// legacy mode, `max_bytes_in_join`, or the split frees memory. Same callers as `memoryFreedBySplit`.
+    bool splitHelps() const;
 
-    /// Whether the bucket in memory must split: a split can separate its rows, and the spill budget is exhausted or, in legacy
-    /// mode, the size limits are crossed. Caller holds `hash_join_mutex`, or `load_mutex` during a parallel load.
+    /// Whether the bucket in memory must split: a split can separate its rows and helps, and the spill budget is exhausted or,
+    /// in legacy mode, the size limits are crossed. Caller holds `hash_join_mutex`, or `load_mutex` during a parallel load.
     bool hasMemoryOverflow(size_t total_rows, size_t total_bytes) const;
 
     /// Add bucket_count new buckets
@@ -278,6 +281,8 @@ private:
     std::shared_ptr<BucketLoad> bucket_load;
 
     InMemoryJoinPtr hash_join;
+    /// `HashJoin::getEmptyTablesBytes` of `hash_join` before its first row. Written with `hash_join`.
+    size_t empty_join_bytes = 0;
     /// True once the current bucket's `HashJoin` is sealed for probing, forbidding mid-probe repartition. Under `hash_join_mutex`.
     bool bucket_sealed = false;
     /// A round or a split on `hash_join` threw. Written under `hash_join_mutex`, the error before the flag.
@@ -290,6 +295,8 @@ private:
     std::atomic<UInt64> in_memory_hash{no_in_memory_rows};
     /// The streams that run the open wave of the last round of `hash_join`, 0 without one. Under `hash_join_mutex`.
     size_t bucket_wave_workers = 0;
+    /// Whether that round checks the spill budget, so that a split takes the blocks it does not finish. Under `hash_join_mutex`.
+    bool bucket_wave_refuses = false;
     Block hash_join_sample_block;
     mutable std::mutex hash_join_mutex;
     /// Taken shared by the inserts of a bucket that several streams load together, and
