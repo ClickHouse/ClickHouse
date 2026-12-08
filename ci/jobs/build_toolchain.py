@@ -18,12 +18,15 @@ LLVM_VERSION = "23"
 # - the wrong result of `MemoryDependenceAnalysis` for a load with `!invariant.group`: with
 #   `-fstrict-vtable-pointers`, the second iteration of a loop that creates an object with
 #   a vtable in every iteration was deleted as unreachable
-#   (https://github.com/llvm/llvm-project/issues/247718).
+#   (https://github.com/llvm/llvm-project/issues/247718);
+# - the false report of MemorySanitizer for `ptrtoaddr`: LLVM 23.1 checks the shadow of its operand
+#   instead of propagating it, so it reported the copy of an empty `std::optional`
+#   (https://github.com/ClickHouse/ClickHouse/issues/138230).
 #
 # The commit is pinned instead of taking the tip of the branch: this job is cached by the digest
 # of this file, so the toolchain is rebuilt when `LLVM_COMMIT` changes, and only then.
 LLVM_REPO = "https://github.com/ClickHouse/llvm-project.git"
-LLVM_COMMIT = "573aa61c19624881939876f515cd10e1c4da0f8a"
+LLVM_COMMIT = "f1a4b044e4925ff61f5532c274426604b2fa1869"
 LLVM_SOURCE_DIR = f"{TEMP}/llvm-project"
 NINJA_SOURCE_DIR = f"{TEMP}/ninja-src"
 NINJA_BUILD_DIR = f"{TEMP}/ninja-build"
