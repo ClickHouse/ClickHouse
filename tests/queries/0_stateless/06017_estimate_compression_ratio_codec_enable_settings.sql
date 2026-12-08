@@ -239,6 +239,18 @@ CREATE TABLE estimate_wallaby_column_ttl (d Date, x Float64 TTL d + toIntervalDa
 SET enable_wallaby_codec = 0;
 ALTER TABLE estimate_wallaby_column_ttl ADD COLUMN unrelated UInt8;
 ALTER TABLE estimate_wallaby_column_ttl MODIFY COLUMN unrelated UInt8 TTL d + toIntervalDay(toUInt32(arrayReduce('estimateCompressionRatio(\'Wallaby\')', [toFloat64(unrelated)]))); -- { serverError BAD_ARGUMENTS }
+ALTER TABLE estimate_wallaby_column_ttl RENAME COLUMN x TO y;
+ALTER TABLE estimate_wallaby_column_ttl RENAME COLUMN d TO day;
 DETACH TABLE estimate_wallaby_column_ttl;
 ATTACH TABLE estimate_wallaby_column_ttl;
 DROP TABLE estimate_wallaby_column_ttl;
+
+-- A stored explicit-schema values table with an estimator in a default is reattached.
+DROP TABLE IF EXISTS estimate_wallaby_values_default;
+SET enable_wallaby_codec = 1;
+CREATE TABLE estimate_wallaby_values_default AS values($$x Float64 DEFAULT arrayReduce('estimateCompressionRatio(\'Wallaby\')', [1.])$$, 1.);
+SET enable_wallaby_codec = 0;
+DETACH TABLE estimate_wallaby_values_default;
+ATTACH TABLE estimate_wallaby_values_default;
+SELECT * FROM estimate_wallaby_values_default;
+DROP TABLE estimate_wallaby_values_default;

@@ -43,8 +43,7 @@ ContextMutablePtr createContextForStoredDefinition(const ContextPtr & context);
 /// Parses a common argument for table functions such as table structure given in string
 [[nodiscard]] ColumnsDescription parseColumnsListFromString(const std::string & structure, const ContextPtr & context);
 
-bool tryParseColumnsListFromString(
-    const std::string & structure, ColumnsDescription & columns, const ContextPtr & context, String & error, bool validate_aggregate_functions = true);
+bool tryParseColumnsListFromString(const std::string & structure, ColumnsDescription & columns, const ContextPtr & context, String & error);
 
 /// Storage columns of `columns` read by the `DEFAULT` of `column`; a subcolumn read is a read of its storage column. The first
 /// argument of `dictGet`/`joinGet` and the right operand of `IN` name a dictionary, table or set unless they are a column.

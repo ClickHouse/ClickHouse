@@ -18,3 +18,4 @@ AggregateFunction(estimateCompressionRatio(\'Wallaby\'), Float64)
 10
 1
 256
+1

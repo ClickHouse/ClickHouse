@@ -223,8 +223,7 @@ ColumnsDescription parseColumnsListFromString(const std::string & structure, con
     return columns;
 }
 
-bool tryParseColumnsListFromString(
-    const std::string & structure, ColumnsDescription & columns, const ContextPtr & context, String & error, bool validate_aggregate_functions)
+bool tryParseColumnsListFromString(const std::string & structure, ColumnsDescription & columns, const ContextPtr & context, String & error)
 {
     ParserColumnDeclarationList parser(true, true);
     const Settings & settings = context->getSettingsRef();
@@ -261,7 +260,7 @@ bool tryParseColumnsListFromString(
         for (const auto & [name, type] : columns.getAll())
         {
             validateDataType(type, validation_settings);
-            if (validate_aggregate_functions && context->shouldCheckAggregateFunctionsAgainstSettings())
+            if (context->shouldCheckAggregateFunctionsAgainstSettings())
                 validateAggregateFunctionTypes(type, context->getSettingsRef());
         }
         return true;

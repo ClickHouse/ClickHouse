@@ -2049,18 +2049,21 @@ void AlterCommands::apply(
 
     /// Changes in columns may lead to changes in TTL expressions.
     auto column_ttl_asts = metadata_copy.columns.getColumnTTLs();
-    const auto stored_column_ttl_asts = metadata.columns.getColumnTTLs();
+    /// Columns that get a TTL from this `ALTER`. The TTL of any other column is a stored definition, even if a rename in
+    /// this `ALTER` changes its name or the names it reads.
+    NameSet columns_with_fresh_ttl;
+    for (const AlterCommand & command : *this)
+        if (!command.ignore && command.ttl && (command.type == AlterCommand::ADD_COLUMN || command.type == AlterCommand::MODIFY_COLUMN))
+            columns_with_fresh_ttl.insert(command.column_name);
     metadata_copy.column_ttls_by_name.clear();
     for (const auto & [name, ast] : column_ttl_asts)
     {
         try
         {
-            /// A column TTL that this `ALTER` leaves as it was is a stored definition: it was checked against the settings of
+            /// A column TTL that this `ALTER` does not define is a stored definition: it was checked against the settings of
             /// the query that defined it, so the aggregates in it are not checked against the settings of this query
             /// (`IAggregateFunction::checkAllowedBySettings`). A column TTL has no `RECOMPRESS`, so nothing else is trusted.
-            auto stored_ast = stored_column_ttl_asts.find(name);
-            const bool is_stored_definition = stored_ast != stored_column_ttl_asts.end()
-                && stored_ast->second->getTreeHash(/*ignore_aliases=*/ false) == ast->getTreeHash(/*ignore_aliases=*/ false);
+            const bool is_stored_definition = !columns_with_fresh_ttl.contains(name);
             auto new_ttl_entry = TTLDescription::getTTLFromAST(
                 ast,
                 metadata_copy.columns,
