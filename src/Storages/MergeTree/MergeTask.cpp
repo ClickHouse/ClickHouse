@@ -431,7 +431,7 @@ public:
                 addColumn(name);
     }
 
-    bool contains(const String & column_name) const { return result.contains(column_name); }
+    [[nodiscard]] bool contains(const String & column_name) const { return result.contains(column_name); }
 
 private:
     void addIdentifiers(const IAST & ast)
