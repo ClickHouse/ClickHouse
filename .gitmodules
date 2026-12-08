@@ -16,9 +16,6 @@
 [submodule "contrib/cctz"]
 	path = contrib/cctz
 	url = https://github.com/ClickHouse/cctz
-[submodule "contrib/zlib-ng"]
-	path = contrib/zlib-ng
-	url = https://github.com/ClickHouse/zlib-ng
 [submodule "contrib/googletest"]
 	path = contrib/googletest
 	url = https://github.com/google/googletest
@@ -28,9 +25,6 @@
 [submodule "contrib/re2"]
 	path = contrib/re2
 	url = https://github.com/ClickHouse/re2
-[submodule "contrib/mariadb-connector-c"]
-	path = contrib/mariadb-connector-c
-	url = https://github.com/ClickHouse/mariadb-connector-c
 [submodule "contrib/jemalloc"]
 	path = contrib/jemalloc
 	url = https://github.com/ClickHouse/jemalloc
@@ -46,15 +40,9 @@
 [submodule "contrib/thrift"]
 	path = contrib/thrift
 	url = https://github.com/ClickHouse/thrift
-[submodule "contrib/libhdfs3"]
-	path = contrib/libhdfs3
-	url = https://github.com/ClickHouse/libhdfs3
 [submodule "contrib/libxml2"]
 	path = contrib/libxml2
 	url = https://github.com/GNOME/libxml2
-[submodule "contrib/libgsasl"]
-	path = contrib/libgsasl
-	url = https://github.com/ClickHouse/libgsasl
 [submodule "contrib/snappy"]
 	path = contrib/snappy
 	url = https://github.com/ClickHouse/snappy
@@ -122,9 +110,6 @@
 [submodule "contrib/rocksdb"]
 	path = contrib/rocksdb
 	url = https://github.com/ClickHouse/rocksdb
-[submodule "contrib/xz"]
-	path = contrib/xz
-	url = https://github.com/tukaani-project/xz
 [submodule "contrib/abseil-cpp"]
 	path = contrib/abseil-cpp
 	url = https://github.com/abseil/abseil-cpp.git
@@ -173,9 +158,6 @@
 [submodule "contrib/azure"]
 	path = contrib/azure
 	url = https://github.com/ClickHouse/azure-sdk-for-cpp
-[submodule "contrib/minizip-ng"]
-	path = contrib/minizip-ng
-	url = https://github.com/ClickHouse/minizip-ng
 [submodule "contrib/wyhash"]
 	path = contrib/wyhash
 	url = https://github.com/wangyi-fudan/wyhash
@@ -206,9 +188,6 @@
 [submodule "contrib/libdivide"]
 	path = contrib/libdivide
 	url = https://github.com/ridiculousfish/libdivide
-[submodule "contrib/libbcrypt"]
-	path = contrib/libbcrypt
-	url = https://github.com/rg3/libbcrypt.git
 [submodule "contrib/ulid-c"]
 	path = contrib/ulid-c
 	url = https://github.com/ClickHouse/ulid-c.git
@@ -264,9 +243,6 @@
 [submodule "contrib/libfiu"]
 	path = contrib/libfiu
 	url = https://github.com/ClickHouse/libfiu.git
-[submodule "contrib/isa-l"]
-	path = contrib/isa-l
-	url = https://github.com/ClickHouse/isa-l.git
 [submodule "contrib/c-ares"]
 	path = contrib/c-ares
 	url = https://github.com/c-ares/c-ares.git
@@ -363,9 +339,6 @@
 [submodule "contrib/simdutf"]
 	path = contrib/simdutf
 	url = https://github.com/ClickHouse/simdutf
-[submodule "contrib/libdeflate"]
-	path = contrib/libdeflate
-	url = https://github.com/ClickHouse/libdeflate
 [submodule "contrib/wagyu"]
 	path = contrib/wagyu
 	url = https://github.com/ClickHouse/wagyu
@@ -386,7 +359,7 @@
 	url = https://github.com/kaniini/libucontext
 [submodule "contrib/Jieba-CPP"]
 	path = contrib/Jieba-CPP
-	url = https://github.com/amosbird/Jieba-CPP
+	url = https://github.com/ClickHouse/Jieba-CPP
 [submodule "contrib/MeCab"]
 	path = contrib/MeCab
 	url = https://github.com/taku910/mecab

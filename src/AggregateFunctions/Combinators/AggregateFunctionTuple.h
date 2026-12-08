@@ -114,6 +114,8 @@ public:
         const UInt8 * null_map,
         Arena * arena,
         ssize_t if_argument_pos = -1) const override;
+    /// Only if all nested functions have it: they are called with the same lookup table.
+    [[nodiscard]] bool hasAddBatchLookupTable8() const override;
     void addBatchLookupTable8(
         size_t row_begin,
         size_t row_end,
