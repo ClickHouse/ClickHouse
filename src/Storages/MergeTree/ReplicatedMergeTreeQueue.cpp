@@ -40,6 +40,7 @@ namespace DB
 namespace MergeTreeSetting
 {
     extern const MergeTreeSettingsBool allow_remote_fs_zero_copy_replication;
+    extern const MergeTreeSettingsBool count_affected_rows_in_mutations;
     extern const MergeTreeSettingsBool fetch_covered_part_within_region_only;
     extern const MergeTreeSettingsBool fetch_merged_part_within_region_only;
     extern const MergeTreeSettingsSeconds geo_replication_control_leader_wait;
@@ -2661,6 +2662,7 @@ MutationCommands ReplicatedMergeTreeQueue::getMutationCommands(
     else
         ++end;
 
+    const bool count_affected_rows = (*storage.getSettings())[MergeTreeSetting::count_affected_rows_in_mutations];
     MutationCommands commands;
     for (auto it = begin; it != end; ++it)
     {
@@ -2669,10 +2671,32 @@ MutationCommands ReplicatedMergeTreeQueue::getMutationCommands(
         /// chassert(mutation_pointer < it->second->entry->znode_name);
         mutation_ids.push_back(it->second->entry->znode_name);
         const auto & commands_from_entry = it->second->entry->commands;
-        commands.insert(commands.end(), commands_from_entry.begin(), commands_from_entry.end());
+        /// The number of the znode identifies the mutation: unlike the block number, it is the same in all partitions.
+        const UInt64 mutation_znode_number = parse<UInt64>(it->second->entry->znode_name);
+        for (size_t command_index = 0; command_index < commands_from_entry.size(); ++command_index)
+        {
+            auto & command = commands.emplace_back(commands_from_entry[command_index]);
+            if (count_affected_rows)
+                command.command_identifier = MutationCommandIdentifier{mutation_znode_number, command_index};
+        }
     }
 
     return commands;
+}
+
+void ReplicatedMergeTreeQueue::addAffectedRowsToMutations(const AffectedRowsByMutationCommandsMap & affected_rows)
+{
+    if (affected_rows.empty())
+        return;
+
+    std::lock_guard lock(state_mutex);
+    for (const auto & [command_identifier, rows] : affected_rows)
+    {
+        /// A mutation killed while the part was mutated is already removed from `mutations_by_znode`, its rows are skipped.
+        const String znode_name = zkutil::getSequentialNodeName("", command_identifier.mutation_number);
+        if (auto it = mutations_by_znode.find(znode_name); it != mutations_by_znode.end())
+            addAffectedRowsToMutation(it->second.affected_rows_by_command, command_identifier.command_index, rows, znode_name, log);
+    }
 }
 
 
@@ -2994,8 +3018,9 @@ std::vector<MergeTreeMutationStatus> ReplicatedMergeTreeQueue::getMutationsStatu
             }
         }
 
-        for (const MutationCommand & command : entry.commands)
+        for (size_t command_index = 0; command_index < entry.commands.size(); ++command_index)
         {
+            const MutationCommand & command = entry.commands[command_index];
             result.push_back(MergeTreeMutationStatus
             {
                 entry.znode_name,
@@ -3011,6 +3036,8 @@ std::vector<MergeTreeMutationStatus> ReplicatedMergeTreeQueue::getMutationsStatu
                 status.latest_fail_time,
                 status.latest_fail_reason,
                 status.latest_fail_error_code_name,
+                /* is_killed = */ false,
+                status.affected_rows_by_command[command_index],
             });
         }
     }
