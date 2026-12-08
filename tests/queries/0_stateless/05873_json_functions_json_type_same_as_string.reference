@@ -64,6 +64,9 @@ nested and root	9877	0
 basic, saturate	33672	0
 best_effort, throw	33672	0
 best_effort_us, ignore	33672	0
+-- stored values beyond their text
+basic	560	0
+best_effort	560	0
 -- examples: the call, on JSON, on String
 JSONLength(j)	3	3
 JSONLength(j, 'a')	2	2

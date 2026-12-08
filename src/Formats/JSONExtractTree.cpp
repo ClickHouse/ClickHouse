@@ -207,10 +207,13 @@ const ColumnType * getStoredValue(const typename JSONParser::Element & element, 
 }
 
 /// The text of the date time `value` of a type with `type_time_zone`, read in `time_zone` as the parsers below read it.
-Int64 readDateTimeInTimeZone(time_t value, const TimezoneMixin & type_time_zone, const DateLUTImpl & time_zone)
+/// Nothing for a text in the year 0, which the parsers do not read as that year.
+std::optional<Int64> readDateTimeInTimeZone(time_t value, const TimezoneMixin & type_time_zone, const DateLUTImpl & time_zone)
 {
     const auto & text_time_zone = type_time_zone.hasExplicitTimeZone() ? type_time_zone.getTimeZone() : DateLUT::serverTimezoneInstance();
     auto components = text_time_zone.toDateTimeComponents(value);
+    if (components.date.year == 0)
+        return {};
     return time_zone.makeDateTime(
         static_cast<Int16>(components.date.year), components.date.month, components.date.day,
         static_cast<UInt8>(components.time.hour), components.time.minute, components.time.second);
@@ -1188,9 +1191,12 @@ public:
             const auto & parse_time_zone = getTimeZoneToParseIn<JSONParser>(*this, element, format_settings);
             size_t row = 0;
             const IDataType * type = nullptr;
+            std::optional<Int64> stored_value;
             if (const auto * stored = getStoredValue<ColumnDateTime, JSONParser>(element, TypeIndex::DateTime, row, &type))
+                stored_value = readDateTimeInTimeZone(stored->getData()[row], assert_cast<const DataTypeDateTime &>(*type), parse_time_zone);
+            if (stored_value)
             {
-                value = readDateTimeInTimeZone(stored->getData()[row], assert_cast<const DataTypeDateTime &>(*type), parse_time_zone);
+                value = *stored_value;
                 /// The schema-inference parser rejects such a value even when saturating.
                 if ((!saturate || insert_settings.parse_date_time_strings_as_schema_inference) && (value < 0 || value > 0xFFFFFFFF))
                 {
@@ -1521,21 +1527,26 @@ public:
             const auto & parse_time_zone = getTimeZoneToParseIn<JSONParser>(*this, element, format_settings);
             size_t row = 0;
             const IDataType * type = nullptr;
+            std::optional<Int64> whole;
+            DateTime64::NativeType fraction = 0;
             if (const auto * stored = getStoredValue<ColumnDateTime64, JSONParser>(element, TypeIndex::DateTime64, row, &type);
                 stored && assert_cast<const DataTypeDateTime64 &>(*type).getScale() == scale)
             {
                 /// The text has the whole seconds rounded down and a fraction that is not negative.
                 const auto multiplier = DecimalUtils::scaleMultiplier<DateTime64::NativeType>(scale);
                 const auto stored_value = stored->getData()[row].value;
-                auto whole = stored_value / multiplier;
-                auto fraction = stored_value % multiplier;
+                auto stored_whole = stored_value / multiplier;
+                fraction = stored_value % multiplier;
                 if (fraction < 0)
                 {
-                    --whole;
+                    --stored_whole;
                     fraction += multiplier;
                 }
-                whole = readDateTimeInTimeZone(whole, assert_cast<const DataTypeDateTime64 &>(*type), parse_time_zone);
-                if (!DecimalUtils::tryGetDateTimeFromComponents(whole, fraction, scale, value))
+                whole = readDateTimeInTimeZone(stored_whole, assert_cast<const DataTypeDateTime64 &>(*type), parse_time_zone);
+            }
+            if (whole)
+            {
+                if (!DecimalUtils::tryGetDateTimeFromComponents(*whole, fraction, scale, value))
                 {
                     error = "the date time is out of bounds of type DateTime64";
                     return false;
@@ -1693,8 +1704,11 @@ public:
 
             size_t row = 0;
             const IDataType * type = nullptr;
-            if (const auto * stored = getStoredValue<ColumnTime64, JSONParser>(element, TypeIndex::Time64, row, &type);
-                stored && assert_cast<const DataTypeTime64 &>(*type).getScale() == scale)
+            const auto * stored = getStoredValue<ColumnTime64, JSONParser>(element, TypeIndex::Time64, row, &type);
+            /// The text has at most 999:59:59 whole seconds, so a value beyond them reads as its text.
+            const auto max_ticks = 1000 * 3600 * DecimalUtils::scaleMultiplier<Time64::NativeType>(scale);
+            if (stored && assert_cast<const DataTypeTime64 &>(*type).getScale() == scale
+                && stored->getData()[row].value > -max_ticks && stored->getData()[row].value < max_ticks)
                 value = stored->getData()[row];
             else if (!tryParse(value, element.getString(), format_settings.date_time_input_format))
             {

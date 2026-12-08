@@ -638,6 +638,28 @@ SELECT 'best_effort, throw', count() * 46, 0 $CMP FROM tst SETTINGS date_time_in
 SELECT 'best_effort_us, ignore', count() * 46, 0 $CMP FROM tst SETTINGS date_time_input_format = 'best_effort_us', date_time_overflow_behavior = 'ignore';
 EOF
 
+# A JSON number can store a `Time64` beyond 999:59:59 and a `DateTime64` before the year 1, whose text is clamped or in the
+# year 0: such a value reads as its text. The values are compared exactly, not as their clamped text. Per setting: calls, mismatches.
+CMP=""
+for x in "t Time64(3)" "t Nullable(Time64(3))" "t Time64(0)" "a Array(Time64(0))" "d DateTime64(3, \\'Asia/Tokyo\\')" "d DateTime64(3)" \
+    "d Nullable(DateTime64(3, \\'UTC\\'))" "e DateTime64(0, \\'UTC\\')" "n DateTime64(0, \\'America/Los_Angeles\\')" "n Nullable(DateTime64(0))"; do
+    case "${x#* }" in
+        Array*) e="arrayMap(v -> CAST(v AS Decimal64(3)), JSONExtract(j, '${x%% *}', '${x#* }'))" ;;
+        *) e="CAST(JSONExtract(j, '${x%% *}', '${x#* }') AS Nullable(Decimal64(3)))" ;;
+    esac
+    CMP+=" + countIf(toString($e) != toString(${e//(j,/(j::String,}))"
+done
+$CLICKHOUSE_CLIENT <<EOF
+SELECT '-- stored values beyond their text';
+CREATE TABLE tsb (j JSON(t Time64(3), a Array(Time64(0)), d DateTime64(3, 'Asia/Tokyo'), e DateTime64(0, 'UTC'), n Nullable(DateTime64(0, 'America/Los_Angeles'))))
+    ENGINE = Memory;
+INSERT INTO tsb SELECT s FROM (SELECT format('{{"t":{0},"a":[{0}],"d":{1},"e":{1},"n":{1}}}', t, d) AS s
+    FROM (SELECT arrayJoin(['4000000', '-4000000', '3600000.5', '-3600000.5', '3599999.999', '900000000', '0.5']) AS t)
+    ARRAY JOIN ['-99999999999', '-62167219200.25', '-62151000000', '-62135596801', '-62135596800', '-62135546400', '-30610224000', '0'] AS d);
+SELECT 'basic', count() * 10, 0 $CMP FROM tsb SETTINGS date_time_input_format = 'basic';
+SELECT 'best_effort', count() * 10, 0 $CMP FROM tsb SETTINGS date_time_input_format = 'best_effort';
+EOF
+
 # Prints each call on the JSON document, then on the same document as String (and with a third column: as `j::String`).
 examples()
 {
