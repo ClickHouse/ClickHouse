@@ -231,7 +231,7 @@ Returns string `s` converted from the encoding `from` to encoding `to`.
         "SELECT convertCharset('Café', 'UTF-8', 'ISO-8859-1');",
         R"(
 ┌─convertCharset('Café', 'UTF-8', 'ISO-8859-1')─┐
-│ Caf�                                           │
+│ Caf�                                          │
 └───────────────────────────────────────────────┘
         )"
     }
