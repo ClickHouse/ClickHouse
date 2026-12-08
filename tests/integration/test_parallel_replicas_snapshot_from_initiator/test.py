@@ -89,15 +89,19 @@ def test_initiator_snapshot_is_used_for_reading(start_cluster):
 # A replica of plan-based parallel replicas whose table has a different structure from the one in the shipped plan, e.g.
 # while an `ALTER` is applied on one server but not yet on another, is excluded from the query, and the others read its
 # share: https://github.com/ClickHouse/ClickHouse/issues/138146
-def test_plan_based_replica_with_changed_table_is_excluded(start_cluster):
+@pytest.mark.parametrize(
+    "alter",
+    ["MODIFY COLUMN value String", "DROP COLUMN value", "RENAME COLUMN value TO renamed"],
+)
+def test_plan_based_replica_with_changed_table_is_excluded(start_cluster, alter):
     table_name = "t_changed"
     for node in nodes:
         node.query(f"DROP TABLE IF EXISTS {table_name} SYNC")
         node.query(f"CREATE TABLE {table_name} (key UInt64, value UInt32) ENGINE = MergeTree ORDER BY key")
         node.query(f"INSERT INTO {table_name} SELECT number, number FROM numbers(1000)")
 
-    # Only node1 has the new type, as if the `ALTER` had not reached the others yet.
-    nodes[1].query(f"ALTER TABLE {table_name} MODIFY COLUMN value String")
+    # Only node1 has the changed column, as if the `ALTER` had not reached the others yet.
+    nodes[1].query(f"ALTER TABLE {table_name} {alter}")
 
     # The other replicas stop before they deserialize the plan, so node1 fails before any ranges are assigned. Otherwise
     # they could read everything first, and node1 would be cancelled as unused before its error arrives.
