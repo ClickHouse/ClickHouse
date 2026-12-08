@@ -30,6 +30,9 @@
 #include <Storages/extractKeyExpressionList.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTAssignment.h>
+#include <Parsers/ASTSelectQuery.h>
+#include <Parsers/ASTSelectWithUnionQuery.h>
+#include <Parsers/ASTSubquery.h>
 #include <Storages/ColumnsDescription.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/parseColumnsListForTableFunction.h>
@@ -1440,9 +1443,18 @@ static ExpressionAndSets buildExpressionAndSets(
     return analyzeExpressionAndSets(ast, columns, context, required_source_columns);
 }
 
-/// Collect the argument expressions of every aggregate function found in the AST.
+static bool isNestedQuery(const ASTPtr & ast)
+{
+    return ast->as<ASTSubquery>() || ast->as<ASTSelectWithUnionQuery>() || ast->as<ASTSelectQuery>();
+}
+
+/// Collect the argument expressions of every aggregate function found in the AST, outside of nested queries.
 static void collectAggregateFunctionArguments(const ASTPtr & ast, ASTs & arguments)
 {
+    /// The aggregate functions of a nested query belong to that query.
+    if (isNestedQuery(ast))
+        return;
+
     if (const auto * function = ast->as<ASTFunction>(); function && AggregateUtils::isAggregateFunction(*function))
     {
         if (function->arguments)
@@ -1508,6 +1520,10 @@ static AggregateDescriptions buildAggregateDescriptions(const ASTs & aggregates,
 /// around it stays the same, because the identifier is named as the function is.
 static void replaceAggregateFunctionsWithResultColumns(ASTPtr & ast)
 {
+    /// The aggregate functions of a nested query are calculated by that query, not by the TTL aggregation.
+    if (isNestedQuery(ast))
+        return;
+
     if (const auto * function = ast->as<ASTFunction>();
         function && !function->isWindowFunction() && AggregateUtils::isAggregateFunction(*function))
     {
