@@ -19,8 +19,11 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shared data of a `JSON` column and there is no case for it. `JSON` with typed paths is dumped instead.
 
 # The size of the blocks and the format of `Dynamic` in `Native` are pinned, so the bytes do not depend on the settings
-# that the test runner randomizes.
-SETTINGS="SETTINGS max_block_size = 65409, max_threads = 1, output_format_native_use_flattened_dynamic_and_json_serialization = 0"
+# that the test runner randomizes. The reading in order is disabled, because it reads in the reverse order when the
+# primary key is reversed (`force_primary_key_reverse_order`), and then it gives a block per granule, not a single
+# block. A vertical merge in `OPTIMIZE ... FINAL` writes a granule per merged part, so the merged part has several
+# granules.
+SETTINGS="SETTINGS max_block_size = 65409, max_threads = 1, optimize_read_in_order = 0, output_format_native_use_flattened_dynamic_and_json_serialization = 0"
 
 dump()
 {
