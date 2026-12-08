@@ -323,6 +323,7 @@ namespace
 
 /// Collects what the default of `column_name`, a column the destination lacks, reads: the inputs the destination has
 /// are read and converted (`read_columns`, `fill_inputs`), the physical ones it lacks are filled too (`fill_closure`).
+/// A column whose subcolumn is read is filled before the default that reads it (`subcolumn_parents`, in that order).
 void collectDefaultInputs(
     const String & column_name,
     const StorageSnapshotPtr & our_snapshot,
@@ -330,6 +331,7 @@ void collectDefaultInputs(
     Names & read_columns,
     NameSet & fill_inputs,
     Names & fill_closure,
+    Names & subcolumn_parents,
     NameSet & visited,
     bool allow_compound_nested_members)
 {
@@ -396,7 +398,10 @@ void collectDefaultInputs(
         if (!visited.contains(storage_name) && our_snapshot->tryGetColumn(GetColumnsOptions::AllPhysical, storage_name))
             fill_closure.push_back(storage_name);
         collectDefaultInputs(
-            storage_name, our_snapshot, destination_snapshot, read_columns, fill_inputs, fill_closure, visited, allow_compound_nested_members);
+            storage_name, our_snapshot, destination_snapshot, read_columns, fill_inputs, fill_closure, subcolumn_parents, visited,
+            allow_compound_nested_members);
+        if (input->isSubcolumn() && std::ranges::find(subcolumn_parents, storage_name) == subcolumn_parents.end())
+            subcolumn_parents.push_back(storage_name);
     }
 }
 
@@ -547,6 +552,7 @@ void StorageBuffer::read(
             NameSet fill_inputs;
             NameSet fill_support;
             Names fill_closure;
+            Names subcolumn_parents;
             String row_count_column;
             if (processed_stage <= QueryProcessingStage::FetchColumns && !destination->isRemote())
             {
@@ -560,8 +566,8 @@ void StorageBuffer::read(
                         continue;
                     auto column_to_fill = get_column_to_fill(column_name).name;
                     collectDefaultInputs(
-                        column_to_fill, storage_snapshot, destination_snapshot, columns_intersection, fill_inputs, fill_closure, visited,
-                        allow_compound_nested_members);
+                        column_to_fill, storage_snapshot, destination_snapshot, columns_intersection, fill_inputs, fill_closure,
+                        subcolumn_parents, visited, allow_compound_nested_members);
                     columns_to_fill.push_back(std::move(column_to_fill));
                 }
                 columns_to_fill.insert(columns_to_fill.end(), fill_closure.begin(), fill_closure.end());
@@ -844,16 +850,26 @@ void StorageBuffer::read(
                     for (const String & name : fill_closure)
                         add_column_to_fill(storage_snapshot->getColumn(GetColumnsOptions::AllPhysical, name));
 
-                    auto actions = addMissingDefaults(
-                            converted_header,
-                            columns_to_fill,
-                            metadata_snapshot->getColumns(),
-                            local_context);
+                    ActionsDAG actions(converted_header.getColumnsWithTypeAndName());
+                    Block fill_header = converted_header;
+                    auto add_missing_columns = [&](const NamesAndTypesList & columns)
+                    {
+                        NamesAndTypesList outputs = fill_header.getNamesAndTypesList();
+                        for (const auto & column : columns)
+                            if (!fill_header.has(column.name))
+                                outputs.push_back(column);
+                        auto step = addMissingDefaults(fill_header, outputs, metadata_snapshot->getColumns(), local_context);
 
-                    /// A default may read a subcolumn of a converted column, and a selected subcolumn of a filled one.
-                    auto inputs_extraction = createSubcolumnsExtractionActions(converted_header, actions.getRequiredColumnsNames(), local_context);
-                    if (!inputs_extraction.getOutputs().empty())
-                        actions = ActionsDAG::merge(std::move(inputs_extraction), std::move(actions));
+                        /// A default may read a subcolumn of a converted column or of one filled by an earlier step.
+                        auto inputs_extraction = createSubcolumnsExtractionActions(fill_header, step.getRequiredColumnsNames(), local_context);
+                        if (!inputs_extraction.getOutputs().empty())
+                            step = ActionsDAG::merge(std::move(inputs_extraction), std::move(step));
+                        fill_header = step.updateHeader(fill_header);
+                        actions = ActionsDAG::merge(std::move(actions), std::move(step));
+                    };
+                    for (const String & name : subcolumn_parents)
+                        add_missing_columns({storage_snapshot->getColumn(GetColumnsOptions::All, name)});
+                    add_missing_columns(columns_to_fill);
 
                     auto outputs_extraction = createSubcolumnsExtractionActions(Block(actions.getResultColumns()), column_names, local_context);
                     if (!outputs_extraction.getOutputs().empty())

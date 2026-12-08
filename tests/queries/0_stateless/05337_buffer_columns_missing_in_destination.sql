@@ -19,6 +19,8 @@ DROP TABLE IF EXISTS buf_a;
 DROP TABLE IF EXISTS dst_a;
 DROP TABLE IF EXISTS buf_c;
 DROP TABLE IF EXISTS dst_c;
+DROP TABLE IF EXISTS buf_p;
+DROP TABLE IF EXISTS dst_p;
 
 CREATE TABLE dst_s (k UInt32, arr Array(UInt8), `n.a` Array(UInt8)) ENGINE = MergeTree ORDER BY k;
 CREATE TABLE buf_s
@@ -65,6 +67,11 @@ CREATE TABLE buf_a (k String, a UInt8 ALIAS 9, x UInt8 DEFAULT a, `__buffer_row_
 ENGINE = Buffer(currentDatabase(), dst_a, 1, 100000, 100000, 1000000, 1000000, 1000000000, 1000000000);
 INSERT INTO buf_a (k) VALUES ('row');
 
+CREATE TABLE dst_p (k String) ENGINE = MergeTree ORDER BY tuple();
+CREATE TABLE buf_p (k String, b Array(UInt8), e UInt64 DEFAULT b.size0 + 5, t Tuple(p UInt8) EPHEMERAL tuple(7), f UInt8 DEFAULT t.p)
+ENGINE = Buffer(currentDatabase(), dst_p, 1, 100000, 100000, 1000000, 1000000, 1000000000, 1000000000);
+INSERT INTO buf_p (k, b, t) VALUES ('row', [], tuple(7));
+
 SELECT 'before flush';
 
 -- { echoOn }
@@ -98,6 +105,9 @@ SELECT k, t, x FROM buf_t ORDER BY k;
 SELECT x FROM buf_a;
 SELECT k, x FROM buf_a;
 SELECT g FROM buf_a;
+SELECT e FROM buf_p;
+SELECT f FROM buf_p;
+SELECT k, e, f FROM buf_p;
 -- { echoOff }
 
 OPTIMIZE TABLE buf_s;
@@ -106,8 +116,9 @@ OPTIMIZE TABLE buf_w;
 OPTIMIZE TABLE buf_n;
 OPTIMIZE TABLE buf_t;
 OPTIMIZE TABLE buf_a;
+OPTIMIZE TABLE buf_p;
 SELECT 'after flush', (SELECT count() FROM dst_s), (SELECT count() FROM dst_m), (SELECT count() FROM dst_w),
-    (SELECT count() FROM dst_n), (SELECT count() FROM dst_t), (SELECT count() FROM dst_a);
+    (SELECT count() FROM dst_n), (SELECT count() FROM dst_t), (SELECT count() FROM dst_a), (SELECT count() FROM dst_p);
 
 -- { echoOn }
 SELECT count() FROM buf_s;
@@ -140,6 +151,9 @@ SELECT k, t, x FROM buf_t ORDER BY k;
 SELECT x FROM buf_a;
 SELECT k, x FROM buf_a;
 SELECT g FROM buf_a;
+SELECT e FROM buf_p;
+SELECT f FROM buf_p;
+SELECT k, e, f FROM buf_p;
 -- { echoOff }
 
 -- The lambda parameters `arr` and `t` and the field `t.a` of `t` are not columns the defaults read. Without the plan
@@ -183,3 +197,5 @@ DROP TABLE buf_a;
 DROP TABLE dst_a;
 DROP TABLE buf_c;
 DROP TABLE dst_c;
+DROP TABLE buf_p;
+DROP TABLE dst_p;
