@@ -42,18 +42,13 @@ run q1_equals "SELECT * FROM t WHERE a = 1 AND coalesce(b, c) > 0"
 run q2_in_from_size "SELECT * FROM t WHERE a IN (1, 2, 3) AND d != 'x' SETTINGS statistics_max_set_size_for_exact_selectivity_estimation = 2"
 run q3_is_null "SELECT * FROM t WHERE isNull(n) AND a > 0 SETTINGS optimize_functions_to_subcolumns = 0"
 run q4_null_map "SELECT * FROM t WHERE n.null AND a > 0"
-# No condition compares a column with statistics, so the conditions are ordered as without statistics.
+# No condition compares a column with statistics, so the statistics of the read columns are merged: the default estimates
+# of the estimator order the conditions.
 run q5_nothing_to_read "SELECT * FROM t WHERE lower(d) = 'x' AND toString(c) LIKE '%5%'"
 run q6_in_exact "SELECT * FROM t WHERE a IN (1, 2, 3) AND d != 'x'"
 run q7_no_reorder "SELECT * FROM t WHERE a = 1 AND coalesce(b, c) > 0 SETTINGS allow_reorder_prewhere_conditions = 0"
 # The set of a subquery is not built when the conditions are ordered, so the estimate of the `IN` reads no statistics.
 $CLICKHOUSE_CLIENT --log_comment="q8_in_subquery_${RUN}" --query "SELECT * FROM t WHERE a IN (SELECT number FROM numbers(3)) AND d != 'x' FORMAT Null"
-
-echo "--- PREWHERE of q5 is the same as without statistics"
-$CLICKHOUSE_CLIENT --query "
-SELECT
-    (SELECT groupArray(explain) FROM (EXPLAIN actions = 1 SELECT * FROM t WHERE lower(d) = 'x' AND toString(c) LIKE '%5%') WHERE explain ILIKE '%Prewhere filter column%')
-    = (SELECT groupArray(explain) FROM (EXPLAIN actions = 1 SELECT * FROM t WHERE lower(d) = 'x' AND toString(c) LIKE '%5%' SETTINGS use_statistics = 0) WHERE explain ILIKE '%Prewhere filter column%')"
 
 $CLICKHOUSE_CLIENT --query "SYSTEM FLUSH LOGS query_log"
 

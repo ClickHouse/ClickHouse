@@ -382,6 +382,13 @@ void optimizePrewhere(QueryPlan::Node & parent_node, const bool remove_unused_co
         for (const auto & column : columns)
             if (read_columns.contains(column) || read_columns.contains(column + ".null"))
                 statistics_columns.push_back(column);
+
+        /// The estimator exists only with statistics, and its default estimates order the conditions that read none.
+        /// So if none of these columns has statistics, the statistics of the read columns are requested.
+        const auto & table_columns = storage_snapshot->metadata->getColumns();
+        if (std::ranges::none_of(statistics_columns, [&](const String & column)
+            { const auto * description = table_columns.tryGet(column); return description && !description->statistics.empty(); }))
+            statistics_columns = queried_columns;
     }
 
     /// Candidate parallel-replica plans have not applied filters yet. Keep their existing
