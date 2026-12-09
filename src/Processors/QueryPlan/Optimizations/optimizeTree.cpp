@@ -1058,9 +1058,12 @@ void optimizeTreeSecondPass(
 
     /// After every pass that can still change the sorting below a `LIMIT BY` (such as reading in order), and
     /// before `applyOrder` and `applyStreamDisjointness`, which read the order and the partitioning that it
-    /// sets up. With one thread, the partitions would run one after another and only add work, while the
-    /// plan without them merges the streams of a reading in order without collecting their rows.
-    if (optimization_settings.parallel_limit_by && optimization_settings.max_threads > 1 && !make_distributed_plan)
+    /// sets up. With one thread, the partitions would run one after another and only add work, while the plan
+    /// without them merges the streams of a reading in order without collecting their rows. The pass inserts
+    /// a step that cannot be serialized, so it checks the setting itself and not `make_distributed_plan`,
+    /// which is false when a plan that already has exchanges is optimized again. Every worker optimizes its
+    /// fragment without the setting and runs the pass there.
+    if (optimization_settings.parallel_limit_by && optimization_settings.max_threads > 1 && !optimization_settings.make_distributed_plan)
         traverseQueryPlan(stack, root, NoOp{}, [&](QueryPlan::Node & node) { partitionSortingForLimitBy(node, nodes); });
 
     /// Trying to reuse sorting property for other steps.
