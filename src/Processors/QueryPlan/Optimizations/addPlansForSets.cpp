@@ -229,8 +229,10 @@ MaterializedCTEPtr getReadMaterializedCTE(const IQueryPlanStep & step)
 /// Not necessarily all of them: they are used only to find the CTEs that are read in the cut off scopes.
 void collectCutOffReads(const QueryPlan::Node & node, ReadsOfMaterializedCTEs & reads)
 {
-    if (auto cte = getReadMaterializedCTE(*node.step))
-        reads.cut_off.insert(std::move(cte));
+    /// The plan of a CTE that is read in a cut off scope can read other CTEs, which are then not needed either,
+    /// unless they are read elsewhere.
+    if (auto cte = getReadMaterializedCTE(*node.step); cte && reads.cut_off.insert(cte).second && cte->plan && cte->plan->isInitialized())
+        collectCutOffReads(*cte->plan->getRootNode(), reads);
 
     if (const auto * delayed_sets = typeid_cast<const DelayedCreatingSetsStep *>(node.step.get()))
     {
@@ -357,9 +359,12 @@ void removeMaterializedCTEsOfAlwaysFalseScope(QueryPlan::Node & node, QueryPlan:
         return;
 
     /// A CTE that is not seen to be read at all is kept: it may be read in a way that is not seen here.
+    /// Also the CTEs of the `DelayedMaterializingCTEsStep` below this one are removed here, as they are read only below
+    /// them: e.g. a CTE that is read only by the plan of a CTE of this step, which is removed, while the reads that
+    /// are cut off are not seen anymore when that step is visited.
     MaterializedCTESet ctes_to_remove;
-    for (const auto & cte : delayed->getCTEs())
-        if (reads.cut_off.contains(cte) && !reads.live.contains(cte))
+    for (const auto & cte : reads.cut_off)
+        if (!reads.live.contains(cte))
             ctes_to_remove.insert(cte);
 
     if (ctes_to_remove.empty())
