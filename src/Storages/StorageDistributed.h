@@ -148,6 +148,8 @@ public:
     /// Used by InterpreterInsertQuery
     std::string getRemoteDatabaseName() const { return remote_database; }
     std::string getRemoteTableName() const { return remote_table; }
+    /// The table function read on the shards instead of the remote table, e.g. `remote('host', view(...))`, or nullptr.
+    const ASTPtr & getRemoteTableFunction() const { return remote_table_function_ptr; }
     ClusterPtr getCluster() const;
     /// Returns nullptr instead of throwing if the cluster is not known, e.g. before cluster discovery has started.
     ClusterPtr tryGetCluster() const;

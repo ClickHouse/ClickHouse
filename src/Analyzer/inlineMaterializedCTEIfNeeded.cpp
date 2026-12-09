@@ -28,6 +28,7 @@
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTTablesInSelectQuery.h>
 #include <Storages/IStorage.h>
+#include <Storages/StorageDistributed.h>
 #include <Storages/StorageMerge.h>
 #include <Storages/StorageView.h>
 #include <TableFunctions/ITableFunction.h>
@@ -87,11 +88,30 @@ bool isMatchingStorageReadThroughImpl(
         });
     }
 
+    if (const auto * distributed = typeid_cast<const StorageDistributed *>(&storage))
+    {
+        /// What the shards read cannot be inspected here. Assume that they have the same tables as this server, as usual
+        /// in a cluster: follow the local table with the name of the remote table. A table function read on the shards
+        /// or a remote table that does not exist locally counts as a match.
+        if (distributed->getRemoteTableFunction())
+            return true;
+
+        auto storage_id = context->tryResolveStorageID(StorageID(distributed->getRemoteDatabaseName(), distributed->getRemoteTableName()));
+        if (!storage_id)
+            return true;
+
+        auto local_table = DatabaseCatalog::instance().tryGetTable(storage_id, context);
+        if (!local_table)
+            return true;
+
+        return isMatchingStorageReadThroughImpl(*local_table, context, storage_predicate, ast_predicate, depth + 1);
+    }
+
     const auto * view = typeid_cast<const StorageView *>(&storage);
     if (!view)
     {
         /// Other storages reading other tables, e.g. `Alias`: follow the tables they read. If they are not known
-        /// (e.g. `Buffer` or `Distributed`), what is read cannot be inspected, so it counts as a match.
+        /// (e.g. `Buffer`), what is read cannot be inspected, so it counts as a match.
         if (!storage.readsFromOtherTables())
             return false;
 
