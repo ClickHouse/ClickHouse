@@ -23,3 +23,35 @@
 
     A read in a distributed plan does not use a normal projection, by design (`canUseProjectionForReadingStep`, https://github.com/ClickHouse/ClickHouse/issues/138922), so the test passes only when the default `basic` statistics prune the part: it fails when `auto_statistics_types` is randomized without the minimum and maximum
 01710_projection_vertical_merges
+
+    An order-dependent aggregate (`groupArray`, `any`, `anyLast`, `deltaSum`) over an `ORDER BY` subquery gets the rows in an order that changes from run to run, https://github.com/ClickHouse/ClickHouse/issues/139465
+01088_array_slice_of_aggregate_functions
+01592_long_window_functions1
+02006_use_constants_in_with_and_select
+04324_union_all_narrow_read_in_order
+04416_groups_window_frame
+04506_tuple_combinator_parallel_merge
+04657_with_fill_bounds_out_of_column_type_range
+05264_window_functions_holistic_aggregates_sliding_frames
+05293_window_functions_block_boundaries_functions
+05293_window_functions_block_boundaries_groups
+05293_window_functions_block_boundaries_partitions
+05293_window_functions_block_boundaries_range
+05293_window_functions_block_boundaries_rows
+05366_adaptive_aggregator_sequence_next_node
+05441_window_functions_general_block_sizes
+05445_window_functions_stateful_parallel_partitions
+05472_grouped_uniq_exact_repeated_rows
+05498_window_functions_aggregate_block_sizes
+05509_window_functions_partition_readers_block_sizes
+05564_window_functions_peer_groups_block_sizes
+05830_order_dependent_aggregate_functions_uint8_key
+05839_nullable_argument_grouped_batch
+05998_aggregation_by_8bit_key_matches_wider_key
+05999_aggregation_by_8bit_key_mixed_functions
+06057_int512_decimal512_sort_by_single_key
+
+    A read inside a transaction ignores the snapshot of the transaction, https://github.com/ClickHouse/ClickHouse/issues/139470
+01169_old_alter_partition_isolation_stress
+01171_mv_select_insert_isolation_long
+01174_select_insert_isolation

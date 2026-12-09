@@ -39,10 +39,17 @@
 04545_wasm_abi_buffered_empty_result
 04813_wasm_abi_buffered_text_format_split
 05043_wasm_abi_buf_null_data
+05069_wasm_abi_buffered_constant_argument_cut
+05093_wasm_abi_buffered_dynamic_splitting_compatibility
+05123_wasm_abi_growable_zero_page_memory_split
+05124_wasm_abi_nullary_no_input_splitting
+05127_wasm_udf_const_argument_not_materialized
 05145_join_disjunctions_push_down_wasm_udf
+05156_wasm_batch_rows_late_wide_row
 05899_wasm_assemblyscript_abort_string_decode
 
     An AI function on a worker has no user and throws `ACCESS_DENIED`, https://github.com/ClickHouse/ClickHouse/issues/138435
+04142_ai_functions_named_collection_access
 05441_ai_functions_privileges
 
     The storage limits in the `SETTINGS` of a subquery are lost in a shipped fragment, https://github.com/ClickHouse/ClickHouse/issues/122724
@@ -152,18 +159,57 @@
     An error of a task is counted again by the initial query, and its message is wrapped in `Task ... did not finish successfully`
 01545_system_errors
 03312_system_errors_last_error
+06017_url_credentials_masked_in_free_text
+06019_query_secrets_hidden_in_query_messages
 
     A distributed plan does not report `rows_before_limit_at_least`
 01913_exact_rows_before_limit
 01913_exact_rows_before_limit_full
 02863_delayed_source_with_totals_and_extremes
+03147_rows_before_limit_fix
+03408_limit_by_rows_before_limit
+03546_json_input_output_map_as_array
 03567_json_with_progress
+04063_negative_limit_fractional_limit_rows_before_limit_at_least
 04241_view_orderby_distributed_optimization
+04303_limit_after_until_side_effects
+04346_limit_after_rows_before_limit
+04355_limit_after_rows_before_limit_counter
+05482_external_limit_by_input_order_and_hint
 
-    The client prints the warning `Cannot make a distributed query plan, falling back to local execution` of a `FROM INFILE` read on stderr
+    The client prints the warning `Cannot make a distributed query plan, falling back to local execution` of a read of client data (`FROM INFILE`, `INSERT ... FORMAT`, `input`) on stderr
+02009_from_infile
+02024_compression_in_query
+02048_parallel_reading_from_infile
+02165_auto_format_by_file_extension
 02270_stdin_with_query_or_infile_data
 02513_insert_without_materialized_columns
+02845_parquet_odd_decimals
+03033_hive_text_read_variable_fields
+03198_orc_read_time_zone
+03233_async_insert_infile_format
+03286_orc_reader_for_all_nulls_dictionary_v2_bug
+03312_issue_74708
 03320_insert_close_connection_on_error
+03406_naive_bayes_classifier_codepoint
+03407_naive_bayes_classifier_byte
+03447_protobuf_format_oneof
+03512_naive_bayes_classifier_general
+03562_datetime_reading_overflow_check
+03746_buffers_input_output_format_misc
+03999_hive_text_variable_columns_off_and_extras
+04004_geojson_countries
+04028_csv_input_format
+04030_bson_columns_input_format
+04031_row_binary_with_names_columns_input_format
+04046_protobuf_format_oneof_empty
+04357_geojson_real_world
+04402_naive_bayes_classifier_accuracy
+04429_naive_bayes_pipeline
+04490_protobuf_format_oneof_subset
+04657_hive_text_tuple_whole_field_null
+05402_insert_returning_client
+05772_async_insert_native_protocol_transaction
 
     Atomic `POPULATE` of a materialized view copies the rows inserted during the population, https://github.com/ClickHouse/ClickHouse/issues/138770
 05315_atomic_populate_materialized_view_trivial_count
@@ -173,3 +219,171 @@
 
     A dictionary among the children of a `Merge` table aborts the query, https://github.com/ClickHouse/ClickHouse/issues/122324
 01155_rename_move_materialized_view
+
+    Functions over time series tags fail on a worker with `Unknown identifier` in `timeSeriesIdToGroup`, https://github.com/ClickHouse/ClickHouse/issues/139469
+03779_time_series_tags_functions
+04201_time_series_selector_join_stateful
+04549_promql_dialect_query_cache
+04631_promql_count_subquery_in_range_function
+04811_promql_topk_bottomk_limitk
+04816_promql_shared_subqueries_materialized
+04836_time_series_v10_selector_whole_metric_pk_range
+04838_timeseries_tags_column_contains_all_tags
+04891_timeseries_lowcardinality_id
+04897_promql_offset_in_range_selector
+04910_promql_dialect_regex_matcher
+04926_promql_clamp_round_argument_errors
+05019_time_series_recent_samples_table
+05026_time_series_recent_samples_default
+05059_promql_empty_by_group
+05076_promql_fused_aggregation_pair
+05076_promql_label_manipulation_label_names
+05077_promql_quantile_prefer_column_alias
+05140_time_series_bucketed_samples_table
+05211_promql_present_over_time_absent_over_time
+05212_timeseries_old_version_time_series_outer_column
+05213_promql_quantile_over_time
+05215_promql_predict_linear
+05229_promql_evaluation_time_precision
+05233_promql_min_max_of
+05233_promql_result_value_type
+05234_promql_result_timestamp_scale
+05234_promql_result_timestamp_type
+05234_promql_streaming_aggregation_memory
+05241_prometheus_query_timestamp
+05250_promql_dialect_hash_comment_semicolon
+05257_timeseries_duplicate_timestamp_nan_payload
+05262_promql_regex_literal_alternatives
+05271_promql_label_matcher_pushdown
+05273_promql_instant_vector_sorted_by_tags
+05289_promql_duration_serialization_zero_sub_ms
+05293_promql_constant_scalar_arithmetic
+05293_time_series_copy_tags_const_groups
+05299_promql_offset_sample_timestamps
+05320_promql_duplicate_series_check_per_step
+05320_promql_duplicate_series_one_to_one_matching
+05331_promql_date_non_finite
+05332_promql_set_operator_empty_on
+05367_promql_regex_prefix_group_not_literal_list
+05444_time_series_v10_selector_one_sample_per_row
+05462_timeseries_selector_histograms
+05561_promql_count_values_argument_errors
+05595_timeseries_external_targets_truncate
+05616_promql_result_histograms_column
+05770_promql_regex_alternation_anchors
+05816_promql_sort
+05837_promql_sort_by_label
+05875_promql_limit_aggregation_k_out_of_range
+05876_promql_double_exponential_smoothing
+05962_timeseries_qualified_table_name_string
+05963_time_series_functions_return_tags_as_map
+05995_promql_signed_at_positive_range
+05998_promql_step_invariant_subtrees
+
+    A read through `mergeTreeProjection` reads the parent table's parts on a worker, https://github.com/ClickHouse/ClickHouse/issues/139463
+03401_normal_projection_with_part_offset
+03401_normal_projection_with_part_offset_no_sorting
+03546_merge_tree_projection_shared_snapshot
+03785_rebuild_projection_with_part_offset
+04614_merge_sorting_queue_strategy_part_offset_projection
+04627_lwd_rebuild_normal_projection_no_where
+05339_projection_rebuild_by_mutation_after_lightweight_delete
+05401_lwd_rebuild_projection_part_offset_multi_block
+05427_projection_where_order_by_columns
+05498_replicated_merge_tree_merge_background_profile
+05569_projection_calculation_subquery_names
+05813_merge_batch_sorting_queue_projection_merges
+05817_projection_description_from_resolved_query
+05830_projection_column_and_its_subcolumn
+05831_projection_insert_without_required_columns
+05832_projection_insert_ignores_query_settings
+05833_projection_column_named_as_expression
+05834_projection_column_named_as_column_identifier
+05835_projection_alias_in_lambda
+05873_projection_added_with_count_distinct_if_rewrite
+05889_projection_matcher_reads_all_table_columns
+
+    A deserialized function gets another result type and throws `INCORRECT_DATA` (`Variant` for `Int64` and `UInt64` literals, `LowCardinality` of constant branches), https://github.com/ClickHouse/ClickHouse/issues/139474
+00431_if_nulls
+02832_integer_type_inference
+02888_integer_type_inference_in_if_function
+03239_if_constant_folding
+03571_join_inequality_constants
+03751_if_uint64_int32_type_mismatch
+04909_if_chain_to_multiif_low_cardinality
+05314_multiif_to_if_group_by_use_nulls
+05397_group_by_key_in_if_chain_and_order_by_tuple
+05473_to_start_of_interval_legacy_date32_monotonicity
+05520_sip_hash_every_type
+
+    A lambda shared by `WHERE` and the projection fails with `NOT_IMPLEMENTED` in `createColumn`, https://github.com/ClickHouse/ClickHouse/issues/137182
+05033_lazy_materialization_column_function_structure_equals
+05034_lazy_materialization_column_function_set_capture
+05481_view_with_two_array_joins
+05628_array_replicate_inline_boundary
+05875_cosine_distance_const_float_pairs
+
+    A `Merge` read ignores the outer filter when it chooses the child tables and analyses their keys, https://github.com/ClickHouse/ClickHouse/issues/139462
+01783_merge_engine_join_key_condition
+02402_merge_engine_with_view
+03400_merge_storage_underlying_tables_access_validation
+05331_top_k_through_join_merge_table_filter
+05331_top_k_through_join_merge_table_filter_access
+05453_insert_returning_merge_shared_snapshot
+
+    An `INTERPOLATE` of a sorting-prefix column is not rejected, https://github.com/ClickHouse/ClickHouse/issues/139461
+02730_with_fill_by_sorting_prefix
+
+    A constant also selected as a column reaches the worker non-constant, `encrypt` throws, https://github.com/ClickHouse/ClickHouse/issues/139468
+04327_encrypt_decrypt_constant_key_no_iv
+
+    Result columns with the same name all get the values of the first one, https://github.com/ClickHouse/ClickHouse/issues/139467
+00819_full_join_wrong_columns_in_block
+01101_literal_column_clash
+05059_joined_subquery_alias_required_only_on_ambiguity
+05473_joined_subquery_alias_sql_udf_apply
+05900_analyzer_local_hash_join_columns_with_changed_types
+
+    The state of `singleValueOrNull` loses its flags when it is serialized, and a distributed aggregation always merges serialized states, https://github.com/ClickHouse/ClickHouse/issues/136569
+02007_test_any_all_operators
+02812_subquery_operators
+03593_funcs_on_empty_string
+04042_some_keyword
+04262_singleValueOrNull_json_deserialize
+05479_aggregate_merge_or_null
+
+    FINAL from `analyzer_compatibility_apply_final_to_all_joined_tables` is not serialized, https://github.com/ClickHouse/ClickHouse/issues/139471
+04627_analyzer_compatibility_final_all_joined_tables
+
+    The rows that the tasks read are not charged to the `read_rows` quota, https://github.com/ClickHouse/ClickHouse/issues/139466
+04341_normalized_query_hash_quota_resources
+
+    A mutation applied on the fly on a worker skips the function privileges of the reader, https://github.com/ClickHouse/ClickHouse/issues/139464
+05443_function_privileges_checked_on_build
+
+    `indexHint` loses its arguments in a serialized plan, so it prunes nothing, https://github.com/ClickHouse/ClickHouse/issues/139473
+01739_index_hint
+02880_indexHint__partition_id
+03033_set_index_in
+03703_primary_key_condition_boolean_column
+05103_index_hint_merge_table_virtual
+05218_prewhere_alias_column_access_check
+05293_index_hint_column_access
+
+    `shardNum` is `0` when a `Distributed` table over local shards is read in a distributed plan, https://github.com/ClickHouse/ClickHouse/issues/128574
+03033_dist_settings.optimize_skip_unused_shards_rewrite_in_composite_sharding_key
+
+    `INSERT SELECT ... ORDER BY ALL` is not deduplicated, https://github.com/ClickHouse/ClickHouse/issues/139460
+02124_insert_deduplication_token_materialized_views
+03008_deduplication_cases_from_docs
+04633_async_insert_select_regression
+05294_insert_dedup_dynamic_type_names
+
+    The `SETTINGS` of a subquery do not reach a function evaluated in a task, https://github.com/ClickHouse/ClickHouse/issues/137814
+04253_sqlite_escape_quote_with_quote_103860
+
+    `formatRow` writes the internal names of its arguments as field names, https://github.com/ClickHouse/ClickHouse/issues/139472
+01420_format_row
+02113_format_row
+02113_format_row_bug
+04413_geojson_output_format_row
