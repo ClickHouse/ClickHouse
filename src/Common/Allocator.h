@@ -19,6 +19,12 @@
 
 extern const size_t POPULATE_THRESHOLD;
 
+/// Faults in the pages of `[buf, buf + len)` with one `madvise(MADV_POPULATE_WRITE)` call where the kernel
+/// supports it, and changes none of their bytes. A thread that is the first to write a range of a large
+/// allocation calls it, so that its page faults do not take the lock of the mapping one by one. `buf` lies in
+/// memory of the caller, so its whole page does.
+void populatePages(void * buf, size_t len);
+
 static constexpr size_t MALLOC_MIN_ALIGNMENT = alignof(std::max_align_t);
 
 /// The allocators refuse anything of this size or larger: such an allocation can never succeed,

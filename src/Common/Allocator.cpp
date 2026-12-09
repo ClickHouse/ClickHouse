@@ -33,14 +33,6 @@ namespace
 using namespace DB;
 
 #if defined(MADV_POPULATE_WRITE)
-/// Address passed to madvise is required to be aligned to the page boundary.
-auto adjustToPageSize(void * buf, size_t len, size_t page_size)
-{
-    const uintptr_t address_numeric = reinterpret_cast<uintptr_t>(buf);
-    const size_t next_page_start = ((address_numeric + page_size - 1) / page_size) * page_size;
-    return std::make_pair(reinterpret_cast<void *>(next_page_start), len - (next_page_start - address_numeric));
-}
-
 bool madviseSupportsMadvPopulateWrite()
 {
     /// Can't rely for detection on madvise(MADV_POPULATE_WRITE) == EINVAL, since this will be returned in many other cases.
@@ -56,18 +48,11 @@ const bool is_supported_by_kernel = madviseSupportsMadvPopulateWrite();
 
 #endif
 
-void prefaultPages([[maybe_unused]] void * buf_, [[maybe_unused]] size_t len_)
+void prefaultPages(void * buf, size_t len)
 {
-#if defined(MADV_POPULATE_WRITE)
-    if (len_ < POPULATE_THRESHOLD)
+    if (len < POPULATE_THRESHOLD)
         return;
-
-    if (!is_supported_by_kernel) [[unlikely]]
-        return;
-
-    auto [buf, len] = adjustToPageSize(buf_, len_, ::getPageSize());
-    ::madvise(buf, len, MADV_POPULATE_WRITE);
-#endif
+    populatePages(buf, len);
 }
 
 template <bool clear_memory, bool populate>
@@ -131,6 +116,20 @@ void checkSize(size_t size)
 
 /// Constant is chosen almost arbitrarily, what I observed is 128KB is too small, 1MB is almost indistinguishable from 64MB and 1GB is too large.
 extern const size_t POPULATE_THRESHOLD = std::max(Int64{16 * 1024 * 1024}, ::getPageSize());
+
+void populatePages([[maybe_unused]] void * buf, [[maybe_unused]] size_t len)
+{
+#if defined(MADV_POPULATE_WRITE)
+    if (!is_supported_by_kernel) [[unlikely]]
+        return;
+
+    /// `madvise` takes whole pages, so the range starts at the page of `buf`.
+    const uintptr_t page_size = ::getPageSize();
+    const uintptr_t begin = reinterpret_cast<uintptr_t>(buf) / page_size * page_size;
+    const uintptr_t end = reinterpret_cast<uintptr_t>(buf) + len;
+    ::madvise(reinterpret_cast<void *>(begin), end - begin, MADV_POPULATE_WRITE);
+#endif
+}
 
 template <bool clear_memory_, bool populate>
 void * Allocator<clear_memory_, populate>::alloc(size_t size, size_t alignment)
