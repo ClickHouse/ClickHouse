@@ -347,7 +347,12 @@ MergeTreeDataPartInfoForReaderPtr MergeTreeReadPoolStatelessParts::buildReaderIn
 
             /// Granularity is shared across columns; load it from any present column (or its parent).
             NameAndTypePair column = requested_columns.empty() ? serialization_columns.front() : requested_columns.front();
-            if (!serialization_columns.contains(column.name))
+            if (auto in_part = serialization_columns.tryGetByName(column.name))
+            {
+                /// The streams on disk follow the type stored in the part, not the type from the query structure.
+                column = *in_part;
+            }
+            else
             {
                 String storage_name = column.name;
                 if (auto resolved = storage_snapshot->metadata->getColumns().tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, column.name))
