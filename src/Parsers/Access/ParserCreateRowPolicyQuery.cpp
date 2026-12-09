@@ -13,6 +13,8 @@
 #include <base/range.h>
 #include <boost/container/flat_set.hpp>
 #include <base/insertAtEnd.h>
+#include <Common/MapWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 
 namespace DB
@@ -128,9 +130,9 @@ namespace
 
 
     bool parseForClauses(
-        IParserBase::Pos & pos, Expected & expected, bool alter, std::vector<std::pair<RowPolicyFilterType, ASTPtr>> & filters)
+        IParserBase::Pos & pos, Expected & expected, bool alter, VectorWithMemoryTracking<std::pair<RowPolicyFilterType, ASTPtr>> & filters)
     {
-        std::vector<std::pair<RowPolicyFilterType, ASTPtr>> res_filters;
+        VectorWithMemoryTracking<std::pair<RowPolicyFilterType, ASTPtr>> res_filters;
 
         auto parse_for_clause = [&]
         {
@@ -256,7 +258,7 @@ bool ParserCreateRowPolicyQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & 
 
     String new_short_name;
     std::optional<bool> is_restrictive;
-    std::vector<std::pair<RowPolicyFilterType, ASTPtr>> filters;
+    VectorWithMemoryTracking<std::pair<RowPolicyFilterType, ASTPtr>> filters;
     String storage_name;
 
     while (true)
@@ -274,7 +276,7 @@ bool ParserCreateRowPolicyQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & 
             }
         }
 
-        std::vector<std::pair<RowPolicyFilterType, ASTPtr>> new_filters;
+        VectorWithMemoryTracking<std::pair<RowPolicyFilterType, ASTPtr>> new_filters;
         if (parseForClauses(pos, expected, alter, new_filters))
         {
             insertAtEnd(filters, std::move(new_filters));
@@ -316,9 +318,9 @@ bool ParserCreateRowPolicyQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & 
     return true;
 }
 
-std::map<String, Documentation> ParserCreateRowPolicyQuery::getDocumentation() const
+MapWithMemoryTracking<String, Documentation> ParserCreateRowPolicyQuery::getDocumentation() const
 {
-    std::map<String, Documentation> documentation;
+    MapWithMemoryTracking<String, Documentation> documentation;
 
     documentation["CREATE ROW POLICY"] =
     {

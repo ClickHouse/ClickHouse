@@ -3873,6 +3873,17 @@ Possible values:
 - Positive floating-point number in the range [0..1]. For example, if the setting value is `0,5`, ClickHouse can start a trace on average for half of the queries.
 - 1 — The trace for all executed queries is enabled.
 )", 0) \
+    DECLARE(Float, reattach_tables_before_query_execution_probability, 0., R"(
+For testing purposes. Before every query, `DETACH` and `ATTACH` back each table of the current database with this probability, regardless of which tables the query uses and of its kind.
+
+Only tables of `Atomic` and `Ordinary` databases are reattached, except the `system` database. Tables that keep their data only in memory (`Memory`, `Buffer`, `Set` and `Join` with `persistent = 0`), dictionaries, tables with action locks (e.g. after `SYSTEM STOP MERGES`), tables currently in use by another query or DDL, and tables which the user cannot `DETACH` and `ATTACH` itself are skipped. The tables of a materialized view or an alias with action locks are skipped too. Nothing is reattached inside a transaction. Only the initial queries are affected, not the internal and the secondary ones.
+
+Possible values:
+
+- 0 — Disabled.
+- Positive floating-point number in the range [0..1].
+)", 0, \
+        {"26.12", 0., 0., "New testing-only setting."}) \
     DECLARE(FloatAuto, opentelemetry_start_keeper_trace_probability, Field("auto"), R"(
 Probability to start a trace for ZooKeeper request - whether there is a parent trace or not.
 
@@ -7820,6 +7831,10 @@ Smaller values keep the derived condition closer to the original one (less over-
 If enabled, all subqueries within a single query will share the same StorageSnapshot for each table.
 This ensures a consistent view of the data across the entire query, even if the same table is accessed multiple times.
 
+This setting only applies to tables of the `MergeTree` family.
+Tables of other engines, such as `Iceberg`, do not share a snapshot.
+A query that reads such a table more than once can see different data in each read.
+
 This is required for queries where internal consistency of data parts is important. Example:
 
 ```sql
@@ -9857,9 +9872,9 @@ Avoid repeated inverse dictionary lookup by doing faster lookups into a precompu
 )", 0, \
         {"25.12", false, true, "New setting"}) \
     DECLARE(Bool, throw_on_unknown_storage_setting, true, R"(
-Throw an exception when the `SETTINGS` clause of `CREATE TABLE` for the `File`, `URL`, `S3`, `AzureBlobStorage`, `HDFS` engines and the `Log` family contains a name that is neither a setting of the table engine nor a query setting, for example a typo or a `MergeTree` setting. The same applies to a `key = value` argument that the `s3` table function or the `S3` and `S3Queue` engines do not read, for example a misspelled `secret_access_key`.
+Throw an exception when the `SETTINGS` clause of `CREATE TABLE` for the `File`, `URL`, `S3`, `AzureBlobStorage`, `HDFS` engines and the `Log` family contains a name that is neither a setting of the table engine nor a query setting, for example a typo or a `MergeTree` setting. The same applies to a `key = value` argument that the `s3` table function or the `S3` and `S3Queue` engines do not read, for example a misspelled `secret_access_key`, and to a `key = value` argument that a query passes over a named collection to an HDFS or Local table function or engine (for example `hdfs`, `icebergLocal` or `deltaLakeLocal`) and that it does not read.
 
-If disabled, such a name is ignored with a warning in the server log, as in earlier versions. The check applies only to new table definitions: tables that already have such a name are loaded regardless of this setting.
+If disabled, such a name or argument is ignored with a warning in the server log, as in earlier versions. The check applies only to new table definitions: tables that already have such a name are loaded regardless of this setting.
 )", 0, \
         {"26.12", true, true, "New setting to restore the behavior before 26.10 with the `compatibility` setting."}, \
         {"26.10", false, true, "Reject a name in the `SETTINGS` clause of `File`, `URL`, `S3` and `Log`-family tables that is not a setting at all"}) \
@@ -11156,8 +11171,15 @@ The new manifest file of a partition takes over the entries of the newest manife
 same single partition, up to [iceberg_insert_manifest_target_size_bytes](#iceberg_insert_manifest_target_size_bytes) bytes
 of them, once there are at least [iceberg_insert_manifest_min_count_to_merge](#iceberg_insert_manifest_min_count_to_merge)
 manifest files together with the new one. Only manifest files with the partition spec, the schema and the file format of the
-insert are merged, and only of a single partition, so that `ALTER TABLE ... DROP PARTITION` keeps working. Nothing is merged
-with [iceberg_insert_single_manifest_for_all_partitions](#iceberg_insert_single_manifest_for_all_partitions).
+insert are merged this way, and only of a single partition, and not with
+[iceberg_insert_single_manifest_for_all_partitions](#iceberg_insert_single_manifest_for_all_partitions).
+
+The small data manifest files of the previous snapshot that are left, whatever their partitions, partition specs and
+schemas, are then merged into fewer ones if the new snapshot would have more of them than
+[iceberg_manifest_min_count_to_compact](#iceberg_manifest_min_count_to_compact), or than the Iceberg table property
+`commit.manifest.min-count-to-merge` if it is set. A manifest file merged this way can list data files of several
+partitions, and `ALTER TABLE ... DROP PARTITION` rewrites it without the files of the dropped partition. The Iceberg
+table property `commit.manifest-merge.enabled` = `false` disables only this second merge.
 )", 0, \
         {"26.12", false, true, "New setting."}) \
     DECLARE(UInt64, iceberg_insert_manifest_min_count_to_merge, 20, R"(
@@ -11176,7 +11198,7 @@ An `INSERT` into a partitioned Iceberg table writes one manifest file for all th
 and PyIceberg, instead of one manifest file per partition. The insert streams commit together, so it is one manifest
 per snapshot the `INSERT` commits, see `iceberg_insert_snapshot_interval_minutes`.
 `OPTIMIZE TABLE ... MANIFEST` then also merges manifests of different partitions into one.
-`ALTER TABLE ... DROP PARTITION` cannot drop a partition whose manifest is shared with other partitions.
+`ALTER TABLE ... DROP PARTITION` rewrites such a manifest without the files of the dropped partition.
 )", 0, \
         {"26.11", false, false, "New setting."}) \
     DECLARE(Float, iceberg_insert_snapshot_interval_minutes, 0, R"(
@@ -11721,6 +11743,10 @@ Enables the `GDeflate` compression codec.
 Enables the `MinLZ` compression codec.
 )", EXPERIMENTAL, \
         {"26.12", false, false, "New setting to enable the experimental `MinLZ` compression codec."}) \
+    DECLARE(Bool, enable_misa77_codec, false, R"(
+Enables the `MISA77` compression codec.
+)", EXPERIMENTAL, \
+        {"26.12", false, false, "New setting to enable the experimental `MISA77` compression codec."}) \
     DECLARE(Bool, enable_zxc_codec, false, R"(
 Enables the `ZXC` compression codec.
 )", BETA, \
@@ -12043,9 +12069,14 @@ Allow to explicitly use 'OPTIMIZE' for iceberg tables.
 )", EXPERIMENTAL, \
         {"25.8", 0, 0, "New setting"}) \
     DECLARE(UInt64, iceberg_manifest_min_count_to_compact, 100, R"(
-Minimum number of manifest files required to trigger manifest-only compaction via OPTIMIZE TABLE ... MANIFEST.
+Minimum number of manifest files required to trigger manifest-only compaction via `OPTIMIZE TABLE ... MANIFEST`.
 If the current number of manifest files is less than or equal to this threshold, compaction is skipped.
-Requires allow_experimental_iceberg_compaction to be enabled.
+`OPTIMIZE TABLE ... MANIFEST` requires `allow_experimental_iceberg_compaction` to be enabled.
+
+`INSERT` into an Iceberg table merges the small data manifest files of the current snapshot within the same commit when
+their number in the new snapshot would exceed this threshold, unless
+[iceberg_insert_merge_manifests](#iceberg_insert_merge_manifests) is disabled. The Iceberg table property
+`commit.manifest.min-count-to-merge` takes precedence over this setting for `INSERT`.
 
 The default mirrors the documented default of the Iceberg table property `commit.manifest.min-count-to-merge` (100),
 see https://iceberg.apache.org/docs/1.5.2/configuration/.
@@ -13442,7 +13473,7 @@ void Settings::dumpToSystemSettingsColumns(MutableColumnsAndConstraints & params
 
         Field min;
         Field max;
-        std::vector<Field> disallowed_values;
+        VectorWithMemoryTracking<Field> disallowed_values;
         SettingConstraintWritability writability = SettingConstraintWritability::WRITABLE;
         params.constraints.get(*this, setting_name, min, max, disallowed_values, writability);
 
