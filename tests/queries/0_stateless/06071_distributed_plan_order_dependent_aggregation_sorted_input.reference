@@ -1,0 +1,12 @@
+-- rejected
+-- runs locally and keeps the order
+1	999
+0	0	999	999
+1	1	997	996
+2	2	998	996
+-- still distributed
+499500
+0	334
+1	333
+2	333
+[333,333,334]
