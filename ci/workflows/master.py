@@ -29,6 +29,7 @@ MASTER_FUNCTIONAL_TESTS_JOBS = (
     ]
     + JobConfigs.functional_tests_arm_release_coverage_replacement_pr_jobs
     + JobConfigs.functional_tests_arm_release_plan_based_parallel_replicas_jobs
+    + JobConfigs.functional_tests_arm_release_clock_offset_jobs
 )
 
 clickhouse_binaries_with_tags = with_long_retention_tags(
@@ -41,6 +42,8 @@ workflow = Workflow.Config(
     branches=[BASE_BRANCH],
     engine=Workflow.Engine.GH_ACTIONS,
     jobs=[
+        # Pull requests only read the Fast test build's sccache entries, so master writes them.
+        JobConfigs.fast_test,
         *JobConfigs.tidy_build_arm_jobs,
         *JobConfigs.build_jobs_with_examples,
         *JobConfigs.release_build_jobs,
