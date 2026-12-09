@@ -939,6 +939,24 @@ void SortingStep::describeActions(FormatSettings & settings) const
         if (limit_by_outer_limit)
             settings.out << prefix << "Per-stream LIMIT BY outer limit " << limit_by_outer_limit << '\n';
     }
+
+    if (isPartitionedForLimitBy())
+    {
+        settings.out << prefix << "Partitioned for LIMIT BY columns: ";
+
+        bool first = true;
+        for (const auto & column : partition_by_description)
+        {
+            if (!first)
+                settings.out << ", ";
+            first = false;
+
+            settings.out << (settings.pretty ? QueryPlanFormat::formatColumnPretty(column.column_name, settings.pretty_names) : column.column_name);
+        }
+        settings.out << '\n';
+
+        settings.out << prefix << "Partitioned for LIMIT BY length " << limit_by_group_limit_end << '\n';
+    }
 }
 
 void SortingStep::describeActions(JSONBuilder::JSONMap & map) const
@@ -968,6 +986,16 @@ void SortingStep::describeActions(JSONBuilder::JSONMap & map) const
 
         if (limit_by_outer_limit)
             map.add("Per-stream LIMIT BY Outer Limit", limit_by_outer_limit);
+    }
+
+    if (isPartitionedForLimitBy())
+    {
+        auto columns_array = std::make_unique<JSONBuilder::JSONArray>();
+        for (const auto & column : partition_by_description)
+            columns_array->add(column.column_name);
+
+        map.add("Partitioned for LIMIT BY Columns", std::move(columns_array));
+        map.add("Partitioned for LIMIT BY Length", limit_by_group_limit_end);
     }
 }
 

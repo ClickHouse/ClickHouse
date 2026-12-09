@@ -101,6 +101,9 @@ SELECT 'partitioned', count() FROM (EXPLAIN SELECT k, u64 FROM limit_by_order OR
 WHERE explain LIKE '%Merge sorted partitions of LIMIT BY%';
 SELECT 'renamed key', count() FROM (EXPLAIN SELECT k AS key, u64 FROM limit_by_order ORDER BY u64 LIMIT 1 BY key)
 WHERE explain LIKE '%Merge sorted partitions of LIMIT BY%';
+-- `EXPLAIN` shows the columns and the first rows of every group that the `LIMIT BY` reads.
+SELECT trim(explain) FROM (EXPLAIN actions = 1 SELECT k, u64 FROM limit_by_order ORDER BY u64 LIMIT 2 OFFSET 1 BY k)
+WHERE explain LIKE '%Partitioned for LIMIT BY%' SETTINGS explain_query_plan_default = 'legacy';
 SELECT 'keys lead the order', count() FROM (EXPLAIN SELECT k, u64 FROM limit_by_order ORDER BY k, u64 LIMIT 1 BY k)
 WHERE explain LIKE '%Merge sorted partitions of LIMIT BY%';
 -- When the order starts with the keys, the per-stream `LIMIT BY` hint keeps the first rows of every group on

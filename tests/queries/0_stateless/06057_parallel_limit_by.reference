@@ -6,6 +6,8 @@ Nullable	2000	11251509125014382908
 outer LIMIT	10
 scattered	1
 not scattered	0
+Parallel: 1
+Coalesce before scatter: 1
 400000
 100
 500000

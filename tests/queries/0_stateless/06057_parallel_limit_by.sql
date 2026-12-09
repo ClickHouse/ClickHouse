@@ -29,6 +29,9 @@ SELECT 'scattered', count() > 0 FROM (EXPLAIN PIPELINE SELECT number % 1000 AS k
 WHERE explain LIKE '%ScatterByPartitionTransform%';
 SELECT 'not scattered', count() FROM (EXPLAIN PIPELINE SELECT number % 1000 AS k FROM numbers_mt(100000) LIMIT 1 BY k SETTINGS allow_parallel_limit_by = 0)
 WHERE explain LIKE '%ScatterByPartitionTransform%';
+-- `EXPLAIN` shows that the `LIMIT BY` may run in parallel, and that it holds back the rows before its scatter.
+SELECT trim(explain) FROM (EXPLAIN actions = 1 SELECT number % 1000 AS k FROM numbers_mt(100000) LIMIT 1 BY k)
+WHERE explain LIKE '%Parallel: 1%' OR explain LIKE '%Coalesce before scatter: 1%' SETTINGS explain_query_plan_default = 'legacy';
 
 -- The cache stops looking up keys that do not repeat, and keeps looking them up while they do. While it is
 -- paused, it watches a sample of the keys, which the unique keys do not resume. A paused cache also retries

@@ -329,6 +329,10 @@ void LimitByStep::describeActions(FormatSettings & format_settings) const
         format_settings.out << prefix << "Skip stream merging: 1\n";
     if (preservesInputOrder())
         format_settings.out << prefix << "Preserve input order: 1\n";
+    if (parallel_limit_by)
+        format_settings.out << prefix << "Parallel: 1\n";
+    if (coalesce_before_scatter)
+        format_settings.out << prefix << "Coalesce before scatter: 1\n";
 }
 
 void LimitByStep::describeActions(JSONBuilder::JSONMap & map) const
@@ -345,6 +349,10 @@ void LimitByStep::describeActions(JSONBuilder::JSONMap & map) const
         map.add("Skip stream merging", true);
     if (preservesInputOrder())
         map.add("Preserve input order", true);
+    if (parallel_limit_by)
+        map.add("Parallel", true);
+    if (coalesce_before_scatter)
+        map.add("Coalesce before scatter", true);
 }
 
 void LimitByStep::serializeSettings(QueryPlanSerializationSettings & plan_settings, UInt64 version) const
