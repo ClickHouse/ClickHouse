@@ -3,6 +3,8 @@
 #include <Functions/AI/AnthropicProvider.h>
 #include <Common/Exception.h>
 #include <Common/HTTPHeaderFilter.h>
+#include <Common/HiddenSecret.h>
+#include <Common/StringUtils.h>
 #include <Interpreters/Context.h>
 
 #include <Poco/JSON/Parser.h>
@@ -29,9 +31,13 @@ String sanitize(std::string_view input)
 
 /// Prefers the structured `error.message`/`error.type` fields, falling back to the first 256
 /// bytes of the body. Every part is drawn from the (external) response, so control characters are
-/// replaced with spaces to stop the endpoint from forging log lines or corrupting a terminal.
-String formatProviderError(int status_code, const String & response_body)
+/// replaced with spaces to stop the endpoint from forging log lines or corrupting a terminal. The API key
+/// is hidden.
+String formatProviderError(int status_code, String response_body, std::string_view api_key)
 {
+    /// An endpoint can quote the key it rejected.
+    replaceAll(response_body, api_key, HIDDEN_SECRET);
+
     try
     {
         Poco::JSON::Parser err_parser;
@@ -44,6 +50,9 @@ String formatProviderError(int status_code, const String & response_body)
             {
                 String msg = err->optValue<String>("message", "");
                 String type = err->optValue<String>("type", "");
+                /// Decoded, the fields can show the key that a JSON escape hid from the replacement above.
+                replaceAll(msg, api_key, HIDDEN_SECRET);
+                replaceAll(type, api_key, HIDDEN_SECRET);
                 if (!msg.empty())
                     return fmt::format("HTTP {} [{}]: {}", status_code, sanitize(type), sanitize(msg));
             }
