@@ -60,10 +60,9 @@
 #include <Common/FailPoint.h>
 #include <Common/ProfileEvents.h>
 #include <Common/Stopwatch.h>
+#include <Common/re2.h>
 #include <base/scope_guard.h>
 #include <Poco/DateTime.h>
-#include <Poco/DateTimeFormat.h>
-#include <Poco/DateTimeParser.h>
 #include <Poco/StringTokenizer.h>
 #include <Poco/Timestamp.h>
 #include <fmt/ranges.h>
@@ -1894,7 +1893,26 @@ void RestCatalog::getTableMetadata(
 namespace
 {
 
-/// Overlay `config` with the `storage-credentials` entry whose prefix best matches the table location.
+/// Key prefixes of the credential types usable for the storage of `location`, most preferred first.
+std::vector<std::string_view> credentialKeyPrefixes(const std::string & location)
+{
+    /// `gs://` maps to `StorageType::S3`, and is read with a GCS token or with S3 credentials.
+    if (location.starts_with("gs://"))
+        return {"gcs.", "s3."};
+
+    const auto scheme_end = location.find("://");
+    if (scheme_end == std::string::npos)
+        return {};
+    const auto storage_type = tryParseStorageTypeFromString(location.substr(0, scheme_end));
+    if (storage_type == StorageType::S3)
+        return {"s3."};
+    if (storage_type == StorageType::Azure)
+        return {"adls."};
+    return {};
+}
+
+/// Overlay `config` with the `storage-credentials` entry whose prefix best matches the table location
+/// among the entries of the most preferred credential type available.
 Poco::JSON::Object::Ptr effectiveVendedConfig(const Poco::JSON::Object::Ptr & load_table_result, const std::string & location)
 {
     static constexpr auto storage_credentials_str = "storage-credentials";
@@ -1912,25 +1930,34 @@ Poco::JSON::Object::Ptr effectiveVendedConfig(const Poco::JSON::Object::Ptr & lo
 
     Poco::JSON::Object::Ptr best_config;
     size_t best_prefix_size = 0;
-    for (size_t i = 0; entries && i < entries->size(); ++i)
+    for (const auto key_prefix : credentialKeyPrefixes(location))
     {
-        const auto entry = entries->getObject(static_cast<unsigned>(i));
-        if (!entry)
-            continue;
-        const auto prefix_var = entry->get("prefix");
-        if (!prefix_var.isString())
-            continue;
-        const auto & prefix = prefix_var.extract<String>();
-        if (!location.starts_with(prefix))
-            continue;
-        const auto entry_config = entry->getObject("config");
-        if (!entry_config)
-            continue;
-        if (!best_config || prefix.size() > best_prefix_size)
+        for (size_t i = 0; entries && i < entries->size(); ++i)
         {
-            best_config = entry_config;
-            best_prefix_size = prefix.size();
+            const auto entry = entries->getObject(static_cast<unsigned>(i));
+            if (!entry)
+                continue;
+            const auto prefix_var = entry->get("prefix");
+            if (!prefix_var.isString())
+                continue;
+            const auto & prefix = prefix_var.extract<String>();
+            if (!location.starts_with(prefix))
+                continue;
+            const auto entry_config = entry->getObject("config");
+            if (!entry_config)
+                continue;
+            const bool has_credentials_of_type = std::any_of(
+                entry_config->begin(), entry_config->end(), [&](const auto & key_value) { return key_value.first.starts_with(key_prefix); });
+            if (!has_credentials_of_type)
+                continue;
+            if (!best_config || prefix.size() > best_prefix_size)
+            {
+                best_config = entry_config;
+                best_prefix_size = prefix.size();
+            }
         }
+        if (best_config)
+            break;
     }
 
     if (!best_config)
@@ -2057,7 +2084,9 @@ bool RestCatalog::getTableMetadataImpl(
     {
         if (cached_credentials)
         {
-            if (table_uuid.empty() || cached_credentials->table_uuid != table_uuid || cached_credentials->location != location)
+            /// The cache deadline may have passed while the metadata was being loaded.
+            if (table_uuid.empty() || cached_credentials->table_uuid != table_uuid || cached_credentials->location != location
+                || std::chrono::system_clock::now() >= cached_credentials->expires_at.value())
             {
                 {
                     std::lock_guard lock(credentials_cache_mutex);
@@ -2757,12 +2786,26 @@ std::chrono::system_clock::time_point parseSasTokenExpiry(const std::string & sa
         std::string decoded;
         Poco::URI::decode(param.substr(3), decoded);
 
-        int time_zone_differential = 0;
-        Poco::DateTime date_time;
-        if (!Poco::DateTimeParser::tryParse(Poco::DateTimeFormat::ISO8601_FORMAT, decoded, date_time, time_zone_differential))
+        /// Azure accepts `YYYY-MM-DD`, `YYYY-MM-DDThh:mm<TZD>` and `YYYY-MM-DDThh:mm:ss[.f{1,7}]<TZD>`,
+        /// where `<TZD>` is `Z` or `+hh:mm` / `-hh:mm`.
+        static const re2::RE2 expiry_pattern(
+            R"((\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,7})?)?(?:Z|([+-])(\d{2}):(\d{2})))?)");
+        int year = 0;
+        int month = 0;
+        int day = 0;
+        std::optional<int> hour;
+        std::optional<int> minute;
+        std::optional<int> second;
+        std::optional<std::string> tzd_sign;
+        std::optional<int> tzd_hours;
+        std::optional<int> tzd_minutes;
+        if (!RE2::FullMatch(decoded, expiry_pattern, &year, &month, &day, &hour, &minute, &second, &tzd_sign, &tzd_hours, &tzd_minutes)
+            || !Poco::DateTime::isValid(year, month, day, hour.value_or(0), minute.value_or(0), second.value_or(0))
+            || tzd_hours.value_or(0) > 23 || tzd_minutes.value_or(0) > 59)
             throw DB::Exception(DB::ErrorCodes::DATALAKE_DATABASE_ERROR, "Cannot parse Azure SAS token expiration `{}`", decoded);
 
-        date_time.makeUTC(time_zone_differential);
+        Poco::DateTime date_time(year, month, day, hour.value_or(0), minute.value_or(0), second.value_or(0));
+        date_time.makeUTC((tzd_sign == "-" ? -1 : 1) * (tzd_hours.value_or(0) * 3600 + tzd_minutes.value_or(0) * 60));
         return std::chrono::system_clock::from_time_t(date_time.timestamp().epochTime());
     }
 
@@ -2838,6 +2881,21 @@ VendedStorageCredentials RestCatalog::getCredentialsAndEndpoint(Poco::JSON::Obje
                     }
                 }
             }
+            else
+            {
+                /// `azure://container/path` names no account: use the first vended SAS token.
+                std::vector<std::string> names;
+                object->getNames(names);
+                for (const auto & name : names)
+                {
+                    if (name.starts_with("adls.sas-token."))
+                    {
+                        sas_token = object->get(name).extract<String>();
+                        LOG_DEBUG(log, "Found Azure SAS token with key: {}", name);
+                        break;
+                    }
+                }
+            }
 
             if (!sas_token.empty())
                 return {std::make_shared<AzureCredentials>(sas_token), "", parseSasTokenExpiry(sas_token)};
@@ -2883,7 +2941,10 @@ void RestCatalog::cacheCredentials(
     if (vended_credentials_cache_ttl <= std::chrono::seconds::zero() || state.get() != state_snapshot)
         return;
 
-    auto refresh_after = now + vended_credentials_cache_ttl;
+    /// Saturate: a TTL this large would overflow the clock's duration.
+    const auto max_ttl = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::time_point::max() - now);
+    auto refresh_after
+        = vended_credentials_cache_ttl < max_ttl ? now + vended_credentials_cache_ttl : std::chrono::system_clock::time_point::max();
     if (parsed.expires_at)
     {
         const auto safe_expiry = parsed.expires_at.value() - credentials_expiry_safety_window;
@@ -2916,6 +2977,7 @@ ICatalog::CredentialsRefreshCallback RestCatalog::getCredentialsConfigurationCal
         LOG_DEBUG(log, "Update credentials in the catalog");
 
         DB::HTTPHeaderEntries headers;
+        ProfileEvents::increment(ProfileEvents::DataLakeRestCatalogCredentialsVended);
         headers.emplace_back("X-Iceberg-Access-Delegation", "vended-credentials");
 
         const auto state_snapshot = state.get();

@@ -126,7 +126,8 @@ private:
 
     size_t getVersionUnlocked() const TSA_REQUIRES(mutex);
 
-    void initOrUpdateSnapshot() const TSA_REQUIRES(mutex);
+    /// `force_rebuild` rebuilds the cached engine even if the credentials fingerprint did not change.
+    void initOrUpdateSnapshot(bool force_rebuild = false) const TSA_REQUIRES(mutex);
     void initOrUpdateSchemaIfChanged() const TSA_REQUIRES(mutex);
 
     SnapshotStats getSnapshotStats() const TSA_REQUIRES(mutex);
