@@ -260,6 +260,14 @@ ParsedBloomSlicedIndex parseAndValidate(const IndexDescription & index)
         [](std::string_view key)
         { throw Exception(ErrorCodes::BAD_ARGUMENTS, "Bloom-sliced index argument '{}' is specified more than once", String(key)); });
     auto tokenizer = extractTokenizer(options);
+    /// The index is built on string columns only and always tokenizes values as strings, while the
+    /// `keyValuePairs` tokenizer tokenizes only `Map` values. Reject it here, otherwise every insert
+    /// of a nonempty string into the table would fail.
+    if (tokenizer->getType() == ITokenizer::Type::KeyValuePairs)
+        throw Exception(
+            ErrorCodes::BAD_ARGUMENTS,
+            "Bloom-sliced index does not support the `{}` tokenizer, because it tokenizes only Map values",
+            KeyValuePairsTokenizer::getExternalName());
     auto preprocessor_ast = extractASTOption(options, ARGUMENT_PREPROCESSOR);
     auto params = parseParams(options);
     params.preprocessor = std::move(preprocessor_ast);
@@ -429,7 +437,7 @@ size_t checkedUInt64ToSizeT(UInt64 value, std::string_view name)
     return static_cast<size_t>(value);
 }
 
-UInt64 rawBitsetCardinality(const std::vector<char> & raw, UInt64 groups)
+UInt64 rawBitsetCardinality(const BloomSlicedBytes & raw, UInt64 groups)
 {
     UInt64 cardinality = 0;
     for (char value : raw)
@@ -447,7 +455,7 @@ UInt64 rawBitsetCardinality(const std::vector<char> & raw, UInt64 groups)
     return cardinality;
 }
 
-bool andRawBitsets(std::vector<char> & lhs, const std::vector<char> & rhs)
+bool andRawBitsets(BloomSlicedBytes & lhs, const BloomSlicedBytes & rhs)
 {
     chassert(lhs.size() == rhs.size());
 
@@ -475,7 +483,7 @@ bool andRawBitsets(std::vector<char> & lhs, const std::vector<char> & rhs)
 }
 
 roaring::Roaring
-rawBitsetToRowsBitmapRange(const std::vector<char> & raw, UInt64 first_group, UInt64 groups, UInt64 row_count, size_t rows_per_signature)
+rawBitsetToRowsBitmapRange(const BloomSlicedBytes & raw, UInt64 first_group, UInt64 groups, UInt64 row_count, size_t rows_per_signature)
 {
     roaring::Roaring result;
     for (UInt64 byte_index = 0; byte_index < raw.size(); ++byte_index)
@@ -499,9 +507,9 @@ rawBitsetToRowsBitmapRange(const std::vector<char> & raw, UInt64 first_group, UI
     return result;
 }
 
-std::vector<char> compressRawBitsetZstd(const std::vector<char> & raw)
+BloomSlicedBytes compressRawBitsetZstd(const BloomSlicedBytes & raw)
 {
-    std::vector<char> compressed(ZSTD_compressBound(raw.size()));
+    BloomSlicedBytes compressed(ZSTD_compressBound(raw.size()));
     const size_t compressed_size = ZSTD_compress(compressed.data(), compressed.size(), raw.data(), raw.size(), 3);
     if (ZSTD_isError(compressed_size))
     {
@@ -517,7 +525,7 @@ std::vector<char> compressRawBitsetZstd(const std::vector<char> & raw)
 
 /// `ZSTD_CONTENTSIZE_ERROR` is defined as `(0ULL - 2)`, which wraps around on purpose.
 NO_SANITIZE_UNSIGNED_OVERFLOW
-std::vector<char> decompressRawBitsetZstd(const std::vector<char> & compressed, size_t raw_size)
+BloomSlicedBytes decompressRawBitsetZstd(const BloomSlicedBytes & compressed, size_t raw_size)
 {
     const UInt64 frame_content_size = ZSTD_getFrameContentSize(compressed.data(), compressed.size());
     if (frame_content_size == ZSTD_CONTENTSIZE_ERROR)
@@ -529,7 +537,7 @@ std::vector<char> decompressRawBitsetZstd(const std::vector<char> & compressed, 
             frame_content_size,
             raw_size);
 
-    std::vector<char> raw(raw_size);
+    BloomSlicedBytes raw(raw_size);
     const size_t decompressed_size = ZSTD_decompress(raw.data(), raw.size(), compressed.data(), compressed.size());
     if (ZSTD_isError(decompressed_size))
     {
@@ -606,7 +614,7 @@ NO_SANITIZE_UNSIGNED_OVERFLOW void forEachTombstoneBloomPosition(UInt64 hash1, U
     }
 }
 
-void tombstoneBloomAdd(std::vector<char> & bloom, UInt64 bits, UInt64 hashes, const BloomSlicedHashPairKey & key)
+void tombstoneBloomAdd(BloomSlicedBytes & bloom, UInt64 bits, UInt64 hashes, const BloomSlicedHashPairKey & key)
 {
     forEachTombstoneBloomPosition(
         key.hash1,
@@ -617,7 +625,7 @@ void tombstoneBloomAdd(std::vector<char> & bloom, UInt64 bits, UInt64 hashes, co
         { bloom[position / 8] = static_cast<char>(static_cast<UInt8>(bloom[position / 8]) | (UInt8{1} << (position % 8))); });
 }
 
-bool tombstoneBloomProbe(const std::vector<char> & bloom, UInt64 bits, UInt64 hashes, const char * data, size_t size)
+bool tombstoneBloomProbe(const BloomSlicedBytes & bloom, UInt64 bits, UInt64 hashes, const char * data, size_t size)
 {
     if (bloom.empty())
         return false;
@@ -825,7 +833,7 @@ BloomSlicedChunkProbeVerdict probeChunkForTokens(
     const BloomSlicedChunkMetadata & chunk,
     const MergeTreeIndexBloomSlicedParams & params,
     const std::vector<String> & tokens,
-    std::optional<std::vector<char>> & bitset)
+    std::optional<BloomSlicedBytes> & bitset)
 {
     bitset.reset();
 
@@ -913,7 +921,7 @@ roaring::Roaring MergeTreeIndexGranuleBloomSliced::bitmapForTokens(const std::ve
             continue;
         }
 
-        std::optional<std::vector<char>> raw_group_bitmap;
+        std::optional<BloomSlicedBytes> raw_group_bitmap;
         switch (probeChunkForTokens(chunk, params, tokens, raw_group_bitmap))
         {
             case BloomSlicedChunkProbeVerdict::NoGroups:
@@ -970,7 +978,7 @@ roaring::Roaring MergeTreeIndexGranuleBloomSliced::bitmapForTokenGroups(const st
         /// done, even though this particular fold is purely conjunctive.
         bool chunk_is_empty = false;
         bool chunk_failed_open = false;
-        std::optional<std::vector<char>> chunk_bitset;
+        std::optional<BloomSlicedBytes> chunk_bitset;
 
         for (const auto & group : token_groups)
         {
@@ -986,7 +994,7 @@ roaring::Roaring MergeTreeIndexGranuleBloomSliced::bitmapForTokenGroups(const st
             if (group.probe_tokens.empty())
                 continue;
 
-            std::optional<std::vector<char>> group_bitset;
+            std::optional<BloomSlicedBytes> group_bitset;
             const auto verdict = probeChunkForTokens(chunk, params, group.probe_tokens, group_bitset);
             if (verdict == BloomSlicedChunkProbeVerdict::NotLoaded)
             {
@@ -1266,7 +1274,7 @@ void MergeTreeIndexGranuleBloomSliced::deserializeBinary(ReadBuffer & istr, Merg
             throw Exception(ErrorCodes::CORRUPTED_DATA, "Unexpected number of bloom_sliced bitmaps: {}, expected {}", num_bitmaps, bits);
 
         chunk.bitmap_metadata.assign(checkedUInt64ToSizeT(num_bitmaps, "bitmap count"), BloomSlicedBitmapMetadata{});
-        chunk.raw_bitmaps.assign(checkedUInt64ToSizeT(num_bitmaps, "bitmap count"), std::vector<char>{});
+        chunk.raw_bitmaps.assign(checkedUInt64ToSizeT(num_bitmaps, "bitmap count"), BloomSlicedBytes{});
 
         for (UInt64 i = 0; i < num_bitmaps; ++i)
         {
@@ -1531,7 +1539,7 @@ void MergeTreeIndexGranuleBloomSliced::deserializeBinaryWithMultipleStreams(
                     ErrorCodes::LOGICAL_ERROR, "Unexpected bloom_sliced bitmap codec {}", static_cast<unsigned int>(metadata.codec));
 
             bitmaps_stream->seekToMark(MarkInCompressedFile{metadata.offset, 0});
-            std::vector<char> compressed(checkedUInt64ToSizeT(metadata.compressed_size, "compressed bitmap size"));
+            BloomSlicedBytes compressed(checkedUInt64ToSizeT(metadata.compressed_size, "compressed bitmap size"));
             bitmaps_stream->getDataBuffer()->readStrict(compressed.data(), compressed.size());
             chunk.raw_bitmaps[position] = decompressRawBitsetZstd(compressed, rawBitsetBytes(chunk.group_count));
 
@@ -1705,7 +1713,7 @@ void MergeTreeIndexAggregatorBloomSliced::ensureFixedHashChunkForGroup(UInt64 gr
     if (!has_chunk)
     {
         chunk_first_group = current_chunk_first_group;
-        chunk_raw_bitmaps.assign(params.bits, std::vector<char>{});
+        chunk_raw_bitmaps.assign(params.bits, BloomSlicedBytes{});
         chunk_cardinalities.assign(params.bits, 0);
         has_chunk = true;
         return;
@@ -1715,7 +1723,7 @@ void MergeTreeIndexAggregatorBloomSliced::ensureFixedHashChunkForGroup(UInt64 gr
     {
         flushFixedHashChunk(chunk_groups);
         chunk_first_group += chunk_groups;
-        chunk_raw_bitmaps.assign(params.bits, std::vector<char>{});
+        chunk_raw_bitmaps.assign(params.bits, BloomSlicedBytes{});
         chunk_cardinalities.assign(params.bits, 0);
     }
 }
@@ -1772,7 +1780,7 @@ void MergeTreeIndexAggregatorBloomSliced::flushFixedHashChunk(UInt64 group_count
     chunk.first_row = chunk_first_group * params.rows_per_signature;
     chunk.row_count = rowsForChunk(chunk.first_group, chunk.group_count, row_count, params.rows_per_signature);
     chunk.bitmap_metadata.reserve(params.bits);
-    chunk.raw_bitmaps.assign(params.bits, std::vector<char>{});
+    chunk.raw_bitmaps.assign(params.bits, BloomSlicedBytes{});
 
     const size_t raw_size = rawBitsetBytes(group_count);
     for (size_t position = 0; position < params.bits; ++position)
@@ -1823,11 +1831,11 @@ void MergeTreeIndexAggregatorBloomSliced::flushVariableHashChunk(UInt64 group_co
     chunk.first_row = chunk_first_group * params.rows_per_signature;
     chunk.row_count = rowsForChunk(chunk.first_group, chunk.group_count, row_count, params.rows_per_signature);
     chunk.bitmap_metadata.reserve(params.bits);
-    chunk.raw_bitmaps.assign(params.bits, std::vector<char>{});
+    chunk.raw_bitmaps.assign(params.bits, BloomSlicedBytes{});
     if (store_token_hash_counts)
         chunk.token_hash_counts.reserve(variable_hash_chunk_tokens.size());
 
-    chunk_raw_bitmaps.assign(params.bits, std::vector<char>{});
+    chunk_raw_bitmaps.assign(params.bits, BloomSlicedBytes{});
     chunk_cardinalities.assign(params.bits, 0);
     const size_t raw_size = rawBitsetBytes(group_count);
 
