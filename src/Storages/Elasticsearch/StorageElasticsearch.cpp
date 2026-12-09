@@ -19,6 +19,7 @@
 #include <Interpreters/Context.h>
 #include <Columns/ColumnString.h>
 
+#include <Processors/IProcessor_fwd.h>
 #include <Storages/ColumnsDescription.h>
 #include <Storages/Elasticsearch/ElasticsearchConfiguration.h>
 #include <Storages/Elasticsearch/ElasticsearchSettings.h>
@@ -214,6 +215,7 @@ public:
     void initializePipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &) override;
     void describeActions(FormatSettings & format_settings) const override;
     void describeActions(JSONBuilder::JSONMap & map) const override;
+    void applyFilters(ActionDAGNodes added_filter_nodes) override;
 
     ReadFromElasticsearch(
         const Names & column_names_,
@@ -251,7 +253,9 @@ void ReadFromElasticsearch::initializePipeline(QueryPipelineBuilder & pipeline, 
 
     String json_column_name = storage_snapshot->metadata->getColumns().getOrdinary().front().name;
 
-    auto client = std::make_shared<ElasticsearchClient>(source_filter, es_config, context, es_settings);
+    auto transport = std::make_shared<const ElasticsearchTransport>(es_config, context);
+    auto client = std::make_shared<ElasticsearchClient>(
+        std::move(transport), es_config.index, es_config.query, source_filter, es_settings, getFormatSettings(context));
     auto source = std::make_shared<ElasticsearchSource>(std::move(client), source_header, json_column_name);
 
     source->setStorageLimits(query_info.storage_limits);
@@ -306,6 +310,54 @@ void ReadFromElasticsearch::describeActions(JSONBuilder::JSONMap & map) const
     }
     map.add("Index", es_config.index);
     map.add("Query", es_config.query);
+}
+
+struct FieldInfo
+{
+    String path_to_field; /// path to field in ES?
+    String es_type; /// type in ES
+    std::optional<UInt64> ignore_above;
+};
+
+void ReadFromElasticsearch::applyFilters(ActionDAGNodes added_filter_nodes)
+{
+    SourceStepWithFilter::applyFilters(std::move(added_filter_nodes));
+
+    if (!filter_actions_dag)
+        return ;
+
+    const auto & inputs = filter_actions_dag->getInputs();
+
+    bool need_mapping = false;
+    bool do_pushdown = false;
+    for (const auto & input : inputs)
+    {
+        auto column = requested_columns.tryGetByName(input->result_name); 
+
+        if (!column)
+            continue;
+
+        if (column->name == "_index" || column->name == "_id")
+            do_pushdown = true;
+    
+        if (column->isSubcolumn() && isObject(column->getTypeInStorage()))
+        {
+            need_mapping = true;
+            do_pushdown = true;
+        }
+
+        if (need_mapping && do_pushdown)
+            break ;
+    }
+
+    auto transport = std::make_shared<const ElasticsearchTransport>(es_config, context);
+    
+    /// 1. Build field catalog: vector of Field Info entries
+    ///     - Walk through the nodes in Filter and find all the subcolumns requested
+    ///     - Make index request to Elasticsearch using exactly the subfields in the filter
+    ///     - Parse information about index and fill the vector of structures FieldInfo
+    /// 2. Walk through the catalog and for every entry translate it into a filter in ES
+    ///  
 }
 
 StorageElasticsearch::StorageElasticsearch(
