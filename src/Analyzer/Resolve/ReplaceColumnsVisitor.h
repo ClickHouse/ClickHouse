@@ -93,7 +93,7 @@ private:
     void visitLambdaArguments(FunctionNode & function_node)
     {
         auto & arguments = function_node.getArguments().getNodes();
-        if (!function_node.isOrdinaryFunction()
+        if (!function_node.isOrdinaryCall()
             || std::ranges::none_of(arguments, [](const auto & argument) { return argument->getNodeType() == QueryTreeNodeType::LAMBDA; }))
             return;
 
