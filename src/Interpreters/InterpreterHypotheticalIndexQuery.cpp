@@ -48,6 +48,14 @@ BlockIO InterpreterHypotheticalIndexQuery::execute()
         return {};
     }
 
+    /// Indexes need `SELECT` on their columns, which is checked once the index is built. Before that, the table lookup
+    /// and the checks of its engine would reveal the existence and the engine of a table the user cannot see, both
+    /// when creating and when dropping, so require the table to be visible first (any grant on it implies this).
+    context->checkAccess(AccessType::SHOW_TABLES, context->resolveDatabase(query.getDatabase()), query.getTable());
+    /// the build of the index resolves its expression over the whole table, so its errors can name any column
+    if (query.kind == ASTHypotheticalIndexQuery::Create)
+        context->checkAccess(AccessType::SHOW_COLUMNS, context->resolveDatabase(query.getDatabase()), query.getTable());
+
     auto table_id = context->resolveStorageID(StorageID(query.getDatabase(), query.getTable()));
     auto table = DatabaseCatalog::instance().getTable(table_id, context);
     auto & store = context->getHypotheticalObjectStore();
@@ -55,8 +63,6 @@ BlockIO InterpreterHypotheticalIndexQuery::execute()
     /// Dropping only forgets a session entry, so it must not load a lazily loaded table.
     if (query.kind == ASTHypotheticalIndexQuery::Drop)
     {
-        /// No access check. a session-local drop leaks nothing (unlike CREATE), and every entry
-        /// in the session store already passed that check at creation
         auto index_name = query.index_name->as<ASTIdentifier &>().name();
         store.remove(table_id, index_name, query.if_exists);
         return {};
