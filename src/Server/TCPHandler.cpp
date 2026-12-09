@@ -1821,7 +1821,9 @@ void TCPHandler::processOrdinaryQuery(QueryState & state)
 
         std::lock_guard lock(*callback_mutex);
 
-        receivePacketsExpectCancel(state);
+        /// An early-finished `input` leaves `Data` packets, which are not `Cancel`. `runImpl` reads them after `EndOfStream`.
+        if (!state.need_receive_data_for_input || state.received_all_data_for_input)
+            receivePacketsExpectCancel(state);
 
         if (!discard_query_data)
         {
