@@ -576,6 +576,13 @@ namespace
 
 void DatabaseMaterializedPostgreSQL::checkTableCanBeDetachedPermanently(const String & table_name) const
 {
+    /// `getFormattedTablesList` below reads the persisted `materialized_postgresql_tables_list`, which a concurrent
+    /// `ATTACH TABLE` or `DETACH TABLE ... PERMANENTLY` of another table rewrites (through its internal `ALTER`)
+    /// while holding `table_membership_mutex` but not `tables_mutex`. Without the membership lock the precheck
+    /// could parse a string that is being reassigned, and it could also miss a wrapper the attach publishes
+    /// right after. `detachTablePermanently` takes the same lock later in the same statement, so this only moves
+    /// the wait earlier.
+    std::lock_guard membership_lock(table_membership_mutex);
     std::lock_guard tables_lock(tables_mutex);
     if (!materialized_tables.contains(table_name))
         return;

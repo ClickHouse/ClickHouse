@@ -260,8 +260,9 @@ private:
     /// Serializes the whole `ATTACH TABLE` / `DETACH TABLE ... PERMANENTLY` transactions of this database. Their
     /// rollbacks restore the persisted `materialized_postgresql_tables_list` captured at the start, which would
     /// otherwise overwrite a concurrent change of the membership of another table. Taken before `handler_mutex`
-    /// and `tables_mutex`.
-    std::mutex table_membership_mutex;
+    /// and `tables_mutex`. Also taken by `checkTableCanBeDetachedPermanently`, which reads the persisted
+    /// `materialized_postgresql_tables_list` that these transactions rewrite.
+    mutable std::mutex table_membership_mutex;
 
     /// The tables of a whole-schema database that are in the publication but are not replicated, because they
     /// do not have nested tables (for example, their initial snapshot has failed). They are not in
