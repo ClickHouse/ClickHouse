@@ -412,7 +412,12 @@ StorageMaterializedView::StorageMaterializedView(
         if (query.create_or_replace || query.replace_view)
             throw Exception(ErrorCodes::NOT_IMPLEMENTED,
                 "CREATE OR REPLACE and REPLACE are not supported for incremental refreshable materialized views");
-        validateIncrementalDefinition(select.select_query, mv_db_context);
+
+        /// The refresh runs under the definer of `SQL SECURITY DEFINER` (see `createRefreshContext`), so validate with
+        /// the settings profile of the definer: otherwise e.g. `result_overflow_mode = 'break'` from that profile would be
+        /// noticed only by the first refresh. The settings changed in the session that creates the view are checked as well.
+        auto validation_context = storage_metadata.getSQLSecurityOverriddenContext(mv_db_context);
+        validateIncrementalDefinition(select.select_query, validation_context);
     }
 
     storage_metadata.setSelectQuery(select);
