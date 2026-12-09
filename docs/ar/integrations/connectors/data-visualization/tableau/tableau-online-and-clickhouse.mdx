@@ -61,6 +61,16 @@ import MySQLOnPremiseSetup from '/snippets/ar/_clickhouse_mysql_on_premise_setup
 
 سيقوم Tableau Online بفحص قاعدة البيانات وعرض قائمة بالجداول المتاحة. اسحب الجدول المطلوب إلى مساحة العمل على اليمين. بالإضافة إلى ذلك، يمكنك النقر على &quot;Update Now&quot; لمعاينة البيانات، وكذلك ضبط أنواع الحقول أو أسمائها التي اكتشفها بدقة أكبر.
 
+<Note>
+  يستخدم Tableau ‏`INFORMATION_SCHEMA` عند اكتشاف الجداول المتاحة. في ClickHouse، تُعدّ `information_schema` و`INFORMATION_SCHEMA` قاعدتي بيانات منفصلتين. ولمستخدم MySQL بالحد الأدنى من الامتيازات، امنح صلاحية `SELECT` على كلتا قاعدتي البيانات وعلى `system.parts`، إضافةً إلى الجداول التي يحتاج المستخدم إلى الاستعلام عنها:
+
+  ```sql
+  GRANT SELECT ON information_schema.* TO mysql4<subdomain>_tableau;
+  GRANT SELECT ON INFORMATION_SCHEMA.* TO mysql4<subdomain>_tableau;
+  GRANT SELECT ON system.parts TO mysql4<subdomain>_tableau;
+  ```
+</Note>
+
 <div className="ch-image-md">
   <Frame>
     ![صفحة مصدر البيانات في Tableau Online تعرض جداول قاعدة البيانات على اليسار ومساحة العمل على اليمين مع وظيفة السحب والإفلات](/images/integrations/data-visualization/tableau_online_04.webp)

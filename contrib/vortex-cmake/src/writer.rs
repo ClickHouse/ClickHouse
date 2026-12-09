@@ -12,7 +12,8 @@ use vortex::io::{IoBuf, VortexWrite};
 use vortex::session::VortexSession;
 
 use crate::ffi_wrap;
-use crate::runtime::{make_session, DropDeferredOnExit, HostRuntime};
+use crate::runtime::{DropDeferredOnExit, HostRuntime};
+use crate::session::shared_session;
 
 /// Consumes `length` bytes of the file being written. Returns zero on success.
 pub type FFI_VortexWriteCallback =
@@ -76,7 +77,8 @@ pub unsafe extern "C" fn vortex_ffi_writer_create(
             let ffi_schema = std::ptr::read(schema);
             let arrow_schema = Schema::try_from(&ffi_schema).map_err(|e| e.to_string())?;
             let runtime = HostRuntime::new(0, None);
-            let session = make_session(&runtime);
+            let _enter = runtime.enter();
+            let session = shared_session();
             let dtype = session
                 .arrow()
                 .from_arrow_schema(&arrow_schema)
