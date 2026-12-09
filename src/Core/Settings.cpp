@@ -11521,7 +11521,7 @@ Enables the `ZXC` compression codec.
 )", BETA, \
         {"26.11", false, false, "The `ZXC` compression codec was moved to Beta."}, \
         {"26.8", false, false, "New setting to enable the experimental `ZXC` compression codec individually, without the `allow_experimental_codecs`."}) \
-    DECLARE(Bool, allow_experimental_recompress_column, false, R"(
+    DECLARE(Bool, allow_recompress_column, false, R"(
 Allows `ALTER TABLE ... RECOMPRESS COLUMN`, which rewrites the stored data of a column with its current codec.
 The setting is checked when the `ALTER` is submitted; mutations that were already accepted are executed regardless of it.
 )", EXPERIMENTAL, \

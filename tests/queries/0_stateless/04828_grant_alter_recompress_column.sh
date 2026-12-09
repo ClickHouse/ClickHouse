@@ -3,7 +3,7 @@
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
-CLICKHOUSE_CLIENT="$CLICKHOUSE_CLIENT --allow_experimental_recompress_column=1"
+CLICKHOUSE_CLIENT="$CLICKHOUSE_CLIENT --allow_recompress_column=1"
 
 # `ALTER TABLE ... RECOMPRESS COLUMN` requires the dedicated `ALTER RECOMPRESS COLUMN` privilege
 # (under the `ALTER COLUMN` group) on the whole table: the mutation can rewrite the whole part, which

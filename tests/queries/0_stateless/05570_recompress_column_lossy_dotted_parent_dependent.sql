@@ -6,7 +6,7 @@
 -- `a.b.x` is a subcolumn of `a.b`, not of `a`: the ownership must be resolved by type, not by the
 -- first stored prefix, so dependents of `a.b.x` still block a lossy recompression of `a.b`.
 
-SET allow_experimental_recompress_column = 1;
+SET allow_recompress_column = 1;
 SET enable_sz3_codec = 1;
 SET mutations_sync = 2;
 

@@ -4,7 +4,7 @@
 -- `default_compression_codec` such a column must go through the whole-part rewrite instead of
 -- recompressing its blocks with the part's stored default codec.
 
-SET allow_experimental_recompress_column = 1;
+SET allow_recompress_column = 1;
 SET mutations_sync = 2;
 SET check_query_single_value_result = 1;
 

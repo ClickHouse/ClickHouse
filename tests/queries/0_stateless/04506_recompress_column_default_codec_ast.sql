@@ -7,7 +7,7 @@
 -- `index_granularity` is pinned: with a randomized tiny granularity the whole-part rewrite of 20000 rows
 -- produces thousands of granules and takes minutes under the CI thread fuzzer.
 
-SET allow_experimental_recompress_column = 1;
+SET allow_recompress_column = 1;
 SET mutations_sync = 2;
 SET check_query_single_value_result = 1;
 
