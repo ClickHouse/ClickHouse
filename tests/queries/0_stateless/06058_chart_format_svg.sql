@@ -1,6 +1,6 @@
 -- The `svg` output of the `Chart` format.
 
-SET chart_output = 'svg', chart_width = 240, chart_height = 120;
+SET chart_output = 'svg', chart_image_width = 240, chart_image_height = 120;
 
 SELECT '-- line';
 SELECT number AS x, number * number AS y FROM numbers(5) FORMAT Chart;

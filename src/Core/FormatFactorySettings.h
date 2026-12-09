@@ -2097,14 +2097,22 @@ Name the column explicitly to draw a heatmap with a single coordinate and a valu
 The title of the chart drawn by the [`Chart`](/reference/formats/Chart) output format.
 )", 0, \
         {"26.12", "", "", "New setting: the title of the chart drawn by the `Chart` output format."}) \
-    DECLARE(UInt64, chart_width, 0, R"(
-The width of the chart drawn by the [`Chart`](/reference/formats/Chart) output format: in characters for the `unicode` output, in pixels for the `svg` output. 0 means the width of the terminal (80 characters if the output is not a terminal) or 800 pixels.
+    DECLARE(UInt64, chart_text_width, 0, R"(
+The width in characters of the chart drawn by the [`Chart`](/reference/formats/Chart) output format as text (the `unicode` output). 0 means the width of the terminal, or 80 characters if the output is not a terminal. Otherwise, the value is from 20 to 1000. The size of an image is set separately, by [`chart_image_width`](#chart_image_width) and [`chart_image_height`](#chart_image_height), so both sizes can be set at once, and each representation takes its own.
 )", 0, \
-        {"26.12", 0, 0, "New setting: the width of the chart drawn by the `Chart` output format."}) \
-    DECLARE(UInt64, chart_height, 0, R"(
-The height of the chart drawn by the [`Chart`](/reference/formats/Chart) output format: in lines for the `unicode` output, in pixels for the `svg` output. 0 means a height chosen by the width. A chart of horizontal bars is as high as the number of its bars requires, and so is a heatmap whose rows are the values of a column.
+        {"26.12", 0, 0, "New setting: the width in characters of the chart drawn by the `Chart` output format as text."}) \
+    DECLARE(UInt64, chart_text_height, 0, R"(
+The height in lines of the chart drawn by the [`Chart`](/reference/formats/Chart) output format as text (the `unicode` output). 0 means a height chosen by the width and limited by the height of the terminal. Otherwise, the value is from 5 to 1000. A chart of horizontal bars is as high as the number of its bars requires, and so is a heatmap whose rows are the values of a column.
 )", 0, \
-        {"26.12", 0, 0, "New setting: the height of the chart drawn by the `Chart` output format."}) \
+        {"26.12", 0, 0, "New setting: the height in lines of the chart drawn by the `Chart` output format as text."}) \
+    DECLARE(UInt64, chart_image_width, 0, R"(
+The width in pixels of the chart drawn by the [`Chart`](/reference/formats/Chart) output format as an image (the `svg` output). 0 means 800 pixels. Otherwise, the value is from 100 to 16384. The size of the text is set separately, by [`chart_text_width`](#chart_text_width) and [`chart_text_height`](#chart_text_height).
+)", 0, \
+        {"26.12", 0, 0, "New setting: the width in pixels of the chart drawn by the `Chart` output format as an image."}) \
+    DECLARE(UInt64, chart_image_height, 0, R"(
+The height in pixels of the chart drawn by the [`Chart`](/reference/formats/Chart) output format as an image (the `svg` output). 0 means 400 pixels. Otherwise, the value is from 60 to 16384. A chart of horizontal bars is as high as the number of its bars requires, and so is a heatmap whose rows are the values of a column.
+)", 0, \
+        {"26.12", 0, 0, "New setting: the height in pixels of the chart drawn by the `Chart` output format as an image."}) \
     DECLARE(UInt64, chart_grid_size, 0, R"(
 The largest number of tiles along the horizontal axis of a heatmap drawn by the [`Chart`](/reference/formats/Chart) output format as an image (the `svg` output). The actual number can be less, so that the boundaries of the tiles are at round numbers. The tiles are about squares, so the number of tiles along the vertical axis follows from it. 0 means tiles of about 10 pixels. If the values of a coordinate are fewer than that and at equal distances from each other, every value has a tile of its own, and the tiles are larger. The maximum is 1000. In the `unicode` output, a tile is a character, and this setting is not used.
 )", 0, \

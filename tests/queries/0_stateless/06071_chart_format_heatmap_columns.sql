@@ -1,6 +1,6 @@
 -- The roles of the columns in a heatmap of the `Chart` format, and the errors.
 
-SET chart_type = 'heatmap', chart_output = 'unicode', output_format_pretty_color = 0, chart_width = 40, chart_height = 8;
+SET chart_type = 'heatmap', chart_output = 'unicode', output_format_pretty_color = 0, chart_text_width = 40, chart_text_height = 8;
 
 SELECT '-- X is the first column that is a number, a date or a time; the column before it is the rows';
 SELECT ['a', 'b'][number % 2 + 1] AS name, number AS x, number + 1 AS value FROM numbers(6) FORMAT Chart;

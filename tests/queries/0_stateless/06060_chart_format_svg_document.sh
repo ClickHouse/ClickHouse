@@ -35,7 +35,7 @@ EXTREME="SELECT arrayJoin([-1.7e308, -1e300, 0, 5e-324, 1e-323, 1e300, 1.0000000
 for type in line bar scatter
 do
     check 10000 --chart_type $type --query "$EXTREME"
-    $CLICKHOUSE_CLIENT --format Chart --chart_output unicode --chart_width 40 --chart_height 10 --chart_type $type --query "$EXTREME" | wc -l
+    $CLICKHOUSE_CLIENT --format Chart --chart_output unicode --chart_text_width 40 --chart_text_height 10 --chart_type $type --query "$EXTREME" | wc -l
 done
 check 10000 --query "SELECT toString(x) AS name, arrayJoin([-1e300, 5e-324, 1e300]) AS x"
 

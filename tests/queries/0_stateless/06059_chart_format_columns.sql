@@ -1,6 +1,6 @@
 -- The roles of the columns in the `Chart` format, the limits, and the exceptions.
 
-SET chart_output = 'unicode', output_format_pretty_color = 0, chart_width = 40, chart_height = 8;
+SET chart_output = 'unicode', output_format_pretty_color = 0, chart_text_width = 40, chart_text_height = 8;
 
 SELECT '-- explicit X and Y: the other numeric column is not drawn';
 SELECT number AS a, number * 2 AS b, number * 3 AS c FROM numbers(11) FORMAT Chart SETTINGS chart_x = 'b', chart_y = 'c';
@@ -37,9 +37,9 @@ SELECT 1 AS x, 2 AS y FORMAT Chart SETTINGS chart_y = 'y +'; -- { clientError SY
 SELECT number AS x, toString(number) AS s, 1 AS y FROM numbers(200) FORMAT Chart; -- { clientError BAD_ARGUMENTS }
 SELECT number AS x, number AS y FROM numbers(20000) FORMAT Chart SETTINGS chart_type = 'bar'; -- { clientError TOO_MANY_ROWS }
 SELECT number AS x, number AS y FROM numbers(101) FORMAT Chart SETTINGS chart_max_rows = 100; -- { clientError TOO_MANY_ROWS }
-SELECT 1 AS x, 2 AS y FORMAT Chart SETTINGS chart_width = 5; -- { clientError BAD_ARGUMENTS }
-SELECT 1 AS x, 2 AS y FORMAT Chart SETTINGS chart_height = 100000; -- { clientError BAD_ARGUMENTS }
-SELECT 1 AS x, 2 AS y FORMAT Chart SETTINGS chart_output = 'svg', chart_width = 50; -- { clientError BAD_ARGUMENTS }
+SELECT 1 AS x, 2 AS y FORMAT Chart SETTINGS chart_text_width = 5; -- { clientError BAD_ARGUMENTS }
+SELECT 1 AS x, 2 AS y FORMAT Chart SETTINGS chart_text_height = 100000; -- { clientError BAD_ARGUMENTS }
+SELECT 1 AS x, 2 AS y FORMAT Chart SETTINGS chart_output = 'svg', chart_image_width = 50; -- { clientError BAD_ARGUMENTS }
 SELECT 1 FORMAT Chart SETTINGS chart_type = 'pie'; -- { clientError BAD_ARGUMENTS }
 SELECT 1 FORMAT Chart SETTINGS chart_output = 'png'; -- { clientError BAD_ARGUMENTS }
 

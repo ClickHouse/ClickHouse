@@ -44,7 +44,7 @@ private:
     const ChartColumns columns;
     const bool unicode;
 
-    /// In characters or in pixels.
+    /// Of the representation that is written: in characters and lines for the text, in pixels for the image.
     size_t width = 0;
     size_t height = 0;
     bool auto_height = false;

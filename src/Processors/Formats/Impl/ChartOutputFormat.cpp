@@ -72,8 +72,16 @@ ChartOutputFormat::ChartOutputFormat(WriteBuffer & out_, SharedHeader header_, c
     , unicode(isUnicodeOutput(settings_))
 {
     const auto & chart = format_settings.chart;
-    width = chart.width;
-    height = chart.height;
+
+    /// The sizes of both representations are checked, whichever is written: a wrong value is found at once,
+    /// and not when the output is switched from a terminal to a file.
+    checkSize("chart_text_width", chart.text_width, MIN_WIDTH_UNICODE, MAX_SIZE_UNICODE, "characters");
+    checkSize("chart_text_height", chart.text_height, MIN_HEIGHT_UNICODE, MAX_SIZE_UNICODE, "lines");
+    checkSize("chart_image_width", chart.image_width, MIN_WIDTH_SVG, MAX_SIZE_SVG, "pixels");
+    checkSize("chart_image_height", chart.image_height, MIN_HEIGHT_SVG, MAX_SIZE_SVG, "pixels");
+
+    width = unicode ? chart.text_width : chart.image_width;
+    height = unicode ? chart.text_height : chart.image_height;
     auto_height = height == 0;
 
     if (chart.grid_size > MAX_GRID_SIZE)
@@ -83,9 +91,6 @@ ChartOutputFormat::ChartOutputFormat(WriteBuffer & out_, SharedHeader header_, c
 
     if (unicode)
     {
-        checkSize("chart_width", chart.width, MIN_WIDTH_UNICODE, MAX_SIZE_UNICODE, "characters");
-        checkSize("chart_height", chart.height, MIN_HEIGHT_UNICODE, MAX_SIZE_UNICODE, "lines");
-
         size_t terminal_width = 0;
         size_t terminal_height = 0;
         if (format_settings.is_writing_to_terminal)
@@ -109,9 +114,6 @@ ChartOutputFormat::ChartOutputFormat(WriteBuffer & out_, SharedHeader header_, c
     }
     else
     {
-        checkSize("chart_width", chart.width, MIN_WIDTH_SVG, MAX_SIZE_SVG, "pixels");
-        checkSize("chart_height", chart.height, MIN_HEIGHT_SVG, MAX_SIZE_SVG, "pixels");
-
         if (!width)
             width = DEFAULT_WIDTH_SVG;
         if (!height)
@@ -336,7 +338,9 @@ The representation is set by `chart_output`:
   or over the HTTP interface gives an image. Over HTTP, the `Content-Type` is `image/svg+xml`.
   The format is also chosen by the `.svg` extension of the output file, so the `FORMAT` clause can be omitted.
 
-The size is set by `chart_width` and `chart_height`: in characters and lines for `unicode`, in pixels for `svg`.
+The size of the text is set by `chart_text_width` and `chart_text_height`, in characters and lines,
+and the size of the image by `chart_image_width` and `chart_image_height`, in pixels.
+The two pairs are independent: both can be set at once, for example in a profile, and each representation takes its own.
 By default, the text takes the width of the terminal, and the image is 800 by 400 pixels.
 In the text, the distance between the ticks of an axis is a whole number of characters or lines, so the ticks are at equal distances
 from each other. For that, the chart can take a few characters and lines less than requested.
@@ -358,7 +362,7 @@ The values of `Nullable` and `LowCardinality` types are supported. The totals an
 SELECT number AS x, pow(number - 30, 2) AS y
 FROM numbers(61)
 FORMAT Chart
-SETTINGS chart_output = 'unicode', chart_width = 67, chart_height = 14
+SETTINGS chart_output = 'unicode', chart_text_width = 67, chart_text_height = 14
 ```
 
 ```text
@@ -383,7 +387,7 @@ y
 SELECT ['ClickHouse', 'Parquet', 'Arrow', 'ORC'][number + 1] AS name, [120, 75, 42, 9][number + 1] AS value
 FROM numbers(4)
 FORMAT Chart
-SETTINGS chart_output = 'unicode', chart_width = 60
+SETTINGS chart_output = 'unicode', chart_text_width = 60
 ```
 
 ```text
@@ -407,7 +411,7 @@ SELECT
     round(100 * exp(-pow(hour - 14, 2) / 30) * if(number >= 120, 0.5, 1)) AS visits
 FROM numbers(168)
 FORMAT Chart
-SETTINGS chart_type = 'heatmap', chart_output = 'unicode', chart_width = 60, output_format_pretty_color = 0
+SETTINGS chart_type = 'heatmap', chart_output = 'unicode', chart_text_width = 60, output_format_pretty_color = 0
 ```
 
 ```text
@@ -493,8 +497,10 @@ SETTINGS chart_x = 'day', chart_y = 'avg(duration)', chart_series = 'region'
 | `chart_series`    | The column that splits the rows into series.                                          | `` (empty)|
 | `chart_value`     | The columns of the values of a heatmap, separated by commas.                          | `` (empty)|
 | `chart_title`     | The title of the chart.                                                               | `` (empty)|
-| `chart_width`     | The width: in characters for `unicode`, in pixels for `svg`. 0 means auto.            | `0`       |
-| `chart_height`    | The height: in lines for `unicode`, in pixels for `svg`. 0 means auto.                | `0`       |
+| `chart_text_width`   | The width of the text (`unicode`) in characters. 0 means auto.                     | `0`       |
+| `chart_text_height`  | The height of the text (`unicode`) in lines. 0 means auto.                         | `0`       |
+| `chart_image_width`  | The width of the image (`svg`) in pixels. 0 means 800.                             | `0`       |
+| `chart_image_height` | The height of the image (`svg`) in pixels. 0 means 400.                            | `0`       |
 | `chart_grid_size` | The number of tiles along the horizontal axis of a heatmap for `svg`. 0 means auto.   | `0`       |
 | `chart_max_rows`  | The maximum number of rows in the result. 0 means no limit.                           | `1000000` |
 

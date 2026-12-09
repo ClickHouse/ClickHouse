@@ -92,13 +92,15 @@ y
 1	2
 2	4
 chart_grid_size	0	0
-chart_height	8	1
+chart_image_height	0	0
+chart_image_width	0	0
 chart_max_rows	1000000	0
 chart_output	unicode	1
 chart_series		0
+chart_text_height	8	1
+chart_text_width	40	1
 chart_title	Title	1
 chart_type	bar	1
 chart_value		0
-chart_width	40	1
 chart_x		0
 chart_y		0

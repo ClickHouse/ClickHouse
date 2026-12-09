@@ -1,6 +1,6 @@
 -- The `svg` output of a heatmap of the `Chart` format.
 
-SET chart_type = 'heatmap', chart_output = 'svg', chart_width = 240, chart_height = 140;
+SET chart_type = 'heatmap', chart_output = 'svg', chart_image_width = 240, chart_image_height = 140;
 
 SELECT '-- two coordinates and a value: a tile for every pair, with a tooltip and the key of the colors';
 SELECT number % 3 AS x, intDiv(number, 3) AS y, number AS value FROM numbers(6) FORMAT Chart;
