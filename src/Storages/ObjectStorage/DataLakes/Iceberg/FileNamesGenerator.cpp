@@ -111,6 +111,13 @@ GeneratedMetadataFileWithInfo FileNamesGenerator::generateMetadataPathWithInfo()
 
 Iceberg::IcebergPathFromMetadata FileNamesGenerator::generateVersionHint()
 {
+    return getVersionHintPath(table_location);
+}
+
+Iceberg::IcebergPathFromMetadata FileNamesGenerator::getVersionHintPath(String table_location)
+{
+    if (!table_location.empty() && table_location.back() != '/')
+        table_location += '/';
     return Iceberg::IcebergPathFromMetadata(fmt::format("{}metadata/version-hint.text", table_location));
 }
 

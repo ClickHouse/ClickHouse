@@ -99,16 +99,7 @@ void removeRejectedMetadataFile(
 /// Whether `metadata` has the snapshot `snapshot_id`.
 bool hasSnapshot(const Poco::JSON::Object::Ptr & metadata, Int64 snapshot_id);
 
-/// The fail points of `commitMetadataFile`, so that every writer that uses it has its own. Null means none.
-struct MetadataCommitFailPoints
-{
-    /// The write of the metadata file is not sent, but reported as not confirmed.
-    const char * lose_request = nullptr;
-    /// The write of the metadata file lands, but is reported as not confirmed.
-    const char * lose_response = nullptr;
-    /// Pauses before checking whether an unconfirmed commit landed.
-    const char * pause_before_reconciliation = nullptr;
-};
+struct MetadataCommitFailPoints;
 
 /// One attempt to commit `metadata`, which adds the snapshot `new_snapshot`, on top of the base it was built on.
 /// Returns true if the commit succeeded, and false if a concurrent commit won, so that nothing references the files of
@@ -286,13 +277,6 @@ KeyDescription getSortingKeyDescriptionFromMetadata(
     Poco::JSON::Object::Ptr metadata_object, const NamesAndTypesList & ch_schema, ContextPtr local_context, SortDescription * sort_description = nullptr);
 /// Sorts the block by the key `sort_description`, appending computed key columns under names no block column has; `result_sort_description` is pointed at the sort columns.
 void sortBlockByKeyDescription(Block & block, const KeyDescription & sort_description, SortDescription & result_sort_description, ContextPtr context);
-
-void forEachAvroEntry(
-    const String & filename,
-    ObjectStoragePtr object_storage,
-    ContextPtr context,
-    const String & logger_name,
-    std::function<void(const avro::GenericDatum &)> callback);
 
 /// Iceberg stores some partition values in a form that does not directly correspond to the ClickHouse
 /// type of the partition column: a decimal is an Avro `fixed` holding the two's-complement big-endian

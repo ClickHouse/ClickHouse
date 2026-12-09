@@ -35,7 +35,6 @@
 #include <Common/logger_useful.h>
 
 #include <base/defines.h>
-#include <base/scope_guard.h>
 
 #include <Poco/JSON/Array.h>
 
@@ -58,7 +57,6 @@ extern const int LOGICAL_ERROR;
 extern const int NOT_IMPLEMENTED;
 extern const int ICEBERG_SPECIFICATION_VIOLATION;
 extern const int CONCURRENT_ACCESS_NOT_SUPPORTED;
-extern const int ICEBERG_COMMIT_STATE_UNKNOWN;
 }
 
 namespace Setting
@@ -248,26 +246,11 @@ std::pair<DataTypes, std::vector<UInt64>> resolvePartitionTypes(
 }
 
 AlterDropPartitionExecutor::AlterDropPartitionExecutor(
-    const PartitionCommand & command_,
-    const IcebergMetadata & metadata_,
-    ContextPtr context_,
-    ObjectStoragePtr object_storage_,
-    const PersistentTableComponents & components_,
-    const DataLakeStorageSettings & data_lake_settings_,
-    String write_format_,
-    LoggerPtr log_,
-    std::shared_ptr<DataLake::ICatalog> catalog_,
-    StorageID storage_id_)
+    const PartitionCommand & command_, const IcebergMetadata & metadata_, Table table_, String write_format_)
     : command(command_)
     , metadata(metadata_)
-    , context(context_)
-    , object_storage(std::move(object_storage_))
-    , components(components_)
-    , data_lake_settings(data_lake_settings_)
+    , table(std::move(table_))
     , write_format(std::move(write_format_))
-    , log(std::move(log_))
-    , catalog(std::move(catalog_))
-    , storage_id(std::move(storage_id_))
 {
 }
 
@@ -277,25 +260,25 @@ std::optional<AlterDropPartitionExecutor::SnapshotState> AlterDropPartitionExecu
 
     {
         std::optional<MetadataFileWithInfo> catalog_metadata_file;
-        if (catalog)
+        if (table.catalog)
         {
             catalog_metadata_file = getLatestMetadataFileAndVersionWithCatalog(
-                object_storage,
-                catalog,
-                storage_id.getTableName(),
-                components.table_path,
-                data_lake_settings,
-                components.metadata_cache,
-                context,
-                log.get(),
-                components.table_uuid,
-                components.metadata_compression_method);
+                table.object_storage,
+                table.catalog,
+                table.id.getTableName(),
+                table.components.table_path,
+                table.settings,
+                table.components.metadata_cache,
+                table.context,
+                table.log.get(),
+                table.components.table_uuid,
+                table.components.metadata_compression_method);
             state.catalog_metadata_location = catalog_metadata_file->catalog_metadata_location;
         }
 
         auto [snapshot, table_state] = catalog_metadata_file
-            ? metadata.getRelevantState(context, *catalog_metadata_file)
-            : metadata.getRelevantState(context, /*force_fetch_latest_metadata=*/true, /*ignore_metadata_pointer_overrides=*/true);
+            ? metadata.getRelevantState(table.context, *catalog_metadata_file)
+            : metadata.getRelevantState(table.context, /*force_fetch_latest_metadata=*/true, /*ignore_metadata_pointer_overrides=*/true);
         if (!snapshot)
             return std::nullopt;
 
@@ -310,12 +293,12 @@ std::optional<AlterDropPartitionExecutor::SnapshotState> AlterDropPartitionExecu
     auto compression_method = DB::Iceberg::getCompressionMethodFromMetadataFile(state.table_state.metadata_file_path);
     auto metadata_object = deepCopy(getMetadataJSONObject(
         state.table_state.metadata_file_path,
-        object_storage,
-        components.metadata_cache,
-        context,
-        log,
+        table.object_storage,
+        table.components.metadata_cache,
+        table.context,
+        table.log,
         compression_method,
-        components.table_uuid));
+        table.components.table_uuid));
 
     const auto format_version = metadata_object->getValue<Int32>(f_format_version);
     if (format_version != 2)
@@ -397,7 +380,7 @@ std::optional<AlterDropPartitionExecutor::SnapshotState> AlterDropPartitionExecu
             state.table_state.metadata_file_path);
 
     std::tie(state.partition_types, state.truncate_widths)
-        = resolvePartitionTypes(*state.partition_spec, *current_schema, *components.schema_processor, state.schema_id, context);
+        = resolvePartitionTypes(*state.partition_spec, *current_schema, *table.components.schema_processor, state.schema_id, table.context);
 
     if (state.partition_types.size() != state.partition_columns.size())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Partitions types count doesn't match with number of partition columns");
@@ -429,13 +412,13 @@ AlterDropPartitionExecutor::discoverTargetFilePaths(const SnapshotState & state,
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "Manifest file entry is not parsed");
 
             if (matches(entry))
-                targets.emplace(components.path_resolver.resolve(parsed->file_path_key));
+                targets.emplace(table.components.path_resolver.resolve(parsed->file_path_key));
         }
     };
 
     for (const auto & manifest_key : state.snapshot->manifest_list_entries)
     {
-        auto handle = getManifestFileEntriesHandle(object_storage, components, context, log, manifest_key, state.schema_id);
+        auto handle = getManifestFileEntriesHandle(table.object_storage, table.components, table.context, table.log, manifest_key, state.schema_id);
 
         collect(handle.getFilesWithoutDeleted(FileContentType::DATA));
         collect(handle.getFilesWithoutDeleted(FileContentType::POSITION_DELETE));
@@ -500,7 +483,7 @@ AlterDropPartitionExecutor::buildDropPlan(const SnapshotState & state, const Tar
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "Manifest file entry is not parsed");
 
             const auto & parsed_entry = *entry->parsed_entry;
-            const String storage_path = components.path_resolver.resolve(parsed_entry.file_path_key);
+            const String storage_path = table.components.path_resolver.resolve(parsed_entry.file_path_key);
             if (!targets.contains(storage_path))
             {
                 ++entries_to_keep;
@@ -532,7 +515,7 @@ AlterDropPartitionExecutor::buildDropPlan(const SnapshotState & state, const Tar
 
     for (const auto & manifest_key : state.snapshot->manifest_list_entries)
     {
-        auto handle = getManifestFileEntriesHandle(object_storage, components, context, log, manifest_key, state.schema_id);
+        auto handle = getManifestFileEntriesHandle(table.object_storage, table.components, table.context, table.log, manifest_key, state.schema_id);
 
         size_t entries_to_keep = 0;
         size_t entries_to_remove = 0;
@@ -573,14 +556,22 @@ AlterDropPartitionExecutor::buildDropPlan(const SnapshotState & state, const Tar
     return result;
 }
 
-AlterDropPartitionExecutor::ManifestListWriteResult AlterDropPartitionExecutor::writeManifestList(
-    SnapshotState & state, const DropPlan & plan, FileNamesGenerator & filename_generator, std::vector<String> & files_for_cleanup)
+Snapshot AlterDropPartitionExecutor::writeSnapshot(const SnapshotState & state, const DropPlan & plan, std::vector<String> & files_for_cleanup)
 {
+    /// Match the table's current metadata compression instead of the table-init default: a long-lived
+    /// table can move from uncompressed to e.g. `vN.gz.metadata.json` (external writer or changed
+    /// setting), and the replacement metadata must follow the same convention.
+    const auto compression_method = DB::Iceberg::getCompressionMethodFromMetadataFile(state.table_state.metadata_file_path);
+    FileNamesGenerator filename_generator(
+        table.components.path_resolver.getTableLocation(), /* use_uuid_in_metadata */ table.catalog != nullptr, compression_method, write_format);
+    filename_generator.setVersion(state.table_state.metadata_version + 1);
+    filename_generator.setCompressionMethod(compression_method);
+
     auto parent_snapshot_id = state.metadata_object->getValue<Int64>(f_current_snapshot_id);
     auto metadata_info = filename_generator.generateMetadataPathWithInfo();
 
     /// TODO: make generateNextMetadata to accept SnapshotSummaryUpdate
-    auto [new_snapshot, manifest_list_path] = MetadataGenerator{state.metadata_object, context->getSettingsRef()[Setting::iceberg_metadata_previous_versions_max]}.generateNextMetadata(
+    auto [new_snapshot, manifest_list_path] = MetadataGenerator{state.metadata_object, table.context->getSettingsRef()[Setting::iceberg_metadata_previous_versions_max]}.generateNextMetadata(
         filename_generator,
         metadata_info.path,
         parent_snapshot_id,
@@ -620,7 +611,7 @@ AlterDropPartitionExecutor::ManifestListWriteResult AlterDropPartitionExecutor::
         summary->set(f_refresh_cursor, parent_summary->getValue<String>(f_refresh_cursor));
     new_snapshot->set(f_summary, summary);
 
-    const String storage_manifest_list_path = components.path_resolver.resolve(manifest_list_path);
+    const String storage_manifest_list_path = table.components.path_resolver.resolve(manifest_list_path);
     files_for_cleanup.push_back(storage_manifest_list_path);
 
     std::unordered_set<String> removed_manifest_paths;
@@ -635,53 +626,21 @@ AlterDropPartitionExecutor::ManifestListWriteResult AlterDropPartitionExecutor::
             carry_forward_manifest_paths.insert(path);
     }
 
-    LOG_TRACE(log, "ALTER DROP PARTITION writing new manifest list {}", storage_manifest_list_path);
+    LOG_TRACE(table.log, "ALTER DROP PARTITION writing new manifest list {}", storage_manifest_list_path);
 
-    Snapshot snapshot(state.metadata_object, new_snapshot, manifest_list_path);
+    Snapshot snapshot(state.metadata_object, new_snapshot, manifest_list_path, metadata_info, state.catalog_metadata_location);
     snapshot.carryOverParentManifests(std::move(carry_forward_manifest_paths));
-    snapshot.writeManifestListToObjectStorage(object_storage, components.path_resolver, context);
+    snapshot.writeManifestListToObjectStorage(table.object_storage, table.components.path_resolver, table.context);
 
-    return ManifestListWriteResult{.metadata_info = metadata_info, .new_snapshot = new_snapshot};
-}
-
-bool AlterDropPartitionExecutor::commitMetadataJSON(
-    SnapshotState & state,
-    FileNamesGenerator & filename_generator,
-    const GeneratedMetadataFileWithInfo & metadata_info,
-    const Poco::JSON::Object::Ptr & new_snapshot)
-{
-    std::string json_representation = stringifyJSON(state.metadata_object, 4);
+    /// DROP PARTITION writes no rows.
+    if (shouldWriteIcebergTableStatisticsNdv(table.context, table.catalog))
+        if (auto statistics_file_path = writeIcebergTableStatisticsNdv(
+                /*column_sketches=*/ nullptr, /*union_with_parent=*/ true, state.metadata_object, new_snapshot, filename_generator,
+                table.components.path_resolver, table.object_storage, table.context))
+            files_for_cleanup.push_back(*statistics_file_path);
 
     fiu_do_on(FailPoints::iceberg_writes_cleanup, { throw Exception(ErrorCodes::BAD_ARGUMENTS, "Failpoint for cleanup enabled"); });
-
-    auto hint_path = filename_generator.generateVersionHint();
-
-    /// TODO: move it into a common helper
-    const bool catalog_writes_metadata_file = catalog && catalog->isTransactional();
-    if (!catalog_writes_metadata_file
-        && !writeMetadataFileAndVersionHint(
-            components.path_resolver,
-            metadata_info,
-            json_representation,
-            hint_path,
-            object_storage,
-            context,
-            data_lake_settings[DataLakeStorageSetting::iceberg_use_version_hint]))
-        return false;
-
-    if (catalog)
-    {
-        auto catalog_filename = components.path_resolver.resolveForCatalog(metadata_info.path);
-        const auto & [namespace_name, table_name] = DataLake::parseTableName(storage_id.getTableName());
-        if (!catalog->updateMetadata(namespace_name, table_name, catalog_filename, state.catalog_metadata_location, new_snapshot, state.metadata_object))
-        {
-            if (!catalog_writes_metadata_file)
-                removeRejectedMetadataFile(components.path_resolver, metadata_info, object_storage);
-            return false;
-        }
-    }
-
-    return true;
+    return snapshot;
 }
 
 void AlterDropPartitionExecutor::cleanupNotCommited(std::vector<std::string> files)
@@ -690,78 +649,25 @@ void AlterDropPartitionExecutor::cleanupNotCommited(std::vector<std::string> fil
     {
         try
         {
-            object_storage->removeObjectIfExists(StoredObject(path));
+            table.object_storage->removeObjectIfExists(StoredObject(path));
         }
         catch (...)
         {
-            tryLogCurrentException(log, fmt::format("Failed to clean up partially-written manifest {}", path));
+            tryLogCurrentException(table.log, fmt::format("Failed to clean up partially-written manifest {}", path));
         }
     }
-}
-
-bool AlterDropPartitionExecutor::tryCommit(SnapshotState & state, const DropPlan & plan)
-{
-    /// Match the table's current metadata compression instead of the table-init default: a long-lived
-    /// table can move from uncompressed to e.g. `vN.gz.metadata.json` (external writer or changed
-    /// setting), and the replacement metadata must follow the same convention.
-    const auto compression_method = DB::Iceberg::getCompressionMethodFromMetadataFile(state.table_state.metadata_file_path);
-    FileNamesGenerator filename_generator(
-        components.path_resolver.getTableLocation(), /* use_uuid_in_metadata */ catalog != nullptr, compression_method, write_format);
-    filename_generator.setVersion(state.table_state.metadata_version + 1);
-    filename_generator.setCompressionMethod(compression_method);
-
-    const bool write_statistics = shouldWriteIcebergTableStatisticsNdv(context, catalog);
-    std::vector<std::string> files_for_cleanup;
-    bool committed = false;
-    bool uncertain = false;
-
-    SCOPE_EXIT({
-        if (!committed && !uncertain)
-            cleanupNotCommited(std::move(files_for_cleanup));
-    });
-
-    auto [metadata_info, new_snapshot] = writeManifestList(state, plan, filename_generator, files_for_cleanup);
-
-    /// DROP PARTITION writes no rows.
-    if (write_statistics)
-        if (auto statistics_file_path = writeIcebergTableStatisticsNdv(
-                /*column_sketches=*/ nullptr, /*union_with_parent=*/ true, state.metadata_object, new_snapshot, filename_generator,
-                components.path_resolver, object_storage, context))
-            files_for_cleanup.push_back(*statistics_file_path);
-
-    try
-    {
-        committed = commitMetadataJSON(state, filename_generator, metadata_info, new_snapshot);
-    }
-    catch (const Exception & e)
-    {
-        /// Keep the staged files if the catalog may already reference them.
-        uncertain = e.code() == ErrorCodes::ICEBERG_COMMIT_STATE_UNKNOWN;
-        throw;
-    }
-    if (!committed)
-        return false;
-
-    LOG_INFO(
-        log,
-        "DROP PARTITION committed: removed {} data files ({} rows), {} position-delete files",
-        plan.snapshot_summary_update.deleted_data_files,
-        plan.snapshot_summary_update.removed_records,
-        plan.snapshot_summary_update.removed_position_delete_files);
-
-    return true;
 }
 
 void AlterDropPartitionExecutor::run()
 {
-    /// A catalog-backed table always carries `iceberg_metadata_file_path`: the catalog database fills it
-    /// with the pointer the catalog returned, so `changed` says nothing about user intent here. The read
-    /// path re-resolves that pointer from the catalog for the same reason. Only outside a catalog does the
+    /// A table.catalog-backed table always carries `iceberg_metadata_file_path`: the table.catalog database fills it
+    /// with the pointer the table.catalog returned, so `changed` says nothing about user intent here. The read
+    /// path re-resolves that pointer from the table.catalog for the same reason. Only outside a table.catalog does the
     /// setting mean the user pinned a specific metadata version.
-    if (!catalog && data_lake_settings[DataLakeStorageSetting::iceberg_metadata_file_path].changed)
+    if (!table.catalog && table.settings[DataLakeStorageSetting::iceberg_metadata_file_path].changed)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "DROP PARTITION does not support the iceberg_metadata_file_path setting");
 
-    const auto & settings = context->getSettingsRef();
+    const auto & settings = table.context->getSettingsRef();
     if (settings[Setting::iceberg_snapshot_id].changed || settings[Setting::iceberg_timestamp_ms].changed)
         throw Exception(
             ErrorCodes::BAD_ARGUMENTS,
@@ -770,42 +676,81 @@ void AlterDropPartitionExecutor::run()
     const auto & partition_ast = command.partition->as<ASTPartition &>();
     validateDropPartitionAST(partition_ast, command);
 
-    TargetFilePaths targets;
+    const Iceberg::SnapshotCommitOptions options{
+        .operation = "DROP PARTITION",
+        .max_attempts = MAX_TRANSACTION_RETRIES};
 
-    for (int attempt = 0; attempt < MAX_TRANSACTION_RETRIES; ++attempt)
+    TargetFilePaths targets;
+    std::optional<DropPlan> plan;
+    std::vector<String> files_for_cleanup;
+    auto prepare_attempt = [&](size_t attempt) -> std::optional<Snapshot>
     {
         auto state_opt = fetchSnapshotState();
         if (!state_opt)
         {
-            LOG_DEBUG(log, "Table has no snapshot, nothing to drop");
-            return;
+            LOG_DEBUG(table.log, "Table has no snapshot, nothing to drop");
+            plan.reset();
+            return std::nullopt;
         }
-        SnapshotState & state = *state_opt;
+        const SnapshotState & state = *state_opt;
 
-        const auto target_partition = parsePartitionTuple(*partition_ast.value, state.partition_types, context);
+        const auto target_partition = parsePartitionTuple(*partition_ast.value, state.partition_types, table.context);
 
         if (attempt == 0)
         {
             targets = discoverTargetFilePaths(state, target_partition);
             if (targets.empty())
             {
-                LOG_INFO(log, "No data files match the requested partition; DROP PARTITION is a no-op");
-                return;
+                LOG_INFO(table.log, "No data files match the requested partition; DROP PARTITION is a no-op");
+                return std::nullopt;
             }
             FailPointInjection::pauseFailPoint(FailPoints::iceberg_drop_partition_pause_after_discovery);
         }
 
-        auto plan = buildDropPlan(state, targets, canonicalPartitionKey(target_partition, state.truncate_widths));
-        if (!plan.target_manifests.partially_matched.empty())
+        plan = buildDropPlan(state, targets, canonicalPartitionKey(target_partition, state.truncate_widths));
+        if (!plan->target_manifests.partially_matched.empty())
             throw Exception(
                 ErrorCodes::NOT_IMPLEMENTED,
                 "DROP PARTITION would require rewriting a manifest that also contains files from other partitions");
 
-        if (tryCommit(state, plan))
+        return writeSnapshot(state, *plan, files_for_cleanup);
+    };
+
+    bool commit_outcome_unknown = false;
+    try
+    {
+        auto snapshot = prepare_attempt(0);
+        if (!snapshot)
             return;
+        if (!snapshot->commit(
+                table,
+                options,
+                commit_outcome_unknown,
+                [&](size_t attempt)
+                {
+                    cleanupNotCommited(std::exchange(files_for_cleanup, {}));
+                    return prepare_attempt(attempt);
+                }))
+        {
+            if (!plan)
+                return;
+            throw Exception(ErrorCodes::LIMIT_EXCEEDED, "Too many unsuccessful retries to drop partition in Iceberg table");
+        }
+    }
+    catch (...)
+    {
+        /// Keep the staged files if the table.catalog may already reference them.
+        if (!commit_outcome_unknown)
+            cleanupNotCommited(std::move(files_for_cleanup));
+        throw;
     }
 
-    throw Exception(ErrorCodes::LIMIT_EXCEEDED, "Too many unsuccessful retries to drop partition in Iceberg table");
+    LOG_INFO(
+        table.log,
+        "DROP PARTITION committed: removed {} data files ({} rows), {} position-delete files",
+        plan->snapshot_summary_update.deleted_data_files,
+        plan->snapshot_summary_update.removed_records,
+        plan->snapshot_summary_update.removed_position_delete_files);
 }
 
 }

@@ -35,6 +35,11 @@
 namespace DB
 {
 
+namespace Iceberg
+{
+struct Table;
+}
+
 struct IcebergFileRecord
 {
     Int64 snapshot_id = 0;
@@ -274,6 +279,8 @@ private:
     /// Refuse `operation` while the table root is deeper than the queried path, because anything
     /// scoped to the queried path reaches beyond this table there.
     void checkTableRootIsQueriedPath(std::string_view operation) const;
+
+    Iceberg::Table getTable(ContextPtr context, std::shared_ptr<DataLake::ICatalog> catalog, StorageID storage_id) const;
 
     LoggerPtr log;
     const ObjectStoragePtr object_storage;

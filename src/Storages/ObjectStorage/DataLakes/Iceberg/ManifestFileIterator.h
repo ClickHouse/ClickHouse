@@ -205,6 +205,15 @@ private:
 
 using ManifestIteratorPtr = std::shared_ptr<ManifestFileIterator>;
 
+/// The position in the partition record of the Avro schema `avro_schema` of a manifest of each field of `spec_fields`,
+/// matched by field id, nullopt if absent. Empty if the record is in the order of the spec or has no field ids.
+std::vector<std::optional<size_t>> getPartitionValuePositions(
+    const std::optional<String> & avro_schema,
+    const Poco::JSON::Array::Ptr & spec_fields,
+    const IcebergPathFromMetadata & path_to_manifest_file,
+    Int32 spec_id,
+    size_t & record_fields_count);
+
 /// Value ranges of a data file, decoded from its manifest bounds, for the columns of `column_types`
 /// (field id -> type in the file's schema), plus the row lineage columns. Empty for a delete file.
 std::unordered_map<Int32, DB::Range> getDataFileHyperrectangles(

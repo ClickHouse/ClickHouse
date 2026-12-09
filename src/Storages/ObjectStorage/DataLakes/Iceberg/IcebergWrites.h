@@ -63,14 +63,10 @@ class IcebergWriteSession final : public IStorageWriteSession, public std::enabl
 {
 public:
     IcebergWriteSession(
-        ObjectStoragePtr object_storage_,
+        const Iceberg::Table & table,
         StorageObjectStorageConfigurationPtr configuration_,
         const std::optional<FormatSettings> & format_settings_,
         SharedHeader sample_block_,
-        ContextPtr context_,
-        std::shared_ptr<DataLake::ICatalog> catalog_,
-        const Iceberg::PersistentTableComponents & persistent_table_components_,
-        const StorageID & table_id_,
         std::optional<Int32> planned_schema_id_);
 
     /// Removes the data files and manifests which were not committed.
@@ -142,10 +138,10 @@ private:
     /// Reads the latest committed metadata: when the session begins to write the data files with it,
     /// after a commit lost to a concurrent commit to make it the base of the next attempt.
     void readLatestMetadata();
-    /// One commit attempt. Returns false if the attempt lost to a concurrent commit.
-    bool initializeMetadata(const VectorWithMemoryTracking<IcebergColumnSketches::Finished> & sketches);
-    /// Waits `delay_ms` before the next commit attempt. Throws if the insert is cancelled or runs out of time meanwhile.
-    void waitBeforeCommitRetry(UInt64 delay_ms);
+    /// Builds the snapshot of a commit attempt on top of `metadata` and writes its files.
+    Iceberg::Snapshot prepareSnapshot(const VectorWithMemoryTracking<IcebergColumnSketches::Finished> & sketches);
+    /// Removes the files of a refused commit attempt that the next attempt does not reuse.
+    void removeFilesOfRefusedAttempt();
 
     FileNamesGenerator filename_generator;
     std::optional<ChunkPartitioner> partitioner;
@@ -169,8 +165,6 @@ private:
     Int64 total_chunks_size = 0;
     /// Generated once per snapshot so the manifests stay valid across commit retries.
     Int64 snapshot_id = 0;
-    /// The snapshot referencing the written files is committed, so they must never be removed.
-    bool committed = false;
     /// A commit attempt may have published the snapshot referencing the written files, so they must not be removed.
     bool commit_outcome_unknown = false;
     std::vector<PartitionWriter *> writers_to_commit;
@@ -180,6 +174,8 @@ private:
     std::optional<String> statistics_file_path;
     /// The manifests of the current commit attempt. Only their manifest-list entries are kept, not the entries of their data files.
     std::vector<Iceberg::ManifestListEntry> written_manifests;
+    /// The manifests of the current commit attempt were merged with manifests of the parent snapshot.
+    bool manifests_merged_from_parent = false;
 
     std::shared_ptr<DataLake::ICatalog> catalog;
     StorageID table_id;

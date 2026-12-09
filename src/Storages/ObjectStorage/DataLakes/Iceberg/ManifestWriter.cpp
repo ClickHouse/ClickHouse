@@ -10,10 +10,17 @@
 #include <DataTypes/DataTypesDecimal.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/StoredObject.h>
 #include <Processors/Formats/Impl/AvroRowOutputFormat.h>
-#include <Storages/ObjectStorage/DataLakes/Iceberg/AvroSchema.h>
+#include <Storages/ObjectStorage/DataLakes/Iceberg/Avro/AvroFileReader.h>
+#include <Storages/ObjectStorage/DataLakes/Iceberg/Avro/AvroFileWriter.h>
+#include <Storages/ObjectStorage/DataLakes/Iceberg/Avro/AvroSchema.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/Constant.h>
+#include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergMetadataFilesCache.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergWrites.h>
+#include <Storages/ObjectStorage/DataLakes/Iceberg/ManifestFileIterator.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/Utils.h>
+#include <Storages/ObjectStorage/Utils.h>
+#include <Processors/Formats/Impl/AvroRowInputFormat.h>
+#include <Common/logger_useful.h>
 #include <base/Decimal.h>
 #include <IO/WriteBufferFromFileBase.h>
 #include <Common/Exception.h>
@@ -369,23 +376,31 @@ void ManifestPartitionSummary::add(const Row & partition_value)
     }
 }
 
+Iceberg::PartitionFieldSummaries ManifestPartitionSummary::serialize() const
+{
+    Iceberg::PartitionFieldSummaries result;
+    result.reserve(fields.size());
+    for (const auto & field : fields)
+    {
+        auto & summary = result.emplace_back();
+        summary.contains_null = field.contains_null;
+        summary.contains_nan = field.contains_nan;
+        /// A type whose bounds we cannot serialize (e.g. `UUID`) leaves the bounds null, matching the data-file statistics path.
+        if (!field.bounds_unavailable && field.lower_bound && field.upper_bound)
+        {
+            const auto lower = dumpFieldToBytes(*field.lower_bound, field.type);
+            const auto upper = dumpFieldToBytes(*field.upper_bound, field.type);
+            summary.lower_bound.emplace(lower.begin(), lower.end());
+            summary.upper_bound.emplace(upper.begin(), upper.end());
+        }
+    }
+    return result;
+}
+
 }
 
 namespace DB::Iceberg
 {
-
-void setVersionedFieldNull(avro::GenericRecord & rec, const String & field_name)
-{
-    size_t field_index = rec.fieldIndex(field_name);
-    const avro::NodePtr & field_schema = rec.schema()->leafAt(static_cast<UInt32>(field_index));
-
-    if (field_schema->type() != avro::AVRO_UNION)
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "Iceberg manifest field '{}' is not optional, cannot write null into it", field_name);
-
-    avro::GenericUnion field(field_schema);
-    field.selectBranch(0);
-    rec.fieldAt(field_index) = avro::GenericDatum(field_schema, field);
-}
 
 void ManifestEntry::serialize(avro::GenericRecord & record, const Manifest & manifest, Int32 version, Int64 snapshot_id) const
 {
@@ -399,12 +414,11 @@ void ManifestEntry::serialize(avro::GenericRecord & record, const Manifest & man
     /// A carried-over file stays EXISTING, keeping the snapshot-id and sequence number that originally added it rather than re-stamping it as ADDED.
     const DataFileEntryLineage * entry_lineage = existing_lineage ? &*existing_lineage : nullptr;
 
-    record.field(Iceberg::f_status)
-        = avro::GenericDatum(entry_lineage ? static_cast<Int32>(ManifestEntryStatus::EXISTING)
-                                           : static_cast<Int32>(ManifestEntryStatus::ADDED));
+    const AvroRecord entry(record, manifest.getPath().serialize());
+    entry.set(Iceberg::f_status, static_cast<Int32>(entry_lineage ? ManifestEntryStatus::EXISTING : ManifestEntryStatus::ADDED));
     Int64 entry_snapshot_id = (entry_lineage && entry_lineage->added_snapshot_id) ? *entry_lineage->added_snapshot_id : snapshot_id;
 
-    setVersionedField(record, entry_snapshot_id, Iceberg::f_snapshot_id);
+    entry.set(Iceberg::f_snapshot_id, entry_snapshot_id);
 
     if (version > 1)
     {
@@ -413,21 +427,21 @@ void ManifestEntry::serialize(avro::GenericRecord & record, const Manifest & man
         /// committing snapshot. An EXISTING entry keeps the values of the snapshot that added the file.
         std::optional<Int64> sequence_number = (entry_lineage && entry_lineage->sequence_number)
             ? entry_lineage->sequence_number
-            : user_defined_sequence_number;
+            : (data_sequence_number ? data_sequence_number : user_defined_sequence_number);
 
         /// The file sequence number is always that of the committing snapshot, so a new file always inherits it.
         std::optional<Int64> file_sequence_number = (entry_lineage && entry_lineage->file_sequence_number)
             ? entry_lineage->file_sequence_number
             : (entry_lineage ? sequence_number : std::optional<Int64>{});
 
-        setVersionedField(record, sequence_number, Iceberg::f_sequence_number);
-        setVersionedField(record, file_sequence_number, Iceberg::f_file_sequence_number);
+        entry.set(Iceberg::f_sequence_number, sequence_number);
+        entry.set(Iceberg::f_file_sequence_number, file_sequence_number);
     }
-    avro::GenericRecord & data_file = record.field(Iceberg::f_data_file).value<avro::GenericRecord>();
+    const auto data_file = entry.getRecord(Iceberg::f_data_file);
     if (version > 1)
-        data_file.field(Iceberg::f_content) = avro::GenericDatum(static_cast<Int32>(content_type));
-    data_file.field(Iceberg::f_file_path) = avro::GenericDatum(path.serialize());
-    data_file.field(Iceberg::f_file_format) = avro::GenericDatum(file_format.empty() ? format : file_format);
+        data_file.set(Iceberg::f_content, static_cast<Int32>(content_type));
+    data_file.set(Iceberg::f_file_path, path.serialize());
+    data_file.set(Iceberg::f_file_format, file_format.empty() ? format : file_format);
 
     const DataFileStatistics * const * new_file_statistics = std::get_if<const DataFileStatistics *>(&statistics);
     const DataFileStatistics * effective_statistics = new_file_statistics ? *new_file_statistics : nullptr;
@@ -436,16 +450,14 @@ void ManifestEntry::serialize(avro::GenericRecord & record, const Manifest & man
     auto set_fields = [&]<typename K, typename T, typename U>(
                           const std::vector<std::pair<K, T>> & values, const std::string & field_name, U && dump_function)
     {
-        auto & data_file_record = data_file.field(field_name);
-        data_file_record.selectBranch(1);
-        auto & record_values = data_file_record.value<avro::GenericArray>();
+        auto & record_values = data_file.emplace<avro::GenericArray>(field_name);
         auto schema_element = record_values.schema()->leafAt(0);
         for (const auto & [field_id, value] : values)
         {
             avro::GenericDatum value_datum(schema_element);
-            auto & value_record = value_datum.value<avro::GenericRecord>();
-            value_record.field(Iceberg::f_key) = static_cast<Int32>(field_id);
-            value_record.field(Iceberg::f_value) = dump_function(field_id, value);
+            const AvroRecord value_record(value_datum.value<avro::GenericRecord>(), data_file.getFile());
+            value_record.set(Iceberg::f_key, static_cast<Int32>(field_id));
+            value_record.set(Iceberg::f_value, dump_function(field_id, value));
             record_values.value().push_back(value_datum);
         }
     };
@@ -465,9 +477,7 @@ void ManifestEntry::serialize(avro::GenericRecord & record, const Manifest & man
         set_fields(stats.upper_bounds, Iceberg::f_upper_bounds, to_bytes);
         if (stats.split_offsets && data_file.hasField(Iceberg::f_split_offsets))
         {
-            auto & split_offsets_field = data_file.field(Iceberg::f_split_offsets);
-            split_offsets_field.selectBranch(1);
-            auto & split_offsets_array = split_offsets_field.value<avro::GenericArray>().value();
+            auto & split_offsets_array = data_file.emplace<avro::GenericArray>(Iceberg::f_split_offsets).value();
             for (Int64 offset : *stats.split_offsets)
                 split_offsets_array.push_back(avro::GenericDatum(offset));
         }
@@ -506,14 +516,12 @@ void ManifestEntry::serialize(avro::GenericRecord & record, const Manifest & man
             set_fields(upper_statistics, Iceberg::f_upper_bounds, dump_fields);
         }
     }
-    data_file.field(Iceberg::f_record_count) = avro::GenericDatum(static_cast<Int64>(record_count));
-    data_file.field(Iceberg::f_file_size_in_bytes) = avro::GenericDatum(static_cast<Int64>(file_size_in_bytes));
+    data_file.set(Iceberg::f_record_count, static_cast<Int64>(record_count));
+    data_file.set(Iceberg::f_file_size_in_bytes, static_cast<Int64>(file_size_in_bytes));
 
     if (effective_statistics && !effective_statistics->getSplitOffsets().empty() && data_file.hasField(Iceberg::f_split_offsets))
     {
-        auto & split_offsets_field = data_file.field(Iceberg::f_split_offsets);
-        split_offsets_field.selectBranch(1);
-        auto & split_offsets_array = split_offsets_field.value<avro::GenericArray>().value();
+        auto & split_offsets_array = data_file.emplace<avro::GenericArray>(Iceberg::f_split_offsets).value();
         for (UInt64 offset : effective_statistics->getSplitOffsets())
             split_offsets_array.push_back(avro::GenericDatum(static_cast<Int64>(offset)));
     }
@@ -522,31 +530,28 @@ void ManifestEntry::serialize(avro::GenericRecord & record, const Manifest & man
     {
         if (version < 3)
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Deletion vectors require Iceberg format-version 3, got {}", version);
-        setVersionedField(data_file, deletion_vector->referenced_data_file.serialize(), Iceberg::f_referenced_data_file);
-        setVersionedField(data_file, deletion_vector->content_offset, Iceberg::f_content_offset);
-        setVersionedField(data_file, deletion_vector->content_size_in_bytes, Iceberg::f_content_size_in_bytes);
+        data_file.set(Iceberg::f_referenced_data_file, deletion_vector->referenced_data_file.serialize());
+        data_file.set(Iceberg::f_content_offset, deletion_vector->content_offset);
+        data_file.set(Iceberg::f_content_size_in_bytes, deletion_vector->content_size_in_bytes);
     }
 
     /// Preserve the source file's sort_order_id.
     if (sort_order_id)
-    {
-        auto & sort_order_field = data_file.field(Iceberg::f_sort_order_id);
-        sort_order_field.selectBranch(1);
-        sort_order_field.value<Int32>() = *sort_order_id;
-    }
+        data_file.set(Iceberg::f_sort_order_id, *sort_order_id);
 
     const Row & partition_values = partition_value;
-    avro::GenericRecord & partition_record = data_file.field("partition").value<avro::GenericRecord>();
+    avro::GenericRecord & partition_record = data_file.get<avro::GenericRecord>("partition");
+    if (partition_record.fieldCount() != partition_columns.size())
+        throw Exception(
+            ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
+            "Manifest {} has {} partition fields, but its data file {} has {} partition values",
+            manifest.getPath().serialize(),
+            partition_record.fieldCount(),
+            path.serialize(),
+            partition_columns.size());
     for (size_t i = 0; i < partition_columns.size(); ++i)
     {
-        size_t field_index = 0;
-        if (!partition_record.schema()->nameIndex(partition_columns[i], field_index))
-            throw Exception(
-                ErrorCodes::LOGICAL_ERROR,
-                "Partition field {} not found in manifest schema",
-                partition_columns[i]);
-
-        const avro::NodePtr & field_schema = partition_record.schema()->leafAt(static_cast<UInt32>(field_index));
+        const avro::NodePtr & field_schema = partition_record.schema()->leafAt(static_cast<UInt32>(i));
 
         /// Build the Avro datum holding the partition value; throws on an unsupported type.
         auto make_value_datum = [&](const avro::NodePtr & value_schema) -> avro::GenericDatum
@@ -615,7 +620,7 @@ void ManifestEntry::serialize(avro::GenericRecord & record, const Manifest & man
             }
         };
 
-        const bool is_nullable_partition = partition_types[i]->isNullable();
+        const bool is_nullable_partition = field_schema->type() == avro::AVRO_UNION;
         const bool is_null_value = partition_values[i].getType() == Field::Types::Null;
 
         if (is_nullable_partition)
@@ -633,7 +638,7 @@ void ManifestEntry::serialize(avro::GenericRecord & record, const Manifest & man
                 union_field.selectBranch(1);
                 union_field.datum() = make_value_datum(union_schema->leafAt(1));
             }
-            partition_record.field(partition_columns[i]) = avro::GenericDatum(union_schema, union_field);
+            partition_record.fieldAt(i) = avro::GenericDatum(union_schema, union_field);
         }
         else
         {
@@ -642,7 +647,7 @@ void ManifestEntry::serialize(avro::GenericRecord & record, const Manifest & man
                     ErrorCodes::LOGICAL_ERROR,
                     "Got NULL partition value for non-nullable partition column {}",
                     partition_columns[i]);
-            partition_record.field(partition_columns[i]) = make_value_datum(field_schema);
+            partition_record.fieldAt(i) = make_value_datum(field_schema);
         }
     }
 }
@@ -673,15 +678,135 @@ void Manifest::addEntry(ManifestEntry entry)
     {
         existing_files_count += 1;
         existing_rows_count += rows;
-        const Int64 sequence_number = entry.existing_lineage->sequence_number.value_or(0);
-        min_existing_sequence_number = std::min(min_existing_sequence_number.value_or(sequence_number), sequence_number);
+        updateMinSequenceNumber(entry.existing_lineage->sequence_number.value_or(0));
     }
     else
     {
         added_files_count += 1;
         added_rows_count += rows;
+        if (entry.data_sequence_number)
+            updateMinSequenceNumber(*entry.data_sequence_number);
     }
     entries.push_back(std::move(entry));
+}
+
+void Manifest::updateMinSequenceNumber(Int64 sequence_number)
+{
+    min_sequence_number = std::min(min_sequence_number.value_or(sequence_number), sequence_number);
+}
+
+void Manifest::setAddedEntriesSnapshotId(Int64 snapshot_id)
+{
+    added_entries_snapshot_id = snapshot_id;
+}
+
+SourceManifest::SourceManifest(
+    const ManifestFileCacheKey & manifest,
+    const ObjectStoragePtr & object_storage,
+    const IcebergPathResolver & path_resolver,
+    const ContextPtr & context)
+    : path(manifest.manifest_file_path)
+    , partition_summaries(manifest.partition_summaries)
+{
+    const String source_path = path.serialize();
+    AvroFileReader reader(path_resolver.resolve(path), object_storage, context);
+    avro_schema = reader.getSchema();
+    header = reader.getHeader();
+    avro_schema_with_field_ids = reader.getHeaderValue(Iceberg::f_avro_schema);
+
+    while (reader.next())
+    {
+        const AvroRecord record(reader.getRecord().getRaw(), source_path);
+        if (static_cast<ManifestEntryStatus>(record.get<Int32>(Iceberg::f_status)) == ManifestEntryStatus::DELETED)
+            continue;
+
+        const auto data_file = record.getRecord(Iceberg::f_data_file);
+        Entry entry;
+        entry.file_path = data_file.get<String>(Iceberg::f_file_path);
+        entry.record_count = data_file.get<Int64>(Iceberg::f_record_count);
+
+        if (!record.getOptional<Int64>(Iceberg::f_snapshot_id))
+            record.set(Iceberg::f_snapshot_id, manifest.added_snapshot_id);
+        if (record.hasField(Iceberg::f_sequence_number))
+        {
+            entry.sequence_number = record.getOptional<Int64>(Iceberg::f_sequence_number).value_or(manifest.added_sequence_number);
+            record.set(Iceberg::f_sequence_number, *entry.sequence_number);
+            if (record.hasField(Iceberg::f_file_sequence_number) && !record.getOptional<Int64>(Iceberg::f_file_sequence_number))
+                record.set(Iceberg::f_file_sequence_number, manifest.added_sequence_number);
+        }
+
+        entry.datum = reader.getDatum();
+        entries.push_back(std::move(entry));
+    }
+}
+
+ConstAvroRecord SourceManifest::getDataFile(const Entry & entry) const
+{
+    return ConstAvroRecord(entry.datum.value<avro::GenericRecord>(), path.serialize()).getRecord(Iceberg::f_data_file);
+}
+
+void Manifest::setRewriteSource(std::shared_ptr<const SourceManifest> source)
+{
+    rewrite_source = std::move(source);
+}
+
+avro::GenericRecord & Manifest::addSourceRecord(const SourceManifest::Entry & entry, ManifestEntryStatus status)
+{
+    if (!rewrite_source)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Manifest {} keeps an entry of a source manifest, but rewrites none", path.serialize());
+    auto & record = source_records.emplace_back(entry.datum).value<avro::GenericRecord>();
+    AvroRecord(record, rewrite_source->getPath().serialize()).set(Iceberg::f_status, static_cast<Int32>(status));
+    return record;
+}
+
+void Manifest::addExistingEntry(const SourceManifest::Entry & entry, bool count_as_added)
+{
+    addSourceRecord(entry, ManifestEntryStatus::EXISTING);
+    if (count_as_added)
+    {
+        ++added_files_count;
+        added_rows_count += entry.record_count;
+    }
+    else
+    {
+        ++existing_files_count;
+        existing_rows_count += entry.record_count;
+    }
+    if (entry.sequence_number)
+        updateMinSequenceNumber(*entry.sequence_number);
+}
+
+void Manifest::addDeletedEntry(const SourceManifest::Entry & entry, Int64 deleting_snapshot_id)
+{
+    AvroRecord(addSourceRecord(entry, ManifestEntryStatus::DELETED), rewrite_source->getPath().serialize())
+        .set(Iceberg::f_snapshot_id, deleting_snapshot_id);
+    ++deleted_files_count;
+    deleted_rows_count += entry.record_count;
+}
+
+std::optional<PartitionFieldSummaries> Manifest::getSourcePartitionSummary() const
+{
+    if (!rewrite_source || !entries.empty() || rewrite_source->getPartitionSummaries().empty())
+        return std::nullopt;
+    return rewrite_source->getPartitionSummaries();
+}
+
+Int64 Manifest::getAddedEntriesSnapshotId(const Poco::JSON::Object::Ptr & snapshot) const
+{
+    if (added_entries_snapshot_id)
+        return *added_entries_snapshot_id;
+    if (!snapshot)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Manifest {} is written without a snapshot", path.serialize());
+    return snapshot->getValue<Int64>(Iceberg::f_metadata_snapshot_id);
+}
+
+Poco::JSON::Object::Ptr getPartitionSpecById(const Poco::JSON::Object::Ptr & metadata, Int64 spec_id)
+{
+    if (const auto specs = metadata->getArray(Iceberg::f_partition_specs))
+        for (UInt32 i = 0; i < specs->size(); ++i)
+            if (const auto spec = specs->getObject(i); spec && spec->getValue<Int64>(Iceberg::f_spec_id) == spec_id)
+                return spec;
+    throw Exception(ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION, "Iceberg table metadata has no partition spec {}", spec_id);
 }
 
 void Manifest::setAddedEntriesLineage(Int64 snapshot_id, Int64 sequence_number)
@@ -726,33 +851,22 @@ void Manifest::write(WriteBuffer & buf, const Poco::JSON::Object::Ptr & metadata
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unsupported iceberg format-version {}", version);
 
     extendSchemaForPartitions(schema_representation, partition_columns, partition_types, partitioning.spec->getArray(Iceberg::f_fields));
-    auto avro_schema = avro::compileJsonSchemaFromString(schema_representation);
-
-    const avro::NodePtr & root_schema = avro_schema.root(); // NOLINT
-
-    if (root_schema->type() != avro::AVRO_RECORD)
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "Iceberg manifest file schema must be record");
-
     Poco::JSON::Object::Ptr schema_object_to_write = schema ? schema : getCurrentSchema(metadata);
     std::string json_representation = stringifyJSON(schema_object_to_write, 4);
 
-    auto adapter = std::make_unique<OutputStreamWriteBufferAdapter>(buf);
-    avro::DataFileWriter<avro::GenericDatum> writer(std::move(adapter), avro_schema);
-    /// avro-cpp's compiled schema loses the Iceberg field-id/element-id attributes; write the
-    /// original id-carrying JSON as the avro.schema header so external readers can plan a scan.
-    writer.setMetadata(Iceberg::f_avro_schema, schema_representation);
-    writer.setMetadata(Iceberg::f_schema, json_representation);
-    writer.setMetadata(Iceberg::f_schema_id, std::to_string(schema_object_to_write->getValue<Int32>(Iceberg::f_schema_id)));
-    writer.setMetadata(Iceberg::f_format_version, std::to_string(version));
+    AvroFileWriter writer(buf, schema_representation);
+    writer.setHeader(Iceberg::f_schema, json_representation);
+    writer.setHeader(Iceberg::f_schema_id, std::to_string(schema_object_to_write->getValue<Int32>(Iceberg::f_schema_id)));
+    writer.setHeader(Iceberg::f_format_version, std::to_string(version));
 
-    writer.setMetadata(Iceberg::f_partition_spec, stringifyJSON(partitioning.spec->getArray(Iceberg::f_fields)));
-    writer.setMetadata(Iceberg::f_manifest_partition_spec_id, std::to_string(partitioning.spec_id));
+    writer.setHeader(Iceberg::f_partition_spec, stringifyJSON(partitioning.spec->getArray(Iceberg::f_fields)));
+    writer.setHeader(Iceberg::f_manifest_partition_spec_id, std::to_string(partitioning.spec_id));
     if (version >= 2)
-        writer.setMetadata(Iceberg::f_content, content_type == Iceberg::FileContentType::DATA ? "data" : "deletes");
-    const Int64 snapshot_id = added_entries_snapshot_id.value_or(snapshot->getValue<Int64>(Iceberg::f_metadata_snapshot_id));
+        writer.setHeader(Iceberg::f_content, content_type == Iceberg::FileContentType::DATA ? "data" : "deletes");
+    const Int64 snapshot_id = getAddedEntriesSnapshotId(snapshot);
     for (const auto & entry : entries)
     {
-        avro::GenericDatum manifest_datum(root_schema);
+        auto manifest_datum = writer.makeDatum();
         entry.serialize(manifest_datum.value<avro::GenericRecord>(), *this, version, snapshot_id);
         writer.write(manifest_datum);
     }
@@ -768,12 +882,108 @@ void Manifest::writeToObjectStorage(
 {
     const auto storage_path = path_resolver.resolve(path);
     auto buffer = object_storage->writeObject(StoredObject(storage_path), WriteMode::Rewrite, std::nullopt, DBMS_DEFAULT_BUFFER_SIZE, write_settings);
-    write(*buffer, metadata, snapshot);
+    if (rewrite_source)
+        writeRewrite(*buffer, metadata, snapshot);
+    else
+        write(*buffer, metadata, snapshot);
     buffer->finalize();
     size = buffer->count();
     /// Some storages, e.g. Azure, do not count the bytes in the write buffer.
     if (size == 0)
         size = object_storage->getObjectMetadata(storage_path, /*with_tags=*/false).size_bytes;
+}
+
+
+void Manifest::writeRewrite(WriteBuffer & buf, const Poco::JSON::Object::Ptr & metadata, const Poco::JSON::Object::Ptr & snapshot) const
+{
+    const auto & source = *rewrite_source;
+    const String source_path = source.getPath().serialize();
+    const auto & avro_schema_with_field_ids = source.getAvroSchemaWithFieldIds();
+
+    /// The partition record of the source may be in another order than the partition spec.
+    auto spec_fields = partitioning.spec->getArray(Iceberg::f_fields);
+    std::vector<size_t> partition_value_positions;
+    if (avro_schema_with_field_ids)
+    {
+        size_t record_fields_count = 0;
+        const auto positions = getPartitionValuePositions(
+            avro_schema_with_field_ids, spec_fields, source.getPath(), static_cast<Int32>(partitioning.spec_id), record_fields_count);
+        if (!positions.empty())
+        {
+            if (positions.size() != record_fields_count || std::ranges::any_of(positions, [](const auto & position) { return !position; }))
+                throw Exception(
+                    ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
+                    "Manifest {} has {} partition fields, but the partition spec {} has {}",
+                    source_path,
+                    record_fields_count,
+                    partitioning.spec_id,
+                    positions.size());
+            for (const auto & position : positions)
+                partition_value_positions.push_back(*position);
+        }
+    }
+
+    Manifest manifest_in_record_order(path, content_type, partitioning, format, sample_block, /* with_partition_summary */ false);
+    manifest_in_record_order.added_entries_sequence_number = added_entries_sequence_number;
+    manifest_in_record_order.entries = entries;
+    if (!partition_value_positions.empty())
+    {
+        std::vector<Poco::Dynamic::Var> fields_in_record_order(partition_value_positions.size());
+        for (size_t i = 0; i < partition_value_positions.size(); ++i)
+            fields_in_record_order[partition_value_positions[i]] = spec_fields->get(static_cast<UInt32>(i));
+        spec_fields = new Poco::JSON::Array();
+        for (const auto & field : fields_in_record_order)
+            spec_fields->add(field);
+
+        auto reorder = [&](auto & values)
+        {
+            if (values.empty())
+                return;
+            if (values.size() != partition_value_positions.size())
+                throw Exception(
+                    ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
+                    "Manifest {} has {} partition fields, but a file added to it has {} partition values",
+                    source_path,
+                    partition_value_positions.size(),
+                    values.size());
+            auto reordered = values;
+            for (size_t i = 0; i < values.size(); ++i)
+                reordered[partition_value_positions[i]] = std::move(values[i]);
+            values = std::move(reordered);
+        };
+        reorder(manifest_in_record_order.partitioning.columns);
+        reorder(manifest_in_record_order.partitioning.types);
+        for (auto & entry : manifest_in_record_order.entries)
+            reorder(entry.partition_value);
+    }
+
+    const Int32 version = metadata->getValue<Int32>(Iceberg::f_format_version);
+    AvroFileWriter writer(buf, source.getAvroSchema(), avro_schema_with_field_ids);
+    for (const auto & [key, value] : source.getHeader())
+        if (!key.starts_with("avro."))
+            writer.setHeader(key, String(value.begin(), value.end()));
+    if (schema)
+    {
+        writer.setHeader(Iceberg::f_schema, stringifyJSON(schema, 4));
+        writer.setHeader(Iceberg::f_schema_id, std::to_string(schema->getValue<Int32>(Iceberg::f_schema_id)));
+    }
+    writer.setHeader(Iceberg::f_partition_spec, stringifyJSON(spec_fields));
+    writer.setHeader(Iceberg::f_manifest_partition_spec_id, std::to_string(partitioning.spec_id));
+    writer.setHeader(Iceberg::f_format_version, std::to_string(version));
+    if (version >= 2)
+        writer.setHeader(Iceberg::f_content, content_type == Iceberg::FileContentType::DATA ? "data" : "deletes");
+
+    for (const auto & record : source_records)
+        writer.write(record);
+
+    const Int64 snapshot_id = getAddedEntriesSnapshotId(snapshot);
+    for (const auto & entry : manifest_in_record_order.entries)
+    {
+        auto added_datum = writer.makeDatum();
+        entry.serialize(added_datum.value<avro::GenericRecord>(), manifest_in_record_order, version, snapshot_id);
+        writer.write(added_datum);
+    }
+    writer.close();
 }
 
 }

@@ -671,15 +671,7 @@ bool IcebergMetadata::optimizeManifestFiles(
         const auto sample_block = std::make_shared<const Block>(metadata_snapshot->getSampleBlock());
 
         // Perform manifest-only compaction using the current snapshot from the metadata file
-        compactIcebergManifests(
-            persistent_components,
-            object_storage,
-            *data_lake_settings,
-            sample_block,
-            context,
-            write_format,
-            catalog,
-            storage_id);
+        compactIcebergManifests(getTable(context, catalog, storage_id), sample_block, write_format);
 
         return true;
     }
@@ -850,18 +842,7 @@ void IcebergMetadata::mutate(
     /// the TOCTOU gap a pre-check here would leave for concurrent writers committing
     /// non-Parquet data files between the check and the write.
 
-    DB::Iceberg::mutate(
-        commands,
-        context,
-        storage_ptr,
-        metadata_snapshot,
-        storage_id,
-        object_storage,
-        *data_lake_settings,
-        persistent_components,
-        write_format,
-        format_settings,
-        catalog);
+    DB::Iceberg::mutate(getTable(context, catalog, storage_id), commands, storage_ptr, metadata_snapshot, write_format, format_settings);
 }
 
 void IcebergMetadata::truncate(ContextPtr context, std::shared_ptr<DataLake::ICatalog> catalog, const StorageID & storage_id)
@@ -879,11 +860,14 @@ void IcebergMetadata::truncate(ContextPtr context, std::shared_ptr<DataLake::ICa
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
         "Cannot truncate Iceberg table {} with iceberg_metadata_file_path set. Remove iceberg_metadata_file_path from the table configuration to truncate", persistent_components.table_path);
 
-    const bool catalog_writes_metadata_file = catalog && catalog->isTransactional();
+    const auto table = getTable(context, catalog, storage_id);
+    const Iceberg::SnapshotCommitOptions options{
+        .operation = "truncate",
+        .max_attempts = 100};
 
-    /// Iceberg commits are optimistic. A concurrent writer makes the commit fail, and each retry builds on the latest metadata.
-    constexpr size_t max_transaction_retries = 100;
-    for (size_t attempt = 0; attempt < max_transaction_retries; ++attempt)
+    /// The manifest list of the current attempt.
+    String storage_manifest_list_name;
+    auto prepare_attempt = [&]
     {
         const auto [last_version, metadata_file_path, compression_method, base_catalog_metadata_location]
             = getLatestMetadataFileAndVersionWithCatalog(
@@ -928,88 +912,51 @@ void IcebergMetadata::truncate(ContextPtr context, std::shared_ptr<DataLake::ICa
             /* num_partitions */ 0, /* added_delete_files */ 0, /* num_deleted_rows */ 0,
             std::nullopt, std::nullopt, MetadataGenerator::SnapshotOperation::Delete);
 
-        auto storage_manifest_list_name = persistent_components.path_resolver.resolve(result.manifest_list_path);
+        /// The new snapshot references no manifests, so the table is empty.
+        Iceberg::Snapshot snapshot(
+            metadata_object, result.snapshot, result.manifest_list_path, metadata_info, base_catalog_metadata_location);
+        storage_manifest_list_name = persistent_components.path_resolver.resolve(result.manifest_list_path);
+        snapshot.writeManifestListToObjectStorage(object_storage, persistent_components.path_resolver, context);
+        return snapshot;
+    };
 
-        /// The next attempt must read the latest metadata, so the cache is dropped even when the objects stay.
-        auto cleanup = [&](bool remove_objects)
-        {
-            try
+    bool commit_outcome_unknown = false;
+    bool committed = false;
+    try
+    {
+        committed = prepare_attempt().commit(
+            table,
+            options,
+            commit_outcome_unknown,
+            [&](size_t)
             {
-                if (remove_objects)
-                    object_storage->removeObjectIfExists(StoredObject(storage_manifest_list_name));
+                /// The next attempt must read the latest metadata.
                 persistent_components.invalidateMetadataCache();
-            }
-            catch (...)
-            {
-                tryLogCurrentException(log, "Iceberg truncate cleanup failed");
-            }
-        };
-
-        /// True while a metadata file write or a catalog commit is in flight. A live snapshot can reference the written objects then.
-        bool commit_result_unknown = false;
+                return prepare_attempt();
+            });
+    }
+    catch (...)
+    {
         try
         {
-            /// The new snapshot references no manifests, so the table is empty.
-            Iceberg::Snapshot snapshot(metadata_object, result.snapshot, result.manifest_list_path);
-            snapshot.writeManifestListToObjectStorage(object_storage, persistent_components.path_resolver, context);
-
-            if (!catalog_writes_metadata_file)
-            {
-                String metadata_content = dumpMetadataObjectToString(metadata_object);
-                auto hint_path = filename_generator.generateVersionHint();
-
-                /// Without a transactional catalog, the conditional write of the metadata file is the commit.
-                commit_result_unknown = true;
-                /// TODO: a shared helper must handle a lost response of `writeMetadataFileAndVersionHint` for all its callers.
-                if (!writeMetadataFileAndVersionHint(
-                        persistent_components.path_resolver,
-                        metadata_info,
-                        metadata_content,
-                        hint_path,
-                        object_storage,
-                        context,
-                        (*data_lake_settings)[DataLakeStorageSetting::iceberg_use_version_hint]))
-                {
-                    commit_result_unknown = false;
-                    cleanup(/* remove_objects */ true);
-                    continue;
-                }
-            }
-
-            if (catalog)
-            {
-                /// The catalog needs the full URI of the metadata file.
-                auto catalog_filename = persistent_components.path_resolver.resolveForCatalog(metadata_info.path);
-                const auto & [namespace_name, table_name] = DataLake::parseTableName(storage_id.getTableName());
-                commit_result_unknown = true;
-                if (!catalog->updateMetadata(
-                        namespace_name, table_name, catalog_filename, base_catalog_metadata_location, result.snapshot, metadata_object))
-                {
-                    /// `false` is a proven conflict, so the snapshot is not live.
-                    commit_result_unknown = false;
-                    /// The conditional write above created this file, so no other writer owns it.
-                    if (!catalog_writes_metadata_file)
-                        removeRejectedMetadataFile(persistent_components.path_resolver, metadata_info, object_storage);
-                    cleanup(/* remove_objects */ true);
-                    continue;
-                }
-                commit_result_unknown = false;
-            }
+            /// A live snapshot can reference the manifest list while the outcome of the commit is unknown.
+            if (!commit_outcome_unknown && !storage_manifest_list_name.empty())
+                object_storage->removeObjectIfExists(StoredObject(storage_manifest_list_name));
+            persistent_components.invalidateMetadataCache();
         }
         catch (...)
         {
-            cleanup(/* remove_objects */ !commit_result_unknown);
-            throw;
+            tryLogCurrentException(log, "Iceberg truncate cleanup failed");
         }
-
-        /// Later queries must see the empty snapshot.
-        persistent_components.invalidateMetadataCache();
-        return;
+        throw;
     }
 
-    throw Exception(
-        ErrorCodes::LIMIT_EXCEEDED,
-        "Too many unsuccessful retries to commit Iceberg truncate due to concurrent modifications");
+    /// Later queries must see the empty snapshot.
+    persistent_components.invalidateMetadataCache();
+    if (!committed)
+        throw Exception(
+            ErrorCodes::LIMIT_EXCEEDED,
+            "Too many unsuccessful retries to commit Iceberg truncate due to concurrent modifications");
 }
 
 void IcebergMetadata::checkTableRootIsQueriedPath(std::string_view operation) const
@@ -1183,20 +1130,22 @@ Pipe IcebergMetadata::alterPartition(
     return {};
 }
 
+Iceberg::Table IcebergMetadata::getTable(ContextPtr context, std::shared_ptr<DataLake::ICatalog> catalog, StorageID storage_id) const
+{
+    return Iceberg::Table{
+        .components = persistent_components,
+        .settings = *data_lake_settings,
+        .object_storage = object_storage,
+        .catalog = std::move(catalog),
+        .id = std::move(storage_id),
+        .context = std::move(context),
+        .log = log};
+}
+
 void IcebergMetadata::alterPartitionDropImpl(
     const PartitionCommand & command, ContextPtr context, std::shared_ptr<DataLake::ICatalog> catalog, StorageID storage_id)
 {
-    Iceberg::AlterDropPartitionExecutor executor(
-        command,
-        *this,
-        context,
-        object_storage,
-        persistent_components,
-        *data_lake_settings,
-        write_format,
-        log,
-        std::move(catalog),
-        std::move(storage_id));
+    Iceberg::AlterDropPartitionExecutor executor(command, *this, getTable(context, std::move(catalog), std::move(storage_id)), write_format);
     executor.run();
 }
 
@@ -2690,7 +2639,7 @@ StorageWriteSessionPtr IcebergMetadata::beginWrite(
     if (metadata_snapshot && metadata_snapshot->datalake_table_state)
         planned_schema_id = std::get<Iceberg::TableStateSnapshot>(*metadata_snapshot->datalake_table_state).schema_id;
     return std::make_shared<IcebergWriteSession>(
-        object_storage, configuration, format_settings, sample_block, context, catalog, persistent_components, table_id, planned_schema_id);
+        getTable(context, catalog, table_id), configuration, format_settings, sample_block, planned_schema_id);
 }
 
 

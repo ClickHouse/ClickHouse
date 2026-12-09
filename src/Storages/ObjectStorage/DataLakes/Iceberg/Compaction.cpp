@@ -54,7 +54,6 @@ namespace DB::ErrorCodes
     extern const int LOGICAL_ERROR;
     extern const int ICEBERG_SPECIFICATION_VIOLATION;
     extern const int NOT_IMPLEMENTED;
-    extern const int ICEBERG_COMMIT_STATE_UNKNOWN;
 }
 
 namespace DB::Setting
@@ -559,7 +558,9 @@ static bool manifestHasKeyMetadata(
     return manifestHasKeyMetadata(deserializer);
 }
 
-static bool writeConsolidatedManifestFile(
+/// Builds the snapshot that consolidates the manifests of the current snapshot and writes its files, which it adds to
+/// `attempt_files`. Returns nothing if there is nothing to consolidate.
+static std::optional<Iceberg::Snapshot> writeConsolidatedManifestFile(
     int metadata_version,
     Poco::JSON::Object::Ptr metadata_object,
     const String & base_catalog_metadata_location,
@@ -568,9 +569,8 @@ static bool writeConsolidatedManifestFile(
     SharedHeader sample_block_,
     String write_format,
     CompressionMethod compression_method,
-    const DataLakeStorageSettings & data_lake_settings,
     std::shared_ptr<DataLake::ICatalog> catalog,
-    const StorageID & table_id)
+    Strings & attempt_files)
 {
     auto log = getLogger("IcebergManifestConsolidation");
 
@@ -578,13 +578,13 @@ static bool writeConsolidatedManifestFile(
     if (!metadata_object->has(Iceberg::f_current_snapshot_id))
     {
         LOG_INFO(log, "No current snapshot found, skipping manifest consolidation");
-        return true;
+        return std::nullopt;
     }
     Int64 current_snapshot_id_val = metadata_object->getValue<Int64>(Iceberg::f_current_snapshot_id);
     if (current_snapshot_id_val < 0)
     {
         LOG_INFO(log, "No current snapshot found, skipping manifest consolidation");
-        return true;
+        return std::nullopt;
     }
 
     Int64 current_snapshot_id = current_snapshot_id_val;
@@ -606,7 +606,7 @@ static bool writeConsolidatedManifestFile(
     if (current_manifest_list_path.empty())
     {
         LOG_INFO(log, "No current snapshot found, skipping manifest consolidation");
-        return true;
+        return std::nullopt;
     }
 
     LOG_INFO(log, "Writing consolidated manifest file from current snapshot {}", current_snapshot_id);
@@ -730,7 +730,7 @@ static bool writeConsolidatedManifestFile(
     {
         LOG_INFO(log, "No live data files in the current snapshot ({} data manifests hold only deleted entries); nothing to do",
                  data_manifest_paths.size());
-        return true;
+        return std::nullopt;
     }
 
     /// Data manifests already optimally consolidated (at most one per group): rewriting cannot reduce the count, so report success.
@@ -738,7 +738,7 @@ static bool writeConsolidatedManifestFile(
     {
         LOG_INFO(log, "Manifests already optimally consolidated ({} data manifests, {} groups); nothing to do",
                  data_manifest_paths.size(), manifest_groups.size());
-        return true;
+        return std::nullopt;
     }
 
     const auto & path_resolver = persistent_table_components.path_resolver;
@@ -773,166 +773,72 @@ static bool writeConsolidatedManifestFile(
         current_snapshot_id);
 
     // Write one manifest file per group.
-    std::vector<IcebergPathFromMetadata> consolidated_manifest_paths;
-    Iceberg::Snapshot snapshot(metadata_object, new_snapshot.snapshot, new_snapshot.manifest_list_path);
-
-    const bool write_statistics = shouldWriteIcebergTableStatisticsNdv(context, catalog);
-    std::optional<String> statistics_file_path;
-
-    /// Cleanup for both commit conflict and exceptions; paths are tracked before writeObject so partially-created objects are removed (removeObjectIfExists tolerates missing objects).
-    auto cleanup = [&]()
+    Iceberg::Snapshot snapshot(
+        metadata_object, new_snapshot.snapshot, new_snapshot.manifest_list_path, generated_metadata_info, base_catalog_metadata_location);
+    size_t consolidated_manifests = 0;
+    for (auto & [group_key, pd] : manifest_groups)
     {
-        for (const auto & mp : consolidated_manifest_paths)
-        {
-            try
-            {
-                object_storage->removeObjectIfExists(StoredObject(path_resolver.resolve(mp)));
-            }
-            catch (...)
-            {
-                tryLogCurrentException(log, "Failed to remove orphaned manifest file during cleanup");
-            }
-        }
-        try
-        {
-            object_storage->removeObjectIfExists(StoredObject(path_resolver.resolve(new_snapshot.manifest_list_path)));
-        }
-        catch (...)
-        {
-            tryLogCurrentException(log, "Failed to remove orphaned manifest list during cleanup");
-        }
-        if (statistics_file_path)
-        {
-            try
-            {
-                object_storage->removeObjectIfExists(StoredObject(*statistics_file_path));
-            }
-            catch (...)
-            {
-                tryLogCurrentException(log, "Failed to remove orphaned statistics file during cleanup");
-            }
-        }
-    };
+        auto manifest_path = generator.generateManifestEntryName();
+        LOG_INFO(log, "Creating manifest file for partition spec {} and schema {}: {} ({} data files)",
+                 pd.partition_spec_id, pd.schema_id, path_resolver.resolve(manifest_path), pd.entries.size());
 
-    try
-    {
-        for (auto & [group_key, pd] : manifest_groups)
+        /// Rewrite this manifest under the partition spec and the schema its source files used, not the default and the current ones.
+        const auto & resolved_spec = partition_spec_resolver.resolve(pd.partition_spec_id, pd.schema_id);
+        Iceberg::Manifest manifest(
+            manifest_path,
+            Iceberg::FileContentType::DATA,
+            Iceberg::ManifestPartitioning{
+                .spec_id = pd.partition_spec_id,
+                .spec = resolved_spec.spec,
+                .columns = resolved_spec.partition_columns,
+                .types = resolved_spec.partition_types},
+            write_format,
+            sample_block_,
+            /*with_partition_summary=*/ true);
+        manifest.setSchema(get_schema_object_by_id(pd.schema_id));
+
+        /// Each partition tuple must match the resolved spec; a mismatch (corrupt or inconsistently-evolved
+        /// metadata) would otherwise read past the end of the tuple while writing the consolidated manifest.
+        for (auto & entry : pd.entries)
         {
-            auto manifest_path = generator.generateManifestEntryName();
-            LOG_INFO(log, "Creating manifest file for partition spec {} and schema {}: {} ({} data files)",
-                     pd.partition_spec_id, pd.schema_id, path_resolver.resolve(manifest_path), pd.entries.size());
-
-            /// Rewrite this manifest under the partition spec and the schema its source files used, not the default and the current ones.
-            const auto & resolved_spec = partition_spec_resolver.resolve(pd.partition_spec_id, pd.schema_id);
-            Iceberg::Manifest manifest(
-                manifest_path,
-                Iceberg::FileContentType::DATA,
-                Iceberg::ManifestPartitioning{
-                    .spec_id = pd.partition_spec_id,
-                    .spec = resolved_spec.spec,
-                    .columns = resolved_spec.partition_columns,
-                    .types = resolved_spec.partition_types},
-                write_format,
-                sample_block_,
-                /*with_partition_summary=*/ true);
-            manifest.setSchema(get_schema_object_by_id(pd.schema_id));
-
-            /// Each partition tuple must match the resolved spec; a mismatch (corrupt or inconsistently-evolved
-            /// metadata) would otherwise read past the end of the tuple while writing the consolidated manifest.
-            for (auto & entry : pd.entries)
-            {
-                if (entry.partition_value.size() != resolved_spec.partition_columns.size())
-                    throw Exception(
-                        ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
-                        "Iceberg manifest partition tuple has {} values but partition spec {} defines {} columns",
-                        entry.partition_value.size(),
-                        pd.partition_spec_id,
-                        resolved_spec.partition_columns.size());
-                manifest.addEntry(std::move(entry));
-            }
-
-            /// Track the path before writing so `cleanup` removes any object created even if a later step throws.
-            consolidated_manifest_paths.push_back(manifest_path);
-            manifest.writeToObjectStorage(object_storage, path_resolver, metadata_object, new_snapshot.snapshot, context->getWriteSettings());
-
-            /// The referenced data files already exist, so their counts are reported as existing, with the lowest data sequence
-            /// number of the files as the manifest's minimum.
-            snapshot.addManifest(manifest);
+            if (entry.partition_value.size() != resolved_spec.partition_columns.size())
+                throw Exception(
+                    ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
+                    "Iceberg manifest partition tuple has {} values but partition spec {} defines {} columns",
+                    entry.partition_value.size(),
+                    pd.partition_spec_id,
+                    resolved_spec.partition_columns.size());
+            manifest.addEntry(std::move(entry));
         }
 
-        // Create manifest list pointing to all consolidated manifest files
-        LOG_INFO(log, "Creating manifest list with {} consolidated manifest(s): {}",
-                 consolidated_manifest_paths.size(), path_resolver.resolve(new_snapshot.manifest_list_path));
+        /// Track the path before writing so that the caller removes any object created even if a later step throws.
+        attempt_files.push_back(path_resolver.resolve(manifest_path));
+        manifest.writeToObjectStorage(object_storage, path_resolver, metadata_object, new_snapshot.snapshot, context->getWriteSettings());
+        ++consolidated_manifests;
 
-        snapshot.carryOverParentManifests(carried_forward_manifest_paths);
-        snapshot.writeManifestListToObjectStorage(object_storage, path_resolver, context);
+        /// The referenced data files already exist, so their counts are reported as existing, with the lowest data sequence
+        /// number of the files as the manifest's minimum.
+        snapshot.addManifest(manifest);
+    }
 
-        /// A manifest-only rewrite keeps every row.
-        if (write_statistics)
-            statistics_file_path = writeIcebergTableStatisticsNdv(
+    // Create manifest list pointing to all consolidated manifest files
+    LOG_INFO(log, "Creating manifest list with {} consolidated manifest(s): {}",
+             consolidated_manifests, path_resolver.resolve(new_snapshot.manifest_list_path));
+
+    snapshot.carryOverParentManifests(carried_forward_manifest_paths);
+    attempt_files.push_back(path_resolver.resolve(new_snapshot.manifest_list_path));
+    snapshot.writeManifestListToObjectStorage(object_storage, path_resolver, context);
+
+    /// A manifest-only rewrite keeps every row.
+    if (shouldWriteIcebergTableStatisticsNdv(context, catalog))
+        if (auto statistics_file_path = writeIcebergTableStatisticsNdv(
                 /*column_sketches=*/ nullptr, /*union_with_parent=*/ true, metadata_object, new_snapshot.snapshot, generator,
-                path_resolver, object_storage, context);
+                path_resolver, object_storage, context))
+            attempt_files.push_back(*statistics_file_path);
 
-        // Commit: write metadata file with If-None-Match + ETag-based CAS version hint; returns false if another writer claimed this version, so the caller retries.
-        {
-            std::ostringstream oss; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-            Poco::JSON::Stringifier::stringify(metadata_object, oss, 4);
-            std::string json_representation = removeEscapedSlashes(oss.str());
-
-            auto hint_path = generator.generateVersionHint();
-            LOG_INFO(log, "Committing metadata file: {}",
-                     path_resolver.resolve(generated_metadata_info.path));
-
-            /// A transactional catalog is the source of truth for the current metadata; for it the storage-side
-            /// version hint is irrelevant, so only write the metadata file + version hint when no such catalog owns the table.
-            const bool catalog_writes_metadata_file = catalog && catalog->isTransactional();
-            if (!catalog_writes_metadata_file
-                && !writeMetadataFileAndVersionHint(
-                    path_resolver,
-                    generated_metadata_info,
-                    json_representation,
-                    hint_path,
-                    object_storage,
-                    context,
-                    data_lake_settings[DataLakeStorageSetting::iceberg_use_version_hint]))
-            {
-                LOG_INFO(log, "Metadata commit conflict detected, cleaning up temporary files");
-                cleanup();
-                return false;
-            }
-
-            /// Advance the catalog pointer to the new metadata so catalog-based readers see the compacted snapshot.
-            if (catalog)
-            {
-                auto catalog_filename = path_resolver.resolveForCatalog(generated_metadata_info.path);
-                const auto & [namespace_name, table_name] = DataLake::parseTableName(table_id.getTableName());
-                if (!catalog->updateMetadata(namespace_name, table_name, catalog_filename, base_catalog_metadata_location, new_snapshot.snapshot, metadata_object))
-                {
-                    LOG_INFO(log, "Metadata commit conflict detected via catalog, cleaning up temporary files");
-                    if (!catalog_writes_metadata_file)
-                        removeRejectedMetadataFile(path_resolver, generated_metadata_info, object_storage);
-                    cleanup();
-                    return false;
-                }
-            }
-        }
-    }
-    catch (const Exception & e)
-    {
-        /// The snapshot may already reference these files even though the commit was not confirmed.
-        if (e.code() != ErrorCodes::ICEBERG_COMMIT_STATE_UNKNOWN)
-            cleanup();
-        throw;
-    }
-    catch (...)
-    {
-        cleanup();
-        throw;
-    }
-
-    LOG_INFO(log, "Successfully created {} consolidated manifest file(s) covering {} data files",
-             consolidated_manifest_paths.size(), total_data_files);
-    return true;
+    LOG_INFO(log, "Wrote {} consolidated manifest file(s) covering {} data files",
+             consolidated_manifests, total_data_files);
+    return snapshot;
 }
 
 bool overwriteIsPositionDeleteOnly(const SnapshotSummaryUpdateOverwrite & update)
@@ -1333,48 +1239,60 @@ static void clearOldFiles(ObjectStoragePtr object_storage, const std::vector<Str
     }
 }
 
-void compactIcebergManifests(
-    const PersistentTableComponents & persistent_table_components,
-    ObjectStoragePtr object_storage_,
-    const DataLakeStorageSettings & data_lake_settings,
-    SharedHeader sample_block_,
-    ContextPtr context_,
-    const String & write_format,
-    std::shared_ptr<DataLake::ICatalog> catalog,
-    const StorageID & table_id)
+void compactIcebergManifests(const Table & table, DB::SharedHeader sample_block_, const String & write_format)
 {
-    auto log = getLogger("IcebergManifestCompaction");
-    LOG_INFO(log, "Starting manifest-only compaction for Iceberg table");
+    LOG_INFO(table.log, "Starting manifest-only compaction for Iceberg table");
 
-    const size_t min_count_to_compact = context_->getSettingsRef()[DB::Setting::iceberg_manifest_min_count_to_compact];
+    const size_t min_count_to_compact = table.context->getSettingsRef()[DB::Setting::iceberg_manifest_min_count_to_compact];
 
-    for (size_t attempt = 0; attempt < MAX_COMPACTION_RETRIES; ++attempt)
+    const Iceberg::SnapshotCommitOptions options{
+        .operation = "manifest compaction",
+        .max_attempts = MAX_COMPACTION_RETRIES};
+
+    Strings attempt_files;
+    auto remove_attempt_files = [&]
+    {
+        for (const auto & path : std::exchange(attempt_files, {}))
+        {
+            try
+            {
+                table.object_storage->removeObjectIfExists(StoredObject(path));
+            }
+            catch (...)
+            {
+                tryLogCurrentException(table.log, fmt::format("Failed to remove orphaned file {} during cleanup", path));
+            }
+        }
+    };
+
+    /// Nothing to consolidate in the latest snapshot.
+    bool nothing_to_do = false;
+    auto prepare_attempt = [&](size_t attempt) -> std::optional<Iceberg::Snapshot>
     {
         if (attempt > 0)
-            LOG_INFO(log, "Retrying manifest compaction (attempt {}/{})", attempt + 1, MAX_COMPACTION_RETRIES);
-
+            LOG_INFO(table.log, "Retrying manifest compaction (attempt {}/{})", attempt + 1, MAX_COMPACTION_RETRIES);
         const auto [metadata_version, metadata_file_path, _, base_catalog_metadata_location] = getLatestMetadataFileAndVersionWithCatalog(
-            object_storage_,
-            catalog,
-            table_id.getTableName(),
-            persistent_table_components.table_path,
-            data_lake_settings,
-            persistent_table_components.metadata_cache,
-            context_,
-            log.get(),
-            persistent_table_components.table_uuid,
-            persistent_table_components.metadata_compression_method,
+            table.object_storage,
+            table.catalog,
+            table.id.getTableName(),
+            table.components.table_path,
+            table.settings,
+            table.components.metadata_cache,
+            table.context,
+            table.log.get(),
+            table.components.table_uuid,
+            table.components.metadata_compression_method,
             /* ignore_metadata_pointer_overrides */ true);
 
         auto metadata_object = deepCopy(getMetadataJSONObject(
             metadata_file_path,
-            object_storage_,
-            persistent_table_components.metadata_cache,
-            context_,
-            log,
+            table.object_storage,
+            table.components.metadata_cache,
+            table.context,
+            table.log,
             /// As in `getPlan`: read the selected file with the codec that belongs to it.
             getCompressionMethodFromMetadataFile(metadata_file_path),
-            persistent_table_components.table_uuid));
+            table.components.table_uuid));
 
         /// Validate the format version on the freshly-fetched metadata (before the threshold early-return), since the table may have been upgraded to v3 by another writer after this table object was created.
         const Int32 format_version = metadata_object->getValue<Int32>(Iceberg::f_format_version);
@@ -1387,45 +1305,71 @@ void compactIcebergManifests(
                 ErrorCodes::NOT_IMPLEMENTED,
                 "OPTIMIZE TABLE ... MANIFEST is not yet supported for Iceberg format-version 3: "
                 "row-lineage 'first_row_id' round-trip is not implemented");
-        persistent_table_components.schema_processor->registerMetadata(metadata_object);
+        table.components.schema_processor->registerMetadata(metadata_object);
 
         /// Cheap pre-check: read just the current manifest list to decide whether the table is above the configured threshold.
         if (!isCurrentManifestListAboveThreshold(
-                metadata_object, persistent_table_components, object_storage_, context_, min_count_to_compact))
+                metadata_object, table.components, table.object_storage, table.context, min_count_to_compact))
         {
-            LOG_INFO(log, "Manifest compaction is not needed (manifest list is within threshold {})",
+            LOG_INFO(table.log, "Manifest compaction is not needed (manifest list is within threshold {})",
                      min_count_to_compact);
-            return;
+            nothing_to_do = true;
+            return std::nullopt;
         }
 
-        if (writeConsolidatedManifestFile(
-                metadata_version,
-                metadata_object,
-                base_catalog_metadata_location,
-                persistent_table_components,
-                object_storage_,
-                context_,
-                sample_block_,
-                write_format,
-                persistent_table_components.metadata_compression_method,
-                data_lake_settings,
-                catalog,
-                table_id))
-        {
-            // Invalidate metadata cache so the next reader picks up the new state
-            if (persistent_table_components.metadata_cache)
-            {
-                persistent_table_components.metadata_cache->remove(persistent_table_components.table_path);
-                if (persistent_table_components.table_uuid)
-                    persistent_table_components.metadata_cache->remove(*persistent_table_components.table_uuid);
-            }
-            LOG_INFO(log, "Successfully compacted manifest list");
+        auto snapshot = writeConsolidatedManifestFile(
+            metadata_version,
+            metadata_object,
+            base_catalog_metadata_location,
+            table.components,
+            table.object_storage,
+            table.context,
+            sample_block_,
+            write_format,
+            table.components.metadata_compression_method,
+            table.catalog,
+            attempt_files);
+        nothing_to_do = !snapshot;
+        return snapshot;
+    };
+
+    bool commit_outcome_unknown = false;
+    try
+    {
+        auto snapshot = prepare_attempt(0);
+        if (!snapshot)
             return;
+        if (!snapshot->commit(
+                table,
+                options,
+                commit_outcome_unknown,
+                [&](size_t attempt)
+                {
+                    remove_attempt_files();
+                    return prepare_attempt(attempt);
+                }))
+        {
+            if (nothing_to_do)
+                return;
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Manifest compaction failed to commit after {} attempts", MAX_COMPACTION_RETRIES);
         }
     }
+    catch (...)
+    {
+        /// The snapshot may already reference these files even though the commit was not confirmed.
+        if (!commit_outcome_unknown)
+            remove_attempt_files();
+        throw;
+    }
 
-    throw Exception(ErrorCodes::LOGICAL_ERROR, "Manifest compaction failed to commit after {} attempts",
-                MAX_COMPACTION_RETRIES);
+    // Invalidate metadata cache so the next reader picks up the new state
+    if (table.components.metadata_cache)
+    {
+        table.components.metadata_cache->remove(table.components.table_path);
+        if (table.components.table_uuid)
+            table.components.metadata_cache->remove(*table.components.table_uuid);
+    }
+    LOG_INFO(table.log, "Successfully compacted manifest list");
 }
 
 void compactIcebergTable(

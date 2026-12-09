@@ -29,6 +29,7 @@
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergWrites.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/StatelessMetadataFileGetter.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/PersistentTableComponents.h>
+#include <Storages/ObjectStorage/DataLakes/Iceberg/SnapshotWriter.h>
 #include <base/getThreadId.h>
 #include <base/types.h>
 #include <Poco/Dynamic/Var.h>
@@ -666,6 +667,12 @@ bool commitMetadataFile(
         if (fail_points.pause_before_reconciliation)
             FailPointInjection::pauseFailPoint(fail_points.pause_before_reconciliation);
     };
+
+    if (check_fail_point(fail_points.refuse))
+    {
+        LOG_DEBUG(log, "Commit of metadata file {} was refused by a fail point", metadata_file_info.path);
+        return false;
+    }
 
     LOG_DEBUG(log, "Committing metadata file {} with snapshot {}", metadata_file_info.path, snapshot_id);
     bool committed = false;
@@ -2803,32 +2810,6 @@ void sortBlockByKeyDescription(Block & block, const KeyDescription & sort_descri
         result_sort_description[i].column_name = sort_column_name;
     }
     sortBlock(block, result_sort_description);
-}
-
-void forEachAvroEntry(
-    const String & filename,
-    ObjectStoragePtr object_storage,
-    ContextPtr context,
-    const String & logger_name,
-    std::function<void(const avro::GenericDatum &)> callback)
-{
-    RelativePathWithMetadata relative_path_with_metadata(filename);
-    auto manifest_list_buf = createReadBuffer(relative_path_with_metadata, object_storage, context, getLogger(logger_name));
-
-    auto input_stream = std::make_unique<AvroInputStreamReadBufferAdapter>(*manifest_list_buf);
-    auto reader_base = std::make_unique<avro::DataFileReaderBase>(std::move(input_stream), MAX_AVRO_SCHEMA_DEPTH);
-    avro::DataFileReader<avro::GenericDatum> reader(std::move(reader_base));
-
-    if (reader.readerSchema().root()->type() != avro::AVRO_RECORD)
-        throw Exception(
-            ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
-            "Avro file {} has root schema type {}, but Iceberg manifest-list entries must be records",
-            filename,
-            static_cast<int>(reader.readerSchema().root()->type()));
-
-    avro::GenericDatum datum(reader.readerSchema());
-    while (reader.read(datum))
-        callback(datum);
 }
 
 namespace

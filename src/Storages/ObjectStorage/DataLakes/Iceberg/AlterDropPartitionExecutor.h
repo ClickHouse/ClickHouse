@@ -17,6 +17,7 @@
 #include <Storages/ObjectStorage/DataLakes/Iceberg/MetadataGenerator.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/PersistentTableComponents.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/Snapshot.h>
+#include <Storages/ObjectStorage/DataLakes/Iceberg/SnapshotWriter.h>
 #include <Storages/PartitionCommands.h>
 #include <Common/Logger.h>
 
@@ -44,16 +45,7 @@ class AlterDropPartitionExecutor
 {
 public:
     AlterDropPartitionExecutor(
-        const PartitionCommand & command_,
-        const IcebergMetadata & metadata_,
-        ContextPtr context_,
-        ObjectStoragePtr object_storage_,
-        const PersistentTableComponents & components_,
-        const DataLakeStorageSettings & data_lake_settings_,
-        String write_format_,
-        LoggerPtr log_,
-        std::shared_ptr<DataLake::ICatalog> catalog_,
-        StorageID storage_id_);
+        const PartitionCommand & command_, const IcebergMetadata & metadata_, Table table_, String write_format_);
 
     void run();
 
@@ -98,35 +90,16 @@ private:
 
     [[nodiscard]] TargetFilePaths discoverTargetFilePaths(const SnapshotState & state, const Row & target_partition) const;
     [[nodiscard]] DropPlan buildDropPlan(const SnapshotState & state, const TargetFilePaths & targets, const Row & target_partition) const;
-    bool tryCommit(SnapshotState & state, const DropPlan & plan);
-
-    struct ManifestListWriteResult
-    {
-        GeneratedMetadataFileWithInfo metadata_info;
-        Poco::JSON::Object::Ptr new_snapshot;
-    };
-
-    ManifestListWriteResult writeManifestList(
-        SnapshotState & state, const DropPlan & plan, FileNamesGenerator & filename_generator, std::vector<String> & files_for_cleanup);
-
-    bool commitMetadataJSON(
-        SnapshotState & state,
-        FileNamesGenerator & filename_generator,
-        const GeneratedMetadataFileWithInfo & metadata_info,
-        const Poco::JSON::Object::Ptr & new_snapshot);
+    /// Builds the snapshot that drops the files of `plan` on top of `state` and writes its files, which it adds to
+    /// `files_for_cleanup`.
+    Snapshot writeSnapshot(const SnapshotState & state, const DropPlan & plan, std::vector<String> & files_for_cleanup);
 
     void cleanupNotCommited(std::vector<std::string> files);
 
     const PartitionCommand & command;
     const IcebergMetadata & metadata;
-    ContextPtr context;
-    ObjectStoragePtr object_storage;
-    const PersistentTableComponents & components;
-    const DataLakeStorageSettings & data_lake_settings;
+    const Table table;
     String write_format;
-    LoggerPtr log;
-    std::shared_ptr<DataLake::ICatalog> catalog;
-    StorageID storage_id;
 };
 
 }
