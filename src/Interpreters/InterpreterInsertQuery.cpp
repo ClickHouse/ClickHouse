@@ -656,8 +656,8 @@ QueryPipeline InterpreterInsertQuery::addInsertToSelectPipeline(
     {
         /// Background streaming pushes (`no_destination`) skip the write into the immediate
         /// destination table and only feed the attached views, so they must not count as Direct.
-        auto insert_source = no_destination ? CountingTransform::InsertSource::Other : CountingTransform::InsertSource::Direct;
-        auto counting = std::make_shared<CountingTransform>(in_header, insert_source, context->getQuota(), context->getNormalizedQueryHash());
+        auto head_insert_source = no_destination ? CountingTransform::InsertSource::Other : insert_source;
+        auto counting = std::make_shared<CountingTransform>(in_header, head_insert_source, context->getQuota(), context->getNormalizedQueryHash());
         counting->setProcessListElement(context->getProcessListElement());
         counting->setProgressCallback(context->getProgressCallback());
 
@@ -1194,7 +1194,7 @@ QueryPipeline InterpreterInsertQuery::buildInsertPipeline(ASTInsertQuery & query
 
     QueryPipeline pipeline
         = buildPushPipelineFromDependencies(
-            insert_dependencies, context, table, max_threads, no_squash, async_insert, query.returning ? &returning_output : nullptr);
+            insert_dependencies, context, table, max_threads, no_squash, async_insert, query.returning ? &returning_output : nullptr, insert_source);
 
     if (query.hasInlinedData() && !async_insert)
     {
@@ -1231,7 +1231,8 @@ QueryPipeline InterpreterInsertQuery::buildPushPipelineFromDependencies(
     size_t max_threads_,
     bool no_squash_,
     bool async_insert_,
-    ProcessorPtr * returning_output)
+    ProcessorPtr * returning_output,
+    CountingTransform::InsertSource insert_source_)
 {
     const Settings & settings = context_->getSettingsRef();
 
@@ -1280,8 +1281,8 @@ QueryPipeline InterpreterInsertQuery::buildPushPipelineFromDependencies(
         /// `ObjectStorageQueue`) skip the write into the immediate destination table and only feed the
         /// attached views (possibly discarding the data in a `NullSink` when there are none), so they
         /// must not count as Direct.
-        auto insert_source = insert_dependencies->skipsDestinationTable() ? CountingTransform::InsertSource::Other : CountingTransform::InsertSource::Direct;
-        auto counting = std::make_shared<CountingTransform>(insert_header, insert_source, context_->getQuota(), context_->getNormalizedQueryHash());
+        auto head_insert_source = insert_dependencies->skipsDestinationTable() ? CountingTransform::InsertSource::Other : insert_source_;
+        auto counting = std::make_shared<CountingTransform>(insert_header, head_insert_source, context_->getQuota(), context_->getNormalizedQueryHash());
         counting->setProcessListElement(context_->getProcessListElement());
         counting->setProgressCallback(context_->getProgressCallback());
         add_head_transform(std::move(counting));
