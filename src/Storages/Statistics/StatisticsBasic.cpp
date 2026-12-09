@@ -59,17 +59,17 @@ const NullMap * tryGetNullMap(const IColumn & column)
 
 /// Sum byte lengths of *non-NULL* values in `column`. `Const`, `Sparse` and `LowCardinality` columns are not
 /// expanded: a block may repeat large values many times.
-UInt64 sumNonNullStringBytes(const ColumnPtr & column)
+UInt64 sumNonNullStringBytesImpl(const ColumnPtr & column)
 {
     if (const auto * column_const = typeid_cast<const ColumnConst *>(column.get()))
-        return sumNonNullStringBytes(column_const->getDataColumnPtr()) * column_const->size();
+        return sumNonNullStringBytesImpl(column_const->getDataColumnPtr()) * column_const->size();
 
     if (const auto * sparse = typeid_cast<const ColumnSparse *>(column.get()))
     {
         /// The values start with the default, which stands for every default row.
         const auto & sparse_values = sparse->getValuesPtr();
-        const UInt64 default_bytes = sumNonNullStringBytes(sparse_values->cut(0, 1));
-        return sumNonNullStringBytes(sparse_values) - default_bytes + default_bytes * sparse->getNumberOfDefaultRows();
+        const UInt64 default_bytes = sumNonNullStringBytesImpl(sparse_values->cut(0, 1));
+        return sumNonNullStringBytesImpl(sparse_values) - default_bytes + default_bytes * sparse->getNumberOfDefaultRows();
     }
 
     if (const auto * low_cardinality = typeid_cast<const ColumnLowCardinality *>(column.get()))
@@ -196,6 +196,11 @@ StatisticsBasic::StatisticsBasic(const SingleStatisticsDescription & description
 
 StatisticsBasic::~StatisticsBasic() = default;
 
+UInt64 StatisticsBasic::sumNonNullStringBytes(const ColumnPtr & column)
+{
+    return sumNonNullStringBytesImpl(column);
+}
+
 void StatisticsBasic::build(const ColumnPtr & column)
 {
     const size_t column_size = column->size();
@@ -218,7 +223,7 @@ void StatisticsBasic::build(const ColumnPtr & column)
     }
 
     if (tracks_string)
-        string_total_bytes += sumNonNullStringBytes(column);
+        string_total_bytes += sumNonNullStringBytesImpl(column);
 
     if (sum)
     {

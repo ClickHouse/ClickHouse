@@ -47,8 +47,9 @@ enum class ColumnStatsOrigin : UInt8
     /// A fact from test-only statistics hints or randomization. A distinct count of this origin is trusted as if
     /// measured; a value range of this origin gives no guarantee, so only readers that ignore provenance use it.
     SyntheticOverride,
-    /// A distinct count assumed in place of a uniq sketch, see `ColumnStatistics::estimateAssumedDistinctCardinality`. It
-    /// deliberately errs upward, so it is not `Exact`.
+    /// A distinct count assumed in place of a uniq sketch, see `ColumnStatistics::estimateAssumedDistinctCardinality`, for
+    /// all rows or for those that a sketch of the other rows doesn't count. It deliberately errs upward, so it is not
+    /// `Exact`.
     AssumedDistinct,
 };
 

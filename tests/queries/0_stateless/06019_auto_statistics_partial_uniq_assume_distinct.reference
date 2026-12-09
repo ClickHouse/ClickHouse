@@ -1,0 +1,7 @@
+parts
+s	['Basic']	\N
+s	['Basic','UniqV2']	10
+counted and assumed
+Selectivity: estimated (NDV) 0.0001996
+counted only
+Selectivity: estimated (NDV) 0.01

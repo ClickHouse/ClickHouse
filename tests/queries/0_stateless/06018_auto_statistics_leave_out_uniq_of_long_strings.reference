@@ -1,0 +1,34 @@
+system.columns
+s	basic(auto),uniq_v2(auto)
+ns	basic(auto),uniq_v2(auto)
+lc	basic(auto),uniq_v2(auto)
+short	basic(auto),uniq_v2(auto)
+explicit_uniq	basic(auto),uniq_v2
+long
+explicit_uniq	['Basic','UniqV2']
+lc	['Basic','UniqV2']
+ns	['Basic']
+s	['Basic']
+short	['Basic','UniqV2']
+long and short
+all_1_1_0	ns	['Basic']	\N
+all_1_1_0	s	['Basic']	\N
+all_2_2_0	ns	['Basic','UniqV2']	10
+all_2_2_0	s	['Basic','UniqV2']	10
+merged, short on average
+ns	['Basic','UniqV2']	15
+s	['Basic','UniqV2']	20
+materialized with a lower threshold
+ns	['Basic']	\N
+s	['Basic']	\N
+disabled, after merge
+ns	['Basic','UniqV2']	15
+s	['Basic','UniqV2']	20
+mostly long
+all_1_1_0	['Basic']	\N
+all_2_2_0	['Basic','UniqV2']	10
+all_3_3_0	[]	\N
+mostly long, after merge
+['Basic']	\N
+replacing, after merge
+['Basic']	\N	1500

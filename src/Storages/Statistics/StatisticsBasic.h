@@ -74,6 +74,8 @@ public:
     [[nodiscard]] const Field & getMin() const { return min; }
     [[nodiscard]] const Field & getMax() const { return max; }
     [[nodiscard]] UInt64 getStringTotalBytes() const { return string_total_bytes; }
+    /// The bytes of the non-NULL values of a `String` or `FixedString` column, as `build` adds them to `getStringTotalBytes`.
+    [[nodiscard]] static UInt64 sumNonNullStringBytes(const ColumnPtr & column);
     [[nodiscard]] Int64 getStringLengthAvg() const;
     [[nodiscard]] UInt64 getNullCount() const { return (is_nullable && has_default_count) ? default_count : 0; }
     [[nodiscard]] UInt64 getDefaultCount() const { return default_count; }
