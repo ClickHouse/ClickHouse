@@ -245,16 +245,17 @@ namespace
             throw Exception(ErrorCodes::NOT_IMPLEMENTED,
                 "The settings `limit` and `offset` are not supported in the query of an incremental refresh");
 
-        /// With the overflow mode `break`, a query that reaches a limit finishes successfully with a partial result,
-        /// while the read reports the cursor after all the rows of the bounded stream: the rows that were not read
-        /// (or not passed further) would never be appended. Only the mode `throw` is allowed: the refresh fails
-        /// and the cursor stays in place.
+        /// With the overflow mode `break` (or `any` of `group_by_overflow_mode`, which stops adding new keys), a query
+        /// that reaches a limit finishes successfully with a partial result, while the read reports the cursor after
+        /// all the rows of the bounded stream: the rows that were not read (or not passed further) would never be
+        /// appended. Only the mode `throw` is allowed: the refresh fails and the cursor stays in place.
         auto check_overflow_mode = [](const char * name, OverflowMode mode)
         {
-            if (mode == OverflowMode::BREAK)
+            if (mode != OverflowMode::THROW)
                 throw Exception(ErrorCodes::NOT_IMPLEMENTED,
-                    "The setting `{}` = 'break' is not supported in the query of an incremental refresh, "
-                    "because a partial result would lose the rows of the source", name);
+                    "The setting `{}` = '{}' is not supported in the query of an incremental refresh, "
+                    "because a partial result would lose the rows of the source",
+                    name, mode == OverflowMode::ANY ? "any" : "break");
         };
         check_overflow_mode("group_by_overflow_mode", query_settings[Setting::group_by_overflow_mode]);
         check_overflow_mode("sort_overflow_mode", query_settings[Setting::sort_overflow_mode]);

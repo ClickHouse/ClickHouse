@@ -73,6 +73,10 @@ CREATE MATERIALIZED VIEW es_mv REFRESH EVERY 10 YEAR APPEND INCREMENTAL TO es_tg
 SET group_by_overflow_mode = 'break';
 CREATE MATERIALIZED VIEW es_mv REFRESH EVERY 10 YEAR APPEND INCREMENTAL TO es_tgt EMPTY
     AS SELECT k FROM es_src; -- { serverError NOT_IMPLEMENTED }
+-- The mode `any` stops adding new keys of `GROUP BY`, so the groups after the limit would be lost as well.
+CREATE MATERIALIZED VIEW es_mv REFRESH EVERY 10 YEAR APPEND INCREMENTAL TO es_tgt EMPTY
+    AS SELECT k FROM es_src GROUP BY k
+    SETTINGS max_rows_to_group_by = 1, group_by_overflow_mode = 'any'; -- { serverError NOT_IMPLEMENTED }
 SET group_by_overflow_mode = 'throw';
 
 SELECT '-- The overflow mode throw';
