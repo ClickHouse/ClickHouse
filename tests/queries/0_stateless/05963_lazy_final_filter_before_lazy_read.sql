@@ -188,6 +188,14 @@ INSERT INTO t_lazy_final_tiebreaker_name VALUES (1, 1), (2, 1), (3, 1);
 SELECT arraySort(groupArray(__lazy_final_tiebreaker)) FROM t_lazy_final_tiebreaker_name FINAL WHERE flag = 1 SETTINGS query_plan_optimize_lazy_final = 1;
 DROP TABLE t_lazy_final_tiebreaker_name;
 
+DROP TABLE IF EXISTS t_lazy_final_aggregate_name;
+CREATE TABLE t_lazy_final_aggregate_name (`max(__lazy_final_tiebreaker)` UInt64, flag UInt8) ENGINE = ReplacingMergeTree ORDER BY `max(__lazy_final_tiebreaker)`;
+SYSTEM STOP MERGES t_lazy_final_aggregate_name;
+INSERT INTO t_lazy_final_aggregate_name VALUES (1, 1), (2, 1), (3, 1);
+INSERT INTO t_lazy_final_aggregate_name VALUES (1, 1), (2, 1), (3, 1);
+SELECT arraySort(groupArray(`max(__lazy_final_tiebreaker)`)) FROM t_lazy_final_aggregate_name FINAL WHERE flag = 1 SETTINGS query_plan_optimize_lazy_final = 1;
+DROP TABLE t_lazy_final_aggregate_name;
+
 -- The filter does not need short-circuit evaluation.
 SELECT 'Short-circuit evaluation is disabled';
 SELECT count() FROM (EXPLAIN SELECT key, payload FROM t_lazy_final_filter FINAL WHERE tag = 5 SETTINGS query_plan_optimize_lazy_final = 1, short_circuit_function_evaluation = 'disable')

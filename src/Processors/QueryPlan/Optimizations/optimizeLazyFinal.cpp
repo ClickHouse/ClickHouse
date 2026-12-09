@@ -478,11 +478,12 @@ static bool isCheapForShortCircuitEvaluation(const ActionsDAG::Node * node)
 /// and it finds the columns by name. A column of the table with such a name gives a wrong result.
 static bool hasColumnWithInternalName(const ColumnsDescription & columns)
 {
-    static constexpr std::string_view internal_names[] = {"__global_row_index", "__sign_bit", "__shift_64", "__shift_1", "__lower_64_bits"};
+    static constexpr std::string_view internal_names[] = {"__sign_bit", "__shift_64", "__shift_1", "__lower_64_bits"};
 
     for (const auto & column : columns)
     {
-        if (column.name.starts_with("__lazy_final_"))
+        /// Also the names of the aggregate functions over the internal columns, e.g. `max(__lazy_final_tiebreaker)`.
+        if (column.name.contains("__lazy_final_") || column.name.contains("__global_row_index"))
             return true;
 
         if (std::ranges::find(internal_names, column.name) != std::end(internal_names))
