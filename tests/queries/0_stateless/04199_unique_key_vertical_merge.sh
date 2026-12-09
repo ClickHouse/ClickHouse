@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Tags: no-fasttest, no-parallel, no-ordinary-database, no-replicated-database, no-shared-merge-tree
 # UNIQUE KEY: a vertical merge skips the snapshot-dead rows in every gathered column, also of an entirely dead source and of a single source, applies a late kill, and indexes the right rows.
-# Red if a gathered column keeps the snapshot-dead rows: it shifts against `s` (4-row blocks, so the gathering spans blocks).
+# Red if a gathered column keeps the snapshot-dead rows: it shifts against `s` (4-row blocks, so the gathering spans blocks); or if `rewriteRowsSources` writes no skip entries at the end of input: the all-dead source's merge into `1_1_2_1` aborts ("rows_sources ... ends at row ...").
 # no-parallel: `unique_key_merge_pause_before_commit` is server-wide.
 
 CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)

@@ -194,10 +194,11 @@ echo "merge_left_the_wait"
 # The commit reached Keeper, so the transaction log resolves it as committed: the merged part is the one
 # visible part.
 $CLICKHOUSE_CLIENT --query "SYSTEM DISABLE FAILPOINT transaction_hold_unknown_state"
-for _ in {1..240}; do
+for i in {1..240}; do
     [[ $($CLICKHOUSE_CLIENT --query "
         SELECT count() FROM system.parts
         WHERE database = currentDatabase() AND table = 'uk_lost_reply' AND creation_csn = 0") == 0 ]] && break
+    [[ $i == 240 ]] && { echo "the transaction log never resolved the merge"; exit 1; }
     sleep 0.5
 done
 $CLICKHOUSE_CLIENT --query "
