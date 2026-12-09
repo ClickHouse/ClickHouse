@@ -29,7 +29,7 @@ public:
     using Entry = PoolEntry<Connection>;
 
     IConnectionPool() = default;
-    IConnectionPool(String host_, UInt16 port_, Priority config_priority_);
+    IConnectionPool(String host_, UInt16 port_, String default_database_, Priority config_priority_);
 
     virtual ~IConnectionPool() = default;
 
@@ -54,12 +54,14 @@ public:
     [[nodiscard]] const std::string & getHost() const { return host; }
     [[nodiscard]] UInt16 getPort() const { return port; }
     [[nodiscard]] const String & getAddress() const { return address; }
+    [[nodiscard]] const String & getDefaultDatabase() const { return default_database; }
     [[nodiscard]] Priority getConfigPriority() const { return config_priority; }
 
 protected:
     const String host;
     const UInt16 port = 0;
     const String address;
+    const String default_database;
     const Priority config_priority;
 };
 
@@ -96,9 +98,8 @@ public:
         const String & bind_host_,
         Priority config_priority_ = Priority{1},
         Connection::SocketFactory socket_factory_ = &Connection::defaultSocketFactory)
-        : IConnectionPool(host_, port_, config_priority_)
+        : IConnectionPool(host_, port_, default_database_, config_priority_)
         , Base(max_connections_, getLogger("ConnectionPool (" + host_ + ":" + std::to_string(port_) + ")"), /* pool_outlives_query_ = */ true)
-        , default_database(default_database_)
         , user(user_)
         , password(password_)
         , proto_send_chunked(proto_send_chunked_)
@@ -159,7 +160,6 @@ protected:
     }
 
 private:
-    String default_database;
     String user;
     SecretString password;
     String proto_send_chunked;
