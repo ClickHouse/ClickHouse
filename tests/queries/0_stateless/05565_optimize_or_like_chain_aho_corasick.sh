@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest
+# Tags: use-aho-corasick
 # With Aho-Corasick support, `multiSearchAny` accepts more than 255 constant needles, so
 # `optimize_or_like_chain` rewrites a chain of 256 pure-substring LIKE predicates into it.
 

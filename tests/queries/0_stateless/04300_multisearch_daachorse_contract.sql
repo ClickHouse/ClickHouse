@@ -1,4 +1,4 @@
--- Tags: no-fasttest
+-- Tags: use-aho-corasick
 
 SET send_logs_level = 'fatal';
 

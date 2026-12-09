@@ -1,4 +1,4 @@
--- Tags: no-fasttest
+-- Tags: use-aho-corasick
 
 -- The daachorse (Aho-Corasick) path, taken for >255 needles or force_daachorse_for_multi_search=1,
 -- must match the legacy searcher on valid UTF-8. Each parity assertion below compares the forced path
