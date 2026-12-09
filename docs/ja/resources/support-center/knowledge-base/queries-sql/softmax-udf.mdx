@@ -1,0 +1,143 @@
+---
+title: 'softmax 関数を SQL のユーザー定義関数として実装する方法'
+sidebarTitle: 'SQL UDF による Softmax'
+slug: /resources/support-center/knowledge-base/queries-sql/softmax-udf
+description: 'ClickHouse には組み込みの softmax 関数がありません。配列関数を組み合わせて、配列に対する数値的に安定した softmax を構築し、SQL のユーザー定義関数としてラップする方法を説明します。'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Functions', 'Use Cases']
+keywords: ['softmax', 'UDF', 'user-defined function', 'CREATE FUNCTION', 'arrayMap', 'arraySum', 'machine learning', 'array functions']
+---
+
+Softmax は、数値のベクトルを確率分布に変換する関数です。結果の各要素は 0 から 1 の間の値をとり、要素の合計は 1 になります。ClickHouse には組み込みの `softmax` 関数はありませんが、配列関数を組み合わせて実装し、[SQL のユーザー定義関数](/ja/reference/statements/create/function)としてラップできます。
+
+```sql
+CREATE FUNCTION softmax AS (x) ->
+    arrayMap(v -> exp(toFloat64(v) - toFloat64(arrayMax(x))), x)
+    / arraySum(arrayMap(v -> exp(toFloat64(v) - toFloat64(arrayMax(x))), x));
+```
+
+```sql
+SELECT
+    arrayMap(p -> round(p, 4), softmax([3., 1., 0.2])) AS probabilities,
+    round(arraySum(softmax([3., 1., 0.2])), 4) AS total;
+```
+
+```text
+   ┌─probabilities─────────┬─total─┐
+1. │ [0.836,0.1131,0.0508] │     1 │
+   └───────────────────────┴───────┘
+```
+
+これらの例では、出力を簡潔にするために結果を4桁に丸めています。丸めを行わない場合、`Float64` の値の末尾の桁は ClickHouse のバージョンによって異なることがあります。
+
+## 仕組み {#how-it-works}
+
+要素 `x[i]` のsoftmaxは、`exp(x[i])` をすべての要素の `exp(x[j])` の合計で割った値です。この関数は次の 3 つのステップで計算を行います。
+
+1. [`arrayMax(x)`](/ja/reference/functions/regular-functions/array-functions#arrayMax) が最大の要素を求めます。
+2. [`arrayMap`](/ja/reference/functions/regular-functions/array-functions#arrayMap) が各要素 `v` について `exp(toFloat64(v) - toFloat64(arrayMax(x)))` を計算します。
+3. 得られた配列を、[`arraySum`](/ja/reference/functions/regular-functions/array-functions#arraySum) が返すその合計で割ります。配列を数値で割ると、各要素がその数値で割られます。
+
+最大値を引いても、同じ係数が分子と分母の両方に現れるため、結果は変わりません。この処理により、関数は数値的に安定します。`exp` の引数の最大値が 0 になるため、`exp` がオーバーフローすることはありません。この処理を行わないと、大きな入力値に対して `inf` が生じ、さらに `nan` になります。
+
+```sql
+SELECT
+    arrayMap(v -> exp(v), [1000., 1001., 1002.]) AS e,
+    e / arraySum(e) AS naive,
+    arrayMap(p -> round(p, 4), softmax([1000., 1001., 1002.])) AS stable;
+```
+
+```text
+   ┌─e─────────────┬─naive─────────┬─stable───────────────┐
+1. │ [inf,inf,inf] │ [nan,nan,nan] │ [0.09,0.2447,0.6652] │
+   └───────────────┴───────────────┴──────────────────────┘
+```
+
+この関数は任意の数値型の配列を受け取り、`Array(Float64)` を返します。配列に `NULL` 要素を含めることはできません。
+
+`toFloat64` は減算の前に両方の値を変換するため、整数の配列でも差分は浮動小数点で計算されます。この変換を行わないと、2 つの 64 ビット整数の差分は `Int64` で計算され、要素同士の値が大きく離れている場合にはラップアラウンドが発生します。たとえば `toUInt64(0) - toUInt64('18446744073709551615')` は `1` を返し、小さいほうの要素に大きいほうの確率が割り当てられてしまいます。一方で、この変換の代償として、絶対値が 2^53 を超える整数は最も近い `Float64` に丸められるため、1 だけ異なる 2 つの要素が同じ確率になることがあります。
+
+## 2次元配列 {#two-dimensional-arrays}
+
+SQL のユーザー定義関数からは別のユーザー定義関数を呼び出せます。そのため、2次元配列の各行に softmax を適用するには、`arrayMap` をもう1つ重ねるだけで済みます。カラム方向に正規化する場合は、[`arrayTranspose`](/ja/reference/functions/regular-functions/array-functions#arrayTranspose) (ClickHouse 26.4 以降で利用可能) を使い、処理の前後で配列を転置します。
+
+```sql
+CREATE FUNCTION softmaxRows AS (m) -> arrayMap(row -> softmax(row), m);
+
+CREATE FUNCTION softmaxColumns AS (m) -> arrayTranspose(softmaxRows(arrayTranspose(m)));
+```
+
+```sql
+WITH [[1, 2, 3], [1, 1, 1]] AS m
+SELECT
+    arrayMap(row -> arrayMap(p -> round(p, 4), row), softmaxRows(m)) AS by_rows,
+    arrayMap(row -> arrayMap(p -> round(p, 4), row), softmaxColumns(m)) AS by_columns;
+```
+
+```text
+   ┌─by_rows───────────────────────────────────────┬─by_columns────────────────────────────────┐
+1. │ [[0.09,0.2447,0.6652],[0.3333,0.3333,0.3333]] │ [[0.5,0.7311,0.8808],[0.5,0.2689,0.1192]] │
+   └───────────────────────────────────────────────┴───────────────────────────────────────────┘
+```
+
+`by_rows` では、各内部配列の合計がそれぞれ 1 になります。`by_columns` では、各内部配列の同じ位置にある要素の合計が 1 になります。
+
+## テーブルで使用する {#use-it-on-a-table}
+
+```sql
+CREATE TABLE predictions
+(
+    id UInt32,
+    logits Array(Float32)
+)
+ENGINE = MergeTree
+ORDER BY id;
+
+INSERT INTO predictions VALUES
+    (1, [2.0, 1.0, 0.1]),
+    (2, [0.5, 0.5, 0.5]),
+    (3, [-1.0, 0.0, 4.0]);
+
+SELECT
+    id,
+    arrayMap(p -> round(p, 4), softmax(logits)) AS probabilities,
+    indexOf(logits, arrayMax(logits)) AS predicted_class
+FROM predictions
+ORDER BY id;
+```
+
+```text
+   ┌─id─┬─probabilities──────────┬─predicted_class─┐
+1. │  1 │ [0.659,0.2424,0.0986]  │               1 │
+2. │  2 │ [0.3333,0.3333,0.3333] │               1 │
+3. │  3 │ [0.0066,0.0179,0.9756] │               3 │
+   └────┴────────────────────────┴─────────────────┘
+```
+
+## 関数の管理 {#manage-the-functions}
+
+SQL のユーザー定義関数はサーバーに保存され、再起動後も引き続き利用できます。`system.functions` で、関数の一覧を定義とあわせて確認できます。
+
+```sql
+SELECT name, create_query
+FROM system.functions
+WHERE origin = 'SQLUserDefined'
+ORDER BY name;
+```
+
+```text
+   ┌─name───────────┬─create_query────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+1. │ softmax        │ CREATE FUNCTION softmax AS x -> (arrayMap(v -> exp(toFloat64(v) - toFloat64(arrayMax(x))), x) / arraySum(arrayMap(v -> exp(toFloat64(v) - toFloat64(arrayMax(x))), x))) │
+2. │ softmaxColumns │ CREATE FUNCTION softmaxColumns AS m -> arrayTranspose(softmaxRows(arrayTranspose(m)))                                                                                   │
+3. │ softmaxRows    │ CREATE FUNCTION softmaxRows AS m -> arrayMap(row -> softmax(row), m)                                                                                                    │
+   └────────────────┴─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+```
+
+定義を変更するには `CREATE OR REPLACE FUNCTION` を、削除するには [`DROP FUNCTION`](/ja/reference/statements/drop#drop-function) を使用します。
+
+```sql
+DROP FUNCTION softmaxColumns;
+DROP FUNCTION softmaxRows;
+DROP FUNCTION softmax;
+```

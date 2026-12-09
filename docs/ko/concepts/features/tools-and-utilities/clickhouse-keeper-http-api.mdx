@@ -88,6 +88,8 @@ HTTP API를 활성화하려면 `keeper_server` 구성에 `http_control` 섹션�
 * `command` - 실행할 명령
 * `cwd` - 경로 기반 명령에 대한 현재 작업 디렉터리로, 절대 경로여야 합니다 (기본값: `/`)
 
+Four-Letter Word 명령은 `four_letter_word_allow_list`에 포함된 경우에만 실행되며, 포함되지 않은 경우 요청은 `403`을 반환합니다.
+
 예시:
 
 ```bash
