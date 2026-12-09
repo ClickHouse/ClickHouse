@@ -11483,11 +11483,11 @@ With `allow_feature_tier` set to `1` or higher, SQL users inherit this experimen
 </clickhouse>
 ```
 )", EXPERIMENTAL, \
-        {"26.12", 0, 4, "New setting. Enable automatic fingerprint lookup for experimental comparison."}) \
+        {"26.12", 0, 4, "New setting. Enable automatic fingerprint lookup for experimental comparison. Keep the default regardless of `compatibility`.", CompatibilitySetting::Ignore}) \
     DECLARE(UInt64, join_fingerprint_probe_history_blocks, 4, R"(
 Number of completed input blocks each probe stream accumulates before reporting its probe volume and sampled key matches to automatic fingerprint selection. After an initial volume decline on an eligible single hash table, the join can use this history and a fresh sample to build fingerprints. Smaller values share observations sooner. Zero disables this retry. Forced and ordinary modes ignore this setting.
 )", EXPERIMENTAL, \
-        {"26.12", 0, 4, "New setting to configure the reporting interval for automatic fingerprint lookup."}) \
+        {"26.12", 0, 4, "New setting to configure the reporting interval for automatic fingerprint lookup. Keep the default regardless of `compatibility`.", CompatibilitySetting::Ignore}) \
     DECLARE(Bool, enable_robin_hood_hash_for_joins, false, R"(
 Makes the hash tables of a hash join that splits its hash table into parts (see `hash_join_layout`) switch to the Robin Hood mode when they become large, as the hash tables of aggregation do. A right table with more than about 8 million keys then takes up to two times less memory for its hash table, but the lookups of the join can be slower, depending on the keys.
 
