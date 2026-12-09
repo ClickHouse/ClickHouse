@@ -13,6 +13,7 @@
 #include <Parsers/ASTColumnsTransformers.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
+#include <Parsers/IAST_erase.h>
 #include <Storages/StorageInMemoryMetadata.h>
 #include <Common/Exception.h>
 #include <Common/quoteString.h>
@@ -83,20 +84,41 @@ void collectReads(const IAST & ast, const ColumnsDescription & columns, NameSet 
         collectReads(*child, columns, names);
 }
 
+Names expand(const IAST & matcher, const ColumnsDescription & columns);
+
 /// the columns that the definition names, also inside `ALIAS` columns: constant folding can remove a column
 /// from the analysis, such as `b` in `isNull(b)`, while its type decides the result;
 /// as `ReplaceAliasByExpressionMatcher`, a lambda parameter masks a column of the same name
-void bindNames(const IAST & ast, const ColumnsDescription & columns, const NameSet & masked, HypotheticalBinding & binding)
+void bindNames(
+    const IAST & ast, const ColumnsDescription & columns, const ContextPtr & context, const NameSet & masked, HypotheticalBinding & binding)
 {
     /// the names in `EXCEPT` are not read, the matcher records the columns that it needs
     if (ast.as<ASTColumnsExceptTransformer>())
         return;
+    /// the names of `COLUMNS(...)` must exist, and those that the transformers discard are not read;
+    /// a lambda parameter is not a column, so the recorded matcher does not name it
+    if (const auto * list = ast.as<ASTColumnsListMatcher>())
+    {
+        auto table_list = ast.clone();
+        std::erase_if(
+            table_list->as<ASTColumnsListMatcher &>().column_list->children,
+            [&](const ASTPtr & name) { return masked.contains(name->as<ASTIdentifier &>().name()); });
+        const auto matcher = buildQueryTree(table_list, context);
+        for (const auto & name : table_list->as<ASTColumnsListMatcher &>().column_list->children)
+            if (!matcher->as<MatcherNode &>().isColumnDiscardedByTransformers(name->as<ASTIdentifier &>().name()))
+                bindNames(*name, columns, context, masked, binding);
+        binding.expansions.emplace_back(table_list, expand(*table_list, columns));
+        for (const auto & child : ast.children)
+            if (child != list->column_list)
+                bindNames(*child, columns, context, masked, binding);
+        return;
+    }
     if (const auto * function = ast.as<ASTFunction>(); function && function->name == "lambda")
     {
         NameSet inner = masked;
         for (auto & name : RequiredSourceColumnsMatcher::extractNamesFromLambda(*function))
             inner.insert(std::move(name));
-        bindNames(*function->arguments->children[1], columns, inner, binding);
+        bindNames(*function->arguments->children[1], columns, context, inner, binding);
         return;
     }
     if (const auto * identifier = ast.as<ASTIdentifier>())
@@ -104,15 +126,23 @@ void bindNames(const IAST & ast, const ColumnsDescription & columns, const NameS
         const auto & name = identifier->name();
         /// an `ALIAS` expression is written at table scope
         if (!masked.contains(name) && bindColumn(name, columns, binding) && columns.hasAlias(name))
-            bindNames(*columns.getDefault(name)->expression, columns, {}, binding);
+            bindNames(*columns.getDefault(name)->expression, columns, context, {}, binding);
     }
     for (const auto & child : ast.children)
-        bindNames(*child, columns, masked, binding);
+        bindNames(*child, columns, context, masked, binding);
 }
 
 /// the analyzer reads a projection with every column as ordinary, so a matcher expands over all of them
 Names expand(const IAST & matcher, const ColumnsDescription & columns)
 {
+    if (const auto * list = matcher.as<ASTColumnsListMatcher>())
+    {
+        Names names;
+        for (const auto & name : list->column_list->children)
+            if (describeColumn(name->as<ASTIdentifier &>().name(), columns))
+                names.push_back(name->as<ASTIdentifier &>().name());
+        return names;
+    }
     const auto * regexp = matcher.as<ASTColumnsRegexpMatcher>();
     MatcherNode node = regexp ? MatcherNode(regexp->getPattern()) : MatcherNode();
     Names names;
@@ -170,7 +200,7 @@ HypotheticalBinding bindDefinition(
     const auto & columns = metadata.getColumns();
     for (const auto & name : required_columns)
         bindColumn(name, columns, binding);
-    bindNames(*definition, columns, {}, binding);
+    bindNames(*definition, columns, context, {}, binding);
     bindExpansions(definition, columns, context, binding);
     if (metadata.hasSettingsChanges())
         binding.settings = metadata.getSettingsChanges()->formatWithSecretsOneLine();

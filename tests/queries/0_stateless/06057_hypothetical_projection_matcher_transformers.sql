@@ -54,3 +54,25 @@ SELECT trim(explain) FROM (EXPLAIN WHATIF SELECT a FROM t_strict ORDER BY a)
 WHERE explain LIKE 'With %' OR explain LIKE '  status:%' OR explain LIKE '  reason:%no longer matches%';
 ALTER TABLE t_strict ADD PROJECTION p_real (SELECT COLUMNS('^(a|b)$') EXCEPT STRICT b ORDER BY a); -- { serverError BAD_ARGUMENTS }
 DROP TABLE t_strict;
+
+SELECT 'a list needs the removed column to exist, not its type';
+DROP TABLE IF EXISTS t_list;
+CREATE TABLE t_list (a UInt64, b UInt64) ENGINE = MergeTree ORDER BY tuple()
+SETTINGS index_granularity = 10, index_granularity_bytes = 0, add_minmax_index_for_numeric_columns = 0;
+INSERT INTO t_list SELECT number, number FROM numbers(100);
+CREATE HYPOTHETICAL PROJECTION p_list ON t_list (SELECT COLUMNS(a, b) EXCEPT b ORDER BY a);
+CREATE HYPOTHETICAL PROJECTION p_list_replace ON t_list (SELECT COLUMNS(a, b) REPLACE (a + 1 AS b) ORDER BY a);
+CREATE HYPOTHETICAL PROJECTION p_list_replace_reads ON t_list (SELECT COLUMNS(a, b) REPLACE (b + 1 AS b) ORDER BY a);
+CREATE HYPOTHETICAL PROJECTION p_list_apply_except ON t_list (SELECT COLUMNS(a, b) APPLY (toString) EXCEPT b ORDER BY a);
+CREATE HYPOTHETICAL PROJECTION p_list_lambda ON t_list (SELECT arrayMap(b -> tuple(COLUMNS(a, b)), [1]) AS m, a ORDER BY a);
+ALTER TABLE t_list MODIFY COLUMN b Float64 SETTINGS mutations_sync = 2;
+SELECT trim(explain) FROM (EXPLAIN WHATIF SELECT a FROM t_list ORDER BY a)
+WHERE explain LIKE 'With %' OR explain LIKE '  status:%' OR explain LIKE '  reason:%no longer matches%';
+ALTER TABLE t_list ADD PROJECTION p_real (SELECT COLUMNS(a, b) EXCEPT b ORDER BY a);
+ALTER TABLE t_list DROP PROJECTION p_real SETTINGS mutations_sync = 2;
+ALTER TABLE t_list DROP COLUMN b SETTINGS mutations_sync = 2;
+SELECT trim(explain) FROM (EXPLAIN WHATIF SELECT a FROM t_list ORDER BY a)
+WHERE explain LIKE 'With %' OR explain LIKE '  status:%' OR explain LIKE '  reason:%no longer matches%';
+ALTER TABLE t_list ADD PROJECTION p_real (SELECT COLUMNS(a, b) EXCEPT b ORDER BY a); -- { serverError UNKNOWN_IDENTIFIER }
+ALTER TABLE t_list ADD PROJECTION p_real_lambda (SELECT arrayMap(b -> tuple(COLUMNS(a, b)), [1]) AS m, a ORDER BY a);
+DROP TABLE t_list;
