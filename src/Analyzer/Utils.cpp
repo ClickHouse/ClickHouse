@@ -51,6 +51,8 @@
 
 #include <Functions/FunctionHelpers.h>
 #include <Functions/FunctionFactory.h>
+#include <Functions/UserDefined/UserDefinedExecutableFunctionFactory.h>
+#include <Functions/UserDefined/UserDefinedWebAssembly.h>
 
 #include <Storages/IStorage.h>
 
@@ -198,6 +200,28 @@ bool isNameOfGlobalInFunction(const std::string & function_name)
     return is_special_function_in;
 }
 
+using namespace std::literals;
+
+static constexpr std::array boolean_functions{
+    "equals"sv,   "notEquals"sv,   "less"sv,   "greaterOrEquals"sv, "greater"sv,      "lessOrEquals"sv,    "in"sv,     "notIn"sv,
+    "globalIn"sv, "globalNotIn"sv, "nullIn"sv, "notNullIn"sv,       "globalNullIn"sv, "globalNotNullIn"sv, "isNull"sv, "isNotNull"sv,
+    "like"sv,     "notLike"sv,     "ilike"sv,  "notILike"sv,        "empty"sv,        "notEmpty"sv,        "not"sv,    "and"sv,
+    "or"sv};
+
+static constexpr std::array boolean_index_functions{
+    "isNotDistinctFrom"sv, "isDistinctFrom"sv, "has"sv, "hasAny"sv, "hasAll"sv, "notHas"sv, "startsWith"sv, "startsWithUTF8"sv,
+    "endsWith"sv, "endsWithUTF8"sv, "match"sv, "fullMatch"sv, "multiMatchAny"sv, "multiSearchAny"sv, "multiSearchAnyUTF8"sv,
+    "multiSearchAnyCaseInsensitive"sv, "multiSearchAnyCaseInsensitiveUTF8"sv, "hasToken"sv, "hasTokenCaseInsensitive"sv,
+    "hasAnyTokens"sv, "hasAllTokens"sv, "hasPhrase"sv, "mapContains"sv, "mapContainsKey"sv, "mapContainsValue"sv,
+    "mapContainsKeyLike"sv, "mapContainsValueLike"sv, "mapContainsKeyValue"sv, "pointInPolygon"sv};
+
+bool isBooleanFunction(const std::string & function_name, bool with_index_functions)
+{
+    const auto matches = [&](const auto boolean_func) { return function_name == boolean_func; };
+    return std::any_of(boolean_functions.begin(), boolean_functions.end(), matches)
+        || (with_index_functions && std::any_of(boolean_index_functions.begin(), boolean_index_functions.end(), matches));
+}
+
 std::string getGlobalInFunctionNameForLocalInFunctionName(const std::string & function_name)
 {
     if (function_name == "in")
@@ -253,9 +277,9 @@ std::optional<String> getInFunctionNameForPassCreatedNode(
     return String(null_in_function_name);
 }
 
-void makeUniqueColumnNamesInBlock(Block & block)
+void makeUniqueColumnNamesInBlock(Block & block, const NameSet & taken_names)
 {
-    NameSet block_column_names;
+    NameSet block_column_names = taken_names;
     size_t unique_column_name_counter = 1;
 
     for (auto & column_with_type : block)
@@ -499,14 +523,7 @@ static ASTPtr convertIntoTableExpressionAST(
         const auto & identifier_node = table_expression_node->as<IdentifierNode &>();
         const auto & identifier = identifier_node.getIdentifier();
 
-        if (identifier.getPartsSize() == 1)
-            table_expression_node_ast = make_intrusive<ASTTableIdentifier>(identifier[0]);
-        else if (identifier.getPartsSize() == 2)
-            table_expression_node_ast = make_intrusive<ASTTableIdentifier>(identifier[0], identifier[1]);
-        else
-            throw Exception(ErrorCodes::LOGICAL_ERROR,
-                "Identifier for table expression must contain 1 or 2 parts. Actual '{}'",
-                identifier.getFullName());
+        table_expression_node_ast = make_intrusive<ASTTableIdentifier>(std::vector<String>(identifier.getParts()));
 
         table_expression_node_ast->setAlias(identifier_node.getAlias());
     }
@@ -1085,7 +1102,30 @@ void rerunFunctionResolve(FunctionNode * function_node, ContextPtr context)
         /// resolution, so no re-resolution is needed — same rationale as 'grouping' above.
         if (name == "exists")
             return;
-        auto function = FunctionFactory::instance().get(name, context);
+
+        /// A user defined function, executable or WebAssembly, is not in `FunctionFactory`.
+        /// It cannot have the name of a function from there, so the order of the lookups does not matter.
+        auto function = FunctionFactory::instance().tryGet(name, context);
+
+        if (!function)
+        {
+            /// An executable user defined function can have parameters.
+            Array parameters;
+            const auto & parameter_nodes = function_node->getParameters().getNodes();
+            parameters.reserve(parameter_nodes.size());
+            for (const auto & parameter_node : parameter_nodes)
+                parameters.push_back(parameter_node->as<ConstantNode &>().getValue());
+
+            function = UserDefinedExecutableFunctionFactory::tryGet(name, context, std::move(parameters));
+        }
+
+        if (!function)
+            function = UserDefinedWebAssemblyFunctionFactory::instance().tryGet(name, context);
+
+        /// Throws the exception about an unknown function.
+        if (!function)
+            function = FunctionFactory::instance().get(name, context);
+
         function_node->resolveAsFunction(function->build(function_node->getArgumentColumns()));
     }
     else if (function_node->getFunctionKind() == FunctionKind::AGGREGATE)
@@ -1579,7 +1619,7 @@ Field getFieldFromColumnForASTLiteralImpl(const ColumnPtr & column, size_t row, 
             if (data_type->getTypeId() == TypeIndex::Time64)
                 return (*column)[row];
             WriteBufferFromOwnString buf;
-            data_type->getDefaultSerialization()->serializeText(*column, row, buf, {});
+            data_type->getDefaultSerialization()->serializeText(*column, row, buf, getDefaultFormatSettings());
             return Field(buf.str());
         }
         case TypeIndex::DateTime:
@@ -1593,7 +1633,7 @@ Field getFieldFromColumnForASTLiteralImpl(const ColumnPtr & column, size_t row, 
         {
             /// `Date`/`Date32` text is unambiguous, so it round-trips exactly.
             WriteBufferFromOwnString buf;
-            data_type->getDefaultSerialization()->serializeText(*column, row, buf, {});
+            data_type->getDefaultSerialization()->serializeText(*column, row, buf, getDefaultFormatSettings());
             return Field(buf.str());
         }
         case TypeIndex::UInt8:
@@ -1683,7 +1723,7 @@ Field getFieldFromColumnForASTLiteralImpl(const ColumnPtr & column, size_t row, 
             auto type = decodeDataType(buf);
             auto tmp_column = type->createColumn();
             tmp_column->reserve(1);
-            type->getDefaultSerialization()->deserializeBinary(*tmp_column, buf, {});
+            type->getDefaultSerialization()->deserializeBinary(*tmp_column, buf, getDefaultFormatSettings());
             return getFieldFromColumnForASTLiteralImpl(std::move(tmp_column), 0, type, is_inside_object, false, false);
         }
         case TypeIndex::Object:
@@ -1758,6 +1798,7 @@ UInt32 decimalFieldScale(const Field & field)
         case Field::Types::Decimal64: return field.safeGet<DecimalField<Decimal64>>().getScale();
         case Field::Types::Decimal128: return field.safeGet<DecimalField<Decimal128>>().getScale();
         case Field::Types::Decimal256: return field.safeGet<DecimalField<Decimal256>>().getScale();
+        case Field::Types::Decimal512: return field.safeGet<DecimalField<Decimal512>>().getScale();
         default: throw Exception(ErrorCodes::LOGICAL_ERROR, "Expected a decimal field");
     }
 }
@@ -1773,6 +1814,7 @@ String decimalFieldToText(const Field & field)
         case Field::Types::Decimal64: { const auto & d = field.safeGet<DecimalField<Decimal64>>(); writeText(d.getValue(), d.getScale(), wb); break; }
         case Field::Types::Decimal128: { const auto & d = field.safeGet<DecimalField<Decimal128>>(); writeText(d.getValue(), d.getScale(), wb); break; }
         case Field::Types::Decimal256: { const auto & d = field.safeGet<DecimalField<Decimal256>>(); writeText(d.getValue(), d.getScale(), wb); break; }
+        case Field::Types::Decimal512: { const auto & d = field.safeGet<DecimalField<Decimal512>>(); writeText(d.getValue(), d.getScale(), wb); break; }
         default: throw Exception(ErrorCodes::LOGICAL_ERROR, "Expected a decimal field");
     }
     return wb.str();
@@ -1801,6 +1843,7 @@ ASTPtr makeDecimalLiteralAST(const Field & field, const IDataType & type)
         case Field::Types::Decimal64: return makeDecimalLiteralASTImpl<Decimal64>(field, type);
         case Field::Types::Decimal128: return makeDecimalLiteralASTImpl<Decimal128>(field, type);
         case Field::Types::Decimal256: return makeDecimalLiteralASTImpl<Decimal256>(field, type);
+        case Field::Types::Decimal512: return makeDecimalLiteralASTImpl<Decimal512>(field, type);
         default: throw Exception(ErrorCodes::LOGICAL_ERROR, "Expected a decimal field");
     }
 }
@@ -1873,6 +1916,7 @@ ASTPtr columnConstantToExactLiteralASTImpl(const ColumnPtr & column, size_t row,
         case TypeIndex::Decimal64:
         case TypeIndex::Decimal128:
         case TypeIndex::Decimal256:
+        case TypeIndex::Decimal512:
             /// Reconstruct with the value's exact decimal type so it stays a valid Variant member.
             return makeDecimalLiteralAST((*column)[row], *type);
         case TypeIndex::QBit:
@@ -2009,7 +2053,7 @@ ASTPtr columnConstantToExactLiteralASTImpl(const ColumnPtr & column, size_t row,
             auto decoded_type = decodeDataType(buf);
             auto tmp_column = decoded_type->createColumn();
             tmp_column->reserve(1);
-            decoded_type->getDefaultSerialization()->deserializeBinary(*tmp_column, buf, FormatSettings{});
+            decoded_type->getDefaultSerialization()->deserializeBinary(*tmp_column, buf, getDefaultFormatSettings());
             return name_member(
                 columnConstantToExactLiteralASTImpl(std::move(tmp_column), 0, decoded_type, date_time_as_numbers), decoded_type);
         }
