@@ -73,6 +73,10 @@ run "ALTER ON CLUSTER ADD COLUMN predictXGBoost" "ALTER TABLE $db.dst ON CLUSTER
 # The second argument of `assignCentroid` is a dictionary name or the centroids.
 run "ALTER ON CLUSTER ADD COLUMN assignCentroid" "ALTER TABLE $db.dst ON CLUSTER test_shard_localhost ADD COLUMN cid UInt64 DEFAULT assignCentroid([1., 2.]::Array(Float32), '$db.centroids')"
 run "assignCentroid with centroids" "ALTER TABLE $db.dst ON CLUSTER test_shard_localhost ADD COLUMN cid2 UInt64 DEFAULT assignCentroid([1., 2.]::Array(Float32), [[0., 0.], [1., 2.]]::Array(Array(Float32)))"
+# These names are stored as written and resolved with the current database of whatever evaluates the expression.
+run "Unqualified joinGet" "ALTER TABLE $db.dst ADD COLUMN uj UInt64 DEFAULT joinGet('j', 'v', toUInt64(1))"
+run "Unqualified predictXGBoost" "ALTER TABLE $db.dst ADD COLUMN ux Float64 DEFAULT predictXGBoost('model', toFloat64(1))"
+run "Unqualified assignCentroid" "ALTER TABLE $db.dst ADD COLUMN uc UInt64 DEFAULT assignCentroid([1., 2.]::Array(Float32), 'centroids')"
 run "Dictionary name computed by an expression" "CREATE TABLE $db.t_dict2 (s String) ENGINE = Distributed(test_shard_localhost, $db, dst, dictGet(concat('$db.', 'dict'), 'value', toUInt64(1)))"
 
 run "Unprivileged functions" "CREATE TABLE $db.t (s String) ENGINE = MergeTree ORDER BY cityHash64(s) PARTITION BY length(s)"

@@ -46,6 +46,12 @@ ALTER ON CLUSTER ADD COLUMN assignCentroid
 ACCESS_DENIED
 assignCentroid with centroids
 OK
+Unqualified joinGet
+Code: 36
+Unqualified predictXGBoost
+Code: 36
+Unqualified assignCentroid
+Code: 36
 Dictionary name computed by an expression
 ACCESS_DENIED
 Unprivileged functions

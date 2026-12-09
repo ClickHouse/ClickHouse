@@ -2,6 +2,7 @@
 
 #include <Access/Common/AccessFlags.h>
 #include <Core/QualifiedTableName.h>
+#include <Common/quoteString.h>
 #include <Functions/FunctionFactory.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ExternalDictionariesLoader.h>
@@ -23,8 +24,25 @@
 namespace DB
 {
 
+namespace ErrorCodes
+{
+    extern const int BAD_ARGUMENTS;
+}
+
 namespace
 {
+
+/// Some funcs (`joinGet`, `predictXGBoost` and `assignCentroid`) are stored with the name as written, which leads to
+/// ambiguous resolution later depending on the context. Forbid unqualified names in such scenarios.
+void checkNameIsQualified(const String & object_name, const String & name, const ContextPtr & context)
+{
+    if (context->isDDLOrOnClusterInternal())
+        return;
+
+    if (QualifiedTableName::parseFromString(object_name).database.empty())
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "The name {} in function {} of a table definition must be qualified with a database", backQuote(object_name), name);
+}
 
 /// The grants of the dictionary functions and `joinGet` depend on the object named by an argument.
 /// `checkAccessOnBuild` does not see the arguments.
@@ -42,7 +60,10 @@ void checkObjectArgumentAccess(const ASTFunction & function, const String & name
         const auto centroids = evaluateConstantExpressionAsLiteral(function.arguments->children[1]->clone(), context);
         const auto & value = centroids->as<const ASTLiteral &>().value;
         if (value.getType() == Field::Types::String)
+        {
+            checkNameIsQualified(value.safeGet<String>(), name, context);
             std::ignore = context->getExternalDictionariesLoader().resolveDictionaryCheckingAccess(value.safeGet<String>(), context);
+        }
         return;
     }
 
@@ -61,6 +82,8 @@ void checkObjectArgumentAccess(const ASTFunction & function, const String & name
 
     if (is_dictionary_function)
     {
+        if (name == "predictXGBoost")
+            checkNameIsQualified(object_name, name, context);
         std::ignore = context->getExternalDictionariesLoader().resolveDictionaryCheckingAccess(object_name, context);
         return;
     }
@@ -68,6 +91,7 @@ void checkObjectArgumentAccess(const ASTFunction & function, const String & name
     /// `joinGet` reads the key columns of the `Join` table, which can differ between the hosts of `ON CLUSTER`.
     /// `SELECT` on the whole table covers any of them.
     /// Check by name: the database may exist only on the hosts.
+    checkNameIsQualified(object_name, name, context);
     const auto qualified_name = QualifiedTableName::parseFromString(object_name);
     context->checkAccess(AccessType::SELECT, context->resolveDatabase(qualified_name.database), qualified_name.table);
 }
