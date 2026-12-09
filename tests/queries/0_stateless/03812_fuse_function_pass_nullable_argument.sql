@@ -40,3 +40,5 @@ SELECT sum(b), count(b), sum(a), count(a) FROM (SELECT a, b FROM test);
 
 EXPLAIN SYNTAX run_query_tree_passes=1
 SELECT sum(a), count(a) FROM ( SELECT CAST(materialize(1), 'Nullable(Int32)') AS a) t;
+
+SET optimize_flatten_redundant_subqueries = 1;
