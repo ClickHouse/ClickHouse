@@ -60,7 +60,7 @@ public:
         position.column = 0;
     }
 
-    bool isWrapPending() const { return wrapped; }
+    [[nodiscard]] bool isWrapPending() const { return wrapped; }
 
     void backspace()
     {
