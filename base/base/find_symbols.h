@@ -14,7 +14,7 @@
 
 /// No <arm_neon.h> or <arm_sve.h> here: this header is included by thousands of translation units, and the two
 /// headers are ~4 MB of preprocessed text, which every build has to preprocess (and a compiler cache to hash) for
-/// each of them. The NEON code below uses GCC vector extensions, which compile to the same instructions, and the
+/// each of them. The NEON code below uses clang vector extensions, which compile to the same instructions, and the
 /// SVE2 code is out of line in find_symbols.cpp.
 
 /// SVE2 is detected at runtime with `__builtin_cpu_supports`, which reads the feature bits that compiler-rt
@@ -79,7 +79,7 @@ inline __m128i mm_is_in(__m128i bytes)
 #endif
 
 #if defined(__aarch64__)
-/// On AArch64 we use NEON, written with GCC vector extensions instead of the intrinsics of <arm_neon.h>
+/// On AArch64 we use NEON, written with clang vector extensions instead of the intrinsics of <arm_neon.h>
 /// (see the top of the file): `==` is `cmeq`, `|` is `orr`, `~` is `mvn`, and the shift-and-narrow in
 /// `neon_to_bitmask` is `shrn`.
 using NeonBytes = uint8_t __attribute__((vector_size(16)));

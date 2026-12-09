@@ -10,7 +10,6 @@
 #endif
 
 #if defined(__aarch64__) && defined(__ARM_NEON)
-/// No <arm_neon.h> (~1 MB of preprocessed text): a 16-byte `__builtin_memcpy` is the same `ldr q` + `str q`.
 #      pragma clang diagnostic ignored "-Wreserved-identifier"
 #endif
 

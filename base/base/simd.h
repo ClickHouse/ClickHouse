@@ -6,7 +6,7 @@
 
 #      pragma clang diagnostic ignored "-Wreserved-identifier"
 
-/// A few NEON operations written with GCC vector extensions instead of the intrinsics of <arm_neon.h>: they compile
+/// A few NEON operations written with clang vector extensions instead of the intrinsics of <arm_neon.h>: they compile
 /// to the same instructions, and <arm_neon.h> is ~1 MB of preprocessed text, which every build would preprocess (and a
 /// compiler cache hash) for each of the thousands of translation units that include this header.
 using SimdUInt8x16 = uint8_t __attribute__((vector_size(16)));
