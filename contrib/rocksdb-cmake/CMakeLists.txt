@@ -164,6 +164,7 @@ set(SOURCES
     ${ROCKSDB_SOURCE_DIR}/monitoring/statistics.cc
     ${ROCKSDB_SOURCE_DIR}/monitoring/thread_status_updater.cc
     ${ROCKSDB_SOURCE_DIR}/monitoring/thread_status_util.cc
+    ${ROCKSDB_SOURCE_DIR}/monitoring/thread_status_util_debug.cc # Only needed on debug mode
     ${ROCKSDB_SOURCE_DIR}/options/cf_options.cc
     ${ROCKSDB_SOURCE_DIR}/options/configurable.cc
     ${ROCKSDB_SOURCE_DIR}/options/customizable.cc
@@ -223,6 +224,7 @@ set(SOURCES
     ${ROCKSDB_SOURCE_DIR}/table/table_properties.cc
     ${ROCKSDB_SOURCE_DIR}/table/two_level_iterator.cc
     ${ROCKSDB_SOURCE_DIR}/table/unique_id.cc
+    ${ROCKSDB_SOURCE_DIR}/test_util/sync_point.cc # Only needed on debug mode
     ${ROCKSDB_SOURCE_DIR}/test_util/sync_point_impl.cc # Only needed on debug mode
     ${ROCKSDB_SOURCE_DIR}/trace_replay/block_cache_tracer.cc
     ${ROCKSDB_SOURCE_DIR}/trace_replay/io_tracer.cc

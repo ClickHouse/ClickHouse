@@ -32,6 +32,7 @@ set(LLVMCODEGEN_SOURCES
     ${LLVM_SOURCE_DIR}/lib/CodeGen/EarlyIfConversion.cpp
     ${LLVM_SOURCE_DIR}/lib/CodeGen/EdgeBundles.cpp
     ${LLVM_SOURCE_DIR}/lib/CodeGen/EHContGuardTargets.cpp
+    ${LLVM_SOURCE_DIR}/lib/CodeGen/ExecutionDomainFix.cpp
     ${LLVM_SOURCE_DIR}/lib/CodeGen/ExpandIRInsts.cpp
     ${LLVM_SOURCE_DIR}/lib/CodeGen/ExpandPostRAPseudos.cpp
     ${LLVM_SOURCE_DIR}/lib/CodeGen/ExpandReductions.cpp
@@ -158,6 +159,9 @@ set(LLVMCODEGEN_SOURCES
     ${LLVM_SOURCE_DIR}/lib/CodeGen/PrologEpilogInserter.cpp
     ${LLVM_SOURCE_DIR}/lib/CodeGen/PseudoProbeInserter.cpp
     ${LLVM_SOURCE_DIR}/lib/CodeGen/PseudoSourceValue.cpp
+    ${LLVM_SOURCE_DIR}/lib/CodeGen/RDFGraph.cpp
+    ${LLVM_SOURCE_DIR}/lib/CodeGen/RDFLiveness.cpp
+    ${LLVM_SOURCE_DIR}/lib/CodeGen/RDFRegisters.cpp
     ${LLVM_SOURCE_DIR}/lib/CodeGen/ReachingDefAnalysis.cpp
     ${LLVM_SOURCE_DIR}/lib/CodeGen/RegAllocBase.cpp
     ${LLVM_SOURCE_DIR}/lib/CodeGen/RegAllocBasic.cpp
@@ -231,15 +235,11 @@ set(LLVMCODEGEN_SOURCES
 if (NOT LLVM_SKIP_UNUSED_SOURCES)
     list(APPEND LLVMCODEGEN_SOURCES
         ${LLVM_SOURCE_DIR}/lib/CodeGen/CommandFlags.cpp
-        ${LLVM_SOURCE_DIR}/lib/CodeGen/ExecutionDomainFix.cpp
         ${LLVM_SOURCE_DIR}/lib/CodeGen/IntrinsicLowering.cpp
         ${LLVM_SOURCE_DIR}/lib/CodeGen/MachineIDFSSAUpdater.cpp
         ${LLVM_SOURCE_DIR}/lib/CodeGen/MIRYamlMapping.cpp
         ${LLVM_SOURCE_DIR}/lib/CodeGen/MultiHazardRecognizer.cpp
         ${LLVM_SOURCE_DIR}/lib/CodeGen/NonRelocatableStringpool.cpp
-        ${LLVM_SOURCE_DIR}/lib/CodeGen/RDFGraph.cpp
-        ${LLVM_SOURCE_DIR}/lib/CodeGen/RDFLiveness.cpp
-        ${LLVM_SOURCE_DIR}/lib/CodeGen/RDFRegisters.cpp
         ${LLVM_SOURCE_DIR}/lib/CodeGen/RegAllocScore.cpp
         ${LLVM_SOURCE_DIR}/lib/CodeGen/Rematerializer.cpp
         ${LLVM_SOURCE_DIR}/lib/CodeGen/VLIWMachineScheduler.cpp

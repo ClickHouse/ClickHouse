@@ -195,6 +195,7 @@ add_library(grpc
   ${_gRPC_SOURCE_DIR}/src/core/channelz/property_list.cc
   ${_gRPC_SOURCE_DIR}/src/core/channelz/channelz.cc
   ${_gRPC_SOURCE_DIR}/src/core/channelz/channelz_registry.cc
+  ${_gRPC_SOURCE_DIR}/src/core/channelz/text_encode.cc
   ${_gRPC_SOURCE_DIR}/src/core/client_channel/backup_poller.cc
   ${_gRPC_SOURCE_DIR}/src/core/client_channel/buffered_call.cc
   ${_gRPC_SOURCE_DIR}/src/core/client_channel/client_channel.cc
@@ -343,8 +344,10 @@ add_library(grpc
   ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/google/protobuf/duration.upbdefs.c
   ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/google/protobuf/empty.upbdefs.c
   ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/google/protobuf/timestamp.upbdefs.c
+  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/src/proto/grpc/channelz/v2/channelz.upbdefs.c
   ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/src/proto/grpc/channelz/v2/promise.upbdefs.c
   ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/src/proto/grpc/channelz/v2/property_list.upbdefs.c
+  ${_gRPC_SOURCE_DIR}/src/core/ext/upbdefs-gen/src/proto/grpc/channelz/v2/service.upbdefs.c
   ${_gRPC_SOURCE_DIR}/src/core/filter/auth/client_auth_filter.cc
   ${_gRPC_SOURCE_DIR}/src/core/filter/auth/server_auth_filter.cc
   ${_gRPC_SOURCE_DIR}/src/core/filter/fused_filters.cc
@@ -357,6 +360,7 @@ add_library(grpc
   ${_gRPC_SOURCE_DIR}/src/core/lib/event_engine/posix_engine/posix_interface_windows.cc
   ${_gRPC_SOURCE_DIR}/src/core/lib/event_engine/posix_engine/posix_write_event_sink.cc
   ${_gRPC_SOURCE_DIR}/src/core/lib/promise/mpsc.cc
+  ${_gRPC_SOURCE_DIR}/src/core/lib/promise/wait_set.cc
   ${_gRPC_SOURCE_DIR}/src/core/lib/resource_quota/stream_quota.cc
   ${_gRPC_SOURCE_DIR}/src/core/lib/resource_quota/telemetry.cc
   ${_gRPC_SOURCE_DIR}/src/core/lib/resource_tracker/resource_tracker.cc
@@ -442,6 +446,7 @@ add_library(grpc
   ${_gRPC_SOURCE_DIR}/src/core/lib/experiments/config.cc
   ${_gRPC_SOURCE_DIR}/src/core/lib/experiments/experiments.cc
   ${_gRPC_SOURCE_DIR}/src/core/lib/iomgr/call_combiner.cc
+  ${_gRPC_SOURCE_DIR}/src/core/lib/iomgr/closure.cc
   ${_gRPC_SOURCE_DIR}/src/core/lib/iomgr/combiner.cc
   ${_gRPC_SOURCE_DIR}/src/core/lib/iomgr/dualstack_socket_posix.cc
   ${_gRPC_SOURCE_DIR}/src/core/lib/iomgr/endpoint.cc
