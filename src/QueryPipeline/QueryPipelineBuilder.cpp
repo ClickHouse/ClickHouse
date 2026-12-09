@@ -45,6 +45,7 @@
 #include <Common/typeid_cast.h>
 
 #include <algorithm>
+#include <numeric>
 
 namespace DB
 {
@@ -713,6 +714,158 @@ void QueryPipelineBuilder::wireSealGatedReading(
     pending_inputs.clear();
 }
 
+/// Connects the streams of the left side of a join with its `Joining` transforms.
+///
+/// `build_ports` are the ports which finish when the right side is built, one for every stream. They
+/// are the second inputs of the transforms. `left_ports` are replaced with the ports of the joined
+/// streams.
+///
+/// Returns whether there are two ports for every stream now: with the non-joined rows emitted in
+/// parallel, a stream of them goes next to every joined stream, and the caller merges them back.
+static bool addJoiningTransforms(
+    OutputPortRawPtrs & left_ports,
+    const OutputPortRawPtrs & build_ports,
+    const SharedHeader & left_header,
+    const SharedHeader & output_header,
+    const JoinPtr & join,
+    size_t max_block_size,
+    size_t min_block_size_rows,
+    size_t min_block_size_bytes,
+    bool default_totals,
+    const std::function<void(ProcessorPtr)> & add_processor)
+{
+    const size_t num_streams = left_ports.size();
+    if (build_ports.size() != num_streams)
+        throw Exception(ErrorCodes::LOGICAL_ERROR,
+            "A join expects a port of its right side for every stream of its left side. Actual: {} and {}.",
+            build_ports.size(), num_streams);
+
+    OutputPortRawPtrs joined_output_ports;
+    OutputPortRawPtrs delayed_root_output_ports;
+
+    std::shared_ptr<DelayedJoinedBlocksTransform> delayed_root = nullptr;
+    if (join->hasDelayedBlocks())
+    {
+        delayed_root = std::make_shared<DelayedJoinedBlocksTransform>(num_streams, join);
+        if (!delayed_root->getInputs().empty() || delayed_root->getOutputs().size() != num_streams)
+            throw Exception(ErrorCodes::LOGICAL_ERROR,
+                            "DelayedJoinedBlocksTransform should have no inputs and {} outputs, "
+                            "but has {} inputs and {} outputs",
+                            num_streams, delayed_root->getInputs().size(), delayed_root->getOutputs().size());
+
+        add_processor(delayed_root);
+
+        for (auto & outport : delayed_root->getOutputs())
+            delayed_root_output_ports.emplace_back(&outport);
+    }
+
+    /// When true, non-joined rows are emitted by separate NonJoinedBlocksTransform sources in parallel,
+    /// which a DelayedPortsProcessor starts after all JoiningTransforms (and so all delayed blocks) finish.
+    bool use_parallel_non_joined = join->supportParallelNonJoinedBlocksProcessing();
+
+    /// When delayed blocks exist, JoiningTransform still needs non-joined rows emission for the main bucket (GraceHashJoin spilled case).
+    /// When only parallel non-joined (no delayed blocks), non-joined emission inside JoiningTransform
+    /// is entirely disabled (the parallel NonJoinedBlocksTransform handles it).
+    const bool emit_non_joined = !use_parallel_non_joined || delayed_root != nullptr;
+    /// finish_counter is needed for non-joined rows emission and for publishing probe runtime statistics.
+    auto joining_finish_counter = std::make_shared<FinishCounter>(num_streams);
+    auto joining_right_rows_match_counter = std::make_shared<RightRowsMatchCounter>();
+
+    for (size_t i = 0; i < num_streams; ++i)
+    {
+        OutputPort * left_port = left_ports[i];
+        if (min_block_size_rows > 0 || min_block_size_bytes > 0)
+        {
+            auto squashing = std::make_shared<SimpleSquashingChunksTransform>(left_header, min_block_size_rows, min_block_size_bytes);
+            connect(*left_port, squashing->getInputs().front());
+            left_port = &squashing->getOutputPort();
+            add_processor(std::move(squashing));
+        }
+
+        auto joining = std::make_shared<JoiningTransform>(
+            left_header, output_header, join, max_block_size, false, default_totals, joining_finish_counter, joining_right_rows_match_counter, emit_non_joined);
+
+        connect(*left_port, joining->getInputs().front());
+        connect(*build_ports[i], joining->getInputs().back());
+        if (delayed_root)
+        {
+            // The JoiningTransform forwards the delayed joined blocks of its worker after its own rows.
+            auto delayed = std::make_shared<DelayedJoinedBlocksWorkerTransform>(
+                output_header,
+                [left_header, output_header, max_block_size, join]()
+                { return join->getNonJoinedBlocks(*left_header, *output_header, max_block_size); },
+                i);
+            if (delayed->getInputs().size() != 1 || delayed->getOutputs().size() != 1)
+                throw Exception(ErrorCodes::LOGICAL_ERROR, "DelayedJoinedBlocksWorkerTransform should have one input and one output");
+
+            connect(*delayed_root_output_ports[i], delayed->getInputs().front());
+            connect(delayed->getOutputs().front(), joining->addDelayedBlocksInput());
+
+            add_processor(std::move(delayed));
+        }
+
+        if (use_parallel_non_joined)
+        {
+            /// Parallel non-joined source, activated by DelayedPortsProcessor after all probing finishes
+            auto non_joined = std::make_shared<NonJoinedBlocksTransform>(
+                output_header, join, *left_header, max_block_size, i, num_streams);
+
+            joined_output_ports.push_back(&joining->getOutputs().front());
+            joined_output_ports.push_back(&non_joined->getPort());
+
+            add_processor(std::move(non_joined));
+        }
+        else
+        {
+            left_ports[i] = &joining->getOutputs().front();
+        }
+
+        add_processor(std::move(joining));
+    }
+
+    if (!use_parallel_non_joined)
+        return false;
+
+    // Process NonJoinedBlocksTransforms after all JoiningTransforms.
+    VectorWithMemoryTracking<UInt64> delayed_ports_numbers;
+    delayed_ports_numbers.reserve(joined_output_ports.size() / 2);
+    for (size_t i = 1; i < joined_output_ports.size(); i += 2)
+        delayed_ports_numbers.push_back(i);
+
+    auto delayed_processor = std::make_shared<DelayedPortsProcessor>(output_header, 2 * num_streams, delayed_ports_numbers);
+    add_processor(delayed_processor);
+
+    // Connect @delayed_processor ports with inputs (JoiningTransforms & NonJoinedBlocksTransforms) / pipe outputs
+    auto next_delayed_input = delayed_processor->getInputs().begin();
+    for (OutputPort * port : joined_output_ports)
+        connect(*port, *next_delayed_input++);
+    left_ports.clear();
+    for (OutputPort & port : delayed_processor->getOutputs())
+        left_ports.push_back(&port);
+    return true;
+}
+
+/// Merges the ports into `num_outputs` ports, as `Pipe::resize` does.
+static OutputPortRawPtrs resizePorts(
+    const OutputPortRawPtrs & ports, size_t num_outputs, const std::function<void(ProcessorPtr)> & add_processor)
+{
+    if (ports.size() == 1 && num_outputs == 1)
+        return ports;
+
+    auto resize = std::make_shared<ResizeProcessor>(ports.front()->getSharedHeader(), ports.size(), num_outputs);
+    auto input = resize->getInputs().begin();
+    for (auto * port : ports)
+        connect(*port, *(input++));
+
+    OutputPortRawPtrs res;
+    res.reserve(num_outputs);
+    for (auto & output : resize->getOutputs())
+        res.push_back(&output);
+
+    add_processor(std::move(resize));
+    return res;
+}
+
 std::unique_ptr<QueryPipelineBuilder> QueryPipelineBuilder::joinPipelinesRightLeft(
     std::unique_ptr<QueryPipelineBuilder> left,
     std::unique_ptr<QueryPipelineBuilder> right,
@@ -830,7 +983,7 @@ std::unique_ptr<QueryPipelineBuilder> QueryPipelineBuilder::joinPipelinesRightLe
     }
     else
     {
-        if (join->resizeProbeSideToMaxStreams() && !right->hasTotals() && !keep_left_pipeline_layout && num_streams == 1 && max_streams > 1)
+        if (num_streams < std::min(join->getProbeStreamsCutoff(), max_streams) && !right->hasTotals() && !keep_left_pipeline_layout)
         {
             left->resize(max_streams);
             num_streams = max_streams;
@@ -858,113 +1011,14 @@ std::unique_ptr<QueryPipelineBuilder> QueryPipelineBuilder::joinPipelinesRightLe
     if (wire_seal_gates)
         wireSealGatedReading(*left, *right, filling_transforms_for_seal, *seal_gate, collected_processors);
 
-    auto lit = left->pipe.output_ports.begin();
-    auto rit = right->pipe.output_ports.begin();
-
-    OutputPortRawPtrs joined_output_ports;
-    OutputPortRawPtrs delayed_root_output_ports;
-
-    std::shared_ptr<DelayedJoinedBlocksTransform> delayed_root = nullptr;
-    if (join->hasDelayedBlocks())
-    {
-        delayed_root = std::make_shared<DelayedJoinedBlocksTransform>(num_streams, join);
-        if (!delayed_root->getInputs().empty() || delayed_root->getOutputs().size() != num_streams)
-            throw Exception(ErrorCodes::LOGICAL_ERROR,
-                            "DelayedJoinedBlocksTransform should have no inputs and {} outputs, "
-                            "but has {} inputs and {} outputs",
-                            num_streams, delayed_root->getInputs().size(), delayed_root->getOutputs().size());
-
-        add_to_left_pipe(delayed_root);
-
-        for (auto & outport : delayed_root->getOutputs())
-            delayed_root_output_ports.emplace_back(&outport);
-    }
-
-    /// When true, non-joined rows are emitted by separate NonJoinedBlocksTransform sources in parallel,
-    /// which a DelayedPortsProcessor starts after all JoiningTransforms (and so all delayed blocks) finish.
-    bool use_parallel_non_joined = join->supportParallelNonJoinedBlocksProcessing();
-
-    /// When delayed blocks exist, JoiningTransform still needs non-joined rows emission for the main bucket (GraceHashJoin spilled case).
-    /// When only parallel non-joined (no delayed blocks), non-joined emission inside JoiningTransform
-    /// is entirely disabled (the parallel NonJoinedBlocksTransform handles it).
-    const bool emit_non_joined = !use_parallel_non_joined || delayed_root != nullptr;
-    /// finish_counter is needed for non-joined rows emission and for publishing probe runtime statistics.
-    auto joining_finish_counter = std::make_shared<FinishCounter>(num_streams);
-    auto joining_right_rows_match_counter = std::make_shared<RightRowsMatchCounter>();
+    /// The ports of the right side carry no data, they only finish when the build is finished.
+    const OutputPortRawPtrs build_ports(right->pipe.output_ports.begin(), right->pipe.output_ports.begin() + num_streams);
 
     SharedHeader left_header = left->getSharedHeader();
-    for (size_t i = 0; i < num_streams; ++i)
+    if (addJoiningTransforms(
+            left->pipe.output_ports, build_ports, left_header, output_header, join,
+            max_block_size, min_block_size_rows, min_block_size_bytes, default_totals, add_to_left_pipe))
     {
-        OutputPort * left_port = *lit;
-        if (min_block_size_rows > 0 || min_block_size_bytes > 0)
-        {
-            auto squashing = std::make_shared<SimpleSquashingChunksTransform>(left->getSharedHeader(), min_block_size_rows, min_block_size_bytes);
-            connect(*left_port, squashing->getInputs().front());
-            left_port = &squashing->getOutputPort();
-            add_to_left_pipe(std::move(squashing));
-        }
-
-        auto joining = std::make_shared<JoiningTransform>(
-            left_header, output_header, join, max_block_size, false, default_totals, joining_finish_counter, joining_right_rows_match_counter, emit_non_joined);
-
-        connect(*left_port, joining->getInputs().front());
-        connect(**rit, joining->getInputs().back());
-        if (delayed_root)
-        {
-            // The JoiningTransform forwards the delayed joined blocks of its worker after its own rows.
-            auto delayed = std::make_shared<DelayedJoinedBlocksWorkerTransform>(
-                output_header,
-                [left_header, output_header, max_block_size, join]()
-                { return join->getNonJoinedBlocks(*left_header, *output_header, max_block_size); });
-            if (delayed->getInputs().size() != 1 || delayed->getOutputs().size() != 1)
-                throw Exception(ErrorCodes::LOGICAL_ERROR, "DelayedJoinedBlocksWorkerTransform should have one input and one output");
-
-            connect(*delayed_root_output_ports[i], delayed->getInputs().front());
-            connect(delayed->getOutputs().front(), joining->addDelayedBlocksInput());
-
-            add_to_left_pipe(std::move(delayed));
-        }
-
-        if (use_parallel_non_joined)
-        {
-            /// Parallel non-joined source, activated by DelayedPortsProcessor after all probing finishes
-            auto non_joined = std::make_shared<NonJoinedBlocksTransform>(
-                output_header, join, *left_header, max_block_size, i, num_streams);
-
-            joined_output_ports.push_back(&joining->getOutputs().front());
-            joined_output_ports.push_back(&non_joined->getPort());
-
-            add_to_left_pipe(std::move(non_joined));
-        }
-        else
-        {
-            *lit = &joining->getOutputs().front();
-        }
-
-
-        ++lit;
-        ++rit;
-        add_to_left_pipe(std::move(joining));
-    }
-
-    if (use_parallel_non_joined)
-    {
-        // Process NonJoinedBlocksTransforms after all JoiningTransforms.
-        VectorWithMemoryTracking<UInt64> delayed_ports_numbers;
-        delayed_ports_numbers.reserve(joined_output_ports.size() / 2);
-        for (size_t i = 1; i < joined_output_ports.size(); i += 2)
-            delayed_ports_numbers.push_back(i);
-
-        auto delayed_processor = std::make_shared<DelayedPortsProcessor>(output_header, 2 * num_streams, delayed_ports_numbers);
-        add_to_left_pipe(delayed_processor);
-
-        // Connect @delayed_processor ports with inputs (JoiningTransforms & NonJoinedBlocksTransforms) / pipe outputs
-        auto next_delayed_input = delayed_processor->getInputs().begin();
-        for (OutputPort * port : joined_output_ports)
-            connect(*port, *next_delayed_input++);
-        left->pipe.output_ports.clear();
-        for (OutputPort & port : delayed_processor->getOutputs())
-            left->pipe.output_ports.push_back(&port);
         left->pipe.header = output_header;
         left->resize(num_streams);
     }
@@ -973,10 +1027,8 @@ std::unique_ptr<QueryPipelineBuilder> QueryPipelineBuilder::joinPipelinesRightLe
     {
         auto joining = std::make_shared<JoiningTransform>(left_header, output_header, join, max_block_size, true, default_totals);
         connect(*left->pipe.totals_port, joining->getInputs().front());
-        connect(**rit, joining->getInputs().back());
+        connect(*right->pipe.output_ports[num_streams], joining->getInputs().back());
         left->pipe.totals_port = &joining->getOutputs().front();
-
-        ++rit;
 
         add_to_left_pipe(std::move(joining));
     }
@@ -1004,6 +1056,9 @@ std::unique_ptr<QueryPipelineBuilder> QueryPipelineBuilder::joinPipelinesByShard
     JoinPtr join,
     SharedHeader & output_header,
     size_t max_block_size,
+    size_t min_block_size_rows,
+    size_t min_block_size_bytes,
+    const VectorWithMemoryTracking<size_t> & shard_streams,
     bool wait_for_all_shards,
     IQueryPlanStep * join_step,
     Processors * collected_processors)
@@ -1030,47 +1085,41 @@ std::unique_ptr<QueryPipelineBuilder> QueryPipelineBuilder::joinPipelinesByShard
     if (!join->isCloneForShardSupported())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "{} cannot be executed by shards", join->getName());
 
-    ///                                     (left) ──────┐
-    ///                                                  ╞> Joining ─> (joined)
-    ///                                     (left) ─┐┌───┘
-    ///                                             └┼───┐
-    /// (right) ─> FillingJoin ──────────────────────┘   ╞> Joining ─> (joined)
-    /// (right) ─> FillingJoin ──────────────────────────┘
+    /// Every shard is joined as a join which is not sharded is (see `joinPipelinesRightLeft`), by its
+    /// own join, here for two shards of two streams:
     ///
-    /// A join which can spill its right side to disk also gets, for every shard, the source of the rows
-    /// joined after the build (the delayed blocks), connected to the `Joining` of the shard:
+    ///                              (left) ──────────────┐
+    ///                                                   ╞> Joining ─> (joined)
+    ///                              (left) ─────────┐ ┌──┘
+    ///                                              ╞>│ Joining ─> (joined)
+    /// (right) ─> FillingJoin ┐                  ┌──┼─┘
+    ///                        ╞> Resize ─> Resize┤  │
+    /// (right) ─> FillingJoin ┘                  └──┘
     ///
-    ///                 DelayedJoinedBlocks ─> DelayedJoinedBlocksWorker ─> Joining
+    ///                              (left) ──────────────┐
+    ///                                                   ╞> Joining ─> (joined)
+    ///                              (left) ─────────┐ ┌──┘
+    ///                                              ╞>│ Joining ─> (joined)
+    /// (right) ─> FillingJoin ┐                  ┌──┼─┘
+    ///                        ╞> Resize ─> Resize┤  │
+    /// (right) ─> FillingJoin ┘                  └──┘
+    ///
+    /// The two `Resize` of a shard make its `Joining` transforms wait for the whole right side of the
+    /// shard. With `wait_for_all_shards` there is one such pair for all the shards.
 
-    size_t num_streams = left->getNumStreams();
+    const size_t num_streams = left->getNumStreams();
     if (right->getNumStreams() != num_streams)
         throw Exception(ErrorCodes::LOGICAL_ERROR,
             "Join by layers expects the same number of ports for the left and the right pipeline. Actual: {} and {}.",
             num_streams, right->getNumStreams());
 
-    SharedHeader left_header = left->getSharedHeader();
-    VectorWithMemoryTracking<JoinPtr> joins;
-    right->addSimpleTransform([&](const SharedHeader & header)
-    {
-        /// Each shard's hash table holds only the rows of its shard, it must not be published as the
-        /// runtime filter of the whole right side: the probe side of the other shards would lose rows.
-        auto shard_table_join = std::make_shared<TableJoin>(join->getTableJoin());
-        shard_table_join->clearSharedRuntimeFilterDescriptors();
-        joins.push_back(join->cloneForShard(shard_table_join, left->getSharedHeader(), header, num_streams));
-        auto finish_counter = std::make_shared<FinishCounter>(1);
-        return std::make_shared<FillingRightJoinSideTransform>(header, joins.back(), finish_counter, JoinBuildContext::serial());
-    });
+    const size_t num_shards = shard_streams.empty() ? num_streams : shard_streams.size();
+    auto streams_of_shard = [&](size_t shard) { return shard_streams.empty() ? 1 : shard_streams[shard]; };
 
-    /// A runtime filter of the join is built from the right side of all the shards, so it is complete
-    /// only when all of them are built. A shard which starts to read its left side earlier reads it
-    /// without the filter: the rows pass unfiltered, and the ranges of the primary key which the filter
-    /// excludes are read. The ports of the right side carry no data, they only finish when the build is
-    /// finished: merged into one and split again, every one of them finishes when all the builds are.
-    if (wait_for_all_shards)
-    {
-        right->resize(1);
-        right->resize(num_streams);
-    }
+    if (!shard_streams.empty() && std::accumulate(shard_streams.begin(), shard_streams.end(), 0uz) != num_streams)
+        throw Exception(ErrorCodes::LOGICAL_ERROR,
+            "Join by layers expects {} ports for its {} shards. Actual: {}.",
+            std::accumulate(shard_streams.begin(), shard_streams.end(), 0uz), num_shards, num_streams);
 
     auto add_to_left_pipe = [&](ProcessorPtr processor)
     {
@@ -1079,48 +1128,124 @@ std::unique_ptr<QueryPipelineBuilder> QueryPipelineBuilder::joinPipelinesByShard
         left->pipe.processors->emplace_back(std::move(processor));
     };
 
-    auto lit = left->pipe.output_ports.begin();
-    auto rit = right->pipe.output_ports.begin();
-
-    for (size_t i = 0; i < num_streams; ++i)
+    auto add_to_right_pipe = [&](ProcessorPtr processor)
     {
-        const auto & shard_join = joins[i];
+        if (right->pipe.collected_processors)
+            right->pipe.collected_processors->emplace_back(processor);
+        right->pipe.processors->emplace_back(std::move(processor));
+    };
 
-        /// One `Joining` per shard, so it emits the non-joined rows of the shard itself.
-        if (shard_join->supportParallelNonJoinedBlocksProcessing())
-            throw Exception(
-                ErrorCodes::LOGICAL_ERROR, "The join of a shard ({}) must not emit non-joined rows in parallel", shard_join->getName());
+    SharedHeader left_header = left->getSharedHeader();
+    SharedHeader right_header = right->getSharedHeader();
 
-        auto finish_counter = std::make_shared<FinishCounter>(1);
-        auto match_counter = std::make_shared<RightRowsMatchCounter>();
-        auto joining = std::make_shared<JoiningTransform>(left_header, output_header, shard_join, max_block_size, false, false, finish_counter, match_counter);
+    /// The right side: the streams of a shard fill the join of the shard.
+    VectorWithMemoryTracking<JoinPtr> joins;
+    VectorWithMemoryTracking<OutputPortRawPtrs> build_ports;
+    joins.reserve(num_shards);
+    build_ports.reserve(num_shards);
 
-        connect(**lit, joining->getInputs().front());
-        connect(**rit, joining->getInputs().back());
+    size_t first_port = 0;
+    for (size_t shard = 0; shard < num_shards; ++shard)
+    {
+        const size_t shard_num_streams = streams_of_shard(shard);
 
-        if (shard_join->hasDelayedBlocks())
+        /// Each shard's hash table holds only the rows of its shard, it must not be published as the
+        /// runtime filter of the whole right side: the probe side of the other shards would lose rows.
+        auto shard_table_join = std::make_shared<TableJoin>(join->getTableJoin());
+        shard_table_join->clearSharedRuntimeFilterDescriptors();
+        auto shard_join = join->cloneForShard(shard_table_join, left_header, right_header, shard_num_streams, num_streams);
+
+        OutputPortRawPtrs ports(
+            right->pipe.output_ports.begin() + first_port, right->pipe.output_ports.begin() + first_port + shard_num_streams);
+        first_port += shard_num_streams;
+
+        /// A join which can be built in parallel is filled by the streams of the shard, another one by one stream.
+        const bool parallel_build = shard_join->supportParallelJoin();
+        size_t fill_streams = 1;
+        if (parallel_build)
         {
-            /// As in `joinPipelinesRightLeft`, for one stream. If the join of the shard did not spill,
-            /// its `Joining` closes these transforms after the build.
-            auto delayed_root = std::make_shared<DelayedJoinedBlocksTransform>(1, shard_join);
-            auto delayed = std::make_shared<DelayedJoinedBlocksWorkerTransform>(
-                output_header,
-                [left_header, output_header, max_block_size, shard_join]()
-                { return shard_join->getNonJoinedBlocks(*left_header, *output_header, max_block_size); });
-
-            connect(delayed_root->getOutputs().front(), delayed->getInputs().front());
-            connect(delayed->getOutputs().front(), joining->addDelayedBlocksInput());
-
-            add_to_left_pipe(std::move(delayed_root));
-            add_to_left_pipe(std::move(delayed));
+            fill_streams = shard_num_streams;
+            if (const size_t cap = shard_join->getMaxBuildThreads())
+                fill_streams = std::min(cap, fill_streams);
         }
 
-        *lit = &joining->getOutputs().front();
+        ports = resizePorts(ports, fill_streams, add_to_right_pipe);
 
-        ++lit;
-        ++rit;
-        add_to_left_pipe(std::move(joining));
+        auto filling_finish_counter = std::make_shared<FinishCounter>(fill_streams);
+        for (size_t stream = 0; stream < fill_streams; ++stream)
+        {
+            OutputPort * port = ports[stream];
+            if (parallel_build && (min_block_size_rows > 0 || min_block_size_bytes > 0))
+            {
+                auto squashing = std::make_shared<SimpleSquashingChunksTransform>(right_header, min_block_size_rows, min_block_size_bytes);
+                connect(*port, squashing->getInputs().front());
+                port = &squashing->getOutputPort();
+                add_to_right_pipe(std::move(squashing));
+            }
+
+            auto filling = std::make_shared<FillingRightJoinSideTransform>(
+                right_header, shard_join, filling_finish_counter,
+                parallel_build ? JoinBuildContext::forStream(stream, fill_streams) : JoinBuildContext::serial());
+            connect(*port, filling->getInputs().front());
+            ports[stream] = &filling->getOutputs().front();
+            add_to_right_pipe(std::move(filling));
+        }
+
+        joins.push_back(std::move(shard_join));
+        build_ports.push_back(std::move(ports));
     }
+
+    /// The ports of the right side carry no data now, they only finish when the build is finished:
+    /// merged into one and split again, every one of them finishes when all the builds before it are.
+    if (wait_for_all_shards)
+    {
+        /// A runtime filter of the join is built from the right side of all the shards, so it is
+        /// complete only when all of them are built. A shard which starts to read its left side earlier
+        /// reads it without the filter: the rows pass unfiltered, and the ranges of the primary key
+        /// which the filter excludes are read.
+        OutputPortRawPtrs all_ports;
+        for (const auto & ports : build_ports)
+            all_ports.insert(all_ports.end(), ports.begin(), ports.end());
+
+        all_ports = resizePorts(resizePorts(all_ports, 1, add_to_right_pipe), num_streams, add_to_right_pipe);
+
+        first_port = 0;
+        for (size_t shard = 0; shard < num_shards; ++shard)
+        {
+            const size_t shard_num_streams = streams_of_shard(shard);
+            build_ports[shard].assign(all_ports.begin() + first_port, all_ports.begin() + first_port + shard_num_streams);
+            first_port += shard_num_streams;
+        }
+    }
+    else
+    {
+        for (size_t shard = 0; shard < num_shards; ++shard)
+            build_ports[shard] = resizePorts(
+                resizePorts(build_ports[shard], 1, add_to_right_pipe), streams_of_shard(shard), add_to_right_pipe);
+    }
+
+    /// The left side: the streams of a shard are joined by the join of the shard.
+    OutputPortRawPtrs joined_ports;
+    joined_ports.reserve(num_streams);
+
+    first_port = 0;
+    for (size_t shard = 0; shard < num_shards; ++shard)
+    {
+        const size_t shard_num_streams = streams_of_shard(shard);
+
+        OutputPortRawPtrs ports(
+            left->pipe.output_ports.begin() + first_port, left->pipe.output_ports.begin() + first_port + shard_num_streams);
+        first_port += shard_num_streams;
+
+        if (addJoiningTransforms(
+                ports, build_ports[shard], left_header, output_header, joins[shard],
+                max_block_size, min_block_size_rows, min_block_size_bytes, /*default_totals=*/ false, add_to_left_pipe))
+            ports = resizePorts(ports, shard_num_streams, add_to_left_pipe);
+
+        joined_ports.insert(joined_ports.end(), ports.begin(), ports.end());
+    }
+
+    left->pipe.output_ports = std::move(joined_ports);
 
     assignToJoinStage(collected_processors, join_step, JoinStep::JoinStage::Probe);
 

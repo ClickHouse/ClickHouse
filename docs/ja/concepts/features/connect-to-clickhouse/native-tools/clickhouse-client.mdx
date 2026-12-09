@@ -1,0 +1,1113 @@
+---
+description: 'ClickHouse のコマンドラインクライアントインターフェイスに関するドキュメント'
+sidebarTitle: 'ClickHouse クライアント'
+slug: /concepts/features/connect-to-clickhouse/native-tools/clickhouse-client
+title: 'ClickHouse クライアント'
+doc_type: 'reference'
+---
+
+ClickHouse には、ClickHouseサーバーに対して SQL クエリを直接実行できるネイティブのコマンドラインクライアントが用意されています。
+対話型モード (クエリをその場で実行する用途) とバッチモード (スクリプトや自動化の用途) の両方に対応しています。
+クエリ結果は端末に表示することも、ファイルにエクスポートすることもでき、Pretty、CSV、JSON をはじめとする ClickHouse のすべての出力[フォーマット](/ja/reference/formats/index)に対応しています。
+
+クライアントはクエリ実行中、プログレスバーに加えて読み取り行数、処理済みバイト数、クエリ実行時間をリアルタイムに表示します。
+[コマンドラインオプション](#command-line-options)と[設定ファイル](#configuration_files)の両方による設定が可能です。
+
+## インストール {#install}
+
+ClickHouse をダウンロードするには、次のコマンドを実行します。
+
+```bash
+curl https://clickhouse.com/ | sh
+```
+
+あわせてインストールするには、次のコマンドを実行します。
+
+```bash
+sudo ./clickhouse install
+```
+
+その他のインストールオプションについては、[ClickHouse のインストール](/ja/get-started/setup/install) を参照してください。
+
+クライアントとサーバーはバージョンが異なっていても互換性がありますが、古いクライアントでは一部の機能を利用できない場合があります。クライアントとサーバーには同じバージョンを使用することを推奨します。
+
+## 実行 {#run}
+
+<Note>
+  ClickHouse をダウンロードしただけでインストールしていない場合は、`clickhouse-client` の代わりに `./clickhouse client` を使用してください。
+</Note>
+
+ClickHouseサーバーに接続するには、次のコマンドを実行します。
+
+```bash
+$ clickhouse-client --host server
+
+ClickHouse client version 24.12.2.29 (official build).
+Connecting to server:9000 as user default.
+Connected to ClickHouse server version 24.12.2.
+
+:)
+```
+
+必要に応じて、追加の接続情報を指定します。
+
+| オプション                            | 説明                                                                                                                                                                                                                                                        |
+| -------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--port <port>`                  | ClickHouseサーバーが接続を受け付けるポートです。デフォルトのポートは 9440 (TLS) と 9000 (TLS なし) です。`--port` と `--secure` のどちらも指定されていない場合は、両方のデフォルトポートに同時に接続を試み、先に応答したほうを使用します。そのため、一方のポートでのみ待ち受けているサーバーにも、もう一方の接続タイムアウトを待たずに接続できます。なお、ClickHouse クライアントは HTTP(S) ではなくネイティブプロトコルを使用します。 |
+| `-s [ --secure ]`                | TLS を使用するかどうか (通常は自動検出されます)。                                                                                                                                                                                                                              |
+| `-u [ --user ] <username>`       | 接続に使用するデータベースユーザーです。デフォルトでは `default` ユーザーとして接続します。                                                                                                                                                                                                       |
+| `--password <password>`          | データベースユーザーのパスワードです。接続用のパスワードは設定ファイルで指定することもできます。パスワードを指定しない場合は、クライアントが入力を求めます。                                                                                                                                                                            |
+| `-c [ --config ] <path-to-file>` | ClickHouse クライアントの設定ファイルの場所です。設定ファイルがデフォルトの場所にない場合に指定します。[設定ファイル](#configuration_files)を参照してください。                                                                                                                                                         |
+| `--connection <name>`            | [設定ファイル](#connection-credentials)で事前に定義した接続情報の名前です。                                                                                                                                                                                                       |
+
+コマンドラインオプションの完全な一覧については、[コマンドラインオプション](#command-line-options)を参照してください。
+
+### ClickHouse Cloud への接続 {#connecting-cloud}
+
+ClickHouse Cloud サービスの接続情報は、ClickHouse Cloud コンソールで確認できます。接続するサービスを選択し、**接続** をクリックします。
+
+<div className="ch-image-md">
+  <Frame>
+    ![ClickHouse Cloud サービスの接続ボタン](/images/_snippets/cloud-connect-button.webp)
+  </Frame>
+</div>
+
+<br />
+
+<br />
+
+**Native** を選択すると、接続情報が `clickhouse-client` コマンドの例とともに表示されます。
+
+<div className="ch-image-md">
+  <Frame>
+    ![ClickHouse Cloud のネイティブTCP接続情報](/images/_snippets/connection-details-native.webp)
+  </Frame>
+</div>
+
+### 接続情報を設定ファイルに保存する {#connection-credentials}
+
+1台以上のClickHouseサーバーの接続情報を[設定ファイル](#configuration_files)に保存できます。
+
+フォーマットは次のとおりです。
+
+```xml
+<config>
+    <connections_credentials>
+        <connection>
+            <name>default</name>
+            <hostname>hostname</hostname>
+            <port>9440</port>
+            <secure>1</secure>
+            <user>default</user>
+            <password>password</password>
+            <!-- <history_file></history_file> -->
+            <!-- <history_max_entries></history_max_entries> -->
+            <!-- <accept-invalid-certificate>false</accept-invalid-certificate> -->
+            <!-- <prompt></prompt> -->
+        </connection>
+    </connections_credentials>
+</config>
+```
+
+詳細については、[設定ファイルのセクション](#configuration_files)を参照してください。
+
+<Note>
+  クエリ構文に焦点を当てるため、以降の例では接続情報 (`--host`、`--port` など) を省略しています。実際にコマンドを実行する際は、忘れずに指定してください。
+</Note>
+
+## 対話型モード {#interactive-mode}
+
+### 対話型モードを使用する {#using-interactive-mode}
+
+ClickHouse を対話型モードで実行するには、次のコマンドを実行します。
+
+```bash
+clickhouse-client
+```
+
+これにより Read-Eval-Print Loop (REPL) が起動し、SQL クエリを対話的に入力できるようになります。
+接続すると、クエリを入力するためのプロンプトが表示されます。
+
+```bash
+ClickHouse client version 25.x.x.x
+Connecting to localhost:9000 as user default.
+Connected to ClickHouse server version 25.x.x.x
+
+hostname :)
+```
+
+対話型モードでは、デフォルトの出力フォーマットは `PrettyCompact` です。
+フォーマットは、クエリの `FORMAT` 句で変更するか、`--format` コマンドラインオプションを指定して変更できます。
+Vertical形式を使用するには、`--vertical` を指定するか、クエリの末尾に `\G` を付けます。
+この形式では各値が1行ずつ出力されるため、列数の多いテーブルを扱う際に便利です。
+
+対話型モードでは、デフォルトで `Enter` キーを押すと入力した内容が実行されます。
+クエリの末尾にセミコロンを付ける必要はありません。
+
+`-m, --multiline` パラメーターを指定してクライアントを起動することもできます。
+複数行のクエリを入力するには、改行の前にバックスラッシュ `\` を入力します。
+`Enter` を押すと、クエリの次の行の入力を求められます。
+クエリを実行するには、末尾をセミコロンで終えてから `Enter` を押します。
+
+ClickHouse クライアントは `replxx` (`readline` に類似) をベースにしているため、使い慣れたキーボードショートカットを利用でき、履歴も保持されます。
+履歴はデフォルトで `~/.clickhouse-client-history` に書き込まれます。
+
+クライアントを終了するには、`Ctrl+D` を押すか、クエリの代わりに次のいずれかを入力します。
+
+* `exit` または `exit;`
+* `quit` または `quit;`
+* `q`、`Q` または `:q`
+* `logout` または `logout;`
+
+### ヘルプの表示 {#getting-help}
+
+クライアントを離れることなく、関数、テーブルエンジン、データ型、フォーマット、設定など、システムのあらゆる構成要素のドキュメントを参照できます。`help` に続けて名前を入力します (同等の形式である `/help`、`man`、`/man` も使用できます) 。
+
+```text
+help domainWithoutWWW
+```
+
+ルックアップは大文字と小文字を区別せずに行われ、[`system.documentation`](/ja/reference/system-tables/documentation) テーブルに対してクエリが実行されます。一致したドキュメントは Markdown から端末上にレンダリングされ、太字や斜体のテキスト、テーブル、シンタックスハイライトされたコードブロックが表示されます。同じ名前が複数のコンポーネントで使われている場合 (例えば `file` は関数であると同時にテーブルエンジンでもあります) 、それらがすべて表示されます。
+
+完全に一致するものがない場合、クライアントは類似した名前 (タイプミスも考慮) と、ドキュメント内でその語に言及しているコンポーネントを一覧表示します:
+
+```text
+help maxx_threads
+```
+
+`help` とだけ入力すると、使い方の簡単な説明が表示されます。
+
+### コマンド {#slash-commands}
+
+クライアントは、`/` で始まるいくつかのコマンドをサーバーに送信せず、自身で実行します。
+
+| コマンド                                                  | 説明                                                                           |
+| ----------------------------------------------------- | ---------------------------------------------------------------------------- |
+| `/help <name>`, `/man <name>`                         | `<name>` のドキュメントを表示します。前述の `help` と同じです                                      |
+| `/clear`                                              | 端末をクリアします                                                                    |
+| `/dialect <name>`, `/lang <name>`, `/language <name>` | SQL方言を切り替えます。引数なしで入力すると、現在のSQL方言を表示します ([後述](#switching-the-sql-dialect)を参照) |
+
+入力の先頭で `/` を入力すると、コマンドが[ヒント](#command-line-options-formatting)として一覧表示され、名前を続けて入力すると候補が絞り込まれます。`Tab` を押すと入力中のコマンドが補完されます。ヒントが無効化されている場合も、この方法でコマンドを補完できます。これらのコマンドは[AIアシスタント](#ai-sql-generation)モードでも使用でき、アシスタントには送信されずにコマンドとして実行されます。また、コマンドを誤入力した場合も、質問としてアシスタントに送信されることはなく、後述のとおりエラーとして報告されます。`/` を単独で送信した場合はコマンドとして扱われず、Oracle SQL*Plus と同様に直前の入力を再実行します。コマンド名を誤入力した場合は、クエリとして実行されずにエラーとして報告され、入力しようとしたと思われるコマンドの候補が提示されます。
+
+```text
+:) /hepl
+
+Exception on client:
+Code: 36. DB::Exception: Unknown command `/hepl`. Maybe you meant: ['/help']. Type `/` at the beginning of the line to see all the commands. (BAD_ARGUMENTS)
+```
+
+### SQL方言の切り替え {#switching-the-sql-dialect}
+
+クライアントは複数のダイアレクトでクエリをパースできます ([`dialect`](/ja/reference/settings/session-settings/other#dialect) 設定を参照してください) 。ダイアレクトを切り替えるには、`/dialect` に続けてダイアレクト名を入力します (同等の形式である `/language` や `/lang` も使用できます) 。
+
+```text
+/dialect polyglot
+```
+
+このコマンドは `SET dialect = 'polyglot'` と同等ですが、`SET` クエリとは異なり、現在のダイアレクトでパースされる必要がありません。そのため、現在のダイアレクトではそのようなクエリを表現できない場合 (たとえば PromQL には `SET`文がありません) でも使用できます。デフォルト以外のダイアレクトが有効になっている間は、プロンプト内のサーバー表示名の後にそのダイアレクト名が表示されます:
+
+```text
+clickhouse-cloud (polyglot) :)
+```
+
+カスタムプロンプト(`--prompt` オプションを参照)に `{display_name}` プレースホルダーを含める必要はありません。含めない場合、ダイアレクトはプロンプトの末尾に追記されます。
+
+`/dialect` だけを入力すると、現在のダイアレクトが表示されます。
+
+このコマンドは対話型モードでのみ認識されます。非対話型のスクリプトは全体が SQL としてパースされるため、ダイアレクトは `--dialect` オプション、または `SET dialect = ...` ステートメントで指定します。`clickhouse-local` のクエリテキスト全体がこのコマンドのみである場合(例: `clickhouse-local -q '/dialect kusto'`)、このコマンドは対話型モードでのみ使用できる旨のメッセージが表示され、拒否されます。より長いスクリプトの中では、このコマンドはまったく認識されず、他のテキストと同様にスクリプトの一部としてパースされます。
+
+### クエリ処理情報 {#processing-info}
+
+クエリの処理中、クライアントには次の情報が表示されます。
+
+1. 進捗。デフォルトでは、更新頻度は最大で 1 秒あたり 10 回です。
+   短時間で終わるクエリでは、進捗が表示される前に完了する場合があります。
+2. パース後のフォーマットされたクエリ (デバッグ用) 。
+3. 指定された形式での結果。
+4. 結果の行数、経過時間、およびクエリ処理の平均速度。
+   データ量はすべて非圧縮データ換算の値です。
+
+長時間かかっているクエリは、`Ctrl+C` を押してキャンセルできます。
+ただし、サーバーがリクエストを中止するまで、しばらく待つ必要があります。
+クエリの処理ステージによっては、キャンセルできない場合があります。
+待たずに `Ctrl+C` をもう一度押すと、クライアントは終了します。
+
+ClickHouse クライアントでは、クエリの実行時に外部データ (外部一時テーブル) を渡すことができます。
+詳細については、[クエリ処理のための外部データ](/ja/reference/engines/table-engines/special/external-data) セクションを参照してください。
+
+### 別名 {#cli_aliases}
+
+REPL 内では、次の別名を使用できます。
+
+* `\l` - `SHOW DATABASES`
+* `\d` - `SHOW TABLES`
+* `\d <TABLE>` - `DESCRIBE TABLE <TABLE>`
+* `\c <DATABASE>` - `USE <DATABASE>`
+* `.` - 直前のクエリを再実行
+
+`\d` の引数がテーブル名ではなく `SHOW TABLES` クエリの続きとなる場合 (`\d FROM system` や `\d LIKE 'hits%'` など) は、引き続き一覧表示として扱われます。これらの句と同じ名前のテーブルを指定する場合は、`` \d `format` `` のように引用符で囲む必要があります。
+
+### キーボードショートカット {#keyboard_shortcuts}
+
+* `Alt (Option) + Shift + e` - 現在のクエリをエディタで開きます。使用するエディタは環境変数 `EDITOR` で指定できます。デフォルトでは `vim` が使用されます。
+* `Alt (Option) + #` - 行をコメントアウトします。
+* `Ctrl + r` - 履歴をあいまい検索します。
+
+利用可能なキーボードショートカットの一覧は [replxx](https://github.com/AmokHuginnsson/replxx/blob/1f149bf/src/replxx_impl.cxx#L262) で確認できます。
+
+<Tip>
+  MacOS でメタキー (Option) が正しく動作するように設定するには、次の手順を実行します。
+
+  iTerm2: Preferences -&gt; Profile -&gt; Keys -&gt; Left Option key に移動し、Esc+ をクリックします。
+</Tip>
+
+### Vim モード {#vim-mode}
+
+`--vim` パラメーターを指定してクライアントを起動すると、`vim` 風のキー操作でクエリを編集できます。
+入力は挿入モードで始まります。`Esc` を押すとノーマルモードに切り替わり、モーション (`h`、`j`、`k`、`l`、`w`、`b`、`e`、`0`、`$`、`f`、`t`、`%`、`gg`、`G` など) 、カウント付きのオペレーター (`d`、`c`) とテキストオブジェクト (`iw`、`aw`、`i(`、`a(` など) 、および `x`、`r`、`s`、`o`、`A`、`I`、`D`、`C` などのコマンドを使用できます。
+vim モードでは、`Enter` を押すと、挿入モードでは改行が挿入され、ノーマルモードでは次の行へ移動します。クエリを送信するには `Ctrl + j` を押します。
+ノーマルモードで `v` を押すと、現在のクエリをエディタで開けます (埋め込みクライアントでは使用できません) 。
+履歴検索のショートカット (`Ctrl + r`、`Ctrl + s`、`Ctrl + t`、`Alt + r`) および `Alt + #` は、ノーマルモードでも使用できます。
+
+## バッチモード {#batch-mode}
+
+### バッチモードの使用 {#using-batch-mode}
+
+ClickHouse クライアントは、対話型で使用する代わりにバッチモードで実行することもできます。
+バッチモードでは、ClickHouse は単一のクエリを実行するとすぐに終了します。対話型のプロンプトやループはありません。
+
+単一のクエリは次のように指定します:
+
+```bash
+$ clickhouse-client "SELECT sum(number) FROM numbers(10)"
+45
+```
+
+`--query` コマンドラインオプションを使用することもできます:
+
+```bash
+$ clickhouse-client --query "SELECT uniq(number) FROM numbers(10)"
+10
+```
+
+`stdin` からクエリを渡すこともできます：
+
+```bash
+$ echo "SELECT avg(number) FROM numbers(10)" | clickhouse-client
+4.5
+```
+
+`messages` テーブルが存在する場合は、コマンドラインからデータを挿入することもできます。
+
+```bash
+$ echo "Hello\nGoodbye" | clickhouse-client --query "INSERT INTO messages FORMAT CSV"
+```
+
+`--query` を指定した場合、入力はすべて改行を挟んでリクエストの末尾に追記されます。
+
+### リモートの ClickHouse サービスへの CSV ファイルの挿入 {#cloud-example}
+
+この例では、サンプルデータセットの CSV ファイル `cell_towers.csv` を、`default` データベース内の既存テーブル `cell_towers` に挿入します。
+
+```bash
+clickhouse-client --host HOSTNAME.clickhouse.cloud \
+  --port 9440 \
+  --user default \
+  --password PASSWORD \
+  --query "INSERT INTO cell_towers FORMAT CSVWithNames" \
+  < cell_towers.csv
+```
+
+### コマンドラインからのデータ挿入の例 {#more-examples}
+
+コマンドラインからデータを挿入する方法はいくつかあります。
+次の例では、バッチモードを使用して、CSV データ 2 行を ClickHouse テーブルに挿入します。
+
+```bash
+echo -ne "1, 'some text', '2016-08-14 00:00:00'\n2, 'some more text', '2016-08-14 00:00:01'" | \
+  clickhouse-client --database=test --query="INSERT INTO test FORMAT CSV";
+```
+
+以下の例では、`cat <<_EOF` でヒアドキュメントを開始し、再び `_EOF` が現れるまでの内容をすべて読み取ってから出力します。
+
+```bash
+cat <<_EOF | clickhouse-client --database=test --query="INSERT INTO test FORMAT CSV";
+3, 'some text', '2016-08-14 00:00:00'
+4, 'some more text', '2016-08-14 00:00:01'
+_EOF
+```
+
+以下の例では、`cat` を使用して file.csv の内容を stdout に出力し、パイプで `clickhouse-client` に入力として渡しています。
+
+```bash
+cat file.csv | clickhouse-client --database=test --query="INSERT INTO test FORMAT CSV";
+```
+
+バッチモードでは、デフォルトのデータ[フォーマット](/ja/reference/formats/index)は `TabSeparated` です。
+上記の例のように、クエリの `FORMAT` 句でフォーマットを指定できます。
+
+## パラメーター付きクエリ {#cli-queries-with-parameters}
+
+クエリ内にパラメーターを指定し、その値をコマンドラインオプションで渡すことができます。
+これにより、クライアント側で特定の動的な値を埋め込んでクエリをフォーマットする必要がなくなります。
+例:
+
+```bash
+$ clickhouse-client --param_parName="[1, 2]" --query "SELECT {parName: Array(UInt16)}"
+[1,2]
+```
+
+[対話型 session](#interactive-mode) 内からパラメーターを設定することもできます。
+
+```text highlight={4,14}
+$ clickhouse-client
+ClickHouse client version 25.X.X.XXX (official build).
+
+:) SET param_parName='[1, 2]';
+
+SET param_parName = '[1, 2]'
+
+Query id: 7ac1f84e-e89a-4eeb-a4bb-d24b8f9fd977
+
+Ok.
+
+0 rows in set. Elapsed: 0.000 sec.
+
+:) SELECT {parName:Array(UInt16)}
+
+SELECT {parName:Array(UInt16)}
+
+Query id: 0358a729-7bbe-4191-bb48-29b063c548a7
+
+   ┌─_CAST([1, 2]⋯y(UInt16)')─┐
+1. │ [1,2]                    │
+   └──────────────────────────┘
+
+1 row in set. Elapsed: 0.006 sec.
+```
+
+### クエリ構文 {#cli-queries-with-parameters-syntax}
+
+クエリ内で、コマンドラインパラメータで指定したい値の箇所を、次のフォーマットで波かっこで囲んで記述します。
+
+```sql
+{<name>:<data type>}
+```
+
+| パラメーター      | 説明                                                                                                                                                                                                                                                                                                    |
+| ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `name`      | プレースホルダーの識別子です。対応するコマンドラインオプションは `--param_<name> = value` です。                                                                                                                                                                                                                                         |
+| `data type` | パラメーターの[データ型](/ja/reference/data-types/index)です。<br /><br />たとえば、`(integer, ('string', integer))` のようなデータ構造には、`Tuple(UInt8, Tuple(String, UInt8))` データ型を指定できます (他の[整数](/ja/reference/data-types/int-uint)型も使用できます)。<br /><br />テーブル名、データベース名、カラム名をパラメーターとして渡すこともできます。その場合は、データ型に `Identifier` を指定する必要があります。 |
+
+### 例 {#cli-queries-with-parameters-examples}
+
+```bash
+$ clickhouse-client --param_tuple_in_tuple="(10, ('dt', 10))" \
+    --query "SELECT * FROM table WHERE val = {tuple_in_tuple:Tuple(UInt8, Tuple(String, UInt8))}"
+
+$ clickhouse-client --param_tbl="numbers" --param_db="system" --param_col="number" --param_alias="top_ten" \
+    --query "SELECT {col:Identifier} as {alias:Identifier} FROM {db:Identifier}.{tbl:Identifier} LIMIT 10"
+```
+
+## AIアシスタント {#ai-sql-generation}
+
+ClickHouse クライアントと `clickhouse-local` には組み込みのAIアシスタントが搭載されており、対話型プロンプトから直接、データの探索、SQL の作成と実行、エラーの調査を行えます。質問するには、先頭に `?` を付けて入力します。
+
+```bash
+:) ? how many orders did we get per day last week?
+```
+
+このアシスタントはエージェント型です。質問に答えるために、スキーマの確認、組み込まれたドキュメントの参照、最近のクエリの確認、現在の接続上でのクエリの実行を行えます。安全な読み取り専用クエリは自律的に実行し、それ以外の操作を行う前には確認を求めます。アシスタントが実行するクエリは、ユーザー自身が入力した場合とまったく同じように端末に表示・実行されるため、すべての結果を確認でき、手元に残すこともできます。
+
+同じ session 内では質問間でコンテキストが保持されるため、質問を絞り込んだり、追加で質問したりできます。新しい会話を開始するには、`? clear` と入力します。
+
+会話は、サーバーへの 1 つの接続に紐づきます。クライアントが再接続すると (ネットワークエラーの発生後、サーバーがアイドル状態の接続を閉じた場合、または更新されたアクセストークンを使用する場合) 、session は新しいものになり、同じアドレスの背後にある別のサーバーに接続している可能性もあります。そのため、アシスタントが以前の session について把握した内容は、新しい session には適用されません。必要な再接続は、アシスタントが質問への回答を開始する前に行われます。回答中に再接続が発生した場合は回答が中止され、以降のクエリは実行されず、モデルも再度呼び出されません。また、アシスタントのクエリが新規接続上で送信されることもありません。次の質問からは新しい会話が開始されます。
+
+### 失敗したクエリの修正 {#ai-sql-generation-fix}
+
+SQLプロンプトで入力したクエリが失敗すると、構文エラー、サーバーエラー、クライアントエラーのいずれの場合でも、クライアントはエラーメッセージの後にAssistantに関する1行を追加します。
+
+```text
+:) SELECT nmae FROM users
+
+Received exception from server (version 26.1.1):
+Code: 47. DB::Exception: Received from localhost:9000. DB::Exception: Unknown expression identifier `nmae` in scope SELECT nmae FROM users. Maybe you meant: ['name']. (UNKNOWN_IDENTIFIER)
+
+Type ? fix to have the AI agent fix the error.
+```
+
+`? fix` と入力すると修正を依頼できます。Assistantには、失敗したクエリとそのエラーに加え、これまでに把握しているあなたのクエリの情報が渡されます。Assistantは原因を特定し、何が問題だったかを説明したうえで、修正したクエリを実行します。安全な読み取り専用のクエリであれば自動で実行し、それ以外の場合は確認を得てから実行します ([Assistantでできること](#ai-sql-generation-usage)を参照) 。クエリ自体は正しく、権限の不足や制限など別の原因でエラーが発生している場合は、代わりにどう対処すべきかをAssistantが説明します。
+
+Assistantが使用できるプロバイダーがまだない場合は、その行に最初に `? login` が表示されます。
+
+```text
+Type ? login to set up the AI agent, and ? fix to have it fix the error.
+```
+
+プロバイダーは、クライアント設定ファイルで設定されている場合、`? login` で選択された場合、認証情報が環境変数に設定されている場合、またはこの session で Assistant がすでに使用している場合に、セットアップ済みとみなされます ([プロバイダー](#ai-sql-generation-providers)を参照) 。入力すべきコマンドは、エラーの出力先が端末の場合は強調色で表示され、それ以外の場合や `highlight` オプションが無効な場合はバッククォートで囲んで表示されます。
+
+`? fix` は、最後に入力したクエリが失敗した場合に、そのクエリを対象とします。クエリが失敗していない場合、またはその後クライアントがサーバーに再接続した場合は、`fix` は通常の質問として Assistant に渡されます。
+
+### アシスタントでできること {#ai-sql-generation-usage}
+
+質問に回答するために、アシスタントは次のツールを使用します。
+
+* **最近のクエリ** — このsessionで直近に実行したクエリが、先頭と末尾の行に切り詰めた結果およびエラーメッセージとともにアシスタントに渡されます。さらに過去のクエリは [`system.user_query_log`](/ja/reference/system-tables/user_query_log) テーブルから読み取ることができます。そのため、「私のクエリ」や「そのエラー」と言うだけで、何を指しているかをアシスタントは理解できます。
+* **スキーマの探索** — カラム名を推測するのではなく、データベースとテーブルを一覧表示し、`CREATE TABLE` ステートメントを読み取ります。外部エンジンのテーブルの認証情報は、アシスタントが参照する内容では常にマスクされます。アシスタントが実行するすべてのクエリ(確認の有無を問わず)では、sessionで有効化されている場合でも [`format_display_secrets_in_show_and_select = 0`](/ja/reference/settings/formats/format#format_display_secrets_in_show_and_select) が強制されます。この設定をクエリとともに渡せない場合(シークレットを表示する `readonly = 1` session、またはこの設定をサポートしていないサーバー)は、定義をマスクせずに表示するのではなく、ツールが実行を拒否します。`format_display_secrets_in_show_and_select` 自体を変更するアシスタントのクエリ(`SETTINGS` 句によるもの、または適用対象のステートメントと並べた `SET` によるもの)も、アシスタントに表示される結果のマスクが解除されてしまうため、同様に拒否されます。認証情報を確認するには、そのようなクエリをご自身で実行してください。確認なしで実行される操作のうち、このサーバーの外部に到達しうるのはこのステップだけであり、対象もメタデータに限られます。外部システム(`MySQL`、`PostgreSQL`、データレイクのカタログ)をバックエンドとするデータベースの `CREATE TABLE` ステートメントを読み取ると、通常のクエリと同様にテーブルが解決されるため、定義はそのシステムから取得されます。一方、一覧表示ではこのようなことは起きません。そのようなデータベースのテーブルは [`show_remote_databases_in_system_tables = 0`](/ja/reference/settings/session-settings/show#show_remote_databases_in_system_tables) および [`show_data_lake_catalogs_in_system_tables = 0`](/ja/reference/settings/session-settings/show#show_data_lake_catalogs_in_system_tables) を指定して `system.tables` から読み取られるため、空として表示され、外部への接続も発生しません。ただし、これらの設定をクエリとともに渡せない場合(設定の変更を一切受け付けない `readonly = 1` session、またはこれらの設定をサポートしていないサーバー)は例外で、sessionの可視性設定がそのまま適用されます。両方のツールを無効にするには、`enable_schema_access` を `false` に設定してください。
+* **ドキュメント** — 組み込まれたドキュメント([`system.documentation`](/ja/operations/system-tables/documentation) テーブル)でエンティティを検索します。情報源は `help` コマンドと同じです。
+* **確認なしの読み取り専用クエリ** — `SELECT`、`SHOW`、`DESCRIBE`、`EXPLAIN`、`EXISTS` ステートメントを、`readonly = 1`、30 秒の時間制限、10 GiB のメモリ制限が課されたサンドボックス内で実行します。修飾の有無にかかわらず、通常のテーブルは読み取り可能です。まずクエリ内で指定されたすべてのテーブルのエンジンが `system.tables` と照合され、いずれもこのサーバーのデータを保持するだけのテーブルである場合に限り、確認なしでクエリが実行されます。一方、それ以上の範囲に到達しうるものには確認が必要です。具体的には、保存された定義を実行するか別の場所へリダイレクトするエンジンのテーブル(`View`、`MaterializedView`、`Dictionary`、`Merge`、`Buffer`、`Distributed`)や外部システム上のテーブル(`S3`、`URL`、`MySQL`、`Kafka` など)、外部カタログをバックエンドとするデータベース、`file`、`url`、`s3`、`remote`、`executable` などのテーブル関数、外部プロバイダーを呼び出す AI 関数、辞書ルックアップ、辞書に関するステートメント(`EXISTS DICTIONARY`、`SHOW CREATE DICTIONARY`)、読み取りが Keeper またはオブジェクトストレージに及ぶ一部の `system` テーブル(`system.zookeeper`、`system.replicas`、`system.iceberg_history` など)、さらに式を伴うカラム(`DEFAULT`、`MATERIALIZED`、`ALIAS`、`EPHEMERAL`、`TTL`)を宣言する構造を `values`、`generateRandom`、`format` に渡す場合が該当します。確認不要なクエリは、確認を求めずに表示され、ユーザーの接続上で実行されます。その結果は、ユーザーが入力したクエリの結果と同様に、`Pretty` フォーマットおよび `Vertical` の色とハイライト付きで表示されます。ただし、データに含まれるすべての制御文字は、値とカラム名のいずれにおいても可視化される(例: `ESC` を `␛` として表示)ため、データによって端末に制御シーケンスが送られることはありません。色を持たないその他のフォーマットの出力も、同様にすべての制御文字を可視化した状態で出力されます。
+* **確認付きの任意のクエリ** — 書き込み、DDL、`SET`、または負荷の高い読み取りクエリは、実行前に確認を求めます。クエリはプロンプトに表示されるので、内容を確認したうえで判断できます。
+
+sessionでクライアントが `log_comment` を設定できる場合、アシスタントが自ら実行するクエリ (スキーマの探索、ドキュメントのルックアップ、読み取り専用クエリ) には、クエリログ上で `log_comment = 'clickhouse-ai-agent'` というタグが付与されます。これにより、ユーザー自身が入力したクエリと区別できます。また、アシスタントがクエリログを読み取る際にも、これらのクエリは除外されます。このマーカーを設定できないsessionでは、クエリログツールは使用不可になります。ユーザーが確認したクエリは、ユーザー自身が入力した場合とまったく同じく、タグなしで実行されます。
+
+### 例 {#ai-sql-generation-example}
+
+```bash
+:) ? which product category made the most revenue last month?
+
+⚙ list_tables (database: sales_db)
+  ✓ orders, products, categories
+⚙ show_create_table (database: sales_db, table: orders)
+  ✓ CREATE TABLE orders (order_id UInt64, product_id UInt64, amount Decimal(10, 2), created_at DateTime, ...)
+Let me total the revenue per category for last month.
+
+:) SELECT c.name AS category, sum(o.amount) AS revenue
+   FROM sales_db.orders o
+   JOIN sales_db.products p ON o.product_id = p.product_id
+   JOIN sales_db.categories c ON p.category_id = c.category_id
+   WHERE o.created_at >= date_trunc('month', now() - INTERVAL 1 MONTH)
+     AND o.created_at <  date_trunc('month', now())
+   GROUP BY category ORDER BY revenue DESC
+
+Run this query? [Y/n] y
+
+   ┌─category────┬───revenue─┐
+   │ Electronics │ 184320.50 │
+   │ Home        │  93110.00 │
+   └─────────────┴───────────┘
+
+Electronics led last month with $184,320.50 in revenue, about twice the Home category.
+```
+
+### プロバイダー {#ai-sql-generation-providers}
+
+Assistantの動作にはモデルのバックエンドが必要です。バックエンドは次の優先順位で選択されます。
+
+1. クライアントの設定ファイルで設定済みのAIプロバイダー (後述) 。
+2. `? login` で選択したプロバイダー ([対話的にプロバイダーを選択する](#ai-sql-generation-login) を参照) 。
+3. `OPENAI_API_KEY`、`ANTHROPIC_API_KEY`、`ANTHROPIC_AUTH_TOKEN`、`GOOGLE_API_KEY`、`GEMINI_API_KEY` または `AWS_BEARER_TOKEN_BEDROCK` 環境変数。
+4. 接続先のサーバー (または `clickhouse-local`) の [`aiGenerate`](/ja/sql-reference/functions/ai-functions) 関数。これは、クライアント側で利用可能なプロバイダーがなく、かつサーバー側でAI関数用のデフォルト認証情報 (`ai_function_text_default_credentials` 設定) が設定済みで、AI関数が無効化されていない (`allow_ai_functions` 設定。デフォルトで有効) 場合に使用されます。これにより、サーバー管理者がすでにAI関数をセットアップしていれば、クライアント側で何も設定しなくてもAssistantを利用できます。
+
+いずれも利用できない場合は、session の最初の質問時に、`? login` と同様にプロバイダーのセットアップが提案されます。
+
+session 内で初めて `?` キーを押してAssistantに切り替えると、プロンプトに `login` コマンドがヒントとして表示されます。ただし、クライアントの設定ファイルでプロバイダーが設定されている場合や、以前に `? login` で保存済みの場合は表示されません。`Tab` または `Right` を押すとヒントを受け入れます。質問を入力した場合、ヒントは消えます。
+
+認証情報を環境変数から取得する場合、クライアントはプロバイダーに接続する前に、session ごとに一度だけ確認を求めます。この確認では変数名が示され、ベースURLが設定されている場合はリクエストの送信先も表示されます。Amazon Bedrock の場合は、AWSリージョンも表示されます。
+
+### 対話型でプロバイダーを選択する {#ai-sql-generation-login}
+
+設定ファイルを編集せずにアシスタントのプロバイダーを選択するには、`? login` と入力します。
+
+```text
+:) ? login
+Choose the AI provider of the `?` command.
+The agent sends your questions, your recent queries with their results and errors, and what it
+looks up in the schema to the provider you choose.
+
+❯ Anthropic: the sign-in of the `ant` command-line tool
+  Ollama at http://127.0.0.1:11434
+  Anthropic: an API key
+  OpenAI: an API key
+  Google: an API key
+  Amazon Bedrock: the credentials of AWS
+
+A Claude Console account, billed as API usage. The tool is /usr/local/bin/ant
+
+↑/↓ to move, Enter to choose, Esc to cancel
+```
+
+これはメニューです。`Up` キーと `Down` キーで選択を移動し、`Enter` で選択した項目を確定し、`Esc` または `Ctrl+C` でキャンセルします。メニューの下の行には、選択中の項目の詳細が表示されます。メニューには、まずクライアントがお使いのマシン上で検出したものが表示され、その後にキーだけで利用できる方法と Amazon Bedrock が続きます。選択するまでは、いずれも使用されません。
+
+* **Anthropic の `ant` コマンドラインツール** (インストールされている場合) 。ブラウザで Claude Console アカウントにサインインし、使用量は APIキーでの使用と同様にそのアカウントに課金されます。サインインしているアカウントがない場合、クライアントは `ant auth login` の実行を提案します。クライアントが保持するのは有効期間の短いアクセストークンを出力するコマンド (`ant auth print-credentials --access-token`) であり、トークン自体は保持しません。トークンが必要になるたびにこのコマンドを実行します。
+* **独自のモデルサーバー**: [Ollama](https://ollama.com) (`OLLAMA_HOST` 環境変数のアドレス、デフォルトは `127.0.0.1:11434`) または [LM Studio](https://lmstudio.ai) (`127.0.0.1:1234`) 。お使いのマシン上のサーバーは、応答があった場合に表示されます。`OLLAMA_HOST` が別のマシンを指している場合、そのマシン上の Ollama にはリクエストを送らずに選択肢として表示され、選択した時点で初めてクライアントが問い合わせます。クライアントはサーバー上のモデルを一覧表示するので、その中から 1 つを選択します。アシスタントには、ツール呼び出しに対応したモデルが必要です。
+* **Anthropic、OpenAI、または Google の Gemini API の APIキー** (入力または貼り付け) 。キーは表示されず、1 文字ごとに黒丸が表示されます。
+* **Amazon Bedrock** (お使いのマシン上の AWS 認証情報を使用。[Amazon Bedrock](#ai-sql-generation-bedrock) を参照) 。クライアントは AWS リージョンを尋ね、そのリージョンで Bedrock が提供するモデルと推論プロファイルを一覧表示するので、その中から 1 つを選択します。クライアントが保持するのはリージョンとモデルのみで、認証情報は保持しません。
+
+続いてクライアントは、選択内容を今後のセッションでも保持するかどうかを尋ねます。同意すると、選択内容はクライアントの設定ディレクトリ (`~/.config/clickhouse/` または `$XDG_CONFIG_HOME/clickhouse/`) にある `ai.xml` に書き込まれます。このファイルはご自身のみが読み取れます。ファイルには、クライアントの設定ファイルと同じ設定項目を持つ `ai` セクションが含まれます。同じ場所にある空の `ai.xml.lock` ファイルはロック用です。複数のクライアントが同時に実行されることがあるため、各クライアントは `ai.xml` を変更する間このロックを保持します。拒否した場合、選択内容はクライアントが終了するまでのみ使用されます。
+
+選択内容を破棄するには `? logout` と入力します。これによりファイルが削除され、`? model` で選択したモデルも併せて破棄されます。
+
+どこにもプロバイダーが設定されていない場合は、セッションで最初に質問したときにも同じメニューが表示されます。クライアントの設定ファイルで指定されたプロバイダーが優先されるため、その場合 `? login` では選択肢は表示されません。
+
+<Note>
+  クライアントは、Claude Code や Codex における Claude または ChatGPT のサブスクリプションでのサインインなど、他のツールが保持する認証情報は読み取りません。Claude Console アカウント (`ant` ツール経由) と APIキーは API 使用量として課金され、Amazon Bedrock は AWS アカウントに課金されます。
+</Note>
+
+### モデルの選択 {#ai-sql-generation-model}
+
+モデルを指定しない場合、アシスタントはプロバイダーのデフォルトモデルを使用します。`? model` と入力すると、お使いの認証情報で利用可能なプロバイダーのモデルが一覧表示され、その中から選択できます。
+
+```text
+:) ? model
+The AI agent uses openai (gpt-6.2-sol). The models to choose from:
+
+❯ gpt-6.2-sol (in use)
+  gpt-6.2-astra
+  gpt-6.1-terra
+  gpt-6-luna
+  ↓ 48 more
+
+↑/↓ to move, Enter to choose, Esc to cancel, type to search
+```
+
+メニューは使用中のモデルが選択された状態で開きます。一度に10個のモデルが表示され、選択に合わせてスクロールします。`Page Up`、`Page Down`、`Home`、`End` キーも使用できます。文字を入力すると、名前にその文字列を含むモデルだけにメニューが絞り込まれます。`Esc` を押すと入力内容がクリアされます。
+
+`? model <name>` を使うと、メニューを開かずにモデルを設定できます。名前は一部だけでもかまいません。たとえば `? model luna` は、名前に `luna` を含むモデルが1つだけであればそのモデルを設定し、複数あればそれらを選択肢として表示します。会話は新しいモデルでそのまま続きます。
+
+使用中の認証情報ではそのモデルを利用できないとプロバイダーが応答した場合 (たとえば、デフォルトのモデルがプロジェクトで有効になっていない場合)、アシスタントはただちに同じメニューを表示し、選択したモデルで質問を再実行します。
+
+モデルの保存先は、プロバイダーの設定元によって異なります。
+
+* `? login` で選択して保存したプロバイダーの場合、モデルは同じ `ai.xml` ファイルに書き込まれます。
+* 環境変数から取得した認証情報の場合、クライアントはモデルを記憶するかどうかを確認します。同意すると、`ai.xml` にはプロバイダー名とモデル名 (Amazon Bedrock の場合は AWS リージョンも) が保存されます。認証情報は保存されず、環境変数に残ります。
+* クライアント設定ファイルで指定したプロバイダー、およびサーバー側の `aiGenerate` 関数の場合、モデルはクライアントが終了するまでの間だけ使用されます。永続的に保持するには、設定ファイルの `ai` セクションで `model` を設定してください。
+
+プロバイダーがモデルの一覧を提供しない場合、`? model <name>` は入力された名前そのままでモデルを設定します。サーバー側の `aiGenerate` 関数にも一覧はなく、名前は関数の `model` パラメータとして渡されます。
+
+### 設定 {#ai-sql-generation-configuration}
+
+プロバイダー、モデル、生成パラメータを制御するには、次のいずれかの場所にある ClickHouse クライアントの設定ファイルの `ai` セクションを設定します。
+
+* `$XDG_CONFIG_HOME/clickhouse/config.xml` (`XDG_CONFIG_HOME` が設定されていない場合は `~/.config/clickhouse/config.xml`)  (XML形式)
+* `$XDG_CONFIG_HOME/clickhouse/config.yaml` (`XDG_CONFIG_HOME` が設定されていない場合は `~/.config/clickhouse/config.yaml`)  (YAML 形式)
+* `~/.clickhouse-client/config.xml` (XML形式、レガシーな配置場所)
+* `~/.clickhouse-client/config.yaml` (YAML 形式、レガシーな配置場所)
+* または `--config-file` で任意の場所を指定
+
+#### 環境変数によるフォールバック {#ai-sql-generation-fallback}
+
+設定ファイルで AIプロバイダーが指定されておらず、`? login` でも選択されていない場合、ClickHouse クライアントは自動的に環境変数を試します。
+
+1. まず `OPENAI_API_KEY` 環境変数を確認します。
+2. 見つからない場合は、`ANTHROPIC_API_KEY` 環境変数を確認します。
+3. 見つからない場合は、`ANTHROPIC_AUTH_TOKEN` 環境変数を確認します。これは Anthropic API、またはその前段に置かれたゲートウェイ向けの Bearerトークンで、APIキーで使用する `x-api-key` ヘッダーの代わりに `Authorization: Bearer` として送信されます。
+4. 見つからない場合は、`GOOGLE_API_KEY` 環境変数、次に `GEMINI_API_KEY` 環境変数を確認します。いずれも Google の Gemini API のキーです。両方が設定されている場合は、Google の SDK と同様に `GOOGLE_API_KEY` が使用されます。
+5. 見つからない場合は、`AWS_BEARER_TOKEN_BEDROCK` 環境変数を確認します。これは Amazon Bedrock の APIキーです。AWSリージョンは `AWS_REGION` または `AWS_DEFAULT_REGION` 環境変数、あるいは AWS の共有設定ファイルのプロファイル内の `region` から取得されます。Bedrock にはデフォルトのリージョンがないため、リージョンが指定されていない場合はエラーになります。AWS のその他の認証情報 (アクセスキー、プロファイル、ロール) だけでは Amazon Bedrock は選択されません。`provider` を `bedrock` に設定するか、`? login` で選択してください。
+6. いずれも見つからない場合は、サーバー側の `aiGenerate` 関数を試します (サーバーで `ai_function_text_default_credentials` が設定され、かつ `allow_ai_functions` が有効になっている場合に利用できます。`allow_ai_functions` はデフォルトで有効です) 。
+
+これにより、設定ファイルを用意しなくてもすばやくセットアップできます。
+
+```bash
+# Using OpenAI
+export OPENAI_API_KEY=your-openai-key
+clickhouse-client
+
+# Using Anthropic
+export ANTHROPIC_API_KEY=your-anthropic-key
+clickhouse-client
+
+# Using the Gemini API of Google
+export GEMINI_API_KEY=your-gemini-key
+clickhouse-client
+```
+
+複数のプロバイダの認証情報が設定されている場合は、上記の順序で最初に見つかったものが使用され、クライアントは確認を求める際にほかのプロバイダ名を示します。別のプロバイダを使用するには、設定ファイルで `provider` を設定してください。
+
+認証情報を環境変数から取得する場合、これらのプロバイダの SDK と同様に、リクエストの送信先は `OPENAI_BASE_URL` または `ANTHROPIC_BASE_URL` 環境変数によって決まります：
+
+```bash
+# An LLM gateway in front of the Anthropic API
+export ANTHROPIC_BASE_URL=https://llm-gateway.example.com
+export ANTHROPIC_AUTH_TOKEN=your-gateway-token
+clickhouse-client
+```
+
+`google` プロバイダーにはこのような環境変数はありません。Gemini API の前段に置かれたゲートウェイのアドレスは、設定ファイルの `base_url` で指定します。`bedrock` プロバイダーでは、AWS のエンドポイント用環境変数を使用します ([Amazon Bedrock](#ai-sql-generation-bedrock) を参照) 。
+
+#### 設定ファイル {#ai-sql-generation-configuration-file}
+
+<Tabs>
+  <TabItem value="xml" label="XML" default>
+    ```xml
+    <config>
+        <ai>
+            <!-- APIキー(環境変数で設定することも可能) -->
+            <api_key>your-api-key-here</api_key>
+
+            <!-- または、キーを出力するコマンド(パスワードマネージャーでキーを管理する場合) -->
+            <!-- <api_key_command>op read "op://Private/Anthropic/credential"</api_key_command> -->
+
+            <!-- プロバイダーの種類 (openai, anthropic, google, bedrock) -->
+            <provider>anthropic</provider>
+
+            <!-- 使用するモデル(デフォルトはプロバイダーによって異なります) -->
+            <model>claude-sonnet-5-5</model>
+
+            <!-- 任意: カスタム API エンドポイント - OpenAI-compatible サービス、または Anthropic API もしくは Gemini API の前段に配置したゲートウェイ -->
+            <!-- <base_url>https://openrouter.ai/api/v1</base_url> -->
+
+            <!-- アシスタントにスキーマツールと確認不要のスキーマメタデータクエリの使用を許可(デフォルト: true) -->
+            <enable_schema_access>true</enable_schema_access>
+
+            <!-- 生成パラメータ -->
+            <!-- 任意: temperature はここで設定した場合にのみモデルに送信されます。
+                 一部のモデルはこのパラメータを受け付けないため、デフォルトでは送信されません。 -->
+            <!-- <temperature>0.0</temperature> -->
+            <max_tokens>4096</max_tokens>
+
+            <!-- 1 回の質問あたりの最大モデルステップ数(ツール呼び出しのラウンド数) -->
+            <max_steps>24</max_steps>
+
+            <!-- 任意: カスタムシステムプロンプト -->
+            <!-- <system_prompt>You are an expert ClickHouse assistant...</system_prompt> -->
+        </ai>
+    </config>
+    ```
+  </TabItem>
+
+  <TabItem value="yaml" label="YAML">
+    ```yaml
+    ai:
+      # APIキー(環境変数で設定することも可能)
+      api_key: your-api-key-here
+
+      # または、キーを出力するコマンド(パスワードマネージャーでキーを管理する場合)
+      # api_key_command: op read "op://Private/Anthropic/credential"
+
+      # プロバイダーの種類 (openai, anthropic, google, bedrock)
+      provider: anthropic
+
+      # 使用するモデル
+      model: claude-sonnet-5-5
+
+      # 任意: カスタム API エンドポイント - OpenAI-compatible サービス、または Anthropic API もしくは Gemini API の前段に配置したゲートウェイ
+      # base_url: https://openrouter.ai/api/v1
+
+      # アシスタントにスキーマツールと確認不要のスキーマメタデータクエリの使用を許可
+      enable_schema_access: true
+
+      # 生成パラメータ
+      # temperature はここで設定した場合にのみモデルに送信されます。一部のモデルは
+      # このパラメータを受け付けないため、デフォルトでは送信されません。
+      # temperature: 0.0    # ランダム性を制御 (0.0 = 決定論的)
+      max_tokens: 4096      # モデル呼び出し 1 回あたりの最大応答長
+      max_steps: 24         # 1 回の質問あたりの最大モデルステップ数(ツール呼び出しのラウンド数)
+
+      # 任意: カスタムシステムプロンプト
+      # system_prompt: |
+      #   You are an expert ClickHouse assistant.
+    ```
+  </TabItem>
+</Tabs>
+
+<br />
+
+**OpenAI-compatible API(例: OpenRouter)を使用する場合:**
+
+```yaml
+ai:
+  provider: openai  # Use 'openai' for compatibility
+  api_key: your-openrouter-api-key
+  base_url: https://openrouter.ai/api/v1
+  model: anthropic/claude-3.5-sonnet  # Use OpenRouter model naming
+```
+
+**独自のモデルサーバー(例: Ollama)を使用する場合:**
+
+```yaml
+ai:
+  provider: openai  # The server speaks the OpenAI-compatible API
+  base_url: http://127.0.0.1:11434/v1
+  api_key: not-needed  # The server takes no key, but one has to be set
+  model: qwen3  # A model that supports tool calling
+```
+
+**APIキーではなく Claude Console のアカウントでサインインする場合(`ant` コマンドラインツール):**
+
+```yaml
+ai:
+  provider: anthropic
+  # Prints a short-lived access token; run `ant auth login` once to sign in
+  auth_token_command: ant auth print-credentials --access-token
+```
+
+**最小構成の設定例：**
+
+```yaml
+# Minimal config - uses an environment variable for the API key
+ai:
+  provider: openai  # Will use OPENAI_API_KEY env var
+
+# No config at all - automatic fallback
+# (Empty or no ai section: uses the provider chosen with `? login`, then tries
+#  OPENAI_API_KEY, ANTHROPIC_API_KEY, ANTHROPIC_AUTH_TOKEN, GOOGLE_API_KEY,
+#  GEMINI_API_KEY and AWS_BEARER_TOKEN_BEDROCK, then the server-side aiGenerate function)
+
+# Only override the model - uses env var for the API key
+ai:
+  provider: openai
+  model: gpt-6-luna
+```
+
+### Amazon Bedrock {#ai-sql-generation-bedrock}
+
+`bedrock` プロバイダーを使用すると、アシスタントは Converse API 経由で [Amazon Bedrock](https://aws.amazon.com/bedrock/) のモデルに問い合わせます。
+
+```yaml
+ai:
+  provider: bedrock
+  aws_region: us-east-1
+  # A model ID, or the ID of an inference profile
+  model: global.anthropic.claude-sonnet-5-5
+```
+
+クライアントには認証情報を指定する設定はありません。リクエストは、ClickHouse が他の AWS サービス向けに認証情報を検出するのと同じ方法で、マシン上で見つかった AWS の認証情報を使って署名されます。認証情報は次の順序で検索されます: Web アイデンティティトークン (`AWS_WEB_IDENTITY_TOKEN_FILE`)、`AWS_ACCESS_KEY_ID` および `AWS_SECRET_ACCESS_KEY` 環境変数、IAM Identity Center へのサインイン、コンテナまたはインスタンスのロール、AWS の共有認証情報ファイル (`~/.aws/credentials`、プロファイル名は `AWS_PROFILE` で指定) 内のプロファイルのキー。いずれも見つからない場合、クライアントはその旨を表示し、何も送信しません。`AWS_BEARER_TOKEN_BEDROCK` 環境変数が設定されている場合は、署名の代わりに、そこに格納された Amazon Bedrock の APIキーが送信されます。ただし、送信先は `https` エンドポイントに限られます。アイデンティティには、モデルを呼び出すアクセス許可 (`bedrock:InvokeModel`) が必要です。また、モデルの一覧を取得するには、基盤モデルと推論プロファイルを一覧表示するアクセス許可 (`bedrock:ListFoundationModels`、`bedrock:ListInferenceProfiles`) も必要です。
+
+リージョンは `aws_region` 設定で指定します。設定されていない場合は、`AWS_REGION` または `AWS_DEFAULT_REGION` 環境変数が使用され、それもなければ AWS の共有設定ファイル (`~/.aws/config`) のプロファイル内の `region` が使用されます。利用可能なモデルはリージョンとアカウントによって異なるため、`? login` と `? model` には、そのリージョンで Bedrock が返す一覧が表示されます。先に推論プロファイル、続いてモデル ID で直接指定できるモデルが表示されます。アプリケーション推論プロファイルなど一覧に含まれないものは、`model` にその ARN を指定してください。
+
+`base_url` は、質問の送信先となる Bedrock ランタイムのエンドポイントを設定します。VPC エンドポイント、またはその前段に置いたゲートウェイを指定できます。モデルの一覧は別のエンドポイント、つまりそのリージョンの Amazon Bedrock エンドポイントから取得され、こちらは `base_url` では変更されません。`AWS_ENDPOINT_URL_BEDROCK` または `AWS_ENDPOINT_URL` 環境変数、あるいはプロファイル内の `endpoint_url` を指定すると、両方のエンドポイントが置き換えられます。ランタイムについては `base_url` がこれらより優先されます。クライアントはどちらのエンドポイントからのリダイレクトにも従わないため、リクエストが認証情報ごと別の場所へ送られることはありません。リダイレクトはエラーとして報告されます。
+
+### パラメータ {#ai-sql-generation-parameters}
+
+<Accordion title="プロバイダーとモデル">
+  * `provider` - AIプロバイダー: `openai`、`anthropic`、`google` (Google の Gemini API)、または `bedrock` ([Amazon Bedrock](#ai-sql-generation-bedrock))。省略した場合は、`? login` で選択したプロバイダーが使用されます。それもない場合は、利用可能な環境変数に基づいて自動的にフォールバックし、最終的にはサーバー側の `aiGenerate` 関数が使用されます。
+  * `api_key` - AI サービスのAPIキー。環境変数 (`OPENAI_API_KEY`、`ANTHROPIC_API_KEY`、または `google` プロバイダーの場合は `GOOGLE_API_KEY` と `GEMINI_API_KEY`) で設定されている場合は省略できます。設定ファイルの値は環境変数よりも優先されます。`bedrock` プロバイダーは設定からキーを受け取らず、AWS の認証情報を使用します。
+  * `auth_token` - `anthropic` プロバイダー用のBearerトークン。APIキーの代わりに使用され、`Authorization: Bearer` として送信されます。Anthropic API の OAuth アクセストークン、または LLM ゲートウェイのトークンを指定します。`ANTHROPIC_AUTH_TOKEN` 環境変数で設定されている場合は省略できます。環境変数で両方が設定されている場合は、APIキーがトークンよりも優先されます。`openai` プロバイダーのAPIキーはもともとBearerトークンとして送信されるため、同プロバイダーにはこの設定はありません。また、APIキーを使用する `google` プロバイダーや、`bedrock` プロバイダーにもこの設定はありません。
+  * `api_key_command`, `auth_token_command` - APIキーまたはBearerトークンを出力するシェルコマンド。パスワードマネージャーに保管されている認証情報 (`op read ...`、`pass show ...`) や、有効期間の短い認証情報 (`ant auth print-credentials --access-token`) に使用します。クライアントは、アシスタントが初めて認証情報を必要としたときと、プロバイダーに認証情報を拒否されたときにコマンドを実行するため、期限切れのトークンも自動的に更新されます。`api_key`、`auth_token`、`api_key_command`、`auth_token_command` のうち設定できるのは 1 つだけです。また、コマンドを使用する場合は `provider` の指定が必要です。
+  * `aws_region` - `bedrock` プロバイダーの AWSリージョン (例: `us-east-1`)。省略した場合は、`AWS_REGION` または `AWS_DEFAULT_REGION` 環境変数が使用され、それもない場合は AWS の共有設定ファイルのプロファイル内にある `region` が使用されます。`bedrock` プロバイダー専用です。
+  * `model` - 使用するモデル。`? model` を使うと、ファイルを編集せずにプロバイダーのモデルを一覧表示して設定できます ([モデルの選択](#ai-sql-generation-model) を参照)。省略した場合は、プロバイダーのデフォルトモデルが使用されます:
+    * OpenAI: `gpt-6.2-sol`。その他のモデル: `gpt-6.2-astra`、`gpt-6.1-terra`、`gpt-6-luna` など。
+    * Anthropic: `claude-sonnet-5-5`。その他のモデル: `claude-opus-5-5`、`claude-haiku-5-5` など。
+    * Google: `gemini-4-hydrogen`。そのキーで使用できるその他のモデルは `? model` で一覧表示できます。
+    * Amazon Bedrock: `global.anthropic.claude-sonnet-5-5` (推論プロファイル) 。そのリージョンで利用可能な推論プロファイルとモデルは `? model` で一覧表示できます。
+    * OpenAI-compatible なサービスは独自のモデルを提供しているため、モデルを明示的に設定してください。例: OpenRouter の命名規則では `anthropic/claude-3.5-sonnet`、独自のモデルサーバーでは `qwen3`。
+  * `base_url` - カスタム API エンドポイント (任意)。`openai` プロバイダーでは OpenAI-compatible なサービス、`anthropic` プロバイダーでは Anthropic API の前段にあるゲートウェイ、`google` プロバイダーでは Gemini API の前段にあるゲートウェイ、`bedrock` プロバイダーでは Bedrock ランタイムのエンドポイントを指定します。`provider` の指定が必要です。末尾の `/v1` は省略可能で、`https://openrouter.ai/api` と `https://openrouter.ai/api/v1` は同じエンドポイントとして扱われます。`google` プロバイダーでは API が `/v1beta` パス配下にあるため、末尾の `/v1beta` も同様に省略可能です。認証情報を環境から取得し、かつ `base_url` が設定されていない場合は、`OPENAI_BASE_URL` または `ANTHROPIC_BASE_URL` 環境変数が使用されます。
+  * `api` - `openai` プロバイダーで使用する API: `responses` (Responses API、`/v1/responses`) または `chat_completions` (Chat Completions API、`/v1/chat/completions`)。デフォルトでは、OpenAI 本体に対しては Responses API (現行モデルがツール呼び出しに対応している API) を使用し、カスタムの `base_url` に対しては OpenAI-compatible なサービスが実装している Chat Completions を使用します。OpenAI の前段に Responses API を提供するゲートウェイを置く場合や、OpenAI で引き続き Chat Completions を使用したい場合に設定してください。`provider` を `openai` に設定する必要があります。どちらの API でも各リクエストに会話全体が含まれるため、アシスタントがプロバイダー側に会話を保持させることはありません。また、リクエストと回答を保存しないよう OpenAI に要求します (`store: false`)。カスタムの `base_url` のサービスに対しても、Responses API 経由の場合は同様に要求します。Chat Completions 経由の場合は、互換サービスがこのパラメータを受け付けない可能性があるため、保存について何も指定しません。リクエストが保持されるかどうかは、そのサービス次第です。
+</Accordion>
+
+<Accordion title="動作">
+  * `enable_schema_access` - アシスタントが確認なしでデータベーススキーマを探索できるようにします。無効にした場合、スキーマツールと、確認を伴わないスキーマメタデータクエリは使用できなくなります。使用できるのは `SELECT` と `EXPLAIN` のみで、すべての `SHOW` ステートメント (`SHOW PROCESSLIST`、`SHOW GRANTS`、`SHOW CREATE USER` を含む) 、`DESCRIBE`、`EXISTS` は拒否されます。サーバーが所有するデータベース、つまり `system` と、`system` 上のビューである `information_schema` (両方の表記) の読み取りも同様に拒否されます (デフォルト: `true`) 。
+  * `max_steps` - 1つの質問あたりのモデルステップ (ツール呼び出しラウンド) の最大数 (デフォルト: `24`) 。
+  * `temperature` - 出力のランダム性を制御します (0.0 = 決定論的、1.0 = 創造的) 。一部のモデルはこのパラメータを受け付けないため、デフォルトでは省略され、明示的に設定した場合にのみモデルに送信されます。
+  * `max_tokens` - モデル呼び出し1回あたりの最大応答長 (トークン数)  (デフォルト: `4096`) 。
+  * `system_prompt` - アシスタント向けのカスタム指示 (任意) 。
+</Accordion>
+
+### セキュリティ {#ai-sql-generation-security}
+
+* API キーが ClickHouse サーバーに送信されることはありません。API キーは、クライアントが自身の設定または環境変数から読み取ります。
+* `? login` で入力したキーは入力中に表示されず (1 文字ごとに黒丸が表示されます) 、ユーザーが同意した場合にのみ、ユーザー本人だけが読み取れるファイル (クライアントの設定ディレクトリ内の `ai.xml`) に保存されます。`? logout` を実行するとこのファイルは削除されます。`ant` ツールによるサインインの場合、このファイルに保存されるのはトークンを出力するコマンドであり、トークン自体は保存されません。
+* `api_key_command` および `auth_token_command` のコマンドは、`pager` 設定のコマンドと同様に `/bin/sh` で実行されます。クライアントの設定ファイルは、クライアントが実行する内容を指定するものとして信頼されています。
+* アシスタントはユーザー自身の接続上で動作するため、ユーザーとまったく同じ権限で動作し、ユーザー自身にできないことは一切実行できません。
+* 読み取り専用クエリは `readonly = 1` のもとで、30 秒および 10 GiB の上限付きで実行されます。また、外部のファイルやサーバーを読み取るテーブル関数 (`file`、`url`、`s3`、`remote`、`executable` など) や、外部プロバイダーを呼び出す AI 関数 (`aiGenerate` など) は使用できません。それ以外のクエリにはすべてユーザーの明示的な確認が必要で、判断の前にクエリが表示されます。session をこれらの制限内に制約できない場合 (たとえば `readonly` の設定プロファイルによってこれらの変更が禁止されている場合) や、未確認のクエリをサーバー内にとどめるための設定 (`show_remote_databases_in_system_tables`、`show_data_lake_catalogs_in_system_tables`、`format_display_secrets_in_show_and_select`) を接続先サーバーがサポートしておらず、それらが無視されてしまう場合、未確認のクエリは分離なしで実行されることはなく、失敗します。
+* 未確認のクエリは、実行する処理のすべてをクエリ自体のテキストで示していなければなりません。クエリパラメータ (`{t:Identifier}`、`{x:UInt8}`) 、チェック後にサーバーがクエリの一部に変換する設定 (`select`、`filter`、`order`、`sort`、`additional_table_filters`、`additional_result_filter`、`implicit_table_at_top_level`、`database`) 、および文字列で指定されたテーブルを解決する関数 (`hasColumnInTable`、`joinGet`) には、ユーザーの確認が必要です。同様に、クエリ内で呼び出しとして記述されていない関数を呼び出す `APPLY` カラム変換子 (`SELECT * APPLY(f)`) や、サーバーへの登録名と綴りが異なるテーブル関数 (`numbers` に対する `NUMBERS`) にも確認が必要です。サーバーはそのような名前を関数としてではなく、同名のパラメーター化ビューとして解決するためです。同じ理由から、未確認のクエリに含まれるテーブル関数はすべて、まず接続先サーバー上で存在が確認されます。古いサーバーなど、その関数を持たないサーバーでは同名のパラメーター化ビューが読み取られてしまうため、そうしたサーバーではクエリにユーザーの確認が必要になります。session 自体に `additional_table_filters` または `additional_result_filter` が設定されている間は、読み取り専用クエリにも同じ設定が適用されます。一方、session が保持しているこの種のその他の設定は、読み取り専用クエリおよびアシスタントの内部クエリではリセットされるため、ユーザーの知らないところで評価されることはありません。
+* 確認なしでのテーブルの読み取りは通常のテーブルに限って許可されており、クライアントはテーブル名を鵜呑みにせず、そのことを検証します。未確認のクエリを実行する前に、クライアントはクエリで指定されたすべてのテーブルのエンジンを `system.tables` に問い合わせ (修飾されていない名前、一時テーブル、カレントデータベースはサーバー上で解決されます) 、すべてのエンジンがこのサーバーだけのデータを保持するもの (MergeTree ファミリーおよび Log ファミリー、`Memory`、`Null`、`Set`、`Join`、`EmbeddedRocksDB`) である場合にのみ処理を続行します。サーバーが `system` に定義するテーブルについては、エンジンではなく名前によって許可されますが、上記のものは除外されます。さらに、次のものも除外されます: クエリやエラーのテキストを含むテーブル (`system.processes`、`*_log` テーブル) 、アクセスエンティティ (`system.users`、`system.grants`) 、エンジンのパラメータを含むデータベースの定義 (`system.databases`。名前は `SHOW DATABASES` で確認できます) 、サーバー全体で共有されるオブジェクトの保存済み定義 (`system.functions`、`system.named_collections`、`system.dashboards` のクエリ) 、サーバー設定のマクロ (`system.macros`、`getMacro`) 、およびコードのアドレスを表示するサーバープロセスのイントロスペクション (`system.stack_trace`、`system.symbols`、jemalloc のヒーププロファイル) 。サーバーのストレージに関する情報を示すテーブル (`system.parts`、`system.disks`、`system.storage_policies`) および `DESCRIBE CACHE` は引き続き読み取り可能です。アシスタントはこれらを使って、サイズ、パーツ、空き容量に関する質問に回答します。これらにはサーバーのディレクトリが表示されますが、認証情報は含まれていないため、シークレットとしては扱われません。一方、`information_schema` のビューは読み取り可能ではありません。ユーザーが `CREATE OR REPLACE VIEW` によって、定義済みの名前のままビューを置き換えられるため、他のビューと同様に拒否され、確認済みのクエリで読み取る必要があります。チェックはデータベースも対象とします。外部カタログをバックエンドとするデータベース (`S3`、`Iceberg`、`MySQL` など) は無条件に拒否されます。そのようなデータベースは、`system.tables` に一度も列挙されていない名前を解決できてしまうためです。
+* クエリが書き込まずにテーブルを読み取る際にサーバーが評価する内容も、同じチェックの対象となります。クエリが参照するすべてのテーブルについて、カラムのデフォルト式と行ポリシーのフィルター自体が、未確認クエリのルールを満たす必要があります。`FROM` のない `SELECT` はテーブルを参照しませんが、サーバーは `system.one` から読み取ります。また、`SHOW` ステートメントは `system` のテーブルから読み取られます (`SHOW ENGINES` は `system.table_engines` から、`SHOW SETTINGS` は `system.settings` から) 。そのため、こうしたクエリについても、これらのテーブルの行ポリシーがチェックされます。行ポリシーの参照には `SHOW ROW POLICIES` 権限が必要です。この権限がない場合はチェックが失敗し、クエリには確認が必要になります。キャッシュされた応答では、置き換え前のテーブルの状態が返されてしまうため、session でクエリ結果キャッシュが有効になっていても、これらの参照にキャッシュが使われることはありません。
+* スキーマの読み取りは、この境界に対する、ドキュメントに明記された例外です。2つのスキーマツールは確認の対象外であり、外部システム (`MySQL`、`PostgreSQL`、データレイクのカタログ) をバックエンドとするデータベースに対する `SHOW CREATE TABLE` は、そのシステムから定義を取得します。これは、テーブルが `system.tables` 経由ではなく、サーバーのカタログ内で解決されるためです。出力されるのはテーブル定義のみで、認証情報はマスクされます。データは読み取られません。また、同じ組のうち一覧表示側は、処理をこのサーバー上に留める設定をクエリとともに渡せない場合 (`readonly = 1` の session、またはその設定を持たないサーバー) を除き、このサーバー上で処理されます。`enable_schema_access` が `false` の場合、両方のツールとも利用できなくなります。
+* テーブルの定義はスキーマに含まれ、アシスタントは確認なしにこれを読み取ります。対象は、カラムとその型、デフォルト式・エイリアス式・マテリアライズされた式、コーデック、TTL、キー、制約、データスキップ索引、プロジェクションです。アシスタントはスキーマツールの `SHOW CREATE TABLE` からこれらを取得します。また、読み取り専用クエリでも、同じ式を `DESCRIBE`、`SHOW COLUMNS`、`SHOW INDEXES`、`system.columns`、`system.constraints`、`system.data_skipping_indices`、`system.projections` から読み取れます。サーバーは、暗号化関数の鍵など、これらの式のうちシークレットと判定したものをマスクします。テーブル定義に記述されたそれ以外のリテラルは、テーブルのデータが読み取り専用クエリに表示されるのと同様に、そのまま表示されます。一方、確認なしでは読み取られないのが、保存されたクエリのテキストです。具体的には、ビューやマテリアライズドビューのクエリ、ユーザー定義関数の本体、名前付きコレクションが該当します。
+* マスキングの保証が適用されるのは、アシスタントが実行するクエリです。**ユーザー**自身が入力するクエリは、アシスタントに提示されるセッションコンテキストの一部となります (最近のクエリとその切り詰められた結果、および `read_query_log` ツールが利用可能な場合はクエリログ)。そのため、シークレットを表示するセッションでは、ユーザー自身が実行した `SHOW CREATE TABLE` は、ユーザーに表示されたとおりの内容でプロバイダーと共有されます。
+* パースに失敗したユーザーのクエリは、このコンテキストの特殊なケースです。サーバーはクエリのシークレット部分 (外部エンジンやユーザーの認証情報、署名付き URL) をパース済みの形式から特定しますが、この場合パース済みの形式は存在しません。そのため、クライアントは代わりにそのようなクエリのすべての文字列リテラルを隠し、何かを隠した場合は構文エラーのテキストも伏せます。エラーにはクエリが引用されるためです。それ以外はすべて表示されるため、アシスタントはクエリの問題点を把握できます。特に、`MySQL` など一部のエンジンが受け付ける、引用符で囲んだ文字列ではなく識別子として記述された認証情報は、ステートメントがパースできない場合には隠されません。
+* 残存リスクは、このチェックでは検出できない部分にあります。チェックはクライアント上で、しかもクエリの実行前に行われるため、サーバーがクエリ実行時に解決するメタデータとは結び付いていません。チェックから読み取りまでの間に別のセッションによって入れ替えられたテーブル (`EXCHANGE TABLES`、`CREATE OR REPLACE`) や、その間に変更された格納済みの expression や行ポリシーは検出されません。また、何にも解決されない名前は、サーバーが拒否するという前提で許可されます。さらに、チェックはサーバーのカタログが返す情報をそのまま信頼します。`system.tables`、`system.columns`、`system.databases`、`system.row_policies` 自体に設定された行ポリシーによって、オブジェクトがチェックから隠される可能性があります。そのフィルターは、ユーザー自身が入力する `SHOW TABLES` など、これらのテーブルを読み取る他のすべてのクエリと同様に、チェックのクエリに対しても評価されます。いずれのケースも、データベースのオブジェクトを変更できる、またはサーバー上のアクセスを管理できる第三者がすでに存在することが前提となります。DDL 文およびアクセス管理の文はユーザーの確認を経るため、アシスタントが単独でこうした状況を作り出すことはできません。とはいえ、確認によってもこれらのケースは防げません。確認で表示されるのはクエリのテキストであり、クエリ実行時に名前が何に解決されるかまでは示されないためです。`Alias` テーブルは 3 つ目のケースです。サーバーは、カタログテーブルが別名を記述するたびにその別名のターゲットを開きます。`system.tables` と `system.columns` はこれに該当し、チェック自体の参照でも同様です。別名が外部システムをバックエンドとするデータベースを指している場合、サーバーはそのシステムにテーブル定義を問い合わせます。また、`system.tables` がリモートデータベースを列挙しないようにする設定は、ローカルデータベース内にある別名には適用されません。この経路でデータが読み取られることはなく、上記のスキーマツールと同様に、返されるのはテーブル定義のみです。このチェックは、モデルが実行を決定する内容に対する防御策であり、サーバーの他のユーザーに対するセキュリティ境界ではありません。また、アシスタントはユーザー自身のアクセス許可で動作するため、ユーザーが読み取れないものは読み取れません。実行されるすべてのクエリはターミナルに表示されます。
+* サーバー側の `aiGenerate` 関数では、モデルはテキストのみを返すため、回答内にブロックを記述することでツールを呼び出します。このブロックのタグには会話ごとのランダムなトークンが含まれます。このトークンはモデルが指示とともに受け取るもので、他のテキストには含まれません。トークンのない `<tool_call>` ブロックはテキストとして表示されるだけで、実行されることはありません。構文の例や、モデルがユーザーのメッセージやクエリ結果から繰り返したブロックがこれに該当します。Markdown のコード (コードスパン、フェンスで囲まれたブロック、インデントされた行) 内のブロックも呼び出しにはなりません。モデルには、ツールを呼び出す場合にのみトークンを記述するよう指示されています。ただし、コード外で自身の以前の呼び出しを繰り返すなど、別の理由でトークン付きのブロックを記述した場合は、呼び出しとして扱われます。この方法で実行できるのは、もともとアシスタントが単独で行えることに限られます。すなわち、スキーマツールと、上記の制限内での読み取り専用クエリです。それ以外はすべて、これまでどおりユーザーの確認が必要です。
+* 組み込みクライアント (SSH および WebSocket プロトコル) では、クライアント側の AI プロバイダーは無効化されます。これらはサーバープロセスの環境から API キーを読み取ってしまうためです。組み込みクライアントでは、サーバー側の `aiGenerate` バックエンドのみが使用されます。
+
+## 接続文字列 {#connection_string}
+
+### 使用方法 {#connection-string-usage}
+
+ClickHouse クライアントは、[MongoDB](https://www.mongodb.com/docs/manual/reference/connection-string/)、[PostgreSQL](https://www.postgresql.org/docs/current/libpq-connect.html#LIBPQ-CONNSTRING)、[MySQL](https://dev.mysql.com/doc/refman/8.0/en/connecting-using-uri-or-key-value-pairs.html#connecting-using-uri) と同様の接続文字列を使用して ClickHouseサーバーに接続することもできます。構文は次のとおりです。
+
+```text
+clickhouse:[//[user[:password]@][hosts_and_ports]][/database][?query_parameters]
+```
+
+| 構成要素 (すべて任意)       | 説明                                                                                                   | デフォルト            |
+| ------------------ | ---------------------------------------------------------------------------------------------------- | ---------------- |
+| `user`             | データベースのユーザー名。                                                                                        | `default`        |
+| `password`         | データベースユーザーのパスワード。`:` を指定してパスワードを空にした場合、クライアントはユーザーのパスワード入力を求めます。                                     | -                |
+| `hosts_and_ports`  | ホストとポート (任意) のリスト `host[:port] [, host:[port]], ...`。                                                | `localhost:9000` |
+| `database`         | データベース名。                                                                                             | `default`        |
+| `query_parameters` | キー・バリューのペアのリスト `param1=value1[,&param2=value2], ...`。一部のパラメータでは値を省略できます。パラメータ名と値は case-sensitive です。 | -                |
+
+### 注記 {#connection-string-notes}
+
+接続文字列でユーザー名、パスワード、またはデータベースを指定した場合、`--user`、`--password`、`--database` で同じ項目を指定することはできません (その逆も同様です) 。
+
+ホスト部分には、ホスト名、IPv4アドレス、IPv6アドレスのいずれかを指定できます。
+IPv6アドレスは次のように `[]` で囲む必要があります。
+
+```text
+clickhouse://[2001:db8::1234]
+```
+
+接続文字列には複数のホストを含めることができます。
+ClickHouse クライアントは、これらのホストに順番に (左から右へ) 接続を試みます。
+いずれかのホストへの接続が確立されると、残りのホストへの接続は試行されません。
+
+接続文字列は `clickhouse-client` の最初の引数として指定する必要があります。
+接続文字列は、`--host` と `--port` を除く任意の数の[コマンドラインオプション](#command-line-options)と組み合わせて使用できます。
+
+`query_parameters` には次のキーを指定できます。
+
+| キー                  | 説明                                                                                                  |
+| ------------------- | --------------------------------------------------------------------------------------------------- |
+| `secure` (または `s`)  | 指定すると、クライアントはセキュアな接続 (TLS) でサーバーに接続します。[コマンドラインオプション](#command-line-options)の `--secure` を参照してください。 |
+
+**パーセントエンコーディング**
+
+次のパラメータに含まれる US ASCII 以外の文字、スペース、特殊文字は [percent-encoded](https://en.wikipedia.org/wiki/URL_encoding) する必要があります。
+
+* `user`
+* `password`
+* `hosts`
+* `database`
+* `query parameters`
+
+### 例 {#connection_string_examples}
+
+`localhost` のポート 9000 に接続し、クエリ `SELECT 1` を実行します。
+
+```bash
+clickhouse-client clickhouse://localhost:9000 --query "SELECT 1"
+```
+
+ユーザー `john`、パスワード `secret`、ホスト `127.0.0.1`、ポート `9000` で `localhost` に接続します
+
+```bash
+clickhouse-client clickhouse://john:secret@127.0.0.1:9000
+```
+
+`default` ユーザーとして `localhost` に接続します。ホストは IPv6アドレス `[::1]`、ポートは `9000` です。
+
+```bash
+clickhouse-client clickhouse://[::1]:9000
+```
+
+複数行モードで `localhost` のポート 9000 に接続します。
+
+```bash
+clickhouse-client clickhouse://localhost:9000 '-m'
+```
+
+ユーザー `default` として、ポート 9000 で `localhost` に接続します。
+
+```bash
+clickhouse-client clickhouse://default@localhost:9000
+
+# equivalent to:
+clickhouse-client clickhouse://localhost:9000 --user default
+```
+
+`localhost` のポート 9000 に接続し、デフォルトのデータベースとして `my_database` を使用します。
+
+```bash
+clickhouse-client clickhouse://localhost:9000/my_database
+
+# equivalent to:
+clickhouse-client clickhouse://localhost:9000 --database my_database
+```
+
+`localhost` のポート 9000 に接続し、接続文字列で指定した `my_database` データベースをデフォルトとして使用します。また、短縮形の `s` パラメータを指定してセキュアな接続を使用します。
+
+```bash
+clickhouse-client clickhouse://localhost/my_database?s
+
+# equivalent to:
+clickhouse-client clickhouse://localhost/my_database -s
+```
+
+デフォルトのポート、defaultユーザー、デフォルトデータベースを使用して、デフォルトのホストに接続します。
+
+```bash
+clickhouse-client clickhouse:
+```
+
+デフォルトのポートを使用して、ユーザー `my_user`、パスワードなしでデフォルトのホストに接続します。
+
+```bash
+clickhouse-client clickhouse://my_user@
+
+# Using a blank password between : and @ means to asking the user to enter the password before starting the connection.
+clickhouse-client clickhouse://my_user:@
+```
+
+メールアドレスをユーザー名として `localhost` に接続します。`@` 記号はパーセントエンコードされて `%40` になります。
+
+```bash
+clickhouse-client clickhouse://some_user%40some_mail.com@localhost:9000
+```
+
+2つのホスト `192.168.1.15`、`192.168.1.25` のいずれかに接続します。
+
+```bash
+clickhouse-client clickhouse://192.168.1.15,192.168.1.25
+```
+
+## クエリ ID のフォーマット {#query-id-format}
+
+対話型モードでは、ClickHouse クライアントは各クエリのクエリ ID を表示します。デフォルトでは、ID は次のような形式になります。
+
+```sql
+Query id: 927f137d-00f1-4175-8914-0dd066365e96
+```
+
+カスタムフォーマットは、設定ファイル内の `query_id_formats` タグで指定できます。書式文字列内の `{query_id}` プレースホルダーはクエリ ID に置換されます。タグ内には複数の書式文字列を指定できます。
+この機能を利用すると、クエリのプロファイリングに役立つ URL を生成できます。
+
+**例**
+
+```xml
+<config>
+  <query_id_formats>
+    <speedscope>http://speedscope-host/#profileURL=qp%3Fid%3D{query_id}</speedscope>
+  </query_id_formats>
+</config>
+```
+
+上記の設定では、クエリの ID は次のフォーマットで表示されます。
+
+```response
+speedscope:http://speedscope-host/#profileURL=qp%3Fid%3Dc8ecc783-e753-4b38-97f1-42cddfb98b7d
+```
+
+## 設定ファイル {#configuration_files}
+
+ClickHouse クライアントは、以下の順序でファイルを探し、最初に見つかったものを使用します。
+
+* `-c [ -C, --config, --config-file ]` パラメータで指定されたファイル。
+* `./clickhouse-client.[xml|yaml|yml]`
+* `$XDG_CONFIG_HOME/clickhouse/config.[xml|yaml|yml]` (`XDG_CONFIG_HOME` が設定されていない場合は `~/.config/clickhouse/config.[xml|yaml|yml]`)
+* `~/.clickhouse-client/config.[xml|yaml|yml]`
+* `/etc/clickhouse-client/config.[xml|yaml|yml]`
+
+設定ファイルの例は、ClickHouse リポジトリの [`clickhouse-client.xml`](https://github.com/ClickHouse/ClickHouse/blob/master/programs/client/clickhouse-client.xml) を参照してください。
+
+<Tabs>
+  <Tab title="XML">
+    ```xml
+    <config>
+        <user>username</user>
+        <password>password</password>
+        <secure>true</secure>
+        <openSSL>
+          <client>
+            <caConfig>/etc/ssl/cert.pem</caConfig>
+          </client>
+        </openSSL>
+    </config>
+    ```
+  </Tab>
+
+  <Tab title="YAML">
+    ```yaml
+    user: username
+    password: 'password'
+    secure: true
+    openSSL:
+      client:
+        caConfig: '/etc/ssl/cert.pem'
+    ```
+  </Tab>
+</Tabs>
+
+## 環境変数オプション {#environment-variable-options}
+
+ユーザー名、パスワード、ホストは、環境変数 `CLICKHOUSE_USER`、`CLICKHOUSE_PASSWORD`、`CLICKHOUSE_HOST` で設定できます。
+コマンドライン引数 `--user`、`--password`、`--host`、または[接続文字列](#connection_string) (指定されている場合) は、環境変数よりも優先されます。
+
+## コマンドラインオプション {#command-line-options}
+
+すべてのコマンドラインオプションは、コマンドラインで直接指定することも、[設定ファイル](#configuration_files)でデフォルト値として指定することもできます。
+
+### 一般オプション {#command-line-options-general}
+
+| オプション                                               | 説明                                                                               | デフォルト                |
+| --------------------------------------------------- | -------------------------------------------------------------------------------- | -------------------- |
+| `-c [ -C, --config, --config-file ] <path-to-file>` | クライアントの設定ファイルがデフォルトの場所にない場合に、そのパスを指定します。[設定ファイル](#configuration_files)を参照してください。 | -                    |
+| `--help`                                            | 使用方法の概要を表示して終了します。`--verbose` と組み合わせると、クエリ設定を含むすべてのオプションを表示します。                  | -                    |
+| `--history_file <path-to-file>`                     | コマンド履歴を保存するファイルのパス。                                                              | -                    |
+| `--history_max_entries`                             | 履歴ファイルに保存するエントリの最大数。                                                             | `1000000` (1 百万)     |
+| `--prompt <prompt>`                                 | カスタムプロンプトを指定します。                                                                 | サーバーの `display_name` |
+| `--verbose`                                         | 出力の詳細度を上げます。                                                                     | -                    |
+| `--vim`                                             | 対話型モードで `vim` の編集モードをエミュレートします。[Vim モード](#vim-mode)を参照してください。                    | -                    |
+| `-V [ --version ]`                                  | バージョンを表示して終了します。                                                                 | -                    |
+
+### 接続オプション {#command-line-options-connection}
+
+| オプション                                | 説明                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | デフォルト                                                                                                                                                                                  |
+| ------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--connection <name>`                | 設定ファイルであらかじめ設定された接続情報の名前。[接続の認証情報](#connection-credentials)を参照してください。                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | *                                                                                                                                                                                      |
+| `-d [ --database ] <database>`       | この接続でデフォルトとして使用するデータベースを選択します。                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             | サーバー設定で指定された現在のデータベース (デフォルトは `default`)                                                                                                                                               |
+| `-h [ --host ] <host>`               | 接続先のClickHouseサーバーのホスト名です。ホスト名、IPv4アドレス、IPv6アドレスのいずれかを指定できます。引数を複数指定することで、複数のホストを指定できます。                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | `localhost`                                                                                                                                                                            |
+| `--jwt <value>`                      | 認証に JSON Web Token (JWT) を使用します。<br /><br />サーバー側での JWT 認可は ClickHouse Cloud でのみ利用可能です。                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | -                                                                                                                                                                                      |
+| `--login`                            | OAuth 2.0 のデバイス認可グラントを使用して、identity provider (IdP) 経由で認証します。<br /><br />ClickHouse Cloud のホストでは、`--oauth-*` オプションを指定しない場合、OAuth の設定が自動的に推論されます。それ以外の場合 (独自の IdP による JWT認証を使用する Cloud ホストを含む) は、`--oauth-url` (OIDC 発行元) と `--oauth-client-id` を指定するか、`--oauth-client-id` とあわせて `--oauth-device-uri` / `--oauth-token-uri` を明示的に指定してください。任意: `--oauth-audience`、`--oauth-scope`。                                                                                                                                                                                                                            | *                                                                                                                                                                                      |
+| `--oauth-url`                        | OAuth / OIDC の発行元のベースURL。クライアントは `/.well-known/openid-configuration`(および関連するメタデータURL)から `device_authorization_endpoint` と `token_endpoint` を自動検出します。ディスカバリーに失敗した場合はエラーとして報告されます。メタデータを取得できない場合は、`--oauth-device-uri` と `--oauth-token-uri` を指定してください。                                                                                                                                                                                                                                                                                                                                                      | -                                                                                                                                                                                      |
+| `--oauth-client-id`                  | デバイス認可グラントに使用する OAuth 2.0 クライアント ID。                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | *                                                                                                                                                                                      |
+| `--oauth-client-secret`              | コンフィデンシャルクライアント用のクライアントシークレット (任意) 。                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | -                                                                                                                                                                                      |
+| `--oauth-client-auth`                | コンフィデンシャルクライアントの認証方式：`basic` (HTTP Basic。シークレットが設定されている場合のデフォルト) または `post` (フォームボディで `client_secret` を送信) 。                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | クライアントシークレット設定時は `basic`                                                                                                                                                               |
+| `--oauth-audience`                   | 任意の `audience` フォームパラメータ (Auth0 形式) 。                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | *                                                                                                                                                                                      |
+| `--oauth-scope`                      | OAuth スコープを指定する文字列。デフォルトは `openid profile email offline_access` です。                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | -                                                                                                                                                                                      |
+| `--oauth-device-uri`                 | 明示的に指定するデバイス認可エンドポイント。ディスカバリーをスキップするには、`--oauth-token-uri` と併せて設定する必要があります。                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | *                                                                                                                                                                                      |
+| `--oauth-token-uri`                  | トークンエンドポイントを明示的に指定します。ディスカバリーをスキップするには、`--oauth-device-uri` と併せて設定する必要があります。                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | -                                                                                                                                                                                      |
+| `--no-warnings`                      | クライアントがサーバーに接続する際の `system.warnings` の警告表示を無効化します。                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | *                                                                                                                                                                                      |
+| `--no-server-client-version-message` | クライアントがサーバーに接続する際に、サーバーとクライアントのバージョン不一致を示すメッセージを表示しません。                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | -                                                                                                                                                                                      |
+| `--password <password>`              | データベースユーザーのパスワードです。接続用のパスワードは設定ファイルでも指定できます。パスワードを指定しない場合、クライアントが入力を求めます。                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | *                                                                                                                                                                                      |
+| `--port <port>`                      | サーバーが接続を受け付けるポート。デフォルトのポートは 9440 (TLS あり) と 9000 (TLS なし) です。 <br /><br />注：クライアントは HTTP(S) ではなく、ネイティブプロトコルを使用します。                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | `--secure` が指定されている場合は `9440`、それ以外の場合は `9000`。ホスト名が `.clickhouse.cloud` で終わる場合、デフォルトは常に `9440` です。`--port` も `--secure` も指定されていない場合は、ポート `9000` と `9440` への接続を並行して試行し、先に応答したポートを使用します。 |
+| `-s [ --secure ]`                    | TLS を使用するかどうか。<br /><br />ポート 9440 (デフォルトのセキュアポート) または ClickHouse Cloud に接続する場合、自動的に有効になります。また、`--port` も `--secure` も指定されておらず、セキュアポートが接続確認に先に応答した場合にも有効になります。セキュアポートでのみ応答するサーバー (例：非暗号化ポートがファイアウォールで遮断されている `play.clickhouse.com`) では必ずこの条件に該当し、両方のポートで待ち受けるサーバーでも該当する場合があります。この場合、TLS は明示的に要求されていないため、セキュアポートが使用できないことが判明しても (証明書が信頼されていない場合など) 、エラーにはなりません。クライアントは、自動選択を行わなければ接続していた非暗号化ポートにフォールバックします。TLS を必須にするには、`--secure` を指定してください。<br /><br />[設定ファイル](#configuration_files)で CA 証明書の設定が必要になる場合があります。使用できる設定項目は、[サーバー側の TLS設定](/ja/reference/settings/server-settings/settings/other#openssl)と同じです。 | ポート9440またはClickHouse Cloudへの接続時に自動的に有効化                                                                                                                                                |
+| `--ssh-key-file [path-to-file]`      | サーバーへの認証に使用するSSH秘密鍵を格納したファイル。<br /><br />ファイル名は省略できます。クライアントは、まず`~/.ssh/config`でこのホスト用に設定されたアイデンティティファイルのうち、最初に利用可能なものを選択します。見つからない場合は、`~/.ssh/id_ed25519`などのデフォルトのアイデンティティファイルを探します。各アイデンティティでは、パスフレーズが不要な`ssh-agent`内のコピーが優先されます。使用するエージェントは、該当する`IdentityAgent`設定で指定され、未設定の場合は`SSH_AUTH_SOCK`で指定されます。                                                                                                                                                                                                                                                                                                   | -                                                                                                                                                                                      |
+| `--ssh-key-passphrase <value>`       | `--ssh-key-file` で指定した SSH 秘密鍵のパスフレーズ。<br /><br />未指定で、秘密鍵ファイルが暗号化されている場合は、対話形式でパスフレーズの入力を求められます。                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | *                                                                                                                                                                                      |
+| `--tls-sni-override <server name>`   | TLS を使用する場合に、ハンドシェイクで渡すサーバー名 (SNI)。                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | `-h` または `--host` で指定されたホスト。                                                                                                                                                           |
+| `-u [ --user ] <username>`           | 接続に使用するデータベースユーザー。                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | `default`                                                                                                                                                                              |
+
+<Note>
+  クライアントでは、`--host`、`--port`、`--user`、`--password` オプションの代わりに[接続文字列](#connection_string)を使用することもできます。
+</Note>
+
+### クエリオプション {#command-line-options-query}
+
+| オプション                           | 説明                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| ------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--param_<name>=<value>`        | [パラメータ付きクエリ](#cli-queries-with-parameters)のパラメータに代入する値。                                                                                                                                                                                                                                                                                                                                                                                             |
+| `-q [ --query ] <query>`        | バッチモードで実行するクエリ。複数回指定する (`--query "SELECT 1" --query "SELECT 2"`) か、セミコロンで区切った複数のクエリを1回で指定する (`--query "SELECT 1; SELECT 2;"`) ことができます。後者の場合、`VALUES` 以外のフォーマットを使用する `INSERT` クエリは空行で区切る必要があります。<br /><br />単一のクエリであれば、オプションを付けずに指定することもできます: `clickhouse-client "SELECT 1"` <br /><br />`--queries-file` と併用することはできません。                                                                                                                             |
+| `--queries-file <path-to-file>` | クエリを記述したファイルへのパス。`--queries-file` は複数回指定できます (例: `--queries-file queries1.sql --queries-file queries2.sql`)。<br /><br />`--query` と併用することはできません。                                                                                                                                                                                                                                                                                                    |
+| `-m [ --multiline ]`            | 指定すると、複数行のクエリを入力できるようになります (Enter を押してもクエリは送信されません)。クエリはセミコロンで終わった時点で初めて送信されます。                                                                                                                                                                                                                                                                                                                                                                     |
+| `--ignore-error`                | クエリが失敗しても停止せず、エラーを `stderr` に出力して次のクエリに進みます。エラーは無視されるため、一部のクエリが失敗した場合でもプロセスは成功コードで終了します。バッチモードでのみ有効です。                                                                                                                                                                                                                                                                                                                                              |
+| `--inline-insert-data`          | `INSERT ... VALUES` (およびその他のインラインフォーマット) を、データを Native フォーマットのブロックに変換せず、クエリテキストのまま送信します。インラインデータはサーバー側でパースされるため、テーブル構造とカラムのデフォルト値をクライアントに送り返すための往復通信が不要になります。そのため、ネイティブプロトコル経由で小規模な挿入処理を多数行う場合にパフォーマンスが向上することがあります。[`send_table_structure_on_insert_with_inline_data`](/ja/reference/settings/session-settings/send#send_table_structure_on_insert_with_inline_data) は自動的に `0` に設定されます。インラインデータと外部データ (stdin または `INFILE` からのデータ) を組み合わせて使用することはできません。 |
+
+### クエリ設定 {#command-line-options-query-settings}
+
+クエリ設定は、次の例のようにクライアントのコマンドラインオプションとして指定できます。
+
+```bash
+$ clickhouse-client --max_threads 1
+```
+
+設定の一覧については、[設定](/ja/reference/settings/session-settings)を参照してください。
+
+### フォーマットオプション {#command-line-options-formatting}
+
+| オプション                             | 説明                                                                                                                                                                                                                                                                                                                                                                                                                                                           | デフォルト                                    |
+| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------- |
+| `-f [ --format ] <format>`        | 指定されたフォーマットで結果を出力します。<br /><br />対応フォーマットの一覧については、[入出力データの形式](/ja/reference/formats/index)を参照してください。                                                                                                                                                                                                                                                                                                                                                            | `TabSeparated`                           |
+| `--pager <command>`               | すべての出力をこのコマンドにパイプで渡します。通常は `less` (例：列数の多い結果セットを表示する場合は `less -S`) などを指定します。                                                                                                                                                                                                                                                                                                                                                                                 | -                                        |
+| `-E [ --vertical ]`               | [Vertical形式](/ja/reference/formats/Vertical)で結果を出力します。`–-format Vertical` と同等です。この形式では各値が1行ずつ出力されるため、列数の多いテーブルを表示する際に便利です。                                                                                                                                                                                                                                                                                                                                      | -                                        |
+| `--echo [ <bool> ]`               | 実行前に各クエリを出力します。ブール値を任意で指定できます。                                                                                                                                                                                                                                                                                                                                                                                                                               | 対話型モードでは `true`、非対話型 (バッチ) モードでは `false` |
+| `--echo-formatted [ <bool> ]`     | エコーされるクエリを整形します。ブール値を任意で指定できます。                                                                                                                                                                                                                                                                                                                                                                                                                              | 対話型モードでは `true`、非対話型 (バッチ) モードでは `false` |
+| `--echo-query-id [ <bool> ]`      | 実行前にクエリIDを出力します。ブール値を任意で指定できます。                                                                                                                                                                                                                                                                                                                                                                                                                              | 対話型モードでは `true`、非対話型 (バッチ) モードでは `false` |
+| `--echo-query-separator <string>` | 整形してエコーされるクエリの前にこの区切り文字を出力します (`--echo-formatted` が必要) 。入力したクエリと、再整形されたエコーを見分けやすくなります。                                                                                                                                                                                                                                                                                                                                                                       | 空 (無効)                                   |
+| `--highlight [ --hilite ] <bool>` | コマンドプロンプトおよびエコーされるクエリの構文ハイライトの有効／無効を切り替えます。                                                                                                                                                                                                                                                                                                                                                                                                                  | `true`                                   |
+| `--hints <bool>`                  | カーソルが入力の末尾にあるとき、最も一致する候補を入力中に自動補完ヒント (インラインの「ゴースト」テキスト) として表示します。ヒントは Up/Down (または Ctrl-Up/Ctrl-Down) で切り替え、インラインヒントは Tab または Right で確定します。`Enter` は、ヒントを明示的に選択した場合にのみそのヒントを確定し、それ以外の場合はクエリを実行します。`Tab` では従来の補完リストも開けます。`--highlight` が必要です (ヒントの表示に色を使用するため) 。候補ヒントは候補生成の仕組みにも依存するため、`--disable_suggestion` を指定すると表示されなくなります。クライアントの [`/` コマンド](#slash-commands)は静的なリストのため、`--hints` と `--highlight` が有効であればヒントが表示されます。ヒントが無効な場合でも、`Tab` で `/` コマンドを補完できます。 | `true`                                   |
+
+### 実行の詳細 {#command-line-options-execution-details}
+
+| オプション                            | 説明                                                                                                                                                                                                                                                                             | デフォルト                                 |
+| -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------- |
+| `--chime [N]`                    | `N` 秒以上実行されたクエリが終了したとき (成功時・エラー時とも) に、`BEL` 制御文字を `stderr` に書き込みます。`stderr` が端末 (TTY) にアタッチされている場合にのみ出力されます。`stderr` をリダイレクトすると (例: `2>err.log`) 出力されなくなりますが、`stdout` のリダイレクト (例: `> result.tsv`) は影響しません。値を指定せずに `--chime` を渡すと、デフォルトのしきい値が使用されます。無効化するには `--chime 0` を指定します。 | `5` 秒                                 |
+| `--enable-progress-table-toggle` | コントロールキー (Space) を押して進捗テーブルの表示を切り替えられるようにします。進捗テーブルの出力が有効な対話型モードでのみ適用されます。                                                                                                                                                                                                     | `enabled`                             |
+| `--hardware-utilization`         | プログレスバーにハードウェア使用率の情報を表示します。                                                                                                                                                                                                                                                    | -                                     |
+| `--memory-usage`                 | 指定すると、非対話型モードでメモリ使用量を `stderr` に出力します。 <br /><br />設定可能な値: <br />• `none` - メモリ使用量を出力しない <br />• `default` - バイト数を出力する <br />• `readable` - メモリ使用量を人間が読める形式で出力する                                                                                                               | -                                     |
+| `--print-profile-events`         | `ProfileEvents` パケットを出力します。                                                                                                                                                                                                                                                    | -                                     |
+| `--progress`                     | クエリ実行の進捗を出力します。 <br /><br />設定可能な値: <br />• `tty\|on\|1\|true\|yes` - 対話型モードで端末に出力する <br />• `err` - 非対話型モードで `stderr` に出力する <br />• `off\|0\|false\|no` - 進捗の出力を無効にする                                                                                                         | 対話型モードでは `tty`、非対話型 (バッチ) モードでは `off` |
+| `--progress-table`               | クエリ実行中に変化するメトリクスを示す進捗テーブルを出力します。 <br /><br />設定可能な値: <br />• `tty\|on\|1\|true\|yes` - 対話型モードで端末に出力する <br />• `err` - 非対話型モードで `stderr` に出力する <br />• `off\|0\|false\|no` - 進捗テーブルを無効にする                                                                                       | 対話型モードでは `tty`、非対話型 (バッチ) モードでは `off` |
+| `--stacktrace`                   | 例外のスタックトレースを出力します。                                                                                                                                                                                                                                                             | -                                     |
+| `-t [ --time ]`                  | 非対話型モードでクエリの実行時間を `stderr` に出力します (ベンチマーク用)。                                                                                                                                                                                                                                   | -                                     |
