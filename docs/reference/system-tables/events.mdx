@@ -226,6 +226,18 @@ Prompt tokens read from the provider cache, as reported by AI chat providers. In
 
 Prompt tokens written to the provider cache, as reported by AI chat providers. Included in AIInputTokens.
 
+### AICallResultCacheEvictions {#aicallresultcacheevictions}
+
+Number of responses removed from the AI call result cache because it was full or because they were older than `ai_call_result_cache_ttl`.
+
+### AICallResultCacheHits {#aicallresultcachehits}
+
+Number of AI function requests answered from the AI call result cache.
+
+### AICallResultCacheMisses {#aicallresultcachemisses}
+
+Number of AI function requests not found in the AI call result cache.
+
 ### AIInputTokens {#aiinputtokens}
 
 Total prompt tokens consumed across all AI function calls in the query, including cache reads and writes.
@@ -633,6 +645,14 @@ Time spent running post tasks after making backup entries
 ### BackupLockFileReads {#backuplockfilereads}
 
 How many times the '.lock' file was read while making backup
+
+### BackupPackDownloadBytes {#backuppackdownloadbytes}
+
+Number of bytes of the pack objects of a packed backup downloaded to the temporary disk while restoring from object storage
+
+### BackupPackDownloads {#backuppackdownloads}
+
+Number of pack objects of a packed backup downloaded whole to the temporary disk while restoring from object storage
 
 ### BackupPreparingFileInfosMicroseconds {#backuppreparingfileinfosmicroseconds}
 
@@ -2724,6 +2744,14 @@ Number of bytes evicted from filesystem cache
 
 Number of file segments evicted from filesystem cache
 
+### FilesystemCacheEvictedNoHitBytes {#filesystemcacheevictednohitbytes}
+
+Number of bytes evicted from filesystem cache from file segments that the cache did not serve after it cached or loaded them. A file segment loaded on startup counts as not served until its first cache hit. Needs `efficiency_window_sec` > 0
+
+### FilesystemCacheEvictionCollectCandidatesMicroseconds {#filesystemcacheevictioncollectcandidatesmicroseconds}
+
+Time spent collecting filesystem cache eviction candidates while holding the priority read lock
+
 ### FilesystemCacheEvictionReusedIterator {#filesystemcacheevictionreusediterator}
 
 Number of filesystem cache iterator reusing
@@ -2735,6 +2763,10 @@ Number of file segments skipped for eviction because of being in evicting state
 ### FilesystemCacheEvictionSkippedFileSegments {#filesystemcacheevictionskippedfilesegments}
 
 Number of file segments skipped for eviction because of being in unreleasable state
+
+### FilesystemCacheEvictionSkippedLockedKeyFileSegments {#filesystemcacheevictionskippedlockedkeyfilesegments}
+
+Number of file segments skipped for eviction because their cache key was locked by another thread
 
 ### FilesystemCacheEvictionSkippedMovingFileSegments {#filesystemcacheevictionskippedmovingfilesegments}
 
@@ -2831,6 +2863,10 @@ Lock filesystem cache time for write to priority queue
 ### FilesystemCachePromotedFileSegments {#filesystemcachepromotedfilesegments}
 
 Number of file segments promoted (moved) from the probationary to the protected queue in SLRU cache policy.
+
+### FilesystemCacheRemoveFileMicroseconds {#filesystemcacheremovefilemicroseconds}
+
+Time spent removing files of filesystem cache file segments from the filesystem
 
 ### FilesystemCacheReserveAheadRetries {#filesystemcachereserveaheadretries}
 
@@ -3084,6 +3120,10 @@ Number of reused server HTTP connections
 
 Number of outdated snapshots that the cleanup of an Iceberg table kept until a later run, because a query on this or another replica was still reading them.
 
+### IcebergCompactionRejectedByMemoryLimit {#icebergcompactionrejectedbymemorylimit}
+
+Number of rounds of the background compaction of Iceberg tables that started no merges, because the memory usage of the background tasks was over `merges_mutations_memory_usage_soft_limit`.
+
 ### IcebergGetTableStateMicroseconds {#iceberggettablestatemicroseconds}
 
 Total time spent resolving the current state of Iceberg tables: finding the current metadata file (version hint or listing), then reading and parsing it.
@@ -3179,6 +3219,10 @@ Number of skipped files by using MinMax index in Iceberg
 ### IcebergMinMaxNonPrunedDeleteFiles {#icebergminmaxnonpruneddeletefiles}
 
 Total number of accepted data files-position delete file pairs by minmax analysis from pairs suitable by partitioning and sequence number.
+
+### IcebergMinMaxOptimizationApplied {#icebergminmaxoptimizationapplied}
+
+`min`, `max` and `count` aggregates of an Iceberg table answered from the column statistics in manifest files, without reading data files
 
 ### IcebergMinMaxPrunedDeleteFiles {#icebergminmaxpruneddeletefiles}
 
@@ -3438,7 +3482,7 @@ Number of successful commits of consumed offsets to Kafka (normally should be th
 
 ### KafkaConsumerErrors {#kafkaconsumererrors}
 
-Number of errors reported by librdkafka during polls
+Number of errors reported by the Kafka client during polls
 
 ### KafkaDirectReads {#kafkadirectreads}
 
@@ -3450,7 +3494,7 @@ Number of Kafka messages ClickHouse failed to parse
 
 ### KafkaMessagesPolled {#kafkamessagespolled}
 
-Number of Kafka messages polled from librdkafka to ClickHouse
+Number of Kafka messages polled from the brokers to ClickHouse
 
 ### KafkaMessagesProduced {#kafkamessagesproduced}
 
@@ -6696,6 +6740,10 @@ Total time spent in create_lease requests to the stateless worker discovery serv
 
 Number of create_lease requests sent to the stateless worker discovery service to acquire workers.
 
+### StatelessWorkerDiscoveryCallDeadlineExceeded {#statelessworkerdiscoverycalldeadlineexceeded}
+
+Number of requests to the stateless worker discovery service that did not complete by their deadline.
+
 ### StatelessWorkerDiscoveryCreateLeaseErrors {#statelessworkerdiscoverycreateleaseerrors}
 
 Number of create_lease requests the stateless worker discovery service answered with an error.
@@ -6855,6 +6903,10 @@ Number of stateless workers provided to queries for distributed query execution.
 ### StatelessWorkerProvisioningMicroseconds {#statelessworkerprovisioningmicroseconds}
 
 Total time queries spent waiting for stateless workers to be provisioned.
+
+### StatelessWorkerProvisioningTimeouts {#statelessworkerprovisioningtimeouts}
+
+Number of times a query reached `distributed_plan_workers_provisioning_timeout_ms` before it got all the stateless workers it asked for.
 
 ### StatelessWorkerProvisioningWaits {#statelessworkerprovisioningwaits}
 
@@ -7615,6 +7667,10 @@ Number of top-level WHERE conjuncts translated and pushed into a Vortex scan
 ### VortexReadBytes {#vortexreadbytes}
 
 Number of bytes a Vortex scan read through the ClickHouse read buffer
+
+### VortexReadMinMaxFromStatistics {#vortexreadminmaxfromstatistics}
+
+The number of Vortex files whose `min` / `max` were computed from the file statistics instead of reading the data (see `optimize_min_max_from_files`)
 
 ### VortexReadRequests {#vortexreadrequests}
 

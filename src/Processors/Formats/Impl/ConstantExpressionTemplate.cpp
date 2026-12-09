@@ -17,6 +17,7 @@
 #include <Functions/FunctionFactory.h>
 #include <Interpreters/ExpressionAnalyzer.h>
 #include <Interpreters/ExpressionActions.h>
+#include <Interpreters/PreparedSets.h>
 #include <Interpreters/ReplaceQueryParameterVisitor.h>
 #include <Interpreters/TreeRewriter.h>
 #include <Interpreters/Context.h>
@@ -451,10 +452,16 @@ ConstantExpressionTemplate::TemplateStructure::TemplateStructure(LiteralsInfo & 
 
     auto syntax_result = TreeRewriter(context).analyze(expression, literals.getNamesAndTypesList());
     result_column_name = expression->getColumnName();
-    actions_on_literals = ExpressionAnalyzer(expression, syntax_result, context).getActions(false);
+    ExpressionAnalyzer analyzer(expression, syntax_result, context);
+    actions_on_literals = analyzer.getActions(false);
     if (actions_on_literals->hasArrayJoin())
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
                         "Array joins are not allowed in constant expressions for IN, VALUES, LIMIT and similar sections.");
+
+    /// `evaluateAll` executes the actions directly, so the sets of `IN` subqueries are never built.
+    if (analyzer.getPreparedSets()->hasSubqueries())
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                        "Subqueries are not allowed in constant expressions for IN, VALUES, LIMIT and similar sections.");
 
 }
 

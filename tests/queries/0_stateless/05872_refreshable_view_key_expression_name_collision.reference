@@ -1,0 +1,38 @@
+BAD_ARGUMENTS
+HeLLo	hello
+WoRLD	world
+
+1	10
+2	20
+2024-01-01	1	10
+2024-01-02	2	20
+rmv_old	
+rmv_saf	
+2
+
+float	2
+proj	2
+codec	2
+stat	2
+rmv_codec	
+rmv_float	
+rmv_proj	
+rmv_stat	
+lc	2
+nk	2
+rmv_lc	
+rmv_nk	
+nested	1
+nn	1
+tgt_nested	k	UInt32
+tgt_nested	n	Nested(a UInt32, b String)
+tgt_nn	k	UInt32
+tgt_nn	s	String
+rmv_nested	
+rmv_nn	
+tt	1
+toTime(toDateTime(\'2024-01-01 01:02:03\', \'UTC\'))
+def	1
+text	1
+rmv_def	
+rmv_text	
