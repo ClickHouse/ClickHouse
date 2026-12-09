@@ -149,10 +149,9 @@ private:
     /// Every chunk but the last holds a multiple of IPostingListEncoder::append_granularity row ids, as the posting list encoder requires.
     template <typename Sink> void mergePostings(Sink && sink);
 
-    TokenPostingsInfo flushRawPostings(MergeTreeIndexWriterStream & postings_stream, size_t total_cardinality);
-    TokenPostingsInfo flushEncodedPostings(MergeTreeIndexWriterStream & postings_stream, size_t total_cardinality);
-    /// Used if the merge may drop rows; the resulting posting list may be empty.
-    TokenPostingsInfo flushPostingsWithDrops(MergeTreeIndexWriterStream & postings_stream, size_t total_cardinality);
+    /// Merges the postings of the current token and writes them as raw or encoded postings, depending on the merged cardinality.
+    /// The resulting posting list is empty if the merge drops all rows of the token.
+    TokenPostingsInfo flushPostings(MergeTreeIndexWriterStream & postings_stream, size_t total_cardinality);
 
     void flushPostingList();
     void flushDictionaryBlock();
@@ -194,8 +193,6 @@ private:
 
     /// Number of the current token's row ids that belong to rows dropped by the merge.
     size_t num_dropped_row_ids = 0;
-    /// Merged row ids of the current token buffered until its posting list format is known, if the merge may drop rows.
-    PaddedPODArray<UInt32> buffered_row_ids;
 
     /// Sparse index accumulated for the task. Flushed only once in the end of the task.
     MutableColumnPtr sparse_index_tokens;

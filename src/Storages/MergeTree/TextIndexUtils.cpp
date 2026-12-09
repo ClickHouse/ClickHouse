@@ -1185,11 +1185,16 @@ static void serializeRawPostingList(std::span<const UInt32> row_ids, MergeTreeIn
     }
 }
 
-TokenPostingsInfo MergeTextIndexesTask::flushRawPostings(MergeTreeIndexWriterStream & postings_stream, size_t total_cardinality)
+TokenPostingsInfo MergeTextIndexesTask::flushPostings(MergeTreeIndexWriterStream & postings_stream, size_t total_cardinality)
 {
+    /// The format of a posting list depends on its cardinality, which is known only after the row ids of the dropped rows are removed.
+    /// Every chunk but the last holds at least append_granularity row ids, so a chunk that fits raw postings is the only one.
+    static_assert(IPostingListEncoder::append_granularity > MAX_CARDINALITY_FOR_RAW_POSTINGS);
+
+    const auto * codec = postings_serialization.getPostingListCodec();
+    decltype(codec->createEncoder(params.posting_list_block_size)) encoder;
     TokenPostingsInfo token_info;
 
-    /// Raw postings are fewer than the encoder granularity, so the queue passes all of them in one chunk.
     mergePostings([&](std::span<const UInt32> row_ids)
     {
         if (token_info.cardinality != 0)
@@ -1199,75 +1204,20 @@ TokenPostingsInfo MergeTextIndexesTask::flushRawPostings(MergeTreeIndexWriterStr
                 row_ids.size(), token_info.cardinality);
         }
 
-        serializeRawPostingList(row_ids, postings_stream, token_info);
-    });
-
-    /// Sources own disjoint row sets, so the merged cardinality must equal the sum of source cardinalities.
-    if (token_info.cardinality != total_cardinality)
-    {
-        throw Exception(ErrorCodes::INCORRECT_DATA,
-            "Merged posting list has {} row ids while source posting lists have {} in total",
-            token_info.cardinality, total_cardinality);
-    }
-
-    return token_info;
-}
-
-TokenPostingsInfo MergeTextIndexesTask::flushEncodedPostings(MergeTreeIndexWriterStream & postings_stream, size_t total_cardinality)
-{
-    const auto * codec = postings_serialization.getPostingListCodec();
-    auto encoder = codec->createEncoder(params.posting_list_block_size);
-
-    mergePostings([&](std::span<const UInt32> row_ids)
-    {
-        encoder->append(row_ids);
-    });
-
-    /// Sources own disjoint row sets, so the merged cardinality must equal the sum of source cardinalities.
-    if (encoder->cardinality() != total_cardinality)
-    {
-        throw Exception(ErrorCodes::INCORRECT_DATA,
-            "Merged posting list has {} row ids while source posting lists have {} in total",
-            encoder->cardinality(), total_cardinality);
-    }
-
-    TokenPostingsInfo token_info;
-    token_info.cardinality = static_cast<UInt32>(total_cardinality);
-    encoder->finalize(postings_stream.plain_hashing, token_info);
-    return token_info;
-}
-
-TokenPostingsInfo MergeTextIndexesTask::flushPostingsWithDrops(MergeTreeIndexWriterStream & postings_stream, size_t total_cardinality)
-{
-    /// The format of a posting list depends on its cardinality, which is known only after the row ids of the dropped rows are removed.
-    /// The row ids are buffered until there are more of them than raw postings may hold.
-    const auto * codec = postings_serialization.getPostingListCodec();
-    decltype(codec->createEncoder(params.posting_list_block_size)) encoder;
-    buffered_row_ids.clear();
-
-    mergePostings([&](std::span<const UInt32> row_ids)
-    {
-        if (!encoder && buffered_row_ids.size() + row_ids.size() <= MAX_CARDINALITY_FOR_RAW_POSTINGS)
+        if (!encoder && row_ids.size() <= MAX_CARDINALITY_FOR_RAW_POSTINGS)
         {
-            buffered_row_ids.insert(row_ids.begin(), row_ids.end());
+            serializeRawPostingList(row_ids, postings_stream, token_info);
             return;
         }
 
         if (!encoder)
-        {
             encoder = codec->createEncoder(params.posting_list_block_size);
-
-            /// The buffered row ids are chunks followed by another one, so their number is a multiple of the append granularity.
-            if (!buffered_row_ids.empty())
-                encoder->append(std::span<const UInt32>(buffered_row_ids.data(), buffered_row_ids.size()));
-            buffered_row_ids.clear();
-        }
 
         encoder->append(row_ids);
     });
 
     /// Sources own disjoint row sets, so the merged cardinality must equal the sum of source cardinalities without the dropped row ids.
-    size_t cardinality = encoder ? encoder->cardinality() : buffered_row_ids.size();
+    size_t cardinality = encoder ? encoder->cardinality() : token_info.cardinality;
     if (cardinality + num_dropped_row_ids != total_cardinality)
     {
         throw Exception(ErrorCodes::INCORRECT_DATA,
@@ -1275,16 +1225,10 @@ TokenPostingsInfo MergeTextIndexesTask::flushPostingsWithDrops(MergeTreeIndexWri
             cardinality, num_dropped_row_ids, total_cardinality);
     }
 
-    TokenPostingsInfo token_info;
-
     if (encoder)
     {
         token_info.cardinality = static_cast<UInt32>(cardinality);
         encoder->finalize(postings_stream.plain_hashing, token_info);
-    }
-    else if (!buffered_row_ids.empty())
-    {
-        serializeRawPostingList(std::span<const UInt32>(buffered_row_ids.data(), buffered_row_ids.size()), postings_stream, token_info);
     }
 
     return token_info;
@@ -1295,7 +1239,6 @@ void MergeTextIndexesTask::flushPostingList()
     chassert(!current_token_sources.empty());
 
     auto * postings_stream = output_streams.at(MergeTreeIndexSubstream::Type::TextIndexPostings);
-    TokenPostingsInfo token_info;
 
     /// Sources own disjoint row sets, so the cardinality of the merged posting is sum of source cardinalities.
     size_t total_cardinality = 0;
@@ -1303,13 +1246,7 @@ void MergeTextIndexesTask::flushPostingList()
         total_cardinality += source.info.cardinality;
 
     num_dropped_row_ids = 0;
-
-    if (isMergedPartOffsetsWithDrops(merged_part_offsets))
-        token_info = flushPostingsWithDrops(*postings_stream, total_cardinality);
-    else if (total_cardinality <= MAX_CARDINALITY_FOR_RAW_POSTINGS)
-        token_info = flushRawPostings(*postings_stream, total_cardinality);
-    else
-        token_info = flushEncodedPostings(*postings_stream, total_cardinality);
+    auto token_info = flushPostings(*postings_stream, total_cardinality);
 
     positions_merge->finish(token_info);
     current_token_sources.clear();
