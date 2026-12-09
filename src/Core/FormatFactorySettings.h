@@ -1824,6 +1824,9 @@ The preset of the compressor that writes `Vortex` files. Possible values:
 - `compact` — also tries Zstd for strings and binary data and Pco for integers and floating-point numbers. The files are smaller, but slower to write and to decode.
 )", 0, \
         {"26.12", "default", "default", "New setting to write `Vortex` files with the compact preset of the compressor, which also uses Zstd for strings and Pco for numbers."}) \
+    DECLARE(Map, output_format_vortex_compression_by_column, "", R"(
+Overrides the `Vortex` compression preset for individual top-level output columns. Keys are exact output column names, including aliases. Values are `default` or `compact`. Columns absent from the map use [output_format_vortex_compression](#output_format_vortex_compression).
+)", 0) \
     \
     DECLARE(Bool, output_format_orc_string_as_string, true, R"(
 Use ORC String type instead of Binary for String columns

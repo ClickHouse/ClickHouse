@@ -229,6 +229,9 @@ struct FFI_VortexWriterOptions
     /// binary and Pco for numbers to the default schemes. The files are smaller, and slower to write
     /// and to decode.
     bool compact;
+    /// Schema indices of fields using the opposite preset, borrowed during writer creation.
+    const size_t *override_columns;
+    size_t override_count;
 };
 
 extern "C" {

@@ -8,6 +8,7 @@ use arrow_array::{RecordBatch, StructArray};
 use arrow_schema::{Schema, SchemaRef};
 use vortex::arrow::ArrowSessionExt;
 use vortex::compressor::BtrBlocksCompressorBuilder;
+use vortex::dtype::FieldPath;
 use vortex::file::{WriteOptionsSessionExt, WriteStrategyBuilder};
 use vortex::io::{IoBuf, VortexWrite};
 use vortex::session::VortexSession;
@@ -63,12 +64,27 @@ impl VortexWrite for CallbackWriter {
 }
 
 /// Zero-initialize for the default compression.
+#[derive(Default)]
 #[repr(C)]
 pub struct FFI_VortexWriterOptions {
     /// Compress with the compact preset of the BtrBlocks compressor, which adds Zstd for strings and
     /// binary and Pco for numbers to the default schemes. The files are smaller, and slower to write
     /// and to decode.
     pub compact: bool,
+    /// Schema indices of fields using the opposite preset, borrowed during writer creation.
+    pub override_columns: *const usize,
+    pub override_count: usize,
+}
+
+fn write_strategy_builder(session: &VortexSession, compact: bool) -> WriteStrategyBuilder {
+    let builder = WriteStrategyBuilder::from_session(session);
+    if compact {
+        builder.with_btrblocks_builder(
+            BtrBlocksCompressorBuilder::from_session(session).with_compact(),
+        )
+    } else {
+        builder
+    }
 }
 
 /// Creates a writer for a file with the given schema, which it consumes. The bytes are sent to
@@ -97,13 +113,26 @@ pub unsafe extern "C" fn vortex_ffi_writer_create(
                 write,
             };
             let mut write_options = session.write_options();
-            if !options.is_null() && (*options).compact {
-                // The strategy the writer builds by default, with the compact preset.
-                let compressor = BtrBlocksCompressorBuilder::from_session(&session).with_compact();
-                let strategy = WriteStrategyBuilder::from_session(&session)
-                    .with_btrblocks_builder(compressor)
-                    .build();
-                write_options = write_options.with_strategy(strategy);
+            if let Some(options) = options
+                .as_ref()
+                .filter(|o| o.compact || o.override_count != 0)
+            {
+                let mut builder = write_strategy_builder(&session, options.compact);
+                if options.override_count != 0 {
+                    let strategy = write_strategy_builder(&session, !options.compact).build();
+                    for &index in
+                        std::slice::from_raw_parts(options.override_columns, options.override_count)
+                    {
+                        let field = arrow_schema.fields().get(index).ok_or_else(|| {
+                            format!("Invalid Vortex compression override column index {index}")
+                        })?;
+                        builder = builder.with_field_writer(
+                            FieldPath::from_name(field.name().as_str()),
+                            Arc::clone(&strategy),
+                        );
+                    }
+                }
+                write_options = write_options.with_strategy(builder.build());
             }
             let writer = write_options.writer(sink, dtype);
             Ok(Box::into_raw(Box::new(FFI_VortexWriter {

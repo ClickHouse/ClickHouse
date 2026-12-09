@@ -800,7 +800,13 @@ fn ffi_writer_compact() {
     )])
     .unwrap();
     let write = |compact| unsafe {
-        write_file_with_options(vec![batch.clone()], &FFI_VortexWriterOptions { compact })
+        write_file_with_options(
+            vec![batch.clone()],
+            &FFI_VortexWriterOptions {
+                compact,
+                ..Default::default()
+            },
+        )
     };
     let (default, compact) = (write(false), write(true));
     assert!(

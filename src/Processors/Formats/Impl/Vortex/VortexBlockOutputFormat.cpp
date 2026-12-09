@@ -2,6 +2,7 @@
 
 #if USE_VORTEX
 
+#include <Core/SettingsEnums.h>
 #include <Formats/FormatFactory.h>
 #include <IO/WriteBuffer.h>
 #include <Processors/Formats/Impl/ArrowBatchRowLimit.h>
@@ -19,6 +20,7 @@ namespace DB
 
 namespace ErrorCodes
 {
+extern const int BAD_ARGUMENTS;
 extern const int CANNOT_WRITE_TO_OSTREAM;
 extern const int INCORRECT_DATA;
 }
@@ -124,6 +126,19 @@ VortexBlockOutputFormat::~VortexBlockOutputFormat()
 void VortexBlockOutputFormat::initWriter()
 {
     const auto & header = getPort(PortKind::Main).getHeader();
+    const auto file_preset = format_settings.vortex.output_compression;
+    const auto & column_presets = format_settings.vortex.output_compression_by_column;
+    VectorWithMemoryTracking<size_t> override_columns;
+    UnorderedSetWithMemoryTracking<size_t> seen_columns;
+    for (const auto & [name, preset] : column_presets)
+    {
+        const size_t index = header.getPositionByName(name);
+        if (!seen_columns.insert(index).second)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Duplicate column '{}' in output_format_vortex_compression_by_column", name);
+        if (SettingFieldVortexCompressionTraits::fromString(preset) != file_preset)
+            override_columns.push_back(index);
+    }
+
     ::ArrowSchema c_schema{};
     ArrowIPC::exportSchemaToC(header.getNames(), header.getDataTypes(), arrow_format_settings, c_schema);
     /// The library takes the schema over (it moves the struct out without marking ours released), so it is
@@ -138,7 +153,9 @@ void VortexBlockOutputFormat::initWriter()
     write_context->out = &out;
 
     FFI_VortexWriterOptions options{};
-    options.compact = format_settings.vortex.output_compression == FormatSettings::VortexCompression::COMPACT;
+    options.compact = file_preset == FormatSettings::VortexCompression::COMPACT;
+    options.override_columns = override_columns.data();
+    options.override_count = override_columns.size();
 
     char * error = nullptr;
     handed_over = true;
