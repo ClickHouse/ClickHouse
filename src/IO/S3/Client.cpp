@@ -188,12 +188,12 @@ namespace
 {
 
 /// The retries of a client: when the retries are coordinated across the threads,
-/// the loop of a single request gives way to that coordination.
+/// the loop of a single request gives way to that coordination. A budget of no retries stays one of no retries.
 AWS::RetryStrategyPtr makeRetryStrategy(const PocoHTTPClientConfiguration & client_configuration)
 {
     auto config = client_configuration.retry_strategy;
     if (client_configuration.s3_slow_all_threads_after_retryable_error)
-        config.max_retries = 1;
+        config.max_retries = std::min<decltype(config.max_retries)>(config.max_retries, 1);
     return std::make_shared<Client::RetryStrategy>(config);
 }
 
@@ -482,9 +482,11 @@ constexpr bool is_body_checksum_required = std::is_same_v<RequestType, PutObject
 /// The requests to a directory bucket of S3 Express One Zone that are signed with the credentials of the client instead of
 /// the credentials of a session: the one that creates a session, and the copies, which S3 does not accept with a session
 /// (the AWS SDK set `DisableS3ExpressSessionAuth` for them). See https://docs.aws.amazon.com/AmazonS3/latest/API/API_CopyObject.html
+/// `HeadBucket` of a directory bucket also takes only the credentials of the client, see https://docs.aws.amazon.com/AmazonS3/latest/API/API_HeadBucket.html
 template <typename RequestType>
 constexpr bool is_signed_without_s3express_session = std::is_same_v<RequestType, CreateSessionRequest>
-    || std::is_same_v<RequestType, CopyObjectRequest> || std::is_same_v<RequestType, UploadPartCopyRequest>;
+    || std::is_same_v<RequestType, CopyObjectRequest> || std::is_same_v<RequestType, UploadPartCopyRequest>
+    || std::is_same_v<RequestType, HeadBucketRequest>;
 
 }
 
