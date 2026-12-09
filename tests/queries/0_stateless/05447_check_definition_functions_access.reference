@@ -30,6 +30,12 @@ ALTER ON CLUSTER MODIFY TTL GROUP BY SET
 ACCESS_DENIED
 ALTER ON CLUSTER MODIFY QUERY
 ACCESS_DENIED
+ALTER ON CLUSTER MODIFY QUERY dictGet through WITH
+ACCESS_DENIED
+ALTER ON CLUSTER MODIFY QUERY source table
+ACCESS_DENIED
+Local MODIFY QUERY
+ACCESS_DENIED
 ADD COLUMN IF NOT EXISTS on an existing column
 ACCESS_DENIED
 Distributed sharding key dictGet
@@ -70,11 +76,17 @@ ON CLUSTER unqualified dictionary
 OK
 0	dictGet(\'db.dict\', \'value\', toUInt64(1))
 1	dictGet(\'db.dict\', \'value\', toUInt64(1))
+ON CLUSTER MODIFY QUERY of a refreshable view
+ACCESS_DENIED
+Local MODIFY QUERY of a refreshable view
+ACCESS_DENIED
 Stored definition replay
 OK
 With the privilege
 OK
 With the dictGet privilege
+OK
+MODIFY QUERY dictGet through WITH with the privilege
 OK
 joinGet with column grants
 ACCESS_DENIED

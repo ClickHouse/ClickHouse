@@ -228,7 +228,6 @@ void checkDefinitionFunctionsAccess(const ASTAlterQuery & alter, const ContextPt
         checkExpression(command.order_by, context);
         checkExpression(command.sample_by, context);
         checkExpression(command.ttl, context);
-        checkExpression(command.select, context);
     }
 }
 

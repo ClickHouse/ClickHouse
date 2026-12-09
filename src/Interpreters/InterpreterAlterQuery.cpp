@@ -2,6 +2,8 @@
 #include <Interpreters/InterpreterAlterQuery.h>
 #include <Interpreters/checkDefinitionFunctionsAccess.h>
 #include <Interpreters/InterpreterFactory.h>
+#include <Interpreters/InterpreterSelectQueryAnalyzer.h>
+#include <Storages/StorageMaterializedView.h>
 
 #include <Access/AccessControl.h>
 #include <Access/Common/AccessRightsElement.h>
@@ -106,6 +108,21 @@ namespace ErrorCodes
 
 namespace
 {
+
+/// The hosts of `ON CLUSTER` and the replicas of a `Replicated` database analyze the new query of `MODIFY QUERY`
+/// without the user, so it is analyzed here with the user's context, as `CREATE MATERIALIZED VIEW` does: the tables
+/// it reads, its functions and their objects are checked before the query is handed off.
+void checkModifyQueryAccess(const ASTSelectWithUnionQuery & select, const StoragePtr & view, const ContextPtr & context)
+{
+    auto select_context = Context::createCopy(context);
+    select_context->setAllowCompoundTableIdentifierQualification(false);
+    /// A refreshable view resolves the unqualified names of its query in its own database.
+    if (const auto * materialized_view = view ? view->as<StorageMaterializedView>() : nullptr; materialized_view && materialized_view->isRefreshable())
+        select_context->setCurrentDatabase(view->getStorageID().getDatabaseName());
+
+    (void)InterpreterSelectQueryAnalyzer::getSampleBlock(
+        select.clone(), select_context, SelectQueryOptions{}.analyze().createView().checkSubqueryTableAccess());
+}
 
 /// A `Replicated`-database host applies the statement without the submitting user. `ON CLUSTER` does
 /// not reach this: it is refused unless its hosts run as the initiating user.
@@ -682,6 +699,9 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
                 "on the initiator, so it must be run from a host that has the view",
                 backQuoteIfNeed(alter.getDatabase()), backQuoteIfNeed(alter.getTable()));
 
+        if (modify_query)
+            checkModifyQueryAccess(*modify_query, table, getContext());
+
         DDLQueryOnClusterParams params;
         params.access_to_check = getRequiredAccess(table);
 
@@ -741,6 +761,9 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
 
     if (database->shouldReplicateQuery(getContext(), query_ptr))
     {
+        if (modify_query)
+            checkModifyQueryAccess(*modify_query, table, getContext());
+
         auto guard = DatabaseCatalog::instance().getDDLGuard(table_id.database_name, table_id.table_name, database.get());
         guard->releaseTableLock();
         return database->tryEnqueueReplicatedDDL(

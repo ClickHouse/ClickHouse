@@ -62,6 +62,11 @@ run "ALTER ON CLUSTER ADD COLUMN" "ALTER TABLE $db.dst ON CLUSTER test_shard_loc
 run "ON CLUSTER TTL GROUP BY SET" "CREATE TABLE $db.t_ttl ON CLUSTER test_shard_localhost (s String, d DateTime, x String) ENGINE = MergeTree ORDER BY s TTL d GROUP BY s SET x = any(demangle(x))"
 run "ALTER ON CLUSTER MODIFY TTL GROUP BY SET" "ALTER TABLE $db.dst ON CLUSTER test_shard_localhost MODIFY TTL d GROUP BY s SET d = max(d + length(demangle(s)))"
 run "ALTER ON CLUSTER MODIFY QUERY" "ALTER TABLE $db.mv_dst ON CLUSTER test_shard_localhost MODIFY QUERY SELECT demangle(s) AS s FROM $db.dst"
+# The query of `MODIFY QUERY` is analyzed with the user's context, as for `CREATE MATERIALIZED VIEW`: aliases of `WITH`
+# are resolved, and the tables it reads are checked.
+run "ALTER ON CLUSTER MODIFY QUERY dictGet through WITH" "ALTER TABLE $db.mv_dst ON CLUSTER test_shard_localhost MODIFY QUERY WITH '$db.dict' AS n SELECT toString(dictGet(n, 'value', toUInt64(1))) AS s FROM $db.dst"
+run "ALTER ON CLUSTER MODIFY QUERY source table" "ALTER TABLE $db.mv_dst ON CLUSTER test_shard_localhost MODIFY QUERY SELECT toString(v) AS s FROM $db.j"
+run "Local MODIFY QUERY" "ALTER TABLE $db.mv_dst MODIFY QUERY SELECT demangle(s) AS s FROM $db.dst"
 # Checked also when `IF NOT EXISTS` makes the command a no-op.
 run "ADD COLUMN IF NOT EXISTS on an existing column" "ALTER TABLE $db.dst ADD COLUMN IF NOT EXISTS s String DEFAULT demangle(s)"
 # The grants of the dictionary functions and `joinGet` depend on the object named by the first argument.
@@ -103,6 +108,20 @@ run "ON CLUSTER unqualified dictionary" "ALTER TABLE ${db}_other.dst ON CLUSTER 
 $CLICKHOUSE_CLIENT -q "SELECT database = '$db' || '_repl', default_expression FROM system.columns WHERE database IN ('${db}_repl', '${db}_other') AND name = 'z' ORDER BY ALL" | sed "s/$CLICKHOUSE_DATABASE/db/g"
 $CLICKHOUSE_CLIENT -q "DROP DATABASE ${db}_repl SYNC; DROP DATABASE ${db}_other SYNC;"
 
+# A refreshable view resolves the unqualified names of its query in its own database, so `MODIFY QUERY` is checked
+# against the tables of that database, not of the session.
+$CLICKHOUSE_CLIENT -q "
+    CREATE TABLE $db.rsrc (s String) ENGINE = MergeTree ORDER BY s;
+    CREATE DATABASE ${db}_rv;
+    CREATE TABLE ${db}_rv.rsrc (s String) ENGINE = MergeTree ORDER BY s;
+    CREATE MATERIALIZED VIEW ${db}_rv.rmv REFRESH EVERY 1 HOUR ENGINE = MergeTree ORDER BY s AS SELECT s FROM $db.rsrc;
+    GRANT ALTER ON ${db}_rv.* TO $user;
+    GRANT SET DEFINER ON default TO $user;
+"
+run "ON CLUSTER MODIFY QUERY of a refreshable view" "ALTER TABLE ${db}_rv.rmv ON CLUSTER test_shard_localhost MODIFY QUERY SELECT s FROM rsrc"
+run "Local MODIFY QUERY of a refreshable view" "ALTER TABLE ${db}_rv.rmv MODIFY QUERY SELECT s FROM rsrc"
+$CLICKHOUSE_CLIENT -q "DROP DATABASE ${db}_rv SYNC"
+
 # A definition rebuilt from stored metadata is not checked. `SYSTEM DROP DATABASE REPLICA ... WITH TABLES` recreates
 # the tables stored in Keeper. The replica `s1|r9` is a stub without a database.
 path="/test/${CLICKHOUSE_DATABASE}/rdb"
@@ -119,6 +138,7 @@ $CLICKHOUSE_CLIENT -q "GRANT INTROSPECTION ON *.* TO $user"
 run "With the privilege" "CREATE TABLE $db.t2 (s String) ENGINE = MergeTree ORDER BY demangle(s)"
 $CLICKHOUSE_CLIENT -q "GRANT dictGet ON $db.dict TO $user"
 run "With the dictGet privilege" "CREATE TABLE $db.t_dict3 (s String) ENGINE = Distributed(test_shard_localhost, $db, dst, dictGet('$db.dict', 'value', toUInt64(1)))"
+run "MODIFY QUERY dictGet through WITH with the privilege" "ALTER TABLE $db.mv_dst ON CLUSTER test_shard_localhost MODIFY QUERY WITH '$db.dict' AS n SELECT toString(dictGet(n, 'value', toUInt64(1))) AS s FROM $db.dst"
 # `joinGet` requires `SELECT` on the whole `Join` table: its key columns can differ between the hosts.
 $CLICKHOUSE_CLIENT -q "GRANT SELECT(k, v) ON $db.j TO $user"
 run "joinGet with column grants" "ALTER TABLE $db.dst ON CLUSTER test_shard_localhost ADD COLUMN z UInt64 DEFAULT joinGet('$db.j', 'v', toUInt64(1))"

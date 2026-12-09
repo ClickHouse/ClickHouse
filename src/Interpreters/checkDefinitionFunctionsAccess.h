@@ -13,7 +13,7 @@ class ASTAlterQuery;
 /// replicas do not run as the user.
 void checkDefinitionFunctionsAccess(const ASTCreateQuery & create, const ContextPtr & context);
 
-/// Same for `ALTER`. Mutation commands are not checked.
+/// Same for `ALTER`, except mutation commands and the query of `MODIFY QUERY`, which is analyzed with the user's context.
 void checkDefinitionFunctionsAccess(const ASTAlterQuery & alter, const ContextPtr & context);
 
 }
