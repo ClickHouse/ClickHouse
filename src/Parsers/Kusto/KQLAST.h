@@ -4,6 +4,7 @@
 #include <base/types.h>
 
 #include <memory>
+#include <utility>
 #include <vector>
 
 
@@ -157,6 +158,57 @@ struct KQLTabularExpression
 {
     KQLSourcePtr source;
     std::vector<KQLOperatorPtr> operators;
+
+    KQLTabularExpression() = default;
+    KQLTabularExpression(const KQLTabularExpression &) = default;
+    ~KQLTabularExpression();
+
+private:
+    /// Links the expressions that the destructor is about to release.
+    KQLTabularExpressionPtr next_to_release;
 };
+
+/// Releases the nested expressions in a loop and without allocating, because a chain of `let`
+/// bindings nests them deeper than a recursive destructor can go.
+inline KQLTabularExpression::~KQLTabularExpression()
+{
+    KQLTabularExpressionPtr head;
+
+    /// Queues the inputs that have no other owner and drops the reference to the rest,
+    /// so that the node holding them releases nothing on its own.
+    const auto detach = [&head](std::vector<KQLTabularExpressionPtr> & inputs)
+    {
+        for (auto & input : inputs)
+        {
+            if (input.use_count() == 1)
+            {
+                input->next_to_release = std::move(head);
+                head = std::move(input);
+            }
+            else
+            {
+                input.reset();
+            }
+        }
+    };
+
+    /// A source or an operator that another expression shares stays intact for that owner.
+    const auto detach_inputs = [&detach](KQLTabularExpression & expression)
+    {
+        if (expression.source.use_count() == 1)
+            detach(expression.source->inputs);
+        for (auto & op : expression.operators)
+            if (op.use_count() == 1)
+                detach(op->inputs);
+    };
+
+    detach_inputs(*this);
+    while (head)
+    {
+        KQLTabularExpressionPtr current = std::move(head);
+        head = std::move(current->next_to_release);
+        detach_inputs(*current);
+    }
+}
 
 }

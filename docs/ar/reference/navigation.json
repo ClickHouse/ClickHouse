@@ -1,17 +1,17 @@
 {
-  "item": "المرجع",
+  "item": "Reference",
   "pages": [
     "ar/reference/home",
     {
       "expandable": true,
       "expanded": true,
-      "group": "مرجع SQL",
+      "group": "SQL Reference",
       "pages": [
         "ar/reference/syntax",
         {
           "expandable": true,
           "expanded": false,
-          "group": "العبارات",
+          "group": "Statements",
           "pages": [
             "ar/reference/statements/index",
             {
@@ -25,7 +25,9 @@
                 "ar/reference/statements/alter/comment",
                 "ar/reference/statements/alter/constraint",
                 "ar/reference/statements/alter/database-comment",
+                "ar/reference/statements/alter/database-setting",
                 "ar/reference/statements/alter/delete",
+                "ar/reference/statements/alter/execute",
                 "ar/reference/statements/alter/named-collection",
                 "ar/reference/statements/alter/order-by",
                 "ar/reference/statements/alter/partition",
@@ -65,7 +67,7 @@
                     "ar/reference/statements/create/dictionary/lifetime",
                     {
                       "expanded": false,
-                      "group": "التخطيطات",
+                      "group": "Layouts",
                       "pages": [
                         "ar/reference/statements/create/dictionary/layouts/overview",
                         "ar/reference/statements/create/dictionary/layouts/flat",
@@ -77,6 +79,7 @@
                         "ar/reference/statements/create/dictionary/layouts/range-hashed",
                         "ar/reference/statements/create/dictionary/layouts/hierarchical",
                         "ar/reference/statements/create/dictionary/layouts/naive-bayes",
+                        "ar/reference/statements/create/dictionary/layouts/xgboost",
                         "ar/reference/statements/create/dictionary/layouts/polygon",
                         "ar/reference/statements/create/dictionary/layouts/ip-trie",
                         "ar/reference/statements/create/dictionary/layouts/regexp-tree"
@@ -84,7 +87,7 @@
                     },
                     {
                       "expanded": false,
-                      "group": "المصادر",
+                      "group": "Sources",
                       "pages": [
                         "ar/reference/statements/create/dictionary/sources/overview",
                         "ar/reference/statements/create/dictionary/sources/local-file",
@@ -108,8 +111,10 @@
                 "ar/reference/statements/create/masking-policy",
                 "ar/reference/statements/create/function",
                 "ar/reference/statements/create/handler",
+                "ar/reference/statements/create/skipping-index",
                 "ar/reference/statements/create/named-collection",
                 "ar/reference/statements/create/quota",
+                "ar/reference/statements/create/resource",
                 "ar/reference/statements/create/role",
                 "ar/reference/statements/create/row-policy",
                 "ar/reference/statements/create/settings-profile",
@@ -125,10 +130,12 @@
                 },
                 "ar/reference/statements/create/token",
                 "ar/reference/statements/create/user",
-                "ar/reference/statements/create/view"
+                "ar/reference/statements/create/view",
+                "ar/reference/statements/create/workload"
               ]
             },
             "ar/reference/statements/delete",
+            "ar/reference/statements/describe-filesystem-cache",
             "ar/reference/statements/describe-table",
             "ar/reference/statements/detach",
             "ar/reference/statements/distributed-ddl",
@@ -175,6 +182,7 @@
                 "ar/reference/statements/select/qualify",
                 "ar/reference/statements/select/replace_modifier",
                 "ar/reference/statements/select/sample",
+                "ar/reference/statements/select/shuffle",
                 "ar/reference/statements/select/union",
                 "ar/reference/statements/select/where",
                 "ar/reference/statements/select/with"
@@ -184,6 +192,7 @@
             "ar/reference/statements/set",
             "ar/reference/statements/show",
             "ar/reference/statements/system",
+            "ar/reference/statements/transactions",
             "ar/reference/statements/truncate",
             "ar/reference/statements/undrop",
             "ar/reference/statements/update",
@@ -193,7 +202,7 @@
         {
           "expandable": true,
           "expanded": false,
-          "group": "المعاملات",
+          "group": "Operators",
           "pages": [
             "ar/reference/operators/index"
           ]
@@ -203,12 +212,12 @@
     {
       "expandable": true,
       "expanded": false,
-      "group": "أنواع البيانات",
+      "group": "Data Types",
       "pages": [
         "ar/reference/data-types/index",
         {
           "expanded": false,
-          "group": "الأنواع الرقمية",
+          "group": "Numeric types",
           "pages": [
             "ar/reference/data-types/int-uint",
             "ar/reference/data-types/float",
@@ -218,7 +227,7 @@
         },
         {
           "expanded": false,
-          "group": "الأنواع النصية",
+          "group": "String types",
           "pages": [
             "ar/reference/data-types/string",
             "ar/reference/data-types/fixedstring"
@@ -226,7 +235,7 @@
         },
         {
           "expanded": false,
-          "group": "أنواع التاريخ والوقت",
+          "group": "Date and time types",
           "pages": [
             "ar/reference/data-types/date",
             "ar/reference/data-types/date32",
@@ -238,7 +247,7 @@
         },
         {
           "expanded": false,
-          "group": "أنواع الشبكات",
+          "group": "Network types",
           "pages": [
             "ar/reference/data-types/ipv4",
             "ar/reference/data-types/ipv6"
@@ -246,7 +255,7 @@
         },
         {
           "expanded": false,
-          "group": "الأنواع المركّبة",
+          "group": "Composite types",
           "pages": [
             "ar/reference/data-types/array",
             "ar/reference/data-types/tuple",
@@ -256,7 +265,7 @@
         },
         {
           "expanded": false,
-          "group": "الأنواع شبه المهيكلة",
+          "group": "Semi-structured types",
           "pages": [
             "ar/reference/data-types/newjson",
             "ar/reference/data-types/dynamic",
@@ -265,7 +274,7 @@
         },
         {
           "expanded": false,
-          "group": "الأنواع التي تقبل القيم الفارغة والأنواع الاختيارية",
+          "group": "Nullable and optional types",
           "pages": [
             "ar/reference/data-types/nullable",
             "ar/reference/data-types/lowcardinality"
@@ -273,7 +282,7 @@
         },
         {
           "expanded": false,
-          "group": "الأنواع المتخصصة",
+          "group": "Specialized types",
           "pages": [
             "ar/reference/data-types/uuid",
             "ar/reference/data-types/enum",
@@ -284,7 +293,7 @@
         },
         {
           "expanded": false,
-          "group": "أنواع الدوال التجميعية",
+          "group": "Aggregate function types",
           "pages": [
             "ar/reference/data-types/aggregatefunction",
             "ar/reference/data-types/simpleaggregatefunction"
@@ -292,7 +301,7 @@
         },
         {
           "expanded": false,
-          "group": "أنواع البيانات الخاصة",
+          "group": "Special Data Types",
           "pages": [
             "ar/reference/data-types/special-data-types/index",
             "ar/reference/data-types/special-data-types/expression",
@@ -302,7 +311,7 @@
           ]
         },
         {
-          "group": "الترميز الثنائي",
+          "group": "Binary encoding",
           "pages": [
             "ar/reference/data-types/data-types-binary-encoding"
           ]
@@ -312,17 +321,17 @@
     {
       "expandable": true,
       "expanded": false,
-      "group": "المحركات",
+      "group": "Engines",
       "pages": [
         "ar/reference/engines/engines",
         {
           "expanded": false,
-          "group": "محركات الجداول",
+          "group": "Table Engines",
           "pages": [
             "ar/reference/engines/table-engines/index",
             {
               "expanded": false,
-              "group": "التكاملات",
+              "group": "Integrations",
               "pages": [
                 "ar/reference/engines/table-engines/integrations/index",
                 "ar/reference/engines/table-engines/integrations/arrowflight",
@@ -330,6 +339,7 @@
                 "ar/reference/engines/table-engines/integrations/azureBlobStorage",
                 "ar/reference/engines/table-engines/integrations/bigquery",
                 "ar/reference/engines/table-engines/integrations/deltalake",
+                "ar/reference/engines/table-engines/integrations/elasticsearch",
                 "ar/reference/engines/table-engines/integrations/embedded-rocksdb",
                 "ar/reference/engines/table-engines/integrations/ExternalDistributed",
                 "ar/reference/engines/table-engines/integrations/hdfs",
@@ -340,9 +350,11 @@
                 "ar/reference/engines/table-engines/integrations/kafka",
                 "ar/reference/engines/table-engines/integrations/materialized-postgresql",
                 "ar/reference/engines/table-engines/integrations/mongodb",
+                "ar/reference/engines/table-engines/integrations/mssql",
                 "ar/reference/engines/table-engines/integrations/mysql",
                 "ar/reference/engines/table-engines/integrations/nats",
                 "ar/reference/engines/table-engines/integrations/odbc",
+                "ar/reference/engines/table-engines/integrations/oracle",
                 "ar/reference/engines/table-engines/integrations/paimon",
                 "ar/reference/engines/table-engines/integrations/postgresql",
                 "ar/reference/engines/table-engines/integrations/rabbitmq",
@@ -356,7 +368,7 @@
             },
             {
               "expanded": false,
-              "group": "عائلة Log",
+              "group": "Log Family",
               "pages": [
                 "ar/reference/engines/table-engines/log-family/index",
                 "ar/reference/engines/table-engines/log-family/log",
@@ -366,7 +378,7 @@
             },
             {
               "expanded": false,
-              "group": "عائلة MergeTree",
+              "group": "MergeTree Family",
               "pages": [
                 "ar/reference/engines/table-engines/mergetree-family/index",
                 "ar/reference/engines/table-engines/mergetree-family/mergetree",
@@ -385,7 +397,7 @@
             },
             {
               "expanded": false,
-              "group": "أنواع خاصة",
+              "group": "Special",
               "pages": [
                 "ar/reference/engines/table-engines/special/index",
                 "ar/reference/engines/table-engines/special/alias",
@@ -412,7 +424,7 @@
         },
         {
           "expanded": false,
-          "group": "محركات قواعد البيانات",
+          "group": "Database Engines",
           "pages": [
             "ar/reference/engines/database-engines/index",
             "ar/reference/engines/database-engines/atomic",
@@ -441,12 +453,12 @@
     {
       "expandable": true,
       "expanded": false,
-      "group": "الدوال",
+      "group": "Functions",
       "pages": [
         "ar/reference/functions/index",
         {
           "expanded": false,
-          "group": "الدوال العادية",
+          "group": "Regular functions",
           "pages": [
             "ar/reference/functions/regular-functions/overview",
             "ar/reference/functions/regular-functions/ai-functions",
@@ -468,7 +480,7 @@
             "ar/reference/functions/regular-functions/functions-for-nulls",
             {
               "expanded": false,
-              "group": "البيانات الجغرافية",
+              "group": "Geo",
               "pages": [
                 "ar/reference/functions/regular-functions/geo/index",
                 "ar/reference/functions/regular-functions/geo/coordinates",
@@ -512,7 +524,7 @@
         },
         {
           "expanded": false,
-          "group": "الدوال التجميعية",
+          "group": "Aggregate Functions",
           "pages": [
             "ar/reference/functions/aggregate-functions/index",
             "ar/reference/functions/aggregate-functions/combinators",
@@ -520,7 +532,7 @@
             "ar/reference/functions/aggregate-functions/parametric-functions",
             {
               "expanded": false,
-              "group": "المرجع",
+              "group": "Reference",
               "pages": [
                 "ar/reference/functions/aggregate-functions/reference-index",
                 "ar/reference/functions/aggregate-functions/aggThrow",
@@ -583,7 +595,10 @@
                 "ar/reference/functions/aggregate-functions/groupBitOr",
                 "ar/reference/functions/aggregate-functions/groupBitXor",
                 "ar/reference/functions/aggregate-functions/groupConcat",
+                "ar/reference/functions/aggregate-functions/groupConvexHull",
                 "ar/reference/functions/aggregate-functions/groupFormat",
+                "ar/reference/functions/aggregate-functions/groupPolygonIntersection",
+                "ar/reference/functions/aggregate-functions/groupPolygonUnion",
                 "ar/reference/functions/aggregate-functions/groupUniqArray",
                 "ar/reference/functions/aggregate-functions/intervalLengthSum",
                 "ar/reference/functions/aggregate-functions/kolmogorovSmirnovTest",
@@ -597,6 +612,7 @@
                 "ar/reference/functions/aggregate-functions/maxIntersectionsPosition",
                 "ar/reference/functions/aggregate-functions/maxMap",
                 "ar/reference/functions/aggregate-functions/meanZTest",
+                "ar/reference/functions/aggregate-functions/merge",
                 "ar/reference/functions/aggregate-functions/mergedJSONPatch",
                 "ar/reference/functions/aggregate-functions/median",
                 "ar/reference/functions/aggregate-functions/min",
@@ -674,6 +690,7 @@
                 "ar/reference/functions/aggregate-functions/timeSeriesCountToGrid",
                 "ar/reference/functions/aggregate-functions/timeSeriesDeltaToGrid",
                 "ar/reference/functions/aggregate-functions/timeSeriesDerivToGrid",
+                "ar/reference/functions/aggregate-functions/timeSeriesDoubleExponentialSmoothingToGrid",
                 "ar/reference/functions/aggregate-functions/timeSeriesFirstToGrid",
                 "ar/reference/functions/aggregate-functions/timeSeriesGroupArray",
                 "ar/reference/functions/aggregate-functions/timeSeriesIncreaseToGrid",
@@ -719,7 +736,7 @@
         },
         {
           "expanded": false,
-          "group": "دالات الجداول",
+          "group": "Table functions",
           "pages": [
             "ar/reference/functions/table-functions/index",
             "ar/reference/functions/table-functions/arrowflight",
@@ -730,6 +747,7 @@
             "ar/reference/functions/table-functions/deltalake",
             "ar/reference/functions/table-functions/deltalakeCluster",
             "ar/reference/functions/table-functions/dictionary",
+            "ar/reference/functions/table-functions/elasticsearch",
             "ar/reference/functions/table-functions/executable",
             "ar/reference/functions/table-functions/eval",
             "ar/reference/functions/table-functions/file",
@@ -756,10 +774,12 @@
             "ar/reference/functions/table-functions/mergeTreeProjection",
             "ar/reference/functions/table-functions/mergeTreeTextIndex",
             "ar/reference/functions/table-functions/mongodb",
+            "ar/reference/functions/table-functions/mssql",
             "ar/reference/functions/table-functions/mysql",
             "ar/reference/functions/table-functions/null",
             "ar/reference/functions/table-functions/numbers",
             "ar/reference/functions/table-functions/odbc",
+            "ar/reference/functions/table-functions/oracle",
             "ar/reference/functions/table-functions/paimon",
             "ar/reference/functions/table-functions/paimonCluster",
             "ar/reference/functions/table-functions/postgresql",
@@ -776,6 +796,7 @@
             "ar/reference/functions/table-functions/timeSeriesSamples",
             "ar/reference/functions/table-functions/timeSeriesSelector",
             "ar/reference/functions/table-functions/timeSeriesTags",
+            "ar/reference/functions/table-functions/timeSeriesTimeRanges",
             "ar/reference/functions/table-functions/url",
             "ar/reference/functions/table-functions/urlCluster",
             "ar/reference/functions/table-functions/values",
@@ -786,7 +807,7 @@
         },
         {
           "expanded": false,
-          "group": "دوال النوافذ",
+          "group": "Window functions",
           "pages": [
             "ar/reference/functions/window-functions/index",
             "ar/reference/functions/window-functions/cume_dist",
@@ -806,7 +827,7 @@
           ]
         },
         {
-          "group": "الدوال المعرّفة من قِبل المستخدم",
+          "group": "User Defined Functions",
           "pages": [
             "ar/reference/functions/regular-functions/udf",
             "ar/reference/functions/regular-functions/wasm_udf"
@@ -817,7 +838,7 @@
     {
       "expandable": true,
       "expanded": false,
-      "group": "الصيغ",
+      "group": "Formats",
       "pages": [
         "ar/reference/formats/index",
         {
@@ -896,6 +917,7 @@
             "ar/reference/formats/JSON/format-settings"
           ]
         },
+        "ar/reference/formats/LaTeX",
         {
           "expanded": false,
           "group": "LineAsString",
@@ -999,13 +1021,16 @@
         },
         "ar/reference/formats/Values",
         "ar/reference/formats/Vertical",
+        "ar/reference/formats/Vortex",
+        "ar/reference/formats/XLS",
+        "ar/reference/formats/XLSX",
         "ar/reference/formats/XML"
       ]
     },
     {
       "expandable": true,
       "expanded": false,
-      "group": "الإعدادات",
+      "group": "Settings",
       "pages": [
         "ar/reference/settings/index",
         {
@@ -1026,7 +1051,7 @@
     {
       "expandable": true,
       "expanded": false,
-      "group": "جداول النظام",
+      "group": "System Tables",
       "pages": [
         "ar/reference/system-tables/overview",
         "ar/reference/system-tables/aggregate_function_combinators",
@@ -1047,6 +1072,7 @@
         "ar/reference/system-tables/blob_storage_log",
         "ar/reference/system-tables/build_options",
         "ar/reference/system-tables/certificates",
+        "ar/reference/system-tables/changelog",
         "ar/reference/system-tables/clusters",
         "ar/reference/system-tables/codecs",
         "ar/reference/system-tables/collations",
@@ -1055,6 +1081,7 @@
         "ar/reference/system-tables/completions",
         "ar/reference/system-tables/constraints",
         "ar/reference/system-tables/contributors",
+        "ar/reference/system-tables/connections",
         "ar/reference/system-tables/crash_log",
         "ar/reference/system-tables/current_roles",
         "ar/reference/system-tables/dashboards",
@@ -1102,6 +1129,7 @@
         "ar/reference/system-tables/iceberg_files",
         "ar/reference/system-tables/iceberg_history",
         "ar/reference/system-tables/iceberg_metadata_log",
+        "ar/reference/system-tables/iceberg_metadata_log_entries",
         "ar/reference/system-tables/information_schema",
         "ar/reference/system-tables/instrumentation",
         "ar/reference/system-tables/jemalloc_arena_bins",
@@ -1210,7 +1238,7 @@
       ]
     },
     {
-      "group": "بحيرات البيانات",
+      "group": "Data Lakes",
       "pages": [
         "ar/reference/datalakes"
       ]
