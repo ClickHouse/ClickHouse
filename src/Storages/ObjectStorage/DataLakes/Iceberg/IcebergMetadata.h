@@ -123,7 +123,7 @@ public:
     bool supportsWrites() const override { return true; }
     bool supportsParallelInsert() const override { return true; }
 
-    std::optional<String> getRefreshCursor(ContextPtr local_context) const override;
+    std::optional<String> getRefreshCursor(ContextPtr local_context, const UUID & view_uuid) const override;
 
     IcebergHistory getHistory(ContextPtr local_context) const;
     IcebergMetadataLogEntries getMetadataLogEntries(ContextPtr local_context) const;

@@ -210,7 +210,7 @@ public:
     /// True when the target commits the refresh cursor atomically with the data (Iceberg on a CAS catalog),
     /// so the refresh reads/persists the cursor here instead of in the Keeper znode.
     bool isTransactionalRefreshTarget();
-    CursorTreeNodePtr loadRefreshCursor(ContextPtr query_context);
+    CursorTreeNodePtr loadRefreshCursor(ContextPtr query_context, const UUID & view_uuid);
 
     std::optional<UInt64> totalRows(ContextPtr query_context) const override;
     std::optional<UInt64> totalRowsInSnapshot(const StorageSnapshotPtr & storage_snapshot, ContextPtr query_context) const override;

@@ -1,8 +1,11 @@
 #pragma once
 
+#include <map>
+#include <optional>
 #include <pcg_random.hpp>
 #include "config.h"
 
+#include <Core/UUID.h>
 #include <DataTypes/IDataType.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/FileNamesGenerator.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergPath.h>
@@ -13,6 +16,23 @@ namespace DB
 {
 
 #if USE_AVRO
+
+/// The cursor of an incremental refreshable view, as stored, to commit in the summary of an `append` snapshot.
+struct RefreshCursorUpdate
+{
+    /// `Nil` for a view in a database without UUIDs: only the legacy key is written.
+    UUID view_uuid;
+    String cursor;
+};
+
+/// `clickhouse.refresh-cursor.<view uuid>`: each view keeps its own cursor, so several views can write to one table.
+String refreshCursorSummaryKey(const UUID & view_uuid);
+/// True for a per-view key and for the legacy `clickhouse.refresh-cursor`, which is not bound to a view.
+bool isRefreshCursorSummaryKey(const String & key);
+/// Copies all refresh cursors of the parent summary into the summary of the next snapshot.
+void carryForwardRefreshCursors(Poco::JSON::Object & summary, const Poco::JSON::Object & parent_summary);
+/// The cursor of the view among the refresh cursors of a summary; the legacy one only while no view has its own.
+std::optional<String> selectRefreshCursor(const std::map<String, String> & cursors, const UUID & view_uuid);
 
 /// Files the snapshot takes out of the table. A `replace` snapshot both adds and removes, and
 /// the table-wide `total-*` counters only stay right if the removals are subtracted from them.
@@ -66,7 +86,7 @@ public:
         std::optional<Int64> user_defined_timestamp = std::nullopt,
         SnapshotOperation operation = SnapshotOperation::Append,
         /// Incremental refreshable-MV cursor to embed in the summary of an `append` snapshot (see `f_refresh_cursor`).
-        const std::optional<String> & refresh_cursor = std::nullopt,
+        const std::optional<RefreshCursorUpdate> & refresh_cursor = std::nullopt,
         const SnapshotRemovals & removals = {});
 
     /// Create a manifest-only rewrite snapshot (`replace` operation) carrying `total-*` counters forward so `OPTIMIZE ... MANIFEST` is idempotent.

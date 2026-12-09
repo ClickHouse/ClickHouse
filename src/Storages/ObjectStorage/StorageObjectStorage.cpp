@@ -565,12 +565,12 @@ bool StorageObjectStorage::isTransactionalRefreshTarget()
     return true;
 }
 
-CursorTreeNodePtr StorageObjectStorage::loadRefreshCursor(ContextPtr query_context)
+CursorTreeNodePtr StorageObjectStorage::loadRefreshCursor(ContextPtr query_context, const UUID & view_uuid)
 {
     auto metadata = getExternalMetadata(query_context);
     if (!metadata)
         return nullptr;
-    auto stored = metadata->getRefreshCursor(query_context);
+    auto stored = metadata->getRefreshCursor(query_context, view_uuid);
     if (!stored || stored->empty())
         return nullptr;
     return refreshCursorFromStorage(*stored);
