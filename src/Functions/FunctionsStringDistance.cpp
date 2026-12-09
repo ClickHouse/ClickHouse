@@ -203,7 +203,7 @@ struct ByteJaccardIndexImpl
 
     static ResultType index(const Set & haystack_set, const Set & needle_set)
     {
-        using CalcType = std::conditional_t<is_utf8, UInt32, UInt8>;
+        using CalcType = UInt32;
 
         CalcType intersection = 0;
         CalcType union_size = 0;
@@ -223,10 +223,19 @@ struct ByteJaccardIndexImpl
         }
         else
         {
-            for (size_t i = 0; i < SetASCII::max_size; ++i)
+            /// A half sums to at most 128, so UInt8 partial sums keep the loop on 8-bit vector lanes.
+            constexpr size_t half = SetASCII::max_size / 2;
+            for (size_t begin = 0; begin < SetASCII::max_size; begin += half)
             {
-                intersection += (haystack_set.has[i] & needle_set.has[i]);
-                union_size += (haystack_set.has[i] | needle_set.has[i]);
+                UInt8 half_intersection = 0;
+                UInt8 half_union = 0;
+                for (size_t i = begin; i < begin + half; ++i)
+                {
+                    half_intersection += (haystack_set.has[i] & needle_set.has[i]);
+                    half_union += (haystack_set.has[i] | needle_set.has[i]);
+                }
+                intersection += half_intersection;
+                union_size += half_union;
             }
         }
 
