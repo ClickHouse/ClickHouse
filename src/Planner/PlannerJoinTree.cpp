@@ -3055,6 +3055,13 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
                 {
                     auto sample_block = std::make_shared<const Block>(storage_snapshot->getSampleBlockForColumns(columns_names));
 
+                    /// The receiver rebuilds the read from these modifiers alone; a storage that re-analyzes
+                    /// a query applies only the table's own modifiers.
+                    auto table_expression_modifiers
+                        = table_expression_query_info.table_expression_modifiers.value_or(TableExpressionModifiers{});
+                    if (!storage->readRequiresAnalyzedQuery() && table_expression_query_info.isFinal())
+                        table_expression_modifiers.setHasFinal(true);
+
                     if (table_node)
                     {
                         String table_name;
@@ -3066,7 +3073,7 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
                         auto reading_from_table = std::make_unique<ReadFromTableStep>(
                             sample_block,
                             table_name,
-                            table_expression_query_info.table_expression_modifiers.value_or(TableExpressionModifiers{}));
+                            table_expression_modifiers);
 
                         query_plan.addStep(std::move(reading_from_table));
                     }
@@ -3089,7 +3096,7 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
                         auto reading_from_table_function = std::make_unique<ReadFromTableFunctionStep>(
                             sample_block,
                             std::move(table_function_serialized_ast),
-                            table_expression_query_info.table_expression_modifiers.value_or(TableExpressionModifiers{}));
+                            table_expression_modifiers);
 
                         query_plan.addStep(std::move(reading_from_table_function));
                     }

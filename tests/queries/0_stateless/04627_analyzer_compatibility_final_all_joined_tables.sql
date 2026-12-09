@@ -41,5 +41,27 @@ SELECT count() FROM t_left AS l INNER JOIN t_right AS r FINAL ON r.id = l.right_
 SELECT count() FROM t_left AS l INNER JOIN t_right AS r FINAL ON r.id = l.right_id
 SETTINGS analyzer_compatibility_apply_final_to_all_joined_tables = 1;
 
+SELECT 'FINAL on the left table only, compatibility setting enabled, query plan serialized for a shard';
+SELECT count() FROM remote('127.0.0.1', currentDatabase(), t_left) AS l FINAL INNER JOIN t_right AS r ON r.id = l.right_id
+SETTINGS analyzer_compatibility_apply_final_to_all_joined_tables = 1, prefer_localhost_replica = 0, serialize_query_plan = 1;
+SELECT count() FROM remote('127.0.0.1', currentDatabase(), t_left) AS l FINAL INNER JOIN t_right AS r ON r.id = l.right_id
+SETTINGS analyzer_compatibility_apply_final_to_all_joined_tables = 1, prefer_localhost_replica = 0, serialize_query_plan = 0;
+SELECT count() FROM remote('127.0.0.1', currentDatabase(), t_left) AS l FINAL INNER JOIN t_right AS r ON r.id = l.right_id
+SETTINGS prefer_localhost_replica = 0, serialize_query_plan = 1;
+
+SELECT 'A Merge table applies only its own modifiers, with and without a serialized query plan';
+DROP TABLE IF EXISTS t_right_merge;
+CREATE TABLE t_right_merge AS t_right ENGINE = Merge(currentDatabase(), '^t_right$');
+SELECT count() FROM remote('127.0.0.1', currentDatabase(), t_left) AS l FINAL INNER JOIN t_right_merge AS r ON r.id = l.right_id
+SETTINGS analyzer_compatibility_apply_final_to_all_joined_tables = 1, prefer_localhost_replica = 0, serialize_query_plan = 0;
+SELECT count() FROM remote('127.0.0.1', currentDatabase(), t_left) AS l FINAL INNER JOIN t_right_merge AS r ON r.id = l.right_id
+SETTINGS analyzer_compatibility_apply_final_to_all_joined_tables = 1, prefer_localhost_replica = 0, serialize_query_plan = 1;
+DROP TABLE t_right_merge;
+
+SELECT 'FINAL on the left table only, compatibility setting enabled, distributed query plan';
+SELECT count() FROM t_left AS l FINAL INNER JOIN t_right AS r ON r.id = l.right_id
+SETTINGS analyzer_compatibility_apply_final_to_all_joined_tables = 1, make_distributed_plan = 1, distributed_plan_execute_locally = 1,
+    distributed_plan_fallback_to_local_execution = 0, enable_parallel_replicas = 0, max_rows_to_group_by = 0;
+
 DROP TABLE t_left;
 DROP TABLE t_right;

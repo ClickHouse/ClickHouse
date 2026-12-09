@@ -8580,7 +8580,8 @@ void ReadFromMergeTree::serialize(Serialization & ctx) const
     const auto & table_expression_modifiers = query_info.table_expression_modifiers;
 
     UInt8 flags = 0;
-    if (table_expression_modifiers && table_expression_modifiers->hasFinal())
+    /// isFinal, not the modifiers: a table without modifiers can be read with the query-level FINAL.
+    if (query_info.isFinal())
         flags |= 1;
     if (table_expression_modifiers && table_expression_modifiers->hasSampleSizeRatio())
         flags |= 2;
