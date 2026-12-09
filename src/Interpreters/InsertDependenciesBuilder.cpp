@@ -19,6 +19,7 @@
 #include <Storages/StorageDistributed.h>
 #include <Storages/StorageMaterializedView.h>
 #include <Storages/StorageProxy.h>
+#include <Storages/StorageTimeSeries.h>
 #include <Storages/StorageValues.h>
 
 #include <DataTypes/DataTypeEnum.h>
@@ -1132,6 +1133,18 @@ bool InsertDependenciesBuilder::insertReachesDestination(
     }
     if (const auto * proxy = dynamic_cast<const StorageProxy *>(storage.get()))
         return insertReachesDestination(proxy->getNested(), context, predicate, depth + 1);
+    /// `TimeSeries` writes into its targets through nested `INSERT`s.
+    if (const auto * time_series = dynamic_cast<const StorageTimeSeries *>(storage.get()))
+    {
+        for (const auto kind : StorageTimeSeries::getTargetKinds())
+        {
+            if (!time_series->hasTarget(kind))
+                continue;
+            auto target = time_series->tryGetTargetTable(kind, context);
+            if (!target || insertReachesDestination(target, context, predicate, depth + 1))
+                return true;
+        }
+    }
 
     return false;
 }

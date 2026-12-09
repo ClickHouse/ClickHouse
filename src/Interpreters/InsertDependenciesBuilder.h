@@ -235,7 +235,7 @@ public:
         const StoragePtr & storage, ContextPtr context, bool preserve_input_order, size_t depth = 0);
 
     /// Whether an `INSERT` into `storage` can reach a destination for which `predicate` is true: `storage` itself,
-    /// its dependent views, and the tables reached through `Alias`, `MaterializedView` and proxy hops.
+    /// its dependent views, and the tables reached through `Alias`, `MaterializedView`, proxy and `TimeSeries` hops.
     /// Fails closed like `forwardedInsertHidesSerialDestination`.
     static bool insertReachesDestination(
         const StoragePtr & storage, ContextPtr context, const std::function<bool(const StoragePtr &)> & predicate, size_t depth = 0);
