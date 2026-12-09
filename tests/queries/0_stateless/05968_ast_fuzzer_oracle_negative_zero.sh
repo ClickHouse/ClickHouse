@@ -60,3 +60,37 @@ done
 
 echo "oracle mismatches: $mismatches"
 echo "DISTINCT via GROUP BY checked: $([[ $(group_by_reads) -gt 0 ]] && echo 1 || echo 0)"
+
+# Long rows with many `-0` tokens, where the grouped side shows `0` for the `-0` of `x`: the comparison
+# normalizes each row in one pass. It used to take a pass per token, seconds per row of this size.
+$CLICKHOUSE_CLIENT --query "
+    CREATE TABLE t_negative_zero_long (x Float64, s String) ENGINE = Memory;
+    INSERT INTO t_negative_zero_long SELECT -0., repeat('-0,', 400000);
+    INSERT INTO t_negative_zero_long SELECT 0., repeat('-0,', 400000);
+"
+
+long_group_by_reads()
+{
+    $CLICKHOUSE_CLIENT --query "
+        SYSTEM FLUSH LOGS query_log;
+        SELECT count() FROM system.query_log
+        WHERE event_date >= yesterday() AND type = 'QueryFinish' AND is_internal
+            AND current_database = currentDatabase() AND query ILIKE '%GROUP BY%'
+            AND has(tables, currentDatabase() || '.t_negative_zero_long')"
+}
+
+long_rounds=$(for _ in $(seq 1 10); do echo "SELECT DISTINCT x, s FROM t_negative_zero_long;"; done)
+long_mismatches=0
+for _ in $(seq 1 3)
+do
+    batch_mismatches=$($CLICKHOUSE_CLIENT --ignore-error --query "
+        SET send_logs_level = 'none';
+        SET max_threads = 1, optimize_group_by_function_keys = 0;
+        SET ast_fuzzer_runs = 1, ast_fuzzer_oracle = 1;
+        $long_rounds
+    " 2>&1 >/dev/null | grep -c 'oracle mismatch')
+    long_mismatches=$((long_mismatches + batch_mismatches))
+    [[ $(long_group_by_reads) -gt 0 ]] && break
+done
+
+echo "long rows: oracle mismatches $long_mismatches, checked $([[ $(long_group_by_reads) -gt 0 ]] && echo 1 || echo 0)"

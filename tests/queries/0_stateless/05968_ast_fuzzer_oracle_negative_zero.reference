@@ -1,2 +1,3 @@
 oracle mismatches: 0
 DISTINCT via GROUP BY checked: 1
+long rows: oracle mismatches 0, checked 1
