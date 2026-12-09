@@ -228,6 +228,12 @@ struct IdentifierResolveScope
     /// nullptr when not resolving any JOIN ON or ARRAY JOIN expression
     const IQueryTreeNode * resolving_join_on_expression = nullptr;
 
+    /** True while the `PREWHERE` expression of this query is being resolved, including the scopes of the lambdas in it.
+      * `PREWHERE` is evaluated by reading a single table before the join, so a matcher in a lambda there takes the
+      * `USING` columns of the left table expression with their storage types, see `resolveUnqualifiedMatcher`.
+      */
+    bool in_prewhere = false;
+
     /// JOINs count
     size_t joins_count = 0;
 
