@@ -2630,6 +2630,11 @@ Pipe ReadFromMergeTree::spreadMarkRangesAmongStreamsWithOrder(
         if (!settings[Setting::read_in_order_use_buffering])
             return false;
 
+        /// 0 is the value under `compatibility` below 26.12, so it must give the plan of
+        /// those versions.
+        if (settings[Setting::read_in_order_max_bytes_to_prefetch] == 0)
+            return false;
+
         /// With `read_in_order_use_virtual_row_per_block`, the sources emit zero-row virtual-row
         /// chunks carrying a primary key block in `ChunkInfo`, which `Chunk::allocatedBytes`
         /// does not count, so the read-ahead budget would not bound them. `SortingStep` disables
