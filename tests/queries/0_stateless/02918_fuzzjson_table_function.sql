@@ -1,5 +1,5 @@
--- Tags: no-parallel, no-replicated-database: Named collection is used
---
+-- Tags: no-parallel, no-replicated-database
+-- Tag no-replicated-database: named collections are not replicated, so the other replicas cannot create the tables
 SET explain_query_plan_default = 'legacy';
 
 DROP NAMED COLLECTION IF EXISTS 02918_json_fuzzer;
