@@ -81,6 +81,7 @@ for spec in 's Tuple(v Tuple(x Int64))|s.v' \
     " < /dev/null >"${BASE_DIR}/invalid.log" 2>&1; then
         exit 1
     fi
+    printf '%s, PARTITION BY %s: ' "${schema}" "${key}"
     grep -o 'BAD_ARGUMENTS' "${BASE_DIR}/invalid.log"
 done
 
