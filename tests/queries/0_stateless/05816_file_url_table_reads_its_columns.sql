@@ -71,6 +71,13 @@ SELECT count() FROM t_hive_tuple WHERE nested.value = '007';
 CREATE TABLE t_hive_json (nested JSON, renamed String) AS file(currentDatabase() || '_05816_hive_subcolumn/nested.value=007/data.jsonl', 'JSONEachRow');
 SELECT nested.value, toTypeName(nested.value) FROM t_hive_json;
 
+SELECT '--- given columns with a default that uses the partition column of a file in a hive-style partition';
+INSERT INTO FUNCTION file(currentDatabase() || '_05816_hive_default/key=007/data.jsonl', 'JSONEachRow', 'external UInt64') VALUES (1);
+CREATE TABLE t_hive_default (id UInt64 DEFAULT length(key), key String) AS file(currentDatabase() || '_05816_hive_default/key=007/data.jsonl', 'JSONEachRow');
+SELECT key FROM t_hive_default SETTINGS optimize_count_from_files = 0;
+CREATE TABLE t_hive_default_key (id UInt32 DEFAULT key, key UInt32) AS file(currentDatabase() || '_05816_hive_default/key=007/data.jsonl', 'JSONEachRow');
+SELECT key FROM t_hive_default_key SETTINGS optimize_count_from_files = 0;
+
 SELECT '--- fewer given columns than a format detected from the data, which can read a subset of its columns, has';
 INSERT INTO FUNCTION file(currentDatabase() || '_05816_jsonl_without_extension', 'JSONEachRow', 'a UInt32, b String') VALUES (42, 'hello');
 CREATE TABLE t_detected (renamed String) AS file(currentDatabase() || '_05816_jsonl_without_extension');
@@ -106,6 +113,8 @@ DROP TABLE t_hive_key;
 DROP TABLE t_hive_key_string;
 DROP TABLE t_hive_tuple;
 DROP TABLE t_hive_json;
+DROP TABLE t_hive_default;
+DROP TABLE t_hive_default_key;
 DROP TABLE t_detected;
 DROP TABLE t_defaults;
 DROP TABLE t_default_alias;

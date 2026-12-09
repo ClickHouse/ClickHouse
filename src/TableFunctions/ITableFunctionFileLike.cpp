@@ -181,7 +181,9 @@ StoragePtr ITableFunctionFileLike::executeImpl(const ASTPtr & /*ast_function*/, 
         }
 
         /// The storage could not evaluate a `DEFAULT` expression that uses a column it does not have, as `helper` of
-        /// `(id UInt32 DEFAULT helper, helper UInt32 ALIAS 42)`.
+        /// `(id UInt32 DEFAULT helper, helper UInt32 ALIAS 42)`, nor one that uses a partition column, as `key` of
+        /// `(id UInt64 DEFAULT length(key), key String)`: it parses the partition column with the inferred type, and adds it
+        /// from the path only after it has evaluated the defaults of the data.
         const auto defaults_use_only_stored_columns = [&]
         {
             for (const auto & column : stored_columns)
@@ -192,8 +194,11 @@ StoragePtr ITableFunctionFileLike::executeImpl(const ASTPtr & /*ast_function*/, 
                 column.default_desc.expression->collectIdentifierNames(identifiers);
                 for (const auto & identifier : identifiers)
                 {
+                    const auto table_column = cached_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, identifier);
+                    if (!table_column)
+                        continue;
                     if (!stored_columns.hasColumnOrSubcolumn(GetColumnsOptions::All, identifier)
-                        && cached_columns.hasColumnOrSubcolumn(GetColumnsOptions::All, identifier))
+                        || is_partition_column(table_column->getNameInStorage()))
                         return false;
                 }
             }
