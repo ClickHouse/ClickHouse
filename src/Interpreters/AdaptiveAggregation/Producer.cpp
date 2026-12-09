@@ -548,7 +548,7 @@ namespace
             /// `FrozenTableProbe::probeRows`). The block marks such rows until a chunk collapses none, so a
             /// block whose rows do not repeat marks one chunk.
             constexpr bool may_collapse = kind.compares && !kind.orders() && Probe::marks_repeated_rows;
-            [[maybe_unused]] std::array<UInt8, AdaptiveTailsGate::chunk_rows> repeat_marks;
+            [[maybe_unused]] std::array<UInt8, AdaptiveTailsGate::chunk_rows> repeat_marks{};
             [[maybe_unused]] bool mark_repeats = false;
             if constexpr (may_collapse)
             {
