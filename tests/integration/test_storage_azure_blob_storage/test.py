@@ -2190,7 +2190,7 @@ def get_azure_blob_metadata(filename, port):
 def test_write_named_collection_metadata(cluster):
     node = cluster.instances["node"]
     port = cluster.env_variables["AZURITE_PORT"]
-    expected = {"cluster_name": "test_cluster", "shardID": "1"}
+    expected = {"cluster_name": "test_cluster", "shard_id": "1"}
 
     azure_query(
         node,

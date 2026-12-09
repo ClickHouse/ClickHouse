@@ -278,14 +278,14 @@ A [named collection](/concepts/features/configuration/server-config/named-collec
             <blob_path>data.csv</blob_path>
             <metadata>
                 <cluster_name>my_cluster</cluster_name>
-                <shardID>1</shardID>
+                <shard_id>1</shard_id>
             </metadata>
         </azure_with_metadata>
     </named_collections>
 </clickhouse>
 ```
 
-Metadata names must be valid C# identifiers: they start with a letter or an underscore and contain only letters, digits and underscores.
+Metadata names must be valid C# identifiers: they start with a letter or an underscore and contain only letters, digits and underscores. Names are sent in lowercase.
 
 ### Data cache {#data-cache}
 

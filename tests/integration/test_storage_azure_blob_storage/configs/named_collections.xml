@@ -16,7 +16,7 @@
             <format>CSV</format>
             <metadata>
                 <cluster_name>test_cluster</cluster_name>
-                <shardID>1</shardID>
+                <shard_id>1</shard_id>
             </metadata>
         </azure_conf_metadata>
         <azure_conf_bad_metadata>
