@@ -293,6 +293,10 @@ public:
         return bool(thread_group);
     }
 
+    /// Stop the `MemoryCredits` of the thread group when the query leaves the process list, if the group is the group
+    /// of this query and not of an enclosing one that an internal query shares.
+    void stopMemoryCredits();
+
     bool updateProgressIn(const Progress & value);
     bool updateProgressOut(const Progress & value);
 

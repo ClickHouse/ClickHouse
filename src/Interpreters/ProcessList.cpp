@@ -562,6 +562,11 @@ ProcessListEntry::~ProcessListEntry()
     if (auto query_user = parent.queries_to_user.find(query_id); query_user != parent.queries_to_user.end())
         parent.queries_to_user.erase(query_user);
 
+    /// The query has taken its final snapshot of the profile events. A concurrent scan of `system.user_processes`
+    /// may still hold its thread group, and the teardown may still free memory: neither must charge more `MemoryCredits`.
+    /// A scan that flushes the group after this charges nothing, whenever it has copied the group.
+    process_list_element_ptr->stopMemoryCredits();
+
     /// This removes the memory_tracker of one request.
     parent.processes.erase(it);
 
@@ -582,6 +587,18 @@ ProcessListEntry::~ProcessListEntry()
     /// The `user_to_queries` entry is intentionally kept (do not erase it here): `getUserInfo`
     /// reads entries lock-free via raw pointers and relies on them never being erased. Its trackers are reset
     /// when the user's next query arrives, see `ProcessList::insert`.
+}
+
+
+void QueryStatus::stopMemoryCredits()
+{
+    if (!thread_group)
+        return;
+    /// An internal query may run in the thread group of the query that executes it, which is still running.
+    const auto & group_context = thread_group->query_context;
+    if (group_context.owner_before(context) || context.owner_before(group_context))
+        return;
+    thread_group->memory_tracker.stopMemoryCredits();
 }
 
 

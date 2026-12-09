@@ -1019,19 +1019,24 @@ UInt64 MemoryTracker::takeMemoryCreditsDelta(Int64 current_amount)
     /// than once would double-count. This also keeps the value independent of the depth of the tracker
     /// hierarchy and leaves the much hotter Global/Thread allocation paths untouched (they only pay a branch).
     /// The consequence is deliberate and documented in the description of the event: `MemoryCredits` is a
-    /// query-scoped quantity, so the rows of the nested scopes (a materialized view in `system.query_views_log`,
-    /// an asynchronous insert flush running inside another query) do not report it separately - the memory they
-    /// hold is integrated into the enclosing query. Nested Process trackers therefore skip the
-    /// delta; the value is charged once, to the counters of the thread group that owns this tracker
-    /// (see `setMemoryCreditsCounters`).
-    if (!tracksMemoryCredits())
+    /// query-scoped quantity, so the rows of the nested scopes (a materialized view in `system.query_views_log`)
+    /// do not report it separately - the memory they hold is integrated into the enclosing query. Nested Process
+    /// trackers therefore skip the delta; the value is charged once, to the counters of the thread group that owns
+    /// this tracker (see `setMemoryCreditsCounters`). The exception is a flush of asynchronous inserts run by another
+    /// query (`SYSTEM FLUSH ASYNC INSERT QUEUE`): it runs for another user, whose quota is charged from the counters of
+    /// the flush, so it integrates its memory too and publishes it to its own counters alone
+    /// (`MemoryCreditsPublishing::OwnCountersOnly`), and the enclosing query still integrates it once for itself.
+    if (!tracksMemoryCredits() || memory_credits_stopped.load(std::memory_order_relaxed))
         return 0;
 
     /// Advance the timestamp on every allocation and free so the next interval is always measured from
     /// this point. This is done before the check below so that the very first allocation (which finds
     /// nothing held during the interval that just elapsed) seeds the timestamp instead of being skipped;
     /// otherwise the first interval a query holds memory would be lost entirely.
-    const UInt64 elapsed = advanceMemoryCreditsTimestamp(memory_credits_last_update_us, clock_gettime_ns() / 1000);
+    /// The coarse clock is several times cheaper than the precise one, which matters on the allocation path when
+    /// `max_untracked_memory` is small. Its resolution (a few milliseconds) is enough for an integral over time: the
+    /// allocations within a tick are charged by the first update in the next tick, with the amount held at that moment.
+    const UInt64 elapsed = advanceMemoryCreditsTimestamp(memory_credits_last_update_us, clock_gettime_ns(CLOCK_MONOTONIC_COARSE) / 1000);
 
     /// Attribute the just-elapsed interval only when memory was actually held during it: `current_amount <= 0`
     /// means no memory was held (or a rare negative accounting artifact).
@@ -1045,6 +1050,8 @@ bool MemoryTracker::tracksMemoryCredits() const
 {
     if (level != VariableContext::Process)
         return false;
+    if (memory_credits_publishing == MemoryCreditsPublishing::OwnCountersOnly)
+        return true;
     const auto * loaded_parent = parent.load(std::memory_order_acquire);
     return !loaded_parent || loaded_parent->level != VariableContext::Process;
 }
@@ -1126,7 +1133,12 @@ bool MemoryTracker::publishMemoryCredits(UInt64 delta, bool trace)
         return false;
 
     const auto amount = static_cast<ProfileEvents::Count>(delta);
-    if (!memory_credits_charge_enclosing_counters)
+    if (memory_credits_publishing == MemoryCreditsPublishing::OwnCountersOnly)
+    {
+        /// The enclosing Process tracker integrates the same memory for the enclosing query, its user and the server.
+        counters->incrementLocal(ProfileEvents::MemoryCredits, amount);
+    }
+    else if (memory_credits_publishing == MemoryCreditsPublishing::OwnAndServerCounters)
     {
         /// The memory of this group is not charged to the query and the user that its counters are nested in.
         counters->incrementLocal(ProfileEvents::MemoryCredits, amount);
@@ -1151,6 +1163,8 @@ void MemoryTracker::updateMemoryCredits(Int64 current_amount)
     /// Process counters used by `query_thread_log` / `query_views_log` / nested async-insert rows.
     ///
     /// A tracker without an owner keeps the delta (the timestamp has been advanced already).
+    if (memory_credits_stopped.load(std::memory_order_relaxed))
+        return;
     if (const UInt64 delta = takePendingMemoryCredits(takeMemoryCreditsDelta(current_amount)))
     {
         if (!publishMemoryCredits(delta, /*trace=*/ true))
@@ -1169,6 +1183,8 @@ void MemoryTracker::flushMemoryCredits()
     /// taken on a foreign thread (e.g. SHOW PROCESSLIST, query metric log), so it does not trace: a `ProfileEvent` row
     /// in `system.trace_log` would carry the identity of the current thread, which may belong to another query or to
     /// no query at all.
+    if (memory_credits_stopped.load(std::memory_order_relaxed))
+        return;
     if (const UInt64 delta = takePendingMemoryCredits(takeMemoryCreditsDelta(getMemoryCreditsHeldAmount())))
     {
         if (!publishMemoryCredits(delta, /*trace=*/ false))

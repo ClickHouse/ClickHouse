@@ -67,6 +67,22 @@ namespace ProfileEvents
   */
 class MemoryTracker
 {
+public:
+    /// Where the `MemoryCredits` of a tracker are published, see `setMemoryCreditsCounters`.
+    enum class MemoryCreditsPublishing : uint8_t
+    {
+        /// To the counters of the owner and, through their parents, to the enclosing query, its user and the server.
+        EnclosingCounters,
+        /// To the counters of the owner alone and to the server-wide counters: the memory is not charged to the query
+        /// and the user that the counters are nested in.
+        OwnAndServerCounters,
+        /// To the counters of the owner alone. Used for a nested Process tracker whose memory is also charged to the
+        /// enclosing Process tracker, which integrates it for the enclosing query, its user and the server: the nested
+        /// tracker integrates it as well, only so that the owner (a flush of asynchronous inserts run by another query)
+        /// reports the memory it held to the user that it runs for.
+        OwnCountersOnly,
+    };
+
 private:
     /// Group fields by access pattern onto separate cache lines to avoid false sharing.
     /// Anonymous nested structs are a GNU/Clang extension; suppress the pedantic warning.
@@ -164,7 +180,7 @@ private:
     Int64 decrementLocalUsage(Int64 size, LocalUsageDecrement kind) noexcept;
 
     /// Whether this tracker accumulates `MemoryCredits`: only the outermost Process-level tracker of a query or
-    /// merge does (see `takeMemoryCreditsDelta`).
+    /// merge does (see `takeMemoryCreditsDelta`), and a nested one set up with `MemoryCreditsPublishing::OwnCountersOnly`.
     bool tracksMemoryCredits() const;
     void commitAllocation(Int64 size, Int64 will_be, bool memory_limit_exceeded_ignored, bool enforce_memory_limit) noexcept;
     void traceLargeAllocation(Int64 size) noexcept;
@@ -242,7 +258,9 @@ private:
     std::atomic<UInt64> memory_credits_pending {0};
     /// Where `MemoryCredits` of this tracker are published, see `setMemoryCreditsCounters`.
     ProfileEvents::Counters * memory_credits_counters = nullptr;
-    bool memory_credits_charge_enclosing_counters = true;
+    MemoryCreditsPublishing memory_credits_publishing = MemoryCreditsPublishing::EnclosingCounters;
+    /// Set by `stopMemoryCredits`: the owner has finished, nothing more is charged.
+    std::atomic<bool> memory_credits_stopped {false};
 
     /// allocImpl(...) and free(...) should not be used directly
     friend struct CurrentMemoryTracker;
@@ -313,14 +331,20 @@ public:
     /// The counters and the memory trackers of nested thread groups do not always form the same hierarchy: the group
     /// of a dictionary load (`ThreadGroup::createWithoutQueryMemoryTracker`) and the group of a merge run by `OPTIMIZE`
     /// keep their counters under the counters of the query, while their memory is not charged to the query and its
-    /// user. For such a group `charge_enclosing_counters` is false: the value is added to `counters` alone and to the
-    /// server-wide counters, so the query and the user do not receive byte-seconds of memory that their memory
-    /// trackers do not account.
-    void setMemoryCreditsCounters(ProfileEvents::Counters * counters, bool charge_enclosing_counters = true)
+    /// user. Such a group uses `MemoryCreditsPublishing::OwnAndServerCounters`: the value is added to `counters` alone and
+    /// to the server-wide counters, so the query and the user do not receive byte-seconds of memory that their memory
+    /// trackers do not account. The opposite case, the flush of asynchronous inserts run by `SYSTEM FLUSH ASYNC INSERT QUEUE`,
+    /// uses `MemoryCreditsPublishing::OwnCountersOnly` (see there).
+    void setMemoryCreditsCounters(ProfileEvents::Counters * counters, MemoryCreditsPublishing publishing = MemoryCreditsPublishing::EnclosingCounters)
     {
         memory_credits_counters = counters;
-        memory_credits_charge_enclosing_counters = charge_enclosing_counters;
+        memory_credits_publishing = publishing;
     }
+
+    /// Stop accumulating `MemoryCredits`: the owner has finished (the query has left the process list after its final
+    /// snapshot), so a later flush (e.g. by a concurrent scan of `system.user_processes` that still holds the thread
+    /// group) or the frees of the teardown must not charge the residual balance any more.
+    void stopMemoryCredits() { memory_credits_stopped.store(true, std::memory_order_relaxed); }
 
     /// Charge the final interval of the `MemoryCredits` integral (the time memory was held between the last
     /// allocation/free and now) into the counters of the owner of this tracker (see `setMemoryCreditsCounters`).

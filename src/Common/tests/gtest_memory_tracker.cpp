@@ -821,11 +821,12 @@ TEST(MemoryTracker, MemoryCreditsOfDestroyedTrackerAreNotChargedToAnotherQuery)
     runAttachedTo(total_memory_tracker, [](MemoryTracker &) { std::ignore = CurrentMemoryTracker::free(held); });
 }
 
-/// Let the clock move for at least `hold_ns`. This does not wait for another thread.
+/// Let the clock move for at least `hold_ns`. This does not wait for another thread. It uses the same clock as
+/// `MemoryCredits`, so that the interval measured by the tracker is at least `hold_ns` long.
 static void holdMemoryFor(UInt64 hold_ns)
 {
-    const UInt64 start_ns = clock_gettime_ns();
-    while (clock_gettime_ns() < start_ns + hold_ns)
+    const UInt64 start_ns = clock_gettime_ns(CLOCK_MONOTONIC_COARSE);
+    while (clock_gettime_ns(CLOCK_MONOTONIC_COARSE) < start_ns + hold_ns)
         std::this_thread::yield();
 }
 
