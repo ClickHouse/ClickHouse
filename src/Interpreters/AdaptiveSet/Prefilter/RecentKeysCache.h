@@ -74,7 +74,7 @@ private:
     }
 
     /// The two keys of every lane, the one that entered last first.
-    std::array<Key, num_lanes * ways> lanes;
+    std::array<Key, num_lanes * ways> lanes{};
 };
 
 }
