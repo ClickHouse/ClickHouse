@@ -255,7 +255,12 @@ private:
         return nodeOf(static_cast<size_t>(turn_index));
     }
 
-    [[nodiscard]] const TurnCluster * clusterOf(Int64 node) const { return node_clusters[static_cast<size_t>(-node - 1)]; }
+    [[nodiscard]] const TurnCluster * clusterOf(Int64 node) const
+    {
+        /// A node is a cluster (its identifier is negative) only if some turn refers to a cluster, and then `node_clusters` is filled.
+        chassert(node < 0 && node_clusters);
+        return node_clusters[static_cast<size_t>(-node - 1)];
+    }
 
     /// The node is a cluster that has no turns for the traversal: it has no list of turns, or it is closed
     /// (and closed clusters are not nodes of this operation).
