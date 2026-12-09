@@ -27,6 +27,8 @@ import { DeprecatedBadge } from "/snippets/es/components/DeprecatedBadge/Depreca
 Introducido en: v20.1.0
 
 Devuelve el nombre de dominio completamente cualificado del servidor de ClickHouse.
+Si la función se ejecuta en el contexto de una tabla distribuida, genera una columna normal con los valores correspondientes a cada segmento.
+De lo contrario, genera un valor constante.
 
 <Note>
   Esta función no es determinista: puede devolver resultados diferentes para los mismos argumentos.
@@ -2662,6 +2664,7 @@ Las macros se definen en la sección [`<macros>`](/es/reference/settings/server-
 Si la función se ejecuta en el contexto de una tabla distribuida, genera una columna normal con valores correspondientes a cada segmento.
 
 Requiere el privilegio `SELECT` sobre `system.macros`, igual que para leer esa tabla.
+Requiere que no haya ninguna política de filas sobre `system.macros` o que, si la hay, su condición sea la constante `1` (`true`); de lo contrario, se devuelve un error `ACCESS_DENIED`.
 
 <Note>
   Esta función no es determinista: puede devolver resultados distintos para los mismos argumentos.
@@ -2736,6 +2739,7 @@ Introducido en: v25.6.0
 Devuelve el valor actual de un SETTING de MergeTree.
 
 Requiere el privilegio `SELECT` en `system.merge_tree_settings`, al igual que para leer esa tabla.
+Requiere que no exista ninguna política de filas en `system.merge_tree_settings` o que exista una cuya condición sea la constante `1` (`true`); de lo contrario, se devuelve un error `ACCESS_DENIED`.
 
 <Note>
   Esta función no es determinista: puede devolver resultados diferentes para los mismos argumentos.
@@ -2749,7 +2753,7 @@ getMergeTreeSetting(setting_name)
 
 **Argumentos**
 
-* `setting_name` — El nombre del SETTING. [`String`](/es/reference/data-types/string)
+* `setting_name` — El nombre del ajuste. [`String`](/es/reference/data-types/string)
 
 **Valor devuelto**
 
@@ -2849,9 +2853,10 @@ SELECT getServerPort('tcp_port');
 
 Introducido en: v25.6.0
 
-Devuelve el valor establecido actualmente a partir del nombre de un SETTING del servidor.
+Devuelve el valor establecido actualmente a partir del nombre del ajuste del servidor.
 
 Requiere el privilegio `SELECT` en `system.server_settings`, al igual que para leer esa tabla.
+Requiere que no exista ninguna política de filas en `system.server_settings` o que la existente tenga como condición la constante `1` (`true`); de lo contrario, se devuelve un error `ACCESS_DENIED`.
 
 <Note>
   Esta función no es determinista: puede devolver resultados diferentes para los mismos argumentos.
@@ -2865,7 +2870,7 @@ getServerSetting(setting_name')
 
 **Argumentos**
 
-* `setting_name` — El nombre del SETTING del servidor. [`String`](/es/reference/data-types/string)
+* `setting_name` — El nombre del ajuste del servidor. [`String`](/es/reference/data-types/string)
 
 **Valor devuelto**
 
@@ -3773,6 +3778,73 @@ SELECT finalizeAggregation(state), toTypeName(state) FROM (SELECT initializeAggr
 │                          0 │ AggregateFunction(sum, UInt8) │
 │                          1 │ AggregateFunction(sum, UInt8) │
 └────────────────────────────┴───────────────────────────────┘
+```
+
+## intersectAggregations {#intersectAggregations}
+
+Introducido en: v26.12.0
+
+Toma varios estados de la misma función de agregación y devuelve el estado que tendría la función
+si solo se agregaran los valores presentes en todos ellos, es decir, la intersección de los conjuntos de valores agregados.
+
+Generaliza [`bitmapAnd`](/es/reference/functions/regular-functions/bitmap-functions#bitmapAnd)
+y [`uniqThetaIntersect`](/es/reference/functions/regular-functions/uniqtheta-functions#uniqthetaintersect)
+a todas las funciones de agregación que admiten la intersección de estados:
+
+* [`uniqExact`](/es/reference/functions/aggregate-functions/uniqExact), [`groupUniqArray`](/es/reference/functions/aggregate-functions/groupUniqArray) (sin el parámetro `max_size`) y [`groupBitmap`](/es/reference/functions/aggregate-functions/groupBitmap) conservan el conjunto exacto de valores, por lo que el resultado es exacto;
+* [`uniq`](/es/reference/functions/aggregate-functions/uniq) conserva una muestra determinista de los hash de los valores, y lo que se interseca son los hash, no los valores. El resultado se obtiene con el muestreo más grueso de los dos estados, por lo que puede ser menos preciso que un estado agregado directamente a partir de la intersección. Además, los valores distintos con el mismo hash de 32 bits se consideran comunes, por lo que el resultado puede indicar un pequeño solapamiento entre conjuntos que no tienen ningún valor en común: dos conjuntos disjuntos de 60 mil valores cada uno producen aproximadamente una coincidencia falsa, y dos conjuntos disjuntos de un millón de valores cada uno, unos cientos. La estimación no es fiable cuando la intersección es pequeña en relación con las entradas; en ese caso, use `uniqExact` o `uniqTheta`;
+* [`uniqTheta`](/es/reference/functions/aggregate-functions/uniqthetasketch) aplica la intersección de sketches Theta.
+
+Los estados pueden generarse con combinadores que conservan el estado de la función anidada, como `-If` o `-Array`,
+o con argumentos `Nullable`. Los estados de [`uniqCombined`](/es/reference/functions/aggregate-functions/uniqCombined)
+y [`uniqHLL12`](/es/reference/functions/aggregate-functions/uniqHLL12) no se pueden intersecar:
+un sketch HyperLogLog no permite saber qué valores contiene.
+
+**Sintaxis**
+
+```sql
+intersectAggregations(state1[, state2, ...])
+```
+
+**Argumentos**
+
+* `state1[, state2, ...]` — Estados de la misma función de agregación o de funciones con la misma representación de estado, p. ej., `uniqState` y `uniqIfState` sobre los mismos tipos. [`AggregateFunction`](/es/reference/data-types/aggregatefunction)
+
+**Valor devuelto**
+
+Devuelve el estado de la intersección, del mismo tipo que el primer argumento. [`AggregateFunction`](/es/reference/data-types/aggregatefunction)
+
+**Ejemplos**
+
+**Intersección exacta**
+
+```sql title=Query
+SELECT finalizeAggregation(intersectAggregations(
+    uniqExactStateIf(number, number % 2 = 0),
+    uniqExactStateIf(number, number % 3 = 0),
+    uniqExactStateIf(number, number % 5 = 0))) AS divisible_by_30
+FROM numbers(1000);
+```
+
+```response title=Response
+┌─divisible_by_30─┐
+│              34 │
+└─────────────────┘
+```
+
+**Intersección de los conjuntos de valores**
+
+```sql title=Query
+SELECT arraySort(finalizeAggregation(intersectAggregations(
+    groupUniqArrayStateIf(number % 10, number < 50),
+    groupUniqArrayStateIf(number % 10, number % 4 = 0)))) AS res
+FROM numbers(100);
+```
+
+```response title=Response
+┌─res─────────┐
+│ [0,2,4,6,8] │
+└─────────────┘
 ```
 
 ## isConstant {#isConstant}
@@ -5104,6 +5176,73 @@ SELECT pg_table_is_visible(0)
 └────────────────────────┘
 ```
 
+## planToASCII {#planToASCII}
+
+Introducido en: v26.12.0
+
+Genera un plan de consulta, tal como se escribe en la columna `query_plan` de [`system.query_log`](/es/reference/system-tables/query_log) cuando el parámetro de configuración [`log_query_plans`](/es/reference/settings/session-settings/log-query#log_query_plans) está habilitado, en forma del árbol de texto que imprime `EXPLAIN ANALYZE`.
+
+La generación se realiza en la medida de lo posible: muestra los pasos, sus detalles, los índices, las proyecciones y las estadísticas por paso que contiene el plan. Las proyecciones se muestran siempre, igual que con `EXPLAIN ANALYZE projections = 1`. No se muestra el resumen de la consulta que `EXPLAIN ANALYZE` imprime encima del árbol, porque el tiempo de planificación, las filas y los bytes leídos y el uso máximo de memoria no forman parte del plan, sino que se encuentran en otras columnas de `system.query_log`.
+
+Un plan vacío, como el de una fila `QueryStart`, se genera como una cadena vacía. Un plan que no se pudo registrar se genera como `Error: ` seguido del motivo, y lo mismo ocurre con un plan de una versión que este Servidor no puede leer, de modo que una sola fila de ese tipo no haga fallar una consulta sobre muchas filas.
+
+**Sintaxis**
+
+```sql
+planToASCII(query_plan)
+```
+
+**Argumentos**
+
+* `query_plan` — El plan de consulta en formato JSON, tal como se almacena en la columna `query_plan` de `system.query_log`. [`JSON`](/es/reference/data-types/newjson) o [`String`](/es/reference/data-types/string)
+
+**Valor devuelto**
+
+El plan de consulta como árbol de texto. [`String`](/es/reference/data-types/string)
+
+**Ejemplos**
+
+**Representar el plan de la última consulta que registró un plan**
+
+```sql title=Query
+SELECT count() FROM numbers(1000) WHERE number % 3 = 0 SETTINGS log_query_plans = 1 FORMAT Null;
+SYSTEM FLUSH LOGS query_log;
+
+SELECT planToASCII(query_plan)
+FROM system.query_log
+WHERE type = 'QueryFinish' AND query_plan::String != '{}'
+ORDER BY event_time_microseconds DESC
+LIMIT 1
+FORMAT TSVRaw
+```
+
+```response title=Response
+Output: count()
+
+Expression ((Project names + Projection))
+│  I/O: rows 1 → 1 · 8 B → 8 B
+│    time 1.15 us (0.27%) · parallelism 0.95/1
+└──Aggregating
+   │  Keys:
+   │  Aggregates: count()
+   │  Skip merging: 0
+   │  Memory: bytes 4.10 KB
+   │  I/O: rows 334 → 1 (0.30%) · 0 B → 8 B
+   │    Stage (partial aggregation): time 48.86 us (11.48%) · parallelism 1.00/1
+   │    Stage (final aggregation): time 6.38 us (1.50%) · parallelism 0.98/1
+   └──Expression (Before GROUP BY)
+      │  I/O: rows 334 → 334
+      │    time 1.09 us (0.26%) · parallelism 0.95/1
+      └──Filter ((WHERE + Change column names to column identifiers))
+         │  Filter column: number MOD 3 = 0
+         │  I/O: rows 1.00 thousand → 334 (33.40%) · 8.00 KB → 0 B
+         │    time 13.05 us (3.07%) · parallelism 0.99/1
+         └──ReadFromSystemNumbers
+               Output: number
+               I/O: rows 0 → 1.00 thousand · 0 B → 8.00 KB
+                 time 17.52 us (4.12%) · parallelism 0.99/1
+```
+
 ## queryID {#queryID}
 
 Introducido en: v21.9.0
@@ -6359,11 +6498,11 @@ uniqThetaIntersect(uniqThetaSketch,uniqThetaSketch)
 
 **Argumentos**
 
-* `uniqThetaSketch` — objeto uniqThetaSketch. [`Tuple`](/es/reference/data-types/tuple) o [`Array`](/es/reference/data-types/array) o [`Date`](/es/reference/data-types/date) o [`DateTime`](/es/reference/data-types/datetime) o [`String`](/es/reference/data-types/string) o [`(U)Int*`](/es/reference/data-types/int-uint) o [`Float*`](/es/reference/data-types/float) o [`Decimal`](/es/reference/data-types/decimal)
+* `uniqThetaSketch` — objeto uniqThetaSketch. [`AggregateFunction(uniqTheta, T)`](/es/reference/data-types/aggregatefunction). [`AggregateFunction(uniqTheta, T)`](/es/reference/data-types/aggregatefunction)
 
 **Valor devuelto**
 
-Un nuevo uniqThetaSketch que contiene el resultado de `intersect`. [`UInt64`](/es/reference/data-types/int-uint)
+Un nuevo uniqThetaSketch que contiene el resultado de `intersect`. [`AggregateFunction(uniqTheta, T)`](/es/reference/data-types/aggregatefunction)
 
 **Ejemplos**
 
@@ -6395,11 +6534,11 @@ uniqThetaNot(uniqThetaSketch,uniqThetaSketch)
 
 **Argumentos**
 
-* `uniqThetaSketch` — objeto uniqThetaSketch. [`Tuple`](/es/reference/data-types/tuple) o [`Array`](/es/reference/data-types/array) o [`Date`](/es/reference/data-types/date) o [`DateTime`](/es/reference/data-types/datetime) o [`String`](/es/reference/data-types/string) o [`(U)Int*`](/es/reference/data-types/int-uint) o [`Float*`](/es/reference/data-types/float) o [`Decimal`](/es/reference/data-types/decimal)
+* `uniqThetaSketch` — objeto uniqThetaSketch. [`AggregateFunction(uniqTheta, T)`](/es/reference/data-types/aggregatefunction). [`AggregateFunction(uniqTheta, T)`](/es/reference/data-types/aggregatefunction)
 
 **Valor devuelto**
 
-Devuelve un nuevo uniqThetaSketch que contiene el resultado de a&#95;not&#95;b. [`UInt64`](/es/reference/data-types/int-uint)
+Devuelve un nuevo uniqThetaSketch que contiene el resultado de a&#95;not&#95;b. [`AggregateFunction(uniqTheta, T)`](/es/reference/data-types/aggregatefunction)
 
 **Ejemplos**
 
@@ -6431,11 +6570,11 @@ uniqThetaUnion(uniqThetaSketch,uniqThetaSketch)
 
 **Argumentos**
 
-* `uniqThetaSketch` — objeto uniqThetaSketch. [`Tuple`](/es/reference/data-types/tuple) o [`Array`](/es/reference/data-types/array) o [`Date`](/es/reference/data-types/date) o [`DateTime`](/es/reference/data-types/datetime) o [`String`](/es/reference/data-types/string) o [`(U)Int*`](/es/reference/data-types/int-uint) o [`Float*`](/es/reference/data-types/float) o [`Decimal`](/es/reference/data-types/decimal)
+* `uniqThetaSketch` — objeto uniqThetaSketch. [`AggregateFunction(uniqTheta, T)`](/es/reference/data-types/aggregatefunction). [`AggregateFunction(uniqTheta, T)`](/es/reference/data-types/aggregatefunction)
 
 **Valor devuelto**
 
-Devuelve un nuevo uniqThetaSketch con el resultado de la unión. [`UInt64`](/es/reference/data-types/int-uint)
+Devuelve un nuevo uniqThetaSketch con el resultado de la unión. [`AggregateFunction(uniqTheta, T)`](/es/reference/data-types/aggregatefunction)
 
 **Ejemplos**
 
