@@ -23,6 +23,33 @@ using DataPartPtr = std::shared_ptr<const IMergeTreeDataPart>;
 
 struct SkipIndexReadInput;
 
+/// Primary key pruning of a part by JOIN runtime filters that were not complete when its index read result was built, as with
+/// `full_sorting_merge`, which reads both sides at once. Decided at the first check of a granule after they complete; the dynamic
+/// skip indexes and the global row index do not prune here.
+class DeferredRuntimeFilterPruning
+{
+public:
+    using IsReady = std::function<bool()>;
+    /// The selected granules of the part, or an empty vector if nothing is pruned. Called once, after `IsReady` is true.
+    using Compute = std::function<std::vector<bool>()>;
+
+    DeferredRuntimeFilterPruning(IsReady is_ready_, Compute compute_);
+
+    /// Each granule is skipped once, so this counts it in `RuntimeFilterGranulesDropped`.
+    [[nodiscard]] bool isGranulePruned(size_t mark) const;
+
+private:
+    /// `IsReady` takes locks, so it is called at most once per interval by all the threads that read the part.
+    static constexpr UInt64 readiness_poll_interval_ns = 1'000'000;
+
+    const IsReady is_ready;
+    const Compute compute;
+    mutable std::mutex mutex;
+    mutable std::atomic_bool resolved = false;
+    mutable std::atomic<UInt64> next_readiness_poll_ns = 0;
+    mutable std::vector<bool> granules_selected;
+};
+
 struct SkipIndexReadResult
 {
     std::vector<bool> granules_selected; /// granules selected by skip index(es) at read time
@@ -43,6 +70,9 @@ struct SkipIndexReadResult
     bool may_skip_granules_besides_top_k_primary_key = true;
     /// Pre-computed index granules for indexes created for the whole part.
     IndexGranulesMap index_granules;
+
+    /// Set if the JOIN runtime filters were not complete when the result was built.
+    std::shared_ptr<const DeferredRuntimeFilterPruning> deferred_runtime_filter_pruning;
 };
 
 using SkipIndexReadResultPtr = std::shared_ptr<SkipIndexReadResult>;
@@ -79,8 +109,8 @@ public:
         const NameSet & all_updated_columns,
         const NameSet & value_updated_columns);
 
-    /// Whether `read` prunes by JOIN runtime filters. It snapshots them once per part, fail-open,
-    /// so its result must not be built before the build side has published the filters.
+    /// Whether `read` prunes by JOIN runtime filters. It snapshots them once per part, fail-open, and the filters completed
+    /// later prune by the primary key only, so its result should not be built before the build side has published them.
     bool hasRuntimeFilters() const;
 
     /// Lets `canSkipMark` skip granules by the primary key against a top-K threshold that becomes known
@@ -90,6 +120,9 @@ public:
 
     /// Prunes by the global row index `_part_starting_offset + _part_offset` with the predicate the builder makes on it.
     void setGlobalRowIndexPruning(DynamicPredicateBuilder predicate_builder);
+
+    /// Also prunes by the primary key with filters not complete when the result of a part is built, see `DeferredRuntimeFilterPruning`.
+    void setDeferredRuntimeFilterPruning(DeferredRuntimeFilterPruning::IsReady is_ready);
 
     void cancel() noexcept { is_cancelled = true; }
 
@@ -112,6 +145,7 @@ private:
     ExpressionActionsPtr global_row_index_key_expression;
     MergeTreeIndices dynamic_skip_indexes;
     DynamicSkipIndexFilter dynamic_skip_index_filter;
+    DeferredRuntimeFilterPruning::IsReady deferred_runtime_filter_readiness;
 
     std::optional<size_t> top_k_primary_key_column_position;
     TopKThresholdTrackerPtr top_k_threshold_tracker;

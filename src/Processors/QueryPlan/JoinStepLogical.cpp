@@ -3249,6 +3249,8 @@ void JoinStepLogical::serialize(Serialization & ctx) const
             optimizer_flags |= 16;
         if (inputs_sorted_by_key)
             optimizer_flags |= 32;
+        if (small_right_side_for_full_sorting_merge_runtime_filter)
+            optimizer_flags |= 64;
         writeIntBinary(optimizer_flags, ctx.out);
     }
 }
@@ -3328,6 +3330,7 @@ QueryPlanStepPtr JoinStepLogical::deserialize(Deserialization & ctx)
         step->sender_estimated_small_right_side = bool(optimizer_flags & 8);
         step->has_runtime_filters = bool(optimizer_flags & 16);
         step->inputs_sorted_by_key = bool(optimizer_flags & 32);
+        step->small_right_side_for_full_sorting_merge_runtime_filter = bool(optimizer_flags & 64);
     }
     return step;
 }
@@ -3372,6 +3375,7 @@ QueryPlanStepPtr JoinStepLogical::clone() const
     /// "Trying to extract chunk from ChunkBuffer before all inputs are finished".
     result_step->optimized = optimized;
     result_step->runtime_filter_declined_small_probe = runtime_filter_declined_small_probe;
+    result_step->small_right_side_for_full_sorting_merge_runtime_filter = small_right_side_for_full_sorting_merge_runtime_filter;
     result_step->sender_estimated_small_right_side = sender_estimated_small_right_side;
     result_step->runtime_filter_keeps_matching_rows = runtime_filter_keeps_matching_rows;
     result_step->has_runtime_filters = has_runtime_filters;

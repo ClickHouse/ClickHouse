@@ -572,6 +572,20 @@ const ReadFromMergeTree * findMergeTreeRead(const QueryPlan::Node * node)
     return nullptr;
 }
 
+ReadFromMergeTree * findMergeTreeReadBelowExpressionsAndFilters(QueryPlan::Node * node)
+{
+    while (node)
+    {
+        if (auto * reading = typeid_cast<ReadFromMergeTree *>(node->step.get()))
+            return reading;
+        if ((!typeid_cast<ExpressionStep *>(node->step.get()) && !typeid_cast<FilterStep *>(node->step.get()))
+            || node->children.size() != 1)
+            return nullptr;
+        node = node->children.front();
+    }
+    return nullptr;
+}
+
 bool isPreparedJoinStorage(const QueryPlan::Node & side_node)
 {
     /// Earlier passes, such as filter push-down, can put single-child steps above the lookup.

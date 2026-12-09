@@ -1,0 +1,13 @@
+<test>
+    <create_query>CREATE TABLE fsm_rf_left (id UInt64, v UInt64) ENGINE = MergeTree ORDER BY id</create_query>
+    <create_query>CREATE TABLE fsm_rf_right_memory (k UInt64) ENGINE = Memory</create_query>
+    <fill_query>INSERT INTO fsm_rf_left SELECT number, cityHash64(number) FROM numbers_mt(20000000)</fill_query>
+    <fill_query>OPTIMIZE TABLE fsm_rf_left FINAL</fill_query>
+    <fill_query>INSERT INTO fsm_rf_right_memory SELECT number + 10000000 FROM numbers(10000)</fill_query>
+
+    <query>SELECT count(), sum(l.v) FROM fsm_rf_left AS l INNER JOIN (SELECT k FROM Values('k UInt64', (1), (5000000), (10000000), (15000000), (19999999))) AS r ON l.id = r.k FORMAT Null SETTINGS join_algorithm = 'full_sorting_merge'</query>
+    <query>SELECT count(), sum(l.v) FROM fsm_rf_left AS l INNER JOIN fsm_rf_right_memory AS r ON l.id = r.k FORMAT Null SETTINGS join_algorithm = 'full_sorting_merge'</query>
+
+    <drop_query>DROP TABLE IF EXISTS fsm_rf_left</drop_query>
+    <drop_query>DROP TABLE IF EXISTS fsm_rf_right_memory</drop_query>
+</test>

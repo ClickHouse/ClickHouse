@@ -2532,6 +2532,7 @@ void loadFuzzerServerSettings(const FuzzConfig & fc)
            "group_by_two_level_threshold",
            "join_output_by_rowlist_perkey_rows_threshold",
            "join_runtime_filter_exact_values_limit",
+           "join_runtime_filter_max_right_rows_for_full_sorting_merge",
            "join_runtime_filter_min_probe_rows",
            "join_to_sort_maximum_table_rows",
            "join_to_sort_minimum_perkey_rows",

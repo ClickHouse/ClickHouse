@@ -12289,6 +12289,10 @@ If, at query planning time, the probe side of a JOIN is estimated to produce no 
 )", 0, \
         {"26.9", 1000, 1000, "The JOIN runtime filters became a Production tier feature."}, \
         {"26.8", 0, 1000, "New setting to control minimum probe side size for installing JOIN runtime filters. It wasn't limited before, so previous value is 0 meaning always install."}) \
+    DECLARE(UInt64, join_runtime_filter_max_right_rows_for_full_sorting_merge, 10000, R"(
+With `full_sorting_merge`, a JOIN runtime filter is built when the left side is a MergeTree read and the right side is known at planning time to have at most this many rows, for example a `Values` list or a `Memory` table. Set to 0 to build no runtime filter for `full_sorting_merge`.
+)", 0, \
+        {"26.12", 0, 10000, "New setting. JOIN runtime filters are built for `full_sorting_merge` with a small right side."}) \
     DECLARE(Bool, join_runtime_filter_from_fixed_hash_table, true, R"(
 When the hash join build side was converted to a FixedHashMap (see `enable_join_fixed_hash_table_conversion`), use that hash map directly as the runtime filter.
 )", 0, \
@@ -12298,6 +12302,7 @@ Prune granules on the probe side of a JOIN with the runtime filter collected fro
 Only has an effect if `use_skip_indexes_on_data_read = 1`.
 Only a join key that is a primary key column of the probe side, or is covered by a `minmax`, `set` or `bloom_filter` skip index, or is the global row index `_part_starting_offset + _part_offset`, can be pruned. A self-join on the global row index, which fetches the rows found by a subquery, reads only the granules of those rows. The global row index identifies a row only within one query, so both sides of the join must read the table in the same query.
 If the runtime filter kept the exact key values, the pruning predicate is an `IN` set of them, otherwise the minimum/maximum key range is used (this has a lower pruning power).
+A part whose read starts before the runtime filter is complete, as with `full_sorting_merge`, which reads both sides at once, is pruned later, by the primary key only: the granules that are not read yet when the filter completes are skipped.
 
 For a read from object storage, the setting also allows skipping the Parquet row groups and pages of the files that are read, and whole data files of an Iceberg table, see [use_join_runtime_filters_for_iceberg_pruning](#use_join_runtime_filters_for_iceberg_pruning); that does not depend on `use_skip_indexes_on_data_read`.
 
