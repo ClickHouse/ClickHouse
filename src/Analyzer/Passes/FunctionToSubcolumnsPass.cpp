@@ -735,6 +735,9 @@ void optimizeFunctionMapContainsLike(QueryTreeNodePtr & node, FunctionNode & fun
         {TypeIndex::Array, "length"}, optimizeFunctionLength,
     },
     {
+        {TypeIndex::Array, "JSONArrayLength"}, optimizeFunctionLength,
+    },
+    {
         {TypeIndex::Array, "empty"}, optimizeFunctionEmpty<true>,
     },
     {
