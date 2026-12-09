@@ -17,9 +17,16 @@
 #include <Disks/getDiskConfigurationFromAST.h>
 #endif
 
+#if USE_GOOGLE_CLOUD
+#include <Disks/DiskObjectStorage/ObjectStorages/GCS/GCSObjectStorage.h>
+#include <Disks/DiskObjectStorage/ObjectStorages/GCS/gcsSettings.h>
+#endif
+
 #include <Disks/DiskObjectStorage/ObjectStorages/Web/WebObjectStorage.h>
+#include <Disks/DiskFromAST.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/Local/LocalObjectStorage.h>
 #include <Disks/loadLocalDiskConfig.h>
+#include <IO/parseURI.h>
 
 #include <Interpreters/Context.h>
 #include <Common/LoggingFormatStringHelpers.h>
@@ -27,6 +34,8 @@
 #include <Common/logger_useful.h>
 
 #include <Common/Macros.h>
+
+#include <Poco/URI.h>
 
 #include <Core/ServerSettings.h>
 #include <Core/Settings.h>
@@ -74,9 +83,9 @@ ObjectStorageFactory & ObjectStorageFactory::instance()
     return factory;
 }
 
-void ObjectStorageFactory::registerObjectStorageType(const std::string & type, Creator creator)
+void ObjectStorageFactory::registerObjectStorageType(const std::string & type, ObjectStorageType storage_type, Creator creator)
 {
-    if (!registry.emplace(type, creator).second)
+    if (!registry.emplace(type, RegisteredType{storage_type, std::move(creator)}).second)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "ObjectStorageFactory: the metadata type '{}' is not unique", type);
 }
 
@@ -107,7 +116,40 @@ ObjectStoragePtr ObjectStorageFactory::create(
                         "ObjectStorageFactory: unknown object storage type: {}", type);
     }
 
-    return it->second(name, config, config_prefix, context, run_access_check, run_local_paths_check, remote_host_filter_check);
+    /// Before the object storage is built: building it may already send requests to the endpoint.
+    if (remote_host_filter_check == RemoteHostFilterCheck::Enforce)
+        DiskFromAST::checkObjectStorageSourceAccess(it->second.storage_type, context);
+
+    auto object_storage
+        = it->second.creator(name, config, config_prefix, context, run_access_check, run_local_paths_check, remote_host_filter_check);
+    chassert(object_storage->getType() == it->second.storage_type);
+    return object_storage;
+}
+
+/// A custom disk with an endpoint that remote_url_allow_hosts does not allow: a log line per disk
+/// and one system.warnings entry that lists all such disks. `endpoint` is what `allow_list_entry`
+/// (an <s3_bucket> or <host> element) has to allow.
+[[maybe_unused]] static void warnAboutDiskNotAllowedByRemoteHostFilter(
+    const std::string & disk_name, const std::string & endpoint, const std::string & allow_list_entry, const ContextPtr & global_context)
+{
+    LOG_WARNING(
+        getLogger("ObjectStorageFactory"),
+        "Custom disk `{}` uses endpoint `{}` that is not allowed by `remote_url_allow_hosts`. The disk was created before "
+        "this check and is kept while loading existing metadata (server start or UNDROP). Add `{}` "
+        "to the list or recreate the tables that use it.",
+        disk_name, endpoint, allow_list_entry);
+
+    /// system.warnings keeps one message per type, so the message lists all disks seen so far.
+    /// No lock: disk creation runs under storage_policies_mutex in Context::getOrCreateDisk.
+    static std::set<std::string> disks;
+    disks.insert(fmt::format("`{}` -> `{}`", disk_name, endpoint));
+    global_context->addOrUpdateWarningMessage(
+        Context::WarningType::CUSTOM_DISK_NOT_ALLOWED_BY_REMOTE_URL_ALLOW_HOSTS,
+        PreformattedMessage::create(
+            "Custom disks with endpoints that are not allowed by `remote_url_allow_hosts` were kept while loading existing "
+            "metadata (server start or UNDROP): {}. Add `<s3_bucket>host/bucket</s3_bucket>` (S3) or `<host>host</host>` "
+            "(Azure, HDFS) entries for them or recreate the tables that use them.",
+            fmt::join(disks, ", ")));
 }
 
 #if USE_AWS_S3
@@ -121,7 +163,7 @@ S3::URI getS3URI(const Poco::Util::AbstractConfiguration & config, const std::st
     if (config.has(config_prefix + ".endpoint_subpath"))
         endpoint_subpath = context->getMacros()->expand(config.getString(config_prefix + ".endpoint_subpath"));
 
-    S3::URI uri(fs::path(endpoint) / endpoint_subpath, false, true, uri_style);
+    S3::URI uri((fs::path(endpoint) / endpoint_subpath).string(), false, true, uri_style);
 
     /// An empty key remains empty.
     if (!uri.key.empty() && !uri.key.ends_with('/'))
@@ -140,35 +182,14 @@ static std::string getEndpoint(
     return context->getMacros()->expand(config.getString(config_prefix + ".endpoint"));
 }
 
-/// A custom disk with an endpoint that remote_url_allow_hosts does not allow: a log line per disk
-/// and one system.warnings entry that lists all such disks.
-static void warnAboutDiskNotAllowedByRemoteHostFilter(const std::string & disk_name, const S3::URI & uri, const ContextPtr & global_context)
+/// host[:port]/bucket of an S3 endpoint, as in an <s3_bucket> entry.
+static std::string getS3BucketEntry(const S3::URI & uri)
 {
     Poco::URI endpoint_uri(uri.endpoint);
-    /// host[:port], as in an <s3_bucket> entry.
     std::string host_and_port = endpoint_uri.getAuthority();
     if (auto at = host_and_port.rfind('@'); at != std::string::npos)
         host_and_port.erase(0, at + 1);
-    const std::string s3_bucket_entry = host_and_port + "/" + uri.bucket;
-
-    LOG_WARNING(
-        getLogger("ObjectStorageFactory"),
-        "Custom disk `{}` uses endpoint `{}` that is not allowed by `remote_url_allow_hosts`. The disk was created before "
-        "this check and is kept while loading existing metadata (server start or UNDROP). Add `<s3_bucket>{}</s3_bucket>` "
-        "to the list or recreate the tables that use it.",
-        disk_name, s3_bucket_entry, s3_bucket_entry);
-
-    /// system.warnings keeps one message per type, so the message lists all disks seen so far.
-    /// No lock: disk creation runs under storage_policies_mutex in Context::getOrCreateDisk.
-    static std::set<std::string> disks;
-    disks.insert(fmt::format("`{}` -> `{}`", disk_name, s3_bucket_entry));
-    global_context->addOrUpdateWarningMessage(
-        Context::WarningType::CUSTOM_DISK_NOT_ALLOWED_BY_REMOTE_URL_ALLOW_HOSTS,
-        PreformattedMessage::create(
-            "Custom disks with endpoints that are not allowed by `remote_url_allow_hosts` were kept while loading existing "
-            "metadata (server start or UNDROP): {}. Add `<s3_bucket>host/bucket</s3_bucket>` entries for them or recreate "
-            "the tables that use them.",
-            fmt::join(disks, ", ")));
+    return host_and_port + "/" + uri.bucket;
 }
 
 static void registerS3ObjectStorage(ObjectStorageFactory & factory)
@@ -185,7 +206,7 @@ static void registerS3ObjectStorage(ObjectStorageFactory & factory)
         auto s3_capabilities = getCapabilitiesFromConfig(config, config_prefix);
         auto endpoint = getEndpoint(config, config_prefix, context);
         auto settings = std::make_unique<S3Settings>();
-        settings->loadFromConfigForObjectStorage(config, config_prefix, context->getSettingsRef(), Poco::URI(endpoint).getScheme(), true);
+        settings->loadFromConfigForObjectStorage(config, config_prefix, context->getSettingsRef(), parseURI(endpoint).getScheme(), true);
         auto uri = getS3URI(config, config_prefix, context, settings->auth_settings[S3AuthSetting::uri_style]);
         /// The endpoint of a disk created in SQL is user input, so it is subject to `remote_url_allow_hosts`
         /// like the URL of an `s3` table; checked before the client is built, which already talks to the endpoint.
@@ -195,17 +216,21 @@ static void registerS3ObjectStorage(ObjectStorageFactory & factory)
             && !uri.checkRemoteHostFilter(
                 context->getGlobalContext()->getRemoteHostFilter(),
                 /* throw_on_error */ remote_host_filter_check == RemoteHostFilterCheck::Enforce))
-            warnAboutDiskNotAllowedByRemoteHostFilter(name, uri, context->getGlobalContext());
+        {
+            const auto s3_bucket_entry = getS3BucketEntry(uri);
+            warnAboutDiskNotAllowedByRemoteHostFilter(
+                name, s3_bucket_entry, fmt::format("<s3_bucket>{}</s3_bucket>", s3_bucket_entry), context->getGlobalContext());
+        }
         auto client = getClient(endpoint, *settings, context, /* for_disk_s3 */ true, name);
         auto key_generator = getKeyGenerator(uri, config, config_prefix);
 
         return std::make_shared<S3ObjectStorage>(std::move(client), std::move(settings), uri, s3_capabilities, key_generator, name);
     };
 
-    factory.registerObjectStorageType("s3", creator);
-    factory.registerObjectStorageType("s3_with_keeper", creator);
-    factory.registerObjectStorageType("s3_plain", creator);
-    factory.registerObjectStorageType("s3_plain_rewritable", creator);
+    factory.registerObjectStorageType("s3", ObjectStorageType::S3, creator);
+    factory.registerObjectStorageType("s3_with_keeper", ObjectStorageType::S3, creator);
+    factory.registerObjectStorageType("s3_plain", ObjectStorageType::S3, creator);
+    factory.registerObjectStorageType("s3_plain_rewritable", ObjectStorageType::S3, creator);
 }
 
 #endif
@@ -215,18 +240,30 @@ static void registerHDFSObjectStorage(ObjectStorageFactory & factory)
 {
     factory.registerObjectStorageType(
         "hdfs",
+        ObjectStorageType::HDFS,
         [](const std::string & name,
            const Poco::Util::AbstractConfiguration & config,
            const std::string & config_prefix,
            const ContextPtr & context,
            bool /* run_access_check */,
            bool /* run_local_paths_check */,
-        RemoteHostFilterCheck /* remote_host_filter_check */) -> ObjectStoragePtr
+           RemoteHostFilterCheck remote_host_filter_check) -> ObjectStoragePtr
         {
             auto uri = context->getMacros()->expand(config.getString(config_prefix + ".endpoint"));
             checkHDFSURL(uri);
             if (uri.back() != '/')
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "HDFS path must ends with '/', but '{}' doesn't.", uri);
+
+            /// Checked before `HDFSObjectStorage` connects; a disk loaded from existing metadata is only reported.
+            if (remote_host_filter_check != RemoteHostFilterCheck::None)
+            {
+                const Poco::URI endpoint_uri = parseURI(uri);
+                if (!context->getGlobalContext()->getRemoteHostFilter().checkURL(
+                        endpoint_uri, /* throw_on_error */ remote_host_filter_check == RemoteHostFilterCheck::Enforce))
+                    warnAboutDiskNotAllowedByRemoteHostFilter(
+                        name, endpoint_uri.getAuthority(), fmt::format("<host>{}</host>", endpoint_uri.getHost()),
+                        context->getGlobalContext());
+            }
 
             std::unique_ptr<HDFSObjectStorageSettings> settings = std::make_unique<HDFSObjectStorageSettings>(
                 config.getUInt64(config_prefix + ".min_bytes_for_seek", 1024 * 1024), context->getSettingsRef()[Setting::hdfs_replication]);
@@ -271,7 +308,21 @@ static void registerAzureObjectStorage(ObjectStorageFactory & factory)
             .anonymous_fallback_for_server_credentials = remote_host_filter_check == RemoteHostFilterCheck::Warn
                 && context->getGlobalContext()->getServerSettings()[ServerSetting::s3_load_table_anonymously_if_credentials_restricted],
             .follows_session_restriction = false,
+            /// A disk takes the workload identity from the environment (`use_workload_identity`).
+            .workload_identity_client_id = {},
+            .workload_identity_tenant_id = {},
         };
+
+        /// As for S3: a disk loaded from existing metadata is only reported, so that it fails neither
+        /// the table load nor the server start.
+        if (remote_host_filter_check != RemoteHostFilterCheck::None)
+        {
+            for (const auto & uri : AzureObjectStorage::getURIsForRemoteHostFilter(params))
+                if (!context->getRemoteHostFilter().checkURL(
+                        uri, /* throw_on_error */ remote_host_filter_check == RemoteHostFilterCheck::Enforce))
+                    warnAboutDiskNotAllowedByRemoteHostFilter(
+                        name, uri.getAuthority(), fmt::format("<host>{}</host>", uri.getHost()), context->getGlobalContext());
+        }
 
         const bool drop_credentials = params.checkOrDropServerManagedCredentials();
         if (drop_credentials)
@@ -283,24 +334,24 @@ static void registerAzureObjectStorage(ObjectStorageFactory & factory)
                 "loading instead.",
                 name);
 
+        auto location = AzureObjectStorage::getObjectsLocation(params);
         return std::make_shared<AzureObjectStorage>(
             name,
             /// A client without credentials must not probe or create the container: the denied request would fail the load.
             AzureBlobStorage::getContainerClient(params, /*readonly=*/ drop_credentials), std::move(azure_settings),
-            params, params.endpoint.prefix.empty() ? params.endpoint.container_name : params.endpoint.container_name + "/" + params.endpoint.prefix,
-            params.endpoint.getServiceEndpoint(), common_key_prefix);
+            params, location.objects_namespace, location.description, common_key_prefix);
     };
 
-    factory.registerObjectStorageType("azure_blob_storage", creator);
-    factory.registerObjectStorageType("azure", creator);
-    factory.registerObjectStorageType("azure_plain", creator);
-    factory.registerObjectStorageType("azure_plain_rewritable", creator);
+    factory.registerObjectStorageType("azure_blob_storage", ObjectStorageType::Azure, creator);
+    factory.registerObjectStorageType("azure", ObjectStorageType::Azure, creator);
+    factory.registerObjectStorageType("azure_plain", ObjectStorageType::Azure, creator);
+    factory.registerObjectStorageType("azure_plain_rewritable", ObjectStorageType::Azure, creator);
 }
 #endif
 
 static void registerWebObjectStorage(ObjectStorageFactory & factory)
 {
-    factory.registerObjectStorageType("web", [](
+    factory.registerObjectStorageType("web", ObjectStorageType::Web, [](
         const std::string & /* name */,
         const Poco::Util::AbstractConfiguration & config,
         const std::string & config_prefix,
@@ -326,6 +377,31 @@ static void registerWebObjectStorage(ObjectStorageFactory & factory)
         return std::make_shared<WebObjectStorage>(uri, "", context);
     });
 }
+
+#if USE_GOOGLE_CLOUD
+static void registerGCSObjectStorage(ObjectStorageFactory & factory)
+{
+    auto creator = [](
+        const std::string & name,
+        const Poco::Util::AbstractConfiguration & config,
+        const std::string & config_prefix,
+        const ContextPtr & context,
+        bool /* run_access_check */,
+        bool /* run_local_paths_check */,
+        RemoteHostFilterCheck /* remote_host_filter_check */) -> ObjectStoragePtr
+    {
+        /// `getGCSClient` checks the endpoint against `remote_url_allow_hosts` for every disk.
+        auto settings = GCSObjectStorageSettings::loadFromConfig(config, config_prefix, context);
+        auto endpoint = context->getMacros()->expand(config.getString(config_prefix + ".endpoint"));
+        auto client = getGCSClient(settings, context);
+        auto key_generator = getGCSKeyGenerator(settings.key_prefix, config, config_prefix);
+
+        return std::make_shared<GCSObjectStorage>(std::move(client), std::move(settings), endpoint, key_generator, name);
+    };
+
+    factory.registerObjectStorageType("gcs", ObjectStorageType::GCS, creator);
+}
+#endif
 
 static void registerLocalObjectStorage(ObjectStorageFactory & factory)
 {
@@ -354,10 +430,10 @@ static void registerLocalObjectStorage(ObjectStorageFactory & factory)
         return std::make_shared<LocalObjectStorage>(settings);
     };
 
-    factory.registerObjectStorageType("local_blob_storage", creator);
-    factory.registerObjectStorageType("local", creator);
-    factory.registerObjectStorageType("local_plain", creator);
-    factory.registerObjectStorageType("local_plain_rewritable", creator);
+    factory.registerObjectStorageType("local_blob_storage", ObjectStorageType::Local, creator);
+    factory.registerObjectStorageType("local", ObjectStorageType::Local, creator);
+    factory.registerObjectStorageType("local_plain", ObjectStorageType::Local, creator);
+    factory.registerObjectStorageType("local_plain_rewritable", ObjectStorageType::Local, creator);
 }
 
 void registerObjectStorages();
@@ -376,6 +452,10 @@ void registerObjectStorages()
 
 #if USE_AZURE_BLOB_STORAGE
     registerAzureObjectStorage(factory);
+#endif
+
+#if USE_GOOGLE_CLOUD
+    registerGCSObjectStorage(factory);
 #endif
 
     registerWebObjectStorage(factory);

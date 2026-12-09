@@ -43,13 +43,20 @@ public:
             instance_holder->shutdown();
     }
 
+    /// The instance if one was created, else `nullptr`; never constructs one.
+    static Derived * instanceIfAny()
+    {
+        return instance_raw_ptr.load();
+    }
+
 private:
     static Derived & createInstanceOrThrow();
 
     static inline std::atomic<Derived *> instance_raw_ptr;
-    /// It was supposed to be std::optional, but gcc fails to compile it for some reason
-    static inline std::shared_ptr<Derived> instance_holder;
-    static inline std::mutex instance_mutex;
+    /// `no_destroy`: the members are constant-initialized, and skipping the exit-time destructor means
+    /// no static initializer at all in the translation units including this header.
+    [[clang::no_destroy]] static inline std::shared_ptr<Derived> instance_holder;
+    [[clang::no_destroy]] static inline std::mutex instance_mutex;
 };
 
 class TransactionsInfoLog;
@@ -218,7 +225,7 @@ public:
     TransactionsList getTransactionsList() const;
 
     /// Waits for provided CSN (and all previous ones) to be loaded from the log.
-    /// Returns false if waiting was interrupted (e.g. by shutdown)
+    /// Returns false if waiting was interrupted by shutdown or a cancelled query.
     bool waitForCSNLoaded(CSN csn) const { return txn_log.waitForCSNLoaded(csn); }
 
     bool isShuttingDown() const { return stop_flag.load(); }

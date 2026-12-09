@@ -4,10 +4,8 @@ slug: /cloud/reference/byoc/onboarding/customization-gcp
 sidebarTitle: 'GCP 맞춤형 설정'
 keywords: ['BYOC', 'cloud', 'bring your own cloud', 'onboarding', 'GCP', 'VPC']
 description: '기존 GCP VPC에 ClickHouse BYOC를 배포합니다'
-doc_type: '참고'
+doc_type: 'reference'
 ---
-
-import { Image } from "/snippets/ko/components/Image.jsx";
 
 ## GCP용 고객 관리형 VPC(BYO-VPC) {#customer-managed-vpc-gcp}
 
@@ -23,7 +21,11 @@ ClickHouse Cloud가 새 VPC를 프로비저닝하도록 하는 대신 기존 VPC
       [Private Service Connect](/ko/cloud/reference/byoc/onboarding/network-gcp#setup-psc)를 통해 서비스를 노출하려면 이 VPC에 용도가 `PRIVATE_SERVICE_CONNECT`인 전용 서브넷도 필요합니다. 지금 생성해도 되고, private link를 활성화하기 전에 나중에 생성해도 됩니다.
     </Note>
 
-    <Image img="/images/cloud/reference/byoc-gcp-subnet.webp" size="lg" alt="Private Google Access가 활성화된 기본 및 보조 IPv4 범위를 보여주는 BYOC GCP 서브넷 세부 정보" />
+    <div className="ch-image-lg">
+      <Frame>
+        ![Private Google Access가 활성화된 기본 및 보조 IPv4 범위를 보여주는 BYOC GCP 서브넷 세부 정보](/images/cloud/reference/byoc-gcp-subnet.webp)
+      </Frame>
+    </div>
   </Step>
 
   <Step title="네트워크 연결 확인" id="ensure-network-connectivity">
@@ -35,7 +37,7 @@ ClickHouse Cloud가 새 VPC를 프로비저닝하도록 하는 대신 기존 VPC
 
     아웃바운드 경로가 없는 VPC는 프로비저닝을 완료하지 못합니다. 사전 유효성 검사에서 Cloud NAT gateway가 해당 네트워크를 포함하는지 확인합니다. 공개된 단일 엔드포인트 목록은 없으며, 네트워크 정책상 명시적인 목록이 필요한 경우 지원팀에 문의하여 설정을 검토받으십시오.
 
-    **DNS Resolution**
+    **DNS 해석**
     VPC에서 DNS 해석이 정상적으로 작동하고 있으며, 표준 DNS 이름을 차단하거나 방해하거나 덮어쓰지 않는지 확인하십시오. ClickHouse BYOC는 DNS를 사용해 Tailscale 컨트롤 서버와 ClickHouse 서비스 엔드포인트를 확인합니다. DNS를 사용할 수 없거나 구성이 잘못된 경우 BYOC 서비스가 연결되지 않거나 제대로 작동하지 않을 수 있습니다.
   </Step>
 
@@ -53,7 +55,11 @@ ClickHouse Cloud가 새 VPC를 프로비저닝하도록 하는 대신 기존 VPC
     5. VPC가 공유 VPC 호스트 프로젝트에 있는 경우 **Shared VPC host project ID**를 입력하십시오. VPC가 인프라와 동일한 프로젝트에 있다면 비워 두십시오. 아래 [호스트 프로젝트의 공유 VPC](#shared-vpc-host-project)를 참조하십시오.
     6. 프로비저닝을 시작하려면 **Set up Infrastructure**를 클릭하십시오.
 
-    <Image img="/images/cloud/reference/byoc-gcp-existing-vpc-ui.webp" size="lg" alt="GCP용으로 Use existing VPC가 선택되어 VPC network name, subnet name, secondary range names, Shared VPC host project ID 필드를 보여주는 ClickHouse Cloud BYOC 설정 UI" />
+    <div className="ch-image-lg">
+      <Frame>
+        ![GCP용으로 Use existing VPC가 선택되어 VPC network name, subnet name, secondary range names, Shared VPC host project ID 필드를 보여주는 ClickHouse Cloud BYOC 설정 UI](/images/cloud/reference/byoc-gcp-existing-vpc-ui.webp)
+      </Frame>
+    </div>
   </Step>
 </Steps>
 
@@ -64,7 +70,7 @@ ClickHouse Cloud가 새 VPC를 프로비저닝하도록 하는 대신 기존 VPC
 이 구성에만 해당하는 사전 요구 사항은 두 가지입니다:
 
 * **시작하기 전에 호스트 프로젝트를 공유 VPC 호스트로 활성화하고, 서비스 프로젝트를 여기에 연결하십시오.** 두 단계는 모두 필요하며 서로 별개입니다. 아직 공유 VPC 호스트가 아닌 프로젝트는 먼저 호스트로 활성화해야 하고, 그 이후에야 서비스 프로젝트를 연결할 수 있습니다. 공유 VPC GKE 클러스터는 이 연결이 반드시 존재해야 합니다. 사전 유효성 검사는 연결 여부와 무관하게 호스트 프로젝트의 권한 부여를 통해 네트워크와 서브넷을 읽기 때문에 어느 쪽이든 통과하며, 결국 이후 클러스터 생성 단계에서 프로비저닝이 실패합니다. 두 작업은 모두 조직 수준의 작업으로, 조직 내에서 공유 VPC를 관리하는 담당자가 수행해야 합니다. 온보딩 Terraform이 대신 처리할 수는 없습니다.
-* **호스트 프로젝트를 지정한 상태로 온보딩 Terraform을 실행하십시오.** [온보딩 모듈](https://github.com/ClickHouse/terraform-byoc-onboarding/tree/main/modules/gcp)에 `shared_vpc_host_project_id`, `shared_vpc_host_subnet_region`, `shared_vpc_host_private_subnet_id`를 전달하십시오. `shared_vpc_host_private_subnet_id`는 GKE 노드가 실행되는 호스트 서브넷, 즉 위에서 구성한 서브넷이며, 아래에서 설명하는 Private Service Connect 서브넷이 아닙니다. 이 값을 PSC 서브넷으로 지정하면 `roles/compute.networkUser` 권한 부여가 잘못된 서브넷에 적용되어 클러스터 생성 단계에서 프로비저닝이 실패합니다. 한 번의 실행으로 두 프로젝트에 모두 쓰기가 이루어지므로, 실행에 사용하는 자격 증명에는 서비스 프로젝트와 호스트 프로젝트 양쪽에 대한 IAM 관리자 권한이 필요합니다.
+* **호스트 프로젝트를 지정한 상태로 온보딩 Terraform을 실행하십시오.** [온보딩 모듈](https://registry.terraform.io/modules/ClickHouse/byoc-onboarding/google)에 `shared_vpc_host_project_id`, `shared_vpc_host_subnet_region`, `shared_vpc_host_private_subnet_id`를 전달하십시오. `shared_vpc_host_private_subnet_id`는 GKE 노드가 실행되는 호스트 서브넷, 즉 위에서 구성한 서브넷이며, 아래에서 설명하는 Private Service Connect 서브넷이 아닙니다. 이 값을 PSC 서브넷으로 지정하면 `roles/compute.networkUser` 권한 부여가 잘못된 서브넷에 적용되어 클러스터 생성 단계에서 프로비저닝이 실패합니다. 한 번의 실행으로 두 프로젝트에 모두 쓰기가 이루어지므로, 실행에 사용하는 자격 증명에는 서비스 프로젝트와 호스트 프로젝트 양쪽에 대한 IAM 관리자 권한이 필요합니다.
 
 모듈이 호스트 프로젝트에 추가하는 권한 부여는 범위가 좁지만, 전부 읽기 전용은 아닙니다:
 

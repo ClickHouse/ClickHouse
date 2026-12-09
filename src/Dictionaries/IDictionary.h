@@ -6,6 +6,7 @@
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnSparse.h>
+#include <Core/Block.h>
 #include <Core/Names.h>
 #include <Core/ColumnsWithTypeAndName.h>
 #include <Core/UUID.h>
@@ -103,7 +104,12 @@ public:
     std::string getDatabaseOrNoDatabaseTag() const
     {
         std::lock_guard lock{mutex};
+        return getDatabaseOrNoDatabaseTag(dictionary_id);
+    }
 
+    /// The database name used for access checks of the dictionary with the given ID.
+    static std::string getDatabaseOrNoDatabaseTag(const StorageID & dictionary_id)
+    {
         if (!dictionary_id.database_name.empty())
             return dictionary_id.database_name;
 
@@ -326,6 +332,13 @@ public:
 
     virtual Pipe read(const Names & column_names, size_t max_block_size, size_t num_streams) const = 0;
 
+    /// The header that the step reading the dictionary declares. `read` returns at least its columns.
+    /// A layout whose `read` does not return the requested columns gives the header of its own rows.
+    virtual Block getReadHeader(Block requested_header) const { return requested_header; }
+
+    /// False if the rows returned by `read` are not keys with their attributes, so `dictGetKeys` cannot scan them.
+    virtual bool supportsReverseLookup() const { return true; }
+
     bool supportUpdates() const override { return true; }
 
     bool isModified() const override
@@ -335,6 +348,9 @@ public:
     }
 
     virtual std::exception_ptr getLastException() const { return {}; }
+
+    /// Stops and joins the dictionary's background threads. Called on server shutdown.
+    virtual void shutdown() const {}
 
     std::shared_ptr<IDictionary> shared_from_this()
     {
@@ -371,17 +387,12 @@ public:
             key_types.emplace_back(key.type);
         }
 
-        /// Normalize wrapper-compatible key columns to the declared key schema via `convertKeyColumns`.
-        /// Track NULL rows and unwrap the outer `Nullable` first: casting a real NULL to a
-        /// non-Nullable declared type would throw.
+        /// Prepare probe keys as `HashJoin` does: dictionary sources read key columns as plain columns, so drop
+        /// `Const`/`Sparse`/`ColumnReplicated` and `LowCardinality`. Track NULL rows and unwrap the outer `Nullable`
+        /// before `convertKeyColumns`: casting a real NULL to a non-Nullable declared type would throw.
         PaddedPODArray<UInt8> key_row_is_null;
         for (size_t i = 0; i < key_columns.size(); ++i)
         {
-            if (!isNullableOrLowCardinalityNullable(key_types[i]))
-                continue;
-
-            /// Drop `Const`/`Sparse`/`ColumnReplicated` and `LowCardinality` (as `HashJoin` prepares
-            /// probe keys) so the null map is exposed, then peel off the outer `Nullable`.
             ColumnPtr full_column = recursiveRemoveLowCardinality(removeSpecialRepresentations(key_columns[i]->convertToFullColumnIfConst()));
             DataTypePtr full_type = recursiveRemoveLowCardinality(key_types[i]);
 
