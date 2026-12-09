@@ -12,9 +12,6 @@
 #include <Interpreters/ActionsDAG.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ExpressionActions.h>
-#include <Parsers/ASTFunction.h>
-#include <Parsers/ASTIdentifier.h>
-#include <Parsers/ASTSubquery.h>
 #include <Interpreters/RequiredSourceColumnsVisitor.h>
 #include <Interpreters/inplaceBlockConversions.h>
 #include <Interpreters/DatabaseCatalog.h>
@@ -43,6 +40,7 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int LOGICAL_ERROR;
+    extern const int UNKNOWN_IDENTIFIER;
 }
 
 namespace Setting
@@ -52,44 +50,6 @@ namespace Setting
 
 namespace
 {
-
-bool isBoundByLambda(const String & name, const NameSet & lambda_arguments)
-{
-    for (size_t pos = name.find('.'); pos != String::npos; pos = name.find('.', pos + 1))
-        if (lambda_arguments.contains(name.substr(0, pos)))
-            return true;
-    return lambda_arguments.contains(name);
-}
-
-void collectFreeIdentifiers(const ASTPtr & ast, NameSet lambda_arguments, Names & names)
-{
-    if (const auto * identifier = ast->as<ASTIdentifier>())
-    {
-        if (!isBoundByLambda(identifier->name(), lambda_arguments))
-            names.push_back(identifier->name());
-        return;
-    }
-    if (ast->as<ASTSubquery>())
-        return;
-
-    size_t first_child = 0;
-    if (const auto * function = ast->as<ASTFunction>(); function && function->arguments)
-    {
-        if (function->name == "lambda")
-        {
-            for (const auto & name : RequiredSourceColumnsMatcher::extractNamesFromLambda(*function))
-                lambda_arguments.insert(name);
-            first_child = 1;
-        }
-        else if (function->name.starts_with("dict") && !function->arguments->children.empty())
-            first_child = 1;
-        for (size_t i = first_child; i < function->arguments->children.size(); ++i)
-            collectFreeIdentifiers(function->arguments->children[i], lambda_arguments, names);
-        return;
-    }
-    for (const auto & child : ast->children)
-        collectFreeIdentifiers(child, lambda_arguments, names);
-}
 
 bool isSameOrNestedColumn(const String & lhs, const String & rhs)
 {
@@ -607,13 +567,18 @@ bool ReadFromFormatInfo::defaultsDependOnTheirBlock(const ContextPtr & context) 
         if (!available.columns())
             available.insert({DataTypeUInt8().createColumn(), std::make_shared<DataTypeUInt8>(), "_dummy"});
 
-        /// A default that reads an unread column is never evaluated by a query that succeeds.
-        Names required_columns;
-        collectFreeIdentifiers(column.default_desc.expression, {}, required_columns);
-        if (std::ranges::any_of(required_columns, [&](const String & input) { return !available.findColumnOrSubcolumnByName(input); }))
-            continue;
-
-        auto dag = evaluateMissingDefaults(available, {{column.name, column.type}}, columns_description, context, false);
+        std::optional<ActionsDAG> dag;
+        try
+        {
+            dag = evaluateMissingDefaults(available, {{column.name, column.type}}, columns_description, context, false);
+        }
+        catch (const Exception & e)
+        {
+            /// A default that reads an unread column is never evaluated by a query that succeeds.
+            if (e.code() == ErrorCodes::UNKNOWN_IDENTIFIER)
+                continue;
+            throw;
+        }
         if (dag && dag->hasNonDeterministicOrStatefulFunctions())
             return true;
     }

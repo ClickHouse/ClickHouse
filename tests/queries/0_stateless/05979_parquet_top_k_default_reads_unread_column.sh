@@ -60,3 +60,53 @@ for lambda in "x -> x.a" "\`x.y\` -> \`x.y\`.a"; do
         SELECT k, sum(g) FROM t GROUP BY k ORDER BY k LIMIT 1 SETTINGS enable_group_by_top_k_optimization = 0, enable_group_by_top_k_dynamic_filtering = 0, use_top_k_dynamic_filtering = 0;
         SELECT k, sum(g) FROM t GROUP BY k ORDER BY k LIMIT 1 SETTINGS enable_group_by_top_k_optimization = 1, group_by_top_k_optimization_observation_rows = 0, enable_group_by_top_k_dynamic_filtering = 1, use_top_k_dynamic_filtering = 1"
 done
+
+echo "-- defaults with other identifier kinds"
+S3_K_PATH="${CLICKHOUSE_DATABASE}/05979_top_k_default_only_k.parquet"
+${CLICKHOUSE_CLIENT} --query "INSERT INTO FUNCTION s3(s3_conn, filename = '${S3_K_PATH}', format = Parquet)
+    SELECT intDiv(number, 2000) * 10 + number % 10 AS k FROM numbers(20000)
+    SETTINGS s3_truncate_on_insert = 1, output_format_parquet_row_group_size = 1000"
+${CLICKHOUSE_CLIENT} --query "
+    DROP DICTIONARY IF EXISTS d_05979;
+    DROP TABLE IF EXISTS j_05979;
+    CREATE DICTIONARY d_05979 (id UInt64, a UInt64 DEFAULT 0) PRIMARY KEY id SOURCE(NULL()) LAYOUT(FLAT()) LIFETIME(0);
+    CREATE TABLE j_05979 (id UInt64, a UInt64) ENGINE = Join(ANY, LEFT, id);
+    INSERT INTO j_05979 VALUES (1, 1);
+    CREATE FUNCTION dictIdentity_${CLICKHOUSE_DATABASE} AS v -> v"
+
+# The file stores only `k`, so `g` is computed from its default, which depends on the block size.
+TOPK_OFF="enable_group_by_top_k_optimization = 0, enable_group_by_top_k_dynamic_filtering = 0, use_top_k_dynamic_filtering = 0"
+TOPK_ON="enable_group_by_top_k_optimization = 1, group_by_top_k_optimization_observation_rows = 0, enable_group_by_top_k_dynamic_filtering = 1, use_top_k_dynamic_filtering = 1"
+GROUP_BY_SETTINGS="max_threads = 1, max_parsing_threads = 1, max_block_size = 1000, use_query_condition_cache = 0, max_rows_to_group_by = 0,
+    input_format_parquet_use_native_reader_v3 = 1, input_format_parquet_preserve_order = 1"
+defaults=(
+    "blockSize() + (1 AS x) + x"
+    "blockSize() + dictGet(d_05979, 'a', toUInt64(1))"
+    "blockSize() + joinGet(j_05979, 'a', toUInt64(1))"
+    "blockSize() + arraySum(arrayMap(x -> x, [1]))"
+)
+for default in "${defaults[@]}"; do
+    echo "${default}"
+    ${CLICKHOUSE_CLIENT} --query "DROP TABLE IF EXISTS t; CREATE TABLE t (k UInt64, g UInt64 DEFAULT ${default}) ENGINE = S3(s3_conn, filename = '${S3_K_PATH}', format = Parquet)"
+    for topk in "${TOPK_OFF}" "${TOPK_ON}"; do
+        ${CLICKHOUSE_CLIENT} --query "SELECT k, sum(g) FROM t GROUP BY k ORDER BY k LIMIT 1 SETTINGS ${GROUP_BY_SETTINGS}, ${topk}"
+    done
+done
+
+# The file stores `g`, but not the column that the default reads.
+echo "-- unread input behind a function, a lambda or an alias"
+schemas=(
+    "k UInt64, v UInt64, g UInt64 DEFAULT dictIdentity_${CLICKHOUSE_DATABASE}(v)"
+    "k UInt64, \`x.a\` UInt64, g UInt64 DEFAULT arraySum(arrayMap(x -> \`x.a\` + x, [1]))"
+    "k UInt64, v UInt64, g UInt64 DEFAULT (v AS x) + x"
+)
+for schema in "${schemas[@]}"; do
+    ${CLICKHOUSE_CLIENT} --query "DROP TABLE IF EXISTS t; CREATE TABLE t (${schema}) ENGINE = S3(s3_conn, filename = '${S3_PATH}', format = Parquet)"
+    ${CLICKHOUSE_CLIENT} --query "${QUERIES}"
+done
+
+${CLICKHOUSE_CLIENT} --query "
+    DROP TABLE t;
+    DROP DICTIONARY d_05979;
+    DROP TABLE j_05979;
+    DROP FUNCTION dictIdentity_${CLICKHOUSE_DATABASE}"

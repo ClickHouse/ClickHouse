@@ -60,3 +60,32 @@ k UInt64, v UInt64, g UInt64 DEFAULT v + arraySum(arrayMap(v -> v + 1, [1, 2]))
 0	200200
 0	200200
 0	200200
+-- defaults with other identifier kinds
+blockSize() + (1 AS x) + x
+0	200400
+0	200400
+blockSize() + dictGet(d_05979, 'a', toUInt64(1))
+0	200000
+0	200000
+blockSize() + joinGet(j_05979, 'a', toUInt64(1))
+0	200200
+0	200200
+blockSize() + arraySum(arrayMap(x -> x, [1]))
+0	200200
+0	200200
+-- unread input behind a function, a lambda or an alias
+0	0
+1	10
+2	20
+0	0
+1	10
+0	0
+1	10
+2	20
+0	0
+1	10
+0	0
+1	10
+2	20
+0	0
+1	10
