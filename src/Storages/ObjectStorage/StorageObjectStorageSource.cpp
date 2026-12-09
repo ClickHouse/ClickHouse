@@ -3916,6 +3916,20 @@ static size_t getKnownArchiveSize(const ObjectInfoPtr & object_info)
     return object_metadata->size_bytes;
 }
 
+/// An `ObjectInfoInArchive` holds its archive reader and can outlive the iterator that made it (lazy
+/// materialization reads it again), so the read function must not refer to the iterator.
+static IArchiveReader::ReadArchiveFunction makeArchiveReadFunction(
+    ObjectInfoPtr archive_object_, ObjectStoragePtr object_storage_, ContextWeakPtr context_, LoggerPtr log_)
+{
+    return [archive_object = std::move(archive_object_),
+            object_storage = std::move(object_storage_),
+            context_holder = WithContext(std::move(context_)),
+            log = std::move(log_)]
+    {
+        return createReadBuffer(archive_object->relative_path_with_metadata, object_storage, context_holder.getContext(), log);
+    };
+}
+
 /// Returns the enumerator at entry `position` of the archive, which must be named `name`.
 static std::unique_ptr<IArchiveReader::FileEnumerator> locateArchiveEntry(
     IArchiveReader & archive_reader, const std::string & name, size_t position)
@@ -4004,7 +4018,7 @@ ObjectInfoPtr StorageObjectStorageSource::ReadTaskIterator::createObjectInfoInAr
             const auto archive_size = getKnownArchiveSize(archive_object);
             archive_reader = DB::createArchiveReader(
                 path_to_archive,
-                [=, this]() { return createReadBuffer(archive_object->relative_path_with_metadata, object_storage, getContext(), log); },
+                makeArchiveReadFunction(archive_object, object_storage, context, log),
                 archive_size);
 
             archive_readers.emplace(archive_reader_key, archive_reader);
@@ -4076,8 +4090,7 @@ StorageObjectStorageSource::ArchiveIterator::createArchiveReader(ObjectInfoPtr o
     return DB::createArchiveReader(
         /* path_to_archive */
         object_info->getPath(),
-        /* archive_read_function */ [=, this]()
-        { return createReadBuffer(object_info->relative_path_with_metadata, object_storage, getContext(), log); },
+        /* archive_read_function */ makeArchiveReadFunction(object_info, object_storage, context, log),
         /* archive_size */ size);
 }
 
