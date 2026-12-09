@@ -1883,6 +1883,9 @@ ActionsDAGWithInversionPushDown::ActionsDAGWithInversionPushDown(const ActionsDA
 /// The constants of a lambda are inside its function (`FunctionCapture` or a constant `ColumnFunction`),
 /// not nodes of the DAG, but the name of the lambda includes their spellings. They cannot be checked here,
 /// so the alternative form is not used if it contains a lambda.
+/// A set (of `IN`) is a constant without a value: its name in the alternative form does not identify
+/// its contents (e.g. the key `multiIf(x IN (1, 2), 1, 0)` and the filter `multiIf(x IN (50, 51), 1, 0)`
+/// get the same name), so the alternative form is not used if it contains a set either.
 static bool alternativeKeyConstantsHaveTypesOfFilterConstants(const ExpressionActions & alternative_key_expr, const ActionsDAG & filter_dag)
 {
     auto is_constant = [](const ActionsDAG::Node & node)
@@ -1893,7 +1896,7 @@ static bool alternativeKeyConstantsHaveTypesOfFilterConstants(const ExpressionAc
     std::unordered_map<String, DataTypes> types_of_constants;
     for (const auto & node : alternative_key_expr.getActionsDAG().getNodes())
     {
-        if (node.result_type && WhichDataType(node.result_type).isFunction())
+        if (node.result_type && (WhichDataType(node.result_type).isFunction() || WhichDataType(node.result_type).isSet()))
             return false;
         if (is_constant(node))
             types_of_constants[node.result_name].push_back(removeLowCardinality(node.result_type));
