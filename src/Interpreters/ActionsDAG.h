@@ -53,6 +53,7 @@ class SortDescription;
 
 struct SerializedSetsRegistry;
 class QueryFoldedConstantsCache;
+struct LambdaCapture;
 struct DeserializedSetsRegistry;
 
 struct PartialEvaluationParameters
@@ -214,10 +215,13 @@ public:
     [[nodiscard]] std::vector<const Node *> getIdToNode() const;
     [[nodiscard]] UnorderedMapWithMemoryTracking<const Node *, size_t> getNodeToIdMap() const;
 
-    /// `is_lambda_body`: this is the DAG of a lambda, whose inputs a cache key with `registry.folded_constants` identifies
-    /// by position, see `Node::updateHash`.
+    /// `lambda_capture`: this is the body of that lambda, whose inputs a cache key with `registry.folded_constants`
+    /// identifies by what they bind to, see `getLambdaInputBinding`.
     void serialize(
-        WriteBuffer & out, SerializedSetsRegistry & registry, const Block * input_header = nullptr, bool is_lambda_body = false) const;
+        WriteBuffer & out,
+        SerializedSetsRegistry & registry,
+        const Block * input_header = nullptr,
+        const LambdaCapture * lambda_capture = nullptr) const;
     /// max_type_complexity guards binary type decoding (0 == unlimited). Callers pass the effective
     /// input_format_binary_max_type_complexity for client-reachable QueryPlan packets, or leave it at the
     /// default 0 for trusted internal metadata (e.g. data-lake schema transforms).

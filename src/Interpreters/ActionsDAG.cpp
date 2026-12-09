@@ -167,6 +167,31 @@ UInt128 getSubtreeHash(
     const QueryFoldedConstantsCache * folded_constants,
     bool for_autopr_plan_matching);
 
+/// With `folded_constants`, an input of a lambda's body is identified by what it binds to instead of by its name: the name
+/// of a captured column is composed from its expression, which the planner can hoist out of the body, so `ts > now() - 1`
+/// is captured as `greater(ts, <value>)`. An argument is identified by its position among the arguments, and a captured
+/// column by its position among the captured columns, which is its position among the children of the lambda in the
+/// enclosing DAG. The positions of the inputs themselves follow the order the body reads them in, so `x < k` and `k < x`
+/// would both read `less(input_0, input_1)`.
+std::pair<UInt8, size_t> getLambdaInputBinding(const LambdaCapture & capture, const ActionsDAG::Node & input)
+{
+    size_t position = 0;
+    for (const auto & argument : capture.lambda_arguments)
+    {
+        if (argument.name == input.result_name)
+            return {0, position};
+        ++position;
+    }
+    const auto captured = std::find(capture.captured_names.begin(), capture.captured_names.end(), input.result_name);
+    if (captured == capture.captured_names.end())
+        throw Exception(
+            ErrorCodes::LOGICAL_ERROR,
+            "Input {} of the lambda {} is neither its argument nor a captured column",
+            input.result_name,
+            capture.return_name);
+    return {1, captured - capture.captured_names.begin()};
+}
+
 /// A lambda's body is not in its name in build-independent mode, so hash the capture and the body, mirroring what
 /// `serialize` writes.
 void updateHashWithLambda(
@@ -204,16 +229,15 @@ void updateHashWithLambda(
         return;
     }
 
-    /// The inputs of the body are the captured columns and the arguments. The name of a captured column is composed
-    /// from its expression, which the planner can hoist out of the body: `ts > now() - 1` is captured as
-    /// `greater(ts, <value>)`. So an input is identified by where it is among the inputs instead.
+    /// The inputs of the body are the captured columns and the arguments, see `getLambdaInputBinding`.
     std::unordered_map<const ActionsDAG::Node *, UInt128> hashes;
-    const auto & lambda_inputs = lambda_dag.getInputs();
-    for (size_t i = 0; i < lambda_inputs.size(); ++i)
+    for (const auto * lambda_input : lambda_dag.getInputs())
     {
-        const auto & input = *lambda_inputs[i];
+        const auto & input = *lambda_input;
+        const auto [kind, position] = getLambdaInputBinding(capture, input);
         SipHash input_hash;
-        input_hash.update(i);
+        input_hash.update(kind);
+        input_hash.update(position);
         /// The name of an input holding a constant is left out too, see `name_spells_constant`.
         if (input.column)
             input.updateOwnHash(
@@ -5382,7 +5406,7 @@ static void serializeConstant(
         /// way too. Without the header a capture of `__table1.id` and one of `__table2.id` normalize onto
         /// one name and two different higher-order filters share a statistics entry.
         serializeCapture(function_expression->getCapture(), out, registry, input_header);
-        function_expression->getAcionsDAG().serialize(out, registry, input_header, /*is_lambda_body=*/true);
+        function_expression->getAcionsDAG().serialize(out, registry, input_header, &function_expression->getCapture());
 
         const auto & captured_columns = column_function->getCapturedColumns();
         writeVarUInt(captured_columns.size(), out);
@@ -5628,7 +5652,8 @@ std::vector<const ActionsDAG::Node *> ActionsDAG::getIdToNode() const
     return std::ranges::to<std::vector>(nodes | std::views::transform([](const auto & node) { return &node; }));
 }
 
-void ActionsDAG::serialize(WriteBuffer & out, SerializedSetsRegistry & registry, const Block * input_header, bool is_lambda_body) const
+void ActionsDAG::serialize(
+    WriteBuffer & out, SerializedSetsRegistry & registry, const Block * input_header, const LambdaCapture * lambda_capture) const
 {
     size_t nodes_size = nodes.size();
     writeVarUInt(nodes_size, out);
@@ -5656,9 +5681,16 @@ void ActionsDAG::serialize(WriteBuffer & out, SerializedSetsRegistry & registry,
         /// inputs apart - see `Node::updateHash`, which this mirrors.
         if (registry.for_cache_key)
         {
-            /// See `Node::updateHash` for the name of an INPUT holding a constant and the inputs of a lambda: these are
-            /// told apart by the list of inputs written below.
-            if (node.type == ActionType::INPUT && !(registry.folded_constants && (node.column || is_lambda_body)))
+            /// See `Node::updateHash` for the name of an INPUT holding a constant, and `getLambdaInputBinding` for the
+            /// inputs of a lambda.
+            if (node.type == ActionType::INPUT && registry.folded_constants && lambda_capture)
+            {
+                writeStringBinary(String{}, out);
+                const auto [kind, position] = getLambdaInputBinding(*lambda_capture, node);
+                writeIntBinary(kind, out);
+                writeVarUInt(position, out);
+            }
+            else if (node.type == ActionType::INPUT && !(registry.folded_constants && node.column))
                 writeCacheKeyColumnName(node.result_name, input_header, out);
             else
                 writeStringBinary(String{}, out);
@@ -5756,7 +5788,7 @@ void ActionsDAG::serialize(WriteBuffer & out, SerializedSetsRegistry & registry,
             if (function_capture)
             {
                 serializeCapture(function_capture->getCapture(), out, registry, input_header);
-                function_capture->getAcionsDAG().serialize(out, registry, input_header, /*is_lambda_body=*/true);
+                function_capture->getAcionsDAG().serialize(out, registry, input_header, &function_capture->getCapture());
             }
         }
         else if (type == ActionType::ARRAY_JOIN)
