@@ -344,18 +344,21 @@ function isFailureStatus(status) {
          status === 'error' || status === 'ERROR';
 }
 
-function isPendingStatus(status) {
-  return status === 'PENDING' || status === 'RUNNING' || status === 'pending' || status === 'running';
+// DROPPED: the job never ran or did not finish (cancelled run, or a dependency failed).
+function isUnfinishedStatus(status) {
+  return status === 'PENDING' || status === 'RUNNING' || status === 'DROPPED' ||
+         status === 'pending' || status === 'running';
 }
 
 /**
- * Describe a workflow index with no failed jobs: "all-green" only when nothing is still pending or running.
+ * Describe a workflow index with no failed jobs: "all-green" only when every job finished and the workflow passed.
  */
 function describeNoFailures(jsonData) {
   const jobs = (jsonData && Array.isArray(jsonData.results)) ? jsonData.results : [];
-  const pending = jobs.filter(j => isPendingStatus(j.status)).length;
-  if (pending === 0 && !isPendingStatus(jsonData && jsonData.status)) return 'all-green';
-  return `not finished (${jsonData.status}): ${pending} of ${jobs.length} job(s) pending or running, none failed so far`;
+  const unfinished = jobs.filter(j => isUnfinishedStatus(j.status)).length;
+  const status = jsonData && jsonData.status;
+  if (unfinished === 0 && !isUnfinishedStatus(status) && !isFailureStatus(status)) return 'all-green';
+  return `not green (${status}): ${unfinished} of ${jobs.length} job(s) pending, running or dropped, none failed`;
 }
 
 /**
@@ -802,7 +805,7 @@ async function renderMultiReport(ciUrls, options) {
       totalSkipped += skipped.length;
     }
 
-    const pending = failed.length === 0 && isPendingStatus(result.status);
+    const pending = failed.length === 0 && isUnfinishedStatus(result.status);
     const status = failed.length > 0 ? '❌' : pending ? '⏳' : '✅';
     console.log(`[${result.index}] ${status} ${result.jobName}${pending ? ` (${result.status})` : ''}`);
     console.log(`    Total: ${testResults.length} | ✅ Passed: ${passed.length} | ❌ Failed: ${failed.length} | ⏭️  Skipped: ${skipped.length}`);
@@ -1050,7 +1053,9 @@ async function fetchReport(inputUrl, options = {}) {
       targetData = jsonData;
       if (nameParams.length > 1) {
         const json1Text = fetchResults[1];
-        if (json1Text) {
+        // A rerun updates the workflow row when it starts, but the job report only when it ends.
+        const row = (jsonData.results || []).find(r => r.name === nameParams[1]);
+        if (json1Text && !(row && isUnfinishedStatus(row.status))) {
           targetData = JSON.parse(json1Text);
         } else if (jsonData.results) {
           // Fallback: navigate name_0.results
@@ -1132,7 +1137,7 @@ async function fetchReport(inputUrl, options = {}) {
 
     // Print results for standalone report
     console.log('=== Test Results ===\n');
-    if (isPendingStatus(targetData.status)) {
+    if (isUnfinishedStatus(targetData.status)) {
       console.log(`⏳ Job is not finished (${targetData.status}): the results below are incomplete.\n`);
     }
 
