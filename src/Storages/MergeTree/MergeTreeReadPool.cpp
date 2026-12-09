@@ -261,7 +261,6 @@ bool MergeTreeReadPool::moveEndOfQueue(size_t victim_idx, size_t thief_idx)
     size_t total = 0;
     for (const auto marks : victim.sum_marks_in_parts)
         total += marks;
-    /// A queue of less than two tasks gives one task, or nothing if the victim would keep less than half a task.
     const size_t min_marks_per_task = per_part_infos[victim.parts_and_ranges.back().part_idx]->min_marks_per_task;
     const size_t want = total / 2 < min_marks_per_task ? adjustTaskSizeToReadEnd(min_marks_per_task) : total / 2;
     if (want >= total || total - want < want / 2)
@@ -311,7 +310,6 @@ bool MergeTreeReadPool::moveEndOfQueue(size_t victim_idx, size_t thief_idx)
         {
             std::reverse(cut.begin(), cut.end());
             const size_t cut_marks = cut.getNumberOfMarks();
-            /// Read before the whole parts above, so it goes on top of the thief's queue.
             thief.parts_and_ranges.push_back({part.part_idx, std::move(cut)});
             thief.sum_marks_in_parts.push_back(cut_marks);
         }

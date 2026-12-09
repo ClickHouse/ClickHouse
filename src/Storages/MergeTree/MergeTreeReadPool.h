@@ -139,8 +139,7 @@ private:
 
     void cutFromThreadTask(ThreadTask & thread_tasks, size_t thread_idx, size_t need_marks, MarkRanges & ranges_to_get_from_part) TSA_REQUIRES(mutex);
 
-    /// Moves the end of the victim's queue, in read order, to the empty queue of the thief: its back half, or one task
-    /// if it has less than two. Returns false if nothing was moved.
+    /// Moves the last half of the victim's queue in read order, or one task if it has less than two, to the thief's empty queue.
     bool moveEndOfQueue(size_t victim_idx, size_t thief_idx) TSA_REQUIRES(mutex);
 
     LoggerPtr log = getLogger("MergeTreeReadPool");
