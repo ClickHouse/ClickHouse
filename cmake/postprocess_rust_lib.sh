@@ -195,12 +195,13 @@ if [ -n "$CACHE_DIR" ]; then
     } | sha256sum | cut -c1-40)
     CACHED="$CACHE_DIR/$KEY.a"
     if [ -f "$CACHED" ]; then
-        # Use the cached result: a hard link if possible, nothing ever writes to these files in place.
-        if [ -n "$LD" ]; then
-            kill "$EXTRACT_PID" 2>/dev/null || true
-            wait "$EXTRACT_PID" 2>/dev/null || true
-        fi
-        if ln -f "$CACHED" "$OUTPUT.tmp.$$" 2>/dev/null || cp "$CACHED" "$OUTPUT.tmp.$$"; then
+        # Use the cached result: a hard link if possible, nothing ever writes to these files in place. When another build
+        # evicted it meanwhile, continue without it, with the extraction still running.
+        if ln -f "$CACHED" "$OUTPUT.tmp.$$" 2>/dev/null || cp "$CACHED" "$OUTPUT.tmp.$$" 2>/dev/null; then
+            if [ -n "$LD" ]; then
+                kill "$EXTRACT_PID" 2>/dev/null || true
+                wait "$EXTRACT_PID" 2>/dev/null || true
+            fi
             touch "$CACHED" 2>/dev/null || true
             install_output "$OUTPUT.tmp.$$"
             exit 0
@@ -277,7 +278,8 @@ else
     # The strong globals of the bundled C libraries and of `compiler_builtins`. The objects of rustc are `*.rcgu.o`;
     # those of `cxx` are its runtime, `<hash>-cxx.o`, and the bridges, `<hash>-<file>.rs.o`, which define the C++ entry
     # points (the `cc` crate prefixes the name of every object with a hash). The symbols localized above are local now.
-    { awk 'NR == FNR { loc[$1] = 1; next }
+    # The first file is told by its name: `NR == FNR` would hold for the whole second file when the first is empty.
+    { awk 'FILENAME == ARGV[1] { loc[$1] = 1; next }
         $1 ~ /\.o$/ && ($1 ~ /^compiler_builtins-.*\.rcgu\.o$/ || $1 !~ /(\.rcgu\.o|\.rs\.o|-cxx\.o)$/) \
             && $3 !~ /^[VvWw]$/ && !($2 in loc) { print $2 }' \
         "$WORK_DIR/localize.txt" "$WORK_DIR/members.txt" > "$WORK_DIR/bundled.txt"; } &
@@ -305,7 +307,8 @@ if [ -n "$KEY" ] && mkdir -p "$CACHE_DIR" 2>/dev/null; then
         ln "$CACHED.tmp.$$" "$CACHED" 2>/dev/null || true
     fi
     rm -f "$CACHED.tmp.$$"
-    ls -t "$CACHE_DIR"/*.a 2>/dev/null | tail -n +"$((${RUST_POSTPROCESS_CACHE_ENTRIES:-4} + 1))" | xargs -r rm -f
+    # Names relative to the cache directory, which have no whitespace for xargs to split at, unlike the directory.
+    (cd "$CACHE_DIR" && ls -t -- *.a 2>/dev/null | tail -n +"$((${RUST_POSTPROCESS_CACHE_ENTRIES:-4} + 1))" | xargs -r rm -f --)
 fi
 
 install_output "$RESULT"
