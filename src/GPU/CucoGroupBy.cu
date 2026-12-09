@@ -1,6 +1,7 @@
 #include <GPU/CucoGroupBy.cuh>
 
 #include <GPU/Cudf.cuh>
+#include <GPU/CudfGroupBy.cuh>
 
 #include <cuco/static_set.cuh>
 
@@ -19,6 +20,7 @@
 #include <cooperative_groups.h>
 #include <cooperative_groups/reduce.h>
 
+#include <thrust/transform_scan.h>
 #include <thrust/tabulate.h>
 #include <thrust/universal_vector.h>
 
@@ -29,6 +31,7 @@
 #include <cuda/stream>
 
 #include <algorithm>
+#include <atomic>
 #include <limits>
 #include <memory>
 #include <mutex>
@@ -37,7 +40,8 @@
 #include <type_traits>
 #include <vector>
 
-/** The keys of a row are packed into one integer, the key of a slot of a cuco set. Beside the set are the states of each slot,
+/** The keys of a row are packed into one integer, the key of a slot of a cuco set: an integer in as many bytes as it has, a
+  * string in the bytes that the integers leave to each string, its length in the first and its bytes after it, the rest 0. Beside the set are the states of each slot,
   * 8 bytes each: one per aggregate, but `count`, and before them the count of the rows of the key where `count` or `avg` takes
   * it. The key whose bits are those of an empty slot has its states after those of all the slots, and a flag of whether it
   * had rows beside the table.
@@ -76,6 +80,8 @@ using Key = uint64_t;
 constexpr Key empty_slot = std::numeric_limits<Key>::max();
 /// As `canGroup` takes keys of at least a byte each, in `Key`.
 constexpr uint32_t max_keys = sizeof(Key);
+/// Of a string key: its length, and a byte of it at least.
+constexpr uint32_t min_string_key_bytes = 2;
 
 using Set = cuco::static_set<
     Key,
@@ -161,9 +167,44 @@ unsigned long long identityOf(const GPUGroupByAggregate & aggregate, const std::
 
 struct Column
 {
+    /// Of a string, its bytes.
     const char * data = nullptr;
     GPUElementType type = GPUElementType::UInt8;
+    /// Of a string, where each row starts in `data`, `rows + 1` of them.
+    const uint64_t * offsets = nullptr;
+    /// Of a key, its bytes in `Key`.
+    uint32_t key_bytes = 0;
 };
+
+/// The bytes of each key in `Key`: of an integer, its size; of a string, as many as the integers leave to each string, its
+/// length and then its bytes. None where they do not fit, two bytes for a string at least.
+std::optional<std::vector<uint32_t>> keyBytesOf(GPUSpan<GPUElementType> keys)
+{
+    size_t integer_bytes = 0;
+    size_t num_strings = 0;
+    for (const GPUElementType key : keys)
+    {
+        if (key == GPUElementType::String)
+            ++num_strings;
+        else if (isInteger(key))
+            integer_bytes += sizeOf(key);
+        else
+            return {};
+    }
+    if (integer_bytes + num_strings * min_string_key_bytes > sizeof(Key))
+        return {};
+    const uint32_t string_bytes = num_strings == 0 ? 0 : static_cast<uint32_t>((sizeof(Key) - integer_bytes) / num_strings);
+    std::vector<uint32_t> bytes;
+    for (const GPUElementType key : keys)
+        bytes.push_back(key == GPUElementType::String ? string_bytes : static_cast<uint32_t>(sizeOf(key)));
+    return bytes;
+}
+
+/// The bits of `bytes` bytes.
+__host__ __device__ constexpr Key maskOf(uint32_t bytes)
+{
+    return bytes >= sizeof(Key) ? ~Key{0} : (Key{1} << (8 * bytes)) - 1;
+}
 
 /// The bits of an integer of a key.
 __device__ unsigned long long bitsOf(const Column & column, size_t row)
@@ -207,6 +248,8 @@ struct OutputColumn
 {
     char * data = nullptr;
     uint32_t bytes = 0;
+    /// Of a key, its bytes in `Key`; of a string, which comes out in all of them, to be unpacked after.
+    uint32_t key_bytes = 0;
 };
 
 /// The column of the result of an aggregate, and what it is of.
@@ -243,16 +286,30 @@ __device__ void store(const OutputColumn & column, size_t row, unsigned long lon
     }
 }
 
-__device__ Key keyOf(const Batch & batch, size_t row)
+/// The key of a row, unless a string of it is too long for its bytes.
+__device__ bool keyOf(const Batch & batch, size_t row, Key & key)
 {
-    Key key = 0;
+    key = 0;
     uint32_t shift = 0;
     for (uint32_t k = 0; k < batch.keys.size(); ++k)
     {
-        key |= bitsOf(batch.keys[k], row) << shift;
-        shift += 8 * static_cast<uint32_t>(sizeOf(batch.keys[k].type));
+        const Column & column = batch.keys[k];
+        if (column.type == GPUElementType::String)
+        {
+            const uint64_t begin = column.offsets[row];
+            const uint64_t length = column.offsets[row + 1] - begin;
+            if (length >= column.key_bytes)
+                return false;
+            Key bits = length;
+            for (uint32_t i = 0; i < length; ++i)
+                bits |= Key{static_cast<uint8_t>(column.data[begin + i])} << (8 * (i + 1));
+            key |= bits << shift;
+        }
+        else
+            key |= Key{bitsOf(column, row)} << shift;
+        shift += 8 * column.key_bytes;
     }
-    return key;
+    return true;
 }
 
 /// State `i` of the states of all the slots before any key, for `thrust::tabulate`.
@@ -339,14 +396,23 @@ __global__ void addRowsKernel(
     const uint32_t * indices,
     uint32_t * kept_aside,
     unsigned long long * num_kept_aside,
-    unsigned long long * empty_key_seen)
+    unsigned long long * empty_key_seen,
+    uint32_t * long_rows,
+    unsigned long long * num_long_rows)
 {
     for (size_t i = cudf::detail::grid_1d::global_thread_id(); i < rows; i += cudf::detail::grid_1d::grid_stride())
     {
         const size_t row = indices ? indices[i] : i;
         if (batch.kept && !((batch.kept[row / 32] >> (row % 32)) & 1))
             continue;
-        const Key key = keyOf(batch, row);
+        Key key = 0;
+        /// Of the first pass, which has every row: the others have only rows whose keys fit.
+        if (!keyOf(batch, row, key))
+        {
+            atomicOr(long_rows + row / 32, 1U << (row % 32));
+            atomicAdd(num_long_rows, 1ULL);
+            continue;
+        }
 
         /// The lanes of the warp here of the same key: the first of them finds the slot, and adds the rows of all of them.
         const cg::coalesced_group same_key = cg::labeled_partition(cg::coalesced_threads(), key);
@@ -408,8 +474,8 @@ __global__ void gatherKernel(
         uint32_t shift = 0;
         for (uint32_t k = 0; k < output.keys.size(); ++k)
         {
-            store(output.keys[k], row, key >> shift);
-            shift += 8 * output.keys[k].bytes;
+            store(output.keys[k], row, (key >> shift) & maskOf(output.keys[k].key_bytes));
+            shift += 8 * output.keys[k].key_bytes;
         }
         for (uint32_t r = 0; r < output.num_results; ++r)
         {
@@ -429,6 +495,24 @@ __global__ void gatherKernel(
     }
 }
 
+/// Of a string key packed in a `Key`, for `thrust::transform_inclusive_scan`: its length.
+struct PackedLength
+{
+    __device__ uint64_t operator()(Key packed) const { return packed & 0xFF; }
+};
+
+/// The bytes of the string keys packed in `packed`, `rows` of them, at the offsets of each.
+__global__ void unpackStringsKernel(const Key * packed, size_t rows, const uint64_t * offsets, char * chars)
+{
+    for (size_t row = cudf::detail::grid_1d::global_thread_id(); row < rows; row += cudf::detail::grid_1d::grid_stride())
+    {
+        const Key bits = packed[row];
+        const uint32_t length = static_cast<uint32_t>(bits & 0xFF);
+        for (uint32_t i = 0; i < length; ++i)
+            chars[offsets[row] + i] = static_cast<char>((bits >> (8 * (i + 1))) & 0xFF);
+    }
+}
+
 }
 
 /** The table, and then the groups, under one mutex. `finalize` gathers the groups, and a part is a view of its rows of them.
@@ -441,8 +525,10 @@ struct CucoGroupBy::Impl
         GPUSpan<GPUGroupByAggregate> aggregates_,
         size_t expected_groups,
         size_t num_lanes,
+        size_t num_buckets,
         cuda::stream_ref stream_)
         : key_types(key_types_.begin(), key_types_.end())
+        , key_bytes(*keyBytesOf(key_types_))
         , value_types(value_types_.begin(), value_types_.end())
         , aggregates(aggregates_.begin(), aggregates_.end())
         , stream(stream_)
@@ -452,7 +538,11 @@ struct CucoGroupBy::Impl
         , empty_key_seen(stream)
         , grown(stream)
         , last_passes(num_lanes)
+        , long_rows(num_lanes)
+        , host_long_counts(num_lanes)
     {
+        if (std::ranges::find(key_types, GPUElementType::String) != key_types.end())
+            long_strings = std::make_unique<CudfGroupBy>(key_types_, value_types_, aggregates_, num_lanes, num_buckets);
         for (const GPUGroupByAggregate & aggregate : aggregates)
         {
             if (aggregate.aggregation == GPUAggregationKind::Count || aggregate.aggregation == GPUAggregationKind::Mean)
@@ -522,6 +612,21 @@ struct CucoGroupBy::Impl
             cudaStreamSynchronize(batch_stream.get());
             throw;
         }
+
+        /// The rows of strings too long for the table, by a mask that lives until the next batch of the lane, as the
+        /// columns do.
+        if (long_strings && host_long_counts[lane] != 0)
+        {
+            long_rows_seen.store(true, std::memory_order_relaxed);
+            long_strings->addBatch(
+                lane, keys, values, DeviceBitmask{.words = static_cast<const uint32_t *>(long_rows[lane].data()), .rows = rows}, batch_stream);
+        }
+    }
+
+    void finishLane(size_t lane)
+    {
+        if (long_strings)
+            long_strings->finishLane(lane);
     }
 
     size_t finalize()
@@ -530,26 +635,52 @@ struct CucoGroupBy::Impl
         if (finalized)
             throwGPUError("the groups of a `GROUP BY` were finalized twice");
         gather();
-        return std::max<size_t>(1, (num_groups + rows_per_part - 1) / rows_per_part);
+        table_parts = std::max<size_t>(1, (num_groups + rows_per_part - 1) / rows_per_part);
+        if (long_rows_seen.load(std::memory_order_relaxed))
+            return table_parts + long_strings->finalize();
+        return table_parts;
     }
 
     size_t finalizePart(size_t part, cuda::stream_ref part_stream)
     {
-        const std::lock_guard lock(mutex);
-        if (!finalized)
-            throwGPUError("a part of the groups of a `GROUP BY` before they were finalized");
-        if (part_stream != stream)
         {
-            part_stream.wait(stream);
-            part_streams.push_back(part_stream);
+            const std::lock_guard lock(mutex);
+            if (!finalized)
+                throwGPUError("a part of the groups of a `GROUP BY` before they were finalized");
+            if (part < table_parts)
+            {
+                if (part_stream != stream)
+                {
+                    part_stream.wait(stream);
+                    part_streams.push_back(part_stream);
+                }
+                return end(part) - begin(part);
+            }
         }
-        return end(part) - begin(part);
+        /// Out of the mutex, as the buckets of cuDF are merged several at once.
+        return long_strings->finalizePart(part - table_parts, part_stream);
     }
 
-    DeviceColumnView key(size_t part, size_t index) const { return slice(key_types[index], outputs[index], part); }
+    DeviceColumnView key(size_t part, size_t index) const
+    {
+        if (part >= table_parts)
+            return long_strings->key(part - table_parts, index);
+        if (key_types[index] == GPUElementType::String)
+        {
+            const StringPart & strings = string_parts[index][part];
+            return DeviceVariableColumn{
+                .offsets = static_cast<const uint64_t *>(strings.offsets.data()),
+                .chars = static_cast<const char *>(strings.chars.data()),
+                .rows = end(part) - begin(part),
+                .chars_bytes = strings.chars.size()};
+        }
+        return slice(key_types[index], outputs[index], part);
+    }
 
     DeviceColumnView value(size_t part, size_t index) const
     {
+        if (part >= table_parts)
+            return long_strings->value(part - table_parts, index);
         return slice(aggregates[index].result_type, outputs[key_types.size() + index], part);
     }
 
@@ -583,17 +714,23 @@ private:
 
     uint32_t statesPerSlot() const { return static_cast<uint32_t>(initial_states.size()); }
 
-    static Column columnOf(const DeviceColumnView & view, GPUElementType expected, size_t rows)
+    static Column columnOf(const DeviceColumnView & view, GPUElementType expected, size_t rows, uint32_t key_bytes = 0)
     {
         if (view.null_mask)
             throwGPUError("a column for a `GROUP BY` in a hash table arrived with a null mask, which is not taken yet");
+        if (expected == GPUElementType::String && view.kind == GPUColumnKind::Variable)
+        {
+            if (view.rows() != rows)
+                throwGPUError(("a column of " + std::to_string(view.rows()) + " rows in a batch of " + std::to_string(rows)).c_str());
+            return {.data = view.variable.chars, .type = expected, .offsets = view.variable.offsets, .key_bytes = key_bytes};
+        }
         if (view.kind != GPUColumnKind::Fixed || view.type() != expected)
             throwGPUError(("a column for a `GROUP BY` in a hash table arrived of element type "
                            + std::to_string(static_cast<int>(view.type())) + ", expected " + std::to_string(static_cast<int>(expected)))
                               .c_str());
         if (view.rows() != rows)
             throwGPUError(("a column of " + std::to_string(view.rows()) + " rows in a batch of " + std::to_string(rows)).c_str());
-        return {.data = view.fixed.data, .type = expected};
+        return {.data = view.fixed.data, .type = expected, .key_bytes = key_bytes};
     }
 
     /// Of the aggregates in `host_aggregates`, which the batch takes once they are on the device.
@@ -614,7 +751,7 @@ private:
             .states_per_slot = statesPerSlot(),
             .count_state = count_state};
         for (size_t k = 0; k < keys.size(); ++k)
-            batch.keys.push_back(columnOf(keys[k], key_types[k], rows));
+            batch.keys.push_back(columnOf(keys[k], key_types[k], rows, key_bytes[k]));
         for (size_t a = 0; a < aggregates.size(); ++a)
         {
             Aggregate aggregate{.kind = aggregates[a].aggregation, .state = aggregate_states[a]};
@@ -629,6 +766,20 @@ private:
     void addRows(size_t lane, const Batch & batch, size_t rows, cuda::stream_ref batch_stream)
     {
         rmm::device_scalar<unsigned long long> num_kept_aside(batch_stream);
+        /// Of the rows whose strings are too long for the table, which the first pass finds.
+        std::optional<rmm::device_scalar<unsigned long long>> num_long_rows;
+        host_long_counts[lane] = 0;
+        if (long_strings)
+        {
+            const size_t words = (rows + 31) / 32;
+            long_rows[lane] = rmm::device_buffer(words * sizeof(uint32_t), batch_stream);
+            checkCuda(
+                cudaMemsetAsync(long_rows[lane].data(), 0, words * sizeof(uint32_t), batch_stream.get()),
+                "Cannot clear the mask of the rows of long strings of a `GROUP BY`");
+            num_long_rows.emplace(batch_stream);
+            num_long_rows->set_value_to_zero_async(batch_stream);
+        }
+        bool first_pass = true;
         /// The rows of a pass, or none for all of them.
         rmm::device_buffer indices;
         while (rows != 0)
@@ -656,7 +807,9 @@ private:
                     static_cast<const uint32_t *>(indices.data()),
                     static_cast<uint32_t *>(kept_aside.data()),
                     num_kept_aside.data(),
-                    empty_key_seen.data());
+                    empty_key_seen.data(),
+                    first_pass && long_strings ? static_cast<uint32_t *>(long_rows[lane].data()) : nullptr,
+                    first_pass && long_strings ? num_long_rows->data() : nullptr);
                 try
                 {
                     checkLaunch("Cannot launch the kernel that adds a batch to a `GROUP BY`");
@@ -665,6 +818,12 @@ private:
                             &host_counts[lane], num_kept_aside.data(), sizeof(unsigned long long), cudaMemcpyDeviceToHost,
                             batch_stream.get()),
                         "Cannot copy the count of the rows a `GROUP BY` kept aside");
+                    if (first_pass && long_strings)
+                        checkCuda(
+                            cudaMemcpyAsync(
+                                &host_long_counts[lane], num_long_rows->data(), sizeof(unsigned long long), cudaMemcpyDeviceToHost,
+                                batch_stream.get()),
+                            "Cannot copy the count of the rows of long strings of a `GROUP BY`");
                     last_pass->record(batch_stream);
                 }
                 catch (...)
@@ -677,6 +836,7 @@ private:
 
             /// Without the mutex, so that the other lanes go on. Not for the whole stream, which other lanes and queries share.
             last_passes[lane]->sync();
+            first_pass = false;
             rows = host_counts[lane];
             if (rows != 0)
             {
@@ -722,10 +882,12 @@ private:
         num_groups = num_keys + (empty_key != 0 ? 1 : 0);
 
         Output output{.count_state = count_state};
-        for (const GPUElementType type : key_types)
+        for (size_t k = 0; k < key_types.size(); ++k)
         {
-            outputs.emplace_back(num_groups * sizeOf(type), stream);
-            output.keys.push_back({.data = static_cast<char *>(outputs.back().data()), .bytes = static_cast<uint32_t>(sizeOf(type))});
+            /// A string comes out packed, in all 8 bytes, and is unpacked below.
+            const uint32_t bytes = key_types[k] == GPUElementType::String ? sizeof(Key) : static_cast<uint32_t>(sizeOf(key_types[k]));
+            outputs.emplace_back(num_groups * bytes, stream);
+            output.keys.push_back({.data = static_cast<char *>(outputs.back().data()), .bytes = bytes, .key_bytes = key_bytes[k]});
         }
         for (size_t a = 0; a < aggregates.size(); ++a)
         {
@@ -748,9 +910,44 @@ private:
         gatherKernel<<<blocksFor(table->capacity + 1), block_size, 0, stream.get()>>>(
             table->ref(), table->states(), statesPerSlot(), empty_key != 0, output, num_gathered.data());
         checkLaunch("Cannot launch the kernel that gathers the groups of a `GROUP BY`");
+        unpackStrings();
 
         table.reset();
         finalized = true;
+    }
+
+    /// The string keys of the gathered groups as strings, a column of each part, its offsets from 0: as many bytes for the
+    /// bytes as each row of the string could have, a few of which the last rows may leave over.
+    void unpackStrings()
+    {
+        string_parts.resize(key_types.size());
+        const size_t num_parts = std::max<size_t>(1, (num_groups + rows_per_part - 1) / rows_per_part);
+        for (size_t k = 0; k < key_types.size(); ++k)
+        {
+            if (key_types[k] != GPUElementType::String)
+                continue;
+            const Key * packed = static_cast<const Key *>(outputs[k].data());
+            for (size_t part = 0; part < num_parts; ++part)
+            {
+                const size_t first = begin(part);
+                const size_t rows = end(part) - first;
+                StringPart strings{
+                    .offsets = rmm::device_buffer((rows + 1) * sizeof(uint64_t), stream),
+                    .chars = rmm::device_buffer(std::max<size_t>(1, rows * (key_bytes[k] - 1)), stream)};
+                auto * offsets = static_cast<uint64_t *>(strings.offsets.data());
+                checkCuda(cudaMemsetAsync(offsets, 0, sizeof(uint64_t), stream.get()), "Cannot clear the first offset of a string key");
+                if (rows != 0)
+                {
+                    thrust::transform_inclusive_scan(
+                        rmm::exec_policy_nosync(stream), packed + first, packed + first + rows, offsets + 1, PackedLength{},
+                        cuda::std::plus<uint64_t>{});
+                    unpackStringsKernel<<<blocksFor(rows), block_size, 0, stream.get()>>>(
+                        packed + first, rows, offsets, static_cast<char *>(strings.chars.data()));
+                    checkLaunch("Cannot launch the kernel that unpacks the string keys of a `GROUP BY`");
+                }
+                string_parts[k].push_back(std::move(strings));
+            }
+        }
     }
 
     size_t begin(size_t part) const { return std::min(part * rows_per_part, num_groups); }
@@ -764,6 +961,8 @@ private:
     }
 
     const std::vector<GPUElementType> key_types;
+    /// Of each key, its bytes in `Key`, see `keyBytesOf`.
+    const std::vector<uint32_t> key_bytes;
     const std::vector<GPUElementType> value_types;
     const std::vector<GPUGroupByAggregate> aggregates;
     /// Of a slot: the identity of each aggregate, and a count of 0.
@@ -792,25 +991,31 @@ private:
     /// The last pass of each lane, from its first: the table grows or is gathered after them.
     std::vector<std::optional<cuda::event>> last_passes;
 
+    /// Of string keys: the rows of strings too long for the table, of the current batch of each lane, and how many.
+    std::unique_ptr<CudfGroupBy> long_strings;
+    std::vector<rmm::device_buffer> long_rows;
+    thrust::universal_host_pinned_vector<unsigned long long> host_long_counts;
+    std::atomic<bool> long_rows_seen = false;
+
     bool finalized = false;
     size_t num_groups = 0;
+    /// The parts of the groups of the table, before those of `long_strings`.
+    size_t table_parts = 0;
     std::vector<rmm::device_buffer> outputs;
+    struct StringPart
+    {
+        rmm::device_buffer offsets;
+        rmm::device_buffer chars;
+    };
+    /// Of each string key, the unpacked strings of each part of the table.
+    std::vector<std::vector<StringPart>> string_parts;
     /// Of the parts other than the stream of the table.
     std::vector<cuda::stream_ref> part_streams;
 };
 
 bool CucoGroupBy::canGroup(GPUSpan<GPUElementType> keys, GPUSpan<GPUElementType> values, GPUSpan<GPUGroupByAggregate> aggregates)
 {
-    if (keys.empty() || aggregates.empty())
-        return false;
-    size_t key_bytes = 0;
-    for (const GPUElementType key : keys)
-    {
-        if (!isInteger(key))
-            return false;
-        key_bytes += sizeOf(key);
-    }
-    if (key_bytes > sizeof(Key))
+    if (keys.empty() || aggregates.empty() || !keyBytesOf(keys))
         return false;
 
     for (const GPUGroupByAggregate & aggregate : aggregates)
@@ -843,6 +1048,7 @@ CucoGroupBy::CucoGroupBy(
     GPUSpan<GPUGroupByAggregate> aggregates,
     size_t expected_groups,
     size_t num_lanes,
+    size_t num_buckets,
     cuda::stream_ref stream)
 {
     if (!canGroup(keys, values, aggregates))
@@ -851,7 +1057,7 @@ CucoGroupBy::CucoGroupBy(
         throwGPUError("a `GROUP BY` in a hash table on the device's default stream, which every other stream waits for");
     impl = guarded("making a `GROUP BY` in a hash table", [&]
     {
-        return std::make_unique<Impl>(keys, values, aggregates, expected_groups, num_lanes, stream);
+        return std::make_unique<Impl>(keys, values, aggregates, expected_groups, num_lanes, num_buckets, stream);
     });
 }
 
@@ -863,8 +1069,9 @@ void CucoGroupBy::addBatch(
     guarded("adding a batch to a `GROUP BY` in a hash table", [&] { impl->addBatch(lane, keys, values, kept, stream); });
 }
 
-void CucoGroupBy::finishLane(size_t)
+void CucoGroupBy::finishLane(size_t lane)
 {
+    guarded("finishing a lane of a `GROUP BY` in a hash table", [&] { impl->finishLane(lane); });
 }
 
 size_t CucoGroupBy::finalize()
