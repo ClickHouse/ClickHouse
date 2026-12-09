@@ -1009,6 +1009,8 @@ DROP TABLE t_proj_omitted_on_insert_merge;
 -- part stores: the parent part stores `n.x`, the projection part does not and would read empty arrays
 DROP TABLE IF EXISTS t_proj_nested_late_add;
 
+-- horizontal merge: a vertical one fills the never-stored `n.y` without the sizes of the gathered `n.x`
+-- (the fill of https://github.com/ClickHouse/ClickHouse/issues/134007), so the rebuilt projection would get []
 CREATE TABLE t_proj_nested_late_add
 (
     a UInt64,
@@ -1019,7 +1021,7 @@ CREATE TABLE t_proj_nested_late_add
     PROJECTION p (SELECT a, c, e ORDER BY a)
 )
 ENGINE = MergeTree ORDER BY b
-SETTINGS deduplicate_merge_projection_mode = 'ignore';
+SETTINGS deduplicate_merge_projection_mode = 'ignore', enable_vertical_merge_algorithm = 0;
 
 INSERT INTO t_proj_nested_late_add (a, b, `n.x`) VALUES (1, 1, [7, 8]), (2, 2, [9]);
 
