@@ -249,7 +249,9 @@ def test_copied_local_table_checks_dot_dot_paths_leaving_its_directory(started_c
     # Replicas do not share the coordinator's filesystem, so the sibling file is not distributed.
     for node in ("node2", "node3"):
         additional_upload_directory(
-            started_cluster_iceberg_with_spark, node, "local", f"{host_path}/metadata", f"{copy_path}/metadata")
+            started_cluster_iceberg_with_spark, node, "local", f"{host_path}/metadata", f"{host_path}/metadata")
+        started_cluster_iceberg_with_spark.instances[node].exec_in_container(
+            ["bash", "-c", f"mkdir -p {copy_path} && cp -r {host_path}/metadata {copy_path}/metadata"])
     error = instance.query_and_get_error(
         f"SELECT * FROM icebergLocalCluster('cluster_simple', local, path = '{copy_path}', format=Parquet) ORDER BY id")
     assert "cannot be read by a cluster function" in error, error
