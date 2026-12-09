@@ -342,9 +342,6 @@ private:
     /// Used to notify the purging thread about actions to take
     std::atomic<bool> purge_dirty_pages = false;
 
-    /// Set by the purging thread after it purged, cleared by a tick before it measures.
-    std::atomic<bool> purged_since_tick = false;
-
     /// Set by the update thread on a system that keeps the freed pages briefly: more than one query is running, so the
     /// pages are not kept. Applied by the purging thread.
     std::atomic<bool> concurrent_queries = false;
@@ -355,6 +352,8 @@ private:
     UInt64 completed_ticks = 0;
     bool last_tick_failed = false;
     size_t last_tick_dirty_bytes_left = 0;
+    /// The dirty pages that the last tick that did not fail measured: the tracker counts them as used.
+    size_t dirty_bytes_at_correction = 0;
     std::condition_variable tick_done_cv;
 
     /// Current state of the decay control state machine

@@ -770,7 +770,9 @@ void MemoryWorker::releaseFreedPages()
     std::lock_guard purge_lock(purge_dirty_pages_mutex);
     std::unique_lock lock(rss_update_mutex);
     epoch_mib.setValue(0);
-    if (pdirty_mib.getValue() * page_size <= low_memory_purge_min_bytes && !purged_since_tick.load(std::memory_order_relaxed))
+    const size_t dirty_bytes = pdirty_mib.getValue() * page_size;
+    /// The pages counted by the last correction that are no longer dirty were purged or reused, and are counted twice.
+    if (dirty_bytes <= low_memory_purge_min_bytes && dirty_bytes_at_correction <= dirty_bytes + low_memory_purge_min_bytes)
         return;
 
     /// The update thread purges and corrects the tracker in its next tick, see `updateResidentMemoryThread`.
@@ -1187,9 +1189,13 @@ void MemoryWorker::updateResidentMemoryThread()
             if (keepsFreedPagesBriefly())
             {
                 const auto running_queries = CurrentMetrics::get(CurrentMetrics::Query);
-                purged_since_tick.store(false, std::memory_order_relaxed);
                 if (std::exchange(release_freed_pages_requested, false) || running_queries == 0)
                     dirty_bytes_left = purgeFreedPagesOnLowMemorySystem();
+                else
+                {
+                    epoch_mib.setValue(0);
+                    dirty_bytes_left = pdirty_mib.getValue() * page_size;
+                }
 
                 /// Keep the freed pages only while at most one query runs: the pages that one query freed count
                 /// against the limit of the others. The purging thread applies the decay.
@@ -1478,6 +1484,8 @@ void MemoryWorker::updateResidentMemoryThread()
 #if USE_JEMALLOC
         last_tick_failed = tick_failed;
         last_tick_dirty_bytes_left = dirty_bytes_left;
+        if (!tick_failed)
+            dirty_bytes_at_correction = dirty_bytes_left;
         ++completed_ticks;
         tick_done_cv.notify_all();
 #endif
@@ -1605,7 +1613,6 @@ void MemoryWorker::purgeDirtyPagesThread()
                     decay_adjustment_period_ms.count());
                 setDirtyDecayForAllArenas(0);
                 current_dirty_decay_ms = 0;
-                purged_since_tick.store(true, std::memory_order_relaxed);
                 decay_state.store(MemoryWorker::DecayState::Disabled, std::memory_order_relaxed);
             }
             else if (current_state == MemoryWorker::DecayState::EnableRequested)
@@ -1622,13 +1629,11 @@ void MemoryWorker::purgeDirtyPagesThread()
                 decay_state.store(MemoryWorker::DecayState::Enabled, std::memory_order_relaxed);
             }
 
-            /// Setting the decay also purges the dirty pages, which the tracker does not reflect until the next correction.
             if (decay_state.load(std::memory_order_relaxed) == MemoryWorker::DecayState::Enabled
                 && wanted_dirty_decay_ms() != current_dirty_decay_ms)
             {
                 current_dirty_decay_ms = wanted_dirty_decay_ms();
                 setDirtyDecayForAllArenas(current_dirty_decay_ms);
-                purged_since_tick.store(true, std::memory_order_relaxed);
             }
 
             bool is_purge_enabled = true;
@@ -1637,7 +1642,6 @@ void MemoryWorker::purgeDirtyPagesThread()
 
             Stopwatch purge_watch;
             purge_mib.run();
-            purged_since_tick.store(true, std::memory_order_relaxed);
             ProfileEvents::increment(ProfileEvents::MemoryAllocatorPurge);
             ProfileEvents::increment(ProfileEvents::MemoryAllocatorPurgeTimeMicroseconds, purge_watch.elapsedMicroseconds());
         }
