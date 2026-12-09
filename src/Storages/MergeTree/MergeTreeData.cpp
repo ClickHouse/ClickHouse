@@ -2535,8 +2535,14 @@ void MergeTreeData::checkStabilityOfKeyExpressions(
     if (allow_unstable && allow_time_zone_dependent)
         return;
 
+    /// The expressions are analyzed again only to see the functions that constant folding hides. The other checks of
+    /// the analysis are done when the expression is defined: a stored aggregate function may need a codec setting that
+    /// the query does not enable.
+    auto analysis_context = Context::createCopy(local_context);
+    analysis_context->setCheckAggregateFunctionsAgainstSettings(false);
+
     using Violations = VectorWithMemoryTracking<std::pair<String, UnstableFunction>>;
-    auto get_violations = [&](const StorageInMemoryMetadata & metadata)
+    auto get_violations = [&](const StorageInMemoryMetadata & metadata, const StorageInMemoryMetadata * other_metadata)
     {
         Violations violations;
         auto add_function = [&](const String & owner, UnstableFunction function)
@@ -2548,7 +2554,12 @@ void MergeTreeData::checkStabilityOfKeyExpressions(
                 violations.push_back(std::move(violation));
         };
 
-        auto add = [&](const String & owner, const ExpressionActionsPtr & expression, const ASTPtr & expression_list_ast)
+        /// The required columns of the actions miss the columns that constant folding removes, such as `b` in `isNull(b)`
+        /// of a non-`Nullable` `b`, so the expression is analyzed again over all the columns of the table.
+        const auto table_columns = metadata.getColumns().get(GetColumnsOptions(GetColumnsOptions::AllPhysical).withSubcolumns());
+
+        auto add = [&](const String & owner, const ExpressionActionsPtr & expression, const ASTPtr & expression_list_ast,
+                       const ASTPtr & other_expression_list_ast)
         {
             if (!expression)
                 return;
@@ -2559,29 +2570,50 @@ void MergeTreeData::checkStabilityOfKeyExpressions(
 
             /// The analysis folds the calls with constant arguments into constants, and the actions keep only their results,
             /// but the stored definition calls the functions again when the table is loaded. Analyze the expression
-            /// once more to see them, if the actions have a constant at all.
+            /// once more to see them, if the actions have a constant at all. An expression that the `ALTER` keeps as it is
+            /// has the same functions in the old and in the new metadata, so it is analyzed in neither.
             const bool has_constants = std::ranges::any_of(
                 actions_dag.getNodes(), [](const ActionsDAG::Node & node) { return node.type == ActionsDAG::ActionType::COLUMN; });
             if (!has_constants || !expression_list_ast)
                 return;
+            if (other_expression_list_ast
+                && expression_list_ast->formatWithSecretsOneLine() == other_expression_list_ast->formatWithSecretsOneLine())
+                return;
 
-            for (auto & function : collectUnstableFunctionsInFoldedConstants(
-                     expression_list_ast, expression->getRequiredColumnsWithTypes(), local_context))
+            NamesAndTypesList available_columns = table_columns;
+            for (const auto & column : expression->getRequiredColumnsWithTypes())
+                if (!available_columns.contains(column.name))
+                    available_columns.push_back(column);
+
+            for (auto & function : collectUnstableFunctionsInFoldedConstants(expression_list_ast, available_columns, analysis_context))
                 add_function(owner, std::move(function));
         };
 
-        add("partition key", metadata.partition_key.expression, metadata.partition_key.expression_list_ast);
+        auto other_index_ast = [&](const String & name) -> ASTPtr
+        {
+            if (!other_metadata)
+                return nullptr;
+            for (const auto & index : other_metadata->secondary_indices)
+                if (index.name == name)
+                    return index.expression_list_ast;
+            return nullptr;
+        };
+
+        add("partition key", metadata.partition_key.expression, metadata.partition_key.expression_list_ast,
+            other_metadata ? other_metadata->partition_key.expression_list_ast : nullptr);
         /// The primary key is a prefix of the sorting key, and the sampling key is one of its elements.
-        add("sorting key", metadata.sorting_key.expression, metadata.sorting_key.expression_list_ast);
-        add("unique key", metadata.unique_key.expression, metadata.unique_key.expression_list_ast);
+        add("sorting key", metadata.sorting_key.expression, metadata.sorting_key.expression_list_ast,
+            other_metadata ? other_metadata->sorting_key.expression_list_ast : nullptr);
+        add("unique key", metadata.unique_key.expression, metadata.unique_key.expression_list_ast,
+            other_metadata ? other_metadata->unique_key.expression_list_ast : nullptr);
         for (const auto & index : metadata.secondary_indices)
             if (!index.isImplicitlyCreated())
-                add("skip index " + backQuoteIfNeed(index.name), index.expression, index.expression_list_ast);
+                add("skip index " + backQuoteIfNeed(index.name), index.expression, index.expression_list_ast, other_index_ast(index.name));
         return violations;
     };
 
-    const Violations old_violations = old_metadata ? get_violations(*old_metadata) : Violations{};
-    for (const auto & violation : get_violations(new_metadata))
+    const Violations old_violations = old_metadata ? get_violations(*old_metadata, &new_metadata) : Violations{};
+    for (const auto & violation : get_violations(new_metadata, old_metadata))
     {
         if (std::ranges::contains(old_violations, violation))
             continue;
