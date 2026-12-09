@@ -6,6 +6,8 @@
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
+#include <Functions/FunctionsComparison.h>
+#include <Interpreters/ActionsDAG.h>
 #include <Interpreters/PreparedSets.h>
 #include <Interpreters/Set.h>
 #include <Interpreters/convertFieldToType.h>
@@ -154,11 +156,31 @@ FFI_VortexComparisonOperator mirrorComparisonOperator(FFI_VortexComparisonOperat
 
 }
 
+const FormatSettings * getComparisonFormatSettings(const ActionsDAG & filter)
+{
+    const ComparisonParams * params = nullptr;
+    for (const auto & node : filter.getNodes())
+    {
+        if (node.type != ActionsDAG::ActionType::FUNCTION || !node.function_base
+            || !comparisonOperatorFromFunctionName(node.function_base->getName()))
+            continue;
+        const ComparisonParams * node_params = node.function_base->getComparisonParams();
+        if (!node_params)
+            return nullptr;
+        if (!params)
+            params = node_params;
+        else if (node_params->format_settings_hash != params->format_settings_hash
+            || node_params->format_settings.date_time_input_format != params->format_settings.date_time_input_format)
+            return nullptr;
+    }
+    return params ? &params->format_settings : nullptr;
+}
+
 VortexExpressionConverter::VortexExpressionConverter(
     const Block & header_,
     const ArrowIPC::ArrowSchema & file_schema_,
     const FormatSettings & format_settings_,
-    const FormatSettings & comparison_format_settings_,
+    const FormatSettings * comparison_format_settings_,
     const ColumnNameMap * file_column_names_)
     : header(header_)
     , file_schema(file_schema_)
@@ -678,7 +700,9 @@ VortexExpressionPtr VortexExpressionConverter::convertComparison(const RPNBuilde
     /// `'20200101'` as different timestamps. A string the comparison cannot parse is not pushed.
     if (constant_type && isString(constant_type) && !isString(column->cmp_type))
     {
-        value = tryConvertFieldToType(value, *column->cmp_type, constant_type.get(), comparison_format_settings);
+        if (!comparison_format_settings)
+            return nullptr;
+        value = tryConvertFieldToType(value, *column->cmp_type, constant_type.get(), *comparison_format_settings);
         if (value.isNull())
             return nullptr;
         value_type = column->cmp_type;

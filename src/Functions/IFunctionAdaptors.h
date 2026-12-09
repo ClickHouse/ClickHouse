@@ -123,6 +123,8 @@ public:
 
     bool isInjective(const ColumnsWithTypeAndName & sample_columns) const override;
 
+    const ComparisonParams * getComparisonParams() const override { return function->getComparisonParams(); }
+
     ComparisonOrderDomain getComparisonOrderDomain() const override
     {
         return function->getComparisonOrderDomain(arguments);

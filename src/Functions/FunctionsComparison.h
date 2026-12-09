@@ -1899,6 +1899,7 @@ public:
     }
 
     void updateHash(SipHash & hash) const override { params.updateHash(hash); }
+    [[nodiscard]] const ComparisonParams * getComparisonParams() const override { return &params; }
 
     [[nodiscard]] size_t getNumberOfArguments() const override { return 2; }
 
