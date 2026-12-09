@@ -4,10 +4,16 @@
 #include <Storages/Statistics/ConditionSelectivityEstimator.h>
 #include <Storages/MergeTree/IMergeTreeDataPart.h>
 #include <Storages/MergeTree/StatisticsCache.h>
+#include <Storages/MergeTree/MergeTreeSettings.h>
 #include <Interpreters/Context.h>
 
 namespace DB
 {
+
+namespace MergeTreeSetting
+{
+    extern const MergeTreeSettingsBool auto_statistics_assume_floats_distinct;
+}
 
 bool tryEstimateWithStatistics(
     WhatIfCandidateResult & result,
@@ -39,7 +45,8 @@ bool tryEstimateWithStatistics(
         if (!index_columns_set.contains(col))
             return false;
 
-    ConditionSelectivityEstimatorBuilder builder(context);
+    ConditionSelectivityEstimatorBuilder builder(
+        context, (*read_step->getMergeTreeData().getSettings())[MergeTreeSetting::auto_statistics_assume_floats_distinct]);
     bool has_any_stats = false;
 
     auto statistics_cache = context->getStatisticsCache();

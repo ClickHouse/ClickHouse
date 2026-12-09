@@ -174,7 +174,7 @@ bool isAlwaysTrueEquality(const ActionsDAG::Node & node);
 class ConditionSelectivityEstimatorBuilder
 {
 public:
-    explicit ConditionSelectivityEstimatorBuilder(ContextPtr context_);
+    explicit ConditionSelectivityEstimatorBuilder(ContextPtr context_, bool assume_floats_distinct_ = false);
     void addStatistics(const String & column_name, const ColumnStatisticsPtr & column_stats);
     /// Adds the rows of a part or file, which its statistics count.
     void incrementRowCount(UInt64 rows);
@@ -187,6 +187,7 @@ public:
 
 private:
     bool has_data = false;
+    bool assume_floats_distinct = false;
     ConditionSelectivityEstimatorPtr estimator;
 };
 

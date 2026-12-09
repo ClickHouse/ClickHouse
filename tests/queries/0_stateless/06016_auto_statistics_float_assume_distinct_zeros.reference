@@ -1,0 +1,4 @@
+non-zero
+Prewhere filter column: and(equals(f, 100.5_Float64), equals(i, 10_UInt8)) (removed)
+zero
+Prewhere filter column: and(equals(i, 10_UInt8), equals(f, 0_UInt8)) (removed)
