@@ -155,9 +155,6 @@ DiskObjectStorage::DiskObjectStorage(
     , remove_shared_recursive_file_limit(config.getUInt64(config_prefix + ".remove_shared_recursive_file_limit", DEFAULT_REMOVE_SHARED_RECURSIVE_FILE_LIMIT))
     , zookeeper_name(metadata_storage->getZooKeeperName())
 {
-    /// `wait_for_blob_removal` is obsolete and has no effect. It is looked up, so that a definition that still has it is accepted.
-    std::ignore = config.has(config_prefix + ".wait_for_blob_removal");
-
     resource_changes_subscription = Context::getGlobalContextInstance()->getWorkloadEntityStoragePtr()->getAllEntitiesAndSubscribe(
         [this] (const std::vector<IWorkloadEntityStorage::Event> & events)
         {
