@@ -278,10 +278,13 @@ class Client:
         response.int32()  # partition
         return response.int16()
 
-    def create_topic(self, topic, num_partitions=1, configs=None, validate_only=False):
-        """Returns (error, error message)."""
+    def create_topic(self, topic, num_partitions=1, configs=None, validate_only=False, replication_factor=-1, assignments=None):
+        """Returns (error, error message). The assignments are a list of (partition, list of broker ids)."""
         configs = array([string(name) + string(value) for name, value in (configs or {}).items()])
-        body = array([string(topic) + struct.pack(">ih", num_partitions, -1) + array([]) + configs])
+        assignments = array(
+            [struct.pack(">i", partition) + array([struct.pack(">i", broker) for broker in brokers]) for partition, brokers in (assignments or [])]
+        )
+        body = array([string(topic) + struct.pack(">ih", num_partitions, replication_factor) + assignments + configs])
         response = self.request(19, 2, body + struct.pack(">ib", 30000, validate_only))
         response.int32()  # throttle time
         assert response.int32() == 1

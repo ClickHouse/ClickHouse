@@ -105,7 +105,7 @@ ORDER BY order_id
 SETTINGS enable_block_number_column = 1, enable_block_offset_column = 1, kafka_format = 'JSONEachRow';
 ```
 
-A table with a column `value` of a string type and without the setting `kafka_format` stores every message as is: the column `value` is the value of the record, which can be any bytes or `NULL`.
+A table with a column `value` of type `String` (possibly `Nullable` or `LowCardinality`) and without the setting `kafka_format` stores every message as is: the column `value` is the value of the record, which can be any bytes or `NULL`. A column `value` of type `FixedString` is serialized in the messages in a format as any other column, because it does not preserve the trailing zero bytes of a message.
 
 A table without a partition key is a topic with one partition. A table partitioned by a single integer column is a topic with the partitions numbered by the values of this column. The number of partitions is given by a constraint `CHECK column < N`, or is one more than the largest existing partition, if there is no such constraint.
 

@@ -166,6 +166,9 @@ struct PartitionState
     Int64 safe_block_number = -1;
 };
 
+/// Checks that the user of `context` may read the records of the topic.
+void checkReadAccess(const Topic & topic, const ContextPtr & context);
+
 /// The current committed bounds of the partitions of a topic. They do not depend on the user: the high watermark
 /// is after the last committed row, even if a row policy hides it. Checks that the user of `context` may read the records.
 std::map<Int32, PartitionState> getPartitionStates(const Topic & topic, const std::vector<Int32> & partitions, const ContextPtr & context);

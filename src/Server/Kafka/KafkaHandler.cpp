@@ -831,6 +831,8 @@ void KafkaHandler::fetch(const RequestHeader & header, Reader & request, Writer 
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(std::max(max_wait_ms, 0));
     const bool may_wait = max_wait_ms > 0 && min_bytes > 0;
 
+    auto make_context = [this] { return makeQueryContext(); };
+
     /// The subscriptions are registered before reading, so that no commit is missed between the read and the wait.
     if (may_wait)
     {
@@ -838,13 +840,21 @@ void KafkaHandler::fetch(const RequestHeader & header, Reader & request, Writer 
         {
             if (!topic.resolution.topic)
                 continue;
+            /// A topic that the user may not read is not waited on: the time of the response must not depend on its data.
+            /// The read reports the error.
+            try
+            {
+                checkReadAccess(*topic.resolution.topic, make_context());
+            }
+            catch (const Exception &)
+            {
+                continue;
+            }
             topic.subscription = std::make_shared<MergeTreeBoundsSubscription>(1, 0);
             topic.resolution.topic->data->subscription_manager.registerSubscription(topic.subscription);
             topic.resolution.topic->data->triggerStreamingSubscriptionEnrichment();
         }
     }
-
-    auto make_context = [this] { return makeQueryContext(); };
 
     while (true)
     {
@@ -1610,6 +1620,8 @@ void KafkaHandler::createTopics(const RequestHeader & header, Reader & request, 
     {
         String name;
         Int32 num_partitions = -1;
+        Int16 replication_factor = -1;
+        Int32 num_assignments = 0;
         std::vector<std::pair<String, std::optional<String>>> configs;
         ErrorCode error = ErrorCode::NONE;
         std::optional<String> error_message;
@@ -1622,10 +1634,12 @@ void KafkaHandler::createTopics(const RequestHeader & header, Reader & request, 
         TopicRequest & topic = topics.emplace_back();
         topic.name = request.string();
         topic.num_partitions = request.int32();
-        request.int16(); /// replication factor: the replication is a property of the table engine
+        /// The replication is a property of the table engine, so the topic is created as a single-broker layout:
+        /// a different replication factor or explicit replica assignments cannot be honored and are rejected.
+        topic.replication_factor = request.int16();
 
-        Int32 num_assignments = request.arrayLength();
-        for (Int32 j = 0; j < num_assignments; ++j)
+        topic.num_assignments = request.arrayLength();
+        for (Int32 j = 0; j < topic.num_assignments; ++j)
         {
             request.int32();
             Int32 num_brokers = request.arrayLength();
@@ -1663,6 +1677,21 @@ void KafkaHandler::createTopics(const RequestHeader & header, Reader & request, 
         {
             topic.error = ErrorCode::TOPIC_ALREADY_EXISTS;
             topic.error_message = fmt::format("Topic {} already exists", topic.name);
+            continue;
+        }
+
+        if (topic.replication_factor != -1 && topic.replication_factor != 1)
+        {
+            topic.error = ErrorCode::INVALID_REPLICATION_FACTOR;
+            topic.error_message = fmt::format(
+                "Replication factor {} is not supported: a topic has replication factor 1, the replication is a property of the table engine",
+                topic.replication_factor);
+            continue;
+        }
+        if (topic.num_assignments > 0)
+        {
+            topic.error = ErrorCode::INVALID_REPLICA_ASSIGNMENT;
+            topic.error_message = "Replica assignments are not supported: the replication is a property of the table engine";
             continue;
         }
 

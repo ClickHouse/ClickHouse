@@ -1,0 +1,17 @@
+batch of 0 bytes: True
+batch of 8 bytes: True
+batch of 9 bytes: True
+batch of 48 bytes: True
+nothing written: []
+full batch: 0
+replication factor 3: True
+replica assignments: True
+replication factor 1: 0
+default replication factor: 0
+fixed string, message in the format: 0
+fixed string, read: [b'{"value":"abcd"}']
+fixed
+rf1
+rf_default
+topic
+1	20

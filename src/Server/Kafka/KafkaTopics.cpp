@@ -241,9 +241,10 @@ TopicResolution makeTopic(
         topic->num_partitions = static_cast<Int32>(num_partitions);
     }
 
-    /// A table without the column `value`, or with the setting `kafka_format`, has its rows serialized in the messages.
+    /// A table without the column `value` of type `String`, or with the setting `kafka_format`, has its rows serialized in the messages.
+    /// A `FixedString` does not store arbitrary messages as is: it pads them with zero bytes, which are removed on read.
     String format = (*merge_tree_settings)[MergeTreeSetting::kafka_format];
-    if (format.empty() && !(topic->value_type && isStringOrFixedString(removeNullable(removeLowCardinality(topic->value_type)))))
+    if (format.empty() && !(topic->value_type && is_string(topic->value_type)))
         format = settings.format;
 
     if (!format.empty())
@@ -349,13 +350,6 @@ Names recordColumnNames(const Topic & topic)
     return res;
 }
 
-/// The bounds of a partition are computed without a query of the user, and the records are not always read,
-/// so the right to read the records is checked explicitly.
-void checkReadAccess(const Topic & topic, const ContextPtr & context)
-{
-    context->checkAccess(AccessType::SELECT, topic.table_id, recordColumnNames(topic));
-}
-
 /// The number of the next offset in the block, i.e. the max `_block_offset` + 1.
 /// The query is internal, not of the user of the connection: a row policy or a setting of a user must not
 /// change the high watermark, which is cached and shared between the users.
@@ -390,6 +384,13 @@ UInt64 getBlockEndOffset(const Topic & topic, const String & partition_id, Int64
     return result;
 }
 
+}
+
+/// The bounds of a partition are computed without a query of the user, and the records are not always read,
+/// so the right to read the records is checked explicitly.
+void checkReadAccess(const Topic & topic, const ContextPtr & context)
+{
+    context->checkAccess(AccessType::SELECT, topic.table_id, recordColumnNames(topic));
 }
 
 
