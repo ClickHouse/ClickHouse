@@ -38,6 +38,10 @@ How many missed rows a thread of the adaptive aggregation combined into a record
 
 How many merge units of the adaptive aggregation counted their groups first and built the other aggregate states only for the best groups by the count, because the aggregation feeds `ORDER BY count() LIMIT n` and its final conversion keeps only those.
 
+### AdaptiveAggregationDirectlyStagedBlocks {#adaptiveaggregationdirectlystagedblocks}
+
+How many blocks a thread of the adaptive aggregation staged in a loop of its own, without looking their rows up: the thread had stopped probing its frozen local table and stopped looking its missed rows up in the last records of their partitions, and the query groups by fixed-width keys, other than a single `Nullable` or `LowCardinality` key, with no aggregate function or with a lone `count`.
+
 ### AdaptiveAggregationDrainedRecords {#adaptiveaggregationdrainedrecords}
 
 How many staged records the adaptive aggregation drained into the merge's tables.
@@ -2468,13 +2472,29 @@ Amount of data (uncompressed, before compression) written to temporary files to 
 
 Number of times the buffered data of a packed data part being written was moved to its temporary file to free memory.
 
+### ExternalProcessingCompressedBytesFallbackFromCache {#externalprocessingcompressedbytesfallbackfromcache}
+
+Number of compressed bytes written by external processing to the volume of `tmp_policy` because the filesystem cache had no space for them
+
 ### ExternalProcessingCompressedBytesTotal {#externalprocessingcompressedbytestotal}
 
 Number of compressed bytes written by external processing (sorting/aggregating/joining)
 
+### ExternalProcessingFilesFallbackFromCache {#externalprocessingfilesfallbackfromcache}
+
+Number of files used by external processing that the filesystem cache had no space for, so the rest of the file was written to the volume of `tmp_policy`
+
 ### ExternalProcessingFilesTotal {#externalprocessingfilestotal}
 
 Number of files used by external processing (sorting/aggregating/joining)
+
+### ExternalProcessingIntermediateMerge {#externalprocessingintermediatemerge}
+
+Number of intermediate merges performed by external sorting, external DISTINCT and LIMIT BY, and partial merge JOIN. An intermediate merge combines several temporary files into one new temporary file when more files remain than the final merge accepts (`max_external_merge_fan_in` or `join_on_disk_max_files_to_merge`). The final merge is not counted.
+
+### ExternalProcessingIntermediateMergeInputs {#externalprocessingintermediatemergeinputs}
+
+Total number of temporary files read by intermediate merges, summed over all intermediate merges. A file produced by one intermediate merge is counted again if a later intermediate merge reads it. Subtracting ExternalProcessingIntermediateMerge gives the number of files eliminated by intermediate merges.
 
 ### ExternalProcessingUncompressedBytesTotal {#externalprocessinguncompressedbytestotal}
 
@@ -5132,6 +5152,10 @@ The total number of Parquet data pages read
 
 The total number of row groups read from parquet data
 
+### ParquetRowGroupsFullyMatchingPrewhere {#parquetrowgroupsfullymatchingprewhere}
+
+The number of Parquet row groups read without evaluating PREWHERE, because the min/max statistics showed that all their rows pass (see `input_format_parquet_skip_prewhere_for_matching_row_groups`).
+
 ### ParquetRowsDecodedAsDictionaryIndexes {#parquetrowsdecodedasdictionaryindexes}
 
 Number of rows of Parquet PREWHERE input columns read as dictionary indexes, so that the functions applied to such a column are evaluated once per dictionary value
@@ -5907,6 +5931,14 @@ Number of rows read from MergeTree tables (in total) by prewhere readers.
 ### RowsSkippedByPrewhereReaders {#rowsskippedbyprewherereaders}
 
 Number of rows rejected by PREWHERE: rows whose PREWHERE condition evaluated to false. This is a logical filter count and does not imply the main reader avoided reading these rows.
+
+### RuntimeDataflowStatisticsCountedRanges {#runtimedataflowstatisticscountedranges}
+
+Number of slots for ranges of compressed blocks that automatic parallel replicas allocated to measure the bytes the query read. It accumulates over the query, while `automatic_parallel_replicas_max_counted_ranges` limits only the slots kept at a time
+
+### RuntimeDataflowStatisticsCountedRangesLimitReached {#runtimedataflowstatisticscountedrangeslimitreached}
+
+Number of times the ranges that automatic parallel replicas kept to measure the bytes the query read reached `automatic_parallel_replicas_max_counted_ranges`
 
 ### RuntimeDataflowStatisticsInputBytes {#runtimedataflowstatisticsinputbytes}
 
@@ -6978,7 +7010,7 @@ Data packets read from streaming exchanges, one per chunk plus one end-of-stream
 
 ### StreamingExchangePacketsSent {#streamingexchangepacketssent}
 
-Data packets written whole to the sockets of streaming exchanges, one per chunk plus one end-of-stream packet per stream. A packet is counted when it is written whole; a packet cut short because the receiver needed no more data is not counted.
+Data packets written whole to the sockets of streaming exchanges, one per chunk plus one end-of-stream packet per stream. Packets that leave in one buffer are counted when the last of them is written whole; the packets of a buffer that is not written whole, because the receiver needed no more data, are not counted.
 
 ### StreamingExchangeReceiveBytes {#streamingexchangereceivebytes}
 
@@ -6991,6 +7023,10 @@ Time a streaming exchange source waited for the next bytes from its sender.
 ### StreamingExchangeSendBytes {#streamingexchangesendbytes}
 
 Bytes written to the sockets of the streaming exchanges of a distributed query plan. `NetworkSendBytes` does not count them.
+
+### StreamingExchangeSendCalls {#streamingexchangesendcalls}
+
+Calls that wrote bytes to the sockets of streaming exchanges. One call can write many small packets.
 
 ### StreamingExchangeSendQueueFullMicroseconds {#streamingexchangesendqueuefullmicroseconds}
 
@@ -7495,6 +7531,10 @@ Total time spent rebuilding `unique_key_index.sst` at load time (sequential read
 ### UniqueKeyMutexHoldMicroseconds {#uniquekeymutexholdmicroseconds}
 
 Total wall-clock time the per-partition UNIQUE KEY mutex was held across all acquisitions on this server (sum of hold-time microseconds).
+
+### UniqueKeyProbeKeysOutOfRange {#uniquekeyprobekeysoutofrange}
+
+Number of keys the UNIQUE KEY probe skipped in a part because they lie outside the key range of its SST.
 
 ### UniqueKeySSTReaderCacheHits {#uniquekeysstreadercachehits}
 
