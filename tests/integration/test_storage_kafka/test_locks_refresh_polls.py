@@ -179,11 +179,15 @@ def test_kafka2_partition_of_recreated_topic(kafka_cluster):
             assert time.monotonic() < deadline, f"key {key} was not read"
             time.sleep(0.5)
 
-    def wait_for_deletion(topic):
-        instance.wait_for_log_line(
-            rf"Topic {topic} \(id [^)]*\) partition count changed from 1 to 0",
-            timeout=60,
-        )
+    def wait_for_deletion(topic, timeout=60):
+        # The Kafka client has no threads of its own: it learns that the topic is gone
+        # when a SELECT polls the partition, so the SELECTs drive it.
+        deadline = time.monotonic() + timeout
+        while not instance.contains_in_log(
+            rf"Consumer error while polling topic-partition \[{topic}:0\]"
+        ):
+            assert time.monotonic() < deadline, f"the deletion of {topic} was not noticed"
+            select_keys()
 
     k.kafka_create_topic(admin, topic_a)
     k.kafka_create_topic(admin, topic_b)
@@ -204,7 +208,8 @@ def test_kafka2_partition_of_recreated_topic(kafka_cluster):
 
         k.kafka_delete_topic(admin, topic_b)
         wait_for_deletion(topic_b)
-        # Reading key 1 again rolls back, which re-assigns B:0 while librdkafka does not know it.
+        # Reading key 1 again rolls back, which re-assigns B:0 while its topic is deleted
+        # (with librdkafka, the library did not know the partition at that moment).
         wait_for_key(1)
 
         k.kafka_delete_topic(admin, topic_a)
