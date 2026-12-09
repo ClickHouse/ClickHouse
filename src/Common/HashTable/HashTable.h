@@ -562,6 +562,9 @@ protected:
     template <typename SubMaps>
     friend class StringHashTable;
 
+    template <typename, typename, size_t, typename>
+    friend class PartitionedHashSet;
+
     using HashValue = size_t;
     using Self = HashTable;
 
