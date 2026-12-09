@@ -18,6 +18,7 @@
 
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnConst.h>
+#include <Columns/ColumnFunction.h>
 #include <Columns/ColumnLowCardinality.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnTuple.h>
@@ -138,7 +139,19 @@ NameSet getNamesDependingOnArgumentNames(const ActionsDAG & dag)
         if (auto it = depends.find(&node); it != depends.end())
             return it->second;
 
-        bool result = node.type == ActionsDAG::ActionType::FUNCTION && node.function_base->dependsOnArgumentNames();
+        /// A lambda with only constant captures is folded into a `ColumnConst` of a `ColumnFunction`, which holds its body.
+        bool result = false;
+        if (node.type == ActionsDAG::ActionType::FUNCTION)
+            result = node.function_base->dependsOnArgumentNames();
+        else if (node.type == ActionsDAG::ActionType::COLUMN && node.column)
+        {
+            const IColumn * column = node.column.get();
+            if (const auto * column_const = typeid_cast<const ColumnConst *>(column))
+                column = &column_const->getDataColumn();
+            if (const auto * column_function = typeid_cast<const ColumnFunction *>(column))
+                result = column_function->getFunction()->dependsOnArgumentNames();
+        }
+
         for (const auto * child : node.children)
             result |= visit(*child);
 
@@ -365,6 +378,12 @@ void appendColumnNameWithoutAlias(
             }
             else
             {
+                /// No key or index expression has this name, so such a function is never matched by name. The key side excludes
+                /// such expressions too (see `getNamesDependingOnArgumentNames`), but the property can differ between the key
+                /// and the query, e.g. for `tuple` with `enable_named_columns_in_function_tuple`.
+                if (node.function_base->dependsOnArgumentNames())
+                    writeCString("__depends_on_argument_names_", out);
+
                 auto name = node.function_base->getName();
                 if (legacy && name == "modulo")
                     writeCString("moduloLegacy", out);

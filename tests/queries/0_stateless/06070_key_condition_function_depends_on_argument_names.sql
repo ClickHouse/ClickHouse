@@ -80,3 +80,32 @@ INSERT INTO t_proj SELECT number FROM numbers(10);
 SELECT 'projection', formatRowNoNewline('TabSeparatedWithNames', x, toUInt8(1)) AS f, count() FROM t_proj
 GROUP BY f ORDER BY f LIMIT 1 SETTINGS optimize_use_projections = 1;
 DROP TABLE t_proj;
+
+-- A lambda with only constant captures is folded into a constant, which holds its body.
+CREATE TABLE t_skip
+(
+    a Array(UInt64),
+    INDEX i_minmax arrayMap(y -> formatRowNoNewline('TabSeparatedWithNames', y, 1), a) TYPE minmax GRANULARITY 1,
+    INDEX i_set arrayMap(y -> formatRowNoNewline('TabSeparatedWithNames', y, 1), a) TYPE set(0) GRANULARITY 1
+)
+ENGINE = MergeTree ORDER BY tuple() SETTINGS index_granularity = 1;
+INSERT INTO t_skip SELECT [number] FROM numbers(1000);
+SELECT 'lambda minmax', count() FROM t_skip
+WHERE arrayMap(y -> formatRowNoNewline('TabSeparatedWithNames', y, toUInt8(1)), a)
+    = (SELECT arrayMap(y -> formatRowNoNewline('TabSeparatedWithNames', y, toUInt8(1)), a) FROM t_skip WHERE a = [1] SETTINGS use_skip_indexes = 0)
+SETTINGS ignore_data_skipping_indices = 'i_set', use_skip_indexes_on_data_read = 0;
+SELECT 'lambda set', count() FROM t_skip
+WHERE arrayMap(y -> formatRowNoNewline('TabSeparatedWithNames', y, toUInt8(1)), a)
+    = (SELECT arrayMap(y -> formatRowNoNewline('TabSeparatedWithNames', y, toUInt8(1)), a) FROM t_skip WHERE a = [1] SETTINGS use_skip_indexes = 0)
+SETTINGS ignore_data_skipping_indices = 'i_minmax', use_skip_indexes_on_data_read = 0;
+DROP TABLE t_skip;
+
+-- The key is created without `enable_named_columns_in_function_tuple`, and the query uses it.
+SET enable_named_columns_in_function_tuple = 0;
+CREATE TABLE t_pk (x UInt64) ENGINE = MergeTree ORDER BY toJSONString(tuple(x)) SETTINGS index_granularity = 1;
+INSERT INTO t_pk SELECT number FROM numbers(1000);
+SET enable_named_columns_in_function_tuple = 1;
+SELECT 'pk named tuple in query', count() FROM t_pk WHERE toJSONString(tuple(x)) = '{"x":1}';
+SET enable_named_columns_in_function_tuple = 0;
+SELECT 'pk unnamed tuple in query', count() FROM t_pk WHERE toJSONString(tuple(x)) = '[1]' SETTINGS force_primary_key = 1;
+DROP TABLE t_pk;

@@ -136,6 +136,7 @@ public:
     bool isServerConstant() const override  { return function->isServerConstant(); }
 
     bool dependsOnArgumentNames() const override { return function->dependsOnArgumentNames(); }
+    std::optional<Names> getUsedArgumentNames() const override { return function->getUsedArgumentNames(); }
 
     bool isShortCircuit(ShortCircuitSettings & settings, size_t /*number_of_arguments*/) const override
     {

@@ -58,6 +58,7 @@ public:
     [[nodiscard]] ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return {0}; }
     /// The output formats with a header write the names of the columns, e.g. `TabSeparatedWithNames` and `JSONEachRow`.
     [[nodiscard]] bool dependsOnArgumentNames() const override { return true; }
+    [[nodiscard]] std::optional<Names> getUsedArgumentNames() const override { return arguments_column_names; }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
     {

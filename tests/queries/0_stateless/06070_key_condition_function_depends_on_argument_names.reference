@@ -9,3 +9,7 @@ set	1
 minmax	1
 bloom_filter	1
 projection	x\ttoUInt8(1)\n0\t1	1
+lambda minmax	1
+lambda set	1
+pk named tuple in query	1
+pk unnamed tuple in query	1
