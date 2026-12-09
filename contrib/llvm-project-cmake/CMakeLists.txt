@@ -113,14 +113,8 @@ else()
     add_compile_definitions(BLAKE3_NO_AVX512 BLAKE3_NO_AVX2 BLAKE3_NO_SSE41 BLAKE3_NO_SSE2)
 endif()
 
-# The source lists leave out the files that nothing in ClickHouse links with the X86 and AArch64 backends
-# (found by the symbols that the objects of the aarch64 and x86_64 builds reference). They are compiled for
-# the other backends, which can use them, and with assertions (Debug builds and clang-tidy, which undefines
-# `NDEBUG`), where code under `#ifndef NDEBUG` references more of LLVM.
-set(LLVM_SKIP_UNUSED_SOURCES OFF)
-if ((ARCH_AMD64 OR ARCH_AARCH64) AND NOT CMAKE_BUILD_TYPE_UC STREQUAL "DEBUG" AND NOT USE_CLANG_TIDY)
-    set(LLVM_SKIP_UNUSED_SOURCES ON)
-endif()
+# The source lists leave out the files that nothing in ClickHouse links (found by the symbols that the
+# objects of the aarch64 and x86_64 builds reference). If a new use needs one, put it back into its list.
 
 # Include source file lists
 include(${LLVM_CMAKE_DIR}/sources/LLVMDemangle.cmake)
@@ -929,7 +923,7 @@ function(add_llvm_library name)
     cmake_parse_arguments(ARG "NO_TABLEGEN" "" "SOURCES;DEPENDS" ${ARGN})
 
     if (NOT ARG_SOURCES)
-        # Nothing of this library is linked into ClickHouse with this backend, but other libraries still depend on it.
+        # Nothing of this library is linked into ClickHouse, but other libraries still depend on it.
         add_library(${name} INTERFACE)
         if(ARG_DEPENDS)
             target_link_libraries(${name} INTERFACE ${ARG_DEPENDS})

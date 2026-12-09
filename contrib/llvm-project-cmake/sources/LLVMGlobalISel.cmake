@@ -22,17 +22,3 @@ set(LLVMGLOBALISEL_SOURCES
     ${LLVM_SOURCE_DIR}/lib/CodeGen/GlobalISel/MachineIRBuilder.cpp
     ${LLVM_SOURCE_DIR}/lib/CodeGen/GlobalISel/Utils.cpp
 )
-
-# Not linked into ClickHouse with the X86 and AArch64 backends without assertions (see LLVM_SKIP_UNUSED_SOURCES).
-if (NOT LLVM_SKIP_UNUSED_SOURCES)
-    list(APPEND LLVMGLOBALISEL_SOURCES
-        ${LLVM_SOURCE_DIR}/lib/CodeGen/GlobalISel/GlobalISel.cpp
-        ${LLVM_SOURCE_DIR}/lib/CodeGen/GlobalISel/InlineAsmLowering.cpp
-        ${LLVM_SOURCE_DIR}/lib/CodeGen/GlobalISel/InstructionSelect.cpp
-        ${LLVM_SOURCE_DIR}/lib/CodeGen/GlobalISel/IRTranslator.cpp
-        ${LLVM_SOURCE_DIR}/lib/CodeGen/GlobalISel/Legalizer.cpp
-        ${LLVM_SOURCE_DIR}/lib/CodeGen/GlobalISel/LoadStoreOpt.cpp
-        ${LLVM_SOURCE_DIR}/lib/CodeGen/GlobalISel/Localizer.cpp
-        ${LLVM_SOURCE_DIR}/lib/CodeGen/GlobalISel/RegBankSelect.cpp
-    )
-endif()

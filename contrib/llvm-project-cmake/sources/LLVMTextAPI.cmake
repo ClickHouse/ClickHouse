@@ -13,12 +13,3 @@ set(LLVMTEXTAPI_SOURCES
     ${LLVM_SOURCE_DIR}/lib/TextAPI/TextStub.cpp
     ${LLVM_SOURCE_DIR}/lib/TextAPI/TextStubCommon.cpp
 )
-
-# Not linked into ClickHouse with the X86 and AArch64 backends without assertions (see LLVM_SKIP_UNUSED_SOURCES).
-if (NOT LLVM_SKIP_UNUSED_SOURCES)
-    list(APPEND LLVMTEXTAPI_SOURCES
-        ${LLVM_SOURCE_DIR}/lib/TextAPI/RecordsSlice.cpp
-        ${LLVM_SOURCE_DIR}/lib/TextAPI/RecordVisitor.cpp
-        ${LLVM_SOURCE_DIR}/lib/TextAPI/Utils.cpp
-    )
-endif()

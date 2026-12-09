@@ -16,6 +16,7 @@ set(LLVMSUPPORT_SOURCES
     ${LLVM_SOURCE_DIR}/lib/Support/BlockFrequency.cpp
     ${LLVM_SOURCE_DIR}/lib/Support/BranchProbability.cpp
     ${LLVM_SOURCE_DIR}/lib/Support/Chrono.cpp
+    ${LLVM_SOURCE_DIR}/lib/Support/circular_raw_ostream.cpp
     ${LLVM_SOURCE_DIR}/lib/Support/CodeGenCoverage.cpp
     ${LLVM_SOURCE_DIR}/lib/Support/CommandLine.cpp
     ${LLVM_SOURCE_DIR}/lib/Support/Compression.cpp
@@ -61,6 +62,7 @@ set(LLVMSUPPORT_SOURCES
     ${LLVM_SOURCE_DIR}/lib/Support/KnownFPClass.cpp
     ${LLVM_SOURCE_DIR}/lib/Support/LEB128.cpp
     ${LLVM_SOURCE_DIR}/lib/Support/LineIterator.cpp
+    ${LLVM_SOURCE_DIR}/lib/Support/Locale.cpp
     ${LLVM_SOURCE_DIR}/lib/Support/LockFileManager.cpp
     ${LLVM_SOURCE_DIR}/lib/Support/LSP/Logging.cpp
     ${LLVM_SOURCE_DIR}/lib/Support/LSP/Protocol.cpp
@@ -141,49 +143,3 @@ set(LLVMSUPPORT_SOURCES
     ${LLVM_SOURCE_DIR}/lib/Support/BLAKE3/blake3_portable.c
     ${LLVM_SOURCE_DIR}/lib/Support/BLAKE3/blake3_neon.c
 )
-
-# Not linked into ClickHouse with the X86 and AArch64 backends without assertions (see LLVM_SKIP_UNUSED_SOURCES).
-if (NOT LLVM_SKIP_UNUSED_SOURCES)
-    list(APPEND LLVMSUPPORT_SOURCES
-        ${LLVM_SOURCE_DIR}/lib/Support/AArch64AttributeParser.cpp
-        ${LLVM_SOURCE_DIR}/lib/Support/Allocator.cpp
-        ${LLVM_SOURCE_DIR}/lib/Support/AMDGPUMetadata.cpp
-        ${LLVM_SOURCE_DIR}/lib/Support/APFixedPoint.cpp
-        ${LLVM_SOURCE_DIR}/lib/Support/ARMWinEH.cpp
-        ${LLVM_SOURCE_DIR}/lib/Support/Atomic.cpp
-        ${LLVM_SOURCE_DIR}/lib/Support/BalancedPartitioning.cpp
-        ${LLVM_SOURCE_DIR}/lib/Support/BinaryStreamWriter.cpp
-        ${LLVM_SOURCE_DIR}/lib/Support/BuryPointer.cpp
-        ${LLVM_SOURCE_DIR}/lib/Support/CachePruning.cpp
-        ${LLVM_SOURCE_DIR}/lib/Support/Caching.cpp
-        ${LLVM_SOURCE_DIR}/lib/Support/CHERICapabilityFormat.cpp
-        ${LLVM_SOURCE_DIR}/lib/Support/circular_raw_ostream.cpp
-        ${LLVM_SOURCE_DIR}/lib/Support/COM.cpp
-        ${LLVM_SOURCE_DIR}/lib/Support/DAGDeltaAlgorithm.cpp
-        ${LLVM_SOURCE_DIR}/lib/Support/DynamicAPInt.cpp
-        ${LLVM_SOURCE_DIR}/lib/Support/ELFAttrParserExtended.cpp
-        ${LLVM_SOURCE_DIR}/lib/Support/FileCollector.cpp
-        ${LLVM_SOURCE_DIR}/lib/Support/FileOutputBuffer.cpp
-        ${LLVM_SOURCE_DIR}/lib/Support/FileUtilities.cpp
-        ${LLVM_SOURCE_DIR}/lib/Support/Locale.cpp
-        ${LLVM_SOURCE_DIR}/lib/Support/LSP/Transport.cpp
-        ${LLVM_SOURCE_DIR}/lib/Support/MSP430AttributeParser.cpp
-        ${LLVM_SOURCE_DIR}/lib/Support/MSP430Attributes.cpp
-        ${LLVM_SOURCE_DIR}/lib/Support/Mustache.cpp
-        ${LLVM_SOURCE_DIR}/lib/Support/PluginLoader.cpp
-        ${LLVM_SOURCE_DIR}/lib/Support/ProgramStack.cpp
-        ${LLVM_SOURCE_DIR}/lib/Support/raw_os_ostream.cpp
-        ${LLVM_SOURCE_DIR}/lib/Support/raw_socket_stream.cpp
-        ${LLVM_SOURCE_DIR}/lib/Support/RewriteBuffer.cpp
-        ${LLVM_SOURCE_DIR}/lib/Support/SHA256.cpp
-        ${LLVM_SOURCE_DIR}/lib/Support/SystemUtils.cpp
-        ${LLVM_SOURCE_DIR}/lib/Support/TarWriter.cpp
-        ${LLVM_SOURCE_DIR}/lib/Support/TextEncoding.cpp
-        ${LLVM_SOURCE_DIR}/lib/Support/TrieRawHashMap.cpp
-        ${LLVM_SOURCE_DIR}/lib/Support/UnicodeNameToCodepoint.cpp
-        ${LLVM_SOURCE_DIR}/lib/Support/VirtualOutputBackends.cpp
-        ${LLVM_SOURCE_DIR}/lib/Support/Watchdog.cpp
-        ${LLVM_SOURCE_DIR}/lib/Support/Win64EH.cpp
-        ${LLVM_SOURCE_DIR}/lib/Support/Z3Solver.cpp
-    )
-endif()

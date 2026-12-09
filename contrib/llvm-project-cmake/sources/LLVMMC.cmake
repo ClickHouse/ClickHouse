@@ -63,20 +63,3 @@ set(LLVMMC_SOURCES
     ${LLVM_SOURCE_DIR}/lib/MC/WinCOFFObjectWriter.cpp
     ${LLVM_SOURCE_DIR}/lib/MC/XCOFFObjectWriter.cpp
 )
-
-# Not linked into ClickHouse with the X86 and AArch64 backends without assertions (see LLVM_SKIP_UNUSED_SOURCES).
-if (NOT LLVM_SKIP_UNUSED_SOURCES)
-    list(APPEND LLVMMC_SOURCES
-        ${LLVM_SOURCE_DIR}/lib/MC/DXContainerPSVInfo.cpp
-        ${LLVM_SOURCE_DIR}/lib/MC/DXContainerRootSignature.cpp
-        ${LLVM_SOURCE_DIR}/lib/MC/MCAsmInfoGOFF.cpp
-        ${LLVM_SOURCE_DIR}/lib/MC/MCAsmInfoWasm.cpp
-        ${LLVM_SOURCE_DIR}/lib/MC/MCInstrInfo.cpp
-        ${LLVM_SOURCE_DIR}/lib/MC/MCLabel.cpp
-        ${LLVM_SOURCE_DIR}/lib/MC/MCTargetOptionsCommandFlags.cpp
-        ${LLVM_SOURCE_DIR}/lib/MC/MCValue.cpp
-        ${LLVM_SOURCE_DIR}/lib/MC/MCWasmObjectTargetWriter.cpp
-        ${LLVM_SOURCE_DIR}/lib/MC/MCXCOFFObjectTargetWriter.cpp
-        ${LLVM_SOURCE_DIR}/lib/MC/MCXCOFFStreamer.cpp
-    )
-endif()

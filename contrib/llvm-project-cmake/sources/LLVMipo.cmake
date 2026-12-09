@@ -47,12 +47,3 @@ set(LLVMIPO_SOURCES
     ${LLVM_SOURCE_DIR}/lib/Transforms/IPO/ThinLTOBitcodeWriter.cpp
     ${LLVM_SOURCE_DIR}/lib/Transforms/IPO/WholeProgramDevirt.cpp
 )
-
-# Not linked into ClickHouse with the X86 and AArch64 backends without assertions (see LLVM_SKIP_UNUSED_SOURCES).
-if (NOT LLVM_SKIP_UNUSED_SOURCES)
-    list(APPEND LLVMIPO_SOURCES
-        ${LLVM_SOURCE_DIR}/lib/Transforms/IPO/BarrierNoopPass.cpp
-        ${LLVM_SOURCE_DIR}/lib/Transforms/IPO/ExtractGV.cpp
-        ${LLVM_SOURCE_DIR}/lib/Transforms/IPO/IPO.cpp
-    )
-endif()

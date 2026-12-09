@@ -17,15 +17,3 @@ set(LLVMPROFILEDATA_SOURCES
     ${LLVM_SOURCE_DIR}/lib/ProfileData/SampleProfReader.cpp
     ${LLVM_SOURCE_DIR}/lib/ProfileData/SymbolRemappingReader.cpp
 )
-
-# Not linked into ClickHouse with the X86 and AArch64 backends without assertions (see LLVM_SKIP_UNUSED_SOURCES).
-if (NOT LLVM_SKIP_UNUSED_SOURCES)
-    list(APPEND LLVMPROFILEDATA_SOURCES
-        ${LLVM_SOURCE_DIR}/lib/ProfileData/GCOV.cpp
-        ${LLVM_SOURCE_DIR}/lib/ProfileData/InstrProfWriter.cpp
-        ${LLVM_SOURCE_DIR}/lib/ProfileData/MemProfReader.cpp
-        ${LLVM_SOURCE_DIR}/lib/ProfileData/MemProfSummaryBuilder.cpp
-        ${LLVM_SOURCE_DIR}/lib/ProfileData/PGOCtxProfWriter.cpp
-        ${LLVM_SOURCE_DIR}/lib/ProfileData/SampleProfWriter.cpp
-    )
-endif()

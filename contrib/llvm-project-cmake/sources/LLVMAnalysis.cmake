@@ -118,17 +118,3 @@ set(LLVMANALYSIS_SOURCES
     ${LLVM_SOURCE_DIR}/lib/Analysis/ValueTracking.cpp
     ${LLVM_SOURCE_DIR}/lib/Analysis/VectorUtils.cpp
 )
-
-# Not linked into ClickHouse with the X86 and AArch64 backends without assertions (see LLVM_SKIP_UNUSED_SOURCES).
-if (NOT LLVM_SKIP_UNUSED_SOURCES)
-    list(APPEND LLVMANALYSIS_SOURCES
-        ${LLVM_SOURCE_DIR}/lib/Analysis/Analysis.cpp
-        ${LLVM_SOURCE_DIR}/lib/Analysis/DevelopmentModeInlineAdvisor.cpp
-        ${LLVM_SOURCE_DIR}/lib/Analysis/DomPrinter.cpp
-        ${LLVM_SOURCE_DIR}/lib/Analysis/ModelUnderTrainingRunner.cpp
-        ${LLVM_SOURCE_DIR}/lib/Analysis/NoInferenceModelRunner.cpp
-        ${LLVM_SOURCE_DIR}/lib/Analysis/RegionPrinter.cpp
-        ${LLVM_SOURCE_DIR}/lib/Analysis/SyntheticCountsUtils.cpp
-        ${LLVM_SOURCE_DIR}/lib/Analysis/Trace.cpp
-    )
-endif()

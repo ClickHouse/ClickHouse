@@ -13,11 +13,3 @@ set(LLVMMCPARSER_SOURCES
     ${LLVM_SOURCE_DIR}/lib/MC/MCParser/WasmAsmParser.cpp
     ${LLVM_SOURCE_DIR}/lib/MC/MCParser/XCOFFAsmParser.cpp
 )
-
-# Not linked into ClickHouse with the X86 and AArch64 backends without assertions (see LLVM_SKIP_UNUSED_SOURCES).
-if (NOT LLVM_SKIP_UNUSED_SOURCES)
-    list(APPEND LLVMMCPARSER_SOURCES
-        ${LLVM_SOURCE_DIR}/lib/MC/MCParser/COFFMasmParser.cpp
-        ${LLVM_SOURCE_DIR}/lib/MC/MCParser/MasmParser.cpp
-    )
-endif()

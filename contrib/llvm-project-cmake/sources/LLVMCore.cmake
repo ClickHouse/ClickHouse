@@ -81,12 +81,3 @@ set(LLVMCORE_SOURCES
     ${LLVM_SOURCE_DIR}/lib/IR/VerifierAMDGPU.cpp
     ${LLVM_SOURCE_DIR}/lib/IR/VFABIDemangler.cpp
 )
-
-# Not linked into ClickHouse with the X86 and AArch64 backends without assertions (see LLVM_SKIP_UNUSED_SOURCES).
-if (NOT LLVM_SKIP_UNUSED_SOURCES)
-    list(APPEND LLVMCORE_SOURCES
-        ${LLVM_SOURCE_DIR}/lib/IR/Core.cpp
-        ${LLVM_SOURCE_DIR}/lib/IR/DroppedVariableStatsIR.cpp
-        ${LLVM_SOURCE_DIR}/lib/IR/TypedPointerType.cpp
-    )
-endif()

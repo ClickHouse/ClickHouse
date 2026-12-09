@@ -230,18 +230,3 @@ set(LLVMCODEGEN_SOURCES
     ${LLVM_SOURCE_DIR}/lib/CodeGen/WinEHPrepare.cpp
     ${LLVM_SOURCE_DIR}/lib/CodeGen/XRayInstrumentation.cpp
 )
-
-# Not linked into ClickHouse with the X86 and AArch64 backends without assertions (see LLVM_SKIP_UNUSED_SOURCES).
-if (NOT LLVM_SKIP_UNUSED_SOURCES)
-    list(APPEND LLVMCODEGEN_SOURCES
-        ${LLVM_SOURCE_DIR}/lib/CodeGen/CommandFlags.cpp
-        ${LLVM_SOURCE_DIR}/lib/CodeGen/IntrinsicLowering.cpp
-        ${LLVM_SOURCE_DIR}/lib/CodeGen/MachineIDFSSAUpdater.cpp
-        ${LLVM_SOURCE_DIR}/lib/CodeGen/MIRYamlMapping.cpp
-        ${LLVM_SOURCE_DIR}/lib/CodeGen/MultiHazardRecognizer.cpp
-        ${LLVM_SOURCE_DIR}/lib/CodeGen/NonRelocatableStringpool.cpp
-        ${LLVM_SOURCE_DIR}/lib/CodeGen/RegAllocScore.cpp
-        ${LLVM_SOURCE_DIR}/lib/CodeGen/Rematerializer.cpp
-        ${LLVM_SOURCE_DIR}/lib/CodeGen/VLIWMachineScheduler.cpp
-    )
-endif()

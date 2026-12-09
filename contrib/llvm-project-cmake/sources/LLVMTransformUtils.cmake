@@ -93,15 +93,3 @@ set(LLVMTRANSFORMUTILS_SOURCES
     ${LLVM_SOURCE_DIR}/lib/Transforms/Utils/ValueMapper.cpp
     ${LLVM_SOURCE_DIR}/lib/Transforms/Utils/VNCoercion.cpp
 )
-
-# Not linked into ClickHouse with the X86 and AArch64 backends without assertions (see LLVM_SKIP_UNUSED_SOURCES).
-if (NOT LLVM_SKIP_UNUSED_SOURCES)
-    list(APPEND LLVMTRANSFORMUTILS_SOURCES
-        ${LLVM_SOURCE_DIR}/lib/Transforms/Utils/AMDGPUEmitPrintf.cpp
-        ${LLVM_SOURCE_DIR}/lib/Transforms/Utils/DebugSSAUpdater.cpp
-        ${LLVM_SOURCE_DIR}/lib/Transforms/Utils/SanitizerStats.cpp
-        ${LLVM_SOURCE_DIR}/lib/Transforms/Utils/SplitModule.cpp
-        ${LLVM_SOURCE_DIR}/lib/Transforms/Utils/SplitModuleByCategory.cpp
-        ${LLVM_SOURCE_DIR}/lib/Transforms/Utils/Utils.cpp
-    )
-endif()

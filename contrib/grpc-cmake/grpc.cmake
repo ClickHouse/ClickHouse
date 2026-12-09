@@ -1532,6 +1532,7 @@ add_library(grpc++
   ${_gRPC_SOURCE_DIR}/src/cpp/client/global_callback_hook.cc
   ${_gRPC_SOURCE_DIR}/src/cpp/client/insecure_credentials.cc
   ${_gRPC_SOURCE_DIR}/src/cpp/client/secure_credentials.cc
+  ${_gRPC_SOURCE_DIR}/src/cpp/common/alarm.cc
   ${_gRPC_SOURCE_DIR}/src/cpp/common/auth_property_iterator.cc
   ${_gRPC_SOURCE_DIR}/src/cpp/common/channel_arguments.cc
   ${_gRPC_SOURCE_DIR}/src/cpp/common/completion_queue_cc.cc

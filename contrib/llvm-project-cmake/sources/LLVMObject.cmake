@@ -29,18 +29,3 @@ set(LLVMOBJECT_SOURCES
     ${LLVM_SOURCE_DIR}/lib/Object/WindowsResource.cpp
     ${LLVM_SOURCE_DIR}/lib/Object/XCOFFObjectFile.cpp
 )
-
-# Not linked into ClickHouse with the X86 and AArch64 backends without assertions (see LLVM_SKIP_UNUSED_SOURCES).
-if (NOT LLVM_SKIP_UNUSED_SOURCES)
-    list(APPEND LLVMOBJECT_SOURCES
-        ${LLVM_SOURCE_DIR}/lib/Object/BuildID.cpp
-        ${LLVM_SOURCE_DIR}/lib/Object/COFFModuleDefinition.cpp
-        ${LLVM_SOURCE_DIR}/lib/Object/FaultMapParser.cpp
-        ${LLVM_SOURCE_DIR}/lib/Object/MachOUniversalWriter.cpp
-        ${LLVM_SOURCE_DIR}/lib/Object/Object.cpp
-        ${LLVM_SOURCE_DIR}/lib/Object/OffloadBundle.cpp
-        ${LLVM_SOURCE_DIR}/lib/Object/SFrameParser.cpp
-        ${LLVM_SOURCE_DIR}/lib/Object/SymbolSize.cpp
-        ${LLVM_SOURCE_DIR}/lib/Object/WindowsMachineFlag.cpp
-    )
-endif()
