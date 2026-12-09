@@ -183,7 +183,7 @@ private:
     /// `getPendingMutationOfSortingKeyColumn`. It has to be used with `currently_processing_in_background_mutex`.
     struct PreparedMutationCommands
     {
-        Int64 version;
+        Int64 version = 0;
         MutationCommands commands;
     };
     std::map<std::string, PreparedMutationCommands> prepared_mutations_commands;
