@@ -106,6 +106,15 @@ namespace TimeSeriesHistogramsColumns
     /// custom_values Array(Float64))`, a histogram sample without its timestamp. Built once.
     const DataTypePtr & getPayloadTupleType();
 
+    /// The position of a payload element in the tuple of `getPayloadTupleType`.
+    constexpr size_t getPayloadTuplePosition(TimeSeriesHistogramsColumn column) { return static_cast<size_t>(column); }
+
+    /// The histogram grid of the PromQL layer: `Array(Nullable(Tuple(is_float Bool, counter_reset_hint Enum8(...), ...,
+    /// custom_values Array(Float64))))`, the tuple of `getPayloadTupleType`, one element per grid point, NULL where no histogram is at the
+    /// point, produced by `timeSeriesLastToGrid(samples, histograms)` (the contract is at StoreMethod::VECTOR_GRID_WITH_HISTOGRAMS in
+    /// SQLQueryPiece.h). A grid element has no timestamp: its grid point implies it. Built once.
+    const DataTypePtr & getHistogramGridType();
+
     /// The helpers below render the registry for the documentation of the TimeSeries engine (see `registerStorageTimeSeries`), so that
     /// the names, the types and the descriptions of the histogram columns are written once. The timestamps have the default type.
 

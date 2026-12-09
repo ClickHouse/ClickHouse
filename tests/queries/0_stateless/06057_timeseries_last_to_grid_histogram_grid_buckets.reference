@@ -1,0 +1,48 @@
+-- values and `count_int` of the histograms
+1	[]	[96,96,118,118]
+2	[]	[97,109,119,127]
+3	[NULL,2,3,NULL]	[99,NULL,NULL,123]
+4	[]	[7,9,9,NULL]
+5	[1,1,2,2]	[]
+6	[]	[]
+7	[]	[0,0,6,6]
+-- the histograms are written as stored
+[(true,'gauge',3,0.001,12.5,0,0,7.5,1.5,[],[],[(-2,2.5),(4,1.5)],[(1,2)],[]),(true,'gauge',3,0.001,12.5,0,0,7.5,1.5,[],[],[(-2,2.5),(4,1.5)],[(1,2)],[]),(false,'not_reset',-53,0,40,6,1,0,0,[(0,2),(2,3)],[],[],[],[0.5,1,2.5]),(false,'not_reset',-53,0,40,6,1,0,0,[(0,2),(2,3)],[],[],[],[0.5,1,2.5])]
+-- only the rows of part 0 of 4, by `-If` with and without `GROUP BY`
+4	[]	[7,5,5,NULL]
+[]	[7,5,5,NULL]
+-- the same through the states of the parts, written to a table and merged
+1	[]	[96,96,118,118]
+2	[]	[97,109,119,127]
+3	[NULL,2,3,NULL]	[99,NULL,NULL,123]
+4	[]	[7,9,9,NULL]
+5	[1,1,2,2]	[]
+6	[]	[]
+7	[]	[0,0,6,6]
+[(true,'gauge',3,0.001,12.5,0,0,7.5,1.5,[],[],[(-2,2.5),(4,1.5)],[(1,2)],[]),(true,'gauge',3,0.001,12.5,0,0,7.5,1.5,[],[],[(-2,2.5),(4,1.5)],[(1,2)],[]),(false,'not_reset',-53,0,40,6,1,0,0,[(0,2),(2,3)],[],[],[],[0.5,1,2.5]),(false,'not_reset',-53,0,40,6,1,0,0,[(0,2),(2,3)],[],[],[],[0.5,1,2.5])]
+-- 2000 grid buckets with a histogram each: the map of the histogram grid buckets grows while they are added or merged
+1	1
+1	1
+-- histograms at one timestamp that differ in the counter reset hint only: the hint becomes unknown, whatever the order
+10	['unknown']
+11	['unknown']
+12	['unknown']
+13	['unknown']
+14	['reset']
+10	['unknown']
+11	['unknown']
+12	['unknown']
+13	['unknown']
+14	['reset']
+12	['unknown']
+13	['unknown']
+14	['reset']
+-- the bytes of the states of the float forms, which have no histogram grid buckets
+05000900000000000000030000000000000002000000000000000162000000000000000000F03F030000000000000001680000000000000000000040060000000000000001760000000000000000000840
+05000900000000000000030000000000000002000000000000000162000000000000000000F03F030000000000000001680000000000000000000040060000000000000001760000000000000000000840
+05000900000000000000030000000000000002000000000000000162000000000000000000F03F030000000000000001680000000000000000000040060000000000000001760000000000000000000840
+05000900000000000000030000000000000002000000000000000162000000000000000000F03F030000000000000001680000000000000000000040060000000000000001760000000000000000000840
+-- the bytes of a state with one histogram: the grid point 140 with the window 30 has the grid bucket (110, 140]
+1
+-- the state is read back, and a damaged one is not
+[(false,'reset',0,0.5,24,13,1,0,0,[(0,5),(1,7)],[(0,1)],[],[],[])]

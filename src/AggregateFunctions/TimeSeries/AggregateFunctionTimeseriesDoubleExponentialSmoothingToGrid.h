@@ -40,6 +40,8 @@ struct AggregateFunctionTimeseriesDoubleExponentialSmoothingToGridTraits
     /// The bucket stores raw samples: each smoothing step depends on the previous one.
     using Bucket = Samples;
 
+    using GridBucketHistograms = void;
+
     /// Keeps the values of the current window in time order. The smoothing of one window cannot be reused for the next
     /// one, because it starts from the first value of the window, so each grid point walks its whole window.
     struct Aggregator
@@ -140,9 +142,6 @@ public:
 
     using Base = AggregateFunctionTimeseriesBase<AggregateFunctionTimeseriesDoubleExponentialSmoothingToGrid, Traits>;
     using Base::Base;
-
-    /// The smoothing factor and the trend factor are two more arguments after the samples, kept in the state.
-    static constexpr size_t num_extra_arguments = 2;
 
     struct State : Base::State
     {

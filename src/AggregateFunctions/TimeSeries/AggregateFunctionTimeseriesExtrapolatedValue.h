@@ -224,6 +224,8 @@ struct AggregateFunctionTimeseriesExtrapolatedValueTraits
     /// The bucket stores raw samples; the aggregator's `add(const Samples &)` preaggregates them into a `Summary`.
     using Bucket = Samples;
 
+    using GridBucketHistograms = void;
+
     static constexpr UInt16 FORMAT_VERSION = 5;
 };
 

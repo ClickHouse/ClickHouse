@@ -200,7 +200,11 @@ SELECT timeSeriesTimestampOfMaxToGrid(start_ts, end_ts, step_seconds, window_sec
             assertTimeseriesParametersCount(name, parameters, 4, "start_timestamp, end_timestamp, step, window");
             auto make_function = [&]<typename TimestampType, typename ValueType>(DateTime64 start, DateTime64 end, Decimal64 step, Decimal64 window, UInt32 grid_scale, UInt32 column_timestamp_scale) -> AggregateFunctionPtr
             {
-                return std::make_shared<AggregateFunctionTimeseriesTimestampOfMaxToGrid<TimestampType, ValueType>>(argument_types, parameters, start, end, step, window, grid_scale, column_timestamp_scale);
+                using Function = AggregateFunctionTimeseriesTimestampOfMaxToGrid<TimestampType, ValueType>;
+                /// The timestamps of the samples are returned with the type of the timestamp argument, e.g. DateTime64 with its scale.
+                const DataTypePtr timestamp_type = getTimeseriesTimestampAndValueTypes(name, argument_types, /* num_extra_arguments = */ 0).first;
+                return std::make_shared<Function>(argument_types, parameters, Function::ResultWriter::createResultType(timestamp_type),
+                    /* num_extra_arguments_ = */ 0, start, end, step, window, grid_scale, column_timestamp_scale);
             };
             return createAggregateFunctionTimeseries(name, argument_types, parameters, settings, make_function);
         },

@@ -160,6 +160,8 @@ struct AggregateFunctionTimeseriesMaxTraits
     /// The summary itself, see above.
     using Bucket = Summary;
 
+    using GridBucketHistograms = void;
+
     static constexpr UInt16 FORMAT_VERSION = 2;
 
     /// Two-stacks thresholds, measured by the `timeseries_to_grid_two_stack_vs_recompute` example:

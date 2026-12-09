@@ -272,7 +272,9 @@ SELECT
             assertTimeseriesParametersCount(name, parameters, 4, "start_timestamp, end_timestamp, step, window");
             auto make_function = [&]<typename TimestampType, typename ValueType>(DateTime64 start, DateTime64 end, Decimal64 step, Decimal64 window, UInt32 grid_scale, UInt32 column_timestamp_scale) -> AggregateFunctionPtr
             {
-                return std::make_shared<AggregateFunctionTimeseriesLinearRegressionToGrid<TimestampType, ValueType>>(argument_types, parameters, start, end, step, window, grid_scale, column_timestamp_scale);
+                using Function = AggregateFunctionTimeseriesLinearRegressionToGrid<TimestampType, ValueType>;
+                return std::make_shared<Function>(argument_types, parameters, Function::ResultWriter::createResultType(Strings{"intercept", "slope"}),
+                    /* num_extra_arguments_ = */ 0, start, end, step, window, grid_scale, column_timestamp_scale);
             };
             return createAggregateFunctionTimeseries(name, argument_types, parameters, settings, make_function);
         },

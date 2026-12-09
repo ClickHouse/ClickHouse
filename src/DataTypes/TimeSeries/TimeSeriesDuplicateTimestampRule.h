@@ -55,6 +55,12 @@ namespace TimeSeriesDuplicateTimestampRule
         return (compareFloats(candidate, kept) > 0) ? candidate : kept;
     }
 
+    /// Whether the histogram sample `candidate` of `candidate_view` replaces the sample `kept` of `kept_view` with the same timestamp,
+    /// e.g. a payload kept by an aggregation state and a sample being added to it; of samples equal under `compareHistogramSamples`
+    /// `kept` stays.
+    bool histogramSampleWins(
+        const TimeSeriesHistogramPayloadColumnsView & kept_view, size_t kept, const TimeSeriesHistogramPayloadColumnsView & candidate_view, size_t candidate);
+
     /// An order over the payload (every element but `timestamp`) of the histogram samples `lhs` and `rhs` of `view`: the greater
     /// sample is preferred. Returns a negative number, 0 or a positive number. The first differing key decides:
     /// 1. a stale marker is less than any non-stale sample;

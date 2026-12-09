@@ -46,9 +46,29 @@ Float64 extractTimeseriesFloatParameter(const std::string & function_name, const
 UInt32 getTimeseriesParametersScale(const Array & parameters);
 
 /// Validates the argument types of a timeSeries*ToGrid function and returns the timestamp and value types of the samples.
-/// `num_extra_arguments` is the number of arguments following the samples (see `AggregateFunctionTimeseriesBase::num_extra_arguments`),
+/// `num_extra_arguments` is the number of arguments following the samples (e.g. the quantile level of `timeSeriesQuantileToGrid`),
 /// their types are checked by the function itself.
 std::pair<DataTypePtr, DataTypePtr> getTimeseriesTimestampAndValueTypes(const std::string & name, const DataTypes & argument_types, size_t num_extra_arguments);
+
+/// The argument types of a timeSeries*ToGrid function resolved and validated once, whichever form the arguments take.
+struct ResolvedTimeseriesArguments
+{
+    /// The number of the arguments after the samples in the form `(samples, histograms)`.
+    static constexpr size_t NUM_HISTOGRAMS_ARGUMENTS = 1;
+
+    DataTypePtr timestamp_type;
+    DataTypePtr value_type;
+    bool with_histograms = false;
+};
+
+/// Resolves the argument types of a function taking either the float forms of `getTimeseriesTimestampAndValueTypes` or the samples
+/// and the histograms of a series, `(Array(Tuple(timestamp, value)), Array(Tuple(timestamp, <the payload elements>)))`, the columns
+/// `timeSeriesSelector` returns for a table storing native histograms. The form is chosen by shape: two arguments, the second an array
+/// of tuples with more than two elements, is the histogram form, so a histograms argument of a wrong shape is reported as such rather
+/// than taken for the two-array float form. The histograms must then be exactly the stored type (see
+/// TimeSeriesHistogramsColumns::tryGetTimestampType) with the timestamp type of the samples. Used by the functions with both forms
+/// (`timeSeriesLastToGrid`, later `rate`); a function with the float forms only uses `createAggregateFunctionTimeseries`.
+ResolvedTimeseriesArguments resolveTimeseriesArguments(const std::string & name, const DataTypes & argument_types);
 
 
 /// With the value type and the type of the timestamps in the input columns resolved, parses the grid parameters and builds
@@ -111,7 +131,7 @@ AggregateFunctionPtr createAggregateFunctionTimeseriesWithTimestampAndValueTypes
 
 /// Entry point shared by every timeSeries*ToGrid function: validates the arguments, resolves the value type, and
 /// builds the function through the given factory (a generic lambda templated on the timestamp and value types of the samples).
-/// `num_extra_arguments` is the number of arguments following the samples (see `AggregateFunctionTimeseriesBase::num_extra_arguments`).
+/// `num_extra_arguments` is the number of arguments following the samples, which the factory also passes to the function.
 template <typename MakeFunction>
 AggregateFunctionPtr createAggregateFunctionTimeseries(const std::string & name, const DataTypes & argument_types, const Array & parameters, const Settings * settings, MakeFunction && make_function, size_t num_extra_arguments = 0)
 {
