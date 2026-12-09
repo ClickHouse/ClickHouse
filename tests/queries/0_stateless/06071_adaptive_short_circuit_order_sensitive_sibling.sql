@@ -17,3 +17,18 @@ SELECT sum(or(z, rowNumberInAllBlocks() % 2 = 0, b = 1)) FROM t SETTINGS enable_
 SELECT sum(or(z, rowNumberInAllBlocks() % 2 = 0, b = 1)) FROM t SETTINGS enable_adaptive_short_circuit_lazy_execution = 1;
 
 DROP TABLE t;
+
+-- An earlier argument that can throw must not be executed on fewer rows either: `intDiv(10, d)` throws on a row that
+-- `startsWith(s, 'a')` filters out, so if `startsWith` were switched to eager execution, the exception would be skipped.
+SET short_circuit_function_evaluation = 'enable';
+
+CREATE TABLE t2 (ok UInt8, d UInt8, s String) ENGINE = MergeTree ORDER BY tuple()
+SETTINGS index_granularity = 8192, index_granularity_bytes = '10Mi';
+INSERT INTO t2 SELECT 1, if(number < 100000, 1, if(number % 100 = 0, 0, 1)), if(number % 100 = 0, repeat('b', 64), repeat('a', 64))
+FROM numbers(200000)
+SETTINGS max_block_size = 8192, min_insert_block_size_rows = 8192, min_insert_block_size_bytes = 0;
+
+SELECT sum(and(ok, intDiv(10, d) > 0, startsWith(s, 'a'))) FROM t2 SETTINGS enable_adaptive_short_circuit_lazy_execution = 0; -- { serverError ILLEGAL_DIVISION }
+SELECT sum(and(ok, intDiv(10, d) > 0, startsWith(s, 'a'))) FROM t2 SETTINGS enable_adaptive_short_circuit_lazy_execution = 1; -- { serverError ILLEGAL_DIVISION }
+
+DROP TABLE t2;
