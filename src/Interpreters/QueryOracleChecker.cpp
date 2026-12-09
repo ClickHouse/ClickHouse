@@ -84,6 +84,7 @@ extern const SettingsBool enable_global_with_statement;
 extern const SettingsBool final;
 extern const SettingsJoinStrictness join_default_strictness;
 extern const SettingsBool make_distributed_plan;
+extern const SettingsBool query_plan_enable_optimizations;
 extern const SettingsUInt64 max_expanded_ast_elements;
 extern const SettingsUInt64 max_parser_backtracks;
 extern const SettingsUInt64 max_parser_depth;
@@ -2870,10 +2871,16 @@ bool QueryOracleChecker::checkDistinctViaGroupBy(const ASTSelectQuery & select, 
         auto group_by = make_intrusive<ASTExpressionList>();
         for (const auto & expr : sel.select()->children)
         {
+            /// A constant does not split groups, and a bare integer literal as a GROUP BY key would
+            /// be read as a projection position under `enable_positional_arguments`.
+            if (expr->as<ASTLiteral>())
+                continue;
             auto key = expr->clone();
             key->setAlias(""); /// GROUP BY keys are the raw expressions, not `expr AS x`
             group_by->children.push_back(std::move(key));
         }
+        if (group_by->children.empty())
+            return false;
         sel.setExpression(ASTSelectQuery::Expression::GROUP_BY, std::move(group_by));
     }
 
@@ -2962,12 +2969,15 @@ bool QueryOracleChecker::checkPrewhereEquivalence(const ASTSelectQuery & select,
     LOG_TRACE(logger, "PREWHERE-equivalence oracle: reference: {}", ref_sql);
     LOG_TRACE(logger, "PREWHERE-equivalence oracle: prewhere: {}", pw_sql);
 
-    auto ref_rows_opt = OracleExec::executeRows(ref_sql, context, ResultShape::SortedBag);
+    /// Keep the optimizer from moving the reference WHERE into PREWHERE itself: then both sides
+    /// would filter through PREWHERE and a PREWHERE bug would show on both.
+    const SettingsOverlay ref_overlay = {{"optimize_move_to_prewhere", Field(false)}};
+    auto ref_rows_opt = OracleExec::executeRows(ref_sql, context, ResultShape::SortedBag, ref_overlay);
     auto pw_rows_opt = OracleExec::executeRows(pw_sql, context, ResultShape::SortedBag);
     if (!ref_rows_opt || !pw_rows_opt)
         return false;
 
-    if (!OracleExec::isStable(ref_sql, *ref_rows_opt, context, ResultShape::SortedBag))
+    if (!OracleExec::isStable(ref_sql, *ref_rows_opt, context, ResultShape::SortedBag, ref_overlay))
         return false;
 
     if (!OracleCompare::equal(*ref_rows_opt, *pw_rows_opt))
@@ -3149,15 +3159,19 @@ bool QueryOracleChecker::checkSettingFlipSweep(const ASTSelectQuery & select, co
     const bool has_functions = containsFunctionCall(select.select()) || containsFunctionCall(select.where())
         || containsFunctionCall(select.prewhere()) || containsFunctionCall(select.having());
 
+    /// The plan optimizations below are applied only under `query_plan_enable_optimizations`; with it
+    /// off, flipping one compares the same plan twice.
+    const bool plan_optimizations = context->getSettingsRef()[Setting::query_plan_enable_optimizations];
+
     std::vector<std::string_view> flips;
     /// Caches / read-time optimizations: need a condition over a MergeTree read.
     if (has_filter && merge_tree_scan)
         flips.push_back("use_query_condition_cache");
     /// PREWHERE optimization: needs a WHERE that could be moved, over a MergeTree read.
-    if (select.where() && merge_tree_scan)
-        flips.push_back("query_plan_optimize_prewhere");
+    if (plan_optimizations && select.where() && merge_tree_scan)
+        flips.push_back("optimize_move_to_prewhere");
     /// DISTINCT-in-order: needs a DistinctStep over an ordered MergeTree read.
-    if (select.distinct && merge_tree_scan)
+    if (plan_optimizations && select.distinct && merge_tree_scan)
         flips.push_back("optimize_distinct_in_order");
     /// Expression / aggregate JIT: need something to compile. `compile_aggregate_expressions`
     /// only affects the compilation of aggregate *functions*, so a bare `GROUP BY` without an
@@ -3168,7 +3182,7 @@ bool QueryOracleChecker::checkSettingFlipSweep(const ASTSelectQuery & select, co
         flips.push_back("compile_aggregate_expressions");
     /// Aggregation in order: reads in order only when the GROUP BY keys start with the sorting key
     /// of the MergeTree table, so require the first key to be its first sorting-key column.
-    if (select.groupBy() && !select.groupBy()->children.empty() && merge_tree_scan)
+    if (plan_optimizations && select.groupBy() && !select.groupBy()->children.empty() && merge_tree_scan)
     {
         const auto * first_key = select.groupBy()->children.front()->as<ASTIdentifier>();
         const auto metadata_snapshot = storage->getInMemoryMetadataPtr(context, false);
@@ -3177,9 +3191,9 @@ bool QueryOracleChecker::checkSettingFlipSweep(const ASTSelectQuery & select, co
             flips.push_back("optimize_aggregation_in_order");
     }
     /// Plan-shape optimizations: need filters / unused-column producers respectively.
-    if (has_filter)
+    if (plan_optimizations && has_filter)
         flips.push_back("query_plan_merge_filters");
-    if (hasJoinOrSubquerySource(select))
+    if (plan_optimizations && hasJoinOrSubquerySource(select))
         flips.push_back("query_plan_remove_unused_columns");
     /// The flip is applied as an overlay on top of the oracle context's pins, so flipping a pinned
     /// setting would silently undo a neutralization on both sides; never sweep one.
@@ -3257,15 +3271,40 @@ bool QueryOracleChecker::checkCodecRoundtrip(const ASTSelectQuery &, const Conte
             "CREATE TABLE " + plain + " (k UInt64 CODEC(NONE), i Int64 CODEC(NONE), f Float64 CODEC(NONE),"
             " s String CODEC(NONE)) ENGINE = MergeTree ORDER BY k"))
         return false;
-    if (!fixture.execute(
-            "CREATE TABLE " + coded + " (k UInt64, i Int64 CODEC(Delta, LZ4), f Float64 CODEC(Gorilla, ZSTD),"
-            " s String CODEC(ZSTD)) ENGINE = MergeTree ORDER BY k"))
+    const String coded_create_prefix = "CREATE TABLE ";
+    const String coded_create_suffix = " (k UInt64, i Int64 CODEC(Delta, LZ4), f Float64 CODEC(Gorilla, ZSTD),"
+        " s String CODEC(ZSTD)) ENGINE = MergeTree ORDER BY k";
+    if (!fixture.execute(coded_create_prefix + coded + coded_create_suffix))
         return false;
 
     /// Deterministic identical seed for both (INSERT ... SELECT FROM numbers; never rand/now).
     const String seed = " SELECT number, toInt64(number) * 7 - 100, number * 0.5, toString(number % 97) FROM numbers(500)";
-    if (!fixture.execute("INSERT INTO " + plain + seed) || !fixture.execute("INSERT INTO " + coded + seed))
+    if (!fixture.execute("INSERT INTO " + plain + seed))
         return false;
+    /// The write of the coded table compresses the data, so its failure can itself be the codec bug.
+    /// A failure that says nothing about the codec skips; one that reproduces on a fresh table with
+    /// the same codecs (so a partly written first attempt cannot affect it) is reported.
+    if (const auto coded_insert = fixture.tryExecute("INSERT INTO " + coded + seed); coded_insert.error_code)
+    {
+        if (coded_insert.error_code == ErrorCodes::QUERY_WAS_CANCELLED_BY_CLIENT)
+            throw Exception(ErrorCodes::QUERY_WAS_CANCELLED_BY_CLIENT, "{}", coded_insert.error_message);
+        if (*coded_insert.error_code < 0 || isEnvironmentalOracleError(*coded_insert.error_code))
+            return false;
+        const String coded_again = fixture.allocName("coded");
+        if (!fixture.execute(coded_create_prefix + coded_again + coded_create_suffix))
+            return false;
+        const auto again = fixture.tryExecute("INSERT INTO " + coded_again + seed);
+        if (again.error_code == ErrorCodes::QUERY_WAS_CANCELLED_BY_CLIENT)
+            throw Exception(ErrorCodes::QUERY_WAS_CANCELLED_BY_CLIENT, "{}", again.error_message);
+        if (again.error_code != coded_insert.error_code)
+            return false;
+
+        ProfileEvents::increment(ProfileEvents::ASTFuzzerOracleChecks);
+        raiseOracleMismatch(fmt::format(
+            "codec round-trip oracle mismatch!\n"
+            "INSERT into CODEC(NONE) table {} succeeded, but INSERT into codec tables {} and {} failed: {}",
+            plain, coded, coded_again, coded_insert.error_message), context, &fixture);
+    }
 
     ProfileEvents::increment(ProfileEvents::ASTFuzzerOracleChecks);
     LOG_TRACE(logger, "codec round-trip oracle: {} (CODEC(NONE)) vs {} (codecs)", plain, coded);

@@ -85,6 +85,17 @@ public:
         const std::string & sql, const ContextMutablePtr & base_context,
         const SettingsOverlay & overlay = {});
 
+    /// As `executeStatement`, but reports the error instead of hiding it, for an oracle whose bug
+    /// shows up as a failing write (e.g. a codec that throws while compressing). Never throws.
+    struct StatementOutcome
+    {
+        std::optional<int> error_code;   /// set when the statement failed with an exception
+        std::string error_message;
+    };
+    static StatementOutcome tryExecuteStatement(
+        const std::string & sql, const ContextMutablePtr & base_context,
+        const SettingsOverlay & overlay = {});
+
     /// Re-execution stability guard: re-runs `reference_sql` once with the same shape/overlay and
     /// returns true iff it reproduces `previous`. False => the read is unstable => the oracle
     /// MUST skip. Returns false on overflow/failure (fail-close: an unverifiable read is unstable).
