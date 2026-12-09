@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # Tags: no-fasttest, no-parallel
 # no-fasttest: the test enables failpoints.
-# no-parallel: the failpoints lose the reply to the next `open_query`, shorten the lease of new queries, expire every query
-# open on the server and lose the `cancel_query` requests of the next teardown.
+# no-parallel: the failpoints lose the reply to the next `open_query`, expire every query open on the server and lose the
+# `cancel_query` requests of the next teardown.
 #
-# A distributed query opens itself on each worker before its first batch there (`open_query`, which returns a new token and
-# the lease on every call), keeps it open by its status poll there, sent from the open to the cleanup also while the worker
+# A distributed query opens itself on each worker before its first batch there (`open_query` with the lease of
+# `distributed_plan_worker_query_lease_ms`, which returns a new token on every call), keeps it open by its status poll there, sent from the open to the cleanup also while the worker
 # runs no task, and its teardown cleans it up on every worker it was opened on (`cleanup_query`), which also cancels the tasks
 # still running there.
 # A query not renewed within its lease is cancelled and dropped by the worker, which looks for expired queries at the earliest
@@ -20,7 +20,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 function cleanup()
 {
-    for failpoint in stateless_worker_open_query_reply_lost stateless_worker_short_query_lease stateless_worker_expire_queries \
+    for failpoint in stateless_worker_open_query_reply_lost stateless_worker_expire_queries \
         distributed_plan_cancel_query_lost
     do
         $CLICKHOUSE_CLIENT --query "SYSTEM DISABLE FAILPOINT $failpoint" 2>/dev/null || true
@@ -78,9 +78,7 @@ run_token_case "plain" "$AGGREGATION" "$COMMON"
 
 # A lease of 3 s, so the entry the lost reply left behind expires soon.
 $CLICKHOUSE_CLIENT --query "SYSTEM ENABLE FAILPOINT stateless_worker_open_query_reply_lost"
-$CLICKHOUSE_CLIENT --query "SYSTEM ENABLE FAILPOINT stateless_worker_short_query_lease"
-run_token_case "open_reply_lost" "$AGGREGATION" "$COMMON"
-$CLICKHOUSE_CLIENT --query "SYSTEM DISABLE FAILPOINT stateless_worker_short_query_lease"
+run_token_case "open_reply_lost" "$AGGREGATION" "$COMMON, distributed_plan_worker_query_lease_ms = 3000"
 UNUSED_ID=$(unique_id_of "${CASE_RUN}_1")
 wait_for "SELECT count() > 0 FROM $TEXT_LOG AND message LIKE 'Dropped expired query $UNUSED_ID under token %'" > /dev/null
 
@@ -92,21 +90,19 @@ print_token_cases plain open_reply_lost
 
 # A lease of 3 s. The readers of the first half of the table are fast, so a worker is idle for seconds while the coordinator
 # waits for the other half to be written to the persisted exchange; the status poll keeps the query open there.
-$CLICKHOUSE_CLIENT --query "SYSTEM ENABLE FAILPOINT stateless_worker_short_query_lease"
 run_token_case "renewed_while_waiting" "SELECT count(), sum(v) FROM t_query_tokens WHERE v < 50000 OR sleepEachRow(0.0001) = 0" \
-    "$SLOW_READER_SETTINGS, distributed_plan_default_reader_bucket_count = 2, distributed_plan_force_exchange_kind = 'Persisted'" \
+    "$SLOW_READER_SETTINGS, distributed_plan_default_reader_bucket_count = 2, distributed_plan_force_exchange_kind = 'Persisted',
+        distributed_plan_worker_query_lease_ms = 3000" \
     "SELECT count(), sum(v) FROM t_query_tokens"
-$CLICKHOUSE_CLIENT --query "SYSTEM DISABLE FAILPOINT stateless_worker_short_query_lease"
 
 # The query expires on the workers while its slow readers run: they are cancelled and the query fails. With a lease of 3 s the
 # workers look at it every few seconds, and the failpoint makes it expire at the next look.
 EXPIRED_ID="${CASE_RUN}_expired"
-$CLICKHOUSE_CLIENT --query "SYSTEM ENABLE FAILPOINT stateless_worker_short_query_lease"
 $CLICKHOUSE_CLIENT --query_id "$EXPIRED_ID" --query "SELECT count() FROM t_query_tokens WHERE sleepEachRow(0.001) = 0
-    SETTINGS $DISTRIBUTED_PLAN_SETTINGS, $SLOW_READER_SETTINGS, distributed_plan_default_reader_bucket_count = 4" > /dev/null 2>&1 &
+    SETTINGS $DISTRIBUTED_PLAN_SETTINGS, $SLOW_READER_SETTINGS, distributed_plan_default_reader_bucket_count = 4,
+        distributed_plan_worker_query_lease_ms = 3000" > /dev/null 2>&1 &
 CLIENT_PID=$!
 wait_for_running_tasks "$EXPIRED_ID" > /dev/null
-$CLICKHOUSE_CLIENT --query "SYSTEM DISABLE FAILPOINT stateless_worker_short_query_lease"
 $CLICKHOUSE_CLIENT --query "SYSTEM ENABLE FAILPOINT stateless_worker_expire_queries"
 wait $CLIENT_PID
 QUERY_FAILED=$?

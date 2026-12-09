@@ -364,7 +364,7 @@ void RemoteTaskTracker::stopPolling(const String & endpoint_uri)
 void RemoteTaskTracker::pollWorker(const String & endpoint_uri, const String & token, UInt64 lease_ms)
 {
     /// The poll renews the lease, so it returns at least three times per lease.
-    const UInt64 wait_ms = lease_ms == 0 ? MAX_POLL_WAIT_MS : std::min(MAX_POLL_WAIT_MS, lease_ms / 3);
+    const UInt64 wait_ms = std::min(MAX_POLL_WAIT_MS, lease_ms / 3);
     Strings acknowledged;
     auto replied_at = std::chrono::steady_clock::now();
     bool failure_logged = false;
@@ -381,7 +381,7 @@ void RemoteTaskTracker::pollWorker(const String & endpoint_uri, const String & t
             if (pollingStopped(endpoint_uri))
                 return;
             const auto silent_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - replied_at).count();
-            if (lease_ms == 0 || static_cast<UInt64>(silent_ms) >= lease_ms)
+            if (static_cast<UInt64>(silent_ms) >= lease_ms)
             {
                 LOG_WARNING(logger, "The stateless worker {} has not answered the status polls of query {} for {} ms", endpoint_uri,
                     unique_query_id, silent_ms);

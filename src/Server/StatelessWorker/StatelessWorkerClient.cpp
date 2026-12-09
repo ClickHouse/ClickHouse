@@ -102,7 +102,7 @@ String doSendTask(const String & endpoint_uri, const String & unique_query_id, c
 /// Sends a request about the query `unique_query_id` with no body and returns the reply's body. It can belong to the teardown
 /// of a query that is already killed, so it skips the query cancellation check.
 String sendQueryOperation(const String & endpoint_uri, const String & operation, const String & unique_query_id, const String & token,
-    UInt64 timeout_seconds, size_t max_tries, const ContextPtr & context)
+    UInt64 timeout_seconds, size_t max_tries, const ContextPtr & context, const Poco::URI::QueryParameters & extra_parameters = {})
 {
     Poco::Net::HTTPBasicCredentials creds{};
     fillInterserverCredentials(creds, context);
@@ -122,6 +122,8 @@ String sendQueryOperation(const String & endpoint_uri, const String & operation,
     uri.addQueryParameter("query_id",  unique_query_id);
     if (!token.empty())
         uri.addQueryParameter("token", token);
+    for (const auto & [name, value] : extra_parameters)
+        uri.addQueryParameter(name, value);
 
     auto in = BuilderRWBufferFromHTTP(uri)
         .withConnectionGroup(HTTPConnectionGroupType::HTTP)
@@ -139,16 +141,16 @@ String sendQueryOperation(const String & endpoint_uri, const String & operation,
 
 }
 
-OpenedQuery openQuery(const String & endpoint_uri, const String & unique_query_id, const ContextPtr & context)
+String openQuery(const String & endpoint_uri, const String & unique_query_id, UInt64 lease_ms, const ContextPtr & context)
 {
-    const String reply = sendQueryOperation(endpoint_uri, "open_query", unique_query_id, /*token=*/ "", /*timeout_seconds=*/ 10, /*max_tries=*/ 3, context);
+    const String reply = sendQueryOperation(endpoint_uri, "open_query", unique_query_id, /*token=*/ "", /*timeout_seconds=*/ 10,
+        /*max_tries=*/ 3, context, {{"lease_ms", std::to_string(lease_ms)}});
     ReadBufferFromString in(reply);
-    OpenedQuery opened;
-    readStringBinary(opened.token, in);
-    readVarUInt(opened.lease_ms, in);
-    if (opened.token.empty() || !in.eof())
+    String token;
+    readStringBinary(token, in);
+    if (token.empty() || !in.eof())
         throw Exception(ErrorCodes::INCORRECT_DATA, "Unexpected reply of {} to opening query {}", endpoint_uri, unique_query_id);
-    return opened;
+    return token;
 }
 
 void cancelQuery(const String & endpoint_uri, const String & unique_query_id, const String & token, const ContextPtr & context)

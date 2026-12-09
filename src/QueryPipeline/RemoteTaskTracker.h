@@ -50,9 +50,9 @@ public:
     /// Marks a registered task whose worker accepted its batch, so the teardown waits for its end.
     void markStarted(const String & task_name);
 
-    /// Records that the query is open under `token` on the worker with a lease of `lease_ms` (0: no expiry), starts polling the
-    /// worker, and returns the token its tasks start under there: the endpoint's first one. Nothing once `cancel` started; the
-    /// caller cleans up a token not returned.
+    /// Records that the query is open under `token` on the worker with a lease of `lease_ms`, starts polling the worker, and returns
+    /// the token its tasks start under there: the endpoint's first one. Nothing once `cancel` started; the caller cleans up a token
+    /// not returned.
     [[nodiscard]] std::optional<String> addOpenedWorker(const String & endpoint_uri, const String & token, UInt64 lease_ms);
 
     [[nodiscard]] bool cancelStarted();

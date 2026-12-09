@@ -543,7 +543,6 @@ namespace DB
     ONCE(stateless_worker_status_reply_lost) \
     REGULAR(stateless_worker_status_poll_fails) \
     REGULAR(stateless_worker_expire_queries) \
-    REGULAR(stateless_worker_short_query_lease) \
     ONCE(distributed_plan_cancel_query_lost) \
     REGULAR(distributed_plan_runtime_filter_receive_branch_fails_before_connect) \
     PAUSEABLE_ONCE(distributed_plan_runtime_filter_merge_pause_before_finalize) \

@@ -12,16 +12,9 @@ struct DistributedQueryTaskBatch;
 /// The stateless worker endpoint of the worker at `host` and `port`, which the requests below go to.
 String makeStatelessWorkerEndpointUri(const String & host, UInt16 port, const ContextPtr & context);
 
-/// A query opened on a worker: the token its requests carry, and the lease in milliseconds (0: it does not expire).
-struct OpenedQuery
-{
-    String token;
-    UInt64 lease_ms = 0;
-};
-
-/// Opens the query `unique_query_id` on the worker. Retried: each try opens it under a new token, and the worker drops an unused
-/// one when its lease ends, never with a lease of 0.
-OpenedQuery openQuery(const String & endpoint_uri, const String & unique_query_id, const ContextPtr & context);
+/// Opens the query `unique_query_id` on the worker with a lease of `lease_ms` and returns its token. Retried: each try opens it
+/// under a new token, and the worker drops an unused one when its lease ends.
+String openQuery(const String & endpoint_uri, const String & unique_query_id, UInt64 lease_ms, const ContextPtr & context);
 
 /// Sends `start_tasks` with the tasks of `batch`, all of the query `unique_query_id` open under `token` on this worker.
 /// `collectors` names what the worker collects for them (the `collect` URL parameter); status replies carry only those payloads.

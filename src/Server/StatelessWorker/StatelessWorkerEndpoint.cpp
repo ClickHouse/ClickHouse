@@ -34,10 +34,10 @@ namespace FailPoints
     extern const char stateless_worker_status_poll_fails[];
 }
 
-StatelessWorkerEndpoint::StatelessWorkerEndpoint(size_t max_threads, size_t max_free_threads, size_t queue_size, UInt64 query_lease_ms)
+StatelessWorkerEndpoint::StatelessWorkerEndpoint(size_t max_threads, size_t max_free_threads, size_t queue_size)
     : endpoint_name("stateless_worker/")
     , log(Poco::Logger::getShared("StatelessWorkerEndpoint"))
-    , task_runner(std::make_shared<StatelessTaskExecutor>(max_threads, max_free_threads, queue_size, query_lease_ms))
+    , task_runner(std::make_shared<StatelessTaskExecutor>(max_threads, max_free_threads, queue_size))
 {
 }
 
@@ -365,15 +365,15 @@ void StatelessWorkerEndpoint::processQuery(const HTMLForm & params, ReadBufferPt
     if (operation == "open_query")
     {
         auto unique_query_id = params.get("query_id");
+        const UInt64 lease_ms = parse<UInt64>(params.get("lease_ms"));
         body->ignoreAll();
         body.reset();
-        const auto opened = task_runner->openQuery(unique_query_id);
+        const auto token = task_runner->openQuery(unique_query_id, lease_ms);
         fiu_do_on(FailPoints::stateless_worker_open_query_reply_lost,
         {
             throw Exception(ErrorCodes::FAULT_INJECTED, "Injected loss of the reply to opening query {}", unique_query_id);
         });
-        writeStringBinary(opened.token, out);
-        writeVarUInt(opened.lease_ms, out);
+        writeStringBinary(token, out);
         return;
     }
     if (operation == "cancel_query" || operation == "cleanup_query")

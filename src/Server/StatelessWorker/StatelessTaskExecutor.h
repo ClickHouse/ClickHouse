@@ -28,8 +28,7 @@ namespace DB
 class StatelessTaskExecutor
 {
 public:
-    /// A query not renewed within `query_lease_ms_` is cancelled and dropped; 0: queries do not expire.
-    StatelessTaskExecutor(size_t max_threads, size_t max_free_threads, size_t queue_size, UInt64 query_lease_ms_);
+    StatelessTaskExecutor(size_t max_threads, size_t max_free_threads, size_t queue_size);
     virtual ~StatelessTaskExecutor();
 
     enum Result
@@ -70,16 +69,9 @@ public:
         UInt64 count TSA_GUARDED_BY(mutex) = 0;
     };
 
-    struct OpenedQuery
-    {
-        String token;
-        /// 0: the query does not expire.
-        UInt64 lease_ms = 0;
-    };
-
     /// Opens the query `unique_query_id` on this worker and returns the token its tasks start under: a new one on every call, so a
-    /// retried open leaves the earlier entry unused until it expires.
-    OpenedQuery openQuery(const String & unique_query_id);
+    /// retried open leaves the earlier entry unused until it expires. A query not renewed for `lease_ms` is cancelled and dropped.
+    String openQuery(const String & unique_query_id, UInt64 lease_ms);
 
     enum class StartResult
     {
@@ -209,7 +201,7 @@ private:
         /// Cleaned up by the coordinator: unknown to requests, and dropped once its tasks have ended.
         bool released = false;
         /// Renewed by every request under the token while it is open.
-        std::chrono::steady_clock::time_point expires_at = std::chrono::steady_clock::time_point::max();
+        std::chrono::steady_clock::time_point expires_at;
         UInt64 lease_ms = 0;
         /// Every task started under the token, kept until the cleanup, so a repeated start is ignored also once the task is erased.
         UnorderedSetWithMemoryTracking<String> task_ids;
@@ -245,7 +237,6 @@ private:
     /// Moves the next run of `expireQueries` to `at` if that is earlier, and wakes the expiry thread.
     void scheduleExpiryCheck(std::chrono::steady_clock::time_point at);
 
-    const UInt64 query_lease_ms;
 
     std::unordered_map<String, TaskStatePtr> tasks TSA_GUARDED_BY(tasks_mutex);
     /// By token.

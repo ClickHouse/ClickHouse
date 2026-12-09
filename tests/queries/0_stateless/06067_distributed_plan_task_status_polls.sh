@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 # Tags: no-fasttest, no-parallel
 # no-fasttest: the test enables failpoints.
-# no-parallel: the failpoints lose the next status reply with an ended task on the server, fail every status poll, and shorten
-# the lease of new queries.
+# no-parallel: the failpoints lose the next status reply with an ended task on the server and fail every status poll.
 #
 # The coordinator polls each worker with one `get_statuses` at a time, from `open_query` to `cleanup_query`. A poll acknowledges
 # the ended tasks of the previous reply, and the worker erases them; the cleanup drops the ended tasks not acknowledged yet, so
@@ -18,7 +17,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 function cleanup()
 {
-    for failpoint in stateless_worker_status_reply_lost stateless_worker_status_poll_fails stateless_worker_short_query_lease
+    for failpoint in stateless_worker_status_reply_lost stateless_worker_status_poll_fails
     do
         $CLICKHOUSE_CLIENT --query "SYSTEM DISABLE FAILPOINT $failpoint" 2>/dev/null || true
     done
@@ -89,12 +88,11 @@ print_poll_cases
 
 # Every status poll fails while the slow readers run, with a lease of 3 s: the query fails long before its readers would end.
 FAILING_ID="${CASE_RUN}_polls_fail"
-$CLICKHOUSE_CLIENT --query "SYSTEM ENABLE FAILPOINT stateless_worker_short_query_lease"
 $CLICKHOUSE_CLIENT --query_id "$FAILING_ID" --query "SELECT count() FROM t_status_polls WHERE sleepEachRow(0.001) = 0
-    SETTINGS $DISTRIBUTED_PLAN_SETTINGS, $SLOW_READER_SETTINGS, distributed_plan_default_reader_bucket_count = 4" > /dev/null 2>&1 &
+    SETTINGS $DISTRIBUTED_PLAN_SETTINGS, $SLOW_READER_SETTINGS, distributed_plan_default_reader_bucket_count = 4,
+        distributed_plan_worker_query_lease_ms = 3000" > /dev/null 2>&1 &
 CLIENT_PID=$!
 wait_for_running_tasks "$FAILING_ID" > /dev/null
-$CLICKHOUSE_CLIENT --query "SYSTEM DISABLE FAILPOINT stateless_worker_short_query_lease"
 $CLICKHOUSE_CLIENT --query "SYSTEM ENABLE FAILPOINT stateless_worker_status_poll_fails"
 wait $CLIENT_PID
 QUERY_FAILED=$?

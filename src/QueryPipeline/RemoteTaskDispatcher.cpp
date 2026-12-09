@@ -40,6 +40,12 @@ namespace Setting
     extern const SettingsUInt64 distributed_plan_task_dispatch_threads;
     extern const SettingsBool distributed_plan_task_dispatch_batching;
     extern const SettingsUInt64 distributed_plan_task_dispatch_stages_per_flush;
+    extern const SettingsUInt64 distributed_plan_worker_query_lease_ms;
+}
+
+namespace ErrorCodes
+{
+    extern const int BAD_ARGUMENTS;
 }
 
 namespace
@@ -67,7 +73,11 @@ RemoteTaskDispatcher::RemoteTaskDispatcher(const UUID & unique_query_id_, const 
     , running_tasks(toString(unique_query_id), workers.size(), context, cancellation, std::move(stage_wakeup_), logger)
     , batch_dispatch(context->getSettingsRef()[Setting::distributed_plan_task_dispatch_batching])
     , stages_per_flush(stagesPerFlush(context))
+    , query_lease_ms(context->getSettingsRef()[Setting::distributed_plan_worker_query_lease_ms])
 {
+    if (query_lease_ms == 0)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Setting `distributed_plan_worker_query_lease_ms` must be positive");
+
     for (const auto & worker : workers)
         worker_endpoint_uris.push_back(makeStatelessWorkerEndpointUri(worker.host, worker.stateless_worker_port, context));
 
@@ -223,16 +233,16 @@ std::optional<String> RemoteTaskDispatcher::openOnWorker(WorkerIndex worker, Wor
     const String & endpoint_uri = worker_endpoint_uris[worker];
     const String unique_query_id_string = toString(unique_query_id);
     ProfileEvents::increment(ProfileEvents::DistributedPlanQueryOpenRequests);
-    auto opened = openQuery(endpoint_uri, unique_query_id_string, context);
-    auto token = running_tasks.addOpenedWorker(endpoint_uri, opened.token, opened.lease_ms);
-    if (token != opened.token)
+    const auto opened_token = openQuery(endpoint_uri, unique_query_id_string, query_lease_ms, context);
+    auto token = running_tasks.addOpenedWorker(endpoint_uri, opened_token, query_lease_ms);
+    if (token != opened_token)
     {
         /// The teardown has already taken its list of workers, or the sender of another index of the same endpoint opened the
         /// query there first, so this token is released here.
         try
         {
             ProfileEvents::increment(ProfileEvents::DistributedPlanQueryCleanupRequests);
-            cleanupQuery(endpoint_uri, unique_query_id_string, opened.token, context);
+            cleanupQuery(endpoint_uri, unique_query_id_string, opened_token, context);
         }
         catch (...)
         {

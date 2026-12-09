@@ -47,7 +47,6 @@ namespace FailPoints
     extern const char distributed_plan_delay_root_cause_report[];
     extern const char distributed_plan_delay_failed_task_release[];
     extern const char stateless_worker_expire_queries[];
-    extern const char stateless_worker_short_query_lease[];
 }
 
 namespace Setting
@@ -123,13 +122,12 @@ void StatelessTaskExecutor::QueryWakeup::waitUntil(UInt64 seen_version, std::chr
     changed.wait_until(lock, deadline, [&]() TSA_NO_THREAD_SAFETY_ANALYSIS { return version != seen_version; });
 }
 
-StatelessTaskExecutor::StatelessTaskExecutor(size_t max_threads, size_t max_free_threads, size_t queue_size, UInt64 query_lease_ms_)
+StatelessTaskExecutor::StatelessTaskExecutor(size_t max_threads, size_t max_free_threads, size_t queue_size)
     : thread_pool(
         CurrentMetrics::StatelessWorkerThreads,
         CurrentMetrics::StatelessWorkerThreadsActive,
         CurrentMetrics::StatelessWorkerThreadsScheduled,
         max_threads, max_free_threads, queue_size)
-    , query_lease_ms(query_lease_ms_)
 {
     expiry_thread.emplace([this]
     {
@@ -238,30 +236,30 @@ StatelessTaskExecutor::TaskSetup StatelessTaskExecutor::setupTask(const String &
     return setup;
 }
 
-StatelessTaskExecutor::OpenedQuery StatelessTaskExecutor::openQuery(const String & unique_query_id)
+String StatelessTaskExecutor::openQuery(const String & unique_query_id, UInt64 lease_ms)
 {
-    OpenedQuery opened{.token = toString(UUIDHelpers::generateV4()), .lease_ms = query_lease_ms};
-    fiu_do_on(FailPoints::stateless_worker_short_query_lease, { opened.lease_ms = 3000; });
+    if (lease_ms == 0)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "The lease of query {} must be positive", unique_query_id);
+    String token = toString(UUIDHelpers::generateV4());
     std::chrono::steady_clock::time_point expires_at;
     {
         std::lock_guard lock(tasks_mutex);
-        auto & query = queries[opened.token];
+        auto & query = queries[token];
         query.unique_query_id = unique_query_id;
-        query.lease_ms = opened.lease_ms;
-        renewLocked(query);
+        query.lease_ms = lease_ms;
+        query.expires_at = std::chrono::steady_clock::now() + std::chrono::milliseconds(lease_ms);
         expires_at = query.expires_at;
     }
-    LOG_DEBUG(getLogger("StatelessTaskExecutor"), "Opened query {} under token {}", unique_query_id, opened.token);
-    if (opened.lease_ms != 0)
-        scheduleExpiryCheck(expires_at);
-    return opened;
+    LOG_DEBUG(getLogger("StatelessTaskExecutor"), "Opened query {} under token {} with a lease of {} ms", unique_query_id, token, lease_ms);
+    scheduleExpiryCheck(expires_at);
+    return token;
 }
 
 void StatelessTaskExecutor::renewLocked(QueryEntry & query)
 {
     const auto now = std::chrono::steady_clock::now();
     /// An expired query is not revived: `startTasks` already refuses it, and the next `expireQueries` cancels it.
-    if (query.open && query.lease_ms != 0 && now < query.expires_at)
+    if (query.open && now < query.expires_at)
         query.expires_at = now + std::chrono::milliseconds(query.lease_ms);
 }
 
@@ -702,8 +700,7 @@ std::optional<std::chrono::steady_clock::time_point> StatelessTaskExecutor::expi
         }
         if (!expire_all && now < query.expires_at)
         {
-            if (query.lease_ms != 0)
-                check_at(query.expires_at);
+            check_at(query.expires_at);
             ++it;
             continue;
         }
