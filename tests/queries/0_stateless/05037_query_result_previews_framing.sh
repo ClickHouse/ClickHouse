@@ -164,8 +164,19 @@ ROOMY=$(run_state 1000000000)
 TIGHT=$(run_state 1024)
 if [ "$(echo "${ROOMY}" | grep -c '"packet":"preview"')" -ge 1 ]; then echo "has previews below the threshold"; else echo "no previews below the threshold: ${ROOMY}"; fi
 if [ "$(echo "${TIGHT}" | grep -c '"packet":"preview"')" -eq 0 ]; then echo "no previews above the threshold"; else echo "previews above the threshold"; fi
-# The result has no `ORDER BY`, so the rows of the two runs are compared as sets.
-if [ "$(echo "${ROOMY}" | grep '"packet":"data"' | sort)" == "$(echo "${TIGHT}" | grep '"packet":"data"' | sort)" ]; then echo "identical"; else echo "differ"; fi
+# The result has no `ORDER BY`, so the rows of the two runs are compared as multisets: the rows
+# are decoded from the `data` payloads, which may split them into packets differently.
+data_rows()
+{
+    grep '"packet":"data"' | python3 -c "
+import json, sys
+rows = [row for line in sys.stdin for row in json.loads(line)['data'].split('\\n') if row]
+print('\\n'.join(sorted(rows)))
+"
+}
+ROOMY_ROWS=$(echo "${ROOMY}" | data_rows)
+TIGHT_ROWS=$(echo "${TIGHT}" | data_rows)
+if [ -n "${ROOMY_ROWS}" ] && [ "${ROOMY_ROWS}" == "${TIGHT_ROWS}" ]; then echo "identical"; else echo "differ: ${ROOMY_ROWS} vs ${TIGHT_ROWS}"; fi
 
 echo '--- without framing, previews are not emitted into the plain output'
 PLAIN_WITH=$(${CLICKHOUSE_CURL} -sS "${URL}${BLOCKS}${PREVIEWS}" -d "${QUERY}")

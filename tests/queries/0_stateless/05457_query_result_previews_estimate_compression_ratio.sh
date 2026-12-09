@@ -20,4 +20,4 @@ if [ "${PREVIEWS_COUNT}" -ge 1 ]; then echo "has previews"; else echo "no previe
 
 WITH_PREVIEWS=$(echo "${WITH_PREVIEWS_RESPONSE}" | grep '"packet":"data"')
 WITHOUT_PREVIEWS=$(${CLICKHOUSE_CURL} -sS "${URL}&query_result_previews=0" -d "${QUERY}" | grep '"packet":"data"')
-if [ "${WITH_PREVIEWS}" == "${WITHOUT_PREVIEWS}" ]; then echo "identical"; else echo "differ: ${WITH_PREVIEWS} vs ${WITHOUT_PREVIEWS}"; fi
+if [ -z "${WITH_PREVIEWS}" ] || [ -z "${WITHOUT_PREVIEWS}" ]; then echo "missing final data: ${WITH_PREVIEWS_RESPONSE}"; elif [ "${WITH_PREVIEWS}" == "${WITHOUT_PREVIEWS}" ]; then echo "identical"; else echo "differ: ${WITH_PREVIEWS} vs ${WITHOUT_PREVIEWS}"; fi

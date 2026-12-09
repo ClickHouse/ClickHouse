@@ -24,12 +24,19 @@ ${CLICKHOUSE_CURL} -sS "${URL}" -d "
         FROM numbers(10000000)
         GROUP BY k
     )
-    FORMAT JSONCompactEachRow" > /dev/null 2>&1 &
+    FORMAT JSONCompactEachRow" > "${CLICKHOUSE_TMP}/${QUERY_ID}.response" 2>&1 &
 QUERY_PID=$!
 
 # Wait until the query is busy with the window functions: the aggregation alone takes a fraction of a second.
-while kill -0 "${QUERY_PID}" 2>/dev/null && [[ $(${CLICKHOUSE_CLIENT} -q "SELECT count() FROM system.processes WHERE query_id = '${QUERY_ID}' AND elapsed > 1") != 1 ]]
+# The query must not end by itself before it is killed: e.g. a failure of the preview would end it at once.
+while [[ $(${CLICKHOUSE_CLIENT} -q "SELECT count() FROM system.processes WHERE query_id = '${QUERY_ID}' AND elapsed > 1") != 1 ]]
 do
+    if ! kill -0 "${QUERY_PID}" 2>/dev/null
+    then
+        echo "The query ended before it was killed:"
+        cat "${CLICKHOUSE_TMP}/${QUERY_ID}.response"
+        break
+    fi
     sleep 0.1
 done
 
