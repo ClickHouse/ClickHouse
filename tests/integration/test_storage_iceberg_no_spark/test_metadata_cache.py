@@ -205,28 +205,32 @@ def test_metadata_cache(started_cluster_iceberg_no_spark):
         f"Cache disabled query should have no hits, misses, or skips, got: {result}"
     )
 
-def test_metadata_cache_fresh_init_schemeless_location(started_cluster_iceberg_no_spark):
+def test_metadata_cache_fresh_init_clickhouse_created_table(started_cluster_iceberg_no_spark):
     """
-    The main test_metadata_cache above only exercises the fresh-init cache hit against a
-    full-URI `location` (`s3://...`), because the table there is created by PyIceberg with an
-    explicit `location=`. That is not the format ClickHouse itself writes by default
-    (`write_full_path_in_iceberg_metadata=0` writes a schemeless `location`), and the warm
-    fresh-init hit for that default format depends on more than `cachedLocationMatchesTableRoot`
-    alone: `getDataSourceDescription`, namespace derivation, and the cache-probe acceptance path
-    all have to agree. Exercise the same cold/warm/fresh-init sequence against a table whose
-    metadata.json is entirely ClickHouse-written with the default (schemeless) location format.
+    The main test_metadata_cache above creates its table with PyIceberg, which commits the first
+    metadata.json server-side. This one creates it with ClickHouse (`CREATE TABLE ... ENGINE =
+    IcebergS3`), so the metadata the fresh-init probe has to accept is the one ClickHouse itself
+    wrote, and the probe depends on more than `cachedLocationMatchesTableRoot`:
+    `getDataSourceDescription`, namespace derivation and the cache-probe acceptance path all have
+    to agree. Exercise the same cold/warm/fresh-init sequence against it.
+
+    This does not cover a schemeless `location`: a table under a catalog always has a full-URI
+    `location`, because `IcebergMetadata::createInitial` writes one whenever a catalog is present
+    and an INSERT copies it unchanged, and a table without a catalog has no `catalog_uuid_hint`,
+    so the fresh-init probe is skipped by construction. The schemeless branch of the helper is
+    covered by the gtests in `src/Storages/ObjectStorage/tests/gtest_iceberg_metadata_cache.cpp`.
     """
     instance = started_cluster_iceberg_no_spark.instances["node1"]
     root_namespace = f"clickhouse_{uuid.uuid4()}"
-    table_name = f"{root_namespace}.test_metadata_cache_schemeless"
+    table_name = f"{root_namespace}.test_metadata_cache_clickhouse_created"
     table_ref = f"{CATALOG_NAME}.`{table_name}`"
 
     create_clickhouse_iceberg_database(started_cluster_iceberg_no_spark, instance, CATALOG_NAME)
 
-    # The REST catalog server itself writes the very first metadata.json on CREATE TABLE (it
-    # commits table creation server-side via its own S3 file IO), so that initial location must
-    # be a full URI regardless of write_full_path_in_iceberg_metadata -- a schemeless location at
-    # this step is rejected by the REST server with "Invalid S3 URI, cannot determine scheme".
+    # The REST catalog server writes the very first metadata.json on CREATE TABLE (it commits
+    # table creation server-side through its own S3 file IO), so that initial location is a full
+    # URI whatever write_full_path_in_iceberg_metadata says -- a schemeless location at this step
+    # is rejected by the REST server with "Invalid S3 URI, cannot determine scheme".
     instance.query(
         f"""
 CREATE TABLE {table_ref} (string_col String)
@@ -235,16 +239,14 @@ ENGINE = IcebergS3('http://minio1:9001/warehouse-rest/{table_name}/', '{minio_ac
         settings={"allow_experimental_database_iceberg": 1, "write_full_path_in_iceberg_metadata": 1},
     )
     # INSERT, unlike CREATE TABLE, is entirely client-driven: ClickHouse writes the new
-    # metadata.json itself and only tells the REST catalog the new pointer via updateMetadata, so
-    # this is where the default (write_full_path_in_iceberg_metadata=0) schemeless `location`
-    # actually gets exercised.
+    # metadata.json itself and only tells the REST catalog the new pointer via updateMetadata.
     instance.query(
         f"INSERT INTO {table_ref} VALUES ('hello')",
         settings={"allow_insert_into_iceberg": 1},
     )
 
     # Phase 1: Cold query.
-    query_id = f"iceberg-cache-schemeless-cold-{uuid.uuid4()}"
+    query_id = f"iceberg-cache-clickhouse-cold-{uuid.uuid4()}"
     instance.query(f"SELECT string_col FROM {table_ref}", query_id=query_id)
     instance.query("SYSTEM FLUSH LOGS")
 
@@ -252,7 +254,7 @@ ENGINE = IcebergS3('http://minio1:9001/warehouse-rest/{table_name}/', '{minio_ac
     assert cache_misses > 0, "First query should have cache misses (cold start)"
 
     # Phase 2: Second query on the same IcebergMetadata object -> hit.
-    query_id = f"iceberg-cache-schemeless-warm-{uuid.uuid4()}"
+    query_id = f"iceberg-cache-clickhouse-warm-{uuid.uuid4()}"
     instance.query(f"SELECT string_col FROM {table_ref}", query_id=query_id)
     instance.query("SYSTEM FLUSH LOGS")
 
@@ -262,14 +264,12 @@ ENGINE = IcebergS3('http://minio1:9001/warehouse-rest/{table_name}/', '{minio_ac
     assert cache_misses == 0, "Second query should have no cache misses"
 
     # Phase 3: Drop and recreate the database to force a fresh IcebergMetadata initialisation.
-    # The cache is still warm, and the table's metadata.json has a schemeless `location`, so the
-    # fresh-init probe must still hit: cachedLocationMatchesTableRoot no longer needs to verify
-    # table_namespace for schemeless locations, and the cache key is namespaced by
+    # The cache is still warm, so the fresh-init probe must hit: the cache key is namespaced by
     # getDataSourceDescription, so a hit can only come from this exact backend.
     instance.query(f"DROP DATABASE {CATALOG_NAME}")
     create_clickhouse_iceberg_database(started_cluster_iceberg_no_spark, instance, CATALOG_NAME)
 
-    query_id = f"iceberg-cache-schemeless-fresh-init-{uuid.uuid4()}"
+    query_id = f"iceberg-cache-clickhouse-fresh-init-{uuid.uuid4()}"
     instance.query(f"SELECT string_col FROM {table_ref}", query_id=query_id)
     instance.query("SYSTEM FLUSH LOGS")
 
@@ -277,7 +277,7 @@ ENGINE = IcebergS3('http://minio1:9001/warehouse-rest/{table_name}/', '{minio_ac
     cache_misses = get_profile_event(instance, query_id, "IcebergMetadataFilesCacheMisses")
     cache_skipped = get_profile_event(instance, query_id, "IcebergMetadataFilesCacheSkipped")
     assert cache_hits > 0, (
-        "Fresh IcebergMetadata init should hit the cache for a schemeless-location table"
+        "Fresh IcebergMetadata init should hit the cache for a ClickHouse-created table"
     )
     assert cache_misses == 0, (
         "Fresh IcebergMetadata init should not miss (cache was warm from phase 1)"
