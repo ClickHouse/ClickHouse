@@ -302,6 +302,29 @@ TEST(DeleteBitmapTest, ToVectorReturnsUInt64)
     EXPECT_EQ(v, (std::vector<UInt64>{1, 7, kAboveU32}));
 }
 
+/// Red if visiting the set rows skips, repeats or reorders one, in either width, or swallows the visitor's exception.
+TEST(DeleteBitmapTest, ForEachVisitsSetRowsInOrder)
+{
+    const auto rows_of = [](const DeleteBitmap & bm)
+    {
+        std::vector<UInt64> rows;
+        bm.forEach([&](UInt64 row) { rows.push_back(row); });
+        return rows;
+    };
+
+    constexpr UInt64 span = DeleteBitmap::CONTAINER_ROWS;
+    constexpr UInt64 kU32Max = std::numeric_limits<UInt32>::max();
+    DeleteBitmap bm;
+    bm.addMany({span + 3, 0, 7, 2 * span, kU32Max});
+    EXPECT_EQ(rows_of(bm), (std::vector<UInt64>{0, 7, span + 3, 2 * span, kU32Max}));
+
+    constexpr UInt64 kAboveU32 = kU32Max + 1;
+    bm.add(kAboveU32);
+    EXPECT_EQ(rows_of(bm), (std::vector<UInt64>{0, 7, span + 3, 2 * span, kU32Max, kAboveU32}));
+
+    EXPECT_THROW(bm.forEach([](UInt64) { throw Exception(ErrorCodes::CORRUPTED_DATA, "stop"); }), Exception);
+}
+
 /// ---------- serialization ----------
 
 TEST(DeleteBitmapTest, RoundtripEmpty)

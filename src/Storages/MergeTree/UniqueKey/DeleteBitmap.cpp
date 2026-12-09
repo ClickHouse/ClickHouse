@@ -378,6 +378,12 @@ std::vector<UInt64> DeleteBitmap::toVector() const
     return out;
 }
 
+void DeleteBitmap::forEach(const std::function<void(UInt64)> & visit) const
+{
+    /// Not the C-callback `Roaring::iterate`: `visit` may throw, and an exception must not unwind through CRoaring's C frames.
+    std::visit([&](const auto & p) { for (const auto row : *p) visit(row); }, bitmap);
+}
+
 IColumn::Permutation DeleteBitmap::toPermutation() const
 {
     IColumn::Permutation out;

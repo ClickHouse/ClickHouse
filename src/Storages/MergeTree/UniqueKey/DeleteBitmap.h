@@ -104,6 +104,8 @@ public:
 
     /// All set row indices in ascending order. O(cardinality).
     [[nodiscard]] std::vector<UInt64> toVector() const;
+    /// Call `visit` on every set row in ascending order, without materializing them.
+    void forEach(const std::function<void(UInt64)> & visit) const;
     [[nodiscard]] IColumn::Permutation toPermutation() const;
 
     /// Portable-serialized size + a small entry overhead. Stable proxy for

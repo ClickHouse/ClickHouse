@@ -571,7 +571,7 @@ DeleteBitmapPtr UniqueKeyTxnCommit::MergeCommit::computeMergeLateKills()
         newly_dead.merge(*delete_bitmap_store.readLatestBitmap(sources[i]->info));
         newly_dead.subtract(*read_snapshot.bitmapAt(sources[i]->info));
 
-        for (const UInt64 source_offset : newly_dead.toVector())
+        newly_dead.forEach([&](const UInt64 source_offset)
         {
             const auto merged_row = row_map.toMergedRow(i, source_offset);
             if (!merged_row)
@@ -579,7 +579,7 @@ DeleteBitmapPtr UniqueKeyTxnCommit::MergeCommit::computeMergeLateKills()
                     "UNIQUE KEY merge into {}: late-killed row {} of {} has no merged row",
                     merged_part.name, source_offset, sources[i]->name);
             late_kills->add(*merged_row);
-        }
+        });
     }
 
     return late_kills->empty() ? nullptr : late_kills;
