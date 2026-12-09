@@ -775,10 +775,11 @@ ASTPtr UserDefinedSQLFunctionVisitor::tryToReplaceFunction(
                 argument = *passed_on;
                 argument.lambda_arguments = combineLambdaArguments(passed_on->lambda_arguments, outer_scope->lambda_arguments);
 
-                if (auto alias = function_argument->tryGetAlias(); !alias.empty())
+                if (!function_argument->tryGetAlias().empty())
                 {
                     argument.node = argument.node->clone();
-                    argument.node->setAlias(alias);
+                    if (auto * node_with_alias = dynamic_cast<ASTWithAlias *>(argument.node.get()))
+                        node_with_alias->copyAliasesFrom(*function_argument);
                 }
             }
         }
@@ -818,10 +819,8 @@ ASTPtr UserDefinedSQLFunctionVisitor::tryToReplaceFunction(
 
     function_body_to_update = expression_list->children[0];
 
-    auto function_alias = function.tryGetAlias();
-
-    if (!function_alias.empty())
-        function_body_to_update->setAlias(function_alias);
+    if (auto * body_with_alias = dynamic_cast<ASTWithAlias *>(function_body_to_update.get()))
+        body_with_alias->copyAliasesFrom(function);
 
     return function_body_to_update;
 }
@@ -858,9 +857,8 @@ void UserDefinedSQLFunctionVisitor::replaceInChildren(
                 if (!replacement)
                     continue;
 
-                auto child_alias = child->tryGetAlias();
-                if (!child_alias.empty())
-                    replacement->setAlias(child_alias);
+                if (auto * replacement_with_alias = dynamic_cast<ASTWithAlias *>(replacement.get()))
+                    replacement_with_alias->copyAliasesFrom(*child);
 
                 replaceChild(*ast_node_to_update, child, std::move(replacement));
 
