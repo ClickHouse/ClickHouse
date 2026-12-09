@@ -8,7 +8,6 @@
 #include <Common/VectorWithMemoryTracking.h>
 
 
-
 namespace DB
 {
 
