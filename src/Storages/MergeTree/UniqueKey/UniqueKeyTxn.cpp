@@ -10,6 +10,7 @@
 #include <Storages/MergeTree/UniqueKey/DeleteBitmapFileOps.h>
 #include <Storages/MergeTree/UniqueKey/DeleteBitmapStore.h>
 
+#include <Common/CurrentThread.h>
 #include <Common/ElapsedTimeProfileEventIncrement.h>
 #include <Common/Exception.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
@@ -134,7 +135,8 @@ MergeTreeTransactionHolder beginUniqueKeyTransaction(
     CSN sources_csn = Tx::NonTransactionalCSN;
     for (const auto & part : source_parts)
         sources_csn = std::max(sources_csn, part->storage.uniqueKeyTxnManager().creationCSN(*part));
-    manager.waitForCSNLoaded(sources_csn);
+    if (!manager.waitForCSNLoaded(sources_csn))
+        CurrentThread::checkIfNotCancelled();
 
     auto txn = manager.beginTransaction();
     chassert(txn->getSnapshot() >= sources_csn || manager.isShuttingDown(),

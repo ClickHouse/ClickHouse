@@ -97,6 +97,9 @@ done
 start_parked_delete "DELETE FROM uk_del_vs_merge WHERE id < 250" "$ERR_FILE"
 $CLICKHOUSE_CLIENT --query "SYSTEM START MERGES uk_del_vs_merge"
 $CLICKHOUSE_CLIENT --query "OPTIMIZE TABLE uk_del_vs_merge FINAL"
+# `enabled` drops at the hit, before the DELETE listens for the notify; a notify sent earlier is missed.
+# This DELETE is the only one parked, so `SYSTEM WAIT FAILPOINT ... PAUSE` waits for it alone.
+$CLICKHOUSE_CLIENT --query "SYSTEM WAIT FAILPOINT $DELETE_FP PAUSE"
 # Re-armed before the DELETE resumes, so the rescan after the conflict parks again.
 arm_delete_failpoint
 $CLICKHOUSE_CLIENT --query "SYSTEM NOTIFY FAILPOINT $DELETE_FP"
