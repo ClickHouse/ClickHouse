@@ -14,11 +14,14 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 NC="nc_${CLICKHOUSE_TEST_UNIQUE_NAME}"
 P="${CLICKHOUSE_USER_FILES}/${CLICKHOUSE_TEST_UNIQUE_NAME}_"
 
+# `t_as`, created AS a table function, does not keep its named collection from being dropped, so its DROP must not be ignored
+# and a `t_as` left detached by a killed ATTACH is attached back first.
 cleanup()
 {
     ${CLICKHOUSE_CLIENT} -q "
         SET ast_fuzzer_any_query = 0;
-        DROP TABLE IF EXISTS t_hdfs; DROP TABLE IF EXISTS t_as; DROP TABLE IF EXISTS t_local;
+        ATTACH TABLE IF NOT EXISTS t_as;
+        DROP TABLE IF EXISTS t_hdfs; DROP TABLE IF EXISTS t_as SETTINGS ignore_drop_queries_probability = 0; DROP TABLE IF EXISTS t_local;
     " && ${CLICKHOUSE_CLIENT} -q "DROP NAMED COLLECTION IF EXISTS ${NC}_hdfs; DROP NAMED COLLECTION IF EXISTS ${NC}_local"
     rm -rf "${P}"*
 }
@@ -63,9 +66,9 @@ ${CLICKHOUSE_CLIENT} -q "DESCRIBE TABLE hdfs(${NC}_hdfs, foo_bar = 'x')" 2>&1 | 
 ${CLICKHOUSE_CLIENT} --send_logs_level=error --throw_on_unknown_storage_setting 0 -q "DESCRIBE TABLE hdfs(${NC}_hdfs, foo_bar = 'x')"
 ${CLICKHOUSE_CLIENT} --send_logs_level=warning --throw_on_unknown_storage_setting 0 -q "DESCRIBE TABLE hdfs(${NC}_hdfs, foo_bar = 'x') FORMAT Null" 2>&1 \
     | grep -o "Ignoring unknown key \`foo_bar\` passed over named collection" | head -1
-${CLICKHOUSE_CLIENT} --send_logs_level=error --throw_on_unknown_storage_setting 0 -q "CREATE TABLE t_hdfs (x UInt32) ENGINE = HDFS(${NC}_hdfs, formt = 'CSV'); DROP TABLE t_hdfs"
+${CLICKHOUSE_CLIENT} --send_logs_level=error --throw_on_unknown_storage_setting 0 --ast_fuzzer_any_query 0 -q "CREATE TABLE t_hdfs (x UInt32) ENGINE = HDFS(${NC}_hdfs, formt = 'CSV'); DROP TABLE t_hdfs"
 ${CLICKHOUSE_CLIENT} --send_logs_level=error --compatibility 26.9 -q "DESCRIBE TABLE icebergLocal(${NC}_local, foo_bar = 'x')"
 
 echo "-- a stored definition keeps loading with such a key, also from a table function"
-${CLICKHOUSE_CLIENT} --send_logs_level=error --throw_on_unknown_storage_setting 0 -q "CREATE TABLE t_as AS hdfs(${NC}_hdfs, foo_bar = 'x')"
-${CLICKHOUSE_CLIENT} -q "DETACH TABLE t_as; ATTACH TABLE t_as; DESCRIBE TABLE t_as"
+${CLICKHOUSE_CLIENT} --send_logs_level=error --throw_on_unknown_storage_setting 0 --ast_fuzzer_any_query 0 -q "CREATE TABLE t_as AS hdfs(${NC}_hdfs, foo_bar = 'x')"
+${CLICKHOUSE_CLIENT} --ast_fuzzer_any_query 0 -q "DETACH TABLE t_as; ATTACH TABLE t_as; DESCRIBE TABLE t_as"
