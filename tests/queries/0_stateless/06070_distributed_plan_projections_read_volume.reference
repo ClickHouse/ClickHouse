@@ -55,6 +55,7 @@ Union
 Aggregating
 ReadFromMergeTree
 ReadFromMergeTree
+0
 06070_aggregate_distributed	0	['p_aggregate']
 06070_aggregate_local	0	['p_aggregate']
 06070_mixed_aggregate_distributed	5	['p_aggregate']

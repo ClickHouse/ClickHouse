@@ -876,6 +876,7 @@ private:
     RangesInDataPartsPtr prepared_parts;
     MergeTreeData::MutationsSnapshotPtr mutations_snapshot;
     bool reads_projection_parts = false;
+    String projection_name;
     bool reads_alongside_projection = false;
 
     Names all_column_names;

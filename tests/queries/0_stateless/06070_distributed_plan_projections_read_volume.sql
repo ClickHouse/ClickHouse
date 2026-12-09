@@ -90,6 +90,10 @@ FROM
 )
 WHERE explain ILIKE '%Exchange%' OR explain ILIKE '%Union%' OR explain ILIKE '%Aggregating%' OR explain ILIKE '%ReadFromMergeTree%';
 
+-- A read of a projection that selects no granule is still shipped as a read of the projection.
+SELECT count() FROM mergeTreeProjection(currentDatabase(), t_dist_plan_projections, p_normal) WHERE v = 10000000
+SETTINGS make_distributed_plan = 1;
+
 SYSTEM FLUSH LOGS query_log;
 
 -- A distributed plan logs its tasks under the same `log_comment`. The rows read from the table are the `read_rows` of the

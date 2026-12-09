@@ -629,8 +629,13 @@ ReadFromMergeTree::ReadFromMergeTree(
     , is_parallel_reading_from_replicas(enable_parallel_reading_)
     , number_of_current_replica(number_of_current_replica_)
 {
-    reads_projection_parts = (prepared_parts && !prepared_parts->empty() && prepared_parts->front().data_part->isProjectionPart())
-        || (analyzed_result_ptr && analyzed_result_ptr->readFromProjection());
+    /// Kept apart from the parts, because the analysis may select none of them, but the read still has to be
+    /// shipped as a read of the projection.
+    if (prepared_parts && !prepared_parts->empty() && prepared_parts->front().data_part->isProjectionPart())
+        projection_name = prepared_parts->front().data_part->name;
+    else if (analyzed_result_ptr && analyzed_result_ptr->readFromProjection())
+        projection_name = analyzed_result_ptr->parts_with_ranges.front().data_part->name;
+    reads_projection_parts = !projection_name.empty();
 
     if (is_parallel_reading_from_replicas)
     {
@@ -8638,7 +8643,7 @@ void ReadFromMergeTree::serialize(Serialization & ctx) const
 
     writeIntBinary(flags, ctx.out);
     if (reads_projection_parts)
-        writeStringBinary(getParts().front().data_part->name, ctx.out);
+        writeStringBinary(projection_name, ctx.out);
     if (table_expression_modifiers && table_expression_modifiers->hasSampleSizeRatio())
         serializeRational(*table_expression_modifiers->getSampleSizeRatio(), ctx.out);
 
