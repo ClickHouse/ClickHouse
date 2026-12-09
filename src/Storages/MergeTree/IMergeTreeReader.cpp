@@ -677,7 +677,17 @@ std::optional<NameAndTypePair> IMergeTreeReader::tryGetColumnInPart(
     }
 
     /// Other splits of the name into a column and a subcolumn are resolved by the general lookup.
-    return part_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, name_in_part);
+    auto column_in_part = part_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, name_in_part);
+
+    /// If the part holds the column of the subcolumn, the subcolumn is read only from it. When the type of the
+    /// column in the part has no such subcolumn (a `Tuple` column `a.key_x` that got an element `y` by a
+    /// metadata-only `ALTER`), the default belongs there, not another split of the name: the key `x.y` of a `Map`
+    /// column `a` is another column of the table.
+    if (column_in_part && !subcolumn_name.empty() && !requested_as_nested && !stored_columns.hasPhysical(name_in_part)
+        && column_in_part->getNameInStorage() != name_in_storage)
+        return {};
+
+    return column_in_part;
 }
 
 SerializationPtr IMergeTreeReader::tryGetSerializationFromPart(const NameAndTypePair & column_in_part) const
