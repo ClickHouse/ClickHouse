@@ -1639,7 +1639,10 @@ UseProjectionsResult optimizeUseAggregateProjections(
 
                 size_t parent_reading_marks = parent_reading_select_result->selected_marks;
                 if (candidate.projection == hypothetical_projection)
+                {
                     hypothetical->outcome.forced = relax_projection_checks && candidate.sum_marks > parent_reading_marks;
+                    hypothetical->outcome.parent_marks = parent_reading_marks;
+                }
                 if (!relax_projection_checks && candidate.sum_marks > parent_reading_marks)
                 {
                     auto message = PreformattedMessage::create(
