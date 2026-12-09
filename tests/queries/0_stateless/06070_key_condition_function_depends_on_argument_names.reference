@@ -4,7 +4,7 @@ pk TabSeparatedWithNames, same type	1
 pk RowBinary, Nullable	1
 pk RowBinary, Nullable, IN	1
 pk key column	1
-pk large array uses key	1
+pk large array	1
 set	1
 minmax	1
 bloom_filter	1

@@ -15,3 +15,6 @@ pk array literal uses key	333
 set	1
 minmax	1
 set uses index	1
+pk large Array(Dynamic)	1
+pk SimpleAggregateFunction(any, Bool)	1
+pk Bool uses key	1

@@ -10,7 +10,6 @@
 #include <DataTypes/FieldToDataType.h>
 #include <DataTypes/getLeastSupertype.h>
 
-#include <Common/FieldVisitorHash.h>
 #include <Common/quoteString.h>
 
 #include <Common/SipHash.h>
@@ -193,8 +192,14 @@ String getConstantNameForIndexAnalysis(const IColumn & constant_column, const Da
     if (which.isNothing())
         return "_CAST(NULL, 'Nothing')";
 
-    /// A map is spelled like an array of tuples, so it is never spelled like a literal, and only the uniqueness of its name matters.
-    if (which.isMap())
+    /// Spelling a large array or tuple is expensive, and the name is built again for each parent expression, so name it by the hash
+    /// of its column, which includes the types of e.g. `Dynamic` values. It does not match the key `cityHash64(x, [0, ..., 100])`,
+    /// which has the `ASTLiteral` name `__array_<low>_<high>`. A map is spelled like an array of tuples, so it is never spelled
+    /// like a literal, and only the uniqueness of its name matters.
+    static constexpr size_t max_spelled_elements = 100;
+    if ((which.isArray() && assert_cast<const ColumnArray &>(constant).getOffsets()[0] > max_spelled_elements)
+        || (which.isTuple() && assert_cast<const DataTypeTuple &>(*type).getElements().size() > max_spelled_elements)
+        || which.isMap())
     {
         SipHash hash;
         constant.updateHashWithValue(0, hash);
@@ -202,25 +207,10 @@ String getConstantNameForIndexAnalysis(const IColumn & constant_column, const Da
         return fmt::format("_CAST(__hash_{}_{}, {})", high, low, quoteString(type->getName()));
     }
 
+    /// The equal types can have other names, and the custom name changes the value, e.g. `SimpleAggregateFunction(any, Bool)` is equal
+    /// to `UInt8`, but `toString` spells it `true`. So the names must be equal too.
     auto literal_type = getTypeOfLiteral(constant, 0, type);
-    const bool is_literal = literal_type && literal_type->equals(*type);
-
-    /// `ASTLiteral` names an array or a tuple with more than 100 elements by the hash of its `Field`, because spelling it is expensive.
-    /// Use the same name, so that the key `cityHash64(x, [0, ..., 100])` matches.
-    static constexpr size_t max_spelled_elements = 100;
-    if ((which.isArray() && assert_cast<const ColumnArray &>(constant).getOffsets()[0] > max_spelled_elements)
-        || (which.isTuple() && assert_cast<const DataTypeTuple &>(*type).getElements().size() > max_spelled_elements))
-    {
-        SipHash hash;
-        applyVisitor(FieldVisitorHash(hash), constant[0]);
-        UInt64 low = 0;
-        UInt64 high = 0;
-        hash.get128(low, high);
-        String hashed_name = fmt::format("{}{}_{}", which.isArray() ? "__array_" : "__tuple_", low, high);
-        if (is_literal)
-            return hashed_name;
-        return fmt::format("_CAST({}, {})", hashed_name, quoteString(type->getName()));
-    }
+    const bool is_literal = literal_type && literal_type->equals(*type) && literal_type->getName() == type->getName();
 
     String spelling = constant.getValueName(0, {});
     if (is_literal)

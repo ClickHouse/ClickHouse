@@ -65,3 +65,25 @@ SELECT 'minmax', count() FROM t_skip WHERE cityHash64(x, toUInt128(1)) = cityHas
 SELECT 'set uses index', count() FROM t_skip WHERE cityHash64(x, '1') = cityHash64(toUInt64(1), '1') SETTINGS ignore_data_skipping_indices = 'i_minmax', force_data_skipping_indices = 'i_set';
 
 DROP TABLE t_skip;
+
+-- A `Field` loses the types of `Dynamic` values, so a large array of them is not named by its `Field`.
+CREATE TABLE t_pk (x UInt64) ENGINE = MergeTree
+ORDER BY cityHash64(cityHash64(x, CAST(arrayWithConstant(101, toUInt8(1)), 'Array(Dynamic)'))) SETTINGS index_granularity = 1;
+INSERT INTO t_pk SELECT number FROM numbers(1000);
+SELECT 'pk large Array(Dynamic)', count() FROM t_pk
+WHERE cityHash64(x, CAST(arrayWithConstant(101, toUInt64(1)), 'Array(Dynamic)'))
+    = cityHash64(toUInt64(1), CAST(arrayWithConstant(101, toUInt64(1)), 'Array(Dynamic)'));
+DROP TABLE t_pk;
+
+-- `SimpleAggregateFunction(any, Bool)` is equal to `UInt8`, but `toString` spells it `true`.
+CREATE TABLE t_pk (x UInt64) ENGINE = MergeTree ORDER BY cityHash64(toString(tuple(x, 1))) SETTINGS index_granularity = 1;
+INSERT INTO t_pk SELECT number FROM numbers(1000);
+SELECT 'pk SimpleAggregateFunction(any, Bool)', count() FROM t_pk
+WHERE toString(tuple(x, CAST(1, 'SimpleAggregateFunction(any, Bool)'))) = '(1,true)' SETTINGS enable_named_columns_in_function_tuple = 0;
+DROP TABLE t_pk;
+
+CREATE TABLE t_pk (x UInt64) ENGINE = MergeTree ORDER BY cityHash64(toString(tuple(x, true))) SETTINGS index_granularity = 1;
+INSERT INTO t_pk SELECT number FROM numbers(1000);
+SELECT 'pk Bool uses key', count() FROM t_pk
+WHERE toString(tuple(x, true)) = '(1,true)' SETTINGS enable_named_columns_in_function_tuple = 0, force_primary_key = 1;
+DROP TABLE t_pk;
