@@ -37,9 +37,9 @@ shrunk probe, before its run	4	1
 shrunk probe, after its run	1	1
 probe of small blocks, first run	4	1
 probe of small blocks, next run	4	1
-ties estimated as one row, estimated	1
-ties estimated as one row, first run	1	1
-ties estimated as one row, next run	4	1
+stale size of one row, estimated	1
+stale size of one row, first run	1	1
+stale size of one row, next run	4	1
 two-shard probe, next run	4	1
 1500	13654274868151221056
 two-stream RIGHT probe, next run	4	1
