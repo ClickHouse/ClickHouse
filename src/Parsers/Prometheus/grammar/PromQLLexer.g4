@@ -165,6 +165,7 @@ FUNCTION options {
     | 'hour'
     | 'idelta'
     | 'increase'
+    | 'info'
     | 'irate'
     | 'label_join'
     | 'label_replace'
