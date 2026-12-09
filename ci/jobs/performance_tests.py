@@ -3617,8 +3617,8 @@ def main():
     elif info.pr_number > 0 and compare_against_master and not info.is_local_run:
         from ci.jobs.scripts.find_tests import GitHubUnavailableError
         from ci.jobs.scripts.performance_selection import (
-            PerformanceSelection,
             full_suite_reason,
+            load_perf_prehook_selection,
             pr_shards,
         )
         from ci.praktika.cidb import CIDBTimeoutError
@@ -3630,9 +3630,12 @@ def main():
         if reason:
             selection = {"mode": "full", "reason": reason, "selected": test_files}
         else:
-            selector = PerformanceSelection(info)
+            # The selection ran host-side in the `perf_select_tests_hook` pre-hook,
+            # where the privileged CIDB connection is reachable; read its result
+            # here instead of resolving the secret in the container.
             try:
-                test_files, all_query_tests = selector.select(test_files)
+                test_files, selection_diagnostics = load_perf_prehook_selection()
+                all_query_tests = set(test_files)
             except (CIDBTimeoutError, GitHubUnavailableError) as error:
                 message = f"Performance tests were not run: test selection unavailable: {error}"
                 info.add_workflow_warning(message)
@@ -3649,7 +3652,7 @@ def main():
                 # into an expensive full run or a successful empty selection.
                 selection_path.parent.mkdir(parents=True, exist_ok=True)
                 selection_path.write_text(
-                    json.dumps(selector.selection_diagnostics, indent=2) + "\n"
+                    json.dumps(getattr(error, "selection_diagnostics", {}), indent=2) + "\n"
                 )
                 Result(
                     name="Performance test selection",
@@ -3658,7 +3661,7 @@ def main():
                     files=[str(selection_path)],
                 ).complete_job()
                 return
-            selection = {"mode": "selected", **selector.selection_diagnostics}
+            selection = {"mode": "selected", **selection_diagnostics}
         test_files = test_files[batch_num::total_batches]
         selection.update(
             shard=batch_num + 1,

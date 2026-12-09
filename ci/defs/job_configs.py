@@ -132,6 +132,11 @@ CI_LOGS_CREDENTIALS_HOOK = (
 # for the upload, so the insert happens here, after the job. See perf_cidb_upload_hook.py.
 PERF_CIDB_UPLOAD_HOOK = "python3 ./ci/jobs/scripts/job_hooks/perf_cidb_upload_hook.py"
 
+# Pre-hook (runs on the host, which has AWS access) that runs the PR performance
+# test selection where the privileged CIDB connection is reachable, and hands the
+# result to the in-docker job, which has no AWS access. See perf_select_tests_hook.py.
+PERF_SELECT_TESTS_HOOK = "python3 ./ci/jobs/scripts/job_hooks/perf_select_tests_hook.py"
+
 # Host-side targeted test selection: runs the CIDB/GitHub-backed selection on
 # the runner (where the CIDB secret is reachable) and hands the result to the
 # in-docker job, so the job never resolves the secret. A no-op for every job
@@ -2111,7 +2116,6 @@ class JobConfigs:
     # Use the same per-test LLVM build as the stateless and integration collectors.
     performance_coverage_jobs = Job.Config(
         pre_hooks=[CI_LOGS_CREDENTIALS_HOOK],
-        post_hooks=[PERF_CIDB_UPLOAD_HOOK],
         name=JobNames.PERFORMANCE,
         runs_on=RunnerLabels.FUNC_TESTER_AMD,
         command='python3 ./ci/jobs/performance_coverage.py --test-options "{PARAMETER}"',
@@ -2131,7 +2135,7 @@ class JobConfigs:
     )
 
     performance_comparison_with_master_head_job = Job.Config(
-        pre_hooks=[CI_LOGS_CREDENTIALS_HOOK],
+        pre_hooks=[CI_LOGS_CREDENTIALS_HOOK, PERF_SELECT_TESTS_HOOK],
         post_hooks=[PERF_CIDB_UPLOAD_HOOK],
         name=JobNames.PERFORMANCE,
         runs_on=["#from param"],
