@@ -70,6 +70,11 @@ constexpr double max_load = 0.7;
 constexpr size_t initial_capacity = 1UL << 17;
 /// Each growth waits for the streams and moves every group, with both tables on the device: by 4 times, A18 took 15 GB.
 constexpr size_t min_growth = 2;
+/// Of the memory of the device, what a growth leaves to the batches of the readers, which take up to an eighth of it, see
+/// `ReadFromGPUCompressedColumns`, and to cuDF.
+constexpr size_t device_memory_left_by_growth = 8;
+/// The slots a growth through the host moves at once, through a buffer of the device of their keys and states.
+constexpr size_t slots_moved_at_once = 1UL << 24;
 
 /// The groups come out in parts of this many rows, the last fewer, so that what comes after the step takes them in several
 /// streams, and a few at once: 54M groups of TPC-H A20 in one chunk took 0.6 s to copy to the host.
@@ -432,6 +437,37 @@ __global__ void addRowsKernel(
     }
 }
 
+/// The slots of a part of an old table, whose keys and states are copied to the device from the host, into the new one.
+__global__ void rehashFromHostKernel(
+    SetRef set, unsigned long long * states, const Key * keys, const unsigned long long * old_states, size_t count, uint32_t states_per_slot)
+{
+    for (size_t i = cudf::detail::grid_1d::global_thread_id(); i < count; i += cudf::detail::grid_1d::grid_stride())
+    {
+        if (keys[i] == empty_slot)
+            continue;
+        const size_t slot = indexOf(set.insert_and_find(keys[i]).first, set);
+        for (uint32_t s = 0; s < states_per_slot; ++s)
+            states[slot * states_per_slot + s] = old_states[i * states_per_slot + s];
+    }
+}
+
+/// The memory of the device that an allocation from its memory pool may take: what the driver has free, and what the pool
+/// keeps of it unused.
+size_t availableDeviceMemory(size_t & total)
+{
+    size_t free = 0;
+    checkCuda(cudaMemGetInfo(&free, &total), "Cannot get the memory of the device");
+    int device = 0;
+    checkCuda(cudaGetDevice(&device), "Cannot get the current device");
+    cudaMemPool_t pool = nullptr;
+    checkCuda(cudaDeviceGetDefaultMemPool(&pool, device), "Cannot get the memory pool of the device");
+    uint64_t reserved = 0;
+    uint64_t used = 0;
+    checkCuda(cudaMemPoolGetAttribute(pool, cudaMemPoolAttrReservedMemCurrent, &reserved), "Cannot get the memory the pool keeps");
+    checkCuda(cudaMemPoolGetAttribute(pool, cudaMemPoolAttrUsedMemCurrent, &used), "Cannot get the memory the pool gives");
+    return free + (reserved > used ? reserved - used : 0);
+}
+
 /// The slots of the old table, and the row of the empty key, into the new one.
 __global__ void rehashKernel(
     SetRef set, unsigned long long * states, SetRef old_set, const unsigned long long * old_states, uint32_t states_per_slot)
@@ -567,6 +603,7 @@ struct CucoGroupBy::Impl
         /// So that the table does not grow at the last of the expected groups.
         const auto expected_capacity = static_cast<size_t>(static_cast<double>(expected_groups) / max_load * 1.1);
         table = std::make_unique<Table>(std::max(initial_capacity, expected_capacity), device_initial_states, stream);
+        memory_of_groups.table_bytes = table->bytes();
         grown.record(stream);
     }
 
@@ -677,6 +714,8 @@ struct CucoGroupBy::Impl
         return slice(key_types[index], outputs[index], part);
     }
 
+    GroupByMemory memory() const { return memory_of_groups; }
+
     DeviceColumnView value(size_t part, size_t index) const
     {
         if (part >= table_parts)
@@ -703,6 +742,8 @@ private:
 
         unsigned long long * states() { return static_cast<unsigned long long *>(all_states.data()); }
         SetRef ref() { return set.ref(cuco::find, cuco::insert_and_find); }
+        const Key * slots() { return ref().storage_ref().data(); }
+        size_t bytes() const { return capacity * sizeof(Key) + all_states.size(); }
 
         Set set;
         const size_t capacity;
@@ -790,6 +831,8 @@ private:
                 const std::lock_guard lock(mutex);
                 if (finalized)
                     throwGPUError("a batch after the groups of a `GROUP BY` were finalized");
+                if (!table)
+                    throwGPUError("a batch after the hash table of a `GROUP BY` failed to grow");
                 generation_of_pass = generation;
                 /// Before the launch, so that the table grows or goes only after the kernel: it records the work so far.
                 std::optional<cuda::event> & last_pass = last_passes[lane];
@@ -848,24 +891,111 @@ private:
         }
     }
 
-    /// Once every batch so far is in, to a table with room for `more_keys` keys past the limit.
+    /// Once every batch so far is in, to a table with room for `more_keys` keys past the limit: by `min_growth` times, or
+    /// less where the device has no room for it, but `needed` at least. Through the host where the device has no room for
+    /// both tables.
     void grow(size_t more_keys)
     {
         for (const auto & last_pass : last_passes)
             if (last_pass)
                 stream.wait(*last_pass);
         const auto needed = static_cast<size_t>(static_cast<double>(table->limit + more_keys) / max_load) + 1;
-        auto bigger = std::make_unique<Table>(std::max(min_growth * table->capacity, needed), device_initial_states, stream);
-        rehashKernel<<<blocksFor(table->capacity + 1), block_size, 0, stream.get()>>>(
-            bigger->ref(), bigger->states(), table->ref(), table->states(), statesPerSlot());
-        checkLaunch("Cannot launch the kernel that grows the hash table of a `GROUP BY`");
-        table = std::move(bigger);
+        const size_t slot_bytes = sizeof(Key) + statesPerSlot() * sizeof(unsigned long long);
+
+        size_t total = 0;
+        const size_t available = availableDeviceMemory(total);
+        const size_t left = total / device_memory_left_by_growth;
+        /// Of the slots of a table that the device has room for once the old one is gone.
+        const size_t room_without_old = available + table->bytes() > left ? (available + table->bytes() - left) / slot_bytes : 0;
+        if (needed > room_without_old)
+            throwGPUError(
+                ("the hash table of a `GROUP BY` of " + std::to_string(needed) + " slots of " + std::to_string(slot_bytes)
+                 + " bytes does not fit in the memory of the device: " + std::to_string(available + table->bytes())
+                 + " bytes of it are free with the table, " + std::to_string(left) + " of them are left to the rest")
+                    .c_str());
+        const size_t requested = std::max(needed, std::min(min_growth * table->capacity, room_without_old));
+        const bool through_host = requested * slot_bytes + left > available;
+
+        if (through_host)
+        {
+            try
+            {
+                growThroughHost(requested);
+            }
+            catch (...)
+            {
+                /// The old table may be gone already: no lane may add rows to it.
+                table.reset();
+                throw;
+            }
+        }
+        else
+        {
+            auto bigger = std::make_unique<Table>(requested, device_initial_states, stream);
+            rehashKernel<<<blocksFor(table->capacity + 1), block_size, 0, stream.get()>>>(
+                bigger->ref(), bigger->states(), table->ref(), table->states(), statesPerSlot());
+            checkLaunch("Cannot launch the kernel that grows the hash table of a `GROUP BY`");
+            table = std::move(bigger);
+        }
         ++generation;
         grown.record(stream);
+        ++memory_of_groups.growths;
+        memory_of_groups.growths_through_host += through_host ? 1 : 0;
+        memory_of_groups.table_bytes = std::max(memory_of_groups.table_bytes, table->bytes());
+    }
+
+    /// The table copied to the host and gone from the device, and then into a new one of `requested` slots, a part of it
+    /// at a time through a buffer of the device: the device holds only one table at once.
+    void growThroughHost(size_t requested)
+    {
+        const size_t old_capacity = table->capacity;
+        const uint32_t states_per_slot = statesPerSlot();
+        std::vector<Key> keys(old_capacity);
+        std::vector<unsigned long long> states((old_capacity + 1) * states_per_slot);
+        checkCuda(
+            cudaMemcpyAsync(keys.data(), table->slots(), keys.size() * sizeof(Key), cudaMemcpyDeviceToHost, stream.get()),
+            "Cannot copy the keys of the hash table of a `GROUP BY` to the host");
+        checkCuda(
+            cudaMemcpyAsync(states.data(), table->states(), states.size() * sizeof(unsigned long long), cudaMemcpyDeviceToHost, stream.get()),
+            "Cannot copy the states of the hash table of a `GROUP BY` to the host");
+        checkCuda(cudaStreamSynchronize(stream.get()), "Cannot wait for the hash table of a `GROUP BY` to be copied to the host");
+        table.reset();
+
+        auto bigger = std::make_unique<Table>(requested, device_initial_states, stream);
+        const size_t at_once = std::min(old_capacity, slots_moved_at_once);
+        rmm::device_buffer device_keys(at_once * sizeof(Key), stream);
+        rmm::device_buffer device_states(at_once * states_per_slot * sizeof(unsigned long long), stream);
+        for (size_t first = 0; first < old_capacity; first += at_once)
+        {
+            const size_t count = std::min(at_once, old_capacity - first);
+            checkCuda(
+                cudaMemcpyAsync(device_keys.data(), keys.data() + first, count * sizeof(Key), cudaMemcpyHostToDevice, stream.get()),
+                "Cannot copy the keys of the hash table of a `GROUP BY` back to the device");
+            checkCuda(
+                cudaMemcpyAsync(
+                    device_states.data(), states.data() + first * states_per_slot, count * states_per_slot * sizeof(unsigned long long),
+                    cudaMemcpyHostToDevice, stream.get()),
+                "Cannot copy the states of the hash table of a `GROUP BY` back to the device");
+            rehashFromHostKernel<<<blocksFor(count), block_size, 0, stream.get()>>>(
+                bigger->ref(), bigger->states(), static_cast<const Key *>(device_keys.data()),
+                static_cast<const unsigned long long *>(device_states.data()), count, states_per_slot);
+            checkLaunch("Cannot launch the kernel that grows the hash table of a `GROUP BY` through the host");
+        }
+        /// The states of the empty key, after those of all the slots.
+        checkCuda(
+            cudaMemcpyAsync(
+                bigger->states() + bigger->capacity * states_per_slot, states.data() + old_capacity * states_per_slot,
+                states_per_slot * sizeof(unsigned long long), cudaMemcpyHostToDevice, stream.get()),
+            "Cannot copy the states of the empty key of a `GROUP BY` back to the device");
+        /// The copies read `keys` and `states`.
+        checkCuda(cudaStreamSynchronize(stream.get()), "Cannot wait for the hash table of a `GROUP BY` to grow through the host");
+        table = std::move(bigger);
     }
 
     void gather()
     {
+        if (!table)
+            throwGPUError("the groups of a `GROUP BY` whose hash table failed to grow");
         for (const auto & last_pass : last_passes)
             if (last_pass)
                 stream.wait(*last_pass);
@@ -997,6 +1127,8 @@ private:
     thrust::universal_host_pinned_vector<unsigned long long> host_long_counts;
     std::atomic<bool> long_rows_seen = false;
 
+    GroupByMemory memory_of_groups;
+
     bool finalized = false;
     size_t num_groups = 0;
     /// The parts of the groups of the table, before those of `long_strings`.
@@ -1092,6 +1224,11 @@ DeviceColumnView CucoGroupBy::key(size_t part, size_t index) const
 DeviceColumnView CucoGroupBy::value(size_t part, size_t index) const
 {
     return impl->value(part, index);
+}
+
+GroupByMemory CucoGroupBy::memory() const
+{
+    return impl->memory();
 }
 
 }

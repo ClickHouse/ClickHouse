@@ -31,6 +31,10 @@ namespace ProfileEvents
     extern const Event GPUAggregationRows;
     extern const Event GPUAggregationBatches;
     extern const Event GPUAggregationMicroseconds;
+    extern const Event GPUAggregationHashTableBytes;
+    extern const Event GPUAggregationHashTableGrowths;
+    extern const Event GPUAggregationHashTableGrowthsThroughHost;
+    extern const Event GPUMemoryPoolPeakBytes;
 }
 
 namespace DB
@@ -169,6 +173,16 @@ protected:
                 num_parts = data->group_by->finalize();
                 data->num_parts = num_parts;
                 ProfileEvents::increment(ProfileEvents::GPUAggregationMicroseconds, watch.elapsedMicroseconds());
+
+                const GPU::GroupByMemory memory = data->group_by->memory();
+                ProfileEvents::increment(ProfileEvents::GPUAggregationHashTableBytes, memory.table_bytes);
+                ProfileEvents::increment(ProfileEvents::GPUAggregationHashTableGrowths, memory.growths);
+                ProfileEvents::increment(ProfileEvents::GPUAggregationHashTableGrowthsThroughHost, memory.growths_through_host);
+                uint64_t peak = 0;
+                GPU::checkCuda(
+                    cudaMemPoolGetAttribute(GPU::GPUDevice::instance().resources().memory_pool, cudaMemPoolAttrUsedMemHigh, &peak),
+                    "Cannot get the most memory of the device in use from its pool");
+                ProfileEvents::increment(ProfileEvents::GPUMemoryPoolPeakBytes, peak);
             }
         }
         if (next_part == num_parts)
@@ -380,6 +394,12 @@ void GPUAggregatingStep::transformPipeline(QueryPipelineBuilder & pipeline, cons
     const size_t num_streams = std::min(pipeline.getNumStreams(), max_aggregating_streams);
     /// With keys, the parts of the groups are finalized in as many streams as aggregate them; without, the one group is one part.
     const size_t num_part_streams = keys.empty() ? 1 : num_streams;
+
+    /// From here, for `GPUMemoryPoolPeakBytes`: of the whole device, as the pool is.
+    uint64_t no_peak = 0;
+    GPU::checkCuda(
+        cudaMemPoolSetAttribute(GPU::GPUDevice::instance().resources().memory_pool, cudaMemPoolAttrUsedMemHigh, &no_peak),
+        "Cannot reset the most memory of the device in use from its pool");
 
     auto data = std::make_shared<GPUManyAggregatedData>(num_streams, num_part_streams, statistics);
     GPU::GroupByOptions options{

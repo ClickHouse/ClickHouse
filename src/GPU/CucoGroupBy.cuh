@@ -47,6 +47,7 @@ public:
     size_t finalizePart(size_t part, cuda::stream_ref stream) override;
     DeviceColumnView key(size_t part, size_t index) const override;
     DeviceColumnView value(size_t part, size_t index) const override;
+    GroupByMemory memory() const override;
 
 private:
     struct Impl;
