@@ -172,11 +172,18 @@ endmacro()
 
 macro(enable_heavy_build_check_if_needed)
     if(ENABLE_CHECK_HEAVY_BUILDS AND NOT USING_HEAVY_BUILD_CHECK_LAUNCHER)
-        set(HEAVY_BUILD_CHECK_LAUNCHER "${CMAKE_SOURCE_DIR}/cmake/heavy_build_check_scripts/prlimit_generic.sh")
+        set(HEAVY_BUILD_CHECK_LAUNCHER_NAME "prlimit_generic")
 
         # Sanitizers are too heavy. Some architectures too.
         if (SANITIZE OR WITH_COVERAGE OR ARCH_RISCV64 OR ARCH_LOONGARCH64)
-            set(HEAVY_BUILD_CHECK_LAUNCHER "${CMAKE_SOURCE_DIR}/cmake/heavy_build_check_scripts/prlimit_sanitizers.sh")
+            set(HEAVY_BUILD_CHECK_LAUNCHER_NAME "prlimit_sanitizers")
+        endif()
+
+        # The program for the launchers (cmake/compiler_launcher.cmake) or the script.
+        if (COMPILER_LAUNCHER_DIR)
+            set(HEAVY_BUILD_CHECK_LAUNCHER "${COMPILER_LAUNCHER_DIR}/${HEAVY_BUILD_CHECK_LAUNCHER_NAME}")
+        else()
+            set(HEAVY_BUILD_CHECK_LAUNCHER "${CMAKE_SOURCE_DIR}/cmake/heavy_build_check_scripts/${HEAVY_BUILD_CHECK_LAUNCHER_NAME}.sh")
         endif()
 
         set(HEAVY_BUILD_CHECK_ORIGINAL_CMAKE_CXX_COMPILER_LAUNCHER ${CMAKE_CXX_COMPILER_LAUNCHER})
