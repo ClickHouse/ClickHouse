@@ -1462,15 +1462,12 @@ static bool decideAtBoundary(
             const auto max_threads = optimization_settings.max_threads;
             const auto num_replicas = optimization_settings.max_parallel_replicas;
             /// The comparison below takes it that the read keeps every thread of every replica busy. That needs at
-            /// least one task per stream: a stream reads at least `min_marks_per_task` marks at a time, and a
-            /// replica asks the coordinator for that many per stream at once. There can be more streams than threads
+            /// least one task per stream: a stream reads at least a task at a time, and a replica asks the
+            /// coordinator for a task per stream at once. There can be more streams than threads
             /// (`max_streams_to_max_threads_ratio`). This is only a sanity check of that premise; which reads are too
             /// small to be worth distributing is decided by `automatic_parallel_replicas_min_bytes_per_replica`.
             const size_t streams = std::max<size_t>(source_reading_step->getNumStreams(), 1);
-            const size_t min_marks_per_task = std::max<size_t>(
-                source_reading_step->getMinMarksPerTaskForParallelReplicas(analysis->parts_with_ranges, streams, num_replicas), 1);
-            const size_t tasks = source_reading_step->getTasksForParallelReplicas(
-                analysis->parts_with_ranges, streams, num_replicas, min_marks_per_task);
+            const size_t tasks = source_reading_step->getTasksForParallelReplicas(analysis->parts_with_ranges, streams, num_replicas);
             const bool enough_tasks = optimization_settings.automatic_parallel_replicas_ignore_thresholds
                 || tasks >= num_replicas * streams;
             /// Dividing `output_bytes` by `num_replicas` assumes the replicas partition the output
@@ -1562,9 +1559,8 @@ static bool decideAtBoundary(
                 ProfileEvents::AutoParallelReplicasBytesPerReplica, stats->input_bytes / num_replicas);
             LOG_TRACE(
                 getLogger("AutoParallelReplicas"),
-                "The read has {} tasks of at least {} marks for {} streams on each of {} replicas{}",
+                "The read has {} tasks for {} streams on each of {} replicas{}",
                 tasks,
-                min_marks_per_task,
                 streams,
                 num_replicas,
                 enough_tasks ? "" : ", fewer than one per stream: not distributing it");

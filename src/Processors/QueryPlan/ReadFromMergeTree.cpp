@@ -1688,28 +1688,6 @@ void spreadPartsAmongStreamsWithOrder(
 
 }
 
-size_t ReadFromMergeTree::getMinMarksPerTaskForParallelReplicas(
-    const RangesInDataParts & parts_with_ranges, size_t threads, size_t replicas) const
-{
-    const auto & settings = context->getSettingsRef();
-    const PartRangesReadInfo info(parts_with_ranges, settings, *data_settings);
-    if (replicas <= 1)
-        return info.min_marks_for_concurrent_read;
-
-    const size_t bound
-        = maxMinMarksPerTaskForParallelReplicas(info.sum_marks, threads, replicas, settings[Setting::merge_tree_min_read_task_size]);
-
-    /// For a part on a remote disk a pool may use bigger tasks, but only while every stream of every replica still gets
-    /// two tasks of the read (see `calculateMinMarksPerTask`). A read not in order is counted in all of its marks, so
-    /// the bigger tasks cannot fail the check. A read in order is counted in the marks of its biggest parts only (see
-    /// `getTasksForParallelReplicas`), so it is counted in the biggest tasks a pool may use.
-    if (query_info.input_order_info
-        && std::ranges::any_of(parts_with_ranges, [](const auto & part) { return part.data_part->isStoredOnRemoteDisk(); }))
-        return std::min(bound, std::max(info.min_marks_for_concurrent_read, info.sum_marks / (std::max<size_t>(threads, 1) * replicas) / 2));
-
-    return std::min(info.min_marks_for_concurrent_read, bound);
-}
-
 bool ReadFromMergeTree::needPreliminaryMergeOfReadInOrder(size_t parts) const
 {
     const auto & settings = context->getSettingsRef();
@@ -1741,24 +1719,37 @@ size_t ReadFromMergeTree::getPartsMergedByReadInOrder(const RangesInDataParts & 
     return 1;
 }
 
-size_t ReadFromMergeTree::getTasksForParallelReplicas(
-    const RangesInDataParts & parts_with_ranges, size_t streams, size_t replicas, size_t min_marks_per_task) const
+size_t ReadFromMergeTree::getTasksForParallelReplicas(const RangesInDataParts & parts_with_ranges, size_t streams, size_t replicas) const
 {
     const auto & settings = context->getSettingsRef();
     PartRangesReadInfo info(parts_with_ranges, settings, *data_settings);
     if (info.sum_marks == 0)
         return 0;
 
+    const bool in_order = query_info.input_order_info != nullptr;
     streams = std::max<size_t>(streams, 1);
-    min_marks_per_task = std::max<size_t>(min_marks_per_task, 1);
-    if (!query_info.input_order_info)
-        return info.sum_marks / min_marks_per_task;
-
-    streams = numStreamsForReadInOrder(streams, info, parts_with_ranges.size());
+    if (in_order)
+        streams = numStreamsForReadInOrder(streams, info, parts_with_ranges.size());
 
     const size_t min_read_task_size = settings[Setting::merge_tree_min_read_task_size];
     const size_t bound
         = replicas > 1 ? maxMinMarksPerTaskForParallelReplicas(info.sum_marks, streams, replicas, min_read_task_size) : 0;
+
+    size_t min_marks_per_task = info.min_marks_for_concurrent_read;
+    if (bound)
+    {
+        /// For a part on a remote disk a pool may use bigger tasks, but only while every stream of every replica still
+        /// gets two tasks of the read (see `calculateMinMarksPerTask`). A read not in order is counted in all of its
+        /// marks, so the bigger tasks cannot fail the check. A read in order is counted in the marks of its biggest
+        /// parts only, so it is counted in the biggest tasks a pool may use.
+        if (in_order && std::ranges::any_of(parts_with_ranges, [](const auto & part) { return part.data_part->isStoredOnRemoteDisk(); }))
+            min_marks_per_task = std::max(min_marks_per_task, info.sum_marks / (streams * replicas) / 2);
+        min_marks_per_task = std::min(min_marks_per_task, bound);
+    }
+    min_marks_per_task = std::max<size_t>(min_marks_per_task, 1);
+
+    if (!in_order)
+        return info.sum_marks / min_marks_per_task;
 
     /// A request to a pool takes marks of every part of the pool at once, so a pool has tasks for as long as its biggest
     /// part lasts. The parts share the bound of a request (see `MergeTreeReadPoolParallelReplicasInOrder`).
