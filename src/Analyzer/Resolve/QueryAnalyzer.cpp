@@ -4511,6 +4511,41 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
 namespace
 {
 
+/** Replace the short identifiers with the given names by the copies of the given nodes, in place.
+  * A nested lambda with an equally named argument shadows the name, and the subqueries are not looked into.
+  */
+void bindShortIdentifiers(QueryTreeNodePtr & node, const std::unordered_map<std::string, QueryTreeNodePtr> & bindings)
+{
+    if (!node || bindings.empty())
+        return;
+
+    if (const auto * identifier_node = node->as<IdentifierNode>())
+    {
+        const auto & identifier = identifier_node->getIdentifier();
+        if (identifier.isShort())
+        {
+            if (auto binding_it = bindings.find(identifier.getFullName()); binding_it != bindings.end())
+                node = binding_it->second->clone();
+        }
+        return;
+    }
+
+    if (node->as<QueryNode>() || node->as<UnionNode>())
+        return;
+
+    if (auto * lambda_node = node->as<LambdaNode>())
+    {
+        auto unshadowed_bindings = bindings;
+        for (const auto & argument_name : lambda_node->getArguments().getNames())
+            unshadowed_bindings.erase(argument_name);
+        bindShortIdentifiers(lambda_node->getExpression(), unshadowed_bindings);
+        return;
+    }
+
+    for (auto & child : node->getChildren())
+        bindShortIdentifiers(child, bindings);
+}
+
 /// Whether the expression contains a matcher of its own query, outside of the subqueries.
 bool containsMatcherNode(const QueryTreeNodePtr & node)
 {
@@ -4804,15 +4839,31 @@ bool QueryAnalyzer::lambdaBodyMayDependOnArgument(const QueryTreeNodePtr & node,
             if (called_argument_names.size() != arguments.size())
                 return any_child_may_depend();
 
+            /** The constant arguments of the call are bound in the body, so that the conditions of `if` and `multiIf`
+              * over them are known, as `b` in `f(1, x)` with `((b, y) -> if(b, 0, y)) AS f`.
+              */
+            QueryTreeNodePtr called_body = called_lambda->getExpression();
+            std::unordered_map<std::string, QueryTreeNodePtr> constant_arguments;
             for (size_t i = 0; i < arguments.size(); ++i)
             {
-                if (self(arguments[i], name, depth + 1) && self(called_lambda->getExpression(), called_argument_names[i], depth + 1))
+                if (arguments[i]->as<ConstantNode>())
+                    constant_arguments.emplace(called_argument_names[i], arguments[i]);
+            }
+            if (!constant_arguments.empty())
+            {
+                called_body = called_body->clone();
+                bindShortIdentifiers(called_body, constant_arguments);
+            }
+
+            for (size_t i = 0; i < arguments.size(); ++i)
+            {
+                if (self(arguments[i], name, depth + 1) && self(called_body, called_argument_names[i], depth + 1))
                     return true;
             }
 
             if (std::ranges::find(called_argument_names, name) != called_argument_names.end())
                 return false;
-            return self(called_lambda->getExpression(), name, depth + 1);
+            return self(called_body, name, depth + 1);
         }
 
         if (function_node->getFunctionName() == "if" || function_node->getFunctionName() == "multiIf")

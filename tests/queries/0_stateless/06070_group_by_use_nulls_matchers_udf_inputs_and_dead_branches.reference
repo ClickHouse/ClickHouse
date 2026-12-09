@@ -3,6 +3,11 @@
 0
 0
 0
+-- A constant argument of a lambda alias is bound in its body
+0
+0
+0
+0
 -- An alias of the input is a use of the input
 -- An identifier alias of a SQL user defined function does not replace a builtin function
 0

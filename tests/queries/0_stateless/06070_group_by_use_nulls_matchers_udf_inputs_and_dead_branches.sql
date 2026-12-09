@@ -19,6 +19,30 @@ ORDER BY ALL
 SETTINGS group_by_use_nulls = 1;
 DROP FUNCTION udf_06070_ignore_input;
 
+SELECT '-- A constant argument of a lambda alias is bound in its body';
+WITH ((b, y) -> if(b, 0, y)) AS f
+SELECT * APPLY (x -> getSubcolumn(x, 'null'))
+         APPLY (x -> f(1, x)) APPLY sum
+FROM numbers(3)
+GROUP BY number WITH ROLLUP
+ORDER BY ALL
+SETTINGS group_by_use_nulls = 1;
+WITH ((b, y) -> if(b, 0, y)) AS f
+SELECT * APPLY (x -> getSubcolumn(x, 'null'))
+         APPLY (x -> f(0, x)) APPLY sum
+FROM numbers(3)
+GROUP BY number WITH ROLLUP
+ORDER BY ALL
+SETTINGS group_by_use_nulls = 1; -- { serverError ILLEGAL_COLUMN }
+-- The argument of a nested lambda shadows the bound one.
+WITH ((b, y) -> arraySum(arrayMap(b -> if(b, 0, y), [0]))) AS f
+SELECT * APPLY (x -> getSubcolumn(x, 'null'))
+         APPLY (x -> f(1, x)) APPLY sum
+FROM numbers(3)
+GROUP BY number WITH ROLLUP
+ORDER BY ALL
+SETTINGS group_by_use_nulls = 1; -- { serverError ILLEGAL_COLUMN }
+
 SELECT '-- An alias of the input is a use of the input';
 WITH x + 1 AS v
 SELECT * APPLY (x -> getSubcolumn(x, 'null'))
