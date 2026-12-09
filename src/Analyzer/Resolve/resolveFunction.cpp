@@ -904,9 +904,8 @@ FunctionOverloadResolverPtr bindStreamColumnAccessor(const FunctionOverloadResol
             getStreamColumnName(stream_column),
             scope.scope_node->formatASTForErrorMessage());
 
-    return std::make_shared<FunctionToOverloadResolverAdaptor>(std::make_shared<FunctionStreamColumnAccessor>(stream_column, getStreamColumnType(stream_column, time_attribute->type)));
+    return std::make_shared<FunctionToOverloadResolverAdaptor>(std::make_shared<FunctionStreamColumnAccessor>(stream_column, time_attribute->type));
 }
-
 }
 
 /// Checks if node is a NULL constant
