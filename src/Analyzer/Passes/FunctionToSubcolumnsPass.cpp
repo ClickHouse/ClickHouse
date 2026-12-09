@@ -7,6 +7,7 @@
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeDynamic.h>
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeVariant.h>
 #include <DataTypes/DataTypeQBit.h>
@@ -21,6 +22,8 @@
 #include <DataTypes/Serializations/SerializationString.h>
 #include <DataTypes/Serializations/SerializationTuple.h>
 #include <DataTypes/Serializations/SerializationVariant.h>
+
+#include <Formats/ColumnJSONParser.h>
 
 #include <Storages/IStorage.h>
 
@@ -62,6 +65,7 @@ namespace DB
 namespace Setting
 {
     extern const SettingsMap additional_table_filters;
+    extern const SettingsBool cast_string_to_dynamic_use_inference;
     extern const SettingsBool group_by_use_nulls;
     extern const SettingsBool json_type_escape_dots_in_keys;
     extern const SettingsBool join_use_nulls;
@@ -421,6 +425,8 @@ void optimizeFunctionArrayElementForMap(QueryTreeNodePtr & node, FunctionNode & 
 void optimizeJSONArrayElementChain(
     QueryTreeNodePtr & node, FunctionNode & function_node, ColumnContext & ctx,
     std::vector<FunctionNode *> & intermediate_functions);
+
+void optimizeJSONFunctionToSubcolumn(QueryTreeNodePtr & node, FunctionNode & function_node, ColumnContext & ctx);
 
 /// Thin wrapper for the single-level registration in node_transformers.
 /// Delegates to the chained transformer with empty intermediates.
@@ -921,6 +927,31 @@ void optimizeFunctionMapContainsLike(QueryTreeNodePtr & node, FunctionNode & fun
     },
 };
 
+/// The functions of `FunctionsJSON.cpp` that read the subcolumn of the constant path of a `JSON` column, see
+/// `optimizeJSONFunctionToSubcolumn`. They take more than two arguments.
+const std::unordered_set<std::string_view> json_functions_to_subcolumns =
+{
+    "JSONHas", "isValidJSON", "JSONLength", "JSONKey", "JSONType", "JSONExtractInt", "JSONExtractUInt", "JSONExtractFloat",
+    "JSONExtractBool", "JSONExtractString", "JSONExtract", "JSONExtractKeysAndValues", "JSONExtractRaw", "JSONExtractArrayRaw",
+    "JSONExtractKeysAndValuesRaw", "JSONExtractKeys",
+};
+
+[[maybe_unused]] const bool json_function_transformers_added = []
+{
+    for (std::string_view name : json_functions_to_subcolumns)
+    {
+        node_transformers.emplace(std::make_pair(TypeIndex::Object, String(name)), optimizeJSONFunctionToSubcolumn);
+        node_transformers.emplace(
+            std::make_pair(TypeIndex::Nullable, String(name)),
+            [](QueryTreeNodePtr & node, FunctionNode & function_node, ColumnContext & ctx)
+            {
+                if (isObject(removeNullable(ctx.column.type)))
+                    optimizeJSONFunctionToSubcolumn(node, function_node, ctx);
+            });
+    }
+    return true;
+}();
+
 /// Transformers that can be safely applied even when the column is used in
 /// primary key, partition key, or secondary index expressions. The rewritten
 /// subcolumn form will be handled by index analysis (or the index simply
@@ -1099,6 +1130,224 @@ void optimizeJSONArrayElement(
     function_node.resolveAsFunction(rewritten_function.getFunctionOrThrow());
 }
 
+/// The combined (`@`) subcolumn of the path of `keys` (escaped as stored) of the `JSON` column of `ctx`, if storage reads it.
+std::optional<NameAndTypePair> tryGetJSONCombinedPathColumn(const ColumnContext & ctx, const std::vector<String> & keys)
+{
+    /// Build subcolumn name: @`key1`.key2.key3...
+    /// First element is back-quoted (required by tryGetPrefixedSubcolumn);
+    /// subsequent elements are plain dot-separated path components.
+    String subcolumn_name = DataTypeObject::getCombinedSubcolumnName(keys[0]);
+    for (size_t i = 1; i < keys.size(); ++i)
+        subcolumn_name += "." + keys[i];
+
+    String full_name = ctx.column.name + "." + subcolumn_name;
+
+    /// Use the actual subcolumn type: a typed path (also one reached by a chain, e.g. `c.d` for
+    /// `json['c']['d']`) is not `Dynamic`, and the node must declare the type storage really produces.
+    DataTypePtr subcolumn_type = ctx.column.type->tryGetSubcolumnType(subcolumn_name);
+    if (!subcolumn_type)
+        return {};
+
+    /// The rewrite means the JSON combined (`@`) subcolumn for this path. A Tuple element or a
+    /// typed path can claim the same flat name, so check the substreams path and the resolved type,
+    /// not just existence.
+    if (sourceHasColumn(ctx.column_source, full_name)
+        || !canOptimizeToExpectedSubcolumn(ctx, full_name, SerializationObjectCombinedPath::isCombinedPathSubcolumn, subcolumn_type))
+        return {};
+
+    return NameAndTypePair{full_name, subcolumn_type};
+}
+
+/// Optimizes a function of `FunctionsJSON.cpp` over a `JSON` column with leading constant keys:
+///   JSONExtractInt(json, 'a', 'b', x) -> JSONExtractInt(ColumnNode("json.@`a`.b", Dynamic), x)
+/// The function reads the same value at execution, see `FunctionJSONHelpers::runForJSONColumn`: the combined subcolumn of the
+/// path of the keys, up to and including the first typed path. A function without keys has a constant result for a row of
+/// `JSON`. A row of `Nullable(JSON)` that is NULL gives the default of the result, as at execution.
+void optimizeJSONFunctionToSubcolumn(QueryTreeNodePtr & node, FunctionNode & function_node, ColumnContext & ctx)
+{
+    const auto & function_name = function_node.getFunctionName();
+    const auto & arguments = function_node.getArguments().getNodes();
+    const auto & type_object = assert_cast<const DataTypeObject &>(*removeNullable(ctx.column.type));
+    auto original_result_type = function_node.getResultType();
+
+    /// The arguments after the keys: the type of the result.
+    size_t end_of_keys = arguments.size();
+    if (function_name == "JSONExtract" || function_name == "JSONExtractKeysAndValues")
+    {
+        if (arguments.size() < 2)
+            return;
+        --end_of_keys;
+    }
+
+    const bool escape_dots_in_keys = ctx.context->getSettingsRef()[Setting::json_type_escape_dots_in_keys];
+
+    std::optional<String> constant_key;
+    QueryTreeNodePtr rewritten;
+    if (end_of_keys == 1)
+    {
+        /// The result for a row of `JSON` without keys, see the functions.
+        if (function_name == "isValidJSON" || function_name == "JSONHas")
+            rewritten = std::make_shared<ConstantNode>(static_cast<UInt64>(1), removeNullable(original_result_type));
+        else if (function_name == "JSONType")
+            rewritten = std::make_shared<ConstantNode>(static_cast<Int64>('{'), removeNullable(original_result_type));
+        else if (function_name == "JSONKey")
+            rewritten = std::make_shared<ConstantNode>(String(), removeNullable(original_result_type));
+        else
+            return;
+    }
+    else
+    {
+        if (function_name == "isValidJSON")
+            return;
+
+        std::vector<std::vector<String>> argument_components;
+        for (size_t i = 1; i < end_of_keys; ++i)
+        {
+            auto key = tryGetJSONPathElement(arguments[i], /*allow_nullable_or_low_cardinality=*/ false);
+            if (!key || key->empty())
+                break;
+            VectorWithMemoryTracking<String> key_components;
+            appendJSONKeyPathComponents(*key, escape_dots_in_keys, key_components);
+            argument_components.emplace_back(key_components.begin(), key_components.end());
+        }
+
+        /// `JSONKey` returns its last key, so it stays an argument, unless every key is constant and has one component: then
+        /// the result is the last key where the path is present.
+        size_t max_prefix_arguments = argument_components.size();
+        bool all_keys_are_components = false;
+        if (function_name == "JSONKey")
+        {
+            all_keys_are_components = argument_components.size() == end_of_keys - 1
+                && std::all_of(argument_components.begin(), argument_components.end(), [](const auto & key_components) { return key_components.size() == 1; });
+            if (!all_keys_are_components)
+                max_prefix_arguments = std::min(max_prefix_arguments, end_of_keys - 2);
+        }
+
+        std::vector<String> components;
+        std::vector<std::pair<size_t, size_t>> component_origins;
+        for (size_t argument_index = 0; argument_index < max_prefix_arguments; ++argument_index)
+        {
+            const auto & key_components = argument_components[argument_index];
+            bool has_empty_component = false;
+            for (size_t component_index = 0; component_index < key_components.size(); ++component_index)
+            {
+                /// An empty component ends the prefix.
+                if (key_components[component_index].empty())
+                {
+                    has_empty_component = true;
+                    break;
+                }
+                components.push_back(key_components[component_index]);
+                component_origins.emplace_back(argument_index, component_index);
+            }
+            if (has_empty_component)
+                break;
+        }
+
+        size_t prefix_size = resolveJSONFunctionPathPrefix(type_object, components);
+        if (!prefix_size)
+            return;
+        components.resize(prefix_size);
+
+        auto column = tryGetJSONCombinedPathColumn(ctx, components);
+        if (!column)
+            return;
+
+        String path;
+        for (const auto & component : components)
+        {
+            if (!path.empty())
+                path += '.';
+            path += component;
+        }
+        const bool is_typed_path = type_object.getTypedPaths().contains(path);
+
+        auto [last_argument, last_component] = component_origins[prefix_size - 1];
+        const auto & last_key_components = argument_components[last_argument];
+        QueryTreeNodes rest_arguments;
+        if (last_component + 1 < last_key_components.size())
+        {
+            String rest_key;
+            for (size_t i = last_component + 1; i < last_key_components.size(); ++i)
+            {
+                if (i != last_component + 1)
+                    rest_key += '.';
+                rest_key += last_key_components[i];
+            }
+            rest_arguments.push_back(std::make_shared<ConstantNode>(std::move(rest_key)));
+        }
+        for (size_t i = last_argument + 2; i < arguments.size(); ++i)
+            rest_arguments.push_back(arguments[i]->clone());
+        const bool path_is_whole = rest_arguments.size() == arguments.size() - end_of_keys;
+
+        QueryTreeNodePtr value = std::make_shared<ColumnNode>(*column, ctx.column_source);
+        if (path_is_whole && function_name == "JSONHas" && is_typed_path)
+        {
+            /// A typed path is always present.
+            rewritten = std::make_shared<ConstantNode>(static_cast<UInt64>(1), removeNullable(original_result_type));
+        }
+        else if (path_is_whole && function_name == "JSONKey" && all_keys_are_components)
+        {
+            auto key = tryGetJSONPathElement(arguments.back(), /*allow_nullable_or_low_cardinality=*/ false);
+            if (is_typed_path)
+                rewritten = std::make_shared<ConstantNode>(*key);
+            else
+            {
+                auto is_null = std::make_shared<FunctionNode>("isNull");
+                is_null->getArguments().getNodes() = {value};
+                resolveOrdinaryFunctionNodeByName(*is_null, "isNull", ctx.context);
+                auto if_node = std::make_shared<FunctionNode>("if");
+                if_node->getArguments().getNodes() = {is_null, std::make_shared<ConstantNode>(String()), std::make_shared<ConstantNode>(*key)};
+                resolveOrdinaryFunctionNodeByName(*if_node, "if", ctx.context);
+                rewritten = if_node;
+            }
+        }
+        else
+        {
+            if (!isDynamic(column->type))
+            {
+                /// A cast to `Dynamic` with the inference would parse the strings.
+                if (ctx.context->getSettingsRef()[Setting::cast_string_to_dynamic_use_inference]
+                    && isStringOrFixedString(removeNullable(removeLowCardinality(column->type))))
+                    return;
+                value = buildCastFunction(value, std::make_shared<DataTypeDynamic>(), ctx.context);
+            }
+
+            if (path_is_whole && function_name == "JSONExtractRaw")
+            {
+                rewritten = value;
+            }
+            else
+            {
+                auto rewritten_function = std::make_shared<FunctionNode>(function_name);
+                rewritten_function->getArguments().getNodes().push_back(value);
+                for (auto & argument : rest_arguments)
+                    rewritten_function->getArguments().getNodes().push_back(std::move(argument));
+                resolveOrdinaryFunctionNodeByName(*rewritten_function, function_name, ctx.context);
+                rewritten = rewritten_function;
+            }
+        }
+    }
+
+    if (ctx.column.type->isNullable())
+    {
+        NameAndTypePair null_map{ctx.column.name + ".null", std::make_shared<DataTypeUInt8>()};
+        if (sourceHasColumn(ctx.column_source, null_map.name)
+            || !canOptimizeToExpectedSubcolumn(ctx, null_map.name, SerializationNullable::isNullMapSubcolumn, null_map.type))
+            return;
+
+        auto if_node = std::make_shared<FunctionNode>("if");
+        if_node->getArguments().getNodes() = {
+            std::make_shared<ColumnNode>(null_map, ctx.column_source),
+            std::make_shared<ConstantNode>(original_result_type->getDefault(), original_result_type),
+            rewritten};
+        resolveOrdinaryFunctionNodeByName(*if_node, "if", ctx.context);
+        rewritten = if_node;
+    }
+
+    node = std::move(rewritten);
+}
+
 /// Optimizes:
 ///   arrayElement(... arrayElement(arrayElement(ColumnNode(Object), 'key1'), 'key2') ..., 'keyN')
 /// to:
@@ -1153,34 +1402,12 @@ void optimizeJSONArrayElementChain(
             key = escapeDotInJSONKey(key);
     }
 
-    /// Build subcolumn name: @`key1`.key2.key3...
-    /// First element is back-quoted (required by tryGetPrefixedSubcolumn);
-    /// subsequent elements are plain dot-separated path components.
-    const auto & data_type_object = assert_cast<const DataTypeObject &>(*ctx.column.type);
-
-    String subcolumn_name = DataTypeObject::getCombinedSubcolumnName(keys[0]);
-    for (size_t i = 1; i < keys.size(); ++i)
-        subcolumn_name += "." + keys[i];
-
-    String full_name = ctx.column.name + "." + subcolumn_name;
-
-    /// Use the actual subcolumn type: a typed path (also one reached by a chain, e.g. `c.d` for
-    /// `json['c']['d']`) is not `Dynamic`, and the node must declare the type storage really produces.
-    /// The result is cast back to the type of the original expression below.
-    DataTypePtr subcolumn_type = data_type_object.tryGetSubcolumnType(subcolumn_name);
-    if (!subcolumn_type)
-        return;
-
-    /// The rewrite means the JSON combined (`@`) subcolumn for this path. A Tuple element or a
-    /// typed path can claim the same flat name, so check the substreams path and the resolved type,
-    /// not just existence.
-    if (sourceHasColumn(ctx.column_source, full_name)
-        || !canOptimizeToExpectedSubcolumn(ctx, full_name, SerializationObjectCombinedPath::isCombinedPathSubcolumn, subcolumn_type))
+    auto column = tryGetJSONCombinedPathColumn(ctx, keys);
+    if (!column)
         return;
 
     auto original_result_type = function_node.getResultType();
-    NameAndTypePair column{full_name, subcolumn_type};
-    node = std::make_shared<ColumnNode>(column, ctx.column_source);
+    node = std::make_shared<ColumnNode>(*column, ctx.column_source);
 
     /// Cast back to the original type if it changed.
     if (!original_result_type->equals(*node->getResultType()))
@@ -1303,7 +1530,8 @@ getTypedNodesForOptimization(const QueryTreeNodePtr & node, const ContextPtr & c
         return {};
 
     auto & function_arguments_nodes = function_node->getArguments().getNodes();
-    if (function_arguments_nodes.empty() || function_arguments_nodes.size() > 2)
+    if (function_arguments_nodes.empty()
+        || (function_arguments_nodes.size() > 2 && !json_functions_to_subcolumns.contains(function_node->getFunctionName())))
         return {};
 
     auto * first_argument_column_node = function_arguments_nodes.front()->as<ColumnNode>();

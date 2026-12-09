@@ -106,7 +106,7 @@ DROP TABLE IF EXISTS json_raw;
 CREATE TABLE json_raw (data JSON) ENGINE = Memory;
 INSERT INTO json_raw VALUES ('{"a": "Hello"}');
 INSERT INTO json_raw VALUES ('{"a": {"b": "World"}}');
-SELECT JSONExtractRaw(data, 'a') as raw_a FROM json_raw ORDER BY raw_a;
+SELECT JSONExtractRaw(data, 'a') as raw_a FROM json_raw ORDER BY toString(raw_a);
 DROP TABLE json_raw;
 
 -- ==========================================================================

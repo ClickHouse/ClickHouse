@@ -35,7 +35,8 @@ struct FormatSettings;
 void appendJSONKeyPathComponents(std::string_view key, bool escape_dots_in_keys, VectorWithMemoryTracking<String> & components);
 
 /// Of the path `components` in a value of the `JSON` type `type`, the number that address one path of its column: all of
-/// them, or up to and including the first typed path, because the value of a typed path is a column of its own type.
+/// them, or up to and including the first typed path whose value can hold the rest of the path (a `JSON`, a `Map`, a `Tuple`,
+/// ...), because that value is a column of its own type.
 size_t resolveJSONFunctionPathPrefix(const DataTypeObject & type, std::span<const String> components);
 
 /// The `JSONParser` interface (see `DummyJSONParser`) over the rows of a column, so that the JSON functions read the stored
@@ -191,6 +192,8 @@ public:
         /// The row of `Dynamic` the element is the value of, if any.
         const ColumnDynamic * dynamic_column = nullptr;
         size_t dynamic_row = 0;
+        /// The row of `LowCardinality` the element is the value of, if any: `Dynamic` keeps the type, as `CAST` does.
+        ColumnValue low_cardinality_source;
         Kind kind = Kind::Null;
         /// The value is in the decoded values of the current row, and so are the objects in it.
         bool in_scratch = false;
@@ -347,6 +350,7 @@ private:
     const ISerialization & getSerialization(const IDataType & type, bool in_scratch);
     bool writeStoredValueAsJSON(const Element & element, WriteBuffer & buf, const FormatSettings & settings);
     void insertIntoDynamic(const Element & element, ColumnDynamic & dest);
+    void insertLowCardinalityValueIntoDynamic(const Element & element, ColumnDynamic & dest);
     void insertValueIntoDynamic(const IColumn & column, size_t row, const IDataType & type, bool in_scratch, ColumnDynamic & dest);
     void clearRow();
 

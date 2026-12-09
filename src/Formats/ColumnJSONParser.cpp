@@ -79,8 +79,23 @@ size_t resolveJSONFunctionPathPrefix(const DataTypeObject & type, std::span<cons
         if (i)
             path += '.';
         path += components[i];
-        if (typed_paths.contains(path))
-            return i + 1;
+        auto it = typed_paths.find(path);
+        if (it == typed_paths.end())
+            continue;
+
+        /// The paths under a typed path of another type are paths of the same column.
+        switch (removeNullable(removeLowCardinality(it->second))->getTypeId())
+        {
+            case TypeIndex::Object:
+            case TypeIndex::Map:
+            case TypeIndex::Tuple:
+            case TypeIndex::Array:
+            case TypeIndex::Variant:
+            case TypeIndex::Dynamic:
+                return i + 1;
+            default:
+                break;
+        }
     }
     return components.size();
 }
@@ -325,8 +340,10 @@ ColumnJSONParser::Element ColumnJSONParser::makeValue(const IColumn & column, si
             const auto * dictionary_type = assert_cast<const DataTypeLowCardinality &>(type).getDictionaryType().get();
             if (const auto * nullable_type = typeid_cast<const DataTypeNullable *>(dictionary_type))
                 dictionary_type = nullable_type->getNestedType().get();
-            return makeValue(
+            result = makeValue(
                 *column_lc.getDictionary().getNestedNotNullableColumn(), column_lc.getIndexes().getUInt(row), *dictionary_type, in_scratch);
+            result.low_cardinality_source = {&column, &type, row};
+            return result;
         }
         case TypeIndex::Variant:
         {
@@ -631,6 +648,29 @@ void ColumnJSONParser::insertValueIntoDynamic(const IColumn & column, size_t row
     }
 }
 
+void ColumnJSONParser::insertLowCardinalityValueIntoDynamic(const Element & element, ColumnDynamic & dest)
+{
+    const auto & low_cardinality_type = assert_cast<const DataTypeLowCardinality &>(*element.low_cardinality_source.type);
+    const auto & [column, type, row] = element.source;
+    /// `Dynamic` holds `LowCardinality` of the dictionary type without `Nullable`.
+    DataTypePtr variant_type = low_cardinality_type.isLowCardinalityNullable()
+        ? std::make_shared<DataTypeLowCardinality>(type->getPtr())
+        : low_cardinality_type.getPtr();
+    String variant_name = variant_type->getName();
+    if (!dest.addNewVariant(variant_type, variant_name))
+    {
+        insertValueIntoDynamic(*column, row, *type, element.in_scratch, dest);
+        return;
+    }
+
+    auto discriminator = dest.getVariantInfo().variant_name_to_discriminator.at(variant_name);
+    auto & variant_column = dest.getVariantColumn();
+    auto & variant = assert_cast<ColumnLowCardinality &>(variant_column.getVariantByGlobalDiscriminator(discriminator));
+    variant.insertFromFullColumn(*column, row);
+    variant_column.getOffsets().push_back(variant.size() - 1);
+    variant_column.getLocalDiscriminators().push_back(variant_column.localDiscriminatorByGlobal(discriminator));
+}
+
 void ColumnJSONParser::insertIntoDynamic(const Element & element, ColumnDynamic & dest)
 {
     if (element.dynamic_column)
@@ -647,6 +687,18 @@ void ColumnJSONParser::insertIntoDynamic(const Element & element, ColumnDynamic 
         case Element::Kind::Encoded:
             insertIntoDynamic(element.resolve(), dest);
             return;
+        default:
+            break;
+    }
+
+    if (element.low_cardinality_source.column)
+    {
+        insertLowCardinalityValueIntoDynamic(element, dest);
+        return;
+    }
+
+    switch (element.kind)
+    {
         case Element::Kind::Paths:
         {
             const auto & [view, row, prefix_data, prefix_size] = element.value.paths;
