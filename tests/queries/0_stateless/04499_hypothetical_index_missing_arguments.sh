@@ -16,9 +16,17 @@ $CLICKHOUSE_CLIENT -q "
 # (which reads its arguments unguarded) before validation and crash the server.
 # They must now be rejected cleanly by the validator. Covers the whole crash family:
 # set/ngrambf_v1/tokenbf_v1/sparse_grams (bloom-filter creators) and vector_similarity.
+# The argument of `set` is optional (the `default_set_size` table setting is used without it),
+# so `set` is checked with an argument too many instead.
 
-echo "--- set with no argument ---"
-$CLICKHOUSE_CLIENT -q "CREATE HYPOTHETICAL INDEX hi ON t_hypo_noargs (b) TYPE set GRANULARITY 1;" 2>&1 | grep -m1 -oE 'INCORRECT_QUERY|BAD_ARGUMENTS'
+echo "--- set with no argument uses default_set_size ---"
+$CLICKHOUSE_CLIENT -q "
+    CREATE HYPOTHETICAL INDEX hi_set_default ON t_hypo_noargs (b) TYPE set GRANULARITY 1;
+    SELECT count() FROM system.hypothetical_indexes WHERE table = 't_hypo_noargs' AND name = 'hi_set_default';
+"
+
+echo "--- set with too many arguments ---"
+$CLICKHOUSE_CLIENT -q "CREATE HYPOTHETICAL INDEX hi ON t_hypo_noargs (b) TYPE set(1, 2) GRANULARITY 1;" 2>&1 | grep -m1 -oE 'INCORRECT_QUERY|BAD_ARGUMENTS'
 
 echo "--- ngrambf_v1 with no arguments ---"
 $CLICKHOUSE_CLIENT -q "CREATE HYPOTHETICAL INDEX hi ON t_hypo_noargs (b) TYPE ngrambf_v1 GRANULARITY 1;" 2>&1 | grep -m1 -oE 'INCORRECT_QUERY|BAD_ARGUMENTS'
