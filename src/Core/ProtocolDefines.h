@@ -285,6 +285,11 @@ static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_QUERY_CONDI
 /// rejected: the peer aggregates without the heap and returns partial states for all its groups,
 /// which the initiator's merge, sort and limit handle correctly - the safe direction.
 static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_GROUP_BY_TOP_K = 20;
+/// First global query-plan version that writes version 2 of `Aggregating`, which carries the
+/// partial aggregate cache semantic key. It is the value of release 26.12: a peer at version 21
+/// registers only step versions 0 and 1 of `Aggregating`, so it is sent step version 1 without the
+/// key. The peer then aggregates without the partial aggregate cache, which only loses the caching.
+static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_PARTIAL_AGGREGATE_CACHE_KEY = 22;
 /// First query-plan serialization version that knows `max_external_merge_fan_in`. Below it, the name is not written,
 /// and the older peer merges all its temporary files at once. Zero, the unlimited fan-in, is not written either,
 /// because it is the default of the reader.
