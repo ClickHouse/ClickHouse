@@ -286,9 +286,7 @@ std::optional<PreformattedMessage> getReasonReadCannotBeDistributed(const ReadFr
 }
 
 
-/// True if a sorting step produces the input of `node`. The walk passes every step with one input, and the main input
-/// of a step that only builds sets or CTEs next to it, and stops at an aggregation, whose rows are groups. So it can keep
-/// local a plan that could run distributed, but never distributes one that needs its order.
+/// True if a sorting step produces the input of `node`, through steps with one main input and no aggregation.
 static bool hasSortedInput(const QueryPlan::Node & node)
 {
     const QueryPlan::Node * current = &node;
@@ -329,8 +327,6 @@ std::optional<PreformattedMessage> getReasonAggregationCannotBeDistributed(Query
         return PreformattedMessage::create("make_distributed_plan does not support in-order aggregation");
     }
 
-    /// The rows of a sorted input reach an order-dependent aggregate function in order only on one stream,
-    /// while a distributed aggregation merges its partial states in any order.
     if (aggregationDependsOnInputOrder(*aggregating_step) && hasSortedInput(node))
         return PreformattedMessage::create(
             "make_distributed_plan does not support an order-dependent aggregation over sorted input: "
