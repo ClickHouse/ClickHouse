@@ -94,7 +94,7 @@ uniqCombined(HLL_precision)(x[, ...])
 uniqCombined(x[, ...])
     )";
     FunctionDocumentation::Parameters parameters_uniqCombined = {
-        {"HLL_precision", "Optional. The base-2 logarithm of the number of cells in HyperLogLog. The default value is 17, which is effectively 80 KiB of space (2^17 cells, 5 bits each). Range: [12, 20].", {"UInt8"}}
+        {"HLL_precision", "Optional. The base-2 logarithm of the number of cells in HyperLogLog. The default value is 17, which is effectively 80 KiB of space (2^17 cells, 5 bits each) for 32-bit hashes, and 96 KiB (6 bits each) for `String`, `FixedString` and `IPv6` arguments, which are hashed to 64 bits. Range: [12, 20].", {"UInt8"}}
     };
     FunctionDocumentation::Arguments arguments_uniqCombined = {
         {"x", "A variable number of parameters.", {"Tuple(T)", "Array(T)", "Date", "DateTime", "String", "(U)Int*", "Float*", "Decimal"}}
