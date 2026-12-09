@@ -32,8 +32,6 @@ public:
     /// Build the combined subcolumn name for a given key, e.g. "mykey" -> "@`mykey`".
     /// The key is back-quoted to handle special characters (dots, backticks, etc.).
     static String getCombinedSubcolumnName(const String & key);
-    /// The sub-object subcolumn name of a path, e.g. "a.b" -> "^`a.b`".
-    static String getSubObjectSubcolumnName(const String & path);
 
     /// Where a sequence of member names (the members of a JSONPath like `$.a.b`) leads in a value of this type.
     struct JSONPathLocation
@@ -68,8 +66,8 @@ public:
         DataTypePtr value_type;
 
         /// Whether any of the first `step_count` steps is `Nullable`.
-        bool crossesNullable(size_t step_count) const;
-        bool crossesNullable() const { return crossesNullable(steps.size()); }
+        [[nodiscard]] bool crossesNullable(size_t step_count) const;
+        [[nodiscard]] bool crossesNullable() const { return crossesNullable(steps.size()); }
     };
 
     /// The keys are split into path components at `.`, or have their dots escaped when `escape_dots_in_keys`, at the
@@ -78,6 +76,9 @@ public:
 
     /// The literal value of the path in the column of this type, without the parsing of a subcolumn name.
     ColumnPtr extractPathLiteralColumn(const String & path, const ColumnPtr & column) const;
+    /// The type and the column of the sub-object subcolumn of the path (`^path`), without the parsing of its name.
+    DataTypePtr getSubObjectSubcolumnType(const String & path) const;
+    ColumnPtr extractSubObjectSubcolumn(const String & path, const ColumnPtr & column) const;
 
     /// The typed paths by name; the hasher takes a string_view, so a prefix of a name is looked up without a copy.
     using TypedPathsMap = std::unordered_map<String, DataTypePtr, StringHashForHeterogeneousLookup, std::equal_to<>>;

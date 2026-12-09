@@ -107,7 +107,7 @@ DataTypePtr getQueryResultType(const JSONPathLocation & location)
         return location.crossesNullable() ? makeNullable(location.value_type) : location.value_type;
 
     const auto & object_type = assert_cast<const DataTypeObject &>(*location.object_type);
-    auto sub_object_type = object_type.getSubcolumnType(DataTypeObject::getSubObjectSubcolumnName(location.path));
+    auto sub_object_type = object_type.getSubObjectSubcolumnType(location.path);
     return location.crossesNullable(location.object_steps) ? makeNullable(sub_object_type) : sub_object_type;
 }
 
@@ -295,7 +295,7 @@ ColumnPtr FunctionSQLJSONForObjectBase::executeImpl(const ColumnsWithTypeAndName
             if (location.kind == Kind::Value && isObject(removeNullable(type)))
                 return makeNullableResult(column, result_type, combineNullMaps(inner_null_map, argument_null_map));
 
-            auto result = innermost_object_type.getSubcolumn(DataTypeObject::getSubObjectSubcolumnName(location.path), object_column);
+            auto result = innermost_object_type.extractSubObjectSubcolumn(location.path, object_column);
             return makeNullableResult(result, result_type, combineNullMaps(object_null_map, argument_null_map));
         }
         case SQLJSONFunctionKind::Exists:
@@ -303,15 +303,9 @@ ColumnPtr FunctionSQLJSONForObjectBase::executeImpl(const ColumnsWithTypeAndName
             auto exists = ColumnUInt8::create(input_rows_count, static_cast<UInt8>(1));
             auto & exists_data = exists->getData();
             const bool typed_path_value = location.kind == Kind::Value && !location.steps.back().is_tuple_element;
-            if (skip_null_typed_paths && (location.kind == Kind::Path || typed_path_value))
+            if (location.kind == Kind::Path || (skip_null_typed_paths && typed_path_value))
             {
-                auto combined = innermost_object_type.extractCombinedSubcolumn(location.path, object_column, /*skip_null_typed_paths=*/ true);
-                for (size_t i = 0; i != input_rows_count; ++i)
-                    exists_data[i] = static_cast<UInt8>(!combined->isNullAt(i));
-            }
-            else if (location.kind == Kind::Path)
-            {
-                auto combined = innermost_object_type.getSubcolumn(DataTypeObject::getCombinedSubcolumnName(location.path), column);
+                auto combined = innermost_object_type.extractCombinedSubcolumn(location.path, object_column, skip_null_typed_paths);
                 for (size_t i = 0; i != input_rows_count; ++i)
                     exists_data[i] = static_cast<UInt8>(!combined->isNullAt(i));
             }

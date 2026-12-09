@@ -8,6 +8,7 @@ DROP TABLE IF EXISTS t_sql_json_mem;
 DROP TABLE IF EXISTS t_sql_json_nullable;
 DROP TABLE IF EXISTS t_sql_json_skip_null;
 DROP TABLE IF EXISTS t_sql_json_overlap;
+DROP TABLE IF EXISTS t_sql_json_prefixed;
 DROP VIEW IF EXISTS v_sql_json;
 
 CREATE TABLE t_sql_json_src (id UInt64, j JSON(t Int64, ts String, tn Nullable(Int64), ta Array(Int64), tt Tuple(x Int64, y JSON, `d.e` Int64), tj JSON(x Int64), tnj Nullable(JSON(x Int64)), tnt Nullable(Tuple(x Int64)), tm Map(String, Int64), `p.q` Int64)) ENGINE = MergeTree ORDER BY id;
@@ -164,6 +165,20 @@ SELECT id, JSON_VALUE(j, '$.a.b.x'), j.a.b.x, JSON_VALUE(j, '$.a.b.y'), j.a.b.y,
 SELECT id, JSON_VALUE(j, '$.a.b.x'), j.a.b.x, JSON_VALUE(j, '$.a.b.y'), j.a.b.y, JSON_EXISTS(j, '$.a.b.y'), JSON_VALUE(j, '$.s.t.x'), j.s.t.x FROM t_sql_json_overlap ORDER BY id SETTINGS optimize_functions_to_subcolumns = 1;
 SELECT count() FROM (EXPLAIN QUERY TREE SELECT JSON_VALUE(j, '$.a.b.y') FROM t_sql_json_overlap SETTINGS optimize_functions_to_subcolumns = 1) WHERE explain ILIKE '%column_name: j.a.b.y,%';
 DROP TABLE t_sql_json_overlap;
+
+SELECT '-- (m) typed paths named like the sub-object and the combined subcolumns of a path';
+CREATE TABLE t_sql_json_prefixed (id UInt64, j JSON("^`a`" Int64, "@`a`" Nullable(Int64))) ENGINE = MergeTree ORDER BY id;
+INSERT INTO t_sql_json_prefixed VALUES (1, '{"a":{"b":1}, "^`a`":42}'), (2, '{}');
+SELECT id, JSON_QUERY(j, '$.a'), JSON_EXISTS(j, '$.a'), JSON_VALUE(j, '$.a.b') FROM t_sql_json_prefixed ORDER BY id SETTINGS optimize_functions_to_subcolumns = 0;
+SELECT id, JSON_QUERY(j, '$.a'), JSON_EXISTS(j, '$.a'), JSON_VALUE(j, '$.a.b') FROM t_sql_json_prefixed ORDER BY id SETTINGS optimize_functions_to_subcolumns = 1;
+SELECT toTypeName(JSON_QUERY(j, '$.a')) FROM t_sql_json_prefixed LIMIT 1;
+DROP TABLE t_sql_json_prefixed;
+
+SELECT '-- (n) a long JSONPath of member accesses';
+WITH '{}'::JSON AS j, concat('$', repeat('.a', 20000)) AS p SELECT JSON_VALUE(j, p), JSON_QUERY(j, p), JSON_EXISTS(j, p) SETTINGS log_comment = '06071_long_json_path';
+SYSTEM FLUSH LOGS query_log;
+SELECT memory_usage < 100000000 FROM system.query_log
+WHERE current_database = currentDatabase() AND event_date >= yesterday() AND type = 'QueryFinish' AND log_comment = '06071_long_json_path';
 
 SELECT '-- (j) String input is unchanged';
 SELECT JSON_VALUE(s, '$.a'), toTypeName(JSON_VALUE(s, '$.a')), JSON_QUERY(s, '$.a'), JSON_EXISTS(s, '$.a'), toTypeName(JSON_EXISTS(s, '$.a')) FROM (SELECT arrayJoin(['{"a":1}', NULL])::Nullable(String) AS s);

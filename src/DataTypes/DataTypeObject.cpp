@@ -74,11 +74,6 @@ String DataTypeObject::getCombinedSubcolumnName(const String & key)
     return String(1, COMBINED_SUBCOLUMN_PREFIX) + backQuote(key);
 }
 
-String DataTypeObject::getSubObjectSubcolumnName(const String & path)
-{
-    return String(1, SUB_OBJECT_SUBCOLUMN_PREFIX) + backQuote(path);
-}
-
 DataTypeObject::DataTypeObject(
     const SchemaFormat & schema_format_,
     TypedPathsMap typed_paths_,
@@ -1120,6 +1115,16 @@ ColumnPtr DataTypeObject::extractPathLiteralColumn(const String & path, const Co
     return extractLiteralColumn(assert_cast<const ColumnObject &>(*column), path, max_dynamic_types);
 }
 
+DataTypePtr DataTypeObject::getSubObjectSubcolumnType(const String & path) const
+{
+    return createSubObjectType(path + ".", typed_paths, shared_typed_paths, schema_format, max_dynamic_paths, max_dynamic_types);
+}
+
+ColumnPtr DataTypeObject::extractSubObjectSubcolumn(const String & path, const ColumnPtr & column) const
+{
+    return extractSubObjectColumn(assert_cast<const ColumnObject &>(*column), path + ".", getSubObjectSubcolumnType(path));
+}
+
 bool DataTypeObject::JSONPathLocation::crossesNullable(size_t step_count) const
 {
     return std::ranges::any_of(steps | std::views::take(step_count), [](const Step & step) { return step.nullable; });
@@ -1219,21 +1224,22 @@ DataTypeObject::JSONPathLocation DataTypeObject::locateJSONPath(const Strings & 
             return location;
         }
 
-        /// The typed paths that are proper prefixes of the path, longest first, as for the accessors. The first one whose value
-        /// has the members decides; the flattened paths below a value without them (a scalar, an array, a `Tuple` element)
-        /// stay readable.
-        Strings prefixes(components.size());
-        for (size_t prefix_size = 1; prefix_size < components.size(); ++prefix_size)
-            prefixes[prefix_size] = prefix_size == 1 ? components[0] : prefixes[prefix_size - 1] + "." + components[prefix_size - 1];
+        /// The typed paths that are proper prefixes of the path (the components have no dots: a typed path followed by a dot),
+        /// longest first, as for the accessors. The first one whose value has the members decides; the flattened paths below a
+        /// value without them (a scalar, an array, a `Tuple` element) stay readable.
+        std::vector<std::pair<size_t, const TypedPathsMap::value_type *>> typed_prefixes;
+        for (const auto & typed_path : level_typed_paths)
+        {
+            const String & name = typed_path.first;
+            if (name.size() < path.size() && path[name.size()] == '.' && path.starts_with(name))
+                typed_prefixes.emplace_back(static_cast<size_t>(std::ranges::count(name, '.')) + 1, &typed_path);
+        }
+        std::ranges::sort(typed_prefixes, std::ranges::greater{}, [](const auto & typed_prefix) { return typed_prefix.first; });
 
         bool next_level = false;
-        for (size_t prefix_size = components.size() - 1; prefix_size >= 1 && !next_level; --prefix_size)
+        for (size_t candidate = 0; candidate != typed_prefixes.size() && !next_level; ++candidate)
         {
-            const String & prefix = prefixes[prefix_size];
-
-            auto typed_it = level_typed_paths.find(prefix);
-            if (typed_it == level_typed_paths.end())
-                continue;
+            const auto [prefix_size, typed_it] = typed_prefixes[candidate];
 
             /// The keys after the prefix: the rest of the key in which it ends, as one key, then the following keys.
             const auto [key_index, position_in_key] = component_positions[prefix_size];
@@ -1256,7 +1262,7 @@ DataTypeObject::JSONPathLocation DataTypeObject::locateJSONPath(const Strings & 
                 continue;
 
             const size_t steps_before_prefix = location.steps.size();
-            location.steps.push_back({.name = prefix, .nullable = nullable});
+            location.steps.push_back({.name = typed_it->first, .nullable = nullable});
             if (access == MemberAccess::Inside)
             {
                 location.kind = Kind::Inside;
