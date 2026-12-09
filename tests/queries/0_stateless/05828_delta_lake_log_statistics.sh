@@ -21,7 +21,7 @@ PINS="--query_plan_optimize_join_order_randomize=0 --query_plan_optimize_join_or
     --enable_join_runtime_filters=0 --enable_parallel_replicas=0 --enable_join_transitive_predicates=0
     --query_plan_propagate_predicate_across_join=0 --use_statistics=1 --materialize_statistics_on_insert=1
     --explain_query_plan_default=legacy --max_insert_threads=1 --max_threads=1
-    --allow_experimental_delta_kernel_rs=1 --allow_delta_lake_writes=1 --allow_delta_lake_create_table=1"
+    --allow_delta_lake_writes=1 --allow_delta_lake_create_table=1"
 ON="--use_datalake_metadata_statistics=1 --session_timezone=UTC"
 
 LAKE="${CLICKHOUSE_USER_FILES_UNIQUE}"
