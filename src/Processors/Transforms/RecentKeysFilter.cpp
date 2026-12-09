@@ -169,21 +169,32 @@ void RecentKeysFilter::allocate(size_t num_sets_)
     gate.emplace(fillLookups(2 * num_sets, window_rows));
 }
 
-Columns RecentKeysFilter::materializeKeys(const Columns & columns, ColumnRawPtrs & keys) const
+Columns RecentKeysFilter::prepareRows(const Columns & columns, size_t first_row, size_t num_rows, ColumnRawPtrs & keys)
 {
+    const size_t rows = num_rows - first_row;
+    const auto rows_of = [&](const ColumnPtr & column)
+    {
+        return materialize(first_row ? column->cut(first_row, rows) : column);
+    };
+
     Columns holders;
     holders.reserve(key_columns.size());
     keys.clear();
     keys.reserve(key_columns.size());
     for (const auto position : key_columns)
     {
-        holders.push_back(materialize(columns[position]));
+        holders.push_back(rows_of(columns[position]));
         keys.push_back(holders.back().get());
+    }
+    if (order_mapping)
+    {
+        order_values.resize(rows);
+        order_mapping->map(*rows_of(columns[order_column]), rows, order_values.data());
     }
     return holders;
 }
 
-size_t RecentKeysFilter::filter(const Columns & columns, size_t num_rows, const UInt32 * hashes, IColumn::Filter & keep)
+size_t RecentKeysFilter::filter(const Columns & columns, size_t num_rows, HashRows hash_rows, IColumn::Filter & keep)
 {
     if (num_rows == 0)
         return 0;
@@ -194,20 +205,12 @@ size_t RecentKeysFilter::filter(const Columns & columns, size_t num_rows, const 
     if (const size_t sets_for_rows = std::clamp(std::bit_ceil(input_rows) / 2, MIN_SETS, max_sets); sets_for_rows > num_sets)
         allocate(sets_for_rows);
 
-    /// A paused filter prepares the block as an active one does, so that its watch looks up the same keys
-    /// and sort values as the active filter would.
-    const bool active = gate->startBlock(num_rows);
-    ColumnRawPtrs keys;
-    const Columns key_holders = materializeKeys(columns, keys);
-    if (order_mapping)
-    {
-        order_values.resize(num_rows);
-        order_mapping->map(*materialize(columns[order_column]), num_rows, order_values.data());
-    }
-
     size_t dropped = 0;
-    if (active)
+    if (gate->startBlock(num_rows))
     {
+        ColumnRawPtrs keys;
+        const Columns key_holders = prepareRows(columns, 0, num_rows, keys);
+        const UInt32 * hashes = hash_rows(0);
         keep.resize(num_rows);
         dropped = order_mapping ? filterKeys<true>(keys, hashes, keep.data(), num_rows)
                                 : filterKeys<false>(keys, hashes, keep.data(), num_rows);
@@ -215,11 +218,21 @@ size_t RecentKeysFilter::filter(const Columns & columns, size_t num_rows, const 
     }
     else
     {
-        gate->addWatched(order_mapping ? watchKeys<true>(keys, hashes, num_rows) : watchKeys<false>(keys, hashes, num_rows));
+        watch(columns, num_rows, hash_rows);
     }
 
     compactKeyBytesIfNeeded();
     return dropped;
+}
+
+void RecentKeysFilter::watch(const Columns & columns, size_t num_rows, HashRows hash_rows)
+{
+    const size_t first_row = num_rows - std::min(num_rows, RecentKeysFilterGate::WATCH_WINDOW * (watch_mask + 1));
+    ColumnRawPtrs keys;
+    const Columns key_holders = prepareRows(columns, first_row, num_rows, keys);
+    const UInt32 * hashes = hash_rows(first_row);
+    const size_t rows = num_rows - first_row;
+    gate->addWatched(order_mapping ? watchKeys<true>(keys, hashes, rows) : watchKeys<false>(keys, hashes, rows));
 }
 
 template <typename Key, typename F>

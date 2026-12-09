@@ -9,6 +9,8 @@
 #include <Processors/Transforms/RecentKeysFilterWindow.h>
 #include <base/defines.h>
 #include <Common/PODArray.h>
+
+#include <absl/functional/function_ref.h>
 #include <Common/VectorWithMemoryTracking.h>
 
 #include <optional>
@@ -66,15 +68,20 @@ public:
     /// does not pay for a full table.
     RecentKeysFilter(const Block & header, ColumnNumbers key_columns_, const Window & window);
 
+    /// Returns the 32-bit hashes of the keys of the rows from `first_row` to the end of the block, the first
+    /// at index 0. The hash of a row picks its set.
+    using HashRows = absl::FunctionRef<const UInt32 *(size_t first_row)>;
+
     /// Sets `keep[row]` to 0 for every row that the consumer does not need, as the entry of its key tells,
     /// and to 1 for the other rows. A row that passes a lookup updates the entry of its key. `columns` are
-    /// the columns of a block with the header of the constructor, and `hashes` hold a 32-bit hash of the key
-    /// of every row, which picks the set of the row. Rows of one key with different hashes do not find each
-    /// other's entries, which only lets more rows pass. The rows are looked up in chunks, after each of which
-    /// the gate decides whether the filter stays active, and the rows after the filter pauses pass without a
-    /// lookup. A paused filter drops no row and only watches a sample of its sets (see `watchKeys`). Returns
-    /// the number of dropped rows; `keep` holds an answer for every row only when it is not zero.
-    size_t filter(const Columns & columns, size_t num_rows, const UInt32 * hashes, IColumn::Filter & keep);
+    /// the columns of a block with the header of the constructor, and `hash_rows` gives the hashes of the rows
+    /// that the filter looks up, so that a caller that hashes only for the filter hashes no other row. Rows
+    /// of one key with different hashes do not find each other's entries, which only lets more rows pass.
+    /// The rows are looked up in chunks, after each of which the gate decides whether the filter stays
+    /// active, and the rows after the filter pauses pass without a lookup. A paused filter drops no row and
+    /// only watches a sample of its sets in the last rows of the block (see `watch`). Returns the number of
+    /// dropped rows; `keep` holds an answer for every row only when it is not zero.
+    size_t filter(const Columns & columns, size_t num_rows, HashRows hash_rows, IColumn::Filter & keep);
 
 private:
     /// How the filter compares keys: packed into 8 or 16 bytes, or by their bytes, which an entry keeps in
@@ -145,12 +152,13 @@ private:
     /// `MAX_FILL_LOOKUPS`.
     static size_t fillLookups(size_t num_entries, UInt64 window_rows);
 
-    /// The key columns of `columns`, expanded so that every row holds its value in place, into `keys`.
-    /// Returns the columns that own them.
-    Columns materializeKeys(const Columns & columns, ColumnRawPtrs & keys) const;
+    /// Prepares the rows from `first_row` to `num_rows` of the block of `columns` for their lookups: their
+    /// keys into `keys`, with every row holding its value in place, and their sort values into `order_values`,
+    /// both from index 0. Returns the columns that own the keys.
+    Columns prepareRows(const Columns & columns, size_t first_row, size_t num_rows, ColumnRawPtrs & keys);
 
     /// Calls `f(key_of_row)` and returns its result. `key_of_row(row)` returns the key of `row` of `keys`,
-    /// which come from `materializeKeys`, as `lookUp` takes it: a packed fixed-size key, or the bytes of a
+    /// which come from `prepareRows`, as `lookUp` takes it: a packed fixed-size key, or the bytes of a
     /// `String` or serialized key. The fixed-size keys of all rows are packed before the call, and the other
     /// keys are read when they are asked for.
     template <typename F>
@@ -162,11 +170,17 @@ private:
     template <bool by_sort_order>
     size_t filterKeys(const ColumnRawPtrs & keys, const UInt32 * hashes, UInt8 * keep, size_t num_rows);
 
+    /// The lookups of a paused filter, which measure how many rows an active filter would drop at the cost of
+    /// a sample of the lookups. As `AdaptiveTailsGate::watchClosedBatch` watches the last records of a batch,
+    /// the watch takes only the last rows of the block, as many as hold about one window of watched lookups.
+    /// So it costs the same for every long block, and it sees what the data has just turned into. The
+    /// arguments are as for `filter`.
+    void watch(const Columns & columns, size_t num_rows, HashRows hash_rows);
+
     /// Looks up the rows whose key falls in a watched set, one set in `watch_mask + 1`, as `filterKeys`
-    /// would, but drops no row, and returns what the lookups would do. A paused filter measures with it how
-    /// many rows an active filter would drop, at the cost of a sample of the lookups, after the same
-    /// preparation of the block. The watched sets see all of their keys, so their lookups go as they would if
-    /// the filter were active. The arguments are as for `filterKeys`.
+    /// would, but drops no row, and returns what the lookups would do. The watched sets see all of their keys
+    /// in the watched rows, so their lookups go as they would if the filter were active, though their
+    /// entries miss the rows before, which only lets more rows pass. The arguments are as for `filterKeys`.
     template <bool by_sort_order>
     Lookups watchKeys(const ColumnRawPtrs & keys, const UInt32 * hashes, size_t num_rows);
 
@@ -206,8 +220,8 @@ private:
     static constexpr size_t MAX_SETS = 8192;
     static constexpr size_t MIN_SETS = 64;
     /// A paused filter watches one set in this many, but at least `MIN_WATCHED_SETS` sets, so that fewer sets
-    /// do not leave the watch without keys.
-    static constexpr size_t WATCH_STRIDE = 64;
+    /// do not leave the watch without keys. With one set in 8, the watch of a block takes its last 2048 rows.
+    static constexpr size_t WATCH_STRIDE = 8;
     static constexpr size_t MIN_WATCHED_SETS = 8;
     /// The gate judges the lookups after the filter starts only after this many at most, about a block of the
     /// default size, even if more are needed to fill every entry.

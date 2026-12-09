@@ -20,13 +20,16 @@ void RecentKeysFilterTransform::filter(Chunk & chunk)
         return;
 
     /// The filter compares keys bit for bit, so it needs equal hashes only for bit-equal keys, which the weak
-    /// hash of the key columns gives.
+    /// hash of the key columns gives. Only the rows that the filter looks up are hashed.
     const auto & columns = chunk.getColumns();
-    hashes.assign(num_rows, WEAK_HASH32_INITIAL_VALUE);
-    for (const auto position : key_columns)
-        columns[position]->computeHashInto(0, num_rows, hashes.data(), false);
-
-    const size_t dropped = recent_keys_filter.filter(columns, num_rows, hashes.data(), keep);
+    const auto hash_rows = [&](size_t first_row)
+    {
+        hashes.assign(num_rows - first_row, WEAK_HASH32_INITIAL_VALUE);
+        for (const auto position : key_columns)
+            columns[position]->computeHashInto(first_row, num_rows, hashes.data(), false);
+        return hashes.data();
+    };
+    const size_t dropped = recent_keys_filter.filter(columns, num_rows, hash_rows, keep);
     if (!dropped)
         return;
 

@@ -337,7 +337,8 @@ void ScatterByPartitionTransform::scatterRowsForGroupLimit(const Columns & colum
     /// their order.
     Columns kept_columns = columns;
     size_t kept_rows = num_rows;
-    if (const size_t dropped = recent_keys_filter ? recent_keys_filter->filter(columns, num_rows, hash.data(), keep_mask) : 0)
+    const auto hash_rows = [&](size_t first_row) { return hash.data() + first_row; };
+    if (const size_t dropped = recent_keys_filter ? recent_keys_filter->filter(columns, num_rows, hash_rows, keep_mask) : 0)
     {
         kept_rows = num_rows - dropped;
         for (auto & column : kept_columns)

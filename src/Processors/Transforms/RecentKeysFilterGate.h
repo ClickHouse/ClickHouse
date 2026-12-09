@@ -17,12 +17,12 @@ namespace DB
 /// lookups keep it at. So a filter that dropped a row in every third lookup stays active through three
 /// windows without a drop and pauses at the fourth.
 ///
-/// While the filter is paused, it watches a sample of its sets (see `RecentKeysFilter::watch`), whose windows
-/// of `WATCH_WINDOW` lookups feed the same credit, and it resumes at the first block after the watch has
-/// taken the credit back. So a paused filter comes back when the data turns repetitive: after one watched
-/// window in which half the lookups would drop, or after about four in which every fifth would. The watched
-/// sets hold a part of the keys, so they can miss drops that sit in a few keys: a paused filter also resumes
-/// for a try after `RETRY_ROWS` rows, whatever the watch found.
+/// While the filter is paused, it watches a sample of its sets in the last rows of every block (see
+/// `RecentKeysFilter::watch`), about one window of `WATCH_WINDOW` lookups per block, which feed the same credit.
+/// The filter resumes at the first block after the watch has taken the credit back. So a paused filter comes back
+/// when the data turns repetitive: after one watched window in which half the lookups would drop, or after about
+/// four in which every fifth would. The watched sets hold a part of the keys, so they can miss drops that sit in a
+/// few keys: a paused filter also resumes for a try after `RETRY_ROWS` rows, whatever the watch found.
 ///
 /// An entry drops the rows of its key only after it holds enough of them, so the first lookups after the
 /// filter starts only fill the entries. The gate does not judge them.
@@ -31,6 +31,8 @@ class RecentKeysFilterGate
 public:
     /// The rows of a chunk, after which the filter reports its lookups.
     static constexpr size_t CHUNK_ROWS = 1024;
+    /// The watched lookups that a window of the paused filter has at least.
+    static constexpr size_t WATCH_WINDOW = 256;
 
     /// What lookups of the filter did.
     struct Lookups
@@ -62,8 +64,6 @@ private:
     /// The credit of windows with exactly the drop rate that keeps the filter active: each takes a quarter
     /// away and adds `WINDOW / MIN_DROP_RATE_INVERSE` drops. A new filter starts active with it.
     static constexpr size_t CREDIT_FLOOR = 4 * WINDOW / MIN_DROP_RATE_INVERSE;
-    /// The watched lookups that a window of the paused filter has at least.
-    static constexpr size_t WATCH_WINDOW = 256;
     /// The rows after which a paused filter resumes for a try, as `retry_misses` of the tails gate.
     static constexpr size_t RETRY_ROWS = 1 << 20;
 
