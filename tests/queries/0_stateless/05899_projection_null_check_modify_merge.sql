@@ -42,3 +42,21 @@ SETTINGS optimize_use_projections = 0;
 SELECT countIf(isNull(x)), countIf(isNotNull(x)) FROM projection_null_check_merge
 SETTINGS force_optimize_projection = 1;
 DROP TABLE projection_null_check_merge;
+
+-- A projection materialized over a late-added nullable column that the parent part does not store:
+-- after the column becomes non-nullable, a merge rebuilds the projection instead of merging the old states.
+DROP TABLE IF EXISTS projection_null_check_late_add;
+CREATE TABLE projection_null_check_late_add (id UInt64)
+ENGINE = MergeTree ORDER BY id SETTINGS min_bytes_for_wide_part = 0;
+INSERT INTO projection_null_check_late_add VALUES (1), (2);
+ALTER TABLE projection_null_check_late_add ADD COLUMN x Nullable(UInt8);
+ALTER TABLE projection_null_check_late_add ADD PROJECTION p (SELECT countIf(isNull(x)), countIf(isNotNull(x)));
+ALTER TABLE projection_null_check_late_add MATERIALIZE PROJECTION p SETTINGS mutations_sync = 2;
+ALTER TABLE projection_null_check_late_add MODIFY COLUMN x UInt8 DEFAULT 0 SETTINGS alter_sync = 2;
+INSERT INTO projection_null_check_late_add VALUES (3, 7);
+OPTIMIZE TABLE projection_null_check_late_add FINAL;
+SELECT countIf(isNull(x)), countIf(isNotNull(x)) FROM projection_null_check_late_add
+SETTINGS optimize_use_projections = 0;
+SELECT countIf(isNull(x)), countIf(isNotNull(x)) FROM projection_null_check_late_add
+SETTINGS force_optimize_projection = 1;
+DROP TABLE projection_null_check_late_add;
