@@ -786,6 +786,40 @@ def test_uuid(started_cluster):
     assert result.strip() == "Nullable(UUID)"
 
 
+def test_not_equals_nan_not_pushed_down(started_cluster):
+    # PostgreSQL treats `NaN` as equal to itself, so `NaN != NaN` is false there but true in ClickHouse.
+    # If both sides of `!=` may be `NaN`, the predicate must be applied in ClickHouse, otherwise PostgreSQL
+    # drops the `NaN` row. https://github.com/ClickHouse/ClickHouse/issues/137012
+    cursor = started_cluster.postgres_conn.cursor()
+    cursor.execute("drop table if exists select_nan")
+    cursor.execute(
+        "create table select_nan (f double precision not null, i integer not null)"
+    )
+    cursor.execute("insert into select_nan values ('NaN', 1), (1, 1)")
+
+    node1.query("drop table if exists pg_nan")
+    node1.query(
+        """
+        CREATE TABLE pg_nan (f Float64, i Int32)
+        ENGINE = PostgreSQL(postgres1, table='select_nan')
+        """
+    )
+
+    def select(condition):
+        return node1.query(f"SELECT f FROM pg_nan WHERE {condition} ORDER BY f").strip()
+
+    assert select("f != f") == "nan"
+    assert select("(f, i) != (f, i)") == "nan"
+    assert select("NOT (f = f OR i = 5)") == "nan"
+    assert select("f != 'nan'") == "1\nnan"
+    # A floating-point column compared with a plain number is still safe to push down.
+    assert select("f != 5") == "1\nnan"
+    assert select("(f, i) != (5, 1)") == "1\nnan"
+
+    node1.query("drop table pg_nan")
+    cursor.execute("drop table select_nan")
+
+
 def test_auto_close_connection(started_cluster):
     conn = get_postgres_conn(
         started_cluster.postgres_ip, started_cluster.postgres_port, database=False

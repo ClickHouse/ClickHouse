@@ -530,12 +530,10 @@ bool fieldRequiresClickHouseOnlySyntax(const Field & field)
     }
 }
 
-/// Returns true if `node` references a column of UUID type, including when that reference
-/// is nested inside a tuple or another expression (e.g. the row comparison
-/// `(uuid_col, x) < (...)`). ClickHouse and external databases (e.g. PostgreSQL) sort UUIDs
-/// differently, so range comparisons involving a UUID column cannot be pushed down without
-/// silently dropping rows.
-bool containsUUIDColumn(const ASTPtr & node, const NamesAndTypesList & available_columns)
+/// Returns true if `node` references a column whose type (with `LowCardinality` / `Nullable` unwrapped)
+/// satisfies `predicate`, including when the reference is nested inside a tuple or another expression.
+template <typename Predicate>
+bool containsColumnOfType(const ASTPtr & node, const NamesAndTypesList & available_columns, const Predicate & predicate)
 {
     /// The depth of the AST is user-controlled: fail with TOO_DEEP_RECURSION instead of exhausting the stack.
     checkStackSize();
@@ -545,15 +543,102 @@ bool containsUUIDColumn(const ASTPtr & node, const NamesAndTypesList & available
         for (const auto & column : available_columns)
             if (column.name == identifier->name())
                 /// Unwrap LowCardinality / Nullable so e.g. LowCardinality(UUID) is recognised too.
-                return WhichDataType(removeLowCardinalityAndNullable(column.type)).isUUID();
+                return predicate(WhichDataType(removeLowCardinalityAndNullable(column.type)));
         return false;
     }
 
     for (const auto & child : node->children)
-        if (containsUUIDColumn(child, available_columns))
+        if (containsColumnOfType(child, available_columns, predicate))
             return true;
 
     return false;
+}
+
+/// Returns true if `node` references a column of UUID type, including when that reference
+/// is nested inside a tuple or another expression (e.g. the row comparison
+/// `(uuid_col, x) < (...)`). ClickHouse and external databases (e.g. PostgreSQL) sort UUIDs
+/// differently, so range comparisons involving a UUID column cannot be pushed down without
+/// silently dropping rows.
+bool containsUUIDColumn(const ASTPtr & node, const NamesAndTypesList & available_columns)
+{
+    return containsColumnOfType(node, available_columns, [](const WhichDataType & type) { return type.isUUID(); });
+}
+
+bool containsFloatColumn(const ASTPtr & node, const NamesAndTypesList & available_columns)
+{
+    return containsColumnOfType(node, available_columns, [](const WhichDataType & type) { return type.isFloat(); });
+}
+
+/// Returns true if `field` is, or contains, a value that PostgreSQL may compare as `NaN`: a `NaN`, a string
+/// (PostgreSQL reads `'nan'` as `NaN`), `NULL` or anything unknown. Plain numbers are not.
+bool fieldMayBeNaN(const Field & field)
+{
+    checkStackSize();
+
+    switch (field.getType())
+    {
+        case Field::Types::UInt64:
+        case Field::Types::Int64:
+        case Field::Types::UInt128:
+        case Field::Types::Int128:
+        case Field::Types::UInt256:
+        case Field::Types::Int256:
+        case Field::Types::Bool:
+        case Field::Types::Decimal32:
+        case Field::Types::Decimal64:
+        case Field::Types::Decimal128:
+        case Field::Types::Decimal256:
+            return false;
+        case Field::Types::Float64:
+            return std::isnan(field.safeGet<Float64>());
+        case Field::Types::Tuple:
+            for (const auto & element : field.safeGet<Tuple>())
+                if (fieldMayBeNaN(element))
+                    return true;
+            return false;
+        default:
+            return true;
+    }
+}
+
+/// Counts the operands in `node` (looking through tuples) that may be `NaN`: floating-point columns and
+/// literals for which `fieldMayBeNaN` holds. Sets `understood` to false if `node` contains anything but a
+/// column, a literal or a tuple of those, e.g. a nested comparison.
+size_t countNaNCapableOperands(const ASTPtr & node, const NamesAndTypesList & available_columns, bool & understood)
+{
+    checkStackSize();
+
+    if (const auto * function = node->as<ASTFunction>())
+    {
+        if (function->name != "tuple" && !function->name.empty())
+        {
+            understood = false;
+            return 0;
+        }
+        size_t count = 0;
+        if (function->arguments)
+            for (const auto & child : function->arguments->children)
+                count += countNaNCapableOperands(child, available_columns, understood);
+        return count;
+    }
+    if (node->as<ASTIdentifier>())
+        return containsFloatColumn(node, available_columns) ? 1 : 0;
+    if (const auto * literal = node->as<ASTLiteral>())
+        return fieldMayBeNaN(literal->value) ? 1 : 0;
+
+    understood = false;
+    return 0;
+}
+
+/// Returns true if the comparison `function` may compare two `NaN` values: more than one of its operands may be
+/// `NaN`, or it holds something other than columns, literals and tuples of those.
+bool mayCompareTwoNaNs(const ASTFunction & function, const NamesAndTypesList & available_columns)
+{
+    bool understood = true;
+    size_t nan_capable_operands = 0;
+    for (const auto & argument : function.arguments->children)
+        nan_capable_operands += countNaNCapableOperands(argument, available_columns, understood);
+    return !understood || nan_capable_operands > 1;
 }
 
 /// Returns true if the AST node is a tuple: either an `ASTLiteral` holding a `Tuple` field
@@ -851,6 +936,17 @@ bool isCompatible(
                 if (containsUUIDColumn(argument, available_columns))
                     return false;
         }
+
+        /// PostgreSQL treats `NaN` as equal to itself, ClickHouse does not. So for two `NaN` values `!=` is false in
+        /// PostgreSQL and true in ClickHouse, and under `NOT` the same holds for `=`: PostgreSQL drops a row that
+        /// ClickHouse keeps, and the local filter cannot bring such a row back. This needs both sides to be able to
+        /// be `NaN`, e.g. `f != f`, `NOT (f = g)` or `f != 'nan'` (PostgreSQL reads the string as `NaN`). A tuple
+        /// `!=` arrives as `NOT (a = c AND b = d)`. A floating-point column compared with a number is safe and
+        /// stays pushed down. See https://github.com/ClickHouse/ClickHouse/issues/137012.
+        if (literal_escaping_style == LiteralEscapingStyle::PostgreSQL
+            && (name == "notEquals" || (name == "equals" && negated))
+            && containsFloatColumn(node, available_columns) && mayCompareTwoNaNs(*function, available_columns))
+            return false;
 
         /// A tuple with zero or one elements is represented by a function tuple(x) and is not compatible,
         /// but a normal tuple with more than one element is represented as a parenthesized expression (x, y) and is perfectly compatible.
