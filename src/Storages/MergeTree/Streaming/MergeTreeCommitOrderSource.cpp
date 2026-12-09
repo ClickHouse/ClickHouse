@@ -111,13 +111,20 @@ MergeTreeCommitOrderSource::MergeTreeCommitOrderSource(
         /// The shard has several replicas, and the next refresh can read it from another one. The positions in a table
         /// that is not replicated do not apply to the table on another replica (it has its own block numbers).
         if (reports_cursor && reading_context.context->getSettingsRef()[Setting::report_streaming_cursor]
-            && reading_context.context->getSettingsRef()[Setting::streaming_cursor_requires_replica_independent_table]
-            && storage_.getTableSharedID().empty())
-            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
-                "An incremental refresh from a `Distributed` table with several replicas of a shard requires the underlying "
-                "table on the shards to be replicated (e.g. `ReplicatedMergeTree`), so that the cursor does not depend on "
-                "the replica, but the table {} is not",
-                storage_.getStorageID().getNameForLogs());
+            && reading_context.context->getSettingsRef()[Setting::streaming_cursor_requires_replica_independent_table])
+        {
+            if (storage_.getTableSharedID().empty())
+                throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                    "An incremental refresh from a `Distributed` table with several replicas of a shard requires the underlying "
+                    "table on the shards to be replicated (e.g. `ReplicatedMergeTree`), so that the cursor does not depend on "
+                    "the replica, but the table {} is not",
+                    storage_.getStorageID().getNameForLogs());
+
+            /// A partition that this replica has not fetched yet cannot be told apart from a dropped one, so its position
+            /// in the cursor is kept. This is safe for a replicated table: the block numbers of a partition are allocated
+            /// in the shared metadata and keep increasing even if the partition is dropped and created again.
+            read_state.keepCursorsOfAbsentPartitions();
+        }
     }
 
     if (reports_cursor)

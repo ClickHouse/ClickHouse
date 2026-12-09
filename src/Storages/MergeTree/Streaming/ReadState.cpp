@@ -59,7 +59,8 @@ void ReadState::updatePartitionSet(const ClassifiedPartitions & partitions)
     table_partitions.insert_range(partitions.caught_up_partitions);
     table_partitions.insert_range(partitions.idle_partitions);
 
-    std::erase_if(partition_cursors, [&](const auto & entry) { return !table_partitions.contains(entry.first); });
+    if (!keep_cursors_of_absent_partitions)
+        std::erase_if(partition_cursors, [&](const auto & entry) { return !table_partitions.contains(entry.first); });
     std::erase_if(partition_last_read_time, [&](const auto & entry) { return !table_partitions.contains(entry.first); });
     std::erase_if(partition_watermarks, [&](const auto & entry) { return !table_partitions.contains(entry.first); });
     std::erase_if(reported_idle_partitions, [&](const auto & partition_id) { return !table_partitions.contains(partition_id); });

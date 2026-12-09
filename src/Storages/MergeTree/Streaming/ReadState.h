@@ -31,6 +31,9 @@ public:
     void updatePartitionSet(const ClassifiedPartitions & partitions);
     void markSourceIdle();
 
+    /// Keep the positions in the partitions that are absent from the table instead of retiring them (see `updatePartitionSet`).
+    void keepCursorsOfAbsentPartitions() { keep_cursors_of_absent_partitions = true; }
+
     [[nodiscard]] bool hasWork(const ClassifiedPartitions & partitions) const;
     [[nodiscard]] int64_t calculateTimeToNextIdle(const StreamSettings & stream_settings) const;
     [[nodiscard]] bool isSourceMarkedIdle() const;
@@ -44,6 +47,10 @@ public:
 private:
     /// Read position.
     std::map<std::string, PartitionCursor> partition_cursors;
+    /// The read reports a cursor that must be valid for every replica of the table, and a partition absent from this
+    /// replica may only be not fetched yet. Its position is kept: forgetting it would make the next read from another
+    /// replica read the partition from the beginning again.
+    bool keep_cursors_of_absent_partitions = false;
 
     /// Watermarks
     std::map<std::string, Field> partition_watermarks;
