@@ -589,7 +589,10 @@ void FunctionBaseAI::rerankBatches(
             auto & batch_scores = result.scores[wave_begin + k];
             batch_scores.resize(rerank_batch.documents.size());
             for (const auto & rerank_result : ai_rerank_response->results)
+            {
+                chassert(rerank_result.index < batch_scores.size());
                 batch_scores[rerank_result.index] = rerank_result.relevance_score;
+            }
             result.documents_scored += rerank_batch.documents.size();
         }
     }
