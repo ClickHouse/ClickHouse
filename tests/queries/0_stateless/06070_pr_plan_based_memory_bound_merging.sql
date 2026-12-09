@@ -22,6 +22,15 @@ SELECT count(), sum(cityHash64(URL, EventDate, m)) FROM (SELECT URL, EventDate, 
 SELECT count(), sum(cityHash64(URL, EventDate, m)) FROM (SELECT URL, EventDate, max(URL) AS m FROM t_mbm WHERE CounterID = 1 GROUP BY URL, EventDate)
 SETTINGS enable_parallel_replicas = 0;
 
+-- Without `distributed_aggregation_memory_efficient`, memory-bound merging alone makes the replicas produce their results
+-- in bucket order, as with query-based parallel replicas.
+SELECT 'merged in order without distributed_aggregation_memory_efficient';
+SELECT countIf(explain LIKE '%FinishAggregatingInOrderTransform%') > 0, countIf(explain LIKE '%MergingAggregatedTransform%') = 0
+FROM (EXPLAIN PIPELINE SELECT URL, EventDate, max(URL) FROM t_mbm WHERE CounterID = 1 GROUP BY URL, EventDate)
+SETTINGS distributed_aggregation_memory_efficient = 0;
+SELECT count(), sum(cityHash64(URL, EventDate, m)) FROM (SELECT URL, EventDate, max(URL) AS m FROM t_mbm WHERE CounterID = 1 GROUP BY URL, EventDate)
+SETTINGS distributed_aggregation_memory_efficient = 0;
+
 SELECT 'without a local plan';
 SELECT count(), sum(cityHash64(URL, EventDate, m)) FROM (SELECT URL, EventDate, max(URL) AS m FROM t_mbm WHERE CounterID = 1 GROUP BY URL, EventDate)
 SETTINGS parallel_replicas_local_plan = 0;
