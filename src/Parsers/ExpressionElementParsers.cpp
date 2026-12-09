@@ -57,6 +57,10 @@
 #include <boost/range/algorithm_ext.hpp>
 #include <Core/UUID.h>
 #include <base/sanitizer_defs.h>
+#include <Common/MapWithMemoryTracking.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {
@@ -220,7 +224,7 @@ static ASTPtr buildSelectFromTableFunction(const boost::intrusive_ptr<ASTFunctio
 struct FailedSubqueryReadings
 {
     /// The value of `starts_with_valid_select_or_explain` of each failed reading.
-    std::unordered_map<const char *, bool> starts_with_valid_select_or_explain;
+    UnorderedMapWithMemoryTracking<const char *, bool> starts_with_valid_select_or_explain;
 };
 
 bool ParserSubquery::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
@@ -516,7 +520,7 @@ protected:
     bool parseImpl(Pos & pos, ASTPtr & /*node*/, Expected & expected) override
     {
         last_array_level = 0;
-        ParserTokenSequence brackets_parser(std::vector<TokenType>{TokenType::OpeningSquareBracket, TokenType::ClosingSquareBracket});
+        ParserTokenSequence brackets_parser(VectorWithMemoryTracking<TokenType>{TokenType::OpeningSquareBracket, TokenType::ClosingSquareBracket});
         if (!brackets_parser.check(pos, expected))
             return false;
         ++last_array_level;
@@ -534,18 +538,18 @@ private:
 bool ParserCompoundIdentifier::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
 {
     auto element_parser = std::make_unique<ParserIdentifier>(options.allow_query_parameter, options.highlight);
-    std::vector<std::pair<ParserPtr, SpecialDelimiter>> delimiter_parsers;
+    VectorWithMemoryTracking<std::pair<ParserPtr, SpecialDelimiter>> delimiter_parsers;
     /// `allow_json_subcolumns` enables the `.:Type`, `.^path` and `.@path` delimiters; otherwise they stay unconsumed
     if (options.allow_json_subcolumns)
     {
-        delimiter_parsers.emplace_back(std::make_unique<ParserTokenSequence>(std::vector<TokenType>{TokenType::Dot, TokenType::Colon}), SpecialDelimiter::JSON_PATH_DYNAMIC_TYPE);
-        delimiter_parsers.emplace_back(std::make_unique<ParserTokenSequence>(std::vector<TokenType>{TokenType::Dot, TokenType::Caret}), SpecialDelimiter::JSON_PATH_PREFIX);
-        delimiter_parsers.emplace_back(std::make_unique<ParserTokenSequence>(std::vector<TokenType>{TokenType::Dot, TokenType::At}), SpecialDelimiter::JSON_PATH_COMBINED);
+        delimiter_parsers.emplace_back(std::make_unique<ParserTokenSequence>(VectorWithMemoryTracking<TokenType>{TokenType::Dot, TokenType::Colon}), SpecialDelimiter::JSON_PATH_DYNAMIC_TYPE);
+        delimiter_parsers.emplace_back(std::make_unique<ParserTokenSequence>(VectorWithMemoryTracking<TokenType>{TokenType::Dot, TokenType::Caret}), SpecialDelimiter::JSON_PATH_PREFIX);
+        delimiter_parsers.emplace_back(std::make_unique<ParserTokenSequence>(VectorWithMemoryTracking<TokenType>{TokenType::Dot, TokenType::At}), SpecialDelimiter::JSON_PATH_COMBINED);
     }
     delimiter_parsers.emplace_back(std::make_unique<ParserToken>(TokenType::Dot), SpecialDelimiter::NONE);
     ParserArrayOfJSONIdentifierAddition array_of_json_identifier_addition;
 
-    std::vector<String> parts;
+    Strings parts;
     SpecialDelimiter last_special_delimiter = SpecialDelimiter::NONE;
     ASTs params;
 
@@ -1198,10 +1202,10 @@ struct FailedLiteralReadings
 {
     /// Opening brackets from which `parseLiteralAsText` reads nothing, mapped to nothing, and those from which it reads a
     /// literal not followed by `::`, mapped to the token after the literal.
-    std::unordered_map<const char *, std::optional<TokenIterator>> cast_operands;
+    UnorderedMapWithMemoryTracking<const char *, std::optional<TokenIterator>> cast_operands;
 
     /// Opening brackets where `ParserCollectionOfLiterals` failed.
-    std::unordered_set<const char *> collections;
+    UnorderedSetWithMemoryTracking<const char *> collections;
 };
 
 /// A reading that ended this close to its bracket costs less to repeat than to remember.
@@ -1249,7 +1253,7 @@ static bool scanCollectionOfLiteralsAsText(IParser::Pos & pos, LiteralAsText & l
 
     TokenType last_token = OpeningSquareBracket;
     [[maybe_unused]] const char * last_token_end = pos->begin;
-    std::vector<Bracket> stack;
+    VectorWithMemoryTracking<Bracket> stack;
 
     /// What a scan from the bracket at `begin` finds, when it stops at the current token.
     auto remember = [&](const char * begin, std::optional<TokenIterator> after_literal)
@@ -1515,7 +1519,7 @@ static NumeralReader numeralReaderOf(const IAST & type, bool & nullable)
         return numeralReaderOf(*arguments->children[0], nullable);
     }
 
-    static const std::unordered_set<std::string_view> decimal_names
+    static const UnorderedSetWithMemoryTracking<std::string_view> decimal_names
     {
         "DECIMAL", "DECIMAL32", "DECIMAL64", "DECIMAL128", "DECIMAL256", "DECIMAL512",
         /// Aliases registered by `DataTypesDecimal`.
@@ -2026,7 +2030,7 @@ bool ParserCollectionOfLiterals<Collection>::parseImpl(Pos & pos, ASTPtr & node,
     if (expected.failed_literal_readings && expected.failed_literal_readings->collections.contains(pos->begin))
         return false;
 
-    std::vector<CollectionOfLiteralsLayer<Collection>> layers;
+    VectorWithMemoryTracking<CollectionOfLiteralsLayer<Collection>> layers;
     layers.emplace_back(pos);
     pos.increaseDepth();
 
@@ -2114,7 +2118,7 @@ namespace
 {
 
 class ICollection;
-using Collections = std::vector<std::unique_ptr<ICollection>>;
+using Collections = VectorWithMemoryTracking<std::unique_ptr<ICollection>>;
 
 class ICollection
 {
@@ -3372,9 +3376,9 @@ bool ParserAssignment::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
     return true;
 }
 
-std::map<String, Documentation> ParserColumnsTransformers::getDocumentation() const
+MapWithMemoryTracking<String, Documentation> ParserColumnsTransformers::getDocumentation() const
 {
-    std::map<String, Documentation> documentation;
+    MapWithMemoryTracking<String, Documentation> documentation;
 
     documentation["APPLY modifier"] =
     {
