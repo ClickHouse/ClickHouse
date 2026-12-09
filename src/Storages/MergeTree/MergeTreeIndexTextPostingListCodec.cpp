@@ -24,6 +24,7 @@ namespace
 
 /// Builds a bitmap from strictly increasing row ids one container (2^16 row ids with the same high bits) at a time,
 /// with the container types `addMany` would create: arrays of up to `DEFAULT_MAX_SIZE` values, bitsets above it.
+/// The block codecs check the order of the row ids while decoding them (see `IPostingListBlockCodec::decodeBlock`).
 class SortedRowIdsBitmapBuilder
 {
 public:
@@ -36,15 +37,6 @@ public:
 
     void add(std::span<const UInt32> row_ids)
     {
-        bool not_increasing = row_ids.front() < next_min_row_id;
-        for (size_t i = 1; i < row_ids.size(); ++i)
-            not_increasing |= row_ids[i] <= row_ids[i - 1];
-
-        if (not_increasing)
-            throw Exception(ErrorCodes::CORRUPTED_DATA, "Corrupted posting list segment: row ids are not strictly increasing");
-
-        next_min_row_id = static_cast<UInt64>(row_ids.back()) + 1;
-
         if (row_ids.front() >> 16 == row_ids.back() >> 16)
         {
             setKey(row_ids.front() >> 16);
@@ -131,7 +123,6 @@ private:
     PODArray<UInt16> window;
     size_t window_size = 0;
     UInt32 key = 0;
-    UInt64 next_min_row_id = 0;
 };
 
 }
