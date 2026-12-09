@@ -210,10 +210,10 @@ public:
 /// Tracks how rows from original parts are positioned in the merged result.
 /// Provides efficient lookup from original _part_offset to new _part_offset in merged data.
 /// A merge creates it only if text indexes or projections with `_parent_part_offset` need it.
-/// Without a sorting key projections do not need it: the merge concatenates the source parts.
 ///
 /// A merge in which every source row survives records the mapping in `MergedPartOffsets`,
-/// a merge that may drop source rows records it in `MergedPartOffsetsWithDrops`.
+/// a merge that may drop source rows records it in `MergedPartOffsetsWithDrops`,
+/// and a merge without a sorting key, which concatenates the source parts, uses `ConcatenatedPartOffsets`.
 class IMergedPartOffsets
 {
 public:
@@ -313,6 +313,23 @@ public:
             num_rows,
             formatReadableSizeWithBinarySuffix(total_allocated_memory));
     }
+};
+
+
+/// Mapping of a merge without a sorting key in which every source row survives. Such a merge concatenates the source
+/// parts, so nothing is recorded: the new offset of a row is shifted by the starting offset of its part.
+/// It tells such a merge apart from the merge of the temporary parts of one rebuilt projection, which runs without
+/// a mapping, because their `_parent_part_offset` already points to the new parent part and must not be shifted.
+class ConcatenatedPartOffsets final : public IMergedPartOffsets
+{
+public:
+    ConcatenatedPartOffsets()
+        : IMergedPartOffsets(0)
+    {
+        finalized = true;
+    }
+
+    void flush() override {}
 };
 
 

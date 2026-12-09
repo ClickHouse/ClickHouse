@@ -2207,7 +2207,8 @@ bool MergeTask::ExecuteAndFinalizeHorizontalPart::executeImpl() const
         }
 
         /// Record _part_offset mapping and remove unneeded columns
-        if (global_ctx->merged_part_offsets && global_ctx->parent_part == nullptr)
+        if (global_ctx->merged_part_offsets && global_ctx->parent_part == nullptr
+            && !typeid_cast<const ConcatenatedPartOffsets *>(global_ctx->merged_part_offsets.get()))
         {
             chassert(block.has("_part_index"));
             auto part_index_column = block.getByName("_part_index").column->convertToFullColumnIfSparse();
@@ -3928,26 +3929,31 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::createMergedStream() const
     for (const auto * projection : global_ctx->projections_to_merge)
     {
         /// If projection needs part offset mapping, add _part_index column to build this mapping.
-        /// Without a sorting key the merge concatenates the source parts, so no mapping is needed:
+        /// Without a sorting key the merge concatenates the source parts, so nothing is recorded:
         /// `_parent_part_offset` is shifted by the starting offset of the part (see MergeTreeSequentialSource).
         /// Such projections are merged only if the merge cannot drop rows, see prepareProjectionsToMergeAndRebuild.
         if (projection->with_parent_part_offset)
         {
-            chassert(global_ctx->metadata_snapshot->hasSortingKey() || global_ctx->rows_reduction == RowsReduction::None);
+            chassert(global_ctx->merged_part_offsets == nullptr);
             if (global_ctx->metadata_snapshot->hasSortingKey())
             {
-                chassert(global_ctx->merged_part_offsets == nullptr);
                 chassert(std::find(merging_column_names.begin(), merging_column_names.end(), "_part_index") == merging_column_names.end());
                 global_ctx->merged_part_offsets = make_merged_part_offsets();
                 merging_column_names.push_back("_part_index");
+            }
+            else
+            {
+                chassert(global_ctx->rows_reduction == RowsReduction::None);
+                global_ctx->merged_part_offsets = std::make_shared<ConcatenatedPartOffsets>();
             }
             break;
         }
     }
 
+    /// Text indexes need the recorded mapping, which also serves projections of a merge without a sorting key.
     if (!global_ctx->rebuild_text_indexes
         && !global_ctx->text_indexes_to_merge.empty()
-        && !global_ctx->merged_part_offsets)
+        && (!global_ctx->merged_part_offsets || typeid_cast<const ConcatenatedPartOffsets *>(global_ctx->merged_part_offsets.get())))
     {
         global_ctx->merged_part_offsets = make_merged_part_offsets();
         merging_column_names.push_back("_part_index");

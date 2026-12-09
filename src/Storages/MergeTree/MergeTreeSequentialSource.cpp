@@ -317,14 +317,13 @@ try
         auto pos = reader_header.getPositionByName(name);
         auto & result_column = result_columns.emplace_back(std::move(read_result.columns[pos]));
 
-        /// `_parent_part_offset` of a projection part read in a merge has to point to the merged parent part.
-        /// If the merge may reorder or drop rows, the offset is translated by `merged_part_offsets`.
-        /// Otherwise the merge concatenates the parent parts and the offset is shifted by the part's starting offset,
-        /// which is zero when a single part is read.
-        if (read_task_info->data_part_info->isProjectionPart() && name == "_parent_part_offset"
-            && (read_task_info->merged_part_offsets || read_task_info->part_starting_offset_in_query != 0))
+        /// `_parent_part_offset` of projection parts of different parent parts has to point to the merged parent part.
+        /// If the parent merge concatenates the parent parts, the offset is shifted by the part's starting offset,
+        /// otherwise it is translated by `merged_part_offsets`. A merge of the temporary parts of one rebuilt projection
+        /// has no `merged_part_offsets`: their offsets already point to the new parent part.
+        if (read_task_info->merged_part_offsets && read_task_info->data_part_info->isProjectionPart() && name == "_parent_part_offset")
         {
-            chassert(!read_task_info->merged_part_offsets || read_task_info->merged_part_offsets->isFinalized());
+            chassert(read_task_info->merged_part_offsets->isFinalized());
 
             /// `convertToFullColumnIfSparse` on a non-sparse column returns `getPtr()`, which shares
             /// the same column. We then need unique ownership to mutate the offset data below, so
@@ -332,7 +331,7 @@ try
             /// Hold the mutable pointer locally so the `assert_cast` below can produce a non-const reference.
             auto mutable_column = IColumn::mutate(result_column->convertToFullColumnIfSparse());
             auto & offset_data = assert_cast<ColumnUInt64 &>(*mutable_column).getData();
-            if (!read_task_info->merged_part_offsets)
+            if (typeid_cast<const ConcatenatedPartOffsets *>(read_task_info->merged_part_offsets.get()))
             {
                 for (auto & offset : offset_data)
                     offset += read_task_info->part_starting_offset_in_query;
