@@ -11,6 +11,7 @@
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <Common/checkStackSize.h>
 
 #include <IO/WriteBuffer.h>
 #include <IO/WriteHelpers.h>
@@ -595,6 +596,8 @@ QueryTreeNodePtr IQueryTreeNode::cloneAndReplace(const TableExpressionNodePtr & 
 
 ASTPtr IQueryTreeNode::toAST(const ConvertToASTOptions & options) const
 {
+    checkStackSize();
+
     auto converted_node = toASTImpl(options);
 
     if (auto * /*ast_with_alias*/ _ = dynamic_cast<ASTWithAlias *>(converted_node.get()))

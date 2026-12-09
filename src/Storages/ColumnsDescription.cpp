@@ -51,6 +51,7 @@
 #include <Storages/StorageDummy.h>
 #include <Common/Exception.h>
 #include <Common/StringUtils.h>
+#include <Common/checkStackSize.h>
 #include <Common/quoteString.h>
 #include <Common/randomSeed.h>
 #include <Common/typeid_cast.h>
@@ -1486,6 +1487,8 @@ void detectRecursiveDefaultCycles(
 
     std::function<void(const String &)> dfs = [&](const String & vertex)
     {
+        checkStackSize();
+
         auto & color = colors[vertex];
         if (color == Color::Black)
             return;
