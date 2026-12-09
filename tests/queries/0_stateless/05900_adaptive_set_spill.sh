@@ -85,7 +85,7 @@ SYSTEM FLUSH LOGS query_log;
 SELECT log_comment, if(type = 'QueryFinish', 'finished', errorCodeToName(exception_code)), ProfileEvents['SetsSpilledToDisk'],
     ProfileEvents['ExternalSetWritePart'] > 0
 FROM system.query_log
-WHERE type IN ('QueryFinish', 'ExceptionWhileProcessing') AND log_comment != ''
+WHERE type IN ('QueryFinish', 'ExceptionWhileProcessing') AND log_comment != '' AND current_database = currentDatabase()
 ORDER BY event_time_microseconds;
 SQL
 
