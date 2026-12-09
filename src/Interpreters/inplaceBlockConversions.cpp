@@ -516,6 +516,13 @@ void addDefaultRequiredExpressionsRecursively(
             if (block.has(column_name))
                 continue;
 
+            /// An alias with this name in the expression (`plus(p.size0, 9 AS p.size0)`) is found before the columns,
+            /// also in the bodies of the lambdas that do not bind the name themselves, so the identifiers refer to it.
+            NameSet expression_aliases;
+            collectLambdaBodyAliases(column_default_expr, expression_aliases);
+            if (expression_aliases.contains(name))
+                continue;
+
             /// The function `getSubcolumn` of the replacement must not call a callable alias with its name
             /// outside of the lambdas, see `collectLambdaBodyLambdaAliases`.
             if (hasFreeReference(column_default_expr, name, {}))
