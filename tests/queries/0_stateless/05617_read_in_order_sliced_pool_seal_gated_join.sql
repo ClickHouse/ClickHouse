@@ -12,6 +12,8 @@ SET optimize_read_in_order = 1;
 SET query_plan_read_in_order_through_join = 1;
 SET read_in_order_use_virtual_row = 1;
 SET read_in_order_use_sliced_pool = 1;
+-- A read with preliminary merges does not go through the pool.
+SET read_in_order_two_level_merge_threshold = 100;
 SET query_plan_optimize_join_order_randomize = 0;
 SET query_plan_join_swap_table = 'false';
 
