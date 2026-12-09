@@ -14,6 +14,11 @@
 #include <IO/CachedInMemoryReadBufferFromFile.h>
 #include <IO/ReadPipeline.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/Cached/CachedObjectStorage.h>
+#include <Common/NameResolutionFilter.h>
+#include "config.h"
+#if USE_AZURE_BLOB_STORAGE
+#include <Disks/DiskObjectStorage/ObjectStorages/AzureBlobStorage/AzureObjectStorage.h>
+#endif
 #include <Disks/DiskObjectStorage/Replication/ClusterConfiguration.h>
 #include <Disks/DiskObjectStorage/Replication/ObjectStorageRouter.h>
 #include <Interpreters/FileCache/FileCache.h>
@@ -1031,8 +1036,20 @@ void DiskObjectStorage::applyNewSettings(const Poco::Util::AbstractConfiguration
     /// The client is rebuilt unconditionally on config reload: this is where a server disk picks up changes that the
     /// settings comparison in `applyNewSettings` does not cover (e.g. the proxy configuration).
     for (const auto & [location, info] : cluster->getConfiguration())
-        object_storages->takePointingTo(location)->applyNewSettings(
+    {
+        const auto object_storage = object_storages->takePointingTo(location);
+        object_storage->applyNewSettings(
             config, info.config_prefix, context, IObjectStorage::ApplyNewSettingsOptions{.allow_client_change = true, .force_client_rebuild = true});
+
+#if USE_AZURE_BLOB_STORAGE
+        /// A disk from the server configuration is exempt from `check_name_resolution` (see `ObjectStorageFactory`),
+        /// and the reload may change the endpoint of an Azure disk: the new one is exempt as well. Only a disk of the
+        /// configuration is reloaded here, a disk created in SQL is not.
+        if (object_storage->getType() == ObjectStorageType::Azure)
+            for (const auto & uri : AzureObjectStorage::getURIsForRemoteHostFilter(*object_storage->getAzureBlobStorageConnectionParams()))
+                NameResolutionFilter::addInternalHost(uri.getHost());
+#endif
+    }
 
     {
         std::unique_lock lock(resource_mutex);
