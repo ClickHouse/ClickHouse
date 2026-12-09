@@ -1749,11 +1749,13 @@ MutationStageDecision AlterCommand::getMutationStageDecision(
         {
             /// The stored bytes do not change, but a projection computed from the column, as `toString(e) = 'a'` of an `Enum8`
             /// converted to `Int8`, keeps what it computed from the old values, so run the mutation that rebuilds it, see
-            /// `MutationsInterpreter::projectionComputesFromColumn`. A part may not store a column that has a default computed
-            /// from the column, which it then computes with the new type, while the column itself read as is converts the same.
+            /// `MutationsInterpreter::projectionComputesFromColumn`. A part may not store a column, as one added later, and then
+            /// computes it from its default with the new type, even for a projection that only reads the column. The table does
+            /// not know which parts store which columns, so it assumes a part that stores none, and the mutation rebuilds the
+            /// projection only of the parts that need it.
             if (reinterprets_values)
             {
-                auto is_computed_for_part = [&](const String & name) { return name != column_name; };
+                auto is_computed_for_part = [](const String &) { return true; };
                 decision.requires_mutation = std::ranges::any_of(
                     metadata.projections,
                     [&](const ProjectionDescription & projection)
