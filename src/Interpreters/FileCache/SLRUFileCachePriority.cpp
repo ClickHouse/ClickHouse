@@ -38,9 +38,10 @@ namespace
 {
     size_t getRatio(size_t total, double ratio, bool ceil = false)
     {
+        chassert(ratio > 0 && ratio < 1);
         if (ceil)
-            return static_cast<size_t>(std::ceil(static_cast<double>(total) * std::clamp(ratio, 0.0, 1.0)));
-        return std::lround(static_cast<double>(total) * std::clamp(ratio, 0.0, 1.0));
+            return static_cast<size_t>(std::ceil(static_cast<double>(total) * ratio));
+        return std::lround(static_cast<double>(total) * ratio);
     }
 }
 
@@ -209,8 +210,8 @@ IFileCachePriority::IteratorPtr SLRUFileCachePriority::addForRestore( /// NOLINT
 void SLRUFileCachePriority::iterate(IterateFunc func, FileCacheReserveStat & stat)
 {
     auto lock = getPriorityGuard().readLock();
-    protected_queue.iterateImpl(protected_queue.queue.begin(), func, stat, lock);
-    probationary_queue.iterateImpl(probationary_queue.queue.begin(), func, stat, lock);
+    protected_queue.iterateImpl(protected_queue.queue.begin(), func, stat, LRUFileCachePriority::LockedKeyPolicy::Wait, lock);
+    probationary_queue.iterateImpl(probationary_queue.queue.begin(), func, stat, LRUFileCachePriority::LockedKeyPolicy::Wait, lock);
 }
 
 void SLRUFileCachePriority::resetEvictionPos(EvictionCursor cursor)
