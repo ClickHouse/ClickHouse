@@ -1595,7 +1595,7 @@ static void checkSubscriptsExpansionDepth(size_t depth, size_t max_depth)
     checkStackSize();
 }
 
-static void collectIdentifierNames(const IAST * node, std::unordered_set<String> & names, size_t depth, size_t max_depth)
+static void collectIdentifierNames(const IAST * node, UnorderedSetWithMemoryTracking<String> & names, size_t depth, size_t max_depth)
 {
     checkSubscriptsExpansionDepth(depth, max_depth);
 
@@ -1632,7 +1632,7 @@ static ASTPtr applySubscripts(ASTPtr base, std::span<const ASTPtr> subscripts, s
             return base;
 
         /// The parameter of the lambda must not shadow identifiers in the remaining subscripts.
-        std::unordered_set<String> used_names;
+        UnorderedSetWithMemoryTracking<String> used_names;
         for (const auto & subscript : rest)
             if (subscript)
                 collectIdentifierNames(subscript.get(), used_names, 0, max_depth);
