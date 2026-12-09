@@ -64,11 +64,14 @@ namespace cg = cooperative_groups;
 
 /// Linear probing slows down fast past it. With 0.5, TPC-H A17 was 3% faster, and A18 ran out of the 24 GB of an A10G.
 constexpr double max_load = 0.7;
+/// Of a table that the device has room for beside the old one only at a higher load: a growth through the host instead took
+/// TPC-H A17 over SF1000 4 s of its 15.
+constexpr double max_dense_load = 0.85;
 /// Of a table where no statistics of the query tell how many groups it has, 1 MiB of keys and 1 MiB of each state. Of 1M
 /// slots, it took 8 times as much memory, for queries of few groups too, and queries of many, without the statistics, were
 /// faster, as the table grew less: of TPC-H, A17 took 0.079 s instead of 0.084 s, and two_keys 0.070 s instead of 0.075 s.
 constexpr size_t initial_capacity = 1UL << 17;
-/// Each growth waits for the streams and moves every group, with both tables on the device: by 4 times, A18 took 15 GB.
+/// Each growth moves every group, with both tables on the device: by 4 times, A18 took 15 GB.
 constexpr size_t min_growth = 2;
 /// Of the memory of the device, what a growth leaves to the batches of the readers, which take up to an eighth of it, see
 /// `ReadFromGPUCompressedColumns`, and to cuDF.
@@ -451,26 +454,56 @@ __global__ void rehashFromHostKernel(
     }
 }
 
-/// The memory of the device that an allocation from its memory pool may take: what the driver has free, and what the pool
-/// keeps of it unused.
+/// The memory of the device that a large allocation from its memory pool may take: what the driver has free once the pool
+/// gives back what it keeps unused. The pool keeps the memory of the old tables in pieces, of which a table twice as large
+/// does not fit: counting them as free, a growth of TPC-H A17 over SF1000 ran out of the device.
 size_t availableDeviceMemory(size_t & total)
 {
-    size_t free = 0;
-    checkCuda(cudaMemGetInfo(&free, &total), "Cannot get the memory of the device");
     int device = 0;
     checkCuda(cudaGetDevice(&device), "Cannot get the current device");
     cudaMemPool_t pool = nullptr;
     checkCuda(cudaDeviceGetDefaultMemPool(&pool, device), "Cannot get the memory pool of the device");
-    uint64_t reserved = 0;
-    uint64_t used = 0;
-    checkCuda(cudaMemPoolGetAttribute(pool, cudaMemPoolAttrReservedMemCurrent, &reserved), "Cannot get the memory the pool keeps");
-    checkCuda(cudaMemPoolGetAttribute(pool, cudaMemPoolAttrUsedMemCurrent, &used), "Cannot get the memory the pool gives");
-    return free + (reserved > used ? reserved - used : 0);
+    checkCuda(cudaMemPoolTrimTo(pool, 0), "Cannot give back the memory the pool keeps unused");
+    size_t free = 0;
+    checkCuda(cudaMemGetInfo(&free, &total), "Cannot get the memory of the device");
+    return free;
 }
 
-/// The slots of the old table, and the row of the empty key, into the new one.
-__global__ void rehashKernel(
-    SetRef set, unsigned long long * states, SetRef old_set, const unsigned long long * old_states, uint32_t states_per_slot)
+/// How a state of a slot of an old table goes into the same state of the new one: of a `count`, added, else by the operator
+/// of its aggregate, of the type of its values.
+struct StateMerge
+{
+    GPUAggregationKind kind = GPUAggregationKind::Count;
+    GPUElementType value_type = GPUElementType::UInt64;
+};
+
+static_assert(std::is_trivially_copyable_v<StateMerge>);
+
+__device__ void mergeState(const StateMerge & merge, unsigned long long * state, unsigned long long old)
+{
+    if (merge.kind == GPUAggregationKind::Count)
+    {
+        atomicAdd(state, old);
+        return;
+    }
+    dispatch(merge.value_type, merge.kind, [&](auto values, auto op)
+    {
+        using State = StateOf<typename decltype(values)::type>;
+        cudf::detail::genericAtomicOperation(reinterpret_cast<State *>(state), cuda::std::bit_cast<State>(old), op);
+    });
+}
+
+/// The slots of the old table, and the row of the empty key, into the new one, which the lanes add rows to meanwhile: the
+/// states are merged into those of the slot, which a lane may have made for the key before. `size` counts the keys of the
+/// old table already, and that of such a slot again, which is taken back.
+__global__ void mergeTableKernel(
+    SetRef set,
+    unsigned long long * states,
+    unsigned long long * size,
+    SetRef old_set,
+    const unsigned long long * old_states,
+    const StateMerge * merges,
+    uint32_t states_per_slot)
 {
     const Key * old_slots = slotsOf(old_set);
     for (size_t i = cudf::detail::grid_1d::global_thread_id(); i <= old_set.capacity(); i += cudf::detail::grid_1d::grid_stride())
@@ -480,10 +513,14 @@ __global__ void rehashKernel(
         {
             if (old_slots[i] == empty_slot)
                 continue;
-            slot = indexOf(set.insert_and_find(old_slots[i]).first, set);
+            const auto [found, inserted] = set.insert_and_find(old_slots[i]);
+            /// A pass made the slot of the key meanwhile, and counted it again.
+            if (!inserted)
+                cuda::atomic_ref<unsigned long long, cuda::thread_scope_device>(*size).fetch_sub(1, cuda::std::memory_order_relaxed);
+            slot = indexOf(found, set);
         }
         for (uint32_t s = 0; s < states_per_slot; ++s)
-            states[slot * states_per_slot + s] = old_states[i * states_per_slot + s];
+            mergeState(merges[s], states + slot * states_per_slot + s, old_states[i * states_per_slot + s]);
     }
 }
 
@@ -569,6 +606,7 @@ struct CucoGroupBy::Impl
         , aggregates(aggregates_.begin(), aggregates_.end())
         , stream(stream_)
         , device_initial_states(0, stream_)
+        , device_state_merges(0, stream_)
         , host_counts(num_lanes + 2)
         , size(stream)
         , empty_key_seen(stream)
@@ -597,12 +635,20 @@ struct CucoGroupBy::Impl
             aggregate_states.push_back(static_cast<uint32_t>(initial_states.size()));
             initial_states.push_back(identityOf(aggregate, value_types));
         }
+        state_merges.resize(initial_states.size());
+        for (size_t a = 0; a < aggregates.size(); ++a)
+        {
+            if (aggregates[a].aggregation != GPUAggregationKind::Count)
+                state_merges[aggregate_states[a]]
+                    = {.kind = aggregates[a].aggregation, .value_type = value_types[aggregates[a].column]};
+        }
         device_initial_states = cudf::detail::make_device_uvector_async(initial_states, stream, cudf::get_current_device_resource_ref());
+        device_state_merges = cudf::detail::make_device_uvector_async(state_merges, stream, cudf::get_current_device_resource_ref());
         size.set_value_to_zero_async(stream);
         empty_key_seen.set_value_to_zero_async(stream);
         /// So that the table does not grow at the last of the expected groups.
         const auto expected_capacity = static_cast<size_t>(static_cast<double>(expected_groups) / max_load * 1.1);
-        table = std::make_unique<Table>(std::max(initial_capacity, expected_capacity), device_initial_states, stream);
+        table = std::make_unique<Table>(std::max(initial_capacity, expected_capacity), max_load, device_initial_states, stream);
         memory_of_groups.table_bytes = table->bytes();
         grown.record(stream);
     }
@@ -744,10 +790,10 @@ struct CucoGroupBy::Impl
 private:
     struct Table
     {
-        Table(size_t requested, const rmm::device_uvector<unsigned long long> & initial_states, cuda::stream_ref stream)
+        Table(size_t requested, double load, const rmm::device_uvector<unsigned long long> & initial_states, cuda::stream_ref stream)
             : set(requested, cuco::empty_key<Key>{empty_slot}, {}, {}, {}, {}, rmm::mr::polymorphic_allocator<char>{}, stream)
             , capacity(set.capacity())
-            , limit(static_cast<unsigned long long>(static_cast<double>(capacity) * max_load))
+            , limit(static_cast<unsigned long long>(static_cast<double>(capacity) * load))
             , all_states((capacity + 1) * initial_states.size() * sizeof(unsigned long long), stream)
         {
             const size_t num_states = (capacity + 1) * initial_states.size();
@@ -909,14 +955,15 @@ private:
         }
     }
 
-    /// Once every batch so far is in, to a table with room for `more_keys` keys past the limit: by `min_growth` times, or
-    /// less where the device has no room for it, but `needed` at least. Through the host where the device has no room for
-    /// both tables.
+    /// To a table with room for `more_keys` keys past the limit: by `min_growth` times, or less where the device has no room
+    /// for it, but `needed` at least. The lanes add their next passes to the new table as soon as it is made, while the
+    /// groups of the old one, once the passes so far are done with it, are merged into it. Through the host where the
+    /// device has no room for the new table beside the old one even at `max_dense_load`: then every pass waits for it.
+    ///
+    /// The new table has room for the keys of the old one: `size` counts them, and a pass reserves a place past them. A key
+    /// that a pass adds before the old table is merged is counted again, which the merge takes back.
     void grow(size_t more_keys)
     {
-        for (const auto & last_pass : last_passes)
-            if (last_pass)
-                stream.wait(*last_pass);
         const auto needed = static_cast<size_t>(static_cast<double>(table->limit + more_keys) / max_load) + 1;
         const size_t slot_bytes = sizeof(Key) + statesPerSlot() * sizeof(unsigned long long);
 
@@ -931,17 +978,26 @@ private:
                  + " bytes does not fit in the memory of the device: " + std::to_string(available + table->bytes())
                  + " bytes of it are free with the table, " + std::to_string(left) + " of them are left to the rest")
                     .c_str());
-        const size_t requested = std::max(needed, std::min(min_growth * table->capacity, room_without_old));
-        const bool through_host = requested * slot_bytes + left > available;
+        /// Of the slots of a table that the device has room for beside the old one: as many as it has room for, up to
+        /// `wanted`, at `max_load`, or else at `max_dense_load`. Through the host only where it has room for neither.
+        const size_t room_with_old = available > left ? (available - left) / slot_bytes : 0;
+        const size_t wanted = std::max(needed, std::min(min_growth * table->capacity, room_without_old));
+        const auto needed_dense = static_cast<size_t>(static_cast<double>(table->limit + more_keys) / max_dense_load) + 1;
+        const bool through_host = needed_dense > room_with_old;
+        const double load = needed > room_with_old && !through_host ? max_dense_load : max_load;
+        const size_t requested = through_host ? wanted : std::min(wanted, room_with_old);
 
-        /// From where every lane is done with the old table, to where the new one takes batches.
         auto & [growth_start, growth_end] = growth_events.emplace_back(nullptr, nullptr);
         checkCuda(cudaEventCreate(&growth_start), "Cannot create a CUDA event");
         checkCuda(cudaEventCreate(&growth_end), "Cannot create a CUDA event");
-        checkCuda(cudaEventRecord(growth_start, stream.get()), "Cannot record a CUDA event");
 
         if (through_host)
         {
+            for (const auto & last_pass : last_passes)
+                if (last_pass)
+                    stream.wait(*last_pass);
+            /// From where every lane is done with the old table, to where the new one takes batches.
+            checkCuda(cudaEventRecord(growth_start, stream.get()), "Cannot record a CUDA event");
             try
             {
                 growThroughHost(requested);
@@ -955,15 +1011,24 @@ private:
         }
         else
         {
-            auto bigger = std::make_unique<Table>(requested, device_initial_states, stream);
-            rehashKernel<<<blocksFor(table->capacity + 1), block_size, 0, stream.get()>>>(
-                bigger->ref(), bigger->states(), table->ref(), table->states(), statesPerSlot());
-            checkLaunch("Cannot launch the kernel that grows the hash table of a `GROUP BY`");
+            /// The passes from here wait for the new table to be made, and no more.
+            auto bigger = std::make_unique<Table>(requested, load, device_initial_states, stream);
+            grown.record(stream);
+            for (const auto & last_pass : last_passes)
+                if (last_pass)
+                    stream.wait(*last_pass);
+            /// The merge, while the lanes add their passes to the new table.
+            checkCuda(cudaEventRecord(growth_start, stream.get()), "Cannot record a CUDA event");
+            mergeTableKernel<<<blocksFor(table->capacity + 1), block_size, 0, stream.get()>>>(
+                bigger->ref(), bigger->states(), size.data(), table->ref(), table->states(), device_state_merges.data(), statesPerSlot());
+            checkLaunch("Cannot launch the kernel that merges the old hash table of a `GROUP BY` into the new one");
+            /// Freed in the order of `stream`, after the merge.
             table = std::move(bigger);
         }
         ++generation;
         checkCuda(cudaEventRecord(growth_end, stream.get()), "Cannot record a CUDA event");
-        grown.record(stream);
+        if (through_host)
+            grown.record(stream);
         ++memory_of_groups.growths;
         memory_of_groups.growths_through_host += through_host ? 1 : 0;
         memory_of_groups.table_bytes = std::max(memory_of_groups.table_bytes, table->bytes());
@@ -986,7 +1051,7 @@ private:
         checkCuda(cudaStreamSynchronize(stream.get()), "Cannot wait for the hash table of a `GROUP BY` to be copied to the host");
         table.reset();
 
-        auto bigger = std::make_unique<Table>(requested, device_initial_states, stream);
+        auto bigger = std::make_unique<Table>(requested, max_load, device_initial_states, stream);
         const size_t at_once = std::min(old_capacity, slots_moved_at_once);
         rmm::device_buffer device_keys(at_once * sizeof(Key), stream);
         rmm::device_buffer device_states(at_once * states_per_slot * sizeof(unsigned long long), stream);
@@ -1065,6 +1130,11 @@ private:
         gatherKernel<<<blocksFor(table->capacity + 1), block_size, 0, stream.get()>>>(
             table->ref(), table->states(), statesPerSlot(), empty_key != 0, output, num_gathered.data());
         checkLaunch("Cannot launch the kernel that gathers the groups of a `GROUP BY`");
+        /// The parts are views of `num_groups` rows of the outputs, which the kernel must have filled.
+        const unsigned long long gathered = num_gathered.value(stream);
+        if (gathered != num_groups)
+            throwGPUError(
+                ("gathered " + std::to_string(gathered) + " groups of a `GROUP BY` of " + std::to_string(num_groups) + " counted").c_str());
         unpackStrings();
 
         table.reset();
@@ -1123,6 +1193,9 @@ private:
     /// Of a slot: the identity of each aggregate, and a count of 0.
     std::vector<unsigned long long> initial_states;
     rmm::device_uvector<unsigned long long> device_initial_states;
+    /// Of each state of a slot, on the host until their copy to the device is done, see `mergeTableKernel`.
+    std::vector<StateMerge> state_merges;
+    rmm::device_uvector<StateMerge> device_state_merges;
     /// Of the results, on the host until their copy to the device is done.
     std::vector<Result> host_results;
     /// Of each aggregate, as in `Aggregate::state`.
