@@ -20,4 +20,8 @@ SQLQueryPiece fromSelectorSampleTimestamps(const PrometheusQueryTree::InstantSel
 /// http_requests{job="prometheus"}[20m]
 SQLQueryPiece fromSelector(const PrometheusQueryTree::RangeSelector * range_selector_node, ConverterContext & context);
 
+/// Makes a SQL query evaluating `values` over the samples of each series on its shard, and collecting the grids:
+/// it outputs the columns `group` and `values`. Used when all samples of each series are on one shard.
+ASTPtr selectGridsOnShards(const ShardSelector & shard_selector, ASTPtr values, const ConverterContext & context);
+
 }
