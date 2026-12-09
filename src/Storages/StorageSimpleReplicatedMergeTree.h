@@ -615,6 +615,9 @@ private:
 
     void restartingTask();
     void tryInitializeReplica();
+    /// Throws `INCOMPATIBLE_COLUMNS` if the replica has applied the latest version of the metadata in Keeper,
+    /// but its local structure is different, for example, if the table is attached with a different definition.
+    void checkLocalStructureIsTheSameAsInKeeper(const zkutil::ZooKeeperPtr & zookeeper);
     void activateReplica(const zkutil::ZooKeeperPtr & zookeeper);
     void partialShutdown();
 

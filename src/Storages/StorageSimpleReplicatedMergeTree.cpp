@@ -100,6 +100,7 @@ namespace ErrorCodes
 {
     extern const int ABORTED;
     extern const int BAD_ARGUMENTS;
+    extern const int CANNOT_ASSIGN_ALTER;
     extern const int CHECKSUM_DOESNT_MATCH;
     extern const int DUPLICATE_DATA_PART;
     extern const int INCOMPATIBLE_COLUMNS;
@@ -1114,12 +1115,12 @@ void StorageSimpleReplicatedMergeTree::applyMetadataChangesToCreateQueryForBacku
 
         auto current_metadata = getInMemoryMetadataPtr(getContext(), false);
 
+        /// The definition is rewritten even if this replica has the same version of the metadata as Keeper:
+        /// the query was captured before this method was called, and the replica could apply a new version in between,
+        /// so the version of the replica does not tell which version the query has.
         /// The settings and the comment of the table are not replicated, so they are taken from this replica.
-        if (stat.version > current_metadata->getMetadataVersion())
-        {
-            auto metadata_from_keeper = buildMetadataFromKeeper(metadata_str, columns_str, stat.version, current_metadata, getContext());
-            applyMetadataChangesToCreateQuery(create_query, metadata_from_keeper, getContext(), /*validate_new_create_query=*/ false);
-        }
+        auto metadata_from_keeper = buildMetadataFromKeeper(metadata_str, columns_str, stat.version, current_metadata, getContext());
+        applyMetadataChangesToCreateQuery(create_query, metadata_from_keeper, getContext(), /*validate_new_create_query=*/ false);
         return;
     }
 }
@@ -1228,6 +1229,9 @@ void StorageSimpleReplicatedMergeTree::tryInitializeReplica()
         return;
     }
 
+    if (!is_initialized)
+        checkLocalStructureIsTheSameAsInKeeper(zookeeper);
+
     activateReplica(zookeeper);
 
     if (!is_initialized)
@@ -1271,6 +1275,56 @@ void StorageSimpleReplicatedMergeTree::tryInitializeReplica()
     background_operations_assignee.start();
 
     LOG_INFO(log, "The replica is initialized");
+}
+
+void StorageSimpleReplicatedMergeTree::checkLocalStructureIsTheSameAsInKeeper(const zkutil::ZooKeeperPtr & zookeeper)
+{
+    /// The table is attached with the definition from its local metadata or from an `ATTACH` query with the full definition.
+    /// Keeper does not store the structure of each replica, only the version that the replica has applied.
+    /// If the replica has not applied the latest version, it applies the structure from Keeper, see `syncMetadataWithKeeper`,
+    /// and its local structure is replaced. Otherwise the local structure must be the same as in Keeper:
+    /// the replica would read and write the data with a structure that differs from the other replicas.
+    /// Like `ReplicatedMergeTree`, the replica remains in readonly mode in this case.
+    const String metadata_path = zkutil::joinZooKeeperPath(zookeeper_path, "metadata");
+    const String columns_path = zkutil::joinZooKeeperPath(zookeeper_path, "columns");
+
+    /// The metadata and the columns are changed in one transaction but they are read by two requests.
+    Coordination::Stat metadata_stat;
+    String metadata_from_keeper_str = zookeeper->get(metadata_path, &metadata_stat);
+    String columns_from_keeper_str = zookeeper->get(columns_path);
+    String applied_metadata_version_str = zookeeper->get(zkutil::joinZooKeeperPath(replica_path, "metadata_version"));
+
+    Coordination::Stat metadata_stat_after;
+    zookeeper->get(metadata_path, &metadata_stat_after);
+    if (metadata_stat_after.version != metadata_stat.version)
+        throw Exception(ErrorCodes::CANNOT_ASSIGN_ALTER, "The metadata of the table was changed while it was being read from Keeper, will try again");
+
+    if (parse<Int32>(applied_metadata_version_str) != metadata_stat.version)
+        return;
+
+    auto metadata_snapshot = getInMemoryMetadataPtr(getContext(), false);
+
+    auto metadata_from_keeper = ReplicatedMergeTreeTableMetadata::parseAndNormalize(
+        metadata_from_keeper_str,
+        metadata_snapshot->getColumns(),
+        metadata_snapshot->add_minmax_index_for_numeric_columns,
+        metadata_snapshot->add_minmax_index_for_string_columns,
+        getContext());
+
+    ReplicatedMergeTreeTableMetadata local_metadata(*this, metadata_snapshot);
+    const bool is_metadata_equal = local_metadata.checkEquals(metadata_from_keeper, metadata_snapshot->getColumns(), metadata_snapshot->virtuals,
+        getStorageID().getNameForLogs(), getContext(), /*check_index_granularity=*/ true, /*strict_check=*/ true, log.load());
+
+    if (!is_metadata_equal)
+        throw Exception(ErrorCodes::INCOMPATIBLE_COLUMNS,
+            "The structure of the table in Keeper at {} (version {}) is different from the structure of the local table",
+            zookeeper_path, metadata_stat.version);
+
+    auto columns_from_keeper = ColumnsDescription::parse(columns_from_keeper_str);
+    if (columns_from_keeper != metadata_snapshot->getColumns())
+        throw Exception(ErrorCodes::INCOMPATIBLE_COLUMNS,
+            "The columns of the table in Keeper (version {}) are different from the columns of the local table. Local columns:\n{}\nColumns in Keeper:\n{}",
+            metadata_stat.version, metadata_snapshot->getColumns().toString(true), columns_from_keeper.toString(true));
 }
 
 void StorageSimpleReplicatedMergeTree::activateReplica(const zkutil::ZooKeeperPtr & zookeeper)
@@ -3360,28 +3414,59 @@ bool StorageSimpleReplicatedMergeTree::tryUseExistingLocalPart(
         return false;
     }
 
-    /// The part is compared with the checksums of the common set of parts, and the replica is registered as having it.
-    try
+    /// The part is compared with the checksums of the common set of parts. The entry is not changed here:
+    /// the replica is registered as having the part only after the part is added to the working set, as in `fetchPart`.
+    /// The queries that wait for the replicas (an `INSERT` with a quorum, a query with `alter_sync`) read the registration,
+    /// and when such a query returns, the queries on the replica must see the part.
     {
-        if (!registerReplicaForPart(zookeeper, part_info, part_name, getPartHeader(part)))
+        String data;
+        if (!zookeeper->tryGet(getPartPath(part_info, part_name), data))
             return false;
-    }
-    catch (const Exception & e)
-    {
-        if (e.code() != ErrorCodes::CHECKSUM_DOESNT_MATCH)
-            throw;
 
-        LOG_WARNING(log, "The part {} on disk {} differs from the part of the common set of parts, it will not be used: {}",
-            part_name, part_disk->getName(), e.message());
-        return false;
+        auto entry = PartEntry::parse(data);
+        if (entry.type == PartEntry::Type::Drop)
+            return false;
+
+        try
+        {
+            checkPartHeaderInEntry(zookeeper, entry, getPartHeader(part), part_name);
+        }
+        catch (const Exception & e)
+        {
+            if (e.code() != ErrorCodes::CHECKSUM_DOESNT_MATCH)
+                throw;
+
+            LOG_WARNING(log, "The part {} on disk {} differs from the part of the common set of parts, it will not be used: {}",
+                part_name, part_disk->getName(), e.message());
+            return false;
+        }
+
+        /// Nobody has produced the part yet: for example, the replica that has written it to the storage has not registered itself
+        /// as having it. The checksums to compare with are not known, so the replica will look at the part again later.
+        if (!entry.isProduced())
+        {
+            LOG_DEBUG(log, "The part {} exists on disk {}, but no replica is registered as having it yet. It will be looked at again later",
+                part_name, part_disk->getName());
+            return false;
+        }
+    }
+
+    /// The part is remembered before it is added: if the registration below fails, it is repeated by `syncWithKeeper`,
+    /// see `registerReplicaForObtainedParts`, and if the part is not added, `registerReplicaForObtainedParts` forgets it.
+    {
+        std::lock_guard lock(state_mutex);
+        parts_to_register.insert(part_name);
     }
 
     Transaction transaction(*this, NO_TRANSACTION_RAW);
-    if (!addPartToWorkingSetIfNeeded(part, transaction, /*check_common_set=*/ false, /*replaced_parts=*/ nullptr, /*is_in_place=*/ true))
+    if (!addPartToWorkingSetIfNeeded(part, transaction, /*check_common_set=*/ true, /*replaced_parts=*/ nullptr, /*is_in_place=*/ true))
     {
-        unregisterReplicaForPart(zookeeper, part_info, part_name);
+        std::lock_guard lock(state_mutex);
+        parts_to_register.erase(part_name);
         return false;
     }
+
+    registerReplicaForObtainedPart(zookeeper, part_info, part_name);
 
     prewarmCachesForObtainedPart(part);
 
