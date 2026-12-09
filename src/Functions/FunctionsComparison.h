@@ -41,6 +41,7 @@
 #include <Interpreters/castColumn.h>
 #include <Interpreters/convertFieldToType.h>
 #include <Functions/ComparisonNames.h>
+#include <algorithm>
 #include <array>
 #include <type_traits>
 
@@ -2009,12 +2010,19 @@ private:
         const auto & const_elements = gathered.element_args[const_side];
         const auto & other_elements = gathered.element_args[other_side];
         const auto & positions = gathered.deferred_positions;
-        const size_t num_positions = const_elements.column->size();
+        verdict.resize(gathered.num_elements);
+        if (gathered.num_elements == 0)
+            return;
+
+        /// Only the positions of the current window are gathered, so the groups span them rather than the whole
+        /// constant, which can be much longer.
+        const size_t min_position = *std::min_element(positions.begin(), positions.end());
+        const size_t num_positions = *std::max_element(positions.begin(), positions.end()) - min_position + 1;
 
         /// The gathered pairs grouped by the position of the constant element, in their order.
         PaddedPODArray<size_t> group_begin(num_positions + 1, 0);
         for (size_t j = 0; j < gathered.num_elements; ++j)
-            ++group_begin[positions[j] + 1];
+            ++group_begin[positions[j] - min_position + 1];
         for (size_t p = 0; p < num_positions; ++p)
             group_begin[p + 1] += group_begin[p];
         PaddedPODArray<size_t> group_fill;
@@ -2022,16 +2030,17 @@ private:
         auto grouped = ColumnUInt64::create(gathered.num_elements);
         auto & grouped_data = grouped->getData();
         for (size_t j = 0; j < gathered.num_elements; ++j)
-            grouped_data[group_fill[positions[j]]++] = j;
+            grouped_data[group_fill[positions[j] - min_position]++] = j;
 
-        verdict.resize(gathered.num_elements);
         PaddedPODArray<Int8> group_verdict;
-        for (size_t p = 0; p < num_positions; ++p)
+        for (size_t group = 0; group < num_positions; ++group)
         {
-            const size_t begin = group_begin[p];
-            const size_t rows = group_begin[p + 1] - begin;
+            const size_t begin = group_begin[group];
+            const size_t rows = group_begin[group + 1] - begin;
             if (rows == 0)
                 continue;
+            /// The position in the elements of the constant row.
+            const size_t p = min_position + group;
 
             /// The verdict of a pair with a NULL is not used: the callers decide it by the NULL flags. The nested
             /// value of a NULL holds hidden default bytes, which must not be compared as a constant, because the
@@ -2361,6 +2370,19 @@ private:
         /// When leastSupertype does not exist (e.g. `Array(UInt64)` vs `Array(Int64)`), the arrays are compared lexicographically
         /// element-by-element with the accurate scalar comparison.
         return executeArrayLexicographic(c0, c1, input_rows_count);
+    }
+
+    /// The parameters of the comparisons of the elements of arrays compared lexicographically. An element of a
+    /// constant array is not a literal of the query: depending on how the elements are gathered, it is compared
+    /// either as a full column or as a `ColumnConst` (see `GatheredArrayElements::deferred_side`), and the hidden
+    /// default bytes of a NULL (also inside a `Nullable` tuple element) are compared too. So it is not validated
+    /// as the name of an `Enum` element (`validate_enum_literals_in_operators`): a name that is not an element is
+    /// not equal to any of them, whatever the gathering strategy.
+    [[nodiscard]] ComparisonParams arrayElementParams() const
+    {
+        ComparisonParams element_params = params;
+        element_params.validate_enum_literals_in_operators = false;
+        return element_params;
     }
 
     /// Implemented as a template specialization per operator (`=`, `!=`, `<`, `<=`, `>`, `>=` and the null-safe variants)

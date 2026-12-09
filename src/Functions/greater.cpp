@@ -69,9 +69,9 @@ ColumnPtr FunctionComparison<GreaterOp, NameGreater>::executeArrayLexicographic(
     size_t input_rows_count) const
 {
     FunctionOverloadResolverPtr equals_resolver
-        = std::make_unique<FunctionToOverloadResolverAdaptor>(std::make_shared<FunctionEquals>(params));
+        = std::make_unique<FunctionToOverloadResolverAdaptor>(std::make_shared<FunctionEquals>(arrayElementParams()));
     FunctionOverloadResolverPtr order_resolver
-        = std::make_unique<FunctionToOverloadResolverAdaptor>(std::make_shared<FunctionGreater>(params));
+        = std::make_unique<FunctionToOverloadResolverAdaptor>(std::make_shared<FunctionGreater>(arrayElementParams()));
 
     return executeArrayLexicographicLessGreaterImpl(
         equals_resolver,

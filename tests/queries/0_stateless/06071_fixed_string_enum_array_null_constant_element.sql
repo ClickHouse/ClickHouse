@@ -15,5 +15,15 @@ SELECT [materialize(CAST('a' AS Enum8('a' = 1))), materialize(CAST('a' AS Enum8(
 SELECT [materialize(CAST('a' AS Enum8('a' = 1))), materialize(CAST('a' AS Enum8('a' = 1)))]
     < [CAST('a' AS Nullable(FixedString(65))), CAST(NULL AS Nullable(FixedString(65)))];
 
--- A name that is not an element of the `Enum` is still rejected.
-SELECT [materialize(CAST('a' AS Enum8('a' = 1)))] = [CAST('b' AS Nullable(FixedString(65)))]; -- { serverError UNKNOWN_ELEMENT_OF_ENUM }
+-- An element of a constant array is not validated as an `Enum` name, whether it is gathered (a short
+-- `FixedString`) or compared as a constant (a long one): a name that is not an element is not equal.
+SELECT [materialize(CAST('a' AS Enum8('a' = 1)))] = [CAST('b' AS Nullable(FixedString(65)))];
+SELECT [materialize(CAST('a' AS Enum8('a' = 1)))] = [CAST('b' AS Nullable(FixedString(2)))];
+SELECT [materialize(CAST('a' AS Enum8('a' = 1)))] = [toFixedString('b', 65)];
+SELECT [materialize(CAST('a' AS Enum8('a' = 1)))] = [toFixedString('b', 2)];
+
+-- A NULL `Nullable` tuple nested in a non-NULL element of a constant array.
+WITH
+    tuple(materialize(CAST(tuple('a') AS Nullable(Tuple(Enum8('a' = 1)))))) AS l,
+    tuple(CAST(NULL AS Nullable(Tuple(FixedString(65))))) AS r
+SELECT [l] < [r], [l] = [r], isNotDistinctFrom([l], [r]), isDistinctFrom([l], [r]);

@@ -63,7 +63,7 @@ ColumnPtr FunctionComparison<EqualsOp, NameEquals>::executeArrayLexicographic(
     /// Array element equality is null-as-value at every nesting level, so use the null-safe equals
     /// comparator: it returns a definite UInt8
     FunctionOverloadResolverPtr equals_resolver
-        = std::make_unique<FunctionToOverloadResolverAdaptor>(std::make_shared<FunctionIsNotDistinctFrom>(params));
+        = std::make_unique<FunctionToOverloadResolverAdaptor>(std::make_shared<FunctionIsNotDistinctFrom>(arrayElementParams()));
 
     return executeArrayLexicographicEqualityImpl(
         equals_resolver,
