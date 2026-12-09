@@ -37,7 +37,7 @@ public:
     /// Hands the queued batches to the senders and returns without waiting for a worker's reply.
     void flush();
     bool waitForStage(const String & stage_name, std::optional<UInt64> timeout_ms);
-    /// Cancels and forgets the query's tasks on their workers.
+    /// Cancels the query's tasks on their workers and cleans the query up there.
     void cleanup();
 
 private:

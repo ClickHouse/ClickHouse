@@ -34,11 +34,8 @@ public:
 
     enum Result
     {
-        Ok = 0,
-        UnknownTaskId = 1,
         TaskRunnig = 2,
         TaskFinished = 3,
-        TaskCancelled = 4,
         TaskFailed = 5,
         /// The task has failed and still frees its resources, e.g. removes its spilled data.
         TaskFailing = 6,
@@ -54,7 +51,7 @@ public:
         /// Log lines drained on this poll together with the loss counters; set only when the task
         /// collects logs (see `setupTask`).
         std::optional<TaskLogsPayload> logs;
-        /// What the coordinator asked to collect at `start_tasks`; empty for an unknown task id.
+        /// What the coordinator asked to collect at `start_tasks`.
         TaskCollectors collectors;
     };
 
@@ -84,10 +81,6 @@ public:
     /// retried open leaves the earlier entry unused until it expires.
     OpenedQuery openQuery(const String & unique_query_id);
 
-    /// Extends the lease of the query open under `token`; false when the worker does not know the token: it restarted, or the
-    /// query expired or was cleaned up.
-    bool renewQuery(const String & unique_query_id, const String & token);
-
     enum class StartResult
     {
         Started,
@@ -99,8 +92,6 @@ public:
     /// task that cannot be scheduled fails the call; the tasks scheduled before it keep running.
     StartResult startTasks(const String & unique_query_id, const String & token, DistributedQueryTaskBatch batch,
         const String & unique_temp_file_path, const TaskCollectors & collectors);
-    TaskStatus getStatus(const String & task_id, UInt64 wait_milliseconds);
-
     struct TaskStatusEntry
     {
         String task_id;
@@ -122,7 +113,6 @@ public:
     void cancelQuery(const String & unique_query_id, const String & token);
     /// Closes the token, cancels its tasks still running and drops it once they have ended; an unknown token is ignored.
     void cleanupQuery(const String & unique_query_id, const String & token);
-    Result forgetTask(const String & task_id);
 
     void shutdown();
 
@@ -181,7 +171,7 @@ private:
         std::shared_ptr<Progress> progress = std::make_shared<Progress>();
         /// What the coordinator asked to collect for this task; decides which payloads a status reply carries.
         TaskCollectors collectors;
-        /// Filled by the task's setup only when logs are collected; drained by `getStatus`.
+        /// Filled by the task's setup only when logs are collected; drained by `getStatuses`.
         std::shared_ptr<LogsQueueSlot> logs_queue = std::make_shared<LogsQueueSlot>();
         /// Lines handed to status replies so far.
         std::shared_ptr<ForwardedLogsCounter> forwarded_logs = std::make_shared<ForwardedLogsCounter>();

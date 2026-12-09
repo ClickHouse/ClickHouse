@@ -17,7 +17,7 @@ class ReadBuffer;
 /// `BlockInfo` and no custom serialization, and every build reads it.
 constexpr UInt64 STATELESS_WORKER_PAYLOAD_NATIVE_REVISION = 0;
 
-/// Payload tags of a `get_status` reply. A new payload shape gets a new tag; unknown tags are skipped by length.
+/// Payload tags of a task status. A new payload shape gets a new tag; unknown tags are skipped by length.
 constexpr UInt64 TASK_STATUS_PAYLOAD_END = 0;
 constexpr UInt64 TASK_STATUS_PAYLOAD_LOGS = 1;
 
@@ -44,9 +44,7 @@ struct TaskLogsPayload
 
 struct DistributedQueryTaskStatus
 {
-    /// `Running`, `Failing`, `Finished`, `Cancelled`, `Failed` or `Unknown task`. A `Failing` task has
-    /// failed and still frees its resources. An older coordinator takes it as `Failed` and forgets the
-    /// task, which then ends on its own.
+    /// `Running`, `Failing`, `Finished` or `Failed`. A `Failing` task has failed and still frees its resources.
     String status;
     String error_message;
     Progress progress;

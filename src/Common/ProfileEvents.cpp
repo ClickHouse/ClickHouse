@@ -1666,7 +1666,6 @@ The server successfully detected this situation and will download merged part fr
     M(DistributedPlanQueryCancelRequests, "Number of `cancel_query` requests a distributed query sent to stateless workers when it was torn down with tasks still unfinished there.", ValueType::Number) \
     M(DistributedPlanQueryCleanupRequests, "Number of `cleanup_query` requests a distributed query sent to the stateless workers it was opened on.", ValueType::Number) \
     M(DistributedPlanTaskStatusRequests, "Number of `get_statuses` requests a distributed query sent to stateless workers, each polling the query's tasks on one worker.", ValueType::Number) \
-    M(DistributedPlanQueryRenewRequests, "Number of `renew_query` requests a distributed query sent to stateless workers that got no status poll for a third of its lease there.", ValueType::Number) \
     M(DistributedPlanLocalExecution, "Set to 1 when a make_distributed_plan query was executed in-process via the local executor (distributed_plan_execute_locally) instead of being dispatched to remote workers.", ValueType::Number) \
     M(DistributedPlanHostsUsed, "Number of distinct hosts that were assigned at least one task when executing a query with make_distributed_plan.", ValueType::Number) \
     M(DistributedPlanWorkerPartsReceived, "Number of data parts the coordinator assigned to a worker of a distributed query plan, summed over the bucketed reads a query runs on that worker. A part assigned to several buckets counts once per read.", ValueType::Number) \

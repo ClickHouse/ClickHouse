@@ -265,16 +265,6 @@ void StatelessTaskExecutor::renewLocked(QueryEntry & query)
         query.expires_at = now + std::chrono::milliseconds(query.lease_ms);
 }
 
-bool StatelessTaskExecutor::renewQuery(const String & unique_query_id, const String & token)
-{
-    std::lock_guard lock(tasks_mutex);
-    auto * query = findQueryLocked(unique_query_id, token);
-    if (!query || std::chrono::steady_clock::now() >= query->expires_at)
-        return false;
-    renewLocked(*query);
-    return true;
-}
-
 StatelessTaskExecutor::QueryEntry * StatelessTaskExecutor::findQueryLocked(const String & unique_query_id, const String & token)
 {
     auto it = queries.find(token);
@@ -386,7 +376,7 @@ void StatelessTaskExecutor::scheduleTask(const String & unique_task_id, TaskStat
         query_wakeup = task_state->query_wakeup, task_promise, is_task_cancelled, update_progress, report_failure] mutable
     {
         /// The promise must be fulfilled strictly after the last log line of this task:
-        /// `getStatus` treats a ready future as a terminal state
+        /// `getStatuses` treats a ready future as a terminal state
         std::optional<TaskFailure> task_failure;
         try
         {
@@ -443,7 +433,7 @@ void StatelessTaskExecutor::scheduleTask(const String & unique_task_id, TaskStat
     catch (...)
     {
         /// The pool refused the task (e.g. saturated or shutting down). Drop the
-        /// half-published entry so `get_status` doesn't report "running" forever
+        /// half-published entry so `get_statuses` doesn't report "running" forever
         /// for a task no thread is executing, and complete the promise with the
         /// scheduling exception so future waiters fail fast.
         task_promise->set_value(currentTaskFailure());
@@ -484,48 +474,6 @@ std::optional<TaskLogsPayload> drainLogs(const InternalTextLogsQueuePtr & logs_q
     return result;
 }
 
-}
-
-StatelessTaskExecutor::TaskStatus StatelessTaskExecutor::getStatus(const String & task_id, UInt64 wait_milliseconds)
-{
-    /// Make a copy of task completion future to wait for it outside of the lock
-    std::shared_future<std::optional<TaskFailure>> completion_future;
-    std::shared_ptr<Progress> progress;
-    std::shared_ptr<LogsQueueSlot> logs_queue;
-    std::shared_ptr<ForwardedLogsCounter> forwarded_logs;
-    std::shared_ptr<FailureSlot> failure_slot;
-    TaskCollectors collectors;
-    {
-        std::lock_guard lock(tasks_mutex);
-        auto it = tasks.find(task_id);
-        if (it == tasks.end())
-            return TaskStatus{Result::UnknownTaskId, "", {}, 0, std::nullopt, {}};
-        completion_future = it->second->completion_future;
-        progress = it->second->progress;
-        logs_queue = it->second->logs_queue;
-        forwarded_logs = it->second->forwarded_logs;
-        failure_slot = it->second->failure;
-        collectors = it->second->collectors;
-    }
-
-    if (completion_future.valid() && completion_future.wait_for(std::chrono::milliseconds(wait_milliseconds)) == std::future_status::timeout)
-    {
-        auto logs = drainLogs(logs_queue->get(), *forwarded_logs);
-        Progress progress_delta = progress->fetchAndResetPiecewiseAtomically();
-        if (auto failure = failure_slot->get())
-            return TaskStatus{Result::TaskFailing, failure->message, std::move(progress_delta), failure->code, std::move(logs), collectors};
-        return TaskStatus{Result::TaskRunnig, "", std::move(progress_delta), 0, std::move(logs), collectors};
-    }
-
-    /// Drain only after the future is ready
-    auto logs = drainLogs(logs_queue->get(), *forwarded_logs);
-    Progress progress_delta = progress->fetchAndResetPiecewiseAtomically();
-    const auto & failure = completion_future.get();
-
-    if (!failure)
-        return TaskStatus{Result::TaskFinished, "", std::move(progress_delta), 0, std::move(logs), collectors};
-    else
-        return TaskStatus{Result::TaskFailed, failure->message, std::move(progress_delta), failure->code, std::move(logs), collectors};
 }
 
 size_t StatelessTaskExecutor::closeQueryLocked(QueryEntry & query)
@@ -781,15 +729,9 @@ std::optional<std::chrono::steady_clock::time_point> StatelessTaskExecutor::expi
     return next_check;
 }
 
-StatelessTaskExecutor::Result StatelessTaskExecutor::forgetTask(const String & task_id)
-{
-    std::lock_guard lock(tasks_mutex);
-    return eraseTaskLocked(task_id) ? Result::Ok : Result::UnknownTaskId;
-}
-
 bool StatelessTaskExecutor::tryRegisterTaskLocked(const String & unique_task_id, const TaskStatePtr & task_state)
 {
-    /// A repeated start is ignored: a second run would be orphaned from `cancel` and `forget`.
+    /// A repeated start is ignored: a second run would be orphaned from the cancellation and the status poll.
     if (!tasks.try_emplace(unique_task_id, task_state).second)
     {
         LOG_WARNING(getLogger("StatelessTaskExecutor"), "Ignoring duplicate start for already running task {}", unique_task_id);
