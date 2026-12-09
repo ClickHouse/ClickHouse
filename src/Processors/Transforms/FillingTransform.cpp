@@ -70,12 +70,12 @@ template <typename T>
 static FillColumnDescription::StepFunction getStepFunction(
     IntervalKind::Kind kind, Int64 step, const DateLUTImpl & date_lut, UInt16 scale = DataTypeDateTime64::default_scale)
 {
-    static const DateLUTImpl & utc_time_zone = DateLUT::instance("UTC");
+    const DateLUTImpl & utc_time_zone = DateLUT::instance("UTC");
     switch (kind) // NOLINT(bugprone-switch-missing-default-case)
     {
 #define DECLARE_CASE(NAME) \
         case IntervalKind::Kind::NAME: \
-            return [step, scale, &date_lut](Field & field, Int64 jumps_count) { \
+            return [step, scale, &date_lut, &utc_time_zone](Field & field, Int64 jumps_count) { \
                 field = Add##NAME##sImpl::execute(static_cast<T>(\
                     field.safeGet<T>()), mulStepWrapping(step, jumps_count), date_lut, utc_time_zone, scale); };
 
@@ -112,13 +112,13 @@ static FillColumnDescription::StepFunction getStepFunction(const Field & step, c
         {
             const auto & step_dec = step.safeGet<DecimalField<Decimal64>>();
             Int64 converted_step = DecimalUtils::convertTo<Int64>(step_dec.getValue(), step_dec.getScale());
-            static const DateLUTImpl & utc_time_zone = DateLUT::instance("UTC");
+            const DateLUTImpl & utc_time_zone = DateLUT::instance("UTC");
 
             switch (step_kind.value()) // NOLINT(bugprone-switch-missing-default-case)
             {
 #define DECLARE_CASE(NAME) \
                 case IntervalKind::Kind::NAME: \
-                    return [converted_step, &time_zone = date_time64->getTimeZone()](Field & field, Int64 jumps_count) \
+                    return [converted_step, &time_zone = date_time64->getTimeZone(), &utc_time_zone](Field & field, Int64 jumps_count) \
                     { \
                         auto field_decimal = field.safeGet<DecimalField<DateTime64>>(); \
                         auto res = Add##NAME##sImpl::execute(field_decimal.getValue(), mulStepWrapping(converted_step, jumps_count), time_zone, utc_time_zone, static_cast<UInt16>(field_decimal.getScale())); \
