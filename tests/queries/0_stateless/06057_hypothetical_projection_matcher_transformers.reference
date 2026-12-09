@@ -46,7 +46,7 @@ With p_strict (normal projection, hypothetical):
 status:       applicable
 With p_strict (normal projection, hypothetical):
 status:       not_applicable
-reason:       Hypothetical projection no longer matches the table: the columns under `COLUMNS(\'^(a|b)$\') EXCEPT STRICT b` were (a, b), now (a). Run CREATE HYPOTHETICAL PROJECTION again
+reason:       Hypothetical projection no longer matches the table: the columns under `EXCEPT STRICT b` were (b), now (). Run CREATE HYPOTHETICAL PROJECTION again
 a list needs the removed column to exist, not its type
 With p_list (normal projection, hypothetical):
 status:       applicable
@@ -59,6 +59,8 @@ With p_list_apply_except (normal projection, hypothetical):
 status:       not_applicable
 reason:       Hypothetical projection no longer matches the table: column `b` was UInt64, now Float64. Run CREATE HYPOTHETICAL PROJECTION again
 With p_list_lambda (normal projection, hypothetical):
+status:       applicable
+With p_list_lambda_except (normal projection, hypothetical):
 status:       applicable
 With p_list (normal projection, hypothetical):
 status:       not_applicable
@@ -74,6 +76,8 @@ status:       not_applicable
 reason:       Hypothetical projection no longer matches the table: column `b` was UInt64, now absent. Run CREATE HYPOTHETICAL PROJECTION again
 With p_list_lambda (normal projection, hypothetical):
 status:       applicable
+With p_list_lambda_except (normal projection, hypothetical):
+status:       applicable
 a qualified list and EXCEPT need the removed column to exist, not its type
 With p_qualified_list (normal projection, hypothetical):
 status:       applicable
@@ -85,6 +89,8 @@ status:       applicable
 With p_qualified_list_strict (normal projection, hypothetical):
 status:       applicable
 With p_list_qualified_names (normal projection, hypothetical):
+status:       applicable
+With p_qualified_list_lambda (normal projection, hypothetical):
 status:       applicable
 With p_qualified_list (normal projection, hypothetical):
 status:       not_applicable
@@ -101,3 +107,5 @@ reason:       Hypothetical projection no longer matches the table: the columns u
 With p_list_qualified_names (normal projection, hypothetical):
 status:       not_applicable
 reason:       Hypothetical projection no longer matches the table: the columns under `EXCEPT b` were (b), now (). Run CREATE HYPOTHETICAL PROJECTION again
+With p_qualified_list_lambda (normal projection, hypothetical):
+status:       applicable

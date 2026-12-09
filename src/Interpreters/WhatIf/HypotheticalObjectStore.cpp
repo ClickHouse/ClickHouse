@@ -86,23 +86,31 @@ void collectReads(const IAST & ast, const ColumnsDescription & columns, NameSet 
 
 Names expand(const IAST & matcher, const ColumnsDescription & columns);
 
+/// a lambda parameter is not a column, so a recorded matcher does not name it
+void eraseMasked(ASTs & names, const NameSet & masked)
+{
+    std::erase_if(names, [&](const ASTPtr & name) { return masked.contains(name->as<ASTIdentifier &>().name()); });
+}
+
 /// the columns that the definition names, also inside `ALIAS` columns: constant folding can remove a column
 /// from the analysis, such as `b` in `isNull(b)`, while its type decides the result;
 /// as `ReplaceAliasByExpressionMatcher`, a lambda parameter masks a column of the same name
 void bindNames(
     const IAST & ast, const ColumnsDescription & columns, const ContextPtr & context, const NameSet & masked, HypotheticalBinding & binding)
 {
-    /// the names in `EXCEPT` are not read, the matcher records the columns that it needs
+    /// the names in `EXCEPT` are not read, but `EXCEPT STRICT` and `COLUMNS(t.b) EXCEPT b` need them to exist
     if (ast.as<ASTColumnsExceptTransformer>())
+    {
+        auto table_except = ast.clone();
+        eraseMasked(table_except->children, masked);
+        binding.expansions.emplace_back(table_except, expand(*table_except, columns));
         return;
-    /// the names of `COLUMNS(...)` must exist, and those that the transformers discard are not read;
-    /// a lambda parameter is not a column, so the recorded matcher does not name it
+    }
+    /// the names of `COLUMNS(...)` must exist, and those that the transformers discard are not read
     if (const auto * list = ast.as<ASTColumnsListMatcher>())
     {
         auto table_list = ast.clone();
-        std::erase_if(
-            table_list->as<ASTColumnsListMatcher &>().column_list->children,
-            [&](const ASTPtr & name) { return masked.contains(name->as<ASTIdentifier &>().name()); });
+        eraseMasked(table_list->as<ASTColumnsListMatcher &>().column_list->children, masked);
         const auto matcher = buildQueryTree(table_list, context);
         for (const auto & name : table_list->as<ASTColumnsListMatcher &>().column_list->children)
             if (!matcher->as<MatcherNode &>().isColumnDiscardedByTransformers(name->as<ASTIdentifier &>().name()))
@@ -116,9 +124,10 @@ void bindNames(
     /// the names of `t.COLUMNS(...)` stay bound for existence, and those that the transformers discard are not read
     if (const auto * list = ast.as<ASTQualifiedColumnsListMatcher>())
     {
-        const auto table_list = ast.clone();
+        auto table_list = ast.clone();
+        eraseMasked(table_list->as<ASTQualifiedColumnsListMatcher &>().column_list->children, masked);
         const auto matcher = buildQueryTree(table_list, context);
-        for (const auto & name : list->column_list->children)
+        for (const auto & name : table_list->as<ASTQualifiedColumnsListMatcher &>().column_list->children)
             if (!matcher->as<MatcherNode &>().isColumnDiscardedByTransformers(name->as<ASTIdentifier &>().name()))
                 bindNames(*name, columns, context, masked, binding);
         binding.expansions.emplace_back(table_list, expand(*table_list, columns));
@@ -199,9 +208,6 @@ void bindExpansions(const ASTPtr & ast, const ColumnsDescription & columns, cons
                 bindColumn(name, columns, binding);
         binding.expansions.emplace_back(ast, std::move(names));
     }
-    /// the names in `EXCEPT` stay bound for existence: `EXCEPT STRICT` and `COLUMNS(t.b) EXCEPT b` need them
-    if (ast->as<ASTColumnsExceptTransformer>())
-        binding.expansions.emplace_back(ast, expand(*ast, columns));
     const auto * function = ast->as<ASTFunction>();
     const bool skip_asterisk = function && function->arguments && removesAsterisk(*function);
     for (const auto & child : ast->children)
