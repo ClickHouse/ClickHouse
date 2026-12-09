@@ -79,7 +79,7 @@ public:
     /// A successful `tryGetObjectMetadata` does not prove that the file can be read, because `stat` needs only the permission
     /// to traverse the directories, so this opens the file. It is done before a cache answers without reading the file,
     /// see `authorizeObjectRead`. Returns false if the file does not exist, and throws then if `must_exist`.
-    bool checkReadAccess(const std::string & path, bool must_exist) const;
+    [[nodiscard]] bool checkReadAccess(const std::string & path, bool must_exist) const;
 
     /// The modification time has a precision of one second, so the etag made of it and of the size is not strong.
     static ObjectMetadata makeObjectMetadata(const SFTPFileInfo & info);
