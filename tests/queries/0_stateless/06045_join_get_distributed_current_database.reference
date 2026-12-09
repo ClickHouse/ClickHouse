@@ -43,3 +43,4 @@ joinGet(\'join_table\', \'v\', k)
 joinGet(\'join_table\', \'v\', k)
 
 <join_table>
+one	one

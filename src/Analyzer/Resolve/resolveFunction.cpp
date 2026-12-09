@@ -48,7 +48,6 @@
 #include <Columns/validateColumnType.h>
 #include <Interpreters/castColumn.h>
 #include <Interpreters/Context.h>
-#include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/ExternalDictionariesLoader.h>
 #include <Interpreters/formatWithPossiblyHidingSecrets.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
@@ -2756,9 +2755,9 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
         }
     }
 
-    /** Bind an unqualified dictionary name to the current database.
+    /** Bind an unqualified dictionary or `Join` table name to the current database.
       *
-      * The dictionary name of `dictGet` and its variations, and of `assignCentroid`, is resolved against
+      * The dictionary name of `dictGet` and its variations and of `assignCentroid`, and the table name of `joinGet`, is resolved against
       * the current database of the server that evaluates the function. A shard of a `Distributed` table evaluates it in a session
       * whose current database comes from the cluster configuration - `default` unless `<default_database>`
       * is set - and not from the initiator, so an unqualified name shipped to a shard either fails to
@@ -2769,49 +2768,34 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
       * `arguments_projection_names` is already calculated at this point, so the column name of the
       * expression stays exactly as it was written by the user.
       *
-      * `qualifyDictionaryNameWithDatabase` leaves the name alone when it is already qualified, when it
-      * belongs to an XML dictionary, and when no such dictionary exists in the current database - in the
-      * last case the name may still be meant for a dictionary that only exists on the shards.
+      * `qualifyDictionaryNameWithDatabase` and `StorageJoin::qualifyTableNameWithDatabase` leave the name alone when it
+      * is already qualified, when it belongs to an XML dictionary or a temporary table, and when no such dictionary or
+      * table exists in the current database - in the last case the name may still be meant for one that only exists
+      * on the shards.
       */
-    if (is_special_function_dict_get || is_special_function_assign_centroid)
+    /// Not on a secondary query for `joinGet`: its column and set names must match the sender's, which can be an older server.
+    const bool bind_join_get_name = is_special_function_join_get && (function_name == "joinGet" || function_name == "joinGetOrNull")
+        && scope.context->getClientInfo().query_kind != ClientInfo::QueryKind::SECONDARY_QUERY;
+    if (is_special_function_dict_get || is_special_function_assign_centroid || bind_join_get_name)
     {
-        const size_t dictionary_name_position = is_special_function_dict_get ? 0 : 1;
+        const size_t name_position = is_special_function_assign_centroid ? 1 : 0;
         auto & arguments = function_node_ptr->getArguments().getNodes();
-        if (dictionary_name_position < arguments.size())
+        if (name_position < arguments.size())
         {
-            auto & dictionary_name_argument = arguments[dictionary_name_position];
-            const auto * dictionary_name_node = dictionary_name_argument->as<ConstantNode>();
-            if (dictionary_name_node && dictionary_name_node->getValue().getType() == Field::Types::String)
+            auto & name_argument = arguments[name_position];
+            const auto * name_node = name_argument->as<ConstantNode>();
+            if (name_node && name_node->getValue().getType() == Field::Types::String)
             {
-                const auto & dictionary_name = dictionary_name_node->getValue().safeGet<String>();
-                auto qualified_dictionary_name = scope.context->getExternalDictionariesLoader()
-                    .qualifyDictionaryNameWithDatabase(dictionary_name, scope.context).getFullName();
+                const auto & name = name_node->getValue().safeGet<String>();
+                const auto qualified_name = bind_join_get_name
+                    ? StorageJoin::qualifyTableNameWithDatabase(name, scope.context).getFullName()
+                    : scope.context->getExternalDictionariesLoader().qualifyDictionaryNameWithDatabase(name, scope.context).getFullName();
 
                 /// `assignCentroid` also takes a Nullable or LowCardinality name and its result type follows it.
-                if (qualified_dictionary_name != dictionary_name)
-                    dictionary_name_argument = is_special_function_dict_get
-                        ? std::make_shared<ConstantNode>(qualified_dictionary_name)
-                        : std::make_shared<ConstantNode>(qualified_dictionary_name, dictionary_name_node->getResultType());
-            }
-        }
-    }
-    else if (is_special_function_join_get && (function_name == "joinGet" || function_name == "joinGetOrNull")
-        && scope.context->getClientInfo().query_kind != ClientInfo::QueryKind::SECONDARY_QUERY)
-    {
-        /// The same for the table name of `joinGet`, but not on a secondary query: its column and set names must match
-        /// the sender's, which can be an older server.
-        auto & arguments = function_node_ptr->getArguments().getNodes();
-        const auto * table_name_node = arguments.empty() ? nullptr : arguments[0]->as<ConstantNode>();
-        if (table_name_node && isString(table_name_node->getResultType()))
-        {
-            auto table_name = QualifiedTableName::tryParseFromString(table_name_node->getValue().safeGet<String>());
-            if (table_name && table_name->database.empty())
-            {
-                auto storage_id = scope.context->tryResolveStorageID({"", table_name->table});
-                QualifiedTableName qualified{storage_id.database_name, storage_id.table_name};
-                if (storage_id && storage_id.database_name != DatabaseCatalog::TEMPORARY_DATABASE
-                    && QualifiedTableName::tryParseFromString(qualified.getFullName()) == qualified)
-                    arguments[0] = std::make_shared<ConstantNode>(qualified.getFullName());
+                if (qualified_name != name)
+                    name_argument = is_special_function_dict_get
+                        ? std::make_shared<ConstantNode>(qualified_name)
+                        : std::make_shared<ConstantNode>(qualified_name, name_node->getResultType());
             }
         }
     }

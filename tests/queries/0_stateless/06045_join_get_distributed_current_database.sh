@@ -55,3 +55,19 @@ DROP TABLE distributed_data;
 DROP TABLE data;
 DROP TABLE join_table;
 "
+
+# A current database whose name has a dot: a bound name would not parse back, so the names are left as written and a
+# local query still finds them.
+DOT_DB="${CLICKHOUSE_DATABASE}.dot"
+$CLICKHOUSE_CLIENT -q "
+DROP DATABASE IF EXISTS \`$DOT_DB\`;
+CREATE DATABASE \`$DOT_DB\`;
+CREATE TABLE \`$DOT_DB\`.dict_source (k UInt64, v String) ENGINE = MergeTree ORDER BY k;
+INSERT INTO \`$DOT_DB\`.dict_source VALUES (1, 'one');
+CREATE DICTIONARY \`$DOT_DB\`.dict (k UInt64, v String) PRIMARY KEY k SOURCE(CLICKHOUSE(TABLE 'dict_source' DB '$DOT_DB')) LIFETIME(0) LAYOUT(HASHED());
+CREATE TABLE \`$DOT_DB\`.join_table (k UInt64, v String) ENGINE = Join(ANY, LEFT, k);
+INSERT INTO \`$DOT_DB\`.join_table VALUES (1, 'one');
+USE \`$DOT_DB\`;
+SELECT dictGet('dict', 'v', toUInt64(1)), joinGet('join_table', 'v', toUInt64(1));
+DROP DATABASE \`$DOT_DB\`;
+"
