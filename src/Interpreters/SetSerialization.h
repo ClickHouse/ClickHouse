@@ -1,7 +1,5 @@
 #pragma once
 #include <Interpreters/PreparedSets.h>
-#include <Common/ListWithMemoryTracking.h>
-#include <Common/UnorderedMapWithMemoryTracking.h>
 
 namespace DB
 {
@@ -23,6 +21,9 @@ struct SerializedSetsRegistry
     /// `ActionsDAG::serialize` (skips large constant values), that one drives the step's own
     /// `serialize`. Set both or neither.
     bool for_cache_key = false;
+    /// With `for_cache_key`: the key matches the two plans of automatic parallel replicas, see `for_autopr_plan_matching`
+    /// of `ActionsDAG::updateHash`.
+    bool for_autopr_plan_matching = false;
 };
 
 class ColumnSet;
@@ -34,7 +35,7 @@ struct DeserializedSetsRegistry
         UInt64 operator()(const FutureSet::Hash & key) const { return key.low64 ^ key.high64; }
     };
 
-    UnorderedMapWithMemoryTracking<FutureSet::Hash, ListWithMemoryTracking<ColumnSet *>, Hashing> sets;
+    std::unordered_map<FutureSet::Hash, std::list<ColumnSet *>, Hashing> sets;
 };
 
 }

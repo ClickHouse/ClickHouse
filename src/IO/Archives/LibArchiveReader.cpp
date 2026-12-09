@@ -439,7 +439,7 @@ private:
 
         total_bytes_read += bytes;
 
-        setWorkingBufferFromInternal();
+        working_buffer = internal_buffer;
         working_buffer.resize(bytes_read);
         return true;
     }

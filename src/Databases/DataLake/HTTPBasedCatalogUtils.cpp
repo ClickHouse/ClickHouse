@@ -4,7 +4,6 @@
 #include <IO/HTTP/HTTPClientIO.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
-#include <IO/parseURI.h>
 #include <Core/Types.h>
 #include <Common/FailPoint.h>
 #include <Common/HTTPHeaderFilter.h>
@@ -26,7 +25,7 @@ namespace DB::FailPoints
 namespace DataLake
 {
 
-void validateBearerToken(const DB::ContextPtr & context, std::string_view bearer_token)
+void validateBearerToken(const DB::ContextPtr & context, const std::string & bearer_token)
 {
     /// `createWithBearerToken` turns a non-empty token into an `Authorization: Bearer <token>`
     /// header. Validate that synthetic header the same way a user-supplied `auth_header` is
@@ -35,14 +34,14 @@ void validateBearerToken(const DB::ContextPtr & context, std::string_view bearer
     if (bearer_token.empty())
         return;
 
-    DB::HTTPHeaderEntries auth_header{{"Authorization", fmt::format("Bearer {}", bearer_token)}};
+    DB::HTTPHeaderEntries auth_header{{"Authorization", "Bearer " + bearer_token}};
     context->getGlobalContext()->getHTTPHeaderFilter().checkHeaders(auth_header);
 }
 
 DB::ReadWriteBufferFromHTTPPtr createReadBuffer(
     const std::string & endpoint,
     DB::ContextPtr context,
-    std::string_view bearer_token,
+    const std::string & bearer_token,
     const Poco::URI::QueryParameters & params,
     const DB::HTTPHeaderEntries & headers,
     const std::string & method,
@@ -50,7 +49,7 @@ DB::ReadWriteBufferFromHTTPPtr createReadBuffer(
 {
     validateBearerToken(context, bearer_token);
 
-    Poco::URI url = DB::parseURI(endpoint);
+    Poco::URI url(endpoint);
     if (!params.empty())
         url.setQueryParameters(params);
 
@@ -72,7 +71,7 @@ DB::ReadWriteBufferFromHTTPPtr createReadBuffer(
 std::pair<Poco::Dynamic::Var, std::string> makeHTTPRequestAndReadJSON(
     const std::string & endpoint,
     DB::ContextPtr context,
-    std::string_view bearer_token,
+    const std::string & bearer_token,
     const Poco::URI::QueryParameters & params,
     const DB::HTTPHeaderEntries & headers,
     const std::string & method,
