@@ -72,8 +72,8 @@ endif()
 # Check if liblzma is present
 set(MZ_LZMA ON)
 if(MZ_LZMA)
-    # Use liblzma from ClickHouse contrib
-    list(APPEND MINIZIP_LIB ch_contrib::xz)
+    # LZMA is implemented in ClickHouse itself (see `src/IO/LZMA`), with the API of liblzma for the libraries like this one.
+    list(APPEND MINIZIP_LIB clickhouse_lzma_compat)
 
     list(APPEND MINIZIP_SRC
          ${_MINIZIP_SOURCE_DIR}/mz_strm_lzma.c)

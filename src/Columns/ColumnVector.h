@@ -326,7 +326,7 @@ public:
 
     [[nodiscard]] bool structureEquals(const IColumn & rhs) const override
     {
-        return typeid(rhs) == typeid(ColumnVector<T>);
+        return typeidEquals(typeid(rhs), typeid(ColumnVector<T>));
     }
 
     [[nodiscard]] ColumnPtr createWithOffsets(const IColumn::Offsets & offsets, const ColumnConst & column_with_default_value, size_t total_rows, size_t shift) const override;

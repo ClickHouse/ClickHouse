@@ -53,7 +53,7 @@ public:
         FunctionArgumentDescriptors optional_args{
             {"rounds",
              static_cast<FunctionArgumentDescriptor::TypeValidator>(&isNativeUInt),
-             &isColumnConst,
+             &isConstArgumentColumn,
              "UInt8/UInt16/UInt32/UInt64 (constant)"},
         };
         validateFunctionArguments(*this, arguments, mandatory_args, optional_args);

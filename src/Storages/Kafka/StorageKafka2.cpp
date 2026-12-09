@@ -1054,12 +1054,20 @@ std::optional<StorageKafka2::BlocksAndGuard> StorageKafka2::pollConsumer(
     // `on_error` in case of an exception happens. Doing the same through a member variable would be worse, because then
     // we would need to think about multiple threads.
     const KeeperHandlingConsumer::MessageInfo * current_msg_info = nullptr;
+    bool retry_batch = false;
 
     auto on_error = [&](const MutableColumns & result_columns, const ColumnCheckpoints & checkpoints, Exception & e)
     {
-        ProfileEvents::increment(ProfileEvents::KafkaMessagesFailed);
+        const auto mode = getHandleKafkaErrorMode();
+        /// A memory limit is a state of the server, not a property of the message: only a retry hands it to the error mode.
+        const bool memory_limit_of_the_server = mode != StreamingHandleErrorMode::DEFAULT && !retry_batch
+            && isMemoryAllocationError(e);
+        if (memory_limit_of_the_server)
+            consumer.markCurrentPartitionForRetry();
+        else
+            ProfileEvents::increment(ProfileEvents::KafkaMessagesFailed);
 
-        switch (getHandleKafkaErrorMode())
+        switch (memory_limit_of_the_server ? StreamingHandleErrorMode::DEFAULT : mode)
         {
             case StreamingHandleErrorMode::STREAM:
             {
@@ -1121,7 +1129,7 @@ std::optional<StorageKafka2::BlocksAndGuard> StorageKafka2::pollConsumer(
         return true;
     };
 
-    KeeperHandlingConsumer::MessageSinkFunction msg_sink = [&](ReadBufferPtr buf, const KeeperHandlingConsumer::MessageInfo & msg_info, bool has_more_polled_messages, bool stalled, bool replaying_intent) mutable
+    KeeperHandlingConsumer::MessageSinkFunction msg_sink = [&](ReadBufferPtr buf, const KeeperHandlingConsumer::MessageInfo & msg_info, bool has_more_polled_messages, bool stalled, bool replaying_intent, bool retry) mutable
     {
         size_t new_rows = 0;
         exception_message.reset();
@@ -1130,6 +1138,7 @@ std::optional<StorageKafka2::BlocksAndGuard> StorageKafka2::pollConsumer(
         if (buf)
         {
             current_msg_info = &msg_info;
+            retry_batch = retry;
             ProfileEvents::increment(ProfileEvents::KafkaMessagesRead);
             new_rows = executor.execute(*buf);
         }

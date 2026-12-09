@@ -145,10 +145,9 @@ target_compile_definitions(_libarchive PUBLIC
 
 target_compile_options(_libarchive PRIVATE "-Wno-reserved-macro-identifier")
 
-if (TARGET ch_contrib::xz)
-    target_compile_definitions(_libarchive PRIVATE HAVE_LZMA_H=1 HAVE_LIBLZMA=1)
-    target_link_libraries(_libarchive PRIVATE ch_contrib::xz)
-endif()
+# LZMA is implemented in ClickHouse itself (see `src/IO/LZMA`), with the API of liblzma for the libraries like this one.
+target_compile_definitions(_libarchive PRIVATE HAVE_LZMA_H=1 HAVE_LIBLZMA=1)
+target_link_libraries(_libarchive PRIVATE clickhouse_lzma_compat)
 
 if (TARGET ch_contrib::zlib)
     target_compile_definitions(_libarchive PRIVATE HAVE_ZLIB_H=1)

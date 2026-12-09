@@ -49,6 +49,12 @@ static struct InitializeJemallocZoneAllocatorForOSX
 /// @sa https://en.cppreference.com/w/cpp/memory/new/operator_new
 ///     https://en.cppreference.com/w/cpp/memory/new/operator_delete
 
+/// The array forms do the same as the scalar forms, and they call them instead of repeating their code. The calls are
+/// not inlined, so an array form is a jump to the scalar one. If the code were repeated, the functions would be
+/// identical, and the merging of identical functions in the ThinLTO backend (`ENABLE_MERGE_FUNCTIONS`) keeps the one
+/// with the smaller mangled name and makes the other one a jump to it. The smaller names are the ones of the array
+/// forms (`_Znam` < `_Znwm`, `_ZdaPvm` < `_ZdlPvm`), so every `new` and `delete` would go through a jump.
+
 /// new
 
 void * operator new(std::size_t size)
@@ -81,30 +87,12 @@ void * operator new(std::size_t size, std::align_val_t align)
 
 void * operator new[](std::size_t size)
 {
-    AllocationTrace trace;
-    std::size_t actual_size = Memory::trackMemory(size, trace);
-    void * ptr = Memory::newNoExcept(size);
-    if (!ptr) [[unlikely]]
-    {
-        [[maybe_unused]] auto rollback_trace = CurrentMemoryTracker::free(actual_size);
-        throw std::bad_alloc{};
-    }
-    trace.onAlloc(ptr, actual_size);
-    return ptr;
+    [[clang::noinline]] return operator new(size);
 }
 
 void * operator new[](std::size_t size, std::align_val_t align)
 {
-    AllocationTrace trace;
-    std::size_t actual_size = Memory::trackMemory(size, trace, align);
-    void * ptr = Memory::newNoExcept(size, align);
-    if (!ptr) [[unlikely]]
-    {
-        [[maybe_unused]] auto rollback_trace = CurrentMemoryTracker::free(actual_size);
-        throw std::bad_alloc{};
-    }
-    trace.onAlloc(ptr, actual_size);
-    return ptr;
+    [[clang::noinline]] return operator new(size, align);
 }
 
 void * operator new(std::size_t size, const std::nothrow_t &) noexcept
@@ -121,18 +109,9 @@ void * operator new(std::size_t size, const std::nothrow_t &) noexcept
     return ptr;
 }
 
-void * operator new[](std::size_t size, const std::nothrow_t &) noexcept
+void * operator new[](std::size_t size, const std::nothrow_t & tag) noexcept
 {
-    AllocationTrace trace;
-    std::size_t actual_size = Memory::trackMemory(size, trace, std::nothrow);
-    void * ptr = Memory::newNoExcept(size);
-    if (!ptr) [[unlikely]]
-    {
-        [[maybe_unused]] auto rollback_trace = CurrentMemoryTracker::free(actual_size);
-        return nullptr;
-    }
-    trace.onAlloc(ptr, actual_size);
-    return ptr;
+    [[clang::noinline]] return operator new(size, tag);
 }
 
 void * operator new(std::size_t size, std::align_val_t align, const std::nothrow_t &) noexcept
@@ -149,18 +128,9 @@ void * operator new(std::size_t size, std::align_val_t align, const std::nothrow
     return ptr;
 }
 
-void * operator new[](std::size_t size, std::align_val_t align, const std::nothrow_t &) noexcept
+void * operator new[](std::size_t size, std::align_val_t align, const std::nothrow_t & tag) noexcept
 {
-    AllocationTrace trace;
-    std::size_t actual_size = Memory::trackMemory(size, trace, std::nothrow, align);
-    void * ptr = Memory::newNoExcept(size, align);
-    if (!ptr) [[unlikely]]
-    {
-        [[maybe_unused]] auto rollback_trace = CurrentMemoryTracker::free(actual_size);
-        return nullptr;
-    }
-    trace.onAlloc(ptr, actual_size);
-    return ptr;
+    [[clang::noinline]] return operator new(size, align, tag);
 }
 
 /// delete
@@ -192,18 +162,12 @@ void operator delete(void * ptr, std::align_val_t align) noexcept
 
 void operator delete[](void * ptr) noexcept
 {
-    AllocationTrace trace;
-    std::size_t actual_size = Memory::untrackMemory(ptr, trace);
-    trace.onFree(ptr, actual_size);
-    Memory::deleteImpl(ptr);
+    [[clang::noinline]] operator delete(ptr);
 }
 
 void operator delete[](void * ptr, std::align_val_t align) noexcept
 {
-    AllocationTrace trace;
-    std::size_t actual_size = Memory::untrackMemory(ptr, trace, 0, align);
-    trace.onFree(ptr, actual_size);
-    Memory::deleteImpl(ptr);
+    [[clang::noinline]] operator delete(ptr, align);
 }
 
 void operator delete(void * ptr, std::size_t size) noexcept
@@ -224,16 +188,10 @@ void operator delete(void * ptr, std::size_t size, std::align_val_t align) noexc
 
 void operator delete[](void * ptr, std::size_t size) noexcept
 {
-    AllocationTrace trace;
-    std::size_t actual_size = Memory::untrackMemory(ptr, trace, size);
-    trace.onFree(ptr, actual_size);
-    Memory::deleteSized(ptr, size);
+    [[clang::noinline]] operator delete(ptr, size);
 }
 
 void operator delete[](void * ptr, std::size_t size, std::align_val_t align) noexcept
 {
-    AllocationTrace trace;
-    std::size_t actual_size = Memory::untrackMemory(ptr, trace, size, align);
-    trace.onFree(ptr, actual_size);
-    Memory::deleteSized(ptr, size, align);
+    [[clang::noinline]] operator delete(ptr, size, align);
 }
