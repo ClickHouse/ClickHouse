@@ -43,6 +43,16 @@ instance3 = cluster.add_instance(
     user_configs=["configs/users.xml", "configs/users_ldap_auth.xml"],
 )
 
+instance4 = cluster.add_instance(
+    "instance4",
+    main_configs=[
+        "configs/ldap_with_role_mapping.xml",
+        "configs/ldap_verification_cooldown.xml",
+        "configs/http_handler_with_user.xml",
+    ],
+    user_configs=["configs/users.xml"],
+)
+
 
 @pytest.fixture(scope="module", autouse=True)
 def ldap_cluster():
@@ -458,6 +468,37 @@ def test_roles_of_earlier_ldap_check_do_not_overwrite_later_login(ldap_cluster):
             delete_ldap_group(ldap_cluster, group_cn=f"clickhouse-{role}")
         instance1.query(f"DROP ROLE IF EXISTS {role}", **admin)
         delete_ldap_user(ldap_cluster, user)
+
+
+def test_always_allow_login_does_not_hide_cached_ldap_roles(ldap_cluster):
+    # `instance4` caches LDAP checks, and its HTTP handler authenticates `http_handler_user`
+    # with `AlwaysAllowCredentials`, which do not retrieve roles from the LDAP server.
+    admin = {"user": "common_user", "password": "qwerty"}
+    user = "http_handler_user"
+    suffix = uuid.uuid4().hex[:8]
+    # A new password in every run, so that the first login is not served from the cache of a previous run.
+    password = f"password_{suffix}"
+    role = f"cached_role_{suffix}"
+    role_grants = f"SELECT count() FROM system.role_grants WHERE user_name = '{user}' AND granted_role_name = '{role}'"
+    add_ldap_user(ldap_cluster, user, password)
+    instance4.query(f"CREATE ROLE {role}", **admin)
+    add_ldap_group(ldap_cluster, group_cn=f"clickhouse-{role}", member_cn=user)
+    try:
+        instance4.query("SELECT 1", user=user, password=password)
+        assert instance4.query(role_grants, **admin) == "1\n"
+
+        response = instance4.http_request("handler_with_user")
+        assert response.status_code == 200, response.text
+        assert response.text.strip() == user
+
+        # This login gets the roles of the first one from the cache.
+        instance4.query("SELECT 1", user=user, password=password)
+        assert instance4.query(role_grants, **admin) == "1\n"
+    finally:
+        delete_ldap_group(ldap_cluster, group_cn=f"clickhouse-{role}")
+        instance4.query(f"DROP ROLE IF EXISTS {role}", **admin)
+        delete_ldap_user(ldap_cluster, user)
+
 
 def add_ldap_group_with_escaped_name(ldap_cluster, group_cn, member_cn):
     ldif = [

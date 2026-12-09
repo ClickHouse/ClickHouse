@@ -458,7 +458,7 @@ std::set<String> LDAPAccessStorage::mapExternalRolesNoLock(const LDAPClient::Sea
 
 bool LDAPAccessStorage::areLDAPCredentialsValidNoLock(const User & user, const Credentials & credentials,
     const ExternalAuthenticators & external_authenticators, LDAPClient::SearchResultsList & role_search_results,
-    std::chrono::steady_clock::time_point & check_timestamp) const
+    std::optional<std::chrono::steady_clock::time_point> & check_timestamp) const
 {
     if (!credentials.isReady())
         return false;
@@ -467,14 +467,14 @@ bool LDAPAccessStorage::areLDAPCredentialsValidNoLock(const User & user, const C
         return false;
 
     if (typeid_cast<const AlwaysAllowCredentials *>(&credentials))
-    {
-        check_timestamp = std::chrono::steady_clock::now();
         return true;
-    }
 
     if (const auto * basic_credentials = dynamic_cast<const BasicCredentials *>(&credentials))
+    {
+        check_timestamp.emplace();
         return external_authenticators.checkLDAPCredentials(
-            ldap_server_name, *basic_credentials, &role_search_params, &role_search_results, &check_timestamp);
+            ldap_server_name, *basic_credentials, &role_search_params, &role_search_results, &*check_timestamp);
+    }
 
     return false;
 }
@@ -595,7 +595,7 @@ std::optional<AuthResult> LDAPAccessStorage::authenticateImpl(
 
     /// Not under `mutex`: the check waits for the LDAP server, and other logins and role changes in this storage would wait with it.
     LDAPClient::SearchResultsList external_roles;
-    std::chrono::steady_clock::time_point check_timestamp;
+    std::optional<std::chrono::steady_clock::time_point> check_timestamp;
     if (!areLDAPCredentialsValidNoLock(*user, credentials, external_authenticators, external_roles, check_timestamp))
     {
         // We don't know why the authentication has just failed:
@@ -612,8 +612,9 @@ std::optional<AuthResult> LDAPAccessStorage::authenticateImpl(
 
     /// Concurrent logins of a user can get here in another order than their LDAP checks finished:
     /// keep the roles found by the latest check, as `ExternalAuthenticators` keeps its cache.
-    auto & latest_check_timestamp = users_external_roles_timestamps[credentials.getUserName()];
-    if (check_timestamp < latest_check_timestamp)
+    /// Credentials which are not checked by the LDAP server carry no `check_timestamp` and are not ordered.
+    auto * latest_check_timestamp = check_timestamp ? &users_external_roles_timestamps[credentials.getUserName()] : nullptr;
+    if (latest_check_timestamp && *check_timestamp < *latest_check_timestamp)
     {
         if (const auto it = users_external_roles.find(credentials.getUserName()); it != users_external_roles.end())
             external_roles = it->second;
@@ -637,7 +638,8 @@ std::optional<AuthResult> LDAPAccessStorage::authenticateImpl(
         id = memory_storage.insert(new_user);
     }
 
-    latest_check_timestamp = std::max(latest_check_timestamp, check_timestamp);
+    if (latest_check_timestamp)
+        *latest_check_timestamp = std::max(*latest_check_timestamp, *check_timestamp);
 
     if (id)
         return AuthResult{ .user_id = *id, .authentication_data = AuthenticationData(AuthenticationType::LDAP), .user_name = credentials.getUserName() };
