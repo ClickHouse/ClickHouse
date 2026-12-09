@@ -1,4 +1,5 @@
 import os
+from uuid import uuid4
 
 import pytest
 
@@ -226,6 +227,28 @@ def test_function_built_by_optimizer_requires_grant():
 
     instance.query("GRANT FUNCTION ON has TO A")
     assert instance.query(query.format(1), user="A") == "0\n1\n0\n"
+
+
+def test_plan_optimization_records_function_grant():
+    instance.query("CREATE TABLE t (x UInt64, arr Array(UInt64)) ENGINE = Memory")
+    instance.query("INSERT INTO t VALUES (1, []), (2, [42]), (3, [99])")
+    instance.query("CREATE USER A")
+    instance.query("GRANT SELECT ON t TO A")
+    instance.query("GRANT FUNCTION ON notEmpty TO A")
+
+    for enabled in (0, 1):
+        query_id = str(uuid4())
+        assert instance.query(
+            "SELECT arr FROM t ARRAY JOIN arr ORDER BY x LIMIT 1",
+            settings={"query_plan_top_k_through_array_join": enabled, "log_queries": 1},
+            user="A",
+            query_id=query_id,
+        ) == "42\n"
+        instance.query("SYSTEM FLUSH LOGS query_log")
+        assert instance.query(
+            "SELECT has(used_privileges, 'FUNCTION ON notEmpty') FROM system.query_log "
+            f"WHERE type = 'QueryFinish' AND query_id = '{query_id}'"
+        ) == f"{enabled}\n"
 
 
 def test_system_functions_readable_without_grant():

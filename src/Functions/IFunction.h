@@ -499,8 +499,9 @@ public:
     /// so must the code which checks the privileges of a function without building it.
     void checkPrivilegesOnBuild() const;
 
-    /// Makes `build` require `GRANT FUNCTION ON <function_name>` from the user of `access_check`. `FunctionFactory`
-    /// sets it for the functions listed in `access_control_improvements.functions_requiring_grant`.
+    /// Require `GRANT FUNCTION ON <function_name>` when the resolver is built. An explicit user context supplies
+    /// its own access check (including for `SQL SECURITY DEFINER`). Without one, use the query attached to the
+    /// building thread, since a context-free resolver may be shared by several queries.
     void requireFunctionGrantOnBuild(std::shared_ptr<const FunctionAccessCheck> access_check, String function_name);
 
     void getLambdaArgumentTypes(DataTypes & arguments) const;

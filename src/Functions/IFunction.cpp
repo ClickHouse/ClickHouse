@@ -948,6 +948,12 @@ void IFunctionOverloadResolver::checkPrivilegesOnBuild() const
 
     if (function_grant_check)
         function_grant_check->check(AccessType::FUNCTION, function_grant_name);
+    else if (!function_grant_name.empty())
+    {
+        /// Query-plan optimizations also use resolvers created without a user context.
+        if (auto query_context = CurrentThread::tryGetQueryContext())
+            query_context->checkAccess(AccessType::FUNCTION, function_grant_name);
+    }
 }
 
 void IFunctionOverloadResolver::requireFunctionGrantOnBuild(std::shared_ptr<const FunctionAccessCheck> access_check, String function_name)

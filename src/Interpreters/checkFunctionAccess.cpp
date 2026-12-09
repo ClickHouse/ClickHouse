@@ -12,12 +12,15 @@ namespace DB
 
 void requireFunctionGrantIfListed(IFunctionOverloadResolver & resolver, const ContextPtr & context, const String & function_name)
 {
-    if (!AccessControl::hasFunctionsRequiringGrant() || !context)
+    if (!AccessControl::hasFunctionsRequiringGrant())
         return;
 
     String registered_name = FunctionFactory::instance().resolveNameOrAlias(function_name);
     if (AccessControl::functionRequiresGrant(registered_name))
-        resolver.requireFunctionGrantOnBuild(std::make_shared<FunctionAccessCheck>(context), std::move(registered_name));
+    {
+        auto access_check = context && !context->isGlobalContext() ? std::make_shared<FunctionAccessCheck>(context) : nullptr;
+        resolver.requireFunctionGrantOnBuild(std::move(access_check), std::move(registered_name));
+    }
 }
 
 void checkFunctionAccess(const ContextPtr & context, const String & function_name)
