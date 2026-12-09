@@ -287,14 +287,17 @@ def test_restore_on_cluster_authorizes_an_embedded_definition_over_an_existing_d
     # Not the outer File locator, and not some other missing privilege.
     assert "READ ON S3" in error, error
 
-    # With the grant, authorization passes: the restore proceeds past CHECKING_ACCESS_RIGHTS and
-    # fails later on the mismatch between the pre-existing definition and the rewritten one instead.
+    # With the grant, authorization passes: the preflight opens the embedded S3 backup, whose locator has no
+    # credentials, so the user must be allowed to use the credentials of the server for it. The restore then
+    # fails on opening the unreachable backup (`S3_ERROR`), not on a missing privilege (code 497).
     node.query(f"GRANT READ ON S3 TO {USER}")
     error = node.query_and_get_error(
-        "RESTORE DATABASE dbembedded ON CLUSTER one_shard FROM File('outer10')", user=USER
+        "RESTORE DATABASE dbembedded ON CLUSTER one_shard FROM File('outer10')",
+        user=USER,
+        settings={"s3_allow_server_credentials_in_user_queries": 1},
     )
-    assert "ACCESS_DENIED" not in error, error
-    assert "CANNOT_RESTORE_DATABASE" in error, error
+    assert "Code: 497" not in error, error
+    assert "Code: 499" in error, error
 
     node.query("DROP DATABASE dbembedded SYNC")
 
