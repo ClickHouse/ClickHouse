@@ -4,10 +4,13 @@
 
 #include <Access/EnabledRowPolicies.h>
 #include <AggregateFunctions/IAggregateFunction.h>
+#include <Columns/ColumnTuple.h>
 #include <Compression/CompressionFactory.h>
 #include <Compression/ICompressionCodec.h>
 #include <Core/Settings.h>
+#include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/Serializations/ISerialization.h>
+#include <Functions/FunctionFactory.h>
 #include <GPU/GPUColumns.h>
 #include <GPU/GPUExpressionCompiler.h>
 #include <GPU/GPUTypeMapping.h>
@@ -29,6 +32,7 @@
 #include <Storages/MergeTree/RangesInDataPart.h>
 #include <Common/AlignedBuffer.h>
 #include <Common/Arena.h>
+#include <Common/assert_cast.h>
 #include <Common/logger_useful.h>
 #include <Common/typeid_cast.h>
 #include <base/scope_guard.h>
@@ -90,19 +94,48 @@ const AggregatingStep * aggregationOnDevice(const QueryPlan::Node & node, const 
     return aggregating;
 }
 
-std::optional<std::vector<GPU::GPUAggregationKind>> gpuAggregationsOf(const Aggregator::Params & params)
+/// Of a `sumCount` of a column, which `optimize_syntax_fuse_functions` makes of a `sum`, an `avg` or a `count` of it and
+/// another of them: the types of its `sum` and its `count`, which the device computes, and the host makes a tuple of.
+std::optional<DataTypes> sumCountElements(const AggregateDescription & aggregate)
 {
-    std::vector<GPU::GPUAggregationKind> aggregations;
+    if (aggregate.function->getName() != "sumCount" || !aggregate.parameters.empty() || aggregate.argument_names.size() != 1)
+        return {};
+    const auto * tuple = typeid_cast<const DataTypeTuple *>(aggregate.function->getResultType().get());
+    if (!tuple || tuple->getElements().size() != 2)
+        return {};
+    return tuple->getElements();
+}
+
+/// Of each aggregate of the plan, the aggregates of the device it is: one, or of a `sumCount`, its `sum` and its `count`.
+std::optional<std::vector<std::vector<GPU::GPUAggregationKind>>> gpuAggregationsOf(const Aggregator::Params & params)
+{
+    std::vector<std::vector<GPU::GPUAggregationKind>> aggregations;
     aggregations.reserve(params.aggregates.size());
     for (const auto & aggregate : params.aggregates)
     {
+        if (sumCountElements(aggregate))
+        {
+            aggregations.push_back({GPU::GPUAggregationKind::Sum, GPU::GPUAggregationKind::Count});
+            continue;
+        }
         const auto aggregation = GPU::aggregationOf(aggregate.function->getName());
         if (!aggregation || !aggregate.parameters.empty()
             || aggregate.argument_names.size() != (*aggregation == GPU::GPUAggregationKind::Count ? 0 : 1))
             return {};
-        aggregations.push_back(*aggregation);
+        aggregations.push_back({*aggregation});
     }
     return aggregations;
+}
+
+/// The names on the device of the `sum` and the `count` of a `sumCount`.
+String sumOfSumCount(const String & name)
+{
+    return "__sum_of_" + name;
+}
+
+String countOfSumCount(const String & name)
+{
+    return "__count_of_" + name;
 }
 
 const ActionsDAG::Node * withoutAliases(const ActionsDAG::Node * node)
@@ -318,7 +351,8 @@ SharedHeader headerOf(const std::vector<NameAndTypePair> & columns)
     return std::make_shared<const Block>(Block(std::move(header)));
 }
 
-/// The row an aggregation without keys emits where no row is aggregated: the result of each aggregate over no rows.
+/// The row an aggregation without keys emits where no row is aggregated: the result of each aggregate of the device over
+/// no rows, of a `sumCount` its `sum` and its `count`.
 Columns resultOverNoRows(const Aggregator::Params & params)
 {
     Arena arena;
@@ -333,6 +367,13 @@ Columns resultOverNoRows(const Aggregator::Params & params)
 
         MutableColumnPtr column = function.getResultType()->createColumn();
         function.insertResultInto(place.data(), *column, &arena);
+        if (sumCountElements(aggregate))
+        {
+            const auto & tuple = assert_cast<const ColumnTuple &>(*column);
+            columns.push_back(tuple.getColumnPtr(0));
+            columns.push_back(tuple.getColumnPtr(1));
+            continue;
+        }
         columns.push_back(std::move(column));
     }
     return columns;
@@ -451,7 +492,9 @@ bool optimizeAggregationOnGPU(QueryPlan::Node & node, QueryPlan::Nodes & nodes, 
         QueryPlan::Node & child = *node.children.front();
         if (!aggregationOnDevice(child, settings) || !optimizeAggregationOnGPU(child, nodes, settings))
             return false;
-        pushGroupFilterToDevice(*filter, child, nodes, settings);
+        /// Below the tuples of `sumCount`, if there are any, which the device does not filter by.
+        QueryPlan::Node & to_host = typeid_cast<const GPUToHostStep *>(child.step.get()) ? child : *child.children.front();
+        pushGroupFilterToDevice(*filter, to_host, nodes, settings);
         return true;
     }
 
@@ -539,61 +582,82 @@ bool optimizeAggregationOnGPU(QueryPlan::Node & node, QueryPlan::Nodes & nodes, 
     std::vector<NameAndTypePair> values;
     NameSet value_names;
     std::vector<GPUExpressionStep::Expression> derived;
+    /// Of the device: its aggregates, the kind, the type of the argument and of the result of each, and the columns of the
+    /// groups it emits, the keys and then the aggregates.
     std::vector<GPUAggregatingStep::Aggregate> aggregates;
+    std::vector<GPU::GPUAggregationKind> device_aggregations;
     DataTypes argument_types;
     DataTypes result_types;
+    ColumnsWithTypeAndName device_groups(
+        aggregating->getOutputHeader()->begin(), aggregating->getOutputHeader()->begin() + params.keys.size());
+    bool has_sum_count = false;
     for (size_t i = 0; i < params.aggregates.size(); ++i)
     {
         const auto & aggregate = params.aggregates[i];
-        result_types.push_back(aggregate.function->getResultType());
-        GPUAggregatingStep::Aggregate & added = aggregates.emplace_back(
-            GPUAggregatingStep::Aggregate{.aggregation = (*aggregations)[i], .argument = std::nullopt, .description = aggregate.column_name});
-
-        if (aggregate.argument_names.empty())
+        std::optional<String> argument;
+        DataTypePtr argument_type;
+        if (!aggregate.argument_names.empty())
         {
-            argument_types.push_back(nullptr);
+            const String & name = aggregate.argument_names.front();
+            if (const auto column = stored_column_of(name))
+            {
+                if (key_names.contains(column->name))
+                    GPU_AGGREGATION_REFUSE("a column that is both a key and an aggregated column");
+                if (value_names.insert(column->name).second)
+                    values.push_back(*column);
+                argument = column->name;
+                argument_type = column->type;
+            }
+            else if (const auto same = std::ranges::find(derived, name, &GPUExpressionStep::Expression::name); same != derived.end())
+            {
+                argument = name;
+                argument_type = same->compiled.result_type;
+            }
+            else
+            {
+                /// An argument the expression computes, of stored columns of a fixed width, which the device computes in its place.
+                String refusal;
+                auto compiled = expression ? GPU::compileGPUExpression(expression->getExpression(), name, refusal) : std::nullopt;
+                if (!compiled)
+                    GPU_AGGREGATION_REFUSE("an aggregated column that is neither a stored column the device reads nor one it computes: " + refusal);
+                if (read_header.has(name))
+                    GPU_AGGREGATION_REFUSE("a computed argument of the name of a column the read produces");
+                for (const auto & input : compiled->columns)
+                {
+                    const auto input_column = read_column_of(input.name);
+                    if (!input_column || !input_column->type->equals(*input.type) || GPU::isStringKey(*input_column->type)
+                        || !GPU::columnTypeOf(*input_column->type))
+                        GPU_AGGREGATION_REFUSE("a computed argument of a column that is not a stored column of a fixed width");
+                    if (key_names.contains(input_column->name))
+                        GPU_AGGREGATION_REFUSE("a column that is both a key and the input of a computed argument");
+                    if (value_names.insert(input_column->name).second)
+                        values.push_back(*input_column);
+                }
+                argument = name;
+                argument_type = compiled->result_type;
+                derived.push_back({.compiled = std::move(*compiled), .name = name});
+            }
+        }
+
+        const auto add = [&](GPU::GPUAggregationKind kind, std::optional<String> of, DataTypePtr of_type, DataTypePtr result_type, String name)
+        {
+            aggregates.push_back({.aggregation = kind, .argument = std::move(of), .description = name});
+            device_aggregations.push_back(kind);
+            argument_types.push_back(std::move(of_type));
+            result_types.push_back(result_type);
+            device_groups.emplace_back(result_type, std::move(name));
+        };
+        if (const auto elements = sumCountElements(aggregate))
+        {
+            /// The `count` of a column is of its rows, but of a `Nullable` one, whose `sumCount` is of the rows not null.
+            if (argument_type->isNullable())
+                GPU_AGGREGATION_REFUSE("a `sumCount` of a `Nullable` column");
+            add(GPU::GPUAggregationKind::Sum, argument, argument_type, (*elements)[0], sumOfSumCount(aggregate.column_name));
+            add(GPU::GPUAggregationKind::Count, std::nullopt, nullptr, (*elements)[1], countOfSumCount(aggregate.column_name));
+            has_sum_count = true;
             continue;
         }
-
-        const String & argument = aggregate.argument_names.front();
-        if (const auto column = stored_column_of(argument))
-        {
-            if (key_names.contains(column->name))
-                GPU_AGGREGATION_REFUSE("a column that is both a key and an aggregated column");
-            if (value_names.insert(column->name).second)
-                values.push_back(*column);
-            argument_types.push_back(column->type);
-            added.argument = column->name;
-            continue;
-        }
-
-        if (const auto same = std::ranges::find(derived, argument, &GPUExpressionStep::Expression::name); same != derived.end())
-        {
-            argument_types.push_back(same->compiled.result_type);
-            added.argument = argument;
-            continue;
-        }
-
-        /// An argument the expression computes, of stored columns of a fixed width, which the device computes in its place.
-        String refusal;
-        auto compiled = expression ? GPU::compileGPUExpression(expression->getExpression(), argument, refusal) : std::nullopt;
-        if (!compiled)
-            GPU_AGGREGATION_REFUSE("an aggregated column that is neither a stored column the device reads nor one it computes: " + refusal);
-        if (read_header.has(argument))
-            GPU_AGGREGATION_REFUSE("a computed argument of the name of a column the read produces");
-        for (const auto & input : compiled->columns)
-        {
-            const auto column = read_column_of(input.name);
-            if (!column || !column->type->equals(*input.type) || GPU::isStringKey(*column->type) || !GPU::columnTypeOf(*column->type))
-                GPU_AGGREGATION_REFUSE("a computed argument of a column that is not a stored column of a fixed width");
-            if (key_names.contains(column->name))
-                GPU_AGGREGATION_REFUSE("a column that is both a key and the input of a computed argument");
-            if (value_names.insert(column->name).second)
-                values.push_back(*column);
-        }
-        argument_types.push_back(compiled->result_type);
-        added.argument = argument;
-        derived.push_back({.compiled = std::move(*compiled), .name = argument});
+        add((*aggregations)[i].front(), argument, argument_type, aggregate.function->getResultType(), aggregate.column_name);
     }
 
     if (values.empty())
@@ -602,14 +666,14 @@ bool optimizeAggregationOnGPU(QueryPlan::Node & node, QueryPlan::Nodes & nodes, 
     DataTypes key_types;
     for (const auto & key : keys)
         key_types.push_back(key.type);
-    if (!GPU::canAggregateOnDevice(key_types, argument_types, result_types, *aggregations))
+    if (!GPU::canAggregateOnDevice(key_types, argument_types, result_types, device_aggregations))
         GPU_AGGREGATION_REFUSE("keys or aggregated columns of types the device does not group by");
 
     /// cuDF groups also the rows of an aggregation without keys, and sums a `Float32` into a `Float32`, where ClickHouse
     /// sums it into a `Float64`.
-    for (size_t i = 0; i < aggregations->size(); ++i)
+    for (size_t i = 0; i < device_aggregations.size(); ++i)
     {
-        if ((*aggregations)[i] == GPU::GPUAggregationKind::Sum && argument_types[i]
+        if (device_aggregations[i] == GPU::GPUAggregationKind::Sum && argument_types[i]
             && GPU::elementTypeOf(*argument_types[i]) == GPU::GPUElementType::Float32)
             GPU_AGGREGATION_REFUSE("a sum of a Float32, which cuDF groups into a Float32");
     }
@@ -697,13 +761,14 @@ bool optimizeAggregationOnGPU(QueryPlan::Node & node, QueryPlan::Nodes & nodes, 
     Names key_columns;
     for (const auto & key : keys)
         key_columns.push_back(key.name);
-    const auto layout = GPUAggregatingStep::layoutOf(*top->step->getOutputHeader(), *aggregating->getOutputHeader(), key_columns, aggregates);
+    const auto layout = GPUAggregatingStep::layoutOf(*top->step->getOutputHeader(), Block(device_groups), key_columns, aggregates);
     const GPU::GroupByMethod method = GPU::chooseGroupByMethod(
         layout.key_types, layout.value_types, layout.aggregates, in_order, query_settings[Setting::gpu_aggregation_hash_table]);
+    const auto groups_header = std::make_shared<const Block>(Block(std::move(device_groups)));
     top = add_node(
         std::make_unique<GPUAggregatingStep>(
             top->step->getOutputHeader(),
-            aggregating->getOutputHeader(),
+            groups_header,
             std::move(key_columns),
             std::move(aggregates),
             std::move(result_over_no_rows),
@@ -712,8 +777,37 @@ bool optimizeAggregationOnGPU(QueryPlan::Node & node, QueryPlan::Nodes & nodes, 
         top,
         "GROUP BY on the device, one row per group");
 
-    node.step = std::make_unique<GPUToHostStep>(top->step->getOutputHeader(), aggregating->getOutputHeader());
-    node.step->setStepDescription("The groups sent back to the host", settings.max_step_description_length);
+    if (!has_sum_count)
+    {
+        node.step = std::make_unique<GPUToHostStep>(top->step->getOutputHeader(), aggregating->getOutputHeader());
+        node.step->setStepDescription("The groups sent back to the host", settings.max_step_description_length);
+        node.children = {top};
+        return true;
+    }
+
+    top = add_node(std::make_unique<GPUToHostStep>(groups_header, groups_header), top, "The groups sent back to the host");
+    /// Of the `sum` and the `count` of each `sumCount`, its tuple, as the aggregation emits it.
+    ActionsDAG tuples(groups_header->getColumnsWithTypeAndName());
+    ActionsDAG::NodeRawConstPtrs outputs;
+    const auto tuple = FunctionFactory::instance().get("tuple", context);
+    for (size_t i = 0; i < aggregating->getOutputHeader()->columns(); ++i)
+    {
+        const ColumnWithTypeAndName & column = aggregating->getOutputHeader()->getByPosition(i);
+        const bool sum_count = i >= params.keys.size() && sumCountElements(params.aggregates[i - params.keys.size()]);
+        if (!sum_count)
+        {
+            outputs.push_back(&tuples.findInOutputs(column.name));
+            continue;
+        }
+        const ActionsDAG::Node * made = &tuples.addFunction(
+            tuple, {&tuples.findInOutputs(sumOfSumCount(column.name)), &tuples.findInOutputs(countOfSumCount(column.name))}, column.name);
+        if (!made->result_type->equals(*column.type))
+            made = &tuples.addCast(*made, column.type, column.name, context);
+        outputs.push_back(made);
+    }
+    tuples.getOutputs() = std::move(outputs);
+    node.step = std::make_unique<ExpressionStep>(top->step->getOutputHeader(), std::move(tuples));
+    node.step->setStepDescription("The tuples of `sumCount` on the host", settings.max_step_description_length);
     node.children = {top};
     return true;
 }
