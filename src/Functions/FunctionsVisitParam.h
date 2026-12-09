@@ -479,19 +479,20 @@ public:
         {
             const auto & object_type = getObjectType(arguments[0]);
             const auto key = getKey(arguments[1]);
+            const auto subcolumn_name = DataTypeObject::getCombinedSubcolumnName(key);
+            auto object_column = arguments[0].column->convertToFullColumnIfConst();
 
-            /// A typed path is present in every row, as `JSONAllPaths` says, unless its `NULL` is absent.
             if constexpr (is_has)
             {
+                /// A typed path is present in every row, as in `JSONAllPaths`.
                 if (!skip_null_typed_paths && object_type.getTypedPaths().contains(key))
                     return ColumnUInt8::create(input_rows_count, UInt8(1));
-            }
 
-            const auto subcolumn_name = DataTypeObject::getCombinedSubcolumnName(key);
-            auto value = object_type.getSubcolumn(subcolumn_name, arguments[0].column->convertToFullColumnIfConst());
+                /// Under `type_json_skip_null_typed_paths` presence is that of `JSONHas`: a `NULL` typed value counts only through its sub-object.
+                auto value = skip_null_typed_paths
+                    ? object_type.extractCombinedSubcolumn(key, object_column, /*skip_null_typed_paths=*/ true)
+                    : object_type.getSubcolumn(subcolumn_name, object_column);
 
-            if constexpr (is_has)
-            {
                 auto result = ColumnUInt8::create(input_rows_count);
                 auto & result_data = result->getData();
                 for (size_t i = 0; i < input_rows_count; ++i)
@@ -500,6 +501,7 @@ public:
             }
             else
             {
+                auto value = object_type.getSubcolumn(subcolumn_name, object_column);
                 ColumnsWithTypeAndName value_arguments{{value, object_type.getSubcolumnType(subcolumn_name), ""}};
                 auto value_function = std::make_shared<FunctionToOverloadResolverAdaptor>(std::make_shared<ValueFunction>())->build(value_arguments);
                 auto result = value_function->execute(value_arguments, value_function->getResultType(), input_rows_count, /*dry_run=*/ false);

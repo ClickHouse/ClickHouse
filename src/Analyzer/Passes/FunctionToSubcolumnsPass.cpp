@@ -446,14 +446,23 @@ void optimizeSimpleJSONFunction(QueryTreeNodePtr & node, FunctionNode & function
         return;
 
     const String function_name = function_node.getFunctionName();
-    if (function_name == "simpleJSONHas" && !ctx.context->getSettingsRef()[Setting::type_json_skip_null_typed_paths])
+    if (function_name == "simpleJSONHas")
     {
         if (ctx.context->getSettingsRef()[Setting::json_type_escape_dots_in_keys])
             *key = escapeDotInJSONKey(*key);
 
-        /// A typed path is present in every row.
-        if (assert_cast<const DataTypeObject &>(*ctx.column.type).getTypedPaths().contains(*key))
+        const auto & typed_paths = assert_cast<const DataTypeObject &>(*ctx.column.type).getTypedPaths();
+        if (ctx.context->getSettingsRef()[Setting::type_json_skip_null_typed_paths])
         {
+            /// `json.@key` does not skip `NULL` typed paths, so a key at or above a typed path is left to the function.
+            const String prefix = *key + ".";
+            for (const auto & [typed_path, _] : typed_paths)
+                if (typed_path == *key || typed_path.starts_with(prefix))
+                    return;
+        }
+        else if (typed_paths.contains(*key))
+        {
+            /// A typed path is present in every row.
             node = std::make_shared<ConstantNode>(Field(UInt8(1)), std::make_shared<DataTypeUInt8>());
             return;
         }

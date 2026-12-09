@@ -16,6 +16,7 @@ DROP TABLE IF EXISTS t_sj_shared;
 DROP TABLE IF EXISTS t_sj_escaped;
 DROP TABLE IF EXISTS t_sj_nullable;
 DROP TABLE IF EXISTS t_sj_text;
+DROP TABLE IF EXISTS t_sj_skip;
 
 CREATE TABLE t_sj (id UInt64, j JSON({{ typed_paths }})) ENGINE = MergeTree ORDER BY id;
 INSERT INTO t_sj VALUES (1, '{{ row1 }}'), (2, '{"ti":-1,"tn":5,"a":1,"a.b":2,"int":"  12","flt":"-4e3","str":"abc","o":"text","bt":1}'), (3, '{}');
@@ -85,12 +86,20 @@ SET json_type_escape_dots_in_keys = 0;
 SELECT simpleJSONExtractInt(j, 'a.b') FROM t_sj_escaped SETTINGS optimize_functions_to_subcolumns = 1;
 
 SELECT '-- type_json_skip_null_typed_paths = 1: a NULL typed path is absent';
+CREATE TABLE t_sj_skip (id UInt64, j JSON(a Nullable(Int64), c.d Nullable(Int64))) ENGINE = MergeTree ORDER BY id;
+INSERT INTO t_sj_skip SETTINGS type_json_skip_null_typed_paths = 0 VALUES (1, '{"a.b":42,"c":{"d":1}}'), (2, '{"a":1}'), (3, '{}');
 SET type_json_skip_null_typed_paths = 1;
 {% for optimize in [1, 0] %}
 SELECT id, simpleJSONHas(j, 'tn'), simpleJSONHas(j, 'ti'), simpleJSONHas(j, 'tlc') FROM t_sj ORDER BY id SETTINGS optimize_functions_to_subcolumns = {{ optimize }};
 {% endfor %}
 SELECT id, has(JSONAllPaths(j), 'tn') FROM t_sj ORDER BY id;
-SELECT 'skip null typed path', countIf(explain ILIKE '%column_name: j,%') FROM (EXPLAIN QUERY TREE SELECT simpleJSONHas(j, 'tn') FROM t_sj SETTINGS optimize_functions_to_subcolumns = 1);
+SELECT 'skip null rewrite', countIf(explain ILIKE '%column_name: j.@`int`%') > 0, countIf(explain ILIKE '%column_name: j,%') FROM (EXPLAIN QUERY TREE SELECT simpleJSONHas(j, 'int') FROM t_sj SETTINGS optimize_functions_to_subcolumns = 1);
+{% for skip in [1, 0] %}
+{% for optimize in [1, 0] %}
+SELECT {{ skip }}, {{ optimize }}, id, simpleJSONHas(j, 'a'), simpleJSONHas(j, 'a.b'), simpleJSONHas(j, 'c'), simpleJSONHas(j, 'c.d') FROM t_sj_skip ORDER BY id SETTINGS type_json_skip_null_typed_paths = {{ skip }}, optimize_functions_to_subcolumns = {{ optimize }};
+{% endfor %}
+SELECT {{ skip }}, id, has(j, 'a'), has(j, 'a.b'), has(j, 'c'), has(j, 'c.d') FROM t_sj_skip ORDER BY id SETTINGS type_json_skip_null_typed_paths = {{ skip }};
+{% endfor %}
 SET type_json_skip_null_typed_paths = 0;
 
 SELECT '-- simpleJSONExtractString gives the text of a value the JSON type stores from a JSON string';
@@ -142,3 +151,4 @@ DROP TABLE t_sj_shared;
 DROP TABLE t_sj_escaped;
 DROP TABLE t_sj_nullable;
 DROP TABLE t_sj_text;
+DROP TABLE t_sj_skip;

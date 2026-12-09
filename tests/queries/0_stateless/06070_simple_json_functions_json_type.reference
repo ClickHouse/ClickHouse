@@ -130,7 +130,25 @@ t_sj_shared	3	3	3
 1	0
 2	1
 3	0
-skip null typed path	0
+skip null rewrite	1	0
+1	1	1	1	1	1	1
+1	1	2	1	0	0	0
+1	1	3	0	0	0	0
+1	0	1	1	1	1	1
+1	0	2	1	0	0	0
+1	0	3	0	0	0	0
+1	1	1	1	1	1
+1	2	1	0	0	0
+1	3	0	0	0	0
+0	1	1	1	1	1	1
+0	1	2	1	0	1	1
+0	1	3	1	0	1	1
+0	0	1	1	1	1	1
+0	0	2	1	0	1	1
+0	0	3	1	0	1	1
+0	1	1	1	1	1
+0	2	1	0	1	1
+0	3	1	0	1	1
 -- simpleJSONExtractString gives the text of a value the JSON type stores from a JSON string
 Date	1	2020-01-01	1	61f0c404-5cb3-11e7-907b-a6006ad3dba0	1.2.3.4	b	0
 Date	1	2020-01-01	1	61f0c404-5cb3-11e7-907b-a6006ad3dba0	1.2.3.4	b	0
