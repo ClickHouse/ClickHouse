@@ -39,7 +39,8 @@ measure()
     local id="${prefix}-$1"
     local answer
     answer=$(query --query_id="$id" --experimental_join_fingerprint_mode="$2" --max_memory_usage="$3" --query "
-        SELECT count(), sum(b.v) FROM fp_memory_probe AS p ALL LEFT JOIN fp_memory_build AS b USING (k)")
+        SELECT count(), sum(b.v) FROM fp_memory_probe AS p ALL LEFT JOIN fp_memory_build AS b USING (k)
+        SETTINGS max_block_size = $probe_rows")
     [[ "$answer" == $'2097152\t1072693248' ]] || { echo "Unexpected join result: $answer" >&2; return 1; }
     query --query 'SYSTEM FLUSH LOGS query_log'
     query --param_id="$id" --query "
@@ -49,7 +50,8 @@ measure()
 
 # Measure the ordinary peak on this server. Leave room for half the tag bytes, so the join
 # can emit its payload with ordinary lookup and cannot keep the full index at the same peak.
-for first_block in 65536 4096; do
+for shape in '65536 65536' '4096 65536' '4096 4096'; do
+    read -r first_block probe_rows <<< "$shape"
     # Keep the rows and their order identical. Separate inserts preserve the first block boundary in `Memory`.
     remaining=$((2097152 - first_block))
     key='intHash64(if(number % 64 = 0, number % 65536, 65536 + number))'
@@ -58,18 +60,21 @@ for first_block in 65536 4096; do
         INSERT INTO fp_memory_probe SELECT $key FROM numbers($first_block);
         INSERT INTO fp_memory_probe SELECT $key FROM numbers($first_block, $remaining);
     "
-    ordinary=$(measure "$first_block-ordinary" 0 0)
-    repeat=$(measure "$first_block-repeat" 0 0)
-    forced=$(measure "$first_block-forced" 2 0)
+    ordinary=$(measure "$first_block-$probe_rows-ordinary" 0 0)
+    repeat=$(measure "$first_block-$probe_rows-repeat" 0 0)
+    forced=$(measure "$first_block-$probe_rows-forced" 2 0)
     read -r peak _ <<< "$ordinary"
     read -r repeat_peak _ <<< "$repeat"
     read -r _ index <<< "$forced"
     (( index > 0 ))
     limit=$(( (peak > repeat_peak ? peak : repeat_peak) + index / 2 ))
     for mode in 0 2 4; do
-        row=$(measure "$first_block-tight-$mode" "$mode" "$limit")
+        row=$(measure "$first_block-$probe_rows-tight-$mode" "$mode" "$limit")
         read -r _ allocated <<< "$row"
-        [[ "$allocated" == 0 ]]
+        # A smaller configured probe size lets a retained index fit by resuming the larger stored blocks in pieces.
+        if (( probe_rows == 65536 )); then
+            [[ "$allocated" == 0 ]]
+        fi
     done
 done
 echo 'The join emitted every row within the ordinary probe budget.'

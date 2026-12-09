@@ -5,6 +5,7 @@
 #include <exception>
 #include <bit>
 #include <deque>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -861,6 +862,8 @@ private:
     UInt64 fingerprint_mode = 0;
     std::atomic<const char *> fingerprint_decision{nullptr};
     size_t retained_fingerprint_byte_limit = 0;
+    /// Published with the adopted map. Later input can exceed both the first block and max_block_size.
+    size_t max_fingerprint_probe_rows = std::numeric_limits<size_t>::max();
     std::optional<UInt64> estimated_probe_rows;
     LateFingerprintAdmission late_admission;
     bool late_cells_fit_in_l2 = false;
@@ -872,7 +875,7 @@ private:
 
     void rejectAutoFingerprints(const char * reason);
     void selectAutoFingerprints(const ScatteredBlock & block, bool has_stream_history);
-    bool fingerprintIndexFits(size_t bytes, const ScatteredBlock & block, bool adopt_wrapper = true) const;
+    bool fingerprintIndexFits(size_t bytes, const ScatteredBlock & block, bool adopt_wrapper = true);
     void selectPartitionedFingerprints(const ScatteredBlock & block, bool use_current_block);
     bool monitorPartitionedFingerprints(const ScatteredBlock & block, std::span<const size_t> positions);
     void disableFingerprintBucket(size_t bucket);

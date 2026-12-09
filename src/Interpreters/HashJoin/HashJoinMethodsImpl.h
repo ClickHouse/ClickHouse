@@ -54,6 +54,7 @@ JoinResultPtr HashJoinMethods<KIND, STRICTNESS, MapsTemplate>::joinBlockImpl(
       */
     AddedColumns added_columns(
         block,
+        std::min(block.rows(), join.max_fingerprint_probe_rows),
         block_with_columns_to_add,
         join.savedBlockSample(),
         join,

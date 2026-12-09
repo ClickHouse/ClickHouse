@@ -148,7 +148,9 @@ size_t runProbe(
     LeftBlockState & left_block_state,
     const ScatteredBlock::Selector & selector)
 {
-    const size_t rows = selector.size();
+    /// The caller resumes the remainder of an oversized input through its normal selector continuation.
+    const size_t rows = added_columns.rows_to_add;
+    chassert(rows <= selector.size());
     JoinRightColumnsData data{
         .functions = functions,
         .tables = tables,

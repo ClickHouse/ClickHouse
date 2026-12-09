@@ -149,6 +149,7 @@ public:
 
     AddedColumns(
         const ScatteredBlock & left_block_,
+        size_t probe_rows,
         const Block & block_with_columns_to_add,
         const Block & saved_block_sample,
         const HashJoin & join,
@@ -160,7 +161,7 @@ public:
         : left_block(left_block_.getSourceBlock())
         , additional_filter_expression(additional_filter_expression_)
         , additional_filter_required_rhs_pos(additional_filter_required_rhs_pos_)
-        , rows_to_add(left_block_.rows())
+        , rows_to_add(probe_rows)
         , enable_prefetch(join.enableSoftwarePrefetch())
         , is_join_get(is_join_get_)
     {

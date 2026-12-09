@@ -1578,23 +1578,26 @@ public:
 
     JoinResultBlock next() override
     {
+        if (next_probe_block)
+        {
+            current_result = join.runJoinDispatch(std::move(*next_probe_block), left_block_state, nullptr, observation);
+            next_probe_block.reset();
+        }
         auto result = current_result->next();
 
         if (result.is_last)
         {
             addMatchedRightRows(matched_right_rows, current_result->getMatchedRightRows());
 
+            /// Preserve the selector, then release this piece's row buffers before probing the next one.
             if (result.next_block)
-                current_result = join.runJoinDispatch(std::move(*result.next_block), left_block_state, nullptr, observation);
-            else
-            {
-                current_result.reset();
-                if (observation.rows)
-                    join.late_admission.complete(*history, observation, join.table_join->getFingerprintProbeHistoryBlocks());
-            }
+                next_probe_block.emplace(std::move(*result.next_block));
+            current_result.reset();
+            if (!next_probe_block && observation.rows)
+                join.late_admission.complete(*history, observation, join.table_join->getFingerprintProbeHistoryBlocks());
         }
 
-        return {std::move(result.block), nullptr, !current_result};
+        return {std::move(result.block), nullptr, !current_result && !next_probe_block};
     }
 
     [[nodiscard]] std::optional<size_t> getMatchedRightRows() const override
@@ -1608,6 +1611,7 @@ private:
     FingerprintProbeCounts observation;
     JoinProbe::LeftBlockState left_block_state;
     JoinResultPtr current_result;
+    std::optional<ScatteredBlock> next_probe_block;
     std::optional<size_t> matched_right_rows = 0;
 };
 
@@ -1859,7 +1863,7 @@ UInt64 sampledProbeBudget(UInt64 budget, size_t eligible, size_t source)
 
 }
 
-bool HashJoin::fingerprintIndexFits(size_t bytes, const ScatteredBlock & block, bool adopt_wrapper) const
+bool HashJoin::fingerprintIndexFits(size_t bytes, const ScatteredBlock & block, bool adopt_wrapper)
 {
     /// During adoption both wrappers exist. The existing cell buffers transfer without another allocation.
     const size_t wrapper = adopt_wrapper ? data->tables.front()->fingerprintWrapperBytes() : 0;
@@ -1882,7 +1886,7 @@ bool HashJoin::fingerprintIndexFits(size_t bytes, const ScatteredBlock & block, 
     /// The index stays allocated across blocks. A short first block can precede a full one.
     /// Allow for a normal probe block or the delivered block if it is larger. The padded arrays
     /// grow to a power of two, so 65,536 UInt64 values can require 1 MiB.
-    const size_t rows = std::max(block.rows(), table_join->maxBlockSize());
+    const size_t rows = std::min(std::max(block.rows(), table_join->maxBlockSize()), max_fingerprint_probe_rows);
     const auto fits_array = [&](size_t width)
     {
         constexpr size_t padding = PaddedPODArray<UInt64>::pad_left + PaddedPODArray<UInt64>::pad_right;
@@ -1903,6 +1907,18 @@ bool HashJoin::fingerprintIndexFits(size_t bytes, const ScatteredBlock & block, 
         && (!fits_array(sizeof(IColumn::Offset)) || !fits_array(sizeof(UInt8))))
         return false;
 
+    /// Emitting a slice of a larger input can copy its left columns. Use the delivered column's
+    /// average width for variable-size values, as the output block sizing does.
+    const auto & source = block.getSourceBlock();
+    for (const auto & column : source)
+    {
+        const auto width = column.type->haveMaximumSizeOfValue()
+            ? column.type->getMaximumSizeOfValueInMemory()
+            : column.column->byteSize() / source.rows();
+        if (!fits_array(width))
+            return false;
+    }
+
     bool has_variable_width = false;
     for (const auto & column : sample_block_with_columns_to_add)
     {
@@ -1915,7 +1931,13 @@ bool HashJoin::fingerprintIndexFits(size_t bytes, const ScatteredBlock & block, 
             has_variable_width = true;
     }
     /// For variable-width columns use the observed build payload per row, as in `HashJoinResult`.
-    return !has_variable_width || fits_array(data->allocated_size / std::max<size_t>(1, data->rows_to_join));
+    if (has_variable_width && !fits_array(data->allocated_size / std::max<size_t>(1, data->rows_to_join)))
+        return false;
+    /// Keep subsequent probe allocations within the row budget used at admission.
+    /// Only the initial probe publishes this limit. A late admission can already have concurrent readers.
+    if (adopt_wrapper)
+        max_fingerprint_probe_rows = rows;
+    return true;
 }
 
 void HashJoin::rejectAutoFingerprints(const char * reason)
@@ -2401,9 +2423,13 @@ JoinResultPtr HashJoin::runJoinDispatch(
                     stream->sample_seed = intHash64(late_admission.nextStreamNumber() + 1);
                 observation = observeFingerprintProbe(block, *stream);
             }
-            left_block_state.use_ordinary_fingerprint_lookup = !initialized_here && !admitted && monitorAutoFingerprints(block, stream);
-            if (stream)
-                stream->last_monitor_used_ordinary = left_block_state.use_ordinary_fingerprint_lookup;
+            /// A selector continuation belongs to the same source block. Its earlier probe already sampled that block.
+            if (left_block_state.disjuncts.empty())
+            {
+                left_block_state.use_ordinary_fingerprint_lookup = !initialized_here && !admitted && monitorAutoFingerprints(block, stream);
+                if (stream)
+                    stream->last_monitor_used_ordinary = left_block_state.use_ordinary_fingerprint_lookup;
+            }
         }
     }
 
