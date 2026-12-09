@@ -37,3 +37,6 @@ k UInt64, v UInt64, g UInt64 DEFAULT v + rowNumberInBlock()
 2	20
 0	0
 1	10
+-- lambda field in a default
+0	200200
+0	200200

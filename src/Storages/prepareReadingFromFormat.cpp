@@ -12,6 +12,7 @@
 #include <Interpreters/ActionsDAG.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ExpressionActions.h>
+#include <Parsers/ASTFunction.h>
 #include <Interpreters/RequiredSourceColumnsVisitor.h>
 #include <Interpreters/inplaceBlockConversions.h>
 #include <Interpreters/DatabaseCatalog.h>
@@ -49,6 +50,15 @@ namespace Setting
 
 namespace
 {
+
+void collectLambdaArguments(const ASTPtr & ast, NameSet & names)
+{
+    if (const auto * function = ast->as<ASTFunction>(); function && function->name == "lambda")
+        for (const auto & name : RequiredSourceColumnsMatcher::extractNamesFromLambda(*function))
+            names.insert(name);
+    for (const auto & child : ast->children)
+        collectLambdaArguments(child, names);
+}
 
 bool isSameOrNestedColumn(const String & lhs, const String & rhs)
 {
@@ -571,7 +581,11 @@ bool ReadFromFormatInfo::defaultsDependOnTheirBlock(const ContextPtr & context) 
         auto expression = column.default_desc.expression->clone();
         RequiredSourceColumnsVisitor(columns_context).visit(expression);
         const auto required_columns = columns_context.requiredColumns();
-        if (std::ranges::any_of(required_columns, [&](const String & input) { return !available.findColumnOrSubcolumnByName(input); }))
+        NameSet lambda_arguments;
+        collectLambdaArguments(expression, lambda_arguments);
+        auto is_unread = [&](const String & input)
+        { return !available.findColumnOrSubcolumnByName(input) && !lambda_arguments.contains(input.substr(0, input.find('.'))); };
+        if (std::ranges::any_of(required_columns, is_unread))
             continue;
 
         auto dag = evaluateMissingDefaults(available, {{column.name, column.type}}, columns_description, context, false);
