@@ -263,7 +263,9 @@ Chunk MergeSorter::mergeBatchImpl(TSortingQueue & queue)
                 merged.popBack(merged.size() - rows);
         }
     };
-    if (!fixed_size_columns.empty())
+    /// `insertRowsWithinGroupLimit` appends to all columns, so a group limit above one writes nothing in place.
+    const bool insert_within_group_limit = merge_mode == Mode::LimitGroupRows && group_limit > 1;
+    if (!fixed_size_columns.empty() && !insert_within_group_limit)
         expose_fixed_size_capacity();
 
     size_t consumed_rows = 0;
@@ -277,17 +279,12 @@ Chunk MergeSorter::mergeBatchImpl(TSortingQueue & queue)
         batch_size = std::min(batch_size, max_merged_block_size - consumed_rows);
 
         size_t rows_to_insert = 0;
-        if (merge_mode == Mode::LimitGroupRows && group_limit > 1)
+        if (insert_within_group_limit)
         {
             /// Several rows of a key can follow each other within a batch, so each row is compared with the
             /// last consumed one.
             const size_t max_rows = limit ? limit - total_merged_rows : std::numeric_limits<size_t>::max();
-            /// `insertRowsWithinGroupLimit` appends to every column, so the in-place region is hidden around it.
-            if (!fixed_size_columns.empty())
-                drop_unwritten_rows(merged_rows);
             const auto rows = insertRowsWithinGroupLimit(current, first_row, batch_size, max_rows, merged_columns);
-            if (!fixed_size_columns.empty())
-                expose_fixed_size_capacity();
             batch_size = rows.consumed_rows;
             rows_to_insert = rows.inserted_rows;
             limit_reached = limit && rows_to_insert == max_rows;
