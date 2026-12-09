@@ -236,8 +236,8 @@ void ActionLocksManager::remove(
         source.reset();
 
     bool owner_released = false;
-    /// The owner of the lock released through its source, notified below.
-    StoragePtr owner_to_notify;
+    /// The owners of the locks released through their source, notified below.
+    std::vector<StoragePtr> owners_to_notify;
 
     {
         std::lock_guard lock(mutex);
@@ -259,7 +259,8 @@ void ActionLocksManager::remove(
                     || it_lock->second.owner_storage.expired())
                 {
                     if (release_through_source && recorded_owner_ptr != table.get())
-                        owner_to_notify = it_lock->second.owner_storage.lock();
+                        if (auto owner_storage = it_lock->second.owner_storage.lock())
+                            owners_to_notify.push_back(std::move(owner_storage));
                     eraseLock(it, it_lock);
                 }
             }
@@ -267,6 +268,9 @@ void ActionLocksManager::remove(
 
         /// The locks taken through forwarding storages that resolved to this table.
         removeOwnedLocks(table.get(), action_type);
+        /// The locks taken through this table on the storage it forwards to: `SYSTEM STOP MERGES alias_to_mv`
+        /// blocks the inner table of `mv` with the access to `mv`, so `SYSTEM START MERGES mv` releases it.
+        removeSourcedLocks(table.get(), action_type, owners_to_notify);
 
         /// A concurrent `SYSTEM STOP` may have replaced the lock with one owned by another storage,
         /// which the check above did not approve.
@@ -277,6 +281,8 @@ void ActionLocksManager::remove(
                 if (auto it_lock = it->second.find(action_type); it_lock != it->second.end())
                     eraseLock(it, it_lock);
             removeOwnedLocks(owner.get(), action_type);
+            /// `SYSTEM STOP MERGES a1` and `SYSTEM START MERGES a2` for two aliases to the same materialized view.
+            removeSourcedLocks(owner.get(), action_type, owners_to_notify);
             owner_released = true;
         }
     }
@@ -285,8 +291,9 @@ void ActionLocksManager::remove(
     /// notify it as well, so that it resumes the released action.
     if (owner_released)
         owner->onActionLockRemove(action_type);
-    else if (owner_to_notify)
-        owner_to_notify->onActionLockRemove(action_type);
+    for (const auto & owner_to_notify : owners_to_notify)
+        if (owner_to_notify != owner || !owner_released)
+            owner_to_notify->onActionLockRemove(action_type);
 }
 
 bool ActionLocksManager::has(const StorageID & table_id, StorageActionBlockType action_type) const
@@ -400,6 +407,30 @@ void ActionLocksManager::removeOwnedLocks(StorageRawPtr owner, StorageActionBloc
         if (auto it_lock = it->second.find(action_type); it_lock != it->second.end() && it_lock->second.owner == owner)
             eraseLock(it, it_lock);
     }
+}
+
+void ActionLocksManager::removeSourcedLocks(StorageRawPtr source, StorageActionBlockType action_type, std::vector<StoragePtr> & owners_to_notify)
+{
+    /// Find the locks first and erase them afterwards, so an exception from the allocations leaves every lock
+    /// in place. Erasing a lock does not invalidate the iterators to the other storages.
+    std::vector<std::pair<StorageLocks::iterator, Locks::iterator>> found;
+    for (auto it = storage_locks.begin(); it != storage_locks.end(); ++it)
+    {
+        if (it->first == source)
+            continue;
+        auto it_lock = it->second.find(action_type);
+        if (it_lock == it->second.end() || it_lock->second.source != source || it_lock->second.owner == source)
+            continue;
+        /// The recorded source may have been destroyed and its address taken by another storage.
+        if (it_lock->second.source_storage.lock().get() != source)
+            continue;
+        found.emplace_back(it, it_lock);
+        if (auto owner_storage = it_lock->second.owner_storage.lock())
+            owners_to_notify.push_back(std::move(owner_storage));
+    }
+
+    for (const auto & [it, it_lock] : found)
+        eraseLock(it, it_lock);
 }
 
 void ActionLocksManager::cleanExpired()

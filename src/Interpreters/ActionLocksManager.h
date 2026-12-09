@@ -12,6 +12,7 @@
 #include <memory>
 #include <unordered_map>
 #include <unordered_set>
+#include <vector>
 
 
 namespace DB
@@ -108,6 +109,10 @@ private:
     void unlinkOwner(StorageRawPtr storage, StorageRawPtr owner) noexcept;
     void eraseLock(StorageLocks::iterator it, Locks::iterator it_lock) noexcept;
     void removeOwnedLocks(StorageRawPtr owner, StorageActionBlockType action_type);
+    /// Removes the locks of this type kept for other storages that were taken through `source` (the storage a
+    /// chain of aliases resolved to, a materialized view whose inner table owns the lock), so the access to
+    /// `source` releases them, as it was enough to take them. Appends the owners to notify to `owners_to_notify`.
+    void removeSourcedLocks(StorageRawPtr source, StorageActionBlockType action_type, std::vector<StoragePtr> & owners_to_notify);
 
     mutable std::mutex mutex;
     StorageLocks storage_locks;
