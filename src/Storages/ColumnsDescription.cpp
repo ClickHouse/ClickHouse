@@ -1369,6 +1369,8 @@ namespace
 /// that the previous shallow check on direct children would miss.
 bool hasSubqueryInTree(const ASTPtr & ast)
 {
+    checkStackSize();
+
     if (!ast)
         return false;
     if (ast->as<ASTSelectQuery>() || ast->as<ASTSelectWithUnionQuery>() || ast->as<ASTSubquery>())
@@ -1381,6 +1383,8 @@ bool hasSubqueryInTree(const ASTPtr & ast)
 
 void assertNoMatcherNodes(const QueryTreeNodePtr & node, const String & context_description)
 {
+    checkStackSize();
+
     if (node->getNodeType() == QueryTreeNodeType::MATCHER)
     {
         throw Exception(
