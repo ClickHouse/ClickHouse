@@ -1118,6 +1118,22 @@ void StorageSimpleReplicatedMergeTree::applyMetadataChangesToCreateQueryForBacku
         /// The definition is rewritten even if this replica has the same version of the metadata as Keeper:
         /// the query was captured before this method was called, and the replica could apply a new version in between,
         /// so the version of the replica does not tell which version the query has.
+        /// The comments of the columns are not replicated either, so the backup keeps the comments of this replica,
+        /// except for the columns that it does not have yet or has with another type, as `ReplicatedMergeTree` does.
+        auto columns_from_keeper = ColumnsDescription::parse(columns_str);
+        bool comments_are_changed = false;
+        for (const auto & column : current_metadata->columns)
+        {
+            const auto * keeper_column = columns_from_keeper.tryGet(column.name);
+            if (keeper_column && keeper_column->comment != column.comment && keeper_column->type->equals(*column.type))
+            {
+                columns_from_keeper.modify(column.name, [&](ColumnDescription & c) { c.comment = column.comment; });
+                comments_are_changed = true;
+            }
+        }
+        if (comments_are_changed)
+            columns_str = columns_from_keeper.toString(/*include_comments=*/ true);
+
         /// The settings and the comment of the table are not replicated, so they are taken from this replica.
         auto metadata_from_keeper = buildMetadataFromKeeper(metadata_str, columns_str, stat.version, current_metadata, getContext());
         applyMetadataChangesToCreateQuery(create_query, metadata_from_keeper, getContext(), /*validate_new_create_query=*/ false);
