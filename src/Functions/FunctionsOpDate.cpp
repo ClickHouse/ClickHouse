@@ -44,13 +44,10 @@ public:
 
     [[nodiscard]] size_t getNumberOfArguments() const override { return 2; }
 
-    /// An input that can throw for some rows can throw for the default values too.
+    /// A String date is parsed by `plus`/`minus`, and its default value, the empty string, is not a valid date.
     [[nodiscard]] bool canBeExecutedOnDefaultArguments(const ColumnsWithTypeAndName & arguments) const override
     {
-        DataTypesWithConstInfo types;
-        for (const auto & argument : arguments)
-            types.push_back({argument.type, argument.column && isColumnConst(*argument.column)});
-        return !isSuitableForShortCircuitArgumentsExecution(types);
+        return arguments.empty() || !isString(removeLowCardinalityAndNullable(arguments[0].type));
     }
 
     /// Documentation-only — the override below is authoritative (it delegates
