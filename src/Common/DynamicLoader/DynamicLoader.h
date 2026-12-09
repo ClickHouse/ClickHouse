@@ -54,6 +54,8 @@ public:
 
     /// Register a symbol the host supplies to loaded libraries (e.g. a shim for a runtime the library expects).
     /// Used as the last resort when resolving imports, after the library's own dependency closure.
+    /// A provided function must not let an exception escape into the loaded code that called it: the unwind tables
+    /// of loaded objects are not registered, so the exception would terminate the process.
     /// `__tls_get_addr` cannot be provided: it always resolves to the loader's own implementation.
     void provideSymbol(const std::string & name, void * address);
 
@@ -134,9 +136,14 @@ private:
     ResolvedSymbol resolveSymbol(
         const std::vector<LoadedLibrary *> & scope, const char * name, const VersionRequirement & version) const;
 
-    /// Unmap `libraries`, running the finalizers of those whose initializers have completed. Dependents are
-    /// torn down before the objects they depend on, so a finalizer never runs against unmapped code or data.
-    void unload(const std::vector<LoadedLibrary *> & libraries) noexcept;
+    /// Unmap `libraries_in_initialization_order` (each object after the objects of the list it depends on),
+    /// running the finalizers of those whose initializers have completed. All the finalizers run, dependents first,
+    /// before anything is unmapped, so a finalizer never runs against unmapped code or data. It does not allocate,
+    /// so a failed `open` can always be rolled back.
+    void unload(const std::vector<LoadedLibrary *> & libraries_in_initialization_order) noexcept;
+
+    /// The objects that are neither open nor reachable from an open object, in the order of initialization.
+    [[nodiscard]] std::vector<LoadedLibrary *> collectUnreachable() const;
 };
 
 }

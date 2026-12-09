@@ -3,6 +3,7 @@
 #include <Common/Exception.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
@@ -38,18 +39,28 @@ namespace
     std::mutex modules_mutex;
     std::vector<ThreadLocalModule> modules{1};
 
-    /// One thread's dynamic thread vector: block pointers and their sizes indexed by module id, plus a list
-    /// to free at exit.
+    /// Incremented every time a module is unregistered. A thread that sees a value different from the one it saw
+    /// last time releases its blocks of the modules that are gone, see `releaseBlocksOfRetiredModules`.
+    std::atomic<uint64_t> retired_modules_epoch{0};
+
+    /// One block of a thread: its address and its size. Kept together in one element, so that growing the
+    /// vector either succeeds for both or leaves the previous state intact.
+    struct ThreadLocalBlock
+    {
+        void * data = nullptr;
+        size_t size = 0;
+    };
+
+    /// One thread's dynamic thread vector: the blocks indexed by module id. The thread owns its blocks.
     struct DynamicThreadVector
     {
-        std::vector<void *> blocks;
-        std::vector<size_t> block_sizes;
-        std::vector<void *> owned_allocations;
+        std::vector<ThreadLocalBlock> blocks;
+        uint64_t seen_retired_modules_epoch = 0;
 
         ~DynamicThreadVector()
         {
-            for (void * allocation : owned_allocations)
-                std::free(allocation);
+            for (const ThreadLocalBlock & block : blocks)
+                std::free(block.data);
         }
     };
 
@@ -57,6 +68,23 @@ namespace
     {
         thread_local DynamicThreadVector vector;
         return vector;
+    }
+
+    /// Free the blocks of this thread that belong to unregistered modules. Module ids are never reused, so the
+    /// slot of a freed block can never be taken for a block of another module.
+    void releaseBlocksOfRetiredModules(DynamicThreadVector & vector, uint64_t epoch)
+    {
+        std::lock_guard lock(modules_mutex);
+        for (size_t module_id = 0; module_id < vector.blocks.size(); ++module_id)
+        {
+            ThreadLocalBlock & block = vector.blocks[module_id];
+            if (block.data != nullptr && !modules[module_id].alive)
+            {
+                std::free(block.data);
+                block = {};
+            }
+        }
+        vector.seen_retired_modules_epoch = epoch;
     }
 
     void * allocateAligned(size_t size, size_t alignment)
@@ -93,7 +121,9 @@ void unregisterThreadLocalModule(uint64_t module_id)
     std::lock_guard lock(modules_mutex);
     if (module_id < modules.size())
         modules[module_id].alive = false;
-    /// The id is never reused; blocks already allocated in live threads are freed when those threads exit.
+    /// The id is never reused. The blocks already allocated in live threads are freed by each of those threads the
+    /// next time it accesses thread-local storage of any loaded module, or when it exits.
+    retired_modules_epoch.fetch_add(1, std::memory_order_release);
 }
 
 
@@ -105,14 +135,14 @@ void * getThreadLocalAddress(const ThreadLocalStorageIndex & index)
 
     DynamicThreadVector & vector = threadVector();
 
-    if (index.module_id >= vector.blocks.size())
-    {
-        vector.blocks.resize(index.module_id + 1, nullptr);
-        vector.block_sizes.resize(index.module_id + 1, 0);
-    }
+    if (uint64_t epoch = retired_modules_epoch.load(std::memory_order_acquire); epoch != vector.seen_retired_modules_epoch)
+        releaseBlocksOfRetiredModules(vector, epoch);
 
-    void * block = vector.blocks[index.module_id];
-    if (block == nullptr)
+    if (index.module_id >= vector.blocks.size())
+        vector.blocks.resize(index.module_id + 1);
+
+    ThreadLocalBlock & block = vector.blocks[index.module_id];
+    if (block.data == nullptr)
     {
         /// First access to this module from this thread: allocate and initialize the block from the template.
         ThreadLocalModule module;
@@ -124,25 +154,20 @@ void * getThreadLocalAddress(const ThreadLocalStorageIndex & index)
             module = modules[index.module_id];
         }
 
-        /// Reserve first, so that a block which was allocated is certainly recorded to be freed.
-        vector.owned_allocations.reserve(vector.owned_allocations.size() + 1);
-        block = allocateAligned(module.total_size, module.alignment);
-        std::memcpy(block, module.template_data, module.template_size);
-        std::memset(static_cast<std::byte *>(block) + module.template_size, 0, module.total_size - module.template_size);
-
-        vector.blocks[index.module_id] = block;
-        vector.block_sizes[index.module_id] = module.total_size;
-        vector.owned_allocations.push_back(block);
+        void * data = allocateAligned(module.total_size, module.alignment);
+        std::memcpy(data, module.template_data, module.template_size);
+        std::memset(static_cast<std::byte *>(data) + module.template_size, 0, module.total_size - module.template_size);
+        block = ThreadLocalBlock{.data = data, .size = module.total_size};
     }
 
     /// The offsets are validated when an object is relocated, so this is only the last line of defense against
     /// handing out a pointer outside of the block of the module.
-    if (index.offset > vector.block_sizes[index.module_id])
+    if (index.offset > block.size)
         throw Exception(ErrorCodes::LOGICAL_ERROR,
             "Thread-local storage offset {} is outside of the block of {} bytes of module id {}",
-            index.offset, vector.block_sizes[index.module_id], index.module_id);
+            index.offset, block.size, index.module_id);
 
-    return static_cast<std::byte *>(block) + index.offset;
+    return static_cast<std::byte *>(block.data) + index.offset;
 }
 
 

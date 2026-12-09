@@ -61,9 +61,10 @@ For each object it loads, the loader:
    classic System-V one), the relocation tables (`RELA`, PLT, and the compact `RELR` form), the symbol
    versioning tables, the thread-local template, the initializer/finalizer arrays, and the list of required
    libraries.
-3. **Loads dependencies.** It follows `DT_NEEDED` breadth-first, searching run paths (`DT_RUNPATH`/`DT_RPATH`
-   with `$ORIGIN` expanded), then explicit and `LD_LIBRARY_PATH` directories, then the default system
-   directories. Each name is resolved to a canonical path through the search path of the object that refers to
+3. **Loads dependencies.** It follows `DT_NEEDED` breadth-first, searching run paths (with `$ORIGIN` expanded),
+   then explicit and `LD_LIBRARY_PATH` directories, then the default system directories. As in the system dynamic
+   linker, the `DT_RUNPATH` of an object applies to its direct dependencies only, while `DT_RPATH` (used only when
+   there is no `DT_RUNPATH`) applies to the whole tree of dependencies loaded through the object. Each name is resolved to a canonical path through the search path of the object that refers to
    it, and shared dependencies are deduplicated by that path. Unlike glibc, the loader does not treat a library
    that merely has the same name (or `DT_SONAME`) as already loaded: two plugins that each ship their own
    `libcodec.so` get one each.
@@ -72,11 +73,13 @@ For each object it loads, the loader:
    versioning and visibility: a reference from an object to its own protected, hidden or internal symbol binds
    to that symbol and is never preempted by another object. Relocations that need an indirect function
    (`IRELATIVE`, or any reference to a `STT_GNU_IFUNC` symbol) are applied in a second phase, after every object
-   being loaded has its ordinary relocations in place, because the resolver is code of the defining object.
+   being loaded has its ordinary relocations in place, because the resolver is code of the defining object. Before
+   a resolver runs, the indirect relocations of its object and of all the dependencies of that object are applied,
+   so that the resolver can call into them.
 5. **Hardens and initializes.** It makes the `PT_GNU_RELRO` region read-only, then runs `DT_INIT` and the
    `DT_INIT_ARRAY` functions with dependencies first. On `close`, every object that is neither open nor
    reachable from an open object - through `DT_NEEDED` or through an object its relocations are bound to - has
-   its finalizers run and its address space unmapped, dependents before their dependencies. Destroying the loader tears
+   its finalizers run, dependents before their dependencies, and only then is any of them unmapped. Destroying the loader tears
    down whatever is still open in the same order.
 
 `open` is transactional: if any step fails, every object mapped by that call is unloaded again, so the loader is
@@ -103,5 +106,11 @@ These are deliberate boundaries, reported as clear errors rather than silently m
   the host runtime owns and cannot be extended. The TLS-descriptor model (`R_*_TLSDESC`) is likewise not
   supported. Note that GCC on AArch64 defaults to the descriptor dialect, so libraries with thread-local storage
   should be built with `-mtls-dialect=trad` (x86-64 already defaults to the general-dynamic model).
+- **Exceptions cannot cross a loaded object.** The unwind tables of loaded objects are not registered with the
+  unwinder, so an exception propagating through a frame of a loaded object terminates the process. Initializers,
+  finalizers, and host functions called by loaded code (see `DynamicLoader::provideSymbol`) must not let an
+  exception escape.
+- **Thread-local blocks of a closed object are released lazily.** A thread frees its blocks of closed objects on
+  its next access to thread-local storage of any loaded object, or when it exits.
 - **`REL` relocations** (without an explicit addend) and **text relocations** (`DT_TEXTREL`, which write into
   read-only code) are not supported; 64-bit objects normally use `RELA` and position-independent code.

@@ -74,8 +74,14 @@ public:
     /// The library names this object requires (from DT_NEEDED), to be loaded by DynamicLoader.
     [[nodiscard]] const std::vector<std::string> & neededLibraries() const { return needed_libraries; }
 
-    /// Directories to prepend to the dependency search path (from DT_RUNPATH / DT_RPATH), with $ORIGIN expanded.
+    /// The directories of DT_RUNPATH, with `$ORIGIN` not expanded yet. They apply to the direct dependencies of
+    /// this object only.
+    [[nodiscard]] bool hasRunPath() const { return has_run_path; }
     [[nodiscard]] const std::vector<std::string> & runPaths() const { return run_paths; }
+
+    /// The directories of DT_RPATH, with `$ORIGIN` not expanded yet; empty if the object has DT_RUNPATH. Unlike
+    /// DT_RUNPATH, they apply to the whole dependency tree loaded through this object.
+    [[nodiscard]] const std::vector<std::string> & legacyRunPaths() const { return legacy_run_paths; }
 
     /// The canonical name this object advertises (DT_SONAME), or its requested name if it has none.
     [[nodiscard]] const std::string & sharedObjectName() const { return shared_object_name; }
@@ -85,14 +91,21 @@ public:
     /// Relocations that require running an indirect function (IFUNC) resolver are only collected here: a
     /// resolver is code of a library, and it may run only after the ordinary relocations of that library
     /// (and of everything else in the scope) are applied. `applyIndirectRelocations` finishes the job.
+    /// `before_indirect_function_resolver` is called with the object that defines an indirect function right before
+    /// its resolver runs, so that the caller can finish relocating that object and its dependencies first.
     void applyRelocations(const SymbolResolver & resolver);
-    void applyIndirectRelocations(const SymbolResolver & resolver);
+    void applyIndirectRelocations(
+        const SymbolResolver & resolver, const std::function<void(const LoadedLibrary *)> & before_indirect_function_resolver);
 
     /// Step 5. Make the RELRO ("relocations read-only") region read-only to harden the GOT.
     void protectReadOnlyRelocations();
 
     /// Steps 6/7. Run/undo static initializers and finalizers. Idempotent. Finalizers run only if the
-    /// initializers have completed.
+    /// initializers have completed. A throwing finalizer does not prevent the others from running.
+    ///
+    /// The loader does not register the unwind tables of loaded objects, so an exception cannot propagate through
+    /// a frame of a loaded object: it terminates the process. Initializers, finalizers, and every host function
+    /// a loaded object calls (see `DynamicLoader::provideSymbol`) must not let an exception escape.
     void runInitializers();
     void runFinalizers();
 
@@ -149,12 +162,17 @@ private:
     /// The run-time address ranges of the `PT_LOAD` segments, exactly as described by the program headers.
     /// Every table, string and relocation target named by the (untrusted) dynamic section is checked to lie
     /// within one of them before it is accessed.
+    /// `page_begin`/`page_end` are the pages the segment is mapped to: a segment mapped later replaces the pages
+    /// it shares with this one. The ranges are kept in the order of mapping.
     struct MappedRange
     {
         uint64_t begin = 0;
         uint64_t end = 0;
+        uint64_t page_begin = 0;
+        uint64_t page_end = 0;
         bool readable = false;
         bool writable = false;
+        bool executable = false;
     };
     std::vector<MappedRange> mapped_ranges;
 
@@ -200,7 +218,9 @@ private:
     uint64_t tls_module_id = 0;
 
     std::vector<std::string> needed_libraries;
+    bool has_run_path = false;
     std::vector<std::string> run_paths;
+    std::vector<std::string> legacy_run_paths;
     std::vector<LoadedLibrary *> dependency_list;
     UnorderedSetWithMemoryTracking<const LoadedLibrary *> relocation_dependencies;
 
@@ -224,6 +244,18 @@ private:
     /// Throws `CANNOT_PARSE_ELF` unless `size` bytes starting at `address` lie within a single loadable segment
     /// that is readable (and writable, if `writable` is set). `what` names the data for the error message.
     void checkMapped(uint64_t address, uint64_t size, bool writable, const char * what) const;
+    /// Throws `CANNOT_PARSE_ELF` unless `address` is within an executable loadable segment.
+    void checkExecutable(uint64_t address, const char * what) const;
+
+    /// Whether `size` bytes starting at `address` lie within a single loadable segment and are accessible as
+    /// requested in the final mapping (taking into account the segments mapped later over shared pages).
+    enum class Access : uint8_t
+    {
+        Read,
+        Write,
+        Execute,
+    };
+    [[nodiscard]] bool isAccessible(uint64_t address, uint64_t size, Access access) const;
     void checkMapped(const void * address, uint64_t size, bool writable, const char * what) const
     {
         checkMapped(reinterpret_cast<uint64_t>(address), size, writable, what);
@@ -244,7 +276,9 @@ private:
     /// Also records the defining object in `relocation_dependencies`.
     [[nodiscard]] ResolvedSymbol resolveForRelocation(uint32_t symbol_index, const SymbolResolver & resolver);
     /// Returns false if the relocation needs an indirect function resolver while `allow_indirect` is not set.
-    bool applyOneRelocation(const RelocationWithAddend & relocation, const SymbolResolver & resolver, bool allow_indirect);
+    bool applyOneRelocation(
+        const RelocationWithAddend & relocation, const SymbolResolver & resolver, bool allow_indirect,
+        const std::function<void(const LoadedLibrary *)> & before_indirect_function_resolver);
     void applyCompactRelativeRelocations();
 };
 

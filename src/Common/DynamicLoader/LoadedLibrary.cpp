@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <exception>
 #include <limits>
 #include <string>
 #include <vector>
@@ -167,11 +168,14 @@ namespace
                     uint32_t property_type = readUnaligned<uint32_t>(note.data() + property_position);
                     uint32_t property_size = readUnaligned<uint32_t>(note.data() + property_position + 4);
                     property_position += 8;
-                    if (property_size > properties_end - property_position)
+                    /// The data is padded to 8 bytes, and the padding must fit as well: otherwise the position
+                    /// would go past the end of the properties, and the loop condition would wrap around.
+                    uint64_t padded_property_size = (uint64_t{property_size} + 7) & ~uint64_t{7};
+                    if (padded_property_size > properties_end - property_position)
                         return false;
                     if (property_type == GNU_PROPERTY_AARCH64_FEATURE_1_AND && property_size >= 4)
                         return (readUnaligned<uint32_t>(note.data() + property_position) & GNU_PROPERTY_AARCH64_FEATURE_1_BTI) != 0;
-                    property_position += (uint64_t{property_size} + 7) & ~uint64_t{7};
+                    property_position += padded_property_size;
                 }
             }
             position = descriptor_end;
@@ -521,16 +525,20 @@ void LoadedLibrary::mapSegments(
                 "Shared object '{}' has a segment that is both writable and executable, which is not supported", file_path);
 
         uint64_t segment_address = load_bias + segment.virtual_address;
-        if (segment.memory_size != 0)
-            mapped_ranges.push_back(MappedRange{
-                .begin = segment_address,
-                .end = segment_address + segment.memory_size,
-                .readable = (protection & PROT_READ) != 0,
-                .writable = (protection & PROT_WRITE) != 0});
-
         uint64_t mapping_address = roundDownToPage(segment_address);
         uint64_t page_offset = segment_address - mapping_address;
         uint64_t file_mapping_length = segment.file_size + page_offset;
+
+        /// Recorded before mapping, in the order of mapping: a segment replaces the pages it shares with the
+        /// segments mapped before it, see `isAccessible`.
+        mapped_ranges.push_back(MappedRange{
+            .begin = segment_address,
+            .end = segment_address + segment.memory_size,
+            .page_begin = mapping_address,
+            .page_end = roundUpToPage(std::max(segment_address + segment.memory_size, mapping_address + file_mapping_length)),
+            .readable = (protection & PROT_READ) != 0,
+            .writable = (protection & PROT_WRITE) != 0,
+            .executable = (protection & PROT_EXEC) != 0});
 
         if (file_mapping_length != 0)
         {
@@ -584,22 +592,64 @@ void LoadedLibrary::mapSegments(
 }
 
 
-void LoadedLibrary::checkMapped(uint64_t address, uint64_t size, bool writable, const char * what) const
+bool LoadedLibrary::isAccessible(uint64_t address, uint64_t size, Access access) const
 {
     if (size == 0)
-        return;
-    for (const auto & range : mapped_ranges)
+        return true;
+
+    auto allows = [access](const MappedRange & range)
     {
+        switch (access)
+        {
+            case Access::Read: return range.readable;
+            case Access::Write: return range.readable && range.writable;
+            case Access::Execute: return range.executable;
+        }
+    };
+
+    for (size_t i = 0; i < mapped_ranges.size(); ++i)
+    {
+        const MappedRange & range = mapped_ranges[i];
         if (address >= range.begin && address < range.end && size <= range.end - address)
         {
-            if (range.readable && (range.writable || !writable))
-                return;
-            break;
+            if (!allows(range))
+                return false;
+
+            /// A segment mapped later replaces the pages it shares with this one, together with their protection
+            /// (segments of an object linked for a smaller page size than the one of the system share pages).
+            /// The access is only safe if every such page is accessible in the final mapping.
+            uint64_t first_page = roundDownToPage(address);
+            uint64_t last_page_end = roundUpToPage(address + size);
+            for (size_t j = i + 1; j < mapped_ranges.size(); ++j)
+            {
+                const MappedRange & later = mapped_ranges[j];
+                if (later.page_begin < last_page_end && first_page < later.page_end && !allows(later))
+                    return false;
+            }
+            return true;
         }
     }
+    return false;
+}
+
+
+void LoadedLibrary::checkMapped(uint64_t address, uint64_t size, bool writable, const char * what) const
+{
+    if (isAccessible(address, size, writable ? Access::Write : Access::Read))
+        return;
     throw Exception(ErrorCodes::CANNOT_PARSE_ELF,
         "Shared object '{}' is malformed: {} ({} bytes at offset {} from the load address) is not within a {} loadable segment",
         file_path, what, size, address - reinterpret_cast<uint64_t>(load_address), writable ? "writable" : "readable");
+}
+
+
+void LoadedLibrary::checkExecutable(uint64_t address, const char * what) const
+{
+    if (isAccessible(address, 1, Access::Execute))
+        return;
+    throw Exception(ErrorCodes::CANNOT_PARSE_ELF,
+        "Shared object '{}' is malformed: {} (at offset {} from the load address) is not within an executable loadable segment",
+        file_path, what, address - reinterpret_cast<uint64_t>(load_address));
 }
 
 
@@ -616,8 +666,19 @@ const char * LoadedLibrary::stringAt(uint64_t offset) const
 const Symbol & LoadedLibrary::symbolAt(uint32_t index) const
 {
     if (index >= symbol_count)
-        throw Exception(ErrorCodes::CANNOT_PARSE_ELF,
-            "Symbol index {} is out of bounds of the symbol table ({} symbols) in '{}'", index, symbol_count, file_path);
+    {
+        /// Without a System-V hash table, the number of symbols is only known from the GNU hash table, which
+        /// does not have to cover the symbols that are not exported: GNU ld writes an empty table with the symbol
+        /// offset 1 for an object that exports nothing, even if it has imports. Such an index is accepted as long
+        /// as its entries are mapped.
+        bool mapped = sysv_hash_table == nullptr
+            && isAccessible(reinterpret_cast<uint64_t>(symbol_table + index), sizeof(Symbol), Access::Read)
+            && (version_symbols == nullptr
+                || isAccessible(reinterpret_cast<uint64_t>(version_symbols + index), sizeof(uint16_t), Access::Read));
+        if (!mapped)
+            throw Exception(ErrorCodes::CANNOT_PARSE_ELF,
+                "Symbol index {} is out of bounds of the symbol table ({} symbols) in '{}'", index, symbol_count, file_path);
+    }
     return symbol_table[index];
 }
 
@@ -627,6 +688,7 @@ void LoadedLibrary::parseDynamicSection(const DynamicEntry * dynamic_section, si
     /// Addresses that need collecting before the string table is known.
     std::vector<uint64_t> needed_name_offsets;
     std::vector<uint64_t> run_path_offsets;
+    std::vector<uint64_t> legacy_run_path_offsets;
     uint64_t shared_object_name_offset = 0;
     bool has_shared_object_name = false;
 
@@ -682,7 +744,7 @@ void LoadedLibrary::parseDynamicSection(const DynamicEntry * dynamic_section, si
 
             case DynamicTag::Needed:            needed_name_offsets.push_back(entry->value); break;
             case DynamicTag::RunPath:           run_path_offsets.push_back(entry->value); break;
-            case DynamicTag::RunPathDeprecated: run_path_offsets.push_back(entry->value); break;
+            case DynamicTag::RunPathDeprecated: legacy_run_path_offsets.push_back(entry->value); break;
             case DynamicTag::SharedObjectName:  shared_object_name_offset = entry->value; has_shared_object_name = true; break;
 
             case DynamicTag::VersionSymbol:          version_symbols = reinterpret_cast<const uint16_t *>(biased); break;
@@ -725,6 +787,12 @@ void LoadedLibrary::parseDynamicSection(const DynamicEntry * dynamic_section, si
     if (relr_relocations_count != 0)
         checkMapped(relr_relocations, relr_relocations_count * sizeof(uint64_t), false, "the RELR relocation table");
 
+    /// These are called directly, so they must be code of this object.
+    if (init_function != nullptr)
+        checkExecutable(reinterpret_cast<uint64_t>(init_function), "the initialization function (DT_INIT)");
+    if (fini_function != nullptr)
+        checkExecutable(reinterpret_cast<uint64_t>(fini_function), "the finalization function (DT_FINI)");
+
     if (init_array_data)
     {
         init_array = std::span<const Initializer>(init_array_data, init_array_size / sizeof(Initializer));
@@ -747,20 +815,28 @@ void LoadedLibrary::parseDynamicSection(const DynamicEntry * dynamic_section, si
         needed_libraries.push_back(stringAt(offset));
     /// Each `DT_RUNPATH` / `DT_RPATH` entry is a colon-separated list of directories.
     /// Empty components are skipped rather than treated as the current directory.
-    for (uint64_t offset : run_path_offsets)
+    auto split_run_paths = [this](const std::vector<uint64_t> & offsets, std::vector<std::string> & directories)
     {
-        const std::string list = stringAt(offset);
-        size_t begin = 0;
-        while (begin <= list.size())
+        for (uint64_t offset : offsets)
         {
-            size_t end = list.find(':', begin);
-            if (end == std::string::npos)
-                end = list.size();
-            if (end > begin)
-                run_paths.push_back(list.substr(begin, end - begin));
-            begin = end + 1;
+            const std::string list = stringAt(offset);
+            size_t begin = 0;
+            while (begin <= list.size())
+            {
+                size_t end = list.find(':', begin);
+                if (end == std::string::npos)
+                    end = list.size();
+                if (end > begin)
+                    directories.push_back(list.substr(begin, end - begin));
+                begin = end + 1;
+            }
         }
-    }
+    };
+    has_run_path = !run_path_offsets.empty();
+    split_run_paths(run_path_offsets, run_paths);
+    /// As with the system dynamic linker, `DT_RPATH` is ignored if `DT_RUNPATH` is present.
+    if (!has_run_path)
+        split_run_paths(legacy_run_path_offsets, legacy_run_paths);
     if (has_shared_object_name)
         shared_object_name = stringAt(shared_object_name_offset);
 
@@ -772,8 +848,10 @@ size_t LoadedLibrary::countSymbols() const
 {
     /// The hash tables are validated here, once: their bucket and Bloom filter sizes must be nonzero and the
     /// whole of each table must lie within the mapped segments, so that lookups can use them unchecked.
+    uint64_t count = 0;
 
-    /// The System-V hash table records the symbol count directly (its second word is "nchain").
+    /// The System-V hash table records the symbol count directly (its second word is "nchain"). It is used even
+    /// when lookups go through the GNU hash table, because the latter does not have to cover every symbol.
     if (sysv_hash_table != nullptr)
     {
         checkMapped(sysv_hash_table, 2 * sizeof(uint32_t), false, "the hash table");
@@ -782,9 +860,7 @@ size_t LoadedLibrary::countSymbols() const
         if (bucket_count == 0)
             throw Exception(ErrorCodes::CANNOT_PARSE_ELF, "The hash table of '{}' has no buckets", file_path);
         checkMapped(sysv_hash_table, (2 + bucket_count + chain_count) * sizeof(uint32_t), false, "the hash table");
-        /// Lookups use the GNU hash table when both exist, so the count must be derived from it then.
-        if (gnu_hash_table == nullptr)
-            return chain_count;
+        count = chain_count;
     }
 
     /// The GNU hash table does not; the highest symbol index is found by walking to the end of the longest chain.
@@ -808,25 +884,33 @@ size_t LoadedLibrary::countSymbols() const
         uint32_t highest = 0;
         for (uint32_t i = 0; i < bucket_count; ++i)
             highest = std::max(highest, buckets[i]);
-        if (highest < symbol_offset)
-            return symbol_offset;
-        /// Every chain ends with an entry that has the low bit set; the last one must do so within the table's
-        /// segment. Since all chains are walked forward from a bucket not past `highest`, every walk in
-        /// `findDefinedSymbol` ends within the `symbol_count` entries found here.
-        for (;;)
+
+        /// A table with no populated bucket has no chain at all.
+        uint64_t gnu_count = symbol_offset;
+        if (highest >= symbol_offset)
         {
-            const uint32_t * chain_entry = chain + (uint64_t{highest} - symbol_offset);
-            checkMapped(chain_entry, sizeof(uint32_t), false, "the GNU hash chain");
-            if (*chain_entry & 1)
-                break;
-            if (highest == std::numeric_limits<uint32_t>::max())
-                throw Exception(ErrorCodes::CANNOT_PARSE_ELF, "The GNU hash chain of '{}' is not terminated", file_path);
-            ++highest;
+            /// Every chain ends with an entry that has the low bit set. Since all chains are walked forward from a
+            /// bucket not past `highest`, every walk in `findDefinedSymbol` ends at or before the end of the chain
+            /// that starts at `highest`.
+            for (;;)
+            {
+                const uint32_t * chain_entry = chain + (uint64_t{highest} - symbol_offset);
+                checkMapped(chain_entry, sizeof(uint32_t), false, "the GNU hash chain");
+                if (*chain_entry & 1)
+                    break;
+                if (highest == std::numeric_limits<uint32_t>::max())
+                    throw Exception(ErrorCodes::CANNOT_PARSE_ELF, "The GNU hash chain of '{}' is not terminated", file_path);
+                ++highest;
+            }
+            gnu_count = uint64_t{highest} + 1;
+            /// A chain that starts at a lower bucket may begin anywhere before, so the whole range of chain entries
+            /// must be mapped, not only the ones walked above.
+            checkMapped(chain, (gnu_count - symbol_offset) * sizeof(uint32_t), false, "the GNU hash chain");
         }
-        return uint64_t{highest} + 1;
+        count = std::max(count, gnu_count);
     }
 
-    return 0;
+    return count;
 }
 
 
@@ -941,14 +1025,13 @@ const Symbol * LoadedLibrary::findDefinedSymbol(const char * name, const Version
         }
         else
         {
-            /// An unversioned reference prefers the default definition.
+            /// An unversioned reference binds only to a default definition. A hidden (non-default) version, as
+            /// `foo@V1` in contrast to `foo@@V1`, satisfies only a reference to exactly that version.
             if (!is_hidden)
             {
                 exact_match = &symbol;
                 return true;
             }
-            if (best_default == nullptr)
-                best_default = &symbol;
         }
         return false;
     };
@@ -1022,7 +1105,10 @@ void * LoadedLibrary::addressOfSymbol(const Symbol & symbol) const
 {
     uint64_t address = runtimeValueOfSymbol(symbol);
     if (symbol.isIndirectFunction() && symbol.isDefined())
+    {
+        checkExecutable(address, "the resolver of an indirect function");
         return callIndirectFunctionResolver(address);
+    }
     return reinterpret_cast<void *>(address);
 }
 
@@ -1082,7 +1168,9 @@ ResolvedSymbol LoadedLibrary::resolveForRelocation(uint32_t symbol_index, const 
 }
 
 
-bool LoadedLibrary::applyOneRelocation(const RelocationWithAddend & relocation, const SymbolResolver & resolver, bool allow_indirect)
+bool LoadedLibrary::applyOneRelocation(
+    const RelocationWithAddend & relocation, const SymbolResolver & resolver, bool allow_indirect,
+    const std::function<void(const LoadedLibrary *)> & before_indirect_function_resolver)
 {
     uint32_t type = relocation.type();
     auto * target = reinterpret_cast<uint64_t *>(load_bias + relocation.offset);
@@ -1099,15 +1187,24 @@ bool LoadedLibrary::applyOneRelocation(const RelocationWithAddend & relocation, 
     {
         if (!allow_indirect)
             return false;
-        *target = reinterpret_cast<uint64_t>(callIndirectFunctionResolver(load_bias + relocation.addend));
+        uint64_t resolver_address = load_bias + relocation.addend;
+        checkExecutable(resolver_address, "the resolver of an indirect function");
+        if (before_indirect_function_resolver)
+            before_indirect_function_resolver(this);
+        *target = reinterpret_cast<uint64_t>(callIndirectFunctionResolver(resolver_address));
     }
     else if (type == RelocationType::GlobalData || type == RelocationType::JumpSlot || type == RelocationType::Direct64)
     {
         ResolvedSymbol resolved = resolveForRelocation(relocation.symbolIndex(), resolver);
         /// The address of an indirect function is whatever its resolver returns, and the resolver belongs to
         /// a library that may not be relocated yet.
-        if (resolved.isIndirectFunction() && !allow_indirect)
-            return false;
+        if (resolved.isIndirectFunction())
+        {
+            if (!allow_indirect)
+                return false;
+            if (before_indirect_function_resolver)
+                before_indirect_function_resolver(resolved.library);
+        }
         *target = reinterpret_cast<uint64_t>(resolved.finalAddress()) + relocation.addend;
     }
     else if (type == RelocationType::Copy)
@@ -1119,8 +1216,17 @@ bool LoadedLibrary::applyOneRelocation(const RelocationWithAddend & relocation, 
             throw Exception(ErrorCodes::CANNOT_DLOPEN,
                 "Cannot apply a copy relocation against the undefined symbol '{}' in '{}'",
                 symbolName(symbol), file_path);
+        /// The size of the data is known only for a definition in a loaded object, not for a provided symbol.
+        if (resolved.library == nullptr || resolved.symbol == nullptr)
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                "Cannot apply a copy relocation against the symbol '{}' in '{}': it is provided by the host",
+                symbolName(symbol), file_path);
         checkMapped(target, symbol.size, true, "the target of a copy relocation");
-        std::memcpy(target, resolved.address, symbol.size);
+        /// Like the system dynamic linker, copy no more than both definitions have, and only from the mapped
+        /// segments of the defining object.
+        uint64_t copy_size = std::min(symbol.size, resolved.symbol->size);
+        resolved.library->checkMapped(resolved.address, copy_size, false, "the source of a copy relocation");
+        std::memcpy(target, resolved.address, copy_size);
     }
     else if (type == RelocationType::TLSModuleID)
     {
@@ -1232,7 +1338,7 @@ void LoadedLibrary::applyRelocations(const SymbolResolver & resolver)
     auto apply_table = [&](const RelocationWithAddend * table, size_t count)
     {
         for (size_t i = 0; i < count; ++i)
-            if (!applyOneRelocation(table[i], resolver, /* allow_indirect = */ false))
+            if (!applyOneRelocation(table[i], resolver, /* allow_indirect = */ false, {}))
                 deferred_indirect_relocations.push_back(&table[i]);
     };
 
@@ -1241,10 +1347,11 @@ void LoadedLibrary::applyRelocations(const SymbolResolver & resolver)
 }
 
 
-void LoadedLibrary::applyIndirectRelocations(const SymbolResolver & resolver)
+void LoadedLibrary::applyIndirectRelocations(
+    const SymbolResolver & resolver, const std::function<void(const LoadedLibrary *)> & before_indirect_function_resolver)
 {
     for (const RelocationWithAddend * relocation : deferred_indirect_relocations)
-        applyOneRelocation(*relocation, resolver, /* allow_indirect = */ true);
+        applyOneRelocation(*relocation, resolver, /* allow_indirect = */ true, before_indirect_function_resolver);
 
     deferred_indirect_relocations.clear();
     deferred_indirect_relocations.shrink_to_fit();
@@ -1264,6 +1371,16 @@ void LoadedLibrary::runInitializers()
 {
     if (initializers_ran)
         return;
+
+    /// The arrays hold relocated pointers, which are known only now. Every entry, including those of the finalizers
+    /// that run on `close`, must point into the code of this object, so that a malformed object is rejected by `open`
+    /// rather than called into.
+    for (Initializer function : init_array)
+        if (function != nullptr)
+            checkExecutable(reinterpret_cast<uint64_t>(function), "an initializer (DT_INIT_ARRAY)");
+    for (Finalizer function : fini_array)
+        if (function != nullptr)
+            checkExecutable(reinterpret_cast<uint64_t>(function), "a finalizer (DT_FINI_ARRAY)");
 
     bool has_initializers = init_function != nullptr
         || std::ranges::any_of(init_array, [](Initializer function) { return function != nullptr; });
@@ -1296,13 +1413,32 @@ void LoadedLibrary::runFinalizers()
         return;
     finalizers_ran = true;
 
-    /// Finalizers run in the reverse of initialization order.
+    /// Finalizers run in the reverse of initialization order. A finalizer that throws (through a host function it
+    /// calls) does not stop the others: the object is unmapped next, so they would never get another chance.
+    /// The first exception is rethrown when all of them are done.
+    std::exception_ptr first_exception;
+    auto run = [&](Finalizer function)
+    {
+        try
+        {
+            function();
+        }
+        catch (...)
+        {
+            if (!first_exception)
+                first_exception = std::current_exception();
+        }
+    };
+
     for (auto iterator = fini_array.rbegin(); iterator != fini_array.rend(); ++iterator)
         if (*iterator != nullptr)
-            (*iterator)();
+            run(*iterator);
 
     if (fini_function != nullptr)
-        fini_function();
+        run(fini_function);
+
+    if (first_exception)
+        std::rethrow_exception(first_exception);
 }
 
 }

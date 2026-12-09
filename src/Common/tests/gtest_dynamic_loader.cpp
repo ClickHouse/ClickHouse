@@ -14,6 +14,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -1311,5 +1312,130 @@ TEST(DynamicLoader, BranchTargetIdentificationOnAArch64)
     EXPECT_EQ(guarded, system_supports_bti);
 }
 #endif
+
+
+/// `DT_RPATH` (unlike `DT_RUNPATH`) applies to the whole tree of dependencies loaded through the object: a dependency
+/// of a dependency is found through the `DT_RPATH` of the object that was opened.
+TEST(DynamicLoader, LegacyRunPathIsInherited)
+{
+    std::string compiler = findCompiler();
+    if (compiler.empty())
+        GTEST_SKIP() << "no C compiler available";
+
+    TemporaryDirectory temporary_directory("gtest_dynamic_loader_inherited_rpath");
+    const fs::path & directory = temporary_directory.path();
+    fs::create_directories(directory / "lib");
+
+    if (!compileSharedObject(compiler, directory / "lib", "libcdep", "int c_value(void) { return 7; }",
+            "-Wl,-soname,libcdep.so"))
+        GTEST_SKIP() << "cannot compile a freestanding shared object on this platform";
+
+    const std::string b_source = R"(
+        extern int c_value(void);
+        int b_value(void) { return c_value(); }
+    )";
+    if (!compileSharedObject(compiler, directory / "lib", "libbdep", b_source,
+            "-Wl,-soname,libbdep.so", (directory / "lib" / "libcdep.so").string()))
+        GTEST_SKIP() << "cannot link a freestanding shared object against a dependency";
+
+    const std::string a_source = R"(
+        extern int b_value(void);
+        int a_value(void) { return b_value(); }
+    )";
+    for (const char * tags : {"-Wl,--disable-new-dtags", "-Wl,--enable-new-dtags"})
+    {
+        if (!compileSharedObject(compiler, directory, "liba", a_source,
+                std::string(tags) + " -Wl,-rpath,'$ORIGIN/lib'", (directory / "lib" / "libbdep.so").string()))
+            GTEST_SKIP() << "cannot link a freestanding shared object against a dependency";
+
+        DynamicLoader loader;
+        if (std::string_view(tags) == "-Wl,--disable-new-dtags")
+        {
+            /// `DT_RPATH` of `liba.so` is used to find `libcdep.so`, which is needed by `libbdep.so`.
+            LoadedLibrary * library = loader.open((directory / "liba.so").string());
+            auto a_value = loader.getSymbol<int (*)()>(library, "a_value");
+            ASSERT_NE(a_value, nullptr);
+            EXPECT_EQ(a_value(), 7);
+            loader.close(library);
+        }
+        else
+        {
+            /// `DT_RUNPATH` applies to the direct dependencies only, as in the system dynamic linker.
+            EXPECT_THROW(loader.open((directory / "liba.so").string()), DB::Exception);
+        }
+    }
+}
+
+
+/// A hidden (non-default) version `foo@V1` satisfies only a reference to that exact version, not an unversioned one.
+TEST(DynamicLoader, UnversionedReferenceIsNotBoundToHiddenVersion)
+{
+    std::string compiler = findCompiler();
+    if (compiler.empty())
+        GTEST_SKIP() << "no C compiler available";
+
+    TemporaryDirectory temporary_directory("gtest_dynamic_loader_hidden_version");
+    const fs::path & directory = temporary_directory.path();
+
+    {
+        std::ofstream(directory / "provider.map") << "V1 { local: foo_v1; };";
+    }
+
+    const std::string provider_source = R"(
+        int foo_v1(void) { return 1; }
+        __asm__(".symver foo_v1,foo@V1");
+    )";
+    if (!compileSharedObject(compiler, directory, "libprovider", provider_source,
+            "-Wl,-soname,libprovider.so -Wl,--version-script=" + (directory / "provider.map").string()))
+        GTEST_SKIP() << "cannot compile a versioned shared object on this platform";
+
+    const std::string consumer_source = R"(
+        extern int foo(void);
+        int call_foo(void) { return foo(); }
+    )";
+    if (!compileSharedObject(compiler, directory, "consumer", consumer_source,
+            "-Wl,-rpath,'$ORIGIN'", (directory / "libprovider.so").string()))
+        GTEST_SKIP() << "cannot link a freestanding shared object against a dependency";
+
+    DynamicLoader loader;
+    LoadedLibrary * provider = loader.open((directory / "libprovider.so").string());
+    EXPECT_EQ(loader.getSymbol(provider, "foo"), nullptr);
+    loader.close(provider);
+
+    EXPECT_THROW(loader.open((directory / "consumer.so").string()), DB::Exception);
+}
+
+
+/// An object that exports nothing but imports a host function: the GNU hash table does not have to cover the
+/// imported symbol (GNU ld writes an empty table with the symbol offset 1), with or without a System-V hash table.
+TEST(DynamicLoader, ObjectWithImportsAndNoExports)
+{
+    std::string compiler = findCompiler();
+    if (compiler.empty())
+        GTEST_SKIP() << "no C compiler available";
+
+    TemporaryDirectory temporary_directory("gtest_dynamic_loader_no_exports");
+    const fs::path & directory = temporary_directory.path();
+
+    const std::string source = R"(
+        extern void host_record(int);
+        __attribute__((constructor)) static void initialize(void) { host_record(3); }
+    )";
+
+    for (const char * hash_style : {"gnu", "both"})
+    {
+        const std::string name = std::string("no_exports_") + hash_style;
+        if (!compileSharedObject(compiler, directory, name, source,
+                std::string("-fvisibility=hidden -Wl,--hash-style=") + hash_style))
+            GTEST_SKIP() << "cannot compile a freestanding shared object on this platform";
+
+        recorded_events.clear();
+        DynamicLoader loader;
+        loader.provideSymbol("host_record", reinterpret_cast<void *>(&hostRecord));
+        LoadedLibrary * library = loader.open((directory / (name + ".so")).string());
+        EXPECT_EQ(recorded_events, (std::vector<int>{3}));
+        loader.close(library);
+    }
+}
 
 #endif

@@ -7,7 +7,9 @@
 #include <algorithm>
 #include <cstring>
 #include <deque>
+#include <functional>
 #include <string_view>
+#include <unordered_map>
 #include <unordered_set>
 
 #include <climits>
@@ -153,6 +155,18 @@ namespace
             appendInDependencyOrder(root, visited, order);
         return order;
     }
+
+    /// `libraries` reordered so that every object comes after those of them it depends on.
+    std::vector<LoadedLibrary *> inDependencyOrder(const std::vector<LoadedLibrary *> & libraries)
+    {
+        std::unordered_set<const LoadedLibrary *> selected(libraries.begin(), libraries.end());
+        std::vector<LoadedLibrary *> result;
+        result.reserve(libraries.size());
+        for (LoadedLibrary * library : dependencyOrder(libraries))
+            if (selected.contains(library))
+                result.push_back(library);
+        return result;
+    }
 }
 
 
@@ -201,7 +215,7 @@ DynamicLoader::~DynamicLoader()
     remaining.reserve(libraries_by_real_path.size());
     for (const auto & [_, library] : libraries_by_real_path)
         remaining.push_back(library.get());
-    unload(remaining);
+    unload(inDependencyOrder(remaining));
 }
 
 
@@ -268,25 +282,49 @@ LoadedLibrary * DynamicLoader::loadObject(
 
 void DynamicLoader::buildDependencyClosure(std::vector<LoadedLibrary *> & newly_loaded)
 {
+    /// The expanded DT_RPATH directories of the objects through which each new object was loaded, nearest first.
+    /// As in the system dynamic linker, DT_RPATH (unlike DT_RUNPATH) applies to the whole tree loaded through
+    /// an object, not only to its direct dependencies.
+    std::unordered_map<const LoadedLibrary *, std::vector<std::string>> inherited_legacy_run_paths;
+
     /// Only the objects mapped by this `open` need their DT_NEEDED followed: every other object went through
     /// a successful `open` already. `newly_loaded` grows while we iterate, which makes it a breadth-first queue.
     for (size_t i = 0; i < newly_loaded.size(); ++i)
     {
         LoadedLibrary * library = newly_loaded[i];
-
         std::string object_directory = directoryName(library->path());
+
+        /// The DT_RPATH of this object (empty if it has DT_RUNPATH), then those of the objects it was loaded through.
+        std::vector<std::string> legacy_run_paths;
+        for (const std::string & run_path : library->legacyRunPaths())
+            legacy_run_paths.push_back(expandOrigin(run_path, object_directory));
+        if (auto it = inherited_legacy_run_paths.find(library); it != inherited_legacy_run_paths.end())
+            legacy_run_paths.insert(legacy_run_paths.end(), it->second.begin(), it->second.end());
+
+        /// The dependencies of an object with DT_RUNPATH are searched for in its DT_RUNPATH only; otherwise in the
+        /// chain of DT_RPATH collected above.
         std::vector<std::string> run_paths;
-        run_paths.reserve(library->runPaths().size());
-        for (const std::string & run_path : library->runPaths())
-            run_paths.push_back(expandOrigin(run_path, object_directory));
+        if (library->hasRunPath())
+        {
+            for (const std::string & run_path : library->runPaths())
+                run_paths.push_back(expandOrigin(run_path, object_directory));
+        }
+        else
+        {
+            run_paths = legacy_run_paths;
+        }
 
         for (const std::string & needed : library->neededLibraries())
         {
             /// Resolve the name through the search path of the referring object first, and deduplicate by the
             /// canonical path only then. A name alone does not identify an object: two plugins may each ship a
             /// different library under the same name, and each must get its own.
+            size_t loaded_before = newly_loaded.size();
             LoadedLibrary * dependency = loadObject(findLibrary(needed, run_paths), needed, newly_loaded);
             library->dependencyList().push_back(dependency);
+            /// The object was loaded through this one, so it inherits the chain of DT_RPATH.
+            if (newly_loaded.size() != loaded_before && !legacy_run_paths.empty())
+                inherited_legacy_run_paths.emplace(dependency, legacy_run_paths);
         }
     }
 }
@@ -340,12 +378,20 @@ LoadedLibrary * DynamicLoader::loadAndLink(const std::string & path, std::vector
         return resolveSymbol(scope, name, version);
     };
 
-    /// The new objects, each after everything it depends on.
-    std::unordered_set<const LoadedLibrary *> is_new(newly_loaded.begin(), newly_loaded.end());
+    /// The new objects, each after everything it depends on. Every new object is reachable from `root`.
+    std::unordered_map<const LoadedLibrary *, LoadedLibrary *> new_objects;
+    for (LoadedLibrary * library : newly_loaded)
+        new_objects.emplace(library, library);
     std::vector<LoadedLibrary *> new_in_dependency_order;
     for (LoadedLibrary * library : dependencyOrder({root}))
-        if (is_new.contains(library))
+        if (new_objects.contains(library))
             new_in_dependency_order.push_back(library);
+    chassert(new_in_dependency_order.size() == newly_loaded.size());
+
+    /// From now on, `newly_loaded` is in the order of initialization, so that a rollback can run the finalizers of
+    /// the objects whose initializers have completed in the reverse order. Both vectors have the same size, so the
+    /// assignment does not allocate.
+    newly_loaded = new_in_dependency_order;
 
     /// Relocate every new object using the shared scope. This goes in two phases over all of them: an indirect
     /// function (IFUNC) resolver is run on behalf of whoever refers to the function, but it is code of the
@@ -353,9 +399,25 @@ LoadedLibrary * DynamicLoader::loadAndLink(const std::string & path, std::vector
     /// whichever of the two comes first in the scope.
     for (LoadedLibrary * library : new_in_dependency_order)
         library->applyRelocations(resolver);
-    /// Dependencies first, so that a resolver calling into a dependency finds it completely relocated.
+
+    /// The resolver may also call into the dependencies of its object, whose own indirect relocations must be
+    /// in place by then. So before an object gets its indirect relocations applied, so do its dependencies, and
+    /// before a resolver runs, so does the object that defines it with all its dependencies. An object already
+    /// in progress (in a cycle of dependencies) is not waited for.
+    std::unordered_set<const LoadedLibrary *> indirect_relocations_started;
+    std::function<void(const LoadedLibrary *)> finish_indirect_relocations;
+    finish_indirect_relocations = [&](const LoadedLibrary * object)
+    {
+        auto it = new_objects.find(object);
+        if (it == new_objects.end() || !indirect_relocations_started.insert(object).second)
+            return;
+        LoadedLibrary * library = it->second;
+        for (const LoadedLibrary * dependency : library->dependencyList())
+            finish_indirect_relocations(dependency);
+        library->applyIndirectRelocations(resolver, finish_indirect_relocations);
+    };
     for (LoadedLibrary * library : new_in_dependency_order)
-        library->applyIndirectRelocations(resolver);
+        finish_indirect_relocations(library);
 
     /// Harden the RELRO regions, then run the static initializers so that an object's initializers see a ready
     /// environment.
@@ -378,7 +440,8 @@ LoadedLibrary * DynamicLoader::open(const std::string & path)
 
     /// Everything this call maps. If the call fails at any step (a missing dependency, an undefined symbol, an
     /// unsupported relocation, a throwing initializer), these objects are unloaded again. Otherwise a half-built
-    /// object would stay cached, and a retry would take it for a fully linked one.
+    /// object would stay cached, and a retry would take it for a fully linked one. Initializers run only once it
+    /// is in the order of initialization, see `loadAndLink`, so it is always valid for `unload`.
     std::vector<LoadedLibrary *> newly_loaded;
     try
     {
@@ -392,17 +455,28 @@ LoadedLibrary * DynamicLoader::open(const std::string & path)
 }
 
 
-void DynamicLoader::unload(const std::vector<LoadedLibrary *> & libraries) noexcept
+void DynamicLoader::unload(const std::vector<LoadedLibrary *> & libraries_in_initialization_order) noexcept
 {
-    std::unordered_set<const LoadedLibrary *> to_unload(libraries.begin(), libraries.end());
+    /// Nothing here allocates: this is also how a failed `open` is rolled back.
 
-    /// Destroying an object runs its finalizers (if its initializers have completed) and unmaps it. Going in the
-    /// reverse of the initialization order tears down dependents first, while their dependencies are still mapped.
-    std::vector<LoadedLibrary *> order = dependencyOrder(libraries);
-    std::reverse(order.begin(), order.end());
-    for (LoadedLibrary * library : order)
-        if (to_unload.contains(library))
-            libraries_by_real_path.erase(library->path());
+    /// First run the finalizers of all of them, in the reverse of the initialization order, which finalizes
+    /// dependents first. Only then unmap anything: a finalizer may call into any object its relocations are bound
+    /// to, which is not necessarily its dependency.
+    for (auto it = libraries_in_initialization_order.rbegin(); it != libraries_in_initialization_order.rend(); ++it)
+    {
+        try
+        {
+            (*it)->runFinalizers();
+        }
+        catch (...) // NOLINT(bugprone-empty-catch)
+        {
+            /// The object is unloaded anyway; the other finalizers have already run.
+        }
+    }
+
+    for (LoadedLibrary * library : libraries_in_initialization_order)
+        if (auto it = libraries_by_real_path.find(library->path()); it != libraries_by_real_path.end() && it->second.get() == library)
+            libraries_by_real_path.erase(it);
 }
 
 
@@ -432,7 +506,16 @@ void * DynamicLoader::getSymbol(LoadedLibrary * library, const std::string & nam
                     .module_id = resolved.library->threadLocalStorageModuleID(),
                     .offset = resolved.symbol->value});
             }
-            return resolved.finalAddress();
+            /// The resolver of an indirect function is code of a loaded object, and it may call a provided host
+            /// function, which must not close the object (or open another one) while the resolver runs.
+            if (resolved.isIndirectFunction())
+            {
+                bool was_busy = is_busy;
+                is_busy = true;
+                SCOPE_EXIT(is_busy = was_busy);
+                return resolved.finalAddress();
+            }
+            return resolved.address;
         }
 
         for (LoadedLibrary * dependency : current->dependencyList())
@@ -457,6 +540,24 @@ void DynamicLoader::close(LoadedLibrary * library)
 
     library->decrementOpenCount();
 
+    /// Computing what to unload may throw (it allocates); then the handle stays open.
+    std::vector<LoadedLibrary *> to_unload;
+    try
+    {
+        to_unload = collectUnreachable();
+    }
+    catch (...)
+    {
+        library->incrementOpenCount();
+        throw;
+    }
+
+    unload(to_unload);
+}
+
+
+std::vector<LoadedLibrary *> DynamicLoader::collectUnreachable() const
+{
     /// An object stays loaded while it is open, or reachable from an open object through its `DT_NEEDED`
     /// dependencies or through the objects its relocations are bound to. The latter matters when a relocation
     /// binds outside of the dependency closure of the object: a dependency of an opened object may bind to that
@@ -483,7 +584,7 @@ void DynamicLoader::close(LoadedLibrary * library)
         if (!live.contains(current.get()))
             to_unload.push_back(current.get());
 
-    unload(to_unload);
+    return inDependencyOrder(to_unload);
 }
 
 }

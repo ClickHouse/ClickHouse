@@ -31,7 +31,8 @@ namespace DB::DynamicLinker
 /// `template_bytes` is the initialized portion (.tdata); `total_size` includes the zero-filled .tbss tail.
 uint64_t registerThreadLocalModule(std::span<const std::byte> template_bytes, size_t total_size, size_t alignment);
 
-/// Drop a module (on unload). Its id is never reused; blocks already allocated in live threads are freed lazily.
+/// Drop a module (on unload). Its id is never reused. The blocks already allocated in live threads are freed by
+/// each of those threads on its next access to thread-local storage of any module, or when the thread exits.
 void unregisterThreadLocalModule(uint64_t module_id);
 
 /// The address of the helper that loaded modules bind their "__tls_get_addr" references to.
