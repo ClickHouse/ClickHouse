@@ -188,8 +188,7 @@ public:
 
     /// For parallel processing on replicas
     bool collaborate_with_initiator{false};
-    /// Set by an initiator that coordinates a parallel replicas read: the number of its replicas. 0 otherwise, e.g. for the task
-    /// iterator of a cluster table function (see `RemoteQueryExecutor::sendQueryUnlocked`).
+    /// The number of replicas when the initiator coordinates a parallel replicas read, else 0 (e.g. for a cluster table function).
     UInt64 count_participating_replicas{0};
     UInt64 number_of_current_replica{0};
 

@@ -2955,8 +2955,6 @@ void TCPHandler::processQuery(std::shared_ptr<QueryState> & state)
         ? passed_settings[Setting::run_query_in_background].value
         : session->sessionOrGlobalContext()->getSettingsRef()[Setting::run_query_in_background].value;
 
-    /// Only an initiator that coordinates a parallel replicas read sends it (see `RemoteQueryExecutor`). It is checked below and
-    /// not passed on to the queries that this server sends.
     const bool follows_parallel_replicas_coordinator = client_info.collaborate_with_initiator && client_info.count_participating_replicas > 0;
     client_info.count_participating_replicas = 0;
 
@@ -3054,8 +3052,6 @@ void TCPHandler::processQuery(std::shared_ptr<QueryState> & state)
         && explicitGroupByOverflowModeIsLost(passed_settings, state->query_context->getSettingsRef()))
         state->query_context->setSetting("group_by_overflow_mode", passed_settings.get("group_by_overflow_mode"));
 
-    /// A follower that plans its part with other parallel replicas settings than the initiator reads data that the coordinator
-    /// gives to another replica, or skips what it leaves to the initiator.
     if (query_kind == ClientInfo::QueryKind::SECONDARY_QUERY && follows_parallel_replicas_coordinator)
         if (auto lost = lostParallelReplicasFollowerSettings(passed_settings, state->query_context->getSettingsRef()); !lost.empty())
             throw Exception(

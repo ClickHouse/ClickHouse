@@ -28,7 +28,6 @@ std::array<SettingsBool, 2> aggregationMethodSettings()
     return {Setting::enable_packed_string_keys_in_aggregation, Setting::enable_fixed_and_packed_string_keys_in_aggregation};
 }
 
-/// How a replica's value of a setting of `parallel_replicas_follower_settings` is compared with the initiator's.
 enum class FollowerSettingComparison : uint8_t
 {
     ENABLED,
