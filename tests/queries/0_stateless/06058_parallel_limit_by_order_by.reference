@@ -50,6 +50,7 @@ one stream	200	11772418665994232366
 one stream scattered	1
 size limits	1
 break	100
+size limits, read in order	100
 outer LIMIT	0
 stateful function	0
 constant key	0

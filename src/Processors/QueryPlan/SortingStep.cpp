@@ -734,12 +734,14 @@ void SortingStep::fullSort(
     /// partitioned for a `LIMIT BY` keeps the meaning that they have in the plan without the partitions: they
     /// are checked on the input streams before any recent-keys filter drops a row, and not again on the sorts
     /// of the streams or the partitions. So a query exceeds them with and without the partitions alike, and
-    /// `sort_overflow_mode = 'break'` stops the same input rows. A window keeps its partitions in every plan,
-    /// so its partitions are checked.
+    /// `sort_overflow_mode = 'break'` stops the same input rows. A sorting that only finished the order of a
+    /// read in order checks them nowhere, as the sorting of a read in order without the partitions does. A
+    /// window keeps its partitions in every plan, so its partitions are checked.
     Settings streams_sort_settings = sort_settings;
-    if (isPartitionedForLimitBy() && sort_settings.size_limits.hasLimits())
+    if (isPartitionedForLimitBy())
     {
-        addSizeLimitsChecking(pipeline, sort_settings.size_limits, QueryPipelineBuilder::StreamType::Main);
+        if (limit_by_input_order.empty() && sort_settings.size_limits.hasLimits())
+            addSizeLimitsChecking(pipeline, sort_settings.size_limits, QueryPipelineBuilder::StreamType::Main);
         streams_sort_settings.size_limits = {};
     }
 

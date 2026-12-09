@@ -165,6 +165,10 @@ SELECT 'break', count() FROM (SELECT k, u64 FROM limit_by_order ORDER BY u64 LIM
 -- An outer `LIMIT` reads only the first rows of the merge.
 SELECT 'outer LIMIT', count() FROM (EXPLAIN SELECT k, u64 FROM limit_by_order ORDER BY u64 LIMIT 1 BY k LIMIT 10)
 WHERE explain LIKE '%Merge sorted partitions of LIMIT BY%';
+-- A table read in the sort order is only merged without the partitions, which checks no size limits, so it
+-- checks none with them either.
+SELECT 'size limits, read in order', count() FROM (SELECT k, u64 FROM limit_by_order ORDER BY id LIMIT 1 BY k)
+SETTINGS max_rows_to_sort = 100, optimize_read_in_order = 1, optimize_sorting_by_input_stream_properties = 1;
 -- A stateful function would see fewer rows after the `LIMIT BY`.
 SELECT 'stateful function', count() FROM (EXPLAIN SELECT k, u64, rowNumberInAllBlocks() FROM limit_by_order ORDER BY u64 LIMIT 1 BY k)
 WHERE explain LIKE '%Merge sorted partitions of LIMIT BY%';
