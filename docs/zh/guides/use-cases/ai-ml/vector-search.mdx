@@ -180,7 +180,6 @@ QBit 并不是将每个数字作为一个整体存储，而是将这些值拆分
 下面介绍如何创建 QBit 类型的列：
 
 ```sql
-SET allow_experimental_qbit_type = 1;
 CREATE TABLE fruit_animal
 (
   word String,
@@ -196,6 +195,10 @@ INSERT INTO fruit_animal VALUES
 ('dog',    [0.72138876, 1.55757105, 2.10953259, -0.33961248, -0.62217325]),
 ('horse',  [-0.61435682, 0.48542571, 1.21091247, -0.62530446, -1.33082533]);
 ```
+
+<Note>
+  在 25.10 至 25.12 版本中，请在创建表之前使用 `SET allow_experimental_qbit_type = 1;` 启用 `QBit` 类型。
+</Note>
 
 <div className="ch-image-md">
   <Frame>
@@ -293,9 +296,7 @@ BFloat16 是将 Float32 的精度截去一半后得到的格式。它保留了�
 
 让我们通过一个真实场景的示例看看 QBit 的实际表现。这里使用的是 DBpedia 数据集，其中包含 100 万篇以 Float32 嵌入向量表示的 Wikipedia 文章。
 
-<div id="setup">
-  ### 准备 {#setup}
-</div>
+### 准备 {#setup}
 
 首先，创建表
 
@@ -313,9 +314,9 @@ CREATE TABLE dbpedia
 
 ```bash
 for i in $(seq 0 25); do
-  echo "正在处理文件 ${i}..."
+  echo "Processing file ${i}..."
   clickhouse client -q "INSERT INTO dbpedia SELECT _id, title, text, \"text-embedding-3-large-1536-embedding\" FROM url('https://huggingface.co/api/datasets/Qdrant/dbpedia-entities-openai3-text-embedding-3-large-1536-1M/parquet/default/train/${i}.parquet') SETTINGS max_http_get_redirects=5,enable_url_encoding=0;"
-  echo "文件 ${i} 处理完成。"
+  echo "File ${i} complete."
 done
 ```
 
@@ -349,12 +350,14 @@ FROM dbpedia
 接下来，添加一个 QBit 列：
 
 ```sql
-SET allow_experimental_qbit_type = 1;
-
--- 假设您有一个包含 Float32 嵌入向量的表
+-- Assuming you have a table with Float32 embeddings
 ALTER TABLE dbpedia ADD COLUMN qbit QBit(Float32, 1536);
 ALTER TABLE dbpedia UPDATE qbit = vector WHERE 1;
 ```
+
+<Note>
+  在 25.10 至 25.12 版本中，添加该列之前，需要先通过 `SET allow_experimental_qbit_type = 1;` 启用 `QBit` 类型。
+</Note>
 
 <div id="search-query">
   ### 搜索查询 {#search-query}

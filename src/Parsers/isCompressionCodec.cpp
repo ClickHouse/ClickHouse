@@ -19,7 +19,7 @@ namespace
 constexpr std::array<std::string_view, 26> codec_family_names
 {
     "Default", "NONE", "Multiple", "FirstApplicable",
-    "LZ4", "LZ4HC", "ZSTD", "ZSTD_QAT", "DEFLATE_QPL", "ZXC", "GDeflate", "MinLZ",
+    "LZ4", "LZ4HC", "ZSTD", "ZSTD_QAT", "DEFLATE_QPL", "ZXC", "GDeflate", "MinLZ", "MISA77",
     "Delta", "DoubleDelta", "Gorilla", "FPC", "T64", "GCD", "ALP", "PCO", "SZ3", "Quantized", "Wallaby", "FSST",
     "AES_128_GCM_SIV", "AES_256_GCM_SIV",
 };

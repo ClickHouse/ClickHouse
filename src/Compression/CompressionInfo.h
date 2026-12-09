@@ -76,7 +76,8 @@ enum class CompressionMethodByte : uint8_t
     GDeflate        = 0xa1,
     Wallaby         = 0xa2,
     MinLZ           = 0xa3,
-    FSST            = 0xa4,
+    MISA77          = 0xa4,
+    FSST            = 0xa5,
 };
 
 }
