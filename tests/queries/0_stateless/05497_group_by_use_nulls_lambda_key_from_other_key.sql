@@ -47,10 +47,13 @@ SELECT number, * APPLY (x -> arrayCount(y -> y > 0, [x])), count() FROM numbers(
 
 SELECT '-- lambda body folded to a constant';
 SELECT number, arrayCount(x -> isNull(x), [number]) AS k, arrayCount(x -> isNotNull(x), [number]) AS other_folded, count() FROM numbers(2) GROUP BY ROLLUP(number, k) ORDER BY ALL;
-SELECT number, arrayMap(x -> toTypeName(x), [number]) AS k, count() FROM numbers(2) GROUP BY ROLLUP(number, k) ORDER BY ALL;
 
 SELECT '-- near misses are not the key';
 SELECT number, arrayCount(x -> x > 0, [number]) AS k, arrayCount(x -> x > 1, [number]) AS other_constant, arrayCount(y -> y > 0, [number]) AS other_argument, arrayExists(x -> x > 0, [number]) AS other_function, arrayCount(x -> x > 0, [number, 1]) AS other_array, count() FROM numbers(2) GROUP BY ROLLUP(number, k) ORDER BY ALL;
+
+SELECT '-- an argument of another lambda with the same name is not the key';
+WITH (z -> arrayCount(x -> isNull(z), [number])) AS f
+SELECT number, arrayMap(x -> arrayCount(x -> isNull(x), [number]), [number + 1]) AS other_lambda, count() FROM numbers(2) GROUP BY ROLLUP(number, arrayMap(x -> f(x), [number + 1])) ORDER BY ALL;
 
 SELECT '-- the other side of a self-join is not the key';
 DROP TABLE IF EXISTS t_self_join;

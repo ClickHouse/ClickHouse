@@ -3326,22 +3326,26 @@ static LambdaShapeMatch combineLambdaShapeMatches(LambdaShapeMatch lhs, LambdaSh
     return LambdaShapeMatch::Equal;
 }
 
+struct LambdaShapeMatchState
+{
+    /// The arguments of the enclosing lambdas of the two trees, at the same positions.
+    std::vector<std::pair<const IQueryTreeNode *, const IQueryTreeNode *>> lambda_arguments;
+    const std::unordered_map<const IQueryTreeNode *, const IQueryTreeNode *> & shape_lambda_arguments;
+};
+
 /// Exact comparison as in `nullable_group_by_keys`, except for the types `EqualUpToLambdaArgumentTypes` excludes.
-static LambdaShapeMatch matchUpToLambdaArgumentTypes(const QueryTreeNodePtr & node, const QueryTreeNodePtr & shape)
+static LambdaShapeMatch
+matchUpToLambdaArgumentTypes(const QueryTreeNodePtr & node, const QueryTreeNodePtr & shape, LambdaShapeMatchState & state)
 {
     if (!node || !shape)
         return node == shape ? LambdaShapeMatch::Equal : LambdaShapeMatch::Different;
 
-    /// Folding a function of lambda arguments depends on their types, so the two sides can be folded differently.
-    const auto * node_constant = node->as<ConstantNode>();
+    /// Folding a function of lambda arguments depends on their types, so the key can be folded where `node` is not.
+    /// A constant of `node` is compared by value: its source expression can refer to a previous copy of a lambda.
     const auto * shape_constant = shape->as<ConstantNode>();
-    bool node_is_folded = node_constant && node_constant->hasSourceExpression();
-    bool shape_is_folded = shape_constant && shape_constant->hasSourceExpression();
-    if ((node_is_folded || shape_is_folded) && !(node_constant && shape_constant && node->isEqualLocal(*shape, {.compare_aliases = false})))
+    if (shape_constant && shape_constant->hasSourceExpression() && node->getNodeType() != QueryTreeNodeType::CONSTANT)
     {
-        auto match = matchUpToLambdaArgumentTypes(
-            node_is_folded ? node_constant->getSourceExpression() : node,
-            shape_is_folded ? shape_constant->getSourceExpression() : shape);
+        auto match = matchUpToLambdaArgumentTypes(node, shape_constant->getSourceExpression(), state);
         return match == LambdaShapeMatch::EqualUpToLambdaArgumentTypes ? match : LambdaShapeMatch::Different;
     }
 
@@ -3361,8 +3365,18 @@ static LambdaShapeMatch matchUpToLambdaArgumentTypes(const QueryTreeNodePtr & no
             bool shape_is_lambda_argument = shape_source && shape_source->getNodeType() == QueryTreeNodeType::LAMBDA_ARGS;
 
             if (node_is_lambda_argument && shape_is_lambda_argument)
-                return node_column.getColumnName() == shape_column.getColumnName() ? LambdaShapeMatch::EqualUpToLambdaArgumentTypes
-                                                                                   : LambdaShapeMatch::Different;
+            {
+                const IQueryTreeNode * shape_arguments = shape_source.get();
+                if (auto it = state.shape_lambda_arguments.find(shape_arguments); it != state.shape_lambda_arguments.end())
+                    shape_arguments = it->second;
+
+                /// The same argument of the lambdas at the same position, as in `isEqualLocal`.
+                std::pair<const IQueryTreeNode *, const IQueryTreeNode *> arguments{node_source.get(), shape_arguments};
+                if (!std::ranges::contains(state.lambda_arguments, arguments)
+                    || node_column.getColumnName() != shape_column.getColumnName())
+                    return LambdaShapeMatch::Different;
+                return LambdaShapeMatch::EqualUpToLambdaArgumentTypes;
+            }
             if (node_is_lambda_argument || shape_is_lambda_argument)
                 return LambdaShapeMatch::Different;
             break;
@@ -3375,7 +3389,10 @@ static LambdaShapeMatch matchUpToLambdaArgumentTypes(const QueryTreeNodePtr & no
             if (node_lambda.getArguments().getNames() != shape_lambda.getArguments().getNames())
                 return LambdaShapeMatch::Different;
 
-            return matchUpToLambdaArgumentTypes(node_lambda.getExpression(), shape_lambda.getExpression());
+            state.lambda_arguments.emplace_back(&node_lambda.getArguments(), &shape_lambda.getArguments());
+            auto match = matchUpToLambdaArgumentTypes(node_lambda.getExpression(), shape_lambda.getExpression(), state);
+            state.lambda_arguments.pop_back();
+            return match;
         }
         case QueryTreeNodeType::LIST:
         {
@@ -3386,7 +3403,7 @@ static LambdaShapeMatch matchUpToLambdaArgumentTypes(const QueryTreeNodePtr & no
 
             auto match = LambdaShapeMatch::Equal;
             for (size_t i = 0; i < node_items.size() && match != LambdaShapeMatch::Different; ++i)
-                match = combineLambdaShapeMatches(match, matchUpToLambdaArgumentTypes(node_items[i], shape_items[i]));
+                match = combineLambdaShapeMatches(match, matchUpToLambdaArgumentTypes(node_items[i], shape_items[i], state));
             return match;
         }
         case QueryTreeNodeType::FUNCTION:
@@ -3401,8 +3418,8 @@ static LambdaShapeMatch matchUpToLambdaArgumentTypes(const QueryTreeNodePtr & no
                 return LambdaShapeMatch::Different;
 
             auto match = combineLambdaShapeMatches(
-                matchUpToLambdaArgumentTypes(node_function.getParametersNode(), shape_function.getParametersNode()),
-                matchUpToLambdaArgumentTypes(node_function.getArgumentsNode(), shape_function.getArgumentsNode()));
+                matchUpToLambdaArgumentTypes(node_function.getParametersNode(), shape_function.getParametersNode(), state),
+                matchUpToLambdaArgumentTypes(node_function.getArgumentsNode(), shape_function.getArgumentsNode(), state));
             if (match != LambdaShapeMatch::Equal || !node_function.isResolved())
                 return match;
 
@@ -3428,9 +3445,10 @@ static QueryTreeNodePtr findNullableGroupByKey(const IdentifierResolveScope & sc
 
     if (node->getNodeType() == QueryTreeNodeType::FUNCTION)
     {
-        for (const auto & [shape, key] : scope.nullable_group_by_keys_with_lambdas)
+        for (const auto & [shape, key, shape_lambda_arguments] : scope.nullable_group_by_keys_with_lambdas)
         {
-            if (matchUpToLambdaArgumentTypes(node, shape) != LambdaShapeMatch::Different)
+            LambdaShapeMatchState state{.lambda_arguments = {}, .shape_lambda_arguments = shape_lambda_arguments};
+            if (matchUpToLambdaArgumentTypes(node, shape, state) != LambdaShapeMatch::Different)
                 return key;
         }
     }
@@ -5402,21 +5420,28 @@ bool convertNestedGroupByKeysToNullable(
     return true;
 }
 
-bool containsLambda(const QueryTreeNodePtr & node)
+/// Maps the arguments of the lambdas of `node` to the ones of `copy`, a tree of the same structure. Subqueries are not traversed.
+void mapLambdaArgumentsToCopy(
+    const QueryTreeNodePtr & node,
+    const QueryTreeNodePtr & copy,
+    std::unordered_map<const IQueryTreeNode *, const IQueryTreeNode *> & result)
 {
-    if (node->getNodeType() == QueryTreeNodeType::LAMBDA)
-        return true;
+    if (node->getNodeType() != copy->getNodeType() || isQueryOrUnionNode(node))
+        return;
 
-    if (isQueryOrUnionNode(node))
-        return false;
+    if (const auto * lambda_node = node->as<LambdaNode>())
+        result.emplace(&lambda_node->getArguments(), &copy->as<const LambdaNode &>().getArguments());
 
-    for (const auto & child : node->getChildren())
+    const auto & children = node->getChildren();
+    const auto & copy_children = copy->getChildren();
+    if (children.size() != copy_children.size())
+        return;
+
+    for (size_t i = 0; i < children.size(); ++i)
     {
-        if (child && containsLambda(child))
-            return true;
+        if (children[i] && copy_children[i])
+            mapLambdaArgumentsToCopy(children[i], copy_children[i], result);
     }
-
-    return false;
 }
 
 /** Whether two equal expressions read the same columns, that is, every column in them that belongs to a table expression
@@ -5813,8 +5838,11 @@ void registerNullableGroupByKeys(const QueryTreeNodes & group_by_keys, Identifie
             if (converted)
             {
                 rerunFunctionResolve(key_with_converted_sub_keys->as<FunctionNode>(), scope.context);
-                if (containsLambda(key_with_converted_sub_keys))
-                    scope.nullable_group_by_keys_with_lambdas.emplace_back(key_with_converted_sub_keys, key);
+                std::unordered_map<const IQueryTreeNode *, const IQueryTreeNode *> shape_lambda_arguments;
+                mapLambdaArgumentsToCopy(key, key_with_converted_sub_keys, shape_lambda_arguments);
+                if (!shape_lambda_arguments.empty())
+                    scope.nullable_group_by_keys_with_lambdas.push_back(
+                        {.shape = key_with_converted_sub_keys, .key = key, .shape_lambda_arguments = std::move(shape_lambda_arguments)});
                 scope.nullable_group_by_keys.emplace(std::move(key_with_converted_sub_keys), key);
             }
         }
