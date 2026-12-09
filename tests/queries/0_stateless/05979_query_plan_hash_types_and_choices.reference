@@ -1,4 +1,5 @@
 different_aggregate_projection	2	2	0
+different_dictionary	2	2	0
 different_join_runtime_filters	2	2	0
 different_lazy_materialization	2	2	0
 different_parallel_replicas	2	2	0

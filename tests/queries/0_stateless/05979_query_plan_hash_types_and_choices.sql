@@ -11,6 +11,9 @@ DROP TABLE IF EXISTS t_plan_hash_replacing;
 DROP TABLE IF EXISTS t_plan_hash_merge_1;
 DROP TABLE IF EXISTS t_plan_hash_merge_2;
 DROP TABLE IF EXISTS t_plan_hash_aggregate_projection;
+DROP DICTIONARY IF EXISTS t_plan_hash_dictionary_1;
+DROP DICTIONARY IF EXISTS t_plan_hash_dictionary_2;
+DROP TABLE IF EXISTS t_plan_hash_dictionary_source;
 
 CREATE TABLE t_plan_hash_types (k UInt64, a UInt32, b UInt32, s String, n UInt8)
 ENGINE = MergeTree ORDER BY k SETTINGS index_granularity = 64;
@@ -30,6 +33,14 @@ INSERT INTO t_plan_hash_merge_2 SELECT number FROM numbers(1000);
 CREATE TABLE t_plan_hash_aggregate_projection (k UInt64, a UInt64, b UInt64, PROJECTION sums (SELECT b, sum(a) GROUP BY b))
 ENGINE = MergeTree ORDER BY k;
 INSERT INTO t_plan_hash_aggregate_projection SELECT number, number, number % 10 FROM numbers(1000);
+
+-- Two dictionaries with the same columns.
+CREATE TABLE t_plan_hash_dictionary_source (id UInt64, v UInt64) ENGINE = Memory;
+INSERT INTO t_plan_hash_dictionary_source VALUES (1, 10), (2, 20);
+CREATE DICTIONARY t_plan_hash_dictionary_1 (id UInt64, v UInt64) PRIMARY KEY id
+SOURCE(CLICKHOUSE(TABLE 't_plan_hash_dictionary_source' WHERE 'id = 1')) LAYOUT(FLAT()) LIFETIME(0);
+CREATE DICTIONARY t_plan_hash_dictionary_2 (id UInt64, v UInt64) PRIMARY KEY id
+SOURCE(CLICKHOUSE(TABLE 't_plan_hash_dictionary_source' WHERE 'id = 2')) LAYOUT(FLAT()) LIFETIME(0);
 
 SET log_query_plans = 1;
 SET enable_parallel_replicas = 0;
@@ -127,6 +138,9 @@ SETTINGS enable_parallel_replicas = 1, max_parallel_replicas = 3, cluster_for_pa
     automatic_parallel_replicas_mode = 0, optimize_use_implicit_projections = 0, optimize_arithmetic_operations_in_aggregate_functions = 0,
     log_comment = 'different_parallel_replicas_2' FORMAT Null;
 
+SELECT max(v) FROM t_plan_hash_dictionary_1 SETTINGS log_comment = 'different_dictionary_1' FORMAT Null;
+SELECT max(v) FROM t_plan_hash_dictionary_2 SETTINGS log_comment = 'different_dictionary_2' FORMAT Null;
+
 -- One constant used twice is one computed column, two constants are two: the plans differ. Unless
 -- the constants are taken out of the aggregates, which leaves `sum(a)` and `max(a)` in both.
 SELECT sum(a + 5), max(a + 5) FROM t_plan_hash_types
@@ -158,3 +172,6 @@ DROP TABLE t_plan_hash_replacing;
 DROP TABLE t_plan_hash_merge_1;
 DROP TABLE t_plan_hash_merge_2;
 DROP TABLE t_plan_hash_aggregate_projection;
+DROP DICTIONARY t_plan_hash_dictionary_1;
+DROP DICTIONARY t_plan_hash_dictionary_2;
+DROP TABLE t_plan_hash_dictionary_source;

@@ -36,6 +36,7 @@
 #include <Interpreters/Context.h>
 #include <Processors/QueryPlan/Profiling/Capture/PlanWalk.h>
 #include <Processors/QueryPlan/QueryPlan.h>
+#include <Processors/QueryPlan/ReadFromDictionaryStep.h>
 #include <Processors/QueryPlan/ReadFromPreparedSource.h>
 #include <Processors/QueryPlan/ReadFromRemote.h>
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
@@ -934,6 +935,13 @@ void hashStep(const ReadFromPreparedSource & prepared_source, const Context & co
         hashStorageID(*source_table, context, hash);
 }
 
+void hashStep(const ReadFromDictionaryStep & read_from_dictionary, const Context & context, SipHash & hash)
+{
+    /// The dictionary it reads, and the columns of the dictionary it produces.
+    hashStorageID(checkedRef(read_from_dictionary.getDictionary(), "dictionary").getDictionaryID(), context, hash);
+    hashOutputNames(read_from_dictionary, hash);
+}
+
 /// A sealed view hides its plan, so it is a leaf hashed by the view and the columns it produces.
 void hashSealedView(const IQueryPlanStep & read, const StorageID & view_id, const Context & context, SipHash & hash)
 {
@@ -1001,6 +1009,8 @@ void hashAnyStep(const IQueryPlanStep & step, const Context & context, SipHash &
         hashStep(*read_from_remote, context, hash);
     else if (const auto * read_from_replicas = typeid_cast<const ReadFromParallelRemoteReplicasStep *>(&step))
         hashStep(*read_from_replicas, context, hash);
+    else if (const auto * read_from_dictionary = typeid_cast<const ReadFromDictionaryStep *>(&step))
+        hashStep(*read_from_dictionary, context, hash);
     else if (const auto * prepared_source = dynamic_cast<const ReadFromPreparedSource *>(&step))
         hashStep(*prepared_source, context, hash);
     else if (const auto * sealed_view = StorageView::tryGetSealedViewID(step))
