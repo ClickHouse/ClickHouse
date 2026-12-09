@@ -765,14 +765,15 @@ void MemoryWorker::releaseFreedPagesOnLowMemorySystem()
 #if USE_JEMALLOC
 void MemoryWorker::releaseFreedPages()
 {
-    /// Waits for a purge of the purging thread, and keeps it from purging again until the tick below has measured.
+    /// Waits for a purge of the purging thread and for a tick in progress, which corrects the tracker for the purges before
+    /// it. Keeps the purging thread from purging again until the tick below has measured.
     std::lock_guard purge_lock(purge_dirty_pages_mutex);
+    std::unique_lock lock(rss_update_mutex);
     epoch_mib.setValue(0);
     if (pdirty_mib.getValue() * page_size <= low_memory_purge_min_bytes && !purged_since_tick.load(std::memory_order_relaxed))
         return;
 
     /// The update thread purges and corrects the tracker in its next tick, see `updateResidentMemoryThread`.
-    std::unique_lock lock(rss_update_mutex);
     const UInt64 tick = completed_ticks + 1;
     release_freed_pages_requested = true;
     rss_update_cv.notify_all();

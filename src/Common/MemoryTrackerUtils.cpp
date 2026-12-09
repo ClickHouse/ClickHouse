@@ -145,10 +145,10 @@ extern MemoryTracker total_memory_tracker;
 
 std::optional<Int64> getServerFreeMemory()
 {
+    DB::MemoryWorker::releaseFreedPagesOnLowMemorySystem();
     Int64 hard_limit = total_memory_tracker.getHardLimit();
     if (hard_limit <= 0)
         return std::nullopt;
-    DB::MemoryWorker::releaseFreedPagesOnLowMemorySystem();
     return hard_limit - total_memory_tracker.get();
 }
 
