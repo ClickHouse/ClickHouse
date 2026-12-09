@@ -940,16 +940,7 @@ const std::unordered_set<std::string_view> json_functions_to_subcolumns =
 [[maybe_unused]] const bool json_function_transformers_added = []
 {
     for (std::string_view name : json_functions_to_subcolumns)
-    {
         node_transformers.emplace(std::make_pair(TypeIndex::Object, String(name)), optimizeJSONFunctionToSubcolumn);
-        node_transformers.emplace(
-            std::make_pair(TypeIndex::Nullable, String(name)),
-            [](QueryTreeNodePtr & node, FunctionNode & function_node, ColumnContext & ctx)
-            {
-                if (isObject(removeNullable(ctx.column.type)))
-                    optimizeJSONFunctionToSubcolumn(node, function_node, ctx);
-            });
-    }
     return true;
 }();
 
@@ -1163,12 +1154,12 @@ std::optional<NameAndTypePair> tryGetJSONCombinedPathColumn(const ColumnContext 
 ///   JSONExtractInt(json, 'a', 'b', x) -> JSONExtractInt(ColumnNode("json.@`a`.b", Dynamic), x)
 /// The function reads the same value at execution, see `FunctionJSONHelpers::runForJSONColumn`: the combined subcolumn of the
 /// path of the keys, up to and including the first typed path. A function without keys has a constant result for a row of
-/// `JSON`. A row of `Nullable(JSON)` that is NULL gives the default of the result, as at execution.
+/// `JSON`.
 void optimizeJSONFunctionToSubcolumn(QueryTreeNodePtr & node, FunctionNode & function_node, ColumnContext & ctx)
 {
     const auto & function_name = function_node.getFunctionName();
     const auto & arguments = function_node.getArguments().getNodes();
-    const auto & type_object = assert_cast<const DataTypeObject &>(*removeNullable(ctx.column.type));
+    const auto & type_object = assert_cast<const DataTypeObject &>(*ctx.column.type);
     auto original_result_type = function_node.getResultType();
 
     /// The arguments after the keys: the type of the result.
@@ -1332,22 +1323,6 @@ void optimizeJSONFunctionToSubcolumn(QueryTreeNodePtr & node, FunctionNode & fun
                 rewritten = rewritten_function;
             }
         }
-    }
-
-    if (ctx.column.type->isNullable())
-    {
-        NameAndTypePair null_map{ctx.column.name + ".null", std::make_shared<DataTypeUInt8>()};
-        if (sourceHasColumn(ctx.column_source, null_map.name)
-            || !canOptimizeToExpectedSubcolumn(ctx, null_map.name, SerializationNullable::isNullMapSubcolumn, null_map.type))
-            return;
-
-        auto if_node = std::make_shared<FunctionNode>("if");
-        if_node->getArguments().getNodes() = {
-            std::make_shared<ColumnNode>(null_map, ctx.column_source),
-            std::make_shared<ConstantNode>(original_result_type->getDefault(), original_result_type),
-            rewritten};
-        resolveOrdinaryFunctionNodeByName(*if_node, "if", ctx.context);
-        rewritten = if_node;
     }
 
     node = std::move(rewritten);
