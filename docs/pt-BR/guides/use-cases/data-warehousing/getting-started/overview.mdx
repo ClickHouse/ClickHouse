@@ -226,7 +226,7 @@ O ClickHouse oferece três maneiras de ler formatos de tabela abertos: funções
     CREATE TABLE output_iceberg
     (
         url String,
-        cnt UInt64
+        cnt Int64
     )
     ENGINE = IcebergS3('https://your-bucket.s3.amazonaws.com/output/', 'access_key', 'secret_key')
     ```
@@ -234,7 +234,7 @@ O ClickHouse oferece três maneiras de ler formatos de tabela abertos: funções
     Grave resultados agregados:
 
     ```sql
-    SET allow_experimental_insert_into_iceberg = 1;
+    SET allow_insert_into_iceberg = 1;
 
     INSERT INTO output_iceberg
     SELECT
@@ -244,6 +244,10 @@ O ClickHouse oferece três maneiras de ler formatos de tabela abertos: funções
     GROUP BY url
     ORDER BY cnt DESC
     ```
+
+    <Note>
+      Nas versões 25.7 a 26.1, a configuração se chama `allow_experimental_insert_into_iceberg`.
+    </Note>
 
     A tabela Iceberg resultante pode ser lida por qualquer mecanismo compatível com Iceberg.
 
