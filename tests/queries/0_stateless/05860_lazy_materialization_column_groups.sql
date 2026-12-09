@@ -1,6 +1,8 @@
 -- Tags: no-parallel-replicas
 -- no-parallel-replicas: the test counts the readers of the lazy read on the initiator, and with parallel replicas the
 -- replicas share the rows, so that count depends on how the work is split.
+-- Random settings limits: force_primary_key_reverse_order=(0, 0)
+-- force_primary_key_reverse_order: the reference has the hash of _part_offset, which depends on the physical order.
 
 -- Lazy materialization reads the columns of a few MergeTree rows in several column groups at once.
 -- The result must not depend on query_plan_max_column_groups_for_lazy_materialization.
@@ -112,6 +114,7 @@ SELECT groupBitXor(cityHash64(formatRow('TSV', *))), count() FROM (SELECT * FROM
 SETTINGS query_plan_max_column_groups_for_lazy_materialization = 8, max_threads = 1, log_comment = 'one_thread:8';
 
 -- Each reader fills a column a part lacks from its default on its own: the older parts lack n and s, so no split.
+-- The defaults are deterministic: a column with a non-deterministic default is read by the main read, not lazily.
 CREATE TABLE t_lazy_column_groups_default
 (
     k UInt64,
@@ -125,7 +128,7 @@ SETTINGS index_granularity = 128, min_bytes_for_wide_part = 0, min_rows_for_wide
 SYSTEM STOP MERGES t_lazy_column_groups_default;
 INSERT INTO t_lazy_column_groups_default (k, t) SELECT number, toDateTime(1577836800 + intHash32(number) % 100000) FROM numbers(20000);
 INSERT INTO t_lazy_column_groups_default (k, t) SELECT number + 20000, toDateTime(1577836800 + intHash32(number + 20000) % 100000) FROM numbers(20000);
-ALTER TABLE t_lazy_column_groups_default ADD COLUMN n UInt64 DEFAULT rand64(), ADD COLUMN s String DEFAULT toString(n);
+ALTER TABLE t_lazy_column_groups_default ADD COLUMN n UInt64 DEFAULT intHash64(k), ADD COLUMN s String DEFAULT toString(n);
 -- These parts store n and s.
 INSERT INTO t_lazy_column_groups_default (k, t) SELECT number + 40000, toDateTime(1577836800 + intHash32(number + 40000) % 100000) FROM numbers(20000);
 INSERT INTO t_lazy_column_groups_default (k, t) SELECT number + 60000, toDateTime(1577836800 + intHash32(number + 60000) % 100000) FROM numbers(20000);
@@ -202,6 +205,7 @@ SETTINGS query_plan_max_column_groups_for_lazy_materialization = 8, optimize_use
 
 -- A pending DROP COLUMN leaves the data in the parts, and the reader computes the default of the column added back:
 -- no split while a mutation is pending. big is the largest column, so m and m.keys would be read in different groups.
+-- The default of m is deterministic, so m is read lazily.
 CREATE TABLE t_lazy_column_groups_pending
 (
     k UInt64,
@@ -220,7 +224,7 @@ INSERT INTO t_lazy_column_groups_pending (k, t, big, m)
 INSERT INTO t_lazy_column_groups_pending (k, t, big, m)
     SELECT number + 20000, toDateTime(1577836800 + intHash32(number + 20000) % 100000), repeat('x', 100), map('a', number) FROM numbers(20000);
 ALTER TABLE t_lazy_column_groups_pending DROP COLUMN m SETTINGS mutations_sync = 0, alter_sync = 0;
-ALTER TABLE t_lazy_column_groups_pending ADD COLUMN m Map(String, UInt64) DEFAULT map(toString(rand64()), 1) SETTINGS mutations_sync = 0, alter_sync = 0;
+ALTER TABLE t_lazy_column_groups_pending ADD COLUMN m Map(String, UInt64) DEFAULT map(toString(k), 1) SETTINGS mutations_sync = 0, alter_sync = 0;
 
 SELECT 'pending mutation';
 SELECT count() > 0 FROM system.mutations WHERE database = currentDatabase() AND table = 't_lazy_column_groups_pending' AND NOT is_done;
