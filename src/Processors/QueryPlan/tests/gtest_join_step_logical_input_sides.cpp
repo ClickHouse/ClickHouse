@@ -38,7 +38,7 @@ constexpr UInt64 version_without_sides = DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSI
 
 SharedHeader makeHeader(const String & name)
 {
-    auto type = std::make_shared<DataTypeUInt64>();
+    auto type = make_intrusive<DataTypeUInt64>();
     return std::make_shared<const Block>(Block{ColumnWithTypeAndName(type->createColumn(), type, name)});
 }
 
@@ -47,7 +47,7 @@ std::unique_ptr<JoinStepLogical> makeStep(const String & left_name, const String
 {
     auto left_header = makeHeader(left_name);
     auto right_header = makeHeader(right_name);
-    auto type = std::make_shared<DataTypeUInt64>();
+    auto type = make_intrusive<DataTypeUInt64>();
     ActionsDAG dag;
     dag.addInput(right_name, type);
     dag.getOutputs().push_back(&dag.addInput(left_name, type));
