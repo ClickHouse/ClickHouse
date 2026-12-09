@@ -1017,8 +1017,12 @@ std::vector<std::string> listFilesWithRegexpMatching(
     return result;
 }
 
+bool diskPathsAreFilesystemPaths(const IDisk & disk);
+
 /// Disk-based version of listFilesWithRegexpMatchingImpl.
 /// Paths are disk-relative (no leading slash).
+/// `active_frames` holds the (canonical directory, remaining pattern) pairs of the directories on the
+/// current walk path of a disk whose paths follow filesystem symlinks, to prune directory symlink cycles.
 void listFilesWithRegexpMatchingOnDisk(
     const DiskPtr & disk,
     const std::string & dir_path,
@@ -1026,6 +1030,7 @@ void listFilesWithRegexpMatchingOnDisk(
     size_t & total_bytes_to_read,
     std::vector<std::string> & result,
     std::unordered_set<std::string> & matched_paths,
+    std::unordered_set<std::string> & active_frames,
     bool recursive,
     size_t depth)
 {
@@ -1135,6 +1140,33 @@ void listFilesWithRegexpMatchingOnDisk(
     if (!disk->existsDirectory(prefix_without_globs))
         return;
 
+    /// On a disk whose paths follow filesystem symlinks, an in-root directory symlink can form a cycle
+    /// (e.g. `dir/loop -> .` with `dir/**`): without pruning, the walk would descend into `dir/loop`,
+    /// `dir/loop/loop`, ... until the path length limit, return every file once per level, and branch
+    /// exponentially with two such links. Skip a directory that is already being walked with the same
+    /// remaining pattern, as `listFilesWithRegexpMatchingImpl` does with its active frames.
+    std::optional<std::string> frame_key;
+    if (diskPathsAreFilesystemPaths(*disk))
+    {
+        std::error_code ec;
+        const fs::path canonical_dir = fs::canonical(fs::path(disk->getPath()) / prefix_without_globs, ec);
+        /// The directory disappeared or cannot be resolved since `existsDirectory`: there is nothing to list.
+        if (ec)
+            return;
+
+        std::string key = canonical_dir.string();
+        key += '\0';
+        key += suffix_with_globs;
+        key += recursive ? '1' : '0';
+        if (!active_frames.insert(key).second)
+            return;
+        frame_key = std::move(key);
+    }
+    SCOPE_EXIT({
+        if (frame_key)
+            active_frames.erase(*frame_key);
+    });
+
     const bool looking_for_directory = next_slash_after_glob_pos != std::string::npos;
 
     /// `**/` matches zero or more directory components, so it must also match the current
@@ -1156,10 +1188,10 @@ void listFilesWithRegexpMatchingOnDisk(
         const std::string zero_level_suffix = suffix_with_globs.substr(next_slash_after_glob_pos);
         if (prefix_without_globs.empty())
             listFilesWithRegexpMatchingOnDisk(disk, "", zero_level_suffix.substr(1),
-                total_bytes_to_read, result, matched_paths, false, depth + 1);
+                total_bytes_to_read, result, matched_paths, active_frames, false, depth + 1);
         else
             listFilesWithRegexpMatchingOnDisk(disk, prefix_without_globs.substr(0, prefix_without_globs.size() - 1), zero_level_suffix,
-                total_bytes_to_read, result, matched_paths, false, depth + 1);
+                total_bytes_to_read, result, matched_paths, active_frames, false, depth + 1);
     }
 
     for (auto it = disk->iterateDirectory(prefix_without_globs); it->isValid(); it->next())
@@ -1207,13 +1239,13 @@ void listFilesWithRegexpMatchingOnDisk(
                     : (looking_for_directory ? suffix_with_globs.substr(next_slash_after_glob_pos) : current_glob);
                 listFilesWithRegexpMatchingOnDisk(disk, full_entry_path,
                     descent_pattern,
-                    total_bytes_to_read, result, matched_paths, recursive, depth + 1);
+                    total_bytes_to_read, result, matched_paths, active_frames, recursive, depth + 1);
             }
             else if (looking_for_directory && re2::RE2::FullMatch(file_name, matcher))
             {
                 listFilesWithRegexpMatchingOnDisk(disk, full_entry_path,
                     suffix_with_globs.substr(next_slash_after_glob_pos),
-                    total_bytes_to_read, result, matched_paths, false, depth + 1);
+                    total_bytes_to_read, result, matched_paths, active_frames, false, depth + 1);
             }
         }
     }
@@ -1707,7 +1739,8 @@ Strings getPathsListOnDisk(
                 /// reading the same concrete file once per alternative. Mirrors
                 /// `listFilesWithRegexpMatching`.
                 std::unordered_set<std::string> matched_paths;
-                listFilesWithRegexpMatchingOnDisk(disk, "", pattern, total_bytes_to_read, relative_matches, matched_paths, false, 0);
+                std::unordered_set<std::string> active_frames;
+                listFilesWithRegexpMatchingOnDisk(disk, "", pattern, total_bytes_to_read, relative_matches, matched_paths, active_frames, false, 0);
             }
 
             const String disk_prefix = getDiskPathWithSlash(disk);
