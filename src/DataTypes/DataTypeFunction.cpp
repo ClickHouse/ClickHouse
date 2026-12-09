@@ -31,7 +31,7 @@ std::string DataTypeFunction::doGetName() const
 
 bool DataTypeFunction::equals(const IDataType & rhs) const
 {
-    if (typeid(rhs) != typeid(*this))
+    if (!typeidEquals(typeid(rhs), typeid(*this)))
         return false;
 
     const auto & rhs_function = static_cast<const DataTypeFunction &>(rhs);
