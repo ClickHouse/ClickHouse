@@ -36,11 +36,13 @@ SELECT x FROM t STREAM BOUNDED WATERMARK FOR ts AS max(ts); -- { serverError ILL
 SELECT x FROM t STREAM BOUNDED WATERMARK FOR ts AS max(ts) OVER (); -- { serverError ILLEGAL_STREAM }
 SELECT x FROM t STREAM BOUNDED WATERMARK FOR ts AS arrayJoin([ts, ts]); -- { serverError ILLEGAL_STREAM }
 SELECT x FROM t STREAM BOUNDED WATERMARK FOR ts AS unnest([ts, ts]); -- { serverError ILLEGAL_STREAM }
+SELECT x FROM t STREAM BOUNDED WATERMARK FOR ts AS ${f_array_join}(ts); -- { serverError ILLEGAL_STREAM }
 SELECT x FROM t STREAM BOUNDED WATERMARK FOR ts AS arrayElement(arrayMap(arrayJoin, [[ts, ts]]), 1); -- { serverError ILLEGAL_STREAM }
 SELECT x FROM t STREAM BOUNDED WATERMARK FOR ts AS arrayElement(arrayMap(${f_array_join}, [ts]), 1); -- { serverError ILLEGAL_STREAM }
 
--- A row-level expression is still accepted
+-- A row-level expression is still accepted, also when a lambda shadows the name arrayJoin
 SELECT x FROM t STREAM BOUNDED WATERMARK FOR ts AS ts - INTERVAL 5 SECOND ORDER BY x;
+SELECT x FROM t STREAM BOUNDED WATERMARK FOR ts AS arrayElement(arrayMap((v -> v) AS arrayJoin, [ts]), 1) + toIntervalSecond(arrayJoin(0)) ORDER BY x;
 
 DROP FUNCTION ${f_scalar};
 DROP FUNCTION ${f_scalar_not_null};
