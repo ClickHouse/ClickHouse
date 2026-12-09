@@ -153,6 +153,7 @@ struct FileProgress;
 class Clusters;
 class QueryResultCache;
 class QueryConditionCache;
+class AICallResultCache;
 class EncryptionHeaderCache;
 class ISystemLog;
 class QueryLog;
@@ -685,6 +686,10 @@ protected:
     /// False in contexts of stored definitions such as view bodies and mutations: table names in them are read as written.
     /// The analyzer can also take the restriction as an argument (`QueryAnalysisPass`); then only nested query contexts get it.
     bool allow_compound_table_identifier_qualification = true;
+    /// False in contexts that analyze a stored definition (a default, a projection, a TTL), which was checked against the settings
+    /// of the query that defined it: the aggregates in it are not checked against the settings of the current query
+    /// (`IAggregateFunction::checkAllowedBySettings`). The settings themselves are kept, they are visible to the expression.
+    bool check_aggregate_functions_against_settings = true;
     /// Set for the query of a `SQL SECURITY DEFINER` / `NONE` view or materialized view. It must not hand its reads to parallel
     /// replicas (including the replicas of a `Distributed` shard) or a `-Cluster` storage: a replica cannot run them with its
     /// privileges. Plan-based local reads stay allowed.
@@ -1149,6 +1154,11 @@ public:
     /// Get callback for reading data for input()
     InputBlocksReader getInputBlocksReaderCallback() const;
     void resetInputCallbacks();
+
+    /// Clears the callbacks that a protocol handler sets for one request: they can refer to the stack of the handler.
+    /// Call it for a context copy that works after the request has ended, for example for `BACKUP ... ASYNC`.
+    void resetClientRequestCallbacks();
+
     /// Clear cached table function results (e.g. StorageInput) to avoid stale state across queries.
     void clearTableFunctionResults();
 
@@ -1922,6 +1932,11 @@ public:
     std::shared_ptr<QueryConditionCache> getQueryConditionCache() const;
     void clearQueryConditionCache() const;
 
+    void setAICallResultCache(size_t max_size_in_bytes, UInt64 ttl_seconds);
+    void updateAICallResultCacheConfiguration(const Poco::Util::AbstractConfiguration & config, size_t max_cache_size);
+    std::shared_ptr<AICallResultCache> getAICallResultCache() const;
+    void clearAICallResultCache() const;
+
     void setEncryptionHeaderCache(const String & cache_policy, size_t max_size_in_bytes, double size_ratio);
     void updateEncryptionHeaderCacheConfiguration(const Poco::Util::AbstractConfiguration & config, size_t max_cache_size);
     std::shared_ptr<EncryptionHeaderCache> getEncryptionHeaderCache() const;
@@ -1949,6 +1964,7 @@ public:
 
     ThreadPool & getBuildVectorSimilarityIndexThreadPool() const;
     ThreadPool & getIcebergCatalogThreadpool() const;
+    ThreadPool & getCacheDictionaryUpdateThreadPool() const;
     ThreadPool & getBackgroundQueryPool() const;
 
     /// Settings for MergeTree background tasks stored in config.xml
@@ -2149,6 +2165,11 @@ public:
     bool isCompoundTableIdentifierQualificationAllowed() const { return allow_compound_table_identifier_qualification; }
     void setAllowCompoundTableIdentifierQualification(bool value) { allow_compound_table_identifier_qualification = value; }
 
+    /// Whether the aggregates analyzed in this context are checked against its settings (`IAggregateFunction::checkAllowedBySettings`).
+    /// Not without a query context: key and default expressions of a table are analyzed under the global context.
+    bool shouldCheckAggregateFunctionsAgainstSettings() const { return check_aggregate_functions_against_settings && hasQueryContext(); }
+    void setCheckAggregateFunctionsAgainstSettings(bool value) { check_aggregate_functions_against_settings = value; }
+
     bool isViewInnerQuery() const { return is_view_inner_query; }
     void setIsViewInnerQuery(bool value) { is_view_inner_query = value; }
 
@@ -2221,12 +2242,17 @@ public:
     void setQueryMetadataCache(const QueryMetadataCachePtr & query_metadata_cache_);
 
     /// Query parameters for prepared statements.
+    /// The writers below take `mutex`, and so does `createCopy`.
+    /// `getQueryParameters` returns a reference without taking it, so it is only for a context
+    /// that no other thread modifies, such as the context of the current query.
+    /// For a context that is shared between threads (the session context), use `getQueryParametersCopy`.
     bool hasQueryParameters() const;
     const NameToNameMap & getQueryParameters() const;
+    NameToNameMap getQueryParametersCopy() const;
 
     /// Throws if parameter with the given name already set.
     void setQueryParameter(const String & name, const String & value);
-    void setQueryParameters(const NameToNameMap & parameters) { query_parameters = parameters; }
+    void setQueryParameters(const NameToNameMap & parameters);
 
     /// Overrides values of existing parameters.
     void addQueryParameters(const NameToNameMap & parameters);

@@ -1,0 +1,5 @@
+drop user delivered 1
+drop role delivered 1
+drop user	1
+drop role	1
+100	100
