@@ -7,12 +7,13 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
-# Eight combs of 256 thin teeth with 300 points on each side of a tooth: every cell of the 4-level grid crosses a
-# tooth of every comb and none is covered, so the full build takes minutes while its memory stays small.
+# Eight combs of 256 thin teeth with 600 points on each side of a tooth: every cell they fill crosses a tooth of every
+# comb and none is covered, so the full build takes minutes while its memory stays small. The far square stretches the
+# bounding box, so the combs fill one cell of the second level and one thread builds them.
 $CLICKHOUSE_CLIENT -q "
     CREATE TABLE polygons (polygon Array(Array(Array(Tuple(Float64, Float64)))), id UInt32) ENGINE = Memory;
     INSERT INTO polygons
-    WITH 256 AS teeth, 300 AS points, 0.001 AS base
+    WITH 256 AS teeth, 600 AS points, 0.001 AS base
     SELECT [[arrayConcat([(0., 0.), (1., 0.), (1., base)],
         arrayFlatten(arrayMap(i -> arrayConcat(
             arrayMap(j -> ((i + 0.35 + k / 16) / teeth, base + j * (1 - base) / points), range(points + 1)),
@@ -20,8 +21,9 @@ $CLICKHOUSE_CLIENT -q "
             reverse(range(teeth)))),
         [(0., base), (0., 0.)])]], toUInt32(k)
     FROM (SELECT number AS k FROM numbers(8));
+    INSERT INTO polygons VALUES ([[[(16.5, 16.5), (17., 16.5), (17., 17.), (16.5, 17.), (16.5, 16.5)]]], 8);
     CREATE DICTIONARY polygon_dict (polygon Array(Array(Array(Tuple(Float64, Float64)))), id UInt32) PRIMARY KEY polygon
-    SOURCE(CLICKHOUSE(TABLE 'polygons')) LAYOUT(POLYGON_INDEX_CELL(MAX_DEPTH 4)) LIFETIME(0)
+    SOURCE(CLICKHOUSE(TABLE 'polygons')) LAYOUT(POLYGON_INDEX_CELL(MAX_DEPTH 5)) LIFETIME(0)
     SETTINGS(dictionary_lazy_load = 1);
 "
 
