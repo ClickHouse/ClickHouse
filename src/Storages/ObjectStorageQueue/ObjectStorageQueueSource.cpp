@@ -1378,7 +1378,10 @@ Chunk ObjectStorageQueueSource::generateImpl()
             /// strong tag can never be read with deduplication, so this is a
             /// read-path failure of this file like the fetches around it, which burns its retry
             /// budget, not an insert failure, which would send the whole batch down the
-            /// reset-for-retry path again and again.
+            /// reset-for-retry path again and again. No row of this file has been pulled, so it is
+            /// handled like a failed pull of the first chunk below: failing the insert instead would
+            /// make the files already read in this batch retryable, and a target without
+            /// deduplication keeps the parts they have already inserted and inserts them again.
             if (add_deduplication_info && !hasStrongETag(reader.getObjectInfo()->getObjectMetadata()))
             {
                 try
@@ -1391,10 +1394,23 @@ Chunk ObjectStorageQueueSource::generateImpl()
                 }
                 catch (...)
                 {
+                    const auto message = getCurrentExceptionMessage(true);
+                    LOG_ERROR(log, "Cannot read file {} with deduplication: {}. Will set it as failed", file_metadata->getPath(), message);
+
                     processed_files.back().state = FileState::ErrorOnRead;
-                    processed_files.back().exception_during_read = getCurrentExceptionMessage(true);
+                    processed_files.back().exception_during_read = message;
                     processed_files.back().exception_during_read_code = getCurrentExceptionCode();
-                    throw;
+
+                    if (mode == ObjectStorageQueueMode::ORDERED)
+                    {
+                        /// Stop processing and commit what is already processed, to preserve the order.
+                        return {};
+                    }
+
+                    /// Continue processing; the failed file is committed along with the processed ones.
+                    reader = {};
+                    progress->processed_files -= 1;
+                    continue;
                 }
             }
 
