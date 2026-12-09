@@ -335,6 +335,22 @@ namespace FailPoints
 #endif
 }
 
+/// Whether an insert into `storage` is written into a table that is chosen only by the write itself, see
+/// `IStorage::choosesNestedInsertTargetOnWrite`. A chain that is too long is not followed: the insert fails on it anyway.
+static bool insertChoosesTargetOnWrite(StoragePtr storage)
+{
+    static constexpr size_t max_forwarding_depth = 16;
+    for (size_t depth = 0; storage && depth <= max_forwarding_depth; ++depth)
+    {
+        if (storage->choosesNestedInsertTargetOnWrite())
+            return true;
+        if (!storage->insertsThroughNestedQuery())
+            return false;
+        storage = storage->tryGetNestedInsertTarget();
+    }
+    return false;
+}
+
 static void checkASTSizeLimits(const IAST & ast, const Settings & settings)
 {
     if (settings[Setting::max_ast_depth])
@@ -3499,6 +3515,9 @@ static BlockIO executeQueryImpl(
                 reason = "asynchronous insert queue is not configured";
             else if (insert_query->returning)
                 reason = "the query has RETURNING";
+            /// The background flush would choose the table again, and could write into a table created after the query.
+            else if (insert_table && insertChoosesTargetOnWrite(insert_table))
+                reason = "the table to write is chosen by each insert";
             /// `INSERT ... SELECT` (including `FROM input()`) is routed through
             /// `InterpreterInsertQuery::execute` instead, so it must not reach `pushQueryWithInlinedData`.
             else if (!insert_query->select && insert_query->hasInlinedData())

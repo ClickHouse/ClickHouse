@@ -140,6 +140,20 @@ public:
 
     bool insertsThroughNestedQuery() const override { return table_to_write.has_value() || table_to_write_auto; }
     StoragePtr tryGetNestedInsertTarget() const override;
+    bool choosesNestedInsertTargetOnWrite() const override { return table_to_write_auto; }
+
+    /// As for `Alias`, the inserts are as parallel as the table that finally stores them allows. With `auto`, that
+    /// table is not known without the query context, so the inserts are written by a single stream.
+    bool supportsParallelInsert() const override
+    {
+        auto target = tryGetFinalInsertTarget();
+        return target && target->supportsParallelInsert();
+    }
+    bool isInsertOrderSensitive() const override
+    {
+        auto target = tryGetFinalInsertTarget();
+        return !target || target->isInsertOrderSensitive();
+    }
 
     /// The table the inserts are written into. With `auto`, it is the table with the greatest name among the tables
     /// of this `Merge` table that the user of `query_context` can see.
@@ -235,6 +249,10 @@ private:
         /// The columns of the `Merge` table written into the target table.
         Names columns_to_insert;
     };
+
+    /// The first table in the chain of the nested inserts that stores the data itself. Returns nullptr if it cannot be
+    /// determined without the query context, or if the chain is a cycle or is too long (the insert fails then).
+    StoragePtr tryGetFinalInsertTarget() const;
 
     /// Resolves the table to write and checks the grants on it, see `write`.
     InsertTarget resolveInsertTarget(const StorageMetadataPtr & metadata_snapshot, ContextPtr local_context) const;

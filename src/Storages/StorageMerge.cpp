@@ -442,6 +442,22 @@ StoragePtr StorageMerge::tryGetNestedInsertTarget() const
     return DatabaseCatalog::instance().tryGetTable(*table_to_write, getContext());
 }
 
+StoragePtr StorageMerge::tryGetFinalInsertTarget() const
+{
+    /// Walked without recursion: the chain can return to this table, then the insert itself fails, see `resolveInsertTarget`.
+    static constexpr size_t max_forwarding_depth = 16;
+    StoragePtr storage = tryGetNestedInsertTarget();
+    for (size_t depth = 0; storage && depth <= max_forwarding_depth; ++depth)
+    {
+        if (!storage->insertsThroughNestedQuery())
+            return storage;
+        if (storage->choosesNestedInsertTargetOnWrite())
+            return nullptr;
+        storage = storage->tryGetNestedInsertTarget();
+    }
+    return nullptr;
+}
+
 StorageMerge::InsertTarget StorageMerge::resolveInsertTarget(const StorageMetadataPtr & metadata_snapshot, ContextPtr local_context) const
 {
     StorageID target_id = getTableToWrite(local_context);

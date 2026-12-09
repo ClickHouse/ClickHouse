@@ -219,6 +219,12 @@ public:
     /// Returns nullptr if it cannot be determined without executing the query.
     virtual StoragePtr tryGetNestedInsertTarget() const { return nullptr; }
 
+    /// Returns true if the table the nested `INSERT` writes into is chosen anew by each `write`, from the tables that
+    /// exist at that moment (`Merge` with `auto`), see `insertsThroughNestedQuery`. An asynchronous insert into such a
+    /// storage is not queued, because its background flush could write into a table other than the one checked when
+    /// the query was accepted.
+    virtual bool choosesNestedInsertTargetOnWrite() const { return false; }
+
     /// Returns true if the storage supports deduplication of inserted data blocks.
     virtual bool supportsDeduplication() const { return false; }
 
