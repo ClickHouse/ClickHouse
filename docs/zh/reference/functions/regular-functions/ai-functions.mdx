@@ -30,6 +30,7 @@ AI 函数是 ClickHouse 中的内置函数，可用于调用 AI 或生成嵌入�
 * **退避重试**：遇到临时性故障时会自动重试 ([`ai_function_max_retries`](/zh/reference/settings/session-settings/ai-function#ai_function_max_retries)) ，并采用指数退避 ([`ai_function_retry_initial_delay_ms`](/zh/reference/settings/session-settings/ai-function#ai_function_retry_initial_delay_ms)) 。
 * **并发请求**：请求通过服务器级线程池发出，可多个请求同时进行 (由 [`ai_function_max_concurrent_requests_per_thread`](/zh/reference/settings/session-settings/ai-function#ai_function_max_concurrent_requests_per_thread) 控制) 。
 * **空白字符裁剪**：`aiClassify`、`aiExtract` 和 `aiFilter` 会请求结构化输出，并去除模型回复中的前导和尾随空白字符，因此像 `\n\nbug` 这样的回复会变为 `bug`。
+* **结果缓存**：服务器已发送过的请求不会再次发送，而是直接复用此前收到的响应 (参见 [AI 调用结果缓存](#ai-call-result-cache)) 。
 
 ## 配置 {#configuration}
 
@@ -150,7 +151,7 @@ SELECT aiGenerate(body, map('temperature', '0.2', 'system_prompt', 'You are ters
 
 ### 查询级别设置 {#query-level-settings}
 
-所有与 AI 相关的设置均列在 [设置](/zh/reference/settings/session-settings) 中，前缀为 `ai_function_`。
+除 [AI 调用结果缓存](#ai-call-result-cache) 的设置外，所有与 AI 相关的设置均列在 [设置](/zh/reference/settings/session-settings) 中，前缀为 `ai_function_`。
 
 ### 服务器配置 {#server-configuration}
 
@@ -193,6 +194,37 @@ AI 命名集合中的 `endpoint` URL 是服务器以自身身份连接的出站�
 默认情况下，AI 函数会拒绝将数据以明文发送到远程主机的 `endpoint`：任何主机不是回环地址的非 HTTPS 端点都会引发异常。回环主机 (`localhost`、`127.0.0.0/8`、`::1`) 不受此限制，因此本地 `http://localhost` 模型服务器开箱即用。若要允许远程主机上的明文 `http://` 端点，请将 [`ai_function_allow_insecure_endpoint`](/zh/reference/settings/session-settings/ai-function#ai_function_allow_insecure_endpoint) 设置为 `1`。此检查独立于 [`remote_url_allow_hosts`](/zh/reference/settings/server-settings/settings/remote#remote_url_allow_hosts)：该设置是主机允许列表，不会检查 URL scheme，因此指向允许主机的 `http://` 端点仍然可以通过。
 
 请注意，无论哪种情况，TLS 终止后提供商都会以明文接收输入数据；TLS 仅保护 服务器 与提供商之间网络路径上的数据。
+
+### AI 调用结果缓存 {#ai-call-result-cache}
+
+服务器会将从 AI 服务提供商处收到的响应保存在一个由所有查询共享的缓存中。如果 AI 函数发出的请求此前已由服务器发送过 (例如低基数列中重复出现的值、因 join 而重复的行，或后续查询中的相同数据) ，则会直接复用已缓存的响应，而不会再次发送该请求。复用的响应不消耗任何标记，不计入每查询配额，也无需等待提供商响应。
+
+一个请求由以下各项共同标识：用户、函数、命名集合中的提供商、端点、API 版本和 API 密钥、模型、其他参数 (例如 `max_tokens` 或 `dimensions`) 、由常量参数派生出的指令 (例如 `aiClassify` 的类别) 以及输入。只要其中任何一项不同，请求就会被发送给提供商。每个用户的已缓存响应相互独立：用户永远不会收到为其他用户的请求缓存的响应。`aiEmbed` 和 `aiSimilarity` 对同一文本发送的是相同的请求，因此二者共享该文本已缓存的嵌入向量。
+
+`temperature` 不为零的请求既不会从缓存中获取响应，也不会被存入缓存，因为非零的 `temperature` 意味着每次都要求模型重新采样。`aiGenerate` (`0.7`) 和 `aiTranslate` (`0.3`) 默认使用非零的 `temperature`。若要让它们使用缓存，请在参数映射中将 `temperature` 设置为 `0`。
+
+以下情况下，缓存无法发挥作用：
+
+* 所有输入均互不相同。
+* 请求失败，或因配额耗尽而跳过某一行。失败结果不会被缓存：共享该失败请求、具有相同输入的行同样会得到默认值，后续请求会再次发送该输入。
+* 多个线程同时发出相同的请求。线程之间不会相互等待响应，因此每个线程都可能各自发送请求。
+
+缓存通过以下三个设置进行配置：
+
+* [`use_ai_call_result_cache`](/zh/reference/settings/session-settings) 用于为查询启用或禁用缓存，默认启用。
+* [`ai_call_result_cache_size`](/zh/reference/settings/server-settings/settings) 是一个服务器设置，指定缓存的最大大小 (以字节为单位) ，默认为 64 MiB。缓存已满时，会丢弃部分响应以腾出空间。设为 `0` 会禁用缓存并丢弃其中的所有响应。该设置可在运行时更改。
+* [`ai_call_result_cache_ttl`](/zh/reference/settings/server-settings/settings) 是一个服务器设置，指定已缓存响应的有效时长 (以秒为单位) 。如果请求对应的已缓存响应超过该时长，则会重新发送给提供商；当提供商可能在同一模型名称下更新模型时，这一设置非常有用。默认值 `0` 表示响应永不过期。该设置可在运行时更改，并且同样作用于缓存中已有的响应。
+
+[`SYSTEM CLEAR AI CALL RESULT CACHE`](/zh/reference/statements/system) 会清除所有已缓存的响应。
+
+例如，以下查询对每条不同的评论只翻译一次，而之后翻译相同评论的查询不会发送任何请求：
+
+```sql
+SELECT aiTranslate(review, 'French', map('credentials', 'ai_credentials', 'temperature', '0'))
+FROM reviews;
+```
+
+`AICallResultCacheHits` 和 `AICallResultCacheMisses` (参见[可观测性](#observability)) 分别显示有多少请求复用了已缓存的响应、有多少请求未能复用。`AICallResultCacheEvictions` 显示因缓存已满或超过生存时间 (TTL) 而被淘汰的响应数量。[`system.metrics`](/zh/reference/system-tables/metrics) 中的当前指标 `AICallResultCacheBytes` 和 `AICallResultCacheCells` 反映缓存的大小。
 
 ### 吞吐量 {#throughput}
 
@@ -237,24 +269,27 @@ AI 函数与大多数传统 ClickHouse 函数不同：其吞吐量几乎完全�
 
 AI 函数的活动通过 ClickHouse [ProfileEvents](/zh/reference/system-tables/query_log) 进行跟踪：
 
-| ProfileEvent                 | 描述                                                         |
-| ---------------------------- | ---------------------------------------------------------- |
-| `AIAPICalls`                 | 向 AI 服务提供商发出的 HTTP 请求数。                                    |
-| `AIInputTokens`              | 消耗的输入词元总数，包括缓存读取和缓存写入的词元。                                  |
-| `AIOutputTokens`             | 消耗的输出词元总数。                                                 |
-| `AICacheReadTokens`          | 从提供商提示词缓存中读取的输入词元数。                                        |
-| `AICacheWriteTokens`         | 写入提供商提示词缓存的输入词元数。                                          |
-| `AIRequestMicroseconds`      | 调用 AI 服务提供商的总耗时 (包括请求序列化、HTTP 往返和响应解析) ，包含失败的尝试，但不含重试退避时间。 |
-| `AIRetryBackoffMicroseconds` | 失败的 AI 服务提供商调用在重试前的总等待时间。                                  |
-| `AIRowsProcessed`            | 获得结果的行数。                                                   |
-| `AIRowsSkipped`              | 被跳过的行数 (因超出配额，或在 `ai_function_throw_on_error = 0` 时发生错误) 。 |
+| ProfileEvent                 | 描述                                                                                     |
+| ---------------------------- | -------------------------------------------------------------------------------------- |
+| `AIAPICalls`                 | 向 AI 服务提供商发出的 HTTP 请求数。                                                                |
+| `AIInputTokens`              | 消耗的输入词元总数，包括缓存读取和缓存写入的词元。                                                              |
+| `AIOutputTokens`             | 消耗的输出词元总数。                                                                             |
+| `AICacheReadTokens`          | 从提供商提示词缓存中读取的输入词元数。                                                                    |
+| `AICacheWriteTokens`         | 写入提供商提示词缓存的输入词元数。                                                                      |
+| `AIRequestMicroseconds`      | 调用 AI 服务提供商的总耗时 (包括请求序列化、HTTP 往返和响应解析) ，包含失败的尝试，但不含重试退避时间。                             |
+| `AIRetryBackoffMicroseconds` | 失败的 AI 服务提供商调用在重试前的总等待时间。                                                              |
+| `AIRowsProcessed`            | 获得结果的行数。                                                                               |
+| `AIRowsSkipped`              | 被跳过的行数 (因超出配额，或在 `ai_function_throw_on_error = 0` 时发生错误) 。                             |
+| `AICallResultCacheHits`      | 由 [AI 调用结果缓存](#ai-call-result-cache) 直接响应的请求数。                                         |
+| `AICallResultCacheMisses`    | 在 [AI 调用结果缓存](#ai-call-result-cache) 中未命中的请求数。                                         |
+| `AICallResultCacheEvictions` | 因缓存已满或存在时间超过 `ai_call_result_cache_ttl` 而从 [AI 调用结果缓存](#ai-call-result-cache) 中淘汰的响应数。 |
 
 各项时间是跨所有执行和线程累加的，因此可能超过查询的挂钟时间。
 将 `AIRequestMicroseconds` 除以 `AIAPICalls`，即可得到平均请求延迟 (含失败的尝试) 。
 这些计数器按查询统计，不提供单个请求的延迟信息。
 如果一个查询调用了多个 AI 函数，其计数会累加在一起。
 
-缓存计数器是 `AIInputTokens` 的子集，并非额外的词元。它们反映的是提供商上报的缓存读取/写入情况，而非 ClickHouse 内部的缓存机制。如果提供商未返回缓存用量，则其贡献的
+`AICacheReadTokens` 和 `AICacheWriteTokens` 是 `AIInputTokens` 的子集，并非额外的词元。它们反映的是提供商上报的缓存读取/写入情况，而非 ClickHouse 的 [AI 调用结果缓存](#ai-call-result-cache)。如果提供商未返回缓存用量，则其贡献的
 缓存词元数为零。
 
 查询这些事件：
@@ -273,7 +308,8 @@ SELECT
     ProfileEvents['AIInputTokens'] AS input_tokens,
     ProfileEvents['AIOutputTokens'] AS output_tokens,
     ProfileEvents['AICacheReadTokens'] AS cache_read_tokens,
-    ProfileEvents['AICacheWriteTokens'] AS cache_write_tokens
+    ProfileEvents['AICacheWriteTokens'] AS cache_write_tokens,
+    ProfileEvents['AICallResultCacheHits'] AS result_cache_hits
 FROM system.query_log
 WHERE query_id = 'query_id'
 AND type IN ('QueryFinish', 'ExceptionWhileProcessing')
@@ -284,10 +320,10 @@ ORDER BY event_time DESC;
 服务器级别的汇总数据也可以在 `system.events` 中查看。
 
 {/*
-  以下标签内的内容会在文档框架构建时替换为
-  根据 system.functions 生成的文档。请勿修改或删除这些标签。
-  参见：https://github.com/ClickHouse/clickhouse-docs/blob/main/contribute/autogenerated-documentation-from-source.md
-  */}
+    以下标签内的内容会在文档框架构建时替换为
+    根据 system.functions 生成的文档。请勿修改或删除这些标签。
+    参见：https://github.com/ClickHouse/clickhouse-docs/blob/main/contribute/autogenerated-documentation-from-source.md
+    */}
 
 {/*AUTOGENERATED_START*/}
 
