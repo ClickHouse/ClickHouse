@@ -449,7 +449,17 @@ size_t SortingStep::numScatterPartitions(const QueryPipelineBuilder & pipeline) 
     /// For a hash-sharded merge join the partition count is fixed (see `convertToScatteredFullSort`), so
     /// both sides of the join scatter into the same number of shards even if they read a different number
     /// of streams; otherwise fall back to the pipeline's thread count (window-frame partitioned sort).
-    const size_t partitions = scatter_partitions > 0 ? scatter_partitions : pipeline.getNumThreads();
+    size_t partitions = scatter_partitions > 0 ? scatter_partitions : pipeline.getNumThreads();
+
+    /// Every stream sends a piece of its sorted rows to every partition, and every partition merges a piece
+    /// from every stream. So the pieces grow with the streams times the partitions, and each costs a block, a
+    /// merge cursor and the scheduling of its ports. A `LIMIT BY` keeps only the first rows of every key, so
+    /// with few keys the pieces are small, and their fixed cost outweighs the merge work that more partitions
+    /// spread. Measurements showed that this cap removes most of that cost on many threads and keeps the gain
+    /// of the partitions for many keys.
+    static constexpr size_t max_limit_by_partitions = 64;
+    if (isPartitionedForLimitBy())
+        partitions = std::min(partitions, max_limit_by_partitions);
     return partitions > 1 ? partitions : 0;
 }
 
