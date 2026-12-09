@@ -5,7 +5,7 @@
 SET enable_parallel_replicas = 0;
 SET make_distributed_plan = 1, distributed_plan_execute_locally = 1, max_rows_to_group_by = 0;
 SET distributed_plan_default_shuffle_join_bucket_count = 3, distributed_plan_default_reader_bucket_count = 3;
-SET distributed_plan_max_rows_to_broadcast = 1000000000, enable_join_runtime_filters = 0;
+SET distributed_plan_max_rows_to_broadcast = 1000000000;
 
 SELECT '-- rejected';
 SELECT groupArray(number) FROM (SELECT number FROM numbers(10) ORDER BY number)
