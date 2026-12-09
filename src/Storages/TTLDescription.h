@@ -131,6 +131,10 @@ struct TTLDescription
     /// Aggregate descriptions for GROUP BY in TTL
     AggregateDescriptions aggregate_descriptions;
 
+    /// Pairs (TTL rule, column) where evaluating the rule would use the stored column in place of a part of it that has
+    /// the column's name. Refused by `MergeTreeData::checkTTLExpressionNamesForCollision`.
+    std::vector<std::pair<String, String>> columns_named_like_expressions;
+
     /// Destination type, only valid for table TTLs.
     /// For example DISK or VOLUME
     DataDestinationType destination_type{};

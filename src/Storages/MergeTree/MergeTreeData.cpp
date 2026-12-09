@@ -300,6 +300,7 @@ namespace Setting
     extern const SettingsBool enable_full_text_index;
     extern const SettingsBool allow_non_metadata_alters;
     extern const SettingsBool allow_suspicious_indexes;
+    extern const SettingsBool allow_suspicious_ttl_expressions;
     extern const SettingsBool allow_minmax_index_for_json;
     extern const SettingsBool alter_move_to_space_execute_async;
     extern const SettingsBool alter_partition_verbose_result;
@@ -2520,6 +2521,51 @@ void MergeTreeData::checkKeyExpressionNamesForCollision(const StorageInMemoryMet
             "other when it is written or queried. Rename the column or change the expression. "
             "To suppress this exception, rerun the command with setting 'allow_suspicious_indices = 1'",
             name, owner, backQuote(name));
+    }
+}
+
+void MergeTreeData::checkTTLExpressionNamesForCollision(const StorageInMemoryMetadata & new_metadata, const StorageInMemoryMetadata * old_metadata)
+{
+    /// (owner, rule, column)
+    using Violation = std::tuple<String, String, String>;
+    auto get_violations = [](const StorageInMemoryMetadata & metadata)
+    {
+        std::vector<Violation> violations;
+        auto add = [&](const String & owner, const TTLDescription & ttl)
+        {
+            for (const auto & [rule, column] : ttl.columns_named_like_expressions)
+                violations.emplace_back(owner, rule, column);
+        };
+
+        const auto & table_ttl = metadata.table_ttl;
+        add("table TTL", table_ttl.rows_ttl);
+        for (const auto * ttls : {&table_ttl.rows_where_ttl, &table_ttl.move_ttl, &table_ttl.recompression_ttl, &table_ttl.group_by_ttl})
+            for (const auto & ttl : *ttls)
+                add("table TTL", ttl);
+        for (const auto & [name, ttl] : metadata.column_ttls_by_name)
+            add("TTL of column " + backQuoteIfNeed(name), ttl);
+        return violations;
+    };
+
+    std::map<Violation, size_t> old_violations;
+    if (old_metadata)
+        for (const auto & violation : get_violations(*old_metadata))
+            ++old_violations[violation];
+
+    for (const auto & violation : get_violations(new_metadata))
+    {
+        if (auto it = old_violations.find(violation); it != old_violations.end() && it->second > 0)
+        {
+            --it->second;
+            continue;
+        }
+
+        const auto & [owner, rule, column] = violation;
+        throw Exception(ErrorCodes::BAD_TTL_EXPRESSION,
+            "The {} {} has a part with the same name as the column {}, so the TTL would use the column in place of that part. "
+            "Rename the column or change the TTL. "
+            "To suppress this exception, rerun the command with setting 'allow_suspicious_ttl_expressions = 1'",
+            owner, rule, backQuote(column));
     }
 }
 
@@ -7851,6 +7897,8 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
         checkColumnTTLsForKeyColumns(new_metadata, old_metadata);
     if (!is_secondary_replay && !settings[Setting::allow_suspicious_indexes])
         checkKeyExpressionNamesForCollision(new_metadata, &old_metadata);
+    if (!is_secondary_replay && !settings[Setting::allow_suspicious_ttl_expressions])
+        checkTTLExpressionNamesForCollision(new_metadata, &old_metadata);
 
     /// The TTL is analyzed while the table is loaded, when the table itself cannot be read yet.
     const bool modifies_ttl = std::ranges::any_of(commands, [](const AlterCommand & command) { return command.type == AlterCommand::MODIFY_TTL; });
