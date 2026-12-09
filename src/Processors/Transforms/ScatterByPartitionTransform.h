@@ -3,10 +3,10 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <Core/ColumnNumbers.h>
 #include <DataTypes/IDataType.h>
-#include <Interpreters/RecentKeysFilter.h>
 #include <Processors/Chunk.h>
 #include <Processors/IProcessor.h>
 #include <Processors/Transforms/ChunkCoalescer.h>
+#include <Processors/Transforms/RecentKeysFilter.h>
 #include <Common/PODArray.h>
 
 #include <memory>

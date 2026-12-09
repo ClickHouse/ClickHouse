@@ -1,4 +1,4 @@
-#include <Interpreters/OrderValueMapping.h>
+#include <Core/OrderValueMapping.h>
 
 #include <Columns/ColumnFixedString.h>
 #include <Columns/ColumnLowCardinality.h>

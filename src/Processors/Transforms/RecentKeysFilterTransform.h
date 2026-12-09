@@ -1,8 +1,8 @@
 #pragma once
 
 #include <Core/ColumnNumbers.h>
-#include <Interpreters/RecentKeysFilter.h>
 #include <Processors/Transforms/ICoalescingFilterTransform.h>
+#include <Processors/Transforms/RecentKeysFilter.h>
 
 namespace DB
 {

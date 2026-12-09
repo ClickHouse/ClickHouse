@@ -1,4 +1,4 @@
-#include <Interpreters/RecentKeysFilterGate.h>
+#include <Processors/Transforms/RecentKeysFilterGate.h>
 
 #include <Common/ProfileEvents.h>
 

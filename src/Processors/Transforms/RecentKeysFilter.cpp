@@ -1,4 +1,4 @@
-#include <Interpreters/RecentKeysFilter.h>
+#include <Processors/Transforms/RecentKeysFilter.h>
 
 #include <Columns/ColumnLowCardinality.h>
 #include <Columns/ColumnSparse.h>

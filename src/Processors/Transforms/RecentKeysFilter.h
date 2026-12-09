@@ -2,11 +2,11 @@
 
 #include <Columns/IColumn.h>
 #include <Core/ColumnNumbers.h>
+#include <Core/OrderValueMapping.h>
 #include <Core/SortDescription.h>
 #include <Core/Types.h>
 #include <Interpreters/AggregationCommon.h>
-#include <Interpreters/OrderValueMapping.h>
-#include <Interpreters/RecentKeysFilterGate.h>
+#include <Processors/Transforms/RecentKeysFilterGate.h>
 #include <base/defines.h>
 #include <Common/PODArray.h>
 #include <Common/VectorWithMemoryTracking.h>

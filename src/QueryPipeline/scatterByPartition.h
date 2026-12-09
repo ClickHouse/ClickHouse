@@ -2,7 +2,7 @@
 
 #include <Core/ColumnNumbers.h>
 #include <DataTypes/IDataType_fwd.h>
-#include <Interpreters/RecentKeysFilter.h>
+#include <Processors/Transforms/RecentKeysFilter.h>
 #include <QueryPipeline/Pipe.h>
 
 namespace DB
