@@ -33,7 +33,7 @@ Stages of predicates that can throw
 [1,2]
 1
 [1,2]
-0
+1
 [1,2]
 0
 Column with a DEFAULT expression that can throw
@@ -52,11 +52,13 @@ Conjuncts of one predicate
 1
 1
 0
+1
+1
 Column of the table with an internal name
 [1,2,3]
 0
 [1,2,3]
-One predicate without short-circuit evaluation
+Short-circuit evaluation is disabled
 1
-0
+1
 100	29950	5100

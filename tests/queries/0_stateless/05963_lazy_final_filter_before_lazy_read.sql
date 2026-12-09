@@ -96,7 +96,7 @@ SELECT count() FROM (EXPLAIN SELECT k FROM t_lazy_final_filter_stages FINAL PREW
 WHERE explain LIKE '%Newest rows that pass the predicates%';
 DROP ROW POLICY 05963_policy ON t_lazy_final_filter_stages;
 
--- Without short-circuit evaluation, the rows are dropped only after the lazy read.
+-- The stages do not need short-circuit evaluation.
 SELECT arraySort(groupArray(k)) FROM t_lazy_final_filter_stages FINAL PREWHERE keep = 1 WHERE intDiv(1, x) = 1 SETTINGS query_plan_optimize_lazy_final = 1, short_circuit_function_evaluation = 'disable';
 SELECT count() FROM (EXPLAIN SELECT k FROM t_lazy_final_filter_stages FINAL PREWHERE keep = 1 WHERE intDiv(1, x) = 1 SETTINGS query_plan_optimize_lazy_final = 1, short_circuit_function_evaluation = 'disable')
 WHERE explain LIKE '%Newest rows that pass the predicates%';
@@ -161,6 +161,11 @@ SELECT count() FROM (EXPLAIN SELECT k FROM t_lazy_final_filter_conjuncts FINAL P
 WHERE explain LIKE '%LazyReadReplacingFinal%';
 SELECT count() FROM (EXPLAIN SELECT k FROM t_lazy_final_filter_conjuncts FINAL PREWHERE keep = 1 AND d = 1 SETTINGS query_plan_optimize_lazy_final = 1)
 WHERE explain LIKE '%Newest rows that pass the predicates%';
+
+-- The read calculates a cheap conjunct before a conjunct that is not cheap (`short_circuit_function_evaluation_reorder_arguments`).
+SELECT count() FROM t_lazy_final_filter_conjuncts FINAL WHERE intDiv(1, denom) = 1 AND keep = 1 SETTINGS query_plan_optimize_lazy_final = 1;
+SELECT count() FROM (EXPLAIN SELECT k FROM t_lazy_final_filter_conjuncts FINAL WHERE intDiv(1, denom) = 1 AND keep = 1 SETTINGS query_plan_optimize_lazy_final = 1)
+WHERE explain LIKE '%Newest rows that pass the predicates%';
 DROP TABLE t_lazy_final_filter_conjuncts;
 
 -- The lazy FINAL plan adds columns with internal names. A column of the table can have the same name.
@@ -183,9 +188,8 @@ INSERT INTO t_lazy_final_tiebreaker_name VALUES (1, 1), (2, 1), (3, 1);
 SELECT arraySort(groupArray(__lazy_final_tiebreaker)) FROM t_lazy_final_tiebreaker_name FINAL WHERE flag = 1 SETTINGS query_plan_optimize_lazy_final = 1;
 DROP TABLE t_lazy_final_tiebreaker_name;
 
--- The read that builds the set of keys can calculate the parts of `WHERE` in separate steps of `PREWHERE`.
--- Without short-circuit evaluation, `and` does not keep this.
-SELECT 'One predicate without short-circuit evaluation';
+-- The filter does not need short-circuit evaluation.
+SELECT 'Short-circuit evaluation is disabled';
 SELECT count() FROM (EXPLAIN SELECT key, payload FROM t_lazy_final_filter FINAL WHERE tag = 5 SETTINGS query_plan_optimize_lazy_final = 1, short_circuit_function_evaluation = 'disable')
 WHERE explain LIKE '%LazyReadReplacingFinal%';
 SELECT count() FROM (EXPLAIN SELECT key, payload FROM t_lazy_final_filter FINAL WHERE tag = 5 SETTINGS query_plan_optimize_lazy_final = 1, short_circuit_function_evaluation = 'disable')

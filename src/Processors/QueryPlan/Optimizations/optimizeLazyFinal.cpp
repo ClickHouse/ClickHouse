@@ -448,6 +448,32 @@ static SplitResult trySplitNonIntersectingParts(
 
 static constexpr auto filter_zero_column_name = "__lazy_final_filter_zero";
 
+/// The same rule as for the arguments of `and` in `ExpressionActions`: the node has no function that is suitable
+/// for short-circuit evaluation of arguments. Such a node is calculated for all rows there.
+static bool isCheapForShortCircuitEvaluation(const ActionsDAG::Node * node)
+{
+    switch (node->type)
+    {
+        case ActionsDAG::ActionType::INPUT:
+        case ActionsDAG::ActionType::COLUMN:
+            return true;
+        case ActionsDAG::ActionType::ALIAS:
+            return isCheapForShortCircuitEvaluation(node->children.front());
+        case ActionsDAG::ActionType::FUNCTION:
+        {
+            DataTypesWithConstInfo types;
+            types.reserve(node->children.size());
+            for (const auto * child : node->children)
+                types.push_back({child->result_type, child->column != nullptr});
+
+            return !node->function_base->isSuitableForShortCircuitArgumentsExecution(types)
+                && std::ranges::all_of(node->children, isCheapForShortCircuitEvaluation);
+        }
+        default:
+            return false;
+    }
+}
+
 /// The lazy FINAL plan adds columns with internal names to the blocks that have the columns of the table,
 /// and it finds the columns by name. A column of the table with such a name gives a wrong result.
 static bool hasColumnWithInternalName(const ColumnsDescription & columns)
@@ -486,21 +512,21 @@ static bool hasColumnWithInternalName(const ColumnsDescription & columns)
 /// The step that calculates several stages is not an `ExpressionStep`, so the aggregation over the sorting key
 /// cannot use the order of the read through it. With `optimize_aggregation_in_order`, several stages are not used.
 ///
-/// Without short-circuit evaluation the filter is not built. This is a precaution: an `and` that is not at
-/// the top level of a predicate stays in one stage.
+/// The order of the stages of one predicate: first the conjuncts that are cheap for short-circuit evaluation,
+/// then the other conjuncts, both in the written order. The read calculates a conjunct that is not cheap only
+/// for the rows that pass the conjuncts before it, and it can also calculate a cheap conjunct before it
+/// (`short_circuit_function_evaluation_reorder_arguments`). With this order, a conjunct that is not cheap gets
+/// only rows for which the read can calculate it. The order does not depend on the settings of short-circuit
+/// evaluation.
 static std::shared_ptr<const LazyFinalFilter> buildFilterForNewestRows(
     const ReadFromMergeTree & reading_step,
     const FilterStep * filter_step,
     const NameSet & filter_derived_inputs,
     const std::function<bool(const String &)> & is_storage_column,
     const RangesInDataParts & parts,
-    bool short_circuit_function_evaluation_disabled,
     bool aggregation_in_order,
     const ContextPtr & context)
 {
-    if (short_circuit_function_evaluation_disabled)
-        return nullptr;
-
     auto filter = std::make_shared<LazyFinalFilter>();
     const auto & columns = reading_step.getStorageMetadata()->getColumns();
 
@@ -532,6 +558,9 @@ static std::shared_ptr<const LazyFinalFilter> buildFilterForNewestRows(
     };
 
     /// `used_later` has the inputs of the next stages.
+    /// False if the read with the predicates can fill the columns of the first stage only for a part of the rows.
+    bool first_stage_reads_all_rows = true;
+
     /// The first output of `dag` is the predicate.
     auto add_stage = [&](ActionsDAG dag, const NameSet & used_later)
     {
@@ -586,7 +615,7 @@ static std::shared_ptr<const LazyFinalFilter> buildFilterForNewestRows(
 
                 if (storage_columns.insert(name).second)
                 {
-                    if (!is_first_stage && !is_read_without_calculation(name))
+                    if ((!is_first_stage || !first_stage_reads_all_rows) && !is_read_without_calculation(name))
                         return false;
 
                     filter->storage_columns.push_back(name);
@@ -613,7 +642,15 @@ static std::shared_ptr<const LazyFinalFilter> buildFilterForNewestRows(
     auto add_predicate = [&](const ActionsDAG & actions, const String & column_name, const NameSet & exposed_names)
     {
         auto dag = cloneFilterSubDAG(actions, column_name);
-        const auto atoms = ActionsDAG::extractConjunctionAtomsInWrittenOrder(dag.getOutputs().front());
+        auto atoms = ActionsDAG::extractConjunctionAtomsInWrittenOrder(dag.getOutputs().front());
+
+        const auto * first_written = atoms.front();
+        std::ranges::stable_partition(atoms, isCheapForShortCircuitEvaluation);
+
+        /// The read can fill the columns of the first conjunct for all rows only if this conjunct is the first
+        /// in both orders.
+        if (stages.empty() && atoms.front() != first_written)
+            first_stage_reads_all_rows = false;
 
         for (size_t i = 0; i < atoms.size(); ++i)
         {
@@ -1052,7 +1089,7 @@ void optimizeLazyFinal(const Stack & stack, QueryPlan & query_plan, QueryPlan::N
     auto shared_state = std::make_shared<LazyFinalSharedState>();
     shared_state->filter = buildFilterForNewestRows(
         *reading_step, filter_step, filter_derived_inputs, is_storage_column, *parts_for_set,
-        optimization_settings.short_circuit_function_evaluation_disabled, optimization_settings.aggregation_in_order, context);
+        optimization_settings.aggregation_in_order, context);
 
     /// Builds the ReadFromMergeTree step with IN-set filter, runs index analysis,
     /// checks if enough marks were filtered, and signals.
