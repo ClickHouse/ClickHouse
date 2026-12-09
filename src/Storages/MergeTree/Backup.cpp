@@ -147,11 +147,15 @@ void Backup(
     const std::function<bool()> & may_remove_after_failure)
 {
     /// The destination of a failed copy is removed by its name. See `MergeTreeData::getRemovalGuardOfFailedCopy`.
+    /// Once the removal is refused, the destination is no longer ours to write either: a retry would write into a
+    /// directory that may belong to another server by now, next to the leftovers of the failed attempt.
+    bool destination_kept = false;
     auto may_remove_destination = [&]
     {
         if (!may_remove_after_failure || may_remove_after_failure())
             return true;
 
+        destination_kept = true;
         LOG_WARNING(getLogger("Backup"), "Keeping directory {} after a failed copy: it may no longer be ours to remove",
             DB::fullPath(dst_disk, destination_path));
         return false;
@@ -169,7 +173,14 @@ void Backup(
     /** Files in the directory can be permanently added and deleted.
       * If some file is deleted during an attempt to make a backup, then try again,
       * because it's important to take into account any new files that might appear.
+      * A retry is made only if the destination of the failed attempt has been removed: when the removal was refused
+      * (`destination_kept`), or when this server may no longer write there, the error of the attempt is rethrown.
       */
+    auto may_retry = [&]
+    {
+        return !destination_kept && (!may_remove_after_failure || may_remove_after_failure());
+    };
+
     while (true)
     {
         try
@@ -242,7 +253,7 @@ void Backup(
                 throw;
 
             ++try_no;
-            if (try_no == max_tries)
+            if (try_no == max_tries || !may_retry())
                 throw;
 
             continue;
@@ -252,7 +263,7 @@ void Backup(
             if (e.code() == std::errc::no_such_file_or_directory)
             {
                 ++try_no;
-                if (try_no == max_tries)
+                if (try_no == max_tries || !may_retry())
                     throw;
                 continue;
             }
