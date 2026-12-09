@@ -40,7 +40,6 @@ namespace DB
 namespace Setting
 {
     extern const SettingsBool gpu_aggregation_hash_table;
-    extern const SettingsBool gpu_aggregation_in_order;
     extern const SettingsUInt64 gpu_aggregation_batch_bytes;
     extern const SettingsUInt64 gpu_aggregation_readers;
     extern const SettingsBool serialize_query_plan;
@@ -658,7 +657,7 @@ bool optimizeAggregationOnGPU(QueryPlan::Node & node, QueryPlan::Nodes & nodes, 
     if (readers == 0)
         readers = std::max<size_t>(reading->getNumStreams(), 1);
 
-    const bool in_order = query_settings[Setting::gpu_aggregation_in_order] && aggregatesInOrder(*reading, keys, *parts);
+    const bool in_order = aggregatesInOrder(*reading, keys, *parts);
 
     QueryPlan::Node * top = add_node(
         std::make_unique<ReadFromGPUCompressedColumns>(
