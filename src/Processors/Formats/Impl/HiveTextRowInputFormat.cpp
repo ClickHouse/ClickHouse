@@ -84,7 +84,7 @@ void registerFileSegmentationEngineHiveText(FormatFactory & factory)
             segmenter_settings.csv.delimiter = settings.hive_text.fields_delimiter;
             return [segmenter_settings] (ReadBuffer & in, DB::Memory<> & memory, size_t min_bytes, size_t max_rows)
             {
-                return fileSegmentationEngineCSVImpl(in, memory, min_bytes, 0, max_rows, segmenter_settings);
+                return fileSegmentationEngineCSVImpl(in, memory, min_bytes, 0, max_rows, segmenter_settings, /*bom_is_skipped=*/ true);
             };
         });
 }

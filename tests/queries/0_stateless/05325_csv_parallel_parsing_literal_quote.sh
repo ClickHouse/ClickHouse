@@ -124,4 +124,13 @@ do
     ${CLICKHOUSE_CLIENT} -q "SELECT 'bom_single_header', 1, ${buf}, s FROM file('${unique_name}/bom_single_header.csv', 'CSVWithNames', 's String') ORDER BY s SETTINGS input_format_parallel_parsing = 1, input_format_with_names_use_header = 0, storage_file_read_method = 'pread', max_read_buffer_size = ${buf}, ${SQ_SETTINGS}"
 done
 
+# With header auto-detection the BOM is skipped even if the first row is data.
+printf "\xEF\xBB\xBF'a\"b\nc\nd\ne\"'\n" > "${tmp_dir}/bom_autodetect.csv"
+
+for parallel in 0 1
+do
+    ${CLICKHOUSE_CLIENT} -q "SELECT 'bom_autodetect', ${parallel}, s FROM file('${unique_name}/bom_autodetect.csv', 'CSV', 's String') SETTINGS input_format_parallel_parsing = ${parallel}, ${SQ_SETTINGS/detect_header = 0/detect_header = 1}"
+    ${CLICKHOUSE_CLIENT} -q "SELECT 'count_bom_autodetect', ${parallel}, count() FROM file('${unique_name}/bom_autodetect.csv', 'CSV', 's String') SETTINGS input_format_parallel_parsing = ${parallel}, ${SQ_SETTINGS/detect_header = 0/detect_header = 1}"
+done
+
 rm -rf "${tmp_dir:?}"

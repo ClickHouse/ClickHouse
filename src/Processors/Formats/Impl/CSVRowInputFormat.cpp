@@ -184,7 +184,7 @@ QuoteStart updateQuoteStart(
         /// A BOM at the very start of the stream is skipped by readPrefix for some types and is field data for others.
         if (static_cast<size_t>(p - span_start) <= bom_bytes)
         {
-            /// `WithNames` formats always skip the BOM in readPrefix, so for them it is not ambiguous.
+            /// The caller sets this when readPrefix skips the BOM for any column type (names, header detection, HiveText).
             if (!bom_is_skipped)
                 seen_ambiguous = true;
             break;
@@ -1082,9 +1082,9 @@ static std::pair<bool, size_t> fileSegmentationEngineCSVWithBom(
     return {loadAtPosition(in, memory, pos), number_of_rows};
 }
 
-std::pair<bool, size_t> fileSegmentationEngineCSVImpl(ReadBuffer & in, DB::Memory<> & memory, size_t min_bytes, size_t min_rows, size_t max_rows, const FormatSettings & settings)
+std::pair<bool, size_t> fileSegmentationEngineCSVImpl(ReadBuffer & in, DB::Memory<> & memory, size_t min_bytes, size_t min_rows, size_t max_rows, const FormatSettings & settings, bool bom_is_skipped)
 {
-    return fileSegmentationEngineCSVWithBom(in, memory, min_bytes, min_rows, max_rows, settings, false);
+    return fileSegmentationEngineCSVWithBom(in, memory, min_bytes, min_rows, max_rows, settings, bom_is_skipped);
 }
 
 void registerFileSegmentationEngineCSV(FormatFactory & factory);
@@ -1097,7 +1097,7 @@ void registerFileSegmentationEngineCSV(FormatFactory & factory)
         {
             return [settings, with_names] (ReadBuffer & in, DB::Memory<> & memory, size_t min_bytes, size_t max_rows)
             {
-                return fileSegmentationEngineCSVWithBom(in, memory, min_bytes, min_rows, max_rows, settings, with_names);
+                return fileSegmentationEngineCSVWithBom(in, memory, min_bytes, min_rows, max_rows, settings, with_names || settings.csv.try_detect_header);
             };
         });
     };

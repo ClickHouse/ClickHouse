@@ -25,4 +25,13 @@ do
     ${CLICKHOUSE_CLIENT} -q "SELECT 'count_hive_comma_apostrophe', ${parallel}, count() FROM file('${unique_name}/hive_comma_apostrophe.txt', 'HiveText', 's String') SETTINGS input_format_parallel_parsing = ${parallel}, ${SETTINGS}"
 done
 
+# HiveText always skips the initial BOM, so a single-quoted multi-line value after it must stay intact.
+printf "\xEF\xBB\xBF'a\"b\nc\nd\ne\"'\nvalue\n" > "${tmp_dir}/hive_bom.txt"
+
+for parallel in 0 1
+do
+    ${CLICKHOUSE_CLIENT} -q "SELECT 'hive_bom', ${parallel}, s FROM file('${unique_name}/hive_bom.txt', 'HiveText', 's String') ORDER BY s SETTINGS input_format_parallel_parsing = ${parallel}, ${SETTINGS}"
+    ${CLICKHOUSE_CLIENT} -q "SELECT 'count_hive_bom', ${parallel}, count() FROM file('${unique_name}/hive_bom.txt', 'HiveText', 's String') SETTINGS input_format_parallel_parsing = ${parallel}, ${SETTINGS}"
+done
+
 rm -rf "${tmp_dir:?}"

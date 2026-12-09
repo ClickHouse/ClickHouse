@@ -81,3 +81,7 @@ count_bom_array_buf	1	1048576	1
 bom_single_header	1	1	value
 bom_single_header	1	2	value
 bom_single_header	1	1048576	value
+bom_autodetect	0	a"b\nc\nd\ne"
+count_bom_autodetect	0	1
+bom_autodetect	1	a"b\nc\nd\ne"
+count_bom_autodetect	1	1
