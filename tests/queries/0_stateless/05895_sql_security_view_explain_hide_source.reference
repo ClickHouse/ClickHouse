@@ -13,15 +13,12 @@
 0
 0
 0
--- definer_view: the exception about a forced projection names no projection
-PROJECTION_NOT_USED
+-- definer_view: EXPLAIN WHATIF finds no table to estimate
+NOT_IMPLEMENTED
 0
--- definer_view: the read is shown under the name of the view, and the outer filter still reaches the primary key
+-- definer_view: the reader sees the view sealed, and still queries it
 1
-1
-definer_view
--- definer_view: the reader still queries the view, but not the table
-1	a
+1	a	2
 a	1
 -- none_view: the reader sees no private name
 0
@@ -38,17 +35,15 @@ a	1
 0
 0
 0
--- none_view: the exception about a forced projection names no projection
-PROJECTION_NOT_USED
+-- none_view: EXPLAIN WHATIF finds no table to estimate
+NOT_IMPLEMENTED
 0
--- none_view: the read is shown under the name of the view, and the outer filter still reaches the primary key
+-- none_view: the reader sees the view sealed, and still queries it
 1
-1
-none_view
--- none_view: the reader still queries the view, but not the table
-1	a
+1	a	2
 a	1
 ACCESS_DENIED
--- the definer sees the table
+-- the definer sees the table, and the outer filter reaches its primary key
 1
-private_src
+0
+1

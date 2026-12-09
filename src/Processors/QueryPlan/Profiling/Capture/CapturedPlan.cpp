@@ -131,7 +131,7 @@ PlanIndexStats stepIndexes(const IQueryPlanStep & step, const ExplainPlanOptions
         return {};
 
     /// The condition holds the constants the key was compared with.
-    PlanIndexStats indexes = read_from_merge_tree->getIndexStatsForExplain();
+    PlanIndexStats indexes = read_from_merge_tree->getIndexStats();
     for (auto & index : indexes)
     {
         maskSensitiveData(index.name, masker);
@@ -157,7 +157,7 @@ PlanProjectionStats stepProjections(const IQueryPlanStep & step, const ExplainPl
     if (!options.projections || !read_from_merge_tree)
         return {};
 
-    PlanProjectionStats projections = read_from_merge_tree->getProjectionStatsForExplain();
+    PlanProjectionStats projections = read_from_merge_tree->getProjectionStats();
     for (auto & projection : projections)
     {
         maskSensitiveData(projection.name, masker);

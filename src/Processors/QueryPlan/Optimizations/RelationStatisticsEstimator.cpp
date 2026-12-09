@@ -525,8 +525,7 @@ estimateDirectRelationStats(QueryPlan::Node & node, const ActionsDAG::Node * fil
 
     if (const auto * reading = typeid_cast<const ReadFromMergeTree *>(step))
     {
-        /// A read whose source is hidden is named as it is shown in `EXPLAIN`.
-        String table_display_name = reading->getStorageIDForExplain().getTableName();
+        String table_display_name = reading->getStorageID().getTableName();
 
         /// Analyze partition and primary-key ranges before estimating the relation so column
         /// statistics come only from parts that can satisfy the query. Reuse the result for

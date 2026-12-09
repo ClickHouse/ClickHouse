@@ -7,7 +7,6 @@
 #include <Columns/ColumnSet.h>
 #include <Common/FieldVisitorToString.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
-#include <Common/SipHash.h>
 #include <Common/assert_cast.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypesNumber.h>
@@ -500,15 +499,10 @@ ASTPtr convertNodeToAST(const ActionsDAG::Node & node, const UnorderedMapWithMem
 class TextIndexDAGReplacer
 {
 public:
-    TextIndexDAGReplacer(
-        ActionsDAG & actions_dag_,
-        const TextIndexReadInfos & text_index_read_infos_,
-        bool direct_read_from_text_index_,
-        std::optional<UUID> hidden_source_uuid_ = {})
+    TextIndexDAGReplacer(ActionsDAG & actions_dag_, const TextIndexReadInfos & text_index_read_infos_, bool direct_read_from_text_index_)
         : actions_dag(actions_dag_)
         , text_index_read_infos(text_index_read_infos_)
         , direct_read_from_text_index(direct_read_from_text_index_)
-        , hidden_source_uuid(hidden_source_uuid_)
     {
         /// Register the text-index virtual column inputs that are already present in this DAG from a previous
         /// optimization pass. This prevents them from being re-added to `index_read_tasks` when the same DAG is processed again.
@@ -606,8 +600,6 @@ private:
     ActionsDAG & actions_dag;
     TextIndexReadInfos text_index_read_infos;
     bool direct_read_from_text_index = false;
-    /// Set for a read whose source is hidden in `EXPLAIN`: the virtual columns must not carry the names of the indexes.
-    std::optional<UUID> hidden_source_uuid;
     /// Input nodes of the virtual columns in the DAG, by column name.
     UnorderedMapWithMemoryTracking<String, const ActionsDAG::Node *> virtual_column_inputs;
     /// Read tasks of the virtual columns added to the DAG, by index name. `replace` keeps only the columns still used after the rewrite.
@@ -689,7 +681,7 @@ private:
                 && !drops_nullable
                 && search_query->getDirectReadMode() != TextIndexDirectReadMode::None)
             {
-                if (auto virtual_column_name = text_index_condition.tryGetVirtualColumnName(*search_query, getIndexNameForVirtualColumn(index_name)))
+                if (auto virtual_column_name = text_index_condition.tryGetVirtualColumnName(*search_query, index_name))
                     condition.virtual_column = {*virtual_column_name, std::make_shared<DataTypeUInt8>(), search_query, nullptr};
             }
 
@@ -698,18 +690,6 @@ private:
         }
 
         return selected_conditions;
-    }
-
-    /// The name of the index, or its hash salted with the UUID of the table if the source of the read is hidden.
-    [[nodiscard]] String getIndexNameForVirtualColumn(const String & index_name) const
-    {
-        if (!hidden_source_uuid)
-            return index_name;
-
-        SipHash hash;
-        hash.update(hidden_source_uuid->toUnderType());
-        hash.update(index_name);
-        return getSipHash128AsHexString(hash);
     }
 
     /// Returns the node replacing `function_node`, or `function_node` itself if it is not rewritten.
@@ -1114,11 +1094,7 @@ static const ActionsDAG::Node * processAndOptimizeTextIndexDAG(
     const String & filter_column_name,
     bool direct_read_from_text_index)
 {
-    std::optional<UUID> hidden_source_uuid;
-    if (read_from_merge_tree_step.isSourceHiddenInExplain())
-        hidden_source_uuid = read_from_merge_tree_step.getMergeTreeData().getStorageID().uuid;
-
-    TextIndexDAGReplacer replacer(filter_dag, text_index_read_infos, direct_read_from_text_index, hidden_source_uuid);
+    TextIndexDAGReplacer replacer(filter_dag, text_index_read_infos, direct_read_from_text_index);
     auto result = replacer.replace(read_from_merge_tree_step.getContext(), filter_column_name);
     if (!result)
         return nullptr;
