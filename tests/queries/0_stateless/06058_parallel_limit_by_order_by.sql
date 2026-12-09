@@ -119,6 +119,13 @@ SELECT 'computed key', count() FROM (EXPLAIN SELECT k, u64 FROM limit_by_order O
 WHERE explain LIKE '%Merge sorted partitions of LIMIT BY%';
 SELECT 'read in order', count() FROM (EXPLAIN SELECT k, u64 FROM limit_by_order ORDER BY id LIMIT 1 BY k
 SETTINGS optimize_read_in_order = 1, optimize_sorting_by_input_stream_properties = 1) WHERE explain LIKE '%Merge sorted partitions of LIMIT BY%';
+-- A table read in a prefix of the sort order is partitioned too, and every stream only sorts its rows that tie
+-- on the prefix before the scatter.
+SELECT 'read in a prefix order', count(), sum(cityHash64(k, id, u64)) FROM (SELECT k, id, u64 FROM limit_by_order ORDER BY id, u64 LIMIT 2 OFFSET 1 BY k)
+SETTINGS optimize_read_in_order = 1, optimize_sorting_by_input_stream_properties = 1;
+SELECT 'finished per stream', countIf(explain LIKE '%FinishSortingTransform%') > 0, countIf(explain LIKE '%ScatterByPartitionTransform%') > 0
+FROM (EXPLAIN PIPELINE SELECT k, id, u64 FROM limit_by_order ORDER BY id, u64 LIMIT 1 BY k
+SETTINGS optimize_read_in_order = 1, optimize_sorting_by_input_stream_properties = 1, enable_parallel_replicas = 0);
 -- A table read in an order that starts with the keys is not partitioned: every stream keeps the first rows of
 -- its groups exactly, and the merge of the streams holds only a block of each. Parallel replicas do not read
 -- in order, so the plan is checked on a local read.

@@ -339,7 +339,7 @@ void SortingStep::convertToPartitionedSortForLimitBy(SortDescription partition_b
 {
     chassert(group_limit_end > 0);
     chassert(type == Type::Full || type == Type::FinishSorting);
-    limit_by_input_sorted = type == Type::FinishSorting && prefix_description.size() >= result_description.size();
+    limit_by_input_order = type == Type::FinishSorting ? prefix_description : SortDescription{};
     type = Type::Full;
     prefix_description.clear();
     apply_virtual_row_conversions = false;
@@ -718,32 +718,42 @@ void SortingStep::fullSort(
         streams_sort_settings.size_limits = {};
     }
 
-    /// An input of fewer streams than threads, such as a single file or `numbers`, is spread over all threads,
-    /// as `parallelize_output_from_storages` does after a read, so that the sorts, the scatter and the
-    /// partitions use them. Streams that come sorted would lose their order, and disjoint streams their
+    /// An input of fewer streams than threads, such as a single file or `numbers`, is spread over all
+    /// threads, as `parallelize_output_from_storages` does after a read, so that the sorts, the scatter and
+    /// the partitions use them. Streams that come in an order would lose it, and disjoint streams their
     /// disjointness.
-    if (isPartitionedForLimitBy() && !limit_by_input_sorted && !skip_scatter_by_partition && pipeline.getNumStreams() < max_threads)
+    if (isPartitionedForLimitBy() && limit_by_input_order.empty() && !skip_scatter_by_partition && pipeline.getNumStreams() < max_threads)
         pipeline.resize(max_threads);
 
     /// A sorting partitioned for a `LIMIT BY` sorts every input stream before the scatter, unless the streams
     /// come sorted, so that the scatter can count the first rows of every key (see
-    /// `scatterByPartitionIfNeeded`). A filter that compares the rows by the order inside the groups drops
-    /// rows before the sort of a stream, when it supports their types. Every partition then only merges the
-    /// sorted pieces that it receives. Scattering before the sort would leave the rows that such a filter
-    /// lets pass to the partitions of their keys, and a few heavy keys would leave a few partitions to sort
-    /// most rows, for example when the rows arrive in the reverse of the sort order.
+    /// `scatterByPartitionIfNeeded`). A stream read in a prefix of the sort order only sorts the rows that
+    /// tie on the prefix, as the plan without the partitions does after its merge, so it holds the rows of
+    /// one prefix value instead of all its rows. A filter that compares the rows by the order inside the
+    /// groups drops rows before the sort of a stream, when it supports their types. Every partition then only
+    /// merges the sorted pieces that it receives. Scattering before the sort would leave the rows that such a
+    /// filter lets pass to the partitions of their keys, and a few heavy keys would leave a few partitions to
+    /// sort most rows, for example when the rows arrive in the reverse of the sort order.
     ///
-    /// The per-stream `LIMIT BY` hint, which needs an order that starts with the `LIMIT BY` columns, keeps the
-    /// first rows of every group on every sorted stream by comparing neighbors. That costs less than the
+    /// The per-stream `LIMIT BY` hint, which needs an order that starts with the `LIMIT BY` columns, keeps
+    /// the first rows of every group on every sorted stream by comparing neighbors. That costs less than the
     /// lookups of the filter in the scatter, which the scatter then skips. The `LIMIT BY` above limits every
     /// partition exactly, so the hint does not apply to the partitions.
     const bool scatters_sorted_streams = isPartitionedForLimitBy() && numScatterPartitions(pipeline) > 0;
     bool streams_keep_group_limit = false;
-    if (scatters_sorted_streams && !limit_by_input_sorted)
+    if (scatters_sorted_streams && limit_by_input_order.size() < result_sort_desc.size())
     {
         addRecentKeysFilterBeforeSort(pipeline);
-        fullSortStreams(
-            pipeline, streams_sort_settings, result_sort_desc, /*limit_=*/ 0, /*skip_partial_sort=*/ false, /*threshold_tracker=*/ nullptr);
+        if (limit_by_input_order.empty())
+            fullSortStreams(
+                pipeline,
+                streams_sort_settings,
+                result_sort_desc,
+                /*limit_=*/ 0,
+                /*skip_partial_sort=*/ false,
+                /*threshold_tracker=*/ nullptr);
+        else
+            finishSorting(pipeline, limit_by_input_order, result_sort_desc, /*limit_=*/ 0);
         streams_keep_group_limit = addPerStreamLimitByIfNeeded(pipeline, result_sort_desc);
         sort_before_scatter_stage = collector.detachProcessors(static_cast<size_t>(SortingStage::SortBeforeScatter));
     }
@@ -1128,7 +1138,7 @@ QueryPlanStepPtr SortingStep::clone() const
     cloned->is_partial_top_n = is_partial_top_n;
     cloned->is_window_sorting = is_window_sorting;
     cloned->limit_by_group_limit_end = limit_by_group_limit_end;
-    cloned->limit_by_input_sorted = limit_by_input_sorted;
+    cloned->limit_by_input_order = limit_by_input_order;
     cloned->use_buffering = use_buffering;
     cloned->apply_virtual_row_conversions = apply_virtual_row_conversions;
     cloned->threshold_tracker = threshold_tracker;
