@@ -115,7 +115,7 @@ struct QEnvironment
     size_t assignments = 0;
 
     /// The count of the assignments to this environment and to the global one.
-    size_t visibleAssignments() const { return assignments + (globals ? globals->assignments : 0); }
+    [[nodiscard]] size_t visibleAssignments() const { return assignments + (globals ? globals->assignments : 0); }
 };
 
 /// The table of a q-sql template, in which expressions are compiled.
