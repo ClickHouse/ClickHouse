@@ -89,5 +89,8 @@ SELECT * FROM fuzzJSON(02918_json_fuzzer, max_string_value_length=65537) LIMIT 1
 SELECT * FROM fuzzJSON(02918_json_fuzzer, max_key_length=65537) LIMIT 10; -- { serverError BAD_ARGUMENTS }
 SELECT * FROM fuzzJSON(02918_json_fuzzer, max_key_length=10, min_key_length=0) LIMIT 10; -- { serverError BAD_ARGUMENTS }
 SELECT * FROM fuzzJSON(02918_json_fuzzer, max_key_length=10, min_key_length=11) LIMIT 10; -- { serverError BAD_ARGUMENTS }
+SELECT * FROM fuzzJSON(02918_json_fuzzer, min_key_length=65537) LIMIT 10; -- { serverError BAD_ARGUMENTS }
+CREATE TABLE 02918_fuzzjson_min_key_length (str String) ENGINE = FuzzJSON(02918_json_fuzzer, min_key_length=65537); -- { serverError BAD_ARGUMENTS }
+SELECT count() FROM (SELECT * FROM fuzzJSON(02918_json_fuzzer, min_key_length=65536) LIMIT 3);
 SELECT * FROM fuzzJSON(02918_json_fuzzer, equals(random_seed, viewExplain('EXPLAIN', 'actions = 1', (SELECT count(*) FROM numbers(10))), 54321)) LIMIT 10; -- { serverError BAD_ARGUMENTS }
 

@@ -682,6 +682,13 @@ void StorageFuzzJSON::processNamedCollectionResult(Configuration & configuration
         if (min_key_length == 0)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "The value of the 'min_key_length' argument must be at least 1.");
 
+        if (min_key_length > StorageFuzzJSON::Configuration::output_length_limit)
+            throw Exception(
+                ErrorCodes::BAD_ARGUMENTS,
+                "The value of the 'min_key_length' argument must be less or equal than {}, got {}.",
+                StorageFuzzJSON::Configuration::output_length_limit,
+                min_key_length);
+
         if (collection.has("max_key_length") && collection.get<UInt64>("max_key_length") < min_key_length)
             throw Exception(
                 ErrorCodes::BAD_ARGUMENTS,
