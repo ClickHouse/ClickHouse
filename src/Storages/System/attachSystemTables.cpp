@@ -161,7 +161,7 @@
 #include <Storages/System/StorageSystemSymbols.h>
 #endif
 
-#if USE_RDKAFKA
+#if USE_KAFKA
 #include <Storages/System/StorageSystemKafkaConsumers.h>
 #endif
 
@@ -2342,7 +2342,7 @@ address_end:      219235708 -- 219.24 million
 ```
 )DOCS_MD");
 #endif
-#if USE_RDKAFKA
+#if USE_KAFKA
     attach<StorageSystemKafkaConsumers>(context, system_database, "kafka_consumers", R"DOCS_MD(
 .description
 Contains information about Kafka consumers.
@@ -2351,10 +2351,10 @@ Applicable for [Kafka table engine](/reference/engines/table-engines/integration
 <Info>
 **Availability**
 
-`system.kafka_consumers` is present only in ClickHouse builds compiled with Kafka support (`USE_RDKAFKA`). On builds without it, the table does not exist and queries against it will fail with `UNKNOWN_TABLE`. You can check whether your build has it enabled with:
+`system.kafka_consumers` is present only in ClickHouse builds compiled with Kafka support (`USE_KAFKA`). On builds without it, the table does not exist and queries against it will fail with `UNKNOWN_TABLE`. You can check whether your build has it enabled with:
 
 ```sql
-SELECT value FROM system.build_options WHERE name = 'USE_RDKAFKA';
+SELECT value FROM system.build_options WHERE name = 'USE_KAFKA';
 ```
 </Info>
 
@@ -2910,16 +2910,31 @@ Number of file segments evicted from a filesystem cache, labelled by cache name 
 Total bytes of file segments evicted from a filesystem cache, labelled by cache name and user id. Disabled by default; enable with `expose_prometheus_eviction_metrics` and `expose_prometheus_eviction_metrics_per_user`.
 
 ### `object_storage_queue_failures_total` {#object-storage-queue-failures-total}
-Number of `ObjectStorageQueue` (`S3Queue`/`AzureQueue`) failures, labelled by database, table, processing stage (`read`, `set_processing`, `insert`, `commit`) and error code.
+Number of `ObjectStorageQueue` (`S3Queue`/`AzureQueue`) failures, labelled by database, table, processing stage (`read`, `set_processing`, `insert`, `commit`, `after_processing`) and error code. For the `after_processing` stage the value is the number of objects for which the `after_processing` action (delete, tag or move) did not complete.
 
 ### `object_storage_queue_permanently_failed_files_total` {#object-storage-queue-permanently-failed-files-total}
 Number of `ObjectStorageQueue` (`S3Queue`/`AzureQueue`) files given up on for good after exhausting retries (or with retries disabled), labelled by database and table. Each of these represents a file whose data will never be processed.
 
 ### `object_storage_queue_newest_seen_object_timestamp_seconds` {#object-storage-queue-newest-seen-object-timestamp-seconds}
-Unix timestamp of the last-modified time of the newest object seen so far by an `ObjectStorageQueue` (`S3Queue`/`AzureQueue`) table, labelled by database and table.
+Unix timestamp of the last-modified time of the newest object seen so far by an `ObjectStorageQueue` (`S3Queue`/`AzureQueue`) table, labelled by database and table. The series is removed when the table is dropped or detached. After a rename the series of the old name stays until the server restarts.
 
 ### `object_storage_queue_newest_committed_object_timestamp_seconds` {#object-storage-queue-newest-committed-object-timestamp-seconds}
-Unix timestamp of the last-modified time of the newest object fully processed so far by an `ObjectStorageQueue` (`S3Queue`/`AzureQueue`) table, labelled by database and table.
+Unix timestamp of the last-modified time of the newest object fully processed so far by an `ObjectStorageQueue` (`S3Queue`/`AzureQueue`) table, labelled by database and table. The series is removed when the table is dropped or detached. After a rename the series of the old name stays until the server restarts.
+
+### `object_storage_queue_processed_files_total` {#object-storage-queue-processed-files-total}
+Number of files committed as processed by this `ObjectStorageQueue` (`S3Queue`/`AzureQueue`) table on this server, labelled by database and table.
+
+### `object_storage_queue_last_poll_timestamp_seconds` {#object-storage-queue-last-poll-timestamp-seconds}
+Unix timestamp of the last time a background streaming thread of an `ObjectStorageQueue` (`S3Queue`/`AzureQueue`) table on this server started a cycle that looks for files to process or started a batch of that cycle, labelled by database and table. It is set when a cycle starts, after the table registered itself as active in Keeper, and again before each batch of the cycle, so it advances also when the cycle finds no files or fails, and during a long backlog. It does not advance when the registration fails. The value 0 means that the table has not polled since it was started. It does not advance while the table has no ready attached materialized views, while streaming is stopped or paused, or while streaming is disabled on the server, because the table does not consume then. All streaming threads of a table write the same series, so it shows the newest cycle of any of them. The series is removed when the table is dropped or detached. After a rename the series of the old name stays until the server restarts.
+
+### `system_log_flushes_total` {#system-log-flushes-total}
+Number of attempts to flush the in-memory buffer of a system log to its table, labelled by the database and the table of the system log and by result (`success`, `failure`).
+
+### `system_log_flushed_rows_total` {#system-log-flushed-rows-total}
+Number of rows written by successful flushes of a system log, labelled by the database and the table of the system log.
+
+### `system_log_dropped_rows_total` {#system-log-dropped-rows-total}
+Number of rows of a system log that were lost, labelled by the database and the table of the system log and by reason: `queue_full` for rows that were not accepted because the in-memory buffer reached `max_size_rows` (it is updated when the buffer is taken for the next flush), `flush_failed` for rows of a flush that failed.
 
 .examples
 You can use a query like this to export all the dimensional metrics in the Prometheus format.
@@ -3015,6 +3030,27 @@ If there were problems with mutating some data parts, the following columns cont
 - `latest_failed_part` ([String](/reference/data-types/string)) — The name of the most recent part that could not be mutated.
 - `latest_fail_time` ([DateTime](/reference/data-types/datetime)) — The date and time of the most recent part mutation failure.
 - `latest_fail_reason` ([String](/reference/data-types/string)) — The exception message that caused the most recent part mutation failure.
+
+For `DELETE` and `UPDATE` commands on `MergeTree` and `ReplicatedMergeTree` tables, the following column shows how many rows the command has changed:
+
+- `affected_rows` ([UInt64](/reference/data-types/int-uint)) — The number of rows affected by the command in the parts mutated so far. It counts:
+  - for a `DELETE`, the rows it deletes. A row is counted only for the first command that deletes it,
+  - for an `UPDATE`, the rows that match its condition and are not deleted by a previous command, even if their values do not change.
+
+A lightweight `DELETE` (`DELETE FROM`) is shown as the command `UPDATE _row_exists = 0` and is counted as an `UPDATE`: the rows it deletes that were not deleted before.
+
+The commands are counted in the order they are applied, and the counts are the same whether the mutations are applied to a part together or one by one, except for the cases in the note below. For `ReplicatedMergeTree`, only the parts mutated by this replica are counted, not the parts fetched from other replicas.
+
+<Note>
+`affected_rows` is best effort: `0` can also mean that the rows were not counted. The rows are not counted at all while the `count_affected_rows_in_mutations` MergeTree setting is disabled.
+
+`affected_rows` is tracked in memory only. When the table is reloaded (for example, on server restart), it starts again from `0` and counts only the parts mutated after the reload, so a mutation that was finished before the reload shows `0`.
+
+The counts of the commands applied to a part together can differ from the counts when they are applied one by one:
+- If consecutive lightweight deletes are coalesced into one command (see the `enable_row_mask_update_coalescing` MergeTree setting), all the rows they delete are counted for the first of them, and the others show `0`.
+- If `DELETE` commands delete all rows of a part, the part is replaced by an empty one. If the rows deleted by each command cannot be counted, because a condition is nondeterministic (for example, it uses `rand` or a subquery) or throws an exception (for example, `DELETE WHERE throwIf(id = 5), DELETE WHERE 1`), these commands show `0` for that part.
+- If a command with a constant condition deletes all rows (for example, `DELETE WHERE 1`), and it is applied together with an `UPDATE` command, the part is not read, so this command and the commands applied before it show `0` for that part.
+</Note>
 
 .see_also
 - [Mutations](/reference/statements/alter/index#mutations)
@@ -4085,7 +4121,7 @@ SELECT code_point, code_point_value, notation FROM system.unicode WHERE code_poi
 .description
 Shows the current user their own query log records. It reads the query log table configured by the `query_log.database` and `query_log.table` server settings (`system.query_log` by default) and returns only the rows whose initiating user is equal to `currentUser()` (the initiating user is taken from `initial_user` when it is set, otherwise from `user`). An authenticated current user must be non-empty and match the reported initial user. The unauthenticated `clickhouse-local` client is the exception: it can read rows with an empty initiating user only when both user identities are empty and the query uses the `LOCAL` interface. In other cases, the table returns no rows.
 
-Unlike the query log table itself, `system.user_query_log` can be read without any grants, so users can inspect their own queries without being given access to the queries of others.
+Unlike the query log table itself, `system.user_query_log` can be read without any grants, so users can inspect their own queries without being given access to the queries of others. A session authenticated with a method that has a [`GRANTS` clause](/reference/statements/create/user#grants-clause) can read it only if the user is granted it explicitly and the clause lists it.
 
 Only top-level rows (`is_initial_query = 1`) are returned. Child rows, such as the queries a distributed query sends to other servers and what runs under the identity of `SQL SECURITY DEFINER` and `NONE` views, are omitted.
 
