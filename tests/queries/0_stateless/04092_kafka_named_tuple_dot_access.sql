@@ -5,8 +5,8 @@
 -- failed with UNKNOWN_IDENTIFIER.
 
 -- Suppress expected Kafka consumer connection errors from reaching client stderr.
--- The background consumer tries to connect to the non-existent broker and produces
--- Error-level log messages that get forwarded via send_logs_level.
+-- The background consumer tries to connect to a broker that does not exist (nothing
+-- listens on port 1) and logs the failed connections, which send_logs_level would forward.
 SET send_logs_level = 'fatal';
 
 DROP TABLE IF EXISTS mv;
@@ -16,7 +16,7 @@ DROP TABLE IF EXISTS users;
 CREATE TABLE users (foo Tuple(a String, b String))
   ENGINE = Kafka
   SETTINGS
-  kafka_broker_list = 'localhost:10000',
+  kafka_broker_list = '127.0.0.1:1',
   kafka_topic_list = 'foo',
   kafka_group_name = 'foo',
   kafka_format = 'JSONEachRow';
