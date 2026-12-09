@@ -119,3 +119,11 @@ omitted-dep forced after merge	1	1	2
 omitted-dep forced after merge	2	1	2
 omitted-merge forced after merge	1	2
 omitted-merge forced after merge	2	2
+nested-late-add read	1	2	2
+nested-late-add read	2	1	1
+nested-late-add forced after merge	1	2	2
+nested-late-add forced after merge	2	1	1
+nested-late-add stored forced	1	2
+nested-late-add stored forced	2	1
+nested-late-add unshared forced	1	0
+nested-late-add unshared forced	2	0

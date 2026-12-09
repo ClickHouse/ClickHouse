@@ -1004,3 +1004,87 @@ SELECT 'omitted-merge forced after merge', a, e FROM t_proj_omitted_on_insert_me
 SETTINGS optimize_use_projections = 1, force_optimize_projection = 1;
 
 DROP TABLE t_proj_omitted_on_insert_merge;
+
+-- a missing array of a Nested structure is read as arrays of defaults sized by an array of that structure the
+-- part stores: the parent part stores `n.x`, the projection part does not and would read empty arrays
+DROP TABLE IF EXISTS t_proj_nested_late_add;
+
+CREATE TABLE t_proj_nested_late_add
+(
+    a UInt64,
+    b UInt64,
+    `n.x` Array(UInt64),
+    c UInt64 ALIAS a + 1,
+    e UInt64 ALIAS a + 2,
+    PROJECTION p (SELECT a, c, e ORDER BY a)
+)
+ENGINE = MergeTree ORDER BY b
+SETTINGS deduplicate_merge_projection_mode = 'ignore';
+
+INSERT INTO t_proj_nested_late_add (a, b, `n.x`) VALUES (1, 1, [7, 8]), (2, 2, [9]);
+
+ALTER TABLE t_proj_nested_late_add ADD COLUMN `n.y` Array(UInt64);
+ALTER TABLE t_proj_nested_late_add ADD COLUMN d UInt64 DEFAULT length(n.y);
+ALTER TABLE t_proj_nested_late_add MODIFY COLUMN c UInt64 ALIAS d;
+ALTER TABLE t_proj_nested_late_add MODIFY COLUMN e UInt64 ALIAS arraySum(arrayMap(v -> v + 1, n.y));
+
+-- served from the parent: n.y = [0, 0], [0], so c = 2, 1 and e = 2, 1
+SELECT 'nested-late-add read', a, c, e FROM t_proj_nested_late_add ORDER BY a;
+
+SELECT a, c FROM t_proj_nested_late_add ORDER BY a
+SETTINGS optimize_use_projections = 1, force_optimize_projection = 1; -- { serverError PROJECTION_NOT_USED }
+
+SELECT a, e FROM t_proj_nested_late_add ORDER BY a
+SETTINGS optimize_use_projections = 1, force_optimize_projection = 1; -- { serverError PROJECTION_NOT_USED }
+
+-- the merge rebuilds the projection from the parent, also under `ignore`
+OPTIMIZE TABLE t_proj_nested_late_add FINAL;
+
+SELECT 'nested-late-add forced after merge', a, c, e FROM t_proj_nested_late_add ORDER BY a
+SETTINGS optimize_use_projections = 1, force_optimize_projection = 1;
+
+DROP TABLE t_proj_nested_late_add;
+
+-- the projection stays usable when it stores an array of the structure too, or when arrays share no offsets
+DROP TABLE IF EXISTS t_proj_nested_late_add_stored;
+DROP TABLE IF EXISTS t_proj_nested_late_add_unshared;
+
+CREATE TABLE t_proj_nested_late_add_stored
+(
+    a UInt64,
+    b UInt64,
+    `n.x` Array(UInt64),
+    e UInt64 ALIAS a + 2,
+    PROJECTION p (SELECT a, n.x, e ORDER BY a)
+)
+ENGINE = MergeTree ORDER BY b;
+
+CREATE TABLE t_proj_nested_late_add_unshared
+(
+    a UInt64,
+    b UInt64,
+    `n.x` Array(UInt64),
+    e UInt64 ALIAS a + 2,
+    PROJECTION p (SELECT a, e ORDER BY a)
+)
+ENGINE = MergeTree ORDER BY b
+SETTINGS share_nested_offsets = 0;
+
+INSERT INTO t_proj_nested_late_add_stored (a, b, `n.x`) VALUES (1, 1, [7, 8]), (2, 2, [9]);
+INSERT INTO t_proj_nested_late_add_unshared (a, b, `n.x`) VALUES (1, 1, [7, 8]), (2, 2, [9]);
+
+ALTER TABLE t_proj_nested_late_add_stored ADD COLUMN `n.y` Array(UInt64);
+ALTER TABLE t_proj_nested_late_add_stored MODIFY COLUMN e UInt64 ALIAS length(n.y);
+ALTER TABLE t_proj_nested_late_add_unshared ADD COLUMN `n.y` Array(UInt64);
+ALTER TABLE t_proj_nested_late_add_unshared MODIFY COLUMN e UInt64 ALIAS length(n.y);
+
+-- e = 2, 1 sized by `n.x` on both parts
+SELECT 'nested-late-add stored forced', a, e FROM t_proj_nested_late_add_stored ORDER BY a
+SETTINGS optimize_use_projections = 1, force_optimize_projection = 1;
+
+-- e = 0 from empty arrays on both parts
+SELECT 'nested-late-add unshared forced', a, e FROM t_proj_nested_late_add_unshared ORDER BY a
+SETTINGS optimize_use_projections = 1, force_optimize_projection = 1;
+
+DROP TABLE t_proj_nested_late_add_stored;
+DROP TABLE t_proj_nested_late_add_unshared;

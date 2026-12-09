@@ -3,18 +3,47 @@
 #include <Common/checkStackSize.h>
 #include <Common/scope_guard_safe.h>
 #include <Core/Names.h>
+#include <DataTypes/NestedUtils.h>
 #include <Interpreters/RequiredSourceColumnsVisitor.h>
 #include <Parsers/IAST.h>
 #include <Storages/ColumnsDescription.h>
 #include <Storages/MergeTree/IMergeTreeDataPart.h>
+#include <Storages/MergeTree/MergeTreeData.h>
+#include <Storages/MergeTree/MergeTreeSettings.h>
 #include <Storages/ProjectionsDescription.h>
 #include <Storages/StorageInMemoryMetadata.h>
 
 namespace DB
 {
 
+namespace MergeTreeSetting
+{
+    extern const MergeTreeSettingsBool share_nested_offsets;
+}
+
 namespace
 {
+
+/// A missing array of a Nested structure is read as arrays of defaults sized by the offsets of an array of that
+/// structure the part stores, or as empty arrays if it stores none.
+bool fillsNestedArrayAlike(
+    const IMergeTreeDataPart & projection_part, const IMergeTreeDataPart & parent_part, const NameAndTypePair & column)
+{
+    const auto & name_in_storage = column.getNameInStorage();
+    auto nested_name = Nested::extractTableName(name_in_storage);
+    if (nested_name == name_in_storage || !isArray(column.getTypeInStorage())
+        || !(*parent_part.storage.getSettings())[MergeTreeSetting::share_nested_offsets])
+        return true;
+
+    auto stores_nested_array = [&](const IMergeTreeDataPart & part)
+    {
+        for (const auto & part_column : Nested::convertToSubcolumns(part.getColumns()))
+            if (isArray(part_column.type) && Nested::extractTableName(part_column.name) == nested_name)
+                return true;
+        return false;
+    };
+    return stores_nested_array(projection_part) == stores_nested_array(parent_part);
+}
 
 bool canFillDefault(
     const IMergeTreeDataPart & projection_part,
@@ -38,16 +67,16 @@ bool canFillDefault(
     SCOPE_EXIT({ resolving.erase(column_name); });
 
     /// A subcolumn has no default of its own: it is extracted from the default of its column in storage.
+    auto column_in_storage = parent_table_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, column_name);
     auto column_default = parent_table_columns.getDefault(column_name);
-    if (!column_default)
-    {
-        auto column_in_storage = parent_table_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, column_name);
-        if (column_in_storage && column_in_storage->isSubcolumn())
-            column_default = parent_table_columns.getDefault(column_in_storage->getNameInStorage());
-    }
+    if (!column_default && column_in_storage && column_in_storage->isSubcolumn())
+        column_default = parent_table_columns.getDefault(column_in_storage->getNameInStorage());
 
     if (!column_default || !column_default->expression)
     {
+        if (column_in_storage && !fillsNestedArrayAlike(projection_part, parent_part, *column_in_storage))
+            return false;
+
         known_fillable.insert(column_name);
         return true;
     }
