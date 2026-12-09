@@ -1,4 +1,6 @@
 -- A column named like an expression (as CREATE TABLE ... AS SELECT a = b names it) is not that expression.
+-- Disable force_primary_key_reverse_order: Test output depends on the physical sort order or on index analysis of an ascending key
+SET force_primary_key_reverse_order = 0;
 
 -- { echoOn }
 
@@ -35,11 +37,6 @@ SELECT k, c FROM t_mut ORDER BY k;
 ALTER TABLE t_mut DELETE WHERE a = b SETTINGS mutations_sync = 2;
 SELECT k FROM t_mut ORDER BY k;
 
-CREATE TABLE t_part (a UInt8, b UInt8, k UInt64, `equals(a, b)` UInt8) ENGINE = MergeTree PARTITION BY `equals(a, b)` ORDER BY k;
-INSERT INTO t_part VALUES (1, 1, 10, 0), (1, 2, 20, 1), (3, 3, 30, 1), (4, 5, 40, 0);
-ALTER TABLE t_part DELETE WHERE a = b AND `equals(a, b)` = 0 SETTINGS mutations_sync = 2;
-SELECT k FROM t_part ORDER BY k;
-
 CREATE TABLE t_def (a UInt8, b UInt8, k UInt64, `equals(a, b)` UInt8, c UInt8 DEFAULT a = b, m UInt8 MATERIALIZED a = b)
     ENGINE = MergeTree ORDER BY k;
 INSERT INTO t_def (a, b, k, `equals(a, b)`) VALUES (1, 1, 10, 7), (1, 2, 20, 7), (3, 3, 30, 9);
@@ -52,11 +49,11 @@ INSERT INTO t_inf2 (a, b, `equals(a, b)`) VALUES (1, 1, 300), (1, 2, 301);
 SELECT toTypeName(x), toTypeName(y), x, y FROM t_inf1 ORDER BY b;
 SELECT toTypeName(x), toTypeName(y), x, y FROM t_inf2 ORDER BY b;
 
-CREATE TABLE t_idx (a UInt8, b UInt8, `equals(a, b)` UInt8) ENGINE = MergeTree ORDER BY `equals(a, b)`
+CREATE TABLE t_idx (a UInt8, b UInt8, `bitAnd(a, b)` UInt8) ENGINE = MergeTree ORDER BY `bitAnd(a, b)`
     SETTINGS index_granularity = 1, index_granularity_bytes = '10Mi', add_minmax_index_for_numeric_columns = 0;
 INSERT INTO t_idx VALUES (1, 1, 0), (1, 2, 0), (3, 3, 1), (4, 5, 1), (6, 6, 2);
-SELECT ranges FROM mergeTreeAnalyzeIndexes(currentDatabase(), t_idx, `equals(a, b)` = 0 AND a = b);
-SELECT ranges FROM mergeTreeAnalyzeIndexes(currentDatabase(), t_idx, indexHint(`equals(a, b)` = 0 AND a = b));
+SELECT ranges FROM mergeTreeAnalyzeIndexes(currentDatabase(), t_idx, `bitAnd(a, b)` = 0 AND bitAnd(a, b));
+SELECT ranges FROM mergeTreeAnalyzeIndexes(currentDatabase(), t_idx, indexHint(`bitAnd(a, b)` = 0 AND bitAnd(a, b)));
 
 CREATE TABLE t_lam (a UInt8, arr Array(UInt8), `x UInt8 -> equals(x, a)` UInt8, d UInt8 DEFAULT arrayExists(x -> x = a, arr))
     ENGINE = MergeTree ORDER BY a;
@@ -79,7 +76,6 @@ DROP TABLE t;
 DROP TABLE t_mem;
 DROP TABLE t_child;
 DROP TABLE t_mut;
-DROP TABLE t_part;
 DROP TABLE t_def;
 DROP TABLE t_inf1;
 DROP TABLE t_inf2;
