@@ -49,12 +49,12 @@ for part_type in Compact Wide; do
         SELECT toUInt8(number % 256) FROM numbers($num_rows)" >/dev/null 2>"$insert_err" &
     insert_pid=$!
 
-    # Wait until the INSERT is writing the part (past source generation), so the cancellation
-    # has to be observed inside the writer rather than between blocks.
+    # Wait until the writer is inside its granule loop, i.e. has compressed its first block. Before that it builds the
+    # list of all granules of the block without a cancellation point, which takes seconds on sanitizer builds.
     writing=0
     for _ in $(seq 1 600); do
         writing=$(${CLICKHOUSE_CLIENT} -q "
-            SELECT ProfileEvents['MergeTreeDataWriterBlocks'] > 0
+            SELECT ProfileEvents['CompressedWriteBufferBlocks'] > 0
             FROM system.processes WHERE query_id = '$query_id'")
         [ "$writing" = "1" ] && break
         kill -0 "$insert_pid" 2>/dev/null || break
