@@ -376,16 +376,29 @@ def get_abs_path(path: Path | str) -> Path:
     return (Path(root) / path).absolute()
 
 
-def get_version_from_repo(
-    versions_path: Path | str = FILE_WITH_VERSION_PATH,
-) -> ClickHouseVersion:
-    versions = _read_versions(get_abs_path(versions_path).read_text(encoding="utf-8"))
+def _version_from_text(text: str) -> ClickHouseVersion:
+    versions = _read_versions(text)
     return ClickHouseVersion(
         versions["major"],
         versions["minor"],
         versions["patch"],
         versions["revision"],
         githash="0" * 40,
+    )
+
+
+def get_version_from_repo(
+    versions_path: Path | str = FILE_WITH_VERSION_PATH,
+) -> ClickHouseVersion:
+    return _version_from_text(get_abs_path(versions_path).read_text(encoding="utf-8"))
+
+
+def get_version_from_ref(ref: str) -> ClickHouseVersion:
+    return _version_from_text(
+        Shell.get_output(
+            f"git show {quote(ref)}:{FILE_WITH_VERSION_PATH.removeprefix('./')}",
+            strict=True,
+        )
     )
 
 
