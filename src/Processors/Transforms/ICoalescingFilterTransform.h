@@ -12,7 +12,10 @@ namespace DB
 /// that its consumer receives fewer and larger chunks. The held rows go out when they are due, when the input
 /// ends or stops, and ahead of a chunk with a `ChunkInfo`. Such a chunk is not held: its info can carry
 /// metadata for the consumer (for example the watermarks of a streaming read, also in rowless marker chunks),
-/// which joining chunks would lose, so it is filtered and passed on alone.
+/// which joining chunks would lose, so it is filtered and passed on alone. A rowless marker chunk goes
+/// through with its info. A filter that drops all rows of a chunk and leaves no columns, as
+/// `LimitBySortedStreamTransform` does, lets `ISimpleTransform` skip the chunk with its info, as it skips
+/// every empty chunk.
 class ICoalescingFilterTransform : public ISimpleTransform
 {
 public:
