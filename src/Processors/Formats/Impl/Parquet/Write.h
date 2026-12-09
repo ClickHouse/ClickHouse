@@ -236,6 +236,10 @@ void prepareColumnForWrite(
     ColumnChunkWriteStates * out_columns_to_write, SchemaElements * out_schema = nullptr, const std::optional<ColumnNameToFieldId> & column_field_ids = std::nullopt,
     const IcebergOptionality & iceberg_optionality = {});
 
+/// Changes the compression of a column chunk prepared by `prepareColumnForWrite`, before `writeColumnChunkBody`.
+/// Allows the leaves of one ClickHouse column to be compressed differently.
+void setColumnChunkCompression(ColumnChunkWriteState & state, CompressionMethod compression, int compression_level);
+
 void writeFileHeader(FileWriteState & file, WriteBuffer & out);
 
 /// Encodes a column chunk, without the footer.

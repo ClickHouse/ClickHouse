@@ -484,7 +484,8 @@ MergeTreeDataPartWriterParquet::MergeTreeDataPartWriterParquet(
         else
         {
             /// The codec of a compound type (`Tuple`, `Map`) applies to the values of each of its leaves,
-            /// so the encoding is chosen for the type of each leaf. The generic codecs are the same for all leaves.
+            /// so the encoding and the compression are chosen for the type of each leaf (e.g. `FirstApplicable`
+            /// can select different generic codecs for different types).
             DataTypes leaf_types;
             collectLeafValueTypes(name_and_type.type, leaf_types);
             for (const auto & leaf_type : leaf_types)
@@ -494,9 +495,6 @@ MergeTreeDataPartWriterParquet::MergeTreeDataPartWriterParquet(
                 applyCodec(*codec, leaf_type, name_and_type.name, leaf_options);
                 column.leaf_options.push_back(std::move(leaf_options));
             }
-            /// The compression method and level are the same for all leaves.
-            column.options.compression = column.leaf_options.front().compression;
-            column.options.compression_level = column.leaf_options.front().compression_level;
         }
 
         /// The values in the binary format are not text.
@@ -835,6 +833,10 @@ void MergeTreeDataPartWriterParquet::writeColumnChunks(size_t column_idx, const 
     FormatSettings format_settings;
     for (size_t i = 0; i < states.size(); ++i)
     {
+        /// `prepareColumnForWrite` takes the compression from the options of the whole column,
+        /// but the leaves of a compound column can be compressed differently.
+        const auto & leaf_options = column_to_write.leaf_options[i];
+        Parquet::setColumnChunkCompression(states[i], leaf_options.compression, leaf_options.compression_level);
         Parquet::writeColumnChunkBody(states[i], column_to_write.leaf_options[i], format_settings, *data_hashing);
         Parquet::finalizeColumnChunkAndWriteFooter(std::move(states[i]), file_state, *data_hashing);
     }
