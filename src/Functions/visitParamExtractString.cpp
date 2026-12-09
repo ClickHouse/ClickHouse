@@ -40,7 +40,7 @@ There is currently no support for code points in the format `\uXXXX\uYYYY` that 
 
 Since version 26.12, `json` can also be a [`JSON`](/reference/data-types/newjson) value.
 Then the function reads only `json['field_name']`, the path `field_name` from the root.
-It returns the value if it is a string, otherwise an empty string.
+It returns a string value, and the text of a date, date-time, `UUID`, `IPv4`, `IPv6` or `Enum` value, otherwise an empty string.
 )";
     FunctionDocumentation::Syntax syntax = "simpleJSONExtractString(json, field_name)";
     FunctionDocumentation::Arguments arguments = {

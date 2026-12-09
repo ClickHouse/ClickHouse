@@ -94,6 +94,7 @@ tlc	LowCardinality(String)	1	[1,1,1]
 tarr	Array(Int64)	1	[1,1,1]
 tt	Tuple(x Int64)	1	[1,1,1]
 Dynamic(max_types=1)	1	LowCardinality(String)
+1	1
 Int64	Float64	String	Bool	JSON	Array(Nullable(Int64))
 Int64	Float64	String	Bool	JSON	Array(Nullable(Int64))
 -- only the subcolumn j.@`key` is read
@@ -109,6 +110,8 @@ typed path	0
 where	1	0
 1
 disabled	0	1
+wrapped keys	1	0
+42	42
 -- the same results with and without the rewrite, for MergeTree, Memory and shared data
 t_sj	3	3	3
 t_sj_memory	3	3	3
@@ -117,12 +120,29 @@ t_sj_shared	3	3	3
 1	5	5	{"b":6}
 1	5	5	{"b":6}
 6
+-- type_json_skip_null_typed_paths = 1: a NULL typed path is absent
+1	0	1	1
+2	1	1	1
+3	0	1	1
+1	0	1	1
+2	1	1	1
+3	0	1	1
+1	0
+2	1
+3	0
+skip null typed path	0
+-- simpleJSONExtractString gives the text of a value the JSON type stores from a JSON string
+Date	1	2020-01-01	1	61f0c404-5cb3-11e7-907b-a6006ad3dba0	1.2.3.4	b	0
+Date	1	2020-01-01	1	61f0c404-5cb3-11e7-907b-a6006ad3dba0	1.2.3.4	b	0
 -- Nullable(JSON): NULL rows give NULL, or the default of a type that cannot be inside Nullable
 1	1	7	7	7	0		7	5	[1,2]	1
 2	\N	\N	\N	\N	\N	\N	\N	\N	[]	\N
 d	Dynamic	1	[1,1]
 ti	Nullable(Int64)	1	[1,1]
 tarr	Array(Int64)	1	[1,1]
+tlc	LowCardinality(Nullable(String))	1	[1,1]
+tt	Nullable(Tuple(x Int64))	1	[1,1]
+missing	Dynamic	1	[1,1]
 Nullable(UInt8)	Nullable(UInt64)	Nullable(Int64)	Nullable(Float64)	Nullable(UInt8)	Nullable(String)	Dynamic
 -- Dynamic and Variant arguments are unchanged: text is searched, a JSON value is rejected
 1	Nullable(String)	1

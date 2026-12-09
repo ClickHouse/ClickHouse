@@ -6,6 +6,7 @@
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypesDecimal.h>
 #include <DataTypes/DataTypesNumber.h>
+#include <DataTypes/Serializations/ISerialization.h>
 #include <Columns/ColumnDecimal.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnsNumber.h>
@@ -14,12 +15,15 @@
 #include <Core/AccurateComparison.h>
 #include <Core/DecimalFunctions.h>
 #include <Core/Settings.h>
+#include <Formats/FormatSettings.h>
 #include <Functions/IFunction.h>
 #include <Functions/IFunctionAdaptors.h>
+#include <Functions/FunctionFactory.h>
 #include <Functions/FunctionHelpers.h>
 #include <Functions/castTypeToEither.h>
 #include <IO/ReadBufferFromMemory.h>
 #include <IO/ReadHelpers.h>
+#include <IO/WriteBufferFromString.h>
 #include <Interpreters/Context.h>
 
 
@@ -54,6 +58,7 @@ namespace ErrorCodes
 namespace Setting
 {
     extern const SettingsBool json_type_escape_dots_in_keys;
+    extern const SettingsBool type_json_skip_null_typed_paths;
 }
 
 
@@ -326,7 +331,8 @@ struct SimpleJSONBoolFromValue
     }
 };
 
-/// The bytes of a `String` or `FixedString`, anything else is an empty string.
+/// The bytes of a `String` or `FixedString`, the text of a date, date-time, `UUID`, `IPv4`, `IPv6` or `Enum`
+/// (the JSON type stores them from JSON strings), anything else is an empty string.
 struct SimpleJSONStringFromValue
 {
     using ResultType = String;
@@ -344,6 +350,19 @@ struct SimpleJSONStringFromValue
             {
                 auto data = value.column->getDataAt(i);
                 result->insertData(data.data(), data.size());
+            }
+        }
+        else if (isDateOrDate32OrTimeOrTime64OrDateTimeOrDateTime64(value.type) || isUUID(value.type) || isIPv4(value.type)
+                 || isIPv6(value.type) || isEnum(value.type))
+        {
+            auto serialization = value.type->getDefaultSerialization();
+            FormatSettings format_settings;
+            result->reserve(input_rows_count);
+            for (size_t i = 0; i < input_rows_count; ++i)
+            {
+                WriteBufferFromOwnString buf;
+                serialization->serializeText(*value.column, i, buf, format_settings);
+                result->insertData(buf.str().data(), buf.str().size());
             }
         }
         else
@@ -404,72 +423,88 @@ public:
     static FunctionPtr create(ContextPtr context) { return std::make_shared<FunctionSimpleJSONOfObject>(context); }
 
     explicit FunctionSimpleJSONOfObject(ContextPtr context)
-        : escape_dots_in_json_keys(context && context->getSettingsRef()[Setting::json_type_escape_dots_in_keys])
+        : accessor(is_raw ? FunctionFactory::instance().get("arrayElement", context) : nullptr)
+        , escape_dots_in_json_keys(context && context->getSettingsRef()[Setting::json_type_escape_dots_in_keys])
+        , skip_null_typed_paths(context && context->getSettingsRef()[Setting::type_json_skip_null_typed_paths])
     {
     }
 
     String getName() const override { return name; }
     size_t getNumberOfArguments() const override { return 2; }
     bool useDefaultImplementationForConstants() const override { return true; }
+    /// Raw is the accessor `arrayElement`, which handles `Nullable(JSON)` and a `Nullable` key itself.
+    bool useDefaultImplementationForNulls() const override { return !is_raw; }
     ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return {1}; }
     bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo &) const override { return true; }
 
-    void updateHash(SipHash & hash) const override { hash.update(escape_dots_in_json_keys); }
+    void updateHash(SipHash & hash) const override
+    {
+        hash.update(escape_dots_in_json_keys);
+        hash.update(skip_null_typed_paths);
+    }
 
     DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
     {
-        const auto & object_type = getObjectType(arguments[0]);
-        if (!isString(arguments[1].type))
-            throw Exception(
-                ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
-                "Second argument of function {} must be String, got {}",
-                getName(),
-                arguments[1].type->getName());
-
-        if constexpr (is_has)
-            return std::make_shared<DataTypeUInt8>();
-        else if constexpr (is_raw)
-            return object_type.getSubcolumnType(DataTypeObject::getCombinedSubcolumnName(getKey(arguments[1])));
+        if constexpr (is_raw)
+            return accessor->build(arguments)->getResultType();
         else
-            return ValueFunction::getResultType();
+        {
+            getObjectType(arguments[0]);
+            if (!isString(arguments[1].type))
+                throw Exception(
+                    ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
+                    "Second argument of function {} must be String, got {}",
+                    getName(),
+                    arguments[1].type->getName());
+
+            if constexpr (is_has)
+                return std::make_shared<DataTypeUInt8>();
+            else
+                return ValueFunction::getResultType();
+        }
     }
 
     ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
     {
-        const auto & object_type = getObjectType(arguments[0]);
-        const auto key = getKey(arguments[1]);
-
-        /// A typed path is present in every row, as `JSONAllPaths` says.
-        if constexpr (is_has)
+        if constexpr (is_raw)
         {
-            if (object_type.getTypedPaths().contains(key))
-                return ColumnUInt8::create(input_rows_count, UInt8(1));
-        }
-
-        const auto subcolumn_name = DataTypeObject::getCombinedSubcolumnName(key);
-        auto value = object_type.getSubcolumn(subcolumn_name, arguments[0].column->convertToFullColumnIfConst());
-
-        if constexpr (is_has)
-        {
-            auto result = ColumnUInt8::create(input_rows_count);
-            auto & result_data = result->getData();
-            for (size_t i = 0; i < input_rows_count; ++i)
-                result_data[i] = !value->isNullAt(i);
-            return result;
-        }
-        else if constexpr (is_raw)
-        {
+            auto function = accessor->build(arguments);
+            auto result = function->execute(arguments, function->getResultType(), input_rows_count, /*dry_run=*/ false);
             /// The default `LowCardinality` implementation passes the declared type without the wrapper.
             if (!result_type->lowCardinality())
-                value = value->convertToFullColumnIfLowCardinality();
-            return value;
+                result = result->convertToFullColumnIfLowCardinality();
+            return result;
         }
         else
         {
-            ColumnsWithTypeAndName value_arguments{{value, object_type.getSubcolumnType(subcolumn_name), ""}};
-            auto value_function = std::make_shared<FunctionToOverloadResolverAdaptor>(std::make_shared<ValueFunction>())->build(value_arguments);
-            auto result = value_function->execute(value_arguments, value_function->getResultType(), input_rows_count, /*dry_run=*/ false);
-            return replaceNullsWithDefault(result->convertToFullColumnIfConst());
+            const auto & object_type = getObjectType(arguments[0]);
+            const auto key = getKey(arguments[1]);
+
+            /// A typed path is present in every row, as `JSONAllPaths` says, unless its `NULL` is absent.
+            if constexpr (is_has)
+            {
+                if (!skip_null_typed_paths && object_type.getTypedPaths().contains(key))
+                    return ColumnUInt8::create(input_rows_count, UInt8(1));
+            }
+
+            const auto subcolumn_name = DataTypeObject::getCombinedSubcolumnName(key);
+            auto value = object_type.getSubcolumn(subcolumn_name, arguments[0].column->convertToFullColumnIfConst());
+
+            if constexpr (is_has)
+            {
+                auto result = ColumnUInt8::create(input_rows_count);
+                auto & result_data = result->getData();
+                for (size_t i = 0; i < input_rows_count; ++i)
+                    result_data[i] = !value->isNullAt(i);
+                return result;
+            }
+            else
+            {
+                ColumnsWithTypeAndName value_arguments{{value, object_type.getSubcolumnType(subcolumn_name), ""}};
+                auto value_function = std::make_shared<FunctionToOverloadResolverAdaptor>(std::make_shared<ValueFunction>())->build(value_arguments);
+                auto result = value_function->execute(value_arguments, value_function->getResultType(), input_rows_count, /*dry_run=*/ false);
+                return replaceNullsWithDefault(result->convertToFullColumnIfConst());
+            }
         }
     }
 
@@ -528,7 +563,10 @@ private:
         }
     }
 
+    /// `json['field_name']`, for Raw.
+    const FunctionOverloadResolverPtr accessor;
     const bool escape_dots_in_json_keys;
+    const bool skip_null_typed_paths;
 };
 
 /** Resolves a `simpleJSON*` function to `TextFunction` as before, and to `ObjectFunction` when the first argument is

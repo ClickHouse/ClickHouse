@@ -29,7 +29,7 @@ Checks whether there is a field named `field_name`.
 Since version 26.12, `json` can also be a [`JSON`](/reference/data-types/newjson) value.
 Then the function reads only `json['field_name']`, the path `field_name` from the root.
 It returns `1` if the value is not `NULL`.
-A typed path is always present.
+A typed path is always present, unless `type_json_skip_null_typed_paths` is enabled: then a `NULL` value of it is absent, as in `JSONAllPaths`.
 )";
     FunctionDocumentation::Syntax syntax = "simpleJSONHas(json, field_name)";
     FunctionDocumentation::Arguments arguments = {

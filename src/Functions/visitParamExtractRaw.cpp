@@ -99,7 +99,7 @@ It returns the value as is: `Dynamic`, or the type of a typed path.
         {"field_name", "The name of the field to search for.", {"const String"}}
     };
     FunctionDocumentation::ReturnedValue returned_value = {
-        "Returns the value of the field as a string, including separators if the field exists, or an empty string otherwise",
+        "Returns the value of the field as a string, including separators if the field exists, or an empty string otherwise. For a `JSON` value, `json['field_name']` itself: `Dynamic`, or the type of a typed path.",
         {"String", "Dynamic"}
     };
     FunctionDocumentation::Examples example = {

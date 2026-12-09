@@ -66,6 +66,7 @@ namespace Setting
     extern const SettingsBool json_type_escape_dots_in_keys;
     extern const SettingsBool join_use_nulls;
     extern const SettingsBool optimize_functions_to_subcolumns;
+    extern const SettingsBool type_json_skip_null_typed_paths;
 }
 
 namespace
@@ -422,6 +423,8 @@ void optimizeJSONArrayElementChain(
     QueryTreeNodePtr & node, FunctionNode & function_node, ColumnContext & ctx,
     std::vector<FunctionNode *> & intermediate_functions);
 
+std::optional<String> tryGetJSONPathElement(const QueryTreeNodePtr & node, bool allow_nullable_or_low_cardinality);
+
 /// Thin wrapper for the single-level registration in node_transformers.
 /// Delegates to the chained transformer with empty intermediates.
 void optimizeFunctionArrayElementForJSON(QueryTreeNodePtr & node, FunctionNode & function_node, ColumnContext & ctx)
@@ -438,19 +441,18 @@ void optimizeSimpleJSONFunction(QueryTreeNodePtr & node, FunctionNode & function
     if (arguments.size() != 2)
         return;
 
-    const auto * key_node = arguments[1]->as<ConstantNode>();
-    if (!key_node || !isString(key_node->getResultType()) || key_node->getValue().getType() != Field::Types::String)
+    auto key = tryGetJSONPathElement(arguments[1], /*allow_nullable_or_low_cardinality=*/ true);
+    if (!key)
         return;
 
     const String function_name = function_node.getFunctionName();
-    if (function_name == "simpleJSONHas")
+    if (function_name == "simpleJSONHas" && !ctx.context->getSettingsRef()[Setting::type_json_skip_null_typed_paths])
     {
-        auto key = key_node->getValue().safeGet<String>();
         if (ctx.context->getSettingsRef()[Setting::json_type_escape_dots_in_keys])
-            key = escapeDotInJSONKey(key);
+            *key = escapeDotInJSONKey(*key);
 
         /// A typed path is present in every row.
-        if (assert_cast<const DataTypeObject &>(*ctx.column.type).getTypedPaths().contains(key))
+        if (assert_cast<const DataTypeObject &>(*ctx.column.type).getTypedPaths().contains(*key))
         {
             node = std::make_shared<ConstantNode>(Field(UInt8(1)), std::make_shared<DataTypeUInt8>());
             return;

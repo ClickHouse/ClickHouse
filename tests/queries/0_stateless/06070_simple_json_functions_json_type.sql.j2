@@ -15,6 +15,7 @@ DROP TABLE IF EXISTS t_sj_memory;
 DROP TABLE IF EXISTS t_sj_shared;
 DROP TABLE IF EXISTS t_sj_escaped;
 DROP TABLE IF EXISTS t_sj_nullable;
+DROP TABLE IF EXISTS t_sj_text;
 
 CREATE TABLE t_sj (id UInt64, j JSON({{ typed_paths }})) ENGINE = MergeTree ORDER BY id;
 INSERT INTO t_sj VALUES (1, '{{ row1 }}'), (2, '{"ti":-1,"tn":5,"a":1,"a.b":2,"int":"  12","flt":"-4e3","str":"abc","o":"text","bt":1}'), (3, '{}');
@@ -43,6 +44,7 @@ SELECT '{{ key }}', toTypeName(simpleJSONExtractRaw(j, '{{ key }}')), toTypeName
 FROM t_sj GROUP BY 1, 2, 3 SETTINGS optimize_functions_to_subcolumns = 1, print_pretty_type_names = 0;
 {% endfor %}
 SELECT toTypeName(simpleJSONExtractRaw(j, 'int')), toTypeName(simpleJSONExtractRaw(j, 'int')) = toTypeName(j['int']), toTypeName(simpleJSONExtractRaw(j, 'tlc')) FROM t_sj_shared LIMIT 1;
+SELECT toTypeName(simpleJSONExtractRaw(j, CAST('int', 'Nullable(String)'))) = toTypeName(j[CAST('int', 'Nullable(String)')]), simpleJSONExtractRaw(j, CAST('tlc', 'Nullable(String)')) = j[CAST('tlc', 'Nullable(String)')] FROM t_sj WHERE id = 1;
 {% for optimize in [1, 0] %}
 SELECT {% for key in ['int', 'flt', 'str', 'bt', 'o', 'arr'] %}dynamicType(simpleJSONExtractRaw(j, '{{ key }}')){% if not loop.last %}, {% endif %}{% endfor %}
 FROM t_sj WHERE id = 1 SETTINGS optimize_functions_to_subcolumns = {{ optimize }};
@@ -59,6 +61,9 @@ FROM (EXPLAIN QUERY TREE SELECT id FROM t_sj WHERE simpleJSONExtractInt(j, 'int'
 SELECT id FROM t_sj WHERE simpleJSONExtractInt(j, 'int') = 42 SETTINGS optimize_functions_to_subcolumns = 1;
 SELECT 'disabled', countIf(explain ILIKE '%column_name: j.@%'), countIf(explain ILIKE '%column_name: j,%')
 FROM (EXPLAIN QUERY TREE SELECT simpleJSONExtractInt(j, 'int') FROM t_sj SETTINGS optimize_functions_to_subcolumns = 0);
+SELECT 'wrapped keys', countIf(explain ILIKE '%column_name: j.@`int`%') > 0, countIf(explain ILIKE '%column_name: j,%')
+FROM (EXPLAIN QUERY TREE SELECT simpleJSONExtractInt(j, toLowCardinality('int')), simpleJSONExtractInt(j, CAST('int', 'Nullable(String)')) FROM t_sj SETTINGS optimize_functions_to_subcolumns = 1);
+SELECT simpleJSONExtractInt(j, toLowCardinality('int')), simpleJSONExtractInt(j, CAST('int', 'Nullable(String)')) FROM t_sj WHERE id = 1 SETTINGS optimize_functions_to_subcolumns = 1;
 
 SELECT '-- the same results with and without the rewrite, for MergeTree, Memory and shared data';
 {% for table in ['t_sj', 't_sj_memory', 't_sj_shared'] %}
@@ -79,12 +84,31 @@ FROM t_sj_escaped SETTINGS optimize_functions_to_subcolumns = {{ optimize }};
 SET json_type_escape_dots_in_keys = 0;
 SELECT simpleJSONExtractInt(j, 'a.b') FROM t_sj_escaped SETTINGS optimize_functions_to_subcolumns = 1;
 
+SELECT '-- type_json_skip_null_typed_paths = 1: a NULL typed path is absent';
+SET type_json_skip_null_typed_paths = 1;
+{% for optimize in [1, 0] %}
+SELECT id, simpleJSONHas(j, 'tn'), simpleJSONHas(j, 'ti'), simpleJSONHas(j, 'tlc') FROM t_sj ORDER BY id SETTINGS optimize_functions_to_subcolumns = {{ optimize }};
+{% endfor %}
+SELECT id, has(JSONAllPaths(j), 'tn') FROM t_sj ORDER BY id;
+SELECT 'skip null typed path', countIf(explain ILIKE '%column_name: j,%') FROM (EXPLAIN QUERY TREE SELECT simpleJSONHas(j, 'tn') FROM t_sj SETTINGS optimize_functions_to_subcolumns = 1);
+SET type_json_skip_null_typed_paths = 0;
+
+SELECT '-- simpleJSONExtractString gives the text of a value the JSON type stores from a JSON string';
+CREATE TABLE t_sj_text (id UInt64, j JSON(tu UUID, tip IPv4, te Enum8('a' = 1, 'b' = 2))) ENGINE = MergeTree ORDER BY id;
+INSERT INTO t_sj_text SETTINGS input_format_try_infer_dates = 1, input_format_try_infer_datetimes = 1
+VALUES (1, '{"d":"2020-01-01","dt":"2020-01-01 10:00:00","tu":"61f0c404-5cb3-11e7-907b-a6006ad3dba0","tip":"1.2.3.4","te":"b"}');
+{% for optimize in [1, 0] %}
+SELECT dynamicType(j.d), dynamicType(j.dt) LIKE 'DateTime%', simpleJSONExtractString(j, 'd'), simpleJSONExtractString(j, 'dt') = toString(j['dt']),
+    simpleJSONExtractString(j, 'tu'), simpleJSONExtractString(j, 'tip'), simpleJSONExtractString(j, 'te'), simpleJSONExtractInt(j, 'd')
+FROM t_sj_text SETTINGS optimize_functions_to_subcolumns = {{ optimize }};
+{% endfor %}
+
 SELECT '-- Nullable(JSON): NULL rows give NULL, or the default of a type that cannot be inside Nullable';
-CREATE TABLE t_sj_nullable (id UInt64, nj Nullable(JSON(ti Int64, tarr Array(Int64)))) ENGINE = MergeTree ORDER BY id;
-INSERT INTO t_sj_nullable VALUES (1, '{"ti":5,"tarr":[1,2],"d":"x","n":7}'), (2, NULL);
+CREATE TABLE t_sj_nullable (id UInt64, nj Nullable(JSON(ti Int64, tarr Array(Int64), tlc LowCardinality(String), tt Tuple(x Int64)))) ENGINE = MergeTree ORDER BY id;
+INSERT INTO t_sj_nullable VALUES (1, '{"ti":5,"tarr":[1,2],"tlc":"lc","tt":{"x":3},"d":"x","n":7}'), (2, NULL);
 SELECT id{% for function in functions %}, {{ function }}(nj, 'n'){% endfor %}, simpleJSONExtractRaw(nj, 'ti'), simpleJSONExtractRaw(nj, 'tarr'), simpleJSONHas(nj, 'ti')
 FROM t_sj_nullable ORDER BY id;
-{% for key in ['d', 'ti', 'tarr'] %}
+{% for key in ['d', 'ti', 'tarr', 'tlc', 'tt', 'missing'] %}
 SELECT '{{ key }}', toTypeName(simpleJSONExtractRaw(nj, '{{ key }}')), toTypeName(simpleJSONExtractRaw(nj, '{{ key }}')) = toTypeName(nj['{{ key }}']),
     groupArray(toString(tuple(simpleJSONExtractRaw(nj, '{{ key }}'))) = toString(tuple(nj['{{ key }}'])))
 FROM t_sj_nullable GROUP BY 1, 2, 3;
@@ -117,3 +141,4 @@ DROP TABLE t_sj_memory;
 DROP TABLE t_sj_shared;
 DROP TABLE t_sj_escaped;
 DROP TABLE t_sj_nullable;
+DROP TABLE t_sj_text;
