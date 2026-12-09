@@ -770,7 +770,9 @@ std::vector<ReplicasInfo> DatabaseReplicated::tryGetReplicasInfoBatch(std::span<
 
 void DatabaseReplicated::fillClusterAuthInfo(const String & collection_name, const ContextPtr & local_context)
 {
-    auto collection = NamedCollectionFactory::instance().get(collection_name, local_context);
+    /// The administrator chooses the default of the server configuration, so it is read with the global context, not with the grants of the user.
+    const bool is_server_default = collection_name == local_context->getDatabaseReplicatedSettings()[DatabaseReplicatedSetting::collection_name].value;
+    auto collection = NamedCollectionFactory::instance().get(collection_name, is_server_default ? local_context->getGlobalContext() : local_context);
 
     cluster_auth_info.cluster_username = collection->getOrDefault<String>("cluster_username", "");
     cluster_auth_info.cluster_password = collection->getOrDefault<SecretString>("cluster_password");

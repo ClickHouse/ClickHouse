@@ -170,6 +170,8 @@ for on_cluster in "" "ON CLUSTER test_shard_localhost"; do
 done
 echo 'With the grant: created'
 create_as_user "" "$nc"
+# The hosts of `ON CLUSTER` cannot know which keys the collection stores, so the other keys of the source need `SHOW NAMED COLLECTIONS SECRETS`.
+$CLICKHOUSE_CLIENT --query "GRANT SHOW NAMED COLLECTIONS SECRETS ON $nc TO $user"
 echo 'With the grant, ON CLUSTER: created'
 create_as_user "ON CLUSTER test_shard_localhost" "$nc"
 
