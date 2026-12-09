@@ -4115,6 +4115,51 @@ std::optional<ActionsDAG::ActionsForFilterPushDown> ActionsDAG::splitActionsForF
     return actions;
 }
 
+/// A condition copied to the other side of a JOIN also runs on rows with a NULL key, which match nothing.
+/// Puts `isNotNull(key)` in front of each atom of the filter that reads such a key and can throw.
+static void skipNullKeysBeforeThrowingAtoms(ActionsDAG & filter, const NameSet & keys)
+{
+    if (keys.empty())
+        return;
+
+    auto can_throw = [](const ActionsDAG::Node * node)
+    {
+        if (node->type != ActionsDAG::ActionType::FUNCTION || node->column)
+            return false;
+
+        DataTypesWithConstInfo arguments;
+        arguments.reserve(node->children.size());
+        for (const auto * child : node->children)
+            arguments.push_back({child->result_type, child->column != nullptr, child->column.get()});
+        return node->function_base->canThrow(arguments);
+    };
+
+    auto & predicate = filter.getOutputs()[0];
+    auto is_not_null = FunctionFactory::instance().get("isNotNull", nullptr);
+
+    ActionsDAG::NodeRawConstPtrs atoms;
+    std::unordered_set<const ActionsDAG::Node *> checked_keys;
+    for (const auto * atom : ActionsDAG::extractConjunctionAtomsInWrittenOrder(predicate))
+    {
+        if (anyReachableNode({atom}, can_throw))
+        {
+            visitReachableNodes({atom}, [&](const ActionsDAG::Node * node)
+            {
+                if (node->type == ActionsDAG::ActionType::INPUT && keys.contains(node->result_name) && checked_keys.insert(node).second)
+                    atoms.push_back(&filter.addFunction(is_not_null, {node}, {}));
+                return VisitResult::Continue;
+            });
+        }
+        atoms.push_back(atom);
+    }
+
+    if (checked_keys.empty())
+        return;
+
+    FunctionOverloadResolverPtr func_builder_and = std::make_unique<FunctionToOverloadResolverAdaptor>(std::make_shared<FunctionAnd>());
+    predicate = &filter.addFunction(func_builder_and, std::move(atoms), {});
+}
+
 ActionsDAG::ActionsForJOINFilterPushDown ActionsDAG::splitActionsForJOINFilterPushDown(
     const std::string & filter_name,
     bool removes_filter,
@@ -4126,6 +4171,7 @@ ActionsDAG::ActionsForJOINFilterPushDown ActionsDAG::splitActionsForJOINFilterPu
     const UnorderedMapWithMemoryTracking<std::string, ColumnWithTypeAndName> & equivalent_left_stream_column_to_right_stream_column,
     const UnorderedMapWithMemoryTracking<std::string, ColumnWithTypeAndName> & equivalent_right_stream_column_to_left_stream_column,
     const NameSet & cross_type_equivalent_columns,
+    const NameSet & null_rejecting_equivalent_columns,
     const UnorderedMapWithMemoryTracking<const Node *, String> & equivalent_expression_nodes,
     bool keep_runtime_filters_out_of_left_stream,
     bool keep_runtime_filters_out_of_right_stream,
@@ -4316,7 +4362,7 @@ ActionsDAG::ActionsForJOINFilterPushDown ActionsDAG::splitActionsForJOINFilterPu
     auto right_stream_filter_to_push_down = createActionsForConjunction(
         right_stream_allowed_conjunctions, right_stream_header.getColumnsWithTypeAndName(), &right_stream_cloned_nodes_mapping);
 
-    auto replace_equivalent_columns_in_filter = [&equivalent_expression_nodes](
+    auto replace_equivalent_columns_in_filter = [&equivalent_expression_nodes, &null_rejecting_equivalent_columns](
         const ActionsDAG & filter,
         size_t filter_pos,
         const Block & stream_header,
@@ -4324,6 +4370,16 @@ ActionsDAG::ActionsForJOINFilterPushDown ActionsDAG::splitActionsForJOINFilterPu
         const UnorderedMapWithMemoryTracking<const Node *, const Node *> & cloned_nodes_mapping)
     {
         std::unordered_map<const ActionsDAG::Node *, ColumnWithTypeAndName> input_nodes_to_replace;
+        /// The replacements that hold no NULL in a row that the JOIN matches.
+        NameSet null_rejecting_keys;
+
+        auto replace = [&](const ActionsDAG::Node * node, const auto & replacement)
+        {
+            const auto & [replaced_name, column] = replacement;
+            input_nodes_to_replace.insert_or_assign(node, column);
+            if (null_rejecting_equivalent_columns.contains(replaced_name) && isNullableOrLowCardinalityNullable(column.type))
+                null_rejecting_keys.insert(column.name);
+        };
 
         /// A key that is an expression is replaced as a whole. Its name tells nothing about its inputs,
         /// so the rules below, which go by the name, do not apply to it.
@@ -4336,7 +4392,7 @@ ActionsDAG::ActionsForJOINFilterPushDown ActionsDAG::splitActionsForJOINFilterPu
 
             expression_nodes.insert(cloned_it->second);
             if (auto it = columns_to_replace.find(name); it != columns_to_replace.end())
-                input_nodes_to_replace.emplace(cloned_it->second, it->second);
+                replace(cloned_it->second, *it);
         }
 
         for (const auto & node : filter.getNodes())
@@ -4366,7 +4422,7 @@ ActionsDAG::ActionsForJOINFilterPushDown ActionsDAG::splitActionsForJOINFilterPu
             if (&node != input_nodes.front() && columns_to_replace.contains(input_nodes.front()->result_name))
                 continue;
 
-            input_nodes_to_replace.insert_or_assign(input_nodes.front(), it->second);
+            replace(input_nodes.front(), *it);
         }
 
         auto updated_filter = *buildFilterActionsDAGImpl(
@@ -4380,6 +4436,8 @@ ActionsDAG::ActionsForJOINFilterPushDown ActionsDAG::splitActionsForJOINFilterPu
             },
             true /* single_output_condition_node */);
         chassert(updated_filter.getOutputs().size() == 1);
+
+        skipNullKeysBeforeThrowingAtoms(updated_filter, null_rejecting_keys);
 
         /** If result filter to left or right stream has column that is one of the stream inputs, we need distinguish filter column from
           * actual input column. It is necessary because after filter step, filter column became constant column with value 1, and

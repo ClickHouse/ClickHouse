@@ -672,6 +672,8 @@ static size_t tryPushDownOverJoinStep(QueryPlan::Node * parent_node, QueryPlan::
     UnorderedMapWithMemoryTracking<std::string, ColumnWithTypeAndName> equivalent_left_stream_column_to_right_stream_column;
     UnorderedMapWithMemoryTracking<std::string, ColumnWithTypeAndName> equivalent_right_stream_column_to_left_stream_column;
     VectorWithMemoryTracking<JoinActionRefPair> equivalent_expressions;
+    /// A NULL in a key of a plain equality matches nothing, and neither does a NULL in a key equivalent to it.
+    NameSet null_rejecting_equivalent_columns;
 
     bool has_single_clause = table_join_ptr && table_join_ptr->getClauses().size() == 1;
     if (has_single_clause && !filled_join)
@@ -721,6 +723,19 @@ static size_t tryPushDownOverJoinStep(QueryPlan::Node * parent_node, QueryPlan::
             }
         }
         equivalent_expressions.append_range(std::move(extra_equivalent_expressions));
+
+        for (const auto & predicate : logical_join->getJoinOperator().expression)
+        {
+            auto [predicate_op, lhs, rhs] = predicate.asBinaryPredicate();
+            if (predicate_op == JoinConditionOperator::Equals)
+                null_rejecting_equivalent_columns.insert({lhs.getColumnName(), rhs.getColumnName()});
+        }
+        for (const auto & [lhs, rhs] : equivalent_expressions)
+        {
+            if (null_rejecting_equivalent_columns.contains(lhs.getColumnName())
+                || null_rejecting_equivalent_columns.contains(rhs.getColumnName()))
+                null_rejecting_equivalent_columns.insert({lhs.getColumnName(), rhs.getColumnName()});
+        }
     }
 
     auto get_available_columns_for_filter = [&](bool push_to_left_stream, bool filter_push_down_input_columns_available, bool require_stable_types = false)
@@ -1055,6 +1070,7 @@ static size_t tryPushDownOverJoinStep(QueryPlan::Node * parent_node, QueryPlan::
         equivalent_left_stream_column_to_right_stream_column,
         equivalent_right_stream_column_to_left_stream_column,
         cross_type_equivalent_columns,
+        null_rejecting_equivalent_columns,
         equivalent_expression_nodes,
         left_stream_only_matched,
         right_stream_only_matched,
