@@ -8,6 +8,7 @@
 #include <Columns/ColumnDecimal.h>
 #include <Columns/ColumnLowCardinality.h>
 #include <Columns/ColumnMap.h>
+#include <Columns/ColumnObject.h>
 #include <Columns/ColumnTuple.h>
 #include <Columns/ColumnVariant.h>
 #include <Columns/ColumnsNumber.h>
@@ -19,6 +20,7 @@
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeMap.h>
+#include <DataTypes/DataTypeObject.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeVariant.h>
 #include <DataTypes/DataTypeNullable.h>
@@ -129,6 +131,18 @@ namespace
             Map result;
             for (const auto & entry : entries.safeGet<Array>())
                 result.push_back(entry);
+            return result;
+        }
+
+        if (const auto * object_type = typeid_cast<const DataTypeObject *>(&type))
+        {
+            /// Only the typed paths can have a `UUID2` value in its own layout: the `Field`s of the dynamic paths and of
+            /// the shared data are the `Field`s of `Dynamic` values, which are already in the `UUID` layout.
+            const auto & column_object = assert_cast<const ColumnObject &>(column);
+            Field result = column[row];
+            auto & object = result.safeGet<Object>();
+            for (const auto & [path, path_type] : object_type->getTypedPaths())
+                object[path] = getFieldInUUIDLayout(*column_object.getTypedPaths().at(path), row, *path_type);
             return result;
         }
 

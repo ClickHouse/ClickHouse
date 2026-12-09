@@ -17,16 +17,21 @@
 #include <Common/assert_cast.h>
 #include <Common/checkStackSize.h>
 
+#include <IO/ReadBufferFromMemory.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
 
 #include <DataTypes/IDataType.h>
 #include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeDynamic.h>
+#include <DataTypes/DataTypesBinaryEncoding.h>
 #include <DataTypes/TypeTree.h>
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnDynamic.h>
 #include <Columns/ColumnMap.h>
+#include <Columns/ColumnLowCardinality.h>
 #include <Columns/ColumnNullable.h>
+#include <Columns/ColumnObject.h>
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnTuple.h>
 #include <Columns/ColumnVariant.h>
@@ -370,14 +375,15 @@ private:
 };
 
 /// The values of a type that contains a `Variant`, a `Dynamic` or a `JSON` and can have a `UUID2` value are kept in a
-/// column of that type and are compared as in `ORDER BY`. A `Field` would lose the types of the values: e.g. a `UUID2` value of a `Dynamic` is
-/// extracted in the layout of `UUID`, and the comparison of the fields would follow the order of `UUID`.
+/// column of that type, so they keep their types. A `Field` of the value would lose them: e.g. a `UUID2` value of a
+/// `Dynamic` is extracted in the layout of `UUID`, and the comparison of the fields would follow the order of `UUID`.
+/// The values are compared by their sort keys (see `getSortKey`), like the values kept in a `Field`.
 struct GroupArraySortedColumnData
 {
     MutableColumnPtr values;
-    /// When `has_threshold`, `values` holds at least `max_elements` values that are not greater than the value in the
-    /// row `threshold_row`, so a value that is not less than it cannot be in the result.
-    size_t threshold_row = 0;
+    /// When `has_threshold`, `values` holds at least `max_elements` values that are not greater than `threshold_key`,
+    /// so a value that is not less than it cannot be in the result.
+    Field threshold_key;
     bool has_threshold = false;
 };
 
@@ -403,7 +409,7 @@ public:
     {
         auto & state = data(place);
         auto & values = getValues(place);
-        if (state.has_threshold && compareValues(*columns[0], row_num, *values, state.threshold_row) >= 0)
+        if (state.has_threshold && !(getSortKey(*columns[0], row_num) < state.threshold_key))
             return;
 
         values->insertFrom(*columns[0], row_num);
@@ -438,7 +444,7 @@ public:
         {
             if (flags && !flags[row])
                 continue;
-            if (state.has_threshold && compareValues(column, row, *values, state.threshold_row) >= 0)
+            if (state.has_threshold && !(getSortKey(column, row) < state.threshold_key))
                 continue;
             filter[row] = 1;
             ++selected;
@@ -531,10 +537,6 @@ public:
     bool allocatesMemoryInArena() const override { return false; }
 
 private:
-    /// The comparison of the columns uses the same hint for `NaN` and for `NULL`, but in the comparison of fields
-    /// `Null` is the smallest value and `NaN` is greater than any other number. So the leaves are compared with
-    /// the hint that puts `NaN` last, and `NULL` is checked separately at every level of nesting (see `compareValues`).
-    static constexpr int nan_direction_hint = 1;
     static constexpr size_t min_values_to_limit = 128;
 
     UInt64 max_elements;
@@ -549,97 +551,129 @@ private:
         return values;
     }
 
-    /// Compares the values like the comparison of fields: `NULL` is the smallest value, also inside a `Tuple`, an `Array`,
-    /// a `Map`, a `Variant` or a `Dynamic`, and `NaN` is greater than any other number.
-    static int compareValues(const IColumn & lhs, size_t lhs_row, const IColumn & rhs, size_t rhs_row)
+    static bool hasUUID2(const IDataType & type)
     {
-        checkStackSize();
-
-        const bool lhs_is_null = lhs.isNullAt(lhs_row);
-        const bool rhs_is_null = rhs.isNullAt(rhs_row);
-        if (lhs_is_null || rhs_is_null)
-            return static_cast<int>(rhs_is_null) - static_cast<int>(lhs_is_null);
-
-        if (const auto * lhs_nullable = typeid_cast<const ColumnNullable *>(&lhs))
-        {
-            const auto & rhs_nullable = assert_cast<const ColumnNullable &>(rhs);
-            return compareValues(lhs_nullable->getNestedColumn(), lhs_row, rhs_nullable.getNestedColumn(), rhs_row);
-        }
-
-        if (const auto * lhs_tuple = typeid_cast<const ColumnTuple *>(&lhs))
-        {
-            const auto & rhs_tuple = assert_cast<const ColumnTuple &>(rhs);
-            for (size_t i = 0; i < lhs_tuple->tupleSize(); ++i)
-                if (int res = compareValues(lhs_tuple->getColumn(i), lhs_row, rhs_tuple.getColumn(i), rhs_row))
-                    return res;
-            return 0;
-        }
-
-        if (const auto * lhs_array = typeid_cast<const ColumnArray *>(&lhs))
-        {
-            const auto & rhs_array = assert_cast<const ColumnArray &>(rhs);
-            return compareArrays(*lhs_array, lhs_row, rhs_array, rhs_row);
-        }
-
-        if (const auto * lhs_map = typeid_cast<const ColumnMap *>(&lhs))
-        {
-            const auto & rhs_map = assert_cast<const ColumnMap &>(rhs);
-            return compareArrays(lhs_map->getNestedColumn(), lhs_row, rhs_map.getNestedColumn(), rhs_row);
-        }
-
-        if (const auto * lhs_variant = typeid_cast<const ColumnVariant *>(&lhs))
-        {
-            /// The columns have the same `Variant` type, so the global discriminators match.
-            const auto & rhs_variant = assert_cast<const ColumnVariant &>(rhs);
-            const auto lhs_discriminator = lhs_variant->globalDiscriminatorAt(lhs_row);
-            if (lhs_discriminator == rhs_variant.globalDiscriminatorAt(rhs_row))
-                return compareValues(
-                    lhs_variant->getVariantByGlobalDiscriminator(lhs_discriminator),
-                    lhs_variant->offsetAt(lhs_row),
-                    rhs_variant.getVariantByGlobalDiscriminator(lhs_discriminator),
-                    rhs_variant.offsetAt(rhs_row));
-            return lhs.compareAt(lhs_row, rhs_row, rhs, nan_direction_hint);
-        }
-
-        if (const auto * lhs_dynamic = typeid_cast<const ColumnDynamic *>(&lhs))
-        {
-            /// The two columns can have different sets of types, so the values of the same type are found by its name.
-            /// The values in the shared variant are compared by `compareAt`.
-            const auto & rhs_dynamic = assert_cast<const ColumnDynamic &>(rhs);
-            const auto & lhs_variant_column = lhs_dynamic->getVariantColumn();
-            const auto & rhs_variant_column = rhs_dynamic.getVariantColumn();
-            const auto lhs_discriminator = lhs_variant_column.globalDiscriminatorAt(lhs_row);
-            const auto rhs_discriminator = rhs_variant_column.globalDiscriminatorAt(rhs_row);
-            if (lhs_discriminator != lhs_dynamic->getSharedVariantDiscriminator()
-                && rhs_discriminator != rhs_dynamic.getSharedVariantDiscriminator()
-                && lhs_dynamic->getVariantInfo().variant_names[lhs_discriminator]
-                    == rhs_dynamic.getVariantInfo().variant_names[rhs_discriminator])
-                return compareValues(
-                    lhs_variant_column.getVariantByGlobalDiscriminator(lhs_discriminator),
-                    lhs_variant_column.offsetAt(lhs_row),
-                    rhs_variant_column.getVariantByGlobalDiscriminator(rhs_discriminator),
-                    rhs_variant_column.offsetAt(rhs_row));
-            return lhs.compareAt(lhs_row, rhs_row, rhs, nan_direction_hint);
-        }
-
-        return lhs.compareAt(lhs_row, rhs_row, rhs, nan_direction_hint);
+        return anyInTypeTree(type, [](const IDataType & t) { return WhichDataType(t).isUUID2(); });
     }
 
-    /// Like the comparison of arrays of fields: element by element, then a shorter array is less.
-    static int compareArrays(const ColumnArray & lhs, size_t lhs_row, const ColumnArray & rhs, size_t rhs_row)
+    /// The value of the row as a `Field` to compare the values with, the same as the `Field` of the value (so the values
+    /// are ordered as before `UUID2` was introduced: e.g. the numbers of different types in a `Dynamic` by their values,
+    /// `NULL` first and `NaN` last at every level of nesting), except that the `UUID2` values nested in a `Dynamic` or a
+    /// `JSON` keep the layout of `UUID2`, which orders them by their canonical bytes. The types of the values are not
+    /// needed: only `ColumnDynamic::get` changes the layout of `UUID2` values.
+    static Field getSortKey(const IColumn & column, size_t row)
     {
-        const size_t lhs_begin = lhs.getOffset(lhs_row);
-        const size_t lhs_size = lhs.getSize(lhs_row);
-        const size_t rhs_begin = rhs.getOffset(rhs_row);
-        const size_t rhs_size = rhs.getSize(rhs_row);
-        for (size_t i = 0; i < std::min(lhs_size, rhs_size); ++i)
-            if (int res = compareValues(lhs.getData(), lhs_begin + i, rhs.getData(), rhs_begin + i))
-                return res;
-        return lhs_size < rhs_size ? -1 : (lhs_size == rhs_size ? 0 : 1);
+        /// Object, Dynamic and Variant values nest into each other to a depth that comes from the data.
+        checkStackSize();
+
+        if (const auto * column_nullable = typeid_cast<const ColumnNullable *>(&column))
+        {
+            if (column_nullable->isNullAt(row))
+                return Null();
+            return getSortKey(column_nullable->getNestedColumn(), row);
+        }
+
+        if (const auto * column_low_cardinality = typeid_cast<const ColumnLowCardinality *>(&column))
+        {
+            if (column_low_cardinality->isNullAt(row))
+                return Null();
+            return getSortKey(*column_low_cardinality->getDictionary().getNestedColumn(), column_low_cardinality->getIndexAt(row));
+        }
+
+        if (const auto * column_tuple = typeid_cast<const ColumnTuple *>(&column))
+        {
+            Tuple result;
+            result.reserve(column_tuple->tupleSize());
+            for (size_t i = 0; i < column_tuple->tupleSize(); ++i)
+                result.push_back(getSortKey(column_tuple->getColumn(i), row));
+            return result;
+        }
+
+        if (const auto * column_array = typeid_cast<const ColumnArray *>(&column))
+        {
+            const size_t begin = column_array->getOffset(row);
+            const size_t end = begin + column_array->getSize(row);
+            Array result;
+            result.reserve(end - begin);
+            for (size_t i = begin; i < end; ++i)
+                result.push_back(getSortKey(column_array->getData(), i));
+            return result;
+        }
+
+        if (const auto * column_map = typeid_cast<const ColumnMap *>(&column))
+        {
+            const auto entries = getSortKey(column_map->getNestedColumn(), row);
+            Map result;
+            for (const auto & entry : entries.safeGet<Array>())
+                result.push_back(entry);
+            return result;
+        }
+
+        if (const auto * column_variant = typeid_cast<const ColumnVariant *>(&column))
+        {
+            const auto discriminator = column_variant->globalDiscriminatorAt(row);
+            if (discriminator == ColumnVariant::NULL_DISCRIMINATOR)
+                return Null();
+            return getSortKey(column_variant->getVariantByGlobalDiscriminator(discriminator), column_variant->offsetAt(row));
+        }
+
+        if (const auto * column_dynamic = typeid_cast<const ColumnDynamic *>(&column))
+        {
+            const auto & variant_column = column_dynamic->getVariantColumn();
+            const auto discriminator = variant_column.globalDiscriminatorAt(row);
+            if (discriminator == ColumnVariant::NULL_DISCRIMINATOR)
+                return Null();
+
+            if (discriminator != column_dynamic->getSharedVariantDiscriminator())
+            {
+                if (!hasUUID2(*column_dynamic->getTypeAt(row)))
+                    return column[row];
+                return getSortKey(variant_column.getVariantByGlobalDiscriminator(discriminator), variant_column.offsetAt(row));
+            }
+
+            /// The value in the shared variant is serialized together with its type.
+            ReadBufferFromMemory buf(column_dynamic->getSharedVariant().getDataAt(variant_column.offsetAt(row)));
+            const auto type = decodeDataType(buf);
+            if (!hasUUID2(*type))
+                return column[row];
+            auto value = type->createColumn();
+            type->getDefaultSerialization()->deserializeBinary(*value, buf, getDefaultFormatSettings());
+            return getSortKey(*value, 0);
+        }
+
+        if (const auto * column_object = typeid_cast<const ColumnObject *>(&column))
+        {
+            /// The same paths as in `ColumnObject::operator[]`.
+            Object result;
+            for (const auto & [path, path_column] : column_object->getTypedPaths())
+                result[path] = getSortKey(*path_column, row);
+            for (const auto & [path, path_column] : column_object->getDynamicPathsPtrs())
+            {
+                if (!path_column->isNullAt(row))
+                    result[path] = getSortKey(*path_column, row);
+            }
+
+            const auto & shared_data_offsets = column_object->getSharedDataOffsets();
+            const auto [shared_paths, shared_values] = column_object->getSharedDataPathsAndValues();
+            const size_t begin = shared_data_offsets[static_cast<ssize_t>(row) - 1];
+            const size_t end = shared_data_offsets[row];
+            const auto dynamic_serialization = DataTypeDynamic().getDefaultSerialization();
+            for (size_t i = begin; i < end; ++i)
+            {
+                ReadBufferFromMemory buf(shared_values->getDataAt(i));
+                auto value = ColumnDynamic::create();
+                dynamic_serialization->deserializeBinary(*value, buf, getDefaultFormatSettings());
+                result[String{shared_paths->getDataAt(i)}] = getSortKey(*value, 0);
+            }
+            return result;
+        }
+
+        return column[row];
     }
 
     /// Returns the number of the first values in ascending order, which are the first in `permutation`.
-    size_t getSortedPermutation(const MutableColumnPtr & values, IColumn::Permutation & permutation) const
+    /// If `threshold_key` is not null, it is set to the key of the last of these values.
+    size_t getSortedPermutation(const MutableColumnPtr & values, IColumn::Permutation & permutation, Field * threshold_key = nullptr) const
     {
         if (!values || values->empty())
             return 0;
@@ -649,9 +683,17 @@ private:
         for (size_t i = 0; i < permutation.size(); ++i)
             permutation[i] = i;
 
-        const auto less = [&](size_t lhs, size_t rhs) { return compareValues(*values, lhs, *values, rhs) < 0; };
+        /// The keys are extracted once, because the extraction is much slower than the comparison.
+        VectorWithMemoryTracking<Field> keys;
+        keys.reserve(values->size());
+        for (size_t i = 0; i < values->size(); ++i)
+            keys.push_back(getSortKey(*values, i));
+
+        const auto less = [&](size_t lhs, size_t rhs) { return keys[lhs] < keys[rhs]; };
         ::partial_sort(permutation.begin(), permutation.begin() + size, permutation.end(), less);
         permutation.resize(size);
+        if (threshold_key)
+            *threshold_key = std::move(keys[permutation.back()]);
         return size;
     }
 
@@ -664,11 +706,10 @@ private:
             return;
 
         IColumn::Permutation permutation;
-        size_t size = getSortedPermutation(values, permutation);
+        size_t size = getSortedPermutation(values, permutation, &state.threshold_key);
         values = IColumn::mutate(values->permute(permutation, size));
 
-        /// The values are in ascending order now, and there are `max_elements` of them.
-        state.threshold_row = size - 1;
+        /// There are `max_elements` values now, and none of them is greater than `threshold_key`.
         state.has_threshold = true;
     }
 };
