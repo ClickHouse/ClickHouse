@@ -376,6 +376,8 @@ time_t MergeTreeDataPartTTLInfos::getMinimalNonFinishedGroupByTTL() const
 
 time_t MergeTreeDataPartTTLInfos::getMinimalNonFinishedGroupByMaxTTL() const
 {
+    /// A row with the TTL of 0 never expires and is not in the bounds, so it is not waited for.
+    /// `TTLAggregationAlgorithm` marks the TTL finished for the part by the same `max`.
     time_t min_of_max_ttl = 0;
 
     for (const auto & [name, info] : group_by_ttl)
