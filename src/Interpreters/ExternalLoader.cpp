@@ -12,6 +12,8 @@
 #include <Common/Scheduler/CurrentCPULease.h>
 #include <Common/StringUtils.h>
 #include <Common/ThreadPool.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/logger_useful.h>
 #include <Common/randomSeed.h>
 #include <Common/scope_guard_safe.h>
@@ -963,23 +965,23 @@ private:
     /// directly or through the loadings it waits for.
     std::optional<String> findLoadingWaitCycle(const String & name, size_t loading_id) const
     {
-        std::vector<const String *> to_visit{&name};
-        std::unordered_set<size_t> visited;
-        while (!to_visit.empty())
+        UnorderedSetWithMemoryTracking<size_t> visited;
+        const String * next = &name;
+        while (next)
         {
-            const Info * info = getInfo(*to_visit.back());
-            to_visit.pop_back();
+            const Info * info = getInfo(*next);
+            next = nullptr;
             if (!info || !info->isLoading() || !visited.insert(info->loading_id).second)
-                continue;
+                break;
             if (info->loading_id == loading_id)
                 return info->name;
             auto waited = object_waited_by_loading.find(info->loading_id);
             if (waited == object_waited_by_loading.end())
-                continue;
+                break;
             /// A waiter whose object already reached the `state_id` it waits for is waking up, not blocked.
             const Info * waited_info = getInfo(waited->second.name);
             if (waited_info && waited_info->state_id < waited->second.min_id)
-                to_visit.push_back(&waited->second.name);
+                next = &waited->second.name;
         }
         return {};
     }
@@ -1425,14 +1427,14 @@ private:
     std::vector<size_t> recently_finished_loadings;
     std::unordered_map<std::thread::id, size_t> min_id_to_finish_loading_dependencies;
     /// The ID of the loading run by each loading thread.
-    std::unordered_map<std::thread::id, size_t> loading_id_by_thread;
+    UnorderedMapWithMemoryTracking<std::thread::id, size_t> loading_id_by_thread;
     /// The object a loading thread waits for in `loadImpl` and the `state_id` that ends the wait, by the ID of its loading.
     struct WaitedObject
     {
         String name;
         size_t min_id;
     };
-    std::unordered_map<size_t, WaitedObject> object_waited_by_loading;
+    UnorderedMapWithMemoryTracking<size_t, WaitedObject> object_waited_by_loading;
     size_t next_id_counter = 1; /// should always be > 0
     mutable pcg64 rnd_engine{randomSeed()};
 };
