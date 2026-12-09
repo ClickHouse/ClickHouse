@@ -16,6 +16,10 @@ ClickHouse は、いくつかの種類のユーザー定義関数 (UDFs) をサ�
 * [実験的な WebAssembly UDFs](#webassembly-user-defined-functions) は、WebAssembly にコンパイルされたコードを、サーバープロセス内のサンドボックスで実行します。外部の実行可能ファイルよりも呼び出しごとのオーバーヘッドが低く、ネイティブ拡張機能よりも優れた分離性を備えているため、WASM をターゲットにできる言語 (例: C/C++/Rust) で記述されたカスタムアルゴリズムに適しています。
 * [実験的な ドライバーベースの実行可能 UDF](#driver-based-executable-user-defined-functions) では、オペレーターが提供する &quot;ドライバー&quot; により、`CREATE FUNCTION ... ENGINE = DriverName(...) AS '...'` で指定されたコードスニペットを、関数作成時に実行可能 UDF に変換できます (たとえばコンパイルして)。これは実行可能 UDF をベースとしており、サーバー側のドライバー設定が必要です。
 
+<Note>
+  パッケージでインストールされる設定では、サーバーはホストのファイルシステムから隔離された状態で動作します ([`filesystem_isolation`](/ja/reference/settings/server-settings/settings/other#filesystem_isolation) を参照)。また、デフォルトの Docker イメージにはシェルやインタープリターが含まれていません。そのため、スクリプトを実行する実行可能 UDF やドライバーベースの UDF を使用するには、追加の設定が必要です。詳しくは [ファイルシステム分離環境での実行可能 UDF](#filesystem-isolation) を参照してください。
+</Note>
+
 ## 実行可能ユーザー定義関数 {#executable-user-defined-functions}
 
 <Note>
@@ -417,6 +421,104 @@ SELECT test_shell(number) FROM numbers(10);
     └────────────────────┘
 ```
 
+## ファイルシステム分離環境での実行可能 UDF {#filesystem-isolation}
+
+サーバー設定 [`filesystem_isolation`](/ja/reference/settings/server-settings/settings/other#filesystem_isolation) を使用すると、サーバーは起動時にホストのファイルシステムから自身を分離します。サーバーから見えるのは、サーバーが必要とするパスのみになります。パッケージでインストールされる `config.xml` ではこの設定が `best_effort` になっているため、カーネルが許可する環境であれば分離が適用されます。
+
+サーバーが起動するプログラムも、同じ分離されたファイルシステム内で実行されます。対象となるのは、実行可能 UDF、[`executable`](/ja/reference/functions/table-functions/executable) テーブル関数、[`Executable` および `ExecutablePool`](/ja/reference/engines/table-engines/special/executable) テーブルエンジン、そして [`executable`](/ja/reference/statements/create/dictionary/sources/executable-file) および [`executable_pool`](/ja/reference/statements/create/dictionary/sources/executable-pool) 辞書ソースです。これらのプログラムには次の制約があります。
+
+* ディレクトリ [`user_scripts_path`](/ja/reference/settings/server-settings/settings/user#user_scripts_path) は参照可能で、読み取り専用かつ実行可能です。ディレクトリ全体がマウントされるため、起動後にホスト上で追加・変更されたスクリプトも参照できます。サーバー自身がそれらを変更することはできません。
+* サーバーが書き込み可能なその他のパスは、すべて `noexec` 付きでマウントされます。そこに配置したプログラムは起動できません。
+* サーバー自身のもの以外に、シェル、インタープリター、共有ライブラリは存在しません。そのため、`#!/usr/bin/python3` や `#!/bin/bash` で始まるスクリプトは起動できません。また、`execute_direct` = `0` のコマンドも `/bin/sh -c` を介して実行されるため、起動できません。
+* `/tmp` はプライベートな空のディレクトリです。
+* モデル、参照用データセット、仮想環境、`/etc` 内の設定ファイルなど、参照可能なパス以外にあるファイルは、プログラムから読み込もうとしても見えません。
+
+プログラムを起動できない場合、クエリは次のようなエラーで失敗します。戻りコード `88` は、プログラムの起動に失敗したことを示します。
+
+```text
+Code: 754. DB::Exception: User defined function 'test_function_python' failed. Command: 'test_function.py', Arguments: [].
+Original error: Code: 302. DB::Exception: Child process was exited with return code 88. (CHILD_WAS_NOT_EXITED_NORMALLY),. (UDF_EXECUTION_FAILED)
+```
+
+分離が有効になっているかどうかを確認するには、次のクエリを実行します。結果が `disabled` の場合、サーバーは分離なしで動作しています。
+
+```sql
+SELECT value FROM system.server_settings WHERE name = 'filesystem_isolation'
+```
+
+また、サーバーは起動時に、参照可能なパスの一覧をログに出力します。このメッセージは `Isolated the filesystem of this process` で始まります。
+
+### インタープリターとデータを参照可能にする {#filesystem-isolation-paths}
+
+スクリプトのインタープリター、その実行に必要なライブラリ、スクリプトが読み込むファイルは、サーバー構成の [`filesystem_isolation_paths`](/ja/reference/settings/server-settings/settings/other#filesystem_isolation) セクションで参照可能にします。たとえば、Debian または Ubuntu 上で Python スクリプトとシェルスクリプトを使用する場合は、次のように設定します。
+
+```xml title="/etc/clickhouse-server/config.d/udf_isolation.xml"
+<clickhouse>
+    <filesystem_isolation_paths>
+        <!-- The interpreters (`/bin/sh`, `/bin/bash`, `/usr/bin/python3`, `/usr/bin/env`) and the programs the scripts run. -->
+        <read_only>/bin</read_only>
+        <read_only>/usr/bin</read_only>
+        <!-- The dynamic loader and the shared libraries, and the standard library and packages of Python. -->
+        <read_only>/lib</read_only>
+        <read_only>/lib64</read_only>
+        <read_only>/usr/lib</read_only>
+        <!-- The Python packages installed with `pip`. -->
+        <read_only>/usr/local/lib</read_only>
+        <!-- Data that the scripts read. -->
+        <read_only>/opt/models</read_only>
+        <!-- A directory that the scripts write to. -->
+        <read_write>/mnt/exchange</read_write>
+    </filesystem_isolation_paths>
+</clickhouse>
+```
+
+* AArch64 上の `/lib64` のように存在しないパスはスキップされます。
+* `/bin -> usr/bin` のように、パスに至る途中にあるシンボリックリンクは内部で再作成され、そのリンク先も参照可能になります。
+* `<read_write>` パスは、他の書き込み可能なパスと同様に `noexec` 付きでマウントされます。プログラムは `user_scripts_path` または `<read_only>` パスに配置してください。
+* 分離は起動時に一度だけ適用されます。`filesystem_isolation_paths` の変更は、サーバーの再起動後に反映されます。
+
+参照可能にした各パスには、サーバー内でコードを実行できた攻撃者もアクセスできるようになります。動作に必要な最小限のパスのみを列挙してください。たとえば、`/usr` や `/opt` ではなく、1 つの仮想環境のディレクトリを指定します。
+
+Go で書かれたプログラム、`musl` ターゲットでビルドした Rust のプログラム、`-static` でリンクした C のプログラムなど、静的リンクされたプログラムはインタープリターも共有ライブラリも必要としません。追加のパスなしで `user_scripts_path` 内で動作し、シェルを含まない [Docker イメージ](#executable-udfs-in-docker) でも動作します。[WebAssembly UDFs](#webassembly-user-defined-functions) はサーバープロセス内で実行されるため、分離の影響を一切受けません。
+
+いずれの方法も取れない場合は、分離を無効化してください。その場合、サーバーは [`filesystem_isolation`](/ja/reference/settings/server-settings/settings/other#filesystem_isolation) で説明されている保護を受けられなくなります:
+
+```xml title="/etc/clickhouse-server/config.d/filesystem_isolation.xml"
+<clickhouse>
+    <filesystem_isolation>disabled</filesystem_isolation>
+</clickhouse>
+```
+
+### Docker における実行可能 UDF {#executable-udfs-in-docker}
+
+デフォルトの `clickhouse/clickhouse-server` イメージ (接尾辞のないタグ) は `FROM scratch` でビルドされています。このイメージに含まれるのは、静的リンクされた `clickhouse` バイナリ、その設定、およびいくつかのシステムファイルのみです。シェル、C ライブラリ、Python、その他のプログラムは一切含まれていないため、分離の有無にかかわらず、このイメージではスクリプトを実行できません。
+
+このイメージはパッケージと同じ `config.xml` を使用しており、`filesystem_isolation` は `best_effort` に設定されています。Docker などのコンテナランタイムでは、`CAP_SYS_ADMIN` を持たないプロセスはユーザー名前空間を作成できません。そのため、デフォルトでは、コンテナ内のサーバーは分離なしで動作し、その理由を含む警告をログに出力します。コンテナに `CAP_SYS_ADMIN` (`--cap-add=SYS_ADMIN`) が付与されており、かつセキュリティプロファイルで名前空間の作成とファイルシステムのマウントが許可されている場合は、サーバーが分離を適用するため、プログラムには前のセクションで説明したパスも必要になります。
+
+コンテナで実行可能 UDF を実行するには、次のいずれかの方法を選択してください。
+
+* 静的リンクされたプログラムを使用します。これらはデフォルトのイメージでそのまま動作します。プログラムを `user_scripts_path` (イメージでは `/var/lib/clickhouse/user_scripts/`) にマウントし、関数の設定を `/etc/clickhouse-server/` にマウントします。設定ファイル名は、[`user_defined_executable_functions_config`](/ja/reference/settings/server-settings/settings/user-defined#user_defined_executable_functions_config) の `*_function.*ml` パターンに一致している必要があります。
+
+  ```bash
+  docker run -d --name clickhouse-server \
+      -v "$PWD/user_scripts:/var/lib/clickhouse/user_scripts:ro" \
+      -v "$PWD/my_function.xml:/etc/clickhouse-server/my_function.xml:ro" \
+      --ulimit nofile=262144:262144 clickhouse/clickhouse-server
+  ```
+
+* スクリプトを使用する場合は、シェルを含む `-ubuntu` 接尾辞付きのイメージをベースに独自のイメージをビルドし、スクリプトに必要なインタープリターをインストールします。
+
+  ```dockerfile
+  FROM clickhouse/clickhouse-server:latest-ubuntu
+  RUN apt-get update \
+      && apt-get install --yes --no-install-recommends python3 \
+      && rm -rf /var/lib/apt/lists/*
+  ```
+
+  その後、上記と同じ `-v` オプションを指定して実行します。
+
+* `/bin/sh` とその組み込みコマンドだけで動作するスクリプトの場合は、Debian および Ubuntu の `busybox-static` パッケージに含まれる `busybox` などの静的リンクされたシェルを、`-v /bin/busybox:/bin/sh:ro` でデフォルトのイメージにマウントします。
+
 ## エラー処理 {#error-handling}
 
 一部の関数では、データが無効な場合に例外がスローされることがあります。
@@ -533,6 +635,40 @@ SELECT my_function(10, 20);
 
 ドライバー registry は server の起動時に読み込まれ、`SYSTEM RELOAD CONFIG` で更新されるため、server を再起動せずにドライバーを追加、変更、削除できます。
 
+### ドライバーとファイルシステムの分離 {#drivers-and-filesystem-isolation}
+
+ドライバーは、関数のプログラムを [`dynamic_user_defined_executable_functions_path`](/ja/reference/settings/server-settings/settings/other#dynamic_user_defined_executable_functions_path) 内にある関数の作業ディレクトリに生成します。[`filesystem_isolation`](/ja/reference/settings/server-settings/settings/other#filesystem_isolation) を有効にすると、サーバーが書き込むすべてのパスが `noexec` でマウントされるため、デフォルトではそのプログラムを起動できません。動的ディレクトリが実行可能でない場合、次のようになります。
+
+* `CREATE FUNCTION ... ENGINE = DriverName(...)` は `SUPPORT_IS_DISABLED` エラーで失敗します。
+* 起動時に、生成された設定が欠損している永続化済みの `ATTACH FUNCTION` は再作成できません。再作成にはドライバーの実行が必要になるためです。
+* 分離を有効化する前に作成された関数は、生成された設定から引き続き読み込まれますが、プログラムを起動できないため、呼び出すと失敗します。
+
+分離を有効にした状態でドライバーを使用するには、`filesystem_isolation_paths` 内で `<read_write_executable>` を使用して動的ディレクトリを書き込み可能かつ実行可能として宣言し、ドライバーのランタイムを参照可能にしてください。ドライバーは `/usr/bin/env` 経由で起動されます。また、シェルスクリプトとして記述されたドライバーには `/bin/sh` が必要です。
+
+```xml title="/etc/clickhouse-server/config.d/udf_drivers_isolation.xml"
+<clickhouse>
+    <filesystem_isolation_paths>
+        <read_write_executable>/var/lib/clickhouse/dynamic_user_defined_executable_functions</read_write_executable>
+        <!-- The runtime of the drivers and of the programs they generate. -->
+        <read_only>/bin</read_only>
+        <read_only>/usr/bin</read_only>
+        <read_only>/lib</read_only>
+        <read_only>/lib64</read_only>
+        <read_only>/usr/lib</read_only>
+    </filesystem_isolation_paths>
+</clickhouse>
+```
+
+パスは `dynamic_user_defined_executable_functions_path` に指定したものと同じである必要があり、変更は再起動後に反映されます。`<read_write_executable>` パスを指定すると、サーバーはそこに書き込んだファイルを実行できるようになります。通常、この動作はファイルシステムの分離によって禁止されています。この方法で宣言するのは動的ディレクトリのみとし、それより広い範囲のパスは指定しないでください。この設定を行わずにドライバーを使用する場合は、代わりに分離を無効化します:
+
+```xml title="/etc/clickhouse-server/config.d/filesystem_isolation.xml"
+<clickhouse>
+    <filesystem_isolation>disabled</filesystem_isolation>
+</clickhouse>
+```
+
+ドライバー自体も、実行にランタイムを必要とするプログラムです。[C ドライバーの例](#example-c-drivers)は、`docker`、`runsc`、`cc` のいずれかを実行するシェルスクリプトおよび Python 3 スクリプトです。デフォルトの Docker イメージは `FROM scratch` でビルドされているため、これらはいずれも含まれていません。コンテナでドライバーを使用するには、`-ubuntu` 接尾辞の付いたイメージをベースにイメージをビルドし、ドライバーが必要とするツールをインストールしてください ([Docker での実行可能 UDF](#executable-udfs-in-docker) を参照) 。
+
 ### ドライバー設定 {#driver-configuration}
 
 ドライバーは、最上位要素として `<driver>` を持つ XML (または YAML) ファイルで記述します。サポートされるフィールドは次のとおりです。
@@ -603,6 +739,7 @@ DROP FUNCTION [IF EXISTS] name [ON CLUSTER cluster]
 ### 制限事項 {#driver-limitations}
 
 * この機能は実験的で、`allow_experimental_executable_udf_drivers` を有効にした場合にのみ利用できます。
+* パッケージに含まれる `config.xml` で有効化されている [`filesystem_isolation`](/ja/reference/settings/server-settings/settings/other#filesystem_isolation) を使用する場合、ドライバーを利用するには `dynamic_user_defined_executable_functions_path` を `<read_write_executable>` として宣言しておく必要があります。詳しくは [ドライバーとファイルシステムの分離](#drivers-and-filesystem-isolation) を参照してください。
 * ドライバーベースの関数は、レプリケーション対応のユーザー定義関数ストレージ (`ON CLUSTER` および `<user_defined_zookeeper_path>`) ではサポートされていません。レプリケートされるのは生成されたアーティファクトではなく、元のクエリだけであるためです。
 * バックアップされたドライバーベースの関数を `RESTORE` すると、クエリ自体は保持されますが、ドライバーは再実行されません。生成された設定は、その後の再起動時の復旧によって実体化されます。
 

@@ -272,7 +272,17 @@ QueryPipelineBuilderPtr QueryPlan::buildQueryPipeline(
     /// capturing the plan change the work the query does.
     PrettyNamesPerPlan pretty_names;
     if (log_capture)
-        pretty_names = QueryPlanFormat::buildPrettyNamesPerPlan(*this, /*only_built_child_plans=*/ true);
+    {
+        try
+        {
+            pretty_names = QueryPlanFormat::buildPrettyNamesPerPlan(*this, /*only_built_child_plans=*/ true);
+        }
+        catch (...)
+        {
+            tryLogCurrentException(__PRETTY_FUNCTION__);
+            log_capture = nullptr;
+        }
+    }
 
     struct Frame
     {
@@ -1050,6 +1060,11 @@ void QueryPlan::takeContextsFrom(const QueryPlan & kept_aside_plan)
 }
 
 
+bool QueryPlan::tryMoveRootFilterToPrewhere()
+{
+    return QueryPlanOptimizations::tryMoveFilterToPrewhere(*root, nodes);
+}
+
 void QueryPlan::optimize(const QueryPlanOptimizationSettings & optimization_settings)
 {
     ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::QueryPlanOptimizeMicroseconds);
@@ -1366,42 +1381,11 @@ void QueryPlan::explainEstimate(MutableColumns & columns) const
     }
 }
 
-// static void validatePlan(QueryPlan::Node * root, QueryPlan::Nodes & nodes)
-// {
-//     std::unordered_set<const QueryPlan::Node *> used;
-//     std::stack<const QueryPlan::Node *> stack;
-
-//     std::unordered_set<const QueryPlan::Node *> known;
-//     for (const auto & node : nodes)
-//         known.emplace(&node);
-
-//     stack.push(root);
-//     while (!stack.empty())
-//     {
-//         const auto * node = stack.top();
-//         used.insert(node);
-//         stack.pop();
-
-//         if (!known.contains(node))
-//             throw Exception(ErrorCodes::LOGICAL_ERROR, "Node {} {} is not known", node->step->getName(), reinterpret_cast<const void *>(node));
-
-//         for (auto * child : node->children)
-//         {
-//             stack.push(child);
-//         }
-//     }
-
-//     for (const auto * node : known)
-//         if (!used.contains(node))
-//             throw Exception(ErrorCodes::LOGICAL_ERROR, "Node {} {} is not used", node->step->getName(), reinterpret_cast<const void *>(node));
-// }
-
 QueryPlan QueryPlan::extractSubplan(Node * root, Nodes & nodes, const QueryPlan & source_plan)
 {
     auto new_plan = extractSubplan(root, nodes);
 
-    /// The subplan may be executed after `source_plan` has been consumed into a pipeline (e.g. the
-    /// right side of a `JOIN` converted to `IN` is built later as a set), so it must keep the same
+    /// The subplan may be executed after `source_plan` has been consumed into a pipeline, so it must keep the same
     /// execution limits and hold the same table locks, storage holders and interpreter contexts.
     /// append copies the shared handles, so ownership is only shared, never moved out of the source.
     new_plan.max_threads = source_plan.max_threads;
@@ -1442,14 +1426,6 @@ QueryPlan QueryPlan::extractSubplan(Node * root, Nodes & nodes)
         if (used.contains(&*curr))
             new_plan.nodes.splice(new_plan.nodes.end(), nodes, curr);
     }
-
-    // {
-    //     WriteBufferFromOwnString buf;
-    //     new_plan.explainPlan(buf, {.header=true, .actions=true});
-    //     std::cerr << buf.stringView() << std::endl;
-    // }
-
-    // validatePlan(new_plan.root, new_plan.nodes);
 
     return new_plan;
 }
