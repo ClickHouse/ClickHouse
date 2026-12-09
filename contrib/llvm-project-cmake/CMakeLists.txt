@@ -113,6 +113,15 @@ else()
     add_compile_definitions(BLAKE3_NO_AVX512 BLAKE3_NO_AVX2 BLAKE3_NO_SSE41 BLAKE3_NO_SSE2)
 endif()
 
+# The source lists leave out the files that nothing in ClickHouse links with the X86 and AArch64 backends
+# (found by the symbols that the objects of the aarch64 and x86_64 builds reference). They are compiled for
+# the other backends, which can use them, and with assertions (Debug builds and clang-tidy, which undefines
+# `NDEBUG`), where code under `#ifndef NDEBUG` references more of LLVM.
+set(LLVM_SKIP_UNUSED_SOURCES OFF)
+if ((ARCH_AMD64 OR ARCH_AARCH64) AND NOT CMAKE_BUILD_TYPE_UC STREQUAL "DEBUG" AND NOT USE_CLANG_TIDY)
+    set(LLVM_SKIP_UNUSED_SOURCES ON)
+endif()
+
 # Include source file lists
 include(${LLVM_CMAKE_DIR}/sources/LLVMDemangle.cmake)
 include(${LLVM_CMAKE_DIR}/sources/LLVMSupport.cmake)

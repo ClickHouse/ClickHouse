@@ -34,8 +34,8 @@ set(LLVMDEBUGINFODWARF_SOURCES
     ${LLVM_SOURCE_DIR}/lib/DebugInfo/DWARF/LowLevel/DWARFUnwindTable.cpp
 )
 
-# Not linked into ClickHouse with the X86 and AArch64 backends, but the other backends can use them.
-if (NOT (ARCH_AMD64 OR ARCH_AARCH64))
+# Not linked into ClickHouse with the X86 and AArch64 backends without assertions (see LLVM_SKIP_UNUSED_SOURCES).
+if (NOT LLVM_SKIP_UNUSED_SOURCES)
     list(APPEND LLVMDEBUGINFODWARF_SOURCES
         ${LLVM_SOURCE_DIR}/lib/DebugInfo/DWARF/DWARFLocationExpression.cpp
     )
