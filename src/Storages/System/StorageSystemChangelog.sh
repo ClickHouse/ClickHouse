@@ -25,7 +25,11 @@ pull_request_re = re.compile(r' ?\[#(\d+)\]\(https://github\.com/ClickHouse/Clic
 author_link = r'\[(?:[^\[\]#]|\[[^\[\]]*\])(?:[^\[\]]|\[[^\[\]]*\])*\]\(https://github\.com/[^)]*\)'
 author_name_re = re.compile(r'\[((?:[^\[\]]|\[[^\[\]]*\])+)\]\(https://github\.com/')
 # The citation after a pull request: author links joined by commas, "and" or "with".
-author_re = re.compile(r' ?\((' + author_link + r'(?:(?:,|, and| and| with) ' + author_link + r')*)\)')
+# For a pull request of an AI agent, the people who approved or merged it follow:
+# "([Groene AI](...), merged by [Alexey Milovidov](...), [Pavel Kruglov](...))".
+author_re = re.compile(
+    r' ?\((' + author_link + r'(?:(?:,|, and| and| with) ' + author_link + r')*)'
+    r'(?:, merged by (' + author_link + r'(?:, ' + author_link + r')*))?\)')
 # A citation without a link, e.g. "(Copilot)", right after a pull request link.
 plain_author_re = re.compile(r'(/pull/\d+\)) \(([A-Za-z][\w .-]*)\)')
 
@@ -50,6 +54,12 @@ def flush_entry(text):
         author = name.strip()
         if author and author not in authors:
             authors.append(author)
+    merged_by = []
+    for m in author_re.finditer(text):
+        for n in author_name_re.finditer(m.group(2) or ''):
+            name = n.group(1).strip()
+            if name and name not in merged_by:
+                merged_by.append(name)
     description = plain_author_re.sub(r'\1', text)
     description = pull_request_re.sub('', description)
     description = author_re.sub('', description)
@@ -60,7 +70,7 @@ def flush_entry(text):
     # Stripping the trailing citation tokens leaves a doubled final period behind.
     while description.endswith('..'):
         description = description[:-1]
-    entries.append((release, category, description, pull_requests, authors))
+    entries.append((release, category, description, pull_requests, authors, merged_by))
 
 
 current_entry = None
@@ -113,11 +123,12 @@ with open(generated_path, 'w', encoding='utf-8') as out:
     # Changelog text is full of quotes and backslashes; raw strings would be less readable here.
     out.write('// NOLINTBEGIN(modernize-raw-string-literal)\n')
     out.write('const AutoChangelogEntry auto_changelog[] =\n{\n')
-    for (major, minor, patch, day_num, is_lts), cat, description, pull_requests, authors in entries:
-        out.write('    {%d, %d, %d, %d, %d, "%s", "%s", "%s", "%s"},\n' % (
+    for (major, minor, patch, day_num, is_lts), cat, description, pull_requests, authors, merged_by in entries:
+        out.write('    {%d, %d, %d, %d, %d, "%s", "%s", "%s", "%s", "%s"},\n' % (
             major, minor, patch, day_num, is_lts,
             escape(cat), escape(description),
-            ','.join(pull_requests), '\\t'.join(escape(a) for a in authors)))
+            ','.join(pull_requests), '\\t'.join(escape(a) for a in authors),
+            '\\t'.join(escape(a) for a in merged_by)))
     out.write('};\n\n')
     out.write('// NOLINTEND(modernize-raw-string-literal)\n')
     out.write('const size_t auto_changelog_size = sizeof(auto_changelog) / sizeof(auto_changelog[0]);\n')
