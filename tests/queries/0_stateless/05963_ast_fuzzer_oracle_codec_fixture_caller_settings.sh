@@ -16,10 +16,9 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
-$CLICKHOUSE_CLIENT --query "
-    CREATE TABLE t (v Int64) ENGINE = MergeTree ORDER BY v;
-    INSERT INTO t SELECT number FROM numbers(100);
-"
+# The codec probe does not depend on the fuzzed query. A seed without a table leaves the other
+# oracles nothing to check, so a query costs little more than its probe, when one runs.
+rounds=$(for _ in $(seq 1 500); do echo "SELECT 1;"; done)
 
 codec_reads()
 {
@@ -30,9 +29,8 @@ codec_reads()
             AND is_internal AND query LIKE 'SELECT * FROM \\\\_\\\\_oracle\\\\_fx\\\\_codec\\\\_%'"
 }
 
-rounds=$(for _ in $(seq 1 50); do echo "SELECT v FROM t WHERE v > 10;"; done)
 mismatches=0
-for _ in $(seq 1 20)
+for _ in $(seq 1 4)
 do
     batch_mismatches=$($CLICKHOUSE_CLIENT --ignore-error --query "
         SET send_logs_level = 'none';
@@ -65,16 +63,14 @@ $CLICKHOUSE_CLIENT --query "
     DROP USER IF EXISTS $user;
     CREATE USER $user IDENTIFIED WITH no_password;
     GRANT SELECT, INSERT, CREATE TABLE ON ${CLICKHOUSE_DATABASE}.* TO $user;
+    GRANT TABLE ENGINE ON MergeTree TO $user;
     GRANT SELECT ON system.* TO $user;
 "
-for _ in $(seq 1 20)
-do
-    $CLICKHOUSE_CLIENT --user "$user" --ignore-error --query "
-        SET send_logs_level = 'none';
-        SET ast_fuzzer_runs = 1, ast_fuzzer_oracle = 1;
-        $rounds
-    " >/dev/null 2>&1
-done
+$CLICKHOUSE_CLIENT --user "$user" --ignore-error --query "
+    SET send_logs_level = 'none';
+    SET ast_fuzzer_runs = 1, ast_fuzzer_oracle = 1;
+    $rounds
+" >/dev/null 2>&1
 $CLICKHOUSE_CLIENT --query "
     SELECT 'fixture tables left without the DROP grant', count() FROM system.tables
     WHERE database = currentDatabase() AND name LIKE '\\\\_\\\\_oracle\\\\_fx\\\\_%';
