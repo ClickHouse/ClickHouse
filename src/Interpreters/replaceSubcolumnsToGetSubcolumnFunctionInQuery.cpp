@@ -2,6 +2,9 @@
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
+#include <Parsers/ASTSelectQuery.h>
+#include <Parsers/ASTSelectWithUnionQuery.h>
+#include <Parsers/ASTSubquery.h>
 #include <DataTypes/IDataType.h>
 #include <DataTypes/NestedUtils.h>
 
@@ -10,6 +13,10 @@ namespace DB
 
 void replaceSubcolumnsToGetSubcolumnFunctionInQuery(ASTPtr & ast, const NamesAndTypesList & columns)
 {
+    /// Identifiers in a subquery are resolved in its own scope, not against @columns.
+    if (ast->as<ASTSubquery>() || ast->as<ASTSelectWithUnionQuery>() || ast->as<ASTSelectQuery>())
+        return;
+
     if (auto * identifier = ast->as<ASTIdentifier>())
     {
         if (columns.contains(identifier->getColumnName()))
