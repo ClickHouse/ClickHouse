@@ -24,6 +24,8 @@ ${CLICKHOUSE_CLIENT} --query "
     SELECT count() FROM tgt;
 "
 
+${CLICKHOUSE_CLIENT} --enable_streaming_queries 1 --query "SELECT * FROM src STREAM BOUNDED CURSOR {'all': 1}" 2>&1 | grep -o -m1 'INVALID_CURSOR_LOOKUP'
+
 # Replace the refresh cursor of the current snapshot with a forged one in a new metadata version.
 forge_cursor()
 {
