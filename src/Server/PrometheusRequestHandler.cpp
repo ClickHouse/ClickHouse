@@ -19,6 +19,7 @@
 #include <Common/logger_useful.h>
 #include <Common/maskSensitiveQueryParameters.h>
 #include <Common/SensitiveDataMasker.h>
+#include <Common/quoteString.h>
 #include <Common/setThreadName.h>
 #include "config.h"
 
@@ -42,9 +43,11 @@
 #include <IO/WriteHelpers.h>
 #include <Core/Settings.h>
 #include <Parsers/Prometheus/PrometheusQueryTree.h>
+#include <Parsers/Prometheus/parseTimeSeriesTypes.h>
 #include <Storages/TimeSeries/PrometheusRemoteReadProtocol.h>
 #include <Storages/TimeSeries/PrometheusRemoteWriteProtocol.h>
 #include <Storages/TimeSeries/PrometheusHTTPProtocolAPI.h>
+#include <Storages/TimeSeries/validateExemplarsQuery.h>
 
 #if USE_PROMETHEUS_PROTOBUFS
 #include <google/protobuf/arena.h>
@@ -519,8 +522,8 @@ public:
     }
 };
 
-/// Handles the read-only query and metadata endpoints of the Prometheus HTTP API
-/// (/api/v1/query, /api/v1/query_range, /api/v1/series, /api/v1/labels, /api/v1/label/<name>/values, /api/v1/metadata).
+/// Handles the read-only query and metadata endpoints of the Prometheus HTTP API (/api/v1/query, query_range, series, labels,
+/// label/<name>/values, metadata) and the always-empty rules, alerts and query_exemplars endpoints.
 class PrometheusRequestHandler::QueryImpl : public ImplWithContext
 {
 public:
@@ -535,6 +538,7 @@ public:
         LOG_DEBUG(log(), "Handling Prometheus HTTP API query request from {}", request.get("User-Agent", ""));
         chassert(config().type == PrometheusRequestHandlerConfig::Type::Query
             || config().type == PrometheusRequestHandlerConfig::Type::APIv1);
+        empty_result = getEmptyResult(Poco::URI(request.getURI()).getPath());
     }
 
     bool isSettingLikeParameter(const String & name) override
@@ -548,6 +552,10 @@ public:
         if (ignored_param_names.contains(name) || unsupported_param_names.contains(name))
             return false;
 
+        /// The endpoints with an empty result run no query, so their parameters are not settings.
+        if (empty_result)
+            return false;
+
         /// Some parameters (default_format, everything used in the code above) do not belong to the
         /// Settings class. `limit` is defined by Prometheus on these endpoints, so it must not fall through to the ClickHouse setting.
         static const NameSet reserved_param_names{"user", "password", "query", "time", "start", "end", "step", "match[]", "limit", "limit_per_metric", "metric", "lookback_delta", "database", "table"};
@@ -556,6 +564,10 @@ public:
 
     [[nodiscard]] SettingsChanges getSettingsFromParams() const override
     {
+        /// Like Prometheus, the endpoints with an empty result ignore these parameters.
+        if (empty_result)
+            return {};
+
         SettingsChanges changes;
         if (hasParamValue("nocache", true))
             changes.push_back({"use_query_cache", false});
@@ -596,21 +608,26 @@ public:
         response.setContentType("application/json");
 
         /// A failed table lookup goes to the outer handler, which keeps its HTTP status (e.g. 404 for an unknown table).
+        /// A request answered with a fixed empty result doesn't need the table.
         StoragePtr table;
-        if (!Poco::URI(uri).getPath().ends_with("/format_query"))
+        if (!empty_result && !Poco::URI(uri).getPath().ends_with("/format_query"))
             table = DatabaseCatalog::instance().getTable(getTimeSeriesTableID(), context);
 
         try
         {
-            for (const auto & name : unsupported_param_names)
-                if (params->has(name))
-                    throw Exception(ErrorCodes::NOT_IMPLEMENTED, "The '{}' parameter is not supported", name);
+            /// These parameters can't change an empty result, so only the endpoints that select series reject them.
+            if (!empty_result)
+            {
+                for (const auto & name : unsupported_param_names)
+                    if (params->has(name))
+                        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "The '{}' parameter is not supported", name);
 
-            /// Deduplication and partial responses are not implemented; `dedup=false` and `partial_response=false` ask only for the default.
-            if (hasParamValue("dedup", true))
-                throw Exception(ErrorCodes::NOT_IMPLEMENTED, "The 'dedup=true' parameter is not supported");
-            if (hasParamValue("partial_response", true))
-                throw Exception(ErrorCodes::NOT_IMPLEMENTED, "The 'partial_response=true' parameter is not supported");
+                /// Deduplication and partial responses are not implemented; `dedup=false` and `partial_response=false` ask only for the default.
+                if (hasParamValue("dedup", true))
+                    throw Exception(ErrorCodes::NOT_IMPLEMENTED, "The 'dedup=true' parameter is not supported");
+                if (hasParamValue("partial_response", true))
+                    throw Exception(ErrorCodes::NOT_IMPLEMENTED, "The 'partial_response=true' parameter is not supported");
+            }
 
             /// Dispatch by the trailing path segment only (e.g. "/query_range", "/query"), so the same
             /// endpoint works both bare ("/api/v1/query") and behind a configured prefix ("/prefix/api/v1/query").
@@ -625,6 +642,19 @@ public:
                 /// The format_query endpoint only parses and reformats the given PromQL expression,
                 /// so it doesn't need the TimeSeries table.
                 formatQuery(getOutputStream(response), params->get("query", ""));
+                return;
+            }
+
+            if (empty_result)
+            {
+                /// Like Prometheus, query_exemplars answers 204 No Content to an expression without a selector.
+                if (!validateEmptyResultRequest(uri_path))
+                {
+                    response.setStatusAndReason(Poco::Net::HTTPResponse::HTTP_NO_CONTENT, Poco::Net::HTTPResponse::HTTP_REASON_NO_CONTENT);
+                    response.setChunkedTransferEncoding(false);
+                    return;
+                }
+                writeString(*empty_result, getOutputStream(response));
                 return;
             }
 
@@ -806,7 +836,7 @@ private:
         out.setCompressionMethodHeader(method);
     }
 
-    /// These parameters change which series a client gets, so they are rejected and never ignored.
+    /// These parameters change which series a client gets, so they are rejected and never ignored, except on the endpoints with an empty result.
     static inline const NameSet unsupported_param_names{"extra_label", "extra_filters", "extra_filters[]"};
 
     /// Checks every value of a boolean parameter, because a client may repeat it.
@@ -828,6 +858,69 @@ private:
         if (false_values.contains(value))
             return false;
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Invalid value of the '{}' parameter: '{}', expected a boolean", name, value);
+    }
+
+    /// ClickHouse has no rules, alerts or exemplars, so these endpoints always return an empty result.
+    static std::optional<std::string_view> getEmptyResult(std::string_view uri_path)
+    {
+        if (uri_path.ends_with("/rules"))
+            return R"({"status":"success","data":{"groups":[]}})";
+        if (uri_path.ends_with("/alerts"))
+            return R"({"status":"success","data":{"alerts":[]}})";
+        if (uri_path.ends_with("/query_exemplars"))
+            return R"({"status":"success","data":[]})";
+        return std::nullopt;
+    }
+
+    std::optional<std::string_view> empty_result;
+
+    /// Rejects the malformed requests that Prometheus also rejects on the endpoints with an empty result.
+    /// Returns false for a query_exemplars expression without a selector, which has no result at all.
+    [[nodiscard]] bool validateEmptyResultRequest(std::string_view uri_path) const
+    {
+        if (uri_path.ends_with("/query_exemplars"))
+        {
+            String start = params->get("start", "");
+            String end = params->get("end", "");
+            Int64 start_time = start.empty() ? std::numeric_limits<Int64>::min() : parseTimeSeriesTimestamp(start, 3).value;
+            Int64 end_time = end.empty() ? std::numeric_limits<Int64>::max() : parseTimeSeriesTimestamp(end, 3).value;
+            if (end_time < start_time)
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "The 'end' timestamp must not be before the 'start' timestamp");
+
+            return validateExemplarsQuery(params->get("query", ""));
+        }
+        else if (uri_path.ends_with("/rules"))
+        {
+            String type = Poco::toLower(params->get("type", ""));
+            if (!type.empty() && type != "alert" && type != "record")
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Invalid value of the 'type' parameter: '{}', expected 'alert' or 'record'", type);
+
+            static const NameSet bool_values{"", "1", "t", "true", "0", "f", "false"};
+            String exclude_alerts = params->get("exclude_alerts", "");
+            if (!bool_values.contains(Poco::toLower(exclude_alerts)))
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Invalid value of the 'exclude_alerts' parameter: '{}', expected a boolean", exclude_alerts);
+
+            for (const auto & match : params->getAll("match[]"))
+            {
+                PrometheusQueryTree selector;
+                selector.parse(match);
+                const auto * root = selector.getRoot();
+                if (!root || (root->node_type != PrometheusQueryTree::NodeType::InstantSelector))
+                    throw Exception(ErrorCodes::BAD_ARGUMENTS, "The value {} of the 'match[]' parameter is not an instant selector", quoteString(match));
+            }
+
+            String group_limit = params->get("group_limit", "");
+            String group_next_token = params->get("group_next_token", "");
+            Int64 parsed_group_limit = 0;
+            if (!group_limit.empty() && (!tryParse(parsed_group_limit, group_limit.data(), group_limit.size()) || parsed_group_limit <= 0))
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                                "Invalid value of the 'group_limit' parameter: '{}', expected a positive integer", group_limit);
+
+            /// There are no rule groups, so no token is valid.
+            if (!group_next_token.empty())
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Invalid value of the 'group_next_token' parameter: '{}'", group_next_token);
+        }
+        return true;
     }
 
     /// Records the PromQL text in query_log unless the request or the user's profile sets its own log_comment.
@@ -949,8 +1042,8 @@ private:
         if (path.ends_with("/read"))
             return read_impl;
 
-        /// All other /api/v1/* endpoints (query, query_range, series, labels, label/<name>/values, metadata)
-        /// are served by the Query implementation, which itself returns 404 for unknown paths.
+        /// All other /api/v1/* endpoints (query, query_range, series, labels, label/<name>/values, metadata, rules, alerts,
+        /// query_exemplars) are served by the Query implementation, which itself returns 404 for unknown paths.
         return query_impl;
     }
 
