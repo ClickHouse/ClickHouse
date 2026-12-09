@@ -17,6 +17,14 @@ import { CloudOnlyBadge } from "/snippets/pt-BR/components/CloudOnlyBadge/CloudO
 
 Essas configurações estão disponíveis em [system.settings](/pt-BR/reference/system-tables/settings) e são autogeradas a partir do [código-fonte](https://github.com/ClickHouse/ClickHouse/blob/master/src/Core/Settings.cpp).
 
+## adaptive_aggregator_combine_arg_min_max {#adaptive_aggregator_combine_arg_min_max}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "Nova configuração para combinar linhas com a mesma chave no agregador adaptativo quando todas as funções de agregação forem argMax, argMin, max ou min pela mesma coluna."}]}]} />
+
+Permite que o agregador adaptativo (consulte `enable_adaptive_aggregator`) combine em uma única linha as linhas com a mesma chave que chegam próximas umas das outras, quando todas as funções de agregação forem `argMax`, `argMin`, `argAndMax`, `argAndMin`, `max` ou `min` pela mesma coluna do tipo inteiro, `Decimal32`, `Decimal64`, data, hora, `Enum` ou `IPv4`, opcionalmente com `any` e `count`. Com isso, consultas de desduplicação como `SELECT id, argMax(value, updated_at) FROM t GROUP BY id` usam menos memória e, muitas vezes, são executadas mais rapidamente, sobretudo quando a tabela está ordenada pela chave ou por tempo. Os resultados são os mesmos, exceto por qual linha, dentre várias com o mesmo valor de ordenação, é retornada por `argMax` ou `argMin`, e por qual linha fornece o valor de `any`: pode ser a linha selecionada por `argMax` ou `argMin`. De todo modo, a agregação paralela não define nenhum dos dois.
+
 ## adaptive_aggregator_disable_thaw {#adaptive_aggregator_disable_thaw}
 
 <SettingsInfoBlock type="Bool" default_value="0" />
@@ -47,7 +55,9 @@ O tamanho de memória em que o agregador adaptativo congela a tabela hash local 
 
 <SettingsInfoBlock type="Bool" default_value="0" />
 
-Grava o cabeçalho HTTP CORS.
+Adiciona o cabeçalho `Access-Control-Allow-Origin: *` às respostas da interface HTTP, permitindo que aplicações web servidas a partir de outra origem leiam os resultados da consulta no navegador.
+
+O cabeçalho só é adicionado se a requisição contiver o cabeçalho `Origin` e a configuração do servidor `http_options_response` não estiver definida. Como a configuração é lida das configurações do usuário autenticado, o cabeçalho não é adicionado às respostas de requisições cuja autenticação falhar.
 
 ## analyze_index_with_multiple_key_columns_per_condition {#analyze_index_with_multiple_key_columns_per_condition}
 
@@ -162,7 +172,7 @@ Tempo limite, em segundos, para uma única requisição do Arrow Flight. Esse li
 
 <SettingsInfoBlock type="UInt64" default_value="120000" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.10"},{"label": "120000"},{"label": "Tenta novamente requisições S3 de backup e restauração após um token expirado; 0 restaura o comportamento anterior."}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.8"},{"label": "120000"},{"label": "Tenta novamente requisições s3 de backup e restauração após um token expirado; 0 restaura o comportamento anterior."}]}, {"id": "row-2","items": [{"label": "26.10"},{"label": "120000"},{"label": "A alteração recebeu backport para a 26.8, onde está registrada."}]}]} />
 
 Tempo máximo, em milissegundos, durante o qual se tenta novamente uma requisição s3 cuja resposta indique `ExpiredToken` durante o backup ou a restauração. As retentativas também são interrompidas ao atingir `backup_restore_s3_retry_attempts`. O valor zero desativa essas retentativas. Como as respostas `HEAD` do AWS S3 expõem apenas um status HTTP genérico, essa retentativa não se aplica a requisições de metadados `HEAD`.
 
@@ -459,6 +469,27 @@ Valores possíveis:
 Melhora consultas FINAL ao evitar mesclagens entre partições diferentes.
 
 Quando ativado, em consultas SELECT FINAL, partes de partições diferentes não serão mescladas entre si. Em vez disso, a mesclagem ocorrerá separadamente apenas dentro de cada partição. Isso pode melhorar significativamente o desempenho das consultas ao trabalhar com tabelas particionadas.
+
+## drop_partition_removes_parts_immediately {#drop_partition_removes_parts_immediately}
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "Nova configuração. `DROP PARTITION`, `DROP PART`, `DETACH PARTITION|PART` e `REPLACE PARTITION` de uma tabela `MergeTree` mantêm as partes removidas por `old_parts_lifetime` segundos em vez de removê-las imediatamente"}]}]} />
+
+Se habilitada, estas consultas removem do disco imediatamente as partes que descartam:
+
+* `DROP PARTITION` e `DROP PART`
+* `DETACH PARTITION` e `DETACH PART`
+* `REPLACE PARTITION`
+
+Isso se aplica a tabelas `MergeTree` non-replicated. Tabelas replicadas sempre removem as partes imediatamente, assim como `REPLACE PARTITION` em uma tabela criada com a sintaxe obsoleta `MergeTree(date_column, ...)`.
+
+Caso contrário, as partes removidas tornam-se inativas e são excluídas após `old_parts_lifetime` segundos, assim como as partes de origem de uma mesclagem. Consultas em execução e leitores com uma lista inativa de partes ainda podem lê-las.
+
+Valores possíveis:
+
+* 0 - As partes removidas são excluídas após `old_parts_lifetime` segundos.
+* 1 - As partes removidas são excluídas imediatamente.
 
 ## dynamic_throw_on_type_mismatch {#dynamic_throw_on_type_mismatch}
 
@@ -893,13 +924,20 @@ Valores possíveis:
 
 * `auto` — `parallel_hash_join_threshold` decide, com base no número estimado de linhas na right table. Consulte essa configuração para o caso de uma junção sem estimativa.
 * `serial` — a tabela hash é uma única parte, preenchida por uma única thread, independentemente da estimativa.
-* `parallel` — a tabela hash é dividida em partes que até `max_threads` threads preenchem simultaneamente (uma thread com `max_threads = 1`), independentemente da estimativa.
+* `parallel` — a tabela hash é dividida em partes que até `max_threads` threads preenchem simultaneamente (uma thread com `max_threads = 1`), independentemente da estimativa. Nesse caso, um hash join Grace também divide a tabela hash de um bucket que carrega do disco, e os fluxos do pipeline de consulta que fazem a junção desse bucket o carregam em conjunto, em até `max_threads` threads. A junção não inicia nenhuma thread para isso: o carregamento é executado nas threads da consulta, assim como o restante do pipeline. Sob um limite de memória, isso exige mais memória do que o carregamento em uma única thread.
+
+  Um hash join Grace ainda carrega um bucket em uma única thread quando:
+
+  * a junção é executada em um único fluxo, como ocorre com `max_threads = 1`.
+  * os dados do lado direito do bucket formam uma única parte. Uma parte termina após o bloco que a faz atingir 8 MiB; portanto, um bucket com menos de 8 MiB é uma única parte, assim como um bucket gravado como um único bloco.
+  * `max_bytes_in_join` está definido ou `legacy_join_size_limits_trigger_spilling` está habilitado.
+  * a tabela hash dividida, ainda vazia, ocuparia mais de um quarto do limiar de spill (`max_bytes_before_external_join` ou `max_bytes_ratio_before_external_join`).
 
 Algumas junções sempre constroem uma única parte, qualquer que seja o valor:
 
 * junções de outros tipos, como `CROSS`;
 * uma junção com uma tabela `Join` ou um armazenamento chave-valor à direita;
-* cada bucket de um hash join Grace;
+* cada bucket de um hash join Grace, exceto os buckets que `parallel` carrega em várias threads;
 * o hash join com o qual `join_algorithm = 'auto'` começa quando a junção não pode fazer spill para o disco (por exemplo, com `max_bytes_before_external_join` e `max_bytes_ratio_before_external_join` ambos iguais a `0`) e pode passar para uma junção por mesclagem parcial;
 * cada junção por shard de `query_plan_join_shard_by_pk_ranges`.
 
@@ -997,6 +1035,14 @@ Desabilitada por padrão.
 Controla qual configuração a família de funções `JSONExtract` segue ao fazer o parsing de um valor de string JSON para `DateTime` ou `DateTime64`. Quando habilitada, o modo de parsing é obtido de [cast&#95;string&#95;to&#95;date&#95;time&#95;mode](/pt-BR/reference/settings/session-settings/cast-string#cast_string_to_date_time_mode), de forma consistente com `CAST`. Quando desabilitada, é obtido de [date&#95;time&#95;input&#95;format](/pt-BR/reference/settings/formats/date-time#date_time_input_format), como ocorria antes da versão 26.8.
 
 Quando o analisador sintático escolhido não consegue ler o valor, a função retorna o valor default do tipo (`1970-01-01 00:00:00`) sem gerar erro. Assim, uma divergência entre as duas configurações altera os valores extraídos de forma silenciosa.
+
+## json_use_optimized_type_conversion {#json_use_optimized_type_conversion}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "Nova configuração para habilitar a conversão otimizada entre tipos JSON, que evita a serialização e a interpretação completas quando apenas um subconjunto de caminhos é alterado."}]}]} />
+
+Quando habilitada, as conversões entre tipos JSON com parâmetros diferentes (caminhos tipados, regras de omissão) usam um caminho otimizado, que reutiliza por ponteiro as subcolunas inalteradas e aplica CAST somente aos caminhos alterados. Isso evita o pipeline completo de serialização para string seguida de interpretação a partir da string. Desative para forçar a conversão legada, baseada em formatação e interpretação, em todas as alterações de tipo JSON.
 
 ## kill_throw_if_noop {#kill_throw_if_noop}
 
@@ -1345,6 +1391,14 @@ a   Tuple(
 
 Priority da consulta. 1 - a mais alta; quanto maior o valor, menor a priority; 0 - não usar priorities.
 
+## pulsar_max_wait_ms {#pulsar_max_wait_ms}
+
+<SettingsInfoBlock type="Milliseconds" default_value="5000" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "5000"},{"label": "Nova configuração para o motor de armazenamento Pulsar: o tempo de espera na leitura do Pulsar antes de tentar novamente."}]}]} />
+
+O tempo de espera na leitura do Pulsar antes de tentar novamente.
+
 ## push_external_roles_in_interserver_queries {#push_external_roles_in_interserver_queries}
 
 <SettingsInfoBlock type="Bool" default_value="1" />
@@ -1453,7 +1507,7 @@ Quantidade mínima de bytes necessária para que a leitura remota (url, s3) faç
 
 Esta configuração permite especificar o padrão de renomeação para arquivos processados pela função de tabela `file`. Quando essa opção é definida, todos os arquivos lidos pela função de tabela `file` serão renomeados de acordo com o padrão especificado com placeholders, somente se o processamento dos arquivos for bem-sucedido.
 
-A renomeação grava na fonte; portanto, uma consulta que lê os arquivos com essa opção definida requer o privilégio `WRITE ON FILE`, além de `READ ON FILE`. `DESCRIBE` não compila o pipeline de leitura de dados que realiza a renomeação e, portanto, requer apenas `READ ON FILE`.
+A renomeação grava na fonte; portanto, uma consulta que lê os arquivos com essa opção definida requer o privilégio `WRITE ON FILE`, além de `READ ON FILE`, e é recusada no modo readonly (`readonly` maior que 0, o que está implícito em toda requisição HTTP GET). `DESCRIBE` não compila o pipeline de leitura de dados que realiza a renomeação e, portanto, nenhuma dessas duas restrições se aplica a ele.
 
 ### Placeholders {#placeholders}
 
@@ -1851,6 +1905,23 @@ nem as funções explícitas `intDiv`, `divideDecimal` e `divideOrNull`.
 A escolha fica registrada no SQL recém-enviado antes que as expressões sejam armazenadas em metadados de tabela, visões, funções SQL ou mutações.
 Definições existentes e consultas `ATTACH` mantêm a semântica de divisão original, independentemente desta configuração.
 
+## sql_security_view_isolation {#sql_security_view_isolation}
+
+<SettingsInfoBlock type="SQLSecurityViewIsolation" default_value="opaque" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "opaque"},{"label": "Nova configuração"}]}]} />
+
+Define o que uma visão `SQL SECURITY DEFINER` ou `NONE` que oculta linhas do usuário que a lê aproveita da consulta desse usuário.
+
+Valores possíveis:
+
+* `opaque` — Nada. A visão é lida por completo, e as condições da consulta são aplicadas ao seu resultado.
+* `key_lookup` — As condições da forma `column = constant` e `column IN (constants)`, se `column` for uma coluna da chave primária ou da chave de particionamento da tabela `MergeTree` lida pela visão. Essas condições são aplicadas dentro da visão.
+
+`key_lookup` sacrifica o isolamento em favor do desempenho. Pela quantidade de dados que uma consulta lê, o usuário pode descobrir se as linhas ocultas pela visão contêm um determinado valor de uma coluna-chave. Não use esse valor se os valores das colunas de chave forem confidenciais.
+
+O valor definido pelo usuário que lê a visão é ignorado. A configuração só tem efeito nas configurações do definer da visão ou, no caso de uma visão `SQL SECURITY NONE`, no perfil padrão.
+
 ## statistics_max_set_size_for_exact_selectivity_estimation {#statistics_max_set_size_for_exact_selectivity_estimation}
 
 <SettingsInfoBlock type="UInt64" default_value="10000" />
@@ -2047,6 +2118,19 @@ Resultado:
 
 Percorre os dados congelados (diretório shadow), além dos dados da própria tabela, ao consultar system.remote&#95;data&#95;paths
 
+## truncate_removes_parts_immediately {#truncate_removes_parts_immediately}
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "Nova configuração. O `TRUNCATE` de uma tabela `MergeTree` mantém as partes removidas por `old_parts_lifetime` segundos em vez de removê-las imediatamente"}]}]} />
+
+Se habilitada, o `TRUNCATE` de uma tabela `MergeTree` non-replicated remove imediatamente do disco as partes truncadas. Caso contrário, elas se tornam inativas e são removidas após `old_parts_lifetime` segundos, assim como as partes de origem de uma mesclagem, para que consultas em execução e leitores com uma lista inativa de partes ainda possam lê-las. Tabelas replicadas sempre removem as partes imediatamente.
+
+Valores possíveis:
+
+* 0 - As partes truncadas são removidas após `old_parts_lifetime` segundos.
+* 1 - As partes truncadas são removidas imediatamente.
+
 ## union_default_mode {#union_default_mode}
 
 Define um modo para combinar os resultados de consultas `SELECT`. A configuração só é usada com [UNION](/pt-BR/reference/statements/select/union) quando `UNION ALL` ou `UNION DISTINCT` não é especificado explicitamente.
@@ -2108,6 +2192,21 @@ transação nesta réplica. Ao expirar esse tempo, eles lançam `TIMEOUT_EXCEEDE
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.10"},{"label": "1"},{"label": "Nova configuração de consulta: peso base de agendamento de uma consulta dentro de sua carga de trabalho, usado pelo scheduler de carga de trabalho `fair`."}]}]} />
 
 Peso base de agendamento da consulta dentro de sua carga de trabalho, usado pelo scheduler de carga de trabalho `fair` (veja a configuração de carga de trabalho `scheduler`). Consultas com peso maior recebem uma parcela proporcionalmente maior de um recurso compartilhado por tempo (CPU, E/S) quando competem dentro da mesma carga de trabalho. É ignorado pelo scheduler padrão `fifo`. Um valor não positivo (`<= 0`) não faz sentido para a divisão justa e é tratado como o padrão `1.0`.
+
+## window_sliding_aggregation_min_frame_rows {#window_sliding_aggregation_min_frame_rows}
+
+<SettingsInfoBlock type="UInt64" default_value="1000" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1000"},{"label": "Nova configuração. Funções de agregação sobre quadros longos de janela deslizante são calculadas a partir de estados de agregação parciais mesclados."}]}]} />
+
+O menor quadro de janela, em linhas, a partir do qual uma função de agregação sobre um quadro com início móvel (por exemplo, `sum(x) OVER (ORDER BY t ROWS BETWEEN 10000 PRECEDING AND CURRENT ROW)`) é calculada a partir de estados de agregação parciais mesclados, em vez de somar novamente todas as linhas do quadro a cada linha. Dessa forma, o custo por linha não cresce com o tamanho do quadro.
+
+Aplica-se a funções de agregação com um estado pequeno e de tamanho fixo, como `sum`, `avg`, `min`, `max` ou `stddevPop` sobre números. Outras funções, quadros que começam em `UNBOUNDED PRECEDING` e quadros mais curtos continuam sendo calculados como antes. Os resultados de funções sobre valores de ponto flutuante podem diferir nos últimos dígitos, assim como ocorre entre um `GROUP BY` executado em uma única thread e em várias threads.
+
+Valores possíveis:
+
+* 0 — Desabilitado.
+* Um inteiro positivo — O menor quadro, em linhas, calculado a partir de estados de agregação parciais.
 
 ## workload {#workload}
 

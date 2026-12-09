@@ -263,7 +263,7 @@ MutableColumnConstPtr DataTypeTuple::createColumnConst(size_t size, const Field 
 
 bool DataTypeTuple::equals(const IDataType & rhs) const
 {
-    if (typeid(rhs) != typeid(*this))
+    if (!typeidEquals(typeid(rhs), typeid(*this)))
         return false;
 
     const DataTypeTuple & rhs_tuple = static_cast<const DataTypeTuple &>(rhs);

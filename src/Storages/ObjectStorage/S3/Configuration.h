@@ -14,8 +14,13 @@
 #include <Common/SecretString.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/IObjectStorage.h>
 
+#include <span>
+#include <string_view>
+
 namespace DB
 {
+
+struct Settings;
 
 struct S3StorageParsedArguments : private StorageParsedArguments
 {
@@ -84,10 +89,24 @@ struct S3StorageParsedArguments : private StorageParsedArguments
     HTTPHeaderEntries headers_from_ast;
     String path_suffix;
 
+    /// Set by the native GCS configuration (`StorageGCSConfiguration`): a URL on the virtual-hosted form
+    /// of the default GCS host, `https://<bucket>.storage.googleapis.com/<key>`, takes the bucket from the
+    /// host and the key from the whole path. The generic `S3::URI` parser does not know this host and would
+    /// take the first path component as the bucket (and validate it as one). The host is compared case-insensitively,
+    /// and the bucket is validated by the GCS naming rules rather than the S3 ones.
+    bool recognize_gcs_virtual_hosted_urls = false;
+
+    /// Key-value arguments that a derived configuration reads itself after `fromAST`, accepted on top of the `s3` ones.
+    std::span<const std::string_view> extra_key_value_argument_names;
+
+    /// `endpoint_settings_url` receives the URL to select the `<s3>` endpoint section by: the URL as written (after
+    /// `url_scheme_mappers`), even when the bucket and the key were taken from a rewritten form of it.
+    S3::URI parseURI(const String & url_str, const Settings & settings, String & endpoint_settings_url) const;
+
 public:
     void fromNamedCollection(const NamedCollection & collection, ContextPtr context);
     void fromDisk(const DiskPtr & disk, ASTs & args, ContextPtr context, bool with_structure);
-    void fromAST(ASTs & args, ContextPtr context, bool with_structure);
+    void fromAST(ASTs & args, ContextPtr context, bool with_structure, bool is_replayed_definition);
     S3StorageParsedArguments() = default;
 };
 
@@ -170,6 +189,11 @@ public:
     SecretString biglake_service_account_key;
 
 protected:
+    /// See `S3StorageParsedArguments::recognize_gcs_virtual_hosted_urls`.
+    bool recognize_gcs_virtual_hosted_urls = false;
+    /// See `S3StorageParsedArguments::extra_key_value_argument_names`.
+    std::span<const std::string_view> extra_key_value_argument_names;
+
     const Paths & getPathsImpl() const override TSA_REQUIRES_SHARED(paths_mutex) { return keys; }
     void setPathsImpl(const Paths & paths) override TSA_REQUIRES(paths_mutex)
     {
@@ -178,12 +202,12 @@ protected:
 
     void fromDisk(const String & disk_name, ASTs & args, ContextPtr context, bool with_structure) override;
 
-private:
-    void initializeFromParsedArguments(S3StorageParsedArguments && parsed_arguments);
+    void fromAST(ASTs & args, ContextPtr context, bool with_structure) override;
 
     void fromNamedCollection(const NamedCollection & collection, ContextPtr context) override;
 
-    void fromAST(ASTs & args, ContextPtr context, bool with_structure) override;
+private:
+    void initializeFromParsedArguments(S3StorageParsedArguments && parsed_arguments);
 };
 }
 

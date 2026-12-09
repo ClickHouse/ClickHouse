@@ -1,9 +1,8 @@
 #include <Functions/FunctionFactory.h>
 
 #include <Functions/TimeSeries/TimeSeriesTagsFunctionHelpers.h>
-#include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeString.h>
-#include <DataTypes/DataTypeTuple.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ContextTimeSeriesTagsCollector.h>
 
@@ -16,7 +15,7 @@ namespace ErrorCodes
     extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
 }
 
-/// Function timeSeriesIdToTags(id) returns Array(Tuple(String, String)) containing the names and values of tags associated with
+/// Function timeSeriesIdToTags(id) returns Map(String, String) containing the names and values of tags associated with
 /// a specified identifier `id`.
 class FunctionTimeSeriesIdToTags final : public IFunction
 {
@@ -58,7 +57,7 @@ public:
     /// signature string as a validator.
     [[nodiscard]] String getSignatureString() const override
     {
-        return "(UInt64 | UInt128 | UUID | FixedString) -> Array(Tuple(String, String))";
+        return "(UInt64 | UInt128 | UUID | FixedString) -> Map(String, String)";
     }
 
     [[nodiscard]] DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
@@ -73,7 +72,7 @@ public:
     [[nodiscard]] DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
     {
         checkArgumentTypes(arguments);
-        return std::make_shared<DataTypeArray>(std::make_shared<DataTypeTuple>(DataTypes{std::make_shared<DataTypeString>(), std::make_shared<DataTypeString>()}));
+        return std::make_shared<DataTypeMap>(std::make_shared<DataTypeString>(), std::make_shared<DataTypeString>());
     }
 
     static void checkArgumentTypes(const ColumnsWithTypeAndName & arguments)
@@ -112,10 +111,10 @@ See also function [timeSeriesStoreTags()](/reference/functions/regular-functions
     };
     FunctionDocumentation::ReturnedValue returned_value = {
         R"(
-Returns an array of pairs `(tag_name, tag_value)`.
-The returned array is always sorted by `tag_name` and never contains the same `tag_name` more than once.
+Returns a map of tag names to tag values.
+The returned map is always sorted by tag name and never contains the same tag name more than once.
         )",
-        {"Array(Tuple(String, String))"}
+        {"Map(String, String)"}
     };
     FunctionDocumentation::Examples examples = {
     {
@@ -127,9 +126,9 @@ SELECT 8374283493092 AS id,
        timeSeriesIdToTags(same_id)
         )",
         R"(
-┌────────────id─┬───────same_id─┬─throwIf(notEquals(same_id, id))─┬─timeSeriesIdToTags(same_id)────────────────────────────────────────┐
-│ 8374283493092 │ 8374283493092 │                               0 │ [('__name__','http_requests_count'),('env','dev'),('region','eu')] │
-└───────────────┴───────────────┴─────────────────────────────────┴────────────────────────────────────────────────────────────────────┘
+┌────────────id─┬───────same_id─┬─throwIf(notEquals(same_id, id))─┬─timeSeriesIdToTags(same_id)──────────────────────────────────┐
+│ 8374283493092 │ 8374283493092 │                               0 │ {'__name__':'http_requests_count','env':'dev','region':'eu'} │
+└───────────────┴───────────────┴─────────────────────────────────┴──────────────────────────────────────────────────────────────┘
         )"
     }
     };

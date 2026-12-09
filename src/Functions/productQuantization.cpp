@@ -13,8 +13,12 @@
 #include <Common/ProductQuantizer.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/assert_cast.h>
+#include <base/defines.h>
 
 #include <cstring>
+#include <memory>
+#include <mutex>
+#include <vector>
 
 namespace DB
 {
@@ -167,16 +171,73 @@ public:
 
         auto col_res = ColumnFloat32::create(input_rows_count);
         auto & res_data = col_res->getData();
-        /// Prepare the ADC lookup tables once for a constant codebook (stride 0); rebuild per row for a per-row codebook.
-        ProductQuantizer::QueryPtr query;
-        for (size_t row = 0; row < input_rows_count; ++row)
+        if (codebook.stride == 0)
         {
-            if (!query || codebook.stride != 0)
-                query = ProductQuantizer::prepareQuery(codebook.row(row), dimensions, m, nbits, vectors.data(), is_l2);
-            res_data[row] = ProductQuantizer::distance(*query, reinterpret_cast<const char *>(&chars[row * n]));
+            const SharedQuery query = getPreparedQuery(arguments[1].column, codebook.data, dimensions, m, nbits, vectors.data(), is_l2);
+            for (size_t row = 0; row < input_rows_count; ++row)
+                res_data[row] = ProductQuantizer::distance(*query, reinterpret_cast<const char *>(&chars[row * n]));
+        }
+        else
+        {
+            for (size_t row = 0; row < input_rows_count; ++row)
+            {
+                const auto query = ProductQuantizer::prepareQuery(codebook.row(row), dimensions, m, nbits, vectors.data(), is_l2);
+                res_data[row] = ProductQuantizer::distance(*query, reinterpret_cast<const char *>(&chars[row * n]));
+            }
         }
         return col_res;
     }
+
+private:
+    using SharedQuery = std::shared_ptr<const ProductQuantizer::Query>;
+
+    struct PreparedQuery
+    {
+        explicit PreparedQuery(ColumnPtr codebook_) : codebook(std::move(codebook_)) {}
+
+        ColumnPtr codebook; /// Keeps the column alive, so that its address is not reused while the entry exists.
+        std::once_flag once;
+        SharedQuery query;
+    };
+
+    SharedQuery getPreparedQuery(const ColumnPtr & codebook_argument, const float * codebook, UInt64 dimensions, UInt64 m,
+        UInt64 nbits, const float * reference, bool is_l2) const
+    {
+        const ColumnPtr & codebook_column = assert_cast<const ColumnConst &>(*codebook_argument).getDataColumnPtr();
+        std::shared_ptr<PreparedQuery> entry;
+        {
+            std::lock_guard lock(prepared_queries_mutex);
+            /// A codebook referenced only by this cache belongs to a part reader that is gone.
+            std::erase_if(prepared_queries, [](const auto & cached) { return cached->codebook->use_count() == 1; });
+            for (const auto & cached : prepared_queries)
+            {
+                if (cached->codebook.get() == codebook_column.get())
+                {
+                    entry = cached;
+                    break;
+                }
+            }
+            if (!entry)
+            {
+                if (prepared_queries.size() >= MAX_PREPARED_QUERIES)
+                    prepared_queries.erase(prepared_queries.begin());
+                entry = std::make_shared<PreparedQuery>(codebook_column);
+                prepared_queries.push_back(entry);
+            }
+        }
+
+        std::call_once(entry->once, [&]
+        {
+            entry->query = ProductQuantizer::prepareQuery(codebook, dimensions, m, nbits, reference, is_l2);
+        });
+        return entry->query;
+    }
+
+    /// The optimizer builds one object per rewritten scan, and arguments 2-6 are constants of that scan, so the tables
+    /// depend only on the codebook, which the reader of a part passes to all its blocks as the same column.
+    static constexpr size_t MAX_PREPARED_QUERIES = 128;
+    mutable std::mutex prepared_queries_mutex;
+    mutable VectorWithMemoryTracking<std::shared_ptr<PreparedQuery>> prepared_queries TSA_GUARDED_BY(prepared_queries_mutex);
 };
 
 FunctionOverloadResolverPtr createInternalFunctionPQDistanceResolver()

@@ -5,6 +5,7 @@
 #include <Common/Exception.h>
 #include <Common/Jemalloc.h>
 #include <Common/filesystemHelpers.h>
+#include <Server/CloudPlacementInfo.h>
 
 #include <Poco/Exception.h>
 #include <Poco/Glob.h>
@@ -24,7 +25,9 @@
 #include <set>
 #include <string_view>
 
+#if !defined(OS_WINDOWS)
 #include <pwd.h>
+#endif
 #include <unistd.h>
 
 namespace fs = std::filesystem;
@@ -176,6 +179,7 @@ public:
         addDisks();
         addKeeper();
         addDistributedCache();
+        addPlacementFiles();
         addLogs();
         addCertificates();
         addKerberosProfiles();
@@ -798,6 +802,28 @@ private:
         addKeyLocation("distributed_cache_client.certificate_chain_path", Access::ReadOnly, runtime_directory);
     }
 
+    /// The files with the availability zone and the region, which `PlacementInfo` reads after the filesystem is
+    /// isolated. Without them the availability zone is empty, and everything that uses it, as the distributed cache
+    /// client, runs as if there was none. The directory of each file, as a node agent can write it again, except in
+    /// `/` or `/tmp`, where only the file is. An empty path is no file for `PlacementInfo`, so nothing is visible for it.
+    void addPlacementFiles()
+    {
+        const std::string prefix = PlacementInfo::PLACEMENT_CONFIG_PREFIX;
+        if (!config.has(prefix) || config.getBool(prefix + ".use_imds", false))
+            return;
+        auto add_file = [&](const std::string & value_key, const std::string & file_key, const std::string & default_file)
+        {
+            if (!config.getString(prefix + "." + value_key, "").empty())
+                return;
+            const std::string file = config.getString(prefix + "." + file_key, default_file);
+            if (!file.empty())
+                addLocation(absolute(file, runtime_directory), Access::ReadOnly, fmt::format("`{}.{}`", prefix, file_key),
+                    /* only_file_in_shared_directory = */ true, /* skip_unreachable = */ true);
+        };
+        add_file("availability_zone", "availability_zone_from_file", PlacementInfo::DEFAULT_AZ_FILE_PATH);
+        add_file("region", "region_from_file", PlacementInfo::DEFAULT_REGION_FILE_PATH);
+    }
+
     /// With the targets of the links, as a log file can be a link to another directory.
     /// The paths of the logs are relative to the directories that `BaseDaemon::initialize` opens them in: `stderr` and
     /// `stdout` in `startup_directory`, and the logs and the pid file after it has changed to `logDirectory`.
@@ -843,7 +869,7 @@ private:
         return core_path.empty() ? data_path / "cores" : absolute(core_path, logDirectory());
     }
 
-    /// The same lookup as in `Server::main`: a relative path is relative to the working directory, or, if there is no
+    /// The same lookup as in `createHDFSClient`: a relative path is relative to the working directory, or, if there is no
     /// such file, to the directory of the main configuration, if the file is there.
     void addHdfsConfig()
     {
@@ -859,7 +885,7 @@ private:
         }
 
         /// The credentials of Kerberos, in `hdfs` and in the sections `hdfs_<user>` for the users of HDFS, as
-        /// `HDFSBuilderWrapper::loadFromConfig` reads them. The cache of the tickets is written to, also as a new
+        /// `createHDFSClient` reads them. The cache of the tickets is written to, also as a new
         /// file in its directory; its name can have the type of the cache in front, as in `FILE:/tmp/krb5cc`.
         std::vector<std::string> sections = {"hdfs"};
         Poco::Util::AbstractConfiguration::Keys top_level_keys;
@@ -971,6 +997,8 @@ private:
         if (const char * value = std::getenv("HOME")) // NOLINT(concurrency-mt-unsafe)
             home = value;
 
+        /// There is no user database on Windows, and the filesystem is not isolated there anyway.
+#if !defined(OS_WINDOWS)
         if (home.empty())
         {
             passwd entry{};
@@ -979,6 +1007,7 @@ private:
             if (getpwuid_r(getuid(), &entry, buffer.data(), buffer.size(), &result) == 0 && result && result->pw_dir)
                 home = result->pw_dir;
         }
+#endif
 
         return Poco::trim(home);
     }
@@ -1071,6 +1100,11 @@ private:
             addKey(key, Access::ReadOnly, runtime_directory);
         for (const auto & key : getMultipleKeys("filesystem_isolation_paths", "read_write"))
             addKey(key, Access::ReadWrite, runtime_directory);
+        /// Writable, and executable: what the server writes there can be run, which the isolation otherwise prevents.
+        /// For a path that the server also writes to on its own, such as `dynamic_user_defined_executable_functions_path`
+        /// for the programs that drivers generate, this one wins (see `planMounts`).
+        for (const auto & key : getMultipleKeys("filesystem_isolation_paths", "read_write_executable"))
+            addKey(key, Access::ReadWriteExecutable, runtime_directory);
     }
 };
 

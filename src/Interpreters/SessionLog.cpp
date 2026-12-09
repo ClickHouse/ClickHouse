@@ -162,6 +162,13 @@ ColumnsDescription SessionLogElement::getColumnsDescription()
             "Time from which the TLS client certificate is valid. NULL if no certificate was presented."},
         {"certificate_not_after", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeDateTime64>(0, "UTC")),
             "Time after which the TLS client certificate expires. NULL if no certificate was presented."},
+
+        {"tls_sni", lc_string_datatype,
+            "The server name that the client asked for in the Server Name Indication (SNI) extension of the TLS handshake. "
+            "It shows which host name the client used to address the server. Empty if the connection was not secure or the client sent no SNI."},
+        {"http_host", lc_string_datatype,
+            "HTTP header `Host` of the HTTP request that logged in. It shows which host name (and, possibly, port) the client used to address the server. "
+            "Empty if the login was not over HTTP."},
     };
 }
 
@@ -236,6 +243,9 @@ void SessionLogElement::appendToBlock(MutableColumns & columns) const
         columns[i++]->insertDefault();
         columns[i++]->insertDefault();
     }
+
+    columns[i++]->insertData(client_info.tls_sni.data(), client_info.tls_sni.length());
+    columns[i++]->insertData(client_info.http_host.data(), client_info.http_host.length());
 }
 
 void SessionLog::addLoginSuccess(const UUID & auth_id,

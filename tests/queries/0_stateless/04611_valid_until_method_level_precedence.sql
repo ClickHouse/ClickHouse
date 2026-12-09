@@ -8,16 +8,16 @@
 -- unconditionally, silently discarding the per-method clause. The stored deadline is asserted through
 -- `system.users` (its display in `SHOW CREATE USER` is server-time-zone-dependent). `valid_until[i]`
 -- follows the authentication method declaration order.
--- 2035-01-01 00:00:00 UTC = 2051222400, 2040-01-01 00:00:00 UTC = 2208988800.
+-- 2100-01-01 00:00:00 UTC = 4102444800, 2105-01-01 00:00:00 UTC = 4260211200.
 
 DROP USER IF EXISTS user_04611_a, user_04611_b, user_04611_c, user_04611_d;
 
 -- CREATE USER: absolute user-level VALID UNTIL with an explicit method-level VALID UNTIL.
--- Method 1 (no own clause) takes the user-level 2035 deadline; method 2 keeps its own 2040 deadline.
+-- Method 1 (no own clause) takes the user-level 2100 deadline; method 2 keeps its own 2105 deadline.
 CREATE USER user_04611_a
-    VALID UNTIL '2035-01-01 00:00:00 UTC'
+    VALID UNTIL '2100-01-01 00:00:00 UTC'
     IDENTIFIED WITH plaintext_password BY 'p1',
-                    plaintext_password BY 'p2' VALID UNTIL '2040-01-01 00:00:00 UTC';
+                    plaintext_password BY 'p2' VALID UNTIL '2105-01-01 00:00:00 UTC';
 SELECT length(valid_until), toUInt32(valid_until[1]), toUInt32(valid_until[2])
 FROM system.users WHERE name = 'user_04611_a';
 
@@ -43,11 +43,11 @@ SELECT length(valid_until),
        valid_until[2] BETWEEN now() + INTERVAL 29 DAY AND now() + INTERVAL 31 DAY
 FROM system.users WHERE name = 'user_04611_c';
 
--- Same as above for the absolute VALID UNTIL form: pre-existing method takes 2035, added method keeps 2040.
+-- Same as above for the absolute VALID UNTIL form: pre-existing method takes 2100, added method keeps 2105.
 CREATE USER user_04611_d IDENTIFIED WITH plaintext_password BY 'p1';
 ALTER USER user_04611_d
-    VALID UNTIL '2035-01-01 00:00:00 UTC'
-    ADD IDENTIFIED WITH plaintext_password BY 'p2' VALID UNTIL '2040-01-01 00:00:00 UTC';
+    VALID UNTIL '2100-01-01 00:00:00 UTC'
+    ADD IDENTIFIED WITH plaintext_password BY 'p2' VALID UNTIL '2105-01-01 00:00:00 UTC';
 SELECT length(valid_until), toUInt32(valid_until[1]), toUInt32(valid_until[2])
 FROM system.users WHERE name = 'user_04611_d';
 

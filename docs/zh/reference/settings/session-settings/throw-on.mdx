@@ -43,6 +43,14 @@ import { ExperimentalBadge } from "/snippets/zh/components/ExperimentalBadge/Exp
   如果你想了解修改 [`max_partitions_per_insert_block`](/zh/reference/settings/session-settings/max-partitions#max_partitions_per_insert_block) 会对用户产生什么影响，此设置会很有帮助。
 </Tip>
 
+## throw_on_unknown_storage_setting {#throw_on_unknown_storage_setting}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "新增设置，可配合 `compatibility` 设置恢复 26.10 之前的行为。"}]}, {"id": "row-2","items": [{"label": "26.10"},{"label": "1"},{"label": "拒绝 `File`、`URL`、`S3` 及 `Log` 家族表的 `SETTINGS` 子句中根本不属于任何设置的名称"}]}]} />
+
+当 `File`、`URL`、`S3`、`AzureBlobStorage`、`HDFS` 引擎以及 `Log` 家族表的 `CREATE TABLE` 语句中，`SETTINGS` 子句包含既非表引擎设置、也非查询设置的名称 (例如拼写错误或 `MergeTree` 设置) 时，抛出异常。若禁用此设置，则与 26.10 版本之前的行为一致：此类名称会被忽略，并在服务器日志中记录一条 Warning。该检查仅适用于新的表定义：对于已包含此类名称的现有表，无论此设置取值如何，均会正常加载。
+
 ## throw_on_unsupported_query_inside_transaction {#throw_on_unsupported_query_inside_transaction}
 
 <ExperimentalBadge />

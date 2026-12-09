@@ -10,8 +10,10 @@ namespace ErrorCodes
     extern const int ZSTD_DECODER_FAILED;
 }
 
-ZstdInflatingReadBuffer::ZstdInflatingReadBuffer(std::unique_ptr<ReadBuffer> in_, size_t buf_size, char * existing_memory, size_t alignment, int zstd_window_log_max)
+ZstdInflatingReadBuffer::ZstdInflatingReadBuffer(
+    std::unique_ptr<ReadBuffer> in_, size_t buf_size, char * existing_memory, size_t alignment, int zstd_window_log_max, bool throw_on_truncated_input_)
     : CompressedReadBufferWrapper(std::move(in_), buf_size, existing_memory, alignment)
+    , throw_on_truncated_input(throw_on_truncated_input_)
 {
     dctx.reset(ZSTD_createDCtx());
     input = {nullptr, 0, 0};
@@ -80,6 +82,14 @@ bool ZstdInflatingReadBuffer::nextImpl()
         /// If end of file is reached, fill eof variable and return true if there is some data in buffer, otherwise return false
         if (in->eof())
         {
+            /// The decoder returns zero when a frame is completely decoded and flushed. Otherwise it expects more input:
+            /// the rest of a block, the next block, or the checksum of the frame.
+            if (throw_on_truncated_input && ret != 0)
+                throw Exception(
+                    ErrorCodes::ZSTD_DECODER_FAILED,
+                    "ZSTD stream is truncated: unexpected end of input inside of a frame{}",
+                    getExceptionEntryWithFileName(*in));
+
             eof_flag = true;
             return !working_buffer.empty();
         }

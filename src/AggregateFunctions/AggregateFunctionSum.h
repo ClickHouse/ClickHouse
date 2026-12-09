@@ -568,7 +568,7 @@ enum AggregateFunctionSumType
 };
 /// Counts the sum of the numbers.
 template <typename T, typename TResult, typename Data, AggregateFunctionSumType Type>
-class AggregateFunctionSum final : public IAggregateFunctionDataHelper<Data, AggregateFunctionSum<T, TResult, Data, Type>>
+class AggregateFunctionSum final : public IAggregateFunctionDataHelperWithLookupTable8<Data, AggregateFunctionSum<T, TResult, Data, Type>>
 {
 public:
     static constexpr bool DateTime64Supported = false;
@@ -587,17 +587,17 @@ public:
     }
 
     explicit AggregateFunctionSum(const DataTypes & argument_types_)
-        : IAggregateFunctionDataHelper<Data, AggregateFunctionSum<T, TResult, Data, Type>>(argument_types_, {}, createResultType(0))
+        : IAggregateFunctionDataHelperWithLookupTable8<Data, AggregateFunctionSum<T, TResult, Data, Type>>(argument_types_, {}, createResultType(0))
     {}
 
     AggregateFunctionSum(const IDataType & data_type, const DataTypes & argument_types_)
-        : IAggregateFunctionDataHelper<Data, AggregateFunctionSum<T, TResult, Data, Type>>(argument_types_, {}, createResultType(getDecimalScale(data_type)))
+        : IAggregateFunctionDataHelperWithLookupTable8<Data, AggregateFunctionSum<T, TResult, Data, Type>>(argument_types_, {}, createResultType(getDecimalScale(data_type)))
     {}
 
     /// For result types that are backed by `TResult` but are not `TResult` itself, such as the
     /// `Interval` data types, which are backed by `Int64`.
     AggregateFunctionSum(const DataTypes & argument_types_, const DataTypePtr & result_type_)
-        : IAggregateFunctionDataHelper<Data, AggregateFunctionSum<T, TResult, Data, Type>>(argument_types_, {}, result_type_)
+        : IAggregateFunctionDataHelperWithLookupTable8<Data, AggregateFunctionSum<T, TResult, Data, Type>>(argument_types_, {}, result_type_)
     {}
 
     static DataTypePtr createResultType(UInt32 scale_)

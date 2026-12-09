@@ -65,7 +65,7 @@ template <bool has_limit>
 void GroupConcatData::insert(const IColumn * column, const SerializationPtr & serialization, size_t row_num, Arena * arena)
 {
     WriteBufferFromOwnString buff;
-    serialization->serializeText(*column, row_num, buff, {});
+    serialization->serializeText(*column, row_num, buff, getDefaultFormatSettings());
     insertString<has_limit>(buff.stringView(), arena);
 }
 

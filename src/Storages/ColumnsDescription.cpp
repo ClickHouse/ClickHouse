@@ -398,7 +398,7 @@ void attachQuantizeSerializationIfNeeded(ColumnDescription & column)
 
     /// Idempotent: do not wrap twice if the column is re-added (e.g. when copying a ColumnsDescription).
     const auto * existing = column.type->getCustomSerialization();
-    if (existing && typeid(*existing) == typeid(SerializationQuantizedVector))
+    if (existing && typeidEquals(typeid(*existing), typeid(SerializationQuantizedVector)))
         return;
 
     const auto * array_type = typeid_cast<const DataTypeArray *>(column.type.get());
@@ -1589,6 +1589,8 @@ std::optional<Block> validateDefaultsWithAnalyzer(ASTPtr default_expr_list, cons
     }
 
     auto execution_context = Context::createCopy(context);
+    /// Column defaults are stored SQL: read table names in them as written.
+    execution_context->setAllowCompoundTableIdentifierQualification(false);
 
     NameSet table_column_names;
     table_column_names.reserve(all_columns.size());

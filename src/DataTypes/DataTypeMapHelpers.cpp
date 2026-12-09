@@ -126,7 +126,7 @@ struct KeyMatcherLowCardinality
 /// shortcut to prefer over the scan.
 template <typename Matcher>
 void findKeyPositions(
-    const ColumnArray::Offsets & offsets,
+    ColumnArray::OffsetsView offsets,
     const Matcher & matcher,
     size_t start,
     size_t end,
@@ -171,7 +171,7 @@ std::optional<std::string_view> tryGetStringKey(const IColumn & key)
 /// Returns false if the key column types are not supported, leaving it to the generic matcher.
 bool tryFindKeyPositionsLowCardinality(
     const IColumn & keys_column,
-    const ColumnArray::Offsets & offsets,
+    ColumnArray::OffsetsView offsets,
     const IColumn & key,
     size_t start,
     size_t end,
@@ -210,7 +210,7 @@ bool tryFindKeyPositionsLowCardinality(
 /// then calls findKeyPositions with that matcher.
 void findKeyPositionsDispatch(
     const IColumn & keys_column,
-    const ColumnArray::Offsets & offsets,
+    ColumnArray::OffsetsView offsets,
     const IColumn & key,
     size_t start,
     size_t end,
@@ -303,7 +303,7 @@ void findKeyPositionsDispatch(
 void extractValuesGeneric(
     const IColumn & values_column,
     IColumn & result,
-    const PaddedPODArray<size_t> & matched_positions)
+    PaddedSpan<const size_t> matched_positions)
 {
     result.reserve(result.size() + matched_positions.size());
     for (size_t pos : matched_positions)
@@ -323,7 +323,7 @@ template <typename ColumnType>
 void extractValuesVector(
     const ColumnType & values_column,
     ColumnType & result,
-    const PaddedPODArray<size_t> & matched_positions,
+    PaddedSpan<const size_t> matched_positions,
     const NullMap * src_null_map = nullptr,
     NullMap * dst_null_map = nullptr)
 {
@@ -361,7 +361,7 @@ void extractValuesVector(
 void extractValuesString(
     const ColumnString & values_column,
     ColumnString & result,
-    const PaddedPODArray<size_t> & matched_positions,
+    PaddedSpan<const size_t> matched_positions,
     const NullMap * src_null_map = nullptr,
     NullMap * dst_null_map = nullptr)
 {
@@ -419,7 +419,7 @@ void extractValuesString(
 void extractValuesFixedString(
     const ColumnFixedString & values_column,
     ColumnFixedString & result,
-    const PaddedPODArray<size_t> & matched_positions,
+    PaddedSpan<const size_t> matched_positions,
     const NullMap * src_null_map = nullptr,
     NullMap * dst_null_map = nullptr)
 {
@@ -458,7 +458,7 @@ void extractValuesFixedString(
 void extractValuesDispatch(
     const IColumn & values_column,
     IColumn & result,
-    const PaddedPODArray<size_t> & matched_positions)
+    PaddedSpan<const size_t> matched_positions)
 {
     /// Unwrap Nullable if present to get the underlying data column and null maps.
     const IColumn * data_column = &values_column;

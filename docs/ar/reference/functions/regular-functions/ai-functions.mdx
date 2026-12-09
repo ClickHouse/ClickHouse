@@ -29,6 +29,7 @@ doc_type: 'reference'
 * **فرض الحصص**: حدود لكل استعلام على الرموز ([`ai_function_max_input_tokens_per_query`](/ar/reference/settings/session-settings/ai-function#ai_function_max_input_tokens_per_query), [`ai_function_max_output_tokens_per_query`](/ar/reference/settings/session-settings/ai-function#ai_function_max_output_tokens_per_query)) واستدعاءات واجهة برمجة التطبيقات ([`ai_function_max_api_calls_per_query`](/ar/reference/settings/session-settings/ai-function#ai_function_max_api_calls_per_query)).
 * **إعادة المحاولة مع زيادة تدريجية في التأخير**: تتم إعادة محاولة الإخفاقات العابرة ([`ai_function_max_retries`](/ar/reference/settings/session-settings/ai-function#ai_function_max_retries)) باستخدام تأخير أُسّي متزايد ([`ai_function_retry_initial_delay_ms`](/ar/reference/settings/session-settings/ai-function#ai_function_retry_initial_delay_ms)).
 * **الطلبات المتزامنة**: تُرسَل الطلبات من مجمّع خيوط مشترك على مستوى الخادم، عدة طلبات في آنٍ واحد (ويُتحكَّم في ذلك عبر الإعداد [`ai_function_max_concurrent_requests_per_thread`](/ar/reference/settings/session-settings/ai-function#ai_function_max_concurrent_requests_per_thread)).
+* **إزالة المسافات البيضاء**: تطلب الدوال `aiClassify` و`aiExtract` و`aiFilter` مخرجات مهيكلة، وتزيل المسافات البيضاء البادئة واللاحقة من رد النموذج، بحيث يتحوّل ردٌّ مثل `\n\nbug` إلى `bug`.
 
 ## الإعدادات {#configuration}
 
@@ -222,12 +223,15 @@ SELECT aiGenerate(body, map('temperature', '0.2', 'system_prompt', 'You are ters
   في حالة العرض المُجسَّد، يجب تحديد الإعدادات في عبارة `INSERT` التي تغذّي الجدول المصدر للعرض، لا في عبارة `CREATE MATERIALIZED VIEW`؛ إذ تُقرأ الحصص من الاستعلام ذي المستوى الأعلى، ويُتجاهل أي عبارة `SETTINGS` في تعريف العرض.
 </Note>
 
-## الموفّرون المدعومون {#supported-providers}
+## المزوّدون المدعومون {#supported-providers}
 
-| الموفّر   | قيمة `provider` | وظائف الدردشة | ملاحظات                             |
-| --------- | --------------- | ------------- | ----------------------------------- |
-| OpenAI    | `'openai'`      | نعم           | الموفّر الافتراضي.                  |
-| Anthropic | `'anthropic'`   | نعم           | يستخدم نقطة النهاية `/v1/messages`. |
+| المزوّد               | قيمة `provider` | دوال الدردشة | ملاحظات                                                                                                                                                                                      |
+| --------------------- | --------------- | ------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| OpenAI                | `'openai'`      | نعم          | المزوّد الافتراضي.                                                                                                                                                                           |
+| Anthropic             | `'anthropic'`   | نعم          | يستخدم نقطة النهاية `/v1/messages`.                                                                                                                                                          |
+| HuggingFace TEI       | `'openai'`      | لا           | خادم تضمينات متوافق مع OpenAI للدالتين `aiEmbed` و`aiSimilarity`. لا يُبلّغ عن استخدام الرموز.                                                                                               |
+| OpenRouter            | `'openai'`      | نعم          | متوافق مع OpenAI. استخدم `https://openrouter.ai/api/v1/chat/completions` لدوال النص و`https://openrouter.ai/api/v1/embeddings` لدوال التضمين. تأتي أسماء النماذج بالصيغة `<vendor>/<model>`. |
+| vLLM، Ollama، LiteLLM | `'openai'`      | نعم          | خوادم متوافقة مع OpenAI.                                                                                                                                                                     |
 
 ## إمكانية المراقبة {#observability}
 

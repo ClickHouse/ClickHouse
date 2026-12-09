@@ -294,6 +294,34 @@ ClickHouse 便可只读取所需的字节范围，从而减少内存使用。
 * 0 — 禁用。
 * 1 — 启用。
 
+## input_format_excel_header {#input_format_excel_header}
+
+<SettingsInfoBlock type="UInt64Auto" default_value="auto" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "auto"},{"label": "`XLSX` 和 `XLS` 输入格式的新增设置：指定第一行是否为请求头。"}]}]} />
+
+指定 `XLSX` 和 `XLS` 输入中数据范围的第一行是否为包含列名的请求头。可选值：`1`、`0` 或 `auto`——若第一行中所有非空单元格均为字符串，则将其视为请求头。
+
+## input_format_excel_range {#input_format_excel_range}
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": ""},{"label": "为 `XLSX` 和 `XLS` 输入格式新增设置：要读取的单元格范围。"}]}]} />
+
+从 `XLSX` 和 `XLS` 输入中读取的单元格范围，例如 `B2:D10`。范围可以是开放式的：`B2:D` (从第 2 行读取到数据末尾) 、`A:C` (整列) 、`3:10` (整行) ，也可以只指定左上角单元格，例如 `B2`。如果为空，则读取工作表的已用区域。若范围指定了末列，则会包含其中的所有列，即使最后几列为空也是如此。
+
+## input_format_excel_sheet {#input_format_excel_sheet}
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": ""},{"label": "为 `XLSX` 和 `XLS` 输入格式新增的设置：指定要读取的工作表。"}]}]} />
+
+指定从 `XLSX` 和 `XLS` 输入中读取的工作表：可以是工作表名称；若不存在该名称的工作表，则将其视为从 1 开始的索引。若为空，则读取第一个可见的工作表。
+
+## input_format_excel_skip_empty_rows {#input_format_excel_skip_empty_rows}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "为 `XLSX` 和 `XLS` 输入格式新增设置：跳过空行。"}]}]} />
+
+跳过 `XLSX` 和 `XLS` 输入中位于数据内部的空行。如果禁用此设置，空行将被读取为所有值均为空 (`NULL` 或默认值) 的行。数据前后的空行始终会被跳过，除非通过 `input_format_excel_range` 指定了范围：此时，从该范围第一行到最后一行之间的空行也会被读取。
+
 ## input_format_force_null_for_omitted_fields {#input_format_force_null_for_omitted_fields}
 
 <SettingsInfoBlock type="Bool" default_value="0" />
@@ -1066,6 +1094,23 @@ Parquet 读取器 输出的平均块字节数
 
 读取文本格式 (CSV、TSV) 时，用于记录错误的文件路径。
 
+## input_format_skip_duplicated_fields {#input_format_skip_duplicated_fields}
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "新增设置，用于跳过输入数据同一行中重复出现的字段，而不是抛出异常。"}]}]} />
+
+启用或禁用跳过输入数据同一行中重复出现的字段。
+
+启用后，如果某个字段在同一行中出现多次，将保留其第一个值并跳过其余匹配项，而不会抛出 `Duplicate field found` 异常。此时，schema 推断会根据该字段的第一个值推断其类型。
+
+支持的格式：
+
+* `JSONEachRow` 以及以相同方式读取 JSON 对象的格式 (`JSONStringsEachRow`、`JSONObjectEachRow`、`JSON` 中的行) ，包括通过 `input_format_import_nested_json` 读取的嵌套字段
+* `BSONEachRow`
+* `TSKV`
+* `Form`
+
 ## input_format_skip_unknown_fields {#input_format_skip_unknown_fields}
 
 <SettingsInfoBlock type="Bool" default_value="1" />
@@ -1226,6 +1271,14 @@ Parquet 读取器 输出的平均块字节数
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "1"},{"label": "新增设置：将 WHERE 条件中作用于顶层整数、浮点、字符串\/二进制、`Bool`、`Date`、`Date32` 和 `DateTime64` 列的可转换部分下推到 Vortex 格式扫描中，从而可能减少需解码的行数；仅部分可转换的条件会被放宽为至少保留所有匹配行的条件，ClickHouse 会在扫描后重新应用完整的过滤器。"}]}]} />
 
 读取 Vortex 文件时，将 WHERE 条件中作用于顶层整数、浮点、字符串/二进制、`Bool`、`Date`、`Date32` 和 `DateTime64` 列的可转换部分下推到扫描中，使选择性较高的查询读取和解码更少的数据。扫描中仅执行条件中已转换的部分：仅部分可转换的条件会被放宽为至少保留所有匹配行的条件，因此不匹配的行仍可能被读取和解码。ClickHouse 会在扫描后重新应用完整的过滤器。
+
+## input_format_vortex_max_block_size {#input_format_vortex_max_block_size}
+
+<SettingsInfoBlock type="NonZeroUInt64" default_value="65409" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "65409"},{"label": "新增设置，用于指定 Vortex 读取器返回的每个块的最大行数。"}]}]} />
+
+Vortex 读取器返回的每个块的最大行数。读取器会将文件的每个拆分转换为若干块，每块最多包含该数量的行。如果查询读取的某列类型为 `IPv6`、`Int128`、`UInt128`、`Int256` 或 `UInt256` (包括嵌套在其他类型中的情况) ，则每个拆分只生成一个块，因为读取器需要根据块中的全部值来判断字符串是这些类型的原始字节还是文本。
 
 ## input_format_vortex_preserve_order {#input_format_vortex_preserve_order}
 

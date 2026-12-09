@@ -55,6 +55,11 @@ enum class JoinStrictness : uint8_t
 
 constexpr uint8_t JoinStrictnessMax = static_cast<uint8_t>(JoinStrictness::Anti);
 
+constexpr bool isEmptyForEmptyRightSide(JoinKind kind, JoinStrictness strictness)
+{
+    return isInnerOrRight(kind) || (isLeft(kind) && strictness == JoinStrictness::Semi);
+}
+
 void serializeJoinStrictness(JoinStrictness strictness, WriteBuffer & out);
 JoinStrictness deserializeJoinStrictness(ReadBuffer & in);
 

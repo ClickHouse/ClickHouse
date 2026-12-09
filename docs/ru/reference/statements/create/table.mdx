@@ -403,7 +403,7 @@ ORDER BY (name_len, name);
 
 <a id="adaptive-codec-selection" />
 
-По умолчанию в самоуправляемой версии ClickHouse используется сжатие `lz4`, а в ClickHouse Cloud — `zstd`. Также можно задать метод сжатия для каждого отдельного столбца в запросе `CREATE TABLE`:
+По умолчанию ClickHouse сжимает данные с помощью `ZSTD(3)`. Части таблиц `MergeTree`, размер которых при записи не превышает 100 МиБ, сжимаются более быстрым `LZ4`, а когда они разрастаются, при слияниях они повторно сжимаются с помощью `ZSTD(3)` (см. настройку сервера [compression](/ru/reference/settings/server-settings/settings/other#compression)). Также можно задать метод сжатия для каждого отдельного столбца в запросе `CREATE TABLE`:
 
 ```sql
 CREATE TABLE codec_example

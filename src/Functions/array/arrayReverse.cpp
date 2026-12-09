@@ -42,15 +42,15 @@ public:
 
 private:
     template <typename T>
-    static bool executeNumber(const IColumn & src_data, const ColumnArray::Offsets & src_offsets, IColumn & res_data);
+    static bool executeNumber(const IColumn & src_data, ColumnArray::OffsetsView src_offsets, IColumn & res_data);
 
-    static bool executeFixedString(const IColumn & src_data, const ColumnArray::Offsets & src_offsets, IColumn & res_data);
-    static bool executeString(const IColumn & src_data, const ColumnArray::Offsets & src_array_offsets, IColumn & res_data);
-    static void executeData(const IColumn & src_data, const ColumnArray::Offsets & offsets, IColumn & res_data);
-    static bool executeTuple(const IColumn & src_data, const ColumnArray::Offsets & src_offsets, IColumn & res_data);
-    static bool executeMap(const IColumn & src_data, const ColumnArray::Offsets & src_offsets, IColumn & res_data);
-    static bool executeArray(const IColumn & src_data, const ColumnArray::Offsets & src_offsets, IColumn & res_data);
-    static bool executeGeneric(const IColumn & src_data, const ColumnArray::Offsets & src_array_offsets, IColumn & res_data);
+    static bool executeFixedString(const IColumn & src_data, ColumnArray::OffsetsView src_offsets, IColumn & res_data);
+    static bool executeString(const IColumn & src_data, ColumnArray::OffsetsView src_array_offsets, IColumn & res_data);
+    static void executeData(const IColumn & src_data, ColumnArray::OffsetsView offsets, IColumn & res_data);
+    static bool executeTuple(const IColumn & src_data, ColumnArray::OffsetsView src_offsets, IColumn & res_data);
+    static bool executeMap(const IColumn & src_data, ColumnArray::OffsetsView src_offsets, IColumn & res_data);
+    static bool executeArray(const IColumn & src_data, ColumnArray::OffsetsView src_offsets, IColumn & res_data);
+    static bool executeGeneric(const IColumn & src_data, ColumnArray::OffsetsView src_array_offsets, IColumn & res_data);
 };
 
 
@@ -77,7 +77,7 @@ ColumnPtr FunctionArrayReverse::executeImpl(const ColumnsWithTypeAndName & argum
 
 /// Reverses each array of `src_data` into the empty `res_data`. Tuples, maps and arrays of arrays are reversed
 /// recursively, so that their elements also go through the typed kernels and nested arrays are copied by ranges.
-void FunctionArrayReverse::executeData(const IColumn & src_data, const ColumnArray::Offsets & offsets, IColumn & res_data)
+void FunctionArrayReverse::executeData(const IColumn & src_data, ColumnArray::OffsetsView offsets, IColumn & res_data)
 {
     const ColumnNullable * src_nullable_col = typeid_cast<const ColumnNullable *>(&src_data);
     ColumnNullable * res_nullable_col = typeid_cast<ColumnNullable *>(&res_data);
@@ -120,7 +120,7 @@ void FunctionArrayReverse::executeData(const IColumn & src_data, const ColumnArr
 }
 
 
-bool FunctionArrayReverse::executeTuple(const IColumn & src_data, const ColumnArray::Offsets & src_offsets, IColumn & res_data)
+bool FunctionArrayReverse::executeTuple(const IColumn & src_data, ColumnArray::OffsetsView src_offsets, IColumn & res_data)
 {
     const auto * src_tuple = typeid_cast<const ColumnTuple *>(&src_data);
     if (!src_tuple || src_tuple->tupleSize() == 0)
@@ -132,7 +132,7 @@ bool FunctionArrayReverse::executeTuple(const IColumn & src_data, const ColumnAr
     return true;
 }
 
-bool FunctionArrayReverse::executeMap(const IColumn & src_data, const ColumnArray::Offsets & src_offsets, IColumn & res_data)
+bool FunctionArrayReverse::executeMap(const IColumn & src_data, ColumnArray::OffsetsView src_offsets, IColumn & res_data)
 {
     const auto * src_map = typeid_cast<const ColumnMap *>(&src_data);
     if (!src_map)
@@ -143,7 +143,7 @@ bool FunctionArrayReverse::executeMap(const IColumn & src_data, const ColumnArra
 }
 
 /// Arrays of arrays: copy each nested array by its range instead of element by element.
-bool FunctionArrayReverse::executeArray(const IColumn & src_data, const ColumnArray::Offsets & src_offsets, IColumn & res_data)
+bool FunctionArrayReverse::executeArray(const IColumn & src_data, ColumnArray::OffsetsView src_offsets, IColumn & res_data)
 {
     const auto * src_array = typeid_cast<const ColumnArray *>(&src_data);
     if (!src_array)
@@ -175,7 +175,7 @@ bool FunctionArrayReverse::executeArray(const IColumn & src_data, const ColumnAr
     return true;
 }
 
-bool FunctionArrayReverse::executeGeneric(const IColumn & src_data, const ColumnArray::Offsets & src_array_offsets, IColumn & res_data)
+bool FunctionArrayReverse::executeGeneric(const IColumn & src_data, ColumnArray::OffsetsView src_array_offsets, IColumn & res_data)
 {
     size_t size = src_array_offsets.size();
     res_data.reserve(src_data.size());
@@ -198,7 +198,7 @@ bool FunctionArrayReverse::executeGeneric(const IColumn & src_data, const Column
 }
 
 template <typename T>
-bool FunctionArrayReverse::executeNumber(const IColumn & src_data, const ColumnArray::Offsets & src_offsets, IColumn & res_data)
+bool FunctionArrayReverse::executeNumber(const IColumn & src_data, ColumnArray::OffsetsView src_offsets, IColumn & res_data)
 {
     using ColVecType = ColumnVectorOrDecimal<T>;
 
@@ -236,7 +236,7 @@ bool FunctionArrayReverse::executeNumber(const IColumn & src_data, const ColumnA
     return false;
 }
 
-bool FunctionArrayReverse::executeFixedString(const IColumn & src_data, const ColumnArray::Offsets & src_offsets, IColumn & res_data)
+bool FunctionArrayReverse::executeFixedString(const IColumn & src_data, ColumnArray::OffsetsView src_offsets, IColumn & res_data)
 {
     if (const ColumnFixedString * src_data_concrete = checkAndGetColumn<ColumnFixedString>(&src_data))
     {
@@ -273,7 +273,7 @@ bool FunctionArrayReverse::executeFixedString(const IColumn & src_data, const Co
     return false;
 }
 
-bool FunctionArrayReverse::executeString(const IColumn & src_data, const ColumnArray::Offsets & src_array_offsets, IColumn & res_data)
+bool FunctionArrayReverse::executeString(const IColumn & src_data, ColumnArray::OffsetsView src_array_offsets, IColumn & res_data)
 {
     if (const ColumnString * src_data_concrete = checkAndGetColumn<ColumnString>(&src_data))
     {

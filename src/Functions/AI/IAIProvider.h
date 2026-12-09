@@ -178,7 +178,7 @@ AIProviderPtr createAIProvider(
     const String & provider_name, const String & endpoint, std::string_view api_key, const String & api_version);
 
 /// Build an error message from a provider's non-200 HTTP response, for use in an exception that is logged.
-String formatProviderError(int status_code, const String & response_body);
+String formatProviderError(int status_code, String response_body, std::string_view api_key);
 
 /// Replace control characters (including `\t \n \r`) with spaces.
 /// Needed to block provider-controlled text from forging log lines or corrupt a terminal when embedded in a logged exception.

@@ -31,6 +31,10 @@ import SystemTableCloud from '/snippets/ru/_system_table_cloud.mdx';
 
 Количество двухуровневых бакетов, слот арены которых был освобождён при слиянии в адаптивной агрегации сразу после преобразования последней единицы этого бакета. Слот одновременно хранит слитые состояния только одной единицы, поэтому состояния каждой предыдущей единицы освобождаются сразу после её собственного преобразования.
 
+### AdaptiveAggregationCombinedRows {#adaptiveaggregationcombinedrows}
+
+Количество пропущенных строк, которые поток адаптивной агрегации объединил с уже временно буферизованной им записью для их ключа, вместо того чтобы временно буферизовать для них собственные записи.
+
 ### AdaptiveAggregationCountFirstUnits {#adaptiveaggregationcountfirstunits}
 
 Количество единиц слияния адаптивной агрегации, которые сначала подсчитали строки в своих группах и построили остальные состояния агрегатных функций только для групп с наибольшим количеством строк, поскольку результат агрегации передаётся в `ORDER BY count() LIMIT n`, а при финальном преобразовании сохраняются только эти группы.
@@ -82,6 +86,10 @@ import SystemTableCloud from '/snippets/ru/_system_table_cloud.mdx';
 ### AdaptiveAggregationStagedRecords {#adaptiveaggregationstagedrecords}
 
 Сколько промежуточных записей адаптивная агрегация подготовила в своих буферах партиций.
+
+### AdaptiveAggregationTailClosures {#adaptiveaggregationtailclosures}
+
+Сколько раз поток адаптивной агрегации прекращал поиск своих пропущенных строк в последних записях их партиций из-за того, что слишком малая доля операций поиска находила запись с соответствующим ключом.
 
 ### AdaptiveAggregationThaws {#adaptiveaggregationthaws}
 
@@ -146,6 +154,10 @@ import SystemTableCloud from '/snippets/ru/_system_table_cloud.mdx';
 ### AggregationOptimizedEqualRangesOfKeys {#aggregationoptimizedequalrangesofkeys}
 
 Количество блоков, для которых была применена оптимизация равных диапазонов ключей
+
+### AggregationPartitionsMergedByCellIndex {#aggregationpartitionsmergedbycellindex}
+
+Количество хеш-партиций, которые при параллельном слиянии single-level хеш-таблиц агрегации были прочитаны с помощью индексов ячеек таблиц (см. `AggregationIndexedTables`), а не путём сканирования каждой ячейки каждой таблицы для каждой партиции (см. `enable_parallel_single_level_merge_by_index`).
 
 ### AggregationPreallocatedElementsInHashTables {#aggregationpreallocatedelementsinhashtables}
 
@@ -445,7 +457,7 @@ import SystemTableCloud from '/snippets/ru/_system_table_cloud.mdx';
 
 ### AutoParallelReplicasNoStatistics {#autoparallelreplicasnostatistics}
 
-Количество случаев, когда у механизма автоматических параллельных реплик ещё не было статистики, и вместо принятия решения он собирал её
+Количество случаев, когда у механизма автоматических параллельных реплик ещё не было статистики, и вместо принятия решения он собирал её. Также учитывается (наряду с `AutoParallelReplicasRetryDeferred`) в случаях, когда план с параллельными репликами не строится повторно из-за недавнего сбора статистики, в котором шаг не мог участвовать или который ничего не измерил
 
 ### AutoParallelReplicasOptimizationMicroseconds {#autoparallelreplicasoptimizationmicroseconds}
 
@@ -457,11 +469,11 @@ import SystemTableCloud from '/snippets/ru/_system_table_cloud.mdx';
 
 ### AutoParallelReplicasPlansNotComparable {#autoparallelreplicasplansnotcomparable}
 
-Количество случаев, когда механизм автоматических параллельных реплик пропустил запрос после построения плана с параллельными репликами (или на границе, запомненной при его предыдущем построении), поскольку не смог сопоставить этот план с локальным настолько, чтобы сравнить или использовать его: например, не удалось сопоставить их операции чтения или определить, какое чтение реплики будут разделять между собой. Какой именно это был случай, указывает логгер `AutoParallelReplicas`
+Количество случаев, когда механизм автоматических параллельных реплик пропустил запрос после построения плана с параллельными репликами (или на границе, запомненной при его предыдущем построении), поскольку не смог сопоставить этот план с локальным настолько, чтобы сравнить или использовать его: например, не удалось сопоставить их операции чтения или определить, какое чтение реплики будут разделять между собой. Какой именно это был случай, указывает логгер `AutoParallelReplicas`. Также учитывается (наряду с `AutoParallelReplicasRetryDeferred`) в случаях, когда план не строится повторно именно из-за такого недавнего построения
 
 ### AutoParallelReplicasPlanWithoutParallelReplicas {#autoparallelreplicasplanwithoutparallelreplicas}
 
-Количество случаев, когда механизм автоматических параллельных реплик пропустил запрос после построения плана с параллельными репликами, поскольку планировщик не задействовал в нём параллельные реплики — например, из-за слишком малого числа строк на реплику или наличия коррелированного подзапроса. Причина записывается логгером `Planner`
+Количество случаев, когда механизм автоматических параллельных реплик пропустил запрос после построения плана с параллельными репликами, поскольку планировщик не задействовал в нём параллельные реплики — например, из-за слишком малого числа строк на реплику или наличия коррелированного подзапроса. Причина записывается логгером `Planner`. Также учитывается (наряду с `AutoParallelReplicasRetryDeferred`), когда план не строится повторно именно из-за такого недавнего построения
 
 ### AutoParallelReplicasRejectedByCostModel {#autoparallelreplicasrejectedbycostmodel}
 
@@ -474,6 +486,10 @@ import SystemTableCloud from '/snippets/ru/_system_table_cloud.mdx';
 ### AutoParallelReplicasRejectedByThreshold {#autoparallelreplicasrejectedbythreshold}
 
 Количество случаев, когда механизм автоматических параллельных реплик отказался от их использования, хотя модель стоимости оценивала параллельные реплики как более выгодные, поскольку объём чтения был ниже порога `automatic_parallel_replicas_min_bytes_per_replica`
+
+### AutoParallelReplicasRetryDeferred {#autoparallelreplicasretrydeferred}
+
+Количество случаев, когда механизм автоматических параллельных реплик не построил план с параллельными репликами, поскольку недавняя попытка построить его для того же плана завершилась без принятия решения и с тех пор было пропущено менее `automatic_parallel_replicas_undecided_retry_after_executions` выполнений. Событие, соответствующее тому предыдущему результату (например, `AutoParallelReplicasPlansNotComparable`), учитывается отдельно рядом с этим
 
 ### AutoParallelReplicasSkippedDueToQuery {#autoparallelreplicasskippedduetoquery}
 
@@ -663,6 +679,26 @@ import SystemTableCloud from '/snippets/ru/_system_table_cloud.mdx';
 
 Время, затраченное на запись метаданных резервной копии в файл .backup
 
+### BigQueryStorageReadEstimatedBytesScanned {#bigquerystoragereadestimatedbytesscanned}
+
+Объём данных, который, по оценке BigQuery, потребуется просканировать сеансам чтения BigQuery Storage Read API; именно этот объём оплачивается при чтении сеансов до конца. Он известен ещё до чтения первой строки и не зависит от того, сколько строк удовлетворяет ограничению на строки.
+
+### BigQueryStorageReadReceivedBytes {#bigquerystoragereadreceivedbytes}
+
+Размер батчей записей Arrow, полученных от BigQuery Storage Read API.
+
+### BigQueryStorageReadSessions {#bigquerystoragereadsessions}
+
+Количество сеансов чтения, созданных в BigQuery Storage Read API.
+
+### BigQueryStorageReadStreamResumptions {#bigquerystoragereadstreamresumptions}
+
+Количество случаев, когда после разрыва соединения поток BigQuery Storage Read API был повторно открыт с той строки, на которой он остановился.
+
+### BigQueryStorageReadStreams {#bigquerystoragereadstreams}
+
+Количество потоков, на которые BigQuery разделил сеансы чтения BigQuery Storage Read API.
+
 ### BlobCopierThreadLockBlobsErrors {#blobcopierthreadlockblobserrors}
 
 Количество ошибок блокировки blob-объектов во время выполнения BlobCopier
@@ -826,6 +862,10 @@ import SystemTableCloud from '/snippets/ru/_system_table_cloud.mdx';
 ### CacheWarmerDataPartsDownloaded {#cachewarmerdatapartsdownloaded}
 
 Количество частей данных, которые CacheWarmer получил полностью.
+
+### CacheWarmerDataPartsSkippedSameAvailabilityZone {#cachewarmerdatapartsskippedsameavailabilityzone}
+
+Количество частей данных, для которых `CacheWarmer` не выполнил fetch, поскольку прогреву подлежал только distributed cache, а часть данных была создана в текущей зоне доступности и потому уже находится в этом кэше.
 
 ### CannotRemoveEphemeralNode {#cannotremoveephemeralnode}
 
@@ -1322,6 +1362,58 @@ import SystemTableCloud from '/snippets/ru/_system_table_cloud.mdx';
 
 Количество повторно использованных соединений для диска
 
+### DiskGCSCopyObject {#diskgcscopyobject}
+
+Количество вызовов RewriteObject GCS API для диска GCS.
+
+### DiskGCSDeleteObjects {#diskgcsdeleteobjects}
+
+Количество вызовов DeleteObject GCS API для диска GCS.
+
+### DiskGCSGetObject {#diskgcsgetobject}
+
+Количество вызовов ReadObject к GCS API для диска GCS.
+
+### DiskGCSGetObjectMetadata {#diskgcsgetobjectmetadata}
+
+Количество вызовов GetObjectMetadata к GCS API для диска GCS.
+
+### DiskGCSGetRequestThrottlerBlocked {#diskgcsgetrequestthrottlerblocked}
+
+Количество нативных GET-запросов к диску GCS, заблокированных ограничителем пропускной способности.
+
+### DiskGCSGetRequestThrottlerCount {#diskgcsgetrequestthrottlercount}
+
+Количество нативных GET-запросов к диску GCS, прошедших через ограничитель пропускной способности, — как заблокированных, так и незаблокированных.
+
+### DiskGCSGetRequestThrottlerSleepMicroseconds {#diskgcsgetrequestthrottlersleepmicroseconds}
+
+Общее время приостановки выполнения запроса для соблюдения ограничения скорости GET-запросов к нативному диску GCS.
+
+### DiskGCSInsertObject {#diskgcsinsertobject}
+
+Количество вызовов GCS API для загрузки одним запросом (InsertObject) для диска GCS.
+
+### DiskGCSListObjects {#diskgcslistobjects}
+
+Количество вызовов ListObjects API GCS для диска GCS.
+
+### DiskGCSPutRequestThrottlerBlocked {#diskgcsputrequestthrottlerblocked}
+
+Количество нативных запросов PUT, POST и PATCH к диску GCS (загрузка, копирование), заблокированных ограничителем пропускной способности.
+
+### DiskGCSPutRequestThrottlerCount {#diskgcsputrequestthrottlercount}
+
+Количество нативных запросов PUT, POST и PATCH к диску GCS (загрузки, копирования), прошедших через ограничитель пропускной способности, — как заблокированных, так и незаблокированных.
+
+### DiskGCSPutRequestThrottlerSleepMicroseconds {#diskgcsputrequestthrottlersleepmicroseconds}
+
+Общее время приостановки выполнения запроса для соблюдения ограничения скорости запросов PUT, POST и PATCH к нативному диску GCS.
+
+### DiskGCSWriteObject {#diskgcswriteobject}
+
+Количество вызовов возобновляемой загрузки (WriteObject) через GCS API для диска GCS.
+
 ### DiskObjectStorageWaitBlobRemovalMicroseconds {#diskobjectstoragewaitblobremovalmicroseconds}
 
 Время, затраченное на ожидание удаления blob, помеченного на удаление, после фиксации транзакции метаданных
@@ -1602,6 +1694,10 @@ import SystemTableCloud from '/snippets/ru/_system_table_cloud.mdx';
 
 Событие подключения к распределённому кэшу. Количество открытых соединений с распределённым кэшем, минующих пул
 
+### DistrCachePooledConnectionsDroppedOnSlowDown {#distrcachepooledconnectionsdroppedonslowdown}
+
+Событие клиента распределённого кэша. Количество бездействующих соединений из пула, закрытых потому, что их сервер попросил этот клиент снизить интенсивность запросов
+
 ### DistrCachePrecomputeRangesMicroseconds {#distrcacheprecomputerangesmicroseconds}
 
 Событие буфера чтения в распределённом кэше. Время, затраченное на предварительный расчёт диапазонов чтения
@@ -1658,6 +1754,10 @@ import SystemTableCloud from '/snippets/ru/_system_table_cloud.mdx';
 
 Событие буфера чтения распределённого кэша. Количество случаев, когда ошибка чтения, допускающая повторную попытку, не была устранена в пределах лимита повторных попыток запроса чтения
 
+### DistrCacheReadsSkippedRegistryNotReady {#distrcachereadsskippedregistrynotready}
+
+Событие клиента распределённого кэша. Количество буферов чтения дисков объектного хранилища, которые запросили distributed cache, но были созданы без него, так как registry distributed cache ещё не был готов (например, не был зарегистрирован ни один сервер кэша)
+
 ### DistrCacheReadThrottlerBytes {#distrcachereadthrottlerbytes}
 
 Количество байтов, прошедших через ограничитель &#39;max&#95;distributed&#95;cache&#95;read&#95;bandwidth&#95;for&#95;server&#39;.
@@ -1688,7 +1788,7 @@ import SystemTableCloud from '/snippets/ru/_system_table_cloud.mdx';
 
 ### DistrCacheReceivedSlowDownPackets {#distrcachereceivedslowdownpackets}
 
-событие клиента распределённого кэша. Общее количество пакетов SlowDown, полученных от distributed cache (сервер отклонил новое соединение, так как у этого клиента слишком много открытых соединений относительно его веса)
+событие клиента распределённого кэша. Общее количество пакетов SlowDown, полученных от серверов distributed cache: либо новое соединение было отклонено, так как у этого клиента слишком много открытых соединений относительно его веса, либо слишком много запросов этого клиента зависло на данном сервере
 
 ### DistrCacheReceivedStopPackets {#distrcachereceivedstoppackets}
 
@@ -1782,17 +1882,29 @@ import SystemTableCloud from '/snippets/ru/_system_table_cloud.mdx';
 
 Событие сервера распределённого кэша. Количество байтов, прочитанных из объектного хранилища в рамках распределённого кэша при чтении из файлового кэша
 
+### DistrCacheServerClientDisconnectedMidRequest {#distrcacheserverclientdisconnectedmidrequest}
+
+Событие сервера Distributed Cache. Количество запросов `Read`, которые сервер перестал обслуживать, поскольку соединение достигло конца потока во время выполнения запроса: клиент закрыл соединение или registry закрыл сокет
+
+### DistrCacheServerClientSlowDownWindowsOpened {#distrcacheserverclientslowdownwindowsopened}
+
+Событие сервера Distributed Cache. Количество случаев, когда при сканировании зависших запросов для клиента открывалось окно замедления, поскольку число зависших незавершённых запросов этого клиента достигло `distributed_cache_slow_down_min_stuck_requests`, а их доля — `distributed_cache_slow_down_stuck_requests_ratio`
+
 ### DistrCacheServerCommittedTemporaryFilesLockWaitMicroseconds {#distrcacheservercommittedtemporaryfileslockwaitmicroseconds}
 
 Событие сервера Distributed Cache. Время ожидания мьютекса закоммиченных временных файлов при конкуренции.
 
 ### DistrCacheServerConnectionRegistryClientLockWaitMicroseconds {#distrcacheserverconnectionregistryclientlockwaitmicroseconds}
 
-Distributed Cache server event. Время ожидания мьютекса бакета соединений отдельного клиента при contention (register/unregister/identify/eviction)
+Событие сервера Distributed Cache. Время ожидания мьютекса бакета соединений отдельного клиента при конкуренции (register/unregister/identify/вытеснение, сканирование зависших запросов, удержание временных данных, `system.distributed_cache_server_connections`)
 
 ### DistrCacheServerConnectionRegistryLockWaitMicroseconds {#distrcacheserverconnectionregistrylockwaitmicroseconds}
 
 Событие сервера Distributed Cache. Время, затраченное на ожидание глобального мьютекса реестра соединений при конкуренции (identify, setClientWeight, вытеснение и отмена регистрации, когда необходима переиндексация или удаление бакета)
+
+### DistrCacheServerConnectionsClosedOnStuckRequest {#distrcacheserverconnectionsclosedonstuckrequest}
+
+Событие сервера Distributed Cache. Количество соединений, закрытых при сканировании зависших запросов, поскольку их незавершённый запрос не продвигался в ходе выполнения как минимум `distributed_cache_stuck_request_no_progress_timeout_ms` или выполнялся дольше `distributed_cache_max_request_processing_time_ms`
 
 ### DistrCacheServerConnectionsDroppedOverLimit {#distrcacheserverconnectionsdroppedoverlimit}
 
@@ -1830,6 +1942,10 @@ Distributed Cache server event. Время ожидания мьютекса б�
 
 Событие сервера Distributed Cache. Количество запросов, клиент которых закрыл соединение, не отправив EndRequest (клиент был принудительно завершён, его сокет был недоступен для записи или это устаревший клиент), из-за чего сервер прекратил их обслуживание при получении EOF. Закрытия по инициативе самого сервера (остановка или вытеснение соединения) не учитываются
 
+### DistrCacheServerRequestsEndedOnProcessingTime {#distrcacheserverrequestsendedonprocessingtime}
+
+Событие сервера Distributed Cache. Количество незавершённых запросов, прерванных из-за того, что сервер обрабатывал их дольше `distributed_cache_max_request_processing_time_ms`: с ответом `Error` или `Stop` либо с `SlowDown`, если клиенту также предлагается снизить интенсивность запросов
+
 ### DistrCacheServerReusedS3CachedClients {#distrcacheserverreuseds3cachedclients}
 
 Событие сервера Distributed Cache. Количество повторно использованных кэшированных клиентов S3
@@ -1841,6 +1957,10 @@ Distributed Cache server event. Время ожидания мьютекса б�
 ### DistrCacheServerSkipped {#distrcacheserverskipped}
 
 Событие сервера распределённого кэша. Число случаев, когда сервер распределённого кэша был пропущен из-за предыдущих неудачных попыток подключения
+
+### DistrCacheServerSlowDownRequests {#distrcacheserverslowdownrequests}
+
+Событие сервера Distributed Cache. Количество запросов, завершившихся пакетом SlowDown, пока у их клиента было открыто окно замедления: в начале запроса на чтение или запись либо из-за того, что сервер обрабатывал такой запрос дольше `distributed_cache_max_request_processing_time_ms`
 
 ### DistrCacheServerStartRequestPackets {#distrcacheserverstartrequestpackets}
 
@@ -1889,6 +2009,10 @@ Distributed Cache server event. Время ожидания мьютекса б�
 ### DistrCacheSkippedWrites {#distrcacheskippedwrites}
 
 Событие буфера записи distributed cache. Количество буферов записи, пропустивших запись в write-through cache из-за того, что не оказалось свободного слота фоновой записи (достигнут лимит, заданный настройкой сервера `distributed_cache_write_pool_size`) либо фоновую запись не удалось запустить. Данные при этом всё равно записываются в объектное хранилище
+
+### DistrCacheSlowedDownServerSkipped {#distrcachesloweddownserverskipped}
+
+Событие клиента распределённого кэша. Количество случаев, когда сервер distributed cache был пропущен, поскольку запросил у этого клиента снизить нагрузку
 
 ### DistrCacheStaleReconnections {#distrcachestalereconnections}
 
@@ -2098,6 +2222,18 @@ Distributed Cache server event. Время ожидания мьютекса б�
 
 Количество отсутствующих частей при распределённом анализе индексов, которые будут обработаны локально
 
+### DistributedIndexAnalysisOnWorkersAnalyzedParts {#distributedindexanalysisonworkersanalyzedparts}
+
+Количество частей, проанализированных воркером без сохранения состояния в ходе анализа индексов
+
+### DistributedIndexAnalysisOnWorkersParts {#distributedindexanalysisonworkersparts}
+
+Количество частей, отправленных воркерам без сохранения состояния для анализа индексов (на координаторе)
+
+### DistributedIndexAnalysisOnWorkersTasks {#distributedindexanalysisonworkerstasks}
+
+Количество задач, отправленных воркерам без сохранения состояния для анализа индексов (на координаторе)
+
 ### DistributedIndexAnalysisReplicaFallback {#distributedindexanalysisreplicafallback}
 
 Количество случаев, когда при распределённом анализе индексов произошёл сбой на одной из реплик и система переключилась на локальную реплику
@@ -2298,6 +2434,30 @@ Distributed Cache server event. Время ожидания мьютекса б�
 
 Количество случаев, когда временный файл для JOIN во внешней памяти записывался на диск.
 
+### ExternalLimitByCompressedBytes {#externallimitbycompressedbytes}
+
+Количество байтов сжатых данных, записанных во внешнюю память при выполнении секции LIMIT BY.
+
+### ExternalLimitByMerge {#externallimitbymerge}
+
+Количество слияний временных файлов при выполнении секции LIMIT BY во внешней памяти.
+
+### ExternalLimitByTailKeptRows {#externallimitbytailkeptrows}
+
+Количество буферизованных строк, хранящихся в памяти для финального внешнего слияния секции LIMIT BY.
+
+### ExternalLimitByTailSpilledRows {#externallimitbytailspilledrows}
+
+Количество буферизованных строк, отобранных для сброса на диск перед финальным внешним слиянием секции LIMIT BY.
+
+### ExternalLimitByUncompressedBytes {#externallimitbyuncompressedbytes}
+
+Объём данных (несжатых, до сжатия), записанных во внешнюю память при выполнении секции LIMIT BY.
+
+### ExternalLimitByWritePart {#externallimitbywritepart}
+
+Количество записей временного файла на диск при выполнении секции LIMIT BY с использованием внешней памяти.
+
 ### ExternalPackedPartWriterCompressedBytes {#externalpackedpartwritercompressedbytes}
 
 Количество байтов сжатых данных, записанных во временные файлы, чтобы освободить память, занятую буферизованными данными записываемых упакованных частей данных.
@@ -2432,7 +2592,7 @@ Distributed Cache server event. Время ожидания мьютекса б�
 
 ### FiberStackAllocBytes {#fiberstackallocbytes}
 
-Количество байтов памяти, выделенной для стеков файберов, включая защитные страницы (защитные страницы используются только в отладочных сборках и сборках с sanitizer).
+Количество байтов памяти, выделенной для стеков файберов, включая защитные страницы.
 
 ### FiberStackAllocNanoseconds {#fiberstackallocnanoseconds}
 
@@ -2516,7 +2676,7 @@ Distributed Cache server event. Время ожидания мьютекса б�
 
 ### FilesystemCacheBackgroundRemovedInvalidatedEntries {#filesystemcachebackgroundremovedinvalidatedentries}
 
-Количество инвалидированных (удаляемых отложенно) элементов очереди с приоритетом, удалённых фоновым потоком очистки
+Количество недействительных (удаляемых отложенно) элементов очереди с приоритетом, удалённых фоновой задачей обслуживания
 
 ### FilesystemCacheCheckCorrectness {#filesystemcachecheckcorrectness}
 
@@ -2634,6 +2794,10 @@ Distributed Cache server event. Время ожидания мьютекса б�
 
 Время блокировки общего пула origin файлового кэша
 
+### FilesystemCacheMaintenanceTaskWakeUps {#filesystemcachemaintenancetaskwakeups}
+
+Количество случаев, когда фоновая задача обслуживания файлового кэша запускалась раньше, чем предусмотрено расписанием, потому что накопилось достаточно недействительных элементов очереди с приоритетом или потому что была изменена настройка очистки недействительных записей либо вытеснения бездействующих клиентов
+
 ### FilesystemCacheOvercommitCandidatesIterationSteps {#filesystemcacheovercommitcandidatesiterationsteps}
 
 Количество внешних итераций, которые цикл вытеснения overcommit выполнил после первого прохода, чтобы восполнить дефицит резервации
@@ -2661,6 +2825,10 @@ Distributed Cache server event. Время ожидания мьютекса б�
 ### FilesystemCacheReserveMicroseconds {#filesystemcachereservemicroseconds}
 
 Время резервирования места в файловом кэше
+
+### FilesystemCacheSkippedBusyPriorityLock {#filesystemcacheskippedbusyprioritylock}
+
+Количество пропущенных обходов для понижения при продвижении в SLRU-файловом кэше из-за того, что пишущий поток удерживал блокировку приоритета или ожидал её
 
 ### FilesystemCacheStateLockMicroseconds {#filesystemcachestatelockmicroseconds}
 
@@ -2706,6 +2874,58 @@ Distributed Cache server event. Время ожидания мьютекса б�
 
 Общее время, затраченное на сборку столбцов при вертикальном слиянии
 
+### GCSCopyObject {#gcscopyobject}
+
+Количество вызовов RewriteObject в GCS API.
+
+### GCSDeleteObjects {#gcsdeleteobjects}
+
+Количество вызовов DeleteObject к API GCS.
+
+### GCSGetObject {#gcsgetobject}
+
+Количество вызовов ReadObject в GCS API (нативный бэкенд google-cloud-cpp).
+
+### GCSGetObjectMetadata {#gcsgetobjectmetadata}
+
+Количество вызовов GetObjectMetadata к API GCS.
+
+### GCSGetRequestThrottlerBlocked {#gcsgetrequestthrottlerblocked}
+
+Количество нативных GET-запросов к GCS, заблокированных ограничителем пропускной способности.
+
+### GCSGetRequestThrottlerCount {#gcsgetrequestthrottlercount}
+
+Количество нативных GET-запросов к GCS, прошедших через ограничитель пропускной способности, — как заблокированных, так и незаблокированных.
+
+### GCSGetRequestThrottlerSleepMicroseconds {#gcsgetrequestthrottlersleepmicroseconds}
+
+Общее время приостановки выполнения запроса для соблюдения нативного ограничения скорости GET-запросов к GCS.
+
+### GCSInsertObject {#gcsinsertobject}
+
+Количество вызовов GCS API для загрузки одним запросом (InsertObject), которая используется для объектов размером не более `max_single_part_upload_size`.
+
+### GCSListObjects {#gcslistobjects}
+
+Количество вызовов ListObjects к API GCS.
+
+### GCSPutRequestThrottlerBlocked {#gcsputrequestthrottlerblocked}
+
+Количество нативных запросов GCS PUT, POST и PATCH (загрузка, копирование), заблокированных ограничителем пропускной способности.
+
+### GCSPutRequestThrottlerCount {#gcsputrequestthrottlercount}
+
+Количество нативных запросов GCS PUT, POST и PATCH (загрузка, копирование), прошедших через ограничитель пропускной способности, — как заблокированных, так и незаблокированных.
+
+### GCSPutRequestThrottlerSleepMicroseconds {#gcsputrequestthrottlersleepmicroseconds}
+
+Общее время приостановки выполнения запроса для соблюдения нативного ограничения скорости запросов PUT, POST и PATCH к GCS.
+
+### GCSWriteObject {#gcswriteobject}
+
+Количество вызовов GCS API для возобновляемой загрузки (WriteObject).
+
 ### GlobalMemoryLimitExceeded {#globalmemorylimitexceeded}
 
 Количество случаев, когда был превышен глобальный лимит памяти.
@@ -2734,6 +2954,30 @@ Distributed Cache server event. Время ожидания мьютекса б�
 
 Общее время, затраченное на ожидание запуска новых потоков.
 
+### GPUAggregationBatches {#gpuaggregationbatches}
+
+Количество пакетов строк, отправленных на GPU экспериментальным механизмом GPU aggregation. Один пакет соответствует одной передаче данных и одной операции редукции или группировки.
+
+### GPUAggregationMicroseconds {#gpuaggregationmicroseconds}
+
+Общее время, затраченное на передачу пакетов строк на GPU и их агрегирование на нём.
+
+### GPUAggregationRows {#gpuaggregationrows}
+
+Количество строк, агрегированных на GPU в рамках экспериментальной GPU aggregation.
+
+### GranulesDroppedByPartitionKey {#granulesdroppedbypartitionkey}
+
+Количество меток (гранул индекса), исключённых из чтения таблицы семейства MergeTree по ключу партиционирования и его индексу минимумов и максимумов в ходе анализа индексов.
+
+### GranulesDroppedByPrimaryKey {#granulesdroppedbyprimarykey}
+
+Количество меток (гранул индекса), исключённых по первичному ключу из чтения таблицы семейства MergeTree в ходе анализа индексов.
+
+### GranulesDroppedBySkipIndexes {#granulesdroppedbyskipindexes}
+
+Количество меток (гранул индекса), которые индексы пропуска данных исключили из чтения таблицы семейства MergeTree в ходе анализа индексов. Индексы, применяемые непосредственно при чтении данных (`use_skip_indexes_on_data_read`), не учитываются.
+
 ### GranulesReadByPrewhereReaders {#granulesreadbyprewherereaders}
 
 Количество гранул, прочитанных считывателями PREWHERE (то есть гранул, для которых вычислялось условие PREWHERE). Каждая гранула учитывается один раз, даже если она разбита на несколько прочитанных блоков.
@@ -2748,11 +2992,11 @@ Distributed Cache server event. Время ожидания мьютекса б�
 
 ### HashJoinBuiltWithParallelLayout {#hashjoinbuiltwithparallellayout}
 
-Количество хеш-таблиц для хеш-соединений, построенных из нескольких частей. Части одновременно заполняют до `max_threads` потоков, а при `max_threads = 1` все части заполняет один поток. Какие хеш-соединения строятся таким образом, определяет настройка `parallel_hash_join_threshold`.
+Количество хеш-таблиц для хеш-соединений, построенных из нескольких частей. Части одновременно заполняют до `max_threads` потоков, а при `max_threads = 1` все части заполняет один поток. Какие хеш-соединения строятся таким образом, определяет настройка `parallel_hash_join_threshold`. Хеш-соединение Grace увеличивает значение на единицу для каждого бакета, построенного с такой структурой.
 
 ### HashJoinBuiltWithSerialLayout {#hashjoinbuiltwithseriallayout}
 
-Количество хеш-таблиц, построенных для хеш-соединений одной частью, с вставкой по одной за раз. Каждая хеш-таблица учитывается один раз, поэтому хеш-соединение Grace добавляет по единице за каждый бакет, загружаемый в память. См. HashJoinBuiltWithParallelLayout.
+Количество хеш-таблиц, построенных для хеш-соединений одной частью, с вставкой по одной за раз. Каждая хеш-таблица учитывается один раз, поэтому хеш-соединение Grace добавляет по единице за каждый бакет, который оно строит с этой структурой. См. HashJoinBuiltWithParallelLayout.
 
 ### HashJoinPreallocatedElementsInHashTables {#hashjoinpreallocatedelementsinhashtables}
 
@@ -2820,11 +3064,7 @@ Distributed Cache server event. Время ожидания мьютекса б�
 
 ### IcebergCompactionCleanupDeferredByReaders {#icebergcompactioncleanupdeferredbyreaders}
 
-Количество случаев, когда удаление файлов данных, замещённых в результате компактации Iceberg, было отложено, поскольку запрос на этой или другой реплике всё ещё читал снимок, который на них ссылается.
-
-### IcebergCompactionCleanupDeferredBySnapshotLifetime {#icebergcompactioncleanupdeferredbysnapshotlifetime}
-
-Количество случаев, когда удаление файлов данных, замещённых в результате компактации Iceberg, было отложено, поскольку компактация или замещённый ею снимок оказались новее порога `iceberg_outdated_snapshot_lifetime_seconds`.
+Количество устаревших снимков, которые при очистке таблицы Iceberg были сохранены до следующего запуска, поскольку запрос на этой или другой реплике всё ещё их читал.
 
 ### IcebergGetTableStateMicroseconds {#iceberggettablestatemicroseconds}
 
@@ -2893,6 +3133,10 @@ Distributed Cache server event. Время ожидания мьютекса б�
 ### IcebergMetadataJSONReads {#icebergmetadatajsonreads}
 
 Количество файлов Iceberg `metadata.json`, прочитанных из хранилища (а не из кэша метаданных Iceberg).
+
+### IcebergMetadataJSONSchemaRegistrations {#icebergmetadatajsonschemaregistrations}
+
+Количество случаев регистрации всех схем и снимков из файла Iceberg `metadata.json` в процессоре схем таблицы.
 
 ### IcebergMetadataJSONValidations {#icebergmetadatajsonvalidations}
 
@@ -3146,6 +3390,14 @@ Distributed Cache server event. Время ожидания мьютекса б�
 
 Общее число строк в результате операции JOIN.
 
+### JoinRobinHoodHalvedBuckets {#joinrobinhoodhalvedbuckets}
+
+Количество бакетов хеш-таблиц hash JOIN, которые были перестроены в режиме Robin Hood с вдвое меньшим числом ячеек, когда JOIN достиг порога сброса на диск. См. `enable_robin_hood_hash_under_memory_pressure`.
+
+### JoinRobinHoodSwitchesOnMemoryPressure {#joinrobinhoodswitchesonmemorypressure}
+
+Количество случаев, когда бакет хеш-таблицы hash JOIN переключался на месте в режим Robin Hood вместо увеличения размера либо изначально создавался с размером, рассчитанным на этот режим. Переключение происходит, если увеличение размера привело бы к сбросу данных на диск при выполнении JOIN или к превышению ограничения памяти, а также после того, как JOIN уменьшил свои хеш-таблицы вдвое. См. `enable_robin_hood_hash_under_memory_pressure`.
+
 ### JoinSpillingHashJoinSwitchedToGraceJoin {#joinspillinghashjoinswitchedtogracejoin}
 
 Количество случаев, когда HashJoin переключался на GraceHashJoin из-за ограничения по памяти в SpillingHashJoin.
@@ -3369,6 +3621,14 @@ Distributed Cache server event. Время ожидания мьютекса б�
 ### KeeperLogsReadAheadTimeoutFallbacks {#keeperlogsreadaheadtimeoutfallbacks}
 
 Количество случаев, когда запрос на обслуживание упреждающего чтения журнала изменений в Keeper завершился по тайм-ауту в ожидании задачи заполнения и переключился на прямое чтение оставшегося хвоста
+
+### KeeperLogStoreAppend {#keeperlogstoreappend}
+
+Количество записей, дописанных в хранилище журналов Keeper
+
+### KeeperLogStoreAppendMicroseconds {#keeperlogstoreappendmicroseconds}
+
+Время, затраченное на добавление записей в конец хранилища журналов Keeper, включая ожидание блокировки журнала изменений (запись сохраняется на диск и синхронизируется через fsync фоновым процессом записи журнала изменений, см. KeeperChangelogFileSyncMicroseconds)
 
 ### KeeperLSMTCommittedEntryBytes {#keeperlsmtcommittedentrybytes}
 
@@ -3646,6 +3906,10 @@ Distributed Cache server event. Время ожидания мьютекса б�
 
 Количество запросов на установку наблюдений
 
+### KeeperSnapshotApplyMicroseconds {#keepersnapshotapplymicroseconds}
+
+Время, затраченное на применение снимка Keeper к конечному автомату Keeper
+
 ### KeeperSnapshotApplys {#keepersnapshotapplys}
 
 Число применений снимка
@@ -3669,6 +3933,10 @@ Distributed Cache server event. Время ожидания мьютекса б�
 ### KeeperSnapshotRemoteLoaderErrors {#keepersnapshotremoteloadererrors}
 
 Количество ошибок удалённого чтения в RemoteSnapshotLoader при передаче снимка ведомому узлу
+
+### KeeperSnapshotWriteMicroseconds {#keepersnapshotwritemicroseconds}
+
+Время, затраченное на запись файла снимка состояния Keeper (сериализация, сжатие и синхронизация)
 
 ### KeeperSnapshotWrittenBytes {#keepersnapshotwrittenbytes}
 
@@ -3784,7 +4052,7 @@ Distributed Cache server event. Время ожидания мьютекса б�
 
 ### LocalThreadPoolExpansions {#localthreadpoolexpansions}
 
-Подсчитывает, сколько раз потоки брались из глобального пула потоков для расширения локальных пулов потоков.
+Подсчитывает общее число расширений локальных пулов потоков за счёт потока, заимствованного из глобального пула потоков, или — для пулов, обслуживающих соединения, — за счёт нового потока.
 
 ### LocalThreadPoolJobs {#localthreadpooljobs}
 
@@ -3800,11 +4068,11 @@ Distributed Cache server event. Время ожидания мьютекса б�
 
 ### LocalThreadPoolShrinks {#localthreadpoolshrinks}
 
-Подсчитывает, сколько раз потоки возвращались из локальных пулов потоков в глобальный пул потоков.
+Подсчитывает общее число случаев, когда локальные пулы потоков освобождали поток: возвращали его в глобальный пул потоков или, в случае пулов, обслуживающих соединения, завершали его.
 
 ### LocalThreadPoolThreadCreationMicroseconds {#localthreadpoolthreadcreationmicroseconds}
 
-Общее время, в течение которого локальные пулы потоков ожидали, пока можно будет взять поток из глобального пула.
+Общее время, в течение которого локальные пулы потоков ожидали, пока можно будет взять поток из глобального пула или, в случае пулов, обслуживающих соединения, создать его.
 
 ### LocalWriteThrottlerBytes {#localwritethrottlerbytes}
 
@@ -4762,9 +5030,13 @@ Distributed Cache server event. Время ожидания мьютекса б�
 
 Общее количество групп строк Parquet, отсечённых bloom-фильтрами.
 
+### ParquetColumnChunksPagesLocatedFromHeaders {#parquetcolumnchunkspageslocatedfromheaders}
+
+Количество блоков столбцов Parquet без индекса смещений (offset index), в которых страницы со строками, прочитанными при ленивой материализации, были найдены по заголовкам страниц, благодаря чему были прочитаны только эти страницы
+
 ### ParquetColumnDataReadAheadRowGroups {#parquetcolumndatareadaheadrowgroups}
 
-Группы строк, данные столбцов которых ридер Parquet для файла в объектном хранилище или по URL начал читать ещё до того, как было запланировано их декодирование, в пределах своей доли max&#95;download&#95;threads
+Группы строк, данные столбцов которых ридер Parquet для файла в объектном хранилище или по URL начал читать ещё до того, как было запланировано их декодирование, в пределах своей доли max&#95;download&#95;threads, либо ещё одна сверх неё, если декодирование исчерпывает эту долю, а чтение небольшое и отдельное
 
 ### ParquetColumnsFilterExpression {#parquetcolumnsfilterexpression}
 
@@ -4798,6 +5070,10 @@ Distributed Cache server event. Время ожидания мьютекса б�
 
 Общее время, затраченное на чтение и десериализацию футеров файлов Parquet (без учёта футеров, полученных из кэша метаданных Parquet).
 
+### ParquetMetadataCacheColumnIndexHits {#parquetmetadatacachecolumnindexhits}
+
+Количество блоков столбцов Parquet, индекс столбца которых был получен из кэша метаданных Parquet, а не прочитан из файла.
+
 ### ParquetMetadataCacheHits {#parquetmetadatacachehits}
 
 Количество случаев, когда метаданные Parquet были найдены в кэше.
@@ -4805,6 +5081,10 @@ Distributed Cache server event. Время ожидания мьютекса б�
 ### ParquetMetadataCacheMisses {#parquetmetadatacachemisses}
 
 Количество случаев, когда метаданные Parquet не находились в кэше и их приходилось считывать с диска.
+
+### ParquetMetadataCacheOffsetIndexHits {#parquetmetadatacacheoffsetindexhits}
+
+Количество блоков столбцов Parquet, индекс смещений которых был взят из кэша метаданных Parquet, а не прочитан из файла.
 
 ### ParquetMetadataCacheWeightLost {#parquetmetadatacacheweightlost}
 
@@ -4877,6 +5157,10 @@ Distributed Cache server event. Время ожидания мьютекса б�
 ### ParquetTopKSkippedRowGroups {#parquettopkskippedrowgroups}
 
 Количество групп строк Parquet, пропущенных при чтении, поскольку их статистика min/max показала, что в них не может быть строк, входящих в результат `ORDER BY ... LIMIT` (см. `use_top_k_dynamic_filtering`)
+
+### PartCheckPassedAfterPageCacheReadError {#partcheckpassedafterpagecachereaderror}
+
+Количество случаев, когда часть данных таблицы ReplicatedMergeTree, которую не удалось прочитать, успешно прошла проверку с прямым вводом-выводом (direct I/O) в обход кэша страниц ОС. Вероятно, ошибка чтения была вызвана некорректными данными в страничном кэше, а не данными на диске.
 
 ### PartsLockHoldMicroseconds {#partslockholdmicroseconds}
 
@@ -5037,6 +5321,18 @@ Distributed Cache server event. Время ожидания мьютекса б�
 ### PrimaryIndexCacheMisses {#primaryindexcachemisses}
 
 Количество случаев, когда запись не находилась в кэше первичного индекса, и поэтому приходилось загружать в память файл индекса — это ресурсоёмкая операция, увеличивающая задержку запроса.
+
+### PrometheusRemoteWriteDroppedExemplars {#prometheusremotewritedroppedexemplars}
+
+Количество exemplars, полученных по протоколу Prometheus remote-write и отброшенных, так как таблица TimeSeries не хранит exemplars. Они учитываются только после сохранения записи, а при асинхронной вставке — после успешного сброса данных на диск.
+
+### PrometheusRemoteWriteDroppedHistograms {#prometheusremotewritedroppedhistograms}
+
+Количество сэмплов нативных гистограмм, полученных по протоколу Prometheus remote-write и отброшенных, поскольку таблица TimeSeries не хранит гистограммы (её версия старше, чем поддержка гистограмм)
+
+### PrometheusRemoteWriteHistograms {#prometheusremotewritehistograms}
+
+Количество сэмплов нативных гистограмм, полученных по протоколу Prometheus remote-write, включая отброшенные
 
 ### Запросы с подзапросами {#querieswithsubqueries}
 
@@ -5254,6 +5550,22 @@ Distributed Cache server event. Время ожидания мьютекса б�
 
 Количество сбоев при чтении (read/pread) из файлового дескриптора.
 
+### ReadBufferFromGCSBytes {#readbufferfromgcsbytes}
+
+Количество байт, прочитанных из GCS.
+
+### ReadBufferFromGCSInitMicroseconds {#readbufferfromgcsinitmicroseconds}
+
+Время, затраченное на открытие потока чтения объекта GCS, включая установление соединения.
+
+### ReadBufferFromGCSMicroseconds {#readbufferfromgcsmicroseconds}
+
+Время, затраченное на чтение из GCS.
+
+### ReadBufferFromGCSRequestsErrors {#readbufferfromgcsrequestserrors}
+
+Количество исключений при чтении из GCS.
+
 ### ReadBufferFromS3Bytes {#readbufferfroms3bytes}
 
 Количество байт, прочитанных из S3.
@@ -5410,6 +5722,10 @@ Distributed Cache server event. Время ожидания мьютекса б�
 
 Сколько раз обновлялись refreshable materialized views
 
+### RefreshableViewStatePersistFailed {#refreshableviewstatepersistfailed}
+
+Сколько раз refreshable materialized view не удалось сохранить состояние расписания обновления, из-за чего переход состояния расписания не был применён и будет повторно выполнен
+
 ### RefreshableViewSyncReplicaRetry {#refreshableviewsyncreplicaretry}
 
 Сколько раз SELECT из refreshable materialized view завершался ошибкой и вызывал повторную попытку неявного SYNC REPLICA
@@ -5542,6 +5858,10 @@ Distributed Cache server event. Время ожидания мьютекса б�
 
 Количество загрузок части данных из реплики таблицы ReplicatedMergeTree.
 
+### ReplicatedPartFetchesNoSourceReplica {#replicatedpartfetchesnosourcereplica}
+
+Количество случаев, когда не удалось начать fetch части данных, поскольку ни одна активная реплика таблицы ReplicatedMergeTree (пока) не содержала эту часть или покрывающую её часть. Обычно это временное состояние: часть ещё не опубликована либо была слита в более крупную часть, которая загружается вместо неё.
+
 ### ReplicatedPartFetchesOfMerged {#replicatedpartfetchesofmerged}
 
 Количество случаев, когда мы предпочитаем загружать уже слитую часть с реплики таблицы ReplicatedMergeTree вместо того, чтобы выполнять слияние самостоятельно (обычно мы предпочитаем выполнять слияние самостоятельно, чтобы экономить сетевой трафик). Это происходит, когда у нас отсутствуют не все исходные части, необходимые для слияния, или когда часть данных достаточно старая.
@@ -5621,6 +5941,10 @@ Distributed Cache server event. Время ожидания мьютекса б�
 ### RuntimeFilterDeliveriesAbandoned {#runtimefilterdeliveriesabandoned}
 
 Количество доставок фильтра времени выполнения JOIN, прерванных из-за того, что получатель отключился или прекратил чтение; затронутый пункт назначения не получает фильтр, и его строки проходят без фильтрации
+
+### RuntimeFilterDenseBitsetsBuilt {#runtimefilterdensebitsetsbuilt}
+
+Количество JOIN Runtime Filters по ключам типа (U)Int8 или (U)Int16, которые вместо Фильтра Блума перешли с точного множества ключей на плотный битсет
 
 ### RuntimeFilterGranulesConsidered {#runtimefiltergranulesconsidered}
 
@@ -6149,6 +6473,10 @@ Distributed Cache server event. Время ожидания мьютекса б�
 ### SharedMergeTreePartsKillerRuns {#sharedmergetreepartskillerruns}
 
 Сколько раз запускался процесс удаления частей
+
+### SharedMergeTreePartsUpdateLeaderElectionsSkippedByBudget {#sharedmergetreepartsupdateleaderelectionsskippedbybudget}
+
+Число выборов лидера для обновления частей, в ходе которых не предпринималась попытка получить блокировку, поскольку эта реплика уже удерживает максимально допустимое количество блокировок лидера
 
 ### SharedMergeTreeReplicaSetUpdatesFromZooKeeper {#sharedmergetreereplicasetupdatesfromzookeeper}
 
@@ -6802,6 +7130,10 @@ Distributed Cache server event. Время ожидания мьютекса б�
 
 Количество случаев, когда сканирование по словарю текстового индекса для шаблона было пропущено, поскольку при предыдущем сканировании той же части был превышен порог для списка вхождений (posting list).
 
+### TextIndexPatternScanSkippedByCost {#textindexpatternscanskippedbycost}
+
+Количество случаев, когда сканирование по словарю текстового индекса для шаблона в части данных было пропущено, поскольку сканируемые блоки словаря занимают больше байтов, чем строки индексируемых столбцов, которые остаются доступными для чтения после применения первичного ключа и ранее применённых индексов пропуска данных.
+
 ### TextIndexPhraseCandidates {#textindexphrasecandidates}
 
 Строки-кандидаты (пересечение postings), проверенные при фразовом поиске на основе кандидатов.
@@ -6957,6 +7289,14 @@ Distributed Cache server event. Время ожидания мьютекса б�
 ### ThrottlerSleepMicroseconds {#throttlersleepmicroseconds}
 
 Общее время, в течение которого запрос ожидал, чтобы соответствовать всем настройкам throttling.
+
+### TimeSeriesGroupArrayHistogramsAppendOnlyMerges {#timeseriesgrouparrayhistogramsappendonlymerges}
+
+Количество результатов агрегатной функции timeSeriesGroupArray по образцам гистограмм, построенных путём добавления в конец не перекрывающихся по времени входных массивов в порядке их временных меток, без сортировки образцов.
+
+### TimeSeriesGroupArrayHistogramsSortedMerges {#timeseriesgrouparrayhistogramssortedmerges}
+
+Количество результатов агрегатной функции timeSeriesGroupArray по образцам гистограмм, построенным путём сортировки и дедупликации образцов входных массивов, которые пересекаются по времени.
 
 ### TimeSeriesMetricFamiliesDeduplicationCacheHits {#timeseriesmetricfamiliesdeduplicationcachehits}
 
@@ -7130,6 +7470,10 @@ Distributed Cache server event. Время ожидания мьютекса б�
 
 Количество ключей новых строк, проверенных на наличие в существующих частях на пути записи UNIQUE KEY INSERT.
 
+### UniqueKeyDeleteRows {#uniquekeydeleterows}
+
+Количество строк, помеченных как удалённые синхронной операцией DELETE в таблицах с UNIQUE KEY.
+
 ### UniqueKeyIndexCacheHits {#uniquekeyindexcachehits}
 
 Количество случаев, когда запись находилась в кэше индекса UNIQUE KEY, поэтому не требовалось загружать SST-блок.
@@ -7153,6 +7497,14 @@ Distributed Cache server event. Время ожидания мьютекса б�
 ### UniqueKeyMutexHoldMicroseconds {#uniquekeymutexholdmicroseconds}
 
 Суммарное реальное (wall-clock) время удержания мьютекса UNIQUE KEY уровня партиции на этом сервере по всем захватам (сумма времени удержания в микросекундах).
+
+### UniqueKeySSTReaderCacheHits {#uniquekeysstreadercachehits}
+
+Количество случаев, когда открытый считыватель SST для UNIQUE KEY был найден в кэше считывателей, поэтому повторно открывать SST не потребовалось.
+
+### UniqueKeySSTReaderCacheMisses {#uniquekeysstreadercachemisses}
+
+Количество случаев, когда открытый считыватель SST для UNIQUE KEY не был найден в кэше считывателей и SST приходилось открывать повторно (с загрузкой футера, а также блоков индекса и фильтра).
 
 ### UniqueKeySSTWriteMicroseconds {#uniquekeysstwritemicroseconds}
 
@@ -7212,7 +7564,7 @@ Distributed Cache server event. Время ожидания мьютекса б�
 
 ### VortexConvertMicroseconds {#vortexconvertmicroseconds}
 
-Время, затраченное на преобразование массивов Arrow, возвращаемых при сканировании Vortex, в столбцы ClickHouse
+Время, затраченное на экспорт декодированных Разбивает Vortex во фрагменты ClickHouse
 
 ### VortexFilterPushdownConjunctsDropped {#vortexfilterpushdownconjunctsdropped}
 
@@ -7270,6 +7622,10 @@ Distributed Cache server event. Время ожидания мьютекса б�
 
 Время, затраченное на выполнение кода WebAssembly
 
+### WriteBufferFromAzureBytes {#writebufferfromazurebytes}
+
+Количество байтов, записанных в Azure.
+
 ### WriteBufferFromFileDescriptorWrite {#writebufferfromfiledescriptorwrite}
 
 Количество операций записи (write/pwrite) в файловый дескриптор. Сокеты не учитываются.
@@ -7281,6 +7637,18 @@ Distributed Cache server event. Время ожидания мьютекса б�
 ### WriteBufferFromFileDescriptorWriteFailed {#writebufferfromfiledescriptorwritefailed}
 
 Количество случаев, когда запись (write/pwrite) в файловый дескриптор завершалась ошибкой.
+
+### WriteBufferFromGCSBytes {#writebufferfromgcsbytes}
+
+Количество байт, записанных в GCS.
+
+### WriteBufferFromGCSMicroseconds {#writebufferfromgcsmicroseconds}
+
+Время, затраченное на запись в GCS.
+
+### WriteBufferFromGCSRequestsErrors {#writebufferfromgcsrequestserrors}
+
+Количество исключений при записи в GCS.
 
 ### WriteBufferFromHTTPBytes {#writebufferfromhttpbytes}
 

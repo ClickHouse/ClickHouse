@@ -28,8 +28,8 @@ namespace
 {
 
 using IntegerTypes = TypeList<
-    DataTypeUInt8, DataTypeUInt16, DataTypeUInt32, DataTypeUInt64, DataTypeUInt128, DataTypeUInt256,
-    DataTypeInt8, DataTypeInt16, DataTypeInt32, DataTypeInt64, DataTypeInt128, DataTypeInt256>;
+    DataTypeUInt8, DataTypeUInt16, DataTypeUInt32, DataTypeUInt64, DataTypeUInt128, DataTypeUInt256, DataTypeUInt512,
+    DataTypeInt8, DataTypeInt16, DataTypeInt32, DataTypeInt64, DataTypeInt128, DataTypeInt256, DataTypeInt512>;
 
 template <typename A, typename B>
 std::optional<typename NumberTraits::ResultOfIntegerDivision<A, B>::Type> tryDivideIntegers(A a, B b)

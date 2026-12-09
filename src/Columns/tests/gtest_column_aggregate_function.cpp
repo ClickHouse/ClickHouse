@@ -129,7 +129,7 @@ TEST(ColumnAggregateFunction, ViewsAndCopiesPreserveVersion)
     const auto expected_version_zero_state = (*version_zero_column)[0].safeGet<AggregateFunctionStateData>();
     EXPECT_TRUE(expected_version_zero_state.name.starts_with("AggregateFunction(sumMap")) << expected_version_zero_state.name;
 
-    auto version_zero_view = version_zero_column->permute({0}, 0);
+    auto version_zero_view = version_zero_column->permute(IColumn::Permutation{0}, 0);
     EXPECT_EQ((*version_zero_view)[0].safeGet<AggregateFunctionStateData>().data, expected_version_zero_state.data);
 
     auto version_zero_copy = ColumnAggregateFunction::create(assert_cast<const ColumnAggregateFunction &>(*version_zero_column));

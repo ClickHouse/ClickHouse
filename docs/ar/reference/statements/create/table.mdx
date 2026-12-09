@@ -355,7 +355,7 @@ ORDER BY (name_len, name);
 
 يحدّد مدة احتفاظ القيم في التخزين. لا يمكن تحديده إلا للجداول من عائلة MergeTree. للاطلاع على وصف مفصل، راجع [TTL للأعمدة والجداول](/ar/reference/engines/table-engines/mergetree-family/mergetree#table_engine-mergetree-ttl).
 
-## اختيار برامج ترميز ضغط الأعمدة {#column_compression_codec}
+## اختيار مرمِّزات ضغط الأعمدة {#column_compression_codec}
 
 {/* روابط ارتساء للأقسام التي نُقلت إلى /reference/statements/create/table/codec */}
 
@@ -403,7 +403,7 @@ ORDER BY (name_len, name);
 
 <a id="adaptive-codec-selection" />
 
-افتراضيًا، يستخدم ClickHouse ضغط `lz4` في الإصدار المُدار ذاتيًا، وضغط `zstd` في ClickHouse Cloud. ويمكنك أيضًا تحديد طريقة الضغط لكل عمود على حدة في استعلام `CREATE TABLE`:
+افتراضيًا، يضغط ClickHouse البيانات باستخدام `ZSTD(3)`. أما أجزاء البيانات في جداول `MergeTree` التي يقل حجمها عند كتابتها عن 100 MiB، فتُضغط باستخدام `LZ4` الأسرع، ثم تُعيد عمليات الدمج ضغطها باستخدام `ZSTD(3)` بمجرد أن يكبر حجمها (راجع إعداد الخادم [compression](/ar/reference/settings/server-settings/settings/other#compression)). ويمكنك أيضًا تحديد طريقة الضغط لكل عمود على حدة في استعلام `CREATE TABLE`:
 
 ```sql
 CREATE TABLE codec_example
@@ -418,7 +418,7 @@ ENGINE = <Engine>
 ...
 ```
 
-للاطلاع على برامج الترميز المتاحة للأغراض العامة والمتخصصة والتشفير، راجع [برامج ترميز ضغط الأعمدة](/ar/reference/statements/create/table/codec).
+للاطلاع على المرمِّزات المتاحة للأغراض العامة والمتخصصة والتشفير، راجع [مرمِّزات ضغط الأعمدة](/ar/reference/statements/create/table/codec).
 
 ### مرمِّزات الأعمدة الفرعية {#subcolumn-codecs}
 

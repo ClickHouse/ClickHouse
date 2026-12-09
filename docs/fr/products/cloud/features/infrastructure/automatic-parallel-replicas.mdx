@@ -1,0 +1,310 @@
+---
+sidebarTitle: 'Réplicas parallèles automatiques'
+title: 'Réplicas parallèles automatiques'
+slug: /cloud/features/automatic-parallel-replicas
+description: 'Laissez ClickHouse décider, pour chaque requête, s’il convient de l’exécuter sur toutes les répliques d’un service, en fonction des données lues et renvoyées lors des exécutions précédentes de cette même requête.'
+keywords: ['parallel replicas', 'automatic parallel replicas', 'automatic_parallel_replicas_mode', 'query performance']
+doc_type: 'guide'
+---
+
+<Tip>
+  Cette page s’applique à ClickHouse 26.10 et versions ultérieures.
+</Tip>
+
+Avec les réplicas parallèles automatiques, ClickHouse détermine, pour chaque requête, s’il faut l’exécuter sur toutes les répliques
+de votre service ou sur une seule. Il s’appuie sur les statistiques des exécutions précédentes de cette même requête
+et n’utilise les [réplicas parallèles](/fr/deployment-guides/parallel-replicas) que lorsqu’ils sont censés accélérer
+la requête.
+
+## Pourquoi les réplicas parallèles automatiques {#why-automatic-parallel-replicas}
+
+Dans ClickHouse Cloud, chaque réplique d’un service peut lire l’ensemble de ses données, mais par défaut une requête s’exécute sur
+la seule réplique qui l’a reçue. Les [répliques parallèles](/fr/deployment-guides/parallel-replicas) permettent à une requête
+d’utiliser toutes les répliques à la fois : chaque réplique lit une partie des données, les traite et envoie son résultat
+partiel à la réplique qui a reçu la requête, laquelle les combine.
+
+Le gain dépend de la requête :
+
+* Une requête qui lit beaucoup de données et **les réduit à un petit ensemble de résultats**, par exemple une requête avec des filtres très
+  sélectifs ou une agrégation à faible cardinalité, peut s’exécuter plusieurs fois plus vite avec les répliques parallèles.
+* Une requête qui lit peu de données, ou dont les répliques doivent **renvoyer presque autant de données qu’elles en lisent**,
+  par exemple un `GROUP BY` sur une colonne à cardinalité très élevée (high-cardinality), devient généralement plus lente : le transfert réseau
+  supplémentaire et la fusion finale coûtent plus cher que ce que rapporte la lecture parallèle.
+
+Activer les répliques parallèles avec `enable_parallel_replicas = 1`, pour un utilisateur, un profil ou l’ensemble du service, relève du
+tout ou rien : le paramètre s’applique à toutes les requêtes, celles qui s’accélèrent comme celles qui ralentissent.
+Les réplicas parallèles automatiques, elles, font ce choix requête par requête.
+
+## Fonctionnement {#what-it-does}
+
+Lorsque les réplicas parallèles automatiques sont activés :
+
+* Lors de la première exécution d’une requête, celle-ci s’exécute sur une seule réplique, comme d’habitude. Pendant son exécution, ClickHouse collecte certaines
+  statistiques d’exécution et les conserve dans un cache en mémoire.
+* Lors de l’exécution suivante de la même requête, ClickHouse compare deux estimations, l’une pour une seule réplique, l’autre pour toutes les répliques,
+  et retient la plus rapide.
+* En cas de doute, la requête s’exécute sur une seule réplique, exactement comme sans la fonctionnalité. Une requête n’est jamais basculée vers les
+  réplicas parallèles, sauf si le modèle prédit que c’est avantageux.
+
+<Tip>
+  Vous n’avez pas à modifier vos requêtes. Celles qui seraient plus lentes avec les réplicas parallèles continuent de s’exécuter sur une seule
+  réplique, d’où le qualificatif « automatique ».
+</Tip>
+
+<div className="ch-image-lg">
+  <Frame>
+    ![Les exécutions successives d’une requête : la première collecte des statistiques sur une seule réplique, la deuxième bascule sur trois répliques, les suivantes réutilisent cette décision, et un changement important dans les données déclenche une nouvelle collecte des statistiques](/images/cloud/features/automatic-parallel-replicas/lifecycle.webp)
+  </Frame>
+</div>
+
+## Activer les réplicas parallèles automatiques {#enabling-automatic-parallel-replicas}
+
+Les réplicas parallèles automatiques s&#39;appuient sur la configuration standard des réplicas parallèles, avec un paramètre supplémentaire :
+
+```sql
+-- The usual parallel replicas setup
+SET enable_parallel_replicas = 1;
+SET cluster_for_parallel_replicas = 'default';
+SET max_parallel_replicas = 1000;
+-- Enables the automatic mode
+SET automatic_parallel_replicas_mode = 1;
+```
+
+Dans ClickHouse Cloud, `cluster_for_parallel_replicas` vaut `default`. `max_parallel_replicas` correspond au nombre maximal
+de répliques qu&#39;une requête peut utiliser ; toute valeur supérieure au nombre de répliques du service est ramenée à ce nombre.
+
+Pour l&#39;activer sur toutes les requêtes d&#39;un utilisateur, définissez ces paramètres dans un
+[settings profile](/fr/sql-reference/statements/create/settings-profile) :
+
+```sql
+CREATE SETTINGS PROFILE automatic_parallel_replicas SETTINGS
+    enable_parallel_replicas = 1,
+    cluster_for_parallel_replicas = 'default',
+    max_parallel_replicas = 1000,
+    automatic_parallel_replicas_mode = 1
+TO analyst;
+```
+
+### Modes {#modes}
+
+| `automatic_parallel_replicas_mode` | Comportement                                                                                                                                                                                  |
+| ---------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `0` (par défaut)                   | Désactivé. `enable_parallel_replicas = 1` utilise les réplicas parallèles pour chaque requête qui les prend en charge.                                                                        |
+| `1`                                | Activé. L&#39;optimisation des réplicas parallèles automatiques décide requête par requête.                                                                                                   |
+| `2`                                | Les statistiques sont collectées, mais les requêtes ne basculent jamais vers les réplicas parallèles. Ce mode est réservé aux tests et n&#39;est pas destiné à une utilisation en production. |
+
+`enable_parallel_replicas = 2` force l&#39;utilisation des réplicas parallèles pour une requête et désactive la décision automatique.
+Utilisez-le pour garantir que la requête utilisera les réplicas parallèles, indépendamment de la décision automatique.
+Pour imposer l&#39;inverse (exécution sur une seule réplique), utilisez `SETTINGS enable_parallel_replicas = 0`.
+`SETTINGS automatic_parallel_replicas_mode = 0` n&#39;a pas le même effet : ce paramètre désactive la décision automatique et, avec
+`enable_parallel_replicas = 1`, la requête utilise alors les réplicas parallèles chaque fois qu&#39;elle les prend en charge.
+
+## Exemples {#examples}
+
+Les exemples ci-dessous proviennent d&#39;exécutions de ClickBench et de TPC-H sur des services ClickHouse Cloud. Les durées indiquées correspondent à la plus rapide
+de plusieurs exécutions.
+
+Lorsque l&#39;utilisation des répliques parallèles est forcée, deux requêtes ClickBench qui lisent à peu près la même quantité de données évoluent en sens
+opposé. La différence tient au volume de données que les répliques doivent renvoyer :
+
+<div className="ch-image-lg">
+  <Frame>
+    ![Deux requêtes ClickBench avec utilisation forcée des répliques parallèles : l'une lit 428 Mo, renvoie 0.2 Mo par réplique et devient 2.3 fois plus rapide ; l'autre lit 0.94 Go, renvoie 706 Mo par réplique et devient 2.8 fois plus lente](/images/cloud/features/automatic-parallel-replicas/same-switch-opposite-outcomes.webp)
+  </Frame>
+</div>
+
+Cette simple observation est devenue le fondement de la version actuelle du modèle de coût. Lors de la première exécution, ClickHouse mesure la quantité de données lues
+ainsi que la quantité de données que les répliques enverraient à la réplique ayant reçu la requête si les répliques parallèles étaient utilisées. Ces informations suffisent à distinguer ces deux cas.
+
+### Une requête qui bascule {#a-query-that-switches}
+
+```sql
+SELECT SearchPhrase, MIN(URL), MIN(Title), COUNT(*) AS c, COUNT(DISTINCT UserID)
+FROM hits
+WHERE Title LIKE '%Google%' AND URL NOT LIKE '%.google.%' AND SearchPhrase <> ''
+GROUP BY SearchPhrase
+ORDER BY c DESC
+LIMIT 10;
+```
+
+La requête lit 428 MB, mais le filter et le `GROUP BY` réduisent ce volume à environ 0.5 MB de résultats partiels.
+Sur un service doté de trois répliques, répartir la lecture en trois fait gagner bien plus que ne coûte l&#39;envoi de 0.5 MB :
+ClickHouse bascule donc sur les répliques parallèles, et la requête passe de ~200 ms sur une seule réplique à ~100 ms.
+
+### Une requête qui reste sur une seule réplique {#a-query-that-stays-on-one-replica}
+
+```sql
+SELECT WatchID, ClientIP, COUNT(*) AS c, SUM(IsRefresh), AVG(ResolutionWidth)
+FROM hits
+GROUP BY WatchID, ClientIP
+ORDER BY c DESC
+LIMIT 10;
+```
+
+Cette requête lit environ 1 Go, mais presque toutes les paires `(WatchID, ClientIP)` sont uniques : les résultats partiels
+que les répliques renverraient pèseraient donc environ 2 Go, soit plus que le volume lu. ClickHouse exécute donc la requête sur une seule réplique :
+elle s&#39;exécute en environ 500 ms, soit autant que sans les réplicas parallèles automatiques. Forcer les réplicas parallèles sur cette requête
+la rend 2.8 fois plus lente, avec environ 1,400 ms.
+
+### Une requête qui lit les mêmes données sur chaque réplique {#a-query-that-reads-the-same-data-on-every-replica}
+
+Pour certaines requêtes, les réplicas parallèles ne répartissent entre les répliques que la lecture d&#39;une seule table. Toutes les autres tables
+de la même requête sont lues intégralement par chaque réplique. L&#39;estimation du temps d&#39;exécution peut à elle seule indiquer que les réplicas parallèles seraient plus rapides,
+mais l&#39;essentiel de la lecture serait alors effectué en double sur chaque réplique. Dans ce cas également, ClickHouse exécute la requête sur une seule réplique.
+
+## Fonctionnement {#how-it-works}
+
+Chaque fois qu&#39;une requête est planifiée, ClickHouse procède selon les étapes suivantes :
+
+```mermaid
+flowchart TD
+    Q[A query is planned] --> G{Will it read at least<br/>N MiB per replica?}
+    G -- no --> L[Run on one replica]
+    G -- yes --> S{Do we have statistics<br/> from an earlier<br/> run of this query?}
+    S -- no --> C[Run on one replica<br/>and collect statistics]
+    S -- yes --> M{Faster if distributed?}
+    M -- no --> L
+    M -- yes --> P[Run on all replicas]
+```
+
+1. **Vérification de la taille.** ClickHouse estime la quantité de données que la requête va lire. En dessous de N Mio par réplique
+   (`automatic_parallel_replicas_min_bytes_per_replica`, 1 Mio par défaut), les répliques parallèles
+   ne peuvent pas être rentables : la requête s&#39;exécute alors sur une seule réplique, sans traitement supplémentaire.
+2. **Statistiques.** S&#39;il n&#39;existe pas encore de statistiques pour cette requête, elle s&#39;exécute sur une seule réplique et ClickHouse
+   enregistre deux valeurs : le nombre d&#39;octets compressés qu&#39;elle lit et le nombre d&#39;octets compressés que les répliques devraient
+   renvoyer.
+3. **Décision.** Si des statistiques existent, ClickHouse compare le temps nécessaire pour tout lire sur une seule réplique
+   au temps nécessaire pour lire une partie des données sur chaque réplique et renvoyer les résultats, puis retient l&#39;option la plus rapide.
+   Une requête estimée plus rapide avec les répliques parallèles, mais qui lirait malgré tout la majeure partie de ses données intégralement sur chaque réplique, reste sur une seule réplique.
+
+<div className="ch-image-lg">
+  <Frame>
+    ![La première exécution d'une requête effectue les mesures sur une seule réplique et stocke les statistiques ; l'exécution suivante de la même requête les consulte, compare le coût estimé sur une réplique et sur trois répliques, puis bascule vers les répliques parallèles](/images/cloud/features/automatic-parallel-replicas/two-runs.webp)
+  </Frame>
+</div>
+
+Les statistiques sont conservées en mémoire sur chaque réplique, pour chaque requête (voir [Limitations](#limitations) pour plus de détails). Si la quantité de données lues par une requête varie fortement,
+par exemple parce que la table a grossi, les statistiques sont de nouveau collectées avant la décision suivante.
+
+La prise de décision a un coût en temps, car ClickHouse planifie la requête une seconde fois (avec les répliques parallèles activées) afin de comparer les deux manières de
+l&#39;exécuter. Pour limiter ce coût pour les requêtes qui finissent par s&#39;exécuter sur une seule réplique, ClickHouse ignore cette étape pour les requêtes
+trop petites et mémorise les requêtes qu&#39;il a déjà décidé de conserver sur une seule réplique.
+
+## Paramètres associés et optimisation {#related-settings-and-tuning}
+
+Les valeurs par défaut conviennent à la plupart des charges de travail.
+
+| Paramètre                                                                                                                                                                | Valeur par défaut | Rôle                                                                                                                                                                                                                           |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| [`automatic_parallel_replicas_mode`](/fr/reference/settings/session-settings/automatic-parallel#automatic_parallel_replicas_mode)                                           | `0`               | Active la décision automatique (`1`), la désactive (`0`) ou la limite à la collecte de statistiques (`2`).                                                                                                                     |
+| [`automatic_parallel_replicas_min_bytes_per_replica`](/fr/reference/settings/session-settings/automatic-parallel#automatic_parallel_replicas_min_bytes_per_replica)         | 1 Mio             | Les requêtes qui lisent moins que ce volume par réplique s&#39;exécutent toujours sur une seule réplique. Augmentez cette valeur pour conserver davantage de petites requêtes sur une seule réplique ; `0` supprime la limite. |
+| [`automatic_parallel_replicas_max_duplicated_read_ratio`](/fr/reference/settings/session-settings/automatic-parallel#automatic_parallel_replicas_max_duplicated_read_ratio) | `0.5`             | Part maximale de la lecture d&#39;une requête pouvant être répétée sur chaque réplique. `1` accepte n&#39;importe quelle proportion.                                                                                           |
+| [`automatic_parallel_replicas_statistics_drift_ratio`](/fr/reference/settings/session-settings/automatic-parallel#automatic_parallel_replicas_statistics_drift_ratio)       | `1.5`             | Variation admise de la quantité de données lues par une requête avant que ses statistiques ne soient collectées de nouveau.                                                                                                    |
+| [`automatic_parallel_replicas_remember_boundary`](/fr/reference/settings/session-settings/automatic-parallel#automatic_parallel_replicas_remember_boundary)                 | `1`               | Mémorise les requêtes déjà affectées à une seule réplique, afin qu&#39;elles ne supportent pas de nouveau le coût de cette décision.                                                                                           |
+
+Les paramètres habituels des répliques parallèles s&#39;appliquent également :
+[`max_parallel_replicas`](/fr/reference/settings/session-settings/max#max_parallel_replicas),
+[`cluster_for_parallel_replicas`](/fr/reference/settings/session-settings/cluster#cluster_for_parallel_replicas) et
+[`parallel_replicas_local_plan`](/fr/reference/settings/session-settings/parallel-replicas#parallel_replicas_local_plan),
+qui doit rester activé (valeur par défaut). `parallel_replicas_min_number_of_rows_per_replica` est ignoré lorsque
+le mode automatique est activé.
+
+## Observability {#observability}
+
+Chaque requête consigne les actions effectuées par les réplicas parallèles automatiques dans la colonne `ProfileEvents` de
+[`system.query_log`](/fr/operations/system-tables/query_log). La requête suivante affiche les requêtes les plus récentes avec leurs
+événements :
+
+```sql
+SELECT
+    event_time,
+    query_duration_ms,
+    ProfileEvents['ParallelReplicasUsedCount'] > 0 AS used_parallel_replicas,
+    mapFilter((name, value) -> name LIKE 'AutoParallelReplicas%' OR name LIKE 'AutomaticParallelReplicas%', ProfileEvents) AS automatic_parallel_replicas,
+    query
+FROM clusterAllReplicas('default', system.query_log)
+WHERE type = 'QueryFinish' AND event_date >= today() - 1 AND query_kind = 'Select'
+ORDER BY event_time DESC
+LIMIT 20;
+```
+
+Les événements les plus utiles :
+
+| Événement                                                                                   | Signification                                                                                                                                                                 |
+| ------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `AutoParallelReplicasApplied`                                                               | La requête s&#39;est exécutée avec des réplicas parallèles.                                                                                                                   |
+| `AutoParallelReplicasNoStatistics`                                                          | Pas encore de statistiques : la requête s&#39;est exécutée sur une seule réplique et les a collectées. Comportement normal lors de la première exécution sur chaque réplique. |
+| `AutoParallelReplicasRejectedByCostModel`                                                   | L&#39;exécution sur une seule réplique a été estimée au moins aussi rapide.                                                                                                   |
+| `AutoParallelReplicasRejectedByDuplicatedReads`                                             | Les réplicas parallèles auraient été plus rapides, mais une trop grande partie de la lecture aurait été répétée sur chaque réplique.                                          |
+| `AutoParallelReplicasRejectedByThreshold`, `AutoParallelReplicasSkippedEarly`               | La requête lit moins de `automatic_parallel_replicas_min_bytes_per_replica` par réplique.                                                                                     |
+| `AutoParallelReplicasStatisticsDrifted`                                                     | La quantité de données lues par la requête a changé : ses statistiques ont donc été recollectées.                                                                             |
+| `AutomaticParallelReplicasDecidedWithoutBuildingPlan`                                       | La requête a été maintenue sur une seule réplique en s&#39;appuyant sur une décision antérieure (mise en cache), sans nouvelle planification.                                 |
+| `AutoParallelReplicasSkippedDueToQuery`, `AutoParallelReplicasPlansNotComparable`           | La requête présente une structure que les réplicas parallèles automatiques ne prennent pas en charge.                                                                         |
+| `AutoParallelReplicasSkippedDueToSettings`                                                  | Les paramètres ne permettent pas d&#39;utiliser les réplicas parallèles automatiques pour cette requête.                                                                      |
+| `AutoParallelReplicasOptimizationMicroseconds`, `AutoParallelReplicasPlanBuildMicroseconds` | Temps consacré à la prise de décision.                                                                                                                                        |
+
+Pour plus de détails, les décisions sont journalisées au niveau `Trace` par le journaliseur `AutoParallelReplicas`, y compris
+la raison pour laquelle une requête a été ignorée et les valeurs sur lesquelles repose la décision. Exécutez une requête avec
+`SETTINGS send_logs_level = 'trace'`, ou recherchez dans [`system.text_log`](/fr/operations/system-tables/text_log)
+`logger_name = 'AutoParallelReplicas'`.
+
+## Limitations {#limitations}
+
+* **La première exécution n&#39;en bénéficie pas.** La décision concernant une requête est prise lors de sa deuxième exécution sur une réplique. Les requêtes exécutées
+  une seule fois s&#39;exécutent toujours sur une seule réplique.
+* **Les statistiques sont propres à chaque réplique et conservées en mémoire.** Si vos requêtes sont envoyées à différentes répliques, chaque réplique
+  collecte d&#39;abord ses propres statistiques. Elles sont stockées dans un cache SLRU in-memory pouvant contenir jusqu&#39;à 1 million d&#39;entrées. Ce cache est perdu lors du restart d&#39;une réplique.
+* **Seules les requêtes prises en charge par les réplicas parallèles sont concernées.** Par exemple, les requêtes avec `FINAL` s&#39;exécutent toujours sur une seule
+  réplique. Consultez les [limitations des réplicas parallèles](/fr/deployment-guides/parallel-replicas#limitations).
+* **Certaines structures de requête restent sur une seule réplique.** Les requêtes comportant certaines étapes, telles que `UNION`, `DISTINCT` ou
+  `ARRAY JOIN`, ou utilisant `GLOBAL IN` et `GLOBAL JOIN`, ne sont pas encore prises en compte par les réplicas parallèles automatiques.
+  La prise en charge d&#39;autres structures sera ajoutée dans de futures versions.
+* **Les requêtes gourmandes en capacité de calcul peuvent passer inaperçues.** La décision repose sur le nombre d&#39;octets lus et renvoyés, et non sur
+  le temps de traitement. Une requête effectuant un traitement intensif sur peu de données peut rester sur une seule réplique alors qu&#39;elle
+  serait plus rapide avec les réplicas parallèles. Définir `enable_parallel_replicas = 2` force l&#39;utilisation des réplicas parallèles pour une telle requête.
+
+## Et ensuite ? {#whats-next}
+
+Les réplicas parallèles automatiques sont disponibles de manière générale, et nous continuons à les améliorer. Les prochaines étapes visent à lever les limitations décrites ci-dessus :
+
+* **Mesurer le temps de traitement, et pas seulement les octets.** ClickHouse mesurera également le temps CPU consommé par chaque partie d&#39;une
+  requête, afin que les requêtes gourmandes en capacité de calcul puissent elles aussi être réparties sur des réplicas parallèles.
+* **Prendre en charge davantage de formes de requêtes.** Les requêtes avec `UNION`, les agrégations avec déversement sur disque, ainsi que d&#39;autres formes
+  qui s&#39;exécutent aujourd&#39;hui sur une seule réplique.
+
+## Dépannage {#troubleshooting}
+
+### Une requête n’utilise jamais les réplicas parallèles {#a-query-never-uses-parallel-replicas}
+
+Exécutez la requête plusieurs fois, puis examinez ses événements à l’aide de la [requête ci-dessus](#observability), ainsi que les messages journalisés par le journaliseur `AutoParallelReplicas` :
+
+* `AutoParallelReplicasSkippedDueToSettings` : vérifiez la configuration décrite dans
+  [Activer les réplicas parallèles automatiques](#enabling-automatic-parallel-replicas).
+* `AutoParallelReplicasNoStatistics` à chaque exécution : les exécutions aboutissent sur des répliques différentes, ou la requête
+  change d’une exécution à l’autre, par exemple en raison d’un filtre sur une fonction non déterministe.
+* `AutoParallelReplicasSkippedEarly` ou `AutoParallelReplicasRejectedByThreshold` : la requête est trop légère
+  pour tirer parti des réplicas parallèles.
+* `AutoParallelReplicasRejectedByCostModel` ou `AutoParallelReplicasRejectedByDuplicatedReads` :
+  ClickHouse a estimé qu’une seule réplique serait plus rapide. Pour le vérifier, exécutez la requête avec
+  `SETTINGS enable_parallel_replicas = 2` et comparez les temps d’exécution.
+* `AutoParallelReplicasSkippedDueToQuery` ou `AutoParallelReplicasPlansNotComparable` : la requête présente une
+  structure non prise en charge. Consultez la section [Limites](#limitations).
+
+### Une requête est devenue plus lente après le passage aux répliques parallèles {#a-query-got-slower-after-switching-to-parallel-replicas}
+
+Vérifiez avec `AutoParallelReplicasApplied` que la requête a bien basculé, puis comparez ses performances avec celles de la même requête exécutée sur une seule
+réplique en ajoutant `SETTINGS enable_parallel_replicas = 0`. Si l’exécution sur une seule réplique est plus rapide, conservez ce
+paramètre pour la requête et signalez le problème sur [GitHub](https://github.com/ClickHouse/ClickHouse/issues)
+avec l’étiquette `comp-parallel-replicas`.
+
+### La même requête est tantôt rapide, tantôt lente {#the-same-query-is-fast-sometimes-and-slow-other-times}
+
+La première exécution d&#39;une requête sur chaque réplique collecte des statistiques et s&#39;effectue sur une seule réplique ; elle peut donc être plus lente
+que les exécutions suivantes. Le même phénomène se reproduit lorsque le volume de données lu par la requête varie fortement et que
+les statistiques sont collectées à nouveau.
+
+### Les petites requêtes sont légèrement plus lentes {#small-queries-got-a-little-slower}
+
+Cette décision a un coût en temps de planification. Consultez `AutoParallelReplicasOptimizationMicroseconds` et
+`AutoParallelReplicasPlanBuildMicroseconds`. Si les petites requêtes de votre service sont pénalisées, augmentez
+`automatic_parallel_replicas_min_bytes_per_replica` afin qu&#39;une plus grande partie d&#39;entre elles échappent à cette décision.

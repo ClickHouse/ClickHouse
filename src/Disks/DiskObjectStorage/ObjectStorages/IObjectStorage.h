@@ -1,6 +1,7 @@
 #pragma once
 
 #include <string>
+#include <base/pathToString.h>
 #include <map>
 #include <mutex>
 #include <optional>
@@ -114,6 +115,13 @@ class Client;
 }
 #endif
 
+#if USE_GOOGLE_CLOUD
+namespace DB
+{
+struct GCSObjectStorageSettings;
+}
+#endif
+
 namespace DB
 {
 
@@ -155,6 +163,10 @@ struct ObjectMetadata
     /// fine to expose via the `_etag` virtual column but is not strong: a same-second,
     /// same-size rewrite would collide and could serve stale cached data.
     bool etag_is_strong = true;
+    /// Where `etag` is unique, when it is unique only within a namespace narrower than the object path: the native GCS
+    /// backend uses the object generation, which another bucket or endpoint can repeat for an object with the same key.
+    /// Prepended to the content-cache token, so the caches cannot mix objects of different namespaces.
+    String content_cache_namespace{};
     ObjectAttributes tags;
     ObjectAttributes attributes;
 
@@ -167,7 +179,7 @@ struct ObjectMetadata
     [[nodiscard]] std::optional<String> getContentCacheToken() const
     {
         if (isEtagUsableAsCacheKey())
-            return etag;
+            return content_cache_namespace.empty() ? etag : content_cache_namespace + '#' + etag;
         if (!immutable_content_id.empty())
             return immutable_content_id;
         return std::nullopt;
@@ -217,14 +229,23 @@ struct RelativePathWithMetadata
 
     [[nodiscard]] std::string getFileName() const
     {
+        /// `relative_path` is an object key or a URL path, `/`-separated on every platform, so its last
+        /// component is taken as a string: through `std::filesystem` it would, on Windows, be decoded
+        /// through the active code page and split at `\` as well.
+        auto last_component = [](const std::string & path)
+        {
+            const size_t last_slash = path.rfind('/');
+            return last_slash == std::string::npos ? path : path.substr(last_slash + 1);
+        };
+
         if (!derive_file_name_from_url_path)
-            return std::filesystem::path(relative_path).filename();
+            return last_component(relative_path);
 
         /// Web index listings can carry a URL query/fragment in `relative_path` (for example,
         /// "data.tsv.gz?download=1"). They are not part of the file name and would defeat
         /// extension-based format/compression detection, so strip them only for web paths, consistent
         /// with how direct `url` reads use the URL path component.
-        return std::filesystem::path(stripQueryAndFragment(relative_path)).filename();
+        return last_component(std::string(stripQueryAndFragment(relative_path)));
     }
     [[nodiscard]] std::string getPath() const { return relative_path; }
     [[nodiscard]] std::string getPathForGlobMatching() const { return path_for_glob_matching.value_or(relative_path); }
@@ -372,6 +393,8 @@ public:
     /// the first request of a listing (when `continuation_token` is empty), and lets a caller list an
     /// arbitrary sub-range of the keyspace. One call corresponds to one page; pass the returned
     /// continuation token back to fetch the next page.
+    /// With an empty `delimiter` the page is one of the recursive listing of the prefix, as `iterate`
+    /// lists it: every key under the prefix is an object, and there are no common prefixes.
     [[nodiscard]] virtual ObjectStorageListResult listObjectsSingleLevel(
         const std::string & path_prefix,
         const std::string & delimiter,
@@ -577,6 +600,16 @@ public:
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "This function is only implemented for S3ObjectStorage");
     }
     virtual std::shared_ptr<const S3::Client> tryGetS3StorageClient() { return nullptr; }
+#endif
+
+#if USE_GOOGLE_CLOUD
+    /// The settings the native GCS client was built from: the bucket, the endpoint and the
+    /// authentication mode. Returned as a shared pointer that owns the snapshot it points into,
+    /// because a configuration reload may replace it under a concurrent reader.
+    [[nodiscard]] virtual std::shared_ptr<const GCSObjectStorageSettings> getGCSObjectStorageSettings() const
+    {
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "This function is only implemented for GCSObjectStorage");
+    }
 #endif
 
     /// Invokes the catalog-vended credentials refresh callback (e.g. for Glue / Unity / REST

@@ -19,7 +19,7 @@ void DataTypeNothing::insertDefaultInto(IColumn & column) const
 
 bool DataTypeNothing::equals(const IDataType & rhs) const
 {
-    return typeid(rhs) == typeid(*this);
+    return typeidEquals(typeid(rhs), typeid(*this));
 }
 
 SerializationPtr DataTypeNothing::doGetSerialization(const SerializationInfoSettings &) const

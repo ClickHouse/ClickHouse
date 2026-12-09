@@ -29,7 +29,7 @@ struct TableSchemaResult
 /// Get table schema and physical column map (logical name to physical name mapping).
 /// Represents table schema from DeltaLake metadata.
 /// Contains partition columns.
-/// `engine` is required by `::get_from_string_map` (v0.23.0).
+/// `engine` is required by `::get_from_metadata_map`.
 TableSchemaResult getTableSchemaFromSnapshot(
     ::SharedSnapshot * snapshot,
     ::SharedExternEngine * engine);

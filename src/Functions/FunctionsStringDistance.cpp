@@ -44,10 +44,10 @@ struct FunctionStringDistanceImpl
     }
 
     static void vectorVector(
-        const ColumnString::Chars & haystack_data,
-        const ColumnString::Offsets & haystack_offsets,
-        const ColumnString::Chars & needle_data,
-        const ColumnString::Offsets & needle_offsets,
+        ColumnString::CharsView haystack_data,
+        ColumnString::OffsetsView haystack_offsets,
+        ColumnString::CharsView needle_data,
+        ColumnString::OffsetsView needle_offsets,
         PaddedPODArray<ResultType> & res,
         size_t input_rows_count)
     {
@@ -65,8 +65,8 @@ struct FunctionStringDistanceImpl
 
     static void constantVector(
         const String & haystack,
-        const ColumnString::Chars & needle_data,
-        const ColumnString::Offsets & needle_offsets,
+        ColumnString::CharsView needle_data,
+        ColumnString::OffsetsView needle_offsets,
         PaddedPODArray<ResultType> & res,
         size_t input_rows_count)
     {
@@ -81,8 +81,8 @@ struct FunctionStringDistanceImpl
     }
 
     static void vectorConstant(
-        const ColumnString::Chars & data,
-        const ColumnString::Offsets & offsets,
+        ColumnString::CharsView data,
+        ColumnString::OffsetsView offsets,
         const String & needle,
         PaddedPODArray<ResultType> & res,
         size_t input_rows_count)
@@ -161,7 +161,7 @@ struct ByteJaccardIndexImpl
     /// For byte strings (and ASCII chars of UTF8) use an array
     struct ScratchASCII
     {
-        using CalcType = UInt8;
+        using CalcType = UInt32;
         constexpr static size_t max_size = std::numeric_limits<unsigned char>::max() + 1;
         UInt8 haystack_set[max_size]{};
         UInt8 needle_set[max_size]{};
@@ -233,10 +233,19 @@ struct ByteJaccardIndexImpl
         }
         else
         {
-            for (size_t i = 0; i < ScratchType::max_size; ++i)
+            /// A half sums to at most 128, so UInt8 partial sums keep the loop on 8-bit vector lanes.
+            constexpr size_t half = ScratchType::max_size / 2;
+            for (size_t begin = 0; begin < ScratchType::max_size; begin += half)
             {
-                intersection += (scratch.haystack_set[i] & scratch.needle_set[i]);
-                union_size += (scratch.haystack_set[i] | scratch.needle_set[i]);
+                UInt8 half_intersection = 0;
+                UInt8 half_union = 0;
+                for (size_t i = begin; i < begin + half; ++i)
+                {
+                    half_intersection += (scratch.haystack_set[i] & scratch.needle_set[i]);
+                    half_union += (scratch.haystack_set[i] | scratch.needle_set[i]);
+                }
+                intersection += half_intersection;
+                union_size += half_union;
             }
         }
 

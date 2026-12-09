@@ -48,7 +48,7 @@ public:
     {
         FunctionArgumentDescriptors args{
             {"array", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isArray), nullptr, "Array"},
-            {"samples", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isUInt), isColumnConst, "const UInt*"},
+            {"samples", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isUInt), &isConstArgumentColumn, "const UInt*"},
         };
         validateFunctionArguments(*this, arguments, args);
 

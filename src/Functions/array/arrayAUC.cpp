@@ -501,7 +501,7 @@ private:
     void vector(
         const IColumn & scores,
         const IColumn & labels,
-        const ColumnArray::Offsets & offsets,
+        ColumnArray::OffsetsView offsets,
         PaddedPODArray<Float64> & result,
         size_t input_rows_count,
         bool scale,

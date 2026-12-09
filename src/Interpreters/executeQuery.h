@@ -48,6 +48,9 @@ struct QueryResultDetails
 using SetResultDetailsFunc = std::function<void(const QueryResultDetails &)>;
 using HandleExceptionInOutputFormatFunc = std::function<void(IOutputFormat & output_format, const String & format_name, const ContextPtr & context, const std::optional<FormatSettings> & format_settings)>;
 using QueryFinishCallback = std::function<void()>;
+/// Called after the quota checks, before the query reads its data and before the interpreter of an `INSERT`
+/// resolves its table. The HTTP handler uses it to send a deferred HTTP 100 Continue response, so that a request
+/// rejected by a quota does not transfer its body, and to create the destination table of a path upload.
 using HTTPContinueCallback = std::function<void()>;
 
 

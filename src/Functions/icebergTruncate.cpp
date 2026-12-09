@@ -152,6 +152,8 @@ public:
                 return createDecimalMaxPrecision<Decimal64>(scale);
             if (which_truncate.isDecimal128())
                 return createDecimalMaxPrecision<Decimal128>(scale);
+            if (which_truncate.isDecimal512())
+                return createDecimalMaxPrecision<Decimal512>(scale);
             return createDecimalMaxPrecision<Decimal256>(scale);
         }
         else
@@ -216,6 +218,8 @@ public:
                 return truncateDecimal<Decimal128>(arguments[1].column, value);
             if (checkDecimal<Decimal256>(*arguments[1].type))
                 return truncateDecimal<Decimal256>(arguments[1].column, value);
+            if (checkDecimal<Decimal512>(*arguments[1].type))
+                return truncateDecimal<Decimal512>(arguments[1].column, value);
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected decimal data type");
         }
         else if (which_truncate.isNativeInteger())

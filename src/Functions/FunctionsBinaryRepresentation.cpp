@@ -282,12 +282,14 @@ public:
             tryExecuteUIntOrInt<UInt64>(column, res_column) ||
             tryExecuteUIntOrInt<UInt128>(column, res_column) ||
             tryExecuteUIntOrInt<UInt256>(column, res_column) ||
+            tryExecuteUIntOrInt<UInt512>(column, res_column) ||
             tryExecuteUIntOrInt<Int8>(column, res_column) ||
             tryExecuteUIntOrInt<Int16>(column, res_column) ||
             tryExecuteUIntOrInt<Int32>(column, res_column) ||
             tryExecuteUIntOrInt<Int64>(column, res_column) ||
             tryExecuteUIntOrInt<Int128>(column, res_column) ||
             tryExecuteUIntOrInt<Int256>(column, res_column) ||
+            tryExecuteUIntOrInt<Int512>(column, res_column) ||
             tryExecuteString(column, res_column) ||
             tryExecuteFixedString(column, res_column) ||
             tryExecuteFloat<BFloat16>(column, res_column) ||
@@ -297,6 +299,7 @@ public:
             tryExecuteDecimal<Decimal64>(column, res_column) ||
             tryExecuteDecimal<Decimal128>(column, res_column) ||
             tryExecuteDecimal<Decimal256>(column, res_column) ||
+            tryExecuteDecimal<Decimal512>(column, res_column) ||
             tryExecuteUUID(column, res_column) ||
             tryExecuteIPv4(column, res_column) ||
             tryExecuteIPv6(column, res_column))

@@ -92,7 +92,7 @@ class SchemaVisitorData
     friend class SchemaVisitor;
 
 public:
-    /// `engine` is required by FFI helpers such as `::get_from_string_map`. Pass `nullptr` only
+    /// `engine` is required by FFI helpers such as `::get_from_metadata_map`. Pass `nullptr` only
     /// for visit paths that make no engine-bound FFI calls (e.g. partition column extraction).
     explicit SchemaVisitorData(::SharedExternEngine * engine_) : engine(engine_) {}
 
@@ -166,7 +166,7 @@ private:
     /// because they are not stored in the actual data,
     /// but instead in data paths directories.
     DB::Names partition_columns;
-    /// Engine handle required by v0.23.0 FFI helpers such as `::get_from_string_map`.
+    /// Engine handle required by FFI helpers such as `::get_from_metadata_map`.
     ::SharedExternEngine * engine;
 
     std::exception_ptr visitor_exception;
@@ -295,7 +295,13 @@ private:
             .visit_date = &visitorWrapper<simpleTypeVisitor<DB::TypeIndex::Date32>>,
             .visit_timestamp = &visitorWrapper<simpleTypeVisitor<DB::TypeIndex::DateTime64>>,
             .visit_timestamp_ntz = &visitorWrapper<simpleTypeVisitor<DB::TypeIndex::DateTime64, false, true>>,
+            .visit_interval_year_month = &visitorWrapper<visitIntervalYearMonth>,
+            .visit_interval_day_time = &visitorWrapper<visitIntervalDayTime>,
+            .visit_void = &visitorWrapper<visitVoid>,
             .visit_variant = &visitorWrapper<visitVariant>,
+            .visit_geometry = &visitorWrapper<visitGeometry>,
+            .visit_geography = &visitorWrapper<visitGeography>,
+            .visit_user_defined = &visitorWrapper<visitUserDefined>,
         };
     }
 
@@ -313,16 +319,17 @@ private:
     }
 
     static std::unique_ptr<std::string> extractPhysicalName(
-        const ::CStringMap * metadata,
+        const ::CMetadataMap * metadata,
         SchemaVisitorData * state)
     {
         std::string * physical_name = static_cast<std::string *>(KernelUtils::unwrapResult(
-            ::get_from_string_map(
+            ::get_from_metadata_map(
                 metadata,
                 KernelUtils::toDeltaString("delta.columnMapping.physicalName"),
+                /* kind_out */ nullptr,
                 KernelUtils::allocateString,
                 state->engine),
-            "get_from_string_map"));
+            "get_from_metadata_map"));
         return physical_name ? std::unique_ptr<std::string>(physical_name) : nullptr;
     }
 
@@ -332,7 +339,7 @@ private:
         uintptr_t sibling_list_id,
         ::KernelStringSlice name,
         bool nullable,
-        const ::CStringMap * metadata)
+        const ::CMetadataMap * metadata)
     {
         SchemaVisitorData * state = static_cast<SchemaVisitorData *>(data);
         auto it = state->type_lists.find(sibling_list_id);
@@ -363,7 +370,7 @@ private:
         uintptr_t sibling_list_id,
         ::KernelStringSlice name,
         bool nullable,
-        const ::CStringMap * metadata,
+        const ::CMetadataMap * metadata,
         uint8_t precision,
         uint8_t scale)
     {
@@ -397,7 +404,7 @@ private:
         uintptr_t sibling_list_id,
         ::KernelStringSlice name,
         bool nullable,
-        const ::CStringMap * metadata,
+        const ::CMetadataMap * metadata,
         uintptr_t child_list_id)
     {
         listBasedTypeVisitor<DB::TypeIndex::Array>(data, sibling_list_id, name, nullable, metadata, child_list_id);
@@ -408,7 +415,7 @@ private:
         uintptr_t sibling_list_id,
         ::KernelStringSlice name,
         bool nullable,
-        const ::CStringMap * metadata,
+        const ::CMetadataMap * metadata,
         uintptr_t child_list_id)
     {
         listBasedTypeVisitor<DB::TypeIndex::Tuple>(data, sibling_list_id, name, nullable, metadata, child_list_id);
@@ -419,7 +426,7 @@ private:
         uintptr_t sibling_list_id,
         ::KernelStringSlice name,
         bool nullable,
-        const ::CStringMap * metadata,
+        const ::CMetadataMap * metadata,
         uintptr_t child_list_id)
     {
         listBasedTypeVisitor<DB::TypeIndex::Map>(data, sibling_list_id, name, nullable, metadata, child_list_id);
@@ -430,7 +437,7 @@ private:
         [[maybe_unused]] uintptr_t sibling_list_id,
         [[maybe_unused]] ::KernelStringSlice name,
         [[maybe_unused]] bool nullable,
-        [[maybe_unused]] const ::CStringMap * metadata)
+        [[maybe_unused]] const ::CMetadataMap * metadata)
     {
         /// Not simple to support,
         /// delta lake has its own Variant serialization.
@@ -440,13 +447,52 @@ private:
             "Unsupported Variant data type: {}", column_name);
     }
 
+    [[noreturn]] static void throwUnsupportedType(std::string_view type_name, ::KernelStringSlice name)
+    {
+        throw DB::Exception(
+            DB::ErrorCodes::NOT_IMPLEMENTED,
+            "Unsupported {} data type: {}", type_name, std::string(name.ptr, name.len));
+    }
+
+    static void visitIntervalYearMonth(void *, uintptr_t, ::KernelStringSlice name, bool, const ::CMetadataMap *)
+    {
+        throwUnsupportedType("interval year to month", name);
+    }
+
+    static void visitIntervalDayTime(void *, uintptr_t, ::KernelStringSlice name, bool, const ::CMetadataMap *)
+    {
+        throwUnsupportedType("interval day to second", name);
+    }
+
+    static void visitVoid(void *, uintptr_t, ::KernelStringSlice name, bool, const ::CMetadataMap *)
+    {
+        throwUnsupportedType("void", name);
+    }
+
+    static void visitGeometry(void *, uintptr_t, ::KernelStringSlice name, bool, const ::CMetadataMap *, ::KernelStringSlice /* crs */)
+    {
+        throwUnsupportedType("geometry", name);
+    }
+
+    static void visitGeography(
+        void *, uintptr_t, ::KernelStringSlice name, bool, const ::CMetadataMap *, ::KernelStringSlice /* crs */, ::KernelStringSlice /* algorithm */)
+    {
+        throwUnsupportedType("geography", name);
+    }
+
+    static void visitUserDefined(
+        void *, uintptr_t, ::KernelStringSlice name, bool, const ::CMetadataMap *, uintptr_t /* child_list_id */, ::FfiNullableStringMap /* annotation */)
+    {
+        throwUnsupportedType("user-defined", name);
+    }
+
     template <DB::TypeIndex type>
     static void listBasedTypeVisitor(
         void * data,
         uintptr_t sibling_list_id,
         ::KernelStringSlice name,
         bool nullable,
-        const ::CStringMap * metadata,
+        const ::CMetadataMap * metadata,
         uintptr_t child_list_id)
     {
         SchemaVisitorData * state = static_cast<SchemaVisitorData *>(data);
@@ -788,14 +834,14 @@ uintptr_t deltaMakeFieldList(void * data, uintptr_t reserve)
 
 /// True if the field metadata carries the Spark `__CHAR_VARCHAR_TYPE_STRING` annotation (a CHAR(n)/VARCHAR(n)
 /// column stored physically as `string`).
-bool fieldIsCharVarchar(const ::CStringMap * metadata)
+bool fieldIsCharVarchar(const ::CMetadataMap * metadata)
 {
     if (!metadata)
         return false;
     bool found = false;
-    ::visit_string_map(
+    ::visit_metadata_map(
         metadata, &found,
-        [](::NullableCvoid ctx, ::KernelStringSlice key, ::KernelStringSlice)
+        [](::NullableCvoid ctx, ::KernelStringSlice key, ::CMetadataValueKind, ::KernelStringSlice)
         {
             if (std::string_view(key.ptr, key.len) == "__CHAR_VARCHAR_TYPE_STRING")
                 *static_cast<bool *>(ctx) = true;
@@ -829,14 +875,14 @@ void deltaPushComplex(void * data, uintptr_t sibling, ::KernelStringSlice name, 
     });
 }
 
-void deltaVisitBoolean(void * d, uintptr_t s, ::KernelStringSlice n, bool nu, const ::CStringMap *) { deltaPushPrimitive(d, s, n, nu, "boolean"); }
-void deltaVisitByte(void * d, uintptr_t s, ::KernelStringSlice n, bool nu, const ::CStringMap *) { deltaPushPrimitive(d, s, n, nu, "byte"); }
-void deltaVisitShort(void * d, uintptr_t s, ::KernelStringSlice n, bool nu, const ::CStringMap *) { deltaPushPrimitive(d, s, n, nu, "short"); }
-void deltaVisitInteger(void * d, uintptr_t s, ::KernelStringSlice n, bool nu, const ::CStringMap *) { deltaPushPrimitive(d, s, n, nu, "integer"); }
-void deltaVisitLong(void * d, uintptr_t s, ::KernelStringSlice n, bool nu, const ::CStringMap *) { deltaPushPrimitive(d, s, n, nu, "long"); }
-void deltaVisitFloat(void * d, uintptr_t s, ::KernelStringSlice n, bool nu, const ::CStringMap *) { deltaPushPrimitive(d, s, n, nu, "float"); }
-void deltaVisitDouble(void * d, uintptr_t s, ::KernelStringSlice n, bool nu, const ::CStringMap *) { deltaPushPrimitive(d, s, n, nu, "double"); }
-void deltaVisitString(void * d, uintptr_t s, ::KernelStringSlice n, bool nu, const ::CStringMap * metadata)
+void deltaVisitBoolean(void * d, uintptr_t s, ::KernelStringSlice n, bool nu, const ::CMetadataMap *) { deltaPushPrimitive(d, s, n, nu, "boolean"); }
+void deltaVisitByte(void * d, uintptr_t s, ::KernelStringSlice n, bool nu, const ::CMetadataMap *) { deltaPushPrimitive(d, s, n, nu, "byte"); }
+void deltaVisitShort(void * d, uintptr_t s, ::KernelStringSlice n, bool nu, const ::CMetadataMap *) { deltaPushPrimitive(d, s, n, nu, "short"); }
+void deltaVisitInteger(void * d, uintptr_t s, ::KernelStringSlice n, bool nu, const ::CMetadataMap *) { deltaPushPrimitive(d, s, n, nu, "integer"); }
+void deltaVisitLong(void * d, uintptr_t s, ::KernelStringSlice n, bool nu, const ::CMetadataMap *) { deltaPushPrimitive(d, s, n, nu, "long"); }
+void deltaVisitFloat(void * d, uintptr_t s, ::KernelStringSlice n, bool nu, const ::CMetadataMap *) { deltaPushPrimitive(d, s, n, nu, "float"); }
+void deltaVisitDouble(void * d, uintptr_t s, ::KernelStringSlice n, bool nu, const ::CMetadataMap *) { deltaPushPrimitive(d, s, n, nu, "double"); }
+void deltaVisitString(void * d, uintptr_t s, ::KernelStringSlice n, bool nu, const ::CMetadataMap * metadata)
 {
     deltaVisitGuarded(d, [&](DeltaJSONSchemaVisitor & v)
     {
@@ -845,17 +891,17 @@ void deltaVisitString(void * d, uintptr_t s, ::KernelStringSlice n, bool nu, con
     });
     deltaPushPrimitive(d, s, n, nu, "string");
 }
-void deltaVisitBinary(void * d, uintptr_t s, ::KernelStringSlice n, bool nu, const ::CStringMap *) { deltaPushPrimitive(d, s, n, nu, "binary"); }
-void deltaVisitDate(void * d, uintptr_t s, ::KernelStringSlice n, bool nu, const ::CStringMap *) { deltaPushPrimitive(d, s, n, nu, "date"); }
-void deltaVisitTimestamp(void * d, uintptr_t s, ::KernelStringSlice n, bool nu, const ::CStringMap *) { deltaPushPrimitive(d, s, n, nu, "timestamp"); }
-void deltaVisitTimestampNtz(void * d, uintptr_t s, ::KernelStringSlice n, bool nu, const ::CStringMap *) { deltaPushPrimitive(d, s, n, nu, "timestamp_ntz"); }
+void deltaVisitBinary(void * d, uintptr_t s, ::KernelStringSlice n, bool nu, const ::CMetadataMap *) { deltaPushPrimitive(d, s, n, nu, "binary"); }
+void deltaVisitDate(void * d, uintptr_t s, ::KernelStringSlice n, bool nu, const ::CMetadataMap *) { deltaPushPrimitive(d, s, n, nu, "date"); }
+void deltaVisitTimestamp(void * d, uintptr_t s, ::KernelStringSlice n, bool nu, const ::CMetadataMap *) { deltaPushPrimitive(d, s, n, nu, "timestamp"); }
+void deltaVisitTimestampNtz(void * d, uintptr_t s, ::KernelStringSlice n, bool nu, const ::CMetadataMap *) { deltaPushPrimitive(d, s, n, nu, "timestamp_ntz"); }
 
-void deltaVisitDecimal(void * d, uintptr_t s, ::KernelStringSlice n, bool nu, const ::CStringMap *, uint8_t precision, uint8_t scale)
+void deltaVisitDecimal(void * d, uintptr_t s, ::KernelStringSlice n, bool nu, const ::CMetadataMap *, uint8_t precision, uint8_t scale)
 {
     deltaPushPrimitive(d, s, n, nu, fmt::format("decimal({},{})", precision, scale));
 }
 
-void deltaVisitVariant(void * d, uintptr_t, ::KernelStringSlice n, bool, const ::CStringMap *)
+void deltaVisitVariant(void * d, uintptr_t, ::KernelStringSlice n, bool, const ::CMetadataMap *)
 {
     deltaVisitGuarded(d, [&](DeltaJSONSchemaVisitor &)
     {
@@ -863,9 +909,30 @@ void deltaVisitVariant(void * d, uintptr_t, ::KernelStringSlice n, bool, const :
     });
 }
 
-void deltaVisitStruct(void * d, uintptr_t s, ::KernelStringSlice n, bool nu, const ::CStringMap *, uintptr_t c) { deltaPushComplex(d, s, n, nu, c, DeltaJSONSchemaVisitor::Node::Kind::Struct); }
-void deltaVisitArray(void * d, uintptr_t s, ::KernelStringSlice n, bool nu, const ::CStringMap *, uintptr_t c) { deltaPushComplex(d, s, n, nu, c, DeltaJSONSchemaVisitor::Node::Kind::Array); }
-void deltaVisitMap(void * d, uintptr_t s, ::KernelStringSlice n, bool nu, const ::CStringMap *, uintptr_t c) { deltaPushComplex(d, s, n, nu, c, DeltaJSONSchemaVisitor::Node::Kind::Map); }
+void deltaVisitUnsupported(void * d, std::string_view type_name, ::KernelStringSlice n)
+{
+    deltaVisitGuarded(d, [&](DeltaJSONSchemaVisitor &)
+    {
+        throw DB::Exception(DB::ErrorCodes::NOT_IMPLEMENTED, "Unsupported {} data type: {}", type_name, std::string(n.ptr, n.len));
+    });
+}
+
+void deltaVisitIntervalYearMonth(void * d, uintptr_t, ::KernelStringSlice n, bool, const ::CMetadataMap *) { deltaVisitUnsupported(d, "interval year to month", n); }
+void deltaVisitIntervalDayTime(void * d, uintptr_t, ::KernelStringSlice n, bool, const ::CMetadataMap *) { deltaVisitUnsupported(d, "interval day to second", n); }
+void deltaVisitVoid(void * d, uintptr_t, ::KernelStringSlice n, bool, const ::CMetadataMap *) { deltaVisitUnsupported(d, "void", n); }
+void deltaVisitGeometry(void * d, uintptr_t, ::KernelStringSlice n, bool, const ::CMetadataMap *, ::KernelStringSlice) { deltaVisitUnsupported(d, "geometry", n); }
+void deltaVisitGeography(void * d, uintptr_t, ::KernelStringSlice n, bool, const ::CMetadataMap *, ::KernelStringSlice, ::KernelStringSlice)
+{
+    deltaVisitUnsupported(d, "geography", n);
+}
+void deltaVisitUserDefined(void * d, uintptr_t, ::KernelStringSlice n, bool, const ::CMetadataMap *, uintptr_t, ::FfiNullableStringMap)
+{
+    deltaVisitUnsupported(d, "user-defined", n);
+}
+
+void deltaVisitStruct(void * d, uintptr_t s, ::KernelStringSlice n, bool nu, const ::CMetadataMap *, uintptr_t c) { deltaPushComplex(d, s, n, nu, c, DeltaJSONSchemaVisitor::Node::Kind::Struct); }
+void deltaVisitArray(void * d, uintptr_t s, ::KernelStringSlice n, bool nu, const ::CMetadataMap *, uintptr_t c) { deltaPushComplex(d, s, n, nu, c, DeltaJSONSchemaVisitor::Node::Kind::Array); }
+void deltaVisitMap(void * d, uintptr_t s, ::KernelStringSlice n, bool nu, const ::CMetadataMap *, uintptr_t c) { deltaPushComplex(d, s, n, nu, c, DeltaJSONSchemaVisitor::Node::Kind::Map); }
 
 }
 
@@ -894,7 +961,13 @@ Poco::JSON::Array::Ptr getDeltaSchemaFieldsFromSnapshot(::SharedSnapshot * snaps
         .visit_date = &deltaVisitDate,
         .visit_timestamp = &deltaVisitTimestamp,
         .visit_timestamp_ntz = &deltaVisitTimestampNtz,
+        .visit_interval_year_month = &deltaVisitIntervalYearMonth,
+        .visit_interval_day_time = &deltaVisitIntervalDayTime,
+        .visit_void = &deltaVisitVoid,
         .visit_variant = &deltaVisitVariant,
+        .visit_geometry = &deltaVisitGeometry,
+        .visit_geography = &deltaVisitGeography,
+        .visit_user_defined = &deltaVisitUserDefined,
     };
 
     uintptr_t top_level_list_id = ::visit_schema(schema.get(), &ffi_visitor);
@@ -913,7 +986,7 @@ Poco::JSON::Array::Ptr getDeltaSchemaFieldsFromSnapshot(::SharedSnapshot * snaps
     return visitor.buildFields(top_level_list_id);
 }
 
-/// CH -> kernel schema visitor for `::get_create_table_builder`: registers each leaf via `::visit_field_*`, then the top-level struct.
+/// CH -> kernel schema visitor for `::new_create_table_txn_builder`: registers each leaf via `::visit_field_*`, then the top-level struct.
 
 namespace
 {
@@ -942,7 +1015,7 @@ uintptr_t visitFieldFromClickHouseType(
             const auto & array_type = assert_cast<const DB::DataTypeArray &>(*type);
             auto element_id = visitFieldFromClickHouseType(state, /* name */ "", array_type.getNestedType());
             return unwrap(
-                ::visit_field_array(state, name_slice, element_id, nullable, &KernelUtils::allocateError),
+                ::visit_field_array(state, name_slice, element_id, nullable, /* metadata */ nullptr, &KernelUtils::allocateError),
                 "visit_field_array");
         }
         case DB::TypeIndex::Map:
@@ -951,7 +1024,7 @@ uintptr_t visitFieldFromClickHouseType(
             auto key_id = visitFieldFromClickHouseType(state, /* name */ "", map_type.getKeyType());
             auto value_id = visitFieldFromClickHouseType(state, /* name */ "", map_type.getValueType());
             return unwrap(
-                ::visit_field_map(state, name_slice, key_id, value_id, nullable, &KernelUtils::allocateError),
+                ::visit_field_map(state, name_slice, key_id, value_id, nullable, /* metadata */ nullptr, &KernelUtils::allocateError),
                 "visit_field_map");
         }
         case DB::TypeIndex::Tuple:
@@ -964,7 +1037,7 @@ uintptr_t visitFieldFromClickHouseType(
             for (size_t i = 0; i < element_types.size(); ++i)
                 child_ids.push_back(visitFieldFromClickHouseType(state, element_names[i], element_types[i]));
             return unwrap(
-                ::visit_field_struct(state, name_slice, child_ids.data(), child_ids.size(), nullable, &KernelUtils::allocateError),
+                ::visit_field_struct(state, name_slice, child_ids.data(), child_ids.size(), nullable, /* metadata */ nullptr, &KernelUtils::allocateError),
                 "visit_field_struct");
         }
         default:
@@ -974,25 +1047,25 @@ uintptr_t visitFieldFromClickHouseType(
     switch (DB::classifyDeltaPrimitive(type))
     {
         case DB::DeltaPrimitiveType::Boolean:
-            return unwrap(::visit_field_boolean(state, name_slice, nullable, &KernelUtils::allocateError), "visit_field_boolean");
+            return unwrap(::visit_field_boolean(state, name_slice, nullable, /* metadata */ nullptr, &KernelUtils::allocateError), "visit_field_boolean");
         case DB::DeltaPrimitiveType::Byte:
-            return unwrap(::visit_field_byte(state, name_slice, nullable, &KernelUtils::allocateError), "visit_field_byte");
+            return unwrap(::visit_field_byte(state, name_slice, nullable, /* metadata */ nullptr, &KernelUtils::allocateError), "visit_field_byte");
         case DB::DeltaPrimitiveType::Short:
-            return unwrap(::visit_field_short(state, name_slice, nullable, &KernelUtils::allocateError), "visit_field_short");
+            return unwrap(::visit_field_short(state, name_slice, nullable, /* metadata */ nullptr, &KernelUtils::allocateError), "visit_field_short");
         case DB::DeltaPrimitiveType::Integer:
-            return unwrap(::visit_field_integer(state, name_slice, nullable, &KernelUtils::allocateError), "visit_field_integer");
+            return unwrap(::visit_field_integer(state, name_slice, nullable, /* metadata */ nullptr, &KernelUtils::allocateError), "visit_field_integer");
         case DB::DeltaPrimitiveType::Long:
-            return unwrap(::visit_field_long(state, name_slice, nullable, &KernelUtils::allocateError), "visit_field_long");
+            return unwrap(::visit_field_long(state, name_slice, nullable, /* metadata */ nullptr, &KernelUtils::allocateError), "visit_field_long");
         case DB::DeltaPrimitiveType::Float:
-            return unwrap(::visit_field_float(state, name_slice, nullable, &KernelUtils::allocateError), "visit_field_float");
+            return unwrap(::visit_field_float(state, name_slice, nullable, /* metadata */ nullptr, &KernelUtils::allocateError), "visit_field_float");
         case DB::DeltaPrimitiveType::Double:
-            return unwrap(::visit_field_double(state, name_slice, nullable, &KernelUtils::allocateError), "visit_field_double");
+            return unwrap(::visit_field_double(state, name_slice, nullable, /* metadata */ nullptr, &KernelUtils::allocateError), "visit_field_double");
         case DB::DeltaPrimitiveType::String:
-            return unwrap(::visit_field_string(state, name_slice, nullable, &KernelUtils::allocateError), "visit_field_string");
+            return unwrap(::visit_field_string(state, name_slice, nullable, /* metadata */ nullptr, &KernelUtils::allocateError), "visit_field_string");
         case DB::DeltaPrimitiveType::Date:
-            return unwrap(::visit_field_date(state, name_slice, nullable, &KernelUtils::allocateError), "visit_field_date");
+            return unwrap(::visit_field_date(state, name_slice, nullable, /* metadata */ nullptr, &KernelUtils::allocateError), "visit_field_date");
         case DB::DeltaPrimitiveType::Timestamp:
-            return unwrap(::visit_field_timestamp(state, name_slice, nullable, &KernelUtils::allocateError), "visit_field_timestamp");
+            return unwrap(::visit_field_timestamp(state, name_slice, nullable, /* metadata */ nullptr, &KernelUtils::allocateError), "visit_field_timestamp");
         case DB::DeltaPrimitiveType::Decimal:
             return unwrap(
                 ::visit_field_decimal(
@@ -1000,6 +1073,7 @@ uintptr_t visitFieldFromClickHouseType(
                     static_cast<uint8_t>(DB::getDecimalPrecision(*type)),
                     static_cast<uint8_t>(DB::getDecimalScale(*type)),
                     nullable,
+                    /* metadata */ nullptr,
                     &KernelUtils::allocateError),
                 "visit_field_decimal");
     }
@@ -1024,6 +1098,7 @@ uintptr_t visitClickHouseSchema(void * schema_void, ::KernelSchemaVisitorState *
             ::visit_field_struct(
                 state, KernelUtils::toDeltaString(empty_name), field_ids.data(), field_ids.size(),
                 /* nullable */ false,
+                /* metadata */ nullptr,
                 &KernelUtils::allocateError),
             "visit_field_struct(top-level)");
     }

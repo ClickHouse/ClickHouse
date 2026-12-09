@@ -47,7 +47,7 @@ void fillColumns(const S & slice, const std::vector<size_t> & pos, const Block &
     for (const auto col : pos)
     {
         const auto & serialization = header.getByPosition(col).type->getDefaultSerialization();
-        serialization->deserializeBinary(*columns[col], buffer, {});
+        serialization->deserializeBinary(*columns[col], buffer, getDefaultFormatSettings());
     }
 }
 

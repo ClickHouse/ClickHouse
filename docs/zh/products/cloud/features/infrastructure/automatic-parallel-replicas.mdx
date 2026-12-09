@@ -1,0 +1,302 @@
+---
+sidebarTitle: '自动并行副本'
+title: '自动并行副本'
+slug: /cloud/features/automatic-parallel-replicas
+description: '由 ClickHouse 根据同一查询先前执行时读取和返回的数据，逐个决定每个查询是否在服务的所有副本上运行。'
+keywords: ['并行副本', '自动并行副本', 'automatic_parallel_replicas_mode', '查询性能']
+doc_type: 'guide'
+---
+
+<Tip>
+  本页适用于 ClickHouse 26.10 及更高版本。
+</Tip>
+
+启用自动并行副本后，ClickHouse 会针对每个查询，决定是在服务的所有副本上运行，
+还是仅在单个副本上运行。它会参考同一查询以往执行的统计信息，
+仅在预计能加快查询速度时才使用[并行副本](/zh/deployment-guides/parallel-replicas)。
+
+## 为什么需要自动并行副本 {#why-automatic-parallel-replicas}
+
+在 ClickHouse Cloud 中，服务的每个副本都可以读取该服务的全部数据，但默认情况下，查询只会在
+接收到它的那个副本上运行。[并行副本](/zh/deployment-guides/parallel-replicas)可让单个查询
+同时使用所有副本：每个副本读取一部分数据并进行处理，然后将各自的部分
+结果发送给接收该查询的副本，由该副本汇总合并。
+
+这样做是否划算，取决于具体的查询：
+
+* 对于读取大量数据并**将其归约为较小结果**的查询，例如带有
+  高选择性过滤条件或低基数聚合的查询，启用并行副本后速度可提升数倍。
+* 对于读取数据很少的查询，或者副本需要**回传几乎与读取量相当的数据**的查询，
+  例如对基数极高的列执行 `GROUP BY`，启用后通常反而会变慢：额外的网络
+  传输和最终合并带来的开销超过了并行读取所节省的时间。
+
+通过 `enable_parallel_replicas = 1` 为某个用户、某个 profile 或整个服务开启并行副本，
+是一种“全有或全无”的做法：该设置会作用于所有查询，无论它们会因此变快还是变慢。
+而自动并行副本则会针对每个查询分别做出选择。
+
+## 功能说明 {#what-it-does}
+
+启用自动并行副本后：
+
+* 查询首次运行时，会像往常一样在单个副本上执行。执行期间，ClickHouse 会收集特定的
+  执行统计信息，并将其保存在内存缓存中。
+* 同一查询再次运行时，ClickHouse 会比较两种估算结果 (单个副本与所有副本) ，
+  并选择更快的方案。
+* 如果无法确定，查询将在单个副本上运行，与未启用该功能时完全一样。只有当模型预测能够带来收益时，
+  查询才会转到并行副本上执行。
+
+<Tip>
+  您无需修改查询。使用并行副本反而会变慢的查询会继续在单个副本上运行，
+  这也是“自动”一名的由来。
+</Tip>
+
+<div className="ch-image-lg">
+  <Frame>
+    ![同一查询的多次运行：首次运行在单个副本上收集统计信息，第二次运行切换到三个副本，后续运行沿用该决策，当数据发生较大变化时则会重新收集统计信息](/images/cloud/features/automatic-parallel-replicas/lifecycle.webp)
+  </Frame>
+</div>
+
+## 启用自动并行副本 {#enabling-automatic-parallel-replicas}
+
+自动并行副本基于常规的并行副本配置，只需额外添加一项设置：
+
+```sql
+-- The usual parallel replicas setup
+SET enable_parallel_replicas = 1;
+SET cluster_for_parallel_replicas = 'default';
+SET max_parallel_replicas = 1000;
+-- Enables the automatic mode
+SET automatic_parallel_replicas_mode = 1;
+```
+
+在 ClickHouse Cloud 中，`cluster_for_parallel_replicas` 的值为 `default`。`max_parallel_replicas` 表示单个查询最多可使用的
+副本数；若设置值超过服务中的副本数，则按服务的副本数计。
+
+如需为某个用户的所有查询启用该功能，请将这些设置添加到
+[设置配置文件](/zh/sql-reference/statements/create/settings-profile)中：
+
+```sql
+CREATE SETTINGS PROFILE automatic_parallel_replicas SETTINGS
+    enable_parallel_replicas = 1,
+    cluster_for_parallel_replicas = 'default',
+    max_parallel_replicas = 1000,
+    automatic_parallel_replicas_mode = 1
+TO analyst;
+```
+
+### 模式 {#modes}
+
+| `automatic_parallel_replicas_mode` | 行为                                                     |
+| ---------------------------------- | ------------------------------------------------------ |
+| `0` (默认)                           | 关闭。`enable_parallel_replicas = 1` 会对所有支持并行副本的查询使用并行副本。 |
+| `1`                                | 开启。由自动并行副本优化逐个查询做出决策。                                  |
+| `2`                                | 会收集统计信息，但查询始终不会切换到并行副本。该模式仅用于测试，不适合生产环境使用。             |
+
+`enable_parallel_replicas = 2` 会强制查询使用并行副本，并关闭自动决策。
+使用该设置可确保无论自动决策结果如何，查询都会使用并行副本。
+若要强制实现相反的效果 (在单个副本上执行) ，请使用 `SETTINGS enable_parallel_replicas = 0`。
+`SETTINGS automatic_parallel_replicas_mode = 0` 的效果与此不同：它会关闭自动决策，此时在
+`enable_parallel_replicas = 1` 的情况下，只要查询支持并行副本，就会使用并行副本。
+
+## 示例 {#examples}
+
+以下示例来自在 ClickHouse Cloud 服务上运行的 ClickBench 和 TPC-H 测试。所列时间为多次运行中的最快
+结果。
+
+强制启用并行副本后，两个读取数据量相近的 ClickBench 查询，性能却朝着相反的方向
+变化。区别在于各副本需要回传多少数据：
+
+<div className="ch-image-lg">
+  <Frame>
+    ![强制启用并行副本时的两个 ClickBench 查询：一个读取 428 MB，每个副本回传 0.2 MB，速度提升 2.3 倍；另一个读取 0.94 GB，每个副本回传 706 MB，速度变慢 2.8 倍](/images/cloud/features/automatic-parallel-replicas/same-switch-opposite-outcomes.webp)
+  </Frame>
+</div>
+
+这一简单的观察构成了当前版本成本模型的基础。在首次执行时，ClickHouse 会测量读取的数据量，
+以及在使用并行副本的情况下，各副本需要发送给接收该查询的副本的数据量。凭借这些信息，就足以区分上述两种情况。
+
+### 会切换的查询 {#a-query-that-switches}
+
+```sql
+SELECT SearchPhrase, MIN(URL), MIN(Title), COUNT(*) AS c, COUNT(DISTINCT UserID)
+FROM hits
+WHERE Title LIKE '%Google%' AND URL NOT LIKE '%.google.%' AND SearchPhrase <> ''
+GROUP BY SearchPhrase
+ORDER BY c DESC
+LIMIT 10;
+```
+
+该查询读取 428 MB 数据，但经过过滤器和 `GROUP BY` 处理后，部分结果缩减至约 0.5 MB。
+在拥有三个副本的服务上，将读取工作拆分为三份所节省的开销远超传输 0.5 MB 数据的成本，
+因此 ClickHouse 会切换到并行副本：查询耗时从单副本上的约 200 ms 降至约 100 ms。
+
+### 仅在单个副本上执行的查询 {#a-query-that-stays-on-one-replica}
+
+```sql
+SELECT WatchID, ClientIP, COUNT(*) AS c, SUM(IsRefresh), AVG(ResolutionWidth)
+FROM hits
+GROUP BY WatchID, ClientIP
+ORDER BY c DESC
+LIMIT 10;
+```
+
+此查询读取约 1 GB 数据，但几乎每个 `(WatchID, ClientIP)` 组合都是唯一的，因此各副本需要回传的部分结果
+约为 2 GB，比它们读取的数据量还多。ClickHouse 会让该查询只在一个副本上执行：
+耗时约 500 ms，与未启用自动并行副本时相同。若对此查询强制启用并行副本，
+速度反而会慢 2.8 倍，耗时约 1,400 ms。
+
+### 在每个副本上读取相同数据的查询 {#a-query-that-reads-the-same-data-on-every-replica}
+
+对于某些查询，并行副本只会将其中一个表的读取拆分到各个副本上，同一查询中的其余表
+则由每个副本完整读取。仅凭时间估算，并行副本或许会更快，
+但绝大部分读取工作都会在每个副本上重复执行。在这种情况下，ClickHouse 同样会让该查询只在单个副本上执行。
+
+## 工作原理 {#how-it-works}
+
+每次为查询生成执行计划时，ClickHouse 都会依次执行以下步骤：
+
+```mermaid
+flowchart TD
+    Q[A query is planned] --> G{Will it read at least<br/>N MiB per replica?}
+    G -- no --> L[Run on one replica]
+    G -- yes --> S{Do we have statistics<br/> from an earlier<br/> run of this query?}
+    S -- no --> C[Run on one replica<br/>and collect statistics]
+    S -- yes --> M{Faster if distributed?}
+    M -- no --> L
+    M -- yes --> P[Run on all replicas]
+```
+
+1. **大小检查。** ClickHouse 会估算该查询将读取的数据量。如果每个副本的读取量低于 N MiB
+   (`automatic_parallel_replicas_min_bytes_per_replica`，默认为 1 MiB)，并行
+   副本无法带来收益，查询将直接在单个副本上运行，不再进行后续处理。
+2. **统计信息。** 如果该查询尚无统计信息，则会在单个副本上运行，同时 ClickHouse
+   会记录两个数值：读取的压缩后字节数，以及各副本需要回传的
+   压缩后字节数。
+3. **决策。** 如果已有统计信息，ClickHouse 会将在单个副本上读取全部数据所需的时间，
+   与在每个副本上读取一部分数据再回传结果所需的时间进行比较，并选择更快的方式。
+   如果某个查询经估算使用并行副本更快，但每个副本仍需完整读取其大部分数据，则该查询仍会保留在单个副本上运行。
+
+<div className="ch-image-lg">
+  <Frame>
+    ![查询首次运行时在单个副本上进行测量并存储统计信息；同一查询再次运行时会查找这些统计信息，比较单个副本与三个副本上的估算成本，并切换为并行副本](/images/cloud/features/automatic-parallel-replicas/two-runs.webp)
+  </Frame>
+</div>
+
+统计信息按查询保存在每个副本的内存中 (详见[限制](#limitations)) 。如果查询读取的数据量变化较大，
+例如因为表数据增长，则会在下一次决策之前重新收集统计信息。
+
+做出决策本身需要耗费时间，因为 ClickHouse 需要再次规划该查询 (启用并行副本) ，以比较两种
+运行方式。为了降低最终在单个副本上运行的查询的开销，ClickHouse 会对过小的查询跳过这一步，
+并记住已决定保留在单个副本上运行的查询。
+
+## 相关设置与调优 {#related-settings-and-tuning}
+
+默认值适用于大多数工作负载。
+
+| 设置                                                                                                                                                                       | 默认值   | 作用                                                         |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----- | ---------------------------------------------------------- |
+| [`automatic_parallel_replicas_mode`](/zh/reference/settings/session-settings/automatic-parallel#automatic_parallel_replicas_mode)                                           | `0`   | 开启自动决策 (`1`) 、关闭自动决策 (`0`) ，或仅收集统计信息 (`2`) 。               |
+| [`automatic_parallel_replicas_min_bytes_per_replica`](/zh/reference/settings/session-settings/automatic-parallel#automatic_parallel_replicas_min_bytes_per_replica)         | 1 MiB | 每个副本读取量低于该值的查询始终在单个副本上运行。调高该值可让更多小查询留在单个副本上；设为 `0` 则取消此限制。 |
+| [`automatic_parallel_replicas_max_duplicated_read_ratio`](/zh/reference/settings/session-settings/automatic-parallel#automatic_parallel_replicas_max_duplicated_read_ratio) | `0.5` | 查询的读取量中，允许在每个副本上重复读取部分的最大占比。设为 `1` 表示不限比例。                 |
+| [`automatic_parallel_replicas_statistics_drift_ratio`](/zh/reference/settings/session-settings/automatic-parallel#automatic_parallel_replicas_statistics_drift_ratio)       | `1.5` | 查询读取的数据量变化超过多大幅度时，重新收集该查询的统计信息。                            |
+| [`automatic_parallel_replicas_remember_boundary`](/zh/reference/settings/session-settings/automatic-parallel#automatic_parallel_replicas_remember_boundary)                 | `1`   | 记住已判定留在单个副本上执行的查询，避免重复产生决策开销。                              |
+
+常规的并行副本设置同样适用：
+[`max_parallel_replicas`](/zh/reference/settings/session-settings/max#max_parallel_replicas)、
+[`cluster_for_parallel_replicas`](/zh/reference/settings/session-settings/cluster#cluster_for_parallel_replicas) 以及
+[`parallel_replicas_local_plan`](/zh/reference/settings/session-settings/parallel-replicas#parallel_replicas_local_plan)，
+其中最后一项必须保持启用 (默认即为启用) 。开启自动模式时，
+`parallel_replicas_min_number_of_rows_per_replica` 将被忽略。
+
+## 可观测性 {#observability}
+
+每个查询都会在 [`system.query_log`](/zh/operations/system-tables/query_log) 的 `ProfileEvents` 列中记录自动并行副本执行了哪些操作。以下查询可显示最近的查询及其相关
+事件：
+
+```sql
+SELECT
+    event_time,
+    query_duration_ms,
+    ProfileEvents['ParallelReplicasUsedCount'] > 0 AS used_parallel_replicas,
+    mapFilter((name, value) -> name LIKE 'AutoParallelReplicas%' OR name LIKE 'AutomaticParallelReplicas%', ProfileEvents) AS automatic_parallel_replicas,
+    query
+FROM clusterAllReplicas('default', system.query_log)
+WHERE type = 'QueryFinish' AND event_date >= today() - 1 AND query_kind = 'Select'
+ORDER BY event_time DESC
+LIMIT 20;
+```
+
+最有用的事件如下：
+
+| 事件                                                                                          | 含义                                                                     |
+| ------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
+| `AutoParallelReplicasApplied`                                                               | 该查询已使用并行副本运行。                                                          |
+| `AutoParallelReplicasNoStatistics`                                                          | 尚无统计信息：该查询在单个副本上运行，并同时收集统计信息。每个副本上首次运行时出现此事件属于正常现象。                    |
+| `AutoParallelReplicasRejectedByCostModel`                                                   | 据估算，在单个副本上运行的速度不会更慢。                                                   |
+| `AutoParallelReplicasRejectedByDuplicatedReads`                                             | 使用并行副本本可以更快，但会有过多的读取工作在每个副本上重复执行。                                      |
+| `AutoParallelReplicasRejectedByThreshold`, `AutoParallelReplicasSkippedEarly`               | 该查询在每个副本上读取的数据量少于 `automatic_parallel_replicas_min_bytes_per_replica`。 |
+| `AutoParallelReplicasStatisticsDrifted`                                                     | 该查询读取的数据量发生了变化，因此重新收集了其统计信息。                                           |
+| `AutomaticParallelReplicasDecidedWithoutBuildingPlan`                                       | 根据先前 (已缓存) 的决策，该查询仍在单个副本上执行，未重新生成执行计划。                                 |
+| `AutoParallelReplicasSkippedDueToQuery`, `AutoParallelReplicasPlansNotComparable`           | 自动并行副本不支持该查询的形态。                                                       |
+| `AutoParallelReplicasSkippedDueToSettings`                                                  | 当前设置不允许对该查询使用自动并行副本。                                                   |
+| `AutoParallelReplicasOptimizationMicroseconds`, `AutoParallelReplicasPlanBuildMicroseconds` | 做出决策所耗费的时间。                                                            |
+
+如需了解更多细节，`AutoParallelReplicas` 日志记录器会以 `Trace` 级别将这些决策记录到日志中，包括查询被跳过的原因以及决策所依据的数值。可在运行查询时指定
+`SETTINGS send_logs_level = 'trace'`，或在 [`system.text_log`](/zh/operations/system-tables/text_log) 中搜索
+`logger_name = 'AutoParallelReplicas'`。
+
+## 限制 {#limitations}
+
+* **首次运行无法受益。** 查询在某个副本上第二次运行时才会做出决策。仅运行
+  一次的查询始终在单个副本上运行。
+* **统计信息按副本单独维护，且保存在内存中。** 如果您的查询被发送到不同的副本，每个副本
+  都会先各自收集统计信息。统计信息存储在 in-memory SLRU 缓存中，最多可保存 100 万个条目。副本重启后，该缓存会丢失。
+* **仅适用于并行副本所支持的查询。** 例如，带有 `FINAL` 的查询始终在单个
+  副本上运行。请参阅[并行副本的限制](/zh/deployment-guides/parallel-replicas#limitations)。
+* **某些查询形态仍在单个副本上运行。** 包含某些步骤 (如 `UNION`、`DISTINCT` 或
+  `ARRAY JOIN`) 或包含 `GLOBAL IN` 和 `GLOBAL JOIN` 的查询，目前尚未纳入自动并行副本的考虑范围。
+  后续发行版将支持更多查询形态。
+* **可能遗漏计算密集型查询。** 决策依据的是读取和回传的字节数，而非
+  处理时间。对少量数据进行大量处理的查询，即使使用并行副本会更快，也可能
+  仍停留在单个副本上。设置 `enable_parallel_replicas = 2` 可强制此类查询使用并行副本。
+
+## 后续计划 {#whats-next}
+
+自动并行副本现已正式可用，我们仍在持续改进。接下来的工作将着重解决上述限制：
+
+* **不仅统计字节数，还统计处理时间。** ClickHouse 还将测量查询各部分所消耗的 CPU 时间，
+  使计算密集型查询也能迁移到并行副本上执行。
+* **支持更多查询形态。** 包括带有 `UNION` 的查询、会落盘的聚合，以及其他目前仍只能在单个副本上执行的查询形态。
+
+## 故障排查 {#troubleshooting}
+
+### 查询始终未使用并行副本 {#a-query-never-uses-parallel-replicas}
+
+将该查询运行几次，然后使用[上文的查询](#observability)查看其事件，以及 `AutoParallelReplicas` 日志记录器记录的消息：
+
+* `AutoParallelReplicasSkippedDueToSettings`：请对照
+  [启用自动并行副本](#enabling-automatic-parallel-replicas)检查相关设置。
+* 每次运行都出现 `AutoParallelReplicasNoStatistics`：说明各次运行落到了不同的副本上，或者查询
+  每次运行时都有所变化，例如对非确定性函数使用了过滤器。
+* `AutoParallelReplicasSkippedEarly` 或 `AutoParallelReplicasRejectedByThreshold`：查询规模太小，
+  不适合使用并行副本。
+* `AutoParallelReplicasRejectedByCostModel` 或 `AutoParallelReplicasRejectedByDuplicatedReads`：
+  ClickHouse 估算单个副本速度更快。如需验证，可使用
+  `SETTINGS enable_parallel_replicas = 2` 运行该查询并对比耗时。
+* `AutoParallelReplicasSkippedDueToQuery` 或 `AutoParallelReplicasPlansNotComparable`：该查询的
+  形态不受支持。请参阅[限制](#limitations)。
+
+### 切换到并行副本后查询变慢 {#a-query-got-slower-after-switching-to-parallel-replicas}
+
+先通过 `AutoParallelReplicasApplied` 确认该查询确实已切换到并行副本，再添加 `SETTINGS enable_parallel_replicas = 0`，与在单个副本上执行的同一查询进行对比。如果单副本执行更快，请为该查询保留此设置，并在 [GitHub](https://github.com/ClickHouse/ClickHouse/issues) 上提交议题反馈该问题，同时添加 `comp-parallel-replicas` 标签。
+
+### 同一查询有时快、有时慢 {#the-same-query-is-fast-sometimes-and-slow-other-times}
+
+查询在每个副本上首次执行时会收集统计信息，且仅在单个副本上运行，因此可能比后续执行更慢。
+当查询读取的数据量发生较大变化、需要重新收集统计信息时，也会出现同样的情况。
+
+### 小型查询变慢了一些 {#small-queries-got-a-little-slower}
+
+做出决策需要额外的规划时间。请检查 `AutoParallelReplicasOptimizationMicroseconds` 和
+`AutoParallelReplicasPlanBuildMicroseconds`。如果服务上的小型查询受到影响，请调高
+`automatic_parallel_replicas_min_bytes_per_replica`，让更多此类查询跳过该决策。

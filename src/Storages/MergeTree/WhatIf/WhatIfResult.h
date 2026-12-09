@@ -31,6 +31,8 @@ struct WhatIfCandidateResult
 
     /// projections only, what the projection read would touch and whether the optimizer would switch to it
     std::optional<UInt64> estimated_rows;
+    /// the marks of the base table that the optimizer compared the projection with
+    UInt64 parent_marks = 0;
     /// the marks under each layout the projection writer could produce, or the error span of a sampled estimate
     UInt64 estimated_marks_low = 0;
     UInt64 estimated_marks_high = 0;

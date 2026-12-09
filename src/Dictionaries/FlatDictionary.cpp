@@ -640,7 +640,7 @@ FlatDictionary::Attribute FlatDictionary::createAttribute(const DictionaryAttrib
 template <typename AttributeType, bool is_nullable, typename ValueSetter, typename DefaultValueExtractor>
 void FlatDictionary::getItemsImpl(
     const Attribute & attribute,
-    const PaddedPODArray<UInt64> & keys,
+    PaddedSpan<const UInt64> keys,
     ValueSetter && set_value,
     DefaultValueExtractor & default_value_extractor) const
 {
@@ -677,7 +677,7 @@ void FlatDictionary::getItemsImpl(
 
 template <typename AttributeType, bool is_nullable, typename ValueSetter>
 void FlatDictionary::getItemsShortCircuitImpl(
-    const Attribute & attribute, const PaddedPODArray<UInt64> & keys, ValueSetter && set_value, IColumn::Filter & default_mask) const
+    const Attribute & attribute, PaddedSpan<const UInt64> keys, ValueSetter && set_value, IColumn::Filter & default_mask) const
 {
     const auto rows = keys.size();
     default_mask.resize(rows);

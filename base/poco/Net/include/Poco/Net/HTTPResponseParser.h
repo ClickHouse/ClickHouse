@@ -39,10 +39,13 @@ namespace Net
 
     class Net_API HTTPResponseParser
     /// Parses the status line and the header of the final HTTP response from data that arrives in
-    /// pieces of any size. An interim `100 Continue` is dropped, and the response after it is parsed.
+    /// pieces of any size. An interim `1xx` response, such as `100 Continue` or `103 Early Hints`, is
+    /// dropped, and the response after it is parsed; see `HTTPResponse::isInterim`.
     /// For the same bytes, it gives the same response and throws the same exceptions as
-    /// `HTTPClientSession::receiveResponse`, which calls `HTTPResponse::read` until the status is
-    /// not `100`. It keeps its state between the pieces, so the same parser serves a caller that
+    /// `HTTPClientSession::receiveResponse`, which calls `HTTPResponse::read` until the response is
+    /// not interim, except for `101 Switching Protocols`: `receiveResponse` gives it to the caller,
+    /// for a `WebSocket` handshake, and the parser throws `MalformedMessageException`, because its
+    /// callers never ask for a protocol upgrade. It keeps its state between the pieces, so the same parser serves a caller that
     /// reads a socket without blocking and continues later, and a caller that blocks until the
     /// header is complete.
     ///
@@ -52,7 +55,7 @@ namespace Net
         explicit HTTPResponseParser(const HTTPHeaderLimits & limits = {});
 
         void reset();
-        /// Starts a new response with the same limits.
+        /// Starts a new response to a new request with the same limits.
 
         void reset(const HTTPHeaderLimits & limits);
         /// Starts a new response with other limits.
@@ -67,7 +70,7 @@ namespace Net
         void feedEof();
         /// Reports the end of the data. Completes the header as `HTTPResponse::read` does at the
         /// end of its stream, or throws: `NoMessageException` when no byte of the final response
-        /// arrived, also after a `100 Continue`, and `MessageException` when the status line or a
+        /// arrived, also after interim `1xx` responses, and `MessageException` when the status line or a
         /// field name is not complete.
 
         bool statusLineComplete() const { return _statusLineComplete; }
@@ -92,7 +95,7 @@ namespace Net
             SpaceBeforeReason, /// -> SpaceBeforeReason, Reason
             Reason, /// -> Reason, StatusLineCR, LineStart
             StatusLineCR, /// -> LineStart
-            LineStart, /// -> Name, FinalLine, Done, Start (after a `100 Continue`)
+            LineStart, /// -> Name, FinalLine, Done, Start (after an interim response)
             Name, /// -> Name, SpaceBeforeValue, LineStart (a line without a colon)
             SpaceBeforeValue, /// -> SpaceBeforeValue, Value
             Value, /// -> Value, ValueCR, AfterLine
@@ -100,7 +103,7 @@ namespace Net
             AfterLine, /// -> FoldValue, LineStart
             FoldValue, /// -> FoldValue, FoldCR, AfterLine
             FoldCR, /// -> AfterLine
-            FinalLine, /// -> FinalLine, Done, Start (after a `100 Continue`)
+            FinalLine, /// -> FinalLine, Done, Start (after an interim response)
             Done, /// -> none
         };
 
@@ -110,14 +113,21 @@ namespace Net
 
         void finishStatusLine();
         void finishField();
-        /// Ends the header: drops a `100 Continue` and starts the next response, or completes the parse.
+        /// Ends the header: drops an interim `1xx` response and starts the next response, or completes
+        /// the parse. Throws for `101 Switching Protocols` and after `HTTPResponse::MAX_INTERIM_RESPONSES`
+        /// interim responses.
         void finishHeader();
+
+        /// Clears the response being parsed, but not the count of the interim responses before it.
+        void startResponse();
 
         HTTPHeaderLimits _limits;
         HTTPResponse _response;
         State _state = State::Start;
         bool _statusLineComplete = false;
         int _fields = 0;
+        /// The interim responses dropped since the last `reset`.
+        int _interimResponses = 0;
         std::string _version;
         std::string _status;
         std::string _reason;

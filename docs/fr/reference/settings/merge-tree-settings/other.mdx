@@ -87,7 +87,7 @@ Avant de l’activer, vérifiez que toutes les répliques prennent en charge les
 
 <SettingsInfoBlock type="String" default_value="basic, uniq_v2" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.7"},{"label": "basic, uniq_v2"},{"label": "Rendre obsolète le type de statistiques `minmax` et le remplacer par `basic` (un sur-ensemble de `minmax`) dans les statistiques automatiques par défaut ; remplacer également `uniq` par `uniq_v2` pour réduire la surcharge liée aux inserts et à la mémoire"}]}, {"id": "row-2","items": [{"label": "26.4"},{"label": "minmax, uniq"},{"label": "Activer les statistiques automatiques par défaut"}]}, {"id": "row-3","items": [{"label": "25.10"},{"label": ""},{"label": "Nouveau paramètre"}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.7"},{"label": "basic, uniq_v2"},{"label": "La version 26.7 a remplacé `minmax, uniq` par `basic, uniq_v2` (`basic` est un sur-ensemble de `minmax`, désormais obsolète, et `uniq_v2` réduit le surcoût lié aux insertions, aux fusions et à la mémoire). Le changement est consigné au niveau de la version 26.4, afin qu'un paramètre `compatibility` réglé sur les versions 26.4 à 26.6 ne rétablisse pas `minmax, uniq`."}]}, {"id": "row-2","items": [{"label": "26.4"},{"label": "basic, uniq_v2"},{"label": "Activer les statistiques automatiques par défaut. Les versions 26.4 à 26.6 étaient livrées avec `minmax, uniq`, mais un paramètre `compatibility` réglé sur ces versions donne `basic, uniq_v2` : les statistiques n'affectent que la planification des requêtes, et non les résultats, et la fusion des volumineux états `uniq` de chaque partie de données rend la planification des requêtes plusieurs fois plus lente dans les versions plus récentes."}]}, {"id": "row-3","items": [{"label": "25.10"},{"label": ""},{"label": "Nouveau paramètre"}]}]} />
 
 Liste de types de statistiques séparés par des virgules, à calculer automatiquement sur toutes les colonnes appropriées.
 Types de statistiques pris en charge : basic, tdigest, countmin, uniq, uniq&#95;v2.
@@ -197,6 +197,24 @@ par exemple, `FirstApplicable(PCO, ZSTD(3))` compresse les nombres avec `PCO` et
 alternatives doit pouvoir s’appliquer à n’importe quel type de données, et les codecs avec perte n’y sont pas autorisés.
 Valeur par défaut : une chaîne vide (non définie).
 
+## delay_merges_after_startup_seconds {#delay_merges_after_startup_seconds}
+
+<SettingsInfoBlock type="UInt64" default_value="60" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "60"},{"label": "Nouveau paramètre pour retarder les fusions en arrière-plan après le démarrage du serveur"}]}]} />
+
+Les fusions en arrière-plan d’une table chargée par le serveur au démarrage ne commencent
+qu’après l’expiration de ce délai, exprimé en secondes à compter du démarrage de la table, afin d’éviter toute concurrence avec les premières requêtes
+suivant un restart. La première opération `INSERT` ou `OPTIMIZE`, mutation
+ou mise à jour légère effectuée sur cette table par ce serveur met fin au délai. Une
+réplique d’une table `ReplicatedMergeTree` reporte les fusions de sa
+file d’attente de réplication, y compris celles dont elle récupérerait le résultat sous forme de partie fusionnée. Ainsi,
+`SYSTEM SYNC REPLICA` et les mutations lancées sur une autre réplique peuvent rester en attente de cette réplique
+jusqu’à la fin du délai. Les tables créées par `CREATE TABLE`, attachées par
+`ATTACH TABLE` ou restaurées par `UNDROP TABLE` ne sont pas soumises à ce délai. Les fusions ne sont pas
+retardées tant qu’une partition comporte au moins `parts_to_delay_insert` parties actives.
+0 désactive le délai.
+
 ## disk {#disk}
 
 Nom du disque de stockage. Peut être indiqué à la place de la storage policy.
@@ -254,8 +272,10 @@ Valeurs possibles :
 
 <SettingsInfoBlock type="UInt64" default_value="100" />
 
-Nombre d’enregistrements sur les mutations terminées à conserver. Si la valeur est zéro, les
-conserver tous.
+Nombre d’enregistrements sur les mutations terminées à conserver. Si la valeur est zéro, aucune
+entrée de mutation terminée n’est conservée : l’entrée d’une mutation est supprimée par le
+nettoyage en arrière-plan une fois la mutation terminée. Pour conserver toutes les entrées, définissez
+plutôt une valeur élevée (dans les versions précédentes, zéro signifiait les conserver toutes).
 
 ## force_read_through_cache_for_merges {#force_read_through_cache_for_merges}
 
@@ -621,13 +641,38 @@ Valeurs possibles :
 
 Les patchs sur disque au format ancien restent lisibles, quel que soit ce paramètre.
 
+## persist_ttl_merge_times {#persist_ttl_merge_times}
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "Nouveau paramètre permettant de stocker l’heure de la dernière fusion TTL dans les parts, afin que `merge_with_ttl_timeout` soit conservé après un redémarrage."}]}]} />
+
+Stocke l’heure de la dernière fusion avec TTL de suppression et de la dernière fusion avec TTL de recompression dans le
+fichier `ttl.txt` des parts, et calcule `merge_with_ttl_timeout` et `merge_with_recompression_ttl_timeout`
+à partir de celle-ci. Sans ce paramètre, l’heure n’est conservée qu’en mémoire : après un redémarrage du serveur, toutes les partitions contenant des
+lignes expirées subissent immédiatement une fusion TTL, et chaque réplique d’une table `ReplicatedMergeTree` calcule le délai
+à partir des seules fusions TTL qu’elle s’est elle-même assignées.
+
+Lorsque ce paramètre est désactivé, les heures stockées sont ignorées, et les fusions ainsi que les mutations qui réécrivent `ttl.txt`
+ne les reportent pas dans les nouvelles parts.
+
+Ne l’activez qu’une fois toutes les répliques mises à niveau vers une version qui prend en charge ce paramètre : les versions antérieures
+écrivent `ttl.txt` sans l’heure, de sorte qu’une fusion TTL exécutée par celles-ci n’est pas byte-identical à la même fusion
+exécutée avec ce paramètre, et la réplique qui la valide ensuite doit récupérer la partie fusionnée.
+
+Utilisez la même valeur sur toutes les répliques : `ALTER TABLE ... MODIFY SETTING` n’est pas répliqué, utilisez donc `ON CLUSTER`.
+Avec des valeurs différentes, une partie fusionnée ou modifiée peut obtenir une somme de contrôle différente, et la réplique doit alors la récupérer.
+
 ## propagate_types_serialization_versions_to_nested_types {#propagate_types_serialization_versions_to_nested_types}
 
 <SettingsInfoBlock type="Bool" default_value="1" />
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.3"},{"label": "1"},{"label": "Propagation par défaut de la version de sérialisation des types de données aux types imbriqués"}]}]} />
 
-Si la valeur est true, les versions de sérialisation comme string&#95;serialization&#95;version seront propagées au sein des types imbriqués comme Array/Map/Nullable/JSON/etc. Si cette option est désactivée, la version de sérialisation ne s&#39;appliquera qu&#39;aux colonnes de premier niveau de ce type et Tuple el
+Détermine si les versions de sérialisation, telles que `string_serialization_version`, s&#39;appliquent aux
+types imbriqués dans `Array`, `Map`, `Nullable`, `Variant` et `JSON`.
+
+Lorsque ce paramètre est désactivé, les versions de sérialisation ne s&#39;appliquent qu&#39;aux colonnes de premier niveau et aux éléments de `Tuple`.
 
 ## ratio_of_defaults_for_sparse_serialization {#ratio_of_defaults_for_sparse_serialization}
 
@@ -810,6 +855,17 @@ Lors de mises à niveau progressives, définissez cette valeur sur `basic` afin 
 parts de données compatibles avec les anciens serveurs. Une fois la mise à niveau terminée,
 basculez vers `with_types` (ou `with_missing_columns`) pour activer les fonctionnalités correspondantes.
 
+## serialize_statistics_bounds_with_column_type {#serialize_statistics_bounds_with_column_type}
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "nouveau paramètre"}]}]} />
+
+Lorsque ce paramètre est activé, le minimum et le maximum des statistiques `minmax` et `basic` sont écrits avec la sérialisation
+du type de colonne, au format de fichier de statistiques `V5`, au lieu de l&#39;encodage générique `Field` de `V4`.
+Les versions antérieures ne peuvent pas lire les fichiers de statistiques `V5` : ne l&#39;activez donc pas tant que toutes les répliques n&#39;ont pas été mises à niveau,
+car les statistiques des parts écrites avec ce paramètre devront être rematérialisées en cas de retour à une version antérieure.
+
 ## share_nested_offsets {#share_nested_offsets}
 
 <SettingsInfoBlock type="Bool" default_value="1" />
@@ -853,20 +909,27 @@ Nom de la politique de stockage sur disque
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "25.11"},{"label": "with_size_stream"},{"label": "Passage à un format plus récent avec des tailles séparées"}]}, {"id": "row-2","items": [{"label": "25.10"},{"label": "single_stream"},{"label": "Nouveau paramètre"}]}]} />
 
-Contrôle le format de sérialisation des colonnes `String` de premier niveau.
+Contrôle le format de sérialisation des colonnes `String`.
 
 Ce paramètre ne prend effet que lorsque `serialization_info_version` est défini sur &quot;with&#95;types&quot; ou une version ultérieure.
-Lorsqu&#39;il est défini sur `with_size_stream`, les colonnes `String` de premier niveau sont sérialisées avec une
+Lorsqu&#39;il est défini sur `with_size_stream`, les colonnes `String` sont sérialisées avec une
 sous-colonne `.size` distincte qui stocke les longueurs des chaînes, au lieu de les inclure inline. Cela permet d&#39;avoir de véritables
 sous-colonnes `.size` et peut améliorer l&#39;efficacité de la compression.
 
-Les types `String` imbriqués (par exemple, dans `Nullable`, `LowCardinality`, `Array` ou `Map`)
-ne sont pas affectés, sauf lorsqu&#39;ils apparaissent dans un `Tuple`.
+Par défaut, ce paramètre s&#39;applique également aux types `String` contenus dans des types imbriqués, tels que
+`Array`, `Map`, `Nullable`, `Variant` et `JSON`. Définissez
+`propagate_types_serialization_versions_to_nested_types` sur `false` pour en limiter l&#39;application aux
+colonnes de premier niveau et aux éléments de `Tuple`.
 
-Valeurs possibles :
+Un flux `.size` distinct peut occuper plus d&#39;espace disque que les longueurs inline lorsque son codec de compression
+est peu efficace sur la distribution des longueurs de chaînes. Ce phénomène est particulièrement marqué
+pour les valeurs `String` des colonnes `Map` utilisant un codec `ZSTD` de faible niveau. Utilisez `single_stream` si,
+pour vos données, le gain en stockage l&#39;emporte sur les avantages d&#39;une sous-colonne `.size`.
+
+Valeurs possibles :
 
 * `single_stream` — Format de sérialisation standard avec tailles inline.
-* `with_size_stream` — Flux de tailles distinct pour les colonnes `String` de premier niveau.
+* `with_size_stream` — Flux de tailles distinct pour les colonnes `String`.
 
 ## temporary_directories_lifetime {#temporary_directories_lifetime}
 

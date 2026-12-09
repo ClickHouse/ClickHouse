@@ -46,10 +46,11 @@ SQLQueryPiece applyHistogramQuantile(
             "{} currently requires a constant phi parameter", function_node->getTypeAndName());
     }
 
-    expression = toVectorGrid(std::move(expression), context);
-
+    /// An empty argument has no time grid for the conversion below, and the result is empty for it anyway.
     if (expression.store_method == StoreMethod::EMPTY)
         return SQLQueryPiece{function_node, function_node->result_type, StoreMethod::EMPTY};
+
+    expression = toVectorGrid(std::move(expression), context);
 
     Float64 phi = phi_arg.scalar_value;
 

@@ -185,20 +185,6 @@ __host__ DeviceFixedColumn deviceViewByBits(const cudf::column_view & column, GP
     return {.element_type = type, .data = column.head<char>(), .rows = static_cast<size_t>(column.size())};
 }
 
-__host__ DeviceBitmask evaluateMask(
-    const GPUExpression & filter, const GPUExpressionInputs & inputs, size_t rows, rmm::device_buffer & mask, cuda::stream_ref stream)
-{
-    if (filter.result != GPUExpressionResult::Bitmask)
-        throwGPUError("a filter by an expression that is not a predicate");
-
-    const cudf::size_type num_rows = rowsForCudf(rows, max_cudf_rows);
-    const size_t mask_bytes = cudf::bitmask_allocation_size_bytes(num_rows);
-    if (mask.size() < mask_bytes)
-        mask.resize(mask_bytes, stream);
-    evaluateGPUExpression(filter, inputs, rows, mask.data(), stream);
-    return {.words = static_cast<const uint32_t *>(mask.data()), .rows = rows};
-}
-
 __host__ cudf::size_type leftOutBy(DeviceBitmask kept, cuda::stream_ref stream)
 {
     const cudf::size_type rows = rowsForCudf(kept.rows, max_cudf_rows);

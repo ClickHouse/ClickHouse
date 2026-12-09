@@ -4,10 +4,6 @@
 
 #include <Core/Streaming/CursorTree.h>
 
-#include <Interpreters/Streaming/Utils.h>
-
-#include <Storages/StorageInMemoryMetadata.h>
-
 #include <IO/ReadBuffer.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteBuffer.h>
@@ -117,14 +113,6 @@ String TableExpressionModifiers::formatForErrorMessage() const
     }
 
     return buffer.str();
-}
-
-StorageMetadataPtr extendMetadataWithModifiers(const StorageMetadataPtr & metadata, const TableExpressionModifiers & modifiers)
-{
-    if (modifiers.hasStream())
-        return extendMetadataWithStream(metadata, *modifiers.getStreamSettings());
-
-    return metadata;
 }
 
 }

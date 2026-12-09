@@ -403,7 +403,7 @@ ORDER BY (name_len, name);
 
 <a id="adaptive-codec-selection" />
 
-기본적으로 ClickHouse는 자가 관리형 버전에서 `lz4` 압축을 사용하고, ClickHouse Cloud에서는 `zstd`를 사용합니다. `CREATE TABLE` 쿼리에서 각 컬럼의 압축 메서드를 지정할 수도 있습니다:
+기본적으로 ClickHouse는 `ZSTD(3)`로 데이터를 압축합니다. `MergeTree` 테이블의 파트 중 기록 시점의 크기가 100 MiB 미만인 파트는 더 빠른 `LZ4`로 압축되며, 이후 머지를 거쳐 크기가 커지면 `ZSTD(3)`로 재압축됩니다([compression](/ko/reference/settings/server-settings/settings/other#compression) 서버 설정 참조). `CREATE TABLE` 쿼리에서 각 컬럼의 압축 메서드를 지정할 수도 있습니다:
 
 ```sql
 CREATE TABLE codec_example

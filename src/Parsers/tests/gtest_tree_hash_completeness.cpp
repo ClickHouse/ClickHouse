@@ -370,9 +370,9 @@ TEST(TreeHashCompleteness, FormatRoundTripHashesEqual)
 
 TEST(TreeHashCompleteness, MemberOnlyClausesAreSignificant)
 {
-    /// `ASTCheckTableQuery::partition` / `part_name` and `ASTOptimizeQuery::deduplicate_by_columns`
-    /// are kept outside `children`,
-    /// so `CloneHashesEqual` above would pass for them even if a clone dropped them.
+    /// `ASTCheckTableQuery::part_name` is kept outside `children`, so `CloneHashesEqual` above would pass
+    /// for it even if a clone dropped it. `ASTCheckTableQuery::partition` and
+    /// `ASTOptimizeQuery::deduplicate_by_columns` are children that the classes also keep in members.
     EXPECT_NE(hashOf("CHECK TABLE t"), hashOf("CHECK TABLE t PARTITION 1"));
     EXPECT_NE(hashOf("CHECK TABLE t PARTITION 1"), hashOf("CHECK TABLE t PARTITION 2"));
     EXPECT_NE(hashOf("CHECK TABLE t"), hashOf("CHECK TABLE t PART 'all_1_1_0'"));
@@ -765,4 +765,17 @@ TEST(TreeHashCompleteness, ExplicitUuidIsSignificant)
 
     EXPECT_NE(hashOf(one), hashOf(two));
     EXPECT_NE(hashOf(one), hashOf(none));
+}
+
+TEST(TreeHashCompleteness, AlterOnLocalGroupIsSignificant)
+{
+    /// `on_local_group` is a plain member of `ASTAlterCommand`.
+    const std::string local = "ALTER TABLE t MODIFY SETTING x = 1 ON LOCAL GROUP";
+    const std::string global = "ALTER TABLE t MODIFY SETTING x = 1";
+
+    EXPECT_NE(hashOf(local), hashOf(global));
+    /// The flag must survive a JSON round trip.
+    EXPECT_NE(hashOfJSONRoundTrip(local), hashOfJSONRoundTrip(global));
+    EXPECT_NE(hashOfJSONRoundTrip("ALTER TABLE t RESET SETTING x ON LOCAL GROUP"),
+              hashOfJSONRoundTrip("ALTER TABLE t RESET SETTING x"));
 }

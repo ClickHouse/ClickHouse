@@ -198,7 +198,7 @@ int ALWAYS_INLINE totallyCompare(FullMergeJoinCursor & lhs, FullMergeJoinCursor 
     return 0;
 }
 
-ColumnPtr indexColumn(const ColumnPtr & column, const DataTypePtr & type, const PaddedPODArray<UInt64> & indices)
+ColumnPtr indexColumn(const ColumnPtr & column, const DataTypePtr & type, PaddedSpan<const UInt64> indices)
 {
     auto new_col = column->cloneEmpty();
     new_col->reserve(indices.size());
@@ -216,7 +216,7 @@ ColumnPtr indexColumn(const ColumnPtr & column, const DataTypePtr & type, const 
     return new_col;
 }
 
-Columns indexColumns(const Columns & columns, const DataTypes & types, const PaddedPODArray<UInt64> & indices)
+Columns indexColumns(const Columns & columns, const DataTypes & types, PaddedSpan<const UInt64> indices)
 {
     Columns new_columns;
     new_columns.reserve(columns.size());

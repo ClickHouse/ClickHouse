@@ -20,6 +20,8 @@ namespace MergeTreeSetting
 {
     extern const MergeTreeSettingsUInt64 max_bytes_to_merge_at_max_space_in_pool;
     extern const MergeTreeSettingsUInt64 max_parts_to_merge_at_once;
+    extern const MergeTreeSettingsInt64 merge_with_recompression_ttl_timeout;
+    extern const MergeTreeSettingsInt64 merge_with_ttl_timeout;
     extern const MergeTreeSettingsUInt64 merge_selector_blurry_base_scale_factor;
     extern const MergeTreeSettingsUInt64 merge_selector_window_size;
     extern const MergeTreeSettingsBool min_age_to_force_merge_on_partition_only;
@@ -53,8 +55,6 @@ struct ChooseContext
     const MergeConstraints & merge_constraints;
     const StorageInMemoryMetadata & metadata_snapshot;
     const MergeTreeSettings & merge_tree_settings;
-    const PartitionIdToTTLs & next_delete_times;
-    const PartitionIdToTTLs & next_recompress_times;
     const time_t current_time;
     const bool aggressive;
 };
@@ -84,7 +84,7 @@ MergeSelectorChoices tryChooseTTLMerge(const ChooseContext & ctx)
     {
         /// The size of the completely expired part of TTL drop is not affected by the merge pressure and the size of the storage space.
         std::vector<MergeConstraint> ttl_constraints(ctx.merge_constraints.size(), {std::numeric_limits<size_t>::max(), std::numeric_limits<size_t>::max()});
-        TTLPartDropMergeSelector drop_ttl_selector(ctx.current_time, ctx.merge_tree_settings[MergeTreeSetting::max_parts_to_merge_at_once]);
+        TTLPartDropMergeSelector drop_ttl_selector(ctx.partitions_stats, ctx.current_time, ctx.merge_tree_settings[MergeTreeSetting::max_parts_to_merge_at_once]);
 
         if (auto merge_ranges = drop_ttl_selector.select(ctx.ranges, ttl_constraints, ctx.range_filter); !merge_ranges.empty())
             return pack(ctx, std::move(merge_ranges), MergeType::TTLDrop);
@@ -93,7 +93,8 @@ MergeSelectorChoices tryChooseTTLMerge(const ChooseContext & ctx)
     /// Delete rows - 2 priority
     if (!ctx.merge_constraints.empty() && !ctx.merge_tree_settings[MergeTreeSetting::ttl_only_drop_parts])
     {
-        TTLRowDeleteMergeSelector delete_ttl_selector(ctx.next_delete_times, ctx.current_time);
+        TTLRowDeleteMergeSelector delete_ttl_selector(
+            ctx.partitions_stats, ctx.merge_tree_settings[MergeTreeSetting::merge_with_ttl_timeout], ctx.current_time);
 
         if (auto merge_ranges = delete_ttl_selector.select(ctx.ranges, ctx.merge_constraints, ctx.range_filter); !merge_ranges.empty())
             return pack(ctx, std::move(merge_ranges), MergeType::TTLDelete);
@@ -106,7 +107,8 @@ MergeSelectorChoices tryChooseTTLMerge(const ChooseContext & ctx)
     /// expired column is to rewrite the part - so this selector runs regardless of that setting.
     if (!ctx.merge_constraints.empty() && ctx.metadata_snapshot.hasAnyColumnTTL())
     {
-        TTLColumnDeleteMergeSelector delete_ttl_selector(ctx.next_delete_times, ctx.current_time);
+        TTLColumnDeleteMergeSelector delete_ttl_selector(
+            ctx.partitions_stats, ctx.merge_tree_settings[MergeTreeSetting::merge_with_ttl_timeout], ctx.current_time);
 
         if (auto merge_ranges = delete_ttl_selector.select(ctx.ranges, ctx.merge_constraints, ctx.range_filter); !merge_ranges.empty())
             return pack(ctx, std::move(merge_ranges), MergeType::TTLDelete);
@@ -115,7 +117,8 @@ MergeSelectorChoices tryChooseTTLMerge(const ChooseContext & ctx)
     /// Recompression - 4 priority
     if (!ctx.merge_constraints.empty() && ctx.metadata_snapshot.hasAnyRecompressionTTL())
     {
-        TTLRecompressMergeSelector recompress_ttl_selector(ctx.next_recompress_times, ctx.current_time);
+        TTLRecompressMergeSelector recompress_ttl_selector(
+            ctx.partitions_stats, ctx.merge_tree_settings[MergeTreeSetting::merge_with_recompression_ttl_timeout], ctx.current_time);
 
         if (auto merge_ranges = recompress_ttl_selector.select(ctx.ranges, ctx.merge_constraints, ctx.range_filter); !merge_ranges.empty())
             return pack(ctx, std::move(merge_ranges), MergeType::TTLRecompress);
@@ -227,8 +230,6 @@ MergeSelectorChoices MergeSelectorApplier::chooseMergesFrom(
     const IMergePredicate & predicate,
     const StorageMetadataPtr & metadata_snapshot,
     const MergeTreeSettingsPtr & merge_tree_settings,
-    const PartitionIdToTTLs & next_delete_times,
-    const PartitionIdToTTLs & next_recompress_times,
     bool can_use_ttl_merges,
     time_t current_time) const
 {
@@ -241,8 +242,6 @@ MergeSelectorChoices MergeSelectorApplier::chooseMergesFrom(
         .merge_constraints = merge_constraints,
         .metadata_snapshot = *metadata_snapshot,
         .merge_tree_settings = *merge_tree_settings,
-        .next_delete_times = next_delete_times,
-        .next_recompress_times = next_recompress_times,
         .current_time = current_time,
         .aggressive = aggressive,
     };

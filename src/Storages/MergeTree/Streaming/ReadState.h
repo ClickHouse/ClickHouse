@@ -23,7 +23,7 @@ public:
     explicit ReadState(const StreamSettings & stream_settings);
 
     void startReadRound(const ClassifiedPartitions & partitions);
-    void finishReadRound(const ClassifiedPartitions & partitions, const std::map<std::string, int64_t> & safe_block_numbers);
+    void finishReadRound(const ClassifiedPartitions & partitions, const std::map<std::string, int64_t> & end_block_numbers);
 
     void updatePartitionCursor(const std::string & partition, PartitionCursor cursor);
     void updatePartitionWatermark(const std::string & partition, Field watermark);

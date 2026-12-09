@@ -25,6 +25,8 @@ struct IcebergRESTRequest
     String uri;
     /// JSON text.
     String body;
+    /// The client asked for storage credentials with the `X-Iceberg-Access-Delegation` header.
+    bool vend_credentials = false;
 };
 
 struct IcebergRESTResponse
@@ -58,6 +60,7 @@ private:
         const Poco::URI & uri;
         const String & body;
         const Context & user_context;
+        bool vend_credentials;
 
         /// Names from the URL path: `/v1/{prefix}/namespaces/{namespace}/tables/{table}`.
         [[nodiscard]] IcebergNamespaceName namespaceFromURL() const;
@@ -74,6 +77,7 @@ private:
     [[nodiscard]] IcebergRESTResponse handleCreateNamespace(const RoutedRequest & request) const;
     [[nodiscard]] IcebergRESTResponse handleLoadNamespace(const RoutedRequest & request) const;
     [[nodiscard]] IcebergRESTResponse handleNamespaceExists(const RoutedRequest & request) const;
+    [[nodiscard]] IcebergRESTResponse handleDropNamespace(const RoutedRequest & request) const;
     [[nodiscard]] IcebergRESTResponse handleUpdateNamespaceProperties(const RoutedRequest & request) const;
 
     /// Tables.
@@ -84,6 +88,8 @@ private:
     [[nodiscard]] IcebergRESTResponse handleDropTable(const RoutedRequest & request) const;
     [[nodiscard]] IcebergRESTResponse handleUpdateTable(const RoutedRequest & request) const;
     [[nodiscard]] IcebergRESTResponse handleCommitTransaction(const RoutedRequest & request) const;
+    [[nodiscard]] IcebergRESTResponse handleRegisterTable(const RoutedRequest & request) const;
+    [[nodiscard]] IcebergRESTResponse handleUnregisterTable(const RoutedRequest & request) const;
     [[nodiscard]] IcebergRESTResponse handleRenameTable(const RoutedRequest & request) const;
     [[nodiscard]] IcebergRESTResponse handleReportMetrics(const RoutedRequest & request) const;
 
@@ -102,10 +108,19 @@ private:
     /// Reads the specified `metadata.json` file from object storage.
     [[nodiscard]] Poco::JSON::Object::Ptr readTableMetadata(const IcebergRESTCatalogWarehouse & warehouse, const IcebergTablePointer & pointer) const;
 
+    /// Vends when the client asked for credentials with the `X-Iceberg-Access-Delegation` header.
+    [[nodiscard]] std::optional<IcebergRESTCatalog::VendedCredentials> vendCredentialsIfRequested(
+        const RoutedRequest & request,
+        const IcebergNamespaceName & ns,
+        const String & table,
+        const String & location,
+        IcebergRESTCatalog::VendedAccessLevel access) const;
+
     /// Writes the first metadata file and registers the table. Removes the file if the table is not registered.
     [[nodiscard]] IcebergRESTCatalogWarehouse::CreateTableOutcome writeAndRegisterTable(
         const IcebergRESTCatalogWarehouse & warehouse,
         const IcebergNamespaceName & ns,
+        const String & namespace_uuid,
         const String & table,
         const IcebergTablePointer & pointer,
         const String & location,

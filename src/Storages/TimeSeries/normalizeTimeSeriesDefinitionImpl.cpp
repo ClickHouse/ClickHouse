@@ -31,16 +31,20 @@
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTSetQuery.h>
 #include <Parsers/ASTTTLElement.h>
+#include <Parsers/ExpressionElementParsers.h>
+#include <Parsers/parseQuery.h>
 #include <Storages/TimeSeries/TimeSeriesColumnNames.h>
+#include <DataTypes/TimeSeries/TimeSeriesHistogramsColumns.h>
 #include <Parsers/Prometheus/CreateQueryTimeSeriesSettings.h>
 #include <Parsers/Prometheus/TimeSeriesVersion.h>
 #include <Storages/TimeSeries/TimeSeriesSettings.h>
 #include <Storages/TimeSeries/TimeSeriesIDGenerator.h>
 #include <base/EnumReflection.h>
 #include <algorithm>
+#include <ranges>
+#include <unordered_set>
 #include <optional>
 #include <unordered_map>
-#include <unordered_set>
 
 
 namespace DB
@@ -224,6 +228,17 @@ namespace
                         table_id.getNameForLogs(), TimeSeriesColumnNames::Samples, column_type->getName());
                 setOrCheckDataType(timestamp_type, timestamp_src, samples_timestamp_type, "samples inner column `samples`", "timestamp", table_id);
                 setOrCheckDataType(value_type, value_src, samples_value_type, "samples inner column `samples`", "value", table_id);
+            }
+            else if (column_declaration->name == TimeSeriesColumnNames::Histograms
+                && getTimeSeriesVersion(query) >= TimeSeriesVersion::MIN_WITH_NATIVE_HISTOGRAMS)
+            {
+                auto histograms_timestamp_type = TimeSeriesHistogramsColumns::tryGetTimestampType(column_type);
+                if (!histograms_timestamp_type || !isTimeSeriesGroupArraySimpleAggregate(column_type))
+                    throw Exception(ErrorCodes::BAD_TYPE_OF_FIELD,
+                        "{}: Column `{}` must have type SimpleAggregateFunction(timeSeriesGroupArray, {}), got {}",
+                        table_id.getNameForLogs(), TimeSeriesColumnNames::Histograms,
+                        TimeSeriesHistogramsColumns::makeHistogramsArrayType(std::make_shared<DataTypeDateTime64>(3))->getName(), column_type->getName());
+                setOrCheckDataType(timestamp_type, timestamp_src, histograms_timestamp_type, "samples inner column `histograms`", "timestamp", table_id);
             }
         }
     }
@@ -627,6 +642,25 @@ namespace
         return makeASTFunction("CODEC", make_intrusive<ASTIdentifier>("ALP"), makeASTFunction("ZSTD", make_intrusive<ASTLiteral>(zstd_level)));
     }
 
+    /// Parses a codec written as `CODEC(...)`, e.g. `CODEC(ALP, ZSTD(3))`: the form the registry of the histogram elements uses.
+    ASTPtr parseCodec(std::string_view codec)
+    {
+        static constexpr std::string_view prefix = "CODEC";
+        chassert(codec.starts_with(prefix));
+        ParserCodec parser;
+        return parseQuery(parser, String{codec.substr(prefix.size())}, /* max_query_size = */ 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS);
+    }
+
+    /// The codecs of the generated `histograms` column of a samples table, declared for the subcolumns of its tuples
+    /// (see TimeSeriesHistogramsColumns::getCodecDeclarations), by the name of the subcolumn relative to the column.
+    std::vector<std::pair<String, ASTPtr>> getDefaultHistogramsSubcolumnCodecs()
+    {
+        std::vector<std::pair<String, ASTPtr>> result;
+        for (const auto & declaration : TimeSeriesHistogramsColumns::getCodecDeclarations())
+            result.emplace_back(declaration.subcolumn, parseCodec(declaration.codec));
+        return result;
+    }
+
     /// The value of `index_granularity` of an inner samples table generated for `settings`: the `*_index_granularity` setting if set,
     /// otherwise the default of the setting for a table with buckets of samples (its rows are much bigger than the rows
     /// of the tables of earlier versions, so the default is smaller), or the default of the earlier versions.
@@ -722,6 +756,20 @@ namespace
             ? TimeSeriesColumnNames::MetricFamilyName : TimeSeriesColumnNames::MetricFamily;
     }
 
+    /// Keeps only the last occurrence of each setting, the one the table applies, so that lookups and merges by name see it.
+    void keepLastOccurrenceOfEachSetting(SettingsChanges & changes)
+    {
+        std::unordered_set<String> seen;
+        SettingsChanges last_occurrences;
+        for (auto & change : changes | std::views::reverse)
+        {
+            if (seen.insert(change.name).second)
+                last_occurrences.push_back(std::move(change));
+        }
+        std::ranges::reverse(last_occurrences);
+        changes = std::move(last_occurrences);
+    }
+
     /// Removes the settings copied from the old table which this table must not inherit. `new_settings` is
     /// the SETTINGS clause of the query, which is applied on top of the copied settings afterwards.
     void removeOldSettingsDisabledByNewSettings(SettingsChanges & old_settings, const ASTSetQuery * new_settings)
@@ -739,8 +787,11 @@ namespace
         {
             if (new_settings)
             {
-                if (const auto * written_value = new_settings->changes.tryGet(name))
-                    return written_value;
+                /// The last occurrence of a repeated setting is the one the table applies.
+                const auto & changes = new_settings->changes;
+                auto written = std::ranges::find_if(changes.rbegin(), changes.rend(), [&](const SettingChange & change) { return change.name == name; });
+                if (written != changes.rend())
+                    return &written->value;
                 if (std::ranges::find(new_settings->default_settings, name) != new_settings->default_settings.end())
                     return nullptr;
             }
@@ -779,6 +830,10 @@ namespace
         if (new_version < TimeSeriesVersion::MIN_WITH_BUCKETED_SAMPLES)
             old_settings.removeSettings({"samples_bucket_step_seconds", "samples_partition_by", "samples_index_granularity_bytes",
                                          "recent_samples_bucket_step_seconds", "recent_samples_index_granularity_bytes"});
+
+        /// The same for the settings of the histograms, which exist from version MIN_WITH_NATIVE_HISTOGRAMS.
+        if (new_version < TimeSeriesVersion::MIN_WITH_NATIVE_HISTOGRAMS)
+            old_settings.removeSetting("native_histogram_bucket_limit");
 
         /// The default value of `recent_samples_ttl_seconds` is 345600 (4 days), so an absent setting doesn't disable the recent samples table.
         if (const auto * value = get_new_value("recent_samples_ttl_seconds"); value && (SettingFieldUInt64{*value}.value == 0))
@@ -866,6 +921,10 @@ namespace
                 remove_column(TimeSeriesColumnNames::MinTime);
                 remove_column(TimeSeriesColumnNames::MaxTime);
             }
+
+            /// The `histograms` column exists from the version storing histogram samples (see TimeSeriesVersion.h).
+            if (old_settings.hasHistogramsInSamples() && !new_settings.hasHistogramsInSamples())
+                remove_column(TimeSeriesColumnNames::Histograms);
             return;
         }
 
@@ -989,6 +1048,33 @@ namespace
 
                         return timestamp_codec && value_codec
                             && same_ast(*timestamp_codec, *getDefaultTimestampCodec()) && same_ast(*value_codec, *getDefaultValueCodec(settings));
+                    }
+
+                    /// The generated `histograms` column has no codec of its own either, the codecs are declared for the elements of its
+                    /// tuples: the column is generated if it has no codecs at all or exactly the generated ones.
+                    if (name == TimeSeriesColumnNames::Histograms)
+                    {
+                        if (!settings.hasHistogramsInSamples() || !isTimeSeriesGroupArraySimpleAggregate(type))
+                            return false;
+                        auto histograms_timestamp_type = TimeSeriesHistogramsColumns::tryGetTimestampType(type);
+                        if (!histograms_timestamp_type || !is_timestamp_type(*histograms_timestamp_type))
+                            return false;
+
+                        if (codec || getCodecDeclaration(inner_table_columns, column.name))
+                            return false;
+
+                        const auto default_codecs = getDefaultHistogramsSubcolumnCodecs();
+                        size_t num_declared = 0;
+                        for (const auto & [element_name, default_codec] : default_codecs)
+                        {
+                            ASTPtr declared_codec = getCodecDeclaration(inner_table_columns, column.name + "." + element_name);
+                            if (!declared_codec)
+                                continue;
+                            if (!same_ast(*declared_codec, *default_codec))
+                                return false;
+                            ++num_declared;
+                        }
+                        return (num_declared == 0) || (num_declared == default_codecs.size());
                     }
 
                     /// The generated `bucket`, `min_time` and `max_time` columns have the codec of the timestamps (see `normalizeInnerColumns`).
@@ -1153,7 +1239,8 @@ namespace
     }
 
     /// Removes what this table can't keep from an inner engine copied from the old table: the engine if this table generates
-    /// another kind (then `normalizeInnerEngine` generates it), and the keys referring to columns this table doesn't have.
+    /// another kind (then `normalizeInnerEngine` generates it), the partition key replaced by the settings of this table,
+    /// and the keys referring to columns this table doesn't have.
     /// `old_settings` are the settings of the old table, `new_settings` are the settings of this table.
     void removeInnerEngineDisabledByNewSettings(
         ASTStorage & inner_engine, ViewTarget::Kind inner_table_kind, const TimeSeriesSettings & old_settings, const TimeSeriesSettings & new_settings)
@@ -1162,6 +1249,10 @@ namespace
         /// it's generated again with the same family, without the arguments of the old engine.
         if (getDefaultInnerEngineKind(old_settings, inner_table_kind) != getDefaultInnerEngineKind(new_settings, inner_table_kind))
             inner_engine.reset(inner_engine.engine);
+
+        if (((inner_table_kind == ViewTarget::Samples) && new_settings[TimeSeriesSetting::samples_partition_by].value)
+            || ((inner_table_kind == ViewTarget::RecentSamples) && new_settings[TimeSeriesSetting::recent_samples_partition_by].value))
+            inner_engine.reset(inner_engine.partition_by);
 
         /// The names of the columns the keys of the old table can refer to which this table doesn't have.
         std::vector<std::string_view> missing_columns;
@@ -1461,6 +1552,18 @@ namespace
                     {
                         add_codec_declaration(String{TimeSeriesColumnNames::Samples} + "." + TimeSeriesColumnNames::Timestamp, getDefaultTimestampCodec());
                         add_codec_declaration(String{TimeSeriesColumnNames::Samples} + "." + TimeSeriesColumnNames::Value, getDefaultValueCodec(time_series_settings));
+                    }
+
+                    /// The native histogram samples of the same series and bucket, sorted by timestamp, in the same row as the float
+                    /// samples (an empty array for a row without histograms). The elements of its tuples get the codecs of the registry.
+                    if (time_series_settings.hasHistogramsInSamples())
+                    {
+                        auto histograms_type = TimeSeriesHistogramsColumns::makeHistogramsArrayType(resolved_types.timestamp_type);
+                        if (add_column_if_missing(TimeSeriesColumnNames::Histograms, makeSimpleAggregate("timeSeriesGroupArray", histograms_type)))
+                        {
+                            for (const auto & [element_name, codec] : getDefaultHistogramsSubcolumnCodecs())
+                                add_codec_declaration(String{TimeSeriesColumnNames::Histograms} + "." + element_name, codec);
+                        }
                     }
 
                     /// `bucket` is computed on insertion from the `*_bucket_step_seconds` setting of the table. The three columns get the codec
@@ -1821,6 +1924,18 @@ namespace
         setEngineSettings(*create_query.storage, "recent_samples_ttl_seconds", Field(ttl_to_pin));
     }
 
+    /// The rows of the same series and bucket are merged by `timeSeriesGroupArray`, which needs an aggregating engine:
+    /// `AggregatingMergeTree`, `ReplicatedAggregatingMergeTree` or `SharedAggregatingMergeTree`.
+    void checkSamplesInnerEngine(
+        const String & engine_name, ViewTarget::Kind inner_table_kind, const TimeSeriesSettings & settings, const StorageID & table_id)
+    {
+        if (settings.hasBucketedSamples() && !engine_name.ends_with("AggregatingMergeTree"))
+            throw Exception(ErrorCodes::INCORRECT_QUERY,
+                "{}: The inner {} table of a TimeSeries table of version {} requires an engine of the AggregatingMergeTree family "
+                "to merge the rows of the same time series and bucket, got {}",
+                table_id.getNameForLogs(), inner_table_kind, settings[TimeSeriesSetting::version].value, engine_name);
+    }
+
     /// Generates the engine of an inner table if it's not specified, and applies the TimeSeries settings to it,
     /// whether the engine was generated or specified by the user.
     /// The replication type of a generated engine (`MergeTree`, `ReplicatedMergeTree` or `SharedMergeTree`) is taken
@@ -1935,13 +2050,7 @@ namespace
                 /// partitioned and TTL'd below.
                 const bool bucketed = settings.hasBucketedSamples();
 
-                /// The rows of the same series and bucket are merged by `timeSeriesGroupArray`, which needs an aggregating engine:
-                /// `AggregatingMergeTree`, `ReplicatedAggregatingMergeTree` or `SharedAggregatingMergeTree`.
-                if (bucketed && !inner_engine.engine->name.ends_with("AggregatingMergeTree"))
-                    throw Exception(ErrorCodes::INCORRECT_QUERY,
-                        "{}: The inner {} table of a TimeSeries table of version {} requires an engine of the AggregatingMergeTree family "
-                        "to merge the rows of the same time series and bucket, got {}",
-                        table_id.getNameForLogs(), inner_table_kind, settings[TimeSeriesSetting::version].value, inner_engine.engine->name);
+                checkSamplesInnerEngine(inner_engine.engine->name, inner_table_kind, settings, table_id);
 
                 if (needs_sorting_key())
                 {
@@ -2072,6 +2181,19 @@ namespace
         return true;
     }
 
+    /// A table of version MIN_WITHOUT_EXTERNAL_TARGETS or later can have inner target tables only (see TimeSeriesVersion.h),
+    /// an existing table keeps the external target tables of its version.
+    void checkExternalTargetAllowed(ViewTarget::Kind target_kind, const TimeSeriesSettings & time_series_settings, const StorageID & target_id)
+    {
+        if (time_series_settings[TimeSeriesSetting::version] >= TimeSeriesVersion::MIN_WITHOUT_EXTERNAL_TARGETS)
+            throw Exception(ErrorCodes::INCORRECT_QUERY,
+                "The {} target refers to the external table {}, but a table of version {} can have inner target tables only "
+                "(external target tables are supported for version {} and earlier); "
+                "use the INNER COLUMNS and INNER ENGINE clauses to customize the inner table instead",
+                target_kind, target_id.getNameForLogs(), time_series_settings[TimeSeriesSetting::version].value,
+                TimeSeriesVersion::MIN_WITHOUT_EXTERNAL_TARGETS - 1);
+    }
+
     /// Checks that a target table or an inner-columns list has all the columns required by the
     /// TimeSeries table engine, and that those columns match the resolved types.
     /// `is_external` is set for an external target table, then `table_id` is the name of that table.
@@ -2083,15 +2205,8 @@ namespace
         const ResolvedTimeSeriesTypes & resolved_types,
         const StorageID & table_id)
     {
-        /// A table of version MIN_WITHOUT_EXTERNAL_TARGETS or later can have inner target tables only (see TimeSeriesVersion.h),
-        /// an existing table keeps the external target tables of its version.
-        if (is_external && (time_series_settings[TimeSeriesSetting::version] >= TimeSeriesVersion::MIN_WITHOUT_EXTERNAL_TARGETS))
-            throw Exception(ErrorCodes::INCORRECT_QUERY,
-                "The {} target refers to the external table {}, but a table of version {} can have inner target tables only "
-                "(external target tables are supported for version {} and earlier); "
-                "use the INNER COLUMNS and INNER ENGINE clauses to customize the inner table instead",
-                target_kind, table_id.getNameForLogs(), time_series_settings[TimeSeriesSetting::version].value,
-                TimeSeriesVersion::MIN_WITHOUT_EXTERNAL_TARGETS - 1);
+        if (is_external)
+            checkExternalTargetAllowed(target_kind, time_series_settings, table_id);
 
         auto check_column = [&](std::string_view column_name)
         {
@@ -2235,6 +2350,26 @@ namespace
                 resolved_types.value_type->getName());
         };
 
+        /// Accepts `SimpleAggregateFunction(timeSeriesGroupArray, Array(Tuple(timestamp <timestamp type>, ...)))`
+        /// with the elements of TimeSeriesHistogramsColumns.
+        auto check_column_histograms = [&](std::string_view column_name)
+        {
+            check_column(column_name);
+            const auto * col = target_table_columns.tryGet(String(column_name));
+            auto histograms_timestamp_type = TimeSeriesHistogramsColumns::tryGetTimestampType(col->type);
+            if (isTimeSeriesGroupArraySimpleAggregate(col->type) && histograms_timestamp_type
+                && histograms_timestamp_type->equals(*resolved_types.timestamp_type))
+                return;
+            throw Exception(
+                ErrorCodes::BAD_TYPE_OF_FIELD,
+                "{}: Column {} in the {} table has type {}, but expected SimpleAggregateFunction(timeSeriesGroupArray, {})",
+                table_id.getNameForLogs(),
+                column_name,
+                target_kind,
+                col->type->getName(),
+                TimeSeriesHistogramsColumns::makeHistogramsArrayType(resolved_types.timestamp_type)->getName());
+        };
+
         /// Checks that a column of the layout of the other versions is not declared.
         auto check_column_not_exists = [&](std::string_view column_name)
         {
@@ -2283,6 +2418,8 @@ namespace
                 check_column_not_exists(TimeSeriesColumnNames::Value);
 
                 check_column_samples(TimeSeriesColumnNames::Samples);
+                if (time_series_settings.hasHistogramsInSamples())
+                    check_column_histograms(TimeSeriesColumnNames::Histograms);
                 check_column_type(TimeSeriesColumnNames::Bucket, resolved_types.timestamp_type);
                 check_column_bucket_bound(TimeSeriesColumnNames::MinTime, "min");
                 check_column_bucket_bound(TimeSeriesColumnNames::MaxTime, "max");
@@ -2428,7 +2565,8 @@ namespace
         ASTCreateQuery & create_query,
         const ResolvedTimeSeriesTypes & new_types,
         const ASTCreateQuery & old_create_query,
-        const ResolvedTimeSeriesTypes & old_types)
+        const ResolvedTimeSeriesTypes & old_types,
+        const std::function<void(const IAST &)> & check_copied_definition)
     {
         /// Copy settings from the old table. Settings are merged by name: a setting written in this query wins.
         if (old_create_query.storage && old_create_query.storage->settings)
@@ -2437,12 +2575,33 @@ namespace
                 create_query.set(create_query.storage, make_intrusive<ASTStorage>());
 
             auto merged_settings = boost::static_pointer_cast<ASTSetQuery>(old_create_query.storage->settings->clone());
+            keepLastOccurrenceOfEachSetting(merged_settings->changes);
 
             /// Some settings of the old table are not copied because the settings written in this query disable them.
             removeOldSettingsDisabledByNewSettings(merged_settings->changes, create_query.storage->settings);
 
             /// The `id_type` and `id_generator` of the old table are not copied if this table has another `id` type.
             removeOldSettingsDisabledByIdTypeChange(merged_settings->changes, old_types.id_type, new_types.id_type);
+
+            /// This table evaluates the inherited expressions too, but the keys generated from them are not copied below.
+            if (check_copied_definition)
+            {
+                SettingsChanges inherited_changes = merged_settings->changes;
+                if (create_query.storage->settings)
+                {
+                    inherited_changes.removeSettings(create_query.storage->settings->default_settings);
+                    for (const auto & change : create_query.storage->settings->changes)
+                        inherited_changes.removeSetting(change.name);
+                }
+                TimeSeriesSettings inherited_settings;
+                inherited_settings.applyChanges(inherited_changes);
+                for (const auto * setting :
+                     {&TimeSeriesSetting::id_generator,
+                      &TimeSeriesSetting::samples_partition_by,
+                      &TimeSeriesSetting::recent_samples_partition_by})
+                    if (const auto & expression = inherited_settings[*setting].value)
+                        check_copied_definition(*expression);
+            }
 
             if (create_query.storage->settings)
             {
@@ -2482,6 +2641,8 @@ namespace
                     removeInnerColumnsDisabledByNewSettings(*new_inner_columns, kind, old_settings, new_settings);
                     removeGeneratedInnerColumns(*new_inner_columns, kind, old_settings);
                     removeGeneratedInnerIndices(*new_inner_columns, kind);
+                    if (check_copied_definition)
+                        check_copied_definition(*new_inner_columns);
                     create_query.setTargetInnerColumns(kind, new_inner_columns);
                 }
             }
@@ -2498,6 +2659,8 @@ namespace
                     /// generated for.
                     removeGeneratedInnerEngine(*new_inner_engine, kind, old_settings);
                     removeInnerEngineDisabledByNewSettings(*new_inner_engine, kind, old_settings, new_settings);
+                    if (check_copied_definition)
+                        check_copied_definition(*new_inner_engine);
                     create_query.setTargetInnerEngine(kind, new_inner_engine);
                 }
             }
@@ -2505,7 +2668,8 @@ namespace
     }
 
     /// Generates the canonical outer columns from the resolved types.
-    /// The name of the column with samples depends on the version of the table (see TimeSeriesVersion.h).
+    /// The name of the column with samples and the presence of the `histograms` column depend on the version of the table
+    /// (see TimeSeriesVersion.h).
     ColumnsDescription generateOuterColumns(const DataTypePtr & timestamp_type, const DataTypePtr & value_type, UInt64 version)
     {
         ColumnsDescription result;
@@ -2522,6 +2686,9 @@ namespace
 
         add_column(TimeSeriesColumnNames::getOuterSamples(version),
             std::make_shared<DataTypeArray>(std::make_shared<DataTypeTuple>(DataTypes{timestamp_type, value_type})));
+
+        if (version >= TimeSeriesVersion::MIN_WITH_NATIVE_HISTOGRAMS)
+            add_column(TimeSeriesColumnNames::Histograms, TimeSeriesHistogramsColumns::makeHistogramsArrayType(timestamp_type));
 
         add_column(TimeSeriesColumnNames::MetricFamily, std::make_shared<DataTypeString>());
         add_column(TimeSeriesColumnNames::Type, std::make_shared<DataTypeString>());
@@ -2542,8 +2709,8 @@ void normalizeTimeSeriesDefinitionImpl(ASTCreateQuery & create_query, const Norm
     bool is_new_table = params.isNewTable();
 
     /// Whether the create query may come from an older version, so it can be converted to the current form.
-    /// The initial CREATE query is excluded: it must be written in the current form already.
-    bool can_convert = (params.mode != LoadingStrictnessLevel::CREATE) || params.is_restore_from_backup;
+    /// A fresh definition is excluded: it must be written in the current form already.
+    bool can_convert = !isFreshDefinition(params.mode) || params.is_restore_from_backup;
 
     /// Convert the create_query if it was created before the `version` setting was introduced.
     if (can_convert && !hasExplicitTimeSeriesVersion(create_query))
@@ -2612,7 +2779,7 @@ void normalizeTimeSeriesDefinitionImpl(ASTCreateQuery & create_query, const Norm
     /// This must happen before pinning the version below: the AS clause merges the SETTINGS clause
     /// of the old table into the query, and the version is pinned in the merged settings.
     if (old_create_query)
-        applyASClause(create_query, resolved_types, *old_create_query, *old_types);
+        applyASClause(create_query, resolved_types, *old_create_query, *old_types, params.check_copied_definition);
 
     /// For new tables: per-kind, check external tables or normalize the inner table's columns and assign its engine.
     if (is_new_table)
@@ -2758,6 +2925,28 @@ void normalizeTimeSeriesDefinitionImpl(ASTCreateQuery & create_query, const Norm
                 tags_are_external ? &get_external_target_columns(ViewTarget::Tags) : nullptr,
                 table_id);
         }
+    }
+    else if (params.is_restore_from_backup && isFreshDefinition(params.mode))
+    {
+        /// A restored definition is in the normalized form already, and its inner engines are checked as for `CREATE`.
+        StorageID table_id{create_query.getDatabase(), create_query.getTable()};
+        TimeSeriesSettings settings;
+        if (create_query.storage)
+            settings.loadFromQuery(*create_query.storage);
+        for (auto kind : getTargetKinds())
+        {
+            if (hasTargetTableID(create_query, kind))
+            {
+                checkExternalTargetAllowed(kind, settings, create_query.getTargetTableID(kind));
+                continue;
+            }
+            if (const auto * inner_columns = create_query.getTargetInnerColumns(kind))
+                checkTargetTable(toColumnsDescription(*inner_columns, kind, table_id), kind, /* is_external = */ false, settings, resolved_types, table_id);
+            const auto * inner_engine = create_query.getTargetInnerEngine(kind);
+            if (inner_engine && inner_engine->engine && (kind == ViewTarget::Samples || kind == ViewTarget::RecentSamples))
+                checkSamplesInnerEngine(inner_engine->engine->name, kind, settings, table_id);
+        }
+        checkInnerEnginesReplicationTypesMatch(create_query, table_id);
     }
 
     /// Regenerate the columns of TimeSeries table from the resolved types.

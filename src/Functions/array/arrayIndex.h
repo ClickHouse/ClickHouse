@@ -172,8 +172,8 @@ private:
 
 public:
     static void vector(
-        const PaddedPODArray<T> & data,
-        const ColumnArray::Offsets & offsets,
+        PaddedSpan<const T> data,
+        ColumnArray::OffsetsView offsets,
         T value,
         PaddedPODArray<ResultType> & result)
     {
@@ -211,18 +211,18 @@ private:
     using ArrOffset = ColumnArray::Offset;
     using ArrOffsets = ColumnArray::Offsets;
 
-    static bool compare(const Initial & left, const PaddedPODArray<Result> & right, size_t, size_t i)
+    static bool compare(const Initial & left, PaddedSpan<const Result> right, size_t, size_t i)
     {
         return accurate::equalsOp(left, right[i]);
     }
 
-    static bool compare(const PaddedPODArray<Initial> & left, const Result & right, size_t i, size_t)
+    static bool compare(PaddedSpan<const Initial> left, const Result & right, size_t i, size_t)
     {
         return accurate::equalsOp(left[i], right);
     }
 
     static bool compare(
-            const PaddedPODArray<Initial> & left, const PaddedPODArray<Result> & right, size_t i, size_t j)
+            PaddedSpan<const Initial> left, PaddedSpan<const Result> right, size_t i, size_t j)
     {
         return accurate::equalsOp(left[i], right[j]);
     }
@@ -244,7 +244,7 @@ private:
         return accurateEquals(arr[pos], rhs);
     }
 
-    static bool lessOrEqual(const PaddedPODArray<Initial> & left, const Result & right, size_t i, size_t)
+    static bool lessOrEqual(PaddedSpan<const Initial> left, const Result & right, size_t i, size_t)
     {
         return accurate::greaterOrEqualsOp(left[i], right);
     }
@@ -377,7 +377,7 @@ private:
         if constexpr (std::is_same_v<Data, IColumn> && std::is_same_v<Target, IColumn>)
         {
             /// Generic variant is using IColumn::compare function that only allows to compare columns of identical types.
-            if (typeid(data) != typeid(target))
+            if (!typeidEquals(typeid(data), typeid(target)))
                 throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Columns {} and {} cannot be compared", data.getName(), target.getName());
         }
 
@@ -422,7 +422,7 @@ struct Null
     using ResultType = typename ConcreteAction::ResultType;
 
     static void process(
-        const ColumnArray::Offsets & offsets,
+        ColumnArray::OffsetsView offsets,
         PaddedPODArray<ResultType> & result,
         [[maybe_unused]] const NullMap * null_map_data)
     {
@@ -465,16 +465,16 @@ struct String
 {
 private:
     using Offset = ColumnString::Offset;
-    template <bool IsConst> using OffsetT = std::conditional_t<IsConst, Offset, const ColumnString::Offsets &>;
+    template <bool IsConst> using OffsetT = std::conditional_t<IsConst, Offset, ColumnString::OffsetsView>;
     using ArrayOffset = ColumnArray::Offset;
     using ResultType = typename ConcreteAction::ResultType;
 
     template <bool IsConst, bool HasNullMapData, bool HasNullMapItem>
     static void processImpl(
-        const ColumnString::Chars & data,
-        const ColumnArray::Offsets & offsets,
-        const ColumnString::Offsets & string_offsets,
-        const ColumnString::Chars & item_values,
+        ColumnString::CharsView data,
+        ColumnArray::OffsetsView offsets,
+        ColumnString::OffsetsView string_offsets,
+        ColumnString::CharsView item_values,
         OffsetT<IsConst> item_offsets,
         PaddedPODArray<ResultType> & result,
         [[maybe_unused]] const NullMap * data_map,
@@ -571,8 +571,8 @@ private:
 
     template <bool IsConst>
     static void invokeCheckNullMaps(
-        const ColumnString::Chars & data, const ColumnArray::Offsets & offsets,
-        const ColumnString::Offsets & str_offsets, const ColumnString::Chars & values,
+        ColumnString::CharsView data, ColumnArray::OffsetsView offsets,
+        ColumnString::OffsetsView str_offsets, ColumnString::CharsView values,
         OffsetT<IsConst> item_offsets,
         PaddedPODArray<ResultType> & result, const NullMap * data_map, const NullMap * item_map)
     {
@@ -588,8 +588,8 @@ private:
 
 public:
     static void process(
-        const ColumnString::Chars & data, const ColumnArray::Offsets & offsets,
-        const ColumnString::Offsets & string_offsets, const ColumnString::Chars & item_values,
+        ColumnString::CharsView data, ColumnArray::OffsetsView offsets,
+        ColumnString::OffsetsView string_offsets, ColumnString::CharsView item_values,
         Offset item_offsets, PaddedPODArray<ResultType> & result,
         const NullMap * data_map, const NullMap * item_map)
     {
@@ -597,9 +597,9 @@ public:
     }
 
     static void process(
-        const ColumnString::Chars & data, const ColumnArray::Offsets & offsets,
-        const ColumnString::Offsets & string_offsets, const ColumnString::Chars & item_values,
-        const ColumnString::Offsets & item_offsets, PaddedPODArray<ResultType> & result,
+        ColumnString::CharsView data, ColumnArray::OffsetsView offsets,
+        ColumnString::OffsetsView string_offsets, ColumnString::CharsView item_values,
+        ColumnString::OffsetsView item_offsets, PaddedPODArray<ResultType> & result,
         const NullMap * data_map, const NullMap * item_map)
     {
         invokeCheckNullMaps<false>(data, offsets, string_offsets, item_values, item_offsets, result, data_map, item_map);
@@ -1222,7 +1222,7 @@ private:
         const String & path,
         const String & prefix,
         const ColumnString * shared_paths,
-        const ColumnVector<UInt64>::Container & shared_offsets,
+        ColumnVector<UInt64>::ContainerView shared_offsets,
         size_t row)
     {
         if (!shared_paths)
@@ -1257,7 +1257,7 @@ private:
         const String & path,
         const String & prefix,
         const ColumnString * shared_paths,
-        const ColumnVector<UInt64>::Container & shared_offsets) const
+        ColumnVector<UInt64>::ContainerView shared_offsets) const
     {
         /// First, check for the requested path in typed paths.
         /// Typed paths are always considered to be present in each row (even if null),
@@ -1620,10 +1620,15 @@ private:
             }
         }
 
-        /// Exact: `Decimal256` holds every decimal at the same scale.
-        auto widen = [](const ColumnPtr & column, const DataTypePtr & type)
+        /// Exact: `Decimal256` holds every narrower decimal at the same scale, and `Decimal512` holds every decimal.
+        const bool is_512_bit = WhichDataType(element_type).isDecimal512() || WhichDataType(needle_type).isDecimal512();
+        auto widen = [is_512_bit](const ColumnPtr & column, const DataTypePtr & type)
         {
-            auto wide_type = std::make_shared<DataTypeDecimal256>(DecimalUtils::max_precision<Decimal256>, getDecimalScale(*type));
+            DataTypePtr wide_type;
+            if (is_512_bit)
+                wide_type = std::make_shared<DataTypeDecimal512>(DecimalUtils::max_precision<Decimal512>, getDecimalScale(*type));
+            else
+                wide_type = std::make_shared<DataTypeDecimal256>(DecimalUtils::max_precision<Decimal256>, getDecimalScale(*type));
             return ColumnWithTypeAndName{castColumn({column, type, ""}, wide_type), wide_type, ""};
         };
 
@@ -1634,7 +1639,7 @@ private:
         else
             needle.column = needle.column->replicate(col_array->getOffsets());
 
-        ColumnPtr found = DecimalComparison<Decimal256, Decimal256, EqualsOp>::apply(elements, needle, /* check_overflow */ true)
+        ColumnPtr found = compareDecimalColumns(decimal_comparison_kernels<EqualsOp>, elements, needle, /* check_overflow */ true)
                               ->convertToFullColumnIfConst();
 
         auto [null_map_data, null_map_item] = getNullMaps(arguments);

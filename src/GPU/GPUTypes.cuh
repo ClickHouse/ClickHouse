@@ -126,7 +126,8 @@ struct DeviceFixedColumn
     const size_t rows = 0;
 };
 
-/// `offsets` holds `rows + 1` values, and may be null when `rows` is 0.
+/// `offsets` holds `rows + 1` values, and may be null when `rows` is 0. `chars_bytes` is at least where the last row ends:
+/// the bytes may go on after it.
 struct DeviceVariableColumn
 {
     const uint64_t * const offsets = nullptr;

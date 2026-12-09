@@ -89,4 +89,23 @@ public:
     FunctionBasePtr buildImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & return_type) const override;
 };
 
+/// Internal, for text index rewrites: whether `phrase` lies within one of the token sequences of a row.
+class FunctionHasPhraseInTokenSequences final : public IFunction
+{
+public:
+    static constexpr auto name = "__hasPhraseInTokenSequences";
+
+    static FunctionPtr create(ContextPtr) { return std::make_shared<FunctionHasPhraseInTokenSequences>(); }
+
+    [[nodiscard]] String getName() const override { return name; }
+    [[nodiscard]] size_t getNumberOfArguments() const override { return 2; }
+    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
+    [[nodiscard]] ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return {1}; }
+    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo &) const override { return true; }
+
+    [[nodiscard]] DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override;
+    [[nodiscard]] ColumnPtr
+    executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override;
+};
+
 }

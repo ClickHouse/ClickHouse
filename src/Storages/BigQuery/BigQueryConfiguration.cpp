@@ -31,7 +31,7 @@ namespace
 constexpr auto USAGE = "bigquery('project', 'dataset', 'table'[, 'access_token'][, key = value, ...]) "
                        "or bigquery(named_collection[, key = value, ...]). "
                        "Allowed keys: project, dataset, table, access_token, service_account_key, "
-                       "client_id, client_secret, refresh_token, billing_project, base_url, token_url";
+                       "client_id, client_secret, refresh_token, billing_project, base_url, storage_api_url, token_url";
 
 void checkIdentifierPart(const String & value, const char * name)
 {
@@ -39,6 +39,28 @@ void checkIdentifierPart(const String & value, const char * name)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "BigQuery {} must not be empty", name);
     if (value.find_first_of("/?#%") != String::npos)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "BigQuery {} '{}' contains invalid characters", name, value);
+}
+
+/// Checks that the endpoint is an http(s) URL of a host, and normalizes it: no trailing slash, no path, no query.
+void normalizeEndpoint(String & url, const char * name)
+{
+    Poco::URI uri;
+    try
+    {
+        uri = Poco::URI(url);
+    }
+    catch (const Poco::Exception & e)
+    {
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Invalid BigQuery {} '{}': {}", name, url, e.displayText());
+    }
+    if ((uri.getScheme() != "https" && uri.getScheme() != "http") || uri.getHost().empty())
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "BigQuery {} '{}' must be an http(s) URL", name, url);
+    if ((!uri.getPath().empty() && uri.getPath() != "/") || !uri.getQuery().empty())
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "BigQuery {} '{}' must not contain a path or query", name, url);
+    uri.setPath("");
+    url = uri.toString();
+    if (url.ends_with('/'))
+        url.pop_back();
 }
 
 void validate(BigQueryConfiguration & configuration)
@@ -76,24 +98,10 @@ void validate(BigQueryConfiguration & configuration)
     else
         configuration.credentials_kind = BigQueryConfiguration::CredentialsKind::RefreshToken;
 
-    Poco::URI base_uri;
-    try
-    {
-        base_uri = Poco::URI(configuration.base_url);
-    }
-    catch (const Poco::Exception & e)
-    {
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Invalid BigQuery base_url '{}': {}", configuration.base_url, e.displayText());
-    }
-    if ((base_uri.getScheme() != "https" && base_uri.getScheme() != "http") || base_uri.getHost().empty())
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "BigQuery base_url '{}' must be an http(s) URL", configuration.base_url);
-    /// Normalize: no trailing slash, no path/query.
-    if ((!base_uri.getPath().empty() && base_uri.getPath() != "/") || !base_uri.getQuery().empty())
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "BigQuery base_url '{}' must not contain a path or query", configuration.base_url);
-    base_uri.setPath("");
-    configuration.base_url = base_uri.toString();
-    if (configuration.base_url.ends_with('/'))
-        configuration.base_url.pop_back();
+    normalizeEndpoint(configuration.base_url, "base_url");
+    /// An empty `storage_api_url` means the default endpoint (see `BigQueryConfiguration::getStorageApiUrl`).
+    if (!configuration.storage_api_url.empty())
+        normalizeEndpoint(configuration.storage_api_url, "storage_api_url");
 }
 
 using ConfigurationFields = std::unordered_map<std::string_view, std::variant<String BigQueryConfiguration::*, SecretString BigQueryConfiguration::*>>;
@@ -112,6 +120,7 @@ const ConfigurationFields & configurationFields()
         {"refresh_token", &BigQueryConfiguration::refresh_token},
         {"billing_project", &BigQueryConfiguration::billing_project},
         {"base_url", &BigQueryConfiguration::base_url},
+        {"storage_api_url", &BigQueryConfiguration::storage_api_url},
         {"token_url", &BigQueryConfiguration::token_url},
     };
     return fields;
@@ -128,7 +137,8 @@ BigQueryConfiguration fromNamedCollection(const NamedCollection & collection)
     validateNamedCollection(
         collection,
         {"project", "dataset", "table"},
-        {"access_token", "service_account_key", "client_id", "client_secret", "refresh_token", "billing_project", "base_url", "token_url"});
+        {"access_token", "service_account_key", "client_id", "client_secret", "refresh_token", "billing_project", "base_url",
+         "storage_api_url", "token_url"});
 
     for (const auto & [key, member] : configurationFields())
     {
@@ -224,6 +234,15 @@ BigQueryConfiguration BigQueryConfiguration::fromArguments(ASTs & args, ContextP
 
     validate(configuration);
     return configuration;
+}
+
+String BigQueryConfiguration::getStorageApiUrl() const
+{
+    if (!storage_api_url.empty())
+        return storage_api_url;
+    if (base_url == default_base_url)
+        return default_storage_api_url;
+    return {};
 }
 
 void BigQueryConfiguration::checkHeaders(const ContextPtr & context) const

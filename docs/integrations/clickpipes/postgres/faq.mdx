@@ -164,12 +164,39 @@ Currently, we don't support defining custom data type mappings as part of the pi
 
 ### How are `json` and `jsonb` columns replicated from Postgres? {#how-are-json-and-jsonb-columns-replicated-from-postgres}
 
-`json` and `jsonb` columns are replicated as String type in ClickHouse due to incompatibilities with the [native JSON type](/reference/data-types/newjson). For example:
+By default, `json` and `jsonb` columns are replicated as `String` in ClickHouse. To handle them downstream, you can use [JSON functions](/reference/functions/regular-functions/json-functions) directly on the columns. For better query performance, you can also use a materialized view to extract specific fields into typed columns.
 
-* PostgreSQL allows any valid JSON value at the top level (strings, numbers, arrays), while ClickHouse's JSON type only supports objects.
-* Keys containing dots (e.g., "app.kubernetes.io/name") are also interpreted as nested paths by ClickHouse's JSON type, which could alter the data structure.
+You can also replicate them as ClickHouse's [native JSON type](/reference/data-types/newjson), so that fields can be queried as subcolumns.
 
-To handle JSON strings downstream of a Postgres CDC ClickPipe, you can use [JSON functions](/reference/functions/regular-functions/json-functions) directly on the columns to extract and work with the data. For better query performance, you can also use a materialized view to extract specific fields into typed columns, or to cast the column to the native JSON type (keeping in mind that the cast might fail if it hits a cross-platform type incompatibility).
+#### Native JSON {#postgres-native-json}
+
+<Note>
+Native JSON type mapping can only be configured on ClickPipe creation. To change it for an existing ClickPipe, you must recreate it.
+</Note>
+
+To enable native JSON type mapping, turn on **Sync JSON values in native JSON format** when you configure tables for a new ClickPipe. With [OpenAPI](/integrations/clickpipes/programmatic-access/openapi), set `useJsonNativeFormat` to `true` in the Postgres source settings. With [Terraform](/integrations/clickpipes/programmatic-access/terraform), set `use_json_native_format` to `true` in `source.postgres.settings` (provider 3.45.0 or newer).
+
+| Postgres type | Native JSON off (default) | Native JSON on | Native JSON on, nullable columns enabled |
+|---|---|---|---|
+| `json`, `jsonb` | `String` | `JSON` | `Nullable(JSON)` |
+| `json[]`, `jsonb[]` | `String` | `Array(JSON)` | `Array(Nullable(JSON))` |
+
+ClickHouse's JSON type only accepts objects at the top level, while Postgres allows any JSON value. ClickPipes wraps any value that isn't an object as `{"_value": ...}`. The same applies to each element of a `json[]` or `jsonb[]` array:
+
+| Source value | `JSON` | `Nullable(JSON)` |
+|---|---|---|
+| `{"theme": "dark"}` | `{"theme": "dark"}` | `{"theme": "dark"}` |
+| `"dark"`, `42`, `["a", "b"]` | `{"_value": "dark"}`, `{"_value": 42}`, `{"_value": ["a", "b"]}` | Same as `JSON` |
+| JSON `null` | `{}` | `{}` |
+| SQL `NULL` | `{}` | `NULL` |
+
+A SQL `NULL` array is replicated as `[]`. In an `Array(JSON)` column, null elements are replicated as `{}`, so `[null, null]` becomes `[{}, {}]`.
+
+For example, for a `jsonb` column `preferences` and a `jsonb[]` column `tags`, object fields are subcolumns and wrapped values are under `_value`:
+
+```sql
+SELECT preferences.theme, preferences._value, tags[1].name FROM users;
+```
 
 ### What happens to inserts when a mirror is paused? {#what-happens-to-inserts-when-a-mirror-is-paused}
 

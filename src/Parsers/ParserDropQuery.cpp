@@ -55,8 +55,20 @@ bool parseDropQuery(IParser::Pos & pos, ASTPtr & node, Expected & expected, cons
     bool sync = false;
     bool permanently = false;
 
-    if (s_all.checkWithoutMoving(pos, expected))
-        has_all = true;
+    /// `all` and `tables` begin `TRUNCATE [ALL] TABLES FROM db` only when the whole prefix follows,
+    /// otherwise they are the name of the table (the TABLE keyword is optional for TRUNCATE).
+    auto parse_truncate_tables_from = [&]
+    {
+        if (kind != ASTDropQuery::Kind::Truncate)
+            return false;
+        auto begin = pos;
+        has_all = s_all.ignore(pos, expected);
+        if (s_tables.ignore(pos, expected) && s_from.ignore(pos, expected))
+            return true;
+        pos = begin;
+        has_all = false;
+        return false;
+    };
 
     if (s_database.ignore(pos, expected))
     {
@@ -69,12 +81,10 @@ bool parseDropQuery(IParser::Pos & pos, ASTPtr & node, Expected & expected, cons
         if (!name_p.parse(pos, database, expected))
             return false;
     }
-    else if ((s_tables.ignore(pos, expected) || (s_all.ignore(pos, expected) && s_tables.ignore(pos, expected))) && kind == ASTDropQuery::Kind::Truncate)
+    else if (parse_truncate_tables_from())
     {
         /// Either 'TRUNCATE TABLES FROM ..' or 'TRUNCATE ALL TABLES FROM ..'
         has_tables = true;
-        if (!s_from.ignore(pos, expected))
-            return false;
 
         if (s_if_exists.ignore(pos, expected))
             if_exists = true;

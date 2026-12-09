@@ -69,6 +69,51 @@ void encodeSHA256(const void * text, size_t size, unsigned char * out)
         throw Exception(ErrorCodes::OPENSSL_ERROR, "EVP_DigestFinal failed: {}", getOpenSSLErrors());
 }
 
+MessageDigest::MessageDigest(const EVP_MD * md)
+    : ctx(EVP_MD_CTX_new(), EVP_MD_CTX_free)
+{
+    if (!ctx)
+        throw Exception(ErrorCodes::OPENSSL_ERROR, "EVP_MD_CTX_new failed: {}", getOpenSSLErrors());
+
+    if (EVP_DigestInit_ex(ctx.get(), md, nullptr) != 1)
+        throw Exception(ErrorCodes::OPENSSL_ERROR, "EVP_DigestInit_ex failed: {}", getOpenSSLErrors());
+}
+
+void MessageDigest::update(const void * data, size_t size)
+{
+    if (EVP_DigestUpdate(ctx.get(), data, size) != 1)
+        throw Exception(ErrorCodes::OPENSSL_ERROR, "EVP_DigestUpdate failed: {}", getOpenSSLErrors());
+}
+
+std::string MessageDigest::finalize()
+{
+    unsigned char digest[EVP_MAX_MD_SIZE];
+    unsigned int size = 0;
+    if (EVP_DigestFinal_ex(ctx.get(), digest, &size) != 1)
+        throw Exception(ErrorCodes::OPENSSL_ERROR, "EVP_DigestFinal_ex failed: {}", getOpenSSLErrors());
+    return std::string(reinterpret_cast<const char *>(digest), size);
+}
+
+void MessageDigest::finalize(unsigned char * out)
+{
+    if (EVP_DigestFinal_ex(ctx.get(), out, nullptr) != 1)
+        throw Exception(ErrorCodes::OPENSSL_ERROR, "EVP_DigestFinal_ex failed: {}", getOpenSSLErrors());
+}
+
+std::string encodeSHA1(std::string_view text)
+{
+    MessageDigest digest(EVP_sha1());
+    digest.update(text);
+    return digest.finalize();
+}
+
+void encodeSHA1(const void * text, size_t size, unsigned char * out)
+{
+    MessageDigest digest(EVP_sha1());
+    digest.update(text, size);
+    digest.finalize(out);
+}
+
 std::string rsaSHA256Sign(EVP_PKEY * pkey, const std::string & data)
 {
     EVP_MD_CTX* ctx = EVP_MD_CTX_new();

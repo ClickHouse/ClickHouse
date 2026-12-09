@@ -403,7 +403,7 @@ ORDER BY (name_len, name);
 
 <a id="adaptive-codec-selection" />
 
-デフォルトでは、セルフマネージド版のClickHouseには `lz4` 圧縮が、ClickHouse Cloudには `zstd` 圧縮が適用されます。`CREATE TABLE` クエリでは、カラムごとに圧縮方式を指定することもできます。
+デフォルトでは、ClickHouseはデータを `ZSTD(3)` で圧縮します。`MergeTree` テーブルのパーツのうち、書き込み時のサイズが100 MiB未満のものはより高速な `LZ4` で圧縮され、サイズが大きくなるとマージ時に `ZSTD(3)` で再圧縮されます ([compression](/ja/reference/settings/server-settings/settings/other#compression) サーバー設定を参照してください) 。`CREATE TABLE` クエリでは、カラムごとに圧縮方式を指定することもできます。
 
 ```sql
 CREATE TABLE codec_example

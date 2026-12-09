@@ -1,3 +1,4 @@
+#include <base/pathToString.h>
 #include <Storages/MergeTree/IMergedBlockOutputStream.h>
 #include <Storages/MergeTree/MergeTreeDataPartWide.h>
 #include <Storages/MergeTree/MergeTreeReaderWide.h>
@@ -376,7 +377,7 @@ void MergeTreeDataPartWide::loadIndexGranularityImpl(
     if (!data_part_storage_.existsFile(marks_file_path))
         throw Exception(
             ErrorCodes::NO_FILE_IN_DATA_PART, "Marks file '{}' doesn't exist",
-            std::string(fs::path(data_part_storage_.getFullPath()) / marks_file_path));
+            pathToGenericString(fs::path(data_part_storage_.getFullPath()) / marks_file_path));
 
     size_t marks_file_size = data_part_storage_.getFileSize(marks_file_path);
     size_t fixed_granularity = index_granularity_info_.fixed_index_granularity;
@@ -468,7 +469,8 @@ void MergeTreeDataPartWide::loadMarksToCache(const Names & column_names, MarkCac
                 read_settings,
                 /*load_marks_threadpool=*/ nullptr,
                 /*num_columns_in_mark=*/ 1,
-                context->getSettingsRef()[Setting::use_streaming_marks_compression]));
+                context->getSettingsRef()[Setting::use_streaming_marks_compression],
+                /*decode_all_marks=*/ true));
 
             loaders.back()->startAsyncLoad();
         });
@@ -596,9 +598,7 @@ void MergeTreeDataPartWide::doCheckConsistency(bool require_part_metadata) const
                 for (const auto & name_type : getColumns())
                 {
                     auto serialization = getSerialization(name_type.name);
-                    auto data = ISerialization::SubstreamData(serialization)
-                        .withType(name_type.type)
-                        .withColumn(getColumnSample(name_type));
+                    auto data = ISerialization::SubstreamData(serialization).withType(name_type.type);
                     serialization->enumerateStreams(settings, [&](const ISerialization::SubstreamPath & substream_path)
                     {
                         if (ISerialization::isEphemeralSubcolumn(substream_path, substream_path.size()))
@@ -710,7 +710,7 @@ void MergeTreeDataPartWide::doCheckConsistency(bool require_part_metadata) const
                             ErrorCodes::BAD_SIZE_OF_FILE_IN_DATA_PART,
                             "Part {} is broken: {} is empty.",
                             getDataPartStorage().getFullPath(),
-                            std::string(fs::path(getDataPartStorage().getFullPath()) / file_path));
+                            pathToGenericString(fs::path(getDataPartStorage().getFullPath()) / file_path));
 
                     /// Compressed marks of different streams compress to different sizes, so compare their
                     /// decompressed sizes. Reading them through also proves that each one is complete.
@@ -745,7 +745,7 @@ void MergeTreeDataPartWide::doCheckConsistency(bool require_part_metadata) const
                         ErrorCodes::BAD_SIZE_OF_FILE_IN_DATA_PART,
                         "Part {} is broken: {} is empty.",
                         getDataPartStorage().getFullPath(),
-                        std::string(fs::path(getDataPartStorage().getFullPath()) / file_path));
+                        pathToGenericString(fs::path(getDataPartStorage().getFullPath()) / file_path));
 
                 /// Compressed marks of different streams compress to different sizes, so compare their
                 /// decompressed sizes. Reading them through also proves that each one is complete.

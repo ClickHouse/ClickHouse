@@ -10,16 +10,16 @@ doc_type: 'reference'
 
 Permite realizar consultas `SELECT` e `INSERT` en una tabla de [Google BigQuery](https://cloud.google.com/bigquery), incluidos los conjuntos de datos públicos. La estructura de la tabla se infiere automáticamente a partir de su esquema en BigQuery.
 
-La lectura utiliza la API REST de BigQuery (`tabledata.list`), por lo que solo se pueden leer tablas nativas; no se admiten vistas, vistas materializadas ni tablas externas. La escritura utiliza inserciones en streaming (`tabledata.insertAll`), lo que requiere tener habilitada la facturación en el proyecto.
+La lectura utiliza la API REST de BigQuery (`tabledata.list`) o, con el parámetro de configuración `bigquery_use_storage_read_api`, la [BigQuery Storage Read API](#storage-read-api), mucho más rápida. En ambos casos, solo se pueden leer tablas nativas; no se admiten vistas, vistas materializadas ni tablas externas. La escritura utiliza inserciones en streaming (`tabledata.insertAll`), lo que requiere tener habilitada la facturación en el proyecto.
 
-## Sintaxis
+## Sintaxis {#syntax}
 
 ```sql
 bigquery(project, dataset, table[, access_token][, key = value, ...])
 bigquery(named_collection[, key = value, ...])
 ```
 
-## Argumentos
+## Argumentos {#arguments}
 
 | Argumento      | Descripción                                                                                                                                                                              |
 | -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -32,18 +32,19 @@ Los argumentos `project`, `dataset`, `table` y `access_token` también se pueden
 
 Los siguientes argumentos se pueden especificar en formato `key = value` (o como claves de una colección con nombre):
 
-| Clave                 | Descripción                                                                                                                                                                                |
-| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `access_token`        | Un token de acceso OAuth 2.0.                                                                                                                                                              |
-| `service_account_key` | El contenido de un archivo JSON de clave de una cuenta de servicio de Google.                                                                                                              |
-| `client_id`           | ID de cliente OAuth 2.0 (utilizado junto con `client_secret` y `refresh_token`).                                                                                                           |
-| `client_secret`       | Secreto de cliente OAuth 2.0.                                                                                                                                                              |
-| `refresh_token`       | Token de actualización OAuth 2.0.                                                                                                                                                          |
-| `billing_project`     | Proyecto opcional al que se atribuyen la cuota y la facturación (se envía en el header `X-Goog-User-Project`).                                                                             |
-| `base_url`            | El endpoint de la API; de forma predeterminada, `https://bigquery.googleapis.com`. Puede cambiarse para pruebas y emuladores.                                                              |
-| `token_url`           | Sobrescritura del endpoint de token OAuth para pruebas y emuladores. De forma predeterminada, el `token_uri` de la clave de la cuenta de servicio o `https://oauth2.googleapis.com/token`. |
+| Clave                 | Descripción                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `access_token`        | Un token de acceso OAuth 2.0.                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `service_account_key` | El contenido de un archivo JSON de clave de una cuenta de servicio de Google.                                                                                                                                                                                                                                                                                                                                                        |
+| `client_id`           | ID de cliente OAuth 2.0 (utilizado junto con `client_secret` y `refresh_token`).                                                                                                                                                                                                                                                                                                                                                     |
+| `client_secret`       | Secreto de cliente OAuth 2.0.                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `refresh_token`       | Token de actualización OAuth 2.0.                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `billing_project`     | Proyecto opcional al que se atribuyen la cuota y la facturación (se envía en el header `X-Goog-User-Project`). También es el proyecto en el que se crean las sesiones de lectura de la [Storage Read API](#storage-read-api).                                                                                                                                                                                                        |
+| `base_url`            | El endpoint de la API; de forma predeterminada, `https://bigquery.googleapis.com`. Puede cambiarse para pruebas y emuladores.                                                                                                                                                                                                                                                                                                        |
+| `storage_api_url`     | El endpoint de la [Storage Read API](#storage-read-api); de forma predeterminada, `https://bigquerystorage.googleapis.com`. No tiene valor predeterminado cuando se cambia `base_url`. La conexión a un endpoint `http://` se realiza sin TLS. Un endpoint `https://` se verifica con los certificados de CA en los que confían los clientes HTTPS del servidor: los de `openSSL.client.caConfig` y los predeterminados del sistema. |
+| `token_url`           | Sobrescritura del endpoint de token OAuth para pruebas y emuladores. De forma predeterminada, el `token_uri` de la clave de la cuenta de servicio o `https://oauth2.googleapis.com/token`.                                                                                                                                                                                                                                           |
 
-## Autenticación
+## Autenticación {#authentication}
 
 Debe proporcionarse exactamente un método de autenticación. BigQuery no permite el acceso anónimo, por lo que se requieren credenciales incluso para los conjuntos de datos públicos.
 
@@ -53,7 +54,7 @@ Debe proporcionarse exactamente un método de autenticación. BigQuery no permit
 
 Almacene las credenciales en una [colección con nombre](/es/concepts/features/configuration/server-config/named-collections) para evitar especificarlas en cada consulta. Una tabla permanente creada a partir de una colección con nombre (con el motor de tabla `BigQuery` o `CREATE TABLE ... AS bigquery(...)`) se registra como dependencia de la colección, por lo que `DROP NAMED COLLECTION` queda bloqueado mientras exista la tabla.
 
-## Correspondencia de tipos de datos
+## Correspondencia de tipos de datos {#data-type-mapping}
 
 | Tipo de BigQuery      | Tipo de ClickHouse                                                                                                                                                                                   |
 | --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -81,14 +82,45 @@ Notas:
 * `DATETIME` de BigQuery no tiene zona horaria; se asigna a `DateTime64(6, 'UTC')` para que el valor mostrado no dependa de la zona horaria del servidor.
 * Un `RECORD` `NULLABLE` se asigna a `Nullable(Tuple(...))`, de modo que un `NULL` de todo el registro se conserva como `NULL` en lugar de reducirse a un `Tuple` de valores predeterminados. Un array `NULL` (o vacío) se convierte en un array vacío, porque `Array` no puede estar dentro de `Nullable` en ClickHouse. Un array de BigQuery no puede contener elementos `NULL` (`ARRAY<T>` equivale a `ARRAY<T NOT NULL>`), por lo que el tipo de elemento de un campo `REPEATED` no es `Nullable` (`Array(T)` o `Array(Tuple(...))` para un elemento `RECORD`); un elemento `NULL` en una respuesta de `tabledata.list` se rechaza como entrada malformada.
 * Al declarar explícitamente las columnas de una tabla persistente con motor `BigQuery`, un campo `RECORD` puede declararse como un `Tuple(...)` simple en lugar del `Nullable(Tuple(...))` inferido, a costa de convertir un `NULL` de todo el registro en una tupla predeterminada; la única diferencia aceptada respecto al tipo inferido es eliminar el `Nullable` que envuelve el `Tuple` de un `RECORD`, y únicamente en ese mismo registro: la anulabilidad no puede trasladarse a un registro distinto, ya sea interno o externo.
-* `GEOGRAPHY` se asigna a [Geometry](/es/reference/data-types/geo#geometry). BigQuery transfiere un valor `GEOGRAPHY` como texto [WKT](https://en.wikipedia.org/wiki/Well-known_text_representation_of_geometry), que se analiza como la alternativa correspondiente de `Geometry` (un `Variant` de `Point`, `MultiPoint`, `Ring`, `LineString`, `MultiLineString`, `Polygon` y `MultiPolygon`) durante la lectura y se serializa de nuevo como WKT durante la escritura. Una `GEOMETRYCOLLECTION` y una geometría vacía (como `POINT EMPTY`) no tienen equivalente en `Geometry`, por lo que leer una fila que contenga alguno de estos valores genera un error. Como `Variant` ya admite `NULL`, un campo `GEOGRAPHY` `NULLABLE` se asigna a `Geometry` y no a `Nullable(Geometry)`, y `NULL` sigue conservándose en el recorrido de ida y vuelta.
+* `GEOGRAPHY` se asigna a [Geometry](/es/reference/data-types/geo#geometry). BigQuery transfiere un valor `GEOGRAPHY` como texto [WKT](https://en.wikipedia.org/wiki/Well-known_text_representation_of_geometry), que se analiza como la alternativa correspondiente de `Geometry` (un `Variant` de `Point`, `MultiPoint`, `Ring`, `LineString`, `MultiLineString`, `Polygon` y `MultiPolygon`) durante la lectura y se serializa de nuevo como WKT durante la escritura. Una `GEOMETRYCOLLECTION` y una geometría vacía (como `POINT EMPTY`) no tienen equivalente en `Geometry`, por lo que leer una fila que contenga alguno de estos valores lanza un error. Como `Variant` ya admite `NULL`, un campo `GEOGRAPHY` `NULLABLE` se asigna a `Geometry` y no a `Nullable(Geometry)`, y `NULL` sigue conservándose en el recorrido de ida y vuelta.
 * `JSON` se asigna a `String` en lugar del tipo de datos [JSON](/es/reference/data-types/newjson), porque el tipo `JSON` de ClickHouse solo acepta un objeto (`{...}`) en el nivel superior, mientras que un valor `JSON` de BigQuery puede ser cualquier valor JSON —un escalar, un array o `null`—, por lo que no se podría leer una tabla que contenga dichos valores. Además, `JSON` no puede envolverse en `Nullable`, por lo que un `NULL` de SQL en una columna `NULLABLE` no se conservaría. La correspondencia con `String` no pierde información; los objetos de nivel superior se pueden convertir con `CAST(value AS JSON)`.
-* Los valores `BIGNUMERIC` con más de 38 dígitos en la parte entera no caben en `Decimal(76, 38)` y generan un error.
-* Los valores `TIMESTAMP` y `DATE` fuera del rango de `DateTime64`/`Date32` (años 1900-2299) no son compatibles.
-* Las columnas `RANGE` son de solo lectura. `tabledata.insertAll` espera un valor `RANGE<T>` como un objeto estructurado `{start, end}`, que no se puede reconstruir a partir de la correspondencia con `String`, por lo que insertar en una columna `RANGE` genera un error.
+* Los valores `BIGNUMERIC` con más de 38 dígitos en la parte entera no caben en `Decimal(76, 38)` y generan un error al leerse con `tabledata.list`. La Storage Read API (véase más abajo) los transfiere en forma binaria, por lo que sí pueden leerse.
+* Las columnas `RANGE` son de solo lectura. `tabledata.insertAll` espera un valor `RANGE<T>` como un objeto estructurado `{start, end}`, que no se puede reconstruir a partir de la correspondencia con `String`, por lo que insertar en una columna `RANGE` lanza un error.
 * Los valores `INT64` se envían a `tabledata.insertAll` como cadenas decimales, porque la API analiza los números JSON como valores de doble precisión y, de otro modo, corrompería los valores fuera de `[-2^53 + 1, 2^53 - 1]`.
 
-## Ejemplos
+## Storage Read API {#storage-read-api}
+
+De forma predeterminada, las filas se leen con el método `tabledata.list` de la API REST, que las devuelve como JSON a través de un único cursor secuencial. No requiere ningún permiso aparte del de lectura de la tabla y es gratuito, pero es lento, especialmente con tablas que tienen columnas anidadas de gran tamaño.
+
+Con el parámetro de configuración `bigquery_use_storage_read_api` habilitado, las filas se leen en su lugar mediante la [BigQuery Storage Read API](https://cloud.google.com/bigquery/docs/reference/storage), que es mucho más rápida:
+
+* BigQuery divide la lectura en flujos (como máximo, tantos como thread tenga la consulta, según [`max_threads`](/es/reference/settings/session-settings/max-threads#max_threads)), que se leen en paralelo. BigQuery decide cuántos flujos se crean, y a menudo son menos de los solicitados.
+* Las filas se transfieren como lotes de registros de [Arrow](https://arrow.apache.org/), que se decodifican directamente en columnas. Los datos anidados (campos `REPEATED` y `RECORD`) también se transfieren en formato columnar.
+* Solo se leen las columnas que utiliza la consulta.
+* Las condiciones de `WHERE` que BigQuery evalúa igual que ClickHouse se envían a BigQuery, que devuelve solo las filas que las cumplen y omite las particiones y los bloques agrupados en clústeres que no contienen ninguna. Se trata de las comparaciones de una columna con una constante (`=`, `!=`, `<`, `<=`, `>`, `>=`, `IN`, `NOT IN`, `IS NULL`, `IS NOT NULL`) para columnas de los tipos `INT64`, `FLOAT64`, `BOOL`, `STRING` (sin intercalación), `DATE`, `DATETIME`, `TIMESTAMP`, `NUMERIC` y `BIGNUMERIC`, combinadas con `AND`, `OR` y `NOT`. Las condiciones sobre columnas cuyo nombre contenga caracteres distintos de letras latinas, dígitos y guiones bajos no se envían. ClickHouse sigue evaluando la condición completa, por lo que no enviar una condición solo implica que se transfieren más filas. `EXPLAIN actions = 1` muestra la condición enviada como `Row restriction`, y el parámetro de configuración `bigquery_storage_read_api_filter_push_down` deshabilita su envío.
+
+```sql
+SELECT user_id, count() AS c
+FROM bigquery('my-project', 'my_dataset', 'events',
+              service_account_key = '{"type": "service_account", ...}')
+WHERE event_date >= '2026-01-01' AND country = 'NL'
+GROUP BY user_id
+ORDER BY c DESC
+LIMIT 10
+SETTINGS bigquery_use_storage_read_api = 1;
+```
+
+La Storage Read API tiene requisitos que `tabledata.list` no tiene:
+
+* Las credenciales necesitan el permiso `bigquery.readsessions.create`, que otorga el rol `roles/bigquery.readSessionUser`, en el proyecto en el que se crea la sesión de lectura. Unas credenciales que pueden leer una tabla con `tabledata.list` no tienen por qué disponer de él.
+* La sesión de lectura se crea en el `billing_project`, y los datos que lee se facturan a este, si se especifica; en caso contrario, en el proyecto de la clave de cuenta de servicio y, en su defecto, en el proyecto de la tabla. Para leer con un token de acceso o un token de actualización una tabla de un proyecto en el que no puede crear sesiones de lectura, como un conjunto de datos público, especifique `billing_project`.
+* Los datos leídos se [facturan](https://cloud.google.com/bigquery/pricing#data_extraction_pricing) según el tamaño de los datos escaneados. BigQuery estima este tamaño al crear la sesión, antes de leer ninguna fila: se escribe en el registro del servidor junto con el número de flujos y la condición enviada, y está disponible como el evento de perfilado `BigQueryStorageReadEstimatedBytesScanned` (en `system.query_log` y con `--print-profile-events` en `clickhouse-client`). Una consulta que termina antes de tiempo, por ejemplo por un `LIMIT`, deja de leer los flujos.
+* Las columnas `INTERVAL` y `RANGE` no se pueden leer a través de la Storage Read API; una consulta que lea una columna de este tipo lanza un error.
+* Una tabla que exige un filtro de partición (la opción de tabla `require_partition_filter`) solo puede leerse mediante una consulta con una condición sobre la columna de partición que se envíe a BigQuery. De lo contrario, BigQuery se niega a crear la sesión de lectura; el mensaje de error incluye la condición enviada.
+
+La estimación describe los datos que se escanean, no las filas que cumplen la condición: una condición que ninguna fila cumple, como la igualdad de una columna `TIMESTAMP` con un valor sin fracción de segundo, no devuelve filas, aunque la estimación sigue correspondiendo al tamaño de las particiones escaneadas. Es preferible usar rangos semiabiertos en lugar de igualdades sobre marcas de tiempo.
+
+## Ejemplos {#examples}
 
 Lee un conjunto de datos público con un token de `gcloud`:
 
@@ -133,12 +165,12 @@ Use una colección con nombre:
 SELECT * FROM bigquery(my_bigquery, table = 'my_table');
 ```
 
-## Limitaciones
+## Limitaciones {#limitations}
 
 * Solo se pueden leer tablas nativas de BigQuery. Las vistas y las tablas externas requieren ejecutar un trabajo de consulta de BigQuery, algo que esta función no hace.
 * Las columnas `RANGE` se pueden leer (como `String`), pero no se pueden escribir: insertar en una columna `RANGE` genera un error.
 * Un valor `GEOGRAPHY` que sea una `GEOMETRYCOLLECTION` o una geometría vacía no puede representarse mediante el tipo `Geometry`, por lo que leer una fila que contenga uno de estos valores genera un error. Se rechaza escribir un `Geometry` `NULL` en un campo `GEOGRAPHY` `REQUIRED`, o como elemento de un campo `GEOGRAPHY` `REPEATED`, porque BigQuery no admite valores `NULL` en esos casos.
-* No se hace pushdown de predicados: `tabledata.list` solo enumera las filas de una tabla y no dispone de ningún parámetro de filtrado (admite opciones de paginación, selección de columnas y formato), y filtrar requeriría ejecutar un trabajo de consulta de BigQuery, algo que esta función no hace. Por lo tanto, una condición `WHERE` se aplica en ClickHouse después de descargar las filas; use la selección de columnas para reducir los datos transferidos.
+* Con `tabledata.list` no se hace pushdown de predicados: solo enumera las filas de una tabla y no dispone de ningún parámetro de filtrado (admite opciones de paginación, selección de columnas y formato). Por lo tanto, una condición `WHERE` se aplica en ClickHouse después de descargar las filas; use la selección de columnas para reducir los datos transferidos, o bien la [Storage Read API](#storage-read-api), que sí filtra las filas en BigQuery.
 * En cambio, un `LIMIT` sí reduce la cantidad de datos leídos. Las páginas se solicitan de forma diferida, con `maxResults` establecido en `max_block_size`, y no se solicita ninguna página adicional cuando la consulta ya tiene suficientes filas. Para un `LIMIT n` trivial (sin `WHERE`, `GROUP BY` ni `ORDER BY`, y con `n` inferior a `max_block_size`), ClickHouse reduce `max_block_size` a `n`, por lo que se realiza exactamente una solicitud de exactamente `n` filas; de lo contrario, la lectura se detiene en el primer límite de página posterior al límite, superándolo en menos de una página.
 * La lectura queda fijada al esquema observado en el momento del análisis de la consulta al pasar la lista explícita de columnas a `tabledata.list`. Para una lectura muy amplia cuya lista de columnas exceda el límite de longitud de la URL de la solicitud (por ejemplo, `SELECT *` de una tabla con miles de columnas), la consulta se rechaza en lugar de leer sin fijación (una lectura sin fijación podría desalinearse debido a un cambio de esquema concurrente); seleccione menos columnas para que la lista quepa. El mismo límite de longitud de URL se comprueba antes de cada solicitud paginada (cada página incluye un `pageToken` opaco), por lo que una lectura cuyas páginas posteriores no quepan dentro del límite se rechaza con el mismo error en lugar de fallar a mitad del proceso.
 * Si la tabla de BigQuery se modifica después de leer su esquema, la consulta se rechaza en lugar de devolver o escribir silenciosamente datos no coincidentes: el esquema actual se vuelve a obtener y se compara con el analizado justo antes de una lectura, y de nuevo antes de que un `INSERT` transmita su primera fila. La ventana restante (un cambio de esquema entre esa comprobación y las solicitudes posteriores) no puede eliminarse, porque el esquema y los datos se obtienen mediante solicitudes REST independientes.
@@ -147,7 +179,7 @@ SELECT * FROM bigquery(my_bigquery, table = 'my_table');
 * Un `INSERT` grande se envía a `tabledata.insertAll` en lotes: como máximo 500 filas por solicitud, y también se divide para que cada solicitud se mantenga por debajo del límite de tamaño de solicitud de 10 MB de BigQuery (una sola fila que supere ese límite se rechaza con un error claro).
 * Las operaciones de escritura no son atómicas y una sola solicitud `tabledata.insertAll` puede completarse parcialmente: BigQuery puede confirmar algunas filas de una solicitud y rechazar otras con `insertErrors`. Además, las solicitudes se confirman de forma independiente, por lo que un lote posterior puede rechazarse después de que se hayan aceptado lotes anteriores. En ambos casos, la consulta informa de un error, pero las filas ya confirmadas permanecen en BigQuery. Para limitar los duplicados, cada fila se envía con un `insertId` estable derivado del id de consulta y de la posición ordinal de la fila en el flujo, que BigQuery utiliza para realizar una deduplicación de máximo esfuerzo dentro de su ventana de inserciones en streaming. Si un `query_id` supera el límite de 128 caracteres de BigQuery para `insertId`, se le aplica hash para obtener un prefijo de longitud fija que se mantiene estable para ese `query_id`. Dado que el `insertId` depende de la posición ordinal, la deduplicación solo es fiable cuando la reejecución produce las filas en el mismo orden: reintentar un lote a nivel de transporte siempre es seguro, y volver a ejecutar el mismo `INSERT` con el mismo `query_id` solo deduplica si presenta las filas en el mismo orden (por ejemplo, mediante una inserción de un solo hilo o un orden determinista; establezca `max_threads = 1` y `max_insert_threads = 1` para un `INSERT ... SELECT` paralelo cuyo orden de fragmentos podría cambiar entre intentos).
 
-## Relacionado
+## Relacionado {#related}
 
 * [Motor de tabla `BigQuery`](/es/reference/engines/table-engines/integrations/bigquery)
 

@@ -71,6 +71,16 @@ import { ExperimentalBadge } from "/snippets/zh/components/ExperimentalBadge/Exp
 
 遵守服务器的并发控制 (参见全局服务器设置 `concurrent_threads_soft_limit_num` 和 `concurrent_threads_soft_limit_ratio_to_cores`) 。如果禁用，即使服务器已过载，也允许使用更多线程 (不建议在正常使用场景下这样做，通常仅测试时才需要) 。
 
+## use_concurrency_control_for_indexes {#use_concurrency_control_for_indexes}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "新增设置，用于为分析索引的线程占用 CPU 插槽。无论 `compatibility` 如何设置，均保持默认值。"}]}]} />
+
+为分析 `MergeTree` 表索引的线程 (参见 `max_threads_for_indexes`) 占用服务器并发控制的 CPU 插槽；如果定义了 CPU 资源，则占用工作负载调度器的 CPU 插槽。只有获得已授予的 CPU 插槽后才会启动线程，因此在服务器过载时，分析会使用较少的线程。禁用后，分析始终使用其全部线程。
+
+仅在启用 `use_concurrency_control` 时生效。
+
 ## use_concurrency_control_for_max_threads {#use_concurrency_control_for_max_threads}
 
 <SettingsInfoBlock type="Bool" default_value="1" />
@@ -172,9 +182,9 @@ Cloud 默认值：`0`。
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "1"},{"label": "新增设置：利用 JOIN 运行时过滤器剪枝 Iceberg 数据文件、Parquet 行组和数据页。"}]}]} />
 
-跳过不可能包含 JOIN 运行时过滤器键的 Iceberg 数据文件，并在读取文件时跳过其中不可能包含此类键的 Parquet 行组和数据页 (参见 [enable&#95;join&#95;runtime&#95;filters](/zh/reference/settings/session-settings/enable-join#enable_join_runtime_filters)) 。连接的构建侧完成后，系统会将过滤器的键 (若集合过大，则改用其最小/最大值范围) 与清单文件中的列范围、行组统计信息以及页索引进行比对。在此之前已请求的数据文件仍会被完整读取。
+对于从对象存储 (`s3`、`azureBlobStorage`、`hdfs` 及其表引擎，以及 `Iceberg`、`DeltaLake`、`Hudi`) 进行的任何读取，跳过其中不可能包含 JOIN 运行时过滤器键的 Parquet 行组和数据页；对于 Iceberg 表，还会跳过不可能包含此类键的整个数据文件 (参见 [enable&#95;join&#95;runtime&#95;filters](/zh/reference/settings/session-settings/enable-join#enable_join_runtime_filters)) 。连接的构建侧完成后，系统会将过滤器的键 (若集合过大，则改用其最小/最大值范围) 与 Iceberg 清单文件中的列范围、行组统计信息以及页索引进行比对。在此之前已请求的文件仍会被完整读取。仅当文件以列自身名称存储该键时，才会对行组和数据页进行裁剪；因此 Hive 分区列、虚拟列、以其他名称存储的 Delta Lake 列以及带有默认表达式的列均不会触发裁剪。
 
-需要启用 [enable&#95;join&#95;runtime&#95;filters&#95;index&#95;analysis](/zh/reference/settings/session-settings/enable-join#enable_join_runtime_filters_index_analysis) 和 [use&#95;iceberg&#95;partition&#95;pruning](/zh/reference/settings/session-settings/use-iceberg#use_iceberg_partition_pruning)。行组裁剪还需启用 [input&#95;format&#95;parquet&#95;filter&#95;push&#95;down](/zh/reference/settings/formats/input-format#input_format_parquet_filter_push_down)；数据页裁剪则需同时启用该设置和 [input&#95;format&#95;parquet&#95;page&#95;filter&#95;push&#95;down](/zh/reference/settings/formats/input-format#input_format_parquet_page_filter_push_down)。
+需要启用 [enable&#95;join&#95;runtime&#95;filters&#95;index&#95;analysis](/zh/reference/settings/session-settings/enable-join#enable_join_runtime_filters_index_analysis)。跳过 Iceberg 数据文件还需启用 [use&#95;iceberg&#95;partition&#95;pruning](/zh/reference/settings/session-settings/use-iceberg#use_iceberg_partition_pruning)。行组裁剪还需启用 [input&#95;format&#95;parquet&#95;filter&#95;push&#95;down](/zh/reference/settings/formats/input-format#input_format_parquet_filter_push_down)；数据页裁剪则需同时启用该设置和 [input&#95;format&#95;parquet&#95;page&#95;filter&#95;push&#95;down](/zh/reference/settings/formats/input-format#input_format_parquet_page_filter_push_down)。
 
 ## use_legacy_to_time {#use_legacy_to_time}
 
@@ -214,6 +224,18 @@ Cloud 默认值：`0`。
 使用上游 `LZ4` 库对 ClickHouse 原生数据块进行解压缩，包括使用 `LZ4HC` 压缩的数据，以及使用包含 `LZ4` 的编解码器链压缩的数据。
 默认禁用，即使用 ClickHouse 的自适应 `LZ4` 解码器。两种解码器读取的已存储数据完全相同，因此更改此设置无需重写数据分区片段。
 该设置作用于在查询上下文中执行的解压缩。在查询之外，将使用全局上下文中的该设置值；如果不存在上下文，则使用 ClickHouse 自身的解码器。
+
+## use_native_gcs {#use_native_gcs}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "新增设置，用于让 `gcs` 表函数和动态 GCS 磁盘改用原生 Google Cloud SDK（google-cloud-cpp），而非 S3 兼容路径。默认值 `false` 保留现有的兼容 S3 行为。"}]}]} />
+
+实验性。对于 `gcs` 表函数以及 `object_storage_type = gcs` 的动态磁盘，改用原生 Google Cloud Storage 客户端 (google-cloud-cpp，即 GCS JSON API) ，而非默认的 S3 兼容路径 (通过 AWS SDK 调用 GCS XML API) 。`GCS` 表引擎始终使用 S3 兼容路径。
+
+对于 `gcs` 表函数，原生客户端通过 Application Default Credentials、`google_adc_*` 刷新令牌凭证、`NOSIGN` 或 `use_environment_credentials = 0` 进行身份验证，而不使用 S3 HMAC 访问密钥/私密密钥对。服务账号私钥可用于在服务器端配置的 GCS 磁盘。启用此设置即可原生访问 GCS；保持禁用 (默认) 则保留现有的兼容 S3 行为，包括按位置传递的 HMAC 凭证。
 
 ## use_parquet_metadata_cache {#use_parquet_metadata_cache}
 
@@ -259,7 +281,9 @@ Cloud 默认值：`0`。
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "25.8"},{"label": "0"},{"label": "新增设置"}]}]} />
 
-对 Iceberg 位置删除使用 roaring bitmap。
+控制 Iceberg 表的位置删除文件的应用方式。启用时，数据文件中已删除行的位置会被加载到 roaring bitmap 中，再用它来过滤行。禁用时，删除文件会以流式方式与数据文件同时读取，无需先将所有已删除的位置加载到内存中。
+
+无论此设置如何，删除向量始终以 bitmap 形式应用。
 
 ## use_streaming_marks_compression {#use_streaming_marks_compression}
 

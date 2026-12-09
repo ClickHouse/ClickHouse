@@ -156,6 +156,10 @@ SQLQueryPiece applyComparisonOperator(
                 make_intrusive<ASTLiteral>(Field{} /* NULL */));
         };
 
+        /// An empty argument has no time grid for the conversion below, and a filter with an empty side gives an empty result.
+        if ((left_argument.store_method == StoreMethod::EMPTY) || (right_argument.store_method == StoreMethod::EMPTY))
+            return SQLQueryPiece{operator_node, operator_node->result_type, StoreMethod::EMPTY};
+
         /// Since our expression may convert values to NULL we always need VECTOR_GRID
         /// to represent the result. So we cast arguments to VECTOR_GRID to enforce that.
         if (left_argument.type == ResultType::INSTANT_VECTOR)

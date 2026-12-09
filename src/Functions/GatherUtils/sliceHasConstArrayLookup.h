@@ -392,7 +392,7 @@ constexpr Int64 lookup_work_per_wasted_search_work = 32;
 /// `try_search(row)`, which returns whether the search settled the row, and `add_lookup_work(work)` for each row that it looks up.
 template <typename SearchRow, typename LookupRows>
 void searchThenLookup(
-    const ColumnArray::Offsets & offsets, size_t size, size_t build_work, SearchRow && search_row, LookupRows && lookup_rows)
+    ColumnArray::OffsetsView offsets, size_t size, size_t build_work, SearchRow && search_row, LookupRows && lookup_rows)
 {
     Work work{.table = build_work};
     size_t row = 0;
@@ -421,7 +421,7 @@ void searchThenLookup(
 /// searches each element of the second argument in the first.
 template <ArraySearchType search_type, bool has_null_map, typename T>
 void lookupElements(
-    const Elements<T> & array, bool const_is_first, const Elements<T> & elements, const ColumnArray::Offsets & offsets,
+    const Elements<T> & array, bool const_is_first, const Elements<T> & elements, ColumnArray::OffsetsView offsets,
     UInt8 * result, size_t size)
 {
     static constexpr bool all = search_type == ArraySearchType::All;
@@ -564,7 +564,7 @@ constexpr size_t num_searched_values = 4;
 /// marking each one with the number of the row to count it once.
 template <bool has_null_map, typename T>
 void lookupAllOfConst(
-    const Elements<T> & array, const Elements<T> & elements, const ColumnArray::Offsets & offsets, UInt8 * result, size_t size)
+    const Elements<T> & array, const Elements<T> & elements, ColumnArray::OffsetsView offsets, UInt8 * result, size_t size)
 {
     const bool needs_null = hasNull(array.null_map, array.size);
     /// A NULL is contained only in a `Nullable` array.

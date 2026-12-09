@@ -31,7 +31,13 @@ public:
 
     Chunk generate() override;
 
-    bool queueEmpty() const { return !consumer || consumer->queueEmpty(); }
+    bool queueEmpty() const
+    {
+        if (!consumer)
+            return true;
+        auto lock = consumer->lockForUse();
+        return consumer->queueEmpty();
+    }
 
     void setTimeLimit(Poco::Timespan max_execution_time_) { max_execution_time = max_execution_time_; }
 
@@ -45,8 +51,11 @@ public:
     bool wasConsumptionAborted() const { return consumption_aborted; }
 
 private:
-    Chunk generateImpl();
+    /// `consumer_lock` is released while the format parses a message.
+    Chunk generateImpl(std::unique_lock<std::mutex> & consumer_lock);
     bool checkTimeLimit() const;
+    /// Waits `nats_reconnect_wait` before the next attempt to connect, unless the query is cancelled or its time is up.
+    void waitBeforeReconnect();
 
     StorageNATS & storage;
     StorageSnapshotPtr storage_snapshot;
@@ -66,6 +75,8 @@ private:
 
     INATSConsumerPtr consumer;
     bool unsubscribe_on_destroy = false;
+    /// The connection was lost, and the consumer has not subscribed again yet.
+    bool resubscribe_pending = false;
 
     Poco::Timespan max_execution_time = 0;
     bool wait_for_flush_interval = false;

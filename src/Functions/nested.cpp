@@ -94,7 +94,7 @@ public:
     [[nodiscard]] DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
     {
         // Validation is not exhaustive.
-        FunctionArgumentDescriptors mandatory_args{{"column_names", &isArray, &isColumnConst, "const Array(String)"}};
+        FunctionArgumentDescriptors mandatory_args{{"column_names", &isArray, &isConstArgumentColumn, "const Array(String)"}};
         FunctionArgumentDescriptor variadic_args{"value", &isArray, nullptr, "Any"};
         validateFunctionArgumentsWithVariadics(*this, arguments, mandatory_args, variadic_args);
 

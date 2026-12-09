@@ -162,11 +162,9 @@ struct DecompressionBatch::State
         return batch;
     }
 
-    /// Queues the call of nvcomp and the copy of its statuses back to `host_results`.
-    void launch(const NvcompBatch & batch);
-
-    /// Once the call is done, that every chunk expanded as its header says.
-    void check(const NvcompBatch & batch) const;
+    /// Queues the call of nvcomp, with its arguments in `codec.arguments`, and the copy of its statuses back to
+    /// `codec.results`.
+    void launch(const NvcompBatch & batch, DecompressionStatuses::Codec & codec);
 
     const cuda::stream_ref stream;
 
@@ -174,8 +172,7 @@ struct DecompressionBatch::State
     std::vector<DeviceBuffer> uploaded;
     std::vector<NvcompBatch> batches;
 
-    PinnedBuffer host_arguments;
-    PinnedBuffer host_results;
+    /// Reused by each codec in the order of the stream.
     DeviceBuffer device_arguments{stream};
     DeviceBuffer device_results{stream};
     DeviceBuffer device_temp{stream};
@@ -208,7 +205,7 @@ void DecompressionBatch::add(const CompressedHostColumn & column, char * destina
     }
 }
 
-GPUFuture<void> DecompressionBatch::expand()
+DecompressionStatuses DecompressionBatch::expand()
 {
     /// The buffers are freed in the order of the stream, after what is queued on it.
     SCOPE_EXIT({
@@ -216,24 +213,29 @@ GPUFuture<void> DecompressionBatch::expand()
         state->uploaded.clear();
     });
 
-    const cuda::stream_ref stream = state->stream;
-    for (const NvcompBatch & batch : state->batches)
+    /// The pinned memory of each codec of its own, as the device reads and fills it after this returns. If a codec fails
+    /// to be queued, what the others queued is waited for before their memory is freed.
+    DecompressionStatuses statuses;
+    statuses.codecs.resize(state->batches.size());
+    waitOnFailure(state->stream, [&]
     {
-        state->launch(batch);
-        GPUPromise<void>(stream).fulfill().get();
-        state->check(batch);
-    }
-    return GPUPromise<void>(stream).fulfill();
+        for (size_t i = 0; i < state->batches.size(); ++i)
+        {
+            statuses.codecs[i].decompressed_bytes = state->batches[i].decompressed_bytes;
+            state->launch(state->batches[i], statuses.codecs[i]);
+        }
+    });
+    return statuses;
 }
 
-void DecompressionBatch::State::launch(const NvcompBatch & batch)
+void DecompressionBatch::State::launch(const NvcompBatch & batch, DecompressionStatuses::Codec & codec)
 {
     const size_t num_chunks = batch.size();
     const size_t vector_bytes = num_chunks * sizeof(void *);
     const size_t arguments_bytes = 4 * vector_bytes;
     static_assert(sizeof(void *) == sizeof(size_t));
 
-    host_arguments.clear();
+    PinnedBuffer & host_arguments = codec.arguments;
     char * const arguments = growBy(host_arguments, arguments_bytes);
     memcpy(arguments, batch.compressed.data(), vector_bytes);
     memcpy(arguments + vector_bytes, batch.destinations.data(), vector_bytes);
@@ -281,28 +283,31 @@ void DecompressionBatch::State::launch(const NvcompBatch & batch)
                 stream),
             "Cannot decompress on the device");
 
-        host_results.clear();
-        char * const results = growBy(host_results, results_bytes);
+        char * const results = growBy(codec.results, results_bytes);
         checkCuda(
             cudaMemcpyAsync(results, device_results.data(), results_bytes, cudaMemcpyDeviceToHost, stream.get()),
             "Cannot copy the decompression statuses back");
     });
 }
 
-void DecompressionBatch::State::check(const NvcompBatch & batch) const
+void DecompressionStatuses::check() const
 {
-    const size_t num_chunks = batch.size();
-    size_t offset = 0;
-    char * const results = const_cast<char *>(host_results.data());
-    const size_t * actual_bytes = arrayAt<size_t>(results, offset, num_chunks);
-    const nvcompStatus_t * statuses = arrayAt<nvcompStatus_t>(results, offset, num_chunks);
-
-    for (size_t i = 0; i < num_chunks; ++i)
+    for (const Codec & codec : codecs)
     {
-        if (statuses[i] != nvcompSuccess)
-            throw Exception(ErrorCodes::GPU_ERROR, "Block {} did not decompress: nvcomp status {}", i, static_cast<int>(statuses[i]));
-        if (actual_bytes[i] != batch.decompressed_bytes[i])
-            throw Exception(ErrorCodes::GPU_ERROR, "Block {} expanded to {} bytes, expected {}", i, actual_bytes[i], batch.decompressed_bytes[i]);
+        const size_t num_chunks = codec.decompressed_bytes.size();
+        size_t offset = 0;
+        char * const results = const_cast<char *>(codec.results.data());
+        const size_t * actual_bytes = arrayAt<size_t>(results, offset, num_chunks);
+        const nvcompStatus_t * statuses = arrayAt<nvcompStatus_t>(results, offset, num_chunks);
+
+        for (size_t i = 0; i < num_chunks; ++i)
+        {
+            if (statuses[i] != nvcompSuccess)
+                throw Exception(ErrorCodes::GPU_ERROR, "Block {} did not decompress: nvcomp status {}", i, static_cast<int>(statuses[i]));
+            if (actual_bytes[i] != codec.decompressed_bytes[i])
+                throw Exception(
+                    ErrorCodes::GPU_ERROR, "Block {} expanded to {} bytes, expected {}", i, actual_bytes[i], codec.decompressed_bytes[i]);
+        }
     }
 }
 

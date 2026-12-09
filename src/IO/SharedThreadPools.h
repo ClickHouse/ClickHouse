@@ -62,6 +62,7 @@ private:
     M(BackupsIO, "BackupsIOThreadPool", BackupsIO) \
     M(FetchPartition, "MergeTreeFetchPartitionThreadPool", MergeTreeFetchPartition) \
     M(ActivePartsLoading, "MergeTreePartsLoaderThreadPool", MergeTreePartsLoader) \
+    M(SharedMergeTreeCacheHints, "SharedMergeTreeCacheHintsThreadPool", SharedMergeTreeCacheHints) \
     M(SnapshotCommit, "MergeTreeSnapshotCommitThreadPool", MergeTreeSnapshotCommit) \
     M(PartsCleaning, "MergeTreePartsCleanerThreadPool", MergeTreePartsCleaner) \
     M(OutdatedPartsLoading, "MergeTreeOutdatedPartsLoaderThreadPool", MergeTreeOutdatedPartsLoader) \

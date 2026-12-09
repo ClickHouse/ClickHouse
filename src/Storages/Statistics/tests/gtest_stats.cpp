@@ -4,7 +4,10 @@
 #include <Common/tests/gtest_global_register.h>
 
 #include <Columns/ColumnConst.h>
+#include <Columns/ColumnLowCardinality.h>
 #include <Columns/ColumnNullable.h>
+#include <Columns/ColumnSparse.h>
+#include <Columns/ColumnsNumber.h>
 #include <Columns/IColumn.h>
 #include <Common/Exception.h>
 #include <Core/Block.h>
@@ -14,6 +17,7 @@
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypeFixedString.h>
 #include <DataTypes/DataTypeIPv4andIPv6.h>
+#include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypesDecimal.h>
 #include <DataTypes/DataTypesNumber.h>
@@ -1282,6 +1286,54 @@ TEST(Statistics, BasicDefaultCountArray)
     auto eq_empty = stats->estimateEqual(Field(Array{}));
     ASSERT_TRUE(eq_empty.has_value());
     EXPECT_DOUBLE_EQ(*eq_empty, 2.0);
+}
+
+/// The byte length of `Const`, `Sparse` and `LowCardinality` columns is summed without expanding them, and must be the
+/// same as of the full column.
+TEST(Statistics, BasicStringBytesOfConstSparseAndLowCardinality)
+{
+    auto string_bytes = [](const DataTypePtr & data_type, const ColumnPtr & column)
+    {
+        auto stats = createTestStats({StatisticsType::Basic}, data_type);
+        stats->build(column);
+        return assert_cast<const StatisticsBasic &>(*stats->getStats().at(StatisticsType::Basic)).getStringTotalBytes();
+    };
+
+    for (const auto * type_name : {"String", "Nullable(String)", "FixedString(5)"})
+    {
+        SCOPED_TRACE(type_name);
+        auto data_type = DataTypeFactory::instance().get(type_name);
+
+        MutableColumnPtr full = data_type->createColumn();
+        MutableColumnPtr values = data_type->createColumn();
+        MutableColumnPtr offsets = ColumnUInt64::create();
+        values->insertDefault();
+        for (size_t i = 0; i < 100; ++i)
+        {
+            if (i % 4 == 0)
+            {
+                full->insertDefault();
+                continue;
+            }
+            full->insert(Field(String(i % 3 + 1, 'x')));
+            values->insertFrom(*full, i);
+            assert_cast<ColumnUInt64 &>(*offsets).getData().push_back(i);
+        }
+
+        const UInt64 full_bytes = string_bytes(data_type, full->getPtr());
+        EXPECT_GT(full_bytes, 0u);
+
+        ColumnPtr sparse = ColumnSparse::create(std::move(values), std::move(offsets), full->size());
+        EXPECT_EQ(string_bytes(data_type, sparse), full_bytes);
+
+        ColumnPtr column_const = ColumnConst::create(full->cut(1, 1), 100);
+        EXPECT_EQ(string_bytes(data_type, column_const), string_bytes(data_type, column_const->convertToFullColumnIfConst()));
+
+        auto low_cardinality_type = std::make_shared<DataTypeLowCardinality>(data_type);
+        MutableColumnPtr low_cardinality = low_cardinality_type->createColumn();
+        assert_cast<ColumnLowCardinality &>(*low_cardinality).insertRangeFromFullColumn(*full, 0, full->size());
+        EXPECT_EQ(string_bytes(low_cardinality_type, std::move(low_cardinality)), full_bytes);
+    }
 }
 
 

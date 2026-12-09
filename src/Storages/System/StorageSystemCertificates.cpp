@@ -1,3 +1,4 @@
+#include <base/pathToString.h>
 #include <Storages/System/StorageSystemCertificates.h>
 #include <Storages/System/SystemTableSourceRegistry.h>
 
@@ -26,6 +27,7 @@
 
 #include <Poco/DateTimeFormatter.h>
 #include <Poco/File.h>
+#include <Poco/Path.h>
 #include <Poco/Util/AbstractConfiguration.h>
 #include <Interpreters/Context.h>
 
@@ -58,7 +60,9 @@ ColumnsDescription StorageSystemCertificates::getColumnsDescription()
 static std::unordered_set<std::string> parse_dir(const std::string & dir)
 {
     std::unordered_set<std::string> ret;
-    boost::split(ret, dir, boost::is_any_of(":"), boost::token_compress_on);
+    /// The list separator of `SSL_CERT_DIR` and of the CA paths recorded by `Poco::Net::Context`:
+    /// `:`, but `;` on Windows, where `:` follows the drive letter.
+    boost::split(ret, dir, boost::is_any_of(std::string(1, Poco::Path::pathSeparator())), boost::token_compress_on);
     return ret;
 }
 
@@ -95,17 +99,18 @@ static void enumCertificates(const std::string & dir, bool def, MutableColumns &
         /// A hash-named entry that cannot be parsed - a stale symlink, a zero-byte placeholder -
         /// must not make the whole table unreadable: this table exists to show what the trust store
         /// contains, and a single unreadable file would otherwise hide all of it.
+        const std::string path = pathToGenericString(dir_entry.path());
         try
         {
-            X509Certificate cert(dir_entry.path());
-            populateTable(cert, res_columns, dir_entry.path(), def, protocol);
+            X509Certificate cert(path);
+            populateTable(cert, res_columns, path, def, protocol);
         }
         catch (...)
         {
             LOG_WARNING(
                 getLogger("StorageSystemCertificates"),
                 "Cannot read the certificate {}: {}",
-                dir_entry.path().string(),
+                path,
                 getCurrentExceptionMessage(false));
         }
     }

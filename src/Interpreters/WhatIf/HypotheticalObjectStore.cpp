@@ -102,9 +102,6 @@ void bindNames(const IAST & ast, const ColumnsDescription & columns, const NameS
         if (!masked.contains(name) && bindColumn(name, columns, binding) && columns.hasAlias(name))
             bindNames(*columns.getDefault(name)->expression, columns, {}, binding);
     }
-    /// an `APPLY` lambda is not in `children`
-    if (const auto * apply = ast.as<ASTColumnsApplyTransformer>(); apply && apply->lambda)
-        bindNames(*apply->lambda, columns, masked, binding);
     for (const auto & child : ast.children)
         bindNames(*child, columns, masked, binding);
 }

@@ -343,6 +343,9 @@ bool KeeperRequestDispatcher::putRequest(const Coordination::ZooKeeperRequestPtr
             ///  shorter than the time it takes to process a full queue of requests.)
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
 
+            if (keeper_context->isShutdownCalled())
+                return false;
+
             if (try_push())
                 break;
 
@@ -421,6 +424,10 @@ void KeeperRequestDispatcher::onResponse(KeeperResponseForSession response) noex
         auto start_time = std::chrono::steady_clock::now();
         while (true)
         {
+            /// Once shutting_down is set, queued responses are never delivered, so drop this one.
+            if (shutting_down.load())
+                return;
+
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
 
             if (try_push())
@@ -806,17 +813,17 @@ void KeeperRequestDispatcher::dispatchThread()
                 {
                     Session * session = nullptr;
                     auto op = request.request->getOpNum();
-                    if (op != Coordination::OpNum::Close &&
-                        op != Coordination::OpNum::SessionID &&
-                        request.session_id >= 0)
+                    if (op != Coordination::OpNum::SessionID && request.session_id >= 0)
                     {
                         auto it = sessions.find(request.session_id);
-                        if (it == sessions.end() || it->second.dead.load())
+                        /// `Close` is never dropped: it may be for a session that is not registered here or already dead.
+                        if (it != sessions.end() && (op == Coordination::OpNum::Close || !it->second.dead.load()))
+                            session = &it->second;
+                        else if (op != Coordination::OpNum::Close)
                         {
                             ProfileEvents::increment(ProfileEvents::KeeperStaleRequestsSkipped);
                             continue;
                         }
-                        session = &it->second;
                     }
 
                     if (request.request->getOpNum() == Coordination::OpNum::Reconfig)

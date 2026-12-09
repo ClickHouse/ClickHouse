@@ -116,6 +116,8 @@ std::pair<Field, Field> fillRepresentableRangeOfColumnType(const IDataType & typ
                 return {Field(static_cast<UInt128>(0)), Field(std::numeric_limits<UInt128>::max())};
             case TypeIndex::UInt256:
                 return {Field(static_cast<UInt256>(0)), Field(std::numeric_limits<UInt256>::max())};
+            case TypeIndex::UInt512:
+                return {Field(static_cast<UInt512>(0)), Field(std::numeric_limits<UInt512>::max())};
             case TypeIndex::Int8:
                 return {Field(static_cast<Int64>(std::numeric_limits<Int8>::min())), Field(static_cast<Int64>(std::numeric_limits<Int8>::max()))};
             case TypeIndex::Int16:
@@ -128,6 +130,8 @@ std::pair<Field, Field> fillRepresentableRangeOfColumnType(const IDataType & typ
                 return {Field(std::numeric_limits<Int128>::min()), Field(std::numeric_limits<Int128>::max())};
             case TypeIndex::Int256:
                 return {Field(std::numeric_limits<Int256>::min()), Field(std::numeric_limits<Int256>::max())};
+            case TypeIndex::Int512:
+                return {Field(std::numeric_limits<Int512>::min()), Field(std::numeric_limits<Int512>::max())};
             default:
                 break;
         }
@@ -358,10 +362,8 @@ bool FillingRow::next(const FillingRow & next_original_row, bool& value_changed)
     if (pos == row_size)
         return false;
 
-    if (row[pos].isNaN() || row[pos].isInf())
-        return false;
-
-    if (next_original_row[pos].isNaN() || next_original_row[pos].isInf())
+    /// `less` orders NaN above every value, which is its sort position only for `nulls_direction == 1`.
+    if (next_original_row[pos].isNaN() && sort_description[pos].nulls_direction != 1)
         return false;
 
     if (!next_original_row[pos].isNull() && less(next_original_row[pos], row[pos], getDirection(pos)))
@@ -430,6 +432,14 @@ bool FillingRow::next(const FillingRow & next_original_row, bool& value_changed)
         return true;
     }
 
+    /// Stepping never starts from or reaches a non-finite value, so it stops here unless a border comes before the next value.
+    if (row[pos].isNaN() || row[pos].isInf())
+        return false;
+
+    if ((next_original_row[pos].isNaN() || next_original_row[pos].isInf())
+        && (constraints[pos].isNull() || !less(constraints[pos], next_original_row[pos], getDirection(pos))))
+        return false;
+
     auto next_value = row[pos];
     getFillDescription(pos).step_func(next_value, 1);
 
@@ -482,6 +492,17 @@ bool FillingRow::shift(const FillingRow & next_original_row, bool& value_changed
 
         if (less(next_original_row[pos], row[pos], getDirection(pos)))
             return false;
+
+        /// No step reaches a non-finite value: put the cursor on it, `next` never steps from there. The later keys are
+        /// unset, so the cursor neither sorts after the row (as their `TO` would) nor fills them.
+        if (next_original_row[pos].isNaN() || next_original_row[pos].isInf())
+        {
+            row[pos] = next_original_row[pos];
+            for (size_t i = pos + 1; i < size(); ++i)
+                row[i] = Field{};
+            value_changed = false;
+            return false;
+        }
 
         Field next_value = doLongJump(getFillDescription(pos), pos, next_original_row[pos]);
 

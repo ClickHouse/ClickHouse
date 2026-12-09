@@ -75,7 +75,7 @@ template <typename Op>
 struct FixedStringUnaryOperationImpl
 {
     MULTITARGET_FUNCTION_X86_V4(
-    MULTITARGET_FUNCTION_HEADER(static void NO_INLINE), vectorImpl, MULTITARGET_FUNCTION_BODY((const ColumnFixedString::Chars & a, /// NOLINT
+    MULTITARGET_FUNCTION_HEADER(static void NO_INLINE), vectorImpl, MULTITARGET_FUNCTION_BODY((ColumnFixedString::CharsView a, /// NOLINT
         ColumnFixedString::Chars & c)
     {
         size_t size = a.size();
@@ -84,7 +84,7 @@ struct FixedStringUnaryOperationImpl
             c[i] = Op::apply(a[i]);
     }))
 
-    static void NO_INLINE vector(const ColumnFixedString::Chars & a, ColumnFixedString::Chars & c)
+    static void NO_INLINE vector(ColumnFixedString::CharsView a, ColumnFixedString::Chars & c)
     {
 #if USE_X86_64_MULTITARGET_CODE
         if (isArchSupported(TargetArch::x86_64_v4))
@@ -152,18 +152,21 @@ class FunctionUnaryArithmetic : public IFunction
             DataTypeUInt64,
             DataTypeUInt128,
             DataTypeUInt256,
+            DataTypeUInt512,
             DataTypeInt8,
             DataTypeInt16,
             DataTypeInt32,
             DataTypeInt64,
             DataTypeInt128,
             DataTypeInt256,
+            DataTypeInt512,
             DataTypeFloat32,
             DataTypeFloat64,
             DataTypeDecimal<Decimal32>,
             DataTypeDecimal<Decimal64>,
             DataTypeDecimal<Decimal128>,
             DataTypeDecimal<Decimal256>,
+            DataTypeDecimal<Decimal512>,
             DataTypeFixedString,
             DataTypeString,
             DataTypeInterval>(type, std::forward<F>(f));

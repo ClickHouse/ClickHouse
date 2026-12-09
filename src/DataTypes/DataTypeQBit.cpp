@@ -115,7 +115,7 @@ MutableColumnPtr DataTypeQBit::createColumn() const
 
 bool DataTypeQBit::equals(const IDataType & rhs) const
 {
-    if (typeid(rhs) != typeid(*this))
+    if (!typeidEquals(typeid(rhs), typeid(*this)))
         return false;
 
     const DataTypeQBit & rhsq = static_cast<const DataTypeQBit &>(rhs);

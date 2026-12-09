@@ -33,17 +33,19 @@ struct AggregationFunctionDeltaSumData
     bool seen = false;
 };
 
+/// It has `addBatchLookupTable8` (for the types of up to four bytes, whose states are small): every row depends
+/// on the previous row of its key, so the rows of one key in a few independent ranges are processed a few times faster.
 template <typename T>
 class AggregationFunctionDeltaSum final
-    : public IAggregateFunctionDataHelper<AggregationFunctionDeltaSumData<T>, AggregationFunctionDeltaSum<T>>
+    : public IAggregateFunctionDataHelperWithLookupTable8<AggregationFunctionDeltaSumData<T>, AggregationFunctionDeltaSum<T>>
 {
 public:
     AggregationFunctionDeltaSum(const DataTypes & arguments, const Array & params)
-        : IAggregateFunctionDataHelper<AggregationFunctionDeltaSumData<T>, AggregationFunctionDeltaSum<T>>{arguments, params, createResultType()}
+        : IAggregateFunctionDataHelperWithLookupTable8<AggregationFunctionDeltaSumData<T>, AggregationFunctionDeltaSum<T>>{arguments, params, createResultType()}
     {}
 
     AggregationFunctionDeltaSum()
-        : IAggregateFunctionDataHelper<AggregationFunctionDeltaSumData<T>, AggregationFunctionDeltaSum<T>>{}
+        : IAggregateFunctionDataHelperWithLookupTable8<AggregationFunctionDeltaSumData<T>, AggregationFunctionDeltaSum<T>>{}
     {}
 
     [[nodiscard]] String getName() const override { return "deltaSum"; }

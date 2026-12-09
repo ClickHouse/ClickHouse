@@ -30,8 +30,6 @@ struct SharedChunk : Chunk
 
     /// Used in ReplacingSortedAlgorithm when using skipping final
     MutableColumnPtr replace_final_selection;
-    /// The number of rows the merge had selected when the first row of `replace_final_selection` was selected.
-    size_t replace_final_selection_start = 0;
 
     using Chunk::Chunk;
     using Chunk::operator=;

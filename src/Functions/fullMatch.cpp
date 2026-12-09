@@ -32,7 +32,7 @@ struct FullMatchImpl
 
     using ResultType = UnderlyingMatchImpl::ResultType;
 
-    static ColumnString::MutablePtr anchorPatterns(const ColumnString::Chars & needle_data, const ColumnString::Offsets & needle_offsets)
+    static ColumnString::MutablePtr anchorPatterns(ColumnString::CharsView needle_data, ColumnString::OffsetsView needle_offsets)
     {
         auto anchored_needles = ColumnString::create();
         anchored_needles->reserve(needle_offsets.size());
@@ -48,8 +48,8 @@ struct FullMatchImpl
     }
 
     static void vectorConstant(
-        const ColumnString::Chars & haystack_data,
-        const ColumnString::Offsets & haystack_offsets,
+        ColumnString::CharsView haystack_data,
+        ColumnString::OffsetsView haystack_offsets,
         const String & needle,
         const ColumnPtr & start_pos_,
         PaddedPODArray<UInt8> & res,
@@ -69,7 +69,7 @@ struct FullMatchImpl
     }
 
     static void vectorFixedConstant(
-        const ColumnString::Chars & haystack,
+        ColumnString::CharsView haystack,
         size_t N,
         const String & needle,
         PaddedPODArray<UInt8> & res,
@@ -80,10 +80,10 @@ struct FullMatchImpl
     }
 
     static void vectorVector(
-        const ColumnString::Chars & haystack_data,
-        const ColumnString::Offsets & haystack_offsets,
-        const ColumnString::Chars & needle_data,
-        const ColumnString::Offsets & needle_offsets,
+        ColumnString::CharsView haystack_data,
+        ColumnString::OffsetsView haystack_offsets,
+        ColumnString::CharsView needle_data,
+        ColumnString::OffsetsView needle_offsets,
         const ColumnPtr & start_pos_,
         PaddedPODArray<UInt8> & res,
         ColumnUInt8 * res_null,
@@ -102,10 +102,10 @@ struct FullMatchImpl
     }
 
     static void vectorFixedVector(
-        const ColumnString::Chars & haystack,
+        ColumnString::CharsView haystack,
         size_t N,
-        const ColumnString::Chars & needle_data,
-        const ColumnString::Offsets & needle_offsets,
+        ColumnString::CharsView needle_data,
+        ColumnString::OffsetsView needle_offsets,
         const ColumnPtr & start_pos_,
         PaddedPODArray<UInt8> & res,
         ColumnUInt8 * res_null,
@@ -118,8 +118,8 @@ struct FullMatchImpl
 
     static void constantVector(
         const String & haystack,
-        const ColumnString::Chars & needle_data,
-        const ColumnString::Offsets & needle_offsets,
+        ColumnString::CharsView needle_data,
+        ColumnString::OffsetsView needle_offsets,
         const ColumnPtr & start_pos_,
         PaddedPODArray<UInt8> & res,
         ColumnUInt8 * res_null,
