@@ -64,7 +64,7 @@ namespace ErrorCodes
     "share_connection", "fail_on_connection_loss", "close_connection",
     "ssl_ca", "ssl_cert", "ssl_key",
     "ssl_ca_pem", "ssl_cert_pem", "ssl_key_pem", "ssl_key_passphrase",
-    "enable_local_infile", "opt_reconnect", "enable_compression",
+    "enable_local_infile" /* obsolete */, "opt_reconnect", "enable_compression",
     "connect_timeout", "mysql_connect_timeout",
     "mysql_rw_timeout", "rw_timeout"};
 
@@ -90,23 +90,14 @@ static void checkNoSSLPaths(const Poco::Util::AbstractConfiguration & config, co
     }
 }
 
-/// `enable_local_infile` sets `MYSQL_OPT_LOCAL_INFILE`, which lets the MySQL endpoint ask the client
-/// for the contents of a file of its choosing, read with the server's own privileges: the option is
-/// off by default because it is insecure (`mysqlxx/Connection.h`). Same reasoning as above.
-/// `fallback_prefix` is the parent prefix a `<replica>` inherits the value from, resolved in the same
-/// order as `Pool::Pool`, so what is checked is the value the connection will actually use.
-static void checkNoLocalInfile(
-    const Poco::Util::AbstractConfiguration & config,
-    const std::string & prefix,
-    const std::string & fallback_prefix = {})
+/// For `localhost`, `socket` makes the connection go to a Unix socket of the query's choosing instead of
+/// `host`:`port`, which is all `remote_url_allow_hosts` checks.
+static void checkNoSocket(const Poco::Util::AbstractConfiguration & config, const std::string & prefix)
 {
-    const bool inherited
-        = !fallback_prefix.empty() && config.getBool(fallback_prefix + ".enable_local_infile", false);
-
-    if (config.getBool(prefix + ".enable_local_infile", inherited))
+    if (config.has(prefix + ".socket"))
         throw Exception(
             ErrorCodes::BAD_ARGUMENTS,
-            "`enable_local_infile` cannot be enabled in a dictionary created with a DDL query. "
+            "`socket` cannot be specified in a dictionary created with a DDL query. "
             "It is only accepted in a dictionary defined in a server configuration file");
 }
 #endif
@@ -136,7 +127,10 @@ void registerDictionarySourceMysql(DictionarySourceFactory & factory)
         /// Every key here comes from the `CREATE DICTIONARY` query, including the keys that override a
         /// named collection, so this covers both of the branches below.
         if (created_from_ddl)
+        {
             checkNoSSLPaths(config, settings_config_prefix);
+            checkNoSocket(config, settings_config_prefix);
+        }
 
         std::optional<MySQLDictionarySource::Configuration> dictionary_configuration;
         auto named_collection = created_from_ddl ? tryGetNamedCollectionWithOverrides(config, settings_config_prefix, global_context) : nullptr;
@@ -221,7 +215,7 @@ void registerDictionarySourceMysql(DictionarySourceFactory & factory)
                         {
                             const auto replica_prefix = settings_config_prefix + "." + replica_key;
                             checkNoSSLPaths(config, replica_prefix);
-                            checkNoLocalInfile(config, replica_prefix, settings_config_prefix);
+                            checkNoSocket(config, replica_prefix);
                             /// Resolve the port the same way mysqlxx::Pool does, so the checked port
                             /// always matches the port the connection actually dials.
                             global_context->getRemoteHostFilter().checkHostAndPort(
@@ -233,15 +227,19 @@ void registerDictionarySourceMysql(DictionarySourceFactory & factory)
                 }
                 else
                 {
-                    checkNoLocalInfile(config, settings_config_prefix);
                     global_context->getRemoteHostFilter().checkHostAndPort(
                         config.getString(settings_config_prefix + ".host"),
                         toString(config.getInt(settings_config_prefix + ".port", 3306)));
                 }
             }
 
-            pool = std::make_shared<mysqlxx::PoolWithFailover>(
-                mysqlxx::PoolFactory::instance().get(config, settings_config_prefix));
+            pool = std::make_shared<mysqlxx::PoolWithFailover>(mysqlxx::PoolFactory::instance().get(
+                config,
+                settings_config_prefix,
+                MYSQLXX_POOL_WITH_FAILOVER_DEFAULT_START_CONNECTIONS,
+                MYSQLXX_POOL_WITH_FAILOVER_DEFAULT_MAX_CONNECTIONS,
+                MYSQLXX_POOL_WITH_FAILOVER_DEFAULT_MAX_TRIES,
+                created_from_ddl));
         }
 
         if (dictionary_configuration->query.empty() && dictionary_configuration->table.empty())
@@ -329,7 +327,7 @@ Setting fields:
 | `fail_on_connection_loss` | Controls behavior of the server on connection loss. If `true`, an exception is thrown immediately if the connection between client and server was lost. If `false`, the server retries to fetch data at least three times before reporting an error. Note that retrying leads to increased response times. Default value: `false`. |
 | `query` | The custom query. Optional. Its columns are taken by position, so it must return them in the [order the dictionary expects](/reference/statements/create/dictionary/sources/overview#custom-query-column-order). |
 | `enable_compression` | Enables zlib compression for the MySQL protocol connection. When set to `1`, ClickHouse requests protocol-level compression from the MySQL server. Can also be set per-replica inside `<replica>`. Default value: `0`. |
-| `enable_local_infile` | Allows the MySQL server to ask ClickHouse for the contents of a local file (`LOAD DATA LOCAL INFILE`). Only a dictionary defined in a server configuration file may enable it; a `CREATE DICTIONARY` query may leave it unset or set it to `0`. Can also be set per-replica inside `<replica>`, and a `<replica>` that does not set it inherits the value above. Default value: `0`. |
+| `enable_local_infile` | Obsolete and ignored. ClickHouse never sends the contents of a local file to the MySQL server (`LOAD DATA LOCAL INFILE`). |
 | `ssl_ca_pem` | Contents of the CA certificate that the MySQL server certificate is verified against. Optional. |
 | `ssl_cert_pem` | Contents of the client certificate, for certificate-based authentication. Optional. |
 | `ssl_key_pem` | Contents of the private key belonging to `ssl_cert_pem`. Optional. |
@@ -345,41 +343,16 @@ The `table` or `where` fields cannot be used together with the `query` field. An
 </Note>
 
 <Note>
-`enable_local_infile` lets the MySQL server ask ClickHouse for the contents of a file of its choosing, which the server reads with its own privileges, so it is only accepted for a dictionary defined in a server configuration file. A `CREATE DICTIONARY` query that enables it, at the source or at one of its `<replica>` entries, is rejected with `BAD_ARGUMENTS`.
-</Note>
-
-<Note>
 There is no explicit parameter `secure`. When establishing an SSL-connection security is mandatory.
 </Note>
 
 MySQL can be connected to on a local host via sockets. To do this, set `host` to `localhost` and `socket`. For any other `host`, `socket` is ignored and the connection goes over TCP. Without `socket`, the connection goes over TCP to `port`, also for `localhost`.
 
 <Note>
-`remote_url_allow_hosts` checks only `host` and `port`: the path in `socket` is not checked.
+`remote_url_allow_hosts` checks only `host` and `port`, not the path in `socket`, so `socket` is only accepted for a dictionary defined in a server configuration file. A `CREATE DICTIONARY` query that sets it, at the source or at one of its `<replica>` entries, is rejected with `BAD_ARGUMENTS`.
 </Note>
 
 Example of settings:
-
-<Tabs>
-<Tab title="DDL">
-
-```sql
-SOURCE(MYSQL(
-    host 'localhost'
-    socket '/path/to/socket/file.sock'
-    user 'clickhouse'
-    password 'qwerty'
-    db 'db_name'
-    table 'table_name'
-    where 'id=10'
-    invalidate_query 'SQL_QUERY'
-    fail_on_connection_loss 'true'
-    query 'SELECT id, value_1, value_2 FROM db_name.table_name'
-))
-```
-
-</Tab>
-<Tab title="Configuration file">
 
 ```xml
 <source>
@@ -397,9 +370,6 @@ SOURCE(MYSQL(
   </mysql>
 </source>
 ```
-
-</Tab>
-</Tabs>
 )DOCS_MD"
 #if !USE_MYSQL
             "\n\nCurrently unavailable, because this ClickHouse build does not include MySQL support."
@@ -430,7 +400,7 @@ MySQLDictionarySource::MySQLDictionarySource(
     , configuration(configuration_)
     , pool(std::move(pool_))
     , sample_block(sample_block_)
-    , query_builder(dict_struct, configuration.db, "", configuration.table, configuration.query, configuration.where, IdentifierQuotingStyle::Backticks)
+    , query_builder(dict_struct, configuration.db, "", configuration.table, configuration.query, configuration.where, IdentifierQuotingStyle::BackticksMySQLRemote)
     , load_all_query(query_builder.composeLoadAllQuery())
     , settings(settings_)
 {
@@ -449,7 +419,7 @@ MySQLDictionarySource::MySQLDictionarySource(const MySQLDictionarySource & other
     , configuration(other.configuration)
     , pool(other.pool)
     , sample_block(other.sample_block)
-    , query_builder{dict_struct, configuration.db, "", configuration.table, configuration.query, configuration.where, IdentifierQuotingStyle::Backticks}
+    , query_builder{dict_struct, configuration.db, "", configuration.table, configuration.query, configuration.where, IdentifierQuotingStyle::BackticksMySQLRemote}
     , load_all_query{other.load_all_query}
     , invalidate_query_response{other.invalidate_query_response}
     , settings(other.settings)
