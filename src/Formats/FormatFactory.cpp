@@ -427,8 +427,7 @@ FormatSettings getFormatSettings(const ContextPtr & context, const Settings & se
     for (const auto & entry : settings[Setting::output_format_vortex_compression_by_column].value)
     {
         const auto & pair = entry.safeGet<Tuple>();
-        format_settings.vortex.output_compression_by_column.emplace_back(
-            pair[0].safeGet<String>(), SettingFieldVortexCompressionTraits::fromString(pair[1].safeGet<String>()));
+        format_settings.vortex.output_compression_by_column.emplace_back(pair[0].safeGet<String>(), pair[1].safeGet<String>());
     }
     format_settings.defaults_for_omitted_fields = settings[Setting::input_format_defaults_for_omitted_fields];
     format_settings.capn_proto.enum_comparing_mode = settings[Setting::format_capn_proto_enum_comparising_mode];

@@ -2,6 +2,7 @@
 
 #if USE_VORTEX
 
+#include <Core/SettingsEnums.h>
 #include <Formats/FormatFactory.h>
 #include <IO/WriteBuffer.h>
 #include <Processors/Formats/Impl/ArrowBatchRowLimit.h>
@@ -136,12 +137,12 @@ void VortexBlockOutputFormat::initWriter()
     const auto & header = getPort(PortKind::Main).getHeader();
     VectorWithMemoryTracking<FFI_VortexColumnCompression> column_compressions;
     UnorderedSetWithMemoryTracking<size_t> seen_columns;
-    for (const auto & [name, compression] : format_settings.vortex.output_compression_by_column)
+    for (const auto & [name, preset] : format_settings.vortex.output_compression_by_column)
     {
         const size_t index = header.getPositionByName(name);
         if (!seen_columns.insert(index).second)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Duplicate column '{}' in output_format_vortex_compression_by_column", name);
-        column_compressions.push_back({index, toVortexCompression(compression)});
+        column_compressions.push_back({index, toVortexCompression(SettingFieldVortexCompressionTraits::fromString(preset))});
     }
 
     ::ArrowSchema c_schema{};
