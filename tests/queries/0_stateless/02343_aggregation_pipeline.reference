@@ -183,7 +183,7 @@ explain pipeline select * from (select * from numbers_mt(1e8) group by number) o
 ExpressionTransform
   (Sorting)
   MergingSortedTransform 4 → 1
-    MergingSortedTransform 1 → 1
+    MergingSortedTransform
       MergingSortedTransform × 3 16 → 1
         MergeSortingTransform × 49
           LimitsCheckingTransform × 49
