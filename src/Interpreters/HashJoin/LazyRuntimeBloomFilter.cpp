@@ -80,29 +80,25 @@ double unmatchedProbeUnitsInL2(HashJoinTable::Type type)
 constexpr double WALK_UNITS_PER_KEY = 1.4;
 constexpr double INSERT_UNITS_PER_KEY = 4.3;
 
-double shareOfCores(size_t probe_threads)
-{
-    return std::min(1.0, static_cast<double>(probe_threads) / getNumberOfCPUCoresToUse());
-}
-
 /// How many times a read from a structure of `bytes` costs a read from L2. It rises with log2 of the size: from 1 at the size of
 /// L2 to `costs.in_l3` at the size of L3, then to the cost in memory at 4 times the size of L3.
 double costOverL2(size_t bytes, const CostsOverL2 & costs, double share_of_cores)
 {
     const auto l2_bytes = static_cast<double>(getL2CacheSize());
-    const auto l3_bytes = static_cast<double>(std::max(getL3CacheSize(), getL2CacheSize()));
+    const auto l3_bytes = std::max(l2_bytes, static_cast<double>(getL3CacheSize()));
     const auto size = static_cast<double>(bytes);
     if (size <= l2_bytes)
         return 1;
     if (size <= l3_bytes)
         return 1 + (costs.in_l3 - 1) * std::log2(size / l2_bytes) / std::log2(l3_bytes / l2_bytes);
-    /// Without an L3, the cost rises from L2 straight to memory.
+    /// Without an L3 larger than L2, the cost rises from L2 straight to memory.
     const double at_l3 = l3_bytes > l2_bytes ? costs.in_l3 : 1;
     const double in_memory = costs.in_memory_one_thread + (costs.in_memory_all_cores - costs.in_memory_one_thread) * share_of_cores;
     return std::min(in_memory, at_l3 + (in_memory - at_l3) * std::log2(size / l3_bytes) / 2);
 }
 
-/// The probe reports a batch of at most 4096 rows, so the first decision waits for at least two batches.
+/// The probe reports a batch of at most 4096 rows, so the first decision waits for at least two batches. With an additional
+/// filter in `ON`, the probe reports a whole block at once.
 constexpr size_t FIRST_DECISION_ROWS = 8192;
 
 constexpr size_t FILTER_BYTES_GRANULARITY = RuntimeBloomFilterOfKeyColumn::PARTITIONS * sizeof(SplitBlockBloomFilter::Block);
@@ -295,14 +291,14 @@ LazyRuntimeBloomFilter::LazyRuntimeBloomFilter(
     VectorWithMemoryTracking<Target> targets_,
     const HashJoinTable & table_,
     std::optional<UInt64> probe_rows_estimate_,
-    size_t probe_threads)
+    size_t max_probe_threads)
     : targets(std::move(targets_))
     , table(table_)
     , probe_rows_estimate(probe_rows_estimate_)
     , key_column_filter(std::move(lookup_))
     , keys(table.keys())
     , filter_bytes(filterBytesForKeys(keys, maxRatioOfSetBits(targets)))
-    , share_of_cores(shareOfCores(probe_threads))
+    , share_of_cores(std::min(1.0, static_cast<double>(max_probe_threads) / getNumberOfCPUCoresToUse()))
     , unmatched_probe_units(unmatchedProbeUnitsInL2(table.type()) * costOverL2(table.bufferBytes(), PROBE_COSTS, share_of_cores))
     , next_decision_rows(FIRST_DECISION_ROWS)
 {
@@ -326,7 +322,7 @@ void LazyRuntimeBloomFilter::onProbedBlock()
 
 void LazyRuntimeBloomFilter::decide()
 {
-    /// Another thread is deciding. It sees the rows of this block too, or the next decision does.
+    /// Another thread is deciding. It sees the rows of this batch too, or the next decision does.
     if (!decision_mutex.try_lock())
         return;
     std::lock_guard lock(decision_mutex, std::adopt_lock);

@@ -13,7 +13,7 @@ SET enable_parallel_replicas = 0;
 -- The test runner may add column statistics to the tables, which would change the key column of the filter.
 SET use_statistics = 0;
 SET max_threads = 4;
--- Small blocks, and granules no larger than them, let the join decide after a few probe rows, so most rows are left to filter.
+-- Small blocks and granules leave most of the probe input to read after the filter is built.
 SET max_block_size = 8192;
 
 DROP TABLE IF EXISTS lazy_bloom2_probe;

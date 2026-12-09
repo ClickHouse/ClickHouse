@@ -78,17 +78,17 @@ class LazyRuntimeBloomFilter
 public:
     using Target = RuntimeBloomFilterOfKeyColumn::Target;
 
-    /// `table` must outlive the object and stay unchanged. `probe_threads` is how many threads may probe the table at once.
+    /// `table` must outlive the object and stay unchanged.
     LazyRuntimeBloomFilter(
         RuntimeFilterLookupPtr lookup_,
         VectorWithMemoryTracking<Target> targets_,
         const HashJoinTable & table_,
         std::optional<UInt64> probe_rows_estimate_,
-        size_t probe_threads);
+        size_t max_probe_threads);
 
     /// Called by the probe after each batch while deciding. `found_keys` counts the rows whose key is in the table.
     void onProbedRows(size_t rows, size_t found_keys);
-    /// Called after each probed block. A thread joins a started build and waits for the filter.
+    /// Called after each probed block, even one that reported no rows. The thread helps a started build and waits for the filter.
     void onProbedBlock();
     [[nodiscard]] bool isDeciding() const { return state.load(std::memory_order_relaxed) == State::Deciding; }
 

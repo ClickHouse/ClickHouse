@@ -17,7 +17,7 @@ namespace
 #if defined(__x86_64__)
     /// Read the data/unified cache size of `wanted_level` via CPUID deterministic cache parameters
     /// (Intel leaf 4, AMD leaf 0x8000001D; identical sub-leaf format).
-    size_t readCacheSizeFromCPUID(unsigned wanted_level)
+    size_t readCacheSize(unsigned wanted_level)
     {
         const unsigned leaves[] = {0x4u, 0x8000001Du};
         for (unsigned leaf : leaves)
@@ -61,10 +61,11 @@ namespace
     }
 #elif defined(OS_DARWIN)
     /// Apple Silicon does not expose CPUID; the kernel reports the size via sysctl.
-    size_t readCacheSizeFromSysctl(const char * name)
+    size_t readCacheSize(unsigned level)
     {
         uint64_t value = 0;
         size_t size = sizeof(value);
+        const char * name = level == 2 ? "hw.l2cachesize" : "hw.l3cachesize";
         if (sysctlbyname(name, &value, &size, nullptr, 0) == 0)
             return static_cast<size_t>(value);
         return 0;
@@ -73,7 +74,7 @@ namespace
     /// Non-x86 Linux (e.g. aarch64): read the cache geometry the kernel exposes
     /// under sysfs. Iterate the per-CPU cache descriptors and pick the data/unified
     /// one of `wanted_level`, mirroring the level/type filtering done for CPUID.
-    size_t readCacheSizeFromSysfs(unsigned wanted_level)
+    size_t readCacheSize(unsigned wanted_level)
     {
         namespace fs = std::filesystem;
         const fs::path base = "/sys/devices/system/cpu/cpu0/cache";
@@ -117,25 +118,16 @@ namespace
         }
         return 0;
     }
-#endif
-
-    /// 0 if probing fails.
-    size_t readCacheSize([[maybe_unused]] unsigned level, [[maybe_unused]] const char * sysctl_name)
-    {
-#if defined(__x86_64__)
-        return readCacheSizeFromCPUID(level);
-#elif defined(OS_DARWIN)
-        return readCacheSizeFromSysctl(sysctl_name);
-#elif defined(OS_LINUX)
-        return readCacheSizeFromSysfs(level);
 #else
+    size_t readCacheSize(unsigned)
+    {
         return 0;
-#endif
     }
+#endif
 
     size_t getL2CacheSizeImpl()
     {
-        if (size_t v = readCacheSize(2, "hw.l2cachesize"))
+        if (size_t v = readCacheSize(2))
             return v;
         /// No `sysconf(_SC_LEVEL2_CACHE_SIZE)` fallback: it is x86-only in glibc
         /// and unimplemented in musl. 256 KiB is a safe default if probing fails.
@@ -153,6 +145,6 @@ size_t getL2CacheSize()
 
 size_t getL3CacheSize()
 {
-    static const size_t result = readCacheSize(3, "hw.l3cachesize");
+    static const size_t result = readCacheSize(3);
     return result;
 }

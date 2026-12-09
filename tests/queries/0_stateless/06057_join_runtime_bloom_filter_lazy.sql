@@ -12,7 +12,7 @@ SET query_plan_optimize_join_order_limit = 10;
 SET join_algorithm = 'hash', join_use_nulls = 0;
 SET enable_parallel_replicas = 0;
 SET max_threads = 4;
--- Small blocks, and granules no larger than them, let the join decide after a few probe rows, so most rows are left to filter.
+-- Small blocks and granules leave most of the probe input to read after the filter is built.
 SET max_block_size = 8192;
 
 DROP TABLE IF EXISTS lazy_bloom_probe;

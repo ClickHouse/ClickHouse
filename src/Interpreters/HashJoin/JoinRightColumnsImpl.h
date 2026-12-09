@@ -409,7 +409,7 @@ public:
             offsets[i] = offset;
     }
 
-    /// Reports the rows of the pass from the previous report to `end` to the deciding Bloom filter.
+    /// Reports the rows from the previous report to `end`, which must be the number of rows the pass has added so far.
     void reportProbedRows(size_t end)
     {
         const auto & report = data.added_columns.report_probed_rows;
@@ -462,8 +462,8 @@ private:
     /// A `RIGHT ANTI` join emits no probe rows, so it counts hits during lookup.
     static constexpr bool counts_all_found_keys_in_pass = Handling::filters_always && !output_shows_found_keys;
 
-    /// The found keys among the first `end` rows of the pass, once the pass has added them. Reads the replication offsets only
-    /// from the previous report on.
+    /// The found keys among the first `end` rows of the pass. `matched_count` covers every added row, so `end` must be the number
+    /// of rows added so far.
     [[nodiscard]] size_t countFoundKeys(size_t end)
     {
         if constexpr (counts_all_found_keys_in_pass)
