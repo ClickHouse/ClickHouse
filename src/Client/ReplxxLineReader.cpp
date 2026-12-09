@@ -16,6 +16,7 @@
 #include <cstdlib>
 #include <stdexcept>
 #include <string_view>
+#include <unordered_map>
 #include <unordered_set>
 #include <chrono>
 #include <cerrno>
@@ -28,6 +29,7 @@
 #include <unistd.h>
 #include <sys/file.h>
 #include <sys/wait.h>
+#include <termios.h>
 #endif
 #if defined(OS_DARWIN)
 #    include <dlfcn.h>
@@ -38,6 +40,7 @@
 #include <fmt/format.h>
 #include <Common/Exception.h>
 #include <Common/quoteString.h>
+#include <Common/UTF8Helpers.h>
 #include "config.h" // USE_CLIENT_AI
 
 #if defined(OS_WINDOWS)
@@ -384,6 +387,153 @@ void convertHistoryFile(const std::string & path, replxx::Replxx & rx)
         out << "### " << timestamp << "\n" << out_line << std::endl;
     }
     out.close();
+}
+
+/// The escape sequences (without the ESC) that replxx decodes to keys when it reads them from the terminal (see its
+/// `escape.cxx`), except the bracketed paste markers.
+const std::unordered_map<std::string, char32_t> & escapeSequenceKeys()
+{
+    using Key = replxx::Replxx::KEY;
+    /// `modifiers`: the modifier parameters that replxx accepts in `[n;m~`.
+    struct Code
+    {
+        std::string_view code;
+        char32_t key;
+        std::string_view modifiers = {};
+    };
+    static const auto keys = []
+    {
+        std::unordered_map<std::string, char32_t> res{{"[Z", Key::BASE_SHIFT | Key::TAB}};
+        const Code modifiers[] = {{"2", Key::BASE_SHIFT}, {"3", Key::BASE_META}, {"5", Key::BASE_CONTROL}};
+        const Code letters[] = {
+            {"A", Key::UP}, {"B", Key::DOWN}, {"C", Key::RIGHT}, {"D", Key::LEFT}, {"H", Key::HOME},
+            {"F", Key::END}, {"P", Key::F1}, {"Q", Key::F2}, {"R", Key::F3}, {"S", Key::F4}};
+        for (const auto & letter : letters)
+        {
+            res[fmt::format("O{}", letter.code)] = letter.key;
+            if (letter.code < "P")
+                res[fmt::format("[{}", letter.code)] = letter.key;
+            for (const auto & modifier : modifiers)
+                res[fmt::format("[1;{}{}", modifier.code, letter.code)] = modifier.key | letter.key;
+        }
+        for (size_t i = 0; i < 4; ++i)
+            res[fmt::format("O{}", static_cast<char>('a' + i))] = Key::BASE_CONTROL | letters[i].key;
+        const Code numbers[] = {
+            {"1", Key::HOME}, {"2", Key::INSERT}, {"3", Key::DELETE}, {"4", Key::END},
+            {"5", Key::PAGE_UP, "5"}, {"6", Key::PAGE_DOWN, "5"}, {"7", Key::HOME}, {"8", Key::END},
+            {"15", Key::F5, "25"}, {"17", Key::F6, "25"}, {"18", Key::F7, "25"}, {"19", Key::F8, "25"},
+            {"20", Key::F9, "25"}, {"21", Key::F10, "25"}, {"23", Key::F11, "25"}, {"24", Key::F12, "25"}};
+        for (const auto & number : numbers)
+        {
+            res[fmt::format("[{}~", number.code)] = number.key;
+            for (const auto & modifier : modifiers)
+                if (number.modifiers.contains(modifier.code))
+                    res[fmt::format("[{};{}~", number.code, modifier.code)] = modifier.key | number.key;
+        }
+        return res;
+    }();
+    return keys;
+}
+
+/// Decodes the key at `pos` of the input typed into the terminal, like replxx decodes the keys that it reads (see its
+/// `Terminal::read_char`), and moves `pos` past it. Returns 0 for input that replxx does not decode to a key.
+char32_t decodeKey(std::string_view input, size_t & pos, bool vim)
+{
+    using Key = replxx::Replxx::KEY;
+    char32_t meta = 0;
+    if (input[pos] == '\x1B')
+    {
+        ++pos;
+        /// In the vim mode replxx tells the ESC key from the start of a sequence by the delay after it, which the
+        /// typed input does not keep. Take it for the key, unless a sequence follows.
+        if (vim && (pos == input.size() || (input[pos] != '[' && input[pos] != 'O')))
+            return Key::ESCAPE;
+        /// An ESC before a key, or before an escape sequence, is the meta modifier.
+        for (; pos < input.size() && input[pos] == '\x1B'; ++pos)
+            meta = Key::BASE_META;
+        if (pos == input.size())
+            return 0;
+        if (input[pos] == '[' || input[pos] == 'O')
+        {
+            /// A CSI sequence ends with its first byte that is not a parameter or an intermediate byte.
+            size_t end = pos + 1;
+            if (input[pos] == '[')
+                while (end < input.size() && input[end] >= 0x20 && input[end] <= 0x3F)
+                    ++end;
+            const auto & keys = escapeSequenceKeys();
+            const auto it = end < input.size() ? keys.find(std::string(input.substr(pos, end + 1 - pos))) : keys.end();
+            pos = std::min(end + 1, input.size());
+            if (it == keys.end())
+                return 0;
+            /// replxx does not add the meta modifier to Shift+Tab.
+            return it->second == (Key::BASE_SHIFT | Key::TAB) ? it->second : meta | it->second;
+        }
+        meta = Key::BASE_META;
+    }
+    if (input[pos] == '\x7F')
+    {
+        ++pos;
+        return meta | Key::BACKSPACE;
+    }
+    const size_t length = std::min(DB::UTF8::seqLength(static_cast<UInt8>(input[pos])), input.size() - pos);
+    const auto code_point = DB::UTF8::convertUTF8ToCodePoint(input.data() + pos, length);
+    pos += length;
+    if (!code_point)
+        return 0;
+    /// replxx maps the control characters to Ctrl and a letter (or a digit).
+    if (!meta && (*code_point < 0x20 || (*code_point >= 0x7F && *code_point <= 0x9F)))
+        return Key::control(*code_point < 27 ? *code_point + 0x40 : *code_point + 0x18);
+    return meta | *code_point;
+}
+
+/// The length of the trailing bytes of `input` that form an incomplete UTF-8 character whose
+/// continuation bytes have not arrived - it must not be decoded until they do, or it would be
+/// decoded into nothing and lost.
+size_t incompleteTailLength(std::string_view input)
+{
+    if (input.empty())
+        return 0;
+    const UInt8 last = static_cast<UInt8>(input.back());
+    if (last < 0x80)
+        return 0; /// ASCII is a complete character.
+    /// A UTF-8 character: hold it while its continuation bytes have not all arrived.
+    size_t i = input.size();
+    size_t continuations = 0;
+    while (i > 0 && continuations < 3 && (static_cast<UInt8>(input[i - 1]) & 0xC0) == 0x80)
+    {
+        --i;
+        ++continuations;
+    }
+    if (i == 0)
+        return 0; /// Orphan continuation bytes: invalid input, not an incomplete sequence.
+    const UInt8 lead = static_cast<UInt8>(input[i - 1]);
+    const size_t length = lead >= 0xF0 ? 4 : (lead >= 0xE0 ? 3 : (lead >= 0xC2 ? 2 : 0));
+    return length && continuations + 1 < length ? continuations + 1 : 0;
+}
+
+/// True when `input` starts with an escape sequence whose final byte has not arrived yet: an ESC
+/// (possibly repeated as the meta modifier) followed by `[` and only CSI parameter bytes so far, or
+/// by `O` with no final byte, or by nothing yet if `lone_escape_is_incomplete`. Such a sequence must
+/// be held back like an incomplete UTF-8 character: if it were decoded now, the bytes arriving after
+/// the query-to-prompt handoff would be inserted by the line reader as ordinary text into the
+/// statement (see `addTypedInput`).
+bool isIncompleteEscapeSequence(std::string_view input, bool lone_escape_is_incomplete)
+{
+    if (input.empty() || input[0] != '\x1B')
+        return false;
+    size_t pos = 1;
+    while (pos < input.size() && input[pos] == '\x1B')
+        ++pos;
+    if (pos == input.size())
+        return lone_escape_is_incomplete;
+    if (input[pos] == '[')
+    {
+        ++pos;
+        while (pos < input.size() && input[pos] >= 0x20 && input[pos] <= 0x3F)
+            ++pos;
+        return pos == input.size();
+    }
+    return input[pos] == 'O' && pos + 1 == input.size();
 }
 
 }
@@ -773,6 +923,10 @@ ReplxxLineReader::ReplxxLineReader(ReplxxLineReader::Options && options)
     /// bind C-j to ENTER action.
     rx.bind_key(Replxx::KEY::control('J'), commit_action);
     rx.bind_key(Replxx::KEY::ENTER, commit_action);
+    /// A newline inside of the input that `addTypedInput` replays: it must stay in the edit buffer. `commit_action`
+    /// tells a pasted newline from a typed one by the bytes that are still queued in the TTY, and replayed bytes
+    /// have already been read from it.
+    rx.bind_key(Replxx::KEY::meta('J'), [this](char32_t code) { return rx.invoke(Replxx::ACTION::NEW_LINE, code); });
 
     /// By default COMPLETE_NEXT/COMPLETE_PREV was bound to C-p/C-n, re-bind
     /// to M-P/M-N (that was used for HISTORY_COMMON_PREFIX_SEARCH before, but
@@ -881,6 +1035,7 @@ ReplxxLineReader::ReplxxLineReader(ReplxxLineReader::Options && options)
     {
         rx.bind_key(Replxx::KEY::meta('E'), [this](char32_t) { openEditor(/*format_query=*/ false); return Replxx::ACTION_RESULT::CONTINUE; });
         rx.bind_key(Replxx::KEY::meta('F'), [this](char32_t) { openEditor(/*format_query=*/ true); return Replxx::ACTION_RESULT::CONTINUE; });
+        keys_reading_terminal.insert({Replxx::KEY::meta('E'), Replxx::KEY::meta('F')});
     }
 #endif
 
@@ -1030,6 +1185,7 @@ ReplxxLineReader::ReplxxLineReader(ReplxxLineReader::Options && options)
         };
 
         bind_non_editing_key(Replxx::KEY::control(key_fuzzy), interactive_history_search);
+        keys_reading_terminal.insert(Replxx::KEY::control(key_fuzzy));
     }
 #endif
 
@@ -1279,7 +1435,16 @@ LineReader::InputStatus ReplxxLineReader::readOneLine(const String & prompt)
     /// The `login` hint belongs to the line the AI-chat mode was entered on, which is read by now.
     ai_login_hint_active = false;
 
-    const char* cinput = rx.input(ai_mode ? aiModePrompt() : prompt);
+    const String display_prompt = ai_mode ? aiModePrompt() : prompt;
+    /// The keys typed while the previous query ran can end with an incomplete UTF-8 character whose
+    /// continuation bytes are still in the terminal: complete it before the line reader takes over,
+    /// or the reader drops those bytes as orphans and submits a statement with a hole in it (see
+    /// `addTypedInput`). Completing it shows the prompt first, so the line reader must not show it
+    /// again for this line.
+    const bool prompt_shown = !pending_typed_input.empty();
+    completePendingTypedInput(display_prompt);
+
+    const char* cinput = rx.input(prompt_shown ? String() : display_prompt);
     if (cinput == nullptr)
         return (errno != EAGAIN) ? ABORT : RESET_LINE;
     input = cinput;
@@ -1427,6 +1592,176 @@ void ReplxxLineReader::disableBracketedPaste()
 {
     bracketed_paste_enabled = false;
     rx.disable_bracketed_paste();
+}
+
+void ReplxxLineReader::addTypedInput(const String & bytes)
+{
+    using Key = replxx::Replxx::KEY;
+    std::vector<char32_t> keys;
+    /// Whether the keys edit the statement exactly as the typed input would in the line reader.
+    bool exact = true;
+    /// The captured input can end with an incomplete UTF-8 character whose continuation bytes are
+    /// still in the terminal: continue it here, so the statement stays the one continuous input it is.
+    String input = std::move(pending_typed_input);
+    pending_typed_input.clear();
+    input += bytes;
+    for (size_t i = 0; i < input.size();)
+    {
+        const size_t tail = incompleteTailLength(std::string_view(input.data(), input.size()).substr(i));
+        if (tail)
+        {
+            /// Hold the incomplete character back: `readOneLine` completes it from the terminal, so
+            /// the continuation bytes arriving next complete it instead of it being decoded into
+            /// nothing here.
+            pending_typed_input = input.substr(input.size() - tail);
+            input.resize(input.size() - tail);
+            continue;
+        }
+        const char c = input[i];
+        if ((c == '\n' || c == '\r')
+            && std::any_of(input.begin() + i + 1, input.end(), [](char next) { return next != '\n' && next != '\r'; }))
+        {
+            /// More input follows the newline, so it is a line of a pasted (or typed ahead) multi-line statement, not
+            /// the end of the input: keep it in the edit buffer, and commit at the last newline.
+            keys.push_back(Key::meta('J'));
+            /// A CRLF is one newline.
+            if (c == '\r' && input[i + 1] == '\n')
+                ++i;
+            ++i;
+            continue;
+        }
+        /// Hold an incomplete escape sequence at the end of the input back: its final byte is still
+        /// in the terminal, and `completePendingTypedInput` completes it there after the handoff, so
+        /// the final byte is replayed as part of the key instead of being typed into the statement.
+        /// A lone ESC too, as the line reader would wait for the key it modifies, except in the vim
+        /// mode, where it is the key that leaves the insert mode.
+        if (isIncompleteEscapeSequence(std::string_view(input.data(), input.size()).substr(i), /* lone_escape_is_incomplete = */ !vim))
+        {
+            pending_typed_input = input.substr(i);
+            input.resize(i);
+            break;
+        }
+        /// The vim mode tells an ESC key from a sequence by its timing, which is lost (see `decodeKey`).
+        if (vim && c == '\x1B')
+            exact = false;
+        const char32_t key = decodeKey(input, i, vim);
+        if (!key || keys_reading_terminal.contains(key))
+            exact = false;
+        else
+            keys.push_back(key);
+    }
+    /// Without the exact edits, the statement may differ from the typed one: leave it to the user instead of running it.
+    if (!exact)
+        while (!keys.empty() && (keys.back() == Key::ENTER || keys.back() == Key::control('J')))
+            keys.pop_back();
+    for (const auto key : keys)
+        rx.emulate_key_press(key);
+}
+
+void ReplxxLineReader::completePendingTypedInput(const String & display_prompt)
+{
+#if defined(OS_WINDOWS)
+    /// The Windows console delivers decoded key events, so the captured input cannot end inside a
+    /// UTF-8 character or an escape sequence: there is nothing to complete.
+    (void)display_prompt;
+    pending_typed_input.clear();
+#else
+    if (pending_typed_input.empty())
+        return;
+    /// Show the prompt before reading: the continuation bytes of the held character can only arrive
+    /// once the user sees that the line is expected.
+    rx.print("%s", display_prompt.c_str());
+    termios saved{};
+    const bool termios_saved = tcgetattr(in_fd, &saved) == 0;
+    if (termios_saved)
+    {
+        termios raw = saved;
+        /// Without `ISIG`, Ctrl+C is read as a key below and aborts the line like at the prompt, instead
+        /// of reaching the interrupt handler, which exits the client when no query runs.
+        raw.c_lflag &= ~(ECHO | ICANON | ISIG);
+        raw.c_cc[VMIN] = 1;
+        raw.c_cc[VTIME] = 0;
+        (void)tcsetattr(in_fd, TCSANOW, &raw);
+    }
+    bool completed = false;
+    bool interrupted = false;
+    constexpr char ctrl_c = '\x03';
+    if (pending_typed_input[0] == '\x1B')
+    {
+        /// An incomplete escape sequence: read the bytes that complete it. The first byte outside
+        /// the CSI parameter range is its final byte; the sequence is then whole and is replayed
+        /// as the key it decodes to, instead of that byte being typed into the statement.
+        while (isIncompleteEscapeSequence(pending_typed_input, /* lone_escape_is_incomplete = */ true))
+        {
+            char ch = 0;
+            /// NOLINT(clang-analyzer-unix.BlockInCriticalSection)
+            const ssize_t n = read(in_fd, &ch, 1);
+            if (n < 0 && errno == EINTR)
+                continue;
+            if (n <= 0)
+                break; /// The terminal went away or the read failed: the line reader takes over.
+            if (ch == ctrl_c)
+            {
+                interrupted = true;
+                break;
+            }
+            pending_typed_input += ch;
+        }
+        completed = !interrupted && !isIncompleteEscapeSequence(pending_typed_input, /* lone_escape_is_incomplete = */ true);
+    }
+    else
+    {
+        /// An incomplete UTF-8 character: read the continuation bytes that complete it.
+        while (!completed)
+        {
+            char ch = 0;
+            /// NOLINT(clang-analyzer-unix.BlockInCriticalSection)
+            const ssize_t n = read(in_fd, &ch, 1);
+            if (n < 0 && errno == EINTR)
+                continue;
+            if (n <= 0)
+                break; /// The terminal went away or the read failed: the line reader takes over.
+            if (ch == ctrl_c)
+            {
+                interrupted = true;
+                break;
+            }
+            const unsigned char u = static_cast<unsigned char>(ch);
+            if (u >= 0x80 && u <= 0xBF)
+            {
+                /// A continuation byte: append it, and the character is complete once no tail is left.
+                pending_typed_input += ch;
+                completed = incompleteTailLength(pending_typed_input) == 0;
+            }
+            else
+            {
+                /// The stream did not continue the held character, so it cannot be completed; this byte
+                /// is input of its own, hand it to the line reader as a key.
+                rx.emulate_key_press(static_cast<char32_t>(u));
+                break;
+            }
+        }
+    }
+    if (termios_saved)
+        (void)tcsetattr(in_fd, TCSANOW, &saved);
+    /// Ctrl+C drops the held input, and the line reader aborts the line typed so far.
+    if (interrupted)
+        rx.emulate_key_press(replxx::Replxx::KEY::control('C'));
+    if (completed)
+    {
+        /// The character is whole again: replay the held input as the keys it decodes to.
+        size_t i = 0;
+        while (i < pending_typed_input.size())
+        {
+            const char32_t key = decodeKey(pending_typed_input, i, vim);
+            if (key)
+                rx.emulate_key_press(key);
+        }
+    }
+    pending_typed_input.clear();
+    /// The prompt stays on screen: `readOneLine` passes an empty prompt to the line reader, which
+    /// draws the input right after it.
+#endif
 }
 
 }

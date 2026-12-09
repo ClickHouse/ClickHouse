@@ -102,6 +102,9 @@ public:
     /// want to recall one with the history navigation and edit it into their own query.
     virtual void addQueryToHistory(const String &) {}
 
+    /// Replay raw terminal bytes typed while a query ran as key presses of the next readLine call.
+    virtual void addTypedInput(const String &) {}
+
     [[nodiscard]] bool hasInputData() const;
 
 protected:
