@@ -426,8 +426,8 @@ MergeTreeReadTaskInfoPtr MergeTreeReadPoolStatelessParts::buildTaskInfoForPart(c
     fs::path part_relative_path = part.relative_path;
     if (part.relative_path.ends_with("/"))
         part_relative_path = part_relative_path.parent_path();
-    std::string part_name = part_relative_path.filename();
-    std::string part_relative_root_path = part_relative_path.parent_path();
+    std::string part_name = part_relative_path.filename().string();
+    std::string part_relative_root_path = part_relative_path.parent_path().string();
 
     LOG_DEBUG(
         logger,
