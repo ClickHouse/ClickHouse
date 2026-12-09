@@ -7,6 +7,8 @@
 #include <mutex>
 #include <unordered_set>
 #include <unordered_map>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Core/BackgroundSchedulePoolTaskHolder.h>
 #include <Core/Types.h>
 #include <Storages/ObjectStorage/StorageObjectStorage.h>
@@ -233,8 +235,13 @@ private:
     void cleanupTrackedNodes(const std::shared_ptr<ZooKeeperWithFaultInjection> & zk_client,
         const std::string & nodes_path, std::string_view description, UInt64 ttl_seconds, UInt64 nodes_limit);
 
-    size_t removeStaleFailedCacheEntries(const std::unordered_map<std::string, uint64_t> & failed_generations,
-        const std::function<bool(const std::string &)> & path_filter = [](const std::string &) { return true; });
+    struct FileStatusSnapshot
+    {
+        ObjectStorageQueueIFileMetadata::FileStatusPtr status;
+        uint64_t generation = 0;
+    };
+
+    bool invalidateCachedStatus(const std::string & file_path, const FileStatusSnapshot & snapshot, bool only_if_failed);
     /// Reconcile local cache with Keeper state by removing cache entries for files that no
     /// longer have /failed nodes in Keeper (e.g. removed by another replica's cleanup sweep).
     void reconcileFailedFilesCache();

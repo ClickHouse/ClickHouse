@@ -31,6 +31,7 @@ namespace DB
 namespace FailPoints
 {
     extern const char object_storage_queue_skip_one_file_in_batch[];
+    extern const char object_storage_queue_pause_before_retriable_terminalization[];
 }
 
 namespace ErrorCodes
@@ -390,6 +391,8 @@ bool ObjectStorageQueueIFileMetadata::tryTerminalizeExhaustedRetriableMarker() c
     /// to terminalize - skip the Keeper round-trip entirely, mirroring isRetriableMarkerExhausted().
     if (failed_node_path.empty())
         return false;
+
+    FailPointInjection::pauseFailPoint(FailPoints::object_storage_queue_pause_before_retriable_terminalization);
 
     auto retrieable_failed_node_path = failed_node_path + ".retriable";
 

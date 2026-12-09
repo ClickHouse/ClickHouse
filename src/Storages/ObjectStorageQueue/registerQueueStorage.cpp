@@ -555,10 +555,10 @@ Default value: `30000`.
 ### `tracked_files_limit` {#tracked_files_limit}
 
 Allows to limit the number of Zookeeper nodes that track already-seen files.
-If the limit is reached the oldest entries are deleted from the ZooKeeper node and those files are processed again.
+When the limit is reached, the oldest tracked entries are deleted from ZooKeeper, making those files eligible for reprocessing if they still exist in object storage (for failed files in `ordered` mode, only if they have not already fallen behind the processed-file pointer).
 
-The limit is applied to the set of processed files in 'unordered' mode, and to the set of failed files in both
-'unordered' and 'ordered' mode. It does nothing for 'exclusive' mode.
+The limit is applied to the set of processed files in `unordered` mode, and to the set of failed files in both
+`unordered` and `ordered` mode. It does nothing for `exclusive` mode.
 
 Set to `0` to keep the tracked sets uncapped, in which case only the time-based settings
 [`tracked_file_ttl_sec`](#tracked_file_ttl_sec) and [`failed_files_ttl_sec`](#failed_files_ttl_sec) remove entries.
@@ -583,23 +583,23 @@ Default value: `0`.
 
 ### `failed_files_ttl_sec` {#failed_files_ttl_sec}
 
-Maximum number of seconds to store terminal failed files in ZooKeeper node (no time-based expiry by default) for 'unordered' mode, does nothing for 'ordered' mode.
+Maximum number of seconds to store terminal failed files in ZooKeeper node in `unordered` mode (no time-based expiry by default). Does nothing in `ordered` mode (where [`tracked_file_ttl_sec`](#tracked_file_ttl_sec) continues to expire failed files) or `exclusive` mode.
 Terminal failed files are files that exhausted all retry attempts and cannot be processed (due to parsing errors, schema mismatches, or other exceptions).
 Files in retriable failed state are preserved regardless of this TTL.
 After the specified number of seconds, old terminal failed file entries are automatically removed from ZooKeeper and the in-memory cache by the periodic cleanup task.
 
 <Note>
-This setting controls **time-based** expiry of the failed set, and only for **unordered mode** tables.
-For ordered mode tables it is ignored.
+This setting controls **time-based** expiry of the failed set, and only for **`unordered` mode** tables.
+For `ordered` mode tables it is ignored, and `exclusive` mode does not track failed files in ZooKeeper.
 
 It is not the only thing that removes entries from the failed set. [`tracked_files_limit`](#tracked_files_limit)
-caps how many tracked files are kept, and that cap applies to the failed set in both unordered and ordered mode.
+caps how many tracked files are kept, and that cap applies to the failed set in both `unordered` and `ordered` mode.
 With the default `tracked_files_limit = 1000` the oldest failed entries are dropped once the set grows past that
-many, whatever `failed_files_ttl_sec` is set to, and those files are processed again. Set `tracked_files_limit = 0`
+many, whatever `failed_files_ttl_sec` is set to, making them eligible for reprocessing if they still exist (in `ordered` mode, only if they have not already fallen behind the processed-file pointer). Set `tracked_files_limit = 0`
 if the failed set must not be trimmed by count.
 
-In unordered mode, [`tracked_file_ttl_sec`](#tracked_file_ttl_sec) is the retention of the *processed* set and does not
-expire failed files. In ordered mode, it also expires failed files.
+In `unordered` mode, [`tracked_file_ttl_sec`](#tracked_file_ttl_sec) is the retention of the *processed* set and does not
+expire failed files. In `ordered` mode, it also expires failed files.
 </Note>
 
 Possible values:

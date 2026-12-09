@@ -541,22 +541,36 @@ def test_flush_waits_on_live_retriable_marker(started_cluster, mode):
     )
 
     t, flush_done, flush_errors = _run_flush_in_thread(node, table_name, file_path)
-    _wait_for_flush_running(node, table_name)
+    try:
+        _wait_for_flush_running(node, table_name)
 
-    # Give the buggy code path (immediate ABORTED on any Failed state) ample time
-    # to surface. With the fix, FLUSH must still be waiting here since retries
-    # are nowhere near exhausted (1000).
-    time.sleep(5)
-    assert not flush_done.is_set(), (
-        "FLUSH returned while the file only had a live (non-exhausted) "
-        ".retriable marker -- it should still be waiting for the retry budget "
-        "to be exhausted or the file to succeed, not aborting on the first "
-        "retryable failure."
-    )
-    if flush_errors:
-        raise flush_errors[0]
-
-    logging.info(
-        "FLUSH correctly did not abort on a live .retriable marker; "
-        "leaving background thread to be reaped on cluster teardown."
-    )
+        # Give the buggy code path (immediate ABORTED on any Failed state) ample time
+        # to surface. With the fix, FLUSH must still be waiting here since retries
+        # are nowhere near exhausted (1000).
+        assert not flush_done.wait(timeout=5), (
+            "FLUSH returned while the file only had a live (non-exhausted) "
+            ".retriable marker -- it should still be waiting for the retry budget "
+            "to be exhausted or the file to succeed, not aborting on the first "
+            "retryable failure."
+        )
+        if flush_errors:
+            raise flush_errors[0]
+    finally:
+        if t.is_alive():
+            try:
+                node.query(
+                    f"KILL QUERY WHERE query LIKE '%FLUSH OBJECT STORAGE QUEUE%{table_name}%' SYNC",
+                    timeout=15,
+                )
+            except Exception:
+                pass
+            t.join(timeout=10)
+        for drop_sql in (
+            f"DROP VIEW IF EXISTS {table_name}_mv",
+            f"DROP TABLE IF EXISTS {table_name}",
+            f"DROP TABLE IF EXISTS {dst_table_name}",
+        ):
+            try:
+                node.query(drop_sql, timeout=15)
+            except Exception:
+                pass

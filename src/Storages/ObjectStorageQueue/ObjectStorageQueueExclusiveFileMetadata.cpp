@@ -119,7 +119,7 @@ void ObjectStorageQueueExclusiveFileMetadata::filterOutProcessedAndFailed(
 }
 
 ObjectStorageQueueIFileMetadata::PathState ObjectStorageQueueExclusiveFileMetadata::getPathState(
-    std::string & failure_message, UInt64 * retries_out, bool * is_terminal_out) const
+    std::string & failure_message, UInt64 * retries_out, bool * is_terminal_out, Coordination::Stat * /* retriable_stat_out */) const
 {
     const auto state = file_status->state.load();
 

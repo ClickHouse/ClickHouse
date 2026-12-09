@@ -457,7 +457,7 @@ bool ObjectStorageQueueOrderedFileMetadata::useBucketsForProcessing() const
 }
 
 ObjectStorageQueueIFileMetadata::PathState ObjectStorageQueueOrderedFileMetadata::getPathState(
-    std::string & failure_message, UInt64 * retries_out, bool * is_terminal_out) const
+    std::string & failure_message, UInt64 * retries_out, bool * is_terminal_out, Coordination::Stat * retriable_stat_out) const
 {
     auto state = getProcessingStateFromKeeper(/*check_failed=*/true, log);
     if (state.is_failed)
@@ -480,12 +480,15 @@ ObjectStorageQueueIFileMetadata::PathState ObjectStorageQueueOrderedFileMetadata
     /// BOTH forms means the failure was actually cleaned up externally. Without this
     /// check, the caller would treat a live retriable marker as "cleaned up" and grant
     /// an extra processing attempt instead of honoring the stored retry count.
+    Coordination::Stat retriable_stat;
+    retriable_stat.czxid = -1;
+    retriable_stat.version = -1;
     std::string retriable_data;
     bool retriable_exists = false;
     ObjectStorageQueueMetadata::getKeeperRetriesControl(log).retryLoop([&]
     {
         retriable_exists = ObjectStorageQueueMetadata::getZooKeeper(log, zookeeper_name)->tryGet(
-            failed_node_path + ".retriable", retriable_data);
+            failed_node_path + ".retriable", retriable_data, &retriable_stat);
     });
     if (retriable_exists)
     {
@@ -500,6 +503,8 @@ ObjectStorageQueueIFileMetadata::PathState ObjectStorageQueueOrderedFileMetadata
         /// the live retry-limit comparison.
         if (is_terminal_out)
             *is_terminal_out = false;
+        if (retriable_stat_out)
+            *retriable_stat_out = retriable_stat;
         return PathState::Failed;
     }
 
@@ -976,13 +981,6 @@ void ObjectStorageQueueOrderedFileMetadata::doPrepareProcessedRequests(
 
     if (created_processing_node)
         requests.push_back(zkutil::makeRemoveRequest(processing_node_path, -1));
-
-    /// A prior failed attempt may have left a live `.retriable` marker with a nonzero
-    /// retry count. Left behind, it would outlive this success and resurface with a
-    /// stale retry count if the path is ever reprocessed (e.g. after `/processed`
-    /// expires via TTL/limit). Fold its removal into this same multi so it is cleared
-    /// atomically with success - not a separate request that could race or be skipped.
-    addClearRetriableRequestIfExists(requests);
 }
 
 void ObjectStorageQueueOrderedFileMetadata::prepareProcessedRequestsImpl(
@@ -991,6 +989,13 @@ void ObjectStorageQueueOrderedFileMetadata::prepareProcessedRequestsImpl(
 {
     chassert(created_processing_node);
     doPrepareProcessedRequests(requests, processed_bucket_path, /* ignore_if_exists */false, created_nodes);
+
+    /// A prior failed attempt may have left a live `.retriable` marker with a nonzero
+    /// retry count. Left behind, it would outlive this success and resurface with a
+    /// stale retry count if the path is ever reprocessed (e.g. after `/processed`
+    /// expires via TTL/limit). Fold its removal into this same multi so it is cleared
+    /// atomically with success - not a separate request that could race or be skipped.
+    addClearRetriableRequestIfExists(requests);
 }
 
 void ObjectStorageQueueOrderedFileMetadata::preparePartitionProcessedMap(PartitionLastProcessedFileInfoMap & last_processed_file_per_partition)

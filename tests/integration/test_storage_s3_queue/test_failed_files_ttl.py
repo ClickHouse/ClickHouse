@@ -17,6 +17,20 @@ def _plant_retriable_markers(zk, failed_path, count):
         planted.append(node_name)
     return planted
 
+
+def _get_failed_znodes_czxid(node, failed_path):
+    """Map Keeper child names under `failed_path` to their creation transaction ID (`czxid`)."""
+    result = node.query(
+        f"SELECT name, czxid FROM system.zookeeper WHERE path = '{failed_path}'"
+    ).strip()
+    znodes = {}
+    for line in result.splitlines():
+        if not line:
+            continue
+        name, czxid = line.split("\t", 1)
+        znodes[name] = int(czxid)
+    return znodes
+
 from helpers.s3_queue_common import (
     generate_random_files,
     put_s3_file_content,
@@ -194,29 +208,44 @@ def test_tracked_file_ttl_sec_does_not_expire_failed_files(started_cluster):
     )
 
     put_s3_file_content(
+        started_cluster, f"{files_path}/ok_file.csv", b"1,2,3\n"
+    )
+    put_s3_file_content(
         started_cluster, f"{files_path}/bad_file.csv", b"invalid,data,here\n"
     )
 
     create_mv(node, table_name, dst_table_name)
 
     def terminal_failed_znodes():
-        """Terminal `/failed/<hash>` children, excluding the `.retriable` retry-state markers."""
-        result = node.query(
-            f"SELECT name FROM system.zookeeper WHERE path = '{keeper_path}/failed'"
-        ).strip()
-        names = result.split("\n") if result else []
-        return {name for name in names if not name.endswith(".retriable")}
+        """Map terminal `/failed/<hash>` children (excluding `.retriable` markers) to `czxid`."""
+        return {
+            name: czxid
+            for name, czxid in _get_failed_znodes_czxid(node, f"{keeper_path}/failed").items()
+            if not name.endswith(".retriable")
+        }
 
     for _ in range(60):
-        if terminal_failed_znodes():
+        if terminal_failed_znodes() and int(node.query(f"SELECT count() FROM {dst_table_name}").strip()) >= 1:
             break
         time.sleep(1)
 
     before = terminal_failed_znodes()
     assert len(before) == 1, f"Expected one terminal failed znode, got {before}"
+    assert int(node.query(f"SELECT count() FROM {dst_table_name}").strip()) >= 1
 
-    # Well past the processed-set TTL, and long enough for several cleanup runs at a 2s interval.
-    time.sleep(tracked_file_ttl_sec + 4 * cleanup_interval_ms / 1000)
+    # Wait past tracked_file_ttl_sec and confirm a subsequent cleanup sweep actually completed
+    # for this table so survival cannot pass due to cleanup never having run.
+    time.sleep(tracked_file_ttl_sec + 1)
+    sweep_marker = f"StorageObjectStorageQueue({keeper_path}): Node limits check finished"
+    sweeps_before = sum(1 for line in node.grep_in_log("Node limits check finished").splitlines() if sweep_marker in line)
+    swept = False
+    for _ in range(30):
+        sweeps_now = sum(1 for line in node.grep_in_log("Node limits check finished").splitlines() if sweep_marker in line)
+        if sweeps_now > sweeps_before:
+            swept = True
+            break
+        time.sleep(0.5)
+    assert swept, f"Cleanup sweep did not finish after tracked_file_ttl_sec for {keeper_path}"
 
     after = terminal_failed_znodes()
     assert after == before, (
@@ -370,17 +399,14 @@ def test_tracked_files_limit_ignores_a_retriable_backlog(started_cluster):
 
     create_mv(node, table_name, dst_table_name)
 
-    def failed_znode_names():
-        result = node.query(
-            f"SELECT name FROM system.zookeeper WHERE path = '{failed_path}'"
-        ).strip()
-        return set(result.split("\n")) if result else set()
+    def failed_znodes():
+        return _get_failed_znodes_czxid(node, failed_path)
 
     def terminal_znodes():
-        return {n for n in failed_znode_names() if not n.endswith(".retriable")}
+        return {n: c for n, c in failed_znodes().items() if not n.endswith(".retriable")}
 
     def retriable_znodes():
-        return {n for n in failed_znode_names() if n.endswith(".retriable")}
+        return {n for n in failed_znodes() if n.endswith(".retriable")}
 
     terminal_ready = False
     for _ in range(60):
@@ -390,26 +416,37 @@ def test_tracked_files_limit_ignores_a_retriable_backlog(started_cluster):
         time.sleep(1)
 
     assert terminal_ready, f"expected one terminal failed node, got {terminal_znodes()}"
-    the_terminal_node = next(iter(terminal_znodes()))
+    the_terminal_node, the_terminal_czxid = next(iter(terminal_znodes().items()))
 
     zk = started_cluster.get_kazoo_client("zoo1")
     planted = _plant_retriable_markers(zk, failed_path, retriable_backlog)
 
     # The raw child count is now 6 against a limit of 3, so a sweep that counts markers believes it
     # must remove three and finds exactly one node it is allowed to touch.
-    assert len(failed_znode_names()) > tracked_files_limit, (
+    assert len(failed_znodes()) > tracked_files_limit, (
         "the raw child count must exceed the limit, or this test cannot tell the two behaviours "
-        f"apart: {failed_znode_names()}"
+        f"apart: {set(failed_znodes())}"
     )
 
-    # Several sweep intervals, so this is not just "the sweep has not run yet".
-    deadline = time.monotonic() + 6 * cleanup_interval_ms / 1000
+    # Wait deterministically for at least one cleanup sweep after planting the backlog.
+    sweep_marker = f"StorageObjectStorageQueue({keeper_path}): Node limits check finished"
+    sweeps_before = sum(1 for line in node.grep_in_log("Node limits check finished").splitlines() if sweep_marker in line)
+    deadline = time.monotonic() + 10 * cleanup_interval_ms / 1000
+    swept = False
     while time.monotonic() < deadline:
-        assert the_terminal_node in terminal_znodes(), (
-            "the terminal failed node was evicted by a backlog of .retriable markers that were "
-            "never candidates for removal - the cap counted nodes it cannot delete"
+        assert terminal_znodes().get(the_terminal_node) == the_terminal_czxid, (
+            "the terminal failed node was evicted or recreated by a backlog of .retriable markers "
+            "that were never candidates for removal - the cap counted nodes it cannot delete"
         )
+        sweeps_now = sum(1 for line in node.grep_in_log("Node limits check finished").splitlines() if sweep_marker in line)
+        if sweeps_now > sweeps_before:
+            swept = True
+            break
         time.sleep(0.5)
+    assert swept, f"Cleanup sweep did not finish after planting backlog for {keeper_path}"
+    assert terminal_znodes().get(the_terminal_node) == the_terminal_czxid, (
+        "the original terminal failed node did not survive the cleanup sweep with its initial czxid"
+    )
 
     assert retriable_znodes() == set(planted), (
         f"the sweep must never touch .retriable markers, got {retriable_znodes()}"
@@ -466,36 +503,50 @@ def test_failed_files_ttl_ordered_mode_no_cleanup(started_cluster):
             f"WHERE zookeeper_path = '{keeper_path}' AND status = 'Failed'"
         ).strip())
 
-    def get_keeper_failed_children_count():
-        return int(node.query(
-            f"SELECT count() FROM system.zookeeper WHERE path = '{failed_path}'"
-        ).strip())
+    def get_keeper_terminal_failed_znodes():
+        return {
+            name: czxid
+            for name, czxid in _get_failed_znodes_czxid(node, failed_path).items()
+            if not name.endswith(".retriable")
+        }
 
     # Wait for file to fail (up to 60 seconds)
     for _ in range(60):
-        if get_failed_count() > 0:
+        if get_failed_count() > 0 and get_keeper_terminal_failed_znodes():
             break
         time.sleep(1)
 
     # Assert file is marked as failed, both in the in-memory cache and in Keeper
     failed_count = get_failed_count()
     assert failed_count > 0, "Invalid file should be marked as Failed"
-    keeper_failed_count = get_keeper_failed_children_count()
-    assert keeper_failed_count > 0, "Failed file should have a /failed znode in Keeper"
+    keeper_failed_before = get_keeper_terminal_failed_znodes()
+    assert len(keeper_failed_before) > 0, "Failed file should have a /failed znode in Keeper"
 
-    # Wait past the TTL period
-    time.sleep(5)
+    # Wait past the TTL period and confirm a cleanup run completed afterwards.
+    time.sleep(4)
+    sweep_marker = f"StorageObjectStorageQueue({keeper_path}): Node limits check finished"
+    sweeps_before = sum(1 for line in node.grep_in_log("Node limits check finished").splitlines() if sweep_marker in line)
+    swept = False
+    for _ in range(30):
+        sweeps_now = sum(1 for line in node.grep_in_log("Node limits check finished").splitlines() if sweep_marker in line)
+        if sweeps_now > sweeps_before:
+            swept = True
+            break
+        time.sleep(0.5)
+    assert swept, f"Cleanup run did not complete after failed_files_ttl_sec in ordered mode for {keeper_path}"
 
     # In ordered mode, TTL cleanup is disabled, so the failed file should still be
-    # there both in the in-memory cache AND as an actual znode in Keeper - checking
+    # there both in the in-memory cache AND as the exact original znode in Keeper - checking
     # only the cache would still pass even if failed_files_ttl_sec incorrectly
     # deleted the real Keeper node, since the cache is not refreshed here.
     failed_count_after = get_failed_count()
     assert failed_count_after == failed_count, \
         "Failed files should NOT be cleaned up in ordered mode (cleanup_failed_files is disabled)"
-    keeper_failed_count_after = get_keeper_failed_children_count()
-    assert keeper_failed_count_after == keeper_failed_count, \
-        "Failed file's znode should NOT be removed from Keeper in ordered mode"
+    keeper_failed_after = get_keeper_terminal_failed_znodes()
+    assert keeper_failed_after == keeper_failed_before, (
+        f"Failed file's original znode should NOT be removed or recreated in Keeper ordered mode: "
+        f"{keeper_failed_before} -> {keeper_failed_after}"
+    )
 
     # Cleanup
     node.query(f"DROP TABLE {table_name}")
@@ -1252,17 +1303,31 @@ def test_lowering_loading_retries_is_honored_after_restart(started_cluster):
             f"(last observed: {get_retry_count_from_keeper()})"
         )
 
+    # Stop background consumption before snapshotting retries and lowering the setting so no
+    # in-flight retry advances past the lowered threshold or terminalizes before restart.
+    node.query(f"SYSTEM STOP {table_name}")
+    stopped_marker = f"StorageS3Queue (default.{table_name}): Background consumption is stopped"
+    stopped = False
+    for _ in range(60):
+        if node.contains_in_log(stopped_marker):
+            stopped = True
+            break
+        time.sleep(0.5)
+    assert stopped, f"{table_name} did not become idle after SYSTEM STOP"
+
     retries_before_lowering, terminal_before_lowering = get_retry_count_from_keeper()
-    assert not terminal_before_lowering, (
+    assert retries_before_lowering is not None and not terminal_before_lowering, (
         "Precondition failed: file already reached terminal state before the "
         "setting was lowered - the test did not exercise the intended race."
     )
     logging.info(
         f"Live .retriable marker observed with retries={retries_before_lowering}. "
-        f"Lowering s3queue_loading_retries to 2 and restarting..."
+        f"Lowering s3queue_loading_retries to {retries_before_lowering} and restarting..."
     )
 
-    node.query(f"ALTER TABLE {table_name} MODIFY SETTING s3queue_loading_retries=2")
+    node.query(
+        f"ALTER TABLE {table_name} MODIFY SETTING s3queue_loading_retries={retries_before_lowering}"
+    )
 
     # Restart wipes the in-memory FileStatus cache for every file, reproducing the
     # cold-cache scenario: on the next scheduling pass, the file's FileStatus starts
@@ -1288,10 +1353,10 @@ def test_lowering_loading_retries_is_honored_after_restart(started_cluster):
         f"max_retries_seen_after_restart={max_retries_seen_after_restart}"
     )
 
-    assert max_retries_seen_after_restart <= 2, (
+    assert max_retries_seen_after_restart <= retries_before_lowering, (
         f"BUG: file was granted an extra processing attempt after restart - retry "
         f"count increased from {retries_before_lowering} to {max_retries_seen_after_restart} "
-        f"even though s3queue_loading_retries was lowered to 2 before the restart. "
+        f"even though s3queue_loading_retries was lowered to {retries_before_lowering} before the restart. "
         f"This means the cold in-memory cache (state=None after restart) was not "
         f"revalidated against Keeper's live retry count."
     )
@@ -1515,42 +1580,953 @@ def test_wait_for_path_reads_loading_retries_live(started_cluster):
         "gone straight to a terminal /failed/<hash> node"
     )
 
-    node.query("SYSTEM ENABLE FAILPOINT object_storage_queue_pause_before_wait_retry_check")
-
+    failpoint = "object_storage_queue_pause_before_wait_retry_check"
+    query_timeout_sec = 15
     flush_errors = []
+    flush_thread = None
 
-    def run_flush():
+    try:
+        node.query(f"SYSTEM ENABLE FAILPOINT {failpoint}", timeout=query_timeout_sec)
+
+        def run_flush():
+            try:
+                node.query(
+                    f"SYSTEM FLUSH OBJECT STORAGE QUEUE default.{table_name} "
+                    f"PATH '{files_path}/{file_name}'",
+                    timeout=60,
+                )
+            except Exception as exc:
+                flush_errors.append(exc)
+
+        flush_thread = threading.Thread(target=run_flush, daemon=True)
+        flush_thread.start()
+
+        node.query(f"SYSTEM WAIT FAILPOINT {failpoint} PAUSE", timeout=60)
+
+        # Raise the limit while parked - well past the file's zero recorded retries. This must NOT
+        # resurrect the terminal node as retryable.
+        node.query(
+            f"ALTER TABLE {table_name} MODIFY SETTING s3queue_loading_retries=5",
+            timeout=query_timeout_sec,
+        )
+        node.query(f"SYSTEM DISABLE FAILPOINT {failpoint}", timeout=query_timeout_sec)
+
+        flush_thread.join(timeout=30)
+        assert not flush_thread.is_alive(), (
+            "SYSTEM FLUSH did not return after the terminality check was unparked - a terminal "
+            "/failed/<hash> node must raise ABORTED immediately regardless of a later-raised "
+            "s3queue_loading_retries, not keep waiting"
+        )
+        assert len(flush_errors) == 1, f"expected exactly one error, got: {flush_errors}"
+        assert "failed to be processed" in str(flush_errors[0]), (
+            f"expected an ABORTED 'failed to be processed' error for the terminal node, "
+            f"got: {flush_errors[0]}"
+        )
+    finally:
         try:
+            node.query(f"SYSTEM DISABLE FAILPOINT {failpoint}", timeout=query_timeout_sec)
+        except Exception:
+            pass
+
+        if flush_thread is not None and flush_thread.is_alive():
+            try:
+                node.query(
+                    f"KILL QUERY WHERE query LIKE '%FLUSH OBJECT STORAGE QUEUE%{table_name}%' SYNC",
+                    timeout=query_timeout_sec,
+                )
+            except Exception:
+                pass
+            flush_thread.join(timeout=10)
+
+        for drop_sql in (
+            f"DROP VIEW IF EXISTS {table_name}_mv",
+            f"DROP TABLE IF EXISTS {table_name}",
+            f"DROP TABLE IF EXISTS {dst_table_name}",
+        ):
+            try:
+                node.query(drop_sql, timeout=query_timeout_sec)
+            except Exception:
+                pass
+
+
+def test_reconcile_failed_cache_with_zero_multiread_batch_size(started_cluster):
+    """`keeper_multiread_batch_size = 0` disables Keeper MultiRead batching and must not hang
+    failed-files cache reconciliation.
+
+    Regression for `ObjectStorageQueueMetadata::reconcileFailedFilesCache()` looping with
+    `i += batch_size` where `batch_size == 0`, which spun forever while holding the Keeper
+    `cleanup_lock` and caused `DETACH TABLE` / `DROP TABLE` to hang indefinitely.
+    """
+    node = started_cluster.instances["instance2"]
+    config_path = "/etc/clickhouse-server/config.d/keeper_multiread_batch_size.xml"
+    backup_path = f"/tmp/keeper_multiread_batch_size_{uuid.uuid4().hex[:8]}.xml"
+    config_backed_up = False
+    test_failed = False
+    zk = None
+
+    table_name = f"test_zero_multiread_batch_{uuid.uuid4().hex[:8]}"
+    dst_table_name = f"{table_name}_dst"
+    keeper_path = f"/clickhouse/test_{table_name}"
+    files_path = f"{table_name}_data"
+    keep_path = f"{files_path}/bad_keep.csv"
+    evict_path = f"{files_path}/bad_evict.csv"
+    failed_path = f"{keeper_path}/failed"
+    cleanup_interval_ms = 1000
+    query_timeout_sec = 15
+
+    def drop_test_tables():
+        failed = False
+        for drop_sql in (
+            f"DROP TABLE IF EXISTS {table_name}_mv",
+            f"DROP TABLE IF EXISTS {table_name}",
+            f"DROP TABLE IF EXISTS {dst_table_name}",
+        ):
+            try:
+                node.query(drop_sql, timeout=query_timeout_sec)
+            except Exception:
+                failed = True
+        return failed
+
+    try:
+        # Preserve any pre-existing config file (and remove our temporary override if none existed).
+        node.exec_in_container(
+            [
+                "bash",
+                "-c",
+                f"test ! -f {config_path} || mv --no-clobber {config_path} {backup_path}",
+            ]
+        )
+        config_backed_up = True
+
+        node.replace_config(
+            config_path,
+            "<clickhouse><keeper_multiread_batch_size>0</keeper_multiread_batch_size></clickhouse>",
+        )
+        node.restart_clickhouse()
+        assert (
             node.query(
-                f"SYSTEM FLUSH OBJECT STORAGE QUEUE default.{table_name} "
-                f"PATH '{files_path}/{file_name}'"
+                "SELECT getServerSetting('keeper_multiread_batch_size')",
+                timeout=query_timeout_sec,
+            ).strip()
+            == "0"
+        )
+
+        create_table(
+            started_cluster,
+            node,
+            table_name,
+            "unordered",
+            files_path,
+            additional_settings={
+                "keeper_path": keeper_path,
+                "failed_files_ttl_sec": 3600,
+                "tracked_files_limit": 0,
+                "cleanup_interval_min_ms": cleanup_interval_ms,
+                "cleanup_interval_max_ms": cleanup_interval_ms,
+                "s3queue_loading_retries": 0,
+            },
+        )
+
+        put_s3_file_content(started_cluster, keep_path, b"invalid,data,here\n")
+        put_s3_file_content(started_cluster, evict_path, b"invalid,data,here\n")
+
+        create_mv(node, table_name, dst_table_name)
+
+        def get_cache_statuses():
+            result = node.query(
+                f"SELECT file_path, status FROM system.s3queue_metadata_cache "
+                f"WHERE zookeeper_path = '{keeper_path}'",
+                timeout=query_timeout_sec,
+            ).strip()
+            statuses = {}
+            for line in result.splitlines():
+                if not line:
+                    continue
+                file_path, status = line.split("\t", 1)
+                statuses[file_path] = status
+            return statuses
+
+        both_failed = False
+        for _ in range(60):
+            statuses = get_cache_statuses()
+            if statuses.get(keep_path) == "Failed" and statuses.get(evict_path) == "Failed":
+                both_failed = True
+                break
+            time.sleep(1)
+        assert both_failed, (
+            f"Expected both files to fail, got {get_cache_statuses()}"
+        )
+
+        # Read raw Keeper znodes directly via Kazoo (avoiding SQL TabSeparated escaping)
+        # and confirm both terminal znodes exist before deleting only evict_path's znode.
+        # Keeping keep_path's znode ensures /failed stays non-empty so reconciliation
+        # reaches the keeper_multiread_batch_size loop rather than returning early.
+        zk = started_cluster.get_kazoo_client("zoo1")
+        terminal_znodes = {}
+        for _ in range(30):
+            terminal_znodes.clear()
+            for zname in zk.get_children(failed_path):
+                if zname.endswith(".retriable"):
+                    continue
+                raw, stat = zk.get(f"{failed_path}/{zname}")
+                node_file_path = json.loads(raw.decode()).get("file_path", "")
+                if node_file_path in (keep_path, evict_path):
+                    terminal_znodes[node_file_path] = (zname, stat.czxid)
+            if len(terminal_znodes) == 2:
+                break
+            time.sleep(1)
+        assert len(terminal_znodes) == 2, (
+            f"Expected terminal znodes for both files in Keeper, got {terminal_znodes}"
+        )
+        keep_znode, keep_czxid = terminal_znodes[keep_path]
+        evict_znode, _ = terminal_znodes[evict_path]
+        assert keep_znode != evict_znode
+
+        # Remove the S3 object first so evict_path is not re-processed after cache eviction,
+        # then delete only its Keeper /failed znode to simulate external cleanup on another replica.
+        started_cluster.minio_client.remove_object(
+            started_cluster.minio_bucket, evict_path
+        )
+        zk.delete(f"{failed_path}/{evict_znode}")
+
+        evicted = False
+        for _ in range(30):
+            statuses = get_cache_statuses()
+            if evict_path not in statuses and statuses.get(keep_path) == "Failed":
+                evicted = True
+                break
+            time.sleep(1)
+
+        assert evicted, (
+            f"reconcileFailedFilesCache() did not evict {evict_path} with "
+            f"keeper_multiread_batch_size=0; cache={get_cache_statuses()}"
+        )
+
+        remaining_znodes = set(zk.get_children(failed_path))
+        keep_stat = zk.exists(f"{failed_path}/{keep_znode}")
+        assert (
+            keep_stat is not None
+            and keep_stat.czxid == keep_czxid
+            and evict_znode not in remaining_znodes
+        ), (
+            f"Expected original {keep_znode} (czxid={keep_czxid}, after={keep_stat}) kept and "
+            f"{evict_znode} deleted in Keeper, got {remaining_znodes}"
+        )
+
+        # Verify table detach/attach does not hang due to cleanup_task holding cleanup_lock.
+        node.query(f"DETACH TABLE {table_name}", timeout=query_timeout_sec)
+        node.query(f"ATTACH TABLE {table_name}", timeout=query_timeout_sec)
+    except BaseException:
+        test_failed = True
+        raise
+    finally:
+        drop_failed = drop_test_tables()
+
+        if zk is not None:
+            try:
+                zk.stop()
+                zk.close()
+            except Exception:
+                pass
+
+        if config_backed_up:
+            restore_error = None
+            try:
+                node.exec_in_container(
+                    [
+                        "bash",
+                        "-c",
+                        f"if [ -f {backup_path} ]; then mv {backup_path} {config_path}; else rm -f {config_path}; fi",
+                    ]
+                )
+            except Exception as exc:
+                restore_error = exc
+                logging.error("Failed to restore %s: %s", config_path, exc)
+
+            try:
+                node.stop_clickhouse(stop_wait_sec=10)
+            except Exception:
+                node.stop_clickhouse(kill=True)
+            node.start_clickhouse()
+
+            if drop_failed:
+                drop_test_tables()
+
+            if restore_error is not None and not test_failed:
+                raise restore_error
+
+
+def test_flush_waits_for_active_retry_when_loading_retries_lowered(started_cluster):
+    """`SYSTEM FLUSH OBJECT STORAGE QUEUE` must not prematurely raise `ABORTED` when
+    `s3queue_loading_retries` is lowered while a retry attempt already owns the file's
+    `/processing/<hash>` claim, and must still raise `ABORTED` promptly without mutating
+    Keeper when an exhausted `.retriable` marker has no active claim.
+    """
+    node = started_cluster.instances["instance"]
+    failpoint = "object_storage_source_pause_before_virtual_columns"
+
+    table_name = f"test_flush_active_retry_{uuid.uuid4().hex[:8]}"
+    dst_table_name = f"{table_name}_dst"
+    keeper_path = f"/clickhouse/test_{table_name}"
+    files_path = f"{table_name}_data"
+    failed_path = f"{keeper_path}/failed"
+    processing_path = f"{keeper_path}/processing"
+    processed_path = f"{keeper_path}/processed"
+    repaired_file_path = f"{files_path}/retry_then_fix.csv"
+    exhausted_file_path = f"{files_path}/still_bad.csv"
+    query_timeout_sec = 15
+
+    zk = None
+    flush_thread = None
+    flush_done = threading.Event()
+    flush_errors = []
+    flush_query_id = f"flush_{table_name}_{uuid.uuid4().hex[:8]}"
+
+    def find_retriable_znode(target_file_path, timeout_s=60):
+        for _ in range(timeout_s):
+            if zk.exists(failed_path):
+                for zname in zk.get_children(failed_path):
+                    if not zname.endswith(".retriable"):
+                        continue
+                    raw, _ = zk.get(f"{failed_path}/{zname}")
+                    if json.loads(raw.decode()).get("file_path") == target_file_path:
+                        return zname
+            time.sleep(1)
+        return None
+
+    def count_stopped_lines():
+        stopped_marker = (
+            f"StorageS3Queue (default.{table_name}): Background consumption is stopped"
+        )
+        return sum(
+            1
+            for line in node.grep_in_log("Background consumption is stopped").splitlines()
+            if stopped_marker in line
+        )
+
+    def wait_for_stopped_count_increase(before_count, timeout_s=30):
+        for _ in range(timeout_s * 2):
+            after_count = count_stopped_lines()
+            if after_count > before_count:
+                return after_count
+            time.sleep(0.5)
+        raise AssertionError(f"{table_name} did not become idle after SYSTEM STOP")
+
+    try:
+        create_table(
+            started_cluster,
+            node,
+            table_name,
+            "unordered",
+            files_path,
+            additional_settings={
+                "keeper_path": keeper_path,
+                "s3queue_loading_retries": 5,
+                "failed_files_ttl_sec": 0,
+                "tracked_files_limit": 0,
+                "polling_min_timeout_ms": 1000,
+                "polling_max_timeout_ms": 1000,
+                "processing_threads_num": 1,
+            },
+        )
+
+        # Phase 1: Establish a live .retriable marker for repaired_file_path.
+        put_s3_file_content(started_cluster, repaired_file_path, b"invalid,data,here\n")
+        create_mv(node, table_name, dst_table_name)
+
+        zk = started_cluster.get_kazoo_client("zoo1")
+        retriable_znode = find_retriable_znode(repaired_file_path)
+        assert retriable_znode is not None, (
+            f"Expected .retriable marker for {repaired_file_path} in Keeper"
+        )
+        node_hash = retriable_znode.removesuffix(".retriable")
+        assert zk.exists(f"{failed_path}/{node_hash}") is None
+
+        stopped_before = count_stopped_lines()
+        node.query(f"SYSTEM STOP {table_name}", timeout=query_timeout_sec)
+        stopped_before = wait_for_stopped_count_increase(stopped_before)
+
+        put_s3_file_content(started_cluster, repaired_file_path, b"1,2,3\n")
+        node.query(f"SYSTEM ENABLE FAILPOINT {failpoint}", timeout=query_timeout_sec)
+        node.query(f"SYSTEM START {table_name}", timeout=query_timeout_sec)
+
+        node.query(f"SYSTEM WAIT FAILPOINT {failpoint} PAUSE", timeout=60)
+
+        assert zk.exists(f"{processing_path}/{node_hash}") is not None, (
+            "Expected active processing claim in Keeper while worker is paused"
+        )
+        assert zk.exists(f"{failed_path}/{retriable_znode}") is not None
+        assert zk.exists(f"{failed_path}/{node_hash}") is None
+        assert zk.exists(f"{processed_path}/{node_hash}") is None
+
+        node.query(
+            f"ALTER TABLE {table_name} MODIFY SETTING s3queue_loading_retries = 0",
+            timeout=query_timeout_sec,
+        )
+
+        def run_flush():
+            try:
+                node.query(
+                    f"SYSTEM FLUSH OBJECT STORAGE QUEUE default.{table_name} "
+                    f"PATH '{repaired_file_path}'",
+                    query_id=flush_query_id,
+                    timeout=60,
+                )
+            except Exception as exc:
+                flush_errors.append(exc)
+            finally:
+                flush_done.set()
+
+        flush_thread = threading.Thread(target=run_flush, daemon=True)
+        flush_thread.start()
+
+        flush_running = False
+        for _ in range(150):
+            if flush_done.is_set():
+                break
+            in_processes = int(
+                node.query(
+                    f"SELECT count() FROM system.processes "
+                    f"WHERE query_id = '{flush_query_id}'",
+                    timeout=query_timeout_sec,
+                ).strip()
             )
-        except Exception as exc:
-            flush_errors.append(exc)
+            if in_processes > 0:
+                flush_running = True
+                break
+            time.sleep(0.1)
 
-    flush_thread = threading.Thread(target=run_flush)
-    flush_thread.start()
+        assert not flush_errors, (
+            f"SYSTEM FLUSH prematurely aborted while active attempt held processing claim: "
+            f"{flush_errors[0]}"
+        )
+        assert flush_running, "SYSTEM FLUSH did not enter system.processes as expected"
 
-    node.query(
-        "SYSTEM WAIT FAILPOINT object_storage_queue_pause_before_wait_retry_check PAUSE"
-    )
+        assert not flush_done.wait(timeout=2.5), (
+            f"SYSTEM FLUSH returned early while active attempt was still paused; errors={flush_errors}"
+        )
+        assert zk.exists(f"{failed_path}/{retriable_znode}") is not None
+        assert zk.exists(f"{failed_path}/{node_hash}") is None
 
-    # Raise the limit while parked - well past the file's zero recorded retries. This must NOT
-    # resurrect the terminal node as retryable.
-    node.query(f"ALTER TABLE {table_name} MODIFY SETTING s3queue_loading_retries=5")
-    node.query("SYSTEM DISABLE FAILPOINT object_storage_queue_pause_before_wait_retry_check")
+        node.query(f"SYSTEM DISABLE FAILPOINT {failpoint}", timeout=query_timeout_sec)
+        assert flush_done.wait(timeout=60), (
+            "SYSTEM FLUSH did not complete within 60s after releasing the active attempt"
+        )
+        flush_thread.join(timeout=10)
+        assert not flush_thread.is_alive()
+        assert not flush_errors, f"Unexpected FLUSH error after releasing attempt: {flush_errors}"
 
-    flush_thread.join(timeout=30)
-    assert not flush_thread.is_alive(), (
-        "SYSTEM FLUSH did not return after the terminality check was unparked - a terminal "
-        "/failed/<hash> node must raise ABORTED immediately regardless of a later-raised "
-        "s3queue_loading_retries, not keep waiting"
-    )
-    assert len(flush_errors) == 1, f"expected exactly one error, got: {flush_errors}"
-    assert "failed to be processed" in str(flush_errors[0]), (
-        f"expected an ABORTED 'failed to be processed' error for the terminal node, "
-        f"got: {flush_errors[0]}"
-    )
+        assert (
+            int(node.query(f"SELECT count() FROM {dst_table_name}", timeout=query_timeout_sec).strip())
+            == 1
+        )
+        assert zk.exists(f"{processed_path}/{node_hash}") is not None
+        assert zk.exists(f"{processing_path}/{node_hash}") is None
+        assert zk.exists(f"{failed_path}/{node_hash}") is None
+        assert zk.exists(f"{failed_path}/{retriable_znode}") is None
 
-    node.query(f"DROP TABLE IF EXISTS {table_name}")
-    node.query(f"DROP TABLE IF EXISTS {dst_table_name}")
+        # Phase 2: A genuinely exhausted .retriable marker with NO active processing claim must
+        # still cause FLUSH to fail immediately with ABORTED without mutating Keeper state.
+        node.query(
+            f"ALTER TABLE {table_name} MODIFY SETTING s3queue_loading_retries = 5",
+            timeout=query_timeout_sec,
+        )
+        put_s3_file_content(started_cluster, exhausted_file_path, b"invalid,data,here\n")
+
+        exhausted_retriable = find_retriable_znode(exhausted_file_path)
+        assert exhausted_retriable is not None, (
+            f"Expected .retriable marker for {exhausted_file_path} in Keeper"
+        )
+        exhausted_hash = exhausted_retriable.removesuffix(".retriable")
+
+        node.query(f"SYSTEM STOP {table_name}", timeout=query_timeout_sec)
+        wait_for_stopped_count_increase(stopped_before)
+        assert zk.exists(f"{processing_path}/{exhausted_hash}") is None, (
+            "Expected no active processing claim after SYSTEM STOP became idle"
+        )
+
+        node.query(
+            f"ALTER TABLE {table_name} MODIFY SETTING s3queue_loading_retries = 0",
+            timeout=query_timeout_sec,
+        )
+        flush_err = node.query_and_get_error(
+            f"SYSTEM FLUSH OBJECT STORAGE QUEUE default.{table_name} PATH '{exhausted_file_path}'",
+            timeout=query_timeout_sec,
+        )
+        assert flush_err, "Expected FLUSH to abort for exhausted marker with no active claim"
+        assert "ABORTED" in flush_err or "failed to be processed" in flush_err.lower(), (
+            f"Unexpected FLUSH error for exhausted marker: {flush_err}"
+        )
+        assert zk.exists(f"{failed_path}/{exhausted_retriable}") is not None
+        assert zk.exists(f"{failed_path}/{exhausted_hash}") is None
+    finally:
+        try:
+            node.query(f"SYSTEM DISABLE FAILPOINT {failpoint}", timeout=query_timeout_sec)
+        except Exception:
+            pass
+
+        if flush_thread is not None and flush_thread.is_alive():
+            try:
+                node.query(
+                    f"KILL QUERY WHERE query_id = '{flush_query_id}' SYNC",
+                    timeout=query_timeout_sec,
+                )
+            except Exception:
+                pass
+            flush_thread.join(timeout=10)
+
+        for drop_sql in (
+            f"DROP VIEW IF EXISTS {table_name}_mv",
+            f"DROP TABLE IF EXISTS {table_name}",
+            f"DROP TABLE IF EXISTS {dst_table_name}",
+        ):
+            try:
+                node.query(drop_sql, timeout=query_timeout_sec)
+            except Exception:
+                pass
+
+        if zk is not None:
+            try:
+                zk.stop()
+                zk.close()
+            except Exception:
+                pass
+
+
+def test_ordered_bucketed_startup_and_retriable_cleanup(started_cluster):
+    """Bucketed ordered startup with `last_processed_path` initializes per-bucket processed
+    pointers without Keeper errors or `/failed` state, and a subsequent retryable failure that
+    later succeeds as a bucket's max processed file clears its `.retriable` marker in Keeper.
+    """
+    node = started_cluster.instances["instance"]
+    table_name = f"test_ordered_bucketed_start_{uuid.uuid4().hex[:8]}"
+    dst_table_name = f"{table_name}_dst"
+    keeper_path = f"/clickhouse/test_{table_name}"
+    files_path = f"{table_name}_data"
+    last_file = f"{files_path}/seed_001.csv"
+    next_file = f"{files_path}/seed_002.csv"
+    later_file = f"{files_path}/seed_003.csv"
+    query_timeout_sec = 15
+    zk = None
+
+    try:
+        put_s3_file_content(started_cluster, last_file, b"1,2,3\n")
+        put_s3_file_content(started_cluster, next_file, b"4,5,6\n")
+
+        create_table(
+            started_cluster,
+            node,
+            table_name,
+            "ordered",
+            files_path,
+            additional_settings={
+                "keeper_path": keeper_path,
+                "buckets": 4,
+                "processing_threads_num": 1,
+                "last_processed_path": last_file,
+                "s3queue_loading_retries": 5,
+                "polling_min_timeout_ms": 1000,
+                "polling_max_timeout_ms": 1000,
+            },
+        )
+        create_mv(node, table_name, dst_table_name)
+
+        ingested = False
+        for _ in range(60):
+            if int(node.query(f"SELECT count() FROM {dst_table_name}", timeout=query_timeout_sec).strip()) >= 1:
+                ingested = True
+                break
+            time.sleep(0.5)
+        assert ingested, "Bucketed ordered table did not ingest post-watermark file after startup"
+
+        ingested_paths = node.query(
+            f"SELECT DISTINCT _path FROM {dst_table_name}", timeout=query_timeout_sec
+        ).splitlines()
+        assert len(ingested_paths) == 1 and ingested_paths[0].endswith("seed_002.csv"), (
+            f"Expected only seed_002.csv to be ingested after last_processed_path, got: {ingested_paths}"
+        )
+
+        zk = started_cluster.get_kazoo_client("zoo1")
+        failed_path = f"{keeper_path}/failed"
+        assert zk.get_children(failed_path) == [], "Expected empty /failed after clean startup"
+        for bucket_id in range(4):
+            raw, _ = zk.get(f"{keeper_path}/buckets/{bucket_id}/processed")
+            bucket_file_path = json.loads(raw.decode()).get("file_path")
+            assert bucket_file_path in (last_file, next_file), (
+                f"Unexpected bucket {bucket_id} pointer: {bucket_file_path}"
+            )
+
+        # Now fail seed_003.csv to create a `.retriable` marker, then repair it so
+        # prepareProcessedRequestsImpl advances its bucket pointer and clears the marker.
+        put_s3_file_content(started_cluster, later_file, b"invalid,data,here\n")
+        marker = None
+        for _ in range(60):
+            children = zk.get_children(failed_path)
+            markers = [name for name in children if name.endswith(".retriable")]
+            if markers:
+                marker = markers[0]
+                break
+            time.sleep(0.5)
+        assert marker is not None, "Expected .retriable marker for invalid seed_003.csv"
+
+        put_s3_file_content(started_cluster, later_file, b"7,8,9\n")
+        repaired_ingested = False
+        for _ in range(60):
+            if int(node.query(f"SELECT count() FROM {dst_table_name}", timeout=query_timeout_sec).strip()) >= 2:
+                repaired_ingested = True
+                break
+            time.sleep(0.5)
+        assert repaired_ingested, "Repaired seed_003.csv was not ingested"
+
+        marker_cleared = False
+        for _ in range(60):
+            if not zk.get_children(failed_path):
+                marker_cleared = True
+                break
+            time.sleep(0.5)
+        assert marker_cleared, (
+            f"Expected .retriable marker to be removed in Keeper, remaining: {zk.get_children(failed_path)}"
+        )
+        bucket_pointers = {
+            json.loads(zk.get(f"{keeper_path}/buckets/{bucket_id}/processed")[0].decode()).get("file_path")
+            for bucket_id in range(4)
+        }
+        assert later_file in bucket_pointers, (
+            f"Expected {later_file} in bucket processed pointers, got: {bucket_pointers}"
+        )
+    finally:
+        for drop_sql in (
+            f"DROP VIEW IF EXISTS {table_name}_mv",
+            f"DROP TABLE IF EXISTS {table_name}",
+            f"DROP TABLE IF EXISTS {dst_table_name}",
+        ):
+            try:
+                node.query(drop_sql, timeout=query_timeout_sec)
+            except Exception:
+                pass
+        if zk is not None:
+            try:
+                zk.stop()
+                zk.close()
+            except Exception:
+                pass
+
+
+def test_terminal_failure_clears_stale_retriable_marker(started_cluster):
+    """A terminal mid-file failure when `s3queue_loading_retries` is 0 must remove an existing
+    `.retriable` marker in the same commit.
+    """
+    node = started_cluster.instances["instance"]
+    table = f"test_terminal_cleanup_{uuid.uuid4().hex[:8]}"
+    dst = f"{table}_dst"
+    keeper_path = f"/clickhouse/test_{table}"
+    files_path = f"{table}_data"
+    zk = started_cluster.get_kazoo_client("zoo1")
+    failpoint = "object_storage_queue_fail_in_the_middle_of_file"
+    pause_failpoint = "object_storage_source_pause_before_virtual_columns"
+    query_timeout_sec = 15
+
+    fmt = "column1 String, column2 String"
+    failed_path = f"{keeper_path}/failed"
+    marker = None
+    try:
+        create_table(
+            started_cluster,
+            node,
+            table,
+            "unordered",
+            files_path,
+            format=fmt,
+            additional_settings={
+                "keeper_path": keeper_path,
+                "s3queue_loading_retries": 100,
+                "failed_files_ttl_sec": 0,
+                "polling_min_timeout_ms": 1000,
+                "polling_max_timeout_ms": 1000,
+            },
+        )
+        put_s3_file_content(
+            started_cluster,
+            f"{files_path}/terminal_cleanup.csv",
+            ("a" * 200 + "," + "b" * 200 + "\n").encode() * 200000,
+        )
+        node.query(f"SYSTEM ENABLE FAILPOINT {failpoint}", timeout=query_timeout_sec)
+        create_mv(node, table, dst, format=fmt)
+
+        for _ in range(60):
+            if zk.exists(failed_path):
+                markers = [name for name in zk.get_children(failed_path) if name.endswith(".retriable")]
+                if markers:
+                    marker = markers[0]
+                    break
+            time.sleep(0.5)
+        assert marker, "No .retriable marker appeared after initial mid-file failure"
+
+        node.query(f"SYSTEM ENABLE FAILPOINT {pause_failpoint}", timeout=query_timeout_sec)
+        node.query(f"SYSTEM WAIT FAILPOINT {pause_failpoint} PAUSE", timeout=60)
+        node.query(
+            f"ALTER TABLE {table} MODIFY SETTING s3queue_loading_retries = 0",
+            timeout=query_timeout_sec,
+        )
+        node.query(f"SYSTEM DISABLE FAILPOINT {pause_failpoint}", timeout=query_timeout_sec)
+
+        marker_hash = marker.removesuffix(".retriable")
+        terminal_path = f"{failed_path}/{marker_hash}"
+        marker_path = f"{failed_path}/{marker}"
+
+        terminalized = False
+        for _ in range(60):
+            if zk.exists(terminal_path) and not zk.exists(marker_path):
+                terminalized = True
+                break
+            time.sleep(0.5)
+
+        assert terminalized and zk.exists(terminal_path), "Terminal /failed node was not created"
+        assert not zk.exists(marker_path), "Stale .retriable marker was not removed"
+    finally:
+        for fp in (pause_failpoint, failpoint):
+            try:
+                node.query(f"SYSTEM DISABLE FAILPOINT {fp}", timeout=query_timeout_sec)
+            except Exception:
+                pass
+        for obj in (
+            f"DROP VIEW IF EXISTS {table}_mv",
+            f"DROP TABLE IF EXISTS {table}",
+            f"DROP TABLE IF EXISTS {dst}",
+        ):
+            try:
+                node.query(obj, timeout=query_timeout_sec)
+            except Exception:
+                pass
+        try:
+            zk.stop()
+            zk.close()
+        except Exception:
+            pass
+
+
+def test_processing_path_blocks_retriable_terminalization(started_cluster):
+    """An existing `/processing/<hash>` node must prevent premature `.retriable` terminalization."""
+    node = started_cluster.instances["instance"]
+    table = f"test_processing_guard_{uuid.uuid4().hex[:8]}"
+    dst = f"{table}_dst"
+    keeper_path = f"/clickhouse/test_{table}"
+    files_path = f"{table}_data"
+    zk = started_cluster.get_kazoo_client("zoo1")
+    query_timeout_sec = 15
+
+    failed_path = f"{keeper_path}/failed"
+    processing_path = f"{keeper_path}/processing"
+    planted_processing_path = None
+
+    try:
+        create_table(
+            started_cluster,
+            node,
+            table,
+            "unordered",
+            files_path,
+            additional_settings={
+                "keeper_path": keeper_path,
+                "s3queue_loading_retries": 100,
+                "failed_files_ttl_sec": 0,
+                "polling_min_timeout_ms": 1000,
+                "polling_max_timeout_ms": 1000,
+            },
+        )
+        put_s3_file_content(
+            started_cluster,
+            f"{files_path}/processing_guard.csv",
+            b"not,valid,data\n",
+        )
+        create_mv(node, table, dst)
+
+        marker = None
+        for _ in range(60):
+            if zk.exists(failed_path):
+                markers = [name for name in zk.get_children(failed_path) if name.endswith(".retriable")]
+                if markers:
+                    marker = markers[0]
+                    break
+            time.sleep(0.5)
+        assert marker, "No .retriable marker appeared"
+
+        node.query(f"SYSTEM STOP {table}", timeout=query_timeout_sec)
+        stopped_marker = f"StorageS3Queue (default.{table}): Background consumption is stopped"
+        stopped = False
+        for _ in range(60):
+            if node.contains_in_log(stopped_marker):
+                stopped = True
+                break
+            time.sleep(0.5)
+        assert stopped, f"{table} did not become idle after SYSTEM STOP"
+
+        marker_hash = marker.removesuffix(".retriable")
+        marker_path = f"{failed_path}/{marker}"
+        terminal_path = f"{failed_path}/{marker_hash}"
+        planted_processing_path = f"{processing_path}/{marker_hash}"
+
+        assert not zk.exists(planted_processing_path)
+        zk.create(planted_processing_path, b"test-processing-owner", makepath=True)
+
+        node.query(f"ALTER TABLE {table} MODIFY SETTING s3queue_loading_retries = 0", timeout=query_timeout_sec)
+        node.query(f"SYSTEM START {table}", timeout=query_timeout_sec)
+
+        blocked_logged = False
+        blocked_marker = f"StorageObjectStorageQueue({keeper_path}): Could not terminalize exhausted retriable marker"
+        for _ in range(60):
+            if node.contains_in_log(blocked_marker):
+                blocked_logged = True
+                break
+            time.sleep(0.5)
+        assert blocked_logged, "Expected terminalization attempt to observe active processing node guard"
+        assert zk.exists(marker_path), ".retriable marker was removed while processing node existed"
+        assert not zk.exists(terminal_path), "Terminal failed node was created while processing node existed"
+
+        zk.delete(planted_processing_path)
+        planted_processing_path = None
+
+        terminalized = False
+        for _ in range(60):
+            if zk.exists(terminal_path) and not zk.exists(marker_path):
+                terminalized = True
+                break
+            time.sleep(0.5)
+        assert terminalized and zk.exists(terminal_path), (
+            "Marker did not become terminal after processing node was removed"
+        )
+        assert not zk.exists(marker_path), (
+            ".retriable marker remained after processing node was removed"
+        )
+    finally:
+        if planted_processing_path:
+            try:
+                if zk.exists(planted_processing_path):
+                    zk.delete(planted_processing_path)
+            except Exception:
+                pass
+        for obj in (
+            f"DROP VIEW IF EXISTS {table}_mv",
+            f"DROP TABLE IF EXISTS {table}",
+            f"DROP TABLE IF EXISTS {dst}",
+        ):
+            try:
+                node.query(obj, timeout=query_timeout_sec)
+            except Exception:
+                pass
+        try:
+            zk.stop()
+            zk.close()
+        except Exception:
+            pass
+
+
+def test_replaced_non_exhausted_retriable_marker_not_terminalized(started_cluster):
+    """If an exhausted `.retriable` marker is replaced between Keeper reads by a newer
+    non-exhausted marker, `tryTerminalizeExhaustedRetriableMarker` must not terminalize it.
+    """
+    node = started_cluster.instances["instance"]
+    table = f"test_marker_replace_{uuid.uuid4().hex[:8]}"
+    dst = f"{table}_dst"
+    keeper_path = f"/clickhouse/test_{table}"
+    files_path = f"{table}_data"
+    failpoint = "object_storage_queue_pause_before_retriable_terminalization"
+    query_timeout_sec = 15
+    zk = started_cluster.get_kazoo_client("zoo1")
+
+    try:
+        create_table(
+            started_cluster,
+            node,
+            table,
+            "unordered",
+            files_path,
+            additional_settings={
+                "keeper_path": keeper_path,
+                "s3queue_loading_retries": 5,
+                "failed_files_ttl_sec": 0,
+                "polling_min_timeout_ms": 5000,
+                "polling_max_timeout_ms": 5000,
+            },
+        )
+        file_rel = f"{files_path}/replaced_marker.csv"
+        put_s3_file_content(started_cluster, file_rel, b"not,valid,data\n")
+        create_mv(node, table, dst)
+
+        failed_path = f"{keeper_path}/failed"
+        marker = None
+        for _ in range(60):
+            if zk.exists(failed_path):
+                for zname in zk.get_children(failed_path):
+                    if not zname.endswith(".retriable"):
+                        continue
+                    raw, _ = zk.get(f"{failed_path}/{zname}")
+                    payload = json.loads(raw.decode())
+                    if payload.get("retries", 0) >= 2:
+                        marker = zname
+                        break
+            if marker:
+                break
+            time.sleep(0.5)
+        assert marker is not None, "Expected .retriable marker with retries >= 2"
+
+        node.query(f"SYSTEM STOP {table}", timeout=query_timeout_sec)
+        stopped_marker = f"StorageS3Queue (default.{table}): Background consumption is stopped"
+        stopped = False
+        for _ in range(60):
+            if node.contains_in_log(stopped_marker):
+                stopped = True
+                break
+            time.sleep(0.5)
+        assert stopped, f"{table} did not become idle after SYSTEM STOP"
+
+        marker_hash = marker.removesuffix(".retriable")
+        marker_path = f"{failed_path}/{marker}"
+        terminal_path = f"{failed_path}/{marker_hash}"
+        raw, _ = zk.get(marker_path)
+        payload = json.loads(raw.decode())
+        lowered_limit = int(payload["retries"])
+
+        node.query(
+            f"ALTER TABLE {table} MODIFY SETTING s3queue_loading_retries = {lowered_limit}",
+            timeout=query_timeout_sec,
+        )
+        node.query(f"SYSTEM ENABLE FAILPOINT {failpoint}", timeout=query_timeout_sec)
+        node.query(f"SYSTEM START {table}", timeout=query_timeout_sec)
+
+        node.query(f"SYSTEM WAIT FAILPOINT {failpoint} PAUSE", timeout=60)
+
+        payload["retries"] = 0
+        zk.set(marker_path, json.dumps(payload).encode())
+
+        node.query(f"SYSTEM DISABLE FAILPOINT {failpoint}", timeout=query_timeout_sec)
+
+        skipped_msg = f"Retriable marker for {file_rel} is not exhausted"
+        skipped_logged = False
+        for _ in range(30):
+            if node.contains_in_log(skipped_msg):
+                skipped_logged = True
+                break
+            time.sleep(0.5)
+        assert skipped_logged, "Expected replacement check log message before terminalization"
+        assert zk.exists(terminal_path) is None, "Non-exhausted replacement marker was falsely terminalized"
+        assert zk.exists(marker_path) is not None, "Replacement .retriable marker disappeared unexpectedly"
+    finally:
+        try:
+            node.query(f"SYSTEM DISABLE FAILPOINT {failpoint}", timeout=query_timeout_sec)
+        except Exception:
+            pass
+        for obj in (
+            f"DROP VIEW IF EXISTS {table}_mv",
+            f"DROP TABLE IF EXISTS {table}",
+            f"DROP TABLE IF EXISTS {dst}",
+        ):
+            try:
+                node.query(obj, timeout=query_timeout_sec)
+            except Exception:
+                pass
+        try:
+            zk.stop()
+            zk.close()
+        except Exception:
+            pass

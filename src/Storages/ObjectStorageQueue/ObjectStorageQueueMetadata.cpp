@@ -1624,16 +1624,23 @@ void ObjectStorageQueueMetadata::cleanupTrackedNodes(
     std::vector<std::string> batch_file_paths;
     batch_file_paths.reserve(keeper_multi_batch_size);
 
-    /// Snapshot generations before starting Keeper deletes
-    /// to prevent race where file re-fails with new generation before cache removal
-    std::unordered_map<std::string, uint64_t> generations_snapshot;
+    /// Snapshot FileStatus identity and generation before starting Keeper deletes
+    /// to prevent removing a newly created or updated cache entry.
+    UnorderedMapWithMemoryTracking<std::string, FileStatusSnapshot> statuses_snapshot;
     {
         auto all_entries = local_file_statuses.dump();
         for (const auto & entry : all_entries)
         {
-            generations_snapshot[entry.mapped->path] = entry.mapped->generation.load();
+            statuses_snapshot[entry.mapped->path] = FileStatusSnapshot{entry.mapped, entry.mapped->generation.load()};
         }
     }
+
+    auto invalidate_cached_status = [&](const std::string & file_path)
+    {
+        const auto it = statuses_snapshot.find(file_path);
+        if (it != statuses_snapshot.end())
+            invalidateCachedStatus(file_path, it->second, /* only_if_failed */ false);
+    };
 
     /// Sized from what the loop below can actually delete, which is `sorted_nodes` - the terminal
     /// nodes - and not from the raw child count. Counting `.retriable` markers here spent the budget
@@ -1660,22 +1667,7 @@ void ObjectStorageQueueMetadata::cleanupTrackedNodes(
         {
             /// Full batch succeeded - clear cache for all requests in this batch
             for (const auto & file_path : batch_file_paths)
-            {
-                using KeyType = UInt128;
-                using StatusPtr = ObjectStorageQueueIFileMetadata::FileStatusPtr;
-                local_file_statuses.remove(std::function<bool(const KeyType &, const StatusPtr &)>(
-                    [&generations_snapshot, &file_path](const KeyType &, const StatusPtr & status)
-                    {
-                        if (status->path == file_path)
-                        {
-                            auto it = generations_snapshot.find(file_path);
-                            if (it != generations_snapshot.end() && status->generation.load() == it->second)
-                                return true;
-                        }
-                        return false;
-                    }
-                ));
-            }
+                invalidate_cached_status(file_path);
 
             if (node_limit)
                 nodes_to_remove -= remove_requests.size();
@@ -1688,21 +1680,7 @@ void ObjectStorageQueueMetadata::cleanupTrackedNodes(
             {
                 if (remove_responses[i]->error == Coordination::Error::ZOK)
                 {
-                    const auto & file_path = batch_file_paths[i];
-                    using KeyType = UInt128;
-                    using StatusPtr = ObjectStorageQueueIFileMetadata::FileStatusPtr;
-                    local_file_statuses.remove(std::function<bool(const KeyType &, const StatusPtr &)>(
-                        [&generations_snapshot, &file_path](const KeyType &, const StatusPtr & status)
-                        {
-                            if (status->path == file_path)
-                            {
-                                auto it = generations_snapshot.find(file_path);
-                                if (it != generations_snapshot.end() && status->generation.load() == it->second)
-                                    return true;
-                            }
-                            return false;
-                        }
-                    ));
+                    invalidate_cached_status(batch_file_paths[i]);
 
                     if (node_limit)
                         --nodes_to_remove;
@@ -1716,21 +1694,7 @@ void ObjectStorageQueueMetadata::cleanupTrackedNodes(
                     {
                         /// ZOK: retry succeeded. ZNONODE: first attempt already deleted the node
                         /// before the multi aborted. Either way, the node is gone - clear cache.
-                        const auto & file_path = batch_file_paths[i];
-                        using KeyType = UInt128;
-                        using StatusPtr = ObjectStorageQueueIFileMetadata::FileStatusPtr;
-                        local_file_statuses.remove(std::function<bool(const KeyType &, const StatusPtr &)>(
-                            [&generations_snapshot, &file_path](const KeyType &, const StatusPtr & status)
-                            {
-                                if (status->path == file_path)
-                                {
-                                    auto it = generations_snapshot.find(file_path);
-                                    if (it != generations_snapshot.end() && status->generation.load() == it->second)
-                                        return true;
-                                }
-                                return false;
-                            }
-                        ));
+                        invalidate_cached_status(batch_file_paths[i]);
 
                         if (node_limit)
                             --nodes_to_remove;
@@ -1798,31 +1762,21 @@ void ObjectStorageQueueMetadata::cleanupTrackedNodes(
     if (!remove_requests.empty())
         remove_nodes(/*node_limit=*/false);
 }
-size_t ObjectStorageQueueMetadata::removeStaleFailedCacheEntries(
-    const std::unordered_map<std::string, uint64_t> & failed_generations,
-    const std::function<bool(const std::string &)> & path_filter)
+bool ObjectStorageQueueMetadata::invalidateCachedStatus(
+    const std::string & file_path,
+    const FileStatusSnapshot & snapshot,
+    bool only_if_failed)
 {
-    size_t removed = 0;
-    using KeyType = UInt128;
-    using StatusPtr = ObjectStorageQueueIFileMetadata::FileStatusPtr;
-    local_file_statuses.remove(std::function<bool(const KeyType &, const StatusPtr &)>(
-        [&failed_generations, &path_filter, &removed](const KeyType & /* key */, const StatusPtr & status)
+    return local_file_statuses.removeIfMatches(
+        getMetadataCacheKey(file_path),
+        [&file_path, &snapshot, only_if_failed](const ObjectStorageQueueIFileMetadata::FileStatusPtr & status)
         {
-            if (status->state == ObjectStorageQueueIFileMetadata::FileStatus::State::Failed
-                && path_filter(status->path))
-            {
-                auto it = failed_generations.find(status->path);
-                if (it != failed_generations.end() && status->generation.load() == it->second)
-                {
-                    ++removed;
-                    return true;
-                }
+            if (only_if_failed && status->state.load() != ObjectStorageQueueIFileMetadata::FileStatus::State::Failed)
                 return false;
-            }
-            return false;
-        }
-    ));
-    return removed;
+            return status == snapshot.status
+                && status->path == file_path
+                && status->generation.load() == snapshot.generation;
+        });
 }
 
 void ObjectStorageQueueMetadata::reconcileFailedFilesCache()
@@ -1841,17 +1795,18 @@ void ObjectStorageQueueMetadata::reconcileFailedFilesCache()
         /// Snapshot cache FIRST to establish consistent baseline before any Keeper checks.
         /// Any file failing between this snapshot and subsequent Keeper checks will appear
         /// in Keeper, preventing wrongful eviction based on stale Keeper snapshot.
-        std::unordered_map<std::string, uint64_t> failed_generations;
-        std::vector<std::tuple<std::string, std::string, std::string, uint64_t>> cache_entries;
+        UnorderedMapWithMemoryTracking<std::string, FileStatusSnapshot> failed_statuses;
+        std::vector<std::tuple<std::string, std::string, std::string>> cache_entries;
         {
             auto all_entries = local_file_statuses.dump();
             for (const auto & entry : all_entries)
             {
-                if (entry.mapped->state == ObjectStorageQueueIFileMetadata::FileStatus::State::Failed)
+                /// Load generation before state: every mutator increments generation before storing the new state.
+                const uint64_t generation = entry.mapped->generation.load();
+                if (entry.mapped->state.load() == ObjectStorageQueueIFileMetadata::FileStatus::State::Failed)
                 {
-                    failed_generations[entry.mapped->path] = entry.mapped->generation.load();
+                    failed_statuses[entry.mapped->path] = FileStatusSnapshot{entry.mapped, generation};
 
-                    /// Also build cache_entries for non-empty branch
                     SipHash path_hash;
                     path_hash.update(entry.mapped->path);
                     auto node_name = toString(path_hash.get64());
@@ -1859,8 +1814,7 @@ void ObjectStorageQueueMetadata::reconcileFailedFilesCache()
                     cache_entries.emplace_back(
                         entry.mapped->path,
                         failed_node_path,
-                        failed_node_path + ".retriable",
-                        entry.mapped->generation.load());
+                        failed_node_path + ".retriable");
                 }
             }
         }
@@ -1877,8 +1831,13 @@ void ObjectStorageQueueMetadata::reconcileFailedFilesCache()
         {
             /// No /failed path or empty /failed means all failed files were deleted.
 
-            /// Remove only entries whose generation still matches the snapshot
-            size_t removed = removeStaleFailedCacheEntries(failed_generations);
+            /// Remove only entries whose FileStatus identity and generation still match the snapshot
+            size_t removed = 0;
+            for (const auto & [file_path, snapshot] : failed_statuses)
+            {
+                if (invalidateCachedStatus(file_path, snapshot, /* only_if_failed */ true))
+                    ++removed;
+            }
             LOG_INFO(log, "Reconciled cache: removed {} Failed entries (no /failed nodes in Keeper)", removed);
             return;
         }
@@ -1898,44 +1857,81 @@ void ObjectStorageQueueMetadata::reconcileFailedFilesCache()
         /// Check existence of both terminal and retriable nodes for each cache entry in batches.
         /// Only remove cache entries if BOTH nodes are confirmed absent (ZNONODE).
         /// This preserves actively-retrying files that have only .retriable nodes.
-        std::unordered_set<std::string> paths_to_remove;
+        UnorderedSetWithMemoryTracking<std::string> paths_to_remove;
         const size_t batch_size = keeper_multiread_batch_size;
 
-        for (size_t i = 0; i < cache_entries.size(); i += batch_size)
+        if (batch_size == 0)
         {
-            size_t batch_end = std::min(i + batch_size, cache_entries.size());
-            std::vector<std::string> batch_paths;
-            batch_paths.reserve(2 * (batch_end - i));  // 2 paths per cache entry
-
-            for (size_t j = i; j < batch_end; ++j)
+            /// `keeper_multiread_batch_size = 0` disables `MultiRead` batching, so probe each node individually.
+            std::string data;
+            for (const auto & entry : cache_entries)
             {
-                batch_paths.push_back(std::get<1>(cache_entries[j]));  // terminal node
-                batch_paths.push_back(std::get<2>(cache_entries[j]));  // retriable node
-            }
+                const auto & file_path = std::get<0>(entry);
+                const auto & terminal_path = std::get<1>(entry);
+                const auto & retriable_path = std::get<2>(entry);
 
-            zkutil::ZooKeeper::MultiTryGetResponse response;
-            zk_retries.resetFailures();
-            zk_retries.retryLoop([&]
-            {
-                response = zk_client->tryGet(batch_paths);
-            });
-
-            for (size_t j = 0; j < response.size(); j += 2)
-            {
-                bool terminal_absent = (response[j].error == Coordination::Error::ZNONODE);
-                bool retriable_absent = (response[j + 1].error == Coordination::Error::ZNONODE);
-
-                /// Only mark for removal if BOTH terminal and retriable nodes are confirmed absent
-                if (terminal_absent && retriable_absent)
+                bool terminal_exists = true;
+                zk_retries.resetFailures();
+                zk_retries.retryLoop([&]
                 {
-                    paths_to_remove.insert(std::get<0>(cache_entries[i + j / 2]));
+                    terminal_exists = zk_client->tryGet(terminal_path, data);
+                });
+                if (terminal_exists)
+                    continue;
+
+                bool retriable_exists = true;
+                zk_retries.resetFailures();
+                zk_retries.retryLoop([&]
+                {
+                    retriable_exists = zk_client->tryGet(retriable_path, data);
+                });
+                if (!retriable_exists)
+                    paths_to_remove.insert(file_path);
+            }
+        }
+        else
+        {
+            for (size_t i = 0; i < cache_entries.size(); i += batch_size)
+            {
+                size_t batch_end = std::min(i + batch_size, cache_entries.size());
+                std::vector<std::string> batch_paths;
+                batch_paths.reserve(2 * (batch_end - i));  // 2 paths per cache entry
+
+                for (size_t j = i; j < batch_end; ++j)
+                {
+                    batch_paths.push_back(std::get<1>(cache_entries[j]));  // terminal node
+                    batch_paths.push_back(std::get<2>(cache_entries[j]));  // retriable node
+                }
+
+                zkutil::ZooKeeper::MultiTryGetResponse response;
+                zk_retries.resetFailures();
+                zk_retries.retryLoop([&]
+                {
+                    response = zk_client->tryGet(batch_paths);
+                });
+
+                for (size_t j = 0; j < response.size(); j += 2)
+                {
+                    bool terminal_absent = (response[j].error == Coordination::Error::ZNONODE);
+                    bool retriable_absent = (response[j + 1].error == Coordination::Error::ZNONODE);
+
+                    /// Only mark for removal if BOTH terminal and retriable nodes are confirmed absent
+                    if (terminal_absent && retriable_absent)
+                    {
+                        paths_to_remove.insert(std::get<0>(cache_entries[i + j / 2]));
+                    }
                 }
             }
         }
 
         /// Remove cache entries confirmed absent in Keeper
-        size_t removed = removeStaleFailedCacheEntries(failed_generations,
-            [&paths_to_remove](const std::string & path) { return paths_to_remove.contains(path); });
+        size_t removed = 0;
+        for (const auto & file_path : paths_to_remove)
+        {
+            const auto it = failed_statuses.find(file_path);
+            if (it != failed_statuses.end() && invalidateCachedStatus(file_path, it->second, /* only_if_failed */ true))
+                ++removed;
+        }
         LOG_INFO(log, "Reconciled cache: removed {} Failed entries confirmed absent in Keeper", removed);
     }
     catch (...)

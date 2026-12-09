@@ -191,7 +191,7 @@ void ObjectStorageQueueUnorderedFileMetadata::filterOutProcessedAndFailed(
 }
 
 ObjectStorageQueueIFileMetadata::PathState ObjectStorageQueueUnorderedFileMetadata::getPathState(
-    std::string & failure_message, UInt64 * retries_out, bool * is_terminal_out) const
+    std::string & failure_message, UInt64 * retries_out, bool * is_terminal_out, Coordination::Stat * retriable_stat_out) const
 {
     /// Check the terminal failed node and the retriable failed-marker together.
     /// A live `.retriable` node still holds retry state (the retry count), so its
@@ -254,6 +254,8 @@ ObjectStorageQueueIFileMetadata::PathState ObjectStorageQueueUnorderedFileMetada
         /// the live retry-limit comparison.
         if (is_terminal_out)
             *is_terminal_out = false;
+        if (retriable_stat_out)
+            *retriable_stat_out = responses[2].stat;
         return PathState::Failed;
     }
 
