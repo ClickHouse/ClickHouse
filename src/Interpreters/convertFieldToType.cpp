@@ -1669,11 +1669,13 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
             return {};
         };
 
-        /// A strict conversion (the `IN` operator) of a `DateTime` / `DateTime64` with a time of day that a `Date` /
-        /// `Date32` alternative would truncate first tries the `DateTime` / `DateTime64` alternatives, so that one which
-        /// holds it exactly (`DateTime64(3)` in `Variant(Date, DateTime64(3))`) is chosen and the set agrees with `=`.
-        if (strict && std::ranges::any_of(type_variant->getVariants(),
-                [&](const DataTypePtr & variant) { return isDateTimeElementWithTimeOfDay(src, *variant, from_type_hint); }))
+        /// A strict conversion (the `IN` operator) of a `DateTime` / `DateTime64` first tries the `DateTime` /
+        /// `DateTime64` alternatives, so that one which holds it exactly (`DateTime64(3)` in
+        /// `Variant(Date, DateTime64(3))`) is chosen and the set agrees with `=`. This applies at midnight too: an
+        /// earlier `Date` alternative would accept the value as its day number, a different alternative than the one
+        /// that `CAST` stores the timestamp in.
+        if (const IDataType * unwrapped_hint = unwrapTypeHint(from_type_hint);
+            strict && unwrapped_hint && WhichDataType(*unwrapped_hint).isDateTimeOrDateTime64())
         {
             for (const auto & variant : type_variant->getVariants())
             {

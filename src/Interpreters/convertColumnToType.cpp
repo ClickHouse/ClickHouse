@@ -543,14 +543,30 @@ bool containsAlternatives(const DataTypePtr & type)
     return false;
 }
 
+/// Whether a value of type `from` converted to `unwrapped_to` becomes a string: `unwrapped_to` is a string, or
+/// a `Variant` whose only alternative that can hold such a value is `String` (`Variant(String, UInt8)`). A
+/// `Variant` holding `from` itself, or a composite or `JSON` alternative that could take it, keeps the value.
+bool convertsToString(const DataTypePtr & from, const DataTypePtr & unwrapped_to)
+{
+    if (isStringOrFixedString(unwrapped_to))
+        return true;
+    const auto * variant_to = typeid_cast<const DataTypeVariant *>(unwrapped_to.get());
+    if (!variant_to || variant_to->tryGetVariantDiscriminator(from->getName()) || !variant_to->tryGetVariantDiscriminator("String"))
+        return false;
+    return std::ranges::none_of(variant_to->getVariants(), [](const DataTypePtr & variant)
+    {
+        return isArray(variant) || isTuple(variant) || isMap(variant) || isObject(variant) || isVariantOrDynamic(*variant);
+    });
+}
+
 /// A `JSON` value, or a composite holding a `Variant`/`Dynamic`/`JSON`, converted to a `String` as a whole
 /// is rendered from its column: its `Field` keeps none of the members' alternatives, so it cannot be
-/// rendered as `CAST` renders it.
+/// rendered as `CAST` renders it. The same holds for the `String` alternative of a `Variant` target.
 bool isRenderedFromColumnToString(const DataTypePtr & from, const DataTypePtr & unwrapped_to)
 {
-    if (!isStringOrFixedString(unwrapped_to))
+    if (!isObject(from) && !((isArray(from) || isTuple(from) || isMap(from)) && containsAlternatives(from)))
         return false;
-    return isObject(from) || ((isArray(from) || isTuple(from) || isMap(from)) && containsAlternatives(from));
+    return convertsToString(from, unwrapped_to);
 }
 
 /// `resolveActiveAlternative` recovers the alternative of a top-level `Variant`/`Dynamic` only. Inside a
