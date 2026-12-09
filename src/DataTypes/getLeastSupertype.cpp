@@ -1057,6 +1057,11 @@ DataTypePtr getLeastSupertypeOrVariant(const DataTypes & types, bool allow_lossy
     return getLeastSupertype<LeastSupertypeOnError::Variant>(types);
 }
 
+bool usesLossyNumericSupertype(const DataTypes & types)
+{
+    return !getLeastSupertype<LeastSupertypeOnError::Null>(types) && tryGetLossyNumericSupertype(types);
+}
+
 String getNumericVariantSupertypeHint(const DataTypePtr & type)
 {
     const auto * variant_type = typeid_cast<const DataTypeVariant *>(removeLowCardinalityAndNullable(type).get());

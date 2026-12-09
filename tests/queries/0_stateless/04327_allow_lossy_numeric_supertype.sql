@@ -119,3 +119,5 @@ SELECT map('k', k, 'f', 0.0) AS m, count() AS c FROM values('k UInt64', 90071992
 -- Without a lossy cast `map` is still injective and is still removed from the GROUP BY keys.
 SELECT count() FROM (EXPLAIN actions = 1 SELECT map('k', k, 'f', toUInt64(0)) AS m, count() FROM values('k UInt64', 1, 2) GROUP BY m) WHERE explain ILIKE '%Keys:%map(%' SETTINGS allow_lossy_numeric_supertype = 1, optimize_injective_functions_in_group_by = 1;
 SELECT count() FROM (EXPLAIN actions = 1 SELECT map('k', k, 'f', 0.0) AS m, count() FROM values('k UInt64', 1, 2) GROUP BY m) WHERE explain ILIKE '%Keys:%map(%' SETTINGS allow_lossy_numeric_supertype = 1, optimize_injective_functions_in_group_by = 1;
+-- A `Variant` common type keeps different values apart, so such a `map` is still injective.
+SELECT count() FROM (EXPLAIN actions = 1 SELECT map('k', k, 's', 'x') AS m, count() FROM values('k UInt64', 1, 2) GROUP BY m) WHERE explain ILIKE '%Keys:%map(%' SETTINGS allow_lossy_numeric_supertype = 1, use_variant_as_common_type = 1, allow_suspicious_types_in_group_by = 1, optimize_injective_functions_in_group_by = 1;

@@ -80,7 +80,7 @@ public:
         if (!allow_lossy_numeric_supertype)
             return true;
 
-        /// The lossy supertype, used only when there is no lossless one, can cast different arguments to the same value.
+        /// The lossy numeric supertype can cast different arguments to the same value.
         DataTypes keys;
         DataTypes values;
         for (size_t i = 0; i + 1 < arguments.size(); i += 2)
@@ -88,7 +88,7 @@ public:
             keys.push_back(arguments[i].type);
             values.push_back(arguments[i + 1].type);
         }
-        return tryGetLeastSupertype(keys) && tryGetLeastSupertype(values);
+        return !usesLossyNumericSupertype(keys) && !usesLossyNumericSupertype(values);
     }
 
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
