@@ -1185,28 +1185,27 @@ def test_identity_partition_column_nested_field_in_reader_prewhere(
     create_clickhouse_iceberg_database(instance, CATALOG_NAME)
     table_expression = f"{CATALOG_NAME}.`{namespace}.t_deep_prewhere`"
 
-    # Both prewhere settings are pinned: either one off disables prewhere, and the arm would then
-    # stop exercising the in-reader path while still passing.
-    settings = {
-        "optimize_functions_to_subcolumns": 0,
-        "optimize_move_to_prewhere": 1,
-        "query_plan_optimize_prewhere": 1,
-    }
+    # The filter is an explicit `PREWHERE`: the read step gets it whatever the settings that move
+    # conditions from `WHERE` are. With `optimize_functions_to_subcolumns` on, it would read the
+    # subcolumn `s.t.c` instead of the parent tuple `s`.
+    settings = {"optimize_functions_to_subcolumns": 0}
+    prewhere = "PREWHERE tupleElement(tupleElement(s, 't'), 'c') = 'x'"
+    # The queries below return the same with the filter applied after the reader, so check that the
+    # read step has it.
+    plan = instance.query(
+        f"EXPLAIN actions = 1 SELECT id FROM {table_expression} {prewhere}", settings=settings
+    )
+    assert "Prewhere filter column" in plan, plan
     assert (
         instance.query(
-            f"SELECT id FROM {table_expression}"
-            f" PREWHERE tupleElement(tupleElement(s, 't'), 'c') = 'x' ORDER BY id",
+            f"SELECT id FROM {table_expression} {prewhere} ORDER BY id",
             settings=settings,
         ).strip()
         == "1"
     )
     # The filtered tuple is also returned, while the data files do not store it.
     assert (
-        instance.query(
-            f"SELECT s FROM {table_expression}"
-            f" PREWHERE tupleElement(tupleElement(s, 't'), 'c') = 'x'",
-            settings=settings,
-        ).strip()
+        instance.query(f"SELECT s FROM {table_expression} {prewhere}", settings=settings).strip()
         == "(('x',NULL))"
     )
 
