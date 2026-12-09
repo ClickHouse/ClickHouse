@@ -964,16 +964,18 @@ void validateDistributedPlanBucketCounts(const QueryPlanOptimizationSettings & o
 }
 
 
-/// A distributed read buckets the part, and `ReadFromMergeTree::serialize` rejects a bucketed read
-/// served from a projection; the implicit count/minmax projection would also be counted once per
-/// bucket and multiply the result. Turn projection rewrites off so such a read is never built.
+/// A distributed read buckets the parts. A normal or aggregate projection is read like a table, so its read is
+/// bucketed too. The implicit count/minmax projection would be counted once per bucket and multiply the result,
+/// so turn it off.
 /// Call this only after the decision on whether the plan is distributed: a plan that fell back to
 /// local execution keeps the projection settings the query asked for and runs the ordinary local
 /// plan, projections included.
 static void disableProjectionsForDistributedPlan(QueryPlanOptimizationSettings & settings)
 {
-    settings.optimize_projection = false;
     settings.optimize_use_implicit_projections = false;
+    /// The Cascades optimizer distributes the plan in its own way, which does not choose projections first.
+    if (settings.enable_cascades_optimizer)
+        settings.optimize_projection = false;
     settings.force_use_projection = false;
     settings.force_projection_name = {};
 }

@@ -22,6 +22,7 @@
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/ReadFromPreparedSource.h>
+#include <Processors/QueryPlan/ReadNothingStep.h>
 #include <Processors/QueryPlan/UnionStep.h>
 
 #include <Processors/Sources/SourceFromSingleChunk.h>
@@ -1834,9 +1835,13 @@ UseProjectionsResult optimizeUseAggregateProjections(
         bool should_skip_projection_reading_on_remote_replicas = is_parallel_reading_on_remote_replicas && has_parent_parts;
         if (!projection_reading || should_skip_projection_reading_on_remote_replicas)
         {
-            Pipe pipe(std::make_shared<NullSource>(std::make_shared<const Block>(
-                proj_snapshot->getSampleBlockForColumns(best_candidate->dag.getRequiredColumnsNames()))));
-            projection_reading = std::make_unique<ReadFromPreparedSource>(std::move(pipe));
+            auto empty_header = std::make_shared<const Block>(
+                proj_snapshot->getSampleBlockForColumns(best_candidate->dag.getRequiredColumnsNames()));
+            /// A distributed plan ships its steps, and a prepared source cannot be shipped.
+            if (optimization_settings.make_distributed_plan)
+                projection_reading = std::make_unique<ReadNothingStep>(std::move(empty_header));
+            else
+                projection_reading = std::make_unique<ReadFromPreparedSource>(Pipe(std::make_shared<NullSource>(std::move(empty_header))));
             /// The projection read that would have announced the base-table stream is gone (the stored
             /// projection selected no ranges, or reads only on the initiator). If no parent parts remain
             /// either, `reading` is detached below with nothing left to announce.
@@ -1897,6 +1902,48 @@ UseProjectionsResult optimizeUseAggregateProjections(
     const auto & projection_header = aggregate_projection_node->step->getOutputHeader();
 
     QueryPlan::Node * source_node = aggregate_projection_node;
+
+    /// `AggregatingProjectionStep` is not distributed. In a distributed plan, the parts without the projection are
+    /// aggregated partially instead, and a merge-only aggregation, which is distributed, merges their states with the
+    /// states of the projection:
+    ///
+    ///   Aggregating (merge-only)
+    ///     Union
+    ///       Aggregating (partial)
+    ///         ReadFromMergeTree (the parts without the projection)
+    ///       Expression
+    ///         ReadFromMergeTree (the projection parts)
+    if (aggregating && has_parent_parts && optimization_settings.make_distributed_plan)
+    {
+        auto & partial_aggregation_node = nodes.emplace_back();
+        partial_aggregation_node.step = aggregating->clone();
+        auto * partial_aggregation_step = typeid_cast<AggregatingStep *>(partial_aggregation_node.step.get());
+        partial_aggregation_step->setFinal(false);
+        partial_aggregation_step->setProduceResultsInBucketOrder(false);
+        partial_aggregation_step->setStepDescription("partial, the parts without the projection");
+        partial_aggregation_node.children = {node.children.front()};
+        const auto & partial_header = partial_aggregation_node.step->getOutputHeader();
+
+        auto & converting_node = nodes.emplace_back();
+        converting_node.step = std::make_unique<ExpressionStep>(
+            projection_header,
+            ActionsDAG::makeConvertingActions(
+                projection_header->getColumnsWithTypeAndName(),
+                partial_header->getColumnsWithTypeAndName(),
+                ActionsDAG::MatchColumnsMode::Name,
+                context));
+        converting_node.children = {source_node};
+
+        auto & union_node = nodes.emplace_back();
+        union_node.step = std::make_unique<UnionStep>(SharedHeaders{partial_header, converting_node.step->getOutputHeader()});
+        union_node.children = {&partial_aggregation_node, &converting_node};
+
+        aggregating->requestOnlyMergeForAggregateProjection(partial_header);
+        node.children.front() = &union_node;
+
+        result.applied_projection = std::move(selected_projection_name);
+        return result;
+    }
 
     if (aggregating)
     {

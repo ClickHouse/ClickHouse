@@ -452,6 +452,7 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
     extern const int TOO_MANY_PARTITIONS;
     extern const int NO_SUCH_DATA_PART;
+    extern const int NO_SUCH_PROJECTION_IN_TABLE;
     extern const int SUPPORT_IS_DISABLED;
     extern const int UNKNOWN_TABLE;
 }
@@ -5571,6 +5572,7 @@ QueryPlanStepPtr ReadFromMergeTree::clone() const
     cloned_step->distributed_read_buckets = distributed_read_buckets;
     cloned_step->distributed_read_lanes_per_task = distributed_read_lanes_per_task;
     cloned_step->distributed_read_param_name = distributed_read_param_name;
+    cloned_step->reads_alongside_projection = reads_alongside_projection;
     /// Filters deferred until after FINAL merging: losing them would apply the filter
     /// before deduplication and return rows a newer version should have replaced.
     if (deferred_row_level_filter)
@@ -6045,6 +6047,13 @@ void ReadFromMergeTree::logPredicateStatistics(const AnalysisResult & result) co
     });
 }
 
+/// The name of a part in a distributed-read bucket: a projection part is named by its parent part, because all
+/// projection parts have the same part info.
+static String getDistributedReadPartName(const RangesInDataPart & part)
+{
+    return (part.data_part->isProjectionPart() ? part.parent_part->info : part.data_part->info).getPartNameV1();
+}
+
 /// Splits the analyzed marks across `bucket_count` distributed-read buckets as contiguous, mark-balanced
 /// slices: bucket b gets global mark offsets [b*M/bucket_count, (b+1)*M/bucket_count) of the parts' marks
 /// flattened in analyzed order (M = total marks). Computed on the coordinator so a worker never re-derives
@@ -6065,7 +6074,9 @@ static VectorWithMemoryTracking<RangesInDataPartsDescription> sliceMarksAcrossBu
     size_t global_offset = 0;
     for (const auto & part : parts)
     {
-        const auto & info = part.data_part->info;
+        /// A projection part is named by its parent part, like in `RangesInDataPart::getDescription`.
+        const bool is_projection = part.data_part->isProjectionPart();
+        const auto & info = is_projection ? part.parent_part->info : part.data_part->info;
         for (const auto & range : part.ranges)
         {
             const size_t length = range.end - range.begin;
@@ -6085,6 +6096,8 @@ static VectorWithMemoryTracking<RangesInDataPartsDescription> sliceMarksAcrossBu
                     RangesInDataPartDescription desc;
                     desc.info = info;
                     desc.ranges = MarkRanges{sub_range};
+                    if (is_projection)
+                        desc.projection_name = part.data_part->name;
                     bucket.push_back(std::move(desc));
                 }
                 covered += take;
@@ -6167,7 +6180,7 @@ void ReadFromMergeTree::readDistributedReadTaskBuckets(const BuildQueryPipelineS
     UnorderedMapWithMemoryTracking<String, size_t> marks_count_by_part;
     if (prepared_parts)
         for (const auto & part : *prepared_parts)
-            marks_count_by_part.emplace(part.data_part->info.getPartNameV1(), part.data_part->index_granularity->getMarksCountWithoutFinal());
+            marks_count_by_part.emplace(getDistributedReadPartName(part), part.data_part->index_granularity->getMarksCountWithoutFinal());
     for (const auto & bucket : distributed_read_task_buckets)
         for (const auto & part_desc : bucket.marks)
         {
@@ -6236,7 +6249,7 @@ bool ReadFromMergeTree::pinPartsToReceivedMarks()
     task_parts->reserve(received_ranges.size());
     for (const auto & part : *prepared_parts)
     {
-        auto it = received_ranges.find(part.data_part->info.getPartNameV1());
+        auto it = received_ranges.find(getDistributedReadPartName(part));
         if (it == received_ranges.end())
             continue;
 
@@ -6331,11 +6344,11 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[ma
         {
             NameSet shortlisted_parts;
             for (const auto & part : result.parts_with_ranges)
-                shortlisted_parts.insert(part.data_part->info.getPartNameV1());
+                shortlisted_parts.insert(getDistributedReadPartName(part));
             NameSet snapshot_parts;
             if (prepared_parts)
                 for (const auto & part : *prepared_parts)
-                    snapshot_parts.insert(part.data_part->info.getPartNameV1());
+                    snapshot_parts.insert(getDistributedReadPartName(part));
 
             NameSet received_parts;
             NameSet scanned_parts;
@@ -6373,7 +6386,7 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[ma
             const auto & bucket_marks = distributed_read_task_buckets.front().marks;
             UnorderedMapWithMemoryTracking<String, RangesInDataPart> parts_by_name;
             for (auto & part : result.parts_with_ranges)
-                parts_by_name.emplace(part.data_part->info.getPartNameV1(), std::move(part));
+                parts_by_name.emplace(getDistributedReadPartName(part), std::move(part));
             RangesInDataParts bucket_parts;
             bucket_parts.reserve(bucket_marks.size());
             for (const auto & part_desc : bucket_marks)
@@ -8510,26 +8523,22 @@ bool ReadFromMergeTree::supportsBucketedRead() const
     /// An order set before the plan was optimized is rejected in getReasonReadCannotBeDistributed,
     /// so it cannot reach here. Do not gate on it: the worker
     /// path asks for its order before consulting this, and refusing would route the read to a node with no catalog.
-    return !unsupported_deferred_filters
-        && !(analyzed_result_ptr && analyzed_result_ptr->readFromProjection())
-        && index_read_tasks.empty();
+    return !unsupported_deferred_filters && index_read_tasks.empty();
 }
 
 
 void ReadFromMergeTree::verifyBucketedReadSupported() const
 {
-    /// A bucketed read is pinned to the coordinator's part list and cannot re-derive a projection or
-    /// text index tasks. A non-bucket read reaches a node that re-plans it locally and re-derives them
+    /// A bucketed read is pinned to the coordinator's part list and cannot re-derive text index tasks.
+    /// A non-bucket read reaches a node that re-plans it locally and re-derives them
     /// (a full replica; reads the stateless worker cannot reproduce are routed to a replica too).
+    /// A read of a normal projection ships the projection name and is rebuilt from the projection parts.
     /// ReadInOrder is now supported, it's info is serialized and sent to the replicas. Deferred
     /// FINAL filters are gated in supportsBucketedRead (bucketed only for the worker path) and rejected
     /// in serialize.
     if (distributed_read_bucket_count == 0)
         return;
 
-    if (analyzed_result_ptr && analyzed_result_ptr->readFromProjection())
-        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
-            "make_distributed_plan does not support a distributed read from a projection");
     if (!index_read_tasks.empty())
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
             "make_distributed_plan does not support a distributed read using direct text index tasks");
@@ -8614,7 +8623,22 @@ void ReadFromMergeTree::serialize(Serialization & ctx) const
         flags |= 64;
     }
 
+    /// A read of a normal projection. The receiver rebuilds it from the projection parts of its own parts, and
+    /// a bucketed read names them by their parent parts.
+    if (reads_projection_parts)
+    {
+        if (ctx.step_version < 2)
+            throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+                "A ReadFromMergeTree step reading a projection requires query plan serialization version >= {} "
+                "(ReadFromMergeTree step version 2), but the peer only supports version {}; all nodes must be upgraded",
+                DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_PROJECTION_READ, ctx.version);
+
+        flags |= 128;
+    }
+
     writeIntBinary(flags, ctx.out);
+    if (reads_projection_parts)
+        writeStringBinary(getParts().front().data_part->name, ctx.out);
     if (table_expression_modifiers && table_expression_modifiers->hasSampleSizeRatio())
         serializeRational(*table_expression_modifiers->getSampleSizeRatio(), ctx.out);
 
@@ -8721,6 +8745,10 @@ std::unique_ptr<IQueryPlanStep> ReadFromMergeTree::deserialize(Deserialization &
     const bool enable_parallel_reading = flags & 32;
     /// Step version 0 never wrote bit 64; read it only from a peer that knows the flag.
     const bool query_condition_cache_disabled = ctx.step_version >= 1 && (flags & 64);
+    const bool reads_projection = ctx.step_version >= 2 && (flags & 128);
+    String projection_name;
+    if (reads_projection)
+        readStringBinary(projection_name, ctx.in);
 
     std::optional<TableExpressionModifiers::Rational> sample_size_ratio;
     std::optional<TableExpressionModifiers::Rational> sample_offset_ratio;
@@ -8803,20 +8831,48 @@ std::unique_ptr<IQueryPlanStep> ReadFromMergeTree::deserialize(Deserialization &
         ctx.context->getQueryContext()->addQueryAccessInfo(storage_ptr->getStorageID(), column_names);
 
     MergeTreeData & table = *merge_tree;
-    MergeTreeDataSelectExecutor executor(table);
 
     const auto metadata_snapshot = table.getInMemoryMetadataPtr(ctx.context, false);
     StorageSnapshotPtr storage_snapshot = table.getStorageSnapshot(metadata_snapshot, ctx.context);
     const auto & snapshot_data = assert_cast<const MergeTreeData::SnapshotData &>(*storage_snapshot->data);
+
+    RangesInDataPartsPtr parts = snapshot_data.parts;
+    MergeTreeData::MutationsSnapshotPtr mutations_snapshot = snapshot_data.mutations_snapshot;
+    const ProjectionDescription * projection = nullptr;
+    if (reads_projection)
+    {
+        /// The projection can be dropped after the plan was serialized, so this is a regular error.
+        if (!metadata_snapshot->projections.has(projection_name))
+            throw Exception(ErrorCodes::NO_SUCH_PROJECTION_IN_TABLE,
+                "The projection {} of table {} read by the query plan does not exist", projection_name, table_id.getNameForLogs());
+        projection = &metadata_snapshot->projections.get(projection_name);
+
+        /// The same projection parts as `analyzeProjectionCandidate` reads. A bucketed read reads only the parts
+        /// the coordinator chose; one it chose that is missing here is an error, see `initializePipeline`.
+        auto projection_parts = std::make_shared<RangesInDataParts>();
+        for (const auto & part : *parts)
+        {
+            const auto & part_projections = part.data_part->getProjectionParts();
+            auto it = part_projections.find(projection_name);
+            if (it != part_projections.end() && !it->second->is_broken)
+                projection_parts->push_back(RangesInDataPart(
+                    it->second, part.data_part, part.part_index_in_query, part.part_starting_offset_in_query));
+        }
+        parts = std::move(projection_parts);
+        storage_snapshot = std::make_shared<StorageSnapshot>(table, projection->metadata);
+        /// A projection read applies no mutations, like the one `optimizeUseNormalProjections` builds.
+        mutations_snapshot = mutations_snapshot->cloneEmpty();
+    }
 
     if (query_info.row_level_filter)
         checkFilterInputsMatchTable(query_info.row_level_filter->actions, *storage_snapshot, table_id);
     if (query_info.prewhere_info)
         checkFilterInputsMatchTable(query_info.prewhere_info->prewhere_actions, *storage_snapshot, table_id);
 
+    MergeTreeDataSelectExecutor executor(table, projection);
     auto step = executor.readFromParts(
-        snapshot_data.parts,
-        snapshot_data.mutations_snapshot,
+        parts,
+        mutations_snapshot,
         column_names,
         storage_snapshot,
         query_info,
@@ -8891,10 +8947,13 @@ void registerReadFromMergeTreeStep(QueryPlanStepRegistry & registry);
 void registerReadFromMergeTreeStep(QueryPlanStepRegistry & registry)
 {
     /// Version 1 carries the `allow_query_condition_cache` flag bit (bit 64 of the flags byte).
+    /// Version 2 carries the name of the projection a read reads (bit 128 of the flags byte).
     registry.registerStep(
         "ReadFromMergeTree",
         ReadFromMergeTree::deserialize,
-        {{0, 0}, {1, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_QUERY_CONDITION_CACHE_FLAG}});
+        {{0, 0},
+         {1, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_QUERY_CONDITION_CACHE_FLAG},
+         {2, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_PROJECTION_READ}});
 }
 
 }

@@ -63,6 +63,7 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int LOGICAL_ERROR;
+    extern const int NOT_IMPLEMENTED;
     extern const int SUPPORT_IS_DISABLED;
     extern const int INVALID_SETTING_VALUE;
 }
@@ -211,6 +212,8 @@ void tryMakeDistributedJoin(QueryPlan::Node & node, QueryPlan::Nodes & nodes, co
 void tryMakeDistributedAggregation(QueryPlan::Node & node, QueryPlan::Nodes & nodes, const QueryPlanOptimizationSettings & optimization_settings);
 void tryMakeDistributedSorting(const Stack & stack, QueryPlan::Node & node, QueryPlan::Nodes & nodes, const QueryPlanOptimizationSettings & optimization_settings);
 void tryMakeDistributedRead(QueryPlan::Node & node, QueryPlan::Nodes & nodes, const QueryPlanOptimizationSettings & optimization_settings);
+void tryMakeDistributedProjectionUnion(QueryPlan::Node & node, QueryPlan::Nodes & nodes, const QueryPlanOptimizationSettings & optimization_settings);
+bool isPartialAggregationInProjectionUnion(const Stack & stack);
 void tryReplaceScatterGatherWithShuffle(QueryPlan::Node * node);
 void optimizeExchanges(QueryPlan::Node & root, const QueryPlanOptimizationSettings & optimization_settings);
 void materializeConstantsForSetOperationBranches(QueryPlan::Node & root, QueryPlan::Nodes & nodes);
@@ -441,13 +444,12 @@ std::optional<PreformattedMessage> getReasonChildPlanSetsCannotBeShipped(QueryPl
 std::optional<PreformattedMessage>
 getReasonPlanCannotBeDistributed(QueryPlan::Node & root, const QueryPlanOptimizationSettings & optimization_settings)
 {
-    /// A distributed read is bucketed and pinned to the coordinator's part list, so it cannot be
-    /// served from a projection (`ReadFromMergeTree::serialize` refuses it) and
-    /// `disableProjectionsForDistributedPlan` turns projection rewrites off for a distributed plan.
-    /// A query that forces a projection therefore cannot be distributed. Settings only, so it goes first.
+    /// `disableProjectionsForDistributedPlan` turns the implicit projections off for a distributed plan, and the
+    /// forced projection can be one of them. A query that forces a projection therefore cannot be
+    /// distributed. Settings only, so it goes first.
     if (optimization_settings.force_use_projection || !optimization_settings.force_projection_name.empty())
         return PreformattedMessage::create(
-            "make_distributed_plan cannot use a forced projection: a distributed read is bucketed and cannot be served from a projection");
+            "make_distributed_plan cannot use a forced projection: a distributed plan does not use implicit projections");
 
     /// One walk over the main tree, stopping at the first reason. The order of the checks inside
     /// `getReasonNodeCannotBeDistributed` decides which reason a plan with several defects reports.
@@ -1057,6 +1059,29 @@ void tryMakeDistributedSorting(const Stack & stack, QueryPlan::Node & node, Quer
     node = std::move(gather_node);
 }
 
+/// A read that is not bucketed is planned again where it runs, over the parts of that node. For a projection read, a part
+/// that has the projection here but not there would be skipped there, and its rows lost. So a projection read too small
+/// to distribute gets one bucket, which pins it to the parts selected here, without an exchange. A projection read that
+/// selects nothing is left to `tryMakeDistributedProjectionUnion`, which also needs to see it.
+static void pinProjectionReadToOneBucket(ReadFromMergeTree & read)
+{
+    if (!read.readsProjectionParts() || read.getDistributedReadBucketCount() > 0)
+        return;
+
+    auto analysis = read.getOrCreateAnalyzedResult();
+    if (!analysis || analysis->parts_with_ranges.empty())
+        return;
+
+    if (!read.supportsBucketedRead())
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+            "make_distributed_plan cannot read a projection of table {}: the read cannot be bucketed",
+            read.getMergeTreeData().getStorageID().getNameForLogs());
+
+    const size_t actual_buckets = read.setupDistributedReadBuckets(1, MAX_DISTRIBUTED_PLAN_BUCKET_COUNT);
+    if (actual_buckets != 1)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "A projection read has {} buckets instead of 1", actual_buckets);
+}
+
 /// Replaces ReadFromMergeTree step with a subtree like this:
 ///
 ///   GatherExchange
@@ -1084,7 +1109,10 @@ void tryMakeDistributedRead(QueryPlan::Node & node, QueryPlan::Nodes & nodes, co
         /// TODO: implement better logic for choosing number of parallel readers
         auto analysis_result = read_from_merge_tree_step->getOrCreateAnalyzedResult();
         if (analysis_result && analysis_result->selected_rows <= optimization_settings.distributed_plan_max_rows_to_broadcast)
+        {
+            pinProjectionReadToOneBucket(*read_from_merge_tree_step);
             return;
+        }
 
         if (configured_bucket_count == 0)
         {
@@ -1100,7 +1128,10 @@ void tryMakeDistributedRead(QueryPlan::Node & node, QueryPlan::Nodes & nodes, co
         const size_t actual_buckets = read_from_merge_tree_step->setupDistributedReadBuckets(
             bucket_count, MAX_DISTRIBUTED_PLAN_BUCKET_COUNT);
         if (actual_buckets == 0)
+        {
+            pinProjectionReadToOneBucket(*read_from_merge_tree_step);
             return;
+        }
         bucket_count = actual_buckets;
     }
     else if (read_from_object_storage_step)
@@ -1134,6 +1165,172 @@ void tryMakeDistributedRead(QueryPlan::Node & node, QueryPlan::Nodes & nodes, co
     node = std::move(gather_node);
 }
 
+
+namespace
+{
+
+/// A branch of the `Union` that `optimizeUseNormalProjections` or `optimizeUseAggregateProjections` builds: a read under
+/// `Expression` and `Filter` steps and a partial aggregation, and the gather `tryMakeDistributedRead` put right above
+/// the read, if any.
+struct ProjectionUnionBranch
+{
+    /// The link to the read node, or to the gather above it.
+    QueryPlan::Node ** read_link = nullptr;
+    QueryPlan::Node * read_node = nullptr;
+    ReadFromMergeTree * read = nullptr;
+    bool gathered = false;
+    /// Whether a gather can be moved above all steps of the branch.
+    bool hoistable = true;
+};
+
+std::optional<ProjectionUnionBranch> findProjectionUnionBranch(QueryPlan::Node *& branch_root)
+{
+    ProjectionUnionBranch branch;
+    QueryPlan::Node ** link = &branch_root;
+    while ((*link)->children.size() == 1)
+    {
+        const auto * step = (*link)->step.get();
+        if (const auto * aggregating = typeid_cast<const AggregatingStep *>(step))
+        {
+            /// The partial aggregation of the parts without an aggregate projection: its states are merged above the union.
+            if (aggregating->getFinal())
+                return {};
+        }
+        else if (typeid_cast<const ExpressionStep *>(step) || typeid_cast<const FilterStep *>(step))
+            branch.hoistable = branch.hoistable && canHoistGatherThroughStep(*step);
+        else
+            break;
+        link = &(*link)->children.front();
+    }
+
+    branch.read_link = link;
+    branch.read_node = *link;
+    if (const auto * gather = typeid_cast<const GatherExchangeStep *>((*link)->step.get()))
+    {
+        if (gather->getMaintainSortDescription() || (*link)->children.size() != 1)
+            return {};
+        branch.gathered = true;
+        branch.read_node = (*link)->children.front();
+    }
+
+    branch.read = typeid_cast<ReadFromMergeTree *>(branch.read_node->step.get());
+    if (!branch.read || !branch.read_node->children.empty())
+        return {};
+    return branch;
+}
+
+}
+
+bool isPartialAggregationInProjectionUnion(const Stack & stack)
+{
+    if (stack.size() < 2)
+        return false;
+
+    const auto * node = stack.back().node;
+    const auto * aggregating = typeid_cast<const AggregatingStep *>(node->step.get());
+    const auto & parent = *stack[stack.size() - 2].node;
+    if (!aggregating || aggregating->getFinal() || !typeid_cast<const UnionStep *>(parent.step.get()) || parent.children.size() != 2)
+        return false;
+
+    QueryPlan::Node * sibling = parent.children[0] == node ? parent.children[1] : parent.children[0];
+    auto branch = findProjectionUnionBranch(sibling);
+    return branch && branch->read->readsProjectionParts();
+}
+
+/// `optimizeUseNormalProjections` reads the parts that have the projection from it, and the other parts from the table:
+///
+///   Union
+///     Filter
+///       ReadFromMergeTree (the parts without the projection)
+///     Expression
+///       ReadFromMergeTree (the projection parts)
+///
+/// A read that is not bucketed is planned again where it runs, over all parts of that node, so it would also read the
+/// parts the other branch reads. Both reads are therefore bucketed, which pins them to the marks selected here. If they
+/// are big enough to distribute, they get the same number of buckets and one gather above the union, so that the
+/// steps above it run in the tasks that read:
+///
+///   GatherExchange
+///     Union
+///       Filter
+///         ReadFromMergeTree (bucket i)
+///       Expression
+///         ReadFromMergeTree (bucket i)
+///
+/// `optimizeUseAggregateProjections` builds the same union, with a partial aggregation of the parts without the projection
+/// in the branch of the table. It runs with the reads, and its states are merged above the union with those of the
+/// projection; see `isPartialAggregationInProjectionUnion`, which keeps it from being distributed by itself.
+///
+/// Otherwise, a read that is not bucketed yet gets a single bucket, and the plan keeps its shape.
+void tryMakeDistributedProjectionUnion(QueryPlan::Node & node, QueryPlan::Nodes & nodes, const QueryPlanOptimizationSettings & optimization_settings)
+{
+    if (!typeid_cast<const UnionStep *>(node.step.get()) || node.children.size() != 2)
+        return;
+
+    auto first = findProjectionUnionBranch(node.children[0]);
+    auto second = findProjectionUnionBranch(node.children[1]);
+    if (!first || !second || first->read->readsProjectionParts() == second->read->readsProjectionParts()
+        || &first->read->getMergeTreeData() != &second->read->getMergeTreeData())
+        return;
+
+    auto & table_branch = first->read->readsProjectionParts() ? *second : *first;
+    table_branch.read->setReadAlongsideProjection();
+
+    size_t total_rows = 0;
+    for (auto * branch : {&*first, &*second})
+    {
+        auto analysis = branch->read->getOrCreateAnalyzedResult();
+        if (!analysis || analysis->parts_with_ranges.empty())
+        {
+            /// The projection may select no marks. A bucketed read needs some, and a read that is not bucketed reads the
+            /// parts the node has.
+            chassert(!branch->gathered);
+            branch->read_node->step = std::make_unique<ReadNothingStep>(branch->read->getOutputHeader());
+            branch->read = nullptr;
+            continue;
+        }
+
+        if (!branch->read->supportsBucketedRead())
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                "make_distributed_plan cannot read table {} both from the table and from a projection: the read cannot be bucketed",
+                branch->read->getMergeTreeData().getStorageID().getNameForLogs());
+
+        total_rows += analysis->selected_rows;
+    }
+
+    const bool distribute = first->hoistable && second->hoistable
+        && total_rows > optimization_settings.distributed_plan_max_rows_to_broadcast;
+    size_t bucket_count = 1;
+    if (distribute)
+    {
+        bucket_count = optimization_settings.distributed_plan_default_reader_bucket_count;
+        if (bucket_count == 0)
+            bucket_count = chooseReaderBucketCount(total_rows, optimization_settings);
+    }
+
+    for (auto * branch : {&*first, &*second})
+    {
+        if (!branch->read || (branch->gathered && !distribute))
+            continue;
+
+        if (branch->gathered)
+            *branch->read_link = branch->read_node;
+
+        const size_t actual_buckets = branch->read->setupDistributedReadBuckets(bucket_count, MAX_DISTRIBUTED_PLAN_BUCKET_COUNT);
+        if (actual_buckets != bucket_count)
+            throw Exception(ErrorCodes::LOGICAL_ERROR,
+                "A read alongside a projection has {} buckets instead of {}", actual_buckets, bucket_count);
+    }
+
+    if (!distribute)
+        return;
+
+    auto & union_node = nodes.emplace_back();
+    union_node.step = std::move(node.step);
+    union_node.children = std::move(node.children);
+    node.step = std::make_unique<GatherExchangeStep>(union_node.step->getOutputHeader(), bucket_count);
+    node.children = {&union_node};
+}
 
 /// If there is a Scatter step on top of Gather step then they can be replaced with Shuffle step that just
 /// repartitions data from the source set of buckets to the destination set of buckets.
