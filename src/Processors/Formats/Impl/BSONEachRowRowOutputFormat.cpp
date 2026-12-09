@@ -133,6 +133,14 @@ static void writeBSONBigInteger(const IColumn & column, size_t row_num, const St
     writeBinaryLittleEndian(assert_cast<const ColumnType &>(column).getElement(row_num), buf);
 }
 
+const ISerialization & BSONEachRowRowOutputFormat::getMapKeySerialization(const DataTypePtr & key_type)
+{
+    auto & serialization = map_key_serializations[key_type];
+    if (!serialization)
+        serialization = key_type->getDefaultSerialization();
+    return *serialization;
+}
+
 size_t BSONEachRowRowOutputFormat::countBSONFieldSize(const IColumn & column, const DataTypePtr & data_type, size_t row_num, const String & name)
 {
     size_t size = 1; // Field type
@@ -284,9 +292,10 @@ size_t BSONEachRowRowOutputFormat::countBSONFieldSize(const IColumn & column, co
             WriteBufferFromOwnString buf;
             size_t document_index = nested_document_sizes.size();
             nested_document_sizes.push_back(0);
+            const auto & key_serialization = getMapKeySerialization(key_type);
             for (size_t i = 0; i < map_size; ++i)
             {
-                key_type->getDefaultSerialization()->serializeText(*key_column, offset + i, buf, settings);
+                key_serialization.serializeText(*key_column, offset + i, buf, settings);
                 auto s = countBSONFieldSize(*value_column, value_type, offset + i, toValidUTF8String(buf.str()));
                 document_size += s;
                 buf.restart();
@@ -528,9 +537,10 @@ void BSONEachRowRowOutputFormat::serializeField(const IColumn & column, const Da
             writeBSONSize(nested_document_sizes[next_nested_document++], out);
 
             WriteBufferFromOwnString buf;
+            const auto & key_serialization = getMapKeySerialization(key_type);
             for (size_t i = 0; i < map_size; ++i)
             {
-                key_type->getDefaultSerialization()->serializeText(*key_column, offset + i, buf, settings);
+                key_serialization.serializeText(*key_column, offset + i, buf, settings);
                 serializeField(*value_column, value_type, offset + i, toValidUTF8String(buf.str()));
                 buf.restart();
             }
