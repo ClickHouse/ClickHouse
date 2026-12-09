@@ -9,6 +9,7 @@
 #include <Common/Exception.h>
 #include <Common/logger_useful.h>
 
+#include <expected>
 #include <filesystem>
 
 namespace fs = std::filesystem;
@@ -82,7 +83,7 @@ void appendEntries(IDisk & disk, const std::string & log_path, EntryType entry_t
     buf->sync();
 }
 
-void writeLog(IDisk & disk, const std::string & log_path, const StoredObjects & pending)
+void rewriteLog(IDisk & disk, const std::string & log_path, const StoredObjects & pending)
 {
     const auto tmp_path = log_path + ".tmp";
 
@@ -100,14 +101,11 @@ void writeLog(IDisk & disk, const std::string & log_path, const StoredObjects & 
     disk.replaceFile(tmp_path, log_path);
 }
 
-/// Returns true if the log has to be rewritten: it is of an older version or ends with a truncated entry.
-bool readLog(IDisk & disk, const std::string & log_path, const LoggerPtr & log, InMemoryRemovalQueue & queue, size_t & stale_entries)
+std::expected<void, std::string> readLog(IDisk & disk, const std::string & log_path, const LoggerPtr & log, InMemoryRemovalQueue & queue, size_t & stale_entries)
 {
     auto buf = disk.readFileIfExists(log_path, ReadSettings{});
     if (!buf)
-        return false;
-
-    bool needs_compaction = false;
+        return {};
 
     UInt32 version = 0;
     try
@@ -116,15 +114,11 @@ bool readLog(IDisk & disk, const std::string & log_path, const LoggerPtr & log, 
     }
     catch (...)
     {
-        LOG_WARNING(log, "Truncated version header in {}, starting with empty queue: {}", log_path, getCurrentExceptionMessage(false));
-        return true;
+        return std::unexpected(fmt::format("Cannot read the version header: {}", getCurrentExceptionMessage(false)));
     }
 
     if (version > CURRENT_VERSION)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Unsupported removal log version: {}", version);
-
-    if (version != CURRENT_VERSION)
-        needs_compaction = true;
 
     while (!buf->eof())
     {
@@ -135,9 +129,7 @@ bool readLog(IDisk & disk, const std::string & log_path, const LoggerPtr & log, 
         }
         catch (...)
         {
-            LOG_WARNING(log, "Cannot read entry in {}: {}", log_path, getCurrentExceptionMessage(false));
-            needs_compaction = true;
-            break;
+            return std::unexpected(fmt::format("Cannot read an entry: {}", getCurrentExceptionMessage(false)));
         }
 
         if (entry.type == EntryType::ADD)
@@ -155,7 +147,7 @@ bool readLog(IDisk & disk, const std::string & log_path, const LoggerPtr & log, 
         }
     }
 
-    return needs_compaction;
+    return {};
 }
 
 }
@@ -175,8 +167,11 @@ void PersistentRemovalQueue::load()
     if (!disk->existsDirectory(directory))
         disk->createDirectory(directory);
 
-    if (readLog(*disk, log_path, log, queue, stale_entries))
+    if (auto result = readLog(*disk, log_path, log, queue, stale_entries); !result)
+    {
+        LOG_WARNING(log, "Cannot read {}: {}. Rewriting it with the {} blobs loaded so far", log_path, result.error(), queue.size());
         compactLog();
+    }
 
     LOG_INFO(log, "Loaded {} blobs pending removal from {}", queue.size(), log_path);
 }
@@ -238,7 +233,7 @@ void PersistentRemovalQueue::appendToLog(bool removed, const StoredObjects & blo
 
 void PersistentRemovalQueue::compactLog()
 {
-    writeLog(*disk, log_path, queue.takeFirst(0));
+    rewriteLog(*disk, log_path, queue.takeFirst(0));
     stale_entries = 0;
 }
 
