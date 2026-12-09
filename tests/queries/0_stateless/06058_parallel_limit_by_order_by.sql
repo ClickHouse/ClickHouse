@@ -136,11 +136,14 @@ WHERE explain LIKE '%Merge sorted partitions of LIMIT BY%';
 SELECT 'read in order', count() FROM (EXPLAIN SELECT k, u64 FROM limit_by_order ORDER BY id LIMIT 1 BY k
 SETTINGS optimize_read_in_order = 1, optimize_sorting_by_input_stream_properties = 1) WHERE explain LIKE '%Merge sorted partitions of LIMIT BY%';
 -- A table read in a prefix of the sort order is partitioned too, and every stream only sorts its rows that tie
--- on the prefix before the scatter.
-SELECT 'read in a prefix order', count(), sum(cityHash64(k, id, u64)) FROM (SELECT k, id, u64 FROM limit_by_order ORDER BY id, u64 LIMIT 2 OFFSET 1 BY k)
+-- on the prefix before the scatter. Every prefix value has two rows of every key, so the rest of the order
+-- decides which of them come first.
+CREATE TABLE limit_by_prefix (p UInt64, k UInt64, v UInt64) ENGINE = MergeTree ORDER BY p SETTINGS index_granularity = 1024;
+INSERT INTO limit_by_prefix SELECT intDiv(number, 100), number % 50, cityHash64(number) FROM numbers(20000);
+SELECT 'read in a prefix order', count(), sum(cityHash64(k, p, v)) FROM (SELECT k, p, v FROM limit_by_prefix ORDER BY p, v LIMIT 2 OFFSET 1 BY k)
 SETTINGS optimize_read_in_order = 1, optimize_sorting_by_input_stream_properties = 1;
 SELECT 'finished per stream', countIf(explain LIKE '%FinishSortingTransform%') > 0, countIf(explain LIKE '%ScatterByPartitionTransform%') > 0
-FROM (EXPLAIN PIPELINE SELECT k, id, u64 FROM limit_by_order ORDER BY id, u64 LIMIT 1 BY k
+FROM (EXPLAIN PIPELINE SELECT k, p, v FROM limit_by_prefix ORDER BY p, v LIMIT 1 BY k
 SETTINGS optimize_read_in_order = 1, optimize_sorting_by_input_stream_properties = 1);
 -- A table read in an order that starts with the keys is not partitioned: every stream keeps the first rows of
 -- its groups exactly, and the merge of the streams holds only a block of each.
@@ -162,13 +165,13 @@ WHERE explain LIKE '%Merge sorted partitions of LIMIT BY%';
 SELECT k, u64 FROM limit_by_order ORDER BY u64 LIMIT 1 BY k SETTINGS max_rows_to_sort = 100; -- { serverError TOO_MANY_ROWS_OR_BYTES }
 SELECT k, u64 FROM limit_by_order ORDER BY u64 LIMIT 1 BY k SETTINGS max_rows_to_sort = 100, allow_parallel_limit_by = 0; -- { serverError TOO_MANY_ROWS_OR_BYTES }
 SELECT 'break', count() FROM (SELECT k, u64 FROM limit_by_order ORDER BY u64 LIMIT 1 BY k SETTINGS max_rows_to_sort = 100, sort_overflow_mode = 'break');
--- An outer `LIMIT` reads only the first rows of the merge.
-SELECT 'outer LIMIT', count() FROM (EXPLAIN SELECT k, u64 FROM limit_by_order ORDER BY u64 LIMIT 1 BY k LIMIT 10)
-WHERE explain LIKE '%Merge sorted partitions of LIMIT BY%';
 -- A table read in the sort order is only merged without the partitions, which checks no size limits, so it
 -- checks none with them either.
 SELECT 'size limits, read in order', count() FROM (SELECT k, u64 FROM limit_by_order ORDER BY id LIMIT 1 BY k)
 SETTINGS max_rows_to_sort = 100, optimize_read_in_order = 1, optimize_sorting_by_input_stream_properties = 1;
+-- An outer `LIMIT` reads only the first rows of the merge.
+SELECT 'outer LIMIT', count() FROM (EXPLAIN SELECT k, u64 FROM limit_by_order ORDER BY u64 LIMIT 1 BY k LIMIT 10)
+WHERE explain LIKE '%Merge sorted partitions of LIMIT BY%';
 -- A stateful function would see fewer rows after the `LIMIT BY`.
 SELECT 'stateful function', count() FROM (EXPLAIN SELECT k, u64, rowNumberInAllBlocks() FROM limit_by_order ORDER BY u64 LIMIT 1 BY k)
 WHERE explain LIKE '%Merge sorted partitions of LIMIT BY%';
@@ -186,3 +189,4 @@ WHERE explain LIKE '%Merge sorted partitions of LIMIT BY%';
 
 DROP TABLE limit_by_order;
 DROP TABLE limit_by_ties;
+DROP TABLE limit_by_prefix;

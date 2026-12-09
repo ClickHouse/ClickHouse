@@ -42,7 +42,7 @@ limit before the scatter	2
 without the hint	1
 computed key	1
 read in order	1
-read in a prefix order	200	539350153976895954
+read in a prefix order	100	16570811917353327051
 finished per stream	1	1
 read in order, keys lead	0
 one thread	0

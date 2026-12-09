@@ -38,7 +38,7 @@ SETTINGS log_comment = '06063_parallel_limit_by_key_and_sort_types/paused';
 -- `LowCardinality` columns through their dictionaries.
 SELECT 'Float64', count(), sum(cityHash64(k, o)) FROM (SELECT number % 100 AS k, if(number % 11 = 0, nan, if(number % 13 = 0, -0., (cityHash64(number) % 2001)::Float64 - 999.5)) AS o FROM numbers_mt(20000) ORDER BY o LIMIT 2 OFFSET 1 BY k);
 SELECT 'Float64 DESC', count(), sum(cityHash64(k, o)) FROM (SELECT number % 100 AS k, if(number % 11 = 0, nan, if(number % 13 = 0, -0., (cityHash64(number) % 2001)::Float64 - 999.5)) AS o FROM numbers_mt(20000) ORDER BY o DESC LIMIT 2 OFFSET 1 BY k);
-SELECT 'Float32 NULLS FIRST', count(), sum(cityHash64(k, o)) FROM (SELECT number % 100 AS k, if(number % 11 = 0, nan, toFloat32(toInt32(cityHash64(number) % 1000) - 500)) AS o FROM numbers_mt(20000) ORDER BY o NULLS FIRST LIMIT 2 OFFSET 1 BY k);
+SELECT 'Float32 NULLS FIRST', count(), sum(cityHash64(k, o)) FROM (SELECT number % 100 AS k, if(number % 11 = 0, toFloat32(nan), toFloat32(toInt32(cityHash64(number) % 1000) - 500)) AS o FROM numbers_mt(20000) ORDER BY o NULLS FIRST LIMIT 2 OFFSET 1 BY k);
 SELECT 'Int128 DESC', count(), sum(cityHash64(k, o)) FROM (SELECT number % 100 AS k, toInt128(cityHash64(number) % 1000) * if(number % 2 = 0, 1, -1) * toInt128('18446744073709551616') AS o FROM numbers_mt(20000) ORDER BY o DESC LIMIT 2 OFFSET 1 BY k);
 SELECT 'UInt256', count(), sum(cityHash64(k, o)) FROM (SELECT number % 100 AS k, toUInt256(cityHash64(number) % 1000) AS o FROM numbers_mt(20000) ORDER BY o LIMIT 2 OFFSET 1 BY k);
 SELECT 'String', count(), sum(cityHash64(k, o)) FROM (SELECT number % 100 AS k, toString(cityHash64(number) % 100000) AS o FROM numbers_mt(20000) ORDER BY o LIMIT 2 OFFSET 1 BY k);
