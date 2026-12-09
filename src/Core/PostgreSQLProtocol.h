@@ -2065,7 +2065,6 @@ public:
         catch (const Exception &)
         {
             /// The same reply for every failure, so that it reveals neither whether the user exists nor how it authenticates.
-            /// Only the log shows the reason.
             mt.send(Messaging::ErrorOrNoticeResponse(Messaging::ErrorOrNoticeResponse::ERROR, "28P01", "Invalid user or password"), true);
             throw;
         }
