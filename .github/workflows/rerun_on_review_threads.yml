@@ -138,12 +138,13 @@ jobs:
           # Phase 2: the suites whose latest `Code Review` attempt failed (the
           # recorded gate block), 50 per query. "Code Review" is hard-coded in the
           # filter, like the bot login above: keep it in sync with CODE_REVIEW_JOB_NAME.
+          # `set -e` does not reach into `$(...)`, so a failed batch exits explicitly.
           failed_suites=$(awk 'NF && $1 != "-" {print $1}' <<< "$suites" \
             | jq -R . | jq -sc '.[range(0; length; 50):][:50]' \
             | while read -r ids; do
                 gh api graphql -f query="query { nodes(ids: $ids) { ... on CheckSuite { id
-                  checkRuns(first: 1, filterBy: {checkName: \"Code Review\"}) { nodes { conclusion } } } } }" \
-                  --jq '.data.nodes[] | select(.checkRuns.nodes[0].conclusion == "FAILURE") | .id'
+                  checkRuns(first: 1, filterBy: {checkName: \"Code Review\", checkType: LATEST}) { nodes { conclusion } } } } }" \
+                  --jq '.data.nodes[] | select(.checkRuns.nodes[0].conclusion == "FAILURE") | .id' || exit 1
               done)
           candidates=$(awk 'NR == FNR { failed[$1]; next } $1 == "-" || $1 in failed { print $2, $3 }' \
             <(printf '%s\n' "$failed_suites") <(printf '%s\n' "$suites") | sort -u)
