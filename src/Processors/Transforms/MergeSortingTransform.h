@@ -68,6 +68,9 @@ private:
     SpillableAdapter<MergeSortingTransform> spillable{*this};
     ISpillable * const spillable_ptr = &spillable;
     size_t max_bytes_before_remerge;
+    /// Whether the bytes of the rows a re-merge would keep can be found without visiting the elements of an array in
+    /// them (`MergeSorter::canCountRowBytes`); otherwise the threshold is not lowered.
+    bool row_bytes_countable = true;
     /// Rows of the chunks accumulated since the previous re-merge or spill: before and after the partial sort.
     size_t sort_input_rows = 0;
     size_t rows_after_partial_sort = 0;

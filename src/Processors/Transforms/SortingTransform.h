@@ -49,8 +49,17 @@ public:
     /// Returns the row limit, reduced by the optional byte target using the input's average row size.
     [[nodiscard]] size_t getMaxMergedBlockSize() const { return max_merged_block_size; }
 
+    /// Whether the bytes of the rows of every column of the header can be found in time independent of the size
+    /// of the arrays in them, as `byteSizeOfMergedRows` needs: the column is made only of numbers, `Decimal`,
+    /// `FixedString`, `String`, `Nullable`, `Tuple`, `Array` and `Map` of those, with `LowCardinality`, `Sparse` and
+    /// `Replicated` columns only around a column that holds no `Array`. With a column of any other type the sort
+    /// keeps the full re-merge threshold.
+    static bool canCountRowBytes(const Block & header);
+
     /// The bytes the first `rows` rows of the merge would occupy (`IColumn::byteSizeAt` of their columns), found
-    /// without copying them, stopping once past `max_bytes`; fixed-size rows are not visited. Nothing is kept per row.
+    /// without copying them, stopping once past `max_bytes`; fixed-size rows are not visited, and the elements of
+    /// an `Array` are counted by its offsets. Nothing is kept per row. Only for a header `canCountRowBytes` accepts;
+    /// returns `size_t(-1)`, more than any room, if the chunks hold a column it does not accept.
     static size_t byteSizeOfMergedRows(
         const Block & header,
         const Chunks & chunks,

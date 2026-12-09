@@ -8,9 +8,13 @@
 
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnFixedSizeHelper.h>
+#include <Columns/ColumnLowCardinality.h>
+#include <Columns/ColumnMap.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnReplicated.h>
+#include <Columns/ColumnSparse.h>
 #include <Columns/ColumnString.h>
+#include <Columns/ColumnTuple.h>
 #include <Columns/IColumn.h>
 #include <Core/SortDescription.h>
 #include <Core/SortCursor.h>
@@ -236,24 +240,130 @@ MergeSorter::GroupLimitedRows MergeSorter::insertRowsWithinGroupLimit(
 
 namespace
 {
-    /// The bytes of a row of a column, as `IColumn::byteSizeAt` counts them. For an array of strings without a
-    /// call per nested string: that costs a scan of the array.
-    size_t bytesOfRow(const IColumn & column, size_t row)
+    /// How the bytes of the rows of a column are counted.
+    enum class Counting
     {
+        /// By offsets, without `IColumn::byteSizeAt` of anything but fixed-size values.
+        ByOffsets,
+        /// The same, with one `IColumn::byteSizeAt` per row for a `LowCardinality`, `Sparse` or `Replicated` column,
+        /// which then holds no array.
+        ByByteSizeAt,
+        /// Neither: a column of a kind the two do not cover, or an `Array` of elements counted neither way.
+        NotAtAll,
+    };
+
+    /// Whether the column is an `Array` or a `Map`, or holds one: then `IColumn::byteSizeAt` of its row visits the
+    /// elements of the array.
+    bool holdsArray(const IColumn & column)
+    {
+        if (checkAndGetColumn<ColumnArray>(&column) || checkAndGetColumn<ColumnMap>(&column))
+            return true;
+        if (const auto * nullable = checkAndGetColumn<ColumnNullable>(&column))
+            return holdsArray(nullable->getNestedColumn());
+        if (const auto * tuple = checkAndGetColumn<ColumnTuple>(&column))
+            for (const auto & element : tuple->getColumns())
+                if (holdsArray(*element))
+                    return true;
+        return false;
+    }
+
+    Counting countingOf(const IColumn & column);
+
+    /// The counting of a `LowCardinality`, `Sparse` or `Replicated` column: the bytes of its row are what
+    /// `IColumn::byteSizeAt` finds through the column nested in it, as that is what its own `byteSizeAt` calls.
+    /// One call per row takes time per row only if the nested column holds no `Array`.
+    Counting countingOfWrapped(const IColumn & nested)
+    {
+        const Counting nested_counting = countingOf(nested);
+        if (nested_counting == Counting::NotAtAll)
+            return Counting::NotAtAll;
+        /// An `Array` in the nested column would be visited by every call.
+        if (nested_counting == Counting::ByOffsets && holdsArray(nested))
+            return Counting::NotAtAll;
+        return Counting::ByByteSizeAt;
+    }
+
+    /// A column counted by offsets is made only of numbers, `Decimal`, `FixedString`, `String`, `Nullable`, `Tuple`,
+    /// `Array` and `Map` of those. `IColumn::byteSizeAt` of an `Array` visits every element, and takes time without
+    /// taking bytes for empty `Tuple`s: an `Array` of elements not counted by offsets is not counted at all.
+    Counting countingOf(const IColumn & column)
+    {
+        if (column.isFixedAndContiguous() || checkAndGetColumn<ColumnString>(&column))
+            return Counting::ByOffsets;
+        if (const auto * array = checkAndGetColumn<ColumnArray>(&column))
+            return countingOf(array->getData()) == Counting::ByOffsets ? Counting::ByOffsets : Counting::NotAtAll;
+        if (const auto * map = checkAndGetColumn<ColumnMap>(&column))
+            return countingOf(map->getNestedColumn());
+        if (const auto * nullable = checkAndGetColumn<ColumnNullable>(&column))
+            return countingOf(nullable->getNestedColumn());
+        if (const auto * tuple = checkAndGetColumn<ColumnTuple>(&column))
+        {
+            Counting res = Counting::ByOffsets;
+            for (const auto & element : tuple->getColumns())
+                res = std::max(res, countingOf(*element));
+            return res;
+        }
+        if (const auto * low_cardinality = checkAndGetColumn<ColumnLowCardinality>(&column))
+            return countingOfWrapped(*low_cardinality->getDictionary().getNestedColumn());
+        if (const auto * sparse = checkAndGetColumn<ColumnSparse>(&column))
+            return countingOfWrapped(*sparse->getValuesPtr());
+        if (const auto * replicated = checkAndGetColumn<ColumnReplicated>(&column))
+            return countingOfWrapped(*replicated->getNestedColumn());
+        return Counting::NotAtAll;
+    }
+
+    /// The bytes `IColumn::byteSizeAt` counts for the rows [begin, end) of a column not counted `NotAtAll`.
+    size_t bytesOfRows(const IColumn & column, size_t begin, size_t end)
+    {
+        if (begin == end)
+            return 0;
+
+        /// Numbers, `Decimal` and `FixedString`: the same bytes for every row.
+        if (column.isFixedAndContiguous())
+            return (end - begin) * column.byteSizeAt(begin);
+
+        if (const auto * strings = checkAndGetColumn<ColumnString>(&column))
+        {
+            const auto & offsets = strings->getOffsets();
+            /// The offset, the bytes and the terminator of each string.
+            return offsets[end - 1] - (begin ? offsets[begin - 1] : 0)
+                + (end - begin) * sizeof(ColumnString::Offset);
+        }
+
         if (const auto * array = checkAndGetColumn<ColumnArray>(&column))
         {
-            if (const auto * strings = checkAndGetColumn<ColumnString>(&array->getData()))
-            {
-                const auto & offsets = array->getOffsets();
-                const auto & string_offsets = strings->getOffsets();
-                const size_t begin = row ? offsets[row - 1] : 0;
-                const size_t end = offsets[row];
-                /// The offset of each string, its bytes and its terminator.
-                return sizeof(ColumnArray::Offset) + (end - begin) * sizeof(ColumnString::Offset)
-                    + (end ? string_offsets[end - 1] : 0) - (begin ? string_offsets[begin - 1] : 0);
-            }
+            const auto & offsets = array->getOffsets();
+            /// The offset of each element, and the elements.
+            return (end - begin) * sizeof(ColumnArray::Offset)
+                + bytesOfRows(array->getData(), begin ? offsets[begin - 1] : 0, offsets[end - 1]);
         }
-        return column.byteSizeAt(row);
+
+        if (const auto * nullable = checkAndGetColumn<ColumnNullable>(&column))
+            return (end - begin) * sizeof(UInt8) + bytesOfRows(nullable->getNestedColumn(), begin, end);
+
+        if (const auto * tuple = checkAndGetColumn<ColumnTuple>(&column))
+        {
+            size_t bytes = 0;
+            for (const auto & element : tuple->getColumns())
+                bytes += bytesOfRows(*element, begin, end);
+            return bytes;
+        }
+
+        if (const auto * map = checkAndGetColumn<ColumnMap>(&column))
+            return bytesOfRows(map->getNestedColumn(), begin, end);
+
+        /// Anything else: by `IColumn::byteSizeAt`, one call per row. A `LowCardinality`, `Sparse` or `Replicated`
+        /// column.
+        size_t bytes = 0;
+        for (size_t row = begin; row < end; ++row)
+            bytes += column.byteSizeAt(row);
+        return bytes;
+    }
+
+    /// The bytes of a row of the column, as `IColumn::byteSizeAt` counts them.
+    size_t bytesOfRow(const IColumn & column, size_t row)
+    {
+        return bytesOfRows(column, row, row + 1);
     }
 
     /// The bytes of a row of the column when every row takes the same, or 0: numbers, `FixedString` and `Decimal`,
@@ -271,6 +381,14 @@ namespace
     }
 }
 
+bool MergeSorter::canCountRowBytes(const Block & header)
+{
+    for (const auto & column : header)
+        if (countingOf(*column.column) == Counting::NotAtAll)
+            return false;
+    return true;
+}
+
 size_t MergeSorter::byteSizeOfMergedRows(
     const Block & header,
     const Chunks & chunks,
@@ -278,6 +396,14 @@ size_t MergeSorter::byteSizeOfMergedRows(
     size_t rows,
     size_t max_bytes)
 {
+    /// The columns as the chunks hold them, not as the header shows them: a column read from a part comes `Sparse`
+    /// or `Replicated` where the header has it plain, or of a kind counted neither way. A column counted neither way
+    /// may hold an `Array`, and is not counted by `IColumn::byteSizeAt` here: such chunks are not counted at all.
+    for (const auto & chunk : chunks)
+        for (const auto & column : chunk.getColumns())
+            if (countingOf(*column) == Counting::NotAtAll)
+                return std::numeric_limits<size_t>::max();
+
     size_t total_rows = 0;
     for (const auto & chunk : chunks)
         total_rows += chunk.getNumRows();

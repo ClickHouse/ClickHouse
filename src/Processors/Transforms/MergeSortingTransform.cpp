@@ -54,6 +54,7 @@ MergeSortingTransform::MergeSortingTransform(
     , external_merge_event(external_merge_event_)
 {
     chassert(merge_mode == MergeSorter::Mode::PreserveRows || limit_ == 0);
+    row_bytes_countable = MergeSorter::canCountRowBytes(header_without_constants);
 }
 
 void MergeSortingTransform::updatePipeline(PipelineUpdate & update)
@@ -390,8 +391,9 @@ ProcessorPtr MergeSortingTransform::createExternalMerge()
 
 size_t MergeSortingTransform::remergeThreshold() const
 {
-    /// Nothing to lower: the partial sort did not cut the blocks since the previous re-merge.
-    if (rows_after_partial_sort >= sort_input_rows)
+    /// Nothing to lower: the partial sort did not cut the blocks since the previous re-merge, or finding the bytes of
+    /// the rows a re-merge would keep would take time in the size of the arrays in them.
+    if (rows_after_partial_sort >= sort_input_rows || !row_bytes_countable)
         return max_bytes_before_remerge;
 
     /// A re-merge copies `limit` rows: the fewer reach it per input row, the lower the threshold for the same copy
