@@ -166,9 +166,8 @@ public:
     /// its memory settings. Re-calling it on config reload keeps both values in sync.
     void setDynamicHardLimitSettings(Int64 ceiling, double ratio);
 
-    /// On a system with 3 to 4 GiB of memory, return the pages that jemalloc keeps after they are freed, and correct the
-    /// global memory tracker, if they take more than a few MiB. The tracker includes these pages, so call this before a
-    /// query is planned from the free memory (number of threads, spill thresholds).
+    /// On a system with 3 to 4 GiB of memory, purge the pages that jemalloc keeps after a free and correct the global memory
+    /// tracker, which counts them as used. Call it before planning a query from the free memory (threads, spill thresholds).
     static void releaseFreedPagesOnLowMemorySystem();
 
     ~MemoryWorker();
@@ -323,9 +322,8 @@ private:
     void purgeDirtyPagesThread();
     void setDirtyDecayForAllArenas(size_t decay_ms);
 
-    /// Purge the dirty pages if they take more than a few MiB, and return the bytes of dirty pages left.
+    /// Purges the dirty pages if they take more than a few MiB; returns the dirty bytes left.
     size_t purgeFreedPagesOnLowMemorySystem();
-    /// See `releaseFreedPagesOnLowMemorySystem`.
     void releaseFreedPages();
 
     ThreadFromGlobalPool purge_dirty_pages_thread;
@@ -342,18 +340,15 @@ private:
     /// Used to notify the purging thread about actions to take
     std::atomic<bool> purge_dirty_pages = false;
 
-    /// Set by the update thread on a system that keeps the freed pages briefly: more than one query is running, so the
-    /// pages are not kept. Applied by the purging thread.
+    /// More than one query is running, so the freed pages are not kept. Set by the update thread, applied by the purging thread.
     std::atomic<bool> concurrent_queries = false;
 
-    /// A tick that purges before it measures, requested by `releaseFreedPages`, and its outcome. Guarded by
-    /// `rss_update_mutex`.
+    /// Guarded by `rss_update_mutex`: a purge-before-measure tick requested by `releaseFreedPages`, and its outcome.
     bool release_freed_pages_requested = false;
     UInt64 completed_ticks = 0;
     bool last_tick_failed = false;
     size_t last_tick_dirty_bytes_left = 0;
-    /// The dirty pages at the measurement of the last tick that did not fail, which the tracker counts as used: the
-    /// larger of the samples before and after the measurement.
+    /// The dirty pages that the tracker counted as used at the last successful correction.
     size_t dirty_bytes_at_correction = 0;
     std::condition_variable tick_done_cv;
 

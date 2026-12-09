@@ -54,8 +54,6 @@ namespace DB
 namespace
 {
 
-/// The jemalloc dirty pages decay for a system with less than 4 GiB of memory (including a cgroup limit), nullopt otherwise.
-/// Below 3 GiB the freed pages are returned at once; between 3 and 4 GiB they are kept briefly.
 std::optional<uint64_t> getLowMemoryDirtyDecayMs()
 {
     static const std::optional<uint64_t> decay_ms = []() -> std::optional<uint64_t>
@@ -68,17 +66,14 @@ std::optional<uint64_t> getLowMemoryDirtyDecayMs()
     return decay_ms;
 }
 
-/// A low-memory system that keeps the freed pages for a short time, see `getLowMemoryDirtyDecayMs`.
 bool keepsFreedPagesBriefly()
 {
     auto decay_ms = getLowMemoryDirtyDecayMs();
     return decay_ms && *decay_ms > 0;
 }
 
-/// Dirty pages below this size are not worth a purge.
 constexpr size_t low_memory_purge_min_bytes = 16ul << 20;
 
-/// The worker that corrects the global memory tracker on a low-memory system, for `releaseFreedPagesOnLowMemorySystem`.
 std::mutex low_memory_worker_mutex;
 MemoryWorker * low_memory_worker TSA_GUARDED_BY(low_memory_worker_mutex) = nullptr;
 
@@ -765,8 +760,7 @@ void MemoryWorker::releaseFreedPagesOnLowMemorySystem()
 #if USE_JEMALLOC
 void MemoryWorker::releaseFreedPages()
 {
-    /// Waits for a purge of the purging thread and for a tick in progress, which corrects the tracker for the purges before
-    /// it. Keeps the purging thread from purging again until the tick below has measured.
+    /// Waits for a running purge or tick, and keeps the purging thread from purging until the requested tick has measured.
     std::lock_guard purge_lock(purge_dirty_pages_mutex);
     std::unique_lock lock(rss_update_mutex);
     epoch_mib.setValue(0);
@@ -775,7 +769,6 @@ void MemoryWorker::releaseFreedPages()
     if (dirty_bytes <= low_memory_purge_min_bytes && dirty_bytes_at_correction <= dirty_bytes + low_memory_purge_min_bytes)
         return;
 
-    /// The update thread purges and corrects the tracker in its next tick, see `updateResidentMemoryThread`.
     const UInt64 tick = completed_ticks + 1;
     release_freed_pages_requested = true;
     rss_update_cv.notify_all();
@@ -1185,8 +1178,7 @@ void MemoryWorker::updateResidentMemoryThread()
 #endif
 
 #if USE_JEMALLOC
-            /// Return the freed pages before measuring when no query is running or a query waits for it (see
-            /// `releaseFreedPages`), so that this tick corrects the tracker without them.
+            /// Purge before measuring, so that this tick corrects the tracker without the freed pages.
             if (keepsFreedPagesBriefly())
             {
                 const auto running_queries = CurrentMetrics::get(CurrentMetrics::Query);
@@ -1198,8 +1190,7 @@ void MemoryWorker::updateResidentMemoryThread()
                     dirty_bytes_left = pdirty_mib.getValue() * page_size;
                 }
 
-                /// Keep the freed pages only while at most one query runs: the pages that one query freed count
-                /// against the limit of the others. The purging thread applies the decay.
+                /// Pages freed by one query count against the limit of the others: keep them only while at most one query runs.
                 const bool concurrent = running_queries > 1;
                 if (concurrent_queries.exchange(concurrent, std::memory_order_relaxed) != concurrent)
                     purge_dirty_pages_cv.notify_all();
@@ -1544,7 +1535,6 @@ size_t MemoryWorker::purgeFreedPagesOnLowMemorySystem()
     if (dirty_bytes <= low_memory_purge_min_bytes)
         return dirty_bytes;
 
-    /// The purge returns only memory that is already free, so it is safe while queries run.
     Stopwatch purge_watch;
     purge_mib.run();
     ProfileEvents::increment(ProfileEvents::MemoryAllocatorPurge);
@@ -1569,8 +1559,7 @@ void MemoryWorker::purgeDirtyPagesThread()
     uint64_t default_dirty_decay_ms = dirty_decay_ms_mib.getValue();
     LOG_INFO(log, "Default dirty pages decay period: {}ms", default_dirty_decay_ms);
 
-    /// On low-memory systems (< 4 GiB), shorten or disable jemalloc dirty page retention to prevent RSS inflation,
-    /// see `getLowMemoryDirtyDecayMs`. Sustained memory pressure still sets dirty_decay_ms=0 (see `DecayState`).
+    /// On low-memory systems (< 4 GiB), shorten or disable jemalloc dirty page retention to prevent RSS inflation.
     auto low_memory_dirty_decay_ms = getLowMemoryDirtyDecayMs();
     if (low_memory_dirty_decay_ms && default_dirty_decay_ms > *low_memory_dirty_decay_ms)
     {
@@ -1580,9 +1569,7 @@ void MemoryWorker::purgeDirtyPagesThread()
         default_dirty_decay_ms = *low_memory_dirty_decay_ms;
     }
 
-    /// The decay that is set for all arenas now.
     uint64_t current_dirty_decay_ms = default_dirty_decay_ms;
-    /// The decay while the state machine allows it: 0 while more than one query runs, see `concurrent_queries`.
     auto wanted_dirty_decay_ms = [&] { return concurrent_queries.load(std::memory_order_relaxed) ? 0 : default_dirty_decay_ms; };
 
     while (true)
