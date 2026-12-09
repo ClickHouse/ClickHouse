@@ -148,7 +148,6 @@ public:
     void runBuildWave(size_t stream) override;
     void cancelBuildWaves() override;
     /// A build without `JoinBuildCoordinatorTransform` runs its build waves here, one after another.
-    bool hasPostBuildPhase() const override { return true; }
     void runPostBuildPhase() override;
 
     void setEnableLazyColumnsIndexing(bool value) override;

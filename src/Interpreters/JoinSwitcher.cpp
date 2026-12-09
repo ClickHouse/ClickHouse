@@ -66,8 +66,7 @@ void JoinSwitcher::runPostBuildPhase()
                 assert_cast<HashJoin *>(join.get())->dropRightBlocksKeptForAnotherAlgorithm();
         }
     }
-    if (join->hasPostBuildPhase())
-        join->runPostBuildPhase();
+    join->runPostBuildPhase();
 }
 
 bool JoinSwitcher::canPreserveLeftBlockOrder() const

@@ -522,8 +522,7 @@ void FillingRightJoinSideTransform::work()
     {
         /// Not in `prepare`: a hash join can build its tables in `onBuildPhaseFinish`.
         join->onBuildPhaseFinish();
-        if (join->hasPostBuildPhase())
-            join->runPostBuildPhase();
+        join->runPostBuildPhase();
         return;
     }
 

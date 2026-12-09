@@ -93,7 +93,6 @@ public:
     void onProbePhaseFinish(std::optional<size_t> matched_right_rows) override { join->onProbePhaseFinish(matched_right_rows); }
 
     /// Finishes the build of the join, then switches to `MergeJoin` if the built `HashJoin` is over the limits.
-    bool hasPostBuildPhase() const override { return true; }
     void runPostBuildPhase() override;
 
     void setEnableLazyColumnsIndexing(bool value) override { join->setEnableLazyColumnsIndexing(value); }

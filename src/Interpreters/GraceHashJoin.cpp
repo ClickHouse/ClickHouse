@@ -1607,7 +1607,7 @@ size_t GraceHashJoin::beginNextBucketWave()
 
     bucket_sealed = true;
     hash_join->onBuildPhaseFinish();
-    if (getNumBuckets() <= 1 && hash_join->hasPostBuildPhase())
+    if (getNumBuckets() <= 1)
         hash_join->runPostBuildPhase();
     lock.unlock();
 

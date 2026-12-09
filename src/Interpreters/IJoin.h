@@ -312,9 +312,8 @@ public:
     /// empty if any of them did not count matches.
     virtual void onProbePhaseFinish(std::optional<size_t> /*matched_right_rows*/) { }
 
-    /// Called by `FillingRightJoinSideTransform` after `onBuildPhaseFinish` if the join has
-    /// a post build optimization step.
-    [[nodiscard]] virtual bool hasPostBuildPhase() const { return false; }
+    /// Called by `FillingRightJoinSideTransform` after `onBuildPhaseFinish`, and by a wrapping join for the join it wraps.
+    /// A join that has work left on its right side before the probe, such as merging, converting or switching its tables, does it here.
     virtual void runPostBuildPhase() { }
 
     /// With build waves and several build streams, each stream calls `onBuildStreamFinished` when its right input ends. Then

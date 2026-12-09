@@ -2585,7 +2585,7 @@ void HashJoin::onBuildPhaseFinish()
         getTotalRowCount());
 }
 
-bool HashJoin::hasPostBuildPhase() const
+void HashJoin::runPostBuildPhase()
 {
     /// key8/key16 are already FixedHashMap, so they don't go through tryConvertToFixedHashMap,
     /// but publishSharedRuntimeFilters still needs to run for them when the feature is on.
@@ -2595,11 +2595,10 @@ bool HashJoin::hasPostBuildPhase() const
         && table_join->joinRuntimeFilterFromFixedHashTable()
         && !table_join->getSharedRuntimeFilterDescriptors().empty();
 
-    return rightTableCanBeReranged() || canConvertToFixedHashMap() || needs_shared_filter_publish;
-}
+    /// Before the timer: `JoinBuildPostProcessingMicroseconds` counts only joins with a step to run.
+    if (!rightTableCanBeReranged() && !canConvertToFixedHashMap() && !needs_shared_filter_publish)
+        return;
 
-void HashJoin::runPostBuildPhase()
-{
     ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::JoinBuildPostProcessingMicroseconds);
     tryRerangeRightTableData();
     tryConvertToFixedHashMap();

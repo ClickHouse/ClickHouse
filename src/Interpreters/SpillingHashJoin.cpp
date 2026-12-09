@@ -530,8 +530,7 @@ size_t SpillingHashJoin::beginNextBuildWave()
     chosen_join->onBuildPhaseFinish();
     if (chosen_join == hash_join && canSpill())
         hash_join->dropRightBlocksKeptForAnotherAlgorithm();
-    if (chosen_join->hasPostBuildPhase())
-        chosen_join->runPostBuildPhase();
+    chosen_join->runPostBuildPhase();
     return 0;
 }
 

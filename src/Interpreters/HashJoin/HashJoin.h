@@ -467,7 +467,6 @@ public:
         probe_phase_finished = true;
     }
 
-    bool hasPostBuildPhase() const override;
     void runPostBuildPhase() override;
 
     /// Number of unique keys in all built JOIN maps.
