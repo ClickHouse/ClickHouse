@@ -1082,7 +1082,8 @@ void parseNameMappingFields(const Poco::Dynamic::Var & fields_json, IcebergNameM
 }
 
 /// Adds the field ids of `fields` (the `fields` of a schema; top level and in structs) to which `fields` gives a
-/// name that `scope` does not map to them.
+/// name that `scope` does not map to them. The fields of a struct that `scope` does not map to its field id are all added:
+/// a data file without field ids is read through the entries of a struct only under an entry with the id of the struct.
 /// What is not a valid field is skipped: this is called for a schema that may not be checked yet.
 void collectUnboundFieldIds(
     const Poco::JSON::Array::Ptr & fields, const IcebergNameMapping * scope, UnorderedSetWithMemoryTracking<Int64> & unbound_field_ids)
@@ -1116,7 +1117,8 @@ void collectUnboundFieldIds(
 using ParentsOfMappedFieldIds = UnorderedMapWithMemoryTracking<Int64, std::optional<Int64>>;
 
 /// Fills `parents` with the entries of `scope`, which are in the entry with the field id `parent_id`. The entries in an entry
-/// without a field id are skipped: their parent is not known. Returns false if the mapping has a field id under two parents.
+/// without a field id are skipped: they are not used, because a field of a data file that the mapping gives no field id is
+/// not in the table, with all that is in it. Returns false if the mapping has a field id under two parents.
 /// `walked` is the nested mappings that are already in `parents`.
 bool collectParentsOfMappedFieldIds(
     const IcebergNameMapping & scope,

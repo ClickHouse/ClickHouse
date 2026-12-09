@@ -250,6 +250,8 @@ SELECT id, b FROM file('$WORK_DIR/t/data/*.parquet') ORDER BY id;
 # and the field ids of the mapping numbered depth-first.
 # And two for the check of the mapping against the schemas: a new column that is a chain of nested structs with two
 # names per field, and a second entry with the field id of `s` in the mapping.
+# And six with a field of a data file that is not in the table, but has field ids of the table in it: five with an
+# entry of the mapping without `field-id` that has entries with field ids in it, one with other field ids of `s`, `l` and `m`.
 echo 'initial-default'
 cd "$CUR_DIR/data_iceberg" || exit 1
 rm -rf "$WORK_DIR"
@@ -333,6 +335,32 @@ two_entries_mapping.append({"names": ["s_old"], "field-id": 3, "fields": [{"name
 metadata["properties"]["schema.name-mapping.default"] = json.dumps(two_entries_mapping)
 with open(os.path.join(metadata_dir, "00019-two-entries.metadata.json"), "w") as f:
     json.dump(metadata, f)
+
+# The entry of `s`, of `l`, of `m`, of the element of `l` or of the value of `m` without its `field-id`, the entries in it kept.
+def entry_with_id(fields, field_id):
+    return next(f for f in fields if f.get("field-id") == field_id)
+for name, path in (("s", [3]), ("l", [4]), ("m", [5]), ("element", [4, 7]), ("value", [5, 11])):
+    metadata = copy.deepcopy(base)
+    no_id_mapping = json.loads(base["properties"]["schema.name-mapping.default"])
+    fields = no_id_mapping
+    for field_id in path[:-1]:
+        fields = entry_with_id(fields, field_id)["fields"]
+    del entry_with_id(fields, path[-1])["field-id"]
+    metadata["properties"]["schema.name-mapping.default"] = json.dumps(no_id_mapping)
+    with open(os.path.join(metadata_dir, f"00020-no-id-{name}.metadata.json"), "w") as f:
+        json.dump(metadata, f)
+
+# The field ids of `s`, `l` and `m` replaced in the schema and in the mapping: the data file with field ids (`id` 4) has
+# the three under field ids that are not in the schema, and the fields in them under field ids that are.
+metadata = copy.deepcopy(base)
+other_ids_mapping = json.loads(base["properties"]["schema.name-mapping.default"])
+for field_id, other_id in ((3, 13), (4, 14), (5, 15)):
+    next(f for f in metadata["schemas"][0]["fields"] if f["id"] == field_id)["id"] = other_id
+    entry_with_id(other_ids_mapping, field_id)["field-id"] = other_id
+metadata["last-column-id"] = 15
+metadata["properties"]["schema.name-mapping.default"] = json.dumps(other_ids_mapping)
+with open(os.path.join(metadata_dir, "00021-other-ids.metadata.json"), "w") as f:
+    json.dump(metadata, f)
 PY
 cd "$WORK_DIR" || exit 1
 DEFAULTS="icebergLocal('name_mapping_import', SETTINGS iceberg_metadata_file_path = 'metadata/00015-initial-default.metadata.json')"
@@ -371,3 +399,33 @@ FROM icebergLocal('name_mapping_import', SETTINGS iceberg_metadata_file_path = '
 echo 'two entries with one field id'
 $CLICKHOUSE_LOCAL -q "
 SELECT id, s FROM icebergLocal('name_mapping_import', SETTINGS iceberg_metadata_file_path = 'metadata/00019-two-entries.metadata.json') ORDER BY id"
+
+# A field of a data file that is not in the table has nothing in it that is in the table, whatever field ids are in it.
+# Such a field is the one named by an entry of the mapping without `field-id` (then the entries in that entry are not
+# used), and in a data file with field ids, the one whose field id is not in the schema.
+# So a subcolumn read alone, the same subcolumn taken from the whole column, and the one read together with the whole
+# column are equal: `NULL` or an empty array in the rows of that data file (`id` 1, 2 and 3 are read through the
+# mapping, `id` 4 has field ids). A filter by the subcolumn sees these values, in `WHERE` and in `PREWHERE`.
+# The element of a list and the value of a map are read with the list and the map, because these are taken by
+# position, but no field in them is a field of the table.
+echo 'fields in a field that is not in the table'
+for version in 00020-no-id-s 00020-no-id-l 00020-no-id-m 00020-no-id-element 00020-no-id-value 00021-other-ids
+do
+    NOT_IN_TABLE="icebergLocal('name_mapping_import', SETTINGS iceberg_metadata_file_path = 'metadata/$version.metadata.json')"
+    case "$version" in
+        *-s) FILTER="s.x IS NULL" ;;
+        *-l) FILTER="empty(l.a)" ;;
+        *-m) FILTER="empty(m.values.v)" ;;
+        *-element) FILTER="has(l.a, NULL)" ;;
+        *-value) FILTER="has(m.values.v, NULL)" ;;
+        *) FILTER="s.x IS NULL AND empty(l.a)" ;;
+    esac
+    echo "$version"
+    $CLICKHOUSE_LOCAL -q "
+SELECT arraySort(groupArray((id, s.x, l.a, m.values.v))) FROM $NOT_IN_TABLE;
+SELECT arraySort(groupArray((id, tupleElement(s, 'x'), tupleElement(l, 'a'), tupleElement(mapValues(m), 'v')))) FROM $NOT_IN_TABLE SETTINGS optimize_functions_to_subcolumns = 0;
+SELECT arraySort(groupArray((id, s, s.x, l, l.a, m, m.values.v))) FROM $NOT_IN_TABLE;
+SELECT arraySort(groupArray(id)) FROM $NOT_IN_TABLE WHERE $FILTER SETTINGS optimize_move_to_prewhere = 0;
+SELECT arraySort(groupArray(id)) FROM $NOT_IN_TABLE WHERE $FILTER SETTINGS optimize_move_to_prewhere = 1;
+"
+done

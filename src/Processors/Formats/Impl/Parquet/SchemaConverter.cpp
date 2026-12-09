@@ -200,7 +200,7 @@ std::string_view SchemaConverter::useColumnMapperIfNeeded(
     const std::optional<Int64> field_id = getFieldId(element);
     if (!field_id)
     {
-        /// In a file read through a name mapping, a field that the mapping does not name is not in the table.
+        /// In a file read through a name mapping, a field that the mapping gives no field id is not in the table.
         out_not_in_schema = !name_mapped_field_ids.empty();
         return element.name;
     }
@@ -296,6 +296,10 @@ static bool listHasMiddleLevel(const parq::SchemaElement & list, const parq::Sch
 
 /// Assigns the ids of the subtree at `schema[idx]` like Iceberg's `ApplyNameMapping`, looking the element up in `scope`
 /// as `lookup_name` (its own name if not set). Returns the index after the subtree.
+/// An entry of the mapping without a field id names a field of the data files that is not in the table
+/// (https://iceberg.apache.org/spec/#column-projection). Nothing under such a field is in the table either: a reader
+/// selects the fields of a struct by their ids, so it does not get to what is under a field without one. So the entries
+/// nested in an entry without a field id are not used, and no element under it gets an id.
 static size_t assignNameMappedFieldIds(
     const std::vector<parq::SchemaElement> & schema, // STYLE_CHECK_ALLOW_STD_CONTAINERS -- thrift `parq::FileMetaData::schema`
     size_t idx,
@@ -314,7 +318,8 @@ static size_t assignNameMappedFieldIds(
     const IcebergNameMapping * child_scope = nullptr;
     if (scope)
     {
-        if (auto it = scope->fields.find(String(lookup_name.value_or(element.name))); it != scope->fields.end())
+        auto it = scope->fields.find(String(lookup_name.value_or(element.name)));
+        if (it != scope->fields.end() && it->second.field_id)
         {
             out[idx] = it->second.field_id;
             child_scope = it->second.nested.get();
@@ -484,7 +489,9 @@ void SchemaConverter::processSubtree(TraversalNode & node)
         /// A column that is not in the data lake schema is never requested, and its physical name
         /// may coincide with an unrelated column of the current schema (e.g. a dropped `x` and a
         /// later re-added `x` have different field ids), so it must not be matched by name.
-        if (sample_block && !not_in_schema)
+        /// Neither must anything under it, whatever field id it has: a reader gets to a field through the fields it
+        /// is in, so a subcolumn requested alone is the one that reading the whole column gives.
+        if (sample_block && !node.not_in_datalake_schema)
         {
             /// Doing this lookup on each schema element to support reading individual tuple elements.
             /// E.g.:
@@ -1378,7 +1385,9 @@ void SchemaConverter::processSubtreeTuple(TraversalNode & node)
         if (lookup_by_name)
         {
             idx_in_output_tuple = std::nullopt;
-            if (!not_in_schema)
+            /// A struct that is not in the data lake schema is read only as the key or the value of a requested map, which
+            /// are taken by position. None of its fields is a field of the requested type, as in processSubtree.
+            if (!not_in_schema && !node.not_in_datalake_schema)
                 idx_in_output_tuple = tuple_type_hint->tryGetPositionByName(element_name, matchesCaseInsensitively(element));
 
             if (idx_in_output_tuple.has_value() && elements.at(idx_in_output_tuple.value()) != UINT64_MAX)
@@ -1438,8 +1447,9 @@ void SchemaConverter::processSubtreeTuple(TraversalNode & node)
         }
     }
 
-    /// Only for a struct that is the field of the mapper with its id: one with another id can have the same name.
-    if (column_mapper && column_mapper->hasIcebergInitialDefaults())
+    /// Only for a struct that is the field of the mapper with its id: one with another id can have the same name,
+    /// and so can one under a field that is not in the data lake schema.
+    if (column_mapper && column_mapper->hasIcebergInitialDefaults() && !node.not_in_datalake_schema)
     {
         const std::optional<Int64> struct_field_id = getFieldId(*node.element);
         if (struct_field_id && column_mapper->getFieldIdToClickHouseName().contains(*struct_field_id))
