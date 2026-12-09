@@ -871,10 +871,12 @@ struct StagedRecordMultiplicity<StagedMultiplicity::from_layout>
 
 /// The slot fields of the records of an argument format (see `AdaptiveArgumentLayout::sharing_slots`), which
 /// a record carries for the sharing slots whose row differs from their base's: which slots, and where their
-/// fields lie. The records of a layout without slot fields carry none, and the test costs their reads one
-/// predictable branch.
+/// fields lie. A layout without sharing slots takes `NoStagedRecordSlots` instead, so the loops over its
+/// records test nothing for them (see `visitStagedRecordFormat`).
 struct StagedRecordSlots
 {
+    static constexpr bool may_diverge = true;
+
     explicit StagedRecordSlots(const AdaptiveArgumentLayout & layout)
         : divergence_offset(layout.divergence_offset)
         , fixed_bytes_of_mask(layout.fixed_slot_bytes_of_mask.data())
@@ -936,6 +938,26 @@ struct StagedRecordSlots
     /// the format.
     const UInt32 * const fixed_bytes_of_mask;
     const UInt32 * const variable_values_of_mask;
+};
+
+/// The slots of a layout without sharing slots (see `StagedRecordSlots`): no record carries slot fields, and
+/// the loops over the records know it at compile time, so they test nothing per record.
+struct NoStagedRecordSlots
+{
+    static constexpr bool may_diverge = false;
+
+    explicit NoStagedRecordSlots(const AdaptiveArgumentLayout & layout) { chassert(!layout.divergence_offset); }
+
+    [[nodiscard]] static constexpr StagedSlotMask mask(const char *) { return 0; }
+    static void writeMask(char *, StagedSlotMask) { }
+    [[nodiscard]] static constexpr size_t fixedFieldBytes(StagedSlotMask) { return 0; }
+    [[nodiscard]] static char * fixedFields(char * record, size_t record_bytes, StagedSlotMask) { return record + record_bytes; }
+    [[nodiscard]] static const char * fixedFields(const char * record, size_t record_bytes, StagedSlotMask)
+    {
+        return record + record_bytes;
+    }
+    [[nodiscard]] static constexpr size_t fixedFieldsOffset(StagedSlotMask, size_t) { return 0; }
+    [[nodiscard]] static const char * end(const char *, const char * end) { return end; }
 };
 
 /// Where the staging reads an aggregate argument of a batch of misses: `rows[i]` is the row of `column` that
@@ -1143,7 +1165,7 @@ private:
 /// that has none, needs no stored size: the reader skips the strings to find its end, as in
 /// `StagedByteKeyStringArgumentRecord`. Another record stores its size, as in
 /// `StagedByteKeyGeneralArgumentRecord`.
-template <typename Table, bool stores_record_size, StagedMultiplicity multiplicity_>
+template <typename Table, bool stores_record_size, StagedMultiplicity multiplicity_, typename Slots = StagedRecordSlots>
 struct StagedKeysAndPackedStringArgumentRecord : StagedRecordMultiplicity<multiplicity_>
 {
     using Key = typename Table::Key;
@@ -1152,6 +1174,7 @@ struct StagedKeysAndPackedStringArgumentRecord : StagedRecordMultiplicity<multip
     static constexpr bool with_count = false;
     static constexpr bool with_arguments = true;
     static constexpr bool with_variable_arguments = true;
+    static constexpr bool may_diverge = Slots::may_diverge;
     static constexpr bool fixed_width_key = false;
 
     StagedKeysAndPackedStringArgumentRecord(const AdaptiveArgumentLayout & layout, size_t key_bytes)
@@ -1204,7 +1227,7 @@ struct StagedKeysAndPackedStringArgumentRecord : StagedRecordMultiplicity<multip
 
     bool hasString(const char * record) const { return key_layout.hasString(record); }
 
-    const StagedRecordSlots slots;
+    [[no_unique_address]] const Slots slots;
     /// The stored size follows the fixed-size arguments, whose area has one size for the query.
     const size_t record_size_offset;
     const StagedKeysAndPackedStringKey<Table, /*with_count=*/false> key_layout;
@@ -1272,12 +1295,13 @@ struct StagedFixedKeyRecord
 /// Argument records of a fixed-width key with only fixed-size arguments: {fixed-size arguments, key,
 /// [slot fields]}, of one size for the query apart from the slot fields of a diverged record (see
 /// `StagedRecordSlots`).
-template <typename Key, StagedMultiplicity multiplicity_>
+template <typename Key, StagedMultiplicity multiplicity_, typename Slots = StagedRecordSlots>
 struct StagedFixedKeyFixedArgumentRecord : StagedRecordMultiplicity<multiplicity_>
 {
     static constexpr bool with_count = false;
     static constexpr bool with_arguments = true;
     static constexpr bool with_variable_arguments = false;
+    static constexpr bool may_diverge = Slots::may_diverge;
     static constexpr bool fixed_width_key = true;
 
     StagedFixedKeyFixedArgumentRecord(const AdaptiveArgumentLayout & layout, size_t key_bytes)
@@ -1304,7 +1328,7 @@ struct StagedFixedKeyFixedArgumentRecord : StagedRecordMultiplicity<multiplicity
     template <typename Table>
     UInt64 hash(const Table & table, const char * record) const { return table.hash(readKey(record, 0)); }
 
-    const StagedRecordSlots slots;
+    [[no_unique_address]] const Slots slots;
     /// The key follows the fixed-size arguments, whose area has one size for the query.
     const size_t key_offset;
     const StagedFixedKey<Key> fixed_key;
@@ -1315,12 +1339,13 @@ struct StagedFixedKeyFixedArgumentRecord : StagedRecordMultiplicity<multiplicity
 /// Argument records of a fixed-width key whose variable-size arguments are all `String`s: {fixed-size
 /// arguments, key, each `String` argument as `writeStagedString` stages it, [slot fields]}. A record's size
 /// follows from the lengths.
-template <typename Key, StagedMultiplicity multiplicity_>
+template <typename Key, StagedMultiplicity multiplicity_, typename Slots = StagedRecordSlots>
 struct StagedFixedKeyStringArgumentRecord : StagedRecordMultiplicity<multiplicity_>
 {
     static constexpr bool with_count = false;
     static constexpr bool with_arguments = true;
     static constexpr bool with_variable_arguments = true;
+    static constexpr bool may_diverge = Slots::may_diverge;
     static constexpr bool fixed_width_key = true;
 
     StagedFixedKeyStringArgumentRecord(const AdaptiveArgumentLayout & layout, size_t key_bytes)
@@ -1353,7 +1378,7 @@ struct StagedFixedKeyStringArgumentRecord : StagedRecordMultiplicity<multiplicit
     template <typename Table>
     UInt64 hash(const Table & table, const char * record) const { return table.hash(readKey(record, 0)); }
 
-    const StagedRecordSlots slots;
+    [[no_unique_address]] const Slots slots;
     const size_t key_offset;
     const StagedFixedKey<Key> fixed_key;
     /// The number of `String` arguments, which follow the key.
@@ -1363,12 +1388,13 @@ struct StagedFixedKeyStringArgumentRecord : StagedRecordMultiplicity<multiplicit
 /// Argument records of a fixed-width key with another variable-size argument: {fixed-size arguments, UInt32 record
 /// size, key, variable-size arguments, [slot fields]}. The serialization of such an argument keeps its length
 /// to itself, so the record stores its own size.
-template <typename Key, StagedMultiplicity multiplicity_>
+template <typename Key, StagedMultiplicity multiplicity_, typename Slots = StagedRecordSlots>
 struct StagedFixedKeyGeneralArgumentRecord : StagedRecordMultiplicity<multiplicity_>
 {
     static constexpr bool with_count = false;
     static constexpr bool with_arguments = true;
     static constexpr bool with_variable_arguments = true;
+    static constexpr bool may_diverge = Slots::may_diverge;
     static constexpr bool fixed_width_key = true;
 
     StagedFixedKeyGeneralArgumentRecord(const AdaptiveArgumentLayout & layout, size_t key_bytes)
@@ -1399,7 +1425,7 @@ struct StagedFixedKeyGeneralArgumentRecord : StagedRecordMultiplicity<multiplici
     template <typename Table>
     UInt64 hash(const Table & table, const char * record) const { return table.hash(readKey(record, 0)); }
 
-    const StagedRecordSlots slots;
+    [[no_unique_address]] const Slots slots;
     const size_t size_offset;
     const size_t key_offset;
     const StagedFixedKey<Key> fixed_key;
@@ -1407,12 +1433,13 @@ struct StagedFixedKeyGeneralArgumentRecord : StagedRecordMultiplicity<multiplici
 
 /// Argument records of a byte-staged key whose variable-size arguments, if any, are all `String`s: {fixed-size
 /// arguments, hash, key size, key, each `String` argument as `writeStagedString` stages it, [slot fields]}.
-template <typename Key, typename Hash, StagedMultiplicity multiplicity_>
+template <typename Key, typename Hash, StagedMultiplicity multiplicity_, typename Slots = StagedRecordSlots>
 struct StagedByteKeyStringArgumentRecord : StagedRecordMultiplicity<multiplicity_>
 {
     static constexpr bool with_count = false;
     static constexpr bool with_arguments = true;
     static constexpr bool with_variable_arguments = true;
+    static constexpr bool may_diverge = Slots::may_diverge;
     static constexpr bool fixed_width_key = false;
     using StoredHash = typename Hash::Stored;
 
@@ -1469,7 +1496,7 @@ struct StagedByteKeyStringArgumentRecord : StagedRecordMultiplicity<multiplicity
         return readStagedKey<Key>(pos, size, routing_hash);
     }
 
-    const StagedRecordSlots slots;
+    [[no_unique_address]] const Slots slots;
     /// The hash follows the fixed-size arguments, whose area has one size for the query.
     const size_t hash_offset;
     const size_t size_offset;
@@ -1480,12 +1507,13 @@ struct StagedByteKeyStringArgumentRecord : StagedRecordMultiplicity<multiplicity
 /// Argument records of a byte-staged key with another variable-size argument: {fixed-size arguments, hash, UInt32
 /// record size, key size, key, variable-size arguments, [slot fields]}. The record stores its own size, as in
 /// `StagedFixedKeyGeneralArgumentRecord`.
-template <typename Key, typename Hash, StagedMultiplicity multiplicity_>
+template <typename Key, typename Hash, StagedMultiplicity multiplicity_, typename Slots = StagedRecordSlots>
 struct StagedByteKeyGeneralArgumentRecord : StagedRecordMultiplicity<multiplicity_>
 {
     static constexpr bool with_count = false;
     static constexpr bool with_arguments = true;
     static constexpr bool with_variable_arguments = true;
+    static constexpr bool may_diverge = Slots::may_diverge;
     static constexpr bool fixed_width_key = false;
     using StoredHash = typename Hash::Stored;
 
@@ -1536,16 +1564,17 @@ struct StagedByteKeyGeneralArgumentRecord : StagedRecordMultiplicity<multiplicit
         return readStagedKey<Key>(pos, size, routing_hash);
     }
 
-    const StagedRecordSlots slots;
+    [[no_unique_address]] const Slots slots;
     const size_t hash_offset;
     const size_t record_size_offset;
     const size_t size_offset;
 };
 
-/// The argument formats of `visitStagedRecordFormat`, which hold the multiplicity of their records as
-/// `multiplicity` says.
-template <typename Method, StagedMultiplicity multiplicity, typename F>
-ALWAYS_INLINE decltype(auto) visitStagedArgumentRecordFormat(const AdaptiveArgumentLayout & layout, size_t packed_key_bytes, F && f)
+/// The argument formats of `visitStagedRecordFormat` with the slots `Slots`, which hold the multiplicity of
+/// their records as `multiplicity` says.
+template <typename Method, StagedMultiplicity multiplicity, typename Slots, typename F>
+ALWAYS_INLINE decltype(auto)
+visitStagedArgumentRecordFormatWithSlots(const AdaptiveArgumentLayout & layout, size_t packed_key_bytes, F && f)
 {
     using Key = AdaptiveRecordKey<Method>;
     if constexpr (is_keys_and_packed_string<Key>)
@@ -1553,25 +1582,35 @@ ALWAYS_INLINE decltype(auto) visitStagedArgumentRecordFormat(const AdaptiveArgum
         using Table = AdaptiveBucketTable<Method>;
         const size_t key_bytes = stagedFixedKeyBytes<Method>(packed_key_bytes);
         if (layout.variable_fields_are_strings)
-            return f(StagedKeysAndPackedStringArgumentRecord<Table, /*stores_record_size=*/false, multiplicity>(layout, key_bytes));
-        return f(StagedKeysAndPackedStringArgumentRecord<Table, /*stores_record_size=*/true, multiplicity>(layout, key_bytes));
+            return f(StagedKeysAndPackedStringArgumentRecord<Table, /*stores_record_size=*/false, multiplicity, Slots>(layout, key_bytes));
+        return f(StagedKeysAndPackedStringArgumentRecord<Table, /*stores_record_size=*/true, multiplicity, Slots>(layout, key_bytes));
     }
     else if constexpr (adaptive_key_stages_bytes<Key>)
     {
         using Hash = AdaptiveStagedHash<Method>;
         if (layout.variable_fields_are_strings)
-            return f(StagedByteKeyStringArgumentRecord<Key, Hash, multiplicity>(layout));
-        return f(StagedByteKeyGeneralArgumentRecord<Key, Hash, multiplicity>(layout));
+            return f(StagedByteKeyStringArgumentRecord<Key, Hash, multiplicity, Slots>(layout));
+        return f(StagedByteKeyGeneralArgumentRecord<Key, Hash, multiplicity, Slots>(layout));
     }
     else
     {
         const size_t key_bytes = stagedFixedKeyBytes<Method>(packed_key_bytes);
         if (layout.variable_fields.empty())
-            return f(StagedFixedKeyFixedArgumentRecord<Key, multiplicity>(layout, key_bytes));
+            return f(StagedFixedKeyFixedArgumentRecord<Key, multiplicity, Slots>(layout, key_bytes));
         if (layout.variable_fields_are_strings)
-            return f(StagedFixedKeyStringArgumentRecord<Key, multiplicity>(layout, key_bytes));
-        return f(StagedFixedKeyGeneralArgumentRecord<Key, multiplicity>(layout, key_bytes));
+            return f(StagedFixedKeyStringArgumentRecord<Key, multiplicity, Slots>(layout, key_bytes));
+        return f(StagedFixedKeyGeneralArgumentRecord<Key, multiplicity, Slots>(layout, key_bytes));
     }
+}
+
+/// The argument formats of `visitStagedRecordFormat`: with `StagedRecordSlots` for a layout with sharing
+/// slots, and with `NoStagedRecordSlots` otherwise.
+template <typename Method, StagedMultiplicity multiplicity, typename F>
+ALWAYS_INLINE decltype(auto) visitStagedArgumentRecordFormat(const AdaptiveArgumentLayout & layout, size_t packed_key_bytes, F && f)
+{
+    if (layout.divergence_offset)
+        return visitStagedArgumentRecordFormatWithSlots<Method, multiplicity, StagedRecordSlots>(layout, packed_key_bytes, f);
+    return visitStagedArgumentRecordFormatWithSlots<Method, multiplicity, NoStagedRecordSlots>(layout, packed_key_bytes, f);
 }
 
 /// Calls `f` with the format of the records of `Method`'s keys: count records for an aggregation by a lone
@@ -1582,7 +1621,10 @@ ALWAYS_INLINE decltype(auto) visitStagedArgumentRecordFormat(const AdaptiveArgum
 /// one of two argument formats, which know at compile time whether every record carries one, so a loop over
 /// the records holds no test for it. With `multiplicity_from_layout`, it gets one format, which checks the
 /// layout at every read, so `f` is compiled once: the writer's lean loop takes the two formats, and the
-/// merge's walks, whose hash table insert per record outweighs the test, take the one. `packed_key_bytes` is
+/// merge's walks, whose hash table insert per record outweighs the test, take the one. Every caller gets the
+/// argument formats of a layout without sharing slots with `NoStagedRecordSlots`, which know at compile time
+/// that no record carries slot fields: the writer tests no divergence byte, and a walk finds the end of a
+/// record without reading it. `packed_key_bytes` is
 /// the sum of the sizes of the key columns (see `stagedFixedKeyBytes`). The writer and every reader of the
 /// records dispatch through it, so they agree on the format. It is inlined with `f` into the caller, so the
 /// caller's loops keep their state in registers.

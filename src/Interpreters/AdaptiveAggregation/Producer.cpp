@@ -1563,7 +1563,9 @@ AdaptiveStagedBytes NO_INLINE Aggregator::appendDelayedRecords(
                 const UInt64 hash = hashes[i];
                 const size_t partition = layout.partitionOf(hash);
                 const size_t key_size = key_size_of(i);
-                const StagedSlotMask record_mask = masks ? masks[i] : 0;
+                StagedSlotMask record_mask = 0;
+                if constexpr (Record::may_diverge)
+                    record_mask = masks ? masks[i] : 0;
 
                 StagedVariableArgumentsWriter::Measured variable_values;
                 if constexpr (Record::with_variable_arguments)
@@ -1616,14 +1618,17 @@ AdaptiveStagedBytes NO_INLINE Aggregator::appendDelayedRecords(
                     field.offset,
                     /*null_map=*/ nullptr);
             }
-            if (batch_diverged)
-                gatherFixedSlotFields(
-                    argument_layout,
-                    format.slots,
-                    arguments,
-                    masks,
-                    {diverged_records.data(), batch_diverged},
-                    {slot_field_rows.data(), batch_diverged});
+            if constexpr (Record::may_diverge)
+            {
+                if (batch_diverged)
+                    gatherFixedSlotFields(
+                        argument_layout,
+                        format.slots,
+                        arguments,
+                        masks,
+                        {diverged_records.data(), batch_diverged},
+                        {slot_field_rows.data(), batch_diverged});
+            }
         }
     };
 
