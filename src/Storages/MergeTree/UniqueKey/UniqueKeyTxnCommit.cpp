@@ -468,9 +468,21 @@ bool UniqueKeyTxnCommit::InsertCommit::resolveConflicts()
 
 std::vector<std::string> UniqueKeyTxnCommit::InsertCommit::run()
 {
-    const CSN csn = storage.uniqueKeyTxnManager().commitTransaction(transaction, *this);
-    if (csn != INVALID_CSN)
-        allocation->commit();
+    try
+    {
+        const CSN csn = storage.uniqueKeyTxnManager().commitTransaction(transaction, *this);
+        if (csn != INVALID_CSN)
+            allocation->commit();
+    }
+    catch (...)
+    {
+        /// The deduplication entry stays while the transaction is committing or committed, so a replay of the block
+        /// stays deduplicated. Otherwise the transaction rolled back, and the entry is dropped with the allocation.
+        const auto state = transaction.getTransaction()->getState();
+        if (allocation && (state == MergeTreeTransaction::COMMITTING || state == MergeTreeTransaction::COMMITTED))
+            allocation->commit();
+        throw;
+    }
 
     return allocation->dedupConflicts();
 }

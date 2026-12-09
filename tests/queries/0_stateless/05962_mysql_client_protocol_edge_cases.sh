@@ -61,6 +61,7 @@ function run()
             -e "Access denied: wrong answer to the scramble" \
             -e "Access denied: wrong answer to the second scramble" \
             -e "Access denied for user 'denied'" \
+            -e "\`socket\` cannot be specified in a dictionary created with a DDL query" \
             <<< "$output" | head -1)
         echo "${message:-unexpected error: $output}"
     else
@@ -97,6 +98,7 @@ create init_db secret "" "" "$PORT_WITHOUT_DATABASE"
 run "SELECT s FROM t_init_db"
 
 echo "--- a Unix socket in the abstract namespace"
+# Only a dictionary defined in a server configuration file may set `socket`, see 05229_mysql_dictionary_socket.
 $CLICKHOUSE_CLIENT -q "
     DROP DICTIONARY IF EXISTS d_socket;
     CREATE DICTIONARY d_socket (id UInt64, s String) PRIMARY KEY id
