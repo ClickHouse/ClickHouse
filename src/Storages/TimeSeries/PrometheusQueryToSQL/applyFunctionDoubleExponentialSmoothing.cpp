@@ -1,15 +1,11 @@
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyFunctionDoubleExponentialSmoothing.h>
 
-#include <Parsers/ASTFunction.h>
-#include <Parsers/ASTIdentifier.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/ConverterContext.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/NodeEvaluationRange.h>
-#include <Storages/TimeSeries/PrometheusQueryToSQL/SelectQueryBuilder.h>
+#include <Storages/TimeSeries/PrometheusQueryToSQL/applyFunctionOverRange.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/checkArguments.h>
-#include <Storages/TimeSeries/PrometheusQueryToSQL/dropMetricName.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/fixedAtModifier.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/getGridAggregateFunctionArguments.h>
-#include <Storages/TimeSeries/timeSeriesTypesToAST.h>
 
 
 namespace DB::PrometheusQueryToSQL
@@ -40,23 +36,6 @@ SQLQueryPiece applyFunctionDoubleExponentialSmoothing(
     checkNoTimeVaryingArgumentWithFixedAt(function_node, smoothing_factor_argument, "smoothing factor", range_argument, context);
     checkNoTimeVaryingArgumentWithFixedAt(function_node, trend_factor_argument, "trend factor", range_argument, context);
 
-    /// A range vector made from a scalar has no `group` column. The result is still a vector grid with one series without
-    /// tags, because the aggregate function returns NULL for a window without enough samples and only VECTOR_GRID can hold NULL.
-    const bool from_scalar = (range_argument.store_method == StoreMethod::CONST_SCALAR)
-        || (range_argument.store_method == StoreMethod::SINGLE_SCALAR) || (range_argument.store_method == StoreMethod::SCALAR_GRID);
-
-    SelectQueryBuilder builder;
-
-    if (from_scalar)
-    {
-        builder.select_list.push_back(timeSeriesNoTagsGroupToAST());
-        builder.select_list.back()->setAlias(ColumnNames::Group);
-    }
-    else
-    {
-        builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Group));
-    }
-
     /// timeSeriesDoubleExponentialSmoothingToGrid(<start_timestamp>, <end_timestamp>, <step>, <staleness_window>)(<timestamps>, <values>, <smoothing_factor>, <trend_factor>) AS values
     /// For each grid point it returns the last smoothed value of the window (NULL if the window has fewer than two samples).
     /// Each factor is either one number or, for a factor varying with the evaluation time, an array with one number per
@@ -68,44 +47,12 @@ SQLQueryPiece applyFunctionDoubleExponentialSmoothing(
     aggregate_function_arguments.push_back(std::move(trend_factor.ast));
 
     const auto aggregation_range = getRangeAggregationRange(range_argument, node_range, context);
-    ASTPtr result_values = addParametersToAggregateFunction(
-        makeASTFunction("timeSeriesDoubleExponentialSmoothingToGrid", std::move(aggregate_function_arguments)),
-        timeSeriesTimestampToAST(aggregation_range.start_time, context.result_timestamp_type),
-        timeSeriesTimestampToAST(aggregation_range.end_time, context.result_timestamp_type),
-        timeSeriesDurationToAST(aggregation_range.step, context.result_timestamp_type),
-        timeSeriesDurationToAST(node_range.window, context.result_timestamp_type));
+    ASTPtr result_values = makeGridAggregateFunction(
+        "timeSeriesDoubleExponentialSmoothingToGrid", std::move(aggregate_function_arguments), aggregation_range, context);
 
-    builder.select_list.push_back(std::move(result_values));
-    builder.select_list.back()->setAlias(ColumnNames::Values);
-
-    if (!from_scalar)
-        builder.group_by.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Group));
-
-    if (range_argument.select_query)
-    {
-        auto & subqueries = context.subqueries;
-        subqueries.emplace_back(subqueries.size(), std::move(range_argument.select_query), SQLSubqueryType::TABLE);
-        builder.from_table = subqueries.back().name;
-    }
-
-    SQLQueryPiece res = range_argument;
-    res.store_method = StoreMethod::VECTOR_GRID;
-    res.scalar_value = {};
-    res.node = function_node;
-
-    res.select_query = builder.getSelectQuery();
-    res.type = ResultType::INSTANT_VECTOR;
-    res.start_time = node_range.start_time;
-    res.end_time = node_range.end_time;
-    res.step = node_range.step;
-
-    /// `double_exponential_smoothing` always drops the metric name (PromQL: function outputs have no `__name__`). A scalar has no metric name.
-    if (from_scalar)
-        res.metric_name_dropped = true;
-    else
-        res = dropMetricName(std::move(res), context);
-
-    return res;
+    /// `double_exponential_smoothing` always drops the metric name (PromQL: function outputs have no `__name__`).
+    return makeInstantVectorGridFromRange(
+        function_node, std::move(range_argument), std::move(result_values), node_range, /* drop_metric_name = */ true, context);
 }
 
 }

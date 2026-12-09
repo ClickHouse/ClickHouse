@@ -224,11 +224,6 @@ SQLQueryPiece applyFunctionOverRange(
     if (node_range.empty())
         return SQLQueryPiece{node, ResultType::INSTANT_VECTOR, StoreMethod::EMPTY};
 
-    auto start_time = node_range.start_time;
-    auto end_time = node_range.end_time;
-    auto step = node_range.step;
-    auto window = node_range.window;
-
     auto argument = std::move(arguments[0]);
 
     if (argument.store_method == StoreMethod::EMPTY)
@@ -238,10 +233,47 @@ SQLQueryPiece applyFunctionOverRange(
 
     const auto aggregation_range = getRangeAggregationRange(argument, node_range, context);
 
+    /// <aggregate_function>(<timestamps>, <values>)
+    ASTPtr aggregate_values = makeGridAggregateFunction(
+        impl_info->ch_function_name, std::move(aggregate_function_arguments), aggregation_range, context);
+
+    if (impl_info->needs_cast_to_float64)
+    {
+        /// CAST(<aggregate_function>(timestamp, value), 'Array(Nullable(Float64))')
+        /// See `needs_cast_to_float64`; a timestamp becomes seconds since 1970-01-01 as in Prometheus. The cast does nothing
+        /// for Float64 and is cheap anyway: the aggregated grid is much smaller than the raw data.
+        aggregate_values = makeASTFunction("CAST", std::move(aggregate_values), make_intrusive<ASTLiteral>("Array(Nullable(Float64))"));
+    }
+
+    return makeInstantVectorGridFromRange(
+        node, std::move(argument), std::move(aggregate_values), node_range, drop_metric_name.value_or(impl_info->drop_metric_name), context);
+}
+
+
+ASTPtr makeGridAggregateFunction(
+    std::string_view function_name, ASTs && arguments, const NodeEvaluationRange & aggregation_range, const ConverterContext & context)
+{
+    return addParametersToAggregateFunction(
+        makeASTFunction(function_name, std::move(arguments)),
+        timeSeriesTimestampToAST(aggregation_range.start_time, context.result_timestamp_type),
+        timeSeriesTimestampToAST(aggregation_range.end_time, context.result_timestamp_type),
+        timeSeriesDurationToAST(aggregation_range.step, context.result_timestamp_type),
+        timeSeriesDurationToAST(aggregation_range.window, context.result_timestamp_type));
+}
+
+
+SQLQueryPiece makeInstantVectorGridFromRange(
+    const Node * node,
+    SQLQueryPiece && range_argument,
+    ASTPtr && values,
+    const NodeEvaluationRange & node_range,
+    bool drop_metric_name,
+    ConverterContext & context)
+{
     /// A range vector made from a scalar has no `group` column. The result is still a vector grid with one series without
     /// tags, because the aggregate function returns NULL for a window without enough samples and only VECTOR_GRID can hold NULL.
-    const bool from_scalar = (argument.store_method == StoreMethod::CONST_SCALAR)
-        || (argument.store_method == StoreMethod::SINGLE_SCALAR) || (argument.store_method == StoreMethod::SCALAR_GRID);
+    const bool from_scalar = (range_argument.store_method == StoreMethod::CONST_SCALAR)
+        || (range_argument.store_method == StoreMethod::SINGLE_SCALAR) || (range_argument.store_method == StoreMethod::SCALAR_GRID);
 
     SelectQueryBuilder builder;
 
@@ -255,52 +287,36 @@ SQLQueryPiece applyFunctionOverRange(
         builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Group));
     }
 
-    /// <aggregate_function>(<timestamps>, <values>) AS values
-    ASTPtr aggregate_values = addParametersToAggregateFunction(
-        makeASTFunction(impl_info->ch_function_name, std::move(aggregate_function_arguments)),
-        timeSeriesTimestampToAST(aggregation_range.start_time, context.result_timestamp_type),
-        timeSeriesTimestampToAST(aggregation_range.end_time, context.result_timestamp_type),
-        timeSeriesDurationToAST(aggregation_range.step, context.result_timestamp_type),
-        timeSeriesDurationToAST(window, context.result_timestamp_type));
-
-    if (impl_info->needs_cast_to_float64)
-    {
-        /// CAST(<aggregate_function>(timestamp, value), 'Array(Nullable(Float64))')
-        /// See `needs_cast_to_float64`; a timestamp becomes seconds since 1970-01-01 as in Prometheus. The cast does nothing
-        /// for Float64 and is cheap anyway: the aggregated grid is much smaller than the raw data.
-        aggregate_values = makeASTFunction("CAST", std::move(aggregate_values), make_intrusive<ASTLiteral>("Array(Nullable(Float64))"));
-    }
-
-    builder.select_list.push_back(std::move(aggregate_values));
+    builder.select_list.push_back(std::move(values));
     builder.select_list.back()->setAlias(ColumnNames::Values);
 
     if (!from_scalar)
         builder.group_by.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Group));
 
-    if (argument.select_query)
+    if (range_argument.select_query)
     {
         auto & subqueries = context.subqueries;
-        subqueries.emplace_back(subqueries.size(), std::move(argument.select_query), SQLSubqueryType::TABLE);
+        subqueries.emplace_back(subqueries.size(), std::move(range_argument.select_query), SQLSubqueryType::TABLE);
         builder.from_table = subqueries.back().name;
     }
 
-    SQLQueryPiece res = argument;
+    SQLQueryPiece res = std::move(range_argument);
     res.node = node;
     res.scalar_value = {};
 
     res.select_query = builder.getSelectQuery();
     res.type = ResultType::INSTANT_VECTOR;
     res.store_method = StoreMethod::VECTOR_GRID;
-    res.start_time = start_time;
-    res.end_time = end_time;
-    res.step = step;
+    res.start_time = node_range.start_time;
+    res.end_time = node_range.end_time;
+    res.step = node_range.step;
 
     if (from_scalar)
     {
         /// A scalar has no metric name.
         res.metric_name_dropped = true;
     }
-    else if (drop_metric_name.value_or(impl_info->drop_metric_name))
+    else if (drop_metric_name)
     {
         res = dropMetricName(std::move(res), context);
     }

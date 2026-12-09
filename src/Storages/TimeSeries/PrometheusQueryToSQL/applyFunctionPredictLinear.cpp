@@ -8,13 +8,11 @@
 #include <Parsers/Prometheus/stepsInTimeSeriesRange.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/ConverterContext.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/NodeEvaluationRange.h>
-#include <Storages/TimeSeries/PrometheusQueryToSQL/SelectQueryBuilder.h>
+#include <Storages/TimeSeries/PrometheusQueryToSQL/applyFunctionOverRange.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/checkArguments.h>
-#include <Storages/TimeSeries/PrometheusQueryToSQL/dropMetricName.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/fixedAtModifier.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/getGridAggregateFunctionArguments.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/repeatExpressionResult.h>
-#include <Storages/TimeSeries/timeSeriesTypesToAST.h>
 
 #include <iterator>
 #include <optional>
@@ -109,7 +107,6 @@ SQLQueryPiece applyFunctionPredictLinear(
     auto start_time = node_range.start_time;
     auto end_time = node_range.end_time;
     auto step = node_range.step;
-    auto window = node_range.window;
 
     auto range_argument = std::move(arguments[0]);
 
@@ -128,29 +125,8 @@ SQLQueryPiece applyFunctionPredictLinear(
     const auto aggregation_range = getRangeAggregationRange(range_argument, node_range, context);
     const size_t result_grid_size = stepsInTimeSeriesRange(start_time, end_time, step);
 
-    /// A range vector made from a scalar has no `group` column. The result is still a vector grid with one series without
-    /// tags, because the aggregate function returns NULL for a window without enough samples and only VECTOR_GRID can hold NULL.
-    const bool from_scalar = (range_argument.store_method == StoreMethod::CONST_SCALAR)
-        || (range_argument.store_method == StoreMethod::SINGLE_SCALAR) || (range_argument.store_method == StoreMethod::SCALAR_GRID);
-
-    SelectQueryBuilder builder;
-
-    if (from_scalar)
-    {
-        builder.select_list.push_back(timeSeriesNoTagsGroupToAST());
-        builder.select_list.back()->setAlias(ColumnNames::Group);
-    }
-    else
-    {
-        builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Group));
-    }
-
-    ASTPtr regression = addParametersToAggregateFunction(
-        makeASTFunction("timeSeriesLinearRegressionToGrid", std::move(aggregate_function_arguments)),
-        timeSeriesTimestampToAST(aggregation_range.start_time, context.result_timestamp_type),
-        timeSeriesTimestampToAST(aggregation_range.end_time, context.result_timestamp_type),
-        timeSeriesDurationToAST(aggregation_range.step, context.result_timestamp_type),
-        timeSeriesDurationToAST(window, context.result_timestamp_type));
+    ASTPtr regression = makeGridAggregateFunction(
+        "timeSeriesLinearRegressionToGrid", std::move(aggregate_function_arguments), aggregation_range, context);
 
     std::optional<HorizonShift> horizon_shift;
     if (fixed_at_node)
@@ -182,37 +158,9 @@ SQLQueryPiece applyFunctionPredictLinear(
 
     ASTPtr aggregate_values = makePredictions(std::move(regression), std::move(prediction_offset), horizon_shift);
 
-    builder.select_list.push_back(std::move(aggregate_values));
-    builder.select_list.back()->setAlias(ColumnNames::Values);
-
-    if (!from_scalar)
-        builder.group_by.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Group));
-
-    if (range_argument.select_query)
-    {
-        auto & subqueries = context.subqueries;
-        subqueries.emplace_back(subqueries.size(), std::move(range_argument.select_query), SQLSubqueryType::TABLE);
-        builder.from_table = subqueries.back().name;
-    }
-
-    SQLQueryPiece res = range_argument;
-    res.store_method = StoreMethod::VECTOR_GRID;
-    res.scalar_value = {};
-    res.node = function_node;
-
-    res.select_query = builder.getSelectQuery();
-    res.type = ResultType::INSTANT_VECTOR;
-    res.start_time = start_time;
-    res.end_time = end_time;
-    res.step = step;
-
-    /// `predict_linear` always drops the metric name (PromQL: function outputs have no `__name__`). A scalar has no metric name.
-    if (from_scalar)
-        res.metric_name_dropped = true;
-    else
-        res = dropMetricName(std::move(res), context);
-
-    return res;
+    /// `predict_linear` always drops the metric name (PromQL: function outputs have no `__name__`).
+    return makeInstantVectorGridFromRange(
+        function_node, std::move(range_argument), std::move(aggregate_values), node_range, /* drop_metric_name = */ true, context);
 }
 
 }
