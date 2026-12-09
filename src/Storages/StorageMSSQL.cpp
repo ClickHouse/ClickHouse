@@ -428,7 +428,9 @@ std::optional<Field> convertLiteralForPushDown(
                 /// `smalldatetime` is counted in minutes, from 1900-01-01 to 2079-06-06.
                 return check_date_time(0, 0, [](const DateTimeLiteral & value)
                 {
-                    return value.second == 0 && value.year >= 1900 && value.year <= 2078;
+                    const bool is_before_upper_bound = value.year < 2079
+                        || (value.year == 2079 && (value.month < 6 || (value.month == 6 && value.day <= 6)));
+                    return value.second == 0 && value.year >= 1900 && is_before_upper_bound;
                 });
             }
 
