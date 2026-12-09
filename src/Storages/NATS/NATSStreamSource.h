@@ -105,6 +105,9 @@ private:
     UInt64 end_sequence = 0;
     /// The number of messages received by the consumer.
     UInt64 received_messages = 0;
+    /// The subjects of the table overlap, so the consumer reads all the subjects of the stream, and the messages
+    /// of the other subjects are skipped here.
+    bool filter_subjects_locally = false;
     bool started = false;
     bool stream_finished = false;
 };

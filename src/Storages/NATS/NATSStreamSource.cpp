@@ -19,6 +19,7 @@
 
 #include <boost/algorithm/string/split.hpp>
 
+#include <algorithm>
 #include <charconv>
 #include <chrono>
 #include <sstream>
@@ -233,14 +234,38 @@ void NATSStreamSource::start()
     else
         consumer_config->set("deliver_policy", "all");
 
-    if (params.subjects.size() == 1)
-        consumer_config->set("filter_subject", params.subjects.front());
+    /// A pattern covered by another one adds nothing to the filter.
+    std::vector<String> filter_subjects;
+    for (size_t i = 0; i < params.subjects.size(); ++i)
+    {
+        bool covered = false;
+        for (size_t j = 0; j < params.subjects.size() && !covered; ++j)
+            covered = j != i && NATSClient::subjectCovers(params.subjects[j], params.subjects[i])
+                /// Of two equal patterns, keep the first one.
+                && (j < i || !NATSClient::subjectCovers(params.subjects[i], params.subjects[j]));
+        if (!covered)
+            filter_subjects.push_back(params.subjects[i]);
+    }
+
+    /// The server does not accept a consumer with overlapping filters (JetStream error 10138), while the subjects
+    /// of the table may overlap (e.g. `events.*.c` and `events.b.*`). Then the consumer reads the whole stream,
+    /// and the messages of the other subjects are skipped while reading.
+    for (size_t i = 0; i < filter_subjects.size() && !filter_subjects_locally; ++i)
+        for (size_t j = i + 1; j < filter_subjects.size() && !filter_subjects_locally; ++j)
+            filter_subjects_locally = NATSClient::subjectsOverlap(filter_subjects[i], filter_subjects[j]);
+
+    if (filter_subjects_locally)
+    {
+        /// No filter: all the subjects of the stream.
+    }
+    else if (filter_subjects.size() == 1)
+        consumer_config->set("filter_subject", filter_subjects.front());
     else
     {
-        Poco::JSON::Array::Ptr filter_subjects = new Poco::JSON::Array;
-        for (const auto & subject : params.subjects)
-            filter_subjects->add(subject);
-        consumer_config->set("filter_subjects", filter_subjects);
+        Poco::JSON::Array::Ptr filter_subjects_array = new Poco::JSON::Array;
+        for (const auto & subject : filter_subjects)
+            filter_subjects_array->add(subject);
+        consumer_config->set("filter_subjects", filter_subjects_array);
     }
 
     Poco::JSON::Object create_request;
@@ -439,6 +464,17 @@ Chunk NATSStreamSource::generate()
         {
             /// Published after the start of a bounded read.
             stream_finished = true;
+            return;
+        }
+
+        if (filter_subjects_locally
+            && std::none_of(params.subjects.begin(), params.subjects.end(),
+                [&](const auto & pattern) { return NATSClient::subjectCovers(pattern, message.subject); }))
+        {
+            /// A message of another subject of the stream.
+            last_sequence = sequence;
+            if (bounded && (sequence >= end_sequence || meta->num_pending == 0))
+                stream_finished = true;
             return;
         }
 

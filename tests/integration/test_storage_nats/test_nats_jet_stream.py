@@ -3263,6 +3263,41 @@ def test_nats_stream_cursor(nats_cluster):
         asyncio.run(delete_stream(cluster, "work_stream"))
 
 
+def test_nats_stream_overlapping_subjects(nats_cluster):
+    """The server rejects a consumer with overlapping filters, while the subjects of a table may overlap:
+    `STREAM` then reads the whole JetStream stream and skips the messages of the other subjects."""
+    asyncio.run(add_stream(cluster, "overlap_stream", ["events.>"]))
+    try:
+        asyncio.run(add_durable_consumer(cluster, "overlap_stream", "overlap_consumer"))
+        instance.query(
+            """
+            CREATE TABLE test.nats_overlap (key UInt64)
+                ENGINE = NATS
+                SETTINGS nats_url = 'nats1:4444',
+                         nats_stream = 'overlap_stream',
+                         nats_consumer_name = 'overlap_consumer',
+                         nats_subjects = 'events.*.c,events.b.*',
+                         nats_format = 'TSV';
+            """
+        )
+        nats_helpers.wait_for_table_is_ready(instance, "test.nats_overlap")
+
+        # The stream sequences 1 to 4; `events.b.c` matches both subjects of the table, `events.x.y` none of them.
+        for key, subject in [(1, "events.x.c"), (2, "events.b.y"), (3, "events.b.c"), (4, "events.x.y")]:
+            asyncio.run(publish_messages(nats_cluster, "overlap_stream", subject, [str(key)]))
+
+        def query(q):
+            return instance.query(q, settings={"enable_streaming_queries": 1})
+
+        assert query("SELECT key, _subject FROM test.nats_overlap STREAM BOUNDED ORDER BY ALL") == \
+            "1\tevents.x.c\n2\tevents.b.y\n3\tevents.b.c\n"
+        assert query("SELECT key FROM test.nats_overlap STREAM BOUNDED CURSOR {'overlap_stream': 1} ORDER BY ALL") == "2\n3\n"
+        assert query("SELECT key FROM test.nats_overlap STREAM BOUNDED CURSOR {'overlap_stream': 3} ORDER BY ALL") == ""
+    finally:
+        instance.query("DROP TABLE IF EXISTS test.nats_overlap SYNC")
+        asyncio.run(delete_stream(cluster, "overlap_stream"))
+
+
 def test_nats_stream_concurrent_publishing(nats_cluster):
     """A bounded `STREAM` finishes at the end of the stream at its start while publishing continues, and an
     unbounded one returns the messages as they arrive, even if they are fewer than the block size."""
