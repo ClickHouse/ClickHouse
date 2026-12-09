@@ -2,16 +2,23 @@
 #include <Access/ExternalAuthenticators.h>
 #include <Access/LDAPClient.h>
 #include <Access/SettingsAuthResponseParser.h>
+#include <Access/TokenProcessors.h>
 #include <Access/resolveSetting.h>
 #include <Common/Exception.h>
+#include <Common/RemoteHostFilter.h>
 #include <Common/SettingsChanges.h>
 #include <Common/SipHash.h>
 #include <Common/quoteString.h>
 #include <Common/typeid_cast.h>
 #include <Interpreters/ClientInfo.h>
 
+#include <Poco/String.h>
+#include <Poco/Timespan.h>
+#include <Poco/URI.h>
 #include <Poco/Util/AbstractConfiguration.h>
 
+#include <algorithm>
+#include <chrono>
 #include <optional>
 #include <utility>
 
@@ -21,6 +28,8 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
+    extern const int INVALID_CONFIG_PARAMETER;
+    extern const int SUPPORT_IS_DISABLED;
 }
 
 namespace
@@ -268,6 +277,113 @@ HTTPAuthClientParams parseHTTPAuthParams(const Poco::Util::AbstractConfiguration
     return http_auth_params;
 }
 
+#if USE_JWT_CPP
+
+std::shared_ptr<ITokenProcessor> parseTokenProcessor(
+    const Poco::Util::AbstractConfiguration & config, const String & prefix, const String & name)
+{
+    if (!config.has(prefix + ".type"))
+        throw Exception(ErrorCodes::INVALID_CONFIG_PARAMETER,
+                        "Token processor '{}': 'type' must be specified", name);
+
+    const auto type = Poco::toLower(config.getString(prefix + ".type"));
+
+    const auto token_cache_lifetime = config.getUInt64(prefix + ".token_cache_lifetime", 3600);
+
+    JwksJwtProcessor::Options options;
+    options.username_claim = config.getString(prefix + ".username_claim", "sub");
+    options.roles_claim = config.getString(prefix + ".roles_claim", "clickhouse:roles");
+    options.expected_typ = config.getString(prefix + ".expected_typ", "");
+    options.verifier_leeway = config.getUInt64(prefix + ".verifier_leeway", 60);
+    options.expected_issuer = config.getString(prefix + ".expected_issuer", "");
+    if (options.expected_issuer.empty())
+        throw Exception(ErrorCodes::INVALID_CONFIG_PARAMETER,
+                        "Token processor '{}': 'expected_issuer' must be specified", name);
+    options.expected_audience = config.getString(prefix + ".expected_audience", "");
+    if (options.expected_audience.empty())
+        throw Exception(ErrorCodes::INVALID_CONFIG_PARAMETER,
+                        "Token processor '{}': 'expected_audience' must be specified", name);
+
+    if (config.has(prefix + ".claims"))
+    {
+        Poco::Util::AbstractConfiguration::Keys claim_keys;
+        config.keys(prefix + ".claims", claim_keys);
+        for (const auto & claim_key : claim_keys)
+            options.required_claims[claim_key] = config.getString(prefix + ".claims." + claim_key);
+    }
+
+    if (type == "jwt_static_jwks")
+    {
+        const bool has_inline = config.has(prefix + ".static_jwks");
+        const bool has_file = config.has(prefix + ".static_jwks_file");
+        if (has_inline == has_file)
+            throw Exception(ErrorCodes::INVALID_CONFIG_PARAMETER,
+                            "Token processor '{}': exactly one of 'static_jwks' or 'static_jwks_file' "
+                            "must be specified for 'jwt_static_jwks'", name);
+        if (config.has(prefix + ".jwks_uri"))
+            throw Exception(ErrorCodes::INVALID_CONFIG_PARAMETER,
+                            "Token processor '{}': 'jwks_uri' cannot be specified for 'jwt_static_jwks'", name);
+
+        StaticJWKSParams params{
+            config.getString(prefix + ".static_jwks", ""),
+            config.getString(prefix + ".static_jwks_file", "")};
+        return std::make_shared<JwksJwtProcessor>(
+            name, token_cache_lifetime, std::move(options), std::make_shared<StaticJWKS>(params));
+    }
+
+    if (type == "jwt_dynamic_jwks")
+    {
+        if (config.has(prefix + ".static_jwks") || config.has(prefix + ".static_jwks_file"))
+            throw Exception(ErrorCodes::INVALID_CONFIG_PARAMETER,
+                            "Token processor '{}': 'static_jwks'/'static_jwks_file' cannot be specified for "
+                            "'jwt_dynamic_jwks'", name);
+        if (!config.has(prefix + ".jwks_uri"))
+            throw Exception(ErrorCodes::INVALID_CONFIG_PARAMETER,
+                            "Token processor '{}': 'jwks_uri' must be specified for 'jwt_dynamic_jwks'", name);
+
+        const auto jwks_uri = config.getString(prefix + ".jwks_uri");
+
+        /// Constrain the fetch to the operator-approved `<remote_url_allow_hosts>`
+        RemoteHostFilter remote_host_filter;
+        remote_host_filter.setValuesFromConfig(config);
+        try
+        {
+            remote_host_filter.checkURL(Poco::URI(jwks_uri));
+        }
+        catch (const Exception & e)
+        {
+            throw Exception(ErrorCodes::INVALID_CONFIG_PARAMETER,
+                            "Token processor '{}': 'jwks_uri' '{}' is not in <remote_url_allow_hosts>: {}",
+                            name, jwks_uri, e.message());
+        }
+
+        const auto jwks_cache_lifetime = config.getUInt64(prefix + ".jwks_cache_lifetime", 3600);
+        const auto timeouts = ConnectionTimeouts()
+            .withConnectionTimeout(Poco::Timespan(config.getUInt64(prefix + ".connection_timeout_ms", 1000) * 1000))
+            .withReceiveTimeout(Poco::Timespan(config.getUInt64(prefix + ".receive_timeout_ms", 30000) * 1000))
+            .withSendTimeout(Poco::Timespan(config.getUInt64(prefix + ".send_timeout_ms", 30000) * 1000));
+
+        return std::make_shared<JwksJwtProcessor>(
+            name, token_cache_lifetime, std::move(options),
+            std::make_shared<JWKSClient>(jwks_uri, jwks_cache_lifetime, timeouts));
+    }
+
+    throw Exception(ErrorCodes::INVALID_CONFIG_PARAMETER,
+                    "Token processor '{}': unknown type '{}', expected 'jwt_dynamic_jwks' or 'jwt_static_jwks'",
+                    name, type);
+}
+
+#else
+
+std::shared_ptr<ITokenProcessor> parseTokenProcessor(
+    const Poco::Util::AbstractConfiguration &, const String &, const String & name)
+{
+    throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+                    "Cannot configure token processor '{}': ClickHouse was built without JWT support", name);
+}
+
+#endif
+
 }
 
 void parseLDAPRoleSearchParams(LDAPClient::RoleSearchParams & params, const Poco::Util::AbstractConfiguration & config, const String & prefix)
@@ -285,6 +401,8 @@ void ExternalAuthenticators::resetImpl()
     ldap_client_params_blueprint.clear();
     ldap_caches.clear();
     kerberos_params.reset();
+    token_processors.clear();
+    token_auth_cache.clear();
 }
 
 void ExternalAuthenticators::reset()
@@ -304,8 +422,10 @@ void ExternalAuthenticators::setConfiguration(const Poco::Util::AbstractConfigur
     std::size_t ldap_servers_key_count = 0;
     std::size_t kerberos_keys_count = 0;
     std::size_t http_auth_server_keys_count = 0;
+    std::size_t token_processors_key_count = 0;
 
     const String http_auth_servers_config = "http_authentication_servers";
+    const String token_processors_config = "token_processors";
 
     for (auto key : all_keys)
     {
@@ -318,6 +438,7 @@ void ExternalAuthenticators::setConfiguration(const Poco::Util::AbstractConfigur
         ldap_servers_key_count += (key == "ldap_servers");
         kerberos_keys_count += (key == "kerberos");
         http_auth_server_keys_count += (key == http_auth_servers_config);
+        token_processors_key_count += (key == token_processors_config);
     }
 
     if (ldap_servers_key_count > 1)
@@ -328,6 +449,9 @@ void ExternalAuthenticators::setConfiguration(const Poco::Util::AbstractConfigur
 
     if (http_auth_server_keys_count > 1)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Multiple http_authentication_servers sections are not allowed");
+
+    if (token_processors_key_count > 1)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Multiple token_processors sections are not allowed");
 
     Poco::Util::AbstractConfiguration::Keys http_auth_server_names;
     config.keys(http_auth_servers_config, http_auth_server_names);
@@ -382,6 +506,23 @@ void ExternalAuthenticators::setConfiguration(const Poco::Util::AbstractConfigur
     catch (...)
     {
         tryLogCurrentException(log, "Could not parse Kerberos section");
+    }
+
+    /// Parse token processors in config-declaration order
+    token_processors.clear();
+    Poco::Util::AbstractConfiguration::Keys token_processor_names;
+    config.keys(token_processors_config, token_processor_names);
+    for (const auto & processor_name : token_processor_names)
+    {
+        try
+        {
+            const String prefix = token_processors_config + "." + processor_name;
+            token_processors.push_back(parseTokenProcessor(config, prefix, processor_name));
+        }
+        catch (...)
+        {
+            tryLogCurrentException(log, "Could not parse token processor " + backQuote(processor_name));
+        }
     }
 }
 
@@ -573,5 +714,49 @@ bool ExternalAuthenticators::checkHTTPBasicCredentials(
         std::ranges::move(settings_from_auth_server, std::back_inserter(settings));
 
     return is_ok;
+}
+
+bool ExternalAuthenticators::checkTokenCredentials(const TokenCredentials & credentials) const
+{
+    const auto & token = credentials.getToken();
+    auto & mutable_credentials = const_cast<TokenCredentials &>(credentials);
+
+    /// Fast path: a previously-validated token still within its cache TTL.
+    if (const auto entry = token_auth_cache.find(token))
+    {
+        mutable_credentials.setGroups(entry->external_roles);
+        mutable_credentials.setExpiresAt(entry->expires_at);
+        mutable_credentials.setProcessorName(entry->processor_name);
+        mutable_credentials.setUserName(entry->user_name);
+        return true;
+    }
+
+    /// Safely snapshot the processor handles
+    std::vector<std::shared_ptr<ITokenProcessor>> processors;
+    {
+        std::lock_guard lock(mutex);
+        processors = token_processors;
+    }
+
+    for (const auto & processor : processors)
+    {
+        if (!processor->resolveAndValidate(mutable_credentials))
+            continue;
+
+        mutable_credentials.setProcessorName(processor->getProcessorName());
+
+        const auto now = std::chrono::system_clock::now();
+        const auto cache_cap = now + std::chrono::seconds(processor->getTokenCacheLifetime());
+        TokenAuthCache::Entry entry;
+        entry.user_name = mutable_credentials.getUserName();
+        entry.external_roles = mutable_credentials.getGroups();
+        entry.processor_name = processor->getProcessorName();
+        entry.expires_at = std::min(mutable_credentials.getExpiresAt().value_or(cache_cap), cache_cap);
+        token_auth_cache.add(token, std::move(entry));
+
+        return true;
+    }
+
+    return false;
 }
 }

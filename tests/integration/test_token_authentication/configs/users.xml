@@ -1,0 +1,22 @@
+<clickhouse>
+    <profiles>
+        <default/>
+        <!-- Settings profile applied to provisioned token users via <default_profile>. -->
+        <token_readonly>
+            <readonly>1</readonly>
+        </token_readonly>
+    </profiles>
+    <users>
+        <default>
+            <password></password>
+            <networks><ip>::/0</ip></networks>
+            <profile>default</profile>
+            <quota>default</quota>
+            <access_management>1</access_management>
+            <named_collection_control>1</named_collection_control>
+        </default>
+    </users>
+    <quotas>
+        <default/>
+    </quotas>
+</clickhouse>

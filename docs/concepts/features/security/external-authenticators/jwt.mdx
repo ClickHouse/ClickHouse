@@ -1,5 +1,5 @@
 ---
-description: 'Guide to JWT-based authentication and ephemeral users in ClickHouse Cloud'
+description: 'Guide to JWT-based authentication and ephemeral users in ClickHouse and ClickHouse Cloud'
 sidebarTitle: 'JWT'
 slug: /operations/external-authenticators/jwt
 title: 'JWT Authentication'
@@ -7,10 +7,9 @@ doc_type: 'reference'
 ---
 
 import { CloudOnlyBadge } from "/snippets/components/CloudOnlyBadge/CloudOnlyBadge.jsx";
+import { SelfManaged } from '/snippets/_self_managed_only_no_roadmap.mdx';
 import { VersionBadge } from "/snippets/components/VersionBadge/VersionBadge.jsx";
 import { EnterprisePlanFeatureBadge } from "/snippets/components/EnterprisePlanFeatureBadge/EnterprisePlanFeatureBadge.jsx";
-
-<CloudOnlyBadge/>
 
 ClickHouse can authenticate users using JSON Web Tokens (JWTs). Unlike other external authenticators such as [LDAP](/concepts/features/security/external-authenticators/ldap) or [Kerberos](/concepts/features/security/external-authenticators/kerberos), JWT authentication does not verify the identity of pre-existing users. Instead, it dynamically creates **ephemeral users** from the claims embedded in each token. These users exist only in memory, receive access rights derived from token claims, and are automatically removed after the token expires.
 
@@ -52,10 +51,10 @@ The `kid` (key ID) header claim is also required when JWKS-based key resolution 
 
 ### Optional claims {#optional-claims}
 
-| Claim | Default name | Description |
-|---|---|---|
-| Grants | `clickhouse:grants` | A JSON array of SQL `GRANT` fragments, e.g. `["SELECT ON db.*", "INSERT ON db.table1"]`. Each element is parsed as the body of a `GRANT` statement. |
-| Roles | `clickhouse:roles` | A JSON array of role names to assign, e.g. `["analyst", "reader"]`. |
+| Claim | Default name | Description | Supported |
+|---|---|---|---|
+| Grants | `clickhouse:grants` | A JSON array of SQL `GRANT` fragments, e.g. `["SELECT ON db.*", "INSERT ON db.table1"]`. Each element is parsed as the body of a `GRANT` statement. | <CloudOnlyBadge/> |
+| Roles | `clickhouse:roles` | A JSON array of role names to assign, e.g. `["analyst", "reader"]`. | |
 The default claim names can be remapped to custom claim names if your identity provider uses different naming conventions.
 
 ### Example token header and payload {#example-token-header-and-payload}
@@ -85,6 +84,8 @@ JWT users differ from regular ClickHouse users in several important ways.
 
 ### Identity and naming {#identity-and-naming}
 
+#### Cloud Version
+
 Each JWT user receives a deterministic UUID computed from the `iss`, `sub`, and `aud` claims. This UUID is **stable** across logins. A user who logs in multiple times with different tokens (but the same issuer, subject, and audience) always gets the same UUID.
 
 The username, however, is **volatile**. It is constructed as:
@@ -97,7 +98,23 @@ The `<claims_hash>` is a hash derived from the `iss`, `sub`, and `aud` claims to
 
 The `<claims_hash>` portion changes whenever the `clickhouse:roles` or `clickhouse:grants` claims change. This means that tokens with different role or grant sets produce different usernames even for the same identity.
 
+#### Self Managed Version
+
+Each JWT user is named using the token processor that validated the token and the token's subject:
+
+```text
+jwt:<processor>:<subject>
+```
+
+`<processor>` is the name of the validating `token_processors` entry and `<subject>` is the value of the configured `username_claim` (default `sub`). For example, a token with `sub` = `jane.doe` validated by a processor named `my_idp` is provisioned as `jwt:my_idp:jane.doe`, which is what `currentUser` returns.
+
+Unlike the Cloud username, this name is **stable**: the same identity always maps to the same name. There is no `<claims_hash>` — a new token with a different role set refreshes the existing user in place (its granted roles reflect the most recent token) rather than producing a new username. The `jwt:<processor>` prefix namespaces the user so it cannot collide with a user defined in `users.xml` or with a user provisioned by another token directory, and so identical subjects from different identity providers remain distinct.
+
+The UUID is derived deterministically from this name (the same scheme used for users defined in configuration), so a given identity keeps a stable UUID across re-logins and across server restarts.
+
 ### Access rights {#access-rights}
+
+#### Cloud Version
 
 Effective access rights are computed as:
 
@@ -107,7 +124,17 @@ effective_rights = permission_limit ∩ (token_grants ∪ token_roles)
 
 Where `permission_limit` is the set of access rights held by a reference role or user configured as the upper bound. Rights requested by the token that exceed the limit are silently dropped.
 
+#### Self Managed Version
+
+Effective access rights are computed as:
+
+```text
+effective_rights = token_roles
+```
+
 ### Token freshness {#token-freshness}
+
+<CloudOnlyBadge/>
 
 ClickHouse tracks the `iat` (issued-at) claim of the most recently authenticated token for each stable identity. If a token with an `iat` equal to or older than the stored value is presented, the server reuses the existing ephemeral user without re-evaluating claims. This prevents older tokens from downgrading a user's permissions.
 
@@ -149,9 +176,11 @@ Note that `ALTER USER` does not work on JWT users directly, as they are read-onl
 | Host restrictions | Per-provider network configuration | Per-user `HOST` clause |
 | Settings profiles | Assignable by UUID (persistent) | Directly configurable |
 | Quotas and row policies | Assignable by UUID (persistent) | Directly configurable |
-| Default roles | Not configurable | Configurable |
+| Default roles | Configurable per provider (<SelfManaged /> only) | Configurable |
 
 ## SQL SECURITY DEFINER views {#sql-security-definer-views}
+
+<CloudOnlyBadge />
 
 When an ephemeral JWT user creates a view with `SQL SECURITY DEFINER`, the server automatically creates a persistent shadow copy of the user to serve as the view's definer. This shadow user:
 
@@ -235,6 +264,7 @@ You do not need to configure anything to use this authenticator. It is provision
 
 ## Enabling JWT authentication for your service {#enabling-jwt-authentication-for-your-service}
 
+### Cloud Version
 <VersionBadge minVersion="26.4" />
 <EnterprisePlanFeatureBadge feature="JWT authentication with a custom identity provider"/>
 
@@ -248,7 +278,73 @@ In addition to the built-in authenticator, you can configure your ClickHouse Clo
 | JWKS URL | The HTTPS endpoint where your identity provider publishes its JSON Web Key Set (for example, `https://idp.example.com/.well-known/jwks.json`). ClickHouse fetches the public keys from this endpoint to verify token signatures. JWKS verification works with RSA keys (`RS256`) and, from version 26.8, EC keys on the P-256, P-384, and P-521 curves (`ES256`, `ES384`, `ES512`), as described in [Required claims](#required-claims). |
 | Roles claim (optional) | The name of the token claim that holds the ClickHouse roles for the ephemeral user. Leave blank to use the default claim name `clickhouse:roles`. The claim must contain a JSON array of role names, for example `["analyst", "reader"]`. |
 
+### Self Managed Version
+
+In your server config.xml include the following:
+
+```
+  <clickhouse>
+      <token_processors>
+          <my_idp>
+              <type>jwt_dynamic_jwks</type>
+              <jwks_uri>https://idp.example.com/.well-known/jwks.json</jwks_uri>
+              <expected_issuer>https://idp.example.com/</expected_issuer>
+              <expected_audience>clickhouse</expected_audience>
+          </my_idp>
+      </token_processors>
+
+      <user_directories>
+          <token>
+              <processor>my_idp</processor>
+          </token>
+      </user_directories>
+  </clickhouse>
+```
+
+Instead of the `<jwks_uri>` block, a static JWKS file can be read from a file, or included in the config document itself:
+```
+<static_jwks_file>/etc/clickhouse-server/jwks.json</static_jwks_file>
+<!-- OR -->
+<static_jwks>{...}</static_jwks>
+```
+
+For reference, here is a list of all configuration options with defaults shown.
+
+#### Token Processor Parameters
+
+| Parameter | Default | Description |
+|---|---|---|
+| `type` | — | Required. `jwt_dynamic_jwks` (fetch the JWKS from a URL) or `jwt_static_jwks` (JWKS supplied locally). |
+| `jwks_uri` | — | Dynamic only, required. HTTPS endpoint publishing the JSON Web Key Set. Validated against `<remote_url_allow_hosts>` at startup. |
+| `jwks_cache_lifetime` | `3600` | Dynamic only. Seconds a fetched JWKS is cached before it is refetched. |
+| `connection_timeout_ms` | `1000` | Dynamic only. Connection timeout for the JWKS fetch, in milliseconds. |
+| `receive_timeout_ms` | `30000` | Dynamic only. Receive timeout for the JWKS fetch, in milliseconds. |
+| `send_timeout_ms` | `30000` | Dynamic only. Send timeout for the JWKS fetch, in milliseconds. |
+| `static_jwks` | — | Static only. Inline JWKS JSON. Set exactly one of `static_jwks` / `static_jwks_file`. |
+| `static_jwks_file` | — | Static only. Path to a JWKS file; re-read automatically when its modification time changes. Set exactly one of `static_jwks` / `static_jwks_file`. |
+| `expected_issuer` | — | Required. The token's `iss` claim must be present and equal this value. |
+| `expected_audience` | — | Required. The token's `aud` claim must be present and include this value. |
+| `expected_typ` | empty | Required JOSE `typ` header value. Empty disables the check; a startup warning is logged when unset. |
+| `verifier_leeway` | `60` | Allowed clock skew, in seconds, applied to the `exp` / `nbf` / `iat` time checks. |
+| `username_claim` | `sub` | Payload claim whose value becomes the subject of the provisioned username. |
+| `roles_claim` | `clickhouse:roles` | Payload claim holding a JSON array of ClickHouse role names. |
+| `claims` | — | Section of extra required claims. Each child's value is a JSON literal matched against the token payload by type and value (strings must be quoted, e.g.
+`<department>"engineering"</department>`). |
+| `token_cache_lifetime` | `3600` | Caps the TTL, in seconds, of the validated-token cache entry this processor produces. |
+
+#### Token User Directory Parameters
+
+| Parameter | Default | Description |
+|---|---|---|
+| `processor` | — | Required. Name of the `token_processors` entry whose validated tokens this directory provisions users from. Must match a defined processor. |
+| `common_roles` | — | Section listing role names granted to every provisioned user. Each child is a role name, which must already exist as a ClickHouse role. |
+| `roles_mapping` | — | Section of `<map><from>…</from><to>…</to></map>` entries that rename names coming from `roles_claim`. Unmapped names pass through unchanged. |
+| `default_profile` | empty | Settings profile applied to every provisioned user. |
+| `networks` | any host | IP allowlist for provisioned users: `<ip>`, `<host>`, and `<host_regexp>` children, same shape as the `users.xml` `<networks>` section. |
+
 ## Interserver communication {#interserver-communication}
+
+<CloudOnlyBadge />
 
 When a query is forwarded to another shard or replica, the JWT token is included in the interserver protocol. The remote node re-authenticates the token independently, creating its own ephemeral user.
 

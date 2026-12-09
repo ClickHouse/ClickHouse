@@ -2641,6 +2641,7 @@ void ServerSettings::checkUnknownSettings(const Poco::Util::AbstractConfiguratio
         "kerberos",
         "jwt",
         "jwt_authenticators",
+        "token_processors",
         "http_authentication_servers",
         "connections_credentials",
         "custom_settings_prefixes",

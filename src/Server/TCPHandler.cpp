@@ -6,6 +6,7 @@
 #include <string_view>
 #include <Access/AccessControl.h>
 #include <Access/Credentials.h>
+#include <Access/ExternalAuthenticators.h>
 #include <Client/SecondaryQuerySettings.h>
 #include <Columns/ColumnBLOB.h>
 #include <Compression/CompressedReadBuffer.h>
@@ -2428,6 +2429,10 @@ void TCPHandler::receiveHello()
     if (is_ssh_based_auth)
         user.erase(0, std::string_view(EncodedUserInfo::SSH_KEY_AUTHENTICAION_MARKER).size());
 
+    is_jwt_based_auth = user.starts_with(EncodedUserInfo::JWT_AUTHENTICAION_MARKER);
+    if (is_jwt_based_auth)
+        user.erase(0, std::string_view(EncodedUserInfo::JWT_AUTHENTICAION_MARKER).size());
+
     session = makeSession();
     const auto & client_info = session->getClientInfo();
 
@@ -2505,6 +2510,22 @@ void TCPHandler::receiveHello()
         return;
     }
 #endif
+
+    if (is_jwt_based_auth)
+    {
+        const auto & access_control = server.context()->getAccessControl();
+        auto credentials = TokenCredentials(password);
+
+        const auto & external_authenticators = access_control.getExternalAuthenticators();
+
+        /// Pre-user-lookup token validation: verify the bearer token so the username
+        /// it carries can drive the user lookup below.
+        if (!external_authenticators.checkTokenCredentials(credentials))
+            throw Exception(ErrorCodes::AUTHENTICATION_FAILED, "Token is invalid");
+
+        session->authenticate(credentials, getClientAddress(client_info), socket().peerAddress());
+        return;
+    }
 
     session->authenticate(user, password, getClientAddress(client_info), socket().peerAddress());
 }
