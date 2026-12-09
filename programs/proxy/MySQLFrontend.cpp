@@ -252,6 +252,19 @@ void terminateAndRoute(FiberSocket & client, const FrontendContext & ctx)
     Handshake backend_greeting;
     receiveBoundedPacket(backend_in, backend_seq, backend_greeting, "greeting of the backend");
 
+    /// The command phase is spliced byte for byte, so the result sets of the backend must end as the client
+    /// expects. The greeting has offered `CLIENT_DEPRECATE_EOF` before the backend was chosen, and the
+    /// framing of a backend without it cannot be translated: refuse the session instead of desynchronizing it.
+    if ((response.capability_flags & session_capabilities & CLIENT_DEPRECATE_EOF)
+        && !(backend_greeting.capability_flags & CLIENT_DEPRECATE_EOF))
+    {
+        LOG_WARNING(ctx.log, "Backend {} does not support the MySQL capability CLIENT_DEPRECATE_EOF, which the client negotiated",
+            backend.name());
+        ERRPacket err(1045, "28000", "ClickHouse proxy: the backend does not support CLIENT_DEPRECATE_EOF");
+        client_ep.sendPacket(err, true);
+        return;
+    }
+
     /// Rebind: ask the client to re-authenticate against the backend's scramble. The scramble is
     /// sent NUL-terminated (20 bytes + NUL), as clients expect in an auth-switch request.
     AuthSwitchRequest auth_switch("mysql_native_password", backend_greeting.auth_plugin_data + '\0');
@@ -283,16 +296,22 @@ void terminateAndRoute(FiberSocket & client, const FrontendContext & ctx)
     RawPacket auth_result;
     receiveBoundedPacket(backend_in, backend_seq, auth_result, "authentication result of the backend");
     const UInt8 result_type = auth_result.payload.empty() ? 0xFF : static_cast<UInt8>(auth_result.payload[0]);
-    client_ep.sendPacket(auth_result, true);
-
-    if (result_type == 0xFF)     /// ERR: authentication failed.
-        return;
-    if (result_type != 0x00)     /// Anything other than OK (e.g. an auth-method switch we do not mediate).
+    if (result_type != 0x00 && result_type != 0xFF)
     {
+        /// Anything other than OK or ERR, e.g. a switch to `sha256_password`: the proxy cannot complete
+        /// the exchange, so it must not forward a request that the client would answer in vain.
         LOG_WARNING(ctx.log, "Backend {} requested an unsupported MySQL authentication exchange (0x{:02x})",
             backend.name(), static_cast<int>(result_type));
+        ERRPacket err(1045, "28000",
+            "ClickHouse proxy: the backend requested an authentication method other than mysql_native_password, "
+            "which the proxy cannot mediate");
+        client_ep.sendPacket(err, true);
         return;
     }
+
+    client_ep.sendPacket(auth_result, true);
+    if (result_type == 0xFF)     /// ERR: authentication failed.
+        return;
 
     LOG_DEBUG(ctx.log, "Routing MySQL connection (user='{}', database='{}') to backend {}",
         attributes.user, attributes.database, backend.name());
