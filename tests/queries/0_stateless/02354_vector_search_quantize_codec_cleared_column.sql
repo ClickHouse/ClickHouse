@@ -35,10 +35,16 @@ INSERT INTO t_stored_int8 VALUES (0, [1., 2., 3., 4.]);
 SELECT 'int8', count(), uniqExact(vec.quantized), any(vec.quantized) = (SELECT vec.quantized FROM t_stored_int8) FROM t_cleared_int8;
 SELECT 'int8 prewhere', count() FROM t_cleared_int8 PREWHERE vec.quantized = (SELECT vec.quantized FROM t_stored_int8);
 
+-- Keep the cleared part for the search below. The quantized-codes rewrite is not used with parallel replicas.
+SYSTEM STOP MERGES t_cleared_int8;
 INSERT INTO t_cleared_int8 SELECT number + 100, [number * 10, number * 10 + 1, number * 10 + 2, number * 10 + 3] FROM numbers(100);
+SELECT 'int8 search plan', countIf(explain ILIKE '%quantized shortlist%') > 0
+FROM (EXPLAIN actions = 1 SELECT id FROM t_cleared_int8 ORDER BY L2Distance(vec, [500., 501., 502., 503.]) LIMIT 1
+    SETTINGS vector_search_use_quantized_codes = 1, vector_search_index_fetch_multiplier = 300,
+        query_plan_max_limit_for_lazy_materialization = 1000000, enable_parallel_replicas = 0);
 SELECT 'int8 search', id FROM t_cleared_int8 ORDER BY L2Distance(vec, [500., 501., 502., 503.]) LIMIT 1
 SETTINGS vector_search_use_quantized_codes = 1, vector_search_index_fetch_multiplier = 300,
-    query_plan_max_limit_for_lazy_materialization = 1000000;
+    query_plan_max_limit_for_lazy_materialization = 1000000, enable_parallel_replicas = 0;
 
 DROP TABLE t_cleared_pq;
 DROP TABLE t_cleared_pq_no_default;
