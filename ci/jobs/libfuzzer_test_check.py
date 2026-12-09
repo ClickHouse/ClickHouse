@@ -236,6 +236,8 @@ def zip_corpus(path):
 
 def process_error(output_log: Path, fuzzer_result_dir: Path) -> list:
     ERROR = r"^==\d+==\s?ERROR: (\S+): (.*)"
+    # UBSan reports have no `==PID==ERROR` header: "<file>:<line>:<column>: runtime error: <message>"
+    UBSAN_ERROR = r"^(\S+:\d+:\d+): runtime error: (.*)"
     ERROR_END = r"^SUMMARY: .*"
     error_source = ""
     error_reason = ""
@@ -295,9 +297,19 @@ def process_error(output_log: Path, fuzzer_result_dir: Path) -> list:
 
             match = re.search(ERROR, line)
             if match:
-                stack_trace.append(line)
+                # A report that no test unit followed did not stop the fuzzer (a UBSan report in code compiled
+                # to recover from it), so it is not the stack of the crash that follows.
+                stack_trace = [line]
                 error_source = match.group(1)
                 error_reason = match.group(2)
+                is_error = True
+                continue
+
+            match = re.search(UBSAN_ERROR, line)
+            if match:
+                stack_trace = [line]
+                error_source = "UndefinedBehaviorSanitizer"
+                error_reason = f"{match.group(2)} at {match.group(1)}"
                 is_error = True
 
     return error_info
@@ -477,6 +489,14 @@ def process_results(result_path: Path):
                     raw_logs.append(
                         "No stack traces found - this is unusual - check output files"
                     )
+
+        # UBSan reports that did not stop the fuzzer, collected by `runner.py` (`ubsan_reports.tsv`, with a count per location).
+        file_path_ubsan = fuzzer_result_dir / "ubsan_reports.tsv"
+        if file_path_ubsan.exists():
+            with open(file_path_ubsan, "r", encoding="utf-8") as file:
+                ubsan_locations = sum(1 for _ in file) - 1
+            raw_logs.append(f"UBSan reports in third-party code (did not stop the fuzzer): {ubsan_locations} locations, see ubsan_reports.tsv")
+            log_files.append(str(file_path_ubsan))
 
         # Collect all crash-, timeout-, slow-unit-, oom- and .trace files
         for file in list(fuzzer_result_dir.glob("crash-*")):
