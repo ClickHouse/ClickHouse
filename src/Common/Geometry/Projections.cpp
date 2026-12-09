@@ -420,7 +420,7 @@ struct CoordinateTransformation::Impl
     /// The longitude from Greenwich in radians of a longitude in degrees of a geographic source system, after its axes,
     /// as `sourceToGeographic` makes it, but reduced by whole turns exactly in degrees first. Converted to radians,
     /// a longitude of very many turns has lost its precision: 360000000000719 degrees, which is -1 degree, is 1.4 km away.
-    Float64 reducedSourceLongitude(Float64 longitude) const
+    [[nodiscard]] Float64 reducedSourceLongitude(Float64 longitude) const
     {
         Float64 lam = reduceLongitudeDegrees(longitude) * DEG_TO_RAD + source.pm;
         if (source.lon_0 != 0 || source.pm != 0)
