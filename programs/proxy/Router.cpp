@@ -4,6 +4,7 @@
 
 #include <Router.h>
 
+#include <Common/ErrnoException.h>
 #include <Common/Exception.h>
 #include <Common/ShellCommand.h>
 #include <Common/logger_useful.h>
@@ -20,12 +21,37 @@
 #include <iterator>
 #include <unordered_set>
 
+#include <sys/wait.h>
+
+
+namespace DB::ErrorCodes
+{
+    extern const int CANNOT_WAITPID;
+}
 
 namespace DB::Proxy
 {
 
 namespace
 {
+
+/// The fields of `siginfo_t` are macros that expand to themselves through unions.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdisabled-macro-expansion"
+
+/// Whether `waitid` with `WNOHANG` found a child that has ended.
+bool childEnded(const siginfo_t & info)
+{
+    return info.si_pid != 0;
+}
+
+/// Whether the ended child did not exit with code zero.
+bool childFailed(const siginfo_t & info)
+{
+    return info.si_code != CLD_EXITED || info.si_status != 0;
+}
+
+#pragma clang diagnostic pop
 
 String shellQuote(const String & value)
 {
@@ -120,8 +146,28 @@ bool Router::runHook(const String & command, const char * kind, const RouteAttri
         /// blocking the scheduler thread, and kill it after `timeout_ms`. A non-zero exit code throws.
         static constexpr UInt64 poll_period_ms = 50;
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(hooks.timeout_ms);
-        while (!process->waitIfProccesTerminated())
+        while (true)
         {
+            /// Look at the exit of the shell without reaping it: while the leader is a zombie, the ID of its
+            /// process group cannot be reused, so a failed hook can still be killed with all of its processes.
+            siginfo_t info{};
+            if (0 != ::waitid(P_PID, static_cast<id_t>(process->getPid()), &info, WEXITED | WNOHANG | WNOWAIT))
+            {
+                if (errno == EINTR)
+                    continue;
+                throw ErrnoException(ErrorCodes::CANNOT_WAITPID, "Cannot wait for the hook {}", kind);
+            }
+            if (childEnded(info))
+            {
+                /// A failed hook must not act after it was reported as failed, as a timed out one below.
+                /// The processes that a successful hook leaves behind are its own business.
+                if (childFailed(info))
+                    ::kill(-process->getPid(), SIGKILL);
+                /// Reaps the shell, and throws if it failed.
+                process->wait();
+                return true;
+            }
+
             if (std::chrono::steady_clock::now() >= deadline)
             {
                 LOG_WARNING(log, "Hook {} did not finish in {} ms; killing it", kind, hooks.timeout_ms);
@@ -135,7 +181,6 @@ bool Router::runHook(const String & command, const char * kind, const RouteAttri
             }
             silk::FiberScheduler::sleep(poll_period_ms * 1'000'000);
         }
-        return true;
     }
     catch (...)
     {
