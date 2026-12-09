@@ -3254,37 +3254,6 @@ static bool lambdaBodyMayUseArgument(const QueryTreeNodePtr & node, const std::s
     return false;
 }
 
-/** Whether the value of the unresolved lambda body `node` may depend on the lambda argument `argument_name`.
-  * Unlike `lambdaBodyMayUseArgument`, the aliased subexpressions are looked into. A matcher is conservatively treated as a use.
-  * A nested lambda with an equally named argument shadows it, as the inner `x` in `x -> arrayMap(x -> x, [0])`.
-  */
-static bool lambdaBodyMayDependOnArgument(const QueryTreeNodePtr & node, const std::string & argument_name)
-{
-    if (!node)
-        return false;
-
-    if (const auto * identifier_node = node->as<IdentifierNode>())
-        return identifier_node->getIdentifier().front() == argument_name;
-
-    if (node->as<MatcherNode>())
-        return true;
-
-    if (const auto * lambda_node = node->as<LambdaNode>())
-    {
-        const auto & nested_argument_names = lambda_node->getArguments().getNames();
-        if (std::find(nested_argument_names.begin(), nested_argument_names.end(), argument_name) != nested_argument_names.end())
-            return false;
-    }
-
-    for (const auto & child : node->getChildren())
-    {
-        if (lambdaBodyMayDependOnArgument(child, argument_name))
-            return true;
-    }
-
-    return false;
-}
-
 /** Whether the name the resolved expression `node` is formatted by may contain the name of the matched column `matched_node`.
   * A named lambda or a SQL UDF is replaced by its resolved body, and a following transformer reads the name of that body
   * rather than the name of the call: `WITH (y -> 0) AS f SELECT * APPLY f APPLY toString` produces `toString(0)`.
@@ -3842,6 +3811,13 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
                     if (depends_on_input)
                         return;
                     exception_before_aggregation = nullptr;
+
+                    /** The input is the result that failed to resolve as an argument of an aggregate function, and resolving it
+                      * there rethrows the error, as `x` in `f(x)` with `(y -> 0) AS f`. The value of the input is not used,
+                      * so a constant of its type is passed instead.
+                      */
+                    const auto & input_type = node_before_aggregation->getResultType();
+                    node_before_aggregation = std::make_shared<ConstantNode>(input_type->getDefault(), input_type);
                 }
 
                 const size_t saved_expressions_stack_size = scope.expressions_in_resolve_process_stack.size();
@@ -3961,8 +3937,9 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
                     node_to_projection_name.emplace(node, result_projection_names.back());
 
                     const auto & lambda_before_aggregation = expression_node->as<LambdaNode &>();
-                    const bool lambda_may_depend_on_argument = lambdaBodyMayDependOnArgument(
-                        lambda_before_aggregation.getExpression(), lambda_before_aggregation.getArguments().getNames().front());
+                    /// Only matters if the preceding transformer failed, see `resolve_before_aggregation`.
+                    const bool lambda_may_depend_on_argument = !exception_before_aggregation || lambdaBodyMayDependOnArgument(
+                        lambda_before_aggregation.getExpression(), lambda_before_aggregation.getArguments().getNames().front(), scope);
 
                     resolve_before_aggregation(lambda_may_depend_on_argument, [&]
                     {
@@ -4009,7 +3986,7 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
                             const auto & lambda_argument_names = lambda_node->getArguments().getNames();
                             const size_t input_position = apply_function.getArguments().getNodes().size();
                             if (input_position < lambda_argument_names.size())
-                                function_may_depend_on_input = lambdaBodyMayDependOnArgument(lambda_node->getExpression(), lambda_argument_names[input_position]);
+                                function_may_depend_on_input = lambdaBodyMayDependOnArgument(lambda_node->getExpression(), lambda_argument_names[input_position], scope);
                         }
                     }
 
@@ -4676,6 +4653,137 @@ bool QueryAnalyzer::isLambdaCall(const FunctionNode & function_node, IdentifierR
     return tryResolveIdentifier({Identifier{function_node.getFunctionName()}, IdentifierLookupContext::FUNCTION}, scope).isResolved();
 }
 
+/** The value of a condition of `if` or `multiIf` that `resolveFunction` folds, obtained before the condition is resolved.
+  * A condition that is not a literal, as `1 = 1`, is resolved in a copy if it consists only of constants.
+  */
+std::optional<bool> QueryAnalyzer::tryExtractConstantConditionBeforeResolution(const QueryTreeNodePtr & condition, IdentifierResolveScope & scope)
+{
+    if (auto constant_condition = tryExtractConstantFromConditionNode(condition))
+        return constant_condition;
+
+    /// The name of a function is looked up as in `resolveFunction`, so a condition that calls a lambda alias,
+    /// as `1 = 1` with `(x, y) -> x AS equals`, is folded as well if the lambda is self-contained.
+    auto try_get_called_lambda = [&](const FunctionNode & condition_function) -> QueryTreeNodePtr
+    {
+        return tryResolveIdentifier({Identifier{condition_function.getFunctionName()}, IdentifierLookupContext::FUNCTION}, scope).resolved_identifier;
+    };
+    if (!isSelfContainedConstantExpression(condition, try_get_called_lambda, {}))
+        return {};
+
+    auto condition_copy = condition->clone();
+    resolveExpressionNode(condition_copy, scope, false /*allow_lambda_expression*/, false /*allow_table_expression*/);
+    return tryExtractConstantFromConditionNode(condition_copy);
+}
+
+/** Whether the value of the unresolved lambda body `node` may depend on the lambda argument `argument_name`.
+  * Unlike `lambdaBodyMayUseArgument`, the aliased subexpressions are looked into. A matcher is conservatively treated as a use.
+  * A nested lambda with an equally named argument shadows it, as the inner `x` in `x -> arrayMap(x -> x, [0])`.
+  * The unreachable branches of `if` and `multiIf` with constant conditions are not looked into, as `x` in `if(1, 0, x)`,
+  * and neither are the arguments of a called lambda that its body does not depend on, as `x` in `f(x)` with `(y -> 0) AS f`.
+  */
+bool QueryAnalyzer::lambdaBodyMayDependOnArgument(const QueryTreeNodePtr & node, const std::string & argument_name, IdentifierResolveScope & scope)
+{
+    auto may_depend = [&](this auto && self, const QueryTreeNodePtr & current, const std::string & name, size_t depth) -> bool
+    {
+        /// Recursive lambdas are treated conservatively.
+        static constexpr size_t max_depth = 32;
+        if (depth > max_depth)
+            return true;
+
+        if (!current)
+            return false;
+
+        if (const auto * identifier_node = current->as<IdentifierNode>())
+            return identifier_node->getIdentifier().front() == name;
+
+        /// The body of an already resolved lambda refers to its arguments by columns with the lambda as the source.
+        if (const auto * column_node = current->as<ColumnNode>())
+            return column_node->getColumnName() == name;
+
+        if (current->as<MatcherNode>())
+            return true;
+
+        if (const auto * lambda_node = current->as<LambdaNode>())
+        {
+            const auto & nested_argument_names = lambda_node->getArguments().getNames();
+            if (std::ranges::find(nested_argument_names, name) != nested_argument_names.end())
+                return false;
+            return self(lambda_node->getExpression(), name, depth + 1);
+        }
+
+        auto any_child_may_depend = [&]
+        {
+            for (const auto & child : current->getChildren())
+            {
+                if (self(child, name, depth + 1))
+                    return true;
+            }
+            return false;
+        };
+
+        const auto * function_node = current->as<FunctionNode>();
+        if (!function_node || function_node->isWindowCall() || function_node->getFunctionName() == name)
+            return any_child_may_depend();
+
+        const auto & arguments = function_node->getArguments().getNodes();
+        for (const auto & parameter : function_node->getParameters().getNodes())
+        {
+            if (self(parameter, name, depth + 1))
+                return true;
+        }
+
+        auto called = tryResolveIdentifier({Identifier{function_node->getFunctionName()}, IdentifierLookupContext::FUNCTION}, scope).resolved_identifier;
+        if (called)
+        {
+            const auto * called_lambda = called->as<LambdaNode>();
+            if (!called_lambda)
+                return any_child_may_depend();
+
+            /// The body of the called lambda may depend on the arguments of the call, or on `name` itself if it is not shadowed.
+            const auto & called_argument_names = called_lambda->getArguments().getNames();
+            if (called_argument_names.size() != arguments.size())
+                return any_child_may_depend();
+
+            for (size_t i = 0; i < arguments.size(); ++i)
+            {
+                if (self(arguments[i], name, depth + 1) && self(called_lambda->getExpression(), called_argument_names[i], depth + 1))
+                    return true;
+            }
+
+            if (std::ranges::find(called_argument_names, name) != called_argument_names.end())
+                return false;
+            return self(called_lambda->getExpression(), name, depth + 1);
+        }
+
+        if (function_node->getFunctionName() == "if" || function_node->getFunctionName() == "multiIf")
+        {
+            auto try_extract_constant_condition = [&](const QueryTreeNodePtr & condition)
+            {
+                return tryExtractConstantConditionBeforeResolution(condition, scope);
+            };
+            if (auto order = getConstantConditionalResolutionOrder(*function_node, try_extract_constant_condition))
+            {
+                const auto & [arguments_order, unreachable] = *order;
+                for (size_t i : arguments_order)
+                {
+                    if (!unreachable[i] && self(arguments[i], name, depth + 1))
+                        return true;
+                }
+                return false;
+            }
+        }
+
+        for (const auto & argument : arguments)
+        {
+            if (self(argument, name, depth + 1))
+                return true;
+        }
+        return false;
+    };
+
+    return may_depend(node, argument_name, 0);
+}
+
 /** Expand the matchers nested inside a projection expression, in place.
   *
   * A matcher does not have to be the root of a projection item: its output can be consumed by a
@@ -4735,26 +4843,11 @@ bool QueryAnalyzer::expandMatchersInsideProjectionExpression(QueryTreeNodePtr & 
           * then the unreachable branches, and the selected branch last. The arguments are visited in the
           * same order, so that a `REPLACE` transformer in an unreachable branch rewrites the selected one,
           * as without `group_by_use_nulls`.
-          * A condition that is not a literal, as `1 = 1`, is folded by `resolveFunction` as well. If it consists only of constants,
-          * it is resolved in a copy to obtain its value.
+          * A condition that is not a literal, as `1 = 1`, is folded by `resolveFunction` as well, see `tryExtractConstantConditionBeforeResolution`.
           */
-        auto try_extract_constant_condition = [&](const QueryTreeNodePtr & condition) -> std::optional<bool>
+        auto try_extract_constant_condition = [&](const QueryTreeNodePtr & condition)
         {
-            if (auto constant_condition = tryExtractConstantFromConditionNode(condition))
-                return constant_condition;
-
-            /// The name of a function is looked up as in `resolveFunction`, so a condition that calls a lambda alias,
-            /// as `1 = 1` with `(x, y) -> x AS equals`, is folded as well if the lambda is self-contained.
-            auto try_get_called_lambda = [&](const FunctionNode & condition_function) -> QueryTreeNodePtr
-            {
-                return tryResolveIdentifier({Identifier{condition_function.getFunctionName()}, IdentifierLookupContext::FUNCTION}, scope).resolved_identifier;
-            };
-            if (!isSelfContainedConstantExpression(condition, try_get_called_lambda, {}))
-                return {};
-
-            auto condition_copy = condition->clone();
-            resolveExpressionNode(condition_copy, scope, false /*allow_lambda_expression*/, false /*allow_table_expression*/);
-            return tryExtractConstantFromConditionNode(condition_copy);
+            return tryExtractConstantConditionBeforeResolution(condition, scope);
         };
 
         if (auto order = getConstantConditionalResolutionOrder(*function_node, try_extract_constant_condition))
@@ -10072,6 +10165,9 @@ void QueryAnalyzer::resolveQuery(const QueryTreeNodePtr & query_node, Identifier
                 /// Inside the transformers of a matcher, which are resolved when the matcher is expanded,
                 /// or inside a clause resolved before `GROUP BY`. The lambdas there are resolved before `GROUP BY` too.
                 bool is_inside_matcher;
+                /// The arguments of the enclosing lambdas. An identifier with such a name refers to the argument, not to an alias,
+                /// as `x` in `WITH ... AS x SELECT * APPLY (x -> getSubcolumn(x, 'null'))`.
+                std::shared_ptr<const std::unordered_set<std::string>> lambda_arguments = {};
             };
             std::vector<NodeToProcess> nodes_to_process{{query_node_typed.getProjectionNode().get(), false, false}};
             /** The matchers of `PREWHERE` and `WHERE` are expanded before `GROUP BY` as well, and their `REPLACE` transformers
@@ -10090,8 +10186,7 @@ void QueryAnalyzer::resolveQuery(const QueryTreeNodePtr & query_node, Identifier
             /** An identifier resolved before `GROUP BY` that refers to an alias resolves the aliased expression at that point,
               * with its matchers, as `cond` in `WITH identity(* REPLACE (1 AS c)) AS cond ... WHERE cond GROUP BY c`.
               * So does a call of a lambda alias, as `cond(1)` in `WITH (x -> identity(* REPLACE (1 AS c))) AS cond ... WHERE cond(1)`.
-              * An identifier inside a lambda is followed as well, although it can be shadowed by an argument of the lambda:
-              * an excess alias only makes the check more conservative.
+              * An identifier inside a lambda is followed as well, unless it is an argument of an enclosing lambda.
               */
             /** The aliases of the parent scopes are followed as well, as `cond` in
               * `WITH (x -> identity(* REPLACE (1 AS c))) AS cond SELECT * FROM (SELECT ... WHERE cond(1) GROUP BY c)`.
@@ -10099,9 +10194,12 @@ void QueryAnalyzer::resolveQuery(const QueryTreeNodePtr & query_node, Identifier
               * `abs(1)` calls the builtin function even with `WITH ... AS abs`.
               * The nearest scope that defines the name shadows the definitions of the parent scopes, which are not followed,
               * and a lambda alias shadows a SQL user defined function, as in `resolveFunction`.
+              * The provisional map of the lambda aliases holds the aliases of short identifiers as well, as `v AS abs`:
+              * such an identifier is looked up as a function name too, so `abs(1)` calls the builtin function if `v`
+              * is an expression alias.
               */
             std::unordered_set<const IQueryTreeNode *> processed_alias_expressions;
-            auto process_alias = [&](const std::string & alias_name, bool is_function_name)
+            auto process_alias = [&](this auto && self, const std::string & alias_name, bool is_function_name) -> void
             {
                 for (const auto * alias_scope = &scope; alias_scope; alias_scope = alias_scope->parent_scope)
                 {
@@ -10122,7 +10220,13 @@ void QueryAnalyzer::resolveQuery(const QueryTreeNodePtr & query_node, Identifier
                     {
                         is_defined_in_scope = true;
                         if (processed_alias_expressions.insert(lambda_alias_it->second.get()).second)
-                            nodes_to_process.push_back({lambda_alias_it->second.get(), false, true});
+                        {
+                            const auto * aliased_identifier = lambda_alias_it->second->as<IdentifierNode>();
+                            if (is_function_name && aliased_identifier && aliased_identifier->getIdentifier().isShort())
+                                self(aliased_identifier->getIdentifier().getFullName(), /*is_function_name=*/ true);
+                            else
+                                nodes_to_process.push_back({lambda_alias_it->second.get(), false, true});
+                        }
                     }
 
                     if (is_defined_in_scope)
@@ -10158,7 +10262,7 @@ void QueryAnalyzer::resolveQuery(const QueryTreeNodePtr & query_node, Identifier
 
             while (!nodes_to_process.empty())
             {
-                const auto [node, is_inside_lambda, is_inside_matcher] = nodes_to_process.back();
+                const auto [node, is_inside_lambda, is_inside_matcher, lambda_arguments] = nodes_to_process.back();
                 nodes_to_process.pop_back();
 
                 /// A dropped matcher is removed together with the matchers nested in its transformers.
@@ -10169,7 +10273,8 @@ void QueryAnalyzer::resolveQuery(const QueryTreeNodePtr & query_node, Identifier
                     process_named_window(window_node->getParentWindowName());
 
                 if (const auto * identifier_node = node->as<IdentifierNode>(); identifier_node && is_inside_matcher
-                    && !identifier_node->getIdentifier().empty())
+                    && !identifier_node->getIdentifier().empty()
+                    && !(lambda_arguments && lambda_arguments->contains(identifier_node->getIdentifier().front())))
                     process_alias(identifier_node->getIdentifier().front(), /*is_function_name=*/ false);
 
                 if (const auto * function_node = node->as<FunctionNode>())
@@ -10307,10 +10412,20 @@ void QueryAnalyzer::resolveQuery(const QueryTreeNodePtr & query_node, Identifier
                         for (const auto & transformer_expression : transformer_expressions)
                         {
                             if (executed_transformer_expressions->contains(transformer_expression.get()))
-                                nodes_to_process.push_back({transformer_expression.get(), is_inside_lambda, true});
+                                nodes_to_process.push_back({transformer_expression.get(), is_inside_lambda, true, lambda_arguments});
                         }
                     }
                     continue;
+                }
+
+                auto children_lambda_arguments = lambda_arguments;
+                if (const auto * lambda_node = node->as<LambdaNode>())
+                {
+                    auto arguments = lambda_arguments ? std::make_shared<std::unordered_set<std::string>>(*lambda_arguments)
+                                                      : std::make_shared<std::unordered_set<std::string>>();
+                    for (const auto & argument_name : lambda_node->getArguments().getNames())
+                        arguments->insert(argument_name);
+                    children_lambda_arguments = std::move(arguments);
                 }
 
                 for (const auto & child : node->getChildren())
@@ -10321,7 +10436,7 @@ void QueryAnalyzer::resolveQuery(const QueryTreeNodePtr & query_node, Identifier
                     if (child->as<LambdaNode>() && !children_are_inside_matcher)
                         continue;
 
-                    nodes_to_process.push_back({child.get(), is_inside_lambda || node->as<LambdaNode>() != nullptr, children_are_inside_matcher});
+                    nodes_to_process.push_back({child.get(), is_inside_lambda || node->as<LambdaNode>() != nullptr, children_are_inside_matcher, children_lambda_arguments});
                 }
             }
 

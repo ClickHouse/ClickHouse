@@ -294,6 +294,10 @@ private:
 
     bool isLambdaCall(const FunctionNode & function_node, IdentifierResolveScope & scope);
 
+    std::optional<bool> tryExtractConstantConditionBeforeResolution(const QueryTreeNodePtr & condition, IdentifierResolveScope & scope);
+
+    bool lambdaBodyMayDependOnArgument(const QueryTreeNodePtr & node, const std::string & argument_name, IdentifierResolveScope & scope);
+
     bool expandMatchersInsideProjectionExpression(QueryTreeNodePtr & node, IdentifierResolveScope & scope);
 
     bool expandMatchersInsideWindowDefinition(QueryTreeNodePtr & node, IdentifierResolveScope & scope);
