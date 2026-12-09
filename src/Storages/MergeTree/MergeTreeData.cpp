@@ -7095,7 +7095,14 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
                     return true;
                 if (auto subcolumn_type = type->tryGetSubcolumnType(subcolumn))
                 {
-                    if (subcolumn_type->hasDynamicSubcolumns() || !subcolumn_type->getSubcolumnNames().empty())
+                    if (subcolumn_type->hasDynamicSubcolumns())
+                        return true;
+                    /// The subcolumns of the type of the subcolumn are not necessarily subcolumns of the prefix type
+                    /// under that name: `size1` of an `Array(Array(UInt64))` is an `Array(UInt64)` with `size0`, but
+                    /// `size1.size0` is no subcolumn of the prefix type. Only the names that it resolves count.
+                    String subcolumn_name_prefix = subcolumn + ".";
+                    if (std::ranges::any_of(subcolumn_type->getSubcolumnNames(), [&](const String & name)
+                        { return type->tryGetSubcolumnType(subcolumn_name_prefix + name) != nullptr; }))
                         return true;
                 }
                 String subcolumn_prefix = subcolumn + ".";
