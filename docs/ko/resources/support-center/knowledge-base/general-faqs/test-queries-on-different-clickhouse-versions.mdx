@@ -1,0 +1,115 @@
+---
+title: 'ClickHouse를 설치하지 않고 여러 ClickHouse 버전에서 쿼리를 테스트하는 방법'
+sidebarTitle: '여러 버전에서 쿼리 테스트'
+slug: /resources/support-center/knowledge-base/general-faqs/test-queries-on-different-clickhouse-versions
+description: 'ClickHouse Fiddle을 사용해 브라우저에서 원하는 ClickHouse 버전으로 쿼리를 실행하는 방법과, compatibility 설정 및 system.settings_changes로 확인할 수 있는 정보를 알아봅니다.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Tools and Utilities', 'Troubleshooting']
+keywords: ['ClickHouse Fiddle', 'versions', 'compatibility', 'system.settings_changes', 'reproduce', 'upgrade testing']
+---
+
+별도로 설치하지 않고 특정 ClickHouse 버전에서 쿼리나 함수가 어떻게 동작하는지 확인하려면 [ClickHouse Fiddle](https://fiddle.clickhouse.com/)을 사용하십시오. ClickHouse Fiddle은 SQL을 작성하고 ClickHouse 버전을 선택해 쿼리를 실행한 뒤, 결과를 공유할 수 있는 링크를 받을 수 있는 퍼블릭 웹 페이지입니다. [ClickHouse 리포지토리](https://github.com/ClickHouse/ClickHouse/issues)의 버그 리포트 양식에서도 이러한 형태의 재현 예제를 요청합니다.
+
+## self-contained 예시 작성하기 {#write-a-self-contained-example}
+
+실행할 때마다 빈 서버에서 시작하므로, 쿼리에 필요한 모든 내용, 즉 `CREATE TABLE`, `INSERT`, `SELECT`를 하나의 스크립트에 모두 담으십시오.
+
+```sql
+CREATE TABLE readings
+(
+    sensor_id UInt32,
+    temperature Float32
+)
+ENGINE = MergeTree
+ORDER BY sensor_id;
+
+INSERT INTO readings VALUES (1, 20.5), (2, 23.25), (3, 19);
+
+SELECT
+    version(),
+    max(temperature)
+FROM readings;
+```
+
+결과(result)에 `version()`을 포함하면 어떤 버전에서 생성된 결과인지 바로 알 수 있습니다. 이 문서를 검토할 때 사용한 버전에서는 스크립트가 다음 결과를 반환합니다.
+
+```text
+   ┌─version()────┬─max(temperature)─┐
+1. │ 26.12.1.1315 │            23.25 │
+   └──────────────┴──────────────────┘
+```
+
+Fiddle은 퍼블릭 서비스이므로 기밀 데이터, 자격 증명, 자체 서버 주소를 붙여 넣지 마십시오. Fiddle은 소규모의 self-contained 예시를 위한 도구이며, 자체 데이터나 서버에 의존하는 쿼리에는 적합하지 않습니다.
+
+## 두 버전 비교하기 {#compare-two-versions}
+
+버전을 다르게 선택하여 동일한 스크립트를 두 번 실행하십시오. 예를 들어, `Date32` 타입의 범위는 ClickHouse 22.8에서 1900년부터 시작하도록 확장되었으며, 그 이전에는 1925년부터 시작했습니다([2022 변경 로그](/ko/resources/changelogs/oss/2022) 참조). 다음 쿼리로 그 차이를 확인할 수 있습니다.
+
+```sql
+SELECT toDate32('1912-06-15');
+```
+
+22.8 및 그 이후의 모든 버전에서는 전달한 날짜가 그대로 결과(result)로 반환됩니다:
+
+```text
+   ┌─toDate32('1912-06-15')─┐
+1. │             1912-06-15 │
+   └────────────────────────┘
+```
+
+22.8 이전 버전에서는 이 날짜를 표현할 수 없으므로 다른 값이 반환됩니다.
+
+## compatibility 설정의 역할과 한계 {#what-the-compatibility-setting-does-and-does-not-do}
+
+이미 운영 중인 서버에서 [`compatibility`](/ko/reference/settings/session-settings/compatibility#compatibility) 설정을 사용하면 서버는 이전 버전의 설정 기본값을 사용합니다. 하지만 서버 자체가 해당 버전으로 바뀌는 것은 아닙니다. 함수, 데이터 타입, 버그 수정 사항은 현재 실행 중인 바이너리의 것이 그대로 적용됩니다.
+
+```sql
+SELECT getSetting('async_insert') AS async_insert;
+```
+
+```text
+   ┌─async_insert─┐
+1. │ true         │
+   └──────────────┘
+```
+
+```sql
+SELECT getSetting('async_insert') AS async_insert
+SETTINGS compatibility = '25.12';
+```
+
+```text
+   ┌─async_insert─┐
+1. │ false        │
+   └──────────────┘
+```
+
+`async_insert`의 기본값은 26.2에서 변경되었으므로 `compatibility = '25.12'`로 설정하면 이전 기본값이 다시 적용됩니다. 반면 위의 `toDate32` 쿼리는 `compatibility` 값과 관계없이 항상 `1912-06-15`를 반환합니다.
+
+이전 버전에서 직접 실행해 보지 않고도 어떤 버전에서 어떤 기본값이 변경되었는지 확인하려면 [`system.settings_changes`](/ko/reference/system-tables/settings_changes)를 쿼리하십시오:
+
+```sql
+SELECT
+    version,
+    change.name AS setting,
+    change.previous_value AS previous_value,
+    change.new_value AS new_value
+FROM system.settings_changes
+ARRAY JOIN changes AS change
+WHERE type = 'Session'
+    AND version = '26.2'
+    AND setting IN ('async_insert', 'deduplicate_insert')
+ORDER BY setting;
+```
+
+```text
+   ┌─version─┬─setting────────────┬─previous_value─────────────┬─new_value─┐
+1. │ 26.2    │ async_insert       │ 0                          │ 1         │
+2. │ 26.2    │ deduplicate_insert │ backward_compatible_choice │ enable    │
+   └─────────┴────────────────────┴────────────────────────────┴───────────┘
+```
+
+## 해당 버전의 실제 서버가 필요한 경우 {#when-you-need-a-real-server-of-that-version}
+
+Fiddle에서 실행할 수 없는 작업이라면 필요한 버전을 컨테이너로 실행하십시오. [Docker를 사용하여 ClickHouse 설치](/ko/get-started/setup/self-managed/docker#versions)에 설명된 대로, 공식 Docker 이미지에는 모든 릴리스와 모든 월간 버전에 대한 태그가 제공됩니다. 업그레이드하기 전에는 현재 버전과 대상 버전 사이의 변경 로그 항목도 함께 확인하십시오. 자체 워크로드로 새 버전을 테스트하는 방법은 [운영 환경에서 어떤 ClickHouse 버전을 사용해야 합니까?](/ko/resources/support-center/knowledge-base/setup-installation/production)를 참고하십시오.
