@@ -101,7 +101,6 @@
     # NOT BUGS
     Not a bug
 02346_non_negative_derivative
-01913_exact_rows_before_limit
 03203_optimize_disjunctions_chain_to_in
 02713_array_low_cardinality_string
 01748_partition_id_pruning
