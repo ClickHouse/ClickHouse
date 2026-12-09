@@ -1,5 +1,5 @@
--- After an insert into a `Join` table runs out of memory, the row count that a trivial `count()` reads must still match
--- a scan, also after a later insert.
+-- After an insert into a `Join` table fails, the row count that a trivial `count` reads must still match a scan, also
+-- after a later insert. The insert can fail before any key goes in, or partway, after some keys are in.
 
 DROP TABLE IF EXISTS join_partial_insert;
 CREATE TABLE join_partial_insert (k UInt64) ENGINE = Join(ANY, LEFT, k);
@@ -27,3 +27,33 @@ FROM
 );
 
 DROP TABLE join_partial_insert;
+
+DROP TABLE IF EXISTS join_partial_insert_limit;
+CREATE TABLE join_partial_insert_limit (k UInt64) ENGINE = Join(ANY, LEFT, k)
+    SETTINGS max_rows_in_join = 5, join_overflow_mode = 'throw';
+
+-- One row per block. The block that takes the table over 5 keys throws after its key is in, and the blocks after it are
+-- not inserted.
+INSERT INTO join_partial_insert_limit SELECT number FROM numbers(10)
+SETTINGS max_block_size = 1, min_insert_block_size_rows = 1, min_insert_block_size_bytes = 0; -- { serverError SET_SIZE_LIMIT_EXCEEDED }
+
+SELECT trivial = scan, scan > 0 AND scan < 10
+FROM
+(
+    SELECT
+        (SELECT count() FROM join_partial_insert_limit) AS trivial,
+        (SELECT count() FROM join_partial_insert_limit SETTINGS optimize_trivial_count_query = 0) AS scan
+);
+
+-- The table is over its limit, so a later insert also throws after its keys are in.
+INSERT INTO join_partial_insert_limit SELECT number + 10000000 FROM numbers(10); -- { serverError SET_SIZE_LIMIT_EXCEEDED }
+
+SELECT trivial = scan
+FROM
+(
+    SELECT
+        (SELECT count() FROM join_partial_insert_limit) AS trivial,
+        (SELECT count() FROM join_partial_insert_limit SETTINGS optimize_trivial_count_query = 0) AS scan
+);
+
+DROP TABLE join_partial_insert_limit;

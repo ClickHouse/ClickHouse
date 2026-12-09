@@ -13,4 +13,11 @@ SETTINGS grace_hash_join_max_buckets = 1;
 -- One split, then the bucket in memory stays.
 SELECT count(), sum(r.v)
 FROM numbers(1000) AS l INNER JOIN (SELECT number, number AS v FROM numbers(600000)) AS r USING (number)
-SETTINGS grace_hash_join_max_buckets = 2;
+SETTINGS grace_hash_join_max_buckets = 2, log_comment = '06074_one_split';
+
+-- The results above are also right without a split, so check that the split wrote the half it moved out to disk.
+SYSTEM FLUSH LOGS query_log;
+
+SELECT 'one split wrote to disk', ProfileEvents['ExternalJoinUncompressedBytes'] > 0
+FROM system.query_log
+WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = '06074_one_split';
