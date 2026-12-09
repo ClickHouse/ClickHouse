@@ -248,21 +248,11 @@ void WindowTransform::recordRowsToBlockOrPartitionEnd()
     if (bounds.rows == 0)
         batch_start = current.location;
 
-    /// One-row partitions are common, and a single row is cheaper to append directly.
-    if (rows == 1)
-    {
-        bounds.row.push_back(current.row_index_in_partition);
-        if (params.requirements.partition_end)
-            bounds.partition_end.push_back(partition.bounds().rows_count);
-    }
-    else
-    {
-        const size_t old_size = bounds.row.size();
-        bounds.row.resize(old_size + rows);
-        std::iota(bounds.row.begin() + old_size, bounds.row.end(), current.row_index_in_partition);
-        if (params.requirements.partition_end)
-            bounds.partition_end.resize_fill(bounds.partition_end.size() + rows, partition.bounds().rows_count);
-    }
+    const size_t old_size = bounds.row.size();
+    bounds.row.resize(old_size + rows);
+    std::iota(bounds.row.begin() + old_size, bounds.row.end(), current.row_index_in_partition);
+    if (params.requirements.partition_end)
+        bounds.partition_end.resize_fill(bounds.partition_end.size() + rows, partition.bounds().rows_count);
     bounds.rows += rows;
 
     peers.advanceCurrentRow(partition_ends_in_block ? partition_end : RowNumber{current.location.block + 1, 0}, rows);
