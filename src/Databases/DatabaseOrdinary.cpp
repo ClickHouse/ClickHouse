@@ -81,6 +81,7 @@ namespace ServerSetting
 namespace ErrorCodes
 {
     extern const int LOGICAL_ERROR;
+    extern const int NOT_IMPLEMENTED;
     extern const int TABLE_ALREADY_EXISTS;
     extern const int UNFINISHED;
     extern const int UNKNOWN_DATABASE_ENGINE;
@@ -187,6 +188,15 @@ void DatabaseOrdinary::keepLeaderElectionDisabledAsNotReplicated(ASTCreateQuery 
 
     if (create_query.storage->settings && create_query.storage->settings->changes.tryGet("leader_election"))
         return;
+
+    /// The deprecated syntax with the engine parameters cannot have `SETTINGS`: adding them would make the
+    /// parameters be interpreted as the extended syntax, and the rewritten definition could not be attached.
+    if (!create_query.storage->isExtendedStorageDefinition())
+        throw Exception(
+            ErrorCodes::NOT_IMPLEMENTED,
+            "Cannot attach table {} as not replicated: it is defined with the deprecated syntax, which cannot keep "
+            "`leader_election = 0`, and the server's `merge_tree` defaults enable `leader_election`.",
+            backQuoteIfNeed(create_query.getTable()));
 
     if (!create_query.storage->settings)
     {

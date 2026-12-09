@@ -131,7 +131,8 @@ public:
     /// definition. The source `ReplicatedMergeTree` had it off (the `replicated_merge_tree` defaults may override the
     /// generic ones, and the effective value is not persisted), and the converted table keeps that ownership mode instead
     /// of inheriting the generic default, which would reject a table on a local disk after its engine has already been
-    /// rewritten, leaving a definition that cannot be attached under the same configuration.
+    /// rewritten, leaving a definition that cannot be attached under the same configuration. A definition with the
+    /// deprecated syntax cannot have `SETTINGS`, so then the conversion is refused instead, before any side effect.
     static void keepLeaderElectionDisabledAsNotReplicated(ASTCreateQuery & create_query, ContextPtr local_context);
 
 protected:
