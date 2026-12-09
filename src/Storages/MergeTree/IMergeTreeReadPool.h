@@ -28,7 +28,7 @@ public:
     /// Whether getTask may return a task later although it returned nothing now. Pools that cut tasks on
     /// demand (MergeTreeReadPoolInOrderSliced) do until they are finished; a source then waits for the
     /// next task instead of ending its stream.
-    virtual bool mayHaveMoreTasks() const { return false; }
+    [[nodiscard]] virtual bool mayHaveMoreTasks() const { return false; }
     virtual void profileFeedback(ReadBufferFromFileBase::ProfileInfo info) = 0;
 };
 
