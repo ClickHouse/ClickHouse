@@ -108,7 +108,32 @@ $CLICKHOUSE_CLIENT --query "
 wait_for_rows expired_before_1970 1
 $CLICKHOUSE_CLIENT --query "SELECT count(), sum(v) FROM expired_before_1970"
 
-for name in $tables expired_before_1970
+# The merges aggregating rows and the ones deleting rows are postponed separately. The first part stays partly expired
+# for the `GROUP BY` rule, so it is due again after every `merge_with_ttl_timeout`; its merge does not postpone the
+# deletion of the expired row of the second part. `min_parts_to_merge_at_once` keeps the regular merges away.
+echo "deletion is not postponed"
+$CLICKHOUSE_CLIENT --query "
+    CREATE TABLE deletion_not_postponed (k UInt8, g DateTime, d DateTime, v UInt64)
+    ENGINE = MergeTree ORDER BY (k, g)
+    TTL g GROUP BY k SET v = sum(v), d DELETE
+    SETTINGS merge_with_ttl_timeout = 86400, persist_ttl_merge_times = 1, max_number_of_merges_with_ttl_in_pool = 100, min_parts_to_merge_at_once = 3;
+    SYSTEM STOP MERGES deletion_not_postponed;
+    INSERT INTO deletion_not_postponed VALUES (1, '2020-01-01 00:00:00', '2100-01-01 00:00:00', 1), (1, '2020-01-02 00:00:00', '2100-01-01 00:00:00', 2), (1, '2100-01-01 00:00:00', '2100-01-01 00:00:00', 4);
+    INSERT INTO deletion_not_postponed VALUES (2, '2100-01-01 00:00:00', '2000-01-01 00:00:00', 8);
+    SYSTEM START MERGES deletion_not_postponed;"
+wait_for_rows deletion_not_postponed 2
+
+# The time of the `GROUP BY` merge is stored in the part: after a restart of the table the part is still postponed.
+$CLICKHOUSE_CLIENT --query "DETACH TABLE deletion_not_postponed"
+$CLICKHOUSE_CLIENT --query "ATTACH TABLE deletion_not_postponed"
+sleep 3
+$CLICKHOUSE_CLIENT --query "
+    SYSTEM FLUSH LOGS part_log;
+    SELECT k, count(), sum(v) FROM deletion_not_postponed GROUP BY k ORDER BY k;
+    SELECT 'merges', count(), arraySort(groupUniqArray(merge_reason)) FROM system.part_log
+    WHERE database = currentDatabase() AND table = 'deletion_not_postponed' AND event_type = 'MergeParts' AND error = 0;"
+
+for name in $tables expired_before_1970 deletion_not_postponed
 do
     $CLICKHOUSE_CLIENT --query "DROP TABLE ${name}"
 done

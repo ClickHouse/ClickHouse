@@ -70,6 +70,7 @@ void MergeTreeDataPartTTLInfos::update(const MergeTreeDataPartTTLInfos & other_i
     updatePartMinMaxTTL(table_ttl);
 
     delete_ttl_applied_at = std::max(delete_ttl_applied_at, other_infos.delete_ttl_applied_at);
+    group_by_ttl_applied_at = std::max(group_by_ttl_applied_at, other_infos.group_by_ttl_applied_at);
     recompression_ttl_applied_at = std::max(recompression_ttl_applied_at, other_infos.recompression_ttl_applied_at);
 }
 
@@ -77,6 +78,7 @@ void MergeTreeDataPartTTLInfos::resetBounds()
 {
     MergeTreeDataPartTTLInfos reset;
     reset.delete_ttl_applied_at = delete_ttl_applied_at;
+    reset.group_by_ttl_applied_at = group_by_ttl_applied_at;
     reset.recompression_ttl_applied_at = recompression_ttl_applied_at;
     *this = std::move(reset);
 }
@@ -172,6 +174,7 @@ void MergeTreeDataPartTTLInfos::read(ReadBuffer & in)
     };
 
     delete_ttl_applied_at = read_time("delete_ttl_applied_at");
+    group_by_ttl_applied_at = read_time("group_by_ttl_applied_at");
     recompression_ttl_applied_at = read_time("recompression_ttl_applied_at");
 }
 
@@ -279,6 +282,7 @@ void MergeTreeDataPartTTLInfos::write(WriteBuffer & out) const
     };
 
     write_time(delete_ttl_applied_at, "delete_ttl_applied_at");
+    write_time(group_by_ttl_applied_at, "group_by_ttl_applied_at");
     write_time(recompression_ttl_applied_at, "recompression_ttl_applied_at");
 
     writeString("}", out);

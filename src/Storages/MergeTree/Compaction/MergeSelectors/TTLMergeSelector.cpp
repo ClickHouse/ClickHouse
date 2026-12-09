@@ -306,7 +306,7 @@ bool TTLGroupByRowsMergeSelector::canConsiderPart(const PartProperties & part) c
 
 time_t TTLGroupByRowsMergeSelector::getTTLAppliedAt(const PartitionStatistics & partition_stats) const
 {
-    return partition_stats.delete_ttl_applied_at;
+    return partition_stats.group_by_ttl_applied_at;
 }
 
 TTLGroupByPartsMergeSelector::TTLGroupByPartsMergeSelector(const PartitionsStatistics & partitions_stats_, Int64 merge_timeout_, time_t current_time_)
@@ -332,7 +332,7 @@ bool TTLGroupByPartsMergeSelector::canConsiderPart(const PartProperties & part) 
 
 time_t TTLGroupByPartsMergeSelector::getTTLAppliedAt(const PartitionStatistics & partition_stats) const
 {
-    return partition_stats.delete_ttl_applied_at;
+    return partition_stats.group_by_ttl_applied_at;
 }
 
 TTLColumnDeleteMergeSelector::TTLColumnDeleteMergeSelector(const PartitionsStatistics & partitions_stats_, Int64 merge_timeout_, time_t current_time_)

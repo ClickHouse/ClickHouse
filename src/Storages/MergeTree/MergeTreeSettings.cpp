@@ -2436,6 +2436,7 @@ Compress in memory values of index granularity if it is possible
 )", 0) \
     DECLARE(Int64, merge_with_ttl_timeout, 3600 * 4, R"(
 Minimum delay in seconds before repeating a merge with delete TTL in the same partition.
+The merges with `GROUP BY` TTL are delayed in the same way, separately from the merges with delete TTL.
 With `persist_ttl_merge_times`, the delay is kept after a server restart too.
 )", 0) \
     DECLARE(Int64, merge_with_recompression_ttl_timeout, 3600 * 4, R"(
@@ -2443,7 +2444,7 @@ Minimum delay in seconds before repeating a merge with recompression TTL in the 
 With `persist_ttl_merge_times`, the delay is kept after a server restart too.
 )", 0) \
     DECLARE(Bool, persist_ttl_merge_times, false, R"(
-Store the time of the last merge with delete TTL and of the last merge with recompression TTL in the
+Store the time of the last merge with delete TTL, with `GROUP BY` TTL and with recompression TTL in the
 `ttl.txt` file of the parts, and count `merge_with_ttl_timeout` and `merge_with_recompression_ttl_timeout`
 from it. Without it, the time is kept only in memory: after a server restart every partition with expired
 rows gets a TTL merge at once, and every replica of a `ReplicatedMergeTree` table counts the timeout
