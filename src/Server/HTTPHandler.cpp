@@ -368,7 +368,7 @@ void HTTPHandler::processQuery(
     bool has_external_data = startsWith(request.getContentType(), "multipart/form-data");
 
     const AccessControl & access_control = session->sessionContext()->getAccessControl();
-    NameToNameMap query_parameters = session->sessionContext()->getQueryParameters();
+    NameToNameMap query_parameters = session->sessionContext()->getQueryParametersCopy();
     customizeInheritedQueryParams(query_parameters);
 
     auto param_could_be_skipped = [&] (const String & name)
