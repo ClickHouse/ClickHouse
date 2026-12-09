@@ -21,7 +21,6 @@
 #include <Columns/ColumnVector.h>
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnTuple.h>
-#include <Columns/ColumnObject.h>
 #include <Columns/ColumnNullable.h>
 
 #include <DataTypes/DataTypeArray.h>
@@ -45,7 +44,6 @@
 #include <Common/FunctionDocumentation.h>
 
 #include <Interpreters/Context.h>
-#include <Interpreters/castColumn.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteBufferFromString.h>
 #include "config.h"

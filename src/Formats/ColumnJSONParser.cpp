@@ -515,7 +515,19 @@ const ColumnJSONParser::Element & ColumnJSONParser::decode(const Element & encod
 
     Element result;
     result.parser = this;
-    if (const auto & cache = getSimpleDataTypesCache(); cache.hasElement(binary_type_index))
+    if (binary_type_index == BinaryTypeIndex::String)
+    {
+        /// The string stays in the encoded value, whose address does not change while the column lives.
+        ++buf.position();
+        UInt64 size = 0;
+        readVarUInt(size, buf);
+        if (buf.available() < size)
+            throw Exception(ErrorCodes::INCORRECT_DATA, "Cannot read a String value of a JSON column: the value is truncated");
+        result.kind = Element::Kind::String;
+        result.value.string = {buf.position(), size};
+        result.source.type = getSimpleDataTypesCache().getElement(binary_type_index).type.get();
+    }
+    else if (const auto & cache = getSimpleDataTypesCache(); cache.hasElement(binary_type_index))
     {
         ++buf.position();
         const auto & element = cache.getElement(binary_type_index);
@@ -687,6 +699,18 @@ void ColumnJSONParser::insertIntoDynamic(const Element & element, ColumnDynamic 
         case Element::Kind::Encoded:
             insertIntoDynamic(element.resolve(), dest);
             return;
+        case Element::Kind::String:
+        {
+            /// A string decoded from the shared data has no column.
+            if (!element.source.column)
+            {
+                auto column = ColumnString::create();
+                column->insertData(element.value.string.data, element.value.string.size);
+                insertValueIntoDynamic(*column, 0, *element.source.type, false, dest);
+                return;
+            }
+            break;
+        }
         default:
             break;
     }

@@ -135,8 +135,10 @@ typed dynamic	1	1	1	1	Object	tdyn	{"x":1}
 typed dynamic	2	1	0	0	Int64	tdyn	5
 typed dynamic	3	1	0	0	Null	tdyn	\N
 -- shared data and the shared variant
+shared data strings	1	1	20
 shared data	1	1	x	7	['','a','arr','d','dup','e','s']	String	str	String	2020-01-01	2	0	[1,2,3]
 shared data	2	2		2	['a','s']	Int64	5	Int64		0	0	[]
+shared data	3	0		1	['m']	Null	\N	None		0	0	[]
 shared variant	1	1	x	7	['','a','arr','d','dup','e','s']	String	str	String	2020-01-01	2	0	[1,2,3]
 shared variant	2	2		2	['a','s']	Int64	5	Int64		0	0	[]
 -- Nullable(JSON)
