@@ -335,7 +335,11 @@ static bool checkQueryPlanActionDAGs(const QueryPlan::Node * node, const std::fu
         return false;
 
     auto * step = node->step.get();
-    if (const auto * filter = typeid_cast<const FilterStep *>(step))
+    const FilterStep * filter = typeid_cast<const FilterStep *>(step);
+    /// The filter of a row policy uses sets too.
+    if (!filter)
+        filter = typeid_cast<const RowPolicyFilterStep *>(step);
+    if (filter)
     {
         if (predicate(filter->getExpression()))
             return true;

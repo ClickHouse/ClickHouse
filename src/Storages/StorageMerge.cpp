@@ -3644,7 +3644,8 @@ std::vector<StorageID> ReadFromMerge::computeExpandableReads(
         /// row policy filter of `convertAndFilterSourceStream`. Anything else means the child is not read
         /// by a plain read, whatever its leaf turns out to be.
         while (node && node->children.size() == 1
-               && (typeid_cast<const ExpressionStep *>(node->step.get()) || typeid_cast<const FilterStep *>(node->step.get())))
+               && (typeid_cast<const ExpressionStep *>(node->step.get()) || typeid_cast<const FilterStep *>(node->step.get())
+                   || typeid_cast<const RowPolicyFilterStep *>(node->step.get())))
             node = node->children.front();
 
         const auto * reading = node ? typeid_cast<const ReadFromMergeTree *>(node->step.get()) : nullptr;
