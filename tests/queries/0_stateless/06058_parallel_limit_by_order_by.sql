@@ -69,6 +69,11 @@ SELECT 'computed key', count(), sum(cityHash64(intDiv(k, 2), u64)) FROM (SELECT 
 -- The sorting reads a column that only the key is computed from after the sorting.
 SELECT 'computed key, sorted column', count(), sum(cityHash64(d)) FROM (SELECT intDiv(k, 2) AS d FROM limit_by_order ORDER BY k DESC LIMIT 1 BY d);
 
+-- The queries below check the plans and the counters of the cache, so they read locally. Parallel replicas
+-- change the plans: the replicas do not read in order, the initiator limits the stream of every replica
+-- before it merges them, and a distributed plan (`parallel_replicas_plan_based`) is not partitioned.
+SET enable_parallel_replicas = 0;
+
 -- A table read in the whole sort order brings the rows of a group in that order, so the streams need no sort
 -- before the scatter, which counts the first rows of every key. Here every row ties on the first sort column,
 -- so a comparison of sort values could drop none of them.
@@ -108,13 +113,11 @@ SELECT 'keys lead the order', count() FROM (EXPLAIN SELECT k, u64 FROM limit_by_
 WHERE explain LIKE '%Merge sorted partitions of LIMIT BY%';
 -- When the order starts with the keys, the per-stream `LIMIT BY` hint keeps the first rows of every group on
 -- every sorted stream before the scatter, so the scatter needs no cache, and every partition limits its
--- groups again. Without the hint, the scatter counts the rows of every key instead. With parallel replicas,
--- the initiator also limits the stream of every replica before it merges them, so the plans are checked on a
--- local read.
+-- groups again. Without the hint, the scatter counts the rows of every key instead.
 SELECT 'limit before the scatter', count() FROM (EXPLAIN PIPELINE SELECT k, u64 FROM limit_by_order ORDER BY k, u64 LIMIT 1 BY k
-SETTINGS query_plan_push_limit_by_into_sort = 1, enable_parallel_replicas = 0) WHERE explain LIKE '%LimitBySortedStreamTransform%';
+SETTINGS query_plan_push_limit_by_into_sort = 1) WHERE explain LIKE '%LimitBySortedStreamTransform%';
 SELECT 'without the hint', count() FROM (EXPLAIN PIPELINE SELECT k, u64 FROM limit_by_order ORDER BY k, u64 LIMIT 1 BY k
-SETTINGS query_plan_push_limit_by_into_sort = 0, enable_parallel_replicas = 0) WHERE explain LIKE '%LimitBySortedStreamTransform%';
+SETTINGS query_plan_push_limit_by_into_sort = 0) WHERE explain LIKE '%LimitBySortedStreamTransform%';
 SELECT 'computed key', count() FROM (EXPLAIN SELECT k, u64 FROM limit_by_order ORDER BY u64 LIMIT 1 BY k + 1)
 WHERE explain LIKE '%Merge sorted partitions of LIMIT BY%';
 SELECT 'read in order', count() FROM (EXPLAIN SELECT k, u64 FROM limit_by_order ORDER BY id LIMIT 1 BY k
@@ -125,12 +128,11 @@ SELECT 'read in a prefix order', count(), sum(cityHash64(k, id, u64)) FROM (SELE
 SETTINGS optimize_read_in_order = 1, optimize_sorting_by_input_stream_properties = 1;
 SELECT 'finished per stream', countIf(explain LIKE '%FinishSortingTransform%') > 0, countIf(explain LIKE '%ScatterByPartitionTransform%') > 0
 FROM (EXPLAIN PIPELINE SELECT k, id, u64 FROM limit_by_order ORDER BY id, u64 LIMIT 1 BY k
-SETTINGS optimize_read_in_order = 1, optimize_sorting_by_input_stream_properties = 1, enable_parallel_replicas = 0);
+SETTINGS optimize_read_in_order = 1, optimize_sorting_by_input_stream_properties = 1);
 -- A table read in an order that starts with the keys is not partitioned: every stream keeps the first rows of
--- its groups exactly, and the merge of the streams holds only a block of each. Parallel replicas do not read
--- in order, so the plan is checked on a local read.
+-- its groups exactly, and the merge of the streams holds only a block of each.
 SELECT 'read in order, keys lead', count() FROM (EXPLAIN SELECT id, u64 FROM limit_by_order ORDER BY id LIMIT 1 BY id
-SETTINGS optimize_read_in_order = 1, optimize_sorting_by_input_stream_properties = 1, enable_parallel_replicas = 0)
+SETTINGS optimize_read_in_order = 1, optimize_sorting_by_input_stream_properties = 1)
 WHERE explain LIKE '%Merge sorted partitions of LIMIT BY%';
 -- With one thread, the partitions would run one after another.
 SELECT 'one thread', count() FROM (EXPLAIN SELECT k, u64 FROM limit_by_order ORDER BY u64 LIMIT 1 BY k SETTINGS max_threads = 1)
