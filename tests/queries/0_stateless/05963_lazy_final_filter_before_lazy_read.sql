@@ -163,8 +163,8 @@ SELECT count() FROM (EXPLAIN SELECT k FROM t_lazy_final_filter_conjuncts FINAL P
 WHERE explain LIKE '%Newest rows that pass the predicates%';
 DROP TABLE t_lazy_final_filter_conjuncts;
 
--- The filter adds a column with an internal name. A column of the table can have the same name.
-SELECT 'Column of the table with the name of the filter column';
+-- The lazy FINAL plan adds columns with internal names. A column of the table can have the same name.
+SELECT 'Column of the table with an internal name';
 DROP TABLE IF EXISTS t_lazy_final_filter_name;
 CREATE TABLE t_lazy_final_filter_name (__lazy_final_filter UInt8, ver UInt8, flag UInt8) ENGINE = ReplacingMergeTree(ver) ORDER BY __lazy_final_filter;
 SYSTEM STOP MERGES t_lazy_final_filter_name;
@@ -174,6 +174,14 @@ SELECT arraySort(groupArray(__lazy_final_filter)) FROM t_lazy_final_filter_name 
 SELECT count() FROM (EXPLAIN SELECT ver FROM t_lazy_final_filter_name FINAL WHERE flag = 1 SETTINGS query_plan_optimize_lazy_final = 1)
 WHERE explain LIKE '%LazyReadReplacingFinal%';
 DROP TABLE t_lazy_final_filter_name;
+
+DROP TABLE IF EXISTS t_lazy_final_tiebreaker_name;
+CREATE TABLE t_lazy_final_tiebreaker_name (__lazy_final_tiebreaker UInt64, flag UInt8) ENGINE = ReplacingMergeTree ORDER BY __lazy_final_tiebreaker;
+SYSTEM STOP MERGES t_lazy_final_tiebreaker_name;
+INSERT INTO t_lazy_final_tiebreaker_name VALUES (1, 1), (2, 1), (3, 1);
+INSERT INTO t_lazy_final_tiebreaker_name VALUES (1, 1), (2, 1), (3, 1);
+SELECT arraySort(groupArray(__lazy_final_tiebreaker)) FROM t_lazy_final_tiebreaker_name FINAL WHERE flag = 1 SETTINGS query_plan_optimize_lazy_final = 1;
+DROP TABLE t_lazy_final_tiebreaker_name;
 
 -- The read that builds the set of keys can calculate the parts of `WHERE` in separate steps of `PREWHERE`.
 -- Without short-circuit evaluation, `and` does not keep this.

@@ -448,6 +448,24 @@ static SplitResult trySplitNonIntersectingParts(
 
 static constexpr auto filter_zero_column_name = "__lazy_final_filter_zero";
 
+/// The lazy FINAL plan adds columns with internal names to the blocks that have the columns of the table,
+/// and it finds the columns by name. A column of the table with such a name gives a wrong result.
+static bool hasColumnWithInternalName(const ColumnsDescription & columns)
+{
+    static constexpr std::string_view internal_names[] = {"__global_row_index", "__sign_bit", "__shift_64", "__shift_1", "__lower_64_bits"};
+
+    for (const auto & column : columns)
+    {
+        if (column.name.starts_with("__lazy_final_"))
+            return true;
+
+        if (std::ranges::find(internal_names, column.name) != std::end(internal_names))
+            return true;
+    }
+
+    return false;
+}
+
 /// Build the predicates of the query (the row policy, `PREWHERE` and `WHERE`) for `LazyFinalSharedState::filter`.
 /// The predicates stay in the plan as well: this filter only lets the lazy FINAL plan drop rows earlier.
 /// Returns null if a predicate cannot be calculated for the rows of the read of the sorting key.
@@ -481,10 +499,6 @@ static std::shared_ptr<const LazyFinalFilter> buildFilterForNewestRows(
     const ContextPtr & context)
 {
     if (short_circuit_function_evaluation_disabled)
-        return nullptr;
-
-    /// The filter adds columns with these names to the block that has the columns of the table.
-    if (is_storage_column(LazyFinalSharedState::filter_column_name) || is_storage_column(filter_zero_column_name))
         return nullptr;
 
     auto filter = std::make_shared<LazyFinalFilter>();
@@ -670,6 +684,9 @@ void optimizeLazyFinal(const Stack & stack, QueryPlan & query_plan, QueryPlan::N
     /// Only ReplacingMergeTree is supported.
     const auto & data = reading_step->getMergeTreeData();
     if (data.merging_params.mode != MergeTreeData::MergingParams::Replacing)
+        return;
+
+    if (hasColumnWithInternalName(reading_step->getStorageMetadata()->getColumns()))
         return;
 
     /// The steps above may rely on the reading step producing rows in the order of the
