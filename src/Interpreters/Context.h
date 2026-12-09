@@ -2231,12 +2231,17 @@ public:
     void setQueryMetadataCache(const QueryMetadataCachePtr & query_metadata_cache_);
 
     /// Query parameters for prepared statements.
+    /// The writers below take `mutex`, and so does `createCopy`.
+    /// `getQueryParameters` returns a reference without taking it, so it is only for a context
+    /// that no other thread modifies, such as the context of the current query.
+    /// For a context that is shared between threads (the session context), use `getQueryParametersCopy`.
     bool hasQueryParameters() const;
     const NameToNameMap & getQueryParameters() const;
+    NameToNameMap getQueryParametersCopy() const;
 
     /// Throws if parameter with the given name already set.
     void setQueryParameter(const String & name, const String & value);
-    void setQueryParameters(const NameToNameMap & parameters) { query_parameters = parameters; }
+    void setQueryParameters(const NameToNameMap & parameters);
 
     /// Overrides values of existing parameters.
     void addQueryParameters(const NameToNameMap & parameters);
