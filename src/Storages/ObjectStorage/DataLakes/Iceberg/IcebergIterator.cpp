@@ -363,6 +363,7 @@ void IcebergIterator::ensureDeletesReady()
             {
                 for (auto & delete_file : delete_files)
                 {
+                    delete_file->parsed_entry->checkNotEncrypted();
                     if (delete_file->parsed_entry->equality_ids.has_value())
                         equality_deletes_files.emplace_back(std::move(delete_file));
                     else
@@ -485,6 +486,7 @@ ObjectInfoPtr IcebergIterator::next(size_t)
     ensureDeletesReady();
     while (auto manifest_file_entry = nextDataFileEntry())
     {
+        manifest_file_entry->parsed_entry->checkNotEncrypted();
         if (runtime_filter_pruning && runtime_filter_pruning->canBePruned(manifest_file_entry))
         {
             ProfileEvents::increment(ProfileEvents::IcebergRuntimeFilterPrunedFiles);
