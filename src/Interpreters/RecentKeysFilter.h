@@ -67,7 +67,8 @@ public:
     static bool supports(const Block & header, const ColumnNumbers & key_columns, const Window & window);
 
     /// The caller guarantees that `supports` holds. The filter allocates its sets when the first block comes,
-    /// so a stream that receives no block does not pay for them.
+    /// for the rows that it has received (see `allocate`), so a stream that receives no block or few rows
+    /// does not pay for a full table.
     RecentKeysFilter(const Block & header, ColumnNumbers key_columns_, const Window & window);
 
     /// Sets `keep[row]` to 0 for every row that the consumer does not need, as the entry of its key tells,
@@ -133,14 +134,17 @@ private:
 
     using Lookups = RecentKeysFilterGate::Lookups;
 
-    /// The number of sets for `window`, or 0 when its heaps do not fit `MAX_BYTES`.
+    /// The sets of a filter for `window` that has received enough rows, or 0 when its heaps do not fit
+    /// `MAX_BYTES`.
     static size_t numSets(const Window & window);
 
     /// The layout of the keys of `header` at `key_columns`.
     static KeyLayout chooseLayout(const Block & header, const ColumnNumbers & key_columns);
 
-    /// Allocates the sets, and their heaps in a sort order.
-    void allocate();
+    /// Allocates `num_sets_` sets, and their heaps in a sort order. A larger table forgets what the entries of
+    /// the smaller one held, which only lets more rows pass, and starts the gate again, whose first lookups
+    /// fill the entries.
+    void allocate(size_t num_sets_);
 
     /// The lookups after which `num_entries` entries of `window_rows` rows are full, at most
     /// `MAX_FILL_LOOKUPS`.
@@ -221,13 +225,18 @@ private:
     const ColumnNumbers key_columns;
     const KeyLayout layout;
     const UInt64 window_rows;
-    const size_t num_sets;
-    /// Empty until `allocate`.
+    /// The sets of the table once the filter has received enough rows.
+    const size_t max_sets;
+    /// The rows of all blocks that the filter has received, which bound the sets that it allocates.
+    size_t input_rows = 0;
+    /// The sets of the table, 0 until `allocate`.
+    size_t num_sets = 0;
     VectorWithMemoryTracking<EntrySet> sets;
-    const size_t set_mask;
+    size_t set_mask = 0;
     /// The low bits of the index of a set, which are zero for a watched set. The set mask keeps them all.
-    const size_t watch_mask;
-    RecentKeysFilterGate gate;
+    size_t watch_mask = 0;
+    /// Empty until `allocate`, which starts it for the size of the table.
+    std::optional<RecentKeysFilterGate> gate;
 
     /// With a sort order, which the private methods take as the template parameter `by_sort_order`: the
     /// position of its first column, and the mapping of its values. Rows that tie with the worst of the best

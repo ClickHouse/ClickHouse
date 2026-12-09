@@ -138,10 +138,7 @@ RecentKeysFilter::RecentKeysFilter(const Block & header, ColumnNumbers key_colum
     : key_columns(std::move(key_columns_))
     , layout(chooseLayout(header, key_columns))
     , window_rows(window.rows)
-    , num_sets(numSets(window))
-    , set_mask(num_sets - 1)
-    , watch_mask(std::min(WATCH_STRIDE, num_sets / MIN_WATCHED_SETS) - 1)
-    , gate(fillLookups(2 * num_sets, window_rows))
+    , max_sets(numSets(window))
 {
     chassert(supports(header, key_columns, window));
     if (!window.order.empty())
@@ -153,16 +150,22 @@ RecentKeysFilter::RecentKeysFilter(const Block & header, ColumnNumbers key_colum
     }
 }
 
-void RecentKeysFilter::allocate()
+void RecentKeysFilter::allocate(size_t num_sets_)
 {
-    sets.resize(num_sets);
+    num_sets = num_sets_;
+    set_mask = num_sets - 1;
+    watch_mask = std::min(WATCH_STRIDE, num_sets / MIN_WATCHED_SETS) - 1;
+    sets.assign(num_sets, EntrySet{});
     if (order_mapping && window_rows > 1)
     {
-        order_heaps.resize(2 * num_sets * window_rows);
+        order_heaps.assign(2 * num_sets * window_rows, 0);
         /// The second entry of every set starts with the second heap of the set.
         for (auto & set : sets)
             set.entries[1].heap_slot = 1;
     }
+    key_bytes.clear();
+    live_key_bytes = 0;
+    gate.emplace(fillLookups(2 * num_sets, window_rows));
 }
 
 Columns RecentKeysFilter::materializeKeys(const Columns & columns, ColumnRawPtrs & keys) const
@@ -181,12 +184,15 @@ Columns RecentKeysFilter::materializeKeys(const Columns & columns, ColumnRawPtrs
 
 size_t RecentKeysFilter::filter(const Columns & columns, size_t num_rows, const UInt32 * hashes, IColumn::Filter & keep)
 {
-    if (sets.empty())
-        allocate();
+    /// The entries cannot hold more keys than the rows that the filter has received, so a stream with few rows
+    /// keeps a small table: 1000 rows take 512 sets instead of 8192.
+    input_rows += num_rows;
+    if (const size_t sets_for_rows = std::clamp(std::bit_ceil(input_rows) / 2, MIN_SETS, max_sets); sets_for_rows > num_sets)
+        allocate(sets_for_rows);
 
     /// A paused filter prepares the block as an active one does, so that its watch looks up the same keys
     /// and sort values as the active filter would.
-    const bool active = gate.startBlock(num_rows);
+    const bool active = gate->startBlock(num_rows);
     ColumnRawPtrs keys;
     const Columns key_holders = materializeKeys(columns, keys);
     if (order_mapping)
@@ -205,7 +211,7 @@ size_t RecentKeysFilter::filter(const Columns & columns, size_t num_rows, const 
     }
     else
     {
-        gate.addWatched(order_mapping ? watchKeys<true>(keys, hashes, num_rows) : watchKeys<false>(keys, hashes, num_rows));
+        gate->addWatched(order_mapping ? watchKeys<true>(keys, hashes, num_rows) : watchKeys<false>(keys, hashes, num_rows));
     }
 
     compactKeyBytesIfNeeded();
@@ -264,7 +270,7 @@ size_t RecentKeysFilter::filterKeys(const ColumnRawPtrs & keys, const UInt32 * h
 {
     return withKeyOfRow(keys, [&](auto && key_of_row)
     {
-        return filterInChunks(num_rows, keep, gate, [&](size_t row) ALWAYS_INLINE
+        return filterInChunks(num_rows, keep, *gate, [&](size_t row) ALWAYS_INLINE
         {
             return lookUp<by_sort_order>(hashes[row], key_of_row(row), by_sort_order ? order_values[row] : 0);
         });
