@@ -264,7 +264,13 @@ TTLRowDeleteMergeSelector::TTLRowDeleteMergeSelector(const PartitionsStatistics 
 
 time_t TTLRowDeleteMergeSelector::getTTLForPart(const PartProperties & part) const
 {
-    return part.general_ttl_info->row_delete_min_ttl;
+    const time_t row_delete_ttl = part.general_ttl_info->row_delete_min_ttl;
+    const time_t column_ttl = part.general_ttl_info->column_min_ttl;
+
+    if (!row_delete_ttl || !column_ttl)
+        return std::max(row_delete_ttl, column_ttl);
+
+    return std::min(row_delete_ttl, column_ttl);
 }
 
 bool TTLRowDeleteMergeSelector::canConsiderPart(const PartProperties & part) const
