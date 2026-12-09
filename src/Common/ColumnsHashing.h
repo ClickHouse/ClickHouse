@@ -67,12 +67,12 @@ public:
     using CachedValuesPtr = std::shared_ptr<CachedValues>;
 
     explicit LowCardinalityDictionaryCache(const HashMethodContextSettings & settings)
-        : simple_count(settings.simple_count)
+        : mapped_in_table_only(settings.mapped_in_table_only)
         , cache(CurrentMetrics::end(), CurrentMetrics::end(), settings.max_threads)
     {}
 
-    /// See `HashMethodContextSettings::simple_count`.
-    const bool simple_count;
+    /// See `HashMethodContextSettings::mapped_in_table_only`.
+    const bool mapped_in_table_only;
 
     CachedValuesPtr get(const DictionaryKey & key) { return cache.get(key); }
     void set(const DictionaryKey & key, const CachedValuesPtr & mapped) { cache.set(key, mapped); }
@@ -179,9 +179,9 @@ struct HashMethodSingleLowCardinalityColumn : public SingleColumnMethod
         }
 
         if constexpr (has_mapped && !use_cache)
-            mapped_in_table_only = lcd_cache && lcd_cache->simple_count;
+            mapped_in_table_only = lcd_cache && lcd_cache->mapped_in_table_only;
         else
-            chassert(!lcd_cache || !lcd_cache->simple_count);
+            chassert(!lcd_cache || !lcd_cache->mapped_in_table_only);
 
         /// The dictionary cache shares hashes, never mapped values, so the inline count keeps it.
         const bool use_dictionary_cache = use_cache || mappedInTableOnly();
@@ -596,7 +596,7 @@ struct HashMethodSerialized
 
         if constexpr (!nullable && Base::has_mapped)
         {
-            if (!hash_serialized_context->settings.simple_count)
+            if (!hash_serialized_context->settings.mapped_in_table_only)
                 initLowCardinalityCache();
         }
 

@@ -38,11 +38,11 @@ ChunkRowRange shrinkRunToLimitWindow(
 /// exact keys of a `GROUP BY` hash method. The cell of a group holds its count in place of a pointer, as the
 /// cell of a lone `count` of `GROUP BY` holds it, so every row counts its group with the one lookup of its
 /// key. These lookups skip the caches that hand out copies of a cell's value, such as the consecutive-keys
-/// cache (see `HashMethodContextSettings::simple_count`). Two kinds of filters map each cell to a stable
-/// index into the group counts instead, which stays valid in such copies: a filter with a `LowCardinality`
-/// key column, whose caches answer repeated dictionary entries without a lookup, and a filter that keeps
-/// fingerprints, which needs an index for them. Such a filter handles the rows of one group that follow each
-/// other in a chunk as one run. `LimitByTransform` uses the filter for streaming execution;
+/// cache (see `HashMethodContextSettings::mapped_in_table_only`). Two kinds of filters map each cell to a
+/// stable index into the group counts instead, which stays valid in such copies: a filter with a
+/// `LowCardinality` key column, whose caches answer repeated dictionary entries without a lookup, and a
+/// filter that keeps fingerprints, which needs an index for them. Such a filter handles the rows of one group
+/// that follow each other in a chunk as one run. `LimitByTransform` uses the filter for streaming execution;
 /// `ExternalLimitByTransform` also extracts the groups with their counts when it spills.
 ///
 /// Spill runs sort the groups by their key columns, which the extraction restores from the keys of the

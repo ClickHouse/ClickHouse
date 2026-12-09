@@ -474,7 +474,7 @@ LimitByGroupFilter::LimitByGroupFilter(
     ColumnsHashing::HashMethodContextSettings ctx_settings;
     ctx_settings.max_threads = 1;
     /// The hash methods must not hand out copies of a cell that holds a count.
-    ctx_settings.simple_count = counts_in_cells;
+    ctx_settings.mapped_in_table_only = counts_in_cells;
     hash_method_context = AggregatedDataVariants::createCache(type, ctx_settings);
 }
 
