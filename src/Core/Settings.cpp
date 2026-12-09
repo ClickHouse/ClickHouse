@@ -2882,6 +2882,19 @@ See also:
 - [`EXPLAIN PIPELINE`](/reference/statements/explain#explain-pipeline)
 )", 0, \
         {"24.3", false, true, "Enable by default"}) \
+    DECLARE(Bool, log_index_analysis, true, R"(
+Log every stage of the index analysis of every read from a `MergeTree` table the query executed in the `index_analysis` column of [`system.query_log`](/reference/system-tables/query_log): the `minmax` index and the key of the partition, the column statistics, the primary key and every skip index, both the ones the analysis applies before the read starts and the ones applied while the data is read (see [`use_skip_indexes_on_data_read`](/reference/settings/session-settings/use-skip-indexes#use_skip_indexes_on_data_read)), with the parts and granules the stage received and left, and the time it took.
+
+The analysis counts the parts and granules of every stage anyway, for `EXPLAIN indexes = 1`, and the skip indexes applied while the data is read count them once per part, never per row or per block, so the setting has no measurable cost.
+
+The stages are logged only in the rows of `system.query_log` that are written, so [`log_queries`](/reference/settings/session-settings/log-queries#log_queries), `log_queries_min_type` and `log_queries_min_query_duration_ms` apply to them as well.
+
+See also:
+
+- [`system.query_log`](/reference/system-tables/query_log)
+- [`EXPLAIN indexes = 1`](/reference/statements/explain#explain-plan)
+)", 0, \
+        {"26.12", false, true, "New setting to log the stages of the index analysis of every read in the `index_analysis` column of `system.query_log`. Keep the default regardless of `compatibility`.", CompatibilitySetting::Ignore}) \
     DECLARE(Bool, log_query_plans, false, R"(
 Write the query plan that was executed, together with its per-step runtime statistics, to the `query_plan` column of [`system.query_log`](/reference/system-tables/query_log). The column has the `JSON` type, so the statistics are stored as numbers and can be aggregated by a query rather than only read.
 

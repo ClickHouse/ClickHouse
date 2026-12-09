@@ -100,6 +100,8 @@ namespace Setting
 {
     extern const SettingsBool distributed_plan_execute_locally;
     extern const SettingsBool enable_join_runtime_filters_index_analysis;
+    extern const SettingsBool log_index_analysis;
+    extern const SettingsBool log_queries;
     extern const SettingsUInt64 distributed_plan_workers_num;
     extern const SettingsUInt64 distributed_plan_exchange_max_held_state_packet_bytes;
     extern const SettingsString distributed_plan_worker_cluster;
@@ -996,6 +998,10 @@ void doExecuteTask(const DistributedQueryTaskDescription & task_description, Obj
     /// The fragment's read is bucketed; re-introducing the implicit count projection would count the
     /// whole part per bucket. Keep it off so counts read the bucket's mark ranges.
     optimization_settings.optimize_use_implicit_projections = false;
+
+    /// As in `executeQuery`: the stages are logged by `logQueryFinish` in the `system.query_log` row of the task.
+    if (context->getSettingsRef()[Setting::log_index_analysis] && context->getSettingsRef()[Setting::log_queries] && context->getQueryLog())
+        context->enableQueryLogIndexAnalysis(/* with_conditions = */ false); /// No query text to check for secrets.
 
     QueryPipeline pipeline;
 

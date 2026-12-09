@@ -182,6 +182,8 @@ ColumnsDescription QueryLogElement::getColumnsDescription()
         {"is_internal", std::make_shared<DataTypeUInt8>(), "Indicates whether it is an auxiliary query executed internally."},
 
         {"query_plan", std::make_shared<DataTypeObject>(DataTypeObject::SchemaFormat::JSON), "The query plan of the query this row describes, serialized as JSON, with per-step runtime statistics. Only filled when the `log_query_plans` setting is enabled, and empty for `QueryStart` rows, because no plan exists yet at that point. On a row for a query that threw, the plan is the one the query had built when it threw, and it carries no statistics: a query that failed while running had its plan executed in part, and one that failed before running never executed it at all. The plan is masked with `query_masking_rules`; a query in which a rule matches, or one with secret arguments, stores no plan."},
+
+        {"index_analysis", QueryLogIndexAnalysisStage::getDataType(), QueryLogIndexAnalysisStage::getDescription()},
     };
 }
 
@@ -435,6 +437,22 @@ void QueryLogElement::appendToBlock(MutableColumns & columns) const
 
                 query_plan_column.insertDefault();
             }
+        }
+    }
+
+    {
+        auto & index_analysis_column = *columns[i++];
+        if (index_analysis.empty())
+        {
+            index_analysis_column.insertDefault();
+        }
+        else
+        {
+            Array array;
+            array.reserve(index_analysis.size());
+            for (const auto & stage : index_analysis)
+                array.push_back(stage.toTupleField());
+            index_analysis_column.insert(array);
         }
     }
 }

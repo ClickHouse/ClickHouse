@@ -356,10 +356,11 @@ public:
         }
 
         IndexAnalysisStat primary_key;
-        /// By position in the part's skip index order; one block per part with `per_part_index_stats`.
+        /// By position in `UsefulSkipIndexes::useful_indices`; one block per part with `per_part_index_stats`.
         std::vector<IndexAnalysisStat> skip_indexes;
         std::atomic<size_t> marks_after_primary_key = 0;
         std::atomic<size_t> parts_after_primary_key = 0;
+        std::atomic<size_t> marks_before_disjunctions = 0;
         std::atomic<size_t> marks_after_disjunctions = 0;
         /// By position in `UsefulSkipIndexes::useful_indices`: the index excluded granules in a part.
         std::vector<std::atomic<bool>> used_skip_indexes;
@@ -415,7 +416,7 @@ public:
     /// disjunction merge. Calls `get_part_for_skip_indexes` once, only when skip indexes run, inside the
     /// `FilteringMarksWithSecondaryKeys` metric scope; it returns the same part with its alter conversions (not null).
     /// Per-index counters go to `skip_index_stats` (the caller's slice of
-    /// `IndexAnalysisStats::skip_indexes`, by position in the order).
+    /// `IndexAnalysisStats::skip_indexes`, by position in `UsefulSkipIndexes::useful_indices`).
     /// Returns whether a skip index is usable for the part, applied here or deferred to the read.
     static bool analyzeSinglePart(
         const SinglePartIndexAnalysisParams & params,

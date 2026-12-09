@@ -15,6 +15,7 @@
 
 #include <Common/logger_useful.h>
 #include <Common/FailPoint.h>
+#include <Common/Stopwatch.h>
 #include <base/scope_guard.h>
 #include <base/sleep.h>
 
@@ -107,6 +108,14 @@ void MergeTreeSkipIndexReader::setGlobalRowIndexPruning(DynamicPredicateBuilder 
     global_row_index_key_expression = std::make_shared<ExpressionActions>(std::move(key_dag), ExpressionActionsSettings{});
 }
 
+void MergeTreeSkipIndexReader::setLogStats(PlanReadTimeIndexStatsPtr stats)
+{
+    if (stats && stats->skip_indexes.size() != skip_indexes.useful_indices.size())
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "The log statistics of a skip index reader have {} skip indexes, the reader has {}",
+            stats->skip_indexes.size(), skip_indexes.useful_indices.size());
+    log_stats = std::move(stats);
+}
+
 bool MergeTreeSkipIndexReader::hasRuntimeFilters() const
 {
     /// The dynamic predicate can prune only through the primary key, the global row index
@@ -147,8 +156,10 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
     /// in a disjunction the indexes exclude granules together in the merge below
     Names indexes_without_own_drops;
 
-    for (const auto & index_and_condition : skip_indexes.useful_indices)
+    for (size_t index_position = 0; index_position < skip_indexes.useful_indices.size(); ++index_position)
     {
+        const auto & index_and_condition = skip_indexes.useful_indices[index_position];
+
         if (is_cancelled)
             return {};
 
@@ -160,6 +171,8 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
         if (auto result = MergeTreeDataSelectExecutor::canUseIndex(index_and_condition.index, metadata_snapshot, all_updated_columns, value_updated_columns, context, &part_info->getSecondaryIndexColumnTypes()); !result)
         {
             LOG_TRACE(log, "Cannot use skip index for part {}. Reason: {}", part_info->getPartName(), result.error().text);
+            if (log_stats)
+                log_stats->skip_indexes[index_position].add(total_granules, total_granules, watch.elapsed());
             continue;
         }
 
@@ -191,11 +204,14 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
 
         LOG_DEBUG(log, "Index {} has dropped {}/{} granules in part {}", index_and_condition.index->index.name,
                         (total_granules - ranges.getNumberOfMarks()), total_granules, part_info->getPartName());
+        if (log_stats)
+            log_stats->skip_indexes[index_position].add(total_granules, ranges.getNumberOfMarks(), watch.elapsed());
         total_granules = ranges.getNumberOfMarks();
     }
 
     if (rpn_template_for_part)
     {
+        Stopwatch watch;
         ranges = MergeTreeDataSelectExecutor::mergePartialResultsForDisjunctions(
                             *part_info, ranges, *rpn_template_for_part,
                             partial_eval_results, reader_settings, log);
@@ -206,6 +222,8 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
 
         LOG_DEBUG(log, "Final set of granules after AND/OR processing : {} out of {} in part {}",
                         ranges.getNumberOfMarks(), total_granules, part_info->getPartName());
+        if (log_stats)
+            log_stats->combined.add(total_granules, ranges.getNumberOfMarks(), watch.elapsedMicroseconds());
         total_granules = ranges.getNumberOfMarks();
     }
 
@@ -234,6 +252,7 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
 
         if (predicate || global_row_index_predicate)
         {
+            Stopwatch watch;
             const size_t granules_before = ranges.getNumberOfMarks();
             ActionsDAGWithInversionPushDown filter_dag(predicate, context, /*boolean_context=*/true);
             ActionsDAGWithInversionPushDown global_row_index_filter_dag(global_row_index_predicate, context, /*boolean_context=*/true);
@@ -313,6 +332,8 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
             ProfileEvents::increment(ProfileEvents::RuntimeFilterGranulesDropped, granules_before - granules_after);
             LOG_DEBUG(log, "Dynamic read-time predicate dropped {}/{} granules in part {}",
                 granules_before - granules_after, granules_before, part_info->getPartName());
+            if (log_stats)
+                log_stats->runtime_filter.add(granules_before, granules_after, watch.elapsedMicroseconds());
         }
     }
 
