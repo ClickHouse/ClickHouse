@@ -2033,6 +2033,16 @@ private:
             if (rows == 0)
                 continue;
 
+            /// The verdict of a pair with a NULL is not used: the callers decide it by the NULL flags. The nested
+            /// value of a NULL holds hidden default bytes, which must not be compared as a constant, because the
+            /// comparison may validate it, e.g. as the name of an `Enum` element (`validate_enum_literals_in_operators`).
+            if ((const_side == 0 ? gathered.full_elements0 : gathered.full_elements1)->isNullAt(p))
+            {
+                for (size_t k = 0; k < rows; ++k)
+                    verdict[grouped_data[begin + k]] = 0;
+                continue;
+            }
+
             auto group_indexes = ColumnUInt64::create();
             group_indexes->getData().assign(grouped_data.begin() + begin, grouped_data.begin() + begin + rows);
 
