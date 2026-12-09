@@ -123,6 +123,7 @@ namespace Setting
     extern const SettingsBool distributed_aggregation_memory_efficient;
     extern const SettingsSeconds lock_acquire_timeout;
     extern const SettingsFloat max_streams_multiplier_for_merge_tables;
+    extern const SettingsBool merge_table_assume_conversions_preserve_order;
     extern const SettingsUInt64 merge_table_max_tables_to_look_for_schema_inference;
     extern const SettingsBool parallel_replicas_allow_merge_tables;
     extern const SettingsBool parallel_replicas_plan_based;
@@ -952,7 +953,8 @@ QueryProcessingStage::Enum StorageMerge::getQueryProcessingStage(
 
     /// Gated on the effective stage, not on `to_stage`: a single-node `Distributed` child returns
     /// `Complete` even for a `FetchColumns` request, and that is deliberately kept above.
-    if (stage > QueryProcessingStage::FetchColumns && any_child_conversion_breaks_order)
+    if (stage > QueryProcessingStage::FetchColumns && any_child_conversion_breaks_order
+        && !local_context->getSettingsRef()[Setting::merge_table_assume_conversions_preserve_order])
         return QueryProcessingStage::FetchColumns;
 
     return stage;
@@ -1616,7 +1618,8 @@ std::vector<ReadFromMerge::ChildPlan> ReadFromMerge::createChildrenPlans(SelectQ
             /// already baked into the plan above and cannot be lowered here, and
             /// `convertAndFilterSourceStream` would put the order-breaking cast above the child's
             /// own sort or aggregation, so this fails the query instead of returning wrong rows.
-            if (common_processed_stage > QueryProcessingStage::FetchColumns)
+            if (common_processed_stage > QueryProcessingStage::FetchColumns
+                && !settings[Setting::merge_table_assume_conversions_preserve_order])
             {
                 const auto & declared_columns = merge_storage_snapshot->metadata->getColumns();
                 const GetColumnsOptions order_relevant_columns(GetColumnsOptions::AllPhysicalAndAliases);

@@ -11025,6 +11025,12 @@ When creating a `Merge` table without an explicit schema or when using the `merg
 If there is a larger number of tables, the schema will be inferred from the first specified number of tables.
 )", 0, \
         {"25.1", 1, 1000, "A new setting"}) \
+    DECLARE(Bool, merge_table_assume_conversions_preserve_order, false, R"(
+Assume that converting a column of a table under a `Merge` table to the type the `Merge` table declares preserves the order and the distinctness of its values, even when the two types do not guarantee it, for example `DateTime64(9)` declared as `DateTime64(3)` when every value is a whole millisecond. The underlying tables then process the query, as before version 26.9, instead of only returning their columns.
+
+Enable it only when every value survives the conversion unchanged: otherwise `ORDER BY`, `DISTINCT`, `LIMIT BY` and `GROUP BY` over such a column can return wrong results.
+)", 0, \
+        {"26.12", false, false, "New setting."}) \
     DECLARE(Bool, validate_enum_literals_in_operators, false, R"(
 If enabled, validate enum literals in operators like `IN`, `NOT IN`, `==`, `!=` against the enum type and throw an exception if the literal is not a valid enum value.
 )", 0, \
