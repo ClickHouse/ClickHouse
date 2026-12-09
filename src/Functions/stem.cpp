@@ -56,6 +56,8 @@ struct StemImpl
         if (!stemmer)
             throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Language {} is not supported for function stem", language);
 
+        /// The input size is only an initial estimate: a stemmer can lengthen a word (e.g. the Turkish one
+        /// turns the 3-byte `uag` into a 5-byte word), so the loop grows `res_data` when the output overflows it.
         res_data.resize(data.size());
         res_offsets.assign(offsets);
 
@@ -76,6 +78,10 @@ struct StemImpl
                 reinterpret_cast<const uint8_t *>(data.data() + offsets[i - 1]),
                 static_cast<int>(original_size));
             size_t new_size = sb_stemmer_length(stemmer.get());
+
+            /// Stemming can lengthen the word, grow the output buffer.
+            if (data_size + new_size > res_data.size())
+                res_data.resize(data_size + new_size);
 
             memcpy(res_data.data() + data_size, result, new_size);
 
