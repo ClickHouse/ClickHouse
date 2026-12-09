@@ -420,8 +420,12 @@ std::string_view readRecordBatchHeader(Reader & reader, RecordBatch & batch, Int
 {
     batch.base_offset = reader.int64();
     Int32 batch_length = reader.int32();
-    if (batch_length < 0)
-        throwMalformed("negative batch length");
+    /// The fixed part of a record batch after `batch_length`: partition leader epoch (4), magic (1), CRC (4), attributes (2),
+    /// last offset delta (4), base timestamp (8), max timestamp (8), producer id (8), producer epoch (2), base sequence (4)
+    /// and the number of records (4). Check it before computing the CRC of the bytes after the first 9.
+    constexpr Int32 record_batch_fixed_size = 49;
+    if (batch_length < record_batch_fixed_size)
+        throwMalformed("record batch is too short");
 
     std::string_view batch_data = reader.raw(batch_length);
     Reader batch_reader(batch_data.data(), batch_data.data() + batch_data.size());
