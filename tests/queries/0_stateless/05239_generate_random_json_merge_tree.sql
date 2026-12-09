@@ -13,9 +13,8 @@ DROP TABLE t_generate_random_json_seeded;
 SELECT '-- inserting the generated documents into a table, with the structure taken from it';
 DROP TABLE IF EXISTS t_generate_random_json;
 CREATE TABLE t_generate_random_json (x JSON) ENGINE = MergeTree ORDER BY tuple();
--- The seed is random here, so `null_ratio = 0` fills every key: otherwise a schema of few sparse
--- keys could leave two of the ten documents empty, and thus equal to each other.
-INSERT INTO t_generate_random_json SELECT * FROM generateRandom(SETTINGS null_ratio = 0) LIMIT 10;
+-- A pinned seed: a random one can draw a schema of four `Bool` keys, which has only 16 distinct documents.
+INSERT INTO t_generate_random_json SELECT * FROM generateRandom(45) LIMIT 10;
 SELECT count(), uniqExact(x) FROM t_generate_random_json;
 TRUNCATE TABLE t_generate_random_json;
 INSERT INTO t_generate_random_json SELECT * FROM generateRandom() LIMIT 5000 SETTINGS max_threads = 8;
