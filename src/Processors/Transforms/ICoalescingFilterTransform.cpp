@@ -14,11 +14,25 @@ ICoalescingFilterTransform::ICoalescingFilterTransform(SharedHeader header, Chun
 
 IProcessor::Status ICoalescingFilterTransform::prepare()
 {
-    /// The held rows go out once the input is exhausted.
-    if (coalescer && !coalescer->empty() && !has_input && !has_output && input.isFinished())
+    /// While rows are held and the output can take them, only this check sees the end of the input. The input
+    /// can finish from another thread at any time, and `ISimpleTransform::prepare` finishes the output when it
+    /// sees the input finished. So a check here that misses the end, followed by one there that sees it, would
+    /// lose the held rows.
+    if (coalescer && !coalescer->empty() && !has_input && !has_output && !output.isFinished() && output.canPush())
     {
-        output_data.chunk = coalescer->release();
-        has_output = true;
+        if (input.isFinished())
+        {
+            /// The held rows go out once the input is exhausted.
+            output_data.chunk = coalescer->release();
+            has_output = true;
+        }
+        else
+        {
+            input.setNeeded();
+            /// A chunk in the port keeps the input unfinished until `ISimpleTransform::prepare` pulls it.
+            if (!input.hasData())
+                return Status::NeedData;
+        }
     }
 
     return ISimpleTransform::prepare();
