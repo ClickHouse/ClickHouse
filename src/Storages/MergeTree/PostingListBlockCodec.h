@@ -30,8 +30,11 @@ public:
 
     /// Decode one block of `count` (1..BLOCK_SIZE) row ids from `in` into `out` (which must hold at least
     /// `count` slots), advancing `in` past the consumed bytes. Returns the number of bytes consumed.
-    /// The block stores deltas; `base` is the row id before the block, from which they are restored.
-    virtual size_t decodeBlock(std::span<const std::byte> & in, size_t count, std::span<uint32_t> out, uint32_t base) = 0;
+    /// The block stores deltas; `base` is the row id before the block, from which they are restored, or the first
+    /// row id of the segment for its first block, whose first delta is zero. Throws CORRUPTED_DATA unless the row ids
+    /// strictly increase from `base` (from `base` inclusive in the first block): readers search the blocks by bisection
+    /// and address their outputs by row id.
+    virtual size_t decodeBlock(std::span<const std::byte> & in, size_t count, std::span<uint32_t> out, uint32_t base, bool is_first_block) = 0;
 
     /// Upper bound on the encoded size of one block (1..BLOCK_SIZE values), in bytes.
     [[nodiscard]] virtual size_t maxBlockBytes() const = 0;

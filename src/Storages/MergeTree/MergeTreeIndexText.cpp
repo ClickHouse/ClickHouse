@@ -316,6 +316,33 @@ static void readVarUInts(ReadBuffer & istr, size_t count, Container & values)
         readVarUInt(values[i], istr);
 }
 
+/// Raw and embedded posting lists are written in the increasing order of row ids. The readers and the merge bound them
+/// by the first and the last one, so a list in another order is rejected.
+static void checkRawPostingsOrder(std::span<const UInt32> row_ids)
+{
+    bool increasing = true;
+    for (size_t i = 1; i < row_ids.size(); ++i)
+        increasing &= row_ids[i] > row_ids[i - 1];
+
+    if (!increasing)
+    {
+        throw Exception(ErrorCodes::CORRUPTED_DATA,
+            "Corrupted data in text index: row ids of a raw posting list with {} row ids do not strictly increase", row_ids.size());
+    }
+}
+
+/// Row ids are offsets of rows in the part. The row ranges of a token strictly increase (see `deserializeTokenInfo`),
+/// and the readers keep every row id inside the range of its segment, so the last range bounds all row ids of the token.
+static void checkTokenRowsInPart(const TokenPostingsInfo & info, size_t part_rows)
+{
+    if (!info.ranges.empty() && info.ranges.back().end >= part_rows)
+    {
+        throw Exception(ErrorCodes::CORRUPTED_DATA,
+            "Corrupted data in text index: posting list ends at row id {} while the part has {} rows",
+            info.ranges.back().end, part_rows);
+    }
+}
+
 /// A segment holds distinct row ids of its closed row range and no more row ids than the token has.
 static UInt64 getMaxSegmentCardinality(const TokenPostingsInfo & info, size_t segment_idx)
 {
@@ -325,7 +352,7 @@ static UInt64 getMaxSegmentCardinality(const TokenPostingsInfo & info, size_t se
 }
 
 /// The row range of a segment is written as its first and its last row id, so a decoded segment must start and end at them.
-/// This is the only check of the decoded row ids: their order inside the segment is not verified.
+/// Together with the order of the row ids, which the decoders verify, this keeps every row id inside the range.
 static void checkSegmentRowRange(const TokenPostingsInfo & info, size_t segment_idx, UInt64 cardinality, UInt64 first_row_id, UInt64 last_row_id)
 {
     const auto & range = info.ranges[segment_idx];
@@ -352,6 +379,7 @@ PostingListPtr PostingsSerialization::deserializeToBitmap(ReadBuffer & istr, con
         for (size_t i = 0; i < info.cardinality; ++i)
             readVarUInt(raw_postings_buffer[i], istr);
 
+        checkRawPostingsOrder({raw_postings_buffer.data(), info.cardinality});
         postings->addMany(info.cardinality, raw_postings_buffer.data());
     }
     else
@@ -375,6 +403,8 @@ void PostingsSerialization::deserializeToArray(ReadBuffer & istr, const TokenPos
 
         for (size_t i = old_size; i < row_ids.size(); ++i)
             readVarUInt(row_ids[i], istr);
+
+        checkRawPostingsOrder({row_ids.data() + old_size, info.cardinality});
     }
     else
     {
@@ -870,6 +900,9 @@ void MergeTreeIndexGranuleText::analyzeDictionaryForTokens(
 
         for (size_t i = 0; i < matched_indices.size(); ++i)
         {
+            /// Checked before caching, so the token infos from the cache need no check.
+            checkTokenRowsInPart(*infos[i], state.part_info.getRowCount());
+
             String token(block_tokens.getDataAt(matched_indices[i]));
             auto token_hash = TextIndexTokensCache::hash(index_id_for_caches, token);
             tokens_cache->set(token_hash, infos[i]);
@@ -1037,8 +1070,10 @@ void MergeTreeIndexGranuleText::analyzeDictionaryForPatterns(
 
             for (size_t i = 0; i < matched_indices.size(); ++i)
             {
+                checkTokenRowsInPart(*infos[i], state.part_info.getRowCount());
+
                 String token(block_tokens.getDataAt(matched_indices[i]));
-                postings_to_read += !(infos[i]->header & PostingsSerialization::Flags::EmbeddedPostings);
+                postings_to_read +=!(infos[i]->header & PostingsSerialization::Flags::EmbeddedPostings);
                 analyzer->addTokenInfo(token, infos[i]);
             }
 
@@ -1634,6 +1669,7 @@ TokenPostingsInfo TextIndexSerialization::deserializeTokenInfo(ReadBuffer & istr
         else if (info.cardinality != 0)
         {
             readVarUInts(istr, info.cardinality, info.embedded_postings);
+            checkRawPostingsOrder(info.embedded_postings);
             info.offsets.emplace_back(0);
             info.ranges.emplace_back(info.embedded_postings.front(), info.embedded_postings.back());
         }
