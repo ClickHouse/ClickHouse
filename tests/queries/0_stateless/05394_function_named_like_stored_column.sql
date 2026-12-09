@@ -80,6 +80,38 @@ ALTER TABLE t_lam3 UPDATE c = arrayMap(`__FUNCTION.equals(a, b)` -> (`__FUNCTION
     s = arrayMap(`__FUNCTION.equals(a, b)` -> (a = b, `__FUNCTION.equals(a, b)`), arr) WHERE 1 SETTINGS mutations_sync = 2;
 SELECT c, s FROM t_lam3;
 
+CREATE TABLE t_rp1 (a UInt8, b UInt8, k UInt64, `equals(a, b)` UInt8) ENGINE = MergeTree ORDER BY k;
+CREATE TABLE t_rp2 AS t_rp1;
+CREATE TABLE t_rp_log1 (a UInt8, b UInt8, k UInt64, `equals(a, b)` UInt8) ENGINE = Log;
+CREATE TABLE t_rp_log2 AS t_rp_log1;
+CREATE TABLE t_rp_alias (a UInt8, b UInt8, k UInt64, `equals(a, b)` UInt8, x UInt8 ALIAS a = b) ENGINE = MergeTree ORDER BY k;
+CREATE TABLE t_rp_virt (a UInt8, b UInt8, k UInt64, `equals(a, b)` UInt8, tv String ALIAS concat(_table, ':', toString(k)))
+    ENGINE = MergeTree ORDER BY k;
+INSERT INTO t_rp1 VALUES (1, 1, 10, 7), (1, 2, 20, 7), (3, 3, 30, 9);
+INSERT INTO t_rp2 SELECT * FROM t_rp1;
+INSERT INTO t_rp_log1 SELECT * FROM t_rp1;
+INSERT INTO t_rp_log2 SELECT * FROM t_rp1;
+INSERT INTO t_rp_alias SELECT * FROM t_rp1;
+INSERT INTO t_rp_virt SELECT * FROM t_rp1;
+CREATE TABLE m_rp1 (a UInt8, b UInt8, k UInt64, `equals(a, b)` UInt8) ENGINE = Merge(currentDatabase(), '^t_rp1$');
+CREATE TABLE m_rp2 AS m_rp1 ENGINE = Merge(currentDatabase(), '^t_rp2$');
+CREATE TABLE m_rp_log AS m_rp1 ENGINE = Merge(currentDatabase(), '^t_rp_log[12]$');
+CREATE TABLE m_rp_alias AS m_rp1 ENGINE = Merge(currentDatabase(), '^t_rp_alias$');
+CREATE TABLE m_rp_virt AS m_rp1 ENGINE = Merge(currentDatabase(), '^t_rp_virt$');
+CREATE ROW POLICY p_05394_rp1 ON t_rp1 USING `equals(a, b)` = 7 AND a = b TO ALL;
+CREATE ROW POLICY p_05394_rp2 ON t_rp2 USING a = b AND `equals(a, b)` = 7 TO ALL;
+CREATE ROW POLICY p_05394_rp_log1 ON t_rp_log1 USING `equals(a, b)` = 7 AND a = b TO ALL;
+CREATE ROW POLICY p_05394_rp_log2 ON t_rp_log2 USING a = b AND `equals(a, b)` = 7 TO ALL;
+CREATE ROW POLICY p_05394_rp_alias ON t_rp_alias USING x AND `equals(a, b)` = 7 TO ALL;
+CREATE ROW POLICY p_05394_rp_virt ON t_rp_virt USING tv != '' AND `equals(a, b)` = 7 AND a = b TO ALL;
+SELECT k FROM t_rp1 ORDER BY k;
+SELECT k, `equals(a, b)` FROM m_rp1 ORDER BY k;
+SELECT k, `equals(a, b)` FROM m_rp2 ORDER BY k;
+SELECT _table, k FROM m_rp_log ORDER BY _table, k;
+SELECT k FROM m_rp_alias ORDER BY k;
+SELECT k FROM m_rp_virt ORDER BY k SETTINGS optimize_move_to_prewhere = 1, enable_multiple_prewhere_read_steps = 1;
+SELECT k FROM m_rp_virt ORDER BY k SETTINGS optimize_move_to_prewhere = 0, enable_multiple_prewhere_read_steps = 0;
+
 -- { echoOff }
 
 DROP TABLE t_merge;
@@ -95,3 +127,20 @@ DROP TABLE t_idx;
 DROP TABLE t_lam;
 DROP TABLE t_lam2;
 DROP TABLE t_lam3;
+DROP ROW POLICY p_05394_rp1 ON t_rp1;
+DROP ROW POLICY p_05394_rp2 ON t_rp2;
+DROP ROW POLICY p_05394_rp_log1 ON t_rp_log1;
+DROP ROW POLICY p_05394_rp_log2 ON t_rp_log2;
+DROP ROW POLICY p_05394_rp_alias ON t_rp_alias;
+DROP ROW POLICY p_05394_rp_virt ON t_rp_virt;
+DROP TABLE m_rp1;
+DROP TABLE m_rp2;
+DROP TABLE m_rp_log;
+DROP TABLE m_rp_alias;
+DROP TABLE m_rp_virt;
+DROP TABLE t_rp1;
+DROP TABLE t_rp2;
+DROP TABLE t_rp_log1;
+DROP TABLE t_rp_log2;
+DROP TABLE t_rp_alias;
+DROP TABLE t_rp_virt;
