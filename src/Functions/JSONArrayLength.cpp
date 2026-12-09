@@ -1,9 +1,6 @@
-#include <Columns/ColumnArray.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnVector.h>
-#include <Common/assert_cast.h>
-#include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Functions/FunctionFactory.h>
@@ -30,13 +27,6 @@ namespace ErrorCodes
 
 namespace
 {
-    /// Only a `String` (JSON text) and an `Array` have a length; for `Dynamic` and `Variant` the type of each value decides.
-    bool hasNoLength(const DataTypePtr & type)
-    {
-        auto nested = removeNullable(removeLowCardinality(type));
-        return !isString(nested) && !isArray(nested) && !isDynamic(nested) && !isVariant(nested);
-    }
-
     /// JSONArrayLength(json)
     class FunctionJSONArrayLength final : public IFunction
     {
@@ -54,37 +44,23 @@ namespace
 
         [[nodiscard]] String getSignatureString() const override
         {
-            return "(Any) -> Nullable(UInt64)";
-        }
-
-        [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
-        {
-            return std::make_shared<DataTypeUInt64>();
+            return "(String | JSON) -> Nullable(UInt64)";
         }
 
         [[nodiscard]] ColumnPtr getConstantResultForNonConstArguments(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type) const override
         {
-            if (isNothing(removeNullable(result_type)) || !hasNoLength(arguments[0].type))
+            /// A JSON value is always an object, so its type alone decides the result: NULL.
+            if (!isObject(removeNullable(arguments[0].type)))
                 return nullptr;
             return result_type->createColumnConst(1, Null());
         }
 
         [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
         {
-            const ColumnPtr column = arguments[0].column;
-            if (isArray(arguments[0].type))
-            {
-                const auto & offsets = assert_cast<const ColumnArray &>(*column).getOffsets();
-                auto lengths = ColumnUInt64::create(input_rows_count);
-                auto & lengths_data = lengths->getData();
-                for (size_t i = 0; i < input_rows_count; ++i)
-                    lengths_data[i] = offsets[i] - offsets[static_cast<ssize_t>(i) - 1];
-                return ColumnNullable::create(std::move(lengths), ColumnUInt8::create(input_rows_count, UInt8(0)));
-            }
-
-            if (!isString(arguments[0].type))
+            if (isObject(arguments[0].type))
                 return ColumnNullable::create(ColumnUInt64::create(input_rows_count, UInt64(0)), ColumnUInt8::create(input_rows_count, UInt8(1)));
 
+            const ColumnPtr column = arguments[0].column;
             const ColumnString * col = typeid_cast<const ColumnString *>(column.get());
             if (!col)
                 throw Exception(ErrorCodes::ILLEGAL_COLUMN, "First argument of function {} must be string", getName());
@@ -133,13 +109,15 @@ REGISTER_FUNCTION(JSONArrayLength)
     FunctionDocumentation::Description description = R"(
 Returns the number of elements in the outermost JSON array.
 The function returns `NULL` if input JSON string is invalid.
-Since version 26.12, an argument of another type is not parsed: an `Array` returns its number of elements, any other type, such as `JSON`, returns `NULL`, and in a `Dynamic` argument the type of each value decides.
+
+Since version 26.12, the argument can also be a `JSON` value.
+A `JSON` value is always an object, so the function returns `NULL` for it without reading the column.
     )";
     FunctionDocumentation::Syntax syntax = "JSONArrayLength(json)";
     FunctionDocumentation::Arguments arguments = {
-        {"json", "JSON text as a `String`, or a value of any other type.", {"String", "Array", "JSON", "Dynamic", "Any"}}
+        {"json", "String with valid JSON, or a `JSON` value.", {"String", "JSON"}}
     };
-    FunctionDocumentation::ReturnedValue returned_value = {"Returns the number of array elements if `json` is a valid JSON array string or an `Array`, otherwise returns `NULL`.", {"Nullable(UInt64)"}};
+    FunctionDocumentation::ReturnedValue returned_value = {"Returns the number of array elements if `json` is a valid JSON array string, otherwise returns `NULL`. Returns `NULL` for a `JSON` value.", {"Nullable(UInt64)"}};
     FunctionDocumentation::Examples examples = {
     {
         "Usage example",
@@ -155,17 +133,15 @@ SELECT
         )"
     },
     {
-        "JSON value and its array subcolumn",
+        "`JSON` value",
         R"(
-WITH '{"a":{"b":"x"},"d":[1,2]}'::JSON AS j
-SELECT
-    JSONArrayLength(j),
-    JSONArrayLength(j.d);
+WITH '{"a":[1,2,3]}'::JSON AS j
+SELECT JSONArrayLength(j);
         )",
         R"(
-┌─JSONArrayLength(j)─┬─JSONArrayLength(j.d)─┐
-│               ᴺᵁᴸᴸ │                    2 │
-└────────────────────┴──────────────────────┘
+┌─JSONArrayLength(j)─┐
+│               ᴺᵁᴸᴸ │
+└────────────────────┘
         )"
     }
     };
