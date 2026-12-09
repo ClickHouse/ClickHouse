@@ -175,7 +175,7 @@ protected:
     virtual String getName() const = 0;
 
     void processOrdinaryQuery(String query, ASTPtr parsed_query);
-    void processInsertQuery(String query, ASTPtr parsed_query);
+    void processInsertQuery(String query, ASTPtr parsed_query, const Settings * input_settings = nullptr);
 
     /// The receiving side re-parses the outbound text with the settings sent along with the query, so the
     /// transport `dialect` has to match the form of `outbound_query` actually being sent. Pin it to the
