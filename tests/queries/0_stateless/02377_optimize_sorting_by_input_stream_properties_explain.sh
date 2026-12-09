@@ -76,4 +76,4 @@ explain_sortmode "$MAKE_OUTPUT_STABLE;EXPLAIN PLAN actions=1, header=1, sorting=
 echo "-- check that correct sorting info is provided in case of only prefix of sorting key is in ORDER BY clause but all sorting key columns returned by query"
 explain_sortmode "$MAKE_OUTPUT_STABLE;EXPLAIN PLAN sorting=1 SELECT a, b FROM optimize_sorting ORDER BY a"
 
-$CLICKHOUSE_CLIENT -q "drop table if exists optimize_sorting sync"
+$CLICKHOUSE_CLIENT -q "set optimize_flatten_redundant_subqueries=1;drop table if exists optimize_sorting sync"
