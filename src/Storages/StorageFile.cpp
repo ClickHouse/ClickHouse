@@ -1230,6 +1230,8 @@ String getDiskPathWithSlash(const DiskPtr & disk)
     return p;
 }
 
+}
+
 /// Normalizes a disk-relative path and rejects paths that escape the disk root
 /// via '..' segments. The input must not be absolute.
 String normalizeDiskRelativePath(const String & input)
@@ -1255,8 +1257,6 @@ String normalizeDiskRelativePath(const String & input)
         result.pop_back();
 
     return result;
-}
-
 }
 
 /// After lexical normalization, returns whether a disk-relative path stays

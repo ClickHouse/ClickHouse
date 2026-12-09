@@ -46,6 +46,10 @@ using FormatParserSharedResourcesPtr = std::shared_ptr<FormatParserSharedResourc
 /// if no disk matches.
 std::pair<DiskPtr, String> splitUserFilesAbsolutePath(const String & absolute_path, const Disks & disks);
 
+/// Normalizes a disk-relative path: rejects an absolute path and a `..` escape of the disk root,
+/// and strips a trailing separator. Throws `DATABASE_ACCESS_DENIED`.
+String normalizeDiskRelativePath(const String & input);
+
 /// Returns true if the given absolute user-files path resolves to an existing file
 /// or directory on one of the disks of the user-files volume.
 bool userFilesPathExists(const String & absolute_path, const Disks & disks);

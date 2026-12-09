@@ -126,29 +126,7 @@ public:
         {
             const auto disks = user_files_volume->getDisks();
 
-            auto disk_path_with_slash = [](const DiskPtr & d)
-            {
-                String p = d->getPath();
-                if (p.empty() || p.back() != '/')
-                    p += '/';
-                return p;
-            };
-
-            auto normalize_relative = [](const String & rel) -> String
-            {
-                if (!rel.empty() && rel[0] == '/')
-                    throw Exception(ErrorCodes::DATABASE_ACCESS_DENIED,
-                        "Path `{}` must be relative to user files disk", rel);
-                String normalized = fs::path(rel).lexically_normal().generic_string();
-                if (normalized == ".")
-                    return "";
-                if (normalized == ".." || normalized.starts_with("../"))
-                    throw Exception(ErrorCodes::DATABASE_ACCESS_DENIED,
-                        "Path `{}` escapes user files directory", rel);
-                return normalized;
-            };
-
-            /// The lexical pass of `normalize_relative` blocks `..`, but cannot detect an in-root
+            /// The lexical pass of `normalizeDiskRelativePath` blocks `..`, but cannot detect an in-root
             /// symlink (e.g. `<disk_root>/link -> /etc`) used as `link/passwd` to escape the disk
             /// root. `isDiskRelativePathInsideRoot` checks that and is shared with `StorageFile`,
             /// so the scalar `file` and the `file` table function agree.
@@ -176,20 +154,12 @@ public:
                         /// keeps absolute-path resolution consistent with `StorageFile` when
                         /// multiple disks have overlapping roots (e.g. `/mnt/user_files/` and
                         /// `/mnt/user_files/archive/`): the more specific disk wins.
-                        size_t best_prefix_size = 0;
-                        for (const auto & disk : disks)
-                        {
-                            const String prefix = disk_path_with_slash(disk);
-                            if (file_path_str.starts_with(prefix) && prefix.size() > best_prefix_size)
-                            {
-                                found_disk = disk;
-                                best_prefix_size = prefix.size();
-                            }
-                        }
-                        if (!found_disk)
+                        auto [disk, relative] = splitUserFilesAbsolutePath(file_path_str, disks);
+                        if (!disk)
                             throw Exception(ErrorCodes::DATABASE_ACCESS_DENIED,
                                 "Absolute path '{}' is not inside any user files disk", String(filename));
-                        relative_path = normalize_relative(file_path_str.substr(best_prefix_size));
+                        found_disk = std::move(disk);
+                        relative_path = normalizeDiskRelativePath(relative);
                         if (!isDiskRelativePathInsideRoot(found_disk, relative_path))
                             throw Exception(ErrorCodes::DATABASE_ACCESS_DENIED,
                                 "Path `{}` resolves outside user files disk root after symlink resolution",
@@ -197,7 +167,7 @@ public:
                     }
                     else
                     {
-                        relative_path = normalize_relative(file_path_str);
+                        relative_path = normalizeDiskRelativePath(file_path_str);
                         /// A `user_files_policy` volume always contains exactly one disk
                         /// (enforced by `Context::setUserFilesPolicy`), so there is no routing
                         /// decision to make here: validate the disk-root containment and select
