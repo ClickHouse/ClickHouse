@@ -106,6 +106,8 @@ enum class GPUCodec : int
     ZSTD = 1,
     /// Expanded by chunks, each a call of nvcomp, see `CompressedHostColumn::append`.
     GDEFLATE = 2,
+    /// A block the host expanded, of a codec the device does not, which the device copies as it is.
+    NONE = 3,
 };
 
 enum class GPUColumnKind : int

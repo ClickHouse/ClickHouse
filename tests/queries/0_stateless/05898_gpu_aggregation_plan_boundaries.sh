@@ -3,7 +3,8 @@
 # Checks that a `GROUP BY` the plan moves to the device returns what the CPU returns at the boundaries of what it takes:
 # an `arrayJoin` left in the expression below the aggregation, a `PREWHERE` with an argument the device computes and a
 # `HAVING`, compact parts written without `compress_per_column_in_compact_parts`, whose blocks hold every column of a
-# granule, a sorting key `DESC` over parts that hold the same keys, and a table of no rows.
+# granule, a sorting key `DESC` over parts that hold the same keys, a part of a codec the table had before an `ALTER`,
+# which the device does not expand, and a table of no rows.
 #
 # Where the build has no GPU support, or the machine no usable device, both sides of every comparison run on the CPU,
 # as in `05176_gpu_aggregation_group_by_sum`.
@@ -29,6 +30,12 @@ $CLICKHOUSE_CLIENT --query "
     SYSTEM STOP MERGES gpu_plan_reverse;
     INSERT INTO gpu_plan_reverse VALUES (1, 10), (2, 20), (3, 30);
     INSERT INTO gpu_plan_reverse VALUES (1, 10), (2, 20), (3, 30);
+
+    -- The part keeps the blocks of the codec before the \`ALTER\`, which makes no mutation.
+    CREATE TABLE gpu_plan_codec_history (k UInt8, v UInt64 CODEC(Delta, LZ4))
+    ENGINE = MergeTree ORDER BY tuple() SETTINGS min_rows_for_wide_part = 0, min_bytes_for_wide_part = 0;
+    INSERT INTO gpu_plan_codec_history SELECT number % 3, number + 1 FROM numbers(100000);
+    ALTER TABLE gpu_plan_codec_history MODIFY COLUMN v UInt64 CODEC(LZ4);
 
     CREATE TABLE gpu_plan_empty (k UInt8, v UInt64)
     ENGINE = MergeTree ORDER BY tuple() SETTINGS min_rows_for_wide_part = 0, min_bytes_for_wide_part = 0;
@@ -70,5 +77,6 @@ compare_with_cpu "SELECT k, sum(v + 1) AS s, count() FROM gpu_plan_wide PREWHERE
 compare_with_cpu "SELECT sum(v) FROM gpu_plan_compact_shared" --optimize_use_implicit_projections 0
 compare_with_cpu "SELECT sum(pad) FROM gpu_plan_compact_shared" --optimize_use_implicit_projections 0
 compare_with_cpu "SELECT k, sum(v) FROM gpu_plan_reverse GROUP BY k"
+compare_with_cpu "SELECT k, sum(v), max(v) FROM gpu_plan_codec_history GROUP BY k"
 compare_with_cpu "SELECT sum(v), count() FROM gpu_plan_empty"
 compare_with_cpu "SELECT k, sum(v) FROM gpu_plan_empty GROUP BY k"
