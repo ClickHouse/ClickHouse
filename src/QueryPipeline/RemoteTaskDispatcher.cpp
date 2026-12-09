@@ -64,7 +64,7 @@ RemoteTaskDispatcher::RemoteTaskDispatcher(const UUID & unique_query_id_, const 
     , context(std::move(context_))
     , cancellation(std::move(cancellation_))
     , logger(std::move(logger_))
-    , running_tasks(toString(unique_query_id), 8, context, cancellation, std::move(stage_wakeup_), logger)
+    , running_tasks(toString(unique_query_id), workers.size(), context, cancellation, std::move(stage_wakeup_), logger)
     , batch_dispatch(context->getSettingsRef()[Setting::distributed_plan_task_dispatch_batching])
     , stages_per_flush(stagesPerFlush(context))
 {
@@ -284,7 +284,7 @@ void RemoteTaskDispatcher::sendQueuedBatches(const WorkerIndex worker, const std
             ProfileEvents::increment(ProfileEvents::DistributedPlanRemoteTasksSent, task_count);
             for (const auto & batch_stage : batch->stages)
                 for (const auto & batch_task : batch_stage.tasks)
-                    running_tasks.startPolling(batch_stage.name, makeUniqueTaskId(unique_query_id, batch_task.task.task_id));
+                    running_tasks.markStarted(makeUniqueTaskId(unique_query_id, batch_task.task.task_id));
         }
     }
     catch (...)

@@ -5,6 +5,7 @@
 #include <Common/ThreadPool.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Common/OpenTelemetryTracingContext.h>
 #include <Interpreters/InternalTextLogsQueue.h>
 #include <base/types.h>
@@ -99,6 +100,24 @@ public:
     StartResult startTasks(const String & unique_query_id, const String & token, DistributedQueryTaskBatch batch,
         const String & unique_temp_file_path, const TaskCollectors & collectors);
     TaskStatus getStatus(const String & task_id, UInt64 wait_milliseconds);
+
+    struct TaskStatusEntry
+    {
+        String task_id;
+        TaskStatus status;
+    };
+
+    struct QueryStatuses
+    {
+        /// False when the token is unknown, released or expired: the worker restarted, or the query was cleaned up or expired.
+        bool query_known = true;
+        /// The tasks with news since the last reply, ended ones first.
+        VectorWithMemoryTracking<TaskStatusEntry> tasks;
+    };
+
+    /// Renews the query, erases its `acknowledged` tasks, which must have ended, and returns its tasks with news; waits up to
+    /// `wait_milliseconds` for a task to end or fail or for the query to close, unless one has ended or failed unreported already.
+    QueryStatuses getStatuses(const String & unique_query_id, const String & token, UInt64 wait_milliseconds, const Strings & acknowledged);
     /// Closes the token to new starts and cancels its tasks; an unknown token is ignored.
     void cancelQuery(const String & unique_query_id, const String & token);
     /// Closes the token, cancels its tasks still running and drops it once they have ended; an unknown token is ignored.
@@ -136,6 +155,23 @@ private:
 
     using TaskPromisePtr = std::shared_ptr<std::promise<std::optional<TaskFailure>>>;
 
+    /// Wakes the status poll of a query: its tasks notify it when they fail or end, and so does the closing of the query.
+    class QueryWakeup
+    {
+    public:
+        void notify();
+        [[nodiscard]] UInt64 getVersion();
+        /// Waits until a `notify` after `seen_version` was read, or until `deadline`.
+        void waitUntil(UInt64 seen_version, std::chrono::steady_clock::time_point deadline);
+
+    private:
+        std::mutex mutex;
+        std::condition_variable changed;
+        UInt64 version TSA_GUARDED_BY(mutex) = 0;
+    };
+
+    using QueryWakeupPtr = std::shared_ptr<QueryWakeup>;
+
     struct TaskState
     {
         /// Fulfilled when the task ends: with nothing on success, with the failure otherwise.
@@ -149,6 +185,10 @@ private:
         std::shared_ptr<LogsQueueSlot> logs_queue = std::make_shared<LogsQueueSlot>();
         /// Lines handed to status replies so far.
         std::shared_ptr<ForwardedLogsCounter> forwarded_logs = std::make_shared<ForwardedLogsCounter>();
+        /// The wake-up of the task's query.
+        QueryWakeupPtr query_wakeup;
+        /// A status reply has carried the task's failure.
+        std::atomic<bool> failure_reported = false;
     };
 
     using TaskStatePtr = std::shared_ptr<TaskState>;
@@ -181,8 +221,9 @@ private:
         /// Renewed by every request under the token while it is open.
         std::chrono::steady_clock::time_point expires_at = std::chrono::steady_clock::time_point::max();
         UInt64 lease_ms = 0;
-        /// Every task started under the token, kept until the cleanup, so a repeated start is ignored also after `forget`.
+        /// Every task started under the token, kept until the cleanup, so a repeated start is ignored also once the task is erased.
         UnorderedSetWithMemoryTracking<String> task_ids;
+        QueryWakeupPtr wakeup = std::make_shared<QueryWakeup>();
     };
 
     /// The entry of `token` if it belongs to `unique_query_id` and is not released, nullptr otherwise.
@@ -193,8 +234,18 @@ private:
     /// Closes the query to new starts and cancels its tasks: what `cancelQuery` and an expiry do. Returns the tasks cancelled.
     size_t closeQueryLocked(QueryEntry & query) TSA_REQUIRES(tasks_mutex);
 
-    /// Drops the ended tasks of the query; returns how many are still running.
-    size_t dropEndedTasksLocked(const QueryEntry & query) TSA_REQUIRES(tasks_mutex);
+    /// Whether a status poll of the query replies at once: one of its tasks has ended, or has failed and the failure is not reported.
+    bool hasUrgentNewsLocked(const QueryEntry & query) TSA_REQUIRES(tasks_mutex);
+
+    struct DroppedTasks
+    {
+        size_t ended = 0;
+        /// Still running, so not dropped.
+        size_t running = 0;
+    };
+
+    /// Drops the ended tasks of the query.
+    DroppedTasks dropEndedTasksLocked(const QueryEntry & query) TSA_REQUIRES(tasks_mutex);
 
     /// Cancels the queries whose lease expired, and drops the expired and the released ones whose tasks have all ended. Returns when
     /// to look again, at least 500 ms later: at the earliest lease deadline, sooner while a dropped query waits for its tasks;

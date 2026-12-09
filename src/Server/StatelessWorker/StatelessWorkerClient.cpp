@@ -261,6 +261,43 @@ DistributedQueryTaskStatus getTaskStatus(const String & endpoint_uri, const Stri
     return result;
 }
 
+DistributedQueryTaskStatuses getTaskStatuses(const String & endpoint_uri, const String & unique_query_id, const String & token,
+    UInt64 wait_for_ms, UInt64 receive_timeout_ms, const Strings & acknowledged, const ContextPtr & context)
+{
+    Poco::Net::HTTPBasicCredentials creds{};
+    fillInterserverCredentials(creds, context);
+
+    ConnectionTimeouts timeouts;
+    timeouts.connection_timeout = Poco::Timespan(100 * 1000);
+    timeouts.send_timeout = Poco::Timespan(static_cast<Poco::Timespan::TimeDiff>(receive_timeout_ms) * 1000);
+    timeouts.receive_timeout = Poco::Timespan(static_cast<Poco::Timespan::TimeDiff>(receive_timeout_ms) * 1000);
+    ReadSettings read_settings;
+    read_settings.http_settings.max_tries = 1;
+
+    Poco::URI uri(endpoint_uri);
+    uri.addQueryParameter("operation",   "get_statuses");
+    uri.addQueryParameter("compress",    "false");
+    uri.addQueryParameter("wait_for_ms", std::to_string(wait_for_ms));
+    uri.addQueryParameter("query_id",    unique_query_id);
+    uri.addQueryParameter("token",       token);
+
+    auto in = BuilderRWBufferFromHTTP(uri)
+        .withConnectionGroup(HTTPConnectionGroupType::HTTP)
+        .withMethod(Poco::Net::HTTPRequest::HTTP_POST)
+        .withTimeouts(timeouts)
+        .withSettings(read_settings)
+        .withOutCallback([&acknowledged](WriteBuffer & out) { writeTaskIds(acknowledged, out); })
+        .withDelayInit(false)
+        .withoutQueryCancellationCheck()
+        .create(creds);
+
+    DistributedQueryTaskStatuses result;
+    result.read(*in);
+    if (!in->eof())
+        throw Exception(ErrorCodes::INCORRECT_DATA, "Unexpected trailing data in a stateless worker statuses reply");
+    return result;
+}
+
 void forgetTask(const String & endpoint_uri, const String & task_id, const ContextPtr & context)
 {
     Poco::Net::HTTPBasicCredentials creds{};

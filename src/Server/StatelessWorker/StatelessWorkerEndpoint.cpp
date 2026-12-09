@@ -30,6 +30,8 @@ namespace FailPoints
 {
     extern const char stateless_worker_pause_before_start_task[];
     extern const char stateless_worker_open_query_reply_lost[];
+    extern const char stateless_worker_status_reply_lost[];
+    extern const char stateless_worker_status_poll_fails[];
 }
 
 StatelessWorkerEndpoint::StatelessWorkerEndpoint(size_t max_threads, size_t max_free_threads, size_t queue_size, UInt64 query_lease_ms)
@@ -327,6 +329,39 @@ void deserializeTaskBatch(DistributedQueryTaskBatch & batch, ReadBuffer & in)
     }
 }
 
+namespace
+{
+
+/// `getStatuses` reports a task as running, failing, finished or failed.
+DistributedQueryTaskStatus makeTaskStatusReply(StatelessTaskExecutor::TaskStatus status)
+{
+    DistributedQueryTaskStatus reply;
+    reply.progress = std::move(status.progress);
+    reply.logs = std::move(status.logs);
+    reply.error_message = std::move(status.message);
+    reply.error_code = status.error_code;
+    switch (status.result)
+    {
+        case StatelessTaskExecutor::TaskRunnig:
+            reply.status = "Running";
+            break;
+        case StatelessTaskExecutor::TaskFailing:
+            reply.status = "Failing";
+            break;
+        case StatelessTaskExecutor::TaskFinished:
+            reply.status = "Finished";
+            break;
+        case StatelessTaskExecutor::TaskFailed:
+            reply.status = "Failed";
+            break;
+        default:
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected task status {} in a status poll", static_cast<int>(status.result));
+    }
+    return reply;
+}
+
+}
+
 void StatelessWorkerEndpoint::processQuery(const HTMLForm & params, ReadBufferPtr body, WriteBuffer & out, HTTPServerResponse & response)
 {
     auto operation = params.get("operation");
@@ -389,6 +424,39 @@ void StatelessWorkerEndpoint::processQuery(const HTMLForm & params, ReadBufferPt
             response.setStatusAndReason(Poco::Net::HTTPResponse::HTTP_CONFLICT);
             writeString(fmt::format("The query {} is not open on this stateless worker", unique_query_id), out);
         }
+        return;
+    }
+
+    if (operation == "get_statuses")
+    {
+        fiu_do_on(FailPoints::stateless_worker_status_poll_fails,
+        {
+            throw Exception(ErrorCodes::FAULT_INJECTED, "Injected failure of a status poll");
+        });
+        auto unique_query_id = params.get("query_id");
+        auto token = params.get("token");
+        const UInt64 wait_milliseconds = parse<UInt64>(params.get("wait_for_ms"));
+        const Strings acknowledged = readTaskIds(*body);
+        /// Read the rest of the body, otherwise the keep-alive connection is closed.
+        body->ignoreAll();
+        body.reset();
+
+        auto statuses = task_runner->getStatuses(unique_query_id, token, wait_milliseconds, acknowledged);
+        DistributedQueryTaskStatuses reply;
+        reply.query_known = statuses.query_known;
+        bool has_ended_task = false;
+        for (auto & [task_id, status] : statuses.tasks)
+        {
+            has_ended_task |= status.result == StatelessTaskExecutor::TaskFinished || status.result == StatelessTaskExecutor::TaskFailed;
+            const auto collectors = status.collectors;
+            reply.entries.push_back({.task_id = task_id, .status = makeTaskStatusReply(std::move(status)), .collectors = collectors});
+        }
+        if (has_ended_task)
+            fiu_do_on(FailPoints::stateless_worker_status_reply_lost,
+            {
+                throw Exception(ErrorCodes::FAULT_INJECTED, "Injected loss of a status reply with an ended task of query {}", unique_query_id);
+            });
+        reply.write(out);
         return;
     }
 

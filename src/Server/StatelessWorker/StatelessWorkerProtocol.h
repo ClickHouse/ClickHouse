@@ -2,6 +2,7 @@
 #include <IO/Progress.h>
 #include <base/types.h>
 #include <Core/Block.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 #include <optional>
 #include <string_view>
@@ -82,5 +83,30 @@ void writeTaskLogsPayload(const TaskLogsPayload & logs, WriteBuffer & out);
 
 /// Reads the counters by column name; unknown columns are ignored, missing ones default to 0.
 TaskLogsPayload readTaskLogsPayload(ReadBuffer & in);
+
+/// The body of a `get_statuses` request: the count, then the ids of the ended tasks whose final status the initiator has.
+void writeTaskIds(const Strings & task_ids, WriteBuffer & out);
+Strings readTaskIds(ReadBuffer & in);
+
+/// One task of a `get_statuses` reply.
+struct DistributedQueryTaskStatusEntry
+{
+    String task_id;
+    DistributedQueryTaskStatus status;
+    /// What the task collects; decides the payloads written. Not sent.
+    TaskCollectors collectors;
+};
+
+/// A `get_statuses` reply: `Ok` or `Query lost`, the count, then per task its id and its status, length-prefixed, since a status
+/// reads until the end of its body.
+struct DistributedQueryTaskStatuses
+{
+    /// False when the worker does not know the query under the token: it restarted, or the query expired or was cleaned up.
+    bool query_known = true;
+    VectorWithMemoryTracking<DistributedQueryTaskStatusEntry> entries;
+
+    void write(WriteBuffer & out) const;
+    void read(ReadBuffer & in);
+};
 
 }

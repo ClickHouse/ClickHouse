@@ -6,13 +6,16 @@
 │ open_reply_lost │     2 │        2 │              3 │              1 │           3 │           1 │
 │ plain           │     2 │        2 │              2 │              0 │           2 │           1 │
 └─────────────────┴───────┴──────────┴────────────────┴────────────────┴─────────────┴─────────────┘
--- renewed_while_waiting: with a lease of 3 s the query is renewed (renewed = 1) and nothing expires. expired_while_running:
--- the leases end while the readers run, so the workers cancel the tasks (worker_expired = opens) and the query fails
--- (result_same = 0).
-┌─case──────────────────┬─opens─┬─cleanups─┬─renewed─┬─worker_entries─┬─worker_expired─┬─worker_gone─┬─result_same─┐
-│ expired_while_running │     2 │        2 │       0 │              2 │              2 │           2 │           0 │
-│ renewed_while_waiting │     2 │        2 │       1 │              2 │              0 │           2 │           1 │
-└───────────────────────┴───────┴──────────┴─────────┴────────────────┴────────────────┴─────────────┴─────────────┘
+-- renewed_while_waiting: the query runs longer than its lease of 3 s (longer_than_lease = 1) and nothing expires.
+-- expired_while_running: the leases end while the readers run, so the workers cancel the tasks (worker_expired = opens)
+-- and the query fails (result_same = 0).
+┌─case──────────────────┬─opens─┬─cleanups─┬─worker_entries─┬─worker_expired─┬─worker_gone─┬─result_same─┐
+│ expired_while_running │     2 │        2 │              2 │              2 │           2 │           0 │
+│ renewed_while_waiting │     2 │        2 │              2 │              0 │           2 │           1 │
+└───────────────────────┴───────┴──────────┴────────────────┴────────────────┴─────────────┴─────────────┘
+┌─longer_than_lease─┐
+│                 1 │
+└───────────────────┘
 -- cancel_query_lost: no worker gets cancel_query (cancelled = 0), so the readers still run at the cleanup on every worker
 -- (cleaned_up_while_running = opened); the cleanup cancels them, and each worker drops the query once they have ended
 -- (ended_after_cleanup = opened).
