@@ -204,9 +204,12 @@ bool isMaterializedCTESubqueryCorrelated(const QueryTreeNodePtr & subquery)
 }
 
 /// Whether the subquery of a CTE, not resolved yet, is worth materializing automatically when the CTE is referenced
-/// more than once: it aggregates, deduplicates or computes window functions, so recomputing it is expensive,
-/// and its result is usually not larger than its input. A subquery that only filters or projects a table is inlined,
-/// so that each reference can use the indexes of the table and read only the columns it needs.
+/// more than once: it aggregates, so recomputing it is expensive, and its result is usually not larger than its input.
+/// An aggregation reads all of its input before it outputs a row, so the materialized CTE does not calculate more rows
+/// than each inlined reference would. That is not so for `DISTINCT` and window functions, which can output rows
+/// as they read: a reference that reads only a prefix of the result (e.g. with `LIMIT`) stops early, so such subqueries
+/// are inlined. A subquery that only filters or projects a table is inlined too, so that each reference can use
+/// the indexes of the table and read only the columns it needs.
 bool isCTEWorthMaterializingAutomatically(const QueryTreeNodePtr & cte_node)
 {
     if (const auto * union_node = cte_node->as<UnionNode>())
@@ -226,14 +229,17 @@ bool isCTEWorthMaterializingAutomatically(const QueryTreeNodePtr & cte_node)
     if (query_node->isGroupByWithTotals())
         return false;
 
-    if (query_node->hasGroupBy() || query_node->isGroupByAll() || query_node->isDistinct() || query_node->hasWindow())
+    if (query_node->hasGroupBy() || query_node->isGroupByAll())
         return true;
 
-    /// Look for aggregate and window functions in the expressions of this query, not descending into nested queries and lambdas.
+    /// Look for aggregate functions in the expressions of this query, not descending into nested queries and lambdas.
+    /// An aggregate function over a window (`sum(x) OVER ()`) is a window function.
     const auto & aggregate_function_factory = AggregateFunctionFactory::instance();
     std::vector<const IQueryTreeNode *> nodes_to_visit{query_node->getProjectionNode().get()};
     if (query_node->hasHaving())
         nodes_to_visit.push_back(query_node->getHaving().get());
+    if (query_node->hasQualify())
+        nodes_to_visit.push_back(query_node->getQualify().get());
 
     while (!nodes_to_visit.empty())
     {
@@ -246,7 +252,7 @@ bool isCTEWorthMaterializingAutomatically(const QueryTreeNodePtr & cte_node)
 
         if (const auto * function_node = node->as<FunctionNode>())
         {
-            if (function_node->isWindowCall() || aggregate_function_factory.isAggregateFunctionName(function_node->getFunctionName()))
+            if (!function_node->isWindowCall() && aggregate_function_factory.isAggregateFunctionName(function_node->getFunctionName()))
                 return true;
         }
 

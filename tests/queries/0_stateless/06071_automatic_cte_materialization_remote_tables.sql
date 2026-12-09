@@ -5,6 +5,8 @@ SET enable_analyzer = 1;
 SET enable_materialized_cte = 0;
 SET enable_automatic_cte_materialization = 1;
 SET serialize_query_plan = 0;
+-- With `prefer_localhost_replica = 0` the totals of a view read through `remote` are not returned even when the CTE is inlined.
+SET prefer_localhost_replica = 1;
 
 DROP TABLE IF EXISTS t_auto_cte_remote_local;
 DROP VIEW IF EXISTS v_auto_cte_remote_totals;

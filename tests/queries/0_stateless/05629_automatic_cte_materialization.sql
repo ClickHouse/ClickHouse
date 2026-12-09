@@ -25,11 +25,11 @@ SELECT '-- aggregate function without GROUP BY';
 WITH t AS (SELECT max(rand64()) AS r FROM numbers(10))
 SELECT count() FROM t AS a INNER JOIN t AS b ON a.r = b.r;
 
-SELECT '-- DISTINCT';
+SELECT '-- DISTINCT: inlined, as it can stream its result';
 WITH t AS (SELECT DISTINCT rand64() AS r FROM numbers(10))
 SELECT count() FROM t AS a INNER JOIN t AS b ON a.r = b.r;
 
-SELECT '-- window function';
+SELECT '-- window function: inlined, as it can stream its result';
 WITH t AS (SELECT rand64() + 0 * row_number() OVER () AS r FROM numbers(10))
 SELECT count() FROM t AS a INNER JOIN t AS b ON a.r = b.r;
 

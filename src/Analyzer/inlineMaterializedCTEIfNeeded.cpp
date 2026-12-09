@@ -227,8 +227,11 @@ bool hasNonDeterministicFunctions(const QueryTreeNodePtr & subquery, const Conte
             storage = table_node->getStorage();
         }
 
+        /// What a remote table computes on the shards cannot be inspected here: a local table with the same name
+        /// does not establish it, so the result of a remote table is assumed to be non-deterministic.
         if (!result && storage)
-            result = isMatchingStorageReadThrough(*storage, context, [](const IStorage &) { return false; }, is_non_deterministic_ast);
+            result = isMatchingStorageReadThrough(
+                *storage, context, [](const IStorage & nested_storage) { return nested_storage.isRemote(); }, is_non_deterministic_ast);
     });
     return result;
 }
@@ -414,13 +417,54 @@ bool canPushFilterIntoSubquery(const QueryTreeNodePtr & subquery, size_t column_
     return query_node->isDistinct() && !has_aggregate_function;
 }
 
+/// Whether the projection column `column_index` of the resolved subquery of a CTE is not calculated when the subquery
+/// is inlined and no reference uses the column. A key of the aggregation or a column of `SELECT DISTINCT` determines
+/// the rows of the subquery, so it is calculated anyway, e.g. for `SELECT count() FROM cte`.
+bool canPruneColumnOfSubquery(const QueryTreeNodePtr & subquery, size_t column_index)
+{
+    if (const auto * union_node = subquery->as<UnionNode>())
+    {
+        if (union_node->getUnionMode() != SelectUnionMode::UNION_ALL)
+            return false;
+
+        for (const auto & query : union_node->getQueries().getNodes())
+            if (canPruneColumnOfSubquery(query, column_index))
+                return true;
+        return false;
+    }
+
+    const auto * query_node = subquery->as<QueryNode>();
+    if (!query_node)
+        return false;
+
+    /// Conservatively, a column can be used by other clauses of the subquery.
+    if (query_node->isDistinct() || query_node->hasOrderBy() || query_node->hasLimitBy() || query_node->hasHaving()
+        || query_node->hasQualify() || query_node->hasInterpolate()
+        || query_node->isGroupByWithRollup() || query_node->isGroupByWithCube() || query_node->isGroupByWithGroupingSets())
+        return false;
+
+    const auto & projection_nodes = query_node->getProjection().getNodes();
+    if (column_index >= projection_nodes.size())
+        return false;
+
+    if (query_node->hasGroupBy())
+    {
+        for (const auto & key : query_node->getGroupBy().getNodes())
+            if (key->isEqual(*projection_nodes[column_index], {.compare_aliases = false}))
+                return false;
+    }
+
+    return true;
+}
+
 /// An automatically materialized CTE (see the setting `enable_automatic_cte_materialization`) must not make the query
 /// do more work than inlining it at each reference. It is inlined at all references when:
 /// - a reference is filtered by a column that is a key of the aggregation of the CTE: the filter is pushed down
 ///   into an inlined subquery, below the aggregation, and can use the indexes of the tables, while a materialized CTE
 ///   is calculated for all keys;
-/// - a column of the CTE is not used by any reference: it is not calculated in an inlined subquery,
-///   while a materialized CTE calculates all of its columns;
+/// - a column of the CTE is not used by any reference and it is not needed to calculate the rows of the CTE
+///   (see `canPruneColumnOfSubquery`): it is not calculated in an inlined subquery, while a materialized CTE
+///   calculates all of its columns;
 /// - a reference is inside a query that reads a remote table (e.g. `Distributed`), directly, from a subquery in `FROM`
 ///   or through a view or a `Merge` table, including its subqueries:
 ///   that query is sent to the shards, where an inlined subquery (e.g. of `IN` or of a local `JOIN`) is calculated
@@ -493,7 +537,7 @@ void inlineUnsuitableAutomaticMaterializedCTEs(const QueryTreeNodePtr & node, co
     };
 
     std::unordered_map<const MaterializedCTE *, std::unordered_set<String>> used_columns;
-    std::unordered_map<const MaterializedCTE *, size_t> columns_count;
+    std::unordered_map<const MaterializedCTE *, QueryTreeNodePtr> subqueries;
 
     traverseQueryTree(node, Everything{}, [&](const QueryTreeNodePtr & current_node)
     {
@@ -505,7 +549,7 @@ void inlineUnsuitableAutomaticMaterializedCTEs(const QueryTreeNodePtr & node, co
         else if (const auto * table_node = current_node->as<TableNode>())
         {
             if (table_node->isMaterializedCTE() && table_node->getMaterializedCTE()->is_automatic)
-                columns_count[table_node->getMaterializedCTE().get()] = getSubqueryProjectionColumns(table_node->getMaterializedCTESubquery()).size();
+                subqueries[table_node->getMaterializedCTE().get()] = table_node->getMaterializedCTESubquery();
         }
         else if (const auto * query_node = current_node->as<QueryNode>())
         {
@@ -527,8 +571,20 @@ void inlineUnsuitableAutomaticMaterializedCTEs(const QueryTreeNodePtr & node, co
         if (!is_candidate(materialized_cte))
             continue;
 
-        if (used_columns[materialized_cte.get()].size() < columns_count[materialized_cte.get()])
-            materialized_cte->must_inline = true;
+        const auto & subquery = subqueries[materialized_cte.get()];
+        if (!subquery)
+            continue;
+
+        const auto & cte_used_columns = used_columns[materialized_cte.get()];
+        const auto projection_columns = getSubqueryProjectionColumns(subquery);
+        for (size_t column_index = 0; column_index < projection_columns.size(); ++column_index)
+        {
+            if (!cte_used_columns.contains(projection_columns[column_index].name) && canPruneColumnOfSubquery(subquery, column_index))
+            {
+                materialized_cte->must_inline = true;
+                break;
+            }
+        }
     }
 }
 

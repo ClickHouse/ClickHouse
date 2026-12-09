@@ -8,10 +8,10 @@
 0
 -- aggregate function without GROUP BY
 1
--- DISTINCT
-10
--- window function
-10
+-- DISTINCT: inlined, as it can stream its result
+0
+-- window function: inlined, as it can stream its result
+0
 -- IN and JOIN references
 10
 -- UNION ALL of references
