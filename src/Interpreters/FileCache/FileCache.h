@@ -152,6 +152,9 @@ public:
      *
      * As long as pointers to returned file segments are held
      * it is guaranteed that these file segments are not removed from cache.
+     *
+     * With `split_into_cells`, new file segments also end at the multiples of a cell: the smallest
+     * multiple of the alignment that is at least `FILECACHE_DEFAULT_FILE_SEGMENT_ALIGNMENT`.
      */
     FileSegmentsHolderPtr getOrSet(
         const Key & key,
@@ -161,7 +164,8 @@ public:
         const CreateFileSegmentSettings & settings,
         size_t file_segments_limit,
         const OriginInfo & origin,
-        std::optional<size_t> boundary_alignment_ = std::nullopt);
+        std::optional<size_t> boundary_alignment_ = std::nullopt,
+        bool split_into_cells = false);
 
     /**
      * Segments in returned list are ordered in ascending order and represent a full contiguous
@@ -416,8 +420,9 @@ private:
         bool ignore_bypass_threshold = false) const;
 
     /// Split range into subranges by max_size,
-    /// each subrange size must be less or equal to max_size.
-    std::vector<FileSegment::Range> splitRange(size_t offset, size_t size, size_t aligned_size, size_t max_size);
+    /// each subrange size must be less or equal to max_size,
+    /// and, if `cell` is not 0, at its multiples.
+    std::vector<FileSegment::Range> splitRange(size_t offset, size_t size, size_t aligned_size, size_t max_size, size_t cell = 0);
 
     FileSegments createFileSegmentsFromRanges(
         LockedKey & locked_key,
@@ -434,7 +439,8 @@ private:
         size_t file_segments_limit,
         bool fill_with_detached_file_segments,
         const CreateFileSegmentSettings & settings,
-        size_t max_size);
+        size_t max_size,
+        size_t cell = 0);
 
     KeyMetadata::iterator addFileSegment(
         LockedKey & locked_key,

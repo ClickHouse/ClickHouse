@@ -765,7 +765,7 @@ FileSegments FileCache::getImpl(
     return result;
 }
 
-std::vector<FileSegment::Range> FileCache::splitRange(size_t offset, size_t size, size_t aligned_size, size_t max_size)
+std::vector<FileSegment::Range> FileCache::splitRange(size_t offset, size_t size, size_t aligned_size, size_t max_size, size_t cell)
 {
     chassert(size > 0);
     chassert(size <= aligned_size);
@@ -802,6 +802,8 @@ std::vector<FileSegment::Range> FileCache::splitRange(size_t offset, size_t size
     while (current_pos < end_pos_non_included)
     {
         auto current_file_segment_size = std::min(remaining_size, max_size);
+        if (cell)
+            current_file_segment_size = std::min(current_file_segment_size, cell - current_pos % cell);
         ranges.emplace_back(current_pos, current_pos + current_file_segment_size - 1);
 
         remaining_size -= current_file_segment_size;
@@ -838,7 +840,8 @@ void FileCache::fillHolesWithEmptyFileSegments(
     size_t file_segments_limit,
     bool fill_with_detached_file_segments,
     const CreateFileSegmentSettings & create_settings,
-    size_t max_size)
+    size_t max_size,
+    size_t cell)
 {
     /// There are segments [segment1, ..., segmentN]
     /// (non-overlapping, non-empty, ascending-ordered) which (maybe partially)
@@ -902,7 +905,7 @@ void FileCache::fillHolesWithEmptyFileSegments(
         }
         else
         {
-            const auto ranges = splitRange(current_pos, hole_size, hole_size, max_size);
+            const auto ranges = splitRange(current_pos, hole_size, hole_size, max_size, cell);
             auto hole_segments = createFileSegmentsFromRanges(locked_key, ranges, processed_count, file_segments_limit, create_settings);
             file_segments.splice(it, std::move(hole_segments));
         }
@@ -949,7 +952,7 @@ void FileCache::fillHolesWithEmptyFileSegments(
         }
         else
         {
-            const auto ranges = splitRange(current_pos, non_aligned_hole_size, hole_size, max_size);
+            const auto ranges = splitRange(current_pos, non_aligned_hole_size, hole_size, max_size, cell);
             auto hole_segments = createFileSegmentsFromRanges(locked_key, ranges, processed_count, file_segments_limit, create_settings);
             file_segments.splice(it, std::move(hole_segments));
 
@@ -1016,7 +1019,8 @@ FileCache::getOrSet(
     const CreateFileSegmentSettings & create_settings,
     size_t file_segments_limit,
     const OriginInfo & origin_info,
-    std::optional<size_t> boundary_alignment_)
+    std::optional<size_t> boundary_alignment_,
+    bool split_into_cells)
 {
     ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::FilesystemCacheGetOrSetMicroseconds);
 
@@ -1032,6 +1036,9 @@ FileCache::getOrSet(
     /// A file segment is at most `max_size` (reloadable, so read once), a wider window would leave `offset` outside the first segment.
     const size_t max_size = max_file_segment_size.load();
     const size_t alignment = std::min(boundary_alignment_.value_or(boundary_alignment), max_size);
+    const size_t cell = split_into_cells && alignment
+        ? FileCacheUtils::roundUpToMultiple(std::max<size_t>(alignment, FILECACHE_DEFAULT_FILE_SEGMENT_ALIGNMENT), alignment)
+        : 0;
     const auto aligned_offset = FileCacheUtils::roundDownToMultiple(initial_range.left, alignment);
     auto aligned_end_offset = (file_size
         ? std::min(FileCacheUtils::roundUpToMultiple(initial_range.right + 1, alignment), file_size)
@@ -1141,7 +1148,8 @@ FileCache::getOrSet(
 
     if (file_segments.empty())
     {
-        auto ranges = splitRange(result_range.left, initial_range.size() + (initial_range.left - result_range.left), result_range.size(), max_size);
+        auto ranges = splitRange(
+            result_range.left, initial_range.size() + (initial_range.left - result_range.left), result_range.size(), max_size, cell);
         size_t file_segments_count = file_segments.size();
         file_segments.splice(
             file_segments.end(),
@@ -1153,7 +1161,8 @@ FileCache::getOrSet(
         chassert(file_segments.back()->range().left <= result_range.right);
 
         fillHolesWithEmptyFileSegments(
-            *locked_key, file_segments, result_range, offset + size - 1, file_segments_limit, /* fill_with_detached */false, create_settings, max_size);
+            *locked_key, file_segments, result_range, offset + size - 1, file_segments_limit, /* fill_with_detached */false,
+            create_settings, max_size, cell);
 
         if (!file_segments.front()->range().contains(result_range.left))
         {
