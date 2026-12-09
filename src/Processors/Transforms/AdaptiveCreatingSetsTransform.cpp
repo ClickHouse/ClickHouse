@@ -304,23 +304,20 @@ void AdaptiveCreatingSetsTransform::work()
     }
 }
 
-IProcessor::PipelineUpdate AdaptiveCreatingSetsTransform::updatePipeline()
+void AdaptiveCreatingSetsTransform::updatePipeline(PipelineUpdate & update)
 {
     try
     {
-        InputPorts worker_inputs;
-        auto workers = std::exchange(build_workers, {});
-        for (const auto & worker : workers)
+        /// Each worker joins `update.to_add` and gets its input here before they are connected, so that a throw
+        /// in between leaves no port pointing at a destroyed one (see `IProcessor::updatePipeline`).
+        for (auto & worker : std::exchange(build_workers, {}))
         {
+            update.to_add.push_back(worker);
             auto & worker_output = worker->getOutputs().front();
-            worker_inputs.emplace_back(worker_output.getHeader(), this);
-            connect(worker_output, worker_inputs.back());
+            inputs.emplace_back(worker_output.getHeader(), this);
+            connect(worker_output, inputs.back());
         }
-
-        /// Publish the inputs after all connections succeed, so the graph sees a complete expansion.
-        inputs.splice(inputs.end(), worker_inputs);
         step = Step::Build;
-        return PipelineUpdate{.to_add = std::move(workers), .to_remove = {}};
     }
     catch (...)
     {
