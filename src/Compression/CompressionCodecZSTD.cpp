@@ -39,7 +39,9 @@ uint8_t CompressionCodecZSTD::getMethodByte() const
 
 void CompressionCodecZSTD::updateHash(SipHash & hash) const
 {
-    getCodecDescription()->updateTreeHash(hash, /*ignore_aliases=*/ true);
+    /// The hash orders the streams in the checksums of a Compact part, which replicas of different versions compare,
+    /// so it must not change: a negative level is still hashed as `UInt64`.
+    makeDescription(Field(static_cast<UInt64>(level)))->updateTreeHash(hash, /*ignore_aliases=*/ true);
 }
 
 UInt32 CompressionCodecZSTD::getMaxCompressedDataSize(UInt32 uncompressed_size) const
@@ -219,7 +221,13 @@ CompressionCodecZSTD::CompressionCodecZSTD(int level_)
 
 ASTPtr CompressionCodecZSTD::getCodecDescription() const
 {
-    ASTs arguments{make_intrusive<ASTLiteral>(static_cast<UInt64>(level))};
+    /// The parser reads a negative number as `Int64` and the others as `UInt64`.
+    return makeDescription(level < 0 ? Field(static_cast<Int64>(level)) : Field(static_cast<UInt64>(level)));
+}
+
+ASTPtr CompressionCodecZSTD::makeDescription(const Field & level_field) const
+{
+    ASTs arguments{make_intrusive<ASTLiteral>(level_field)};
     if (enable_long_range)
         arguments.push_back(make_intrusive<ASTLiteral>(static_cast<UInt64>(window_log)));
     return makeCodecDescription("ZSTD", arguments);
@@ -238,7 +246,7 @@ void registerCodecZSTD(CompressionCodecFactory & factory)
 
             const auto children = arguments->children;
             const auto * literal = children[0]->as<ASTLiteral>();
-            if (!literal)
+            if (!literal || !isInt64OrUInt64orBoolFieldType(literal->value.getType()))
                 throw Exception(ErrorCodes::ILLEGAL_CODEC_PARAMETER, "ZSTD codec argument must be integer");
 
             level = static_cast<int>(literal->value.safeGet<UInt64>());
@@ -251,7 +259,7 @@ void registerCodecZSTD(CompressionCodecFactory & factory)
             if (arguments->children.size() > 1)
             {
                 const auto * window_literal = children[1]->as<ASTLiteral>();
-                if (!window_literal)
+                if (!window_literal || !isInt64OrUInt64orBoolFieldType(window_literal->value.getType()))
                     throw Exception(ErrorCodes::ILLEGAL_CODEC_PARAMETER, "ZSTD codec second argument must be integer");
 
                 const int window_log = static_cast<int>(window_literal->value.safeGet<UInt64>());
