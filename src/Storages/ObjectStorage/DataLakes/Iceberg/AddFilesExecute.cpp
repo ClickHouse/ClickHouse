@@ -119,7 +119,7 @@ Poco::JSON::Object::Ptr lookupSchema(const Poco::JSON::Object::Ptr & metadata, I
 /// Give it the modern `schemas`, `current-schema-id`, `partition-specs` and `default-spec-id` (and `last-partition-id`),
 /// which the rest of this command and the snapshot writer work with; the snapshot writer rewrites the legacy
 /// fields from them on commit, so the two stay consistent. The metadata is a private copy of the cached object.
-void upgradeLegacyMetadata(const Poco::JSON::Object::Ptr & metadata)
+void upgradeLegacyMetadata(Poco::JSON::Object::Ptr metadata)
 {
     const bool has_modern_schemas = metadata->has(Iceberg::f_schemas) && metadata->has(Iceberg::f_current_schema_id);
     const bool has_modern_specs = metadata->has(Iceberg::f_partition_specs) && metadata->has(Iceberg::f_default_spec_id);
@@ -171,6 +171,89 @@ void upgradeLegacyMetadata(const Poco::JSON::Object::Ptr & metadata)
         if (!metadata->has(Iceberg::f_last_partition_id))
             metadata->set(Iceberg::f_last_partition_id, last_partition_id);
     }
+}
+
+/// Byte offsets of the first `limit` UTF-8 code points of `value`, or the whole size if it has fewer.
+/// Returns nullopt if the prefix is not valid UTF-8: the bound is then dropped rather than cut in the middle of a character.
+std::optional<size_t> utf8PrefixLength(const String & value, size_t limit)
+{
+    size_t pos = 0;
+    for (size_t count = 0; count < limit && pos < value.size(); ++count)
+    {
+        const auto lead = static_cast<unsigned char>(value[pos]);
+        size_t length = lead < 0x80 ? 1 : (lead >> 5) == 0x6 ? 2 : (lead >> 4) == 0xE ? 3 : (lead >> 3) == 0x1E ? 4 : 0;
+        if (length == 0 || pos + length > value.size())
+            return std::nullopt;
+        for (size_t i = 1; i < length; ++i)
+            if ((static_cast<unsigned char>(value[pos + i]) & 0xC0) != 0x80)
+                return std::nullopt;
+        pos += length;
+    }
+    return pos;
+}
+
+/// Apply the metrics mode `truncate(N)` to the string bounds of a manifest entry, as the Iceberg specification says:
+/// the lower bound is its first N code points, and the upper bound is the first N code points with the last one
+/// incremented, so that it still is not less than any value of the file. A bound that cannot be truncated this
+/// way (invalid UTF-8, or an upper bound made only of the maximal code point) is dropped.
+std::optional<String> truncateStringBound(const String & value, size_t limit, bool is_upper)
+{
+    const auto prefix = utf8PrefixLength(value, limit);
+    if (!prefix)
+        return std::nullopt;
+    if (*prefix == value.size())
+        return value;
+
+    String result = value.substr(0, *prefix);
+    if (!is_upper)
+        return result;
+
+    while (!result.empty())
+    {
+        /// Find the start of the last code point.
+        size_t start = result.size() - 1;
+        while (start > 0 && (static_cast<unsigned char>(result[start]) & 0xC0) == 0x80)
+            --start;
+
+        const auto lead = static_cast<unsigned char>(result[start]);
+        const size_t length = result.size() - start;
+        UInt32 code_point = length == 1 ? lead : length == 2 ? lead & 0x1F : length == 3 ? lead & 0x0F : lead & 0x07;
+        for (size_t i = 1; i < length; ++i)
+            code_point = (code_point << 6) | (static_cast<unsigned char>(result[start + i]) & 0x3F);
+
+        if (code_point == 0x10FFFF)
+        {
+            result.resize(start);
+            continue;
+        }
+        ++code_point;
+        if (code_point == 0xD800)
+            code_point = 0xE000; /// Surrogates are not valid code points.
+
+        result.resize(start);
+        if (code_point < 0x80)
+            result += static_cast<char>(code_point);
+        else if (code_point < 0x800)
+        {
+            result += static_cast<char>(0xC0 | (code_point >> 6));
+            result += static_cast<char>(0x80 | (code_point & 0x3F));
+        }
+        else if (code_point < 0x10000)
+        {
+            result += static_cast<char>(0xE0 | (code_point >> 12));
+            result += static_cast<char>(0x80 | ((code_point >> 6) & 0x3F));
+            result += static_cast<char>(0x80 | (code_point & 0x3F));
+        }
+        else
+        {
+            result += static_cast<char>(0xF0 | (code_point >> 18));
+            result += static_cast<char>(0x80 | ((code_point >> 12) & 0x3F));
+            result += static_cast<char>(0x80 | ((code_point >> 6) & 0x3F));
+            result += static_cast<char>(0x80 | (code_point & 0x3F));
+        }
+        return result;
+    }
+    return std::nullopt;
 }
 
 /// Walk a schema's fields array and return field-id -> raw Iceberg type string
@@ -1693,12 +1776,35 @@ AddFilesResult addFiles(
         {
             std::erase_if(values, [&](const auto & entry) { return metrics_mode(entry.first) == "none"; });
         };
-        auto filter_bounds = [&](std::vector<std::pair<Int32, String>> & values)
+        /// The width N of `truncate(N)`; the mode is a table property, so a malformed one is an error.
+        auto truncate_width = [&](const String & mode) -> std::optional<size_t>
         {
-            std::erase_if(values, [&](const auto & entry)
+            if (!mode.starts_with("truncate(") || !mode.ends_with(')'))
+                return std::nullopt;
+            size_t width = 0;
+            const char * begin = mode.data() + strlen("truncate(");
+            const char * end = mode.data() + mode.size() - 1;
+            auto [ptr, ec] = std::from_chars(begin, end, width);
+            if (ec != std::errc() || ptr != end || width == 0)
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "add_files: unsupported metrics mode '{}' in the table properties", mode);
+            return width;
+        };
+        auto filter_bounds = [&](std::vector<std::pair<Int32, String>> & values, bool is_upper)
+        {
+            std::erase_if(values, [&](auto & entry)
             {
                 const String mode = metrics_mode(entry.first);
-                return mode == "none" || mode == "counts";
+                if (mode == "none" || mode == "counts")
+                    return true;
+                const auto width = truncate_width(mode);
+                const auto type_it = iceberg_type_by_field_id.find(entry.first);
+                if (!width || type_it == iceberg_type_by_field_id.end() || type_it->second != "string")
+                    return false;
+                auto truncated = truncateStringBound(entry.second, *width, is_upper);
+                if (!truncated)
+                    return true;
+                entry.second = std::move(*truncated);
+                return false;
             });
         };
         for (auto & file : analyzed_files)
@@ -1708,8 +1814,8 @@ AddFilesResult addFiles(
             filter_counts(columns.value_counts);
             filter_counts(columns.null_value_counts);
             filter_counts(columns.nan_value_counts);
-            filter_bounds(columns.lower_bounds);
-            filter_bounds(columns.upper_bounds);
+            filter_bounds(columns.lower_bounds, /* is_upper */ false);
+            filter_bounds(columns.upper_bounds, /* is_upper */ true);
         }
     }
 

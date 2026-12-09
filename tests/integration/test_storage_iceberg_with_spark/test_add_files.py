@@ -691,6 +691,21 @@ def test_add_files_rejects_timestamp_of_other_utc_adjustment(started_cluster_ice
 
 
 @pytest.mark.parametrize("storage_type", ["local"])
+def test_add_files_truncates_string_bounds(started_cluster_iceberg_with_spark, storage_type):
+    """The default metrics mode `truncate(16)` cuts the string bounds; the cut upper bound must stay valid,
+    so a filter on the longest value still finds its row."""
+    env = AddFilesTestEnv(started_cluster_iceberg_with_spark, storage_type, "test_add_truncate_bounds", schema="(s String)")
+    low = "a" * 20 + "1"
+    high = "a" * 20 + "9"
+    env.write_parquet_arrow("data/import", "long.parquet", pa.table({"s": pa.array([low, high], type=pa.string())}))
+    counts = env.add_files(env.table_path("data/import", "long.parquet"))
+    assert counts["files_registered"] == 1, f"got {counts}"
+    assert env.query(f"SELECT count() FROM {env.table_name} WHERE s = '{high}'") == "1\n"
+    assert env.query(f"SELECT count() FROM {env.table_name} WHERE s = '{low}'") == "1\n"
+    assert env.query(f"SELECT count() FROM {env.table_name} WHERE s > '{low}'") == "1\n"
+
+
+@pytest.mark.parametrize("storage_type", ["local"])
 def test_add_files_legacy_format_version_1_metadata(started_cluster_iceberg_with_spark, storage_type):
     """Valid v1 metadata may have only the legacy `schema` and `partition-spec`, which the reader accepts."""
     env = AddFilesTestEnv(started_cluster_iceberg_with_spark, storage_type, "test_add_v1_legacy", format_version=1)
