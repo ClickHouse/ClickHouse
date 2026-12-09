@@ -1150,10 +1150,11 @@ void HashJoin::insertStorageBlock(const Block & block)
         stream.joins_up_to = std::numeric_limits<size_t>::max();
     }
 
-    /// If the insert fails, the sketch goes back to the keys sketched before it, so that the next insert is not sized for the
-    /// keys of the failed block.
+    /// If the insert fails without adding a key to the tables, the sketch goes back to the keys sketched before it, so that the
+    /// next insert is not sized for the keys of the failed block. Keys that reached the tables stay in them, so the sketch keeps them.
     auto sketch_before = stream.sketch ? std::make_unique<JoinKeySketch>(*stream.sketch) : nullptr;
     const size_t sketched_rows_before = stream.sketched_rows.load(std::memory_order_relaxed);
+    const size_t table_keys_before = getTotalRowCount();
     try
     {
         addBlockToJoin(block, block.rows(), JoinBuildContext::serial());
@@ -1175,11 +1176,14 @@ void HashJoin::insertStorageBlock(const Block & block)
         stream.blocks.clear();
         state.startWaiting();
 
-        stream.sketch = std::move(sketch_before);
-        stream.published.store(stream.sketch.get(), std::memory_order_release);
-        stream.sketched_rows.store(sketched_rows_before, std::memory_order_release);
-        /// Rebuilt from the restored sketch at the next refresh: a `StorageJoin` has one stream.
-        state.sketches = {};
+        if (getTotalRowCount() == table_keys_before)
+        {
+            stream.sketch = std::move(sketch_before);
+            stream.published.store(stream.sketch.get(), std::memory_order_release);
+            stream.sketched_rows.store(sketched_rows_before, std::memory_order_release);
+            /// Rebuilt from the restored sketch at the next refresh: a `StorageJoin` has one stream.
+            state.sketches = {};
+        }
         state.known_key_window.reset();
 
         std::lock_guard lock(state.failure_mutex);
