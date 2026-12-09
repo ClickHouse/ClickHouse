@@ -557,7 +557,6 @@ MergeTextIndexesTask::MergeTextIndexesTask(
     , num_rows(num_rows_)
     , index_ptr(std::move(index_ptr_))
     , merged_part_offsets(std::move(merged_part_offsets_))
-    , merged_part_offsets_with_drops(typeid_cast<const MergedPartOffsetsWithDrops *>(merged_part_offsets.get()))
     , writer_settings(writer_settings_)
     , need_fsync(need_fsync_)
     , step_time_ms((*new_data_part->storage.getSettings())[MergeTreeSetting::background_task_preferred_step_execution_time_ms].totalMilliseconds())
@@ -741,10 +740,10 @@ void MergeTextIndexesTask::readDictionaryBlock(size_t source_num)
 
         /// Only a part that lost rows can have tokens of dropped rows. A block left without tokens is skipped.
         const size_t part_index = segments[source_num].part_index;
-        if (merged_part_offsets_with_drops
-            && merged_part_offsets_with_drops->getPartSurvivingRowsCount(part_index) < merged_part_offsets_with_drops->getPartRowsCount(part_index))
+        const auto * offsets_with_drops = typeid_cast<const MergedPartOffsetsWithDrops *>(merged_part_offsets.get());
+        if (offsets_with_drops && offsets_with_drops->getPartSurvivingRowsCount(part_index) < offsets_with_drops->getPartRowsCount(part_index))
         {
-            removeTokensOfDroppedRows(inputs[source_num], *merged_part_offsets_with_drops, part_index);
+            removeTokensOfDroppedRows(inputs[source_num], *offsets_with_drops, part_index);
             if (inputs[source_num].tokens->empty())
                 continue;
         }
@@ -785,7 +784,8 @@ void MergeTextIndexesTask::adjustPartOffsets(PostingsMergeCursor & cursor)
     size_t part_index = segments[cursor.source->source_num].part_index;
     checkRowIdsInPart(row_ids, part_index);
 
-    if (!merged_part_offsets_with_drops)
+    const auto * offsets_with_drops = typeid_cast<const MergedPartOffsetsWithDrops *>(merged_part_offsets.get());
+    if (!offsets_with_drops)
     {
         const auto & offsets = assert_cast<const MergedPartOffsets &>(*merged_part_offsets);
         for (UInt32 & row_id : row_ids)
@@ -797,7 +797,7 @@ void MergeTextIndexesTask::adjustPartOffsets(PostingsMergeCursor & cursor)
     size_t num_kept = 0;
     for (size_t i = 0; i < row_ids.size(); ++i)
     {
-        auto new_offset = merged_part_offsets_with_drops->tryGetNewOffset(part_index, row_ids[i]);
+        auto new_offset = offsets_with_drops->tryGetNewOffset(part_index, row_ids[i]);
 
         if (!new_offset)
         {
@@ -1304,7 +1304,7 @@ void MergeTextIndexesTask::flushPostingList()
 
     num_dropped_row_ids = 0;
 
-    if (merged_part_offsets_with_drops)
+    if (isMergedPartOffsetsWithDrops(merged_part_offsets))
         token_info = flushPostingsWithDrops(*postings_stream, total_cardinality);
     else if (total_cardinality <= MAX_CARDINALITY_FOR_RAW_POSTINGS)
         token_info = flushRawPostings(*postings_stream, total_cardinality);

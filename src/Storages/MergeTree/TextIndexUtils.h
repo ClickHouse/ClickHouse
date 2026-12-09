@@ -165,8 +165,6 @@ private:
 
     /// If not null, posting list values must be recalculated using merged offsets.
     MergedPartOffsetsPtr merged_part_offsets;
-    /// `merged_part_offsets` if the merge may drop rows, otherwise null.
-    const MergedPartOffsetsWithDrops * merged_part_offsets_with_drops;
     MergeTreeWriterSettings writer_settings;
 
     /// Whether to fsync the produced index files in finalize
