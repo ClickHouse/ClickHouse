@@ -1174,6 +1174,12 @@ The server successfully detected this situation and will download merged part fr
     M(FilesystemCacheFreeSpaceKeepingThreadRun, "Number of times background thread executed free space keeping job", ValueType::Number) \
     M(FilesystemCacheFreeSpaceKeepingThreadWorkMilliseconds, "Time for which background thread executed free space keeping job", ValueType::Milliseconds) \
     M(FilesystemCacheFreeSpaceKeepingThreadErrors, "Number of exceptions caught by the background free space keeping job (collection, removal or finalization)", ValueType::Number) \
+    M(FilesystemCacheFreeSpaceKeepingThreadNothingToEvict, "Number of times the background free space keeping job found the cache within the free space target and had nothing to evict", ValueType::Number) \
+    M(FilesystemCacheFreeSpaceKeepingThreadStateLockTimeouts, "Number of times the background free space keeping job gave up because it could not acquire the cache state lock within `keep_free_space_state_lock_timeout_ms`", ValueType::Number) \
+    M(FilesystemCacheFreeSpaceKeepingThreadNoCandidates, "Number of times the background free space keeping job stopped because the cache was above the free space target but no file segment could be evicted", ValueType::Number) \
+    M(FilesystemCacheFreeSpaceKeepingThreadQueuePushTimeouts, "Number of times the background free space keeping job stopped because the eviction threads did not take a collected batch in time", ValueType::Number) \
+    M(FilesystemCacheFreeSpaceKeepingThreadCollectedBatches, "Number of batches of file segments which the background free space keeping job handed to the eviction threads", ValueType::Number) \
+    M(FilesystemCacheFreeSpaceKeepingThreadFailedFileSegments, "Number of file segments which the background eviction threads failed to remove", ValueType::Number) \
     M(FilesystemCacheFailedEvictionCandidates, "Number of file segments which unexpectedly failed to be evicted during dynamic filesystem cache eviction", ValueType::Number) \
     \
     M(RemoteFSSeeks, "Total number of seeks for async buffer", ValueType::Number) \
@@ -1976,6 +1982,7 @@ The server successfully detected this situation and will download merged part fr
     M(ParquetColumnsFilterExpression, "The total number of columns that were passed through filter", ValueType::Number) \
     M(VortexFilterPushdownConjunctsPushed, "Number of top-level WHERE conjuncts translated and pushed into a Vortex scan", ValueType::Number) \
     M(VortexFilterPushdownConjunctsDropped, "Number of top-level WHERE conjuncts that could not be translated for a Vortex scan and are only applied by ClickHouse afterwards", ValueType::Number) \
+    M(VortexTopKFilterPushdown, "Number of Vortex scans that compare the running threshold of `ORDER BY ... LIMIT`, skipping the zones and rows beyond it", ValueType::Number) \
     M(VortexScanSplits, "Number of splits delivered by Vortex scans", ValueType::Number) \
     M(VortexScanEmptySplits, "Number of Vortex scan splits whose rows were all dropped by the pushed-down filter. Such a split is delivered, and so counted, only when the scan preserves the file order (`input_format_vortex_preserve_order`) - that is the only reader that has anything to do with it", ValueType::Number) \
     M(VortexReadRequests, "Number of read requests a Vortex scan issued through the ClickHouse read buffer", ValueType::Number) \
