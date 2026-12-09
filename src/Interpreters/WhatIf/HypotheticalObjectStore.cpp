@@ -86,10 +86,16 @@ void collectReads(const IAST & ast, const ColumnsDescription & columns, NameSet 
 
 Names expand(const IAST & matcher, const ColumnsDescription & columns);
 
-/// a lambda parameter is not a column, so a recorded matcher does not name it
-void eraseMasked(ASTs & names, const NameSet & masked)
+/// like an identifier, a recorded matcher binds neither a lambda parameter nor a name that is not a column
+void eraseUnbound(ASTs & names, const ColumnsDescription & columns, const NameSet & masked)
 {
-    std::erase_if(names, [&](const ASTPtr & name) { return masked.contains(name->as<ASTIdentifier &>().name()); });
+    std::erase_if(
+        names,
+        [&](const ASTPtr & name)
+        {
+            const auto & column = name->as<ASTIdentifier &>().name();
+            return masked.contains(column) || !describeColumn(column, columns);
+        });
 }
 
 /// the columns that the definition names, also inside `ALIAS` columns: constant folding can remove a column
@@ -102,7 +108,7 @@ void bindNames(
     if (ast.as<ASTColumnsExceptTransformer>())
     {
         auto table_except = ast.clone();
-        eraseMasked(table_except->children, masked);
+        eraseUnbound(table_except->children, columns, masked);
         binding.expansions.emplace_back(table_except, expand(*table_except, columns));
         return;
     }
@@ -110,7 +116,7 @@ void bindNames(
     if (const auto * list = ast.as<ASTColumnsListMatcher>())
     {
         auto table_list = ast.clone();
-        eraseMasked(table_list->as<ASTColumnsListMatcher &>().column_list->children, masked);
+        eraseUnbound(table_list->as<ASTColumnsListMatcher &>().column_list->children, columns, masked);
         const auto matcher = buildQueryTree(table_list, context);
         for (const auto & name : table_list->as<ASTColumnsListMatcher &>().column_list->children)
             if (!matcher->as<MatcherNode &>().isColumnDiscardedByTransformers(name->as<ASTIdentifier &>().name()))
@@ -125,7 +131,7 @@ void bindNames(
     if (const auto * list = ast.as<ASTQualifiedColumnsListMatcher>())
     {
         auto table_list = ast.clone();
-        eraseMasked(table_list->as<ASTQualifiedColumnsListMatcher &>().column_list->children, masked);
+        eraseUnbound(table_list->as<ASTQualifiedColumnsListMatcher &>().column_list->children, columns, masked);
         const auto matcher = buildQueryTree(table_list, context);
         for (const auto & name : table_list->as<ASTQualifiedColumnsListMatcher &>().column_list->children)
             if (!matcher->as<MatcherNode &>().isColumnDiscardedByTransformers(name->as<ASTIdentifier &>().name()))

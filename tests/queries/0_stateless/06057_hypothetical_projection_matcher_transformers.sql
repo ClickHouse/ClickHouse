@@ -79,6 +79,24 @@ ALTER TABLE t_list ADD PROJECTION p_real_lambda (SELECT arrayMap(b -> tuple(COLU
 ALTER TABLE t_list ADD PROJECTION p_real_lambda_except (SELECT arrayMap(b -> tuple(COLUMNS(a, b) EXCEPT b), [1]) AS m, a ORDER BY a);
 DROP TABLE t_list;
 
+SELECT 'a name that is not a column does not bind a hypothetical projection';
+DROP TABLE IF EXISTS t_absent;
+CREATE TABLE t_absent (a UInt64, b UInt64) ENGINE = MergeTree ORDER BY tuple()
+SETTINGS index_granularity = 10, index_granularity_bytes = 0, add_minmax_index_for_numeric_columns = 0;
+INSERT INTO t_absent SELECT number, number FROM numbers(100);
+CREATE HYPOTHETICAL PROJECTION p_absent_except ON t_absent (SELECT COLUMNS(a) EXCEPT (b, c) ORDER BY a);
+CREATE HYPOTHETICAL PROJECTION p_absent_list ON t_absent (WITH a AS x SELECT COLUMNS(x) ORDER BY a);
+ALTER TABLE t_absent ADD COLUMN c UInt64, ADD COLUMN x UInt64;
+SELECT trim(explain) FROM (EXPLAIN WHATIF SELECT a FROM t_absent ORDER BY a)
+WHERE explain LIKE 'With %' OR explain LIKE '  status:%' OR explain LIKE '  reason:%no longer matches%';
+ALTER TABLE t_absent ADD PROJECTION p_real_except (SELECT COLUMNS(a) EXCEPT (b, c) ORDER BY a);
+ALTER TABLE t_absent ADD PROJECTION p_real_list (WITH a AS x SELECT COLUMNS(x) ORDER BY a);
+ALTER TABLE t_absent DROP PROJECTION p_real_except, DROP PROJECTION p_real_list SETTINGS mutations_sync = 2;
+ALTER TABLE t_absent DROP COLUMN b SETTINGS mutations_sync = 2;
+SELECT trim(explain) FROM (EXPLAIN WHATIF SELECT a FROM t_absent ORDER BY a)
+WHERE explain LIKE 'With %' OR explain LIKE '  status:%' OR explain LIKE '  reason:%no longer matches%';
+DROP TABLE t_absent;
+
 SELECT 'a qualified list and EXCEPT need the removed column to exist, not its type';
 DROP TABLE IF EXISTS t_qualified_list;
 CREATE TABLE t_qualified_list (a UInt64, b UInt64) ENGINE = MergeTree ORDER BY tuple()

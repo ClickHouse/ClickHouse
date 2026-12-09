@@ -78,6 +78,16 @@ With p_list_lambda (normal projection, hypothetical):
 status:       applicable
 With p_list_lambda_except (normal projection, hypothetical):
 status:       applicable
+a name that is not a column does not bind a hypothetical projection
+With p_absent_except (normal projection, hypothetical):
+status:       applicable
+With p_absent_list (normal projection, hypothetical):
+status:       applicable
+With p_absent_except (normal projection, hypothetical):
+status:       not_applicable
+reason:       Hypothetical projection no longer matches the table: the columns under `EXCEPT b` were (b), now (). Run CREATE HYPOTHETICAL PROJECTION again
+With p_absent_list (normal projection, hypothetical):
+status:       applicable
 a qualified list and EXCEPT need the removed column to exist, not its type
 With p_qualified_list (normal projection, hypothetical):
 status:       applicable
