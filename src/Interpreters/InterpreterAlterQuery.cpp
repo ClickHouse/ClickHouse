@@ -132,7 +132,8 @@ void checkAddedConstraintPermissions(const ASTAlterQuery & alter, const String &
 
 /// A `Replicated`-database host applies the statement without the submitting user. `ON CLUSTER` does
 /// not reach this: it is refused unless its hosts run as the initiating user.
-void checkAddedIndexPermissions(const ASTAlterQuery & alter, const StoragePtr & table, const ContextPtr & context)
+/// Returns false when an added transform or index condition could not be checked on this host.
+bool checkAddedIndexPermissions(const ASTAlterQuery & alter, const StoragePtr & table, const ContextPtr & context)
 {
     StorageMetadataHandle metadata;
     if (table)
@@ -146,14 +147,16 @@ void checkAddedIndexPermissions(const ASTAlterQuery & alter, const StoragePtr & 
             continue;
 
         if (const auto * declaration = command.index_decl->as<ASTIndexDeclaration>())
-            if (hasTextIndexPreOrPostProcessor(*declaration))
+            if (hasTextIndexPreOrPostProcessor(*declaration) || declaration->getWhere())
                 adds_transform = true;
     }
 
     /// Against the schema the whole statement produces: a command of the same statement can change what
-    /// an alias in a transform expands to. Transforms only, so other statements get no extra analysis.
-    if (!adds_transform || !metadata)
-        return;
+    /// an alias in a transform expands to. Transforms and index conditions only, so other statements get no extra analysis.
+    if (!adds_transform)
+        return true;
+    if (!metadata)
+        return false;
 
     AlterCommands commands;
     /// Runs of consecutive metadata commands; `runCommandSegments` commits each run on its own.
@@ -178,7 +181,7 @@ void checkAddedIndexPermissions(const ASTAlterQuery & alter, const StoragePtr & 
     /// Applying every command at once would reject statements the executor, which commits segment by
     /// segment, accepts. `AlterCommands::apply` authorizes each segment as the user anyway.
     if (metadata_segments > 1)
-        return;
+        return false;
 
     /// The same sequence as `runCommandSegments`: `apply` relies on the checks before it.
     commands.validate(table, context);
@@ -193,7 +196,7 @@ void checkAddedIndexPermissions(const ASTAlterQuery & alter, const StoragePtr & 
     /// As the storages do before `apply`: an explicit `ADD STATISTICS` replaces an implicit one.
     removeImplicitStatistics(metadata_copy.columns);
     commands.apply(metadata_copy, context, share_nested);
-
+    return true;
 }
 
 void normalizeLegacyToTimeInAlterMetadataDefinitions(ASTAlterQuery & alter)
@@ -726,6 +729,10 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
                     if (const auto * declaration = command.index_decl->as<ASTIndexDeclaration>())
                         rejectTextIndexTransformWithoutInitiatorUser(*declaration);
                 }
+                /// Each host resolves an index condition against its own table, where a column may be an ALIAS of something else.
+                for (const auto & child : captured_alter.command_list->children)
+                    if (const auto & command = child->as<const ASTAlterCommand &>(); command.type == ASTAlterCommand::ADD_INDEX)
+                        rejectPartialIndexConditionWithoutInitiatorUser(command.index_decl);
 
                 /// The hosts would validate an added `CHECK` constraint with full access, revealing whether
                 /// a table the user cannot see exists and is a `Set` table, so it is validated here as the user.
@@ -758,9 +765,15 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
             && (DiskFromAST::usesCustomDisk(command.settings_changes->ptr(), getContext())
                 || !StorageFactory::instance().getExportAccessOfAnyEngine(command.settings_changes->as<ASTSetQuery &>().changes).empty()))
             run_as_submitting_user = true;
+        /// This host runs its copy after the entries queued before it, which can change what an alias in the condition expands to.
+        else if (command.type == ASTAlterCommand::ADD_INDEX && command.index_decl
+            && command.index_decl->as<ASTIndexDeclaration &>().getWhere())
+            run_as_submitting_user = true;
     }
 
-    checkAddedIndexPermissions(alter, table, getContext());
+    /// A statement that could not be checked here runs as the submitting user, so `AlterCommands::apply` checks it.
+    if (!checkAddedIndexPermissions(alter, table, getContext()))
+        run_as_submitting_user = true;
 
     if (database->shouldReplicateQuery(getContext(), query_ptr))
     {

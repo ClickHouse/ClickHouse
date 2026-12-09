@@ -17,6 +17,7 @@ bool ParserCreateIndexDeclaration::parseImpl(Pos & pos, ASTPtr & node, Expected 
 {
     ParserKeyword s_type(Keyword::TYPE);
     ParserKeyword s_granularity(Keyword::GRANULARITY);
+    ParserKeyword s_where(Keyword::WHERE);
     ParserToken open_p(TokenType::OpeningRoundBracket);
     ParserToken close_p(TokenType::ClosingRoundBracket);
     ParserOrderByExpressionList order_list_p;
@@ -28,6 +29,7 @@ bool ParserCreateIndexDeclaration::parseImpl(Pos & pos, ASTPtr & node, Expected 
     ASTPtr expr;
     ASTPtr type;
     ASTPtr granularity;
+    ASTPtr where;
 
     if (open_p.ignore(pos, expected))
     {
@@ -81,8 +83,15 @@ bool ParserCreateIndexDeclaration::parseImpl(Pos & pos, ASTPtr & node, Expected 
             return false;
     }
 
+    /// WHERE needs an explicit TYPE (the AST keeps the condition after the type).
+    if (type && s_where.ignore(pos, expected))
+    {
+        if (!expression_p.parse(pos, where, expected))
+            return false;
+    }
+
     /// name is set below in ParserCreateIndexQuery
-    auto index = make_intrusive<ASTIndexDeclaration>(expr, type, "");
+    auto index = make_intrusive<ASTIndexDeclaration>(expr, type, "", where);
     index->part_of_create_index_query = true;
     index->granularity = getSecondaryIndexGranularity(index->getType(), granularity);
     node = index;
@@ -178,11 +187,12 @@ Adds a [data skipping index](/reference/engines/table-engines/mergetree-family/m
 ## Syntax {#syntax}
 
 ```sql
-CREATE [UNIQUE] INDEX [IF NOT EXISTS] name ON [db.]table [ON CLUSTER cluster] expression TYPE type [GRANULARITY value]
+CREATE [UNIQUE] INDEX [IF NOT EXISTS] name ON [db.]table [ON CLUSTER cluster] expression TYPE type [GRANULARITY value] [WHERE condition]
 ```
 
 - `expression` - the indexed expression, optionally in parentheses. A parenthesized list `(expr1, expr2, ...)` creates one index on all the expressions, as `INDEX name (expr1, expr2, ...)` does in `CREATE TABLE`.
 - `TYPE type [GRANULARITY value]` - as in the `INDEX` clause of `CREATE TABLE`, see [skip index types](/reference/engines/table-engines/mergetree-family/mergetree#skip-index-types).
+- `WHERE condition` - index only the rows that satisfy the condition, see [ADD INDEX](/reference/statements/alter/skipping-index#add-index).
 - `IF NOT EXISTS` - if the table already has an index named `name`, the query does nothing.
 
 Like `ADD INDEX`, the statement changes only the table metadata. To build the index for the data already in the table, run [`ALTER TABLE ... MATERIALIZE INDEX`](/reference/statements/alter/skipping-index#materialize-index).
@@ -218,7 +228,7 @@ SELECT name, type, expr, granularity FROM system.data_skipping_indices WHERE dat
 - [`system.data_skipping_indices`](/reference/system-tables/data_skipping_indices)
 )DOCS_MD",
         .syntax = R"(
-CREATE [UNIQUE] INDEX [IF NOT EXISTS] name ON [db.]table [ON CLUSTER cluster] expression TYPE type [GRANULARITY value]
+CREATE [UNIQUE] INDEX [IF NOT EXISTS] name ON [db.]table [ON CLUSTER cluster] expression TYPE type [GRANULARITY value] [WHERE condition]
 )",
         .parent = "CREATE",
         .related = {"ALTER TABLE ... INDEX", "CREATE TABLE", "DROP"},
