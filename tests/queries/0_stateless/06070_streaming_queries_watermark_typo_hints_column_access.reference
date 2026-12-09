@@ -3,6 +3,11 @@ UNKNOWN_IDENTIFIER hint=
 UNKNOWN_IDENTIFIER hint=
 UNKNOWN_IDENTIFIER hint=
 UNKNOWN_IDENTIFIER hint=['tup2.c']
+-- a column the user can only see through SHOW COLUMNS is not suggested, and cannot be used
+UNKNOWN_IDENTIFIER hint=
+ACCESS_DENIED hint=
+-- every column of a temporary table of the session is suggested
+UNKNOWN_IDENTIFIER hint=['lag']
 -- an ALIAS column cannot be used, and the column it is mistaken for is not suggested
 UNKNOWN_IDENTIFIER hint=
 -- a column the user can select is suggested

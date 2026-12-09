@@ -1084,7 +1084,7 @@ void QueryAnalyzer::convertLimitOffsetExpression(QueryTreeNodePtr & expression_n
 [[maybe_unused]] static void validateWatermarkSettings(
     const WatermarkSettings & watermark,
     const StorageSnapshotPtr & storage_snapshot,
-    bool check_access,
+    const StorageID * access_storage_id,
     IdentifierResolveScope & scope)
 {
     const auto & columns = storage_snapshot->metadata->getColumns();
@@ -1109,9 +1109,9 @@ void QueryAnalyzer::convertLimitOffsetExpression(QueryTreeNodePtr & expression_n
     /// The planner and the reader resolve the expression over the physical columns, and for a table they require `SELECT`
     /// on each column it uses, so only those are suggested for a typo.
     std::optional<Names> hint_columns;
-    if (check_access)
+    if (access_storage_id)
     {
-        const auto storage_id = storage_snapshot->storage.getStorageID();
+        const auto & storage_id = *access_storage_id;
         /// Probe the raw rights so that probing does not pollute `used_privileges` of the query log.
         const auto access_rights = scope.context->getAccess()->getAccessRightsWithImplicit();
         hint_columns.emplace();
@@ -1187,7 +1187,10 @@ void QueryAnalyzer::validateTableExpressionModifiers(const QueryTreeNodePtr & ta
                     if (stream_settings->unordered)
                         throw Exception(ErrorCodes::ILLEGAL_STREAM, "WATERMARK is not supported for UNORDERED streams");
 
-                    validateWatermarkSettings(*stream_settings->watermark, storage_snapshot, /*check_access=*/ table_node != nullptr, scope);
+                    /// The planner checks access only for a table, and every column of a temporary table of the session is accessible.
+                    const StorageID * access_storage_id
+                        = table_node && table_node->getTemporaryTableName().empty() ? &table_node->getStorageID() : nullptr;
+                    validateWatermarkSettings(*stream_settings->watermark, storage_snapshot, access_storage_id, scope);
                 }
             }
         }
