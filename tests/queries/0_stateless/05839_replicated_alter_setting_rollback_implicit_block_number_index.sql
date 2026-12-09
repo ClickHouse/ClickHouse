@@ -8,25 +8,27 @@
 -- recomputed from them (here: without `auto_minmax_index__block_number`), then commits the definition.
 -- A failure between the first two steps must be rolled back as well: otherwise the live settings say
 -- `enable_block_number_column = 0` while the metadata still declares the index over `_block_number`.
+-- Both block column settings are disabled together: it is the only change of them allowed after the table is created.
 
 DROP TABLE IF EXISTS t_rollback_block_index SYNC;
 
 CREATE TABLE t_rollback_block_index (a UInt64)
 ENGINE = ReplicatedMergeTree('/clickhouse/tables/{database}/t_rollback_block_index', 'r1') ORDER BY a
-SETTINGS add_minmax_index_for_numeric_columns = 0, add_minmax_index_for_block_number_column = 1, enable_block_number_column = 1;
+SETTINGS add_minmax_index_for_numeric_columns = 0, add_minmax_index_for_block_number_column = 1,
+    enable_block_number_column = 1, enable_block_offset_column = 1;
 
 INSERT INTO t_rollback_block_index VALUES (1);
 
 SYSTEM ENABLE FAILPOINT rmt_alter_settings_fail_before_metadata_install;
 
 -- The settings-only path.
-ALTER TABLE t_rollback_block_index MODIFY SETTING enable_block_number_column = 0; -- { serverError FAULT_INJECTED }
+ALTER TABLE t_rollback_block_index MODIFY SETTING enable_block_number_column = 0, enable_block_offset_column = 0; -- { serverError FAULT_INJECTED }
 
 -- The mixed path, which writes a replicated entry.
-ALTER TABLE t_rollback_block_index ADD COLUMN x UInt8, MODIFY SETTING enable_block_number_column = 0; -- { serverError FAULT_INJECTED }
+ALTER TABLE t_rollback_block_index ADD COLUMN x UInt8, MODIFY SETTING enable_block_number_column = 0, enable_block_offset_column = 0; -- { serverError FAULT_INJECTED }
 
 -- The settings-plus-comment path, which is applied locally like the settings-only one.
-ALTER TABLE t_rollback_block_index MODIFY COMMENT 'x', MODIFY SETTING enable_block_number_column = 0; -- { serverError FAULT_INJECTED }
+ALTER TABLE t_rollback_block_index MODIFY COMMENT 'x', MODIFY SETTING enable_block_number_column = 0, enable_block_offset_column = 0; -- { serverError FAULT_INJECTED }
 
 SYSTEM DISABLE FAILPOINT rmt_alter_settings_fail_before_metadata_install;
 
@@ -50,7 +52,7 @@ SELECT 'merged part has the index', secondary_indices_marks_bytes > 0 FROM syste
 WHERE database = currentDatabase() AND table = 't_rollback_block_index' AND active;
 
 -- Without the failpoint the same `ALTER` applies.
-ALTER TABLE t_rollback_block_index MODIFY SETTING enable_block_number_column = 0;
+ALTER TABLE t_rollback_block_index MODIFY SETTING enable_block_number_column = 0, enable_block_offset_column = 0;
 SELECT 'after alter', count() FROM system.data_skipping_indices
 WHERE database = currentDatabase() AND table = 't_rollback_block_index';
 
