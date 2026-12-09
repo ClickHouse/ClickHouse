@@ -3041,6 +3041,7 @@ void StatementGenerator::generateNextSystemStatement(RandomGenerator & rg, const
         {3, [&] { sc->set_start_thread_fuzzer(true); }},
         {3, [&] { sc->set_stop_thread_fuzzer(true); }},
         {3, [&] { sc->set_drop_parquet_metadata_cache(true); }},
+        {3, [&] { sc->set_drop_vortex_metadata_cache(true); }},
         {3, [&] { sc->set_drop_statistics_cache(true); }},
         {3, [&] { sc->set_drop_columns_cache(true); }},
         {3, [&] { sc->set_drop_encryption_headers_cache(true); }},

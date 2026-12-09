@@ -1163,6 +1163,7 @@ SELECT * FROM numbers(3) INTO OUTFILE 'numbers.vortex' FORMAT Vortex;
 | `output_format_vortex_string_as_string`  | Write [String](/reference/data-types/string) columns as `Utf8` instead of `Binary`. A value that is not valid UTF-8 throws an exception; disable the setting to write such data as `Binary`. | `1` |
 | `max_parsing_threads`                    | The number of threads that decode Vortex files (shared by the files read in parallel by one query). `1` disables the thread pool: the file is then read inside `read`, on the thread of the query pipeline. | number of cores |
 | `max_download_threads`                   | The number of threads that read the file. `0` makes the reads share the decoding threads. | `4` |
+| `use_vortex_metadata_cache`              | Take the parsed footer of a file from a cache of the server, so that a file read again is opened without a read of its footer. | `1` |
 
 As in other columnar formats, only the columns used by the query are read from the file, and
 columns missing in the file are filled with default values.
