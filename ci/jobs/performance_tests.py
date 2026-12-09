@@ -35,7 +35,7 @@ from ci.jobs.scripts.dataset_download import (
     download_and_extract_datasets,
     iceberg_database_queries,
 )
-from ci.jobs.scripts.perf import s3_service, test_discovery
+from ci.jobs.scripts.perf import code_layout, s3_service, test_discovery
 from ci.praktika._environment import _Environment
 from ci.praktika.info import Info
 from ci.praktika.result import Result
@@ -2470,6 +2470,29 @@ def judge_without_dashboard(summary, error, slower=None, shared=None):
     return (Result.Status.FAIL if any(key not in shared for key in slower) else Result.Status.OK), suffix
 
 
+# The verdict of `scripts/perf/code_placement.py` that makes a reproduced slowdown non-blocking, the number of
+# its runs of a query on each server at every stack placement, and the number of flagged queries up to which
+# the runs are made.
+CODE_PLACEMENT_VERDICT = "placement"
+CODE_PLACEMENT_RUNS = 5
+CODE_PLACEMENT_MAX_QUERIES = 10
+
+
+def read_code_placement_verdicts(path):
+    """{(test, query index): (verdict, summary)} written by `scripts/perf/code_placement.py`. The file is
+    absent when the check was not made; a query that is not in it keeps the verdict of the rerun."""
+    verdicts = {}
+    if not path.exists():
+        return verdicts
+    with path.open(encoding="utf-8") as source:
+        for line in source:
+            fields = line.rstrip("\n").split("\t")
+            if len(fields) != 4 or not fields[1].isdigit():
+                raise PerfDashboardError("Malformed code placement verdicts")
+            verdicts[fields[0], int(fields[1])] = (fields[2], fields[3])
+    return verdicts
+
+
 def confirm_dashboard_regressions(regressions, pr_number, workdir, end=None):
     """Rerun dashboard blockers once on fresh servers; missing evidence stays blocking.
 
@@ -2543,6 +2566,10 @@ def confirm_dashboard_regressions(regressions, pr_number, workdir, end=None):
         PR_TO_TEST=str(pr_number),
         CHPC_CONFIRM_QUERIES=str(query_file),
     )
+    # The reruns also make the runs for the code placement check (`scripts/perf/code_placement.py`).
+    # Not when many queries are flagged: that is a change of the code, and the runs take time.
+    if len(selected) <= CODE_PLACEMENT_MAX_QUERIES:
+        env["CHPC_CODE_PLACEMENT_RUNS"] = str(CODE_PLACEMENT_RUNS)
     exit_code = Shell.run(
         quote(str(script)),
         cwd=str(workdir),
@@ -2590,6 +2617,7 @@ def confirm_dashboard_regressions(regressions, pr_number, workdir, end=None):
             if key in stats:
                 invalid.add(key)
             stats[key] = (diff, noise)
+    code_placement = read_code_placement_verdicts(output_dir / "code-placement.tsv")
     for key, row in selected.items():
         if key not in stats or key in invalid:
             continue
@@ -2602,6 +2630,15 @@ def confirm_dashboard_regressions(regressions, pr_number, workdir, end=None):
             f"dashboard threshold {row['confirmation_threshold'] * 100:.1f}%, "
             f"rerun statistical threshold {noise * 100:.1f}%"
         )
+        if reproduced and key in code_placement:
+            placement_verdict, summary = code_placement[key]
+            if placement_verdict == CODE_PLACEMENT_VERDICT:
+                # The same machine code does the same work at other addresses: the next
+                # unrelated change moves it again, so this is not a property of the change.
+                row["confirmation_passed"] = True
+                row["confirmation"] += f". Code placement; non-blocking: {summary}"
+            else:
+                row["confirmation"] += f". Code placement check: {placement_verdict} ({summary})"
     return rows
 
 
@@ -2620,6 +2657,7 @@ def build_dashboard_results_children(regressions):
                 f"{DASHBOARD_GATE_METRIC} {row['old']} -> {row['new']} "
                 f"({row['diff_percent'] * 100:+.1f}%), {row['tier']}: {row['reason']}"
                 + (f". {row['confirmation']}" if row.get("confirmation") else "")
+                + (f". {row['layout']}" if row.get("layout") else "")
             ),
         )
         sub.set_label(
@@ -4424,6 +4462,13 @@ def main():
                     dashboard_regressions = confirm_dashboard_regressions(
                         dashboard_regressions, info.pr_number, perf_wd, end
                     )
+                    if get_perf_arch() == "amd":
+                        blocking = [row for row in dashboard_regressions if not row["confirmation_passed"]]
+                        notes = code_layout.branch_alias_notes(
+                            perf_wd, [(row["test"], row["query_index"]) for row in blocking]
+                        )
+                        for row in blocking:
+                            row["layout"] = notes.get((row["test"], row["query_index"]))
                 except PerfDashboardUnavailable as e:
                     print(f"ERROR: {e}")
                     slower = shared = None
