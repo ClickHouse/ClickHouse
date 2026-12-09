@@ -2083,6 +2083,49 @@ TEST(SchedulerSpaceShared, DecreaseRefreshesFairAdmission)
     b2_thread.join();
 }
 
+/// A decrease that changes the fair candidate must not evict while another decrease is still pending below the limit.
+TEST(SchedulerSpaceShared, NoKillOnFairReselectionWhileDecreaseIsPending)
+{
+    for (bool nested : {false, true})
+    {
+        SCOPED_TRACE(nested ? "nested" : "flat");
+        SpaceSharedTest t;
+        SpaceSharedResourceHolder r(t);
+        AllocationLimit * limit = r.addLimit("/", 10000);
+        FairAllocation * fair = r.addFair("/fair", limit);
+        if (nested)
+            fair = r.addFair("/fair/inner", fair);
+        AllocationQueue * qa = r.addQueueUnder("/fair/qa", fair);
+        AllocationQueue * qb = r.addQueueUnder("/fair/qb", fair);
+        r.registerResource();
+
+        ManualAllocation a(qa, "a", 6000);
+        ManualAllocation b(qb, "b", 4000);
+
+        // Park the scheduler so that all requests below arrive in one activation
+        std::promise<void> entered;
+        std::promise<void> release;
+        t.scheduler.event_queue.enqueue([&] { entered.set_value(); release.get_future().get(); });
+        entered.get_future().get();
+
+        b.decreaseAsync(1000);
+        b.increaseAsync(3500);
+        a.decreaseAsync(4000);
+        a.increaseAsync(1000); // `a` is the candidate: 7000 < 7500
+
+        release.set_value();
+
+        // `b`'s decrease makes `b` the candidate (6500 < 7000) while `a`'s decrease is still pending.
+        // Both decreases free enough room for both increases (9500 <= 10000): nobody is evicted.
+        a.waitSynced();
+        b.waitSynced();
+        EXPECT_EQ(a.killCount(), 0u);
+        EXPECT_EQ(b.killCount(), 0u);
+        EXPECT_EQ(a.size(), 3000);
+        EXPECT_EQ(b.size(), 6500);
+    }
+}
+
 TEST(SchedulerSpaceShared, ExceptionInSchedulerThreadTerminates)
 {
     ::testing::FLAGS_gtest_death_test_style = "threadsafe";
