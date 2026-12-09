@@ -86,7 +86,7 @@ public:
     }
 
     /// Use under the lock of `slot`.
-    const JoinGrowthStop & growthStop(size_t slot) const { return slots[slot].growth_stop; }
+    [[nodiscard]] const JoinGrowthStop & growthStop(size_t slot) const { return slots[slot].growth_stop; }
 
     /// Call under the lock of `slot`. Sizes the buckets of `slot` for the round if it did not yet.
     template <typename Map>

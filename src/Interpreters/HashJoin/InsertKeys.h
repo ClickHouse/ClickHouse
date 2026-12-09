@@ -405,7 +405,7 @@ BuildResult HashJoinTable::insertTyped(
         if (sized_round)
         {
             slots.sizeForRound(map, slot);
-            auto & stop = slots.growthStop(slot);
+            const auto & stop = slots.growthStop(slot);
             /// Another insert of this round filled a bucket of the slot above its limit: each key more takes a free cell that a
             /// key search needs.
             if (stop.refused)
