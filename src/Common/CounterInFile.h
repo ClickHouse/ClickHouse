@@ -1,6 +1,7 @@
 #pragma once
 
 #include <fcntl.h>
+#include <sys/file.h>
 
 #include <string>
 #include <mutex>
@@ -8,14 +9,14 @@
 
 #include <Poco/Exception.h>
 
-#include <IO/PlatformFileIO.h>
 #include <IO/ReadBufferFromFileDescriptor.h>
 #include <IO/WriteBufferFromFileDescriptor.h>
+#include <IO/ReadHelpers.h>
+#include <IO/WriteHelpers.h>
 
 #include <Common/Exception.h>
 #include <Common/ErrnoException.h>
 #include <base/defines.h>
-#include <base/pathToString.h>
 #include <base/types.h>
 
 
@@ -60,20 +61,20 @@ public:
 
         Int64 res = -1;
 
-        bool file_doesnt_exists = !fs::exists(pathFromString(path));
+        bool file_doesnt_exists = !fs::exists(path);
         if (file_doesnt_exists && !create_if_need)
         {
             throw Poco::Exception("File " + path + " does not exist. "
             "You must create it manually with appropriate value or 0 for first start.");
         }
 
-        int fd = DB::platformOpenFile(path, O_RDWR | O_CREAT | O_CLOEXEC, 0666);
+        int fd = ::open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0666);
         if (-1 == fd)
             DB::ErrnoException::throwFromPath(DB::ErrorCodes::CANNOT_OPEN_FILE, path, "Cannot open file {}", path);
 
         try
         {
-            int flock_ret = DB::platformLockFileExclusive(fd, /*blocking*/ true);
+            int flock_ret = flock(fd, LOCK_EX);
             if (-1 == flock_ret)
                 DB::ErrnoException::throwFromPath(DB::ErrorCodes::CANNOT_OPEN_FILE, path, "Cannot lock file {}", path);
 
@@ -127,7 +128,7 @@ public:
         return add(delta, [](UInt64){}, create_if_need);
     }
 
-    [[nodiscard]] const std::string & getPath() const
+    const std::string & getPath() const
     {
         return path;
     }
@@ -141,9 +142,9 @@ public:
     // Not thread-safe and not synchronized between processes.
     void fixIfBroken(UInt64 value)
     {
-        bool file_exists = fs::exists(pathFromString(path));
+        bool file_exists = fs::exists(path);
 
-        int fd = DB::platformOpenFile(path, O_RDWR | O_CREAT | O_CLOEXEC, 0666);
+        int fd = ::open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0666);
         if (-1 == fd)
             DB::ErrnoException::throwFromPath(DB::ErrorCodes::CANNOT_OPEN_FILE, path, "Cannot open file {}", path);
 
@@ -156,9 +157,9 @@ public:
                 DB::ReadBufferFromFileDescriptor rb(fd, SMALL_READ_WRITE_BUFFER_SIZE);
                 try
                 {
-                    UInt64 current_value = 0;
+                    UInt64 current_value;
                     DB::readIntText(current_value, rb);
-                    char c = 0;
+                    char c;
                     DB::readChar(c, rb);
                     if (rb.count() > 0 && c == '\n' && rb.eof())
                         broken = false;
