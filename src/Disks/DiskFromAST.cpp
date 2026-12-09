@@ -646,6 +646,8 @@ std::optional<AccessTypeObjects::Source> getSourceOfObjectStorage(ObjectStorageT
         /// As for the `GCS` table engine, which is granted by the `S3` source.
         case ObjectStorageType::GCS:
             return AccessTypeObjects::Source::S3;
+        case ObjectStorageType::SFTP:
+            return AccessTypeObjects::Source::SFTP;
         case ObjectStorageType::None:
         case ObjectStorageType::Local:
         case ObjectStorageType::Max:
