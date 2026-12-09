@@ -1,0 +1,12 @@
+-- The user may store two entries
+1 2
+-- A third entry evicts the least recently used entry
+2 3
+-- A cache hit makes an entry the most recently used one
+2 4
+-- The limit on the size works the same way
+4 5
+-- An entry which is bigger than the limit is not stored, and nothing is evicted for it
+4 5
+-- A lowered limit is applied when the next entry is stored
+7
