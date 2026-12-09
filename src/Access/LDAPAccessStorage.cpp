@@ -526,10 +526,7 @@ String LDAPAccessStorage::getStorageParamsJSON() const
 }
 
 
-/// The read-only methods below don't lock `mutex`: `memory_storage` is synchronized by itself,
-/// and `mutex` is held by `authenticateImpl` during the network communication with the LDAP server.
-/// Waiting for it here would make lookups (e.g. the check for a name collision in `MultipleAccessStorage`)
-/// wait for unrelated LDAP authentications.
+/// The read-only methods below don't lock `mutex`: `memory_storage` is synchronized by itself.
 std::optional<UUID> LDAPAccessStorage::findImpl(AccessEntityType type, const String & name) const
 {
     return memory_storage.find(type, name);
@@ -590,7 +587,7 @@ std::optional<AuthResult> LDAPAccessStorage::authenticateImpl(
     if (!isAddressAllowed(*user, address))
         throwAddressNotAllowed(address);
 
-    /// Not under `mutex`: the check waits for the LDAP server, and every lookup in this storage would wait with it.
+    /// Not under `mutex`: the check waits for the LDAP server, and other logins and role changes in this storage would wait with it.
     LDAPClient::SearchResultsList external_roles;
     if (!areLDAPCredentialsValidNoLock(*user, credentials, external_authenticators, external_roles))
     {
