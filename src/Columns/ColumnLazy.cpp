@@ -50,7 +50,7 @@ ColumnLazy::Ptr ColumnLazy::create(size_t s)
 MutableColumnPtr ColumnLazy::cloneResized(size_t new_size) const
 {
     if (captured_columns.empty())
-        return IColumn::mutate(ColumnLazy::create(new_size));
+        return ColumnLazy::create(new_size)->assumeMutable();
 
     const size_t column_size = captured_columns.size();
     MutableColumns new_columns(column_size);
@@ -156,6 +156,11 @@ void ColumnLazy::deserializeAndInsertFromArena(ReadBuffer &, const IColumn::Seri
     throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Method deserializeAndInsertFromArena is not supported for {}", getName());
 }
 
+void ColumnLazy::skipSerializedInArena(ReadBuffer &) const
+{
+    throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Method skipSerializedInArena is not supported for {}", getName());
+}
+
 void ColumnLazy::updateHashWithValue(size_t, SipHash &) const
 {
     throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Method updateHashWithValue is not supported for {}", getName());
@@ -190,7 +195,7 @@ void ColumnLazy::doInsertRangeFrom(const IColumn & src, size_t start, size_t len
             start, length);
 }
 
-ColumnPtr ColumnLazy::filter(FilterView filt, ssize_t result_size_hint) const
+ColumnPtr ColumnLazy::filter(const Filter & filt, ssize_t result_size_hint) const
 {
     if (captured_columns.empty())
     {
@@ -207,7 +212,7 @@ ColumnPtr ColumnLazy::filter(FilterView filt, ssize_t result_size_hint) const
     return ColumnLazy::create(new_columns);
 }
 
-void ColumnLazy::filter(FilterView filt)
+void ColumnLazy::filter(const Filter & filt)
 {
     if (captured_columns.empty())
     {
@@ -220,12 +225,12 @@ void ColumnLazy::filter(FilterView filt)
         captured_columns[i]->filter(filt);
 }
 
-void ColumnLazy::expand(FilterView, bool)
+void ColumnLazy::expand(const Filter &, bool)
 {
     throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Method expand is not supported for {}", getName());
 }
 
-ColumnPtr ColumnLazy::permute(PermutationView perm, size_t limit) const
+ColumnPtr ColumnLazy::permute(const Permutation & perm, size_t limit) const
 {
     if (captured_columns.empty())
     {
@@ -260,12 +265,12 @@ ColumnPtr ColumnLazy::index(const IColumn & indexes, size_t limit) const
     return ColumnLazy::create(new_columns);
 }
 
-ColumnPtr ColumnLazy::replicate(OffsetsView) const
+ColumnPtr ColumnLazy::replicate(const Offsets &) const
 {
     throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Method replicate is not supported for {}", getName());
 }
 
-VectorWithMemoryTracking<MutableColumnPtr> ColumnLazy::scatter(size_t, SelectorView) const
+VectorWithMemoryTracking<MutableColumnPtr> ColumnLazy::scatter(size_t, const Selector &) const
 {
     throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Method scatter is not supported for {}", getName());
 }
@@ -416,11 +421,6 @@ double ColumnLazy::getRatioOfDefaultRows(double) const
 UInt64 ColumnLazy::getNumberOfDefaultRows() const
 {
     throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Method getNumberOfDefaultRows is not supported for {}", getName());
-}
-
-bool ColumnLazy::hasOnlyTypeDefaults() const
-{
-    throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Method hasOnlyTypeDefaults is not supported for {}", getName());
 }
 
 void ColumnLazy::getIndicesOfNonDefaultRows(Offsets &, size_t, size_t) const

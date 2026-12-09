@@ -5,17 +5,11 @@
 #include <DataTypes/DataTypeQBit.h>
 #include <DataTypes/Serializations/SerializationQBit.h>
 #include <IO/Operators.h>
-#include <Common/Exception.h>
-#include <Common/typeid_cast.h>
 
 
 namespace DB
 {
 
-namespace ErrorCodes
-{
-    extern const int LOGICAL_ERROR;
-}
 
 ColumnQBit::ColumnQBit(MutableColumnPtr && tuple_, size_t dimension_, size_t stride_)
     : tuple(std::move(tuple_))
@@ -98,22 +92,22 @@ void ColumnQBit::get(size_t n, Field & res) const
     tuple->get(n, res);
 }
 
-ColumnPtr ColumnQBit::filter(FilterView filt, ssize_t result_size_hint) const
+ColumnPtr ColumnQBit::filter(const Filter & filt, ssize_t result_size_hint) const
 {
     return ColumnQBit::create(tuple->filter(filt, result_size_hint), dimension, stride);
 }
 
-void ColumnQBit::filter(FilterView filt)
+void ColumnQBit::filter(const Filter & filt)
 {
     tuple->filter(filt);
 }
 
-void ColumnQBit::expand(FilterView mask, bool inverted)
+void ColumnQBit::expand(const Filter & mask, bool inverted)
 {
     tuple->expand(mask, inverted);
 }
 
-ColumnPtr ColumnQBit::permute(PermutationView perm, size_t limit) const
+ColumnPtr ColumnQBit::permute(const Permutation & perm, size_t limit) const
 {
     return ColumnQBit::create(tuple->permute(perm, limit), dimension, stride);
 }
@@ -123,7 +117,7 @@ ColumnPtr ColumnQBit::index(const IColumn & indexes, size_t limit) const
     return ColumnQBit::create(tuple->index(indexes, limit), dimension, stride);
 }
 
-ColumnPtr ColumnQBit::replicate(OffsetsView offsets) const
+ColumnPtr ColumnQBit::replicate(const Offsets & offsets) const
 {
     return ColumnQBit::create(tuple->replicate(offsets), dimension, stride);
 }
@@ -166,13 +160,7 @@ void ColumnQBit::prepareForSquashing(const VectorWithMemoryTracking<ColumnPtr> &
     VectorWithMemoryTracking<ColumnPtr> source_tuple_columns;
     source_tuple_columns.reserve(source_columns.size());
     for (const auto & source_column : source_columns)
-    {
-        const auto * source_qbit = typeid_cast<const ColumnQBit *>(source_column.get());
-        if (!source_qbit)
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "Source column for squashing of {} is not QBit, but {}", getName(), source_column->getName());
-
-        source_tuple_columns.push_back(source_qbit->getTuple());
-    }
+        source_tuple_columns.push_back(assert_cast<const ColumnQBit &>(*source_column).getTuple());
     tuple->prepareForSquashing(source_tuple_columns, factor);
 }
 

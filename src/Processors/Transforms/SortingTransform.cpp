@@ -1,14 +1,17 @@
 #include <Processors/Transforms/SortingTransform.h>
-#include <Common/VectorWithMemoryTracking.h>
-
-#include <algorithm>
-#include <limits>
-#include <type_traits>
-
 #include <Columns/ColumnReplicated.h>
+
 #include <Core/SortDescription.h>
 #include <Core/SortCursor.h>
-#include <Common/Exception.h>
+
+#include <Common/formatReadable.h>
+#include <Common/ProfileEvents.h>
+
+#include <IO/WriteBufferFromFile.h>
+#include <Compression/CompressedWriteBuffer.h>
+
+#include <Formats/NativeReader.h>
+#include <Formats/NativeWriter.h>
 
 
 namespace DB
@@ -20,17 +23,9 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
 }
 
-MergeSorter::MergeSorter(
-    SharedHeader header, Chunks chunks_, const SortDescription & description,
-    size_t max_merged_block_size_, UInt64 limit_, Mode mode_, size_t preferred_block_bytes, size_t group_limit_)
-    : chunks(std::move(chunks_))
-    , max_merged_block_size(max_merged_block_size_)
-    , limit(limit_)
-    , mode(mode_)
-    , group_limit(group_limit_)
-    , queue_variants(*header, description)
+MergeSorter::MergeSorter(SharedHeader header, Chunks chunks_, SortDescription & description_, size_t max_merged_block_size_, UInt64 limit_)
+    : chunks(std::move(chunks_)), description(description_), max_merged_block_size(max_merged_block_size_), limit(limit_), queue_variants(*header, description)
 {
-    chassert(group_limit > 0);
     Chunks nonempty_chunks;
     size_t chunks_size = chunks.size();
 
@@ -40,16 +35,18 @@ MergeSorter::MergeSorter(
         if (chunk.getNumRows() == 0)
             continue;
 
-        /// Materialize sparse columns to avoid searching their offsets during comparisons.
+        /// Convert to full column, because sparse column has
+        /// access to element in O(log(K)), where K is number of non-default rows,
+        /// which can be inefficient.
         convertToFullIfSparse(chunk);
 
-        /// Merge cursors expect full columns.
+        /// Convert to full column, because some cursors expect non-contant columns
         convertToFullIfConst(chunk);
 
         size_t num_rows = chunk.getNumRows();
-        total_input_rows += num_rows;
         auto columns = chunk.detachColumns();
-        /// Sort cursors compare materialized keys; replicated payloads retain their representation.
+        /// We don't support sorting by replicated columns for now,
+        /// because it requires special code for them in the cursors.
         for (const auto & column_desc : description)
         {
             size_t column_number = header->getPositionByName(column_desc.column_name);
@@ -58,24 +55,12 @@ MergeSorter::MergeSorter(
         chunk.setColumns(std::move(columns), num_rows);
 
         cursors.emplace_back(*header, chunk.getColumns(), chunk.getNumRows(), description, chunk_index);
+        has_collation |= cursors.back().has_collation;
 
         nonempty_chunks.emplace_back(std::move(chunk));
     }
 
     chunks.swap(nonempty_chunks);
-
-    if (preferred_block_bytes && !chunks.empty())
-    {
-        size_t total_rows = 0;
-        size_t total_bytes = 0;
-        for (const auto & chunk : chunks)
-        {
-            total_rows += chunk.getNumRows();
-            total_bytes += chunk.allocatedBytes();
-        }
-
-        max_merged_block_size = calculateMaxMergedBlockSize(max_merged_block_size, preferred_block_bytes, total_rows, total_bytes);
-    }
 
     queue_variants.callOnBatchVariant([&](auto & queue)
     {
@@ -85,28 +70,12 @@ MergeSorter::MergeSorter(
 }
 
 
-size_t MergeSorter::calculateMaxMergedBlockSize(
-    size_t max_block_rows, size_t preferred_block_bytes, size_t input_rows, size_t input_bytes)
-{
-    chassert(input_rows);
-    if (!preferred_block_bytes)
-        return max_block_rows;
-
-    /// Smaller spill blocks reduce the decoded memory held by each merge input. Average row size
-    /// gives a byte target rather than a strict bound for uneven rows. The minimum of
-    /// `MIN_BYTE_SIZED_BLOCK_ROWS` avoids excessive per-block overhead, while the explicit row limit
-    /// still takes precedence. Compact column representations can use less than one allocated byte per row.
-    const size_t average_row_bytes = std::max<size_t>(1, input_bytes / input_rows);
-    return std::min(max_block_rows, std::max(MIN_BYTE_SIZED_BLOCK_ROWS, preferred_block_bytes / average_row_bytes));
-}
-
 Chunk MergeSorter::read()
 {
     if (chunks.empty())
         return Chunk();
 
-    if (chunks.size() == 1 && chunks.front().getNumRows() <= max_merged_block_size
-        && (!limit || chunks.front().getNumRows() <= limit))
+    if (chunks.size() == 1)
     {
         auto res = std::move(chunks[0]);
         chunks.clear();
@@ -115,166 +84,82 @@ Chunk MergeSorter::read()
 
     Chunk result = queue_variants.callOnBatchVariant([&](auto & queue)
     {
-        /// No group can hold more rows than the whole input.
-        if (mode == Mode::LimitGroupRows && group_limit < total_input_rows)
-            return mergeBatchImpl<Mode::LimitGroupRows>(queue);
-        return mergeBatchImpl<Mode::PreserveRows>(queue);
+        return mergeBatchImpl(queue);
     });
 
     return result;
 }
 
 
-template <typename Cursor>
-MergeSorter::GroupLimitedRows MergeSorter::insertRowsWithinGroupLimit(
-    Cursor & current, size_t first_row, size_t batch_size, size_t max_rows, MutableColumns & merged_columns)
-{
-    size_t inserted_rows = 0;
-    size_t range_start = first_row;
-    size_t range_length = 0;
-    auto flush_range = [&]
-    {
-        if (range_length == 0)
-            return;
-        for (size_t i = 0; i < merged_columns.size(); ++i)
-            merged_columns[i]->insertRangeFrom(*current->all_columns[i], range_start, range_length);
-        inserted_rows += range_length;
-        range_length = 0;
-    };
-
-    size_t row = first_row;
-    for (; row < first_row + batch_size && inserted_rows + range_length < max_rows; ++row)
-    {
-        /// Keys are nondecreasing, so a key that is not greater than the last consumed key is equal to it.
-        /// Chunk order chooses which rows come first but does not participate in key equality.
-        bool same_key = false;
-        if (last_key_cursor == current.impl)
-            same_key = !current.template greaterAt<false>(current, row, last_key_row);
-        else if (last_key_cursor)
-            same_key = !current.template greaterAt<false>(Cursor(last_key_cursor), row, last_key_row);
-
-        last_key_rows = same_key ? last_key_rows + 1 : 1;
-        last_key_cursor = current.impl;
-        last_key_row = row;
-
-        if (last_key_rows > group_limit)
-            flush_range();
-        else if (range_length == 0)
-        {
-            range_start = row;
-            range_length = 1;
-        }
-        else
-            ++range_length;
-    }
-    flush_range();
-
-    return {.consumed_rows = row - first_row, .inserted_rows = inserted_rows};
-}
-
-
-template <MergeSorter::Mode merge_mode, typename TSortingQueue>
+template <typename TSortingQueue>
 Chunk MergeSorter::mergeBatchImpl(TSortingQueue & queue)
 {
     size_t num_columns = chunks[0].getNumColumns();
     MutableColumns merged_columns = createMergedColumns();
 
-    /// Reserve the whole block: `MergeSortingTransform::remerge` keeps merged blocks and judges itself by their allocated bytes.
-    /// Reserve at most one output block because reserved capacity counts toward tracked memory.
-    size_t size_to_reserve = std::min(total_input_rows, max_merged_block_size);
-    for (auto & column : merged_columns)
-        column->reserve(size_to_reserve);
 
-    size_t consumed_rows = 0;
+    /// Reserve
+    if (queue.isValid())
+    {
+        size_t size_to_reserve = 0;
+        for (auto & chunk : chunks)
+            size_to_reserve += chunk.getNumRows();
+
+        /// The size of output block will not be larger than the `max_merged_block_size`.
+        /// If redundant memory space is reserved, `MemoryTracker` will count more memory usage than actual usage.
+        size_to_reserve = std::min(size_to_reserve, max_merged_block_size);
+        for (auto & column : merged_columns)
+            column->reserve(size_to_reserve);
+    }
+
+    /// Take rows from queue in right order and push to 'merged'.
     size_t merged_rows = 0;
-    bool limit_reached = false;
     while (queue.isValid())
     {
         auto [current_ptr, batch_size] = queue.current();
         auto & current = *current_ptr;
-        const size_t first_row = current->getRow();
-        batch_size = std::min(batch_size, max_merged_block_size - consumed_rows);
 
-        size_t rows_to_insert = 0;
-        if (merge_mode == Mode::LimitGroupRows && group_limit > 1)
+        if (merged_rows + batch_size > max_merged_block_size)
+            batch_size -= merged_rows + batch_size - max_merged_block_size;
+
+        bool limit_reached = false;
+        if (limit && total_merged_rows + batch_size > limit)
         {
-            /// Several rows of a key can follow each other within a batch, so each row is compared with the
-            /// last consumed one.
-            const size_t max_rows = limit ? limit - total_merged_rows : std::numeric_limits<size_t>::max();
-            const auto rows = insertRowsWithinGroupLimit(current, first_row, batch_size, max_rows, merged_columns);
-            batch_size = rows.consumed_rows;
-            rows_to_insert = rows.inserted_rows;
-            limit_reached = limit && rows_to_insert == max_rows;
-        }
-        else
-        {
-            size_t skipped_rows = 0;
-            if constexpr (merge_mode == Mode::LimitGroupRows)
-            {
-                /// Only a different input chunk can repeat the last emitted key.
-                if (last_key_cursor && last_key_cursor != current.impl)
-                {
-                    using Cursor = std::decay_t<decltype(current)>;
-                    const Cursor previous(last_key_cursor);
-                    /// Keys are nondecreasing, so a key that is not greater is equal. Source order chooses
-                    /// the first payload but does not participate in key equality.
-                    skipped_rows = !current.template greaterAt<false>(previous, first_row, last_key_row);
-                }
-            }
-
-            rows_to_insert = batch_size - skipped_rows;
-            if (limit && rows_to_insert >= limit - total_merged_rows)
-            {
-                rows_to_insert = limit - total_merged_rows;
-                batch_size = rows_to_insert + skipped_rows;
-                limit_reached = true;
-            }
-
-            if (rows_to_insert)
-            {
-                /// With a group limit of one, each input batch is internally unique. Only its first row can repeat
-                /// the last emitted key, so the remaining rows form one contiguous range.
-                for (size_t i = 0; i < num_columns; ++i)
-                {
-                    if (rows_to_insert == 1)
-                        merged_columns[i]->insertFrom(*current->all_columns[i], first_row + skipped_rows);
-                    else
-                        merged_columns[i]->insertRangeFrom(*current->all_columns[i], first_row + skipped_rows, rows_to_insert);
-                }
-
-                if constexpr (merge_mode == Mode::LimitGroupRows)
-                {
-                    last_key_cursor = current.impl;
-                    last_key_row = first_row + batch_size - 1;
-                }
-            }
+            batch_size -= total_merged_rows + batch_size - limit;
+            limit_reached = true;
         }
 
-        total_merged_rows += rows_to_insert;
-        merged_rows += rows_to_insert;
-        consumed_rows += batch_size;
+        /// Append rows from queue.
+        for (size_t i = 0; i < num_columns; ++i)
+        {
+            if (batch_size == 1)
+                merged_columns[i]->insertFrom(*current->all_columns[i], current->getRow());
+            else
+                merged_columns[i]->insertRangeFrom(*current->all_columns[i], current->getRow(), batch_size);
+        }
 
+        total_merged_rows += batch_size;
+        merged_rows += batch_size;
+
+        /// We don't need more rows because of limit has reached.
         if (limit_reached)
+        {
+            chunks.clear();
             break;
+        }
 
         queue.next(batch_size);
 
-        /// Bound work by consumed rows so duplicate-only batches return control to the caller.
-        if (consumed_rows == max_merged_block_size)
+        /// It's enough for current output block but we will continue.
+        if (merged_rows >= max_merged_block_size)
             break;
     }
 
-    if (limit_reached || !queue.isValid())
-    {
-        last_key_cursor = nullptr;
+    if (!queue.isValid())
         chunks.clear();
-    }
 
-    if (merged_rows == 0 && chunks.empty())
+    if (merged_rows == 0)
         return {};
-
-    for (auto & column : merged_columns)
-        finishMergedReplicatedColumn(column);
 
     return Chunk(std::move(merged_columns), merged_rows);
 }
@@ -282,7 +167,7 @@ Chunk MergeSorter::mergeBatchImpl(TSortingQueue & queue)
 MutableColumns MergeSorter::createMergedColumns() const
 {
     size_t num_columns = chunks[0].getNumColumns();
-    VectorWithMemoryTracking<bool> is_replicated(num_columns, false);
+    std::vector<bool> is_replicated(num_columns, false);
     for (const auto & chunk : chunks)
     {
         for (size_t i = 0; i != chunk.getNumColumns(); ++i)
@@ -298,15 +183,6 @@ MutableColumns MergeSorter::createMergedColumns() const
     return merged_columns;
 }
 
-
-void MergeSorterSource::cancel(CancelReason reason) noexcept
-{
-    /// A partial result must finish processing data already read into the in-memory tail.
-    if (reason == CancelReason::PartialResult)
-        return;
-
-    ISource::cancel(reason);
-}
 
 SortingTransform::SortingTransform(
     SharedHeader header,
