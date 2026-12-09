@@ -177,7 +177,8 @@ void Snapshot::writeManifestList(
                 first_row_id);
         return first_row_id;
     };
-    if (carry_over_parent_manifests && !(carried_over_parent_manifests && carried_over_parent_manifests->empty()))
+    if (carry_over_parent_manifests && !(carried_over_parent_manifests && carried_over_parent_manifests->empty())
+        && snapshot->has(Iceberg::f_parent_snapshot_id))
     {
         auto parent_snapshot_id = snapshot->getValue<Int64>(Iceberg::f_parent_snapshot_id);
         auto snapshots = metadata->getArray(Iceberg::f_snapshots);

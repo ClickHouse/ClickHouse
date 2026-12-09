@@ -352,6 +352,7 @@ void IcebergWriteSession::readLatestMetadata()
         compression_method,
         persistent_table_components.table_uuid));
     metadata_compression_method = compression_method;
+    previous_metadata_file_path = metadata_path;
 
     if (is_retry)
         filename_generator.setCompressionMethod(compression_method);
@@ -976,7 +977,7 @@ bool IcebergWriteSession::initializeMetadata(const VectorWithMemoryTracking<Iceb
 
     auto [new_snapshot, manifest_list_path] = MetadataGenerator(metadata, context->getSettingsRef()[Setting::iceberg_metadata_previous_versions_max]).generateNextMetadata(
         filename_generator,
-        metadata_info.path,
+        previous_metadata_file_path.empty() ? Iceberg::IcebergPathFromMetadata{} : resolver.reverseResolve(previous_metadata_file_path),
         parent_snapshot,
         total_data_files,
         total_rows,
