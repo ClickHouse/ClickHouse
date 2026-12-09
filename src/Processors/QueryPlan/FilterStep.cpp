@@ -1,4 +1,5 @@
 #include <Processors/QueryPlan/FilterStep.h>
+#include <Processors/QueryPlan/QueryPlan.h>
 #include <Formats/FormatSettings.h>
 #include <Interpreters/SetSerialization.h>
 #include <boost/functional/hash.hpp>
@@ -49,6 +50,7 @@ namespace ErrorCodes
 {
     extern const int INCORRECT_DATA;
     extern const int LOGICAL_ERROR;
+    extern const int SUPPORT_IS_DISABLED;
 }
 
 static ITransformingStep::Traits getTraits()
@@ -706,6 +708,30 @@ QueryPlanStepPtr FilterStep::deserialize(Deserialization & ctx)
 QueryPlanStepPtr RowPolicyFilterStep::clone() const
 {
     return std::make_unique<RowPolicyFilterStep>(*this);
+}
+
+void RowPolicyFilterStep::serialize(Serialization &) const
+{
+    throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+        "A row policy that the storage does not apply while reading cannot be shipped in a serialized query plan: "
+        "the server that executes the plan could evaluate the conditions of the query on the rows the policy excludes");
+}
+
+bool RowPolicyFilterStep::isInPlan(const QueryPlan & plan)
+{
+    VectorWithMemoryTracking<const QueryPlan::Node *> stack;
+    if (plan.isInitialized())
+        stack.push_back(plan.getRootNode());
+    while (!stack.empty())
+    {
+        const auto * node = stack.back();
+        stack.pop_back();
+        if (typeid_cast<const RowPolicyFilterStep *>(node->step.get()))
+            return true;
+        for (const auto * child : node->children)
+            stack.push_back(child);
+    }
+    return false;
 }
 
 bool FilterStep::canRemoveUnusedColumns() const

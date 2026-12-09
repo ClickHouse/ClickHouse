@@ -12,6 +12,7 @@
 #include <Interpreters/TranslateQualifiedNamesVisitor.h>
 #include <Parsers/ASTSelectQuery.h>
 #include <Planner/Utils.h>
+#include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/DistributedCreateLocalPlan.h>
 #include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
 #include <Processors/QueryPlan/QueryPlan.h>
@@ -139,9 +140,15 @@ void SelectStreamFactory::createForShard(
             query_plan = createLocalPlan(
                 query.ast->clone(), *header, context, processed_stage, shard_info.shard_num, shard_count, true, shard_info.default_database);
 
-            shard_header = query_plan->getCurrentHeader();
+            /// A row policy that the read does not apply cannot be shipped in the plan (see `RowPolicyFilterStep`):
+            /// the shard gets the query instead, as without `serialize_query_plan`, and applies the policy itself.
+            if (RowPolicyFilterStep::isInPlan(*query_plan))
+                query_plan.reset();
+            else
+                shard_header = query_plan->getCurrentHeader();
         }
-        else
+
+        if (!query_plan)
         {
             /// The same for all shards with this query tree, so do not plan the query again for each of them.
             if (!query.header)

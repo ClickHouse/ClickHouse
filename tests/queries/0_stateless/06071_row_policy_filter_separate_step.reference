@@ -5,6 +5,8 @@
 5	0
 3
 4
+5	0
+5
 Block-dependent policy
 4
 6
@@ -14,6 +16,7 @@ Block-dependent policy
 8
 Policy with side effects
 Policy that can throw
+5
 4
 6
 8

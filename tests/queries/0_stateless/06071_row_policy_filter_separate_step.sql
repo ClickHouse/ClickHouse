@@ -19,6 +19,12 @@ SELECT count(), sum(x) FROM t_log WHERE (throwIf(a = 9, 'hidden row') AS x) = 0;
 SELECT count(), sum(x) FROM t_log WHERE (throwIf(a = 9, 'hidden row') AS x) = 0 SETTINGS enable_analyzer = 0;
 SELECT a FROM t_log WHERE a > 2 AND throwIf(a = 9, 'hidden row') = 0 ORDER BY a;
 
+-- The policy is not shipped in a serialized query plan, whose executing server could merge it: the shard gets the query.
+SELECT count(), sum(x) FROM cluster('test_shard_localhost', currentDatabase(), t_log) WHERE (throwIf(a = 9, 'hidden row') AS x) = 0
+    SETTINGS serialize_query_plan = 1, prefer_localhost_replica = 0;
+SELECT count() FROM cluster('test_shard_localhost', currentDatabase(), t_log) WHERE throwIf(a = 9, 'hidden row') = 0 AND throwIf(a = 8, 'hidden row') = 0
+    SETTINGS serialize_query_plan = 1, prefer_localhost_replica = 0;
+
 DROP ROW POLICY p ON t_log;
 
 -- A policy that depends on the position of a row in its block decides differently if other rows are removed before it:
@@ -45,6 +51,19 @@ CREATE ROW POLICY p_throw ON t_log USING intDiv(10, toInt64(a) - 9) >= 0 TO ALL;
 SELECT count() FROM t_log WHERE a < 5; -- { serverError ILLEGAL_DIVISION }
 DROP ROW POLICY p_throw ON t_log;
 DROP TABLE t_log;
+
+-- A policy on a `MergeTree` table that the read does not apply (it uses an `ALIAS` column) stays on the initiator with
+-- parallel replicas.
+DROP TABLE IF EXISTS t_alias;
+CREATE TABLE t_alias (a UInt64, v UInt8, va UInt8 ALIAS v) ENGINE = MergeTree ORDER BY a;
+INSERT INTO t_alias SELECT number, number < 5 FROM numbers(10);
+DROP ROW POLICY IF EXISTS p_alias ON t_alias;
+CREATE ROW POLICY p_alias ON t_alias USING va TO ALL;
+SELECT count() FROM t_alias WHERE throwIf(a = 9, 'hidden row') = 0
+    SETTINGS enable_parallel_replicas = 1, max_parallel_replicas = 3, cluster_for_parallel_replicas = 'test_cluster_one_shard_three_replicas_localhost',
+    parallel_replicas_for_non_replicated_merge_tree = 1, parallel_replicas_plan_based = 1, serialize_query_plan = 1;
+DROP ROW POLICY p_alias ON t_alias;
+DROP TABLE t_alias;
 
 DROP TABLE IF EXISTS t_merge;
 DROP TABLE IF EXISTS t_memory;

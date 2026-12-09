@@ -189,7 +189,9 @@ private:
 /// PREWHERE). Nothing of the query may be evaluated on the rows it rejects, so it is a step of its own type:
 /// the optimizations that work with `FilterStep` (matched by `typeid_cast`) do not merge other filters into it and do
 /// not move anything below it. Only the conditions that reveal nothing about the rejected rows are pushed below it, by
-/// `tryPushDownFilter`. It is serialized as an ordinary `Filter`.
+/// `tryPushDownFilter`. It is not serializable: a server that executes a serialized plan would get it as an ordinary
+/// filter. So a plan fragment with it stays on the node that planned it (parallel replicas, distributed plans), and a
+/// shard gets the query instead of the plan with it (`serialize_query_plan`), and applies the policy itself.
 class RowPolicyFilterStep final : public FilterStep
 {
 public:
@@ -198,6 +200,11 @@ public:
     RowPolicyFilterStep(const RowPolicyFilterStep & other) = default;
 
     [[nodiscard]] QueryPlanStepPtr clone() const override;
+
+    [[nodiscard]] bool isSerializable() const override { return false; }
+    void serialize(Serialization & ctx) const override;
+
+    static bool isInPlan(const QueryPlan & plan);
 
     /// The hashes of the conditions that were copied below this filter because they are safe to evaluate before it
     /// (see `tryPushDownFilter`). Prevents copying the same conditions again on every pass of the optimization.
