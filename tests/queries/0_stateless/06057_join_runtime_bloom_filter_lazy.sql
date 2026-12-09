@@ -21,12 +21,13 @@ DROP TABLE IF EXISTS lazy_bloom_dense;
 
 -- 0.1% of the 2,000,000 shuffled probe keys match. Multiplying by 1013 keeps the build keys sparse. With fewer probe rows, the
 -- filter would not pay for its build.
+-- The queries do not depend on column statistics, and computing them for the probe rows makes the insert slow.
 CREATE TABLE lazy_bloom_probe
 (
     m UInt64, k UInt64, k32 UInt32, f Float64, fs FixedString(16), fs3 FixedString(3), fs40 FixedString(40),
     lcs LowCardinality(String), nk Nullable(UInt64)
 )
-ENGINE = MergeTree ORDER BY tuple() SETTINGS index_granularity = 8192;
+ENGINE = MergeTree ORDER BY tuple() SETTINGS index_granularity = 8192, auto_statistics_types = '';
 
 INSERT INTO lazy_bloom_probe
 SELECT m, k, toUInt32(k), toFloat64(k), toFixedString(toString(k), 16),

@@ -20,12 +20,13 @@ DROP TABLE IF EXISTS lazy_bloom2_probe;
 DROP TABLE IF EXISTS lazy_bloom2_build;
 
 -- 0.1% of the 2,000,000 probe keys match. With fewer probe rows, the filter would not pay for its build.
+-- The queries do not depend on column statistics, and computing them for the probe rows makes the insert slow.
 CREATE TABLE lazy_bloom2_probe
 (
     m UInt64, k UInt64, k2 UInt64, k32 UInt32, fs3 FixedString(3), fs16 FixedString(16), s String,
     lcs LowCardinality(String), nk Nullable(UInt64)
 )
-ENGINE = MergeTree ORDER BY tuple() SETTINGS index_granularity = 8192;
+ENGINE = MergeTree ORDER BY tuple() SETTINGS index_granularity = 8192, auto_statistics_types = '';
 
 INSERT INTO lazy_bloom2_probe
 SELECT m, k, k * 7 + 3, toUInt32(k), toFixedString(substring(reinterpretAsString(k), 1, 3), 3), toFixedString(toString(k), 16),
