@@ -233,7 +233,7 @@ static std::optional<String> metadataPointerTargetName(const String & pointer_co
 }
 
 /// The version a metadata file name carries: `N` of `v<N>.metadata.json`, `v<N>-<uuid>.metadata.json` or `<N>-<uuid>.metadata.json`.
-static std::optional<Int32> tryGetMetadataFileVersion(const String & file_name)
+std::optional<Int32> tryGetMetadataFileVersion(const String & file_name)
 {
     String version_str;
     /// `vN.metadata.json` or `vN-<uuid>.metadata.json` (the latter is what

@@ -435,6 +435,36 @@ void setOnce(Poco::JSON::Object::Ptr & target, Poco::JSON::Object::Ptr value, co
 
 }
 
+void fillOptionalTableMetadataFields(Poco::JSON::Object & metadata)
+{
+    if (!getOptionalObject(metadata, f_properties))
+        metadata.set(f_properties, Poco::JSON::Object::Ptr(new Poco::JSON::Object));
+
+    for (const auto * key : {f_snapshots, f_snapshot_log, f_metadata_log})
+    {
+        if (!metadata.has(key) || metadata.isNull(key))
+            metadata.set(key, Poco::JSON::Array::Ptr(new Poco::JSON::Array));
+    }
+
+    /// An empty table has no current snapshot. This catalog writes it as -1.
+    const auto current_snapshot_id = getOptionalInteger(metadata, f_current_snapshot_id).value_or(-1);
+    metadata.set(f_current_snapshot_id, current_snapshot_id);
+
+    /// Metadata without refs has one implicit ref. It is branch main at current snapshot.
+    if (!getOptionalObject(metadata, f_refs))
+    {
+        Poco::JSON::Object::Ptr refs = new Poco::JSON::Object;
+        if (current_snapshot_id != -1)
+        {
+            Poco::JSON::Object::Ptr main = new Poco::JSON::Object;
+            main->set(f_type, f_branch);
+            main->set(f_metadata_snapshot_id, current_snapshot_id);
+            refs->set(f_main, main);
+        }
+        metadata.set(f_refs, refs);
+    }
+}
+
 void applyTableUpdatesToJSON(Poco::JSON::Object & metadata, const Poco::JSON::Array & updates, const String & current_metadata_location)
 {
     /// Read before the updates, which change the metadata in place.
@@ -522,7 +552,9 @@ String tableLocationFromMetadataLocation(const String & metadata_location)
 String nextMetadataLocation(const String & current_metadata_location, const String & compression_suffix)
 {
 #if USE_AVRO
-    const auto version = getMetadataFileAndVersion(current_metadata_location).version;
+    /// A registered file can have any name. A name without version counts as -1, as in Iceberg Java.
+    const auto file_name = current_metadata_location.substr(current_metadata_location.rfind('/') + 1);
+    const auto version = tryGetMetadataFileVersion(file_name).value_or(-1);
     return fmt::format(
         "{}/metadata/v{}-{}{}.metadata.json",
         tableLocationFromMetadataLocation(current_metadata_location),

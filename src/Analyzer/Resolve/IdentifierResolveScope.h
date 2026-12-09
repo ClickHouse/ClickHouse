@@ -216,7 +216,7 @@ struct IdentifierResolveScope
       * However, the column in the projection still refers to the table as its source.
       * This map is used to revert these columns back to their original columns in the source table.
       */
-    QueryTreeNodePtrWithHashMap<QueryTreeNodePtr> join_columns_with_changed_types;
+    QueryTreeNodePtrWithLocalHashMap<QueryTreeNodePtr> join_columns_with_changed_types;
 
     /// Apply nullability to aggregation keys
     bool group_by_use_nulls = false;
