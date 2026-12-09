@@ -8278,7 +8278,7 @@ size_t ReadFromMergeTree::setupDistributedReadBuckets(size_t target_buckets, siz
     return tasks;
 }
 
-VectorWithMemoryTracking<String> ReadFromMergeTree::serializeDistributedReadBuckets(UInt64 read_bucket_marks_version) const
+VectorWithMemoryTracking<String> ReadFromMergeTree::serializeDistributedReadBuckets(const DistributedPlanFormats & formats) const
 {
     VectorWithMemoryTracking<String> result;
     if (distributed_read_buckets.empty())
@@ -8300,7 +8300,7 @@ VectorWithMemoryTracking<String> ReadFromMergeTree::serializeDistributedReadBuck
         for (size_t i = start; i < end; ++i)
         {
             const auto & bucket = distributed_read_buckets[i];
-            bucket.marks.serialize(buf, read_bucket_marks_version);
+            bucket.marks.serialize(buf, formats.read_bucket_marks_version, formats.merge_tree_part_info_version);
             writeBinary(bucket.needs_merge, buf);
             if (bucket.needs_merge)
             {

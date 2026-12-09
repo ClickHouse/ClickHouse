@@ -15,6 +15,8 @@ struct DistributedPlanFormats
     UInt64 native_revision = 0;
     /// The version of the marks in the read buckets that the tasks carry.
     UInt64 read_bucket_marks_version = 0;
+    /// The version of the part info in those marks.
+    UInt64 merge_tree_part_info_version = 0;
 };
 
 /// The formats of each value of `distributed_plan_formats_version`, which the initiator sends with every task. A new version is
@@ -24,9 +26,9 @@ static constexpr DistributedPlanFormats DISTRIBUTED_PLAN_FORMATS_BY_VERSION[] = 
     /// 0 is not a version: the value of the setting for the newest one.
     {},
     /// 1: release 26.11, which sends no version and wrote at its `DBMS_TCP_PROTOCOL_VERSION` and `DBMS_PARALLEL_REPLICAS_PROTOCOL_VERSION`.
-    {.native_revision = 54497, .read_bucket_marks_version = 9},
+    {.native_revision = 54497, .read_bucket_marks_version = 9, .merge_tree_part_info_version = 1},
     /// 2: release 26.12.
-    {.native_revision = 54498, .read_bucket_marks_version = 9},
+    {.native_revision = 54498, .read_bucket_marks_version = 9, .merge_tree_part_info_version = 1},
 };
 
 /// The newest version, which this server writes unless `distributed_plan_formats_version` says otherwise.
@@ -34,6 +36,7 @@ static constexpr UInt64 DBMS_DISTRIBUTED_PLAN_FORMATS_VERSION = std::size(DISTRI
 static constexpr DistributedPlanFormats DBMS_DISTRIBUTED_PLAN_FORMATS = DISTRIBUTED_PLAN_FORMATS_BY_VERSION[DBMS_DISTRIBUTED_PLAN_FORMATS_VERSION];
 static_assert(DBMS_DISTRIBUTED_PLAN_FORMATS.native_revision <= DBMS_TCP_PROTOCOL_VERSION);
 static_assert(DBMS_DISTRIBUTED_PLAN_FORMATS.read_bucket_marks_version <= DBMS_PARALLEL_REPLICAS_PROTOCOL_VERSION);
+static_assert(DBMS_DISTRIBUTED_PLAN_FORMATS.merge_tree_part_info_version <= DBMS_MERGE_TREE_PART_INFO_VERSION);
 
 /// The version for a value of `distributed_plan_formats_version`: 0 is the newest. Throws `BAD_ARGUMENTS` for an unknown one.
 UInt64 resolveDistributedPlanFormatsVersion(UInt64 setting_value);
