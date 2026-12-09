@@ -70,53 +70,6 @@ void appendJSONKeyPathComponents(std::string_view key, bool escape_dots_in_keys,
 namespace
 {
 
-/// The paths under a typed path of another type are paths of the same column.
-bool isJSONFunctionPathPrefixEnd(const IDataType & type)
-{
-    switch (removeNullable(removeLowCardinality(type.getPtr()))->getTypeId())
-    {
-        case TypeIndex::Object:
-        case TypeIndex::Map:
-        case TypeIndex::Tuple:
-        case TypeIndex::Array:
-        case TypeIndex::Variant:
-        case TypeIndex::Dynamic:
-            return true;
-        default:
-            return false;
-    }
-}
-
-}
-
-size_t resolveJSONFunctionPathPrefix(const DataTypeObject & type, std::span<const String> components)
-{
-    const auto & typed_paths = type.getTypedPaths();
-    if (typed_paths.empty())
-        return components.size();
-
-    String path;
-    for (size_t i = 0; i != components.size(); ++i)
-    {
-        if (i)
-            path += '.';
-        path += components[i];
-        auto it = typed_paths.find(path);
-        if (it != typed_paths.end() && isJSONFunctionPathPrefixEnd(*it->second))
-            return i + 1;
-    }
-    return components.size();
-}
-
-namespace
-{
-
-bool isBoolType(const IDataType & type)
-{
-    const auto * custom_name = type.getCustomName();
-    return custom_name && (custom_name->getName() == "Bool" || isSimpleAggregateFunctionOfBool(type));
-}
-
 /// What `strncasecmp` returns for keys of the same size, which is how simdjson compares them case-insensitively.
 bool equalsCaseInsensitive(std::string_view left, std::string_view right)
 {
@@ -136,6 +89,64 @@ bool equalsCaseInsensitive(std::string_view left, std::string_view right)
             return true;
     }
     return true;
+}
+
+/// The paths under a typed path of another type are paths of the same column.
+bool isJSONFunctionPathPrefixEnd(const IDataType & type)
+{
+    switch (removeNullable(removeLowCardinality(type.getPtr()))->getTypeId())
+    {
+        case TypeIndex::Object:
+        case TypeIndex::Map:
+        case TypeIndex::Tuple:
+        case TypeIndex::Array:
+        case TypeIndex::Variant:
+        case TypeIndex::Dynamic:
+            return true;
+        default:
+            return false;
+    }
+}
+
+}
+
+size_t resolveJSONFunctionPathPrefix(const DataTypeObject & type, std::span<const String> components, bool case_insensitive)
+{
+    const auto & typed_paths = type.getTypedPaths();
+    if (typed_paths.empty())
+        return components.size();
+
+    String path;
+    for (size_t i = 0; i != components.size(); ++i)
+    {
+        if (i)
+            path += '.';
+        path += components[i];
+        if (case_insensitive)
+        {
+            for (const auto & [typed_path, typed_type] : typed_paths)
+            {
+                if (equalsCaseInsensitive(typed_path, path) && isJSONFunctionPathPrefixEnd(*typed_type))
+                    return i + 1;
+            }
+        }
+        else
+        {
+            auto it = typed_paths.find(path);
+            if (it != typed_paths.end() && isJSONFunctionPathPrefixEnd(*it->second))
+                return i + 1;
+        }
+    }
+    return components.size();
+}
+
+namespace
+{
+
+bool isBoolType(const IDataType & type)
+{
+    const auto * custom_name = type.getCustomName();
+    return custom_name && (custom_name->getName() == "Bool" || isSimpleAggregateFunctionOfBool(type));
 }
 
 String joinPathComponents(std::span<const String> components)

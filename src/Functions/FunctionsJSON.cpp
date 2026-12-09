@@ -473,7 +473,7 @@ private:
                 const bool escape_dots_in_keys = format_settings.json.json_type_escape_dots_in_keys;
 
                 /// The keys of the moves that can make the prefix, split into the path components.
-                size_t max_prefix_moves = case_insensitive ? 0 : moves.size();
+                size_t max_prefix_moves = (case_insensitive && escape_dots_in_keys) ? 0 : moves.size();
                 bool all_keys_are_components = false;
                 if constexpr (name == "JSONKey")
                 {
@@ -517,7 +517,7 @@ private:
                         break;
                 }
 
-                size_t prefix_size = resolveJSONFunctionPathPrefix(type_object, components);
+                size_t prefix_size = resolveJSONFunctionPathPrefix(type_object, components, case_insensitive);
                 if (prefix_size)
                 {
                     String path;
@@ -551,34 +551,45 @@ private:
                         rest_arguments.push_back(arguments[1 + move_index]);
                     }
 
-                    if (all_keys_are_components && rest_moves.empty())
+                    if constexpr (case_insensitive)
                     {
-                        return_last_key = true;
-                        last_key_argument = moves.back().key;
-                    }
-
-                    moves = std::move(rest_moves);
-                    move_arguments = std::move(rest_arguments);
-
-                    if (format_settings.json.type_json_skip_null_typed_paths)
-                    {
-                        /// A NULL typed value is absent, and so is a sub-object whose typed paths are all NULL.
-                        document_column = type_object.extractCombinedSubcolumn(path, document_column, /*skip_null_typed_paths=*/ true);
-                        document_type = type_object.getDynamicType();
-                        document_can_be_absent = true;
+                        /// The prefix is one dotted key of the row, looked up case-insensitively.
+                        rest_moves.insert(rest_moves.begin(), Move(MoveType::ConstKey, path));
+                        rest_arguments.insert(rest_arguments.begin() + 1, arguments[1]);
+                        moves = std::move(rest_moves);
+                        move_arguments = std::move(rest_arguments);
                     }
                     else
                     {
-                        String subcolumn_name = DataTypeObject::getCombinedSubcolumnName(path);
-                        document_column = type_object.getSubcolumn(subcolumn_name, document_column);
-                        document_type = type_object.getSubcolumnType(subcolumn_name);
-                        document_can_be_absent = !type_object.getTypedPaths().contains(path);
-                    }
+                        if (all_keys_are_components && rest_moves.empty())
+                        {
+                            return_last_key = true;
+                            last_key_argument = moves.back().key;
+                        }
 
-                    if constexpr (name == "JSONExtractRaw")
-                    {
-                        if (moves.empty())
-                            return readDocumentAsDynamic(document_column, document_type, col_const != nullptr, result_type, input_rows_count, format_settings);
+                        moves = std::move(rest_moves);
+                        move_arguments = std::move(rest_arguments);
+
+                        if (format_settings.json.type_json_skip_null_typed_paths)
+                        {
+                            /// A NULL typed value is absent, and so is a sub-object whose typed paths are all NULL.
+                            document_column = type_object.extractCombinedSubcolumn(path, document_column, /*skip_null_typed_paths=*/ true);
+                            document_type = type_object.getDynamicType();
+                            document_can_be_absent = true;
+                        }
+                        else
+                        {
+                            String subcolumn_name = DataTypeObject::getCombinedSubcolumnName(path);
+                            document_column = type_object.getSubcolumn(subcolumn_name, document_column);
+                            document_type = type_object.getSubcolumnType(subcolumn_name);
+                            document_can_be_absent = !type_object.getTypedPaths().contains(path);
+                        }
+
+                        if constexpr (name == "JSONExtractRaw")
+                        {
+                            if (moves.empty())
+                                return readDocumentAsDynamic(document_column, document_type, col_const != nullptr, result_type, input_rows_count, format_settings);
+                        }
                     }
                 }
             }

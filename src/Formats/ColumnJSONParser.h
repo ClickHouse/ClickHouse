@@ -36,8 +36,8 @@ void appendJSONKeyPathComponents(std::string_view key, bool escape_dots_in_keys,
 
 /// Of the path `components` in a value of the `JSON` type `type`, the number that address one path of its column: all of
 /// them, or up to and including the first typed path whose value can hold the rest of the path (a `JSON`, a `Map`, a `Tuple`,
-/// ...), because that value is a column of its own type.
-size_t resolveJSONFunctionPathPrefix(const DataTypeObject & type, std::span<const String> components);
+/// ...), because that value is a column of its own type. With `case_insensitive` a typed path matches case-insensitively.
+size_t resolveJSONFunctionPathPrefix(const DataTypeObject & type, std::span<const String> components, bool case_insensitive = false);
 
 /// The `JSONParser` interface (see `DummyJSONParser`) over the rows of a column, so that the JSON functions read the stored
 /// values of a `JSON` or `Dynamic` column without any text. An object is a row of a `ColumnObject` with a path prefix, a named
