@@ -1389,6 +1389,9 @@ std::string_view TransactionPayloadReader::next()
         throw Exception(ErrorCodes::MYSQL_REPLICATION_ERROR, "An event in a TRANSACTION_PAYLOAD_EVENT is truncated");
     if (available == header.event_size && declared_size && size_with_event != *declared_size)
         throw_wrong_size(size_with_event);
+    /// More data follows the event which reaches the declared size: it is not returned (it is usually the commit).
+    if (available > header.event_size && declared_size && size_with_event == *declared_size)
+        throw_wrong_size(size_with_event + 1);
 
     std::string_view res = (decompressor ? std::string_view(buffer).substr(buffer_pos) : input.substr(buffer_pos)).substr(0, header.event_size);
     buffer_pos += header.event_size;

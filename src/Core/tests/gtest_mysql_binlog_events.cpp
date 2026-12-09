@@ -171,6 +171,11 @@ TEST(MySQLTransactionPayloadReader, DeclaredSize)
         EXPECT_TRUE(thrown);
         EXPECT_EQ(readSizes(payload, compression, 40, thrown), (Sizes{30}));
         EXPECT_TRUE(thrown);
+        /// An event reaches the told size, but more events follow it: that event is not returned.
+        EXPECT_EQ(readSizes(payload, compression, 30 + 300000, thrown), (Sizes{30}));
+        EXPECT_TRUE(thrown);
+        EXPECT_EQ(readSizes(payload, compression, 30, thrown), Sizes{});
+        EXPECT_TRUE(thrown);
         EXPECT_EQ(readSizes(payload, compression, 0, thrown), Sizes{});
         EXPECT_TRUE(thrown);
     }
