@@ -19,7 +19,8 @@ class RPNBuilderFunctionTreeNode;
   * Otherwise the spelling alone does not identify the constant: `toUInt128(1)` is spelled `'1'`, like the `String`, and `toInt64(-1)`
   * is spelled `-1`, like the `Int8`. A function such as `cityHash64` returns another value for each of them, so such a constant is
   * named `_CAST(<spelling>, '<type>')`. An array or tuple literal has the type derived from its elements, e.g. `[0, 1, 2]` for `Array(UInt8)`.
-  * A map, and an array or tuple with more than 100 elements, is named `_CAST(__hash_<high>_<low>, '<type>')` by the hash of its value.
+  * An array or tuple with more than 100 elements is named by the hash of its value, as `ASTLiteral` names it: `__array_<low>_<high>`.
+  * A map is named `_CAST(__hash_<high>_<low>, '<type>')`.
   * The literal spelling is what the key and index column names have, as they are formatted from the AST.
   * `LowCardinality`, and `Nullable` of a value that is not NULL, do not change the name, e.g. `toNullable(19)` is named `19`.
   */

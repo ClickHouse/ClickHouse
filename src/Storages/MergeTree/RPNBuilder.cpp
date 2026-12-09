@@ -10,6 +10,7 @@
 #include <DataTypes/FieldToDataType.h>
 #include <DataTypes/getLeastSupertype.h>
 
+#include <Common/FieldVisitorHash.h>
 #include <Common/quoteString.h>
 
 #include <Common/SipHash.h>
@@ -179,12 +180,8 @@ String getConstantNameForIndexAnalysis(const IColumn & constant_column, const Da
     if (which.isNothing())
         return "_CAST(NULL, 'Nothing')";
 
-    /// Like `ASTLiteral`, name an array or a tuple with more than 100 elements by its hash: spelling it is expensive. A map is
-    /// spelled like an array of tuples, so it is never spelled like a literal, and only the uniqueness of its name matters.
-    static constexpr size_t max_spelled_elements = 100;
-    if ((which.isArray() && assert_cast<const ColumnArray &>(constant).getOffsets()[0] > max_spelled_elements)
-        || (which.isTuple() && assert_cast<const DataTypeTuple &>(*type).getElements().size() > max_spelled_elements)
-        || which.isMap())
+    /// A map is spelled like an array of tuples, so it is never spelled like a literal, and only the uniqueness of its name matters.
+    if (which.isMap())
     {
         SipHash hash;
         constant.updateHashWithValue(0, hash);
@@ -192,8 +189,28 @@ String getConstantNameForIndexAnalysis(const IColumn & constant_column, const Da
         return fmt::format("_CAST(__hash_{}_{}, {})", high, low, quoteString(type->getName()));
     }
 
+    auto literal_type = getTypeOfLiteral(constant, 0, type);
+    const bool is_literal = literal_type && literal_type->equals(*type);
+
+    /// `ASTLiteral` names an array or a tuple with more than 100 elements by the hash of its `Field`, because spelling it is expensive.
+    /// Use the same name, so that the key `cityHash64(x, [0, ..., 100])` matches.
+    static constexpr size_t max_spelled_elements = 100;
+    if ((which.isArray() && assert_cast<const ColumnArray &>(constant).getOffsets()[0] > max_spelled_elements)
+        || (which.isTuple() && assert_cast<const DataTypeTuple &>(*type).getElements().size() > max_spelled_elements))
+    {
+        SipHash hash;
+        applyVisitor(FieldVisitorHash(hash), constant[0]);
+        UInt64 low = 0;
+        UInt64 high = 0;
+        hash.get128(low, high);
+        String hashed_name = fmt::format("{}{}_{}", which.isArray() ? "__array_" : "__tuple_", low, high);
+        if (is_literal)
+            return hashed_name;
+        return fmt::format("_CAST({}, {})", hashed_name, quoteString(type->getName()));
+    }
+
     String spelling = constant.getValueName(0, {});
-    if (auto literal_type = getTypeOfLiteral(constant, 0, type); literal_type && literal_type->equals(*type))
+    if (is_literal)
         return spelling;
 
     return fmt::format("_CAST({}, {})", spelling, quoteString(type->getName()));
