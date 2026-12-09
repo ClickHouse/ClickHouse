@@ -1304,6 +1304,104 @@ static void tryPushWindowBelowSortedGather(QueryPlan::Node & subtree_root, const
         window_name, bucket_count, fmt::join(partition_names, ", "));
 }
 
+/// A keyed scatter above a single-node merge of partial aggregation states sends every partial state
+/// to one node, finalizes it, and hashes the finalized groups out again:
+///
+///   ScatterExchange (hash K, 1 -> N)            Expression?
+///     Expression?                                 MergingAggregated (final)
+///       MergingAggregated (final)        =>         ShuffleExchange (hash K, M -> N)
+///         GatherExchange (M -> 1)                     Aggregating (partial)
+///           Aggregating (partial)
+///
+/// When every key in `K` passes unchanged from a `GROUP BY` key, all partial states of each group
+/// hash to the same destination bucket, so each bucket merges complete groups in parallel.
+static void tryShufflePartialAggregationBeforeKeyedScatter(
+    QueryPlan::Node & node, const QueryPlanOptimizationSettings & optimization_settings)
+{
+    if (!optimization_settings.distributed_plan_partial_aggregation_before_shuffle
+        || optimization_settings.enable_cascades_optimizer)
+        return;
+    if (node.children.size() != 1)
+        return;
+
+    const auto * scatter = typeid_cast<const ScatterExchangeStep *>(node.step.get());
+    if (!scatter || scatter->getKeys().empty() || scatter->getResultBucketCount() <= 1)
+        return;
+
+    QueryPlan::Node * top = node.children.front();
+    QueryPlan::Node * merge_node = top;
+    while (merge_node->children.size() == 1 && typeid_cast<const ExpressionStep *>(merge_node->step.get()))
+        merge_node = merge_node->children.front();
+
+    auto * merge = typeid_cast<MergingAggregatedStep *>(merge_node->step.get());
+    if (!merge || merge_node->children.size() != 1 || !merge->isFinal() || merge->isGroupingSets()
+        || merge->shouldProduceResultsInBucketOrder() || merge->memoryBoundMergingWillBeUsed())
+        return;
+
+    const auto & params = merge->getParams();
+    if (params.keys.empty() || params.overflow_row || params.max_rows_to_group_by != 0)
+        return;
+
+    auto * gather_node = merge_node->children.front();
+    const auto * gather = typeid_cast<const GatherExchangeStep *>(gather_node->step.get());
+    if (!gather || gather_node->children.size() != 1 || gather->getSourceBucketCount() <= 1 || gather->getMaintainSortDescription())
+        return;
+
+    auto * partial_node = gather_node->children.front();
+    auto * partial = typeid_cast<AggregatingStep *>(partial_node->step.get());
+    if (!partial || partial->isFinal() || partial->isGroupingSets() || partial->inOrder() || partial->explicitSortingRequired())
+        return;
+
+    const auto & partial_params = partial->getParams();
+    if (partial_params.keys != params.keys || partial_params.overflow_row || partial_params.max_rows_to_group_by != 0)
+        return;
+
+    Names shuffle_keys = scatter->getKeys();
+    QueryPlan::Node * peeled = top;
+    if (!peelPassThroughExpressions(peeled, shuffle_keys, std::numeric_limits<size_t>::max()) || peeled != merge_node)
+        return;
+
+    const auto & scatter_header = *scatter->getOutputHeader();
+    const auto & partial_header = *partial->getOutputHeader();
+    const auto & hash_casts = scatter->getHashCastTypes();
+    for (size_t i = 0; i < shuffle_keys.size(); ++i)
+    {
+        const auto & scatter_key = scatter->getKeys()[i];
+        const auto & partial_key = shuffle_keys[i];
+        if (!scatter_header.has(scatter_key) || !partial_header.has(partial_key))
+            return;
+        if (std::find(params.keys.begin(), params.keys.end(), partial_key) == params.keys.end())
+            return;
+
+        const auto & partial_type = *partial_header.getByName(partial_key).type;
+        if (!partial_type.equals(*scatter_header.getByName(scatter_key).type)
+            || keyTypeBreaksHashSharding(partial_type)
+            || (!hash_casts.empty() && hash_casts[i] && keyTypeBreaksHashSharding(*hash_casts[i])))
+            return;
+    }
+
+    /// `merge` is no longer memory-efficient, so `partial` no longer needs to serialize its output
+    /// into one bucket-ordered stream.
+    partial->setProduceResultsInBucketOrder(false);
+
+    auto shuffle = std::make_unique<ShuffleExchangeStep>(
+        partial->getOutputHeader(),
+        shuffle_keys,
+        gather->getSourceBucketCount(),
+        scatter->getResultBucketCount(),
+        hash_casts);
+    shuffle->setStepDescription(
+        fmt::format("by hash([{}])", fmt::join(shuffle_keys, ", ")), optimization_settings.max_step_description_length);
+    gather_node->step = std::move(shuffle);
+
+    auto merged = merge->cloneWithoutMemoryEfficientAggregation();
+    merged->setStepDescription(*merge);
+    merge_node->step = std::move(merged);
+
+    node.step = std::move(top->step);
+    node.children = std::move(top->children);
+}
+
 /// 1. Moves exchanges where possible to parallelize more work. Example: if there is a Filter step on top of an GatherExchange step
 /// then filter step can be moved below the exchange step to allow parallel processing.
 /// 2. Removes unnecessary exchanges. Example: if there is a ShuffleExchange step on top of another exchange step then child
@@ -1387,6 +1485,7 @@ void optimizeExchanges(QueryPlan::Node & root, const QueryPlanOptimizationSettin
                 }
             }
 
+            tryShufflePartialAggregationBeforeKeyedScatter(*frame.node, optimization_settings);
             tryReplaceScatterGatherWithShuffle(frame.node);
 
             if (const auto * shuffle = dynamic_cast<const ShuffleExchangeStep *>(frame.node->step.get()))
