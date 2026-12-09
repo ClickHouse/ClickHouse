@@ -24,4 +24,18 @@ SELECT * FROM t;
 
 SET iceberg_delete_data_on_drop = 1;
 DROP TABLE t SYNC;
+
+-- The same with `PARTITION BY`, whose column names `ALTER` looks up in the metadata.
+SET iceberg_delete_data_on_drop = 0;
+CREATE TABLE t_partitioned (x Int64)
+ENGINE = IcebergLocal((SELECT concat(path, 'partitioned/') FROM iceberg_path))
+PARTITION BY x;
+INSERT INTO t_partitioned VALUES (2);
+
+ALTER TABLE t_partitioned MODIFY SETTING iceberg_use_version_hint = 1;
+ALTER TABLE t_partitioned RESET SETTING iceberg_use_version_hint;
+SELECT * FROM t_partitioned;
+
+SET iceberg_delete_data_on_drop = 1;
+DROP TABLE t_partitioned SYNC;
 DROP TABLE iceberg_path;

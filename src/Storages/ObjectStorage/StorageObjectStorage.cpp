@@ -1541,8 +1541,9 @@ void StorageObjectStorage::alter(const AlterCommands & params, ContextPtr contex
     };
     /// The stored `PARTITION BY` has the names of the columns when it was stored, and another writer may have renamed them
     /// since. The columns are already refreshed, so give it the current names, which the data lake finds by column identity.
+    /// A settings-only `ALTER` is skipped: it does not refresh the metadata, and the lookup would read it with the old settings.
     ASTPtr current_data_lake_partition_by = data_lake_partition_by;
-    if (current_data_lake_partition_by)
+    if (current_data_lake_partition_by && !params.isSettingsAlter())
     {
         if (auto external_metadata = configuration->getExternalMetadata())
         {
