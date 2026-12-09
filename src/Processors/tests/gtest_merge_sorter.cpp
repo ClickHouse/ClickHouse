@@ -2,17 +2,26 @@
 
 #include <algorithm>
 #include <bit>
+#include <functional>
+#include <limits>
+#include <tuple>
+#include <vector>
 
 #include <Columns/ColumnConst.h>
+#include <Columns/ColumnMap.h>
 #include <Columns/ColumnReplicated.h>
 #include <Columns/ColumnSparse.h>
+#include <Columns/ColumnTuple.h>
 #include <Columns/ColumnsNumber.h>
 #include <Common/assert_cast.h>
 #include <Core/Block.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeFixedString.h>
+#include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
+#include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeUUID.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Processors/Transforms/SortingTransform.h>
@@ -370,5 +379,77 @@ TEST(MergeSorter, FixedSizeColumnsGrowTogether)
             }
         }
         EXPECT_EQ(index, expected.size());
+    }
+}
+
+TEST(MergeSorter, ByteSizeOfMergedRowsDoesNotCountReplicatedColumnWithArray)
+{
+    /// A chunk may hold `Replicated` the column the header shows plain. Counting it by `IColumn::byteSizeAt` would
+    /// visit an `Array` in it element by element: such a column is not counted, any other exactly.
+    const auto low_cardinality_string = []
+    { return std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()); };
+    const auto array_of_empty_tuples = []
+    { return std::make_shared<DataTypeArray>(std::make_shared<DataTypeTuple>(DataTypes{})); };
+    const auto array_of_strings = [] { return std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()); };
+    const auto string_map = []
+    { return std::make_shared<DataTypeMap>(std::make_shared<DataTypeString>(), std::make_shared<DataTypeString>()); };
+    const auto tuple_of = [](const DataTypes & elements) { return std::make_shared<DataTypeTuple>(elements); };
+    const Tuple with_array{Array{Tuple{}, Tuple{}}, Field("a")};
+    /// Appends one row to a column.
+    const auto value_of = [](const Field & value) { return [value](IColumn & column) { column.insert(value); }; };
+    /// `ColumnMap::insert(const Field &)` does not take a `Map` field: the row goes into the nested `Array`.
+    const auto map_value = [](IColumn & column)
+    {
+        auto & map = assert_cast<ColumnTuple &>(column).getColumn(0);
+        assert_cast<ColumnMap &>(map).getNestedColumn().insert(Array{Tuple{Field("k"), Field("v")}});
+    };
+
+    /// The type, a row of it, and whether its `Replicated` copy is counted. Alongside an `Array`, a `LowCardinality`
+    /// field makes a `Tuple` be counted by `byteSizeAt` rather than by offsets.
+    const std::vector<std::tuple<DataTypePtr, std::function<void(IColumn &)>, bool>> cases{
+        {array_of_empty_tuples(), value_of(Array{Tuple{}}), false},
+        {tuple_of({std::make_shared<DataTypeString>(), low_cardinality_string()}),
+            value_of(Tuple{Field("s"), Field("a")}), true},
+        {tuple_of({array_of_empty_tuples(), low_cardinality_string()}), value_of(with_array), false},
+        {tuple_of({array_of_strings(), low_cardinality_string()}),
+            value_of(Tuple{Array{Field("x")}, Field("a")}), false},
+        {tuple_of({string_map(), low_cardinality_string()}), map_value, false},
+        {std::make_shared<DataTypeNullable>(tuple_of({array_of_empty_tuples(), low_cardinality_string()})),
+            value_of(with_array), false},
+        {tuple_of({tuple_of({array_of_empty_tuples()}), low_cardinality_string()}),
+            value_of(Tuple{Tuple{Array{Tuple{}}}, Field("a")}), false}};
+
+    const size_t not_counted = std::numeric_limits<size_t>::max();
+    for (const auto & [type, append, counted] : cases)
+    {
+        SCOPED_TRACE(type->getName());
+        const auto header = std::make_shared<const Block>(Block{
+            ColumnWithTypeAndName(std::make_shared<DataTypeUInt64>(), "key"),
+            ColumnWithTypeAndName(type, "value")});
+        const size_t rows = 4;
+        auto plain = type->createColumn();
+        for (size_t row = 0; row < rows; ++row)
+            append(*plain);
+        const ColumnPtr key = ColumnUInt64::create(rows, 1);
+
+        size_t expected = 0;
+        for (size_t row = 0; row < rows; ++row)
+            expected += key->byteSizeAt(row) + plain->byteSizeAt(row);
+
+        Chunks chunks;
+        chunks.emplace_back(Columns{key, std::move(plain)}, rows);
+        EXPECT_EQ(MergeSorter::byteSizeOfMergedRows(*header, chunks, ascending(), rows, not_counted), expected);
+
+        /// The same column `Replicated`: one row nested, every index zero.
+        auto nested = type->createColumn();
+        append(*nested);
+        auto indexes = ColumnUInt8::create();
+        for (size_t row = 0; row < rows; ++row)
+            indexes->insert(0);
+        chunks.clear();
+        chunks.emplace_back(Columns{key, ColumnReplicated::create(std::move(nested), std::move(indexes))}, rows);
+        EXPECT_EQ(
+            MergeSorter::byteSizeOfMergedRows(*header, chunks, ascending(), rows, not_counted),
+            counted ? expected : not_counted);
     }
 }

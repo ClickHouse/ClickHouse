@@ -271,7 +271,7 @@ namespace
     Counting countingOfWrapped(const IColumn & nested)
     {
         const Counting nested_counting = countingOf(nested);
-        if (nested_counting == Counting::NotAtAll || (nested_counting == Counting::ByOffsets && holdsArray(nested)))
+        if (nested_counting == Counting::NotAtAll || holdsArray(nested))
             return Counting::NotAtAll;
         return Counting::ByByteSizeAt;
     }
