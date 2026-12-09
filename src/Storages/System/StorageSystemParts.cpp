@@ -1,6 +1,7 @@
 #include <atomic>
 #include <Storages/System/SystemTableSourceRegistry.h>
 #include <memory>
+#include <optional>
 #include <string_view>
 #include <Interpreters/MergeTreeTransaction.h>
 #include <Storages/System/StorageSystemParts.h>
@@ -16,6 +17,7 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/MergeTreeTransaction/VersionMetadata.h>
 #include <Interpreters/ProcessList.h>
+#include <Storages/MergeTree/MergeTreeIndices.h>
 
 
 namespace
@@ -97,6 +99,7 @@ Name of the data part. The part naming structure can be used to determine many a
         {"secondary_indices_compressed_bytes",          std::make_shared<DataTypeUInt64>(),    "Total size of compressed data for secondary indices in the data part. All the auxiliary files (for example, files with marks) are not included."},
         {"secondary_indices_uncompressed_bytes",        std::make_shared<DataTypeUInt64>(),    "Total size of uncompressed data for secondary indices in the data part. All the auxiliary files (for example, files with marks) are not included."},
         {"secondary_indices_marks_bytes",               std::make_shared<DataTypeUInt64>(),    "The size of the file with marks for secondary indices."},
+        {"secondary_indices_materialized",              std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()), "The names of the secondary (data skipping) indices that are materialized in this data part. A secondary index declared on the table is only listed here for parts in which it has actually been written; an index added with `ALTER TABLE ... ADD INDEX` but not yet materialized into existing parts (see `ALTER TABLE ... MATERIALIZE INDEX`) is absent for those parts. The check follows the table's current `escape_index_filenames` setting, matching what the read path can actually use: after that setting is changed, an index written into an older part under the previous filename policy is reported as absent until it is rewritten with `ALTER TABLE ... MATERIALIZE INDEX`. An index whose name contains `/` on a table with `escape_index_filenames = 0` (a legacy state that can no longer be reached by `ALTER`) is reported as absent, although queries that use it fail with an exception instead of skipping it. Only index data that the part owns is counted, so an index file left in the part directory but missing from `checksums.txt` is reported as absent as well, and a multistream index (such as `text`) is only listed when the part holds every one of its streams together with their marks files."},
         {"modification_time",                           std::make_shared<DataTypeDateTime>(),  "The time the directory with the data part was modified. This usually corresponds to the time of data part creation."},
         {"remove_time",                                 std::make_shared<DataTypeDateTime>(),  "The time when the data part became inactive."},
         {"refcount",                                    std::make_shared<DataTypeUInt32>(),    "The number of places where the data part is used. A value greater than 2 indicates that the data part is used in queries or merges."},
@@ -165,6 +168,18 @@ Name of the data part. The part naming structure can be used to determine many a
 {
 }
 
+struct StorageSystemParts::PartsProcessingState : StorageProcessingState
+{
+    /// The skip-index objects of the table, built on first use for the `secondary_indices_materialized` column.
+    std::optional<MergeTreeIndices> skip_indices;
+};
+
+StorageSystemPartsBase::StorageProcessingStatePtr StorageSystemParts::prepareStorage(
+    ContextPtr /*context*/, const StoragesInfo & /*info*/, const std::vector<UInt8> & /*columns_mask*/)
+{
+    return std::make_unique<PartsProcessingState>();
+}
+
 void StorageSystemParts::processPart(
     ContextPtr context,
     MutableColumns & columns,
@@ -231,6 +246,33 @@ void StorageSystemParts::processPart(
         columns[res_index++]->insert(get_secondary_indexes_size().data_uncompressed);
     if (columns_mask[src_index++])
         columns[res_index++]->insert(get_secondary_indexes_size().marks);
+    if (columns_mask[src_index++])
+    {
+        /// The lookup deliberately uses the table's current `escape_index_filenames` policy:
+        /// an index file written under the other policy is invisible to the read path as well,
+        /// so reporting such an index as materialized would be a false positive. For the same
+        /// reason it uses `hasMaterializedSecondaryIndex` rather than `hasSecondaryIndex`:
+        /// only index data the part owns (per `checksums.txt`, or inside `skp_idx.packed`)
+        /// counts, never an orphan file left in the part directory, and every substream the
+        /// reader would open has to be there.
+        auto & parts_state = static_cast<PartsProcessingState &>(storage_state);
+        if (!parts_state.skip_indices)
+        {
+            /// The skip-index objects of the table, built once for all its parts: `hasMaterializedSecondaryIndex`
+            /// needs the concrete index type to know which substreams the read path would open.
+            auto metadata_snapshot = info.storage->getInMemoryMetadataPtr(context, false);
+            parts_state.skip_indices = MergeTreeIndexFactory::instance().getMany(
+                metadata_snapshot, metadata_snapshot->secondary_indices, *info.data->getSettings());
+        }
+
+        Array materialized_indices;
+        for (const auto & skip_index : *parts_state.skip_indices)
+        {
+            if (part->hasMaterializedSecondaryIndex(*skip_index))
+                materialized_indices.push_back(skip_index->index.name);
+        }
+        columns[res_index++]->insert(materialized_indices);
+    }
     if (columns_mask[src_index++])
         columns[res_index++]->insert(static_cast<UInt64>(part->modification_time));
 
