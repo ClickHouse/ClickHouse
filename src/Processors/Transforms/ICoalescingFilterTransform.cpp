@@ -9,7 +9,7 @@ ICoalescingFilterTransform::ICoalescingFilterTransform(SharedHeader header, Chun
     : ISimpleTransform(header, header, true)
 {
     if (coalesce.rows)
-        coalescer.emplace(coalesce);
+        coalescer.emplace(*header, coalesce);
 }
 
 IProcessor::Status ICoalescingFilterTransform::prepare()

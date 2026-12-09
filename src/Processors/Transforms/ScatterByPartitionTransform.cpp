@@ -77,7 +77,7 @@ std::shared_ptr<ScatterByPartitionTransform> ScatterByPartitionTransform::create
     if (window && RecentKeysFilter::supports(*header, key_columns_, *window))
         transform->recent_keys_filter = std::make_unique<RecentKeysFilter>(*header, std::move(key_columns_), *window);
     if (coalesce_.rows)
-        transform->coalescer.emplace(coalesce_);
+        transform->coalescer.emplace(*header, coalesce_);
     return transform;
 }
 

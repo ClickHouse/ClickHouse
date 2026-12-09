@@ -1,7 +1,11 @@
 #pragma once
 
+#include <Common/VectorWithMemoryTracking.h>
+#include <Core/Block_fwd.h>
 #include <Processors/Chunk.h>
 #include <base/types.h>
+
+#include <utility>
 
 namespace DB
 {
@@ -16,6 +20,8 @@ namespace DB
 /// flowing or that its consumer waits for the whole input anyway. A transform that keeps at least one input
 /// row in `MAX_INPUT_BLOCKS` releases chunks of the target size. Example: with a target of 1000 rows, a
 /// transform that keeps one row in 100 releases a chunk of about 160 rows after every 16000 input rows.
+/// A column that is constant in the header stays constant in the released chunks, because joining it would
+/// copy its value into every row: 8192 rows of a 100 KB constant would take 800 MB.
 class ChunkCoalescer
 {
 public:
@@ -27,8 +33,9 @@ public:
         UInt64 bytes = 0;
     };
 
-    /// The caller guarantees a nonzero `target_.rows`.
-    explicit ChunkCoalescer(Target target_) : target(target_) { }
+    /// The caller guarantees a nonzero `target_.rows`, and that every chunk has the columns of `header`, with
+    /// the values of `header` in its constant columns, as every chunk of a stream with that header does.
+    ChunkCoalescer(const Block & header, Target target_);
 
     /// Holds the rows of `chunk`, which the transform kept from `input_rows` input rows, and returns whether
     /// the held chunks are due. A chunk without rows only counts its input rows. The caller guarantees that
@@ -45,6 +52,9 @@ private:
     static constexpr UInt64 MAX_INPUT_BLOCKS = 16;
 
     const Target target;
+    /// The columns that are constant in the header, with their positions in ascending order. `release` leaves
+    /// them out of the join and resizes them to the joined rows.
+    VectorWithMemoryTracking<std::pair<size_t, ColumnPtr>> constants;
     Chunks chunks;
     UInt64 rows = 0;
     UInt64 bytes = 0;
