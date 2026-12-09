@@ -101,6 +101,7 @@ class DictGetTupleElementVisitor : public InDepthQueryTreeVisitorWithContext<Dic
 {
 public:
     using Base = InDepthQueryTreeVisitorWithContext<DictGetTupleElementVisitor>;
+    static constexpr bool collects_group_by_key_readers = true;
     using Base::Base;
 
     void enterImpl(QueryTreeNodePtr & node)

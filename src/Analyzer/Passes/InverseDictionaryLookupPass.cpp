@@ -489,6 +489,7 @@ class InverseDictionaryLookupVisitor : public InDepthQueryTreeVisitorWithContext
 {
 public:
     using Base = InDepthQueryTreeVisitorWithContext<InverseDictionaryLookupVisitor>;
+    static constexpr bool collects_group_by_key_readers = true;
     using Base::Base;
 
     void enterImpl(QueryTreeNodePtr & node)

@@ -208,12 +208,15 @@ bool isGroupByKeyAfterAggregation(const QueryTreeNodePtr & node, const QueryTree
     return std::ranges::any_of(group_by_keys, [&](const auto & key) { return compareGroupByKeys(node, key); });
 }
 
-std::unordered_set<QueryTreeNodePtr> collectGroupByKeyReaders(const QueryNode & query_node)
+std::unordered_set<QueryTreeNodePtr> collectGroupByKeyReaders(QueryNode & query_node)
 {
     auto function_keys = getGroupByKeys(query_node);
     std::erase_if(function_keys, [](const auto & key) { return key->getNodeType() != QueryTreeNodeType::FUNCTION; });
     if (function_keys.empty())
         return {};
+
+    /// A reader in a filter would lose the rewrites of the filter.
+    copyFiltersSharingNodes(query_node, /*keep_subqueries=*/ true);
 
     /// Two clauses can share one node, so the clauses computed before aggregation are found by their slots in the query.
     const std::array clauses_before_aggregation{&query_node.getJoinTreeNode(), &query_node.getPrewhere(), &query_node.getWhere()};

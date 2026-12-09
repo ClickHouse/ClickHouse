@@ -33,3 +33,5 @@ b	2
 WHERE
 b	2
 1
+WHERE, an alias used before and after aggregation
+1

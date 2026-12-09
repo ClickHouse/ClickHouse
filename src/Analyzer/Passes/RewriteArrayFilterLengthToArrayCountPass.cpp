@@ -21,6 +21,7 @@ class RewriteArrayFilterLengthToArrayCountVisitor : public InDepthQueryTreeVisit
 {
 public:
     using Base = InDepthQueryTreeVisitorWithContext<RewriteArrayFilterLengthToArrayCountVisitor>;
+    static constexpr bool collects_group_by_key_readers = true;
     using Base::Base;
 
     void enterImpl(QueryTreeNodePtr & node)

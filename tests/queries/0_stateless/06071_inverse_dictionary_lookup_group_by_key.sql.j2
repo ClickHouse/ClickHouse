@@ -35,4 +35,7 @@ SELECT 'WHERE';
 SELECT dictGet(dict, 'name', number) AS v, count() FROM numbers(6) WHERE v = 'b' GROUP BY v HAVING v = 'b';
 SELECT count() FROM (EXPLAIN QUERY TREE run_passes = 1 SELECT dictGet(dict, 'name', number) AS v, count() FROM numbers(6) WHERE v = 'b' GROUP BY v HAVING v = 'b') WHERE explain LIKE '%function_name: in,%';
 
+SELECT 'WHERE, an alias used before and after aggregation';
+SELECT count() FROM (EXPLAIN QUERY TREE run_passes = 1 SELECT dictGet(dict, 'name', number) AS v, v = 'b' AS p, count() FROM numbers(6) WHERE p GROUP BY v HAVING p) WHERE explain LIKE '%function_name: in,%';
+
 DROP DICTIONARY dict;

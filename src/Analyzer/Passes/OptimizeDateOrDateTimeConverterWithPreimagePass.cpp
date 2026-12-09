@@ -32,6 +32,7 @@ class OptimizeDateOrDateTimeConverterWithPreimageVisitor
 {
 public:
     using Base = InDepthQueryTreeVisitorWithContext<OptimizeDateOrDateTimeConverterWithPreimageVisitor>;
+    static constexpr bool collects_group_by_key_readers = true;
 
     explicit OptimizeDateOrDateTimeConverterWithPreimageVisitor(ContextPtr context) : Base(std::move(context)) { }
 

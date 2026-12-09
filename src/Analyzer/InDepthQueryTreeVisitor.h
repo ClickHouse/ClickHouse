@@ -1,7 +1,5 @@
 #pragma once
 
-#include <optional>
-
 #include <base/scope_guard.h>
 
 #include <Common/Exception.h>
@@ -137,17 +135,15 @@ public:
         return subquery_depth;
     }
 
+    /// A visitor that calls `readsGroupByKey` sets it to true.
+    static constexpr bool collects_group_by_key_readers = false;
+
     /// Returns true if `node` is a reader of a `GROUP BY` key of its query, see `collectGroupByKeyReaders`.
     /// A rewrite that replaces a function with an expression of the arguments of its argument must skip a reader.
     [[nodiscard]] bool readsGroupByKey(const QueryTreeNodePtr & node) const
     {
-        if (query_scopes.empty())
-            return false;
-
-        auto & [query_node, group_by_key_readers] = query_scopes.back();
-        if (!group_by_key_readers)
-            group_by_key_readers = collectGroupByKeyReaders(query_node->template as<QueryNode &>());
-        return group_by_key_readers->contains(node);
+        static_assert(Derived::collects_group_by_key_readers);
+        return !group_by_key_readers.empty() && group_by_key_readers.back().contains(node);
     }
 
     void visit(VisitQueryTreeNodeType & query_tree_node)
@@ -155,8 +151,10 @@ public:
         /// Only a query or a union node changes the context and the subquery depth.
         if (auto * query_node = query_tree_node->template as<QueryNode>())
         {
-            query_scopes.emplace_back(query_tree_node);
-            SCOPE_EXIT(query_scopes.pop_back());
+            /// Collected before the visit of the query, because the collection can copy the filters of the query.
+            group_by_key_readers.emplace_back(
+                Derived::collects_group_by_key_readers ? collectGroupByKeyReaders(*query_node) : std::unordered_set<QueryTreeNodePtr>{});
+            SCOPE_EXIT(group_by_key_readers.pop_back());
             visitSubqueryNode(query_tree_node, query_node->getContext());
         }
         else if (auto * union_node = query_tree_node->template as<UnionNode>())
@@ -243,17 +241,10 @@ private:
         }
     }
 
-    struct QueryScope
-    {
-        QueryTreeNodePtr query_node;
-        /// Collected on the first call of `readsGroupByKey` in this query, before the visitor rewrites a node.
-        std::optional<std::unordered_set<QueryTreeNodePtr>> group_by_key_readers;
-    };
-
     ContextPtr current_context;
     size_t subquery_depth = 0;
-    /// The enclosing queries, innermost last.
-    mutable std::vector<QueryScope> query_scopes;
+    /// `collectGroupByKeyReaders` of the enclosing queries, innermost last.
+    std::vector<std::unordered_set<QueryTreeNodePtr>> group_by_key_readers;
 };
 
 }

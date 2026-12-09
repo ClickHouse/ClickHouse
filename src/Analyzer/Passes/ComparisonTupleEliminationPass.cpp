@@ -77,6 +77,7 @@ class ComparisonTupleEliminationPassVisitor : public InDepthQueryTreeVisitorWith
 {
 public:
     using Base = InDepthQueryTreeVisitorWithContext<ComparisonTupleEliminationPassVisitor>;
+    static constexpr bool collects_group_by_key_readers = true;
     using Base::Base;
 
     static bool needChildVisit(QueryTreeNodePtr & parent, QueryTreeNodePtr & child)

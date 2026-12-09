@@ -1896,6 +1896,7 @@ class LogicalExpressionOptimizerVisitor : public InDepthQueryTreeVisitorWithCont
 {
 public:
     using Base = InDepthQueryTreeVisitorWithContext<LogicalExpressionOptimizerVisitor>;
+    static constexpr bool collects_group_by_key_readers = true;
 
     enum class Mode : uint8_t
     {

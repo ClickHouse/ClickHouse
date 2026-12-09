@@ -91,3 +91,11 @@ PREWHERE and(greaterOrEquals(__table1.d, '2020-01-01'), less(__table1.d, '2021-0
 WHERE and(greaterOrEquals(__table1.d, '2020-01-01'), less(__table1.d, '2021-01-01'))
 GROUP BY toYear(__table1.d)
 HAVING equals(toYear(__table1.d), 2020)
+WHERE, an alias used before and after aggregation
+SELECT
+    toYear(__table1.d) AS y,
+    count() AS `count()`
+FROM default.dates AS __table1
+WHERE or(and(greaterOrEquals(__table1.d, '2020-01-01'), less(__table1.d, '2021-01-01')), and(greaterOrEquals(__table1.d, '2021-01-01'), less(__table1.d, '2022-01-01')))
+GROUP BY toYear(__table1.d)
+HAVING or(equals(toYear(__table1.d), 2020), equals(toYear(__table1.d), 2021))

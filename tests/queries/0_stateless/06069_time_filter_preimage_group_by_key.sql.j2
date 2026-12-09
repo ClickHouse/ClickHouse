@@ -54,4 +54,9 @@ EXPLAIN SYNTAX run_query_tree_passes = 1
 SELECT toYear(d) AS y, countIf(y = 2020) FROM dates PREWHERE y = 2020 WHERE y = 2020 GROUP BY y HAVING y = 2020
 FORMAT TSVRaw;
 
+SELECT 'WHERE, an alias used before and after aggregation';
+EXPLAIN SYNTAX run_query_tree_passes = 1
+WITH (toYear(d) = 2020 OR toYear(d) = 2021) AS c SELECT toYear(d) AS y, count() FROM dates WHERE c GROUP BY y HAVING c
+FORMAT TSVRaw;
+
 DROP TABLE dates;
