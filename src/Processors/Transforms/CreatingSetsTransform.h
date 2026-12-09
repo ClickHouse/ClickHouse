@@ -9,7 +9,6 @@
 #include <Interpreters/Set.h>
 #include <Interpreters/SetSpillable.h>
 #include <Common/Logger.h>
-#include <Common/Stopwatch.h>
 
 #include <Poco/Logger.h>
 
@@ -21,11 +20,16 @@ struct Progress;
 using ProgressCallback = std::function<void(const Progress & progress)>;
 
 class PushingPipelineExecutor;
+class SetBuildState;
 
 /// This processor creates set during execution.
 /// Don't return any data. Sets are created when Finish status is returned.
 /// In general, several work() methods need to be called to finish.
 /// Independent processors is created for each subquery.
+///
+/// It fills the set alone, and the external table of the set when it has one. A set that an adaptive build
+/// can build (see `IAdaptiveSetBuilder`) is built by the `AdaptiveCreatingSetsTransform` of each stream
+/// instead.
 class CreatingSetsTransform final : public IAccumulatingTransform
 {
 public:
@@ -50,25 +54,16 @@ public:
 
 private:
     SetAndKeyPtr set_and_key;
+    std::unique_ptr<SetBuildState> build_state;
     SetSpillables set_spillables;
-    std::optional<std::promise<SetPtr>> promise_to_build;
 
     QueryPipeline table_out;
     std::unique_ptr<PushingPipelineExecutor> executor;
-    UInt64 read_rows = 0;
-    bool set_from_cache = false;
-    Stopwatch watch;
 
     bool done_with_set = true;
     bool done_with_table = true;
 
     SizeLimits network_transfer_limits;
-    PreparedSetsCachePtr prepared_sets_cache;
-
-    SetSpillSettings spill_settings;
-
-    /// See `CreatingSetStep::recoverable_build`.
-    bool recoverable_build = false;
 
     size_t rows_to_transfer = 0;
     size_t bytes_to_transfer = 0;
@@ -80,7 +75,6 @@ private:
 
     void init();
     void startSubquery();
-    void finishSubquery();
 };
 
 }
