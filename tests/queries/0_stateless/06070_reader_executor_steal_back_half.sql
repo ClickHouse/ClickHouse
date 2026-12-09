@@ -68,7 +68,7 @@ SETTINGS max_streams_to_max_threads_ratio = 2;
 -- The share of a thread holds whole stripes of the columns cache (256 granules here) only with at most 12 threads.
 SELECT 'one part, columns cache',
     (count(), sum(k), sum(cityHash64(s))) = (SELECT (count(), sum(number), sum(cityHash64(toString(cityHash64(number))))) FROM numbers(200000))
-FROM t_one SETTINGS use_columns_cache = 1, max_threads = 8;
+FROM t_one SETTINGS use_columns_cache = 1, enable_reads_from_columns_cache = 1, enable_writes_to_columns_cache = 1, max_threads = 8;
 
 -- The ranges refiner drops the granules that the skip index excludes while the tasks are cut.
 SELECT 'ranges refiner',
