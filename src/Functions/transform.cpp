@@ -1018,6 +1018,12 @@ namespace
         }
 
         String getName() const override { return name; }
+
+        /// The adaptors for `Dynamic` and `Variant` arguments hash the resolver rather than the built function, see
+        /// `IFunctionOverloadResolver::updateHash`. The captured setting decides the value of a `FixedString`
+        /// converted to `String`, as in `FunctionTransform::updateHash`.
+        void updateHash(SipHash & hash) const override { hash.update(cast_fixed_string_to_string_strip_trailing_zeros); }
+
         bool isVariadic() const override { return true; }
         size_t getNumberOfArguments() const override { return 0; }
         bool useDefaultImplementationForNulls() const override { return false; }
