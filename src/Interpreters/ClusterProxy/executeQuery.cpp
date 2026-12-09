@@ -1853,7 +1853,7 @@ std::optional<QueryPipeline> executeInsertSelectWithParallelReplicas(
                 .replica_info = replica_info,
                 .distributed_top_k_coordinator = nullptr,
                 .distributed_top_k_participant = std::nullopt,
-                .skip_replica_without_table = true});
+                .skip_replica_that_cannot_read_table = true});
         remote_query_executor->setLogger(logger);
 
         QueryPipeline remote_pipeline(std::make_shared<RemoteSource>(
