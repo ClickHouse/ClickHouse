@@ -1,3 +1,6 @@
+-- Tags: no-replicated-database
+-- no-replicated-database: granularity changes are refused in a Replicated database, covered by 05877
+
 -- index_granularity and index_granularity_bytes are alterable on a non-replicated, fully adaptive
 -- MergeTree: the change only sets the write-time granule size of newly written parts, while existing
 -- parts keep reading their own granularity from their marks. They stay readonly when the change would
