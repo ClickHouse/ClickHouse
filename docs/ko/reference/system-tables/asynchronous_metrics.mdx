@@ -115,7 +115,11 @@ import SystemTableCloud from '/snippets/ko/_system_table_cloud.mdx';
 
 ### CGroupMaxCPU {#cgroupmaxcpu}
 
-CGroups 기준 최대 CPU 코어 수입니다.
+CGroups 기준 최대 CPU 코어 수입니다. CPU 할당량을 해당 주기로 나눈 값과 유효 cpuset에 포함된 CPU 수 중 최솟값입니다.
+
+### CGroupMemoryInactiveFile {#cgroupmemoryinactivefile}
+
+CGroupMemoryUsed를 읽어 오는 cgroup과 동일한 cgroup에서 비활성 파일 기반 페이지 캐시에 사용되는 메모리 양(바이트 단위)입니다. 이 메모리는 회수 가능한 메모리이므로 메모리 압력이 발생하면 커널이 이를 해제할 수 있습니다. Kubernetes와 cAdvisor는 원시 cgroup 메모리 사용량(memory usage)(cgroup v2에서는 memory.current, cgroup v1에서는 memory.usage&#95;in&#95;bytes)에서 이 값을 빼서 작업 집합 크기(WSS)를 계산합니다. CGroupMemoryUsed는 이미 파일 기반 페이지 캐시를 제외한 값이므로 이 원시 사용량과는 다르다는 점에 유의하십시오. 이 값은 cgroup v2에서 큐블릿이 해당 컨테이너에 사용하는 값과 일치합니다. cgroup v1에서도 메모리 컨트롤러 마운트가 컨테이너 자체의 cgroup인 컨테이너에서 서버가 실행되는 경우에는 일치합니다. cgroup v1에서는 이 값을 메모리 컨트롤러 마운트 루트에서 읽습니다. 따라서 서버가 중첩된 v1 cgroup에서 실행되는 호스트에서는 서버 자체의 cgroup이 아니라 해당 루트 아래의 전체 계층 구조가 집계 대상이 됩니다. 커널이 memory.stat에서 이 통계를 제공하지 않으면 이 메트릭은 표시되지 않습니다.
 
 ### CGroupMemoryTotal {#cgroupmemorytotal}
 
@@ -161,9 +165,37 @@ CPU 코어 번호를 키로 하는 각 CPU 코어의 현재 주파수이며, 단
 
 디스크 객체 스토리지에서 삭제하기 위해 큐에 추가된 blob의 예상 개수입니다(blob manager dead 큐). blob 복제를 사용하지 않는 디스크는 0을 보고합니다.
 
+### DictionaryFailedCount {#dictionaryfailedcount}
+
+현재 실패 상태인 딕셔너리 수입니다(일시적 상태인 FAILED&#95;AND&#95;RELOADING 포함).
+
+### DictionaryLoadedCount {#dictionaryloadedcount}
+
+현재 로드됨 상태인 딕셔너리 수입니다(일시적 상태인 LOADED&#95;AND&#95;RELOADING도 포함합니다).
+
+### DictionaryLoadingCount {#dictionaryloadingcount}
+
+현재 처음으로 로딩 중인 딕셔너리의 수입니다(이미 로드되었거나 로드에 실패한 딕셔너리를 다시 로드하는 경우는 제외).
+
+### DictionaryMaxQueryCount {#dictionarymaxquerycount}
+
+로드된 딕셔너리들의 쿼리 수 중 최댓값입니다. 쿼리 수는 각 딕셔너리가 마지막으로 로드된 이후부터 집계됩니다.
+
 ### DictionaryMaxUpdateDelay {#dictionarymaxupdatedelay}
 
 딕셔너리 업데이트의 최대 지연 시간(초 단위)입니다
+
+### DictionaryTotalBytesAllocated {#dictionarytotalbytesallocated}
+
+현재 로드된 모든 딕셔너리에 할당된 총 바이트 수입니다(각 딕셔너리 인스턴스의 `getBytesAllocated` 값을 합산한 값).
+
+### DictionaryTotalCount {#dictionarytotalcount}
+
+서버가 인식하고 있는 딕셔너리의 총 개수입니다(로드 상태와 무관).
+
+### DictionaryTotalElementCount {#dictionarytotalelementcount}
+
+현재 로드된 모든 딕셔너리에 저장된 키의 총 개수입니다.
 
 ### DictionaryTotalFailedUpdates {#dictionarytotalfailedupdates}
 
@@ -419,7 +451,7 @@ OS에 다시 반환할 수 있도록 퍼지 가능한 JIT 아레나의 더티 �
 
 ### jemalloc.mergetree_arena.active_bytes {#jemallocmergetree_arenaactive_bytes}
 
-전용 jemalloc MergeTree 아레나 풀(`jemalloc.mergetree_arena.count`개의 아레나) 전체에서 합산한 활성 바이트 수입니다. MergeTree뿐만 아니라 모든 엔진에 대해 장기간 유지되는 테이블 상태를 담고 있습니다. 여기에는 `StorageFactory::get`으로 생성된 저장소 객체와 그 메타데이터가 포함되며, MergeTree에서는 추가로 파트별 메타데이터(`SerializationInfoByName`, `MergeTreeDataPartChecksums` 트리, 각 `IMergeTreeDataPart` 내부의 `Poco::LRUCache<String, ColumnSize>` 델리게이트, 파트별 `ColumnSize`/`IndexSize` 맵, `MinMaxIndex`, `VersionMetadataOnDisk`, 그리고 `MergeTreeDataPart{Compact,Wide}` 객체 자체), 테이블의 파트 간에 공유되는 메타데이터(`NamesAndTypesList`, `column_name_to_position`, `serializations` 맵 및 `ColumnsSubstreams`, `SharedPartColumns.h` 참조), 그리고 테이블별 메타데이터(`setProperties`로 설정되는 `StorageInMemoryMetadata` / `ColumnsDescription` / `VirtualColumnsDescription` 복제본, `serialization_hints` 집계, 그리고 `shared_part_columns_cache`)가 포함됩니다. 활성 파트와 정리 대기 중인 오래된 파트가 모두 여기에 포함됩니다. 이는 캐시 아레나 및 JIT 아레나와 서로 분리되어 있습니다. 파트별 컬럼 `system.parts.primary_key_bytes_in_memory[_allocated]` 및 `system.parts.index_granularity_bytes_in_memory[_allocated]`은 이 메트릭의 부분 집합입니다(값이 0이 아닌 경우). 프라이머리 인덱스는 `PrimaryIndexCache`가 소유하는 경우에도 여기에서 할당되므로(의도적으로 이렇게 설계되었습니다. 파트가 이미 커밋된 후에는 캐시 경계에서 이를 다시 배치하지 못할 수 있음), `PrimaryIndexCacheBytes`는 이 메트릭과 중복됩니다.
+전용 jemalloc MergeTree 아레나 풀(`jemalloc.mergetree_arena.count`개의 아레나) 전체에서 합산한 활성 바이트 수입니다. MergeTree뿐만 아니라 모든 엔진에 대해 장기간 유지되는 테이블 상태를 담고 있습니다. 여기에는 `StorageFactory::get`으로 생성된 저장소 객체와 그 메타데이터가 포함되며, MergeTree에서는 추가로 파트별 메타데이터(`SerializationInfoByName`, `MergeTreeDataPartChecksums` 트리, 각 `IMergeTreeDataPart`의 서브컬럼 크기 캐시, 파트별 `ColumnSize`/`IndexSize` 맵, `MinMaxIndex`, `VersionMetadataOnDisk`, 그리고 `MergeTreeDataPart{Compact,Wide}` 객체 자체), 테이블의 파트 간에 공유되는 메타데이터(`NamesAndTypesList`, `column_name_to_position`, `serializations` 맵 및 `ColumnsSubstreams`, `SharedPartColumns.h` 참조), 그리고 테이블별 메타데이터(`setProperties`로 설정되는 `StorageInMemoryMetadata` / `ColumnsDescription` / `VirtualColumnsDescription` 복제본, `serialization_hints` 집계, 그리고 `shared_part_columns_cache`)가 포함됩니다. 활성 파트와 정리 대기 중인 오래된 파트가 모두 여기에 포함됩니다. 이는 캐시 아레나 및 JIT 아레나와 서로 분리되어 있습니다. 파트별 컬럼 `system.parts.primary_key_bytes_in_memory[_allocated]` 및 `system.parts.index_granularity_bytes_in_memory[_allocated]`은 이 메트릭의 부분 집합입니다(값이 0이 아닌 경우). 프라이머리 인덱스는 `PrimaryIndexCache`가 소유하는 경우에도 여기에서 할당되므로(의도적으로 이렇게 설계되었습니다. 파트가 이미 커밋된 후에는 캐시 경계에서 이를 다시 배치하지 못할 수 있음), `PrimaryIndexCacheBytes`는 이 메트릭과 중복됩니다.
 
 ### jemalloc.mergetree_arena.count {#jemallocmergetree_arenacount}
 
@@ -543,7 +575,7 @@ ClickHouse Keeper에 저장된 마지막 로그의 Raft 임기입니다.
 
 ### KeeperLatestLogsCacheSize {#keeperlatestlogscachesize}
 
-최신 로그용 인메모리 캐시가 점유하는 메모리로, 로그 항목 자체와 항목별 할당 오버헤드를 포함합니다. 이 값은 `latest_logs_cache_size_threshold`로 제한됩니다
+최신 로그용 인메모리 캐시가 점유하는 메모리로, 로그 항목 자체와 항목별 할당 오버헤드를 포함합니다. 이 값은 `latest_logs_cache_size_threshold`로 제한되며, 압축된 로그(`compress_logs`)에는 이 제한이 적용되지 않습니다
 
 ### KeeperLatestSnapshotSize {#keeperlatestsnapshotsize}
 

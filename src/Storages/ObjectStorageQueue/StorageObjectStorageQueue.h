@@ -44,6 +44,8 @@ public:
         bool strict_metadata_check,
         bool keep_data_in_keeper_);
 
+    ~StorageObjectStorageQueue() override;
+
     String getName() const override { return engine_name; }
 
 #if CLICKHOUSE_CLOUD
@@ -75,7 +77,7 @@ public:
 
     const auto & getFormatName() const { return configuration->format; }
 
-    const fs::path & getZooKeeperPath() const { return zk_path; }
+    const String & getZooKeeperPath() const { return zk_path; }
 
     zkutil::ZooKeeperPtr getZooKeeper() const;
 
@@ -150,7 +152,9 @@ private:
     ObjectStorageType type;
     const std::string engine_name;
     std::string zookeeper_name;
-    fs::path zk_path;
+    /// A Keeper path, not a filesystem path: kept as a UTF-8 `String` end to end, so that no
+    /// `std::filesystem::path` round-trip can re-encode it or swap its separators.
+    String zk_path;
     const bool enable_logging_to_queue_log;
     const bool parallel_inserts;
     mutable std::mutex mutex;
@@ -230,6 +234,12 @@ private:
     void threadFunc(size_t streaming_tasks_index);
     /// A subset of logic executed by threadFunc.
     bool streamToViews(size_t streaming_tasks_index, UInt64 cycle_epoch);
+    /// Remove the per-table gauges of the table with this name from the dimensional metrics,
+    /// and its watermarks from `metadata` (which can be null).
+    static void removeGaugeMetrics(const StorageID & storage_id, ObjectStorageQueueMetadata * metadata);
+    /// Set the last-poll gauge of the table to the current time.
+    static void setLastPollTimestamp(const StorageID & storage_id);
+
     /// Apply after_processing action to successfully processed files.
     void postProcess(
         const StoredObjects & successful_objects,
