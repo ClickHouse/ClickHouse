@@ -818,8 +818,15 @@ DatabasePtr DatabaseCatalog::detachDatabase(ContextPtr local_context, const Stri
         UUID db_uuid = db->getUUID();
         auto default_db_disk = getContext()->getDatabaseDisk();
 
+        /// The entries that keep the named collections of the database protected if its metadata survives
+        /// the drop, see below. They are allocated while the drop can still be undone.
+        NamedCollectionFactory::PreparedDetachedDependencies prepared_detached_dependencies;
+
         try
         {
+            prepared_detached_dependencies = NamedCollectionFactory::instance().prepareDetachedDependenciesOf(
+                StorageID::createDatabaseOnly(database_name));
+
             fiu_do_on(FailPoints::drop_database_fail_before_drop,
             {
                 throw Exception(ErrorCodes::FAULT_INJECTED, "Injected fault: failed to drop the database");
@@ -861,7 +868,8 @@ DatabasePtr DatabaseCatalog::detachDatabase(ContextPtr local_context, const Stri
                 /// The database is gone from the catalog, but its `CREATE DATABASE` metadata may survive and
                 /// be replayed by a later `ATTACH DATABASE` or server start, like the one of a detached
                 /// database: keep the named collections it references protected.
-                NamedCollectionFactory::instance().markDependenciesDetached(StorageID::createDatabaseOnly(database_name));
+                /// The entries were allocated before the drop, so recording them here cannot fail.
+                NamedCollectionFactory::instance().commitDetachedDependencies(prepared_detached_dependencies);
                 throw;
             }
         }

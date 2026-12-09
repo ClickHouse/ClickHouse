@@ -147,8 +147,12 @@ std::pair<String, StoragePtr> createTableFromAST(
 
         /// Re-establish the named collection dependency (if any) that `CREATE TABLE ... AS f(...)`
         /// registered, so that `DROP NAMED COLLECTION` stays blocked after a server restart.
+        /// The table function looked the collection up without registering a dependency, so a concurrent
+        /// `DROP NAMED COLLECTION` may have removed it since then: re-check its existence atomically with
+        /// the registration, like `CREATE TABLE ... AS f(...)` does. Otherwise the table would be attached
+        /// with a stored definition that references a collection which no longer exists.
         if (const auto collection_name = table_function->getUsedNamedCollectionName(); !collection_name.empty())
-            NamedCollectionFactory::instance().addDependency(collection_name, storage->getStorageID());
+            NamedCollectionFactory::instance().getAndAddDependency(collection_name, /*throw_unknown_collection=*/ true, storage->getStorageID());
         if (const auto * table_function_node = table_function_ast->as<ASTFunction>())
             addNestedTableFunctionNamedCollectionDependencies(table_function_node->arguments, storage->getStorageID());
 

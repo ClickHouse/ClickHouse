@@ -249,7 +249,25 @@ public:
     /// detached tables, whose metadata moves along with the database. The tables keep their UUIDs, but
     /// the recorded names must follow as well: they are what tells the entries of a live table apart from
     /// the leftovers of a failed `CREATE TABLE ... UUID` that reused its UUID (`hasDependencyRegisteredFor`).
-    void renameDatabaseDependencies(const String & from_database_name, const String & to_database_name);
+    /// The change is split in two, like `prepareDetachedDependencies` and `commitDetachedDependencies`:
+    /// `RENAME DATABASE` can publish the new name and then fail, and the entries have to follow the
+    /// published name on that path too. So every entry under the new name is allocated before the rename,
+    /// and the commit that runs after it only moves them in and erases the old ones, which cannot throw.
+    class PreparedDatabaseRename
+    {
+        friend class NamedCollectionFactory;
+        /// The active entries of the database: the current value and the renamed one.
+        std::vector<std::pair<NamedCollectionDependency, NamedCollectionDependency>> active;
+        /// The detached entries under the new database name.
+        PreparedDetachedDependencies renamed_detached;
+        /// The detached entries under the old database name, as keys of `detached_dependencies` and of
+        /// `detached_dependencies_by_table`, so that erasing them does not allocate.
+        std::vector<std::tuple<String, String, String>> old_detached_by_collection;
+        std::vector<std::tuple<String, String, String>> old_detached_by_table;
+    };
+    PreparedDatabaseRename prepareDatabaseRenameDependencies(const String & from_database_name, const String & to_database_name);
+    /// Does not allocate and does not throw.
+    void commitDatabaseRenameDependencies(PreparedDatabaseRename & prepared) noexcept;
 
 protected:
     mutable NamedCollectionsMap loaded_named_collections;

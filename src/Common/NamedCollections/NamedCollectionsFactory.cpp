@@ -1079,40 +1079,85 @@ void NamedCollectionFactory::removeDetachedDependencies(const String & database_
     eraseDetachedDependenciesByTable(database_name, nullptr);
 }
 
-void NamedCollectionFactory::renameDatabaseDependencies(const String & from_database_name, const String & to_database_name)
+NamedCollectionFactory::PreparedDatabaseRename NamedCollectionFactory::prepareDatabaseRenameDependencies(
+    const String & from_database_name, const String & to_database_name)
 {
     std::lock_guard lock(mutex);
 
-    LOG_TRACE(log, "Renaming dependencies of database {} to {}", backQuoteIfNeed(from_database_name), backQuoteIfNeed(to_database_name));
+    PreparedDatabaseRename prepared;
 
-    /// The renamed entries are built first and then replace the old ones in place, see `replaceDependencies`.
-    auto & name_idx = dependencies.get<TableName>();
-    std::vector<std::pair<NamedCollectionDependencies::index<TableName>::type::iterator, NamedCollectionDependency>> moved;
-    for (auto it = name_idx.begin(); it != name_idx.end(); ++it)
+    const auto & name_idx = dependencies.get<TableName>();
+    for (const auto & dependency : name_idx)
     {
         /// Only databases of the `Atomic` family can be renamed, and every table and DDL dictionary in them
         /// has a UUID. An entry with a table name but without a UUID belongs to a dictionary defined in
         /// the configuration files, whose `<database>` merely happens to match: the dictionary is not
         /// part of the database, the loader keeps it under its original name, so its entry must stay.
         /// An entry without a table name belongs to the database engine itself and follows the rename.
-        const bool belongs_to_database = it->table_id.hasUUID() || it->table_id.table_name.empty();
-        if (it->table_id.database_name == from_database_name && belongs_to_database)
+        const bool belongs_to_database = dependency.table_id.hasUUID() || dependency.table_id.table_name.empty();
+        if (dependency.table_id.database_name == from_database_name && belongs_to_database)
         {
-            moved.emplace_back(it, *it);
-            moved.back().second.table_id.database_name = to_database_name;
+            prepared.active.emplace_back(dependency, dependency);
+            prepared.active.back().second.table_id.database_name = to_database_name;
         }
     }
 
-    replaceDependencies(name_idx, moved);
-
     /// (database name, table name, collection name), as in `detached_dependencies_by_table`.
-    /// The entries under the new name are recorded before the old ones are erased, so that an exception
-    /// from an allocation leaves the old ones protecting the collection.
     const auto renamed = findDetachedDependenciesByTable(from_database_name, nullptr);
+    if (!renamed.empty())
+    {
+        /// The allocations of the entries happen here, so the failpoint simulating their failure applies here too.
+        fiu_do_on(FailPoints::named_collection_detached_dependency_insert_fail,
+        {
+            throw Exception(ErrorCodes::FAULT_INJECTED, "Injected failure of recording a dependency of a detached table");
+        });
+    }
+
+    prepared.old_detached_by_collection.reserve(renamed.size());
+    prepared.old_detached_by_table.reserve(renamed.size());
     for (const auto & [database_name, table_name, collection_name] : renamed)
-        insertDetachedDependency(collection_name, to_database_name, table_name);
-    for (const auto & [database_name, table_name, collection_name] : renamed)
-        eraseDetachedDependency(collection_name, database_name, table_name);
+    {
+        prepared.renamed_detached.by_collection.emplace(collection_name, to_database_name, table_name);
+        prepared.renamed_detached.by_table.emplace(to_database_name, table_name, collection_name);
+        prepared.old_detached_by_collection.emplace_back(collection_name, database_name, table_name);
+        prepared.old_detached_by_table.emplace_back(database_name, table_name, collection_name);
+    }
+
+    return prepared;
+}
+
+void NamedCollectionFactory::commitDatabaseRenameDependencies(PreparedDatabaseRename & prepared) noexcept
+{
+    std::lock_guard lock(mutex);
+
+    LOG_TRACE(log, "Renaming {} dependencies and {} dependencies of detached tables of a database",
+        prepared.active.size(), prepared.old_detached_by_table.size());
+
+    /// The exclusive `DDLGuard` of the database, which `RENAME DATABASE` holds from the preparation to
+    /// here, excludes the table-level DDL that could add or remove the entries of the database meanwhile.
+    /// An entry that is gone anyway is skipped. The lookup by references to the strings does not allocate,
+    /// and neither does `replace`, see `replaceDependencies`.
+    auto & name_idx = dependencies.get<TableName>();
+    for (auto & [old_dependency, new_dependency] : prepared.active)
+    {
+        auto range = name_idx.equal_range(std::tie(old_dependency.table_id.database_name, old_dependency.table_id.table_name));
+        for (auto it = range.first; it != range.second; ++it)
+        {
+            if (it->collection_name == old_dependency.collection_name && it->table_id.uuid == old_dependency.table_id.uuid)
+            {
+                name_idx.replace(it, std::move(new_dependency));
+                break;
+            }
+        }
+    }
+
+    /// `merge` moves the nodes without allocating, see `commitDetachedDependencies`.
+    detached_dependencies.merge(prepared.renamed_detached.by_collection);
+    detached_dependencies_by_table.merge(prepared.renamed_detached.by_table);
+    for (const auto & key : prepared.old_detached_by_collection)
+        detached_dependencies.erase(key);
+    for (const auto & key : prepared.old_detached_by_table)
+        detached_dependencies_by_table.erase(key);
 }
 
 bool NamedCollectionFactory::insertDetachedDependency(const String & collection_name, const String & database_name, const String & table_name)

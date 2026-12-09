@@ -350,6 +350,10 @@ BlockIO InterpreterRenameQuery::executeToDatabase(const ASTRenameQuery &, const 
         /// Views from the same database are checked too: their stored query keeps the old database name.
         StorageMaterializedView::checkDatabaseHasNoIncrementalRefreshSources(*db, old_name, getContext(), /*is_drop_database*/ false);
 
+        /// The entries under the new name are allocated before the rename: recording them after it could
+        /// fail when the rename is already published, leaving the entries under the old name behind.
+        auto prepared_dependencies = NamedCollectionFactory::instance().prepareDatabaseRenameDependencies(old_name, new_name);
+
         try
         {
             db->renameDatabase(getContext(), new_name);
@@ -360,7 +364,7 @@ BlockIO InterpreterRenameQuery::executeToDatabase(const ASTRenameQuery &, const 
             /// (`DatabaseAtomic` moves the directory of table symlinks after updating the catalog). The
             /// dependencies have to follow the published identity then, for the same reason as below.
             if (db->getDatabaseName() == new_name)
-                NamedCollectionFactory::instance().renameDatabaseDependencies(old_name, new_name);
+                NamedCollectionFactory::instance().commitDatabaseRenameDependencies(prepared_dependencies);
             throw;
         }
         /// The `CREATE DATABASE` metadata of an engine that uses a named collection - `MaterializedPostgreSQL`,
@@ -369,7 +373,7 @@ BlockIO InterpreterRenameQuery::executeToDatabase(const ASTRenameQuery &, const 
         /// name is taken for the leftover of a failed `CREATE DATABASE` and pruned, and dropping the
         /// collection breaks the next `ATTACH DATABASE`. The entries of the tables of the database, both
         /// attached and detached, follow it too: their metadata moves along with the database.
-        NamedCollectionFactory::instance().renameDatabaseDependencies(old_name, new_name);
+        NamedCollectionFactory::instance().commitDatabaseRenameDependencies(prepared_dependencies);
     }
 
     return {};
