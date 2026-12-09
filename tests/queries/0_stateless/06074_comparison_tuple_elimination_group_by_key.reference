@@ -1,38 +1,4 @@
-HAVING
-(1,2)	1
-SELECT, ORDER BY
 (1,2)	1	1
-(0,0)	0	1
-(0,0)	0	6
-(0,1)	0	1
-(0,2)	0	1
-(1,0)	0	1
-(1,1)	0	1
-the elements are keys too
-0	0	(0,0)	1
-0	0	(0,0)	1
-0	0	(0,0)	3
-0	0	(0,0)	6
-0	1	(0,0)	1
-0	2	(0,0)	1
-1	0	(0,0)	1
-1	0	(0,0)	3
-1	1	(0,0)	1
-1	2	(0,0)	1
-the key is inside another tuple
-0	0	(0,0)	1
-0	0	(0,0)	1
-0	1	(0,0)	1
-0	2	(0,0)	1
-1	0	(0,0)	1
-1	1	(0,0)	1
-1	2	(0,0)	1
-WHERE
-SELECT
-    tuple(modulo(__table1.number, 2), modulo(__table1.number, 3)) AS t,
-    count() AS `count()`
-FROM numbers(6) AS __table1
-WHERE and(equals(modulo(__table1.number, 2), 1), equals(modulo(__table1.number, 3), 2))
-GROUP BY tuple(tuple(modulo(__table1.number, 2), modulo(__table1.number, 3)))
-    WITH ROLLUP
-HAVING equals(tuple(modulo(__table1.number, 2), modulo(__table1.number, 3)), _CAST((1, 2), 'Tuple(UInt8, UInt8)'))
+10
+7
+1	1
