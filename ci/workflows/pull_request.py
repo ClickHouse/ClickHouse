@@ -11,6 +11,8 @@ from ci.defs.job_configs import JobConfigs
 from ci.jobs.scripts.workflow_hooks.filter_job import (
     PR_SINGLE_ARCH_SKIPPED_BUILDS,
     PR_SINGLE_ARCH_SKIPPED_JOBS,
+    configure_performance_shards,
+    configure_toolchain_builds,
     should_skip_job,
 )
 from ci.jobs.scripts.workflow_hooks.trusted import can_be_tested
@@ -29,18 +31,24 @@ CORE_BLOCKING_JOB_NAMES = [
         substr in job.name
         for substr in (
             "_debug, parallel",
-            "_binary, parallel",
-            "_binary, sequential",
+            "_release, parallel",
+            "_release, sequential",
             "_asan_ubsan, db disk, distributed plan, targeted",
         )
     )
 ] + [
     job.name
+    for job in JobConfigs.unittest_jobs
+]
+
+# Starts right after its build, like the gate, but is not part of it: its coverage-based
+# selection grows with the PR, and on the largest PRs it ran 100-160 minutes, which delayed
+# stage 2 by up to an hour. It was the only failing gate job on 2.1% of PR commits, and stage 2
+# has integration jobs of its own (the full `arm_release` run and the other targeted ones).
+UNGATED_INTEGRATION_JOB_NAMES = [
+    job.name
     for job in JobConfigs.integration_test_targeted_pr_jobs
     if "_asan_ubsan, db disk, targeted" in job.name
-] + [
-    job.name
-    for job in JobConfigs.unittest_jobs
 ]
 
 STYLE_AND_FAST_TESTS = [
@@ -51,10 +59,26 @@ STYLE_AND_FAST_TESTS = [
 
 CODE_REVIEW_BLOCKING_JOBS = [
     JobNames.STYLE_CHECK,
-    JobNames.FAST_TEST,
 ]
 
+# The build jobs wait for the AI `Code Review` on top of the preliminary checks: while the PR
+# has unresolved blocking review threads the review job turns red, and GitHub Actions then skips
+# every job whose `needs` sees that failure. Gating the builds therefore drops the whole expensive
+# matrix (every test consumes a build artifact, so it transitively needs the build and the review),
+# so it does not run on code that is going to change again. A resolved review (or the
+# `ignore-unresolved-threads` label) turns the job green and releases the matrix; see
+# `ci/jobs/codex_review_job.py` and `.github/workflows/rerun_on_review_threads.yml`.
+BUILD_GATE_JOBS = STYLE_AND_FAST_TESTS + [JobNames.CODE_REVIEW]
+
 REGULAR_BUILD_NAMES = [job.name for job in JobConfigs.build_jobs]
+
+WINDOWS_BUILD_JOB = next(
+    job for job in JobConfigs.special_build_jobs if "(amd_windows)" in job.name
+)
+
+SPECIAL_BUILD_JOBS_EXCEPT_WINDOWS = [
+    job for job in JobConfigs.special_build_pr_jobs if job.name != WINDOWS_BUILD_JOB.name
+]
 
 PLAIN_FUNCTIONAL_TEST_JOB = [
     j for j in JobConfigs.functional_tests_jobs if "amd_debug, parallel" in j.name
@@ -62,18 +86,18 @@ PLAIN_FUNCTIONAL_TEST_JOB = [
 
 # Pull requests run the integration tests only in targeted jobs (the changed tests, the
 # tests covering the changed lines and the tests that failed in the PR before, each run
-# once), except for the full `arm_binary` run below and, with the `ci-coverage` or
+# once), except for the full `arm_release` run below and, with the `ci-coverage` or
 # `ci-llvm-coverage` label, the full LLVM coverage run and the tests excluded from it.
 INTEGRATION_TARGETED_JOBS = JobConfigs.integration_test_targeted_pr_jobs
 
 # The LLVM coverage jobs run in pull requests only with the `ci-coverage` or `ci-llvm-coverage`
-# label (see `should_skip_job`); by default these `arm_binary` jobs run the same configurations instead.
+# label (see `should_skip_job`); by default these `arm_release` jobs run the same configurations instead.
 # Master runs the coverage jobs on every commit.
 FUNCTIONAL_COVERAGE_REPLACEMENT_JOBS = (
-    JobConfigs.functional_tests_arm_binary_coverage_replacement_pr_jobs
+    JobConfigs.functional_tests_arm_release_coverage_replacement_pr_jobs
 )
 INTEGRATION_COVERAGE_REPLACEMENT_JOBS = (
-    JobConfigs.integration_test_arm_binary_coverage_replacement_pr_jobs
+    JobConfigs.integration_test_arm_release_coverage_replacement_pr_jobs
 )
 
 PLAIN_INTEGRATION_TEST_JOB = [
@@ -90,37 +114,46 @@ workflow = Workflow.Config(
         JobConfigs.code_review.set_run_after(CODE_REVIEW_BLOCKING_JOBS),
         JobConfigs.docs_job_mintlify,
         JobConfigs.fast_test,
+        *JobConfigs.darwin_fast_test_jobs,
         *JobConfigs.tidy_build_arm_jobs,
-        *[job.set_run_after(STYLE_AND_FAST_TESTS) for job in JobConfigs.build_jobs],
         *[
-            job.set_run_after(STYLE_AND_FAST_TESTS)
+            job.set_run_after(BUILD_GATE_JOBS)
+            for job in JobConfigs.build_jobs_with_examples
+        ],
+        *[
+            job.set_run_after(BUILD_GATE_JOBS)
             for job in JobConfigs.extra_validation_build_jobs
         ],
+        # First wave, like the regular builds: nearly every test now runs on the release
+        # binary, so it must start as early as possible rather than after the other builds.
         *[
-            job.set_run_after(REGULAR_BUILD_NAMES)
-            for job in JobConfigs.release_build_jobs_with_examples
+            job.set_run_after(BUILD_GATE_JOBS)
+            for job in JobConfigs.release_build_jobs
         ],
+        # The other cross-compiled builds run in the merge queue, see `MERGE_QUEUE_SPECIAL_BUILD_TYPES`.
         *[
-            job.set_run_after(CORE_BLOCKING_JOB_NAMES)
-            for job in JobConfigs.special_build_jobs
+            job.set_run_after(CORE_BLOCKING_JOB_NAMES + [JobNames.CODE_REVIEW])
+            for job in SPECIAL_BUILD_JOBS_EXCEPT_WINDOWS
         ],
         # Gated like the regular builds rather than like the special ones: it is the only job
         # that compiles the standalone parser at all, and it needs no build artifact, so there
         # is nothing to gain by deferring it behind the functional tests.
         *[
-            job.set_run_after(STYLE_AND_FAST_TESTS)
+            job.set_run_after(BUILD_GATE_JOBS)
             for job in JobConfigs.wasm_parser_build_jobs
         ],
+        WINDOWS_BUILD_JOB.set_run_after(BUILD_GATE_JOBS),
         *[
-            job.set_run_after(STYLE_AND_FAST_TESTS)
+            job.set_run_after(BUILD_GATE_JOBS)
             for job in JobConfigs.build_llvm_coverage_job
         ],
         # TODO: stabilize new jobs and remove set_allow_failure
-        JobConfigs.lightweight_functional_tests_job,
         *[j.set_allow_failure() for j in JobConfigs.stateless_tests_targeted_pr_jobs],
         *[
             job.set_run_after(
-                CORE_BLOCKING_JOB_NAMES if job.name not in CORE_BLOCKING_JOB_NAMES else []
+                CORE_BLOCKING_JOB_NAMES
+                if job.name not in UNGATED_INTEGRATION_JOB_NAMES
+                else []
             )
             for job in INTEGRATION_TARGETED_JOBS
         ],
@@ -128,14 +161,14 @@ workflow = Workflow.Config(
             job.set_run_after(CORE_BLOCKING_JOB_NAMES)
             for job in JobConfigs.integration_test_contrib_tsan_pr_jobs
         ],
-        JobConfigs.ast_fuzzer_targeted_pr_jobs[0].set_allow_failure(),
-        JobConfigs.ast_fuzzer_targeted_pr_jobs[1].set_allow_failure(),
+        # Fuzzer failures are a valid signal and block the merge, like those of the
+        # untargeted `AST fuzzer` jobs. A failure matching an open issue still does
+        # not block, through `enable_open_issues_check`.
+        *JobConfigs.ast_fuzzer_targeted_pr_jobs,
         *JobConfigs.stateless_tests_flaky_pr_jobs,
-        # The merge queue's non-sanitizer flaky check also runs here, so a test
-        # that is only too slow (or only flaky) without a sanitizer is reported
-        # in the PR rather than first bouncing it from the merge queue. Same job
-        # config as in `ci/workflows/merge_queue.py`.
-        *JobConfigs.stateless_tests_flaky_mq_jobs,
+        # The non-sanitizer (`amd_release`) flaky check, so a test that is only
+        # too slow (or only flaky) without a sanitizer is reported in the PR.
+        *JobConfigs.stateless_tests_flaky_amd_release_jobs,
         *JobConfigs.integration_test_asan_flaky_pr_jobs,
         # Per-arch Bugfix Validation Checks (functional + integration tests on
         # both amd64 and aarch64). Each per-arch variant has
@@ -150,7 +183,7 @@ workflow = Workflow.Config(
             job.set_run_after(CORE_BLOCKING_JOB_NAMES)
             for job in JobConfigs.bugfix_validation_it_jobs
         ],
-        # Unit-test (gtest) bugfix validation: a single AMD-only job (allow_failure)
+        # Unit-test (gtest) bugfix validation: a single ARM-only job (allow_failure)
         # that builds a merge-base "before" binary and runs the touched suite against it.
         # It is not part of the per-arch FT/IT aggregation; instead new_tests_check.py
         # blocks the unit case iff this job reported a definitive FAIL (failed to
@@ -165,7 +198,7 @@ workflow = Workflow.Config(
         ],
         *[
             job.set_run_after(CORE_BLOCKING_JOB_NAMES)
-            for job in JobConfigs.functional_tests_jobs_azure
+            for job in JobConfigs.functional_tests_azure_targeted_pr_jobs
         ],
         *[
             job.set_run_after(CORE_BLOCKING_JOB_NAMES)
@@ -174,6 +207,14 @@ workflow = Workflow.Config(
         *[
             job.set_run_after(CORE_BLOCKING_JOB_NAMES)
             for job in INTEGRATION_COVERAGE_REPLACEMENT_JOBS
+        ],
+        *[
+            job.set_run_after(CORE_BLOCKING_JOB_NAMES)
+            for job in JobConfigs.functional_tests_arm_release_plan_based_parallel_replicas_jobs
+        ],
+        *[
+            job.set_run_after(CORE_BLOCKING_JOB_NAMES)
+            for job in JobConfigs.functional_tests_arm_release_clock_offset_jobs
         ],
         *[
             job.set_run_after(CORE_BLOCKING_JOB_NAMES)
@@ -220,11 +261,16 @@ workflow = Workflow.Config(
         ],
         *[
             job.set_run_after(CORE_BLOCKING_JOB_NAMES)
-            for job in JobConfigs.buzz_fuzzer_jobs
+            for job in JobConfigs.lacasadeldolor_jobs
         ],
         *[
             job.set_run_after(CORE_BLOCKING_JOB_NAMES)
-            for job in JobConfigs.performance_comparison_with_master_head_jobs
+            for job in JobConfigs.performance_comparison_pr_jobs
+        ],
+        # Only when the Iceberg code changes, see `_has_iceberg_performance_changes` in `filter_job.py`.
+        *[
+            job.set_run_after(CORE_BLOCKING_JOB_NAMES)
+            for job in JobConfigs.performance_comparison_iceberg_jobs
         ],
         JobConfigs.parser_memory_check_job,
         JobConfigs.storage_memory_check_job,
@@ -236,7 +282,7 @@ workflow = Workflow.Config(
         ],
         JobConfigs.llvm_coverage_job,
         # Waits for the integration jobs of this workflow, which upload the compliance results.
-        # The full `arm_binary` run (or, with `ci-coverage`, the LLVM coverage run) is the one that
+        # The full `arm_release` run (or, with `ci-coverage`, the LLVM coverage run) is the one that
         # always runs the compliance suite.
         JobConfigs.promql_compliance_job.set_run_after(
             INTEGRATION_TARGETED_JOBS
@@ -247,15 +293,18 @@ workflow = Workflow.Config(
         ),
         # TODO: stabilize and remove set_allow_failure
         JobConfigs.build_profile_diff_job.set_allow_failure(),
-        JobConfigs.sqllogic_test_master_job.set_run_after(CORE_BLOCKING_JOB_NAMES),
-        JobConfigs.sqlstorm_test_job.set_run_after(CORE_BLOCKING_JOB_NAMES),
         JobConfigs.docs_examples_job.set_run_after(CORE_BLOCKING_JOB_NAMES),
         # Keeper stress (PR): 3 no-fault scenarios (prod-mix, read-multi, write-multi),
-        # default backend only, 15 min each. Runs when src/Coordination or stress test files change.
+        # default backend only, 15 min each. Runs when `KEEPER_STRESS_PATHS` (filter_job.py) change.
         JobConfigs.keeper_stress_job.set_name("Keeper Stress Tests (PR)").set_timeout(
             3 * 3600
         ),
-        *JobConfigs.toolchain_build_jobs,
+        # Opt-in (filtered unless labeled `ci-toolchain`), but gated like the other builds so a
+        # giant PGO+BOLT build is not spent while the review is red.
+        *[
+            job.set_run_after([JobNames.CODE_REVIEW])
+            for job in JobConfigs.toolchain_build_jobs
+        ],
     ],
     artifacts=[
         *ArtifactConfigs.unittests_binaries,
@@ -286,11 +335,18 @@ workflow = Workflow.Config(
     enable_commit_status_on_failure=False,
     enable_open_issues_check=True,
     enable_slack_feed=True,
+    # The Config Workflow stores the PR diff once for the jobs that select tests by it.
+    ext={"enable_change_diff": True},
     pre_hooks=[
         can_be_tested,
         "python3 ./ci/jobs/scripts/workflow_hooks/ci_links.py",
         "python3 ./ci/jobs/scripts/workflow_hooks/store_data.py",
         "python3 ./ci/jobs/scripts/workflow_hooks/pr_labels_and_category.py",
+        # Marks the AI review comment as pending (for the previous change) when the
+        # change has moved on, keeping the previous review visible until it re-runs.
+        "python3 ./ci/jobs/scripts/workflow_hooks/review_state.py",
+        configure_performance_shards,
+        configure_toolchain_builds,
         "python3 ./ci/jobs/scripts/workflow_hooks/version_log.py",
         "python3 ./ci/jobs/scripts/workflow_hooks/team_notifications.py",
     ],
@@ -308,7 +364,7 @@ workflow = Workflow.Config(
         "fast": "Fast test",
         "functional": PLAIN_FUNCTIONAL_TEST_JOB.name,
         "build_debug": "Build (amd_debug)",
-        "build": "Build (amd_binary)",
+        "build": "Build (amd_release)",
     },
     runs_on_label_prefix="pr-",
     ai_orchestrator=Workflow.OrchestratorAI.Config(
@@ -326,6 +382,9 @@ _SINGLE_ARCH_SKIPPED_ARTIFACTS = {
     if job.name in PR_SINGLE_ARCH_SKIPPED_BUILDS
     for artifact in job.provides
 }
+assert len(UNGATED_INTEGRATION_JOB_NAMES) == 1, (
+    "the ASan targeted integration job is not found by its name"
+)
 assert len(_SINGLE_ARCH_SKIPPED_ARTIFACTS) == len(PR_SINGLE_ARCH_SKIPPED_BUILDS), (
     "every build in PR_SINGLE_ARCH_SKIPPED_BUILDS must be in the PR workflow"
 )

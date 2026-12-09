@@ -1,3 +1,6 @@
+-- Disable force_primary_key_reverse_order: Tests data skipping index behavior sensitive to sort order
+SET force_primary_key_reverse_order = 0;
+
 DROP TABLE IF EXISTS t_mem;
 DROP TABLE IF EXISTS t_mt;
 
@@ -14,7 +17,6 @@ CREATE TEMPORARY TABLE start_ts AS ( SELECT now() AS ts );
 
 SET enable_parallel_replicas = 0;
 SET query_plan_join_swap_table = false;
-SET enable_analyzer = 1;
 SET query_plan_filter_push_down = 1;
 SET join_use_nulls = 1;
 SET enable_join_runtime_filters = 0;

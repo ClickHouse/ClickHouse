@@ -1,3 +1,4 @@
+#include <base/pathToString.h>
 #include <Common/Macros.h>
 #include <Disks/DiskObjectStorage/MetadataStorages/MetadataStorageFactory.h>
 #include <Disks/DiskObjectStorage/MetadataStorages/Local/MetadataStorageFromDisk.h>
@@ -86,6 +87,7 @@ std::string MetadataStorageFactory::getCompatibilityMetadataTypeHint(
         case ObjectStorageType::HDFS:
         case ObjectStorageType::Local:
         case ObjectStorageType::Azure:
+        case ObjectStorageType::GCS:
             return "local";
         case ObjectStorageType::Web:
             return "web";
@@ -141,13 +143,13 @@ static void registerMetadataStorageFromDisk(MetadataStorageFactory & factory)
         checkSingleLocation(cluster);
 
         auto metadata_path = config.getString(config_prefix + ".metadata_path",
-                                              fs::path(Context::getGlobalContextInstance()->getPath()) / "disks" / name / "");
+                                              pathToGenericString(pathFromString(Context::getGlobalContextInstance()->getPath()) / "disks" / name / ""));
         auto metadata_keep_free_space_bytes = config.getUInt64(config_prefix + ".metadata_keep_free_space_bytes", 0);
 
         if (run_local_paths_check && config.has(config_prefix + ".metadata_path"))
             checkCustomLocalDiskPath(metadata_path, Context::getGlobalContextInstance());
 
-        fs::create_directories(metadata_path);
+        fs::create_directories(pathFromString(metadata_path));
         const auto db_disk = std::make_shared<DiskLocal>(name + "-metadata", metadata_path, metadata_keep_free_space_bytes, config, config_prefix);
         const auto local_object_storage = object_storages->takePointingTo(cluster->getLocalLocation());
         auto key_compatibility_prefix = getObjectKeyCompatiblePrefix(local_object_storage, config, config_prefix);
@@ -224,7 +226,18 @@ static void registerPlainRewritableMetadataStorage(MetadataStorageFactory & fact
         /// Hard links make the metadata of a directory unreadable by servers older than 26.10, so they can be disabled.
         bool enable_hard_links = config.getBool(config_prefix + ".enable_hard_links", true);
 
-        return std::make_shared<MetadataStorageFromPlainRewritableObjectStorage>(local_object_storage, key_compatibility_prefix, enable_hard_links);
+        /// Like `enable_hard_links`, the snapshot settings are read only when the disk is created,
+        /// `SYSTEM RELOAD CONFIG` does not apply them.
+        PlainRewritableSnapshotSettings snapshot_settings;
+        snapshot_settings.enabled = config.getBool(config_prefix + ".metadata_snapshot_enabled", snapshot_settings.enabled);
+        snapshot_settings.write_delay_ms = config.getUInt64(config_prefix + ".metadata_snapshot_write_delay_ms", snapshot_settings.write_delay_ms);
+
+        /// A disk attached with `read_only` is wrapped with `ReadOnlyDiskWrapper` after the metadata storage is created,
+        /// and its object storage is writable. It has to consume the snapshot and never publish or remove it.
+        bool read_only_disk = config.getBool(config_prefix + ".read_only", false);
+
+        return std::make_shared<MetadataStorageFromPlainRewritableObjectStorage>(
+            local_object_storage, key_compatibility_prefix, enable_hard_links, snapshot_settings, read_only_disk);
     });
 }
 
