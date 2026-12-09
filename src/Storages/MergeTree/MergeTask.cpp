@@ -3908,8 +3908,9 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::createMergedStream() const
     /// Text indexes built for source parts need their inputs before TTL restores expired columns.
     /// Read these inputs without adding them to merging_columns or storage_columns: the reader supplies
     /// defaults for missing columns, while the writer keeps the original physical column selection.
-    /// When rows may be removed, indexes are built after TTL and already receive the restored columns.
-    if (!global_ctx->merge_may_reduce_rows && !global_ctx->text_indexes_to_merge.empty())
+    /// When rows may be removed, indexes are never built for source parts: they are either merged from
+    /// the index files of all source parts or built after TTL, and then already receive the restored columns.
+    if (global_ctx->rows_reduction == RowsReduction::None && !global_ctx->text_indexes_to_merge.empty())
     {
         auto read_columns = global_ctx->merging_columns.getNameSet();
         const auto storage_columns = global_ctx->metadata_snapshot->getColumns().getAllPhysical().getNameSet();
