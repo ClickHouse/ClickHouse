@@ -75,9 +75,20 @@ public:
         return 0;
     }
 
-    [[nodiscard]] bool isInjective(const ColumnsWithTypeAndName &) const override
+    [[nodiscard]] bool isInjective(const ColumnsWithTypeAndName & arguments) const override
     {
-        return true;
+        if (!allow_lossy_numeric_supertype)
+            return true;
+
+        /// The lossy supertype, used only when there is no lossless one, can cast different arguments to the same value.
+        DataTypes keys;
+        DataTypes values;
+        for (size_t i = 0; i + 1 < arguments.size(); i += 2)
+        {
+            keys.push_back(arguments[i].type);
+            values.push_back(arguments[i + 1].type);
+        }
+        return tryGetLeastSupertype(keys) && tryGetLeastSupertype(values);
     }
 
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
