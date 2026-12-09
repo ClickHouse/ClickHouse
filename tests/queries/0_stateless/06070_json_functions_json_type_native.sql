@@ -12,6 +12,7 @@ DROP TABLE IF EXISTS t_json_native_escaped;
 DROP TABLE IF EXISTS t_json_native_skip_null;
 DROP TABLE IF EXISTS t_json_native_skip_null_shared;
 DROP TABLE IF EXISTS t_json_native_float;
+DROP TABLE IF EXISTS t_json_native_conv;
 
 CREATE TABLE t_json_native
 (
@@ -78,6 +79,11 @@ CREATE TABLE t_json_native_float (id UInt64, j JSON(f32 Float32, f64 Float64, d 
 INSERT INTO t_json_native_float VALUES (1, '{"f32":1.5,"f64":1.5,"d":1.5,"af":[1.5,2],"tf":{"x":1.5},"mf":{"k":1.5}}'), (2, '{"f32":-2.75,"f64":-2.75,"d":-2.75,"af":[],"tf":{"x":0},"mf":{}}'), (3, '{"f32":3,"f64":3,"d":3,"af":[3],"tf":{"x":3},"mf":{"k":3}}');
 SELECT 'stored float', id, JSONExtractInt(j, 'f32'), JSONExtractInt(j, 'f64'), JSONExtractInt(j, 'd'), JSONExtract(j, 'f32', 'Int64'), JSONExtractUInt(j, 'f32'), JSONExtract(j, 'af', 'Array(Int64)'), JSONExtract(j, 'tf', 'Tuple(x Int64)'), JSONExtract(j, 'mf', 'Map(String, Int64)'), JSONExtract(j, 'f32', 'Variant(Int64, Float64)') AS v, variantType(v) FROM t_json_native_float ORDER BY id;
 SELECT 'stored float text', x, JSONExtractInt(x, 'f'), JSONExtract(x, 'af', 'Array(Int64)'), JSONExtract(x, 'f', 'Variant(Int64, Float64)') AS v, variantType(v) FROM (SELECT arrayJoin(['{"f":1.5,"af":[1.5,2]}', '{"f":-2.75,"af":[]}', '{"f":3.0,"af":[3]}']) AS x);
+CREATE TABLE t_json_native_conv (id UInt64, j JSON(f32 Float32, f64 Float64, i128 Int128, d Decimal(10, 2), ip IPv4, af Array(Float32))) ENGINE = MergeTree ORDER BY id;
+INSERT INTO t_json_native_conv VALUES (1, '{"f32":1.5,"f64":1.5,"i128":1,"d":1.5,"ip":"1.2.3.4","af":[1.5,2]}'), (2, '{"f32":-2.75,"f64":-2.75,"i128":-2,"d":-2.75,"ip":"10.0.0.1","af":[]}'), (3, '{"f32":3,"f64":3,"i128":3,"d":3,"ip":"255.255.255.255","af":[3]}');
+SELECT 'stored bool', id, JSONExtract(j, 'f32', 'Bool') AS b, toUInt8(b), b = true, JSONExtract(j, 'i128', 'Bool') AS c, toUInt8(c), JSONExtract(j, 'f64', 'Bool') AS e, toUInt8(e), arrayMap(x -> toUInt8(x), JSONExtract(j, 'af', 'Array(Bool)')) FROM t_json_native_conv ORDER BY id;
+SELECT 'stored ip', id, JSONExtract(j, 'ip', 'IPv6') AS a, a = j.ip::IPv6, JSONExtract(j, 'ip', 'Nullable(IPv6)'), JSONExtract(j, 'ip', 'IPv4') FROM t_json_native_conv ORDER BY id;
+SELECT 'stored date', id, JSONExtract(j, 'f32', 'Date'), JSONExtract(j, 'f32', 'Date32'), JSONExtract(j, 'f32', 'DateTime(\'UTC\')'), JSONExtract(j, 'f32', 'Time'), JSONExtract(j, 'i128', 'Date'), JSONExtract(j, 'd', 'DateTime(\'UTC\')'), JSONExtract(j, 'f32', 'Nullable(Date)'), JSONExtract(j, 'f32', 'Variant(Date, Int64)') AS v, variantType(v) FROM t_json_native_conv ORDER BY id;
 
 SELECT '-- (d) principle 1: only the subcolumn of the path is read';
 SET optimize_functions_to_subcolumns = 1;
@@ -167,3 +173,4 @@ DROP TABLE t_json_native_escaped;
 DROP TABLE t_json_native_skip_null;
 DROP TABLE t_json_native_skip_null_shared;
 DROP TABLE t_json_native_float;
+DROP TABLE t_json_native_conv;

@@ -112,6 +112,15 @@ stored float	3	3	3	3	3	3	[3]	(3)	{'k':3}	3	Int64
 stored float text	{"f":1.5,"af":[1.5,2]}	1	[1,2]	1.5	Float64
 stored float text	{"f":-2.75,"af":[]}	-2	[]	-2.75	Float64
 stored float text	{"f":3.0,"af":[3]}	3	[3]	3	Int64
+stored bool	1	true	1	1	true	1	true	1	[1,1]
+stored bool	2	false	0	0	false	0	false	0	[]
+stored bool	3	true	1	1	true	1	true	1	[1]
+stored ip	1	::ffff:1.2.3.4	1	::ffff:1.2.3.4	1.2.3.4
+stored ip	2	::ffff:10.0.0.1	1	::ffff:10.0.0.1	10.0.0.1
+stored ip	3	::ffff:255.255.255.255	1	::ffff:255.255.255.255	255.255.255.255
+stored date	1	1970-01-01	1970-01-01	1970-01-01 00:00:00	00:00:00	1970-01-01	1970-01-01 00:00:00	\N	1	Int64
+stored date	2	1970-01-01	1970-01-01	1970-01-01 00:00:00	00:00:00	1970-01-01	1970-01-01 00:00:00	\N	-2	Int64
+stored date	3	1970-01-01	1970-01-01	1970-01-01 00:00:00	00:00:00	1970-01-01	1970-01-01 00:00:00	\N	3	Int64
 -- (d) principle 1: only the subcolumn of the path is read
 subcolumn	1
 subcolumn	1
