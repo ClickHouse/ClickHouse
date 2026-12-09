@@ -60,6 +60,7 @@
 #include <Interpreters/ClusterProxy/executeQuery.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/HashTablesStatistics.h>
+#include <Interpreters/ProcessList.h>
 #include <Interpreters/StorageID.h>
 #include <Interpreters/Cache/QueryResultCache.h>
 #include <Interpreters/Cache/QueryResultCacheOnDisk.h>
@@ -347,6 +348,17 @@ void Planner::markDistributedPlanContext()
         select_query_options.building_distributed_plan = true;
 }
 
+/// Whether the planned query runs a subquery, in its expressions or in a row policy or an additional filter,
+/// or ran a scalar subquery not exempt from quotas while it was analyzed.
+static bool runsSubquery(const QueryTreeNodePtr & query_tree, PlannerContext & planner_context)
+{
+    if (planner_context.getPreparedSets().hasSubqueries() || containsCorrelatedSubquery(query_tree))
+        return true;
+
+    auto process_list_element = planner_context.getQueryContext()->getProcessListElement();
+    return process_list_element && process_list_element->hasExecutedNonExemptScalarSubquery();
+}
+
 void Planner::buildQueryPlanIfNeeded()
 {
     if (query_plan.isInitialized())
@@ -373,6 +385,10 @@ void Planner::buildQueryPlanIfNeeded()
         buildPlanForUnionNode();
     else
         buildPlanForQueryNode();
+
+    /// The quota exemption of a system table does not cover the subqueries the query runs.
+    if (select_query_options.ignore_quota && runsSubquery(query_tree, *planner_context))
+        select_query_options.ignore_quota = false;
 
     extendQueryContextAndStoragesLifetime(query_plan, planner_context);
 }
