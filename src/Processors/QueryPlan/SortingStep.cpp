@@ -297,15 +297,20 @@ void SortingStep::updateLimitByHint(
     limit_by_always_read_till_end = limit_by_always_read_till_end_;
 }
 
-bool SortingStep::addPerStreamLimitByIfNeeded(QueryPipelineBuilder & pipeline, const SortDescription & stream_sort_desc)
+void SortingStep::addPerStreamLimitByIfNeeded(QueryPipelineBuilder & pipeline, const SortDescription & stream_sort_desc)
 {
     if (limit_by_columns.empty() || pipeline.getNumStreams() <= 1)
-        return false;
+        return;
 
     auto sort_prefix = getCollationAwareSortPrefixInColumns(stream_sort_desc, limit_by_columns, *input_headers.front());
     if (sort_prefix.size() != limit_by_columns.size())
-        return false;
+        return;
 
+    addPerStreamLimitBy(pipeline, sort_prefix);
+}
+
+void SortingStep::addPerStreamLimitBy(QueryPipelineBuilder & pipeline, const SortDescription & sort_prefix)
+{
     pipeline.addSimpleTransform(
         [&](const SharedHeader & header, QueryPipelineBuilder::StreamType stream_type) -> ProcessorPtr
         {
@@ -321,7 +326,6 @@ bool SortingStep::addPerStreamLimitByIfNeeded(QueryPipelineBuilder & pipeline, c
                 limit_by_group_offset,
                 /*coalesce_rows_=*/ 0);
         });
-    return true;
 }
 
 void SortingStep::updateLimit(size_t limit_)
@@ -365,17 +369,38 @@ static SortDescription orderInsideGroups(const SortDescription & sort_descriptio
     return order;
 }
 
+/// The window of the filter before the sort of every stream, for a `LIMIT BY` that reads the first
+/// `group_limit_end` rows of every group. The rows of a key come in any order, so the filter compares them
+/// by the order inside the groups.
+static RecentKeysFilter::Window windowBeforeSort(
+    UInt64 group_limit_end, const SortDescription & sort_description, const SortDescription & group_by_description)
+{
+    return {.rows = group_limit_end, .order = orderInsideGroups(sort_description, group_by_description)};
+}
+
+SortingStep::RecentKeysFilters SortingStep::recentKeysFilters() const
+{
+    /// Streams that hold disjoint keys are not scattered (see `numScatterPartitions`).
+    if (!isPartitionedForLimitBy() || skip_scatter_by_partition)
+        return {};
+
+    /// Streams in the whole sort order are scattered as they come, without a sort and without the
+    /// per-stream hint (see `fullSort`).
+    const bool sorts_streams = limit_by_input_order.size() < result_description.size();
+    const Block & header = *input_headers.front();
+    const ColumnNumbers key_columns = calculateLimitByKeyColumnsPositions(header, getPartitionByColumnNames());
+    const auto window = windowBeforeSort(limit_by_group_limit_end, result_description, partition_by_description);
+    return {
+        .before_sort = sorts_streams && RecentKeysFilter::supports(header, key_columns, window),
+        .in_scatter = !sorts_streams || !willAddPerStreamLimitBy(),
+    };
+}
+
 void SortingStep::addRecentKeysFilterBeforeSort(QueryPipelineBuilder & pipeline) const
 {
-    /// The rows of a key come in any order, so the filter compares them by the order inside the groups.
-    const RecentKeysFilter::Window window{
-        .rows = limit_by_group_limit_end, .order = orderInsideGroups(result_description, partition_by_description)};
-    const auto header = pipeline.getSharedHeader();
+    const auto window = windowBeforeSort(limit_by_group_limit_end, result_description, partition_by_description);
     /// A constant key tells no groups apart, so the filter leaves it out, as the `LIMIT BY` does.
-    const ColumnNumbers key_columns = calculateLimitByKeyColumnsPositions(*header, getPartitionByColumnNames());
-    if (!RecentKeysFilter::supports(*header, key_columns, window))
-        return;
-
+    const ColumnNumbers key_columns = calculateLimitByKeyColumnsPositions(*pipeline.getSharedHeader(), getPartitionByColumnNames());
     pipeline.addSimpleTransform(
         [&](const SharedHeader & stream_header, QueryPipelineBuilder::StreamType stream_type) -> ProcessorPtr
         {
@@ -428,7 +453,7 @@ size_t SortingStep::numScatterPartitions(const QueryPipelineBuilder & pipeline) 
     return partitions > 1 ? partitions : 0;
 }
 
-void SortingStep::scatterByPartitionIfNeeded(QueryPipelineBuilder & pipeline, bool streams_keep_group_limit)
+void SortingStep::scatterByPartitionIfNeeded(QueryPipelineBuilder& pipeline)
 {
     size_t threads = numScatterPartitions(pipeline);
     size_t streams = pipeline.getNumStreams();
@@ -453,7 +478,7 @@ void SortingStep::scatterByPartitionIfNeeded(QueryPipelineBuilder & pipeline, bo
         {
             const ColumnNumbers key_columns = calculateLimitByKeyColumnsPositions(*stream_header, getPartitionByColumnNames());
             std::optional<RecentKeysFilter::Window> window;
-            if (!streams_keep_group_limit)
+            if (recentKeysFilters().in_scatter)
             {
                 window = RecentKeysFilter::Window{.rows = limit_by_group_limit_end};
                 chassert(RecentKeysFilter::supports(*stream_header, key_columns, *window));
@@ -740,10 +765,11 @@ void SortingStep::fullSort(
     /// lookups of the filter in the scatter, which the scatter then skips. The `LIMIT BY` above limits every
     /// partition exactly, so the hint does not apply to the partitions.
     const bool scatters_sorted_streams = isPartitionedForLimitBy() && numScatterPartitions(pipeline) > 0;
-    bool streams_keep_group_limit = false;
     if (scatters_sorted_streams && limit_by_input_order.size() < result_sort_desc.size())
     {
-        addRecentKeysFilterBeforeSort(pipeline);
+        const RecentKeysFilters filters = recentKeysFilters();
+        if (filters.before_sort)
+            addRecentKeysFilterBeforeSort(pipeline);
         if (limit_by_input_order.empty())
             fullSortStreams(
                 pipeline,
@@ -754,11 +780,17 @@ void SortingStep::fullSort(
                 /*threshold_tracker=*/ nullptr);
         else
             finishSorting(pipeline, limit_by_input_order, result_sort_desc, /*limit_=*/ 0);
-        streams_keep_group_limit = addPerStreamLimitByIfNeeded(pipeline, result_sort_desc);
+        if (!filters.in_scatter)
+        {
+            /// `pushLimitByIntoSort` sets the hint only for `LIMIT BY` columns that lead the sort order.
+            const auto sort_prefix = getCollationAwareSortPrefixInColumns(result_sort_desc, limit_by_columns, *input_headers.front());
+            chassert(sort_prefix.size() == limit_by_columns.size());
+            addPerStreamLimitBy(pipeline, sort_prefix);
+        }
         sort_before_scatter_stage = collector.detachProcessors(static_cast<size_t>(SortingStage::SortBeforeScatter));
     }
 
-    scatterByPartitionIfNeeded(pipeline, streams_keep_group_limit);
+    scatterByPartitionIfNeeded(pipeline);
     scatter_stage = collector.detachProcessors(static_cast<size_t>(SortingStage::Scatter));
 
     fullSortStreams(
@@ -966,6 +998,12 @@ void SortingStep::describeActions(FormatSettings & settings) const
         settings.out << '\n';
 
         settings.out << prefix << "Partitioned for LIMIT BY length " << limit_by_group_limit_end << '\n';
+
+        const RecentKeysFilters filters = recentKeysFilters();
+        if (filters.before_sort)
+            settings.out << prefix << "Recent keys filter before sort: 1\n";
+        if (filters.in_scatter)
+            settings.out << prefix << "Recent keys filter in scatter: 1\n";
     }
 }
 
@@ -1006,6 +1044,12 @@ void SortingStep::describeActions(JSONBuilder::JSONMap & map) const
 
         map.add("Partitioned for LIMIT BY Columns", std::move(columns_array));
         map.add("Partitioned for LIMIT BY Length", limit_by_group_limit_end);
+
+        const RecentKeysFilters filters = recentKeysFilters();
+        if (filters.before_sort)
+            map.add("Recent keys filter before sort", true);
+        if (filters.in_scatter)
+            map.add("Recent keys filter in scatter", true);
     }
 }
 

@@ -4,3 +4,4 @@ LimitByTransform
 ScatterByPartitionTransform
 LimitBySortedStreamTransform
 not scattered	0
+no filter in the scatter	1	0

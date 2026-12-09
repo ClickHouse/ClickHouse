@@ -8,6 +8,9 @@ scattered	1
 not scattered	0
 Parallel: 1
 Coalesce before scatter: 1
+Recent keys filter in scatter: 1
+empty window	1	0
+JSON	1
 400000
 100
 500000

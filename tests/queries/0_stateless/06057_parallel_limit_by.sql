@@ -29,9 +29,16 @@ SELECT 'scattered', count() > 0 FROM (EXPLAIN PIPELINE SELECT number % 1000 AS k
 WHERE explain LIKE '%ScatterByPartitionTransform%';
 SELECT 'not scattered', count() FROM (EXPLAIN PIPELINE SELECT number % 1000 AS k FROM numbers_mt(100000) LIMIT 1 BY k SETTINGS allow_parallel_limit_by = 0)
 WHERE explain LIKE '%ScatterByPartitionTransform%';
--- `EXPLAIN` shows that the `LIMIT BY` may run in parallel, and that it holds back the rows before its scatter.
+-- `EXPLAIN` shows that the `LIMIT BY` may run in parallel, that it holds back the rows before its scatter, and
+-- that its scatter drops the rows of a key after its first rows on a stream. `LIMIT 0 BY` reads no rows of a
+-- group, so its scatter has no filter.
 SELECT trim(explain) FROM (EXPLAIN actions = 1 SELECT number % 1000 AS k FROM numbers_mt(100000) LIMIT 1 BY k)
-WHERE explain LIKE '%Parallel: 1%' OR explain LIKE '%Coalesce before scatter: 1%' SETTINGS explain_query_plan_default = 'legacy';
+WHERE explain LIKE '%Parallel: 1%' OR explain LIKE '%Coalesce before scatter: 1%' OR explain LIKE '%Recent keys filter%'
+SETTINGS explain_query_plan_default = 'legacy';
+SELECT 'empty window', countIf(explain LIKE '%Parallel: 1%'), countIf(explain LIKE '%Recent keys filter%')
+FROM (EXPLAIN actions = 1 SELECT number % 1000 AS k FROM numbers_mt(100000) LIMIT 0 BY k) SETTINGS explain_query_plan_default = 'legacy';
+SELECT 'JSON', explain LIKE '%"Parallel": true,%"Coalesce before scatter": true,%"Recent keys filter in scatter": true,%'
+FROM (EXPLAIN json = 1, actions = 1 SELECT number % 1000 AS k FROM numbers_mt(100000) LIMIT 1 BY k);
 
 -- The cache stops looking up keys that do not repeat, and keeps looking them up while they do. While it is
 -- paused, it watches a sample of the keys, which the unique keys do not resume. A paused cache also retries

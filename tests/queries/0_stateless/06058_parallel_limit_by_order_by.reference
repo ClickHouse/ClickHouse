@@ -31,6 +31,12 @@ partitioned	1
 renamed key	1
 Partitioned for LIMIT BY columns: __table1.k
 Partitioned for LIMIT BY length 3
+Recent keys filter before sort: 1
+Recent keys filter in scatter: 1
+JSON	1
+filters, keys lead	['Recent keys filter before sort: 1']
+filters, read in order	['Recent keys filter in scatter: 1']
+filters, long window	['Recent keys filter in scatter: 1']
 keys lead the order	1
 limit before the scatter	2
 without the hint	1

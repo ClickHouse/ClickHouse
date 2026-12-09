@@ -128,6 +128,12 @@ private:
         output_header = input_headers.front();
     }
 
+    /// Whether the scatter of a parallel `LIMIT BY` drops the rows of a key after its first rows on a stream
+    /// with a `RecentKeysFilter`. It does so for streams that are neither disjoint nor sorted by the keys,
+    /// when the filter supports the keys and the window. The pipeline and `EXPLAIN` both take it from here,
+    /// so they agree.
+    [[nodiscard]] bool recentKeysFilterInScatter() const;
+
     Settings settings;
 
     size_t group_length;

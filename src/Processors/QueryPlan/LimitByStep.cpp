@@ -6,6 +6,7 @@
 #include <Processors/QueryPlan/Serialization.h>
 #include <Processors/Transforms/ExternalLimitByTransform.h>
 #include <Processors/Transforms/LimitByTransform.h>
+#include <Processors/Transforms/RecentKeysFilter.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
 #include <QueryPipeline/scatterByPartition.h>
 #include <Core/ProtocolDefines.h>
@@ -224,10 +225,10 @@ void LimitByStep::transformPipeline(QueryPipelineBuilder & pipeline, const Build
         /// would find almost nothing to drop.
         if (!scatter)
             pipeline.resize(1);
-        else if (sorted_streams)
-            scatterForGroupLimit(pipeline, key_column_positions, /*window=*/ {}, /*coalesce_rows=*/ 0);
-        else
+        else if (recentKeysFilterInScatter())
             scatterForGroupLimit(pipeline, key_column_positions, RecentKeysFilterWindow{.rows = group_limit_end}, coalesced_chunk_rows);
+        else
+            scatterForGroupLimit(pipeline, key_column_positions, /*window=*/ {}, sorted_streams ? 0 : coalesced_chunk_rows);
     }
 
     /// The hash transform keeps a count per group, which can spill to disk once query memory reaches the
@@ -299,6 +300,18 @@ void LimitByStep::transformPipeline(QueryPipelineBuilder & pipeline, const Build
         });
 }
 
+bool LimitByStep::recentKeysFilterInScatter() const
+{
+    if (!parallel_limit_by || skip_stream_merging || !sorted_columns_descr.empty())
+        return false;
+
+    const Block & header = *input_headers.front();
+    return RecentKeysFilter::supports(
+        header,
+        calculateLimitByKeyColumnsPositions(header, columns),
+        RecentKeysFilterWindow{.rows = computeGroupLimitEnd(group_length, group_offset)});
+}
+
 void LimitByStep::describeActions(FormatSettings & format_settings) const
 {
     const String & prefix = format_settings.detail_prefix;
@@ -333,6 +346,8 @@ void LimitByStep::describeActions(FormatSettings & format_settings) const
         format_settings.out << prefix << "Parallel: 1\n";
     if (coalesce_before_scatter)
         format_settings.out << prefix << "Coalesce before scatter: 1\n";
+    if (recentKeysFilterInScatter())
+        format_settings.out << prefix << "Recent keys filter in scatter: 1\n";
 }
 
 void LimitByStep::describeActions(JSONBuilder::JSONMap & map) const
@@ -353,6 +368,8 @@ void LimitByStep::describeActions(JSONBuilder::JSONMap & map) const
         map.add("Parallel", true);
     if (coalesce_before_scatter)
         map.add("Coalesce before scatter", true);
+    if (recentKeysFilterInScatter())
+        map.add("Recent keys filter in scatter", true);
 }
 
 void LimitByStep::serializeSettings(QueryPlanSerializationSettings & plan_settings, UInt64 version) const

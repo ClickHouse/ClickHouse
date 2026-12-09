@@ -243,20 +243,35 @@ private:
     /// The number of partitions that `scatterByPartitionIfNeeded` scatters the input streams into, or 0 when
     /// it does not scatter them.
     [[nodiscard]] size_t numScatterPartitions(const QueryPipelineBuilder & pipeline) const;
-    /// `streams_keep_group_limit` tells that every input stream of a sorting partitioned for a `LIMIT BY` keeps
-    /// at most the first rows of every group that the `LIMIT BY` reads, so the scatter needs no filter.
-    void scatterByPartitionIfNeeded(QueryPipelineBuilder & pipeline, bool streams_keep_group_limit = false);
+    void scatterByPartitionIfNeeded(QueryPipelineBuilder& pipeline);
     void updateOutputHeader() override;
 
-    /// Adds a recent-keys filter in front of the sort of every input stream of a sorting partitioned for a
-    /// `LIMIT BY`, which compares the rows of a key by the order inside the groups, when it supports them.
+    /// Where a sorting partitioned for a `LIMIT BY` drops rows with a `RecentKeysFilter` when it scatters its
+    /// streams (see `fullSort`). The pipeline and `EXPLAIN` both take it from `recentKeysFilters`, so they
+    /// agree.
+    struct RecentKeysFilters
+    {
+        /// Before the sort of every stream, comparing the rows of a key by the order inside the groups: the
+        /// streams do not come in the whole sort order, and the filter supports the keys and that order.
+        bool before_sort = false;
+        /// In the scatter, counting the first rows of every key on its sorted stream, unless the per-stream
+        /// `LIMIT BY` hint keeps only these rows already.
+        bool in_scatter = false;
+    };
+    [[nodiscard]] RecentKeysFilters recentKeysFilters() const;
+
+    /// Adds the recent-keys filter in front of the sort of every input stream of a sorting partitioned for a
+    /// `LIMIT BY`. The caller guarantees `recentKeysFilters().before_sort`.
     void addRecentKeysFilterBeforeSort(QueryPipelineBuilder & pipeline) const;
 
-    /// Adds a per-stream `LimitByTransform` before sorted streams are merged into one, or scattered among the
-    /// partitions of a `LIMIT BY` (see `fullSort`).
+    /// Adds a per-stream `LimitByTransform` before sorted streams are merged into one.
     /// This reduces rows processed by the final merge and later pipeline steps.
-    /// It is applied only when `LIMIT BY` keys are a prefix of `stream_sort_desc`. Returns whether it was applied.
-    bool addPerStreamLimitByIfNeeded(QueryPipelineBuilder & pipeline, const SortDescription & stream_sort_desc);
+    /// It is applied only when `LIMIT BY` keys are a prefix of `stream_sort_desc`.
+    void addPerStreamLimitByIfNeeded(QueryPipelineBuilder & pipeline, const SortDescription & stream_sort_desc);
+
+    /// Adds the transform of the per-stream `LIMIT BY` hint, which keeps the first rows of every group of the
+    /// streams sorted by `sort_prefix`, the `LIMIT BY` columns as a prefix of the sort order.
+    void addPerStreamLimitBy(QueryPipelineBuilder & pipeline, const SortDescription & sort_prefix);
 
     static void mergeSorting(
         QueryPipelineBuilder & pipeline,

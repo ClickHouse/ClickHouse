@@ -106,9 +106,22 @@ SELECT 'partitioned', count() FROM (EXPLAIN SELECT k, u64 FROM limit_by_order OR
 WHERE explain LIKE '%Merge sorted partitions of LIMIT BY%';
 SELECT 'renamed key', count() FROM (EXPLAIN SELECT k AS key, u64 FROM limit_by_order ORDER BY u64 LIMIT 1 BY key)
 WHERE explain LIKE '%Merge sorted partitions of LIMIT BY%';
--- `EXPLAIN` shows the columns and the first rows of every group that the `LIMIT BY` reads.
+-- `EXPLAIN` shows the columns and the first rows of every group that the `LIMIT BY` reads, and where the cache
+-- drops rows: before the sort of every stream, and in the scatter.
 SELECT trim(explain) FROM (EXPLAIN actions = 1 SELECT k, u64 FROM limit_by_order ORDER BY u64 LIMIT 2 OFFSET 1 BY k)
-WHERE explain LIKE '%Partitioned for LIMIT BY%' SETTINGS explain_query_plan_default = 'legacy';
+WHERE explain LIKE '%Partitioned for LIMIT BY%' OR explain LIKE '%Recent keys filter%' SETTINGS explain_query_plan_default = 'legacy';
+SELECT 'JSON', explain LIKE '%"Partitioned for LIMIT BY Length": 3,%"Recent keys filter before sort": true,%"Recent keys filter in scatter": true,%'
+FROM (EXPLAIN json = 1, actions = 1 SELECT k, u64 FROM limit_by_order ORDER BY u64 LIMIT 2 OFFSET 1 BY k);
+-- The cache drops no rows in the scatter when the per-stream `LIMIT BY` hint keeps the first rows of every
+-- group, and none before the sort of streams that come in the whole sort order, or for a window whose heaps do
+-- not fit its memory.
+SELECT 'filters, keys lead', groupArray(trim(explain)) FROM (EXPLAIN actions = 1 SELECT k, u64 FROM limit_by_order ORDER BY k, u64 LIMIT 1 BY k
+SETTINGS query_plan_push_limit_by_into_sort = 1) WHERE explain LIKE '%Recent keys filter%' SETTINGS explain_query_plan_default = 'legacy';
+SELECT 'filters, read in order', groupArray(trim(explain)) FROM (EXPLAIN actions = 1 SELECT k, u64 FROM limit_by_order ORDER BY id LIMIT 1 BY k
+SETTINGS optimize_read_in_order = 1, optimize_sorting_by_input_stream_properties = 1) WHERE explain LIKE '%Recent keys filter%'
+SETTINGS explain_query_plan_default = 'legacy';
+SELECT 'filters, long window', groupArray(trim(explain)) FROM (EXPLAIN actions = 1 SELECT k, u64 FROM limit_by_order ORDER BY u64 LIMIT 1100 BY k)
+WHERE explain LIKE '%Recent keys filter%' SETTINGS explain_query_plan_default = 'legacy';
 SELECT 'keys lead the order', count() FROM (EXPLAIN SELECT k, u64 FROM limit_by_order ORDER BY k, u64 LIMIT 1 BY k)
 WHERE explain LIKE '%Merge sorted partitions of LIMIT BY%';
 -- When the order starts with the keys, the per-stream `LIMIT BY` hint keeps the first rows of every group on

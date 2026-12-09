@@ -28,5 +28,9 @@ FROM (EXPLAIN PIPELINE SELECT k FROM limit_by_in_order LIMIT 1 BY k SETTINGS ena
 WHERE explain LIKE '%LimitBy%Transform%' OR explain LIKE '%ScatterByPartitionTransform%';
 SELECT 'not scattered', count() FROM (EXPLAIN PIPELINE SELECT k FROM limit_by_in_order LIMIT 1 BY k SETTINGS allow_parallel_limit_by = 0)
 WHERE explain LIKE '%ScatterByPartitionTransform%';
+-- A sorted stream passes at most the first rows of every group, so the scatter has no filter.
+SELECT 'no filter in the scatter', countIf(explain LIKE '%Parallel: 1%'), countIf(explain LIKE '%Recent keys filter%')
+FROM (EXPLAIN actions = 1 SELECT k FROM limit_by_in_order LIMIT 1 BY k SETTINGS enable_parallel_replicas = 0)
+SETTINGS explain_query_plan_default = 'legacy';
 
 DROP TABLE limit_by_in_order;
