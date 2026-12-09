@@ -426,6 +426,20 @@
     <script src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" integrity="sha384-7zkQWkzuo3B5mTepMUcHkMB5jZaolc2xDwL6VFqjFALcbeS9Ggm/Yr2r3Dy4lfFg" crossorigin="anonymous"></script>
     <script>
 
+    /// The Web UI (`play.html`) saves the login of an empty `user` field in the browser's password
+    /// manager under this placeholder name, and the browser offers a saved login to every page of the
+    /// server. So the `user` field reads as empty here as well while it holds the placeholder: `value`
+    /// is redefined on the element, as in `play.html`.
+    const IMPLICIT_USER_LOGIN = '(default)';
+    {
+        const user_elem = document.getElementById('user');
+        const text = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(user_elem), 'value');
+        Object.defineProperty(user_elem, 'value', {
+            get() { const user = text.get.call(this); return user === IMPLICIT_USER_LOGIN ? '' : user; },
+            set(user) { text.set.call(this, user); },
+        });
+    }
+
     const $search = document.getElementById('search');
     const $results = document.getElementById('results');
     const $doc = document.getElementById('doc');
@@ -505,6 +519,7 @@
         'Function':                      '#4F8DF7',
         'Aggregate Function':            '#3F6FE0',
         'Aggregate Function Combinator': '#6A6AE0',
+        'Window Function':               '#2F8FD0',
         'Table Function':                '#3FB0E0',
         'Table Engine':                  '#4FB04F',
         'Database Engine':               '#3F9F66',
@@ -1209,6 +1224,7 @@
         'formats': 'Format',
         'functions': 'Function',
         'aggregate-functions': 'Aggregate Function',
+        'window-functions': 'Window Function',
         'table-functions': 'Table Function',
         'table-engines': 'Table Engine',
         'database-engines': 'Database Engine',
