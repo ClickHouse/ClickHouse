@@ -1797,6 +1797,15 @@ std::optional<DataTypePtr> QueryAnalyzer::tryGetTypeOfOuterExpressionAlias(
             return DataTypePtr{};
         }
 
+        /// The resolution succeeded, but on a placeholder value of a scalar subquery: e.g. the sample value of
+        /// `EXISTS(...)` can select another branch of `if` in `CAST(..., if(EXISTS(...), 'Tuple(a UInt64)', ...))`.
+        /// The type is not known then, so resolve the alias once more with its scalar subqueries executed.
+        if (!execute_scalar_subqueries && probe_analyzer.early_short_circuit_type_inference_failed)
+        {
+            scalar_subquery_value_is_needed = true;
+            return std::nullopt;
+        }
+
         if (!resolved_alias)
             return DataTypePtr{};
 
