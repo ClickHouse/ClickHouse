@@ -1841,6 +1841,26 @@ def test_aggregation_regex_options_are_applied(started_cluster):
     ]
 
 
+def test_expr_filter_keeps_named_arguments(started_cluster):
+    """The arguments of an aggregation expression in `$expr` are not field names, so the
+    normalization of a filter must not prefix them with the path of the operator: `$regexMatch`
+    still finds its `input` and `regex` in `find`, `count`, `$match` and `delete_many`, also
+    inside `$and`."""
+    client = make_client()
+    collection = client["db"]["expr_named_arguments"]
+
+    collection.drop()
+    collection.insert_many([{"id": 1, "s": "abc"}, {"id": 2, "s": "xyz"}])
+
+    regex_match = {"$regexMatch": {"input": "$s", "regex": "^a"}}
+    assert [document["id"] for document in collection.find({"$expr": regex_match})] == [1]
+    assert collection.count_documents({"$and": [{"id": {"$gte": 1}}, {"$expr": regex_match}]}) == 1
+    assert [document["id"] for document in collection.aggregate([{"$match": {"$expr": regex_match}}])] == [1]
+
+    collection.delete_many({"$expr": regex_match})
+    assert wait_for(lambda: [document["id"] for document in collection.find({})] == [2])
+
+
 def test_aggregate_of_a_missing_collection_is_empty(started_cluster):
     """`aggregate` honors the same missing-namespace contract as the other read commands: a
     collection that does not exist is read as empty rather than as a missing-table error, and so

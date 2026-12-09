@@ -110,7 +110,10 @@ static void flattenSubdocument(
   * a subdocument get the path of the subdocument as a prefix. The projection, which `FindHandler`
   * passes as the member `$projection`, is left as it is: its computed fields are aggregation
   * expressions, where a string is a literal and `"$a"` refers to a field, so nothing in it is a
-  * relative field name - `{"label": {"$literal": "hello"}}` must not become `"label.hello"`.
+  * relative field name - `{"label": {"$literal": "hello"}}` must not become `"label.hello"`. The
+  * same holds for the aggregation expression of `$expr`, at any depth of the filter: the named
+  * arguments of an operator such as `{"$regexMatch": {"input": "$s", "regex": "^a"}}` are not
+  * fields.
   */
 static void AddPrefixToKeys(rapidjson::Value & value, rapidjson::Document::AllocatorType & allocator, const String & current_path = "")
 {
@@ -143,7 +146,7 @@ static void AddPrefixToKeys(rapidjson::Value & value, rapidjson::Document::Alloc
         for (auto & member : value.GetObject())
         {
             String name = member.name.GetString();
-            if (name == "$projection")
+            if (name == "$projection" || name == "$expr")
                 continue;
             if (!current_path.empty())
                 AddPrefixToKeys(member.value, allocator, current_path + "." + name);
