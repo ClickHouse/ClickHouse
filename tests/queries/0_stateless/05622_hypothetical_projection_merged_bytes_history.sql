@@ -2,8 +2,9 @@
 -- a part does not record the serialization versions of the parts that it merged, and a wide part stores the offsets of a nested table once
 -- the twin tables have the projection materialized and show the read that the optimizer selects
 
+-- fixed sorting key direction: a descending key gives the base table one more mark
 SET optimize_use_projections = 1, optimize_use_implicit_projections = 0, prefer_optimize_projection = 0, force_optimize_projection = 0,
-    enable_parallel_replicas = 0;
+    enable_parallel_replicas = 0, force_primary_key_reverse_order = 0;
 
 SELECT '-- the string serialization changes before the merge';
 CREATE TABLE t_est (a UInt64, b UInt64, s String) ENGINE = MergeTree ORDER BY a

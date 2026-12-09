@@ -1,8 +1,9 @@
 -- a merge keeps the wide format of the parts that it merges, after a change of the settings too
 -- the estimate of a merged part has to cover the wide layout, which the twin table has
 
+-- fixed sorting key direction: a descending key gives the base table one more mark
 SET optimize_use_projections = 1, optimize_use_implicit_projections = 0, prefer_optimize_projection = 0, force_optimize_projection = 0,
-    enable_parallel_replicas = 0;
+    enable_parallel_replicas = 0, force_primary_key_reverse_order = 0;
 
 CREATE TABLE t_est (a UInt64, b UInt64, v UInt64) ENGINE = MergeTree ORDER BY a
     SETTINGS index_granularity = 100, index_granularity_bytes = 1024, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0,

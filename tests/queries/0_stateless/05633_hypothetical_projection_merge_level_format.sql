@@ -1,8 +1,9 @@
 -- a merge of projection parts chooses the format at level 1, whatever the level of the parent part
 -- the estimate of a merged part has to cover the compact layout under `min_level_for_wide_part = 2`, which the twin table has
 
+-- fixed sorting key direction: a descending key gives the base table one more mark
 SET optimize_use_projections = 1, optimize_use_implicit_projections = 0, prefer_optimize_projection = 0, force_optimize_projection = 0,
-    enable_parallel_replicas = 0;
+    enable_parallel_replicas = 0, force_primary_key_reverse_order = 0;
 
 -- stored `_block_number` and `_block_offset` change the granules of the second merge of the parent parts
 CREATE TABLE t_est (a UInt64, b UInt64, v UInt64) ENGINE = MergeTree ORDER BY a

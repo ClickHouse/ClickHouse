@@ -2,8 +2,9 @@
 -- so the widest row does not show that each block of the writer gives the same granules
 -- the twin table has the projection materialized and shows the read that the optimizer selects
 
+-- fixed sorting key direction: a descending key gives the base table one more mark
 SET optimize_use_projections = 1, optimize_use_implicit_projections = 0, prefer_optimize_projection = 0, force_optimize_projection = 0,
-    enable_parallel_replicas = 0;
+    enable_parallel_replicas = 0, force_primary_key_reverse_order = 0;
 
 CREATE TABLE t_est (a UInt64, b UInt64, s String, t Tuple(st AggregateFunction(uniqExact, UInt64))) ENGINE = MergeTree ORDER BY a
     SETTINGS index_granularity = 100, index_granularity_bytes = 100000, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0,
