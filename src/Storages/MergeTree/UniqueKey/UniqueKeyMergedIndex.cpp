@@ -140,7 +140,7 @@ namespace
                 throw Exception(ErrorCodes::LOGICAL_ERROR,
                     "UNIQUE KEY source part {} has {} rows but no dense index", part.name, part.rows_count);
 
-            auto reader = openSSTReaderFromStorage(part.getDataPartStoragePtr(), SSTIndexWriter::FILE_NAME, read_settings);
+            auto reader = openSSTReaderFromStorage(part.getDataPartStoragePtr(), SSTIndexWriter::FILE_NAME);
             const auto properties = reader->getProperties();
             const UInt64 entries = properties ? properties->num_entries : 0;
             if (entries != part.rows_count)
@@ -149,7 +149,7 @@ namespace
                     part.name, entries, part.rows_count);
 
             SourceCursor cursor{
-                .source_index = i, .part = &part, .reader = reader, .iterator = reader->newIterator(), .seen_rows = std::vector<bool>(part.rows_count)};
+                .source_index = i, .part = &part, .reader = reader, .iterator = reader->newIterator(read_settings), .seen_rows = std::vector<bool>(part.rows_count)};
             cursor.iterator->SeekToFirst();
             if (cursor.hasEntry())
                 cursors.push_back(std::move(cursor));

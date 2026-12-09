@@ -1,5 +1,5 @@
 -- Tags: no-fasttest, no-parallel, no-ordinary-database, no-replicated-database, no-shared-merge-tree, no-object-storage, no-s3-storage
--- UNIQUE KEY + TTL is rejected on every entry path; an ATTACHed UK+TTL table cannot merge until REMOVE TTL.
+-- UNIQUE KEY + TTL is rejected on every entry path, a full-definition ATTACH included.
 -- no-parallel: case 2 ATTACHes a fixed UUID, which collides across concurrent runs.
 
 SET enable_unique_key = 1;
@@ -33,33 +33,14 @@ ALTER TABLE uk_ttl MODIFY COLUMN w String DEFAULT 'w';
 
 DROP TABLE uk_ttl;
 
--- 2. ATTACH: red if the mutation guard admits MATERIALIZE TTL, or OPTIMIZE or its DRY RUN form
--- stops refusing a table with TTL.
-DROP TABLE IF EXISTS uk_ttl_attach SYNC;
+-- 2. ATTACH: red if a full-definition ATTACH stops being rejected like CREATE. A stored UNIQUE KEY + TTL table
+-- still loads, see `unique_key_ttl_stored_definition`. Fixed UUID for the Atomic database engine (cf. 04046).
 ATTACH TABLE uk_ttl_attach UUID '00000000-0000-0000-0000-000000004159'
 (id UInt64, d Date, v String)
 ENGINE = MergeTree
 UNIQUE KEY (id)
 ORDER BY (id)
-TTL d + INTERVAL 1 DAY;
-
-ALTER TABLE uk_ttl_attach MATERIALIZE TTL; -- { serverError SUPPORT_IS_DISABLED }
-
-INSERT INTO uk_ttl_attach VALUES (1, '2026-01-01', 'a');
-INSERT INTO uk_ttl_attach VALUES (2, '2026-01-02', 'b');
-
-OPTIMIZE TABLE uk_ttl_attach FINAL; -- { serverError SUPPORT_IS_DISABLED }
-
--- DRY RUN PARTS runs a real merge task, bypassing the OPTIMIZE guard, so it has its own.
-OPTIMIZE TABLE uk_ttl_attach DRY RUN PARTS 'all_1_1_0', 'all_2_2_0'; -- { serverError SUPPORT_IS_DISABLED }
-
-ALTER TABLE uk_ttl_attach REMOVE TTL;
-
-OPTIMIZE TABLE uk_ttl_attach FINAL SETTINGS optimize_throw_if_noop = 1;
-SELECT 'merged_after_remove_ttl' AS step, count() FROM system.parts
-    WHERE database = currentDatabase() AND table = 'uk_ttl_attach' AND active;
-
-DROP TABLE uk_ttl_attach SYNC;
+TTL d + INTERVAL 1 DAY; -- { serverError SUPPORT_IS_DISABLED }
 
 -- 3. plain table: red if the TTL refusal applies to a table without UNIQUE KEY.
 DROP TABLE IF EXISTS plain_ttl;
