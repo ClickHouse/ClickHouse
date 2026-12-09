@@ -128,8 +128,8 @@ namespace
 
 struct WKBHeader
 {
-    std::endian endian;
-    UInt32 geometry_type;
+    std::endian endian = std::endian::little;
+    UInt32 geometry_type = 0;
 };
 
 WKBHeader readHeaderWKB(ReadBuffer & in_buffer)
@@ -184,7 +184,7 @@ void readGeometryCollectionMembersWKB(
                 if constexpr (std::is_same_v<std::decay_t<decltype(member)>, Geo::GeometryCollection>)
                     throw Exception(ErrorCodes::LOGICAL_ERROR, "A nested geometry collection must have been flattened");
                 else
-                    collection.emplace_back(std::move(member));
+                    collection.emplace_back(std::forward<decltype(member)>(member));
             },
             readGeometryWKB(in_buffer, header, limit));
     }

@@ -141,11 +141,11 @@ public:
     /// With `check_finite`, throws if a coordinate of any member of any row is NaN or infinite.
     explicit ColumnGeometryCollections(const IColumn & column, RingCorrection correction = RingCorrection::None, bool check_finite = true);
 
-    size_t memberBegin(size_t row) const { return (*offsets)[static_cast<ssize_t>(row) - 1]; }
-    size_t memberEnd(size_t row) const { return (*offsets)[row]; }
+    [[nodiscard]] size_t memberBegin(size_t row) const { return (*offsets)[static_cast<ssize_t>(row) - 1]; }
+    [[nodiscard]] size_t memberEnd(size_t row) const { return (*offsets)[row]; }
 
     /// Throws if the member is NULL: the element type of the array allows it, but it is not a geometry.
-    GeometryKind memberKind(size_t member) const;
+    [[nodiscard]] GeometryKind memberKind(size_t member) const;
 
     /// The view is valid until the next call for another member of the same kind.
     Geo::GeometryView getMember(size_t member);
@@ -155,7 +155,7 @@ private:
     const ColumnVariant * members = nullptr;
     std::array<std::optional<ColumnGeometries>, GEOMETRY_COLLECTION_NUM_MEMBER_TYPES> geometries;
 
-    ColumnVariant::Discriminator discriminatorOf(size_t member) const;
+    [[nodiscard]] ColumnVariant::Discriminator discriminatorOf(size_t member) const;
 };
 
 

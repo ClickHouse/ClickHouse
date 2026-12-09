@@ -436,7 +436,7 @@ static void parseWKTGeometryCollectionMembers(
                     if constexpr (std::is_same_v<std::decay_t<decltype(member)>, Geo::GeometryCollection>)
                         throw Exception(ErrorCodes::LOGICAL_ERROR, "A nested geometry collection must have been flattened");
                     else
-                        collection.emplace_back(std::move(member));
+                        collection.emplace_back(std::forward<decltype(member)>(member));
                 },
                 parseWKTGeometry(in_buffer, type, precise_float_parsing));
         }
