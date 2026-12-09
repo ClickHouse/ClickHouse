@@ -372,6 +372,16 @@ void optimizePrewhere(QueryPlan::Node & parent_node, const bool remove_unused_co
     const bool has_multiple_conditions = filter_root_node.type == ActionsDAG::ActionType::FUNCTION
         && filter_root_node.function_base && filter_root_node.function_base->getName() == "and";
 
+    /// The statistics of a NULL map are those of its parent column.
+    const auto & table_columns = storage_snapshot->metadata->getColumns();
+    auto declares_statistics = [&](const String & column)
+    {
+        const auto * description = table_columns.tryGet(column);
+        if (!description && column.ends_with(".null"))
+            description = table_columns.tryGet(column.substr(0, column.size() - std::string_view(".null").size()));
+        return description && !description->statistics.empty();
+    };
+
     Names statistics_columns;
     if (has_multiple_conditions && read_from_merge_tree_step && settings[Setting::use_statistics]
         && settings[Setting::allow_reorder_prewhere_conditions] && read_from_merge_tree_step->getStorageMetadata()->hasStatistics())
@@ -384,10 +394,9 @@ void optimizePrewhere(QueryPlan::Node & parent_node, const bool remove_unused_co
                 statistics_columns.push_back(column);
 
         /// The estimator exists only with statistics, and its default estimates order the conditions that read none.
-        /// So if none of these columns has statistics, the statistics of the read columns are requested.
-        const auto & table_columns = storage_snapshot->metadata->getColumns();
-        if (std::ranges::none_of(statistics_columns, [&](const String & column)
-            { const auto * description = table_columns.tryGet(column); return description && !description->statistics.empty(); }))
+        /// So if the parts have no statistics of these columns, the statistics of the read columns are requested:
+        /// here if none of them declares statistics, below if none has them materialized.
+        if (std::ranges::none_of(statistics_columns, declares_statistics))
             statistics_columns = queried_columns;
     }
 
@@ -428,10 +437,26 @@ void optimizePrewhere(QueryPlan::Node & parent_node, const bool remove_unused_co
     ConditionSelectivityEstimatorPtr selectivity_estimator;
     if (has_multiple_conditions && read_from_merge_tree_step && !statistics_columns.empty())
     {
-        if (!use_pruned_parts)
-            selectivity_estimator = read_from_merge_tree_step->getConditionSelectivityEstimatorForPrewhere(statistics_columns, &filter_root_node);
-        else if (prewhere_parts.use_statistics)
-            selectivity_estimator = read_from_merge_tree_step->getConditionSelectivityEstimator(statistics_columns, prewhere_parts.parts);
+        auto get_estimator = [&](const Names & columns) -> ConditionSelectivityEstimatorPtr
+        {
+            if (!use_pruned_parts)
+                return read_from_merge_tree_step->getConditionSelectivityEstimatorForPrewhere(columns, &filter_root_node);
+            if (prewhere_parts.use_statistics)
+                return read_from_merge_tree_step->getConditionSelectivityEstimator(columns, prewhere_parts.parts);
+            return nullptr;
+        };
+        selectivity_estimator = get_estimator(statistics_columns);
+
+        /// A read too small to load the statistics of these columns is too small for the read columns as well.
+        const NameSet requested_columns(statistics_columns.begin(), statistics_columns.end());
+        if (!selectivity_estimator && (!use_pruned_parts || prewhere_parts.use_statistics)
+            && std::ranges::any_of(queried_columns, [&](const String & column)
+                { return !requested_columns.contains(column) && declares_statistics(column); }))
+        {
+            if (use_pruned_parts)
+                prewhere_parts = read_from_merge_tree_step->getPartsForPrewhere(&queried_columns);
+            selectivity_estimator = get_estimator(queried_columns);
+        }
     }
 
     MergeTreeWhereOptimizer where_optimizer{

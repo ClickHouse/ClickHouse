@@ -81,7 +81,7 @@ WHERE type = 'QueryFinish' AND is_initial_query AND current_database = currentDa
 $CLICKHOUSE_CLIENT --query "DROP TABLE t"
 
 # A small read: the statistics of `a` are in memory, those of `c` are not. Ordering the conditions reads only `a`,
-# so pruning the parts by `a` and `c` must not load the statistics of `c`.
+# so it merges them, and pruning the parts by `a` and `c` must not load the statistics of `c`.
 $CLICKHOUSE_CLIENT -m --query "
 DROP TABLE IF EXISTS t2;
 CREATE TABLE t2 (a UInt32, c UInt32) ENGINE = MergeTree ORDER BY tuple()
@@ -104,9 +104,9 @@ $CLICKHOUSE_CLIENT --log_comment="q9_small_${RUN}" --query "SELECT count() FROM 
 
 $CLICKHOUSE_CLIENT --query "SYSTEM FLUSH LOGS query_log"
 
-echo "--- q9: no statistics loaded from disk"
+echo "--- q9: statistics merged from memory, none loaded from disk"
 $CLICKHOUSE_CLIENT --query "
-SELECT ProfileEvents['LoadedStatisticsMicroseconds'] = 0
+SELECT ProfileEvents['SelectivityEstimatorMergedStatistics'] > 0 AND ProfileEvents['LoadedStatisticsMicroseconds'] = 0
 FROM system.query_log
 WHERE type = 'QueryFinish' AND is_initial_query AND current_database = currentDatabase() AND log_comment = 'q9_small_${RUN}'"
 
@@ -134,3 +134,18 @@ WHERE type = 'QueryFinish' AND is_initial_query AND current_database = currentDa
     AND log_comment = 'q10_expression_named_like_column_${RUN}'"
 
 $CLICKHOUSE_CLIENT --query "DROP TABLE t3"
+
+# The statistics of `a` are declared but not materialized: the estimator is built from those of `c`, and its default
+# estimates order the conditions.
+$CLICKHOUSE_CLIENT -m --query "
+DROP TABLE IF EXISTS t4;
+CREATE TABLE t4 (a UInt64, b UInt64, c UInt64 STATISTICS(basic)) ENGINE = MergeTree ORDER BY tuple()
+SETTINGS auto_statistics_types = '';
+"
+$CLICKHOUSE_CLIENT --materialize_statistics_on_insert 1 --max_insert_threads 1 --query "
+INSERT INTO t4 SELECT number, number, number FROM numbers(1000)"
+$CLICKHOUSE_CLIENT --query "ALTER TABLE t4 ADD STATISTICS a TYPE basic"
+
+run q11_statistics_not_materialized "SELECT sum(c) FROM t4 WHERE a != 1 AND b % 100 = 0"
+
+$CLICKHOUSE_CLIENT --query "DROP TABLE t4"
