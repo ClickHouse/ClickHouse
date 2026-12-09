@@ -5650,11 +5650,17 @@ DataPartsVector StorageMergeTree::renameAndCommitEmptyParts(
             /// a later retry of the same DDL on the same partition re-creates that exact directory,
             /// and the lazy cleanup of the zombie would then destroy the retry's live part storage.
             /// Remove them from the working set entirely: they were never visible to anyone.
+            /// As in `movePartitionToTable`: the publish is taken back first, and the parts that it leaves in place
+            /// (`getAbandonedPublishedParts`, read before the rollback clears the journal) keep their persistent names,
+            /// so they must not get temporary ownership below.
+            transaction.undoPublishedRenames();
+            const auto abandoned_parts = transaction.getAbandonedPublishedParts();
             transaction.rollbackPartsToTemporaryState();
             /// Restore temporary ownership (cleared by `preparePartForCommit`) so the destructors
             /// remove the never-published directories instead of leaving stale leftovers.
             for (auto & part : new_parts)
-                part->is_temp = true;
+                if (std::find(abandoned_parts.begin(), abandoned_parts.end(), part) == abandoned_parts.end())
+                    part->is_temp = true;
             throw;
         }
 
