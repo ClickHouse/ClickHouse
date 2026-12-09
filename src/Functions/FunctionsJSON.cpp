@@ -1915,7 +1915,7 @@ Checks for the existence of the provided value(s) in the JSON document.
         )";
         FunctionDocumentation::Syntax syntax = "JSONHas(json[ ,indices_or_keys, ...])";
         FunctionDocumentation::Arguments arguments = {
-            {"json", "JSON string to parse", {"String"}},
+            {"json", "JSON string to parse, or a value of the `JSON` or `Dynamic` type (`Dynamic` since version 26.12)", {"String", "JSON", "Dynamic"}},
             {"[ ,indices_or_keys, ...]", "A list of zero or more arguments.", {"String", "(U)Int*"}}
         };
         FunctionDocumentation::ReturnedValue returned_value = {"Returns `1` if the value exists in `json`, otherwise `0`", {"UInt8"}};
@@ -1945,7 +1945,7 @@ SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', 'b', 4) = 0;
 Checks that the string passed is valid JSON.
         )";
         FunctionDocumentation::Syntax syntax = "isValidJSON(json)";
-        FunctionDocumentation::Arguments argument = {{"json", "JSON string to validate", {"String"}}};
+        FunctionDocumentation::Arguments argument = {{"json", "JSON string to validate, or a value of the `JSON` or `Dynamic` type (`Dynamic` since version 26.12)", {"String", "JSON", "Dynamic"}}};
         FunctionDocumentation::ReturnedValue returned_value = {"Returns `1` if the string is valid JSON, otherwise `0`.", {"UInt8"}};
         FunctionDocumentation::Examples example = {
         {
@@ -1994,7 +1994,7 @@ If the value does not exist or has the wrong type, `0` will be returned.
         )";
         FunctionDocumentation::Syntax syntax = "JSONLength(json [, indices_or_keys, ...])";
         FunctionDocumentation::Arguments arguments = {
-            {"json", "JSON string to parse", {"String"}},
+            {"json", "JSON string to parse, or a value of the `JSON` or `Dynamic` type (`Dynamic` since version 26.12)", {"String", "JSON", "Dynamic"}},
             {"[, indices_or_keys, ...]", "Optional. A list of zero or more arguments.", {"String", "(U)Int8/16/32/64"}}
         };
         FunctionDocumentation::ReturnedValue returned_value = {"Returns the length of the JSON array or JSON object, otherwise returns `0` if the value does not exist or has the wrong type.", {"UInt64"}};
@@ -2023,7 +2023,7 @@ Returns the key of a JSON object field by its index (1-based). If the JSON is pa
         )";
         FunctionDocumentation::Syntax syntax = "JSONKey(json[, indices_or_keys, ...])";
         FunctionDocumentation::Arguments arguments = {
-            {"json", "JSON string to parse.", {"String"}},
+            {"json", "JSON string to parse, or a value of the `JSON` or `Dynamic` type (`Dynamic` since version 26.12).", {"String", "JSON", "Dynamic"}},
             {"indices_or_keys", "Optional list of indices or keys specifying a path to a nested element. Each argument can be either a string (access by key) or an integer (access by index starting from 1).", {"String", "Int*"}}
         };
         FunctionDocumentation::ReturnedValue returned_value = {"Returns the key name at the specified position in the JSON object.", {"String"}};
@@ -2048,7 +2048,7 @@ Return the type of a JSON value. If the value does not exist, `Null=0` will be r
         )";
         FunctionDocumentation::Syntax syntax = "JSONType(json[, indices_or_keys, ...])";
         FunctionDocumentation::Arguments arguments = {
-            {"json", "JSON string to parse", {"String"}},
+            {"json", "JSON string to parse, or a value of the `JSON` or `Dynamic` type (`Dynamic` since version 26.12)", {"String", "JSON", "Dynamic"}},
             {"json[, indices_or_keys, ...]", "A list of zero or more arguments, each of which can be either string or integer.", {"String", "(U)Int8/16/32/64"}}
         };
         FunctionDocumentation::ReturnedValue returned_value = {"Returns the type of a JSON value as a string, otherwise if the value doesn't exist it returns `Null=0`", {"Enum"}};
@@ -2080,7 +2080,7 @@ Parses JSON and extracts a value of Int type.
         )";
         FunctionDocumentation::Syntax syntax = "JSONExtractInt(json[, indices_or_keys, ...])";
         FunctionDocumentation::Arguments arguments = {
-            {"json", "JSON string to parse.", {"String"}},
+            {"json", "JSON string to parse, or a value of the `JSON` or `Dynamic` type (`Dynamic` since version 26.12).", {"String", "JSON", "Dynamic"}},
             {"indices_or_keys", "A list of zero or more arguments each of which can be either string or integer.", {"String", "(U)Int*"}}
         };
         FunctionDocumentation::ReturnedValue returned_value = {"Returns an Int value if it exists, otherwise returns `0`.", {"Int64"}};
@@ -2110,7 +2110,7 @@ Parses JSON and extracts a value of UInt type.
         )";
         FunctionDocumentation::Syntax syntax = "JSONExtractUInt(json [, indices_or_keys, ...])";
         FunctionDocumentation::Arguments arguments = {
-            {"json", "JSON string to parse.", {"String"}},
+            {"json", "JSON string to parse, or a value of the `JSON` or `Dynamic` type (`Dynamic` since version 26.12).", {"String", "JSON", "Dynamic"}},
             {"indices_or_keys", "A list of zero or more arguments each of which can be either string or integer.", {"String", "(U)Int*"}}
         };
         FunctionDocumentation::ReturnedValue returned_value = {"Returns a UInt value if it exists, otherwise returns `0`.", {"UInt64"}};
@@ -2140,7 +2140,7 @@ Parses JSON and extracts a value of Float type.
         )";
         FunctionDocumentation::Syntax syntax = "JSONExtractFloat(json[, indices_or_keys, ...])";
         FunctionDocumentation::Arguments arguments = {
-            {"json", "JSON string to parse.", {"String"}},
+            {"json", "JSON string to parse, or a value of the `JSON` or `Dynamic` type (`Dynamic` since version 26.12).", {"String", "JSON", "Dynamic"}},
             {"indices_or_keys", "A list of zero or more arguments each of which can be either string or integer.", {"String", "(U)Int*"}}
         };
         FunctionDocumentation::ReturnedValue returned_value = {"Returns a Float value if it exists, otherwise returns `0`.", {"Float64"}};
@@ -2170,7 +2170,7 @@ Parses JSON and extracts a value of Bool type.
         )";
         FunctionDocumentation::Syntax syntax = "JSONExtractBool(json[, indices_or_keys, ...])";
         FunctionDocumentation::Arguments arguments = {
-            {"json", "JSON string to parse.", {"String"}},
+            {"json", "JSON string to parse, or a value of the `JSON` or `Dynamic` type (`Dynamic` since version 26.12).", {"String", "JSON", "Dynamic"}},
             {"indices_or_keys", "A list of zero or more arguments each of which can be either string or integer.", {"String", "(U)Int*"}}
         };
         FunctionDocumentation::ReturnedValue returned_value = {"Returns a Bool value if it exists, otherwise returns `0`.", {"Bool"}};
@@ -2200,7 +2200,7 @@ Parses JSON and extracts a value of String type.
         )";
         FunctionDocumentation::Syntax syntax = "JSONExtractString(json[, indices_or_keys, ...])";
         FunctionDocumentation::Arguments arguments = {
-            {"json", "JSON string to parse.", {"String"}},
+            {"json", "JSON string to parse, or a value of the `JSON` or `Dynamic` type (`Dynamic` since version 26.12).", {"String", "JSON", "Dynamic"}},
             {"indices_or_keys", "A list of zero or more arguments each of which can be either string or integer.", {"String", "(U)Int*"}}
         };
         FunctionDocumentation::ReturnedValue returned_value = {"Returns a String value if it exists, otherwise returns an empty string.", {"String"}};
@@ -2229,7 +2229,7 @@ Parses JSON and extracts a value with given ClickHouse data type.
         )";
         FunctionDocumentation::Syntax syntax = "JSONExtract(json[, indices_or_keys, ...], return_type)";
         FunctionDocumentation::Arguments arguments = {
-            {"json", "JSON string to parse.", {"String"}},
+            {"json", "JSON string to parse, or a value of the `JSON` or `Dynamic` type (`Dynamic` since version 26.12).", {"String", "JSON", "Dynamic"}},
             {"indices_or_keys", "A list of zero or more arguments each of which can be either string or integer.", {"String", "(U)Int*"}},
             {"return_type", "ClickHouse data type to return.", {"String"}}
         };
@@ -2260,7 +2260,7 @@ Parses key-value pairs from a JSON where the values are of the given ClickHouse 
         )";
         FunctionDocumentation::Syntax syntax = "JSONExtractKeysAndValues(json[, indices_or_keys, ...], value_type)";
         FunctionDocumentation::Arguments arguments = {
-            {"json", "JSON string to parse.", {"String"}},
+            {"json", "JSON string to parse, or a value of the `JSON` or `Dynamic` type (`Dynamic` since version 26.12).", {"String", "JSON", "Dynamic"}},
             {"indices_or_keys", "A list of zero or more arguments each of which can be either string or integer.", {"String", "(U)Int*"}},
             {"value_type", "ClickHouse data type of the values.", {"String"}}
         };
@@ -2292,10 +2292,10 @@ Since version 26.12, on a `JSON` or `Dynamic` value it returns the value as `Dyn
         )";
         FunctionDocumentation::Syntax syntax = "JSONExtractRaw(json[, indices_or_keys, ...])";
         FunctionDocumentation::Arguments arguments = {
-            {"json", "JSON string to parse.", {"String"}},
+            {"json", "JSON string to parse, or a value of the `JSON` or `Dynamic` type (`Dynamic` since version 26.12).", {"String", "JSON", "Dynamic"}},
             {"indices_or_keys", "A list of zero or more arguments each of which can be either string or integer.", {"String", "(U)Int*"}}
         };
-        FunctionDocumentation::ReturnedValue returned_value = {"Returns the part of JSON as an unparsed string. If the part does not exist or has a wrong type, an empty string will be returned.", {"String"}};
+        FunctionDocumentation::ReturnedValue returned_value = {"Returns the part of JSON as an unparsed string. If the part does not exist or has a wrong type, an empty string will be returned. On a `JSON` or `Dynamic` value: the value as `Dynamic`, NULL if it is absent.", {"String", "Dynamic"}};
         FunctionDocumentation::Examples examples = {
         {
             "Usage example",
@@ -2323,10 +2323,10 @@ Since version 26.12, on a `JSON` or `Dynamic` value it returns the elements as `
         )";
         FunctionDocumentation::Syntax syntax = "JSONExtractArrayRaw(json[, indices_or_keys, ...])";
         FunctionDocumentation::Arguments arguments = {
-            {"json", "JSON string to parse.", {"String"}},
+            {"json", "JSON string to parse, or a value of the `JSON` or `Dynamic` type (`Dynamic` since version 26.12).", {"String", "JSON", "Dynamic"}},
             {"indices_or_keys", "A list of zero or more arguments each of which can be either string or integer.", {"String", "(U)Int*"}}
         };
-        FunctionDocumentation::ReturnedValue returned_value = {"Returns an array of strings with JSON array elements. If the part is not an array or does not exist, an empty array will be returned.", {"Array(String)"}};
+        FunctionDocumentation::ReturnedValue returned_value = {"Returns an array of strings with JSON array elements. If the part is not an array or does not exist, an empty array will be returned. On a `JSON` or `Dynamic` value: the elements as `Dynamic`.", {"Array(String)", "Array(Dynamic)"}};
         FunctionDocumentation::Examples examples = {
         {
             "Usage example",
@@ -2354,10 +2354,10 @@ Since version 26.12, on a `JSON` or `Dynamic` value it returns the values as `Dy
         )";
         FunctionDocumentation::Syntax syntax = "JSONExtractKeysAndValuesRaw(json[, indices_or_keys, ...])";
         FunctionDocumentation::Arguments arguments = {
-            {"json", "JSON string to parse.", {"String"}},
+            {"json", "JSON string to parse, or a value of the `JSON` or `Dynamic` type (`Dynamic` since version 26.12).", {"String", "JSON", "Dynamic"}},
             {"indices_or_keys", "A list of zero or more arguments each of which can be either string or integer.", {"String", "(U)Int*"}}
         };
-        FunctionDocumentation::ReturnedValue returned_value = {"Returns an array of tuples with parsed key-value pairs where values are unparsed strings.", {"Array(Tuple(String, String))"}};
+        FunctionDocumentation::ReturnedValue returned_value = {"Returns an array of tuples with parsed key-value pairs where values are unparsed strings. On a `JSON` or `Dynamic` value: the values as `Dynamic`.", {"Array(Tuple(String, String))", "Array(Tuple(String, Dynamic))"}};
         FunctionDocumentation::Examples examples = {
         {
             "Usage example",
@@ -2383,7 +2383,7 @@ Parses a JSON string and extracts the keys.
         )";
         FunctionDocumentation::Syntax syntax = "JSONExtractKeys(json[, indices_or_keys, ...])";
         FunctionDocumentation::Arguments arguments = {
-            {"json", "JSON string to parse.", {"String"}},
+            {"json", "JSON string to parse, or a value of the `JSON` or `Dynamic` type (`Dynamic` since version 26.12).", {"String", "JSON", "Dynamic"}},
             {"indices_or_keys", "A list of zero or more arguments each of which can be either string or integer.", {"String", "(U)Int*"}}
         };
         FunctionDocumentation::ReturnedValue returned_value = {"Returns an array with the keys of the JSON object.", {"Array(String)"}};
@@ -2416,7 +2416,7 @@ Parses JSON and extracts a value of Int type using case-insensitive key matching
         )";
         FunctionDocumentation::Syntax syntax = "JSONExtractIntCaseInsensitive(json [, indices_or_keys]...)";
         FunctionDocumentation::Arguments arguments = {
-            {"json", "JSON string to parse", {"String"}},
+            {"json", "JSON string to parse, or a value of the `JSON` or `Dynamic` type (`Dynamic` since version 26.12)", {"String", "JSON", "Dynamic"}},
             {"indices_or_keys", "Optional. Indices or keys to navigate to the field. Keys use case-insensitive matching", {"String", "(U)Int*"}}
         };
         FunctionDocumentation::ReturnedValue returned_value = {"Returns the extracted Int value, 0 if not found or cannot be converted.", {"Int64"}};
@@ -2438,7 +2438,7 @@ Parses JSON and extracts a value of UInt type using case-insensitive key matchin
         )";
         FunctionDocumentation::Syntax syntax = "JSONExtractUIntCaseInsensitive(json [, indices_or_keys]...)";
         FunctionDocumentation::Arguments arguments = {
-            {"json", "JSON string to parse", {"String"}},
+            {"json", "JSON string to parse, or a value of the `JSON` or `Dynamic` type (`Dynamic` since version 26.12)", {"String", "JSON", "Dynamic"}},
             {"indices_or_keys", "Optional. Indices or keys to navigate to the field. Keys use case-insensitive matching", {"String", "(U)Int*"}}
         };
         FunctionDocumentation::ReturnedValue returned_value = {
@@ -2462,7 +2462,7 @@ Parses JSON and extracts a value of Float type using case-insensitive key matchi
         )";
         FunctionDocumentation::Syntax syntax = "JSONExtractFloatCaseInsensitive(json [, indices_or_keys]...)";
         FunctionDocumentation::Arguments arguments = {
-            {"json", "JSON string to parse", {"String"}},
+            {"json", "JSON string to parse, or a value of the `JSON` or `Dynamic` type (`Dynamic` since version 26.12)", {"String", "JSON", "Dynamic"}},
             {"indices_or_keys", "Optional. Indices or keys to navigate to the field. Keys use case-insensitive matching", {"String", "(U)Int*"}}
         };
         FunctionDocumentation::ReturnedValue returned_value = {
@@ -2486,7 +2486,7 @@ Parses JSON and extracts a boolean value using case-insensitive key matching. Th
         )";
         FunctionDocumentation::Syntax syntax = "JSONExtractBoolCaseInsensitive(json [, indices_or_keys]...)";
         FunctionDocumentation::Arguments arguments = {
-            {"json", "JSON string to parse", {"String"}},
+            {"json", "JSON string to parse, or a value of the `JSON` or `Dynamic` type (`Dynamic` since version 26.12)", {"String", "JSON", "Dynamic"}},
             {"indices_or_keys", "Optional. Indices or keys to navigate to the field. Keys use case-insensitive matching", {"String", "(U)Int*"}}
         };
         FunctionDocumentation::ReturnedValue returned_value = {
@@ -2510,7 +2510,7 @@ Parses JSON and extracts a string using case-insensitive key matching. This func
         )";
         FunctionDocumentation::Syntax syntax = "JSONExtractStringCaseInsensitive(json [, indices_or_keys]...)";
         FunctionDocumentation::Arguments arguments = {
-            {"json", "JSON string to parse", {"String"}},
+            {"json", "JSON string to parse, or a value of the `JSON` or `Dynamic` type (`Dynamic` since version 26.12)", {"String", "JSON", "Dynamic"}},
             {"indices_or_keys", "Optional. Indices or keys to navigate to the field. Keys use case-insensitive matching", {"String", "(U)Int*"}}
         };
         FunctionDocumentation::ReturnedValue returned_value = {
@@ -2535,7 +2535,7 @@ Parses JSON and extracts a value of the given ClickHouse data type using case-in
         )";
         FunctionDocumentation::Syntax syntax = "JSONExtractCaseInsensitive(json [, indices_or_keys...], return_type)";
         FunctionDocumentation::Arguments arguments = {
-            {"json", "JSON string to parse", {"String"}},
+            {"json", "JSON string to parse, or a value of the `JSON` or `Dynamic` type (`Dynamic` since version 26.12)", {"String", "JSON", "Dynamic"}},
             {"indices_or_keys", "Optional. Indices or keys to navigate to the field. Keys use case-insensitive matching", {"String", "(U)Int*"}},
             {"return_type", "The ClickHouse data type to extract", {"String"}}
         };
@@ -2558,7 +2558,7 @@ Parses key-value pairs from JSON using case-insensitive key matching. This funct
         )";
         FunctionDocumentation::Syntax syntax = "JSONExtractKeysAndValuesCaseInsensitive(json [, indices_or_keys...], value_type)";
         FunctionDocumentation::Arguments arguments = {
-            {"json", "JSON string to parse", {"String"}},
+            {"json", "JSON string to parse, or a value of the `JSON` or `Dynamic` type (`Dynamic` since version 26.12)", {"String", "JSON", "Dynamic"}},
             {"indices_or_keys", "Optional. Indices or keys to navigate to the object. Keys use case-insensitive matching", {"String", "(U)Int*"}},
             {"value_type", "The ClickHouse data type of the values", {"String"}}
         };
@@ -2581,12 +2581,12 @@ Since version 26.12, on a `JSON` or `Dynamic` value it returns the value as `Dyn
         )";
         FunctionDocumentation::Syntax syntax = "JSONExtractRawCaseInsensitive(json [, indices_or_keys]...)";
         FunctionDocumentation::Arguments arguments = {
-            {"json", "JSON string to parse", {"String"}},
+            {"json", "JSON string to parse, or a value of the `JSON` or `Dynamic` type (`Dynamic` since version 26.12)", {"String", "JSON", "Dynamic"}},
             {"indices_or_keys", "Optional. Indices or keys to navigate to the field. Keys use case-insensitive matching", {"String", "(U)Int*"}}
         };
         FunctionDocumentation::ReturnedValue returned_value = {
-            "Returns the raw JSON string of the extracted element.",
-            {"String"}
+            "Returns the raw JSON string of the extracted element. On a `JSON` or `Dynamic` value: the value as `Dynamic`, NULL if it is absent.",
+            {"String", "Dynamic"}
         };
         FunctionDocumentation::Examples examples = {
             {"object", R"(SELECT JSONExtractRawCaseInsensitive('{"Object": {"key": "value"}}', 'OBJECT'))", R"({"key":"value"})"}
@@ -2606,12 +2606,12 @@ Since version 26.12, on a `JSON` or `Dynamic` value it returns the elements as `
         )";
         FunctionDocumentation::Syntax syntax = "JSONExtractArrayRawCaseInsensitive(json [, indices_or_keys]...)";
         FunctionDocumentation::Arguments arguments = {
-            {"json", "JSON string to parse", {"String"}},
+            {"json", "JSON string to parse, or a value of the `JSON` or `Dynamic` type (`Dynamic` since version 26.12)", {"String", "JSON", "Dynamic"}},
             {"indices_or_keys", "Optional. Indices or keys to navigate to the array. Keys use case-insensitive matching", {"String", "(U)Int*"}}
         };
         FunctionDocumentation::ReturnedValue returned_value = {
-            "Returns an array of raw JSON strings.",
-            {"Array(String)"}
+            "Returns an array of raw JSON strings. On a `JSON` or `Dynamic` value: the elements as `Dynamic`.",
+            {"Array(String)", "Array(Dynamic)"}
         };
         FunctionDocumentation::Examples examples = {
             {"basic", R"(SELECT JSONExtractArrayRawCaseInsensitive('{"Items": [1, 2, 3]}', 'ITEMS'))", "['1','2','3']"}
@@ -2631,12 +2631,12 @@ Since version 26.12, on a `JSON` or `Dynamic` value it returns the values as `Dy
         )";
         FunctionDocumentation::Syntax syntax = "JSONExtractKeysAndValuesRawCaseInsensitive(json [, indices_or_keys]...)";
         FunctionDocumentation::Arguments arguments = {
-            {"json", "JSON string to parse", {"String"}},
+            {"json", "JSON string to parse, or a value of the `JSON` or `Dynamic` type (`Dynamic` since version 26.12)", {"String", "JSON", "Dynamic"}},
             {"indices_or_keys", "Optional. Indices or keys to navigate to the object. Keys use case-insensitive matching", {"String", "(U)Int*"}}
         };
         FunctionDocumentation::ReturnedValue returned_value = {
-            "Returns an array of tuples containing key-value pairs as raw strings.",
-            {"Array(Tuple(String, String))"}
+            "Returns an array of tuples containing key-value pairs as raw strings. On a `JSON` or `Dynamic` value: the values as `Dynamic`.",
+            {"Array(Tuple(String, String))", "Array(Tuple(String, Dynamic))"}
         };
         FunctionDocumentation::Examples examples = {
             {"basic", R"(SELECT JSONExtractKeysAndValuesRawCaseInsensitive('{"Name": "Alice", "AGE": 30}'))", "[('Name','\"Alice\"'),('AGE','30')]"}
@@ -2655,7 +2655,7 @@ Parses a JSON string and extracts the keys using case-insensitive key matching t
         )";
         FunctionDocumentation::Syntax syntax = "JSONExtractKeysCaseInsensitive(json [, indices_or_keys]...)";
         FunctionDocumentation::Arguments arguments = {
-            {"json", "JSON string to parse", {"String"}},
+            {"json", "JSON string to parse, or a value of the `JSON` or `Dynamic` type (`Dynamic` since version 26.12)", {"String", "JSON", "Dynamic"}},
             {"indices_or_keys", "Optional. Indices or keys to navigate to the object. Keys use case-insensitive matching", {"String", "(U)Int*"}}
         };
         FunctionDocumentation::ReturnedValue returned_value = {
