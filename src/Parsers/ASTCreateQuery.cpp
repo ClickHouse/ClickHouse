@@ -171,7 +171,9 @@ void ASTStorage::readJSON(const Poco::JSON::Object & json)
 
     /// A list of previous keys, each of them is a list of the `ORDER BY` expression optionally followed
     /// by the `PRIMARY KEY` expression. Any other shape would be formatted and executed differently.
-    child = r.readChildOfType<ASTExpressionList>("previous_keys");
+    /// The parser makes every expression an `ASTWithAlias` (a function, an identifier, a literal, ...), and the
+    /// expressions are screened as the other keys are (see `readExpressionChild`).
+    child = r.readScreenedChildOfType<ASTExpressionList>("previous_keys");
     if (child)
     {
         if (child->children.empty())
@@ -179,7 +181,9 @@ void ASTStorage::readJSON(const Poco::JSON::Object & json)
                 "`previous_keys` must not be an empty list during AST JSON deserialization");
         for (const auto & previous_key : child->children)
             if (!previous_key || !previous_key->as<ASTExpressionList>()
-                || previous_key->children.empty() || previous_key->children.size() > 2)
+                || previous_key->children.empty() || previous_key->children.size() > 2
+                || !std::ranges::all_of(previous_key->children,
+                    [](const ASTPtr & expression) { return expression && dynamic_cast<const ASTWithAlias *>(expression.get()); }))
                 throw Exception(ErrorCodes::BAD_ARGUMENTS,
                     "`previous_keys` must be a list of lists of one or two expressions during AST JSON deserialization");
         set(previous_keys, child);

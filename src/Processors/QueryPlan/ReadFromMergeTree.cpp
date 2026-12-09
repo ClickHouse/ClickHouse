@@ -1735,14 +1735,6 @@ Pipe ReadFromMergeTree::readByLayers(
 
     LOG_TRACE(log, "Spreading mark ranges among streams (reading by layers)");
 
-    /// The layers are ranges of the primary key of the table, and nothing makes them when the primary index of some parts
-    /// is for another primary key, see `hasPartsWithPreviousSortingKey`.
-    for (const auto & part : parts_with_ranges)
-        if (part.data_part->getSortingKeyVersion() != storage_snapshot->metadata->getSortingKeyVersion())
-            throw Exception(ErrorCodes::LOGICAL_ERROR,
-                "Part {} with the sorting key of version {} cannot be read in the order of the sorting key of version {}",
-                part.data_part->name, part.data_part->getSortingKeyVersion(), storage_snapshot->metadata->getSortingKeyVersion());
-
     PartRangesReadInfo info(parts_with_ranges, settings, *data_settings);
     if (0 == info.sum_marks)
         return {};
@@ -1775,6 +1767,17 @@ Pipe ReadFromMergeTree::readByLayers(
 
         return Pipe::unitePipes(std::move(pipes));
     }
+
+    /// The layers with borders are ranges of the primary key of the table, and the streams of a layer that is read in order
+    /// are merged by the sorting key of the table. Nothing makes such layers when the primary index of some parts is for
+    /// another primary key, see `hasPartsWithPreviousSortingKey`. The layers of whole partitions that are not read in order
+    /// (see `optimizeJoinByPartitions`) do not depend on the sorting key.
+    for (const auto & part : parts_with_ranges)
+        if ((reader_settings.read_in_order || !split_parts.borders.empty())
+            && part.data_part->getSortingKeyVersion() != storage_snapshot->metadata->getSortingKeyVersion())
+            throw Exception(ErrorCodes::LOGICAL_ERROR,
+                "Part {} with the sorting key of version {} cannot be read in the order of the sorting key of version {}",
+                part.data_part->name, part.data_part->getSortingKeyVersion(), storage_snapshot->metadata->getSortingKeyVersion());
 
     ReadingInOrderStepGetter reading_step_getter;
     Names in_order_column_names_to_read;

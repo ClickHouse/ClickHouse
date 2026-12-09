@@ -1654,7 +1654,7 @@ void StorageMergeTree::mutate(const MutationCommands & commands, ContextPtr quer
         /// ALTER that takes the lock after this mutation has to see it, although it is not registered yet.
         prepared_mutation_file_name = prepared->entry.file_name;
         std::lock_guard lock(currently_processing_in_background_mutex);
-        prepared_mutations_commands.emplace(prepared_mutation_file_name, commands);
+        prepared_mutations_commands.emplace(prepared_mutation_file_name, PreparedMutationCommands{prepared->version, commands});
     }
 
     Int64 version = 0;
@@ -1961,14 +1961,18 @@ std::map<std::string, MutationCommands> StorageMergeTree::getUnfinishedMutationC
     }
 
     /// And the mutations that have got their versions but are not registered yet, see `mutate`.
-    for (const auto & [file_name, commands] : prepared_mutations_commands)
-        result.emplace(file_name, commands);
+    for (const auto & [file_name, prepared] : prepared_mutations_commands)
+        result.emplace(file_name, prepared.commands);
 
     return result;
 }
 
 bool StorageMergeTree::hasUnfinishedMutations(std::unique_lock<std::mutex> & /*currently_processing_in_background_mutex_lock*/) const
 {
+    /// A mutation that has got its version but is not registered yet is not done for any part (see `mutate`).
+    if (!prepared_mutations_commands.empty())
+        return true;
+
     if (current_mutations_by_version.empty())
         return false;
 
@@ -3406,11 +3410,10 @@ std::optional<String> StorageMergeTree::getPendingMutationOfSortingKeyColumn(
     /// Such a mutation is still applied to the parts that have a previous sorting key, with the keys of the part
     /// (see `MutateTask`), which the mutation does not change. A merge would write the rows with the sorting key
     /// of the table, and the mutation would fail on the merged part forever.
-    for (auto it = current_mutations_by_version.upper_bound(sources_data_version); it != current_mutations_by_version.end(); ++it)
+    auto changes_sorting_key_column = [&](const MutationCommands & commands)
     {
-        const auto & commands = *it->second.commands;
         if (!findSortingKeyColumnChangedByMutation(commands, metadata, getContext()))
-            continue;
+            return false;
 
         /// A command that is scoped to other partitions is not applied to these parts.
         MutationCommands commands_for_partition;
@@ -3421,9 +3424,17 @@ std::optional<String> StorageMergeTree::getPendingMutationOfSortingKeyColumn(
                 commands_for_partition.push_back(command);
         }
 
-        if (findSortingKeyColumnChangedByMutation(commands_for_partition, metadata, getContext()))
+        return findSortingKeyColumnChangedByMutation(commands_for_partition, metadata, getContext()).has_value();
+    };
+
+    for (auto it = current_mutations_by_version.upper_bound(sources_data_version); it != current_mutations_by_version.end(); ++it)
+        if (changes_sorting_key_column(*it->second.commands))
             return it->second.file_name;
-    }
+
+    /// The mutations that have got their versions but are not registered yet will be applied to the merged part as well.
+    for (const auto & [file_name, prepared] : prepared_mutations_commands)
+        if (prepared.version > sources_data_version && changes_sorting_key_column(prepared.commands))
+            return file_name;
 
     return {};
 }

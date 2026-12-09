@@ -15,6 +15,8 @@ DROP TABLE IF EXISTS t_modify_key_force_pk;
 
 CREATE TABLE t_modify_key_force_pk (a UInt64, b UInt64, c UInt64) ENGINE = MergeTree ORDER BY a
 SETTINGS merge_parts_with_previous_sorting_key = 0;
+-- A merge of the parts would give them all the current primary key.
+SYSTEM STOP MERGES t_modify_key_force_pk;
 
 INSERT INTO t_modify_key_force_pk VALUES (1, 10, 100), (2, 20, 200), (3, 30, 300);
 
@@ -42,6 +44,7 @@ SELECT a, b FROM t_modify_key_force_pk WHERE b = 20;
 SELECT a, b FROM t_modify_key_force_pk WHERE b = 40;
 SELECT a, b FROM t_modify_key_force_pk WHERE c = 200; -- { serverError INDEX_NOT_USED }
 
+SYSTEM START MERGES t_modify_key_force_pk;
 OPTIMIZE TABLE t_modify_key_force_pk FINAL;
 
 SELECT '-- all the parts have the current primary key';

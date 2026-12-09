@@ -33,6 +33,7 @@ namespace DB
 {
 namespace Setting
 {
+    extern const SettingsBool allow_experimental_modify_sorting_key;
     extern const SettingsBool cloud_mode;
     extern const SettingsBool database_replicated_allow_only_replicated_engine;
     extern const SettingsBool log_queries;
@@ -51,6 +52,7 @@ namespace ErrorCodes
     extern const int DATA_TYPE_CANNOT_BE_USED_IN_TABLES;
     extern const int UNKNOWN_SETTING;
     extern const int ILLEGAL_COLUMN;
+    extern const int SUPPORT_IS_DISABLED;
 }
 
 
@@ -365,6 +367,12 @@ StoragePtr StorageFactory::get(
 
             if (!isReplayedTableDefinition(mode, query, local_context))
             {
+                /// A table with previous sorting keys reads, merges and mutates its parts in the experimental ways of
+                /// `ALTER TABLE ... MODIFY ORDER BY`. The stored definitions of such tables are loaded regardless.
+                if (storage_def->previous_keys && !local_context->getSettingsRef()[Setting::allow_experimental_modify_sorting_key])
+                    throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+                        "PREVIOUS ORDER BY clauses are experimental, set `allow_experimental_modify_sorting_key` to allow them");
+
                 KeyDescription::checkNoAlias(storage_def->partition_by, "PARTITION BY");
                 KeyDescription::checkNoAlias(storage_def->primary_key, "PRIMARY KEY");
                 KeyDescription::checkNoAlias(storage_def->order_by, "ORDER BY");

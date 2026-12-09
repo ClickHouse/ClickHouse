@@ -19,7 +19,10 @@ SELECT count() FROM system.tables WHERE database = currentDatabase() AND name LI
 CREATE DATABASE {CLICKHOUSE_DATABASE_1:Identifier} ENGINE = Atomic PREVIOUS ORDER BY a; -- { clientError SYNTAX_ERROR }
 SELECT count() FROM system.databases WHERE name = {CLICKHOUSE_DATABASE_1:String};
 
--- The engines of the MergeTree family accept them.
+-- The engines of the MergeTree family accept them, if the experimental setting allows it.
+SET allow_experimental_modify_sorting_key = 0;
+CREATE TABLE t_previous_keys_merge_tree (a UInt64, b UInt64) ENGINE = MergeTree ORDER BY b PREVIOUS ORDER BY a; -- { serverError SUPPORT_IS_DISABLED }
+SET allow_experimental_modify_sorting_key = 1;
 CREATE TABLE t_previous_keys_merge_tree (a UInt64, b UInt64) ENGINE = MergeTree ORDER BY b PREVIOUS ORDER BY a;
 SELECT sorting_key FROM system.tables WHERE database = currentDatabase() AND name = 't_previous_keys_merge_tree';
 SELECT count() FROM system.tables

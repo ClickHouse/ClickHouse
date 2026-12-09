@@ -9827,6 +9827,13 @@ void StorageReplicatedMergeTree::waitForCommittingOpsToFinish(
     zkutil::ZooKeeperPtr zookeeper, PartitionIdToMaxBlockPtr partitions, std::set<CommittingBlock::Op> ops,
     size_t backoff_ms, size_t sync_timeout_ms, bool sync_queue)
 {
+    /// The query can be cancelled while it waits.
+    QueryStatusPtr process_list_element;
+    if (CurrentThread::isInitialized())
+        if (auto query_context = CurrentThread::get().tryGetQueryContext())
+            process_list_element = query_context->getProcessListElement();
+
+    Stopwatch watch;
     while (true)
     {
         std::optional<PartitionIdsHint> partition_ids_hint;
@@ -9834,6 +9841,14 @@ void StorageReplicatedMergeTree::waitForCommittingOpsToFinish(
 
         if (haveCommittingOps(committing_blocks, partitions, ops))
         {
+            /// Throws if the query is cancelled or has exceeded its time limit.
+            if (process_list_element)
+                process_list_element->checkTimeLimit();
+
+            if (watch.elapsedMilliseconds() >= sync_timeout_ms)
+                throw Exception(ErrorCodes::TIMEOUT_EXCEEDED,
+                    "Failed to wait in {} ms for the operations with allocated block numbers to be committed", sync_timeout_ms);
+
             LOG_DEBUG(log, "Have uncommitted operations with allocated block number. Will retry updating committing blocks in {} ms", backoff_ms);
             std::this_thread::sleep_for(std::chrono::milliseconds(backoff_ms));
             continue;
@@ -9960,7 +9975,9 @@ QueryPipeline StorageReplicatedMergeTree::updateLightweight(const MutationComman
         /// `ALTER` that changes the sorting key holds block numbers in all partitions, as a mutation does while it is created,
         /// until it has written the new keys to Keeper (see `alter`). An update with a greater block number waits for them
         /// in this mode as well, or it would not find out below that the keys are being changed. It does not wait
-        /// for the inserts and does not synchronize the replication queue, which is what this mode is for.
+        /// for the blocks that are known to be inserts and does not synchronize the replication queue, which is what
+        /// this mode is for. The blocks of an unknown operation and the parts that are being fetched are waited for
+        /// in any case (see `haveCommittingOps`), the wait is bounded by `receive_timeout` and can be cancelled.
         waitForCommittingOpsToFinish(
             zookeeper, context_copy->getPartitionIdToMaxBlock(getStorageID().uuid), {CommittingBlock::Op::Mutation},
             backoff_ms, sync_timeout, /*sync_queue=*/ false);

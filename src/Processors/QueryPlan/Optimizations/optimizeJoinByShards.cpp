@@ -1080,6 +1080,19 @@ static void tryJoinByPartitions(QueryPlan::Node & node, JoinStep & join_step)
     /// A read in order merges the parts of a layer into one stream, so a layer has one stream then.
     const bool reads_in_order = left_reading->getReaderSettings().read_in_order || right_reading->getReaderSettings().read_in_order;
 
+    /// The parts of a layer that is read in order are merged by the sorting key of the table, which the parts written
+    /// with a previous sorting key are not sorted by (see `ReadFromMergeTree::readByLayers`).
+    auto has_parts_with_another_sorting_key = [](const ReadFromMergeTree & reading, const ReadFromMergeTree::AnalysisResult & analysis)
+    {
+        const UInt32 sorting_key_version = reading.getStorageMetadata()->getSortingKeyVersion();
+        return std::ranges::any_of(
+            analysis.parts_with_ranges, [&](const auto & part) { return part.data_part->getSortingKeyVersion() != sorting_key_version; });
+    };
+    if (reads_in_order
+        && (has_parts_with_another_sorting_key(*left_reading, *left_analysis)
+            || has_parts_with_another_sorting_key(*right_reading, *right_analysis)))
+        return;
+
     /// With at least as many partitions as streams, the partitions are grouped into as many layers as
     /// there are streams, and a layer is read and joined by one stream. With fewer partitions every
     /// partition is a layer, and the streams are divided between the layers.

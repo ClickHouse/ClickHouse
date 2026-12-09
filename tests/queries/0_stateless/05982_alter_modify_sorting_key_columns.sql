@@ -68,6 +68,7 @@ ALTER TABLE t_modify_key_src MODIFY ORDER BY b;
 INSERT INTO t_modify_key_src SELECT number + 1000, 2000 - number FROM numbers(1000);
 
 CREATE TABLE t_modify_key_dst AS t_modify_key_src;
+SYSTEM STOP MERGES t_modify_key_dst;
 SHOW CREATE TABLE t_modify_key_dst;
 CREATE TABLE t_modify_key_other (a UInt64, b UInt64) ENGINE = MergeTree ORDER BY b SETTINGS merge_parts_with_previous_sorting_key = 0;
 

@@ -119,7 +119,8 @@ protected:
 
                 /// Some of the columns from suffix of primary index may be not loaded
                 /// according to setting 'primary_key_ratio_of_unique_prefix_values_to_skip_suffix_columns'.
-                if (index_position < index_ptr->size())
+                /// A column which is not in the key of the part has no column in its index.
+                if (index_position < part_primary_key_columns.size() && index_position < index_ptr->size())
                 {
                     auto index_column = index_ptr->at(index_position);
 
