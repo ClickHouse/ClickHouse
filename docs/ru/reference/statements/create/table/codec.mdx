@@ -472,9 +472,7 @@ SETTINGS default_compression_codec = 'FirstApplicable(PCO, ZSTD(3))';
 
 ## Адаптивный выбор кодека {#adaptive-codec-selection}
 
-<BetaBadge />
-
-Описанные выше специализированные кодеки могут значительно уменьшить размер данных, однако их выбор требует опыта, и ни один из них не подходит для столбца, данные в котором меняются со временем. Если включена настройка MergeTree [`enable_adaptive_codec_selection`](/ru/reference/settings/merge-tree-settings/enable#enable_adaptive_codec_selection), ClickHouse сделает выбор за вас. Для столбцов, использующих кодек по умолчанию (`CODEC(Default)` или вовсе без `CODEC`), кодек, обеспечивающий наименьший размер блока, выбирается среди кодека таблицы по умолчанию, `NONE` и специализированных кодеков, подходящих для типа столбца. Каждый из них пробуется отдельно, а если кодек по умолчанию — алгоритм сжатия общего назначения, например `LZ4` или `ZSTD`, то и в сочетании с ним (кодек по умолчанию применяется вторым). Выбор выполняется на одном блоке из каждых [`adaptive_codec_selection_period`](/ru/reference/settings/merge-tree-settings/other#adaptive_codec_selection_period) блоков и повторно используется для промежуточных блоков.
+Описанные выше специализированные кодеки могут значительно уменьшить размер данных, однако их выбор требует опыта, и ни один из них не подходит для столбца, данные в котором меняются со временем. Благодаря настройке MergeTree [`enable_adaptive_codec_selection`](/ru/reference/settings/merge-tree-settings/enable#enable_adaptive_codec_selection), которая включена по умолчанию, ClickHouse сделает выбор за вас. Для столбцов, использующих кодек по умолчанию (`CODEC(Default)` или вовсе без `CODEC`), кодек, обеспечивающий наименьший размер блока, выбирается среди кодека таблицы по умолчанию, `NONE` и специализированных кодеков, подходящих для типа столбца. Каждый из них пробуется отдельно, а если кодек по умолчанию — алгоритм сжатия общего назначения, например `LZ4` или `ZSTD`, то и в сочетании с ним (кодек по умолчанию применяется вторым). Выбор выполняется на одном блоке из каждых [`adaptive_codec_selection_period`](/ru/reference/settings/merge-tree-settings/other#adaptive_codec_selection_period) блоков и повторно используется для промежуточных блоков.
 
 <Note>
   В настоящее время специализированные кодеки выбираются для целых чисел размером до 64 бит, перечислений, дат и времени, `Decimal32`/`Decimal64`, `IPv4`, а также `Float32`/`Float64`. Для значений остальных столбцов выбор производится между кодеком по умолчанию и `NONE`.
@@ -489,8 +487,7 @@ CREATE TABLE adaptive
     user_id UInt64
 )
 ENGINE = MergeTree
-ORDER BY time
-SETTINGS enable_adaptive_codec_selection = 1;
+ORDER BY time;
 
 INSERT INTO adaptive SELECT toDateTime('2026-01-01') + number, cityHash64(number) FROM numbers(1000000);
 OPTIMIZE TABLE adaptive FINAL;

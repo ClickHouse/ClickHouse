@@ -1051,7 +1051,7 @@ HSTS 的过期时长。0 表示禁用 HSTS。
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.10"},{"label": "0"},{"label": "与 `arrayJoin` 函数并列的非确定性函数和依赖块的函数，其求值方式与 `ARRAY JOIN` 子句一致。"}]}]} />
 
-控制与 `arrayJoin` 函数并列的非确定性函数和依赖块的函数的求值方式。默认情况下，`rand()` 会在每个输出行上生成不同的值，而 `runningDifference` 或 `neighbor` 处理的是展开后的块，与 `ARRAY JOIN` 子句的行为一致。启用此设置可恢复旧版本的行为。
+控制与 `arrayJoin` 函数并列的非确定性函数和依赖块的函数的求值方式。默认情况下，`rand()` 会在每个输出行上生成不同的值，而 `runningDifference` 或 `neighbor` 处理的是展开后的块，与 `ARRAY JOIN` 子句的行为一致。启用此设置可恢复旧版本的行为：此时 `arrayJoin` 函数不会被规划为 `ARRAY JOIN` 步骤，效果与 `query_plan_lower_array_join_function = 0` 相同。
 
 ## legacy_column_name_of_tuple_literal {#legacy_column_name_of_tuple_literal}
 

@@ -922,7 +922,9 @@ Lee como un Variant, es decir, como `Dynamic` en lugar de `Tuple`, un grupo de P
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.8"},{"label": "1048576"},{"label": "Nueva configuración que habilita la poda de grupos de filas de Parquet según el contenido de las páginas de diccionario (lector v3). El valor es el tamaño máximo, en bytes, de las páginas de diccionario al que se aplica la optimización; 0 (el comportamiento anterior) la deshabilita."}]}]} />
 
-Al leer archivos Parquet (con el lector v3), omite grupos de filas completos según las expresiones WHERE/PREWHERE y el contenido de las páginas de diccionario cuando todas las páginas de datos de un fragmento de columna están codificadas mediante diccionario. El valor es el tamaño máximo, en bytes, de las páginas de diccionario al que se aplica esta optimización; establézcalo en 0 para deshabilitarla. Esta opción tiene prioridad sobre el filtro Bloom cuando ambos están disponibles.
+Al leer archivos Parquet (con el lector v3), omite grupos de filas completos según las expresiones WHERE/PREWHERE y el contenido de las páginas de diccionario cuando todas las páginas de datos de un fragmento de columna están codificadas mediante diccionario. El valor es el tamaño máximo, en bytes, de las páginas de diccionario al que se aplica esta optimización; establézcalo en 0 para deshabilitarla.
+
+A partir de la versión 26.10, cuando también se utilizan filtros de bloom (consulte `input_format_parquet_bloom_filter_push_down`), estos se comprueban primero. A continuación, el filtro de diccionario se ejecuta solo sobre los grupos de filas que los filtros de bloom no hayan descartado.
 
 ## input_format_parquet_enable_json_parsing {#input_format_parquet_enable_json_parsing}
 

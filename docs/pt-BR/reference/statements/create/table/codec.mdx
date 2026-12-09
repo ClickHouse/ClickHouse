@@ -472,15 +472,13 @@ Quando o tipo de dado não é conhecido, como no caso das marcas, é usada a pri
 
 ## Seleção Adaptativa de Codecs {#adaptive-codec-selection}
 
-<BetaBadge />
-
-Os codecs especializados acima podem reduzir drasticamente o tamanho dos dados adequados, mas escolhê-los exige conhecimento especializado, e nenhuma escolha única serve para uma coluna cujos dados mudam ao longo do tempo. Com a configuração do MergeTree [`enable_adaptive_codec_selection`](/pt-BR/reference/settings/merge-tree-settings/enable#enable_adaptive_codec_selection) habilitada, o ClickHouse escolhe por você. Para colunas que usam o codec padrão (`CODEC(Default)` ou nenhum `CODEC`), o codec que mais reduz o tamanho de um bloco é escolhido entre o codec padrão da tabela, `NONE` e codecs especializados adequados ao tipo da coluna, cada um aplicado isoladamente e, quando o codec padrão é uma compressão de uso geral como `LZ4` ou `ZSTD`, também seguido por ele. A escolha é feita em um bloco a cada [`adaptive_codec_selection_period`](/pt-BR/reference/settings/merge-tree-settings/other#adaptive_codec_selection_period) blocos e reutilizada nos blocos intermediários.
+Os codecs especializados acima podem reduzir drasticamente o tamanho dos dados adequados, mas escolhê-los exige conhecimento especializado, e nenhuma escolha única serve para uma coluna cujos dados mudam ao longo do tempo. Com a configuração do MergeTree [`enable_adaptive_codec_selection`](/pt-BR/reference/settings/merge-tree-settings/enable#enable_adaptive_codec_selection), que vem habilitada por padrão, o ClickHouse escolhe por você. Para colunas que usam o codec padrão (`CODEC(Default)` ou nenhum `CODEC`), o codec que mais reduz o tamanho de um bloco é escolhido entre o codec padrão da tabela, `NONE` e codecs especializados adequados ao tipo da coluna, cada um aplicado isoladamente e, quando o codec padrão é uma compressão de uso geral como `LZ4` ou `ZSTD`, também seguido por ele. A escolha é feita em um bloco a cada [`adaptive_codec_selection_period`](/pt-BR/reference/settings/merge-tree-settings/other#adaptive_codec_selection_period) blocos e reutilizada nos blocos intermediários.
 
 <Note>
   Atualmente, codecs especializados são escolhidos para inteiros de até 64 bits, enums, datas e horários, `Decimal32`/`Decimal64`, `IPv4` e `Float32`/`Float64`. As demais colunas escolhem entre o codec padrão e `NONE` para seus valores.
 </Note>
 
-Um bloco no qual a escolha é feita nunca fica maior do que ficaria com o codec padrão, e dados incomprimíveis são armazenados em formato bruto (comprimi-los produziria um arquivo um pouco maior e mais lento de ler). O trabalho é feito em segundo plano, durante mesclagens e mutações, quando os dados já são recomprimidos. A velocidade de inserção não é afetada. As consultas geralmente ficam mais rápidas, pois um bloco menor significa menos dados a obter e a descomprimir. Cada bloco registra o codec usado para gravá-lo, portanto a leitura não exige nenhuma configuração, e o recurso pode ser desativado a qualquer momento, mantendo todos os dados legíveis.
+Um bloco no qual a escolha é feita nunca fica maior do que ficaria com o codec padrão, e dados incompressíveis são armazenados em formato bruto (comprimi-los produziria um arquivo um pouco maior e mais lento de ler). O trabalho é feito em segundo plano, durante mesclagens e mutações, quando os dados já são recomprimidos. A velocidade de inserção não é afetada. As consultas geralmente ficam mais rápidas, pois um bloco menor significa menos dados a obter e a descomprimir. Cada bloco registra o codec usado para gravá-lo, portanto a leitura não exige nenhuma configuração, e o recurso pode ser desativado a qualquer momento, mantendo todos os dados legíveis.
 
 ```sql
 CREATE TABLE adaptive
@@ -489,8 +487,7 @@ CREATE TABLE adaptive
     user_id UInt64
 )
 ENGINE = MergeTree
-ORDER BY time
-SETTINGS enable_adaptive_codec_selection = 1;
+ORDER BY time;
 
 INSERT INTO adaptive SELECT toDateTime('2026-01-01') + number, cityHash64(number) FROM numbers(1000000);
 OPTIMIZE TABLE adaptive FINAL;

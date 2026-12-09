@@ -300,6 +300,11 @@ SYSTEM DROP DATABASE REPLICA 'replica_name' [FROM SHARD 'shard_name'] FROM ZKPAT
 
 يمسح ذاكرة التخزين المؤقت لشرط الاستعلام.
 
+## SYSTEM CLEAR|DROP AI CALL RESULT CACHE {#drop-ai-call-result-cache}
+
+يمسح [ذاكرة التخزين المؤقت لنتائج استدعاءات الذكاء الاصطناعي](/ar/reference/functions/regular-functions/ai-functions#ai-call-result-cache)، وهي ذاكرة التخزين المؤقت التي تُحفَظ فيها استجابات مزودي خدمات الذكاء الاصطناعي.
+تُهيَّأ سعتها عبر إعداد الخادم `ai_call_result_cache_size`.
+
 ## SYSTEM CLEAR|DROP ENCRYPTION HEADERS CACHE {#drop-encryption-headers-cache}
 
 يمسح ذاكرة التخزين المؤقت لترويسات التشفير. تحتفظ هذه الذاكرة بترويسات التشفير المقروءة من بداية الملفات المشفّرة لتجنّب إعادة قراءتها؛ ويُضبط حجمها من خلال إعداد الخادم `encryption_header_cache_size`.

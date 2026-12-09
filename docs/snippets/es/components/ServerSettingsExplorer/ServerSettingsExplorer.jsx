@@ -22,6 +22,15 @@ const ServerSettingsExplorer = ({ href: baseRoute }) => {
       children: []
     },
     {
+      label: "ai_call_*",
+      count: 2,
+      settings: [
+        { name: "ai_call_result_cache_size", path: "/ai-call#ai_call_result_cache_size", default: "67108864" },
+        { name: "ai_call_result_cache_ttl", path: "/ai-call#ai_call_result_cache_ttl", default: "0" }
+      ],
+      children: []
+    },
+    {
       label: "ai_function_*",
       count: 3,
       settings: [

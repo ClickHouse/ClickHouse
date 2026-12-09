@@ -23,6 +23,16 @@ import { BetaBadge } from "/snippets/ko/components/BetaBadge/BetaBadge.jsx";
 
 `group_by_two_level_threshold_bytes`와 비교할 집계 상태의 크기를 집계 전용 메모리 트래커로 측정합니다. 비활성화하면 집계가 생성된 이후 전체 쿼리의 메모리 사용량 증가분으로 크기를 측정하므로, 상태가 작은 집계도 2단계로 변환될 수 있습니다.
 
+## use_ai_call_result_cache {#use_ai_call_result_cache}
+
+<BetaBadge />
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "새로운 설정"}]}]} />
+
+이 설정이 활성화되면 AI 함수는 동일한 사용자가 보낸 동일한 요청에 대해 서버가 현재 쿼리나 이전 쿼리에서 이미 받은 응답이 있으면, provider에 요청을 다시 보내지 않고 해당 응답을 재사용합니다. `temperature`가 0이 아닌 요청은 항상 전송됩니다. 캐시 크기는 서버 설정 [`ai_call_result_cache_size`](/ko/reference/settings/server-settings/settings)로 지정합니다.
+
 ## use_async_executor_for_materialized_views {#use_async_executor_for_materialized_views}
 
 <SettingsInfoBlock type="Bool" default_value="0" />

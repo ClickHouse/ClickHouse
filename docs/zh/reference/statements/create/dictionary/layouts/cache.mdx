@@ -39,9 +39,9 @@ SELECT count() FROM cache_dict WHERE id IN (1, 2, 3);
 
 如果在字典中找不到键，则会创建缓存更新任务并将其加入更新队列。更新队列的属性可通过 `max_update_queue_size`、`update_queue_push_timeout_milliseconds`、`query_wait_timeout_milliseconds`、`max_threads_for_updates` 这些设置来控制。
 
-设置 `max_threads_for_updates` 用于限制单个字典可同时运行的更新数量。所有 缓存 字典的更新线程都来自同一个线程池，其总数由服务器设置 `max_cache_dictionary_update_thread_pool_size` 限制。字典仅在有键需要向 source 请求时才会占用线程。
+设置 `max_threads_for_updates` 用于限制单个字典可同时运行的更新数量。所有 缓存 字典的更新线程都来自同一个线程池，其总数由服务器设置 `max_cache_dictionary_update_thread_pool_size` 限制。字典仅在有键需要向 source 请求时才会占用线程。当线程池中的所有线程均处于忙碌状态，且该字典没有正在运行的更新时，需要从 source 获取键的查找会在等待 `update_queue_push_timeout_milliseconds` 后失败，并报 `CANNOT_SCHEDULE_TASK` 错误。读取已过期键的查找同样如此。
 
-对于 缓存 字典，可以设置缓存中数据的过期 [lifetime](/zh/reference/statements/create/dictionary/lifetime)。如果某个单元中的数据自加载以来经过的时间超过了 `lifetime`，则该单元的值将不再使用，该键也会变为过期状态。下次需要使用该键时，会重新发起请求。此行为可通过 `allow_read_expired_keys` 设置进行配置。
+对于缓存字典，可以设置缓存中数据的过期[生命周期](/zh/reference/statements/create/dictionary/lifetime)。如果某个单元中的数据自加载以来经过的时间超过 `lifetime`，则不会使用该单元的值，对应的键即视为已过期。下次需要使用该键时，会重新请求它。可以通过设置 `allow_read_expired_keys` 配置此行为。
 
 这是所有字典存储方式中效率最低的一种。缓存的速度在很大程度上取决于设置是否正确以及具体的使用场景。缓存 类型的字典只有在命中率足够高 (建议达到 99% 及以上) 时才能表现良好。你可以在 [system.dictionaries](/zh/reference/system-tables/dictionaries) 表中查看平均命中率。
 

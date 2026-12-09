@@ -37,6 +37,8 @@ Valores possíveis:
 
 Reescreve expressões como &#39;x IN subconsulta&#39; em JOIN. Isso pode ser útil para otimizar a consulta como um todo com a reordenação de JOINs.
 
+A subconsulta passa então a fazer parte do plano de consulta como se fosse uma tabela em uma junção: o `IN` não participa da análise da chave primária nem da leitura em ordem, e a ordem das linhas não é preservada.
+
 ## rewrite_intersect_except_distinct_to_join {#rewrite_intersect_except_distinct_to_join}
 
 <SettingsInfoBlock type="Bool" default_value="1" />

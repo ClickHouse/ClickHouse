@@ -1,6 +1,6 @@
 const SessionSettingsExplorer = ({ href: baseRoute }) => {
   // Mintlify의 프로덕션 렌더러는 모듈 스코프 바인딩을 유지하지 않고
-  // 내보낸 컴포넌트를 평가합니다. 지연 상태(lazy state)는 생성된 데이터를
+  // 내보낸 컴포넌트를 평가합니다. 지연(lazy) 상태를 사용하면 생성된 데이터를
   // 해당 평가 스코프에 유지하면서 마운트당 한 번만 생성합니다.
   const [entries] = useState(() => [
     {
@@ -2278,13 +2278,14 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "optimize_trivial_*",
-      count: 6,
+      count: 7,
       settings: [
         { name: "optimize_trivial_approximate_count_query", path: "/optimize-trivial#optimize_trivial_approximate_count_query", default: "0" },
         { name: "optimize_trivial_count_query", path: "/optimize-trivial#optimize_trivial_count_query", default: "1" },
         { name: "optimize_trivial_count_with_sparsity_filter", path: "/optimize-trivial#optimize_trivial_count_with_sparsity_filter", default: "1" },
         { name: "optimize_trivial_group_by_limit_query", path: "/optimize-trivial#optimize_trivial_group_by_limit_query", default: "1" },
         { name: "optimize_trivial_insert_select", path: "/optimize-trivial#optimize_trivial_insert_select", default: "0" },
+        { name: "optimize_trivial_min_max_query", path: "/optimize-trivial#optimize_trivial_min_max_query", default: "1" },
         { name: "optimize_trivial_view_pushdown_to_distributed", path: "/optimize-trivial#optimize_trivial_view_pushdown_to_distributed", default: "1" }
       ],
       children: []
@@ -2994,9 +2995,10 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "use_*",
-      count: 29,
+      count: 30,
       settings: [
         { name: "use_aggregation_memory_tracker", path: "/use#use_aggregation_memory_tracker", default: "1" },
+        { name: "use_ai_call_result_cache", path: "/use#use_ai_call_result_cache", default: "1" },
         { name: "use_async_executor_for_materialized_views", path: "/use#use_async_executor_for_materialized_views", default: "0" },
         { name: "use_cache_for_count_from_files", path: "/use#use_cache_for_count_from_files", default: "1" },
         { name: "use_client_time_zone", path: "/use#use_client_time_zone", default: "0" },
@@ -3624,7 +3626,7 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
           type="search"
           value={searchTerm}
           onChange={(event) => setSearchTerm(event.target.value)}
-          placeholder="설정 검색 (예: parallel replicas 또는 %materialized%)"
+          placeholder="설정 검색(예: parallel replicas 또는 %materialized%)"
           className="w-full rounded-lg border border-gray-500 bg-gray-50 py-2 pl-9 pr-3 text-sm text-gray-900 placeholder:text-gray-600 focus:border-gray-600 focus:outline-0 focus-visible:outline-0 dark:border-white/30 dark:bg-white/5 dark:text-white dark:placeholder:text-gray-400 dark:focus:border-[#fdff75]"
         />
       </div>

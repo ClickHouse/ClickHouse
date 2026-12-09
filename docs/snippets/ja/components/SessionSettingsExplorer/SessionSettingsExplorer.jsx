@@ -1,6 +1,6 @@
 const SessionSettingsExplorer = ({ href: baseRoute }) => {
   // Mintlify の本番レンダラーは、モジュールスコープのバインディングを保持せずに
-  // エクスポートされたコンポーネントを評価します。遅延ステートにより、生成データを
+  // エクスポートされたコンポーネントを評価します。遅延初期化した state により、生成データを
   // その評価スコープ内に保持しつつ、マウントごとに一度だけ構築します。
   const [entries] = useState(() => [
     {
@@ -2278,13 +2278,14 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "optimize_trivial_*",
-      count: 6,
+      count: 7,
       settings: [
         { name: "optimize_trivial_approximate_count_query", path: "/optimize-trivial#optimize_trivial_approximate_count_query", default: "0" },
         { name: "optimize_trivial_count_query", path: "/optimize-trivial#optimize_trivial_count_query", default: "1" },
         { name: "optimize_trivial_count_with_sparsity_filter", path: "/optimize-trivial#optimize_trivial_count_with_sparsity_filter", default: "1" },
         { name: "optimize_trivial_group_by_limit_query", path: "/optimize-trivial#optimize_trivial_group_by_limit_query", default: "1" },
         { name: "optimize_trivial_insert_select", path: "/optimize-trivial#optimize_trivial_insert_select", default: "0" },
+        { name: "optimize_trivial_min_max_query", path: "/optimize-trivial#optimize_trivial_min_max_query", default: "1" },
         { name: "optimize_trivial_view_pushdown_to_distributed", path: "/optimize-trivial#optimize_trivial_view_pushdown_to_distributed", default: "1" }
       ],
       children: []
@@ -2994,9 +2995,10 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "use_*",
-      count: 29,
+      count: 30,
       settings: [
         { name: "use_aggregation_memory_tracker", path: "/use#use_aggregation_memory_tracker", default: "1" },
+        { name: "use_ai_call_result_cache", path: "/use#use_ai_call_result_cache", default: "1" },
         { name: "use_async_executor_for_materialized_views", path: "/use#use_async_executor_for_materialized_views", default: "0" },
         { name: "use_cache_for_count_from_files", path: "/use#use_cache_for_count_from_files", default: "1" },
         { name: "use_client_time_zone", path: "/use#use_client_time_zone", default: "0" },
@@ -3592,7 +3594,7 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
                 </span>
                 {item.value.default !== undefined && (
                   <span title="デフォルト値" className="whitespace-nowrap text-gray-500 dark:text-gray-400">
-                    （デフォルト: {item.value.default}）
+                    (デフォルト: {item.value.default})
                   </span>
                 )}
               </div>
@@ -3624,7 +3626,7 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
           type="search"
           value={searchTerm}
           onChange={(event) => setSearchTerm(event.target.value)}
-          placeholder="設定を検索（例: parallel replicas や %materialized%）"
+          placeholder="設定を検索（例: parallel replicas、%materialized%）"
           className="w-full rounded-lg border border-gray-500 bg-gray-50 py-2 pl-9 pr-3 text-sm text-gray-900 placeholder:text-gray-600 focus:border-gray-600 focus:outline-0 focus-visible:outline-0 dark:border-white/30 dark:bg-white/5 dark:text-white dark:placeholder:text-gray-400 dark:focus:border-[#fdff75]"
         />
       </div>

@@ -922,7 +922,9 @@ Lê como variant, ou seja, como `Dynamic` em vez de `Tuple`, um grupo Parquet qu
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.8"},{"label": "1048576"},{"label": "Nova configuração que habilita a eliminação de grupos de linhas do Parquet com base no conteúdo das páginas de dicionário (leitor v3). O valor é o tamanho máximo, em bytes, da página de dicionário ao qual a otimização se aplica; 0 (o comportamento anterior) a desabilita."}]}]} />
 
-Ao ler arquivos Parquet (com o leitor v3), ignora grupos de linhas inteiros com base nas expressões WHERE/PREWHERE e no conteúdo das páginas de dicionário quando todas as páginas de dados de um fragmento de coluna são codificadas com dicionário. O valor é o tamanho máximo da página de dicionário (em bytes) ao qual essa otimização se aplica; defina como 0 para desabilitá-la. Essa opção tem precedência sobre o filtro de Bloom quando ambos estão disponíveis.
+Ao ler arquivos Parquet (com o leitor v3), ignora grupos de linhas inteiros com base nas expressões WHERE/PREWHERE e no conteúdo das páginas de dicionário quando todas as páginas de dados de um fragmento de coluna são codificadas com dicionário. O valor é o tamanho máximo da página de dicionário (em bytes) ao qual essa otimização se aplica; defina como 0 para desabilitá-la.
+
+A partir da versão 26.10, quando filtros de bloom também são usados (consulte `input_format_parquet_bloom_filter_push_down`), eles são verificados primeiro. Em seguida, o filtro de dicionário é executado apenas nos grupos de linhas que os filtros de bloom não descartaram.
 
 ## input_format_parquet_enable_json_parsing {#input_format_parquet_enable_json_parsing}
 

@@ -472,15 +472,13 @@ SETTINGS default_compression_codec = 'FirstApplicable(PCO, ZSTD(3))';
 
 ## 適応型コーデック選択 {#adaptive-codec-selection}
 
-<BetaBadge />
-
-上記の特殊用途のコーデックは適切なデータを大幅に圧縮できますが、選択には専門知識が必要であり、時間とともにデータが変化するカラムに常に最適な単一の選択肢があるとは限りません。MergeTree 設定 [`enable_adaptive_codec_selection`](/ja/reference/settings/merge-tree-settings/enable#enable_adaptive_codec_selection) を有効にすると、ClickHouse が自動的に選択します。デフォルトのコーデック (`CODEC(Default)` または `CODEC` の指定なし) を使用するカラムでは、テーブル&#39;のデフォルトコーデック、`NONE`、およびカラム型に適した特殊用途のコーデックの中から、ブロックを最も小さく圧縮できるコーデックが選択されます。特殊用途のコーデックは単独で候補になるほか、デフォルトコーデックが `LZ4` や `ZSTD` などの汎用圧縮である場合は、その後段にデフォルトコーデックを組み合わせた形でも候補になります。この選択は [`adaptive_codec_selection_period`](/ja/reference/settings/merge-tree-settings/other#adaptive_codec_selection_period) ブロックごとに 1 ブロックで行われ、その間のブロックでは同じ選択が再利用されます。
+上記の特殊用途のコーデックは適切なデータを大幅に圧縮できますが、選択には専門知識が必要であり、時間とともにデータが変化するカラムに常に最適な単一の選択肢があるとは限りません。デフォルトで有効になっている MergeTree 設定 [`enable_adaptive_codec_selection`](/ja/reference/settings/merge-tree-settings/enable#enable_adaptive_codec_selection) により、ClickHouse が自動的に選択します。デフォルトのコーデック (`CODEC(Default)` または `CODEC` の指定なし) を使用するカラムでは、テーブル&#39;のデフォルトコーデック、`NONE`、およびカラム型に適した特殊用途のコーデックの中から、ブロックを最も小さく圧縮できるコーデックが選択されます。特殊用途のコーデックは単独で候補になるほか、デフォルトコーデックが `LZ4` や `ZSTD` などの汎用圧縮である場合は、その後段にデフォルトコーデックを組み合わせた形でも候補になります。この選択は [`adaptive_codec_selection_period`](/ja/reference/settings/merge-tree-settings/other#adaptive_codec_selection_period) ブロックごとに 1 ブロックで行われ、その間のブロックでは同じ選択が再利用されます。
 
 <Note>
   現在、特殊用途のコーデックが選択されるのは、64 ビット以下の整数、列挙型、日付・時刻、`Decimal32`/`Decimal64`、`IPv4`、および `Float32`/`Float64` です。その他のカラムでは、その値に対してデフォルトコーデックと `NONE` のどちらかが選択されます。
 </Note>
 
-選択が行われたブロックがデフォルトコーデック使用時より大きくなることはなく、圧縮できないデータは生データとして保存されます (圧縮するとファイルがわずかに大きくなり、読み取りも遅くなるためです) 。この処理は、いずれにしてもデータが再圧縮される、バックグラウンドでのマージとミューテーション時に行われます。挿入速度には影響しません。ブロックが小さいほどフェッチおよび伸長するデータ量が減るため、クエリは多くの場合高速になります。各ブロックには書き込み時に使用したコーデックが記録されるため、読み取り時に設定は不要です。また、すべてのデータを読み取り可能なまま、いつでもこの機能を無効にできます。
+選択が行われたブロックがデフォルトコーデック使用時より大きくなることはなく、圧縮不可能なデータは生データとして保存されます (圧縮するとファイルがわずかに大きくなり、読み取りも遅くなるためです) 。この処理は、いずれにしてもデータが再圧縮される、バックグラウンドでのマージとミューテーション時に行われます。挿入速度には影響しません。ブロックが小さいほどフェッチおよび伸長するデータ量が減るため、クエリは多くの場合高速になります。各ブロックには書き込み時に使用したコーデックが記録されるため、読み取り時に設定は不要です。また、すべてのデータを読み取り可能なまま、いつでもこの機能を無効にできます。
 
 ```sql
 CREATE TABLE adaptive
@@ -489,8 +487,7 @@ CREATE TABLE adaptive
     user_id UInt64
 )
 ENGINE = MergeTree
-ORDER BY time
-SETTINGS enable_adaptive_codec_selection = 1;
+ORDER BY time;
 
 INSERT INTO adaptive SELECT toDateTime('2026-01-01') + number, cityHash64(number) FROM numbers(1000000);
 OPTIMIZE TABLE adaptive FINAL;

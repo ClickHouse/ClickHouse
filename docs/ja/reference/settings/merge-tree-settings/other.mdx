@@ -17,11 +17,9 @@ import { VersionHistory } from "/snippets/ja/components/VersionHistory/VersionHi
 
 ## adaptive_codec_selection_period {#adaptive_codec_selection_period}
 
-<BetaBadge />
-
 <SettingsInfoBlock type="NonZeroUInt64" default_value="8" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "8"},{"label": "新しい設定"}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "8"},{"label": "適応型コーデック選択が本番環境で利用可能になりました。デフォルト値に変更はありません。"}]}, {"id": "row-2","items": [{"label": "26.11"},{"label": "8"},{"label": "新しい設定"}]}]} />
 
 ブロックの評価とは、そのブロックをすべての候補コーデックで圧縮し、出力が最も小さいものを採用することを指します。`enable_adaptive_codec_selection` を有効にすると、カラムのストリームはこの設定値で指定した数のブロックからなるウィンドウに分割されます。各ウィンドウ内の 1 つのブロックがサンプルとして評価され、残りのブロックはそこで選ばれた勝者を再利用します。
 勝者を再利用するブロックは、そのブロックで勝者が元データ 1 バイトあたりに書き込む量が、評価済みブロックでの次点の書き込み量を上回った場合に再評価されます。評価済みブロックをどのコーデックでも縮小できなかった場合は勝者が存在しないため、次のブロックが評価されます。
@@ -151,6 +149,17 @@ insert および
 さらに `nullable_serialization_version = 'allow_sparse'` が必要です) 。
 無効のままにしておけば inserts/マージ の速度は従来どおり維持されますが、有効にすると
 スパース化の対象となり得る各カラムごとに O(rows) の追加パスが発生します。
+
+## count_affected_rows_in_mutations {#count_affected_rows_in_mutations}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "新しい設定"}]}]} />
+
+各 `ALTER TABLE ... DELETE` および `ALTER TABLE ... UPDATE` コマンドの影響を受けた行数をカウントし、
+[system.mutations](/ja/reference/system-tables/mutations) の `affected_rows` カラムに表示します。この設定が無効な間にミューテーションが適用されたパーツは、`affected_rows` に加算されません。
+
+カウントを行うと、ミューテーションが適用されたパーツの各ブロックに、コマンドのインデックスを保持する一時カラムが追加されます。また、複数の `DELETE` コマンドによってすべての行が削除されるパーツについては、読み取りが 1 回余分に発生します。行数のカウントよりもこのコストを重視する場合は、この設定を無効化してください。
 
 ## deduplicate_merge_projection_mode {#deduplicate_merge_projection_mode}
 

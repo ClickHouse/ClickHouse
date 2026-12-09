@@ -249,9 +249,17 @@ CPU 코어 번호를 키로 하는 각 CPU 코어의 현재 주파수이며, 단
 
 실행형 및 실행형 풀 사용자 정의 함수에 대해 생성된 현재 실행 중인 프로세스 수로, 해당 하위 프로세스도 포함합니다.
 
+### FilesystemCacheActiveBytes {#filesystemcacheactivebytes}
+
+마지막으로 완료된 효율성 윈도우(efficiency window, `efficiency_window_sec`) 동안 캐시에서 제공된 `cache` 가상 파일 시스템의 중복 없는 바이트 수로, 64 KiB 그래뉼 단위로 올림됩니다. 캐시에서 제공된 바이트만 집계되며, 캐시를 채우는 읽기는 집계되지 않습니다. 캐시 히트는 쿼리가 압축 해제하는 바이트가 아니라 캐시가 읽기 버퍼(read buffer)에 채우는 바이트(기본적으로 `prefetch_buffer_size` 크기의 버퍼 1개이며, 읽기가 끝나는 지점에서 잘라냄)를 기준으로 집계됩니다. 읽기는 리더가 파일 세그먼트를 해제하는 시점에 집계되므로, 윈도우 끝부분에서 발생한 읽기는 다음 윈도우에 집계될 수 있습니다. 윈도우는 종료 후 늦어도 다음 비동기 메트릭 업데이트 시점에 고정됩니다. 활성, 패시브, 유휴 상태 바이트를 합하면 임시 데이터와 진행 중인 다운로드를 제외한 캐시 크기가 됩니다.
+
 ### FilesystemCacheBytes {#filesystemcachebytes}
 
 `cache` 가상 파일 시스템의 총 바이트 수입니다. 이 캐시는 디스크에 저장됩니다.
+
+### FilesystemCacheBytesBySegmentSize {#filesystemcachebytesbysegmentsize}
+
+`cache` 가상 파일 시스템의 바이트 수를 파일 세그먼트 범위의 크기별로 나타냅니다. 키는 크기 버킷의 상한(경계값 포함)을 바이트 단위로 나타낸 값이며, 상한이 없으면 `inf`입니다. 임시 데이터는 집계되지 않습니다. 다운로드는 다운로더가 파일 세그먼트를 해제하는 시점에 집계됩니다.
 
 ### FilesystemCacheCapacity {#filesystemcachecapacity}
 
@@ -260,6 +268,30 @@ CPU 코어 번호를 키로 하는 각 CPU 코어의 현재 주파수이며, 단
 ### FilesystemCacheFiles {#filesystemcachefiles}
 
 `cache` 가상 파일 시스템의 캐시된 파일 세그먼트 총개수입니다. 이 캐시는 디스크에 저장됩니다.
+
+### FilesystemCacheFileSegmentsBySize {#filesystemcachefilesegmentsbysize}
+
+`cache` 가상 파일 시스템에 있는 파일 세그먼트 수를 범위 크기별로 나타냅니다. 키는 크기 버킷의 상한(경계값 포함, 바이트 단위) 또는 `inf`입니다. 임시 데이터는 집계에서 제외됩니다. 다운로드는 다운로더가 파일 세그먼트를 해제하는 시점에 집계됩니다.
+
+### FilesystemCacheIdleBytes {#filesystemcacheidlebytes}
+
+`cache` 가상 파일 시스템에서 직전의 완료된 효율성 윈도우(efficiency window) 동안 캐시 히트가 한 번도 발생하지 않은 파일 세그먼트의 바이트 수입니다. 임시 데이터는 포함되지 않습니다.
+
+### FilesystemCacheLargeSegmentsActiveBytes {#filesystemcachelargesegmentsactivebytes}
+
+`FilesystemCacheActiveBytes` 중 대용량 파일 세그먼트, 즉 범위가 `boundary_alignment`보다 큰 파일 세그먼트가 차지하는 부분입니다.
+
+### FilesystemCacheLargeSegmentsIdleBytes {#filesystemcachelargesegmentsidlebytes}
+
+`FilesystemCacheIdleBytes` 중 대용량 파일 세그먼트, 즉 범위가 `boundary_alignment`보다 큰 파일 세그먼트가 차지하는 부분입니다.
+
+### FilesystemCacheLargeSegmentsPassiveBytes {#filesystemcachelargesegmentspassivebytes}
+
+`FilesystemCachePassiveBytes` 중 대용량 파일 세그먼트, 즉 범위가 `boundary_alignment`보다 큰 파일 세그먼트가 차지하는 부분입니다.
+
+### FilesystemCachePassiveBytes {#filesystemcachepassivebytes}
+
+마지막 전체 효율성 윈도우 동안 캐시 히트가 한 번 이상 발생한 파일 세그먼트에서 캐시로 제공되지 않은 `cache` 가상 파일 시스템의 바이트 수입니다. 캐시 효율은 활성 / (활성 + 패시브)으로 계산됩니다.
 
 ### FilesystemLogsPathAvailableBytes {#filesystemlogspathavailablebytes}
 

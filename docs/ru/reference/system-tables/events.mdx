@@ -227,6 +227,18 @@ import SystemTableCloud from '/snippets/ru/_system_table_cloud.mdx';
 
 Количество токенов промпта, записанных в кэш провайдера, по данным провайдеров AI-чата. Входит в AIInputTokens.
 
+### AICallResultCacheEvictions {#aicallresultcacheevictions}
+
+Количество ответов, вытесненных из кэша результатов вызовов ИИ из-за его переполнения или потому, что они были старше `ai_call_result_cache_ttl`.
+
+### AICallResultCacheHits {#aicallresultcachehits}
+
+Количество запросов функций ИИ, ответ на которые был получен из кэша результатов вызовов ИИ.
+
+### AICallResultCacheMisses {#aicallresultcachemisses}
+
+Количество запросов функций ИИ, для которых не найдено записей в кэше результатов вызовов ИИ.
+
 ### AIInputTokens {#aiinputtokens}
 
 Суммарное количество токенов промпта, использованных во всех вызовах функции ИИ в рамках запроса, включая чтения из кэша и операции записи в кэш.
@@ -634,6 +646,14 @@ import SystemTableCloud from '/snippets/ru/_system_table_cloud.mdx';
 ### BackupLockFileReads {#backuplockfilereads}
 
 Сколько раз считывался файл &#39;.lock&#39; при создании резервной копии
+
+### BackupPackDownloadBytes {#backuppackdownloadbytes}
+
+Количество байтов pack-объектов упакованной резервной копии, скачанных на временный диск при восстановлении из объектного хранилища
+
+### BackupPackDownloads {#backuppackdownloads}
+
+Количество pack-объектов упакованной резервной копии, целиком скачанных на временный диск при восстановлении из объектного хранилища
 
 ### BackupPreparingFileInfosMicroseconds {#backuppreparingfileinfosmicroseconds}
 
@@ -2726,6 +2746,14 @@ import SystemTableCloud from '/snippets/ru/_system_table_cloud.mdx';
 
 Количество сегментов файла, вытесненных из файлового кэша
 
+### FilesystemCacheEvictedNoHitBytes {#filesystemcacheevictednohitbytes}
+
+Количество байтов, вытесненных из файлового кэша из сегментов файла, по которым кэш не обслужил ни одного запроса после того, как закэшировал или загрузил их. Сегмент файла, загруженный при запуске, считается необслуженным до первого попадания в кэш. Требуется `efficiency_window_sec` &gt; 0
+
+### FilesystemCacheEvictionCollectCandidatesMicroseconds {#filesystemcacheevictioncollectcandidatesmicroseconds}
+
+Время, затраченное на сбор кандидатов на вытеснение из файлового кэша при удержании блокировки приоритета на чтение
+
 ### FilesystemCacheEvictionReusedIterator {#filesystemcacheevictionreusediterator}
 
 Число повторных использований итератора файлового кэша
@@ -2737,6 +2765,10 @@ import SystemTableCloud from '/snippets/ru/_system_table_cloud.mdx';
 ### FilesystemCacheEvictionSkippedFileSegments {#filesystemcacheevictionskippedfilesegments}
 
 Количество сегментов файла, пропущенных при вытеснении, поскольку они находятся в состоянии, не допускающем освобождения
+
+### FilesystemCacheEvictionSkippedLockedKeyFileSegments {#filesystemcacheevictionskippedlockedkeyfilesegments}
+
+Количество сегментов файла, пропущенных при вытеснении, так как их ключ кэша был заблокирован другим потоком
 
 ### FilesystemCacheEvictionSkippedMovingFileSegments {#filesystemcacheevictionskippedmovingfilesegments}
 
@@ -2833,6 +2865,10 @@ import SystemTableCloud from '/snippets/ru/_system_table_cloud.mdx';
 ### FilesystemCachePromotedFileSegments {#filesystemcachepromotedfilesegments}
 
 Количество сегментов файла, повышенных (перемещённых) из пробационной очереди в защищённую в политике кэширования SLRU.
+
+### FilesystemCacheRemoveFileMicroseconds {#filesystemcacheremovefilemicroseconds}
+
+Время, затраченное на удаление из файловой системы файлов, соответствующих сегментам файлов в файловом кэше
 
 ### FilesystemCacheReserveAheadRetries {#filesystemcachereserveaheadretries}
 
@@ -3086,6 +3122,10 @@ import SystemTableCloud from '/snippets/ru/_system_table_cloud.mdx';
 
 Количество устаревших снимков, которые при очистке таблицы Iceberg были сохранены до следующего запуска, поскольку запрос на этой или другой реплике всё ещё их читал.
 
+### IcebergCompactionRejectedByMemoryLimit {#icebergcompactionrejectedbymemorylimit}
+
+Количество раундов фоновой компакции таблиц Iceberg, в которых не было запущено ни одного слияния, поскольку использование памяти фоновыми задачами превысило `merges_mutations_memory_usage_soft_limit`.
+
 ### IcebergGetTableStateMicroseconds {#iceberggettablestatemicroseconds}
 
 Общее время, затраченное на определение текущего состояния таблиц Iceberg: поиск актуального файла метаданных (по подсказке версии или путём получения списка файлов), а затем его чтение и разбор.
@@ -3181,6 +3221,10 @@ import SystemTableCloud from '/snippets/ru/_system_table_cloud.mdx';
 ### IcebergMinMaxNonPrunedDeleteFiles {#icebergminmaxnonpruneddeletefiles}
 
 Общее число принятых пар «файл данных — файл позиционного удаления», отобранных minmax-анализом из пар, подходящих по партиционированию и номеру последовательности.
+
+### IcebergMinMaxOptimizationApplied {#icebergminmaxoptimizationapplied}
+
+Агрегатные функции `min`, `max` и `count` для таблицы Iceberg вычислены по статистике столбцов из файлов манифеста без чтения файлов данных
 
 ### IcebergMinMaxPrunedDeleteFiles {#icebergminmaxpruneddeletefiles}
 
@@ -3440,7 +3484,7 @@ import SystemTableCloud from '/snippets/ru/_system_table_cloud.mdx';
 
 ### KafkaConsumerErrors {#kafkaconsumererrors}
 
-Количество ошибок, о которых librdkafka сообщает при опросе
+Количество ошибок, о которых клиент Kafka сообщает при опросе
 
 ### KafkaDirectReads {#kafkadirectreads}
 
@@ -3452,7 +3496,7 @@ import SystemTableCloud from '/snippets/ru/_system_table_cloud.mdx';
 
 ### KafkaMessagesPolled {#kafkamessagespolled}
 
-Количество сообщений Kafka, полученных в ClickHouse из librdkafka с помощью операции poll
+Количество сообщений Kafka, полученных в ClickHouse от брокеров с помощью операции опроса
 
 ### KafkaMessagesProduced {#kafkamessagesproduced}
 
@@ -6698,6 +6742,10 @@ import SystemTableCloud from '/snippets/ru/_system_table_cloud.mdx';
 
 Количество запросов create&#95;lease, отправленных сервису discovery для воркеров без сохранения состояния для получения воркеров.
 
+### StatelessWorkerDiscoveryCallDeadlineExceeded {#statelessworkerdiscoverycalldeadlineexceeded}
+
+Количество запросов к сервису обнаружения воркеров без сохранения состояния, не завершившихся до истечения предельного срока.
+
 ### StatelessWorkerDiscoveryCreateLeaseErrors {#statelessworkerdiscoverycreateleaseerrors}
 
 Количество запросов create&#95;lease, на которые сервис discovery воркеров без сохранения состояния ответил ошибкой.
@@ -6857,6 +6905,10 @@ import SystemTableCloud from '/snippets/ru/_system_table_cloud.mdx';
 ### StatelessWorkerProvisioningMicroseconds {#statelessworkerprovisioningmicroseconds}
 
 Общее время, которое запросы провели в ожидании подготовки воркеров без сохранения состояния.
+
+### StatelessWorkerProvisioningTimeouts {#statelessworkerprovisioningtimeouts}
+
+Количество случаев, когда запрос достиг предела `distributed_plan_workers_provisioning_timeout_ms`, так и не получив все запрошенные воркеры без сохранения состояния.
 
 ### StatelessWorkerProvisioningWaits {#statelessworkerprovisioningwaits}
 
@@ -7617,6 +7669,10 @@ import SystemTableCloud from '/snippets/ru/_system_table_cloud.mdx';
 ### VortexReadBytes {#vortexreadbytes}
 
 Количество байтов, прочитанных при сканировании Vortex через буфер чтения ClickHouse
+
+### VortexReadMinMaxFromStatistics {#vortexreadminmaxfromstatistics}
+
+Количество файлов Vortex, для которых значения `min` / `max` были вычислены по статистике файла, без чтения данных (см. `optimize_min_max_from_files`)
 
 ### VortexReadRequests {#vortexreadrequests}
 

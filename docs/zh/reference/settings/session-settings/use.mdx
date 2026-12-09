@@ -23,6 +23,16 @@ import { BetaBadge } from "/snippets/zh/components/BetaBadge/BetaBadge.jsx";
 
 使用聚合专用的内存跟踪器测量聚合状态的大小，并将其与 `group_by_two_level_threshold_bytes` 进行比较。禁用时，大小按聚合创建以来整个查询内存使用量的增长量计算，因此即使聚合状态很小，也可能被转换为两级。
 
+## use_ai_call_result_cache {#use_ai_call_result_cache}
+
+<BetaBadge />
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "新增设置"}]}]} />
+
+启用后，对于同一用户的相同请求，如果服务器已在当前查询或之前的查询中收到过响应，AI 函数将直接复用该响应，而不会再次向提供商发送请求。`temperature` 非零的请求始终会发送。缓存大小由服务器设置 [`ai_call_result_cache_size`](/zh/reference/settings/server-settings/settings) 指定。
+
 ## use_async_executor_for_materialized_views {#use_async_executor_for_materialized_views}
 
 <SettingsInfoBlock type="Bool" default_value="0" />

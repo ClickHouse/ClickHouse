@@ -17,11 +17,9 @@ Estos ajustes están disponibles en [system.merge&#95;tree&#95;settings](/es/ref
 
 ## adaptive_codec_selection_period {#adaptive_codec_selection_period}
 
-<BetaBadge />
-
 <SettingsInfoBlock type="NonZeroUInt64" default_value="8" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "8"},{"label": "nueva configuración"}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "8"},{"label": "La selección adaptativa de códec está lista para producción. El valor predeterminado no cambia."}]}, {"id": "row-2","items": [{"label": "26.11"},{"label": "8"},{"label": "nueva configuración"}]}]} />
 
 Evaluar un bloque significa comprimirlo con cada códec candidato y quedarse con la salida más pequeña. Con `enable_adaptive_codec_selection`, el stream de una columna se divide en ventanas de este número de bloques. En cada ventana, un bloque actúa como muestra: se evalúa, y los demás bloques reutilizan el códec ganador.
 Un bloque que reutiliza el ganador se vuelve a evaluar cuando el ganador escribe más por byte de origen que el segundo mejor en el bloque evaluado. Si ningún códec logró reducir el tamaño del bloque evaluado, no hay ganador y se evalúa el bloque siguiente.
@@ -148,6 +146,19 @@ que consume el contador persistido `num_defaults` (las columnas Nullable
 además necesitan `nullable_serialization_version = 'allow_sparse'`).
 Dejarlo deshabilitado mantiene las inserciones/fusiones tan rápidas como antes; al habilitarlo
 se añade una pasada O(rows) por cada columna apta para dispersión.
+
+## count_affected_rows_in_mutations {#count_affected_rows_in_mutations}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "Nueva configuración"}]}]} />
+
+Cuenta las filas afectadas por cada comando `ALTER TABLE ... DELETE` y `ALTER TABLE ... UPDATE` y las muestra en
+la columna `affected_rows` de [system.mutations](/es/reference/system-tables/mutations). Las partes modificadas mientras esta opción está
+deshabilitada no suman nada a `affected_rows`.
+
+El recuento añade una columna temporal con el índice del comando a cada bloque de una parte modificada, además de una lectura adicional de
+cada parte cuyas filas se eliminan por completo mediante varios comandos `DELETE`. Desactívela si este coste le importa más que el recuento.
 
 ## deduplicate_merge_projection_mode {#deduplicate_merge_projection_mode}
 

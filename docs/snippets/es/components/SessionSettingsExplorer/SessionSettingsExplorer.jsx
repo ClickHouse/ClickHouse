@@ -1,6 +1,6 @@
 const SessionSettingsExplorer = ({ href: baseRoute }) => {
   // El renderizador de producción de Mintlify evalúa el componente exportado sin
-  // conservar los bindings del ámbito del módulo. El estado diferido (lazy) mantiene los datos generados en
+  // conservar los bindings del ámbito del módulo. El estado diferido mantiene los datos generados en
   // ese ámbito de evaluación y los construye una sola vez por montaje.
   const [entries] = useState(() => [
     {
@@ -2278,13 +2278,14 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "optimize_trivial_*",
-      count: 6,
+      count: 7,
       settings: [
         { name: "optimize_trivial_approximate_count_query", path: "/optimize-trivial#optimize_trivial_approximate_count_query", default: "0" },
         { name: "optimize_trivial_count_query", path: "/optimize-trivial#optimize_trivial_count_query", default: "1" },
         { name: "optimize_trivial_count_with_sparsity_filter", path: "/optimize-trivial#optimize_trivial_count_with_sparsity_filter", default: "1" },
         { name: "optimize_trivial_group_by_limit_query", path: "/optimize-trivial#optimize_trivial_group_by_limit_query", default: "1" },
         { name: "optimize_trivial_insert_select", path: "/optimize-trivial#optimize_trivial_insert_select", default: "0" },
+        { name: "optimize_trivial_min_max_query", path: "/optimize-trivial#optimize_trivial_min_max_query", default: "1" },
         { name: "optimize_trivial_view_pushdown_to_distributed", path: "/optimize-trivial#optimize_trivial_view_pushdown_to_distributed", default: "1" }
       ],
       children: []
@@ -2994,9 +2995,10 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "use_*",
-      count: 29,
+      count: 30,
       settings: [
         { name: "use_aggregation_memory_tracker", path: "/use#use_aggregation_memory_tracker", default: "1" },
+        { name: "use_ai_call_result_cache", path: "/use#use_ai_call_result_cache", default: "1" },
         { name: "use_async_executor_for_materialized_views", path: "/use#use_async_executor_for_materialized_views", default: "0" },
         { name: "use_cache_for_count_from_files", path: "/use#use_cache_for_count_from_files", default: "1" },
         { name: "use_client_time_zone", path: "/use#use_client_time_zone", default: "0" },
@@ -3540,7 +3542,7 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
     const key = [...path, entry.label].join("/")
     const isOpen = isSearching || expandedGroups.has(key)
     const items = [...entry.settings.map((setting) => ({ type: "setting", value: setting })), ...entry.children.map((child) => ({ type: "group", value: child }))]
-    const countLabel = `${entry.count} ${entry.count === 1 ? "parámetro de configuración" : "parámetros de configuración"}`
+    const countLabel = `${entry.count} ${entry.count === 1 ? "parámetro" : "parámetros"}`
 
     return (
       <div key={key} className="min-w-max">
@@ -3631,7 +3633,7 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
       {isSearching && (
         <div className="mt-2 text-right text-xs text-gray-500 dark:text-gray-400">
           <span>
-            {matchingCount} {matchingCount === 1 ? "ajuste coincidente" : "ajustes coincidentes"}
+            {matchingCount} {matchingCount === 1 ? "ajuste encontrado" : "ajustes encontrados"}
           </span>
         </div>
       )}
@@ -3655,7 +3657,7 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
         {filteredEntries.length > 0 ? (
           filteredEntries.map((entry, index) => renderGroup(entry, [], index === filteredEntries.length - 1))
         ) : (
-          <div className="py-2 text-gray-500 dark:text-gray-400">Ningún ajuste coincide con la búsqueda</div>
+          <div className="py-2 text-gray-500 dark:text-gray-400">No se encontraron ajustes</div>
         )}
       </div>
     </div>

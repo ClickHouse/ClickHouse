@@ -1060,7 +1060,7 @@ INTERSECTクエリのデフォルトモードを設定します。設定可能�
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.10"},{"label": "0"},{"label": "`arrayJoin` 関数と併用される非決定論的関数およびブロック依存の関数は、`ARRAY JOIN` 句の場合と同様に評価されるようになりました。"}]}]} />
 
-`arrayJoin` 関数と併用される非決定論的関数およびブロック依存の関数の評価方法を制御します。デフォルトでは、`ARRAY JOIN` 句の場合と同様に、`rand()` は出力行ごとに異なる値を返し、`runningDifference` や `neighbor` は展開後のブロックを参照します。有効にすると旧バージョンと同じ動作になります。
+`arrayJoin` 関数と併用される非決定論的関数およびブロック依存の関数の評価方法を制御します。デフォルトでは、`ARRAY JOIN` 句の場合と同様に、`rand()` は出力行ごとに異なる値を返し、`runningDifference` や `neighbor` は展開後のブロックを参照します。有効にすると旧バージョンと同じ動作になります。この場合、`arrayJoin` 関数は `query_plan_lower_array_join_function = 0` の場合と同様に、`ARRAY JOIN` ステップとして実行計画に組み込まれません。
 
 ## legacy_column_name_of_tuple_literal {#legacy_column_name_of_tuple_literal}
 

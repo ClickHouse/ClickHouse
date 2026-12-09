@@ -1,7 +1,7 @@
 const SessionSettingsExplorer = ({ href: baseRoute }) => {
   // Le moteur de rendu de production de Mintlify évalue le composant exporté sans
   // conserver les liaisons de portée du module. L'initialisation paresseuse de l'état conserve les données générées dans
-  // cette portée d'évaluation tout en ne les construisant qu'une seule fois par montage.
+  // cette portée d'évaluation, tout en ne les construisant qu'une seule fois par montage.
   const [entries] = useState(() => [
     {
       label: "additional_*",
@@ -2278,13 +2278,14 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "optimize_trivial_*",
-      count: 6,
+      count: 7,
       settings: [
         { name: "optimize_trivial_approximate_count_query", path: "/optimize-trivial#optimize_trivial_approximate_count_query", default: "0" },
         { name: "optimize_trivial_count_query", path: "/optimize-trivial#optimize_trivial_count_query", default: "1" },
         { name: "optimize_trivial_count_with_sparsity_filter", path: "/optimize-trivial#optimize_trivial_count_with_sparsity_filter", default: "1" },
         { name: "optimize_trivial_group_by_limit_query", path: "/optimize-trivial#optimize_trivial_group_by_limit_query", default: "1" },
         { name: "optimize_trivial_insert_select", path: "/optimize-trivial#optimize_trivial_insert_select", default: "0" },
+        { name: "optimize_trivial_min_max_query", path: "/optimize-trivial#optimize_trivial_min_max_query", default: "1" },
         { name: "optimize_trivial_view_pushdown_to_distributed", path: "/optimize-trivial#optimize_trivial_view_pushdown_to_distributed", default: "1" }
       ],
       children: []
@@ -2994,9 +2995,10 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "use_*",
-      count: 29,
+      count: 30,
       settings: [
         { name: "use_aggregation_memory_tracker", path: "/use#use_aggregation_memory_tracker", default: "1" },
+        { name: "use_ai_call_result_cache", path: "/use#use_ai_call_result_cache", default: "1" },
         { name: "use_async_executor_for_materialized_views", path: "/use#use_async_executor_for_materialized_views", default: "0" },
         { name: "use_cache_for_count_from_files", path: "/use#use_cache_for_count_from_files", default: "1" },
         { name: "use_client_time_zone", path: "/use#use_client_time_zone", default: "0" },

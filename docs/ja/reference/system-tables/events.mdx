@@ -226,6 +226,18 @@ AI チャットプロバイダが報告する、プロバイダーのキャッ�
 
 AI チャットプロバイダーが報告する、プロバイダーのキャッシュに書き込まれたプロンプトトークンの数です。AIInputTokens に含まれます。
 
+### AICallResultCacheEvictions {#aicallresultcacheevictions}
+
+AI 呼び出し結果キャッシュが満杯になった、または `ai_call_result_cache_ttl` より古くなったことにより、キャッシュから削除されたレスポンスの数。
+
+### AICallResultCacheHits {#aicallresultcachehits}
+
+AI 呼び出し結果キャッシュから応答した AI 関数リクエストの数。
+
+### AICallResultCacheMisses {#aicallresultcachemisses}
+
+AI 呼び出し結果キャッシュに見つからなかった AI 関数リクエストの数。
+
 ### AIInputTokens {#aiinputtokens}
 
 クエリ内のすべての AI 関数呼び出しで消費されたプロンプトトークンの総数 (キャッシュの読み取りおよび書き込みを含む) 。
@@ -633,6 +645,14 @@ Azure への書き込みリクエストのリダイレクト数。
 ### BackupLockFileReads {#backuplockfilereads}
 
 バックアップ作成中に &#39;.lock&#39; ファイルが読み込まれた回数
+
+### BackupPackDownloadBytes {#backuppackdownloadbytes}
+
+オブジェクトストレージからの復元時に、一時ディスクにダウンロードされた packed バックアップのパックオブジェクトのバイト数
+
+### BackupPackDownloads {#backuppackdownloads}
+
+オブジェクトストレージからの復元時に、一時ディスクへ丸ごとダウンロードされた packed バックアップのパックオブジェクトの数
 
 ### BackupPreparingFileInfosMicroseconds {#backuppreparingfileinfosmicroseconds}
 
@@ -2725,6 +2745,14 @@ SLRUキャッシュポリシーにおいて、保護キューから試用キュ�
 
 ファイルシステムキャッシュから追い出されたファイルセグメント数
 
+### FilesystemCacheEvictedNoHitBytes {#filesystemcacheevictednohitbytes}
+
+キャッシュされた後または読み込まれた後に、キャッシュから一度も提供されなかったファイルセグメントのうち、ファイルシステムキャッシュから追い出されたバイト数。起動時に読み込まれたファイルセグメントは、最初のキャッシュヒットが発生するまで未提供として扱われます。`efficiency_window_sec` &gt; 0 である必要があります。
+
+### FilesystemCacheEvictionCollectCandidatesMicroseconds {#filesystemcacheevictioncollectcandidatesmicroseconds}
+
+優先度 の読み取りロックを保持したまま、ファイルシステムキャッシュのエビクション候補の収集に費やした時間
+
 ### FilesystemCacheEvictionReusedIterator {#filesystemcacheevictionreusediterator}
 
 ファイルシステムキャッシュイテレータの再利用回数
@@ -2736,6 +2764,10 @@ SLRUキャッシュポリシーにおいて、保護キューから試用キュ�
 ### FilesystemCacheEvictionSkippedFileSegments {#filesystemcacheevictionskippedfilesegments}
 
 解放できない状態にあるため、エビクションがスキップされたファイルセグメント数
+
+### FilesystemCacheEvictionSkippedLockedKeyFileSegments {#filesystemcacheevictionskippedlockedkeyfilesegments}
+
+cacheキーが別のスレッドによってロックされていたため、エビクション時にスキップされたファイルセグメントの数
 
 ### FilesystemCacheEvictionSkippedMovingFileSegments {#filesystemcacheevictionskippedmovingfilesegments}
 
@@ -2832,6 +2864,10 @@ cacheキーのロック時間
 ### FilesystemCachePromotedFileSegments {#filesystemcachepromotedfilesegments}
 
 SLRU キャッシュポリシーにおいて、試用キューから保護キューへ昇格 (移動) されたファイルセグメントの数。
+
+### FilesystemCacheRemoveFileMicroseconds {#filesystemcacheremovefilemicroseconds}
+
+ファイルシステムキャッシュのファイルセグメントに対応するファイルを、ファイルシステムから削除するのに要した時間
 
 ### FilesystemCacheReserveAheadRetries {#filesystemcachereserveaheadretries}
 
@@ -3085,6 +3121,10 @@ PREWHERE によって完全に除外されたグラニュールの数です。�
 
 当該レプリカまたは他のレプリカ上のクエリがまだ読み取っていたために、Icebergテーブルのクリーンアップで削除されず、次回の実行まで保持された古いスナップショットの数。
 
+### IcebergCompactionRejectedByMemoryLimit {#icebergcompactionrejectedbymemorylimit}
+
+バックグラウンドタスクのメモリ使用量が `merges_mutations_memory_usage_soft_limit` を超えていたため、マージを1件も開始できなかった Iceberg テーブルのバックグラウンドコンパクションのラウンド数。
+
 ### IcebergGetTableStateMicroseconds {#iceberggettablestatemicroseconds}
 
 Iceberg テーブルの現在の状態の解決に要した合計時間です。これには、現在のメタデータファイルの特定 (バージョンヒントまたは一覧表示による) と、そのファイルの読み取りおよびパースが含まれます。
@@ -3180,6 +3220,10 @@ Iceberg で MinMax 索引によりスキップされたファイル数
 ### IcebergMinMaxNonPrunedDeleteFiles {#icebergminmaxnonpruneddeletefiles}
 
 パーティション化とシーケンス番号により適切と判断されたペアのうち、minmax 分析で受け入れられたデータファイルと position delete file のペアの総数。
+
+### IcebergMinMaxOptimizationApplied {#icebergminmaxoptimizationapplied}
+
+Icebergテーブルに対する `min`、`max`、`count` の集約関数を、データファイルを読み取らずにマニフェストファイル内のカラム STATISTICS から算出した回数
 
 ### IcebergMinMaxPrunedDeleteFiles {#icebergminmaxpruneddeletefiles}
 
@@ -3439,7 +3483,7 @@ Kafka へのコンシューマーオフセットのコミット失敗回数 (通
 
 ### KafkaConsumerErrors {#kafkaconsumererrors}
 
-poll 時に librdkafka から報告されたエラー数
+ポーリング 時に Kafka クライアントから報告されたエラー数
 
 ### KafkaDirectReads {#kafkadirectreads}
 
@@ -3451,7 +3495,7 @@ ClickHouse がパースに失敗した Kafka メッセージ数
 
 ### KafkaMessagesPolled {#kafkamessagespolled}
 
-ClickHouse が librdkafka からポーリングした Kafka メッセージ数
+ClickHouse がブローカーからポーリングした Kafka メッセージ数
 
 ### KafkaMessagesProduced {#kafkamessagesproduced}
 
@@ -6697,6 +6741,10 @@ stateless worker discovery サービスへの create&#95;lease リクエスト�
 
 worker を取得するために stateless worker discovery サービスに送信された create&#95;lease リクエストの数。
 
+### StatelessWorkerDiscoveryCallDeadlineExceeded {#statelessworkerdiscoverycalldeadlineexceeded}
+
+stateless worker discovery サービスへのリクエストのうち、デッドラインまでに完了しなかったリクエストの数。
+
 ### StatelessWorkerDiscoveryCreateLeaseErrors {#statelessworkerdiscoverycreateleaseerrors}
 
 stateless worker discovery サービスがエラーを返した create&#95;lease リクエストの数。
@@ -6856,6 +6904,10 @@ stateless worker discovery サービスへの get&#95;lease リクエストに�
 ### StatelessWorkerProvisioningMicroseconds {#statelessworkerprovisioningmicroseconds}
 
 クエリが stateless worker のプロビジョニング完了を待機した合計時間。
+
+### StatelessWorkerProvisioningTimeouts {#statelessworkerprovisioningtimeouts}
+
+クエリが要求したすべてのステートレスワーカーを確保する前に、`distributed_plan_workers_provisioning_timeout_ms` に達した回数。
 
 ### StatelessWorkerProvisioningWaits {#statelessworkerprovisioningwaits}
 
@@ -7616,6 +7668,10 @@ Vortex のスキャン向けに変換できず、後から ClickHouse 側での�
 ### VortexReadBytes {#vortexreadbytes}
 
 Vortex スキャンが ClickHouse の読み取りバッファ経由で読み取ったバイト数
+
+### VortexReadMinMaxFromStatistics {#vortexreadminmaxfromstatistics}
+
+データを読み取らずに、ファイル統計情報から `min` / `max` を算出した Vortex ファイルの数 (`optimize_min_max_from_files` を参照)
 
 ### VortexReadRequests {#vortexreadrequests}
 

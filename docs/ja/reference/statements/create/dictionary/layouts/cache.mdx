@@ -39,9 +39,9 @@ SELECT count() FROM cache_dict WHERE id IN (1, 2, 3);
 
 Dictionary内にキーが見つからない場合は、cache 更新用の task が作成され、更新 queue に追加されます。更新 queue のプロパティは、`max_update_queue_size`、`update_queue_push_timeout_milliseconds`、`query_wait_timeout_milliseconds`、`max_threads_for_updates` の各設定で制御できます。
 
-`max_threads_for_updates` 設定は、1 つのDictionaryで同時に実行される更新の数を制限します。すべての cache Dictionaryの更新スレッドは 1 つの pool から割り当てられ、その総数はサーバー設定 `max_cache_dictionary_update_thread_pool_size` によって制限されます。Dictionaryがスレッドを使用するのは、ソースへ要求すべきキーがある間のみです。
+`max_threads_for_updates` 設定は、1 つのDictionaryで同時に実行される更新の数を制限します。すべての cache Dictionaryの更新スレッドは 1 つの pool から割り当てられ、その総数はサーバー設定 `max_cache_dictionary_update_thread_pool_size` によって制限されます。Dictionaryがスレッドを使用するのは、ソースへ要求すべきキーがある間のみです。pool のすべてのスレッドがビジー状態で、かつそのDictionaryに実行中の更新がない場合、ソースからのキー取得を必要とするルックアップは、`update_queue_push_timeout_milliseconds` が経過した後に `CANNOT_SCHEDULE_TASK` エラーで失敗します。期限切れのキーを読み取るルックアップもこれに該当します。
 
-cache Dictionaryでは、cache 内のデータの有効期限 [lifetime](/ja/reference/statements/create/dictionary/lifetime) を設定できます。cell にデータを読み込んでから `lifetime` を超える時間が経過すると、その cell の値は使用されず、キーは期限切れになります。そのキーは、次回必要になったときに再度要求されます。この動作は `allow_read_expired_keys` 設定で構成できます。
+cache Dictionary では、cache 内のデータの有効期限となる[存続期間](/ja/reference/statements/create/dictionary/lifetime)を設定できます。cell にデータを読み込んでから `lifetime` を超える時間が経過すると、その cell の値は使用されなくなり、キーは期限切れになります。そのキーは、次に必要になったときに再取得されます。この動作は `allow_read_expired_keys` 設定で変更できます。
 
 これは、Dictionary を保存するすべての方法の中で最も効率の低い方法です。cache の速度は、適切な設定と利用シナリオに大きく依存します。cache タイプの Dictionary は、ヒット率が十分に高い場合 (推奨は 99% 以上) にのみ良好なパフォーマンスを発揮します。平均ヒット率は [system.dictionaries](/ja/reference/system-tables/dictionaries) テーブルで確認できます。
 

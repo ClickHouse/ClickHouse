@@ -23,6 +23,16 @@ import { BetaBadge } from "/snippets/ar/components/BetaBadge/BetaBadge.jsx";
 
 يقيس حجم حالة التجميع، الذي يُقارَن بـ `group_by_two_level_threshold_bytes`، باستخدام متعقّب الذاكرة المخصص للتجميع. عند تعطيل هذا الإعداد، يُقاس الحجم بمقدار نمو استخدام الذاكرة للاستعلام بأكمله منذ إنشاء التجميع، ومن ثَمّ قد يُحوَّل تجميعٌ ذو حالة صغيرة إلى البنية الثنائية المستوى.
 
+## use_ai_call_result_cache {#use_ai_call_result_cache}
+
+<BetaBadge />
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "إعداد جديد"}]}]} />
+
+عند تفعيل هذا الإعداد، تعيد دالة الذكاء الاصطناعي استخدام الاستجابة التي سبق أن تلقّاها الخادم للطلب نفسه من المستخدم نفسه، سواء في الاستعلام الحالي أو في استعلام سابق، بدلاً من إرسال الطلب إلى المزوّد مرة أخرى. أما الطلبات التي تكون فيها قيمة `temperature` غير صفرية، فتُرسَل دائماً. ويُحدِّد إعداد الخادم [`ai_call_result_cache_size`](/ar/reference/settings/server-settings/settings) حجم ذاكرة التخزين المؤقت.
+
 ## use_async_executor_for_materialized_views {#use_async_executor_for_materialized_views}
 
 <SettingsInfoBlock type="Bool" default_value="0" />

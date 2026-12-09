@@ -227,6 +227,18 @@ Tokens de prompt lidos do cache do provedor, conforme informado pelos provedores
 
 Tokens de prompt gravados no cache do provedor, conforme informado pelos provedores de conversa de IA. Incluídos em AIInputTokens.
 
+### AICallResultCacheEvictions {#aicallresultcacheevictions}
+
+Número de respostas removidas do cache de resultados de chamadas de IA porque o cache estava cheio ou porque eram mais antigas que `ai_call_result_cache_ttl`.
+
+### AICallResultCacheHits {#aicallresultcachehits}
+
+Número de requisições de funções de IA atendidas pelo cache de resultados de chamadas de IA.
+
+### AICallResultCacheMisses {#aicallresultcachemisses}
+
+Número de requisições de funções de IA não encontradas no cache de resultados de chamadas de IA.
+
 ### AIInputTokens {#aiinputtokens}
 
 Total de tokens do prompt consumidos em todas as chamadas de função de IA na consulta, incluindo leituras e gravações em cache.
@@ -634,6 +646,14 @@ Tempo gasto na execução de tarefas posteriores após a criação de entradas d
 ### BackupLockFileReads {#backuplockfilereads}
 
 Quantas vezes o arquivo &#39;.lock&#39; foi lido ao criar o backup
+
+### BackupPackDownloadBytes {#backuppackdownloadbytes}
+
+Número de bytes dos objetos de pacote de um backup empacotado baixados para o disco temporário durante a restauração a partir do armazenamento de objetos
+
+### BackupPackDownloads {#backuppackdownloads}
+
+Número de objetos de pacote de um backup empacotado baixados por inteiro para o disco temporário durante a restauração a partir do armazenamento de objetos
 
 ### BackupPreparingFileInfosMicroseconds {#backuppreparingfileinfosmicroseconds}
 
@@ -2726,6 +2746,14 @@ Número de bytes removidos do cache do sistema de arquivos
 
 Número de segmentos de arquivo removidos do cache do sistema de arquivos
 
+### FilesystemCacheEvictedNoHitBytes {#filesystemcacheevictednohitbytes}
+
+Número de bytes removidos do cache do sistema de arquivos, provenientes de segmentos de arquivo que o cache não atendeu depois de tê-los armazenado em cache ou carregado. Um segmento de arquivo carregado na inicialização é contabilizado como não atendido até seu primeiro acerto de cache. Requer `efficiency_window_sec` &gt; 0
+
+### FilesystemCacheEvictionCollectCandidatesMicroseconds {#filesystemcacheevictioncollectcandidatesmicroseconds}
+
+Tempo gasto na coleta de candidatos à evicção do cache do sistema de arquivos enquanto o bloqueio de leitura de prioridade é mantido
+
 ### FilesystemCacheEvictionReusedIterator {#filesystemcacheevictionreusediterator}
 
 Número de reutilizações do iterador do cache do sistema de arquivos
@@ -2737,6 +2765,10 @@ Número de segmentos de arquivo ignorados na evicção por estarem em processo d
 ### FilesystemCacheEvictionSkippedFileSegments {#filesystemcacheevictionskippedfilesegments}
 
 Número de segmentos de arquivo ignorados durante a evicção por estarem em um estado que não pode ser liberado
+
+### FilesystemCacheEvictionSkippedLockedKeyFileSegments {#filesystemcacheevictionskippedlockedkeyfilesegments}
+
+Número de segmentos de arquivo ignorados na evicção porque sua chave de cache estava bloqueada por outra thread
 
 ### FilesystemCacheEvictionSkippedMovingFileSegments {#filesystemcacheevictionskippedmovingfilesegments}
 
@@ -2833,6 +2865,10 @@ Tempo de bloqueio do cache do sistema de arquivos ao gravar na fila de prioridad
 ### FilesystemCachePromotedFileSegments {#filesystemcachepromotedfilesegments}
 
 Número de segmentos de arquivo promovidos (movidos) da fila probatória para a fila protegida na política de cache SLRU.
+
+### FilesystemCacheRemoveFileMicroseconds {#filesystemcacheremovefilemicroseconds}
+
+Tempo gasto na remoção, do sistema de arquivos, dos arquivos de segmentos de arquivo do cache do sistema de arquivos
 
 ### FilesystemCacheReserveAheadRetries {#filesystemcachereserveaheadretries}
 
@@ -3086,6 +3122,10 @@ Número de conexões HTTP do servidor reutilizadas
 
 Número de snapshots desatualizados que a limpeza de uma tabela Iceberg manteve até uma execução posterior porque uma consulta nesta ou em outra réplica ainda estava lendo esses snapshots.
 
+### IcebergCompactionRejectedByMemoryLimit {#icebergcompactionrejectedbymemorylimit}
+
+Número de iterações da compactação em segundo plano de tabelas Iceberg que não iniciaram nenhuma mesclagem porque o uso de memória das tarefas em segundo plano ultrapassou `merges_mutations_memory_usage_soft_limit`.
+
 ### IcebergGetTableStateMicroseconds {#iceberggettablestatemicroseconds}
 
 Tempo total gasto para determinar o estado atual das tabelas Iceberg: localizar o arquivo de metadados atual (por meio do version hint ou de listagem) e, em seguida, lê-lo e fazer o parsing.
@@ -3181,6 +3221,10 @@ Número de arquivos ignorados com o uso do índice MinMax no Iceberg
 ### IcebergMinMaxNonPrunedDeleteFiles {#icebergminmaxnonpruneddeletefiles}
 
 Número total de pares aceitos de arquivos de dados e arquivos de exclusão por posição na análise minmax, entre os pares adequados por particionamento e número de sequência.
+
+### IcebergMinMaxOptimizationApplied {#icebergminmaxoptimizationapplied}
+
+Funções agregadas `min`, `max` e `count` de uma tabela Iceberg calculadas a partir das estatísticas de coluna nos arquivos de manifesto, sem leitura dos arquivos de dados
 
 ### IcebergMinMaxPrunedDeleteFiles {#icebergminmaxpruneddeletefiles}
 
@@ -3440,7 +3484,7 @@ Número de commits bem-sucedidos dos offsets consumidos no Kafka (normalmente de
 
 ### KafkaConsumerErrors {#kafkaconsumererrors}
 
-Número de erros reportados pela librdkafka durante as chamadas de poll
+Número de erros reportados pelo cliente Kafka durante as chamadas de poll
 
 ### KafkaDirectReads {#kafkadirectreads}
 
@@ -3452,7 +3496,7 @@ Número de mensagens do Kafka que o ClickHouse não conseguiu interpretar
 
 ### KafkaMessagesPolled {#kafkamessagespolled}
 
-Número de mensagens do Kafka consumidas da `librdkafka` pelo ClickHouse
+Número de mensagens do Kafka consumidas dos brokers pelo ClickHouse
 
 ### KafkaMessagesProduced {#kafkamessagesproduced}
 
@@ -6698,6 +6742,10 @@ Tempo total gasto em requests de create&#95;lease para o serviço de discovery d
 
 Número de requisições create&#95;lease enviadas ao serviço de discovery de workers sem estado para adquirir workers.
 
+### StatelessWorkerDiscoveryCallDeadlineExceeded {#statelessworkerdiscoverycalldeadlineexceeded}
+
+Número de requisições ao serviço de discovery de workers sem estado que não foram concluídas dentro do prazo.
+
 ### StatelessWorkerDiscoveryCreateLeaseErrors {#statelessworkerdiscoverycreateleaseerrors}
 
 Número de requisições create&#95;lease que o serviço de discovery de workers sem estado respondeu com erro.
@@ -6857,6 +6905,10 @@ Número de workers sem estado fornecidos às consultas para execução de consul
 ### StatelessWorkerProvisioningMicroseconds {#statelessworkerprovisioningmicroseconds}
 
 Tempo total que as consultas passaram aguardando o provisionamento de workers sem estado.
+
+### StatelessWorkerProvisioningTimeouts {#statelessworkerprovisioningtimeouts}
+
+Número de vezes em que uma consulta atingiu o `distributed_plan_workers_provisioning_timeout_ms` antes de obter todos os workers sem estado que havia solicitado.
 
 ### StatelessWorkerProvisioningWaits {#statelessworkerprovisioningwaits}
 
@@ -7617,6 +7669,10 @@ Número de conjunções de nível superior da cláusula WHERE convertidas e apli
 ### VortexReadBytes {#vortexreadbytes}
 
 Número de bytes lidos por uma varredura do Vortex por meio do buffer de leitura do ClickHouse
+
+### VortexReadMinMaxFromStatistics {#vortexreadminmaxfromstatistics}
+
+Número de arquivos Vortex cujos valores `min` / `max` foram calculados a partir das estatísticas do arquivo, em vez da leitura dos dados (consulte `optimize_min_max_from_files`)
 
 ### VortexReadRequests {#vortexreadrequests}
 

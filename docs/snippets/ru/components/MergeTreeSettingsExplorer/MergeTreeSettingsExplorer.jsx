@@ -181,7 +181,7 @@ const MergeTreeSettingsExplorer = ({ href: baseRoute }) => {
       label: "enable_*",
       count: 9,
       settings: [
-        { name: "enable_adaptive_codec_selection", path: "/enable#enable_adaptive_codec_selection", default: "0" },
+        { name: "enable_adaptive_codec_selection", path: "/enable#enable_adaptive_codec_selection", default: "1" },
         { name: "enable_index_granularity_compression", path: "/enable#enable_index_granularity_compression", default: "1" },
         { name: "enable_max_bytes_limit_for_min_age_to_force_merge", path: "/enable#enable_max_bytes_limit_for_min_age_to_force_merge", default: "1" },
         { name: "enable_merge_checkpoints", path: "/enable#enable_merge_checkpoints", default: "0" },
@@ -926,7 +926,7 @@ const MergeTreeSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "Другое",
-      count: 63,
+      count: 64,
       settings: [
         { name: "adaptive_codec_selection_period", path: "/other#adaptive_codec_selection_period", default: "8" },
         { name: "adaptive_write_buffer_initial_size", path: "/other#adaptive_write_buffer_initial_size", default: "16384" },
@@ -942,6 +942,7 @@ const MergeTreeSettingsExplorer = ({ href: baseRoute }) => {
         { name: "clone_replica_zookeeper_create_get_part_batch_size", path: "/other#clone_replica_zookeeper_create_get_part_batch_size", default: "100" },
         { name: "compatibility_allow_sampling_expression_not_in_primary_key", path: "/other#compatibility_allow_sampling_expression_not_in_primary_key", default: "0" },
         { name: "compute_exact_num_defaults_for_sparse_columns", path: "/other#compute_exact_num_defaults_for_sparse_columns", default: "1" },
+        { name: "count_affected_rows_in_mutations", path: "/other#count_affected_rows_in_mutations", default: "1" },
         { name: "deduplicate_merge_projection_mode", path: "/other#deduplicate_merge_projection_mode", default: "throw" },
         { name: "deduplication_hashes_cache_update_wait_ms", path: "/other#deduplication_hashes_cache_update_wait_ms", default: "100" },
         { name: "default_compression_codec", path: "/other#default_compression_codec", default: '""' },

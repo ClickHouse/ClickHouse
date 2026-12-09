@@ -472,15 +472,13 @@ SETTINGS default_compression_codec = 'FirstApplicable(PCO, ZSTD(3))';
 
 ## 自适应编解码器选择 {#adaptive-codec-selection}
 
-<BetaBadge />
-
-上述专用编解码器可以大幅缩小合适的数据，但选择它们需要专业知识，而且没有一种编解码器适用于数据会随时间变化的列。启用 MergeTree 设置 [`enable_adaptive_codec_selection`](/zh/reference/settings/merge-tree-settings/enable#enable_adaptive_codec_selection) 后，ClickHouse 会自动为你选择。对于使用默认编解码器 (`CODEC(Default)` 或未指定 `CODEC`) 的列，会从表的默认编解码器、`NONE` 以及适合该列类型的专用编解码器中，选出能将块压缩到最小的编解码器。每种专用编解码器既可单独使用；若默认编解码器是 `LZ4` 或 `ZSTD` 等通用压缩算法，也可在其后再串联默认编解码器。每 [`adaptive_codec_selection_period`](/zh/reference/settings/merge-tree-settings/other#adaptive_codec_selection_period) 个块中只对其中一个块进行选择，其间的块则复用该选择结果。
+上述专用编解码器可以大幅缩小合适的数据，但选择它们需要专业知识，而且没有一种编解码器适用于数据会随时间变化的列。借助默认启用的 MergeTree 设置 [`enable_adaptive_codec_selection`](/zh/reference/settings/merge-tree-settings/enable#enable_adaptive_codec_selection)，ClickHouse 会自动为你选择。对于使用默认编解码器 (`CODEC(Default)` 或未指定 `CODEC`) 的列，会从表的默认编解码器、`NONE` 以及适合该列类型的专用编解码器中，选出能将块压缩到最小的编解码器。每种专用编解码器既可单独使用；若默认编解码器是 `LZ4` 或 `ZSTD` 等通用压缩算法，也可在其后再串联默认编解码器。每 [`adaptive_codec_selection_period`](/zh/reference/settings/merge-tree-settings/other#adaptive_codec_selection_period) 个块中只对其中一个块进行选择，其间的块则复用该选择结果。
 
 <Note>
   目前会为最大 64 位的整数、枚举、日期和时间、`Decimal32`/`Decimal64`、`IPv4` 以及 `Float32`/`Float64` 选择专用编解码器。其他列则会在默认编解码器和 `NONE` 之间为其值进行选择。
 </Note>
 
-执行选择的块，其大小绝不会超过使用默认编解码器时的大小，无法压缩的数据会以原始形式存储 (压缩会生成稍大且读取更慢的文件) 。这项工作会在后台合并和变更期间进行，因为此时数据本来就需要重新压缩。插入速度不受影响。查询通常会更快，因为块越小，需要拉取和解压缩的数据就越少。每个块都会记录写入时使用的编解码器，因此读取时无需任何设置；该功能也可随时关闭，且所有数据仍可读取。
+执行选择的块，其大小绝不会超过使用默认编解码器时的大小，不可压缩的数据会以原始形式存储 (压缩会生成稍大且读取更慢的文件) 。这项工作会在后台合并和变更期间进行，因为此时数据本来就需要重新压缩。插入速度不受影响。查询通常会更快，因为块越小，需要拉取和解压缩的数据就越少。每个块都会记录写入时使用的编解码器，因此读取时无需任何设置；该功能也可随时关闭，且所有数据仍可读取。
 
 ```sql
 CREATE TABLE adaptive
@@ -489,8 +487,7 @@ CREATE TABLE adaptive
     user_id UInt64
 )
 ENGINE = MergeTree
-ORDER BY time
-SETTINGS enable_adaptive_codec_selection = 1;
+ORDER BY time;
 
 INSERT INTO adaptive SELECT toDateTime('2026-01-01') + number, cityHash64(number) FROM numbers(1000000);
 OPTIMIZE TABLE adaptive FINAL;

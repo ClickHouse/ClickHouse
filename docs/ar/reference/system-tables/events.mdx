@@ -227,6 +227,18 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 
 رموز الموجّه المكتوبة في ذاكرة التخزين المؤقت لدى المزوّد، وفقًا لما يُبلغ عنه مزوّدو خدمات دردشة الذكاء الاصطناعي. وهي مُضمَّنة في AIInputTokens.
 
+### AICallResultCacheEvictions {#aicallresultcacheevictions}
+
+عدد الاستجابات التي أُزيلت من ذاكرة التخزين المؤقت لنتائج استدعاءات الذكاء الاصطناعي إما بسبب امتلائها أو لأنها تجاوزت المدة المحددة في `ai_call_result_cache_ttl`.
+
+### AICallResultCacheHits {#aicallresultcachehits}
+
+عدد طلبات دوال الذكاء الاصطناعي التي جرت الإجابة عنها من ذاكرة التخزين المؤقت لنتائج استدعاءات الذكاء الاصطناعي.
+
+### AICallResultCacheMisses {#aicallresultcachemisses}
+
+عدد طلبات دوال الذكاء الاصطناعي التي لم يُعثر عليها في ذاكرة التخزين المؤقت لنتائج استدعاءات الذكاء الاصطناعي.
+
 ### AIInputTokens {#aiinputtokens}
 
 إجمالي رموز الموجّه المستخدمة في جميع استدعاءات دالة الذكاء الاصطناعي ضمن الاستعلام، بما في ذلك عمليات القراءة من ذاكرة التخزين المؤقت وعمليات الكتابة إليها.
@@ -634,6 +646,14 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 ### BackupLockFileReads {#backuplockfilereads}
 
 عدد المرات التي تمت فيها قراءة ملف &#39;.lock&#39; أثناء إنشاء النسخة الاحتياطية
+
+### BackupPackDownloadBytes {#backuppackdownloadbytes}
+
+عدد بايتات كائنات الحزم في نسخة احتياطية محزَّمة، والتي تُنزَّل إلى القرص المؤقت أثناء الاستعادة من التخزين الكائني
+
+### BackupPackDownloads {#backuppackdownloads}
+
+عدد كائنات الحزم التابعة لنسخة احتياطية محزَّمة، والتي نُزِّلت كاملةً إلى القرص المؤقت أثناء الاستعادة من التخزين الكائني
 
 ### BackupPreparingFileInfosMicroseconds {#backuppreparingfileinfosmicroseconds}
 
@@ -2726,6 +2746,14 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 
 عدد مقاطع الملف التي أُزيلت من ذاكرة التخزين المؤقت لنظام الملفات
 
+### FilesystemCacheEvictedNoHitBytes {#filesystemcacheevictednohitbytes}
+
+عدد البايتات التي تم إخلاؤها من ذاكرة التخزين المؤقت لنظام الملفات من مقاطع الملفات التي لم تخدمها ذاكرة التخزين المؤقت بعد تخزينها مؤقتًا أو تحميلها. ويُعدّ مقطع الملف المحمّل عند بدء التشغيل غير مخدوم إلى أن تحدث أول إصابة له في ذاكرة التخزين المؤقت. يتطلب أن تكون قيمة `efficiency_window_sec` &gt; 0
+
+### FilesystemCacheEvictionCollectCandidatesMicroseconds {#filesystemcacheevictioncollectcandidatesmicroseconds}
+
+الوقت المستغرق في جمع العناصر المرشحة للإخلاء من ذاكرة التخزين المؤقت لنظام الملفات أثناء حيازة قفل القراءة الخاص بالأولوية
+
 ### FilesystemCacheEvictionReusedIterator {#filesystemcacheevictionreusediterator}
 
 عدد مرات إعادة استخدام مكرِّر ذاكرة التخزين المؤقت لنظام الملفات
@@ -2737,6 +2765,10 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 ### FilesystemCacheEvictionSkippedFileSegments {#filesystemcacheevictionskippedfilesegments}
 
 عدد مقاطع الملف التي تم تجاوز إخلائها لأنها في حالة يتعذر تحريرها
+
+### FilesystemCacheEvictionSkippedLockedKeyFileSegments {#filesystemcacheevictionskippedlockedkeyfilesegments}
+
+عدد مقاطع الملفات التي تم تجاهلها عند الإخلاء لأن مفتاح ذاكرة التخزين المؤقت الخاص بها كان مقفلًا بواسطة خيط تنفيذ آخر
 
 ### FilesystemCacheEvictionSkippedMovingFileSegments {#filesystemcacheevictionskippedmovingfilesegments}
 
@@ -2833,6 +2865,10 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 ### FilesystemCachePromotedFileSegments {#filesystemcachepromotedfilesegments}
 
 عدد مقاطع الملفات التي تمت ترقيتها (نقلها) من قائمة الانتظار التجريبية إلى قائمة الانتظار المحمية ضمن سياسة التخزين المؤقت SLRU.
+
+### FilesystemCacheRemoveFileMicroseconds {#filesystemcacheremovefilemicroseconds}
+
+الوقت المستغرق في حذف ملفات مقاطع ملفات ذاكرة التخزين المؤقت لنظام الملفات من الـ filesystem
 
 ### FilesystemCacheReserveAheadRetries {#filesystemcachereserveaheadretries}
 
@@ -3086,6 +3122,10 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 
 عدد اللقطات غير المحدّثة التي أبقت عليها عملية تنظيف جدول Iceberg حتى تتابع تشغيل لاحق، لأن استعلامًا على هذه النسخة المتماثلة أو على نسخة متماثلة أخرى كان لا يزال يقرأها.
 
+### IcebergCompactionRejectedByMemoryLimit {#icebergcompactionrejectedbymemorylimit}
+
+عدد جولات الدمج في الخلفية لجداول Iceberg التي لم تبدأ أي عمليات دمج، لأن استخدام الذاكرة من قِبل المهام الخلفية تجاوز قيمة `merges_mutations_memory_usage_soft_limit`.
+
 ### IcebergGetTableStateMicroseconds {#iceberggettablestatemicroseconds}
 
 إجمالي الوقت المستغرق في تحديد الحالة الحالية لجداول Iceberg، ويشمل ذلك العثور على ملف البيانات الوصفية الحالي (عبر استدلال الإصدار أو السرد)، ثم قراءته وتحليله نحويًا.
@@ -3181,6 +3221,10 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 ### IcebergMinMaxNonPrunedDeleteFiles {#icebergminmaxnonpruneddeletefiles}
 
 إجمالي عدد أزواج ملفات البيانات وملفات الحذف بالموضع التي قُبلت عبر تحليل MinMax من بين الأزواج الملائمة بحسب التقسيم ورقم التسلسل.
+
+### IcebergMinMaxOptimizationApplied {#icebergminmaxoptimizationapplied}
+
+دوال التجميع `min` و`max` و`count` لجدول Iceberg التي حُسبت نتائجها من إحصاءات الأعمدة الموجودة في ملفات البيان، دون قراءة ملفات البيانات
 
 ### IcebergMinMaxPrunedDeleteFiles {#icebergminmaxpruneddeletefiles}
 
@@ -3440,7 +3484,7 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 
 ### KafkaConsumerErrors {#kafkaconsumererrors}
 
-عدد الأخطاء التي سجّلتها librdkafka أثناء عمليات poll
+عدد الأخطاء التي سجّلها عميل Kafka أثناء عمليات poll
 
 ### KafkaDirectReads {#kafkadirectreads}
 
@@ -3452,7 +3496,7 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 
 ### KafkaMessagesPolled {#kafkamessagespolled}
 
-عدد رسائل Kafka التي جرى جلبها من librdkafka إلى ClickHouse
+عدد رسائل Kafka التي جرى جلبها من الوسطاء إلى ClickHouse
 
 ### KafkaMessagesProduced {#kafkamessagesproduced}
 
@@ -6698,6 +6742,10 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 
 عدد طلبات `create_lease` المُرسلة إلى خدمة اكتشاف العاملين عديمي الحالة (stateless worker discovery) لتخصيص العاملين.
 
+### StatelessWorkerDiscoveryCallDeadlineExceeded {#statelessworkerdiscoverycalldeadlineexceeded}
+
+عدد الطلبات المرسلة إلى خدمة اكتشاف عامل عديم الحالة التي لم تكتمل قبل انقضاء موعدها النهائي.
+
 ### StatelessWorkerDiscoveryCreateLeaseErrors {#statelessworkerdiscoverycreateleaseerrors}
 
 عدد طلبات `create_lease` التي ردّت عليها خدمة اكتشاف العاملين عديمي الحالة (stateless worker discovery) بخطأ.
@@ -6857,6 +6905,10 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 ### StatelessWorkerProvisioningMicroseconds {#statelessworkerprovisioningmicroseconds}
 
 إجمالي الوقت الذي قضته الاستعلامات في انتظار تجهيز العمال عديمي الحالة (stateless workers).
+
+### StatelessWorkerProvisioningTimeouts {#statelessworkerprovisioningtimeouts}
+
+عدد المرات التي بلغ فيها استعلامٌ المهلة `distributed_plan_workers_provisioning_timeout_ms` قبل أن يحصل على جميع عمليات stateless worker التي طلبها.
 
 ### StatelessWorkerProvisioningWaits {#statelessworkerprovisioningwaits}
 
@@ -7617,6 +7669,10 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 ### VortexReadBytes {#vortexreadbytes}
 
 عدد البايتات التي قرأتها عملية فحص Vortex عبر مخزن القراءة المؤقت في ClickHouse
+
+### VortexReadMinMaxFromStatistics {#vortexreadminmaxfromstatistics}
+
+عدد ملفات Vortex التي حُسبت قيم `min` / `max` الخاصة بها من إحصاءات الملف بدلاً من قراءة البيانات (راجع `optimize_min_max_from_files`).
 
 ### VortexReadRequests {#vortexreadrequests}
 

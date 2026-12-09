@@ -472,9 +472,7 @@ SETTINGS default_compression_codec = 'FirstApplicable(PCO, ZSTD(3))';
 
 ## 적응형 코덱 선택 {#adaptive-codec-selection}
 
-<BetaBadge />
-
-위의 특화 코덱은 적절한 데이터를 크게 줄일 수 있지만, 이를 선택하려면 전문 지식이 필요합니다. 또한 시간이 지남에 따라 데이터가 변하는 컬럼에는 하나의 선택지가 항상 적합하지는 않습니다. MergeTree 설정 [`enable_adaptive_codec_selection`](/ko/reference/settings/merge-tree-settings/enable#enable_adaptive_codec_selection)을 활성화하면 ClickHouse가 대신 선택합니다. 기본 코덱(`CODEC(Default)` 또는 `CODEC`을 전혀 지정하지 않은 경우)을 사용하는 컬럼에서는 테이블의 기본 코덱, `NONE`, 컬럼 타입에 적합한 특화 코덱 중 블록을 가장 작은 크기로 압축하는 코덱이 선택됩니다. 특화 코덱은 단독으로 적용하는 경우와 함께, 기본 코덱이 `LZ4`나 `ZSTD` 같은 범용 압축이면 그 뒤에 기본 코덱을 이어서 적용하는 경우도 후보로 고려합니다. 이 선택은 [`adaptive_codec_selection_period`](/ko/reference/settings/merge-tree-settings/other#adaptive_codec_selection_period)개 블록마다 한 블록에서 이루어지며, 그 사이의 블록에는 같은 선택을 재사용합니다.
+위의 특화 코덱은 적절한 데이터를 크게 줄일 수 있지만, 이를 선택하려면 전문 지식이 필요합니다. 또한 시간이 지남에 따라 데이터가 변하는 컬럼에는 하나의 선택지가 항상 적합하지는 않습니다. 기본적으로 활성화되어 있는 MergeTree 설정 [`enable_adaptive_codec_selection`](/ko/reference/settings/merge-tree-settings/enable#enable_adaptive_codec_selection)을 사용하면 ClickHouse가 대신 선택합니다. 기본 코덱(`CODEC(Default)` 또는 `CODEC`을 전혀 지정하지 않은 경우)을 사용하는 컬럼에서는 테이블의 기본 코덱, `NONE`, 컬럼 타입에 적합한 특화 코덱 중 블록을 가장 작은 크기로 압축하는 코덱이 선택됩니다. 특화 코덱은 단독으로 적용하는 경우와 함께, 기본 코덱이 `LZ4`나 `ZSTD` 같은 범용 압축이면 그 뒤에 기본 코덱을 이어서 적용하는 경우도 후보로 고려합니다. 이 선택은 [`adaptive_codec_selection_period`](/ko/reference/settings/merge-tree-settings/other#adaptive_codec_selection_period)개 블록마다 한 블록에서 이루어지며, 그 사이의 블록에는 같은 선택을 재사용합니다.
 
 <Note>
   현재 특화 코덱은 최대 64비트 정수, enum, 날짜 및 시간, `Decimal32`/`Decimal64`, `IPv4`, `Float32`/`Float64`에 대해 선택됩니다. 그 외 컬럼에서는 값에 대해 기본 코덱과 `NONE` 중에서 선택합니다.
@@ -489,8 +487,7 @@ CREATE TABLE adaptive
     user_id UInt64
 )
 ENGINE = MergeTree
-ORDER BY time
-SETTINGS enable_adaptive_codec_selection = 1;
+ORDER BY time;
 
 INSERT INTO adaptive SELECT toDateTime('2026-01-01') + number, cityHash64(number) FROM numbers(1000000);
 OPTIMIZE TABLE adaptive FINAL;

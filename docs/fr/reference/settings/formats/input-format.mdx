@@ -920,9 +920,11 @@ Lit comme un variant, c&#39;est-à-dire en tant que `Dynamic` plutôt que `Tuple
 
 <SettingsInfoBlock type="UInt64" default_value="1048576" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.8"},{"label": "1048576"},{"label": "Nouveau paramètre permettant l'élagage des groupes de lignes Parquet selon le contenu des pages de dictionnaire (lecteur v3). La valeur correspond à la taille maximale, en octets, des pages de dictionnaire auxquelles l'optimisation s'applique ; 0 (le comportement précédent) la désactive."}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.8"},{"label": "1048576"},{"label": "Nouveau paramètre permettant l'élagage des groupes de lignes Parquet selon le contenu des pages de dictionnaire (lecteur v3). La valeur correspond à la taille maximale, en octets, des pages de dictionnaire auxquelles l'optimisation s'applique ; 0 (le comportement précédent) la désactive."}]}]} />
 
-Lors de la lecture de fichiers Parquet (avec le lecteur v3), ignore les groupes de lignes entiers en fonction des expressions WHERE/PREWHERE et du contenu des pages de dictionnaire, lorsque toutes les pages de données d&#39;un fragment de colonne sont encodées par dictionnaire. La valeur correspond à la taille maximale, en octets, des pages de dictionnaire auxquelles cette optimisation s&#39;applique ; définissez-la sur 0 pour la désactiver. Cette optimisation prévaut sur le filtre de Bloom lorsque les deux sont disponibles.
+Lors de la lecture de fichiers Parquet (avec le lecteur v3), ignore les groupes de lignes entiers en fonction des expressions WHERE/PREWHERE et du contenu des pages de dictionnaire, lorsque toutes les pages de données d&#39;un bloc de colonne sont encodées par dictionnaire. La valeur correspond à la taille maximale, en octets, des pages de dictionnaire auxquelles cette optimisation s&#39;applique ; définissez-la sur 0 pour la désactiver.
+
+Depuis la version 26.10, lorsque des filtres de Bloom sont également utilisés (voir `input_format_parquet_bloom_filter_push_down`), ils sont vérifiés en premier. Le filtre de dictionnaire n&#39;est ensuite appliqué qu&#39;aux groupes de lignes que les filtres de Bloom n&#39;ont pas exclus.
 
 ## input_format_parquet_enable_json_parsing {#input_format_parquet_enable_json_parsing}
 

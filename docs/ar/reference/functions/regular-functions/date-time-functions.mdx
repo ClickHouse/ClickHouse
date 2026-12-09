@@ -5804,6 +5804,78 @@ SELECT TODAY, CURDATE,CURRENT_DATE
 └────────────┴────────────┴──────────────┘
 ```
 
+## workdaysBetween {#workdaysBetween}
+
+أُضيف v26.12.0
+
+تُعيد عدد أيام العمل بين `start_date` و`end_date`.
+يُحتسب `start_date` ولا يُحتسب `end_date`، تمامًا كما في `dateDiff('day', start_date, end_date)`.
+لاحتساب كليهما، مرِّر `end_date + INTERVAL 1 DAY`.
+
+يُعدّ اليوم يوم عمل إذا لم يكن من أيام عطلة نهاية الأسبوع ولم يكن مدرجًا في `holidays`.
+تتكون عطلة نهاية الأسبوع افتراضيًا من يومي السبت والأحد.
+
+إذا كان `start_date` لاحقًا لـ`end_date`، تكون النتيجة سالبة.
+في حالة الوسيطات من النوع `DateTime` و`DateTime64`، لا يُستخدم سوى التاريخ وفق المنطقة الزمنية للوسيطة.
+
+**الصيغة**
+
+```sql
+workdaysBetween(start_date, end_date[, holidays[, weekend]])
+```
+
+**الوسيطات**
+
+* `start_date` — اليوم الأول من النطاق. [`Date`](/ar/reference/data-types/date) أو [`Date32`](/ar/reference/data-types/date32) أو [`DateTime`](/ar/reference/data-types/datetime) أو [`DateTime64`](/ar/reference/data-types/datetime64)
+* `end_date` — اليوم التالي لآخر يوم في النطاق. [`Date`](/ar/reference/data-types/date) أو [`Date32`](/ar/reference/data-types/date32) أو [`DateTime`](/ar/reference/data-types/datetime) أو [`DateTime64`](/ar/reference/data-types/datetime64)
+* `holidays` — اختياري. التواريخ التي لا تُعد أيام عمل. يجب أن تكون قيمة ثابتة. يمكن أن ترد التواريخ بأي ترتيب، وأن تتكرر، وأن تقع في عطلات نهاية الأسبوع. [`Array(Date)`](/ar/reference/data-types/array) أو [`Array(Date32)`](/ar/reference/data-types/array)
+* `weekend` — اختياري. أيام الأسبوع التي لا تُعد أيام عمل، مرقّمة من 1 (الاثنين) إلى 7 (الأحد) كما في `toDayOfWeek`. يجب أن تكون قيمة ثابتة. القيمة الافتراضية: `[6, 7]`. [`Array(UInt8)`](/ar/reference/data-types/array)
+
+**القيمة المُعادة**
+
+تُعيد عدد أيام العمل بدءًا من `start_date` وحتى `end_date` دون احتسابه. [`Int64`](/ar/reference/data-types/int-uint)
+
+**أمثلة**
+
+**من الاثنين إلى الجمعة**
+
+```sql title=Query
+SELECT workdaysBetween(toDate('2026-12-21'), toDate('2027-01-04')) AS res
+```
+
+```response title=Response
+┌─res─┐
+│  10 │
+└─────┘
+```
+
+**مع احتساب العطلات**
+
+```sql title=Query
+SELECT workdaysBetween(
+    toDate('2026-12-21'),
+    toDate('2027-01-04'),
+    [toDate('2026-12-24'), toDate('2026-12-25'), toDate('2026-12-26'), toDate('2027-01-01')]) AS res
+```
+
+```response title=Response
+┌─res─┐
+│   7 │
+└─────┘
+```
+
+**عند اعتبار يومي الجمعة والسبت عطلة نهاية الأسبوع**
+
+```sql title=Query
+SELECT workdaysBetween(toDate('2026-12-21'), toDate('2027-01-04'), [], [5, 6]) AS res
+```
+
+```response title=Response
+┌─res─┐
+│  10 │
+└─────┘
+```
+
 ## yesterday {#yesterday}
 
 أُضيفت في: v1.1.0

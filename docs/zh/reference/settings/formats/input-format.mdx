@@ -919,9 +919,11 @@ ORC 行读取器使用的时区名称，默认时区为 GMT。
 
 <SettingsInfoBlock type="UInt64" default_value="1048576" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.8"},{"label": "1048576"},{"label": "新增设置：根据字典页内容启用 Parquet 行组裁剪（reader v3）。该值指定应用此优化时字典页允许的最大大小（字节）；设为 0（此前行为）则禁用此优化。"}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.8"},{"label": "1048576"},{"label": "新增设置：根据字典页内容启用 Parquet 行组裁剪（读取器 v3）。该值指定应用此优化时字典页允许的最大大小（字节）；设为 0（此前行为）则禁用此优化。"}]}]} />
 
-读取 Parquet 文件 (使用 reader v3) 时，如果某个列块的所有数据页均采用字典编码，则会根据 WHERE/PREWHERE 表达式和字典页内容跳过整个行组。该值指定应用此优化时字典页允许的最大大小 (字节) ；设为 0 可禁用此优化。两者均可用时，此设置的优先级高于 布隆过滤器。
+读取 Parquet 文件 (使用读取器 v3) 时，如果某个列块的所有数据页均采用字典编码，则会根据 WHERE/PREWHERE 表达式和字典页内容跳过整个行组。该值指定应用此优化时字典页允许的最大大小 (字节) ；设为 0 可禁用此优化。
+
+自 26.10 版本起，如果同时使用了布隆过滤器 (参见 `input_format_parquet_bloom_filter_push_down`) ，则会先检查布隆过滤器，随后字典过滤器仅作用于未被布隆过滤器排除的行组。
 
 ## input_format_parquet_enable_json_parsing {#input_format_parquet_enable_json_parsing}
 

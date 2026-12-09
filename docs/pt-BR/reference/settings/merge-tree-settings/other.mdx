@@ -17,11 +17,9 @@ Estas configurações estão disponíveis em [system.merge&#95;tree&#95;settings
 
 ## adaptive_codec_selection_period {#adaptive_codec_selection_period}
 
-<BetaBadge />
-
 <SettingsInfoBlock type="NonZeroUInt64" default_value="8" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "8"},{"label": "Nova configuração"}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "8"},{"label": "A seleção adaptativa de codecs está pronta para produção. O valor padrão não foi alterado."}]}, {"id": "row-2","items": [{"label": "26.11"},{"label": "8"},{"label": "Nova configuração"}]}]} />
 
 Precificar um bloco significa comprimi-lo com cada codec candidato e manter a menor saída. Com `enable_adaptive_codec_selection`, o stream de uma coluna é dividido em janelas com essa quantidade de blocos. Em cada janela, um bloco serve de amostra: ele é precificado, e os demais blocos reutilizam o codec vencedor.
 Um bloco que reutiliza o vencedor é reprecificado quando o vencedor grava mais por byte de origem do que o segundo colocado gravou no bloco precificado. Quando nenhum codec reduziu o bloco precificado, não há vencedor, e o próximo bloco é precificado.
@@ -149,6 +147,19 @@ que consome o contador `num_defaults` persistido (colunas Nullable
 também precisam de `nullable_serialization_version = 'allow_sparse'`).
 Deixá-la desabilitada mantém inserções/mesclagens tão rápidas quanto antes; habilitá-la
 adiciona uma passagem O(rows) por coluna apta à serialização esparsa.
+
+## count_affected_rows_in_mutations {#count_affected_rows_in_mutations}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "Nova configuração"}]}]} />
+
+Conta as linhas afetadas por cada comando `ALTER TABLE ... DELETE` e `ALTER TABLE ... UPDATE` e as exibe na
+coluna `affected_rows` de [system.mutations](/pt-BR/reference/system-tables/mutations). As partes alteradas enquanto esta configuração está
+desabilitada não contribuem para `affected_rows`.
+
+A contagem adiciona uma coluna temporária com o índice do comando a cada bloco de uma parte alterada, além de uma leitura extra de
+uma parte cujas linhas são todas excluídas por vários comandos `DELETE`. Desative-a se esse custo for mais relevante do que as contagens.
 
 ## deduplicate_merge_projection_mode {#deduplicate_merge_projection_mode}
 

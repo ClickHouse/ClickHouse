@@ -1073,7 +1073,7 @@ S&#39;il est activé, les fonctions &#39;least&#39; et &#39;greatest&#39; renvoi
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.10"},{"label": "0"},{"label": "Les fonctions non déterministes et dépendantes des blocs utilisées à côté de la fonction `arrayJoin` sont évaluées comme avec la clause `ARRAY JOIN`."}]}]} />
 
-Détermine la manière dont sont évaluées les fonctions non déterministes et dépendantes des blocs utilisées à côté de la fonction `arrayJoin`. Par défaut, `rand()` renvoie une valeur différente pour chaque ligne de sortie et `runningDifference` ou `neighbor` voient les blocs issus de l&#39;expansion, comme avec la clause `ARRAY JOIN`. Activez ce paramètre pour retrouver le comportement des versions antérieures.
+Détermine la manière dont sont évaluées les fonctions non déterministes et dépendantes des blocs utilisées à côté de la fonction `arrayJoin`. Par défaut, `rand()` renvoie une valeur différente pour chaque ligne de sortie et `runningDifference` ou `neighbor` voient les blocs issus de l&#39;expansion, comme avec la clause `ARRAY JOIN`. Activez ce paramètre pour retrouver le comportement des versions antérieures : la fonction `arrayJoin` n&#39;est alors pas planifiée comme une étape `ARRAY JOIN`, comme avec `query_plan_lower_array_join_function = 0`.
 
 ## legacy_column_name_of_tuple_literal {#legacy_column_name_of_tuple_literal}
 

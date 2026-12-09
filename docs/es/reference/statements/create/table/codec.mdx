@@ -472,9 +472,7 @@ Cuando no se conoce el tipo de datos, como ocurre con las marcas, se utiliza la 
 
 ## Selección adaptativa de códecs {#adaptive-codec-selection}
 
-<BetaBadge />
-
-Los códecs especializados anteriores pueden reducir drásticamente el tamaño de los datos adecuados, pero elegirlos requiere experiencia, y ninguna opción única se adapta a una columna cuyos datos cambian con el tiempo. Con la configuración de MergeTree [`enable_adaptive_codec_selection`](/es/reference/settings/merge-tree-settings/enable#enable_adaptive_codec_selection) habilitada, ClickHouse elige por usted. Para las columnas que usan el códec predeterminado (`CODEC(Default)` o ningún `CODEC`), el códec que comprime un bloque al menor tamaño se elige entre el códec predeterminado de la tabla, `NONE` y los códecs especializados adecuados para el tipo de columna, ya sea cada uno por sí solo o, cuando el códec predeterminado es una compresión de uso general como `LZ4` o `ZSTD`, seguido de este. La elección se realiza en un bloque de cada [`adaptive_codec_selection_period`](/es/reference/settings/merge-tree-settings/other#adaptive_codec_selection_period) bloques y se reutiliza para los bloques intermedios.
+Los códecs especializados anteriores pueden reducir drásticamente el tamaño de los datos adecuados, pero elegirlos requiere experiencia, y ninguna opción única se adapta a una columna cuyos datos cambian con el tiempo. Con la configuración de MergeTree [`enable_adaptive_codec_selection`](/es/reference/settings/merge-tree-settings/enable#enable_adaptive_codec_selection), que está habilitada de forma predeterminada, ClickHouse elige por usted. Para las columnas que usan el códec predeterminado (`CODEC(Default)` o ningún `CODEC`), el códec que comprime un bloque al menor tamaño se elige entre el códec predeterminado de la tabla, `NONE` y los códecs especializados adecuados para el tipo de columna, ya sea cada uno por sí solo o, cuando el códec predeterminado es una compresión de uso general como `LZ4` o `ZSTD`, seguido de este. La elección se realiza en un bloque de cada [`adaptive_codec_selection_period`](/es/reference/settings/merge-tree-settings/other#adaptive_codec_selection_period) bloques y se reutiliza para los bloques intermedios.
 
 <Note>
   Actualmente se eligen códecs especializados para enteros de hasta 64 bits, enumeraciones, fechas y horas, `Decimal32`/`Decimal64`, `IPv4` y `Float32`/`Float64`. Las demás columnas eligen entre el códec predeterminado y `NONE` para sus valores.
@@ -489,8 +487,7 @@ CREATE TABLE adaptive
     user_id UInt64
 )
 ENGINE = MergeTree
-ORDER BY time
-SETTINGS enable_adaptive_codec_selection = 1;
+ORDER BY time;
 
 INSERT INTO adaptive SELECT toDateTime('2026-01-01') + number, cityHash64(number) FROM numbers(1000000);
 OPTIMIZE TABLE adaptive FINAL;

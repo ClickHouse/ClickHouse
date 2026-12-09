@@ -23,6 +23,16 @@ Essas configurações estão disponíveis em [system.settings](/pt-BR/reference/
 
 Mede o tamanho do estado de agregação, que é comparado com `group_by_two_level_threshold_bytes`, usando o rastreador de memória dedicado à agregação. Quando desabilitada, o tamanho é medido como o crescimento do uso de memória da consulta inteira desde a criação da agregação; assim, uma agregação com um estado pequeno pode acabar sendo convertida para two-level.
 
+## use_ai_call_result_cache {#use_ai_call_result_cache}
+
+<BetaBadge />
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "Nova configuração"}]}]} />
+
+Quando habilitada, uma função de IA reutiliza uma resposta que o servidor já recebeu para a mesma requisição do mesmo usuário, nesta ou em uma consulta anterior, em vez de enviar a requisição ao provedor novamente. Requisições com `temperature` diferente de zero são sempre enviadas. O tamanho do cache é definido pela configuração do servidor [`ai_call_result_cache_size`](/pt-BR/reference/settings/server-settings/settings).
+
 ## use_async_executor_for_materialized_views {#use_async_executor_for_materialized_views}
 
 <SettingsInfoBlock type="Bool" default_value="0" />

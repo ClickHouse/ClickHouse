@@ -23,6 +23,16 @@ Ces paramètres sont disponibles dans [system.settings](/fr/reference/system-tab
 
 Mesure la taille de l’état d’agrégation, comparée à `group_by_two_level_threshold_bytes`, à l’aide du composant de suivi de la mémoire dédié à l’agrégation. Lorsque ce paramètre est désactivé, la taille correspond à l’augmentation de l’utilisation de la mémoire de l’ensemble de la requête depuis la création de l’agrégation : une agrégation dont l’état est de petite taille peut donc être convertie en agrégation à deux niveaux.
 
+## use_ai_call_result_cache {#use_ai_call_result_cache}
+
+<BetaBadge />
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "nouveau paramètre"}]}]} />
+
+Lorsque ce paramètre est activé, une fonction d’IA réutilise la réponse déjà reçue par le serveur pour une même requête du même utilisateur, que ce soit au cours de la requête SQL actuelle ou d’une requête SQL précédente, au lieu de renvoyer la requête au fournisseur. Les requêtes dont la `temperature` est non nulle sont toujours envoyées. La taille du cache est définie par le paramètre du serveur [`ai_call_result_cache_size`](/fr/reference/settings/server-settings/settings).
+
 ## use_async_executor_for_materialized_views {#use_async_executor_for_materialized_views}
 
 <SettingsInfoBlock type="Bool" default_value="0" />

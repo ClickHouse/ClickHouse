@@ -17,11 +17,9 @@ Ces paramètres sont disponibles dans [system.merge&#95;tree&#95;settings](/fr/r
 
 ## adaptive_codec_selection_period {#adaptive_codec_selection_period}
 
-<BetaBadge />
-
 <SettingsInfoBlock type="NonZeroUInt64" default_value="8" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "8"},{"label": "Nouveau paramètre"}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "8"},{"label": "La sélection adaptative du codec est prête pour la production. La valeur par défaut reste inchangée."}]}, {"id": "row-2","items": [{"label": "26.11"},{"label": "8"},{"label": "Nouveau paramètre"}]}]} />
 
 Évaluer le coût d&#39;un bloc consiste à le compresser avec chaque codec candidat et à conserver la sortie la plus petite. Avec `enable_adaptive_codec_selection`, le flux d&#39;une colonne est divisé en fenêtres de ce nombre de blocs. Dans chaque fenêtre, un bloc sert d&#39;échantillon : son coût est évalué, et les autres blocs réutilisent le codec gagnant.
 Un bloc qui réutilise le gagnant est réévalué lorsque le gagnant écrit davantage par octet source que le codec arrivé en deuxième position sur le bloc évalué. Si aucun codec n&#39;a réduit la taille du bloc évalué, il n&#39;y a pas de gagnant, et le bloc suivant est alors évalué.
@@ -145,6 +143,19 @@ qui utilise le compteur `num_defaults` persisté (les colonnes `Nullable`
 nécessitent également `nullable_serialization_version = 'allow_sparse'`).
 Le laisser désactivé permet de conserver des insertions/fusions aussi rapides qu’auparavant ; l’activer
 ajoute un parcours en O(rows) pour chaque colonne éligible à la sparsité.
+
+## count_affected_rows_in_mutations {#count_affected_rows_in_mutations}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "Nouveau paramètre"}]}]} />
+
+Compte les lignes concernées par chaque commande `ALTER TABLE ... DELETE` et `ALTER TABLE ... UPDATE` et les affiche dans
+la colonne `affected_rows` de [system.mutations](/fr/reference/system-tables/mutations). Les parties de données modifiées pendant que ce paramètre est
+désactivé ne sont pas prises en compte dans `affected_rows`.
+
+Le comptage ajoute une colonne temporaire contenant l&#39;index de la commande à chaque bloc d&#39;une partie de données modifiée, ainsi qu&#39;une lecture supplémentaire de
+toute partie de données dont toutes les lignes sont supprimées par plusieurs commandes `DELETE`. Désactivez ce paramètre si ce coût importe davantage que le décompte.
 
 ## deduplicate_merge_projection_mode {#deduplicate_merge_projection_mode}
 

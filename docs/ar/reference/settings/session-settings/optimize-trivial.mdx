@@ -118,6 +118,27 @@ merge. مع القيمة الافتراضية `basic`، لا تحصل أعمدة
 استخدم هذا الإعداد مع تعيين قيمة صريحة للإعداد `max_insert_threads`، إذ يقصر هذا التحسين عدد خيوط القراءة في `SELECT` على
 `max_insert_threads`، مما يغيّر عدد الكتل التي ينتجها `SELECT`.
 
+## optimize_trivial_min_max_query {#optimize_trivial_min_max_query}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "إعداد جديد للإجابة عن `min` و`max` و`count` على جداول Iceberg استنادًا إلى الإحصاءات الموجودة في ملفات البيان."}]}]} />
+
+يُفعّل أو يُعطّل الإجابة عن الاستعلامات التي على صيغة `SELECT min(c), max(c), count(), count(c) FROM table` (دون `WHERE` و`PREWHERE` و`GROUP BY`) من البيانات الوصفية للجدول، دون قراءة البيانات.
+
+هذه الميزة مدعومة حاليًا لجداول Iceberg، وتعتمد على حدود الأعمدة وأعداد قيم NULL المخزَّنة في ملفات البيان. لا يُطبَّق التحسين إلا إذا خلت اللقطة من ملفات الحذف، وتضمّن كل ملف بيانات إحصاءات الأعمدة المطلوبة: أعداد قيم NULL بالنسبة إلى `count(c)`، والحدود أيضًا بالنسبة إلى `min(c)` و`max(c)`. ولا تُدعم `min` و`max` إلا مع أنواع بيانات Iceberg التالية: `int` و`long` و`date` و`time` و`timestamp` و`timestamptz` و`timestamp_ns` و`timestamptz_ns`. أما حدود الأنواع الأخرى فليست دقيقة في ملفات البيان: إذ قد تكون حدود `string` و`binary` مقتطعة، وقد تكون حدود `decimal` مُقرَّبة، كما أن حدود `float` و`double` لا تأخذ القيمة `NaN` في الحسبان.
+
+يفترض التحسين أن الجهة التي كتبت الجدول قد خزّنت حدودًا دقيقة، أي القيمة الدنيا والقيمة القصوى الفعليتين لكل عمود في كل ملف بيانات. غير أن مواصفة Iceberg تسمح بحدود أقل دقة: فإذا خزّنت الجهة الكاتبة حدًّا أدنى أصغر من القيمة الدنيا الفعلية أو حدًّا أعلى أكبر من القيمة القصوى الفعلية، فستُعيد `min` و`max` قيمة الحدّ بدلًا من القيمة الفعلية. لذا عطّل هذا الإعداد للجداول التي تكتبها مثل هذه الجهات.
+
+القيم الممكنة:
+
+* 0 — التحسين معطّل.
+* 1 — التحسين مفعّل.
+
+انظر أيضًا:
+
+* [optimize&#95;trivial&#95;count&#95;query](/ar/reference/settings/session-settings/optimize-trivial#optimize_trivial_count_query)
+
 ## optimize_trivial_view_pushdown_to_distributed {#optimize_trivial_view_pushdown_to_distributed}
 
 <SettingsInfoBlock type="Bool" default_value="1" />
