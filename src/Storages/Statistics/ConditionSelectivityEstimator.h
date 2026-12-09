@@ -134,7 +134,6 @@ private:
     };
 
     RelationProfile estimateRelationProfileImpl(std::vector<RPNElement> & rpn, const StorageMetadataPtr & metadata) const;
-    /// The statistics of a column usable for `metadata`, or nullptr.
     const ColumnEstimator * findColumnEstimator(const String & column_name, const StorageMetadataPtr & metadata) const;
     bool extractAtomFromTree(const StorageMetadataPtr & metadata, const RPNBuilderTreeNode & node, RPNElement & out) const;
 
@@ -166,9 +165,8 @@ private:
     /// rows included, as the statistics count them. Statistics over fewer rows miss some parts or files, however many
     /// rows were deleted.
     UInt64 described_rows = 0;
-    /// Read through `findColumnEstimator`, so that `getColumnsUsedByEstimate` sees every lookup.
+    /// Read only through `findColumnEstimator`, which records every lookup in `looked_up_columns` if it is set.
     ColumnEstimators column_estimators;
-    /// Set only by `getColumnsUsedByEstimate`, on an estimator without statistics: collects the columns looked up.
     NameSet * looked_up_columns = nullptr;
 };
 

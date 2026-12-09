@@ -7768,8 +7768,7 @@ ReadFromMergeTree::PartsForPrewhere ReadFromMergeTree::getPartsForPrewhere(const
         res.parts, getStorageMetadata(), indexes->key_condition, min_marks_to_load_statistics(res.parts), settings, log);
 
     /// The statistics are loaded for ordering the conditions anyway, so prune the parts whose statistics
-    /// were not loaded above as well, unless that would load statistics that ordering does not.
-    /// The other parts were already checked and are not checked again.
+    /// were not loaded above as well, if ordering loads every statistic their pruning needs. The others were checked above.
     if (res.use_statistics && !parts_with_deferred_statistics.empty()
         && std::ranges::all_of(deferred_statistics_columns, [&](const String & column)
             { return std::ranges::find(*selectivity_estimator_columns, column) != selectivity_estimator_columns->end(); }))

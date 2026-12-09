@@ -372,7 +372,6 @@ void optimizePrewhere(QueryPlan::Node & parent_node, const bool remove_unused_co
     const bool has_multiple_conditions = filter_root_node.type == ActionsDAG::ActionType::FUNCTION
         && filter_root_node.function_base && filter_root_node.function_base->getName() == "and";
 
-    /// The columns whose statistics the estimates of the conditions read.
     Names statistics_columns;
     if (has_multiple_conditions && read_from_merge_tree_step && settings[Setting::use_statistics]
         && settings[Setting::allow_reorder_prewhere_conditions] && read_from_merge_tree_step->getStorageMetadata()->hasStatistics())
