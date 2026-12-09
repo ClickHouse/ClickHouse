@@ -43,3 +43,7 @@ https://github.com/facebook/zstd/releases/download/v
 # Not a page: the beginning of the endpoint of the AWS IAM Identity Center portal in src/IO/S3/Credentials.cpp,
 # which the code completes with a region.
 https://portal.sso
+
+# Not a page: the FIPS endpoint of S3 for the global pseudo-region in src/IO/S3/URI.cpp. Only its
+# virtual-hosted form (`<bucket>.s3-fips.us-east-1.amazonaws.com`) has a DNS record.
+https://s3-fips.us-east-1.amazonaws.com
