@@ -1,5 +1,5 @@
 #include <Processors/Executors/Runtime/V2/Engine/Queues/LocalQueue.h>
-#include <Processors/Executors/Runtime/Wyrd/Facade/SpinWait.h>
+#include <Common/Wyrd/Facade/SpinWait.h>
 
 #include <fmt/format.h>
 

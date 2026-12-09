@@ -1,9 +1,9 @@
 #include <Processors/Executors/Runtime/V2/Engine/Poller.h>
 #include <Processors/Executors/Runtime/V2/Engine/WorkerPool.h>
-#include <Processors/Executors/Runtime/Wyrd/Facade/Invariants.h>
 #include <Common/Exception.h>
 #include <Common/MapWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/Wyrd/Facade/Invariants.h>
 
 #include <algorithm>
 #include <chrono>
@@ -76,7 +76,7 @@ void Poller::unregister(ExecutingProcessor * processor)
 {
     auto it = fds.find(processor);
     if (it == fds.end())
-        Wyrd::abort("Processor {} is not registered in the poller", fmt::ptr(processor));
+        Wyrd::abort("Processor {} is not registered in the poller", processor->processor->getUniqID());
 
     epoll.remove(it->second);
     fds.erase(it);
@@ -130,7 +130,7 @@ Poller::~Poller() = default;
 bool Poller::add(const PollRequest & request)
 {
     if (!fds.emplace(request.processor, request.fd).second)
-        Wyrd::abort("Processor {} is already registered in the poller", fmt::ptr(request.processor));
+        Wyrd::abort("Processor {} is already registered in the poller", request.processor->processor->getUniqID());
 
     epoll.add(request.fd, request.processor, request.events);
 

@@ -1,6 +1,4 @@
 #include <Processors/Executors/Runtime/V2/Pipeline/ExecutingPipeline.h>
-#include <Processors/Executors/Runtime/Wyrd/Facade/SpinWait.h>
-#include <Processors/Executors/Runtime/Wyrd/Facade/Invariants.h>
 #include <Processors/Port.h>
 #include <QueryPipeline/ReadProgressCallback.h>
 #include <QueryPipeline/printPipeline.h>
@@ -9,6 +7,8 @@
 #include <Common/MapWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <Common/Wyrd/Facade/Invariants.h>
+#include <Common/Wyrd/Facade/SpinWait.h>
 
 #include <fmt/format.h>
 
@@ -27,7 +27,7 @@ using Records = UnorderedMapWithMemoryTracking<const IProcessor *, ExecutingProc
 
 String describeProcessor(const IProcessor * processor)
 {
-    return fmt::format("{} at {}", processor->getUniqID(), fmt::ptr(processor));
+    return processor->getUniqID();
 }
 
 void checkNeighbourIsKnown(const Records & records, const ExecutingProcessor & executing, const Port & connected_port, const char * found_as)
@@ -45,11 +45,11 @@ void checkNeighboursHaveChannels(ExecutingProcessor & executing)
 {
     for (auto & input : executing.processor->getInputs())
         if (input.isConnected() && !input.getOutputPort().getRoundUpdatesChannel().isConnected())
-            Wyrd::abort("Processor {} got a connected output port from a pipeline update that did not list it in to_reconnect", describeProcessor(&input.getOutputPort().getProcessor()));
+            Wyrd::abort("Processor {} got a connected output port from a pipeline update of another processor", describeProcessor(&input.getOutputPort().getProcessor()));
 
     for (auto & output : executing.processor->getOutputs())
         if (output.isConnected() && !output.getInputPort().getRoundUpdatesChannel().isConnected())
-            Wyrd::abort("Processor {} got a connected input port from a pipeline update that did not list it in to_reconnect", describeProcessor(&output.getInputPort().getProcessor()));
+            Wyrd::abort("Processor {} got a connected input port from a pipeline update of another processor", describeProcessor(&output.getInputPort().getProcessor()));
 }
 
 void checkConnectedOnlyInsideGroup(const Processors & group)
@@ -167,20 +167,11 @@ VectorWithMemoryTracking<ExecutingProcessor *> ExecutingPipeline::sinks()
     return result;
 }
 
-VectorWithMemoryTracking<ExecutingProcessor *> ExecutingPipeline::update(ExecutingProcessor & requester, const Processors & to_add, const Processors & to_reconnect)
+VectorWithMemoryTracking<ExecutingProcessor *> ExecutingPipeline::update(ExecutingProcessor & requester, const Processors & to_add)
 {
     std::lock_guard lock(mutex);
 
     VectorWithMemoryTracking<ExecutingProcessor *> updated;
-    for (const auto & processor : to_reconnect)
-    {
-        auto it = records.find(processor.get());
-        if (it == records.end())
-            Wyrd::abort("Processor {} listed in to_reconnect does not exist in pipeline", processor->getName());
-
-        updated.push_back(&it->second);
-    }
-
     for (const auto & processor : to_add)
         updated.push_back(&addRecord(records, processor.get()));
 

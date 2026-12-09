@@ -1,9 +1,9 @@
 #pragma once
 
 #include <Processors/Executors/Runtime/V2/Pipeline/ExecutingProcessor.h>
-#include <Processors/Executors/Runtime/Wyrd/Facade/Atomic.h>
-#include <Processors/Executors/Runtime/Wyrd/Facade/Mutex.h>
 #include <Common/DevectorWithMemoryTracking.h>
+#include <Common/Wyrd/Facade/Atomic.h>
+#include <Common/Wyrd/Facade/Mutex.h>
 
 #include <span>
 

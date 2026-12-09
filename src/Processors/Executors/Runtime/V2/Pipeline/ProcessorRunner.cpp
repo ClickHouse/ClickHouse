@@ -3,14 +3,11 @@
 #include <Processors/QueryPlan/Profiling/Execution/StepProfiler.h>
 #include <Processors/QueryPlan/Profiling/Execution/StepWallClock.h>
 #include <QueryPipeline/ReadProgressCallback.h>
-#include <Common/CurrentThread.h>
-#include <Processors/Executors/Runtime/Wyrd/Facade/Clock.h>
-#include <Processors/Executors/Runtime/Wyrd/Facade/Invariants.h>
 #include <Common/Exception.h>
-#include <Common/MemorySpillScheduler.h>
 #include <Common/OpenTelemetryTraceContext.h>
 #include <Common/Stopwatch.h>
-#include <Common/ThreadStatus.h>
+#include <Common/Wyrd/Facade/Clock.h>
+#include <Common/Wyrd/Facade/Invariants.h>
 #include <base/scope_guard.h>
 
 #include <utility>
@@ -72,7 +69,7 @@ void ProcessorRunner::runWork(ExecutingProcessor & picked)
     {
         auto & cached_clock = processor.query_plan_step_wall_clock_ptr;
         if (!cached_clock)
-            cached_clock = options.step_profiler->findClockForStep(step, processor.getQueryPlanStepGroup());
+            cached_clock = options.step_profiler->findClockForStep(processor.getQueryPlanStepIndex(), processor.getQueryPlanStepGroup());
 
         clock = cached_clock;
         if (clock)
@@ -91,15 +88,12 @@ void ProcessorRunner::runWork(ExecutingProcessor & picked)
             if (span)
                 span->addAttribute("execution_time_ms", elapsed_ns / 1000U);
             if (collect_work_intervals)
-                work_intervals.emplace_back(work_started_ns, elapsed_ns, step);
+                work_intervals.emplace_back(work_started_ns, elapsed_ns, processor.getQueryPlanStepIndex());
         }
 
         if (clock)
             clock->onLeave();
     });
-
-    if (processor.isSpillable() && CurrentThread::getGroup())
-        CurrentThread::getGroup()->memory_spill_scheduler->checkAndSpill(&processor);
 
     processor.work();
     ++processor.num_executed_jobs;
@@ -130,14 +124,15 @@ void ProcessorRunner::runAsyncReady(ExecutingProcessor & picked)
 void ProcessorRunner::runUpdatePipeline(ExecutingProcessor & picked)
 {
     IProcessor & processor = *picked.processor;
-    IProcessor::PipelineUpdate update = processor.updatePipeline();
+    IProcessor::PipelineUpdate update;
+    processor.updatePipeline(update);
 
     /// TODO: move to callers (do that in processor implementations).
     for (const auto & added : update.to_add)
         if (!added->getQueryPlanStep())
             added->inheritQueryPlanStepFromParent(processor, processor.getQueryPlanStepGroup());
 
-    auto updated = pipeline.update(picked, update.to_add, update.to_reconnect);
+    auto updated = pipeline.update(picked, update.to_add);
     if (!update.to_remove.empty())
         pipeline.submitForRemoval(update.to_remove);
 
@@ -218,8 +213,6 @@ void ProcessorRunner::prepareRound(ExecutingProcessor & owner, std::unique_lock<
             return;
 
         case IProcessor::Status::Finished:
-            if (CurrentThread::getGroup())
-                CurrentThread::getGroup()->memory_spill_scheduler->remove(&processor);
             owner.status.store(ExecutingProcessor::Status::Finished);
             finished_processors.push_back(&processor);
             return;

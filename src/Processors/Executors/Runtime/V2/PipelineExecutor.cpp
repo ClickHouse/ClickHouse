@@ -1,6 +1,5 @@
 #include <Processors/Executors/Runtime/V2/PipelineExecutor.h>
 #include <Processors/Executors/Runtime/V2/ExecutionOptions.h>
-#include <Processors/Executors/Runtime/Wyrd/Facade/Invariants.h>
 #include <IO/WriteBufferFromString.h>
 #include <Interpreters/ProcessList.h>
 #include <QueryPipeline/ReadProgressCallback.h>
@@ -8,6 +7,7 @@
 #include <Common/Exception.h>
 #include <Common/OpenTelemetryTraceContext.h>
 #include <Common/Scheduler/MemoryReservation.h>
+#include <Common/Wyrd/Facade/Invariants.h>
 
 namespace DB
 {
@@ -59,7 +59,7 @@ void PipelineExecutor::start(size_t num_threads, bool concurrency_control)
     catch (Exception & exception)
     {
         WriteBufferFromOwnString buf;
-        printPipeline(*processors, buf, /* with_profile = */ false, /* with_addresses = */ true);
+        printPipeline(*processors, buf);
         buf.finalize();
         exception.addMessage("Query pipeline:\n" + buf.str());
         throw;
@@ -184,6 +184,13 @@ void PipelineExecutor::setStepProfiler(StepProfilerPtr step_profiler_)
 
     step_profiler = std::move(step_profiler_);
     options.step_profiler = step_profiler.get();
+}
+
+void PipelineExecutor::setExceptionCallback(std::function<void()> callback)
+{
+    std::lock_guard lock(mutex);
+
+    options.exception_callback = std::move(callback);
 }
 
 PoolMetrics PipelineExecutor::getMetrics() const

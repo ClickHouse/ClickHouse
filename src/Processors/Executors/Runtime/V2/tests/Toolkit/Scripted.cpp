@@ -1,10 +1,10 @@
 #include <Processors/Executors/Runtime/V2/tests/Toolkit/Scripted.h>
-#include <Processors/Executors/Runtime/Wyrd/Testing/ExclusiveScope.h>
 #include <Columns/ColumnsNumber.h>
 #include <Core/Block.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Processors/Port.h>
 #include <Common/DequeWithMemoryTracking.h>
+#include <Common/Wyrd/Testing/ExclusiveScope.h>
 
 #include <algorithm>
 #include <optional>
@@ -156,12 +156,12 @@ public:
         actions.pop_front();
     }
 
-    PipelineUpdate updatePipeline() override
+    void updatePipeline(PipelineUpdate & update) override
     {
         auto section = scope.enter("updatePipeline");
         Action action = std::move(actions.front());
         actions.pop_front();
-        return action.on_expand(*this);
+        action.on_expand(*this, update);
     }
 
 private:
@@ -208,7 +208,7 @@ Action fd(int descriptor)
     return async([descriptor](IProcessor &) { return descriptor; });
 }
 
-Action expand(std::function<IProcessor::PipelineUpdate(IProcessor &)> on_expand)
+Action expand(std::function<void(IProcessor &, IProcessor::PipelineUpdate &)> on_expand)
 {
     Action action;
     action.kind = Action::Kind::Expand;
@@ -218,25 +218,21 @@ Action expand(std::function<IProcessor::PipelineUpdate(IProcessor &)> on_expand)
 
 Action addInput(ProcessorPtr new_input)
 {
-    return expand([new_input](IProcessor & processor)
+    return expand([new_input](IProcessor & processor, IProcessor::PipelineUpdate & update)
     {
         auto & scripted = dynamic_cast<Scripted &>(processor);
-        connect(new_input->getOutputs().front(), scripted.inputs.emplace_back(Block(*makeHeader()), &scripted));
-        IProcessor::PipelineUpdate update;
         update.to_add.push_back(new_input);
-        return update;
+        connect(new_input->getOutputs().front(), scripted.inputs.emplace_back(Block(*makeHeader()), &scripted));
     });
 }
 
 Action addOutput(ProcessorPtr new_output)
 {
-    return expand([new_output](IProcessor & processor)
+    return expand([new_output](IProcessor & processor, IProcessor::PipelineUpdate & update)
     {
         auto & scripted = dynamic_cast<Scripted &>(processor);
-        connect(scripted.outputs.emplace_back(Block(*makeHeader()), &scripted), new_output->getInputs().front());
-        IProcessor::PipelineUpdate update;
         update.to_add.push_back(new_output);
-        return update;
+        connect(scripted.outputs.emplace_back(Block(*makeHeader()), &scripted), new_output->getInputs().front());
     });
 }
 

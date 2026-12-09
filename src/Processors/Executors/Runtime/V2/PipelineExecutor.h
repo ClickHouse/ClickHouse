@@ -4,9 +4,10 @@
 #include <Processors/Executors/Runtime/V2/ExecutionOptions.h>
 #include <Processors/Executors/Runtime/V2/Engine/WorkerPool.h>
 #include <Processors/Executors/Runtime/V2/Pipeline/ExecutingPipeline.h>
-#include <Processors/Executors/Runtime/Wyrd/Facade/Mutex.h>
+#include <Common/Wyrd/Facade/Mutex.h>
 
 #include <atomic>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -34,6 +35,7 @@ public:
 
     void setReadProgressCallback(ReadProgressCallbackPtr callback) override;
     void setStepProfiler(StepProfilerPtr step_profiler_) override;
+    void setExceptionCallback(std::function<void()> callback) override;
 
     PoolMetrics getMetrics() const;
 

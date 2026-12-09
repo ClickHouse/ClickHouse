@@ -1,11 +1,11 @@
 #include <Processors/Executors/Runtime/V2/Pipeline/ExecutingProcessor.h>
 #include <Processors/Executors/Runtime/V2/Engine/Queues/LocalQueue.h>
-#include <Processors/Executors/Runtime/Wyrd/Facade/Atomic.h>
-#include <Processors/Executors/Runtime/Wyrd/Random.h>
-#include <Processors/Executors/Runtime/Wyrd/Testing/LockFreeScope.h>
-#include <Processors/Executors/Runtime/Wyrd/Testing/Race.h>
-#include <Processors/Executors/Runtime/Wyrd/Testing/Test.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <Common/Wyrd/Facade/Atomic.h>
+#include <Common/Wyrd/Facade/Random.h>
+#include <Common/Wyrd/Testing/LockFreeScope.h>
+#include <Common/Wyrd/Testing/Race.h>
+#include <Common/Wyrd/Testing/Test.h>
 
 #include <array>
 #include <span>

@@ -1,9 +1,9 @@
 #include <Processors/Executors/Runtime/V2/tests/Toolkit/RunPipeline.h>
 #include <Processors/Executors/Runtime/V2/tests/Toolkit/Scripted.h>
 #include <Processors/Executors/Runtime/V2/tests/Toolkit/Topology.h>
-#include <Processors/Executors/Runtime/Wyrd/Random.h>
-#include <Processors/Executors/Runtime/Wyrd/Testing/Test.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <Common/Wyrd/Facade/Random.h>
+#include <Common/Wyrd/Testing/Test.h>
 
 #include <algorithm>
 #include <stdexcept>

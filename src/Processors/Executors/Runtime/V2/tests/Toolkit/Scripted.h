@@ -22,7 +22,7 @@ struct Action
     Kind kind = Kind::Work;
     std::function<void(IProcessor &)> on_work;
     std::function<int(IProcessor &)> on_async;
-    std::function<IProcessor::PipelineUpdate(IProcessor &)> on_expand;
+    std::function<void(IProcessor &, IProcessor::PipelineUpdate &)> on_expand;
     std::function<void(IProcessor &)> on_finish;
 };
 
@@ -33,7 +33,7 @@ VectorWithMemoryTracking<Action> emits(UInt64 first_value, size_t count);
 Action async(std::function<int(IProcessor &)> on_async);
 Action fd(int descriptor);
 
-Action expand(std::function<IProcessor::PipelineUpdate(IProcessor &)> on_expand);
+Action expand(std::function<void(IProcessor &, IProcessor::PipelineUpdate &)> on_expand);
 Action addInput(ProcessorPtr new_input);
 Action addOutput(ProcessorPtr new_output);
 

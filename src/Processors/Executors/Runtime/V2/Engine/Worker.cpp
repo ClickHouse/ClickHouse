@@ -1,10 +1,10 @@
 #include <Processors/Executors/Runtime/V2/Engine/Worker.h>
 #include <Processors/Executors/Runtime/V2/Engine/WorkerPool.h>
-#include <Processors/Executors/Runtime/Wyrd/Facade/Enabled.h>
-#include <Processors/Executors/Runtime/Wyrd/Facade/Futex.h>
-#include <Processors/Executors/Runtime/Wyrd/Facade/SpinWait.h>
-#include <Processors/Executors/Runtime/Wyrd/Random.h>
 #include <Processors/QueryPlan/Profiling/Execution/StepProfiler.h>
+#include <Common/Wyrd/Facade/Enabled.h>
+#include <Common/Wyrd/Facade/Futex.h>
+#include <Common/Wyrd/Facade/Random.h>
+#include <Common/Wyrd/Facade/SpinWait.h>
 
 #include <fmt/format.h>
 
@@ -105,7 +105,7 @@ ExecutingProcessor * Worker::pick(WorkerSlot & slot, std::atomic_bool * yield_fl
             if (noWorkLeft())
             {
                 metrics.parks += 1;
-                futexWaitFetch(wakeups, wakeups_before);
+                Wyrd::futexWaitFetch(wakeups, wakeups_before);
             }
 
             pool.coordinator.becomeNormal(worker_id);
@@ -278,7 +278,7 @@ void Worker::handOver()
 void Worker::wake()
 {
     wakeups.fetch_add(1);
-    futexWakeOne(wakeups);
+    Wyrd::futexWakeOne(wakeups);
 }
 
 const WorkerMetrics & Worker::getMetrics() const

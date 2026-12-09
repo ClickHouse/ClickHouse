@@ -1,8 +1,8 @@
 #pragma once
 
 #include <Processors/Executors/Runtime/V2/Pipeline/ExecutingProcessor.h>
-#include <Processors/Executors/Runtime/Wyrd/Facade/Atomic.h>
-#include <Processors/Executors/Runtime/Wyrd/Facade/Enabled.h>
+#include <Common/Wyrd/Facade/Atomic.h>
+#include <Common/Wyrd/Facade/Enabled.h>
 #include <base/types.h>
 
 #include <array>

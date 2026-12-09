@@ -8,12 +8,12 @@
 #include <Processors/Executors/Runtime/V2/Engine/Worker.h>
 #include <Processors/Executors/Runtime/V2/Engine/WorkersCoordinator.h>
 #include <Processors/Executors/Runtime/V2/Pipeline/ExecutingPipeline.h>
-#include <Processors/Executors/Runtime/Wyrd/Facade/Atomic.h>
-#include <Processors/Executors/Runtime/Wyrd/Facade/Mutex.h>
-#include <Processors/Executors/Runtime/Wyrd/Facade/Thread.h>
 #include <Common/DequeWithMemoryTracking.h>
 #include <Common/ISlotControl.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <Common/Wyrd/Facade/Atomic.h>
+#include <Common/Wyrd/Facade/Mutex.h>
+#include <Common/Wyrd/Facade/Thread.h>
 
 #include <atomic>
 #include <exception>
@@ -39,7 +39,7 @@ class WorkerPool
     friend class WorkersCoordinator;
     friend class Poller;
 
-    SlotAllocationPtr allocateCPU(bool concurrency_control, SlotCount initial_max);
+    SlotAllocationPtr allocateCPU(bool concurrency_control, bool lazy_allocation);
     void initializeExecution();
     void runSlot(AcquiredSlotPtr slot, std::atomic_bool * yield_flag);
     void spawn(AcquiredSlotPtr slot);

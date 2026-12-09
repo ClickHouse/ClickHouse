@@ -1,83 +1,34 @@
 #include <Processors/Executors/Runtime/V2/Engine/WorkerPool.h>
-#include <Processors/Executors/Runtime/Wyrd/Facade/Invariants.h>
 #include <Common/ConcurrencyControl.h>
 #include <Common/CurrentThread.h>
-#include <Common/Scheduler/CPULeaseAllocation.h>
-#include <Common/Scheduler/CPUSlotsAllocation.h>
-#include <Common/Scheduler/IResourceManager.h>
-#include <Common/Scheduler/Workload/IWorkloadEntityStorage.h>
 #include <Common/ThreadGroupSwitcher.h>
+#include <Common/Wyrd/Facade/Invariants.h>
 #include <Common/setThreadName.h>
-#include <Core/Settings.h>
-#include <Interpreters/Context.h>
 #include <Interpreters/ProcessList.h>
+#include <Interpreters/allocateCPUSlots.h>
 
 #include <algorithm>
 
 namespace DB
 {
 
-namespace Setting
-{
-    extern const SettingsBool opentelemetry_trace_cpu_scheduling;
-    extern const SettingsString workload;
-}
-
 namespace Runtime::V2
 {
 
-SlotAllocationPtr WorkerPool::allocateCPU(bool concurrency_control, SlotCount initial_max)
+SlotAllocationPtr WorkerPool::allocateCPU(bool concurrency_control, bool lazy_allocation)
 {
-    const SlotCount master_threads = 1;
-    const SlotCount worker_threads = max_threads - master_threads;
-
     if (!concurrency_control)
         return std::make_shared<GrantedAllocation>(max_threads);
 
-    auto query_context = CurrentThread::tryGetQueryContext();
-    ResourceLink master_thread_link;
-    ResourceLink worker_thread_link;
-    bool workload_cpu_scheduling_is_enabled = false;
-
-    if (query_context)
-    {
-        if (auto workload_storage = query_context->getWorkloadEntityStoragePtr())
-        {
-            String master_thread_resource_name = workload_storage->getMasterThreadResourceName();
-            if (!master_thread_resource_name.empty())
-                master_thread_link = query_context->getWorkloadClassifier()->get(master_thread_resource_name);
-            String worker_thread_resource_name = workload_storage->getWorkerThreadResourceName();
-            if (!worker_thread_resource_name.empty())
-                worker_thread_link = query_context->getWorkloadClassifier()->get(worker_thread_resource_name);
-            workload_cpu_scheduling_is_enabled = !master_thread_resource_name.empty() || !worker_thread_resource_name.empty();
-        }
-    }
-
-    if (!workload_cpu_scheduling_is_enabled)
-        return ConcurrencyControl::instance().allocate(master_threads, initial_max);
-
-    if (!master_thread_link && !worker_thread_link)
-        return std::make_shared<GrantedAllocation>(max_threads);
-
-    if (!query_context->getCPUSlotPreemption())
-        return std::make_shared<CPUSlotsAllocation>(master_threads, worker_threads, master_thread_link, worker_thread_link);
-
-    const auto quantum_ns = std::max<UInt64>(10, query_context->getCPUSlotQuantum());
-    return std::make_shared<CPULeaseAllocation>(
+    return allocateCPUSlots(
         max_threads,
-        master_thread_link,
-        worker_thread_link,
-        CPULeaseSettings
+        lazy_allocation,
+        /*blocking=*/ true,
+        CPUSlotPreemptionCallbacks
         {
-            .quantum_ns = static_cast<ResourceCost>(quantum_ns),
-            .report_ns = static_cast<ResourceCost>(quantum_ns / 10),
-            .preemption_timeout = std::chrono::milliseconds(query_context->getCPUSlotPreemptionTimeout()),
             .on_preempt = [this](size_t slot_id) { preempt(slot_id); },
             .on_resume = [this](size_t slot_id) { resume(slot_id); },
-            .workload = query_context->getSettingsRef()[Setting::workload],
-            .trace_cpu_scheduling = query_context->getSettingsRef()[Setting::opentelemetry_trace_cpu_scheduling],
-        },
-        initial_max);
+        });
 }
 
 void WorkerPool::initializeExecution()
@@ -193,7 +144,7 @@ WorkerPool::WorkerPool(ExecutingPipeline & pipeline_, const ExecutionOptions & o
     , global_tasks(pipeline.size())
     , poller(*this)
     , requested_threads(concurrency_control && ConcurrencyControl::instance().getLazyAllocation() ? 1 : max_threads)
-    , cpu_slots(allocateCPU(concurrency_control, requested_threads))
+    , cpu_slots(allocateCPU(concurrency_control, /*lazy_allocation=*/ requested_threads < max_threads))
     , threads(max_threads)
 {
     Wyrd::setName(spawn_mutex, "pool.spawn_mutex");
@@ -254,6 +205,9 @@ void WorkerPool::fail(std::exception_ptr exception_)
         return;
 
     exception = std::move(exception_);
+    if (options.exception_callback)
+        options.exception_callback();
+
     pipeline.cancel(IProcessor::CancelReason::Exception);
     coordinator.stop();
 }

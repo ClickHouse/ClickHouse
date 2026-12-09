@@ -2,11 +2,11 @@
 
 #include <Processors/Executors/Runtime/V2/Pipeline/ExecutingProcessor.h>
 #include <Processors/Executors/Runtime/V2/Pipeline/RemovalGroups.h>
-#include <Processors/Executors/Runtime/Wyrd/Facade/Atomic.h>
-#include <Processors/Executors/Runtime/Wyrd/Facade/Mutex.h>
 #include <Processors/IProcessor.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <Common/Wyrd/Facade/Atomic.h>
+#include <Common/Wyrd/Facade/Mutex.h>
 
 #include <memory>
 
@@ -24,7 +24,7 @@ public:
     explicit ExecutingPipeline(std::shared_ptr<Processors> processors_);
 
     VectorWithMemoryTracking<ExecutingProcessor *> sinks();
-    VectorWithMemoryTracking<ExecutingProcessor *> update(ExecutingProcessor & requester, const Processors & to_add, const Processors & to_reconnect);
+    VectorWithMemoryTracking<ExecutingProcessor *> update(ExecutingProcessor & requester, const Processors & to_add);
 
     void submitForRemoval(const Processors & group);
     void recordAsFinished(const VectorWithMemoryTracking<IProcessor *> & finished);

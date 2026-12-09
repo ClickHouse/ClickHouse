@@ -1,5 +1,6 @@
 #pragma once
 
+#include <functional>
 #include <memory>
 
 class MemoryTracker;
@@ -23,6 +24,7 @@ struct ExecutionOptions
     MemoryTracker * memory_tracker = nullptr;
     ReadProgressCallback * read_progress_callback = nullptr;
     StepProfiler * step_profiler = nullptr;
+    std::function<void()> exception_callback;
     bool profile_processors = false;
     bool trace_processors = false;
 };

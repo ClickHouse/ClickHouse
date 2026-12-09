@@ -3,13 +3,13 @@
 #include <Processors/Executors/Runtime/V2/Engine/Metrics.h>
 #include <Processors/Executors/Runtime/V2/Pipeline/ExecutingProcessor.h>
 #include <Processors/Executors/Runtime/V2/Pipeline/PollRequest.h>
-#include <Processors/Executors/Runtime/Wyrd/Facade/Atomic.h>
-#include <Processors/Executors/Runtime/Wyrd/Facade/Mutex.h>
 
 #include <Common/Epoll.h>
 #include <Common/TimerDescriptor.h>
 #include <Common/WakeupFd.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/Wyrd/Facade/Atomic.h>
+#include <Common/Wyrd/Facade/Mutex.h>
 
 #include <array>
 #include <memory>

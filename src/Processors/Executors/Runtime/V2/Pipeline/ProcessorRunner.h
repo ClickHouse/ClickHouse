@@ -3,9 +3,9 @@
 #include <Processors/Executors/Runtime/V2/Pipeline/PollRequest.h>
 #include <Processors/Executors/Runtime/V2/ExecutionOptions.h>
 #include <Processors/Executors/Runtime/V2/Pipeline/ExecutingPipeline.h>
-#include <Processors/Executors/Runtime/Wyrd/Facade/Mutex.h>
 #include <Processors/QueryPlan/Profiling/Execution/WorkInterval.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <Common/Wyrd/Facade/Mutex.h>
 
 #include <mutex>
 #include <optional>

@@ -4,7 +4,7 @@
 #include <Processors/Executors/Runtime/V2/Engine/Metrics.h>
 #include <Processors/Executors/Runtime/V2/Engine/Queues/LocalQueue.h>
 #include <Processors/Executors/Runtime/V2/Engine/WorkerSlot.h>
-#include <Processors/Executors/Runtime/Wyrd/Facade/Atomic.h>
+#include <Common/Wyrd/Facade/Atomic.h>
 
 #include <array>
 #include <atomic>

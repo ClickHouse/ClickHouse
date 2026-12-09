@@ -1,7 +1,7 @@
 #include <Processors/Executors/Runtime/V2/Engine/WorkersCoordinator.h>
 #include <Processors/Executors/Runtime/V2/Engine/WorkerPool.h>
-#include <Processors/Executors/Runtime/Wyrd/Facade/Invariants.h>
-#include <Processors/Executors/Runtime/Wyrd/Facade/SpinWait.h>
+#include <Common/Wyrd/Facade/Invariants.h>
+#include <Common/Wyrd/Facade/SpinWait.h>
 
 #include <algorithm>
 #include <mutex>
