@@ -94,6 +94,7 @@ extern const Metric BackgroundDistributedSchedulePoolSize;
 extern const Metric BackgroundMessageBrokerSchedulePoolSize;
 extern const Metric BackgroundStreamingSchedulePoolSize;
 extern const Metric PointInPolygonCacheSizeLimit;
+extern const Metric MultiSearchAutomatonCacheSizeLimit;
 }
 
 namespace DB
@@ -4097,6 +4098,10 @@ ChangeableSettingsMap collectChangeableServerSettings(ContextPtr context)
             {"query_cache_max_entries", {cache_max_count(query_result_cache), ChangeableWithoutRestart::Yes}},
             {"query_cache_max_entry_size_in_bytes", {std::to_string(query_result_cache ? query_result_cache->maxEntrySizeInBytes() : 0), ChangeableWithoutRestart::Yes}},
             {"point_in_polygon_cache_size", {std::to_string(CurrentMetrics::get(CurrentMetrics::PointInPolygonCacheSizeLimit)), ChangeableWithoutRestart::Yes}},
+#if USE_AHO_CORASICK
+            {"multi_search_automaton_cache_size",
+                {std::to_string(CurrentMetrics::get(CurrentMetrics::MultiSearchAutomatonCacheSizeLimit)), ChangeableWithoutRestart::Yes}},
+#endif
             {"unique_key_bitmap_cache_size_bytes",
                 {std::to_string(context->getDeleteBitmapCache() ? context->getDeleteBitmapCache()->maxSizeInBytes() : 0), ChangeableWithoutRestart::Yes}},
 #if USE_ROCKSDB

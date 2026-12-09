@@ -18,6 +18,7 @@
 namespace CurrentMetrics
 {
     extern const Metric MultiSearchAutomatonCacheBytes;
+    extern const Metric MultiSearchAutomatonCacheSizeLimit;
 }
 
 namespace ProfileEvents
@@ -209,6 +210,7 @@ void setMultiSearchAutomatonCacheMaxSize(size_t max_bytes)
 {
     auto & global_cache = cache();
     std::lock_guard lock(global_cache.mutex);
+    CurrentMetrics::set(CurrentMetrics::MultiSearchAutomatonCacheSizeLimit, max_bytes);
     if (global_cache.max_bytes == max_bytes)
         return;
 
