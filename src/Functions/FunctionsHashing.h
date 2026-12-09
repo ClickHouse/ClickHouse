@@ -72,12 +72,6 @@ namespace ErrorCodes
 
 namespace impl
 {
-    struct SipHashKey
-    {
-        UInt64 key0 = 0;
-        UInt64 key1 = 0;
-    };
-
     struct SipHashKeyColumns
     {
         ColumnPtr key0;
@@ -216,7 +210,7 @@ struct SipHash64KeyedImpl
 {
     static constexpr auto name = "sipHash64Keyed";
     using ReturnType = UInt64;
-    using Key = impl::SipHashKey;
+    using Key = SipHashKey;
     using KeyColumns = impl::SipHashKeyColumns;
 
     static KeyColumns parseKeyColumns(const ColumnWithTypeAndName & key) { return impl::parseSipHashKeyColumns(key); }
@@ -334,7 +328,7 @@ struct SipHash128KeyedImpl
 {
     static constexpr auto name = "sipHash128Keyed";
     using ReturnType = UInt128;
-    using Key = impl::SipHashKey;
+    using Key = SipHashKey;
     using KeyColumns = impl::SipHashKeyColumns;
 
     static KeyColumns parseKeyColumns(const ColumnWithTypeAndName & key) { return impl::parseSipHashKeyColumns(key); }
@@ -372,7 +366,7 @@ struct SipHash128ReferenceKeyedImpl
 {
     static constexpr auto name = "sipHash128ReferenceKeyed";
     using ReturnType = UInt128;
-    using Key = impl::SipHashKey;
+    using Key = SipHashKey;
     using KeyColumns = impl::SipHashKeyColumns;
 
     static KeyColumns parseKeyColumns(const ColumnWithTypeAndName & key) { return impl::parseSipHashKeyColumns(key); }

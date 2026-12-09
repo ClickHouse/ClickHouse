@@ -144,14 +144,14 @@ struct LaneStates
     size_t common_words;
     size_t longer_words;
 
-    /// `string_at(i)` gives the data and the size of the string of lane `i`.
+    /// `string_at(i)` gives the data and the size of the string of lane `i`. The states start from `key`.
     template <typename StringAt>
-    ALWAYS_INLINE void init(StringAt && string_at)
+    ALWAYS_INLINE void init(StringAt && string_at, SipHashKey key)
     {
-        v0 = UInt64Vec{} + sip_v0;
-        v1 = UInt64Vec{} + sip_v1;
-        v2 = UInt64Vec{} + sip_v2;
-        v3 = UInt64Vec{} + sip_v3;
+        v0 = UInt64Vec{} + (sip_v0 ^ key.key0);
+        v1 = UInt64Vec{} + (sip_v1 ^ key.key1);
+        v2 = UInt64Vec{} + (sip_v2 ^ key.key0);
+        v3 = UInt64Vec{} + (sip_v3 ^ key.key1);
         common_words = std::numeric_limits<size_t>::max();
         longer_words = 0;
         unrolledFor<lanes>(
@@ -292,12 +292,12 @@ struct ScalarState
     size_t size;
     size_t words;
 
-    [[maybe_unused]] ALWAYS_INLINE void init(const char * data_, size_t size_)
+    [[maybe_unused]] ALWAYS_INLINE void init(const char * data_, size_t size_, SipHashKey key)
     {
-        v0 = sip_v0;
-        v1 = sip_v1;
-        v2 = sip_v2;
-        v3 = sip_v3;
+        v0 = sip_v0 ^ key.key0;
+        v1 = sip_v1 ^ key.key1;
+        v2 = sip_v2 ^ key.key0;
+        v3 = sip_v3 ^ key.key1;
         data = data_;
         size = size_;
         words = size / 8;
@@ -323,11 +323,12 @@ struct ScalarState
     }
 };
 
-/// Sets `*hash_at(i)` to `sipHash128Padded` of string `i`, with `high_bits` OR-ed into `items[1]`, for i in
-/// [0, `group_size`). `string_at(i)` gives the data and the size of string `i`. `hashGroup` reads up to 8 bytes before a
-/// string that is shorter than 8 bytes, and up to 7 bytes past the end of any string.
+/// Sets `*hash_at(i)` to `sipHash128PaddedKeyed` of string `i` under `key`, with `high_bits` OR-ed into
+/// `items[1]`, for i in [0, `group_size`). `string_at(i)` gives the data and the size of string `i`.
+/// `hashGroup` reads up to 8 bytes before a string that is shorter than 8 bytes, and up to 7 bytes past the
+/// end of any string.
 template <UInt64 high_bits, typename StringAt, typename HashAt>
-ALWAYS_INLINE void hashGroup(StringAt && string_at, HashAt && hash_at)
+ALWAYS_INLINE void hashGroup(StringAt && string_at, HashAt && hash_at, SipHashKey key = {})
 {
     /// The rounds of one string depend on each other, so the strings of a group run interleaved.
     LaneStates vectors[group_vectors];
@@ -336,14 +337,14 @@ ALWAYS_INLINE void hashGroup(StringAt && string_at, HashAt && hash_at)
     unrolledFor<group_vectors>(
         [&](auto j) ALWAYS_INLINE
         {
-            vectors[j].init([&](size_t i) ALWAYS_INLINE { return string_at(lanes * j + i); });
+            vectors[j].init([&](size_t i) ALWAYS_INLINE { return string_at(lanes * j + i); }, key);
             common_words = std::min(common_words, vectors[j].common_words);
         });
     unrolledFor<group_scalars>(
         [&](auto t) ALWAYS_INLINE
         {
             const auto [data, size] = string_at(lanes * group_vectors + t);
-            scalars[t].init(data, size);
+            scalars[t].init(data, size, key);
             common_words = std::min(common_words, scalars[t].words);
         });
 
@@ -529,15 +530,23 @@ sortByBucket(const uint8_t * buckets, const UInt32 * rows, size_t num_rows, unsi
         sorted[counts[3][buckets[j]]++] = rows[j];
 }
 
-/// Sets `hashes[rows[i]]` to `sipHash128Padded` of row `rows[i]`, with `high_bits` OR-ed into `items[1]`, for i in
-/// [0, num_rows). `num_rows` is at most `chunk_rows`. Row `r` is the bytes [chars + offsets[r], chars + offsets[r + 1]):
+/// Sets `hashes[rows[i]]` to `sipHash128PaddedKeyed` of row `rows[i]` under `key`, with `high_bits` OR-ed
+/// into `items[1]`, for i in [0, num_rows). `num_rows` is at most `chunk_rows`. Row `r` is the bytes
+/// [chars + offsets[r], chars + offsets[r + 1]):
 /// for the rows of a `ColumnString` from row `begin` on, pass its offsets plus `begin - 1`. `buckets[i]` is the bucket
 /// that `lengthBuckets` gives row `rows[i]`. `buckets` has room for `num_rows` rounded up to a multiple of 32, and
 /// `hashRows` overwrites it. `hashRows` reads up to 8 bytes before a string that is shorter than 8 bytes, and up to 7
 /// bytes past the end of any string.
 template <UInt64 high_bits = 0>
 ALWAYS_INLINE void
-hashRows(const char * chars, const UInt64 * offsets, const UInt32 * rows, uint8_t * buckets, size_t num_rows, UInt128 * __restrict hashes)
+hashRows(
+    const char * chars,
+    const UInt64 * offsets,
+    const UInt32 * rows,
+    uint8_t * buckets,
+    size_t num_rows,
+    UInt128 * __restrict hashes,
+    SipHashKey key = {})
 {
     UInt32 sorted_rows[chunk_rows];
     const UInt32 * order = rows;
@@ -579,11 +588,12 @@ hashRows(const char * chars, const UInt64 * offsets, const UInt32 * rows, uint8_
                 const UInt32 row = order[j + i];
                 return std::pair{chars + offsets[row], offsets[row + 1] - offsets[row]};
             },
-            [&](size_t i) ALWAYS_INLINE { return hashes + order[j + i]; });
+            [&](size_t i) ALWAYS_INLINE { return hashes + order[j + i]; },
+            key);
     for (; j < num_rows; ++j)
     {
         UInt128 & hash = hashes[order[j]];
-        hash = sipHash128Padded(chars + offsets[order[j]], offsets[order[j] + 1] - offsets[order[j]]);
+        hash = sipHash128PaddedKeyed(key.key0, key.key1, chars + offsets[order[j]], offsets[order[j] + 1] - offsets[order[j]]);
         hash.items[1] |= high_bits;
     }
 }
