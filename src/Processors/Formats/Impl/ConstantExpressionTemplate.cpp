@@ -15,6 +15,8 @@
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/FieldToDataType.h>
 #include <Functions/FunctionFactory.h>
+#include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
+#include <Functions/UserDefined/UserDefinedSQLFunctionVisitor.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/PreparedSets.h>
 #include <Interpreters/ReplaceQueryParameterVisitor.h>
@@ -500,7 +502,13 @@ ConstantExpressionTemplate::TemplateStructure::TemplateStructure(LiteralsInfo & 
     }
 
     if (context->getSettingsRef()[Setting::enable_named_columns_in_function_tuple])
+    {
+        /// A SQL UDF may construct a tuple with aliased arguments in its body, so inline the UDFs first.
+        /// The analysis below would inline them anyway.
+        if (!UserDefinedSQLFunctionFactory::instance().empty())
+            UserDefinedSQLFunctionVisitor::visit(expression, context);
         wrapAliasedArgumentsOfTupleIntoIdentity(expression, context);
+    }
 
     addNodesToCastResult(result_type, expression, null_as_default);
 
