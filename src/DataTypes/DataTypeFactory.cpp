@@ -39,7 +39,7 @@ namespace ErrorCodes
 
 template <typename FieldType>
 static typename DataTypeEnum<FieldType>::Values checkAndBuildEnumValues(
-    const std::vector<std::pair<String, Int64>> & values, const char * type_name)
+    const ASTEnumDataType::Values & values, const char * type_name)
 {
     typename DataTypeEnum<FieldType>::Values enum_values;
     enum_values.reserve(values.size());
@@ -54,7 +54,7 @@ static typename DataTypeEnum<FieldType>::Values checkAndBuildEnumValues(
 }
 
 /// Helper to create Enum data type from ASTEnumDataType values
-static DataTypePtr createEnumFromValues(const String & type_name, const std::vector<std::pair<String, Int64>> & values)
+static DataTypePtr createEnumFromValues(const String & type_name, const ASTEnumDataType::Values & values)
 {
     String type_name_upper = Poco::toUpper(type_name);
     bool use_enum16 = (type_name_upper == "ENUM16");
