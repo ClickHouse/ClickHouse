@@ -452,6 +452,13 @@ encodeLiteral(const Field & field, const DataTypePtr & ch_type, SubstraitType ty
             const auto days = tryGetIntegerField(field);
             if (!days)
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "Constant of date type {} holds a non-integer field", ch_type->getName());
+
+            /// Substrait `date` spans 1000-01-01 to 9999-12-31. `Date32` reaches further.
+            constexpr Int64 substrait_date_min = -354285;
+            constexpr Int64 substrait_date_max = 2932896;
+            if (*days < substrait_date_min || *days > substrait_date_max)
+                return blocked(fmt::format("constant of type {} is outside the range of a Substrait date", ch_type->getName()));
+
             out.literal.set_date(static_cast<Int32>(*days));
             break;
         }
