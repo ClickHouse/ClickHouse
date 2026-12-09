@@ -327,6 +327,40 @@ def test_remote_write_truncated_request(content_encoding):
     assert node.query("SELECT count() FROM timeSeriesTags(prometheus) WHERE metric_name = 'truncated_data'") == "0\n"
 
 
+def test_remote_write_invalid_utf8():
+    """Text that isn't valid UTF-8 (here "°C" in Latin-1) is stored as it is, like Prometheus does,
+    instead of failing the whole request."""
+    metric_name = f"invalid_utf8_{uuid.uuid4().hex}"
+    write_request = convert_time_series_to_protobuf([({"__name__": metric_name, "temperature": "~C"}, {1724117000: 1.0})])
+    write_request.metadata.append(
+        types_pb2.MetricMetadata(
+            metric_family_name=metric_name, type=types_pb2.MetricMetadata.MetricType.GAUGE, help="~C", unit="~C"
+        )
+    )
+    # The Python stubs refuse invalid UTF-8, so it's put into the serialized request.
+    serialized = write_request.SerializeToString()
+    assert serialized.count(b"~C") == 3
+    response = requests.post(
+        f"http://{node.ip_address}:9093/write",
+        data=compress_remote_write_request(serialized.replace(b"~C", b"\xb0C"), "snappy"),
+        headers={
+            "Content-Encoding": "snappy",
+            "Content-Type": "application/x-protobuf",
+            "User-Agent": requests.utils.default_user_agent(),
+            "X-Prometheus-Remote-Write-Version": "0.1.0",
+        },
+    )
+    assert response.status_code == requests.codes.no_content, response.text
+    assert (
+        node.query(f"SELECT hex(tags['temperature']) FROM timeSeriesTags(prometheus) WHERE metric_name = '{metric_name}'")
+        == "B043\n"
+    )
+    assert (
+        node.query(f"SELECT hex(help), hex(unit) FROM timeSeriesMetricFamilies(prometheus) WHERE metric_family = '{metric_name}'")
+        == "B043\tB043\n"
+    )
+
+
 def test_remote_read_undecodable_body():
     response = requests.get(
         f"http://{node.ip_address}:9093/read_auth_ok",
