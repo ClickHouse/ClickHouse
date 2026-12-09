@@ -28,6 +28,8 @@ enum class RightMatchedSource
 {
     NonJoinedComplement,
     RefsFlags,
+    /// RIGHT SEMI outputs each matched right row once, from the probe, see `countOutputRightRows`.
+    ProbeOutput,
     Unsupported,
 };
 
@@ -36,8 +38,10 @@ constexpr LeftMatchedSource leftMatchedSource(JoinKind kind, JoinStrictness stri
     if (strictness == JoinStrictness::All && isLeftOrFull(kind))
         return LeftMatchedSource::DefaultRowMarkers;
 
-    /// RightAny emits one row per left row just like ALL, so the markers mean the same
-    if (strictness == JoinStrictness::RightAny && isLeftOrFull(kind))
+    /// RightAny, Any and Asof emit at most one row per left row, and a default row for a left row without a match,
+    /// so the default rows count the left rows without a match just like for ALL
+    if ((strictness == JoinStrictness::RightAny || strictness == JoinStrictness::Any || strictness == JoinStrictness::Asof)
+        && isLeftOrFull(kind))
         return LeftMatchedSource::DefaultRowMarkers;
 
     if (strictness == JoinStrictness::All)
@@ -55,6 +59,9 @@ constexpr LeftMatchedSource leftMatchedSource(JoinKind kind, JoinStrictness stri
     if (kind == JoinKind::Right && strictness == JoinStrictness::RightAny)
         return LeftMatchedSource::OutputFilter;
 
+    /// INNER ANY, RIGHT ANY, RIGHT SEMI and RIGHT ANTI: the output does not show which left rows found their key, because
+    /// a right row goes to one left row only, or no left row is output. Counting them would take an increment per probed
+    /// row, which is most of the work of a probe whose output needs nothing from the hash table.
     return LeftMatchedSource::Unsupported;
 }
 
@@ -65,6 +72,9 @@ constexpr RightMatchedSource rightMatchedSource(JoinKind kind, JoinStrictness st
 
     if (isInnerOrLeft(kind) && strictness == JoinStrictness::All)
         return RightMatchedSource::RefsFlags;
+
+    if (kind == JoinKind::Right && strictness == JoinStrictness::Semi)
+        return RightMatchedSource::ProbeOutput;
 
     return RightMatchedSource::Unsupported;
 }
@@ -116,6 +126,8 @@ public:
     MatchedRowsStats(JoinKind, JoinStrictness, JoinAnalyzeMode);
 
     void collectProbeBlock(UInt64 probed_block_size, std::optional<UInt64> matched_left);
+    /// The right rows a probe block output, for `RightMatchedSource::ProbeOutput`.
+    void collectProbeOutputRight(std::optional<UInt64> output_right);
 
     void markRightMatched(UInt64 ref_word);
 
@@ -140,6 +152,8 @@ private:
     std::atomic<UInt64> non_joined_right_rows = 0;
     std::atomic<size_t> finished_non_joined_streams = 0;
     std::atomic<bool> non_joined_finished = false;
+    std::atomic<UInt64> probe_output_right_rows = 0;
+    std::atomic<bool> probe_output_right_available = true;
 
     JoinKind join_kind;
     JoinStrictness join_strictness;
@@ -188,6 +202,21 @@ static std::optional<UInt64> countMatchedLeftRows(const AddedColumns & added_col
     {
         return std::nullopt;
     }
+}
+
+/// The right rows the probe output for the left rows it processed, for `RightMatchedSource::ProbeOutput`. RIGHT SEMI
+/// replicates each left row once per right row it claimed, so the last replication offset counts them.
+template <JoinKind KIND, JoinStrictness STRICTNESS, typename AddedColumns>
+static std::optional<UInt64> countOutputRightRows(const AddedColumns & added_columns, size_t probed_rows)
+{
+    static_assert(rightMatchedSource(KIND, STRICTNESS) == RightMatchedSource::ProbeOutput);
+
+    /// With an additional filter the probe does not claim the right rows it outputs
+    if (added_columns.additional_filter_expression)
+        return std::nullopt;
+    if (probed_rows == 0)
+        return 0;
+    return added_columns.offsets_to_replicate[probed_rows - 1];
 }
 
 template <typename AddedColumns>

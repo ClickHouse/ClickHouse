@@ -61,5 +61,6 @@
     <metric_log remove="1"/>
     <asynchronous_metric_log remove="1"/>
     <processors_profile_log remove="1"/>
+    <joins_log remove="1"/>
     <query_thread_log remove="1"/>
 </clickhouse>

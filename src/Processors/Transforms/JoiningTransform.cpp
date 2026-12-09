@@ -11,6 +11,7 @@
 #include <Processors/Merges/Algorithms/MergeTreeReadInfo.h>
 #include <Common/ElapsedTimeProfileEventIncrement.h>
 #include <Common/ProfileEvents.h>
+#include <Common/Stopwatch.h>
 
 namespace ProfileEvents
 {
@@ -457,7 +458,9 @@ IProcessor::Status FillingRightJoinSideTransform::prepare()
     if (finish_counter->isLast())
     {
         completed_the_build = true;
+        Stopwatch watch;
         join->onBuildPhaseFinish();
+        build_phase_finish_ns = watch.elapsedNanoseconds();
         if (join->hasPostBuildPhase())
         {
             post_build_phase = true;

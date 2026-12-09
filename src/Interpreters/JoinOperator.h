@@ -19,6 +19,17 @@ struct SharedRuntimeFilterDescriptor
     DataTypePtr common_type;
 };
 
+/// A runtime filter built from the build side of a join, as `system.joins_log` reports it.
+struct JoinRuntimeFilterLogInfo
+{
+    /// The random key the filter is registered under in the query's `IRuntimeFilterLookup`.
+    String filter_key;
+    /// The readable name of the filter, the same as `EXPLAIN` shows.
+    String name;
+    String build_column;
+    String probe_column;
+};
+
 struct JoinOperator
 {
     /// The type of join (e.g., INNER, LEFT, RIGHT, FULL)
@@ -45,6 +56,9 @@ struct JoinOperator
     /// Runtime filters that `HashJoin` should publish as shared `FixedHashMap` runtime filters.
     /// Set by the `joinRuntimeFilter` optimizer pass.
     VectorWithMemoryTracking<SharedRuntimeFilterDescriptor> shared_runtime_filter_descriptors = {};
+
+    /// Every runtime filter the `joinRuntimeFilter` optimizer pass built from the build side of this join.
+    VectorWithMemoryTracking<JoinRuntimeFilterLogInfo> runtime_filters = {};
 
     explicit JoinOperator(
         JoinKind kind_ = JoinKind::Cross,

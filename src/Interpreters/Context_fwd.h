@@ -21,6 +21,8 @@ class Context;
 
 class QueryPlanLogCapture;
 using QueryPlanLogCapturePtr = std::shared_ptr<QueryPlanLogCapture>;
+class JoinsLogCollector;
+using JoinsLogCollectorPtr = std::shared_ptr<JoinsLogCollector>;
 
 /// Most used types have shorter names
 using ContextPtr = std::shared_ptr<const Context>;

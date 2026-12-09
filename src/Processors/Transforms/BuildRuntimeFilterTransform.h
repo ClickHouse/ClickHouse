@@ -32,6 +32,9 @@ public:
     /// The filter that the build streams of the step registered, once one of them has.
     RuntimeFilterConstPtr getRegisteredFilter() const;
 
+    /// The key the filter is registered under in the query's `IRuntimeFilterLookup`.
+    const String & getFilterKey() const { return filter_key; }
+
     Status prepare() override;
 
     void transform(Chunk & chunk) override;

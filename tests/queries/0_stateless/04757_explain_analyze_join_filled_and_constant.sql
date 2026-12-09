@@ -33,24 +33,25 @@ SELECT count(), countIf(k IN (SELECT k FROM right_side)) FROM left_side;
 SELECT count(), countIf(k IN (SELECT k FROM left_side)) FROM right_side;
 
 -- `ConstantJoin` takes over whenever the `ON` section carries no key equality, so every left row is
--- paired with every right row. It counts the rows flowing through each side but never which of them
--- matched, since with a constant predicate the question has no per-row answer.
+-- paired with every right row. With a constant predicate the matched rows need no per-row count: with
+-- a true one every row of a side matches when the other side has a row, so 1000 left and 3 right rows.
+-- `EXPLAIN ANALYZE` prints 1000 as `1.00 thousand`.
 SELECT 'ConstantJoin: CROSS';
 SELECT
     countIf(explain LIKE '%Left: rows%') AS left_group,
     countIf(explain LIKE '%Right: rows%') AS right_group,
     countIf(explain LIKE '%Buffer:%') AS buffer_group,
     countIf(explain LIKE '%Spill:%') AS spill_group,
-    maxIf(extract(explain, 'matched (not collected|[0-9]+)'), explain LIKE '%Left: rows%') AS matched_left,
-    maxIf(extract(explain, 'matched (not collected|[0-9]+)'), explain LIKE '%Right: rows%') AS matched_right
+    maxIf(extract(explain, 'matched (not collected|[0-9.]+(?: thousand)?)'), explain LIKE '%Left: rows%') AS matched_left,
+    maxIf(extract(explain, 'matched (not collected|[0-9.]+(?: thousand)?)'), explain LIKE '%Right: rows%') AS matched_right
 FROM (EXPLAIN ANALYZE matches = 1 SELECT count() FROM left_side CROSS JOIN (SELECT * FROM right_side LIMIT 3) AS r);
 
 SELECT 'ConstantJoin: constant ON';
 SELECT
     countIf(explain LIKE '%Left: rows%') AS left_group,
     countIf(explain LIKE '%Right: rows%') AS right_group,
-    maxIf(extract(explain, 'matched (not collected|[0-9]+)'), explain LIKE '%Left: rows%') AS matched_left,
-    maxIf(extract(explain, 'matched (not collected|[0-9]+)'), explain LIKE '%Right: rows%') AS matched_right
+    maxIf(extract(explain, 'matched (not collected|[0-9.]+(?: thousand)?)'), explain LIKE '%Left: rows%') AS matched_left,
+    maxIf(extract(explain, 'matched (not collected|[0-9.]+(?: thousand)?)'), explain LIKE '%Right: rows%') AS matched_right
 FROM (EXPLAIN ANALYZE matches = 1 SELECT count() FROM left_side ALL INNER JOIN (SELECT * FROM right_side LIMIT 3) AS r ON 1 = 1);
 
 -- The `Join` engine is built during `INSERT` and skips the build pipeline entirely, so its clone
@@ -77,8 +78,8 @@ SELECT
     maxIf(extract(explain, 'matched (not collected|[0-9]+)'), explain LIKE '%Right: rows%') AS matched_right
 FROM (EXPLAIN ANALYZE SELECT count() FROM left_side ALL INNER JOIN right_join_engine ON left_side.k = right_join_engine.k);
 
--- An `ANY` engine keeps one row per key, so neither side is derivable, exactly as for `ANY LEFT`
--- over two plain tables.
+-- An `ANY` engine keeps one row per key, so the right side is not derivable, exactly as for `ANY LEFT`
+-- over two plain tables. The left side is: a left row without a match gets the default row.
 SELECT 'Join engine ANY LEFT';
 DROP TABLE IF EXISTS right_join_engine_any;
 CREATE TABLE right_join_engine_any (k UInt64, v UInt64) ENGINE = Join(ANY, LEFT, k);
