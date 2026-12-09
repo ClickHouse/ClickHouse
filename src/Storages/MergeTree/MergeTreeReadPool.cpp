@@ -278,6 +278,9 @@ bool MergeTreeReadPool::moveEndOfQueue(size_t victim_idx, size_t thief_idx)
     while (whole_parts + 1 < victim.parts_and_ranges.size() && moved + victim.sum_marks_in_parts[whole_parts] <= want)
         moved += victim.sum_marks_in_parts[whole_parts++];
 
+    /// Allocated before any range moves, so that an exception leaves no moved-from ranges in the victim's queue.
+    thief.parts_and_ranges.reserve(whole_parts + 1);
+    thief.sum_marks_in_parts.reserve(whole_parts + 1);
     thief.parts_and_ranges.assign(std::make_move_iterator(victim.parts_and_ranges.begin()),
                                   std::make_move_iterator(victim.parts_and_ranges.begin() + whole_parts));
     thief.sum_marks_in_parts.assign(victim.sum_marks_in_parts.begin(), victim.sum_marks_in_parts.begin() + whole_parts);
