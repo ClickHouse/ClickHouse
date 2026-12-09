@@ -38,6 +38,14 @@ inline UInt64 NO_SANITIZE_UNSIGNED_OVERFLOW intHash64(UInt64 x)
     return x;
 }
 
+/// Returns the top `bits` bits, 1 to 63, of `hash`: the partition of a key among `1 << bits` partitions that
+/// are named by the top bits of a hash of the key. The partition among fewer partitions is a prefix of it:
+/// `topHashBits(hash, a) == topHashBits(hash, a + b) >> b`.
+inline size_t topHashBits(UInt64 hash, size_t bits)
+{
+    return hash >> (64 - bits);
+}
+
 /** CRC32C is not very high-quality as a hash function,
   *  according to avalanche and bit independence tests (see SMHasher software), as well as a small number of bits,
   *  but can behave well when used in hash tables,
