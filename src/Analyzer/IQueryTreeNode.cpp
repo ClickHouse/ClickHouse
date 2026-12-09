@@ -180,6 +180,23 @@ private:
 
 }
 
+IQueryTreeNode::~IQueryTreeNode()
+{
+    /// Destroy a deep tree without recursion: a child owned only by this node gives its children to this node first.
+    while (!children.empty())
+    {
+        QueryTreeNodePtr child = std::move(children.back());
+        children.pop_back();
+
+        if (child && child.use_count() == 1)
+        {
+            for (auto & grandchild : child->children)
+                children.push_back(std::move(grandchild));
+            child->children.clear();
+        }
+    }
+}
+
 bool IQueryTreeNode::isEqual(const IQueryTreeNode & rhs, CompareOptions compare_options) const
 {
     return isEqualWithColumnSources(rhs, compare_options, ColumnSourcesComparison::ByContent);
