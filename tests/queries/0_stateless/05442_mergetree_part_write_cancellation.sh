@@ -41,7 +41,7 @@ for part_type in Compact Wide; do
 
     query_id="write_cancel_${CLICKHOUSE_DATABASE}_${part_type}_$$"
 
-    ${CLICKHOUSE_CLIENT} --query_id "$query_id" -q "
+    ${CLICKHOUSE_CLIENT} --compression 0 --query_id "$query_id" -q "
         INSERT INTO t_write_cancel (c1)
         SETTINGS max_block_size = $num_rows, max_insert_block_size = $num_rows,
             min_insert_block_size_rows = 0, min_insert_block_size_bytes = 0,
@@ -49,8 +49,9 @@ for part_type in Compact Wide; do
         SELECT toUInt8(number % 256) FROM numbers($num_rows)" >/dev/null 2>"$insert_err" &
     insert_pid=$!
 
-    # Wait until the writer is inside its granule loop, i.e. has compressed its first block. Before that it builds the
-    # list of all granules of the block without a cancellation point, which takes seconds on sanitizer builds.
+    # Wait until the writer is inside its granule loop, i.e. has compressed its first block (the INSERT runs with
+    # `--compression 0`, so no network block is counted). Before that it builds the list of all granules of the block
+    # without a cancellation point, which takes seconds on sanitizer builds.
     writing=0
     for _ in $(seq 1 600); do
         writing=$(${CLICKHOUSE_CLIENT} -q "
