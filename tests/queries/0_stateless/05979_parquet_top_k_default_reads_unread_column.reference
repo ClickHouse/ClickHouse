@@ -73,6 +73,9 @@ blockSize() + joinGet(j_05979, 'a', toUInt64(1))
 blockSize() + arraySum(arrayMap(x -> x, [1]))
 0	200200
 0	200200
+-- alias defined in another default
+0	200	200200
+0	200	200200
 -- unread input behind a function, a lambda or an alias
 0	0
 1	10

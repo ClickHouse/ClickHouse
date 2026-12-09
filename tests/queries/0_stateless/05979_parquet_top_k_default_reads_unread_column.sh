@@ -93,6 +93,13 @@ for default in "${defaults[@]}"; do
     done
 done
 
+echo "-- alias defined in another default"
+${CLICKHOUSE_CLIENT} --query "DROP TABLE IF EXISTS t; CREATE TABLE t (k UInt64, a UInt64 DEFAULT 0 + (1 AS x), g UInt64 DEFAULT blockSize() + x)
+    ENGINE = S3(s3_conn, filename = '${S3_K_PATH}', format = Parquet)"
+for topk in "${TOPK_OFF}" "${TOPK_ON}"; do
+    ${CLICKHOUSE_CLIENT} --query "SELECT k, sum(a), sum(g) FROM t GROUP BY k ORDER BY k LIMIT 1 SETTINGS ${GROUP_BY_SETTINGS}, ${topk}"
+done
+
 # The file stores `g`, but not the column that the default reads.
 echo "-- unread input behind a function, a lambda or an alias"
 schemas=(

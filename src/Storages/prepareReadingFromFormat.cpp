@@ -552,14 +552,13 @@ bool ReadFromFormatInfo::defaultsDependOnTheirBlock(const ContextPtr & context) 
         return false;
 
     const auto physical_columns = columns_description.getAllPhysical();
-    for (const auto & column : columns_description)
-    {
-        if (!column.default_desc.expression)
-            continue;
 
+    /// Returns false if a default reads an unread column: a query that succeeds never evaluates it.
+    auto try_evaluate = [&](const NameSet & missing, std::optional<ActionsDAG> & dag)
+    {
         Block available;
         for (const auto & physical_column : physical_columns)
-            if (physical_column.name != column.name)
+            if (!missing.contains(physical_column.name))
                 available.insert({physical_column.type->createColumn(), physical_column.type, physical_column.name});
         for (const auto & hive_column : hive_partition_columns_read_by_defaults)
             if (!available.has(hive_column.name))
@@ -567,17 +566,42 @@ bool ReadFromFormatInfo::defaultsDependOnTheirBlock(const ContextPtr & context) 
         if (!available.columns())
             available.insert({DataTypeUInt8().createColumn(), std::make_shared<DataTypeUInt8>(), "_dummy"});
 
-        std::optional<ActionsDAG> dag;
+        NamesAndTypesList required_columns;
+        for (const auto & column : columns_description)
+            if (missing.contains(column.name))
+                required_columns.emplace_back(column.name, column.type);
+
         try
         {
-            dag = evaluateMissingDefaults(available, {{column.name, column.type}}, columns_description, context, false);
+            dag = evaluateMissingDefaults(available, required_columns, columns_description, context, false);
+            return true;
         }
         catch (const Exception & e)
         {
-            /// A default that reads an unread column is never evaluated by a query that succeeds.
             if (e.code() == ErrorCodes::UNKNOWN_IDENTIFIER)
-                continue;
+                return false;
             throw;
+        }
+    };
+
+    for (const auto & column : columns_description)
+    {
+        if (!column.default_desc.expression)
+            continue;
+
+        std::optional<ActionsDAG> dag;
+        if (!try_evaluate({column.name}, dag))
+        {
+            /// The default may read an alias that another default defines, they are evaluated together.
+            NameSet missing{column.name};
+            for (const auto & other : columns_description)
+            {
+                std::optional<ActionsDAG> other_dag;
+                if (other.default_desc.expression && other.name != column.name && try_evaluate({other.name}, other_dag))
+                    missing.insert(other.name);
+            }
+            if (!try_evaluate(missing, dag))
+                continue;
         }
         if (dag && dag->hasNonDeterministicOrStatefulFunctions())
             return true;
