@@ -32,6 +32,7 @@
 #include <Storages/IStorage.h>
 #include <Storages/StorageInMemoryMetadata.h>
 #include <Storages/IndicesDescription.h>
+#include <Interpreters/ExpressionActions.h>
 #include <functional>
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/StorageLog.h>
@@ -93,16 +94,15 @@ extern const SettingsUInt64 max_query_size;
 
 namespace ErrorCodes
 {
-extern const int ABORTED;
 extern const int AST_FUZZER_ORACLE_MISMATCH;
-extern const int CANNOT_ALLOCATE_MEMORY;
-extern const int CANNOT_SCHEDULE_TASK;
-extern const int FAULT_INJECTED;
-extern const int MEMORY_LIMIT_EXCEEDED;
-extern const int QUERY_WAS_CANCELLED;
+extern const int ATTEMPT_TO_READ_AFTER_EOF;
+extern const int CANNOT_COMPRESS;
+extern const int CANNOT_DECOMPRESS;
+extern const int CANNOT_READ_ALL_DATA;
+extern const int CHECKSUM_DOESNT_MATCH;
+extern const int CORRUPTED_DATA;
+extern const int LOGICAL_ERROR;
 extern const int QUERY_WAS_CANCELLED_BY_CLIENT;
-extern const int TIMEOUT_EXCEEDED;
-extern const int TOO_MANY_SIMULTANEOUS_QUERIES;
 }
 
 
@@ -1379,13 +1379,14 @@ void collectReadParts(const ASTPtr & ast, const ContextPtr & context, Strings & 
         collectReadParts(child, context, parts, depth, from_aliases);
 }
 
-/// Errors that say nothing about the data or the plan: the read was cancelled or ran out of a resource.
-bool isEnvironmentalOracleError(int code)
+/// Errors with which a broken codec fails a write or a read of its data. Any other error (a missing
+/// grant, a limit, a setting, a cancelled query, an exhausted resource) says nothing about the codec.
+bool isPossibleCodecFailure(int code)
 {
-    return code == ErrorCodes::QUERY_WAS_CANCELLED || code == ErrorCodes::QUERY_WAS_CANCELLED_BY_CLIENT
-        || code == ErrorCodes::MEMORY_LIMIT_EXCEEDED || code == ErrorCodes::CANNOT_ALLOCATE_MEMORY
-        || code == ErrorCodes::TIMEOUT_EXCEEDED || code == ErrorCodes::TOO_MANY_SIMULTANEOUS_QUERIES
-        || code == ErrorCodes::CANNOT_SCHEDULE_TASK || code == ErrorCodes::FAULT_INJECTED || code == ErrorCodes::ABORTED;
+    return code == ErrorCodes::CANNOT_COMPRESS || code == ErrorCodes::CANNOT_DECOMPRESS
+        || code == ErrorCodes::CORRUPTED_DATA || code == ErrorCodes::CHECKSUM_DOESNT_MATCH
+        || code == ErrorCodes::ATTEMPT_TO_READ_AFTER_EOF || code == ErrorCodes::CANNOT_READ_ALL_DATA
+        || code == ErrorCodes::LOGICAL_ERROR;
 }
 
 /// Safer replacement for `GetAggregatesVisitor` when scanning fuzzer-mutated
@@ -3009,8 +3010,15 @@ bool whereTouchesSkipIndexColumn(const ASTPtr & where, const IndicesDescription 
         return false;
     std::unordered_set<String> indexed;
     for (const auto & index : indices)
+    {
         for (const auto & column : index.column_names)
             indexed.insert(column);
+        /// For an index on an expression, e.g. `INDEX i lower(s)`, `column_names` names the result
+        /// (`lower(s)`); the predicate names the source column `s`.
+        if (index.expression)
+            for (const auto & column : index.expression->getRequiredColumns())
+                indexed.insert(column);
+    }
     std::function<bool(const ASTPtr &)> walk = [&](const ASTPtr & node) -> bool
     {
         if (!node)
@@ -3291,13 +3299,14 @@ bool QueryOracleChecker::checkCodecRoundtrip(const ASTSelectQuery &, const Conte
     if (!fixture.execute("INSERT INTO " + plain + seed))
         return false;
     /// The write of the coded table compresses the data, so its failure can itself be the codec bug.
-    /// A failure that says nothing about the codec skips; one that reproduces on a fresh table with
+    /// Both INSERTs run in the same fixture context with the same data, so only an error a broken
+    /// codec can raise counts (see `isPossibleCodecFailure`); one that reproduces on a fresh table with
     /// the same codecs (so a partly written first attempt cannot affect it) is reported.
     if (const auto coded_insert = fixture.tryExecute("INSERT INTO " + coded + seed); coded_insert.error_code)
     {
         if (coded_insert.error_code == ErrorCodes::QUERY_WAS_CANCELLED_BY_CLIENT)
             throw Exception(ErrorCodes::QUERY_WAS_CANCELLED_BY_CLIENT, "{}", coded_insert.error_message);
-        if (*coded_insert.error_code < 0 || isEnvironmentalOracleError(*coded_insert.error_code))
+        if (!isPossibleCodecFailure(*coded_insert.error_code))
             return false;
         const String coded_again = fixture.allocName("coded");
         if (!fixture.execute(coded_create_prefix + coded_again + coded_create_suffix))
@@ -3322,8 +3331,8 @@ bool QueryOracleChecker::checkCodecRoundtrip(const ASTSelectQuery &, const Conte
     /// table throws while compressing/decompressing) is itself the codec bug this oracle exists
     /// to catch, so it must not be downgraded to a skip by the dispatch's catch-all.
     const String coded_sql = "SELECT * FROM " + coded;
-    auto plain_out = OracleExec::tryExecuteRows("SELECT * FROM " + plain, context, ResultShape::SortedBag);
-    auto coded_out = OracleExec::tryExecuteRows(coded_sql, context, ResultShape::SortedBag);
+    auto plain_out = OracleExec::tryExecuteRows("SELECT * FROM " + plain, fixture.context(), ResultShape::SortedBag);
+    auto coded_out = OracleExec::tryExecuteRows(coded_sql, fixture.context(), ResultShape::SortedBag);
 
     /// A disconnected client ends the sweep; the fixture drops its tables while this unwinds.
     for (const auto * out : {&plain_out, &coded_out})
@@ -3340,13 +3349,11 @@ bool QueryOracleChecker::checkCodecRoundtrip(const ASTSelectQuery &, const Conte
 
     if (coded_out.error_code || !coded_out.rows)
     {
-        /// A cancelled read or an exhausted (or fault-injected) resource says nothing about the codec,
-        /// and a codec failure reproduces on the same parts.
-        /// An exception that is not a ClickHouse one has no code of its own (-1), so two unrelated
-        /// failures would look like one reproducing failure.
-        if (!coded_out.error_code || *coded_out.error_code < 0 || isEnvironmentalOracleError(*coded_out.error_code))
+        /// Only an error a broken codec can raise counts (see `isPossibleCodecFailure`), and a codec
+        /// failure reproduces on the same parts.
+        if (!coded_out.error_code || !isPossibleCodecFailure(*coded_out.error_code))
             return false;
-        auto coded_again = OracleExec::tryExecuteRows(coded_sql, context, ResultShape::SortedBag);
+        auto coded_again = OracleExec::tryExecuteRows(coded_sql, fixture.context(), ResultShape::SortedBag);
         if (coded_again.error_code == ErrorCodes::QUERY_WAS_CANCELLED_BY_CLIENT)
             throw Exception(ErrorCodes::QUERY_WAS_CANCELLED_BY_CLIENT, "{}", coded_again.error_message);
         if (coded_again.error_code != coded_out.error_code)

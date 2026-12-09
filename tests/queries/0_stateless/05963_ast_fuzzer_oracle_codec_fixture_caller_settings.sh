@@ -8,7 +8,8 @@
 # The codec round-trip oracle seeds and drops its own fixture tables. Caller settings must not
 # change that: with non-waiting async inserts the seed rows must still be committed before the
 # reads, with `ignore_drop_queries_probability = 1` the fixture tables must still be dropped, and
-# with `create_if_not_exists = 1` a fixture CREATE must still create (and then drop) its table.
+# with `create_if_not_exists = 1` a fixture CREATE must still create (and then drop) its table, and
+# with `max_table_size_to_drop = 1` the populated fixture tables must still be dropped.
 # A caller that may create tables but not drop them must not get any fixture table created.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -38,6 +39,7 @@ do
         SET async_insert = 1, async_insert_select_as_async_insert = 1, wait_for_async_insert = 0;
         SET ignore_drop_queries_probability = 1;
         SET create_if_not_exists = 1;
+        SET max_table_size_to_drop = 1, max_partition_size_to_drop = 1;
         SET ast_fuzzer_runs = 1, ast_fuzzer_oracle = 1;
         $rounds
     " 2>&1 >/dev/null | grep -c 'oracle mismatch')
