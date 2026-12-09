@@ -60,7 +60,7 @@ SELECT arraySort(splitByString(', ', substring(trimLeft(explain), 9))) FROM (EXP
 SELECT arraySort(splitByString(', ', substring(trimLeft(explain), 9))) FROM (EXPLAIN actions = 1 SELECT t.a FROM (SELECT * FROM tab WHERE t != (0, '0'))) WHERE explain LIKE '% Output: %';
 SELECT arraySort(splitByString(', ', substring(trimLeft(explain), 9))) FROM (EXPLAIN actions = 1 SELECT t.a FROM (SELECT * FROM tab PREWHERE t != (0, '0'))) WHERE explain LIKE '% Output: %';
 SELECT t.a FROM (SELECT * FROM tab PREWHERE t != (0, '0')) ORDER BY ALL;
-SELECT arraySort(splitByString(', ', substring(trimLeft(explain), 9))) FROM (EXPLAIN actions = 1 SELECT arr.size0 FROM (SELECT arr, arrayJoin(arr) FROM tab)) WHERE explain LIKE '% Output: %';
+SELECT arraySort(splitByString(', ', substring(trimLeft(explain), 9))) FROM (EXPLAIN actions = 1 SELECT arr.size0, x FROM (SELECT arr, arrayJoin(arr) AS x FROM tab)) WHERE explain LIKE '% Output: %';
 SELECT sum(arr.size0) FROM (SELECT arr, arrayJoin(arr) FROM tab);
 
 SELECT 'the subquery reads the subcolumn itself';
