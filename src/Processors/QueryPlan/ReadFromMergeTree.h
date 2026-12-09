@@ -435,9 +435,7 @@ public:
 
     /// Returns true if the optimization is applicable (and applies it then).
     bool requestOutputEachPartitionThroughSeparatePortForAggregation();
-    /// `against_parallel_limit_by` tells that the `LIMIT BY` could also run in parallel by hash partitioning,
-    /// so the partitions must pass the cost heuristic of `isPartitionIndependentProcessingProfitable`.
-    bool requestOutputEachPartitionThroughSeparatePortForLimitBy(bool against_parallel_limit_by);
+    bool requestOutputEachPartitionThroughSeparatePortForLimitBy();
     void requestOutputEachPartitionThroughSeparatePortForDistinct();
     void requestOutputEachPartitionThroughSeparatePortForWindow();
     /// Whether `requestOutputEachPartitionThroughSeparatePortForWindow` would apply, without applying it.

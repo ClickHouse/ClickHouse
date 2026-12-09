@@ -351,7 +351,6 @@ namespace Setting
     extern const SettingsBool force_aggregate_partitions_independently;
     extern const SettingsBool force_creating_set_partitions_independently;
     extern const SettingsBool force_distinct_partitions_independently;
-    extern const SettingsBool force_limit_by_partitions_independently;
     extern const SettingsBool force_window_partitions_independently;
     extern const SettingsBool force_optimize_projection;
     extern const SettingsString force_optimize_projection_name;
@@ -5254,13 +5253,11 @@ bool ReadFromMergeTree::requestOutputEachPartitionThroughSeparatePortForAggregat
     return output_each_partition_through_separate_port = true;
 }
 
-/// Without the parallel hash partitioning, the `LIMIT BY` version is much more lenient than the GROUP BY /
-/// DISTINCT alternatives. The reason is that such a `LIMIT BY` merges all incoming streams into one and the
-/// transform happens in a single stream. Only simple cases are optimized, such as
-/// SELECT * FROM table [WHERE ...] LIMIT .. BY key; for such cases the main cost is in `LIMIT BY`, so any
-/// parallelism at all in `LIMIT BY` is a win. Against the parallel hash partitioning, the partitions must
-/// pass the cost heuristic, as for `DISTINCT`.
-bool ReadFromMergeTree::requestOutputEachPartitionThroughSeparatePortForLimitBy(bool against_parallel_limit_by)
+/// The LIMIT BY version is much more lenient than the GROUP BY / DISTINCT alternatives. The reason is
+/// that ordinary LIMIT BY merges all incoming streams into one and the transform happens in a single
+/// stream. Only simple cases are optimized, such as SELECT * FROM table [WHERE ...] LIMIT .. BY key; for
+/// such cases the main cost is in LIMIT BY, so any parallelism at all in LIMIT BY is a win.
+bool ReadFromMergeTree::requestOutputEachPartitionThroughSeparatePortForLimitBy()
 {
     if (isQueryWithFinal())
         return false;
@@ -5270,18 +5267,8 @@ bool ReadFromMergeTree::requestOutputEachPartitionThroughSeparatePortForLimitBy(
     if (is_parallel_reading_from_replicas)
         return false;
 
-    /// A parallel `LIMIT BY` partitions its input by the hash of the keys into as many streams as the threads
-    /// allow, up to a cap. Per-partition reading must provide comparable parallelism (enough partitions, no
-    /// dominant partition) to make skipping that worthwhile. Reading in the order of the keys does not change
-    /// this, because every partition is then merged into one sorted stream on one thread. Otherwise
-    /// `LIMIT BY` runs on a single stream, and any number of partitions above one is better.
-    if (against_parallel_limit_by)
-    {
-        if (!context->getSettingsRef()[Setting::force_limit_by_partitions_independently]
-            && !isPartitionIndependentProcessingProfitable(ProcessorKind::LimitBy))
-            return false;
-    }
-    else if (countPartitions(getParts()) == 1)
+    /// This becomes no different from ordinary LIMIT BY which is single stream anyway.
+    if (countPartitions(getParts()) == 1)
         return false;
 
     return output_each_partition_through_separate_port = true;
