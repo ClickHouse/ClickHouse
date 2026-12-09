@@ -1,5 +1,6 @@
 #include <Interpreters/Cache/PartialAggregateCacheQueryHash.h>
 
+#include <AggregateFunctions/AggregateFunctionFactory.h>
 #include <AggregateFunctions/IAggregateFunction.h>
 #include <Interpreters/Cache/PartialAggregateCache.h>
 #include <Core/Settings.h>
@@ -127,6 +128,17 @@ std::optional<IASTHash> computePartialAggregateCacheQueryHash(
         = params.max_rows_to_group_by == 0 || params.group_by_overflow_mode == OverflowMode::THROW;
     if (!partial_cache_is_compatible_with_group_by_limits)
         return std::nullopt;
+
+    /// The states of the parts are merged in an order of the cache, not in the order of the rows, so a function
+    /// whose state must receive its rows in order (e.g. `deltaSum`) would give a wrong result. The factory gives
+    /// a combinator the properties of its nested function, and -Merge the properties of the function of its states.
+    for (const auto & aggregate : params.aggregates)
+    {
+        const auto properties = AggregateFunctionFactory::instance().tryGetProperties(
+            aggregate.function->getName(), NullsAction::EMPTY, aggregate.function->getArgumentTypes());
+        if (properties && properties->requires_ordered_rows_per_state)
+            return std::nullopt;
+    }
 
     const UInt64 semantic_query_key = params.query_semantic_hash_for_partial_cache;
     if (semantic_query_key == 0)
