@@ -69,6 +69,8 @@ struct ManifestFileCacheKey
     Iceberg::PartitionFieldSummaries partition_summaries;
     Int64 live_files_count;
     std::optional<UInt64> first_row_id;
+    /// Serialized `StandardKeyMetadata` of an encrypted manifest.
+    std::optional<String> key_metadata = {};
 };
 
 using ManifestFileCacheKeys = std::vector<ManifestFileCacheKey>;
@@ -121,6 +123,8 @@ private:
          for (const auto & entry: manifest_file_cache_keys)
          {
              total_size += sizeof(ManifestFileCacheKey) + entry.manifest_file_path.serialize().capacity();
+             if (entry.key_metadata.has_value())
+                 total_size += entry.key_metadata->capacity();
              total_size += entry.partition_summaries.capacity() * sizeof(Iceberg::PartitionFieldSummary);
              for (const auto & summary : entry.partition_summaries)
              {

@@ -33,7 +33,8 @@ Iceberg::ManifestFileCacheableInfo getManifestFile(
     const PersistentTableComponents & persistent_table_components,
     ContextPtr local_context,
     LoggerPtr log,
-    const IcebergPathFromMetadata & filename);
+    const IcebergPathFromMetadata & filename,
+    const std::optional<String> & key_metadata = std::nullopt);
 
 /// Creates a fully initialized ManifestFileIterator from a cache key.
 /// All entries are drained so that aggregate methods (e.g. getRowsCountInAllFilesExcludingDeleted)
@@ -79,7 +80,8 @@ ManifestFileCacheKeys getManifestList(
     const PersistentTableComponents & persistent_table_components,
     ContextPtr local_context,
     const IcebergPathFromMetadata & filename,
-    LoggerPtr log);
+    LoggerPtr log,
+    const std::optional<String> & manifest_list_key_metadata = std::nullopt);
 
 /// Reads manifest files ahead, in order, on the IO thread pool. Not thread-safe.
 class ManifestFilesPrefetcher : private boost::noncopyable
