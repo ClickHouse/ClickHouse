@@ -8,6 +8,7 @@
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTIndexDeclaration.h>
 #include <Parsers/ASTLiteral.h>
+#include <Parsers/ASTOrderByElement.h>
 #include <Parsers/ASTTTLElement.h>
 #include <Parsers/ASTProjectionDeclaration.h>
 #include <Parsers/ASTSQLSecurity.h>
@@ -171,19 +172,30 @@ void ASTStorage::readJSON(const Poco::JSON::Object & json)
 
     /// A list of previous keys, each of them is a list of the `ORDER BY` expression optionally followed
     /// by the `PRIMARY KEY` expression. Any other shape would be formatted and executed differently.
-    /// The parser makes every expression an `ASTWithAlias` (a function, an identifier, a literal, ...), and the
-    /// expressions are screened as the other keys are (see `readExpressionChild`).
+    /// The parser makes every expression an `ASTWithAlias` (a function, an identifier, a literal, ...), except that
+    /// the `ORDER BY` expression of a single descending column (`ORDER BY x DESC`) is an `ASTStorageOrderByElement`,
+    /// as it is for `order_by`. The expressions are screened as the other keys are (see `readExpressionChild`).
     child = r.readScreenedChildOfType<ASTExpressionList>("previous_keys");
     if (child)
     {
         if (child->children.empty())
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
                 "`previous_keys` must not be an empty list during AST JSON deserialization");
+        auto is_expression = [](const ASTPtr & expression)
+        {
+            return expression && dynamic_cast<const ASTWithAlias *>(expression.get());
+        };
+        auto is_order_by_expression = [&](const ASTPtr & expression)
+        {
+            if (const auto * element = expression ? expression->as<ASTStorageOrderByElement>() : nullptr)
+                return element->children.size() == 1 && is_expression(element->children.front());
+            return is_expression(expression);
+        };
         for (const auto & previous_key : child->children)
             if (!previous_key || !previous_key->as<ASTExpressionList>()
                 || previous_key->children.empty() || previous_key->children.size() > 2
-                || !std::ranges::all_of(previous_key->children,
-                    [](const ASTPtr & expression) { return expression && dynamic_cast<const ASTWithAlias *>(expression.get()); }))
+                || !is_order_by_expression(previous_key->children[0])
+                || (previous_key->children.size() == 2 && !is_expression(previous_key->children[1])))
                 throw Exception(ErrorCodes::BAD_ARGUMENTS,
                     "`previous_keys` must be a list of lists of one or two expressions during AST JSON deserialization");
         set(previous_keys, child);
