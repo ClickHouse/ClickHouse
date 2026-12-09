@@ -14,8 +14,8 @@ class AccessControl;
 ///
 /// A user counts if an empty password is accepted for them (see `IAccessStorage::acceptsEmptyPassword`: there is no password,
 /// or the password is empty) and they can connect from at least one address: a `HOST NONE` user, such as the definer of a view,
-/// cannot log in. An empty password stored as `bcrypt_password` or `scram_sha256_password` is not detected:
-/// these hashes are slow to compute on purpose, and here the check runs for every user.
+/// cannot log in. An empty password stored as `scram_sha256_password` costs a computation of its hash once per change
+/// of the user; `bcrypt_password`, which is much slower, never accepts an empty password, so nothing is computed for it.
 ///
 /// All users are read on the first call of `exist`. After that the set follows the changes of users:
 /// `CREATE`, `ALTER` and `DROP USER`, a reload of `users.xml`, changes in a replicated storage.

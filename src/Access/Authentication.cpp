@@ -235,6 +235,11 @@ namespace
             }
             case AuthenticationType::BCRYPT_PASSWORD:
             {
+                /// Rejected without computing the hash: `bcrypt` is slow on purpose, so `acceptsEmptyPassword` could not
+                /// afford to check every user, and an undetected login without credentials would defeat the restriction
+                /// of remote sources (see `UsersWithoutPassword`).
+                if (password.empty())
+                    return false;
                 const auto & password_bcrypt = authentication_method.getPasswordHashBinary();
                 return Util::checkPasswordBcrypt(password, password_bcrypt);
             }
@@ -480,16 +485,11 @@ bool Authentication::mysqlNative41CannotVerify(const AuthenticationData & authen
     }
 }
 
-bool Authentication::acceptsEmptyPassword(const AuthenticationData & authentication_method, bool probe_slow_hashes)
+bool Authentication::acceptsEmptyPassword(const AuthenticationData & authentication_method)
 {
     /// A login without the required one-time password fails (see `checkBasicAuthentication`).
     if (authentication_method.getOneTimePassword())
         return false;
-
-    const auto type = authentication_method.getType();
-    if (!probe_slow_hashes && (type == AuthenticationType::BCRYPT_PASSWORD || type == AuthenticationType::SCRAM_SHA256_PASSWORD))
-        return false;
-
     return checkPasswordLocally(std::string_view(""), authentication_method).value_or(false);
 }
 

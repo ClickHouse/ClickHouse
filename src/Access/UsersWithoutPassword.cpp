@@ -66,8 +66,7 @@ struct UsersWithoutPassword::State
 
         const time_t now = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
         time_t valid_until = 0;
-        if (!IAccessStorage::acceptsEmptyPassword(
-                *user, allow_no_password, allow_plaintext_password, now, &valid_until, /* probe_slow_hashes = */ false))
+        if (!IAccessStorage::acceptsEmptyPassword(*user, allow_no_password, allow_plaintext_password, now, &valid_until))
             return;
 
         users.emplace(id, valid_until);

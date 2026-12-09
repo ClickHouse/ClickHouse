@@ -568,12 +568,18 @@ bool ExternalAuthenticators::checkHTTPBasicCredentials(
     auto params = getHTTPAuthenticationParams(server);
 
     /// Rejected as if it did not match, like an empty password for LDAP (see `LDAPSimpleAuthClient::authenticate`),
-    /// unless the request has a header forwarded to the authentication server, which can carry the secret instead.
+    /// unless the request has a non-empty header forwarded to the authentication server, which can carry the secret instead.
     /// Whether the server would accept an empty password alone cannot be known locally, so such a user could be a login
     /// without credentials that `Authentication::acceptsEmptyPassword` does not see (for example, through the native
     /// protocol, which has no headers, from a `remote` table function pointed at this server).
     if (credentials.getPassword().empty()
-        && std::ranges::none_of(params.forward_headers, [&](const String & name) { return client_info.http_headers.contains(name); }))
+        && std::ranges::none_of(
+            params.forward_headers,
+            [&](const String & name)
+            {
+                auto it = client_info.http_headers.find(name);
+                return it != client_info.http_headers.end() && !it->second.empty();
+            }))
         return false;
 
     HTTPBasicAuthClient<SettingsAuthResponseParser> client(params);
