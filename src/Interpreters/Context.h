@@ -154,6 +154,7 @@ class Clusters;
 class QueryResultCache;
 class QueryPlanCache;
 class QueryConditionCache;
+class AICallResultCache;
 class EncryptionHeaderCache;
 class ISystemLog;
 class QueryLog;
@@ -2006,6 +2007,11 @@ public:
     void updateQueryConditionCacheConfiguration(const Poco::Util::AbstractConfiguration & config, size_t max_cache_size);
     std::shared_ptr<QueryConditionCache> getQueryConditionCache() const;
     void clearQueryConditionCache() const;
+
+    void setAICallResultCache(size_t max_size_in_bytes, UInt64 ttl_seconds);
+    void updateAICallResultCacheConfiguration(const Poco::Util::AbstractConfiguration & config, size_t max_cache_size);
+    std::shared_ptr<AICallResultCache> getAICallResultCache() const;
+    void clearAICallResultCache() const;
 
     void setEncryptionHeaderCache(const String & cache_policy, size_t max_size_in_bytes, double size_ratio);
     void updateEncryptionHeaderCacheConfiguration(const Poco::Util::AbstractConfiguration & config, size_t max_cache_size);

@@ -40,10 +40,12 @@
 #include <Processors/QueryPlan/BlocksMarshallingStep.h>
 #include <Processors/QueryPlan/DistributedCreateLocalPlan.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
+#include <Processors/QueryPlan/MergingAggregatedStep.h>
 #include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/QueryPlanFormat.h>
 #include <Processors/QueryPlan/SortingStep.h>
+#include <Processors/QueryPlan/TotalsHavingStep.h>
 #include <Processors/Sources/DelayedSource.h>
 #include <Processors/Sources/RemoteSource.h>
 #include <Processors/Transforms/ExpressionTransform.h>
@@ -246,7 +248,30 @@ Pipe ReadFromParallelReplicasStep::createPipeForSingeReplica(
             add_agg_info = !agg->getFinal();
     }
 
+    /// The fragment is what lies below the `ParallelReplicasSplitStep`, which is moved up the plan but never above a
+    /// `TotalsHavingStep`. So when an aggregation is divided between the replicas and the initiator, its totals are
+    /// computed on the initiator, after the merge, and a fragment has totals only in a part that every replica reads
+    /// whole, e.g. the broadcast side of a join with `WITH TOTALS`. Every replica then computes the same totals.
+    /// With a local plan (`exclude_pool_index`), the local branch runs this fragment too and produces those totals,
+    /// so the ones the replicas send are not used: the totals of the result have that single source.
     bool add_totals = false;
+    if (const auto * root = query_plan->getRootNode(); root && !exclude_pool_index.has_value())
+    {
+        VectorWithMemoryTracking<const QueryPlan::Node *> stack{root};
+        while (!stack.empty() && !add_totals)
+        {
+            const auto * node = stack.back();
+            stack.pop_back();
+            const auto * step = node->step.get();
+            add_totals = typeid_cast<const TotalsHavingStep *>(step) != nullptr;
+            /// An aggregation drops the totals of its input, so a `WITH TOTALS` below it does not reach the output.
+            if (typeid_cast<const AggregatingStep *>(step) || typeid_cast<const MergingAggregatedStep *>(step))
+                continue;
+            for (const auto * child : node->children)
+                stack.push_back(child);
+        }
+    }
+
     bool add_extremes = false;
     bool async_read = context->getSettingsRef()[Setting::async_socket_for_remote];
     bool async_query_sending = context->getSettingsRef()[Setting::async_query_sending_for_remote];
