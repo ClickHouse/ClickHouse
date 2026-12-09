@@ -1,5 +1,4 @@
 #include <base/MemorySanitizer.h>
-#include <base/pathToString.h>
 #include <IO/Operators.h>
 #include <IO/ReadBufferFromFile.h>
 #include <IO/ReadBufferFromString.h>
@@ -193,31 +192,6 @@ static String maskedForeignMessage(String message)
     return message;
 }
 
-Exception::Exception(const PreformattedMessage & msg, int code)
-    : Exception(msg.text, code, std::string(msg.format_string))
-{
-    if (terminate_on_any_exception)
-        std::terminate();
-    capture_thread_frame_pointers = getThreadFramePointers();
-    message_format_string = msg.format_string;
-    message_format_string_args = msg.format_string_args;
-}
-
-Exception::Exception(PreformattedMessage && msg, int code)
-    : Exception(std::move(msg.text), code, std::string(msg.format_string))
-{
-    if (terminate_on_any_exception)
-        std::terminate();
-    capture_thread_frame_pointers = getThreadFramePointers();
-    message_format_string = msg.format_string;
-    message_format_string_args = std::move(msg.format_string_args);
-}
-
-Exception::Exception(FormatArgsTag, int code, std::string_view message_format_string_, fmt::string_view fmt_str, fmt::format_args args, size_t num_args)
-    : Exception(PreformattedMessage::format(message_format_string_, fmt_str, args, num_args), code)
-{
-}
-
 Exception::Exception(CreateFromPocoTag, const Poco::Exception & exc)
     : Poco::Exception(maskedForeignMessage(exc.displayText()), ErrorCodes::POCO_EXCEPTION)
 {
@@ -392,8 +366,8 @@ static void getNoSpaceLeftInfoMessage(std::filesystem::path path, String & msg)
     while (!std::filesystem::exists(path) && path.has_relative_path())
         path = path.parent_path();
 
-    auto fs = getStatVFS(pathToString(path));
-    auto mount_point = pathToString(getMountPoint(path));
+    auto fs = getStatVFS(path);
+    auto mount_point = getMountPoint(path).string();
 
     fmt::format_to(std::back_inserter(msg),
         "\nTotal space: {}\nAvailable space: {}\nTotal inodes: {}\nAvailable inodes: {}\nMount point: {}",
