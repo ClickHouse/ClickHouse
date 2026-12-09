@@ -1,0 +1,67 @@
+1
+1
+0	499950000
+1	499960000
+2	499970000
+3	499980000
+4	499990000
+5	500000000
+6	500010000
+7	500020000
+8	500030000
+9	500040000
+0	499950000
+1	499960000
+2	499970000
+3	499980000
+4	499990000
+5	500000000
+6	500010000
+7	500020000
+8	500030000
+9	500040000
+2
+2
+GatherExchange
+Union
+ReadFromMergeTree
+ReadFromMergeTree
+2
+2
+0	499950000
+1	499960000
+2	499970000
+3	499980000
+4	499990000
+5	500000000
+6	500010000
+7	500020000
+8	500030000
+9	500040000
+0	499950000
+1	499960000
+2	499970000
+3	499980000
+4	499990000
+5	500000000
+6	500010000
+7	500020000
+8	500030000
+9	500040000
+GatherExchange
+ShuffleExchange
+Aggregating
+Union
+Aggregating
+ReadFromMergeTree
+ReadFromMergeTree
+1
+0
+06070_aggregate_distributed	0	['p_aggregate']
+06070_aggregate_local	0	['p_aggregate']
+06070_mixed_aggregate_distributed	5	['p_aggregate']
+06070_mixed_aggregate_local	5	['p_aggregate']
+06070_mixed_distributed	5	['p_normal']
+06070_mixed_local	5	['p_normal']
+06070_normal_distributed	0	['p_normal']
+06070_normal_local	0	['p_normal']

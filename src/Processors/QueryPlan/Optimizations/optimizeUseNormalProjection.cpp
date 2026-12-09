@@ -17,6 +17,7 @@
 #include <Processors/QueryPlan/Optimizations/projectionsCommon.h>
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
 #include <Processors/QueryPlan/ReadFromPreparedSource.h>
+#include <Processors/QueryPlan/ReadNothingStep.h>
 #include <Processors/QueryPlan/UnionStep.h>
 #include <Processors/Sources/NullSource.h>
 #include <Processors/Transforms/FilterTransform.h>
@@ -1066,7 +1067,11 @@ UseProjectionsResult optimizeUseNormalProjections(
                         projection_query_info.prewhere_info->remove_prewhere_column);
                 });
         }
-        projection_reading = std::make_unique<ReadFromPreparedSource>(std::move(pipe));
+        /// A distributed plan ships its steps, and a prepared source cannot be shipped.
+        if (optimization_settings.make_distributed_plan)
+            projection_reading = std::make_unique<ReadNothingStep>(pipe.getSharedHeader());
+        else
+            projection_reading = std::make_unique<ReadFromPreparedSource>(std::move(pipe));
         projection_replaced_with_prepared_source = true;
     }
 

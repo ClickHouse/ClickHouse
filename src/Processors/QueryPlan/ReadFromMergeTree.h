@@ -519,6 +519,9 @@ public:
     /// Whether the read was built over projection parts: by the projection optimizers or `mergeTreeProjection`.
     /// Known from construction on, since a later analysis may select no parts at all.
     bool readsProjectionParts() const { return reads_projection_parts; }
+    /// Coordinator side: a projection read reads the parts this read left to it, and both are bucketed together.
+    void setReadAlongsideProjection() { reads_alongside_projection = true; }
+    bool readsAlongsideProjection() const { return reads_alongside_projection; }
     MergeTreeData::MutationsSnapshotPtr getMutationsSnapshot() const { return mutations_snapshot; }
 
     const MergeTreeData & getMergeTreeData() const { return data; }
@@ -873,6 +876,8 @@ private:
     RangesInDataPartsPtr prepared_parts;
     MergeTreeData::MutationsSnapshotPtr mutations_snapshot;
     bool reads_projection_parts = false;
+    String projection_name;
+    bool reads_alongside_projection = false;
 
     Names all_column_names;
 

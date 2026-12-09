@@ -56,7 +56,8 @@ std::expected<void, std::string> canUseProjectionForReadingStep(ReadFromMergeTre
     if (reading->getStorageMetadata()->hasUniqueKey())
         return std::unexpected("the table has a UNIQUE KEY");
 
-    if (reading->getAnalyzedResult() && reading->getAnalyzedResult()->readFromProjection())
+    /// A projection read shipped in a distributed plan has its projection parts before it is analyzed.
+    if (reading->readsProjectionParts() || (reading->getAnalyzedResult() && reading->getAnalyzedResult()->readFromProjection()))
         return std::unexpected("the read is already served by a projection");
 
     /// A distributed read (make_distributed_plan) was already turned into a sharded read by an
