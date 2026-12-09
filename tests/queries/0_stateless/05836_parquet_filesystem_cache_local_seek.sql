@@ -31,7 +31,7 @@ INSERT INTO FUNCTION s3(s3_conn, filename = currentDatabase() || '_05836_f4.parq
 SELECT number AS a, toString(cityHash64(number)) AS b FROM numbers(100000)
 SETTINGS s3_truncate_on_insert = 1, output_format_parquet_row_group_size = 1000000, output_format_parquet_compression_method = 'none',
     output_format_parquet_write_page_index = 1, output_format_parquet_data_page_size = 16384, output_format_parquet_max_dictionary_size = 0,
-    output_format_parquet_write_bloom_filter = 0;
+    output_format_parquet_write_bloom_filter = 0, output_format_parquet_data_page_row_limit = 20000;
 
 -- Without background download, a read of a and c leaves the segment partially downloaded.
 CREATE TABLE cache_holder (x UInt8) ENGINE = MergeTree ORDER BY x

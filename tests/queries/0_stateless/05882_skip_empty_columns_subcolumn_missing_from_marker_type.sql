@@ -2,6 +2,10 @@
 -- type. While a type-changing `MODIFY COLUMN` is pending, a subcolumn of the new type that the marker type lacks must
 -- read as the subcolumn of the converted column (printed next to it), not throw.
 
+-- CI may inject `allow_metadata_only_named_tuple_alter`, which adds a `Tuple` element without the mutation that the cases
+-- below keep pending.
+SET allow_metadata_only_named_tuple_alter = 0;
+
 DROP TABLE IF EXISTS t_nullable;
 DROP TABLE IF EXISTS t_nullable_compact;
 DROP TABLE IF EXISTS t_tuple;
