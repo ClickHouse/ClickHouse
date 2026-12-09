@@ -70,7 +70,7 @@ TEST(MaskURIPassword, MatchesTheRegularExpressionItReplaced)
         std::string with_scan = input;
         std::string with_re2 = input;
 
-        bool scanned = maskURIPassword(&with_scan);
+        bool scanned = maskURIPassword(with_scan);
         bool matched = maskURIPasswordWithRE2(&with_re2);
 
         EXPECT_EQ(scanned, matched) << "return value differs for: " << input;
@@ -96,7 +96,7 @@ TEST(MaskURIPassword, AgreesWithTheRegularExpressionOnRandomStrings)
         std::string with_scan = input;
         std::string with_re2 = input;
 
-        bool scanned = maskURIPassword(&with_scan);
+        bool scanned = maskURIPassword(with_scan);
         bool matched = maskURIPasswordWithRE2(&with_re2);
 
         ASSERT_EQ(scanned, matched) << "return value differs for: " << input;
@@ -107,14 +107,14 @@ TEST(MaskURIPassword, AgreesWithTheRegularExpressionOnRandomStrings)
 TEST(MaskURIPassword, MasksThePassword)
 {
     std::string uri = "https://user:hunter2@example.com:443/db";
-    EXPECT_TRUE(maskURIPassword(&uri));
+    EXPECT_TRUE(maskURIPassword(uri));
     EXPECT_EQ(uri, "https://user:[HIDDEN]@example.com:443/db");
 }
 
 TEST(MaskURIPassword, LeavesURIsWithoutAPasswordAlone)
 {
     std::string uri = "https://example.com/db";
-    EXPECT_FALSE(maskURIPassword(&uri));
+    EXPECT_FALSE(maskURIPassword(uri));
     EXPECT_EQ(uri, "https://example.com/db");
 }
 
