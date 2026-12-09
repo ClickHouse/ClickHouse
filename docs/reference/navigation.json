@@ -919,6 +919,7 @@
             "reference/formats/JSON/format-settings"
           ]
         },
+        "reference/formats/LaTeX",
         {
           "expanded": false,
           "group": "LineAsString",
