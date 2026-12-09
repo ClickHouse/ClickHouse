@@ -218,17 +218,13 @@ private:
     bool checkThresholds(const Buffer & buffer, bool direct, time_t current_time, size_t additional_rows = 0, size_t additional_bytes = 0) const;
     bool checkThresholdsImpl(bool direct, size_t rows, size_t bytes, time_t time_passed) const;
 
-    ContextMutablePtr makeFlushContext(const BufferWriteIdentity & identity) const;
-
     /// `table` argument is passed, as it is sometimes evaluated beforehand. It must match the `destination`.
     /// `query_context` is the context of the `INSERT` that writes the block directly, or `nullptr` for a flush.
-    /// `flush_context` receives the context of the write once the identity is restored onto it.
     void writeBlockToDestination(
         const Block & block,
         StoragePtr table,
         const std::shared_ptr<const BufferWriteIdentity> & write_identity,
-        const Context * query_context = nullptr,
-        ContextPtr * flush_context = nullptr);
+        const Context * query_context = nullptr);
 
     void backgroundFlush();
     void reschedule(size_t min_delay);

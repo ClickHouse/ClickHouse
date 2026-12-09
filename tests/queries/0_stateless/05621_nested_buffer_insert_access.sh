@@ -4,8 +4,8 @@
 # https://github.com/ClickHouse/clickhouse-private/issues/87440
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-# Run the client at warning level, so that Parts E and I can check that no schema-revealing warning is emitted. A flush
-# that drops a batch logs an error to the client that triggers it, so the parts that trigger one discard its output.
+# Run the client at warning level, so that Part I can check that no schema-revealing warning is emitted. A flush that
+# drops a batch logs an error to the client that triggers it, so the parts that trigger one discard its output.
 CLICKHOUSE_CLIENT_SERVER_LOGS_LEVEL=warning
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
@@ -45,8 +45,9 @@ EOF
 echo -n "direct insert denied:   "; denied run_low --query "INSERT INTO ${victim_db}.victim VALUES ('direct')"
 echo -n "inner buffer denied:    "; denied run_low --query "INSERT INTO ${db}.inner_buffer VALUES ('one_hop')"
 echo -n "outer buffer denied:    "; denied run_low --query "INSERT INTO ${db}.outer_buffer VALUES ('two_a'),('two_b')"
-# A row that fits the buffer is refused by the insert too, instead of being buffered and dropped by the flush.
-echo -n "buffered row denied:    "; denied run_low --query "INSERT INTO ${db}.outer_buffer VALUES ('two_c')"
+# A row that fits the buffer is buffered, and dropped by its flush, which is denied.
+run_low --query "INSERT INTO ${db}.outer_buffer VALUES ('two_c')"
+${CH} --query "OPTIMIZE TABLE ${db}.outer_buffer" 2>/dev/null
 echo -n "nothing buffered:       "; ${CH} --query "SELECT count() FROM ${db}.outer_buffer WHERE s LIKE 'two%'"
 echo -n "victim unchanged:       "; victim
 
@@ -77,48 +78,6 @@ run_low --query "CREATE TABLE ${db}.windowed (s String) ENGINE = Buffer('', '', 
 run_low --query "INSERT INTO ${db}.windowed VALUES ('win_low')"
 run_ok  --query "INSERT INTO ${db}.windowed VALUES ('win_ok')"
 echo -n "destinationless rows:   "; ${CH} --query "SELECT groupArray(s) FROM (SELECT s FROM ${db}.windowed ORDER BY s)"
-
-echo "## Part E: a Buffer -> Alias chain does not leak target column names"
-# low may insert into the alias but not into its target: a real and an absent column are denied alike.
-${CH} --multiquery <<EOF
-CREATE TABLE ${db}.al ENGINE = Alias('${victim_db}', 'victim');
-CREATE TABLE ${db}.b_probe_real (s String) ENGINE = Buffer(${db}, al, 1, 1, 1, 1, 1, 1, 1);
-CREATE TABLE ${db}.b_probe_fake (absent_col String) ENGINE = Buffer(${db}, al, 1, 1, 1, 1, 1, 1, 1);
-CREATE TABLE ${db}.b_probe_partial (s String, absent_col String) ENGINE = Buffer(${db}, al, 1, 1, 1, 1, 1, 1, 1);
-GRANT INSERT ON ${db}.al TO ${low};
-GRANT INSERT ON ${db}.b_probe_real TO ${low};
-GRANT INSERT ON ${db}.b_probe_fake TO ${low};
-GRANT INSERT ON ${db}.b_probe_partial TO ${low};
-EOF
-echo -n "real column denied:     "; denied run_low --query "INSERT INTO ${db}.b_probe_real VALUES ('probe')"
-echo -n "absent column denied:   "; denied run_low --query "INSERT INTO ${db}.b_probe_fake VALUES ('probe')"
-# A real and an absent column: a "columns discarded" warning would tell that s exists.
-part=$(run_low --query "INSERT INTO ${db}.b_probe_partial VALUES ('a', 'b')" 2>&1)
-echo -n "partial denied, no leak:"
-if echo "$part" | grep -q "ACCESS_DENIED" && ! echo "$part" | grep -qi "columns"; then echo " OK"; else echo " UNEXPECTED"; fi
-# Two aliases, chained by creation order, as an alias cannot be created pointing at an existing one.
-${CH} --multiquery <<EOF
-CREATE TABLE ${db}.al_chain ENGINE = Alias('${db}', 'al_mid');
-CREATE TABLE ${db}.al_mid ENGINE = Alias('${victim_db}', 'victim');
-EOF
-run_low --query "CREATE TABLE ${db}.b_probe_chain (absent_col String) ENGINE = Buffer(${db}, al_chain, 1, 1, 1, 1, 1, 1, 1)"
-echo -n "two-alias chain denied: "; denied run_low --query "INSERT INTO ${db}.b_probe_chain VALUES ('probe')"
-# A chain deeper than the check follows is refused as a whole, for both probes alike.
-deep=20
-for i in $(seq 1 ${deep}); do
-    if [ "${i}" -lt "${deep}" ]; then target="'${db}', 'al_deep_$((i + 1))'"; else target="'${victim_db}', 'victim'"; fi
-    ${CH} --query "CREATE TABLE ${db}.al_deep_${i} ENGINE = Alias(${target})"
-done
-run_low --multiquery <<EOF
-CREATE TABLE ${db}.b_probe_deep_real (s String) ENGINE = Buffer(${db}, al_deep_1, 1, 1, 1, 1, 1, 1, 1);
-CREATE TABLE ${db}.b_probe_deep_fake (absent_col String) ENGINE = Buffer(${db}, al_deep_1, 1, 1, 1, 1, 1, 1, 1);
-EOF
-deep_real=$(run_low --query "INSERT INTO ${db}.b_probe_deep_real VALUES ('probe')" 2>&1)
-deep_fake=$(run_low --query "INSERT INTO ${db}.b_probe_deep_fake VALUES ('probe')" 2>&1)
-echo -n "deep alias chain refused, no leak: "
-if echo "${deep_real}" | grep -q "TOO_DEEP_RECURSION" && echo "${deep_fake}" | grep -q "TOO_DEEP_RECURSION" \
-    && ! echo "${deep_real}${deep_fake}" | grep -qi "columns"; then echo "OK"; else echo "UNEXPECTED"; fi
-echo -n "victim after Part E:    "; victim
 
 echo "## Part G: a non-authorization flush failure is retained, and its error is not leaked cross-identity"
 # A value that violates a CHECK constraint is retained for retry. ok's insert flushes low's batch and gets a neutral
@@ -185,7 +144,7 @@ ${CH} --query "CREATE TABLE ${victim_db}.later (s String, secret_present String)
 present=$(run_low --query "OPTIMIZE TABLE ${db}.b_later_present" 2>&1)
 absent=$(run_low --query "OPTIMIZE TABLE ${db}.b_later_absent" 2>&1)
 echo -n "probes are indistinguishable: "
-if echo "${present}" | grep -q "may no longer write" && echo "${absent}" | grep -q "may no longer write" \
+if echo "${present}" | grep -q "writing them was denied" && echo "${absent}" | grep -q "writing them was denied" \
     && ! echo "${present}${absent}" | grep -qiE "columns|secret_"; then echo "OK"; else echo "UNEXPECTED"; fi
 echo -n "destination untouched:        "; ${CH} --query "SELECT count() FROM ${victim_db}.later"
 

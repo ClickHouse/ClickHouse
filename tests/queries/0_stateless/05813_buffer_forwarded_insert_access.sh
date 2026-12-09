@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# An insert into a Buffer is denied when its user may not write where the flush would write. A batch whose user lost a
-# privilege before the flush is dropped with an error logged; other failures keep it buffered.
+# A Buffer flush writes as the user who inserted the rows. A write the flush is denied, by a privilege of the user or of
+# the definer of a view, drops the batch with an error logged, instead of retrying it forever.
 # https://github.com/ClickHouse/clickhouse-private/issues/87440
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -40,9 +40,9 @@ ${CLICKHOUSE_CLIENT} --multiquery <<EOF
 CREATE TABLE ${db}.dist (s String) ENGINE = Distributed(test_shard_localhost, ${protected_db}, t);
 CREATE TABLE ${db}.dist_buf (s String) ENGINE = Buffer(${db}, dist, 1, 3600, 3600, 1000000, 1000000, 1000000000, 1000000000);
 EOF
-echo -n "insert denied:              "
-denied run_user --query "INSERT INTO ${db}.dist_buf SETTINGS async_insert = 0 VALUES ('dist')"
-echo -n "nothing buffered:           "; ${CLICKHOUSE_CLIENT} --query "SELECT count() FROM ${db}.dist_buf WHERE s = 'dist'"
+run_user --query "INSERT INTO ${db}.dist_buf SETTINGS async_insert = 0 VALUES ('dist')"
+${CLICKHOUSE_CLIENT} --query "OPTIMIZE TABLE ${db}.dist_buf" 2>/dev/null
+echo -n "dropped, not written:       "; ${CLICKHOUSE_CLIENT} --query "SELECT count() FROM ${db}.dist_buf"
 ${CLICKHOUSE_CLIENT} --query "GRANT INSERT ON ${protected_db}.t TO ${user}"
 run_user --query "INSERT INTO ${db}.dist_buf SETTINGS async_insert = 0 VALUES ('dist')"
 ${CLICKHOUSE_CLIENT} --query "OPTIMIZE TABLE ${db}.dist_buf"
@@ -56,64 +56,25 @@ GRANT INSERT(s) ON ${protected_db}.cols TO ${user};
 CREATE TABLE ${db}.dist_cols (s String) ENGINE = Distributed(test_shard_localhost, ${protected_db}, cols);
 CREATE TABLE ${db}.dist_cols_buf (s String) ENGINE = Buffer(${db}, dist_cols, 1, 3600, 3600, 1000000, 1000000, 1000000000, 1000000000);
 EOF
-echo -n "insert accepted:            "
-if run_user --query "INSERT INTO ${db}.dist_cols_buf SETTINGS async_insert = 0 VALUES ('cols')"; then echo "OK"; fi
+run_user --query "INSERT INTO ${db}.dist_cols_buf SETTINGS async_insert = 0 VALUES ('cols')"
 ${CLICKHOUSE_CLIENT} --query "OPTIMIZE TABLE ${db}.dist_cols_buf"
 echo -n "written:                    "; ${CLICKHOUSE_CLIENT} --query "SELECT groupArray((s, extra)) FROM ${protected_db}.cols"
 
 echo "## The local shard of a Distributed destination naming its table without a database"
-# A flush has no current database, whatever the default database of the user: the insert is refused.
+# A flush has no current database, whatever the default database of the user: it cannot resolve the table.
 ${CLICKHOUSE_CLIENT} --multiquery <<EOF
 CREATE TABLE ${protected_db}.t_nodb (s String) ENGINE = MergeTree ORDER BY s;
 GRANT INSERT ON ${protected_db}.t_nodb TO ${shard_user};
 CREATE TABLE ${db}.dist_nodb (s String) ENGINE = Distributed(test_shard_localhost, '', t_nodb);
 CREATE TABLE ${db}.dist_nodb_buf (s String) ENGINE = Buffer(${db}, dist_nodb, 1, 3600, 3600, 1000000, 1000000, 1000000000, 1000000000);
 EOF
-echo -n "insert refused:             "
-if run_shard_user --query "INSERT INTO ${db}.dist_nodb_buf SETTINGS async_insert = 0 VALUES ('nodb')" 2>&1 | grep -q "UNKNOWN_DATABASE"; then
-    echo "OK"
-else
-    echo "UNEXPECTED"
-fi
+run_shard_user --query "INSERT INTO ${db}.dist_nodb_buf SETTINGS async_insert = 0 VALUES ('nodb')"
+echo -n "flush fails:                "
+if ${CLICKHOUSE_CLIENT} --query "OPTIMIZE TABLE ${db}.dist_nodb_buf" 2>&1 | grep -q "UNKNOWN_DATABASE"; then echo "OK"; else echo "UNEXPECTED"; fi
 # A read of a buffer reads its destination too; `total_rows` counts only the rows buffered in it.
-echo -n "nothing buffered:           "
+echo -n "retained:                   "
 ${CLICKHOUSE_CLIENT} --query "SELECT total_rows FROM system.tables WHERE database = '${db}' AND name = 'dist_nodb_buf'"
-${CLICKHOUSE_CLIENT} --query "OPTIMIZE TABLE ${db}.dist_nodb_buf"
 echo -n "not in the user's database: "; ${CLICKHOUSE_CLIENT} --query "SELECT count() FROM ${protected_db}.t_nodb"
-
-echo "## A Distributed destination whose write selects only a remote shard"
-# Shard 1 of test_unavailable_shard is local and shard 2 is not; `insert_shard_id` selects the shard the write goes to.
-${CLICKHOUSE_CLIENT} --multiquery <<EOF
-CREATE TABLE ${db}.dist_remote (s String) ENGINE = Distributed(test_unavailable_shard, ${protected_db}, t);
-CREATE TABLE ${db}.dist_remote_buf (s String) ENGINE = Buffer(${db}, dist_remote, 1, 3600, 3600, 1000000, 1000000, 1000000000, 1000000000);
-ALTER USER ${shard_user} SETTINGS prefer_localhost_replica = 1, insert_shard_id = 2;
-EOF
-echo -n "insert accepted:            "
-if run_shard_user --query "INSERT INTO ${db}.dist_remote_buf SETTINGS async_insert = 0 VALUES ('remote')"; then echo "OK"; fi
-echo -n "buffered:                   "
-${CLICKHOUSE_CLIENT} --query "SELECT total_rows FROM system.tables WHERE database = '${db}' AND name = 'dist_remote_buf'"
-${CLICKHOUSE_CLIENT} --query "ALTER USER ${shard_user} SETTINGS prefer_localhost_replica = 1, insert_shard_id = 1"
-echo -n "local shard selected:       "
-denied run_shard_user --query "INSERT INTO ${db}.dist_remote_buf SETTINGS async_insert = 0 VALUES ('local')"
-# Flushed to the local shard, which the profile of the user selects now.
-${CLICKHOUSE_CLIENT} --query "GRANT INSERT ON ${protected_db}.t TO ${shard_user}"
-${CLICKHOUSE_CLIENT} --query "OPTIMIZE TABLE ${db}.dist_remote_buf"
-echo -n "written once allowed:       "; ${CLICKHOUSE_CLIENT} --query "SELECT groupArray(s) FROM ${protected_db}.t WHERE s IN ('remote', 'local')"
-
-echo "## The local shard of a table created from a table function"
-${CLICKHOUSE_CLIENT} --multiquery <<EOF
-CREATE TABLE ${db}.remote_t AS remote('127.0.0.1', ${protected_db}, t);
-CREATE TABLE ${db}.remote_buf (s String) ENGINE = Buffer(${db}, remote_t, 1, 3600, 3600, 1000000, 1000000, 1000000000, 1000000000);
-EOF
-echo -n "insert denied:              "
-denied run_user --query "INSERT INTO ${db}.remote_buf SETTINGS async_insert = 0 VALUES ('proxy')"
-echo -n "nothing buffered:           "
-${CLICKHOUSE_CLIENT} --query "SELECT total_rows FROM system.tables WHERE database = '${db}' AND name = 'remote_buf'"
-${CLICKHOUSE_CLIENT} --query "GRANT INSERT ON ${protected_db}.t TO ${user}"
-run_user --query "INSERT INTO ${db}.remote_buf SETTINGS async_insert = 0 VALUES ('proxy')"
-${CLICKHOUSE_CLIENT} --query "OPTIMIZE TABLE ${db}.remote_buf"
-echo -n "written once allowed:       "; ${CLICKHOUSE_CLIENT} --query "SELECT groupArray(s) FROM ${protected_db}.t WHERE s = 'proxy'"
-${CLICKHOUSE_CLIENT} --query "REVOKE INSERT ON ${protected_db}.t FROM ${user}"
 
 echo "## A materialized view on the destination writes with the rights of its definer"
 ${CLICKHOUSE_CLIENT} --multiquery <<EOF
@@ -134,9 +95,10 @@ run_user --query "INSERT INTO ${db}.buf_ok SETTINGS async_insert = 0 VALUES ('mv
 ${CLICKHOUSE_CLIENT} --query "OPTIMIZE TABLE ${db}.buf_ok"
 echo -n "written by the view:        "; ${CLICKHOUSE_CLIENT} --query "SELECT groupArray(s) FROM ${protected_db}.mv_ok_dst"
 echo -n "direct insert denied:       "; denied run_user --query "INSERT INTO ${db}.src_no SETTINGS async_insert = 0 VALUES ('mv')"
-echo -n "insert denied:              "; denied run_user --query "INSERT INTO ${db}.buf_no SETTINGS async_insert = 0 VALUES ('mv')"
-echo -n "nothing buffered:           "; ${CLICKHOUSE_CLIENT} --query "SELECT count() FROM ${db}.buf_no"
-# With `materialized_views_ignore_errors` in the profile of the user, the insert and its flush skip the denied view.
+run_user --query "INSERT INTO ${db}.buf_no SETTINGS async_insert = 0 VALUES ('mv')"
+${CLICKHOUSE_CLIENT} --query "OPTIMIZE TABLE ${db}.buf_no" 2>/dev/null
+echo -n "denied by the definer:      "; ${CLICKHOUSE_CLIENT} --query "SELECT count() FROM ${db}.buf_no"
+# With `materialized_views_ignore_errors` in the profile of the user, the flush skips the denied view.
 ignore_user="u_05813_ignore_${CLICKHOUSE_DATABASE}"
 ${CLICKHOUSE_CLIENT} --multiquery <<EOF
 DROP USER IF EXISTS ${ignore_user};
@@ -161,12 +123,11 @@ ${CLICKHOUSE_CLIENT} --query "REVOKE INSERT ON ${protected_db}.t FROM ${user}"
 out=$(run_user --query "OPTIMIZE TABLE ${db}.lost_buf" 2>&1)
 rc=$?
 echo -n "flush succeeds:             "; [ "${rc}" -eq 0 ] && echo "OK" || echo "UNEXPECTED"
-echo -n "error logged:               "; echo "${out}" | grep -q "<Error>.*may no longer write" && echo "OK" || echo "UNEXPECTED"
+echo -n "error logged:               "; echo "${out}" | grep -q "<Error>.*writing them was denied" && echo "OK" || echo "UNEXPECTED"
 echo -n "not written:                "; ${CLICKHOUSE_CLIENT} --query "SELECT countIf(s = 'lost') FROM ${protected_db}.t"
 echo -n "dropped:                    "; ${CLICKHOUSE_CLIENT} --query "SELECT count() FROM ${db}.lost_buf WHERE s = 'lost'"
 
-echo "## A denial that is not about the privileges of the user"
-# A flush rejects AI functions with ACCESS_DENIED although no privilege is missing: the batch is kept.
+echo "## A flush rejects AI functions"
 ${CLICKHOUSE_CLIENT} --multiquery <<EOF
 DROP NAMED COLLECTION IF EXISTS ${nc};
 CREATE NAMED COLLECTION ${nc} AS provider = 'openai', endpoint = 'http://localhost:1/v1/chat/completions', api_key = 'fake-key';
@@ -174,11 +135,8 @@ CREATE TABLE ${db}.ai_dst (x String, CONSTRAINT c CHECK aiFilter(x, 'c', map('cr
 CREATE TABLE ${db}.ai_buf (x String) ENGINE = Buffer(${db}, ai_dst, 1, 3600, 3600, 1000000, 1000000, 1000000000, 1000000000);
 INSERT INTO ${db}.ai_buf SETTINGS async_insert = 0 VALUES ('a');
 EOF
-echo -n "flush denied:               "; denied ${CLICKHOUSE_CLIENT} --query "OPTIMIZE TABLE ${db}.ai_buf"
-echo -n "still buffered:             "; ${CLICKHOUSE_CLIENT} --query "SELECT count() FROM ${db}.ai_buf"
-${CLICKHOUSE_CLIENT} --query "ALTER TABLE ${db}.ai_dst DROP CONSTRAINT c"
-${CLICKHOUSE_CLIENT} --query "OPTIMIZE TABLE ${db}.ai_buf"
-echo -n "written once allowed:       "; ${CLICKHOUSE_CLIENT} --query "SELECT groupArray(x) FROM ${db}.ai_dst"
+${CLICKHOUSE_CLIENT} --query "OPTIMIZE TABLE ${db}.ai_buf" 2>/dev/null
+echo -n "dropped:                    "; ${CLICKHOUSE_CLIENT} --query "SELECT count() FROM ${db}.ai_buf"
 
 ${CLICKHOUSE_CLIENT} --multiquery <<EOF
 DROP TABLE ${db}.mv_ok;

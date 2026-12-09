@@ -33,7 +33,7 @@ ${CLICKHOUSE_CLIENT} --query "OPTIMIZE TABLE ${db}.buf"
 
 ${CLICKHOUSE_CLIENT} --query "SELECT s FROM ${db}.dst ORDER BY s"
 
-# A shard's denial through a materialized view is not about the privileges of the user here: the batch is retained.
+# A shard's denial through a materialized view drops the batch, as any denied flush does.
 mv_user="u_05627_mv_${CLICKHOUSE_DATABASE}"
 ${CLICKHOUSE_CLIENT} --multiquery <<EOF
 DROP USER IF EXISTS ${mv_user};
@@ -48,11 +48,9 @@ GRANT INSERT, SELECT ON ${db}.mv_src TO ${mv_user};
 GRANT INSERT ON ${db}.mv_dist TO ${mv_user};
 EOF
 ${CLICKHOUSE_CLIENT} --user "${mv_user}" --query "INSERT INTO ${db}.mv_buf SETTINGS async_insert = 0 VALUES ('via_view')"
-echo -n "denied by the shard, retained: "
-if ${CLICKHOUSE_CLIENT} --query "OPTIMIZE TABLE ${db}.mv_buf" 2>&1 | grep -q "retained for retry"; then echo "OK"; else echo "UNEXPECTED"; fi
-${CLICKHOUSE_CLIENT} --query "GRANT INSERT ON ${db}.mv_dst TO ${mv_user}"
-${CLICKHOUSE_CLIENT} --query "OPTIMIZE TABLE ${db}.mv_buf"
-${CLICKHOUSE_CLIENT} --query "SELECT 'delivered once allowed', groupArray(s) FROM ${db}.mv_dst"
+${CLICKHOUSE_CLIENT} --query "OPTIMIZE TABLE ${db}.mv_buf" 2>/dev/null
+echo -n "denied by the shard, dropped: "
+${CLICKHOUSE_CLIENT} --query "SELECT (SELECT total_rows FROM system.tables WHERE database = '${db}' AND name = 'mv_buf') + (SELECT count() FROM ${db}.mv_dst)"
 ${CLICKHOUSE_CLIENT} --query "DROP TABLE ${db}.mv"
 
 ${CLICKHOUSE_CLIENT} --query "DROP USER ${user}"

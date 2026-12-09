@@ -7,7 +7,6 @@
 #include <Common/CurrentThread.h>
 #include <Analyzer/TableNode.h>
 #include <Analyzer/Utils.h>
-#include <Interpreters/Cluster.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Databases/DatabasesCommon.h>
@@ -44,9 +43,7 @@
 #include <Storages/AlterCommands.h>
 #include <Storages/ColumnDefault.h>
 #include <Storages/StorageAlias.h>
-#include <Storages/StorageDistributed.h>
 #include <Storages/StorageFactory.h>
-#include <Storages/StorageMaterializedView.h>
 #include <Storages/StorageProxy.h>
 #include <Storages/StorageValues.h>
 #include <Storages/checkAndGetLiteralArgument.h>
@@ -74,7 +71,6 @@
 
 #include <Poco/Net/SocketAddress.h>
 
-#include <span>
 #include <tuple>
 
 
@@ -108,10 +104,7 @@ namespace DB
 namespace Setting
 {
     extern const SettingsBool insert_allow_materialized_columns;
-    extern const SettingsUInt64 insert_shard_id;
     extern const SettingsSeconds lock_acquire_timeout;
-    extern const SettingsBool materialized_views_ignore_errors;
-    extern const SettingsBool prefer_localhost_replica;
     extern const SettingsUInt64 readonly;
 }
 
@@ -130,7 +123,6 @@ namespace ErrorCodes
     extern const int FUNCTION_NOT_ALLOWED;
     extern const int QUERY_IS_PROHIBITED;
     extern const int READONLY;
-    extern const int TOO_DEEP_RECURSION;
 }
 
 namespace FailPoints
@@ -225,101 +217,6 @@ void restoreWriteIdentity(const ContextMutablePtr & insert_context, const Buffer
         insert_context->setForwardedFor(identity.forwarded_for);
     if (identity.normalized_query_hash != 0)
         insert_context->setNormalizedQueryHash(identity.normalized_query_hash);
-}
-
-/// A deeper write is refused: reading the metadata of an `Alias` chain follows it to the end without checks.
-constexpr size_t max_forwarded_insert_depth = 16;
-
-/// Checks, without writing, the `INSERT` privileges that a write into `table` checks on the tables it is forwarded to and
-/// on the targets of dependent materialized views, as the write does. The caller checks `table` itself.
-void checkForwardedInsertAccess(const StoragePtr & table, const ContextPtr & context, size_t depth = 0)
-{
-    if (depth >= max_forwarded_insert_depth)
-        throw Exception(
-            ErrorCodes::TOO_DEEP_RECURSION,
-            "The write into {} is forwarded through more than {} tables, more than can be authorized before writing",
-            table->getStorageID().getNameForLogs(),
-            max_forwarded_insert_depth);
-
-    /// As `InsertDependenciesBuilder` and `StorageMaterializedView::write` check it.
-    const auto check_view_target = [&](const StorageMaterializedView & view)
-    {
-        const auto target = view.tryGetTargetTable();
-        if (!target)
-            return;
-        const auto view_metadata = view.getInMemoryMetadataPtr(context, false);
-        const ContextPtr view_context = view_metadata->getSQLSecurityOverriddenContext(context);
-        if (!view.hasInnerTable() && view_metadata->sql_security_type)
-        {
-            const auto target_metadata = target->getInMemoryMetadataPtr(view_context, false);
-            view_context->checkAccess(AccessType::INSERT, target->getStorageID(), target_metadata->getSampleBlockInsertable().getNames());
-        }
-        checkForwardedInsertAccess(target, view_context, depth + 1);
-    };
-
-    auto & catalog = DatabaseCatalog::instance();
-    /// A write with `materialized_views_ignore_errors` skips the views that fail.
-    if (!context->getSettingsRef()[Setting::materialized_views_ignore_errors])
-    {
-        for (const auto & view_id : catalog.getDependentViews(table->getStorageID()))
-        {
-            const auto view = catalog.tryGetTable(view_id, context);
-            if (const auto * materialized_view = view ? view->as<StorageMaterializedView>() : nullptr)
-                check_view_target(*materialized_view);
-        }
-    }
-
-    StoragePtr next;
-    /// The columns the write into `next` names; none for the whole table.
-    Names next_columns;
-    if (const auto * alias = table->as<StorageAlias>())
-    {
-        next = alias->tryGetTargetTable();
-    }
-    else if (const auto * buffer = table->as<StorageBuffer>())
-    {
-        next = buffer->getDestinationTable();
-    }
-    else if (const auto * materialized_view = table->as<StorageMaterializedView>())
-    {
-        check_view_target(*materialized_view);
-    }
-    else if (const auto * distributed = table->as<StorageDistributed>())
-    {
-        /// `DistributedSink` writes a selected local shard by an `INSERT` into its table.
-        const auto & settings = context->getSettingsRef();
-        const auto & remote_table = distributed->getRemoteTableName();
-        if (settings[Setting::prefer_localhost_replica] && !remote_table.empty())
-        {
-            const auto cluster = distributed->getCluster();
-            auto shards = std::span(cluster->getShardsInfo());
-            if (const UInt64 insert_shard_id = settings[Setting::insert_shard_id])
-                shards = insert_shard_id <= shards.size() ? shards.subspan(insert_shard_id - 1, 1) : shards.last(0);
-            if (std::ranges::any_of(shards, [](const auto & shard) { return shard.isLocal(); }))
-            {
-                next = catalog.tryGetTable(
-                    context->resolveStorageID(StorageID(distributed->getRemoteDatabaseName(), remote_table)), context);
-                /// The nested `INSERT` names the columns `StorageDistributed::write` sends.
-                const auto metadata = distributed->getInMemoryMetadataPtr(context, false);
-                next_columns = settings[Setting::insert_allow_materialized_columns] ? metadata->getSampleBlock().getNames()
-                                                                                    : metadata->getSampleBlockNonMaterialized().getNames();
-            }
-        }
-    }
-    else if (const auto * proxy = dynamic_cast<const StorageProxy *>(table.get()))
-    {
-        /// The same table, which its write does not check again.
-        checkForwardedInsertAccess(proxy->getNested(), context, depth + 1);
-    }
-
-    if (next)
-    {
-        if (next_columns.empty())
-            context->checkAccess(AccessType::INSERT, next->getStorageID());
-        else
-            context->checkAccess(AccessType::INSERT, next->getStorageID(), next_columns);
-        checkForwardedInsertAccess(next, context, depth + 1);
-    }
 }
 
 }
@@ -1132,13 +1029,6 @@ public:
         if (destination)
         {
             getContext()->checkAccess(AccessType::INSERT, destination->getStorageID());
-            /// Refuse what the flush could not write while the user can still be told: a denied flush drops the rows.
-            /// Checked in the flush context, whose settings decide what the flush writes.
-            if (!forwarded_insert_checked)
-            {
-                checkForwardedInsertAccess(destination, storage.makeFlushContext(*write_identity));
-                forwarded_insert_checked = true;
-            }
             destination = DatabaseCatalog::instance().tryGetTable(storage.destination_id, storage.getContext());
             if (destination.get() == &storage)
                 throw Exception(ErrorCodes::INFINITE_LOOP, "Destination table is myself. Write will cause infinite loop.");
@@ -1225,7 +1115,6 @@ private:
     StorageBuffer & storage;
     StorageMetadataPtr metadata_snapshot;
     std::shared_ptr<const BufferWriteIdentity> write_identity;
-    bool forwarded_insert_checked = false;
 
     void insertIntoBuffer(const Block & block, StorageBuffer::Buffer & buffer, int32_t metadata_version)
     {
@@ -1612,32 +1501,19 @@ bool StorageBuffer::flushBuffer(Buffer & buffer, bool check_thresholds, bool loc
     }
 
     Stopwatch watch;
-    ContextPtr flush_context;
     try
     {
-        writeBlockToDestination(block_to_write, getDestinationTable(), buffer.write_identity, /*query_context=*/ nullptr, &flush_context);
+        writeBlockToDestination(block_to_write, getDestinationTable(), buffer.write_identity);
     }
     catch (...)
     {
         ProfileEvents::increment(ProfileEvents::StorageBufferErrorOnFlush);
 
-        /// A block its user may no longer write is dropped rather than wedging the shard: the user or one of their roles
-        /// was dropped, or the write was denied one of their privileges, as recorded in the flush context. Any other
-        /// failure keeps the block for retry.
-        const auto lost_write_access = [&]
-        {
-            const int code = getCurrentExceptionCode();
-            if (!flush_context)
-                return code == ErrorCodes::ACCESS_ENTITY_NOT_FOUND;
-            if (code != ErrorCodes::ACCESS_DENIED && code != ErrorCodes::READONLY && code != ErrorCodes::QUERY_IS_PROHIBITED
-                && code != ErrorCodes::FUNCTION_NOT_ALLOWED)
-                return false;
-            const auto & privileges = flush_context->getQueryPrivilegesInfo();
-            std::lock_guard privileges_lock(privileges.mutex);
-            return !privileges.missing_privileges.empty();
-        };
-
-        if (flushed_under_user_identity && lost_write_access())
+        /// A denied block is dropped rather than retried forever, which would also block the shard for other identities.
+        const int code = getCurrentExceptionCode();
+        const bool denied = code == ErrorCodes::ACCESS_DENIED || code == ErrorCodes::ACCESS_ENTITY_NOT_FOUND
+            || code == ErrorCodes::READONLY || code == ErrorCodes::QUERY_IS_PROHIBITED || code == ErrorCodes::FUNCTION_NOT_ALLOWED;
+        if (flushed_under_user_identity && denied)
         {
             block_settled = true;
             total_writes.rows -= block_rows;
@@ -1645,7 +1521,7 @@ bool StorageBuffer::flushBuffer(Buffer & buffer, bool check_thresholds, bool loc
             tryLogCurrentException(
                 log,
                 fmt::format(
-                    "Discarding {} rows ({} bytes) buffered for destination table {}: the user who inserted them may no longer write them",
+                    "Discarding {} rows ({} bytes) buffered for destination table {}: writing them was denied",
                     block_rows, block_bytes, destination_id.getNameForLogs()));
             return true;
         }
@@ -1669,23 +1545,11 @@ bool StorageBuffer::flushBuffer(Buffer & buffer, bool check_thresholds, bool loc
 }
 
 
-ContextMutablePtr StorageBuffer::makeFlushContext(const BufferWriteIdentity & identity) const
-{
-    auto flush_context = Context::createCopy(getContext());
-    flush_context->makeQueryContext();
-    /// Keeps AI functions rejected in it, as in merges and mutations.
-    flush_context->setBackgroundOperation();
-    restoreWriteIdentity(flush_context, identity);
-    return flush_context;
-}
-
-
 void StorageBuffer::writeBlockToDestination(
     const Block & block,
     StoragePtr table,
     const std::shared_ptr<const BufferWriteIdentity> & write_identity,
-    const Context * query_context,
-    ContextPtr * flush_context)
+    const Context * query_context)
 {
     /// Columns without rows have no identity to be flushed under.
     if (!destination_id || block.rows() == 0)
@@ -1701,16 +1565,17 @@ void StorageBuffer::writeBlockToDestination(
     }
     ServerOwnedMemoryScope temporarily_disable_memory_tracker;
 
-    auto insert_context = makeFlushContext(*write_identity);
-    if (flush_context)
-        *flush_context = insert_context;
+    auto insert_context = Context::createCopy(getContext());
+    insert_context->makeQueryContext();
+    /// Keeps AI functions rejected in it, as in merges and mutations.
+    insert_context->setBackgroundOperation();
+    restoreWriteIdentity(insert_context, *write_identity);
     if (query_context)
         insert_context->shareQueryMaxThreadsSnapshot(*query_context);
 
     /// Before the destination's metadata is read, which would otherwise tell an unauthorized user its real columns from
-    /// absent ones. Access may have changed since the insert.
+    /// absent ones.
     insert_context->checkAccess(AccessType::INSERT, destination_id);
-    checkForwardedInsertAccess(table, insert_context);
 
     auto destination_metadata_snapshot = table->getInMemoryMetadataPtr(insert_context, false);
 
@@ -2152,9 +2017,9 @@ If the set of columns in the Buffer table does not match the set of columns in a
 If the types do not match for one of the columns in the Buffer table and a subordinate table, an error message is entered in the server log, and the buffer is cleared.
 The same happens if the subordinate table does not exist when the buffer is flushed.
 
-Buffered data is flushed on behalf of the user who inserted it. An `INSERT` into a Buffer table therefore requires the `INSERT` privilege on the destination table and on every table the data is forwarded to, such as the destination of a nested Buffer table, the target of an `Alias` table, or the table of a local shard of a `Distributed` table. The definers of the materialized views that write the data further need the privilege on their target tables, as for a direct `INSERT`. Otherwise the `INSERT` fails.
+Buffered data is flushed on behalf of the user who inserted it, so the flush writes only what that user may write, as a direct `INSERT` would: into the destination table, every table the data is forwarded to, such as the destination of a nested Buffer table, the target of an `Alias` table, or the table of a local shard of a `Distributed` table, and, as their definers, the targets of materialized views. An `INSERT` into a Buffer table checks the `INSERT` privilege on the destination table; the rest is checked when the data is flushed.
 
-Access is checked again when the data is flushed, against the access-control state current then, not the state when the data was inserted. If the user who inserted the data no longer has a required privilege by then (a grant was revoked, or the user or one of their roles was dropped), the data is not written. It is dropped without a retry, and an error message is entered in the server log; the query that triggered the flush, if any, does not fail. A missing privilege of a materialized view's definer, or a refusal by a remote shard, keeps the data in the buffer, and the flush is retried.
+Access is checked when the data is flushed, against the access-control state current then, not the state when the data was inserted. If the flush is denied a privilege (for example, a grant was revoked, the user or one of their roles was dropped, or the definer of a materialized view may not write its target), the data is not written. It is dropped without a retry, and an error message is entered in the server log; the query that triggered the flush, if any, does not fail.
 
 If the server is restarted abnormally, the data in the buffer is lost.
 

@@ -2,7 +2,6 @@
 direct insert denied:   OK
 inner buffer denied:    OK
 outer buffer denied:    OK
-buffered row denied:    OK
 nothing buffered:       0
 victim unchanged:       ['original']
 ## Part B: a buffered row its user may no longer write is dropped and does not wedge the shard
@@ -15,13 +14,6 @@ single_b OPTIMIZE: OK
 victim after Part C:    ['from_ok','legit_b','original']
 ## Part D: destinationless buffer keeps rows from different users
 destinationless rows:   ['win_low','win_ok']
-## Part E: a Buffer -> Alias chain does not leak target column names
-real column denied:     OK
-absent column denied:   OK
-partial denied, no leak: OK
-two-alias chain denied: OK
-deep alias chain refused, no leak: OK
-victim after Part E:    ['from_ok','legit_b','original']
 ## Part G: a non-authorization flush failure is retained, and its error is not leaked cross-identity
 retained-failure error is neutral: OK
 batch retained, not discarded:    1
