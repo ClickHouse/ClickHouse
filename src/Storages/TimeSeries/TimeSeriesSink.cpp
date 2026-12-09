@@ -7,10 +7,12 @@
 #include <Columns/ColumnTuple.h>
 #include <Columns/ColumnsNumber.h>
 #include <Common/DateLUTImpl.h>
+#include <Common/SipHash.h>
 #include <Common/logger_useful.h>
 #include <Common/typeid_cast.h>
 #include <Core/DecimalFunctions.h>
 #include <Core/Field.h>
+#include <Core/Settings.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeMap.h>
@@ -18,15 +20,27 @@
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypesDecimal.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/ExpressionActions.h>
+#include <Interpreters/InsertDependenciesBuilder.h>
 #include <Interpreters/InterpreterInsertQuery.h>
 #include <Interpreters/addMissingDefaults.h>
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTInsertQuery.h>
+#include <Processors/Executors/PushingAsyncPipelineExecutor.h>
 #include <Processors/Executors/PushingPipelineExecutor.h>
 #include <Storages/ColumnsDescription.h>
+#include <Storages/MergeTree/MergeTreeData.h>
+#include <Storages/MergeTree/MergeTreePartition.h>
+#include <Storages/ObjectStorage/StorageObjectStorage.h>
+#include <Storages/ObjectStorage/StorageObjectStorageCluster.h>
+#include <Storages/StorageAlias.h>
+#include <Storages/StorageFile.h>
+#include <Storages/StorageMaterializedView.h>
+#include <Storages/StorageProxy.h>
 #include <Storages/StorageTimeSeries.h>
+#include <Storages/StorageURL.h>
 #include <Storages/TimeSeries/TimeSeriesColumnNames.h>
 #include <DataTypes/TimeSeries/TimeSeriesDuplicateTimestampRule.h>
 #include <DataTypes/TimeSeries/TimeSeriesHistogramsColumns.h>
@@ -1000,13 +1014,54 @@ namespace
         return metric_families_block;
     }
 
+    /// True when every row belongs to one partition of a MergeTree target.
+    /// One part does not commit an earlier part during consume.
+    bool blockIsOneMergeTreePartition(const StoragePtr & storage, const Block & block, ContextPtr context)
+    {
+        auto merge_tree = castStorage<MergeTreeData>(storage, DeferredTable::Load);
+        if (!merge_tree)
+            return false;
+
+        auto metadata = merge_tree->getInMemoryMetadataPtr(context, false);
+        if (!metadata->hasPartitionKey())
+            return true;
+
+        const auto adjusted_partition_key = MergeTreePartition::adjustPartitionKey(metadata, context);
+        for (const auto & required_column : adjusted_partition_key.expression->getRequiredColumns())
+        {
+            if (!block.has(required_column))
+                return false;
+        }
+
+        Block block_copy = block;
+        const auto partition_columns = MergeTreePartition::executePartitionByExpression(metadata, block_copy, context);
+        for (const auto & element : partition_columns)
+        {
+            const auto column = block_copy.getColumnOrSubcolumnByName(element.name).column;
+            if (!column->hasEqualValues())
+                return false;
+        }
+        return true;
+    }
+
 }
 
 
 void TimeSeriesSink::TargetPipeline::push(Block block) const
 {
     converting_actions->execute(block);
-    executor->push(std::move(block));
+    if (async_executor)
+        async_executor->push(std::move(block));
+    else
+        executor->push(std::move(block));
+}
+
+void TimeSeriesSink::TargetPipeline::finish() const
+{
+    if (async_executor)
+        async_executor->finish();
+    else
+        executor->finish();
 }
 
 TimeSeriesSink::TargetPipeline::~TargetPipeline()
@@ -1014,11 +1069,14 @@ TimeSeriesSink::TargetPipeline::~TargetPipeline()
     /// On cancellation without an exception (e.g. `KILL QUERY`) neither
     /// `onFinish` nor `onException` runs, leaving the executor started but unfinished.
     /// Cancel it so `~PushingPipelineExecutor`'s finished-or-unwinding invariant holds.
-    if (executor)
+    if (async_executor || executor)
     {
         try
         {
-            executor->cancel();
+            if (async_executor)
+                async_executor->cancel();
+            else
+                executor->cancel();
         }
         catch (...)
         {
@@ -1028,8 +1086,69 @@ TimeSeriesSink::TargetPipeline::~TargetPipeline()
 }
 
 
+namespace
+{
+
+String contentHashForDedupToken(const Block & block)
+{
+    SipHash hash;
+    const size_t rows = block.rows();
+    for (const auto & column : block.getColumns())
+    {
+        auto dense = column->convertToFullIfWrapped();
+        dense->updateHashWithValueRange(0, rows, hash);
+    }
+    const auto value = hash.get128();
+    return fmt::format("{}_{}", value.items[0], value.items[1]);
+}
+
+bool storageNeedsSingleInsertStream(const StoragePtr & storage, const ContextPtr & context, size_t depth = 0)
+{
+    if (!storage || depth > max_storage_proxy_depth)
+        return true;
+    for (const auto & view_id : DatabaseCatalog::instance().getDependentViews(storage->getStorageID()))
+    {
+        auto view_storage = DatabaseCatalog::instance().tryGetTable(view_id, context);
+        if (!view_storage || storageNeedsSingleInsertStream(view_storage, context, depth + 1))
+            return true;
+    }
+    if (const auto * alias = castStorage<StorageAlias>(storage, DeferredTable::Load).get())
+        return storageNeedsSingleInsertStream(alias->tryGetTargetTable(), context, depth + 1);
+    if (const auto * view = castStorage<StorageMaterializedView>(storage, DeferredTable::Load).get())
+    {
+        auto target = view->tryGetTargetTable();
+        if (!target)
+            return !context->getSettingsRef().get("ignore_materialized_views_with_dropped_target_table").safeGet<bool>();
+        return storageNeedsSingleInsertStream(target, context, depth + 1);
+    }
+    return castStorage<StorageFile>(storage, DeferredTable::Load) != nullptr
+        || castStorage<IStorageURLBase>(storage, DeferredTable::Load) != nullptr
+        || castStorage<StorageObjectStorage>(storage, DeferredTable::Load) != nullptr
+        || castStorage<StorageObjectStorageCluster>(storage, DeferredTable::Load) != nullptr;
+}
+
+}
+
+
+bool TimeSeriesSink::blockFitsInsertLimits(const Block & block) const
+{
+    const auto & settings = getContext()->getSettingsRef();
+    const auto max_rows = settings.get("max_insert_block_size").safeGet<UInt64>();
+    const auto max_bytes = settings.get("max_insert_block_size_bytes").safeGet<UInt64>();
+    return block.rows() <= max_rows && (max_bytes == 0 || block.bytes() <= max_bytes);
+}
+
+bool TimeSeriesSink::targetCanDelayCommit(ViewTarget::Kind kind, const Block & block) const
+{
+    if (!blockFitsInsertLimits(block))
+        return false;
+    auto storage = time_series_storage.getTargetTable(kind, getContext());
+    return blockIsOneMergeTreePartition(storage, block, getContext())
+        && DatabaseCatalog::instance().getDependentViews(storage->getStorageID()).empty();
+}
+
 std::unique_ptr<TimeSeriesSink::TargetPipeline> TimeSeriesSink::createTargetPipeline(
-    ViewTarget::Kind kind, const Block & header)
+    ViewTarget::Kind kind, const Block & header, bool use_async_executor, bool delay_commit, const Block * block)
 {
     auto pipeline = std::make_unique<TargetPipeline>();
 
@@ -1043,8 +1162,41 @@ std::unique_ptr<TimeSeriesSink::TargetPipeline> TimeSeriesSink::createTargetPipe
         columns_ast->children.emplace_back(make_intrusive<ASTIdentifier>(name));
     insert_query->columns = columns_ast;
 
-    pipeline->context = Context::createCopy(getContext());
-    pipeline->context->setCurrentQueryId(fmt::format("{}:{}", getContext()->getCurrentQueryId(), kind));
+    pipeline->context = Context::createCopy(insert_context);
+    pipeline->context->setCurrentQueryId(
+        fmt::format("{}:{}:{}", getContext()->getCurrentQueryId(), kind, ++target_pipeline_sequence));
+
+    const auto user_token = getContext()->getSettingsRef().get("insert_deduplication_token").safeGet<String>();
+    if (block && !user_token.empty())
+    {
+        pipeline->context->setSetting("insert_deduplication_token", Field(fmt::format("{}_{}", user_token, input_block_index)));
+    }
+    else if (block && input_block_index > 1)
+    {
+        auto target_storage = time_series_storage.getTargetTable(kind, getContext());
+        if (InsertDependenciesBuilder::storageDeduplicatesBlocksOnInsert(target_storage)
+            || !DatabaseCatalog::instance().getDependentViews(target_table_id).empty()
+            || InsertDependenciesBuilder::forwardedInsertReachesDependentView(target_storage))
+        {
+            pipeline->context->setSetting(
+                "insert_deduplication_token",
+                Field(fmt::format("{}_{}", contentHashForDedupToken(*block), input_block_index)));
+        }
+    }
+
+    if (block)
+    {
+        /// The outer insert already applied the minimum block size, so the inner squash only enforces the strict maximum.
+        pipeline->context->setSetting("min_insert_block_size_rows", Field(UInt64(0)));
+        pipeline->context->setSetting("min_insert_block_size_bytes", Field(UInt64(0)));
+    }
+
+    if (delay_commit)
+    {
+        /// A pushed block stays uncommitted until finish, including when the outer insert commits each block early.
+        pipeline->context->setSetting("input_format_max_block_wait_ms", Field(UInt64(0)));
+        pipeline->context->setSetting("wait_for_part_commit_in_dependent_materialized_views", false);
+    }
 
     InterpreterInsertQuery interpreter(
         insert_query,
@@ -1055,14 +1207,26 @@ std::unique_ptr<TimeSeriesSink::TargetPipeline> TimeSeriesSink::createTargetPipe
         async_insert);
 
     pipeline->io = interpreter.execute();
-    pipeline->executor = std::make_unique<PushingPipelineExecutor>(pipeline->io.pipeline);
-    pipeline->executor->start();
+
+    const Block * target_header = nullptr;
+    if (use_async_executor && pipeline->io.pipeline.getNumThreads() > 1)
+    {
+        /// The outer insert already reports the read progress of these rows.
+        pipeline->async_executor = std::make_unique<PushingAsyncPipelineExecutor>(pipeline->io.pipeline, /* report_read_progress= */ false);
+        pipeline->async_executor->start();
+        target_header = &pipeline->async_executor->getHeader();
+    }
+    else
+    {
+        pipeline->executor = std::make_unique<PushingPipelineExecutor>(pipeline->io.pipeline);
+        pipeline->executor->start();
+        target_header = &pipeline->executor->getHeader();
+    }
 
     /// Precompute converting actions from our source block types to the pipeline's expected types.
-    const Block & target_header = pipeline->executor->getHeader();
     auto converting_dag = ActionsDAG::makeConvertingActions(
         header.getColumnsWithTypeAndName(),
-        target_header.getColumnsWithTypeAndName(),
+        target_header->getColumnsWithTypeAndName(),
         ActionsDAG::MatchColumnsMode::Name,
         pipeline->context);
     pipeline->converting_actions = std::make_shared<ExpressionActions>(
@@ -1113,6 +1277,9 @@ void TimeSeriesSink::initPipelines()
     if (pipelines_initialized)
         return;
 
+    insert_context = Context::createCopy(getContext());
+    insert_context->enableInsertTableAdmission();
+
     if (insert_tags_and_samples)
         initTagsAndSamplesPipelines();
 
@@ -1128,6 +1295,7 @@ void TimeSeriesSink::consume(Chunk & chunk)
     if (!chunk.getNumRows())
         return;
 
+    ++input_block_index;
     initPipelines();
 
     Block block = getHeader().cloneWithColumns(chunk.getColumns());
@@ -1249,7 +1417,10 @@ void TimeSeriesSink::initTagsAndSamplesPipelines()
             tags_header.insert(column);
     }
 
-    tags_pipeline = createTargetPipeline(ViewTarget::Tags, tags_header);
+    bool persistent = storageNeedsSingleInsertStream(tags_target, getContext());
+    tags_pipeline_header = std::move(tags_header);
+    if (persistent)
+        tags_pipeline = createTargetPipeline(ViewTarget::Tags, tags_pipeline_header);
     tags_deduplication_cache = time_series_storage.getTagsDeduplicationCache();
 
     /// The time ranges table (if any) receives the time range of every time series with samples.
@@ -1261,7 +1432,10 @@ void TimeSeriesSink::initTagsAndSamplesPipelines()
         time_ranges_header.insert(ColumnWithTypeAndName{id_type, TimeSeriesColumnNames::ID});
         time_ranges_header.insert(ColumnWithTypeAndName{timestamp_type, TimeSeriesColumnNames::MinTime});
         time_ranges_header.insert(ColumnWithTypeAndName{timestamp_type, TimeSeriesColumnNames::MaxTime});
-        time_ranges_pipeline = createTargetPipeline(ViewTarget::TimeRanges, time_ranges_header);
+        time_ranges_pipeline_header = std::move(time_ranges_header);
+        persistent = persistent || storageNeedsSingleInsertStream(time_series_storage.getTargetTable(ViewTarget::TimeRanges, getContext()), getContext());
+        if (persistent)
+            time_ranges_pipeline = createTargetPipeline(ViewTarget::TimeRanges, time_ranges_pipeline_header);
     }
 
     /// Build source header for samples block.
@@ -1307,11 +1481,15 @@ void TimeSeriesSink::initTagsAndSamplesPipelines()
         if (time_series_storage.hasTarget(ViewTarget::RecentSamples))
             recent_samples_bucket_step = Decimal64(0);
     }
-    samples_pipeline = createTargetPipeline(ViewTarget::Samples, samples_header);
+    samples_pipeline_header = std::move(samples_header);
+    persistent = persistent || storageNeedsSingleInsertStream(time_series_storage.getTargetTable(ViewTarget::Samples, getContext()), getContext());
+    if (persistent)
+        samples_pipeline = createTargetPipeline(ViewTarget::Samples, samples_pipeline_header);
 
     /// The recent samples table (if any) receives every sample too, but its buckets can have another step.
-    if (time_series_storage.hasTarget(ViewTarget::RecentSamples))
-        recent_samples_pipeline = createTargetPipeline(ViewTarget::RecentSamples, samples_header);
+    if (time_series_storage.hasTarget(ViewTarget::RecentSamples)
+        && (persistent || storageNeedsSingleInsertStream(time_series_storage.getTargetTable(ViewTarget::RecentSamples, getContext()), getContext())))
+        recent_samples_pipeline = createTargetPipeline(ViewTarget::RecentSamples, samples_pipeline_header);
 }
 
 
@@ -1467,6 +1645,18 @@ void TimeSeriesSink::consumeTagsAndSamples(const Block & block)
         return;
     }
 
+    if (num_time_series < block.rows())
+    {
+        for (size_t i = 0; i < filter.size(); ++i)
+        {
+            if (filter[i])
+                continue;
+            checkNoSamplesWithoutTimeSeries(ts_offsets[i] - (i ? ts_offsets[i - 1] : 0), "samples");
+            if (histograms)
+                checkNoSamplesWithoutTimeSeries((*histograms->outer_offsets)[i] - (i ? (*histograms->outer_offsets)[i - 1] : 0), "histogram samples");
+        }
+    }
+
     total_samples += total_histograms;
 
     const auto & tags_tuple = assert_cast<const ColumnTuple &>(tags_map_nested.getData());
@@ -1482,6 +1672,75 @@ void TimeSeriesSink::consumeTagsAndSamples(const Block & block)
 
     /// The identifiers are also used for the time ranges and the samples blocks below.
     ColumnPtr id_column = tags_block.getByName(TimeSeriesColumnNames::ID).column;
+
+    if (!tags_pipeline)
+    {
+        TimeSeriesDeduplicationCache::PendingRows local_pending_tags;
+        if (tags_deduplication_cache)
+            tags_block = tags_deduplication_cache->filterOutWrittenRows(
+                tags_block, /* key_column_index = */ tags_block.getPositionByName(TimeSeriesColumnNames::ID), local_pending_tags);
+
+        std::optional<Block> time_ranges_block;
+        if (!time_ranges_pipeline_header.empty() && total_samples)
+        {
+            std::vector<TimestampsArray> timestamps_arrays{{ts_offsets, ts_timestamps}};
+            if (histograms)
+                timestamps_arrays.push_back({*histograms->outer_offsets, histograms->timestamps});
+            Block candidate = makeTimeRangesBlock(filter, *id_column, id_type, timestamps_arrays, timestamp_type, num_time_series);
+            if (candidate.rows())
+                time_ranges_block = std::move(candidate);
+        }
+
+        const bool has_tags = tags_block.rows() > 0;
+        const bool overlap_time_ranges = time_ranges_block && !time_ranges_pipeline
+            && (!has_tags || (blockFitsInsertLimits(tags_block) && targetCanDelayCommit(ViewTarget::TimeRanges, *time_ranges_block)));
+
+        std::unique_ptr<TargetPipeline> tags;
+        if (has_tags)
+        {
+            tags = createTargetPipeline(
+                ViewTarget::Tags, tags_pipeline_header, /* use_async_executor= */ overlap_time_ranges || total_samples > 0, /* delay_commit= */ false, &tags_block);
+            tags->push(std::move(tags_block));
+        }
+
+        std::unique_ptr<TargetPipeline> time_ranges;
+        if (overlap_time_ranges)
+        {
+            time_ranges = createTargetPipeline(
+                ViewTarget::TimeRanges, time_ranges_pipeline_header, /* use_async_executor= */ has_tags || total_samples > 0, /* delay_commit= */ has_tags, &*time_ranges_block);
+            time_ranges->push(std::move(*time_ranges_block));
+        }
+
+        std::optional<SamplesBlocks> samples_blocks;
+        if (total_samples)
+            samples_blocks = makeSamplesBlocks(
+                filter, *id_column, id_type, ts_timestamps, timestamp_type, ts_values, value_type, ts_offsets, total_samples,
+                histograms, histograms_array_type, samples_bucket_step, recent_samples_bucket_step);
+
+        /// Tags commit before time ranges; if `tags->finish` throws, `time_ranges` cancels without committing.
+        if (tags)
+        {
+            tags->finish();
+            if (tags_deduplication_cache && !local_pending_tags.empty())
+                tags_deduplication_cache->markRowsAsWritten(std::move(local_pending_tags));
+        }
+
+        if (time_ranges)
+            time_ranges->finish();
+        else if (time_ranges_block && time_ranges_pipeline)
+            time_ranges_pipeline->push(std::move(*time_ranges_block));
+        else if (time_ranges_block)
+        {
+            time_ranges = createTargetPipeline(
+                ViewTarget::TimeRanges, time_ranges_pipeline_header, /* use_async_executor= */ false, /* delay_commit= */ false, &*time_ranges_block);
+            time_ranges->push(std::move(*time_ranges_block));
+            time_ranges->finish();
+        }
+
+        if (samples_blocks)
+            writeSamplesAndRecent(std::move(samples_blocks->samples_block), std::move(samples_blocks->recent_samples_block));
+        return;
+    }
 
     /// Step 3. Push the tags block without the time series already written to the "tags" table.
     if (tags_deduplication_cache)
@@ -1524,6 +1783,45 @@ void TimeSeriesSink::consumeTagsAndSamples(const Block & block)
         samples_pipeline->push(std::move(samples_blocks.samples_block));
         if (samples_blocks.recent_samples_block)
             recent_samples_pipeline->push(std::move(*samples_blocks.recent_samples_block));
+    }
+}
+
+
+void TimeSeriesSink::writeSamplesAndRecent(Block samples_block, std::optional<Block> recent_samples_block)
+{
+    if (!samples_pipeline && !recent_samples_pipeline && blockFitsInsertLimits(samples_block) && recent_samples_block
+        && targetCanDelayCommit(ViewTarget::RecentSamples, *recent_samples_block))
+    {
+        auto samples = createTargetPipeline(
+            ViewTarget::Samples, samples_pipeline_header, /* use_async_executor= */ true, /* delay_commit= */ false, &samples_block);
+        samples->push(samples_block);
+        auto recent = createTargetPipeline(
+            ViewTarget::RecentSamples, samples_pipeline_header, /* use_async_executor= */ true, /* delay_commit= */ true, &*recent_samples_block);
+        recent->push(std::move(*recent_samples_block));
+        /// Samples commit first. If this throws, `recent` is destroyed without `finish` and does not commit.
+        samples->finish();
+        recent->finish();
+        return;
+    }
+
+    if (samples_pipeline)
+        samples_pipeline->push(std::move(samples_block));
+    else
+    {
+        auto samples = createTargetPipeline(
+            ViewTarget::Samples, samples_pipeline_header, /* use_async_executor= */ false, /* delay_commit= */ false, &samples_block);
+        samples->push(std::move(samples_block));
+        samples->finish();
+    }
+
+    if (recent_samples_block && recent_samples_pipeline)
+        recent_samples_pipeline->push(std::move(*recent_samples_block));
+    else if (recent_samples_block)
+    {
+        auto recent = createTargetPipeline(
+            ViewTarget::RecentSamples, samples_pipeline_header, /* use_async_executor= */ false, /* delay_commit= */ false, &*recent_samples_block);
+        recent->push(std::move(*recent_samples_block));
+        recent->finish();
     }
 }
 

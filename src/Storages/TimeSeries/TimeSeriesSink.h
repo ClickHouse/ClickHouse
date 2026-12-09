@@ -19,6 +19,7 @@ namespace DB
 class StorageTimeSeries;
 class ExpressionActions;
 class IColumn;
+class PushingAsyncPipelineExecutor;
 class PushingPipelineExecutor;
 struct TimeSeriesSettings;
 using TimeSeriesSettingsPtr = std::shared_ptr<const TimeSeriesSettings>;
@@ -51,15 +52,18 @@ public:
     void onPipelineFinished() override;
 
 private:
-    /// A persistent pipeline for inserting blocks into one target table.
+    /// A pipeline for inserting blocks into one target table.
+    /// Exactly one of `executor` and `async_executor` is set.
     struct TargetPipeline
     {
         ContextMutablePtr context;
         BlockIO io;
         std::unique_ptr<PushingPipelineExecutor> executor;
+        std::unique_ptr<PushingAsyncPipelineExecutor> async_executor;
         std::shared_ptr<ExpressionActions> converting_actions;
 
         void push(Block block) const;
+        void finish() const;
         ~TargetPipeline();
     };
 
@@ -67,7 +71,14 @@ private:
     void initPipelines();
     void initTagsAndSamplesPipelines();
     void initMetricFamiliesPipeline();
-    std::unique_ptr<TargetPipeline> createTargetPipeline(ViewTarget::Kind kind, const Block & header);
+    bool blockFitsInsertLimits(const Block & block) const;
+    bool targetCanDelayCommit(ViewTarget::Kind kind, const Block & block) const;
+    /// `delay_commit` keeps pushed blocks uncommitted until `finish`.
+    std::unique_ptr<TargetPipeline> createTargetPipeline(
+        ViewTarget::Kind kind, const Block & header, bool use_async_executor = false, bool delay_commit = false, const Block * block = nullptr);
+
+    /// Commits the samples block, then the recent samples block when one is present.
+    void writeSamplesAndRecent(Block samples_block, std::optional<Block> recent_samples_block);
 
     void consumeTagsAndSamples(const Block & block);
     void consumeMetricFamilies(const Block & block);
@@ -123,6 +134,10 @@ private:
     Decimal64 samples_bucket_step{0};
     std::optional<Decimal64> recent_samples_bucket_step;
 
+    Block tags_pipeline_header;
+    Block time_ranges_pipeline_header;
+    Block samples_pipeline_header;
+
     /// The type of the `histograms` column of the samples blocks (see `TimeSeriesHistogramsColumns::makeHistogramsArrayType`) and
     /// the `native_histogram_bucket_limit` setting. Set when `has_histograms_column` is set; only the type is used when
     /// `insert_histograms` is not.
@@ -134,6 +149,10 @@ private:
     std::unique_ptr<TargetPipeline> samples_pipeline;
     std::unique_ptr<TargetPipeline> recent_samples_pipeline;
     std::unique_ptr<TargetPipeline> metric_families_pipeline;
+
+    ContextMutablePtr insert_context;
+    size_t target_pipeline_sequence = 0;
+    size_t input_block_index = 0;
 
     /// Skip the rows already written to the "tags" and "metric families" tables, null if the corresponding cache is disabled.
     TimeSeriesDeduplicationCachePtr tags_deduplication_cache;
