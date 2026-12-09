@@ -42,7 +42,7 @@ struct ArraySizes
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Column {} is neither an array nor array sizes: {}", name, column.dumpStructure());
     }
 
-    UInt64 operator[](size_t row) const { return offsets ? (*offsets)[row] - (*offsets)[row - 1] : (*sizes)[row]; }
+    UInt64 operator[](size_t row) const { return offsets ? (*offsets)[row] - (*offsets)[static_cast<ssize_t>(row) - 1] : (*sizes)[row]; }
 
     const ColumnArray::Offsets * offsets = nullptr;
     const ColumnUInt64::Container * sizes = nullptr;
