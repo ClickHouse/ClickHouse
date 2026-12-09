@@ -7,6 +7,9 @@
 #include <Interpreters/Context.h>
 #include <Disks/DiskFromAST.h>
 #include <Disks/IStoragePolicy.h>
+#include <Compression/CompressionFactory.h>
+#include <Compression/ICompressionCodec.h>
+#include <DataTypes/Serializations/ISerialization.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Databases/IDatabase.h>
 #include <Interpreters/DDLTask.h>
@@ -21,6 +24,7 @@
 #include <Common/MemoryTrackerUtils.h>
 #include <Common/StringUtils.h>
 #include <Common/logger_useful.h>
+#include <Common/quoteString.h>
 #include <Core/Settings.h>
 #include <IO/WriteHelpers.h>
 #include <Interpreters/StorageID.h>
@@ -60,6 +64,30 @@ void checkAllTypesAreAllowedInTable(const NamesAndTypesList & names_and_types)
     for (const auto & elem : names_and_types)
         if (elem.type->cannotBeStoredInTables())
             throw Exception(ErrorCodes::DATA_TYPE_CANNOT_BE_USED_IN_TABLES, "Data type {} of column '{}' cannot be used in tables", elem.type->getName(), elem.name);
+}
+
+
+namespace
+{
+
+/// Whether `codec` encrypts any stream of `type`, each selected as `MergeTree` writes it: a structural stream keeps
+/// only the generic codecs, see `MergeTreeDataPartWriterOnDisk::getSubstreamCodec`.
+bool isEncryptingCodec(const ASTPtr & codec, const DataTypePtr & type)
+{
+    bool result = false;
+    ISerialization::StreamCallback callback = [&](const auto & substream_path)
+    {
+        if (result)
+            return;
+        const bool is_data_substream = ISerialization::isSpecialCompressionAllowed(substream_path);
+        result = CompressionCodecFactory::instance().get(
+            codec, is_data_substream ? substream_path.back().data.type.get() : nullptr, /*current_default=*/ nullptr,
+            /*only_generic=*/ !is_data_substream)->isEncryption();
+    };
+    type->getDefaultSerialization()->enumerateStreams(callback, type);
+    return result;
+}
+
 }
 
 
@@ -264,6 +292,8 @@ void StorageFactory::checkEngineFeatures(
             "TTL clause",
             [](StorageFeatures features) { return features.supports_ttl; });
 
+    checkEncryptionCodecsAreApplied(name, columns, mode, query, local_context);
+
     if (query.columns_list && query.columns_list->indices && !query.columns_list->indices->children.empty())
         check_feature(
             "skipping indices",
@@ -278,6 +308,23 @@ void StorageFactory::checkEngineFeatures(
         check_feature(
             "SQL SECURITY clause",
             [](StorageFeatures features) { return features.supports_sql_security; });
+}
+
+
+void StorageFactory::checkEncryptionCodecsAreApplied(const String & engine_name, const ColumnsDescription & columns,
+    LoadingStrictnessLevel mode, const ASTCreateQuery & query, const ContextPtr & local_context) const
+{
+    auto it = storages.find(engine_name);
+    if (it == storages.end() || !it->second.features.stores_data_on_disk || it->second.features.applies_column_codecs)
+        return;
+    /// A refresh re-creates the inner table of a view from its stored definition.
+    if (isReplayedTableDefinition(mode, query, local_context) || local_context->getParentTable())
+        return;
+    for (const auto & column : columns)
+        if (column.codec && columns.hasPhysical(column.name) && isEncryptingCodec(column.codec, column.type))
+            throw Exception(ErrorCodes::ILLEGAL_COLUMN,
+                "Engine {} doesn't support the encryption codec of column {}, because it doesn't apply column codecs",
+                engine_name, backQuote(column.name));
 }
 
 

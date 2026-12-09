@@ -3242,6 +3242,16 @@ Most engines including the "\*MergeTree" family create index files on disk witho
 </Note>
 
 <Note>
+`MergeTree`, `Log` and `TinyLog` tables encrypt the column with these codecs.
+Since version 26.12, other table engines that store data on disk refuse them, because they would store the column unencrypted:
+
+- `StripeLog`
+- `Set` and `Join`
+- `File`
+- `EmbeddedRocksDB`
+</Note>
+
+<Note>
 If you perform a SELECT query mentioning a specific value in an encrypted column (such as in its WHERE clause), the value may appear in [system.query_log](/reference/system-tables/query_log). You may want to disable the logging.
 </Note>
 

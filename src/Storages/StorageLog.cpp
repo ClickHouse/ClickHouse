@@ -1481,6 +1481,7 @@ void registerStorageLog(StorageFactory & factory)
         .supports_settings = true,
         .has_builtin_setting_fn = StorageLogSettings::hasBuiltin,
         .stores_data_on_disk = true,
+        .applies_column_codecs = true,
         .supports_temporary = true,
     };
 
