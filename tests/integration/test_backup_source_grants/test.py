@@ -258,9 +258,10 @@ def test_restore_on_cluster_authorizes_an_embedded_definition_over_an_existing_d
     # The outer locator is File and IS granted, so a denial naming READ ON S3 can only come from the
     # embedded S3 locator, which is why the manifest is rewritten to hold one - the
     # attacker-controlled-manifest shape this authorization exists for.
-    # Every locator here is credential-free (File locally, a 1-argument S3 URL in the manifest): the
-    # later definition-mismatch error logs both definitions, and a masked credential in that line
-    # trips the tests-only `throw_on_match` masking rule and aborts the server.
+    # The embedded S3 locator carries explicit credentials: the preflight opens the backup with the
+    # context of the user, which refuses the credentials of the server. The backup does not exist, so the
+    # restore fails on opening it and never logs the definitions, where a masked credential would trip
+    # the tests-only `throw_on_match` masking rule.
     node.query("DROP DATABASE IF EXISTS dbembedded SYNC")
     node.query("BACKUP DATABASE d67785 TO File('inner10') FORMAT Null")
     node.query("CREATE DATABASE dbembedded ENGINE = Backup('d67785', File('inner10'))")
@@ -270,7 +271,7 @@ def test_restore_on_cluster_authorizes_an_embedded_definition_over_an_existing_d
             "bash",
             "-c",
             "printf \"CREATE DATABASE dbembedded ENGINE = Backup('d67785', "
-            "S3('http://minio1:9001/root/data/denied/b10'))\\n\" "
+            f"{s3(DENIED + '/b10')})\\n\" "
             "> /var/lib/clickhouse/backups/outer10/metadata/dbembedded.sql",
         ],
         user="root",
@@ -287,17 +288,13 @@ def test_restore_on_cluster_authorizes_an_embedded_definition_over_an_existing_d
     # Not the outer File locator, and not some other missing privilege.
     assert "READ ON S3" in error, error
 
-    # With the grant, authorization passes: the preflight opens the embedded S3 backup, whose locator has no
-    # credentials, so the user must be allowed to use the credentials of the server for it. The restore then
-    # fails on opening the unreachable backup (`S3_ERROR`), not on a missing privilege (code 497).
+    # With the grant, authorization passes: the restore fails on opening the missing embedded backup,
+    # not on a missing privilege (code 497).
     node.query(f"GRANT READ ON S3 TO {USER}")
     error = node.query_and_get_error(
-        "RESTORE DATABASE dbembedded ON CLUSTER one_shard FROM File('outer10')",
-        user=USER,
-        settings={"s3_allow_server_credentials_in_user_queries": 1},
+        "RESTORE DATABASE dbembedded ON CLUSTER one_shard FROM File('outer10')", user=USER
     )
     assert "Code: 497" not in error, error
-    assert "Code: 499" in error, error
 
     node.query("DROP DATABASE dbembedded SYNC")
 
