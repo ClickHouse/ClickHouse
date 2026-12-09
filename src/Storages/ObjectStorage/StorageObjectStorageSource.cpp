@@ -2437,11 +2437,6 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
             filter_info = filter_info_with_row_numbers;
         }
 
-        /// A per-file copy with the PREWHERE of the read measures its steps together with the other files of the read.
-        if (filter_info && format_filter_info && filter_info != format_filter_info && filter_info->prewhere_info
-            && filter_info->prewhere_info == format_filter_info->prewhere_info)
-            filter_info->sharePrewhereStepOrder(*format_filter_info);
-
         /// When PREWHERE / row-level filter is stripped from `format_filter_info` (i.e. the
         /// actual file format doesn't support PREWHERE), the format reader will not produce
         /// the input columns of those filters in its output: `read_from_format_info.format_header`
@@ -2536,6 +2531,11 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
                 filter_info = filter_info_for_header;
             }
         }
+
+        /// A per-file copy with the PREWHERE of the read measures its steps together with the other files of the read.
+        if (filter_info && format_filter_info && filter_info != format_filter_info && filter_info->prewhere_info
+            && filter_info->prewhere_info == format_filter_info->prewhere_info)
+            filter_info->sharePrewhereStepOrder(*format_filter_info);
 
         chassert(object_info->getObjectMetadata().has_value());
 
