@@ -126,6 +126,7 @@
 #include <Dictionaries/Embedded/GeoDictionariesLoader.h>
 #include <Interpreters/EmbeddedDictionaries.h>
 #include <Interpreters/ExternalDictionariesLoader.h>
+#include <Functions/AI/AICallResultCache.h>
 #include <Functions/AI/AIQuotaTracker.h>
 #include <Functions/UserDefined/ExternalUserDefinedExecutableFunctionsLoader.h>
 #include <Functions/UserDefined/IUserDefinedSQLObjectsStorage.h>
@@ -805,6 +806,7 @@ struct ContextSharedPart : boost::noncopyable
     mutable TextIndexHeaderCachePtr text_index_header_cache TSA_GUARDED_BY(mutex);  /// Cache of deserialized text index headers.
     mutable TextIndexPostingsCachePtr text_index_postings_cache TSA_GUARDED_BY(mutex);  /// Cache of deserialized text index posting lists.
     mutable QueryConditionCachePtr query_condition_cache TSA_GUARDED_BY(mutex);       /// Cache of matching marks for predicates
+    mutable AICallResultCachePtr ai_call_result_cache TSA_GUARDED_BY(mutex);  /// Cache of AI provider responses
     mutable EncryptionHeaderCachePtr encryption_header_cache TSA_GUARDED_BY(mutex);   /// Cache of raw encryption-header bytes by file path
     mutable QueryResultCachePtr query_result_cache TSA_GUARDED_BY(mutex);             /// Cache of query results.
     mutable MarkCachePtr index_mark_cache TSA_GUARDED_BY(mutex);                      /// Cache of marks in compressed files of MergeTree indices.
@@ -3709,24 +3711,11 @@ StoragePtr Context::executeTableFunction(const ASTPtr & table_expression, const 
 {
     ASTFunction * function = assert_cast<ASTFunction *>(table_expression.get());
     /// Same split as the analyzer: a stored `` `db.view`(...) `` has no compound-name flag.
-    auto [database_name, table_name] = extractDatabaseAndTableNameForParameterizedView(function->name, shared_from_this());
-
-    auto is_parameterized_view = [](const StoragePtr & storage)
-    {
-        const auto * view = storage ? storage->as<StorageView>() : nullptr;
-        return view && view->isParameterizedView();
-    };
+    auto [database_name, table_name] = extractDatabaseAndTableNameForParameterizedView(function->name, function->isCompoundName(), shared_from_this());
 
     StoragePtr table;
     if (!table_name.empty())
         table = DatabaseCatalog::instance().tryGetTable({database_name, table_name}, getQueryContext());
-    /// A view whose own name has a dot: `` `v.x`(...) ``.
-    if (!is_parameterized_view(table) && !function->isCompoundName() && table_name != function->name)
-    {
-        database_name = getCurrentDatabase();
-        table_name = function->name;
-        table = DatabaseCatalog::instance().tryGetTable({database_name, table_name}, getQueryContext());
-    }
     /// A registered table function takes precedence over a view of the same name, as in `QueryAnalyzer::resolveTableFunction`.
     if (table && !TableFunctionFactory::instance().isTableFunctionName(function->name))
     {
@@ -6569,6 +6558,47 @@ void Context::clearQueryConditionCache() const
         shared->query_condition_cache->clear();
 }
 
+void Context::setAICallResultCache(size_t max_size_in_bytes, UInt64 ttl_seconds)
+{
+    std::lock_guard lock(shared->mutex);
+
+    if (shared->ai_call_result_cache)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "AI call result cache has been already created.");
+
+    shared->ai_call_result_cache = std::make_shared<AICallResultCache>(max_size_in_bytes, ttl_seconds);
+}
+
+AICallResultCachePtr Context::getAICallResultCache() const
+{
+    SharedLockGuard lock(shared->mutex);
+    return shared->ai_call_result_cache;
+}
+
+void Context::updateAICallResultCacheConfiguration(const Poco::Util::AbstractConfiguration & config, size_t max_cache_size)
+{
+    std::lock_guard lock(shared->mutex);
+
+    if (!shared->ai_call_result_cache)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "AI call result cache was not created yet.");
+
+    size_t size = config.getUInt64("ai_call_result_cache_size", DEFAULT_AI_CALL_RESULT_CACHE_MAX_SIZE);
+    if (size > max_cache_size)
+    {
+        size = max_cache_size;
+        LOG_DEBUG(shared->log, "Lowered AI call result cache size to {} because the system has limited RAM", formatReadableSizeWithBinarySuffix(size));
+    }
+    shared->ai_call_result_cache->setMaxSizeInBytes(size);
+    shared->ai_call_result_cache->setTTL(config.getUInt64("ai_call_result_cache_ttl", DEFAULT_AI_CALL_RESULT_CACHE_TTL));
+}
+
+void Context::clearAICallResultCache() const
+{
+    std::lock_guard lock(shared->mutex);
+
+    if (shared->ai_call_result_cache)
+        shared->ai_call_result_cache->clear();
+}
+
 void Context::setEncryptionHeaderCache(const String & cache_policy, size_t max_size_in_bytes, double size_ratio)
 {
     std::lock_guard lock(shared->mutex);
@@ -6705,6 +6735,9 @@ void Context::clearCaches() const
 
     if (shared->query_condition_cache)
         shared->query_condition_cache->clear();
+
+    if (shared->ai_call_result_cache)
+        shared->ai_call_result_cache->clear();
 
     /// UNIQUE KEY delete-bitmap cache is optional (zero size disables it),
     /// so the null check stays non-fatal. Without clearing, a renamed /
@@ -9741,6 +9774,21 @@ void Context::resetInputCallbacks()
 
     if (input_blocks_reader)
         input_blocks_reader = {};
+}
+
+void Context::resetClientRequestCallbacks()
+{
+    resetInputCallbacks();
+    external_tables_initializer_callback = {};
+    query_plan_deserialization_callback = {};
+    progress_callback = {};
+    file_progress_callback = {};
+    interactive_cancel_callback = {};
+    client_connected_callback = {};
+    next_task_callback.reset();
+    merge_tree_read_task_callback.reset();
+    merge_tree_all_ranges_callback.reset();
+    block_marshalling_callback = {};
 }
 
 void Context::clearTableFunctionResults()
