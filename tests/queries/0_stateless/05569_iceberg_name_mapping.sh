@@ -248,6 +248,8 @@ SELECT id, b FROM file('$WORK_DIR/t/data/*.parquet') ORDER BY id;
 # `initial-default`, with the data files read under that schema (as after their manifest is rewritten under it), the
 # names of `id` and `b` swapped in the mapping (the JOIN runtime filter must not prune by the manifest bounds of `id`),
 # and the field ids of the mapping numbered depth-first.
+# And two for the check of the mapping against the schemas: a new column that is a chain of nested structs with two
+# names per field, and a second entry with the field id of `s` in the mapping.
 echo 'initial-default'
 cd "$CUR_DIR/data_iceberg" || exit 1
 rm -rf "$WORK_DIR"
@@ -300,6 +302,37 @@ number_depth_first(depth_first_mapping, [1])
 metadata["properties"]["schema.name-mapping.default"] = json.dumps(depth_first_mapping)
 with open(os.path.join(metadata_dir, "00017-depth-first.metadata.json"), "w") as f:
     json.dump(metadata, f)
+
+# A new column `deep`: a chain of 40 nested structs. Every field of the chain has two names in the mapping.
+metadata = copy.deepcopy(base)
+deep_type = "long"
+deep_mapping = []
+for field_id in range(53, 12, -1):
+    name = "deep" if field_id == 13 else "f"
+    entry = {"names": [name, name + "_old"], "field-id": field_id}
+    if deep_mapping:
+        entry["fields"] = deep_mapping
+    deep_mapping = [entry]
+    deep_field = {"id": field_id, "name": name, "type": deep_type, "required": False}
+    deep_type = {"type": "struct", "fields": [deep_field]}
+schema = copy.deepcopy(metadata["schemas"][0])
+schema["schema-id"] = 1
+schema["fields"].append(deep_field)
+metadata["schemas"].append(schema)
+metadata["current-schema-id"] = 1
+metadata["last-column-id"] = 53
+metadata["properties"]["schema.name-mapping.default"] = json.dumps(
+    json.loads(base["properties"]["schema.name-mapping.default"]) + deep_mapping)
+with open(os.path.join(metadata_dir, "00018-deep-chain.metadata.json"), "w") as f:
+    json.dump(metadata, f)
+
+# A second entry with the field id of `s`, with its own nested fields: the field id of `b` is in it.
+metadata = copy.deepcopy(base)
+two_entries_mapping = json.loads(base["properties"]["schema.name-mapping.default"])
+two_entries_mapping.append({"names": ["s_old"], "field-id": 3, "fields": [{"names": ["y"], "field-id": 2}]})
+metadata["properties"]["schema.name-mapping.default"] = json.dumps(two_entries_mapping)
+with open(os.path.join(metadata_dir, "00019-two-entries.metadata.json"), "w") as f:
+    json.dump(metadata, f)
 PY
 cd "$WORK_DIR" || exit 1
 DEFAULTS="icebergLocal('name_mapping_import', SETTINGS iceberg_metadata_file_path = 'metadata/00015-initial-default.metadata.json')"
@@ -323,3 +356,18 @@ INNER JOIN (SELECT 50 AS k) AS r ON t.id = r.k SETTINGS $RUNTIME_FILTER"
 echo 'field ids under other parents'
 $CLICKHOUSE_LOCAL -q "
 SELECT id, b, s, l, m FROM icebergLocal('name_mapping_import', SETTINGS iceberg_metadata_file_path = 'metadata/00017-depth-first.metadata.json') ORDER BY id"
+
+# The entries of the two names of a field share its nested fields, and these are checked once, not once per name: with
+# two names on every level of a chain of 40 nested structs, checking them per name would take more than 2^40 steps. This
+# passes by finishing. The data files do not have the column.
+echo 'chain of structs with two names per level'
+DEEP_LEAF="deep$(printf '.f%.0s' {1..40})"
+$CLICKHOUSE_LOCAL -q "
+SELECT count(), sum(id), countIf($DEEP_LEAF IS NULL)
+FROM icebergLocal('name_mapping_import', SETTINGS iceberg_metadata_file_path = 'metadata/00018-deep-chain.metadata.json')"
+
+# Two entries with one field id are not two names of one field: each has its own nested fields, and both are checked.
+# Here the second entry of `s` has the field id of the top-level `b` in it, so the mapping is not used.
+echo 'two entries with one field id'
+$CLICKHOUSE_LOCAL -q "
+SELECT id, s FROM icebergLocal('name_mapping_import', SETTINGS iceberg_metadata_file_path = 'metadata/00019-two-entries.metadata.json') ORDER BY id"

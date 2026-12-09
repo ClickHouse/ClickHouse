@@ -1117,7 +1117,12 @@ using ParentsOfMappedFieldIds = UnorderedMapWithMemoryTracking<Int64, std::optio
 
 /// Fills `parents` with the entries of `scope`, which are in the entry with the field id `parent_id`. The entries in an entry
 /// without a field id are skipped: their parent is not known. Returns false if the mapping has a field id under two parents.
-bool collectParentsOfMappedFieldIds(const IcebergNameMapping & scope, std::optional<Int64> parent_id, ParentsOfMappedFieldIds & parents)
+/// `walked` is the nested mappings that are already in `parents`.
+bool collectParentsOfMappedFieldIds(
+    const IcebergNameMapping & scope,
+    std::optional<Int64> parent_id,
+    ParentsOfMappedFieldIds & parents,
+    UnorderedSetWithMemoryTracking<const IcebergNameMapping *> & walked)
 {
     checkStackSize();
     /// `fields` has an entry per name, so a field with two names is seen twice, with the same parent.
@@ -1127,7 +1132,11 @@ bool collectParentsOfMappedFieldIds(const IcebergNameMapping & scope, std::optio
             continue;
         if (auto [it, inserted] = parents.emplace(*field.field_id, parent_id); !inserted && it->second != parent_id)
             return false;
-        if (field.nested && !collectParentsOfMappedFieldIds(*field.nested, field.field_id, parents))
+        /// The entries of one field share its nested mapping. It is walked once, not once per name: otherwise every level
+        /// of structs whose fields have two names would double the work. Two fields of the mapping that have the same
+        /// field id have different nested mappings, so both are walked.
+        if (field.nested && walked.insert(field.nested.get()).second
+            && !collectParentsOfMappedFieldIds(*field.nested, field.field_id, parents, walked))
             return false;
     }
     return true;
@@ -2069,7 +2078,8 @@ IcebergNameMappingPtr getNameMapping(const Poco::JSON::Object::Ptr & metadata_ob
     /// Such a mapping cannot tell which field a column of a data file is, so it is not used: the table is read as a table
     /// without a mapping, where a data file without field ids is matched by the names of its columns.
     ParentsOfMappedFieldIds mapped_parents;
-    bool contradicts_schemas = !collectParentsOfMappedFieldIds(*mapping, std::nullopt, mapped_parents);
+    UnorderedSetWithMemoryTracking<const IcebergNameMapping *> walked_nested_mappings;
+    bool contradicts_schemas = !collectParentsOfMappedFieldIds(*mapping, std::nullopt, mapped_parents, walked_nested_mappings);
     for (const auto & schema : schemas)
         contradicts_schemas = contradicts_schemas || nameMappingContradictsType(mapped_parents, schema, std::nullopt);
     if (contradicts_schemas)

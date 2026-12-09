@@ -177,3 +177,12 @@ field ids under other parents
 4	40	(400)	[(4,'c4')]	{'k4':(4)}
 5	50	(NULL)	[]	{}
 6	60	(NULL)	[]	{}
+chain of structs with two names per level
+6	21	6
+two entries with one field id
+1	(NULL)
+2	(NULL)
+3	(NULL)
+4	(400)
+5	(NULL)
+6	(NULL)
