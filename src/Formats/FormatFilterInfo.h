@@ -82,13 +82,25 @@ public:
         Field value;
         DataTypePtr type;
         /// The defaults are keyed by the dot-joined names of the fields, and two fields of a schema can have the same one
-        /// (a column `s.c` and the field `c` of a struct `s`): the id tells whose default it is.
+        /// (a column `s.c` and the field `c` of a struct `s`): each has its own default, and the id tells whose it is.
         Int64 field_id = 0;
+        /// The field is a column: a top-level field of the schema, not a field of a struct.
+        bool is_column = false;
+    };
+
+    /// Which of the fields with one dot-joined name a path is.
+    enum class IcebergPathKind : uint8_t
+    {
+        /// A column name of a header, or the field that has a subcolumn path of it: the column with this name if the schema
+        /// has one (a column name is resolved before a subcolumn), else the field of a struct.
+        Column,
+        /// A field of a struct: an element of a tuple that a reader fills.
+        StructField,
     };
 
     using Paths = UnorderedSetWithMemoryTracking<String>;
     using FieldIds = UnorderedSetWithMemoryTracking<Int64>;
-    using IcebergInitialDefaults = UnorderedMapWithMemoryTracking<String, IcebergInitialDefault>;
+    using IcebergInitialDefaults = UnorderedMapWithMemoryTracking<String, VectorWithMemoryTracking<IcebergInitialDefault>>;
     using StructPaths = UnorderedMapWithMemoryTracking<String, String>;
 
     /// Reserved Iceberg field ids (https://iceberg.apache.org/spec/#reserved-field-ids) are in no schema: a data file field
@@ -134,37 +146,37 @@ public:
     [[nodiscard]] bool isIcebergTimeFieldId(Int64 field_id) const { return iceberg_time_field_ids.contains(field_id); }
     [[nodiscard]] bool hasIcebergTimeFieldIds() const { return !iceberg_time_field_ids.empty(); }
 
-    /// Iceberg `initial-default` of fields, keyed like the storage encoding.
-    void setIcebergInitialDefaults(IcebergInitialDefaults && iceberg_initial_defaults_)
+    /// Iceberg `initial-default` of fields, keyed like the storage encoding, with the defaults of all the fields that have one
+    /// dot-joined name. `iceberg_dotted_column_names_` has the names of the columns with a dot: only such a name can be the
+    /// name of a field of a struct as well.
+    void setIcebergInitialDefaults(IcebergInitialDefaults && iceberg_initial_defaults_, Paths && iceberg_dotted_column_names_)
     {
         iceberg_initial_defaults = std::move(iceberg_initial_defaults_);
+        iceberg_dotted_column_names = std::move(iceberg_dotted_column_names_);
     }
-    [[nodiscard]] const Field * getIcebergInitialDefault(const String & path) const
+    /// The default of the field that `path` is, with its type and the id of its field, or nullptr. A column without a default
+    /// does not get the default of the field of a struct that has its name.
+    [[nodiscard]] const IcebergInitialDefault * findIcebergInitialDefault(const String & path, IcebergPathKind kind) const;
+    [[nodiscard]] const Field * getIcebergInitialDefault(const String & path, IcebergPathKind kind = IcebergPathKind::Column) const
     {
-        auto it = iceberg_initial_defaults.find(path);
-        return it == iceberg_initial_defaults.end() ? nullptr : &it->second.value;
+        const auto * initial_default = findIcebergInitialDefault(path, kind);
+        return initial_default ? &initial_default->value : nullptr;
     }
     /// The `initial-default` of the field `field` as a value of `type`, the type that a reader reads the field with. It can have only
     /// some of the elements of a struct, at any depth (a read of some of its subcolumns): they are taken from the default by name.
     /// If `path` is a subcolumn of the field (`l.y` of a list of structs `l`), the subcolumn of the field's default.
-    [[nodiscard]] std::optional<Field> getIcebergInitialDefault(const String & field, const String & path, const DataTypePtr & type) const;
-    /// The default at `path` with its type and the id of its field, or nullptr.
-    [[nodiscard]] const IcebergInitialDefault * findIcebergInitialDefault(const String & path) const
+    [[nodiscard]] std::optional<Field> getIcebergInitialDefault(
+        const String & field, const String & path, const DataTypePtr & type, IcebergPathKind kind = IcebergPathKind::Column) const;
+    /// The defaults of all the fields with the dot-joined name `path`, or nullptr if none has one.
+    [[nodiscard]] const VectorWithMemoryTracking<IcebergInitialDefault> * getIcebergInitialDefaultsOfName(const String & path) const
     {
         auto it = iceberg_initial_defaults.find(path);
         return it == iceberg_initial_defaults.end() ? nullptr : &it->second;
     }
-    void setIcebergInitialDefault(const String & path, IcebergInitialDefault && initial_default)
-    {
-        iceberg_initial_defaults.insert_or_assign(path, std::move(initial_default));
-    }
-    /// Removes the default at `path` if it is the default of the field `field_id`.
-    void removeIcebergInitialDefault(const String & path, Int64 field_id)
-    {
-        auto it = iceberg_initial_defaults.find(path);
-        if (it != iceberg_initial_defaults.end() && it->second.field_id == field_id)
-            iceberg_initial_defaults.erase(it);
-    }
+    /// Sets the default of the field `initial_default.field_id`, whose dot-joined name is `path`.
+    void setIcebergInitialDefault(const String & path, IcebergInitialDefault && initial_default);
+    /// Removes the default of the field `field_id`, whose dot-joined name is `path`: another field with this name keeps its own.
+    void removeIcebergInitialDefault(const String & path, Int64 field_id);
     [[nodiscard]] bool hasIcebergInitialDefaults() const { return !iceberg_initial_defaults.empty(); }
     /// 0 if there are no defaults.
     [[nodiscard]] UInt64 getIcebergInitialDefaultsHash() const;
@@ -204,6 +216,7 @@ private:
     FieldIds iceberg_time_field_ids;
     bool is_iceberg_schema = false;
     IcebergInitialDefaults iceberg_initial_defaults;
+    Paths iceberg_dotted_column_names;
     StructPaths iceberg_struct_paths;
 };
 

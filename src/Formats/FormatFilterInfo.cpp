@@ -183,20 +183,71 @@ UInt64 ColumnMapper::getIcebergInitialDefaultsHash() const
 {
     if (iceberg_initial_defaults.empty())
         return 0;
-    VectorWithMemoryTracking<std::pair<std::string_view, const Field *>> sorted;
+    /// The fields with one name are ordered by their ids.
+    VectorWithMemoryTracking<std::tuple<std::string_view, Int64, const IcebergInitialDefault *, bool>> sorted;
     sorted.reserve(iceberg_initial_defaults.size());
-    for (const auto & [path, initial_default] : iceberg_initial_defaults)
-        sorted.emplace_back(path, &initial_default.value);
+    for (const auto & [path, initial_defaults] : iceberg_initial_defaults)
+    {
+        const bool is_column_name = iceberg_dotted_column_names.contains(path);
+        for (const auto & initial_default : initial_defaults)
+            sorted.emplace_back(path, initial_default.field_id, &initial_default, is_column_name);
+    }
     std::sort(sorted.begin(), sorted.end());
     SipHash hash;
     hash.update(sorted.size());
-    for (const auto & [path, field] : sorted)
+    for (const auto & [path, field_id, initial_default, is_column_name] : sorted)
     {
         hash.update(path.size());
         hash.update(path);
-        applyVisitor(FieldVisitorHash(hash), *field);
+        /// Which path gets the default: see `findIcebergInitialDefault`.
+        hash.update(initial_default->is_column);
+        hash.update(is_column_name);
+        applyVisitor(FieldVisitorHash(hash), initial_default->value);
     }
     return hash.get64();
+}
+
+const ColumnMapper::IcebergInitialDefault * ColumnMapper::findIcebergInitialDefault(const String & path, IcebergPathKind kind) const
+{
+    auto it = iceberg_initial_defaults.find(path);
+    if (it == iceberg_initial_defaults.end())
+        return nullptr;
+
+    const IcebergInitialDefault * default_of_struct_field = nullptr;
+    for (const auto & initial_default : it->second)
+    {
+        if (!initial_default.is_column)
+        {
+            if (!default_of_struct_field)
+                default_of_struct_field = &initial_default;
+        }
+        else if (kind == IcebergPathKind::Column)
+            return &initial_default;
+    }
+    /// The name is the column, which has no default.
+    if (kind == IcebergPathKind::Column && iceberg_dotted_column_names.contains(path))
+        return nullptr;
+    return default_of_struct_field;
+}
+
+void ColumnMapper::setIcebergInitialDefault(const String & path, IcebergInitialDefault && initial_default)
+{
+    auto & initial_defaults = iceberg_initial_defaults[path];
+    auto it = std::ranges::find(initial_defaults, initial_default.field_id, &IcebergInitialDefault::field_id);
+    if (it == initial_defaults.end())
+        initial_defaults.push_back(std::move(initial_default));
+    else
+        *it = std::move(initial_default);
+}
+
+void ColumnMapper::removeIcebergInitialDefault(const String & path, Int64 field_id)
+{
+    auto it = iceberg_initial_defaults.find(path);
+    if (it == iceberg_initial_defaults.end())
+        return;
+    std::erase_if(it->second, [&](const auto & initial_default) { return initial_default.field_id == field_id; });
+    if (it->second.empty())
+        iceberg_initial_defaults.erase(it);
 }
 
 /// `value` of the type `from` as a value of the type `to`, whose structs can have only some of the elements of the structs of
@@ -261,13 +312,14 @@ static Field projectIcebergInitialDefault(const Field & value, const DataTypePtr
     return convertFieldToTypeOrThrow(value, *to);
 }
 
-std::optional<Field> ColumnMapper::getIcebergInitialDefault(const String & field, const String & path, const DataTypePtr & type) const
+std::optional<Field> ColumnMapper::getIcebergInitialDefault(
+    const String & field, const String & path, const DataTypePtr & type, IcebergPathKind kind) const
 {
-    auto it = iceberg_initial_defaults.find(field);
-    if (it == iceberg_initial_defaults.end())
+    const auto * initial_default = findIcebergInitialDefault(field, kind);
+    if (!initial_default)
         return {};
-    const auto & value = it->second.value;
-    const auto & field_type = it->second.type;
+    const auto & value = initial_default->value;
+    const auto & field_type = initial_default->type;
     if (path == field)
         return projectIcebergInitialDefault(value, field_type, type);
     const String subcolumn_name = path.substr(field.size() + 1);

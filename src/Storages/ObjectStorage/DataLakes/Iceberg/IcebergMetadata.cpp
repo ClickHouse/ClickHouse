@@ -2732,8 +2732,8 @@ ColumnMapperPtr IcebergMetadata::getColumnMapperForObject(ObjectInfoPtr object_i
 
     auto column_mapper
         = persistent_components.schema_processor->getColumnMapperById(iceberg_object_info->info.underlying_format_read_schema_id);
-    /// An identity partition value of the file, even NULL, takes precedence over `initial-default`. The default at the
-    /// name of the partition source can be the default of another field with this name, which keeps it.
+    /// An identity partition value of the file, even NULL, takes precedence over `initial-default`. Another field with
+    /// the dot-joined name of the partition source keeps its own default.
     if (column_mapper)
     {
         const Int32 schema_id = iceberg_object_info->info.underlying_format_read_schema_id;

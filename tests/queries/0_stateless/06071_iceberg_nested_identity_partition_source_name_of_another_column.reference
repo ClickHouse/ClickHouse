@@ -1,18 +1,66 @@
-initial-default of the column
-1	('fr','paris')	column-default
-2	('fr','lyon')	column-default
-1	column-default
-2	column-default
+initial-default: columns, the columns are after the struct
+1	('fr','paris',NULL)	column-default	zip-column-default
+2	('fr','lyon',NULL)	column-default	zip-column-default
+1	column-default	zip-column-default
+2	column-default	zip-column-default
 2
 2
 0
 2
-initial-default of the source
-1	('fr','paris')	\N
-2	('fr','lyon')	\N
-1	\N
-2	\N
+0
+2
+initial-default: fields, the columns are after the struct
+1	('fr','paris','zip-field-default')	\N	\N
+2	('fr','lyon','zip-field-default')	\N	\N
+1	\N	\N
+2	\N	\N
 0
 0
 2
+0
+2
+2
+initial-default: all, the columns are after the struct
+1	('fr','paris','zip-field-default')	column-default	zip-column-default
+2	('fr','lyon','zip-field-default')	column-default	zip-column-default
+1	column-default	zip-column-default
+2	column-default	zip-column-default
+2
+2
+0
+2
+0
+2
+initial-default: columns, the columns are before the struct
+1	('fr','paris',NULL)	column-default	zip-column-default
+2	('fr','lyon',NULL)	column-default	zip-column-default
+1	column-default	zip-column-default
+2	column-default	zip-column-default
+2
+2
+0
+2
+0
+2
+initial-default: fields, the columns are before the struct
+1	('fr','paris','zip-field-default')	\N	\N
+2	('fr','lyon','zip-field-default')	\N	\N
+1	\N	\N
+2	\N	\N
+0
+0
+2
+0
+2
+2
+initial-default: all, the columns are before the struct
+1	('fr','paris','zip-field-default')	column-default	zip-column-default
+2	('fr','lyon','zip-field-default')	column-default	zip-column-default
+1	column-default	zip-column-default
+2	column-default	zip-column-default
+2
+2
+0
+2
+0
 2

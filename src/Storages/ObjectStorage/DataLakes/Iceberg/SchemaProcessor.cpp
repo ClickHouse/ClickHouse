@@ -774,8 +774,8 @@ void collectInitialDefaults(
             auto field = fields->getObject(i);
             auto child_path = Nested::concatenateName(path, field->getValue<String>(f_name));
             if (auto value = getIcebergInitialDefault(field, element_types[i]))
-                result.emplace(
-                    child_path, ColumnMapper::IcebergInitialDefault{std::move(*value), element_types[i], field->getValue<Int64>(f_id)});
+                result[child_path].push_back(ColumnMapper::IcebergInitialDefault{
+                    std::move(*value), element_types[i], field->getValue<Int64>(f_id), /*is_column=*/ false});
             collectInitialDefaults(field->get(f_type), element_types[i], child_path, result);
         }
     }
@@ -2261,8 +2261,10 @@ IcebergSchemaProcessor::collectIcebergInitialDefaults(Poco::JSON::Array::Ptr sch
             continue;
         auto name = field->getValue<String>(f_name);
         auto type = processor.getFieldType(field, f_type, field->getValue<bool>(f_required));
+        /// The dot-joined name of a field of a struct can be the name of a column: each of the two keeps its default.
         if (auto value = getIcebergInitialDefault(field, type))
-            result.emplace(name, ColumnMapper::IcebergInitialDefault{std::move(*value), type, field->getValue<Int64>(f_id)});
+            result[name].push_back(
+                ColumnMapper::IcebergInitialDefault{std::move(*value), type, field->getValue<Int64>(f_id), /*is_column=*/ true});
         collectInitialDefaults(field->get(f_type), type, name, result);
     }
     return result;
@@ -2285,7 +2287,15 @@ ColumnMapperPtr createColumnMapperFromFields(Poco::JSON::Array::Ptr fields)
     column_mapper->setIcebergStringPaths(IcebergSchemaProcessor::collectIcebergStringPaths(fields));
     column_mapper->setIcebergOptionalPaths(IcebergSchemaProcessor::collectIcebergOptionalPaths(fields));
     column_mapper->setIcebergTimeFieldIds(IcebergSchemaProcessor::collectIcebergTimeFieldIds(fields));
-    column_mapper->setIcebergInitialDefaults(IcebergSchemaProcessor::collectIcebergInitialDefaults(fields));
+    ColumnMapper::Paths dotted_column_names;
+    for (UInt32 i = 0; i < fields->size(); ++i)
+    {
+        auto name = fields->getObject(i)->getValue<String>(Iceberg::f_name);
+        if (name.contains('.'))
+            dotted_column_names.insert(std::move(name));
+    }
+    column_mapper->setIcebergInitialDefaults(
+        IcebergSchemaProcessor::collectIcebergInitialDefaults(fields), std::move(dotted_column_names));
     column_mapper->setIcebergSchema();
     return column_mapper;
 }

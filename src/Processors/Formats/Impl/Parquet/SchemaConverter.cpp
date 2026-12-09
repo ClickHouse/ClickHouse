@@ -85,11 +85,13 @@ bool SchemaConverter::isAbsentFromFile(const String & path) const
     return level_field_ids->has_value() && !(*level_field_ids)->contains(field_id->second);
 }
 
-std::optional<Field> SchemaConverter::getAbsentFieldDefault(const String & field, const String & path, const DataTypePtr & type) const
+std::optional<Field>
+SchemaConverter::getAbsentFieldDefault(const String & field, const String & path, const DataTypePtr & type, bool is_struct_field) const
 {
-    if (!column_mapper || !column_mapper->getIcebergInitialDefault(field) || !isAbsentFromFile(field))
+    const auto kind = is_struct_field ? ColumnMapper::IcebergPathKind::StructField : ColumnMapper::IcebergPathKind::Column;
+    if (!column_mapper || !column_mapper->getIcebergInitialDefault(field, kind) || !isAbsentFromFile(field))
         return {};
-    return column_mapper->getIcebergInitialDefault(field, path, type);
+    return column_mapper->getIcebergInitialDefault(field, path, type, kind);
 }
 
 void SchemaConverter::checkHasColumns()
@@ -154,7 +156,7 @@ void SchemaConverter::prepareForReading()
             continue;
         const auto & missing_column = sample_block->getByPosition(i);
         const String field = column_mapper ? column_mapper->getIcebergFieldPath(missing_column.name) : String{};
-        auto missing_column_default = getAbsentFieldDefault(field, missing_column.name, missing_column.type);
+        auto missing_column_default = getAbsentFieldDefault(field, missing_column.name, missing_column.type, /*is_struct_field=*/ false);
         if (!missing_column_default && addMissingElementOfTupleInArray(i))
             continue;
         if (!options.format.parquet.allow_missing_columns && !missing_column_default)
@@ -1346,7 +1348,7 @@ void SchemaConverter::processSubtreeTuple(TraversalNode & node)
             String missing_name = node.name + "." + missing_element;
             const String missing_field = node.getColumnMapperPath() + "." + missing_element;
             const DataTypePtr & missing_type = tuple_type_hint->getElement(i);
-            auto missing_column_default = getAbsentFieldDefault(missing_field, missing_field, missing_type);
+            auto missing_column_default = getAbsentFieldDefault(missing_field, missing_field, missing_type, /*is_struct_field=*/ true);
             /// A map element that is not read is filled with defaults, sized by the offsets of the other one.
             const bool skipped_map_element = node.schema_context == SchemaContext::MapTuple && node.map_element_to_skip == i;
             if (!options.format.parquet.allow_missing_columns && !missing_column_default && !skipped_map_element)
@@ -1569,7 +1571,7 @@ bool SchemaConverter::addMissingElementOfTupleInArray(size_t pos)
 
     const String missing_path = tuple->column_mapper_path + "." + String(rest);
     const String missing_field = column_mapper ? column_mapper->getIcebergFieldPath(missing_path, tuple->column_mapper_path) : String{};
-    std::optional<Field> missing_default = getAbsentFieldDefault(missing_field, missing_path, element_type);
+    std::optional<Field> missing_default = getAbsentFieldDefault(missing_field, missing_path, element_type, /*is_struct_field=*/ true);
     if (!missing_default && !options.format.parquet.allow_missing_columns)
         return false;
     const bool report_as_missing = !missing_default;

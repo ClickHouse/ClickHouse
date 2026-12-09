@@ -3763,7 +3763,8 @@ ColumnWithTypeAndName ORCColumnToCHColumn::readColumnFromORCColumn(
                 /// The hint can have only the requested elements of a struct: the default is projected to it.
                 const auto & element_type = tuple_type_hint->getElement(pos);
                 ColumnPtr element;
-                if (auto value = column_mapper->getIcebergInitialDefault(element_path, element_path, element_type))
+                if (auto value = column_mapper->getIcebergInitialDefault(
+                        element_path, element_path, element_type, ColumnMapper::IcebergPathKind::StructField))
                     element = element_type->createColumnConst(orc_column->numElements, *value)->convertToFullColumnIfConst();
                 else
                 {

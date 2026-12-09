@@ -242,8 +242,10 @@ private:
     /// have field ids and none of them is its id.
     [[nodiscard]] bool isAbsentFromFile(const String & path) const;
     /// The `initial-default` of the column or subcolumn `path` of the field `field` of the ColumnMapper as a value of `type`,
-    /// if the field is absent.
-    [[nodiscard]] std::optional<Field> getAbsentFieldDefault(const String & field, const String & path, const DataTypePtr & type) const;
+    /// if the field is absent. `field` is a field of a struct (not a column that can have the same dot-joined name) if
+    /// `is_struct_field`, else a column name or the field that has a subcolumn path.
+    [[nodiscard]] std::optional<Field>
+    getAbsentFieldDefault(const String & field, const String & path, const DataTypePtr & type, bool is_struct_field) const;
 
     /// The field ids of the top-level fields of the file, and of the fields of each of its structs by the path of the
     /// struct; nullopt if one of them has no field id.

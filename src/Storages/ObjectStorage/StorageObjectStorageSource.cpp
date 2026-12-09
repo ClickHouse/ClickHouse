@@ -2488,7 +2488,7 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
                          {
                              /// The mapper of the file has no default for the partition source, and it has the defaults of
                              /// the structs that a non-NULL partition value in them makes present.
-                             return column_mapper->getIcebergInitialDefault(column.name) != nullptr
+                             return column_mapper->getIcebergInitialDefaultsOfName(column.name) != nullptr
                                  || (column_mapper->hasIcebergInitialDefaults() && !column.value.isNull()
                                      && std::ranges::any_of(
                                          column.injection_sites, [](const auto & site) { return !site.second.empty(); }));

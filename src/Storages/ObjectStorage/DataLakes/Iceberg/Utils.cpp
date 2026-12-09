@@ -3049,6 +3049,18 @@ void addDefaultsOfStructsWithIdentityPartitionValues(
             struct_paths.emplace(path->begin(), path->begin() + size);
     }
 
+    /// The defaults are keyed by the dot-joined names, which several fields can have: the default of the field at `field_path`.
+    auto find_default = [&](const String & name, const Names & field_path) -> const ColumnMapper::IcebergInitialDefault *
+    {
+        const auto * initial_defaults = column_mapper.getIcebergInitialDefaultsOfName(name);
+        if (!initial_defaults)
+            return nullptr;
+        for (const auto & initial_default : *initial_defaults)
+            if (schema_processor.tryGetFieldPath(schema_id, static_cast<Int32>(initial_default.field_id)) == field_path)
+                return &initial_default;
+        return nullptr;
+    };
+
     /// The structs in a struct go first: its default has theirs.
     for (const auto & path : struct_paths | std::views::reverse)
     {
@@ -3060,12 +3072,9 @@ void addDefaultsOfStructsWithIdentityPartitionValues(
         if (!tuple_type || !tuple_type->hasExplicitNames())
             continue;
 
-        /// The defaults are keyed by the dot-joined names: another field with this name can have its default there.
-        const auto * own_default = column_mapper.findIcebergInitialDefault(name_and_type->name);
-        if (own_default && own_default->field_id != *struct_id)
-            continue;
         /// The default of a struct that has one is made of the defaults of its fields already, but a struct in it
         /// that has no default of its own is NULL there.
+        const auto * own_default = find_default(name_and_type->name, path);
         const Tuple * own_value = own_default ? &own_default->value.safeGet<Tuple>() : nullptr;
 
         Tuple value;
@@ -3076,11 +3085,7 @@ void addDefaultsOfStructsWithIdentityPartitionValues(
         {
             const String & element_name = tuple_type->getElementNames()[i];
             element_path.back() = element_name;
-            const auto * element_default
-                = column_mapper.findIcebergInitialDefault(Nested::concatenateName(name_and_type->name, element_name));
-            if (element_default
-                && schema_processor.tryGetFieldPath(schema_id, static_cast<Int32>(element_default->field_id)) != element_path)
-                element_default = nullptr;
+            const auto * element_default = find_default(Nested::concatenateName(name_and_type->name, element_name), element_path);
 
             if (element_default && (!own_value || struct_paths.contains(element_path)))
                 value.push_back(element_default->value);
@@ -3090,7 +3095,8 @@ void addDefaultsOfStructsWithIdentityPartitionValues(
                 value.push_back(tuple_type->getElement(i)->getDefault());
         }
         column_mapper.setIcebergInitialDefault(
-            name_and_type->name, ColumnMapper::IcebergInitialDefault{std::move(value), name_and_type->type, *struct_id});
+            name_and_type->name,
+            ColumnMapper::IcebergInitialDefault{std::move(value), name_and_type->type, *struct_id, /*is_column=*/ path.size() == 1});
     }
 }
 
