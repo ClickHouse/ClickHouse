@@ -408,8 +408,8 @@ DECLARE_MD5_TARGET_CODE(
     /// Batch process ColumnString data using multi-buffer MD5.
     template <typename Ops>
     static void md5BatchColumnString(
-        const ColumnString::Chars & data,
-        const ColumnString::Offsets & offsets,
+        ColumnString::CharsView data,
+        ColumnString::OffsetsView offsets,
         ColumnFixedString::Chars & chars_to,
         size_t input_rows_count)
     {
