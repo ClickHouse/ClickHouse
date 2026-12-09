@@ -141,6 +141,7 @@ public:
 
     /// Element path of a field from the root of its top-level column, one segment per nesting level.
     Names getFieldPath(Int32 schema_version, Int32 source_id) const;
+    std::optional<Names> tryGetFieldPath(Int32 schema_id, Int32 field_id) const;
     /// The id of the field with this element path, if the schema has it.
     std::optional<Int32> tryGetFieldIdByPath(Int32 schema_id, const Names & path) const;
 

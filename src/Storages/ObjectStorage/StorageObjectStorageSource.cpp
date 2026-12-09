@@ -2484,7 +2484,15 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
             else if (std::any_of(
                          identity_partition_columns.begin(),
                          identity_partition_columns.end(),
-                         [&](const auto & column) { return column_mapper->getIcebergInitialDefault(column.name) != nullptr; }))
+                         [&](const auto & column)
+                         {
+                             /// The mapper of the file has no default for the partition source, and it has the defaults of
+                             /// the structs that a non-NULL partition value in them makes present.
+                             return column_mapper->getIcebergInitialDefault(column.name) != nullptr
+                                 || (column_mapper->hasIcebergInitialDefaults() && !column.value.isNull()
+                                     && std::ranges::any_of(
+                                         column.injection_sites, [](const auto & site) { return !site.second.empty(); }));
+                         }))
             {
                 if (auto per_file_mapper = configuration->getColumnMapperForObject(object_info))
                     column_mapper = per_file_mapper;

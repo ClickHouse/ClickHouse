@@ -328,6 +328,16 @@ PartitionColumnValues getIdentityPartitionColumnValues(
 /// The dot-joined name does not tell it: another field of the schema can have the same one.
 std::optional<Int32> tryGetIdentityPartitionSourceId(
     const IdentityPartitionColumn & column, const IcebergSchemaProcessor & schema_processor, Int32 schema_id);
+
+/// A struct with a non-NULL identity partition value in one of its fields is not NULL in the rows of the data file, even
+/// if the file does not store the struct. Its other fields then have their own `initial-default`, as the fields that
+/// a struct stored in the file lacks do: `column_mapper`, the mapper of the file, gets the default of such a struct,
+/// made of the defaults of its fields (NULL for a field without one), unless the struct has a default of its own.
+void addDefaultsOfStructsWithIdentityPartitionValues(
+    ColumnMapper & column_mapper,
+    const PartitionColumnValues & identity_partition_columns,
+    const IcebergSchemaProcessor & schema_processor,
+    Int32 schema_id);
 }
 
 #endif

@@ -148,6 +148,16 @@ public:
     /// some of the elements of a struct, at any depth (a read of some of its subcolumns): they are taken from the default by name.
     /// If `path` is a subcolumn of the field (`l.y` of a list of structs `l`), the subcolumn of the field's default.
     [[nodiscard]] std::optional<Field> getIcebergInitialDefault(const String & field, const String & path, const DataTypePtr & type) const;
+    /// The default at `path` with its type and the id of its field, or nullptr.
+    [[nodiscard]] const IcebergInitialDefault * findIcebergInitialDefault(const String & path) const
+    {
+        auto it = iceberg_initial_defaults.find(path);
+        return it == iceberg_initial_defaults.end() ? nullptr : &it->second;
+    }
+    void setIcebergInitialDefault(const String & path, IcebergInitialDefault && initial_default)
+    {
+        iceberg_initial_defaults.insert_or_assign(path, std::move(initial_default));
+    }
     /// Removes the default at `path` if it is the default of the field `field_id`.
     void removeIcebergInitialDefault(const String & path, Int64 field_id)
     {

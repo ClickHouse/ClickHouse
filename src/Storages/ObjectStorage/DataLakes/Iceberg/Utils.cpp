@@ -1,6 +1,8 @@
 
 #include <charconv>
 #include <memory>
+#include <ranges>
+#include <set>
 #include <string>
 #include <unordered_set>
 #include <config.h>
@@ -14,7 +16,9 @@
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypesDecimal.h>
 #include <Common/assert_cast.h>
+#include <Common/typeid_cast.h>
 #include <DataTypes/DataTypeTuple.h>
+#include <DataTypes/NestedUtils.h>
 #include <IO/CompressionMethod.h>
 #include <IO/ReadBufferFromString.h>
 #include <Interpreters/Context_fwd.h>
@@ -3023,6 +3027,71 @@ std::optional<Int32> tryGetIdentityPartitionSourceId(
     if (element_path.empty())
         return schema_processor.tryGetColumnIDByName(schema_id, column_name);
     return {};
+}
+
+void addDefaultsOfStructsWithIdentityPartitionValues(
+    ColumnMapper & column_mapper,
+    const PartitionColumnValues & identity_partition_columns,
+    const IcebergSchemaProcessor & schema_processor,
+    Int32 schema_id)
+{
+    /// The element paths of the structs that have a non-NULL partition value. A struct goes before the structs in it.
+    std::set<Names> struct_paths;
+    for (const auto & column : identity_partition_columns)
+    {
+        if (column.value.isNull())
+            continue;
+        const auto source_id = tryGetIdentityPartitionSourceId(column, schema_processor, schema_id);
+        const auto path = source_id ? schema_processor.tryGetFieldPath(schema_id, *source_id) : std::nullopt;
+        if (!path)
+            continue;
+        for (size_t size = 1; size < path->size(); ++size)
+            struct_paths.emplace(path->begin(), path->begin() + size);
+    }
+
+    /// The structs in a struct go first: its default has theirs.
+    for (const auto & path : struct_paths | std::views::reverse)
+    {
+        const auto struct_id = schema_processor.tryGetFieldIdByPath(schema_id, path);
+        if (!struct_id)
+            continue;
+        const auto name_and_type = schema_processor.tryGetFieldCharacteristics(schema_id, *struct_id);
+        const auto * tuple_type = name_and_type ? typeid_cast<const DataTypeTuple *>(name_and_type->type.get()) : nullptr;
+        if (!tuple_type || !tuple_type->hasExplicitNames())
+            continue;
+
+        /// The defaults are keyed by the dot-joined names: another field with this name can have its default there.
+        const auto * own_default = column_mapper.findIcebergInitialDefault(name_and_type->name);
+        if (own_default && own_default->field_id != *struct_id)
+            continue;
+        /// The default of a struct that has one is made of the defaults of its fields already, but a struct in it
+        /// that has no default of its own is NULL there.
+        const Tuple * own_value = own_default ? &own_default->value.safeGet<Tuple>() : nullptr;
+
+        Tuple value;
+        value.reserve(tuple_type->getElements().size());
+        Names element_path = path;
+        element_path.emplace_back();
+        for (size_t i = 0; i < tuple_type->getElements().size(); ++i)
+        {
+            const String & element_name = tuple_type->getElementNames()[i];
+            element_path.back() = element_name;
+            const auto * element_default
+                = column_mapper.findIcebergInitialDefault(Nested::concatenateName(name_and_type->name, element_name));
+            if (element_default
+                && schema_processor.tryGetFieldPath(schema_id, static_cast<Int32>(element_default->field_id)) != element_path)
+                element_default = nullptr;
+
+            if (element_default && (!own_value || struct_paths.contains(element_path)))
+                value.push_back(element_default->value);
+            else if (own_value)
+                value.push_back(own_value->at(i));
+            else
+                value.push_back(tuple_type->getElement(i)->getDefault());
+        }
+        column_mapper.setIcebergInitialDefault(
+            name_and_type->name, ColumnMapper::IcebergInitialDefault{std::move(value), name_and_type->type, *struct_id});
+    }
 }
 
 }

@@ -1453,6 +1453,16 @@ Names IcebergSchemaProcessor::getFieldPath(Int32 schema_version, Int32 source_id
     return it->second;
 }
 
+std::optional<Names> IcebergSchemaProcessor::tryGetFieldPath(Int32 schema_id, Int32 field_id) const
+{
+    SharedLockGuard lock(mutex);
+
+    auto it = clickhouse_paths_by_source_ids.find({schema_id, field_id});
+    if (it == clickhouse_paths_by_source_ids.end())
+        return {};
+    return it->second;
+}
+
 std::optional<Int32> IcebergSchemaProcessor::tryGetFieldIdByPath(Int32 schema_id, const Names & path) const
 {
     SharedLockGuard lock(mutex);
