@@ -902,7 +902,16 @@ class GH:
                 "-f", "per_page=100",
             ]  # fmt: skip
             output = cls.get_output_with_retries(argv, verbose=verbose, strict=True)
-            for item in json.loads(output)["items"]:
+            result = json.loads(output)
+            # A partial result could omit the issue that tracks the defect.
+            if result["incomplete_results"]:
+                raise RuntimeError(f"Search for [{query}] in [{repo}] timed out with incomplete results")
+            if result["total_count"] > len(result["items"]):
+                raise RuntimeError(
+                    f"Search for [{query}] in [{repo}] matched {result['total_count']} issues, "
+                    f"more than the {len(result['items'])} returned; add a more specific --term"
+                )
+            for item in result["items"]:
                 issues.setdefault(
                     item["html_url"],
                     {
@@ -2617,7 +2626,12 @@ if __name__ == "__main__":
         print(json.dumps(GH.list_pr_referencing_issues(**kwargs), indent=2))
         sys.exit(0)
     elif args.command == "search-issues":
-        print(json.dumps(GH.search_issues(args.terms, args.repos), indent=2))
+        try:
+            issues = GH.search_issues(args.terms, args.repos)
+        except RuntimeError as e:
+            print(f"ERROR: {e}")
+            sys.exit(1)
+        print(json.dumps(issues, indent=2))
         sys.exit(0)
     elif args.command == "create-issue":
         with open(args.title_file, "r", encoding="utf-8") as f:
