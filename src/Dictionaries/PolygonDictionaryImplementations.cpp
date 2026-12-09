@@ -8,6 +8,7 @@
 #include <Dictionaries/ClickHouseDictionarySource.h>
 #include <Dictionaries/DictionarySourceHelpers.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/ExternalLoader.h>
 #include <Common/logger_useful.h>
 #include <Core/Settings.h>
 
@@ -68,7 +69,7 @@ PolygonDictionaryIndexEach::PolygonDictionaryIndexEach(
         int min_intersections_,
         int max_depth_)
         : IPolygonDictionary(dict_id_, dict_struct_, std::move(source_ptr_), dict_lifetime_, configuration_),
-          grid(min_intersections_, max_depth_, polygons),
+          grid(min_intersections_, max_depth_, polygons, ExternalLoader::getLoadingCancellationCheck()),
           min_intersections(min_intersections_),
           max_depth(max_depth_)
 {
@@ -135,7 +136,7 @@ PolygonDictionaryIndexCell::PolygonDictionaryIndexCell(
     size_t min_intersections_,
     size_t max_depth_)
     : IPolygonDictionary(dict_id_, dict_struct_, std::move(source_ptr_), dict_lifetime_, configuration_),
-      index(min_intersections_, max_depth_, polygons),
+      index(min_intersections_, max_depth_, polygons, ExternalLoader::getLoadingCancellationCheck()),
       min_intersections(min_intersections_),
       max_depth(max_depth_)
 {

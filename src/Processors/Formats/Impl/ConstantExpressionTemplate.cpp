@@ -16,6 +16,7 @@
 #include <DataTypes/FieldToDataType.h>
 #include <Functions/FunctionFactory.h>
 #include <Interpreters/ExpressionActions.h>
+#include <Interpreters/PreparedSets.h>
 #include <Interpreters/ReplaceQueryParameterVisitor.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/convertFieldToType.h>
@@ -505,10 +506,22 @@ ConstantExpressionTemplate::TemplateStructure::TemplateStructure(LiteralsInfo & 
 
     /// The result column has the name of the expression as it is passed to the analysis.
     result_column_name = expression->getColumnName();
-    actions_on_literals = analyzeExpressionToActions(expression, literals.getNamesAndTypesList(), context);
+    /// The sets of `IN` subqueries are left unbuilt to be rejected below, as without a template the row is
+    /// evaluated as a single expression, which does not allow them.
+    std::vector<FutureSetFromSubqueryPtr> unbuilt_subquery_sets;
+    auto actions_dag = analyzeExpressionToActionsDAG(
+        expression, literals.getNamesAndTypesList(), context,
+        /* add_aliases */ false, /* project_result */ true, /* build_subquery_sets */ false, &unbuilt_subquery_sets);
+    actions_on_literals = std::make_shared<ExpressionActions>(
+        std::move(actions_dag), ExpressionActionsSettings(context, CompileExpressions::no), /* project_inputs */ false);
     if (actions_on_literals->hasArrayJoin())
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
                         "Array joins are not allowed in constant expressions for IN, VALUES, LIMIT and similar sections.");
+
+    /// `evaluateAll` executes the actions directly, so the sets of `IN` subqueries are never built.
+    if (!unbuilt_subquery_sets.empty())
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                        "Subqueries are not allowed in constant expressions for IN, VALUES, LIMIT and similar sections.");
 
 }
 
