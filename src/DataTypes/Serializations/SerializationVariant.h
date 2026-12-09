@@ -201,6 +201,8 @@ public:
     /// In some cases the text representation of a value can be deserialized
     /// into several types (for example, almost all text values can be deserialized
     /// into String type), so we uses some heuristics to determine the more optimal order.
+    /// The exception is the `GeometryCollection` alternative: it is tried after the alternatives
+    /// that it can hold as members, so in `Geometry` it is the last one.
     static VectorWithMemoryTracking<size_t> getVariantsDeserializeTextOrder(const DataTypes & variant_types);
 
 private:

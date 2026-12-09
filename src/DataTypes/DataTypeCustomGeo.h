@@ -38,6 +38,14 @@ inline constexpr size_t GEOMETRY_COLLECTION_NUM_MEMBER_TYPES = 6;
 
 class IDataType;
 
+/// True for the `GeometryCollection` type (by its name: an array of the same structure without the name is not one).
+bool isGeometryCollectionType(const IDataType & type);
+
+/// True if the values of the type have the structure of a member of a `GeometryCollection`: a point (a tuple of two `Float64`)
+/// or up to three levels of arrays of points. These are the geo types but the collection itself, `Ring` included,
+/// and the same types without the names. A `GeometryCollection` accepts every text that such a type accepts.
+bool hasStructureOfGeometryCollectionMember(const IDataType & type);
+
 /// True for the type of the members of a `GeometryCollection`:
 /// `Variant(LineString, MultiLineString, MultiPoint, MultiPolygon, Point, Polygon)` of the named geo types.
 bool isGeometryCollectionMemberType(const IDataType & type);

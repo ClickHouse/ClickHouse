@@ -15,6 +15,33 @@
 namespace DB
 {
 
+bool isGeometryCollectionType(const IDataType & type)
+{
+    return typeid_cast<const DataTypeGeometryCollectionName *>(type.getCustomName()) != nullptr;
+}
+
+bool hasStructureOfGeometryCollectionMember(const IDataType & type)
+{
+    /// The deepest member is `MultiPolygon`: three levels of arrays of points.
+    static constexpr size_t max_array_levels = 3;
+
+    const IDataType * nested = &type;
+    for (size_t level = 0; level < max_array_levels; ++level)
+    {
+        const auto * array_type = typeid_cast<const DataTypeArray *>(nested);
+        if (!array_type)
+            break;
+        nested = array_type->getNestedType().get();
+    }
+
+    const auto * tuple_type = typeid_cast<const DataTypeTuple *>(nested);
+    if (!tuple_type)
+        return false;
+
+    const auto & elements = tuple_type->getElements();
+    return elements.size() == 2 && WhichDataType(elements[0]).isFloat64() && WhichDataType(elements[1]).isFloat64();
+}
+
 bool isGeometryCollectionMemberType(const IDataType & type)
 {
     const auto * variant_type = typeid_cast<const DataTypeVariant *>(&type);
@@ -201,6 +228,10 @@ Most of the other functions for geometries do not accept it.
 
 The text of a value, as written by the text formats such as `JSONEachRow`, `TabSeparated` or `Values`, does not carry the types of the members.
 When such a text is read, a member is read as the first type that fits: an array of points becomes a `LineString` rather than a `MultiPoint`, and an array of arrays of points becomes a `MultiLineString` rather than a `Polygon`.
+
+The text does not tell a collection from the other types either. When it is read into a `Geometry` column, `GeometryCollection` is the last type that is tried, so that a text is read as a collection only if no other type accepts it: `[(1,2),[(0,0),(1,1)]]` is a collection of a point and a line string, while `[(1,2),(3,4)]` is a `LineString`, as it was before `GeometryCollection` was added.
+So a collection that was written as such a text is read back as a collection if no other type has the same text: if its members differ in the depth of nesting, like a point and a line string, or if they are multipolygons.
+Otherwise it is read back as another type: a collection of points as a `LineString`, a collection of arrays of points (`LineString`, `MultiPoint`) as a `MultiLineString`, a collection of arrays of arrays of points (`Polygon`, `MultiLineString`) as a `MultiPolygon`, and an empty collection as an empty `MultiPolygon`.
 Use WKT, WKB or `GeoJSON` to transfer collections without loss.
 
 **Example**
