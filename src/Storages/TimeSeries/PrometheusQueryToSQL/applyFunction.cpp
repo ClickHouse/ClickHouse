@@ -4,6 +4,7 @@
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyClampFunction.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyDateTimeFunction.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyFunctionAbsent.h>
+#include <Storages/TimeSeries/PrometheusQueryToSQL/applyFunctionDoubleExponentialSmoothing.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyFunctionOverRange.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyFunctionPredictLinear.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyFunctionQuantileOverTime.h>
@@ -17,8 +18,8 @@
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyOneArgumentMathFunction.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyRoundFunction.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/fromFunctionPi.h>
-#include <Storages/TimeSeries/PrometheusQueryToSQL/fromFunctionStepRange.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/fromFunctionTime.h>
+#include <Storages/TimeSeries/PrometheusQueryToSQL/fromQueryContextFunction.h>
 
 
 namespace DB::ErrorCodes
@@ -41,8 +42,8 @@ SQLQueryPiece applyFunction(
     if (isFunctionScalar(function_name))
         return applyFunctionScalar(function_node, std::move(arguments), context);
 
-    if (isFunctionStepRange(function_name))
-        return fromFunctionStepRange(function_node, std::move(arguments), context);
+    if (isQueryContextFunction(function_name))
+        return fromQueryContextFunction(function_node, std::move(arguments), context);
 
     if (isFunctionTime(function_name))
         return fromFunctionTime(function_node, std::move(arguments), context);
@@ -85,6 +86,9 @@ SQLQueryPiece applyFunction(
 
     if (isHistogramQuantile(function_name))
         return applyHistogramQuantile(function_node, std::move(arguments), context);
+
+    if (isFunctionDoubleExponentialSmoothing(function_name))
+        return applyFunctionDoubleExponentialSmoothing(function_node, std::move(arguments), context);
 
     if (isFunctionSort(function_name))
         return applyFunctionSort(function_node, std::move(arguments), context);
