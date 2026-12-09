@@ -71,6 +71,12 @@
     <query>SELECT count(), sum(b.v) FROM fp_after_prefix_prime AS p ALL INNER JOIN fp_build_16k AS b ON p.changing = b.k</query>
     <query>SELECT count(), sum(b.v) FROM fp_null_suffix AS p ALL INNER JOIN fp_build_16k AS b ON p.periodic = b.k</query>
     <query>SELECT count(), sum(b.v) FROM fp_null_suffix AS p ALL INNER JOIN fp_build_16k AS b ON p.alternating = b.k</query>
-    <query>SELECT count(), sum(b.v) FROM fp_short_probe AS p ALL INNER JOIN fp_build_16k AS b ON p.recurring = b.k</query>
-    <query>SELECT count(), sum(b.v) FROM fp_short_probe AS p ALL INNER JOIN fp_build_16k AS b ON p.dispersed = b.k</query>
+    <query>
+        SELECT count(), sum(b.v) FROM fp_short_probe AS p ALL INNER JOIN fp_build_16k AS b ON p.recurring = b.k
+        SETTINGS min_joined_block_size_rows = 0, min_joined_block_size_bytes = 0
+    </query>
+    <query>
+        SELECT count(), sum(b.v) FROM fp_short_probe AS p ALL INNER JOIN fp_build_16k AS b ON p.dispersed = b.k
+        SETTINGS min_joined_block_size_rows = 0, min_joined_block_size_bytes = 0
+    </query>
 </test>
