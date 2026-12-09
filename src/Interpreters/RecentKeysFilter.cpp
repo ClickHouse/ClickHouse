@@ -184,6 +184,9 @@ Columns RecentKeysFilter::materializeKeys(const Columns & columns, ColumnRawPtrs
 
 size_t RecentKeysFilter::filter(const Columns & columns, size_t num_rows, const UInt32 * hashes, IColumn::Filter & keep)
 {
+    if (num_rows == 0)
+        return 0;
+
     /// The entries cannot hold more keys than the rows that the filter has received, so a stream with few rows
     /// keeps a small table: 1000 rows take 512 sets instead of 8192.
     input_rows += num_rows;
