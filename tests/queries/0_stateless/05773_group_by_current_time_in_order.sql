@@ -76,3 +76,8 @@ SELECT count() FROM (EXPLAIN actions = 1 SELECT nowInBlock() AS t, count() FROM 
 WHERE explain ILIKE '%Order:%';
 SELECT count() FROM (SELECT nowInBlock64(9) AS t, count() FROM numbers(10) GROUP BY t)
 SETTINGS max_rows_to_group_by = 1, max_block_size = 1, max_threads = 1; -- { serverError TOO_MANY_ROWS }
+-- Building a distributed plan does not mark the aggregation as in order, because it would not be serializable.
+SELECT count() FROM (SELECT nowInBlock() AS t, count() FROM numbers(1000) GROUP BY t)
+SETTINGS make_distributed_plan = 1, enable_cascades_optimizer = 1, distributed_plan_execute_locally = 1, distributed_plan_workers_num = 2;
+SELECT count() FROM (SELECT nowInBlock64(6) AS t, count() FROM numbers(1000) GROUP BY t)
+SETTINGS make_distributed_plan = 1, enable_cascades_optimizer = 1, distributed_plan_execute_locally = 1, distributed_plan_workers_num = 2;

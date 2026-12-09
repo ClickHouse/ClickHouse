@@ -470,7 +470,10 @@ static SortingProperty applyOrder(QueryPlan::Node * parent, SortingProperty * pr
     if (auto * aggregating_step = typeid_cast<AggregatingStep *>(parent->step.get()))
     {
         /// TODO: here we can apply aggregation-in-order after some sorting.
-        if (optimization_settings.aggregation_in_order_by_current_time)
+        /// Like `optimizeAggregationInOrder`, skipped while building a distributed plan: an aggregation in order
+        /// is not serializable, so the plan could not be cut into fragments. Every worker re-optimizes its
+        /// fragment with `make_distributed_plan = 0`, so the aggregation in order is applied there.
+        if (optimization_settings.aggregation_in_order_by_current_time && !optimization_settings.make_distributed_plan)
             applyCurrentTimeOrderToAggregation(*parent, *aggregating_step, *properties);
 
         auto sort_description = aggregating_step->getSortDescription();
