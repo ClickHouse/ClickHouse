@@ -3337,7 +3337,7 @@ static LambdaShapeMatch matchUpToLambdaArgumentTypes(const QueryTreeNodePtr & no
     const auto * shape_constant = shape->as<ConstantNode>();
     bool node_is_folded = node_constant && node_constant->hasSourceExpression();
     bool shape_is_folded = shape_constant && shape_constant->hasSourceExpression();
-    if ((node_is_folded || shape_is_folded) && !(node_constant && shape_constant && node->isEqual(*shape, {.compare_aliases = false})))
+    if ((node_is_folded || shape_is_folded) && !(node_constant && shape_constant && node->isEqualLocal(*shape, {.compare_aliases = false})))
     {
         auto match = matchUpToLambdaArgumentTypes(
             node_is_folded ? node_constant->getSourceExpression() : node,
@@ -3416,7 +3416,7 @@ static LambdaShapeMatch matchUpToLambdaArgumentTypes(const QueryTreeNodePtr & no
             break;
     }
 
-    return node->isEqual(*shape, {.compare_aliases = false}) ? LambdaShapeMatch::Equal : LambdaShapeMatch::Different;
+    return node->isEqualLocal(*shape, {.compare_aliases = false}) ? LambdaShapeMatch::Equal : LambdaShapeMatch::Different;
 }
 
 /// The GROUP BY key that `node` is equal to, see `IdentifierResolveScope::nullable_group_by_keys`.

@@ -52,5 +52,12 @@ SELECT number, arrayMap(x -> toTypeName(x), [number]) AS k, count() FROM numbers
 SELECT '-- near misses are not the key';
 SELECT number, arrayCount(x -> x > 0, [number]) AS k, arrayCount(x -> x > 1, [number]) AS other_constant, arrayCount(y -> y > 0, [number]) AS other_argument, arrayExists(x -> x > 0, [number]) AS other_function, arrayCount(x -> x > 0, [number, 1]) AS other_array, count() FROM numbers(2) GROUP BY ROLLUP(number, k) ORDER BY ALL;
 
+SELECT '-- the other side of a self-join is not the key';
+DROP TABLE IF EXISTS t_self_join;
+CREATE TABLE t_self_join (x Nullable(UInt64)) ENGINE = Memory;
+INSERT INTO t_self_join VALUES (1), (2);
+SELECT a.x, arrayCount(y -> y > 1, [b.x]) AS k, count() FROM t_self_join AS a, t_self_join AS b GROUP BY ROLLUP(a.x, arrayCount(y -> y > 1, [a.x])) ORDER BY ALL; -- { serverError NOT_AN_AGGREGATE }
+DROP TABLE t_self_join;
+
 SELECT '-- remote';
 SELECT number, arrayCount(x -> x > 0, [number]) AS k, count() FROM remote('127.0.0.{1,2}', numbers(2)) GROUP BY ROLLUP(number, k) ORDER BY ALL;

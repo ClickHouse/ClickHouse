@@ -106,6 +106,7 @@
 1	1	0	1	1	2	1
 1	\N	0	1	1	2	1
 \N	\N	0	0	0	1	2
+-- the other side of a self-join is not the key
 -- remote
 0	0	2
 0	\N	2
