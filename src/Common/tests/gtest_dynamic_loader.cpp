@@ -20,8 +20,6 @@
 
 #include <base/scope_guard.h>
 
-#include <stdlib.h>
-
 /** These tests exercise the userspace dynamic loader by compiling tiny freestanding shared objects
   * (with -nostdlib, so they depend on nothing) at run time and loading them. If no C compiler is
   * available, or the platform is not supported, the tests skip rather than fail.
@@ -57,7 +55,7 @@ public:
     TemporaryDirectory(const TemporaryDirectory &) = delete;
     TemporaryDirectory & operator=(const TemporaryDirectory &) = delete;
 
-    const fs::path & path() const { return directory; }
+    [[nodiscard]] const fs::path & path() const { return directory; }
 
 private:
     fs::path directory;
