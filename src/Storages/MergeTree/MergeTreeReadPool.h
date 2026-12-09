@@ -139,6 +139,9 @@ private:
 
     void cutFromThreadTask(ThreadTask & thread_tasks, size_t thread_idx, size_t need_marks, MarkRanges & ranges_to_get_from_part) TSA_REQUIRES(mutex);
 
+    /// Moves the back half of the victim's queue, in read order, to the empty queue of the thief. Returns false if nothing was moved.
+    bool moveBackHalfOfQueue(size_t victim_idx, size_t thief_idx) TSA_REQUIRES(mutex);
+
     LoggerPtr log = getLogger("MergeTreeReadPool");
 };
 

@@ -1,0 +1,9 @@
+one part, full scan	1
+one part, key ranges	1
+one part, point key ranges	1
+parts, full scan	1
+parts, key ranges	1
+one part, columns cache	1
+ranges refiner	1
+06070_full_scan	1	1
+06070_refiner	1	1

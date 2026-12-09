@@ -202,6 +202,12 @@ bool MergeTreeReadPool::cutRangesToRead(size_t task_idx, size_t & part_idx, size
             if (it == remaining_thread_tasks.end())
                 it = remaining_thread_tasks.begin();
             thread_idx = *it;
+
+            /// With the `ReaderExecutor` the owner of a queue on a remote disk is already fetching the marks it reads next.
+            if (reader_settings.read_settings.reader_executor.enabled
+                && is_part_on_remote_disk[threads_tasks[thread_idx].parts_and_ranges.back().part_idx]
+                && moveBackHalfOfQueue(thread_idx, task_idx))
+                thread_idx = task_idx;
         }
     }
 
@@ -243,6 +249,75 @@ size_t MergeTreeReadPool::adjustTaskSizeToReadEnd(size_t min_marks_per_task) con
     if (is_end_of_read && pool_settings.min_marks_per_task_at_read_end)
         return pool_settings.min_marks_per_task_at_read_end;
     return min_marks_per_task;
+}
+
+bool MergeTreeReadPool::moveBackHalfOfQueue(size_t victim_idx, size_t thief_idx)
+{
+    auto & victim = threads_tasks[victim_idx];
+    auto & thief = threads_tasks[thief_idx];
+    chassert(thief.parts_and_ranges.empty());
+
+    size_t total = 0;
+    for (const auto marks : victim.sum_marks_in_parts)
+        total += marks;
+    if (total < 2)
+        return false;
+
+    /// A queue is read from the back of `parts_and_ranges` and, within a part, from the front of its ranges,
+    /// so its end is the front of `parts_and_ranges` and the back of that part's ranges.
+    const size_t want = total / 2;
+    size_t moved = 0;
+    size_t whole_parts = 0;
+    while (whole_parts + 1 < victim.parts_and_ranges.size() && moved + victim.sum_marks_in_parts[whole_parts] <= want)
+        moved += victim.sum_marks_in_parts[whole_parts++];
+
+    thief.parts_and_ranges.assign(std::make_move_iterator(victim.parts_and_ranges.begin()),
+                                  std::make_move_iterator(victim.parts_and_ranges.begin() + whole_parts));
+    thief.sum_marks_in_parts.assign(victim.sum_marks_in_parts.begin(), victim.sum_marks_in_parts.begin() + whole_parts);
+    victim.parts_and_ranges.erase(victim.parts_and_ranges.begin(), victim.parts_and_ranges.begin() + whole_parts);
+    victim.sum_marks_in_parts.erase(victim.sum_marks_in_parts.begin(), victim.sum_marks_in_parts.begin() + whole_parts);
+
+    /// `need` < the marks of the part now at the end, so the victim keeps at least one mark of it.
+    if (size_t need = want - moved)
+    {
+        auto & part = victim.parts_and_ranges.front();
+        auto & part_marks = victim.sum_marks_in_parts.front();
+        MarkRanges cut;
+        while (need > 0)
+        {
+            auto & range = part.ranges.back();
+            const size_t marks_in_range = range.end - range.begin;
+            if (need >= marks_in_range)
+            {
+                cut.push_back(range);
+                part.ranges.pop_back();
+                part_marks -= marks_in_range;
+                need -= marks_in_range;
+                continue;
+            }
+            const size_t keep = alignMarksToColumnsCacheStripes(range, marks_in_range - need, columns_cache_stripe_marks[part.part_idx]);
+            if (keep < marks_in_range)
+            {
+                cut.emplace_back(range.begin + keep, range.end);
+                part_marks -= marks_in_range - keep;
+                range.end = range.begin + keep;
+            }
+            break;
+        }
+        if (!cut.empty())
+        {
+            std::reverse(cut.begin(), cut.end());
+            const size_t cut_marks = cut.getNumberOfMarks();
+            /// Read before the whole parts above, so it goes on top of the thief's queue.
+            thief.parts_and_ranges.push_back({part.part_idx, std::move(cut)});
+            thief.sum_marks_in_parts.push_back(cut_marks);
+        }
+    }
+
+    if (thief.parts_and_ranges.empty())
+        return false;
+    remaining_thread_tasks.insert(thief_idx);
+    return true;
 }
 
 void MergeTreeReadPool::cutFromThreadTask(ThreadTask & thread_tasks, size_t thread_idx, size_t need_marks, MarkRanges & ranges_to_get_from_part)
