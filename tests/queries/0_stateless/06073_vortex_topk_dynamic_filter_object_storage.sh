@@ -18,7 +18,7 @@ for name in data copy; do
         SETTINGS s3_truncate_on_insert = 1"
 done
 
-SETTINGS="query_plan_max_limit_for_top_k_optimization = 0, input_format_vortex_filter_push_down = 1, max_threads = 1, use_query_condition_cache = 0"
+SETTINGS="query_plan_max_limit_for_top_k_optimization = 0, input_format_vortex_filter_push_down = 1, max_threads = 1, use_query_condition_cache = 0, enable_parallel_replicas = 0"
 query_id="${CLICKHOUSE_DATABASE}_vortex_topk_s3_$RANDOM$RANDOM"
 for top_k in 1 0; do
     $CLICKHOUSE_CLIENT --query_id="${query_id}_${top_k}" -q "
