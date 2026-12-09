@@ -708,6 +708,8 @@ std::shared_ptr<DataLake::ICatalog> DatabaseDataLake::createCatalogOrLeaveUnavai
     }
 }
 
+static DatabaseDataLakeStorageType toDataLakeStorageType(ObjectStorageType type);
+
 std::shared_ptr<StorageObjectStorageConfiguration> DatabaseDataLake::getConfiguration(
     DatabaseDataLakeStorageType type,
     DataLakeStorageSettingsPtr storage_settings,
@@ -741,6 +743,17 @@ std::shared_ptr<StorageObjectStorageConfiguration> DatabaseDataLake::getConfigur
         }
     }
 #endif
+
+    /// A configuration chosen by the storage type of the table is built from the disk, so the disk must be of that type.
+    if (type != DatabaseDataLakeStorageType::Other && (*storage_settings)[DataLakeStorageSetting::disk].changed)
+    {
+        const auto & disk_name = (*storage_settings)[DataLakeStorageSetting::disk].value;
+        const auto disk_type = Context::getGlobalContextInstance()->getDisk(disk_name)->getObjectStorage()->getType();
+        if (toDataLakeStorageType(disk_type) != type)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "Disk '{}' is backed by {} object storage, so it cannot read a table that the catalog places in {} storage",
+                disk_name, disk_type, type);
+    }
 
     switch (catalog_type)
     {
