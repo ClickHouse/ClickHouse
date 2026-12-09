@@ -323,6 +323,11 @@ using PartitionColumnValues = std::vector<IdentityPartitionColumn>;
 
 PartitionColumnValues getIdentityPartitionColumnValues(
     const ProcessedManifestFileEntry & manifest_file_entry, const IcebergSchemaProcessor & schema_processor);
+
+/// The id of the source field of `column` in the schema `schema_id`, if the schema has the field.
+/// The dot-joined name does not tell it: another field of the schema can have the same one.
+std::optional<Int32> tryGetIdentityPartitionSourceId(
+    const IdentityPartitionColumn & column, const IcebergSchemaProcessor & schema_processor, Int32 schema_id);
 }
 
 #endif

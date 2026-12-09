@@ -774,7 +774,8 @@ void collectInitialDefaults(
             auto field = fields->getObject(i);
             auto child_path = Nested::concatenateName(path, field->getValue<String>(f_name));
             if (auto value = getIcebergInitialDefault(field, element_types[i]))
-                result.emplace(child_path, ColumnMapper::IcebergInitialDefault{std::move(*value), element_types[i]});
+                result.emplace(
+                    child_path, ColumnMapper::IcebergInitialDefault{std::move(*value), element_types[i], field->getValue<Int64>(f_id)});
             collectInitialDefaults(field->get(f_type), element_types[i], child_path, result);
         }
     }
@@ -1450,6 +1451,20 @@ Names IcebergSchemaProcessor::getFieldPath(Int32 schema_version, Int32 source_id
             source_id,
             schema_version);
     return it->second;
+}
+
+std::optional<Int32> IcebergSchemaProcessor::tryGetFieldIdByPath(Int32 schema_id, const Names & path) const
+{
+    SharedLockGuard lock(mutex);
+
+    for (auto it = clickhouse_paths_by_source_ids.lower_bound({schema_id, std::numeric_limits<Int32>::min()});
+         it != clickhouse_paths_by_source_ids.end() && it->first.first == schema_id;
+         ++it)
+    {
+        if (it->second == path)
+            return it->first.second;
+    }
+    return {};
 }
 
 bool IcebergSchemaProcessor::flatNameIdentifiesOneColumn(Int32 schema_id, const String & flat_name) const
@@ -2237,7 +2252,7 @@ IcebergSchemaProcessor::collectIcebergInitialDefaults(Poco::JSON::Array::Ptr sch
         auto name = field->getValue<String>(f_name);
         auto type = processor.getFieldType(field, f_type, field->getValue<bool>(f_required));
         if (auto value = getIcebergInitialDefault(field, type))
-            result.emplace(name, ColumnMapper::IcebergInitialDefault{std::move(*value), type});
+            result.emplace(name, ColumnMapper::IcebergInitialDefault{std::move(*value), type, field->getValue<Int64>(f_id)});
         collectInitialDefaults(field->get(f_type), type, name, result);
     }
     return result;

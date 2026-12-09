@@ -266,7 +266,8 @@ std::optional<Field> ColumnMapper::getIcebergInitialDefault(const String & field
     auto it = iceberg_initial_defaults.find(field);
     if (it == iceberg_initial_defaults.end())
         return {};
-    const auto & [value, field_type] = it->second;
+    const auto & value = it->second.value;
+    const auto & field_type = it->second.type;
     if (path == field)
         return projectIcebergInitialDefault(value, field_type, type);
     const String subcolumn_name = path.substr(field.size() + 1);

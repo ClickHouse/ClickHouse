@@ -81,6 +81,9 @@ public:
     {
         Field value;
         DataTypePtr type;
+        /// The defaults are keyed by the dot-joined names of the fields, and two fields of a schema can have the same one
+        /// (a column `s.c` and the field `c` of a struct `s`): the id tells whose default it is.
+        Int64 field_id = 0;
     };
 
     using Paths = UnorderedSetWithMemoryTracking<String>;
@@ -145,7 +148,13 @@ public:
     /// some of the elements of a struct, at any depth (a read of some of its subcolumns): they are taken from the default by name.
     /// If `path` is a subcolumn of the field (`l.y` of a list of structs `l`), the subcolumn of the field's default.
     [[nodiscard]] std::optional<Field> getIcebergInitialDefault(const String & field, const String & path, const DataTypePtr & type) const;
-    void removeIcebergInitialDefault(const String & path) { iceberg_initial_defaults.erase(path); }
+    /// Removes the default at `path` if it is the default of the field `field_id`.
+    void removeIcebergInitialDefault(const String & path, Int64 field_id)
+    {
+        auto it = iceberg_initial_defaults.find(path);
+        if (it != iceberg_initial_defaults.end() && it->second.field_id == field_id)
+            iceberg_initial_defaults.erase(it);
+    }
     [[nodiscard]] bool hasIcebergInitialDefaults() const { return !iceberg_initial_defaults.empty(); }
     /// 0 if there are no defaults.
     [[nodiscard]] UInt64 getIcebergInitialDefaultsHash() const;

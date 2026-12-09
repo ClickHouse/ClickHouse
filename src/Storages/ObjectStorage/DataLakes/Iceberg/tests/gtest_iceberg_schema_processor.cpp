@@ -584,6 +584,12 @@ TEST(IcebergSchemaProcessor, FlatNameSharedByTopLevelFieldAndStructElement)
     EXPECT_TRUE(processor.flatNameIdentifiesOneColumn(0, "s.d"));
     EXPECT_TRUE(processor.flatNameIdentifiesOneColumn(0, "s"));
     EXPECT_TRUE(processor.flatNameIdentifiesOneColumn(0, "id"));
+
+    /// The element path tells the two fields apart.
+    EXPECT_EQ(processor.tryGetFieldIdByPath(0, {"s", "c"}), 3);
+    EXPECT_EQ(processor.tryGetFieldIdByPath(0, {"s.c"}), 5);
+    EXPECT_FALSE(processor.tryGetFieldIdByPath(0, {"s", "c", "d"}).has_value());
+    EXPECT_FALSE(processor.tryGetFieldIdByPath(1, {"s", "c"}).has_value());
 }
 
 /// Subcolumn flattening reaches through an array of structs, so the `b` element of the `s.a` element

@@ -1,0 +1,18 @@
+initial-default of the column
+1	('fr','paris')	column-default
+2	('fr','lyon')	column-default
+1	column-default
+2	column-default
+2
+2
+0
+2
+initial-default of the source
+1	('fr','paris')	\N
+2	('fr','lyon')	\N
+1	\N
+2	\N
+0
+0
+2
+2

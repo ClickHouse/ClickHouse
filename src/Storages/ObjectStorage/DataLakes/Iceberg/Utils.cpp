@@ -3005,6 +3005,26 @@ PartitionColumnValues getIdentityPartitionColumnValues(
     return result;
 }
 
+std::optional<Int32> tryGetIdentityPartitionSourceId(
+    const IdentityPartitionColumn & column, const IcebergSchemaProcessor & schema_processor, Int32 schema_id)
+{
+    if (column.injection_sites.empty())
+        return {};
+
+    /// The site of the top-level column has the whole element path of the field.
+    const auto & [column_name, element_path]
+        = *std::ranges::max_element(column.injection_sites, {}, [](const auto & site) { return site.second.size(); });
+    Names path{column_name};
+    path.insert(path.end(), element_path.begin(), element_path.end());
+    if (auto source_id = schema_processor.tryGetFieldIdByPath(schema_id, path))
+        return source_id;
+
+    /// An initiator that does not send the sites names a field of a struct by the dot-joined name alone.
+    if (element_path.empty())
+        return schema_processor.tryGetColumnIDByName(schema_id, column_name);
+    return {};
+}
+
 }
 
 #endif

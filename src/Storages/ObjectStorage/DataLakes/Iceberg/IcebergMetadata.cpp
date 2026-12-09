@@ -2732,10 +2732,15 @@ ColumnMapperPtr IcebergMetadata::getColumnMapperForObject(ObjectInfoPtr object_i
 
     auto column_mapper
         = persistent_components.schema_processor->getColumnMapperById(iceberg_object_info->info.underlying_format_read_schema_id);
-    /// An identity partition value of the file, even NULL, takes precedence over `initial-default`.
+    /// An identity partition value of the file, even NULL, takes precedence over `initial-default`. The default at the
+    /// name of the partition source can be the default of another field with this name, which keeps it.
     if (column_mapper)
+    {
+        const Int32 schema_id = iceberg_object_info->info.underlying_format_read_schema_id;
         for (const auto & column : iceberg_object_info->info.identity_partition_columns)
-            column_mapper->removeIcebergInitialDefault(column.name);
+            if (auto source_id = Iceberg::tryGetIdentityPartitionSourceId(column, *persistent_components.schema_processor, schema_id))
+                column_mapper->removeIcebergInitialDefault(column.name, *source_id);
+    }
     return column_mapper;
 }
 
