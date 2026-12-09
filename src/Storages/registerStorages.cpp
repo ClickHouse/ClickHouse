@@ -88,7 +88,7 @@ void registerStorageRedis(StorageFactory & factory);
 void registerStorageBigQuery(StorageFactory & factory);
 
 
-#if USE_RDKAFKA
+#if USE_KAFKA
 void registerStorageKafka(StorageFactory & factory);
 #endif
 
@@ -124,6 +124,8 @@ void registerStorageSQLite(StorageFactory & factory);
 void registerStorageKeeperMap(StorageFactory & factory);
 
 void registerStorageObjectStorage(StorageFactory & factory);
+
+void registerStorageOracle(StorageFactory & factory);
 
 void registerStorages()
 {
@@ -207,7 +209,7 @@ void registerStorages()
     registerStorageRedis(factory);
     registerStorageBigQuery(factory);
 
-#if USE_RDKAFKA
+#if USE_KAFKA
     registerStorageKafka(factory);
 #endif
 
@@ -243,6 +245,8 @@ void registerStorages()
     registerStorageKeeperMap(factory);
 
     registerStorageObjectStorage(factory);
+
+    registerStorageOracle(factory);
 }
 
 }
