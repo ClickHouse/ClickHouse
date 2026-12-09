@@ -2689,8 +2689,10 @@ def test_relevance_retries_on_truncated_body(started_cluster):
 
 
 def test_relevance_groups_rows_by_query(started_cluster):
-    """Rows are scored against their own query: rows sharing a query share a request, and each
-    distinct query gets its own. Interleaved queries exercise the grouping."""
+    """Rows are scored against their own query: rows sharing a query share requests, and each
+    distinct query gets its own. Interleaved queries exercise the grouping, and a batch size of 2
+    splits one query's documents across several batches, in flight at the same time, so each score
+    must still land on its own row."""
     rows = [
         ("capital of France", "Paris is the capital of France"),
         ("capital of Spain", "the capital of Spain"),
@@ -2709,15 +2711,19 @@ def test_relevance_groups_rows_by_query(started_cluster):
     qid = unique_query_id("relevance_groups")
     result = instance.query(
         "SELECT id, aiRelevance(q, d, map('credentials', 'ai_rerank')) FROM relevance_pairs ORDER BY id "
-        "SETTINGS max_threads = 1",
+        "SETTINGS max_threads = 1, ai_function_rerank_max_batch_size = 2, "
+        "ai_function_max_concurrent_requests_per_thread = 4",
         query_id=qid,
     )
-    for line, (q, d) in zip(result.strip().splitlines(), rows):
+    lines = result.strip().splitlines()
+    assert len(lines) == len(rows)
+    for line, (q, d) in zip(lines, rows):
         _, score = line.split("\t")
         assert parse_nullable_float(score) == pytest.approx(
             expected_rerank_score(q, d), abs=1e-4
         )
-    assert int(get_profile_events(qid)["api_calls"]) == 2  # one per distinct query
+    # 'capital of France': 3 documents -> 2 batches; 'capital of Spain': 2 documents -> 1 batch.
+    assert int(get_profile_events(qid)["api_calls"]) == 3
     instance.query("DROP TABLE relevance_pairs")
 
 
