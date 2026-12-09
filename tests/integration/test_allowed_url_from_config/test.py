@@ -709,9 +709,23 @@ def test_check_name_resolution(start_cluster):
             "SELECT * FROM remote('127.0.0.1', system.one)"
         )
 
+        # A `ClickHouse` dictionary source on this server is queried without a connection, so it is not subject
+        # to `remote_url_allow_hosts`, although `127.0.0.1` is not in the list.
+        node6.query(
+            "CREATE DICTIONARY check_name_resolution_dict (id UInt64, v UInt64) PRIMARY KEY id "
+            "SOURCE(CLICKHOUSE(HOST '127.0.0.1' PORT 9000 DB 'system' "
+            "QUERY 'SELECT toUInt64(0) AS id, toUInt64(42) AS v')) "
+            "LAYOUT(FLAT()) LIFETIME(0)"
+        )
+        assert (
+            node6.query("SELECT dictGet('check_name_resolution_dict', 'v', toUInt64(0))")
+            == "42\n"
+        )
+
         # None of the connections of the server itself was rejected.
         assert not node6.contains_in_log("Resolution of the host name")
     finally:
+        node6.query("DROP DICTIONARY IF EXISTS check_name_resolution_dict")
         node6.exec_in_container(["rm", "-f", config_path], user="root")
         node6.query("SYSTEM RELOAD CONFIG")
 
