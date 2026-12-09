@@ -80,6 +80,10 @@ y(?:xy){39}x	114	155022
 yandex.*search	30	43500
 -- nested repeated groups, whose fixpoints must not multiply
 x(?:a(?:b...)*)*y	1
+-- 32 loops compile, and more are left to RE2: LLVM takes time quadratic in their number
+32 x (?:ab)*c	16
+33 x (?:ab)*c	14
+x(?:a(?:b...)*)*y 200	1
 -- NOT match
 NOT a.*b	1456
 bit streams
@@ -163,8 +167,16 @@ y(?:xy){39}x	114	155022
 yandex.*search	30	43500
 -- nested repeated groups, whose fixpoints must not multiply
 x(?:a(?:b...)*)*y	1
+-- 32 loops compile, and more are left to RE2: LLVM takes time quadratic in their number
+32 x (?:ab)*c	16
+33 x (?:ab)*c	14
+x(?:a(?:b...)*)*y 200	1
 -- NOT match
 NOT a.*b	1456
 3000
+80
+1
+0
+0
 0
 0

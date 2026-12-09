@@ -132,7 +132,11 @@ SELECT 'y(?:xy){39}x', count(), sum(id) FROM t_regexp_bitstream_literals WHERE m
 SELECT '-- a literal in 1% of the rows';
 SELECT 'yandex.*search', count(), sum(number) FROM numbers(3000) WHERE match(concat(if(number % 100 = 0, 'https://yandex.ru/search?q=', 'https://example.org/page?id='), toString(number)), 'yandex.*search');
 SELECT '-- nested repeated groups, whose fixpoints must not multiply';
-SELECT 'x(?:a(?:b...)*)*y', match(materialize('x' || repeat('ab', 40) || 'y'), concat('x', repeat('(?:a(?:b', 17), repeat(')*', 34), 'y')) SETTINGS max_execution_time = 10;
+SELECT 'x(?:a(?:b...)*)*y', match(materialize('x' || repeat('ab', 40) || 'y'), concat('x', repeat('(?:a(?:b', 16), repeat(')*', 32), 'y')) SETTINGS max_execution_time = 10;
+SELECT '-- 32 loops compile, and more are left to RE2: LLVM takes time quadratic in their number';
+SELECT '32 x (?:ab)*c', count() FROM numbers(80) WHERE match(repeat('abc', number % 40), repeat('(?:ab)*c', 32));
+SELECT '33 x (?:ab)*c', count() FROM numbers(80) WHERE match(repeat('abc', number % 40), repeat('(?:ab)*c', 33));
+SELECT 'x(?:a(?:b...)*)*y 200', match(materialize('x' || repeat('ab', 40) || 'y'), concat('x', repeat('(?:a(?:b', 100), repeat(')*', 200), 'y'));
 SELECT '-- NOT match';
 SELECT 'NOT a.*b', count() FROM t_regexp_bitstream WHERE NOT match(s, 'a.*b');
 
@@ -220,7 +224,11 @@ SELECT 'y(?:xy){39}x', count(), sum(id) FROM t_regexp_bitstream_literals WHERE m
 SELECT '-- a literal in 1% of the rows';
 SELECT 'yandex.*search', count(), sum(number) FROM numbers(3000) WHERE match(concat(if(number % 100 = 0, 'https://yandex.ru/search?q=', 'https://example.org/page?id='), toString(number)), 'yandex.*search');
 SELECT '-- nested repeated groups, whose fixpoints must not multiply';
-SELECT 'x(?:a(?:b...)*)*y', match(materialize('x' || repeat('ab', 40) || 'y'), concat('x', repeat('(?:a(?:b', 17), repeat(')*', 34), 'y')) SETTINGS max_execution_time = 10;
+SELECT 'x(?:a(?:b...)*)*y', match(materialize('x' || repeat('ab', 40) || 'y'), concat('x', repeat('(?:a(?:b', 16), repeat(')*', 32), 'y')) SETTINGS max_execution_time = 10;
+SELECT '-- 32 loops compile, and more are left to RE2: LLVM takes time quadratic in their number';
+SELECT '32 x (?:ab)*c', count() FROM numbers(80) WHERE match(repeat('abc', number % 40), repeat('(?:ab)*c', 32));
+SELECT '33 x (?:ab)*c', count() FROM numbers(80) WHERE match(repeat('abc', number % 40), repeat('(?:ab)*c', 33));
+SELECT 'x(?:a(?:b...)*)*y 200', match(materialize('x' || repeat('ab', 40) || 'y'), concat('x', repeat('(?:a(?:b', 100), repeat(')*', 200), 'y'));
 SELECT '-- NOT match';
 SELECT 'NOT a.*b', count() FROM t_regexp_bitstream WHERE NOT match(s, 'a.*b');
 
@@ -229,13 +237,14 @@ SYSTEM FLUSH LOGS query_log;
 SELECT ProfileEvents['RegexpBitstreamRows']
 FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND Settings['compile_regular_expressions_to_bitstreams'] = '1'
-    AND query LIKE 'SELECT \'(?:a|b)*c\'%';
+    AND (query LIKE 'SELECT \'(?:a|b)*c\'%' OR query LIKE 'SELECT \'32 x (?:ab)*c\'%' OR query LIKE 'SELECT \'x(?:a(?:b...)*)*y\'%')
+ORDER BY query;
 
--- But it left to RE2 the rows of patterns with a literal that no row has, or that 1% of the rows have.
+-- But it left to RE2 the rows of patterns with a literal that no row has, or that 1% of the rows have, and with too many loops.
 SELECT ProfileEvents['RegexpBitstreamRows']
 FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND Settings['compile_regular_expressions_to_bitstreams'] = '1'
-    AND (query LIKE 'SELECT \'xyz(?:a|b)\'%' OR query LIKE 'SELECT \'yandex.*search\'%')
+    AND (query LIKE 'SELECT \'xyz(?:a|b)\'%' OR query LIKE 'SELECT \'yandex.*search\'%' OR query LIKE 'SELECT \'33 x (?:ab)*c\'%' OR query LIKE 'SELECT \'x(?:a(?:b...)*)*y 200\'%')
 ORDER BY query;
 
 DROP TABLE t_regexp_bitstream;
