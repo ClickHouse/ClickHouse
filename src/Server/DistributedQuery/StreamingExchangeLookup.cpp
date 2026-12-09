@@ -63,7 +63,8 @@ public:
         DistributedQueryCancellationPtr cancellation_,
         const String & auth_token_,
         CompressionCodecPtr codec_,
-        const DistributedPlanFormats & formats_)
+        const DistributedPlanFormats & formats_,
+        size_t max_held_state_packet_bytes_)
         : query_id(query_id_)
         , connections(connections_)
         , exchange_stream_sources(exchange_stream_sources_)
@@ -71,6 +72,7 @@ public:
         , auth_token(auth_token_)
         , codec(std::move(codec_))
         , formats(formats_)
+        , max_held_state_packet_bytes(max_held_state_packet_bytes_)
     {
     }
 
@@ -83,7 +85,8 @@ public:
 
     std::shared_ptr<IProcessor> createSerializer(SharedHeader input_header, const String &) override
     {
-        return std::make_shared<StreamingExchangeSerializingTransform>(std::move(input_header), codec, formats.native_revision);
+        return std::make_shared<StreamingExchangeSerializingTransform>(
+            std::move(input_header), codec, formats.native_revision, max_held_state_packet_bytes);
     }
 
     std::shared_ptr<IProcessor> createDeserializer(SharedHeader output_header, const String & exchange_id) override
@@ -122,6 +125,7 @@ private:
     const String auth_token;
     const CompressionCodecPtr codec;
     const DistributedPlanFormats formats;
+    const size_t max_held_state_packet_bytes;
 };
 
 ExchangeLookupPtr createStreamingExchangeLookup(
@@ -131,10 +135,12 @@ ExchangeLookupPtr createStreamingExchangeLookup(
     DistributedQueryCancellationPtr cancellation,
     const String & auth_token,
     CompressionCodecPtr codec,
-    const DistributedPlanFormats & formats)
+    const DistributedPlanFormats & formats,
+    size_t max_held_state_packet_bytes)
 {
     return std::make_shared<StreamingExchangeLookup>(
-        query_id, connections, exchange_stream_sources, std::move(cancellation), auth_token, std::move(codec), formats);
+        query_id, connections, exchange_stream_sources, std::move(cancellation), auth_token, std::move(codec), formats,
+        max_held_state_packet_bytes);
 }
 
 }

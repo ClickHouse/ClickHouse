@@ -127,6 +127,7 @@ It is safe to truncate or drop this table at any time.
 - `ProfileEvent_UniqueKeyBitmapRowsSkipped` ([UInt64](/reference/data-types/int-uint)) — Number of rows filtered out by the UNIQUE KEY delete bitmap at row-level, before PREWHERE.
 - `ProfileEvent_UniqueKeyMutexHoldMicroseconds` ([UInt64](/reference/data-types/int-uint)) — Total wall-clock time the per-partition UNIQUE KEY mutex was held across all acquisitions on this server (sum of hold-time microseconds).
 - `ProfileEvent_UniqueKeyDedupProbes` ([UInt64](/reference/data-types/int-uint)) — Number of new-row keys probed against existing parts on the UNIQUE KEY INSERT write-path.
+- `ProfileEvent_UniqueKeyProbeKeysOutOfRange` ([UInt64](/reference/data-types/int-uint)) — Number of keys the UNIQUE KEY probe skipped in a part because they lie outside the key range of its SST.
 - `ProfileEvent_UniqueKeyConflictOverwriteRows` ([UInt64](/reference/data-types/int-uint)) — Number of new-row keys that superseded a live row in an existing part on the UNIQUE KEY INSERT write-path.
 - `ProfileEvent_UniqueKeyConflictIgnoredRows` ([UInt64](/reference/data-types/int-uint)) — Number of incoming rows dropped by unique_key_conflict_action = ignore because the key was already live in the partition.
 - `ProfileEvent_UniqueKeyDeleteRows` ([UInt64](/reference/data-types/int-uint)) — Number of rows marked dead by synchronous DELETE on UNIQUE KEY tables.
@@ -172,6 +173,7 @@ It is safe to truncate or drop this table at any time.
 - `ProfileEvent_IcebergManifestFilesReadBytes` ([UInt64](/reference/data-types/int-uint)) — Total size of Iceberg manifest files read from storage.
 - `ProfileEvent_IcebergManifestFilesReadMicroseconds` ([UInt64](/reference/data-types/int-uint)) — Total time spent reading and decoding Iceberg manifest files from storage.
 - `ProfileEvent_IcebergManifestFileIteratorCreateMicroseconds` ([UInt64](/reference/data-types/int-uint)) — Total time spent preparing Iceberg manifest files for iteration: parsing their partition spec and schema headers and checking the schema against the table metadata. It is paid for every manifest file in every query, also when the manifest file is served from the Iceberg metadata cache.
+- `ProfileEvent_IcebergCompactionRejectedByMemoryLimit` ([UInt64](/reference/data-types/int-uint)) — Number of rounds of the background compaction of Iceberg tables that started no merges, because the memory usage of the background tasks was over `merges_mutations_memory_usage_soft_limit`.
 - `ProfileEvent_IcebergCompactionCleanupDeferredByReaders` ([UInt64](/reference/data-types/int-uint)) — Number of outdated snapshots that the cleanup of an Iceberg table kept until a later run, because a query on this or another replica was still reading them.
 - `ProfileEvent_ObjectStorageSharedLeasesAcquired` ([UInt64](/reference/data-types/int-uint)) — Number of shared leases of keys, such as Iceberg snapshots being read, written to object storage when a query of this server acquired a key that was not leased by the server yet.
 - `ProfileEvent_ObjectStorageSharedLeasesRenewed` ([UInt64](/reference/data-types/int-uint)) — Number of shared leases rewritten in object storage by the renewal task while the queries of this server held the key.
@@ -513,6 +515,10 @@ It is safe to truncate or drop this table at any time.
 - `ProfileEvent_ExternalProcessingCompressedBytesTotal` ([UInt64](/reference/data-types/int-uint)) — Number of compressed bytes written by external processing (sorting/aggregating/joining)
 - `ProfileEvent_ExternalProcessingUncompressedBytesTotal` ([UInt64](/reference/data-types/int-uint)) — Amount of data (uncompressed, before compression) written by external processing (sorting/aggregating/joining)
 - `ProfileEvent_ExternalProcessingFilesTotal` ([UInt64](/reference/data-types/int-uint)) — Number of files used by external processing (sorting/aggregating/joining)
+- `ProfileEvent_ExternalProcessingFilesFallbackFromCache` ([UInt64](/reference/data-types/int-uint)) — Number of files used by external processing that the filesystem cache had no space for, so the rest of the file was written to the volume of `tmp_policy`
+- `ProfileEvent_ExternalProcessingCompressedBytesFallbackFromCache` ([UInt64](/reference/data-types/int-uint)) — Number of compressed bytes written by external processing to the volume of `tmp_policy` because the filesystem cache had no space for them
+- `ProfileEvent_ExternalProcessingIntermediateMerge` ([UInt64](/reference/data-types/int-uint)) — Number of intermediate merges performed by external sorting, external DISTINCT and LIMIT BY, and partial merge JOIN. An intermediate merge combines several temporary files into one new temporary file when more files remain than the final merge accepts (`max_external_merge_fan_in` or `join_on_disk_max_files_to_merge`). The final merge is not counted.
+- `ProfileEvent_ExternalProcessingIntermediateMergeInputs` ([UInt64](/reference/data-types/int-uint)) — Total number of temporary files read by intermediate merges, summed over all intermediate merges. A file produced by one intermediate merge is counted again if a later intermediate merge reads it. Subtracting ExternalProcessingIntermediateMerge gives the number of files eliminated by intermediate merges.
 - `ProfileEvent_ExternalSortWritePart` ([UInt64](/reference/data-types/int-uint)) — Number of times a temporary file was written to disk for sorting in external memory.
 - `ProfileEvent_ExternalSortMerge` ([UInt64](/reference/data-types/int-uint)) — Number of times temporary files were merged for sorting in external memory.
 - `ProfileEvent_ExternalSortCompressedBytes` ([UInt64](/reference/data-types/int-uint)) — Number of compressed bytes written for sorting in external memory.
@@ -556,6 +562,7 @@ It is safe to truncate or drop this table at any time.
 - `ProfileEvent_IcebergPartitionPrunedFiles` ([UInt64](/reference/data-types/int-uint)) — Number of skipped files during Iceberg partition pruning
 - `ProfileEvent_IcebergPartitionPrunedManifestFiles` ([UInt64](/reference/data-types/int-uint)) — Number of Iceberg manifest files skipped without being read, using the partition summaries of the manifest list
 - `ProfileEvent_IcebergTrivialCountOptimizationApplied` ([UInt64](/reference/data-types/int-uint)) — Trivial count optimization applied while reading from Iceberg
+- `ProfileEvent_IcebergMinMaxOptimizationApplied` ([UInt64](/reference/data-types/int-uint)) — `min`, `max` and `count` aggregates of an Iceberg table answered from the column statistics in manifest files, without reading data files
 - `ProfileEvent_IcebergVersionHintUsed` ([UInt64](/reference/data-types/int-uint)) — Number of times version-hint.text has been used.
 - `ProfileEvent_IcebergMinMaxIndexPrunedFiles` ([UInt64](/reference/data-types/int-uint)) — Number of skipped files by using MinMax index in Iceberg
 - `ProfileEvent_IcebergRuntimeFilterPrunedFiles` ([UInt64](/reference/data-types/int-uint)) — Number of Iceberg data files skipped because their manifest bounds cannot contain a key of a JOIN runtime filter
@@ -1052,12 +1059,16 @@ It is safe to truncate or drop this table at any time.
 - `ProfileEvent_FilesystemCacheEvictedBytes` ([UInt64](/reference/data-types/int-uint)) — Number of bytes evicted from filesystem cache
 - `ProfileEvent_FilesystemCacheCreatedKeyDirectories` ([UInt64](/reference/data-types/int-uint)) — Number of created key directories
 - `ProfileEvent_FilesystemCacheEvictedFileSegments` ([UInt64](/reference/data-types/int-uint)) — Number of file segments evicted from filesystem cache
+- `ProfileEvent_FilesystemCacheEvictedNoHitBytes` ([UInt64](/reference/data-types/int-uint)) — Number of bytes evicted from filesystem cache from file segments that the cache did not serve after it cached or loaded them. A file segment loaded on startup counts as not served until its first cache hit. Needs `efficiency_window_sec` > 0
 - `ProfileEvent_FilesystemCacheDowngradedFileSegments` ([UInt64](/reference/data-types/int-uint)) — Number of file segments downgraded (moved) from the protected to the probationary queue in SLRU cache policy. This is an internal move within the cache, not an eviction.
 - `ProfileEvent_FilesystemCachePromotedFileSegments` ([UInt64](/reference/data-types/int-uint)) — Number of file segments promoted (moved) from the probationary to the protected queue in SLRU cache policy.
 - `ProfileEvent_FilesystemCacheBackgroundDownloadQueuePush` ([UInt64](/reference/data-types/int-uint)) — Number of file segments sent for background download in filesystem cache
 - `ProfileEvent_FilesystemCacheEvictionSkippedFileSegments` ([UInt64](/reference/data-types/int-uint)) — Number of file segments skipped for eviction because of being in unreleasable state
 - `ProfileEvent_FilesystemCacheEvictionSkippedEvictingFileSegments` ([UInt64](/reference/data-types/int-uint)) — Number of file segments skipped for eviction because of being in evicting state
 - `ProfileEvent_FilesystemCacheEvictionSkippedMovingFileSegments` ([UInt64](/reference/data-types/int-uint)) — Number of file segments skipped for eviction because of being in moving state
+- `ProfileEvent_FilesystemCacheEvictionSkippedLockedKeyFileSegments` ([UInt64](/reference/data-types/int-uint)) — Number of file segments skipped for eviction because their cache key was locked by another thread
+- `ProfileEvent_FilesystemCacheEvictionCollectCandidatesMicroseconds` ([UInt64](/reference/data-types/int-uint)) — Time spent collecting filesystem cache eviction candidates while holding the priority read lock
+- `ProfileEvent_FilesystemCacheRemoveFileMicroseconds` ([UInt64](/reference/data-types/int-uint)) — Time spent removing files of filesystem cache file segments from the filesystem
 - `ProfileEvent_FilesystemCacheEvictionTries` ([UInt64](/reference/data-types/int-uint)) — Number of filesystem cache eviction attempts
 - `ProfileEvent_FilesystemCacheSkippedBusyPriorityLock` ([UInt64](/reference/data-types/int-uint)) — Number of downgrade walks of an SLRU filesystem cache promotion skipped because a writer held or waited for the priority lock
 - `ProfileEvent_FilesystemCacheEvictionReusedIterator` ([UInt64](/reference/data-types/int-uint)) — Number of filesystem cache iterator reusing
@@ -1147,6 +1158,7 @@ It is safe to truncate or drop this table at any time.
 - `ProfileEvent_AdaptiveAggregationStagedRecords` ([UInt64](/reference/data-types/int-uint)) — How many delayed records the adaptive aggregation staged into its partition buffers.
 - `ProfileEvent_AdaptiveAggregationStagedBytes` ([UInt64](/reference/data-types/int-uint)) — How many key bytes the adaptive aggregation staged into its partition buffers.
 - `ProfileEvent_AdaptiveAggregationCombinedRows` ([UInt64](/reference/data-types/int-uint)) — How many missed rows a thread of the adaptive aggregation combined into a record it had already staged for their key, instead of staging records of their own.
+- `ProfileEvent_AdaptiveAggregationDirectlyStagedBlocks` ([UInt64](/reference/data-types/int-uint)) — How many blocks a thread of the adaptive aggregation staged in a loop of its own, without looking their rows up: the thread had stopped probing its frozen local table and stopped looking its missed rows up in the last records of their partitions, and the query groups by fixed-width keys, other than a single `Nullable` or `LowCardinality` key, with no aggregate function or with a lone `count`.
 - `ProfileEvent_AdaptiveAggregationTailClosures` ([UInt64](/reference/data-types/int-uint)) — How many times a thread of the adaptive aggregation stopped looking its missed rows up in the last records of their partitions, because too few of the lookups found a record of their key.
 - `ProfileEvent_AdaptiveAggregationDrainedRecords` ([UInt64](/reference/data-types/int-uint)) — How many staged records the adaptive aggregation drained into the merge's tables.
 - `ProfileEvent_AdaptiveAggregationSpills` ([UInt64](/reference/data-types/int-uint)) — How many times a thread of the adaptive aggregation wrote its staged records to disk, because the query crossed the external aggregation threshold or the memory scheduler asked for a spill.
@@ -1218,7 +1230,7 @@ It is safe to truncate or drop this table at any time.
 - `ProfileEvent_KafkaRebalanceRevocations` ([UInt64](/reference/data-types/int-uint)) — Number of partition revocations (the first stage of consumer group rebalance)
 - `ProfileEvent_KafkaRebalanceAssignments` ([UInt64](/reference/data-types/int-uint)) — Number of partition assignments (the final stage of consumer group rebalance)
 - `ProfileEvent_KafkaRebalanceErrors` ([UInt64](/reference/data-types/int-uint)) — Number of failed consumer group rebalances
-- `ProfileEvent_KafkaMessagesPolled` ([UInt64](/reference/data-types/int-uint)) — Number of Kafka messages polled from librdkafka to ClickHouse
+- `ProfileEvent_KafkaMessagesPolled` ([UInt64](/reference/data-types/int-uint)) — Number of Kafka messages polled from the brokers to ClickHouse
 - `ProfileEvent_KafkaMessagesRead` ([UInt64](/reference/data-types/int-uint)) — Number of Kafka messages already processed by ClickHouse
 - `ProfileEvent_KafkaMessagesFailed` ([UInt64](/reference/data-types/int-uint)) — Number of Kafka messages ClickHouse failed to parse
 - `ProfileEvent_KafkaRowsRead` ([UInt64](/reference/data-types/int-uint)) — Number of rows parsed from Kafka messages
@@ -1227,7 +1239,7 @@ It is safe to truncate or drop this table at any time.
 - `ProfileEvent_KafkaBackgroundReads` ([UInt64](/reference/data-types/int-uint)) — Number of background reads populating materialized views from Kafka since server start
 - `ProfileEvent_KafkaCommits` ([UInt64](/reference/data-types/int-uint)) — Number of successful commits of consumed offsets to Kafka (normally should be the same as KafkaBackgroundReads)
 - `ProfileEvent_KafkaCommitFailures` ([UInt64](/reference/data-types/int-uint)) — Number of failed commits of consumed offsets to Kafka (usually is a sign of some data duplication)
-- `ProfileEvent_KafkaConsumerErrors` ([UInt64](/reference/data-types/int-uint)) — Number of errors reported by librdkafka during polls
+- `ProfileEvent_KafkaConsumerErrors` ([UInt64](/reference/data-types/int-uint)) — Number of errors reported by the Kafka client during polls
 - `ProfileEvent_KafkaMVNotReady` ([UInt64](/reference/data-types/int-uint)) — Number of failed attempts to stream data to a materialized view that is not ready
 - `ProfileEvent_KafkaWrites` ([UInt64](/reference/data-types/int-uint)) — Number of writes (inserts) to Kafka tables
 - `ProfileEvent_KafkaRowsWritten` ([UInt64](/reference/data-types/int-uint)) — Number of rows inserted into Kafka tables
@@ -1376,6 +1388,8 @@ It is safe to truncate or drop this table at any time.
 - `ProfileEvent_BackupReadRemoteFilesToCalculateChecksums` ([UInt64](/reference/data-types/int-uint)) — Number of files read from remote disks to calculate checksums for backup entries
 - `ProfileEvent_BackupReadRemoteBytesToCalculateChecksums` ([UInt64](/reference/data-types/int-uint)) — Total size of files read from remote disks to calculate checksums for backup entries
 - `ProfileEvent_BackupLockFileReads` ([UInt64](/reference/data-types/int-uint)) — How many times the '.lock' file was read while making backup
+- `ProfileEvent_BackupPackDownloads` ([UInt64](/reference/data-types/int-uint)) — Number of pack objects of a packed backup downloaded whole to the temporary disk while restoring from object storage
+- `ProfileEvent_BackupPackDownloadBytes` ([UInt64](/reference/data-types/int-uint)) — Number of bytes of the pack objects of a packed backup downloaded to the temporary disk while restoring from object storage
 - `ProfileEvent_RestorePartsSkippedFiles` ([UInt64](/reference/data-types/int-uint)) — Number of files skipped while restoring parts
 - `ProfileEvent_RestorePartsSkippedBytes` ([UInt64](/reference/data-types/int-uint)) — Total size of files skipped while restoring parts
 - `ProfileEvent_ReadTaskRequestsReceived` ([UInt64](/reference/data-types/int-uint)) — The number of callbacks requested from the remote server back to the initiator server to choose the read task (for s3Cluster table function and similar). Measured on the initiator server side.
@@ -1565,7 +1579,8 @@ It is safe to truncate or drop this table at any time.
 - `ProfileEvent_DistributedPlanWorkerPartsPruned` ([UInt64](/reference/data-types/int-uint)) — Number of the assigned data parts the worker's own index analysis pruned, so the worker does not read them. The coordinator selects parts without that analysis, so it can assign a part no row of the query can match. `DistributedPlanWorkerPartsReceived` is the sum of this and `DistributedPlanWorkerPartsScanned`.
 - `ProfileEvent_StreamingExchangeSendBytes` ([UInt64](/reference/data-types/int-uint)) — Bytes written to the sockets of the streaming exchanges of a distributed query plan. `NetworkSendBytes` does not count them.
 - `ProfileEvent_StreamingExchangeReceiveBytes` ([UInt64](/reference/data-types/int-uint)) — Bytes read from the sockets of the streaming exchanges of a distributed query plan. `NetworkReceiveBytes` does not count them.
-- `ProfileEvent_StreamingExchangePacketsSent` ([UInt64](/reference/data-types/int-uint)) — Data packets written whole to the sockets of streaming exchanges, one per chunk plus one end-of-stream packet per stream. A packet is counted when it is written whole; a packet cut short because the receiver needed no more data is not counted.
+- `ProfileEvent_StreamingExchangeSendCalls` ([UInt64](/reference/data-types/int-uint)) — Calls that wrote bytes to the sockets of streaming exchanges. One call can write many small packets.
+- `ProfileEvent_StreamingExchangePacketsSent` ([UInt64](/reference/data-types/int-uint)) — Data packets written whole to the sockets of streaming exchanges, one per chunk plus one end-of-stream packet per stream. Packets that leave in one buffer are counted when the last of them is written whole; the packets of a buffer that is not written whole, because the receiver needed no more data, are not counted.
 - `ProfileEvent_StreamingExchangePacketsReceived` ([UInt64](/reference/data-types/int-uint)) — Data packets read from streaming exchanges, one per chunk plus one end-of-stream packet per stream.
 - `ProfileEvent_StreamingExchangeSerializedBytes` ([UInt64](/reference/data-types/int-uint)) — Bytes of the Native blocks in streaming exchange packets before compression, counted once per packet where it is serialized. Against `StreamingExchangeSendBytes` this gives the compression ratio of a shuffle or a gather; a broadcast sends every packet to each destination, so there `StreamingExchangeSendBytes` grows with the number of destinations.
 - `ProfileEvent_StreamingExchangeSerializeMicroseconds` ([UInt64](/reference/data-types/int-uint)) — Time spent serializing and compressing chunks into streaming exchange packets.
@@ -1813,6 +1828,7 @@ It is safe to truncate or drop this table at any time.
 - `ProfileEvent_ParquetPrunedRowGroups` ([UInt64](/reference/data-types/int-uint)) — The total number of row groups pruned from parquet data before reading them (by min/max statistics and row group selection). Row groups pruned later by bloom filters and dictionaries are counted in `ParquetBloomFilterPrunedRowGroups` and `ParquetDictionaryFilterPrunedRowGroups`.
 - `ProfileEvent_ParquetRuntimeFilterPrunedRowGroups` ([UInt64](/reference/data-types/int-uint)) — Number of Parquet row groups skipped because their column statistics cannot contain a key of a JOIN runtime filter
 - `ProfileEvent_ParquetRuntimeFilterPrunedPages` ([UInt64](/reference/data-types/int-uint)) — Number of Parquet pages skipped because their page index cannot contain a key of a JOIN runtime filter
+- `ProfileEvent_ParquetRowGroupsFullyMatchingPrewhere` ([UInt64](/reference/data-types/int-uint)) — The number of Parquet row groups read without evaluating PREWHERE, because the min/max statistics showed that all their rows pass (see `input_format_parquet_skip_prewhere_for_matching_row_groups`).
 - `ProfileEvent_ParquetBloomFilterPrunedRowGroups` ([UInt64](/reference/data-types/int-uint)) — The total number of parquet row groups pruned by bloom filters.
 - `ProfileEvent_ParquetDictionaryFilterPrunedRowGroups` ([UInt64](/reference/data-types/int-uint)) — The total number of parquet row groups pruned by dictionary filters (with a bloom filter fallback for columns whose dictionary does not fit the pruning memory budget).
 - `ProfileEvent_ParquetFooterReadMicroseconds` ([UInt64](/reference/data-types/int-uint)) — Total time spent reading and deserializing parquet file footers (not served from the parquet metadata cache).
@@ -1843,6 +1859,7 @@ It is safe to truncate or drop this table at any time.
 - `ProfileEvent_VortexReadBytes` ([UInt64](/reference/data-types/int-uint)) — Number of bytes a Vortex scan read through the ClickHouse read buffer
 - `ProfileEvent_VortexConvertMicroseconds` ([UInt64](/reference/data-types/int-uint)) — Time spent exporting decoded Vortex splits into ClickHouse chunks
 - `ProfileEvent_VortexReadWaitMicroseconds` ([UInt64](/reference/data-types/int-uint)) — Time the pipeline spent waiting for a Vortex scan to deliver the next split
+- `ProfileEvent_VortexReadMinMaxFromStatistics` ([UInt64](/reference/data-types/int-uint)) — The number of Vortex files whose `min` / `max` were computed from the file statistics instead of reading the data (see `optimize_min_max_from_files`)
 - `ProfileEvent_ParquetRowsDecodedAsDictionaryIndexes` ([UInt64](/reference/data-types/int-uint)) — Number of rows of Parquet PREWHERE input columns read as dictionary indexes, so that the functions applied to such a column are evaluated once per dictionary value
 - `ProfileEvent_FilterTransformPassedRows` ([UInt64](/reference/data-types/int-uint)) — Number of rows that passed the filter in the query
 - `ProfileEvent_FilterTransformPassedBytes` ([UInt64](/reference/data-types/int-uint)) — Number of bytes that passed the filter in the query
@@ -1897,6 +1914,8 @@ It is safe to truncate or drop this table at any time.
 - `ProfileEvent_SelectivityEstimatorInSetEstimatedFromSize` ([UInt64](/reference/data-types/int-uint)) — Number of `IN` conditions whose selectivity was estimated from the size and bounds of the set instead of its exact ranges, because the set exceeds `statistics_max_set_size_for_exact_selectivity_estimation`
 - `ProfileEvent_RuntimeDataflowStatisticsInputBytes` ([UInt64](/reference/data-types/int-uint)) — Collected statistics on the number of bytes replicas would read if the query was executed with parallel replicas
 - `ProfileEvent_RuntimeDataflowStatisticsOutputBytes` ([UInt64](/reference/data-types/int-uint)) — Collected statistics on the number of bytes replicas would send to the initiator if the query was executed with parallel replicas
+- `ProfileEvent_RuntimeDataflowStatisticsCountedRanges` ([UInt64](/reference/data-types/int-uint)) — Number of slots for ranges of compressed blocks that automatic parallel replicas allocated to measure the bytes the query read. It accumulates over the query, while `automatic_parallel_replicas_max_counted_ranges` limits only the slots kept at a time
+- `ProfileEvent_RuntimeDataflowStatisticsCountedRangesLimitReached` ([UInt64](/reference/data-types/int-uint)) — Number of times the ranges that automatic parallel replicas kept to measure the bytes the query read reached `automatic_parallel_replicas_max_counted_ranges`
 - `ProfileEvent_RuntimeDataflowStatisticsInputNanoseconds` ([UInt64](/reference/data-types/int-uint)) — Time spent during query execution collecting statistics on the number of bytes replicas would read, for automatic parallel replicas
 - `ProfileEvent_RuntimeDataflowStatisticsOutputNanoseconds` ([UInt64](/reference/data-types/int-uint)) — Time spent during query execution collecting statistics on the number of bytes replicas would send to the initiator, for automatic parallel replicas
 - `ProfileEvent_S3CachedCredentialsProvidersReused` ([UInt64](/reference/data-types/int-uint)) — Total number of reused credentials provider from the cache
@@ -1935,11 +1954,15 @@ It is safe to truncate or drop this table at any time.
 - `ProfileEvent_AIRetryBackoffMicroseconds` ([UInt64](/reference/data-types/int-uint)) — Total time spent waiting before retries of failed AI provider requests. Summed across threads.
 - `ProfileEvent_AIRowsProcessed` ([UInt64](/reference/data-types/int-uint)) — Number of rows that received an AI result.
 - `ProfileEvent_AIRowsSkipped` ([UInt64](/reference/data-types/int-uint)) — Number of rows that received a default value due to quota or error.
+- `ProfileEvent_AICallResultCacheHits` ([UInt64](/reference/data-types/int-uint)) — Number of AI function requests answered from the AI call result cache.
+- `ProfileEvent_AICallResultCacheMisses` ([UInt64](/reference/data-types/int-uint)) — Number of AI function requests not found in the AI call result cache.
+- `ProfileEvent_AICallResultCacheEvictions` ([UInt64](/reference/data-types/int-uint)) — Number of responses removed from the AI call result cache because it was full or because they were older than `ai_call_result_cache_ttl`.
 - `ProfileEvent_YTsaurusLookupThrottled` ([UInt64](/reference/data-types/int-uint)) — Number of lookup requests to YTsaurus that were throttled
 - `ProfileEvent_StatelessWorkerRequested` ([UInt64](/reference/data-types/int-uint)) — Number of stateless workers requested by queries for distributed query execution.
 - `ProfileEvent_StatelessWorkerProvided` ([UInt64](/reference/data-types/int-uint)) — Number of stateless workers provided to queries for distributed query execution.
 - `ProfileEvent_StatelessWorkerProvisioningMicroseconds` ([UInt64](/reference/data-types/int-uint)) — Total time queries spent waiting for stateless workers to be provisioned.
 - `ProfileEvent_StatelessWorkerProvisioningWaits` ([UInt64](/reference/data-types/int-uint)) — Number of times a query had to wait for the stateless worker discovery service to provide workers.
+- `ProfileEvent_StatelessWorkerProvisioningTimeouts` ([UInt64](/reference/data-types/int-uint)) — Number of times a query reached `distributed_plan_workers_provisioning_timeout_ms` before it got all the stateless workers it asked for.
 - `ProfileEvent_StatelessWorkerNotAccessible` ([UInt64](/reference/data-types/int-uint)) — Number of times a leased stateless worker was found not yet reachable and excluded from query allocation until it passes the accessibility check.
 - `ProfileEvent_StatelessWorkerTimeToAvailableMicroseconds` ([UInt64](/reference/data-types/int-uint)) — Total time (summed across workers) between a leased stateless worker first appearing from the discovery service and it passing the accessibility check to become available for query execution.
 - `ProfileEvent_StatelessWorkerCreateLeaseRequests` ([UInt64](/reference/data-types/int-uint)) — Number of create_lease requests sent to the stateless worker discovery service to acquire workers.
@@ -1951,6 +1974,7 @@ It is safe to truncate or drop this table at any time.
 - `ProfileEvent_StatelessWorkerUpdateLeaseRequests` ([UInt64](/reference/data-types/int-uint)) — Number of update_lease requests sent to the stateless worker discovery service to renew worker leases.
 - `ProfileEvent_StatelessWorkerUpdateLeaseMicroseconds` ([UInt64](/reference/data-types/int-uint)) — Total time spent in update_lease requests to the stateless worker discovery service.
 - `ProfileEvent_StatelessWorkerUpdateLeaseErrors` ([UInt64](/reference/data-types/int-uint)) — Number of failed update_lease requests to the stateless worker discovery service (any error or timeout).
+- `ProfileEvent_StatelessWorkerDiscoveryCallDeadlineExceeded` ([UInt64](/reference/data-types/int-uint)) — Number of requests to the stateless worker discovery service that did not complete by their deadline.
 - `ProfileEvent_StatelessWorkerServerRegisterRequests` ([UInt64](/reference/data-types/int-uint)) — Number of registration requests a stateless worker sent to the stateless worker discovery service.
 - `ProfileEvent_StatelessWorkerServerRegisterMicroseconds` ([UInt64](/reference/data-types/int-uint)) — Total time stateless workers spent registering with the stateless worker discovery service.
 - `ProfileEvent_StatelessWorkerServerRegisterErrors` ([UInt64](/reference/data-types/int-uint)) — Number of failed registration requests from stateless workers to the stateless worker discovery service (any error or timeout).
