@@ -314,8 +314,14 @@ BuildResult HashJoinTable::insertTyped(
         if (slots.size() > 1 && rows.selector.size())
         {
             if constexpr (PreparedKeyGetter<KeyGetter>)
+            {
                 if (!keys_built_ahead)
+                {
+                    /// Exact, as `HashJoinTable::scatterBytes` counts it.
+                    scattered_keys.reserve_exact(rows.num_rows);
                     key_getter.buildAllKeys(rows.selector, scattered_keys);
+                }
+            }
 
             /// Only `rowsFitInRound` reads them, in a round that refuses the growth.
             if (round_refuses_growth)

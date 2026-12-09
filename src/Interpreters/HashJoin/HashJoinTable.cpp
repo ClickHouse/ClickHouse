@@ -231,6 +231,34 @@ size_t HashJoinTable::roundBuckets() const
         maps);
 }
 
+size_t HashJoinTable::scatterBytes(size_t rows, size_t block_rows, bool keys_built_ahead) const
+{
+    if (slots.size() <= 1 || !rows)
+        return 0;
+    return std::visit(
+        [&](const auto & maps_)
+        {
+            using Maps = std::remove_cvref_t<decltype(maps_)>;
+            return dispatchType(
+                [&]<Type TYPE>() -> size_t
+                {
+                    using Map = JoinMapOf<TYPE, Maps>;
+                    if constexpr (Map::NUM_BUCKETS <= 1)
+                        return 0;
+                    else
+                    {
+                        /// The slot of each row and the selectors of the slots, see `scatterBySlot`.
+                        size_t bytes = rows * (sizeof(UInt32) + sizeof(UInt64));
+                        if constexpr (PreparedKeyGetter<typename KeyGetterForType<TYPE, Map>::Type>)
+                            if (!keys_built_ahead)
+                                bytes += block_rows * sizeof(UInt128);
+                        return bytes;
+                    }
+                });
+        },
+        maps);
+}
+
 size_t HashJoinTable::grownBucketCells(size_t keys) const
 {
     if (roundBuckets() == 1)

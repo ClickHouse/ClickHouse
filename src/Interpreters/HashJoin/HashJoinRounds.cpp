@@ -72,12 +72,14 @@ size_t getQueryHardRoom()
     return room;
 }
 
-/// The most that the keys or hashes built for a whole block may take. They only save time, so they leave the query at least as
-/// much memory as they take, besides the `key_copy_bytes` that the inserts may copy into the arenas.
-size_t maxSavedKeyBytes(size_t key_copy_bytes)
+/// The most that the keys or hashes built for a whole block may take. They only save time, so together with `waiting_bytes`, what
+/// the waiting blocks already keep for their inserts, they leave the query at least as much memory as they take, besides the
+/// `key_copy_bytes` that the inserts may copy into the arenas.
+size_t maxSavedKeyBytes(size_t waiting_bytes, size_t key_copy_bytes)
 {
     const size_t room = getQueryHardRoom();
-    return room > key_copy_bytes ? (room - key_copy_bytes) / 2 : 0;
+    const size_t kept = JoinSpillBudget::add(waiting_bytes, key_copy_bytes);
+    return room > kept ? (room - kept) / 2 : 0;
 }
 
 /// Acquires `bytes` from `budget` only if `smallest` also fits within the query and workload hard memory limits.
@@ -701,7 +703,7 @@ HashJoinPreparedBlock HashJoin::prepareWaitingBlock(
         /// the key columns, so nothing is built ahead for them.
         const size_t max_saved_bytes = strictness == JoinStrictness::Asof || stored.columns.empty()
             ? 0
-            : maxSavedKeyBytes(keyCopyBytes(state, prepared.key_columns));
+            : maxSavedKeyBytes(data->waiting_size.load(std::memory_order_relaxed), keyCopyBytes(state, prepared.key_columns));
         /// Keys are built ahead for the insert only when they replace converted copies of all key columns, or when they are
         /// smaller than the key columns: building them again reads the longer values, a SipHash for a long string. Otherwise they
         /// would only duplicate the key columns that the stored block keeps.
@@ -1386,6 +1388,25 @@ std::shared_ptr<HashJoin::Round> HashJoin::openRound(bool last, SpillCheck spill
         plan.arena_bytes = 0;
     }
 
+    /// Each worker scatters the block it inserts by slot. Fewer workers run if their buffers do not fit in the memory that the
+    /// query has left besides the tables.
+    if (round->max_workers > 1)
+    {
+        size_t worker_bytes = 0;
+        for (const auto & waiting : blocks)
+        {
+            const size_t rows = waiting.block->selector.size();
+            worker_bytes = std::max(
+                worker_bytes,
+                table.scatterBytes(rows, std::max(rows, waiting.block->blockRows()), !waiting.saved_keys.prebuilt_keys.empty()));
+        }
+        const size_t room = getQueryHardRoom();
+        const size_t tables_bytes = plan.bytes();
+        if (worker_bytes)
+            round->max_workers
+                = std::clamp<size_t>(room > tables_bytes ? (room - tables_bytes) / worker_bytes : 0, 1, round->max_workers);
+    }
+
     state.arena_checked.store(checks_budget, std::memory_order_relaxed);
     state.maps_budget_bytes.fetch_add(JoinSpillBudget::add(plan.reserved_bytes, plan.arena_bytes), std::memory_order_relaxed);
     state.unconsumed_table_reserve.store(plan.table_bytes_increase, std::memory_order_relaxed);
@@ -1410,14 +1431,15 @@ std::shared_ptr<HashJoin::Round> HashJoin::openRound(bool last, SpillCheck spill
 
     LOG_TRACE(
         log,
-        "{}{} round of {} blocks for {} keys: {} cells per bucket{}, {} bytes reserved",
+        "{}{} round of {} blocks for {} keys: {} cells per bucket{}, {} bytes reserved, {} workers",
         instance_log_id,
         last ? "Last" : "Early",
         blocks.size(),
         keys,
         plan.bucket_cells,
         plan.robin_hood ? " in the Robin Hood mode" : "",
-        plan.reserved_bytes);
+        plan.reserved_bytes,
+        round->max_workers);
 
     if (round->checks_limits)
         for (const auto & waiting : blocks)
