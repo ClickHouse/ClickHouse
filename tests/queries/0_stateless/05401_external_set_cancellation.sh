@@ -19,7 +19,7 @@ run()
     local name="$1"
     local threshold="$2"
     local log="${LOCAL_DIR}/${name}.log"
-    ${CLICKHOUSE_LOCAL} --path "${LOCAL_DIR}/${name}" --max_bytes_before_external_set "${threshold}" \
+    ${CLICKHOUSE_LOCAL} --path "${LOCAL_DIR}/${name}" --enable_adaptive_set 0 --max_bytes_before_external_set "${threshold}" \
         --max_bytes_ratio_before_external_set 0 --send_logs_level trace --ignore-error --multiquery \
         > "${LOCAL_DIR}/${name}.out" 2> "${log}" <<'SQL'
 SYSTEM ENABLE FAILPOINT disk_set_builder_reach_time_limit;

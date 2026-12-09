@@ -94,7 +94,7 @@ SQL
 )
 
 for threshold in 0 1; do
-    ${CLICKHOUSE_LOCAL} --path "${LOCAL_DIR}/${threshold}" --config-file "${LOCAL_DIR}/query-log.yaml" --log_queries 1 \
+    ${CLICKHOUSE_LOCAL} --path "${LOCAL_DIR}/${threshold}" --enable_adaptive_set 0 --config-file "${LOCAL_DIR}/query-log.yaml" --log_queries 1 \
         --max_bytes_before_external_set "${threshold}" --multiquery <<< "${QUERIES}
 ${REPORT}" > "${LOCAL_DIR}/${threshold}.out"
 done
@@ -111,7 +111,7 @@ grep '^report' "${LOCAL_DIR}/0.out" | awk -F'\t' '{ built += $3; spilled += $4 }
 # timing, but every set spills with a threshold of 1 byte and none without it. The log does not attribute
 # mutations to their queries, so the events of the process count the sets.
 for threshold in 0 1; do
-    ${CLICKHOUSE_LOCAL} --path "${LOCAL_DIR}/mutations-${threshold}" --max_bytes_before_external_set "${threshold}" \
+    ${CLICKHOUSE_LOCAL} --path "${LOCAL_DIR}/mutations-${threshold}" --enable_adaptive_set 0 --max_bytes_before_external_set "${threshold}" \
         --multiquery > "${LOCAL_DIR}/mutations-${threshold}.out" <<'SQL'
 CREATE TABLE d (k UInt64, v UInt64) ENGINE = MergeTree PARTITION BY intDiv(k, 10000) ORDER BY k;
 INSERT INTO d SELECT number, 0 FROM numbers(30000);
@@ -131,7 +131,7 @@ tail -n 1 "${LOCAL_DIR}/mutations-0.out"
 # The set of lazy `FINAL` serves only index analysis, which needs its values, so it stays in memory with a
 # threshold of 1 byte and lazy `FINAL` applies. The parts are never merged.
 for threshold in 0 1; do
-    ${CLICKHOUSE_LOCAL} --path "${LOCAL_DIR}/lazy-final-${threshold}" --max_bytes_before_external_set "${threshold}" \
+    ${CLICKHOUSE_LOCAL} --path "${LOCAL_DIR}/lazy-final-${threshold}" --enable_adaptive_set 0 --max_bytes_before_external_set "${threshold}" \
         --send_logs_level trace --multiquery > "${LOCAL_DIR}/lazy-final-${threshold}.out" \
         2> "${LOCAL_DIR}/lazy-final-${threshold}.log" <<'SQL'
 CREATE TABLE r (k UInt64, v UInt64) ENGINE = ReplacingMergeTree ORDER BY k

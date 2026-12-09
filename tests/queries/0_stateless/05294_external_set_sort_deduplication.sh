@@ -18,7 +18,7 @@ run_case()
     local name="$1"
     local queries="$2"
     shift 2
-    ${CLICKHOUSE_LOCAL} --path "${LOCAL_DIR}/${name}" --max_untracked_memory 0 --max_threads 1 "$@" --multiquery <<SQL
+    ${CLICKHOUSE_LOCAL} --path "${LOCAL_DIR}/${name}" --enable_adaptive_set 0 --max_untracked_memory 0 --max_threads 1 "$@" --multiquery <<SQL
 ${queries}
 SELECT '${name}', (SELECT sum(value) FROM system.events WHERE event = 'SetsSpilledToDisk'),
     (SELECT sum(value) FROM system.events WHERE event = 'ExternalSetWritePart'),

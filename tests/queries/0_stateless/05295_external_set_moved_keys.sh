@@ -75,7 +75,7 @@ SQL
 )
 
 for threshold in 0 1048576; do
-    ${CLICKHOUSE_LOCAL} --path "${LOCAL_DIR}/${threshold}" --config-file "${LOCAL_DIR}/query-log.yaml" --log_queries 1 \
+    ${CLICKHOUSE_LOCAL} --path "${LOCAL_DIR}/${threshold}" --enable_adaptive_set 0 --config-file "${LOCAL_DIR}/query-log.yaml" --log_queries 1 \
         --max_bytes_before_external_set "${threshold}" --max_block_size 8192 --send_logs_level trace --multiquery \
         <<< "${QUERIES}
 ${REPORT}" > "${LOCAL_DIR}/${threshold}.out" 2> "${LOCAL_DIR}/${threshold}.log"

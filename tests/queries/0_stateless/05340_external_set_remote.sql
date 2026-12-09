@@ -2,6 +2,7 @@
 -- data of the set takes 8 bytes per key in the runs of its external sort and again in the finished set. Each
 -- query reaches `remote` over the network, so its secondary query builds the set.
 SET max_threads = 1;
+SET enable_adaptive_set = 0;
 SET max_block_size = 8192;
 SET max_bytes_before_external_set = 1;
 SET temporary_files_codec = 'NONE';

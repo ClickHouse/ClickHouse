@@ -18,7 +18,7 @@ YAML
 
 # A set on disk keeps Bloom filters of its keys, which let lookups of keys that the set does not have skip
 # reading blocks. With a threshold of 1 byte, each set spills before its first chunk.
-${CLICKHOUSE_LOCAL} --path "${LOCAL_DIR}" --config-file "${LOCAL_DIR}/query-log.yaml" --max_bytes_before_external_set 1 <<'SQL'
+${CLICKHOUSE_LOCAL} --path "${LOCAL_DIR}" --enable_adaptive_set 0 --config-file "${LOCAL_DIR}/query-log.yaml" --max_bytes_before_external_set 1 <<'SQL'
 -- The filters must hold every key of the set, whatever the width of its keys. Each set holds the keys of the
 -- even numbers below 200000, and the lookups of the numbers below 20000 must find the 10000 even ones.
 SELECT 'UInt64', countIf(found), sumIf(number, found)
