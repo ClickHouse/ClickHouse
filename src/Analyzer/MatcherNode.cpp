@@ -135,29 +135,24 @@ bool MatcherNode::isMatchingColumn(const std::string & column_name)
     return columns_identifiers_set.contains(column_name);
 }
 
-QueryTreeNodePtr MatcherNode::findDiscardingTransformer(const std::string & column_name) const
+bool MatcherNode::isColumnDiscardedByTransformers(const std::string & column_name) const
 {
     for (const auto & transformer : getColumnTransformers().getNodes())
     {
         if (transformer->as<ApplyColumnTransformerNode>())
-            return nullptr;
+            return false;
         if (auto * except_transformer = transformer->as<ExceptColumnTransformerNode>())
         {
             if (except_transformer->isColumnMatching(column_name))
-                return transformer;
+                return true;
         }
         else if (auto * replace_transformer = transformer->as<ReplaceColumnTransformerNode>())
         {
             if (replace_transformer->findReplacementExpression(column_name))
-                return transformer;
+                return true;
         }
     }
-    return nullptr;
-}
-
-bool MatcherNode::isColumnDiscardedByTransformers(const std::string & column_name) const
-{
-    return findDiscardingTransformer(column_name) != nullptr;
+    return false;
 }
 
 void MatcherNode::dumpTreeImpl(WriteBuffer & buffer, FormatState & format_state, size_t indent) const

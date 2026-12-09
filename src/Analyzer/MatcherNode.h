@@ -127,9 +127,6 @@ public:
     /// Returns true if matcher match column name, false otherwise
     bool isMatchingColumn(const std::string & column_name);
 
-    /// Returns the `EXCEPT` that removes the column or the `REPLACE` that substitutes it, nullptr if there is none
-    [[nodiscard]] QueryTreeNodePtr findDiscardingTransformer(const std::string & column_name) const;
-
     /// Returns true if `EXCEPT` removes the column or `REPLACE` substitutes it (an `APPLY` before them uses the column)
     [[nodiscard]] bool isColumnDiscardedByTransformers(const std::string & column_name) const;
 

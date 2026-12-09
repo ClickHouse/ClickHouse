@@ -85,65 +85,16 @@ void collectReads(const IAST & ast, const ColumnsDescription & columns, NameSet 
 }
 
 Names expand(const IAST & matcher, const ColumnsDescription & columns);
-void bindExpansions(const ASTPtr & ast, const ColumnsDescription & columns, const ContextPtr & context, HypotheticalBinding & binding);
-
-void collectAliases(const IAST & ast, NameSet & aliases)
-{
-    if (const auto alias = ast.tryGetAlias(); !alias.empty())
-        aliases.insert(alias);
-    for (const auto & child : ast.children)
-        collectAliases(*child, aliases);
-}
-
-/// `bindNames` binds the `REPLACE` expressions of `*`, `COLUMNS('re')` and `COLUMNS(...)` only when read, those of a qualified matcher always
-ASTs childrenToBind(const IAST & ast)
-{
-    if (!ast.as<ASTAsterisk>() && !ast.as<ASTColumnsRegexpMatcher>() && !ast.as<ASTColumnsListMatcher>())
-        return ast.children;
-    ASTs children;
-    for (const auto & child : ast.children)
-    {
-        if (!child->as<ASTColumnsTransformerList>())
-            children.push_back(child);
-        else
-            for (const auto & transformer : child->children)
-                if (!transformer->as<ASTColumnsReplaceTransformer>())
-                    children.push_back(transformer);
-    }
-    return children;
-}
 
 /// the columns that the definition names, also inside `ALIAS` columns: constant folding can remove a column
 /// from the analysis, such as `b` in `isNull(b)`, while its type decides the result;
 /// as `ReplaceAliasByExpressionMatcher`, a lambda parameter masks a column of the same name
 void bindNames(
-    const IAST & ast,
-    const ColumnsDescription & columns,
-    const ContextPtr & context,
-    const NameSet & aliases,
-    const NameSet & masked,
-    HypotheticalBinding & binding)
+    const IAST & ast, const ColumnsDescription & columns, const ContextPtr & context, const NameSet & masked, HypotheticalBinding & binding)
 {
-    /// as `resolveMatcher`, a `REPLACE` expression is read only for a matched column that it substitutes
-    auto bind_replacement = [&](const MatcherNode & matcher, const String & name)
-    {
-        if (const auto transformer = matcher.findDiscardingTransformer(name))
-            if (auto * replace = transformer->as<ReplaceColumnTransformerNode>())
-            {
-                const auto & expression = replace->findReplacementExpression(name)->getOriginalAST();
-                bindNames(*expression, columns, context, aliases, masked, binding);
-                bindExpansions(expression, columns, context, binding);
-            }
-    };
     /// the names in `EXCEPT` are not read, the matcher records the columns that it needs
     if (ast.as<ASTColumnsExceptTransformer>())
         return;
-    if (ast.as<ASTAsterisk>() || ast.as<ASTColumnsRegexpMatcher>())
-    {
-        const auto matcher = buildQueryTree(ast.clone(), context);
-        for (const auto & name : expand(ast, columns))
-            bind_replacement(matcher->as<MatcherNode &>(), name);
-    }
     /// the names of `COLUMNS(...)` must exist, and those that the transformers discard are not read;
     /// a lambda parameter is not a column, so the recorded matcher does not name it
     if (const auto * list = ast.as<ASTColumnsListMatcher>())
@@ -155,25 +106,11 @@ void bindNames(
         const auto matcher = buildQueryTree(table_list, context);
         for (const auto & name : table_list->as<ASTColumnsListMatcher &>().column_list->children)
             if (!matcher->as<MatcherNode &>().isColumnDiscardedByTransformers(name->as<ASTIdentifier &>().name()))
-                bindNames(*name, columns, context, aliases, masked, binding);
-        NameSet listed;
-        bool by_spelling = true;
-        for (const auto & name : list->column_list->children)
-        {
-            const auto & identifier = name->as<ASTIdentifier &>();
-            listed.insert(identifier.name());
-            by_spelling = by_spelling && identifier.isShort() && !aliases.contains(identifier.name());
-        }
-        /// a listed alias or compound identifier can resolve to another column, so then any `REPLACE` target can be matched
-        for (const auto & transformer : matcher->as<MatcherNode &>().getColumnTransformers().getNodes())
-            if (const auto * replace = transformer->as<ReplaceColumnTransformerNode>())
-                for (const auto & name : replace->getReplacementsNames())
-                    if (!by_spelling || listed.contains(name))
-                        bind_replacement(matcher->as<MatcherNode &>(), name);
+                bindNames(*name, columns, context, masked, binding);
         binding.expansions.emplace_back(table_list, expand(*table_list, columns));
-        for (const auto & child : childrenToBind(ast))
+        for (const auto & child : ast.children)
             if (child != list->column_list)
-                bindNames(*child, columns, context, aliases, masked, binding);
+                bindNames(*child, columns, context, masked, binding);
         return;
     }
     if (const auto * function = ast.as<ASTFunction>(); function && function->name == "lambda")
@@ -181,7 +118,7 @@ void bindNames(
         NameSet inner = masked;
         for (auto & name : RequiredSourceColumnsMatcher::extractNamesFromLambda(*function))
             inner.insert(std::move(name));
-        bindNames(*function->arguments->children[1], columns, context, aliases, inner, binding);
+        bindNames(*function->arguments->children[1], columns, context, inner, binding);
         return;
     }
     if (const auto * identifier = ast.as<ASTIdentifier>())
@@ -189,10 +126,10 @@ void bindNames(
         const auto & name = identifier->name();
         /// an `ALIAS` expression is written at table scope
         if (!masked.contains(name) && bindColumn(name, columns, binding) && columns.hasAlias(name))
-            bindNames(*columns.getDefault(name)->expression, columns, context, {}, {}, binding);
+            bindNames(*columns.getDefault(name)->expression, columns, context, {}, binding);
     }
-    for (const auto & child : childrenToBind(ast))
-        bindNames(*child, columns, context, aliases, masked, binding);
+    for (const auto & child : ast.children)
+        bindNames(*child, columns, context, masked, binding);
 }
 
 /// the analyzer reads a projection with every column as ordinary, so a matcher expands over all of them
@@ -243,7 +180,7 @@ void bindExpansions(const ASTPtr & ast, const ColumnsDescription & columns, cons
     }
     const auto * function = ast->as<ASTFunction>();
     const bool skip_asterisk = function && function->arguments && removesAsterisk(*function);
-    for (const auto & child : childrenToBind(*ast))
+    for (const auto & child : ast->children)
     {
         if (skip_asterisk && child == function->arguments)
         {
@@ -263,9 +200,7 @@ HypotheticalBinding bindDefinition(
     const auto & columns = metadata.getColumns();
     for (const auto & name : required_columns)
         bindColumn(name, columns, binding);
-    NameSet aliases;
-    collectAliases(*definition, aliases);
-    bindNames(*definition, columns, context, aliases, {}, binding);
+    bindNames(*definition, columns, context, {}, binding);
     bindExpansions(definition, columns, context, binding);
     if (metadata.hasSettingsChanges())
         binding.settings = metadata.getSettingsChanges()->formatWithSecretsOneLine();
