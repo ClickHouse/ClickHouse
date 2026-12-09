@@ -95,7 +95,7 @@ private:
 
         Kind kind = Kind::Serialized;
         /// The sizes of the values of the fixed-size keys, as `HashMethodKeysFixed` takes them.
-        std::vector<size_t> sizes = {};
+        std::vector<size_t> sizes = {}; // STYLE_CHECK_ALLOW_STD_CONTAINERS
         /// Whether some fixed-size keys are `Nullable`.
         bool nullable = false;
     };
