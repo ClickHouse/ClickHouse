@@ -19,7 +19,7 @@ done
 
 echo "-- initiator: every control request of a query at formats version 1 carries it."
 ${CLICKHOUSE_CLIENT} --query "CREATE TABLE t (k UInt64) ENGINE = MergeTree ORDER BY k"
-${CLICKHOUSE_CLIENT} --query "INSERT INTO t SELECT number FROM numbers(1000)"
+${CLICKHOUSE_CLIENT} --query "INSERT INTO t SELECT number FROM numbers(1000) SETTINGS enable_parallel_replicas = 0"
 ${CLICKHOUSE_CLIENT} --query "
     SELECT sum(k) FROM t
     SETTINGS make_distributed_plan = 1, enable_parallel_replicas = 0, automatic_parallel_replicas_mode = 0, enable_cascades_optimizer = 0,
@@ -41,5 +41,5 @@ ${CLICKHOUSE_CLIENT} --query "
     WHERE event_date >= yesterday() AND message LIKE 'Request URI:%' AND position(message, distributed_query_id) > 0
     GROUP BY operation
     ORDER BY operation
-    SETTINGS make_distributed_plan = 0
+    SETTINGS make_distributed_plan = 0, enable_parallel_replicas = 0
     FORMAT TSVWithNames"
