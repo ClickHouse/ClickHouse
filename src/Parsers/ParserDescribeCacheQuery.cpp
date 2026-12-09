@@ -30,9 +30,9 @@ bool ParserDescribeCacheQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & ex
     return true;
 }
 
-std::map<String, Documentation> ParserDescribeCacheQuery::getDocumentation() const
+MapWithMemoryTracking<String, Documentation> ParserDescribeCacheQuery::getDocumentation() const
 {
-    std::map<String, Documentation> documentation;
+    MapWithMemoryTracking<String, Documentation> documentation;
 
     documentation["DESCRIBE FILESYSTEM CACHE"] =
     {
