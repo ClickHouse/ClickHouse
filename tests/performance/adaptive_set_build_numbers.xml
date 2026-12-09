@@ -15,10 +15,10 @@
     <query>SELECT count() FROM numbers(1) WHERE number IN (SELECT intHash64(number % 1000000) FROM numbers_mt(100000000)) FORMAT Null</query>
     <!-- 30% of the rows take one of 5 keys, and the rest are distinct: the threads skip the copies of the 5 keys in
          their caches of recent keys. -->
-    <query>SELECT count() FROM numbers(1) WHERE number IN (SELECT intHash64(if(intHash64(number) % 10 < 3, number % 5, number + 1000)) FROM numbers_mt(30000000)) FORMAT Null</query>
+    <query>SELECT count() FROM numbers(1) WHERE number IN (SELECT intHash64(if(intHash64(number) % 10 &lt; 3, number % 5, number + 1000)) FROM numbers_mt(30000000)) FORMAT Null</query>
     <!-- 30% of the rows repeat the key of 1,000 rows before, and the rest are distinct: the caches of recent keys
          reach that far back. -->
-    <query>SELECT count() FROM numbers(1) WHERE number IN (SELECT intHash64(number - if(number % 2000 >= 1000 AND intHash64(number) % 10 < 6, 1000, 0)) FROM numbers_mt(30000000)) FORMAT Null</query>
+    <query>SELECT count() FROM numbers(1) WHERE number IN (SELECT intHash64(number - if(number % 2000 >= 1000 AND intHash64(number) % 10 &lt; 6, 1000, 0)) FROM numbers_mt(30000000)) FORMAT Null</query>
     <!-- `UInt32` keys. -->
     <query>SELECT count() FROM numbers(1) WHERE toUInt32(number) IN (SELECT toUInt32(intHash64(number)) FROM numbers_mt(30000000)) FORMAT Null</query>
     <!-- `Nullable(UInt64)` keys, a tenth of them NULL. -->
