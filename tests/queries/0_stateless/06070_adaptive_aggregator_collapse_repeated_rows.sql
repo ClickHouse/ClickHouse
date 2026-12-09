@@ -8,14 +8,19 @@ SET group_by_two_level_threshold = 100000000, group_by_two_level_threshold_bytes
 SET collect_hash_table_stats_during_aggregation = 0, max_bytes_before_external_group_by = 0, max_bytes_ratio_before_external_group_by = 0;
 
 -- 50000 keys of four rows. `x` changes every second row, so each key has two values of each argument, and a
--- row where only the argument changes tests the comparison of that argument's width. `y` changes every eighth
--- row, so a row where only the key changes tests the comparison of the keys. A row taken for a repeat by
--- mistake loses its value.
+-- row where only the argument changes tests the comparison of that argument's width. The values of an odd key
+-- differ only above the lowest byte or half of the width, so a comparison of fewer bytes misses them. `y`
+-- changes every eighth row, so a row where only the key changes tests the comparison of the keys. A row taken
+-- for a repeat by mistake loses its value.
 CREATE VIEW runs AS SELECT intDiv(number, 4) AS k, intDiv(number, 2) AS x, intDiv(number, 8) AS y FROM numbers(200000);
 
 SELECT 'UInt8', count(), sum(u) FROM (SELECT k, uniqExact(toUInt8(x)) AS u FROM runs GROUP BY k) SETTINGS log_comment = '06070 UInt8';
-SELECT 'UInt16', count(), sum(u) FROM (SELECT k, uniqExact(toUInt16(x)) AS u FROM runs GROUP BY k) SETTINGS log_comment = '06070 UInt16';
-SELECT 'UInt32', count(), sum(u) FROM (SELECT k, uniqExact(toUInt32(x)) AS u FROM runs GROUP BY k) SETTINGS log_comment = '06070 UInt32';
+SELECT 'UInt16', count(), sum(u) FROM (SELECT k, uniqExact(toUInt16(if(k % 2 = 0, x, x * 256))) AS u FROM runs GROUP BY k)
+    SETTINGS log_comment = '06070 UInt16';
+SELECT 'UInt32', count(), sum(u) FROM (SELECT k, uniqExact(toUInt32(if(k % 2 = 0, x, x * 65536))) AS u FROM runs GROUP BY k)
+    SETTINGS log_comment = '06070 UInt32';
+SELECT 'UInt64', count(), sum(u) FROM (SELECT k, uniqExact(toUInt64(if(k % 2 = 0, x, x * 4294967296))) AS u FROM runs GROUP BY k)
+    SETTINGS log_comment = '06070 UInt64';
 SELECT 'FixedString(3)', count(), sum(u) FROM (SELECT k, uniqExact(toFixedString(toString(x % 1000), 3)) AS u FROM runs GROUP BY k)
     SETTINGS log_comment = '06070 FixedString(3)';
 SELECT 'String', count(), sum(u) FROM (SELECT k, uniqExact(toString(x)) AS u FROM runs GROUP BY k) SETTINGS log_comment = '06070 String';
