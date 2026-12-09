@@ -404,6 +404,61 @@ def test_concurrent_first_login_of_same_ldap_user(ldap_cluster):
     )
 
 
+def test_roles_of_earlier_ldap_check_do_not_overwrite_later_login(ldap_cluster):
+    admin = {"user": "common_user", "password": "qwerty"}
+    failpoint = "ldap_access_storage_pause_after_credentials_check"
+    suffix = uuid.uuid4().hex[:8]
+    user = f"roles_order_{suffix}"
+    role = f"roles_order_role_{suffix}"
+    role_grants = f"SELECT count() FROM system.role_grants WHERE user_name = '{user}'"
+    add_ldap_user(ldap_cluster, user, "qwerty")
+    instance1.query(f"CREATE ROLE {role}", **admin)
+    add_ldap_group(ldap_cluster, group_cn=f"clickhouse-{role}", member_cn=user)
+    group_exists = True
+    thread = None
+    results = []
+
+    def login():
+        try:
+            results.append(
+                instance1.http_query(
+                    "SELECT currentUser()", user=user, password="qwerty", timeout=120
+                )
+            )
+        except Exception as e:
+            results.append(str(e))
+
+    try:
+        instance1.query("SELECT 1", user=user, password="qwerty")
+        assert instance1.query(role_grants, **admin) == "1\n"
+
+        # The first login has checked the credentials while the user is still in the group of the role.
+        instance1.query(f"SYSTEM ENABLE FAILPOINT {failpoint}", **admin)
+        thread = threading.Thread(target=login)
+        thread.start()
+        instance1.query(f"SYSTEM WAIT FAILPOINT {failpoint} PAUSE", timeout=60, **admin)
+
+        delete_ldap_group(ldap_cluster, group_cn=f"clickhouse-{role}")
+        group_exists = False
+
+        # The second login checks the credentials after that and revokes the role.
+        instance1.query("SELECT 1", user=user, password="qwerty")
+        assert instance1.query(role_grants, **admin) == "0\n"
+
+        instance1.query(f"SYSTEM NOTIFY FAILPOINT {failpoint}", **admin)
+        thread.join(timeout=120)
+        assert not thread.is_alive()
+        assert results == [f"{user}\n"]
+        assert instance1.query(role_grants, **admin) == "0\n"
+    finally:
+        instance1.query(f"SYSTEM DISABLE FAILPOINT {failpoint}", **admin)
+        if thread is not None:
+            thread.join(timeout=120)
+        if group_exists:
+            delete_ldap_group(ldap_cluster, group_cn=f"clickhouse-{role}")
+        instance1.query(f"DROP ROLE IF EXISTS {role}", **admin)
+        delete_ldap_user(ldap_cluster, user)
+
 def add_ldap_group_with_escaped_name(ldap_cluster, group_cn, member_cn):
     ldif = [
         "dn: cn=" + group_cn.replace("\\", "\\\\") + ",dc=example,dc=org",

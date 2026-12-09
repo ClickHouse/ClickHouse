@@ -29,6 +29,7 @@ namespace FailPoints
 {
     extern const char ldap_access_storage_fail_role_reconciliation[];
     extern const char ldap_access_storage_fail_role_reconciliation_after_first_user[];
+    extern const char ldap_access_storage_pause_after_credentials_check[];
 }
 
 LDAPAccessStorage::LDAPAccessStorage(const String & storage_name_, AccessControl & access_control_, const Poco::Util::AbstractConfiguration & config, const String & prefix)
@@ -93,6 +94,7 @@ void LDAPAccessStorage::setConfiguration(const Poco::Util::AbstractConfiguration
     common_role_names.swap(common_roles_cfg);
 
     users_external_roles.clear();
+    users_external_roles_timestamps.clear();
     users_per_roles.clear();
     roles_per_users.clear();
     granted_role_ids.clear();
@@ -601,7 +603,19 @@ std::optional<AuthResult> LDAPAccessStorage::authenticateImpl(
             return {};
     }
 
+    const auto check_timestamp = std::chrono::steady_clock::now();
+    FailPointInjection::pauseFailPoint(FailPoints::ldap_access_storage_pause_after_credentials_check);
+
     std::lock_guard lock(mutex);
+
+    /// Concurrent logins of a user can get here in another order than their checks finished:
+    /// keep the roles found by the latest check, as `ExternalAuthenticators::checkLDAPCredentials` keeps its cache.
+    auto & latest_check_timestamp = users_external_roles_timestamps[credentials.getUserName()];
+    if (check_timestamp < latest_check_timestamp)
+    {
+        if (const auto it = users_external_roles.find(credentials.getUserName()); it != users_external_roles.end())
+            external_roles = it->second;
+    }
 
     /// A concurrent login of the same user may have added it while its credentials were checked.
     auto id = memory_storage.find<User>(credentials.getUserName());
@@ -620,6 +634,8 @@ std::optional<AuthResult> LDAPAccessStorage::authenticateImpl(
         assignRolesNoLock(*new_user, external_roles);
         id = memory_storage.insert(new_user);
     }
+
+    latest_check_timestamp = std::max(latest_check_timestamp, check_timestamp);
 
     if (id)
         return AuthResult{ .user_id = *id, .authentication_data = AuthenticationData(AuthenticationType::LDAP), .user_name = credentials.getUserName() };
