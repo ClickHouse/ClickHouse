@@ -45,47 +45,34 @@ private:
     std::unique_ptr<Impl> impl;
 };
 
-/// Finished groups on the device, which own their columns: of a batch of `CudfSortedGroupBy`.
-class CudfGroups
-{
-public:
-    __host__ CudfGroups();
-    __host__ ~CudfGroups();
-
-    CudfGroups(const CudfGroups &) = delete;
-    CudfGroups & operator=(const CudfGroups &) = delete;
-
-    __host__ size_t rows() const;
-    __host__ DeviceColumnView key(size_t index) const;
-    __host__ DeviceColumnView value(size_t index) const;
-
-    /// Of the island alone, which makes them.
-    class Impl;
-    std::unique_ptr<Impl> impl;
-};
-
 /** A device `GROUP BY` of batches sorted by the keys, of which no two have a key in common but where one ends and another
   * starts: of the parts of a table sorted by the keys, of ranges of them that do not overlap. A batch is aggregated by
-  * the runs of its keys, and its groups are finished at once, but its first and its last, which another batch may go
-  * on with: they are kept as partial results, and merged once every batch is in. The device keeps no groups but those.
+  * the runs of its keys, and its groups are finished at once, a part of their own, see `takeFinishedPart`, but its first
+  * and its last, which another batch may go on with: they are kept as partial results, and merged into the one part of
+  * `finalize`. The device keeps no groups but those, and the parts not released yet.
   */
-class CudfSortedGroupBy
+class CudfSortedGroupBy final : public IGroupByStrategy
 {
 public:
-    __host__ CudfSortedGroupBy(GPUSpan<GPUElementType> keys, GPUSpan<GPUElementType> values, GPUSpan<GPUGroupByAggregate> aggregates);
-    __host__ ~CudfSortedGroupBy();
+    __host__ CudfSortedGroupBy(
+        GPUSpan<GPUElementType> keys, GPUSpan<GPUElementType> values, GPUSpan<GPUGroupByAggregate> aggregates, size_t num_lanes);
+    __host__ ~CudfSortedGroupBy() override;
 
     CudfSortedGroupBy(const CudfSortedGroupBy &) = delete;
     CudfSortedGroupBy & operator=(const CudfSortedGroupBy &) = delete;
 
-    /// Of several threads at once. Leaves out the rows that `kept` leaves out, and puts the finished groups of the batch
-    /// into `groups`, on `stream`, which must outlive the object. The columns and the mask must stay alive until the
-    /// stream is done with them.
+    /// Every stream given must outlive the object.
     __host__ void addBatch(
-        GPUSpan<DeviceColumnView> keys, GPUSpan<DeviceColumnView> values, DeviceBitmask kept, cuda::stream_ref stream, CudfGroups & groups);
-
-    /// Once every batch is in: the groups at the ends of the batches, merged and finished into `groups`, on `stream`.
-    __host__ void finalize(cuda::stream_ref stream, CudfGroups & groups);
+        size_t lane, GPUSpan<DeviceColumnView> keys, GPUSpan<DeviceColumnView> values, DeviceBitmask kept, cuda::stream_ref stream)
+        override;
+    __host__ size_t takeFinishedPart(size_t lane, size_t & part) override;
+    __host__ void releasePart(size_t part) override;
+    __host__ void finishLane(size_t lane) override;
+    /// One part: the groups at the ends of the batches, merged by `finalizePart`.
+    __host__ size_t finalize() override;
+    __host__ size_t finalizePart(size_t part, cuda::stream_ref stream) override;
+    __host__ DeviceColumnView key(size_t part, size_t index) const override;
+    __host__ DeviceColumnView value(size_t part, size_t index) const override;
 
 private:
     class Impl;

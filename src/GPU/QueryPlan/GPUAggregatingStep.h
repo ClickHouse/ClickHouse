@@ -21,8 +21,8 @@ namespace DB
   *
   * As `AggregatingStep` on the CPU, a few streams add the rows of the chunks they take to the groups of the step, a
   * `GPU::IGroupByStrategy`, and once all are done, its parts are finalized each on its own. `GPU::makeGroupByStrategy`
-  * chooses how. Of an input in order, each stream emits the groups of each batch as soon as it is grouped instead, and
-  * the last one done the groups at the ends of the batches.
+  * chooses how. Of an input in order, the strategy finishes the groups of each batch as soon as it is grouped, which the
+  * stream emits at once, and its one part is the groups at the ends of the batches.
   */
 class GPUAggregatingStep : public ITransformingStep
 {
@@ -77,8 +77,7 @@ private:
     const GPUGroupsStatistics statistics;
     /// See `GPU::GroupByOptions::allow_hash_table`.
     const bool use_hash_table;
-    /// Whether the input comes in batches sorted by the keys, of which no two have a key in common but at their ends, see
-    /// `GPU::CudfSortedGroupBy`: of parts sorted by the keys, of ranges of them that do not overlap.
+    /// See `GPU::GroupByOptions::in_order`.
     const bool in_order;
     Layout layout;
 };
