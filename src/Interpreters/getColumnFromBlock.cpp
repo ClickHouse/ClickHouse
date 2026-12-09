@@ -143,12 +143,12 @@ ColumnPtr tryGetSubcolumnFromBlock(const Block & block, const DataTypePtr & requ
     auto subcolumn_name = requested_subcolumn.getSubcolumnName();
     bool is_dynamic = elem->type->hasDynamicStructure() || requested_column_type->hasDynamicStructure();
 
-    /// Cast the parent to the requested type first, then extract, when types differ and either the
-    /// subcolumn is dynamic (its data can change after cast) or the block's (older) type lacks it
-    /// (metadata-only `ALTER MODIFY COLUMN T -> Nullable(T)`). Otherwise the subcolumn is readable
-    /// from the block directly, so extract it below without casting the whole parent.
+    /// Cast the parent to the requested type first, then extract, when the block's type lacks the subcolumn
+    /// (an older type after a metadata-only `ALTER MODIFY COLUMN T -> Nullable(T)`, or a type without the
+    /// serialization of the column's codec), or when the types differ and the subcolumn is dynamic (its data
+    /// can change after cast). Otherwise extract it from the block directly, without casting the whole parent.
     bool block_type_has_subcolumn = elem->type->tryGetSubcolumnType(subcolumn_name) != nullptr;
-    if (!elem->type->equals(*requested_column_type) && (is_dynamic || !block_type_has_subcolumn))
+    if (!block_type_has_subcolumn || (is_dynamic && !elem->type->equals(*requested_column_type)))
     {
         auto source_column = elem->column->decompress()->convertToFullColumnIfConst();
         auto cast_column = castColumn({source_column, elem->type, ""}, requested_column_type);

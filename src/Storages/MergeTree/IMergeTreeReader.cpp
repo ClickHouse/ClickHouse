@@ -459,6 +459,9 @@ void IMergeTreeReader::evaluateMissingDefaults(Block additional_columns, Columns
                 /// is not converted by performRequiredConversions); tryGetSubcolumnFromBlock casts it
                 /// to the storage type before extracting.
                 res_columns[pos] = tryGetSubcolumnFromBlock(additional_columns, it->getTypeInStorage(), *it);
+                if (!res_columns[pos])
+                    throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Subcolumn {} of type {} cannot be extracted from a column in memory",
+                        it->getSubcolumnName(), it->getTypeInStorage()->getName());
             }
             else
             {
