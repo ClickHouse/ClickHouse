@@ -354,14 +354,6 @@ static CoreAnalysisResult buildExpressionCoreDAG(
     if (!UserDefinedSQLFunctionFactory::instance().empty())
         UserDefinedSQLFunctionVisitor::visit(expression_ast_for_analysis, execution_context);
 
-    /// `rewrite_in_to_join` turns `x IN (SELECT ...)` into a correlated `EXISTS`, whose subquery
-    /// only the planner of a whole query can execute. Standalone actions are executed on a block
-    /// alone (e.g. by `CheckConstraintsTransform`), so keep the plain `IN` with its set.
-    /// The setting is changed only for an expression that it can rewrite: the functions of the
-    /// expression read the settings of this context as well (`getSetting`).
-    if (hasSubqueryOrInOverTable(*expression_ast_for_analysis))
-        execution_context->setSetting("rewrite_in_to_join", false);
-
     Scalars scalars;
     Scalars local_scalars;
     ExecuteScalarSubqueriesMatcher::Data scalar_subquery_data{
@@ -380,6 +372,16 @@ static CoreAnalysisResult buildExpressionCoreDAG(
         for (const auto & scalar : scalars)
             execution_context->getQueryContext()->addScalar(scalar.first, scalar.second);
     }
+
+    /// `rewrite_in_to_join` turns `x IN (SELECT ...)` into a correlated `EXISTS`, whose subquery
+    /// only the planner of a whole query can execute. Standalone actions are executed on a block
+    /// alone (e.g. by `CheckConstraintsTransform`), so keep the plain `IN` with its set.
+    /// The setting is changed only for an expression that it can rewrite: the functions of the
+    /// expression read the settings of this context as well (`getSetting`). It is changed after the
+    /// scalar subqueries are executed above, because they are whole queries, evaluated with the
+    /// settings of the caller.
+    if (hasSubqueryOrInOverTable(*expression_ast_for_analysis))
+        execution_context->setSetting("rewrite_in_to_join", false);
 
     /// Analyze over the referenced columns only.  The suggestions for a typo still come from every
     /// available column, as they would if the expression were analyzed over all of them.
