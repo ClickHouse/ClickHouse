@@ -11,6 +11,7 @@ DROP TABLE IF EXISTS t_json_native_nullable;
 DROP TABLE IF EXISTS t_json_native_escaped;
 DROP TABLE IF EXISTS t_json_native_skip_null;
 DROP TABLE IF EXISTS t_json_native_skip_null_shared;
+DROP TABLE IF EXISTS t_json_native_float;
 
 CREATE TABLE t_json_native
 (
@@ -73,6 +74,10 @@ SELECT 'stored', id, JSONExtract(j, 'tdec', 'Decimal(20, 4)'), JSONExtract(j, 't
 SELECT 'stored wrapped', id, JSONExtract(j, 'td', 'Nullable(Date)'), JSONExtract(j, 'td', 'LowCardinality(Date)'), JSONExtract(j, 'ta', 'Array(Decimal(10, 1))'), JSONExtract(j, 'tdec', 'Variant(Decimal(10, 2), String)'), JSONExtract(j, 'tuuid', 'Nullable(Int64)') FROM t_json_native ORDER BY id;
 SELECT 'variant strict', id, JSONExtract(j, 'tdec', 'Variant(Int64, Float64)') AS v, variantType(v), JSONExtract(j, 'tdec', 'Variant(Bool, Float64)') AS w, variantType(w) FROM t_json_native ORDER BY id;
 SELECT 'variant strict text', x, JSONExtract(x, 'v', 'Variant(Int64, Float64)') AS v, variantType(v), JSONExtract(x, 'v', 'Variant(Bool, Float64)') AS w, variantType(w) FROM (SELECT arrayJoin(['{"v":1.23}', '{"v":0.0}']) AS x);
+CREATE TABLE t_json_native_float (id UInt64, j JSON(f32 Float32, f64 Float64, d Decimal(10, 2), af Array(Float32), tf Tuple(x Float32), mf Map(String, Float32))) ENGINE = MergeTree ORDER BY id;
+INSERT INTO t_json_native_float VALUES (1, '{"f32":1.5,"f64":1.5,"d":1.5,"af":[1.5,2],"tf":{"x":1.5},"mf":{"k":1.5}}'), (2, '{"f32":-2.75,"f64":-2.75,"d":-2.75,"af":[],"tf":{"x":0},"mf":{}}'), (3, '{"f32":3,"f64":3,"d":3,"af":[3],"tf":{"x":3},"mf":{"k":3}}');
+SELECT 'stored float', id, JSONExtractInt(j, 'f32'), JSONExtractInt(j, 'f64'), JSONExtractInt(j, 'd'), JSONExtract(j, 'f32', 'Int64'), JSONExtractUInt(j, 'f32'), JSONExtract(j, 'af', 'Array(Int64)'), JSONExtract(j, 'tf', 'Tuple(x Int64)'), JSONExtract(j, 'mf', 'Map(String, Int64)'), JSONExtract(j, 'f32', 'Variant(Int64, Float64)') AS v, variantType(v) FROM t_json_native_float ORDER BY id;
+SELECT 'stored float text', x, JSONExtractInt(x, 'f'), JSONExtract(x, 'af', 'Array(Int64)'), JSONExtract(x, 'f', 'Variant(Int64, Float64)') AS v, variantType(v) FROM (SELECT arrayJoin(['{"f":1.5,"af":[1.5,2]}', '{"f":-2.75,"af":[]}', '{"f":3.0,"af":[3]}']) AS x);
 
 SELECT '-- (d) principle 1: only the subcolumn of the path is read';
 SET optimize_functions_to_subcolumns = 1;
@@ -161,3 +166,4 @@ DROP TABLE t_json_native_nullable;
 DROP TABLE t_json_native_escaped;
 DROP TABLE t_json_native_skip_null;
 DROP TABLE t_json_native_skip_null_shared;
+DROP TABLE t_json_native_float;

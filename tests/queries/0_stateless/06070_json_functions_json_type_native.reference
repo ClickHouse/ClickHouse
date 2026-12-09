@@ -106,6 +106,12 @@ variant strict	2	0	Int64	0	Float64
 variant strict	3	0	Int64	0	Float64
 variant strict text	{"v":1.23}	1.23	Float64	1.23	Float64
 variant strict text	{"v":0.0}	0	Int64	0	Float64
+stored float	1	1	1	1	1	1	[1,2]	(1)	{'k':1}	1.5	Float64
+stored float	2	-2	-2	-2	-2	0	[]	(0)	{}	-2.75	Float64
+stored float	3	3	3	3	3	3	[3]	(3)	{'k':3}	3	Int64
+stored float text	{"f":1.5,"af":[1.5,2]}	1	[1,2]	1.5	Float64
+stored float text	{"f":-2.75,"af":[]}	-2	[]	-2.75	Float64
+stored float text	{"f":3.0,"af":[3]}	3	[3]	3	Int64
 -- (d) principle 1: only the subcolumn of the path is read
 subcolumn	1
 subcolumn	1
