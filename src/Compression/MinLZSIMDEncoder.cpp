@@ -28,8 +28,8 @@
   * choices in the same order, so the blocks are the same bytes.
   *
   * What differs is the memory. The reference keeps its buffers, sized for the largest block, in a pool of the thread;
-  * here they are allocated for every block and sized by the data. Nothing of them is read before it is written,
-  * so the block depends only on the data and the level.
+  * here they are sized by the data and are in the scratch memory that the caller gives (see `Scratch`).
+  * Nothing of them is read before it is written, so the block depends only on the data and the level.
   */
 namespace DB::MinLZ::SIMDBlock
 {
@@ -420,20 +420,19 @@ Encoder::MemoryLayout::MemoryLayout(size_t data_size, int level_)
     chunk_records = take(chunks * MAX_CHUNK_RECORD);
     literal_records = take(max_cuts * MAX_LITERAL_RECORD);
     pivco = take(Pivco::Encoder::scratchSize(data_size));
-    /// And the room to align the start.
-    total = offset + alignof(size_t);
+    total = offset;
 }
 
 
 /// The arrays of the encoder are not initialized: each of them is written before it is read, and filling them
 /// for every block is a part of the time of a small block.
-Encoder::Encoder(const UInt8 * src_, size_t size_, UInt8 * dst, int level_) // NOLINT(cppcoreguidelines-pro-type-member-init)
+Encoder::Encoder(const UInt8 * src_, size_t size_, UInt8 * dst, int level_, Scratch & scratch_) // NOLINT(cppcoreguidelines-pro-type-member-init)
     : src(src_)
     , size(size_)
+    , scratch(scratch_)
     , level(level_)
     , memory_layout(size_, level_)
-    , memory(memory_layout.total)
-    , memory_start(memory.data() + (alignof(size_t) - reinterpret_cast<uintptr_t>(memory.data()) % alignof(size_t)) % alignof(size_t))
+    , memory_start(scratch.get(Scratch::STREAMS, memory_layout.total))
     , tables(reinterpret_cast<StreamTable *>(memory_start + memory_layout.tables))
     , out(dst + 1)
     /// The reference gives its encoder a buffer of the size of the data plus one byte after the indicator byte.
@@ -1196,14 +1195,14 @@ void Encoder::splitLiterals(const UInt8 * literals, size_t count, size_t start, 
 }
 
 
-size_t compress(const UInt8 * src, size_t size, UInt8 * dst, int level)
+size_t compress(const UInt8 * src, size_t size, UInt8 * dst, int level, Scratch & scratch)
 {
     /// No block this small saves `MIN_SAVING` bytes, and the parsers load 8 bytes at the position 1.
     if (size <= MIN_SAVING)
         return 0;
 
     dst[0] = 0;
-    Encoder encoder(src, size, dst, level);
+    Encoder encoder(src, size, dst, level, scratch);
     encoder.parse();
     return encoder.finish();
 }

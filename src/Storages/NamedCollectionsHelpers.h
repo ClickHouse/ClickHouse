@@ -9,6 +9,7 @@
 #include <Common/quoteString.h>
 #include <Common/re2.h>
 
+#include <span>
 #include <string_view>
 
 #include <fmt/format.h>
@@ -53,6 +54,11 @@ void checkNamedCollectionOverridesInDictionarySource(
 /// Whether the definition of a new table stores the literal that `argument` evaluated to instead of `argument`: not for a literal or an
 /// identifier, nor in a `Replicated` database, where each replica evaluates the CREATE in its own context and Keeper keeps the initiator's definition.
 bool shouldStoreEvaluatedArgument(const ASTPtr & argument, const ContextPtr & context);
+
+/// Throws `BAD_ARGUMENTS` for a key that the query passed over the collection (see `isQueryOverridden`) and that is not in
+/// `allowed_keys`. With `throw_on_unknown_storage_setting` disabled in `context`, such a key is ignored with a warning instead.
+void validateNamedCollectionOverrides(
+    const NamedCollection & collection, std::span<const std::string_view> allowed_keys, const ContextPtr & context);
 
 /// Helper function to get named collection for table engine.
 /// Table engines have collection name as first argument of ast and other arguments are key-value overrides.
