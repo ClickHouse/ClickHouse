@@ -721,6 +721,15 @@ bool MySQLReplicationHandler::isCoveredBySnapshot(const TableState & table) cons
     return compareFilePositions(stream_file, event_begin_offset, table.snapshot_begin->file, table.snapshot_begin->offset) < 0;
 }
 
+bool MySQLReplicationHandler::isAlreadyApplied() const
+{
+    if (state.use_gtid || !state.applied_position)
+        return false;
+    if (compareFilePositions(stream_file, event_begin_offset, state.applied_position->file, state.applied_position->offset) >= 0)
+        return false;
+    return current_xid.empty() || std::ranges::find(state.prepared_xids, current_xid) == state.prepared_xids.end();
+}
+
 bool MySQLReplicationHandler::isInSnapshotWindow(const TableState & table) const
 {
     if (!table.snapshot_end || isCoveredBySnapshot(table))
@@ -846,6 +855,13 @@ void MySQLReplicationHandler::processStatement(const Statement & statement, cons
             {
                 commitTransaction();
             }
+            else if (isAlreadyApplied())
+            {
+                /// The transaction was not prepared at the applied position, so it is in the tables already
+                /// (its preparation can be before the position from which the binary log is read again).
+                prepared_transactions.erase(statement.xid);
+                finishGroup();
+            }
             else
             {
                 commitPreparedTransaction(statement.xid);
@@ -853,7 +869,10 @@ void MySQLReplicationHandler::processStatement(const Statement & statement, cons
             }
             return;
         case Statement::Kind::XARollback:
-            rollbackPreparedTransaction(statement.xid);
+            if (isAlreadyApplied())
+                prepared_transactions.erase(statement.xid);
+            else
+                rollbackPreparedTransaction(statement.xid);
             finishGroup();
             return;
         default:
@@ -863,6 +882,14 @@ void MySQLReplicationHandler::processStatement(const Statement & statement, cons
     /// The other statements are groups by themselves: MySQL commits a transaction before them.
     const bool was_in_transaction = in_transaction;
     const String query(event.query);
+
+    /// The structures of the tables which are saved are the ones after this statement.
+    if (isAlreadyApplied())
+    {
+        if (!was_in_transaction)
+            finishGroup();
+        return;
+    }
 
     switch (statement.kind)
     {
@@ -1654,6 +1681,10 @@ void MySQLReplicationHandler::processRows(const RowsEvent & event)
 
     const String table = mapped->second;
     if (table.empty())
+        return;
+
+    /// The rows are in the table already, and the structure of the table can be the one after them.
+    if (isAlreadyApplied())
         return;
 
     auto it = state.tables.find(table);

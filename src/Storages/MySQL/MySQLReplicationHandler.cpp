@@ -2265,6 +2265,26 @@ void MySQLReplicationHandler::flush()
     const bool position_is_changed = position != state.position;
     state.position = position;
 
+    /// What is saved is after `finished_position`, while the position can be before it (see `getPositionToSave`).
+    /// While the events before the applied position are read again, it stays as it is.
+    const bool is_before_applied_position = state.applied_position
+        && compareFilePositions(finished_position.file, finished_position.offset, state.applied_position->file, state.applied_position->offset) < 0;
+    if (!is_before_applied_position)
+    {
+        if (!state.use_gtid && compareFilePositions(position.file, position.offset, finished_position.file, finished_position.offset) < 0)
+        {
+            state.applied_position = finished_position;
+            state.prepared_xids.clear();
+            for (const auto & [xid, transaction] : prepared_transactions)
+                state.prepared_xids.push_back(xid);
+        }
+        else
+        {
+            state.applied_position.reset();
+            state.prepared_xids.clear();
+        }
+    }
+
     /// The stream of the changes is past the place where a table was read from MySQL.
     for (auto & [name, table] : state.tables)
     {

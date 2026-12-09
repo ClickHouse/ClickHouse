@@ -320,6 +320,9 @@ private:
 
     /// Whether the change of the table which is being processed is in the data which was read from MySQL already.
     bool isCoveredBySnapshot(const TableState & table) const;
+    /// Whether the current event is read again after a restart and is in the tables already: it is before
+    /// `ReplicationState::applied_position` and is not of a transaction of `ReplicationState::prepared_xids`.
+    bool isAlreadyApplied() const;
     /// Whether it is not known if it is.
     bool isInSnapshotWindow(const TableState & table) const;
 

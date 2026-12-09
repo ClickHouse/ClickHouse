@@ -82,6 +82,14 @@ struct ReplicationState
 
     Position position;
 
+    /// Without GTIDs, the binary log is read from the beginning of the earliest XA transaction which is prepared and is
+    /// not committed yet: its events are needed until then. The structures of the tables and their rows are saved as they
+    /// are after what was read, which is `applied_position`, later than `position`. The events between the two positions
+    /// are read again, and only the ones of the transactions `prepared_xids` (which were prepared at that moment) are applied:
+    /// the statements which change the structures of the tables, and the other rows, are in the tables already.
+    std::optional<Position> applied_position;
+    Names prepared_xids;
+
     /// All the versions of the rows which were written to the tables are less than this.
     UInt64 next_version = 1;
 
