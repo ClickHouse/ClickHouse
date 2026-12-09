@@ -106,13 +106,7 @@ import VectorSampleData from '/snippets/ja/_vector_sample_data.mdx';
       </Step>
 
       <Step title="オブザーバビリティUIに移動" id="navigate-to-clickstack-ui-self-configured">
-        Self-managed ClickHouse Observability サービスに移動し、左側のメニューから &quot;ClickStack&quot; を選択します。オンボーディングを完了済みの場合は、新しいタブでオブザーバビリティ UI が起動し、自動的に認証されます。未完了の場合は、オンボーディングを進め、入力ソースとして Vector を選択した後に「Launch ClickStack」を選択してください。
-
-        <div className="ch-image-lg">
-          <Frame>
-            ![Vector 用に ClickStack を起動](/images/clickstack/launch-clickstack-vector.webp)
-          </Frame>
-        </div>
+        Self-managed ClickHouse Observability サービスに移動し、ClickHouse ロゴの横にあるグリッドアイコンをクリックして、&quot;Observability&quot; を選択します。コンソールの左側のメニューに &quot;ClickStack&quot; が表示されている場合は、そちらを選択してください。そのサービスのオブザーバビリティ UI が開き、自動的に認証済みの状態になります。
       </Step>
 
       <Step title="データソースを作成" id="create-a-datasource-managed-self-configured">
@@ -148,7 +142,7 @@ import VectorSampleData from '/snippets/ja/_vector_sample_data.mdx';
 
     より実践的な例として、以下では **Nginx のログファイル** を使用します。
 
-    以下のガイドは、Self-managed ClickHouse Observability サービスをすでに作成し、サービスの認証情報を記録済みであることを前提としています。まだの場合は、Self-managed ClickHouse Observability の [はじめに](/ja/clickstack/self-configured/getting-started/managed) ガイドに従い、Vector の設定を求められるところまで進めてください。
+    以下のガイドは、Self-managed ClickHouse Observability サービスを作成済みで、サービスの認証情報を記録済みであることを前提としています。まだの場合は、Vector の設定を求められるまで、Self-managed ClickHouse Observability の[はじめに](/ja/clickstack/self-configured/getting-started/managed)ガイドに従ってください。
 
     <Steps>
       <Step title="Vectorのインストール" id="installing-vector-self-configured">
@@ -253,13 +247,7 @@ import VectorSampleData from '/snippets/ja/_vector_sample_data.mdx';
       </Step>
 
       <Step title="オブザーバビリティUIに移動" id="navigate-to-clickstack-ui-nginx-managed-self-configured">
-        Self-managed ClickHouse Observability のサービスに移動し、左側のメニューから「ClickStack」を選択します。オンボーディングをすでに完了している場合は、オブザーバビリティ UI が新しいタブで開き、自動的に認証されます。まだ完了していない場合は、オンボーディングを進め、入力ソースとして Vector を選択したうえで「Launch ClickStack」を選択してください。
-
-        <div className="ch-image-lg">
-          <Frame>
-            ![Vector 用に ClickStack を起動する](/images/clickstack/launch-clickstack-vector.webp)
-          </Frame>
-        </div>
+        Self-managed ClickHouse Observability サービスに移動し、ClickHouse ロゴの横にあるグリッドアイコンをクリックして、&quot;Observability&quot; を選択します。コンソールの左側のメニューに &quot;ClickStack&quot; と表示されている場合は、そちらを選択してください。そのサービスのオブザーバビリティ UI が開き、自動的に認証されます。
       </Step>
 
       <Step title="データソースを作成" id="create-a-datasource-nginx-managed-self-configured">

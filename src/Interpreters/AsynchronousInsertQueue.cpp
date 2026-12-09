@@ -7,6 +7,7 @@
 #include <Access/Common/AccessRightsElement.h>
 #include <Access/EnabledQuota.h>
 #include <Columns/IColumn.h>
+#include <Common/maskURIPassword.h>
 #include <Common/ServerOwnedMemory.h>
 #include <Common/MemoryTrackerUtils.h>
 #include <Common/ThreadStatus.h>
@@ -586,6 +587,20 @@ void AsynchronousInsertQueue::preprocessInsertQuery(const ASTPtr & query, const 
     /// snapshot here, and the later flush - which does refresh the metadata - would reject the parsed block.
     table->updateExternalDynamicMetadataIfExists(query_context);
     const auto metadata_snapshot = table->getInMemoryMetadataPtr(query_context, false);
+
+    /// The sink, and with it the access check the storage itself performs, is created later in a
+    /// background flush: by then the query has already returned success to the user (with
+    /// `wait_for_async_insert = 0`) and the user's privileges may have changed. So the check is done here,
+    /// before the columns are expanded, as on the synchronous path (`InterpreterInsertQuery::execute`).
+    bool storage_insert_access_checked
+        = InterpreterInsertQuery::checkStorageInsertAccessBeforeColumnExpansion(
+            insert_query,
+            table,
+            metadata_snapshot,
+            query_context,
+            /* check_insert_grant */ true,
+            insert_context->getSettingsRef()[Setting::insert_allow_materialized_columns]);
+
     auto sample_block = InterpreterInsertQuery::getSampleBlock(
         insert_query,
         table,
@@ -612,11 +627,16 @@ void AsynchronousInsertQueue::preprocessInsertQuery(const ASTPtr & query, const 
     /// InterpreterInsertQuery::getTable() -> ITableFunction::execute().
     if (insert_query.table_id)
     {
-        query_context->checkAccess(AccessType::INSERT, insert_query.table_id, sample_block.getNames());
+        Names column_names = sample_block.getNames();
+        query_context->checkAccess(AccessType::INSERT, insert_query.table_id, column_names);
         /// The sink, and with it the access check the storage itself performs, is created later in a
         /// background flush: by then the query has already returned success to the user (with
         /// `wait_for_async_insert = 0`) and the user's privileges may have changed.
-        table->checkInsertIsAllowed(query_context);
+        if (!storage_insert_access_checked)
+            table->checkInsertIsAllowed(query_context);
+        /// The query log row of this INSERT is written before the data is flushed, so the inserted table and its
+        /// columns are recorded here. The flush is logged as a query of its own.
+        query_context->getQueryContext()->addQueryAccessInfo(table->getStorageID(), column_names);
     }
 
     insert_query.columns = make_intrusive<ASTExpressionList>();
@@ -1311,9 +1331,10 @@ void convertBlockToHeader(Block & block, const Block & header, const ContextPtr 
 
 String serializeQuery(const IAST & query, size_t max_length)
 {
-    return query.hasSecretParts()
-        ? query.formatForLogging(max_length)
-        : wipeSensitiveDataAndCutToLength(query.formatWithSecretsOneLine(), max_length, true);
+    /// As `executeQuery` logs it: credentials anywhere in the text are hidden before it is cut.
+    String text = query.formatForLogging();
+    maskCredentialsInText(text);
+    return wipeSensitiveDataAndCutToLength(std::move(text), max_length, false);
 }
 
 }
