@@ -7,6 +7,8 @@
 #include <Columns/ColumnsNumber.h>
 #include <Columns/FilterDescription.h>
 #include <Common/iota.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Core/Defines.h>
 #include <Core/Settings.h>
 #include <DataTypes/DataTypesNumber.h>
@@ -487,7 +489,14 @@ void ProjectionDescription::fillProjectionDescriptionByQuery(
         NameSet referenced_table_columns;
         /// Column nodes are bound to their sources, so the parameters of lambdas and the aliases of `WITH`
         /// are not taken for columns of the table. A constant keeps the expression it was folded from.
-        std::vector<const IQueryTreeNode *> pending{query_tree.get()};
+        /// A shared node, such as an alias substituted in several places, is expanded once.
+        UnorderedSetWithMemoryTracking<const IQueryTreeNode *> visited{query_tree.get()};
+        VectorWithMemoryTracking<const IQueryTreeNode *> pending{query_tree.get()};
+        auto push = [&](const IQueryTreeNode * node)
+        {
+            if (visited.insert(node).second)
+                pending.push_back(node);
+        };
         while (!pending.empty())
         {
             const auto * node = pending.back();
@@ -499,11 +508,11 @@ void ProjectionDescription::fillProjectionDescriptionByQuery(
             }
             else if (const auto * constant = node->as<ConstantNode>(); constant && constant->hasSourceExpression())
             {
-                pending.push_back(constant->getSourceExpression().get());
+                push(constant->getSourceExpression().get());
             }
             for (const auto & child : node->getChildren())
                 if (child)
-                    pending.push_back(child.get());
+                    push(child.get());
         }
         NameSet required(result.required_columns.begin(), result.required_columns.end());
         for (const auto & name : referenced_table_columns)
