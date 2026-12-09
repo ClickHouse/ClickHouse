@@ -7,42 +7,42 @@
       "versionId": "f0b3ff9fd6b89437c5b260aa6ec7c3dcd6697d75e52815d777eac1424383f0f8",
       "translations": {
         "pt-BR": {
-          "updatedAt": "2026-12-09T15:50:38.908Z",
+          "updatedAt": "2026-12-09T16:01:18.866Z",
           "fileName": "docs.json",
           "postProcessHash": "dc1d51b9e721b99f1af0754e63fb7e532cdd04cf2e054cbe68eaf7ac39d9416c"
         },
         "es": {
-          "updatedAt": "2026-12-09T15:50:38.709Z",
+          "updatedAt": "2026-12-09T16:01:18.632Z",
           "fileName": "docs.json",
           "postProcessHash": "dc1d51b9e721b99f1af0754e63fb7e532cdd04cf2e054cbe68eaf7ac39d9416c"
         },
         "zh": {
-          "updatedAt": "2026-12-09T15:50:39.023Z",
+          "updatedAt": "2026-12-09T16:01:18.993Z",
           "fileName": "docs.json",
           "postProcessHash": "dc1d51b9e721b99f1af0754e63fb7e532cdd04cf2e054cbe68eaf7ac39d9416c"
         },
         "fr": {
-          "updatedAt": "2026-12-09T15:50:39.141Z",
+          "updatedAt": "2026-12-09T16:01:19.117Z",
           "fileName": "docs.json",
           "postProcessHash": "dc1d51b9e721b99f1af0754e63fb7e532cdd04cf2e054cbe68eaf7ac39d9416c"
         },
         "ja": {
-          "updatedAt": "2026-12-09T15:50:38.784Z",
+          "updatedAt": "2026-12-09T16:01:18.718Z",
           "fileName": "docs.json",
           "postProcessHash": "dc1d51b9e721b99f1af0754e63fb7e532cdd04cf2e054cbe68eaf7ac39d9416c"
         },
         "ru": {
-          "updatedAt": "2026-12-09T15:50:38.965Z",
+          "updatedAt": "2026-12-09T16:01:18.929Z",
           "fileName": "docs.json",
           "postProcessHash": "dc1d51b9e721b99f1af0754e63fb7e532cdd04cf2e054cbe68eaf7ac39d9416c"
         },
         "ar": {
-          "updatedAt": "2026-12-09T15:50:39.080Z",
+          "updatedAt": "2026-12-09T16:01:19.055Z",
           "fileName": "docs.json",
           "postProcessHash": "dc1d51b9e721b99f1af0754e63fb7e532cdd04cf2e054cbe68eaf7ac39d9416c"
         },
         "ko": {
-          "updatedAt": "2026-12-09T15:50:38.850Z",
+          "updatedAt": "2026-12-09T16:01:18.801Z",
           "fileName": "docs.json",
           "postProcessHash": "dc1d51b9e721b99f1af0754e63fb7e532cdd04cf2e054cbe68eaf7ac39d9416c"
         }
@@ -47463,47 +47463,47 @@
     },
     {
       "fileId": "9878343168a47755a7d7cef28bdbf866edbc8d42d6ec57de823658772eaf307c",
-      "versionId": "e8c08f464492ad5949388d0d39568781c632d26a9458a7f2e0bc024f9c01b585",
+      "versionId": "358d5d350a12a1c9944c4c9c534f9915129aa43928af2d0b744c2f93058d977c",
       "translations": {
-        "ko": {
-          "updatedAt": "2026-11-25T16:59:38.914Z",
-          "fileName": "ko/products/kubernetes-operator/guides/configuration.mdx",
-          "postProcessHash": "c83455b633e0dcf6a1e16d295a34fff91c0ac9f10cee10be466b114e527e8bd2"
-        },
-        "ar": {
-          "updatedAt": "2026-11-25T16:59:38.917Z",
-          "fileName": "ar/products/kubernetes-operator/guides/configuration.mdx",
-          "postProcessHash": "947135b3f716a66cb6bb49b1d6e805c08896ba8c492949955e58ffa6e3b74ef4"
-        },
-        "pt-BR": {
-          "updatedAt": "2026-11-25T16:59:39.059Z",
-          "fileName": "pt-BR/products/kubernetes-operator/guides/configuration.mdx",
-          "postProcessHash": "27dc092d41c272bfebb89172e81c0fface7b8cb2a2341db4795054cd149312a0"
-        },
-        "es": {
-          "updatedAt": "2026-11-25T16:59:39.064Z",
-          "fileName": "es/products/kubernetes-operator/guides/configuration.mdx",
-          "postProcessHash": "69cc5f7aeeb2b79c5c993c3835b636cd14a8f4ed0f1f140f69e3dfafd1ca6eb2"
+        "ru": {
+          "updatedAt": "2026-12-09T16:01:20.741Z",
+          "fileName": "ru/products/kubernetes-operator/guides/configuration.mdx",
+          "postProcessHash": "41cc46e596791bf9af874336acce8d02865b6c3f83f8d64fb700febde0d446f4"
         },
         "fr": {
-          "updatedAt": "2026-11-25T16:59:39.161Z",
+          "updatedAt": "2026-12-09T16:01:20.742Z",
           "fileName": "fr/products/kubernetes-operator/guides/configuration.mdx",
-          "postProcessHash": "8281832259d0d336903802a955ac3a912fdcf1081100373e0db4f713d646937a"
-        },
-        "ja": {
-          "updatedAt": "2026-11-25T16:59:39.167Z",
-          "fileName": "ja/products/kubernetes-operator/guides/configuration.mdx",
-          "postProcessHash": "1dd0461586c2426dee9b361def2326769b121950625b476fb2ec0cfe365cf827"
-        },
-        "ru": {
-          "updatedAt": "2026-11-25T16:59:39.170Z",
-          "fileName": "ru/products/kubernetes-operator/guides/configuration.mdx",
-          "postProcessHash": "c13f9eeea4c7e5b619ee6f398540e56dfcbd2bca1073edd4f5ddb6fcab11bd9c"
+          "postProcessHash": "3be39b37c84edbc0ae286283cef3afd1826e6d91d87cda9bf81b968155e7562f"
         },
         "zh": {
-          "updatedAt": "2026-11-25T16:59:39.273Z",
+          "updatedAt": "2026-12-09T16:01:20.742Z",
           "fileName": "zh/products/kubernetes-operator/guides/configuration.mdx",
-          "postProcessHash": "204933d34b1f47b69148c8148c0cce89e139b8b2936e32465ea6dcda44e134d7"
+          "postProcessHash": "9ff75ce02ae9efd03a78580f229665eb2221468a8cb0d53b420b5aad59093696"
+        },
+        "ja": {
+          "updatedAt": "2026-12-09T16:01:20.743Z",
+          "fileName": "ja/products/kubernetes-operator/guides/configuration.mdx",
+          "postProcessHash": "0a3a381b53ea0be37ee115b5f1cbc067064ce2acdaa65e9f0a6bb262166d2cba"
+        },
+        "ar": {
+          "updatedAt": "2026-12-09T16:01:20.743Z",
+          "fileName": "ar/products/kubernetes-operator/guides/configuration.mdx",
+          "postProcessHash": "cbaa71aec11c2bffe8ec504e54f6be6c7250045276ff36979165bdb43a7064f6"
+        },
+        "ko": {
+          "updatedAt": "2026-12-09T16:01:20.743Z",
+          "fileName": "ko/products/kubernetes-operator/guides/configuration.mdx",
+          "postProcessHash": "3d34e1d9d8e258b17b9015e22e96f05f877159957b44f2068d8d452cb0f860c7"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-09T16:01:20.744Z",
+          "fileName": "pt-BR/products/kubernetes-operator/guides/configuration.mdx",
+          "postProcessHash": "a81e82a582740597a9f59b2a09dbab90d62c70c4887c8db67f643ca38410ec04"
+        },
+        "es": {
+          "updatedAt": "2026-12-09T16:01:20.751Z",
+          "fileName": "es/products/kubernetes-operator/guides/configuration.mdx",
+          "postProcessHash": "e70c1957cbb583a96ea738cac2c54f731f0e4a74a616ae5e82292f21a8878340"
         }
       },
       "fileName": "products/kubernetes-operator/guides/configuration.mdx"
@@ -47604,47 +47604,47 @@
     },
     {
       "fileId": "7a414c58a3c65f06cfa729a93621714f70947e4feabf298740eb3de757438c6b",
-      "versionId": "a1ac82520231a1da50922159b39020bd8bd392ceb5583e9cc0cf2cc7ef10fce4",
+      "versionId": "69dc1d9583eef0d23eaad114ba531ee29c1a294a714595351233bf91b1555c98",
       "translations": {
-        "es": {
-          "updatedAt": "2026-10-09T08:37:53.659Z",
-          "fileName": "es/products/kubernetes-operator/guides/scaling.mdx",
-          "postProcessHash": "bb81d587871b8a31dcb1aa39771d3b78f897c95b355d508de87327e231aebfb1"
-        },
         "ja": {
-          "updatedAt": "2026-10-09T08:37:53.660Z",
+          "updatedAt": "2026-12-09T16:01:20.750Z",
           "fileName": "ja/products/kubernetes-operator/guides/scaling.mdx",
-          "postProcessHash": "3bf166b8c35ef282cba02e85a85087ff822919a48cacc30d1d44d4e0d621f16d"
-        },
-        "ko": {
-          "updatedAt": "2026-10-09T08:37:53.661Z",
-          "fileName": "ko/products/kubernetes-operator/guides/scaling.mdx",
-          "postProcessHash": "4d7ce66e9149c1a1643b62ced98c865fa75c714cd49ac7d010a24cd252a029b9"
-        },
-        "pt-BR": {
-          "updatedAt": "2026-10-09T08:37:53.662Z",
-          "fileName": "pt-BR/products/kubernetes-operator/guides/scaling.mdx",
-          "postProcessHash": "a576f1ab9920edeff3033ee8a7e58fd9b570f02500068bc8dc82c9f1166fdf72"
-        },
-        "ru": {
-          "updatedAt": "2026-10-09T08:37:53.662Z",
-          "fileName": "ru/products/kubernetes-operator/guides/scaling.mdx",
-          "postProcessHash": "baac0d947e0cd6217e4702dbe2cd92a5df6767e6f28b9bd87609ac376348a6c9"
+          "postProcessHash": "fa92db4f1552447157eda33e709c6a158528cc762a75619474a2392ee18d2408"
         },
         "zh": {
-          "updatedAt": "2026-10-09T08:37:53.663Z",
+          "updatedAt": "2026-12-09T16:01:20.751Z",
           "fileName": "zh/products/kubernetes-operator/guides/scaling.mdx",
-          "postProcessHash": "c5526337f97acc95e5a49296d45a000ffae46552006ce337056ae8da98e00564"
+          "postProcessHash": "262e4eb7950d53466ea627d7302f6b56fa8be4f58025bb8a1ac9a0fcda6f9d5e"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-09T16:01:20.751Z",
+          "fileName": "pt-BR/products/kubernetes-operator/guides/scaling.mdx",
+          "postProcessHash": "955cd6cbba9242c1fd8ade78fddc46df9489b0e8d50f03c44cb27aea686743e6"
+        },
+        "es": {
+          "updatedAt": "2026-12-09T16:01:20.752Z",
+          "fileName": "es/products/kubernetes-operator/guides/scaling.mdx",
+          "postProcessHash": "46605cf8c439d5ba48fa4563ba745e4070fc34c8646ca2fdad24623cf37a2c47"
+        },
+        "ru": {
+          "updatedAt": "2026-12-09T16:01:20.752Z",
+          "fileName": "ru/products/kubernetes-operator/guides/scaling.mdx",
+          "postProcessHash": "9e11ec3195fcdce2605209cf8f75af4315c69ca862c37b7845b5662f6f2c9d60"
         },
         "ar": {
-          "updatedAt": "2026-10-09T08:37:53.664Z",
+          "updatedAt": "2026-12-09T16:01:20.753Z",
           "fileName": "ar/products/kubernetes-operator/guides/scaling.mdx",
-          "postProcessHash": "de288d5b0dcdf0bedd02fe8e9c848dc802a0e87d24400da48924f3e70ccde626"
+          "postProcessHash": "1a1699189629ec083ad8e0cf21fe456c32b9ec1a800bd800f2f4ef77a05945db"
         },
         "fr": {
-          "updatedAt": "2026-10-09T08:37:53.665Z",
+          "updatedAt": "2026-12-09T16:01:20.753Z",
           "fileName": "fr/products/kubernetes-operator/guides/scaling.mdx",
-          "postProcessHash": "d86fc3c1d7a800be82107a5de5812ceea3e8f13d886ee0befd2b95ddce8ceac6"
+          "postProcessHash": "20abcc7d12f2656a5d2a8d8a3b4db4698af74cdbfc8ee6fedbe7d335709dc00c"
+        },
+        "ko": {
+          "updatedAt": "2026-12-09T16:01:20.753Z",
+          "fileName": "ko/products/kubernetes-operator/guides/scaling.mdx",
+          "postProcessHash": "2551f5f984332d63de506417f877eaa29f979884a1689efd430f1c63cacb17af"
         }
       },
       "fileName": "products/kubernetes-operator/guides/scaling.mdx"
@@ -47888,47 +47888,47 @@
     },
     {
       "fileId": "ae12b617f2eb1746a8d96f19f747f3d732b1a9a9b0e1401790cc8a52d3918df2",
-      "versionId": "23fd92483ebc99317857c2b7ab50dcf470c357d949136a7e87f67c15e1e874bb",
+      "versionId": "eafc0dd413b92c9d7a4111a63dfe883325a643708217cf18abe98763b3bf871a",
       "translations": {
         "ru": {
-          "updatedAt": "2026-11-25T16:59:39.608Z",
+          "updatedAt": "2026-12-09T16:01:20.752Z",
           "fileName": "ru/products/kubernetes-operator/reference/api-reference.mdx",
-          "postProcessHash": "9e20b82a0d4291a3a08fd484609bce05f95787df596e1c4659cac4ff86323528"
-        },
-        "fr": {
-          "updatedAt": "2026-11-25T16:59:39.638Z",
-          "fileName": "fr/products/kubernetes-operator/reference/api-reference.mdx",
-          "postProcessHash": "3dd71313ca4648bc89237f07622e20cb52a74b1a52ed00e916826c9ed20aca9c"
-        },
-        "zh": {
-          "updatedAt": "2026-11-25T16:59:39.755Z",
-          "fileName": "zh/products/kubernetes-operator/reference/api-reference.mdx",
-          "postProcessHash": "d170174b685ff41feda8d11fc9ba8b9ed844a1ea0b933f0b78c4cf9ae0254d26"
-        },
-        "ar": {
-          "updatedAt": "2026-11-25T16:59:39.788Z",
-          "fileName": "ar/products/kubernetes-operator/reference/api-reference.mdx",
-          "postProcessHash": "6866c78d66710f2015ef6cbf8956c8b8b36acf24ef41e50e057eab5c6fdc6e0b"
-        },
-        "pt-BR": {
-          "updatedAt": "2026-11-25T16:59:39.834Z",
-          "fileName": "pt-BR/products/kubernetes-operator/reference/api-reference.mdx",
-          "postProcessHash": "7e1e5e5e364ee8e8fadcea6d2115e0ec7f1b9179024ba27557295917689d0d95"
+          "postProcessHash": "00b11395cd056c84f14590163cfb46430df093633ed06c11d6319bc3e6114aed"
         },
         "ja": {
-          "updatedAt": "2026-11-25T16:59:39.838Z",
+          "updatedAt": "2026-12-09T16:01:20.754Z",
           "fileName": "ja/products/kubernetes-operator/reference/api-reference.mdx",
-          "postProcessHash": "0b05cf77625590a5f1cb7c37559967fe4c2bc482b2ceda355a496a9837abfe39"
+          "postProcessHash": "786244dff040422bb66cbb5b5ddcba3b00cccfe02e5bd611bcf8a9a33d35b9b0"
         },
         "ko": {
-          "updatedAt": "2026-11-25T16:59:39.841Z",
+          "updatedAt": "2026-12-09T16:01:20.754Z",
           "fileName": "ko/products/kubernetes-operator/reference/api-reference.mdx",
-          "postProcessHash": "6c114cabe198055529c8bfc54f81874c0e387fedcd50ee0b253392521b25c551"
+          "postProcessHash": "0471852325c3228a87e3957d381228c6f2664872596cc056e2f19aad7d8fd771"
+        },
+        "fr": {
+          "updatedAt": "2026-12-09T16:01:20.754Z",
+          "fileName": "fr/products/kubernetes-operator/reference/api-reference.mdx",
+          "postProcessHash": "2ba21cf110016dbaf575f40332f508b623652370a73037a7981203202c381e6f"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-09T16:01:20.755Z",
+          "fileName": "pt-BR/products/kubernetes-operator/reference/api-reference.mdx",
+          "postProcessHash": "6a0c44a770d92cfe668986bc7fbbf70b2e34b99a6a330824917f68f4b77dbff4"
+        },
+        "zh": {
+          "updatedAt": "2026-12-09T16:01:20.755Z",
+          "fileName": "zh/products/kubernetes-operator/reference/api-reference.mdx",
+          "postProcessHash": "21906a398cb4daef71c0b6348f04295c2a04042f54c1b7f2638d07c6f12a2bcb"
+        },
+        "ar": {
+          "updatedAt": "2026-12-09T16:01:20.756Z",
+          "fileName": "ar/products/kubernetes-operator/reference/api-reference.mdx",
+          "postProcessHash": "d6808593a571cffafe6ca7e90c7e97e8e4b1c9da1737e75721ae312595f9836e"
         },
         "es": {
-          "updatedAt": "2026-11-25T16:59:39.876Z",
+          "updatedAt": "2026-12-09T16:01:20.756Z",
           "fileName": "es/products/kubernetes-operator/reference/api-reference.mdx",
-          "postProcessHash": "d5c730bec6ab2d3e5fc26b70d18714a759d2fcbdda95ae323638b33733bb54bb"
+          "postProcessHash": "192ce14106de42b8da2534c88678976e2cb7ba1a1019881a9a38b4ebcab6acb8"
         }
       },
       "fileName": "products/kubernetes-operator/reference/api-reference.mdx"
@@ -106620,47 +106620,47 @@
     },
     {
       "fileId": "bbad960c225016ea2d50cc94797100b91091f7eb84e1275bd455f7df424a26cd",
-      "versionId": "6d388d6bb15dac6d1d8ef0d437095243e32544cf82d254bf4a1f9fafda65c12a",
+      "versionId": "a142f84eb52416a3fdd7978310d875ac722921ee9dae5c0f770c7b381c2fd533",
       "translations": {
-        "es": {
-          "updatedAt": "2026-11-17T19:23:08.162Z",
-          "fileName": "es/products/kubernetes-operator/guides/kubernetes-events.mdx",
-          "postProcessHash": "3d7868a66f2012da92a4a29d172ed1604862f542c620b935edf8a0f58efcb9f1"
-        },
-        "ja": {
-          "updatedAt": "2026-11-17T19:23:08.162Z",
-          "fileName": "ja/products/kubernetes-operator/guides/kubernetes-events.mdx",
-          "postProcessHash": "d8dd0f65cfb266de9b0b491ecd2225acecc1dea52ce68def6ace8060d0d81ec0"
-        },
-        "ko": {
-          "updatedAt": "2026-11-17T19:23:08.163Z",
-          "fileName": "ko/products/kubernetes-operator/guides/kubernetes-events.mdx",
-          "postProcessHash": "689fa85813e82e13a67419de011012676935b43a7b4fea2d1e17877464b73a76"
-        },
-        "pt-BR": {
-          "updatedAt": "2026-11-17T19:23:08.163Z",
-          "fileName": "pt-BR/products/kubernetes-operator/guides/kubernetes-events.mdx",
-          "postProcessHash": "91d8bfd416e678345edb2538c68e22ad28915ba15af61147326cf0ae6caebeae"
-        },
         "ru": {
-          "updatedAt": "2026-11-17T19:23:08.163Z",
+          "updatedAt": "2026-12-09T16:01:20.737Z",
           "fileName": "ru/products/kubernetes-operator/guides/kubernetes-events.mdx",
-          "postProcessHash": "bbc983f79be13e711a5725472d0617b1cb407fca8e167c0f729e166d0b1f7496"
+          "postProcessHash": "882ab89472a35900ed015b8c47cd0d99ab55ba1b1a1786cee0d087d28f8a2be4"
         },
         "zh": {
-          "updatedAt": "2026-11-17T19:23:08.163Z",
+          "updatedAt": "2026-12-09T16:01:20.738Z",
           "fileName": "zh/products/kubernetes-operator/guides/kubernetes-events.mdx",
-          "postProcessHash": "e01321eb82e9a3957b155c160f71032133ee4a22e0b1492926f17cea4e4fe12f"
+          "postProcessHash": "bcd222566212de46c1554760c0bd4dec5ac8047ed9772a0ddb9c04dc0e927794"
         },
         "ar": {
-          "updatedAt": "2026-11-17T19:23:08.163Z",
+          "updatedAt": "2026-12-09T16:01:20.741Z",
           "fileName": "ar/products/kubernetes-operator/guides/kubernetes-events.mdx",
-          "postProcessHash": "20a093148c9492161051afb0e85d93ed03db6108c36bf48c91e9b0cad5c51f83"
+          "postProcessHash": "7d80e019fad4ed16f4a9efe9ba46310dd28741ce35cd05935a85c06603578bc5"
         },
         "fr": {
-          "updatedAt": "2026-11-17T19:23:08.164Z",
+          "updatedAt": "2026-12-09T16:01:20.741Z",
           "fileName": "fr/products/kubernetes-operator/guides/kubernetes-events.mdx",
-          "postProcessHash": "474b7e5e077d322bfc76d8346e06014fe155733cd4353c69751d3390969164b9"
+          "postProcessHash": "4b47771c4652821e819bb664b9716f4210a5941fa3219d405c6342082a820783"
+        },
+        "es": {
+          "updatedAt": "2026-12-09T16:01:20.742Z",
+          "fileName": "es/products/kubernetes-operator/guides/kubernetes-events.mdx",
+          "postProcessHash": "621e7accf2087c83ced4a851f97a0a1037b5278305bdd6181248a093bc8b4bc8"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-09T16:01:20.742Z",
+          "fileName": "pt-BR/products/kubernetes-operator/guides/kubernetes-events.mdx",
+          "postProcessHash": "b9d35cec3b6b4909f34a3db07f01075cdb9e559d391dd30e732f225e46eb8ea3"
+        },
+        "ja": {
+          "updatedAt": "2026-12-09T16:01:20.743Z",
+          "fileName": "ja/products/kubernetes-operator/guides/kubernetes-events.mdx",
+          "postProcessHash": "b7e842546b33df0bff0243fcf854abc51a64f02e11f48e6f0fc80a184e8ab94b"
+        },
+        "ko": {
+          "updatedAt": "2026-12-09T16:01:20.748Z",
+          "fileName": "ko/products/kubernetes-operator/guides/kubernetes-events.mdx",
+          "postProcessHash": "8d1f0dfe9cf414712540f45ca3af2e44406908ade79cacd725c02e24d4e7acd3"
         }
       },
       "fileName": "products/kubernetes-operator/guides/kubernetes-events.mdx"

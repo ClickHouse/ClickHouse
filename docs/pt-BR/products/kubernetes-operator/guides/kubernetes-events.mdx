@@ -78,12 +78,13 @@ aplicar um recurso gerenciado durante a reconciliação.
 
 ### Prontidão do cluster {#cluster-readiness}
 
-Emitido para ambos os tipos quando o cluster cruza o limite de prontidão.
+Emitido para ambos os tipos quando o cluster cruza o limite de prontidão. Parar um
+cluster escalonando-o para zero não emite `ClusterNotReady`.
 
-| Motivo            | Tipo    | Significado                                                                                                                                                                                   |
-| ----------------- | ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `ClusterReady`    | Normal  | O cluster ficou pronto: cada shard do ClickHouse tem pelo menos uma réplica pronta, ou o quórum do Keeper tem um líder e seguidores suficientes (ou sua única réplica standalone está ativa). |
-| `ClusterNotReady` | Warning | O cluster deixou o estado de prontidão — um shard do ClickHouse ficou sem nenhuma réplica pronta, ou o quórum do Keeper perdeu o líder ou um número excessivo de seguidores.                  |
+| Motivo            | Tipo    | Significado                                                                                                                                                                                                                                                |
+| ----------------- | ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ClusterReady`    | Normal  | O cluster ficou pronto: cada shard do ClickHouse tem pelo menos uma réplica pronta, ou o quórum do Keeper tem um líder e seguidores suficientes (ou sua única réplica standalone está ativa), ou o cluster foi escalonado para zero e não restam réplicas. |
+| `ClusterNotReady` | Aviso | O cluster deixou o estado de prontidão — um shard do ClickHouse ficou sem nenhuma réplica pronta, ou o quórum do Keeper perdeu o líder ou um número excessivo de seguidores.                                                                               |
 
 ### Escalonamento {#scaling}
 
@@ -114,6 +115,17 @@ o operador não consegue usar. Consulte o recurso Secret externo no
 | ------------------------ | ------- | ----------------------------------------------------------------------------------------- |
 | `ExternalSecretNotFound` | Warning | O Secret referenciado não existe no espaço de nomes do cluster.                           |
 | `ExternalSecretInvalid`  | Warning | O Secret existe, mas faltam chaves obrigatórias (informado apenas na política `Observe`). |
+
+### Disponibilidade do Keeper {#keeper-availability}
+
+Emitido repetidamente no `ClickHouseCluster` enquanto o cluster tiver réplicas, mas seu
+Keeper não tiver nós, por exemplo, quando o `KeeperCluster` foi
+[escalonado para zero](/pt-BR/products/kubernetes-operator/guides/scaling#scaling-to-zero)
+antes do `ClickHouseCluster`.
+
+| Motivo          | Tipo  | Significado                                                                                                         |
+| --------------- | ----- | ------------------------------------------------------------------------------------------------------------------- |
+| `NoKeeperNodes` | Aviso | O Keeper não tem nós, portanto as tabelas replicadas ficam em modo read-only até que ele seja escalonado novamente. |
 
 ### Verificações de versão {#version-checks}
 
@@ -182,6 +194,8 @@ Alguns sinais comuns e o que eles indicam:
   operador conseguir usá-lo.
 * **`ClickHouseWarning`** — o problema está no ClickHouse, não no operador.
   Trate a mensagem como trataria uma linha de `system.warnings`.
+* **`NoKeeperNodes`** — o ClickHouse está em execução enquanto o `KeeperCluster` dele está com a escala reduzida a
+  zero. Aumente novamente a escala do Keeper ou pare o `ClickHouseCluster` antes.
 
 ## Guias relacionados {#related-guides}
 
