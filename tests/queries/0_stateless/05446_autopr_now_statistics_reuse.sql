@@ -1,6 +1,7 @@
 -- A filter on the current time must not keep automatic parallel replicas from reusing statistics: their key takes
 -- a folded `now64()` as the expression it was folded from, not by the value, which differs between two executions.
--- Windows of different length must still be told apart.
+-- Windows of different length must still be told apart, also when the length comes from a constant defined elsewhere.
+-- Each case uses its own window, so that it collects its own statistics.
 
 DROP TABLE IF EXISTS t_autopr_now;
 
@@ -11,8 +12,14 @@ SET enable_analyzer = 1, enable_parallel_replicas = 1, automatic_parallel_replic
     parallel_replicas_local_plan = 1, parallel_replicas_for_non_replicated_merge_tree = 1,
     max_parallel_replicas = 3, cluster_for_parallel_replicas = 'test_cluster_one_shard_three_replicas_localhost',
     automatic_parallel_replicas_min_bytes_per_replica = 0, serialize_query_plan = 0;
+-- An expression compiled once it has run often enough, by this or a concurrent run of the test, is another expression to
+-- the statistics and to the matching of the plans.
+SET compile_expressions = 0;
 -- An aggregation that spills to disk merges on a path that collects no statistics.
 SET max_bytes_before_external_group_by = 0, max_bytes_ratio_before_external_group_by = 0;
+-- The query condition cache keys `x -> x < k` and `x -> k < x` alike, so after one the other reads fewer rows than the
+-- statistics were collected on, which counts as drift.
+SET use_query_condition_cache = 0;
 
 SELECT k % 10, count() FROM t_autopr_now WHERE ts >= now64(3) - INTERVAL 1 DAY GROUP BY k % 10
 FORMAT Null SETTINGS log_comment = 'now_1_day_1';
@@ -21,20 +28,11 @@ FORMAT Null SETTINGS log_comment = 'now_1_day_2';
 SELECT k % 10, count() FROM t_autopr_now WHERE ts >= now64(3) - INTERVAL 1 HOUR GROUP BY k % 10
 FORMAT Null SETTINGS log_comment = 'now_1_hour';
 
--- The same holds when the constant reaches the filter through an alias, a lambda, a scalar subquery or a column of
--- a subquery. Each uses its own window, so that it collects its own statistics.
-SELECT k % 10, count() FROM t_autopr_now WHERE ts >= (now64(3) - INTERVAL 2 DAY AS cutoff) GROUP BY k % 10
-FORMAT Null SETTINGS log_comment = 'now_alias_1';
-SELECT k % 10, count() FROM t_autopr_now WHERE ts >= (now64(3) - INTERVAL 2 DAY AS cutoff) GROUP BY k % 10
-FORMAT Null SETTINGS log_comment = 'now_alias_2';
+-- The same holds when the constant reaches the filter through a lambda or a column of a subquery.
 SELECT k % 10, count() FROM t_autopr_now WHERE arrayExists(x -> x >= now64(3) - INTERVAL 3 DAY, [ts]) GROUP BY k % 10
 FORMAT Null SETTINGS log_comment = 'now_lambda_1';
 SELECT k % 10, count() FROM t_autopr_now WHERE arrayExists(x -> x >= now64(3) - INTERVAL 3 DAY, [ts]) GROUP BY k % 10
 FORMAT Null SETTINGS log_comment = 'now_lambda_2';
-SELECT k % 10, count() FROM t_autopr_now WHERE ts >= (SELECT now64(3) - INTERVAL 4 DAY) GROUP BY k % 10
-FORMAT Null SETTINGS log_comment = 'now_scalar_1';
-SELECT k % 10, count() FROM t_autopr_now WHERE ts >= (SELECT now64(3) - INTERVAL 4 DAY) GROUP BY k % 10
-FORMAT Null SETTINGS log_comment = 'now_scalar_2';
 SELECT k % 10, count() FROM (SELECT k, ts, now64(3) - INTERVAL 5 DAY AS cutoff FROM t_autopr_now) WHERE ts >= cutoff GROUP BY k % 10
 FORMAT Null SETTINGS log_comment = 'now_subquery_1';
 SELECT k % 10, count() FROM (SELECT k, ts, now64(3) - INTERVAL 5 DAY AS cutoff FROM t_autopr_now) WHERE ts >= cutoff GROUP BY k % 10
@@ -45,11 +43,44 @@ FORMAT Null SETTINGS log_comment = 'now_scalar_outer_1';
 SELECT k % 10, count() FROM t_autopr_now WHERE ts >= (SELECT now64(9)) - INTERVAL 6 DAY GROUP BY k % 10
 FORMAT Null SETTINGS log_comment = 'now_scalar_outer_2';
 
+-- The constants the folded expression reads are part of it: an alias defined elsewhere must not make two windows of
+-- different length share statistics.
+WITH 10 AS hours SELECT k % 10, count() FROM t_autopr_now WHERE ts >= now64(3) - toIntervalHour(hours) GROUP BY k % 10
+FORMAT Null SETTINGS log_comment = 'now_with_1';
+WITH 10 AS hours SELECT k % 10, count() FROM t_autopr_now WHERE ts >= now64(3) - toIntervalHour(hours) GROUP BY k % 10
+FORMAT Null SETTINGS log_comment = 'now_with_2';
+WITH 240 AS hours SELECT k % 10, count() FROM t_autopr_now WHERE ts >= now64(3) - toIntervalHour(hours) GROUP BY k % 10
+FORMAT Null SETTINGS log_comment = 'now_with_3';
+
+-- The same through a scalar subquery.
+WITH 20 AS hours SELECT k % 10, count() FROM t_autopr_now WHERE ts >= (SELECT now64(3) - toIntervalHour(hours)) GROUP BY k % 10
+FORMAT Null SETTINGS log_comment = 'now_with_scalar_1';
+WITH 20 AS hours SELECT k % 10, count() FROM t_autopr_now WHERE ts >= (SELECT now64(3) - toIntervalHour(hours)) GROUP BY k % 10
+FORMAT Null SETTINGS log_comment = 'now_with_scalar_2';
+WITH 480 AS hours SELECT k % 10, count() FROM t_autopr_now WHERE ts >= (SELECT now64(3) - toIntervalHour(hours)) GROUP BY k % 10
+FORMAT Null SETTINGS log_comment = 'now_with_scalar_3';
+
+-- The inputs of a lambda are told apart by what they bind to, not by the order the body reads them in:
+-- `x -> x < k` and `x -> k < x` must not share statistics. `WHERE` is keyed through `ActionsDAG::serialize`,
+-- `PREWHERE` through `ActionsDAG::updateHash`.
+SELECT k % 10, count() FROM t_autopr_now WHERE arrayExists(x -> x < k, [toUInt64(2000)]) GROUP BY k % 10
+FORMAT Null SETTINGS log_comment = 'now_operands_where_1';
+SELECT k % 10, count() FROM t_autopr_now WHERE arrayExists(x -> k < x, [toUInt64(2000)]) GROUP BY k % 10
+FORMAT Null SETTINGS log_comment = 'now_operands_where_2';
+SELECT k % 10, count() FROM t_autopr_now WHERE arrayExists(x -> x < k, [toUInt64(2000)]) GROUP BY k % 10
+FORMAT Null SETTINGS log_comment = 'now_operands_where_3';
+SELECT k % 10, count() FROM t_autopr_now PREWHERE arrayExists(x -> x < k, [toUInt64(3000)]) GROUP BY k % 10
+FORMAT Null SETTINGS log_comment = 'now_operands_prewhere_1';
+SELECT k % 10, count() FROM t_autopr_now PREWHERE arrayExists(x -> k < x, [toUInt64(3000)]) GROUP BY k % 10
+FORMAT Null SETTINGS log_comment = 'now_operands_prewhere_2';
+SELECT k % 10, count() FROM t_autopr_now PREWHERE arrayExists(x -> x < k, [toUInt64(3000)]) GROUP BY k % 10
+FORMAT Null SETTINGS log_comment = 'now_operands_prewhere_3';
+
 SET enable_parallel_replicas = 0, automatic_parallel_replicas_mode = 0;
 
 SYSTEM FLUSH LOGS query_log;
 
--- The first run collects, the second reuses what it collected, and the shorter window collects its own.
+-- A first run collects, a repeated one reuses what it collected, and another window collects its own.
 SELECT log_comment,
        ProfileEvents['AutoParallelReplicasPlansNotComparable'] AS not_comparable,
        ProfileEvents['AutoParallelReplicasNoStatistics'] AS no_statistics,
