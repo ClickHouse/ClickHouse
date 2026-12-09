@@ -556,7 +556,7 @@ Defines a directory containing proto files for Protobuf types.
 
 ## hdfs.libhdfs3_conf {#hdfs.libhdfs3_conf}
 
-<SettingsInfoBlock type="String" default_value="" changeable_without_restart="No" />Points libhdfs3 to the right location for its config.
+<SettingsInfoBlock type="String" default_value="" changeable_without_restart="No" />The path to the configuration file of the HDFS client in the format of `hdfs-site.xml`, for example, with the namenode HA. The name is kept from libhdfs3, the HDFS client library that was used before.
 
 ## hsts_max_age {#hsts_max_age}
 
@@ -1363,8 +1363,10 @@ If true, ClickHouse creates all configured `system.*_log` tables before the star
 ## process_query_plan_packet {#process_query_plan_packet}
 
 <SettingsInfoBlock type="Bool" default_value="0" changeable_without_restart="No" />
-This setting allows reading QueryPlan packet. This packet is sent for distributed queries when serialize_query_plan is enabled.
+This setting allows reading QueryPlan packet from a client. This packet is sent for distributed queries when serialize_query_plan is enabled.
 Disabled by default to avoid possible security issues which can be caused by bugs in query plan binary deserialization.
+
+A QueryPlan packet from another server of a cluster with a `secret` is accepted regardless of this setting.
 
 **Example**
 
