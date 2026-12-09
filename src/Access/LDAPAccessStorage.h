@@ -4,6 +4,7 @@
 #include <Access/MemoryAccessStorage.h>
 #include <Access/LDAPClient.h>
 #include <Access/Credentials.h>
+#include <Common/MapWithMemoryTracking.h>
 #include <base/types.h>
 #include <base/scope_guard.h>
 #include <chrono>
@@ -60,7 +61,8 @@ private: // IAccessStorage implementations.
     void updateAssignedRolesNoLock(const UUID & id, const String & user_name, const LDAPClient::SearchResultsList & external_roles) const;
     std::set<String> mapExternalRolesNoLock(const LDAPClient::SearchResultsList & external_roles) const;
     bool areLDAPCredentialsValidNoLock(const User & user, const Credentials & credentials,
-        const ExternalAuthenticators & external_authenticators, LDAPClient::SearchResultsList & role_search_results) const;
+        const ExternalAuthenticators & external_authenticators, LDAPClient::SearchResultsList & role_search_results,
+        std::chrono::steady_clock::time_point & check_timestamp) const;
 
     mutable std::recursive_mutex mutex; // Note: Reentrace possible by internal role lookup via access_control
     AccessControl & access_control;
@@ -68,7 +70,7 @@ private: // IAccessStorage implementations.
     LDAPClient::RoleSearchParamsList role_search_params;
     std::set<String> common_role_names;                         // role name that should be granted to all users at all times
     mutable std::map<String, LDAPClient::SearchResultsList> users_external_roles; // user name -> LDAPClient::SearchResultsList (most recently retrieved and processed)
-    mutable std::map<String, std::chrono::steady_clock::time_point> users_external_roles_timestamps; // user name -> when the LDAP check which retrieved users_external_roles finished
+    mutable MapWithMemoryTracking<String, std::chrono::steady_clock::time_point> users_external_roles_timestamps; // user name -> when the LDAP check which retrieved users_external_roles finished
     mutable std::map<String, std::set<String>> users_per_roles; // role name -> user names (...it should be granted to; may but don't have to exist for common roles)
     mutable std::map<String, std::set<String>> roles_per_users; // user name -> role names (...that should be granted to it; may but don't have to include common roles)
     mutable std::map<String, UUID> granted_role_ids;            // (currently granted) configured or mapped role name -> id of the role it is resolved to

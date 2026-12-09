@@ -29,7 +29,6 @@ namespace FailPoints
 {
     extern const char ldap_access_storage_fail_role_reconciliation[];
     extern const char ldap_access_storage_fail_role_reconciliation_after_first_user[];
-    extern const char ldap_access_storage_pause_after_credentials_check[];
 }
 
 LDAPAccessStorage::LDAPAccessStorage(const String & storage_name_, AccessControl & access_control_, const Poco::Util::AbstractConfiguration & config, const String & prefix)
@@ -458,7 +457,8 @@ std::set<String> LDAPAccessStorage::mapExternalRolesNoLock(const LDAPClient::Sea
 
 
 bool LDAPAccessStorage::areLDAPCredentialsValidNoLock(const User & user, const Credentials & credentials,
-    const ExternalAuthenticators & external_authenticators, LDAPClient::SearchResultsList & role_search_results) const
+    const ExternalAuthenticators & external_authenticators, LDAPClient::SearchResultsList & role_search_results,
+    std::chrono::steady_clock::time_point & check_timestamp) const
 {
     if (!credentials.isReady())
         return false;
@@ -467,10 +467,14 @@ bool LDAPAccessStorage::areLDAPCredentialsValidNoLock(const User & user, const C
         return false;
 
     if (typeid_cast<const AlwaysAllowCredentials *>(&credentials))
+    {
+        check_timestamp = std::chrono::steady_clock::now();
         return true;
+    }
 
     if (const auto * basic_credentials = dynamic_cast<const BasicCredentials *>(&credentials))
-        return external_authenticators.checkLDAPCredentials(ldap_server_name, *basic_credentials, &role_search_params, &role_search_results);
+        return external_authenticators.checkLDAPCredentials(
+            ldap_server_name, *basic_credentials, &role_search_params, &role_search_results, &check_timestamp);
 
     return false;
 }
@@ -591,7 +595,8 @@ std::optional<AuthResult> LDAPAccessStorage::authenticateImpl(
 
     /// Not under `mutex`: the check waits for the LDAP server, and other logins and role changes in this storage would wait with it.
     LDAPClient::SearchResultsList external_roles;
-    if (!areLDAPCredentialsValidNoLock(*user, credentials, external_authenticators, external_roles))
+    std::chrono::steady_clock::time_point check_timestamp;
+    if (!areLDAPCredentialsValidNoLock(*user, credentials, external_authenticators, external_roles, check_timestamp))
     {
         // We don't know why the authentication has just failed:
         // either there is no such user in LDAP or the password is not correct.
@@ -603,13 +608,10 @@ std::optional<AuthResult> LDAPAccessStorage::authenticateImpl(
             return {};
     }
 
-    const auto check_timestamp = std::chrono::steady_clock::now();
-    FailPointInjection::pauseFailPoint(FailPoints::ldap_access_storage_pause_after_credentials_check);
-
     std::lock_guard lock(mutex);
 
-    /// Concurrent logins of a user can get here in another order than their checks finished:
-    /// keep the roles found by the latest check, as `ExternalAuthenticators::checkLDAPCredentials` keeps its cache.
+    /// Concurrent logins of a user can get here in another order than their LDAP checks finished:
+    /// keep the roles found by the latest check, as `ExternalAuthenticators` keeps its cache.
     auto & latest_check_timestamp = users_external_roles_timestamps[credentials.getUserName()];
     if (check_timestamp < latest_check_timestamp)
     {

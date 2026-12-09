@@ -21,7 +21,7 @@ namespace DB
     ONCE(reverse_index_build_index_throw) \
     REGULAR(replicated_queue_unfail_entries) \
     REGULAR(ldap_access_storage_fail_role_reconciliation_after_first_user) \
-    PAUSEABLE_ONCE(ldap_access_storage_pause_after_credentials_check) \
+    PAUSEABLE_ONCE(external_authenticators_pause_after_ldap_check) \
     REGULAR(executing_graph_add_node_fail) \
     ONCE(transaction_metadata_store_fail) \
     ONCE(transaction_mutation_csn_store_fail) \

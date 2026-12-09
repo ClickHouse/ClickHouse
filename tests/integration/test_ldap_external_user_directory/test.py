@@ -406,7 +406,7 @@ def test_concurrent_first_login_of_same_ldap_user(ldap_cluster):
 
 def test_roles_of_earlier_ldap_check_do_not_overwrite_later_login(ldap_cluster):
     admin = {"user": "common_user", "password": "qwerty"}
-    failpoint = "ldap_access_storage_pause_after_credentials_check"
+    failpoint = "external_authenticators_pause_after_ldap_check"
     suffix = uuid.uuid4().hex[:8]
     user = f"roles_order_{suffix}"
     role = f"roles_order_role_{suffix}"
