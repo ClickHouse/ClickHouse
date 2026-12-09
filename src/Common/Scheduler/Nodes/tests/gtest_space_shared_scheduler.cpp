@@ -2110,6 +2110,83 @@ TEST(SchedulerSpaceShared, NoKillWhenSettingsUpdatePublishesIncrease)
 }
 
 
+/// An inner limit unblocks `a`'s grow while the outer limit is inside the approval of `b`'s decrease, so the outer
+/// limit has no decrease of its own. The update must carry `c`'s queued decrease, after which everything fits.
+TEST(SchedulerSpaceShared, NoKillWhenInnerLimitUnblocksIncrease)
+{
+    SpaceSharedTest t;
+    SpaceSharedResourceHolder r(t);
+    AllocationLimit * outer = r.addLimit("/", 10000);
+    FairAllocation * fair = r.addFair("/fair", outer);
+    AllocationLimit * inner = r.addLimit("/fair/inner", 5000, fair);
+    AllocationQueue * q = r.addQueueUnder("/fair/inner/q", inner);
+    AllocationQueue * q2 = r.addQueueUnder("/fair/q2", fair);
+    r.registerResource();
+
+    ManualAllocation a(q, "a", 2500);
+    ManualAllocation b(q, "b", 2000);
+    ManualAllocation c(q2, "c", 5500); // `outer` is full: 4500 + 5500
+
+    // Park the scheduler so all requests below arrive in one activation.
+    std::promise<void> entered;
+    std::promise<void> release;
+    t.scheduler.event_queue.enqueue([&] { entered.set_value(); release.get_future().get(); });
+    entered.get_future().get();
+
+    b.decreaseAsync(500);  // gives `inner` exactly the room `a` needs, `outer` still lacks 1000
+    a.increaseAsync(1000); // 4500 + 1000 > 5000 at `inner`
+    c.decreaseAsync(1000); // after it: 8500 + 1000 <= 10000 at `outer`
+    release.set_value();
+
+    a.waitSynced();
+    b.waitSynced();
+    c.waitSynced();
+    EXPECT_EQ(a.killCount(), 0u);
+    EXPECT_EQ(b.killCount(), 0u);
+    EXPECT_EQ(c.killCount(), 0u);
+    EXPECT_EQ(a.size(), 3500);
+    EXPECT_EQ(b.size(), 1500);
+    EXPECT_EQ(c.size(), 4500);
+}
+
+/// The limit is lowered after `a`'s grow is published and before `b`'s queued decrease is. The settings update must
+/// publish the decrease although the increase did not change.
+TEST(SchedulerSpaceShared, NoKillWhenLimitIsLoweredBeforeQueuedDecreaseIsPublished)
+{
+    SpaceSharedTest t;
+    SpaceSharedResourceHolder r(t);
+    AllocationLimit * limit = r.addLimit("/", 12000);
+    AllocationQueue * queue = r.addQueue("/queue");
+    r.registerResource();
+
+    ManualAllocation a(queue, "a", 7000);
+    ManualAllocation b(queue, "b", 3000);
+
+    std::promise<void> entered;
+    std::promise<void> release;
+    t.scheduler.event_queue.enqueue([&] { entered.set_value(); release.get_future().get(); });
+    entered.get_future().get();
+
+    a.increaseAsync(2000); // the activation publishes it: 10000 + 2000 <= 12000
+    std::promise<void> between_entered;
+    std::promise<void> between_release;
+    t.scheduler.event_queue.enqueue([&] { between_entered.set_value(); between_release.get_future().get(); });
+    t.scheduler.event_queue.enqueue([&] { limit->updateLimit(10000); });
+    release.set_value();
+
+    between_entered.get_future().get();
+    b.decreaseAsync(3000); // its activation is queued after the settings update
+    between_release.set_value();
+
+    a.waitSynced();
+    b.waitSynced();
+    EXPECT_EQ(a.killCount(), 0u);
+    EXPECT_EQ(b.killCount(), 0u);
+    EXPECT_EQ(a.size(), 9000);
+    EXPECT_EQ(b.size(), 0);
+}
+
+
 /// Two limits may select the same victim: the inner one for a request inside it, the outer one for a request
 /// outside. The victim is asked to be killed once.
 TEST(SchedulerSpaceShared, VictimOfNestedLimitsIsKilledOnce)

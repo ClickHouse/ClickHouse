@@ -169,8 +169,9 @@ void AllocationLimit::approveDecrease()
         setDecrease(child->decrease);
         // Check if we can now process pending increase request in case it was not changed (e.g. other allocation was decreased here)
         // NOTE: if increase was changed, it is already propagated in approveDecrease()
+        // Publish the next decrease with it: a parent limit is inside its own approval and has no decrease of its own.
         if (old_increase == increase && setIncrease(child->increase, true))
-            propagate(Update().setIncrease(increase));
+            propagate(Update().setIncrease(increase).setDecrease(decrease));
     }
 
     // Re-evaluate the soft limit after the release. Safe: the child's `approveDecrease` has returned, so no

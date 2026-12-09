@@ -326,19 +326,16 @@ void AllocationQueue::updateMinMaxAllocated(ResourceCost new_value)
 
 void AllocationQueue::propagateAfterSettingsUpdate(std::unique_lock<std::mutex> & lock) // TSA_REQUIRES(mutex)
 {
-    // Update increase pointer in case a rejected allocation was the current one
+    // Publish both pointers whenever they change, so the limit does not evict for a grow that a queued release satisfies
     Update update;
-    if (setIncrease() && parent)
+    if (setIncrease())
         update.setIncrease(increase);
-
-    // Publish a queued decrease with the increase, so the limit does not evict for a grow the release satisfies.
-    // Only when propagating: `processActivation` would not publish a locally advanced `decrease`.
-    if (update && setDecrease())
+    if (setDecrease())
         update.setDecrease(decrease);
 
     // Propagate outside the lock, see `mutex`.
     lock.unlock();
-    if (update)
+    if (parent && update)
         propagate(std::move(update));
 }
 
