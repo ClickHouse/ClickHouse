@@ -705,6 +705,9 @@ protected:
     /// Set for the context `system.tables` reads table totals with: a storage that would have to read remote
     /// storage (e.g. data lake metadata) to compute `totalRows`/`totalBytes` returns nullopt instead.
     bool totals_without_storage_access = false;
+    /// Set for a sink created in the middle of an insert, e.g. for a later block of an insert into a `TimeSeries` table.
+    /// Such a sink may delay the insert but must not reject it for too many parts, like the later blocks of one sink.
+    bool is_insert_continuation = false;
     /// Whether an input format may interpret SQL expressions in the data it reads (see `ValuesBlockInputFormat`): only where
     /// the access rights of a user apply to them (`setUser`, or the client side of a program reading its own user's data).
     /// Elsewhere (a streaming engine consuming, a dictionary source) there is no user, so they would run with full access.
@@ -2161,6 +2164,9 @@ public:
 
     bool isAnalyzingBackgroundExpressions() const { return is_analyzing_background_expressions; }
     void setAnalyzingBackgroundExpressions(bool value) { is_analyzing_background_expressions = value; }
+
+    [[nodiscard]] bool isInsertContinuation() const { return is_insert_continuation; }
+    void setInsertContinuation() { is_insert_continuation = true; }
 
     bool isCompoundTableIdentifierQualificationAllowed() const { return allow_compound_table_identifier_qualification; }
     void setAllowCompoundTableIdentifierQualification(bool value) { allow_compound_table_identifier_qualification = value; }
