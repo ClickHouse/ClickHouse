@@ -1143,6 +1143,11 @@ public:
     /// Get callback for reading data for input()
     InputBlocksReader getInputBlocksReaderCallback() const;
     void resetInputCallbacks();
+
+    /// Clears the callbacks that a protocol handler sets for one request: they can refer to the stack of the handler.
+    /// Call it for a context copy that works after the request has ended, for example for `BACKUP ... ASYNC`.
+    void resetClientRequestCallbacks();
+
     /// Clear cached table function results (e.g. StorageInput) to avoid stale state across queries.
     void clearTableFunctionResults();
 
