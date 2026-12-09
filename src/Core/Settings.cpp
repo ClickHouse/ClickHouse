@@ -7814,6 +7814,10 @@ Smaller values keep the derived condition closer to the original one (less over-
 If enabled, all subqueries within a single query will share the same StorageSnapshot for each table.
 This ensures a consistent view of the data across the entire query, even if the same table is accessed multiple times.
 
+This setting only applies to tables of the `MergeTree` family.
+Tables of other engines, such as `Iceberg`, do not share a snapshot.
+A query that reads such a table more than once can see different data in each read.
+
 This is required for queries where internal consistency of data parts is important. Example:
 
 ```sql

@@ -13,7 +13,6 @@
 #include <Interpreters/Context.h>
 #include <Processors/Port.h>
 #include <Processors/IProcessor.h>
-#include <QueryPipeline/QueryPipeline.h>
 #include <QueryPipeline/printPipeline.h>
 #include <base/getFQDNOrHostName.h>
 #include <Common/config_version.h>
@@ -168,11 +167,5 @@ void logProcessorProfile(
             }
         }
     }
-}
-
-void logProcessorProfile(ContextPtr context, const QueryPipeline & pipeline, Int32 exception_code, const String & exception)
-{
-    logProcessorProfile(context, pipeline.getProcessorsProfileLogInfo(), exception_code, exception);
-    logProcessorsPipeline(context, pipeline.getProcessors());
 }
 }

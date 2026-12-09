@@ -16,6 +16,7 @@
 #include <Parsers/parseQuery.h>
 #include <Poco/Util/AbstractConfiguration.h>
 #include <Common/SettingsChanges.h>
+#include <Common/filesystemHelpers.h>
 
 namespace DB
 {
@@ -27,6 +28,7 @@ namespace ServerSetting
 
 namespace ErrorCodes
 {
+    extern const int PATH_ACCESS_DENIED;
     extern const int SIZES_OF_COLUMNS_DOESNT_MATCH;
     extern const int INCORRECT_QUERY;
     extern const int SYNTAX_ERROR;
@@ -219,6 +221,18 @@ ContextMutablePtr copyContextAndApplySettingsFromDictionaryConfig(
     auto changes = readSettingsFromDictionaryConfig(config, config_prefix);
     context_copy->applySettingsChanges(changes);
     return context_copy;
+}
+
+void checkDictionarySourcePathIsInsideUserFiles(const String & path, const String & user_files_path)
+{
+    std::error_code ec;
+    const bool is_inside = fileOrSymlinkPathStartsWithResolvingDotDot(path, user_files_path, ec);
+    if (ec)
+        throw Exception(ErrorCodes::PATH_ACCESS_DENIED, "Cannot check whether file {} is inside {}: {}",
+            path, user_files_path, ec.message());
+
+    if (!is_inside)
+        throw Exception(ErrorCodes::PATH_ACCESS_DENIED, "File {} is not inside {}", path, user_files_path);
 }
 
 static Block transformHeader(Block header, Block block_to_add)
