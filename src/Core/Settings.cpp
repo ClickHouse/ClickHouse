@@ -11596,6 +11596,32 @@ Name of the named collection used by the embedding functions (`aiEmbed`, `aiSimi
 If false (default), AI functions refuse to use a named-collection `endpoint` that would send prompts and API keys over an unencrypted connection to a remote host: any non-HTTPS endpoint whose host is not loopback is rejected with an exception. Loopback endpoints (e.g. a local `http://localhost` model server) are always allowed. Set to true to permit plaintext `http://` endpoints on remote hosts.
 )", BETA, \
         {"26.8", true, false, "AI functions now reject insecure (http) endpoints to remote hosts by default."}) \
+    DECLARE(Bool, enable_adaptive_short_circuit_lazy_execution, true, R"(
+Enable dynamic evaluation of whether a short-circuit function's argument should be lazily executed.
+
+Lazy execution is not free: the rows which are not needed are filtered out and the result is expanded back
+to the original size. When the filtered out part is small, or the argument itself is cheap, this overhead is
+larger than the saved work. With this setting enabled, the execution of the arguments is profiled and the
+decision is revisited while the query runs.
+
+Only the lazily executed arguments that can be executed on more rows with no difference but the time can be
+switched to the eager execution: their functions must not throw an exception for the argument types, be stateful,
+have observable side effects, or be non-deterministic in the scope of the query. So the short circuit keeps
+protecting from exceptions such as the division by zero in `x != 0 AND intDiv(1, x) > 0`. With the default
+`short_circuit_function_evaluation = 'enable'`, such arguments are, for example, `LIKE` and `ILIKE` with a constant
+pattern (`URL LIKE '%google%'`), `startsWith` and `endsWith` over strings; with `force_enable`, also the cheap
+logical and comparison functions. `if` and `multiIf` are never switched.
+
+The setting applies to the expressions evaluated by the query pipeline and by the data sources: `SELECT` and
+`WHERE` expressions, `PREWHERE` and row-level filters of `MergeTree` and of the object storage and `Parquet`
+readers, a filter fused into `ARRAY JOIN`, the residual `JOIN ON` expression of a hash join or an `IEJoin`,
+the boundary conditions of `LIMIT ... AFTER` and `LIMIT ... UNTIL`, and the watermark expression of a
+streaming query. It does not apply to the auxiliary expressions evaluated outside of the query pipeline, such as
+`TTL`, `DEFAULT` and `MATERIALIZED` column expressions, table constraints, or partition key calculation:
+those are evaluated by short-lived expression objects with no room for profiling, and they keep the static
+short-circuit behavior controlled by `short_circuit_function_evaluation`.
+)", 0, \
+        {"26.12", false, true, "New setting. Enable dynamic evaluation of whether a short-circuit function's argument should be lazily executed."}) \
     \
     /* ####################################################### */ \
     /* ########### START OF EXPERIMENTAL FEATURES ############ */ \
@@ -12417,30 +12443,6 @@ Enable table function `eval`.
 )", EXPERIMENTAL, allow_experimental_eval_table_function, \
         {"26.11", false, false, "Added an alias for setting `allow_experimental_eval_table_function`."}, \
         {"26.7", false, false, "New setting to enable the experimental table function `eval`."}) \
-    DECLARE(Bool, enable_adaptive_short_circuit_lazy_execution, false, R"(
-Enable dynamic evaluation of whether a short-circuit function's argument should be lazily executed.
-
-Lazy execution is not free: the rows which are not needed are filtered out and the result is expanded back
-to the original size. When the filtered out part is small, or the argument itself is cheap, this overhead is
-larger than the saved work. With this setting enabled, the execution of the arguments is profiled and the
-decision is revisited while the query runs.
-
-Only the arguments which are executed lazily and whose functions cannot throw an exception on invalid input
-values can be switched to the eager execution, so that the short circuit keeps protecting from such exceptions.
-With the default `short_circuit_function_evaluation = 'enable'`, none of the lazily executed arguments currently
-satisfies this condition, so the setting has no effect. Use it together with
-`short_circuit_function_evaluation = 'force_enable'`.
-
-The setting applies to the expressions evaluated by the query pipeline and by the data sources: `SELECT` and
-`WHERE` expressions, `PREWHERE` and row-level filters of `MergeTree` and of the object storage and `Parquet`
-readers, a filter fused into `ARRAY JOIN`, the residual `JOIN ON` expression of a hash join or an `IEJoin`,
-the boundary conditions of `LIMIT ... AFTER` and `LIMIT ... UNTIL`, and the watermark expression of a
-streaming query. It does not apply to the auxiliary expressions evaluated outside of the query pipeline, such as
-`TTL`, `DEFAULT` and `MATERIALIZED` column expressions, table constraints, or partition key calculation:
-those are evaluated by short-lived expression objects with no room for profiling, and they keep the static
-short-circuit behavior controlled by `short_circuit_function_evaluation`.
-)", EXPERIMENTAL, \
-        {"26.12", false, false, "New setting. Enable dynamic evaluation of whether a short-circuit function's argument should be lazily executed."}) \
     \
     /* ####################################################### */ \
     /* ############ END OF EXPERIMENTAL FEATURES ############# */ \
