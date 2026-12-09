@@ -13,14 +13,14 @@ SET enable_parallel_replicas = 1, max_parallel_replicas = 3, parallel_replicas_f
     cluster_for_parallel_replicas = 'test_cluster_one_shard_three_replicas_localhost',
     parallel_replicas_local_plan = 0, automatic_parallel_replicas_mode = 0, optimize_trivial_count_query = 0;
 
-SELECT count() FROM t_06070 SETTINGS implicit_transaction = 1, parallel_replicas_plan_based = 0, log_comment = '06070_implicit_0';
-SELECT count() FROM t_06070 SETTINGS implicit_transaction = 1, parallel_replicas_plan_based = 1, log_comment = '06070_implicit_1';
+SELECT count() FROM t_06070 SETTINGS implicit_transaction = 1, parallel_replicas_plan_based = 0, log_comment = '06070_transaction_read_implicit_0';
+SELECT count() FROM t_06070 SETTINGS implicit_transaction = 1, parallel_replicas_plan_based = 1, log_comment = '06070_transaction_read_implicit_1';
 
 -- The row inserted by the transaction is visible only in its snapshot. An async insert is not supported inside a transaction.
 BEGIN TRANSACTION;
 INSERT INTO t_06070 SETTINGS async_insert = 0 VALUES (2);
-SELECT count() FROM t_06070 SETTINGS parallel_replicas_plan_based = 0, log_comment = '06070_explicit_0';
-SELECT count() FROM t_06070 SETTINGS parallel_replicas_plan_based = 1, log_comment = '06070_explicit_1';
+SELECT count() FROM t_06070 SETTINGS parallel_replicas_plan_based = 0, log_comment = '06070_transaction_read_explicit_0';
+SELECT count() FROM t_06070 SETTINGS parallel_replicas_plan_based = 1, log_comment = '06070_transaction_read_explicit_1';
 ROLLBACK;
 
 SYSTEM FLUSH LOGS query_log;
@@ -32,7 +32,7 @@ WHERE event_date >= yesterday() AND NOT is_initial_query
     AND initial_query_id IN (
         SELECT query_id FROM system.query_log
         WHERE event_date >= yesterday() AND current_database = currentDatabase() AND is_initial_query
-            AND startsWith(log_comment, '06070_'))
+            AND startsWith(log_comment, '06070_transaction_read_'))
 SETTINGS enable_parallel_replicas = 0;
 
 DROP TABLE t_06070;
