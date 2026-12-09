@@ -1138,8 +1138,9 @@ static bool hasTableExpressionNode(const QueryTreeNodePtr & node)
     if (hasTableExpressionNode(expression_node))
         throw Exception(ErrorCodes::ILLEGAL_STREAM, "WATERMARK expression cannot contain a subquery or a table");
 
+    /// The tree also has the calls that the analysis builds from a bare function name, e.g. `arrayMap(arrayJoin, arr)`.
     if (hasAggregateFunctionNodes(expression_node) || hasWindowFunctionNodes(expression_node)
-        || expressionContainsArrayJoin(watermark.expression))
+        || expressionContainsArrayJoin(watermark.expression) || hasFunctionNode(expression_node, "arrayJoin"))
         throw Exception(ErrorCodes::ILLEGAL_STREAM,
             "WATERMARK expression is computed for each row, so it cannot contain aggregate functions, window functions or arrayJoin");
 }

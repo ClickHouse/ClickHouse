@@ -9,6 +9,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 f_scalar="f_watermark_scalar_${CLICKHOUSE_DATABASE}"
 f_scalar_not_null="f_watermark_scalar_not_null_${CLICKHOUSE_DATABASE}"
 f_in="f_watermark_in_${CLICKHOUSE_DATABASE}"
+f_array_join="f_watermark_array_join_${CLICKHOUSE_DATABASE}"
 
 $CLICKHOUSE_CLIENT --enable_streaming_queries 1 --multiquery --query "
 CREATE TABLE t (ts DateTime, x UInt64) ENGINE = MergeTree ORDER BY ts
@@ -17,6 +18,7 @@ INSERT INTO t VALUES ('2025-01-01 00:00:10', 1), ('2025-01-01 00:00:20', 2);
 CREATE FUNCTION ${f_scalar} AS (d) -> d - toIntervalSecond((SELECT 5));
 CREATE FUNCTION ${f_scalar_not_null} AS (d) -> d - toIntervalSecond(assumeNotNull((SELECT 5)));
 CREATE FUNCTION ${f_in} AS (d) -> if(d IN (SELECT ts FROM t), d, d);
+CREATE FUNCTION ${f_array_join} AS (d) -> if(arrayJoin([1, 2]) > 0, d, d);
 
 -- A subquery or a table (#139418)
 SELECT x FROM t STREAM BOUNDED WATERMARK FOR ts AS (SELECT ts); -- { serverError ILLEGAL_STREAM }
@@ -34,6 +36,8 @@ SELECT x FROM t STREAM BOUNDED WATERMARK FOR ts AS max(ts); -- { serverError ILL
 SELECT x FROM t STREAM BOUNDED WATERMARK FOR ts AS max(ts) OVER (); -- { serverError ILLEGAL_STREAM }
 SELECT x FROM t STREAM BOUNDED WATERMARK FOR ts AS arrayJoin([ts, ts]); -- { serverError ILLEGAL_STREAM }
 SELECT x FROM t STREAM BOUNDED WATERMARK FOR ts AS unnest([ts, ts]); -- { serverError ILLEGAL_STREAM }
+SELECT x FROM t STREAM BOUNDED WATERMARK FOR ts AS arrayElement(arrayMap(arrayJoin, [[ts, ts]]), 1); -- { serverError ILLEGAL_STREAM }
+SELECT x FROM t STREAM BOUNDED WATERMARK FOR ts AS arrayElement(arrayMap(${f_array_join}, [ts]), 1); -- { serverError ILLEGAL_STREAM }
 
 -- A row-level expression is still accepted
 SELECT x FROM t STREAM BOUNDED WATERMARK FOR ts AS ts - INTERVAL 5 SECOND ORDER BY x;
@@ -41,4 +45,5 @@ SELECT x FROM t STREAM BOUNDED WATERMARK FOR ts AS ts - INTERVAL 5 SECOND ORDER 
 DROP FUNCTION ${f_scalar};
 DROP FUNCTION ${f_scalar_not_null};
 DROP FUNCTION ${f_in};
+DROP FUNCTION ${f_array_join};
 "
