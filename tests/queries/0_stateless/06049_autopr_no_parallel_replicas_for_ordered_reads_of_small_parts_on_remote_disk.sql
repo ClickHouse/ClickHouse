@@ -1,8 +1,8 @@
 -- Tags: no-fasttest
 -- no-fasttest: requires s3 storage
 
--- A read in order is handed out part by part, so automatic parallel replicas count its tasks in the marks of the
--- biggest part. For parts on a remote disk a pool makes its tasks as big as
+-- A read in order is handed out part by part, so automatic parallel replicas count its tasks in the marks of one
+-- part. For parts on a remote disk a pool makes its tasks as big as
 -- `merge_tree_min_bytes_per_task_for_remote_reading` allows, up to half of what a stream of a replica would read. The
 -- parts must be counted in tasks of that size: counted in the smallest tasks, parts that last for fewer requests than
 -- there are replicas pass, the read is distributed, and the first two requests take all of it.
