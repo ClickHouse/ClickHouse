@@ -18,7 +18,7 @@ class QuerySchedulingGroup : private boost::noncopyable
 public:
     explicit QuerySchedulingGroup(ClassifierPtr classifier_) : classifier(std::move(classifier_)) {}
 
-    const ClassifierPtr & getClassifier() const { return classifier; }
+    [[nodiscard]] const ClassifierPtr & getClassifier() const { return classifier; }
 
 private:
     const ClassifierPtr classifier;
