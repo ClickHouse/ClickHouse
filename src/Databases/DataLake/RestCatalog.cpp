@@ -1483,7 +1483,6 @@ Poco::URI::QueryParameters RestCatalog::getLoadTableParams(const Config & config
 
     if (mode == "refs")
         return {{"snapshots", "refs"}};
-    /// Explicit, as in Iceberg Java: the `metadata` of the response may replace the metadata file, so it must hold all snapshots.
     return {{"snapshots", "all"}};
 }
 

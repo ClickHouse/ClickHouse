@@ -486,7 +486,6 @@ public:
         size_t size = 0;
     };
 
-    /// Set by `DatabaseDataLake` for a table resolved for a query, before the table metadata is loaded.
     void setCatalogTableMetadata(CatalogTableMetadata metadata);
 
     /// Hands the metadata out once, and only if it belongs to `metadata_file_path`; it is dropped in any case.

@@ -1603,7 +1603,7 @@ StoragePtr DatabaseDataLake::tryGetTableImpl(
 
     const auto configuration = getConfiguration(storage_type, storage_settings, catalog->getTableFormat(table_metadata));
 
-    /// A stateful table outlives this metadata, so it reads the metadata file as before.
+    /// A stateful table outlives this catalog response, so it always reads the metadata file.
     if (!want_stateful && catalog_table_metadata.metadata)
         configuration->setCatalogTableMetadata(std::move(catalog_table_metadata));
 

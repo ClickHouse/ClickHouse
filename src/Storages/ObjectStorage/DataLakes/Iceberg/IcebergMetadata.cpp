@@ -272,7 +272,6 @@ std::pair<Iceberg::PersistentTableComponents, Iceberg::MetadataFileWithInfo> Ice
 
     Poco::JSON::Object::Ptr metadata_object;
     size_t metadata_json_size = 0;
-    /// The catalog response may already hold the content of this metadata file.
     const auto lookup_settings = configuration->getDataLakeSettings();
     const auto & explicit_metadata_path = (*lookup_settings)[DataLakeStorageSetting::iceberg_metadata_file_path];
     if (auto catalog_metadata = configuration->takeCatalogTableMetadata(explicit_metadata_path.changed ? explicit_metadata_path.value : String{}))

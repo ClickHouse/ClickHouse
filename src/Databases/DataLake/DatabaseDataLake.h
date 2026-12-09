@@ -219,7 +219,6 @@ private:
 
     /// Can return nullptr in case of *expected* issues with response from catalog. Sometimes
     /// catalogs can produce completely unexpected responses. In such cases this function may throw.
-    /// With `use_catalog_table_metadata`, the table may load its metadata from the catalog response instead of the metadata file.
     StoragePtr tryGetTableImpl(
         const String & name, ContextPtr context, bool lightweight, bool ignore_if_not_iceberg, bool use_stateful_tables = true,
         bool use_catalog_table_metadata = false) const;
