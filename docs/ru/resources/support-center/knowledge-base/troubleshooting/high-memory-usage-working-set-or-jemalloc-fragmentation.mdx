@@ -1,0 +1,148 @@
+---
+title: 'Устранение неполадок с высоким использованием памяти: растущий рабочий набор или фрагментация аллокатора?'
+sidebarTitle: 'Высокое потребление памяти: рабочий набор или фрагментация?'
+slug: /resources/support-center/knowledge-base/troubleshooting/high-memory-usage-working-set-or-jemalloc-fragmentation
+description: 'Как по jemalloc.allocated, jemalloc.active и jemalloc.resident определить, чем вызвано высокое использование памяти — неосвобождёнными данными или фрагментацией аллокатора, и что может вернуть очистка.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Troubleshooting', 'System Tables', 'Server Admin']
+keywords: ['memory usage', 'jemalloc', 'fragmentation', 'MemoryTracking', 'jemalloc_bins', 'SYSTEM JEMALLOC PURGE', 'MEMORY_LIMIT_EXCEEDED']
+---
+
+Если сервер использует много памяти, а ни запросы, ни слияния, ни словари, ни кэш этого не объясняют, сравните три счётчика аллокатора памяти: `jemalloc.allocated`, `jemalloc.active` и `jemalloc.resident`. Если значение `allocated` велико, сервер действительно хранит такой объём данных, и нужно найти компонент, которому они принадлежат. Если `allocated` невелико, а `active` большое, память теряется из-за фрагментации внутри аллокатора: ни один компонент ею не владеет, и `SYSTEM JEMALLOC PURGE` не сможет её вернуть.
+
+## Прежде чем начать {#before-you-start}
+
+Сначала исключите типичных потребителей памяти: выполняемые запросы, слияния, словари, первичные ключи, кэши и таблицы в памяти. В статье [Отладка проблем с памятью](/ru/concepts/features/performance/troubleshoot/debugging-memory-issues) для каждого из них приведён отдельный запрос.
+
+Эта статья описывает случай, когда все они невелики, но метрика `MemoryTracking` остаётся высокой или запросы завершаются с ошибкой `(total) memory limit exceeded`, хотя запрошенный при неудачном выделении памяти объём небольшой, а значение `current RSS` в сообщении близко к `maximum`. ClickHouse корректирует `MemoryTracking` по фактически измеренному использованию памяти процессом, и ограничение памяти сервера также проверяется по резидентной памяти. Поэтому память, которую аллокатор удерживает, но не использует, учитывается в [`max_server_memory_usage`](/ru/reference/settings/server-settings/settings/max-server-memory-usage#max_server_memory_usage) наравне с неосвобождёнными данными.
+
+## Изучите три показателя {#read-the-three-numbers}
+
+```sql
+SELECT
+    formatReadableSize(anyIf(value, metric = 'jemalloc.allocated')) AS allocated,
+    formatReadableSize(anyIf(value, metric = 'jemalloc.active')) AS active,
+    formatReadableSize(anyIf(value, metric = 'jemalloc.resident')) AS resident
+FROM system.asynchronous_metrics
+WHERE metric IN ('jemalloc.allocated', 'jemalloc.active', 'jemalloc.resident');
+```
+
+| Значение             | Смысл                                                                                                                                                                                      |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `allocated`          | Байты в неосвобождённых выделениях памяти. Это рабочий набор: то, что сервер и его запросы удерживают в данный момент.                                                                     |
+| `active`             | Байты в страницах памяти, которые аллокатор отвёл под неосвобождённые выделения памяти, включая неиспользуемое пространство внутри них. Это значение никогда не бывает меньше `allocated`. |
+| `resident`           | Байты, которые аллокатор держит в физической памяти: активные страницы, его собственные метаданные и неиспользуемые грязные страницы, ещё не возвращённые операционной системе.            |
+| `active - allocated` | Пространство внутри активных страниц, которое не занято ни одним неосвобождённым выделением памяти, то есть фрагментация. Эту разность содержит метрика `jemalloc.fragmentation`.          |
+| `resident - active`  | Верхняя граница объёма памяти, который очистка может вернуть операционной системе.                                                                                                         |
+
+У каждого сервера свой аллокатор, поэтому в кластере значения каждой реплики нужно смотреть отдельно. Опросите все реплики с помощью табличной функции [`clusterAllReplicas`](/ru/reference/functions/table-functions/cluster) и сгруппируйте результат по серверу. Без `GROUP BY` результатом будет одна строка, в которой смешаны значения разных серверов:
+
+```sql
+SELECT
+    hostName() AS host,
+    formatReadableSize(anyIf(value, metric = 'jemalloc.allocated')) AS allocated,
+    formatReadableSize(anyIf(value, metric = 'jemalloc.active')) AS active,
+    formatReadableSize(anyIf(value, metric = 'jemalloc.resident')) AS resident
+FROM clusterAllReplicas('my_cluster', system.asynchronous_metrics)
+WHERE metric IN ('jemalloc.allocated', 'jemalloc.active', 'jemalloc.resident')
+GROUP BY host
+ORDER BY host;
+```
+
+В ClickHouse Cloud кластер называется `default`: `FROM clusterAllReplicas(default, system.asynchronous_metrics)`.
+
+## Смотрите на тренд, а не на отдельное измерение {#look-at-the-trend}
+
+Одно измерение мало что доказывает: после всплеска запросов разрыв между `active` и `allocated` на исправно работающем сервере некоторое время остаётся большим. История сохраняется в [`system.asynchronous_metric_log`](/ru/reference/system-tables/asynchronous_metric_log). Низкий квантиль за сутки приблизительно отражает уровень в состоянии покоя между всплесками:
+
+```sql
+SELECT
+    event_date,
+    formatReadableSize(quantileIf(0.1)(value, metric = 'jemalloc.allocated')) AS allocated,
+    formatReadableSize(quantileIf(0.1)(value, metric = 'jemalloc.active')) AS active,
+    formatReadableSize(quantileIf(0.1)(value, metric = 'jemalloc.resident')) AS resident
+FROM system.asynchronous_metric_log
+WHERE event_date >= today() - 14
+    AND metric IN ('jemalloc.allocated', 'jemalloc.active', 'jemalloc.resident')
+GROUP BY event_date
+ORDER BY event_date;
+```
+
+* `allocated` растёт вместе с `active`: увеличивается рабочий набор. Вернитесь к проверкам по отдельным компонентам или [снимите профиль выделений памяти](/ru/concepts/features/performance/allocation-profiling).
+* `allocated` почти не меняется, а `active` растёт день ото дня: накапливается фрагментация.
+* `resident` значительно превышает `active`: освобождённые страницы ещё не возвращены системе. Обычно это временное явление.
+
+## Пример {#example}
+
+В ходе теста было создано 3000 пустых таблиц с движком `Memory` по 31 столбцу в каждой, после чего 2700 из них удалили с помощью `DROP TABLE ... SYNC`. Метаданные таблицы состоят из множества мелких выделений памяти, а объекты оставшихся таблиц размещены в тех же slab-блоках, что и объекты удалённых.
+
+| Момент                        | `allocated` | `active`   | `resident` |
+| ----------------------------- | ----------- | ---------- | ---------- |
+| Начало                        | 53.11 МиБ   | 75.63 МиБ  | 84.81 МиБ  |
+| Создано 3000 таблиц           | 119.09 МиБ  | 187.94 МиБ | 199.81 МиБ |
+| Удалено 2700 таблиц           | 58.51 МиБ   | 198.06 МиБ | 219.81 МиБ |
+| После `SYSTEM JEMALLOC PURGE` | 58.30 МиБ   | 198.81 МиБ | 210.19 МиБ |
+
+После удаления таблиц значение `allocated` почти вернулось к исходному, однако `active` не уменьшилось, а очистка вернула лишь несколько грязных страниц.
+
+## Проверьте, что может вернуть очистка {#check-what-a-purge-can-return}
+
+[`SYSTEM JEMALLOC PURGE`](/ru/reference/statements/system#jemalloc-purge) возвращает операционной системе неиспользуемые грязные страницы. Страницу, в которой ещё есть неосвобождённое выделение памяти, вернуть нельзя. Прежде чем запускать эту команду или выполнять её по расписанию, проверьте, сколько сейчас грязных страниц:
+
+```sql
+SELECT
+    anyIf(value, metric = 'jemalloc.arenas.all.pactive') AS pactive,
+    anyIf(value, metric = 'jemalloc.arenas.all.pdirty') AS pdirty,
+    anyIf(value, metric = 'jemalloc.arenas.all.pmuzzy') AS pmuzzy,
+    round(pdirty / pactive, 4) AS dirty_to_active,
+    anyIf(value, metric = 'jemalloc.arenas.dirty_decay_ms') AS dirty_decay_ms,
+    anyIf(value, metric = 'jemalloc.background_thread.num_threads') AS background_threads
+FROM system.asynchronous_metrics
+WHERE metric LIKE 'jemalloc.%';
+```
+
+`pactive`, `pdirty` и `pmuzzy` — это количество страниц, а не байтов, поэтому сравнивайте их как долю. Если `pdirty` составляет лишь небольшую часть от `pactive`, очистка почти ничего не вернёт.
+
+Сервер и так выполняет очистку самостоятельно. Фоновые потоки аллокатора возвращают грязные страницы в течение `dirty_decay_ms` миллисекунд (по умолчанию 5000), а воркер памяти принудительно запускает очистку при высоком использовании памяти или большом объёме грязных страниц (см. [`memory_worker_purge_total_memory_threshold_ratio`](/ru/reference/settings/server-settings/settings/memory-worker#memory_worker_purge_total_memory_threshold_ratio) и связанные настройки). При длительной нехватке памяти, а также на машинах с объёмом памяти менее 4 ГиБ воркер памяти устанавливает `dirty_decay_ms` в `0`, чтобы страницы возвращались сразу после освобождения. Текущее значение можно узнать с помощью приведённого выше запроса.
+
+## Поиск классов размеров, впустую расходующих память {#find-the-size-classes}
+
+[`system.jemalloc_bins`](/ru/reference/system-tables/jemalloc_bins) показывает фрагментацию по каждому классу размеров. Для чтения этой таблицы требуется привилегия `SYSTEM JEMALLOC`.
+
+```sql
+SELECT
+    size,
+    curslabs,
+    curregs,
+    round(util, 3) AS utilization,
+    formatReadableSize(waste) AS wasted
+FROM system.jemalloc_bins
+WHERE large = 0
+ORDER BY waste DESC
+LIMIT 5;
+```
+
+В конце приведённого выше примера был получен следующий результат:
+
+```text
+   ┌─size─┬─curslabs─┬─curregs─┬─utilization─┬─wasted────┐
+1. │   80 │       83 │   28880 │       0.085 │ 23.73 MiB │
+2. │  224 │       61 │   14588 │       0.117 │ 23.57 MiB │
+3. │  112 │       46 │   12651 │       0.067 │ 18.77 MiB │
+4. │  640 │       30 │     866 │       0.056 │ 8.85 MiB  │
+5. │ 3072 │       54 │     665 │       0.192 │ 8.18 MiB  │
+   └──────┴──────────┴─────────┴─────────────┴───────────┘
+```
+
+`size` — это размер выделения памяти в классе, `curslabs` — число slab-блоков, которые удерживает класс, а `curregs` — число неосвобождённых выделений. Столбец `util` показывает долю занятых регионов в этих slab-блоках, а `waste` — число байтов в slab-блоках, не занятых ни одним неосвобождённым выделением. Slab-блок освобождается только тогда, когда свободны все его регионы, поэтому несколько долгоживущих объектов могут удерживать множество почти пустых slab-блоков. Статистика приблизительна из-за кэшей, которые аллокатор поддерживает для каждого потока: используйте её, чтобы ранжировать классы размеров, а не как точные итоги.
+
+Если потери сосредоточены в малых классах размеров, это указывает на рабочую нагрузку, которая создаёт очень много мелких объектов, и часть из них живёт долго. Чтобы найти код, который их выделяет, воспользуйтесь разделом [Анализ фрагментации средствами SQL](/ru/concepts/features/performance/allocation-profiling#analyzing-fragmentation-from-sql) (версия 26.9 и новее). Обычный профиль кучи ранжирует стеки вызовов по неосвобождённым байтам: он объясняет `allocated`, но не разницу между `allocated` и `active`.
+
+## Что можно сделать с фрагментацией {#what-you-can-do-about-fragmentation}
+
+* **Перезапустите сервер**, чтобы сразу освободить память. После перезапуска куча пуста, но фрагментация снова накапливается с той скоростью, с которой её порождает рабочая нагрузка, поэтому это лишь мера по снижению последствий, а не решение проблемы.
+* **Измените рабочую нагрузку, которая её вызывает**, после того как анализ фрагментации покажет, какие выделения памяти остаются неосвобождёнными.
+* **Оставьте запас ресурсов.** Рассчитывайте объём памяти сервера на наблюдаемый уровень `resident`, а не `allocated`.
+* **Выполните обновление.** В новых выпусках меняется способ выделения памяти: например, в версии 26.9 был изменён параметр аллокатора, чтобы уменьшить фрагментацию.
+* Если рост не прекращается, сообщите о проблеме и приложите результаты запросов из этой статьи, полученные в несколько моментов времени.
