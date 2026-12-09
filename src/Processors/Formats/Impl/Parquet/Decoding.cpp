@@ -40,8 +40,10 @@ static inline void copyStringBytes(char * to, const char * from, size_t size)
         memcpy(to, from, size);
 }
 
-/// Appends `n` copies of a string. The first copy comes from the source; the others are made from what is
-/// already written, twice as much each time, so a long run takes a few copies and not one for each row.
+/// Appends `n` copies of a string. The first copy comes from the source. The next ones are made from what is
+/// already written, twice as much each time, until that is a block of `max_block_bytes`; the rest of the run
+/// is copies of this block. So a long run of a short string takes few copies, and what is copied stays in the
+/// CPU cache: a copy of a larger and larger part of the output would read it from memory again.
 static void appendRepeatedString(ColumnString & col, std::string_view s, size_t n)
 {
     auto & chars = col.getChars();
@@ -58,11 +60,22 @@ static void appendRepeatedString(ColumnString & col, std::string_view s, size_t 
     if (!total_bytes)
         return;
 
+    static constexpr size_t max_block_bytes = 4096;
+
     char * out = reinterpret_cast<char *>(chars.data()) + pos;
     copyStringBytes(out, s.data(), s.size());
-    for (size_t filled = s.size(); filled < total_bytes;)
+    size_t filled = s.size();
+    while (filled < total_bytes && filled < max_block_bytes)
     {
         const size_t length = std::min(filled, total_bytes - filled);
+        copyStringBytes(out + filled, out, length);
+        filled += length;
+    }
+
+    const size_t block_bytes = filled;
+    while (filled < total_bytes)
+    {
+        const size_t length = std::min(block_bytes, total_bytes - filled);
         copyStringBytes(out + filled, out, length);
         filled += length;
     }

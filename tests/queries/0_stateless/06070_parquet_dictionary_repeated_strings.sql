@@ -50,3 +50,10 @@ SELECT
     countIf(NOT isNotDistinctFrom(nullable, if(intDiv(n, 1000) % 3 = 0, NULL, toString(intDiv(n, 100)))))
 FROM file(currentDatabase() || '_06070.parquet')
 PREWHERE n % 3 = 0;
+
+-- Strings about as long as the block that a long run is copied in, and longer.
+INSERT INTO FUNCTION file(currentDatabase() || '_06070_long.parquet', Parquet, 'n UInt64, s String')
+SELECT number, repeat(toString(intDiv(number, 30)), 3000) FROM numbers(3000);
+
+SELECT count(), countIf(s != repeat(toString(intDiv(n, 30)), 3000)), min(length(s)), max(length(s))
+FROM file(currentDatabase() || '_06070_long.parquet');
