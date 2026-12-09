@@ -1379,6 +1379,8 @@ StoragePtr DatabaseDataLake::maybeCreateTableInExternalCatalog(ContextPtr contex
             /// The arguments are parsed according to the storage type, the value of the location does not matter.
             /// Take the location the catalog would assign, if it is on the same storage as the table engine writes to.
             /// Otherwise the arguments are validated when the created table is loaded.
+            /// A failed lookup (e.g. Glue `GetDatabase` denied) fails the `CREATE`: skipping the check would publish
+            /// a table that may be unreadable and undroppable, so it must not be skipped silently.
             const auto new_table_metadata = tryGetNewTableMetadata(settings, *catalog, create.getTable());
             if (new_table_metadata)
             {
