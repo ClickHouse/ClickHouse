@@ -244,6 +244,10 @@ private:
     /// The `initial-default` of the column or subcolumn `path` of the field `field` of the ColumnMapper as a value of `type`,
     /// if the field is absent.
     [[nodiscard]] std::optional<Field> getAbsentFieldDefault(const String & field, const String & path, const DataTypePtr & type) const;
+    /// Whether the map key, map value or list element `field` of the ColumnMapper (`m.key`, `m.value`, `l.element`) is absent from
+    /// the file: `element`, the one in its place in `column_name`, has another field id. Throws if the field is required:
+    /// only an optional field can be read as NULL.
+    [[nodiscard]] bool isAbsentByFieldId(const parq::SchemaElement & element, const String & field, const String & column_name) const;
 
     /// The field ids of the top-level fields of the file, and of the fields of each of its structs by the path of the
     /// struct; nullopt if one of them has no field id.

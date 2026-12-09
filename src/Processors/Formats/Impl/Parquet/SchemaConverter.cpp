@@ -37,6 +37,7 @@ namespace DB::ErrorCodes
     extern const int TOO_DEEP_RECURSION;
     extern const int NOT_IMPLEMENTED;
     extern const int THERE_IS_NO_COLUMN;
+    extern const int ICEBERG_SPECIFICATION_VIOLATION;
 }
 
 namespace DB::Parquet
@@ -90,6 +91,26 @@ std::optional<Field> SchemaConverter::getAbsentFieldDefault(const String & field
     if (!column_mapper || !column_mapper->getIcebergInitialDefault(field) || !isAbsentFromFile(field))
         return {};
     return column_mapper->getIcebergInitialDefault(field, path, type);
+}
+
+bool SchemaConverter::isAbsentByFieldId(const parq::SchemaElement & element, const String & field, const String & column_name) const
+{
+    if (!column_mapper || !element.__isset.field_id)
+        return false;
+    const auto & encoding = column_mapper->getStorageColumnEncoding();
+    auto field_id = encoding.find(field);
+    if (field_id == encoding.end() || field_id->second == element.field_id)
+        return false;
+
+    /// By the column projection rules (https://iceberg.apache.org/spec/#column-projection) a field absent from a data file
+    /// is NULL: a map key, a map value and a list element are not partition values and have no `initial-default`, and a name
+    /// mapping is for the fields without ids.
+    if (!column_mapper->isIcebergOptionalPath(field))
+        throw Exception(
+            ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
+            "Required Iceberg field `{}` (field id {}) is missing from the Parquet file: `{}` in its place in column {} has field id {}",
+            field, field_id->second, element.name, column_name, element.field_id);
+    return true;
 }
 
 void SchemaConverter::checkHasColumns()
@@ -855,6 +876,31 @@ bool SchemaConverter::processSubtreeArrayInner(TraversalNode & node)
     if (node.schema_context != SchemaContext::ListTuple)
         return false;
 
+    /// The element of an Iceberg list is a field with its own id, like a field of a struct: if the file has another field in its
+    /// place, the lists have only NULL elements, and their sizes come from a leaf of that field.
+    if (node.requested
+        && isAbsentByFieldId(file_metadata.schema.at(schema_idx), node.getColumnMapperPath() + ".element", node.getNameForLogging())
+        && node.type_hint)
+    {
+        if (!options.format.parquet.allow_missing_columns)
+            throw Exception(ErrorCodes::THERE_IS_NO_COLUMN, "Requested element of list {} was not found in parquet schema", node.getNameForLogging());
+
+        TraversalNode skipped = node.prepareToRecurse(SchemaContext::ListElement, nullptr);
+        skipped.requested = false;
+        skipped.not_in_datalake_schema = true;
+        processSubtree(skipped);
+
+        node.output_idx = output_columns.size();
+        OutputColumnInfo & missing_output = output_columns.emplace_back();
+        missing_output.name = node.name;
+        missing_output.primitive_start = primitive_columns.size();
+        missing_output.primitive_end = primitive_columns.size();
+        missing_output.input_type = node.type_hint;
+        missing_output.output_type = node.type_hint;
+        missing_output.is_missing_column = true;
+        return true;
+    }
+
     /// Array (middle schema element).
     chassert(node.element->repetition_type == parq::FieldRepetitionType::REPEATED &&
              node.element->num_children == 1); // caller checked this
@@ -1261,6 +1307,13 @@ void SchemaConverter::processSubtreeTuple(TraversalNode & node)
             if (idx_in_output_tuple.has_value() && elements.at(idx_in_output_tuple.value()) != UINT64_MAX)
                 throw Exception(ErrorCodes::DUPLICATE_COLUMN, "Parquet tuple {} has multiple elements with name `{}`", node.getNameForLogging(), element_name);
         }
+
+        /// The key and the value of an Iceberg map are fields with their own ids, like the fields of a struct, so they are not
+        /// taken by position if the file has other fields in their places. The value is then missing, as an element of a tuple is.
+        if (node.schema_context == SchemaContext::MapTuple && node.requested
+            && isAbsentByFieldId(element, node.getColumnMapperPath() + (i == 0 ? ".key" : ".value"), node.getNameForLogging())
+            && tuple_type_hint)
+            idx_in_output_tuple.reset();
 
         const bool skip_map_element = node.schema_context == SchemaContext::MapTuple && node.map_element_to_skip == i;
         const bool element_requested = node.requested && idx_in_output_tuple.has_value() && !skip_map_element;
