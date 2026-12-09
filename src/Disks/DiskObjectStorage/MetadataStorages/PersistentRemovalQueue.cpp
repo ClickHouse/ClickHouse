@@ -37,17 +37,31 @@ enum EntryType : UInt8
     REMOVED = 1,
 };
 
-/// Binary format (V0): entry_type (UInt8) | remote_path (binary string) | local_path (binary string) | bytes_size (UInt64 LE)
-void writeEntries(WriteBuffer & buf, EntryType entry_type, const StoredObjects & blobs)
+struct Entry
 {
-    for (const auto & blob : blobs)
-    {
-        UInt8 type = entry_type;
-        writeBinaryLittleEndian(type, buf);
-        writeStringBinary(blob.remote_path, buf);
-        writeStringBinary(blob.local_path, buf);
-        writeBinaryLittleEndian(blob.bytes_size, buf);
-    }
+    EntryType type = EntryType::ADD;
+    StoredObject object;
+};
+
+/// Binary format (V0): entry_type (UInt8) | remote_path (binary string) | local_path (binary string) | bytes_size (UInt64 LE)
+void writeEntry(WriteBuffer & buf, EntryType type, const StoredObject & object)
+{
+    writeBinaryLittleEndian(static_cast<UInt8>(type), buf);
+    writeStringBinary(object.remote_path, buf);
+    writeStringBinary(object.local_path, buf);
+    writeBinaryLittleEndian(object.bytes_size, buf);
+}
+
+Entry readEntry(ReadBuffer & buf)
+{
+    Entry entry;
+    UInt8 type = 0;
+    readBinaryLittleEndian(type, buf);
+    entry.type = static_cast<EntryType>(type);
+    readStringBinary(entry.object.remote_path, buf);
+    readStringBinary(entry.object.local_path, buf);
+    readBinaryLittleEndian(entry.object.bytes_size, buf);
+    return entry;
 }
 
 void appendEntries(IDisk & disk, const std::string & log_path, EntryType entry_type, const StoredObjects & blobs)
@@ -61,12 +75,13 @@ void appendEntries(IDisk & disk, const std::string & log_path, EntryType entry_t
         writeBinaryLittleEndian(version, *buf);
     }
 
-    writeEntries(*buf, entry_type, blobs);
+    for (const auto & blob : blobs)
+        writeEntry(*buf, entry_type, blob);
+
     buf->finalize();
     buf->sync();
 }
 
-/// Replaces the log with one that lists only `pending`.
 void writeLog(IDisk & disk, const std::string & log_path, const StoredObjects & pending)
 {
     const auto tmp_path = log_path + ".tmp";
@@ -76,7 +91,9 @@ void writeLog(IDisk & disk, const std::string & log_path, const StoredObjects & 
     UInt32 version = CURRENT_VERSION;
     writeBinaryLittleEndian(version, *buf);
 
-    writeEntries(*buf, EntryType::ADD, pending);
+    for (const auto & blob : pending)
+        writeEntry(*buf, EntryType::ADD, blob);
+
     buf->finalize();
     buf->sync();
 
@@ -111,35 +128,30 @@ bool readLog(IDisk & disk, const std::string & log_path, const LoggerPtr & log, 
 
     while (!buf->eof())
     {
+        Entry entry;
         try
         {
-            UInt8 entry_type = 0;
-            readBinaryLittleEndian(entry_type, *buf);
-
-            StoredObject object;
-            readStringBinary(object.remote_path, *buf);
-            readStringBinary(object.local_path, *buf);
-            readBinaryLittleEndian(object.bytes_size, *buf);
-
-            if (entry_type == EntryType::ADD)
-            {
-                queue.submitForRemoval({std::move(object)});
-            }
-            else if (entry_type == EntryType::REMOVED)
-            {
-                queue.markAsRemoved({object});
-                ++stale_entries;
-            }
-            else
-            {
-                LOG_WARNING(log, "Skipping unknown entry type '{}' in {}", static_cast<UInt16>(entry_type), log_path);
-            }
+            entry = readEntry(*buf);
         }
         catch (...)
         {
-            LOG_WARNING(log, "Truncated entry in {}, stopping: {}", log_path, getCurrentExceptionMessage(false));
+            LOG_WARNING(log, "Cannot read entry in {}: {}", log_path, getCurrentExceptionMessage(false));
             needs_compaction = true;
             break;
+        }
+
+        if (entry.type == EntryType::ADD)
+        {
+            queue.submitForRemoval({std::move(entry.object)});
+        }
+        else if (entry.type == EntryType::REMOVED)
+        {
+            queue.markAsRemoved({entry.object});
+            ++stale_entries;
+        }
+        else
+        {
+            LOG_WARNING(log, "Skipping unknown entry type '{}' in {}", static_cast<UInt16>(entry.type), log_path);
         }
     }
 
