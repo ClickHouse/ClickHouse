@@ -57,7 +57,8 @@ struct HashJoinBuildState
 {
     struct alignas(CH_CACHE_LINE_SIZE) Stream
     {
-        /// Only the stream appends, under shared `round_mutex`. A round takes the blocks under it exclusively, or after the streams end.
+        /// The stream appends under shared `round_mutex`. A round takes the blocks, or gives them back after a throw, under it
+        /// exclusively, or after the streams end.
         VectorWithMemoryTracking<HashJoinWaitingBlock> blocks;
         /// Written only by the stream. Created at its first block, and then published for the refresh.
         std::unique_ptr<JoinKeySketch> sketch;

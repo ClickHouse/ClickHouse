@@ -1228,7 +1228,9 @@ void HashJoin::giveBackBlocks(Round & round, size_t from)
     auto & blocks = round.blocks;
     while (blocks.size() > from)
     {
-        build_state->streams[blocks.back().stream].blocks.push_back(std::move(blocks.back()));
+        auto & list = build_state->streams[blocks.back().stream].blocks;
+        chassert(list.size() < list.capacity());
+        list.push_back(std::move(blocks.back()));
         blocks.pop_back();
     }
 }
@@ -1269,11 +1271,13 @@ std::shared_ptr<HashJoin::Round> HashJoin::openRound(bool last, SpillCheck spill
     }
     /// With one slot the blocks are inserted in the order they came, so that the same row of a key wins.
     std::ranges::sort(blocks, {}, [](const auto & waiting) { return waiting.block->block_no; });
-    SCOPE_EXIT({ state.startWaiting(); });
-    /// A throw gives the blocks back to their streams, whose lists still have the capacity for them.
+    /// A throw gives the blocks back to their streams, whose lists still have the capacity for them, and keeps the waiting
+    /// counters.
     bool taken = false;
     SCOPE_EXIT({
-        if (!taken)
+        if (taken)
+            state.startWaiting();
+        else
             giveBackBlocks(*round, 0);
     });
 
