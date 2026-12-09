@@ -690,7 +690,7 @@ void StorageFuzzJSON::processNamedCollectionResult(Configuration & configuration
                     "The value of the 'min_key_length' argument must be less or equal than {}, got {}.",
                     StorageFuzzJSON::Configuration::output_length_limit,
                     min_key_length);
-            /// A stored table predating the limit must still load.
+            /// A stored definition must still load.
             min_key_length = StorageFuzzJSON::Configuration::output_length_limit;
         }
 
