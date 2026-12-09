@@ -3655,7 +3655,7 @@ BlockIO InterpreterCreateQuery::doCreateOrReplaceTable(ASTCreateQuery & create,
         txn->setIsCreateOrReplaceQuery();
     ContextMutablePtr create_context = Context::createCopy(current_context);
     create_context->setQueryContext(std::const_pointer_cast<Context>(current_context));
-    /// The copy does not keep the parent table, which marks the CREATE of a refresh re-creating the view's inner table.
+    /// `createCopy` does not copy the parent table.
     if (auto parent_table = current_context->getParentTable())
         create_context->setParentTable(*parent_table);
 

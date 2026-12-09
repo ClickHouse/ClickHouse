@@ -109,8 +109,7 @@ public:
 
         /// Static over-approximation of IStorage::storesDataOnDisk(): set if the engine can ever store data locally.
         bool stores_data_on_disk = false;
-        /// Whether the engine compresses the data it stores with the column codecs. If not, an engine that stores data on
-        /// disk refuses the encryption codecs, which would leave the column unencrypted.
+        /// Whether the engine compresses the data it stores with the column codecs.
         bool applies_column_codecs = false;
         /// Whether the engine may back a temporary table (opt-in).
         bool supports_temporary = false;
@@ -141,8 +140,7 @@ public:
     void checkEngineFeatures(
         const ASTCreateQuery & query, const ColumnsDescription & columns, LoadingStrictnessLevel mode, const ContextPtr & local_context) const;
 
-    /// Throw if a stored column of a fresh definition has an encryption codec and the engine stores data on disk without applying
-    /// the column codecs. `checkEngineFeatures` runs it for the engine of the query; also run for the engine of a table function.
+    /// Throw if a fresh definition has an encryption codec on a stored column of an on-disk engine that ignores column codecs.
     void checkEncryptionCodecsAreApplied(const String & engine_name, const ColumnsDescription & columns, LoadingStrictnessLevel mode,
         const ASTCreateQuery & query, const ContextPtr & local_context) const;
 

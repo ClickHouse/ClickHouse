@@ -70,8 +70,7 @@ void checkAllTypesAreAllowedInTable(const NamesAndTypesList & names_and_types)
 namespace
 {
 
-/// Whether `codec` encrypts any stream of `type`, each selected as `MergeTree` writes it: a structural stream keeps
-/// only the generic codecs, see `MergeTreeDataPartWriterOnDisk::getSubstreamCodec`.
+/// Whether `codec` encrypts a stream of `type`; as in `MergeTree`, structural streams keep only the generic codecs.
 bool isEncryptingCodec(const ASTPtr & codec, const DataTypePtr & type)
 {
     bool result = false;
@@ -317,7 +316,6 @@ void StorageFactory::checkEncryptionCodecsAreApplied(const String & engine_name,
     auto it = storages.find(engine_name);
     if (it == storages.end() || !it->second.features.stores_data_on_disk || it->second.features.applies_column_codecs)
         return;
-    /// A refresh re-creates the inner table of a view from its stored definition.
     if (isReplayedTableDefinition(mode, query, local_context) || local_context->getParentTable())
         return;
     for (const auto & column : columns)
