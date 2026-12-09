@@ -1011,9 +1011,11 @@ bool SecureSocketImpl::mustRetry(
 		bool ready = false;
 		{
 			/// Charge the wait too, or a peer sending a byte before every timeout never
-			/// depletes the budget.
+			/// depletes the budget. `pollImpl` may reduce its argument by the time it waited, and the counter
+			/// charges the same time: give it a copy, so that the wait is charged once.
 			RemainingTimeCounter counter(remaining_time);
-			ready = _pSocket->pollImpl(remaining_time, mode);
+			Poco::Timespan poll_timeout = remaining_time;
+			ready = _pSocket->pollImpl(poll_timeout, mode);
 		}
 		if (unlockWhileWaiting)
 			unlockWhileWaiting->lock();
