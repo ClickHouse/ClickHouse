@@ -17,7 +17,7 @@ SETTINGS join_algorithm = 'hash', hash_join_layout = 'parallel', max_threads = 4
     query_plan_join_swap_table = 'false', enable_join_runtime_filters = 0, collect_hash_table_stats_during_joins = 0,
     enable_packed_string_keys_in_hash_join = 1;
 
--- With 8 workers, the buffers of the last round do not fit beside the saved keys, so fewer workers insert at once.
+-- With 8 workers, the buffers of the last round need more of the room that the saved keys leave.
 TRUNCATE TABLE rhs_06077;
 INSERT INTO rhs_06077 SELECT concat(toString(number % 100), repeat('x', 20)), number % 500000 FROM numbers(4000000)
 SETTINGS max_block_size = 500000, max_threads = 1, min_insert_block_size_rows = 0, min_insert_block_size_bytes = 0;

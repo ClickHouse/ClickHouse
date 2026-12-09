@@ -72,8 +72,8 @@ size_t getQueryHardRoom()
     return room;
 }
 
-/// The most that the keys or hashes built for a whole block may take. They only save time, so together with `waiting_bytes`, what
-/// the waiting blocks already keep for their inserts, they leave the query at least as much memory as they take, besides the
+/// The most that the keys or hashes built for a whole block may take. They are optional, so they and `waiting_bytes`, what the
+/// waiting blocks already keep for their inserts, leave the query at least as much memory as they take, besides the
 /// `key_copy_bytes` that the inserts may copy into the arenas.
 size_t maxSavedKeyBytes(size_t waiting_bytes, size_t key_copy_bytes)
 {
@@ -1384,28 +1384,33 @@ std::shared_ptr<HashJoin::Round> HashJoin::openRound(bool last, SpillCheck spill
         if (!state.unlimited)
             reserveRoundGrowth(*round, plan.bytes());
         spill_budget->acquireUnchecked(plan.reserved_bytes);
-        /// The inserts count their arenas after they grow.
-        plan.arena_bytes = 0;
     }
 
-    /// Each worker scatters the block it inserts by slot. Fewer workers run if their buffers do not fit in the memory that the
-    /// query has left besides the tables.
+    /// Each worker scatters the block it inserts by slot, and may hold an old bucket buffer, see `with_old_buffers`. Fewer
+    /// workers run if that does not fit in the memory that the query has left besides the tables and arenas.
     if (round->max_workers > 1)
     {
         size_t worker_bytes = 0;
         for (const auto & waiting : blocks)
         {
             const size_t rows = waiting.block->selector.size();
-            worker_bytes = std::max(
-                worker_bytes,
-                table.scatterBytes(rows, std::max(rows, waiting.block->blockRows()), !waiting.saved_keys.prebuilt_keys.empty()));
+            const size_t block_rows = std::max(rows, waiting.block->blockRows());
+            for (const auto & clause_table : data->tables)
+                worker_bytes = std::max(
+                    worker_bytes, clause_table->scatterBytes(rows, block_rows, !waiting.saved_keys.prebuilt_keys.empty()));
         }
-        const size_t room = getQueryHardRoom();
-        const size_t tables_bytes = plan.bytes();
         if (worker_bytes)
+        {
+            worker_bytes = JoinSpillBudget::add(worker_bytes, plan.transient_bytes / round->max_workers);
+            const size_t room = getQueryHardRoom();
+            const size_t tables_bytes = JoinSpillBudget::add(plan.reserved_bytes, plan.arena_bytes);
             round->max_workers
                 = std::clamp<size_t>(room > tables_bytes ? (room - tables_bytes) / worker_bytes : 0, 1, round->max_workers);
+        }
     }
+    /// The inserts of an unchecked round count their arenas after they grow.
+    if (!checks_budget)
+        plan.arena_bytes = 0;
 
     state.arena_checked.store(checks_budget, std::memory_order_relaxed);
     state.maps_budget_bytes.fetch_add(JoinSpillBudget::add(plan.reserved_bytes, plan.arena_bytes), std::memory_order_relaxed);

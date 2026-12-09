@@ -296,7 +296,7 @@ public:
     /// The buckets that a round sizes, zero for a map that has all its cells from the start.
     size_t roundBuckets() const;
 
-    /// What `insert` allocates to scatter `rows` rows of a block of `block_rows` rows by slot, with the keys that it builds
+    /// About what `insert` allocates to scatter `rows` rows of a block of `block_rows` rows by slot, with the keys that it builds
     /// unless `keys_built_ahead`. Zero if it does not scatter.
     size_t scatterBytes(size_t rows, size_t block_rows, bool keys_built_ahead) const;
 
@@ -697,9 +697,8 @@ private:
         for (size_t slot = 0; slot < num_slots; ++slot)
         {
             auto column = ScatteredBlock::Selector::Indexes::create();
-            /// Exact, as `scatterBytes` counts it: `resize` alone would round it up to a power of two.
-            column->getData().reserve_exact(counts[slot]);
-            column->getData().resize(counts[slot]);
+            /// Exact, as `scatterBytes` counts it.
+            column->getData().resize_exact(counts[slot]);
             next[slot] = column->getData().data();
             indexes.push_back(std::move(column));
         }

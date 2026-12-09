@@ -249,9 +249,10 @@ size_t HashJoinTable::scatterBytes(size_t rows, size_t block_rows, bool keys_bui
                     {
                         /// The slot of each row and the selectors of the slots, see `scatterBySlot`.
                         size_t bytes = rows * (sizeof(UInt32) + sizeof(UInt64));
+                        /// The skip bytes of the block, and without saved keys the keys and the skip bytes of the rows that the
+                        /// selector does not list.
                         if constexpr (PreparedKeyGetter<typename KeyGetterForType<TYPE, Map>::Type>)
-                            if (!keys_built_ahead)
-                                bytes += block_rows * sizeof(UInt128);
+                            bytes += block_rows + (keys_built_ahead ? 0 : block_rows * (sizeof(UInt128) + 1));
                         return bytes;
                     }
                 });
