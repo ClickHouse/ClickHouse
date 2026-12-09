@@ -25,7 +25,6 @@
 #include <DataTypes/Serializations/SerializationNumber.h>
 #include <DataTypes/Serializations/SerializationString.h>
 #include <Interpreters/Context.h>
-#include <Interpreters/ExpressionActions.h>
 #include <Interpreters/ITokenizer.h>
 #include <Interpreters/TokenizerFactory.h>
 #include <IO/WriteBufferFromVector.h>
@@ -2650,7 +2649,7 @@ MergeTreeIndexAggregatorPtr MergeTreeIndexText::createIndexAggregator() const
 MergeTreeIndexConditionPtr MergeTreeIndexText::createIndexCondition(const ActionsDAG::Node * predicate, ContextPtr context) const
 {
     return std::make_shared<MergeTreeIndexConditionText>(
-        predicate, context, index.sample_block, index.expression->getActionsDAG(), normalized_index_column_name, tokenizer.get(),
+        predicate, context, index.sample_block, index.expression, normalized_index_column_name, tokenizer.get(),
         preprocessor, postprocessor, params.enable_positions, getMapSubcolumnShadowingCheck(), collectJSONIndexArgumentTypes(*index.expression),
         automaton_budget);
 }

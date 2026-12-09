@@ -29,3 +29,5 @@ hasTokenCaseInsensitive	1
 hasTokenCaseInsensitive and the column	1
 normalized name	1
 normalized name, the expression	1
+the column and not the expression	['WORLD']
+the expression and the column	['HELLO']

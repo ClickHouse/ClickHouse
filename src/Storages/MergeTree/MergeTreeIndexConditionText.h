@@ -152,7 +152,7 @@ public:
         const ActionsDAG::Node * predicate,
         ContextPtr context_,
         const Block & index_sample_block,
-        const ActionsDAG & index_dag,
+        ExpressionActionsPtr index_expression_,
         const std::optional<String> & normalized_index_column_name_,
         TokenizerPtr tokenizer_,
         MergeTreeIndexTextPreprocessorPtr preprocessor_,
@@ -313,6 +313,7 @@ private:
     static bool requiresReadingAllTokens(const RPNElement & element);
 
     Block header;
+    ExpressionActionsPtr index_expression;
     /// Argument types of the JSON index functions of this index, by position in `header`.
     JSONIndexArgumentTypes json_argument_types;
     /// N when the index is defined over a `FixedString(N)`, directly or as the array element type.

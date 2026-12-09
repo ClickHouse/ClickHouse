@@ -136,3 +136,12 @@ INSERT INTO t_named_normalized VALUES (['miss'], ['hit']);
 SELECT 'normalized name', count() FROM t_named_normalized WHERE has(`arrayFilter(lambda(tuple(x), notEmpty(x)), arr)`, 'hit');
 SELECT 'normalized name, the expression', count() FROM t_named_normalized WHERE has(arrayFilter(x -> x != '', arr), 'miss');
 DROP TABLE t_named_normalized;
+
+-- the column and the expression in one filter: the direct read from the text index replaces only the function on the column
+DROP TABLE IF EXISTS t_named_direct_read;
+CREATE TABLE t_named_direct_read (s String, `lower(s)` String, INDEX i_text `lower(s)` TYPE text(tokenizer = 'splitByNonAlpha') GRANULARITY 1)
+ENGINE = MergeTree ORDER BY tuple() SETTINGS index_granularity = 1;
+INSERT INTO t_named_direct_read VALUES ('HELLO', 'zzz'), ('WORLD', 'hello');
+SELECT 'the column and not the expression', groupArray(s) FROM t_named_direct_read WHERE hasToken(`lower(s)`, 'hello') AND NOT hasToken(lower(s), 'hello');
+SELECT 'the expression and the column', groupArray(s) FROM t_named_direct_read WHERE hasToken(lower(s), 'hello') AND hasToken(`lower(s)`, 'zzz');
+DROP TABLE t_named_direct_read;
