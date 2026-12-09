@@ -129,6 +129,18 @@ consider alternative authentication methods due to
 bcrypt's computational overhead at higher work factors.
 </Warning>
 
+## max_bcrypt_workfactor {#max_bcrypt_workfactor}
+The maximum work factor of bcrypt hashes accepted by `CREATE USER` and `ALTER USER`, both for a hash given with `bcrypt_hash` and for a hash computed from `bcrypt_password` with [`bcrypt_workfactor`](#bcrypt_workfactor).
+Checking a password costs `2^workfactor` iterations, so this bounds the cost of every authentication attempt for the user. A statement that exceeds it fails with `BAD_ARGUMENTS`.
+Users that are already stored, and users defined in `users.xml`, are not checked.
+The value must be between 4 and 31.
+
+- **Default:** `16`
+
+```xml
+<max_bcrypt_workfactor>16</max_bcrypt_workfactor>
+```
+
 ## table_engines_require_grant {#table_engines_require_grant}
 <CloudNotSupportedBadge/>
 

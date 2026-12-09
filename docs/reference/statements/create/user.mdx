@@ -134,7 +134,7 @@ In ClickHouse Cloud, by default, passwords must meet the following complexity re
     <bcrypt_workfactor>12</bcrypt_workfactor>
     ```
 
-    The work factor must be between 4 and 31, with a default value of 12.
+    The work factor must be between 4 and 31, with a default value of 12. It must not be greater than the server setting `max_bcrypt_workfactor`, 16 by default, which also limits the work factor of hashes given with `bcrypt_hash`.
 
 <Warning>
    For applications with high-frequency authentication,
