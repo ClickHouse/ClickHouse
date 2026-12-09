@@ -3606,24 +3606,33 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
           * so the same AST structure with different resolved lambda types
           * would incorrectly share the cached function base.
           */
+        const auto build_function = [&]
+        {
+            /// See `checkDeferredArgumentsAccess`.
+            if (defer_arguments_access_check)
+                return function->buildWithoutArgumentsAccessCheck(argument_columns);
+            return function->build(argument_columns);
+        };
+
         if (function_base_cache && !has_lambda_arguments)
         {
             auto & cached_function = *function_base_cache;
             if (!cached_function)
-                cached_function = function->build(argument_columns);
+                cached_function = build_function();
             else
             {
                 /// The cache is shared by all scopes of the query, but the access rights depend on the settings
                 /// of the scope (for example, `allow_introspection_functions` in the `SETTINGS` of a subquery).
                 /// `build` checks them, so check them also when the cached function is reused.
                 function->checkAccessOnBuild();
-                function->checkArgumentsAccessOnBuild(argument_columns);
+                if (!defer_arguments_access_check)
+                    function->checkArgumentsAccessOnBuild(argument_columns);
             }
 
             function_base = cached_function;
         }
         else
-            function_base = function->build(argument_columns);
+            function_base = build_function();
 
         bool allow_constant_folding = true;
 
