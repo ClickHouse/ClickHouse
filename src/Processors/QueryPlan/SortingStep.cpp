@@ -15,6 +15,7 @@
 #include <Processors/ISimpleTransform.h>
 #include <Processors/Merges/Algorithms/MergeTreeReadInfo.h>
 #include <Processors/Transforms/FinishSortingTransform.h>
+#include <Processors/Transforms/LimitByGroupFilter.h>
 #include <Processors/Transforms/LimitByTransform.h>
 #include <Processors/Transforms/LimitsCheckingTransform.h>
 #include <Processors/Transforms/MergeSortingTransform.h>
@@ -370,7 +371,8 @@ void SortingStep::addRecentKeysFilterBeforeSort(QueryPipelineBuilder & pipeline)
     const RecentKeysFilter::Window window{
         .rows = limit_by_group_limit_end, .order = orderInsideGroups(result_description, partition_by_description)};
     const auto header = pipeline.getSharedHeader();
-    const ColumnNumbers key_columns = partitionKeyPositions(*header);
+    /// A constant key tells no groups apart, so the filter leaves it out, as the `LIMIT BY` does.
+    const ColumnNumbers key_columns = calculateLimitByKeyColumnsPositions(*header, getPartitionByColumnNames());
     if (!RecentKeysFilter::supports(*header, key_columns, window))
         return;
 
@@ -411,15 +413,6 @@ Names SortingStep::getPartitionByColumnNames() const
     return names;
 }
 
-ColumnNumbers SortingStep::partitionKeyPositions(const Block & header) const
-{
-    ColumnNumbers positions;
-    positions.reserve(partition_by_description.size());
-    for (const auto & column : partition_by_description)
-        positions.push_back(header.getPositionByName(column.column_name));
-    return positions;
-}
-
 size_t SortingStep::numScatterPartitions(const QueryPipelineBuilder & pipeline) const
 {
     /// The input streams already carry disjoint sets of the partition key values (each stream holds whole
@@ -447,7 +440,6 @@ void SortingStep::scatterByPartitionIfNeeded(QueryPipelineBuilder & pipeline, bo
         checkScatterConnectionLimit(threads, streams);
 
         auto stream_header = pipeline.getSharedHeader();
-        const ColumnNumbers key_columns = partitionKeyPositions(*stream_header);
 
         /// Under a `LIMIT BY`, every stream reaches the scatter in the sort order (see `fullSort`), so the
         /// first rows of a key on a stream are its best rows on that stream, and a recent-keys filter counts
@@ -455,9 +447,11 @@ void SortingStep::scatterByPartitionIfNeeded(QueryPipelineBuilder & pipeline, bo
         /// only these rows already need no filter. The kept rows are coalesced into larger blocks, which stay
         /// sorted, so every partition merges fewer and longer sorted runs. Every partition merges its rows,
         /// which costs more than the scatter, so there is a partition per thread, as for a window, and not
-        /// the cap of the scatter of an unordered `LIMIT BY`.
+        /// the cap of the scatter of an unordered `LIMIT BY`. A constant key tells no groups apart, so the
+        /// scatter leaves it out, as the `LIMIT BY` does.
         if (isPartitionedForLimitBy())
         {
+            const ColumnNumbers key_columns = calculateLimitByKeyColumnsPositions(*stream_header, getPartitionByColumnNames());
             std::optional<RecentKeysFilter::Window> window;
             if (!streams_keep_group_limit)
             {
@@ -467,7 +461,13 @@ void SortingStep::scatterByPartitionIfNeeded(QueryPipelineBuilder & pipeline, bo
             scatterByPartitionForGroupLimit(pipeline, threads, key_columns, window, sort_settings.max_block_size);
         }
         else
+        {
+            ColumnNumbers key_columns;
+            key_columns.reserve(partition_by_description.size());
+            for (const auto & column : partition_by_description)
+                key_columns.push_back(stream_header->getPositionByName(column.column_name));
             scatterByPartition(pipeline, threads, key_columns);
+        }
     }
 }
 

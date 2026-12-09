@@ -248,9 +248,6 @@ private:
     void scatterByPartitionIfNeeded(QueryPipelineBuilder & pipeline, bool streams_keep_group_limit = false);
     void updateOutputHeader() override;
 
-    /// The positions of the partition keys in `header`.
-    [[nodiscard]] ColumnNumbers partitionKeyPositions(const Block & header) const;
-
     /// Adds a recent-keys filter in front of the sort of every input stream of a sorting partitioned for a
     /// `LIMIT BY`, which compares the rows of a key by the order inside the groups, when it supports them.
     void addRecentKeysFilterBeforeSort(QueryPipelineBuilder & pipeline) const;

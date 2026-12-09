@@ -54,6 +54,11 @@ SELECT 'two keys', count(), sum(cityHash64(k, k2, u64)) FROM (SELECT k, k2, u64 
 SELECT 'sparse', count(), sum(cityHash64(sparse_k, sparse_o, id)) FROM (SELECT sparse_k, sparse_o, id FROM limit_by_order ORDER BY sparse_o DESC, id LIMIT 1 BY sparse_k);
 SELECT 'constant', count(), sum(cityHash64(k, o)) FROM (SELECT number % 100 AS k, cityHash64(number) AS o, 1 AS c FROM numbers_mt(20000) ORDER BY c, o, k LIMIT 1 BY k);
 
+-- A constant key tells no groups apart, so the cache and the scatter leave it out, as the serial `LIMIT BY` does,
+-- and do not copy its value into every row.
+SELECT 'large constant key', count() FROM (SELECT repeat('x', 100000) AS s, number % 2 AS k, number AS n FROM numbers_mt(100000) ORDER BY n DESC LIMIT 1 BY s, k)
+SETTINGS max_memory_usage = '100M';
+
 -- The merge of the sorted partitions returns the rows in the order of the sorting.
 SELECT k, u64 FROM limit_by_order WHERE k < 5 ORDER BY u64 DESC LIMIT 1 BY k;
 
