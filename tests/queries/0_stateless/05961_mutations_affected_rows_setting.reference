@@ -1,0 +1,20 @@
+-- disabled
+(DELETE WHERE id < 3)	0
+(UPDATE v = 1 WHERE id < 5)	0
+7	2
+-- enabled
+(DELETE WHERE id < 3)	0
+(UPDATE v = 1 WHERE id < 5)	0
+(DELETE WHERE id < 6)	3
+4
+-- disabled, all rows
+(DELETE WHERE id < 3)	0
+(UPDATE v = 1 WHERE id < 5)	0
+(DELETE WHERE id < 6)	3
+(DELETE WHERE id >= 6)	0
+(DELETE WHERE 1)	0
+0
+-- replicated
+(DELETE WHERE id < 3)	0
+(UPDATE v = 1 WHERE id < 5)	2
+7	2
