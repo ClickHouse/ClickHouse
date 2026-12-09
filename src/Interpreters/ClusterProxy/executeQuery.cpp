@@ -1770,8 +1770,7 @@ std::optional<QueryPipeline> executeInsertSelectWithParallelReplicas(
     String formatted_query;
     {
         InterpreterSelectQueryAnalyzer analyzer(query_ast.select, new_context, {});
-        auto query_tree = analyzer.getQueryTree()->clone();
-        removeGroupingFunctionSpecializations(query_tree, /*keep_ordinary=*/ true);
+        const auto & query_tree = analyzer.getQueryTree();
         auto select_ast = query_tree->toAST();
 
         auto new_query_ast = query_ast.clone();
@@ -1846,11 +1845,9 @@ std::optional<QueryPipeline> executeInsertSelectWithParallelReplicas(
             Scalars{},
             Tables{},
             QueryProcessingStage::Complete,
-            /// A replica without the source or the target table fails analyzing the `INSERT`, before it is given ranges to
-            /// read: it is excluded, and the other replicas insert its share.
-            RemoteQueryExecutor::Extension{
-                .parallel_reading_coordinator = *coordinator, .replica_info = replica_info, .skip_replica_without_table = true});
+            RemoteQueryExecutor::Extension{.parallel_reading_coordinator = *coordinator, .replica_info = replica_info});
         remote_query_executor->setLogger(logger);
+        // TODO: check if source table is present on remote, similar to reading with PR
 
         QueryPipeline remote_pipeline(std::make_shared<RemoteSource>(
             remote_query_executor, false, settings[Setting::async_socket_for_remote], settings[Setting::async_query_sending_for_remote]));

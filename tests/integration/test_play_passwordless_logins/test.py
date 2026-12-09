@@ -8,17 +8,10 @@ the entry, a rejected login (`401` / `403`) never does while `ACCESS_DENIED` (al
 an error response that did not come from the server (no `X-ClickHouse-Exception-Code`, as from a
 proxy) never remembers an empty password.
 
-The same harness covers how the login is offered to the password manager: the login of an empty
-`user` field goes under a placeholder name, the field reads as empty when the password manager
-fills that name in, and nothing is offered in a browser without `PasswordCredential`. The browser
-offers a saved login to every page of the server, so the other pages with a login form
-(`/dashboard`, `/schema`, `/docs`, `/merges`, `/jemalloc`, `/processors-profile`) are checked to
-read the same placeholder as an empty user.
-
 The stateless suite has no JavaScript runtime, so the contracts are driven by a Node.js
 harness (`passwordless_harness.js`) executed inside the `clickhouse/mysql-js-client` container
-(node:22-alpine): it fetches `/play` and the other pages from a real server, extracts the
-bookkeeping helpers from the page scripts, and asserts on their results.
+(node:22-alpine): it fetches `/play` from a real server, extracts the bookkeeping helpers from
+the page script, and asserts on their results.
 """
 
 import io

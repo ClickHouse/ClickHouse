@@ -6,14 +6,18 @@ title: 'Guide de style C++'
 doc_type: 'guide'
 ---
 
-## Recommandations générales {#general-recommendations}
+<div id="general-recommendations">
+  ## Recommandations générales
+</div>
 
 Ce qui suit relève de recommandations, et non d&#39;exigences.
 Si vous modifiez du code, il est logique de respecter la mise en forme du code existant.
 Un style de code est nécessaire pour garantir la cohérence. La cohérence facilite la lecture du code et les recherches dans le code.
 Nombre de ces règles n&#39;ont pas de justification logique ; elles découlent des pratiques établies.
 
-## Formatage {#formatting}
+<div id="formatting">
+  ## Formatage
+</div>
 
 **1.** La majeure partie de la mise en forme est effectuée automatiquement par `clang-format`.
 
@@ -203,7 +207,9 @@ Pour les classes template et les structs template, ne séparez pas les déclarat
 for (Names::const_iterator it = column_names.begin(); it != column_names.end(); ++it)
 ```
 
-## Commentaires {#comments}
+<div id="comments">
+  ## Commentaires
+</div>
 
 **1.** Veillez à commenter toutes les parties non triviales du code.
 
@@ -237,7 +243,7 @@ void executeQuery(
 
 **5.** Si vous écrivez une bibliothèque, incluez dans le fichier d’en-tête principal des commentaires détaillés qui l’expliquent.
 
-**6.** N’ajoutez pas de commentaires qui n’apportent pas d’informations supplémentaires. En particulier, ne laissez pas de commentaires vides comme ceci :
+**6.** N’ajoutez pas de commentaires qui n’apportent pas d’informations supplémentaires. En particulier, ne laissez pas de commentaires vides comme ceci :
 
 ```cpp
 /*
@@ -264,15 +270,15 @@ L’exemple est tiré de la ressource http://home.tamk.fi/~jaalto/course/coding-
 
 **7.** N’écrivez pas de commentaires superflus (auteur, date de création, etc.) au début de chaque fichier.
 
-**8.** Les commentaires sur une seule ligne commencent par trois barres obliques : `///` et les commentaires sur plusieurs lignes commencent par `/**`. Ces commentaires sont considérés comme de la &quot;documentation&quot;.
+**8.** Les commentaires sur une seule ligne commencent par trois barres obliques : `///` et les commentaires sur plusieurs lignes commencent par `/**`. Ces commentaires sont considérés comme de la &quot;documentation&quot;.
 
-Remarque : vous pouvez utiliser Doxygen pour générer de la documentation à partir de ces commentaires. Mais Doxygen n’est généralement pas utilisé, car il est plus pratique de parcourir le code dans l’IDE.
+Remarque : vous pouvez utiliser Doxygen pour générer de la documentation à partir de ces commentaires. Mais Doxygen n’est généralement pas utilisé, car il est plus pratique de parcourir le code dans l’IDE.
 
 **9.** Les commentaires sur plusieurs lignes ne doivent pas comporter de lignes vides au début et à la fin (à l’exception de la ligne qui ferme le commentaire).
 
-**10.** Le code mis en commentaire est interdit. Supprimez-le avant de valider : le code est soit actif, soit supprimé, et Git garde la trace du code supprimé. Un fragment mis en commentaire n’est plus compilé, ni testé, ni relu, si bien qu’un fragment &quot;temporaire&quot; finit discrètement par devenir permanent. La seule exception est un court fragment (trois lignes au maximum) de journalisation de débogage, comme `// LOG_TRACE(log, "...");` ; utilisez alors des commentaires ordinaires, pas des commentaires de &quot;documentation&quot;. Si un contournement doit pouvoir être activé ou désactivé, faites-en un paramètre ou une constante nommée, accompagné d’un commentaire expliquant sa raison d’être et le moment où il faudra le supprimer.
+**10.** Pour commenter du code, utilisez des commentaires ordinaires, pas des commentaires de &quot;documentation&quot;.
 
-**11.** Si une explication nécessite un extrait de code, rédigez-la sous forme de phrase en plaçant le code entre accents graves, et non sous forme de ligne de code isolée. La vérification du style `commented_out_code` impose cette règle ainsi que la précédente pour C++, Python, le shell et JavaScript.
+**11.** Supprimez les portions de code mises en commentaire avant de valider.
 
 **12.** N’utilisez pas de grossièretés dans les commentaires ou le code.
 
@@ -300,9 +306,11 @@ Remarque : vous pouvez utiliser Doxygen pour générer de la documentation à pa
 /// for
 ```
 
-## Noms {#names}
+<div id="names">
+  ## Noms
+</div>
 
-**1.** Utilisez des lettres minuscules et des traits de soulignement dans les noms de variables et de membres de classe.
+**1.** Utilisez des lettres minuscules et des caractères de soulignement dans les noms de variables et de membres de classe.
 
 ```cpp
 size_t max_block_size;
@@ -322,7 +330,7 @@ class StorageMemory : public IStorage
 
 **4.** Les `using` se nomment comme les classes.
 
-**5.** Noms des arguments de type de template : dans les cas simples, utilisez `T` ; `T`, `U` ; `T1`, `T2`.
+**5.** Noms des arguments de type de template : dans les cas simples, utilisez `T` ; `T`, `U` ; `T1`, `T2`.
 
 Pour les cas plus complexes, suivez les règles de nommage des classes ou ajoutez le préfixe `T`.
 
@@ -331,7 +339,7 @@ template <typename TKey, typename TValue>
 struct AggregatedStatElement
 ```
 
-**6.** Les noms des arguments constants d’un template : soit ils respectent les règles de nommage des variables, soit on utilise `N` dans les cas simples.
+**6.** Les noms des arguments constants d’un template : soit ils respectent les règles de nommage des variables, soit on utilise `N` dans les cas simples.
 
 ```cpp
 template <bool without_www>
@@ -364,7 +372,7 @@ Si un fichier contient une seule classe, donnez-lui le même nom que la classe (
 
 Si le fichier contient une seule fonction, donnez-lui le même nom que la fonction (camelCase).
 
-**11.** Si le nom contient une abréviation :
+**11.** Si le nom contient une abréviation :
 
 * Pour les noms de variables, l’abréviation doit être en minuscules `mysql_connection` (et non `mySQL_connection`).
 * Pour les noms de classes et de fonctions, conservez les majuscules dans l’abréviation `MySQLConnection` (et non `MySqlConnection`).
@@ -418,13 +426,15 @@ Vous pouvez également utiliser une abréviation si le nom complet figure à cô
 
 **17.** Les noms de fichiers de code source C++ doivent avoir l&#39;extension `.cpp`. Les fichiers d&#39;en-tête doivent avoir l&#39;extension `.h`.
 
-**18.** Le nom du produit s’écrit `ClickHouse` — en un seul mot, avec un `C` majuscule et un `H` majuscule. La vérification du style `clickhouse_spelling` accepte également les orthographes conventionnelles des jetons `clickhouse` et `CLICKHOUSE` ; toutes les autres variantes sont des fautes d’orthographe. Elle vérifie le code, les commentaires, les messages, la documentation et les noms de fichiers. Utilisez `clickhouse` pour les jetons uniquement en minuscules, tels que les noms de paquets, d’exécutables et d’hôtes ; utilisez `ClickHouse` dans les identifiants CamelCase ; et utilisez `CLICKHOUSE` pour les macros et les variables d’environnement.
+**18.** Le nom du produit s’écrit `ClickHouse` — en un seul mot, avec un `C` majuscule et un `H` majuscule. La vérification de style `clickhouse_spelling` accepte également les orthographes conventionnelles des jetons `clickhouse` et `CLICKHOUSE` ; toutes les autres variantes sont des fautes d’orthographe. Elle vérifie le code, les commentaires, les messages, la documentation et les noms de fichiers. Utilisez `clickhouse` pour les jetons uniquement en minuscules, tels que les noms de paquets, d’exécutables et d’hôtes ; utilisez `ClickHouse` dans les identifiants CamelCase ; et utilisez `CLICKHOUSE` pour les macros et les variables d’environnement.
 
 `ClickHouse`, `clickhouse-client`, `CLICKHOUSE_DATABASE`
 
 Pas `Clickhouse`, `clickHouse`, `click_house`, `CLICK_HOUSE`, `click-house`, `Click House`
 
-## Comment écrire du code {#how-to-write-code}
+<div id="how-to-write-code">
+  ## Comment écrire du code
+</div>
 
 **1.** Gestion de la mémoire.
 
@@ -691,7 +701,9 @@ auto s = std::string{"Hello"};
 
 **26.** Pour les fonctions virtuelles, écrivez `virtual` dans la classe de base, mais `override` à la place de `virtual` dans les classes dérivées.
 
-## Éléments de C++ non utilisés {#unused-features-of-c}
+<div id="unused-features-of-c">
+  ## Éléments de C++ non utilisés
+</div>
 
 **1.** L’héritage virtuel n’est pas utilisé.
 
@@ -738,7 +750,9 @@ auto func(const E<G> & e) // auto return type (C++14)
 }
 ```
 
-## Plateforme {#platform}
+<div id="platform">
+  ## Plateforme
+</div>
 
 **1.** Nous écrivons du code pour une plateforme spécifique.
 
@@ -762,7 +776,9 @@ Le jeu d&#39;instructions du CPU correspond au plus petit ensemble pris en charg
 
 **8.** Le code est développé et débogué en configuration Release.
 
-## Outils {#tools}
+<div id="tools">
+  ## Outils
+</div>
 
 **1.** KDevelop est un bon IDE.
 
@@ -790,7 +806,9 @@ Si votre code dans la branche `master` ne peut pas encore être compilé, exclue
 
 **10.** Le code inutilisé est supprimé du dépôt.
 
-## Bibliothèques {#libraries}
+<div id="libraries">
+  ## Bibliothèques
+</div>
 
 **1.** La bibliothèque standard C++20 est utilisée (les extensions expérimentales sont autorisées), ainsi que les frameworks `boost` et `Poco`.
 
@@ -798,7 +816,9 @@ Si votre code dans la branche `master` ne peut pas encore être compilé, exclue
 
 **3.** La préférence est toujours donnée aux bibliothèques déjà utilisées.
 
-## Recommandations générales {#general-recommendations-1}
+<div id="general-recommendations">
+  ## Recommandations générales
+</div>
 
 **1.** Écrivez le moins de code possible.
 
@@ -812,7 +832,9 @@ Si votre code dans la branche `master` ne peut pas encore être compilé, exclue
 
 **6.** La simplification du code est encouragée. Réduisez la taille de votre code lorsque c&#39;est possible.
 
-## Recommandations supplémentaires {#additional-recommendations}
+<div id="additional-recommendations">
+  ## Recommandations supplémentaires
+</div>
 
 **1.** Spécifier explicitement `std::` pour les types de `stddef.h`
 

@@ -77,7 +77,11 @@ using ManifestFileCacheKeys = std::vector<ManifestFileCacheKey>;
 /// For simplicity, we keep them in the same cache.
 struct IcebergMetadataFilesCacheCell : private boost::noncopyable
 {
-    /// Latest metadata version by table path, or by file path: parsed metadata.json (never modified, writers modify a `deepCopy`), manifest list keys, manifest file.
+    /// The cached entities can be:
+    /// - reference to the latest metadata version (metadata.json path) [table_path --> LatestMetadataVersionPtr]
+    /// - parsed metadata.json [file_path --> Poco::JSON::Object::Ptr]
+    /// - manifest list consists of cache keys which will retrieve the manifest file from cache [file_path --> ManifestFileCacheKeys]
+    /// - manifest file [file_path --> Iceberg::ManifestFileCacheableInfo]
     std::variant<Poco::JSON::Object::Ptr, LatestMetadataVersionPtr, ManifestFileCacheKeys, Iceberg::ManifestFileCacheableInfo> cached_element;
     size_t memory_bytes;
     /// Set once the parsed metadata.json has passed the check of getOrSetTableMetadata's `validate_fn`.
@@ -103,9 +107,6 @@ struct IcebergMetadataFilesCacheCell : private boost::noncopyable
         , memory_bytes(3 * std::get<Iceberg::ManifestFileCacheableInfo>(cached_element).file_bytes_size + SIZE_IN_MEMORY_OVERHEAD)
     {
     }
-
-    [[nodiscard]] const Poco::JSON::Object::Ptr & getMetadataObject() const { return std::get<Poco::JSON::Object::Ptr>(cached_element); }
-
 private:
     static constexpr size_t SIZE_IN_MEMORY_OVERHEAD = 200; /// we always underestimate the size of an object;
 
@@ -157,7 +158,7 @@ public:
     /// If `validate_fn` is given, it checks the parsed metadata.json (and throws if it is invalid) until it succeeds once for the entry:
     /// the entry may have been loaded by a caller that does not validate it.
     template <typename LoadFunc>
-    MappedPtr getOrSetTableMetadataCell(
+    Poco::JSON::Object::Ptr getOrSetTableMetadata(
         const String & data_path, LoadFunc && load_fn, const std::function<void(const Poco::JSON::Object &)> & validate_fn = {})
     {
         auto result = Base::getOrSet(data_path, load_fn);
@@ -166,16 +167,10 @@ public:
         else
             ProfileEvents::increment(ProfileEvents::IcebergMetadataFilesCacheHits);
         auto & cell = *result.first;
+        const auto & metadata_object = std::get<Poco::JSON::Object::Ptr>(cell.cached_element);
         if (validate_fn)
-            std::call_once(cell.table_metadata_validated, [&] { validate_fn(*cell.getMetadataObject()); });
-        return result.first;
-    }
-
-    template <typename LoadFunc>
-    Poco::JSON::Object::Ptr getOrSetTableMetadata(
-        const String & data_path, LoadFunc && load_fn, const std::function<void(const Poco::JSON::Object &)> & validate_fn = {})
-    {
-        return getOrSetTableMetadataCell(data_path, std::forward<LoadFunc>(load_fn), validate_fn)->getMetadataObject();
+            std::call_once(cell.table_metadata_validated, [&] { validate_fn(*metadata_object); });
+        return metadata_object;
     }
 
     template <typename LoadFunc>
@@ -287,7 +282,6 @@ private:
 };
 
 using IcebergMetadataFilesCachePtr = std::shared_ptr<IcebergMetadataFilesCache>;
-using IcebergMetadataFilesCacheCellPtr = std::shared_ptr<IcebergMetadataFilesCacheCell>;
 
 }
 #endif

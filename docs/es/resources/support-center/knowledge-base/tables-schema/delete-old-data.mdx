@@ -11,7 +11,7 @@ keywords: ['eliminar datos', 'TTL', 'retención de datos', 'limpieza', 'ciclo de
 La respuesta corta es “sí”. ClickHouse cuenta con varios mecanismos que permiten liberar espacio en disco al eliminar datos antiguos. Cada mecanismo está pensado para distintos escenarios.
 
 <div id="ttl">
-  ## TTL {#ttl}
+  ## TTL
 </div>
 
 ClickHouse permite eliminar automáticamente valores cuando se cumple alguna condición. Esta condición se configura como una expresión basada en cualquier columna, normalmente simplemente con un desplazamiento estático sobre cualquier columna de timestamp.
@@ -25,13 +25,13 @@ La principal ventaja de este enfoque es que no necesita ningún sistema externo 
 Más detalles sobre [cómo configurar TTL](/es/reference/engines/table-engines/mergetree-family/mergetree#table_engine-mergetree-ttl).
 
 <div id="delete-from">
-  ## DELETE FROM {#delete-from}
+  ## DELETE FROM
 </div>
 
 [DELETE FROM](/es/reference/statements/delete) permite ejecutar consultas DELETE estándar en ClickHouse. Las filas que coinciden con la cláusula de filtro se marcan como eliminadas y se excluyen de los conjuntos de resultados posteriores. La limpieza de las filas se realiza de forma asíncrona.
 
 <Note>
-  DELETE FROM está disponible de forma general a partir de la versión 23.3. En las versiones 22.8 a 23.2, es experimental y debe habilitarse con:
+  DELETE FROM está disponible de forma general a partir de la versión 23.3. En versiones anteriores, es experimental y debe habilitarse con:
 
   ```sql
   SET allow_experimental_lightweight_delete = true;
@@ -39,7 +39,7 @@ Más detalles sobre [cómo configurar TTL](/es/reference/engines/table-engines/m
 </Note>
 
 <div id="alter-delete">
-  ## ALTER DELETE {#alter-delete}
+  ## ALTER DELETE
 </div>
 
 ALTER DELETE elimina filas mediante operaciones por lotes asíncronas. A diferencia de DELETE FROM, las consultas que se ejecuten después de ALTER DELETE y antes de que se completen las operaciones por lotes incluirán las filas marcadas para su eliminación. Para obtener más información, consulte la documentación de [ALTER DELETE](/es/reference/statements/alter/delete).
@@ -51,14 +51,16 @@ Este es el enfoque más habitual para que su sistema basado en ClickHouse cumpla
 Más información sobre las [mutaciones](/es/reference/statements/alter/index#mutations).
 
 <div id="drop-partition">
-  ## ELIMINAR PARTICIÓN {#drop-partition}
+  ## ELIMINAR PARTICIÓN
 </div>
 
 `ALTER TABLE ... DROP PARTITION` ofrece una forma eficiente de eliminar una partición completa. No es tan flexible y requiere que se configure un esquema de particionado adecuado al crear la tabla, pero aun así cubre los casos más comunes. Al igual que las mutaciones, para un uso habitual debe ejecutarse desde un sistema externo.
 
 Más detalles sobre la [gestión de particiones](/es/reference/statements/alter/partition).
 
-## TRUNCATE {#truncate}
+<div id="truncate">
+  ## TRUNCATE
+</div>
 
 Eliminar todos los datos de una tabla es una medida bastante drástica, pero en algunos casos puede ser exactamente lo que necesitas.
 

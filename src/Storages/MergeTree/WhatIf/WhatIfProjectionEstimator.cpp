@@ -17,6 +17,7 @@
 #include <Interpreters/sortBlock.h>
 #include <Processors/Executors/PullingPipelineExecutor.h>
 #include <Processors/IProcessor.h>
+#include <Processors/QueryPlan/Optimizations/projectionsCommon.h>
 #include <QueryPipeline/QueryPipeline.h>
 #include <QueryPipeline/SizeLimits.h>
 #include <Storages/MergeTree/AlterConversions.h>
@@ -495,9 +496,9 @@ String buildProjectionPart(
         if (batch.empty())
             return;
         const auto rows = concatenateBlocks(batch);
-        auto projected = projection.calculate(rows, out.read_rows - batch_rows, *read_step->getStorageMetadata(), projection_context);
+        auto projected = projection.calculate(rows, out.read_rows - batch_rows, projection_context);
         if (mutation_context)
-            mutation_projected = projection.calculate(rows, out.read_rows - batch_rows, *read_step->getStorageMetadata(), mutation_context);
+            mutation_projected = projection.calculate(rows, out.read_rows - batch_rows, mutation_context);
         batch.clear();
         batch_rows = 0;
         if (per_granule)
@@ -1390,6 +1391,13 @@ WhatIfCandidateResult evaluateProjection(
     if (baseline_parts.empty())
     {
         result.not_applicable_reason = "The query reads no parts, so the optimizer would not consider a projection";
+        return result;
+    }
+
+    if (!QueryPlanOptimizations::canUseProjectionForReadingStep(read_step))
+    {
+        result.not_applicable_reason = "The optimizer does not consider projections for this read (for example FINAL, SAMPLE, "
+                                       "reading in order, pending mutations, or a parallel-replicas mode without projection support)";
         return result;
     }
 

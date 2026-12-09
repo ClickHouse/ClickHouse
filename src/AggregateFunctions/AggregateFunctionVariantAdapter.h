@@ -122,14 +122,6 @@ public:
         return nested_function->getBaseAggregateFunctionWithSameStateRepresentation();
     }
 
-    /// The state is the state of the nested function.
-    [[nodiscard]] bool canIntersect() const override { return nested_function->canIntersect(); }
-
-    bool intersect(AggregateDataPtr __restrict place, ConstAggregateDataPtr rhs, Arena * arena) const override
-    {
-        return nested_function->intersect(place, rhs, arena);
-    }
-
     DataTypePtr getNormalizedStateType() const override { return nested_function->getNormalizedStateType(); }
 
     bool isVersioned() const override { return nested_function->isVersioned(); }
@@ -222,8 +214,6 @@ public:
         auto converted = convertRange(row_begin, row_end, columns);
         nested_function->addBatchConsecutivePlaces(0, row_end - row_begin, place, place_stride, converted.pointers.data(), arena);
     }
-
-    [[nodiscard]] bool hasAddBatchLookupTable8() const override { return nested_function->hasAddBatchLookupTable8(); }
 
     void addBatchLookupTable8(
         size_t row_begin, size_t row_end, AggregateDataPtr * places, size_t place_offset,
