@@ -600,6 +600,9 @@ public:
 
     bool hasBrokenProjection(const String & projection_name) const;
 
+    /// Returns why the projection part `projection_part` of this part may hold lightweight-deleted rows, or an empty string.
+    String getProjectionPartDeletedRowsReason(const IMergeTreeDataPart & projection_part) const;
+
     /// Return true, if all projections were loaded successfully and none was marked as broken.
     void loadProjections(
         bool require_columns_checksums,
