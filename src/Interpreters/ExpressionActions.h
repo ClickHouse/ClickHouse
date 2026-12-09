@@ -171,13 +171,13 @@ public:
 
     [[nodiscard]] JSONBuilder::ItemPtr toTree() const;
 
+    /// Throws the cancellation cause of the current query if `execute` was asked to check it (see `check_query_cancellation`).
+    static void checkQueryCancellationIfRequested();
+
     /// Find the column with the smallest estimated in-memory size.
     /// When skip_subcolumns=true (default), meta-subcolumns like .size0/.keys
     /// are skipped — correct for storage column lists but not for subquery
     /// projections where all entries are valid query-level outputs.
-    /// Throws the cancellation cause of the current query if `execute` was asked to check it (see `check_query_cancellation`).
-    static void checkQueryCancellationIfRequested();
-
     static NameAndTypePair getSmallestColumn(const NamesAndTypesList & columns, bool skip_subcolumns = true);
 
     /// The column cheapest to read to count rows: the smallest <compressed size, size of value in memory,
