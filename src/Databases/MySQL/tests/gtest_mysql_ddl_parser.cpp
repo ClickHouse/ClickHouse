@@ -414,6 +414,22 @@ TEST(MySQLDDLParser, CreateTable)
         EXPECT_EQ(describe(schema), "id bigint NOT NULL, name varchar(11) CHARSET latin1");
         EXPECT_EQ(schema.key_columns, Strings{"id"});
     }
+
+    /// A collation of MariaDB without a character set in its name: the character set is the one of the context.
+    {
+        const auto schema = create(
+            "CREATE TABLE t (id INT PRIMARY KEY, a VARCHAR(10) COLLATE uca1400_ai_ci, b VARCHAR(10) CHARACTER SET latin1 COLLATE uca1400_ai_ci) "
+            "DEFAULT CHARSET=latin1 COLLATE=uca1400_as_cs", "utf8mb4");
+        EXPECT_EQ(describe(schema), "id int NOT NULL, a varchar(10) CHARSET latin1, b varchar(10) CHARSET latin1");
+        EXPECT_EQ(schema.default_charset, "latin1");
+    }
+    {
+        const auto schema = create("CREATE TABLE t (id INT PRIMARY KEY, a VARCHAR(10) COLLATE uca1400_ai_ci) COLLATE=uca1400_ai_ci", "utf8mb4");
+        EXPECT_EQ(describe(schema), "id int NOT NULL, a varchar(10) CHARSET utf8mb4");
+        EXPECT_EQ(schema.default_charset, "utf8mb4");
+    }
+    EXPECT_EQ(getCharsetOfCollation("uca1400_ai_ci"), "");
+    EXPECT_EQ(getCharsetOfCollation("utf8mb4_uca1400_ai_ci"), "utf8mb4");
     {
         const auto schema = create("CREATE TABLE t (a INT, b INT PRIMARY KEY, c INT KEY)");
         EXPECT_EQ(describe(schema), "a int, b int NOT NULL, c int NOT NULL");

@@ -1863,7 +1863,12 @@ bool equalsCaseInsensitive(std::string_view left, std::string_view right)
 
 String getCharsetOfCollation(std::string_view collation)
 {
-    return normalizeCharset(String(collation.substr(0, collation.find('_'))));
+    const String prefix(collation.substr(0, collation.find('_')));
+    /// MariaDB (since 10.10.1) has the names of the collations without a character set, as `uca1400_ai_ci`:
+    /// the character set is the one of the context (of the column, the table or the database).
+    if (Poco::toLower(prefix) == "uca1400")
+        return {};
+    return normalizeCharset(prefix);
 }
 
 ColumnDataType parseColumnDataType(std::string_view text)

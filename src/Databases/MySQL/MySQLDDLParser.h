@@ -255,7 +255,8 @@ AlterResult applyAlterActions(TableSchema & schema, const VectorWithMemoryTracki
 /// `database_charset` is the default character set of the database.
 TableSchema createTableSchema(const Statement & statement, const String & database_charset);
 
-/// The character set of a collation: `utf8mb4_0900_ai_ci` -> `utf8mb4`.
+/// The character set of a collation: `utf8mb4_0900_ai_ci` -> `utf8mb4`. It is empty for a collation of MariaDB without
+/// a character set in its name, as `uca1400_ai_ci`: the character set is the one of the context.
 String getCharsetOfCollation(std::string_view collation);
 
 }
