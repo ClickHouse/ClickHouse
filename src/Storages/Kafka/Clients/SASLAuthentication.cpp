@@ -2,7 +2,7 @@
 
 #include <Storages/Kafka/Clients/Error.h>
 
-#include "config.h"
+#include <config.h> /// Not "config.h": on a case-insensitive file system it would resolve to the neighbouring `Config.h`.
 
 #include <Common/Base64.h>
 #include <Common/VectorWithMemoryTracking.h>

@@ -6,7 +6,7 @@
 #include <Storages/Kafka/Clients/Protocol/Messages/FindCoordinator.h>
 #include <Storages/Kafka/Clients/SASLAuthentication.h>
 
-#include "config.h"
+#include <config.h> /// Not "config.h": on a case-insensitive file system it would resolve to the neighbouring `Config.h`.
 
 #include <Common/logger_useful.h>
 #include <Common/re2.h>
