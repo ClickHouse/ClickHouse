@@ -81,3 +81,6 @@ SELECT count() FROM (SELECT nowInBlock() AS t, count() FROM numbers(1000) GROUP 
 SETTINGS make_distributed_plan = 1, enable_cascades_optimizer = 1, distributed_plan_execute_locally = 1, distributed_plan_workers_num = 2;
 SELECT count() FROM (SELECT nowInBlock64(6) AS t, count() FROM numbers(1000) GROUP BY t)
 SETTINGS make_distributed_plan = 1, enable_cascades_optimizer = 1, distributed_plan_execute_locally = 1, distributed_plan_workers_num = 2;
+-- The order by the current time does not hold if the system clock is set back, so `ORDER BY` keeps the full sort.
+SELECT count() FROM (EXPLAIN PIPELINE SELECT nowInBlock() AS t, number FROM numbers(10) ORDER BY t, number)
+WHERE explain ILIKE '%FinishSortingTransform%';

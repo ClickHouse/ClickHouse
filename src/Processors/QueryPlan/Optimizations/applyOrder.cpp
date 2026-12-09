@@ -556,8 +556,11 @@ static SortingProperty applyOrder(QueryPlan::Node * parent, SortingProperty * pr
             && !sorting_step->hasPartitions() && sorting_step->getType() == SortingStep::Type::Full)
         {
             /// Convert Sorting to FinishSorting based on plan's sorting properties.
+            /// The order by the current time is not guaranteed: the system clock can be set back. It is enough for the
+            /// aggregation, which then only emits a group for the same time twice, but `FinishSorting` would return
+            /// misordered rows. Keep the full sort in this case.
             auto common_prefix = commonPrefix(properties->sort_description, sorting_step->getSortDescription());
-            if (!common_prefix.empty())
+            if (!common_prefix.empty() && !properties->current_time_prefix)
                 /// Buffering is useful for reading from MergeTree, and it is applied in optimizeReadInOrder only.
                 sorting_step->convertToFinishSorting(common_prefix, /*use_buffering*/ false, false);
         }

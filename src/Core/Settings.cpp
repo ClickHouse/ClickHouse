@@ -10351,6 +10351,8 @@ Use aggregation in order when a `GROUP BY` key is the current time computed for 
 
 The value of such a key does not decrease within every stream of data, so the aggregation does not keep a hash table of all groups: it emits the result of every group as soon as the time changes. This is useful for long-running and streaming queries, which return partial results continuously instead of only at the end.
 
+The order of the time is not guaranteed if the system clock is set back. Then a group for the same time can be emitted more than once, so even a finite query can return more than one row for the same key. Disable this setting if exactly one row per key is required.
+
 A `GROUP BY` over an unbounded `STREAM` is allowed only if it is aggregated in this way.
 )", 0, \
         {"26.12", false, true, "New setting."}) \
