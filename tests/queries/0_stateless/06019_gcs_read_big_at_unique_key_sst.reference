@@ -1,0 +1,8 @@
+--- the INSERT that probes the SST of the first part ---
+ok published
+unavailable CANNOT_OPEN_FILE
+--- the value of the probed key, and the active parts per table ---
+ok	w
+unavailable	v
+uk_ok	2
+uk_unavailable	1
