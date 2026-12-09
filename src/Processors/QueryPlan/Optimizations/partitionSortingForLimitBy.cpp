@@ -151,6 +151,15 @@ void partitionSortingForLimitBy(QueryPlan::Node & node, QueryPlan::Nodes & nodes
         reading_in_order = findReading(*sorting_node->children.front(), reading_dag);
         if (!reading_in_order || !reading_in_order->getInputOrder())
             return;
+
+        /// When the order starts with the `LIMIT BY` columns, the plan without partitions merges the streams
+        /// of the reading while it holds a block of each, and limits every stream exactly before the merge
+        /// when the reading gives the whole order (see `SortingStep::addPerStreamLimitByIfNeeded`). Every
+        /// partition would instead collect all the rows that the streams keep before it merges them.
+        const auto keys_in_order
+            = getCollationAwareSortPrefixInColumns(sorting->getSortDescription(), limit_by_columns, *sorting_node->step->getOutputHeader());
+        if (keys_in_order.size() == limit_by_columns.size())
+            return;
     }
 
     /// The virtual rows of the reading only serve the merge of all its streams, and every partition needs the
