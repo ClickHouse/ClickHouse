@@ -21,6 +21,9 @@ namespace ErrorCodes
 
 class Arena;
 
+/// Defined in `ColumnLowCardinality.cpp`.
+[[noreturn]] void throwUnexpectedLowCardinalityIndexType(size_t size);
+
 using Sizes = std::vector<size_t>;
 
 /// When packing the values of nullable columns at a given row, we have to
@@ -301,7 +304,7 @@ static inline T ALWAYS_INLINE packFixed(
                     case sizeof(UInt16): index = assert_cast<const ColumnUInt16 *>(positions)->getElement(i); break;
                     case sizeof(UInt32): index = assert_cast<const ColumnUInt32 *>(positions)->getElement(i); break;
                     case sizeof(UInt64): index = assert_cast<const ColumnUInt64 *>(positions)->getElement(i); break;
-                    default: throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected size of index type for low cardinality column.");
+                    default: throwUnexpectedLowCardinalityIndexType((*low_cardinality_sizes)[j]);
                 }
             }
         }

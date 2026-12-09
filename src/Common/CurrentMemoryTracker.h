@@ -3,6 +3,14 @@
 #include <base/types.h>
 #include <Common/AllocationTrace.h>
 
+class MemoryTracker;
+
+namespace DB
+{
+class ThreadStatus;
+struct PerCPUMemoryThreadState;
+}
+
 /// Convenience methods, that use current thread's memory_tracker if it is available.
 struct CurrentMemoryTracker
 {
@@ -35,4 +43,12 @@ struct CurrentMemoryTracker
 
 private:
     [[nodiscard]] static AllocationTrace allocImpl(Int64 size, bool enforce_memory_limit);
+    static void flushUntrackedMemoryOnAlloc(
+        DB::PerCPUMemoryThreadState previous_per_cpu,
+        MemoryTracker * memory_tracker,
+        DB::ThreadStatus * cur_thread,
+        Int64 size,
+        Int64 new_untracked_memory,
+        bool enforce_memory_limit,
+        bool check_unchecked_flushes);
 };

@@ -17,6 +17,16 @@ namespace ErrorCodes
 namespace DB::ORC
 {
 
+namespace
+{
+
+[[noreturn]] [[gnu::cold]] NO_INLINE void throwDictionaryIndexOutOfRange(Int64 entry, size_t row, size_t dictionary_size)
+{
+    throw Exception(ErrorCodes::INCORRECT_DATA, "ORC dictionary index {} at row {} is out of range [0, {})", entry, row, dictionary_size);
+}
+
+}
+
 void appendFromDictionary(ColumnString & result, const ColumnString & dictionary, const Int64 * index, const char * not_null, size_t num_values)
 {
     const size_t dictionary_size = dictionary.size();
@@ -35,8 +45,9 @@ void appendFromDictionary(ColumnString & result, const ColumnString & dictionary
         if (!not_null || not_null[i])
         {
             Int64 entry = index[i];
-            if (entry < 0 || static_cast<size_t>(entry) >= dictionary_size)
-                throw Exception(ErrorCodes::INCORRECT_DATA, "ORC dictionary index {} at row {} is out of range [0, {})", entry, old_size + i, dictionary_size);
+            /// A negative index converts to a value above any size.
+            if (static_cast<size_t>(entry) >= dictionary_size)
+                throwDictionaryIndexOutOfRange(entry, old_size + i, dictionary_size);
             total += dictionary_offsets[entry] - dictionary_offsets[entry - 1];
         }
         offsets[old_size + i] = total;

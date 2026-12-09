@@ -46,7 +46,8 @@ bool RegionsHierarchyFormatReader::readNext(RegionEntry & entry)
         if (read_parent_id >= 0)
             parent_id = read_parent_id;
 
-        RegionType type = static_cast<RegionType>(read_type);
+        /// The geobase has more types than `RegionType` names; the others are kept and match none of them.
+        RegionType type = static_cast<RegionType>(read_type); // NOLINT(clang-analyzer-optin.core.EnumCastOutOfRange)
 
         entry.id = region_id;
         entry.parent_id = parent_id;

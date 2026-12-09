@@ -31,13 +31,20 @@ void checkDeserializedIndexes(const IColumn & indexes, size_t size_of_indexes_ty
     {
         using IndexType = decltype(type);
         const auto & indexes_data = assert_cast<const ColumnVector<IndexType> &>(indexes).getData();
+        if (indexes_data.empty())
+            return;
+
+        IndexType max_index = 0;
         for (auto index : indexes_data)
+            max_index = std::max(max_index, index);
+
+        if (max_index >= num_elements)
         {
-            if (index >= num_elements)
-                throw Exception(
-                    ErrorCodes::INCORRECT_DATA,
-                    "Invalid index {} in ColumnReplicated in Native format: it must be less than the number of elements ({})",
-                    static_cast<UInt64>(index), num_elements);
+            auto invalid_index = *std::find_if(indexes_data.begin(), indexes_data.end(), [num_elements](IndexType index) { return index >= num_elements; });
+            throw Exception(
+                ErrorCodes::INCORRECT_DATA,
+                "Invalid index {} in ColumnReplicated in Native format: it must be less than the number of elements ({})",
+                static_cast<UInt64>(invalid_index), num_elements);
         }
     };
 

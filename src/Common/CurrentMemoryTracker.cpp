@@ -105,7 +105,6 @@ AllocationTrace CurrentMemoryTracker::allocImpl(Int64 size, bool enforce_memory_
 
         DB::PerCPUMemoryThreadState previous_per_cpu = cur_thread->per_cpu_untracked_memory;
         Int64 new_untracked_memory = cur_thread->untracked_memory.add(size);
-        Int64 previous_untracked_memory = new_untracked_memory - size;
 
         /// The trackers already hold the unchecked flushes, so an enforced call of any size checks them against the limits.
         const bool check_unchecked_flushes = enforce_memory_limit
@@ -114,42 +113,54 @@ AllocationTrace CurrentMemoryTracker::allocImpl(Int64 size, bool enforce_memory_
         /// Flush when the per-thread cap is hit, or when the per-CPU budget cannot cover the deferral.
         if (new_untracked_memory > cur_thread->untracked_memory_limit || check_unchecked_flushes
             || !DB::per_cpu_memory.sync(new_untracked_memory, cur_thread->per_cpu_untracked_memory))
-        {
-            DB::per_cpu_memory.release(cur_thread->per_cpu_untracked_memory);
-
-            cur_thread->untracked_memory.store(0);
-
-            try
-            {
-                /// We cannot return the AllocationTrace from here, since its sample_probability was calculated on the (batched) flushed size, which may not match the original allocation size.
-                if (new_untracked_memory > 0)
-                {
-                    std::ignore = memory_tracker->allocImpl(new_untracked_memory, enforce_memory_limit, /*query_tracker=*/ nullptr, /*_sample_probability=*/ 0.0);
-                }
-                else
-                {
-                    /// Checked before the free, so that a throw leaves nothing to undo.
-                    if (check_unchecked_flushes)
-                        std::ignore = memory_tracker->allocImpl(0, /*enforce_memory_limit=*/ true, /*query_tracker=*/ nullptr, /*_sample_probability=*/ 0.0);
-                    std::ignore = memory_tracker->free(-new_untracked_memory, /*_sample_probability=*/ 0.0);
-                }
-            }
-            catch (...)
-            {
-                cur_thread->untracked_memory.add(previous_untracked_memory);
-                DB::per_cpu_memory.rollback(cur_thread->per_cpu_untracked_memory, previous_per_cpu);
-                throw;
-            }
-
-            /// A flush that did not check the limit leaves the unchecked flushes to the next allocation.
-            if (enforce_memory_limit && canCheckQueryLimit(memory_tracker))
-                cur_thread->untracked_memory_flushed_unchecked = 0;
-        }
+            flushUntrackedMemoryOnAlloc(previous_per_cpu, memory_tracker, cur_thread, size, new_untracked_memory, enforce_memory_limit, check_unchecked_flushes);
 
         return AllocationTrace(cur_thread->getEffectiveSampleProbability(size));
     }
 
     return AllocationTrace(0);
+}
+
+/// Flush the untracked memory of the thread to its trackers after the allocation of `size` bytes. `previous_per_cpu` is
+/// the per-CPU state before `sync` changed it.
+NO_INLINE void CurrentMemoryTracker::flushUntrackedMemoryOnAlloc(
+    DB::PerCPUMemoryThreadState previous_per_cpu,
+    MemoryTracker * memory_tracker,
+    DB::ThreadStatus * cur_thread,
+    Int64 size,
+    Int64 new_untracked_memory,
+    bool enforce_memory_limit,
+    bool check_unchecked_flushes)
+{
+    DB::per_cpu_memory.release(cur_thread->per_cpu_untracked_memory);
+
+    cur_thread->untracked_memory.store(0);
+
+    try
+    {
+        /// We cannot return the AllocationTrace from here, since its sample_probability was calculated on the (batched) flushed size, which may not match the original allocation size.
+        if (new_untracked_memory > 0)
+        {
+            std::ignore = memory_tracker->allocImpl(new_untracked_memory, enforce_memory_limit, /*query_tracker=*/ nullptr, /*_sample_probability=*/ 0.0);
+        }
+        else
+        {
+            /// Checked before the free, so that a throw leaves nothing to undo.
+            if (check_unchecked_flushes)
+                std::ignore = memory_tracker->allocImpl(0, /*enforce_memory_limit=*/ true, /*query_tracker=*/ nullptr, /*_sample_probability=*/ 0.0);
+            std::ignore = memory_tracker->free(-new_untracked_memory, /*_sample_probability=*/ 0.0);
+        }
+    }
+    catch (...)
+    {
+        cur_thread->untracked_memory.add(new_untracked_memory - size);
+        DB::per_cpu_memory.rollback(cur_thread->per_cpu_untracked_memory, previous_per_cpu);
+        throw;
+    }
+
+    /// A flush that did not check the limit leaves the unchecked flushes to the next allocation.
+    if (enforce_memory_limit && canCheckQueryLimit(memory_tracker))
+        cur_thread->untracked_memory_flushed_unchecked = 0;
 }
 
 void CurrentMemoryTracker::check()

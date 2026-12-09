@@ -1,0 +1,3 @@
+Expected a non-negative integer, got: -60864
+Value '3000000000' in column Int64 cannot be safely converted into type Int32
+Value '4294967296' in column Int64 cannot be safely converted into type UInt32

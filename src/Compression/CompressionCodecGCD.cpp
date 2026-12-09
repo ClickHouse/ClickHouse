@@ -197,10 +197,12 @@ UInt32 NO_SANITIZE_UNSIGNED_OVERFLOW decompressDataForType(const char * source, 
         return source_size - sizeof(T);
     }
 
+    /// Check the size once before the loop instead of on every element, so that the loop can be vectorized.
+    if (static_cast<size_t>(dest_end - dest) < static_cast<size_t>(source_end - source)) [[unlikely]]
+        throw Exception(ErrorCodes::CANNOT_DECOMPRESS, "Cannot decompress GCD-encoded data");
+
     while (source < source_end)
     {
-        if (dest + sizeof(T) > dest_end) [[unlikely]]
-            throw Exception(ErrorCodes::CANNOT_DECOMPRESS, "Cannot decompress GCD-encoded data");
         /// A type narrower than `int` is promoted to the signed `int`, where the product of two large values overflows.
         using Product = std::conditional_t<(sizeof(T) < sizeof(unsigned)), unsigned, T>;
         unalignedStore<T>(dest, static_cast<T>(static_cast<Product>(unalignedLoad<T>(source)) * static_cast<Product>(gcd_multiplier)));

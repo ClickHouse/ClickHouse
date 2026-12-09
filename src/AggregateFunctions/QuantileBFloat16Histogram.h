@@ -61,7 +61,7 @@ struct QuantileBFloat16Histogram
 
     Data data;
 
-    void add(const Value & x)
+    void ALWAYS_INLINE add(const Value & x)
     {
         add(x, 1);
     }
@@ -74,7 +74,7 @@ struct QuantileBFloat16Histogram
             throw Exception(ErrorCodes::ARGUMENT_OUT_OF_BOUND, "The sum of weights in `quantileBFloat16Weighted` does not fit UInt64");
     }
 
-    void add(const Value & x, Weight w)
+    void ALWAYS_INLINE add(const Value & x, Weight w)
     {
         if (!isNaN(x))
             addWeight(data[toBFloat16(x)], w);

@@ -31,7 +31,7 @@ struct AggregateFunctionDistinctSingleNumericData
         return add(*columns[0], row_num);
     }
 
-    bool add(const IColumn & column, size_t row_num)
+    bool ALWAYS_INLINE add(const IColumn & column, size_t row_num)
     {
         const auto & vec = assert_cast<const ColumnVector<T> &>(column).getData();
         return history.insert(vec[row_num]).second;
@@ -203,7 +203,7 @@ private:
     }
 
     /// Returns true if the value in the row is seen for the first time.
-    bool addToData(Data & data, const IColumn ** columns, size_t row, Arena * arena) const
+    bool ALWAYS_INLINE addToData(Data & data, const IColumn ** columns, size_t row, Arena * arena) const
     {
         /// Detect whether Data provides the single-column `add(IColumn &, row)` overload.
         constexpr bool is_single_numeric = requires(Data & d, const IColumn & c, size_t r)
