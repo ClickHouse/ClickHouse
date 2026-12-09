@@ -188,14 +188,6 @@ namespace
             "Wildcard expansion for `ENGINE = URL` from HTTP index pages is experimental. "
             "Set `allow_url_wildcard_from_index_pages = 1` to enable it");
     }
-
-    /// Whether `ast` calls `getMacro` or `getServerSetting`, which can read a secret from the server configuration.
-    bool readsServerConfiguration(const ASTPtr & ast)
-    {
-        if (const auto * function = ast->as<ASTFunction>(); function && (function->name == "getMacro" || function->name == "getServerSetting"))
-            return true;
-        return std::ranges::any_of(ast->children, [](const ASTPtr & child) { return readsServerConfiguration(child); });
-    }
 }
 
 
@@ -2629,7 +2621,7 @@ FormatSettings StorageURL::getFormatSettingsFromArgs(const StorageFactory::Argum
 }
 
 size_t StorageURL::evalArgsAndCollectHeaders(
-    ASTs & url_function_args, HTTPHeaderEntries & header_entries, const ContextPtr & context, bool evaluate_arguments, bool store_values)
+    ASTs & url_function_args, HTTPHeaderEntries & header_entries, const ContextPtr & context, bool evaluate_arguments)
 {
     ASTs::iterator headers_it = url_function_args.end();
     ASTs::iterator first_key_value_it = url_function_args.end();
@@ -2650,12 +2642,12 @@ size_t StorageURL::evalArgsAndCollectHeaders(
 
             for (auto & header_arg : headers_function_args)
             {
-                auto * header_ast = header_arg->as<ASTFunction>();
+                const auto * header_ast = header_arg->as<ASTFunction>();
                 if (!header_ast || header_ast->name != "equals")
                     throw Exception(ErrorCodes::BAD_ARGUMENTS, "Headers argument is incorrect. {}", bad_arguments_error_message);
 
-                auto * header_args_expr = assert_cast<ASTExpressionList *>(header_ast->arguments.get());
-                auto & header_args = header_args_expr->children;
+                const auto * header_args_expr = assert_cast<const ASTExpressionList *>(header_ast->arguments.get());
+                auto header_args = header_args_expr->children;
                 if (header_args.size() != 2)
                     throw Exception(
                         ErrorCodes::BAD_ARGUMENTS,
@@ -2672,10 +2664,6 @@ size_t StorageURL::evalArgsAndCollectHeaders(
                 auto arg_value = ast_literal->as<ASTLiteral>()->value;
                 if (arg_value.getType() != Field::Types::Which::String)
                     throw Exception(ErrorCodes::BAD_ARGUMENTS, "Expected string as header value");
-
-                /// Any header can carry a credential, so a value read from the server configuration stays as written.
-                if (store_values && shouldStoreEvaluatedArgument(header_args[1], context) && !readsServerConfiguration(header_args[1]))
-                    header_args[1] = ast_literal;
 
                 header_entries.emplace_back(arg_name, arg_value.safeGet<String>());
             }
@@ -3197,8 +3185,7 @@ void StorageURL::overrideURLInEngineArgs(
 }
 
 StorageURL::Configuration
-StorageURL::getConfiguration(
-    ASTs & args, const ContextPtr & local_context, const StorageID * table_id, bool is_replayed_definition, bool store_values)
+StorageURL::getConfiguration(ASTs & args, const ContextPtr & local_context, const StorageID * table_id, bool is_replayed_definition)
 {
     StorageURL::Configuration configuration;
     const auto & url_base = local_context->getSettingsRef()[Setting::url_base].value;
@@ -3207,7 +3194,7 @@ StorageURL::getConfiguration(
             args, local_context, true, nullptr, table_id, /* settings= */ nullptr, is_replayed_definition))
     {
         StorageURL::processNamedCollectionResult(configuration, *named_collection);
-        evalArgsAndCollectHeaders(args, configuration.headers, local_context, false, store_values);
+        evalArgsAndCollectHeaders(args, configuration.headers, local_context, false);
 
         /// Resolving the stored `url` against `url_base` replaces it, which could send the stored credentials to another host.
         if (resolveURLBase(configuration.url, url_base) != configuration.url)
@@ -3215,7 +3202,7 @@ StorageURL::getConfiguration(
     }
     else
     {
-        size_t count = evalArgsAndCollectHeaders(args, configuration.headers, local_context, /*evaluate_arguments=*/ true, store_values);
+        size_t count = evalArgsAndCollectHeaders(args, configuration.headers, local_context);
 
         if (count == 0 || count > 3)
             throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH, bad_arguments_error_message);
@@ -3692,8 +3679,7 @@ void registerStorageURL(StorageFactory & factory)
             if (args.storage_def->partition_by)
                 partition_by = args.storage_def->partition_by->clone();
 
-            auto config = StorageURL::getConfiguration(
-                engine_args, context, &args.table_id, is_replayed_definition, /*store_values=*/ isNewTableDefinition(args));
+            auto config = StorageURL::getConfiguration(engine_args, context, &args.table_id, is_replayed_definition);
             const bool use_object_storage
                 = config.http_method.empty()
                 && urlPathHasListableGlobs(config.url);

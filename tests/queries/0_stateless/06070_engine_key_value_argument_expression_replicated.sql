@@ -1,9 +1,8 @@
 -- Tags: zookeeper, no-fasttest
--- Tag no-fasttest: needs the S3, Elasticsearch and BigQuery table engines
+-- Tag no-fasttest: needs the Elasticsearch and BigQuery table engines
 
 -- In a Replicated database every replica runs the CREATE in its own context (its database name, clock and server), and Keeper
--- keeps the definition of the initiator, which a new replica starts from. So a `headers(...)` value or a `key = value` argument
--- stays as written there.
+-- keeps the definition of the initiator, which a new replica starts from. So a `key = value` argument stays as written there.
 
 DROP DATABASE IF EXISTS {CLICKHOUSE_DATABASE_1:Identifier} SYNC;
 DROP DATABASE IF EXISTS {CLICKHOUSE_DATABASE_2:Identifier} SYNC;
@@ -12,18 +11,18 @@ CREATE DATABASE {CLICKHOUSE_DATABASE_1:Identifier} ENGINE = Replicated('/test/' 
 SET distributed_ddl_output_mode = 'none';
 SET use_hive_partitioning = 1, enable_elasticsearch = 1;
 
-CREATE TABLE {CLICKHOUSE_DATABASE_1:Identifier}.t_url (x UInt8)
-    ENGINE = URL('http://127.0.0.1:1/a.csv', 'CSV', headers('X-A' = concat('v_', getMacro('replica'))));
-CREATE TABLE {CLICKHOUSE_DATABASE_1:Identifier}.t_s3 (x UInt8)
-    ENGINE = S3('http://localhost:11111/test/06070.csv', 'NOSIGN', 'CSV', headers('X-A' = hostName()));
+CREATE TABLE {CLICKHOUSE_DATABASE_1:Identifier}.t_es_macro (d JSON)
+    ENGINE = Elasticsearch(url = 'http://127.0.0.1:1', index = concat('v_', getMacro('replica')));
+CREATE TABLE {CLICKHOUSE_DATABASE_1:Identifier}.t_bigquery_host (x Int64)
+    ENGINE = BigQuery(project = 'p', dataset = 'd', table = hostName(), access_token = 'tok');
 CREATE TABLE {CLICKHOUSE_DATABASE_1:Identifier}.t_es (d JSON)
     ENGINE = Elasticsearch(url = 'http://127.0.0.1:1', index = concat('i_', currentDatabase()));
 CREATE TABLE {CLICKHOUSE_DATABASE_1:Identifier}.t_bigquery (x Int64)
     ENGINE = BigQuery(project = 'p', dataset = 'd', table = concat('t_', toString(randConstant())), access_token = 'tok');
-CREATE TABLE {CLICKHOUSE_DATABASE_1:Identifier}.t_now (x UInt8)
-    ENGINE = URL('http://127.0.0.1:1/a.csv', 'CSV', headers('X-A' = toString(now64())));
-CREATE TABLE {CLICKHOUSE_DATABASE_1:Identifier}.t_setting (x UInt8)
-    ENGINE = URL('http://127.0.0.1:1/a.csv', 'CSV', headers('X-A' = if(getSetting('use_hive_partitioning'), 'a', 'b')));
+CREATE TABLE {CLICKHOUSE_DATABASE_1:Identifier}.t_bigquery_now (x Int64)
+    ENGINE = BigQuery(project = 'p', dataset = 'd', table = toString(now64()), access_token = 'tok');
+CREATE TABLE {CLICKHOUSE_DATABASE_1:Identifier}.t_es_setting (d JSON)
+    ENGINE = Elasticsearch(url = 'http://127.0.0.1:1', index = if(getSetting('use_hive_partitioning'), 'a', 'b'));
 
 SELECT name, extract(value, 'ENGINE = [^\n]*') FROM system.zookeeper WHERE path = '/test/' || currentDatabase() || '/rdb/metadata' ORDER BY name;
 

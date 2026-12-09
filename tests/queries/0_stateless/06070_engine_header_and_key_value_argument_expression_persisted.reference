@@ -1,18 +1,10 @@
-create	default	default	default
-attach	default	default	default	system
 t_bigquery	BigQuery(project = \'p\', dataset = \'d\', `table` = \'a\', access_token = \'[HIDDEN]\')
 t_es	Elasticsearch(url = \'http://127.0.0.1:1\', index = \'a\', user = \'u\', \'[HIDDEN]\')
 t_es_identifier	Elasticsearch(url = \'http://127.0.0.1:1\', index = idx)
 secrets shown	0
-t_url: headers('X-ClickHouse-Database' = 'default'))
-t_url_nc: headers('X-ClickHouse-Database' = 'default'))
-t_s3: headers('X-A' = 'a'))
-t_url_query: headers('X-A' = 't'))
-t_s3queue: headers('X-A' = 'a'))
-t_url_literal: headers('X-ClickHouse-Database' = 'default'))
-t_url_macro: headers('Authorization' = concat('Bearer ', getMacro('token_06070')), 'X-B' = toString(getServerSetting('max_table_size_to_drop'))))
 t_es: ENGINE = Elasticsearch(url = 'http://127.0.0.1:1', index = 'a', user = 'u', password = concat('SEC', 'RET'))
 t_bigquery: ENGINE = BigQuery(project = 'p', dataset = 'd', `table` = 'a', access_token = concat('SEC', 'RET'))
 t_es_macro: ENGINE = Elasticsearch(url = 'http://127.0.0.1:1', index = 'i', api_key = getMacro('token_06070'))
 t_bigquery_macro: ENGINE = BigQuery(project = 'p', dataset = 'd', `table` = 't', client_id = 'c', client_secret = getMacro('token_06070'), refresh_token = concat('r', getMacro('token_06070')))
+t_url_headers: ENGINE = URL('http://127.0.0.1:1/a.csv', 'CSV', headers('Authorization' = concat('Bearer ', getMacro('token_06070')), 'X-B' = concat('Bearer ', ( SELECT substitution FROM system.macros WHERE macro = 'token_06070' )), 'X-C' = if(getSetting('use_hive_partitioning'), 'a', 'b')))
 metadata files with a secret: 0

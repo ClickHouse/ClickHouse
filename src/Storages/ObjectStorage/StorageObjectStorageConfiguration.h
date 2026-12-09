@@ -455,9 +455,6 @@ public:
     /// exempts no other check.
     bool arguments_from_stored_definition = false;
 
-    /// Set for a new table definition (`isNewTableDefinition`): evaluated values are written back to the engine arguments.
-    bool is_new_table_definition = false;
-
     /// Set by `initialize` when the arguments come from a named collection.
     bool initialized_from_named_collection = false;
 

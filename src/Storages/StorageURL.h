@@ -476,23 +476,12 @@ public:
     };
 
     static Configuration getConfiguration(
-        ASTs & args,
-        const ContextPtr & context,
-        const StorageID * table_id = nullptr,
-        bool is_replayed_definition = false,
-        bool store_values = false);
+        ASTs & args, const ContextPtr & context, const StorageID * table_id = nullptr, bool is_replayed_definition = false);
 
     /// Does evaluateConstantExpressionOrIdentifierAsLiteral() on all arguments.
     /// If `headers(...)` argument is present, parses it and moves it before the key-value arguments (to the array end if there are none).
     /// Returns number of arguments excluding `headers(...)`.
-    /// If `store_values`, a `headers(...)` value selected by `shouldStoreEvaluatedArgument` that does not call `getMacro` or
-    /// `getServerSetting` is replaced by its literal.
-    static size_t evalArgsAndCollectHeaders(
-        ASTs & url_function_args,
-        HTTPHeaderEntries & header_entries,
-        const ContextPtr & context,
-        bool evaluate_arguments = true,
-        bool store_values = false);
+    static size_t evalArgsAndCollectHeaders(ASTs & url_function_args, HTTPHeaderEntries & header_entries, const ContextPtr & context, bool evaluate_arguments = true);
 
     static void processNamedCollectionResult(Configuration & configuration, const NamedCollection & collection);
 

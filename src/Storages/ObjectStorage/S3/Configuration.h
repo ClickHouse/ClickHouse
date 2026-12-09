@@ -99,9 +99,6 @@ struct S3StorageParsedArguments : private StorageParsedArguments
     /// Key-value arguments that a derived configuration reads itself after `fromAST`, accepted on top of the `s3` ones.
     std::span<const std::string_view> extra_key_value_argument_names;
 
-    /// See `StorageObjectStorageConfiguration::is_new_table_definition`.
-    bool store_values = false;
-
     /// `endpoint_settings_url` receives the URL to select the `<s3>` endpoint section by: the URL as written (after
     /// `url_scheme_mappers`), even when the bucket and the key were taken from a rewritten form of it.
     S3::URI parseURI(const String & url_str, const Settings & settings, String & endpoint_settings_url) const;
