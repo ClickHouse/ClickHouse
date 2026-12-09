@@ -230,7 +230,8 @@ bool MemoryReservation::tryReserveGrowth(const MemoryTracker * memory_tracker, R
     cv.wait(lock, [this] { return enqueued_demand == 0 || kill_reason || fail_reason; });
     throwIfNeeded();
     /// `reserved_size` is a lower bound of the allocation, not memory the query holds, so a growth that fits in it asks for nothing.
-    const ResourceCost floor = std::max(memory_tracker->get(), growth_floor) + bytes;
+    /// The growth already held counts in full: the tracker cannot tell its allocated part from other allocations.
+    const ResourceCost floor = std::max<ResourceCost>(memory_tracker->get(), 0) + growth_bytes + bytes;
     if (const ResourceCost increase = floor - (allocated_size - enqueued_decrease); increase > 0)
     {
         enqueued_demand = increase;
