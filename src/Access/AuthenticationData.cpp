@@ -524,8 +524,7 @@ AuthenticationData AuthenticationData::fromAST(const ASTAuthenticationData & que
                 "system: another authentication method accepting the same credential could bypass the limit",
                 toString(auth_data.getType()));
 
-        /// One element per access type: the form the stored `GRANTS (...)` text is parsed back into, so that a method
-        /// compares equal to itself after a reload. The parser has already replaced deprecated sources (`S3 ON *.*` is `READ, WRITE ON S3`).
+        /// Split per access type to match the reloaded `GRANTS (...)` text, so a method equals itself after a restart.
         AccessRightsElements grants;
         for (const auto & element : query.grants)
         {
