@@ -23,6 +23,7 @@
 #include <Functions/ComparisonNames.h>
 #include <Functions/DateTimeTransforms.h>
 #include <IO/WriteHelpers.h>
+#include <Interpreters/Context.h>
 #include <Interpreters/castColumn.h>
 #include <Interpreters/convertFieldToType.h>
 #include <Functions/FunctionsLogical.h>

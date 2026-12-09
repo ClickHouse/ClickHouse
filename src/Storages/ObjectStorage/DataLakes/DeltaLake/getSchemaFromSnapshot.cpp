@@ -337,19 +337,17 @@ private:
         return physical_name ? std::unique_ptr<std::string>(physical_name) : nullptr;
     }
 
-    static bool hasTypeChanges(const ::CStringMap * metadata)
+    static bool hasTypeChanges(const ::CMetadataMap * metadata, SchemaVisitorData * state)
     {
-        if (!metadata)
-            return false;
-        bool found = false;
-        ::visit_string_map(
-            metadata, &found,
-            [](::NullableCvoid ctx, ::KernelStringSlice key, ::KernelStringSlice)
-            {
-                if (std::string_view(key.ptr, key.len) == "delta.typeChanges")
-                    *static_cast<bool *>(ctx) = true;
-            });
-        return found;
+        std::unique_ptr<std::string> type_changes(static_cast<std::string *>(KernelUtils::unwrapResult(
+            ::get_from_metadata_map(
+                metadata,
+                KernelUtils::toDeltaString("delta.typeChanges"),
+                /* kind_out */ nullptr,
+                KernelUtils::allocateString,
+                state->engine),
+            "get_from_metadata_map")));
+        return type_changes != nullptr;
     }
 
     template <DB::TypeIndex type, bool is_bool = false, bool is_timestamp_ntz = false>
@@ -381,7 +379,7 @@ private:
         SchemaVisitorData::Field field(column_name, std::move(type), nullable, physical_name);
         field.is_bool = is_bool;
         field.is_timestamp_ntz = is_timestamp_ntz;
-        field.has_type_changes = hasTypeChanges(metadata);
+        field.has_type_changes = hasTypeChanges(metadata, state);
         it->second->push_back(std::move(field));
     }
 
