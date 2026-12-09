@@ -443,24 +443,18 @@ struct RefWordSelection
 };
 
 /// Describes how a join output column is read from a `StoredBlock`: directly from `columns[index]`
-/// (`Columns`), or as a `(field_offset, field_size)` slice of the block's row store (`RowStore`).
+/// (`Columns`), or as field `index` of the block's row store layout (`RowStore`).
 struct ColumnAccessIndex
 {
     enum Type : uint8_t { Columns, RowStore };
 
-    ColumnAccessIndex(Type type_, size_t index_, size_t field_offset_ = 0, size_t field_size_ = 0, bool is_nullable_ = false, bool is_string_ = false)
-        : type(type_), index(index_), field_offset(field_offset_), field_size(field_size_), is_nullable(is_nullable_), is_string(is_string_)
+    ColumnAccessIndex(Type type_, size_t index_)
+        : type(type_), index(index_)
     {
     }
 
     Type type;
     size_t index;
-
-    /// Valid only when type is RowStore.
-    size_t field_offset;
-    size_t field_size;
-    bool is_nullable;
-    bool is_string;
 
     bool operator==(const ColumnAccessIndex &) const = default;
 };
@@ -513,7 +507,16 @@ struct GatherColumn
     /// Indexed by block_no; null when no block stores this column as `ColumnReplicated`.
     const GatherRowRemap * remap_by_block = nullptr;
     bool in_row_store = false;
+    size_t emit_bytes = 0;
+    size_t emit_rows = 0;
+    size_t emit_dictionary_bytes = 0;
+    size_t emit_dictionary_values_bytes = 0;
 };
+
+/// `byteSize` of `column` once the join emits it: a `ColumnReplicated` or `ColumnConst`, also below another column, repeats
+/// the average row of its nested column and a `ColumnSparse` its default, where a `LowCardinality` costs its indexes and
+/// each dictionary value they point to once.
+size_t getMaterializedByteSize(const IColumn & column);
 
 /// One column an emit table is asked for. `position` is the column's position in the saved block
 /// sample, which keys the table; `access` says where a stored block keeps it. The destination type
@@ -565,6 +568,13 @@ public:
         /// Owns the shape when no live block resolved one - see `resolveEmitColumns`.
         MutableColumnPtr shape_prototype;
         bool in_row_store = false;
+        /// Logical bytes of this column over the live rows of the stored blocks, and those rows. A `LowCardinality` counts its
+        /// indexes there; its dictionary values count in `emit_dictionary_bytes`, each value the stored rows can point
+        /// to once, and in `emit_dictionary_values_bytes`, one value per index.
+        size_t emit_bytes = 0;
+        size_t emit_rows = 0;
+        size_t emit_dictionary_bytes = 0;
+        size_t emit_dictionary_values_bytes = 0;
     };
 
     /// Registers a stored block, returns its block_no. Throws when the 2^31 limit

@@ -8,7 +8,6 @@
 #include <Common/HashTable/Hash.h>
 #include <Common/ProfileEvents.h>
 #include <Common/ElapsedTimeProfileEventIncrement.h>
-#include <Common/SipHash.h>
 #include <Common/typeid_cast.h>
 #include <absl/container/flat_hash_map.h>
 #include <shared_mutex>
@@ -106,7 +105,7 @@ void CombinedPatchBuilder::build()
     }
 
     for (size_t i = 0; i < all_patch_blocks.size(); ++i)
-        versions[i] = &getColumnUInt64Data(all_patch_blocks[i], PartDataVersionColumn::name);
+        versions[i] = &getColumnUInt64Data(std::as_const(all_patch_blocks[i]), PartDataVersionColumn::name);
 
     enum class RowOp
     {
@@ -225,7 +224,7 @@ IColumn::Patch CombinedPatchBuilder::createPatchForColumn(
         IColumn::Patch::Source source =
         {
             .column = *source_col,
-            .versions = getColumnUInt64Data(patch_block, PartDataVersionColumn::name),
+            .versions = getColumnUInt64Data(std::as_const(patch_block), PartDataVersionColumn::name),
         };
 
         sources.push_back(std::move(source));
@@ -263,21 +262,6 @@ bool canApplyPatchesRaw(const PatchesIndices & patches)
     return true;
 }
 
-/// Identifies a set of updated columns in the map of patches to apply.
-UInt128 getNamesHash(const Names & names)
-{
-    SipHash hash;
-    hash.update(names.size());
-
-    for (const auto & name : names)
-    {
-        hash.update(name.size());
-        hash.update(name.data(), name.size());
-    }
-
-    return hash.get128();
-}
-
 PatchIndicesPtr applyPatchMerge(const Block & result_block, const Block & patch_block, const PatchPartInfoForReader & patch)
 {
     if (patch.source_parts.size() != 1)
@@ -295,11 +279,11 @@ PatchIndicesPtr applyPatchMerge(const Block & result_block, const Block & patch_
     ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::BuildPatchesMergeMicroseconds);
 
     const auto & patch_name_column = assert_cast<const ColumnLowCardinality &>(*patch_block.getByName("_part").column);
-    const auto & patch_offset_data = getColumnUInt64Data(patch_block, "_part_offset");
-    const auto & result_offset_data = getColumnUInt64Data(result_block, "_part_offset");
+    const auto & patch_offset_data = getColumnUInt64Data(std::as_const(patch_block), "_part_offset");
+    const auto & result_offset_data = getColumnUInt64Data(std::as_const(result_block), "_part_offset");
 
     UInt64 first_result_offset = result_offset_data[0];
-    UInt64 last_result_offset = result_offset_data[num_rows - 1];
+    UInt64 last_result_offset = result_offset_data[static_cast<ssize_t>(num_rows) - 1];
 
     auto [patch_begin, patch_end] = getPartNameOffsetRange(
         patch_name_column,
@@ -532,8 +516,8 @@ void applyPatchesToBlockLegacy(
     const std::vector<PatchReadResultToApply> & patch_read_results,
     UInt64 source_data_version)
 {
-    /// Combine patches that update the same set of columns, keyed by the hash of the set.
-    std::unordered_map<UInt128, PatchesIndices, UInt128TrivialHash> patches_indices;
+    /// Combine patches that update the same set of columns.
+    std::unordered_map<Names, PatchesIndices, NamesHash> patches_indices;
 
     for (const auto & [patch, read_result, updated_columns] : patch_read_results)
     {
@@ -547,22 +531,20 @@ void applyPatchesToBlockLegacy(
 
                 if (!patch_indices->empty())
                 {
-                    auto columns_hash = getNamesHash(updated_columns);
-                    patches_indices[columns_hash].push_back(std::move(patch_indices));
+                    patches_indices[updated_columns].push_back(std::move(patch_indices));
                 }
                 break;
             }
             case PatchMode::Join:
             {
                 const auto & patch_data = typeid_cast<const PatchJoinReadResult &>(*read_result);
-                auto columns_hash = getNamesHash(updated_columns);
 
                 for (const auto & entry : patch_data.entries)
                 {
                     auto patch_indices = applyPatchJoin(result_block, *entry);
 
                     if (!patch_indices->empty())
-                        patches_indices[columns_hash].push_back(std::move(patch_indices));
+                        patches_indices[updated_columns].push_back(std::move(patch_indices));
                 }
                 break;
             }
@@ -574,10 +556,11 @@ void applyPatchesToBlockLegacy(
         }
     }
 
-    for (const auto & [_, patches] : patches_indices)
+    for (const auto & [updated_columns, patches] : patches_indices)
     {
         ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::ApplyPatchesMicroseconds);
-        auto updated_header = getUpdatedHeader(patches);
+        NameSet updated_columns_set(updated_columns.begin(), updated_columns.end());
+        auto updated_header = getUpdatedHeader(patches, &updated_columns_set);
 
         if (canApplyPatchesRaw(patches))
             applyPatchesIndices(result_block, versions_block, patches, updated_header, source_data_version);

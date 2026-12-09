@@ -3,6 +3,7 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Columns/ColumnConst.h>
+#include <Columns/ColumnNullable.h>
 #include <Columns/ColumnSet.h>
 #include <Common/FieldVisitorToString.h>
 #include <Common/HiddenSecret.h>
@@ -24,6 +25,7 @@
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/QueryPlanFormat.h>
 #include <Processors/QueryPlan/BuildRuntimeFilterStep.h>
+#include <Processors/QueryPlan/ReadFromDictionaryStep.h>
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
 #include <Processors/QueryPlan/ReadFromMemoryStorageStep.h>
 #include <Processors/QueryPlan/ReadFromPreparedSource.h>
@@ -209,6 +211,22 @@ namespace QueryPlanFormat
             return std::nullopt;
         }
 
+        /// Whether `IColumn::get` would reach a `Nothing` value in `column`, which has no `Field`.
+        bool hasNothingValue(const IColumn & column)
+        {
+            if (column.isDummy())
+                return !column.empty();
+            if (const auto * nullable = typeid_cast<const ColumnNullable *>(&column))
+            {
+                /// `ColumnNullable::get` reads nothing of a NULL row.
+                const auto & null_map = nullable->getNullMapData();
+                return std::ranges::find(null_map, 0) != null_map.end() && hasNothingValue(nullable->getNestedColumn());
+            }
+            bool found = false;
+            column.forEachSubcolumn([&](const IColumn::WrappedPtr & subcolumn) { found = found || hasNothingValue(*subcolumn); });
+            return found;
+        }
+
         String formatConstant(const ActionsDAG::Node * node)
         {
             /// A masked secret constant must render as `[HIDDEN]`, never as the value held in its
@@ -229,13 +247,16 @@ namespace QueryPlanFormat
 
             /// node->column is a size-0 ColumnConst; read the value from its data column.
             const auto & data_col = node->column->getDataColumnPtr();
+            if (hasNothingValue(*data_col))
+                return node->result_name;
+
             WhichDataType data_type(node->result_type);
 
             if (data_type.isDateOrDate32OrTimeOrTime64OrDateTimeOrDateTime64())
             {
                 WriteBufferFromOwnString buf;
                 writeChar('\'', buf);
-                node->result_type->getDefaultSerialization()->serializeText(*data_col, 0, buf, {});
+                node->result_type->getDefaultSerialization()->serializeText(*data_col, 0, buf, getDefaultFormatSettings());
                 writeChar('\'', buf);
                 return buf.str();
             }
@@ -570,10 +591,7 @@ namespace QueryPlanFormat
 
         for (const auto & func : window_description.window_functions)
         {
-            String pretty;
-
-            if (func.aggregate_function)
-                pretty += func.aggregate_function->getName();
+            String pretty = func.getFunctionName();
 
             pretty += '(';
             for (size_t i = 0; i < func.argument_names.size(); ++i)
@@ -616,6 +634,8 @@ namespace QueryPlanFormat
                 return static_cast<const ReadFromParallelRemoteReplicasStep *>(node->step.get())->getStorageID().getFullNameNotQuoted();
             if (step_name == "ReadFromStorage")
                 return static_cast<const ReadFromStorageStep *>(node->step.get())->getStorage()->getStorageID().getFullNameNotQuoted();
+            if (step_name == "ReadFromDictionary")
+                return static_cast<const ReadFromDictionaryStep *>(node->step.get())->getStorage()->getStorageID().getFullNameNotQuoted();
             if (step_name == "ReadFromMemoryStorage")
                 return static_cast<const ReadFromMemoryStorageStep *>(node->step.get())->getStorage()->getStorageID().getFullNameNotQuoted();
             if (step_name == "ReadFromTable")
@@ -638,10 +658,12 @@ namespace QueryPlanFormat
         PrettyRuntimeFilterNameMap & runtime_filter_names,
         PrettySetNameMap & subquery_set_names,
         PerPlanColumnMaps & per_plan_columns,
+        bool only_built_child_plans,
         FragmentWalk * fragment_walk = nullptr)
     {
         for (auto it = node->children.rbegin(); it != node->children.rend(); ++it)
-            buildPrettyNamesForNode(*it, pretty_names, runtime_filter_names, subquery_set_names, per_plan_columns, fragment_walk);
+            buildPrettyNamesForNode(
+                *it, pretty_names, runtime_filter_names, subquery_set_names, per_plan_columns, only_built_child_plans, fragment_walk);
 
         /// Continue into the fragment that sends to a receive step, so that the fragments are walked in the order of the
         /// plan before the cut, as plain `EXPLAIN` walks it, and in the same naming scope.
@@ -652,11 +674,13 @@ namespace QueryPlanFormat
                 const auto * sending_plan = it->second;
                 if (fragment_walk->visited.insert(sending_plan).second && sending_plan->getRootNode())
                     buildPrettyNamesForNode(
-                        sending_plan->getRootNode(), pretty_names, runtime_filter_names, subquery_set_names, per_plan_columns, fragment_walk);
+                        sending_plan->getRootNode(), pretty_names, runtime_filter_names, subquery_set_names, per_plan_columns,
+                        only_built_child_plans, fragment_walk);
             }
         }
 
-        for (auto * child_plan : node->step->getChildPlans(/*for_explain=*/ true))
+        for (auto * child_plan :
+            only_built_child_plans ? node->step->getBuiltChildPlans() : node->step->getChildPlans(/*for_explain=*/ true))
         {
             if (child_plan && child_plan->getRootNode())
             {
@@ -667,7 +691,8 @@ namespace QueryPlanFormat
                 /// so they stay shared across the whole tree.
                 auto & child_columns = per_plan_columns[child_plan];
                 buildPrettyNamesForNode(
-                    child_plan->getRootNode(), child_columns, runtime_filter_names, subquery_set_names, per_plan_columns, fragment_walk);
+                    child_plan->getRootNode(), child_columns, runtime_filter_names, subquery_set_names, per_plan_columns,
+                    only_built_child_plans, fragment_walk);
             }
         }
 
@@ -794,7 +819,7 @@ namespace QueryPlanFormat
         return result;
     }
 
-    PrettyNamesPerPlan buildPrettyNamesPerPlan(const QueryPlan & plan)
+    PrettyNamesPerPlan buildPrettyNamesPerPlan(const QueryPlan & plan, bool only_built_child_plans)
     {
         /// Runtime-filter and subquery-set names are global ids; keep them shared across the whole tree
         /// so their numbering stays consistent regardless of plan boundaries. Only column names are scoped.
@@ -806,7 +831,7 @@ namespace QueryPlanFormat
         auto & top_columns = per_plan_columns[&plan];
         auto * root = plan.getRootNode();
         if (root)
-            buildPrettyNamesForNode(root, top_columns, runtime_filter_names, subquery_set_names, per_plan_columns);
+            buildPrettyNamesForNode(root, top_columns, runtime_filter_names, subquery_set_names, per_plan_columns, only_built_child_plans);
 
         return makePrettyNamesPerPlan(std::move(per_plan_columns), runtime_filter_names, subquery_set_names);
     }
@@ -823,7 +848,8 @@ namespace QueryPlanFormat
         for (const auto * plan : fragment_plans)
             if (fragment_walk.visited.insert(plan).second && plan->getRootNode())
                 buildPrettyNamesForNode(
-                    plan->getRootNode(), fragment_columns, runtime_filter_names, subquery_set_names, per_plan_columns, &fragment_walk);
+                    plan->getRootNode(), fragment_columns, runtime_filter_names, subquery_set_names, per_plan_columns,
+                    /*only_built_child_plans=*/ false, &fragment_walk);
 
         for (const auto * plan : fragment_plans)
             per_plan_columns[plan] = fragment_columns;

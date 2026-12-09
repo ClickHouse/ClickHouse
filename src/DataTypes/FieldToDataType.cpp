@@ -24,6 +24,19 @@ namespace ErrorCodes
     extern const int NOT_IMPLEMENTED;
 }
 
+namespace
+{
+
+template <typename DataType, typename... Args>
+const DataTypePtr & getOrCreateType(DataTypePtr & type, Args &&... args)
+{
+    if (!type)
+        type = std::make_shared<DataType>(std::forward<Args>(args)...);
+    return type;
+}
+
+}
+
 template <LeastSupertypeOnError on_error>
 DataTypePtr FieldToDataType<on_error>::operator() (const Null &) const
 {
@@ -33,26 +46,27 @@ DataTypePtr FieldToDataType<on_error>::operator() (const Null &) const
 template <LeastSupertypeOnError on_error>
 DataTypePtr FieldToDataType<on_error>::operator() (const UInt64 & x) const
 {
-    if (x <= std::numeric_limits<UInt8>::max()) return std::make_shared<DataTypeUInt8>();
-    if (x <= std::numeric_limits<UInt16>::max()) return std::make_shared<DataTypeUInt16>();
-    if (x <= std::numeric_limits<UInt32>::max()) return std::make_shared<DataTypeUInt32>();
-    if (x <= std::numeric_limits<Int64>::max()) return std::make_shared<DataTypeUInt64>(/*unsigned_can_be_signed=*/true);
-    return std::make_shared<DataTypeUInt64>();
+    if (x <= std::numeric_limits<UInt8>::max()) return getOrCreateType<DataTypeUInt8>(uint8_type);
+    if (x <= std::numeric_limits<UInt16>::max()) return getOrCreateType<DataTypeUInt16>(uint16_type);
+    if (x <= std::numeric_limits<UInt32>::max()) return getOrCreateType<DataTypeUInt32>(uint32_type);
+    if (x <= std::numeric_limits<Int64>::max())
+        return getOrCreateType<DataTypeUInt64>(uint64_can_be_signed_type, /*unsigned_can_be_signed=*/true);
+    return getOrCreateType<DataTypeUInt64>(uint64_type);
 }
 
 template <LeastSupertypeOnError on_error>
 DataTypePtr FieldToDataType<on_error>::operator() (const Int64 & x) const
 {
-    if (x <= std::numeric_limits<Int8>::max() && x >= std::numeric_limits<Int8>::min()) return std::make_shared<DataTypeInt8>();
-    if (x <= std::numeric_limits<Int16>::max() && x >= std::numeric_limits<Int16>::min()) return std::make_shared<DataTypeInt16>();
-    if (x <= std::numeric_limits<Int32>::max() && x >= std::numeric_limits<Int32>::min()) return std::make_shared<DataTypeInt32>();
-    return std::make_shared<DataTypeInt64>();
+    if (x <= std::numeric_limits<Int8>::max() && x >= std::numeric_limits<Int8>::min()) return getOrCreateType<DataTypeInt8>(int8_type);
+    if (x <= std::numeric_limits<Int16>::max() && x >= std::numeric_limits<Int16>::min()) return getOrCreateType<DataTypeInt16>(int16_type);
+    if (x <= std::numeric_limits<Int32>::max() && x >= std::numeric_limits<Int32>::min()) return getOrCreateType<DataTypeInt32>(int32_type);
+    return getOrCreateType<DataTypeInt64>(int64_type);
 }
 
 template <LeastSupertypeOnError on_error>
 DataTypePtr FieldToDataType<on_error>::operator() (const Float64 &) const
 {
-    return std::make_shared<DataTypeFloat64>();
+    return getOrCreateType<DataTypeFloat64>(float64_type);
 }
 
 template <LeastSupertypeOnError on_error>
@@ -80,6 +94,19 @@ DataTypePtr FieldToDataType<on_error>::operator() (const Int256 &) const
 }
 
 template <LeastSupertypeOnError on_error>
+DataTypePtr FieldToDataType<on_error>::operator() (const UInt512 &) const
+{
+    return std::make_shared<DataTypeUInt512>();
+}
+
+template <LeastSupertypeOnError on_error>
+DataTypePtr FieldToDataType<on_error>::operator() (const Int512 &) const
+{
+    return std::make_shared<DataTypeInt512>();
+}
+
+
+template <LeastSupertypeOnError on_error>
 DataTypePtr FieldToDataType<on_error>::operator() (const UUID &) const
 {
     return std::make_shared<DataTypeUUID>();
@@ -100,7 +127,7 @@ DataTypePtr FieldToDataType<on_error>::operator() (const IPv6 &) const
 template <LeastSupertypeOnError on_error>
 DataTypePtr FieldToDataType<on_error>::operator() (const String &) const
 {
-    return std::make_shared<DataTypeString>();
+    return getOrCreateType<DataTypeString>(string_type);
 }
 
 template <LeastSupertypeOnError on_error>
@@ -132,6 +159,13 @@ DataTypePtr FieldToDataType<on_error>::operator() (const DecimalField<Decimal256
 }
 
 template <LeastSupertypeOnError on_error>
+DataTypePtr FieldToDataType<on_error>::operator() (const DecimalField<Decimal512> & x) const
+{
+    using Type = DataTypeDecimal<Decimal512>;
+    return std::make_shared<Type>(Type::maxPrecision(), x.getScale());
+}
+
+template <LeastSupertypeOnError on_error>
 DataTypePtr FieldToDataType<on_error>::operator() (const Decimal32 &, UInt32 scale) const
 {
     using Type = DataTypeDecimal<Decimal32>;
@@ -156,6 +190,13 @@ template <LeastSupertypeOnError on_error>
 DataTypePtr FieldToDataType<on_error>::operator() (const Decimal256 &, UInt32 scale) const
 {
     using Type = DataTypeDecimal<Decimal256>;
+    return std::make_shared<Type>(Type::maxPrecision(), scale);
+}
+
+template <LeastSupertypeOnError on_error>
+DataTypePtr FieldToDataType<on_error>::operator() (const Decimal512 &, UInt32 scale) const
+{
+    using Type = DataTypeDecimal<Decimal512>;
     return std::make_shared<Type>(Type::maxPrecision(), scale);
 }
 

@@ -51,6 +51,7 @@ public:
         size_t max_bytes_in_block_before_external_sort = 0;
         size_t max_bytes_in_query_before_external_sort = 0;
 
+        size_t max_external_merge_fan_in = 64;
         size_t min_free_disk_space = 0;
         size_t max_block_bytes = 0;
         size_t read_in_order_use_buffering = 0;
@@ -62,7 +63,7 @@ public:
         explicit Settings(size_t max_block_size_);
         explicit Settings(const QueryPlanSerializationSettings & settings);
 
-        void updatePlanSettings(QueryPlanSerializationSettings & settings) const;
+        void updatePlanSettings(QueryPlanSerializationSettings & settings, UInt64 version) const;
 
         bool operator==(const Settings & other) const = default;
     };
@@ -112,6 +113,8 @@ public:
 
     [[nodiscard]] const SortDescription & getSortDescription() const override { return result_description; }
 
+    [[nodiscard]] VectorWithMemoryTracking<ColumnsToSubcolumns> getNeededSubcolumns(const ColumnsToSubcolumns & needed) const override;
+
     [[nodiscard]] bool hasPartitions() const { return !partition_by_description.empty(); }
     [[nodiscard]] const SortDescription & getPartitionByDescription() const { return partition_by_description; }
     [[nodiscard]] Names getPartitionByColumnNames() const;
@@ -124,6 +127,11 @@ public:
     void skipScatterByPartition() { skip_scatter_by_partition = true; }
 
     [[nodiscard]] bool isSortingForMergeJoin() const { return is_sorting_for_merge_join; }
+
+    /// The sorting before a `WindowStep`. `partition_by_description` does not tell it: the planners leave it empty
+    /// for a window without `PARTITION BY` and for keys that cannot be hash-scattered.
+    [[nodiscard]] bool isWindowSorting() const { return is_window_sorting; }
+    void setWindowSorting() { is_window_sorting = true; }
 
     [[nodiscard]] bool isPartialTopN() const { return is_partial_top_n; }
     void setPartialTopN() { is_partial_top_n = true; }
@@ -183,7 +191,25 @@ public:
     void setTopKThresholdTracker(TopKThresholdTrackerPtr threshold_tracker_) { threshold_tracker = threshold_tracker_; }
     [[nodiscard]] bool hasTopKThresholdTracker() const { return threshold_tracker != nullptr; }
 
-    void updateLimitByHint(Names limit_by_columns_, UInt64 limit_by_group_length_, bool limit_by_always_read_till_end_);
+    void updateLimitByHint(
+        Names limit_by_columns_,
+        UInt64 limit_by_length_,
+        UInt64 limit_by_offset_,
+        UInt64 limit_by_outer_limit_,
+        bool limit_by_always_read_till_end_);
+
+    /// True when `transformPipeline` will attach the per-stream `LIMIT BY` pre-filter for the
+    /// order this step currently has. A `FinishSorting` that still has to sort a suffix skips the
+    /// pre-filter, because applying `LIMIT BY` before the final order is known could drop the
+    /// wrong rows. See `addPerStreamLimitByIfNeeded` and `transformPipeline`.
+    [[nodiscard]] bool willAddPerStreamLimitBy() const
+    {
+        if (limit_by_columns.empty())
+            return false;
+        if (type == Type::FinishSorting)
+            return prefix_description.size() >= result_description.size();
+        return true;
+    }
 
     [[nodiscard]] VectorWithMemoryTracking<size_t> getStepGroups() const override;
     [[nodiscard]] String getStepGroupName(size_t group) const override;
@@ -208,7 +234,8 @@ private:
     void mergingSorted(
         QueryPipelineBuilder & pipeline,
         const SortDescription & result_sort_desc,
-        UInt64 limit_);
+        UInt64 limit_,
+        UInt64 read_ahead_limit);
     void finishSorting(
         QueryPipelineBuilder & pipeline,
         const SortDescription & input_sort_desc,
@@ -235,6 +262,10 @@ private:
     /// See `findQueryForParallelReplicas`
     bool is_sorting_for_merge_join = false;
 
+    /// See `isWindowSorting`. It only tells the optimizer what the sort is for, but it is serialized: a worker
+    /// optimizes its deserialized fragment again and must restrict reading in order the same way.
+    bool is_window_sorting = false;
+
     /// A distributed plan can split a top-N sort in two stages: each node keeps its local
     /// top `limit` rows, and a limit above keeps the global top `limit` of the merged result.
     /// This flag marks the first stage. It only tells the optimizer what the sort is for (like
@@ -253,6 +284,8 @@ private:
     /// See `pushLimitByIntoSort`. Empty means no hint.
     Names limit_by_columns;
     UInt64 limit_by_group_length = 0;
+    UInt64 limit_by_group_offset = 0;
+    UInt64 limit_by_outer_limit = 0;
     bool limit_by_always_read_till_end = false;
 
     Processors scatter_stage;
