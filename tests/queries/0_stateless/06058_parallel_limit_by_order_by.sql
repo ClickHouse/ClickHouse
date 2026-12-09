@@ -3,8 +3,9 @@
 -- group in it, and merges the partitions in the order of the sorting. A small cache of the keys seen last
 -- drops rows twice: before the sort of a stream, the rows that cannot be among the first rows of their group,
 -- by the best values of the first sort column for each key, and in the scatter, every row of a key after its
--- first ones on the sorted stream. The queries return the keys and the sort values, which do not depend on
--- the choice among equal values, and they equal those of the serial `LIMIT BY`, which the reference holds.
+-- first ones on the sorted stream, which the per-stream `LIMIT BY` hint drops instead when the order starts
+-- with the keys. The queries return the keys and the sort values, which do not depend on the choice among
+-- equal values, and they equal those of the serial `LIMIT BY`, which the reference holds.
 
 SET allow_parallel_limit_by = 1, max_threads = 4, max_block_size = 1024;
 -- The free-memory limit would lower the stream count on a loaded server, and one stream is not scattered.
@@ -97,15 +98,32 @@ SELECT 'renamed key', count() FROM (EXPLAIN SELECT k AS key, u64 FROM limit_by_o
 WHERE explain LIKE '%Merge sorted partitions of LIMIT BY%';
 SELECT 'keys lead the order', count() FROM (EXPLAIN SELECT k, u64 FROM limit_by_order ORDER BY k, u64 LIMIT 1 BY k)
 WHERE explain LIKE '%Merge sorted partitions of LIMIT BY%';
--- Every partition limits its groups once: the `LIMIT BY` above the sorting replaces the per-stream limit of
--- the sorted streams. With parallel replicas, the initiator also limits the stream of every replica before it
--- merges them, so the plan is checked on a local read.
-SELECT 'one limit per partition', count() FROM (EXPLAIN PIPELINE SELECT k, u64 FROM limit_by_order ORDER BY k, u64 LIMIT 1 BY k
+-- When the order starts with the keys, the per-stream `LIMIT BY` hint keeps the first rows of every group on
+-- every sorted stream before the scatter, so the scatter needs no cache, and every partition limits its
+-- groups again. Without the hint, the scatter counts the rows of every key instead. With parallel replicas,
+-- the initiator also limits the stream of every replica before it merges them, so the plans are checked on a
+-- local read.
+SELECT 'limit before the scatter', count() FROM (EXPLAIN PIPELINE SELECT k, u64 FROM limit_by_order ORDER BY k, u64 LIMIT 1 BY k
 SETTINGS query_plan_push_limit_by_into_sort = 1, enable_parallel_replicas = 0) WHERE explain LIKE '%LimitBySortedStreamTransform%';
+SELECT 'without the hint', count() FROM (EXPLAIN PIPELINE SELECT k, u64 FROM limit_by_order ORDER BY k, u64 LIMIT 1 BY k
+SETTINGS query_plan_push_limit_by_into_sort = 0, enable_parallel_replicas = 0) WHERE explain LIKE '%LimitBySortedStreamTransform%';
 SELECT 'computed key', count() FROM (EXPLAIN SELECT k, u64 FROM limit_by_order ORDER BY u64 LIMIT 1 BY k + 1)
 WHERE explain LIKE '%Merge sorted partitions of LIMIT BY%';
 SELECT 'read in order', count() FROM (EXPLAIN SELECT k, u64 FROM limit_by_order ORDER BY id LIMIT 1 BY k
 SETTINGS optimize_read_in_order = 1, optimize_sorting_by_input_stream_properties = 1) WHERE explain LIKE '%Merge sorted partitions of LIMIT BY%';
+-- A table read in an order that starts with the keys is not partitioned: every stream keeps the first rows of
+-- its groups exactly, and the merge of the streams holds only a block of each. Parallel replicas do not read
+-- in order, so the plan is checked on a local read.
+SELECT 'read in order, keys lead', count() FROM (EXPLAIN SELECT id, u64 FROM limit_by_order ORDER BY id LIMIT 1 BY id
+SETTINGS optimize_read_in_order = 1, optimize_sorting_by_input_stream_properties = 1, enable_parallel_replicas = 0)
+WHERE explain LIKE '%Merge sorted partitions of LIMIT BY%';
+-- With one thread, the partitions would run one after another.
+SELECT 'one thread', count() FROM (EXPLAIN SELECT k, u64 FROM limit_by_order ORDER BY u64 LIMIT 1 BY k SETTINGS max_threads = 1)
+WHERE explain LIKE '%Merge sorted partitions of LIMIT BY%';
+-- An input of one stream is spread over all threads before the sort.
+SELECT 'one stream', count(), sum(cityHash64(k, o)) FROM (SELECT number % 100 AS k, cityHash64(number) AS o FROM numbers(20000) ORDER BY o LIMIT 2 BY k);
+SELECT 'one stream scattered', count() FROM (EXPLAIN PIPELINE SELECT number % 100 AS k, cityHash64(number) AS o FROM numbers(20000) ORDER BY o LIMIT 2 BY k)
+WHERE explain LIKE '%ScatterByPartitionTransform%';
 -- `max_rows_to_sort` and `max_bytes_to_sort` count the rows of every input stream before the scatter, as
 -- without the partitions. The sorting is still partitioned, the same query exceeds the limit with and without
 -- the partitions, and `sort_overflow_mode = 'break'` stops reading instead of failing.

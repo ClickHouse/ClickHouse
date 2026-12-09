@@ -29,9 +29,14 @@ the cache counts the rows of a read in the sort order	1
 partitioned	1
 renamed key	1
 keys lead the order	1
-one limit per partition	1
+limit before the scatter	2
+without the hint	1
 computed key	1
 read in order	1
+read in order, keys lead	0
+one thread	0
+one stream	200	11772418665994232366
+one stream scattered	1
 size limits	1
 break	100
 outer LIMIT	0

@@ -80,12 +80,11 @@ ORDER BY number ASC
 Expression (Project names)
   Sorting (Sorting for ORDER BY)
     Expression ((Before ORDER BY + (Projection + (Change column names to column identifiers + Project names))))
-      Expression (Before LIMIT BY)
-        Sorting (Merge sorted partitions of LIMIT BY)
-          LimitBy
-            Sorting (Sorting for ORDER BY)
-              Expression ((Before ORDER BY + (Projection + (Change column names to column identifiers + (Project names + (Before ORDER BY + (Projection + Change column names to column identifiers)))))))
-                ReadFromSystemNumbers
+      LimitBy
+        Expression (Before LIMIT BY)
+          Sorting (Sorting for ORDER BY)
+            Expression ((Before ORDER BY + (Projection + (Change column names to column identifiers + (Project names + (Before ORDER BY + (Projection + Change column names to column identifiers)))))))
+              ReadFromSystemNumbers
 -- execute
 0
 1

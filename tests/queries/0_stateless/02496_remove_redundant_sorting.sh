@@ -4,7 +4,9 @@ CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CURDIR"/../shell_config.sh
 
-CLICKHOUSE_CLIENT="$CLICKHOUSE_CLIENT --explain_query_plan_default=legacy"
+# Parallel `LIMIT BY` would partition the sorting below a `LIMIT BY` depending on the number of threads, while
+# the plans check which sortings remain.
+CLICKHOUSE_CLIENT="$CLICKHOUSE_CLIENT --explain_query_plan_default=legacy --allow_parallel_limit_by=0"
 DISABLE_OPTIMIZATION="SET query_plan_optimize_join_order_randomize=0;SET query_plan_remove_redundant_sorting=0"
 ENABLE_OPTIMIZATION="SET query_plan_optimize_join_order_randomize=0;SET query_plan_remove_redundant_sorting=1"
 

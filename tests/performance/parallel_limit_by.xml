@@ -14,7 +14,8 @@
          (`SearchPhrase`, mostly empty); `Nullable`, `LowCardinality(String)` and two-column keys; sort
          columns of the types `String` (with shared prefixes, and with two keys), `Float64`, `Decimal128`,
          `Nullable` and `LowCardinality(String)`; a first sort column on which every row ties; and rows that
-         arrive in the reverse of the sort order. The streams need no sort when the table is read in the order
+         arrive in the reverse of the sort order. An input of a single stream, here `numbers`, is spread over
+         all threads before the sort, where one thread sorted every row before. The streams need no sort when the table is read in the order
          of the `ORDER BY`, where one thread merged and limited every row before. The sorting is also
          scattered when a `LIMIT BY` key is an expression (here the domain of a URL), and when the `ORDER BY`
          starts with the `LIMIT BY` keys (here few groups). When the table is read in the order of the
@@ -42,6 +43,7 @@
     <query>SELECT count(), sum(length(URL)) FROM (SELECT RegionID, URL, toLowCardinality(SearchPhrase) AS p FROM hits_10m_single ORDER BY p LIMIT 2 OFFSET 1 BY RegionID) FORMAT Null</query>
     <query>SELECT count(), sum(k) FROM (SELECT number % 2 AS k FROM numbers_mt(8000000) ORDER BY intDiv(number, 100000000), cityHash64(number) LIMIT 2 OFFSET 1 BY k) FORMAT Null</query>
     <query>SELECT count(), sum(ts) FROM (SELECT number % 2 AS k, number AS ts FROM numbers_mt(100000000) ORDER BY ts DESC LIMIT 2 OFFSET 1 BY k) FORMAT Null</query>
+    <query>SELECT count(), sum(o) FROM (SELECT number % 100000 AS k, intHash64(number) AS o FROM numbers(5000000) ORDER BY o LIMIT 2 OFFSET 1 BY k) FORMAT Null</query>
     <query>SELECT count(), sum(length(URL)) FROM (SELECT RegionID, URL FROM hits_10m_single ORDER BY CounterID, EventDate LIMIT 2 OFFSET 1 BY RegionID) FORMAT Null</query>
     <query>SELECT count() FROM (SELECT URL, EventTime FROM hits_10m_single ORDER BY EventTime DESC LIMIT 2 OFFSET 1 BY domain(URL)) FORMAT Null</query>
     <query>SELECT count(), sum(length(URL)) FROM (SELECT RegionID, URL, EventTime FROM hits_10m_single ORDER BY RegionID, EventTime DESC LIMIT 2 OFFSET 1 BY RegionID) FORMAT Null</query>
