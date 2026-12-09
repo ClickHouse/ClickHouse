@@ -93,6 +93,10 @@ class Handler(BaseHTTPRequestHandler):
                 tables[(parts[2], request['name'])] = {
                     'metadata-location': location + '/metadata/v1.metadata.json',
                     'metadata': {'format-version': 2, 'table-uuid': str(uuid.uuid5(uuid.NAMESPACE_URL, location)), 'location': location,
+                                 'last-sequence-number': 0, 'last-updated-ms': 1700000000000,
+                                 'last-column-id': max(field['id'] for field in request['schema']['fields']),
+                                 'default-spec-id': 0, 'partition-specs': [{'spec-id': 0, 'fields': []}], 'last-partition-id': 999,
+                                 'default-sort-order-id': 0, 'sort-orders': [{'order-id': 0, 'fields': []}],
                                  'current-schema-id': 0, 'schemas': [request['schema']]}}
                 return self.reply(200, tables[(parts[2], request['name'])])
             if len(parts) == 5 and parts[:2] == ['v1', 'namespaces'] and parts[3] == 'tables' and (parts[2], parts[4]) in tables:
