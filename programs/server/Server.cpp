@@ -801,6 +801,41 @@ std::vector<UsersWithoutPasswordWarning::Listener> getUserListeners(
 std::atomic_bool keeper_http_control_was_started = false;
 #endif
 
+/// Whether a composable endpoint of the `protocols` section speaks the interserver protocol. Its type is found by walking
+/// the `impl` chain, as in `buildProtocolStackFromConfig`.
+bool hasInterserverProtocol(const Poco::Util::AbstractConfiguration & config)
+{
+    if (!config.has("protocols"))
+        return false;
+
+    Poco::Util::AbstractConfiguration::Keys protocols;
+    config.keys("protocols", protocols);
+
+    for (const auto & protocol : protocols)
+    {
+        std::string conf_name = "protocols." + protocol;
+        std::string prefix = conf_name + ".";
+        std::unordered_set<std::string> pset {conf_name};
+        while (true)
+        {
+            if (config.getString(prefix + "type", "") == "interserver")
+                return true;
+
+            if (!config.has(prefix + "impl"))
+                break;
+
+            conf_name = "protocols." + config.getString(prefix + "impl");
+            prefix = conf_name + ".";
+
+            /// A malformed loop is rejected when the stack is built; here we just stop to avoid spinning.
+            if (!pset.insert(conf_name).second)
+                break;
+        }
+    }
+
+    return false;
+}
+
 /// Tells the access control whether the interserver interface and the Keeper interface of this server accept connections
 /// without credentials. While they do, remote sources are restricted, see `ContextAccess::checkRemoteSourcesAllowed`.
 void updateInterfacesWithoutCredentials(const Poco::Util::AbstractConfiguration & config, const ContextMutablePtr & global_context)
@@ -808,7 +843,8 @@ void updateInterfacesWithoutCredentials(const Poco::Util::AbstractConfiguration 
     auto & access_control = global_context->getAccessControl();
 
     const bool has_interserver_interface
-        = !config.getString("interserver_http_port", "").empty() || !config.getString("interserver_https_port", "").empty();
+        = !config.getString("interserver_http_port", "").empty() || !config.getString("interserver_https_port", "").empty()
+        || hasInterserverProtocol(config);
     const auto interserver_credentials = global_context->getInterserverCredentials();
     access_control.setInterserverInterfaceAcceptsNoCredentials(
         has_interserver_interface && (!interserver_credentials || interserver_credentials->isValidUser("", "").second));
