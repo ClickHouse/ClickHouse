@@ -40,6 +40,9 @@ NO_CHANGES_MSG = "Nothing to run"
 # `format_fuzzer` instances fixed to one format by `FORMAT_NAME`, each with its own corpus,
 # so the inputs one reader accepts do not crowd out the others in a shared corpus.
 FORMAT_FUZZER_FORMATS = ("Parquet", "ORC", "Avro", "Arrow")
+# `codec_by_method_fuzzer` instances fixed to one codec by `CODEC_METHOD`, its method byte in
+# `CompressionInfo.h`, for the codecs that have no fuzzer of their own.
+CODEC_FUZZER_METHODS = {"zxc": 0x9F, "pco": 0xA0, "gdeflate": 0xA1, "quantized": 0x9E}
 RUNNER_OUTPUT = "/test_output"
 
 
@@ -64,6 +67,19 @@ def add_format_fuzzer_instances(path: Path) -> None:
         (path / name).unlink(missing_ok=True)
         (path / name).symlink_to("format_fuzzer")
         (path / f"{name}.options").write_text(f"{options}\n[env]\nformat_name = {format_name}\n")
+
+
+def add_codec_fuzzer_instances(path: Path) -> None:
+    """Link `<codec>_decompress_fuzzer` to `codec_by_method_fuzzer`, with its options plus `CODEC_METHOD`."""
+    if not (path / "codec_by_method_fuzzer").exists():
+        return
+    options_path = path / "codec_by_method_fuzzer.options"
+    options = options_path.read_text() if options_path.exists() else ""
+    for codec_name, method_byte in CODEC_FUZZER_METHODS.items():
+        name = f"{codec_name}_decompress_fuzzer"
+        (path / name).unlink(missing_ok=True)
+        (path / name).symlink_to("codec_by_method_fuzzer")
+        (path / f"{name}.options").write_text(f"{options}\n[env]\ncodec_method = {method_byte:#04x}\n")
 
 
 def get_run_command(
@@ -520,6 +536,7 @@ def main():
     fuzzers_path = temp_path
     # Before the corpus download, which drops the corpora of targets that do not exist
     add_format_fuzzer_instances(fuzzers_path)
+    add_codec_fuzzer_instances(fuzzers_path)
     download_corpus(fuzzers_path)
 
     for file in os.listdir(fuzzers_path):

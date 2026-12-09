@@ -251,6 +251,8 @@ DataPacket readDataPacketBody(ReadBuffer & body, const Block & header, const Str
     {
         Stopwatch watch;
         CompressedReadBuffer compressed_buf(body);
+        /// The packet is received from another server, which compresses it with a general codec, see `streamingExchangeCompressionCodec`.
+        compressed_buf.refuseGatedCodecs();
         NativeReader reader(compressed_buf, header, DBMS_TCP_PROTOCOL_VERSION, /*format_settings_=*/ std::nullopt,
             /*block_missing_values_=*/ nullptr, type_cache);
         Block block = reader.read();

@@ -23,7 +23,8 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # check and the body is copied out verbatim and the query inside it runs, which this test sees as
 # a missing CANNOT_DECOMPRESS.
 
-URL="${CLICKHOUSE_URL}&decompress=1&http_native_compression_disable_checksumming_on_decompress=1"
+# PCO is a gated codec, so its frames are accepted from a client only with `allow_experimental_codecs_in_received_data`.
+URL="${CLICKHOUSE_URL}&decompress=1&http_native_compression_disable_checksumming_on_decompress=1&allow_experimental_codecs_in_received_data=1"
 CHECKSUM='\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00'
 
 # Print the error code name of a rejected frame next to the rule its body breaks.
