@@ -19,8 +19,8 @@ DROP TABLE IF EXISTS lazy_bloom_probe;
 DROP TABLE IF EXISTS lazy_bloom_build;
 DROP TABLE IF EXISTS lazy_bloom_dense;
 
--- 0.1% of the 2,000,000 shuffled probe keys match. Multiplying by 1013 keeps the build keys sparse. With fewer probe rows, the
--- filter would not pay for its build.
+-- 1% of the 200,000 shuffled probe keys match. Multiplying by 1013 keeps the build keys sparse. With far fewer probe rows,
+-- the filter would not pay for its build.
 -- The queries do not depend on column statistics, and computing them for the probe rows makes the insert slow.
 CREATE TABLE lazy_bloom_probe
 (
@@ -33,7 +33,7 @@ INSERT INTO lazy_bloom_probe
 SELECT m, k, toUInt32(k), toFloat64(k), toFixedString(toString(k), 16),
     toFixedString(substring(reinterpretAsString(k), 1, 3), 3), toFixedString(toString(k), 40), toString(k),
     if(m % 10 = 0, NULL, k)
-FROM (SELECT (number * 7919) % 2000000 AS m, m * 1013 AS k FROM numbers(2000000));
+FROM (SELECT (number * 7919) % 200000 AS m, m * 1013 AS k FROM numbers(200000));
 
 CREATE TABLE lazy_bloom_build
 (
@@ -46,14 +46,14 @@ INSERT INTO lazy_bloom_build
 SELECT m, k, toUInt32(k), toFloat64(k), toFixedString(toString(k), 16),
     toFixedString(substring(reinterpretAsString(k), 1, 3), 3), toFixedString(toString(k), 40), toString(k),
     if(m % 10 = 0, NULL, k), number
-FROM (SELECT 1998000 + number AS m, m * 1013 AS k, number FROM numbers(20000));
+FROM (SELECT 198000 + number AS m, m * 1013 AS k, number FROM numbers(20000));
 
 -- The build key `-0.` must match the probe key `0.`. The defaults for `k`, `k32` and `fs3` also match the row with `m = 0`.
 INSERT INTO lazy_bloom_build (m, f, v) VALUES (3000000, -0., 20000);
 
 -- The row count of a table lets the join build one hash table, which it converts to a direct-addressed one.
 CREATE TABLE lazy_bloom_dense (key UInt64, v UInt64) ENGINE = MergeTree ORDER BY tuple();
-INSERT INTO lazy_bloom_dense SELECT 1998000 + number, number FROM numbers(20000);
+INSERT INTO lazy_bloom_dense SELECT 198000 + number, number FROM numbers(20000);
 
 SELECT '-- join kinds, UInt64 key';
 SELECT 'INNER k', count(), sum(cityHash64(p.m, b.v)) FROM lazy_bloom_probe AS p INNER JOIN lazy_bloom_build AS b ON p.k = b.k SETTINGS log_comment = 'lazy_bloom';

@@ -19,7 +19,7 @@ SET max_block_size = 8192;
 DROP TABLE IF EXISTS lazy_bloom2_probe;
 DROP TABLE IF EXISTS lazy_bloom2_build;
 
--- 0.1% of the 2,000,000 probe keys match. With fewer probe rows, the filter would not pay for its build.
+-- 1% of the 200,000 probe keys match. With far fewer probe rows, the filter would not pay for its build.
 -- The queries do not depend on column statistics, and computing them for the probe rows makes the insert slow.
 CREATE TABLE lazy_bloom2_probe
 (
@@ -31,7 +31,7 @@ ENGINE = MergeTree ORDER BY tuple() SETTINGS index_granularity = 8192, auto_stat
 INSERT INTO lazy_bloom2_probe
 SELECT m, k, k * 7 + 3, toUInt32(k), toFixedString(substring(reinterpretAsString(k), 1, 3), 3), toFixedString(toString(k), 16),
     toString(k), toString(k), if(m % 10 = 0, NULL, k)
-FROM (SELECT (number * 7919) % 2000000 AS m, m * 1013 AS k FROM numbers(2000000));
+FROM (SELECT (number * 7919) % 200000 AS m, m * 1013 AS k FROM numbers(200000));
 
 CREATE TABLE lazy_bloom2_build
 (
@@ -43,7 +43,7 @@ ENGINE = MergeTree ORDER BY tuple();
 INSERT INTO lazy_bloom2_build
 SELECT m, k, k * 7 + 3, toUInt32(k), toFixedString(substring(reinterpretAsString(k), 1, 3), 3), toFixedString(toString(k), 16),
     toString(k), toString(k), if(m % 10 = 0, NULL, k), number
-FROM (SELECT 1998000 + number AS m, m * 1013 AS k, number FROM numbers(20000));
+FROM (SELECT 198000 + number AS m, m * 1013 AS k, number FROM numbers(20000));
 
 -- Each value occurs on the probe side, but the pair never matches.
 INSERT INTO lazy_bloom2_build (m, k, k2, v)
