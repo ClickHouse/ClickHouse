@@ -1,0 +1,198 @@
+---
+title: '프라이머리 키에 고정밀 타임스탬프를 사용해야 합니까?'
+sidebarTitle: '프라이머리 키의 타임스탬프 정밀도'
+slug: /resources/support-center/knowledge-base/tables-schema/timestamp-precision-in-primary-key
+description: '정렬 키에 마이크로초 DateTime64 타임스탬프, 이를 반올림한 사본, 반올림 표현식을 사용할 때 쿼리가 읽는 그래뉼 수가 어떻게 달라지는지 측정하고, 어떤 방식을 선택해야 하는지 설명합니다.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Data Modelling', 'Performance and Optimizations', 'Best Practices']
+keywords: ['DateTime64', 'DateTime', 'primary key', 'sorting key', 'ORDER BY', 'timestamp precision', 'time series', 'logs']
+---
+
+마이크로초 또는 나노초 정밀도의 `DateTime64` 타임스탬프는 마지막 키 열(Key Columns)로 두기만 하면 `MergeTree` 테이블의 프라이머리 키(`PRIMARY KEY`를 별도로 정의하지 않은 경우 `ORDER BY` 키)에 사용해도 문제가 없습니다. 프라이머리 인덱스는 희소 인덱스로, 그래뉼(기본값 8192개 행)마다 엔트리를 하나씩 가집니다. 따라서 고유 값(distinct values)의 수가 늘어나도 커지지 않으며, 정밀도와 관계없이 시간 범위를 똑같이 효율적으로 찾아냅니다.
+
+정밀도는 타임스탬프 뒤에 오는 키 열(Key Columns)에 영향을 미칩니다. 거의 모든 행이 서로 다른 타임스탬프를 가지면 행이 해당 컬럼 기준으로 사실상 정렬되지 않으므로, 해당 컬럼에 대한 필터에는 인덱스가 도움이 되지 않습니다. 다른 컬럼으로도 필터링한다면 해당 컬럼을 타임스탬프 앞에 배치하거나, 키에서 타임스탬프를 반올림하십시오. 이 문서의 나머지 부분에서는 그 차이를 측정합니다.
+
+## 예시 데이터 {#example-data}
+
+4개의 테이블에 동일한 500만 개의 로그 행이 저장되어 있습니다. 50개 서비스에서 수집한 12시간 분량의 데이터로, 초당 약 116개의 행이 생성되며 모든 행에는 각각 고유한 마이크로초 단위 타임스탬프가 있습니다. `event_time`은 이 타임스탬프를 초 단위로 잘라낸 사본입니다. 네 테이블은 정렬 키만 서로 다릅니다.
+
+```sql
+CREATE TABLE logs_ts
+(
+    ts DateTime64(6, 'UTC'),
+    event_time DateTime('UTC') DEFAULT toDateTime(ts),
+    service LowCardinality(String),
+    duration_ms UInt32,
+    message String
+)
+ENGINE = MergeTree
+ORDER BY (ts, service);
+
+CREATE TABLE logs_second AS logs_ts ENGINE = MergeTree ORDER BY (event_time, service, ts);
+CREATE TABLE logs_hour AS logs_ts ENGINE = MergeTree ORDER BY (toStartOfHour(ts), service, ts);
+CREATE TABLE logs_service AS logs_ts ENGINE = MergeTree ORDER BY (service, ts);
+
+INSERT INTO logs_ts (ts, service, duration_ms, message)
+SELECT
+    toDateTime64('2026-01-01 00:00:00', 6, 'UTC')
+        + toIntervalMicrosecond(number * 8640 + cityHash64(number) % 8640),
+    concat('service-', toString(cityHash64(number, 1) % 50)),
+    cityHash64(number, 2) % 2000,
+    concat('request ', toString(cityHash64(number, 3) % 100000), ' finished')
+FROM numbers(5000000);
+
+INSERT INTO logs_second SELECT * FROM logs_ts;
+INSERT INTO logs_hour SELECT * FROM logs_ts;
+INSERT INTO logs_service SELECT * FROM logs_ts;
+
+OPTIMIZE TABLE logs_ts FINAL;
+OPTIMIZE TABLE logs_second FINAL;
+OPTIMIZE TABLE logs_hour FINAL;
+OPTIMIZE TABLE logs_service FINAL;
+```
+
+```sql
+SELECT
+    count() AS rows,
+    uniqExact(ts) AS distinct_ts,
+    uniqExact(event_time) AS distinct_seconds,
+    uniqExact(toStartOfHour(ts)) AS distinct_hours,
+    uniqExact(service) AS services
+FROM logs_ts;
+```
+
+```text
+   ┌────rows─┬─distinct_ts─┬─distinct_seconds─┬─distinct_hours─┬─services─┐
+1. │ 5000000 │     5000000 │            43200 │             12 │       50 │
+   └─────────┴─────────────┴──────────────────┴────────────────┴──────────┘
+```
+
+## 정렬 키별로 읽는 그래뉼 {#granules-read-by-each-sorting-key}
+
+[`EXPLAIN ESTIMATE`](/ko/reference/statements/explain#explain-estimate)는 프라이머리 인덱스를 적용한 후 쿼리가 읽어야 하는 그래뉼(`marks`) 수를 반환합니다. 4개 테이블에는 각각 611개의 그래뉼이 있습니다.
+
+### 시간 범위만 지정한 경우 {#a-time-range-only}
+
+`ts`의 5분 구간에 대한 필터(filter):
+
+```sql
+SELECT table, marks
+FROM
+(
+    SELECT * FROM (EXPLAIN ESTIMATE SELECT avg(duration_ms) FROM logs_ts
+        WHERE ts >= '2026-01-01 06:00:00' AND ts < '2026-01-01 06:05:00')
+    UNION ALL
+    SELECT * FROM (EXPLAIN ESTIMATE SELECT avg(duration_ms) FROM logs_second
+        WHERE ts >= '2026-01-01 06:00:00' AND ts < '2026-01-01 06:05:00')
+    UNION ALL
+    SELECT * FROM (EXPLAIN ESTIMATE SELECT avg(duration_ms) FROM logs_hour
+        WHERE ts >= '2026-01-01 06:00:00' AND ts < '2026-01-01 06:05:00')
+    UNION ALL
+    SELECT * FROM (EXPLAIN ESTIMATE SELECT avg(duration_ms) FROM logs_service
+        WHERE ts >= '2026-01-01 06:00:00' AND ts < '2026-01-01 06:05:00')
+)
+ORDER BY table;
+```
+
+```text
+   ┌─table────────┬─marks─┐
+1. │ logs_hour    │    52 │
+2. │ logs_second  │   611 │
+3. │ logs_service │   101 │
+4. │ logs_ts      │     5 │
+   └──────────────┴───────┘
+```
+
+* 마이크로초 타임스탬프가 맨 앞에 오는 `logs_ts`는 그래뉼 5개를 읽습니다. 여기서는 높은 정밀도가 전혀 문제가 되지 않습니다.
+* `logs_second`는 테이블 전체를 읽습니다. 첫 번째 키 컬럼(First Key Column)은 `event_time`인데 쿼리는 `ts`로 필터링하며, ClickHouse는 저장된 한 컬럼에 대한 조건으로부터 다른 컬럼에 대한 조건을 도출하지 않기 때문입니다.
+* `logs_hour`는 해당 시간의 그래뉼 52개를 읽습니다. 키에 표현식 `toStartOfHour(ts)`가 포함되어 있고 ClickHouse가 `ts`에 대한 조건을 이 표현식에 적용하므로, 쿼리를 변경할 필요가 없습니다.
+* `logs_service`는 그래뉼 101개를 읽습니다. 50개 서비스마다 약 2개씩입니다.
+
+`logs_second`에서는 쿼리가 키 컬럼으로 필터링해야 합니다. 그러면 `logs_ts`와 동일하게 그래뉼 5개를 읽으므로, 이 쿼리에서는 초 단위로 반올림해도 얻는 이점이 없습니다.
+
+```sql
+SELECT table, marks
+FROM
+(
+    EXPLAIN ESTIMATE
+    SELECT avg(duration_ms)
+    FROM logs_second
+    WHERE event_time >= '2026-01-01 06:00:00' AND event_time < '2026-01-01 06:05:00'
+);
+```
+
+```text
+   ┌─table───────┬─marks─┐
+1. │ logs_second │     5 │
+   └─────────────┴───────┘
+```
+
+### 시간 범위와 다른 컬럼 {#a-time-range-and-another-column}
+
+서비스 하나와 1시간 범위를 대상으로 하는 필터(filter)입니다(`logs_second`는 `event_time` 기준, 나머지 테이블은 `ts` 기준):
+
+```sql
+SELECT table, marks
+FROM
+(
+    SELECT * FROM (EXPLAIN ESTIMATE SELECT avg(duration_ms) FROM logs_ts
+        WHERE service = 'service-7' AND ts >= '2026-01-01 06:00:00' AND ts < '2026-01-01 07:00:00')
+    UNION ALL
+    SELECT * FROM (EXPLAIN ESTIMATE SELECT avg(duration_ms) FROM logs_second
+        WHERE service = 'service-7' AND event_time >= '2026-01-01 06:00:00' AND event_time < '2026-01-01 07:00:00')
+    UNION ALL
+    SELECT * FROM (EXPLAIN ESTIMATE SELECT avg(duration_ms) FROM logs_hour
+        WHERE service = 'service-7' AND ts >= '2026-01-01 06:00:00' AND ts < '2026-01-01 07:00:00')
+    UNION ALL
+    SELECT * FROM (EXPLAIN ESTIMATE SELECT avg(duration_ms) FROM logs_service
+        WHERE service = 'service-7' AND ts >= '2026-01-01 06:00:00' AND ts < '2026-01-01 07:00:00')
+)
+ORDER BY table;
+```
+
+```text
+   ┌─table────────┬─marks─┐
+1. │ logs_hour    │     5 │
+2. │ logs_second  │    52 │
+3. │ logs_service │     2 │
+4. │ logs_ts      │    52 │
+   └──────────────┴───────┘
+```
+
+* `logs_ts`와 `logs_second`는 해당 시간의 모든 그래뉼(granule)을 읽습니다. 두 테이블의 키에서는 `service`가 타임스탬프 뒤에 오므로 범위를 좁히지 못합니다. 초 단위로 반올림해도 마찬가지입니다. 초당 116개 행이 들어오면 8192개 행으로 이루어진 그래뉼 하나가 약 70초에 걸치므로, `event_time`이 같은 행들만으로 그래뉼 하나가 채워지는 경우는 없습니다.
+* `logs_hour`는 5개의 그래뉼을, `logs_service`는 2개의 그래뉼을 읽습니다. 한 시간 안에서 같은 서비스에 속한 모든 행, 또는 전체 기간에서 같은 서비스에 속한 모든 행이 함께 저장되기 때문입니다.
+
+키 컬럼은 그 앞에 오는 컬럼들이 그래뉼보다 훨씬 긴 범위에 걸쳐 같은 값을 가질 때만 효과가 있습니다. 이는 [프라이머리 키 선택](/ko/reference/engines/table-engines/mergetree-family/mergetree#selecting-a-primary-key)에서 설명하는 규칙입니다.
+
+## 반올림된 복사본의 용도 {#what-a-rounded-copy-is-good-for}
+
+초 단위 정밀도의 타임스탬프 복사본은 인덱스 성능을 높여 주지는 않지만, 저장하고 처리하는 비용이 더 적게 듭니다. 시간 기준으로 정렬된 테이블에서는 연속된 행(rows)이 같은 초 값을 가지므로, 해당 컬럼은 거의 무시할 수 있는 크기로 압축됩니다.
+
+```sql
+SELECT
+    name,
+    type,
+    formatReadableSize(data_compressed_bytes) AS compressed,
+    formatReadableSize(data_uncompressed_bytes) AS uncompressed
+FROM system.columns
+WHERE database = currentDatabase() AND table = 'logs_ts' AND name IN ('ts', 'event_time');
+```
+
+```text
+   ┌─name───────┬─type─────────────────┬─compressed─┬─uncompressed─┐
+1. │ ts         │ DateTime64(6, 'UTC') │ 24.47 MiB  │ 38.15 MiB    │
+2. │ event_time │ DateTime('UTC')      │ 264.82 KiB │ 19.07 MiB    │
+   └────────────┴──────────────────────┴────────────┴──────────────┘
+```
+
+위 크기는 `LZ4` 압축을 사용한 ClickHouse 26.12 기준이며, 버전과 코덱에 따라 달라집니다. 초 단위 또는 그보다 큰 세분화 수준으로 처리하는 쿼리 역시 더 작은 컬럼에서 더 빠르게 실행됩니다. 테스트 머신에서는 `SELECT toStartOfMinute(event_time) AS minute, count() FROM logs_ts GROUP BY minute`가 `toStartOfMinute(ts)`를 사용한 동일한 쿼리보다 3~4배 빠르게 실행되었습니다.
+
+## 권장 사항 {#recommendations}
+
+* 쿼리가 시간으로만 필터링하는 경우, 타임스탬프를 그대로 정렬 기준으로 사용하십시오(`ORDER BY ts`). 타임스탬프를 반올림해도 읽는 그래뉼 수는 줄어들지 않습니다.
+* 쿼리가 다른 컬럼과 시간 범위로 필터링하는 경우, 해당 컬럼을 카디널리티(cardinality)가 낮은 순서로 앞에 배치하고 전체 정밀도 타임스탬프를 마지막에 두십시오: `ORDER BY (service, ts)`.
+* 두 가지가 모두 필요한 경우, 반올림된 타임스탬프로 키를 시작하십시오(예: `ORDER BY (toStartOfHour(ts), service, ts)`). 하나의 값이 여러 그래뉼을 포괄하도록 반올림 단위를 선택하십시오. 키에 표현식을 사용하면 쿼리는 계속 `ts`를 기준으로 필터링할 수 있습니다.
+* 대시보드가 초, 분 또는 시간 단위로 필터링하고 그룹화하는 경우, 위의 `event_time`처럼 `DateTime64` 컬럼 옆에 `DateTime` 컬럼을 추가하고 해당 쿼리에서 이 컬럼을 사용하십시오. 표현식 대신 이 복사본 컬럼을 정렬 키에 넣으면 쿼리는 반드시 복사본 컬럼을 기준으로 필터링해야 합니다.
+
+관련 참고 자료: [프라이머리 키 선택](/ko/concepts/best-practices/choosing-a-primary-key), [키 열(Key Columns)을 효율적으로 정렬하기](/ko/guides/clickhouse/data-modelling/sparse-primary-indexes#ordering-key-columns-efficiently), [시간 세분화 수준의 중요성](/ko/resources/support-center/tips-and-tricks/performance-optimization#time-granularity).
