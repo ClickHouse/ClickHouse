@@ -183,3 +183,8 @@ Float32	0	0	-inf
 Float64	0	0	nan
 Float64	0	0	inf
 Float64	0	0	-inf
+-- SimpleAggregateFunction(any, Bool) is a Bool
+1	0	0	0	1
+2	0	0	0	0
+1	0	0	0	1
+2	0	0	0	0

@@ -17,6 +17,7 @@ DROP TABLE IF EXISTS t_sj_escaped;
 DROP TABLE IF EXISTS t_sj_nullable;
 DROP TABLE IF EXISTS t_sj_text;
 DROP TABLE IF EXISTS t_sj_skip;
+DROP TABLE IF EXISTS t_sj_saf;
 
 CREATE TABLE t_sj (id UInt64, j JSON({{ typed_paths }})) ENGINE = MergeTree ORDER BY id;
 INSERT INTO t_sj VALUES (1, '{{ row1 }}'), (2, '{"ti":-1,"tn":5,"a":1,"a.b":2,"int":"  12","flt":"-4e3","str":"abc","o":"text","bt":1}'), (3, '{}');
@@ -145,6 +146,14 @@ SELECT toTypeName(x), __simpleJSONExtractUIntFromValue(x), __simpleJSONExtractIn
 FROM (SELECT CAST(arrayJoin([nan, inf, -inf]), '{{ float_type }}') AS x);
 {% endfor %}
 
+SELECT '-- SimpleAggregateFunction(any, Bool) is a Bool';
+CREATE TABLE t_sj_saf (id UInt64, j JSON(b SimpleAggregateFunction(any, Bool))) ENGINE = MergeTree ORDER BY id;
+INSERT INTO t_sj_saf VALUES (1, '{"b":true}'), (2, '{"b":false}');
+{% for optimize in [1, 0] %}
+SELECT id, simpleJSONExtractUInt(j, 'b'), simpleJSONExtractInt(j, 'b'), simpleJSONExtractFloat(j, 'b'), simpleJSONExtractBool(j, 'b')
+FROM t_sj_saf ORDER BY id SETTINGS optimize_functions_to_subcolumns = {{ optimize }};
+{% endfor %}
+
 DROP TABLE t_sj;
 DROP TABLE t_sj_memory;
 DROP TABLE t_sj_shared;
@@ -152,3 +161,4 @@ DROP TABLE t_sj_escaped;
 DROP TABLE t_sj_nullable;
 DROP TABLE t_sj_text;
 DROP TABLE t_sj_skip;
+DROP TABLE t_sj_saf;

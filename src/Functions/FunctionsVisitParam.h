@@ -1,5 +1,6 @@
 #pragma once
 
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeFixedString.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeObject.h>
@@ -268,7 +269,7 @@ struct SimpleJSONNumberFromValue
         const IColumn & column = *value.column;
 
         /// `Bool` is a `UInt8` with a custom name, and is not a number here.
-        if (isBool(value.type))
+        if (isBool(value.type) || isSimpleAggregateFunctionOfBool(*value.type))
             return result;
 
         if (isStringOrFixedString(value.type))
@@ -320,7 +321,7 @@ struct SimpleJSONBoolFromValue
     static ColumnPtr execute(const ColumnWithTypeAndName & value, size_t input_rows_count)
     {
         auto result = ColumnUInt8::create(input_rows_count, UInt8(0));
-        if (isBool(value.type))
+        if (isBool(value.type) || isSimpleAggregateFunctionOfBool(*value.type))
         {
             const auto & data = assert_cast<const ColumnUInt8 &>(*value.column).getData();
             auto & result_data = result->getData();
