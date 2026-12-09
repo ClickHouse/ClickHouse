@@ -119,8 +119,21 @@ SELECT detectLanguageMixed('二兎を追う者は一兎をも得ず二兎を追�
 </Warning>
 
 تُجري إرجاع الكلمة المعطاة إلى أصلها المعجمي.
-تتطلب هذه الدالة قواميس للعمل، ويمكن الحصول عليها من [github](https://github.com/vpodpecan/lemmagen3/tree/master/src/lemmagen3/models).
-لمزيد من التفاصيل حول تحميل قاموس من ملف محلي، راجع صفحة [&quot;تعريف القواميس&quot;](/ar/reference/statements/create/dictionary/sources/local-file).
+النموذج الإنجليزي (`en`) مدمج، وهو نموذج LemmaGen الإنجليزي من مكتبة [lemmagen3](https://github.com/vpodpecan/lemmagen3) التي طوّرها Vid Podpečan،
+وقد استُخلص من المعجم الإنجليزي ضمن [MULTEXT-East free lexicons 4.0](http://hdl.handle.net/11356/1041) الذي أعدّه Tomaž Erjavec وآخرون (Jožef Stefan Institute).
+ورد وصف LemmaGen في: Matjaž Juršič، Igor Mozetič، Tomaž Erjavec، Nada Lavrač، &quot;LemmaGen: Multilingual Lemmatisation with Induced Ripple-Down Rules&quot;، 2010.
+النموذج والمعاجم مرخَّصة بموجب [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/).
+يمكن الحصول على نماذج اللغات الأخرى من [github](https://github.com/vpodpecan/lemmagen3/tree/master/src/lemmagen3/models)
+وتحديدها في تكوين الخادم، علمًا بأن ذلك يتجاوز النموذج المدمج أيضًا:
+
+```xml
+<lemmatizers>
+    <lemmatizer>
+        <lang>fr</lang>
+        <path>/etc/clickhouse-server/lem-fr.bin</path>
+    </lemmatizer>
+</lemmatizers>
+```
 
 **البنية**
 
@@ -130,16 +143,16 @@ lemmatize(lang, word)
 
 **المعاملات**
 
-* `lang` — اللغة التي ستُطبَّق قواعدها. [`String`](/ar/reference/data-types/string)
-* `word` — كلمة مكتوبة بأحرف صغيرة يلزم إرجاعها إلى أصلها الصرفي. [`String`](/ar/reference/data-types/string)
+* `lang` — اللغة التي ستُطبَّق قواعدها. [`String`](/ar/reference/data-types/string)
+* `word` — كلمة مكتوبة بأحرف صغيرة يلزم إرجاعها إلى أصلها المعجمي. [`String`](/ar/reference/data-types/string)
 
 **القيمة المُعادة**
 
-يعيد الصيغة المُرجَعة إلى أصلها الصرفي للكلمة. [`String`](/ar/reference/data-types/string)
+يعيد الصيغة المُرجَعة إلى أصلها المعجمي للكلمة. [`String`](/ar/reference/data-types/string)
 
 **أمثلة**
 
-**إرجاع الكلمات الإنجليزية إلى أصلها الصرفي**
+**إرجاع الكلمات الإنجليزية إلى أصلها المعجمي**
 
 ```sql title=Query
 SET allow_experimental_nlp_functions = 1;
@@ -152,11 +165,12 @@ wolf
 
 ## stem {#stem}
 
-استُحدثت في: v21.9.0
+أُضيف في: v21.9.0
 
-تُجري استخراج الجذر لكلمة أو Array من الكلمات باستخدام خوارزميات Snowball.
+تُجري تجذيرًا لكلمة أو مصفوفة من الكلمات باستخدام خوارزميات Snowball.
 يجب أن تكون كل سلسلة إدخال كلمة واحدة بحروف صغيرة فقط — فالسلاسل التي تحتوي على مسافات بيضاء تؤدي إلى حدوث Exception.
-يؤدي تمرير أحرف كبيرة إلى نتائج undefined.
+يؤدي تمرير أحرف كبيرة إلى نتائج غير محددة.
+تؤدي الكلمات التي يتجاوز طولها 64 MiB إلى حدوث Exception.
 تعيد String للمدخلات scalar (بما في ذلك FixedString) وArray(String) لمدخلات المصفوفات.
 تتوفّر أيضًا متغيرات Nullable وLowCardinality من String وFixedString.
 تتوفر قائمة معرّفات اللغات المدعومة في [system.stemmers](/ar/reference/system-tables/stemmers).
@@ -170,11 +184,11 @@ stem(word, language)
 **المعاملات**
 
 * `word` — كلمة واحدة مكتوبة بأحرف صغيرة (أو مصفوفة من الكلمات) لتجذيرها. يجب أن تكون بأحرف صغيرة — إذ تؤدي الأحرف الكبيرة إلى نتائج غير محددة. يقبل String و FixedString و Array(String) و Array(FixedString) و Array(Nullable(String)) أو Array(Nullable(FixedString)). [`String`](/ar/reference/data-types/string) أو [`FixedString`](/ar/reference/data-types/fixedstring) أو [`Array(String)`](/ar/reference/data-types/array) أو [`Array(FixedString)`](/ar/reference/data-types/array)
-* `language` — اللغة التي ستُطبَّق قواعد التجذير الخاصة بها. تُدرَج المعرّفات القياسية في [system.stemmers](/ar/reference/system-tables/stemmers) (مثل &#39;english&#39; و &#39;german&#39; و &#39;porter&#39;). يقبل Snowball أيضًا رموز ISO 639 المكوّنة من حرفين أو ثلاثة (مثل &#39;en&#39; و &#39;eng&#39;) كأسماء مستعارة حيثما كانت معرّفة، لكن التغطية تختلف باختلاف اللغة — لذا يُفضَّل استخدام الأسماء من `system.stemmers` لضمان قابلية النقل. [`String`](/ar/reference/data-types/string)
+* `language` — اللغة التي ستُطبَّق قواعد التجذير الخاصة بها. تُدرَج المعرّفات القياسية في [system.stemmers](/ar/reference/system-tables/stemmers) (مثل &#39;english&#39; و &#39;german&#39; و &#39;porter&#39;). يقبل Snowball أيضًا رموز ISO 639 المكوّنة من حرفين أو ثلاثة (مثل &#39;en&#39; و &#39;eng&#39;) كأسماء مستعارة حيثما كانت معرّفة، لكن التغطية تختلف باختلاف اللغة — لذا يُفضَّل استخدام الأسماء من `system.stemmers` لضمان قابلية النقل. [`String`](/ar/reference/data-types/string)
 
 **القيمة المعادة**
 
-الصيغة المُجذَّرة للكلمة (String)، أو مصفوفة من الكلمات المُجذَّرة (Array(String)). [`String`](/ar/reference/data-types/string) أو [`Array(String)`](/ar/reference/data-types/array)
+الصيغة المُجذَّرة للكلمة (String)، أو مصفوفة من الكلمات المُجذَّرة (Array(String)). [`String`](/ar/reference/data-types/string) أو [`Array(String)`](/ar/reference/data-types/array)
 
 **أمثلة**
 
@@ -188,7 +202,7 @@ SELECT stem('blessing', 'en') AS res
 bless
 ```
 
-**اختزال مصفوفة من الكلمات إلى جذورها**
+**تجذير مصفوفة من الكلمات**
 
 ```sql title=Query
 SELECT stem(['blessing', 'disguise'], 'en') AS res
@@ -208,7 +222,7 @@ SELECT stem(toFixedString('blessing', 10), 'en') AS res
 bless
 ```
 
-**استخراج جذر كلمة من النوع Nullable**
+**تجذير كلمة من النوع Nullable**
 
 ```sql title=Query
 SELECT stem(toNullable('blessing'), 'en') AS res
@@ -216,60 +230,6 @@ SELECT stem(toNullable('blessing'), 'en') AS res
 
 ```response title=Response
 bless
-```
-
-## synonyms {#synonyms}
-
-أُضيفت في: v21.9.0
-
-<ExperimentalBadge />
-
-<CloudNotSupportedBadge />
-
-<Warning>
-  هذه الدالة تجريبية وقد تتغير بطرق غير متوقعة وغير متوافقة مع الإصدارات السابقة في الإصدارات المستقبلية.
-  اضبط `allow_experimental_nlp_functions = 1` لتمكينها.
-</Warning>
-
-تعثر على مرادفات لكلمة معيّنة.
-
-هناك نوعان من امتدادات المرادفات:
-
-* `plain`
-* `wordnet`
-
-مع نوع الامتداد `plain`، تحتاج إلى توفير مسار إلى ملف نصي بسيط، حيث يمثّل كل سطر مجموعة معيّنة من المرادفات.
-يجب فصل الكلمات في هذا السطر بمسافات أو بمحارف جدولة.
-
-مع نوع الامتداد `wordnet`، تحتاج إلى توفير مسار إلى دليل يحتوي على معجم المرادفات WordNet.
-يجب أن يحتوي معجم المرادفات على فهرس معاني WordNet.
-
-**البنية**
-
-```sql
-synonyms(ext_name, word)
-```
-
-**المعاملات**
-
-* `ext_name` — اسم الامتداد الذي سيُجرى البحث فيه. [`String`](/ar/reference/data-types/string)
-* `word` — الكلمة المطلوب البحث عنها في الامتداد. [`String`](/ar/reference/data-types/string)
-
-**القيمة المعادة**
-
-تُرجع مصفوفة من المرادفات للكلمة المحددة. [`Array(String)`](/ar/reference/data-types/array)
-
-**أمثلة**
-
-**العثور على المرادفات**
-
-```sql title=Query
-SET allow_experimental_nlp_functions = 1;
-SELECT synonyms('en', 'important')
-```
-
-```response title=Response
-['important','big','critical','crucial','essential']
 ```
 
 {/*AUTOGENERATED_END*/}
