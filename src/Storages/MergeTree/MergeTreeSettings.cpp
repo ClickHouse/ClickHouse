@@ -2489,6 +2489,8 @@ for every rule of the `TTL`.
 When enabled, a part is merged only when all its rows have expired for a
 rule, so it is rewritten once per rule. Each rule is considered separately:
 the part is merged even if other rules of the `TTL` are not due for it yet.
+A row whose `TTL` is 0 never expires, so it is not waited for: the part is
+merged when all its other rows have expired for the rule.
 These merges are started with `ttl_only_drop_parts` too; such a merge rewrites
 the part anyway, and therefore also removes the rows that have expired in it.
 
