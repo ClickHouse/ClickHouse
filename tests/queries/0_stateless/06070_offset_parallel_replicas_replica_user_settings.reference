@@ -27,3 +27,8 @@ the parallel replicas settings max_parallel_replicas that the initiator passed
 SETTING_CONSTRAINT_VIOLATION
 -- sampling key, a SQL SECURITY DEFINER view on the replicas, compatibility passed: each row once
 100	4950
+-- sampling key, a view whose readonly definer has the parallel replicas settings, read as that user: each row once
+100	4950
+-- sampling key, a view whose readonly definer does not have them: the query fails and names the lost settings
+the parallel replicas settings enable_parallel_replicas, parallel_replicas_mode that the initiator passed
+SETTING_CONSTRAINT_VIOLATION

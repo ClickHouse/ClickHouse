@@ -1,7 +1,11 @@
 #include <Client/SecondaryQuerySettings.h>
 
+#include <Common/Exception.h>
 #include <Core/Settings.h>
 #include <Core/SettingsEnums.h>
+#include <Interpreters/Context.h>
+
+#include <fmt/ranges.h>
 
 #include <algorithm>
 #include <array>
@@ -9,6 +13,11 @@
 
 namespace DB
 {
+
+namespace ErrorCodes
+{
+    extern const int SETTING_CONSTRAINT_VIOLATION;
+}
 
 namespace Setting
 {
@@ -90,6 +99,9 @@ void markParallelReplicasSliceSettingsChanged(Settings & settings)
     }
 }
 
+namespace
+{
+
 bool parallelReplicasSliceIsLost(const Settings & initiator_settings, const Settings & settings)
 {
     return initiator_settings[Setting::parallel_replicas_count].changed && initiator_settings[Setting::parallel_replicas_count] > 1
@@ -137,6 +149,26 @@ std::vector<std::string_view> lostParallelReplicasSliceSettings(const Settings &
     }
 
     return lost;
+}
+
+}
+
+void keepParallelReplicasSlice(const Settings & initiator_settings, Context & context)
+{
+    /// A slice only narrows what this server reads, as `SAMPLE ... OFFSET` does, so restoring it does not get around the constraints.
+    if (parallelReplicasSliceIsLost(initiator_settings, context.getSettingsRef()))
+    {
+        context.setSetting("parallel_replicas_count", initiator_settings.get("parallel_replicas_count"));
+        context.setSetting("parallel_replica_offset", initiator_settings.get("parallel_replica_offset"));
+    }
+    if (auto lost = lostParallelReplicasSliceSettings(initiator_settings, context.getSettingsRef()); !lost.empty())
+        throw Exception(
+            ErrorCodes::SETTING_CONSTRAINT_VIOLATION,
+            "The settings constraints of user '{}' on this server do not allow the parallel replicas settings {} that the "
+            "initiator passed, so this server cannot read only its part of the data. Allow them for the user, for example "
+            "with `changeable_in_readonly`, or disable parallel replicas for the query",
+            context.getUserName(),
+            fmt::join(lost, ", "));
 }
 
 }

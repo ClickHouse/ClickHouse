@@ -4,6 +4,8 @@
 #include <Access/AccessControl.h>
 #include <Access/User.h>
 
+#include <Client/SecondaryQuerySettings.h>
+
 #include <Core/Settings.h>
 
 #include <Common/HashTable/HashMap.h>
@@ -283,6 +285,9 @@ ContextMutablePtr StorageInMemoryMetadata::getSQLSecurityOverriddenContext(Conte
 
         new_context->clampToSettingsConstraints(changed_settings, SettingSource::QUERY);
         new_context->applySettingsChanges(changed_settings);
+        /// Under the definer's constraints too, the body of a follower reads only its slice, or the query fails.
+        if (context->isSamplingKeyParallelReplicasFollower())
+            keepParallelReplicasSlice(context->getSettingsRef(), *new_context);
         new_context->setSetting("allow_ddl", 1);
         /// After the constraints: the definer's profile must not be able to keep the invoker's key alive.
         if (drop_custom_key)

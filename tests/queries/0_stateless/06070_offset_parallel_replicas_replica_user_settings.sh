@@ -34,7 +34,9 @@ $CLICKHOUSE_CLIENT -q "
         parallel_replicas_custom_key = 'id', parallel_replicas_custom_key_range_lower = 10, parallel_replicas_custom_key_range_upper = 1000;
     CREATE USER $max1 IDENTIFIED WITH no_password SETTINGS max_parallel_replicas = 1;
     CREATE USER $max1c IDENTIFIED WITH no_password SETTINGS max_parallel_replicas = 1 CONST;
-    GRANT SELECT ON $db.* TO $ro, $ro_sk, $ro_ck, $ro_ckr, $ro_ckb, $max1, $max1c;"
+    GRANT SELECT ON $db.* TO $ro, $ro_sk, $ro_ck, $ro_ckr, $ro_ckb, $max1, $max1c;
+    CREATE VIEW v_ro DEFINER = $ro SQL SECURITY DEFINER AS SELECT id FROM t;
+    CREATE VIEW v_ro_sk DEFINER = $ro_sk SQL SECURITY DEFINER AS SELECT id FROM t;"
 
 # Each replica of `remote` reads the part of the data that `parallel_replicas_count` / `parallel_replica_offset` give it.
 # With `prefer_localhost_replica = 0` every replica receives a secondary query of the user named in `remote`.
@@ -91,4 +93,10 @@ expect_lost "SELECT count(), sum(id) FROM remote('127.0.0.{1|2}', $db.t, '$max1c
 echo "-- sampling key, a SQL SECURITY DEFINER view on the replicas, compatibility passed: each row once"
 $CLICKHOUSE_CLIENT -q "SELECT count(), sum(id) FROM remote('127.0.0.{1|2}', $db.v) SETTINGS $sampling, max_parallel_replicas = 2, compatibility = ''"
 
-$CLICKHOUSE_CLIENT -q "DROP USER $ro, $ro_sk, $ro_ck, $ro_ckr, $ro_ckb, $max1, $max1c"
+echo "-- sampling key, a view whose readonly definer has the parallel replicas settings, read as that user: each row once"
+$CLICKHOUSE_CLIENT -q "SELECT count(), sum(id) FROM remote('127.0.0.{1|2}', $db.v_ro_sk, '$ro_sk', '') SETTINGS $sampling, max_parallel_replicas = 2"
+
+echo "-- sampling key, a view whose readonly definer does not have them: the query fails and names the lost settings"
+expect_lost "SELECT count(), sum(id) FROM remote('127.0.0.{1|2}', $db.v_ro) SETTINGS $sampling, max_parallel_replicas = 2"
+
+$CLICKHOUSE_CLIENT -q "DROP VIEW v_ro SYNC; DROP VIEW v_ro_sk SYNC; DROP USER $ro, $ro_sk, $ro_ck, $ro_ckr, $ro_ckb, $max1, $max1c"

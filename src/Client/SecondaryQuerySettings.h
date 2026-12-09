@@ -1,12 +1,10 @@
 #pragma once
 
-#include <string_view>
-#include <vector>
-
 
 namespace DB
 {
 
+class Context;
 struct Settings;
 
 /// Adjusts the copy of the initiator's settings that an interserver sender is about to serialize into a
@@ -63,10 +61,8 @@ bool explicitGroupByOverflowModeIsLost(const Settings & initiator_settings, cons
 /// with their effective values.
 void markParallelReplicasSliceSettingsChanged(Settings & settings);
 
-/// Whether the initiator passed a slice (`parallel_replicas_count` > 1) that `settings`, after the constraints, no longer hold.
-bool parallelReplicasSliceIsLost(const Settings & initiator_settings, const Settings & settings);
-
-/// The passed settings that apply the initiator's slice and whose effect `settings`, after the constraints, no longer have.
-std::vector<std::string_view> lostParallelReplicasSliceSettings(const Settings & initiator_settings, const Settings & settings);
+/// For a server that the initiator gave a slice (`parallel_replicas_count` > 1 in `initiator_settings`), after the settings
+/// constraints of the user were applied to `context`: restores the slice, or throws if they lost a setting that applies it.
+void keepParallelReplicasSlice(const Settings & initiator_settings, Context & context);
 
 }
