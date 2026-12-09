@@ -1,0 +1,203 @@
+---
+title: 'Vector や Cribl などのログシッパーで発生する重複、再試行ストーム、不正なタイムスタンプへの対処方法'
+sidebarTitle: 'ログパイプライン: 重複、再試行、タイムスタンプ'
+slug: /resources/support-center/knowledge-base/integrations/log-pipeline-best-practices-duplicates-retry-storms-timestamps
+description: 'at-least-once で配信するログパイプラインでは、重複行、再試行ストーム、バッチの拒否が発生します。ClickHouse でそれぞれを見分ける方法と、パイプライン側で変更すべき点を説明します。'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Data Ingestion', 'Best Practices', 'Troubleshooting']
+keywords: ['logs', 'Vector', 'Cribl', 'duplicates', 'retry', 'TOO_MANY_SIMULTANEOUS_QUERIES', 'async_insert', 'DateTime64', 'at-least-once']
+---
+
+イベントをバッファリングし、リクエストの失敗やタイムアウト時に再送するログパイプライン (例: Cribl などの中央プロセッサーにデータを送る Vector エージェント) は、すべてのイベントを少なくとも 1 回配信します。
+これは正しい動作ですが、一見 ClickHouse の問題のように見える 3 つの症状を引き起こします。
+
+| 症状                                         | パイプライン側の対処                    | ClickHouse 側でできること                    |
+| ------------------------------------------ | ----------------------------- | ------------------------------------- |
+| 重複行                                        | 永続キューに格納した時点でアップストリームに確認応答を返す | 同一内容の再試行の重複を排除する、`ReplacingMergeTree` |
+| `TOO_MANY_SIMULTANEOUS_QUERIES` に至る再試行ストーム | 同時実行数を制限し、指数バックオフを行う          | 挿入を行うユーザーの同時実行クエリ数を制限する               |
+| 一部の不正なタイムスタンプが原因でバッチ全体が拒否される               | タイムスタンプを正規化し、デッドレター出力を使用する    | 解析不能な行をスキップする、パーティション数の上限を緩和する        |
+
+根本原因を取り除けるのはパイプライン側の対処です。設定名は製品ごとに異なるため、使用しているシッパーの再試行、同時実行、バッチ、バッファに関する設定を確認してください。
+
+## 重複行 {#duplicate-rows}
+
+at-least-once で配信するホップでは、どこでも重複したコピーが生じる可能性があります。ClickHouse が除去できるのは自身が識別できるコピー、つまり同じデータによる同じ `INSERT` の再試行だけです。それより前段のホップが再送したコピーは別のバッチに含まれて届くため、再び挿入されてしまいます。
+
+```sql
+CREATE TABLE app_logs
+(
+    timestamp DateTime64(3, 'UTC'),
+    event_id String,
+    service LowCardinality(String),
+    message String
+)
+ENGINE = MergeTree
+ORDER BY (service, timestamp)
+SETTINGS non_replicated_deduplication_window = 1000;
+
+-- First attempt
+INSERT INTO app_logs VALUES
+    ('2025-12-01 10:00:01.000', 'evt-001', 'api', 'request started'),
+    ('2025-12-01 10:00:02.000', 'evt-002', 'api', 'request finished');
+
+-- Retry of the same request: recognized as a duplicate and not inserted
+INSERT INTO app_logs VALUES
+    ('2025-12-01 10:00:01.000', 'evt-001', 'api', 'request started'),
+    ('2025-12-01 10:00:02.000', 'evt-002', 'api', 'request finished');
+
+-- The same event re-sent by an earlier hop arrives in a different batch: inserted again
+INSERT INTO app_logs VALUES
+    ('2025-12-01 10:00:02.000', 'evt-002', 'api', 'request finished'),
+    ('2025-12-01 10:00:03.000', 'evt-003', 'api', 'cache miss');
+```
+
+イベントが一意の ID を持つ場合は、時間間隔ごとにコピーの数を数えます。同一イベントのコピーはイベント時刻が同じなので、同じ時間間隔に入ります：
+
+```sql
+SELECT
+    toStartOfInterval(timestamp, INTERVAL 15 MINUTE) AS t,
+    count() AS events,
+    events - uniqExact(event_id) AS duplicates,
+    round(100 * duplicates / events, 2) AS duplicate_pct
+FROM app_logs
+GROUP BY t
+ORDER BY t;
+```
+
+```text
+   ┌───────────────────────t─┬─events─┬─duplicates─┬─duplicate_pct─┐
+1. │ 2025-12-01 10:00:00.000 │      4 │          1 │            25 │
+   └─────────────────────────┴────────┴────────────┴───────────────┘
+```
+
+対処方法:
+
+* **コピーを生成しているホップを特定する。** 各ホップがイベントに独自のメタデータ (処理時刻や worker ID など) を付加している場合は、同じ ID を持つコピー同士を比較します。最後のホップのメタデータが異なるコピーは、そのホップより前の段階で生成されたものです。すべてのカラムが同一のコピーは、最後のホップによって再送信されたものです。
+* **アップストリームへの確認応答を早める。** 中央のプロセッサーが ClickHouse への挿入完了後にはじめてエッジ側のシッパーへバッチの確認応答を返す構成では、挿入が遅れるたびにエッジ側が再送信します。プロセッサーの入力側に永続キューを配置すれば、この依存関係を解消できます。
+* **再試行の内容を同一に保つ。** [挿入の重複排除](/ja/concepts/features/operations/insert/deduplicating-inserts-on-retries)は、重複排除ログを保持するテーブルで機能します。`Replicated*MergeTree` テーブルはデフォルトでこれを保持しますが、通常の `MergeTree` テーブルでは、例のように [`non_replicated_deduplication_window`](/ja/reference/settings/merge-tree-settings/other#non_replicated_deduplication_window) の設定が必要です。ClickHouse 26.2 以降では、非同期挿入もデフォルトで対象になります。ただし、効果があるのはシッパーが同じ行を同じリクエストで再送信する場合に限られます。
+* **ID で重複を排除する。** 正確な結果が必要な場合は、ID を sorting key に含む [`ReplacingMergeTree`](/ja/reference/engines/table-engines/mergetree-family/replacingmergetree) テーブル (この例では `ORDER BY (service, timestamp, event_id)`) にイベントを格納し、`FINAL` を指定するか、[`final`](/ja/reference/settings/session-settings/other#final) 設定を `1` にして読み取ります。マージによるコピーの削除はバックグラウンドで不定のタイミングで行われ、また `FINAL` を使うと読み取りのコストが増えるため、ダッシュボードでこれが必要かどうかを検討してください。
+
+## 再試行ストーム {#retry-storms}
+
+再試行ストームは、サーバーのメモリ不足やマージによるビジー状態などが原因で、挿入処理が遅くなったときに発生します。
+
+1. シッパー側でリクエストがタイムアウトし、最初の試行がまだ実行中であるにもかかわらず、シッパーがリクエストを再送信します。
+2. 実行中の挿入はそれぞれ、サーバーの上限 [`max_concurrent_queries`](/ja/reference/settings/server-settings/settings/max-concurrent#max_concurrent_queries) のスロットを 1 つ占有します。ClickHouse Cloud では、この上限は [レプリカあたり同時実行クエリ 1000 件](/ja/products/cloud/guides/cloud-compatibility#max_concurrent_queries-1000) です。
+3. すべてのスロットが埋まると、新しいクエリはエラー `TOO_MANY_SIMULTANEOUS_QUERIES` (コード 202、`Too many simultaneous queries. Maximum: 1000`) で失敗します。シッパーはこれらも再試行するため、何も完了しないまま負荷だけが増大します。ダッシュボードや、ユーザー自身が実行する診断クエリも同様に拒否されます。
+
+上限を引き上げても、効果はほとんどありません。スロットは完了できない挿入処理によって占有されているため、増やしたスロットも同じように埋まってしまいます。ストームは、挿入が再送信されるペースよりもサーバーが挿入を完了するペースが上回ったときに収束します。再発を防ぐには、次の対策を行います。
+
+* シッパー側で ClickHouse への同時リクエスト数を制限し、指数バックオフで再試行します。特に `TOO_MANY_SIMULTANEOUS_QUERIES` (202) および `MEMORY_LIMIT_EXCEEDED` (241) の発生後には、これが重要です。
+* ClickHouse 側では専用ユーザーで挿入を行い、そのユーザーの [`max_concurrent_queries_for_user`](/ja/reference/settings/session-settings/max-concurrent#max_concurrent_queries_for_user) をサーバーの上限より十分低く設定します。これにより、シッパーだけですべてのスロットが占有されることはなくなります。
+
+```sql
+CREATE SETTINGS PROFILE log_ingest SETTINGS
+    max_concurrent_queries_for_user = 100,
+    async_insert = 1,
+    wait_for_async_insert = 1,
+    async_insert_busy_timeout_min_ms = 1000,
+    async_insert_busy_timeout_max_ms = 2000;
+
+CREATE USER log_shipper IDENTIFIED BY 'Str0ng_password_here'
+SETTINGS PROFILE 'log_ingest';
+
+GRANT INSERT ON default.app_logs TO log_shipper;
+```
+
+ClickHouse 側からストームの発生を確認するには、挿入処理を結果別に集計します。ストームが発生している間は、失敗件数が成功件数を上回ります。
+
+```sql
+SELECT
+    toStartOfInterval(event_time, INTERVAL 10 MINUTE) AS t,
+    user,
+    countIf(type = 'QueryFinish') AS succeeded,
+    countIf(type != 'QueryFinish') AS failed,
+    topKIf(3)(errorCodeToName(exception_code), exception_code != 0) AS top_errors,
+    round(median(query_duration_ms)) AS median_ms
+FROM system.query_log
+WHERE query_kind = 'Insert'
+    AND type != 'QueryStart'
+    AND event_time >= now() - INTERVAL 6 HOUR
+GROUP BY t, user
+ORDER BY t, user;
+```
+
+ClickHouse Cloud では、[すべてのレプリカを対象にする](/ja/products/cloud/features/monitoring/system-tables#querying-across-nodes)ため、`system.query_log` ではなく `clusterAllReplicas(default, system.query_log)` を参照してください。
+
+## 不正なタイムスタンプ {#bad-timestamps}
+
+パースまたは保存できない行が1つでもあると、その挿入は失敗します。シッパーが送る一般的なサイズのバッチは単一のブロックであり、ブロックは全体が書き込まれるか、まったく書き込まれないかのどちらかであるため、バッチ全体が拒否されます。するとシッパーは決して成功しないバッチを再試行し続け、失敗するリクエストの割合が増えていきます。複数のブロックや複数のパーティションに分割される大規模な挿入では、先行するブロックがすでに保存された後で失敗することがあります ([アトミックな挿入の条件](/ja/concepts/features/operations/insert/transactions)を参照) 。このようなリクエストを再試行すると、重複排除されない限り、それらの行が再度挿入されます。イベントのタイムスタンプに起因するエラーには、次の2つがあります。
+
+```sql
+CREATE TABLE raw_logs
+(
+    timestamp DateTime64(9, 'UTC'),
+    message String
+)
+ENGINE = MergeTree
+PARTITION BY toDate(timestamp)
+ORDER BY timestamp;
+
+-- Accepted: epoch seconds and ISO 8601
+INSERT INTO raw_logs FORMAT JSONEachRow {"timestamp": 1764583200, "message": "epoch seconds"}
+{"timestamp": "2025-12-01T10:00:01.5Z", "message": "ISO 8601"}
+
+-- Rejected: epoch milliseconds
+INSERT INTO raw_logs FORMAT JSONEachRow {"timestamp": 1764583202, "message": "good row"}
+{"timestamp": 1764583203000, "message": "epoch milliseconds"}
+```
+
+```text
+Code: 407. DB::Exception: Numeric value is out of range for DateTime64: (while reading the value of key timestamp): While executing ParallelParsingBlockInputFormat. (DECIMAL_OVERFLOW)
+```
+
+ClickHouse 26.8 以降、JSON形式で引用符で囲まれていない数値は、`DateTime64` の場合も含めて秒単位の Unixタイムスタンプとして解釈されます。そのため、ミリ秒やナノ秒単位の値は範囲外となります。26.8 より前は、このような数値はそのカラムのティック数 (`DateTime64(9)` ではナノ秒) として読み取られていました。[`input_format_read_datetime_number_as_raw_value`](/ja/reference/settings/formats/input-format#input_format_read_datetime_number_as_raw_value) を使用すると、以前の動作に戻せます。
+
+2 つ目のエラーは、1970 年や数か月前の日付を持つイベントが原因で発生します。こうしたイベントがあると、1 つのバッチが多数のパーティションにまたがってしまいます。
+
+```sql
+INSERT INTO raw_logs
+SELECT
+    toDateTime64('2025-12-01 10:00:00', 9, 'UTC') - toIntervalDay(number),
+    'old event'
+FROM numbers(150);
+```
+
+```text
+Code: 252. DB::Exception: Too many partitions for single INSERT block (more than 100). The limit is controlled by 'max_partitions_per_insert_block' setting. [...] (TOO_MANY_PARTS)
+```
+
+エラーコードは同じですが、これはテーブルの[「パーツが多すぎる」](/ja/resources/support-center/knowledge-base/troubleshooting/exception-too-many-parts)状態ではありません。両者を区別するには、`system.query_log` の `exception` カラムに記録されている例外のテキストを確認してください。
+
+根本的な修正はパイプライン側で行う必要があります。タイムスタンプを ISO 8601 またはエポック秒に変換し、現在時刻を中心とした妥当なウィンドウから外れる値は削除するか範囲内に丸めたうえで、それでも残るものは内容を確認できるデッドレター出力に振り分けてください。修正が完了するまでの間は、挿入を行うユーザーの設定で一時的に対処できます。
+
+* [`input_format_allow_errors_num`](/ja/reference/settings/formats/input-format#input_format_allow_errors_num) と [`input_format_allow_errors_ratio`](/ja/reference/settings/formats/input-format#input_format_allow_errors_ratio) は、`"timestamp": "yesterday"` のようにパースできないテキスト形式の行をスキップします。ただし、範囲外の数値 (`DECIMAL_OVERFLOW`) はスキップされません。また、スキップされた行は失われます。
+* [`throw_on_max_partitions_per_insert_block`](/ja/reference/settings/session-settings/throw-on#throw_on_max_partitions_per_insert_block) を `0` に設定すると、例外をスローする代わりにバッチを書き込み、警告をログに記録します。この場合、上記の 150 行は 150 個のパーティションにまたがる 150 個のパーツになるため、パイプラインを修正したらこの設定を元に戻してください。
+
+## サーバー側で小さなリクエストをバッチ処理する {#batch-small-requests-on-the-server}
+
+シッパーは小さなリクエストを大量に送信します。[非同期挿入](/ja/concepts/features/operations/insert/asyncinserts) (ClickHouse 26.2 以降はデフォルトで有効) を使用すると、サーバーはこれらのリクエストをバッファに蓄積し、次のいずれかの上限に最初に達した時点でバッファを書き込みます。
+
+| 設定                                                                                                                       | デフォルト      | ClickHouse Cloud の場合 |
+| ------------------------------------------------------------------------------------------------------------------------ | ---------- | -------------------- |
+| [`async_insert_busy_timeout_max_ms`](/ja/reference/settings/session-settings/async-insert#async_insert_busy_timeout_max_ms) | `200`      | `1000`               |
+| [`async_insert_max_data_size`](/ja/reference/settings/session-settings/async-insert#async_insert_max_data_size)             | `10485760` | `104857600`          |
+| [`async_insert_max_query_number`](/ja/reference/settings/session-settings/async-insert#async_insert_max_query_number)       | `450`      |                      |
+
+タイムアウトはアダプティブに調整されます。挿入が頻繁に行われると、タイムアウトは `async_insert_busy_timeout_min_ms` (デフォルト `50`) から最大値まで段階的に引き上げられます。flush のたびにパーティションごとに少なくとも 1 つのパーツが書き込まれるため、デフォルトのタイムアウトのまま定常的にデータが流入すると、毎秒複数の小さなデータパーツが作成されます。上記の `log_ingest` のように、挿入を行うユーザーのプロファイルでタイムアウトを大きくすると、パーツの数は減り、1 つあたりのサイズは大きくなります。`wait_for_async_insert = 1` の場合、クライアントは flush が完了するまで応答を受け取れないため、シッパーのリクエストタイムアウトは `async_insert_busy_timeout_max_ms` より十分に大きな値に設定してください。
+
+バッファがフラッシュされる頻度と、使用されたタイムアウトを確認するには、次のようにします。
+
+```sql
+SELECT
+    toStartOfMinute(flush_time) AS minute,
+    table,
+    uniqExact(flush_query_id) AS flushes,
+    count() AS insert_queries,
+    max(timeout_milliseconds) AS max_timeout_ms
+FROM system.asynchronous_insert_log
+WHERE event_time >= now() - INTERVAL 1 HOUR
+GROUP BY minute, table
+ORDER BY minute, table;
+```

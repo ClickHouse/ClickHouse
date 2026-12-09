@@ -412,6 +412,7 @@ static std::unordered_map<String, CHSetting> mergeTreeTableSettings = {
          false)},
     {"min_bytes_for_compact_part", bytesRangeSetting},
     {"min_bytes_for_full_part_storage", bytesRangeSetting},
+    {"min_bytes_for_full_part_storage_on_object_storage", bytesRangeSetting},
     {"min_bytes_for_object_shared_data_main_serialization_version",
      CHSetting(
          [](RandomGenerator & rg, FuzzConfig &)
