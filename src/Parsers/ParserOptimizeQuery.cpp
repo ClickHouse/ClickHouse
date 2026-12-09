@@ -5,6 +5,7 @@
 #include <Parsers/ASTOptimizeQuery.h>
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ExpressionListParsers.h>
+#include <Parsers/parseDatabaseAndTableName.h>
 
 
 namespace DB
@@ -35,8 +36,6 @@ bool ParserOptimizeQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expecte
     ParserKeyword s_cleanup(Keyword::CLEANUP);
     ParserKeyword s_manifest(Keyword::MANIFEST);
     ParserKeyword s_by(Keyword::BY);
-    ParserToken s_dot(TokenType::Dot);
-    ParserIdentifier name_p(true);
     ParserPartition partition_p;
 
     ASTPtr database;
@@ -53,15 +52,8 @@ bool ParserOptimizeQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expecte
     if (!s_optimize_table.ignore(pos, expected))
         return false;
 
-    if (!name_p.parse(pos, table, expected))
+    if (!parseDatabaseAndTableAsAST(pos, expected, database, table))
         return false;
-
-    if (s_dot.ignore(pos, expected))
-    {
-        database = table;
-        if (!name_p.parse(pos, table, expected))
-            return false;
-    }
 
     if (ParserKeyword{Keyword::ON}.ignore(pos, expected) && !ASTQueryWithOnCluster::parse(pos, cluster_str, expected))
         return false;
@@ -117,6 +109,8 @@ bool ParserOptimizeQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expecte
     query->final = final;
     query->deduplicate = deduplicate;
     query->deduplicate_by_columns = deduplicate_by_columns;
+    if (deduplicate_by_columns)
+        query->children.push_back(deduplicate_by_columns);
     query->cleanup = cleanup;
     query->manifest = manifest;
     query->database = database;

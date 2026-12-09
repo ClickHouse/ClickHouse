@@ -1,7 +1,7 @@
 #include <Interpreters/DiskSet/Keys.h>
 
 #include <Columns/ColumnsCommon.h>
-#include <Interpreters/HashedRowKey.h>
+#include <Common/ColumnsHashing/Hash128ManyRows.h>
 #include <Common/RadixSort.h>
 #include <Common/assert_cast.h>
 #include <Common/typeid_cast.h>
@@ -294,12 +294,12 @@ ColumnPtr computePrefixedHashes(const IColumn & column, size_t rows, ConstNullMa
 
 ColumnPtr computeHashedKeys(const ColumnRawPtrs & key_columns, const Sizes &, size_t rows, ConstNullMapPtr null_map)
 {
-    /// `HashedRowKey` computes the hashes of the `hashed` method in batches.
+    /// `ColumnsHashing::Hash128ManyRows` computes the hashes of the `hashed` method in batches.
     const UInt8 * skip = null_map ? null_map->data() : nullptr;
 
     auto keys = ColumnVector<UInt128>::create(rows);
     auto & data = keys->getData();
-    HashedRowKey(key_columns).buildRange(0, rows, data.data(), skip);
+    ColumnsHashing::Hash128ManyRows(key_columns).buildRange(0, rows, data.data(), skip);
     if (null_map)
     {
         size_t key = 0;

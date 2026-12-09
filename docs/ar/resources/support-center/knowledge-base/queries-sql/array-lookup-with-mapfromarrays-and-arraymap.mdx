@@ -1,0 +1,114 @@
+---
+title: 'كيفية البحث عن قيم مصفوفة باستخدام مفاتيح من مصفوفة أخرى'
+sidebarTitle: 'البحث عن قيم المصفوفة بالمفاتيح'
+slug: /resources/support-center/knowledge-base/queries-sql/array-lookup-with-mapfromarrays-and-arraymap
+description: 'كيفية تحويل مصفوفة من المفاتيح، أو مصفوفات متداخلة من المفاتيح، إلى القيم المطابقة لها في مصفوفة ثانية باستخدام mapFromArrays وarrayMap، وما يحدث عند وجود مفاتيح مفقودة.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Functions']
+keywords: ['mapFromArrays', 'arrayMap', 'Map', 'array lookup', 'nested arrays', 'mapContains', 'transform']
+---
+
+إذا كانت لديك مصفوفة من المفاتيح ومصفوفة من القيم المقابلة لها، فأنشئ منهما `Map` باستخدام [`mapFromArrays`](/ar/reference/functions/regular-functions/tuple-map-functions#mapFromArrays)، ثم استخدم [`arrayMap`](/ar/reference/functions/regular-functions/array-functions#arrayMap) لاستبدال كل مفتاح في مصفوفة أخرى بقيمته. أما في حالة المصفوفات المتداخلة من المفاتيح، فاستدعِ `arrayMap` بشكل متداخل.
+
+## مثال {#example}
+
+تحتوي المصفوفة `k` على المفاتيح، وتحتوي `v` على القيم المقابلة لها في المواضع نفسها، بينما تحتوي `r` على مصفوفات متداخلة من المفاتيح المراد ترجمتها:
+
+```sql
+WITH
+    [1, 2, 3, 4, 5, 6, 7, 8, 9, 10] AS k,
+    ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j'] AS v,
+    [[1, 3, 5, 7, 9], [2, 4, 6, 8], [1, 10], [2, 9]] AS r,
+    mapFromArrays(k, v) AS m
+SELECT arrayMap(i -> arrayMap(ii -> m[ii], i), r) AS output;
+```
+
+```text
+   ┌─output────────────────────────────────────────────────────────┐
+1. │ [['a','c','e','g','i'],['b','d','f','h'],['a','j'],['b','i']] │
+   └───────────────────────────────────────────────────────────────┘
+```
+
+آلية العمل:
+
+1. تُقرن `mapFromArrays(k, v)` عناصر المصفوفتين حسب موضعها، وتُعيد `Map`. ويجب أن يكون للمصفوفتين الحجم نفسه.
+2. تعالج دالة `arrayMap` الخارجية كل مصفوفة داخلية `i` في `r`.
+3. تعالج دالة `arrayMap` الداخلية كل مفتاح `ii` في المصفوفة الداخلية وتستبدله بـ `m[ii]`، أي القيمة المخزَّنة في الخريطة لهذا المفتاح.
+
+أما في حالة مصفوفة مسطّحة من المفاتيح، فتكفي دالة `arrayMap` واحدة: `arrayMap(x -> m[x], keys_to_translate)`.
+
+## الاستخدام مع column الجدول {#use-it-with-table-columns}
+
+يمكن أن تكون المصفوفات column، فيكون لكل صف مطابقته الخاصة:
+
+```sql
+CREATE TABLE lookups
+(
+    id UInt32,
+    keys Array(UInt32),
+    labels Array(String),
+    requests Array(Array(UInt32))
+)
+ENGINE = MergeTree
+ORDER BY id;
+
+INSERT INTO lookups VALUES
+    (1, [1, 2, 3], ['a', 'b', 'c'], [[1, 3], [2]]),
+    (2, [10, 20], ['x', 'y'], [[20, 10, 20], [], [10]]);
+
+WITH mapFromArrays(keys, labels) AS m
+SELECT
+    id,
+    arrayMap(request -> arrayMap(key -> m[key], request), requests) AS output
+FROM lookups
+ORDER BY id;
+```
+
+```text
+   ┌─id─┬─output───────────────────┐
+1. │  1 │ [['a','c'],['b']]        │
+2. │  2 │ [['y','x','y'],[],['x']] │
+   └────┴──────────────────────────┘
+```
+
+## المفاتيح غير الموجودة في الخريطة {#keys-that-are-missing-from-the-map}
+
+إذا لم يكن المفتاح موجودًا في الخريطة، فإن `m[key]` يُعيد القيمة الافتراضية لنوع القيمة: سلسلة فارغة للنوع `String`، و`0` للأرقام. استخدم [`mapContains`](/ar/reference/functions/regular-functions/tuple-map-functions#mapContainsKey) لإعادة `NULL` بدلًا منها، أو لتخطي هذه المفاتيح:
+
+```sql
+WITH mapFromArrays([1, 2, 3], ['a', 'b', 'c']) AS m
+SELECT
+    arrayMap(x -> m[x], [1, 42, 3]) AS with_default,
+    arrayMap(x -> if(mapContains(m, x), m[x], NULL), [1, 42, 3]) AS with_null,
+    arrayMap(x -> m[x], arrayFilter(x -> mapContains(m, x), [1, 42, 3])) AS skipped;
+```
+
+```text
+   ┌─with_default─┬─with_null──────┬─skipped───┐
+1. │ ['a','','c'] │ ['a',NULL,'c'] │ ['a','c'] │
+   └──────────────┴────────────────┴───────────┘
+```
+
+## المطابقات الثابتة {#constant-mappings}
+
+إذا كانت المفاتيح والقيم مصفوفات ثابتة، فإن الدالة [`transform`](/ar/reference/functions/regular-functions/other-functions#transform) تُجري عملية البحث نفسها دون الحاجة إلى خريطة، وتتيح لك تحديد القيمة التي تُعاد للمفاتيح المفقودة:
+
+```sql
+SELECT arrayMap(x -> transform(x, [1, 2, 3], ['a', 'b', 'c'], '?'), [3, 1, 42]) AS output;
+```
+
+```text
+   ┌─output────────┐
+1. │ ['c','a','?'] │
+   └───────────────┘
+```
+
+تشترط الدالة `transform` أن تكون وسيطتاها الثانية والثالثة ثابتتين، ولذلك لا تعمل عندما تكون المطابقة مأخوذة من column جدول.
+
+## أمور يجب مراعاتها {#things-to-keep-in-mind}
+
+* يفحص `m[key]` الخريطة كاملةً، لذا يزداد زمن عملية البحث الواحدة خطيًا بازدياد حجم الخريطة. ولا مشكلة في ذلك مع المطابقات الصغيرة المخزَّنة في كل صف. أما مع المطابقة الكبيرة المشتركة بين جميع الصفوف، فاستخدم [قاموسًا](/ar/reference/statements/create/dictionary) مع [`dictGet`](/ar/reference/functions/regular-functions/ext-dict-functions#dictGet) بدلًا من ذلك.
+* قد يحتوي `Map` على المفتاح نفسه أكثر من مرة. فإذا كانت مصفوفة المفاتيح تتضمن مفاتيح مكررة، فحدِّد القيمة التي تريد اعتمادها قبل إنشاء الخريطة.
+
+راجع [نوع البيانات `Map(K, V)`](/ar/reference/data-types/map) لمزيد من التفاصيل.

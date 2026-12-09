@@ -38,8 +38,8 @@ public:
 
     void startup() override;
 
-    void setBackupQueryIsSentToOtherHosts() override;
-    bool isBackupQuerySentToOtherHosts() const override;
+    void setQueryIsSentToOtherHosts() override;
+    bool isQuerySentToOtherHosts() const override;
     Strings setStage(const String & new_stage, const String & message, bool sync) override;
     void setError(std::exception_ptr exception, bool throw_if_error) override;
     bool isErrorSet() const override;
@@ -92,6 +92,8 @@ public:
     void addFileInfos(BackupFileInfos && file_infos) override;
     const BackupFileInfos & getFileInfos() const override;
     void forEachFileInfoForAllHosts(const std::function<void(const BackupFileInfo &)> & callback) const override;
+    size_t getNumEntries() const override;
+    UInt64 getSizeOfEntries() const override;
     bool startWritingFile(size_t data_file_index) override;
 
     ZooKeeperRetriesInfo getOnClusterInitializationKeeperRetriesInfo() const override;
