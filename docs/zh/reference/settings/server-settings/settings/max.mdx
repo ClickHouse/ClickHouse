@@ -179,6 +179,10 @@ import SettingsInfoBlock from "/snippets/zh/components/SettingsInfoBlock/Setting
 <max_session_timeout>3600</max_session_timeout>
 ```
 
+## max_shared_merge_tree_cache_hints_thread_pool_size {#max_shared_merge_tree_cache_hints_thread_pool_size}
+
+<SettingsInfoBlock type="UInt64" default_value="128" changeable_without_restart="Yes" />表启动时用于填充 `SharedMergeTree` parts 磁盘元数据缓存的线程数，这些线程由所有表共享。
+
 ## max_temporary_data_on_disk_size {#max_temporary_data_on_disk_size}
 
 <SettingsInfoBlock type="UInt64" default_value="0" changeable_without_restart="No" />

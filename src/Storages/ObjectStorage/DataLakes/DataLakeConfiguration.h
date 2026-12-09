@@ -334,6 +334,12 @@ public:
         return getMetadata()->totalBytes(local_context);
     }
 
+    std::optional<MinMaxCountStatistics> getMinMaxCountStatistics(
+        const MinMaxCountColumns & columns, ContextPtr local_context, const std::optional<DataLakeTableStateSnapshot> & state) override
+    {
+        return getMetadata()->getMinMaxCountStatistics(columns, local_context, state);
+    }
+
     bool isDataSortedBySortingKey(StorageMetadataPtr metadata_snapshot, ContextPtr local_context) const override
     {
         return getMetadata()->isDataSortedBySortingKey(metadata_snapshot, local_context);
@@ -590,6 +596,10 @@ private:
     {
         if (object_storage->getType() == ObjectStorageType::Local)
         {
+            /// Like the `file` table function, `clickhouse-local` reads any path: its local object storage is rooted at `/`.
+            if (local_context->getApplicationType() == Context::ApplicationType::LOCAL)
+                return;
+
             /// A local data lake reads through `LocalObjectStorage`, i.e. the host
             /// filesystem namespace. With a non-local `user_files_policy` disk (e.g.
             /// `s3_plain`), `getUserFilesPath` is that disk's object-key prefix rather

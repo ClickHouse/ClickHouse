@@ -250,7 +250,7 @@ StorageFileLog::StorageFileLog(
         }
     }
 
-    if (!getContext()->isUserFilesPath(path))
+    if (getContext()->getApplicationType() != Context::ApplicationType::LOCAL && !getContext()->isUserFilesPath(path))
     {
         if (!isFreshDefinition(mode))
         {
