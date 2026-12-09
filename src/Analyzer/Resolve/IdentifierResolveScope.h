@@ -215,8 +215,9 @@ struct IdentifierResolveScope
     {
         QueryTreeNodePtr shape;
         QueryTreeNodePtr key;
-        /// The lambda arguments of `key` to the ones of `shape`: a copy shares the source expressions of constants with `key`.
-        std::unordered_map<const IQueryTreeNode *, const IQueryTreeNode *> shape_lambda_arguments;
+        /// The lambda arguments of `shape` to the ones of `key` they are copied from. One lambda of `key` can have several
+        /// copies, and the source expressions of constants of `shape` refer to the lambdas of `key`.
+        std::unordered_map<const IQueryTreeNode *, const IQueryTreeNode *> key_lambda_arguments;
     };
     std::vector<NullableGroupByKeyWithLambdas> nullable_group_by_keys_with_lambdas;
 

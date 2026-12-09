@@ -48,6 +48,10 @@ SELECT number, * APPLY (x -> arrayCount(y -> y > 0, [x])), count() FROM numbers(
 SELECT '-- lambda body folded to a constant';
 SELECT number, arrayCount(x -> isNull(x), [number]) AS k, arrayCount(x -> isNotNull(x), [number]) AS other_folded, count() FROM numbers(2) GROUP BY ROLLUP(number, k) ORDER BY ALL;
 
+SELECT '-- folded lambda body repeated through an alias';
+WITH arrayCount(x -> isNull(x), [number]) AS a
+SELECT number, a + a AS k, count() FROM numbers(2) GROUP BY ROLLUP(number, k) ORDER BY ALL SETTINGS enable_identifier_resolve_cache = 1;
+
 SELECT '-- near misses are not the key';
 SELECT number, arrayCount(x -> x > 0, [number]) AS k, arrayCount(x -> x > 1, [number]) AS other_constant, arrayCount(y -> y > 0, [number]) AS other_argument, arrayExists(x -> x > 0, [number]) AS other_function, arrayCount(x -> x > 0, [number, 1]) AS other_array, count() FROM numbers(2) GROUP BY ROLLUP(number, k) ORDER BY ALL;
 

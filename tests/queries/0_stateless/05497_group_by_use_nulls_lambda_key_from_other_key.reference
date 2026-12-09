@@ -95,6 +95,12 @@
 1	0	1	1
 1	\N	1	1
 \N	\N	0	2
+-- folded lambda body repeated through an alias
+0	0	1
+0	\N	1
+1	0	1
+1	\N	1
+\N	\N	2
 -- near misses are not the key
 0	0	0	0	0	1	1
 0	\N	0	0	0	1	1
