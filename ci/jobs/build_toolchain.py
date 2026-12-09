@@ -108,8 +108,9 @@ LLD_TRAINING_PRODUCER = "clickhouse-lld-training"
 # fails the job instead of shipping an untrained lld. At the time of writing, the BOLT profile covered 17.6%
 # of the functions of lld (aarch64), and a broken training that passed the wrong arguments covered 1.3%.
 LLD_BOLT_MIN_PROFILED_PERCENT = 5.0
-# Functions of `lld::elf` with a nonzero count in the PGO profile: thousands run in any link.
-LLD_PGO_MIN_ELF_FUNCTIONS = 500
+# Functions of `lld::elf` with a nonzero count in the PGO profile. The profile has ~920 of them, for all targets and
+# ELF classes; the ThinLTO training links alone run 215 (x86_64) and 228 (aarch64).
+LLD_PGO_MIN_ELF_FUNCTIONS = 150
 
 # The profile runtime of the instrumented clang merges the profile of each process into a pool of files,
 # each under a lock (`%Nm`, at most 9 files per pattern). The default pool of 4 files kept the profile
@@ -961,8 +962,11 @@ def main():
             lld_results = [
                 Result.from_commands_run(
                     name="Profile collection wrapper (lld)",
-                    command=lambda: write_linker_wrapper(lld_wrapper, f"{STAGE1_INSTALL_DIR}/bin/ld.lld", lld_args, lld_env)
-                    or True,
+                    command=lambda: (
+                        os.makedirs(LLD_PROFRAW_DIR, exist_ok=True)
+                        or write_linker_wrapper(lld_wrapper, f"{STAGE1_INSTALL_DIR}/bin/ld.lld", lld_args, lld_env)
+                        or True
+                    ),
                 )
             ]
             # The non-LTO link of `clickhouse`, which most CI builds do, with the objects that the build above compiled
@@ -974,6 +978,8 @@ def main():
                             shell_remove_ninja_outputs(CH_PROFILE_BUILD_DIR, CUSTOM_NINJA, "clickhouse"),
                             f"timeout --signal=INT --kill-after=120 {LLD_TRAINING_TIMEOUT}"
                             f" {CUSTOM_NINJA} -C {CH_PROFILE_BUILD_DIR} clickhouse",
+                            # The profile runtime does not report a failed write in the exit code
+                            f"ls {LLD_PROFRAW_DIR}/lld-*.profraw",
                         ],
                     )
                 )
