@@ -194,6 +194,21 @@ def wait_for_queue_length(node, expected, timeout=30):
 DISCONNECT_DETECTION_TIMEOUT = 10
 
 
+def wait_for_concurrency_limit_waiting(node, expected, timeout=30):
+    """Poll the Prometheus `QueryConcurrencyLimitWaiting` metric (queries waiting for a concurrency
+    limit other than the admission queue) until it equals `expected`."""
+    start = time.monotonic()
+    last = None
+    while time.monotonic() - start < timeout:
+        last = get_prometheus_metric(node, "QueryConcurrencyLimitWaiting")
+        if last == expected:
+            return
+        time.sleep(0.1)
+    raise RuntimeError(
+        f"QueryConcurrencyLimitWaiting did not reach {expected} within {timeout}s (last={last})"
+    )
+
+
 def set_max_concurrent_queries(node, value):
     """Change `max_concurrent_queries` in the config file at runtime.
 
@@ -512,7 +527,8 @@ def test_no_slot_leak_on_timeout(started_cluster):
     1. Saturate both slots
     2. Submit a query with short timeout — it times out
     3. Kill blockers
-    4. Submit a new query — it should succeed immediately (no leaked slot)
+    4. Hold one slot with a new blocker: a query with a bounded admission wait must still
+       start on the other slot (no leaked slot)
     """
     prefix = uuid.uuid4().hex[:8]
     blocker_ids = [f"leak_blocker_{prefix}_{i}" for i in range(2)]
@@ -546,12 +562,18 @@ def test_no_slot_leak_on_timeout(started_cluster):
     for qid in blocker_ids:
         node.query(f"KILL QUERY WHERE query_id = '{qid}' SYNC SETTINGS kill_throw_if_noop = false")
 
-    pool.close()
-    pool.join()
-
-    # Now both slots should be free — this must succeed
-    result = node.query("SELECT 'no_leak'").strip()
-    assert result == "no_leak", f"Expected 'no_leak', got '{result}'"
+    # Both slots must be free now. Occupy one of them, so that the query below needs the other one:
+    # with a leaked slot, it would time out in the queue instead.
+    check_blocker_id = f"leak_check_blocker_{prefix}"
+    pool.apply_async(run_blocker, (check_blocker_id,))
+    try:
+        wait_for_query_start(node, check_blocker_id)
+        result = node.query("SELECT 'no_leak'", settings={"queue_max_wait_ms": 5000}).strip()
+        assert result == "no_leak", f"Expected 'no_leak', got '{result}'"
+    finally:
+        node.query(f"KILL QUERY WHERE query_id = '{check_blocker_id}' SYNC SETTINGS kill_throw_if_noop = false")
+        pool.close()
+        pool.join()
 
 
 def assert_abandoned_waiter_was_cancelled(node, blocker_ids, waiter_query_id):
@@ -995,6 +1017,9 @@ def test_grpc_streaming_read_ahead_is_bounded_while_waiting_in_queue(started_clu
         sent_before = sent_chunks
         time.sleep(4)
         sent_after = sent_chunks
+        # A call that failed meanwhile would stop consuming messages too: it must still be queued.
+        assert not call.done(), f"The queued call ended before the measurement was over: {call.exception()}"
+        assert get_prometheus_metric(node, "QueryAdmissionQueueLength") == 1
         assert sent_after - sent_before <= 1, (
             f"The server kept reading the external table data of a queued query: "
             f"{sent_after - sent_before} more chunks were sent"
@@ -1368,15 +1393,25 @@ def test_reload_config_bypasses_admission_queue(started_cluster):
     pool.apply_async(run_waiter)
     wait_for_queue_length(node, 1)
 
+    reload_id = f"reload_command_{prefix}"
     try:
         set_max_concurrent_queries(node, 4)
 
         # Both slots are busy: this must not queue behind them, and must not time out.
-        node.query("SYSTEM RELOAD CONFIG", settings={"queue_max_wait_ms": 5000})
+        node.query("SYSTEM RELOAD CONFIG", settings={"queue_max_wait_ms": 5000}, query_id=reload_id)
 
         # The relief is effective: the queued waiter starts while the blockers still run.
         wait_for_query_start(node, waiter_id)
         assert get_prometheus_metric(node, "QueryAdmissionQueueLength") == 0
+
+        # The background config reloader could also raise the limit and admit the command if it had
+        # queued, so check that it never entered the queue.
+        node.query("SYSTEM FLUSH LOGS query_log")
+        queue_wait = node.query(
+            f"SELECT ProfileEvents['QueryAdmissionQueueWaitMicroseconds'] FROM system.query_log "
+            f"WHERE query_id = '{reload_id}' AND type = 'QueryFinish'"
+        ).strip()
+        assert queue_wait == "0", f"`SYSTEM RELOAD CONFIG` waited in the admission queue: {queue_wait!r}"
     finally:
         for qid in blocker_ids:
             node.query(f"KILL QUERY WHERE query_id = '{qid}' SYNC SETTINGS kill_throw_if_noop = false")
@@ -1852,12 +1887,14 @@ def test_secondary_limit_not_rejected_on_early_release(started_cluster):
 
         # No query may be rejected by the secondary limit: the waiter held a valid
         # admission slot and must wait out the early-release window, not fail.
+        # Any other error means the queries did not complete either, so it fails the test too.
         offending = [e for e in errors if "Too many simultaneous queries" in e]
         assert not offending, (
             f"{setting}: {len(offending)}/{num_queries} queries were rejected by the "
             f"secondary concurrency limit while holding an admission slot; "
             f"first error: {offending[0]}"
         )
+        assert not errors, f"{setting}: {len(errors)}/{num_queries} queries failed; first errors: {errors[:3]}"
 
 
 def test_secondary_limit_not_rejected_on_early_release_default_wait(started_cluster):
@@ -1914,6 +1951,10 @@ def test_secondary_limit_not_rejected_on_early_release_default_wait(started_clus
             f"{setting} (default queue_max_wait_ms): {len(offending)}/{num_queries} queries "
             f"were rejected by the secondary concurrency limit while holding an admission "
             f"slot; first error: {offending[0]}"
+        )
+        assert not errors, (
+            f"{setting} (default queue_max_wait_ms): {len(errors)}/{num_queries} queries failed; "
+            f"first errors: {errors[:3]}"
         )
 
 
@@ -2393,7 +2434,7 @@ def test_client_disconnect_at_secondary_limit_wakeup(started_cluster):
         # Let the waiter reach the secondary-limit wait. It must not be closed earlier:
         # a disconnect noticed by the in-loop liveness poll would exercise the check that
         # already existed rather than the post-wakeup one.
-        time.sleep(1.5)
+        wait_for_concurrency_limit_waiting(node_slow_liveness_poll, 1)
 
         # Half-close the waiter, then immediately let the victim go by draining the
         # rest of its response. The victim's `ProcessListEntry` is destroyed — and
@@ -2405,6 +2446,13 @@ def test_client_disconnect_at_secondary_limit_wakeup(started_cluster):
         while victim_sock.recv(1 << 20):
             pass
 
+        # The waiter is not in `system.processes` while it waits, so wait for it to leave the wait.
+        wait_for_concurrency_limit_waiting(node_slow_liveness_poll, 0)
+        # It is cancelled, so its response is an exception (the read side of the socket is still open).
+        response = b""
+        while chunk := waiter_sock.recv(1 << 16):
+            response += chunk
+        assert b"client disconnected while waiting at a secondary limit" in response, response
         wait_for_query_finish(node_slow_liveness_poll, waiter_id)
         node_slow_liveness_poll.query("SYSTEM FLUSH LOGS")
         started = node_slow_liveness_poll.query(
@@ -2439,8 +2487,8 @@ def test_limits_rechecked_after_secondary_limit_wait(started_cluster):
     4. Both inserts are killed. A now satisfies the all-users limit, but it must be
        rejected by the select-kind limit instead of running next to B.
 
-    If A reaches the select-kind check only after B has started, it is rejected by
-    the same limit, so the assertion holds for either order.
+    The test waits for A to reach the all-users wait before it starts B, so A
+    passes the select-kind check before B fills that limit.
     """
     prefix = uuid.uuid4().hex[:8]
     insert_ids = [f"recheck_insert_{prefix}_{i}" for i in range(2)]
@@ -2489,9 +2537,9 @@ def test_limits_rechecked_after_secondary_limit_wait(started_cluster):
                 },
             },
         )
-        # Let A reach the all-users limit (see the docstring: the result does not
-        # depend on whether it gets there first).
-        time.sleep(2)
+        # Let A reach the all-users limit before B starts, so that the select-kind limit is
+        # exceeded only after A has checked it.
+        wait_for_concurrency_limit_waiting(node, 1)
         assert not a_future.ready(), f"A finished before the inserts were killed: {a_future.get()}"
 
         pool.apply_async(
@@ -2910,9 +2958,7 @@ def test_shutdown_cancels_queued_queries(started_cluster):
     # can have several destinations, each with its own list of tables on the instance.
     ci_logs_export.flush_before_shutdown(node)
     flush_before_shutdown = ci_logs_export.flush_before_shutdown
-    ci_logs_export.flush_before_shutdown = lambda instance: None
     pool = Pool(4)
-    occupy_both_slots(pool, prefix)
 
     def run_waiter():
         node.http_query(
@@ -2921,13 +2967,23 @@ def test_shutdown_cancels_queued_queries(started_cluster):
             timeout=60,
         )
 
-    pool.apply_async(run_waiter)
+    stop_attempted = False
+    # Restore the flush on every path, including a failure of the setup below, so that the later
+    # shutdowns of this test process flush the logs again.
+    ci_logs_export.flush_before_shutdown = lambda instance: None
     try:
+        occupy_both_slots(pool, prefix)
+        pool.apply_async(run_waiter)
         wait_for_queue_length(node, 1)
+        stop_attempted = True
         node.stop_clickhouse()
     finally:
         ci_logs_export.flush_before_shutdown = flush_before_shutdown
-        node.start_clickhouse()
+        if stop_attempted:
+            node.start_clickhouse()
+        else:
+            kill_blockers([f"cancel_blocker_{prefix}_{i}" for i in range(2)])
+            node.query(f"KILL QUERY WHERE query_id = '{waiter_id}' SYNC SETTINGS kill_throw_if_noop = false")
         pool.close()
         pool.join()
 
