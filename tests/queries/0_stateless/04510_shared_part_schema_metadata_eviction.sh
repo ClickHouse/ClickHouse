@@ -67,7 +67,8 @@ cache_size t_evict_nested
 ${CLICKHOUSE_CLIENT} --query "ALTER TABLE t_evict_nested ADD COLUMN value String SETTINGS mutations_sync = 2"
 ${CLICKHOUSE_CLIENT} --query "INSERT INTO t_evict_nested VALUES (2, [20], ['world'], '2')"
 cache_size t_evict_nested
-${CLICKHOUSE_CLIENT} --query "ALTER TABLE t_evict_nested DETACH PART 'all_1_1_0'"
+# Remove the detached part at once instead of after old_parts_lifetime.
+${CLICKHOUSE_CLIENT} --query "ALTER TABLE t_evict_nested DETACH PART 'all_1_1_0' SETTINGS drop_partition_removes_parts_immediately = 1"
 wait_for_cache_size t_evict_nested 1
 ${CLICKHOUSE_CLIENT} --query "DETACH TABLE t_evict_nested"
 ${CLICKHOUSE_CLIENT} --query "ATTACH TABLE t_evict_nested"
@@ -81,7 +82,8 @@ cache_size t_evict_nested_noshare
 ${CLICKHOUSE_CLIENT} --query "ALTER TABLE t_evict_nested_noshare ADD COLUMN value String SETTINGS mutations_sync = 2"
 ${CLICKHOUSE_CLIENT} --query "INSERT INTO t_evict_nested_noshare VALUES (2, [20], ['world'], '2')"
 cache_size t_evict_nested_noshare
-${CLICKHOUSE_CLIENT} --query "ALTER TABLE t_evict_nested_noshare DETACH PART 'all_1_1_0'"
+# Remove the detached part at once instead of after old_parts_lifetime.
+${CLICKHOUSE_CLIENT} --query "ALTER TABLE t_evict_nested_noshare DETACH PART 'all_1_1_0' SETTINGS drop_partition_removes_parts_immediately = 1"
 wait_for_cache_size t_evict_nested_noshare 1
 ${CLICKHOUSE_CLIENT} --query "SELECT count() FROM t_evict_nested_noshare"
 

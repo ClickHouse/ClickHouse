@@ -1,6 +1,6 @@
 import logging
 import time
-from typing import Callable, List
+from typing import Callable, Dict, List
 
 from ci.praktika.result import Result
 # Registry and network failure signatures. For a build, only buildx's last top-level error is matched (`is_buildx_retryable`): an apt mirror failure moves to the next mirror, not a rebuild.
@@ -173,6 +173,18 @@ def is_apt_index_failure(info: str) -> bool:
     )
 
 
+APT_MIRROR_REGION = "us-east-1"
+
+
+def in_region_apt_mirror(apt_mirror_region: str) -> Dict[str, str]:
+    """The in-region AWS mirror, as the `apt_*` build args of the Dockerfiles name its URLs."""
+    return {
+        "apt_archive": f"http://{apt_mirror_region}.ec2.archive.ubuntu.com",
+        "apt_ports_archive": f"http://{apt_mirror_region}.ec2.ports.ubuntu.com",
+        "apt_security_archive": f"http://{apt_mirror_region}.ec2.archive.ubuntu.com",
+    }
+
+
 def apt_mirror_variants(apt_mirror_region: str) -> List[List[str]]:
     """buildx `--build-arg` sets pointing apt at each mirror to try, in order."""
     # An empty set of arguments leaves the Dockerfile defaults in place, i.e.
@@ -185,9 +197,8 @@ def apt_mirror_variants(apt_mirror_region: str) -> List[List[str]]:
     # reachable and fast. Canonical is kept as the second attempt for the days
     # when the in-region mirror is the broken one.
     in_region = [
-        f"--build-arg=apt_archive=http://{apt_mirror_region}.ec2.archive.ubuntu.com",
-        f"--build-arg=apt_ports_archive=http://{apt_mirror_region}.ec2.ports.ubuntu.com",
-        f"--build-arg=apt_security_archive=http://{apt_mirror_region}.ec2.archive.ubuntu.com",
+        f"--build-arg={name}={url}"
+        for name, url in in_region_apt_mirror(apt_mirror_region).items()
     ]
     return [in_region, canonical]
 
