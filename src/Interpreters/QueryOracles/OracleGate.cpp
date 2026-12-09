@@ -28,13 +28,14 @@ StoragePtr resolveSingleTableStorage(const ASTSelectQuery & select, const Contex
     if (!tid)
         return nullptr;
 
-    String database = tid->getDatabaseName();
-    if (database.empty())
-        database = context->getCurrentDatabase();
-
     try
     {
-        return DatabaseCatalog::instance().tryGetTable({database, tid->getTableName()}, context);
+        /// Resolve the name as the read does: an unqualified name finds a temporary table of the
+        /// session before a table of the current database.
+        const StorageID resolved = context->tryResolveStorageID(StorageID{tid->getDatabaseName(), tid->getTableName()});
+        if (!resolved)
+            return nullptr;
+        return DatabaseCatalog::instance().tryGetTable(resolved, context);
     }
     catch (...)
     {
