@@ -144,6 +144,14 @@ public:
         return nested->write(query, metadata_snapshot, context, async_insert);
     }
 
+    /// The write path of a materialized view fanout (`InsertDependenciesBuilder`) goes through a
+    /// write session instead of `write`, so it has to check the access to the source as well.
+    StorageWriteSessionPtr beginWrite(const ASTPtr & query, const StorageMetadataPtr & metadata_snapshot, ContextPtr context, bool async_insert) override
+    {
+        table_function->checkSourceAccess(context, /* is_insert_query */ true);
+        return nested->beginWrite(query, metadata_snapshot, context, async_insert);
+    }
+
     void truncate(
         const ASTPtr & query,
         const StorageMetadataPtr & metadata_snapshot,
