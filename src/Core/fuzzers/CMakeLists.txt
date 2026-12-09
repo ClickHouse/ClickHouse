@@ -1,2 +1,5 @@
 clickhouse_add_executable (names_and_types_fuzzer names_and_types_fuzzer.cpp)
 target_link_libraries (names_and_types_fuzzer PRIVATE dbms)
+
+clickhouse_add_executable (native_hello_fuzzer native_hello_fuzzer.cpp)
+target_link_libraries (native_hello_fuzzer PRIVATE dbms)
