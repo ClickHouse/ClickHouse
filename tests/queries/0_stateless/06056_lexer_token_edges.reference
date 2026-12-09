@@ -1,9 +1,0 @@
-vtab_separates_tokens 111
-underscore_in_tuple_index 110
-dot_inside_digit_led_word SYNTAX_ERROR
-dollar_in_digit_led_word SYNTAX_ERROR
-exponent_last_character 10001
-not_tilde_at_end SYNTAX_ERROR
-single_at_at_end SYNTAX_ERROR
-truncated_utf8_at_end SYNTAX_ERROR
-e2_is_not_the_minus_sign SYNTAX_ERROR

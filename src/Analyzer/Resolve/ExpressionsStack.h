@@ -66,12 +66,12 @@ public:
         }
     }
 
-    [[nodiscard]] [[maybe_unused]] const QueryTreeNodePtr & getRoot() const
+    [[maybe_unused]] const QueryTreeNodePtr & getRoot() const
     {
         return expressions.front();
     }
 
-    [[nodiscard]] const QueryTreeNodePtr & getTop() const
+    const QueryTreeNodePtr & getTop() const
     {
         return expressions.back();
     }
@@ -83,25 +83,25 @@ public:
         return expressions[n];
     }
 
-    [[nodiscard]] [[maybe_unused]] bool hasExpressionWithAlias(const std::string & alias) const
+    [[maybe_unused]] bool hasExpressionWithAlias(const std::string & alias) const
     {
         return alias_name_to_expressions.contains(alias);
     }
 
-    /** Returns true if the stack contains an aggregate or `grouping` function.
+    /** Returns true if the stack contains an aggregate, window, or `grouping` function.
       *
       * It is used to decide whether an expression equal to a GROUP BY key must be converted
-      * to Nullable when `group_by_use_nulls` is enabled. Arguments of aggregate functions are
-      * computed before the nullability is applied to the keys, and arguments of the `grouping`
-      * function only identify GROUP BY keys and are compared with them in their original form
-      * by `GroupingFunctionsResolvePass`.
+      * to Nullable when `group_by_use_nulls` is enabled. Arguments of aggregate and window
+      * functions are computed before the nullability is applied to the keys, and arguments
+      * of the `grouping` function only identify GROUP BY keys and are compared with them
+      * in their original form by `GroupingFunctionsResolvePass`.
       */
-    [[nodiscard]] bool hasAggregateOrGroupingFunction() const
+    bool hasAggregateOrGroupingFunction() const
     {
         return aggregate_or_grouping_functions_counter > 0;
     }
 
-    [[nodiscard]] QueryTreeNodePtr getExpressionWithAlias(const std::string & alias) const
+    QueryTreeNodePtr getExpressionWithAlias(const std::string & alias) const
     {
         auto expression_it = alias_name_to_expressions.find(alias);
         if (expression_it == alias_name_to_expressions.end())
@@ -115,12 +115,12 @@ public:
         return std::ranges::any_of(expressions, [node](const auto & expression) { return expression.get() == node; });
     }
 
-    [[nodiscard]] [[maybe_unused]] size_t size() const
+    [[maybe_unused]] size_t size() const
     {
         return expressions.size();
     }
 
-    [[nodiscard]] bool empty() const
+    bool empty() const
     {
         return expressions.empty();
     }
@@ -142,7 +142,7 @@ public:
         }
     }
 
-    [[nodiscard]] [[maybe_unused]] String dump() const
+    [[maybe_unused]] String dump() const
     {
         WriteBufferFromOwnString buffer;
         dump(buffer);
@@ -153,12 +153,9 @@ public:
     /// Whether the function has the name of an aggregate function or of the `grouping` function, see above.
     static bool isAggregateOrGroupingFunction(const FunctionNode & function)
     {
-        /// A window function is evaluated after aggregation: its arguments and window specification see GROUP BY keys
-        /// already converted to Nullable. `isWindowCall` tests only the window child, so it holds before resolution.
         /// The parser always lowercases the `grouping` function name (see `getFunctionLayer`
         /// in `ExpressionListParsers.cpp`), so the exact comparison is enough.
-        return (AggregateFunctionFactory::instance().isAggregateFunctionName(function.getFunctionName())
-                && !function.isWindowCall())
+        return AggregateFunctionFactory::instance().isAggregateFunctionName(function.getFunctionName())
             || function.getFunctionName() == "grouping";
     }
 
