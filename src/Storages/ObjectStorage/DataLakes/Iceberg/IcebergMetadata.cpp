@@ -2497,7 +2497,7 @@ IcebergMetadata::getMinMaxCountStatistics(
                             query_status->checkTimeLimit();
 
                         auto manifest_file = getManifestFileEntriesHandle(
-                            object_storage, persistent_components, local_context, log, entries[manifest], schema_id,
+                            object_storage, persistent_components, local_context, log, entries[manifest], schema_id, *external_storages,
                             actual_data_snapshot->legacy_schema_scope);
                         auto & manifest_result = workers_state->manifest_results[manifest];
                         manifest_result = getManifestMinMaxCountStatistics(
