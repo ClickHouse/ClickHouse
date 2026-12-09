@@ -127,3 +127,30 @@ WHERE explain LIKE 'With %' OR explain LIKE '  status:%' OR explain LIKE '  reas
 ALTER TABLE t_nested ADD PROJECTION p_real (SELECT COLUMNS(a) REPLACE (tuple(COLUMNS('^b')) AS b) ORDER BY a);
 ALTER TABLE t_nested ADD PROJECTION p_real_excluded (SELECT COLUMNS('^(a|b)$') EXCEPT b REPLACE (tuple(COLUMNS('^b')) AS b) ORDER BY a);
 DROP TABLE t_nested;
+
+SELECT 'a qualified matcher reads every REPLACE expression';
+DROP TABLE IF EXISTS t_qualified;
+CREATE TABLE t_qualified (k UInt64, a Tuple(b UInt64), c UInt64 ALIAS k + 1) ENGINE = MergeTree ORDER BY tuple()
+SETTINGS index_granularity = 10, index_granularity_bytes = 0, add_minmax_index_for_numeric_columns = 0;
+INSERT INTO t_qualified SELECT number, tuple(number) FROM numbers(100);
+CREATE HYPOTHETICAL PROJECTION p_qualified_asterisk ON t_qualified (SELECT k, tuple(a.* REPLACE (c AS b)) AS x ORDER BY k);
+CREATE HYPOTHETICAL PROJECTION p_qualified_list ON t_qualified (SELECT k, tuple(a.COLUMNS(b) REPLACE (c AS b)) AS x ORDER BY k);
+CREATE HYPOTHETICAL PROJECTION p_qualified_regexp ON t_qualified (SELECT k, tuple(a.COLUMNS('^b$') REPLACE (c AS b)) AS x ORDER BY k);
+ALTER TABLE t_qualified DROP COLUMN c;
+SELECT trim(explain) FROM (EXPLAIN WHATIF SELECT k FROM t_qualified ORDER BY k)
+WHERE explain LIKE 'With %' OR explain LIKE '  status:%' OR explain LIKE '  reason:%no longer matches%';
+ALTER TABLE t_qualified ADD PROJECTION p_real (SELECT k, tuple(a.* REPLACE (c AS b)) AS x ORDER BY k); -- { serverError UNKNOWN_IDENTIFIER }
+ALTER TABLE t_qualified ADD PROJECTION p_real_list (SELECT k, tuple(a.COLUMNS(b) REPLACE (c AS b)) AS x ORDER BY k); -- { serverError UNKNOWN_IDENTIFIER }
+ALTER TABLE t_qualified ADD PROJECTION p_real_regexp (SELECT k, tuple(a.COLUMNS('^b$') REPLACE (c AS b)) AS x ORDER BY k); -- { serverError UNKNOWN_IDENTIFIER }
+DROP TABLE t_qualified;
+
+SELECT 'a matcher inside a REPLACE expression of a qualified matcher is expanded';
+DROP TABLE IF EXISTS t_qualified_nested;
+CREATE TABLE t_qualified_nested (k UInt64, a Tuple(b UInt64)) ENGINE = MergeTree ORDER BY tuple()
+SETTINGS index_granularity = 10, index_granularity_bytes = 0, add_minmax_index_for_numeric_columns = 0;
+INSERT INTO t_qualified_nested SELECT number, tuple(number) FROM numbers(100);
+CREATE HYPOTHETICAL PROJECTION p_qualified_nested ON t_qualified_nested (SELECT k, tuple(a.* REPLACE (tuple(COLUMNS('^k')) AS b)) AS x ORDER BY k);
+ALTER TABLE t_qualified_nested ADD COLUMN k2 UInt64;
+SELECT trim(explain) FROM (EXPLAIN WHATIF SELECT k FROM t_qualified_nested ORDER BY k)
+WHERE explain LIKE 'With %' OR explain LIKE '  status:%' OR explain LIKE '  reason:%no longer matches%';
+DROP TABLE t_qualified_nested;

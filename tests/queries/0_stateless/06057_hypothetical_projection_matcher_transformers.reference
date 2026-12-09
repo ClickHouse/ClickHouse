@@ -114,3 +114,17 @@ status:       applicable
 With p_nested_read (normal projection, hypothetical):
 status:       not_applicable
 reason:       Hypothetical projection no longer matches the table: the columns under `COLUMNS(\'^b\')` were (b), now (b, b2). Run CREATE HYPOTHETICAL PROJECTION again
+a qualified matcher reads every REPLACE expression
+With p_qualified_asterisk (normal projection, hypothetical):
+status:       not_applicable
+reason:       Hypothetical projection no longer matches the table: column `c` was UInt64 ALIAS k + 1, now absent. Run CREATE HYPOTHETICAL PROJECTION again
+With p_qualified_list (normal projection, hypothetical):
+status:       not_applicable
+reason:       Hypothetical projection no longer matches the table: column `c` was UInt64 ALIAS k + 1, now absent. Run CREATE HYPOTHETICAL PROJECTION again
+With p_qualified_regexp (normal projection, hypothetical):
+status:       not_applicable
+reason:       Hypothetical projection no longer matches the table: column `c` was UInt64 ALIAS k + 1, now absent. Run CREATE HYPOTHETICAL PROJECTION again
+a matcher inside a REPLACE expression of a qualified matcher is expanded
+With p_qualified_nested (normal projection, hypothetical):
+status:       not_applicable
+reason:       Hypothetical projection no longer matches the table: the columns under `COLUMNS(\'^k\')` were (k), now (k, k2). Run CREATE HYPOTHETICAL PROJECTION again
