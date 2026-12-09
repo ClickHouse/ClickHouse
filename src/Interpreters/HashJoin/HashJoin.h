@@ -142,8 +142,8 @@ struct BuildResult
 {
     bool is_inserted = false;
     bool all_values_unique = true;
-    /// The insert stopped early: after the row whose new key took its bucket above the fill limit, or before a row whose arena
-    /// growth `reserve_arena` refused.
+    /// The insert stopped early: after the row whose new key took its bucket above the fill limit, before a row whose arena
+    /// growth `reserve_arena` refused, or before its first row in a slot whose bucket another insert had taken above the limit.
     bool full = false;
 };
 
@@ -163,7 +163,7 @@ struct SavedKeys
 };
 
 /// Where the insert of a waiting block takes a key column from. The insert reads a key column again from the stored block that
-/// holds it, so only a conversion that costs more to redo than to keep leaves a copy.
+/// holds it, so a copy is kept only for a conversion that costs more to redo than to keep, or for a column the block does not hold.
 struct WaitingKeySource
 {
     /// The converted copy: a `LowCardinality`, sparse or replicated column made full, or a key column that the stored block does
@@ -353,7 +353,6 @@ public:
         /// The caller must add no more blocks, as after `addBlockToJoin` returned `false`. The join may have taken this one.
         StopReading,
     };
-    /// `addBlockToJoin` that refuses the block that does not fit, with `SpillCheck::Refuse`.
     AddBlockResult tryAddBlockToJoin(const Block & source_block_, JoinBuildContext context, SpillCheck spill_check);
     void onStreamInputFinished(size_t stream);
 
@@ -1000,7 +999,7 @@ private:
         Done,
         /// No block waited, so no round opened.
         NothingWaited,
-        /// The budget has no room for the tables. Nothing was inserted.
+        /// The spill budget or the memory limits have no room for the tables. Nothing was inserted.
         Refused,
         /// The keys outgrew the tables, the inserts outgrew the budget, the round failed, or `stopLastRound` stopped it. The maps
         /// hold part of the blocks.
@@ -1054,19 +1053,18 @@ private:
         const SavedKeys & saved_keys);
 
     /// The spill check and the store of a block that `prepareWaitingBlock` prepared. Call under the shared
-    /// `HashJoinBuildState::round_mutex`. A refused block stays in `new_block`. `dropped_rows` are the rows that
-    /// `dropRowsOfKnownKeys` dropped from the block, counted only if the join takes it.
-    void addWaitingBlock(
+    /// `HashJoinBuildState::round_mutex`. Returns false if the join refused the block, which then stays in `new_block`.
+    /// `dropped_rows` are the rows that `dropRowsOfKnownKeys` dropped from the block, counted only if the join takes it.
+    bool tryAddWaitingBlock(
         StoredBlocksList & new_block,
         HashJoinPreparedBlock & prepared,
         JoinBuildContext context,
-        bool & refused,
         SpillCheck spill_check,
         bool shrunk,
         size_t dropped_rows);
     /// The position of a right column in the columns of a stored block, if the block holds it as a column.
     std::optional<size_t> storedColumnPosition(const String & name) const;
-    static bool isStoredNullMap(const StoredBlock & stored, const IColumn * null_map);
+    static bool containsNullMap(const Columns & columns, const IColumn * null_map);
     /// The waiting block of `stored`: where its insert takes the key columns from, its null map, `ON` mask and saved keys,
     /// and their bytes. It reads only the block and updates only the sketch of `stream`, so it needs no round lock. `key_columns` are the
     /// prepared key columns, with `OR` those of all clauses one after another.
@@ -1078,14 +1076,13 @@ private:
         size_t stream);
     /// Merges the sketches and publishes what the next round would reserve. Only one thread runs it at a time.
     void refreshEstimate();
-    /// Looks the keys of the rows of `selector`, a range, up in the tables with the key search of the probe, and returns how many
-    /// rows the insert would take with a key that the tables do not hold. Sets `(*new_key_rows)[row]` to whether `row` is such a
-    /// row, if given. `words` is a buffer for the match words. Only for a join that drops blocks, while no insert runs.
+    /// Looks the keys of all `join_mask.getSize()` rows of the block up in the tables with the key search of the probe, and returns
+    /// how many rows the insert would take with a key that the tables do not hold. Sets `(*new_key_rows)[row]` to whether `row` is
+    /// such a row, if given. `words` is a buffer for the match words. Only for a join that drops blocks, while no insert runs.
     size_t findNewKeyRows(
         const ColumnRawPtrs & key_columns,
         ConstNullMapPtr null_map,
         const JoinCommon::JoinMask & join_mask,
-        const ScatteredBlock::Selector & selector,
         PaddedPODArray<UInt64> & words,
         IColumn::Filter * new_key_rows) const;
     /// Whether the join may run the known-key filter, see `HashJoinBuildState::known_key_filter`.
@@ -1208,7 +1205,6 @@ private:
     /// Whether a wrapping algorithm said it may take the right blocks. See
     /// `keepRightBlocksForAnotherAlgorithm`.
     bool right_blocks_may_be_taken = false;
-    /// See `keepPlannedTableSize`.
     bool keeps_planned_table_size = false;
     bool canRemoveColumnsFromLeftBlock() const;
 

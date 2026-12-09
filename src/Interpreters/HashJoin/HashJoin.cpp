@@ -518,14 +518,14 @@ HashJoin::HashJoin(
     CurrentMemoryTracker::check();
 }
 
-bool HashJoin::isStoredNullMap(const StoredBlock & stored, const IColumn * null_map)
+bool HashJoin::containsNullMap(const Columns & columns, const IColumn * null_map)
 {
     return std::ranges::any_of(
-        stored.columns,
+        columns,
         [&](const ColumnPtr & column)
         {
             const auto * nullable = typeid_cast<const ColumnNullable *>(column.get());
-            return nullable && &nullable->getNullMapColumn() == null_map;
+            return nullable && nullable->getNullMapColumnPtr().get() == null_map;
         });
 }
 
@@ -1146,9 +1146,9 @@ HashJoin::AddBlockResult HashJoin::tryAddBlockToJoin(const Block & source_block,
             columns = block_to_save.getColumns();
 
         doDebugAsserts();
-        /// `addWaitingBlock` registers and counts the block while this local list still owns it: `splice` cannot throw, so the
-        /// build stream's list, `data->allocated_size` and `data->rows_to_join` always describe the same set of stored blocks. A
-        /// list node keeps its address.
+        /// `tryAddWaitingBlock` registers and counts the block while this local list still owns it: `splice` cannot throw, so
+        /// the build stream's list, `data->allocated_size` and `data->rows_to_join` always describe the same set of stored
+        /// blocks. A list node keeps its address.
         StoredBlocksList new_block;
         new_block.emplace_back(std::move(columns), std::move(selector), std::move(row_store));
 
@@ -1191,7 +1191,7 @@ HashJoin::AddBlockResult HashJoin::tryAddBlockToJoin(const Block & source_block,
                 if (state.early_round_overflowed && spill_check == SpillCheck::Refuse)
                     return AddBlockResult::Refused;
                 rounds_before = state.rounds_completed.load(std::memory_order_relaxed);
-                addWaitingBlock(new_block, prepared, context, block_refused, spill_check, shrunk, dropped_rows);
+                block_refused = !tryAddWaitingBlock(new_block, prepared, context, spill_check, shrunk, dropped_rows);
                 need_round = state.round_wanted.load(std::memory_order_relaxed);
             }
 
@@ -1306,7 +1306,7 @@ HashJoin::ClauseInsertResult HashJoin::insertClause(
                  null_map,
                  join_mask,
                  /// A block may store no column, so the key columns give the rows. Keys built ahead come without key columns,
-                 /// from a block that stores the keys.
+                 /// from a block that stores a column.
                  key_columns.empty() ? stored_block.blockRows() : key_columns.at(0)->size()},
                 stream,
                 add_bytes,
@@ -1327,7 +1327,7 @@ HashJoin::ClauseInsertResult HashJoin::insertClause(
     {
         auto & h = build_stream.nullmaps.emplace_back(&stored_block, null_map_holder);
         data->addBytes(data->nullmaps_allocated_size, h.allocatedBytes());
-        if (!isStoredNullMap(stored_block, h.column.get()))
+        if (!containsNullMap(stored_block.columns, h.column.get()))
         {
             h.budget_bytes = h.allocatedBytes();
             spill_budget->acquireUnchecked(h.budget_bytes);
@@ -1413,7 +1413,7 @@ void HashJoin::shrinkStoredBlock(StoredBlock & stored_block)
         for (auto & column : stored_block.columns)
         {
             /// The null map is kept: a `RIGHT` or `FULL` join may hold it for its rows with a `NULL` key, and the spill budget
-            /// counts such a map only in the block, see `isStoredNullMap`. A copy would leave the old map outside the budget.
+            /// counts such a map only in the block, see `insertClause`. A copy would leave the old map outside the budget.
             if (const auto * nullable = typeid_cast<const ColumnNullable *>(column.get()))
                 column = ColumnNullable::create(
                     ColumnPtr(nullable->getNestedColumn().cloneResized(column->size())), nullable->getNullMapColumnPtr());
@@ -1448,7 +1448,6 @@ void HashJoin::releaseStoredBlock(StoredBlock & stored, bool joined)
     /// A set map references no block, but the rows it joined stay counted.
     if (getMapsKind() != JoinMapsKind::Set || !joined)
         data->rows_to_join.fetch_sub(stored.selector.size(), std::memory_order_relaxed);
-    /// No cell refers to the block any more: a null entry makes a stale reference trip the chassert in `StoredColumnsIndex::at`.
     data->stored_columns_index->clearEntry(stored.block_no);
     stored.columns.clear();
     stored.replicated_columns.clear();
@@ -2142,14 +2141,16 @@ HashJoin::StoredBlocksList HashJoin::takeStoredBlocks()
     fiu_do_on(FailPoints::hash_join_throw_after_data_release, {
         throw Exception(ErrorCodes::FAULT_INJECTED, "Injected failure after the join maps were released");
     });
-    data->spliceBuildStreamLists();
-    auto & stored = data->build_streams.front();
-    for (const auto & nullmap : stored.nullmaps)
-        spill_budget->release(nullmap.budget_bytes);
-    stored.nullmaps.clear();
+    StoredBlocksList res;
+    for (auto & build_stream : data->build_streams)
+    {
+        res.splice(res.end(), build_stream.columns);
+        for (const auto & nullmap : build_stream.nullmaps)
+            spill_budget->release(nullmap.budget_bytes);
+        build_stream.nullmaps.clear();
+    }
     data->setBytes(data->nullmaps_allocated_size, 0);
     const size_t stored_bytes = data->allocated_size.load(std::memory_order_relaxed);
-    StoredBlocksList res = std::move(stored.columns);
     data->setBytes(data->allocated_size, 0);
     spill_budget->release(stored_bytes);
     return res;

@@ -1,3 +1,4 @@
+-- Tags: memory-engine
 -- Random settings limits: query_plan_optimize_join_order_randomize=(0, 0)
 
 -- A `break` limit keeps the right rows read before it. The spill threshold refuses the last block, which splits the bucket,

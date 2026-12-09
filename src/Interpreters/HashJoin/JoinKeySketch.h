@@ -59,24 +59,23 @@ public:
     /// Call after a batch of inserts, so that the next `Union::merge` merges the ranks of this sketch.
     void markChanged() { changed.store(true, std::memory_order_release); }
 
+    /// The estimated share of the keys of `sketches` seen more than once, in [0, 1]. It merges the words of all of them at each
+    /// call, because merging the same pair twice would clear its flag.
+    [[nodiscard]] static double repeatedShare(std::span<JoinKeySketch * const> sketches);
+
     class Union
     {
     public:
-        /// Call with all the sketches each time. The ranks of a sketch merge only if it changed since the last call. With
-        /// `with_repeats`, the words are merged afresh from all of them, because merging the same pair twice would clear its
-        /// flag. Pass the same `with_repeats` each time; without it, `repeatedShare` returns 0.
-        void merge(std::span<JoinKeySketch * const> sketches, bool with_repeats);
+        /// Call with all the sketches each time. The ranks of a sketch merge only if it changed since the last call.
+        void merge(std::span<JoinKeySketch * const> sketches);
 
         /// The estimated count of distinct keys.
         [[nodiscard]] double distinct() const { return distinct_keys; }
-        /// The estimated share of keys seen more than once, in [0, 1].
-        [[nodiscard]] double repeatedShare() const;
 
     private:
         [[nodiscard]] double estimateDistinct() const;
 
         alignas(64) std::array<UInt8, num_registers> ranks{};
-        std::array<UInt16, num_annotated> words{};
         double distinct_keys = 0;
     };
 

@@ -1,4 +1,5 @@
--- A failed insert into a `Join` table adds no rows, and the next insert sizes its tables only for the keys the table holds.
+-- An insert into a `Join` table fails at the memory limit: the table keeps its 1000 rows and gets none of the failed block.
+-- The next insert sizes its tables only for the keys the table holds, so it fits in 32 MiB.
 
 DROP TABLE IF EXISTS j_06076;
 CREATE TABLE j_06076 (k UInt64, v UInt64) ENGINE = Join(ANY, LEFT, k) SETTINGS persistent = 0;

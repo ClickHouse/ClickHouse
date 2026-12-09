@@ -47,7 +47,7 @@ double tau(double x)
 
 }
 
-void JoinKeySketch::Union::merge(std::span<JoinKeySketch * const> sketches, bool with_repeats)
+void JoinKeySketch::Union::merge(std::span<JoinKeySketch * const> sketches)
 {
     bool any_changed = false;
     for (auto * sketch : sketches)
@@ -69,22 +69,6 @@ void JoinKeySketch::Union::merge(std::span<JoinKeySketch * const> sketches, bool
     }
     if (any_changed)
         distinct_keys = estimateDistinct();
-
-    if (!with_repeats)
-        return;
-    words.fill(0);
-    for (auto * sketch : sketches)
-    {
-        for (size_t i = 0; i < num_annotated; ++i)
-        {
-            const UInt16 word = std::atomic_ref<UInt16>(sketch->words[i]).load(std::memory_order_relaxed);
-            /// A larger pair keeps its flag, an equal pair is not seen once, an empty word changes nothing.
-            if ((word >> 1) > (words[i] >> 1))
-                words[i] = word;
-            else if ((word >> 1) == (words[i] >> 1))
-                words[i] &= ~UInt16(1);
-        }
-    }
 }
 
 double JoinKeySketch::Union::estimateDistinct() const
@@ -109,11 +93,25 @@ double JoinKeySketch::Union::estimateDistinct() const
     return alpha_inf * m * m / z;
 }
 
-double JoinKeySketch::Union::repeatedShare() const
+double JoinKeySketch::repeatedShare(std::span<JoinKeySketch * const> sketches)
 {
+    std::array<UInt16, num_annotated> merged{};
+    for (auto * sketch : sketches)
+    {
+        for (size_t i = 0; i < num_annotated; ++i)
+        {
+            const UInt16 word = std::atomic_ref<UInt16>(sketch->words[i]).load(std::memory_order_relaxed);
+            /// A larger pair keeps its flag, an equal pair is not seen once, an empty word changes nothing.
+            if ((word >> 1) > (merged[i] >> 1))
+                merged[i] = word;
+            else if ((word >> 1) == (merged[i] >> 1))
+                merged[i] &= ~UInt16(1);
+        }
+    }
+
     size_t non_empty = 0;
     size_t seen_once = 0;
-    for (UInt16 word : words)
+    for (UInt16 word : merged)
     {
         non_empty += word != 0;
         seen_once += word & 1;

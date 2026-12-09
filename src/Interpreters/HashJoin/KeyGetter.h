@@ -290,18 +290,6 @@ struct PreparedJoinKeys
         ready_keys = keys;
     }
 
-    /// Like `prepareRange`, for the rows that `selector` lists. `selector` lists them in ascending order, and the caller reads
-    /// them in that order.
-    void prepareSelectedRows(const ScatteredBlock::Selector & selector, const UInt8 * skip)
-    {
-        skip = skipOrAllSelected(skip);
-        if (selector.isContinuousRange())
-            return prepareRange(selector.getRange(), skip);
-        const auto & rows = selector.getIndexes().getData();
-        chassert(!rows.empty() && std::ranges::is_sorted(rows));
-        prepareRange({rows.front(), rows.back() + 1}, skipUnlisted(rows, rows.front(), rows.back() + 1, skip));
-    }
-
     /// Drops the keys prepared before. Unless `rows` is a non-empty ascending list, each key is built where it is read.
     void prepareAscendingRows(std::span<const UInt64> rows, const UInt8 * skip)
     {

@@ -46,7 +46,7 @@ SETTINGS max_threads = 2;"
 
 # An exception while the build streams insert the last round fails the query. The failpoint is process-wide, so the query
 # runs in its own `clickhouse-local`.
-$CLICKHOUSE_LOCAL -q "SYSTEM ENABLE FAILPOINT hash_join_throw_in_round_share;
+$CLICKHOUSE_LOCAL -q "SYSTEM ENABLE FAILPOINT hash_join_throw_before_round_block_insert;
 $SET_THRESHOLD
 SELECT count()
 FROM (SELECT number AS k FROM numbers(1000)) AS l

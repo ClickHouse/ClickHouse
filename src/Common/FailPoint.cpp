@@ -575,7 +575,7 @@ namespace DB
     PAUSEABLE_ONCE(external_group_limit_seen_run_prepared_pause) \
     REGULAR(external_group_limit_skip_spill_floor) \
     ONCE(hash_join_throw_after_data_release) \
-    ONCE(hash_join_throw_in_round_share) \
+    ONCE(hash_join_throw_before_round_block_insert) \
     ONCE(stored_columns_index_throw_on_add) \
     ONCE(grpc_call_start_thread_fail) \
     REGULAR(smt_force_takeover_predicate_true) \

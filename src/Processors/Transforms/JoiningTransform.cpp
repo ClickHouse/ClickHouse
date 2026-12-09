@@ -379,7 +379,7 @@ void FillingRightJoinSideTransform::finishSealPort(bool emit)
         return;
     seal_done = true;
 
-    if (emit && completed_the_build)
+    if (emit)
     {
         /// One row with no columns: the seal port header is empty, and a chunk with no rows
         /// at all would be indistinguishable from no data.
@@ -498,8 +498,7 @@ IProcessor::Status FillingRightJoinSideTransform::prepareBuildWave()
         return Status::NeedData;
     }
 
-    completed_the_build = build_context.getStream() == 0;
-    finishSealPort(/*emit=*/true);
+    finishSealPort(/*emit=*/build_context.getStream() == 0);
     outputs.front().finish();
     return Status::Finished;
 }

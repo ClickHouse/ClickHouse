@@ -42,7 +42,7 @@ extern const int SET_SIZE_LIMIT_EXCEEDED;
 
 namespace FailPoints
 {
-extern const char hash_join_throw_in_round_share[];
+extern const char hash_join_throw_before_round_block_insert[];
 }
 
 namespace
@@ -332,8 +332,7 @@ bool HashJoin::earlyRoundOverflowed() const { return build_state->early_round_ov
 
 size_t HashJoin::getEmptyTablesBytes() const
 {
-    if (!data || data->tables.empty())
-        return getRawByteCount();
+    chassert(data && !data->tables.empty());
     return JoinSpillBudget::add(getRawByteCount(), cellFlagsBytes(data->tables.front()->bufferSizeInCells()));
 }
 
@@ -359,14 +358,14 @@ std::optional<HashJoin::RoundPlan> HashJoin::smallerPlan(size_t keys, const Roun
     const double bucket_share = static_cast<double>(keys) / static_cast<double>(buckets);
     auto room = [&](bool robin_hood)
     { return static_cast<double>(cells) * static_cast<double>(table.roundMaxFillPercent(cells, robin_hood)) / 100; };
-    RoundPlan smaller = planRound(keys, cells);
     if (bucket_share <= room(/*robin_hood=*/false))
-        return smaller;
+        return planRound(keys, cells);
     /// The Robin Hood mode holds more keys in the same cells, but its lookups can be slower. It is taken only if the fullest
     /// bucket fits, with up to 4 standard deviations over the share.
     if (!table.robinHoodOnMemoryPressure()
         || bucket_share + (buckets > 1 ? 4 * std::sqrt(bucket_share) : 0) > room(/*robin_hood=*/true))
         return {};
+    RoundPlan smaller = planRound(keys, cells);
     smaller.robin_hood = true;
     return smaller;
 }
@@ -402,7 +401,7 @@ HashJoin::RoundPlan HashJoin::planRound(size_t keys, size_t bucket_cells_limit, 
     if (buckets)
     {
         const double bucket_share = static_cast<double>(keys) / static_cast<double>(buckets);
-        /// The keys of one bucket vary around the share, by up to 4 standard deviations.
+        /// The keys of one bucket vary around the share. The plan allows for 4 standard deviations over it.
         const double bucket_keys = std::max(
             bucket_share + (buckets > 1 ? 4 * std::sqrt(bucket_share) : 0), static_cast<double>(BuildSlots::min_keys_per_bucket));
         plan.bucket_cells = std::bit_ceil(static_cast<size_t>(std::ceil(bucket_keys / round_target_fill)));
@@ -481,8 +480,9 @@ void HashJoin::refreshEstimate()
         sketched_rows += stream.sketched_rows.load(std::memory_order_acquire);
         sketches.push_back(sketch);
     }
-    state.sketches.merge(sketches, /*with_repeats=*/data->tables.front()->holds<MapsAll>());
-    state.repeated_share.store(state.sketches.repeatedShare(), std::memory_order_relaxed);
+    state.sketches.merge(sketches);
+    if (data->tables.front()->holds<MapsAll>())
+        state.repeated_share.store(JoinKeySketch::repeatedShare(sketches), std::memory_order_relaxed);
 
     /// The keys of all the rounds, in the tables and waiting. A row dropped unstored brings no key that the tables lack.
     const size_t keys = std::min(static_cast<size_t>(std::llround(state.sketches.distinct())), sketched_rows);
@@ -502,7 +502,6 @@ size_t HashJoin::findNewKeyRows(
     const ColumnRawPtrs & key_columns,
     ConstNullMapPtr null_map,
     const JoinCommon::JoinMask & join_mask,
-    const ScatteredBlock::Selector & selector,
     PaddedPODArray<UInt64> & words,
     IColumn::Filter * new_key_rows) const
 {
@@ -511,16 +510,17 @@ size_t HashJoin::findNewKeyRows(
         .columns = JoinOnKeyColumns(key_columns, null_map, join_mask), .key_getter = nullptr, .skip = {}, .skip_buffer = {}};
     const UInt8 * skip = disjunct.columns.buildRowSkipData(disjunct.skip_buffer);
     disjunct.skip = skip;
-    const auto [first, end] = selector.getRange();
+    const size_t end = join_mask.getSize();
+    chassert(key_columns.empty() || key_columns.front()->size() == end);
     const auto mode = JoinProbe::FindKeysMode::Words;
     const JoinProbe::FindKeysFn find_keys = getMapsKind() == JoinMapsKind::Set
         ? JoinProbe::selectFindKeys<MapsSet, JoinProbe::PrefetchingLookup>(keyType(), mode, /*fast_path=*/!skip)
         : JoinProbe::selectFindKeys<MapsOne, JoinProbe::PrefetchingLookup>(keyType(), mode, /*fast_path=*/!skip);
     /// In batches, so that the match words of a batch stay in the cache until they are read: 64 KiB of them.
     constexpr size_t batch_rows = 8192;
-    words.resize(std::min(end - first, batch_rows));
+    words.resize(std::min(end, batch_rows));
     size_t new_keys = 0;
-    for (size_t batch_first = first; batch_first < end; batch_first += batch_rows)
+    for (size_t batch_first = 0; batch_first < end; batch_first += batch_rows)
     {
         const size_t size = std::min(batch_rows, end - batch_first);
         find_keys(
@@ -626,8 +626,7 @@ bool HashJoin::dropRowsOfKnownKeys(Block & block, const Columns & key_columns, s
     {
         std::shared_lock round_lock(state.round_mutex);
         state.throwIfFailed();
-        new_keys = findNewKeyRows(
-            key_column_ptrs, null_map, join_mask, ScatteredBlock::Selector(block.rows()), stream_state.known_key_words, &new_key_rows);
+        new_keys = findNewKeyRows(key_column_ptrs, null_map, join_mask, stream_state.known_key_words, &new_key_rows);
     }
     /// The lookups cost more than the rows they drop save.
     if (new_keys * 2 > block.rows())
@@ -719,13 +718,8 @@ HashJoinPreparedBlock HashJoin::prepareWaitingBlock(
     const bool keys_built = !waiting.saved_keys.prebuilt_keys.empty();
     if (!keys_built)
         waiting.key_sources = key_sources;
-    auto shares_null_map = [&](const ColumnPtr & column)
-    {
-        const auto * nullable = typeid_cast<const ColumnNullable *>(column.get());
-        return nullable && nullable->getNullMapColumnPtr().get() == waiting.null_map_holder.get();
-    };
-    bool null_map_is_stored = !waiting.null_map_holder || isStoredNullMap(stored, waiting.null_map_holder.get());
-    if (!keys_built && std::ranges::any_of(key_columns, shares_null_map))
+    bool null_map_is_stored = !waiting.null_map_holder || containsNullMap(stored.columns, waiting.null_map_holder.get());
+    if (!keys_built && containsNullMap(key_columns, waiting.null_map_holder.get()))
     {
         waiting.null_map_holder.reset();
         null_map_is_stored = true;
@@ -742,11 +736,10 @@ HashJoinPreparedBlock HashJoin::prepareWaitingBlock(
     return prepared;
 }
 
-void HashJoin::addWaitingBlock(
+bool HashJoin::tryAddWaitingBlock(
     StoredBlocksList & new_block,
     HashJoinPreparedBlock & prepared,
     JoinBuildContext context,
-    bool & refused,
     SpillCheck spill_check,
     bool shrunk,
     size_t dropped_rows)
@@ -758,7 +751,7 @@ void HashJoin::addWaitingBlock(
     /// block is taken.
     const bool limit_reached = state.limit_reached.load(std::memory_order_relaxed);
     if (limit_reached && (!state.limit_stops_each_stream || state.streams[stream].stopped.load(std::memory_order_relaxed)))
-        return;
+        return true;
     StoredBlock & stored = new_block.back();
     const size_t rows = stored.selector.size();
     HashJoinWaitingBlock & waiting = prepared.waiting;
@@ -769,7 +762,6 @@ void HashJoin::addWaitingBlock(
     const bool checks_budget = spill_check == SpillCheck::Refuse && !state.unlimited;
     if (checks_budget)
     {
-        /// The block needs room for the smallest tables of the next round. The round takes larger ones if they fit then.
         const size_t next_round_min = state.next_round_min_bytes.load(std::memory_order_relaxed);
         if (!tryAcquireForSpill(*spill_budget, block_bytes, next_round_min, next_round_min))
         {
@@ -791,15 +783,14 @@ void HashJoin::addWaitingBlock(
                 else if (filtersKnownKeys())
                 {
                     PaddedPODArray<UInt64> words;
-                    if (!findNewKeyRows(prepared.key_columns, prepared.null_map, waiting.join_mask, stored.selector, words, nullptr))
+                    if (!findNewKeyRows(prepared.key_columns, prepared.null_map, waiting.join_mask, words, nullptr))
                     {
                         countRowsDroppedUnstored(rows + dropped_rows);
-                        return;
+                        return true;
                     }
                 }
             }
-            refused = true;
-            return;
+            return false;
         }
     }
     else
@@ -876,6 +867,7 @@ void HashJoin::addWaitingBlock(
         if ((limits.max_rows && keys_bound >= limits.max_rows) || (limits.max_bytes && bytes_bound() >= limits.max_bytes))
             state.round_wanted.store(true, std::memory_order_relaxed);
     }
+    return true;
 }
 
 void HashJoin::onStreamInputFinished(size_t stream)
@@ -908,14 +900,7 @@ void HashJoin::helpEarlyRound(size_t stream)
         }
         if (!state.early_round_busy.load(std::memory_order_acquire))
             break;
-        state.early_cv.wait(
-            early_lock,
-            [&]
-            {
-                return !state.early_round_busy.load(std::memory_order_acquire)
-                    || (state.active_early_round && state.active_early_round.get() != last_helped
-                        && !state.active_early_round->stop.load(std::memory_order_relaxed));
-            });
+        state.early_cv.wait(early_lock);
     }
 }
 
@@ -1435,8 +1420,8 @@ void HashJoin::insertRoundBlocks(Round & round, size_t stream)
         {
             if (round.query_status)
                 round.query_status->checkTimeLimit();
-            fiu_do_on(FailPoints::hash_join_throw_in_round_share, {
-                throw Exception(ErrorCodes::FAULT_INJECTED, "Injected failure in the share of a round");
+            fiu_do_on(FailPoints::hash_join_throw_before_round_block_insert, {
+                throw Exception(ErrorCodes::FAULT_INJECTED, "Injected failure before inserting a block in a hash join round");
             });
             auto & waiting = blocks[i];
             auto & stream_state = state.streams[waiting.stream];
@@ -1527,9 +1512,7 @@ void HashJoin::insertRoundBlocks(Round & round, size_t stream)
 
 void HashJoin::shrinkEarlierRoundBlocks(Round & round)
 {
-    if (std::exchange(round.earlier_blocks_shrunk, true))
-        return;
-    for (size_t stream = 0; stream < data->build_streams.size(); ++stream)
+    for (size_t stream = 0; stream < round.kept_before.size(); ++stream)
     {
         auto & build_stream = data->build_streams[stream];
         if (build_stream.shrink_done)
@@ -1538,6 +1521,7 @@ void HashJoin::shrinkEarlierRoundBlocks(Round & round)
         for (size_t n = round.kept_before[stream]; n > 0; --n, ++it)
             shrinkStoredBlock(*it);
     }
+    round.kept_before.clear();
 }
 
 HashJoin::RoundResult HashJoin::closeRound(Round & round, bool stopped_externally)

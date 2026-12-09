@@ -37,11 +37,12 @@ constexpr auto wave_failed = "A build wave of the in-memory join failed";
 
 /// The least share of `max_bytes_before_external_join` of the join of a shard, for one stream of the shard.
 /// A hash table with a few rows takes tens of kilobytes, and a threshold which is below it is never
-/// reached: the external join splits its buckets until there are too many of them and fails (see
-/// `GraceHashJoin::rehashBuckets`). A threshold which is enough for the join must not be divided into
-/// shares which are not, so a share is not less than this, or than the whole threshold if it is less.
-/// The joins of the shards together keep more than the threshold in memory then, but only if it is
-/// less than this for a stream, when what they keep is small anyway.
+/// reached: the external join splits its buckets up to `grace_hash_join_max_buckets`, or until a split
+/// does not help, and then keeps a bucket in memory over the threshold (see `GraceHashJoin::hasMemoryOverflow`).
+/// A threshold which is enough for the join must not be divided into shares which are not, so a share is
+/// not less than this, or than the whole threshold if it is less. The joins of the shards together keep
+/// more than the threshold in memory then, but only if it is less than this for a stream, when what they
+/// keep is small anyway.
 constexpr size_t min_shard_threshold_for_stream = 1_MiB;
 
 }
@@ -173,7 +174,7 @@ bool SpillingHashJoin::isCloneSupported() const
 std::shared_ptr<IJoin> SpillingHashJoin::clone(
     const std::shared_ptr<TableJoin> & table_join_, SharedHeader left_sample_block_, SharedHeader right_sample_block_) const
 {
-    auto cloned = std::make_shared<SpillingHashJoin>(
+    return std::make_shared<SpillingHashJoin>(
         table_join_,
         std::move(left_sample_block_),
         std::move(right_sample_block_),
@@ -184,9 +185,6 @@ std::shared_ptr<IJoin> SpillingHashJoin::clone(
         HashJoinStatsCollectingParams{},
         any_take_last_row,
         /*max_bytes_before_external_join_=*/0);
-    if (keep_left_block_order)
-        cloned->keepLeftPipelineInOrder();
-    return cloned;
 }
 
 std::shared_ptr<IJoin> SpillingHashJoin::cloneForShard(
@@ -365,7 +363,7 @@ void SpillingHashJoin::switchUnderLock(bool spill_immediately)
 {
     /// The target is pinned at plan time: MergeJoin when the plan requires the left stream's row
     /// order (the pipeline was then built without the delayed-block transforms GraceHashJoin
-    /// needs), GraceHashJoin otherwise. Everything but the target join creation is the same.
+    /// needs), GraceHashJoin otherwise.
     const State target_state = keep_left_block_order ? State::MERGE_JOIN : State::GRACE_HASH_JOIN;
     const JoinAlgorithm target_algorithm = keep_left_block_order ? JoinAlgorithm::PARTIAL_MERGE : JoinAlgorithm::GRACE_HASH;
     const ProfileEvents::Event switch_event = keep_left_block_order

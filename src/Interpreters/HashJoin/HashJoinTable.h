@@ -568,10 +568,11 @@ private:
         [[maybe_unused]] const HashMap & map = typedMap<TYPE, Maps>(*this);
         IColumn::Filter skip_buffer;
         const UInt8 * skip = buildRowSkipData(rows.null_map, rows.join_mask, skip_buffer);
-        /// Keys not kept are built in chunks, which is faster than one key per row and needs no buffer for the block.
+        /// Keys not kept are built in chunks, which is faster than one key per row and needs no key buffer for the block.
+        /// Within its range, `selector` leaves out only the rows with a `NULL` in the `ASOF` column, and `skip` marks them.
         if constexpr (PreparedKeyGetter<KeyGetter>)
             if (saved_keys.prebuilt_keys.empty())
-                key_getter.prepareSelectedRows(selector, skip);
+                key_getter.prepareRange({selector[0], selector[num_rows - 1] + 1}, key_getter.skipOrAllSelected(skip));
         /// A `Nullable` key or an `ON` filter gives skip bytes even when they skip no row.
         if (skip && selector.isContinuousRange())
         {
@@ -596,7 +597,7 @@ private:
                     map_hashes[row] = hash;
                 return joinKeySketchHash(hash);
             }
-            /// A packed `String` of 16 bytes or more is its SipHash, which needs no other hash.
+            /// A packed `String` of 16 bytes or more is already its SipHash, so it needs no `map.hash`.
             else if constexpr (TYPE == Type::key_packed_string || TYPE == Type::two_level_key_packed_string)
                 return joinKeySketchHash(
                     (key.items[1] & PackedStringJoinKey::hashed_flag) ? key.items[0] : static_cast<UInt64>(map.hash(key)));

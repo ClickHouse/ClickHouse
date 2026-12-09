@@ -189,8 +189,7 @@ public:
     std::span<ISpillable * const> getSpillables() override { return {&spillable, spillable ? 1uz : 0uz}; }
 
 private:
-    /// Emit the seal (if this transform completed the build and emit is allowed) and finish
-    /// the seal port.
+    /// Emits the seal if `emit`, which at most one transform of the build passes, and finishes the seal port.
     void finishSealPort(bool emit);
     Status prepareBuildWave();
 

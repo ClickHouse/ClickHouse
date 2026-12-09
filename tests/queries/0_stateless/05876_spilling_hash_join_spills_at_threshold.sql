@@ -3,7 +3,7 @@
 
 -- A hash join that fits in `max_bytes_before_external_join` stays in memory, and one that does not switches to
 -- `grace_hash` before it goes over. The right side (1M unique keys, one payload column) needs about 50 MB, so it
--- fits in 110 MB and not in 30 MB. The queries return `count()`, most also `sum()` of a right column: a right block
+-- fits in 110 MB and not in 30 MB. The queries return `count()`, most also `sum` of a right column: a right block
 -- lost or inserted twice while the join switches changes them.
 
 SET join_algorithm = 'hash';

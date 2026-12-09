@@ -386,7 +386,6 @@ BuildResult HashJoinTable::insertTyped(
     const auto arena_bytes_of = [&](size_t num_rows)
     { return num_rows * node_bytes + static_cast<size_t>(std::ceil(static_cast<double>(num_rows) * key_bytes_per_row)); };
 
-    /// A full slot ends the round, the rest of the block stays out.
     auto insert_slot = [&](size_t slot) -> bool
     {
         const ScatteredBlock::Selector & selector = per_slot[slot];

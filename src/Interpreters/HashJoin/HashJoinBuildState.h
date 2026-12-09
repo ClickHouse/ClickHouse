@@ -38,7 +38,8 @@ struct HashJoinWaitingBlock
     SavedKeys saved_keys;
     /// The stored columns were copied to fit when the block was added, so a round that shrinks does not copy them again.
     bool shrunk = false;
-    /// What all of the above allocates beyond the stored columns. It counts in `waiting_size` and `spill_budget`.
+    /// The bytes of the saved keys, the converted key columns, the `ON` masks, and the null map if the stored columns do not hold
+    /// it. They count in `waiting_size` and `spill_budget`.
     size_t bytes = 0;
 
     void clearMetadata(HashJoin & join);
@@ -235,11 +236,12 @@ struct HashJoinBuildState
 };
 
 /// A round inserts the blocks that wait in the build streams into the tables. An early round runs while the right side is still
-/// read: to free the blocks whose keys the tables hold, or to check the limits of the join. The last round inserts the blocks that
-/// still wait once no more come, in one build wave: `SpillingHashJoin::beginNextBuildWave` or `GraceHashJoin::beginNextBucketWave`
-/// returns N, and up to N threads call `runBuildWave`, possibly at the same time. `insertWaitingBlocks` calls it once itself.
+/// read: to free the blocks whose keys the tables hold or the metadata that the waiting blocks keep, or to check the limits of the
+/// join. The last round inserts the blocks that still wait once no more come, in one build wave: `SpillingHashJoin::beginNextBuildWave`
+/// or `GraceHashJoin::beginNextBucketWave` returns N, and up to N threads call `runBuildWave`, possibly at the same time.
+/// `insertWaitingBlocks` calls it once itself.
 ///
-/// The blocks of one round, and what its inserts share. The build streams insert shares of it at the same time.
+/// The blocks of one round, and what its inserts share. Several build streams may insert its blocks at the same time.
 struct HashJoinRound
 {
     explicit HashJoinRound(HashJoin & join_)
@@ -258,7 +260,8 @@ struct HashJoinRound
     };
     /// Each worker writes the states of the blocks it takes.
     VectorWithMemoryTracking<BlockState> block_states;
-    /// Number of kept blocks already at the front of each build stream's list before `blocks`.
+    /// Number of kept blocks already at the front of each build stream's list before `blocks`. Cleared once
+    /// `HashJoin::shrinkEarlierRoundBlocks` has shrunk them.
     VectorWithMemoryTracking<size_t> kept_before;
     std::atomic<size_t> next_block{0};
     std::atomic<size_t> workers{0};
@@ -274,7 +277,6 @@ struct HashJoinRound
     bool last = false;
     bool closed = false;
     bool shrinks = false;
-    bool earlier_blocks_shrunk = false;
     QueryStatusPtr query_status;
     /// What `MemoryReservation::tryReserveGrowth` holds for the tables of the round, until its end.
     size_t reserved_growth = 0;

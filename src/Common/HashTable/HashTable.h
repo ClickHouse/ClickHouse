@@ -311,8 +311,13 @@ public:
 
     /// Whether the hash table is sufficiently full. You need to increase the size of the hash table, or remove something unnecessary from it.
     [[nodiscard]] bool overflow(size_t elems) const { return elems > precalculated_max_fill; }
-    /// Lets the table fill up to `max_fill` elements before it grows. The next resize sets the usual limit again.
-    void setMaxFill(size_t max_fill) { precalculated_max_fill = max_fill; }
+    /// Lets the table fill up to `max_fill` elements before it grows. The next resize sets the usual limit again. The table must
+    /// keep an empty cell after the insert that overflows it, so `max_fill` is at most all cells but two.
+    void setMaxFill(size_t max_fill)
+    {
+        chassert(max_fill + 2 <= bufSize());
+        precalculated_max_fill = max_fill;
+    }
 
     /// Increase the size of the hash table.
     void increaseSize() { increaseSizeDegree(size_degree >= max_size_degree ? 1 : 2); }
@@ -441,8 +446,13 @@ public:
 
     /// Whether the hash table is sufficiently full. You need to increase the size of the hash table, or remove something unnecessary from it.
     [[nodiscard]] bool overflow(size_t elems) const { return elems > precalculated_max_fill; }
-    /// Lets the table fill up to `max_fill` elements before it grows. The next resize sets the usual limit again.
-    void setMaxFill(size_t max_fill) { precalculated_max_fill = max_fill; }
+    /// Lets the table fill up to `max_fill` elements before it grows. The next resize sets the usual limit again. The table must
+    /// keep an empty cell after the insert that overflows it, so `max_fill` is at most all cells but two, see `maxFill`.
+    void setMaxFill(size_t max_fill)
+    {
+        chassert(max_fill + 2 <= bufSize());
+        precalculated_max_fill = max_fill;
+    }
 
     /// Increase the size of the hash table, or switch it to the Robin Hood mode without changing the size.
     /// In the mode `OnMemoryPressure` it asks the budget, which records the answer, so call it only when the hash table grows.

@@ -209,6 +209,7 @@ Blocks scatterBlockByHash(const Strings & key_columns_names, Block && block, siz
 Blocks scatterBlockByHash(const Strings & key_columns_names, const Blocks & blocks, size_t num_shards);
 Blocks scatterBlockByHash(const Strings & key_columns_names, const BlocksList & blocks, size_t num_shards);
 /// The hash that `scatterBlockByHash` gives every row of `block`, if all rows have the same hash: no number of shards splits them.
+/// `std::nullopt` for an empty block.
 std::optional<UInt32> oneScatterHash(const Strings & key_columns_names, const Block & block);
 
 constexpr bool hasNonJoinedBlocks(JoinKind kind, JoinStrictness strictness)

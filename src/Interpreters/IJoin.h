@@ -319,7 +319,8 @@ public:
 
     /// With build waves and several build streams, each stream calls `onBuildStreamFinished` when its right input ends. Then
     /// `JoinBuildCoordinatorTransform` calls `onBuildPhaseFinish`, and `beginNextBuildWave` once all the streams of the previous
-    /// wave have returned from `runBuildWave`. It returns how many streams call `runBuildWave` next, or 0 when the build is done.
+    /// wave have returned from `runBuildWave`. It returns 0 when the build is done, else how many streams at most call `runBuildWave`
+    /// next, possibly at the same time.
     virtual void onBuildStreamFinished(size_t /*stream*/) { }
     [[nodiscard]] virtual bool hasBuildWaves() const { return false; }
     [[nodiscard]] virtual size_t beginNextBuildWave() { return 0; }

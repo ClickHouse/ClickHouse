@@ -15,8 +15,10 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <base/defines.h>
 
+#include <exception>
 #include <limits>
 #include <mutex>
+#include <optional>
 
 namespace DB
 {
@@ -83,7 +85,8 @@ public:
     using Buckets = std::vector<BucketPtr>;
 
     /// `external_join_threshold_` comes from `max_bytes_before_external_join` (or the ratio): we rehash the
-    /// buckets before the in-memory table would reach it, unless a split cannot separate its rows. Only legacy mode passes 0.
+    /// buckets before the in-memory table would reach it, unless no split can make room or the bucket count is at
+    /// `grace_hash_join_max_buckets`. Only legacy mode passes 0.
     GraceHashJoin(
         size_t initial_num_buckets_,
         size_t max_num_buckets_,
@@ -193,14 +196,14 @@ private:
     /// `num_streams` streams can load the bucket together, also makes `bucket_load` for them. Returns false when
     /// no bucket is left. Caller holds `current_bucket_mutex`.
     bool startNextBucket(size_t num_streams);
-    void checkBucketLoaded(const BucketLoad & load) const;
 
-    /// The rounds of `onBuildPhaseFinish` one wave at a time: returns how many streams call `runBucketWave` next, or 0 once
-    /// the bucket is sealed.
+    /// The rounds of `onBuildPhaseFinish` one wave at a time: returns how many streams can call `runBucketWave` next, or 0
+    /// once the bucket is sealed.
     size_t beginNextBucketWave();
     void runBucketWave(size_t stream);
     /// Saves the current exception, unless one is saved already, for `throwIfFailed` to throw. Caller holds `hash_join_mutex`.
-    void recordFailureFromCurrentException();
+    /// It does not allocate, so a failure at the memory limit is saved as well.
+    void recordFailureFromCurrentException() noexcept;
     void throwIfFailed() const;
 
     /// Split the bucket held in memory in two, half of it onto disk. Caller holds `hash_join_mutex`, and `load_mutex` during a parallel load.
@@ -213,7 +216,7 @@ private:
     /// `hash_join_mutex`.
     bool spillBudgetHasRoomFor(const Block & block) const;
     /// Whether a split can make room in the bucket: the empty tables of its join leave room under the spill threshold and, in
-    /// legacy mode, `max_bytes_in_join`, or the split frees memory. Same callers as `memoryFreedBySplit`.
+    /// legacy mode, `max_bytes_in_join`, or the split frees memory. Requires the same locks as `memoryFreedBySplit`.
     bool splitHelps() const;
 
     /// Whether the bucket in memory must split: a split can separate its rows and helps, and the spill budget is exhausted or,
@@ -287,16 +290,15 @@ private:
     bool bucket_sealed = false;
     /// A round or a split on `hash_join` threw. Written under `hash_join_mutex`, the error before the flag.
     std::atomic<bool> failed{false};
-    ExecutionStatus failure;
+    std::exception_ptr failure;
     /// The scatter hash that every row of `hash_join` has, so that no split can separate them: `no_in_memory_rows` while it is
     /// empty, `mixed_in_memory_hashes` once it holds rows of two hashes.
     static constexpr UInt64 no_in_memory_rows = std::numeric_limits<UInt64>::max();
     static constexpr UInt64 mixed_in_memory_hashes = no_in_memory_rows - 1;
     std::atomic<UInt64> in_memory_hash{no_in_memory_rows};
-    /// The streams that run the open wave of the last round of `hash_join`, 0 without one. Under `hash_join_mutex`.
-    size_t bucket_wave_workers = 0;
-    /// Whether that round checks the spill budget, so that a split takes the blocks it does not finish. Under `hash_join_mutex`.
-    bool bucket_wave_refuses = false;
+    /// The spill check of the open wave of the last round of `hash_join`, empty without one. With `Refuse`, a split takes the
+    /// blocks that the round does not finish. Under `hash_join_mutex`.
+    std::optional<HashJoin::SpillCheck> bucket_wave_spill_check;
     Block hash_join_sample_block;
     mutable std::mutex hash_join_mutex;
     /// Taken shared by the inserts of a bucket that several streams load together, and

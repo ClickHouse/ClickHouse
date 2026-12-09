@@ -238,8 +238,12 @@ private:
         auto & writer = side == JoinTableSide::Left ? left_file : right_file;
         auto & error = side == JoinTableSide::Left ? left_write_error : right_write_error;
         /// A failed write cancels the file, and the query fails with that error, not with a write to the canceled file.
-        if (error.code)
-            throw Exception(error.code, "Bucket {} failed to write a block before: {}", idx, error.message);
+        if (error)
+            throw Exception(
+                getExceptionErrorCode(error),
+                "Bucket {} failed to write a block before: {}",
+                idx,
+                getExceptionMessage(error, /*with_stacktrace=*/false));
 
         if (block.rows())
             is_empty = false;
@@ -253,7 +257,7 @@ private:
         }
         catch (...)
         {
-            error = ExecutionStatus(getCurrentExceptionCode(), getCurrentExceptionMessage(/*with_stacktrace=*/false));
+            error = std::current_exception();
             throw;
         }
         return true;
@@ -292,8 +296,8 @@ private:
     mutable std::mutex left_file_mutex;
     mutable std::mutex right_file_mutex;
     /// Under the mutex of their file.
-    ExecutionStatus left_write_error;
-    ExecutionStatus right_write_error;
+    std::exception_ptr left_write_error;
+    std::exception_ptr right_write_error;
 
     std::atomic_bool is_empty = true;
     /// Guarded by `right_file_mutex`.
@@ -898,8 +902,20 @@ public:
     }
 
     [[nodiscard]] size_t getNumRows() const { return num_rows.load(std::memory_order_relaxed); }
-    [[nodiscard]] size_t getNumParts() const { return parts.size(); }
-    [[nodiscard]] size_t getNumLoadedParts() const { return num_loaded_parts.load(std::memory_order_relaxed); }
+
+    void checkComplete() const
+    {
+        /// A part is taken by one stream, which reads it to the end, and the caller has let every stream do all
+        /// its steps: no part can be left.
+        const size_t loaded = num_loaded_parts.load(std::memory_order_relaxed);
+        if (loaded != parts.size())
+            throw Exception(
+                ErrorCodes::LOGICAL_ERROR,
+                "Only {} of {} parts of grace hash join bucket {} are loaded",
+                loaded,
+                parts.size(),
+                bucket->idx);
+    }
 
 private:
     /// What one stream of the pipeline is doing. Only that stream reads and writes it.
@@ -1014,15 +1030,6 @@ bool GraceHashJoin::startNextBucket(size_t num_streams)
     return false;
 }
 
-void GraceHashJoin::checkBucketLoaded(const BucketLoad & load) const
-{
-    /// A part is taken by one stream, which reads it to the end, and the caller has let every stream do all
-    /// its steps: no part can be left.
-    if (load.getNumLoadedParts() != load.getNumParts())
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "Only {} of {} parts of grace hash join bucket {} are loaded",
-            load.getNumLoadedParts(), load.getNumParts(), current_bucket->idx);
-}
-
 DelayedBlocksBuildPtr GraceHashJoin::getDelayedBlocksBuild(size_t num_streams)
 {
     throwIfFailed();
@@ -1039,7 +1046,7 @@ DelayedBlocksBuildPtr GraceHashJoin::getDelayedBlocksBuild(size_t num_streams)
     if (!bucket_load)
         return nullptr;
 
-    checkBucketLoaded(*bucket_load);
+    bucket_load->checkComplete();
     if (const size_t workers = beginNextBucketWave())
         return std::make_shared<BucketWave>(*this, workers);
     return nullptr;
@@ -1058,7 +1065,7 @@ IBlocksStreamPtr GraceHashJoin::getDelayedBlocks()
     size_t num_rows = 0; /// count rows that were written and rehashed
     if (auto load = std::exchange(bucket_load, nullptr))
     {
-        checkBucketLoaded(*load);
+        load->checkComplete();
         num_rows = load->getNumRows();
     }
     else
@@ -1102,7 +1109,7 @@ void GraceHashJoin::startInMemoryJoin(size_t bucket_index, size_t parallel_strea
     hash_join = makeInMemoryJoin(fmt::format("grace{}", bucket_index), parallel_streams);
     empty_join_bytes = hash_join->getEmptyTablesBytes();
     in_memory_hash.store(no_in_memory_rows, std::memory_order_relaxed);
-    bucket_wave_workers = 0;
+    bucket_wave_spill_check.reset();
     bucket_sealed = false;
 }
 
@@ -1115,7 +1122,7 @@ bool GraceHashJoin::canForceRepartition() const
 {
     /// A forced split must not fail the query, so skip it once the bucket count is at the limit. Nor
     /// after `join_overflow_mode = 'break'` latched: the halves it would flush are about to be dropped.
-    return hash_join && !bucket_sealed && !bucket_wave_workers && !stop_after_current_bucket && inMemoryRowsCanSplit()
+    return hash_join && !bucket_sealed && !bucket_wave_spill_check && !stop_after_current_bucket && inMemoryRowsCanSplit()
         && getNumBuckets() * 2 <= max_num_buckets;
 }
 
@@ -1218,7 +1225,7 @@ void GraceHashJoin::repartitionCurrentBucket(Block leftover, JoinBuildContext co
             Block block;
             bool has_leftover = false;
         };
-        std::vector<KeptShare> kept_shares;
+        VectorWithMemoryTracking<KeptShare> kept_shares;
         Blocks group;
         size_t group_rows = 0;
         bool group_has_leftover = false;
@@ -1329,18 +1336,21 @@ void GraceHashJoin::addTakenBlock(HashJoin::TakenStoredBlock taken_block, JoinBu
     addBlockToJoinImpl(taken_block.materialize(), context, &taken_block);
 }
 
-void GraceHashJoin::recordFailureFromCurrentException()
+void GraceHashJoin::recordFailureFromCurrentException() noexcept
 {
     if (failed.load(std::memory_order_relaxed))
         return;
-    failure = ExecutionStatus(getCurrentExceptionCode(), getCurrentExceptionMessage(/*with_stacktrace=*/false));
+    failure = std::current_exception();
     failed.store(true, std::memory_order_release);
 }
 
 void GraceHashJoin::throwIfFailed() const
 {
     if (failed.load(std::memory_order_acquire))
-        throw Exception(failure.code, "Building the bucket in memory failed: {}", failure.message);
+        throw Exception(
+            getExceptionErrorCode(failure),
+            "Building the bucket in memory failed: {}",
+            getExceptionMessage(failure, /*with_stacktrace=*/false));
 }
 
 void GraceHashJoin::addBlockToJoinImpl(
@@ -1498,9 +1508,9 @@ GraceHashJoin::Buckets GraceHashJoin::getCurrentBuckets() const
 
 void GraceHashJoin::onBuildPhaseFinish()
 {
-    for (size_t workers = beginNextBucketWave(); workers > 0; workers = beginNextBucketWave())
-        for (size_t stream = 0; stream < workers; ++stream)
-            runBucketWave(stream);
+    /// `insertRoundBlocks` takes blocks until none is left, so one call inserts the whole wave.
+    while (beginNextBucketWave())
+        runBucketWave(/*stream=*/0);
 }
 
 void GraceHashJoin::runBucketWave(size_t stream)
@@ -1536,28 +1546,29 @@ size_t GraceHashJoin::beginNextBucketWave()
             while (true)
             {
                 bool fit = false;
-                const size_t workers = std::exchange(bucket_wave_workers, 0);
-                if (workers)
+                const auto closing_wave = std::exchange(bucket_wave_spill_check, std::nullopt);
+                if (closing_wave)
                     fit = hash_join->closeLastRound();
                 else
                 {
                     /// A last round goes in unchecked when a split does not help, unless an early round did not fit: only a split
                     /// rebuilds the maps then.
-                    bucket_wave_refuses = canForceRepartition() && (splitHelps() || hash_join->earlyRoundOverflowed());
-                    const auto start
-                        = hash_join->openLastRound(bucket_wave_refuses ? HashJoin::SpillCheck::Refuse : HashJoin::SpillCheck::CountOnly);
+                    const auto spill_check = canForceRepartition() && (splitHelps() || hash_join->earlyRoundOverflowed())
+                        ? HashJoin::SpillCheck::Refuse
+                        : HashJoin::SpillCheck::CountOnly;
+                    const auto start = hash_join->openLastRound(spill_check);
                     if (start.status == HashJoin::LastRoundStatus::Opened)
                     {
-                        bucket_wave_workers = start.workers;
+                        bucket_wave_spill_check = spill_check;
                         return start.workers;
                     }
                     fit = start.status == HashJoin::LastRoundStatus::NothingToInsert;
                 }
                 if (hash_join->limitReached())
                     stop_after_current_bucket = true;
-                if (!fit && (!workers || (bucket_wave_refuses && canForceRepartition())))
+                if (!fit && (!closing_wave || (closing_wave == HashJoin::SpillCheck::Refuse && canForceRepartition())))
                     repartitionCurrentBucket({}, JoinBuildContext::serial());
-                else if (!workers || (fit && !hash_join->hasWaitingBlocks()))
+                else if (!closing_wave || (fit && !hash_join->hasWaitingBlocks()))
                     break;
             }
         }
