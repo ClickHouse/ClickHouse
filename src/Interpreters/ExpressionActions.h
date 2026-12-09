@@ -329,6 +329,12 @@ private:
         /// The measurements of a single round are few and can be distorted by noise such as a preemption
         /// of the thread, so the lazy execution is turned off only if several rounds in a row agree.
         size_t non_beneficial_rounds = 0;
+        /// The number of consecutive rounds executed eagerly since the action was switched to the eager execution
+        /// (or since the last probe of the lazy execution).
+        size_t eager_rounds = 0;
+        /// After this many eager rounds, the lazy execution is probed again (see `identifyNonBeneficialLazyActions`).
+        /// It doubles after every probe that switches back to the eager execution.
+        size_t eager_rounds_before_probe = 0;
         /// The execution profile of all the rounds.
         FunctionExecutionProfile total_profile;
     };

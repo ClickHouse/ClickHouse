@@ -10,6 +10,10 @@
 
     <create_query>CREATE TABLE adaptive_short_circuit (b0 UInt8, b1 UInt8, b2 UInt8, b3 UInt8, sel UInt8, most UInt8, s1 String, s2 String) ENGINE = MergeTree ORDER BY tuple()</create_query>
     <fill_query>INSERT INTO adaptive_short_circuit SELECT rand(1) % 2, rand(2) % 2, rand(3) % 2, rand(4) % 2, rand(5) % 100 = 0, rand(6) % 100 != 0, repeat(toString(number % 10), 32), repeat(toString(number % 7), 32) FROM numbers(50000000)</fill_query>
+    <!-- The selectivity changes along the table: 200000 rows where 99% pass `ok`, then 1000000 rows where 1% pass, and so on.
+         An argument switched to eager execution in a dense phase must return to the lazy execution in a sparse one. -->
+    <create_query>CREATE TABLE adaptive_short_circuit_phases (id UInt64, ok UInt8, s String) ENGINE = MergeTree ORDER BY id</create_query>
+    <fill_query>INSERT INTO adaptive_short_circuit_phases SELECT number, if(number % 1200000 &lt; 200000, number % 100 != 0, number % 100 = 0), concat(repeat('a', 255), toString(number % 2)) FROM numbers(24000000)</fill_query>
 
     <!-- The default `short_circuit_function_evaluation = 'enable'`: `LIKE` with a constant pattern, `startsWith` and
          `endsWith` are executed lazily because they are expensive, and they cannot throw, so they can be switched. -->
@@ -19,6 +23,7 @@
     <query>SELECT sum(most OR endsWith(s2, '44')) FROM adaptive_short_circuit FORMAT Null</query>
     <query>SELECT count() FROM adaptive_short_circuit WHERE most AND s1 NOT LIKE '%5%' AND s2 NOT LIKE '%6%' FORMAT Null</query>
     <query>SELECT sum(sel AND s1 LIKE '%12%') FROM adaptive_short_circuit FORMAT Null</query>
+    <query>SELECT sum(ok AND s LIKE '%xyz%') FROM adaptive_short_circuit_phases FORMAT Null</query>
 
     <!-- `force_enable` executes the cheap functions lazily as well. -->
     <query>SELECT sum(if(b0, and(b1, b2, b3), 0)) FROM adaptive_short_circuit FORMAT Null SETTINGS short_circuit_function_evaluation = 'force_enable'</query>
@@ -27,4 +32,5 @@
     <query>SELECT sum(and(sel, compareSubstrings(s1, s2, 0, 0, 32))) FROM adaptive_short_circuit FORMAT Null SETTINGS short_circuit_function_evaluation = 'force_enable'</query>
 
     <drop_query>DROP TABLE IF EXISTS adaptive_short_circuit</drop_query>
+    <drop_query>DROP TABLE IF EXISTS adaptive_short_circuit_phases</drop_query>
 </test>

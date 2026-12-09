@@ -534,7 +534,7 @@ static bool canBeExecutedOnMoreRows(
 /// throw (`canThrow`). The functions that select one of their arguments (`if`, `multiIf`, `coalesce`, `ifNull`, `CASE`)
 /// do not promise it in general, because they convert the selected arguments to their common type, which can throw
 /// (for example, `Decimal` overflow), but when all the arguments and the result are native numbers, they only compare
-/// and select numbers, and widening a native number to another one cannot throw.
+/// and select numbers (or skip `NULL` literals), and widening a native number to another one cannot throw.
 static bool shortCircuitParentAcceptsAnyArgumentValues(const ActionsDAG::Node * parent)
 {
     if (!parent->function_base->canThrow(getDataTypesWithConstInfoFromNodes(parent->children)))
@@ -544,7 +544,12 @@ static bool shortCircuitParentAcceptsAnyArgumentValues(const ActionsDAG::Node * 
     if (!selecting_functions.contains(parent->function_base->getName()))
         return false;
 
-    auto is_native_number = [](const DataTypePtr & type) { return isNativeNumber(removeNullable(recursiveRemoveLowCardinality(type))); };
+    /// A `NULL` literal (`Nullable(Nothing)`) is skipped by `coalesce` and has nothing to convert.
+    auto is_native_number = [](const DataTypePtr & type)
+    {
+        const auto nested = removeNullable(recursiveRemoveLowCardinality(type));
+        return isNativeNumber(nested) || isNothing(nested);
+    };
     return is_native_number(parent->result_type)
         && std::ranges::all_of(parent->children, [&](const auto * child) { return is_native_number(child->result_type); });
 }
@@ -1813,6 +1818,13 @@ void AdaptiveExpressionActions::updateActionParentProfile(size_t action_index, s
 
 void AdaptiveExpressionActions::identifyNonBeneficialLazyActions() const
 {
+    /// An eager round executes the action on all rows, so it cannot see that the short circuit would now skip more
+    /// of them: the selectivity of the preceding arguments is measured only by the lazy execution. So the lazy
+    /// execution is probed again after a number of eager rounds, which doubles while the probes keep confirming the
+    /// eager execution, so that the cost of the probes vanishes for a stable workload.
+    static constexpr size_t initial_eager_rounds_before_probe = 4;
+    static constexpr size_t max_eager_rounds_before_probe = 64;
+
     for (size_t i = 0; i < actions.size(); ++i)
     {
         const auto & action = actions[i];
@@ -1854,6 +1866,23 @@ void AdaptiveExpressionActions::identifyNonBeneficialLazyActions() const
             {
                 LOG_TRACE(getLogger("AdaptiveExpressionActions"), "Enable lazy execution again: {}", action.node->result_name);
                 state.is_lazy_execution_efficient = true;
+                state.eager_rounds = 0;
+                state.eager_rounds_before_probe = initial_eager_rounds_before_probe;
+                continue;
+            }
+
+            ++state.eager_rounds;
+            if (state.eager_rounds >= state.eager_rounds_before_probe)
+            {
+                LOG_TRACE(
+                    getLogger("AdaptiveExpressionActions"),
+                    "Probe lazy execution again after {} eager rounds: {}",
+                    state.eager_rounds,
+                    action.node->result_name);
+                state.is_lazy_execution_efficient = true;
+                state.non_beneficial_rounds = 0;
+                state.eager_rounds = 0;
+                state.eager_rounds_before_probe = std::min(state.eager_rounds_before_probe * 2, max_eager_rounds_before_probe);
             }
         }
         else
@@ -1866,6 +1895,9 @@ void AdaptiveExpressionActions::identifyNonBeneficialLazyActions() const
             if (estimated_full_execution_elapsed >= static_cast<double>(round_profile.execution_elapsed))
             {
                 state.non_beneficial_rounds = 0;
+                /// The lazy execution is beneficial again (the workload has changed), so after a future switch to
+                /// the eager execution, probe the lazy one soon again.
+                state.eager_rounds_before_probe = initial_eager_rounds_before_probe;
                 continue;
             }
 
@@ -1889,6 +1921,9 @@ void AdaptiveExpressionActions::identifyNonBeneficialLazyActions() const
                     round_profile.lazy_executed_additional_elapsed,
                     estimated_full_execution_elapsed);
                 state.is_lazy_execution_efficient = false;
+                state.eager_rounds = 0;
+                if (!state.eager_rounds_before_probe)
+                    state.eager_rounds_before_probe = initial_eager_rounds_before_probe;
             }
         }
     }
