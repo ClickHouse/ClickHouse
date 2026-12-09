@@ -191,6 +191,7 @@ namespace DB
     REGULAR(object_storage_queue_fail_in_the_middle_of_file) \
     PAUSEABLE_ONCE(object_storage_queue_pause_after_commit) \
     PAUSEABLE_ONCE(object_storage_queue_pause_before_new_file_claim) \
+    PAUSEABLE_ONCE(object_storage_queue_pause_before_pull) \
     PAUSEABLE_ONCE(object_storage_queue_pause_before_wait_retry_check) \
     PAUSEABLE_ONCE(object_storage_queue_pause_before_retriable_terminalization) \
     PAUSEABLE_ONCE(object_storage_queue_pause_in_direct_select) \

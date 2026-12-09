@@ -1863,7 +1863,7 @@ def test_flush_waits_for_active_retry_when_loading_retries_lowered(started_clust
     Keeper when an exhausted `.retriable` marker has no active claim.
     """
     node = started_cluster.instances["instance"]
-    failpoint = "object_storage_source_pause_before_virtual_columns"
+    failpoint = "object_storage_queue_pause_before_pull"
 
     table_name = f"test_flush_active_retry_{uuid.uuid4().hex[:8]}"
     dst_table_name = f"{table_name}_dst"
@@ -2223,11 +2223,12 @@ def test_terminal_failure_clears_stale_retriable_marker(started_cluster):
     files_path = f"{table}_data"
     zk = started_cluster.get_kazoo_client("zoo1")
     failpoint = "object_storage_queue_fail_in_the_middle_of_file"
-    pause_failpoint = "object_storage_source_pause_before_virtual_columns"
+    pause_failpoint = "object_storage_queue_pause_before_pull"
     query_timeout_sec = 15
 
     fmt = "column1 String, column2 String"
     failed_path = f"{keeper_path}/failed"
+    processing_path = f"{keeper_path}/processing"
     marker = None
     try:
         create_table(
@@ -2243,6 +2244,7 @@ def test_terminal_failure_clears_stale_retriable_marker(started_cluster):
                 "failed_files_ttl_sec": 0,
                 "polling_min_timeout_ms": 1000,
                 "polling_max_timeout_ms": 1000,
+                "processing_threads_num": 1,
             },
         )
         put_s3_file_content(
@@ -2262,17 +2264,38 @@ def test_terminal_failure_clears_stale_retriable_marker(started_cluster):
             time.sleep(0.5)
         assert marker, "No .retriable marker appeared after initial mid-file failure"
 
+        marker_hash = marker.removesuffix(".retriable")
+        terminal_path = f"{failed_path}/{marker_hash}"
+        marker_path = f"{failed_path}/{marker}"
+        active_processing_path = f"{processing_path}/{marker_hash}"
+
+        # Pause deterministically at the start of an active retry attempt (after claiming /processing
+        # under s3queue_loading_retries=100, before the mid-file failure commits) so lowering the limit
+        # exercises prepareFailedRequestsImpl(..., retriable=false) rather than claim-time terminalization.
+        node.query(f"SYSTEM STOP {table}", timeout=query_timeout_sec)
+        stopped_marker = f"StorageS3Queue (default.{table}): Background consumption is stopped"
+        stopped = False
+        for _ in range(60):
+            if node.contains_in_log(stopped_marker):
+                stopped = True
+                break
+            time.sleep(0.5)
+        assert stopped, f"{table} did not become idle after SYSTEM STOP"
+        assert zk.exists(active_processing_path) is None
+        assert zk.exists(marker_path) is not None
+
         node.query(f"SYSTEM ENABLE FAILPOINT {pause_failpoint}", timeout=query_timeout_sec)
+        node.query(f"SYSTEM START {table}", timeout=query_timeout_sec)
         node.query(f"SYSTEM WAIT FAILPOINT {pause_failpoint} PAUSE", timeout=60)
+        assert zk.exists(active_processing_path) is not None, (
+            "Expected active processing claim in Keeper while retry attempt is paused"
+        )
+
         node.query(
             f"ALTER TABLE {table} MODIFY SETTING s3queue_loading_retries = 0",
             timeout=query_timeout_sec,
         )
         node.query(f"SYSTEM DISABLE FAILPOINT {pause_failpoint}", timeout=query_timeout_sec)
-
-        marker_hash = marker.removesuffix(".retriable")
-        terminal_path = f"{failed_path}/{marker_hash}"
-        marker_path = f"{failed_path}/{marker}"
 
         terminalized = False
         for _ in range(60):
@@ -2283,6 +2306,9 @@ def test_terminal_failure_clears_stale_retriable_marker(started_cluster):
 
         assert terminalized and zk.exists(terminal_path), "Terminal /failed node was not created"
         assert not zk.exists(marker_path), "Stale .retriable marker was not removed"
+        assert node.contains_in_log(
+            f"File {files_path}/terminal_cleanup.csv failed to process and will not be retried"
+        )
     finally:
         for fp in (pause_failpoint, failpoint):
             try:

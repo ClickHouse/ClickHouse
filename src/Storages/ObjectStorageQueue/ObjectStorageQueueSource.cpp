@@ -79,6 +79,7 @@ namespace FailPoints
     extern const char object_storage_queue_sleep_in_generate[];
     extern const char object_storage_queue_fail_tags_fetch[];
     extern const char object_storage_queue_pause_before_new_file_claim[];
+    extern const char object_storage_queue_pause_before_pull[];
 }
 
 namespace ErrorCodes
@@ -1381,6 +1382,8 @@ Chunk ObjectStorageQueueSource::generateImpl()
                         "Failed to read file. Processed rows: {}", file_status->processed_rows.load());
                 });
             }
+
+            FailPointInjection::pauseFailPoint(FailPoints::object_storage_queue_pause_before_pull);
 
             auto timer = DB::CurrentThread::getProfileEvents().timer(ProfileEvents::ObjectStorageQueuePullMicroseconds);
 
