@@ -17,17 +17,25 @@ struct ExtractBool
 };
 
 struct NameSimpleJSONExtractBool { static constexpr auto name = "simpleJSONExtractBool"; };
-using FunctionSimpleJSONExtractBool = FunctionsStringSearch<ExtractParamImpl<NameSimpleJSONExtractBool, ExtractBool>>;
+struct NameSimpleJSONExtractBoolFromValue { static constexpr auto name = "__simpleJSONExtractBoolFromValue"; };
+using FunctionSimpleJSONExtractBoolFromValue = FunctionSimpleJSONExtractFromValue<SimpleJSONBoolFromValue, NameSimpleJSONExtractBoolFromValue>;
+using FunctionSimpleJSONExtractBool = SimpleJSONOverloadResolver<
+    FunctionsStringSearch<ExtractParamImpl<NameSimpleJSONExtractBool, ExtractBool>>,
+    FunctionSimpleJSONOfObject<NameSimpleJSONExtractBool, FunctionSimpleJSONExtractBoolFromValue>>;
 
 REGISTER_FUNCTION(VisitParamExtractBool)
 {
     FunctionDocumentation::Description description = R"(
 Parses a true/false value from the value of the field named `field_name`.
 The result is `UInt8`.
+
+Since version 26.12, `json` can also be a [`JSON`](/reference/data-types/newjson) value.
+Then the function reads only `json['field_name']`, the path `field_name` from the root.
+It returns `1` if the value is the `Bool` value `true`.
 )";
     FunctionDocumentation::Syntax syntax = "simpleJSONExtractBool(json, field_name)";
     FunctionDocumentation::Arguments arguments = {
-        {"json", "The JSON in which the field is searched for.", {"String"}},
+        {"json", "The JSON in which the field is searched for.", {"String", "JSON"}},
         {"field_name", "The name of the field to search for.", {"const String"}}
     };
     FunctionDocumentation::ReturnedValue returned_value = {
@@ -68,6 +76,7 @@ SELECT simpleJSONExtractBool(json, 'foo') FROM jsons ORDER BY json;
     FunctionDocumentation documentation = {description, syntax, arguments, {}, returned_value, example, introduced_in, category};
 
     factory.registerFunction<FunctionSimpleJSONExtractBool>(documentation);
+    factory.registerFunction<FunctionSimpleJSONExtractBoolFromValue>(FunctionDocumentation::INTERNAL_FUNCTION_DOCS);
     factory.registerAlias("visitParamExtractBool", "simpleJSONExtractBool");
 }
 

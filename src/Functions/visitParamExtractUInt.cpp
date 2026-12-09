@@ -7,7 +7,11 @@ namespace DB
 {
 
 struct NameSimpleJSONExtractUInt { static constexpr auto name = "simpleJSONExtractUInt"; };
-using FunctionSimpleJSONExtractUInt = FunctionsStringSearch<ExtractParamImpl<NameSimpleJSONExtractUInt, ExtractNumericType<UInt64>>>;
+struct NameSimpleJSONExtractUIntFromValue { static constexpr auto name = "__simpleJSONExtractUIntFromValue"; };
+using FunctionSimpleJSONExtractUIntFromValue = FunctionSimpleJSONExtractFromValue<SimpleJSONNumberFromValue<UInt64>, NameSimpleJSONExtractUIntFromValue>;
+using FunctionSimpleJSONExtractUInt = SimpleJSONOverloadResolver<
+    FunctionsStringSearch<ExtractParamImpl<NameSimpleJSONExtractUInt, ExtractNumericType<UInt64>>>,
+    FunctionSimpleJSONOfObject<NameSimpleJSONExtractUInt, FunctionSimpleJSONExtractUIntFromValue>>;
 
 
 REGISTER_FUNCTION(VisitParamExtractUInt)
@@ -16,10 +20,15 @@ REGISTER_FUNCTION(VisitParamExtractUInt)
 Parses `UInt64` from the value of the field named `field_name`.
 If `field_name` is a string field, it tries to parse a number from the beginning of the string.
 If the field does not exist, or it exists but does not contain a number, it returns `0`.
+
+Since version 26.12, `json` can also be a [`JSON`](/reference/data-types/newjson) value.
+Then the function reads only `json['field_name']`, the path `field_name` from the root.
+A number is truncated toward zero, or `0` if it does not fit.
+A string is parsed as above, and any other value gives `0`.
 )";
     FunctionDocumentation::Syntax syntax = "simpleJSONExtractUInt(json, field_name)";
     FunctionDocumentation::Arguments arguments = {
-        {"json", "The JSON in which the field is searched for.", {"String"}},
+        {"json", "The JSON in which the field is searched for.", {"String", "JSON"}},
         {"field_name", "The name of the field to search for.", {"const String"}}
     };
     FunctionDocumentation::ReturnedValue returned_value = {"Returns the number parsed from the field if the field exists and contains a number, `0` otherwise", {"UInt64"}};
@@ -56,6 +65,7 @@ SELECT simpleJSONExtractUInt(json, 'foo') FROM jsons ORDER BY json;
     FunctionDocumentation documentation = {description, syntax, arguments, {}, returned_value, example, introduced_in, category};
 
     factory.registerFunction<FunctionSimpleJSONExtractUInt>(documentation);
+    factory.registerFunction<FunctionSimpleJSONExtractUIntFromValue>(FunctionDocumentation::INTERNAL_FUNCTION_DOCS);
     factory.registerAlias("visitParamExtractUInt", "simpleJSONExtractUInt");
 }
 

@@ -23,7 +23,11 @@ struct ExtractString
 };
 
 struct NameSimpleJSONExtractString { static constexpr auto name = "simpleJSONExtractString"; };
-using FunctionSimpleJSONExtractString = FunctionsStringSearchToString<ExtractParamToStringImpl<ExtractString>, NameSimpleJSONExtractString>;
+struct NameSimpleJSONExtractStringFromValue { static constexpr auto name = "__simpleJSONExtractStringFromValue"; };
+using FunctionSimpleJSONExtractStringFromValue = FunctionSimpleJSONExtractFromValue<SimpleJSONStringFromValue, NameSimpleJSONExtractStringFromValue>;
+using FunctionSimpleJSONExtractString = SimpleJSONOverloadResolver<
+    FunctionsStringSearchToString<ExtractParamToStringImpl<ExtractString>, NameSimpleJSONExtractString>,
+    FunctionSimpleJSONOfObject<NameSimpleJSONExtractString, FunctionSimpleJSONExtractStringFromValue>>;
 
 REGISTER_FUNCTION(VisitParamExtractString)
 {
@@ -33,10 +37,14 @@ Parses `String` in double quotes from the value of the field named `field_name`.
 **Implementation details**
 
 There is currently no support for code points in the format `\uXXXX\uYYYY` that are not from the basic multilingual plane (they are converted to CESU-8 instead of UTF-8).
+
+Since version 26.12, `json` can also be a [`JSON`](/reference/data-types/newjson) value.
+Then the function reads only `json['field_name']`, the path `field_name` from the root.
+It returns the value if it is a string, otherwise an empty string.
 )";
     FunctionDocumentation::Syntax syntax = "simpleJSONExtractString(json, field_name)";
     FunctionDocumentation::Arguments arguments = {
-        {"json", "The JSON in which the field is searched for.", {"String"}},
+        {"json", "The JSON in which the field is searched for.", {"String", "JSON"}},
         {"field_name", "The name of the field to search for.", {"const String"}}
     };
     FunctionDocumentation::ReturnedValue returned_value = {"Returns the unescaped value of a field as a string, including separators. An empty string is returned if the field doesn't contain a double quoted string, if unescaping fails or if the field doesn't exist", {"String"}};
@@ -71,6 +79,7 @@ SELECT simpleJSONExtractString(json, 'foo') FROM jsons ORDER BY json;
     FunctionDocumentation documentation = {description, syntax, arguments, {}, returned_value, example, introduced_in, category};
 
     factory.registerFunction<FunctionSimpleJSONExtractString>(documentation);
+    factory.registerFunction<FunctionSimpleJSONExtractStringFromValue>(FunctionDocumentation::INTERNAL_FUNCTION_DOCS);
     factory.registerAlias("visitParamExtractString", "simpleJSONExtractString");
 }
 

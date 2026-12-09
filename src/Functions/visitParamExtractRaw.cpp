@@ -80,21 +80,27 @@ struct ExtractRaw
 };
 
 struct NameSimpleJSONExtractRaw    { static constexpr auto name = "simpleJSONExtractRaw"; };
-using FunctionSimpleJSONExtractRaw = FunctionsStringSearchToString<ExtractParamToStringImpl<ExtractRaw>, NameSimpleJSONExtractRaw>;
+using FunctionSimpleJSONExtractRaw = SimpleJSONOverloadResolver<
+    FunctionsStringSearchToString<ExtractParamToStringImpl<ExtractRaw>, NameSimpleJSONExtractRaw>,
+    FunctionSimpleJSONOfObject<NameSimpleJSONExtractRaw, SimpleJSONRawOfValue>>;
 
 REGISTER_FUNCTION(VisitParamExtractRaw)
 {
     FunctionDocumentation::Description description = R"(
 Returns the value of the field named `field_name` as a `String`, including separators.
+
+Since version 26.12, `json` can also be a [`JSON`](/reference/data-types/newjson) value.
+Then the function reads only `json['field_name']`, the path `field_name` from the root.
+It returns the value as is: `Dynamic`, or the type of a typed path.
 )";
     FunctionDocumentation::Syntax syntax = "simpleJSONExtractRaw(json, field_name)";
     FunctionDocumentation::Arguments arguments = {
-        {"json", "The JSON in which the field is searched for.", {"String"}},
+        {"json", "The JSON in which the field is searched for.", {"String", "JSON"}},
         {"field_name", "The name of the field to search for.", {"const String"}}
     };
     FunctionDocumentation::ReturnedValue returned_value = {
         "Returns the value of the field as a string, including separators if the field exists, or an empty string otherwise",
-        {"String"}
+        {"String", "Dynamic"}
     };
     FunctionDocumentation::Examples example = {
     {

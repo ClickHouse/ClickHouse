@@ -430,6 +430,66 @@ void optimizeFunctionArrayElementForJSON(QueryTreeNodePtr & node, FunctionNode &
     optimizeJSONArrayElementChain(node, function_node, ctx, empty);
 }
 
+/// Replaces `simpleJSON*(json, 'key')` with the same function of the accessor value `json['key']`, rewritten above
+/// to the combined subcolumn `json.@`key``, as `FunctionSimpleJSONOfObject` computes it.
+void optimizeSimpleJSONFunction(QueryTreeNodePtr & node, FunctionNode & function_node, ColumnContext & ctx)
+{
+    const auto & arguments = function_node.getArguments().getNodes();
+    if (arguments.size() != 2)
+        return;
+
+    const auto * key_node = arguments[1]->as<ConstantNode>();
+    if (!key_node || !isString(key_node->getResultType()) || key_node->getValue().getType() != Field::Types::String)
+        return;
+
+    const String function_name = function_node.getFunctionName();
+    if (function_name == "simpleJSONHas")
+    {
+        auto key = key_node->getValue().safeGet<String>();
+        if (ctx.context->getSettingsRef()[Setting::json_type_escape_dots_in_keys])
+            key = escapeDotInJSONKey(key);
+
+        /// A typed path is present in every row.
+        if (assert_cast<const DataTypeObject &>(*ctx.column.type).getTypedPaths().contains(key))
+        {
+            node = std::make_shared<ConstantNode>(Field(UInt8(1)), std::make_shared<DataTypeUInt8>());
+            return;
+        }
+    }
+
+    auto accessor = std::make_shared<FunctionNode>("arrayElement");
+    accessor->getArguments().getNodes() = {arguments[0], arguments[1]};
+    resolveOrdinaryFunctionNodeByName(*accessor, "arrayElement", ctx.context);
+
+    QueryTreeNodePtr value = accessor;
+    optimizeFunctionArrayElementForJSON(value, *accessor, ctx);
+    if (value == accessor)
+        return;
+
+    if (function_name == "simpleJSONExtractRaw")
+    {
+        node = std::move(value);
+        return;
+    }
+
+    auto value_function = std::make_shared<FunctionNode>(function_name == "simpleJSONHas" ? "isNotNull" : "__" + function_name + "FromValue");
+    value_function->getArguments().getNodes() = {std::move(value)};
+    resolveOrdinaryFunctionNodeByName(*value_function, value_function->getFunctionName(), ctx.context);
+
+    auto value_type = value_function->getResultType();
+    if (!value_type->isNullable())
+    {
+        node = std::move(value_function);
+        return;
+    }
+
+    auto result_type = removeNullable(value_type);
+    auto if_null = std::make_shared<FunctionNode>("ifNull");
+    if_null->getArguments().getNodes() = {std::move(value_function), std::make_shared<ConstantNode>(result_type->getDefault(), result_type)};
+    resolveOrdinaryFunctionNodeByName(*if_null, "ifNull", ctx.context);
+    node = std::move(if_null);
+}
+
 std::optional<String> getElementSubcolumnName(const Field & value, const DataTypeTuple & data_type_tuple)
 {
     const auto & names = data_type_tuple.getElementNames();
@@ -918,6 +978,27 @@ void optimizeFunctionMapContainsLike(QueryTreeNodePtr & node, FunctionNode & fun
     },
     {
         {TypeIndex::Object, "arrayElement"}, optimizeFunctionArrayElementForJSON,
+    },
+    {
+        {TypeIndex::Object, "simpleJSONHas"}, optimizeSimpleJSONFunction,
+    },
+    {
+        {TypeIndex::Object, "simpleJSONExtractUInt"}, optimizeSimpleJSONFunction,
+    },
+    {
+        {TypeIndex::Object, "simpleJSONExtractInt"}, optimizeSimpleJSONFunction,
+    },
+    {
+        {TypeIndex::Object, "simpleJSONExtractFloat"}, optimizeSimpleJSONFunction,
+    },
+    {
+        {TypeIndex::Object, "simpleJSONExtractBool"}, optimizeSimpleJSONFunction,
+    },
+    {
+        {TypeIndex::Object, "simpleJSONExtractString"}, optimizeSimpleJSONFunction,
+    },
+    {
+        {TypeIndex::Object, "simpleJSONExtractRaw"}, optimizeSimpleJSONFunction,
     },
 };
 

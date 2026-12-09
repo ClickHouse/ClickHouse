@@ -1,0 +1,119 @@
+-- simpleJSON* / visitParam* on the JSON type act on the accessor value j['key'] (the subcolumn j.@`key`).
+
+{% set functions = ['simpleJSONHas', 'simpleJSONExtractUInt', 'simpleJSONExtractInt', 'simpleJSONExtractFloat', 'simpleJSONExtractBool', 'simpleJSONExtractString', 'simpleJSONExtractRaw'] %}
+{% set keys = ['ti', 'tn', 'ts', 'tlc', 'tf', 'tb', 'tdec', 'tarr', 'tt', 'tt.x', 'int', 'neg', 'flt', 'big', 'u64', 'str', 'strue', 'bt', 'bf', 'nul', 'arr', 'o', 'o.p', 'a', 'a.b', '', 'missing'] %}
+{% set typed_paths = 'ti Int64, tn Nullable(Int64), ts String, tlc LowCardinality(String), tf FixedString(3), tb Bool, tdec Decimal(10, 2), tarr Array(Int64), tt Tuple(x Int64)' %}
+{% set row1 = '{"ti":7,"tn":null,"ts":"12x","tlc":"lc","tf":"abc","tb":true,"tdec":12.75,"tarr":[1,2],"tt":{"x":3},"int":42,"neg":-5,"flt":5.7,"big":1e30,"u64":18446744073709551615,"str":"12x","strue":"true","bt":true,"bf":false,"nul":null,"arr":[1,2,3],"o":{"p":1},"":9}' %}
+{% macro all_calls(json) -%}
+toString(({% for key in keys %}{% for function in functions %}{% if function == 'simpleJSONExtractRaw' %}toString({{ function }}({{ json }}, '{{ key }}')){% else %}{{ function }}({{ json }}, '{{ key }}'){% endif %}{% if not loop.last %}, {% endif %}{% endfor %}{% if not loop.last %}, {% endif %}{% endfor %}))
+{%- endmacro %}
+
+SET json_type_escape_dots_in_keys = 0;
+
+DROP TABLE IF EXISTS t_sj;
+DROP TABLE IF EXISTS t_sj_memory;
+DROP TABLE IF EXISTS t_sj_shared;
+DROP TABLE IF EXISTS t_sj_escaped;
+DROP TABLE IF EXISTS t_sj_nullable;
+
+CREATE TABLE t_sj (id UInt64, j JSON({{ typed_paths }})) ENGINE = MergeTree ORDER BY id;
+INSERT INTO t_sj VALUES (1, '{{ row1 }}'), (2, '{"ti":-1,"tn":5,"a":1,"a.b":2,"int":"  12","flt":"-4e3","str":"abc","o":"text","bt":1}'), (3, '{}');
+
+CREATE TABLE t_sj_memory AS t_sj ENGINE = Memory;
+INSERT INTO t_sj_memory SELECT * FROM t_sj;
+
+CREATE TABLE t_sj_shared (id UInt64, j JSON(max_dynamic_paths = 0, max_dynamic_types = 1, {{ typed_paths }})) ENGINE = MergeTree ORDER BY id;
+INSERT INTO t_sj_shared SELECT * FROM t_sj;
+
+SELECT '-- every function on every key: has, uint, int, float, bool, string, raw';
+{% for key in keys %}
+SELECT '{{ key }}', id{% for function in functions %}, {{ function }}(j, '{{ key }}'){% endfor %} FROM t_sj ORDER BY id SETTINGS optimize_functions_to_subcolumns = 1;
+{% endfor %}
+
+SELECT '-- the visitParam* aliases';
+SELECT id, visitParamHas(j, 'int'), visitParamExtractUInt(j, 'int'), visitParamExtractInt(j, 'neg'), visitParamExtractFloat(j, 'flt'),
+    visitParamExtractBool(j, 'bt'), visitParamExtractString(j, 'str'), visitParamExtractRaw(j, 'o')
+FROM t_sj ORDER BY id SETTINGS optimize_functions_to_subcolumns = 1;
+
+SELECT '-- result types';
+SELECT {% for function in functions %}toTypeName({{ function }}(j, 'int')){% if not loop.last %}, {% endif %}{% endfor %} FROM t_sj LIMIT 1;
+{% for key in ['int', 'o', 'ti', 'tn', 'tlc', 'tarr', 'tt'] %}
+SELECT '{{ key }}', toTypeName(simpleJSONExtractRaw(j, '{{ key }}')), toTypeName(simpleJSONExtractRaw(j, '{{ key }}')) = toTypeName(j['{{ key }}']),
+    groupArray(toString(tuple(simpleJSONExtractRaw(j, '{{ key }}'))) = toString(tuple(j['{{ key }}'])))
+FROM t_sj GROUP BY 1, 2, 3 SETTINGS optimize_functions_to_subcolumns = 1, print_pretty_type_names = 0;
+{% endfor %}
+SELECT toTypeName(simpleJSONExtractRaw(j, 'int')), toTypeName(simpleJSONExtractRaw(j, 'int')) = toTypeName(j['int']), toTypeName(simpleJSONExtractRaw(j, 'tlc')) FROM t_sj_shared LIMIT 1;
+{% for optimize in [1, 0] %}
+SELECT {% for key in ['int', 'flt', 'str', 'bt', 'o', 'arr'] %}dynamicType(simpleJSONExtractRaw(j, '{{ key }}')){% if not loop.last %}, {% endif %}{% endfor %}
+FROM t_sj WHERE id = 1 SETTINGS optimize_functions_to_subcolumns = {{ optimize }};
+{% endfor %}
+
+SELECT '-- only the subcolumn j.@`key` is read';
+{% for function in functions + ['visitParamExtractInt'] %}
+SELECT '{{ function }}', countIf(explain ILIKE '%column_name: j.@`int`%'), countIf(explain ILIKE '%column_name: j,%')
+FROM (EXPLAIN QUERY TREE SELECT {{ function }}(j, 'int') FROM t_sj SETTINGS optimize_functions_to_subcolumns = 1);
+{% endfor %}
+SELECT 'typed path', countIf(explain ILIKE '%column_name: j%') FROM (EXPLAIN QUERY TREE SELECT simpleJSONHas(j, 'ti') FROM t_sj SETTINGS optimize_functions_to_subcolumns = 1);
+SELECT 'where', countIf(explain ILIKE '%column_name: j.@`int`%'), countIf(explain ILIKE '%column_name: j,%')
+FROM (EXPLAIN QUERY TREE SELECT id FROM t_sj WHERE simpleJSONExtractInt(j, 'int') = 42 SETTINGS optimize_functions_to_subcolumns = 1);
+SELECT id FROM t_sj WHERE simpleJSONExtractInt(j, 'int') = 42 SETTINGS optimize_functions_to_subcolumns = 1;
+SELECT 'disabled', countIf(explain ILIKE '%column_name: j.@%'), countIf(explain ILIKE '%column_name: j,%')
+FROM (EXPLAIN QUERY TREE SELECT simpleJSONExtractInt(j, 'int') FROM t_sj SETTINGS optimize_functions_to_subcolumns = 0);
+
+SELECT '-- the same results with and without the rewrite, for MergeTree, Memory and shared data';
+{% for table in ['t_sj', 't_sj_memory', 't_sj_shared'] %}
+SELECT '{{ table }}', count(), countIf(x.r = y.r), countIf(x.r = z.r)
+FROM (SELECT id, {{ all_calls('j') }} AS r FROM {{ table }} SETTINGS optimize_functions_to_subcolumns = 1) AS x
+INNER JOIN (SELECT id, {{ all_calls('j') }} AS r FROM {{ table }} SETTINGS optimize_functions_to_subcolumns = 0) AS y USING (id)
+INNER JOIN (SELECT id, {{ all_calls('j') }} AS r FROM t_sj SETTINGS optimize_functions_to_subcolumns = 0) AS z USING (id);
+{% endfor %}
+
+SELECT '-- json_type_escape_dots_in_keys = 1: the key a.b is one key';
+SET json_type_escape_dots_in_keys = 1;
+CREATE TABLE t_sj_escaped (j JSON) ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO t_sj_escaped VALUES ('{"a.b":5,"a":{"b":6}}');
+{% for optimize in [1, 0] %}
+SELECT simpleJSONHas(j, 'a.b'), simpleJSONExtractInt(j, 'a.b'), simpleJSONExtractRaw(j, 'a.b'), simpleJSONExtractRaw(j, 'a')
+FROM t_sj_escaped SETTINGS optimize_functions_to_subcolumns = {{ optimize }};
+{% endfor %}
+SET json_type_escape_dots_in_keys = 0;
+SELECT simpleJSONExtractInt(j, 'a.b') FROM t_sj_escaped SETTINGS optimize_functions_to_subcolumns = 1;
+
+SELECT '-- Nullable(JSON): NULL rows give NULL, or the default of a type that cannot be inside Nullable';
+CREATE TABLE t_sj_nullable (id UInt64, nj Nullable(JSON(ti Int64, tarr Array(Int64)))) ENGINE = MergeTree ORDER BY id;
+INSERT INTO t_sj_nullable VALUES (1, '{"ti":5,"tarr":[1,2],"d":"x","n":7}'), (2, NULL);
+SELECT id{% for function in functions %}, {{ function }}(nj, 'n'){% endfor %}, simpleJSONExtractRaw(nj, 'ti'), simpleJSONExtractRaw(nj, 'tarr'), simpleJSONHas(nj, 'ti')
+FROM t_sj_nullable ORDER BY id;
+{% for key in ['d', 'ti', 'tarr'] %}
+SELECT '{{ key }}', toTypeName(simpleJSONExtractRaw(nj, '{{ key }}')), toTypeName(simpleJSONExtractRaw(nj, '{{ key }}')) = toTypeName(nj['{{ key }}']),
+    groupArray(toString(tuple(simpleJSONExtractRaw(nj, '{{ key }}'))) = toString(tuple(nj['{{ key }}'])))
+FROM t_sj_nullable GROUP BY 1, 2, 3;
+{% endfor %}
+SELECT {% for function in functions %}toTypeName({{ function }}(nj, 'n')){% if not loop.last %}, {% endif %}{% endfor %} FROM t_sj_nullable LIMIT 1;
+
+SELECT '-- Dynamic and Variant arguments are unchanged: text is searched, a JSON value is rejected';
+SELECT simpleJSONHas('{"x":1}'::Dynamic, 'x'), toTypeName(simpleJSONExtractRaw('{"x":1}'::Dynamic, 'x')), simpleJSONExtractRaw('{"x":1}'::Dynamic, 'x');
+SELECT simpleJSONHas(j['o'], 'p') FROM t_sj; -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
+SELECT simpleJSONExtractRaw(j['o'], 'p') FROM t_sj; -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
+SELECT simpleJSONHas(CAST('{"x":1}'::JSON, 'Variant(String, JSON)'), 'x'); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
+
+SELECT '-- a JSON constant gives the same as the stored row';
+WITH (SELECT {{ all_calls('j') }} FROM t_sj WHERE id = 1) AS stored
+SELECT (WITH '{{ row1 }}'::JSON({{ typed_paths }}) AS j SELECT {{ all_calls('j') }}) = stored,
+    (WITH materialize('{{ row1 }}'::JSON({{ typed_paths }})) AS j SELECT {{ all_calls('j') }}) = stored;
+
+SELECT '-- the value functions: uint, int, float, bool, string';
+SELECT dynamicType(x){% for kind in ['UInt', 'Int', 'Float', 'Bool', 'String'] %}, __simpleJSONExtract{{ kind }}FromValue(x){% endfor %}
+FROM (SELECT arrayJoin([NULL, true::Dynamic, '42x'::Dynamic, toFixedString('7', 2)::Dynamic, toInt8(-3)::Dynamic, toFloat64(3.9)::Dynamic, toDecimal64(-12.5, 2)::Dynamic, array(1, 2)::Dynamic]) AS x);
+SELECT {% for kind in ['UInt', 'Int', 'Float', 'Bool', 'String'] %}toTypeName(__simpleJSONExtract{{ kind }}FromValue(x)){% if not loop.last %}, {% endif %}{% endfor %} FROM (SELECT 1::Dynamic AS x);
+SELECT {% for kind in ['UInt', 'Int', 'Float', 'Bool', 'String'] %}toTypeName(__simpleJSONExtract{{ kind }}FromValue(5.7)){% if not loop.last %}, {% endif %}{% endfor %};
+{% for float_type in ['Float32', 'Float64'] %}
+SELECT toTypeName(x), __simpleJSONExtractUIntFromValue(x), __simpleJSONExtractIntFromValue(x), __simpleJSONExtractFloatFromValue(x)
+FROM (SELECT CAST(arrayJoin([nan, inf, -inf]), '{{ float_type }}') AS x);
+{% endfor %}
+
+DROP TABLE t_sj;
+DROP TABLE t_sj_memory;
+DROP TABLE t_sj_shared;
+DROP TABLE t_sj_escaped;
+DROP TABLE t_sj_nullable;

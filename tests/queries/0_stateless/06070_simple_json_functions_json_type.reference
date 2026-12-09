@@ -1,0 +1,147 @@
+-- every function on every key: has, uint, int, float, bool, string, raw
+ti	1	1	7	7	7	0		7
+ti	2	1	0	-1	-1	0		-1
+ti	3	1	0	0	0	0		0
+tn	1	1	0	0	0	0		\N
+tn	2	1	5	5	5	0		5
+tn	3	1	0	0	0	0		\N
+ts	1	1	12	12	12	0	12x	12x
+ts	2	1	0	0	0	0		
+ts	3	1	0	0	0	0		
+tlc	1	1	0	0	0	0	lc	lc
+tlc	2	1	0	0	0	0		
+tlc	3	1	0	0	0	0		
+tf	1	1	0	0	0	0	abc	abc
+tf	2	1	0	0	0	0	\0\0\0	\0\0\0
+tf	3	1	0	0	0	0	\0\0\0	\0\0\0
+tb	1	1	0	0	0	1		true
+tb	2	1	0	0	0	0		false
+tb	3	1	0	0	0	0		false
+tdec	1	1	12	12	12.75	0		12.75
+tdec	2	1	0	0	0	0		0
+tdec	3	1	0	0	0	0		0
+tarr	1	1	0	0	0	0		[1,2]
+tarr	2	1	0	0	0	0		[]
+tarr	3	1	0	0	0	0		[]
+tt	1	1	0	0	0	0		(3)
+tt	2	1	0	0	0	0		(0)
+tt	3	1	0	0	0	0		(0)
+tt.x	1	0	0	0	0	0		\N
+tt.x	2	0	0	0	0	0		\N
+tt.x	3	0	0	0	0	0		\N
+int	1	1	42	42	42	0		42
+int	2	1	0	0	0	0	  12	  12
+int	3	0	0	0	0	0		\N
+neg	1	1	0	-5	-5	0		-5
+neg	2	0	0	0	0	0		\N
+neg	3	0	0	0	0	0		\N
+flt	1	1	5	5	5.7	0		5.7
+flt	2	1	0	-4	-4000	0	-4e3	-4e3
+flt	3	0	0	0	0	0		\N
+big	1	1	0	0	1e30	0		1e30
+big	2	0	0	0	0	0		\N
+big	3	0	0	0	0	0		\N
+u64	1	1	18446744073709551615	0	18446744073709552000	0		18446744073709551615
+u64	2	0	0	0	0	0		\N
+u64	3	0	0	0	0	0		\N
+str	1	1	12	12	12	0	12x	12x
+str	2	1	0	0	0	0	abc	abc
+str	3	0	0	0	0	0		\N
+strue	1	1	0	0	0	0	true	true
+strue	2	0	0	0	0	0		\N
+strue	3	0	0	0	0	0		\N
+bt	1	1	0	0	0	1		true
+bt	2	1	1	1	1	0		1
+bt	3	0	0	0	0	0		\N
+bf	1	1	0	0	0	0		false
+bf	2	0	0	0	0	0		\N
+bf	3	0	0	0	0	0		\N
+nul	1	0	0	0	0	0		\N
+nul	2	0	0	0	0	0		\N
+nul	3	0	0	0	0	0		\N
+arr	1	1	0	0	0	0		[1,2,3]
+arr	2	0	0	0	0	0		\N
+arr	3	0	0	0	0	0		\N
+o	1	1	0	0	0	0		{"p":1}
+o	2	1	0	0	0	0	text	text
+o	3	0	0	0	0	0		\N
+o.p	1	1	1	1	1	0		1
+o.p	2	0	0	0	0	0		\N
+o.p	3	0	0	0	0	0		\N
+a	1	0	0	0	0	0		\N
+a	2	1	1	1	1	0		1
+a	3	0	0	0	0	0		\N
+a.b	1	0	0	0	0	0		\N
+a.b	2	1	2	2	2	0		2
+a.b	3	0	0	0	0	0		\N
+	1	1	9	9	9	0		9
+	2	0	0	0	0	0		\N
+	3	0	0	0	0	0		\N
+missing	1	0	0	0	0	0		\N
+missing	2	0	0	0	0	0		\N
+missing	3	0	0	0	0	0		\N
+-- the visitParam* aliases
+1	1	42	-5	5.7	1	12x	{"p":1}
+2	1	0	0	-4000	0	abc	text
+3	0	0	0	0	0		\N
+-- result types
+UInt8	UInt64	Int64	Float64	UInt8	String	Dynamic
+int	Dynamic	1	[1,1,1]
+o	Dynamic	1	[1,1,1]
+ti	Int64	1	[1,1,1]
+tn	Nullable(Int64)	1	[1,1,1]
+tlc	LowCardinality(String)	1	[1,1,1]
+tarr	Array(Int64)	1	[1,1,1]
+tt	Tuple(x Int64)	1	[1,1,1]
+Dynamic(max_types=1)	1	LowCardinality(String)
+Int64	Float64	String	Bool	JSON	Array(Nullable(Int64))
+Int64	Float64	String	Bool	JSON	Array(Nullable(Int64))
+-- only the subcolumn j.@`key` is read
+simpleJSONHas	1	0
+simpleJSONExtractUInt	1	0
+simpleJSONExtractInt	1	0
+simpleJSONExtractFloat	1	0
+simpleJSONExtractBool	1	0
+simpleJSONExtractString	1	0
+simpleJSONExtractRaw	1	0
+visitParamExtractInt	1	0
+typed path	0
+where	1	0
+1
+disabled	0	1
+-- the same results with and without the rewrite, for MergeTree, Memory and shared data
+t_sj	3	3	3
+t_sj_memory	3	3	3
+t_sj_shared	3	3	3
+-- json_type_escape_dots_in_keys = 1: the key a.b is one key
+1	5	5	{"b":6}
+1	5	5	{"b":6}
+6
+-- Nullable(JSON): NULL rows give NULL, or the default of a type that cannot be inside Nullable
+1	1	7	7	7	0		7	5	[1,2]	1
+2	\N	\N	\N	\N	\N	\N	\N	\N	[]	\N
+d	Dynamic	1	[1,1]
+ti	Nullable(Int64)	1	[1,1]
+tarr	Array(Int64)	1	[1,1]
+Nullable(UInt8)	Nullable(UInt64)	Nullable(Int64)	Nullable(Float64)	Nullable(UInt8)	Nullable(String)	Dynamic
+-- Dynamic and Variant arguments are unchanged: text is searched, a JSON value is rejected
+1	Nullable(String)	1
+-- a JSON constant gives the same as the stored row
+1	1
+-- the value functions: uint, int, float, bool, string
+None	\N	\N	\N	\N	\N
+Bool	0	0	0	1	
+String	42	42	42	0	42x
+FixedString(2)	7	7	7	0	7\0
+Int8	0	-3	-3	0	
+Float64	3	3	3.9	0	
+Decimal(18, 2)	0	-12	-12.5	0	
+Array(UInt8)	0	0	0	0	
+Nullable(UInt64)	Nullable(Int64)	Nullable(Float64)	Nullable(UInt8)	Nullable(String)
+UInt64	Int64	Float64	UInt8	String
+Float32	0	0	nan
+Float32	0	0	inf
+Float32	0	0	-inf
+Float64	0	0	nan
+Float64	0	0	inf
+Float64	0	0	-inf

@@ -17,16 +17,23 @@ struct HasParam
 };
 
 struct NameSimpleJSONHas { static constexpr auto name = "simpleJSONHas"; };
-using FunctionSimpleJSONHas = FunctionsStringSearch<ExtractParamImpl<NameSimpleJSONHas, HasParam>>;
+using FunctionSimpleJSONHas = SimpleJSONOverloadResolver<
+    FunctionsStringSearch<ExtractParamImpl<NameSimpleJSONHas, HasParam>>,
+    FunctionSimpleJSONOfObject<NameSimpleJSONHas, SimpleJSONHasOfValue>>;
 
 REGISTER_FUNCTION(VisitParamHas)
 {
     FunctionDocumentation::Description description = R"(
 Checks whether there is a field named `field_name`.
+
+Since version 26.12, `json` can also be a [`JSON`](/reference/data-types/newjson) value.
+Then the function reads only `json['field_name']`, the path `field_name` from the root.
+It returns `1` if the value is not `NULL`.
+A typed path is always present.
 )";
     FunctionDocumentation::Syntax syntax = "simpleJSONHas(json, field_name)";
     FunctionDocumentation::Arguments arguments = {
-        {"json", "The JSON in which the field is searched for.", {"String"}},
+        {"json", "The JSON in which the field is searched for.", {"String", "JSON"}},
         {"field_name", "The name of the field to search for.", {"const String"}}
     };
     FunctionDocumentation::ReturnedValue returned_value = {"Returns `1` if the field exists, `0` otherwise",{"UInt8"}};

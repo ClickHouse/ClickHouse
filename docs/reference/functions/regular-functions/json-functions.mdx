@@ -23,6 +23,10 @@ The following assumptions are made:
 3.  Fields are searched for on any nesting level, indiscriminately. If there are multiple matching fields, the first occurrence is used.
 4.  The JSON does not have space characters outside of string literals.
 
+Since version 26.12, the first argument can also be a [`JSON`](/reference/data-types/newjson) value.
+Then a function reads only `json['field_name']`, the path `field_name` from the root, and acts on the stored value.
+The assumptions above do not apply to it, and `simpleJSONExtractRaw` returns the value as is: `Dynamic`, or the type of a typed path.
+
 ### JSONExtract functions {#jsonextract-functions}
 
 These functions are based on [simdjson](https://github.com/lemire/simdjson), and designed for more complex JSON parsing requirements.
