@@ -9,6 +9,8 @@
 #include <IO/ReadBufferFromString.h>
 #include <IO/WriteBufferFromString.h>
 #include <Common/Exception.h>
+#include <Common/ThreadGroupSwitcher.h>
+#include <Common/ThreadStatus.h>
 
 #include <algorithm>
 
@@ -23,6 +25,14 @@ extern const int TOO_MANY_BYTES;
 
 namespace
 {
+
+thread_local const OracleReadObserver * current_read_observer = nullptr;
+
+void notifyReadObserver(const std::string & sql, const ContextPtr & context)
+{
+    if (current_read_observer)
+        (*current_read_observer)(sql, context);
+}
 
 /// Split TabSeparated output into rows. ClickHouse always terminates a TSV row with `\n`, so the
 /// canonical form is `<row1>\n...\n<rowN>\n`. Strip exactly one trailing `\n` if present (it
@@ -63,6 +73,24 @@ void shapeRows(Rows & rows, ResultShape shape)
         rows.erase(std::unique(rows.begin(), rows.end()), rows.end());
 }
 
+/// A sub-query runs on a thread group of its own context: code that takes the query context from the thread
+/// (e.g. distributed plan stage tasks) must see the oracle's settings, not the fuzzed query's.
+ThreadGroupSwitcher switchToThreadGroupOf(const ContextPtr & oracle_context)
+{
+    return ThreadGroupSwitcher(ThreadGroup::createForQuery(oracle_context), ThreadName::AST_FUZZER, /*allow_existing_group=*/ true);
+}
+
+}
+
+ScopedOracleReadObserver::ScopedOracleReadObserver(OracleReadObserver observer_)
+    : observer(std::move(observer_)), previous(current_read_observer)
+{
+    current_read_observer = &observer;
+}
+
+ScopedOracleReadObserver::~ScopedOracleReadObserver()
+{
+    current_read_observer = previous;
 }
 
 ContextMutablePtr OracleExec::makeOracleContext(const ContextMutablePtr & base_context)
@@ -80,7 +108,7 @@ ContextMutablePtr OracleExec::makeOracleContext(const ContextMutablePtr & base_c
     /// read/result caps throw rather than truncate; `readonly`/`implicit_transaction` off keep
     /// fixture DDL executable).
     for (const auto & pin : oraclePinnedSettings())
-        oracle_context->setSetting(String(pin.name), pin.value);
+        oracle_context->setSetting(pin.name, pin.value);
 
     oracle_context->setCurrentQueryId("");
     return oracle_context;
@@ -94,6 +122,8 @@ std::optional<Rows> OracleExec::executeRows(
     oracle_context->setDefaultFormat("TabSeparated");
     for (const auto & [name, value] : overlay)
         oracle_context->setSetting(name, value);
+    notifyReadObserver(sql, oracle_context);
+    auto thread_group_switcher = switchToThreadGroupOf(oracle_context);
 
     /// Use the ReadBuffer/WriteBuffer executeQuery API — crash-safe because ClickHouse handles all
     /// column serialization within the pipeline internally, writing formatted text to the buffer.
@@ -156,6 +186,8 @@ std::optional<Field> OracleExec::executeScalar(
     auto oracle_context = makeOracleContext(base_context);
     for (const auto & [name, value] : overlay)
         oracle_context->setSetting(name, value);
+    notifyReadObserver(sql, oracle_context);
+    auto thread_group_switcher = switchToThreadGroupOf(oracle_context);
 
     auto result = executeQuery(sql, oracle_context, QueryFlags{.internal = true});
 
@@ -189,10 +221,17 @@ bool OracleExec::executeStatement(
         auto oracle_context = makeOracleContext(base_context);
         for (const auto & [name, value] : overlay)
             oracle_context->setSetting(name, value);
+        auto thread_group_switcher = switchToThreadGroupOf(oracle_context);
 
         ReadBufferFromString istr(sql);
         WriteBufferFromOwnString ostr;
-        executeQuery(istr, ostr, oracle_context, {}, QueryFlags{.internal = true});
+        /// `user_initiated = true` keeps the statement subject to the caller's access rights even
+        /// though it runs as `internal`: `QueryFlags::internal` alone makes `InterpreterCreateQuery`
+        /// skip privilege checks (empty required-access list), which would let a caller that can only
+        /// enable the fuzzer settings create persistent scratch tables without a `CREATE TABLE` grant.
+        /// With this flag the fixture DDL is checked against the caller's privileges; a missing grant
+        /// makes the statement throw and this fail-close path skips the oracle (no table created).
+        executeQuery(istr, ostr, oracle_context, {}, QueryFlags{.internal = true, .user_initiated = true});
         return true;
     }
     catch (...)

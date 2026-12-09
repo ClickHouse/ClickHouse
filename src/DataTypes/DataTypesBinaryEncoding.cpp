@@ -109,6 +109,8 @@ BinaryTypeIndex getBinaryTypeIndex(const DataTypePtr & type)
             return BinaryTypeIndex::UInt128;
         case TypeIndex::UInt256:
             return BinaryTypeIndex::UInt256;
+        case TypeIndex::UInt512:
+            return BinaryTypeIndex::UInt512;
         case TypeIndex::Int8:
             return BinaryTypeIndex::Int8;
         case TypeIndex::Int16:
@@ -121,6 +123,8 @@ BinaryTypeIndex getBinaryTypeIndex(const DataTypePtr & type)
             return BinaryTypeIndex::Int128;
         case TypeIndex::Int256:
             return BinaryTypeIndex::Int256;
+        case TypeIndex::Int512:
+            return BinaryTypeIndex::Int512;
         case TypeIndex::BFloat16:
             return BinaryTypeIndex::BFloat16;
         case TypeIndex::Float32:
@@ -159,6 +163,8 @@ BinaryTypeIndex getBinaryTypeIndex(const DataTypePtr & type)
             return BinaryTypeIndex::Decimal128;
         case TypeIndex::Decimal256:
             return BinaryTypeIndex::Decimal256;
+        case TypeIndex::Decimal512:
+            return BinaryTypeIndex::Decimal512;
         case TypeIndex::UUID:
             return BinaryTypeIndex::UUID;
         case TypeIndex::Array:
@@ -240,7 +246,7 @@ DataTypePtr decodeEnum(ReadBuffer & buf)
     for (size_t i = 0; i != size; ++i)
     {
         String name;
-        readStringBinary(name, buf);
+        readStringBinaryGrowing(name, buf);
         T value;
         readBinaryLittleEndian(value, buf);
         values.emplace_back(name, value);
@@ -287,7 +293,7 @@ void encodeAggregateFunction(const String & function_name, const Array & paramet
 std::tuple<AggregateFunctionPtr, Array, DataTypes> decodeAggregateFunction(ReadBuffer & buf, size_t & complexity, size_t max_complexity)
 {
     String function_name;
-    readStringBinary(function_name, buf);
+    readStringBinaryGrowing(function_name, buf);
     size_t num_parameters = 0;
     readVarUInt(num_parameters, buf);
     if (num_parameters > MAX_ARRAY_SIZE)
@@ -382,6 +388,11 @@ void encodeDataTypeImpl(const DataTypePtr & type, WriteBuffer & buf)
         case BinaryTypeIndex::Decimal256:
         {
             encodeDecimal<Decimal256>(type, buf);
+            break;
+        }
+        case BinaryTypeIndex::Decimal512:
+        {
+            encodeDecimal<Decimal512>(type, buf);
             break;
         }
         case BinaryTypeIndex::Array:
@@ -593,12 +604,14 @@ static DataTypePtr decodeDataTypeImpl(ReadBuffer & buf, size_t & complexity, siz
         case BinaryTypeIndex::UInt64:
         case BinaryTypeIndex::UInt128:
         case BinaryTypeIndex::UInt256:
+        case BinaryTypeIndex::UInt512:
         case BinaryTypeIndex::Int8:
         case BinaryTypeIndex::Int16:
         case BinaryTypeIndex::Int32:
         case BinaryTypeIndex::Int64:
         case BinaryTypeIndex::Int128:
         case BinaryTypeIndex::Int256:
+        case BinaryTypeIndex::Int512:
         case BinaryTypeIndex::BFloat16:
         case BinaryTypeIndex::Float32:
         case BinaryTypeIndex::Float64:
@@ -614,7 +627,7 @@ static DataTypePtr decodeDataTypeImpl(ReadBuffer & buf, size_t & complexity, siz
         case BinaryTypeIndex::DateTimeWithTimezone:
         {
             String time_zone;
-            readStringBinary(time_zone, buf);
+            readStringBinaryGrowing(time_zone, buf);
             return std::make_shared<DataTypeDateTime>(time_zone);
         }
         case BinaryTypeIndex::DateTime64UTC:
@@ -628,7 +641,7 @@ static DataTypePtr decodeDataTypeImpl(ReadBuffer & buf, size_t & complexity, siz
             UInt8 scale = 0;
             readBinary(scale, buf);
             String time_zone;
-            readStringBinary(time_zone, buf);
+            readStringBinaryGrowing(time_zone, buf);
             return std::make_shared<DataTypeDateTime64>(scale, time_zone);
         }
         case BinaryTypeIndex::Time:
@@ -657,6 +670,8 @@ static DataTypePtr decodeDataTypeImpl(ReadBuffer & buf, size_t & complexity, siz
             return decodeDecimal<Decimal128>(buf);
         case BinaryTypeIndex::Decimal256:
             return decodeDecimal<Decimal256>(buf);
+        case BinaryTypeIndex::Decimal512:
+            return decodeDecimal<Decimal512>(buf);
         case BinaryTypeIndex::Array:
             return std::make_shared<DataTypeArray>(decodeDataTypeImpl(buf, complexity, max_complexity));
         case BinaryTypeIndex::NamedTuple:
@@ -673,7 +688,7 @@ static DataTypePtr decodeDataTypeImpl(ReadBuffer & buf, size_t & complexity, siz
             for (size_t i = 0; i != size; ++i)
             {
                 names.emplace_back();
-                readStringBinary(names.back(), buf);
+                readStringBinaryGrowing(names.back(), buf);
                 elements.push_back(decodeDataTypeImpl(buf, complexity, max_complexity));
             }
 
@@ -780,7 +795,6 @@ static DataTypePtr decodeDataTypeImpl(ReadBuffer & buf, size_t & complexity, siz
             size_t version = 0;
             readVarUInt(version, buf);
             const auto & [function, parameters, arguments_types] = decodeAggregateFunction(buf, complexity, max_complexity);
-            DataTypeAggregateFunction::checkSupportedFunctions(function);
             return std::make_shared<DataTypeAggregateFunction>(function, arguments_types, parameters, version);
         }
         case BinaryTypeIndex::SimpleAggregateFunction:
@@ -802,7 +816,7 @@ static DataTypePtr decodeDataTypeImpl(ReadBuffer & buf, size_t & complexity, siz
             for (size_t i = 0; i != size; ++i)
             {
                 names.emplace_back();
-                readStringBinary(names.back(), buf);
+                readStringBinaryGrowing(names.back(), buf);
                 elements.push_back(decodeDataTypeImpl(buf, complexity, max_complexity));
             }
 
@@ -811,7 +825,7 @@ static DataTypePtr decodeDataTypeImpl(ReadBuffer & buf, size_t & complexity, siz
         case BinaryTypeIndex::Custom:
         {
             String type_name;
-            readStringBinary(type_name, buf);
+            readStringBinaryGrowing(type_name, buf);
             return DataTypeFactory::instance().get(type_name);
         }
         case BinaryTypeIndex::JSON:
@@ -840,7 +854,7 @@ static DataTypePtr decodeDataTypeImpl(ReadBuffer & buf, size_t & complexity, siz
             for (size_t i = 0; i != typed_paths_size; ++i)
             {
                 String path;
-                readStringBinary(path, buf);
+                readStringBinaryGrowing(path, buf);
                 if (serialization_version >= TYPE_JSON_SERIALIZATION_VERSION_WITH_TYPED_PATH_FLAGS)
                 {
                     UInt8 flags = 0;
@@ -862,7 +876,7 @@ static DataTypePtr decodeDataTypeImpl(ReadBuffer & buf, size_t & complexity, siz
             for (size_t i = 0; i != paths_to_skip_size; ++i)
             {
                 String path;
-                readStringBinary(path, buf);
+                readStringBinaryGrowing(path, buf);
                 paths_to_skip.insert(path);
             }
 
@@ -876,7 +890,7 @@ static DataTypePtr decodeDataTypeImpl(ReadBuffer & buf, size_t & complexity, siz
             for (size_t i = 0; i != path_regexps_to_skip_size; ++i)
             {
                 String regexp;
-                readStringBinary(regexp, buf);
+                readStringBinaryGrowing(regexp, buf);
                 path_regexps_to_skip.push_back(regexp);
             }
             return std::make_shared<DataTypeObject>(

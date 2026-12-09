@@ -50,7 +50,7 @@ template <typename T,
 class ReservoirSamplerDeterministic
 {
 private:
-    bool good(UInt32 hash) const
+    [[nodiscard]] bool good(UInt32 hash) const
     {
         return (hash & skip_mask) == 0;
     }
@@ -79,12 +79,12 @@ public:
         ++total_values;
     }
 
-    size_t size() const
+    [[nodiscard]] size_t size() const
     {
         return total_values;
     }
 
-    bool empty() const
+    [[nodiscard]] bool empty() const
     {
         return samples.empty();
     }
@@ -98,7 +98,7 @@ public:
 
         double index = level * (samples.size() - 1);
         size_t int_index = static_cast<size_t>(index + 0.5); /// NOLINT
-        int_index = std::max(0LU, std::min(samples.size() - 1, int_index));
+        int_index = std::max(0uz, std::min(samples.size() - 1, int_index));
         return samples[int_index].first;
     }
 
@@ -288,7 +288,7 @@ private:
     }
 
     template <typename ResultType>
-    ResultType onEmpty() const
+    [[nodiscard]] ResultType onEmpty() const
     {
         if (OnEmpty == ReservoirSamplerDeterministicOnEmpty::THROW)
             throw DB::Exception(DB::ErrorCodes::LOGICAL_ERROR, "Quantile of empty ReservoirSamplerDeterministic");
