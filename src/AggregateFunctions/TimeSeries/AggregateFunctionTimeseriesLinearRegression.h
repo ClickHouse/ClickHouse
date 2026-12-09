@@ -60,6 +60,10 @@ struct AggregateFunctionTimeseriesLinearRegressionTraits
 
     using Samples = AggregateFunctionTimeseriesSamples<TimestampType, ValueType>;
 
+    /// The state keeps raw samples; the aggregator's `add` gets the samples of a bucket and preaggregates them into a `Summary`.
+    using Bucket = typename Samples::Bucket;
+    using Sample = typename Samples::Sample;
+
     /// Per-bucket regression data, kept as numerically stable centered moments (Welford's algorithm with Chan's
     /// parallel merge). `mean_x`/`mean_y` are the running means; `m2_x = sum of (x - mean_x)^2` and
     /// `c_xy = sum of (x - mean_x)(y - mean_y)` are the centered (co)moments. Because the moments accumulate
@@ -153,13 +157,14 @@ struct AggregateFunctionTimeseriesLinearRegressionTraits
                 return TimestampType(base);
         }
 
-        void add(const Samples & samples, GridScaleTimestampType bucket_end_timestamp)
+        void add(const Bucket & bucket, GridScaleTimestampType bucket_end_timestamp)
         {
             /// Preaggregate the bucket's samples into centered moments; the accumulation is order-independent, so any iteration order would do.
             Summary summary;
-            samples.forEachSample([&summary, this](TimestampType timestamp, ValueType value)
+            bucket.forEachChunk([&summary, this](std::span<const Sample> samples)
             {
-                summary.add(timestamp, value, base);
+                for (const auto & [timestamp, value] : samples)
+                    summary.add(timestamp, value, base);
             });
             add(std::move(summary), bucket_end_timestamp);
         }
@@ -217,10 +222,7 @@ struct AggregateFunctionTimeseriesLinearRegressionTraits
         }
     };
 
-    /// The bucket stores raw samples; the aggregator's `add(const Samples &)` preaggregates them into a `Summary`.
-    using Bucket = Samples;
-
-    static constexpr UInt16 FORMAT_VERSION = 4;
+    static constexpr UInt16 FORMAT_VERSION = 5;
 
     /// `getStackSizeForTwoStacks` switches to the two-stack queue once the average number of populated buckets
     /// in a window reaches this value; below it, recomputing the window each grid point is cheaper. The

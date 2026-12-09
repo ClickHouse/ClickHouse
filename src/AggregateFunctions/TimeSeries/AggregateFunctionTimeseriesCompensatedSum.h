@@ -26,6 +26,10 @@ struct AggregateFunctionTimeseriesCompensatedSumTraits
 
     using Samples = AggregateFunctionTimeseriesSamples<TimestampType, ValueType>;
 
+    /// The state keeps raw samples; the aggregator's `add` gets the samples of a bucket and preaggregates them into a `Summary`.
+    using Bucket = typename Samples::Bucket;
+    using Sample = typename Samples::Sample;
+
     using ResultType = Float64;
 
     static String getName()
@@ -83,12 +87,13 @@ struct AggregateFunctionTimeseriesCompensatedSumTraits
         {
         }
 
-        void add(const Samples & samples, GridScaleTimestampType bucket_end_timestamp)
+        void add(const Bucket & bucket, GridScaleTimestampType bucket_end_timestamp)
         {
             Summary summary;
-            samples.forEachSample([&summary](TimestampType timestamp, ValueType value)
+            bucket.forEachChunk([&summary](std::span<const Sample> samples)
             {
-                summary.add(timestamp, value);
+                for (const auto & [timestamp, value] : samples)
+                    summary.add(timestamp, value);
             });
 
             if (summary.count == 0)
@@ -116,9 +121,7 @@ struct AggregateFunctionTimeseriesCompensatedSumTraits
         }
     };
 
-    using Bucket = Samples;
-
-    static constexpr UInt16 FORMAT_VERSION = 2;
+    static constexpr UInt16 FORMAT_VERSION = 3;
 
     /// Two-stacks thresholds, measured by the `timeseries_to_grid_two_stack_vs_recompute` example:
     /// two-stacks first wins at 6 buckets per window and is 2x faster from 18.

@@ -37,19 +37,21 @@ struct AggregateFunctionTimeseriesDoubleExponentialSmoothingToGridTraits
 
     using Samples = AggregateFunctionTimeseriesSamples<TimestampType, ValueType>;
 
-    /// The bucket stores raw samples: each smoothing step depends on the previous one.
-    using Bucket = Samples;
+    /// The state keeps raw samples: each smoothing step depends on the previous one.
+    using Bucket = typename Samples::Bucket;
+    using Sample = typename Samples::Sample;
 
     /// Keeps the values of the current window in time order. The smoothing of one window cannot be reused for the next
     /// one, because it starts from the first value of the window, so each grid point walks its whole window.
     struct Aggregator
     {
         /// Adds the bucket that entered the window. Buckets are added in time order.
-        void add(const Samples & samples, GridScaleTimestampType bucket_end_timestamp)
+        void add(const Bucket & bucket, GridScaleTimestampType bucket_end_timestamp)
         {
-            samples.forEachSample([&](TimestampType /*timestamp*/, ValueType value)
+            bucket.forEachChunk([&](std::span<const Sample> samples)
             {
-                values_in_window.push_back({.bucket_end = bucket_end_timestamp, .value = value});
+                for (const auto & sample : samples)
+                    values_in_window.push_back({.bucket_end = bucket_end_timestamp, .value = sample.second});
             });
         }
 
@@ -121,7 +123,7 @@ struct AggregateFunctionTimeseriesDoubleExponentialSmoothingToGridTraits
         DequeWithMemoryTracking<ValueInWindow> values_in_window;
     };
 
-    static constexpr UInt16 FORMAT_VERSION = 1;
+    static constexpr UInt16 FORMAT_VERSION = 2;
 };
 
 /// Aggregate function that calculates the PromQL `double_exponential_smoothing` of time series values on a regular time grid.
