@@ -69,6 +69,35 @@ enum class StoreMethod
 };
 
 
+/// What a selector over a Distributed table reads on each shard, see fromSelector().
+struct ShardSelector
+{
+    String instant_selector_text;
+    TimestampType min_time = {};
+    TimestampType max_time = {};
+    bool filter_stale_markers = false;
+    /// The selector reads one metric, so dropping the metric name can't make two of its series equal.
+    bool reads_one_metric = false;
+    /// The query collecting the samples from the shards, the `select_query` of the selector's piece.
+    ASTPtr select_query;
+};
+
+
+/// Grids evaluated on the shards over the samples of a shard selector, one per series, see applyFunctionOverRange().
+struct ShardGrids
+{
+    std::shared_ptr<const ShardSelector> selector;
+    /// The aggregate expression evaluating the grid of a series from its samples.
+    ASTPtr values;
+    /// The shards drop the metric name, see ShardSelector::reads_one_metric.
+    bool metric_name_dropped = false;
+    /// The shards replace stale markers with NULLs and leave out the series without values, see fromSelector().
+    bool stale_markers_replaced = false;
+    /// The query collecting the grids from the shards, the `select_query` of the piece.
+    ASTPtr select_query;
+};
+
+
 /// Represents a part of a prometheus query prepared to execute as an SQL query.
 /// To execute a prometheus query we build such SQLQueryPieces for the nodes
 /// of the corresponding PrometheusQueryTree, we get an SQLQueryPiece for the root node,
@@ -109,9 +138,21 @@ struct SQLQueryPiece
     /// (see the comments for these store methods for the types of `samples`, `timestamp` and `value`).
     /// If `store_method` is CONST_SCALAR or CONST_STRING then the SELECT query is not used.
     ASTPtr select_query;
+
+    /// Set by a selector over a Distributed table, see getShardSelector().
+    std::shared_ptr<const ShardSelector> shard_selector;
+
+    /// Set by a range function evaluated on the shards, see getShardGrids().
+    std::shared_ptr<const ShardGrids> shard_grids;
 };
 
 String getPromQLText(const SQLQueryPiece & query_piece, const ConverterContext & context);
+
+/// Returns the shard selector while `select_query` is still the selector's own query, nullptr after a step replaced it.
+const ShardSelector * getShardSelector(const SQLQueryPiece & query_piece);
+
+/// Returns the shard grids while `select_query` is still the query collecting them, nullptr after a step replaced it.
+const ShardGrids * getShardGrids(const SQLQueryPiece & query_piece);
 
 /// Called when the store method can't be handled because it's incompatible with the type of `query_piece`.
 [[noreturn]] void throwUnexpectedStoreMethod(const SQLQueryPiece & query_piece, const ConverterContext & context);

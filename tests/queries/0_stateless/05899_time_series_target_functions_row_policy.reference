@@ -1,0 +1,35 @@
+--- no policy
+timeSeriesSamples: 2
+timeSeriesData: 2
+timeSeriesTags: 2
+timeSeriesTimeRanges: 2
+timeSeriesMetricFamilies: 0
+timeSeriesMetrics: 0
+tags: ['hidden','visible']
+external target: 1
+--- a row policy on the TimeSeries table
+timeSeriesSamples: NOT_IMPLEMENTED
+timeSeriesData: NOT_IMPLEMENTED
+timeSeriesTags: NOT_IMPLEMENTED
+timeSeriesTimeRanges: NOT_IMPLEMENTED
+timeSeriesMetricFamilies: NOT_IMPLEMENTED
+timeSeriesMetrics: NOT_IMPLEMENTED
+tags: NOT_IMPLEMENTED
+external target: NOT_IMPLEMENTED
+describe: OK
+insert: OK
+--- the row policy dropped
+timeSeriesSamples: 2
+timeSeriesData: 2
+timeSeriesTags: 2
+timeSeriesTimeRanges: 2
+timeSeriesMetricFamilies: 1
+timeSeriesMetrics: 1
+tags: ['hidden','visible']
+external target: 1
+--- additional_table_filters
+restrictive: NOT_IMPLEMENTED
+restrictive, short name: NOT_IMPLEMENTED
+literal true: 2
+another table: 2
+describe: OK
