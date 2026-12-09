@@ -56,7 +56,7 @@ FROM remote('127.0.0.1,127.0.0.1', currentDatabase(), t_05228_local);
 
 SELECT 'parallel replicas', has((SELECT groupUniqArray(uid) FROM t_05228_local), uid) AS p, count()
 FROM t_05228_local GROUP BY p ORDER BY p
-SETTINGS enable_parallel_replicas = 1, max_parallel_replicas = 3, parallel_replicas_local_plan = 0,
+SETTINGS enable_parallel_replicas = 2, max_parallel_replicas = 3, parallel_replicas_local_plan = 0,
          parallel_replicas_for_non_replicated_merge_tree = 1, parallel_replicas_min_number_of_rows_per_replica = 0,
          cluster_for_parallel_replicas = 'test_cluster_one_shard_three_replicas_localhost';
 
