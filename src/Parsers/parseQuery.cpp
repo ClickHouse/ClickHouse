@@ -495,6 +495,7 @@ ASTPtr tryParseQuery(
         diagnostics->expected.failed_subquery_readings.reset();
         diagnostics->expected.failed_literal_readings.reset();
         diagnostics->error_token = Token{};
+        diagnostics->backtracks = 0;
     }
 
     const char * query_begin = _out_query_end;
@@ -641,6 +642,8 @@ ASTPtr tryParseQuery(
 
     ASTPtr res;
     const bool parse_res = parser.parse(token_iterator, res, expected);
+    if (diagnostics)
+        diagnostics->backtracks = token_iterator.backtracks;
     const auto last_token = token_iterator.max();
     _out_query_end = last_token.end;
 

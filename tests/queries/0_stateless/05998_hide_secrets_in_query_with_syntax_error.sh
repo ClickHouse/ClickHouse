@@ -92,6 +92,10 @@ run "BACKUP TABLE t_05998 TO File('x') SETTINGS base_backup = S3('http://h/b', '
 # The names of secrets that the engines and the dictionary sources declare, and a value written after its name without `=`.
 run "CREATE NAMED COLLECTION c_05998 AS x = 1 OVERIDABLEY, ssl_key_passphrase = qwerty_05998_32, datasource = qwerty_05998_32a"
 run "CREATE DICTIONARY d_05998 (id UInt64) PRIMARY KEE id SOURCE(CLICKHOUSE(host 'h' port 9000 user 'u' password qwerty_05998_33 db 'db' table 't')) LAYOUT(FLAT()) LIFETIME(0)"
+# A hidden value is a keyword or the name of a secret as well: `BY` after the name of a secret, a name that a value runs into.
+run "CREATE USR u_05998 IDENTIFIED WITH sha256_password BY \"qwerty_05998_34\""
+run "CREATE USR u_05998 IDENTIFIED WITH plaintext_password BY qwerty_05998_35"
+run "CREATE NAMED COLLECTION c_05998 AS x = 1 OVERIDABLEY, password = a,secret_access_key = qwerty_05998_36"
 
 # A query gets to the logs after the response to it is sent (https://github.com/ClickHouse/ClickHouse/issues/84364),
 # so the logs are flushed until all the queries are there.

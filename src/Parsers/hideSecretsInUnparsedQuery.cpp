@@ -96,9 +96,13 @@ bool isNameOfSecret(std::string_view name)
     for (char & c : lower)
         c = toLowerIfAlphaASCII(c);
 
-    for (const std::string_view word : {
-             "password", "passwd", "passphrase", "secret", "token", "credential", "signature",
-             "accountkey", "connection_string", "datasource", "header"})
+    static constexpr std::string_view words[] =
+    {
+        "password", "passwd", "passphrase", "secret", "token", "credential", "signature",
+        "accountkey", "connection_string", "datasource", "header",
+    };
+
+    for (const std::string_view word : words)
         if (lower.contains(word))
             return true;
 
@@ -284,10 +288,9 @@ String hideSecretsInUnparsedQuery(
         if (token.type == TokenType::Semicolon)
             has_identified = false;
 
-        /// A hidden value says nothing about what follows it.
-        if (hide)
-            continue;
-
+        /// A hidden token is recognized as well: it can be `BY` of `IDENTIFIED WITH sha256_password BY qwerty`,
+        /// or the name of a secret that a value without quotes runs into: `password = a,secret_access_key = b`.
+        /// It can only make more tokens hidden.
         switch (token.type)
         {
             case TokenType::BareWord:
@@ -506,7 +509,13 @@ String hideSecretsInQueryWithSyntaxError(
     ASTPtr ast;
     String completed_query;
 
-    for (size_t attempt = 0; attempt < MAX_PARSE_ATTEMPTS && num_parsed_tokens && !ast;)
+    /// All the attempts share one budget of backtracks, so that a query with a syntax error is not parsed
+    /// with many times the budget of one query. If it is spent, no part of the query is taken as parsed.
+    /// Zero means no limit.
+    size_t remaining_backtracks = max_parser_backtracks;
+    auto has_backtracks = [&] { return !max_parser_backtracks || remaining_backtracks; };
+
+    for (size_t attempt = 0; attempt < MAX_PARSE_ATTEMPTS && num_parsed_tokens && !ast && has_backtracks();)
     {
         const size_t parsed_size = tokens[num_parsed_tokens - 1].end - begin;
         completed_query.assign(begin, parsed_size);
@@ -516,7 +525,7 @@ String hideSecretsInQueryWithSyntaxError(
         size_t stop = 0;
         bool has_values = false;
 
-        while (attempt < MAX_PARSE_ATTEMPTS)
+        while (attempt < MAX_PARSE_ATTEMPTS && has_backtracks())
         {
             ++attempt;
 
@@ -536,9 +545,11 @@ String hideSecretsInQueryWithSyntaxError(
                 /*allow_multi_statements=*/ false,
                 /*max_query_size=*/ 0,
                 max_parser_depth,
-                max_parser_backtracks,
+                remaining_backtracks,
                 /*skip_insignificant=*/ true,
                 &diagnostics);
+
+            remaining_backtracks -= std::min(remaining_backtracks, diagnostics.backtracks);
 
             if (ast)
                 break;
