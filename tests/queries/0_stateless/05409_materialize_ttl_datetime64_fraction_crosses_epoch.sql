@@ -18,7 +18,7 @@ SELECT count() FROM t_ttl_dt64_fraction;
 DROP TABLE t_ttl_dt64_fraction;
 
 -- With `materialize_ttl_recalculate_only = 1` the row is kept either way, but the recomputed bounds must be
--- the ones the new expression actually produces.
+-- the ones the new expression actually produces: a TTL of 0 never expires, so `max` is the `NEVER` sentinel.
 CREATE TABLE t_ttl_dt64_fraction (d DateTime64(3, 'UTC'))
 ENGINE = MergeTree ORDER BY tuple() TTL d
 SETTINGS min_bytes_for_full_part_storage = 0, materialize_ttl_recalculate_only = 1;

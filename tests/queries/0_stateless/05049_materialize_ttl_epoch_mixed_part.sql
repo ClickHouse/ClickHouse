@@ -18,7 +18,7 @@ SYSTEM STOP MERGES t_ttl_epoch_mixed_mutation;
 -- The first row's TTL is exactly the epoch, the second one's is long expired.
 INSERT INTO t_ttl_epoch_mixed_mutation VALUES ('1970-01-02 00:00:00'), ('2020-01-02 00:00:00');
 
--- The stored bounds describe the expired row only.
+-- The stored `min` describes the expired row only; the epoch row never expires, so `max` is the `NEVER` sentinel.
 SELECT toTimeZone(delete_ttl_info_min, 'UTC'), toTimeZone(delete_ttl_info_max, 'UTC')
     FROM system.parts WHERE database = currentDatabase() AND table = 't_ttl_epoch_mixed_mutation' AND active;
 
