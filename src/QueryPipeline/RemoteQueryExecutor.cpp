@@ -5,6 +5,7 @@
 #include <QueryPipeline/UnavailableShardTracker.h>
 
 #include <Columns/ColumnConst.h>
+#include <Common/AsyncTaskExecutor.h>
 #include <Common/CurrentThread.h>
 #include <Common/FailPoint.h>
 #include <Common/Logger.h>
@@ -53,6 +54,8 @@ namespace ProfileEvents
     extern const Event SelectedRows;
     extern const Event SelectedBytes;
     extern const Event ReadTaskRequestsReceived;
+    extern const Event DistributedConnectionMissingTable;
+    extern const Event ParallelReplicasExcludedReplicaWithChangedTableSchema;
     extern const Event MergeTreeReadTaskRequestsReceived;
     extern const Event ParallelReplicasAvailableCount;
     extern const Event DistributedShardsSkipped;
@@ -78,8 +81,10 @@ namespace ErrorCodes
 {
     extern const int LOGICAL_ERROR;
     extern const int UNKNOWN_PACKET_FROM_SERVER;
+    extern const int UNEXPECTED_PACKET_FROM_SERVER;
     extern const int SYSTEM_ERROR;
     extern const int UNKNOWN_TABLE;
+    extern const int INCOMPATIBLE_COLUMNS;
     extern const int UNKNOWN_DATABASE;
     extern const int BAD_ARGUMENTS;
     extern const int NOT_IMPLEMENTED;
@@ -314,7 +319,8 @@ RemoteQueryExecutor::RemoteQueryExecutor(
         auto timeouts = ConnectionTimeouts::getTCPTimeoutsWithFailover(current_settings);
 
 #if defined(OS_LINUX) || defined(OS_DARWIN)
-        if (current_settings[Setting::use_hedged_requests])
+        /// `HedgedConnections` reads in coroutines, which are resumed by whichever thread calls it.
+        if (can_resume_async_tasks_on_another_thread && current_settings[Setting::use_hedged_requests])
         {
             std::shared_ptr<QualifiedTableName> table_to_check = nullptr;
             if (main_table)
@@ -1065,6 +1071,9 @@ RemoteQueryExecutor::ReadResult RemoteQueryExecutor::processPacket(Packet packet
         case Protocol::Server::Exception:
             got_exception_from_replica = true;
 
+            if (skipParallelReplicaThatCannotReadTable(*packet.exception))
+                return ReadResult(Block{});
+
             if (shouldIgnoreShardException(packet.exception->code()))
             {
                 if (log)
@@ -1123,6 +1132,16 @@ RemoteQueryExecutor::ReadResult RemoteQueryExecutor::processPacket(Packet packet
             break;
 
         case Protocol::Server::Extremes:
+            /// Extremes are two rows: the minimums and the maximums. Everything that takes them further
+            /// (an output format, or a client of this server with its own output format) relies on it,
+            /// so a block with another number of rows must not get past this point.
+            if (!packet.block.empty() && packet.block.rows() != 2)
+                throw Exception(
+                    ErrorCodes::UNEXPECTED_PACKET_FROM_SERVER,
+                    "Received extremes with {} rows instead of 2 from one of the following replicas: {}",
+                    packet.block.rows(),
+                    connections->dumpAddresses());
+
             extremes = std::move(packet.block);
             if (!extremes.empty())
                 extremes = adaptBlock(std::move(extremes));
@@ -1368,6 +1387,9 @@ void RemoteQueryExecutor::finishUnlocked()
             case Protocol::Server::Exception:
                 got_exception_from_replica = true;
 
+                if (skipParallelReplicaThatCannotReadTable(*packet.exception))
+                    break;
+
                 if (shouldIgnoreShardException(packet.exception->code()))
                 {
                     if (log)
@@ -1610,6 +1632,35 @@ bool RemoteQueryExecutor::shouldIgnoreShardException(int exception_code) const
             /// was returned, an exception means partial results and must not be silently accepted.
             return !got_data_from_replica;
     }
+}
+
+bool RemoteQueryExecutor::skipParallelReplicaThatCannotReadTable(const Exception & exception)
+{
+    if (!extension || !extension->parallel_reading_coordinator || !extension->skip_replica_that_cannot_read_table)
+        return false;
+
+    /// A table the replica does not have, or one whose structure differs from the one in the shipped plan, e.g. while an
+    /// `ALTER` is applied on one server but not yet on another.
+    const bool table_missing = exception.code() == ErrorCodes::UNKNOWN_TABLE || exception.code() == ErrorCodes::UNKNOWN_DATABASE;
+    if (!table_missing && exception.code() != ErrorCodes::INCOMPATIBLE_COLUMNS)
+        return false;
+
+    /// A replica builds the plan of the query (or deserializes the shipped one) before it reads anything, so a table it
+    /// cannot read fails the query there, before it is given ranges to read. It is excluded then like a replica that
+    /// cannot be connected to, and the others read its share.
+    chassert(extension->replica_info);
+    if (!extension->parallel_reading_coordinator->markReplicaAsUnavailableIfUnused(extension->replica_info->number_of_current_replica))
+        return false;
+
+    LOG_INFO(log, "Excluded parallel replica {} from the query: {}", connections->dumpAddresses(), exception.message());
+    ProfileEvents::increment(
+        table_missing ? ProfileEvents::DistributedConnectionMissingTable
+                      : ProfileEvents::ParallelReplicasExcludedReplicaWithChangedTableSchema);
+
+    /// The server terminated the query with this exception and will not send `EndOfStream`.
+    finished = true;
+    finishFragmentSpanForUnavailableReplica();
+    return true;
 }
 
 void RemoteQueryExecutor::setProgressCallback(ProgressCallback callback)
