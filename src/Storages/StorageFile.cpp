@@ -3498,7 +3498,8 @@ bool ReadFromFile::canSkipDataByFilterOn(const ColumnWithTypeAndName & column) c
 
 bool ReadFromFile::supportsMinMaxFromStatistics() const
 {
-    if (!boost::iequals(storage->format_name, "Parquet") || storage->archive_info || need_only_count)
+    if (!(boost::iequals(storage->format_name, "Parquet") || boost::iequals(storage->format_name, "Vortex")) || storage->archive_info
+        || need_only_count)
         return false;
 
     if (info.formatReadsHivePartitionColumns() || filter_actions_dag || query_info.prewhere_info || query_info.row_level_filter)
