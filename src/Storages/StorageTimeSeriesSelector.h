@@ -50,12 +50,17 @@ public:
         /// samples only) or both; or `timestamp` and `value` with one float sample per row. The returned rows are those with
         /// samples in the time range, whatever columns a query requests; for a range shorter than a bucket, only those with samples
         /// of the returned kinds, so a longer range can return empty arrays.
+        /// `SamplesWithoutTags` is the same as `Samples` but doesn't register the tags of the time series for timeSeriesIdToTags().
+        /// `Series` returns `tags` (of type `Map(String, String)`) instead of samples: one row per time series whatever
+        /// the kinds of its samples, no samples are read.
         enum class ReturnColumns
         {
             Samples,
             Histograms,
             SamplesAndHistograms,
             TimestampAndValue,
+            SamplesWithoutTags,
+            Series,
         };
         ReturnColumns return_columns = ReturnColumns::Samples;
     };

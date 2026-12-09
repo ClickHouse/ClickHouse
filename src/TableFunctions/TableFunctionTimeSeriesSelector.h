@@ -15,6 +15,8 @@ namespace DB
 /// a table storing native histograms (the stored tuples, see TimeSeriesHistogramsColumns), 'samples_and_histograms' both of the same
 /// rows, 'timestamp_and_value' the columns `timestamp` and `value` with one float sample per row. Returned rows have samples in
 /// the range, of a returned kind for a range shorter than a bucket. The samples are converted when the table stores them the other way.
+/// 'samples_without_tags' is the same as 'samples' but the tags of the time series are not registered for timeSeriesIdToTags(),
+/// 'series' returns the column `tags` (a sorted array of pairs (name, value)) instead of the samples, one row per time series.
 class TableFunctionTimeSeriesSelector : public ITableFunction
 {
 public:
