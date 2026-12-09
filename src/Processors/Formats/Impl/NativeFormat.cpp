@@ -125,6 +125,8 @@ public:
         return block.getNamesAndTypesList();
     }
 
+    [[nodiscard]] bool needSchemaInferenceHintsApplied() const override { return true; }
+
 private:
     const FormatSettings settings;
 };

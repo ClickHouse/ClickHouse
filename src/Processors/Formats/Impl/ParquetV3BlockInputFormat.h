@@ -203,6 +203,7 @@ public:
 
     NamesAndTypesList readSchema() override;
     std::optional<size_t> readNumberOrRows() override;
+    [[nodiscard]] bool needSchemaInferenceHintsApplied() const override { return true; }
 
 private:
     void initializeIfNeeded();

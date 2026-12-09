@@ -72,12 +72,10 @@ static void removeColumnsWithEmptyNames(NamesAndTypesList & names_and_types)
         names_and_types.end());
 }
 
-/// The schema readers of text formats apply `schema_inference_hints` while they infer the types, but the schema readers
-/// of formats that store the types in the data (like `Parquet`, `ORC`, `Arrow` and `Avro`) don't. Apply the hints to the
-/// resulting schema, so they work for all formats. For the formats whose schema readers already apply them, this changes nothing.
-/// The schema is put into the schema cache before the hints are applied, so the cache keeps the types from the data.
-static ColumnsDescription applySchemaInferenceHints(
-    ColumnsDescription columns,
+/// Returns the hints from `schema_inference_hints` that must be applied to the schema read in this format, see
+/// `ISchemaReader::needSchemaInferenceHintsApplied`. Returns nothing if there are no hints, or if the format doesn't need them.
+static std::optional<ColumnsDescription> getSchemaInferenceHintsToApply(
+    const String & format_name,
     const std::optional<FormatSettings> & format_settings,
     const ContextPtr & context)
 {
@@ -88,7 +86,17 @@ static ColumnsDescription applySchemaInferenceHints(
         hints_str = context->getSettingsRef()[Setting::schema_inference_hints];
 
     if (hints_str.empty())
-        return columns;
+        return {};
+
+    /// The schema can come from the schema cache, without a schema reader. Create a schema reader without data,
+    /// like for its other stateless methods at the end of `readSchemaFromFormatImpl`.
+    const auto & format_factory = FormatFactory::instance();
+    if (!format_factory.checkIfFormatHasSchemaReader(format_name))
+        return {};
+
+    EmptyReadBuffer empty;
+    if (!format_factory.getSchemaReader(format_name, empty, context, format_settings)->needSchemaInferenceHintsApplied())
+        return {};
 
     ColumnsDescription hints;
     String hints_parsing_error;
@@ -96,17 +104,21 @@ static ColumnsDescription applySchemaInferenceHints(
     {
         LOG_WARNING(
             getLogger("SchemaInference"), "Couldn't parse schema inference hints: {}. This setting will be ignored", hints_parsing_error);
-        return columns;
+        return {};
     }
 
-    /// Like in the schema readers of text formats, hints for columns that are not in the data are ignored.
-    for (const auto & [name, type] : hints.getAll())
+    return hints;
+}
+
+/// The schema is put into the schema cache before the hints are applied, so the cache keeps the types from the data.
+/// Like in the schema readers that apply the hints themselves, hints for columns that are not in the data are ignored.
+static void applySchemaInferenceHints(NamesAndTypesList & names_and_types, const ColumnsDescription & hints)
+{
+    for (auto & column : names_and_types)
     {
-        if (columns.has(name))
-            columns.modify(name, [&](ColumnDescription & column) { column.type = type; });
+        if (const auto * hint = hints.tryGet(column.name))
+            column = NameAndTypePair(column.name, hint->type);
     }
-
-    return columns;
 }
 
 static bool isRetryableSchemaInferenceError(int code)
@@ -228,13 +240,15 @@ try
                     {
                         /// The schema is cached before the columns with empty names are removed from it
                         /// and before the schema inference hints are applied to it.
-                        if (!iterator_data.cached_columns->has(""))
-                            return {applySchemaInferenceHints(*iterator_data.cached_columns, format_settings, context), *format_name};
+                        auto hints = getSchemaInferenceHintsToApply(*format_name, format_settings, context);
+                        if (!hints && !iterator_data.cached_columns->has(""))
+                            return {*iterator_data.cached_columns, *format_name};
 
                         auto cached_names_and_types = iterator_data.cached_columns->getAll();
                         removeColumnsWithEmptyNames(cached_names_and_types);
-                        return {
-                            applySchemaInferenceHints(ColumnsDescription(cached_names_and_types), format_settings, context), *format_name};
+                        if (hints)
+                            applySchemaInferenceHints(cached_names_and_types, *hints);
+                        return {ColumnsDescription(cached_names_and_types), *format_name};
                     }
 
                     schemas_for_union_mode.emplace_back(iterator_data.cached_columns->getAll(), read_buffer_iterator.getLastFilePath());
@@ -533,13 +547,21 @@ try
         EmptyReadBuffer empty;
         SchemaReaderPtr stateless_schema_reader = format_factory.getSchemaReader(*format_name, empty, context, format_settings);
 
+        auto hints = getSchemaInferenceHintsToApply(*format_name, format_settings, context);
+
         if (mode == SchemaInferenceMode::UNION)
         {
             Names names_order; /// Try to save original columns order;
             UnorderedMapWithMemoryTracking<String, DataTypePtr> names_to_types;
 
-            for (const auto & [schema, file_name] : schemas_for_union_mode)
+            for (const auto & [file_schema, file_name] : schemas_for_union_mode)
             {
+                /// Apply the hints to the schema of each file, so that a hinted column gets the same type
+                /// from all files, even if they store different types for it.
+                NamesAndTypesList schema = file_schema;
+                if (hints)
+                    applySchemaInferenceHints(schema, *hints);
+
                 for (const auto & [name, type] : schema)
                 {
                     auto it = names_to_types.find(name);
@@ -615,7 +637,11 @@ try
 
         removeColumnsWithEmptyNames(names_and_types);
 
-        return {applySchemaInferenceHints(ColumnsDescription(names_and_types), format_settings, context), *format_name};
+        /// In the UNION mode the hints are already applied to the schema of each file.
+        if (hints && mode == SchemaInferenceMode::DEFAULT)
+            applySchemaInferenceHints(names_and_types, *hints);
+
+        return {ColumnsDescription(names_and_types), *format_name};
     }
 
     throw Exception(
