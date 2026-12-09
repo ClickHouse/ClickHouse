@@ -2,7 +2,7 @@
 
 #include <Storages/Kafka/Clients/Error.h>
 
-#include "config.h"
+#include <config.h>
 
 #include <Common/Base64.h>
 #include <Common/VectorWithMemoryTracking.h>
