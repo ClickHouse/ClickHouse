@@ -221,7 +221,7 @@ void skipRowImpl(ReadBuffer & istr, const FormatSettings & format_settings)
     {
         if (quotes)
         {
-            char * pos;
+            char * pos = nullptr;
             if constexpr (allow_single_quotes)
                 pos = (quote_char == '"') ? find_first_symbols<'"'>(istr.position(), istr.buffer().end()) : find_first_symbols<'\''>(istr.position(), istr.buffer().end());
             else
@@ -249,7 +249,7 @@ void skipRowImpl(ReadBuffer & istr, const FormatSettings & format_settings)
         else
         {
             const char * span_start = istr.position();
-            char * pos;
+            char * pos = nullptr;
             if constexpr (allow_single_quotes)
                 pos = find_first_symbols<'"', '\'', '\r', '\n'>(istr.position(), istr.buffer().end());
             else
