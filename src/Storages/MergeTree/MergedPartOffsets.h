@@ -13,6 +13,7 @@
 #include <Common/PODArray.h>
 #include <Common/formatReadable.h>
 #include <Common/logger_useful.h>
+#include <Common/typeid_cast.h>
 
 namespace DB
 {
@@ -344,12 +345,12 @@ class MergedPartOffsetsWithDrops final : public IMergedPartOffsets
 {
 public:
     /// Per-part numbers of source rows are required to record the rows dropped after each part's last surviving row.
-    explicit MergedPartOffsetsWithDrops(std::vector<UInt64> part_rows_)
-        : IMergedPartOffsets(part_rows_.size())
-        , part_rows(std::move(part_rows_))
-        , next_part_offsets(part_rows.size())
-        , dropped_values(part_rows.size())
-        , surviving_rows(part_rows.size())
+    explicit MergedPartOffsetsWithDrops(std::vector<UInt64> source_part_rows_)
+        : IMergedPartOffsets(source_part_rows_.size())
+        , source_part_rows(std::move(source_part_rows_))
+        , next_part_offsets(source_part_rows.size())
+        , dropped_values(source_part_rows.size())
+        , surviving_rows(source_part_rows.size())
     {
         /// Consecutive dropped rows of a part have equal values.
         for (auto & map : offset_maps)
@@ -367,11 +368,11 @@ public:
             UInt64 part_offset = *offset_it;
             chassert(part_index < offset_maps.size());
 
-            if (part_offset >= part_rows[part_index])
+            if (part_offset >= source_part_rows[part_index])
                 throw Exception(
                     ErrorCodes::LOGICAL_ERROR,
                     "Got row with offset {} for source part {} that has only {} rows",
-                    part_offset, part_index, part_rows[part_index]);
+                    part_offset, part_index, source_part_rows[part_index]);
 
             UInt64 & next_offset = next_part_offsets[part_index];
 
@@ -447,7 +448,7 @@ public:
         /// Record the rows dropped after the last surviving row of each part.
         for (size_t part_index = 0; part_index < offset_maps.size(); ++part_index)
         {
-            for (UInt64 & next_offset = next_part_offsets[part_index]; next_offset < part_rows[part_index]; ++next_offset)
+            for (UInt64 & next_offset = next_part_offsets[part_index]; next_offset < source_part_rows[part_index]; ++next_offset)
             {
                 offset_maps[part_index].insert(dropped_values[part_index]);
                 ++num_dropped;
@@ -470,7 +471,7 @@ public:
     void clear() override
     {
         IMergedPartOffsets::clear();
-        part_rows.clear();
+        source_part_rows.clear();
         next_part_offsets.clear();
         dropped_values.clear();
         surviving_rows.clear();
@@ -478,12 +479,23 @@ public:
     }
 
 private:
-    std::vector<UInt64> part_rows;          /// Number of source rows per part
+    std::vector<UInt64> source_part_rows;   /// Number of source rows per part
     std::vector<UInt64> next_part_offsets;  /// Next expected source offset per part
     std::vector<UInt64> dropped_values;     /// Encoded value for dropped rows per part
     std::vector<UInt64> surviving_rows;     /// Number of surviving source rows per part
 
     size_t num_dropped = 0;
 };
+
+/// Whether the mapping is set and is of the given kind.
+inline bool isConcatenatedPartOffsets(const MergedPartOffsetsPtr & offsets)
+{
+    return typeid_cast<const ConcatenatedPartOffsets *>(offsets.get()) != nullptr;
+}
+
+inline bool isMergedPartOffsetsWithDrops(const MergedPartOffsetsPtr & offsets)
+{
+    return typeid_cast<const MergedPartOffsetsWithDrops *>(offsets.get()) != nullptr;
+}
 
 }

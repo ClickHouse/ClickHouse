@@ -2208,7 +2208,7 @@ bool MergeTask::ExecuteAndFinalizeHorizontalPart::executeImpl() const
 
         /// Record _part_offset mapping and remove unneeded columns
         if (global_ctx->merged_part_offsets && global_ctx->parent_part == nullptr
-            && !typeid_cast<const ConcatenatedPartOffsets *>(global_ctx->merged_part_offsets.get()))
+            && !isConcatenatedPartOffsets(global_ctx->merged_part_offsets))
         {
             chassert(block.has("_part_index"));
             auto part_index_column = block.getByName("_part_index").column->convertToFullColumnIfSparse();
@@ -2507,7 +2507,7 @@ MergeTask::VerticalMergeStage::createPipelineForReadingOneColumn(const String & 
     /// The key columns are merged, so the number of surviving rows is known. If the merge keeps few rows,
     /// the text indexes of this column are built for the resulting part instead of merging the source indexes.
     const bool build_text_indexes_of_result = global_ctx->rebuild_text_indexes
-        || (typeid_cast<const MergedPartOffsetsWithDrops *>(global_ctx->merged_part_offsets.get())
+        || (isMergedPartOffsetsWithDrops(global_ctx->merged_part_offsets)
             && global_ctx->rows_written != 0
             && global_ctx->rows_written * SOURCE_ROWS_PER_BUILT_ROW <= global_ctx->merge_list_element_ptr->total_rows_count);
 
@@ -3176,9 +3176,6 @@ bool MergeTask::MergeTextIndexStage::prepare() const
         std::vector<TextIndexSegment> segments;
         const bool built_for_result = !global_ctx->ttl_drop_short_circuit && is_built_for_result(index.name);
 
-        if (!global_ctx->ttl_drop_short_circuit)
-            ProfileEvents::increment(built_for_result ? ProfileEvents::RebuiltTextIndexes : ProfileEvents::MergedTextIndexes);
-
         if (global_ctx->ttl_drop_short_circuit)
         {
             /// No read pipeline ran, so no transform built segments. The resulting part has no
@@ -3187,10 +3184,12 @@ bool MergeTask::MergeTextIndexStage::prepare() const
         else if (built_for_result)
         {
             /// Text index was built for the resulting part.
+            ProfileEvents::increment(ProfileEvents::RebuiltTextIndexes);
             segments = getTextIndexSegments(global_ctx->new_data_part->name, index.name, 0);
         }
         else
         {
+            ProfileEvents::increment(ProfileEvents::MergedTextIndexes);
             const auto * offsets_with_drops = typeid_cast<const MergedPartOffsetsWithDrops *>(global_ctx->merged_part_offsets.get());
 
             for (size_t part_idx = 0; part_idx < global_ctx->future_part->parts.size(); ++part_idx)
@@ -3893,11 +3892,11 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::createMergedStream() const
         if (global_ctx->rows_reduction != RowsReduction::None)
         {
             chassert(global_ctx->rows_reduction == RowsReduction::OnlyDrops);
-            std::vector<UInt64> part_rows;
-            part_rows.reserve(global_ctx->future_part->parts.size());
+            std::vector<UInt64> source_part_rows;
+            source_part_rows.reserve(global_ctx->future_part->parts.size());
             for (const auto & part : global_ctx->future_part->parts)
-                part_rows.push_back(part->rows_count);
-            return std::make_shared<MergedPartOffsetsWithDrops>(std::move(part_rows));
+                source_part_rows.push_back(part->rows_count);
+            return std::make_shared<MergedPartOffsetsWithDrops>(std::move(source_part_rows));
         }
         return std::make_shared<MergedPartOffsets>(global_ctx->future_part->parts.size());
     };
@@ -3953,13 +3952,13 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::createMergedStream() const
     /// Text indexes need the recorded mapping, which also serves projections of a merge without a sorting key.
     if (!global_ctx->rebuild_text_indexes
         && !global_ctx->text_indexes_to_merge.empty()
-        && (!global_ctx->merged_part_offsets || typeid_cast<const ConcatenatedPartOffsets *>(global_ctx->merged_part_offsets.get())))
+        && (!global_ctx->merged_part_offsets || isConcatenatedPartOffsets(global_ctx->merged_part_offsets)))
     {
         global_ctx->merged_part_offsets = make_merged_part_offsets();
         merging_column_names.push_back("_part_index");
     }
 
-    if (typeid_cast<const MergedPartOffsetsWithDrops *>(global_ctx->merged_part_offsets.get()))
+    if (isMergedPartOffsetsWithDrops(global_ctx->merged_part_offsets))
         merging_column_names.push_back("_part_offset");
 
     const bool allow_remote_fs_prefetch = canPrefetchInMergeOrMutation(*global_ctx->data, global_ctx->future_part->parts, merging_column_names, global_ctx->context);
@@ -4282,7 +4281,7 @@ MergeAlgorithm MergeTask::ExecuteAndFinalizeHorizontalPart::chooseMergeAlgorithm
     /// The filter must be applied to whole rows exactly once, which the vertical algorithm
     /// cannot guarantee because its gather stage re-reads every column independently.
     if (global_ctx->parent_part != nullptr
-        && typeid_cast<const MergedPartOffsetsWithDrops *>(global_ctx->merged_part_offsets.get()))
+        && isMergedPartOffsetsWithDrops(global_ctx->merged_part_offsets))
         return MergeAlgorithm::Horizontal;
 
     if ((*merge_tree_settings)[MergeTreeSetting::enable_vertical_merge_algorithm] == 0)

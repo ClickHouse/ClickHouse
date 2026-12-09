@@ -331,7 +331,7 @@ try
             /// Hold the mutable pointer locally so the `assert_cast` below can produce a non-const reference.
             auto mutable_column = IColumn::mutate(result_column->convertToFullColumnIfSparse());
             auto & offset_data = assert_cast<ColumnUInt64 &>(*mutable_column).getData();
-            if (typeid_cast<const ConcatenatedPartOffsets *>(read_task_info->merged_part_offsets.get()))
+            if (isConcatenatedPartOffsets(read_task_info->merged_part_offsets))
             {
                 for (auto & offset : offset_data)
                     offset += read_task_info->part_starting_offset_in_query;
