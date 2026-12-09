@@ -273,14 +273,16 @@ void MergeTreeMutationEntry::upgradeFileWithResolvedPartitionScope(const WriteSe
     /// rewrite would corrupt the file and make the table unloadable. Leftover temporary
     /// files are removed by `StorageMergeTree::loadMutations`.
     String tmp_file_name = "tmp_mutation_upgrade_" + toString(block_number) + ".txt";
-    auto out = disk->writeFile(std::filesystem::path(path_prefix) / tmp_file_name, DBMS_DEFAULT_BUFFER_SIZE, WriteMode::Rewrite, settings);
+    auto out = disk->writeFile(pathToGenericString(std::filesystem::path(path_prefix) / tmp_file_name), DBMS_DEFAULT_BUFFER_SIZE, WriteMode::Rewrite, settings);
     writeRecord(*out);
     if (!tid.isNonTransactional() && csn != Tx::UnknownCSN)
         *out << "csn: " << csn << "\n";
     out->finalize();
     out->sync();
 
-    disk->replaceFile(std::filesystem::path(path_prefix) / tmp_file_name, std::filesystem::path(path_prefix) / file_name);
+    disk->replaceFile(
+        pathToGenericString(std::filesystem::path(path_prefix) / tmp_file_name),
+        pathToGenericString(std::filesystem::path(path_prefix) / file_name));
     needs_file_upgrade = false;
 }
 
