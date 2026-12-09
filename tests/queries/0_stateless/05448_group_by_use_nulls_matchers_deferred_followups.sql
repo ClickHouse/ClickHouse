@@ -29,7 +29,8 @@ ORDER BY ALL
 SETTINGS group_by_use_nulls = 1;
 
 SELECT 'positional, REPLACE';
-SELECT t.c, * REPLACE (getSubcolumn(c, 'null') AS c)
+-- The replaced column is named `c`, as without `group_by_use_nulls`, so `t.c` needs another name.
+SELECT t.c AS k, * REPLACE (getSubcolumn(c, 'null') AS c)
 FROM (SELECT number AS c FROM numbers(3)) AS t
 GROUP BY 1 WITH ROLLUP
 ORDER BY ALL

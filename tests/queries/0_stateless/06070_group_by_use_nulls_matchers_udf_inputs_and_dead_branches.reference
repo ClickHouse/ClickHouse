@@ -1,0 +1,38 @@
+-- A SQL user defined function that ignores the input of the next transformer
+0
+0
+0
+0
+-- An alias of the input is a use of the input
+-- An identifier alias of a SQL user defined function does not replace a builtin function
+0
+0
+0
+1
+-- A matcher in the live branch of a constant if keeps the invalid branch droppable
+0	0
+0	0
+0	1
+1	0
+1	2
+2	0
+2	3
+0	1
+0	\N
+1	2
+1	\N
+2	3
+2	\N
+\N	\N
+-- The REPLACE of an invalid unreachable branch does not rewrite WHERE
+0
+1
+2
+1
+2
+\N
+-- A named APPLY keeps its prefix
+0
+1
+2
+\N

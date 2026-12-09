@@ -4511,6 +4511,27 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
 namespace
 {
 
+/// Whether the expression contains a matcher of its own query, outside of the subqueries.
+bool containsMatcherNode(const QueryTreeNodePtr & node)
+{
+    if (!node)
+        return false;
+
+    if (node->as<MatcherNode>())
+        return true;
+
+    if (node->as<QueryNode>() || node->as<UnionNode>())
+        return false;
+
+    for (const auto & child : node->getChildren())
+    {
+        if (containsMatcherNode(child))
+            return true;
+    }
+
+    return false;
+}
+
 /** Whether the expression consists only of constants and functions, as `1 = 1`.
   * Such an expression does not depend on the GROUP BY keys and can be resolved before them.
   * `try_get_called_lambda` returns the lambda that `resolveFunction` calls instead of the function with this name,
@@ -4693,7 +4714,8 @@ std::optional<bool> QueryAnalyzer::tryExtractConstantConditionBeforeResolution(c
   * Unlike `lambdaBodyMayUseArgument`, the aliased subexpressions are looked into. A matcher is conservatively treated as a use.
   * A nested lambda with an equally named argument shadows it, as the inner `x` in `x -> arrayMap(x -> x, [0])`.
   * The unreachable branches of `if` and `multiIf` with constant conditions are not looked into, as `x` in `if(1, 0, x)`,
-  * and neither are the arguments of a called lambda that its body does not depend on, as `x` in `f(x)` with `(y -> 0) AS f`.
+  * and neither are the arguments of a called lambda or SQL user defined function that its body does not depend on,
+  * as `x` in `f(x)` with `(y -> 0) AS f`. The expressions of the aliases are looked into, as `v` in `WITH x + 1 AS v`.
   */
 bool QueryAnalyzer::lambdaBodyMayDependOnArgument(const QueryTreeNodePtr & node, const std::string & argument_name, IdentifierResolveScope & scope)
 {
@@ -4708,7 +4730,25 @@ bool QueryAnalyzer::lambdaBodyMayDependOnArgument(const QueryTreeNodePtr & node,
             return false;
 
         if (const auto * identifier_node = current->as<IdentifierNode>())
-            return identifier_node->getIdentifier().front() == name;
+        {
+            const auto & identifier_name = identifier_node->getIdentifier().front();
+            if (identifier_name == name)
+                return true;
+
+            /** An alias is resolved where it is used, so its expression may refer to the argument, as `v` in
+              * `WITH x + 1 AS v SELECT * APPLY (x -> v)`. The nearest scope that defines the alias shadows the parent scopes.
+              */
+            for (const auto * alias_scope = &scope; alias_scope; alias_scope = alias_scope->parent_scope)
+            {
+                for (const auto * aliases : {&alias_scope->aliases, &alias_scope->global_with_aliases})
+                {
+                    auto alias_it = aliases->alias_name_to_expression_node.find(identifier_name);
+                    if (alias_it != aliases->alias_name_to_expression_node.end())
+                        return self(alias_it->second, name, depth + 1);
+                }
+            }
+            return false;
+        }
 
         /// The body of an already resolved lambda refers to its arguments by columns with the lambda as the source.
         if (const auto * column_node = current->as<ColumnNode>())
@@ -4746,7 +4786,13 @@ bool QueryAnalyzer::lambdaBodyMayDependOnArgument(const QueryTreeNodePtr & node,
                 return true;
         }
 
+        /// As in `resolveFunction`, a lambda alias shadows a SQL user defined function.
         auto called = tryResolveIdentifier({Identifier{function_node->getFunctionName()}, IdentifierLookupContext::FUNCTION}, scope).resolved_identifier;
+        if (!called)
+        {
+            if (auto user_defined_function = UserDefinedSQLFunctionFactory::instance().tryGet(function_node->getFunctionName()))
+                called = tryGetLambdaFromUserDefinedSQLFunctions(user_defined_function, scope.context);
+        }
         if (called)
         {
             const auto * called_lambda = called->as<LambdaNode>();
@@ -4847,7 +4893,8 @@ bool QueryAnalyzer::expandMatchersInsideProjectionExpression(QueryTreeNodePtr & 
     std::iota(arguments_order.begin(), arguments_order.end(), 0);
     std::vector<bool> arguments_may_be_unreachable(arguments.size(), false);
 
-    if (!is_lambda_call && (function_node->getFunctionName() == "if" || function_node->getFunctionName() == "multiIf"))
+    const bool is_conditional = !is_lambda_call && (function_node->getFunctionName() == "if" || function_node->getFunctionName() == "multiIf");
+    if (is_conditional)
     {
         /// The conditions are not known here in general, so any argument other than the first one may be unreachable.
         for (size_t i = 1; i < arguments.size(); ++i)
@@ -4882,7 +4929,14 @@ bool QueryAnalyzer::expandMatchersInsideProjectionExpression(QueryTreeNodePtr & 
             /// The nodes produced by the matcher are passed as well, see below.
             for (const auto & matched_node : matched_nodes)
                 markProjectionNodeBeforeMatcher(matched_node.get());
-            expanded_nodes.insert(expanded_nodes.end(), matched_nodes.begin(), matched_nodes.end());
+            /** The arguments of `if` and `multiIf` keep their positions until `resolveFunction` chooses how to resolve them:
+              * it drops an invalid unreachable branch only with the expected number of arguments, as `no_such` in
+              * `if(1, t.*, no_such)`. The list of the matched nodes is spliced into the arguments when they are resolved.
+              */
+            if (is_conditional)
+                expanded_nodes.push_back(list_node);
+            else
+                expanded_nodes.insert(expanded_nodes.end(), matched_nodes.begin(), matched_nodes.end());
             expanded = true;
             return;
         }
@@ -4944,6 +4998,26 @@ bool QueryAnalyzer::expandMatchersInsideProjectionExpression(QueryTreeNodePtr & 
 
             try
             {
+                /** The matchers are expanded and resolved before the rest of the branch, so a branch that `resolveFunction`
+                  * fails to resolve before it reaches a matcher, as `no_such` in `plus(no_such, COLUMNS('c') REPLACE (0 AS c))`,
+                  * would publish the mappings of the matcher. So the whole branch is resolved first in another copy, in the
+                  * order of `resolveFunction`, with the registration of the mappings suppressed.
+                  */
+                if (containsMatcherNode(list_node))
+                {
+                    auto * nearest_query_scope = scope.getNearestQueryScope();
+                    queries_with_suppressed_replace_mappings_registration.push_back(nearest_query_scope ? nearest_query_scope->scope_node.get() : nullptr);
+                    SCOPE_EXIT({ queries_with_suppressed_replace_mappings_registration.pop_back(); });
+
+                    /// The discarded resolution must not consume the `_subquery_N` projection names.
+                    const auto saved_subquery_counter = subquery_counter;
+                    SCOPE_EXIT({ subquery_counter = saved_subquery_counter; });
+
+                    auto validated_copy = list_node->clone();
+                    resolveExpressionNode(validated_copy, scope, false /*allow_lambda_expression*/, false /*allow_table_expression*/);
+                    rollbackProjectionNodesBeforeMatcher(saved_insertions_size);
+                }
+
                 expand_matchers_in_node(list_node_copy, drops_unqualified, expanded_nodes);
             }
             catch (const Exception &)
@@ -5207,8 +5281,13 @@ bool QueryAnalyzer::expandProjectionMatchers(
             continue;
         }
 
-        resolveExpressionNode(node_to_resolve, scope, false /*allow_lambda_expression*/, false /*allow_table_expression*/, false /*ignore_alias*/, true /*allow_niladic_functions*/, true /*is_top_level_projection*/);
+        auto matched_names = resolveExpressionNode(node_to_resolve, scope, false /*allow_lambda_expression*/, false /*allow_table_expression*/, false /*ignore_alias*/, true /*allow_niladic_functions*/, true /*is_top_level_projection*/);
         const auto & matched_nodes = node_to_resolve->as<ListNode &>().getNodes();
+        if (matched_names.size() == matched_nodes.size())
+        {
+            for (size_t i = 0; i < matched_nodes.size(); ++i)
+                projection_names_of_expanded_matcher_nodes.insert_or_assign(matched_nodes[i], std::move(matched_names[i]));
+        }
         expanded_projection_nodes.insert(expanded_projection_nodes.end(), matched_nodes.begin(), matched_nodes.end());
         expanded = true;
     }
@@ -7106,10 +7185,34 @@ void QueryAnalyzer::resolveWindowNodeList(QueryTreeNodePtr & window_node_list, I
 
 NamesAndTypes QueryAnalyzer::resolveProjectionExpressionNodeList(QueryTreeNodePtr & projection_node_list, IdentifierResolveScope & scope)
 {
+    /// See `projection_names_of_expanded_matcher_nodes`.
+    std::vector<std::optional<ProjectionName>> names_of_expanded_matcher_nodes;
+    if (!projection_names_of_expanded_matcher_nodes.empty())
+    {
+        const auto & unresolved_nodes = projection_node_list->as<ListNode &>().getNodes();
+        names_of_expanded_matcher_nodes.resize(unresolved_nodes.size());
+        for (size_t i = 0; i < unresolved_nodes.size(); ++i)
+        {
+            auto name_it = projection_names_of_expanded_matcher_nodes.find(unresolved_nodes[i]);
+            if (name_it != projection_names_of_expanded_matcher_nodes.end())
+                names_of_expanded_matcher_nodes[i] = name_it->second;
+        }
+    }
+
     ProjectionNames projection_names = resolveExpressionNodeList(projection_node_list, scope, false /*allow_lambda_expression*/, false /*allow_table_expression*/, true /*allow_niladic_functions*/, true /*is_top_level_projection*/);
 
     auto projection_nodes = projection_node_list->as<ListNode &>().getNodes();
     size_t projection_nodes_size = projection_nodes.size();
+
+    /// A projection item resolved to a list of nodes shifts the positions, so the names are not taken then.
+    if (names_of_expanded_matcher_nodes.size() == projection_nodes_size && projection_names.size() == projection_nodes_size)
+    {
+        for (size_t i = 0; i < projection_nodes_size; ++i)
+        {
+            if (names_of_expanded_matcher_nodes[i])
+                projection_names[i] = *names_of_expanded_matcher_nodes[i];
+        }
+    }
 
     NamesAndTypes projection_columns;
     projection_columns.reserve(projection_nodes_size);
@@ -10210,10 +10313,11 @@ void QueryAnalyzer::resolveQuery(const QueryTreeNodePtr & query_node, Identifier
               * and a lambda alias shadows a SQL user defined function, as in `resolveFunction`.
               * The provisional map of the lambda aliases holds the aliases of short identifiers as well, as `v AS abs`:
               * such an identifier is looked up as a function name too, so `abs(1)` calls the builtin function if `v`
-              * is an expression alias.
+              * is an expression alias. Only the scope aliases are followed through it: a SQL user defined function is looked up
+              * under the name of the call, so `abs(1)` calls the builtin function with `WITH udf AS abs` as well.
               */
             std::unordered_set<const IQueryTreeNode *> processed_alias_expressions;
-            auto process_alias = [&](this auto && self, const std::string & alias_name, bool is_function_name) -> void
+            auto process_alias = [&](this auto && self, const std::string & alias_name, bool is_function_name, bool is_followed_identifier_alias = false) -> void
             {
                 for (const auto * alias_scope = &scope; alias_scope; alias_scope = alias_scope->parent_scope)
                 {
@@ -10237,7 +10341,7 @@ void QueryAnalyzer::resolveQuery(const QueryTreeNodePtr & query_node, Identifier
                         {
                             const auto * aliased_identifier = lambda_alias_it->second->as<IdentifierNode>();
                             if (is_function_name && aliased_identifier && aliased_identifier->getIdentifier().isShort())
-                                self(aliased_identifier->getIdentifier().getFullName(), /*is_function_name=*/ true);
+                                self(aliased_identifier->getIdentifier().getFullName(), /*is_function_name=*/ true, /*is_followed_identifier_alias=*/ true);
                             else
                                 nodes_to_process.push_back({lambda_alias_it->second.get(), false, true});
                         }
@@ -10247,7 +10351,7 @@ void QueryAnalyzer::resolveQuery(const QueryTreeNodePtr & query_node, Identifier
                         return;
                 }
 
-                if (is_function_name)
+                if (is_function_name && !is_followed_identifier_alias)
                 {
                     if (auto user_defined_function = UserDefinedSQLFunctionFactory::instance().tryGet(alias_name))
                     {

@@ -495,6 +495,13 @@ private:
     /// Global expression node to projection name map
     std::unordered_map<QueryTreeNodePtr, ProjectionName> node_to_projection_name;
 
+    /** The projection names of the nodes produced by the projection matchers expanded in advance under `group_by_use_nulls`,
+      * as `p_c` for `COLUMNS('c') APPLY (x -> toString(x), 'p_')`. Resolving such a node again gives its natural name,
+      * so `resolveProjectionExpressionNodeList` takes the name the matcher gave it, as without `group_by_use_nulls`.
+      * See `expandProjectionMatchers`.
+      */
+    std::unordered_map<QueryTreeNodePtr, ProjectionName> projection_names_of_expanded_matcher_nodes;
+
     IdentifierResolver identifier_resolver; // (ctes_in_resolve_process, node_to_projection_name);
 
     /// Global resolve expression node to projection names map
