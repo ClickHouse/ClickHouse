@@ -1684,6 +1684,9 @@ Field getFieldFromColumnForASTLiteralImpl(const ColumnPtr & column, size_t row, 
             /// JSON has no literal syntax for its values, so the literal is its JSON text, which the receiver parses under
             /// the type. The text of a value with the source (also nested) is the source, as the object is what parsing it
             /// gives.
+            /// TODO: the receiver parses the source under the settings of the query, so an object parsed with other settings
+            /// (e.g. `type_json_skip_invalid_typed_paths`) can differ there or fail to parse. Sending the object together
+            /// with the source would fix it.
             FormatSettings format_settings = getJSONRoundTripFormatSettings({});
             format_settings.json.json_type_use_source = true;
             /// A Unix timestamp is read back by the declared type as the same instant, while local time text is ambiguous

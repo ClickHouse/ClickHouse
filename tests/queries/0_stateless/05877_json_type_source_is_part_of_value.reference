@@ -36,3 +36,8 @@ a default has the JSON text of the default
 {"a":1}
 { "e" : "x" }
 { }
+constants of UNION branches that differ only in the source are different values
+2
+{ "a" : 1 }
+{"a":1}
+2

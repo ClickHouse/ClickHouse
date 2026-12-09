@@ -4,7 +4,8 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
-# SKIP and SKIP REGEXP drop the same paths in text and in binary input.
+# SKIP and SKIP REGEXP drop the same paths in text and in binary input, except that binary input matches regular
+# expressions in full regardless of type_json_use_partial_match_to_skip_paths_by_regexp.
 function check()
 {
     # Binary JSON is read back only as the type it is written with, so typed paths are written as typed.
@@ -38,9 +39,17 @@ SELECT CAST('{\"ab\" : 5, \"ac\" : 6}'::JSON AS JSON(ab UInt32, SKIP REGEXP '^a'
 SELECT CAST('{\"ab\" : 5, \"ac\" : 6}'::JSON(ab UInt32) AS JSON(ab UInt32, SKIP REGEXP '^a'));
 SELECT CAST('{\"ab\" : 5, \"ac\" : 6}'::JSON(max_dynamic_paths=0) AS JSON(ab UInt32, SKIP REGEXP '^a'));"
 
-echo "regular expressions match partially or fully by the setting"
+echo "regular expressions match partially or fully by the setting in text, fully in binary input"
 check "JSON(SKIP REGEXP 'b')" '{"ab" : 1, "c" : 2}' "--type_json_use_partial_match_to_skip_paths_by_regexp=1"
 check "JSON(SKIP REGEXP 'b')" '{"ab" : 1, "c" : 2}' "--type_json_use_partial_match_to_skip_paths_by_regexp=0"
+
+echo "a value parsed with full matching keeps its paths in an aggregate state and in Dynamic read with default settings"
+$CLICKHOUSE_LOCAL --type_json_use_partial_match_to_skip_paths_by_regexp=0 -q "
+SELECT JSONAllPaths(finalizeAggregation(CAST(unhex(hex(anyState(j))), 'AggregateFunction(any, JSON(SKIP REGEXP \'^a\'))')))
+FROM (SELECT materialize('{\"ab\" : 1}'::JSON(SKIP REGEXP '^a')) AS j);
+SELECT JSONAllPaths(finalizeAggregation(CAST(unhex(hex(groupArrayInsertAtState(j, 0))), 'AggregateFunction(groupArrayInsertAt, JSON(SKIP REGEXP \'^a\'), UInt8)'))[1])
+FROM (SELECT materialize('{\"ab\" : 1}'::JSON(SKIP REGEXP '^a')) AS j);
+SELECT d, isDynamicElementInSharedData(d) FROM (SELECT materialize('{\"ab\" : 1}'::JSON(SKIP REGEXP '^a'))::Dynamic(max_types=0) AS d);"
 
 echo "the limit on the number of paths of an object in binary input"
 $CLICKHOUSE_LOCAL -q "SELECT '{\"a\" : 1, \"b\" : 2, \"c\" : 3}'::JSON FORMAT RowBinary" \

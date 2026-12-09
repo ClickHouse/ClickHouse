@@ -17,7 +17,7 @@ JSON(SKIP REGEXP '^a$')
 a typed path is never skipped
 JSON(ab UInt32, SKIP REGEXP '^a') --type_json_use_partial_match_to_skip_paths_by_regexp=1
 {"ab":5}
-{"ab":5}
+{"ab":5,"ac":6}
 {"ab":5}
 JSON(a.b UInt32, SKIP REGEXP '^a$')
 {"a":{"b":1},"x":3}
@@ -27,13 +27,17 @@ a typed path is never skipped by a conversion between JSON types
 {"ab":5}
 {"ab":5}
 {"ab":5}
-regular expressions match partially or fully by the setting
+regular expressions match partially or fully by the setting in text, fully in binary input
 JSON(SKIP REGEXP 'b') --type_json_use_partial_match_to_skip_paths_by_regexp=1
 {"c":2}
-{"c":2}
+{"ab":1,"c":2}
 JSON(SKIP REGEXP 'b') --type_json_use_partial_match_to_skip_paths_by_regexp=0
 {"ab":1,"c":2}
 {"ab":1,"c":2}
+a value parsed with full matching keeps its paths in an aggregate state and in Dynamic read with default settings
+['ab']
+['ab']
+{"ab":1}	true
 the limit on the number of paths of an object in binary input
 TOO_LARGE_ARRAY_SIZE
 a typed path inside a skipped path is not allowed, a path with the same prefix is

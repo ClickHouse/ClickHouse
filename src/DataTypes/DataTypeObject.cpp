@@ -1715,6 +1715,13 @@ only the text is written, and with
 the text is read and parsed. To read `RowBinary` data written by a `JSON` type without the source into a type with
 the source, write it with `output_format_binary_write_json_as_string = 1`.
 
+A constant value with the source that is sent to remote servers in a distributed query (for example the result of
+a scalar subquery) is sent as its stored text and parsed there again under the settings of the query. If the value
+was parsed with other settings, for example with
+[type_json_skip_invalid_typed_paths](/reference/settings/formats/type-json#type_json_skip_invalid_typed_paths) or
+[input_format_json_try_infer_numbers_from_strings](/reference/settings/formats/input-format#input_format_json_try_infer_numbers_from_strings),
+a remote server can get a different object than the initiator or fail to parse the text.
+
 <Note>
 Adding or removing the `with_source` parameter with `ALTER TABLE ... MODIFY COLUMN` always rewrites the
 data of existing parts, because it changes the set of sub-columns stored in a part.

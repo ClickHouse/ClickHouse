@@ -51,3 +51,8 @@ SELECT firstNonDefault(materialize('{ }'::JSON(with_source=1)), '{"a":1}'::JSON(
 SELECT firstNonDefault(materialize('{}'::JSON(with_source=1)), '{"a":1}'::JSON(with_source=1)).__source;
 SELECT firstNonDefault(materialize('{ "e" : "x" }'::JSON(with_source=1, e Enum8('x' = 1, 'y' = 2))), '{"e":"y"}'::JSON(with_source=1, e Enum8('x' = 1, 'y' = 2))).__source;
 SELECT tupleElement(tupleElement(firstNonDefault(materialize(tuple('{ }'::JSON(with_source=1))), tuple('{"a":1}'::JSON(with_source=1))), 1), '__source');
+
+SELECT 'constants of UNION branches that differ only in the source are different values';
+SELECT count() FROM (SELECT '{"a":1}'::JSON(with_source=1) AS j UNION DISTINCT SELECT '{ "a" : 1 }'::JSON(with_source=1) AS j);
+SELECT j.__source FROM (SELECT '{"a":1}'::JSON(with_source=1) AS j UNION ALL SELECT '{ "a" : 1 }'::JSON(with_source=1) AS j) ORDER BY j.__source;
+SELECT count() FROM (SELECT ['{"a":1}'::JSON(with_source=1)] AS j UNION DISTINCT SELECT ['{ "a" : 1 }'::JSON(with_source=1)] AS j);

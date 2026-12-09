@@ -1450,7 +1450,8 @@ void SerializationObject::deserializeBinary(Field & field, ReadBuffer & istr, co
         {
             it->second->deserializeBinary(object[path], istr, settings);
         }
-        else if (!paths_to_skip->shouldSkip(path, settings.json.type_json_use_partial_match_to_skip_paths_by_regexp, /*check_parents=*/ true))
+        /// Full match regardless of the setting, see `deserializeBinary` of a column.
+        else if (!paths_to_skip->shouldSkip(path, /*partial_match_regexps=*/ false, /*check_parents=*/ true))
         {
             dynamic_serialization->deserializeBinary(object[path], istr, settings);
         }
@@ -1583,9 +1584,11 @@ void SerializationObject::deserializeBinary(IColumn & col, ReadBuffer & istr, co
             String path;
             readStringBinaryGrowing(path, istr);
             checkPathIsNotReserved(path);
-            /// Typed paths are never skipped.
+            /// Typed paths are never skipped. Regexps are matched in full regardless of the setting: binary data
+            /// often holds values already parsed under the type (aggregate states, `Dynamic`) and is read with
+            /// default settings, and full matching never skips a path that parsing under either mode kept.
             if (typed_paths_serializations.contains(path)
-                || !paths_to_skip->shouldSkip(path, settings.json.type_json_use_partial_match_to_skip_paths_by_regexp, /*check_parents=*/ true))
+                || !paths_to_skip->shouldSkip(path, /*partial_match_regexps=*/ false, /*check_parents=*/ true))
             {
                 /// Check if we have this path in typed paths.
                 if (auto typed_it = typed_paths_serializations.find(path); typed_it != typed_paths_serializations.end())
