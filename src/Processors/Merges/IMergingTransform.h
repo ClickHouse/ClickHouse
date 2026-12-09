@@ -75,6 +75,8 @@ protected:
     UInt64 last_forwarded_query_result_preview = 0;
 
     void acceptQueryResultPreview(Chunk chunk);
+    /// Pushes the pending preview to the output if the output can take it.
+    void tryPushPendingQueryResultPreview();
 
 private:
     struct InputState

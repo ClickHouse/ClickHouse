@@ -87,6 +87,16 @@ void IMergingTransformBase::acceptQueryResultPreview(Chunk chunk)
     pending_query_result_preview = std::move(chunk);
 }
 
+void IMergingTransformBase::tryPushPendingQueryResultPreview()
+{
+    auto & output = outputs.front();
+    if (!pending_query_result_preview || output.isFinished() || !output.canPush())
+        return;
+
+    last_forwarded_query_result_preview = getQueryResultPreviewSequenceNumber(pending_query_result_preview);
+    output.push(std::move(pending_query_result_preview));
+}
+
 bool IMergingTransformBase::tryInitializeInput(size_t input_num)
 {
     auto & input_state = input_states[input_num];
@@ -112,6 +122,8 @@ bool IMergingTransformBase::tryInitializeInput(size_t input_num)
     if (isQueryResultPreview(chunk))
     {
         acceptQueryResultPreview(std::move(chunk));
+        /// Push it right away: the next `prepare` may come only with the next event of this input.
+        tryPushPendingQueryResultPreview();
         input.setNeeded();
         return false;
     }
@@ -239,19 +251,11 @@ IProcessor::Status IMergingTransformBase::prepareImpl(const UpdatedInputPorts * 
     bool is_port_full = !output.canPush();
 
     /// Push if has data.
-    bool pushed_output_chunk = false;
     if ((state.output_chunk || !state.output_chunk.getChunkInfos().empty()) && !is_port_full)
-    {
         output.push(std::move(state.output_chunk));
-        pushed_output_chunk = true;
-    }
 
     /// An out-of-band query result preview forwarded from one of the inputs (see `QueryResultPreview.h`).
-    if (pending_query_result_preview && !is_port_full && !pushed_output_chunk)
-    {
-        last_forwarded_query_result_preview = getQueryResultPreviewSequenceNumber(pending_query_result_preview);
-        output.push(std::move(pending_query_result_preview));
-    }
+    tryPushPendingQueryResultPreview();
 
     if (!is_initialized)
         return prepareInitializeInputs(updated_inputs);
@@ -324,6 +328,8 @@ IProcessor::Status IMergingTransformBase::prepareImpl(const UpdatedInputPorts * 
             if (isQueryResultPreview(pulled_chunk))
             {
                 acceptQueryResultPreview(std::move(pulled_chunk));
+                /// Push it right away: the next `prepare` may come only with the next event of this input.
+                tryPushPendingQueryResultPreview();
                 input.setNeeded();
                 return Status::NeedData;
             }
