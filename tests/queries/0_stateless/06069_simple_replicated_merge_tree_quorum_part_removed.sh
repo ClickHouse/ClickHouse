@@ -27,6 +27,13 @@ insert_pid=$!
 
 while [[ $($CLICKHOUSE_CLIENT -q "SELECT count() FROM r1") != 1 ]]
 do
+    # The INSERT waits for the quorum: if it has finished before its row is visible, it has failed.
+    if ! kill -0 $insert_pid 2>/dev/null
+    then
+        echo "The INSERT has finished before its row is visible"
+        cat "$CLICKHOUSE_TMP/insert_result_$CLICKHOUSE_DATABASE"
+        exit 1
+    fi
     sleep 0.1
 done
 

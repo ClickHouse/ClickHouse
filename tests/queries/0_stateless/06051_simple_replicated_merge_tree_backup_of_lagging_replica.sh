@@ -14,6 +14,9 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 BACKUP_NAME="${CLICKHOUSE_TEST_UNIQUE_NAME}"
 
+# If a query fails, the client stops before it disables the fail point: disable it on exit.
+trap '$CLICKHOUSE_CLIENT -q "SYSTEM DISABLE FAILPOINT simple_replicated_merge_tree_postpone_applying_metadata"' EXIT
+
 $CLICKHOUSE_CLIENT --enable_simple_replicated_merge_tree 1 -q "
     DROP TABLE IF EXISTS r1 SYNC;
     DROP TABLE IF EXISTS r2 SYNC;

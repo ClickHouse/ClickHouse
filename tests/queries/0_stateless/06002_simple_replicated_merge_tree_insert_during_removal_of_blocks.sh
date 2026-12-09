@@ -47,7 +47,7 @@ $CLICKHOUSE_CLIENT -q "
 
     SYSTEM DISABLE FAILPOINT $FAILPOINT_RANGES;
     SYSTEM DISABLE FAILPOINT $FAILPOINT_BLOCKS;
-"
+" || exit 1 # The trap releases the paused query, otherwise the wait below would never finish.
 
 wait
 
