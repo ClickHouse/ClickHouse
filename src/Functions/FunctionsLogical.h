@@ -210,7 +210,8 @@ public:
         return name == NameAnd::name || name == NameOr::name;
     }
 
-    [[nodiscard]] bool isNoExcept() const override { return true; }
+    /// The logical functions accept only numbers, so the result is defined for any input values.
+    [[nodiscard]] std::optional<bool> canThrowIfKnown(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
     template <bool with_profile>
     [[nodiscard]] ColumnPtr executeShortCircuit(
         ColumnsWithTypeAndName & arguments,
@@ -339,6 +340,9 @@ public:
     [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
 
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
+
+    /// `not` accepts only numbers, so the result is defined for any input values.
+    [[nodiscard]] std::optional<bool> canThrowIfKnown(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
 
     [[nodiscard]] bool isNameInsensitive() const override { return true; }
 

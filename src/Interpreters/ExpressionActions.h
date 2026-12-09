@@ -64,10 +64,12 @@ public:
         /// won't be executed and will be stored with it's arguments in ColumnFunction with isShortCircuitArgument() = true.
         bool is_lazy_executed;
 
-        /// True if neither the function of this action nor any of its descendants can throw an exception on
-        /// invalid input values. As a counterexample, `divide(1, 0)` throws, so lazy execution of such an
+        /// True if executing this action on more rows than the static short-circuit schedule does changes nothing but
+        /// the time (see `canBeExecutedOnMoreRows`): none of its lazily executed functions can throw an exception for
+        /// the argument types (`canThrow`), is stateful, has observable side effects or is not deterministic in the
+        /// scope of the query. As a counterexample, `intDiv(1, x)` throws for `x = 0`, so lazy execution of such an
         /// action must never be turned off - it protects the rows which are filtered out by short circuit.
-        bool is_no_except = false;
+        bool can_be_executed_eagerly = false;
 
         /// Positions in `ExpressionActions::actions` of the actions which use the result of this action.
         std::vector<size_t> parents_actions_pos;

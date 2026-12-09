@@ -301,13 +301,6 @@ public:
     /// sample_columns should contain data types of arguments and values of constants, if relevant.
     virtual ExecutableFunctionPtr prepare(const ColumnsWithTypeAndName & arguments) const = 0;
 
-    /// Whether `execute` never throws an exception because of invalid input values. For example,
-    /// `modulo(a, b)` throws when `b` is zero, so it is not "no except". This does not include the
-    /// exceptions for invalid argument types, which are thrown before the execution.
-    /// It is a stricter notion than `IExecutableFunction::canThrow`, which is currently derived from
-    /// `isSuitableForShortCircuitArgumentsExecution` and is also true for the functions which are merely expensive.
-    virtual bool isNoExcept() const { return false; }
-
 #if USE_EMBEDDED_COMPILER
     virtual ColumnNumbers getArgumentsThatDontParticipateInCompilation(const DataTypes & /*types*/) const { return {}; }
 
@@ -875,7 +868,6 @@ public:
     /// See `IFunctionBase::isExpensive`.
     [[nodiscard]] virtual bool isExpensive() const { return false; }
     [[nodiscard]] virtual bool isSpatialPredicate() const { return false; }
-    [[nodiscard]] virtual bool isNoExcept() const { return false; }
 
     using ShortCircuitSettings = IFunctionBase::ShortCircuitSettings;
     virtual bool isShortCircuit(ShortCircuitSettings & /*settings*/, size_t /*number_of_arguments*/) const { return false; }

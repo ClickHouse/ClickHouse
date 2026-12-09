@@ -486,15 +486,6 @@ static UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> processShortCirc
     return lazy_executed_nodes;
 }
 
-/// True if the function of the node (if any) is deterministic and cannot throw an exception on invalid input values.
-/// The descendants are checked separately.
-static bool isSafeForEagerExecutionNode(const ActionsDAG::Node * node)
-{
-    if (node->type != ActionsDAG::ActionType::FUNCTION)
-        return true;
-    return node->function_base->isNoExcept() && node->function_base->isDeterministic();
-}
-
 /// Can the node be executed on more rows than it is executed on now, with no difference but the time?
 /// The nodes that are not executed lazily are executed on all rows already. For a lazily executed node,
 /// all functions that are executed lazily must be unable to throw, be stateless, have no observable side effects
@@ -597,6 +588,7 @@ void ExpressionActions::linearizeActions(
         data.push_back({.node = &node});
 
     std::unordered_map<const Node *, bool> has_order_sensitive_functions_cache;
+    std::unordered_map<const Node *, bool> can_be_executed_on_more_rows_cache;
 
     /// There are independent queues for arrayJoin and other actions.
     /// We delay creation of arrayJoin as long as we can, so that they will be executed closer to end.
@@ -670,11 +662,10 @@ void ExpressionActions::linearizeActions(
 
         node_to_action_pos[node] = actions.size();
         auto & action = actions.emplace_back(Action{node, arguments, free_position, lazy_executed_nodes.contains(node), false, {}});
-        /// `is_no_except` is only used by AdaptiveExpressionActions, so do not pay for it when the adaptive mode is disabled.
-        /// The actions of the arguments are already created (the order is topological), so the result for the
-        /// descendants is taken from them: every node is checked once, even if it is shared by many parents.
-        action.is_no_except = settings.enable_adaptive_short_circuit_lazy_execution && isSafeForEagerExecutionNode(node)
-            && std::ranges::all_of(node->children, [&](const Node * child) { return actions[node_to_action_pos.at(child)].is_no_except; });
+        /// `can_be_executed_eagerly` is only used by AdaptiveExpressionActions, so do not pay for it when the adaptive mode
+        /// is disabled. The cache is shared by all nodes, so every node is checked once, even if it is shared by many parents.
+        action.can_be_executed_eagerly = settings.enable_adaptive_short_circuit_lazy_execution
+            && canBeExecutedOnMoreRows(node, lazy_executed_nodes, can_be_executed_on_more_rows_cache);
         if (reorderable_short_circuit_arguments.contains(node))
             action.short_circuit_argument_statistics = std::make_shared<ShortCircuitArgumentStatistics>();
         if (auto it = short_circuit_eager_arguments.find(node); it != short_circuit_eager_arguments.end())
@@ -1449,7 +1440,7 @@ ExpressionActionsPtr ExpressionActions::create(
     std::shared_ptr<const ActionsDAG> * uncompiled_actions_dag)
 {
     ExpressionActions actions(std::move(actions_dag_), settings_, project_inputs_, uncompiled_actions_dag);
-    /// `is_no_except` is computed only when the adaptive mode is enabled, so this is false otherwise. Without such
+    /// `can_be_executed_eagerly` is computed only when the adaptive mode is enabled, so this is false otherwise. Without such
     /// an action the adaptive instance can never change the schedule, and profiling the functions would be a pure loss.
     if (actions.hasSwitchableLazyActions())
         return std::make_shared<AdaptiveExpressionActions>(std::move(actions));
@@ -1459,7 +1450,7 @@ ExpressionActionsPtr ExpressionActions::create(
 
 bool ExpressionActions::hasSwitchableLazyActions() const
 {
-    return std::ranges::any_of(actions, [](const Action & action) { return action.is_lazy_executed && action.is_no_except; });
+    return std::ranges::any_of(actions, [](const Action & action) { return action.is_lazy_executed && action.can_be_executed_eagerly; });
 }
 
 
@@ -1757,9 +1748,9 @@ void AdaptiveExpressionActions::identifyNonBeneficialLazyActions() const
         if (!action.is_lazy_executed)
             continue;
 
-        /// We leave the action unchanged if its function throws an exception for invalid inputs: the rows
-        /// which are filtered out by the short circuit may contain exactly such inputs.
-        if (!action.is_no_except)
+        /// We leave the action unchanged if executing it on more rows can change anything but the time, for
+        /// example if it can throw an exception: the rows filtered out by the short circuit may contain exactly such inputs.
+        if (!action.can_be_executed_eagerly)
             continue;
 
         auto & state = action_states[i];
