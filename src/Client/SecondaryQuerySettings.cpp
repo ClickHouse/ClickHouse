@@ -43,6 +43,7 @@ struct ParallelReplicasFollowerSetting
 };
 
 /// The settings with which a follower plans its part of a task-based parallel replicas read.
+/// A replica compares all of them, also the ones the initiator did not pass, so changing the list needs a new protocol revision.
 constexpr std::array<ParallelReplicasFollowerSetting, 12> parallel_replicas_follower_settings{{
     {"enable_parallel_replicas", FollowerSettingComparison::ENABLED},
     {"max_parallel_replicas", FollowerSettingComparison::MORE_THAN_ONE},

@@ -2,6 +2,8 @@
 # settings constraints of its user do not allow them, it fails the query instead of reading with other settings.
 # The replicas of every cluster are this server itself, reached as 127.0.0.2 and 127.0.0.3 by another user.
 
+import uuid
+
 import pytest
 
 from helpers.cluster import ClickHouseCluster
@@ -46,9 +48,22 @@ def start_cluster():
         cluster.shutdown()
 
 
-def run(query, cluster_name, **settings):
+def run(query, cluster_name, query_id=None, **settings):
     return node.query(
-        query, settings={**PARALLEL_REPLICAS, "max_parallel_replicas": 2, "cluster_for_parallel_replicas": cluster_name, **settings}
+        query,
+        settings={**PARALLEL_REPLICAS, "max_parallel_replicas": 2, "cluster_for_parallel_replicas": cluster_name, **settings},
+        query_id=query_id or str(uuid.uuid4()),
+    )
+
+
+# The replicas that finished `query_id`. The initiator cancels a replica that is left when the read of the one-part table `t`
+# is complete, so a coordinated read of `t` has 1 or 2.
+def followers(query_id):
+    node.query("SYSTEM FLUSH LOGS query_log")
+    return int(
+        node.query(
+            f"SELECT count() FROM system.query_log WHERE initial_query_id = '{query_id}' AND NOT is_initial_query AND type = 'QueryFinish'"
+        )
     )
 
 
@@ -105,25 +120,38 @@ def test_readonly_replica_user_with_local_plan():
 
 def test_replica_takes_initiator_defaults():
     # The initiator does not change `max_parallel_replicas`, the profile of the replica user does.
-    assert node.query(COUNT_AND_SUM, settings={**PARALLEL_REPLICAS, "cluster_for_parallel_replicas": "max1_pr"}) == "1000\t499500\n"
+    query_id = str(uuid.uuid4())
+    assert (
+        node.query(COUNT_AND_SUM, settings={**PARALLEL_REPLICAS, "cluster_for_parallel_replicas": "max1_pr"}, query_id=query_id)
+        == "1000\t499500\n"
+    )
+    assert followers(query_id) in (1, 2)
 
 
 def test_nested_settings_do_not_change_topology():
-    assert run("SELECT count(), sum(k) FROM (SELECT k FROM t SETTINGS parallel_replicas_local_plan = 1)", "rw_pr") == "1000\t499500\n"
+    query_id = str(uuid.uuid4())
+    query = "SELECT count(), sum(k) FROM (SELECT k FROM t SETTINGS parallel_replicas_local_plan = 1)"
+    assert run(query, "rw_pr", query_id=query_id) == "1000\t499500\n"
+    assert followers(query_id) in (1, 2)
 
 
 @pytest.mark.parametrize("plan_based", [0, 1])
 def test_plain_replica_user(plan_based):
-    assert run(COUNT_AND_SUM, "rw_pr", parallel_replicas_plan_based=plan_based) == "1000\t499500\n"
-    assert run(IN_SUBQUERY, "rw_pr", parallel_replicas_plan_based=plan_based) == "500\t124750\n"
+    for query, result in ((COUNT_AND_SUM, "1000\t499500\n"), (IN_SUBQUERY, "500\t124750\n")):
+        query_id = str(uuid.uuid4())
+        assert run(query, "rw_pr", query_id=query_id, parallel_replicas_plan_based=plan_based) == result
+        assert followers(query_id) in (1, 2)
 
 
 def test_readonly_replica_user_without_parallel_replicas():
-    assert run(COUNT_AND_SUM, "ro_pr", enable_parallel_replicas=0) == "1000\t499500\n"
+    query_id = str(uuid.uuid4())
+    assert run(COUNT_AND_SUM, "ro_pr", query_id=query_id, enable_parallel_replicas=0) == "1000\t499500\n"
+    assert followers(query_id) == 0
 
 
 def test_readonly_replica_user_reads_object_storage_tasks():
     # The replicas of a cluster table function take tasks from the initiator, not from a coordinator: they are not checked.
+    query_id = str(uuid.uuid4())
     assert (
         node.query(
             "SELECT count(), sum(c1) FROM ice",
@@ -134,6 +162,8 @@ def test_readonly_replica_user_reads_object_storage_tasks():
                 "parallel_replicas_local_plan": 0,
                 "cluster_for_parallel_replicas": "ro_pr",
             },
+            query_id=query_id,
         )
         == "200\t19900\n"
     )
+    assert followers(query_id) == 2
