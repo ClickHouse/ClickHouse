@@ -5,13 +5,18 @@
 #include <Client/ConnectionPoolWithFailover.h>
 #include <Common/OpenTelemetryTraceContext.h>
 #include <Common/UniqueLock.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Core/SettingsEnums.h>
 #include <Core/UUID.h>
 #include <Interpreters/ClientInfo.h>
+#include <IO/Progress.h>
+#include <Common/TimerDescriptor.h>
 #include <Storages/IStorage_fwd.h>
 #include <Interpreters/StorageID.h>
 #include <sys/types.h>
 #include <atomic>
+#include <chrono>
+#include <condition_variable>
 
 
 namespace DB
@@ -247,6 +252,11 @@ public:
 
     void setDistributedFanout(size_t total_connections) { distributed_fanout = total_connections; }
 
+    /// Opt in to network-error retries (`distributed_query_retries`). Default is off: only proven
+    /// read-only paths may enable this, and the executor must have a `ConnectionPoolWithFailover`
+    /// to reacquire the connections from (the retry is silently impossible otherwise).
+    void enableQueryRetries() { allow_query_retry = true; }
+
     /// The header is the structure of the result of the remote query: the blocks received are adapted to it,
     /// and a header with no columns means a result whose rows carry no values. A caller that does not know
     /// the structure passes no header (`nullptr`) and gets the blocks as the remote server sends them.
@@ -351,6 +361,8 @@ private:
       */
     mutable std::mutex was_cancelled_mutex;
     bool was_cancelled TSA_GUARDED_BY(was_cancelled_mutex) = false;
+    /// Notified when `was_cancelled` is set, to interrupt the wait before a retry after a network error.
+    std::condition_variable retry_backoff_cv;
 
     /// Set by `cancel` and `finish` before they take `was_cancelled_mutex`, which is held while the task iterator
     /// chooses a task, so that it can stop waiting for one.
@@ -407,6 +419,12 @@ private:
 
     PoolMode pool_mode = PoolMode::GET_MANY;
     StorageID main_table = StorageID::createEmpty();
+
+    /// The failover pool the connections are taken from, if any. Used to reacquire the connections
+    /// for a retry after a network error and to penalize the replica whose established connection
+    /// failed, so that the retry prefers another replica even under deterministic `load_balancing`
+    /// policies. A retry is impossible without it.
+    ConnectionPoolWithFailoverPtr failover_pool;
 
     LoggerPtr log = getLogger("RemoteQueryExecutor");
 
@@ -487,6 +505,83 @@ private:
     /// Record the fragment as failed, from a `SCOPE_FAIL` at the entry points of the executor
     /// Takes the lock itself: declare the `SCOPE_FAIL` before the `LockAndBlocker` of the entry point.
     void failFragmentSpan() noexcept;
+
+
+    /// Acquire the connections for the query from a failover pool according to `pool_mode`,
+    /// `main_table`, `priority_func` and the `use_hedged_requests` setting.
+    std::unique_ptr<IConnections> createConnectionsFromPool(
+        const ConnectionPoolWithFailoverPtr & pool, const ThrottlerPtr & throttler, AsyncCallback async_callback);
+
+    /// `sendQuery` without the retries after network errors.
+    void sendQueryOnce(ClientInfo::QueryKind query_kind = ClientInfo::QueryKind::SECONDARY_QUERY, AsyncCallback async_callback = {});
+
+    ReadResult readImpl();
+    ReadResult readAsyncImpl();
+
+    /// Whether a retry after a network error may still happen if a network error occurs now
+    /// (regardless of any particular exception), according to the `distributed_query_retries` setting.
+    bool mayRetryAfterNetworkError() const TSA_REQUIRES(was_cancelled_mutex);
+
+    /// If the query may be sent again after the network error `e`, drop the failed connections and
+    /// reset the executor state so that the next attempt re-sends the query (possibly to another
+    /// replica), and return true. The check and the reset are done under `was_cancelled_mutex`, so
+    /// that they do not race with a concurrent `finish` or `cancel`. Does not wait for the retry
+    /// interval: see `waitBeforeRetry` and `startRetryBackoff`.
+    bool tryPrepareRetryAfterNetworkError(const Exception & e);
+
+    /// Block the current thread for the retry interval, or until the executor is cancelled.
+    void waitBeforeRetry();
+
+#if defined(OS_LINUX) || defined(OS_DARWIN)
+    /// Arm `retry_backoff_timer` for the retry interval and return its descriptor, so that the
+    /// asynchronous reading waits for the retry without blocking a thread of the pipeline executor,
+    /// which may be needed by another source (e.g. a healthy shard that can satisfy a `LIMIT`).
+    /// Returns -1 if there is nothing to wait for.
+    int startRetryBackoff();
+
+    /// The descriptor to wait for if the retry interval started by `startRetryBackoff` has not
+    /// elapsed yet, otherwise -1 (and the timer is disarmed).
+    int getPendingRetryBackoffDescriptor() TSA_REQUIRES(was_cancelled_mutex);
+
+    /// Fires when the retry interval elapses, or right away when the executor is cancelled.
+    std::unique_ptr<TimerDescriptor> retry_backoff_timer TSA_GUARDED_BY(was_cancelled_mutex);
+    std::chrono::steady_clock::time_point retry_backoff_deadline TSA_GUARDED_BY(was_cancelled_mutex);
+    bool retry_backoff_armed TSA_GUARDED_BY(was_cancelled_mutex) = false;
+#endif
+
+    /// The indices (in `failover_pool`) of the replicas whose established connections failed with a
+    /// network error. A retry tries them last, see `tryPrepareRetryAfterNetworkError`.
+    VectorWithMemoryTracking<size_t> failed_replica_indices;
+
+    /// Report the progress accumulated in `deferred_progress` and reset it.
+    void flushDeferredProgress();
+
+    /// Report the progress accumulated in `deferred_progress` and reset it, and close the retry
+    /// window: the work reported by the remote server will not be replayed by a retry.
+    void finishRetryWindow();
+
+    /// How many retries after a network error were done so far, see `distributed_query_retries`.
+    size_t network_error_retries_count = 0;
+
+    bool allow_query_retry = false;
+
+    /** Whether a packet carrying the final statistics of the query (`Totals`, `Extremes` or
+      * `ProfileInfo`) was received. Such packets are sent by the remote server in the suffix of a
+      * successful query, even if it returned no rows, and they are forwarded to the initiator's
+      * pipeline right away. `ProfileInfo` in particular is accumulated by `RemoteSource`, so a
+      * retry after it has been forwarded would double-count `rows_before_limit` and
+      * `rows_before_aggregation`.
+      */
+    bool got_final_metadata_from_replica = false;
+
+    /** Progress received from the remote server while a retry after a network error is still
+      * possible. It is deferred until a retry becomes impossible (the first data block, an
+      * exception, the end of the stream, or `finish()`), and dropped only when a retry is
+      * committed by a successful re-send in `sendQueryUnlocked`. Dropping it earlier would lose
+      * real work if `finish()` then prevents the resend. Reporting a failed attempt that is later
+      * replayed would double-count rows and bytes in the read limits and quotas on the initiator.
+      */
+    Progress deferred_progress;
 };
 
 ThrottlerPtr getThrottler(const ContextPtr & context);
