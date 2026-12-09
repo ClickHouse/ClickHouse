@@ -4,6 +4,7 @@
 
 -- A MySQL, PostgreSQL or MongoDB table stores the value that an expression argument had at CREATE, because ATTACH and
 -- a restart load the stored definition again. None of these tables connects to its server when it is created.
+-- A secret argument stays as written, see 06065_external_engine_secret_argument_as_written.
 
 SET use_hive_partitioning = 1;
 
@@ -25,15 +26,6 @@ SELECT name, create_table_query FROM system.tables WHERE database = currentDatab
 
 SELECT 'secrets shown', count() FROM system.tables
 WHERE database = currentDatabase() AND create_table_query LIKE '%' || 'SEC' || 'RET' || '%';
-
--- The TLS arguments of MySQL are secrets that SHOW CREATE hides, so ATTACH checks them: it loads the stored
--- definition again, and a passphrase without a client certificate or key is rejected.
-CREATE TABLE t_mysql_tls (x UInt8) ENGINE = MySQL('127.0.0.1:3306', 'd', 'a', 'u', 'p',
-    ssl_cert_pem = if(getSetting('use_hive_partitioning'), 'CERT', ''), ssl_key_passphrase = 'pass');
-DETACH TABLE t_mysql_tls;
-SET use_hive_partitioning = 0;
-ATTACH TABLE t_mysql_tls;
-SELECT 'attached', count() FROM system.tables WHERE database = currentDatabase() AND name = 't_mysql_tls';
 
 -- A function of the server or of the query is evaluated too: the ATTACH below has no client headers and does not allow
 -- getClientHTTPHeader.
@@ -57,4 +49,3 @@ DROP TABLE t_mysql_identifier;
 DROP TABLE t_mysql_subquery;
 DROP TABLE t_mysql_server;
 DROP TABLE t_table_function;
-DROP TABLE t_mysql_tls;

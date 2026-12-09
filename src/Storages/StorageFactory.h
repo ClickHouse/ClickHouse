@@ -226,6 +226,11 @@ bool isReplayedTableDefinition(LoadingStrictnessLevel mode, const ASTCreateQuery
 /// A `CREATE` or full `ATTACH`, also on other `Replicated` replicas; not a reload, recovery or `RESTORE` (it rejects a changed definition).
 bool isNewTableDefinition(const StorageFactory::Arguments & args);
 
+/// Puts the arguments of `definition_args`, a copy of the engine arguments of a new table where the engine stored the literals that
+/// expressions evaluated to, into the definition, except the ones hidden when it is formatted (`findSecretArguments`): a computed
+/// password stays as written.
+void storeEngineArguments(const StorageFactory::Arguments & args, const ASTs & definition_args);
+
 /// Rejects columns that conflict with the virtual columns of the storage. Engines that know their virtual columns
 /// from the definition call it before construction, so that a rejected definition leaves no state behind.
 void validateColumnsAgainstVirtuals(
