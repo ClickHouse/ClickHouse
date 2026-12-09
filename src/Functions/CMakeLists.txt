@@ -61,6 +61,7 @@ set(DBMS_FUNCTIONS
     extractKeyValuePairs.cpp # KeyValuePairExtractor (Used by HivePartitioningUtils.cpp)
     indexHint.cpp # FunctionIndexHint::createImplied, FunctionIndexHint::tryGet (Used by LogicalExpressionOptimizerPass.cpp, ActionsDAG.cpp, filterPushDown.cpp...)
     FunctionStreamColumnAccessor.cpp # FunctionStreamColumnAccessor (Used by resolveFunction.cpp, StreamColumnsUtils.cpp)
+    formatRow.cpp # tryGetFormatRowArgumentNames (Used by ActionsDAG.cpp)
 )
 extract_into_parent_list(clickhouse_functions_sources dbms_sources ${DBMS_FUNCTIONS})
 extract_into_parent_list(clickhouse_functions_headers dbms_headers
