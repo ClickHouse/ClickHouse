@@ -53,6 +53,7 @@ ActionsDAG buildWatermarkActionsDAG(
     collectSourceColumns(expression, planner_context, /*keep_alias_columns=*/false);
 
     auto [dag, _] = buildActionsDAGFromExpressionNode(expression, header.getColumnsWithTypeAndName(), planner_context, {});
+    dag.removeUnusedActions();
     return std::move(dag);
 }
 

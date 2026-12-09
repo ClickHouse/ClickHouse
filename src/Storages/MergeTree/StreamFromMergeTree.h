@@ -21,6 +21,7 @@ public:
         size_t num_streams_);
 
     [[nodiscard]] String getName() const override;
+    [[nodiscard]] QueryPlanStepPtr clone() const override;
     void initializePipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings & settings) override;
     void applyFilters(ActionDAGNodes added_filter_nodes) override;
     void updatePrewhereInfo(const PrewhereInfoPtr & prewhere_info_value) override;
