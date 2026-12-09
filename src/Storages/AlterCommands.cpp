@@ -2022,6 +2022,14 @@ void AlterCommands::apply(
             checkTextIndexPreAndPostProcessorPermissions(index, context);
     }
 
+    /// Only a change of an ALIAS column changes the sorting key or the WHERE of a projection without a rewrite of the data.
+    const bool alias_changed = std::ranges::any_of(metadata_copy.columns, [&](const auto & column)
+    {
+        const auto * old_column = metadata.columns.tryGet(column.name);
+        return old_column && old_column->default_desc != column.default_desc
+            && (old_column->default_desc.kind == ColumnDefaultKind::Alias || column.default_desc.kind == ColumnDefaultKind::Alias);
+    });
+
     /// Changes in columns may lead to changes in projections
     ProjectionsDescription new_projections;
     for (const auto & projection : metadata_copy.projections)
@@ -2033,6 +2041,12 @@ void AlterCommands::apply(
             /// Check if new metadata has the same keys as the old one.
             if (!blocksHaveEqualStructure(projection.sample_block_for_keys, new_projection.sample_block_for_keys))
                 throw Exception(ErrorCodes::ALTER_OF_COLUMN_IS_FORBIDDEN, "Cannot ALTER column");
+            /// The parts of the projection are sorted by its sorting key and filtered by its WHERE.
+            auto filter_hash = [](const ASTPtr & filter) { return filter ? filter->getTreeHash(/* ignore_aliases = */ false) : IASTHash{}; };
+            if (alias_changed && !is_secondary_ddl_replay
+                && (projection.metadata->getSortingKeyColumns() != new_projection.metadata->getSortingKeyColumns()
+                    || filter_hash(projection.where_clause_ast) != filter_hash(new_projection.where_clause_ast)))
+                throw Exception(ErrorCodes::ALTER_OF_COLUMN_IS_FORBIDDEN, "Cannot ALTER column: it changes the sorting key or the WHERE of the projection");
             /// Check if new metadata is convertible from old metadata for projection.
             Block old_projection_block = projection.sample_block;
             performRequiredConversions(old_projection_block, new_projection.sample_block.getNamesAndTypesList(), context, metadata_copy.getColumns().getDefaults());
