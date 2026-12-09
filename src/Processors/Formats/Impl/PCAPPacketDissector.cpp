@@ -125,9 +125,10 @@ constexpr DecimalNames decimal_names;
 class Dissector
 {
 public:
-    explicit Dissector(std::string_view frame)
+    Dissector(std::string_view frame, UInt32 original_length)
         : data(frame.data())
         , end(frame.size())
+        , num_bytes_not_captured(original_length > frame.size() ? original_length - frame.size() : 0)
     {
     }
 
@@ -210,6 +211,8 @@ private:
     /// The end of the bytes that belong to the innermost dissected layer. The length field of a
     /// header moves it back: the bytes after an IP packet in an Ethernet frame are padding.
     size_t end;
+    /// How many bytes at the end of the frame on the wire the snapshot length of the capture cut.
+    size_t num_bytes_not_captured;
 
     /// Whether an IP header was dissected: the headers inside an IP packet are dissected leniently
     /// (see `dissectLayer`).
@@ -543,12 +546,14 @@ private:
 
         if (flags & flag_fcs_at_end)
         {
-            /// The frame check sequence, four bytes, is not a part of any layer. A frame that
-            /// failed the check is damaged, so it is not dissected.
+            /// The frame check sequence, four bytes at the end of the frame on the wire, is not a
+            /// part of any layer. The snapshot length of the capture can cut a part of it or all
+            /// of it, so only the bytes of it that were captured are removed. A frame that failed
+            /// the check is damaged, so it is not dissected.
             static constexpr size_t fcs_size = 4;
-            if (remaining() < fcs_size)
+            if (remaining() + num_bytes_not_captured < fcs_size)
                 return Next::Raw;
-            end -= fcs_size;
+            end -= fcs_size - std::min(fcs_size, num_bytes_not_captured);
             if (flags & flag_bad_fcs)
                 return Next::Raw;
         }
@@ -677,6 +682,14 @@ private:
 
         if (remaining() < header_size)
             return Next::Raw;
+
+        /// The fragment number of a data frame, the low four bits of the sequence control field.
+        /// The data of a fragment other than the first one continues the data of the fragments
+        /// before it, so it has no LLC header and is not dissected: the fragments are not
+        /// reassembled.
+        static constexpr size_t sequence_control_offset = 22;
+        const bool is_first_fragment = !is_data || (littleEndian16(sequence_control_offset) & 0x0F) == 0;
+
         push(Layer::Other, name);
         pos += header_size;
         if (!is_data)
@@ -687,7 +700,9 @@ private:
         if (is_padded)
             pos += std::min(remaining(), (4 - header_size % 4) % 4);
 
-        return (flags & flag_protected) ? Next::Raw : Next::LLC;
+        if (!is_first_fragment || (flags & flag_protected))
+            return Next::Raw;
+        return Next::LLC;
     }
 
     /// ARP for IPv4 over Ethernet: 28 bytes. The bytes after it are the padding of the frame.
@@ -1105,9 +1120,9 @@ private:
 
 }
 
-PCAPDissectedPacket dissectPCAPPacket(UInt32 link_type, std::string_view frame)
+PCAPDissectedPacket dissectPCAPPacket(UInt32 link_type, std::string_view frame, UInt32 original_length)
 {
-    return Dissector(frame).dissect(link_type);
+    return Dissector(frame, original_length).dissect(link_type);
 }
 
 std::string_view getPCAPIPProtocolName(UInt8 protocol)

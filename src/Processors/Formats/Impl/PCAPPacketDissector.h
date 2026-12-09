@@ -61,8 +61,9 @@ struct PCAPDissectedPacket
 /// Dissects a captured frame. `link_type` is the `LINKTYPE_` value of the capture, which says what
 /// the frame starts with. The frame can be cut at any byte by the snapshot length of the capture
 /// and can hold anything at all: it is dissected up to the last header that is complete and
-/// valid, and nothing is read past its end.
-PCAPDissectedPacket dissectPCAPPacket(UInt32 link_type, std::string_view frame);
+/// valid, and nothing is read past its end. `original_length` is the size of the frame on the
+/// wire, which tells how much of a trailer of the frame, such as a frame check sequence, was cut.
+PCAPDissectedPacket dissectPCAPPacket(UInt32 link_type, std::string_view frame, UInt32 original_length);
 
 /// The name of an IANA protocol number, as found in the `protocol` field of IPv4 or in a
 /// `next header` field of IPv6. The numbers without a well-known name are rendered in decimal.

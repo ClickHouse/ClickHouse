@@ -330,7 +330,7 @@ Chunk PCAPBlockInputFormat::read()
         if (!need_dissection)
             continue;
 
-        const PCAPDissectedPacket dissected = dissectPCAPPacket(packet.link_type, packet.data);
+        const PCAPDissectedPacket dissected = dissectPCAPPacket(packet.link_type, packet.data, packet.original_length);
 
         if (need[COL_LINK_TYPE])
             col_link_type->insertData(dissected.link_type.data(), dissected.link_type.size());
