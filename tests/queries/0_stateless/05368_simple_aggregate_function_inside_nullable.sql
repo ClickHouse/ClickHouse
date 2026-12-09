@@ -104,6 +104,7 @@ CREATE TABLE cb (v Variant(SimpleAggregateFunction(sumWithOverflow, Bool), Strin
 INSERT INTO cb SELECT CAST(toUInt8(2), 'SimpleAggregateFunction(sumWithOverflow, Bool)') AS x, CAST(x, 'Dynamic'), tuple(x);
 SELECT toUInt16(2) IN (SELECT v.`SimpleAggregateFunction(sumWithOverflow, Bool)` FROM cb), toUInt16(2) IN (SELECT d.`SimpleAggregateFunction(sumWithOverflow, Bool)` FROM cb), toUInt16(2) IN (SELECT t.x FROM cb), toUInt16(2) IN (SELECT variantElement(v, 'SimpleAggregateFunction(sumWithOverflow, Bool)') FROM cb), toUInt16(2) IN (SELECT dynamicElement(d, 'SimpleAggregateFunction(sumWithOverflow, Bool)') FROM cb), toUInt16(2) IN (SELECT tupleElement(t, 'x') FROM cb);
 SELECT v, toTypeName(v) FROM format(TSVWithNamesAndTypes, 'v\nNullable(SimpleAggregateFunction(sum, UInt64))\n42\n');
+SELECT * FROM format(TSVWithNamesAndTypes, concat('v\n', repeat('Array(', 200), 'SimpleAggregateFunction(any, UInt8)', repeat(')', 200), '\n[]\n')); -- { serverError CANNOT_EXTRACT_TABLE_STRUCTURE }
 SELECT * FROM format(CSVWithNamesAndTypes, 'v SimpleAggregateFunction(sum, Nullable(UInt64))', '"v"\n"Nullable(SimpleAggregateFunction(sum, UInt64))"\n42\n');
 SELECT * FROM format(TSV, 'v\nNullable(SimpleAggregateFunction(sum, UInt64))\n42\n');
 SELECT * FROM format(RowBinaryWithNamesAndTypes, unhex('0101762e4e756c6c61626c652853696d706c6541676772656761746546756e6374696f6e2873756d2c2055496e7436342929002a00000000000000'));

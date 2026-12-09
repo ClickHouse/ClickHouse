@@ -313,7 +313,8 @@ bool isRewrittenStoredDataType(const String & name)
         return false;
 
     ParserDataType parser;
-    return hasWrappedSimpleAggregateFunction(*parseQuery(parser, name, 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS));
+    return hasWrappedSimpleAggregateFunction(
+        *parseQuery(parser, name, 0, DataTypeFactory::data_type_max_parse_depth, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS));
 }
 
 ASTPtr getStoredDataTypeAST(const ASTPtr & ast)
@@ -337,7 +338,7 @@ DataTypePtr getStoredDataType(const String & name)
         return DataTypeFactory::instance().get(name);
 
     ParserDataType parser;
-    return getStoredDataType(parseQuery(parser, name, 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS));
+    return getStoredDataType(parseQuery(parser, name, 0, DataTypeFactory::data_type_max_parse_depth, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS));
 }
 
 DataTypePtr tryGetStoredDataType(const String & name)
@@ -349,7 +350,7 @@ DataTypePtr tryGetStoredDataType(const String & name)
     String error;
     const char * begin = name.data();
     ASTPtr ast = tryParseQuery(parser, begin, begin + name.size(), error, false, "data type", false,
-        DBMS_DEFAULT_MAX_QUERY_SIZE, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS, true);
+        DBMS_DEFAULT_MAX_QUERY_SIZE, DataTypeFactory::data_type_max_parse_depth, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS, true);
     return ast ? DataTypeFactory::instance().tryGet(getStoredDataTypeAST(ast)) : nullptr;
 }
 
