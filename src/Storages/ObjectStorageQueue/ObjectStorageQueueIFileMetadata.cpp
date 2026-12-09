@@ -409,6 +409,19 @@ bool ObjectStorageQueueIFileMetadata::tryTerminalizeExhaustedRetriableMarker() c
         return false;
     }
 
+    /// The marker read above may be a newer generation than the one isRetriableMarkerExhausted() saw
+    /// (another replica can terminalize it, TTL-expire the terminal node and fail a new attempt in between),
+    /// so verify that this very payload is exhausted before turning it into a terminal failure.
+    UInt64 marker_retries = 0;
+    if (!data.empty())
+        marker_retries = NodeMetadata::fromString(data).retries;
+    if (marker_retries < max_loading_retries)
+    {
+        LOG_TEST(log, "Retriable marker for {} is not exhausted ({} < {}), not terminalizing it",
+                 path, marker_retries, max_loading_retries);
+        return false;
+    }
+
     Coordination::Responses responses;
     Coordination::Error code = {};
     auto zk_retry = ObjectStorageQueueMetadata::getKeeperRetriesControl(log);
