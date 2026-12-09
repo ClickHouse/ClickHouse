@@ -570,10 +570,17 @@ def main():
 
     timeout = 30 if TIMEOUT == 0 else TIMEOUT
 
+    # The targets of this shard (`libfuzzer_test_check.py --shard`), comma-separated;
+    # every executable in the directory if not set.
+    targets = os.getenv("FUZZER_TARGETS")
+    targets = None if targets is None else set(filter(None, targets.split(",")))
+
     current = Path(".")
     with ThreadPoolExecutor(max_workers=RUNNERS) as executor:
         futures = {}
         for fuzzer in current.iterdir():
+            if targets is not None and fuzzer.name not in targets:
+                continue
             if fuzzer.is_file() and os.access(fuzzer, os.X_OK):
                 futures[executor.submit(run_fuzzer, fuzzer.name, timeout)] = fuzzer.name
 

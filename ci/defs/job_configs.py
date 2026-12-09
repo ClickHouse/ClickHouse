@@ -2606,10 +2606,13 @@ class JobConfigs:
         command="python3 ./ci/jobs/jepsen_check.py server",
         requires=["Build (amd_release)"],
     )
-    libfuzzer_job = Job.Config(
+    # One libFuzzer process per target, all targets of a shard in parallel. Two shards on
+    # 32 vCPU give every target at least one core: on one 16 vCPU machine the 42 targets of
+    # 2026-12-08 got about 0.38 core each (`deflate_decompress_fuzzer` ran 68 inputs/s).
+    libfuzzer_jobs = Job.Config(
         name=JobNames.LIBFUZZER_TEST,
-        runs_on=RunnerLabels.ARM_MEDIUM,
-        command="python3 ./ci/jobs/libfuzzer_test_check.py 'libFuzzer tests'",
+        runs_on=RunnerLabels.ARM_MEDIUM_CPU,
+        command="python3 ./ci/jobs/libfuzzer_test_check.py 'libFuzzer tests' --shard {PARAMETER}",
         # Five hours of fuzzing per target, all targets in parallel, plus
         # artifact download and corpus upload. Praktika's default is exactly
         # five hours, which would kill the job mid-run.
@@ -2632,8 +2635,16 @@ class JobConfigs:
                 # extractor has to re-run this job rather than take a cache hit.
                 "./tests/fuzz/generate_source_dict.sh",
                 "./tests/fuzz/dictionaries/old.dict",
+                "./ci/jobs/scripts/libfuzzer_notify.py",
+                "./ci/jobs/scripts/sqlancer_notify.py",
             ],
         ),
+        # Alerts about failures that no shard has reported before; a no-op without
+        # `SLACK_WEBHOOK_CORE_QA`, and never fails the job.
+        post_hooks=["python3 ./ci/jobs/scripts/libfuzzer_notify.py"],
+    ).parametrize(
+        Job.ParamSet(parameter="1/2"),
+        Job.ParamSet(parameter="2/2"),
     )
     libfuzzer_corpus_minimization_job = Job.Config(
         name=JobNames.LIBFUZZER_CORPUS_MINIMIZATION,

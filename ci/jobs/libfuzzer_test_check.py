@@ -134,8 +134,32 @@ def generate_dictionary(
         clickhouse_bin.chmod(original_mode)
 
 
-def count_fuzzers(path: Path) -> int:
-    return max(1, len([f for f in os.listdir(path) if f.endswith("_fuzzer")]))
+# Relative CPU cost of a target for `select_shard`, 1 if not listed: a target of weight 2
+# takes the place of two others in its shard. `clickhouse_fuzzer` runs whole queries.
+TARGET_WEIGHTS = {"clickhouse_fuzzer": 2}
+
+
+def list_fuzzers(path: Path) -> List[str]:
+    return sorted(f for f in os.listdir(path) if f.endswith("_fuzzer"))
+
+
+def select_shard(targets: List[str], shard: str) -> set:
+    """The targets of shard `i/N`: a greedy packing of the targets into N bins by weight.
+
+    The assignment depends only on the set of targets, not on their order, so all shards of
+    a night agree on it, and every target is in exactly one shard. Each shard uploads only
+    the corpora of its own targets, so two shards never write the same object.
+    """
+    index, total = (int(x) for x in shard.split("/"))
+    if not 1 <= index <= total:
+        raise ValueError(f"Invalid shard {shard!r}, expected i/N with 1 <= i <= N")
+    bins = [[0, set()] for _ in range(total)]
+    for name in sorted(targets, key=lambda n: (-TARGET_WEIGHTS.get(n, 1), n)):
+        # The first of the least loaded bins, so ties are broken by the bin index.
+        target_bin = min(bins, key=lambda b: b[0])
+        target_bin[0] += TARGET_WEIGHTS.get(name, 1)
+        target_bin[1].add(name)
+    return bins[index - 1][1]
 
 
 def parse_args():
@@ -146,10 +170,16 @@ def parse_args():
         action="store_true",
         help="Only minimize the corpora and upload the result, do not fuzz.",
     )
+    parser.add_argument(
+        "--shard",
+        default="1/1",
+        help="i/N: run only the i-th of N shards of the targets (see select_shard).",
+    )
     return parser.parse_args()
 
 
-def download_corpus(path):
+def download_corpus(path, targets=None):
+    """Download and unpack the corpora of `targets` (of every existing target if None)."""
     logging.info("Download corpus...")
 
     corpus_path = path / "corpus"
@@ -183,6 +213,10 @@ def download_corpus(path):
             orphans.append(zip_file.stem)
             zip_file.unlink()
             continue
+        if targets is not None and zip_file.stem not in targets:
+            # Fuzzed by another shard, which also uploads it.
+            zip_file.unlink()
+            continue
 
         logging.info("Deploying corpus %s", zip_file.stem)
         target_dir = corpus_path / zip_file.stem
@@ -211,10 +245,11 @@ def download_corpus(path):
         )
 
 
-def upload_corpus(path):
+def upload_corpus(path, targets):
     corpus_dir = Path(path) / "corpus"
     for fuzzer_dir in corpus_dir.iterdir():
-        if fuzzer_dir.is_dir() and fuzzer_dir.name.endswith("_fuzzer"):
+        # Only the corpora of this shard: another shard uploads the others.
+        if fuzzer_dir.is_dir() and fuzzer_dir.name in targets:
             zip_file_path = corpus_dir / f"{fuzzer_dir.name}.zip"
             with zipfile.ZipFile(zip_file_path, "w", zipfile.ZIP_DEFLATED) as zipf:
                 zipdir(fuzzer_dir, zipf)
@@ -375,6 +410,91 @@ def format_minimization_stats(stats: dict) -> list:
     ]
 
 
+# A line of the report of a failed target that names one failure, stable across nights, so
+# that `ci/jobs/scripts/libfuzzer_notify.py` can tell a new failure from a known one by the
+# history of these lines in CI DB.
+FINGERPRINT_PREFIX = "fingerprint: "
+FINGERPRINT_FRAMES = 3
+SANITIZER_HEADER = re.compile(r"^==\d+==\s?ERROR: (\S+): (\S+)")
+STACK_FRAME = re.compile(r"^\s*#\d+\s+0x[0-9a-fA-F]+\s+in\s+(.+?)\s+(?:/|\(|$)")
+# Frames of the sanitizer runtime, libFuzzer and the allocator: the same for every report.
+RUNTIME_FRAME_PREFIXES = (
+    "__sanitizer",
+    "__asan",
+    "__lsan",
+    "__msan",
+    "__ubsan",
+    "__interceptor",
+    "___interceptor",
+    "fuzzer::",
+    "__libc",
+    "abort",
+    "raise",
+    "malloc",
+    "calloc",
+    "realloc",
+    "free",
+    "operator new",
+    "operator delete",
+)
+# libFuzzer reports whose stack shows wherever the target happened to be, not a cause.
+STACKLESS_LIBFUZZER_REPORTS = ("timeout", "out-of-memory", "fuzz", "rss")
+
+
+def failure_fingerprint(target: str, trace: str) -> str:
+    """`<target>: <kind> in <top frames>` for the report in a `.trace` file of `process_error`."""
+    lines = trace.splitlines()
+    kind = "crash"
+    frames = []
+    header = SANITIZER_HEADER.match(lines[0]) if lines else None
+    if header:
+        kind = header.group(2).rstrip(":;,")
+        if header.group(1) == "libFuzzer" and kind in STACKLESS_LIBFUZZER_REPORTS:
+            return f"{target}: {kind}"
+    elif lines and "runtime error:" in lines[0]:
+        kind = "runtime error"
+    for line in lines[1:]:
+        match = STACK_FRAME.match(line)
+        if not match:
+            continue
+        # The function name without its arguments, which are noisy for templates.
+        function = match.group(1).split("(", 1)[0]
+        if function.startswith(RUNTIME_FRAME_PREFIXES):
+            continue
+        frames.append(function)
+        if len(frames) == FINGERPRINT_FRAMES:
+            break
+    if not frames:
+        return f"{target}: {kind}"
+    return f"{target}: {kind} in {' < '.join(frames)}"
+
+
+def add_failure_fingerprints(test_results: list, result_path: Path) -> None:
+    """Append a fingerprint line per failure to the report of every failed fuzzing target."""
+    by_name = {result.name: result for result in test_results}
+    for fuzzer_result_dir in result_path.glob("*.results"):
+        target = fuzzer_result_dir.stem
+        result = by_name.get(target)
+        if result is None or result.status not in (Result.Status.FAIL, Result.Status.ERROR):
+            continue
+        fingerprints = []
+        if result.status == Result.Status.ERROR:
+            fingerprints.append(f"{target}: exited without a finding")
+        else:
+            for trace_path in sorted(fuzzer_result_dir.glob("*.trace")):
+                # Traces of the corpus minimization belong to its own report row.
+                if trace_path.name.startswith("mini-"):
+                    continue
+                fingerprint = failure_fingerprint(
+                    target, trace_path.read_text(encoding="utf-8", errors="replace")
+                )
+                if fingerprint not in fingerprints:
+                    fingerprints.append(fingerprint)
+            if not fingerprints:
+                fingerprints.append(f"{target}: failed without a stack trace")
+        result.set_info("\n".join(FINGERPRINT_PREFIX + f for f in fingerprints))
+
+
 def process_results(result_path: Path):
     test_results = []
     oks = 0
@@ -492,6 +612,7 @@ def process_results(result_path: Path):
         result.set_files(log_files)
         test_results.append(result)
 
+    add_failure_fingerprints(test_results, result_path)
     return [oks, errors, fails, test_results]
 
 
@@ -520,7 +641,11 @@ def main():
     fuzzers_path = temp_path
     # Before the corpus download, which drops the corpora of targets that do not exist
     add_format_fuzzer_instances(fuzzers_path)
-    download_corpus(fuzzers_path)
+    targets = select_shard(list_fuzzers(fuzzers_path), args.shard)
+    logging.info(
+        "Shard %s runs %d targets: %s", args.shard, len(targets), " ".join(sorted(targets))
+    )
+    download_corpus(fuzzers_path, targets)
 
     for file in os.listdir(fuzzers_path):
         if file.endswith("_fuzzer"):
@@ -551,7 +676,10 @@ def main():
     # Every fuzzer holds its runner thread for the whole run, so anything above
     # this many targets would not start until another one finishes - at a 5 hour
     # budget that doubles the length of the job instead of queueing for minutes.
-    additional_envs.append(f"RUNNERS={count_fuzzers(fuzzers_path)}")
+    additional_envs.append(f"RUNNERS={max(1, len(targets))}")
+    # The other targets stay in the directory (the format instances are symlinks to
+    # `format_fuzzer`, which may be in another shard), so the runner is told which to run.
+    additional_envs.append(f"FUZZER_TARGETS={','.join(sorted(targets))}")
 
     if args.minimize_only:
         additional_envs.append("MINIMIZE_ONLY=1")
@@ -573,7 +701,7 @@ def main():
         logging.info("Run successfully")
         if is_master:
             logging.info("Uploading corpus - running in master")
-            upload_corpus(fuzzers_path)
+            upload_corpus(fuzzers_path, targets)
         else:
             logging.info("Not uploading corpus - running in PR")
             zip_corpus(fuzzers_path)

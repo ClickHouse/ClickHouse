@@ -316,24 +316,29 @@ class TestConsumerRequiresTheReleaseBinary:
     binary to run and the sharing asserted above is pointless.
     """
 
-    _CONSUMER = "libFuzzer tests"
+    # One job per shard.
+    _CONSUMERS = ["libFuzzer tests (1/2)", "libFuzzer tests (2/2)"]
 
     def test_job_config_requires_the_release_binary(self):
-        assert ArtifactNames.CH_ARM_RELEASE in JobConfigs.libfuzzer_job.requires
+        assert JobConfigs.libfuzzer_jobs
+        for job in JobConfigs.libfuzzer_jobs:
+            assert ArtifactNames.CH_ARM_RELEASE in job.requires
 
-    def test_the_workflow_job_requires_it_too(self):
+    @pytest.mark.parametrize("consumer", _CONSUMERS)
+    def test_the_workflow_job_requires_it_too(self, consumer):
         # The workflow takes the shared config, but a workflow is free to
         # substitute a job, so assert the instance the workflow will run.
         assert (
             ArtifactNames.CH_ARM_RELEASE
-            in _job(nightly_workflow, self._CONSUMER).requires
+            in _job(nightly_workflow, consumer).requires
         )
 
-    def test_the_workflow_produces_what_the_consumer_requires(self):
+    @pytest.mark.parametrize("consumer", _CONSUMERS)
+    def test_the_workflow_produces_what_the_consumer_requires(self, consumer):
         # An edge naming an artifact no job in this workflow provides would
         # never resolve.
         provided = {a for job in nightly_workflow.jobs for a in job.provides}
-        required = set(_job(nightly_workflow, self._CONSUMER).requires)
+        required = set(_job(nightly_workflow, consumer).requires)
         assert ArtifactNames.CH_ARM_RELEASE in provided
         assert required <= provided, sorted(required - provided)
 
@@ -342,7 +347,7 @@ class TestConsumerRequiresTheReleaseBinary:
         # update_dict.sh in turn runs generate_source_dict.sh for the
         # source-vs-binary coverage check, so a change to any of the three has
         # to re-run it rather than take a cache hit.
-        include_paths = JobConfigs.libfuzzer_job.digest_config.include_paths
+        include_paths = JobConfigs.libfuzzer_jobs[0].digest_config.include_paths
         missing = [
             path
             for path in (

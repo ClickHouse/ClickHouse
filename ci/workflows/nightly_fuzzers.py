@@ -1,4 +1,4 @@
-from praktika import Workflow
+from praktika import Secret, Workflow
 
 from ci.defs.defs import (
     BASE_BRANCH,
@@ -9,8 +9,6 @@ from ci.defs.defs import (
     with_long_retention_tags,
 )
 from ci.defs.job_configs import JobConfigs
-
-# TODO: add alert on workflow failure
 
 workflow = Workflow.Config(
     name="NightlyFuzzers",
@@ -33,10 +31,19 @@ workflow = Workflow.Config(
             for j in JobConfigs.release_build_jobs
             if "arm_release" in j.name
         ],
-        JobConfigs.libfuzzer_job,
+        *JobConfigs.libfuzzer_jobs,
     ],
     dockers=DOCKERS,
-    secrets=SECRETS,
+    # `SLACK_WEBHOOK_CORE_QA` (the same webhook as NightlySQLancer) is used by
+    # ci/jobs/scripts/libfuzzer_notify.py to alert about failures that no shard has
+    # reported before, and about a shard that fuzzed nothing.
+    secrets=[
+        *SECRETS,
+        Secret.Config(
+            name="SLACK_WEBHOOK_CORE_QA",
+            type=Secret.Type.GH_SECRET,
+        ),
+    ],
     artifacts=[
         ArtifactConfigs.fuzzers,
         ArtifactConfigs.fuzzers_corpus,
