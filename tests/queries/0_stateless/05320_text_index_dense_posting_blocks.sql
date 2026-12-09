@@ -3,6 +3,8 @@
 -- `none` control), for tokens present in every row, in every row but one (inside a block, at a block boundary, at a
 -- segment boundary), in a run inside the part, in every second row, in a single segment, and in a segment of one row.
 -- The profile event `TextIndexPostingListRanges` counts the ranges, one per segment here.
+-- Random settings limits: force_primary_key_reverse_order=(0, 0)
+-- The key stays ascending: a descending one moves the gap of `dseg` off the segment boundary.
 
 SET enable_full_text_index = 1;
 SET use_skip_indexes_on_data_read = 1;
