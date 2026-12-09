@@ -18,17 +18,18 @@ SET max_block_size = 8192;
 DROP TABLE IF EXISTS lazy_long_probe;
 DROP TABLE IF EXISTS lazy_long_build;
 
+-- 0.1% of the 2,000,000 probe keys match. With fewer probe rows, the filter would not pay for its build.
 CREATE TABLE lazy_long_probe (m UInt64, s String, lcs LowCardinality(String)) ENGINE = MergeTree ORDER BY tuple() SETTINGS index_granularity = 8192;
 
 INSERT INTO lazy_long_probe
 SELECT m, s, s
-FROM (SELECT (number * 7919) % 200000 AS m, concat(toString(m * 1013), repeat('x', [0, 8, 16, 40][m % 4 + 1])) AS s FROM numbers(200000));
+FROM (SELECT (number * 7919) % 2000000 AS m, concat(toString(m * 1013), repeat('x', [0, 8, 16, 40][m % 4 + 1])) AS s FROM numbers(2000000));
 
 CREATE TABLE lazy_long_build (m UInt64, s String, lcs LowCardinality(String), v UInt64) ENGINE = MergeTree ORDER BY tuple();
 
 INSERT INTO lazy_long_build
 SELECT m, s, s, number
-FROM (SELECT 198000 + number AS m, concat(toString(m * 1013), repeat('x', [0, 8, 16, 40][m % 4 + 1])) AS s, number FROM numbers(20000));
+FROM (SELECT 1998000 + number AS m, concat(toString(m * 1013), repeat('x', [0, 8, 16, 40][m % 4 + 1])) AS s, number FROM numbers(20000));
 
 SELECT 'INNER s', count(), sum(cityHash64(p.m, b.v)) FROM lazy_long_probe AS p INNER JOIN lazy_long_build AS b ON p.s = b.s SETTINGS log_comment = 'lazy_long_inner_s';
 SELECT 'LEFT SEMI s', count(), sum(cityHash64(p.m)) FROM lazy_long_probe AS p LEFT SEMI JOIN lazy_long_build AS b ON p.s = b.s SETTINGS log_comment = 'lazy_long_left_semi_s';

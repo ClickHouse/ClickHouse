@@ -72,7 +72,8 @@ JoinResultPtr HashJoinMethods<KIND, STRICTNESS, MapsTemplate>::joinBlockImpl(
 
     if (!added_columns.max_joined_block_rows)
         added_columns.max_joined_block_rows = std::numeric_limits<size_t>::max();
-    added_columns.count_found_keys = join.countsFoundKeys();
+    if (join.countsFoundKeys())
+        added_columns.report_probed_rows = [&join](size_t rows, size_t found_keys) { join.reportProbedRows(rows, found_keys); };
 
     size_t processed_rows = JoinProbe::probeBlock<KIND, STRICTNESS, MapsTemplate>(
         join.keyType(), join.data->tables, *join.used_flags, added_columns, left_block_state, block.getSelector());
@@ -89,7 +90,7 @@ JoinResultPtr HashJoinMethods<KIND, STRICTNESS, MapsTemplate>::joinBlockImpl(
     }
 
     if (join.lazy_runtime_bloom_filter)
-        join.reportProbedBlock(processed_rows, added_columns.found_keys);
+        join.helpBuildRuntimeBloomFilter();
 
     std::optional<ScatteredBlock> next_scattered_block;
     if (processed_rows < block.rows())

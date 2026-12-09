@@ -10,11 +10,13 @@
 #include <Common/ProfileEvents.h>
 #include <Common/Stopwatch.h>
 #include <Common/ThreadStatus.h>
+#include <Common/getNumberOfCPUCoresToUse.h>
 #include <Common/logger_useful.h>
 #include <Common/memory.h>
 #include <base/getL2CacheSize.h>
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 
 
@@ -31,64 +33,86 @@ namespace DB
 namespace
 {
 
-/// CPU costs are calibrated on Graviton4.
-double unmatchedProbeNs(HashJoinTable::Type type)
+/// Costs are in units: one unit is the filter check of a probe row while the filter fits in L2. A read from a larger structure
+/// costs a few times its cost in L2, not the latency of one read, because the check and the probe keep many reads in flight.
+/// Threads share the memory bandwidth, so a read from memory costs more when more of the cores probe.
+struct CostsOverL2
+{
+    double in_l3;
+    double in_memory_one_thread;
+    double in_memory_all_cores;
+};
+
+/// On Graviton4, Sapphire Rapids and Genoa, the check costs 1.0-1.8 times its cost in L2 with the filter in L3, and 1.5-4.6
+/// times with it in memory.
+constexpr CostsOverL2 FILTER_COSTS{.in_l3 = 1.5, .in_memory_one_thread = 2, .in_memory_all_cores = 3};
+/// On the same hosts, the probe of a table in L3 costs about 2.5 times its probe in L2 with one thread, and of a table in
+/// memory 2.4-8.1 times.
+constexpr CostsOverL2 PROBE_COSTS{.in_l3 = 2.5, .in_memory_one_thread = 2.5, .in_memory_all_cores = 5};
+
+/// The probe of a row whose key is absent, with the table in L2. Measured on Graviton4, where a unit is 3.7 ns.
+double unmatchedProbeUnitsInL2(HashJoinTable::Type type)
 {
     using enum HashJoinTable::Type;
     switch (type)
     {
         case key32:
         case two_level_key32:
-        case range8_key32:
-        case range16_key32:
-        case range17_key32:
-        case range18_key32:
-            return 16;
+            return 1.7;
         case keys128:
         case two_level_keys128:
-            return 22;
+            return 2.3;
         case keys256:
         case two_level_keys256:
-            return 46;
+            return 4.9;
         case key_fixed_string:
         case two_level_key_fixed_string:
-            return 21;
+            return 2.2;
         case key_packed_string:
         case two_level_key_packed_string:
-            return 24;
+            return 2.6;
         default:
-            /// Use the lowest measured miss cost (`key64`) for unmeasured layouts.
-            return 15;
+            /// Use the lowest measured cost (`key64`) for unmeasured layouts.
+            return 1.6;
     }
 }
 
-/// Includes hashing the key, checking the filter and filtering the probe block.
-constexpr double CHECK_NS_IN_L2 = 3.7;
-constexpr double CHECK_NS_LINEAR = 0.25;
-constexpr double CHECK_NS_QUADRATIC = 0.07;
+constexpr double WALK_UNITS_PER_KEY = 1.4;
+constexpr double INSERT_UNITS_PER_KEY = 4.3;
 
-constexpr double WALK_NS_PER_KEY = 5;
-constexpr double INSERT_NS_PER_KEY = 16;
+double shareOfCores(size_t probe_threads)
+{
+    return std::min(1.0, static_cast<double>(probe_threads) / getNumberOfCPUCoresToUse());
+}
 
-/// A typical first block reaches the threshold, so later blocks can use the filter.
+/// How many times a read from a structure of `bytes` costs a read from L2. It rises with log2 of the size: from 1 at the size of
+/// L2 to `costs.in_l3` at the size of L3, then to the cost in memory at 4 times the size of L3.
+double costOverL2(size_t bytes, const CostsOverL2 & costs, double share_of_cores)
+{
+    const auto l2_bytes = static_cast<double>(getL2CacheSize());
+    const auto l3_bytes = static_cast<double>(std::max(getL3CacheSize(), getL2CacheSize()));
+    const auto size = static_cast<double>(bytes);
+    if (size <= l2_bytes)
+        return 1;
+    if (size <= l3_bytes)
+        return 1 + (costs.in_l3 - 1) * std::log2(size / l2_bytes) / std::log2(l3_bytes / l2_bytes);
+    /// Without an L3, the cost rises from L2 straight to memory.
+    const double at_l3 = l3_bytes > l2_bytes ? costs.in_l3 : 1;
+    const double in_memory = costs.in_memory_one_thread + (costs.in_memory_all_cores - costs.in_memory_one_thread) * share_of_cores;
+    return std::min(in_memory, at_l3 + (in_memory - at_l3) * std::log2(size / l3_bytes) / 2);
+}
+
+/// The probe reports a batch of at most 4096 rows, so the first decision waits for at least two batches.
 constexpr size_t FIRST_DECISION_ROWS = 8192;
 
 constexpr size_t FILTER_BYTES_GRANULARITY = RuntimeBloomFilterOfKeyColumn::PARTITIONS * sizeof(SplitBlockBloomFilter::Block);
 
+static_assert(std::has_single_bit(RuntimeBloomFilterOfKeyColumn::PARTITIONS));
+constexpr int PARTITION_SHIFT = 64 - std::countr_zero(RuntimeBloomFilterOfKeyColumn::PARTITIONS);
+
 size_t partitionOfHash(UInt64 hash)
 {
-    static_assert(RuntimeBloomFilterOfKeyColumn::PARTITIONS == 256);
-    return hash >> 56;
-}
-
-double checkNs(size_t filter_bytes)
-{
-    const auto l2_bytes = static_cast<double>(getL2CacheSize());
-    const auto bytes = static_cast<double>(filter_bytes);
-    if (bytes <= l2_bytes)
-        return CHECK_NS_IN_L2;
-    const double doublings = std::log2(bytes / l2_bytes);
-    return CHECK_NS_IN_L2 + CHECK_NS_LINEAR * doublings + CHECK_NS_QUADRATIC * doublings * doublings;
+    return hash >> PARTITION_SHIFT;
 }
 
 size_t roundUpToFilterGranularity(size_t bytes)
@@ -105,13 +129,16 @@ size_t filterBytesForKeys(size_t keys, Float64 max_ratio_of_set_bits)
 
 /// At the target fill, fewer than 1% of absent keys are expected to pass. On several keys the model credits the filter with
 /// every probe row whose key tuple is absent. The filter drops only the rows whose value in its key column is absent.
-bool paysOff(size_t keys, size_t bytes, double rows_left, double hit_rate, double unmatched_probe_ns)
+bool paysOff(size_t keys, size_t bytes, double rows_left, double hit_rate, double unmatched_probe_units, double share_of_cores)
 {
     if (!bytes)
         return false;
-    const double saved_ns_per_row = (1 - hit_rate) * unmatched_probe_ns - checkNs(bytes);
-    const double build_ns = static_cast<double>(keys) * (WALK_NS_PER_KEY + INSERT_NS_PER_KEY);
-    return rows_left * saved_ns_per_row >= build_ns;
+    const double saved_units_per_row = (1 - hit_rate) * unmatched_probe_units - costOverL2(bytes, FILTER_COSTS, share_of_cores);
+    /// A build stream inserts into one partition of the filter at a time.
+    const size_t partition_bytes = bytes / RuntimeBloomFilterOfKeyColumn::PARTITIONS;
+    const double insert_units = INSERT_UNITS_PER_KEY * costOverL2(partition_bytes, FILTER_COSTS, share_of_cores);
+    const double build_units = static_cast<double>(keys) * (WALK_UNITS_PER_KEY + insert_units);
+    return rows_left * saved_units_per_row >= build_units;
 }
 
 /// Of the key columns of `deferred`, the one with the lowest estimated pass ratio, or the first one when a column has no
@@ -267,34 +294,33 @@ LazyRuntimeBloomFilter::LazyRuntimeBloomFilter(
     RuntimeFilterLookupPtr lookup_,
     VectorWithMemoryTracking<Target> targets_,
     const HashJoinTable & table_,
-    std::optional<UInt64> probe_rows_estimate_)
+    std::optional<UInt64> probe_rows_estimate_,
+    size_t probe_threads)
     : targets(std::move(targets_))
     , table(table_)
     , probe_rows_estimate(probe_rows_estimate_)
     , key_column_filter(std::move(lookup_))
     , keys(table.keys())
     , filter_bytes(filterBytesForKeys(keys, maxRatioOfSetBits(targets)))
+    , share_of_cores(shareOfCores(probe_threads))
+    , unmatched_probe_units(unmatchedProbeUnitsInL2(table.type()) * costOverL2(table.bufferBytes(), PROBE_COSTS, share_of_cores))
     , next_decision_rows(FIRST_DECISION_ROWS)
 {
 }
 
-void LazyRuntimeBloomFilter::onProbedBlock(size_t rows, size_t found_keys)
+void LazyRuntimeBloomFilter::onProbedRows(size_t rows, size_t found_keys)
 {
-    State current = state.load(std::memory_order_acquire);
-    if (current == State::Done)
+    if (!isDeciding())
         return;
-
-    if (current == State::Deciding)
-    {
-        probed_found_keys.fetch_add(found_keys, std::memory_order_relaxed);
-        const size_t rows_so_far = probed_rows.fetch_add(rows, std::memory_order_relaxed) + rows;
-        if (rows_so_far < next_decision_rows.load(std::memory_order_relaxed))
-            return;
+    probed_found_keys.fetch_add(found_keys, std::memory_order_relaxed);
+    const size_t rows_so_far = probed_rows.fetch_add(rows, std::memory_order_relaxed) + rows;
+    if (rows_so_far >= next_decision_rows.load(std::memory_order_relaxed))
         decide();
-        current = state.load(std::memory_order_acquire);
-    }
+}
 
-    if (current == State::Building)
+void LazyRuntimeBloomFilter::onProbedBlock()
+{
+    if (state.load(std::memory_order_acquire) == State::Building)
         buildParts();
 }
 
@@ -312,7 +338,7 @@ void LazyRuntimeBloomFilter::decide()
         return;
     const size_t found_so_far = probed_found_keys.load(std::memory_order_relaxed);
 
-    /// `onProbedBlock` adds the found keys of a block before its rows, so the window may hold more found keys than rows.
+    /// `onProbedRows` adds the found keys of a batch before its rows, so the window may hold more found keys than rows.
     const size_t window_rows = rows_so_far - rows_at_last_decision;
     const size_t window_found = found_so_far - found_keys_at_last_decision;
     const double hit_rate = std::min(1.0, static_cast<double>(window_found) / static_cast<double>(window_rows));
@@ -324,7 +350,7 @@ void LazyRuntimeBloomFilter::decide()
     /// A sorted probe side may match at first and not later, so decide again each time the probed rows double.
     next_decision_rows.store(rows_so_far * 2, std::memory_order_relaxed);
 
-    const bool build = paysOff(keys, filter_bytes, static_cast<double>(rows_left), hit_rate, unmatchedProbeNs(table.type()));
+    const bool build = paysOff(keys, filter_bytes, static_cast<double>(rows_left), hit_rate, unmatched_probe_units, share_of_cores);
     LOG_TRACE(
         getLogger("LazyRuntimeBloomFilter"),
         "{} a Bloom filter of {} bytes for {} keys: {:.3f} of {} probed rows matched, {} rows left",

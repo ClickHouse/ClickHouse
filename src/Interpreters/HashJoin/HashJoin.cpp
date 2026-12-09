@@ -29,6 +29,7 @@
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypesNumber.h>
 
+#include <Core/Settings.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/HashJoin/HashJoin.h>
@@ -64,6 +65,7 @@ namespace ProfileEvents
     extern const Event HashJoinBuiltWithParallelLayout;
     extern const Event HashJoinBuiltWithSerialLayout;
     extern const Event JoinRobinHoodHalvedBuckets;
+    extern const Event RuntimeFilterHashTableBloomFiltersNotBuilt;
 }
 
 namespace CurrentMetrics
@@ -92,6 +94,11 @@ extern const int FAULT_INJECTED;
 namespace FailPoints
 {
 extern const char hash_join_throw_after_data_release[];
+}
+
+namespace Setting
+{
+extern const SettingsMaxThreads max_threads;
 }
 
 size_t getMinBytesForPrefetchInJoin()
@@ -137,6 +144,15 @@ RobinHoodMode robinHoodMode(const TableJoin & table_join)
     if (table_join.enableRobinHoodHashForJoins())
         return RobinHoodMode::Always;
     return table_join.enableRobinHoodHashUnderMemoryPressure() ? RobinHoodMode::OnMemoryPressure : RobinHoodMode::Never;
+}
+
+/// A table with a cell for each key value of a range, which finds a key at its offset in the cells without hashing it.
+bool isDirectAddressed(HashJoin::Type type)
+{
+    using enum HashJoin::Type;
+    return type == key8 || type == key16 || type == two_level_key8 || type == two_level_key16 || type == range8_key32
+        || type == range16_key32 || type == range17_key32 || type == range18_key32 || type == range8_key64 || type == range16_key64
+        || type == range17_key64 || type == range18_key64;
 }
 
 Block filterColumnsPresentInSampleBlock(const Block & block, const Block & sample_block)
@@ -2538,8 +2554,20 @@ void HashJoin::createLazyRuntimeBloomFilter()
     if (targets.empty())
         return;
 
+    /// The probe rejects an absent key of such a table by its range or by the one cell at its offset. The filter check hashes
+    /// the key and reads a block, so it costs no less.
+    if (isDirectAddressed(keyType()))
+    {
+        ProfileEvents::increment(ProfileEvents::RuntimeFilterHashTableBloomFiltersNotBuilt, targets.size());
+        return;
+    }
+
     lazy_runtime_bloom_filter = std::make_unique<LazyRuntimeBloomFilter>(
-        std::move(lookup), std::move(targets), *data->tables.front(), deferred_filters.front().descriptor.probe_rows_estimate);
+        std::move(lookup),
+        std::move(targets),
+        *data->tables.front(),
+        deferred_filters.front().descriptor.probe_rows_estimate,
+        query_context->getSettingsRef()[Setting::max_threads]);
 }
 
 bool HashJoin::countsFoundKeys() const
@@ -2547,8 +2575,13 @@ bool HashJoin::countsFoundKeys() const
     return lazy_runtime_bloom_filter && lazy_runtime_bloom_filter->isDeciding();
 }
 
-void HashJoin::reportProbedBlock(size_t rows, size_t found_keys) const
+void HashJoin::reportProbedRows(size_t rows, size_t found_keys) const
 {
-    lazy_runtime_bloom_filter->onProbedBlock(rows, found_keys);
+    lazy_runtime_bloom_filter->onProbedRows(rows, found_keys);
+}
+
+void HashJoin::helpBuildRuntimeBloomFilter() const
+{
+    lazy_runtime_bloom_filter->onProbedBlock();
 }
 }

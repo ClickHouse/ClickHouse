@@ -17,8 +17,10 @@ SET max_block_size = 8192;
 
 DROP TABLE IF EXISTS lazy_bloom_probe;
 DROP TABLE IF EXISTS lazy_bloom_build;
+DROP TABLE IF EXISTS lazy_bloom_dense;
 
--- About 1% of the shuffled probe keys match. Multiplying by 1013 keeps the build keys sparse.
+-- 0.1% of the 2,000,000 shuffled probe keys match. Multiplying by 1013 keeps the build keys sparse. With fewer probe rows, the
+-- filter would not pay for its build.
 CREATE TABLE lazy_bloom_probe
 (
     m UInt64, k UInt64, k32 UInt32, f Float64, fs FixedString(16), fs3 FixedString(3), fs40 FixedString(40),
@@ -30,7 +32,7 @@ INSERT INTO lazy_bloom_probe
 SELECT m, k, toUInt32(k), toFloat64(k), toFixedString(toString(k), 16),
     toFixedString(substring(reinterpretAsString(k), 1, 3), 3), toFixedString(toString(k), 40), toString(k),
     if(m % 10 = 0, NULL, k)
-FROM (SELECT (number * 7919) % 200000 AS m, m * 1013 AS k FROM numbers(200000));
+FROM (SELECT (number * 7919) % 2000000 AS m, m * 1013 AS k FROM numbers(2000000));
 
 CREATE TABLE lazy_bloom_build
 (
@@ -43,10 +45,14 @@ INSERT INTO lazy_bloom_build
 SELECT m, k, toUInt32(k), toFloat64(k), toFixedString(toString(k), 16),
     toFixedString(substring(reinterpretAsString(k), 1, 3), 3), toFixedString(toString(k), 40), toString(k),
     if(m % 10 = 0, NULL, k), number
-FROM (SELECT 198000 + number AS m, m * 1013 AS k, number FROM numbers(20000));
+FROM (SELECT 1998000 + number AS m, m * 1013 AS k, number FROM numbers(20000));
 
 -- The build key `-0.` must match the probe key `0.`. The defaults for `k`, `k32` and `fs3` also match the row with `m = 0`.
-INSERT INTO lazy_bloom_build (m, f, v) VALUES (2000000, -0., 20000);
+INSERT INTO lazy_bloom_build (m, f, v) VALUES (3000000, -0., 20000);
+
+-- The row count of a table lets the join build one hash table, which it converts to a direct-addressed one.
+CREATE TABLE lazy_bloom_dense (key UInt64, v UInt64) ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO lazy_bloom_dense SELECT 1998000 + number, number FROM numbers(20000);
 
 SELECT '-- join kinds, UInt64 key';
 SELECT 'INNER k', count(), sum(cityHash64(p.m, b.v)) FROM lazy_bloom_probe AS p INNER JOIN lazy_bloom_build AS b ON p.k = b.k SETTINGS log_comment = 'lazy_bloom';
@@ -69,10 +75,11 @@ SELECT 'parallel INNER k', count(), sum(cityHash64(p.m, b.v)) FROM lazy_bloom_pr
 SELECT '-- every probe row matches: no filter pays off';
 SELECT 'all match', count(), sum(cityHash64(p.m, b.m)) FROM lazy_bloom_probe AS p INNER JOIN lazy_bloom_probe AS b ON p.k = b.k SETTINGS log_comment = 'lazy_bloom_all_match';
 
+-- A direct-addressed table finds a key at its offset without hashing it, so the join declines the Bloom filter.
 SELECT '-- dense keys: a direct-addressed table, with and without the filter from the fixed hash table';
-SELECT 'dense m fixed 0', count(), sum(cityHash64(p.m, d.v)) FROM lazy_bloom_probe AS p INNER JOIN (SELECT 198000 + number AS key, number AS v FROM numbers(20000)) AS d ON p.m = d.key SETTINGS join_runtime_filter_from_fixed_hash_table = 0, log_comment = 'lazy_bloom_dense_fixed_0';
-SELECT 'dense m fixed 0, keys only', count(), sum(cityHash64(p.m)) FROM lazy_bloom_probe AS p LEFT SEMI JOIN (SELECT 198000 + number AS key FROM numbers(20000)) AS d ON p.m = d.key SETTINGS join_runtime_filter_from_fixed_hash_table = 0, log_comment = 'lazy_bloom_dense_fixed_0';
-SELECT 'dense m fixed 1', count(), sum(cityHash64(p.m, d.v)) FROM lazy_bloom_probe AS p INNER JOIN (SELECT 198000 + number AS key, number AS v FROM numbers(20000)) AS d ON p.m = d.key SETTINGS join_runtime_filter_from_fixed_hash_table = 1, log_comment = 'lazy_bloom_dense_fixed_1';
+SELECT 'dense m fixed 0', count(), sum(cityHash64(p.m, d.v)) FROM lazy_bloom_probe AS p INNER JOIN lazy_bloom_dense AS d ON p.m = d.key SETTINGS join_runtime_filter_from_fixed_hash_table = 0, log_comment = 'lazy_bloom_dense_fixed_0';
+SELECT 'dense m fixed 0, keys only', count(), sum(cityHash64(p.m)) FROM lazy_bloom_probe AS p LEFT SEMI JOIN lazy_bloom_dense AS d ON p.m = d.key SETTINGS join_runtime_filter_from_fixed_hash_table = 0, log_comment = 'lazy_bloom_dense_fixed_0';
+SELECT 'dense m fixed 1', count(), sum(cityHash64(p.m, d.v)) FROM lazy_bloom_probe AS p INNER JOIN lazy_bloom_dense AS d ON p.m = d.key SETTINGS join_runtime_filter_from_fixed_hash_table = 1, log_comment = 'lazy_bloom_dense_fixed_1';
 
 SELECT '-- statistics that size the filter below the fill limit keep the filter of the build streams';
 SET join_runtime_filter_size_from_hash_table_stats = 1, collect_hash_table_stats_during_joins = 1;
@@ -104,3 +111,4 @@ ORDER BY log_comment;
 
 DROP TABLE lazy_bloom_probe;
 DROP TABLE lazy_bloom_build;
+DROP TABLE lazy_bloom_dense;

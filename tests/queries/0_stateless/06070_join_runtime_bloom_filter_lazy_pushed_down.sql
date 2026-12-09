@@ -15,16 +15,16 @@ DROP TABLE IF EXISTS lazy_pushed_probe;
 DROP TABLE IF EXISTS lazy_pushed_build;
 DROP TABLE IF EXISTS lazy_pushed_ids;
 
--- 1% of the probe rows match the 20,000 build keys.
+-- 0.1% of the 2,000,000 probe rows match the 20,000 build keys. With fewer probe rows, the filter would not pay for its build.
 CREATE TABLE lazy_pushed_probe (id UInt64, k UInt64) ENGINE = MergeTree ORDER BY tuple() SETTINGS index_granularity = 8192;
-INSERT INTO lazy_pushed_probe SELECT number, ((number * 7919) % 200000) * 1013 FROM numbers(200000);
+INSERT INTO lazy_pushed_probe SELECT number, ((number * 7919) % 2000000) * 1013 FROM numbers(2000000);
 
 CREATE TABLE lazy_pushed_build (k UInt64) ENGINE = MergeTree ORDER BY tuple();
-INSERT INTO lazy_pushed_build SELECT (198000 + number) * 1013 FROM numbers(20000);
+INSERT INTO lazy_pushed_build SELECT (1998000 + number) * 1013 FROM numbers(20000);
 
 -- The ids of the matching probe rows: every row that reaches the second join matches.
 CREATE TABLE lazy_pushed_ids (id UInt64) ENGINE = MergeTree ORDER BY tuple();
-INSERT INTO lazy_pushed_ids SELECT number FROM numbers(200000) WHERE (number * 7919) % 200000 >= 198000;
+INSERT INTO lazy_pushed_ids SELECT number FROM numbers(2000000) WHERE (number * 7919) % 2000000 >= 1998000;
 
 SELECT 'at the join input', count()
 FROM lazy_pushed_probe AS p INNER JOIN lazy_pushed_build AS b ON p.k = b.k

@@ -409,11 +409,21 @@ public:
             offsets[i] = offset;
     }
 
+    /// Reports the rows of the pass from the previous report to `end` to the deciding Bloom filter.
+    void reportProbedRows(size_t end)
+    {
+        const auto & report = data.added_columns.report_probed_rows;
+        if (!report)
+            return;
+        const size_t found_keys = countFoundKeys(end);
+        report(end - reported_rows, found_keys - reported_found_keys);
+        reported_rows = end;
+        reported_found_keys = found_keys;
+    }
+
     ALWAYS_INLINE size_t finish()
     {
         AddedColumns & added_columns = data.added_columns;
-        if (added_columns.count_found_keys)
-            added_columns.found_keys += countFoundKeys();
         if (needFilter())
             added_columns.matched_rows.resize(matched_count);
 
@@ -452,25 +462,26 @@ private:
     /// A `RIGHT ANTI` join emits no probe rows, so it counts hits during lookup.
     static constexpr bool counts_all_found_keys_in_pass = Handling::filters_always && !output_shows_found_keys;
 
-    [[nodiscard]] size_t countFoundKeys() const
+    /// The found keys among the first `end` rows of the pass, once the pass has added them. Reads the replication offsets only
+    /// from the previous report on.
+    [[nodiscard]] size_t countFoundKeys(size_t end)
     {
         if constexpr (counts_all_found_keys_in_pass)
             return found_keys_in_pass;
         else if constexpr (output_shows_found_keys)
         {
-            size_t found = found_keys_in_pass;
             if (needFilter())
-                found += Handling::keeps_rows_without_match ? data.batch_rows - matched_count : matched_count;
-            else if constexpr (Handling::need_replication)
+                return found_keys_in_pass + (Handling::keeps_rows_without_match ? end - matched_count : matched_count);
+            if constexpr (Handling::need_replication)
             {
-                IColumn::Offset previous = 0;
-                for (size_t i = 0; i < data.batch_rows; ++i)
+                IColumn::Offset previous = reported_rows ? offsets[reported_rows - 1] : 0;
+                for (size_t i = reported_rows; i < end; ++i)
                 {
-                    found += offsets[i] != previous;
+                    found_keys_by_offsets += offsets[i] != previous;
                     previous = offsets[i];
                 }
             }
-            return found;
+            return found_keys_in_pass + found_keys_by_offsets;
         }
         else
             throw Exception(ErrorCodes::LOGICAL_ERROR, "A join that adds missing rows does not count its found keys");
@@ -526,6 +537,9 @@ private:
     size_t row_count = 0;
     size_t matches = 0;
     size_t found_keys_in_pass = 0;
+    size_t found_keys_by_offsets = 0;
+    size_t reported_rows = 0;
+    size_t reported_found_keys = 0;
     IColumn::Offset offset = 0;
 };
 
@@ -730,7 +744,7 @@ NO_INLINE size_t addMatchesWithAdditionalFilter(JoinRightColumnsData & data)
         data.added_rows += current_added_rows;
     }
 
-    if (added_columns.count_found_keys)
+    if (added_columns.report_probed_rows)
     {
         const MatchWord * words = data.matchWordsOf(0);
         size_t found_keys = 0;
@@ -741,7 +755,7 @@ NO_INLINE size_t addMatchesWithAdditionalFilter(JoinRightColumnsData & data)
                 found |= data.matchWordsOf(k)[i] != 0;
             found_keys += found;
         }
-        added_columns.found_keys += found_keys;
+        added_columns.report_probed_rows(row_replicate_offset.size(), found_keys);
     }
 
     const size_t left_rows = row_replicate_offset.size();
@@ -935,6 +949,7 @@ NO_INLINE size_t findKeysAndAddMatches(JoinRightColumnsData & data)
                     key_offset = result.getOffset();
                 adder.addFound(begin + i, key_offset, [&] ALWAYS_INLINE { return matchWordOf<Maps>(result); });
             });
+        adder.reportProbedRows(begin + size);
     }
     return adder.finish();
 }

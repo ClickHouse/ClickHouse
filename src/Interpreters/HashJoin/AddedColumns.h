@@ -9,6 +9,7 @@
 #include <Interpreters/RowDataStore.h>
 #include <Interpreters/TableJoin.h>
 
+#include <functional>
 #include <span>
 
 namespace DB
@@ -283,9 +284,9 @@ public:
 
     size_t matched_left_rows = 0;
 
-    /// While the lazy Bloom filter is deciding, count probe rows whose keys are in the table even if the join treats them as misses.
-    bool count_found_keys = false;
-    size_t found_keys = 0;
+    /// Set while the lazy Bloom filter is deciding. The probe calls it after each batch with the rows of the batch and how many
+    /// of them have their key in the table, even rows that the join treats as misses.
+    std::function<void(size_t rows, size_t found_keys)> report_probed_rows;
 
 private:
 

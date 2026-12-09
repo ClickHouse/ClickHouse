@@ -43,7 +43,7 @@ public:
         size_t key_position;
     };
 
-    /// A block count divisible by `PARTITIONS` gives each mutex a disjoint range of blocks selected by the high byte of the hash.
+    /// A block count divisible by `PARTITIONS` gives each mutex a disjoint range of blocks selected by the top bits of the hash.
     static constexpr size_t PARTITIONS = 256;
 
     explicit RuntimeBloomFilterOfKeyColumn(RuntimeFilterLookupPtr lookup_) : lookup(std::move(lookup_)) { }
@@ -78,16 +78,18 @@ class LazyRuntimeBloomFilter
 public:
     using Target = RuntimeBloomFilterOfKeyColumn::Target;
 
-    /// `table` must outlive the object and stay unchanged.
+    /// `table` must outlive the object and stay unchanged. `probe_threads` is how many threads may probe the table at once.
     LazyRuntimeBloomFilter(
         RuntimeFilterLookupPtr lookup_,
         VectorWithMemoryTracking<Target> targets_,
         const HashJoinTable & table_,
-        std::optional<UInt64> probe_rows_estimate_);
+        std::optional<UInt64> probe_rows_estimate_,
+        size_t probe_threads);
 
-    /// `found_keys` counts input rows whose key was present in the table.
-    void onProbedBlock(size_t rows, size_t found_keys);
-    /// Probe threads still call `onProbedBlock` during construction to help build the filter.
+    /// Called by the probe after each batch while deciding. `found_keys` counts the rows whose key is in the table.
+    void onProbedRows(size_t rows, size_t found_keys);
+    /// Called after each probed block. A thread joins a started build and waits for the filter.
+    void onProbedBlock();
     [[nodiscard]] bool isDeciding() const { return state.load(std::memory_order_relaxed) == State::Deciding; }
 
 private:
@@ -108,6 +110,8 @@ private:
     RuntimeBloomFilterOfKeyColumn key_column_filter;
     const size_t keys;
     const size_t filter_bytes;
+    const double share_of_cores;
+    const double unmatched_probe_units;
 
     std::atomic<State> state = State::Deciding;
     std::atomic<size_t> probed_rows = 0;

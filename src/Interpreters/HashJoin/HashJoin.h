@@ -948,7 +948,8 @@ private:
     void createLazyRuntimeBloomFilter();
     /// Keep `LazyRuntimeBloomFilter.h` out of the probe templates.
     [[nodiscard]] bool countsFoundKeys() const;
-    void reportProbedBlock(size_t rows, size_t found_keys) const;
+    void reportProbedRows(size_t rows, size_t found_keys) const;
+    void helpBuildRuntimeBloomFilter() const;
 
     void freezeMapsForProbing();
 
