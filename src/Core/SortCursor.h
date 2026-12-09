@@ -180,8 +180,7 @@ struct SortCursorHelper
 };
 
 
-/// The generic cursor. With `nullable_sort_columns`, it orders the NULLs of `Nullable` sort columns itself and calls
-/// `compareAt` of the nested column: one virtual call per column instead of two.
+/// Both variants give the same order; `nullable_sort_columns = true` is faster when a sort column is `Nullable`.
 template <bool nullable_sort_columns>
 struct GenericSortCursor : SortCursorHelper<GenericSortCursor<nullable_sort_columns>>
 {
