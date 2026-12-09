@@ -17,6 +17,7 @@ ${CLICKHOUSE_CLIENT} --multiquery --query "
     GRANT SELECT(id, ts, id_alias, \`tup2.c\`) ON ${CLICKHOUSE_DATABASE}.t TO ${user};
     GRANT SHOW COLUMNS(lag_shown) ON ${CLICKHOUSE_DATABASE}.t TO ${user};
     GRANT CREATE ARBITRARY TEMPORARY TABLE ON *.* TO ${user};
+    GRANT TABLE ENGINE ON MergeTree TO ${user};
 "
 
 # The error code and the names suggested by the hint, or the result.
