@@ -1,0 +1,123 @@
+---
+title: 'ClickHouse에서 고유 값(distinct values)을 세려면 어떤 함수를 사용해야 합니까?'
+sidebarTitle: '고유 값 집계 함수 선택'
+slug: /resources/support-center/knowledge-base/queries-sql/choosing-a-count-distinct-function
+description: 'uniq, uniqExact, uniqCombined, uniqCombined64, uniqHLL12, uniqTheta, uniqUpTo, groupBitmap을 비교하고, 고유 값(distinct values)을 셀 때 어떤 함수를 사용해야 하는지 설명합니다.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Functions', 'Performance and Optimizations']
+keywords: ['count distinct', 'uniq', 'uniqExact', 'uniqCombined', 'uniqTheta', 'uniqUpTo', 'groupBitmap', 'HyperLogLog', 'cardinality']
+---
+
+근사값으로도 충분하다면 [`uniq`](/ko/reference/functions/aggregate-functions/uniq)를, 정확한 개수가 필요하다면 [`uniqExact`](/ko/reference/functions/aggregate-functions/uniqExact)를 사용하십시오. 기본적으로 `COUNT(DISTINCT x)`는 `uniqExact(x)`와 동일합니다. 나머지 함수는 메모리, 정확도, CPU 시간 간의 절충 방식이 서로 다르며 특수한 경우에 사용됩니다.
+
+## 함수 한눈에 보기 {#the-functions-at-a-glance}
+
+| 함수                                                                                        | 결과       | 작동 방식                                                                                                                            | 사용 시점                                                                                                                                                    |
+| ----------------------------------------------------------------------------------------- | -------- | -------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [`uniqExact`](/ko/reference/functions/aggregate-functions/uniqExact)                         | 정확       | 모든 고유 값(distinct values)을 저장하는 해시 테이블입니다. 상태(state)는 고유 값(distinct values)의 개수에 비례하여 커집니다.                                                        | 정확한 개수가 필요한 경우                                                                                                                                           |
+| [`uniq`](/ko/reference/functions/aggregate-functions/uniq)                                   | 근사       | 적응형 샘플링: 최대 65536개의 해시 값으로 구성된 표본(sample)을 유지합니다. CPU 효율이 매우 높습니다.                                                               | 일반적인 경우. 참고 문서에서도 거의 모든 시나리오에서 이 함수를 권장합니다.                                                                                                              |
+| [`uniqCombined`](/ko/reference/functions/aggregate-functions/uniqCombined)                   | 근사       | 집합이 작을 때는 배열을, 이후에는 해시 테이블을, 마지막으로 고정 크기의 HyperLogLog를 사용합니다. HyperLogLog 셀 개수의 밑이 2인 로그 값을 선택적 매개변수로 지정할 수 있습니다(12~20, 기본값 17). | 많은 상태를 저장하거나 전송하는 경우. `uniq`보다 메모리를 몇 배 적게 사용하고 정확도도 몇 배 높지만, 일반적으로 속도는 약간 느립니다.                                                                         |
+| [`uniqCombined64`](/ko/reference/functions/aggregate-functions/uniqCombined64)               | 근사       | `uniqCombined`와 동일하되, 모든 데이터 타입에 64비트 해시를 사용합니다. `uniqCombined`는 `String` 이외의 타입에 32비트 해시를 사용합니다.                                | 고유 값(distinct values)의 개수가 `UINT_MAX`(약 43억)를 초과할 수 있는 경우                                                                                                                 |
+| [`uniqHLL12`](/ko/reference/functions/aggregate-functions/uniqHLL12)                         | 근사       | 2^12개의 셀을 사용하는 HyperLogLog입니다.                                                                                                   | 권장하지 않습니다. 대신 `uniq` 또는 `uniqCombined`를 사용하십시오.                                                                                                          |
+| [`uniqTheta`](/ko/reference/functions/aggregate-functions/uniqthetasketch)                   | 근사       | Theta sketch: 지금까지 확인한 해시 값 중 가장 작은 값들을 유지하고, 이 값들이 해시 공간에서 차지하는 비율로 개수를 추정합니다. 문서에 명시된 상대 오차는 95% 신뢰 수준에서 3.125%입니다.            | 상태 간 집합 연산(set operations)이 필요한 경우: [`uniqThetaUnion`, `uniqThetaIntersect`, `uniqThetaNot`](/ko/reference/functions/regular-functions/uniqtheta-functions) |
+| [`uniqUpTo(N)`](/ko/reference/functions/aggregate-functions/parametric-functions#uniquptonx) | `N`까지 정확 | 최대 `N`개의 값을 저장하는 배열입니다(`N`은 최대 100). 고유 값(distinct values)이 `N`개를 초과하면 `N + 1`을 반환합니다.                                                            | 개수가 작은 임계값에 도달하는지 여부만 확인하면 되는 경우                                                                                                                         |
+| [`groupBitmap`](/ko/reference/functions/aggregate-functions/groupBitmap)                     | 정확       | Roaring 비트맵입니다. 정수 값에만 사용할 수 있습니다.                                                                                               | 값이 밀집된 정수 식별자(identifiers)이거나, [비트맵 함수](/ko/reference/functions/regular-functions/bitmap-functions)로 집합 연산을 수행해야 하는 경우                                      |
+
+## 결과 비교 {#compare-the-results}
+
+다음 쿼리는 각 함수로 1000000개의 행(rows)에 포함된 300000개의 고유 값(distinct values)을 계산합니다:
+
+```sql
+SELECT
+    count(DISTINCT user_id) AS count_distinct,
+    uniqExact(user_id) AS uniq_exact,
+    uniq(user_id) AS uniq,
+    uniqCombined(user_id) AS uniq_combined,
+    uniqCombined64(user_id) AS uniq_combined64,
+    uniqHLL12(user_id) AS uniq_hll12,
+    uniqTheta(user_id) AS uniq_theta,
+    uniqUpTo(10)(user_id) AS uniq_up_to_10,
+    groupBitmap(user_id) AS group_bitmap
+FROM
+(
+    SELECT number % 300000 AS user_id
+    FROM numbers(1000000)
+)
+FORMAT Vertical;
+```
+
+```text
+Row 1:
+──────
+count_distinct:  300000
+uniq_exact:      300000
+uniq:            301750
+uniq_combined:   300800
+uniq_combined64: 300800
+uniq_hll12:      298201
+uniq_theta:      298099
+uniq_up_to_10:   11
+group_bitmap:    300000
+```
+
+## 상태 크기가 중요한 이유 {#why-the-size-of-the-state-matters}
+
+각 함수는 `GROUP BY`의 그룹마다 상태를 하나씩 유지합니다. 다음과 같은 쿼리를 예로 들어 보겠습니다.
+
+```sql
+SELECT url, uniq(user_id)
+FROM page_views
+GROUP BY url;
+```
+
+고유한 URL은 수백만 개에 이를 수 있으며, 그중 대부분은 한두 명의 사용자만 방문합니다. 모든 URL마다 완전한 HyperLogLog를 할당하면(`uniqHLL12`에서는 약 2.5 KB, `uniqCombined`의 기본 정밀도에서는 80~96 KiB) 메모리 대부분이 낭비됩니다. 이 때문에 ClickHouse의 근사 함수는 통합된 데이터 구조를 사용합니다. `uniq`, `uniqCombined`, `uniqHLL12`는 작은 배열이나 해시 테이블로 시작하며, 그룹에 값이 충분히 모였을 때에만 더 큰 구조로 전환합니다.
+
+상태(state)는 [`AggregateFunction`](/ko/reference/data-types/aggregatefunction) 타입의 컬럼에 저장되는 값이자(예: [`AggregatingMergeTree`](/ko/reference/engines/table-engines/mergetree-family/aggregatingmergetree) 테이블), 분산 쿼리(Distributed Query)에서 서버 간에 전송되는 값이기도 합니다. 다음 쿼리는 고유한 `UInt32` 값이 2, 100, 10000, 1000000개일 때 각 함수의 직렬화된 상태 크기를 바이트 단위로 보여줍니다.
+
+```sql
+SELECT
+    n,
+    length(CAST(uniqExactState(number) AS String)) AS uniq_exact,
+    length(CAST(uniqState(number) AS String)) AS uniq,
+    length(CAST(uniqCombinedState(number) AS String)) AS uniq_combined,
+    length(CAST(uniqHLL12State(number) AS String)) AS uniq_hll12,
+    length(CAST(uniqThetaState(number) AS String)) AS uniq_theta,
+    length(CAST(uniqUpToState(10)(number) AS String)) AS uniq_up_to_10,
+    length(CAST(groupBitmapState(number) AS String)) AS group_bitmap
+FROM
+(
+    SELECT
+        arrayJoin([2, 100, 10000, 1000000]) AS n,
+        arrayJoin(range(n)) AS number
+)
+GROUP BY n
+ORDER BY n;
+```
+
+```text
+   ┌───────n─┬─uniq_exact─┬───uniq─┬─uniq_combined─┬─uniq_hll12─┬─uniq_theta─┬─uniq_up_to_10─┬─group_bitmap─┐
+1. │       2 │          9 │     11 │            10 │         10 │         33 │             9 │           10 │
+2. │     100 │        401 │    403 │           402 │       2651 │        818 │             1 │           17 │
+3. │   10000 │      40002 │  40004 │         81993 │       2651 │      42547 │             1 │           17 │
+4. │ 1000000 │    4000003 │ 250503 │         81993 │       2651 │      52259 │             1 │          233 │
+   └─────────┴────────────┴────────┴───────────────┴────────────┴────────────┴───────────────┴──────────────┘
+```
+
+값이 2개인 그룹에서는 모든 상태(state)가 작습니다(9~33바이트). 고유 값(distinct values)의 수가 늘어날수록 `uniqExact`의 상태는 선형적으로 커지지만(`UInt32` 값 하나당 4바이트), 근사 함수의 상태는 일정한 크기를 넘지 않습니다. `uniqUpTo(10)`의 상태는 그룹의 값이 10개를 넘으면 1바이트로 줄어듭니다. 이 예시에서 `groupBitmap`의 상태가 매우 작은 이유는 값이 연속된 정수(integer)이기 때문이며, 이는 Roaring 비트맵에 가장 유리한 경우입니다.
+
+## COUNT(DISTINCT)의 동작 변경 {#change-what-count-distinct-does}
+
+[`count_distinct_implementation`](/ko/reference/settings/session-settings/count-distinct#count_distinct_implementation) 설정은 `COUNT(DISTINCT ...)`가 사용할 함수를 지정합니다. 기본값은 `uniqExact`입니다. 쿼리를 다시 작성하지 않고도 근사 함수로 전환할 수 있습니다.
+
+```sql
+SELECT count(DISTINCT number % 300000) AS count_distinct
+FROM numbers(1000000)
+SETTINGS count_distinct_implementation = 'uniqCombined';
+```
+
+```text
+   ┌─count_distinct─┐
+1. │         300800 │
+   └────────────────┘
+```

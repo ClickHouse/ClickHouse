@@ -56,7 +56,7 @@ BYOC 部署使用 **Network Load Balancers (NLBs)** 来管理流量并将其路�
 
 ## Kubernetes API 私有连接 {#k8s-api-private-connection}
 
-默认情况下，你的 BYOC 集群的 Kubernetes API server 端点可通过公共互联网访问。在 AWS 上，会通过 IP 过滤器限制访问，仅允许来自 ClickHouse NAT Gateway IP 的流量；在 GCP 和 Azure 上，则改为由云 IAM 进行管控 (参见 [Kubernetes API server 暴露](/zh/products/bring-your-own-cloud/reference/network-security#kubernetes-api-server-exposure)) 。为了进一步提升安全性，你可以将 Kubernetes API server 限制为仅允许私网访问。在 AWS 和 Azure 上，限制后它只能通过私有网络连接访问。在 GCP 上，公网 IP 端点会被禁用，但管理服务会改用经 IAM 授权的基于 DNS 的端点，该端点位于你的 VPC 网络之外。
+默认情况下，你的 BYOC 集群的 Kubernetes API 服务器端点可通过公共互联网访问。在 AWS 上，会通过 IP 过滤器限制访问，仅允许来自 ClickHouse NAT Gateway IP 的流量；在 GCP 和 Azure 上，则改为由云 IAM 进行管控 (参见 [Kubernetes API 服务器暴露](/zh/products/bring-your-own-cloud/reference/network-security#kubernetes-api-server-exposure)) 。为了进一步提升安全性，你可以将 Kubernetes API 服务器限制为仅允许私网访问。在 AWS 和 Azure 上，限制后它只能通过私有网络连接访问。在 GCP 上，管理服务和部署工具默认使用经 IAM 授权的基于 DNS 的端点，该端点位于你的 VPC 网络之外；公网 IP 端点仍保持启用，但仅允许 ClickHouse 管理出站 IP 范围访问。启用私有模式后，公网 IP 端点将被禁用，且只有监控和工程师故障排查会迁移至 Tailscale。
 
 可用的私有连接选项因云提供商而异：
 
@@ -75,7 +75,7 @@ BYOC 部署使用 **Network Load Balancers (NLBs)** 来管理流量并将其路�
   使用 Tailscale 作为 EKS API 服务器的私有连接已弃用。在 AWS 上，请改用 [AWS VPC Lattice](#k8s-api-private-connection-vpc-lattice)。如果你的 AWS 部署目前通过 Tailscale 私有访问 Kubernetes API，请联系 ClickHouse 支持团队迁移到 VPC Lattice。
 </Warning>
 
-启用私网 API 端点后，ClickHouse 管理服务会通过与故障排查访问相同的 Tailscale 零信任网络连接到 Kubernetes API 服务器。在 GCP 上，Tailscale 负责承载部署工具、监控和故障排查相关的流量，而管理服务则使用基于 DNS 的端点——请参阅 [GCP 私有 control-plane 端点](#k8s-api-private-connection-gcp)。有关此连接如何工作的详细信息，请参阅 [Tailscale 私有网络](/zh/products/bring-your-own-cloud/reference/network-security#tailscale-private-network)。
+启用私网 API 端点后，ClickHouse 管理服务会通过与故障排查访问相同的 Tailscale 零信任网络连接到 Kubernetes API 服务器。在 GCP 上，Tailscale 负责承载监控和故障排查相关的流量，而管理服务和部署工具则使用基于 DNS 的端点——请参阅 [GCP 私有 control-plane 端点](#k8s-api-private-connection-gcp)。有关此连接如何工作的详细信息，请参阅 [Tailscale 私有网络](/zh/products/bring-your-own-cloud/reference/network-security#tailscale-private-network)。
 
 <Note>
   如果你完全依赖 Tailscale 提供私有连接，一旦 Tailscale agent 不可用，ClickHouse 支持团队可能会失去对你的环境的访问权限。这可能会导致故障排查或支持响应时间延长。
@@ -83,12 +83,12 @@ BYOC 部署使用 **Network Load Balancers (NLBs)** 来管理流量并将其路�
 
 ### GCP 私有 control-plane 端点 {#k8s-api-private-connection-gcp}
 
-在 GCP 上，ClickHouse 管理服务默认通过 GKE 控制平面的公网 IP 端点访问控制平面。您可以禁用此端点，使控制平面无法再通过公网 IP 地址访问：
+在 GCP 上，ClickHouse 管理服务和部署工具通过 GKE 控制平面的基于 DNS 的端点访问控制平面，而其公网 IP 端点保持启用状态，且仅允许来自 ClickHouse 管理出站 IP 范围的访问。您可以禁用公网 IP 端点，使控制平面无法再通过公网 IP 地址访问：
 
 * 控制平面仍会保留其内部 IP 端点 (仅可从您的 VPC 网络内部访问) ，以及始终启用的基于 DNS 的端点 (`*.gke.goog`) 。
-* ClickHouse 管理服务通过基于 DNS 的端点访问控制平面。此访问的授权依据并非源 IP 允许列表，而是您项目中 ClickHouse 所模拟的服务账号上的 `container.clusters.connect` IAM 权限，因此撤销该权限即可撤销此访问路径。由于请求终止于 Google 前端，而非您的 VPC 网络内部，因此在审查时应将其视为进入控制平面的访问路径，而非网络层面的私有链路。
-* 部署工具、监控以及 ClickHouse 工程师的故障排查访问均通过 Tailscale 访问内部 IP 端点。Tailscale agent 会在初始设置期间部署到集群中，因此只有在设置完成后才能启用此模式。
-* 如果 VPC Service Controls 边界限制了 `container.googleapis.com`，那么基于 DNS 的端点也会受到限制。请添加一条入口规则，放行 ClickHouse 的管理身份；ClickHouse 团队可为您的部署提供这些身份信息。
+* ClickHouse 管理服务通过基于 DNS 的端点访问控制平面。此访问的授权依据并非源 IP 允许列表，而是您项目中每个 ClickHouse 身份所持有的 `container.clusters.connect` IAM 权限，因此撤销该权限即可撤销此访问路径。由于请求终止于 Google 前端，而非您的 VPC 网络内部，因此在审查时应将其视为进入控制平面的访问路径，而非网络层面的私有链路。
+* 监控以及 ClickHouse 工程师的故障排查访问均通过 Tailscale 访问内部 IP 端点。Tailscale agent 会在初始设置期间部署到集群中，因此只有在设置完成后才能启用此模式。
+* 如果 VPC Service Controls 边界限制了 `container.googleapis.com`，那么基于 DNS 的端点也会受到限制。请为[基于网络来源的权限边界](/zh/products/bring-your-own-cloud/reference/network-security#network-origin-permission-boundaries)中列出的身份添加入口规则。
 
 ### Azure Private Link {#k8s-api-private-connection-azure}
 
