@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Tags: no-fasttest
+# no-fasttest: libarchive is not built in the fast test.
 
 # An archive is read by the format of its extension: `.zip` by the zip reader of ClickHouse, `.tar` and `.7z` by libarchive.
 # libarchive does not read zip archives, so a zip archive under the name of a tar or a 7z archive is not read.
