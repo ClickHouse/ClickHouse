@@ -5,13 +5,13 @@
 #
 # Sets COMPILER_LAUNCHER_DIR to the directory with the links `relative_source_path`, `prlimit_generic` and
 # `prlimit_sanitizers` to the program, used instead of the scripts of these names. It is built for the host, against the
-# glibc sysroot of the host architecture in `contrib/sysroot`, so it needs a Linux host of an architecture with a sysroot.
-# Elsewhere the scripts are used.
+# glibc sysroot of the host architecture in `contrib/sysroot`, so it needs a Linux host of an architecture with a sysroot
+# and a compiler that can target it, which `emcc` of the WebAssembly build is not. Elsewhere the scripts are used.
 
 set (COMPILER_LAUNCHER_DIR "")
 
 set (COMPILER_LAUNCHER_SYSROOT "${PROJECT_SOURCE_DIR}/contrib/sysroot/linux-${CMAKE_HOST_SYSTEM_PROCESSOR}")
-if (CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux" AND EXISTS "${COMPILER_LAUNCHER_SYSROOT}/${CMAKE_HOST_SYSTEM_PROCESSOR}-linux-gnu/libc")
+if (CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux" AND NOT OS_WASM AND EXISTS "${COMPILER_LAUNCHER_SYSROOT}/${CMAKE_HOST_SYSTEM_PROCESSOR}-linux-gnu/libc")
     set (ENABLE_COMPILER_LAUNCHER_PROGRAM_DEFAULT ON)
 else ()
     set (ENABLE_COMPILER_LAUNCHER_PROGRAM_DEFAULT OFF)
