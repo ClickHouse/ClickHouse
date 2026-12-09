@@ -275,7 +275,6 @@ QueryPipelineBuilderPtr QueryPlan::buildQueryPipeline(
     /// throws, the plan is not captured. The names are freed when this function returns, so they are
     /// not made as the server's, unlike what is captured below.
     PrettyNamesPerPlan pretty_names;
-    bool capture_plan = log_capture != nullptr;
     if (log_capture)
     {
         LockMemoryExceptionInThread lock_memory_exception(VariableContext::Global);
@@ -287,7 +286,7 @@ QueryPipelineBuilderPtr QueryPlan::buildQueryPipeline(
         catch (...)
         {
             tryLogCurrentException(__PRETTY_FUNCTION__);
-            capture_plan = false;
+            log_capture = nullptr;
         }
     }
 
@@ -344,7 +343,7 @@ QueryPipelineBuilderPtr QueryPlan::buildQueryPipeline(
     /// and analyzers go to the pipeline, which is their only owner, so that they are freed with it.
     /// Both are made as the server's, so they do not take from the memory the query may use while it runs. The captured
     /// plan is released as the server's too. The profiler is not: its analyzers hold parts of the query, like its joins.
-    if (capture_plan)
+    if (log_capture)
     {
         /// Profiling is a diagnostic and does not get to fail a query that would otherwise run.
         ServerOwnedMemoryScope server_owned;
