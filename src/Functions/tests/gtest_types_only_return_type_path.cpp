@@ -219,11 +219,11 @@ TEST(TypesOnlyReturnTypePath, IfNullAndDecimalArithmeticUseTheirAuthoritativeRes
     }
 }
 
-/// `JSONOverloadResolver` builds its result type from `Impl::getReturnType`, which accepts shapes
-/// the advertised (documentation-only) signature does not describe: a `Dynamic` JSON argument, and
-/// a `Nullable` input whose wrapper the resolver adds itself. Both return-type entry points must
-/// therefore route through that same logic, so that a direct `getReturnType` call cannot disagree
-/// with the function the analyzer actually builds.
+/// `JSONOverloadResolver` builds its result type itself: it adds the `Nullable` wrapper of a nullable
+/// input, and a `Dynamic` or `Variant` document takes the type of its adaptor, neither of which the
+/// advertised (documentation-only) signature describes. Both return-type entry points must therefore
+/// route through that same logic, so that a direct `getReturnType` call cannot disagree with the
+/// function the analyzer actually builds.
 TEST(TypesOnlyReturnTypePath, JSONResolverReturnTypeAgreesWithBuild)
 {
     tryRegisterFunctions();

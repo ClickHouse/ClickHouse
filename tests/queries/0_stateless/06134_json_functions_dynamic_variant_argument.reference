@@ -29,5 +29,6 @@ JSONExtractLeafPathsAndValues	1	1	[(1,\'[(\\\'a\\\',\\\'1\\\'),(\\\'b\\\',\\\'x\
 JSON	1	1	x
 String	1
 JSON	2
+LowCardinality(String)	1	x	1
 Dynamic	String	5
 UInt8	UInt64

@@ -209,6 +209,8 @@ DROP TABLE t_json_dynamic_variant;
 -- A `JSON` value in `Dynamic` takes the `JSON` route.
 SELECT dynamicType(d), JSONExtractInt(d, 'a'), JSONHas(d, 'a'), JSONExtractString(d, 'b') FROM (SELECT '{"a":1,"b":"x"}'::JSON::Dynamic AS d);
 SELECT dynamicType(d), JSONExtractInt(d, 'a') FROM (SELECT arrayJoin([CAST('{"a":1}', 'Dynamic'), CAST(CAST('{"a":2}', 'JSON'), 'Dynamic')]) AS d);
+SELECT dynamicType(d), JSONExtractInt(d, 'a'), JSONExtractString(d, 'b'), JSONExtract(d, 'a', 'Int64')
+FROM (SELECT CAST(CAST('{"a":1,"b":"x"}', 'LowCardinality(String)'), 'Dynamic') AS d);
 
 -- A path of a `JSON` column is `Dynamic`; here it stores JSON text.
 DROP TABLE IF EXISTS t_json_dynamic_subcolumn;
@@ -221,6 +223,12 @@ DROP TABLE t_json_dynamic_subcolumn;
 SELECT dynamicType(CAST(42, 'Dynamic')), variantType(CAST(toUInt64(42), 'Variant(String, UInt64)'));
 SELECT JSONExtractInt(CAST(42, 'Dynamic'), 'a'); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
 SELECT JSONExtractInt(CAST(toUInt64(42), 'Variant(String, UInt64)'), 'a'); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
+
+-- The type-name argument is checked when the function is built, also when no row holds a value.
+SELECT JSONExtract(CAST(NULL, 'Dynamic'), 'a', 'NoSuchType'); -- { serverError UNKNOWN_TYPE }
+SELECT JSONExtractKeysAndValues(CAST(NULL, 'Dynamic'), 'NoSuchType'); -- { serverError UNKNOWN_TYPE }
+SELECT JSONExtract(d, 'a', 'NoSuchType') FROM (SELECT CAST('{"a":1}', 'Dynamic') AS d WHERE 0); -- { serverError UNKNOWN_TYPE }
+SELECT JSONExtract(CAST(NULL, 'Variant(String, UInt64)'), 'a', 'NoSuchType'); -- { serverError UNKNOWN_TYPE }
 
 -- Only the document goes through the adaptors: a `Dynamic` key is rejected as before.
 SELECT JSONExtractInt('{"a":1}'::Variant(String, UInt64), 'a'::Dynamic); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }

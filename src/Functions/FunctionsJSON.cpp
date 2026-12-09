@@ -938,7 +938,12 @@ public:
     FunctionBasePtr build(const ColumnsWithTypeAndName & arguments) const override
     {
         if (hasDynamicOrVariantDocument(arguments))
+        {
+            /// The `Dynamic` result type does not read the type-name argument, so check it here as for any other document.
+            if constexpr (functionForcesTheReturnType<Impl>())
+                Impl<DummyJSONParser>::getReturnType(Name::name, createBlockWithNestedColumns(arguments));
             return IFunctionOverloadResolver::build(arguments);
+        }
 
         DataTypePtr json_return_type = Impl<DummyJSONParser>::getReturnType(Name::name, createBlockWithNestedColumns(arguments));
         NullPresence null_presence = getNullPresense(arguments);
