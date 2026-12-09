@@ -76,13 +76,13 @@ private:
     /// by the id generator, the columns `metric_name` and the columns from the `tags_to_columns` setting, `tags`,
     /// and `min_time`, `max_time` if the tags table stores them (tables of earlier versions).
     Block makeTagsBlock(
-        const IColumn::Filter & filter,
+        IColumn::FilterView filter,
         size_t num_time_series,
         const IColumn & metric_name_column,
-        const IColumn::Offsets & tags_offsets,
+        IColumn::OffsetsView tags_offsets,
         const IColumn & tags_keys,
         const IColumn & tags_values,
-        const IColumn::Offsets & ts_offsets,
+        IColumn::OffsetsView ts_offsets,
         const IColumn & ts_timestamps) const;
 
     StorageTimeSeries & time_series_storage;

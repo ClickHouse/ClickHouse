@@ -5,9 +5,7 @@
 
 #include <bit>
 
-#if defined(__aarch64__) && defined(__ARM_NEON)
-#    include <arm_neon.h>
-#endif
+#include <base/simd.h>
 
 /// Common helper methods for implementation of different columns.
 
@@ -28,7 +26,7 @@ void insertFromEitherFixedSize(
     bool src_true_is_const,
     const Container & src_false,
     bool src_false_is_const,
-    const IColumn::Filter & condition)
+    IColumn::FilterView condition)
 {
     const size_t rows = condition.size();
     const size_t old_size = res.size();
@@ -67,21 +65,16 @@ inline UInt64 bytes64MaskToBits64Mask(const UInt8 * bytes64)
     /// NEON has no instruction that extracts a bit per lane, so the mask is built by hand: each
     /// lane keeps its own bit of the result, and a pairwise-add tree folds the four groups into
     /// one register, leaving a single move out of the vector unit.
-    const uint8x16_t bitmask = {0x01, 0x02, 0x4, 0x8, 0x10, 0x20, 0x40, 0x80, 0x01, 0x02, 0x4, 0x8, 0x10, 0x20, 0x40, 0x80};
-    const auto * src = reinterpret_cast<const unsigned char *>(bytes64);
-    const uint8x16_t p0 = vceqzq_u8(vld1q_u8(src));
-    const uint8x16_t p1 = vceqzq_u8(vld1q_u8(src + 16));
-    const uint8x16_t p2 = vceqzq_u8(vld1q_u8(src + 32));
-    const uint8x16_t p3 = vceqzq_u8(vld1q_u8(src + 48));
-    uint8x16_t t0 = vandq_u8(p0, bitmask);
-    uint8x16_t t1 = vandq_u8(p1, bitmask);
-    uint8x16_t t2 = vandq_u8(p2, bitmask);
-    uint8x16_t t3 = vandq_u8(p3, bitmask);
-    uint8x16_t sum0 = vpaddq_u8(t0, t1);
-    uint8x16_t sum1 = vpaddq_u8(t2, t3);
-    sum0 = vpaddq_u8(sum0, sum1);
-    sum0 = vpaddq_u8(sum0, sum0);
-    return ~vgetq_lane_u64(vreinterpretq_u64_u8(sum0), 0);
+    const SimdUInt8x16 bitmask = {0x01, 0x02, 0x4, 0x8, 0x10, 0x20, 0x40, 0x80, 0x01, 0x02, 0x4, 0x8, 0x10, 0x20, 0x40, 0x80};
+    const SimdUInt8x16 t0 = simdEqualZero(simdLoad16(bytes64)) & bitmask;
+    const SimdUInt8x16 t1 = simdEqualZero(simdLoad16(bytes64 + 16)) & bitmask;
+    const SimdUInt8x16 t2 = simdEqualZero(simdLoad16(bytes64 + 32)) & bitmask;
+    const SimdUInt8x16 t3 = simdEqualZero(simdLoad16(bytes64 + 48)) & bitmask;
+    SimdUInt8x16 sum0 = simdPairwiseAdd(t0, t1);
+    SimdUInt8x16 sum1 = simdPairwiseAdd(t2, t3);
+    sum0 = simdPairwiseAdd(sum0, sum1);
+    sum0 = simdPairwiseAdd(sum0, sum0);
+    return ~simdLow64(sum0);
 #else
     if constexpr (std::endian::native == std::endian::little)
     {
@@ -113,12 +106,12 @@ inline UInt64 bytes64MaskToBits64Mask(const UInt8 * bytes64)
 
 /// Counts how many bytes of `filt` are greater than zero.
 size_t countBytesInFilter(const UInt8 * filt, size_t start, size_t end);
-size_t countBytesInFilter(const IColumn::Filter & filt);
-size_t countBytesInFilterWithNull(const IColumn::Filter & filt, const UInt8 * null_map, size_t start, size_t end);
+size_t countBytesInFilter(IColumn::FilterView filt);
+size_t countBytesInFilterWithNull(IColumn::FilterView filt, const UInt8 * null_map, size_t start, size_t end);
 
 /// Returns vector with num_columns elements. vector[i] is the count of i values in selector.
 /// Selector must contain values from 0 to num_columns - 1. NOTE: this is not checked.
-VectorWithMemoryTracking<size_t> countColumnsSizeInSelector(size_t num_columns, const IColumn::Selector & selector);
+VectorWithMemoryTracking<size_t> countColumnsSizeInSelector(size_t num_columns, IColumn::SelectorView selector);
 
 /// Returns true, if the memory contains only zeros.
 bool memoryIsZero(const void * data, size_t start, size_t end);
@@ -127,22 +120,22 @@ bool memoryIsByte(const void * data, size_t start, size_t end, uint8_t byte);
 /// The general implementation of `filter` function for ColumnArray and ColumnString.
 template <typename T>
 void filterArraysImpl(
-    const PaddedPODArray<T> & src_elems, const IColumn::Offsets & src_offsets,
+    PaddedSpan<const T> src_elems, IColumn::OffsetsView src_offsets,
     PaddedPODArray<T> & res_elems, IColumn::Offsets & res_offsets,
-    const IColumn::Filter & filt, ssize_t result_size_hint);
+    IColumn::FilterView filt, ssize_t result_size_hint);
 
 /// Same as above, but not fills res_offsets.
 template <typename T>
 void filterArraysImplOnlyData(
-    const PaddedPODArray<T> & src_elems, const IColumn::Offsets & src_offsets,
+    PaddedSpan<const T> src_elems, IColumn::OffsetsView src_offsets,
     PaddedPODArray<T> & res_elems,
-    const IColumn::Filter & filt, ssize_t result_size_hint);
+    IColumn::FilterView filt, ssize_t result_size_hint);
 
 /// In-place version of filterArraysImpl for when src and res are the same arrays
 template <typename T>
 void filterArraysImplInPlace(
     PaddedPODArray<T> & elems, IColumn::Offsets & offsets,
-    const IColumn::Filter & filt);
+    IColumn::FilterView filt);
 
 namespace detail
 {
@@ -175,7 +168,7 @@ ColumnPtr selectIndexImpl(const Column & column, const IColumn & indexes, size_t
 size_t getLimitForPermutation(size_t column_size, size_t perm_size, size_t limit);
 
 template <typename Column>
-ColumnPtr permuteImpl(const Column & column, const IColumn::Permutation & perm, size_t limit)
+ColumnPtr permuteImpl(const Column & column, IColumn::PermutationView perm, size_t limit)
 {
     limit = getLimitForPermutation(column.size(), perm.size(), limit);
     return column.indexImpl(perm, limit);
@@ -183,14 +176,14 @@ ColumnPtr permuteImpl(const Column & column, const IColumn::Permutation & perm, 
 
 /// NOLINTNEXTLINE
 #define INSTANTIATE_INDEX_IMPL(Column) \
-    template ColumnPtr Column::indexImpl<UInt8>(const PaddedPODArray<UInt8> & indexes, size_t limit) const; \
-    template ColumnPtr Column::indexImpl<UInt16>(const PaddedPODArray<UInt16> & indexes, size_t limit) const; \
-    template ColumnPtr Column::indexImpl<UInt32>(const PaddedPODArray<UInt32> & indexes, size_t limit) const; \
-    template ColumnPtr Column::indexImpl<UInt64>(const PaddedPODArray<UInt64> & indexes, size_t limit) const;
+    template ColumnPtr Column::indexImpl<UInt8>(PaddedSpan<const UInt8> indexes, size_t limit) const; \
+    template ColumnPtr Column::indexImpl<UInt16>(PaddedSpan<const UInt16> indexes, size_t limit) const; \
+    template ColumnPtr Column::indexImpl<UInt32>(PaddedSpan<const UInt32> indexes, size_t limit) const; \
+    template ColumnPtr Column::indexImpl<UInt64>(PaddedSpan<const UInt64> indexes, size_t limit) const;
 
 #define INSTANTIATE_INDEX_TEMPLATE_IMPL(ColumnTemplate) \
-    template ColumnPtr ColumnTemplate<UInt8>::indexImpl<UInt8>(const PaddedPODArray<UInt8> & indexes, size_t limit) const; \
-    template ColumnPtr ColumnTemplate<UInt16>::indexImpl<UInt16>(const PaddedPODArray<UInt16> & indexes, size_t limit) const; \
-    template ColumnPtr ColumnTemplate<UInt32>::indexImpl<UInt32>(const PaddedPODArray<UInt32> & indexes, size_t limit) const; \
-    template ColumnPtr ColumnTemplate<UInt64>::indexImpl<UInt64>(const PaddedPODArray<UInt64> & indexes, size_t limit) const;
+    template ColumnPtr ColumnTemplate<UInt8>::indexImpl<UInt8>(PaddedSpan<const UInt8> indexes, size_t limit) const; \
+    template ColumnPtr ColumnTemplate<UInt16>::indexImpl<UInt16>(PaddedSpan<const UInt16> indexes, size_t limit) const; \
+    template ColumnPtr ColumnTemplate<UInt32>::indexImpl<UInt32>(PaddedSpan<const UInt32> indexes, size_t limit) const; \
+    template ColumnPtr ColumnTemplate<UInt64>::indexImpl<UInt64>(PaddedSpan<const UInt64> indexes, size_t limit) const;
 }
