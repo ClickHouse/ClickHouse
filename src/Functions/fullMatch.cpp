@@ -55,7 +55,8 @@ struct FullMatchImpl
         PaddedPODArray<UInt8> & res,
         ColumnUInt8 * res_null,
         size_t input_rows_count,
-        size_t regexp_jit_min_count = std::numeric_limits<size_t>::max())
+        size_t regexp_jit_min_count = std::numeric_limits<size_t>::max(),
+        RegexpPrefilterStatistics * prefilter_statistics = nullptr)
     {
         UnderlyingMatchImpl::vectorConstant(
             haystack_data,
@@ -65,7 +66,8 @@ struct FullMatchImpl
             res,
             res_null,
             input_rows_count,
-            regexp_jit_min_count);
+            regexp_jit_min_count,
+            prefilter_statistics);
     }
 
     static void vectorFixedConstant(

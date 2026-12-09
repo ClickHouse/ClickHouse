@@ -8,6 +8,7 @@
 #include <Interpreters/CancellationBudget.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionHelpers.h>
+#include <Functions/RegexpPrefilterStatistics.h>
 #include <Interpreters/Context.h>
 
 #include <functional>
@@ -95,11 +96,11 @@ public:
             const String replacement = col_replacement_const->getValue<String>();
             auto & res_chars = col_res->getChars();
             auto & res_offsets = col_res->getOffsets();
-            /// Only impls that opt in (currently `ReplaceRegexpImpl`) take the JIT compile-count threshold.
-            if constexpr (requires { Impl::vectorConstantConstant(col_haystack->getChars(), col_haystack->getOffsets(), needle, replacement, res_chars, res_offsets, input_rows_count, regexp_jit_min_count, check_cancellation); })
+            /// Only impls that opt in (currently `ReplaceRegexpImpl`) take the JIT compile-count threshold and the prefilter statistics.
+            if constexpr (requires { Impl::vectorConstantConstant(col_haystack->getChars(), col_haystack->getOffsets(), needle, replacement, res_chars, res_offsets, input_rows_count, regexp_jit_min_count, &prefilter_statistics, check_cancellation); })
                 Impl::vectorConstantConstant(
                     col_haystack->getChars(), col_haystack->getOffsets(), needle, replacement,
-                    res_chars, res_offsets, input_rows_count, regexp_jit_min_count, check_cancellation);
+                    res_chars, res_offsets, input_rows_count, regexp_jit_min_count, &prefilter_statistics, check_cancellation);
             else
                 Impl::vectorConstantConstant(
                     col_haystack->getChars(), col_haystack->getOffsets(), needle, replacement,
@@ -172,6 +173,8 @@ public:
 private:
     /// Compile-count threshold for JIT-compiling regular expressions, or `size_t(-1)` to disable.
     size_t regexp_jit_min_count = std::numeric_limits<size_t>::max();
+    /// Whether the JIT path searches for the required substring, decided on the first rows of all blocks.
+    mutable RegexpPrefilterStatistics prefilter_statistics;
 };
 
 }

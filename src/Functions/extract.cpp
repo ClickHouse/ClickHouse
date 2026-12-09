@@ -1,5 +1,6 @@
 #include <Functions/FunctionsStringSearchToString.h>
 #include <Functions/FunctionFactory.h>
+#include <Functions/RegexpPrefilter.h>
 #include <Functions/Regexps.h>
 #include <Common/OptimizedRegularExpression.h>
 #include <Common/VectorWithMemoryTracking.h>
@@ -68,7 +69,8 @@ struct ExtractImpl
         ColumnString::Chars & res_data,
         ColumnString::Offsets & res_offsets,
         size_t input_rows_count,
-        size_t regexp_jit_min_count = std::numeric_limits<size_t>::max())
+        size_t regexp_jit_min_count = std::numeric_limits<size_t>::max(),
+        RegexpPrefilterStatistics * prefilter_statistics = nullptr)
     {
         res_data.reserve(data.size() / 5);
         res_offsets.resize(input_rows_count);
@@ -85,37 +87,28 @@ struct ExtractImpl
                 VectorWithMemoryTracking<const uint8_t *> capture_starts(matcher.num_captures);
                 VectorWithMemoryTracking<const uint8_t *> capture_ends(matcher.num_captures);
 
-                size_t prev_offset = 0;
+                /// Call the matcher only on the rows that contain the required substring; the others extract nothing.
+                RegexpPrefilter</* case_insensitive */ false> prefilter(pattern, data, offsets, prefilter_statistics);
+
                 size_t res_offset = 0;
-                for (size_t i = 0; i < input_rows_count; ++i)
-                {
-                    const auto * str_begin = reinterpret_cast<const uint8_t *>(data.data() + prev_offset);
-                    const auto * str_end = reinterpret_cast<const uint8_t *>(data.data() + offsets[i]);
-
-                    const uint8_t * src = nullptr;
-                    size_t length = 0;
-                    if (callJITFunction(matcher.func, str_begin, str_end, str_begin, capture_starts.data(), capture_ends.data()) == 1
-                        && capture_starts[group] != nullptr && capture_ends[group] != nullptr)
+                prefilter.forEachRow(
+                    [&](size_t i, const UInt8 * search_from) ALWAYS_INLINE
                     {
-                        src = capture_starts[group];
-                        length = capture_ends[group] - capture_starts[group];
-                    }
-
-                    if (src != nullptr)
-                    {
-                        res_data.resize(res_offset + length);
-                        if (length)
-                            memcpySmallAllowReadWriteOverflow15(&res_data[res_offset], src, length);
-                        res_offset += length;
-                    }
-                    else
-                    {
-                        res_data.resize(res_offset);
-                    }
-
-                    res_offsets[i] = res_offset;
-                    prev_offset = offsets[i];
-                }
+                        const auto * str_begin = reinterpret_cast<const uint8_t *>(data.data() + offsets[static_cast<ssize_t>(i) - 1]);
+                        const auto * str_end = reinterpret_cast<const uint8_t *>(data.data() + offsets[i]);
+                        const auto * str_search_from = reinterpret_cast<const uint8_t *>(search_from);
+                        if (callJITFunction(matcher.func, str_begin, str_end, str_search_from, capture_starts.data(), capture_ends.data()) == 1
+                            && capture_starts[group] != nullptr && capture_ends[group] != nullptr)
+                        {
+                            const size_t length = capture_ends[group] - capture_starts[group];
+                            res_data.resize(res_offset + length);
+                            if (length)
+                                memcpySmallAllowReadWriteOverflow15(&res_data[res_offset], capture_starts[group], length);
+                            res_offset += length;
+                        }
+                        res_offsets[i] = res_offset;
+                    },
+                    [&](size_t i) ALWAYS_INLINE { res_offsets[i] = res_offset; });
 
 #ifndef NDEBUG
                 verifyExtractAgainstRE2(data, offsets, pattern, res_data, res_offsets, input_rows_count);
