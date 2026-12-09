@@ -332,6 +332,12 @@ public:
         return getMetadata()->totalBytes(local_context);
     }
 
+    std::optional<MinMaxCountStatistics> getMinMaxCountStatistics(
+        const MinMaxCountColumns & columns, ContextPtr local_context, const std::optional<DataLakeTableStateSnapshot> & state) override
+    {
+        return getMetadata()->getMinMaxCountStatistics(columns, local_context, state);
+    }
+
     bool isDataSortedBySortingKey(StorageMetadataPtr metadata_snapshot, ContextPtr local_context) const override
     {
         return getMetadata()->isDataSortedBySortingKey(metadata_snapshot, local_context);

@@ -233,7 +233,7 @@ static std::optional<String> metadataPointerTargetName(const String & pointer_co
 }
 
 /// The version a metadata file name carries: `N` of `v<N>.metadata.json`, `v<N>-<uuid>.metadata.json` or `<N>-<uuid>.metadata.json`.
-static std::optional<Int32> tryGetMetadataFileVersion(const String & file_name)
+std::optional<Int32> tryGetMetadataFileVersion(const String & file_name)
 {
     String version_str;
     /// `vN.metadata.json` or `vN-<uuid>.metadata.json` (the latter is what
@@ -1388,6 +1388,41 @@ std::pair<Poco::Dynamic::Var, bool> getIcebergType(DataTypePtr type, Int32 & ite
             return {Iceberg::f_variant, false};
         default:
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unsupported type for iceberg {}", type->getName());
+    }
+}
+
+bool canGetAvroType(const DataTypePtr & type)
+{
+    /// Must agree with `getAvroType`.
+    switch (type->getTypeId())
+    {
+        case TypeIndex::UInt8:
+        case TypeIndex::Int8:
+        case TypeIndex::UInt16:
+        case TypeIndex::Int16:
+        case TypeIndex::Int32:
+        case TypeIndex::Date:
+        case TypeIndex::Date32:
+        case TypeIndex::Time:
+        case TypeIndex::UInt32:
+        case TypeIndex::UInt64:
+        case TypeIndex::Int64:
+        case TypeIndex::DateTime:
+        case TypeIndex::Float32:
+        case TypeIndex::Float64:
+        case TypeIndex::String:
+        case TypeIndex::UUID:
+        case TypeIndex::Decimal32:
+        case TypeIndex::Decimal64:
+        case TypeIndex::Decimal128:
+        case TypeIndex::Decimal256:
+            return true;
+        case TypeIndex::DateTime64:
+            return getDecimalScale(*type) == 6;
+        case TypeIndex::Nullable:
+            return canGetAvroType(assert_cast<const DataTypeNullable &>(*type).getNestedType());
+        default:
+            return false;
     }
 }
 

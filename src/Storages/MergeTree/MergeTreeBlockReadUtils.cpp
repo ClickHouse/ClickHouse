@@ -545,6 +545,13 @@ void addPatchPartsColumns(
     }
 }
 
+GetColumnsOptions getReadTaskColumnsOptions(bool with_subcolumns)
+{
+    return GetColumnsOptions(GetColumnsOptions::All)
+        .withVirtuals(VirtualsKind::All, VirtualsMaterializationPlace::Reader)
+        .withSubcolumns(with_subcolumns);
+}
+
 MergeTreeReadTaskColumns getReadTaskColumns(
     const IMergeTreeDataPartInfoForReader & data_part_info_for_reader,
     const StorageSnapshotPtr & storage_snapshot,
@@ -564,9 +571,7 @@ MergeTreeReadTaskColumns getReadTaskColumns(
     /// Inject columns required for defaults evaluation
     injectRequiredColumns(data_part_info_for_reader, storage_snapshot, with_subcolumns, column_to_read_after_prewhere);
 
-    auto options = GetColumnsOptions(GetColumnsOptions::All)
-        .withVirtuals(VirtualsKind::All, VirtualsMaterializationPlace::Reader)
-        .withSubcolumns(with_subcolumns);
+    const auto options = getReadTaskColumnsOptions(with_subcolumns);
 
     auto add_step = [&](const PrewhereExprStep & step)
     {

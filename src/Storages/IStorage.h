@@ -11,6 +11,7 @@
 #include <Storages/ColumnSize.h>
 #include <Storages/IStorage_fwd.h>
 #include <Storages/IStorageWriteSession.h>
+#include <Storages/MinMaxCountStatistics.h>
 #include <Storages/StorageInMemoryMetadata.h>
 #include <Storages/VirtualColumnsDescription.h>
 #include <Storages/TableLockHolder.h>
@@ -44,6 +45,7 @@ class ASTInsertQuery;
 struct Settings;
 
 class AlterCommands;
+class SettingsChanges;
 class MutationCommands;
 struct PartitionCommand;
 using PartitionCommands = std::vector<PartitionCommand>;
@@ -198,6 +200,10 @@ public:
 
     /// Returns true if the storage replicates SELECT, INSERT and ALTER commands among replicas.
     virtual bool supportsReplication() const { return false; }
+
+    /// Returns true if the storage supports `ALTER ... MODIFY/RESET SETTING ... ON LOCAL GROUP`
+    /// (per-replica-group settings overrides in Shared Catalog).
+    virtual bool supportsLocalGroupSettings() const { return false; }
 
     /// Returns true if the storage supports parallel insert.
     /// If false, each INSERT query will call write() only once.
@@ -673,6 +679,14 @@ public:
         AlterLockHolder & alter_lock_holder,
         DDLGuardPtr & ddl_guard);
 
+    /// Computes the runtime-only settings overrides of this replica's group after `commands` from `current`,
+    /// and checks them like a settings ALTER, see `supportsLocalGroupSettings`.
+    virtual SettingsChanges prepareLocalGroupSettings(const SettingsChanges & current, const AlterCommands & commands, ContextPtr context) const;
+
+    /// Replaces the runtime-only settings overrides of this replica's group. With `apply = false` only stores
+    /// them, so that a following settings change applies them. Executes under alter lock.
+    virtual void setLocalGroupSettings(SettingsChanges overrides, AlterLockHolder & alter_lock_holder, bool apply);
+
     /// Updates metadata that can be changed by other processes
     /// Return true if external metadata exists and was updated.
     virtual void updateExternalDynamicMetadataIfExists(ContextPtr /* context */) { }
@@ -915,6 +929,11 @@ public:
     };
     virtual std::optional<ColumnDefaultnessStats>
     getColumnDefaultnessStats(const String & /*column_name*/, ContextPtr) const { return {}; }
+
+    /// Exact `min`, `max` (both `Null` if there are no non-NULL values) and number of non-NULL values of each column,
+    /// together with the number of rows, taken from the table metadata without reading the data.
+    virtual std::optional<MinMaxCountStatistics>
+    getMinMaxCountStatistics(const MinMaxCountColumns & /*columns*/, const StorageSnapshotPtr & /*storage_snapshot*/, ContextPtr) const { return {}; }
 
     /// If it is possible to quickly determine exact number of bytes for the table on storage:
     /// - memory (approximated, resident)
