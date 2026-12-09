@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# Tags: zookeeper, no-shared-merge-tree
+# Tags: zookeeper, no-shared-merge-tree, no-replicated-database
 # no-shared-merge-tree: the test is about another table engine.
+# no-replicated-database: the test stops the sends of one replica: in a `Replicated` database the tables have replicas
+# on the other servers as well, and the lagging replica can obtain the parts from them.
 
 # The parts that a replica does not have are merged by another replica while the replica is not running.
 # The replica has never seen those parts, and only the entry of the result tells since when their rows are in the table.

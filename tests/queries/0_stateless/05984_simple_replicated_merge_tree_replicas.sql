@@ -55,6 +55,10 @@ SYSTEM SYNC REPLICA r3;
 SELECT 'r3', count() FROM r3;
 
 SELECT 'The parts are the same on the replicas';
+-- Merge the parts first, so that a background merge cannot change them while the replicas are compared.
+OPTIMIZE TABLE r1 FINAL SETTINGS alter_sync = 2;
+SYSTEM SYNC REPLICA r2;
+SYSTEM SYNC REPLICA r3;
 SELECT uniqExact(parts) FROM (SELECT table, groupArray(name) AS parts FROM (SELECT table, name FROM system.parts WHERE database = currentDatabase() AND active ORDER BY table, name) GROUP BY table);
 
 SELECT 'SYSTEM DROP REPLICA';

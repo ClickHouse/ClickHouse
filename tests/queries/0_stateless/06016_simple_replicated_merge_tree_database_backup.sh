@@ -28,6 +28,9 @@ $CH -q "
     ENGINE = SimpleReplicatedReplacingMergeTree('/clickhouse/tables/$CLICKHOUSE_TEST_ZOOKEEPER_PREFIX/replacing', 'r1', version)
     ORDER BY key;
 
+    -- A merge of the two parts would replace the rows before the backup and change its number of rows.
+    SYSTEM STOP MERGES $SOURCE_DATABASE.replacing;
+
     INSERT INTO $SOURCE_DATABASE.t SELECT number, toString(number) FROM numbers(1000);
     INSERT INTO $SOURCE_DATABASE.replacing VALUES (1, 1, 'a'), (2, 1, 'b');
     INSERT INTO $SOURCE_DATABASE.replacing VALUES (1, 2, 'c');

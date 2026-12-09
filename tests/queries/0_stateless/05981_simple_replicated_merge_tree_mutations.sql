@@ -41,7 +41,9 @@ SELECT 'r2', p, countIf(value = 'c'), count() FROM r2 GROUP BY p ORDER BY p;
 SELECT 'The mutations in system.mutations';
 SELECT table, command, is_done, parts_to_do FROM system.mutations WHERE database = currentDatabase() ORDER BY table, mutation_id;
 
--- The parts are the same on the replicas.
+-- The parts are the same on the replicas. Merge the parts first, so that a background merge cannot change them between the two reads.
+OPTIMIZE TABLE r1 FINAL SETTINGS alter_sync = 2;
+SYSTEM SYNC REPLICA r2;
 SELECT (SELECT groupArray(name) FROM (SELECT name FROM system.parts WHERE database = currentDatabase() AND table = 'r1' AND active ORDER BY name))
     = (SELECT groupArray(name) FROM (SELECT name FROM system.parts WHERE database = currentDatabase() AND table = 'r2' AND active ORDER BY name));
 

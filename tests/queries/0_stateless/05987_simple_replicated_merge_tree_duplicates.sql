@@ -9,6 +9,10 @@ DROP TABLE IF EXISTS r2 SYNC;
 CREATE TABLE r1 (key UInt64, value String) ENGINE = SimpleReplicatedMergeTree('/clickhouse/tables/{database}/t', 'r1') ORDER BY key;
 CREATE TABLE r2 (key UInt64, value String) ENGINE = SimpleReplicatedMergeTree('/clickhouse/tables/{database}/t', 'r2') ORDER BY key;
 
+-- A background merge would change the names of the parts that the test checks.
+SYSTEM STOP MERGES r1;
+SYSTEM STOP MERGES r2;
+
 SELECT 'The data is inserted into one replica, another replica does not fetch it';
 SYSTEM STOP FETCHES r2;
 INSERT INTO r1 VALUES (1, 'a'), (2, 'b');
