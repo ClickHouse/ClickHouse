@@ -44,6 +44,10 @@ namespace
 
 constexpr auto METADATA_TIMEOUT = std::chrono::milliseconds(10'000);
 
+/// How long an idle source waits before the next round over the partitions at most, whatever `kafka_poll_timeout_ms` is:
+/// the fetches do not wait on the broker, so it is the latency of a message that comes to an idle stream.
+constexpr UInt64 MAX_IDLE_WAIT_MS = 100;
+
 /// How often an unbounded stream checks the topics for new partitions.
 constexpr UInt64 PARTITIONS_DISCOVERY_INTERVAL_MS = 5'000;
 
@@ -282,6 +286,33 @@ void KafkaStreamSource::reportFinalCursor() const
     streaming_cursor->merge(cursor);
 }
 
+#if defined(OS_LINUX) || defined(OS_DARWIN)
+IProcessor::Status KafkaStreamSource::prepare()
+{
+    auto status = ISource::prepare();
+    /// Nothing to read now: wait for the timer armed in `generateImpl`, without occupying a thread.
+    if (status == Status::Ready && idle && !isCancelled())
+        return Status::Async;
+    return status;
+}
+
+void KafkaStreamSource::work()
+{
+    /// It is called after the timer fires (or immediately, when the source is not idle).
+    if (idle)
+    {
+        idle_timer.reset();
+        idle = false;
+    }
+    ISource::work();
+}
+
+int KafkaStreamSource::schedule()
+{
+    return idle_timer.getDescriptor();
+}
+#endif
+
 std::optional<Chunk> KafkaStreamSource::tryGenerate()
 {
     /// An idle stream returns an empty chunk, which does not finish the source.
@@ -388,9 +419,14 @@ Chunk KafkaStreamSource::generateImpl()
     if (active_partitions == 0)
         return {};
 
+#if defined(OS_LINUX) || defined(OS_DARWIN)
+    /// The round takes what the brokers have without waiting: an idle source waits for its timer instead, see `prepare`.
+    const std::chrono::milliseconds wait{0};
+#else
     /// When the previous round returned nothing, this one waits for messages, `kafka_poll_timeout_ms` for all partitions
     /// together. Otherwise it takes what the brokers have without waiting.
     const std::chrono::milliseconds wait{idle ? std::max<size_t>(params.poll_timeout_ms / active_partitions, 1) : 0};
+#endif
     size_t remaining_records = params.poll_max_batch_size ? params.poll_max_batch_size : std::numeric_limits<size_t>::max();
     bool got_records = false;
 
@@ -520,6 +556,10 @@ Chunk KafkaStreamSource::generateImpl()
     }
 
     idle = !got_records;
+#if defined(OS_LINUX) || defined(OS_DARWIN)
+    if (idle)
+        idle_timer.setRelative(std::clamp<UInt64>(params.poll_timeout_ms, 1, MAX_IDLE_WAIT_MS) * 1000);
+#endif
 
     current_record = nullptr;
     current_topic_partition = nullptr;

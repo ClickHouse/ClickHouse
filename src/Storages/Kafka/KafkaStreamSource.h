@@ -11,6 +11,7 @@
 #include <Storages/Kafka/Clients/PartitionReader.h>
 #include <Common/Logger.h>
 #include <Common/Stopwatch.h>
+#include <Common/TimerDescriptor.h>
 
 #include <atomic>
 #include <chrono>
@@ -37,8 +38,10 @@ namespace DB
 /// An unbounded stream checks the topics for new partitions periodically.
 ///
 /// The partitions are read with the in-tree client (`Storages/Kafka/Clients`), one `Kafka::PartitionReader` each.
-/// When there are no messages, a fetch waits on the broker for at most `kafka_poll_timeout_ms` per round over the
-/// partitions; the cancellation of the query interrupts it.
+/// The client is synchronous, so the fetches do not wait on the broker. When a round over the partitions returns
+/// nothing, the source does not occupy a thread of the pipeline: `prepare` returns `Async` on a timer of
+/// `kafka_poll_timeout_ms` (at most 100 ms), and the next round starts when it fires.
+/// The cancellation of the query interrupts the requests to the brokers.
 class KafkaStreamSource final : public ISource
 {
 public:
@@ -77,6 +80,12 @@ public:
     Chunk generate() override;
     std::optional<Chunk> tryGenerate() override;
     void onCancel() noexcept override;
+
+#if defined(OS_LINUX) || defined(OS_DARWIN)
+    Status prepare() override;
+    void work() override;
+    int schedule() override;
+#endif
 
 private:
     struct PartitionState
@@ -129,6 +138,10 @@ private:
     Stopwatch since_partitions_discovery;
     /// The last round over the partitions returned nothing: the next one waits for messages.
     bool idle = false;
+#if defined(OS_LINUX) || defined(OS_DARWIN)
+    /// Armed when the source gets idle: `prepare` returns `Async` on it, so that an idle source does not occupy a thread.
+    TimerDescriptor idle_timer;
+#endif
     bool stream_finished = false;
 };
 
