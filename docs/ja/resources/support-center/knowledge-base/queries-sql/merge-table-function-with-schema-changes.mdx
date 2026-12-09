@@ -1,0 +1,141 @@
+---
+title: 'merge テーブル関数でスキーマの異なるテーブルをクエリする方法'
+sidebarTitle: 'スキーマの異なるテーブルに対する merge 関数'
+slug: /resources/support-center/knowledge-base/queries-sql/merge-table-function-with-schema-changes
+description: 'merge テーブル関数または Merge テーブルで新旧のテーブルをまとめてクエリする際に、Map のキーから独立したカラムに移されたフィールドを読み取る方法。'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Data Modelling', 'Functions']
+keywords: ['merge table function', 'Merge engine', 'schema change', 'table rollover', 'Map', 'ALIAS column', 'UNKNOWN_IDENTIFIER']
+---
+
+[`merge`](/ja/reference/functions/table-functions/merge) テーブル関数は、一致したすべてのテーブルのカラムのユニオンとして構造を構築します。あるカラムを持たないテーブルの行では、そのカラムはデフォルト値で補完されます。そのため、テーブル間でフィールドの場所が変わった場合 (たとえば `Map` のキーから独立したカラムに移した場合) は、値がどちらにあっても取得できる 式 を 1 つ記述するか、古いテーブルに `ALIAS` カラムを追加してすべてのテーブルが同じカラムを持つようにします。
+
+## 例 {#example}
+
+旧テーブルではステータスコードを `Map` 内に保持していますが、新テーブルにはステータスコード専用のカラムがあります。
+
+```sql
+CREATE TABLE logs_v1
+(
+    ts DateTime,
+    attributes Map(LowCardinality(String), String),
+    message String
+)
+ENGINE = MergeTree
+ORDER BY ts;
+
+CREATE TABLE logs_v2
+(
+    ts DateTime,
+    status_code String,
+    message String
+)
+ENGINE = MergeTree
+ORDER BY ts;
+
+INSERT INTO logs_v1 VALUES
+    ('2024-09-01 10:00:00', {'status_code': '200', 'host': 'a'}, 'old 1'),
+    ('2024-09-01 11:00:00', {'status_code': '500'}, 'old 2');
+
+INSERT INTO logs_v2 VALUES
+    ('2024-09-05 10:00:00', '404', 'new 1'),
+    ('2024-09-05 11:00:00', '200', 'new 2');
+```
+
+`merge` で両方のテーブルを読み取ると、両テーブルのカラムのユニオンが返されます。`_table` 仮想カラムには、各行がどのテーブルから取得されたかが表示されます:
+
+```sql
+SELECT _table, *
+FROM merge(currentDatabase(), '^logs_v')
+ORDER BY ts;
+```
+
+```text
+   ┌─_table──┬──────────────────ts─┬─status_code─┬─attributes───────────────────────┬─message─┐
+1. │ logs_v1 │ 2024-09-01 10:00:00 │             │ {'status_code':'200','host':'a'} │ old 1   │
+2. │ logs_v1 │ 2024-09-01 11:00:00 │             │ {'status_code':'500'}            │ old 2   │
+3. │ logs_v2 │ 2024-09-05 10:00:00 │ 404         │ {}                               │ new 1   │
+4. │ logs_v2 │ 2024-09-05 11:00:00 │ 200         │ {}                               │ new 2   │
+   └─────────┴─────────────────────┴─────────────┴──────────────────────────────────┴─────────┘
+```
+
+## 方法 1: 両方の格納場所を対象とする単一の 式 {#option-1-one-expression-over-both-locations}
+
+`attributes` と `status_code` はどちらも結合後の構造内に存在するため、単一の 式 でいずれかを選択できます。
+
+```sql
+SELECT
+    _table,
+    ts,
+    if(mapContains(attributes, 'status_code'), attributes['status_code'], status_code) AS code
+FROM merge(currentDatabase(), '^logs_v')
+ORDER BY ts;
+```
+
+```text
+   ┌─_table──┬──────────────────ts─┬─code─┐
+1. │ logs_v1 │ 2024-09-01 10:00:00 │ 200  │
+2. │ logs_v1 │ 2024-09-01 11:00:00 │ 500  │
+3. │ logs_v2 │ 2024-09-05 10:00:00 │ 404  │
+4. │ logs_v2 │ 2024-09-05 11:00:00 │ 200  │
+   └─────────┴─────────────────────┴──────┘
+```
+
+テーブル自体には何も変更を加えませんが、クエリのたびにこの式を記述する必要があります。
+
+## オプション 2: 古いテーブルに ALIAS カラムを追加する {#option-2-add-an-alias-column-to-the-old-table}
+
+古いテーブルに、`Map` から算出される新しい名前のカラムを追加します。これにより、クエリではすべてのテーブルで新しい列名を使用できるようになります。
+
+```sql
+ALTER TABLE logs_v1
+    ADD COLUMN status_code String ALIAS attributes['status_code'];
+
+SELECT _table, ts, status_code
+FROM merge(currentDatabase(), '^logs_v')
+WHERE status_code = '200'
+ORDER BY ts;
+```
+
+```text
+   ┌─_table──┬──────────────────ts─┬─status_code─┐
+1. │ logs_v1 │ 2024-09-01 10:00:00 │ 200         │
+2. │ logs_v2 │ 2024-09-05 11:00:00 │ 200         │
+   └─────────┴─────────────────────┴─────────────┘
+```
+
+[`ALIAS`](/ja/reference/statements/create/table#alias) カラムは保存されません。式はカラムの読み取り時に評価されるため、このカラムを追加しても変更されるのはテーブルのメタデータのみです。
+
+値を保存したい場合は、代わりにカラムを [`MATERIALIZED`](/ja/reference/statements/create/table#materialized) として宣言してください。`MATERIALIZED` カラムの追加もメタデータのみの変更です。既存のデータパーツでは引き続き読み取り時に式が計算され、値が書き込まれるのは、パーツがマージされたとき、または [`ALTER TABLE ... MATERIALIZE COLUMN`](/ja/reference/statements/alter/column#materialize-column) を実行したときです。後者は、すべてのパーツでカラムを書き換えるミューテーションです。
+
+## 留意事項 {#things-to-keep-in-mind}
+
+* `merge` の第 2 引数は glob パターンではなく正規表現です。`'^logs_v'` は、名前が `logs_v` で始まるすべてのテーブルに一致します。引数を 1 つだけ指定した場合 (`merge('^logs_v')`) は、現在のデータベースが使用されます。
+* カラムのユニオンは ClickHouse 25.1 以降で導出されます。調査対象となるテーブルの数は [`merge_table_max_tables_to_look_for_schema_inference`](/ja/reference/settings/session-settings/other#merge_table_max_tables_to_look_for_schema_inference) 設定 (デフォルトは 1000) によって制限されます。それより前のバージョンでは、構造はいずれか 1 つのテーブルから取得されるため、別のテーブルのカラムを参照するクエリは `UNKNOWN_IDENTIFIER` エラーで失敗します。
+* 同じカラムの型がテーブルによって異なる場合は、共通の型が導出されます。たとえば、`UInt16` と `UInt64` からは `UInt64` が導出されます。同じ名前のカラムの型は、互換性を保つようにしてください。
+* カラムリストを指定せずに作成した [`Merge`](/ja/reference/engines/table-engines/special/merge) エンジンのテーブルも同じ方法で構造を導出しますが、導出が行われるのは作成時の 1 回のみです。後から基になるテーブルに追加されたカラムは、テーブルを再作成するまでそのテーブル経由では参照できません。一方、`merge` テーブル関数はクエリのたびに構造を導出します。
+
+カラムのユニオンが利用できないバージョンでは、テーブルのレイアウトごとに `SELECT` を 1 つずつ記述し、それらを `UNION ALL` で結合します。
+
+```sql
+SELECT *
+FROM
+(
+    SELECT 'logs_v1' AS source, ts, attributes['status_code'] AS code
+    FROM logs_v1
+    UNION ALL
+    SELECT 'logs_v2' AS source, ts, status_code AS code
+    FROM logs_v2
+)
+ORDER BY ts;
+```
+
+```text
+   ┌─source──┬──────────────────ts─┬─code─┐
+1. │ logs_v1 │ 2024-09-01 10:00:00 │ 200  │
+2. │ logs_v1 │ 2024-09-01 11:00:00 │ 500  │
+3. │ logs_v2 │ 2024-09-05 10:00:00 │ 404  │
+4. │ logs_v2 │ 2024-09-05 11:00:00 │ 200  │
+   └─────────┴─────────────────────┴──────┘
+```

@@ -40,8 +40,8 @@ ReadSettings getReadSettingsForMetadata()
 ReadSettings ReadSettings::adjustBufferSize(size_t file_size) const
 {
     ReadSettings res = *this;
-    res.local_fs_settings.buffer_size = std::min(std::max(1ul, file_size), local_fs_settings.buffer_size);
-    res.remote_fs_settings.buffer_size = std::min(std::max(1ul, file_size), remote_fs_settings.buffer_size);
+    res.local_fs_settings.buffer_size = std::min(std::max(1uz, file_size), local_fs_settings.buffer_size);
+    res.remote_fs_settings.buffer_size = std::min(std::max(1uz, file_size), remote_fs_settings.buffer_size);
     /// Note, we do not touch `remote_fs_settings.large_buffer_size` since when
     /// `filesystem_cache_settings.prefer_bigger_buffer_size` is set the buffer
     /// may grow up to `large_buffer_size`, but it will not exceed total file size.
@@ -59,6 +59,10 @@ void ReadSettings::disableCaches()
     page_cache_settings.cache.reset();
     filesystem_cache_settings.enable_log = false;
     enable_filesystem_read_prefetches_log = false;
+    /// The mmap cache is keyed by path + offset + length only, so a rewritten file at the same
+    /// path and length would be served from the previous mapping.
+    local_fs_settings.mmap_threshold = 0;
+    local_fs_settings.mmap_cache = nullptr;
 }
 
 void ReadSettings::useForSmallRemoteRead(size_t buffer_size)

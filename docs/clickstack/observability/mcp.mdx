@@ -4,7 +4,7 @@ title: 'ClickStack MCP server'
 sidebarTitle: 'MCP server'
 description: 'Connect AI assistants to ClickHouse Observability using the ClickStack Model Context Protocol (MCP) server'
 doc_type: 'guide'
-keywords: ['ClickHouse Observability', 'MCP', 'Model Context Protocol', 'AI', 'observability', 'ClickStack UI', 'Claude', 'Cursor', 'ClickHouse Cloud', 'OAuth']
+keywords: ['ClickHouse Observability', 'MCP', 'Model Context Protocol', 'AI', 'observability', 'ClickStack UI', 'Claude', 'Cursor', 'ClickHouse Cloud', 'OAuth', 'API key']
 ---
 
 The ClickStack MCP server uses the [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) to let AI assistants interact with your ClickHouse Observability data. Once connected, an AI assistant can query logs, traces, and metrics; manage dashboards and alerts; explore data sources; and work with saved searches — all through natural language.
@@ -17,12 +17,13 @@ This allows you to use tools like [Claude Code](https://docs.anthropic.com/en/do
 
 ## Connect to ClickHouse Observability {#managed-clickstack}
 
-ClickHouse Observability connects through the Cloud MCP endpoint at `https://mcp.clickhouse.cloud/clickstack` and authenticates with OAuth 2.0. API key authentication is not supported for this endpoint.
+ClickHouse Observability connects through the Cloud MCP endpoint at `https://mcp.clickhouse.cloud/clickstack`. Clients authenticate with OAuth 2.0 by default. For headless or remote hosts where a browser sign-in isn't practical, you can [authenticate with a ClickHouse Cloud API key](#managed-api-key-authentication) instead.
 
 ### Prerequisites {#managed-prerequisites}
 
 - A running ClickHouse Cloud service with [observability enabled](/clickstack/observability/getting-started)
 - [MCP enabled](/products/cloud/features/ai-ml/mcp/remote-mcp#enable-remote-mcp-server) on the service — open the Cloud console, click **Connect**, select **Connect with MCP**, and toggle it on
+- For API key authentication, a [ClickHouse Cloud API key](/cloud/manage/openapi) with access to the organization and service, including the **View and Manage ClickStack API** permission
 
 ### Endpoint {#managed-endpoint}
 
@@ -30,7 +31,7 @@ ClickHouse Observability connects through the Cloud MCP endpoint at `https://mcp
 https://mcp.clickhouse.cloud/clickstack
 ```
 
-Authentication uses OAuth 2.0. When your MCP client connects for the first time, it opens a browser window for you to sign in with your ClickHouse Cloud credentials. No API key is needed.
+By default, authentication uses OAuth 2.0. When your MCP client connects for the first time, it opens a browser window for you to sign in with your ClickHouse Cloud credentials. No API key is needed for OAuth.
 
 ### Connecting an MCP client {#managed-connecting-a-client}
 
@@ -116,9 +117,95 @@ Any MCP client that supports **Streamable HTTP** with OAuth can connect. Configu
 </Tab>
 </Tabs>
 
+### Authenticate with an API key {#managed-api-key-authentication}
+
+<Warning>
+API key authentication isn't supported yet for fully managed ClickHouse Observability services. Support is planned. Until then, connect to fully managed services with [OAuth](#managed-connecting-a-client).
+</Warning>
+
+If your MCP client runs on a remote or headless host where a browser-based OAuth flow isn't practical, authenticate with a [ClickHouse Cloud API key](/cloud/manage/openapi) instead. This works the same way as [API key authentication for the ClickHouse Cloud MCP server](/products/cloud/features/ai-ml/mcp/remote-mcp#headless-mcp-client-authentication).
+
+<Steps>
+<Step title="Create an API key" id="api-key-create">
+
+In the ClickHouse Cloud console, open your organization and select **API Keys**. Create a key with the minimum roles and permissions the MCP client needs for the organization and service, then download the key ID and secret.
+
+<Note>
+The key's role must include the **View and Manage ClickStack API** permission for the service. Without it, the MCP server rejects the key, even if the key has other organization or service permissions.
+</Note>
+
+<Warning>
+IP allowlists for specific addresses aren't supported for ClickStack MCP API keys. Set the key's IP access to **Allow access from anywhere** (`0.0.0.0/0`).
+</Warning>
+
+To create the key with [`clickhousectl`](/concepts/features/interfaces/cli) instead, find a role ID, then create the key with access from anywhere. `clickhousectl` needs an existing API key with permission to create keys:
+
+```bash
+clickhousectl cloud org role list
+clickhousectl cloud key create --name clickstack-mcp --role-id <role_id> --ip-allow 0.0.0.0/0
+```
+
+The command prints the new key ID and secret once, so store them in your secret manager. Without `--ip-allow`, the key's IP allowlist is empty and denies all access.
+
+</Step>
+<Step title="Enable the generic Query API endpoint" id="api-key-query-endpoint">
+
+The MCP server runs queries for an API key through the service's generic Query API endpoint. Configure it once on the service the MCP client targets:
+
+1. Make sure the service is awake, then open **Settings** > **Query API Endpoints**.
+2. Turn on **Allow use of Query API Endpoints**.
+3. If no generic endpoint exists, select **Enable generic query API Endpoint**. Choose the API key from the previous step, select a database role with read access to your observability data, and create the endpoint.
+4. If a generic endpoint already exists, edit it to add the API key to its allowed keys.
+
+The endpoint's database roles determine what the API key can query. Organization and service permissions alone don't replace the endpoint's API key binding.
+
+</Step>
+<Step title="Create the authorization header value" id="api-key-header">
+
+The MCP server expects HTTP Basic authentication with the Base64-encoded `<key_id>:<key_secret>` pair. On the MCP host, provide the credentials through your secret manager and build the header value:
+
+```bash
+export CLICKHOUSE_CLOUD_API_KEY="<key_id>"
+export CLICKHOUSE_CLOUD_API_SECRET="<key_secret>"
+
+export CH_AUTH="Basic $(
+  printf '%s:%s' \
+    "$CLICKHOUSE_CLOUD_API_KEY" \
+    "$CLICKHOUSE_CLOUD_API_SECRET" |
+  base64 | tr -d '\n'
+)"
+```
+
+</Step>
+<Step title="Connect your MCP client" id="api-key-connect">
+
+Configure any MCP client that supports **Streamable HTTP** with custom headers:
+
+- **URL:** `https://mcp.clickhouse.cloud/clickstack?serviceId=<YOUR_SERVICE_ID>`
+- **Header:** `Authorization: Basic <BASE64_KEY_ID_AND_SECRET>` (the value of `CH_AUTH`)
+- **OAuth:** disabled, if your client attempts OAuth by default
+
+The service ID is required with API key authentication. Unlike OAuth, there's no fallback to a default service, so requests without a service ID fail. You can pass the `x-service-id: <YOUR_SERVICE_ID>` header instead of the `serviceId` query parameter. Copy the service ID from **Team Settings → API & Agents** in your service, or from the service URL in the ClickHouse Cloud console.
+
+</Step>
+</Steps>
+
+Dashboards, alerts, and saved searches that the MCP client creates with an API key are attributed to the API key's name rather than to a user.
+
+<Note>
+Keep `CH_AUTH` available in each client session, and don't commit the API key, secret, or `CH_AUTH` value to source control. Base64 encoding doesn't encrypt the credentials.
+</Note>
+
 ### Targeting a specific service {#managed-service-override}
 
-Without the `x-service-id` header, requests default to the first observability service provisioned and used by your account. To target a different service, pass `x-service-id: <YOUR_SERVICE_ID>` as a header in your MCP client configuration.
+With OAuth, requests without a service ID default to the first observability service provisioned and used by your account. To change which service is the default, open **User Preferences** in ClickStack and choose a default service.
+
+To target a specific service from one MCP client, pass its ID in either of these ways in its configuration. The service ID overrides the default service.
+
+- The `serviceId` query parameter: `https://mcp.clickhouse.cloud/clickstack?serviceId=<YOUR_SERVICE_ID>`
+- The `x-service-id: <YOUR_SERVICE_ID>` header
+
+With [API key authentication](#managed-api-key-authentication), there's no default service, so the service ID is required.
 
 ## What can you do with MCP? {#capabilities}
 
@@ -131,15 +218,34 @@ Once connected, your AI assistant has access to a range of tools spanning the co
 - **Saved searches** — Create, update, and inspect reusable saved search definitions.
 - **Webhooks** — List available webhook destinations for alert notifications.
 - **Teams** — List teams the current user belongs to and identify the active team.
+- **Service health** — Compare throughput, error rates, and latency across services to identify problems and changes over time.
+- **Investigation** — Explore trace structure and time-consuming operations, group events into [patterns](/clickstack/observability/features/event-patterns), compare [attributes between event groups](/clickstack/observability/features/event-deltas), and identify emerging or fading patterns.
 
 The specific set of tools may expand over time. Your MCP client will automatically discover the available tools when it connects.
+
+Tools provide behavior hints that MCP clients can use when deciding whether to request your approval.
 
 ## Troubleshooting {#troubleshooting}
 
 <Accordion title="OAuth flow doesn't complete">
-- Confirm your MCP client supports OAuth 2.0. Clients that only support Bearer token or stdio transport can't authenticate with the Cloud endpoint.
+- Confirm your MCP client supports OAuth 2.0. Clients that only support stdio transport can't connect to the Cloud endpoint. If your client can't complete OAuth, [authenticate with an API key](#managed-api-key-authentication) instead.
 - Check that your browser isn't blocking the OAuth popup or redirect.
 - Verify your ClickHouse Cloud account has access to the organization and service.
+</Accordion>
+
+<Accordion title="I'm getting a 401 or 403 error with an API key">
+- Confirm the `Authorization` header uses the `Basic` scheme, not `Bearer`, followed by the Base64-encoded `<key_id>:<key_secret>` pair.
+- Check that the encoded value has no trailing newline. The `tr -d '\n'` in the [example](#managed-api-key-authentication) removes it.
+- Verify that the key's role includes the **View and Manage ClickStack API** permission for the service.
+- Verify that the key's IP access is set to **Allow access from anywhere** (`0.0.0.0/0`). Keys restricted to specific IP addresses aren't supported.
+- Verify that the key has access to the organization and service.
+- Confirm the service is a ClickHouse Cloud service, not a fully managed ClickHouse Observability service, which doesn't support API keys yet.
+</Accordion>
+
+<Accordion title="The client connects with an API key but queries fail">
+- Pass the service ID with the `serviceId` query parameter or the `x-service-id` header. It's required with API keys.
+- Check that **Allow use of Query API Endpoints** is turned on for the service and that the generic Query API endpoint includes the same API key.
+- Verify that the endpoint's database role has read access to your observability data.
 </Accordion>
 
 <Accordion title="MCP is enabled but the client can't connect">
@@ -148,5 +254,5 @@ The specific set of tools may expand over time. Your MCP client will automatical
 </Accordion>
 
 <Accordion title="Requests go to the wrong service">
-Without the `x-service-id` header, requests default to the first observability service provisioned and used by your account. Pass the header to target a specific service. See [Targeting a specific service](#managed-service-override).
+With OAuth, requests without a service ID default to the first observability service provisioned and used by your account. Change the default service in **User Preferences** in ClickStack, or pass the `serviceId` query parameter or the `x-service-id` header to target a specific service. See [Targeting a specific service](#managed-service-override).
 </Accordion>
