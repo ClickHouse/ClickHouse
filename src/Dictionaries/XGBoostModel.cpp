@@ -181,7 +181,7 @@ void XGBoostModel::addTrainingData(const Block & batch)
     ingested_rows += batch.rows();
 }
 
-void XGBoostModel::finalizeTraining()
+void XGBoostModel::finalizeTraining(const std::function<void()> & check_cancellation)
 {
     if (ingested_rows == 0)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "No training data was provided");
@@ -211,6 +211,7 @@ void XGBoostModel::finalizeTraining()
     // Train the model
     for (int i = 0; i < num_iterations; ++i)
     {
+        check_cancellation();
         throwOnError(XGBoosterUpdateOneIter(booster, i, dmatrix), "XGBoosterUpdateOneIter");
     }
 
