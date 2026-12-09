@@ -35,6 +35,20 @@ namespace
     {
         return fmt::format("\033[{}B", n);
     }
+
+    /// Whether the lines can be painted below the progress bar without wrapping or scrolling: either
+    /// would break the cursor arithmetic.
+    bool fitsTerminal(const std::vector<std::string> & lines, size_t terminal_width, size_t terminal_height)
+    {
+        if (terminal_width == 0 || terminal_height < 8 || lines.size() + 3 > terminal_height)
+            return false;
+
+        for (const auto & line : lines)
+            if (UTF8::computeWidth(reinterpret_cast<const UInt8 *>(line.data()), line.size()) > terminal_width)
+                return false;
+
+        return true;
+    }
 }
 
 bool QueryResultPreviewDisplay::setPreview(const Block & block, ContextPtr context)
@@ -51,6 +65,10 @@ bool QueryResultPreviewDisplay::setPreview(const Block & block, ContextPtr conte
     format_settings.pretty.fallback_to_vertical = false;
     format_settings.pretty.multiline_fields = false;
     format_settings.pretty.display_footer_column_names = 0;
+    /// The control characters of the values and the names are made visible, whatever the output is:
+    /// an escape sequence would break the cursor arithmetic of the preview, and the output may be not
+    /// trusted with the terminal at all (see the result of an unconfirmed AI query in `ClientBase`).
+    format_settings.sanitize_data_for_terminal = true;
     /// The preview must fit under the progress bar without scrolling the terminal.
     format_settings.pretty.max_rows = terminal_height - 7;
     format_settings.pretty.max_value_width = std::min<UInt64>(format_settings.pretty.max_value_width, terminal_width);
@@ -69,12 +87,7 @@ bool QueryResultPreviewDisplay::setPreview(const Block & block, ContextPtr conte
     while (!new_lines.empty() && new_lines.back().empty())
         new_lines.pop_back();
 
-    /// Rendering a line wider than the terminal would wrap and break the cursor arithmetic.
-    for (const auto & line : new_lines)
-        if (UTF8::computeWidth(reinterpret_cast<const UInt8 *>(line.data()), line.size()) > terminal_width)
-            return false;
-
-    if (new_lines.size() + 3 > terminal_height)
+    if (!fitsTerminal(new_lines, terminal_width, terminal_height))
         return false;
 
     std::lock_guard lock(mutex);
@@ -87,6 +100,17 @@ void QueryResultPreviewDisplay::writePreview(WriteBufferFromFileDescriptor & mes
     std::lock_guard lock(mutex);
     if (lines.empty())
         return;
+
+    /// The terminal may have been resized since the preview was rendered (a repaint after
+    /// `ProfileEvents` replays the cached lines). A frame that no longer fits is dropped, and the
+    /// band below the progress bar is erased, as the frame is not to be shown until the next preview.
+    auto [terminal_width, terminal_height] = getTerminalSize(in_fd, err_fd);
+    if (!fitsTerminal(lines, terminal_width, terminal_height))
+    {
+        lines.clear();
+        clearPaintedLines(message);
+        return;
+    }
 
     message << HIDE_CURSOR;
 
@@ -102,6 +126,11 @@ void QueryResultPreviewDisplay::writePreview(WriteBufferFromFileDescriptor & mes
 void QueryResultPreviewDisplay::clearPreviewOutput(WriteBufferFromFileDescriptor & message, std::unique_lock<std::mutex> &)
 {
     std::lock_guard lock(mutex);
+    clearPaintedLines(message);
+}
+
+void QueryResultPreviewDisplay::clearPaintedLines(WriteBufferFromFileDescriptor & message)
+{
     if (painted_lines == 0)
         return;
 

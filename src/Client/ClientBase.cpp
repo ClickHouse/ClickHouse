@@ -103,6 +103,7 @@
 #include <Processors/QueryPlan/BuildQueryPipelineSettings.h>
 #include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
 #include <Processors/QueryPlan/QueryPlan.h>
+#include <Processors/QueryResultPreview.h>
 #include <Processors/Transforms/AddingDefaultsTransform.h>
 #include <QueryPipeline/QueryPipeline.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
@@ -1092,7 +1093,9 @@ void ClientBase::onPreviewData(Block & block)
     /// terminal, so previews stay hidden while it is toggled on.
     /// Previews precede the result: once the real output has started, a preview is stale and
     /// rendering it would resurrect rows that the result has already replaced.
-    if (!is_interactive || !tty_buf || written_first_block)
+    /// A preview that arrives after the query is cancelled (e.g. while the end of an `INSERT` is
+    /// received) must not reappear after "Cancelling query".
+    if (!is_interactive || !tty_buf || written_first_block || cancelled)
         return;
 
     /// While the progress table is toggled on it owns this band of the terminal, so the preview is
@@ -1104,7 +1107,22 @@ void ClientBase::onPreviewData(Block & block)
     /// filtered every row out), and a frame that does not fit the current terminal geometry cannot
     /// be shown at all. Both replace the previous preview, which has to leave the screen: keeping it
     /// would resurrect rows that are no longer the current intermediate result.
-    const bool has_new_preview = block.rows() != 0 && query_result_preview_display.setPreview(block, client_context);
+    /// Rendering may fail on the values of a preview, e.g. on the memory limit of the query in
+    /// `clickhouse-local`, while the query itself succeeds: then the preview is dropped as one that
+    /// cannot be rendered.
+    bool has_new_preview = false;
+    if (block.rows() != 0)
+    {
+        try
+        {
+            has_new_preview = query_result_preview_display.setPreview(block, client_context);
+        }
+        catch (const Exception & e)
+        {
+            if (!canDropQueryResultPreviewOnError(e, cancelled))
+                throw;
+        }
+    }
 
     /// Toggling the progress table on does not repaint the terminal by itself, so the previous
     /// preview stays on the screen until the table is painted over it (which `markOverpainted`

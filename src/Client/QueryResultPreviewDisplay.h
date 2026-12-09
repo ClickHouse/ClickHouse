@@ -50,6 +50,9 @@ public:
 private:
     mutable std::mutex mutex;
 
+    /// Erases the painted preview from the screen; expects `mutex` to be held.
+    void clearPaintedLines(WriteBufferFromFileDescriptor & message);
+
     std::vector<std::string> lines;
     size_t painted_lines = 0;
 
