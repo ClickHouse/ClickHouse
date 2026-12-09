@@ -75,7 +75,7 @@ void LazyReadFromFileSource::updatePipeline(PipelineUpdate & update)
         return;
 
     auto source = StorageFile::createLazyRowsSource(
-        storage, info, context, max_block_size, std::move(rows->rows_in_files));
+        storage, info, context, max_block_size, std::move(rows->rows_in_files), rows->file_registry->default_expressions_sets);
 
     update.to_add.push_back(source);
     auto & source_output = source->getOutputs().front();

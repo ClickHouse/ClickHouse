@@ -186,7 +186,8 @@ public:
         const ReadFromFormatInfo & info,
         const ContextPtr & context,
         size_t max_block_size,
-        VectorWithMemoryTracking<FileLazyMaterializingRows::FileRows> files);
+        VectorWithMemoryTracking<FileLazyMaterializingRows::FileRows> files,
+        DefaultExpressionsSetsPtr default_expressions_sets);
 
 protected:
     friend class StorageFileSource;

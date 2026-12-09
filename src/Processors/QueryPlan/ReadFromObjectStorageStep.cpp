@@ -19,6 +19,7 @@
 #include <Formats/FormatParserSharedResources.h>
 #include <IO/ReadBufferFromString.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/inplaceBlockConversions.h>
 #include <Interpreters/Cache/QueryConditionCache.h>
 #include <IO/WriteBufferFromString.h>
 #include <Storages/prepareReadingFromFormat.h>
@@ -809,6 +810,10 @@ std::unique_ptr<LazilyReadFromObjectStorage> ReadFromObjectStorageStep::keepOnly
     std::erase_if(required_source_columns, [&](const String & name) { return lazy_names.contains(name); });
 
     lazy_row_index_registry = std::make_shared<LazyObjectStorageFileRegistry>();
+    /// The lazy branch evaluates the defaults of its columns with the sets of the main branch.
+    if (!shared_default_expressions_sets)
+        shared_default_expressions_sets = createDefaultExpressionsSets();
+    lazy_row_index_registry->default_expressions_sets = shared_default_expressions_sets;
 
     auto lazy_source_header = std::make_shared<const Block>(lazy_info->source_header);
     auto lazy_step = std::make_unique<LazilyReadFromObjectStorage>(
