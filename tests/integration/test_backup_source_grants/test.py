@@ -487,8 +487,7 @@ def test_on_cluster_is_authorized_on_the_initiator(started_cluster):
 
 def test_restore_on_cluster_refuses_a_cyclic_base_backup_chain(started_cluster):
     # The initiator opens the whole base chain to authorize it, and the metadata is writable by
-    # whoever can write the backup, while each level only checks the UUID its parent recorded. So
-    # a -> b -> a passes every per-level check and must be refused instead of being walked forever.
+    # whoever can write the backup, so a -> b -> a must be refused instead of being walked forever.
     # The comment change keeps `.sql` in each backup, so no file of `cyc_a` needs its crafted base:
     # without the walk this RESTORE succeeds.
     node.query("DROP TABLE IF EXISTS d67785.cyclic SYNC")

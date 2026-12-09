@@ -42,7 +42,6 @@
 #include <Common/thread_local_rng.h>
 #include <Common/formatReadable.h>
 #include <Common/ThrottlerArray.h>
-#include <Common/SetWithMemoryTracking.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Core/Settings.h>
 #include <Core/ServerSettings.h>
@@ -97,7 +96,6 @@ namespace ErrorCodes
     extern const int QUERY_WAS_CANCELLED_BY_CLIENT;
     extern const int UNFINISHED;
     extern const int WRONG_BACKUP_SETTINGS;
-    extern const int WRONG_BASE_BACKUP;
 }
 
 using OperationID = BackupOperationID;
@@ -206,14 +204,10 @@ namespace
     /// The hosts of `RESTORE ON CLUSTER` open the base backups with no user, so the initiator opens the chain, authorizing each base.
     void checkAccessToBaseBackupChain(const BackupPtr & backup, const QueryStatusPtr & process_list_element)
     {
-        SetWithMemoryTracking<UUID> seen_uuids{backup->getUUID()};
         for (auto base_backup = backup->getBaseBackup(); base_backup; base_backup = base_backup->getBaseBackup())
         {
             if (process_list_element)
                 process_list_element->checkTimeLimit();
-            if (!seen_uuids.insert(base_backup->getUUID()).second)
-                throw Exception(ErrorCodes::WRONG_BASE_BACKUP, "Backup {}: Its chain of base backups returns to {}",
-                    backup->getNameForLogging(), base_backup->getNameForLogging());
         }
     }
 
