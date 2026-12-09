@@ -204,31 +204,9 @@ ALTER TABLE pq_mutate_rename DELETE WHERE id % 7 = 0, RENAME COLUMN vec TO vec2;
 SELECT 'mutate_rename', count(), hex(any(vec2.product_quantization_codebook)) = (SELECT cb FROM pq_mutate_rename_codebook)
 FROM pq_mutate_rename;
 
--- After CLEAR COLUMN the part has no vectors: MATERIALIZE COLUMN trains on its default, computed for granules spread over
--- the part, not on the first block it writes (cluster 1 only).
-DROP TABLE IF EXISTS pq_materialize;
-CREATE TABLE pq_materialize
-(
-    c UInt8,
-    id UInt32,
-    vec Array(Float32) DEFAULT arrayMap(j -> toFloat32([-101., 0., 100.][c + 1] + (sipHash64(id, j) % 1000) / 1000.), range(16))
-        CODEC(Quantized('product', 16, 4, 4))
-)
-ENGINE = MergeTree ORDER BY (c, id)
-SETTINGS index_granularity = 256, index_granularity_bytes = 0, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, merge_max_block_size = 256;
-
-INSERT INTO pq_materialize (c, id) SELECT 1 + intDiv(number, 1024), number FROM numbers(2048);
-
-ALTER TABLE pq_materialize CLEAR COLUMN vec;
-ALTER TABLE pq_materialize MATERIALIZE COLUMN vec;
-
-WITH (SELECT any(vec.product_quantization_codebook) FROM pq_materialize) AS cb
-SELECT 'mutate_materialize',
-    (SELECT count() FROM pq_materialize),
-    arrayExists(k -> abs(reinterpretAsFloat32(substring(cb, k * 16 + 1, 4))) < 50, range(16)),
-    arrayExists(k -> reinterpretAsFloat32(substring(cb, k * 16 + 1, 4)) > 50, range(16));
-
--- A default that is not a vector of the codec's dimensions gives no training sample: the UPDATE trains on what it writes.
+-- After CLEAR COLUMN the part has no vectors: a mutation gets no codebook and evaluates no default for training, the
+-- UPDATE trains on what it writes. Neither default below can be trained on: one is not a vector of the codec's
+-- dimensions, the other throws for the row.
 DROP TABLE IF EXISTS pq_update_cleared;
 CREATE TABLE pq_update_cleared (id UInt32, vec Array(Float32) DEFAULT [] CODEC(Quantized('product', 4, 2, 1)))
 ENGINE = MergeTree ORDER BY id SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
@@ -239,8 +217,23 @@ ALTER TABLE pq_update_cleared UPDATE vec = [2., 2., 2., 2.] WHERE 1;
 
 SELECT 'mutate_update_cleared', id, vec FROM pq_update_cleared;
 
--- A merge reads a cleared part as the default too: with a smaller part that has vectors it trains on both, instead of
--- keeping the codebook of the smaller part (cluster 1 only).
+DROP TABLE IF EXISTS pq_update_cleared_throwing_default;
+CREATE TABLE pq_update_cleared_throwing_default
+(
+    id UInt32,
+    vec Array(Float32) DEFAULT arrayWithConstant(4, toFloat32(intDiv(100, id))) CODEC(Quantized('product', 4, 2, 1))
+)
+ENGINE = MergeTree ORDER BY id SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+
+INSERT INTO pq_update_cleared_throwing_default VALUES (0, [1, 1, 1, 1]);
+ALTER TABLE pq_update_cleared_throwing_default CLEAR COLUMN vec;
+ALTER TABLE pq_update_cleared_throwing_default UPDATE vec = [2., 2., 2., 2.] WHERE 1;
+
+SELECT 'mutate_update_cleared_throwing_default', id, vec FROM pq_update_cleared_throwing_default;
+
+-- A merge skips a source part without the column: with a cleared part it keeps the codebook of the only part that has
+-- vectors, and evaluates no default for training. The cleared part holds clusters 0 and 2, so the merged part starts with
+-- its default rows in either sorting direction.
 DROP TABLE IF EXISTS pq_merge_default;
 CREATE TABLE pq_merge_default
 (
@@ -252,17 +245,18 @@ CREATE TABLE pq_merge_default
 ENGINE = MergeTree ORDER BY (c, id)
 SETTINGS index_granularity = 256, index_granularity_bytes = 0, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
 
-INSERT INTO pq_merge_default (c, id) SELECT 2, number FROM numbers(40000);
+INSERT INTO pq_merge_default (c, id) SELECT 2 * intDiv(number, 20000), number FROM numbers(40000);
 ALTER TABLE pq_merge_default CLEAR COLUMN vec;
 INSERT INTO pq_merge_default (c, id) SELECT 1, 100000 + number FROM numbers(20000);
 
+DROP TABLE IF EXISTS pq_merge_default_codebook;
+CREATE TABLE pq_merge_default_codebook ENGINE = Memory AS
+SELECT hex(any(vec.product_quantization_codebook)) AS cb FROM pq_merge_default WHERE c = 1;
+
 OPTIMIZE TABLE pq_merge_default FINAL;
 
-WITH (SELECT any(vec.product_quantization_codebook) FROM pq_merge_default) AS cb
-SELECT 'merge_default',
-    (SELECT uniqExact(_part) FROM pq_merge_default),
-    arrayExists(k -> abs(reinterpretAsFloat32(substring(cb, k * 16 + 1, 4))) < 50, range(16)),
-    arrayExists(k -> reinterpretAsFloat32(substring(cb, k * 16 + 1, 4)) > 50, range(16));
+SELECT 'merge_default', count(), uniqExact(_part), hex(any(vec.product_quantization_codebook)) = (SELECT cb FROM pq_merge_default_codebook)
+FROM pq_merge_default;
 
 DROP TABLE pq_insert;
 DROP TABLE pq_inherit;
@@ -276,6 +270,7 @@ DROP TABLE pq_mutate;
 DROP TABLE pq_mutate_codebook;
 DROP TABLE pq_mutate_rename;
 DROP TABLE pq_mutate_rename_codebook;
-DROP TABLE pq_materialize;
 DROP TABLE pq_update_cleared;
+DROP TABLE pq_update_cleared_throwing_default;
 DROP TABLE pq_merge_default;
+DROP TABLE pq_merge_default_codebook;

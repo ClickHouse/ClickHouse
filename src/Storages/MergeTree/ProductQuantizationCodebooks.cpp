@@ -42,7 +42,7 @@ const SerializationQuantizedVector * getProductQuantizationSerialization(const D
     return serialization && serialization->isProductQuantization() ? serialization : nullptr;
 }
 
-/// A source part with rows of the column being written, stored as `physical_name` or read as its default.
+/// A source part with rows whose column `physical_name` holds the vectors of the column being written.
 struct LivePart
 {
     MergeTreeDataPartPtr part;
@@ -100,7 +100,7 @@ VectorWithMemoryTracking<float> readCodebook(const IMergeTreeDataPart & part, co
 
 /// Train on up to `getTrainingSampleSize` vectors, taken evenly from about `getMaxTrainingVectors` rows of granules spread
 /// evenly over the rows of all live parts (and at least one granule of each). Nothing if one of them does not have the
-/// codec's dimensions, e.g. the default `[]` of a cleared column.
+/// codec's dimensions.
 std::optional<VectorWithMemoryTracking<float>> trainOnSample(
     const MergeTreeData & data,
     const StorageSnapshotPtr & storage_snapshot,
@@ -241,13 +241,14 @@ ProductQuantizationCodebooksPtr getProductQuantizationCodebooksForMerge(
         if (!serialization)
             continue;
 
-        /// A part that does not hold the column (e.g. after `CLEAR COLUMN`) is read as its default.
+        /// As a reader of the part resolves the column (see `injectRequiredColumnsRecursively`).
         VectorWithMemoryTracking<LivePart> live_parts;
         for (size_t i = 0; i < parts.size(); ++i)
         {
             const auto & conversions = alter_conversions[i];
             String physical_name = conversions && conversions->isColumnRenamed(column.name) ? conversions->getColumnOldName(column.name) : column.name;
-            if (parts[i]->rows_count == 0 || (conversions && conversions->isColumnDropped(physical_name, share_nested_offsets)))
+            if (parts[i]->rows_count == 0 || !parts[i]->getColumnsDescription().tryGetPhysical(physical_name)
+                || (conversions && conversions->isColumnDropped(physical_name, share_nested_offsets)))
                 continue;
             live_parts.push_back({parts[i], i, std::move(physical_name)});
         }
@@ -304,17 +305,17 @@ ProductQuantizationCodebooksPtr getProductQuantizationCodebooksForMutation(
         if (!serialization)
             continue;
 
-        std::optional<String> codebook_stream;
         auto source = live_source_names.find(column.name);
-        if (source != live_source_names.end())
-            codebook_stream = getInheritableCodebookStream(*part, source->second, *serialization);
+        if (source == live_source_names.end())
+            continue;
 
+        auto codebook_stream = getInheritableCodebookStream(*part, source->second, *serialization);
         std::optional<VectorWithMemoryTracking<float>> codebook;
         if (codebook_stream)
             codebook = readCodebook(*part, *codebook_stream, *serialization);
         else
             codebook = trainOnSample(
-                data, storage_snapshot, {LivePart{part, 0, column.name}}, {alter_conversions}, column.name, *serialization,
+                data, storage_snapshot, {LivePart{part, 0, source->second}}, {alter_conversions}, column.name, *serialization,
                 MergeTreeSequentialSourceType::Mutation, check_cancelled);
         if (!codebook)
             continue;
