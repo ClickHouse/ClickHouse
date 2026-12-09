@@ -1,8 +1,8 @@
--- Blocks of a compressed posting list that hold consecutive row ids are added to the posting list as one range each.
+-- Consecutive row ids of a compressed posting list are stored in the posting list bitmap as one range.
 -- Every result is compared with a plain scan of the column, for `bitpacking` and `pfor` indexes (and a
 -- `none` control), for tokens present in every row, in every row but one (inside a block, at a block boundary, at a
 -- segment boundary), in a run inside the part, in every second row, in a single segment, and in a segment of one row.
--- The profile event `TextIndexDensePackedBlocks` counts the blocks added as ranges.
+-- The profile event `TextIndexPostingListRanges` counts the ranges, one per segment here.
 
 SET enable_full_text_index = 1;
 SET use_skip_indexes_on_data_read = 1;
@@ -132,7 +132,7 @@ SELECT 'pfor', 'materialize', count() FROM tab_pfor WHERE hasAnyTokens(s, ['erun
 
 SYSTEM FLUSH LOGS query_log;
 
--- Number of blocks added as ranges per query.
+-- Number of ranges per query.
 WITH initial_queries AS
 (
     SELECT query_id, log_comment
@@ -143,7 +143,7 @@ WITH initial_queries AS
       AND is_initial_query = 1
       AND match(log_comment, '^05320_(bitpacking|pfor|none|lazy|count)_')
 )
-SELECT q.log_comment, sum(ProfileEvents['TextIndexDensePackedBlocks'])
+SELECT q.log_comment, sum(ProfileEvents['TextIndexPostingListRanges'])
 FROM system.query_log AS l
 INNER JOIN initial_queries AS q ON l.initial_query_id = q.query_id
 WHERE l.event_date >= yesterday() AND l.event_time >= now() - 600

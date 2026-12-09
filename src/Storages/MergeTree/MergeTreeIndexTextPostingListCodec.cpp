@@ -4,13 +4,16 @@
 #include <Common/PODArray.h>
 #include <Common/ProfileEvents.h>
 
+#include <roaring/containers/containers.h>
 #include <roaring/roaring.hh>
+#include <roaring/roaring_array.h>
 
+#include <cstring>
 #include <limits>
 
 namespace ProfileEvents
 {
-    extern const Event TextIndexDensePackedBlocks;
+    extern const Event TextIndexPostingListRanges;
 }
 
 namespace DB
@@ -18,7 +21,137 @@ namespace DB
 
 namespace ErrorCodes
 {
+    extern const int CANNOT_ALLOCATE_MEMORY;
     extern const int CORRUPTED_DATA;
+}
+
+namespace
+{
+
+/// Builds a bitmap from strictly increasing row ids one container (2^16 row ids with the same high bits) at a time,
+/// with the container types `addMany` would create: arrays of up to `DEFAULT_MAX_SIZE` values, bitsets above it.
+/// Consecutive row ids become one run instead, where it is smaller than an array of them.
+class SortedRowIdsBitmapBuilder
+{
+public:
+    SortedRowIdsBitmapBuilder(PostingList & postings_, size_t max_row_ids)
+        : postings(postings_)
+    {
+        chassert(postings.isEmpty());
+        window.resize(std::min<size_t>(max_row_ids, 1 << 16));
+    }
+
+    void add(std::span<const UInt32> row_ids)
+    {
+        bool not_increasing = row_ids.front() < next_min_row_id;
+        for (size_t i = 1; i < row_ids.size(); ++i)
+            not_increasing |= row_ids[i] <= row_ids[i - 1];
+
+        if (not_increasing)
+            throw Exception(ErrorCodes::CORRUPTED_DATA, "Corrupted posting list segment: row ids are not strictly increasing");
+
+        next_min_row_id = static_cast<UInt64>(row_ids.back()) + 1;
+
+        if (row_ids.front() >> 16 == row_ids.back() >> 16)
+        {
+            setKey(row_ids.front() >> 16);
+            chassert(window_size + row_ids.size() <= window.size());
+            UInt16 * out = window.data() + window_size;
+            for (size_t i = 0; i < row_ids.size(); ++i)
+                out[i] = static_cast<UInt16>(row_ids[i]);
+            window_size += row_ids.size();
+            return;
+        }
+
+        for (const UInt32 row_id : row_ids)
+        {
+            setKey(row_id >> 16);
+            chassert(window_size < window.size());
+            window[window_size++] = static_cast<UInt16>(row_id);
+        }
+    }
+
+    void finish()
+    {
+        if (window_size != 0)
+            flush();
+    }
+
+private:
+    void setKey(UInt32 new_key)
+    {
+        if (window_size != 0 && new_key != key)
+            flush();
+        key = new_key;
+    }
+
+    void flush()
+    {
+        auto & high_low_container = postings.roaring.high_low_container;
+
+        /// `ra_append` ignores a failure to grow the container directory, so grow it first.
+        if (!roaring::internal::extend_array(&high_low_container, 1))
+            throwCannotAllocate();
+
+        if (roaring::internal::run_container_serialized_size_in_bytes(1)
+                < roaring::internal::array_container_serialized_size_in_bytes(static_cast<int32_t>(window_size))
+            && static_cast<size_t>(window[window_size - 1] - window[0]) + 1 == window_size)
+        {
+            auto * run = roaring::internal::run_container_create_range(window[0], static_cast<UInt32>(window[window_size - 1]) + 1);
+            if (!run)
+                throwCannotAllocate();
+
+            roaring::internal::ra_append(&high_low_container, static_cast<UInt16>(key), run, RUN_CONTAINER_TYPE);
+            ProfileEvents::increment(ProfileEvents::TextIndexPostingListRanges);
+        }
+        else if (window_size <= roaring::internal::DEFAULT_MAX_SIZE)
+        {
+            auto * array = roaring::internal::array_container_create_given_capacity(static_cast<int32_t>(window_size));
+            if (!array)
+                throwCannotAllocate();
+
+            memcpy(array->array, window.data(), window_size * sizeof(UInt16));
+            array->cardinality = static_cast<int32_t>(window_size);
+            roaring::internal::ra_append(&high_low_container, static_cast<UInt16>(key), array, ARRAY_CONTAINER_TYPE);
+        }
+        else
+        {
+            auto * bitset = roaring::internal::bitset_container_create();
+            if (!bitset)
+                throwCannotAllocate();
+
+            /// The word being filled is stored on every step and reset without a branch: a branch on the change
+            /// of the word is taken at a position that depends on the data, and is mispredicted for irregular row ids.
+            size_t word_index = window[0] >> 6;
+            UInt64 word = 0;
+            for (size_t i = 0; i < window_size; ++i)
+            {
+                const size_t next_word_index = window[i] >> 6;
+                bitset->words[word_index] = word;
+                word = (next_word_index == word_index ? word : 0) | (UInt64(1) << (window[i] & 63));
+                word_index = next_word_index;
+            }
+            bitset->words[word_index] = word;
+            bitset->cardinality = static_cast<int32_t>(window_size);
+            roaring::internal::ra_append(&high_low_container, static_cast<UInt16>(key), bitset, BITSET_CONTAINER_TYPE);
+        }
+
+        window_size = 0;
+    }
+
+    [[noreturn]] static void throwCannotAllocate()
+    {
+        throw Exception(ErrorCodes::CANNOT_ALLOCATE_MEMORY, "Cannot allocate memory for a posting list bitmap");
+    }
+
+    PostingList & postings;
+    /// The low 16 bits of the row ids of the container with high bits `key`.
+    PODArray<UInt16> window;
+    size_t window_size = 0;
+    UInt32 key = 0;
+    UInt64 next_min_row_id = 0;
+};
+
 }
 
 static_assert(IPostingListEncoder::append_granularity % IPostingListBlockCodec::BLOCK_SIZE == 0,
@@ -131,30 +264,6 @@ SegmentedPostingListCodec::SegmentData SegmentedPostingListCodec::readSegmentDat
     return segment_data;
 }
 
-/// Row ids within a block strictly increase, so `count` of them spanning `count` values are consecutive.
-static bool isConsecutive(const UInt32 * row_ids, size_t count)
-{
-    if (static_cast<UInt64>(row_ids[0]) + count - 1 != row_ids[count - 1])
-        return false;
-
-#ifdef DEBUG_OR_SANITIZER_BUILD
-    for (size_t i = 1; i + 1 < count; ++i)
-        chassert(row_ids[i] == row_ids[0] + i);
-#endif
-    return true;
-}
-
-static void addBlockToPostings(PostingList & postings, const UInt32 * row_ids, size_t count, size_t & consecutive_blocks)
-{
-    if (isConsecutive(row_ids, count))
-    {
-        postings.addRangeClosed(row_ids[0], row_ids[count - 1]);
-        ++consecutive_blocks;
-    }
-    else
-        postings.addMany(count, row_ids);
-}
-
 void SegmentedPostingListCodec::decode(ReadBuffer & in, UInt64 max_cardinality, PostingList & postings, PaddedPODArray<char> & buffer)
 {
     auto segment_data = readSegmentData(in, max_cardinality, buffer);
@@ -163,21 +272,19 @@ void SegmentedPostingListCodec::decode(ReadBuffer & in, UInt64 max_cardinality, 
     const size_t tail_size = segment_data.header.cardinality % BLOCK_SIZE;
 
     block_values.resize(BLOCK_SIZE);
-    size_t consecutive_blocks = 0;
+    SortedRowIdsBitmapBuilder builder(postings, segment_data.header.cardinality);
 
     for (size_t i = 0; i < num_blocks; i++)
     {
         decodeBlock(segment_data.payload, std::span(block_values.data(), BLOCK_SIZE));
-        addBlockToPostings(postings, block_values.data(), BLOCK_SIZE, consecutive_blocks);
+        builder.add(std::span(block_values.data(), BLOCK_SIZE));
     }
     if (tail_size)
     {
         decodeBlock(segment_data.payload, std::span(block_values.data(), tail_size));
-        addBlockToPostings(postings, block_values.data(), tail_size, consecutive_blocks);
+        builder.add(std::span(block_values.data(), tail_size));
     }
-
-    if (consecutive_blocks)
-        ProfileEvents::increment(ProfileEvents::TextIndexDensePackedBlocks, consecutive_blocks);
+    builder.finish();
 }
 
 void SegmentedPostingListCodec::decode(ReadBuffer & in, UInt64 max_cardinality, PaddedPODArray<UInt32> & row_ids, PaddedPODArray<char> & buffer)

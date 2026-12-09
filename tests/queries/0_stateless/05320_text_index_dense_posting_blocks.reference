@@ -45,23 +45,23 @@ pfor	4900
 1
 pfor	materialize	9999
 pfor	materialize	4900
-05320_bitpacking_aall	79
-05320_bitpacking_bgap	78
-05320_bitpacking_cedge	79
-05320_bitpacking_dseg	79
-05320_bitpacking_erun	32
+05320_bitpacking_aall	10
+05320_bitpacking_bgap	9
+05320_bitpacking_cedge	9
+05320_bitpacking_dseg	10
+05320_bitpacking_erun	4
 05320_bitpacking_fhalf	0
-05320_bitpacking_gsmall	8
-05320_bitpacking_hone	9
-05320_count_pfor_all	157
-05320_count_pfor_any	40
-05320_lazy_pfor_gsmall	8
+05320_bitpacking_gsmall	1
+05320_bitpacking_hone	1
+05320_count_pfor_all	19
+05320_count_pfor_any	5
+05320_lazy_pfor_gsmall	1
 05320_none_aall	0
-05320_pfor_aall	79
-05320_pfor_bgap	78
-05320_pfor_cedge	79
-05320_pfor_dseg	79
-05320_pfor_erun	32
+05320_pfor_aall	10
+05320_pfor_bgap	9
+05320_pfor_cedge	9
+05320_pfor_dseg	10
+05320_pfor_erun	4
 05320_pfor_fhalf	0
-05320_pfor_gsmall	8
-05320_pfor_hone	9
+05320_pfor_gsmall	1
+05320_pfor_hone	1

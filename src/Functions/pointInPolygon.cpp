@@ -2,12 +2,10 @@
 
 #include <Functions/FunctionFactory.h>
 #include <Functions/PolygonUtils.h>
+#include <Common/Geometry/Measures.h>
+#include <Common/Geometry/Validity.h>
 #include <Functions/FunctionHelpers.h>
 
-#include <boost/geometry/core/tag.hpp>
-#include <boost/geometry/core/tags.hpp>
-#include <boost/geometry/geometries/point_xy.hpp>
-#include <boost/geometry/geometries/polygon.hpp>
 
 #include <xxhash.h>
 
@@ -60,13 +58,12 @@ namespace ErrorCodes
 namespace
 {
 
-namespace bg = boost::geometry;
-
 using CoordinateType = Float64;
-using Point = bg::model::d2::point_xy<CoordinateType>;
-using Polygon = bg::model::polygon<Point, false>;
-using MultiPolygon = bg::model::multi_polygon<Polygon>;
-using Box = bg::model::box<Point>;
+using Point = Geo::Point;
+/// The exterior rings are counterclockwise.
+using Polygon = Geo::Polygon;
+using MultiPolygon = Geo::MultiPolygon;
+using Box = Geo::Box;
 
 /// The concrete preprocessed polygon implementations used by the registered function.
 using PointInPolygonWithGridF64 = PointInPolygonWithGrid<Float64>;
@@ -168,7 +165,7 @@ void updateHashWithColumn(XXH_INLINE_XXH3_state_t & state, const IColumn & colum
 }
 
 /// Cache key for a constant polygon, computed directly from the raw constant column values
-/// instead of from the parsed boost::geometry object. Keying on the raw input lets repeated
+/// instead of from the parsed polygon object. Keying on the raw input lets repeated
 /// invocations (one per input block) hit the cache without re-parsing and re-hashing the
 /// (potentially huge) polygon every time; parsing runs only on a cache miss, inside the load
 /// function. This removes the per-block parse that the previous content hash required.
@@ -638,11 +635,8 @@ private:
           * - it's unspecified whether a point of the edge is inside or outside of a polygon
           *   (looks like it's inside for "left" edges and outside for "right" edges)
           *
-          * Why not to apply the same algorithm available in boost::geometry?
-          * It will require to move data from columns to temporary containers.
-          * Despite the fact that the boost library is template based and allows arbitrary containers and points,
-          *  it's diffucult to use without data movement because
-          *  we use structure-of-arrays for coordinates instead of arrays-of-structures.
+          * It works on the coordinates the way the columns store them (structure of arrays),
+          *  so no data is moved to temporary containers of points.
           */
 
         size_t vertex1_idx = ring_begin;
@@ -652,7 +646,7 @@ private:
         while (vertex1_idx < ring_end)
         {
             /// First condition checks that the point is inside horizontal row between edge top and bottom y-coordinate.
-            /// Second condition checks for intersection with the edge.
+            /// Second condition checks that the point is left of the edge directed upwards.
 
             if ((ring_y_data[vertex1_idx] > point_y) != (ring_y_data[vertex2_idx] > point_y))
             {
@@ -662,9 +656,8 @@ private:
                     || std::abs(ring_y_data[vertex2_idx]) > max_abs_polygon_coordinate)
                     throwPolygonCoordinateIsTooLarge();
 
-                if (point_x < (ring_x_data[vertex2_idx] - ring_x_data[vertex1_idx])
-                        * (point_y - ring_y_data[vertex1_idx]) / (ring_y_data[vertex2_idx] - ring_y_data[vertex1_idx])
-                        + ring_x_data[vertex1_idx])
+                if (isLeftOfUpwardEdge(ring_x_data[vertex1_idx], ring_y_data[vertex1_idx],
+                        ring_x_data[vertex2_idx], ring_y_data[vertex2_idx], point_x, point_y))
                     res = !res;
             }
 
@@ -750,7 +743,7 @@ private:
     }
 
 
-    /// Implementation methods to create bg::polygon for subsequent preprocessing.
+    /// Implementation methods to create the polygon for subsequent preprocessing.
     /// They are used to optimize matching for constant polygons. Preprocessing may take significant amount of time.
 
     template <typename T>
@@ -784,7 +777,7 @@ private:
         const auto * x_data = static_cast<const ColumnFloat64 &>(*tuple_columns[0]).getData().data();
         const auto * y_data = static_cast<const ColumnFloat64 &>(*tuple_columns[1]).getData().data();
 
-        parseRing(x_data, y_data, begin, end, out_polygon.outer());
+        parseRing(x_data, y_data, begin, end, out_polygon.outer);
     }
 
     void parseConstPolygonWithHolesFromSingleColumn(const IColumn & column, size_t i, Polygon & out_polygon) const
@@ -803,14 +796,14 @@ private:
             size_t begin = nested_array_col.getOffsets()[static_cast<ssize_t>(j) - 1];
             size_t end = nested_array_col.getOffsets()[j];
 
-            if (out_polygon.outer().empty())
+            if (out_polygon.outer.empty())
             {
-                parseRing(x_data, y_data, begin, end, out_polygon.outer());
+                parseRing(x_data, y_data, begin, end, out_polygon.outer);
             }
             else
             {
-                out_polygon.inners().emplace_back();
-                parseRing(x_data, y_data, begin, end, out_polygon.inners().back());
+                out_polygon.inners.emplace_back();
+                parseRing(x_data, y_data, begin, end, out_polygon.inners.back());
             }
         }
     }
@@ -834,10 +827,10 @@ private:
             const auto & column_x = tuple_columns[0];
             const auto & column_y = tuple_columns[1];
 
-            if (!out_polygon.outer().empty())
-                out_polygon.inners().emplace_back();
+            if (!out_polygon.outer.empty())
+                out_polygon.inners.emplace_back();
 
-            auto & container = out_polygon.outer().empty() ? out_polygon.outer() : out_polygon.inners().back();
+            auto & container = out_polygon.outer.empty() ? out_polygon.outer : out_polygon.inners.back();
 
             auto size = column_x->size();
 
@@ -894,17 +887,14 @@ private:
             parseConstPolygonWithHolesFromMultipleColumns(arguments, out_polygon);
 
         /// Fix orientation and close rings. It's required for subsequent processing.
-        bg::correct(out_polygon);
+        Geo::correct<Geo::Cartesian>(out_polygon, Geo::RingOrder::Counterclockwise);
 
-#if !defined(__clang_analyzer__) /// It does not like boost.
         if (validate)
         {
             std::string failure_message;
-            auto is_valid = bg::is_valid(out_polygon, failure_message);
-            if (!is_valid)
+            if (!Geo::isValid(Geo::GeometryParts(out_polygon), Geo::RingOrder::Counterclockwise, &failure_message))
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "Polygon is not valid: {}", failure_message);
         }
-#endif
     }
 
     void parseConstMultiPolygonFromSingleColumn(const ColumnWithTypeAndName & argument, MultiPolygon & out_multi_polygon) const
@@ -947,16 +937,14 @@ private:
 
 
         /// Fix orientation and close rings. It's required for subsequent processing.
-        bg::correct(out_multi_polygon);
+        Geo::correct<Geo::Cartesian>(out_multi_polygon, Geo::RingOrder::Counterclockwise);
 
-#if !defined(__clang_analyzer__)
         if (validate)
         {
             std::string failure_message;
-            if (!bg::is_valid(out_multi_polygon, failure_message))
+            if (!Geo::isValid(Geo::GeometryParts(out_multi_polygon), Geo::RingOrder::Counterclockwise, &failure_message))
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "MultiPolygon is not valid: {}", failure_message);
         }
-#endif
     }
 };
 
