@@ -21,6 +21,8 @@ struct GroupByMemory
     /// How many times the table grew, and of them, how many through the host, as the device had no room for both tables.
     size_t growths = 0;
     size_t growths_through_host = 0;
+    /// How long the growths took on the device, while no lane adds to the table.
+    size_t growth_microseconds = 0;
 };
 
 class IGroupByStrategy

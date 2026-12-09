@@ -609,6 +609,11 @@ struct CucoGroupBy::Impl
 
     ~Impl()
     {
+        for (const auto & [start, end] : growth_events)
+        {
+            cudaEventDestroy(start);
+            cudaEventDestroy(end);
+        }
         /// Of a batch whose `addBatch` threw.
         for (const auto & last_pass : last_passes)
             if (last_pass)
@@ -714,7 +719,20 @@ struct CucoGroupBy::Impl
         return slice(key_types[index], outputs[index], part);
     }
 
-    GroupByMemory memory() const { return memory_of_groups; }
+    /// Once the groups are gathered, which waits for every growth.
+    GroupByMemory memory() const
+    {
+        GroupByMemory memory = memory_of_groups;
+        double milliseconds = 0;
+        for (const auto & [start, end] : growth_events)
+        {
+            float elapsed = 0;
+            checkCuda(cudaEventElapsedTime(&elapsed, start, end), "Cannot get how long a growth of the hash table of a `GROUP BY` took");
+            milliseconds += elapsed;
+        }
+        memory.growth_microseconds = static_cast<size_t>(milliseconds * 1000);
+        return memory;
+    }
 
     DeviceColumnView value(size_t part, size_t index) const
     {
@@ -916,6 +934,12 @@ private:
         const size_t requested = std::max(needed, std::min(min_growth * table->capacity, room_without_old));
         const bool through_host = requested * slot_bytes + left > available;
 
+        /// From where every lane is done with the old table, to where the new one takes batches.
+        auto & [growth_start, growth_end] = growth_events.emplace_back(nullptr, nullptr);
+        checkCuda(cudaEventCreate(&growth_start), "Cannot create a CUDA event");
+        checkCuda(cudaEventCreate(&growth_end), "Cannot create a CUDA event");
+        checkCuda(cudaEventRecord(growth_start, stream.get()), "Cannot record a CUDA event");
+
         if (through_host)
         {
             try
@@ -938,6 +962,7 @@ private:
             table = std::move(bigger);
         }
         ++generation;
+        checkCuda(cudaEventRecord(growth_end, stream.get()), "Cannot record a CUDA event");
         grown.record(stream);
         ++memory_of_groups.growths;
         memory_of_groups.growths_through_host += through_host ? 1 : 0;
@@ -1128,6 +1153,8 @@ private:
     std::atomic<bool> long_rows_seen = false;
 
     GroupByMemory memory_of_groups;
+    /// Of each growth, on `stream`.
+    std::vector<std::pair<cudaEvent_t, cudaEvent_t>> growth_events;
 
     bool finalized = false;
     size_t num_groups = 0;
