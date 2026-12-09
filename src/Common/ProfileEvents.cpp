@@ -532,7 +532,7 @@
     M(GPUAggregationHashTableBytes, "Bytes of the hash table of the groups of the experimental GPU aggregation, the most it took at once, of each aggregation in one table.", ValueType::Bytes) \
     M(GPUAggregationHashTableGrowths, "Number of times the hash table of the groups of the experimental GPU aggregation grew.", ValueType::Number) \
     M(GPUAggregationHashTableGrowthsThroughHost, "Number of times the hash table of the groups of the experimental GPU aggregation grew through the host, as the device had no room for both tables.", ValueType::Number) \
-    M(GPUAggregationHashTableGrowthMicroseconds, "Time the device took to grow the hash table of the groups of the experimental GPU aggregation, while no batch is added to it.", ValueType::Microseconds) \
+    M(GPUAggregationHashTableGrowthMicroseconds, "Time the device took to move the groups of the hash table of the experimental GPU aggregation into a bigger one as it grew: while the batches go into the new table, but of a growth through the host, which they wait for.", ValueType::Microseconds) \
     M(GPUMemoryPoolPeakBytes, "The most memory of the device in use from its pool while a GPU aggregation ran, from the build of its pipeline to its groups: of the whole device, other queries included.", ValueType::Bytes) \
     M(GPUDecompressionBytes, "Compressed bytes sent to a GPU to be expanded there by the experimental GPU aggregation.", ValueType::Bytes) \
     M(ExternalJoinWritePart, "Number of times a temporary file was written to disk for JOIN in external memory.", ValueType::Number) \
