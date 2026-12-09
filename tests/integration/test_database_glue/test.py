@@ -355,6 +355,43 @@ def test_show_tables_hides_unreadable_tables(started_cluster):
     assert sorted(show_tables) == sorted(names_only)
 
 
+def test_unreadable_tables_are_described_but_not_read(started_cluster):
+    """
+    A table that is in the Glue catalog but that ClickHouse cannot read, addressed by its name:
+    `SHOW CREATE TABLE` describes it with the columns of the catalog, and a read tells why it is unreadable.
+    """
+    node = started_cluster.instances["node1"]
+
+    test_ref = f"test_unreadable_{uuid.uuid4().hex[:8]}"
+    namespace = f"{test_ref}_ns"
+    load_catalog_impl(started_cluster).create_namespace(namespace)
+
+    # Glue also returns the previous name of a renamed column, marked as not current.
+    columns = [
+        {"Name": "id", "Type": "bigint"},
+        {"Name": "v", "Type": "string", "Parameters": {"iceberg.field.optional": "true"}},
+        {"Name": "ts", "Type": "timestamp_nano"},
+        {"Name": "old", "Type": "int", "Parameters": {"iceberg.field.current": "false"}},
+    ]
+    # A Delta Lake table, a table without a type, and an Iceberg table whose location has no metadata files.
+    tables = {
+        f"{test_ref}_delta": ("delta", "unsupported table_type 'delta'"),
+        f"{test_ref}_untyped": (None, "no table_type"),
+        f"{test_ref}_dangling": ("ICEBERG", "Could not determine metadata_location"),
+    }
+    for table, (table_type, _) in tables.items():
+        create_glue_table_directly(started_cluster, namespace, table, table_type=table_type, columns=columns)
+
+    create_clickhouse_glue_database(started_cluster, node, CATALOG_NAME)
+
+    for table, (_, reason) in tables.items():
+        name = f"{CATALOG_NAME}.`{namespace}.{table}`"
+        create = node.query(f"SHOW CREATE TABLE {name}")
+        assert "`id` Int64" in create and "`v` Nullable(String)" in create and "`ts` DateTime64(9)" in create, create
+        assert "`old`" not in create and "ENGINE = Other" in create, create
+        assert reason in node.query_and_get_error(f"SELECT * FROM {name}")
+
+
 def drop_clickhouse_glue_table(
     node, database_name, table_name
 ):
@@ -838,6 +875,45 @@ def test_insert(started_cluster):
     node.query(f"INSERT INTO {CATALOG_NAME}.`{root_namespace}.{table_name}` VALUES (NULL, 'AAPL', 193.24, 193.31, tuple('bot'), NULL);", settings={"allow_insert_into_iceberg": 1, 'write_full_path_in_iceberg_metadata': 1})
     catalog.load_table(f"{root_namespace}.{table_name}")
     assert node.query(f"SELECT * FROM {CATALOG_NAME}.`{root_namespace}.{table_name}`") == "\\N\tAAPL\t193.24\t193.31\t('bot')\t{}\n"
+
+
+def test_insert_snapshot_interval(started_cluster):
+    node = started_cluster.instances["node1"]
+
+    test_ref = f"test_insert_snapshot_interval_{uuid.uuid4()}"
+    table_name = f"{test_ref}_table"
+    root_namespace = f"{test_ref}_namespace"
+    table_ref = f"{CATALOG_NAME}.`{root_namespace}.{table_name}`"
+    write_settings = {
+        "allow_insert_into_iceberg": 1,
+        "write_full_path_in_iceberg_metadata": 1,
+        "max_insert_threads": 1,
+        "max_threads": 1,
+        "max_block_size": 100,
+        "min_insert_block_size_rows": 100,
+        "min_insert_block_size_bytes": 0,
+    }
+
+    create_clickhouse_glue_database(started_cluster, node, CATALOG_NAME)
+    create_clickhouse_glue_table(started_cluster, node, root_namespace, table_name, "(x Int64)")
+
+    node.query(f"INSERT INTO {table_ref} SELECT number FROM numbers(1000)", settings=write_settings)
+    node.query(
+        f"INSERT INTO {table_ref} SELECT number + 1000 FROM numbers(1000)",
+        settings={**write_settings, "iceberg_insert_snapshot_interval_minutes": 0.0000002},
+    )
+
+    catalog = load_catalog_impl(started_cluster)
+    table = catalog.load_table(f"{root_namespace}.{table_name}")
+    snapshots = table.metadata.snapshots
+    assert len(snapshots) == 11
+    for parent, child in zip(snapshots, snapshots[1:]):
+        assert child.parent_snapshot_id == parent.snapshot_id
+    assert [int(s.summary["added-records"]) for s in snapshots] == [1000] + [100] * 10
+    assert table.metadata.current_snapshot_id == snapshots[-1].snapshot_id
+    assert len(table.scan().to_arrow()) == 2000
+
+    assert node.query(f"SELECT count(), sum(x) FROM {table_ref}") == f"2000\t{sum(range(2000))}\n"
 
 
 def test_create(started_cluster):
@@ -1982,6 +2058,12 @@ def test_table_without_metadata_location(started_cluster):
     create_table_result = node.query(f"SHOW CREATE TABLE {db_name}.`{root_namespace}.{table_name}`")
     assert "Iceberg" in create_table_result, f"Expected Iceberg engine in: {create_table_result}"
 
+    # A database without storage credentials in its engine arguments: the catalog finds the metadata file
+    # with its own credentials.
+    create_clickhouse_glue_database(started_cluster, node, db_name, with_credentials=False)
+    result = node.query(f"SELECT id, value FROM {db_name}.`{root_namespace}.{table_name}` ORDER BY id")
+    assert result == "row1\t1.5\nrow2\t2.5\nrow3\t3.5\n", f"Unexpected result: {result}"
+
     node.query(f"DROP DATABASE IF EXISTS {db_name} SYNC")
 
 
@@ -2613,7 +2695,8 @@ def test_listing_propagates_non_not_found_error(started_cluster):
         ATTACH DATABASE {db_name} ENGINE = DataLakeCatalog('http://fake-glue:1')
         SETTINGS catalog_type = 'glue', region = 'us-east-1', storage_endpoint = 'http://fake-glue:1/x',
                  aws_access_key_id = '{minio_access_key}', aws_secret_access_key = '{minio_secret_key}'
-        """
+        """,
+        settings={"allow_database_glue_catalog": 1},
     )
     try:
         # `name = 'ns.table'` is pushed down, so the failing call is the single-namespace listing -- the
@@ -2673,7 +2756,8 @@ def test_exists_table_answers_only_from_not_found(started_cluster):
         ATTACH DATABASE {db_name} ENGINE = DataLakeCatalog('http://fake-glue:1')
         SETTINGS catalog_type = 'glue', region = 'us-east-1', storage_endpoint = 'http://fake-glue:1/x',
                  aws_access_key_id = '{minio_access_key}', aws_secret_access_key = '{minio_secret_key}'
-        """
+        """,
+        settings={"allow_database_glue_catalog": 1},
     )
     try:
         error = node.query_and_get_error(

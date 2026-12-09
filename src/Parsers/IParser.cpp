@@ -1,6 +1,8 @@
 #include <Parsers/IParser.h>
 #include <cstring>
 #include <iostream>
+#include <Common/SetWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {
@@ -43,9 +45,9 @@ static bool intersects(T a_begin, T a_end, T b_begin, T b_end)
 }
 
 
-std::vector<HighlightedRange> expandHighlights(const std::set<HighlightedRange> & highlights)
+VectorWithMemoryTracking<HighlightedRange> expandHighlights(const SetWithMemoryTracking<HighlightedRange> & highlights)
 {
-    std::vector<HighlightedRange> result;
+    VectorWithMemoryTracking<HighlightedRange> result;
     result.reserve(highlights.size());
 
     for (const auto & range : highlights)

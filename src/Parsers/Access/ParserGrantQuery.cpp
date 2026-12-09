@@ -8,6 +8,7 @@
 #include <Parsers/Access/parseAccessRightsElements.h>
 #include <Parsers/CommonParsers.h>
 #include <Parsers/parseDatabaseAndTableName.h>
+#include <Common/MapWithMemoryTracking.h>
 
 
 namespace DB
@@ -212,9 +213,9 @@ bool ParserGrantQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
     return true;
 }
 
-std::map<String, Documentation> ParserGrantQuery::getDocumentation() const
+MapWithMemoryTracking<String, Documentation> ParserGrantQuery::getDocumentation() const
 {
-    std::map<String, Documentation> documentation;
+    MapWithMemoryTracking<String, Documentation> documentation;
 
     documentation["GRANT"] =
     {
@@ -486,9 +487,11 @@ The hierarchy of privileges in ClickHouse is shown below:
     - `JDBC`
     - `KAFKA`
     - `MONGO`
+    - `MSSQL`
     - `MYSQL`
     - `NATS`
     - `ODBC`
+    - `ORACLE`
     - `POSTGRES`
     - `RABBITMQ`
     - `REDIS`
@@ -892,9 +895,11 @@ Possible parameters:
 - `JDBC`
 - `KAFKA`
 - `MONGO`
+- `MSSQL`
 - `MYSQL`
 - `NATS`
 - `ODBC`
+- `ORACLE`
 - `POSTGRES`
 - `RABBITMQ`
 - `REDIS`
