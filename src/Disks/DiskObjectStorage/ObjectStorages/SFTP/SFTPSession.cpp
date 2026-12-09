@@ -61,6 +61,16 @@ using SFTPDirPtr = std::unique_ptr<sftp_dir_struct, SFTPDirDeleter>;
 
 /// All attributes of a file are optional in the SFTP protocol, and `libssh` leaves zeros in the absent ones,
 /// so an absent size or modification time must be reported as unknown rather than as an empty file or the epoch.
+/// The version 3 of the protocol has no field for the type of a file, and `libssh` derives it from the permissions,
+/// which are optional as well, so the type is not known when a server does not send them.
+bool hasKnownType(const sftp_attributes_struct & attributes)
+{
+    return attributes.type == SSH_FILEXFER_TYPE_REGULAR
+        || attributes.type == SSH_FILEXFER_TYPE_DIRECTORY
+        || attributes.type == SSH_FILEXFER_TYPE_SYMLINK
+        || attributes.type == SSH_FILEXFER_TYPE_SPECIAL;
+}
+
 SFTPFileInfo makeFileInfo(const sftp_attributes_struct & attributes, int protocol_version)
 {
     SFTPFileInfo info;
@@ -172,6 +182,64 @@ bool SFTPSession::isConnected() const
     return ssh_is_connected(ssh) != 0;
 }
 
+bool SFTPSession::isAlive()
+{
+    /// `isConnected` reads only a flag of `libssh`, which is reset after an I/O error, so a request is sent.
+    /// A path that cannot be canonicalized is a valid answer as well: it is the connection that is checked.
+    sftp->errnum = SSH_FX_OK;
+    char * canonical_path = sftp_canonicalize_path(sftp, ".");
+    if (canonical_path)
+    {
+        ssh_string_free_char(canonical_path);
+        return true;
+    }
+    return lastErrorIsStatus();
+}
+
+bool SFTPSession::lastErrorIsStatus() const
+{
+    /// The status codes are set only by the replies of the server, so the connection is usable after them,
+    /// while a timeout or a lost connection leaves the code that was reset before the request.
+    if (!isConnected())
+        return false;
+    switch (sftp_get_error(sftp))
+    {
+        case SSH_FX_NO_SUCH_FILE:
+        case SSH_FX_PERMISSION_DENIED:
+        case SSH_FX_FAILURE:
+        case SSH_FX_OP_UNSUPPORTED:
+        case SSH_FX_NO_SUCH_PATH:
+            return true;
+        default:
+            return false;
+    }
+}
+
+bool SFTPSession::isDirectory(const String & path)
+{
+    sftp->errnum = SSH_FX_OK;
+    SFTPDirPtr dir(sftp_opendir(sftp, path.c_str()));
+    if (dir)
+        return true;
+    if (lastErrorIsStatus())
+        return false;
+    throwError(fmt::format("Cannot check whether {} is a directory", path));
+}
+
+bool SFTPSession::isSymlink(const String & path)
+{
+    sftp->errnum = SSH_FX_OK;
+    char * target = sftp_readlink(sftp, path.c_str());
+    if (target)
+    {
+        ssh_string_free_char(target);
+        return true;
+    }
+    if (lastErrorIsStatus())
+        return false;
+    throwError(fmt::format("Cannot check whether {} is a symbolic link", path));
+}
+
 void SFTPSession::throwError(const String & message)
 {
     broken = true;
@@ -184,6 +252,7 @@ void SFTPSession::throwError(const String & message)
 
 std::optional<SFTPFileInfo> SFTPSession::tryStat(const String & path)
 {
+    sftp->errnum = SSH_FX_OK;
     SFTPAttributesPtr attributes(sftp_stat(sftp, path.c_str()));
     if (!attributes)
     {
@@ -191,11 +260,15 @@ std::optional<SFTPFileInfo> SFTPSession::tryStat(const String & path)
             return std::nullopt;
         throwError(fmt::format("Cannot get the information about {}", path));
     }
-    return makeFileInfo(*attributes, sftp->version);
+    auto info = makeFileInfo(*attributes, sftp->version);
+    if (!hasKnownType(*attributes))
+        info.is_directory = isDirectory(path);
+    return info;
 }
 
 std::optional<VectorWithMemoryTracking<SFTPFileInfo>> SFTPSession::tryListDirectory(const String & path)
 {
+    sftp->errnum = SSH_FX_OK;
     SFTPDirPtr dir(sftp_opendir(sftp, path.c_str()));
     if (!dir)
     {
@@ -224,19 +297,33 @@ std::optional<VectorWithMemoryTracking<SFTPFileInfo>> SFTPSession::tryListDirect
             throw Exception(ErrorCodes::SSH_EXCEPTION, "Cannot list directory {} on SFTP server {}: the server returned an invalid name '{}'",
                 path, parameters.getDescription(), name);
 
-        if (attributes->type == SSH_FILEXFER_TYPE_SYMLINK)
+        String entry_path = joinPath(path, name);
+        bool known_type = hasKnownType(*attributes);
+        if (attributes->type == SSH_FILEXFER_TYPE_SYMLINK || (!known_type && isSymlink(entry_path)))
         {
-            /// A link that points nowhere is skipped, like `ls -L` does not list it as a file.
-            auto target = tryStat(joinPath(path, name));
-            if (!target)
-                continue;
-            target->name = name;
-            target->is_symlink = true;
-            result.push_back(std::move(*target));
+            /// A link whose target cannot be accessed (it does not exist, it is a loop, or it is not permitted)
+            /// is skipped, because it is not a readable file, and the other entries of the directory are listed.
+            sftp->errnum = SSH_FX_OK;
+            SFTPAttributesPtr target_attributes(sftp_stat(sftp, entry_path.c_str()));
+            if (!target_attributes)
+            {
+                if (lastErrorIsStatus())
+                    continue;
+                throwError(fmt::format("Cannot get the information about {}", entry_path));
+            }
+            auto target = makeFileInfo(*target_attributes, sftp->version);
+            if (!hasKnownType(*target_attributes))
+                target.is_directory = isDirectory(entry_path);
+            target.name = name;
+            target.is_symlink = true;
+            result.push_back(std::move(target));
         }
         else
         {
-            result.push_back(makeFileInfo(*attributes, sftp->version));
+            auto info = makeFileInfo(*attributes, sftp->version);
+            if (!known_type)
+                info.is_directory = isDirectory(entry_path);
+            result.push_back(std::move(info));
         }
     }
     return result;
@@ -301,24 +388,72 @@ std::shared_ptr<SFTPSessionPool> SFTPSessionPool::create(const SFTPConnectionPar
     return std::shared_ptr<SFTPSessionPool>(new SFTPSessionPool(parameters));
 }
 
+std::unique_ptr<SFTPSession> SFTPSessionPool::tryGetIdle()
+{
+    while (true)
+    {
+        IdleSession idle;
+        {
+            std::lock_guard lock(mutex);
+            if (idle_sessions.empty())
+                return nullptr;
+            idle = std::move(idle_sessions.back());
+            idle_sessions.pop_back();
+        }
+
+        if (!idle.session->isConnected())
+            continue;
+
+        /// The server could close a connection that was idle for a while, and `isConnected` does not notice it
+        /// until the next request, so such a connection is checked here rather than failing the query that uses it.
+        if (std::chrono::steady_clock::now() - idle.last_used > check_idle_session_after && !idle.session->isAlive())
+            continue;
+
+        return std::move(idle.session);
+    }
+}
+
 SFTPSessionPtr SFTPSessionPool::get()
 {
-    std::unique_ptr<SFTPSession> session;
-    {
-        std::lock_guard lock(mutex);
-        while (!session && !idle_sessions.empty())
-        {
-            session = std::move(idle_sessions.back());
-            idle_sessions.pop_back();
-            if (!session->isConnected())
-                session.reset();
-        }
-    }
+    std::unique_ptr<SFTPSession> session = tryGetIdle();
 
     if (!session)
     {
+        UInt64 failures_before;
+        {
+            std::lock_guard lock(mutex);
+            failures_before = connect_failures;
+        }
+
         std::lock_guard connect_lock(connect_mutex);
-        session = std::make_unique<SFTPSession>(parameters);
+
+        /// Another thread could return a session to the pool while this one was waiting.
+        session = tryGetIdle();
+        if (!session)
+        {
+            /// If a connection failed while this thread was waiting, the server is likely unreachable, and the threads waiting
+            /// one after another would delay the error of the query by the timeout of the connection for each of them.
+            /// A new exception is thrown, because an exception object must not be shared by the threads.
+            {
+                std::lock_guard lock(mutex);
+                if (connect_failures != failures_before)
+                    throw Exception(ErrorCodes::SSH_EXCEPTION, "Cannot connect to SFTP server {}, because the previous attempt failed: {}",
+                        parameters.getDescription(), last_connect_error);
+            }
+
+            try
+            {
+                session = std::make_unique<SFTPSession>(parameters);
+            }
+            catch (...)
+            {
+                String error = getCurrentExceptionMessage(false);
+                std::lock_guard lock(mutex);
+                ++connect_failures;
+                last_connect_error = std::move(error);
+                throw;
+            }
+        }
     }
 
     std::weak_ptr<SFTPSessionPool> weak_pool = weak_from_this();
@@ -335,7 +470,7 @@ SFTPSessionPtr SFTPSessionPool::get()
         std::lock_guard lock(pool->mutex);
         /// Does not allocate, because the capacity is reserved.
         if (pool->idle_sessions.size() < max_idle_sessions)
-            pool->idle_sessions.push_back(std::move(holder));
+            pool->idle_sessions.push_back(IdleSession{std::move(holder), std::chrono::steady_clock::now()});
     });
 }
 

@@ -8,6 +8,7 @@
 #include <base/types.h>
 #include <Common/VectorWithMemoryTracking.h>
 
+#include <chrono>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -72,6 +73,9 @@ public:
     /// False if the connection is known to be closed, e.g. by the server after a period of inactivity.
     [[nodiscard]] bool isConnected() const;
 
+    /// Sends a request to the server to check that the connection still works.
+    [[nodiscard]] bool isAlive();
+
     [[nodiscard]] const SFTPConnectionParameters & getParameters() const { return parameters; }
 
 private:
@@ -79,6 +83,14 @@ private:
 
     /// Marks the session as broken and throws an exception with the details of the last error.
     [[noreturn]] void throwError(const String & message);
+
+    /// The last request failed with a status of the server (e.g. no such file or permission denied),
+    /// rather than with a protocol or connection error, so the session can still be used.
+    [[nodiscard]] bool lastErrorIsStatus() const;
+
+    /// Used when the server does not report the type of a file. Both follow symbolic links, except the latter itself.
+    [[nodiscard]] bool isDirectory(const String & path);
+    [[nodiscard]] bool isSymlink(const String & path);
 
     SFTPConnectionParameters parameters;
     ssh_session_struct * ssh = nullptr;
@@ -126,7 +138,18 @@ public:
 private:
     explicit SFTPSessionPool(const SFTPConnectionParameters & parameters_);
 
+    /// Returns a usable idle session or nullptr.
+    std::unique_ptr<SFTPSession> tryGetIdle();
+
     static constexpr size_t max_idle_sessions = 16;
+    /// An idle session that was not used for this long is checked with a request before it is reused.
+    static constexpr std::chrono::seconds check_idle_session_after{5};
+
+    struct IdleSession
+    {
+        std::unique_ptr<SFTPSession> session;
+        std::chrono::steady_clock::time_point last_used;
+    };
 
     const SFTPConnectionParameters parameters;
     /// New sessions are created one at a time: SSH servers drop the connections that are not authenticated yet
@@ -134,7 +157,10 @@ private:
     std::mutex connect_mutex;
     std::mutex mutex;
     /// The capacity is reserved in advance, so returning a session to the pool does not allocate.
-    VectorWithMemoryTracking<std::unique_ptr<SFTPSession>> idle_sessions TSA_GUARDED_BY(mutex);
+    VectorWithMemoryTracking<IdleSession> idle_sessions TSA_GUARDED_BY(mutex);
+    /// The number of the failed connection attempts, and the error of the last one.
+    UInt64 connect_failures TSA_GUARDED_BY(mutex) = 0;
+    String last_connect_error TSA_GUARDED_BY(mutex);
 };
 
 using SFTPSessionPoolPtr = std::shared_ptr<SFTPSessionPool>;
