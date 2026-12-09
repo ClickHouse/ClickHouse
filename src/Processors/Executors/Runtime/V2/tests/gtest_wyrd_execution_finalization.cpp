@@ -8,7 +8,7 @@ using namespace DB;
 using namespace DB::Runtime;
 using namespace DB::Runtime::V2;
 
-WYRD_TEST(ExecutionFinalization, OutputFormatWritesItsEpilogue, .runs = 1000)
+WYRD_TEST(RuntimeV2, OutputFormatWritesItsEpilogue, .runs = 1000)
 {
     auto source = makeSource("source", {emit(1), emit(2)});
     auto format = std::make_shared<LazyOutputFormat>(makeHeader());

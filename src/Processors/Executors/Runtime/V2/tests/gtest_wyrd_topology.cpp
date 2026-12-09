@@ -39,7 +39,7 @@ VectorWithMemoryTracking<UInt64> receivedByAll(const VectorWithMemoryTracking<Pr
 
 }
 
-WYRD_TEST(Topology, ChainOfTransformsKeepsTheOrder, .runs = 300)
+WYRD_TEST(RuntimeV2, ChainOfTransformsKeepsTheOrder, .runs = 300)
 {
     const size_t chunks = Wyrd::randomNumberBetween(1, 8);
     const size_t transforms = Wyrd::randomNumberBetween(0, 5);
@@ -63,7 +63,7 @@ WYRD_TEST(Topology, ChainOfTransformsKeepsTheOrder, .runs = 300)
     }
 }
 
-WYRD_TEST(Topology, FanInGathersEverySource, .runs = 300)
+WYRD_TEST(RuntimeV2, FanInGathersEverySource, .runs = 300)
 {
     const size_t sources_count = Wyrd::randomNumberBetween(1, 6);
 
@@ -94,7 +94,7 @@ WYRD_TEST(Topology, FanInGathersEverySource, .runs = 300)
     }
 }
 
-WYRD_TEST(Topology, FanOutDeliversEachChunkToOneSink, .runs = 300)
+WYRD_TEST(RuntimeV2, FanOutDeliversEachChunkToOneSink, .runs = 300)
 {
     const size_t chunks = Wyrd::randomNumberBetween(1, 8);
     const size_t sinks_count = Wyrd::randomNumberBetween(1, 6);
@@ -121,7 +121,7 @@ WYRD_TEST(Topology, FanOutDeliversEachChunkToOneSink, .runs = 300)
     }
 }
 
-WYRD_TEST(Topology, FanInThroughATransformIntoFanOut, .runs = 300)
+WYRD_TEST(RuntimeV2, FanInThroughATransformIntoFanOut, .runs = 300)
 {
     const size_t sources_count = Wyrd::randomNumberBetween(1, 4);
     const size_t sinks_count = Wyrd::randomNumberBetween(1, 4);

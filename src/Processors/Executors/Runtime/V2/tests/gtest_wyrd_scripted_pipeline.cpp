@@ -12,7 +12,7 @@ using namespace DB;
 using namespace DB::Runtime;
 using namespace DB::Runtime::V2;
 
-WYRD_TEST(ScriptedPipeline, ChainDeliversEveryChunkInOrder, .runs = 1000, .simulation = { .preempt_probability = 0.5 })
+WYRD_TEST(RuntimeV2, ChainDeliversEveryChunkInOrder, .runs = 1000, .simulation = { .preempt_probability = 0.5 })
 {
     auto source = makeSource("source", {emit(1), emit(2), emit(3)});
     auto transform = makeTransform("transform", {});
@@ -31,7 +31,7 @@ WYRD_TEST(ScriptedPipeline, ChainDeliversEveryChunkInOrder, .runs = 1000, .simul
     }
 }
 
-WYRD_TEST(ScriptedPipeline, ThrowInWorkIsRethrownByExecute, .runs = 1000, .simulation = { .preempt_probability = 0.5 })
+WYRD_TEST(RuntimeV2, ThrowInWorkIsRethrownByExecute, .runs = 1000, .simulation = { .preempt_probability = 0.5 })
 {
     auto source = makeSource("source", {emit(1), work([](auto &) { throw std::runtime_error("scripted failure"); })});
     auto sink = makeSink("sink", {});
@@ -41,7 +41,7 @@ WYRD_TEST(ScriptedPipeline, ThrowInWorkIsRethrownByExecute, .runs = 1000, .simul
     EXPECT_THROW(runPipeline({source, sink}, threads), std::runtime_error);
 }
 
-WYRD_TEST(ScriptedPipeline, FanInCollectsBothSources, .runs = 1000, .simulation = { .preempt_probability = 0.5 })
+WYRD_TEST(RuntimeV2, FanInCollectsBothSources, .runs = 1000, .simulation = { .preempt_probability = 0.5 })
 {
     auto first = makeSource("first", {emit(1)});
     auto second = makeSource("second", {emit(2)});
@@ -63,7 +63,7 @@ WYRD_TEST(ScriptedPipeline, FanInCollectsBothSources, .runs = 1000, .simulation 
     }
 }
 
-WYRD_TEST(ScriptedPipeline, FanOutDeliversEveryChunkOnce, .runs = 1000, .simulation = { .preempt_probability = 0.5 })
+WYRD_TEST(RuntimeV2, FanOutDeliversEveryChunkOnce, .runs = 1000, .simulation = { .preempt_probability = 0.5 })
 {
     auto source = makeSource("source", {emit(1), emit(2), emit(3)});
     auto first = makeSink("first", {});

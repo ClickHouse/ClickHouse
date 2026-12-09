@@ -25,7 +25,7 @@ bool pushOne(LocalQueue & ring, ExecutingProcessor & record)
 
 }
 
-WYRD_TEST(LocalQueue, OwnerTakesNewestAndThiefTakesOldest)
+WYRD_TEST(RuntimeV2, OwnerTakesNewestAndThiefTakesOldest)
 {
     VectorWithMemoryTracking<ExecutingProcessor> records(3);
     LocalQueue ring("ring");
@@ -43,7 +43,7 @@ WYRD_TEST(LocalQueue, OwnerTakesNewestAndThiefTakesOldest)
     EXPECT_EQ(ring.size(), 0u);
 }
 
-WYRD_TEST(LocalQueue, StealTakesHalfRoundedUpWithinSpan)
+WYRD_TEST(RuntimeV2, StealTakesHalfRoundedUpWithinSpan)
 {
     VectorWithMemoryTracking<ExecutingProcessor> records(5);
     LocalQueue ring("ring");
@@ -64,7 +64,7 @@ WYRD_TEST(LocalQueue, StealTakesHalfRoundedUpWithinSpan)
     EXPECT_EQ(ring.size(), 0u);
 }
 
-WYRD_TEST(LocalQueue, FullRingRefusesPushUntilSteal)
+WYRD_TEST(RuntimeV2, FullRingRefusesPushUntilSteal)
 {
     VectorWithMemoryTracking<ExecutingProcessor> records(LocalQueue::capacity + 1);
     LocalQueue ring("ring");
@@ -78,7 +78,7 @@ WYRD_TEST(LocalQueue, FullRingRefusesPushUntilSteal)
     EXPECT_EQ(ring.size(), LocalQueue::capacity / 2 + 1);
 }
 
-WYRD_TEST(LocalQueue, EveryPushedEntryIsTakenExactlyOnce, .runs = 10000, .simulation = { .preempt_probability = 1.0 })
+WYRD_TEST(RuntimeV2, EveryPushedEntryIsTakenExactlyOnce, .runs = 10000, .simulation = { .preempt_probability = 1.0 })
 {
     constexpr UInt32 largest_batch = 4;
     const size_t total = Wyrd::randomNumberBetween(8, 64);
